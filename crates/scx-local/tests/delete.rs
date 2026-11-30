@@ -289,3 +289,81 @@ fn every_corner_round_deleted_gives_the_box() {
     // One round alone still closes, as before.
     healed(&m.body, &rounds[..1], 2680.0 + 30.0 * std::f64::consts::PI);
 }
+
+/// A 40 x 20 x 10 block with a V notch (`tip` deep, its far side at `y = shift`) cut through
+/// its front, and the notch's two walls.
+fn notched(tip: f64, shift: f64) -> (Brep, Vec<FaceId>) {
+    let m = extrude(
+        polygon(&[
+            [0.0, 0.0],
+            [14.0, 0.0],
+            [20.0, tip],
+            [26.0, shift],
+            [40.0, shift],
+            [40.0, 20.0],
+            [0.0, 20.0],
+        ]),
+        vec![],
+        10.0,
+    );
+    let walls = vec![m.faces.walls[0][1], m.faces.walls[0][2]];
+    (m.body, walls)
+}
+
+#[test]
+fn a_v_notch_deleted_fuses_the_front_into_one_face() {
+    // The front's two pieces are one plane (LO12): the top and the bottom run straight on
+    // across the notch and the two pieces become one face.
+    let (body, walls) = notched(6.0, 0.0);
+    close(vol(&body), 8000.0 - 0.5 * 12.0 * 6.0 * 10.0);
+    let done = healed(&body, &walls, 8000.0);
+    assert_eq!(done.body.faces().len(), 6);
+}
+
+#[test]
+fn a_v_notch_between_two_planes_is_refused() {
+    // The front's pieces are parallel but half a unit apart: not one surface, so no closure.
+    let (body, walls) = notched(6.0, 0.5);
+    let err = delete(&body, &walls).unwrap_err();
+    assert!(matches!(
+        err,
+        LocalError::Refused(LocalRefusal::Delete(DeleteRefusal::GapDoesNotClose {
+            why: NoClosure::NoMeet,
+            ..
+        }))
+    ));
+}
+
+#[test]
+fn a_ring_groove_deleted_fuses_the_shaft_into_one_face() {
+    // A shaft of radius 5 and length 12 with a groove to radius 3 between z = 4 and 8: the
+    // shaft's two pieces are one cylinder (LO12) and become one face.
+    let p = |x: f64, y: f64| Point2::new(x, y);
+    let pts = [
+        p(0.0, 0.0),
+        p(5.0, 0.0),
+        p(5.0, 4.0),
+        p(3.0, 4.0),
+        p(3.0, 8.0),
+        p(5.0, 8.0),
+        p(5.0, 12.0),
+        p(0.0, 12.0),
+    ];
+    let segs = (0..pts.len())
+        .map(|i| Segment::line(pts[i], pts[(i + 1) % pts.len()]))
+        .collect();
+    let region = Region::new(segs, vec![], doc().resolution()).unwrap();
+    let up = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let m = scx_make::revolve(&region, &up, scx_make::Turn::Full, &doc()).unwrap();
+    let pi = core::f64::consts::PI;
+    close(vol(&m.body), pi * (25.0 * 8.0 + 9.0 * 4.0));
+    let groove = faces_in(&m.body, ext([-5.0, -5.0, 4.0], [5.0, 5.0, 8.0]));
+    assert_eq!(groove.len(), 3);
+    let done = healed(&m.body, &groove, pi * 25.0 * 12.0);
+    assert_eq!(done.body.faces().len(), 3);
+}

@@ -38,8 +38,13 @@
 //! not resolved by step 5, since the tubes are named by the old edges), then the same gate.
 //! A change of topology under [`Join::Round`] stays [`OffsetUnsupported::TopologyChanges`].
 //!
+//! **Revolutions** (research 74 §104, `CO22`). A closed group of asked faces of revolution
+//! about one axis at one distance, smooth across its edges (a spheroid, a NURBS ball, a
+//! cavity), is offset whole before the join, each face on the revolution of its offset
+//! meridian, under either join; the rest of the asks are joined on the result.
+//!
 //! **Not built**: topology changes on curved faces (the pin's curved step gaps and cut
-//! ball) and under [`Join::Round`]; tangent meets; procedural faces
+//! ball) and under [`Join::Round`]; tangent meets; other procedural faces
 //! ([`OffsetUnsupported::Kind`]); a vertex where a traced edge meets a third NURBS face
 //! (`OF3n`, undecided). Each is typed, and there is no pipe.
 
@@ -109,12 +114,19 @@ pub fn offset_faces(
     if asks.is_empty() {
         return Err(OffsetError::NoFaces);
     }
-    let made = match join {
-        Join::Extend => match crate::blends::with_blends(body, asks, cx)? {
-            Some(done) => Ok(done),
-            None => extend_resolved(body, asks, cx),
-        },
-        Join::Round => crate::round::round(body, asks, cx),
+    // Closed groups of revolutions are offset whole first (research 74 §104, `CO22`); the
+    // join takes the rest on the carried body, whose face ids stand.
+    let made = match crate::revolved::carry(body, asks, cx) {
+        Err(e) => Err(e),
+        Ok(None) => joined(body, asks, join, cx),
+        Ok(Some(c)) if c.rest.is_empty() => {
+            gate(&c.body, cx).map(|()| Done::new(c.body, c.changes, Report::empty(c.work)))
+        }
+        Ok(Some(c)) => joined(&c.body, &c.rest, join, cx).map(|done| {
+            let work = c.work.saturating_add(done.report.work);
+            let changes = c.changes.then(done.changes, &done.body, |o| o);
+            Done::new(done.body, changes, Report::empty(work))
+        }),
     };
     match made {
         // A face that collapses, a cone's apex the round join would ball, a change of
@@ -127,6 +139,22 @@ pub fn offset_faces(
             None => Err(e),
         },
         made => made,
+    }
+}
+
+/// The faces of `asks` offset one by one and joined by `join`.
+fn joined(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    join: Join,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Offset>, OffsetError> {
+    match join {
+        Join::Extend => match crate::blends::with_blends(body, asks, cx)? {
+            Some(done) => Ok(done),
+            None => extend_resolved(body, asks, cx),
+        },
+        Join::Round => crate::round::round(body, asks, cx),
     }
 }
 

@@ -1,0 +1,1863 @@
+// Written for solidcorex. Apache-2.0.
+//! The pin's defeature and fillet-removal tests (research 81 §57, row `PR6`) replayed through
+//! `scx_local::delete_faces`: `crates/kernel/src/delete_face.rs` (16 tests), `issue_3218_defeature_limits.rs`
+//! (21), `fillet_removal_check.rs` (13) and `issue_3093_extrusion_defeature.rs` (5).
+//!
+//! **What a case is.** One pin test, or one labelled step of it (`<file>::<test>[#step]`). The body
+//! is built in scx from the test's stated inputs (`scx_make`, `scx_boolean`, `scx_blend` for the
+//! rounds and chamfers the pin asks `fillet` for; a revolve for the turned parts), the named faces
+//! are picked by where they lie (as the pin's `faces_where` and `faces_in_band` do), `delete_faces`
+//! is asked, and the outcome is judged against the closed form the test states (volume, area, face
+//! count) and against the test's assertion. The pin is not run and its numbers are never an
+//! expectation. One line per case goes to `defeature_replay_count.txt`.
+//!
+//! **Classes.**
+//! - `match-truth`: built, the contract holds and the volume (and area) meet the closed form;
+//! - `match-pin`: built and the test's other assertion holds (a face count, a control body's
+//!   volume) where the test states no closed form;
+//! - `refused-by-name`: scx refuses by a stable error name where the pin refuses;
+//! - `differs`: built a wrong body, built where the pin refuses, or refused where the pin builds;
+//! - `unsupported`: scx names the cause unsupported, or the case's input or option cannot be
+//!   built here (`not-replayed-...`: the pin's native file or an internal API, with the reason).
+//!
+//! **The gate.** The test fails when any line differs from the committed file.
+//! `SCX_BLESS_DEFEATURE_REPLAY=1` rewrites it; `SCX_DEFEATURE_REPLAY_ONLY=text` runs the cases
+//! whose id holds `text` and prints them.
+
+#![allow(clippy::disallowed_methods)]
+
+use std::collections::BTreeMap;
+use std::f64::consts::PI;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+use scx_blend::{BlendAsk, BlendOptions, InsertError, Size};
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeShape, FaceId};
+use scx_local::LocalError;
+use scx_make::{Span, Turn, Wall};
+use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
+use scx_num::frame::{Frame, Sense};
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_planar::{Region, Segment};
+use scx_surface::blend::Section;
+
+const BLESS: &str = "SCX_BLESS_DEFEATURE_REPLAY";
+const COUNT: &str = include_str!("defeature_replay_count.txt");
+const COUNT_FILE: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/diff/defeature_replay_count.txt"
+);
+const ACCURACY: f64 = 1e-10;
+const REL: f64 = 1e-8;
+const SLACK: f64 = 1e-3;
+
+const D: &str = "delete_face.rs";
+const T: &str = "issue_3218_defeature_limits.rs";
+const F: &str = "fillet_removal_check.rs";
+const X: &str = "issue_3093_extrusion_defeature.rs";
+
+// ---------------------------------------------------------------------------------------
+// Outcomes
+
+#[derive(Clone, Debug, PartialEq)]
+enum Out {
+    MatchTruth(String),
+    MatchPin(String),
+    Refused(String),
+    Differs(String),
+    Unsupported(String),
+}
+
+impl Out {
+    fn line(&self) -> String {
+        let (c, w) = match self {
+            Self::MatchTruth(w) => ("match-truth", w),
+            Self::MatchPin(w) => ("match-pin", w),
+            Self::Refused(w) => ("refused-by-name", w),
+            Self::Differs(w) => ("differs", w),
+            Self::Unsupported(w) => ("unsupported", w),
+        };
+        format!("{c} {}", if w.is_empty() { "-" } else { w })
+    }
+}
+
+type R<T> = Result<T, Out>;
+
+fn unsup(what: &str, e: impl core::fmt::Debug) -> Out {
+    let s = format!("{e:?}");
+    let s: String = s
+        .trim_matches('"')
+        .chars()
+        .take_while(|c| c.is_alphanumeric() || *c == '_')
+        .collect();
+    Out::Unsupported(format!("input_{what}_{s}"))
+}
+
+/// What the test's assertions say.
+#[derive(Clone, Default)]
+struct Want {
+    vol: Option<f64>,
+    area: Option<f64>,
+    faces: Option<usize>,
+    /// The pin refuses (an error is its assertion).
+    refuses: bool,
+    /// The values come from a control body, not a closed form.
+    control: bool,
+    /// The result is a sheet: the solid contract does not apply.
+    sheet: bool,
+    note: &'static str,
+}
+
+impl Want {
+    fn vol(v: f64) -> Self {
+        Self {
+            vol: Some(v),
+            ..Self::default()
+        }
+    }
+    fn refuses() -> Self {
+        Self {
+            refuses: true,
+            ..Self::default()
+        }
+    }
+    fn area(mut self, a: f64) -> Self {
+        self.area = Some(a);
+        self
+    }
+    fn faces(mut self, n: usize) -> Self {
+        self.faces = Some(n);
+        self
+    }
+    fn note(mut self, n: &'static str) -> Self {
+        self.note = n;
+        self
+    }
+}
+
+/// The error's stable name: its variant path, and for a gap that does not close, why.
+fn err_name(e: &LocalError) -> String {
+    let s = format!("{e:?}");
+    let mut out = String::new();
+    let mut cur = String::new();
+    for c in s.chars() {
+        if c.is_alphanumeric() || c == '_' {
+            cur.push(c);
+        } else {
+            if !cur.is_empty() {
+                if !out.is_empty() {
+                    out.push(':');
+                }
+                out.push_str(&cur);
+                cur.clear();
+            }
+            if c != '(' {
+                break;
+            }
+        }
+    }
+    if !cur.is_empty() {
+        if !out.is_empty() {
+            out.push(':');
+        }
+        out.push_str(&cur);
+    }
+    if let Some(i) = s.find("why: ") {
+        let why: String = s[i + 5..]
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .collect();
+        out.push(':');
+        out.push_str(&why);
+    }
+    out
+}
+
+fn judge(r: Result<Brep, LocalError>, w: &Want) -> Out {
+    match r {
+        Err(e) => {
+            let name = err_name(&e);
+            match e.kind() {
+                ErrorKind::Unsupported => Out::Unsupported(name),
+                ErrorKind::Refused if w.refuses => Out::Refused(name),
+                ErrorKind::Refused => Out::Differs(format!("refused_{name}")),
+                _ => Out::Differs(format!("error_{name}")),
+            }
+        }
+        Ok(b) => {
+            if w.refuses && w.vol.is_none() {
+                return Out::Differs("built_where_the_pin_refuses".to_owned());
+            }
+            if !w.sheet {
+                let doc = Document::default();
+                let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                if let Err(e) = scx_check::contract(&b, &mut cx, scx_check::Contacts::Refused) {
+                    return Out::Differs(format!("contract_{e:?}").replace(' ', "_"));
+                }
+            }
+            if let Some(v) = w.vol {
+                match volume(&b) {
+                    Ok(got) => {
+                        let rel = (got - v).abs() / v.abs().max(1.0);
+                        if rel > REL {
+                            return Out::Differs(format!("volume_{rel:.0e}"));
+                        }
+                    }
+                    Err(e) => return Out::Differs(format!("volume_{e}").replace(' ', "_")),
+                }
+            }
+            if let Some(a) = w.area {
+                match area(&b) {
+                    Ok(got) => {
+                        let rel = (got - a).abs() / a.abs().max(1.0);
+                        if rel > REL {
+                            return Out::Differs(format!("area_{rel:.0e}"));
+                        }
+                    }
+                    Err(e) => return Out::Differs(format!("area_{e}").replace(' ', "_")),
+                }
+            }
+            if let Some(n) = w.faces
+                && b.faces().len() != n
+            {
+                return Out::Differs(format!("faces_{}_not_{n}", b.faces().len()));
+            }
+            let note = w.note.to_owned();
+            if w.vol.is_some() && !w.control || w.area.is_some() && !w.control {
+                Out::MatchTruth(note)
+            } else {
+                Out::MatchPin(note)
+            }
+        }
+    }
+}
+
+fn volume(b: &Brep) -> Result<f64, String> {
+    let acc = scx_mass::RelAccuracy::new(ACCURACY).map_err(|e| e.to_string())?;
+    match scx_mass::volume(
+        b,
+        acc,
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    ) {
+        Ok(e) => Ok(e.value),
+        Err(_) => {
+            let enc = scx_mass::enclose_net_volume(b, 1e-3, &mut Budget::unlimited(), &Stop::new())
+                .map_err(|e| e.to_string())?;
+            Ok(0.5 * (enc.lo + enc.hi))
+        }
+    }
+}
+
+fn area(b: &Brep) -> Result<f64, String> {
+    let acc = scx_mass::RelAccuracy::new(ACCURACY).map_err(|e| e.to_string())?;
+    scx_mass::area(
+        b,
+        acc,
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .map(|e| e.value)
+    .map_err(|e| e.to_string())
+}
+
+fn delete(b: &Brep, faces: &[FaceId]) -> Result<Brep, LocalError> {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    scx_local::delete_faces(b, faces, &mut cx).map(|d| d.body)
+}
+
+// ---------------------------------------------------------------------------------------
+// Building
+
+fn mm(x: f64) -> Length {
+    Length::from_mm(x)
+}
+
+fn frame(o: [f64; 3], n: [f64; 3], x: [f64; 3]) -> Frame {
+    Frame::new(
+        Point3::new(o[0], o[1], o[2]),
+        Vec3::new(n[0], n[1], n[2]),
+        Vec3::new(x[0], x[1], x[2]),
+    )
+    .unwrap()
+}
+
+fn world(o: [f64; 3]) -> Frame {
+    frame(o, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0])
+}
+
+fn bx(lo: [f64; 3], d: [f64; 3]) -> Brep {
+    scx_make::block(&world(lo), d.map(mm), &Document::default())
+        .unwrap()
+        .body
+}
+
+fn cyl(base: [f64; 3], r: f64, h: f64) -> Brep {
+    scx_make::cylinder(&world(base), mm(r), mm(h), &Document::default())
+        .unwrap()
+        .body
+}
+
+fn ball(c: [f64; 3], r: f64) -> Brep {
+    scx_make::sphere(&world(c), mm(r), &Document::default())
+        .unwrap()
+        .body
+}
+
+fn op(a: &Brep, b: &Brep, o: BooleanOp) -> R<Brep> {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    boolean(a, b, o, &mut cx)
+        .map(|d| d.body)
+        .map_err(|e| unsup("boolean", e))
+}
+
+fn union(a: &Brep, b: &Brep) -> R<Brep> {
+    op(a, b, BooleanOp::Union)
+}
+
+fn minus(a: &Brep, b: &Brep) -> R<Brep> {
+    op(a, b, BooleanOp::Subtract)
+}
+
+fn p2(p: (f64, f64)) -> Point2 {
+    Point2::new(p.0, p.1)
+}
+
+fn ln(a: (f64, f64), b: (f64, f64)) -> Segment {
+    Segment::line(p2(a), p2(b))
+}
+
+/// An arc about `c` from `a` to `b`, counterclockwise when `fwd`.
+fn arc(c: (f64, f64), a: (f64, f64), b: (f64, f64), fwd: bool) -> Segment {
+    Segment::arc(
+        p2(c),
+        p2(a),
+        p2(b),
+        if fwd { Sense::Forward } else { Sense::Reversed },
+    )
+}
+
+/// The segments of the polygon through `pts` (the first point repeated last closes it), turned
+/// counterclockwise.
+fn poly(pts: &[(f64, f64)]) -> Vec<Segment> {
+    let mut v = pts.to_vec();
+    let s: f64 = v
+        .windows(2)
+        .map(|w| w[0].0 * w[1].1 - w[1].0 * w[0].1)
+        .sum();
+    if s < 0.0 {
+        v.reverse();
+    }
+    v.windows(2).map(|w| ln(w[0], w[1])).collect()
+}
+
+fn region(segs: Vec<Segment>) -> R<Region> {
+    Region::new(segs, vec![], Document::default().resolution()).map_err(|e| unsup("region", e))
+}
+
+/// The prism of a polygon in the plane of `fr`, from `a` to `b` along its normal.
+fn extruded(pts: &[(f64, f64)], fr: &Frame, a: f64, b: f64) -> R<Brep> {
+    let doc = Document::default();
+    scx_make::extrude(&region(poly(pts))?, fr, Span::new(mm(a), mm(b)), &doc)
+        .map(|m| m.body)
+        .map_err(|e| unsup("extrude", e))
+}
+
+/// A part turned about the world's z from its `(rho, z)` profile; the face of each segment.
+fn turned(segs: Vec<Segment>) -> R<(Brep, Vec<Option<FaceId>>)> {
+    let doc = Document::default();
+    let up = frame([0.0; 3], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+    let m = scx_make::revolve(&region(segs)?, &up, Turn::Full, &doc)
+        .map_err(|e| unsup("revolve", e))?;
+    let walls = m.faces.walls[0]
+        .iter()
+        .map(|w| match w {
+            Wall::Face(f) => Some(*f),
+            _ => None,
+        })
+        .collect();
+    Ok((m.body, walls))
+}
+
+fn wall(walls: &[Option<FaceId>], i: usize) -> FaceId {
+    walls[i].unwrap()
+}
+
+fn extent(b: &Brep, f: FaceId) -> ([f64; 3], [f64; 3]) {
+    let e = b.face(f).unwrap().bounding_box().unwrap();
+    let (lo, hi) = (e.min(), e.max());
+    ([lo.x, lo.y, lo.z], [hi.x, hi.y, hi.z])
+}
+
+fn faces_where(b: &Brep, pred: impl Fn([f64; 3], [f64; 3]) -> bool) -> Vec<FaceId> {
+    b.faces()
+        .filter(|f| {
+            f.bounding_box().is_some_and(|e| {
+                let (lo, hi) = (e.min(), e.max());
+                pred([lo.x, lo.y, lo.z], [hi.x, hi.y, hi.z])
+            })
+        })
+        .map(|f| f.id())
+        .collect()
+}
+
+/// The faces whose boxes lie inside the box `[a, b]`.
+fn faces_in(b: &Brep, a: [f64; 3], c: [f64; 3]) -> Vec<FaceId> {
+    faces_where(b, |lo, hi| {
+        (0..3).all(|i| lo[i] >= a[i] - SLACK && hi[i] <= c[i] + SLACK)
+    })
+}
+
+fn picked(fs: Vec<FaceId>, n: usize, what: &str) -> R<Vec<FaceId>> {
+    if fs.len() == n {
+        Ok(fs)
+    } else {
+        Err(Out::Unsupported(format!("input_{what}_{}_faces", fs.len())))
+    }
+}
+
+/// The edges whose start, middle and end points satisfy `f`.
+fn edges_where(b: &Brep, f: impl Fn([Point3; 3]) -> bool) -> Vec<scx_brep::EdgeId> {
+    b.edges()
+        .filter_map(|e| {
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                return None;
+            };
+            let (a, z) = (interval.min(), interval.max());
+            let pts = [a, 0.5 * (a + z), z].map(|t| curve.point(t));
+            f(pts).then_some(e.id())
+        })
+        .collect()
+}
+
+fn blended(b: &Brep, edges: &[scx_brep::EdgeId], size: Size, section: Section) -> R<Brep> {
+    let doc = Document::default();
+    let settings = Settings::new().with_budget(1_000_000_000);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let ask = BlendAsk {
+        edges: edges.to_vec(),
+        size,
+        section,
+    };
+    scx_blend::blend_with(b, &[ask], &BlendOptions::default(), &mut cx)
+        .map(|r| r.done.body)
+        .map_err(|e: InsertError| unsup("blend", e.name()))
+}
+
+fn round(b: &Brep, edges: &[scx_brep::EdgeId], r: f64) -> R<Brep> {
+    if edges.is_empty() {
+        return Err(Out::Unsupported("input_no_edges".to_owned()));
+    }
+    blended(b, edges, Size::Radius(mm(r)), Section::Circle)
+}
+
+fn chamfer(b: &Brep, edges: &[scx_brep::EdgeId], d: f64) -> R<Brep> {
+    if edges.is_empty() {
+        return Err(Out::Unsupported("input_no_edges".to_owned()));
+    }
+    blended(
+        b,
+        edges,
+        Size::Chamfer(scx_blend::Chamfer::Equal(mm(d))),
+        Section::Chord,
+    )
+}
+
+fn near(a: f64, b: f64) -> bool {
+    (a - b).abs() < 1e-7
+}
+
+// ---------------------------------------------------------------------------------------
+// Cases
+
+struct Case {
+    id: String,
+    run: Box<dyn Fn() -> Out + Send + Sync>,
+}
+
+fn case(cs: &mut Vec<Case>, id: String, f: impl Fn() -> R<Out> + Send + Sync + 'static) {
+    cs.push(Case {
+        id,
+        run: Box::new(move || f().unwrap_or_else(|o| o)),
+    });
+}
+
+fn skip(cs: &mut Vec<Case>, id: String, why: &'static str) {
+    cs.push(Case {
+        id,
+        run: Box::new(move || Out::Unsupported(format!("not-replayed-{why}"))),
+    });
+}
+
+/// Builds the body and picks the faces, deletes, and judges.
+fn run(
+    cs: &mut Vec<Case>,
+    id: String,
+    want: Want,
+    build: impl Fn() -> R<(Brep, Vec<FaceId>)> + Send + Sync + 'static,
+) {
+    case(cs, id, move || {
+        let (b, gone) = build()?;
+        Ok(judge(delete(&b, &gone), &want))
+    });
+}
+
+fn id(file: &str, test: &str, step: &str) -> String {
+    if step.is_empty() {
+        format!("{file}::{test}")
+    } else {
+        format!("{file}::{test}#{step}")
+    }
+}
+
+/// A shaft turned from `(rho, z)` points (counterclockwise), the groove's faces the ones in the
+/// band `7.5 < z < 12.5`.
+fn groove(pts: &[(f64, f64)]) -> R<(Brep, Vec<FaceId>)> {
+    let (b, _) = turned(poly(pts))?;
+    let g = faces_where(&b, |lo, hi| lo[2] > 7.5 && hi[2] < 12.5);
+    Ok((b, g))
+}
+
+const SQUARE: [(f64, f64); 9] = [
+    (0.0, 0.0),
+    (5.0, 0.0),
+    (5.0, 8.0),
+    (4.0, 8.0),
+    (4.0, 12.0),
+    (5.0, 12.0),
+    (5.0, 20.0),
+    (0.0, 20.0),
+    (0.0, 0.0),
+];
+
+fn deleted_cases(cs: &mut Vec<Case>) {
+    // hemisphere with its rim rounded r1: the tori meets the plane z = 0 and the sphere R5.
+    let rim_round = || -> R<(Brep, Vec<FaceId>)> {
+        let a = 15.0_f64.sqrt();
+        let t2 = (a * 1.25, 1.25);
+        let (b, w) = turned(vec![
+            ln((0.0, 0.0), (a, 0.0)),
+            arc((a, 1.0), (a, 0.0), t2, true),
+            arc((0.0, 0.0), t2, (0.0, 5.0), true),
+            ln((0.0, 5.0), (0.0, 0.0)),
+        ])?;
+        let f = wall(&w, 1);
+        Ok((b, vec![f]))
+    };
+    run(
+        cs,
+        id(
+            D,
+            "delete_split_rim_keeps_both_supports_and_records_their_sharp_meeting",
+            "",
+        ),
+        Want::vol(250.0 * PI / 3.0).note("revolved_no_seam_split"),
+        rim_round,
+    );
+
+    // The rounded housing: 12 edges rounded r3.
+    let housing = || -> R<(Brep, f64)> {
+        let (o, s, r) = ([11.0, -7.0, 4.0], [36.0, 29.0, 24.0], 3.0);
+        let block = bx(o, s);
+        let all = edges_where(&block, |_| true);
+        let rounded = round(&block, &all, r)?;
+        let v = volume(&rounded).map_err(|e| Out::Unsupported(format!("input_volume_{e}")))?;
+        Ok((rounded, v))
+    };
+    case(
+        cs,
+        id(
+            D,
+            "delete_one_round_or_its_ball_corner_on_a_rounded_housing",
+            "strip",
+        ),
+        move || {
+            let (o, s, r) = ([11.0, -7.0, 4.0], [36.0, 29.0, 24.0], 3.0);
+            let (input, _) = housing()?;
+            let block = bx(o, s);
+            let strip_y = o[1] + s[1] / 2.0;
+            let remaining = edges_where(&block, |p| {
+                !(near(p[1].x, o[0]) && near(p[1].z, o[2]) && near(p[1].y, strip_y))
+            });
+            let control = round(&block, &remaining, r)?;
+            let want = volume(&control).map_err(|e| Out::Unsupported(format!("input_{e}")))?;
+            let strip = picked(
+                faces_where(&input, |lo, hi| {
+                    lo[0] >= o[0] - SLACK
+                        && hi[0] <= o[0] + r + SLACK
+                        && lo[2] >= o[2] - SLACK
+                        && hi[2] <= o[2] + r + SLACK
+                        && hi[1] - lo[1] > 20.0
+                }),
+                1,
+                "strip",
+            )?;
+            let w = Want {
+                vol: Some(want),
+                faces: Some(control.faces().len()),
+                control: true,
+                ..Want::default()
+            };
+            Ok(judge(delete(&input, &strip), &w))
+        },
+    );
+    case(
+        cs,
+        id(
+            D,
+            "delete_one_round_or_its_ball_corner_on_a_rounded_housing",
+            "ball_corner",
+        ),
+        move || {
+            let (o, r) = ([11.0, -7.0, 4.0], 3.0);
+            let (input, v0) = housing()?;
+            let corner = picked(
+                faces_in(
+                    &input,
+                    [o[0] - 1.0, o[1] - 1.0, o[2] - 1.0],
+                    [o[0] + r + 3.0, o[1] + r + 3.0, o[2] + r + 3.0],
+                ),
+                1,
+                "corner",
+            )?;
+            let gained = r.powi(3) * (2.0 - 2.0_f64.sqrt() - PI / 6.0);
+            Ok(judge(delete(&input, &corner), &Want::vol(v0 + gained)))
+        },
+    );
+
+    // A planar cylinder cap: the wall's neighbour never closes it.
+    run(
+        cs,
+        id(
+            D,
+            "deleting_a_planar_cylinder_cap_explains_the_healing_limit",
+            "",
+        ),
+        Want::refuses(),
+        || {
+            let b = cyl([0.0; 3], 10.0, 20.0);
+            let cap = picked(faces_where(&b, |lo, _| lo[2] > 19.0), 1, "cap")?;
+            Ok((b, cap))
+        },
+    );
+
+    // Ball on a plate, the root round r1 deleted: 464 pi / 3 and 176 pi.
+    run(
+        cs,
+        id(
+            D,
+            "delete_step_ball_root_grows_its_spherical_support_back_to_the_plate",
+            "",
+        ),
+        Want::vol(464.0 * PI / 3.0)
+            .area(176.0 * PI)
+            .note("revolved_no_seam_split"),
+        || {
+            let (b, w) = turned(vec![
+                ln((0.0, -2.0), (8.0, -2.0)),
+                ln((8.0, -2.0), (8.0, 0.0)),
+                ln((8.0, 0.0), (4.0, 0.0)),
+                arc((4.0, 1.0), (4.0, 0.0), (3.0, 1.0), false),
+                arc((0.0, 1.0), (3.0, 1.0), (0.0, 4.0), true),
+                ln((0.0, 4.0), (0.0, -2.0)),
+            ])?;
+            Ok((b, vec![wall(&w, 3)]))
+        },
+    );
+
+    // The stepped block with rounded corners, a bore and the rim round across five faces.
+    run(
+        cs,
+        id(
+            D,
+            "delete_open_rim_of_step_block_keeps_the_unselected_bore",
+            "",
+        ),
+        Want::vol(8.0 * (240.0 - 2.0 * 9.0 * (1.0 - PI / 4.0) - PI * 1.5625)),
+        || {
+            let block = bx([0.0; 3], [20.0, 12.0, 8.0]);
+            let corners = edges_where(&block, |p| {
+                near(p[1].x, 20.0) && (near(p[1].y, 0.0) || near(p[1].y, 12.0)) && near(p[1].z, 4.0)
+            });
+            let b = round(&block, &corners, 3.0)?;
+            let drilled = minus(&b, &cyl([10.0, 6.0, -1.0], 1.25, 10.0))?;
+            let rim = edges_where(&drilled, |p| {
+                p.iter().all(|q| near(q.z, 8.0))
+                    && !p
+                        .iter()
+                        .all(|q| ((q.x - 10.0).hypot(q.y - 6.0) - 1.25).abs() < 1e-6)
+            });
+            let rounded = round(&drilled, &rim, 1.0)?;
+            let gone = picked(
+                faces_where(&rounded, |lo, hi| {
+                    lo[2] > 6.9
+                        && hi[2] < 8.0 + SLACK
+                        && hi[2] - lo[2] > 1e-6
+                        && hi[0] - lo[0] > 1.5
+                }),
+                5,
+                "rim_rounds",
+            )?;
+            Ok((rounded, gone))
+        },
+    );
+
+    // The ring groove on a shaft.
+    run(
+        cs,
+        id(
+            D,
+            "deleting_ring_groove_faces_restores_the_shaft_and_tracks_both_supports",
+            "",
+        ),
+        Want::vol(500.0 * PI).faces(3),
+        || groove(&SQUARE),
+    );
+
+    // A round between a post and a spherical cap (curved supports).
+    run(
+        cs,
+        id(
+            D,
+            "deleting_a_round_between_curved_supports_restores_the_sharp_rim",
+            "",
+        ),
+        Want::vol(340.0 * PI / 3.0).note("revolved_no_seam_split"),
+        || {
+            let s7 = 7.0_f64.sqrt();
+            let c = (3.0, 3.0 + s7);
+            let t1 = (4.0, 3.0 + s7);
+            let t2 = (3.75, 3.0 + 1.25 * s7);
+            let (b, w) = turned(vec![
+                ln((0.0, 0.0), (4.0, 0.0)),
+                ln((4.0, 0.0), t1),
+                arc(c, t1, t2, true),
+                arc((0.0, 3.0), t2, (0.0, 8.0), true),
+                ln((0.0, 8.0), (0.0, 0.0)),
+            ])?;
+            Ok((b, vec![wall(&w, 2)]))
+        },
+    );
+
+    // Four bottom edges rounded r2 on a 25 x 25 x 10 box: the four rounds go.
+    run(
+        cs,
+        id(D, "issue1557_delete_closed_fillet_ring_keeps_the_floor", ""),
+        Want::vol(6250.0).faces(6),
+        || {
+            let b = bx([0.0; 3], [25.0, 25.0, 10.0]);
+            let e = edges_where(&b, |p| p.iter().all(|q| near(q.z, 0.0)));
+            let rounded = round(&b, &e, 2.0)?;
+            let gone = picked(
+                faces_where(&rounded, |lo, hi| {
+                    hi[2] - lo[2] > 0.05 && hi[2] <= 2.0 + SLACK
+                }),
+                4,
+                "rounds",
+            )?;
+            Ok((rounded, gone))
+        },
+    );
+
+    // Fillet, chamfer, through hole, blind hole, boss, and the refusals.
+    let b40 = || bx([0.0; 3], [40.0, 30.0, 20.0]);
+    let top_edge = |b: &Brep| edges_where(b, |p| near(p[1].y, 30.0) && near(p[1].z, 20.0));
+    run(
+        cs,
+        id(D, "delete_fillet_chamfer_hole_and_boss_faces", "fillet"),
+        Want::vol(24000.0).faces(6),
+        move || {
+            let b = b40();
+            let r = round(&b, &top_edge(&b), 5.0)?;
+            let f = picked(
+                faces_in(&r, [-1.0, 25.0, 15.0], [41.0, 30.0, 20.0]),
+                1,
+                "round",
+            )?;
+            Ok((r, f))
+        },
+    );
+    run(
+        cs,
+        id(D, "delete_fillet_chamfer_hole_and_boss_faces", "chamfer"),
+        Want::vol(24000.0).faces(6),
+        move || {
+            let b = b40();
+            let r = chamfer(&b, &top_edge(&b), 4.0)?;
+            let f = picked(
+                faces_in(&r, [-1.0, 26.0, 16.0], [41.0, 30.0, 20.0]),
+                1,
+                "chamfer",
+            )?;
+            Ok((r, f))
+        },
+    );
+    let plate = || bx([0.0; 3], [40.0, 30.0, 10.0]);
+    run(
+        cs,
+        id(
+            D,
+            "delete_fillet_chamfer_hole_and_boss_faces",
+            "through_hole",
+        ),
+        Want::vol(12000.0),
+        move || {
+            let b = minus(&plate(), &cyl([20.0, 15.0, -1.0], 4.0, 12.0))?;
+            let f = faces_in(&b, [16.0, 11.0, -0.1], [24.0, 19.0, 10.1]);
+            Ok((b, f))
+        },
+    );
+    run(
+        cs,
+        id(D, "delete_fillet_chamfer_hole_and_boss_faces", "blind_hole"),
+        Want::vol(12000.0),
+        move || {
+            let b = minus(&plate(), &cyl([20.0, 15.0, 4.0], 3.0, 7.0))?;
+            let f = faces_in(&b, [17.0, 12.0, 3.9], [23.0, 18.0, 10.1]);
+            Ok((b, f))
+        },
+    );
+    run(
+        cs,
+        id(D, "delete_fillet_chamfer_hole_and_boss_faces", "boss"),
+        Want::vol(12000.0),
+        move || {
+            let b = union(&plate(), &cyl([10.0, 10.0, 10.0], 3.0, 5.0))?;
+            let f = faces_in(&b, [7.0, 7.0, 9.9], [13.0, 13.0, 15.1]);
+            Ok((b, f))
+        },
+    );
+    run(
+        cs,
+        id(
+            D,
+            "delete_fillet_chamfer_hole_and_boss_faces",
+            "curved_neighbour_refused",
+        ),
+        Want::refuses(),
+        move || {
+            let b = b40();
+            let r = round(&b, &top_edge(&b), 5.0)?;
+            let top = picked(
+                faces_where(&r, |lo, hi| {
+                    (lo[2] - 20.0).abs() < SLACK && (hi[2] - 20.0).abs() < SLACK && hi[1] < 26.0
+                }),
+                1,
+                "top",
+            )?;
+            Ok((r, top))
+        },
+    );
+    run(
+        cs,
+        id(
+            D,
+            "delete_fillet_chamfer_hole_and_boss_faces",
+            "one_box_face_refused",
+        ),
+        Want::refuses(),
+        move || {
+            let b = plate();
+            let top = picked(
+                faces_where(&b, |lo, _| (lo[2] - 10.0).abs() < SLACK),
+                1,
+                "top",
+            )?;
+            Ok((b, top))
+        },
+    );
+    run(
+        cs,
+        id(
+            D,
+            "delete_fillet_chamfer_hole_and_boss_faces",
+            "every_face_refused",
+        ),
+        Want::refuses(),
+        move || {
+            let b = plate();
+            let all = b.faces().map(|f| f.id()).collect();
+            Ok((b, all))
+        },
+    );
+
+    // The bevel between a plate and a ball.
+    let bevel = || -> R<(Brep, Vec<Option<FaceId>>)> {
+        turned(vec![
+            ln((0.0, -2.0), (8.0, -2.0)),
+            ln((8.0, -2.0), (8.0, 0.0)),
+            ln((8.0, 0.0), (4.0, 0.0)),
+            ln((4.0, 0.0), (3.0, 1.0)),
+            arc((0.0, 1.0), (3.0, 1.0), (0.0, 4.0), true),
+            ln((0.0, 4.0), (0.0, -2.0)),
+        ])
+    };
+    run(
+        cs,
+        id(
+            D,
+            "deleting_a_bevel_keeps_the_ball_and_plate_face_origins",
+            "",
+        ),
+        Want::vol(464.0 * PI / 3.0).faces(4),
+        move || {
+            let (b, w) = bevel()?;
+            Ok((b, vec![wall(&w, 3)]))
+        },
+    );
+    run(
+        cs,
+        id(
+            T,
+            "the_bevel_between_a_ball_and_a_plate_leaves_one_sharp_circle",
+            "no_cavity",
+        ),
+        Want::vol(464.0 * PI / 3.0).area(176.0 * PI).faces(4),
+        move || {
+            let (b, w) = bevel()?;
+            Ok((b, vec![wall(&w, 3)]))
+        },
+    );
+    for (r, z, name) in [
+        (0.1_f64, -1.0_f64, "cavity_r0.1_z-1"),
+        (0.1, -0.105, "cavity_r0.1_z-0.105"),
+    ] {
+        run(
+            cs,
+            id(
+                T,
+                "the_bevel_between_a_ball_and_a_plate_leaves_one_sharp_circle",
+                name,
+            ),
+            Want::vol((464.0 - 4.0 * r.powi(3)) * PI / 3.0).area((176.0 + 4.0 * r * r) * PI),
+            move || {
+                let (b, w) = bevel()?;
+                let cone = wall(&w, 3);
+                let b = minus(&b, &ball([3.4, 0.0, z], r))?;
+                // The cone face is the one face with the cone's box.
+                let _ = cone;
+                let g = picked(
+                    faces_where(&b, |lo, hi| {
+                        lo[0] >= -4.0 - SLACK
+                            && lo[2] >= -SLACK
+                            && hi[2] <= 1.0 + SLACK
+                            && hi[0] <= 4.0 + SLACK
+                            && lo[0] < -2.9
+                            && hi[2] - lo[2] > 0.9
+                    }),
+                    1,
+                    "bevel",
+                )?;
+                Ok((b, g))
+            },
+        );
+    }
+    for (z, name) in [
+        (-0.1_f64, "cavity_z-0.1"),
+        (0.0, "cavity_z0"),
+        (0.25, "cavity_z0.25"),
+    ] {
+        run(
+            cs,
+            id(
+                T,
+                "a_cavity_in_the_removed_bevel_keeps_the_original_body",
+                name,
+            ),
+            Want::refuses(),
+            move || {
+                let (b, _) = bevel()?;
+                let b = minus(&b, &ball([3.4, 0.0, z], 0.1))?;
+                let g = picked(
+                    faces_where(&b, |lo, hi| {
+                        lo[0] < -2.9
+                            && lo[0] >= -4.0 - SLACK
+                            && lo[2] >= -SLACK
+                            && hi[2] <= 1.0 + SLACK
+                            && hi[2] - lo[2] > 0.9
+                    }),
+                    1,
+                    "bevel",
+                )?;
+                Ok((b, g))
+            },
+        );
+    }
+    skip(
+        cs,
+        id(
+            T,
+            "a_cavity_in_the_removed_bevel_keeps_the_original_body",
+            "turned_cavity_sphere",
+        ),
+        "transform_to_turn_the_cavity_sphere",
+    );
+
+    // V notch, V groove, two surfaces, sheet, two grooves, ridge, tube.
+    let block = || bx([0.0; 3], [40.0, 20.0, 10.0]);
+    let notch = move || -> R<(Brep, Vec<FaceId>)> {
+        let wedge = extruded(
+            &[(14.0, -1.0), (26.0, -1.0), (20.0, 5.0), (14.0, -1.0)],
+            &world([0.0, 0.0, -1.0]),
+            0.0,
+            12.0,
+        )?;
+        let b = minus(&block(), &wedge)?;
+        let sides = faces_where(&b, |lo, hi| {
+            lo[0] >= 15.0 - SLACK
+                && hi[0] <= 25.0 + SLACK
+                && hi[1] <= 5.0 + SLACK
+                && hi[2] - lo[2] > 9.0
+        });
+        Ok((b, sides))
+    };
+    run(
+        cs,
+        id(
+            D,
+            "deleting_a_v_notch_or_groove_extends_the_plane_across_it",
+            "notch",
+        ),
+        Want::vol(8000.0).faces(6),
+        notch,
+    );
+    run(
+        cs,
+        id(
+            D,
+            "deleting_a_v_notch_or_groove_extends_the_plane_across_it",
+            "groove",
+        ),
+        Want::vol(8000.0).faces(6),
+        move || {
+            let cutter = extruded(
+                &[(4.0, 11.0), (16.0, 11.0), (10.0, 5.0), (4.0, 11.0)],
+                &frame([-1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+                0.0,
+                42.0,
+            )?;
+            let b = minus(&block(), &cutter)?;
+            let walls = faces_where(&b, |lo, hi| {
+                hi[0] - lo[0] > 39.0
+                    && lo[2] >= 5.0 - SLACK
+                    && hi[2] - lo[2] > 1e-6
+                    && hi[1] > 4.0
+                    && lo[1] > 4.0 - SLACK
+                    && hi[1] < 16.0
+            });
+            Ok((b, walls))
+        },
+    );
+    run(
+        cs,
+        id(
+            D,
+            "filling_across_faces_on_two_surfaces_remakes_their_pcurves",
+            "",
+        ),
+        Want::vol(8000.0).faces(6).note("halves_unrotated"),
+        || {
+            let wedge = extruded(
+                &[(14.0, -1.0), (26.0, -1.0), (20.0, 5.0), (14.0, -1.0)],
+                &world([0.0, 0.0, -1.0]),
+                0.0,
+                12.0,
+            )?;
+            let left = minus(&bx([0.0; 3], [20.0, 20.0, 10.0]), &wedge)?;
+            let right = minus(&bx([20.0, 0.0, 0.0], [20.0, 20.0, 10.0]), &wedge)?;
+            let b = union(&left, &right)?;
+            let sides = faces_where(&b, |lo, hi| {
+                lo[0] >= 15.0 - SLACK
+                    && hi[0] <= 25.0 + SLACK
+                    && hi[1] <= 5.0 + SLACK
+                    && hi[2] - lo[2] > 9.0
+            });
+            Ok((b, sides))
+        },
+    );
+    case(
+        cs,
+        id(D, "deleting_on_a_sheet_leaves_its_free_boundary_open", ""),
+        || {
+            let plate = bx([0.0; 3], [40.0, 20.0, 10.0]);
+            let e = edges_where(&plate, |p| near(p[1].y, 0.0) && near(p[1].z, 0.0));
+            let cham = chamfer(&plate, &e, 2.0)?;
+            let top = picked(
+                faces_where(&cham, |lo, _| (lo[2] - 10.0).abs() < SLACK),
+                1,
+                "top",
+            )?;
+            let doc = Document::default();
+            let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let open = scx_local::remove_faces(&cham, &top, &mut cx)
+                .map_err(|e| Out::Unsupported(format!("input_remove_{}", err_name(&e))))?;
+            let sheet = open.done.body;
+            let bevel = picked(
+                faces_in(&sheet, [-1.0, 0.0, 0.0], [41.0, 2.0, 2.0])
+                    .into_iter()
+                    .filter(|f| {
+                        let (lo, hi) = extent(&sheet, *f);
+                        hi[0] - lo[0] > 39.0 && hi[1] - lo[1] > 1.0 && hi[2] - lo[2] > 1.0
+                    })
+                    .collect(),
+                1,
+                "bevel",
+            )?;
+            let w = Want {
+                faces: Some(5),
+                sheet: true,
+                ..Want::default()
+            };
+            Ok(judge(delete(&sheet, &bevel), &w))
+        },
+    );
+    run(
+        cs,
+        id(D, "two_grooves_beside_one_strip_both_fill", ""),
+        Want::vol(12000.0).faces(6),
+        || {
+            let block = bx([0.0; 3], [40.0, 30.0, 10.0]);
+            let fr = frame([-1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+            let g1 = extruded(
+                &[(3.0, 11.0), (13.0, 11.0), (8.0, 6.0), (3.0, 11.0)],
+                &fr,
+                0.0,
+                42.0,
+            )?;
+            let g2 = extruded(
+                &[(17.0, 11.0), (27.0, 11.0), (22.0, 6.0), (17.0, 11.0)],
+                &fr,
+                0.0,
+                42.0,
+            )?;
+            let b = minus(&minus(&block, &g1)?, &g2)?;
+            // The four walls, each 4 high: a face box carries the zone, so a top piece's box
+            // has a small height too and must not pass for a wall.
+            let walls = picked(
+                faces_where(&b, |lo, hi| {
+                    hi[0] - lo[0] > 39.0
+                        && lo[2] >= 6.0 - SLACK
+                        && hi[2] - lo[2] > 1.0
+                        && hi[2] <= 10.0 + SLACK
+                }),
+                4,
+                "walls",
+            )?;
+            Ok((b, walls))
+        },
+    );
+    run(
+        cs,
+        id(D, "delete_a_round_ending_on_a_ridge", ""),
+        Want::vol(37.0 * 26.0 / 2.0 * 50.0 + 20.0 * 5.0 * 26.0),
+        || {
+            // The wedge: x <= 0, z >= 0, under the slope from (0, 26) to (-37, 0); y -40..10.
+            let fr = frame([0.0, -40.0, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]);
+            let wedge = extruded(
+                &[(0.0, 0.0), (-37.0, 0.0), (0.0, -26.0), (0.0, 0.0)],
+                &fr,
+                0.0,
+                50.0,
+            )?;
+            let ribbed = union(&wedge, &bx([0.0, -22.5, 0.0], [20.0, 5.0, 26.0]))?;
+            let e = edges_where(&ribbed, |p| {
+                near(p[1].x, 0.0) && near(p[1].y, -22.5) && near(p[1].z, 13.0)
+            });
+            let rounded = round(&ribbed, &e, 2.0)?;
+            let g = picked(
+                faces_in(&rounded, [-0.1, -24.6, -0.1], [2.1, -22.4, 26.1]),
+                1,
+                "round",
+            )?;
+            Ok((rounded, g))
+        },
+    );
+    run(
+        cs,
+        id(D, "unclosable_gap_refusal_omits_internal_brep_text", ""),
+        Want::refuses(),
+        || {
+            let tube = minus(
+                &cyl([0.0; 3], 10.0, 20.0),
+                &cyl([0.0, 0.0, -1.0], 6.0, 22.0),
+            )?;
+            let w = picked(
+                faces_where(&tube, |lo, hi| hi[0] - lo[0] > 19.0 && hi[2] - lo[2] > 19.0),
+                1,
+                "outer_wall",
+            )?;
+            Ok((tube, w))
+        },
+    );
+    skip(
+        cs,
+        id(
+            D,
+            "filling_across_faces_on_two_surfaces_remakes_their_pcurves",
+            "pcurve_agreement",
+        ),
+        "record_agreement_check_is_the_pin_internal",
+    );
+}
+
+fn limits_cases(cs: &mut Vec<Case>) {
+    // The groove family: revolved shafts, the faces of z in (7.5, 12.5) deleted.
+    for (name, pts, vol) in [
+        ("square", SQUARE.to_vec(), 500.0 * PI),
+        (
+            "vee",
+            vec![
+                (0.0, 0.0),
+                (5.0, 0.0),
+                (5.0, 8.0),
+                (4.0, 10.0),
+                (5.0, 12.0),
+                (5.0, 20.0),
+                (0.0, 20.0),
+                (0.0, 0.0),
+            ],
+            500.0 * PI,
+        ),
+        (
+            "tapered",
+            vec![
+                (0.0, 0.0),
+                (5.0, 0.0),
+                (5.8, 8.0),
+                (4.8, 8.0),
+                (5.2, 12.0),
+                (6.2, 12.0),
+                (7.0, 20.0),
+                (0.0, 20.0),
+                (0.0, 0.0),
+            ],
+            PI * 20.0 / 3.0 * (25.0 + 35.0 + 49.0),
+        ),
+        (
+            "bore",
+            vec![
+                (7.0, 0.0),
+                (3.0, 0.0),
+                (3.0, 8.0),
+                (4.0, 8.0),
+                (4.0, 12.0),
+                (3.0, 12.0),
+                (3.0, 20.0),
+                (7.0, 20.0),
+                (7.0, 0.0),
+            ],
+            PI * 20.0 * (49.0 - 9.0),
+        ),
+    ] {
+        run(
+            cs,
+            id(
+                T,
+                "both_circles_bound_one_wall_on_a_shaft_frustum_or_bore",
+                name,
+            ),
+            Want::vol(vol).faces(if name == "bore" { 4 } else { 3 }),
+            move || groove(&pts),
+        );
+    }
+    run(
+        cs,
+        id(
+            T,
+            "both_circles_bound_one_wall_on_a_shaft_frustum_or_bore",
+            "round",
+        ),
+        Want::vol(500.0 * PI).faces(3),
+        || {
+            let (b, _) = turned(vec![
+                ln((0.0, 0.0), (5.0, 0.0)),
+                ln((5.0, 0.0), (5.0, 8.0)),
+                arc((5.0, 10.0), (5.0, 8.0), (5.0, 12.0), false),
+                ln((5.0, 12.0), (5.0, 20.0)),
+                ln((5.0, 20.0), (0.0, 20.0)),
+                ln((0.0, 20.0), (0.0, 0.0)),
+            ])?;
+            let g = faces_where(&b, |lo, hi| lo[2] > 7.5 && hi[2] < 12.5);
+            Ok((b, g))
+        },
+    );
+    run(
+        cs,
+        id(
+            T,
+            "cylinder_and_cone_continue_to_the_circle_where_they_meet",
+            "",
+        ),
+        Want::vol(PI * (250.0 + 10.0 / 3.0 * (25.0 + 37.5 + 56.25))).faces(4),
+        || {
+            groove(&[
+                (0.0, 0.0),
+                (5.0, 0.0),
+                (5.0, 8.0),
+                (4.0, 8.0),
+                (4.0, 12.0),
+                (5.5, 12.0),
+                (7.5, 20.0),
+                (0.0, 20.0),
+                (0.0, 0.0),
+            ])
+        },
+    );
+    run(
+        cs,
+        id(
+            T,
+            "supports_that_cannot_reach_each_other_leave_the_groove_unchanged",
+            "unequal_radii",
+        ),
+        Want::refuses(),
+        || {
+            groove(&[
+                (0.0, 0.0),
+                (5.0, 0.0),
+                (5.0, 8.0),
+                (4.0, 8.0),
+                (4.0, 12.0),
+                (6.0, 12.0),
+                (6.0, 20.0),
+                (0.0, 20.0),
+                (0.0, 0.0),
+            ])
+        },
+    );
+    for step in ["reach_0.25_0.25", "reach_0.25_1.25", "reach_taper"] {
+        skip(
+            cs,
+            id(
+                T,
+                "supports_that_cannot_reach_each_other_leave_the_groove_unchanged",
+                step,
+            ),
+            "extension_reach_option_and_sufficient_reach_report",
+        );
+    }
+    // The step groove (blocked) and the independent square groove.
+    let stepped = [
+        (0.0, 0.0),
+        (5.0, 0.0),
+        (5.0, 8.0),
+        (4.0, 8.0),
+        (4.0, 12.0),
+        (6.0, 12.0),
+        (6.0, 15.0),
+        (5.0, 15.0),
+        (5.0, 17.0),
+        (6.0, 17.0),
+        (6.0, 20.0),
+        (0.0, 20.0),
+        (0.0, 0.0),
+    ];
+    run(
+        cs,
+        id(
+            T,
+            "a_refused_step_groove_still_allows_the_independent_square_groove_in_either_order",
+            "blocked_alone",
+        ),
+        Want::refuses(),
+        move || groove(&stepped),
+    );
+    run(
+        cs,
+        id(
+            T,
+            "a_refused_step_groove_still_allows_the_independent_square_groove_in_either_order",
+            "free_alone",
+        ),
+        Want::vol(PI * (8.0 * 25.0 + 4.0 * 16.0 + 8.0 * 36.0)),
+        move || {
+            let (b, _) = turned(poly(&stepped))?;
+            let g = faces_where(&b, |lo, hi| lo[2] > 14.5 && hi[2] < 17.5);
+            Ok((b, g))
+        },
+    );
+    // The sleeve with its inward lip.
+    let sleeve = [
+        (0.0, 0.0),
+        (8.0, 0.0),
+        (8.0, 11.0),
+        (4.5, 11.0),
+        (4.5, 10.0),
+        (7.0, 10.0),
+        (7.0, 1.0),
+        (5.0, 1.0),
+        (5.0, 8.0),
+        (4.0, 8.0),
+        (4.0, 12.0),
+        (5.0, 12.0),
+        (5.0, 15.0),
+        (4.0, 15.0),
+        (4.0, 17.0),
+        (5.0, 17.0),
+        (5.0, 20.0),
+        (0.0, 20.0),
+        (0.0, 0.0),
+    ];
+    run(
+        cs,
+        id(
+            T,
+            "a_sleeve_blocks_one_groove_and_the_other_still_comes_off",
+            "blocked_alone",
+        ),
+        Want::refuses(),
+        move || {
+            let (b, _) = turned(poly(&sleeve))?;
+            let g = faces_where(&b, |lo, hi| {
+                lo[2] > 7.5 && hi[2] < 12.5 && lo[0] > -5.1 && hi[0] < 5.1 && hi[2] - lo[2] >= 0.0
+            })
+            .into_iter()
+            .filter(|f| extent(&b, *f).1[0] < 5.1)
+            .collect();
+            Ok((b, g))
+        },
+    );
+    run(
+        cs,
+        id(
+            T,
+            "a_sleeve_blocks_one_groove_and_the_other_still_comes_off",
+            "free_alone",
+        ),
+        Want::vol(PI * (500.0 - 4.0 * 9.0 + 39.0 + 9.0 * 15.0 + (64.0 - 4.5 * 4.5))),
+        move || {
+            let (b, _) = turned(poly(&sleeve))?;
+            let g = faces_where(&b, |lo, hi| lo[2] > 14.5 && hi[2] < 17.5);
+            Ok((b, g))
+        },
+    );
+    // A ball inside the missing material.
+    run(
+        cs,
+        id(
+            T,
+            "a_ball_wholly_inside_the_missing_material_keeps_its_region",
+            "",
+        ),
+        Want::refuses(),
+        || {
+            let (shaft, _) = turned(poly(&SQUARE))?;
+            let b = union(&shaft, &ball([4.5, 0.0, 10.0], 0.2))?;
+            let g = faces_where(&b, |lo, hi| {
+                lo[2] > 7.5 && hi[2] < 12.5 && hi[0] - lo[0] > 1.0
+            });
+            Ok((b, g))
+        },
+    );
+    // The through hole in a plate: the two caps fill separately.
+    run(
+        cs,
+        id(
+            T,
+            "the_two_caps_of_a_through_hole_fill_the_plate_separately",
+            "",
+        ),
+        Want::vol(6000.0).area(3100.0).faces(6),
+        || {
+            let b = minus(
+                &bx([0.0; 3], [40.0, 30.0, 5.0]),
+                &cyl([20.0, 15.0, -1.0], 5.0, 7.0),
+            )?;
+            let g = faces_in(&b, [15.0, 10.0, -0.1], [25.0, 20.0, 5.1]);
+            Ok((b, g))
+        },
+    );
+    // The rib: the coplanar shoulders.
+    let rib = || -> R<(Brep, Vec<FaceId>)> {
+        let b = extruded(
+            &[
+                (-5.0, 0.0),
+                (5.0, 0.0),
+                (5.0, 3.0),
+                (1.0, 3.0),
+                (1.0, 4.0),
+                (-1.0, 4.0),
+                (-1.0, 3.0),
+                (-5.0, 3.0),
+                (-5.0, 0.0),
+            ],
+            &world([0.0; 3]),
+            0.0,
+            10.0,
+        )?;
+        let g = faces_where(&b, |lo, hi| 0.5 * (lo[1] + hi[1]) > 3.25);
+        Ok((b, g))
+    };
+    for step in ["reach_0.5", "reach_1.0"] {
+        run(
+            cs,
+            id(
+                T,
+                "rib_shoulders_that_just_meet_leave_the_patch_open_at_a_tangent_edge",
+                step,
+            ),
+            Want {
+                vol: Some(300.0),
+                refuses: true,
+                note: "pin_refuses_the_reach_scx_builds_the_slab",
+                ..Want::default()
+            },
+            rib,
+        );
+    }
+    // Files in the pin's native format, and the feature executive's options.
+    for (t, why) in [
+        (
+            "a_planar_cap_on_a_cylinder_fillet_s_loop_is_refused_as_not_planar",
+            "input_is_box_with_large_fillet_smb",
+        ),
+        (
+            "a_not_planar_refusal_keeps_its_construction_failure",
+            "input_is_box_with_large_fillet_smb",
+        ),
+        (
+            "an_extension_by_nothing_is_refused_as_the_extension_s",
+            "input_is_box_with_large_fillet_smb",
+        ),
+        (
+            "a_box_face_is_refused_as_not_enclosed",
+            "input_is_box_with_large_fillet_smb",
+        ),
+        (
+            "an_extension_within_the_loop_s_tolerance_is_refused_naming_the_identity_radius",
+            "input_is_box_with_large_fillet_smb",
+        ),
+        (
+            "the_identity_radius_brackets_where_the_patch_starts_to_build",
+            "input_is_box_with_large_fillet_smb",
+        ),
+        (
+            "a_kept_feature_names_its_limit",
+            "input_is_cyl_on_box_w_fillet_smb",
+        ),
+        (
+            "a_fillet_ending_on_a_tangent_fillet_comes_off_to_the_rolling_ball_body",
+            "input_is_fillet1019_smb",
+        ),
+        (
+            "a_top_fillet_ending_on_a_tangent_fillet_comes_off_to_the_rolling_ball_body",
+            "input_is_fillet1019_smb",
+        ),
+        (
+            "a_feature_per_fillet_of_fillet1019_takes_off_the_bottom_fillet",
+            "input_is_fillet1019_smb",
+        ),
+        (
+            "the_three_rounds_of_fillet1019_as_one_feature_leave_the_frustum",
+            "input_is_fillet1019_smb",
+        ),
+    ] {
+        skip(cs, id(T, t, ""), why);
+    }
+}
+
+/// A part's round faces of radius 1 near the plane `z`: the faces whose boxes span at most one
+/// diameter in z and end at or reach `z`.
+fn round_faces(b: &Brep, z: f64) -> Vec<FaceId> {
+    faces_where(b, |lo, hi| {
+        hi[2] - lo[2] > 0.05 && hi[2] - lo[2] <= 2.0 && lo[2] >= z - 1.0 - SLACK && hi[2] <= z + 1.5
+    })
+}
+
+fn ring_round(b: &Brep, r: f64, z: f64) -> R<Brep> {
+    let e = edges_where(b, |p| {
+        p.iter()
+            .all(|q| near(q.z, z) && ((q.x.hypot(q.y)) - r).abs() < 1e-7)
+    });
+    round(b, &e, 1.0)
+}
+
+fn removal_cases(cs: &mut Vec<Case>) {
+    run(
+        cs,
+        id(F, "removing_a_four_sided_round_leaves_a_clean_brep", ""),
+        Want::vol(8000.0).faces(6),
+        || {
+            let b = bx([0.0; 3], [20.0; 3]);
+            let e = edges_where(&b, |p| p.iter().all(|q| near(q.y, 0.0) && near(q.z, 20.0)));
+            let r = round(&b, &e, 2.0)?;
+            let g = picked(
+                faces_in(&r, [-1.0, 0.0, 18.0], [21.0, 2.0, 20.0]),
+                1,
+                "round",
+            )?;
+            Ok((r, g))
+        },
+    );
+    // The split-ring cases: a round r1 on the rim circle, then removed.
+    let cap = |cz: f64, bottom: f64| -> R<Brep> {
+        let s = ball([0.0, 0.0, cz], 5.0);
+        let clip = bx([-6.0, -6.0, bottom], [12.0, 12.0, 6.0]);
+        op(&s, &clip, BooleanOp::Intersect)
+    };
+    let ring = |b: Brep, r: f64, z: f64| -> R<(Brep, Vec<FaceId>)> {
+        let rounded = ring_round(&b, r, z)?;
+        let g = round_faces(&rounded, z);
+        if g.is_empty() {
+            return Err(Out::Unsupported("input_no_round_faces".to_owned()));
+        }
+        Ok((rounded, g))
+    };
+    run(
+        cs,
+        id(F, "removes_a_split_toroidal_round_from_a_hemisphere", ""),
+        Want::vol(250.0 * PI / 3.0).area(75.0 * PI),
+        move || ring(cap(0.0, 0.0)?, 5.0, 0.0),
+    );
+    run(
+        cs,
+        id(
+            F,
+            "removes_a_concave_split_round_from_a_ball_on_a_plate",
+            "",
+        ),
+        Want::vol(464.0 * PI / 3.0).area(176.0 * PI),
+        move || {
+            let b = union(
+                &cyl([0.0, 0.0, -2.0], 8.0, 2.0),
+                &ball([0.0, 0.0, 1.0], 3.0),
+            )?;
+            ring(b, 8.0_f64.sqrt(), 0.0)
+        },
+    );
+    run(
+        cs,
+        id(
+            F,
+            "removes_the_round_between_a_post_and_a_turned_spherical_cap",
+            "",
+        ),
+        Want::vol(340.0 * PI / 3.0).area(84.0 * PI).note("unturned"),
+        move || {
+            let b = union(&cyl([0.0; 3], 4.0, 6.0), &cap(3.0, 6.0)?)?;
+            ring(b, 4.0, 6.0)
+        },
+    );
+    run(
+        cs,
+        id(F, "removes_the_round_between_two_turned_frustums", ""),
+        Want::vol(352.0 * PI / 3.0)
+            .area((48.0 + 16.0 * 5.0_f64.sqrt()) * PI)
+            .note("unturned"),
+        move || {
+            let cone = |z: f64, r: [f64; 2]| {
+                scx_make::cone(
+                    &world([0.0, 0.0, z]),
+                    r.map(mm),
+                    mm(4.0),
+                    &Document::default(),
+                )
+                .map(|m| m.body)
+                .map_err(|e| unsup("cone", e))
+            };
+            let b = union(&cone(0.0, [3.0, 5.0])?, &cone(4.0, [5.0, 2.0])?)?;
+            ring(b, 5.0, 4.0)
+        },
+    );
+    run(
+        cs,
+        id(
+            F,
+            "removes_the_round_between_a_post_and_a_turned_frustum",
+            "",
+        ),
+        Want::vol(202.0 * PI).area(124.0 * PI).note("unturned"),
+        move || {
+            let c = scx_make::cone(
+                &world([0.0, 0.0, 6.0]),
+                [mm(5.0), mm(2.0)],
+                mm(4.0),
+                &Document::default(),
+            )
+            .map(|m| m.body)
+            .map_err(|e| unsup("cone", e))?;
+            ring(union(&cyl([0.0; 3], 5.0, 6.0), &c)?, 5.0, 6.0)
+        },
+    );
+    // The rounded block: vertical edges r3, then the top rim r1.
+    let rounded_block = || -> R<Brep> {
+        let b = bx([0.0; 3], [20.0, 12.0, 8.0]);
+        let v = edges_where(&b, |p| (p[0].z - p[2].z).abs() > 7.9);
+        let b = round(&b, &v, 3.0)?;
+        let top = edges_where(&b, |p| p.iter().all(|q| near(q.z, 8.0)));
+        round(&b, &top, 1.0)
+    };
+    run(
+        cs,
+        id(
+            F,
+            "removes_the_eight_top_rim_rounds_and_keeps_all_four_upright_rounds",
+            "",
+        ),
+        Want::vol(8.0 * (204.0 + 9.0 * PI)).area(728.0 + 66.0 * PI),
+        move || {
+            let b = rounded_block()?;
+            let g = picked(round_faces(&b, 8.0), 8, "rim_rounds")?;
+            Ok((b, g))
+        },
+    );
+    run(
+        cs,
+        id(
+            F,
+            "removes_an_open_chain_between_two_ends_on_a_section_plane",
+            "",
+        ),
+        Want::vol(4.0 * (204.0 + 9.0 * PI)).area(524.0 + 33.0 * PI),
+        move || {
+            let b = rounded_block()?;
+            let half = bx([-1.0, -1.0, -1.0], [22.0, 7.0, 10.0]);
+            let cut = op(&b, &half, BooleanOp::Intersect)?;
+            let g = picked(round_faces(&cut, 8.0), 5, "rim_rounds")?;
+            Ok((cut, g))
+        },
+    );
+    for (step, kind) in [("empty", 0), ("seven_of_eight", 1), ("repeated", 2)] {
+        case(
+            cs,
+            id(
+                F,
+                "incomplete_and_repeated_selections_leave_the_rounded_block_intact",
+                step,
+            ),
+            move || {
+                let b = rounded_block()?;
+                let rim = picked(round_faces(&b, 8.0), 8, "rim_rounds")?;
+                let sel: Vec<FaceId> = match kind {
+                    0 => vec![],
+                    1 => rim[..7].to_vec(),
+                    _ => {
+                        let mut v = rim.clone();
+                        v.push(rim[0]);
+                        v
+                    }
+                };
+                // The pin's assertion: an error and the block intact.
+                Ok(judge(delete(&b, &sel), &Want::refuses()))
+            },
+        );
+    }
+    for (t, why) in [
+        (
+            "both_sides_of_a_sharp_rail_keep_the_tighter_source_tolerance",
+            "edge_tolerance_bookkeeping",
+        ),
+        (
+            "a_sharp_rail_trim_without_a_certificate_restores_the_original_rails",
+            "rail_trim_certificate_internal",
+        ),
+        (
+            "a_valid_tolerance_on_one_round_cannot_mask_an_invalid_neighbour",
+            "check_level_tolerance_internal",
+        ),
+        (
+            "observers_see_only_committed_fillet_removals",
+            "pin_observer_api_no_scx_counterpart",
+        ),
+    ] {
+        skip(cs, id(F, t, ""), why);
+    }
+}
+
+fn extrusion_cases(cs: &mut Vec<Case>) {
+    for t in [
+        "an_extension_by_whole_mirrors_has_no_sliver_span",
+        "the_extrusion_defeatures_to_the_same_solid_at_any_reach",
+        "a_feature_whose_cap_cannot_be_built_is_kept_and_named",
+        "a_feature_that_cannot_be_partitioned_refuses_the_call_and_leaves_the_base",
+        "a_cancelled_defeature_leaves_the_base",
+    ] {
+        skip(cs, id(X, t, ""), "input_is_defeature_extrusion_smb");
+    }
+}
+
+fn all_cases() -> Vec<Case> {
+    let mut cs = Vec::new();
+    deleted_cases(&mut cs);
+    limits_cases(&mut cs);
+    removal_cases(&mut cs);
+    extrusion_cases(&mut cs);
+    cs.sort_by(|a, b| a.id.cmp(&b.id));
+    cs
+}
+
+fn guarded(f: &(dyn Fn() -> Out + Send + Sync)) -> Out {
+    match catch_unwind(AssertUnwindSafe(f)) {
+        Ok(o) => o,
+        Err(_) => Out::Differs("panic".to_owned()),
+    }
+}
+
+#[test]
+fn defeature_replay_count() {
+    let only = std::env::var("SCX_DEFEATURE_REPLAY_ONLY").ok();
+    let cs: Vec<Case> = all_cases()
+        .into_iter()
+        .filter(|c| only.as_deref().is_none_or(|f| c.id.contains(f)))
+        .collect();
+    let rows: Vec<(String, Out)> = std::thread::scope(|s| {
+        let hs: Vec<_> = cs
+            .iter()
+            .map(|c| {
+                std::thread::Builder::new()
+                    .stack_size(64 << 20)
+                    .spawn_scoped(s, || (c.id.clone(), guarded(&*c.run)))
+                    .unwrap()
+            })
+            .collect();
+        hs.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    let text: String = rows
+        .iter()
+        .map(|(id, o)| format!("{id} {}\n", o.line()))
+        .collect();
+    let mut tally: BTreeMap<String, usize> = BTreeMap::new();
+    for (_, o) in &rows {
+        *tally
+            .entry(o.line().split(' ').next().unwrap_or("").to_owned())
+            .or_default() += 1;
+    }
+    println!("defeature replay: {} cases {tally:?}", rows.len());
+    if only.is_some() {
+        print!("{text}");
+        return;
+    }
+    if std::env::var(BLESS).is_ok() {
+        std::fs::write(COUNT_FILE, &text).unwrap();
+        return;
+    }
+    let was: BTreeMap<&str, &str> = COUNT.lines().filter_map(|l| l.split_once(' ')).collect();
+    let mut bad = Vec::new();
+    for (id, o) in &rows {
+        let now = o.line();
+        match was.get(id.as_str()) {
+            None => bad.push(format!("{id}: not in the count file ({now})")),
+            Some(w) if **w != now => bad.push(format!("{id}: was {w}, now {now}")),
+            _ => {}
+        }
+    }
+    for id in was.keys() {
+        if !rows.iter().any(|(i, _)| i == id) {
+            bad.push(format!("{id}: recorded but not run"));
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
