@@ -24,7 +24,6 @@ scx-surface = { path = "../scx-surface" }
 [dev-dependencies]
 scx-boolean = { path = "../scx-boolean" }
 scx-check = { path = "../scx-check" }
-scx-make = { path = "../scx-make" }
 scx-testkit = { path = "../scx-testkit", features = ["bodies"] }
 
 [lints]

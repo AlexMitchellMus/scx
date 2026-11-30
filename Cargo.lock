@@ -1000,7 +1000,6 @@ dependencies = [
  "scx-brep",
  "scx-check",
  "scx-curve",
- "scx-make",
  "scx-mass",
  "scx-num",
  "scx-nurbs",

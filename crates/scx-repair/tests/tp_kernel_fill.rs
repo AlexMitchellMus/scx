@@ -17,6 +17,7 @@
 #![allow(
     missing_docs,
     clippy::pedantic,
+    clippy::disallowed_methods,
     clippy::unwrap_used,
     clippy::panic,
     clippy::indexing_slicing
@@ -140,11 +141,7 @@ fn cup(corners: &[[f64; 2]], d: &Document) -> (Brep, Brep) {
         .unwrap()
         .body;
     // The cut face is the one on the tool's cylinder: the only cylinder face of the result.
-    let open = without(
-        &solid,
-        |f| matches!(f.surface(), Surface::Cylinder(_)),
-        d,
-    );
+    let open = without(&solid, |f| matches!(f.surface(), Surface::Cylinder(_)), d);
     (solid, open)
 }
 
@@ -208,7 +205,13 @@ fn regular_rims_of_three_to_eight_sides_fill_with_one_face_and_close_the_cup() {
 #[ignore = "N: a patch side takes no exact NURBS form of an ellipse yet (PatchUnsupported::Form); the rim here is plane-cylinder ellipse arcs (81 §46)"]
 fn concave_rims_fill_with_one_face_and_close_the_cup() {
     let dart = vec![[-10.0, 0.0], [15.0, -12.0], [3.0, 0.0], [15.0, 12.0]];
-    let arrow = vec![[-12.0, 0.0], [0.0, -10.0], [0.0, -4.0], [14.0, 0.0], [0.0, 4.0]];
+    let arrow = vec![
+        [-12.0, 0.0],
+        [0.0, -10.0],
+        [0.0, -4.0],
+        [14.0, 0.0],
+        [0.0, 4.0],
+    ];
     let plus = vec![
         [-4.0, -14.0],
         [4.0, -14.0],
@@ -237,7 +240,10 @@ fn an_elliptic_rim_is_a_typed_refusal_not_a_wrong_patch() {
         let (_, open) = cup(&regular(n, 0.3), &d);
         let got = with_cx(&d, |cx| patch_holes(&open, OnItemFailure::Stop, cx));
         let text = format!("{got:?}");
-        assert!(got.is_err() && text.contains("Unsupported(Form("), "{n} sides: {text}");
+        assert!(
+            got.is_err() && text.contains("Unsupported(Form("),
+            "{n} sides: {text}"
+        );
     }
 }
 
@@ -248,7 +254,11 @@ fn tilted_post(n: [f64; 3]) -> (Brep, Brep) {
     let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
     let n = n.map(|c| c / len);
     // An x axis square to n, then y = n x x.
-    let helper = if n[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
+    let helper = if n[0].abs() < 0.9 {
+        [1.0, 0.0, 0.0]
+    } else {
+        [0.0, 1.0, 0.0]
+    };
     let dot = helper[0] * n[0] + helper[1] * n[1] + helper[2] * n[2];
     let ex = [0, 1, 2].map(|i| helper[i] - dot * n[i]);
     let el = (ex[0] * ex[0] + ex[1] * ex[1] + ex[2] * ex[2]).sqrt();
@@ -265,9 +275,14 @@ fn tilted_post(n: [f64; 3]) -> (Brep, Brep) {
         Vec3::new(ex[0], ex[1], ex[2]),
     )
     .unwrap();
-    let post = made::cylinder(&Frame::WORLD, Length::from_mm(10.0), Length::from_mm(20.0), &d)
-        .unwrap()
-        .body;
+    let post = made::cylinder(
+        &Frame::WORLD,
+        Length::from_mm(10.0),
+        Length::from_mm(20.0),
+        &d,
+    )
+    .unwrap()
+    .body;
     let tool = made::block(&frame, [100.0, 100.0, 50.0].map(Length::from_mm), &d)
         .unwrap()
         .body;
@@ -294,7 +309,11 @@ fn a_rim_cut_by_a_tilted_plane_is_one_planar_face_and_the_post_closes_to_its_vol
     for n in [[0.2, 0.0, 1.0], [0.0, 0.5, 1.0], [-0.3, 0.4, 1.0]] {
         let (solid, open) = tilted_post(n);
         let d = doc();
-        assert_eq!(open_edges(&open).len(), 1, "{n:?}: one rim edge round the post");
+        assert_eq!(
+            open_edges(&open).len(),
+            1,
+            "{n:?}: one rim edge round the post"
+        );
         let patched = with_cx(&d, |cx| patch_holes(&open, OnItemFailure::Stop, cx))
             .unwrap_or_else(|e| panic!("{n:?}: {e:?}"));
         assert_eq!(patched.holes[0].fill, Fill::Plane, "{n:?}");
@@ -302,6 +321,10 @@ fn a_rim_cut_by_a_tilted_plane_is_one_planar_face_and_the_post_closes_to_its_vol
         assert!(open_edges(s).is_empty());
         let want = core::f64::consts::PI * 100.0 * 15.0;
         assert!((volume(&solid) - want).abs() < 1e-6 * want, "{n:?}: solid");
-        assert!((volume(s) - want).abs() < 1e-6 * want, "{n:?}: {}", volume(s));
+        assert!(
+            (volume(s) - want).abs() < 1e-6 * want,
+            "{n:?}: {}",
+            volume(s)
+        );
     }
 }

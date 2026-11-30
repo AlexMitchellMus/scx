@@ -13,6 +13,7 @@
 //!   island: the closed-form volumes, two regions;
 //! - two spheres apart united are two regions of 4/3 pi 1000.
 #![allow(
+    clippy::disallowed_methods, // test fixtures' closed forms; the tested paths use fmath
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::panic,
@@ -116,7 +117,11 @@ fn cube_about(half: f64, doc: Document) -> Brep {
 /// and a hole of side 20 through the block's middle.
 fn nested_island() -> Brep {
     let doc = Document::default();
-    let hollow = op(&cube_about(50.0, doc), &cube_about(40.0, doc), BooleanOp::Subtract);
+    let hollow = op(
+        &cube_about(50.0, doc),
+        &cube_about(40.0, doc),
+        BooleanOp::Subtract,
+    );
     let joined = op(&cube_about(20.0, doc), &hollow, BooleanOp::Union);
     op(&joined, &cube_about(10.0, doc), BooleanOp::Subtract)
 }
@@ -156,7 +161,9 @@ fn moved_and_scaled_nested_voids_keep_their_regions_and_membership() {
         )
         .unwrap();
         d.transform(&Affine::translation(origin), &doc).unwrap();
-        let (body, _) = d.finish(&doc).unwrap_or_else(|u| panic!("scale {scale}: {}", u.cause));
+        let (body, _) = d
+            .finish(&doc)
+            .unwrap_or_else(|u| panic!("scale {scale}: {}", u.cause));
         let v = volumes(&body);
         assert_eq!(v.len(), 2, "scale {scale}: {v:?}");
         let k = scale.powi(3);
@@ -181,7 +188,11 @@ fn a_sphere_cut_far_from_a_sealed_void_keeps_the_void() {
     let block = cube([0.0; 3], [40.0; 3], doc);
     let cavity = cube([25.0; 3], [30.0; 3], doc);
     let hollow = op(&block, &cavity, BooleanOp::Subtract);
-    assert_eq!(hollow.regions().count(), 3, "the outside, the block, the cavity");
+    assert_eq!(
+        hollow.regions().count(),
+        3,
+        "the outside, the block, the cavity"
+    );
     let cut = op(
         &hollow,
         &ball([0.0, 0.0, 40.0], 8.0, doc),
@@ -207,11 +218,19 @@ fn a_curved_void_with_an_island_in_it_keeps_the_closed_form_volumes() {
     // (an island), and a ball of 2 taken out of that: the island is 4/3 pi (4^3 - 2^3), the
     // rest 64000 - 4/3 pi 10^3. Uniting in the other order gives the same volume.
     let doc = Document::default();
-    let hollow = op(&cube_about(20.0, doc), &ball([0.0; 3], 10.0, doc), BooleanOp::Subtract);
+    let hollow = op(
+        &cube_about(20.0, doc),
+        &ball([0.0; 3], 10.0, doc),
+        BooleanOp::Subtract,
+    );
     let island = ball([0.0; 3], 4.0, doc);
     let joined = op(&island, &hollow, BooleanOp::Union);
     let reverse = op(&hollow, &island, BooleanOp::Union);
-    near(volumes(&joined).iter().sum(), volumes(&reverse).iter().sum(), 1e-9);
+    near(
+        volumes(&joined).iter().sum(),
+        volumes(&reverse).iter().sum(),
+        1e-9,
+    );
     let body = op(&joined, &ball([0.0; 3], 2.0, doc), BooleanOp::Subtract);
     let v = volumes(&body);
     assert_eq!(v.len(), 2, "{v:?}");

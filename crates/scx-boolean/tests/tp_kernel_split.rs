@@ -5,7 +5,9 @@
 //! - one plane through a box top, or through a plate's top round a hole, makes two pieces of
 //!   the areas the geometry gives, and no other face changes area;
 //! - a hole cut through a split top removes the pin's volume (later features work on it);
-//! - a bent sheet of two faces divides a cube 437.5 to 562.5 (a trapezoid under it).
+//! - a bent sheet of two faces divides a cube 437.5 to 562.5 (a trapezoid under it);
+//! - a quarter circle (a bounded arc) cuts a quarter disc off a top;
+//! - what a split reports: one split face and one new line, or four cut faces and one wall.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -15,13 +17,13 @@
 
 use core::f64::consts::PI;
 
-use scx_boolean::{BooleanOp, Tool, boolean, split, split_faces};
+use scx_boolean::{BooleanOp, Cut, Tool, boolean, imprint_curves, split, split_faces};
 use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings};
 use scx_brep::{
     Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, FaceId, FaceRecord, RegionId, ShellRecord,
     VertexId, VertexRecord,
 };
-use scx_curve::{Curve, Line};
+use scx_curve::{Circle, Curve, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
@@ -222,8 +224,18 @@ fn a_bent_sheet_divides_a_cube_by_the_trapezoid_under_it() {
     let doc = Document::default();
     let body = cuboid([0.0; 3], [10.0; 3], doc);
     // Wall 1 faces +y (its corners anticlockwise seen from +y), so "front" is above.
-    let w1: [[f64; 3]; 4] = [[5.0, 5.0, 15.0], [5.0, 5.0, -5.0], [-3.0, 5.0, -5.0], [-3.0, 5.0, 15.0]];
-    let w2: [[f64; 3]; 4] = [[13.0, 9.0, 15.0], [13.0, 9.0, -5.0], [5.0, 5.0, -5.0], [5.0, 5.0, 15.0]];
+    let w1: [[f64; 3]; 4] = [
+        [5.0, 5.0, 15.0],
+        [5.0, 5.0, -5.0],
+        [-3.0, 5.0, -5.0],
+        [-3.0, 5.0, 15.0],
+    ];
+    let w2: [[f64; 3]; 4] = [
+        [13.0, 9.0, 15.0],
+        [13.0, 9.0, -5.0],
+        [5.0, 5.0, -5.0],
+        [5.0, 5.0, 15.0],
+    ];
     let n1 = [0.0, 1.0, 0.0];
     let n2 = [-0.447_213_595_499_957_9, 0.894_427_190_999_915_9, 0.0];
     let (s, faces) = sheet(&[(&w1, n1), (&w2, n2)], doc);
@@ -276,4 +288,112 @@ fn a_hole_cut_through_a_split_top_removes_a_pin_of_volume() {
     .body;
     let holed = run(|cx| boolean(&done.body, &pin, BooleanOp::Subtract, cx)).unwrap();
     close(volume(&holed.body), 6000.0 - PI * 4.0 * 30.0, 1e-6);
+}
+
+#[test]
+fn a_split_face_reports_two_pieces_and_every_other_face_whole() {
+    // The pin's `split_a_face` history: the top is cut into two pieces; the faces whose
+    // edges the split line ends on are whole (the same faces), as is the rest; the split
+    // line, between pieces of one face, comes from nothing.
+    let doc = Document::default();
+    let body = cuboid([0.0; 3], [40.0, 30.0, 20.0], doc);
+    let top = cap_at(&body, 20.0);
+    let p = plane([10.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+    let done = run(|cx| split_faces(&body, &[top], &[Tool::Surface(&p)], cx)).unwrap();
+    let changes = &done.changes;
+    assert_eq!(pieces(&done, top).len(), 2);
+    assert_eq!(changes.faces.split.len(), 1, "only the top is split");
+    assert!(
+        changes.faces.created.len() <= 1,
+        "no face is made but a piece: {:?}",
+        changes.faces.created
+    );
+    assert!(changes.faces.removed.is_empty() && changes.faces.merged.is_empty());
+    // Faces: the five untouched and the two pieces.
+    assert_eq!(done.body.faces().count(), 7);
+    // Three new edges: the two halves of the side edge the line ends on... each end meets an
+    // edge it cuts (two pieces of one edge each), and the split line itself, which comes from
+    // the face it lies in and the tool's face.
+    let line: Vec<_> = changes
+        .edges
+        .created
+        .iter()
+        .filter(|(_, o)| format!("{o:?}").contains("Operand"))
+        .collect();
+    assert_eq!(line.len(), 1, "one split line: {:?}", changes.edges.created);
+    assert!(
+        format!("{:?}", line[0].1).contains("Face("),
+        "{:?}",
+        line[0].1
+    );
+}
+
+#[test]
+fn a_body_split_by_a_plane_reports_one_new_wall_and_the_faces_it_cut() {
+    // The pin's `split_a_body` history: each part has one section face, new; the rest are the
+    // box's faces or pieces of them. Box 20 x 20 x 20 cut by x = 10: the four faces the plane
+    // crosses are cut (each into two pieces, one of which is a new face), the two faces across
+    // it are whole, and one wall is made from the tool.
+    let doc = Document::default();
+    let body = cuboid([0.0; 3], [20.0; 3], doc);
+    let s = by_plane_sides(&body, [10.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+    let changes = &s.done.changes;
+    assert_eq!(
+        changes.faces.split.len(),
+        4,
+        "the four faces the plane crosses"
+    );
+    assert_eq!(
+        changes.faces.created.len(),
+        5,
+        "four new pieces and one wall"
+    );
+    let walls = changes
+        .faces
+        .created
+        .iter()
+        .filter(|(_, o)| format!("{o:?}").contains("Operand"))
+        .count();
+    assert_eq!(
+        walls, 1,
+        "one face comes from the tool: {:?}",
+        changes.faces.created
+    );
+    assert!(changes.faces.removed.is_empty());
+}
+
+fn by_plane_sides(body: &Brep, o: [f64; 3], n: [f64; 3]) -> scx_boolean::Sides {
+    let s = plane(o, n);
+    run(|cx| split(body, &Tool::Surface(&s), cx)).unwrap()
+}
+
+#[test]
+fn a_quarter_circle_from_the_corner_cuts_a_quarter_disc_off_a_top() {
+    // The pin's `sketch_arc_splits_exactly`: on the top of a 10 x 20 x 30 box, the arc of
+    // radius 6 about the corner from angle 0 to a quarter turn runs from the bottom edge to
+    // the left edge: a quarter disc 9 pi and the rest of 200. The arc is a bounded circle.
+    let doc = Document::default();
+    let body = cuboid([0.0; 3], [10.0, 20.0, 30.0], doc);
+    let top = cap_at(&body, 30.0);
+    let circle = Circle::new(
+        frame([0.0, 0.0, 30.0], [0.0, 0.0, 1.0]),
+        Length::from_mm(6.0),
+        Sense::Forward,
+    )
+    .unwrap();
+    let cut = Cut::over(
+        Curve::Circle(circle),
+        Extent1d::new(0.0, core::f64::consts::FRAC_PI_2).unwrap(),
+    );
+    let r = run(|cx| imprint_curves(&body, top, &[cut], cx)).unwrap();
+    let mut got: Vec<f64> = r
+        .regions
+        .iter()
+        .map(|g| area(&r.done.body, g.face))
+        .collect();
+    got.sort_by(f64::total_cmp);
+    assert_eq!(got.len(), 2, "{got:?}");
+    close(got[0], 9.0 * PI, 1e-7);
+    close(got[1], 200.0 - 9.0 * PI, 1e-7);
+    close(volume(&r.done.body), 6000.0, 1e-9);
 }

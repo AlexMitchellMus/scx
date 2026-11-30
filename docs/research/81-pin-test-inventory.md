@@ -5842,3 +5842,173 @@ header citation. No kernel source read; the pin read for its placements and less
   silhouette points.
 - A duplicate-free test over a body with two defects of different kinds (the `equality_and_unique_add` residue).
 - Whether `scx-boolean`'s same-ends-and-midpoint test for an existing edge needs the pin's proof (the balls rule) too.
+
+## §46 TP-kernel-c (11-30)
+
+Third part of TP-kernel (after §38 and §42). Branch `tp-kernel-c`, 11-30, seeded from main `cdcac93d`.
+§45 is FX2's. Every row touched cites `TP-kernel-c (81 §46):`.
+
+**Slice.** 109 G rows of the pin's `kernel` crate, in the files that are about making and keeping
+faces, bodies and regions through a cut, a join, a sew or a placement. By file:
+`splitface` 14, `sew` 9, `body_lump_tests` 9, `history_tests` 9, `loft_region_tests` 7,
+`continuity` 6 and `continuity_order` 2, `coplanar_tests` 6, `pinch_tests` 6, `fill` 6,
+`smooth_edges` 6, `validation` 6, `face_source_tests` 6, `placement_tests` 6, `modify_history_tests` 5,
+`seam_faces_tests` 2, `untouched_faces_tests` 2, and one each of `split_cone_tests` and
+`sphere_lens_tests`. The geom rows are finished and §42's rows (`surface_trim`, `surface_untrim`,
+`surface_extend`) are not touched. Owners: `scx-boolean` (split, contact, lumps, untouched),
+`scx-stitch` and `scx-repair` (sew, fill), `scx-check` (placement), `scx-bodyq` (continuity),
+`scx-brep` (history).
+
+**Counts (109 rows, MEASURED from the TSV).**
+
+| | P | C-truth | D | N | G |
+|---|---:|---:|---:|---:|---:|
+| before | 0 | 0 | 0 | 0 | 109 |
+| after | 39 | 12 | 26 | 31 | 1 |
+
+Every pin test body was read; for each C-truth row both bodies were read (83 §5), and the scx test
+named was checked against the pin's assertions one by one.
+
+**Where the rows went.**
+
+- **P, 39 rows.** They are listed under Tests added below. Four of the ignored tests are P rows held
+  by bugs 1 to 3 (the slab's volume, the two stacked-disc cases, the lens cut). Three loft rows are P
+  through the ignored tests TP-make-b wrote: plane walls for coplanar sections (R5, 75 §13.57). The
+  other two ignored tests are the truths of N rows (ellipse rims in `patch_holes`).
+- **C-truth, 12 rows.** Each cites the scx test that checks the same thing:
+  - a sheet that ends inside or misses does not divide: `split.rs::a_sheet_that_ends_inside_or_misses_does_not_divide`
+    (two rows; scx refuses with a typed `DoesNotDivide` where the pin returns the body whole);
+  - a turned wall keeps its way round when cut (`tp_kernel_trim.rs`);
+  - a face turned over swaps the sides (`split.rs::a_box_by_an_l_sheet_read_from_either_face`);
+  - closed faces in two pieces, edge ends a hair apart, and a cavity's orientation:
+    `scx-stitch/tests/orient.rs` and `stitch.rs`;
+  - box edges and a line into a tangent arc: `scx-bodyq/tests/continuity.rs` (three rows);
+  - a plane tangent to a cylinder: `sheet_seams.rs`;
+  - a transform and a mirror keep every face and edge: `scx-brep/tests/transform.rs` (two rows).
+- **D, 26 rows.**
+  - 6 rows on the pin's SMLib check modes (each step, each feature, off), their worker threads and
+    detached checks. `scx-check` runs on the finished body (01 §6.3).
+  - 6 rows on `FaceSource` certificates (a side table of how a face was built) and their lump
+    grouping; a scx face carries its exact surface.
+  - 7 rows on the `History` value and its algebra, replaced by `Changes` and `Changes::then`
+    (per-operation results).
+  - 7 rows on the pin's own artefacts: the session fix set, the Bezier-chain grid key, lazy placement
+    of a record, the pole normal that says nothing (scx gives the limit, which is better), authored
+    split lines, edges picked by point, and UI message ids.
+- **N, 31 rows.** Each names what it waits on and keeps its truth:
+  - 7 wait on curved or NURBS cutters (SP5; a split tool that is a sphere, cylinder or cone answers
+    `Unsupported(Split(Surface(kind)))`; sheets of cubic faces; a one-face curved sheet);
+  - 4 wait on `scx_make::loft::Section` holding holes;
+  - 4 wait on `patch_holes` taking ellipse sides (`PatchUnsupported::Form`); two of their truth tests are
+    written and ignored;
+  - 4 wait on an authoring path for a plane face with a NURBS side (the bulged box, three rows, and the
+    spline-edge fill);
+  - 3 wait on a cubic or quartic profile wall (G2 and G3 transitions, and a G2 join kept hidden);
+  - 2 wait on mesh smooth and sharp edge flags and the drawing threshold, which have no scx home;
+  - 3 wait on the SP3 writer or the blend chain (a STEP round trip, a read cone, rounded boxes);
+  - 4 wait on a contour-rim query (`outline_cuts`), a construction policy table, shell (step 8), and
+    trim and extend histories (BO16, LO8).
+- **G, 1 row (Open):** `union_with_a_surface_crossing_a_certified_face_keeps_the_circle_it_meets_it_along`
+  (a solid united with an open cone sheet; I did not probe whether `scx-boolean` takes a sheet operand
+  beside a solid, and no cone-sheet maker was found).
+
+**Tests added (44 tests in 7 new files; 6 ignored).**
+
+`crates/scx-boolean/tests/tp_kernel_split.rs` (7):
+
+- a plane through a box top (80 and 120, 7 faces);
+- a plane through a plate's top round a hole (each half (1200 - 25 pi) / 2);
+- a hole cut through a split top (volume less pi 4 30);
+- a bent two-face sheet on a cube (437.5 and 562.5, read from either face);
+- a quarter circle on a top (9 pi and 200 - 9 pi);
+- a split face's changes (one split, one line from the face and the tool);
+- a body split's changes (four faces cut, one wall from the tool).
+
+`crates/scx-boolean/tests/tp_kernel_lump.rs` (5): nested cavities (56000 and 488000, five regions), the
+same body moved and scaled (0.01, 0.25, 2), a sphere cut far from a sealed void, a cube with a spherical
+cavity and an island (closed-form volumes), and two spheres apart.
+
+`crates/scx-boolean/tests/tp_kernel_contact.rs` (17, 3 ignored): a channel cut up to a face a rib stands
+on; a pocket and a pad in a common plane; a disc joined into its hole at three heights; a block flush with a
+hemisphere; a cylinder and a sphere sharing a great circle on four axes; a hole tangent to a side; holes tangent
+to a flat side of a stepped block; a row of touching holes; a disc cut tangent to a stepped block's back (two posts by
+an independent integral); a diamond hole with a corner on a stepped side; a corner on an edge; a diamond through a
+square (four posts); the cap split by a plane ending past the last chord; a block pressed into a pin's side.
+Ignored: the disc stacked on a larger one with its rim tangent inside, the same stepped boss with a tangent hole, and
+the lens cut from a dome.
+
+`crates/scx-boolean/tests/tp_kernel_untouched.rs` (2): six seeds of openings and bosses on an open case never split an
+outer side (+4 faces per opening, +5 per boss); notches, a pocket and a slot leave every straight edge whole and no vertex
+joins two collinear lines.
+
+`crates/scx-repair/tests/tp_kernel_sew.rs` (4, 1 ignored): a frustum strip revolved 100, 200 and 359 degrees, exploded and
+stitched in either order (Pappus: 50 x 44.6 x sweep); a slab with a hair of bow at three places stitches to 6 faces, 12 edges and
+8 vertices; two blocks touching at a corner are two regions sharing the vertex (the pin refuses this; here it is built, BO7 D5). The
+ignored one is the slab's volume (bug 1). It lives in `scx-repair` because `scx-stitch` may not depend on `scx-make`, even for tests
+(xtask lint).
+
+`crates/scx-repair/tests/tp_kernel_fill.rs` (4, 2 ignored): a post cut by a tilted plane at three tilts is one planar fill and
+closes to pi 100 15 (a linear height has its mean at the disc's centre); an ellipse rim is a typed `Unsupported(Form)`, never a
+wrong patch. Ignored: 3 to 8 sided rims, and the dart, arrow and plus rims (the bounds a membrane over the rim must meet).
+
+`crates/scx-check/tests/tp_kernel_placement.rs` (5): a box under stretch, shear and a negative determinant keeps its planes and has volume |det| x 1000;
+five long boxes (to 2000 long, 3000 out) mirrored keep every edge a line, the volume and the box; a mirrored cylinder keeps two circles of radius 10
+centred on the mirrored axis; a mirrored holed plate is a proved solid of the same volume; a cylinder's seam used twice survives three rigid motions.
+
+`scx-repair`'s `Cargo.toml` gains a dev-dependency on `scx-boolean` (tests only; `Cargo.lock` follows).
+
+**Bugs found.**
+
+1. **`scx-mass` volume fails on a flat arc wall (open, test ignored).** A slab 12 x 30 x 2, 1000 mm from the origin, one side bowing 8e-5 mm
+   (a 225 m radius arc), extruded by `scx-make`, answers `Defect(StepControl)` on the wall when its volume is asked, before any stitch (the stitch
+   itself is fine). `scx-repair/tests/tp_kernel_sew.rs::a_hair_of_bow_far_from_the_origin_has_the_slab_plus_segment_volume`. The pin's own test of
+   this slab is the stitch of a flat arc far out.
+2. **Union of discs stacked with one rim tangent inside the other's fails (open, two tests ignored).** A disc prism of radius 10 at (-2, 0) with a
+   disc of radius 12 at the origin stacked on it (rims tangent at (-12, 0)) answers `Defect(Trace)` on the tool's face; the stepped base and boss of
+   the pin's pinch test fails the same way, so its tangent-hole cut is never reached. `tp_kernel_contact.rs::a_disc_standing_on_a_larger_one_tangent_inside_joins` and
+   `a_hole_tangent_to_a_stepped_boss_and_its_base_cuts_exactly`. The tangent hole alone on a block, and flat tangent sides, work.
+3. **A lens tool touching the ball along a great circle fails (open, test ignored).** A dome (a quarter ball of radius 25) less the lens of a cylinder of
+   radius 25 about the y axis and a bore of radius 15 at z = 20 answers `Defect(Trace)` on the tool. The same shape as the pin's #2750.
+   `tp_kernel_contact.rs::a_lens_cut_from_a_dome_leaves_the_integrated_volume`; the truth is an integral of a circle-circle lens area, not the pin's 8810.0897.
+4. **Not a bug, a limit:** `patch_holes` refuses ellipse sides (`PatchUnsupported::Form`), so every rim the pin fills that is a plane-cylinder section
+   is N. That is the pin's whole `fill` family (rims of cut prisms). It is `MK11`'s unfinished edge kinds; it needs the exact rational form of an ellipse.
+
+**Work counts.** Library code is unchanged; no work is added. The only manifest change is a test-only dev-dependency.
+
+**Spot-check (15 decisions re-read).**
+
+- `a_face_that_ends_inside_the_body_leaves_it_whole` (C-truth: both bodies; scx refuses, the pin returns the body)
+- `a_turned_wall_splits_and_its_pieces_keep_its_side` (C-truth: `tp_kernel_trim.rs`, both ways round)
+- `disconnected_closed_faces_keep_every_material_component` (C-truth for two solids; mesh and STEP halves are queries and SP3)
+- `edge_ends_a_hair_apart_across_a_grid_border_weld` (C-truth; the grid border is the pin's key)
+- `a_box_edge_is_a_gap_free_right_angle` (C-truth, `box_edges_meet_square_with_flat_faces`)
+- `the_highest_order_met_needs_every_order_below_it` (C-truth through the box edge: G2 to G4 drops are 0 yet the proved order is G0)
+- `a_plane_tangent_to_a_cylinder_is_drawn` (C-truth for the geometry only; the display flags are N)
+- `mirrored_copy_keeps_every_face_and_edge` (C-truth: sides swap and fins reverse in `transform.rs`)
+- `a_degenerate_normal_says_nothing` (D: scx gives the pole's limit normal, per `truth.rs`)
+- `sketch_arc_splits_exactly_and_misses_are_named` (first N, then P: `Cut::over` takes an arc)
+- `hole_touching_the_outline_stays_one_piece` (P in two tests: one passes, one is bug 2)
+- `a_ruled_wall_between_bezier_chains_closes_the_solid` (N: no way to author a plane face with a NURBS side)
+- `regular_rims_of_three_to_eight_sides_fill_with_one_face_and_close_the_cup` (N: probed, `Unsupported(Form)`)
+- `outline_cuts_answer_through_solidcore` (N: no public query for contour-rim crossings)
+- `union_with_a_surface_crossing_a_certified_face_keeps_the_circle_it_meets_it_along` (G: not probed)
+
+One verdict changed on re-reading: the quarter-arc row, first N ("Cut is a line or a circle") then P, after finding
+`Cut::over` takes a circle over an interval. The other 14 held. I also moved the sew tests from `scx-stitch` to `scx-repair`
+after xtask lint refused the dev-dependency.
+
+**Sources.** Closed forms from the geometry (Pappus, circular segments, circle-circle lens area, shoelace areas, a linear
+height over a disc); ISO 10303-42 is not needed. The pin's tests as the record of cases; no pin output number is an expectation.
+No other kernel's code was read.
+
+**Open.**
+
+- The 1 G row above.
+- Bugs 1 to 3; when fixed, un-ignore their tests.
+- The 31 N rows, each behind its named feature (SP5, SP3, curved split tools, ellipse sides in `patch_holes`, loft sections with
+  holes, plane-face-with-NURBS-side authoring, mesh edge flags, blend chain, shell, trim, extend).
+- The rounded-box half of `mirrored_bodies_read_back_from_their_records_valid` and the stretched cylinder of
+  `a_box_scaled_or_sheared_keeps_its_planes` (the cylinder's 4000 pi).
+- The rest of TP-kernel: about 190 rows, by file `src/tests.rs` 26, `boolean_history_tests` 14, `record_eval_tests` 16,
+  `boolean_props.rs` 17 (TP-boolean-b's), `step_in/records_tests.rs` 10, `smlib_import_tests` 7, `drawing_centre_mark` 6, `planar_sources` 5, `surfaces` 5, `native` 5,
+  `thread_tests` 4, `measure` 4, and about 40 smaller files; §38's 12 G rows.

@@ -14,6 +14,7 @@
 //!   stepped block cut by a disc tangent to its back side;
 //! - a split line that ends past the last chord of a disc's rim still splits the disc's cap.
 #![allow(
+    clippy::disallowed_methods, // test fixtures' closed forms; the tested paths use fmath
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::panic,
@@ -63,9 +64,13 @@ fn rod(o: [f64; 3], axis: [f64; 3], r: f64, h: f64) -> Brep {
 }
 
 fn ball(c: [f64; 3], r: f64) -> Brep {
-    sphere(&frame(c, [0.0, 0.0, 1.0]), Length::from_mm(r), &Document::default())
-        .unwrap()
-        .body
+    sphere(
+        &frame(c, [0.0, 0.0, 1.0]),
+        Length::from_mm(r),
+        &Document::default(),
+    )
+    .unwrap()
+    .body
 }
 
 fn p2(p: [f64; 2]) -> Point2 {
@@ -150,7 +155,11 @@ fn near(got: f64, want: f64, rel: f64, what: &str) {
 /// A 200 x 100 x 20 block with a rib across it, 20 wide, from the top face up to z = 30.
 fn ribbed() -> Brep {
     let rib = cuboid([90.0, 0.0, 20.0], [110.0, 100.0, 30.0]);
-    op(&cuboid([0.0; 3], [200.0, 100.0, 20.0]), &rib, BooleanOp::Union)
+    op(
+        &cuboid([0.0; 3], [200.0, 100.0, 20.0]),
+        &rib,
+        BooleanOp::Union,
+    )
 }
 
 #[test]
@@ -162,7 +171,12 @@ fn a_cut_up_to_a_face_leaves_what_stands_on_the_face() {
     let cut = op(&body, &channel, BooleanOp::Subtract);
     assert_eq!(solid_regions(&cut), 1);
     near(volume(&cut), volume(&body) - 80_000.0, 1e-9, "cut");
-    near(volume(&body), 400_000.0 + 20.0 * 100.0 * 10.0, 1e-9, "ribbed");
+    near(
+        volume(&body),
+        400_000.0 + 20.0 * 100.0 * 10.0,
+        1e-9,
+        "ribbed",
+    );
 }
 
 #[test]
@@ -274,7 +288,12 @@ fn a_hole_tangent_to_a_flat_side_of_a_stepped_block_cuts_exactly() {
     let hole = disc_prism(35.0, 20.0, 5.0, -1.0, 20.0);
     let res = op(&stepped, &hole, BooleanOp::Subtract);
     assert_eq!(solid_regions(&res), 1);
-    near(volume(&res), 8000.0 + 6000.0 - PI * 25.0 * 15.0, 1e-6, "hole");
+    near(
+        volume(&res),
+        8000.0 + 6000.0 - PI * 25.0 * 15.0,
+        1e-6,
+        "hole",
+    );
 }
 
 #[test]
@@ -284,7 +303,11 @@ fn a_row_of_touching_holes_through_a_stepped_plate_cuts_exactly() {
     let notch = rect_prism(0.0, 30.0, 22.5, 50.0, 2.5, 25.0);
     let mut body = op(&plate, &notch, BooleanOp::Subtract);
     for x in [15.45, 20.45, 25.45] {
-        body = op(&body, &disc_prism(x, 15.7, 2.5, -5.0, 7.5), BooleanOp::Subtract);
+        body = op(
+            &body,
+            &disc_prism(x, 15.7, 2.5, -5.0, 7.5),
+            BooleanOp::Subtract,
+        );
     }
     assert_eq!(solid_regions(&body), 1);
     near(
@@ -309,9 +332,8 @@ fn a_disc_cut_tangent_to_the_back_of_a_stepped_block_leaves_two_posts() {
     assert_eq!(solid_regions(&res), 2, "two posts, not one pinched shell");
     let n = 400_000;
     let dx = 31.0 / f64::from(n);
-    let post = |x: f64| {
-        (29.0 - (4.0 + (625.0 - (x - 18.5).powi(2)).max(0.0).sqrt()).min(29.0)).max(0.0)
-    };
+    let post =
+        |x: f64| (29.0 - (4.0 + (625.0 - (x - 18.5).powi(2)).max(0.0).sqrt()).min(29.0)).max(0.0);
     let want: f64 = (0..n)
         .map(|i| {
             let x = (f64::from(i) + 0.5) * dx;
@@ -326,7 +348,11 @@ fn a_diamond_cut_through_a_square_leaves_four_corner_posts() {
     // The diamond's corners are on the square's edge midpoints: four posts of 5 x 5 / 2 x 10
     // each... the square is 400, the diamond 200, so 200 x 10 = 2000 stays in four pieces.
     let square = rect_prism(0.0, 0.0, 20.0, 20.0, 0.0, 10.0);
-    let diamond = prism_of(poly(&[[10.0, 0.0], [20.0, 10.0], [10.0, 20.0], [0.0, 10.0]]), -1.0, 11.0);
+    let diamond = prism_of(
+        poly(&[[10.0, 0.0], [20.0, 10.0], [10.0, 20.0], [0.0, 10.0]]),
+        -1.0,
+        11.0,
+    );
     let res = op(&square, &diamond, BooleanOp::Subtract);
     assert_eq!(solid_regions(&res), 4);
     near(volume(&res), 2000.0, 1e-9, "four posts");
@@ -335,8 +361,16 @@ fn a_diamond_cut_through_a_square_leaves_four_corner_posts() {
 #[test]
 fn a_corner_on_an_edge_joins_into_one_piece() {
     let square = rect_prism(0.0, 0.0, 20.0, 20.0, 0.0, 10.0);
-    let triangle = prism_of(poly(&[[-5.0, -5.0], [25.0, -5.0], [10.0, 20.0]]), 10.0, 20.0);
-    let diamond = prism_of(poly(&[[10.0, 0.0], [20.0, 10.0], [10.0, 20.0], [0.0, 10.0]]), 10.0, 20.0);
+    let triangle = prism_of(
+        poly(&[[-5.0, -5.0], [25.0, -5.0], [10.0, 20.0]]),
+        10.0,
+        20.0,
+    );
+    let diamond = prism_of(
+        poly(&[[10.0, 0.0], [20.0, 10.0], [10.0, 20.0], [0.0, 10.0]]),
+        10.0,
+        20.0,
+    );
     for (tool, want) in [(&triangle, 4000.0 + 3750.0), (&diamond, 4000.0 + 2000.0)] {
         let res = op(&square, tool, BooleanOp::Union);
         assert_eq!(solid_regions(&res), 1);
@@ -354,7 +388,8 @@ fn a_split_line_ending_past_the_last_chord_still_splits_the_disc() {
         .faces()
         .find(|f| {
             matches!(f.surface(), Surface::Plane(_))
-                && f.loops().all(|l| l.uses().all(|u| (u.start().point().z - 10.0).abs() < 1e-9))
+                && f.loops()
+                    .all(|l| l.uses().all(|u| (u.start().point().z - 10.0).abs() < 1e-9))
         })
         .unwrap()
         .id();
@@ -415,7 +450,12 @@ fn a_hole_tangent_to_a_stepped_boss_and_its_base_cuts_exactly() {
             let what = format!("hole z {z0}..{z1}, turned {turn}, flip {flip}");
             let res = op(&stepped, &circle(15.0, 5.0, z0, z1), BooleanOp::Subtract);
             assert_eq!(solid_regions(&res), 1, "{what}");
-            near(volume(&res), PI * (2000.0 + 1000.0 - 25.0 * crossed), 1e-6, &what);
+            near(
+                volume(&res),
+                PI * (2000.0 + 1000.0 - 25.0 * crossed),
+                1e-6,
+                &what,
+            );
         }
     }
 }
@@ -457,8 +497,12 @@ fn a_lens_cut_from_a_dome_leaves_the_integrated_volume() {
         if d >= r1 + r2 {
             return 0.0;
         }
-        let a1 = ((d * d + r1 * r1 - r2 * r2) / (2.0 * d * r1)).clamp(-1.0, 1.0).acos();
-        let a2 = ((d * d + r2 * r2 - r1 * r1) / (2.0 * d * r2)).clamp(-1.0, 1.0).acos();
+        let a1 = ((d * d + r1 * r1 - r2 * r2) / (2.0 * d * r1))
+            .clamp(-1.0, 1.0)
+            .acos();
+        let a2 = ((d * d + r2 * r2 - r1 * r1) / (2.0 * d * r2))
+            .clamp(-1.0, 1.0)
+            .acos();
         r1 * r1 * (a1 - a1.sin() * a1.cos()) + r2 * r2 * (a2 - a2.sin() * a2.cos())
     };
     let n = 200_000;
@@ -472,4 +516,27 @@ fn a_lens_cut_from_a_dome_leaves_the_integrated_volume() {
         .sum();
     assert_eq!(solid_regions(&cut), 1);
     near(volume(&cut), want, 1e-4, "dome less the lens");
+}
+
+#[test]
+fn a_diamond_hole_with_a_corner_on_a_stepped_side_leaves_one_piece() {
+    // A block 40 x 40 x 5 with a boss x 10..40, y 10..30 up to 15, and a diamond hole whose
+    // corner (40, 20) lies on the boss's and the block's common side: the material goes
+    // round the hole. 8000 + 6000 less the diamond's area 50 over the 15 it crosses.
+    let block = rect_prism(0.0, 0.0, 40.0, 40.0, 0.0, 5.0);
+    let boss = rect_prism(10.0, 10.0, 40.0, 30.0, 5.0, 15.0);
+    let stepped = op(&block, &boss, BooleanOp::Union);
+    let diamond = prism_of(
+        poly(&[[30.0, 20.0], [35.0, 15.0], [40.0, 20.0], [35.0, 25.0]]),
+        -1.0,
+        20.0,
+    );
+    let res = op(&stepped, &diamond, BooleanOp::Subtract);
+    assert_eq!(solid_regions(&res), 1);
+    near(
+        volume(&res),
+        8000.0 + 6000.0 - 50.0 * 15.0,
+        1e-6,
+        "diamond hole",
+    );
 }

@@ -28,10 +28,10 @@ use scx_check::{Contacts, contract};
 use scx_curve::Curve;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
-use scx_num::vector3d::Axis;
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::units::Length;
+use scx_num::vector3d::Axis;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 use scx_testkit::bodies::made::{Hole, block, cylinder, plate};
@@ -156,13 +156,22 @@ fn long_boxes_mirrored_keep_their_lines_their_volume_and_their_box() {
         let m = moved(&body, &mirror_x());
         for e in m.edges() {
             assert!(
-                matches!(e.shape(), EdgeShape::Curve { curve: Curve::Line(_), .. }),
+                matches!(
+                    e.shape(),
+                    EdgeShape::Curve {
+                        curve: Curve::Line(_),
+                        ..
+                    }
+                ),
                 "{corner:?} {size:?}: a straight edge is not a line"
             );
         }
         let want = size[0] * size[1] * size[2];
         let got = vol(&m);
-        assert!((got - want).abs() <= 1e-9 * want, "{corner:?}: {got} vs {want}");
+        assert!(
+            (got - want).abs() <= 1e-9 * want,
+            "{corner:?}: {got} vs {want}"
+        );
         // The mirrored box: x runs from -(corner x + size x) to -corner x; the body's box
         // holds it and is no more than a hair wider (it is an enclosure).
         let b = m.bounding_box().unwrap();
@@ -189,12 +198,25 @@ fn a_mirrored_cylinder_keeps_its_end_circles_as_circles() {
     let mut circles = 0;
     for e in m.edges() {
         match e.shape() {
-            EdgeShape::Curve { curve: Curve::Line(_), .. } => {}
-            EdgeShape::Curve { curve: Curve::Circle(c), .. } => {
+            EdgeShape::Curve {
+                curve: Curve::Line(_),
+                ..
+            } => {}
+            EdgeShape::Curve {
+                curve: Curve::Circle(c),
+                ..
+            } => {
                 circles += 1;
-                assert!((c.radius().mm() - 10.0).abs() < 1e-12, "radius {}", c.radius().mm());
+                assert!(
+                    (c.radius().mm() - 10.0).abs() < 1e-12,
+                    "radius {}",
+                    c.radius().mm()
+                );
                 let o = c.frame().origin();
-                assert!((o.x + 50.0).abs() < 1e-12 && o.y.abs() < 1e-12, "centre {o:?}");
+                assert!(
+                    (o.x + 50.0).abs() < 1e-12 && o.y.abs() < 1e-12,
+                    "centre {o:?}"
+                );
             }
             other => panic!("a curved edge of the mirrored cylinder is not a circle: {other:?}"),
         }
@@ -239,7 +261,8 @@ fn a_cylinder_with_a_seam_keeps_it_under_rigid_motions() {
         b.faces().any(|f| {
             f.loops().any(|l| {
                 let ids: Vec<_> = l.uses().map(|u| u.edge().id()).collect();
-                ids.iter().any(|e| ids.iter().filter(|x| *x == e).count() > 1)
+                ids.iter()
+                    .any(|e| ids.iter().filter(|x| *x == e).count() > 1)
             })
         })
     };
