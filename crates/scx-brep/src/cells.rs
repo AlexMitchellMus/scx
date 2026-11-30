@@ -71,6 +71,8 @@ pub(crate) struct FaceCells {
     boundary: OnceLock<Box<Boundary>>,
     surface_box: OnceLock<Box<SurfaceBox>>,
     uv_extent: OnceLock<Box<UvExtent>>,
+    /// The content hash (`content`, research 84 RB5).
+    content: OnceLock<u64>,
     /// What an edit kept of the face before it, for the first reads to fill from.
     seed: Option<Box<Seed>>,
 }
@@ -82,7 +84,13 @@ impl FaceCells {
         self.boundary.get().is_none()
             && self.surface_box.get().is_none()
             && self.uv_extent.get().is_none()
+            && self.content.get().is_none()
             && self.seed.is_none()
+    }
+
+    /// The content hash's cell.
+    pub(crate) const fn content(&self) -> &OnceLock<u64> {
+        &self.content
     }
 
     /// Empties every cell.
@@ -257,13 +265,20 @@ fn spans_a_period(s: &Surface, b: &Boundary) -> bool {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct EdgeCells {
     curve_box: OnceLock<Option<Box<Extent3d>>>,
+    /// The content hash (`content`, research 84 RB5).
+    content: OnceLock<u64>,
 }
 
 impl EdgeCells {
     /// Whether no cell is filled.
     #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {
-        self.curve_box.get().is_none()
+        self.curve_box.get().is_none() && self.content.get().is_none()
+    }
+
+    /// The content hash's cell.
+    pub(crate) const fn content(&self) -> &OnceLock<u64> {
+        &self.content
     }
 
     /// Empties every cell.

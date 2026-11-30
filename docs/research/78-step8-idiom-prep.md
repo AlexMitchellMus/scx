@@ -4999,3 +4999,136 @@ in decision 2. No other kernel's code was read.
   a lean of 0.045 per wall: ME4's wall test (a triangle's height over its longest side) already sees
   the lean plus the chord's sagitta, which is what the proof sees, so the two agree; a case needs a
   piece the predicate takes for a reason the proof does not (a different height or nesting error).
+
+## TA3 as built (11-30)
+
+TA3 landed as its first clean sub-step: the drafted wall as a procedural kind in
+`scx-surface`, for any generator the procedural framework takes (line, circle, ellipse over
+whole quarter arcs, NURBS curve over its domain). Wiring general curves into
+`scx_taper::extrude` is not in this step (Open, below): `scx-planar` has only line, arc and
+circle segments, and TA1's offset events are closed-form for those alone.
+
+What was built (`crates/scx-surface/src/procedural/draft.rs`, tests in `draft/tests.rs`):
+
+- `Definition::DraftWall(DraftWall)`, `DraftWall::new(generator, range, up, slope, heights,
+  res)`, re-exported with `MAX_DRAFT_PIECES` (4096). The surface is
+  `S(u, v) = place(G(u) + v (k + t n(u)))`, `n = unit(k x G')` the generator's left normal
+  looking down `k`, `t` the signed slope (positive leans left: inward for a counter-clockwise
+  outer loop, as TA1 and TA2 sign it). `u` is the generator's parameter (a conic's quarter-arc
+  parameter, as an extrusion's), `v` the height. Accessors `up`, `slope`, `heights`, `range`,
+  `aim`, `fold`, `place`.
+- A point reads `G` and `G'` together in one dual-number evaluation over the caller's scalar,
+  so `f64`, `Ivl` enclosures and the `Ser` jets are the same code; the unit normal's
+  components are clipped to `[-1, 1]` as the offset kind's are.
+- **Fold check, exact and certified.** With `c = k x G'` and `w = k . (G' x G'')`, the wall
+  keeps the generator's side exactly where `Phi(u, v) = |c|^3 - v t w > 0` (derived in the
+  module docs; for a plane curve `|G'|^3 (1 - v t kappa)`: the wall folds where the offset
+  reaches a radius of curvature on its side). `Phi` is linear in `v`, so only the two ends of
+  the heights are checked, and the check is one-dimensional in `u`: pieces cut at the
+  generator's breaks, natural and centred enclosures (the generator read in a dual of a dual
+  of a dual), bisection. A piece whose middle is not positive even as a point is refused,
+  `ProceduralError::SelfIntersecting { at, radius }` with the radius of curvature there;
+  `|c|^2 <= 0` (tangent along `k`) is `NoNormal`; past the cap the wall is kept as
+  `Fold::Undecided`. Nothing is sampled. The formula holds for a generator off the plane square
+  to `k` too, so none is refused for that.
+- **Net**: `FT7`'s certified fit at degrees (3, 1): the definition is linear in `v`, so only
+  `u` is split; aim `res.approx()`, the generator's breaks as breaks, the work bounded by
+  `FT7`'s cap; an unfinished certificate keeps the net as `NetProof::Unproven`.
+- Every `Procedural` arm: `point`/`eval` (closed form), `jet` (order-`series::MAX` series, side
+  aware: `Profile::point_on` picks a NURBS generator's span by `Approach`), `domain`, `cuts`
+  (the generator's arcs in `u`, none in `v`), `to_nurbs` refuses (`Inexact`), `invert` polishes
+  on the definition, `reversed` (in `u`: generator reversed and slope negated; in `v`: `up`
+  and heights negated, slope kept; both exact, net reversed), `transformed` (any affine map,
+  `place` composed, the net mapped by `base::mapped_net` with no refit, as a path sweep's),
+  `extended` (generator by `Profile::extended`, heights by union, fold check and fit rerun).
+
+Decisions:
+
+1. **A new variant, not an `Offset` of an extrusion or a `Sweep` motion.**
+   For: the lean depends on the generator's normal, which neither carries; the variant states
+   the definition (`k`, `t`, heights) a taper and a later reader need, and its fold condition is
+   exact and one-dimensional. Against: one more arm in every `Procedural` match. Adversarial:
+   could an `Offset` of the extrusion serve? It moves along the surface normal, not
+   horizontally, so its sections are not the planar offsets: wrong surface, not just a
+   different parameterisation.
+2. **Fitted net (FT7), not a closed-form one.** For: an ellipse's offset is not rational
+   (degree-8 algebraic), so no exact NURBS image exists; the cubic fit is certified and
+   reuses one engine. Against: a circle's or a line's wall has an exact image (cone, plane),
+   which the fit only approximates within the aim. Adversarial: special-casing the circle
+   here would duplicate what TA2 already does with an analytic `Cone`; a taper should keep
+   making lines and arcs as planes and cones, and use this kind for the rest (Open).
+3. **Fold check from `Phi`, linear in `v`, instead of a two-dimensional curvature enclosure
+   (as the offset kind's).** For: exact for every generator, one-dimensional, its cost
+   independent of the heights; it reports the true radius. Against: it decides only local
+   folds; two far parts of the wall meeting (a taper's event) is not decided here.
+   Adversarial: could a valid taper wall be refused? Only where some section's offset passes a
+   radius of curvature on its side, which is a cusp in the section, so the wall is not a
+   regular surface there; TA1's event logic must stop before it anyway.
+4. **Slope sign: positive leans left.** For: matches TA1/TA2 (inward for counter-clockwise
+   outer loops), and it is the sign a reversal flips. Against: an outward lean on an outer
+   loop is negative. Adversarial: the test `a_circle_wall_is_the_cone` covers all four
+   (sense x sign) cases against the cone.
+5. **`place` composed, no refit, on transform.** For: exact (the points are the mapped
+   definition's), costs one net map; the fold check holds under any invertible map. Against:
+   `place` is one more field. Same as the path and offset kinds.
+
+Sources: Farouki and Neff, "Analytic properties of plane offset curves" (CAGD 1990) for the
+offset cusp at a radius of curvature and the non-rationality of conic offsets; Pottmann and
+Wallner, *Computational Line Geometry*, for constant-slope ruled surfaces as developable
+walls; Hoschek and Lasser on ruled surfaces; the Steiner formula for parallel convex sets (any
+convex geometry text); Gauss's AGM for the ellipse perimeter. These from standard knowledge,
+not re-read for this step. The pin's `ruled_surface_from_offset`
+(`PC/p3/ruled.rs:69`): a ruled B-spline between the generator and a degree-reduced
+approximate offset curve, with out-params and no fold check beyond stopping a cone at its
+apex; not ported. No other kernel's source was read.
+
+Cost (throwaway timers and a piece counter, removed; a 20-core build host, test profile at opt-level 2):
+
+| wall | fold check | pieces | net at 2e-2 | ctrl | net at 1e-3 | ctrl |
+|---|---|---|---|---|---|---|
+| ellipse 4 x 2, t 0.3, h 3 | 2.7-5.8 ms | 84 | 0.24 s | 527 | 1.41 s | 1955 |
+| ellipse, 95% of the fold height | 2.9 ms | 92 | 0.23 s | 527 | 1.43 s | 1955 |
+| ellipse, 99.9% of the fold height | 4.9 ms | 156 | 0.23 s | 527 | 1.46 s | 1955 |
+| circle r 3, t 0.4, h 5 | 2.9 ms | 92 | 0.085 s | 171 | 0.28 s | 459 |
+| NURBS quarter circle | 9.3 ms | 39 | 0.057 s | 15 | 0.38 s | 99 |
+
+All certified within the aim. The fit dominates; the fold check grows slowly toward the fold
+(quadratic convergence of the centred form). No existing path gains work: the changes to
+existing code are the new match arms, `Profile::point` delegating to the new `point_on` with
+`Approach::Above` (the same call as before), and `path::profile_breaks` made `pub(super)`.
+
+Tests (`procedural::draft::tests`, 9, each against a closed form):
+
+- `an_ellipse_wall_is_the_ellipse_offset`: every base point on `x^2/a^2 + y^2/b^2 = 1`, and
+  `S(u, v) - S(u, 0) - v k = -t v unit(x/a^2, y/b^2)` to 1e-13; clockwise leans outward; net
+  within its bound.
+- `a_circle_wall_is_the_cone`: `|p_xy| = r -/+ t z` for both senses, both slope signs, and a
+  rational quadratic NURBS quarter circle.
+- `a_line_wall_is_the_plane`: `y = t z`.
+- `the_jet_is_linear_in_height`: `S_v = k + t n` with `n` unit and square to `k`, `S_vv = 0`,
+  `S_u` against a central difference.
+- `the_fold_is_refused_at_the_least_radius`: ellipse 4 x 2, least radius `b^2/a = 1`: kept at
+  95% (`Fold::Clear`), refused at 105% with `radius` in `[1, 1.05]` at a major vertex;
+  outward to h = 50 never folds; negative heights with a negative slope fold the same way.
+- `drafted_prism_volumes_are_steiners`: section areas by Green's theorem over the wall's jets
+  (24-point Gauss per quarter arc, 2 points in `z`, exact for a quadratic) against
+  `A h - L t h^2/2 + pi t^2 h^3/3`, `L` by the AGM, to 1e-11 relative, for an ellipse inward,
+  a circle and a flat ellipse outward.
+- `reversal_and_transform_map_every_point`, `extension_widens_the_heights` (and a refusal when
+  the heights grow past the fold), `bad_data_is_refused` (zero direction, non-finite slope, a
+  line along `k` as `NoNormal`).
+
+Bug found while testing: none in the kind. A test-side AGM loop ended on `|c| < 1e-17`, which
+rounding can keep from ever holding; replaced by a fixed 16 steps.
+
+Open:
+
+- **Wiring into `scx_taper::extrude`** for general profile curves: needs ellipse and NURBS
+  segments in `scx-planar` (regions, offsets), TA1 events for general curves (the local fold
+  height comes from this kind's `Phi`; curve-curve meets of offset sections need a certified
+  planar offset-intersection), seams between general walls (FT5's pcurves on fitted surfaces)
+  and caps from offset curves. Lines and arcs should stay planes and cones.
+- Multi-event tapers (TA2's Open) are still not built.
+- The 1e-3 ellipse fit at 1.4 s is the cost to watch; a dedicated conic-offset net (exact
+  degree in `v`, rational in the conic's angle where possible) could cut it.
+- Global self-intersection of a wall (far parts meeting) is not decided by the kind.
