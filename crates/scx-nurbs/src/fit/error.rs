@@ -14,6 +14,7 @@
 //! | `fill_end_derivs` estimating a missing end derivative from the data | none: every end condition is stated by the caller |
 //! | `refit_within`'s `InvalidInput` texts (a tolerance, a degree, a direction, a domain) | [`FitError::Aim`], [`FitError::Degree`], [`FitError::Directions`], [`FitError::Direction`], [`FitError::StartAgainst`], [`FitError::EndAgainst`], [`FitError::Domain`] |
 //! | `approx_end_directions`' `NurbsFailure::Input` for a singular reach system | [`FitError::Reaches`] |
+//! | a solve that overflows on finite data, returned with infinite or NaN control points | [`FitError::Overflow`] (04 11-30, TP-nurbs-a B2) |
 
 use core::fmt;
 
@@ -37,6 +38,13 @@ pub enum FitError {
     /// A data point, an end derivative or a weight is infinite or NaN.
     NotFinite {
         /// Which datum: the point's index, or `usize::MAX` for an end derivative.
+        index: usize,
+    },
+    /// The data are finite but a solved control point is not: the solve overflowed (data
+    /// near `f64::MAX`, or a fit whose control points overshoot past it). The fit is not
+    /// representable in `f64`; [`FitError::NotFinite`] names a datum that was not finite.
+    Overflow {
+        /// The first control point with a coordinate that is infinite or NaN.
         index: usize,
     },
     /// The chord (or centripetal) parameterisation of points that all coincide.
@@ -169,6 +177,7 @@ impl FitError {
             Self::Defect { .. } => ErrorKind::Defect,
             Self::TooFewPoints { .. }
             | Self::NotFinite { .. }
+            | Self::Overflow { .. }
             | Self::ZeroLength
             | Self::ParameterCount { .. }
             | Self::WeightCount { .. }
@@ -198,6 +207,7 @@ impl FitError {
         match self {
             Self::TooFewPoints { .. } => "too_few_points",
             Self::NotFinite { .. } => "not_finite",
+            Self::Overflow { .. } => "overflow",
             Self::ZeroLength => "zero_length",
             Self::ParameterCount { .. } => "parameter_count",
             Self::WeightCount { .. } => "weight_count",
@@ -258,6 +268,9 @@ impl fmt::Display for FitError {
                 write!(f, "{count} data points, at least {needed} needed")
             }
             Self::NotFinite { index } => write!(f, "datum {index} is not finite"),
+            Self::Overflow { index } => {
+                write!(f, "control point {index} of the solved fit is not finite")
+            }
             Self::ZeroLength => f.write_str("the data points all coincide"),
             Self::ParameterCount { count, points } => {
                 write!(f, "{count} parameters for {points} points")

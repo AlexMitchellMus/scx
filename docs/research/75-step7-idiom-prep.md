@@ -8523,6 +8523,93 @@ on each face, and stage 5 writes it as given in place of a fit.
   ±1800 at any budget). Still open from 13.85c: NURBS/NURBS `ssi_pair`; the mass
   integrator's cost on NURBS results.
 
+### 13.85e MA-nurbs as built (11-30): the sign beside traced edges, and the judge's cost
+
+13.85d left two scx-mass items: torus/sphere/turned's `SignUndecided` (an enclosure of about
+±1800 at any budget) and the cost of the oracle's judge on sphere/cyl/cone (25.5 s).
+
+- **Cause 1: a constant end read as over a break line.** A span cell's `v` range was
+  `va + [s0, s1] (vb - va)`. The columns put a constant end exactly on a break line (the
+  torus's quarter lines), and the product rounds a hair past it, so every cell at that end
+  was taken as over the line and enclosed by its range times its area, never by its series,
+  however far it was split. `span_range` now hulls `v` at `s0` and `s1`, and `v` at `s = 0`
+  (`1`) is `va` (`vb`) itself. Alone this took shell 1 from ±1800 to [-976, 1120].
+- **Cause 2: a traced trim's joins held every cell at order 0.** A traced section is a
+  degree-1 polyline of thousands of `C^0` knots (about 221k over the case's edges). A cell
+  across a join of smoothness `k` dropped to order `k`, and to the range at `0`, so a cell
+  held a series only once it lay between two knots: more cells than the cap. Now a cell
+  across joins of smoothness below its order is the sum of one series per smooth run between
+  them (each run's Taylor form and remainder are exact to its ends, as for a cell of its
+  own, and each is charged as one), and the range branch is taken only over a break line.
+  Refinement may raise such a cell's order or split it along `s`; along `t` it still splits
+  at its middle join. Both torus shells then settle: shell 1 at [3.3e-3, 127.0] in 33434
+  cells, shell 4 at [2.8e-4, 2.14] in 15653.
+- **The chord between constant ends.** That alone settled the case but cost 107-122 s per
+  contract (1.23M runs): the widest cells were whole quarter bands between two constant
+  ends, at order 8 with about 28 runs each, all remainder. Between constant ends the
+  integrand is `g(u(t), s) u'(t)`, so its integral over `t` is that of `g` over `u` from
+  `u(t0)` to `u(t1)`, whatever the trim does between. A cell across joins with both ends
+  constant now follows the chord `u0 + (t - t0) k` (`u0`, `u1` enclosed at the cell's ends,
+  `k = (u1 - u0) / (t1 - t0)`, `v` unread), one smooth run, its break test on the hull of
+  `u0` and `u1`. A cell with no joins keeps the trim: on a smooth trim the chord is no gain,
+  and taking it there moved the floor test (`widths_fall_to_the_floor`, 1.33e-9 against
+  1e-9) through the endpoint enclosures' width.
+- **Where torus/sphere/turned stops now.** The left side's signs are certified and the
+  judge passes it; the right side's Union of two results refuses
+  `BooleanUnsupported::Nurbs { at: Edge(12) }`, a Boolean on an operand with a traced edge
+  (step 5 work, 73 §25). The case is still counted unsupported, now as `nurbs`, not
+  `mass_unsupported`.
+- **Where the judge's time goes** (throwaway counters and timers; `perf` is unavailable):
+  the contract's `volume_sign` enclosures, not the Kronrod estimates (volume and area about
+  3.1-3.6 s per judge, 192058 K7 and 1568910 K15 pieces for the volume, unchanged). In the
+  enclosure, a run costs about 43 µs at order 3 (coefficients about 13 µs, series about 30
+  µs) and about 133 µs at order 8; the setup's one run per polyline segment is about 95% of
+  the runs on sphere/cyl/cone.
+
+  | case, per judge's contract | main (68c3576a) | multi-run only | MA-nurbs |
+  | --- | --- | --- | --- |
+  | sphere/cyl/cone, judge 1 | 4.9 s, 135650 series + 104985 range cells, `SignUndecided` (tolerated) | 10.0 s, 254000 runs, certified | 9.8 s, 202037 runs + 55 range cells, certified |
+  | sphere/cyl/cone, judge 2 | 4.8 s, 126550 + 113419, `SignUndecided` | 11.6-21.7 s, 289516 runs | 8.4 s, 231348 runs + 38 range cells |
+  | torus/sphere/turned, judge | not reached (`mass_unsupported`) | 107-122 s, 1.23M runs | 26.6 s, 378856 runs + 564 range cells |
+  | torus shell 1 `volume_sign` | ±1800, `SignUndecided` | 1.17M runs, about 120 s | 328263 runs, 23.7-26.2 s |
+  | case (`ALG_ONLY`, one light slot) | 49.8 s / 10.4 s | 62-88 s / 290-316 s | 70.1 s / 86-110 s |
+
+  The judge on sphere/cyl/cone is slower than on main (contract 9.8 s and 8.4 s against
+  4.9 s and 4.8 s): main gave up there after about 240k cell evaluations and the judge
+  tolerated `SignUndecided`, so it never certified those shells; now it certifies them. The
+  floor of the present design is one series per polyline segment per column. scx-mass's own
+  suite is unchanged within noise (15.3-20.2 s before, 16.1-18.1 s after; no body in it has a
+  traced trim). Added work elsewhere: none on trims with no joins (the per-run loop runs
+  once); a range cell is now charged at order 1, not at the cell's order.
+- **Decided: one series per run, not order 0 across a join.** For: each run's series is
+  exact to its ends, so the cell is as tight as the cells it stands for, and its order can
+  rise. Against: the cost per cell grows with its joins; on a polyline the setup is one series
+  per segment. Adversarial check: a cell whose runs number in thousands is still split along
+  `t` at its middle join, so no cell stays expensive and wide; the floor and joins tests
+  still hold. Decided: the chord only for cells across joins. For: the endpoint enclosures
+  add width a smooth trim does not need. Against: a smooth Const-Const cell with a wide
+  order-8 remainder would gain from it too; none seen.
+- **Sources.** Green's theorem in `uv` and the substitution rule (any calculus text); interval
+  Taylor models with a remainder over the box (Moore, Kearfott and Cloud, *Introduction to
+  Interval Analysis*, ch. 8; Makino and Berz on Taylor models); adaptive refinement of the
+  widest cell, as before. The pin has no certified enclosure (its mass is estimated only), so
+  there is nothing to keep from it here.
+- **Tests.** `traced_mass` (scx-boolean): a cylinder off the axis through a sphere, a torus and
+  a frustum, each loop crossing the other's seam; the contract certifies every shell's sign,
+  the volume meets the quadrature truth (`integral_D h(rho) dA`, geometric in both directions)
+  to 1e-5, and the enclosure refined to 1e-6 of the volume is `Reached` and holds the
+  estimate. On main the torus case fails (`Settle` not `Reached`); the sphere and frustum
+  cases pass on both. Unit tests: `a_spans_range_keeps_its_constant_end`, and the chord part
+  of `a_cell_across_joins_holds_the_cells_between_them`. That test's old assertion that the
+  coarse cell holds the fine sum became the two agreeing to within 1e-9: one series per run
+  makes the coarse cell narrower than the 160 fine cells it is compared with. Nothing removed.
+- **Open.** A cone to its apex through an off-axis cylinder is refused by the intersector
+  (`SsiPair` `Unresolved` where the cylinder's seam meets the section), so the test uses a
+  frustum. The judge's floor is one series per segment: a group of segments could instead
+  follow its chord, with the region between path and chord bounded by the integrand's
+  range times the fan area, but the traced pcurves are `OnChart` (curved in `uv`), so each
+  run's bulge needs its own bound. Not built.
+
 ### 13.88 BO-defects as built (11-30): sub-coincidence dips and the spread touch
 
 The three `Defect`s TP-boolean-a found (81 §26, Bugs), each with a strict twin `*_whole` in
