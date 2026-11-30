@@ -152,7 +152,7 @@ result contract). Step 11 adds:
 | `stop_extension` | `O/stop.rs:187` | `scx_features::to_next` (start is the extended surface) | FE2 |
 | ops `shaft_spline` cut and body | `O/shaft_spline.rs` | `scx_features::shaft_spline` over `scx_teeth` TE6, TE8 | FE4 |
 | `teeth::shaft_spline` planner | `K/teeth/shaft_spline.rs` | `scx_teeth` TE8 (79), not here | — |
-| emboss and wrap | `A/kernel/src/emboss*` | geometry in core (§9 Q3), composition in `scx_features` | FE5a, FE5b |
+| emboss and wrap | `A/kernel/src/emboss*` | geometry in core (§9 Q3, settled by FE5a: `scx-surface` + `scx-deform`), composition in `scx_features` | FE5a, FE5b, FE5c |
 | hole, pocket, pattern, extrude-cut, gear body | no pin source (01 §1.2 names them) | `scx_features` | FE6a-c |
 | `frame_member` pieces, `orient`, `member_axes`, `terminal_planes`, `check_bend_clearance` | `O/frame_member.rs`, `K/sweep/member.rs`, `K/prism/member.rs` | `scx_frames::member` | FR1 |
 | `frame_trim` (`axis`, `extent`, `trim`) | `O/frame_trim.rs` | `scx_frames::trim` | FR2 |
@@ -302,8 +302,9 @@ pub enum Place { Shaft { end: End }, Bore { end: End } }   // replaces bore/outs
   wall connected past the hit (review-86 B1). `MAX_BODIES` and `MAX_STARTS` become the budget.
 - **Shaft spline (FE4).** Composes TE6's sections and TE8's plan with scx-make extrude/revolve
   and one Boolean. `Fit::{Exact, Adjusted { asked, used }}` is returned, never silent.
-- **Emboss (FE5).** Wrapping a planar curve onto a cylinder is geometry and goes to core (§9 Q3,
-  recommended `scx-make`); FE5b composes it with a Boolean.
+- **Emboss (FE5).** Wrapping a planar curve onto a cylinder is geometry and goes to core (§9 Q3;
+  FE5a settled it 11-30 in `scx-surface`'s bend and `scx-deform`, not `scx-make`); FE5c composes
+  it with a Boolean.
 - **Hole, pocket, extrude-cut, pattern, gear and spline bodies (FE6).** No pin source: the
   sources are 01 §1.2, the application's engine schema (READ only for what parameters exist) and
   commercial documentation of hole and pattern features. Each is a revolve or extrude through
@@ -530,7 +531,8 @@ dependency; each crate's first row creates the crate and appends its `layers.txt
 | FE2 | features | `to_next` for walls and extensions (the pin's two entries; no separate FE3): one imprint, pieces kept by the proved side of each cut edge (split at certified tangency roots), caps as budget; 4 inventory rows | M | FE1 | features → boolean | Opus |
 | FE4 | features | `shaft_spline` cut and body over TE6/TE8, `Place` and `Fit` enums; 13 inventory rows | M | FE1; 79 TE6, TE8 | features → teeth, make | Sonnet |
 | FE5a | features | Decide the wrap/emboss geometry's core home and shape (§9 Q3); exact lines and helices, certified otherwise | S | — | — | Opus |
-| FE5b | features + core | Build the wrap in its home, compose emboss in features; 18 inventory rows | L | FE5a, FE1 | per FE5a | Opus |
+| FE5b | core | Deform's wrap edges: exact helix pcurves from `Bend::helix_image`, 3-D edge fitted from the closed form with its bound; helicoid and arc walls certified (PK3a screw or fit); geometry truths for the 18 inventory rows (settled by FE5a) | M | FE5a | none new | Opus |
+| FE5c | features | `emboss`/`wrap` in `scx-features` composing extrude, deform (bend) and Boolean; partial walls; the tangent-plane chain (open: a piecewise map) | M | FE5b, FE1 | features → make, deform, boolean | Opus |
 | FE6a | features | Hole (simple, counterbore, countersink), pocket, extrude-cut, extrude to next solid | M | FE1, FE2 | — | Sonnet |
 | FE6b | features | Pattern (linear, circular, along a path) as one `boolean_all` | M | FE1 | — | Opus |
 | FE6c | features | Gear and spline bodies from TE9's `gear` and TE3/TE4 outlines | S | FE1 | — | Sonnet |
@@ -560,7 +562,7 @@ RB6 (84) is not repeated here; it needs FE1 only.
 
 ```text
 FA1 → FA2, FA3
-FE1 → FE2 → FE6a ; FE1 → FE4 (and TE6, TE8) ; FE1 → FE6b, FE6c ; FE5a → FE5b
+FE1 → FE2 → FE6a ; FE1 → FE4 (and TE6, TE8) ; FE1 → FE6b, FE6c ; FE5a → FE5b → FE5c
 FR1 → FR2, FR3, FR4, FR5
 WE1 → WE2, WE3
 CD0 → CD1 → CD2 → CD3 → CD4
@@ -574,7 +576,7 @@ IS1a → IS3 is the second longest and feeds ST11's design corpus.
 **Can start now:** FA1, FE1, FE5a, FR1, WE1, CD0, IS1a. Each touches only built crates (brep,
 record, check, make, boolean, planar).
 
-**Waits on:** FE4 on 79's TE6 and TE8; CD1 on the Q2 and Q7 rulings; FE5b on FE5a's ruling.
+**Waits on:** FE4 on 79's TE6 and TE8; CD1 on the Q2 and Q7 rulings; FE5b on FE5a (both built 11-30); FE5c on FE5b and FE1 (both built 11-30).
 
 ## 9. Open questions
 
@@ -587,7 +589,9 @@ record, check, make, boolean, planar).
   dependency), or keep a neutral model in scx with the converter outside (recommended, R20)?
 - **Q3. Emboss geometry's home.** Wrapping planar curves onto cylinders (and radial emboss) is
   geometry; recommended in `scx-make` (it makes faces from curves), with `scx-local` the
-  alternative. 01 §1.3 does not list emboss (it is application code).
+  alternative. 01 §1.3 does not list emboss (it is application code). Settled by FE5a (11-30,
+  below): the map is `scx-surface`'s `VolumeMap::Bend`, bodies are `scx-deform`'s, and the
+  feature composes them; not `scx-make`.
 - **Q4. The 1.3 ledger gap.** Hole, pocket, pattern and gear bodies are named in 01 §1.2 but
   have no row in 01 §1.3 (no pin source). Should 01 §1.3 gain an "application features" row so
   ST11 can count them?
@@ -2662,6 +2666,330 @@ kernel stores this record. Piegl-Tiller for the rational circle's form.
 - `Saved::check` against the pin's `native::check` and this validate against the pin's
   `Brep::validate` have no difftest (a pin build); the one-defect fixtures are the net.
 
+## 13. FE1 as built (11-30)
+
+Branch `fe1`. New crate `scx-features` (layers.txt after `scx-step`; edges to scx-brep, scx-check,
+scx-record and scx-num; scx-testkit as a dev-dependency). It holds the frame every feature shares
+and no feature yet (FE2 onward add them). It computes no geometry (R18).
+
+**Built.**
+
+- `Featured<C = Cause> { body: Proved, changes: Changes, report: Report<C> }`, non-exhaustive.
+  `exit(feature, Done<C>, &Cx, Contacts) -> Result<Featured<C>, FeatureError<E>>` is the only
+  way to build one: it runs `scx_check::contract` and fails as `FeatureError::Contract` at the
+  feature's `Stage::Contract`. `contacts` is a parameter, not a default: the feature says
+  whether a body meeting itself along an edge may pass. `roles: Option<Roles>` from 86 §3.6 is
+  not there: `Roles` belongs to scx-fates (FA1, built at the same time), and the struct is
+  non-exhaustive so the field is added when FA2 lands.
+- `FeatureError<C = Cause>`: `Op { step, cause: C }`, `Contract { step, cause: ContractError }`,
+  `Params { step, cause: ParamError }`; every variant names its `StepName { feature: Feature,
+  stage: Stage }`. `kind()`, `name()` and `Display` read from the cause, never stored. `Caused`
+  (kind + name) is the one-method trait a feature's own cause enum implements; `Cause { kind,
+  name }` is the plain-data default for a feature with no enum.
+- `Feature` (nine variants, a `scx_record::Tag`, stable codes 0-8) and `Stage` (params, make,
+  imprint, select, boolean, contract), both non-exhaustive.
+- Parameters as canonical records (R24): `trait Params: Record { const FEATURE: Feature }` and
+  `Canonical`: `Canonical::of(&p)` writes `SCXF` header, the feature's tag, then the record
+  through the binary `Writer`; `Canonical::decode::<P>(bytes)` reads exactly one record of `P`
+  and refuses trailing bytes, another feature's record, a bad header or tag; `Canonical` is
+  `Eq + Ord + Hash`, so RB6's memo can key on it. No memo and no hash is built here (84 RB6
+  adds `Memo` and `memoized` in this crate; no feature signature changes).
+
+**Decisions (proposed coordinator rulings).**
+
+1. *Generic cause `FeatureError<C>` over a plain `Cause` struct only.* For: each feature maps the
+   operations it calls (boolean, make, imprint) to its own typed enum, so callers match on
+   causes (typed-errors goal); no crate here needs the union of every op's error. Against: a
+   result type per feature; a boxed `dyn Error` or the plain `Cause` would give one type.
+   Adversarial check: the plain `Cause` is kept as the default `C`, so a feature that wants
+   one type loses nothing, and `Contract` and `Params` are uniform. Accepted.
+2. *The step on every variant, including `Contract`.* For: "errors as data carrying the step"
+   (86 §8) with one accessor `step()`; the plan's sketch had it on `Op` only. Against: the
+   contract's stage is implied. It costs 2 words and lets a caller log one shape. Accepted.
+3. *Stage as an enum beside the feature, not a free `&'static str`.* For: comparable, orderable,
+   matchable, no stringly typing. Against: a new stage is a crate change (the enum is
+   non-exhaustive, so not a breaking one). Accepted.
+4. *The parameters' one spelling is the record's own.* For: the format is already canonical and
+   bit-exact (63 §7). Against: `0.0` and `-0.0` are two keys, and `put` of a NaN is refused.
+   The first is a missed reuse and never a wrong one; the second is the right refusal (63 D1).
+   Accepted; a feature that wants the zeros joined normalises in its own `put`.
+5. *`contacts` is passed to `exit`.* For: no hidden default for an edge of more than two fins
+   (a pattern of touching instances needs `Radial`). Against: one more argument. Accepted.
+6. *Magic `SCXF`, a new top-level record in this crate* (the header is scx-record's `header`,
+   version 1). Decoding uses the shared version rule, so a later layout is a new arm.
+
+**Sources.** 86 §1.2 (R18-R24), §3.6; 84 RB1 ruling 4 (the key); the pin's `O/stop.rs` and
+`O/shaft_spline.rs` for what the features return (a body, never a record of why); scx-check's
+`contract` and scx-record's wire primitives. No other kernel's feature API was read: this
+step is the calling frame, and OCCT/Parasolid feature trees are history-document designs (R23
+puts them in the application).
+
+**Truths and tests** (`crates/scx-features/tests/frame.rs`, 12 tests). Equal parameters give
+equal bytes and each changed field (one ulp included), another feature or `-0.0` gives other bytes;
+the bytes are exactly header, tag, fields; decode then encode returns the same bytes; every
+prefix of a record and a one-byte extension are refused (kind `Refused`); a wrong feature, a bad
+magic byte and an unknown tag are refused; NaN and both infinities are refused on write; the
+`Feature` tag maps agree both ways with nine distinct words. `exit` passes five testkit bodies
+(block, prism, holed block, cavity, cylinder) through with `same_content`, the changes and the
+report's work unchanged and twice-equal; a quad sheet is refused as `Breach::FaceNotBounding`
+at `pattern (contract)`; two blocks sharing a corner pass `Contacts::Refused` and are refused
+by `Contacts::Manifold` as `VertexNotManifold { pieces: 2 }`; error kind, name and `Display`
+come from each variant's cause, and a custom cause enum plugs in through `Caused`.
+
+**Work.** No existing code path changes (a new crate and two manifest lines): added work to
+existing paths is none. New cost: `exit` is one `contract` call, whose cost is scx-check's
+(72 §7); the feature owns the `Done` it hands over and nothing is cloned beyond the contract's
+own `Brep` clone, which shares every table. `Canonical::of` is one pass over the fields into
+a `Vec`: 28 bytes for a four-field record, so a memo's miss costs one small allocation before
+RB6's hash.
+
+**Checks.** `cargo fmt --check -p scx-features` clean; `cargo clippy -p scx-features
+--all-targets -- -D warnings` clean; `cargo nextest run -p scx-features`: 12 passed;
+`cargo run -q -p xtask -- lint`: passed; `layers`: 36 crates in order; `headers`: 1183 files.
+No scx-num, scx-algo or scx-nurbs change, so no wasm run; no compared code, so no difftest.
+
+**Open.** `Featured.roles` (waits for FA1/FA2's `Roles`). `Report<C>` carries the operation's
+`Skipped` items with the feature's own cause; whether a feature's report should also name its
+steps' work separately is for FE2's first real use. A numbers-as-text spelling of `Canonical`
+(for logs) is not built: the `TextWriter` is there if a caller asks.
+
+## FE5a as built (11-30)
+
+**Ruling (proposed).** The wrap/emboss geometry core lives in `scx-surface`'s volume map, which
+already holds the wrap as `VolumeMap::Bend` (neutral radius `d` = the cylinder's radius). The
+bend takes `(u, v, w)` to `(u cos(v/d), u sin(v/d), w)`, so the plane `u = r` is the footprint
+and `u = rr` the cap, exactly as the application's wrap places them. The tool body is
+`scx-make` extrude of the profile (in the plane `u = r`, from `r` to `rr`), then `scx-deform`
+by the bend (DF1/DF2), then `scx-boolean`. `scx-features` composes those three and computes no
+geometry (R18).
+
+**For.** The map, its domain checks (`|v| <= pi d`, `u > 0`), its exact surface and curve rules
+and the certified fit path (VM2, FT3, DF2) already exist; a second home would copy them. Deform
+already turns a body and its records through a map, so the emboss body inherits fates and pcurve
+handling. One new function covers the only missing exact rule.
+
+**Against.** 86 §9 recommended `scx-make` (it makes faces from curves); the bend is less
+discoverable there for a reader looking for "emboss". A deformed prism keeps the prism's
+topology, so a profile that needs splitting at the seam is refused rather than split.
+
+**Adversarial check.** (1) "Lines and helices exact" is not fully met for edges: no
+`scx_curve::Curve` kind is a helix (a helix is not rational, Piegl-Tiller), and STEP is not known to have
+a helix curve entity (not checked against the standard), so an edge's 3-D curve stays a certified fit until a helix kind exists;
+the value, the cylinder and the pcurve are exact. Answer: the fit is checked against the exact
+closed form and carries its bound; a `Curve::Helix` kind is listed as open below. (2) The side
+wall of a slanted segment is a helicoid, with no exact surface rule: certified (PK3a screw or a
+fit). (3) The application's tangent-plane chain bends successive planes about different axes,
+which one bend cannot express: open (a piecewise map). (4) A wrap past half a turn each way
+from the frame's centre is refused (`OutsideDomain`), as the application refuses it; the frame
+is centred on the profile.
+
+**Not chosen.** `scx-make` (duplicates the map and fit path); `scx-local` (local ops edit faces
+in place, emboss builds a body); a `Curve::Helix` kind now (touches every `Curve` match across the
+workspace and the record format, with no STEP entity; open).
+
+**API (built).** `scx_surface::Bend::helix_image(&self, line: &Line, over: Extent1d, sense:
+Sense) -> Result<Option<HelixImage>, CurveNot>`; `HelixImage { cylinder, uv: AngleLine2, over,
+param: CurveParam }` with `curve() -> CurveOnSurface`, `at_source(s)`, `pitch()`. A line
+`(u0, v0 + a s, w0 + b s)` maps to the helix of radius `u0`, angle `(v0 + a s)/d`, pitch
+`2 pi d b/a`; `uv` is exactly the pcurve on the cylinder `VolumeMap::image` gives the plane
+`u = u0` (same frame and sense). `None` for lines with a radial part and for axial or round
+lines (their rules are line and circle); `MeetsAxis` for `u0 <= 0`, `OutsideDomain` past
+`|v| = pi d`, `BadSpan` for a span not finite. Files: `crates/scx-surface/src/volume_map/curve/helix.rs`
+and its `helix/tests.rs`.
+
+**Exactness under the wrap.**
+
+| source | image | how |
+| --- | --- | --- |
+| line along the axis | line | exact (existing rule) |
+| line round the axis (along v) | circle | exact (existing rule) |
+| radial line (along u) | line | exact (existing rule) |
+| slanted line in a plane `u = u0` | helix | exact value and pcurve (`helix_image`); 3-D edge FT3 fit, bound recorded |
+| arc, spline | free curve | certified fit (DF2) |
+| footprint and cap planes `u = r`, `u = rr` | cylinders | exact (existing rule) |
+| walls of axial and round segments | planes | exact (existing rule) |
+| wall of a slanted segment | helicoid | certified (PK3a screw or fit), FE5b |
+| wall of an arc | free surface | certified fit, FE5b |
+
+**Tests (5, closed forms only).** The helix against `(u0 cos th, u0 sin th, w0 + b s)` and
+against the bend of every point for five lines (on, above and below the neutral layer, steep,
+shallow, non-unit velocity) on a skew frame; the pitch, the rise over `2 pi`, the speed
+`sqrt((u0 a/d)^2 + b^2)` and the kept length at `u0 = d`; the reversed cylinder holds the same
+points and the bend's image of the plane `u = u0` is the helix's own cylinder; the refusals by
+name; the existing fit at `1e-6` stays within its bound of the exact helix at 401 points.
+
+**Measurements (release, throwaway test, not committed).** `helix_image` 109 ns. The existing
+fit of the same helix over a span of 6: 0.37 ms at `1e-3` (2 spans), 14.2 ms at `1e-6` (16
+spans). Added work on existing paths: none (a new function, no caller changed).
+
+**Checks.** fmt clean; `cargo clippy -p scx-surface --all-targets -- -D warnings` clean;
+nextest of the helix and volume map tests 43/43 passed; `xtask lint`: "lint: passed". Difftest
+not run (no compared path changed); wasm not needed (not scx-num, scx-algo or scx-nurbs).
+
+**FE5b settled.** Split into FE5b (core: exact helix pcurves in deform, 3-D edge fitted from the
+closed form, certified helicoid and arc walls, geometry truths for the 18 rows) and FE5c
+(features: `emboss`/`wrap` composing extrude, deform, Boolean; partial walls; the tangent
+chain). §8 updated.
+
+**Sources.** The pin (no emboss; the volume map and deform are scx's own); the application's
+emboss source (MIT/Apache, reference only: it also keeps axial and round lines exact and fits
+oblique lines and curves with cubic Hermite B-splines inside a quarter of tolerance); scx's
+rulings VM2, DF1, DF2, PK3a, FT3; research 63 §4.11 (`AngleLine2`) and 77; Piegl-Tiller (no
+rational helix); ISO 10303-42 (no helix curve entity known; not checked against the text).
+
+**Open.** A `Curve::Helix` edge kind (core owner; record format and STEP export); the piecewise
+map for the tangent-plane chain (FE5c); whether radial emboss needs more than the bend.
+
+## FE5b as built (11-30)
+
+**Built (core half of the coordinator's row; FE5c, the `scx-features` composition, is Open).**
+`scx_deform::deform` under `VolumeMap::Bend` now wraps an emboss tool body (a prism of a profile
+in the plane `u = r`, extruded to `u = rr`) with slanted and curved profiles. Before, any slanted
+segment was refused (`Unsupported::Surface`: its helicoid wall had no exact image). One file
+changed in the core (`crates/scx-deform/src/lib.rs`), one test file added
+(`crates/scx-deform/tests/wrap.rs`).
+
+- **Helix edges.** A line under a bend is asked `Bend::helix_image` first. If it is a slanted
+  line in a plane `u = u0`, the 3-D edge is the FT3 fit of the map along the source line run at
+  the helix angle `tau = k s + c` (`k = |a/d| > 0`), with its bound recorded. The edge's
+  parameter is therefore `tau`, an increasing affine function of the source parameter.
+- **Exact pcurves on the footprint and the cap.** On the cylinder its plane maps to, a helix
+  edge's pcurve is the exact `AngleLine2` of `helix_image`, at `tau` and moved by whole turns
+  onto the loop's place. FT5's spline fallback is skipped there. The face cylinder and the
+  helix's cylinder must have the same frame and sense, and radii within `1e-12` relative (the
+  same plane's `u0` found from two origins). The radius gap is added to the use's bound, so the
+  recorded bound is the fit bound plus that gap.
+- **Helicoid and arc walls.** A face whose surface has no exact rule (`NotExact::NoRule`) gets
+  PK4's in-volume kind (`VolumeMap::image_over` over `Face::uv_box`, at the doc's aim, under the
+  op budget and stop). It is exact by definition in the source uv, with a certified net. This
+  rewrite is called `Rewrite::Carried`. Its uses keep the source pcurves, reparametrised to each
+  edge's new parameter (`Line2` and NURBS exactly by `t -> k t + c`; any other kind is refused
+  by name, `DeformUnsupported::Carry { face, edge }`). Its bounds are widened by each fitted
+  edge's fit bound.
+- **Image records survive the write.** The edge write keeps the images (shape moved out, not
+  the whole record), so the pcurve pass can read each helix.
+- **Seam case.** A wrap reaching past `|v| = pi d` is refused as before (`OutsideDomain`).
+
+**Decisions (proposed for ruling).**
+
+1. *Fit helix edges at the helix angle, not at the source parameter.*
+   - For: the exact `AngleLine2` is then the pcurve at the edge's own parameter, so the
+     footprint and cap carry the closed form instead of FT5's spline. The face sign then reads
+     an exact line, which is what made the inward half-disc decide; FT5's two splines left it
+     undecided.
+   - Against: the edge's parameter changes from the source's (an affine change, kept
+     increasing). A caller that matched old and new parameters by value must use `k, c`.
+   - Adversarial: "the fit is now in a different parameter, so its bound means something
+     else". No: the bound is a distance, `|C(tau) - exact(tau)|`. The test checks it against the
+     closed-form helix at 65 points per edge, at four depths.
+2. *Certify no-rule walls as PK4 in-volume faces rather than fit a helicoid (PK3a screw) or a
+   spline surface.*
+   - For: it exists and is certified. It is exact by definition, needs no new surface kind, and
+     needs no surface fit or tolerance choice. The source pcurves stay valid (`Uv::Same`). It
+     covers both the helicoid and the arc wall (the bend of a cylinder whose axis runs along
+     `u`).
+   - Against: downstream operations on a procedural face are slower and some are undecided
+     (see Open). The change applies under every map, not only the bend: a twist's no-rule face
+     is now certified instead of refused.
+   - Adversarial: "a certified net over `uv_box` may cover more than the face". The box
+     encloses the region (it is `Face::uv_box`, an enclosure), and `image_over` refuses past the
+     domain before any net is built. The edges are checked first, so `OutsideDomain` still names
+     the edge.
+   - Not chosen: a PK3a screw kind for the helicoid (exact, but a new `Surface` kind across the
+     workspace, and no arc-wall answer); an FT fit of the wall (a second tolerance on top of the
+     edge fits).
+3. *Carry an in-volume face's pcurves by the affine reparam; do not switch existing exact
+   faces to carrying.*
+   - For: exact for the kinds the extrude makes (lines and NURBS). Existing exact faces keep
+     their path, so no added work and no change of result there.
+   - Against: a pcurve kind other than `Line2` or NURBS on such a face is refused (`Carry`),
+     not converted.
+   - Adversarial: such faces arise only from no-rule surfaces, whose builders write lines,
+     arcs-as-NURBS or splines. An arc `Curve2` would be refused by name. No current maker does
+     that on a plane wall, but it is listed as Open.
+4. *Radii compared within `1e-12` relative, not bit-equal.*
+   - For: bit equality failed on the inward tool (the cap plane's origin is `o + z*10`, the
+     helix's `u0` is from the line's origin), which sent the use to FT5 and an undecided face.
+   - Against: a tolerance in a certified path.
+   - Adversarial: the gap is added to the recorded bound, so nothing is claimed beyond what
+     holds.
+
+**Sources.**
+- The application's emboss source (MIT/Apache, reference only): it fits oblique edges and walls
+  with cubic Hermite splines. We keep the walls exact by definition instead.
+- scx's own rulings: VM2 (volume map fits), PK4 (in-volume kind), FT3/FT5 (curve and pcurve
+  fits), DF1/DF2 (deform), research 63 §4.11 (`AngleLine2`).
+- Piegl-Tiller (a helix is not rational, so no exact NURBS edge).
+- The pin has no emboss; it served for nothing beyond the inventory names.
+
+**Work counts (release, a throwaway timing test, not committed; 300 runs each; the main box at
+load about 20, so timings are noisy).**
+
+| case | before | after |
+| --- | --- | --- |
+| bent block (12 axis lines) | 45.6 us | 49.8 us |
+| bent wedge (12 lines, slanted in `v = const`) | 42.9 us | 41.2 us |
+| rectangle emboss tool (exact) | 41.7 us | 35.4 us |
+| slanted emboss tool | refused (1.5 us) | 1.14 ms (4 helix fits, 2 in-volume walls) |
+
+Added work on existing paths: one `helix_image` call per line edge under a bend (109 ns each,
+FE5a; it exits early for lines not in a plane `u = const` or not slanted), so 12 calls, about
+1.3 us, on the block and the wedge. That is within the noise above. Twist and unbend do no new
+work. No other existing path changed: a solid with a slanted line in a plane `u = u0` always
+also had a no-rule face, so it was refused before.
+
+**Tests (`crates/scx-deform/tests/wrap.rs`, 6; skew frame; closed forms only).**
+- Volume = area · `|rr^2 - r^2| / 2r` to `1e-9` relative for four profiles (slanted
+  parallelogram, rectangle, circle, half disc on a slanted chord) at four depths. The depths
+  cover raised and sunk tools on a wall of radius 10, and the bore-style inward case at radius
+  8. A holed profile (parallelogram less a circle, `15 - pi`) is tested at the same depths.
+- Every slanted edge is within its recorded accuracy (at most `1e-3`) of the closed-form helix
+  `(u cos(v/d), u sin(v/d), w)` at 65 points. Each of its uses evaluates to the exact helix to
+  `1e-9` and lies within its recorded bound of the edge. The footprint and cap uses are
+  `Curve2::AngleLine`, one per edge.
+- A helicoid wall equals the bend of its source wall at 81 uv points (to `1e-12`).
+- A profile past half a turn is refused `OutsideDomain`.
+- Two runs give the same edges and exact faces by content, and the same wall points to the bit.
+  Procedural surfaces compare by address in `content`, so the walls are compared by points.
+- The contract holds on every result.
+- Inventory rows whose geometry truth is now held:
+  - `curved_and_slanted_profiles_wrap_to_the_analytic_volume` (the tool body);
+  - `exact_wrapped_rectangle_is_connected_and_has_radial_depth`;
+  - `wrapped_curves_are_checked_as_curves_not_chords`;
+  - `a_bore_is_embossed_and_debossed_to_exact_geometry` (the tool);
+  - `wrapped_holes_and_concave_profiles_preserve_material_on_rotated_axes` (holes; concave
+    not yet).
+- The other 13 need the Boolean, wall selection, projection, the seam split or the tangent
+  chain (FE5c).
+
+**Bug found and fixed.** The inward tool's footprint missed the exact pcurve, because the two
+cylinders were compared bit-equal. It fell back to FT5, and the face's region sign was
+undecided (contract `Undecided`). Fixed by decision 4.
+
+**Merge fix-up.** FE1's `scx_features::exit` took `&Cx`, but main's `contract` now takes
+`&mut Cx`, so the fe1 + main merge did not compile. `exit` now takes `&mut Cx`, and its one
+test call is changed to match.
+
+**Checks.**
+- `cargo fmt --all --check` clean.
+- `cargo clippy -p scx-deform --all-targets -- -D warnings` clean.
+- `cargo clippy -p scx-features --all-targets -- -D warnings` clean.
+- nextest scx-deform: 25 passed. nextest scx-features: 12 passed.
+- `xtask lint`: "lint: passed".
+- Difftest not run: scx-deform is not compared, and scx-surface is unchanged.
+- wasm not needed.
+
+**Open.**
+- FE5c: `emboss`/`wrap` in `scx-features` (extrude, deform, Boolean, partial walls, the
+  tangent chain as a piecewise map).
+- Whether the Boolean and mass take in-volume faces at speed: volume did here, in tests up to
+  about 4 s in debug for 16 cases.
+- Exact faces with affine-reparametrised edges (`Uv::Same` surfaces next to a helix): carry
+  instead of re-projecting.
+- Carrying arc and other `Curve2` kinds.
+- A `Curve::Helix` edge kind (from FE5a).
+- FT5's spline pair leaving a half-disc footprint undecided (seen before the fix; a pcurve-fit
+  matter for 77).
 ## FR3 as built (11-30)
 
 **Built.** `scx-frames` gains round-tube copes: a closed-form query (`cope` module) and the
