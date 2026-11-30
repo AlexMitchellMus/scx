@@ -250,15 +250,17 @@ fn an_ell_shells_round_its_inside_corner() {
         || shelled(&b, &[top], -2.0).unwrap().body,
         300.0 * 10.0 - (16.0 * 6.0 + 6.0 * 10.0) * 8.0,
     );
-    // Past half an arm the inset L changes topology: a typed refusal, no body.
-    let e = shelled(&b, &[top], -6.0).unwrap_err();
-    assert!(
-        matches!(
-            e,
-            OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { .. })
-        ),
-        "{e:?}"
+    // Nearer the limit, the inset L of `t` is the square [t, 20 - t]^2 less the part beyond
+    // (10 - t, 10 - t): area (20 - 2t)^2 - 10^2, depth 10 - t.
+    let (t, w) = (4.5, 20.0 - 2.0 * 4.5);
+    held(
+        || shelled(&b, &[top], -t).unwrap().body,
+        300.0 * 10.0 - (w * w - 100.0) * (10.0 - t),
     );
+    // The faces extend (no round), so the inset L is empty from half an arm (5) on: the
+    // cavity vanishes rather than changing topology, a typed refusal with no body.
+    let e = shelled(&b, &[top], -6.0).unwrap_err();
+    assert!(matches!(e, OffsetError::NoSolid), "{e:?}");
 }
 
 #[test]

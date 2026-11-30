@@ -3253,6 +3253,8 @@ Budget is charged per corner, per clipped polygon vertex, and pieces × (segment
 5. The arrangement and vertex clustering are O(n²) per plane. A sweep or grid is needed once faces have hundreds of edges.
 6. A `Draft::finish` refusal maps to `TopologyChanges`, losing its cause.
 7. Carried over from OF3a: tangent meets (SM6b), the non-convex reach measuring a shortfall for `NoSolid`, and OF3n.
+
+**Fix after merging main (the OF5 L shell, 11-30).** After main (with OF5) merged in, `offset_shell::an_ell_shells_round_its_inside_corner` failed: its −6 shell of the L (arms 10 wide, top open, `Join::Extend`) expected `TopologyChanges` and got `NoSolid`. The test was wrong against truth, not the resolution. With extended faces the cavity is the L inset by t: the square [t, 20 − t]² less the part beyond (10 − t, 10 − t), area (20 − 2t)² − 10², depth 10 − t. That is empty from t = 5 on, so the cavity vanishes rather than changing topology. OF3a refused it as `TopologyChanges` only because it could not tell. Probed against this closed form, the shell gives 2736 at −4, 2884.5 at −4.5 and 2979.396 at −4.9, all exact, and `NoSolid` at −5.5 and −6. The test now expects `NoSolid` at −6 and adds the −4.5 volume. The docs of `shell` list `NoSolid` (a non-convex cavity that vanishes; the room is not measured, Open 7). No code path changed, so no work is added.
 ## FX3 as built (11-30)
 
 Four small fixes left Open by merged work, one commit each. Sources: the hull code's own derivation (Bezier control hull, Piegl-Tiller ch. 1 and 4 on weights as a free homogeneous scale), the stitch's lineage records (`scx-brep` `Changes`), research 74 §68.7, 75 §13.90, and the pin's `local_operation` rows (81 §54). No other kernel was read: each fix is internal.
