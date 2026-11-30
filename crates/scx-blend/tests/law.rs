@@ -41,7 +41,9 @@ use scx_blend::{
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, VertexId};
 use scx_check::{Class, Contacts, Scope};
-use scx_mass::{RelAccuracy, enclose_volume, volume};
+use scx_mass::{
+    MassError, MassUnsupported, RelAccuracy, enclose_net_volume, enclose_volume, volume,
+};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::frame::Frame;
@@ -217,8 +219,33 @@ impl Made {
         self.mass(volume);
     }
 
+    /// The enclosure of the body with the face as its net, at `width`, holds the block less
+    /// the `removed` closed form; the enclosure of the definition is refused by name (the
+    /// net's slope is not certified against it).
+    fn enclosure(&self, removed: f64, width: f64) {
+        let truth = 1000.0 - removed;
+        let enc =
+            enclose_net_volume(&self.body, width, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        assert!(
+            enc.holds(truth),
+            "enclosure [{}, {}] misses {truth}",
+            enc.lo,
+            enc.hi
+        );
+        let refused = enclose_volume(&self.body, width, &mut Budget::unlimited(), &Stop::new());
+        assert!(
+            matches!(
+                refused,
+                Err(MassError::Unsupported(
+                    MassUnsupported::ProceduralGap { .. }
+                ))
+            ),
+            "{refused:?}"
+        );
+    }
+
     /// The body's volume through `scx_mass`, against the block less the `removed` closed
-    /// form: the estimate within its stated error, and the certified enclosure holding it.
+    /// form: the estimate within its stated error.
     fn mass(&self, removed: f64) {
         let truth = 1000.0 - removed;
         let est = volume(
@@ -234,13 +261,6 @@ impl Made {
             "volume {} +- {}, want {truth}",
             est.value,
             est.error
-        );
-        let enc = enclose_volume(&self.body, 1.0, &mut Budget::unlimited(), &Stop::new()).unwrap();
-        assert!(
-            enc.holds(truth),
-            "enclosure [{}, {}] misses {truth}",
-            enc.lo,
-            enc.hi
         );
     }
 }
@@ -418,4 +438,22 @@ fn a_smooth_section_meets_its_planes_with_contact_of_order_n_plus_two() {
             );
         }
     }
+}
+
+/// The net body's enclosure on the smallest case (a constant radius, a wide target).
+#[test]
+fn the_net_bodys_enclosure_holds_the_closed_form_and_the_definitions_is_refused() {
+    let v0 = top_front(&block()).1;
+    let m = made_face(ask(law(Measure::Radius, &[1.0, 1.0], v0), Section::Circle));
+    m.enclosure(CIRCLE * 10.0, 50.0);
+}
+
+/// The same body to a width of one: 20 000 cells over the net's 32 spans, about 20 s.
+#[test]
+#[ignore = "about 20 s: the enclosure's cost on a 32-span rational net (80 PF-proc, Open)"]
+fn the_net_bodys_enclosure_is_tight_on_a_many_span_net() {
+    let v0 = top_front(&block()).1;
+    let (r0, r1) = (1.0, 2.0);
+    let m = made_face(ask(law(Measure::Radius, &[r0, r1], v0), Section::Circle));
+    m.enclosure(CIRCLE * 10.0 * (r0 * r0 + r0 * r1 + r1 * r1) / 3.0, 1.0);
 }

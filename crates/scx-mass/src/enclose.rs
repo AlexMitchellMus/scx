@@ -122,6 +122,16 @@ pub enum Sign {
     Zero,
 }
 
+/// Whether the enclosure reads a procedural face as its net.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Nets {
+    /// Refuse it ([`MassUnsupported::ProceduralGap`]): the net's slope is not certified
+    /// against the definition's, so no enclosure of the definition's volume is proved.
+    Refused,
+    /// Read the net as the face.
+    Read,
+}
+
 /// What a piece of a loop runs along.
 #[derive(Clone, Copy)]
 enum Path<'a> {
@@ -1580,8 +1590,18 @@ fn intersect(a: Ivl, b: Ivl) -> Ivl {
 fn engine<'a, 'm>(
     faces: &[(Face<'a>, f64)],
     meter: Meter<'m>,
+    nets: Nets,
 ) -> Result<Engine<'a, 'm>, MassError> {
     balanced(faces)?;
+    if nets == Nets::Refused
+        && let Some(&(f, _)) = faces
+            .iter()
+            .find(|(f, _)| matches!(f.surface(), Surface::Procedural(_)))
+    {
+        return Err(MassError::Unsupported(MassUnsupported::ProceduralGap {
+            face: f.id(),
+        }));
+    }
     let z0 = match set_box(faces)? {
         Some(b) => reference(b.mid(), b.max_length()).z,
         None => 0.0,
@@ -1617,10 +1637,6 @@ fn engine<'a, 'm>(
     let half = perimeter * Ivl::from(0.5);
     let caps = Ivl::from(reach_all) * half * half;
     let b = caps.hi;
-    let mut b = b;
-    for &(f, w) in faces {
-        b = up(b + up(w.abs() * net_allowance(f)?));
-    }
     let caps = if b.is_finite() {
         Ivl::new(-b, b)
     } else {
@@ -1757,79 +1773,6 @@ fn engine<'a, 'm>(
     Ok(e)
 }
 
-/// The cells per direction the face's uv box is cut into to bound the net's area.
-const AREA_GRID: u32 = 8;
-
-/// What a procedural face's net may differ from its definition in the volume: the net's
-/// gap `g` times an upper bound of the face's area (`0` for any other surface). The
-/// engine encloses the volume of the body closed with the net as the face (its strips
-/// close the net's gap to the edges, which lie on the definition); the definition's
-/// face differs from the net's by the thin lens between them, `g` thick where the two
-/// are within `g` along the normal, so by at most `g` times the area, to first order in
-/// the gap's slope (the net's own gap to the definition is certified in value only).
-/// The area is the face's uv box (over the net's domain) cut into [`AREA_GRID`] squared
-/// cells, each its area times the largest `|S_u x S_v|` over it.
-fn net_allowance(face: Face<'_>) -> Result<f64, MassError> {
-    let Surface::Procedural(p) = face.surface() else {
-        return Ok(0.0);
-    };
-    let at = Entity::from(face.id());
-    let no_box = || MassError::Unsupported(MassUnsupported::NoBox { at });
-    let uv = face.uv_box().ok_or_else(no_box)?;
-    let net = Surface::Nurbs(std::sync::Arc::new(p.net().clone()));
-    let (x0, y0) = (uv.min().x, uv.min().y);
-    let (dx, dy) = (
-        (uv.max().x - x0) / f64::from(AREA_GRID),
-        (uv.max().y - y0) / f64::from(AREA_GRID),
-    );
-    let mut area = Ivl::from(0.0);
-    for i in 0..AREA_GRID {
-        for j in 0..AREA_GRID {
-            let cell = Extent2d::from_bounds(
-                x0 + dx * f64::from(i),
-                y0 + dy * f64::from(j),
-                x0 + dx * f64::from(i + 1),
-                y0 + dy * f64::from(j + 1),
-            )
-            .ok_or_else(no_box)?;
-            area = area + cell_area(&net, cell, 6).ok_or_else(no_box)?;
-        }
-    }
-    // The cells' edges are rounded, so their sum may fall short of the box's area by a few
-    // ulps of it: a relative `1e-12` covers it.
-    Ok(up(up(area.hi * (1.0 + 1e-12)) * p.bound()))
-}
-
-/// An upper bound of the area of `net` over `cell`: its area times the largest
-/// `|S_u x S_v|`, the cell halved (along its longer side) up to `depth` times where the
-/// enclosure of the normal fails (a rational net whose weights the box cannot sign).
-fn cell_area(net: &Surface, cell: Extent2d, depth: u32) -> Option<Ivl> {
-    let (lo, hi) = (cell.min(), cell.max());
-    if let Some(n) = net.normal_over(cell) {
-        let len = norm([n.x, n.y, n.z]);
-        if len.is_finite() {
-            return Some(len * Ivl::from(hi.x - lo.x) * Ivl::from(hi.y - lo.y));
-        }
-    }
-    if depth == 0 {
-        return None;
-    }
-    let (a, b) = if hi.x - lo.x >= hi.y - lo.y {
-        let m = lo.x + (hi.x - lo.x) / 2.0;
-        (
-            Extent2d::from_bounds(lo.x, lo.y, m, hi.y)?,
-            Extent2d::from_bounds(m, lo.y, hi.x, hi.y)?,
-        )
-    } else {
-        let m = lo.y + (hi.y - lo.y) / 2.0;
-        (
-            Extent2d::from_bounds(lo.x, lo.y, hi.x, m)?,
-            Extent2d::from_bounds(lo.x, m, hi.x, hi.y)?,
-        )
-    };
-    Some(cell_area(net, a, depth - 1)? + cell_area(net, b, depth - 1)?)
-}
-
 /// For each piece, the strip of the same use: the first not yet taken with its pcurve and
 /// range (a piece's columns depend on no more, so the two have the same columns).
 fn strip_of_piece(pieces: &[Piece<'_>], strips: &[Strip<'_>]) -> Vec<Option<usize>> {
@@ -1940,8 +1883,9 @@ fn enclose(
     width: f64,
     budget: &mut Budget,
     stop: &Stop,
+    nets: Nets,
 ) -> Result<VolumeEnclosure, MassError> {
-    let mut e = engine(faces, Meter::new(budget, stop))?;
+    let mut e = engine(faces, Meter::new(budget, stop), nets)?;
     let (v, settle) = e.run(|x| x.hi - x.lo <= width)?;
     Ok(VolumeEnclosure {
         lo: v.lo,
@@ -1956,11 +1900,12 @@ fn sign_of(
     shell: ShellId,
     budget: &mut Budget,
     stop: &Stop,
+    nets: Nets,
 ) -> Result<Sign, MassError> {
     if faces.is_empty() {
         return Ok(Sign::Zero);
     }
-    let mut e = engine(faces, Meter::new(budget, stop))?;
+    let mut e = engine(faces, Meter::new(budget, stop), nets)?;
     let (v, _) = e.run(|x| x.lo > 0.0 || x.hi < 0.0)?;
     if v.lo > 0.0 {
         Ok(Sign::Positive)
@@ -1989,7 +1934,8 @@ fn checked_width(width: f64) -> Result<f64, MassError> {
 ///
 /// [`MassRefusal::BadWidth`] for a width that is not finite and at least zero;
 /// [`MassRefusal::OpenBoundary`] when the edges' uses do not balance;
-/// [`MassUnsupported::NoSeries`] for a face kind with no series form; a winding the trims
+/// [`MassUnsupported::ProceduralGap`] for a procedural face ([`enclose_net_volume`] reads
+/// its net); [`MassUnsupported::NoSeries`] for a face kind with no series form; a winding the trims
 /// do not close, a face with no box; the budget and the stop flag.
 pub fn enclose_volume(
     body: &Brep,
@@ -1998,7 +1944,26 @@ pub fn enclose_volume(
     stop: &Stop,
 ) -> Result<VolumeEnclosure, MassError> {
     let width = checked_width(width)?;
-    enclose(&body_weights(body), width, budget, stop)
+    enclose(&body_weights(body), width, budget, stop, Nets::Refused)
+}
+
+/// As [`enclose_volume`] for the body whose procedural faces are their nets (a NURBS surface
+/// each, within [`Procedural::bound`](scx_surface::Procedural::bound) of the definition in
+/// value): a true enclosure of that body, with no term for the gap between a net and its
+/// definition, whose slope the net does not certify. Identical to [`enclose_volume`] on a
+/// body with no procedural face.
+///
+/// # Errors
+///
+/// As [`enclose_volume`], except that a procedural face is read.
+pub fn enclose_net_volume(
+    body: &Brep,
+    width: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<VolumeEnclosure, MassError> {
+    let width = checked_width(width)?;
+    enclose(&body_weights(body), width, budget, stop, Nets::Read)
 }
 
 /// An enclosure of the volume a shell bounds, its faces counted from the shell's side:
@@ -2015,7 +1980,13 @@ pub fn enclose_shell(
     stop: &Stop,
 ) -> Result<VolumeEnclosure, MassError> {
     let width = checked_width(width)?;
-    enclose(&shell_weights(body, shell)?, width, budget, stop)
+    enclose(
+        &shell_weights(body, shell)?,
+        width,
+        budget,
+        stop,
+        Nets::Refused,
+    )
 }
 
 /// The certified sign of the volume a shell bounds (as [`enclose_shell`] counts it): refined
@@ -2032,7 +2003,34 @@ pub fn volume_sign(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Sign, MassError> {
-    sign_of(&shell_weights(body, shell)?, shell, budget, stop)
+    sign_of(
+        &shell_weights(body, shell)?,
+        shell,
+        budget,
+        stop,
+        Nets::Refused,
+    )
+}
+
+/// As [`volume_sign`] for the body whose procedural faces are their nets (see
+/// [`enclose_net_volume`]).
+///
+/// # Errors
+///
+/// As [`volume_sign`], except that a procedural face is read.
+pub fn net_volume_sign(
+    body: &Brep,
+    shell: ShellId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Sign, MassError> {
+    sign_of(
+        &shell_weights(body, shell)?,
+        shell,
+        budget,
+        stop,
+        Nets::Read,
+    )
 }
 
 /// Checks that every shell faces the way its region says: the outside's shells are not
