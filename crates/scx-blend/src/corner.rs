@@ -1577,6 +1577,15 @@ pub enum CornerError {
         /// The round's edge.
         edge: EdgeId,
     },
+    /// Two rounds turn so near straight that where their axes meet is not certified within
+    /// the reach (row `BL39`): the sine of their turn and the bound on the meet's drift along
+    /// them, in mm.
+    NearStraight {
+        /// The sine of the angle between the axes.
+        sine: f64,
+        /// The bound on the meet's drift along the axes, in mm.
+        drift: f64,
+    },
     /// Two rails that should end at one point do not: their gap.
     Apart {
         /// The gap, in mm.
@@ -1598,6 +1607,10 @@ impl fmt::Display for CornerError {
             Self::Faces => write!(f, "the faces at the corner are not its route's"),
             Self::AxesApart { gap } => write!(f, "the rounds' axes pass {gap} mm apart"),
             Self::Trim { edge } => write!(f, "a rail of edge {edge:?} does not cross the corner"),
+            Self::NearStraight { sine, drift } => write!(
+                f,
+                "the rounds turn by a sine of {sine:e}: their meet may drift {drift:e} mm along them"
+            ),
             Self::Apart { gap } => write!(f, "two rail ends are {gap} mm apart"),
             Self::Wide => write!(f, "the ball's feet span a hemisphere"),
             Self::Shape => write!(f, "a rib or ball has no closed form"),
@@ -1708,6 +1721,51 @@ fn meet(lines: &[(Point3, Vec3)]) -> Option<(Point3, f64)> {
     Some((p, gap))
 }
 
+/// Where two lines meet near a corner ([`meet_two`]).
+#[derive(Debug, Clone, Copy)]
+struct Meet {
+    /// The midpoint of the lines' closest points.
+    point: Point3,
+    /// The distance between those points.
+    gap: f64,
+    /// The sine of the angle between the lines.
+    sine: f64,
+    /// A bound on how far along the lines `point` may stand from the exact meet: the gap and
+    /// the rounding of the inputs' scale, over the sine.
+    drift: f64,
+}
+
+/// The meet of two lines `(o_i, z_i)` (unit `z_i`) near point `near` (row BL39). Each line's
+/// origin is first moved to its foot of `near`, so the solve works on the short vector
+/// between the feet; the closest points then follow in closed form with one division by the
+/// squared sine, an error of order the rounding over the sine. (The normal equations of
+/// [`meet`] square that: their determinant is `2 sin² θ`, which at a near-straight turn loses
+/// the meet's place along the axes by millimetres.)
+fn meet_two(near: Point3, [(oa, za), (ob, zb)]: [(Point3, Vec3); 2]) -> Option<Meet> {
+    let pa = oa + za * za.dot(near - oa);
+    let pb = ob + zb * zb.dot(near - ob);
+    let c = za.cross(zb);
+    let s2 = c.dot(c);
+    if !(s2 > 0.0) {
+        return None;
+    }
+    let w = pb - pa;
+    let ta = w.cross(zb).dot(c) / s2;
+    let tb = w.cross(za).dot(c) / s2;
+    let (qa, qb) = (pa + za * ta, pb + zb * tb);
+    let gap = (qb - qa).length();
+    let point = qa + (qb - qa) * 0.5;
+    let sine = s2.sqrt();
+    let scale = (near - Point3::ORIGIN).length() + w.length() + ta.abs().max(tb.abs());
+    let drift = (gap + 8.0 * f64::EPSILON * scale) / sine;
+    Some(Meet {
+        point,
+        gap,
+        sine,
+        drift,
+    })
+}
+
 /// Moves rail end `k` of `rail` (a line, by the spine parameter) to where it crosses the
 /// plane through `q` normal to `n`, and rebuilds its pcurves there.
 fn trim_rail(
@@ -1790,10 +1848,23 @@ pub(crate) fn mitre(
     let (ca, ua) = axis(face_at(all, a)?, a.2)?;
     let (cb, ub) = axis(face_at(all, b)?, b.2)?;
     let r = ca.radius().mm();
-    let (m, gap) = meet(&[(ca.frame().origin(), ua), (cb.frame().origin(), ub)])
-        .ok_or(CornerError::AxesApart { gap: f64::INFINITY })?;
+    let vertex = body.vertex(v).ok_or(CornerError::Faces)?.point();
+    let two = meet_two(
+        vertex,
+        [(ca.frame().origin(), ua), (cb.frame().origin(), ub)],
+    )
+    .ok_or(CornerError::AxesApart { gap: f64::INFINITY })?;
+    let (m, gap) = (two.point, two.gap);
     if !(gap <= reach) {
         return Err(CornerError::AxesApart { gap });
+    }
+    // a turn so near straight that the meet's place along the axes is not certified within
+    // the reach (row BL39): refused by name, never built with its ends apart
+    if !(two.drift <= reach) {
+        return Err(CornerError::NearStraight {
+            sine: two.sine,
+            drift: two.drift,
+        });
     }
     let n = (ua - ub).normalized().ok_or(CornerError::Shape)?.as_vec();
     // trim the four rails; the two on the shared support must meet, and the other two
