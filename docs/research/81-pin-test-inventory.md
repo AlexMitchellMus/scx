@@ -5270,3 +5270,112 @@ determinant sign. The pin read for its placements and lessons only, never for it
   `geom_utility` rows, two `global_solver` rows, `voxel_address_and_box`, `merged_contacts`, and
   `a_translation_inverse_moves_back`.
 - `PolarBox` and `EvaluateBoundingBoxSimple` (the 10 N rows above) when their areas are built.
+
+## §41 TP-geom-b (11-30)
+
+**Slice.** The pin's `src/geom/solution_array.rs` (9 G rows) and `src/geom/global_solver.rs` (12 G rows), 21 of the 95
+`src/geom` G rows that TP-geom-a left open, plus the 3 C-truth rows of those two files re-read. They are one coherent
+unit: scx's `solution.rs` and `global_solve.rs` in `scx-algo`. No library code changed (added work: none). The other
+74 `src/geom` G rows are in Open.
+
+**Counts (MEASURED from the TSV, rows whose test path contains `src/geom/`).**
+
+| class | before | after |
+|---|---:|---:|
+| P | 189 | 203 |
+| C-truth | 17 | 16 |
+| D | 71 | 72 |
+| N | 18 | 25 |
+| G | 95 | 74 |
+
+(These are counted over the path `src/geom/`; the §40 table counts a wider set of rows, so the columns do not chain.)
+
+**Where the 21 G rows went (and one C-truth).**
+- N 7. `array_editing`, `borrowed_access`, `huge_sizes_fail_softly`: scx has no `SolutionArray`; a list is a
+  `Vec<Solution>` (the `solution.rs` header), so insertion, removal, swap, resizing and the allocation-failure paths are
+  std behaviour. `enums_and_types` and `codes_round_trip`: numeric codes and C++ type strings that scx's plain enums do not
+  have. `the_side_record_...`: `SideRecord` is not in scx (the header leaves it to the curve and surface crates); the line
+  solve that needs it is Open. `solve_depth_is_restored_after_a_recursive_error`: the depth was a field of a mutable solver;
+  `solve` is a pure call over an explicit stack, so there is nothing to restore (the new test checks that a failed solve
+  changes nothing for the next).
+- D 1. `cyclic_or_too_deep_trees_are_errors`: a `SplitTree` is built bottom up with children that must already exist
+  (`split_tree.rs::children_must_be_in_the_tree`), so it cannot be cyclic, and there is no depth bound; the replacement
+  is the deep-chain test (50 000 levels, every leaf once, one budget unit per node).
+- P 13, by the new tests (below). The BIG_DOUBLE-skip halves of `sorted_insertion` and
+  `add_sorted_solution_sorts_and_absorbs_points`, and the BIG_DOUBLE reset of `maximize_resets_big_best_answer`, are gone by
+  design (no sentinel; `None` starts a maximising search at 0, a minimising one at infinity; `global_solve.rs` header).
+  The pin's error for a parameter past a solution end's capacity is a 0 read in scx (`SolutionEnd::param`).
+- C-truth re-read 3: `merged_contacts` (held; the new test adds all 16 pairs, either arrival order, shared id lost),
+  `intersect_collects_overlapping_leaf_pairs` (held), `wr21_identical_solutions_maximize_prefers_larger` (moved to P:
+  `identical_prefers_the_better_value` checked one argument order; ties, the tolerance edge and all three maximising
+  operations were not checked and now are).
+
+**Tests added (22 tests: 2 new files in `scx-algo/tests`).**
+
+| File | Test | Closed form or invariant |
+|---|---|---|
+| `solution_truth.rs` | `the_sorted_insertion_gives_the_key_order_whatever_the_arrival_order` | for each of four keys, five arrival permutations of seven far-apart solutions give the lexicographic order of the key |
+| | `the_index_reported_is_where_the_solution_went` | the index returned holds the solution just added |
+| | `a_duplicate_is_dropped_and_the_smaller_magnitude_kept` | within a tenth of the value tolerance: dropped, smaller |value| kept; 10 tolerances apart or another parameter: kept |
+| | `a_dropped_duplicate_merges_its_contact_into_the_kept_one` | all 16 pairs of contacts against the documented merge table, either arrival order, shared id lost |
+| | `a_contact_travels_with_its_solution_through_the_sort` | defaults; contact and shared id move with their solution |
+| | `a_range_that_takes_in_a_typed_solution_is_undecided` | `absorbed` over all 16 pairs |
+| | `equality_follows_kind_objects_values_and_parameters` | kind, range end, object, count, value tolerance, parameter tolerance = 1e-4 of the object's interval (checked at lengths 0.1, 1, 100) |
+| | `equality_is_reflexive_and_symmetric` | over a family of 24 solutions |
+| | `an_end_pads_its_parameters_with_zero` | zero padding, 0 past capacity, default |
+| | `a_point_is_classified_by_where_it_lies_on_the_range` | below, at start, within, at end, above, at three range widths |
+| `global_solve_truth.rs` | `an_intersection_point_inside_a_range_splits_it_in_two` | pieces [0,1] and [1,2] cover [0,2]; contacts follow `absorbed` over 16 pairs |
+| | `a_point_inside_a_range_is_absorbed_unless_the_search_is_an_intersection` | a non-intersection search keeps one range [0,2] |
+| | `points_are_sorted_and_a_range_over_them_absorbs_them` | order by first parameter, repeated point not added, range takes in what it covers |
+| | `the_best_so_far_starts_where_the_search_direction_says` | maximising 0, minimising infinity, a given incumbent kept |
+| | `a_search_visits_the_extreme_pair_of_leaves_first` | maximise: the pair of max box distance first; minimise: the min; each of 4 pairs once |
+| | `a_tree_with_no_root_is_invalid_input` | the empty tree in each position of two; the accumulator comes back empty |
+| | `a_very_deep_tree_is_solved_without_a_depth_bound` | 50 000-level chain: every leaf once, `budget.used() == nodes` |
+| | `a_failed_solve_leaves_no_state_to_restore` | a budget-cut solve then a full one equals a fresh full one |
+| | `perspective_culling_keeps_what_overlaps_and_drops_distinct_points` | image `x/z`: overlapping images never culled (36 x 36 grid); distinct point images culled |
+| | `projected_extremes_are_bounded_in_the_units_of_the_objective` | `|N x V x N| = s^2 |V_perp|`: min 2q, max 4q, tolerance in objective units, at s = 0.5, 1, 2, -2; zero or infinite normal keeps |
+| | `the_interior_maximum_is_kept_whatever_the_arrival_order` | the true maximum first, same set in both orders, directly and through a two-leaf solve |
+| | `identical_solutions_prefer_the_larger_value_when_maximising` | both argument orders, ties keep the held one, 2 tolerances apart is distinct, three maximising operations |
+
+**Bugs.** None found. Every truth test passed on its first full run (one test-side fix: a cut-budget test had used an
+intersection that culled at the root, so it needed a search with no culling).
+
+**Looser than the rest.**
+- The perspective test asserts soundness (overlapping images are never culled) and exact culling only for point boxes,
+  not for extended ones: the test is a sphere bound and conservative by design.
+- `the_interior_maximum...` asserts the first solution and that the kept set does not depend on arrival order; it does not
+  repeat the pin's count of 1, which depends on how the pin's duplicate and trim rules fell.
+- The "tight point" threshold of the intersection split (`pt_dev < 100 * end_dev`) is a heuristic constant in both kernels;
+  only a point 1e-9 against ends of 1e-3 is tested, on the split side.
+
+**Decisions (JUDGED, for review).**
+- *A pin test of the C++ array container is N, not G.*
+  - For: scx made the list a `Vec`, so the pin's `insert_at`, `remove_at` and size errors are std operations; a test would
+    test std.
+  - Against: a call-site regression such as an off-by-one in `add_sorted`'s index is not std; that is covered by
+    `the_index_reported_is_where_the_solution_went`.
+- *`cyclic_or_too_deep` is D with a replacement, not N.* For: the pin's property (a deep tree is handled safely) is
+  what the deep-chain test keeps. Against: the pin's refusal of depth is gone, so a reviewer may want a depth limit back.
+- *Sorted insertion is tested by order-independence plus a lexicographic oracle, not by the pin's index sequences.*
+  For: it holds for every arrival order and states the sort the key names. Against: it does not test the tolerance bands
+  of the keys (`(1 + o) EFF_ZERO_SQRT`), which only close parameters reach; the pin's sequence does not either.
+
+**Spot-check (15 re-read after writing).** `sorted_insertion` (the pin's `ByValueWithParameter` and
+`ByFirstTwoParameters` index sequences are not ported; `ByValueWithParameter` is not in the new sort test because
+equal values are what it exists for, left in Open), `equality` (pin and scx both read; the pin never tested the interval
+tolerance, added), `contact_survives_copy_and_sort`, `end_access`, `array_editing`, `huge_sizes_fail_softly`,
+`a_dropped_duplicate_merges...` (pin tested 5 pairs, 16 here), `a_range_made_from_a_point_is_unclassified`,
+`add_sorted_solution_sorts_and_absorbs_points`, `maximize_resets_big_best_answer` (pin: 4 solutions and `NodeId(1)`
+first, a handle number; scx: the extreme pair), `perspective_culling...`, `projected_extrema...` (same thresholds, derived
+by hand), `wr21_add_sorted...`, `merged_contacts` (held), and `wr21_identical...` (partial, fixed).
+
+**Sources.** Closed forms from the geometry (the perspective image of a point from an eye onto a plane, the triple
+product `N x V x N = V |N|^2 - N (N.V)`, box distances) and the lexicographic order of a sort key. No kernel source read;
+the pin read for its placements and lessons (the interior-maximum case), never for its numbers.
+
+**Open.**
+- The 74 other `src/geom` G rows: `assert_array` 8, `geom_utility/p1` 16, `p2` 4, `grid` 8, `paper_gaps` 6, `plane_height` 4,
+  `tol` 4, `tools` 8, `tree` 16. `geom_utility`, `tol` and `tools` have homes in `scx-algo`, `scx-surface` and `scx-brep`
+  that need a second look; `grid` and `tree` need the surface and curve trees.
+- `ByValueWithParameter` with equal values: a test that ties settle by the parameters.
+- `SideRecord` and the line solve that uses it, when the curve and surface crates build it.
