@@ -184,7 +184,7 @@ cov-chamfer-concave-edge-through-up-down-joined-squares#3 unsupported -
 cov-chamfer-outer-corner-edge-of-a-shelled-box-with-a-lip#3 built truth
 cov-fillet-arc-edge-on-an-oblique-cut-of-a-bar#3 unsupported -
 cov-fillet-exact-coaxial-cones-r2#3 built truth
-cov-fillet-exact-cone-cylinder-sharing-a-ball-r1#3 unsupported -
+cov-fillet-exact-cone-cylinder-sharing-a-ball-r1#3 failed -
 cov-fillet-exact-cylinders-touching-at-a-point-r1#3 unsupported -
 cov-fillet-exact-oblique-plane-cone-rim-r1-5#3 built truth
 cov-fillet-exact-oblique-plane-cylinder-rim-r2#3 failed -
@@ -201,7 +201,7 @@ cov-fillet-section-curvature-box-edge-r3#3 built truth
 cov-fillet-section-curvature-pipe-on-plate-r2#3 built MISSED
 cov-fillet-section-round-box-edge-r3#3 built truth
 cov-fillet-section-round-pipe-on-plate-r2#3 built truth
-cov-fillet-tee-pipe-r8-into-pipe-r20-r3#3 unsupported -
+cov-fillet-tee-pipe-r8-into-pipe-r20-r3#3 built truth
 cov-fillet-turn-mitre-boss-base-r1#12 built truth
 cov-fillet-turn-mitre-pocket-floor-corners-r1#12 built truth
 cov-fillet-turn-swept-boss-base-r1#12 unsupported -
@@ -212,9 +212,9 @@ cov-junction-boss-tilt-20-root-round#3 unsupported -
 cov-junction-boss-tilt-40-root-round#3 unsupported -
 cov-junction-tee-equal-round#3 unsupported -
 cov-junction-tee-oblique-round#3 built -
-cov-junction-tee-oblique-unequal-round#3 unsupported -
+cov-junction-tee-oblique-unequal-round#3 built -
 cov-junction-tee-offset-round#3 failed -
-cov-junction-tee-unequal-round#3 unsupported -
+cov-junction-tee-unequal-round#3 built -
 cov-junction-wedge-030-chamfer#3 built truth
 cov-junction-wedge-030-round#3 built truth
 cov-junction-wedge-045-chamfer#3 built truth

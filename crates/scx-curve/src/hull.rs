@@ -372,6 +372,112 @@ fn piece<const D: usize>(curve: &NurbsCurve<D>, s: usize, a: f64, b: f64) -> Opt
     Some(Hull { point, d })
 }
 
+/// The boxes of a polynomial curve's derivatives of orders `1..=K` over `[a, b]`, `a < b`.
+///
+/// Inside the domain, per order `k`, the hull of the `k`-th hodograph's B-spline control
+/// points, `P(k)[i] = (p - k + 1) (P(k-1)[i+1] - P(k-1)[i]) / (U[i+p+1] - U[i+k])`
+/// (Piegl-Tiller §3.3, eq. 3.8), over every span the range meets, each step enclosed. Each
+/// span's `k`-th derivative is a polynomial piece in its own `p - k + 1` of them, so their
+/// box holds it over the whole span, any part of the range included; at an interior knot
+/// both sides' pieces are in. An order above the degree is zero. Past an end of the domain
+/// the end piece is continued: order `k` there is order `k`'s box at the end plus the
+/// overshoot times order `k + 1`'s box (the mean value theorem), from the degree down.
+///
+/// The interval evaluator's derivative over a range that meets a span only in part grows
+/// with the control points' size over the knot spacing (the basis functions' dependency),
+/// and a traced curve of thousands of short spans makes that many times the derivative's
+/// own variation (research 80, `BL31c`); these boxes grow only with the derivative's
+/// variation over the spans met. `None` for a rational curve, a range that misses the
+/// domain, or a derivative not finite.
+pub(crate) fn derivatives<const D: usize, const K: usize>(
+    curve: &NurbsCurve<D>,
+    a: f64,
+    b: f64,
+) -> Option<[[Ivl; D]; K]> {
+    if curve.is_rational() || !(a.is_finite() && b.is_finite() && a < b) {
+        return None;
+    }
+    let (low, high) = curve.knot_vector().ends();
+    let (x, y) = (a.max(low), b.min(high));
+    if x.is_nan() || y.is_nan() || x >= y {
+        return None;
+    }
+    let mut boxes = hodograph_boxes(curve, x, y)?;
+    // the end pieces continued: from the top order down, each over the whole range
+    let over = Ivl::new(-(low - a).max(0.0), (b - high).max(0.0));
+    if over.lo < 0.0 || over.hi > 0.0 {
+        for k in (0..boxes.len().saturating_sub(1)).rev() {
+            let up = *boxes.get(k + 1)?;
+            let row = boxes.get_mut(k)?;
+            for (v, u) in row.iter_mut().zip(up) {
+                *v = *v + over * u;
+            }
+        }
+    }
+    let mut out = [[Ivl::from(0.0); D]; K];
+    for (slot, b) in out.iter_mut().zip(&boxes) {
+        if !b.iter().all(|v| v.is_finite()) {
+            return None;
+        }
+        *slot = *b;
+    }
+    Some(out)
+}
+
+/// [`derivatives`]' boxes of orders `1..=p` over `[a, b]` inside the domain.
+fn hodograph_boxes<const D: usize>(curve: &NurbsCurve<D>, a: f64, b: f64) -> Option<Vec<[Ivl; D]>> {
+    let kv = curve.knot_vector();
+    let p = curve.degree();
+    let knots = curve.knots();
+    let first = kv.span(a, Approach::Above).ok()?;
+    let last = kv.span(b, Approach::Below).ok()?.max(first);
+    let start = first.checked_sub(p)?;
+    // the control points of the spans met, differenced order by order in place; a point
+    // whose basis function has no support (a gap of no length, at a knot of multiplicity
+    // over `p - k`) weighs nothing in any span, and is left out
+    let mut q: Vec<Option<[Ivl; D]>> = curve
+        .points()
+        .get(start..=last)?
+        .iter()
+        .map(|c| Some(c.map(Ivl::from)))
+        .collect();
+    let mut boxes = Vec::with_capacity(p);
+    for k in 1..=p {
+        let scale = Ivl::from((p - k + 1) as f64);
+        for j in 0..q.len().checked_sub(1)? {
+            let i = start + j;
+            let gap = Ivl::from(*knots.get(i + p + 1)?) - Ivl::from(*knots.get(i + k)?);
+            let next = *q.get(j + 1)?;
+            let row = q.get_mut(j)?;
+            *row = match (*row, next) {
+                (Some(c0), Some(c1)) if gap.lo > 0.0 => {
+                    let mut d = c1;
+                    for (v, y0) in d.iter_mut().zip(c0) {
+                        *v = (*v - y0) * scale / gap;
+                    }
+                    Some(d)
+                }
+                _ => None,
+            };
+        }
+        q.pop();
+        let mut boxed: Option<[Ivl; D]> = None;
+        for c in q.iter().flatten() {
+            boxed = Some(match boxed {
+                None => *c,
+                Some(mut acc) => {
+                    for (v, y) in acc.iter_mut().zip(c) {
+                        *v = v.hull(*y);
+                    }
+                    acc
+                }
+            });
+        }
+        boxes.push(boxed?);
+    }
+    Some(boxes)
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
@@ -499,5 +605,83 @@ mod tests {
         assert!(hull(&line, 0.5, 0.5).is_none());
         assert!(hull(&line, 0.6, 0.5).is_none());
         assert!(hull(&line, 0.0, f64::INFINITY).is_none());
+    }
+
+    /// A cubic on uneven knots, one of them double: each order's box holds every sampled
+    /// derivative of that order over each range (both sides of a knot), the fourth is zero,
+    /// and a rational curve or a range past the domain has none.
+    #[test]
+    fn the_derivative_boxes_hold_the_derivatives() {
+        let kv = KnotVector::new(
+            3,
+            vec![
+                0.0, 0.0, 0.0, 0.0, 0.1, 0.25, 0.25, 0.6, 0.65, 1.0, 1.0, 1.0, 1.0,
+            ],
+        )
+        .unwrap();
+        let pts = vec![
+            [0.0, 0.0],
+            [1.0, 3.0],
+            [2.0, -1.0],
+            [4.0, 2.0],
+            [5.0, 0.0],
+            [3.0, -2.0],
+            [6.0, 1.0],
+            [7.0, 4.0],
+            [8.0, 0.0],
+        ];
+        let c = NurbsCurve::<2>::new(kv, pts, None).unwrap();
+        for (a, b) in [
+            (0.0, 1.0),
+            (0.05, 0.3),
+            (0.2, 0.62),
+            (0.61, 0.64),
+            (0.7, 0.71),
+        ] {
+            let d = derivatives::<2, 4>(&c, a, b).unwrap();
+            for i in 0..=200 {
+                let t = a + (b - a) * f64::from(i) / 200.0;
+                for side in [Approach::Above, Approach::Below] {
+                    let (_, dv) = c.jet::<3>(t, side).unwrap();
+                    for (k, row) in dv.iter().enumerate() {
+                        for (x, &v) in row.iter().enumerate() {
+                            let bx = d[k][x];
+                            let slack = 1e-9 * (1.0 + v.abs());
+                            assert!(
+                                bx.lo - slack <= v && v <= bx.hi + slack,
+                                "{a} {b} {t} order {} axis {x}: {v} not in {bx:?}",
+                                k + 1
+                            );
+                        }
+                    }
+                }
+            }
+            assert!(d[3].iter().all(|x| x.lo == 0.0 && x.hi == 0.0));
+        }
+        // past the ends, the end pieces continued
+        for (a, b) in [(-0.1, 0.05), (0.9, 1.2)] {
+            let d = derivatives::<2, 3>(&c, a, b).unwrap();
+            for i in 0..=200 {
+                let t = a + (b - a) * f64::from(i) / 200.0;
+                let (_, dv) = c.jet::<3>(t, Approach::Above).unwrap();
+                for (k, row) in dv.iter().enumerate() {
+                    for (x, &v) in row.iter().enumerate() {
+                        let slack = 1e-9 * (1.0 + v.abs());
+                        let bx = d[k][x];
+                        assert!(bx.lo - slack <= v && v <= bx.hi + slack, "{t} {k} {x}");
+                    }
+                }
+            }
+        }
+        assert!(derivatives::<2, 2>(&c, 1.1, 1.5).is_none());
+        let s = core::f64::consts::FRAC_1_SQRT_2;
+        let kv = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let quarter = NurbsCurve::<2>::new(
+            kv,
+            vec![[1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+            Some(vec![1.0, s, 1.0]),
+        )
+        .unwrap();
+        assert!(derivatives::<2, 2>(&quarter, 0.2, 0.5).is_none());
     }
 }

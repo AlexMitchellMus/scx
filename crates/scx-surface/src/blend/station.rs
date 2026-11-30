@@ -433,7 +433,7 @@ fn system_over(blend: &Blend, ts: Ivl, x: [f64; 4]) -> Option<impl Fn([Ivl; 4]) 
     let surfaces = [s1.surface(), s2.surface()];
     let signs = [s1.side().sign(), s2.side().sign()];
     let size = blend.size();
-    let si = blend.spine().jet_over::<Ivl, 1>(ts, Approach::Above);
+    let si = blend.spine().enclose_derivs_over::<1>(ts);
     let ci = Vec3::new(si.point.x, si.point.y, si.point.z);
     let di = pick1(&si.d);
     let [h1, h2] = uvs(x);
