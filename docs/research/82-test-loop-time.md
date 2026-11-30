@@ -148,3 +148,61 @@ the unit of work, and 67 of 1,171 cases exceed 60 s, the longest 397 s. With par
 wall is 566 s at the same CPU (14,232 s) and the longest test 526 s against 1013 s. A gate stage
 below about 400 s needs cheaper cases, not more splitting.
 
+
+## 8. FIX-main (11-30)
+
+The gates from gate-16 on tested a stale tree, so four failures reached main unnoticed. Gate-28
+on e5344a39 listed three tier-1 failures, and the CI-sampled algebra part 8 was the fourth. Each
+was bisected over first-parent merges since 1a778027 and fixed in its own commit.
+
+| Test | Cause (merge) | Fix |
+|---|---|---|
+| scx-repair `an_empty_piece_is_cut` | 5c094263 (CF2c) | code, scx-check radial |
+| scx-repair `a_piece_wider_than_its_edge_reach_is_no_item` | 5c094263 (CF2c) | code, scx-check radial |
+| scx-hlr `a_rational_cylinder_is_recognised_and_trimmed_by_its_nurbs_rims` | 3edb33ec (pf-proc) | code, scx-hlr trim |
+| scx-boolean algebra `associativity_of_intersection::part_8` | 1f14cb5d (BO-tilt) | listed as known (`tiltarea`) |
+
+**Radial order at C0 knots (44b696e6).** The CF2c certificate halves the edge's parameter range
+until the tangent and the leaving directions are enclosed tightly enough. On a NURBS edge with a
+knot of full multiplicity, the derivative jumps at the knot, so a piece straddling it never
+narrows: the tangent box covers both spans and the run ends `Undecided(Precision)`. The
+certificate now runs per stretch between such knots, so each piece reads one span (the hull
+already takes `Above` at a piece's start and `Below` at its end). At each knot it compares the
+one-sided jets. A pair whose order flips across a knot, with both sides certified, is reported
+as `Swapped` at that knot. The repair edges also had a span of zero speed, the "empty piece".
+A piece whose tangent enclosure is shorter than `SMALL` times the edge's mean speed is now excused,
+like a tangent piece. For: this is the true structure (each span is smooth), and the cost falls.
+Against: the knot check compares sides only. If three or more fins turn in the order inside one
+knot, that turn is not seen. Open below.
+
+**Past a domain end is off the face (472e13c3).** HLR `trim` keeps a silhouette piece when its
+midpoint inverts onto the face. pf-proc's `within_domain` clips the inversion box to the domain
+ends, so a point beyond an end inverts to a foot held on the rim, within `near` of it. On the
+rational cylinder a sliver at z = -1e-5 below the rim was kept. A foot on a bounded domain end
+whose offset is more tangential than normal (`2·across² < |off|²`) now counts as off the face.
+For: a point off the end of a bounded surface is outside the face, and a point near the surface
+is still decided by distance. Against: one more normal evaluation when the foot lies on an end.
+
+**tiltarea (0869f3de).** Before BO-tilt, boxC/turned/torus was an `Unsupported(nurbs)` skip. Now
+it runs. The two orders of the intersection agree in volume to 2e-10, but in area only to 4.6e-9
+relative (28.329411277 against 28.329411145), past `REL` = 1e-9 and both estimates' errors. A
+passing result did not regress. The case is newly reached, and one of its orders is slightly off.
+Following the coordinator's instruction, the case is in `KNOWN` with the ignored `known_tiltarea`
+test, which fails today and must pass once the orders agree. For: 14 branches were held on the
+gate. Against: a real disagreement is skipped, not fixed.
+
+**Work counts** (throwaway counters, not committed). Radial enclosures over 828 check runs in
+the scx-check, scx-repair and scx-boolean (non-algebra) tests went from 27,044 to 26,978
+(-0.2%). The knot markers add two one-sided jets per knot per pair, which is fewer than the
+halvings they replace. HLR adds one normal evaluation only when a foot is on a domain end. The
+algebra change adds no work.
+
+**Tests.** New unit test `kinks_are_the_knots_of_full_multiplicity_inside`. In nextest, scx-check,
+scx-hlr and scx-repair: 299 passed. `associativity_of_intersection::part_8` passes, and
+`known_tiltarea` fails as expected when run with `--run-ignored`. Clippy is clean on scx-check,
+scx-hlr and scx-boolean with `--all-targets -D warnings`. No test was deleted and no assertion
+was weakened. The one case moved to `KNOWN` is listed above.
+
+**Open.** Find which order of boxC/turned/torus is off and make them agree. Add a turns-once
+check at a knot for edges with three or more fins. Check the other `uv_box` uses in hlr
+`freeform.rs` and `visibility.rs`, which may hold a foot on a rim the same way.
