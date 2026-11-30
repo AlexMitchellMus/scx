@@ -16,11 +16,20 @@
 //! (bracketed to the tolerance), at the chain's next edge, or where the spine runs out of
 //! its reach past an open end (WR-609: twice the feet's distance plus the radius). Reads take
 //! `&Brep`.
+//!
+//! `BL7a`, the intersector on analytic supports: [`leaves`] finds where each rail that ends on
+//! its face's boundary crosses it, as a [`Leave`]: the boundary edge, the face across it (the
+//! one the section meets at the rail's end), the crossing's spine parameter certified as the
+//! unique root of the neighbour's implicit form along the rail by interval Newton, and the
+//! crossing's point on both the rail and the edge within a certified bound. A NURBS or
+//! procedural support or neighbour is row `BL7n`'s, refused by name.
 
 mod chain;
 mod error;
+mod leave;
 mod trace;
 
 pub use chain::{Chain, Link, sides};
 pub use error::TraceError;
+pub use leave::{Leave, leaves};
 pub use trace::{Run, Trace, TraceEnd, trace};

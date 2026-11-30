@@ -244,6 +244,64 @@ fn the_field_is_within_its_bound_of_the_exact_rationals() {
     }
 }
 
+/// The public value and gradient over a box in space (row `BL7a`'s crossing test): at a
+/// point on each kind's surface (tilted, both senses) the value is a rounding off zero; over
+/// a small box about it the value holds the value at each corner and the gradient holds a
+/// central difference of the value.
+#[test]
+fn the_value_and_gradient_over_a_box_hold_the_point_forms() {
+    use scx_num::interval::Ivl;
+    let f = tilted([0.25, -0.5, 0.75]);
+    for sense in [Sense::Forward, Sense::Reversed] {
+        let surfaces = [
+            Surface::Plane(Plane::new(f)),
+            Surface::Cylinder(Cylinder::new(f, mm(1.25), sense).unwrap()),
+            Surface::Cone(Cone::new(f, mm(0.75), 0.3, sense).unwrap()),
+            Surface::Sphere(Sphere::new(f, mm(2.5), sense).unwrap()),
+            Surface::Torus(Torus::new(f, mm(3.0), mm(1.25), sense).unwrap()),
+        ];
+        for s in &surfaces {
+            let form = Implicit::of(s).unwrap();
+            let p = s.point(Point2::new(0.7, 0.4));
+            let at = |q: Point3| Vec3::new(Ivl::from(q.x), Ivl::from(q.y), Ivl::from(q.z));
+            let v = form.value(at(p));
+            assert!(v.lo.abs().max(v.hi.abs()) <= 1e-12 * 100.0, "{s:?}: {v:?}");
+            let r = 0.01;
+            let bx = Vec3::new(
+                Ivl::new(p.x - r, p.x + r),
+                Ivl::new(p.y - r, p.y + r),
+                Ivl::new(p.z - r, p.z + r),
+            );
+            let over = form.value(bx);
+            for c in 0..8 {
+                let pick = |bit: i32, x: f64| if c & (1 << bit) == 0 { x - r } else { x + r };
+                let q = Point3::new(pick(0, p.x), pick(1, p.y), pick(2, p.z));
+                let w = form.value(at(q));
+                assert!(
+                    over.lo <= w.lo && w.hi <= over.hi,
+                    "{s:?}: {w:?} not in {over:?}"
+                );
+            }
+            let g = form.grad(bx);
+            let h = 1e-6;
+            let axes = [
+                Vec3::new(1.0, 0.0, 0.0),
+                Vec3::new(0.0, 1.0, 0.0),
+                Vec3::new(0.0, 0.0, 1.0),
+            ];
+            for (i, e) in axes.into_iter().enumerate() {
+                let d =
+                    (form.value(at(p + e * h)).mid() - form.value(at(p - e * h)).mid()) / (2.0 * h);
+                let gi = [g.x, g.y, g.z][i];
+                assert!(
+                    gi.lo - 1e-6 <= d && d <= gi.hi + 1e-6,
+                    "{s:?} axis {i}: {d} not in {gi:?}"
+                );
+            }
+        }
+    }
+}
+
 // --- the SM0 truths ---------------------------------------------------------------------
 
 /// A case: the pair, the two surfaces' distances, and points on the true curves.
