@@ -1,47 +1,71 @@
 // Written for solidcorex. Apache-2.0.
-//! The thicken (research 80 §6e, row `OF5`): [`thicken`] makes a sheet into a solid of one
-//! thickness.
+//! The thicken (research 80 §6e, row `OF5`; research 74 §91, row `CO11`): [`thicken`]
+//! makes a sheet into a solid of one thickness.
 //!
-//! **Built:** a sheet of one plane face, bounded by lines, arcs and circles. Its solid is a
-//! prism: the face kept, a copy of it moved along the face's natural normal, and a wall on
-//! every edge (a plane on a line, a cylinder about the circle's axis on an arc or a circle).
-//! The records carry their lineage: the copy and its edges and vertices are
-//! [`Origin::Offset`] of the sheet's, each wall [`Origin::Edge`] of its edge and each edge
-//! between the two faces [`Origin::Vertex`] of its vertex. [`Thicken::Both`] first moves the
-//! sheet back by its inside part (the face is then modified, not created).
+//! **Built:** a connected, orientable sheet of any number of faces on any surface
+//! `offset_surfaces` offsets. The faces' natural normals are made one side ("up") by
+//! turning each face to agree with its neighbour across every edge two faces share; `Out`
+//! is up as the lowest face's natural normal reads it. The solid is the sheet swept along
+//! up between two heights, built as two layers and the walls between them:
 //!
-//! **Not built** (research 80 `OF5 as built`): a sheet of several faces, a curved sheet (the
-//! offset of a curved face is `offset_faces`' work, its walls ruled between the two edges),
-//! an edge of another kind.
+//! - each layer's faces are the sheet's faces offset (in closed form for the analytic
+//!   kinds, a certified fit otherwise);
+//! - an edge where two faces meet smoothly (or a seam) is the image of the edge on the
+//!   offset; an edge where they meet at an angle (a crease) is the line where the two
+//!   offset planes meet ([`Join::Extend`]), its ends on the wall plane at the rim or on a
+//!   third face's offset plane;
+//! - each rim edge has a wall, the surface its face's normal sweeps along it: a plane on a
+//!   line, and on a circle a cylinder (normal parallel to the axis), a plane (normal
+//!   radial) or a cone (between). Consecutive rim edges whose walls are one plane share one
+//!   wall face, so a bracket's side is one face across its crease.
+//!
+//! A closed sheet (no rim) bounds a void: the inner layer faces a cavity. The records carry
+//! their lineage: the new layer's records are [`Origin::Offset`] of the sheet's, each wall
+//! [`Origin::Edge`] of its first rim edge and each edge between the layers
+//! [`Origin::Vertex`] of its vertex. [`Thicken::Both`] moves the sheet's own records to the
+//! low layer (modified, not created).
+//!
+//! **Not built** (research 74 §91 Open): a crease between faces not both planes (the
+//! offsets meet in an intersection curve, not a closed form here); a crease ending at a
+//! vertex that is not met by a plane; [`Join::Round`]; a layer whose topology changes
+//! (a face collapsing, an edge turning back) is refused, not trimmed.
+
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{
-    Brep, Draft, EdgeGeom, EdgeId, EdgeShape, Entity, FaceId, FaceRecord, Origin, RegionId,
-    ShellId, ShellRecord, VertexId,
+    Brep, Draft, EdgeGeom, EdgeId, EdgeShape, Entity, FaceId, FaceRecord, Fin, Origin, RegionId,
+    ShellId, ShellRecord, VertexId, VertexRecord,
 };
 use scx_curve::{Curve, Line};
+use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
-use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::{Cylinder, Plane, Surface};
+use scx_nurbs::Approach;
+use scx_surface::{Cone, Cylinder, Plane, Surface};
 
-use crate::error::{JoinWhy, OffsetDefect, OffsetError, OffsetUnsupported, SheetWhy};
-use crate::join::Join;
+use crate::error::{
+    JoinWhy, OffsetDefect, OffsetError, OffsetFacesError, OffsetUnsupported, SheetWhy,
+};
+use crate::join::{Join, gate};
+use crate::sheets::certified_image;
+use crate::surface::offset_over;
 
-/// Which way, and how far, a sheet is thickened: along its face's natural normal (`Out`),
-/// against it (`In`), or both.
+/// Which way, and how far, a sheet is thickened: along its up side (`Out`: the lowest
+/// face's natural normal, the other faces turned to agree), against it (`In`), or both.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Thicken {
     /// The solid on the natural normal's side of the sheet, this thick.
     Out(Length),
     /// The solid on the other side, this thick.
     In(Length),
-    /// The solid on the side of the sheet's plane that `point` is on, this thick. The side
-    /// is named by a place, not by the surface's natural normal, so the result moves with the
-    /// sheet: a mirror turns the natural normal to the image of the old back side (a sheet
-    /// records no side of its own), but the image of `point` is on the image of the side.
+    /// The solid on the side of the sheet that `point` is on (read at the sheet's point
+    /// nearest it), this thick. The side is named by a place, not by the surface's natural
+    /// normal, so the result moves with the sheet: a mirror turns the natural normal to the
+    /// image of the old back side (a sheet records no side of its own), but the image of
+    /// `point` is on the image of the side.
     Toward {
         /// A point off the sheet's plane, by more than the resolution.
         point: Point3,
@@ -63,25 +87,9 @@ impl Thicken {
         match self {
             Self::Out(t) => [0.0, t.mm()],
             Self::In(t) => [-t.mm(), 0.0],
-            // The side is read at the plane; the span is the thickness on the natural side.
+            // The side is read at the sheet; the span is the thickness on the up side.
             Self::Toward { thickness, .. } => [0.0, thickness.mm()],
             Self::Both { out, inside } => [-inside.mm(), out.mm()],
-        }
-    }
-
-    /// `Out` or `In` for a `Toward`, by which side of the plane (through `origin`, normal
-    /// `n`) the point is on; any other kind as it is.
-    fn along(self, origin: Point3, n: Vec3, zone: f64) -> Result<Self, OffsetError> {
-        let Self::Toward { point, thickness } = self else {
-            return Ok(self);
-        };
-        let distance = (point - origin).dot(n);
-        if !distance.is_finite() || distance.abs() <= zone {
-            Err(OffsetError::SideOnPlane { distance })
-        } else if distance > 0.0 {
-            Ok(Self::Out(thickness))
-        } else {
-            Ok(Self::In(thickness))
         }
     }
 
@@ -135,19 +143,25 @@ fn defect() -> OffsetError {
     OffsetError::Defect(OffsetDefect::Geometry)
 }
 
-/// `sheet` made a solid `how` thick (module docs). `join` is how the walls of a curved
-/// sheet would join; a plane sheet's walls meet its faces at right angles, so only
-/// [`Join::Round`]'s refusal reads it.
+/// `sheet` made a solid `how` thick (module docs). `join` is how the offsets of two faces
+/// meet across a sharp edge of the sheet: [`Join::Extend`] extends them until they meet;
+/// [`Join::Round`] is refused.
 ///
-/// The work in the report is one unit per record written.
+/// The work in the report is one unit per record written (the sheet's own records, moved
+/// back for [`Thicken::Both`], are not counted).
 ///
 /// # Errors
 ///
 /// - [`OffsetError::Thickness`] for a part not finite or negative, or a total within the
 ///   resolution of zero; [`OffsetError::OtherDocument`]; [`OffsetError::NotSheet`] for a
-///   body with a solid;
-/// - [`OffsetError::Unsupported`]: [`SheetWhy`] for a sheet not built, [`Join::Round`];
-/// - [`OffsetError::Defect`].
+///   body with a solid; [`OffsetError::SideOnPlane`] for a [`Thicken::Toward`] point on
+///   the sheet;
+/// - [`OffsetError::Faces`] for a face whose offset collapses (a cylinder, sphere or tube
+///   thickened past its radius, a cone past its apex);
+/// - [`OffsetError::Unsupported`]: [`SheetWhy`] for a sheet not built, [`Join::Round`],
+///   [`OffsetUnsupported::TopologyChanges`] where the thickened faces cross or an edge of
+///   the offset turns back;
+/// - [`OffsetError::Exhausted`], [`OffsetError::Stopped`], [`OffsetError::Defect`].
 pub fn thicken(
     sheet_body: &Brep,
     how: Thicken,
@@ -172,213 +186,1084 @@ pub fn thicken(
             why: JoinWhy::Round,
         }));
     }
-    let (f, n) = one_plane(sheet_body)?;
-    let origin = match sheet_body.face(f).map(scx_brep::Face::surface) {
-        Some(Surface::Plane(pl)) => pl.frame().origin(),
-        _ => return Err(defect()),
-    };
-    let how = how.along(origin, n, sheet_body.resolution().zone().mm())?;
-    let [low, high] = how.span();
-    // The face stays where it is unless both sides grow: then it moves back first, in the
-    // same draft, so the face is modified and every id kept.
-    let (shift, up) = if low < 0.0 && high > 0.0 {
-        (Some(n * low), high - low)
-    } else if high > 0.0 {
-        (None, high)
-    } else {
-        (None, low)
-    };
-    let base = match shift {
-        Some(by) => moved(sheet_body, by, cx)?,
-        None => sheet_body.clone(),
-    };
-    let copy = moved(&base, n * up, cx)?;
-    let mut draft = sheet_body.edit();
-    if let Some(by) = shift {
-        draft
-            .transform(&Affine::translation(by), cx.doc)
-            .map_err(|e| OffsetError::Defect(OffsetDefect::Transform(e)))?;
+    if sheet_body.regions().any(scx_brep::Region::is_solid) {
+        return Err(OffsetError::NotSheet);
     }
-    let work = prism(&mut draft, &base, &copy, f, n, up > 0.0, cx)?;
+    let mut budget = cx.budget();
+    let stop = cx.stop;
+    let read = Read::of(sheet_body, &mut budget, stop)?;
+    let how = read.side(sheet_body, how, &mut budget, stop)?;
+    let [lo, hi] = how.span();
+    // The sheet's own records hold one layer: the sheet where it is, or (both sides grown)
+    // the sheet moved back to `lo`, modified with every id kept.
+    let (kept, new) = if lo < 0.0 && hi > 0.0 {
+        (lo, hi)
+    } else if hi > 0.0 {
+        (0.0, hi)
+    } else {
+        (0.0, lo)
+    };
+    let mut draft = sheet_body.edit();
+    let kept_layer = if kept == 0.0 {
+        Layer::own(sheet_body)
+    } else {
+        let layer = read.layer(sheet_body, kept, &mut budget, stop)?;
+        layer.write_over(&mut draft, &read.faces, cx)?;
+        layer
+    };
+    let new_layer = read.layer(sheet_body, new, &mut budget, stop)?;
+    let work = build(
+        &mut draft,
+        sheet_body,
+        &read,
+        [&kept_layer, &new_layer],
+        kept < new,
+        cx,
+    )?;
     let (made, changes) = draft
         .finish(cx.doc)
         .map_err(|un| OffsetError::Defect(OffsetDefect::Finish(un.cause)))?;
+    // A single plane face's prism cannot cross itself; any other result is checked for
+    // faces passing through each other (a concave fold thickened past its room).
+    if !read.single_plane {
+        gate(&made, cx)?;
+    }
     Ok(Done::new(made, changes, Report::empty(work)))
 }
 
-/// `body` moved by `by`, every id kept.
-fn moved(body: &Brep, by: Vec3, cx: &Cx<'_>) -> Result<Brep, OffsetError> {
-    let mut draft = body.edit();
-    draft
-        .transform(&Affine::translation(by), cx.doc)
-        .map_err(|e| OffsetError::Defect(OffsetDefect::Transform(e)))?;
-    draft
-        .finish(cx.doc)
-        .map(|(b, _)| b)
-        .map_err(|un| OffsetError::Defect(OffsetDefect::Finish(un.cause)))
+/// Two unit vectors are one direction (a smooth join, one normal at a vertex).
+const SAME: f64 = 1e-8;
+
+fn same_dir(a: Vec3, b: Vec3) -> bool {
+    (a - b).length() <= SAME
 }
 
-/// Writes into `draft` (of `base`, same ids) the prism between `base`'s face `f` and its
-/// moved `copy` (same ids), the copy on the natural normal `n`'s side when `ahead`. Returns
-/// the records written.
-fn prism(
+/// How an edge of the sheet is thickened.
+#[derive(Debug, Clone, Copy)]
+enum Kind {
+    /// A pole: collapsed in every layer.
+    Collapsed,
+    /// On the rim: the face's, with a wall.
+    Rim(FaceId),
+    /// Between faces (or a seam) whose normals agree along it: its image on the first
+    /// face's offset.
+    Smooth(FaceId),
+    /// Between two faces whose normals differ along it: the meet of their offsets.
+    Crease([FaceId; 2]),
+}
+
+/// A rim edge travelled with the solid's up side on its left: along its face's loop when
+/// the face's natural normal is up, else against it.
+#[derive(Debug, Clone, Copy)]
+struct Rim {
+    edge: EdgeId,
+    travel: Sense,
+    from: VertexId,
+    to: VertexId,
+}
+
+/// How a wall's run of rim edges closes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ends {
+    /// Between two up edges, at its first edge's start and last edge's end.
+    Open,
+    /// Round a whole rim loop on a periodic wall: one up edge, its seam.
+    Seam,
+    /// Round a whole rim loop on a plane: a ring of two loops, no up edge.
+    Ring,
+}
+
+/// One wall face: a run of rim edges whose walls are one surface.
+#[derive(Debug, Clone)]
+struct Chain {
+    uses: Vec<Rim>,
+    wall: Surface,
+    ends: Ends,
+}
+
+impl Chain {
+    fn first(&self) -> Result<Rim, OffsetError> {
+        self.uses.first().copied().ok_or_else(defect)
+    }
+
+    fn last(&self) -> Result<Rim, OffsetError> {
+        self.uses.last().copied().ok_or_else(defect)
+    }
+}
+
+/// What the thicken reads off the sheet, the same for every layer.
+struct Read {
+    faces: Vec<FaceId>,
+    /// `+1` where the face's natural normal is up, `-1` where it is down.
+    sigma: BTreeMap<FaceId, f64>,
+    /// The up direction at each vertex on each face round it.
+    ups: BTreeMap<VertexId, Vec<(FaceId, Vec3)>>,
+    kinds: BTreeMap<EdgeId, Kind>,
+    chains: Vec<Chain>,
+    /// The wall plane through a rim vertex where sharp edges end inside one wall.
+    walls_at: BTreeMap<VertexId, Surface>,
+    single_plane: bool,
+}
+
+/// One layer of the solid: the sheet's records moved to a height along the up side.
+struct Layer {
+    faces: BTreeMap<FaceId, Surface>,
+    edges: BTreeMap<EdgeId, EdgeShape>,
+    points: BTreeMap<VertexId, Point3>,
+}
+
+fn sigma_of(sigma: &BTreeMap<FaceId, f64>, f: FaceId) -> Result<f64, OffsetError> {
+    sigma.get(&f).copied().ok_or_else(defect)
+}
+
+/// The natural normal of `s` at its point nearest `p`.
+fn normal_at(
+    s: &Surface,
+    p: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec3, OffsetError> {
+    let foot = s
+        .invert(p, None, None, budget, stop)
+        .map_err(|_| defect())?;
+    let uv = foot.foot().at;
+    s.normal(uv, [Approach::Above; 2])
+        .map(scx_num::vector3d::UnitVec3::as_vec)
+        .ok_or_else(defect)
+}
+
+/// Whether `p` lies on `s` within `zone`.
+fn on(s: &Surface, p: Point3, zone: f64, budget: &mut Budget, stop: &Stop) -> bool {
+    s.invert(p, None, None, budget, stop)
+        .is_ok_and(|i| i.foot().distance <= zone)
+}
+
+impl Read {
+    fn of(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Self, OffsetError> {
+        let faces: Vec<FaceId> = body.faces().map(scx_brep::Face::id).collect();
+        let sigma = orient(body, &faces)?;
+        let single_plane = faces.len() == 1
+            && body
+                .faces()
+                .all(|f| matches!(f.surface(), Surface::Plane(_)));
+        // The up direction at every vertex, on each face round it.
+        let mut ups: BTreeMap<VertexId, Vec<(FaceId, Vec3)>> = BTreeMap::new();
+        for v in body.vertices() {
+            let mut round: Vec<(FaceId, Vec3)> = Vec::new();
+            for e in v.edges() {
+                for fin in e.fins() {
+                    if round.iter().any(|(f, _)| *f == fin.face) {
+                        continue;
+                    }
+                    let face = body.face(fin.face).ok_or_else(defect)?;
+                    let n = normal_at(face.surface(), v.point(), budget, stop)?;
+                    round.push((fin.face, n * sigma_of(&sigma, fin.face)?));
+                }
+            }
+            ups.insert(v.id(), round);
+        }
+        let mut kinds = BTreeMap::new();
+        for e in body.edges() {
+            let id = e.id();
+            let bad = || sheet(SheetWhy::Edge { edge: id });
+            let fins: Vec<Fin> = e.fins().collect();
+            let kind = match (e.shape(), fins.as_slice()) {
+                (EdgeShape::Collapsed, [_, ..]) => Kind::Collapsed,
+                (EdgeShape::Curve { curve, .. }, [one]) => {
+                    if !matches!(curve, Curve::Line(_) | Curve::Circle(_)) {
+                        return Err(bad());
+                    }
+                    Kind::Rim(one.face)
+                }
+                (EdgeShape::Curve { curve, interval }, [a, b]) => {
+                    if a.face == b.face {
+                        Kind::Smooth(a.face)
+                    } else {
+                        let (fa, fb) = (
+                            body.face(a.face).ok_or_else(defect)?,
+                            body.face(b.face).ok_or_else(defect)?,
+                        );
+                        let (sa, sb) = (sigma_of(&sigma, a.face)?, sigma_of(&sigma, b.face)?);
+                        let mut agree = 0;
+                        for k in 0..3 {
+                            let t = interval.min() + interval.length() * f64::from(k) / 2.0;
+                            let p = curve.point(t);
+                            let na = normal_at(fa.surface(), p, budget, stop)? * sa;
+                            let nb = normal_at(fb.surface(), p, budget, stop)? * sb;
+                            agree += usize::from(same_dir(na, nb));
+                        }
+                        match agree {
+                            3 => Kind::Smooth(a.face),
+                            0 => Kind::Crease([a.face, b.face]),
+                            _ => return Err(sheet(SheetWhy::Crease { edge: id })),
+                        }
+                    }
+                }
+                _ => return Err(bad()),
+            };
+            kinds.insert(id, kind);
+        }
+        let mut read = Self {
+            faces,
+            sigma,
+            ups,
+            kinds,
+            chains: Vec::new(),
+            walls_at: BTreeMap::new(),
+            single_plane,
+        };
+        read.chains(body, budget, stop)?;
+        Ok(read)
+    }
+
+    /// The up direction at `v` on face `f`.
+    fn up(&self, v: VertexId, f: FaceId) -> Result<Vec3, OffsetError> {
+        self.ups
+            .get(&v)
+            .and_then(|r| r.iter().find(|(g, _)| *g == f))
+            .map(|(_, u)| *u)
+            .ok_or_else(defect)
+    }
+
+    /// The one up direction at `v`, where every face round it agrees.
+    fn smooth_up(&self, v: VertexId) -> Option<Vec3> {
+        let round = self.ups.get(&v)?;
+        let (_, first) = round.first()?;
+        round
+            .iter()
+            .all(|(_, u)| same_dir(*u, *first))
+            .then_some(*first)
+    }
+
+    /// The rim loops cut into wall runs (`self.chains`), and the wall plane at each rim
+    /// vertex where sharp edges end inside a run (`self.walls_at`).
+    fn chains(&mut self, body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<(), OffsetError> {
+        let mut out_of: BTreeMap<VertexId, Rim> = BTreeMap::new();
+        for (&edge, kind) in &self.kinds {
+            let Kind::Rim(f) = *kind else { continue };
+            let e = body.edge(edge).ok_or_else(defect)?;
+            let fin = e.fins().next().ok_or_else(defect)?;
+            let travel = if sigma_of(&self.sigma, f)? > 0.0 {
+                fin.sense
+            } else {
+                fin.sense.reversed()
+            };
+            let [a, b] = e.ends();
+            let (from, to) = if travel == Sense::Forward {
+                (a, b)
+            } else {
+                (b, a)
+            };
+            let rim = Rim {
+                edge,
+                travel,
+                from,
+                to,
+            };
+            if out_of.insert(from, rim).is_some() {
+                return Err(sheet(SheetWhy::Corner { vertex: from }));
+            }
+        }
+        let mut left: BTreeSet<VertexId> = out_of.keys().copied().collect();
+        while let Some(start) = left.pop_first() {
+            let mut cycle: Vec<Rim> = Vec::new();
+            let mut v = start;
+            loop {
+                let rim = *out_of
+                    .get(&v)
+                    .ok_or_else(|| sheet(SheetWhy::Corner { vertex: v }))?;
+                cycle.push(rim);
+                v = rim.to;
+                if v == start {
+                    break;
+                }
+                if !left.remove(&v) {
+                    return Err(sheet(SheetWhy::Corner { vertex: v }));
+                }
+            }
+            let walls = cycle
+                .iter()
+                .map(|r| self.wall(body, r, budget, stop))
+                .collect::<Result<Vec<_>, _>>()?;
+            self.cut(&cycle, &walls)?;
+        }
+        Ok(())
+    }
+
+    /// One rim loop and its walls cut into runs at every change of wall.
+    fn cut(&mut self, cycle: &[Rim], walls: &[Surface]) -> Result<(), OffsetError> {
+        let pairs: Vec<(Rim, &Surface)> = cycle.iter().copied().zip(walls).collect();
+        let n = pairs.len();
+        let (Some(&(first, first_wall)), Some(&(_, last_wall))) = (pairs.first(), pairs.last())
+        else {
+            return Err(defect());
+        };
+        // A run starts where the wall differs from the one before it (round the loop).
+        let mut breaks: Vec<usize> = Vec::new();
+        if n > 1 {
+            let mut before = last_wall;
+            for (i, (_, w)) in pairs.iter().enumerate() {
+                if !same_plane(before, w) {
+                    breaks.push(i);
+                }
+                before = w;
+            }
+        }
+        let corner = |v| sheet(SheetWhy::Corner { vertex: v });
+        let Some(&start) = breaks.first() else {
+            let ends = if matches!(first_wall, Surface::Plane(_)) {
+                Ends::Ring
+            } else {
+                if self.smooth_up(first.from).is_none() {
+                    return Err(corner(first.from));
+                }
+                Ends::Seam
+            };
+            for (k, r) in cycle.iter().enumerate() {
+                let inside = k > 0 || ends == Ends::Ring;
+                if inside && self.smooth_up(r.from).is_none() {
+                    self.walls_at.insert(r.from, first_wall.clone());
+                }
+            }
+            self.chains.push(Chain {
+                uses: cycle.to_vec(),
+                wall: first_wall.clone(),
+                ends,
+            });
+            return Ok(());
+        };
+        for (k, &b) in breaks.iter().enumerate() {
+            let next = breaks.get(k + 1).copied().unwrap_or(start + n);
+            let run: Vec<(Rim, &Surface)> = pairs
+                .iter()
+                .cycle()
+                .skip(b)
+                .take(next - b)
+                .copied()
+                .collect();
+            let Some(&(head, wall)) = run.first() else {
+                return Err(defect());
+            };
+            if self.smooth_up(head.from).is_none() {
+                return Err(corner(head.from));
+            }
+            for (r, _) in run.iter().skip(1) {
+                if self.smooth_up(r.from).is_none() {
+                    self.walls_at.insert(r.from, wall.clone());
+                }
+            }
+            self.chains.push(Chain {
+                uses: run.iter().map(|(r, _)| *r).collect(),
+                wall: wall.clone(),
+                ends: Ends::Open,
+            });
+        }
+        Ok(())
+    }
+
+    /// The wall on a rim edge: the surface its face's up direction sweeps along it, its
+    /// front away from the face's material.
+    fn wall(
+        &self,
+        body: &Brep,
+        rim: &Rim,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Surface, OffsetError> {
+        let e = body.edge(rim.edge).ok_or_else(defect)?;
+        let Some(Kind::Rim(f)) = self.kinds.get(&rim.edge).copied() else {
+            return Err(defect());
+        };
+        let s = sigma_of(&self.sigma, f)?;
+        let surface = body.face(f).ok_or_else(defect)?.surface().clone();
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            return Err(defect());
+        };
+        let fail = || sheet(SheetWhy::Wall { edge: rim.edge });
+        let sign = rim.travel.sign();
+        let zone = body.resolution().zone().mm();
+        // Four samples along the edge (the last is the first again on a closed one).
+        let ts: [f64; 4] = core::array::from_fn(|k| {
+            interval.min() + interval.length() * f64::from(u8::try_from(k).unwrap_or(0)) / 3.0
+        });
+        let mut ups = [Vec3::new(0.0, 0.0, 0.0); 4];
+        for (u, &t) in ups.iter_mut().zip(&ts) {
+            *u = normal_at(&surface, curve.point(t), budget, stop)? * s;
+        }
+        let from = body.vertex(rim.from).ok_or_else(defect)?.point();
+        match curve {
+            Curve::Line(l) => {
+                if !ups.iter().all(|u| same_dir(*u, ups[0])) {
+                    return Err(fail());
+                }
+                let d = l.direction() * sign;
+                let frame = Frame::new(from, d.cross(ups[0]), d).ok_or_else(fail)?;
+                Ok(Surface::Plane(Plane::new(frame)))
+            }
+            Curve::Circle(c) => {
+                let cf = c.frame();
+                let (o, r) = (cf.origin(), c.radius().mm());
+                let axis = cf.z().as_vec();
+                let turn = axis * c.sense().sign();
+                // The normal in the circle's frame at each sample: axial, radial, along.
+                let parts: Vec<[f64; 2]> = ts
+                    .iter()
+                    .zip(&ups)
+                    .map(|(&t, u)| {
+                        let p = curve.point(t);
+                        let radial = (p - o) * (1.0 / r);
+                        let along = turn.cross(radial);
+                        (u.dot(along).abs() <= SAME).then(|| [u.dot(axis), u.dot(radial)])
+                    })
+                    .collect::<Option<Vec<_>>>()
+                    .ok_or_else(fail)?;
+                let [alpha, beta] = *parts.first().ok_or_else(fail)?;
+                if !parts
+                    .iter()
+                    .all(|p| (p[0] - alpha).abs() <= SAME && (p[1] - beta).abs() <= SAME)
+                {
+                    return Err(fail());
+                }
+                let mid_t = interval.min() + interval.length() / 2.0;
+                let mid = curve.point(mid_t);
+                let mid_up = normal_at(&surface, mid, budget, stop)? * s;
+                let mid_along = turn.cross((mid - o) * (1.0 / r)) * sign;
+                let outward = mid_along.cross(mid_up);
+                let x = from - o;
+                let mut candidates: Vec<Surface> = Vec::new();
+                if alpha.abs() <= SAME {
+                    let z = if axis.dot(outward) >= 0.0 {
+                        axis
+                    } else {
+                        -axis
+                    };
+                    let frame = Frame::new(o, z, x).ok_or_else(fail)?;
+                    candidates.push(Surface::Plane(Plane::new(frame)));
+                } else {
+                    for z in [axis, -axis] {
+                        let frame = Frame::new(o, z, x).ok_or_else(fail)?;
+                        for sense in [Sense::Forward, Sense::Reversed] {
+                            if beta.abs() <= SAME {
+                                if let Ok(k) = Cylinder::new(frame, c.radius(), sense) {
+                                    candidates.push(Surface::Cylinder(k));
+                                }
+                            } else {
+                                // A cone's sense also turns which way its height runs, so
+                                // both signs of the opening are tried with each.
+                                let half = scx_num::fmath::atan(beta / alpha).abs();
+                                for h in [half, -half] {
+                                    if let Ok(k) = Cone::new(frame, c.radius(), h, sense) {
+                                        candidates.push(Surface::Cone(k));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                for w in candidates {
+                    let holds = ts.iter().zip(&ups).all(|(&t, u)| {
+                        let p = curve.point(t);
+                        on(&w, p, zone, budget, stop) && on(&w, p + *u, zone, budget, stop)
+                    });
+                    if holds && normal_at(&w, mid, budget, stop)?.dot(outward) > 0.0 {
+                        return Ok(w);
+                    }
+                }
+                Err(fail())
+            }
+            _ => Err(sheet(SheetWhy::Edge { edge: rim.edge })),
+        }
+    }
+
+    /// `how` with a [`Thicken::Toward`] resolved to `Out` or `In` by the side of the sheet
+    /// its point is on, read at the sheet's nearest point.
+    fn side(
+        &self,
+        body: &Brep,
+        how: Thicken,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Thicken, OffsetError> {
+        let Thicken::Toward { point, thickness } = how else {
+            return Ok(how);
+        };
+        if !point.is_finite() {
+            return Err(OffsetError::SideOnPlane { distance: f64::NAN });
+        }
+        let near = scx_bodyq::closest_to_point(body, &self.faces, &[], point, budget, stop)
+            .map_err(|_| OffsetError::Exhausted)?
+            .ok_or_else(defect)?;
+        let Entity::Face(f) = near.member else {
+            return Err(defect());
+        };
+        let surface = body.face(f).ok_or_else(defect)?.surface();
+        let up = normal_at(surface, near.point, budget, stop)? * sigma_of(&self.sigma, f)?;
+        let distance = (point - near.point).dot(up);
+        if !distance.is_finite() || distance.abs() <= body.resolution().zone().mm() {
+            Err(OffsetError::SideOnPlane { distance })
+        } else if distance > 0.0 {
+            Ok(Thicken::Out(thickness))
+        } else {
+            Ok(Thicken::In(thickness))
+        }
+    }
+
+    /// The sheet moved `h` along its up side: each face on its offset, each smooth or rim
+    /// edge on its closed-form image, each sharp edge on the meet of its faces' offsets,
+    /// each vertex moved along its normal or, where sharp edges end, at their meet.
+    fn layer(
+        &self,
+        body: &Brep,
+        h: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Layer, OffsetError> {
+        let aim = body.resolution().approx().mm();
+        let zone = body.resolution().zone().mm();
+        let mut faces = BTreeMap::new();
+        for &f in &self.faces {
+            let face = body.face(f).ok_or_else(defect)?;
+            let along = h * sigma_of(&self.sigma, f)?;
+            let reach = || match face.surface() {
+                Surface::Cone(_) => face.uv_extent(),
+                _ => face.uv_box(),
+            };
+            let made = offset_over(
+                face.surface(),
+                Length::from_mm(along),
+                reach,
+                aim,
+                budget,
+                stop,
+            )
+            .map_err(|cause| OffsetError::Faces(OffsetFacesError::Face { face: f, cause }))?;
+            faces.insert(f, made.surface);
+        }
+        let mut points = BTreeMap::new();
+        for v in body.vertices() {
+            if let Some(u) = self.smooth_up(v.id()) {
+                points.insert(v.id(), v.point() + u * h);
+            }
+        }
+        let mut edges = BTreeMap::new();
+        let mut refit = Vec::new();
+        for (&id, &kind) in &self.kinds {
+            let e = body.edge(id).ok_or_else(defect)?;
+            let [a, b] = e.ends();
+            let shape = match (kind, e.shape()) {
+                (Kind::Collapsed, _) => EdgeShape::Collapsed,
+                (Kind::Rim(f) | Kind::Smooth(f), EdgeShape::Curve { curve, interval }) => {
+                    let surface = body.face(f).ok_or_else(defect)?.surface();
+                    let start = curve.point(interval.min());
+                    let moved = start + self.up(a, f)? * h;
+                    let (c, iv) = certified_image(surface, curve, *interval, moved)
+                        .map_err(|_| sheet(SheetWhy::Edge { edge: id }))?;
+                    if !(points.contains_key(&a) && points.contains_key(&b)) {
+                        refit.push(id);
+                    }
+                    EdgeShape::Curve {
+                        curve: c,
+                        interval: iv,
+                    }
+                }
+                (Kind::Crease([f, g]), EdgeShape::Curve { curve, interval }) => {
+                    let (Some(sf), Some(sg)) = (faces.get(&f), faces.get(&g)) else {
+                        return Err(defect());
+                    };
+                    let start = curve.point(interval.min());
+                    let end = curve.point(interval.max());
+                    let hint = start + (self.up(a, f)? + self.up(a, g)?) * (h / 2.0);
+                    let line = plane_meet(sf, sg, hint, end - start)
+                        .ok_or_else(|| sheet(SheetWhy::Crease { edge: id }))?;
+                    refit.push(id);
+                    EdgeShape::Curve {
+                        curve: Curve::Line(line),
+                        interval: *interval,
+                    }
+                }
+                _ => return Err(defect()),
+            };
+            edges.insert(id, shape);
+        }
+        // Where sharp edges end: the meet of one with a wall or a third face's offset.
+        for v in body.vertices() {
+            if points.contains_key(&v.id()) {
+                continue;
+            }
+            let p = self.corner(body, v.id(), &faces, &edges, zone, budget, stop)?;
+            points.insert(v.id(), p);
+        }
+        for id in refit {
+            let e = body.edge(id).ok_or_else(defect)?;
+            let [a, b] = e.ends();
+            let (Some(&pa), Some(&pb)) = (points.get(&a), points.get(&b)) else {
+                return Err(defect());
+            };
+            let Some(EdgeShape::Curve { curve, interval }) = edges.get_mut(&id) else {
+                return Err(defect());
+            };
+            let Curve::Line(l) = curve else {
+                return Err(sheet(SheetWhy::Corner { vertex: a }));
+            };
+            let (ta, tb) = (l.closest(pa).at, l.closest(pb).at);
+            let speed = l.direction().length();
+            match Extent1d::new(ta, tb) {
+                Some(iv) if (tb - ta) * speed > zone => *interval = iv,
+                _ => {
+                    let faces = e.fins().map(|f| f.face).collect();
+                    return Err(OffsetError::Unsupported(
+                        OffsetUnsupported::TopologyChanges { faces },
+                    ));
+                }
+            }
+        }
+        Ok(Layer {
+            faces,
+            edges,
+            points,
+        })
+    }
+
+    /// The offset of vertex `v` where sharp edges end: a sharp edge's image met with the
+    /// wall plane there (on the rim) or with the offset plane of a third face round it; it
+    /// must lie on every face's offset round it.
+    #[allow(clippy::too_many_arguments)]
+    fn corner(
+        &self,
+        body: &Brep,
+        v: VertexId,
+        faces: &BTreeMap<FaceId, Surface>,
+        edges: &BTreeMap<EdgeId, EdgeShape>,
+        zone: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Point3, OffsetError> {
+        let fail = || sheet(SheetWhy::Corner { vertex: v });
+        let vertex = body.vertex(v).ok_or_else(defect)?;
+        let (e, [f, g]) = vertex
+            .edges()
+            .find_map(|e| match self.kinds.get(&e.id()) {
+                Some(Kind::Crease(fg)) => Some((e.id(), *fg)),
+                _ => None,
+            })
+            .ok_or_else(fail)?;
+        let Some(EdgeShape::Curve {
+            curve: Curve::Line(line),
+            ..
+        }) = edges.get(&e)
+        else {
+            return Err(fail());
+        };
+        let round = self.ups.get(&v).ok_or_else(defect)?;
+        let target = match self.walls_at.get(&v) {
+            Some(w) => Some(w),
+            None => round
+                .iter()
+                .find(|(k, _)| *k != f && *k != g)
+                .and_then(|(k, _)| faces.get(k)),
+        };
+        let Some(Surface::Plane(pl)) = target else {
+            return Err(fail());
+        };
+        let n = pl.frame().z().as_vec();
+        let across = line.direction().dot(n);
+        if across.abs() <= SAME * line.direction().length() {
+            return Err(fail());
+        }
+        let t = (pl.frame().origin() - line.origin()).dot(n) / across;
+        let p = line.point(t);
+        for (k, _) in round {
+            let s = faces.get(k).ok_or_else(defect)?;
+            if !on(s, p, zone, budget, stop) {
+                return Err(fail());
+            }
+        }
+        Ok(p)
+    }
+}
+
+/// Every face's sign (`+1` where its natural normal is up), spread from the lowest face
+/// across every edge two faces share: a face that uses the edge in the other's sense is
+/// turned the other way.
+fn orient(body: &Brep, faces: &[FaceId]) -> Result<BTreeMap<FaceId, f64>, OffsetError> {
+    let mut sigma: BTreeMap<FaceId, f64> = BTreeMap::new();
+    let mut pieces = 0;
+    for &first in faces {
+        if sigma.contains_key(&first) {
+            continue;
+        }
+        pieces += 1;
+        sigma.insert(first, 1.0);
+        let mut stack = vec![first];
+        while let Some(f) = stack.pop() {
+            let s = sigma_of(&sigma, f)?;
+            let face = body.face(f).ok_or_else(defect)?;
+            for lp in face.loops() {
+                for u in lp.uses() {
+                    let e = u.edge();
+                    let fins: Vec<Fin> = e.fins().collect();
+                    let [a, b] = fins.as_slice() else { continue };
+                    let other = if a.face == f && a.sense == u.sense() {
+                        b
+                    } else {
+                        a
+                    };
+                    let want = if other.sense == u.sense() { -s } else { s };
+                    match sigma.get(&other.face) {
+                        Some(&had) if had != want => {
+                            return Err(sheet(SheetWhy::NotOrientable { edge: e.id() }));
+                        }
+                        Some(_) => {}
+                        None => {
+                            sigma.insert(other.face, want);
+                            stack.push(other.face);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if pieces != 1 {
+        return Err(sheet(SheetWhy::Pieces { count: pieces }));
+    }
+    Ok(sigma)
+}
+
+/// Whether two walls are one plane, facing one way.
+fn same_plane(a: &Surface, b: &Surface) -> bool {
+    let (Surface::Plane(p), Surface::Plane(q)) = (a, b) else {
+        return false;
+    };
+    let (n, m) = (p.frame().z().as_vec(), q.frame().z().as_vec());
+    let size = 1.0_f64
+        .max(p.frame().origin().max_dimension())
+        .max(q.frame().origin().max_dimension());
+    same_dir(n, m) && (q.frame().origin() - p.frame().origin()).dot(n).abs() <= SAME * size
+}
+
+/// The line where two offset planes meet, nearest `hint`, running along `along`.
+fn plane_meet(a: &Surface, b: &Surface, hint: Point3, along: Vec3) -> Option<Line> {
+    let (Surface::Plane(p), Surface::Plane(q)) = (a, b) else {
+        return None;
+    };
+    let (n1, n2) = (p.frame().z().as_vec(), q.frame().z().as_vec());
+    let c = n1.dot(n2);
+    let det = 1.0 - c * c;
+    if det <= SAME {
+        return None;
+    }
+    let r1 = (p.frame().origin() - hint).dot(n1);
+    let r2 = (q.frame().origin() - hint).dot(n2);
+    let (s, t) = ((r1 - c * r2) / det, (r2 - c * r1) / det);
+    let point = hint + n1 * s + n2 * t;
+    let dir = n1.cross(n2).normalized()?.as_vec();
+    let dir = if dir.dot(along) < 0.0 { -dir } else { dir };
+    Line::new(point, dir).ok()
+}
+
+impl Layer {
+    /// The sheet's own geometry.
+    fn own(body: &Brep) -> Self {
+        let faces = body
+            .faces()
+            .map(|f| (f.id(), f.surface().clone()))
+            .collect();
+        let edges = body.edges().map(|e| (e.id(), e.shape().clone())).collect();
+        let points = body.vertices().map(|v| (v.id(), v.point())).collect();
+        Self {
+            faces,
+            edges,
+            points,
+        }
+    }
+
+    /// Writes this layer over the sheet's own records in `draft` (ids kept), and the faces'
+    /// pcurves on it.
+    fn write_over(
+        &self,
+        draft: &mut Draft,
+        faces: &[FaceId],
+        cx: &Cx<'_>,
+    ) -> Result<(), OffsetError> {
+        for (&v, &p) in &self.points {
+            let rec = draft.vertex_mut(v).ok_or_else(defect)?;
+            rec.point = p;
+            rec.accuracy = None;
+        }
+        for (&e, shape) in &self.edges {
+            let rec = draft.edge_mut(e).ok_or_else(defect)?;
+            rec.shape = shape.clone();
+            rec.accuracy = None;
+        }
+        for (&f, s) in &self.faces {
+            draft.face_mut(f).ok_or_else(defect)?.surface = s.clone();
+        }
+        for &f in faces {
+            draft
+                .write_pcurves(f, cx.doc)
+                .map_err(|e| OffsetError::Defect(OffsetDefect::Pcurve(e)))?;
+        }
+        Ok(())
+    }
+
+    fn point(&self, v: VertexId) -> Result<Point3, OffsetError> {
+        self.points.get(&v).copied().ok_or_else(defect)
+    }
+
+    /// The diagonal of the box round this layer's vertices and its edges' midpoints.
+    fn size(&self) -> f64 {
+        let mut pts: Vec<Point3> = self.points.values().copied().collect();
+        pts.extend(self.edges.values().filter_map(mid_point));
+        diagonal(&pts)
+    }
+
+    /// The diagonal of the box round this layer's images of the rim edges `uses` (their
+    /// ends and midpoints).
+    fn run_size(&self, uses: &[Rim]) -> f64 {
+        let mut pts = Vec::new();
+        for r in uses {
+            if let Some(EdgeShape::Curve { curve, interval }) = self.edges.get(&r.edge) {
+                for k in 0..4 {
+                    pts.push(curve.point(interval.min() + interval.length() * f64::from(k) / 4.0));
+                }
+            }
+        }
+        diagonal(&pts)
+    }
+}
+
+fn mid_point(shape: &EdgeShape) -> Option<Point3> {
+    match shape {
+        EdgeShape::Curve { curve, interval } => {
+            Some(curve.point(interval.min() + interval.length() / 2.0))
+        }
+        EdgeShape::Collapsed => None,
+    }
+}
+
+/// The diagonal of the box round `pts`.
+fn diagonal(pts: &[Point3]) -> f64 {
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    for p in pts {
+        for ((l, h), c) in lo.iter_mut().zip(hi.iter_mut()).zip([p.x, p.y, p.z]) {
+            *l = l.min(c);
+            *h = h.max(c);
+        }
+    }
+    lo.iter()
+        .zip(&hi)
+        .map(|(l, h)| (h - l) * (h - l))
+        .sum::<f64>()
+        .sqrt()
+}
+
+/// Writes the solid into `draft`: the new layer's records, the sides of both layers, the
+/// up edges and the walls. `layers` is `[kept, new]`; `kept_low` says the kept layer is
+/// the low one. Returns the records written.
+fn build(
     draft: &mut Draft,
-    base: &Brep,
-    copy: &Brep,
-    f: FaceId,
-    n: Vec3,
-    ahead: bool,
+    body: &Brep,
+    read: &Read,
+    layers: [&Layer; 2],
+    kept_low: bool,
     cx: &Cx<'_>,
 ) -> Result<u64, OffsetError> {
     let table = |e| OffsetError::Defect(OffsetDefect::Table(e));
     let lineage = |e| OffsetError::Defect(OffsetDefect::Lineage(e));
-    let face = base.face(f).ok_or_else(defect)?;
-    let outside = face.record().sides[0];
+    let pcurve = |e| OffsetError::Defect(OffsetDefect::Pcurve(e));
+    let [kept, new] = layers;
+    let first = body.faces().next().ok_or_else(defect)?;
+    let outside = first.record().sides[0];
     let region: RegionId = draft.add_region(true).map_err(table)?;
     let solid: ShellId = draft.add_shell(ShellRecord::new(region)).map_err(table)?;
     let mut work: u64 = 2;
-    // The copies of the vertices, and the edge from each vertex to its copy.
-    let mut vcopy: std::collections::BTreeMap<VertexId, (VertexId, EdgeId)> =
-        std::collections::BTreeMap::new();
-    for v in base.vertices() {
-        let moved = copy.vertex(v.id()).ok_or_else(defect)?;
-        let nv = draft.add_vertex(moved.record().clone()).map_err(table)?;
-        draft
-            .derive(nv, Origin::Offset(Entity::Vertex(v.id())))
-            .map_err(lineage)?;
-        let (p, q) = (v.point(), moved.point());
-        let line = Line::new(p, q - p).map_err(|_| defect())?;
-        let unit = Extent1d::new(0.0, 1.0).ok_or_else(defect)?;
-        let up = draft
-            .add_edge(EdgeGeom::new(
-                EdgeShape::Curve {
-                    curve: Curve::Line(line),
-                    interval: unit,
-                },
-                [v.id(), nv],
-            ))
-            .map_err(table)?;
-        draft.derive(up, Origin::Vertex(v.id())).map_err(lineage)?;
-        vcopy.insert(v.id(), (nv, up));
-        work += 2;
-    }
-    let mut ecopy: std::collections::BTreeMap<EdgeId, EdgeId> = std::collections::BTreeMap::new();
-    for e in base.edges() {
-        let moved = copy.edge(e.id()).ok_or_else(defect)?;
-        let g = moved.geometry();
-        let [a, b] = e.ends();
-        let (Some(&(na, _)), Some(&(nb, _))) = (vcopy.get(&a), vcopy.get(&b)) else {
-            return Err(defect());
+    // A closed sheet bounds a void: its inner layer faces a cavity, a second shell of the
+    // solid on the other side.
+    let closed = read.chains.is_empty();
+    let (material, cavity) = if closed {
+        let material = draft.add_shell(ShellRecord::new(region)).map_err(table)?;
+        let void = draft.add_region(false).map_err(table)?;
+        let cavity = draft.add_shell(ShellRecord::new(void)).map_err(table)?;
+        work += 3;
+        (material, cavity)
+    } else {
+        (solid, outside)
+    };
+    let (low, high) = if kept_low { (kept, new) } else { (new, kept) };
+    let outer_low = closed && low.size() > high.size();
+    let sides = |is_low: bool, sigma: f64| {
+        let (out, mat) = if closed && is_low != outer_low {
+            (cavity, material)
+        } else {
+            (outside, solid)
         };
-        let mut rec = EdgeGeom::new(g.shape.clone(), [na, nb]);
-        rec.accuracy.clone_from(&g.accuracy);
-        let ne = draft.add_edge(rec).map_err(table)?;
+        let front_out = if is_low { sigma < 0.0 } else { sigma > 0.0 };
+        if front_out { [out, mat] } else { [mat, out] }
+    };
+    let mut nv: BTreeMap<VertexId, VertexId> = BTreeMap::new();
+    for v in body.vertices() {
+        let id = draft
+            .add_vertex(VertexRecord::new(new.point(v.id())?))
+            .map_err(table)?;
         draft
-            .derive(ne, Origin::Offset(Entity::Edge(e.id())))
+            .derive(id, Origin::Offset(Entity::Vertex(v.id())))
             .map_err(lineage)?;
-        ecopy.insert(e.id(), ne);
+        nv.insert(v.id(), id);
         work += 1;
     }
-    // The walls, each with its front away from the solid.
-    let walls_sides = [outside, solid];
-    let mut copy_loops: Vec<Vec<(EdgeId, Sense)>> = Vec::new();
-    for lp in face.loops() {
-        let mut cl = Vec::with_capacity(lp.len());
-        for u in lp.uses() {
-            let e = u.edge();
-            let (start, end) = (u.start(), u.end());
-            let (Some(&(_, up_a)), Some(&(_, up_b)), Some(&e2)) = (
-                vcopy.get(&start.id()),
-                vcopy.get(&end.id()),
-                ecopy.get(&e.id()),
-            ) else {
+    let mut ne: BTreeMap<EdgeId, EdgeId> = BTreeMap::new();
+    for e in body.edges() {
+        let [a, b] = e.ends();
+        let (Some(&na), Some(&nb), Some(shape)) = (nv.get(&a), nv.get(&b), new.edges.get(&e.id()))
+        else {
+            return Err(defect());
+        };
+        let id = draft
+            .add_edge(EdgeGeom::new(shape.clone(), [na, nb]))
+            .map_err(table)?;
+        draft
+            .derive(id, Origin::Offset(Entity::Edge(e.id())))
+            .map_err(lineage)?;
+        ne.insert(e.id(), id);
+        work += 1;
+    }
+    for face in body.faces() {
+        let f = face.id();
+        let sigma = sigma_of(&read.sigma, f)?;
+        let loops: Vec<Vec<(EdgeId, Sense)>> = face
+            .loops()
+            .map(|lp| {
+                lp.uses()
+                    .map(|u| ne.get(&u.edge().id()).map(|&e| (e, u.sense())))
+                    .collect::<Option<Vec<_>>>()
+            })
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(defect)?;
+        let surface = new.faces.get(&f).ok_or_else(defect)?.clone();
+        let records = draft
+            .exact_loops(&surface, &loops, cx.doc)
+            .map_err(pcurve)?;
+        let id = draft
+            .add_face(FaceRecord::new(surface, sides(!kept_low, sigma), records))
+            .map_err(table)?;
+        draft
+            .derive(id, Origin::Offset(Entity::Face(f)))
+            .map_err(lineage)?;
+        work += 1;
+        draft.face_mut(f).ok_or_else(defect)?.sides = sides(kept_low, sigma);
+    }
+    let low_v = |v: VertexId| {
+        if kept_low {
+            Some(v)
+        } else {
+            nv.get(&v).copied()
+        }
+    };
+    let high_v = |v: VertexId| {
+        if kept_low {
+            nv.get(&v).copied()
+        } else {
+            Some(v)
+        }
+    };
+    let low_e = |e: EdgeId| {
+        if kept_low {
+            Some(e)
+        } else {
+            ne.get(&e).copied()
+        }
+    };
+    let high_e = |e: EdgeId| {
+        if kept_low {
+            ne.get(&e).copied()
+        } else {
+            Some(e)
+        }
+    };
+    // The up edges, one per vertex where walls change (shared by the two walls there).
+    let mut ups: BTreeMap<VertexId, EdgeId> = BTreeMap::new();
+    for chain in &read.chains {
+        let ends: Vec<VertexId> = match chain.ends {
+            Ends::Ring => Vec::new(),
+            Ends::Seam => vec![chain.first()?.from],
+            Ends::Open => vec![chain.first()?.from, chain.last()?.to],
+        };
+        for v in ends {
+            if ups.contains_key(&v) {
+                continue;
+            }
+            let (p, q) = (low.point(v)?, high.point(v)?);
+            let line = Line::new(p, q - p).map_err(|_| defect())?;
+            let unit = Extent1d::new(0.0, 1.0).ok_or_else(defect)?;
+            let (Some(a), Some(b)) = (low_v(v), high_v(v)) else {
                 return Err(defect());
             };
-            let s = u.sense();
-            let surface = wall(e.shape(), start.point(), end.point(), s, n)?;
-            let uses = if ahead {
-                vec![
-                    (e.id(), s),
-                    (up_b, Sense::Forward),
-                    (e2, s.reversed()),
-                    (up_a, Sense::Reversed),
-                ]
-            } else {
-                vec![
-                    (up_a, Sense::Forward),
-                    (e2, s),
-                    (up_b, Sense::Reversed),
-                    (e.id(), s.reversed()),
-                ]
-            };
-            let loops = draft
-                .exact_loops(&surface, &[uses], cx.doc)
-                .map_err(|e| OffsetError::Defect(OffsetDefect::Pcurve(e)))?;
-            let w = draft
-                .add_face(FaceRecord::new(surface, walls_sides, loops))
+            let up = draft
+                .add_edge(EdgeGeom::new(
+                    EdgeShape::Curve {
+                        curve: Curve::Line(line),
+                        interval: unit,
+                    },
+                    [a, b],
+                ))
                 .map_err(table)?;
-            draft.derive(w, Origin::Edge(e.id())).map_err(lineage)?;
+            draft.derive(up, Origin::Vertex(v)).map_err(lineage)?;
+            ups.insert(v, up);
             work += 1;
-            cl.push((e2, s));
         }
-        copy_loops.push(cl);
     }
-    let top = copy.face(f).ok_or_else(defect)?;
-    let surface = top.surface().clone();
-    let loops = draft
-        .exact_loops(&surface, &copy_loops, cx.doc)
-        .map_err(|e| OffsetError::Defect(OffsetDefect::Pcurve(e)))?;
-    let (top_sides, base_sides) = if ahead {
-        ([outside, solid], [solid, outside])
-    } else {
-        ([solid, outside], [outside, solid])
-    };
-    let nf = draft
-        .add_face(FaceRecord::new(surface, top_sides, loops))
-        .map_err(table)?;
-    draft
-        .derive(nf, Origin::Offset(Entity::Face(f)))
-        .map_err(lineage)?;
-    work += 1;
-    draft.face_mut(f).ok_or_else(defect)?.sides = base_sides;
+    // The walls, each with its front away from the solid.
+    for chain in &read.chains {
+        let low_run = chain
+            .uses
+            .iter()
+            .map(|r| low_e(r.edge).map(|e| (e, r.travel)))
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(defect)?;
+        let high_run = chain
+            .uses
+            .iter()
+            .rev()
+            .map(|r| high_e(r.edge).map(|e| (e, r.travel.reversed())))
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(defect)?;
+        let loops = match chain.ends {
+            Ends::Ring => {
+                // The outer loop first: the wider of the two rims.
+                if low.run_size(&chain.uses) >= high.run_size(&chain.uses) {
+                    vec![low_run, high_run]
+                } else {
+                    vec![high_run, low_run]
+                }
+            }
+            Ends::Seam | Ends::Open => {
+                let start = chain.first()?.from;
+                let end = chain.last()?.to;
+                let (Some(&up_a), Some(&up_b)) = (ups.get(&start), ups.get(&end)) else {
+                    return Err(defect());
+                };
+                let mut lp = low_run;
+                lp.push((up_b, Sense::Forward));
+                lp.extend(high_run);
+                lp.push((up_a, Sense::Reversed));
+                vec![lp]
+            }
+        };
+        let records = draft
+            .exact_loops(&chain.wall, &loops, cx.doc)
+            .map_err(pcurve)?;
+        let w = draft
+            .add_face(FaceRecord::new(
+                chain.wall.clone(),
+                [outside, solid],
+                records,
+            ))
+            .map_err(table)?;
+        draft
+            .derive(w, Origin::Edge(chain.first()?.edge))
+            .map_err(lineage)?;
+        work += 1;
+    }
     Ok(work)
-}
-
-/// The wall on the use of an edge of `shape` from `a` to `b` in `sense`, on a face of
-/// natural normal `n`: its front to the right of the use's travel seen from `n`, which is
-/// away from the face's material on either loop kind.
-fn wall(
-    shape: &EdgeShape,
-    a: Point3,
-    b: Point3,
-    sense: Sense,
-    n: Vec3,
-) -> Result<Surface, OffsetError> {
-    match shape {
-        EdgeShape::Curve {
-            curve: Curve::Line(_),
-            ..
-        } => {
-            let d = b - a;
-            let frame = Frame::new(a, d.cross(n), d).ok_or_else(defect)?;
-            Ok(Surface::Plane(Plane::new(frame)))
-        }
-        EdgeShape::Curve {
-            curve: Curve::Circle(c),
-            ..
-        } => {
-            let cf = c.frame();
-            // The use turns counter-clockwise about `n` or clockwise.
-            let ccw = cf.z().as_vec().dot(n) * c.sense().sign() * sense.sign() > 0.0;
-            let centre = cf.origin();
-            // The seam at the counter-clockwise-first end, so an arc runs from u = 0.
-            let first = if ccw { a } else { b };
-            let x = first - centre;
-            let frame = Frame::new(centre, n, x).ok_or_else(defect)?;
-            let side = if ccw { Sense::Forward } else { Sense::Reversed };
-            let cyl = Cylinder::new(frame, c.radius(), side).map_err(|_| defect())?;
-            Ok(Surface::Cylinder(cyl))
-        }
-        _ => Err(defect()),
-    }
 }

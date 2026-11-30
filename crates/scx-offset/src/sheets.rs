@@ -540,7 +540,7 @@ fn point_image(made: &FaceOffset, uv: Point2) -> Point3 {
 /// not a line or circle, or the pair is not an edge of the surface. The structural tests
 /// (parallel, on the axis, in a meridian plane) hold to [`IMAGE`] of the curve's size, the
 /// resolution the body's own validity check applies to the edge lying on its surface.
-fn certified_image(
+pub(crate) fn certified_image(
     surface: &Surface,
     curve: &Curve,
     interval: Extent1d,

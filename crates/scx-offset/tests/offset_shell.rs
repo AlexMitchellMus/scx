@@ -610,7 +610,7 @@ fn thicken_refusals_are_typed() {
     assert!(matches!(
         thick(&two, Thicken::Out(mm(1.0))),
         Err(OffsetError::Unsupported(OffsetUnsupported::Sheet(
-            SheetWhy::Faces { count: 2 }
+            SheetWhy::Pieces { count: 2 }
         )))
     ));
 }
