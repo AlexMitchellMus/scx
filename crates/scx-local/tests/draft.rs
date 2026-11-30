@@ -9,12 +9,15 @@ mod common;
 
 use core::f64::consts::PI;
 
-use common::{class, doc, mm, plain, with_cx};
+use common::{class, doc, mm, plain, with_cx, with_nurbs_image_over};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::Done;
 use scx_brep::{Brep, FaceId};
 use scx_check::Class;
-use scx_local::{DraftRefusal, Drafted, LocalError, LocalRefusal, ReplaceRefusal, draft_faces};
+use scx_local::{
+    DraftRefusal, DraftUnsupported, Drafted, LocalCause, LocalError, LocalRefusal, ReplaceRefusal,
+    draft_faces,
+};
 use scx_make::Span;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
@@ -530,4 +533,188 @@ fn a_draft_into_the_empty_space_of_a_pocket_is_not_a_break_through() {
             DraftRefusal::BreaksThrough { .. }
         )))
     ));
+}
+
+/// `body` with each of `faces` given as the NURBS image of its surface over its edges' box
+/// widened by `pad` (`LO11n`'s truth bodies).
+fn with_nurbs_images(body: &Brep, faces: &[FaceId], pad: f64) -> Brep {
+    faces
+        .iter()
+        .fold(body.clone(), |b, &f| with_nurbs_image_over(&b, f, pad))
+}
+
+/// `LO11n`: the cube's side x = 10 drafted 5 degrees with every other face the NURBS image of
+/// its plane. The neighbours' sections are traced (`LO3n`), the far side's box misses the new
+/// side's, and the closed form is the analytic cube's: the wedge plane through (10, 0, 0)
+/// with normal (cos 5, 0, sin 5), V = 1000 - 500 tan 5. The NURBS faces themselves are not
+/// drafted (typed).
+#[test]
+fn a_side_drafted_among_nurbs_neighbours_is_the_wedge() {
+    let b = cube();
+    let side = b.faces.sides[1];
+    let others = [
+        b.faces.top,
+        b.faces.bottom,
+        b.faces.sides[0],
+        b.faces.sides[2],
+        b.faces.sides[3],
+    ];
+    // trimmed patches: a section ending exactly at a patch's domain corner (the hinge's end
+    // on an untrimmed front image) is left Unresolved by the trace (Open in research 78)
+    let body = with_nurbs_images(&b.body, &others, 2.0);
+    assert!(
+        others
+            .iter()
+            .all(|&f| matches!(body.face(f).unwrap().surface(), Surface::Nurbs(_)))
+    );
+    let t = 5.0 * DEG;
+    let done = drafted(
+        &body,
+        &[side],
+        &floor(),
+        up(),
+        t,
+        1000.0 - 500.0 * fmath::tan(t),
+    );
+    let p = plane_of(&done.body, side);
+    let (s, c) = fmath::sin_cos(t);
+    plane_is(&p, Point3::new(10.0, 0.0, 0.0), Vec3::new(c, 0.0, s));
+    let west = b.faces.sides[3];
+    assert!(matches!(
+        draft(&body, &[west], &floor(), up(), t),
+        Err(LocalError::Unsupported(LocalCause::Draft(
+            DraftUnsupported::NotAnalytic { face }
+        ))) if face == west
+    ));
+}
+
+/// A 40 x 40 x 20 block with a square hole `[x0, x0 + 2] x [y0, y0 + 2]` through it, the
+/// hole's four walls given as the NURBS images of their planes.
+fn square_holed(x0: f64, y0: f64) -> (Brep, FaceId, Vec<FaceId>) {
+    let outer = polygon(&[[0.0, 0.0], [40.0, 0.0], [40.0, 40.0], [0.0, 40.0]]);
+    let hole = polygon(&[
+        [x0, y0],
+        [x0, y0 + 2.0],
+        [x0 + 2.0, y0 + 2.0],
+        [x0 + 2.0, y0],
+    ]);
+    let region = Region::new(outer, vec![hole], doc().resolution()).unwrap();
+    let m = scx_make::extrude(&region, &plain(), Span::new(mm(0.0), mm(20.0)), &doc()).unwrap();
+    let side = m.faces.walls[0][1];
+    let walls = m.faces.walls[1].clone();
+    (with_nurbs_images(&m.body, &walls, 0.0), side, walls)
+}
+
+/// `LO11n` truth: the square hole `[36, 38] x [19, 21]` with NURBS walls. The side x = 40
+/// drafted 30 degrees about z = 0 meets the wall x = 38 at z = 2 / tan 30 < 20: refused,
+/// naming the side and a hole wall (the traced section, cut where it crosses the walls'
+/// edges), with a bound just under the angle at which the side first reaches that wall's box
+/// at z = 20 (atan 0.1 for the near wall and the y walls, atan 0.2 for the far wall). At 5
+/// degrees the side keeps clear: V = 32000 - 80 - 8000 tan 5.
+#[test]
+fn a_draft_through_a_nurbs_walled_hole_is_refused_naming_both() {
+    let (body, side, walls) = square_holed(36.0, 19.0);
+    let DraftRefusal::BreaksThrough {
+        face,
+        hole: g,
+        clear,
+    } = refusal(draft(&body, &[side], &floor(), up(), 30.0 * DEG))
+    else {
+        panic!("not a break-through");
+    };
+    assert_eq!(face, side);
+    assert!(walls.contains(&g), "{g:?}");
+    assert!(matches!(body.face(g).unwrap().surface(), Surface::Nurbs(_)));
+    // the bound is for the named wall's box: the side first reaches it at its largest x
+    // (38 for the y walls and the near wall, 36 for the far one), z = 20
+    let near_x = body
+        .face(g)
+        .unwrap()
+        .bounding_box()
+        .unwrap()
+        .max()
+        .x
+        .round();
+    let truth = fmath::atan((40.0 - near_x) / 20.0);
+    let clear = clear.unwrap();
+    assert!(clear <= truth && clear > truth - 1e-6, "{clear} {truth}");
+    let t = 5.0 * DEG;
+    drafted(
+        &body,
+        &[side],
+        &floor(),
+        up(),
+        t,
+        32000.0 - 80.0 - 8000.0 * fmath::tan(t),
+    );
+}
+
+/// `LO11n` truth: the square hole `[36, 38] x [2, 4]` with NURBS walls, the side x = 40
+/// drafted about the oblique neutral plane `0.6 y + 0.8 z = 0` until `tan phi = 0.08`
+/// (`sin theta = 0.8 sin phi`). The side's box reaches x = 36.8, past the hole's, so each
+/// wall's section is traced; but over the hole (y <= 4, z <= 20) the side stays at
+/// x >= 40 - 0.08 (2.4 + 16) > 38, so none meets inside both faces:
+/// V = 32000 - 80 - 0.08 (0.6 * 16000 + 0.8 * 8000) = 30640. At `tan phi = 0.15` the side
+/// reaches x = 37.24 over the hole: refused, naming a wall.
+#[test]
+fn an_oblique_draft_past_a_nurbs_walled_hole_traces_and_keeps_clear() {
+    let (body, side, walls) = square_holed(36.0, 2.0);
+    let n = neutral([0.0; 3], [0.0, 0.6, 0.8]);
+    let theta = |tan_phi: f64| fmath::asin(0.8 * fmath::sin(fmath::atan(tan_phi)));
+    let done = drafted(&body, &[side], &n, up(), theta(0.08), 30640.0);
+    let p = plane_of(&done.body, side);
+    let replaced =
+        with_cx(|cx| scx_local::replace_faces(&body, &[(side, Surface::Plane(p))], cx)).unwrap();
+    // a traced section for each wall whose box the side's reaches (x = 38 and both y walls;
+    // the x = 36 wall lies past the side's box at x >= 36.8), beyond the replacement's own work
+    assert!(
+        done.report.work >= replaced.report.work + 3,
+        "{} {}",
+        done.report.work,
+        replaced.report.work
+    );
+    let DraftRefusal::BreaksThrough { face, hole: g, .. } =
+        refusal(draft(&body, &[side], &n, up(), theta(0.15)))
+    else {
+        panic!("not a break-through");
+    };
+    assert_eq!(face, side);
+    assert!(walls.contains(&g), "{g:?}");
+}
+
+/// `LO11n` typed limit: the square-holed block of the test above with its top also a NURBS
+/// image. Drafted, the side's top edge is a traced NURBS curve; a wall's section crosses
+/// the top's surface, a NURBS curve against a NURBS surface both ways (the section against
+/// the top, the top edge against the wall), which no intersector here meets: refused as
+/// `EdgeCut`, naming the side, the wall and the edge, not answered by sampling.
+#[test]
+fn a_nurbs_section_across_a_traced_nurbs_edge_is_refused_typed() {
+    let (body, side, walls) = square_holed(36.0, 19.0);
+    let top = body
+        .faces()
+        .find(|f| {
+            f.bounding_box()
+                .is_some_and(|b| b.min().z > 19.0 && b.max().x > 39.0)
+        })
+        .unwrap()
+        .id();
+    let body = with_nurbs_images(&body, &[top], 2.0);
+    let r = draft(&body, &[side], &floor(), up(), 30.0 * DEG);
+    let Err(LocalError::Unsupported(LocalCause::Draft(DraftUnsupported::EdgeCut {
+        face,
+        other,
+        edge,
+    }))) = r
+    else {
+        panic!("not an edge-cut refusal: {:?}", r.map(|d| d.report.work));
+    };
+    assert_eq!(face, side);
+    assert!(walls.contains(&other), "{other:?}");
+    // the edge is the drafted body's, the side's traced top edge: not one of the hole's
+    assert!(
+        body.edge(edge).is_none()
+            || !walls
+                .iter()
+                .any(|&w| body.face(w).unwrap().uses().any(|u| u.edge().id() == edge))
+    );
 }

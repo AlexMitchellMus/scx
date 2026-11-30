@@ -432,6 +432,17 @@ enum Placing {
     Hit,
 }
 
+/// A certified traced section ([`Work::trace`]).
+pub(crate) enum Trace {
+    /// The surfaces are one where they meet, and no branch leaves the overlap.
+    Coincident,
+    /// The branches, each certified, and the isolated points where the surfaces touch.
+    Pieces {
+        pieces: Vec<IntersectionCurve>,
+        touches: Vec<Point3>,
+    },
+}
+
 /// An edge's curve after the replacement, before its piece is chosen.
 pub(crate) enum NewCurve {
     /// The pieces of its faces' new surfaces' intersection, and whether it gave points only.
@@ -922,16 +933,29 @@ impl Work<'_, '_> {
     fn traced(
         &mut self,
         e: EdgeId,
+        a: (&Surface, &Extent2d),
+        b: (&Surface, &Extent2d),
+    ) -> Result<NewCurve, LocalError> {
+        match self.trace(a, b) {
+            Ok(Trace::Coincident) => Ok(NewCurve::Coincident),
+            Ok(Trace::Pieces { pieces, touches }) => {
+                let only_points = pieces.is_empty() && !touches.is_empty();
+                Ok(NewCurve::Pieces(pieces, only_points))
+            }
+            Err(SsiError::Stopped) => Err(LocalError::Stopped),
+            Err(cause) => Err(ReplaceUnsupported::Section { edge: e, cause }.into()),
+        }
+    }
+
+    /// The general method's section of `sa` and `sb` over their extents, asked for
+    /// [`TRACE_ASK`] of the approximation tolerance, every branch held to the whole of it (the
+    /// boolean's bar): a looser branch is [`SsiError::Uncertified`].
+    pub(crate) fn trace(
+        &mut self,
         (sa, ea): (&Surface, &Extent2d),
         (sb, eb): (&Surface, &Extent2d),
-    ) -> Result<NewCurve, LocalError> {
+    ) -> Result<Trace, SsiError> {
         let within = self.res.approx();
-        let section = |cause: SsiError| -> LocalError {
-            match cause {
-                SsiError::Stopped => LocalError::Stopped,
-                cause => ReplaceUnsupported::Section { edge: e, cause }.into(),
-            }
-        };
         let t = general::intersect(
             sa,
             ea,
@@ -942,10 +966,9 @@ impl Work<'_, '_> {
             within * TRACE_ASK,
             self.budget,
             self.stop,
-        )
-        .map_err(section)?;
+        )?;
         if t.branches.is_empty() && !t.coincident.is_empty() {
-            return Ok(NewCurve::Coincident);
+            return Ok(Trace::Coincident);
         }
         let mut pieces = Vec::with_capacity(t.branches.len());
         for b in t.branches {
@@ -960,7 +983,7 @@ impl Work<'_, '_> {
                     .curve
                     .point(span.min(), Approach::Above)
                     .map_or(Point3::ORIGIN, |[x, y, z]| Point3::new(x, y, z));
-                return Err(section(SsiError::Uncertified { at }));
+                return Err(SsiError::Uncertified { at });
             }
             pieces.push(IntersectionCurve {
                 curve: Curve::Nurbs(b.curve),
@@ -968,8 +991,8 @@ impl Work<'_, '_> {
                 contact: b.contact,
             });
         }
-        let only_points = pieces.is_empty() && !t.touches.is_empty();
-        Ok(NewCurve::Pieces(pieces, only_points))
+        let touches = t.touches.iter().map(|x| x.point).collect();
+        Ok(Trace::Pieces { pieces, touches })
     }
 
     /// The new iso line of seam `e` of face `f`, at the new surface's period start: a
