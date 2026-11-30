@@ -6998,3 +6998,90 @@ These 7 are the only `knot line` refusals in the t_fillets baseline (c4e8c5b5). 
 **Sources.** Piegl and Tiller, *The NURBS Book* §2.2 and §5.2 (`C^(p-k)` across a knot of multiplicity `k`); de Boor, *A Practical Guide to Splines* (truncated powers, which explain why the sliver bound needs `k < p`); Neumaier, *Interval Methods for Systems of Equations* §5 (Krawczyk with interval parameters; mean-value inclusion per member of a family); Clarke, *Optimization and Nonsmooth Analysis* §2 (generalized gradients, the hulled Jacobian of a piecewise map); Patrikalakis and Maekawa §5.8 (marching with a pinned parameter); the corpus's support nets (measured above); the pin as reference only.
 
 **Open.** BL45c and BL45d above. The 7 calls keep the named refusal `rail_knot_line`.
+
+## BL45c as built (11-30)
+
+**Scope landed: the gate and the certified crossing `P` as a public mechanism; the rail's split at the crossing is Open.** The brief's gate (prove `P` contracts on the 7 `rail_knot_line` calls) passes. The crossing proof is in `scx_surface::blend` as `Blend::knot_crossing(KnotLine, &Station) -> Result<KnotCrossing, RailError>`, with truth tests. The trace does not call it yet, so no outcome or count moves: the 7 calls keep `rail_knot_line` with identical text.
+
+**What the pin does (kept as the shape, left as the proof).** At a `C0` knot the pin's rail march places a sided station at the crossing. It finds the crossing parameter by a secant search on the before/after solves (`ai_before`/`ai_after`, `solve_before`) and builds sided Hermite data either side (`hermite_points_sided` in `form.rs`). `crosses_knot` detects the crossing with a 1e-9 margin, and the rail joins the two pieces at a `C0` knot. It builds all 7 calls with no certificate. That is unsound per "80 BL45b as built": across a full-multiplicity knot the one-sided systems miss the pivot configurations. Kept: the structure, meaning one crossing station, one-sided spans either side and a `C0` joint (step 2 below follows it). Left: the f64 secant crossing, replaced by the proved box `P`, because it is unsound.
+
+**Built.**
+- `Patch::at_from(surface, m, [Approach; 2])`: a patch homed per axis on the piece below or above `m`. On a knot line, `Below`/`Above` reach the two pieces that meet there. `Patch::at` now delegates to it with `Above` on both axes, which is the same piece as before.
+- `Jet::hull`: the componentwise hull of two jets. Every convex combination of the two pieces' polynomials has its jet inside it.
+- `KnotLine { support, axis, knot }` and `KnotCrossing { t, x }`, both public.
+- `Blend::knot_crossing`:
+  - The pinned system is the station's four equations with the line's support's foot held at the knot. Its unknowns are `t` and the three other feet's parameters. Its `t` column comes from dual numbers over the spine's enclosed derivatives (`enclose_derivs_over::<2>`), not from a divided difference.
+  - The crossed support's foot is the jet hull narrowed by the crease rule below. The other support is read on its single piece.
+  - It runs f64 Newton on the mid system, then `krawczyk_region` about that root.
+  - Errors are `RailError::KnotLine` (a box met another line) and `RailError::NoBox` (no convergence or no contraction, or a support other than 0 or 1).
+- **Crease normal (new; departs from BL45b's plain hull).** On the line the pieces share `p`, `S_u` and `S_uu`. So the family `S_θ` has normal `(1-θ) n_lo + θ n_hi`, and its unit normal lies on the arc from `m_lo` to `m_hi`. That arc is within `1 - cos(δ/2)` of the chord. The crossed support's `m` is therefore enclosed by `hull(m_lo, m_hi) ± (1 - cos(δ/2))`, rounded outward and intersected with the jet hull's `m`. The other foot parts (`su`, `sv`, `mu`, `mv`) come from the jet hull. The plain hull normalises a hulled `S_v` whose length jumps across a `C0` knot, so it spreads `m` by the relative length jump. On the 7 calls that made `P` up to 1e5 times wider.
+
+**Gate (the 7 calls, from the station at which `rail_knot` failed, every interior breakpoint within 1e-2 of a foot).** Every case contracted. With the plain jet hull (first run), the cubic lofts had a `P.t` width of 1.6e-5 to 1.6e-4 and region widths up to 3e-3. With the crease foot:
+
+| call | line | `P.t` width | region max width |
+|---|---|---|---|
+| `15858-round-spline-loft-equal-sections-rim#4` (station on the line, `t = 6`) | support 0, `v = 6`, mult 3/3 | 3.8e-13 | 7.4e-11 |
+| `15858-round-circle-loft-larger-end-rim#4` (`t = 0.5`, on the line) | `v = 0.5`, 2/2 | 1.3e-14 | 6.5e-11 |
+| three cubic `15858` cases (spline-loft larger end, chamfer, `7e-11`) | `v = 6`, 3/3 | 8.8e-11, 1.1e-11, 7.4e-11 | 1.5e-9, 2.5e-10, 1.3e-9 |
+| `15858-...-normal-jump-7e-9#4` | support 1, `v = 6`; crossing `t ≈ 6.0000442` | 1.0e-9 | 1.7e-8 |
+| `1213-round-end-circle-of-bent-tube#3` | support 0, `v = 0.5`, 2/2; crossing `t ≈ 0.50039` | 6.6e-15 | 6.5e-11 |
+
+**Step 1 (named refusal) needs no code.** Every `in_piece` check inside every proof box already refuses a crossing by name (`rail_knot_line`, "a NURBS support's knot line is crossed"), and the face net marks such spans `Undecided::Break`. That is sound today. A classification step that names the line but keeps the identical text would add code with no effect, so it waits for step 2, which consumes it.
+
+**Truth tests** (`blend/station/tests.rs`). The setup is a round between a plate creased along `x = 1/2` (degree 1, knot of multiplicity 1 = degree, so `C0`) and the plane `y = 0`, on the spine `(t, r, r)`.
+- A flat plate (a smooth knot line) is crossed at exactly `t = 1/2`, with the foot at `(1/2, (r+1)/3)`. `P.t` is under 1e-9 wide, from stations at 0.49, 0.5 and 0.51.
+- A crease by `δ` ∈ {1e-9, 1e-6, 1e-3}, convex and concave: `P.t` holds the whole closed-form run on the crease, `[1/2, 1/2 + r sin δ]` (convex) or `[1/2 - r sin δ, 1/2]` (concave), and is less than twice as wide.
+- A sharp crease (0.5 rad) is proved or refused by name, never wrongly, and a support index of 2 is `rail_no_box`.
+- `Patch::at_from` reaches both pieces' slopes on the line, and `Jet::hull` holds both and their shared point.
+
+**Work counts.**
+- Existing paths: no added work. `Patch::at` is the same lookup with the same piece, the trace and net are unchanged, and the difftest is unchanged (below).
+- New code, per crossing: one f64 Newton solve on the 4x4 mid system (a few iterations) and one `krawczyk_region`, at most 8 widenings, each one hulled evaluation of both supports' pieces. That is the same order as one `rail_knot` proof. On the 4 truth tests the whole run takes 0.02 s.
+
+### Decisions (proposed rulings)
+1. **Crease foot over the plain jet hull.**
+   - For: it is sound by the arc argument (the normal of every `S_θ` lies on the arc), and it is tight. `P` shrinks from 1e-4 to 1e-11–1e-9 on the cubic lofts, which is what makes the `σ` margins of step 2 negligible.
+   - Against: it is one more enclosure rule to review, and it uses that the pieces share `S_u`, which holds only on the line, i.e. only for the pinned coordinate exactly at the knot.
+   - Adversarial check: `P`'s boxes always hold the pinned coordinate exactly at the knot (`KnotLine::feet` inserts it as a point), so the shared-`S_u` premise holds on every box the test evaluates. Where the arc and the hull disagree (empty intersection by rounding) it falls back to the hull's `m`, which is sound.
+2. **Public `Blend::knot_crossing` before the trace uses it.**
+   - For: it exposes the mechanism (04 §1), it is testable against closed forms on its own, and it is the clean sub-step at the brief's gate.
+   - Against: it is public API with no caller in the crates yet.
+   - Adversarial check: could it certify a wrong crossing? Krawczyk with interval coefficients encloses the root of every member of the family that it proves. The convex and concave truth tests check that whole solution set against the closed form.
+3. **Step 2 design (for the next builder; not built): side blends via `NurbsSurface::split`.**
+   - Build the near and far blends with the crossed support replaced by its piece below or above the knot, which is an exact split at a full-multiplicity knot with no insertion.
+   - `solve_from`, `rail_knot`, `rail_span` and `feet_coefficients` already read past a domain end as the end piece's polynomial, so they continue `F_lo`/`F_hi` across the line unchanged.
+   - Set `t* = P.t.mid()`. The near span runs `cur → t*` on the near blend and the far span `t* →` on the far blend. The `Tracer` holds its `Blend` by value, so the march switches blends at `t*`.
+   - Add `σ_i = width(P.x_i) + (L_lo,i + L_hi,i)·width(P.t ∪ {t*})` to both spans' deviation, with `L` from `feet_coefficients` order 1. Add `|x_far(t*) - x_near(t*)|` to the far span, because `rail_curve` drops the next span's `p0`.
+   - Check that the spans' proved ranges cover `P.t`, and that `u_j'` has a strict sign over each span. Otherwise refuse `rail_knot_line`.
+   - For: no refactor of homing, and it reuses every proof. Against: a third and fourth `Blend` per crossing (two `Arc` surfaces), and the far span's `t*` start is an f64 mid inside `P.t`. Adversarial: the split pieces must equal the original pieces' jets bit for bit, which needs a test.
+
+### Sources
+- "80 BL45b as built" (the design and its sources).
+- Neumaier, *Interval Methods for Systems of Equations* §5: Krawczyk with interval parameters encloses every member's root.
+- Piegl and Tiller, *The NURBS Book* §2.2 and §5.3: continuity at a knot of multiplicity `k`, and splitting at a full-multiplicity knot without insertion.
+- Patrikalakis and Maekawa §5.8: marching with a pinned parameter.
+- The pin's rail march at `C0` knots (`form.rs` sided Hermite, the secant crossing), read as the structure to keep.
+
+### Checks
+- fmt: clean.
+- `cargo clippy -p scx-surface -p scx-blend --all-targets -- -D warnings`: clean after the last fix.
+- `xtask lint`: clean.
+- Full unfiltered nextest of scx-surface, scx-blend, scx-boolean and scx-make: 1674 tests, 1671 passed and 3 failed.
+  - The 3 failures are `scx-boolean::api_cases arcs_tangent_to_bowing_past_or_grazing_a_coplanar_box_face_join`, `scx-boolean::ops_cases a_bore_starting_at_a_clipped_spheres_rim_opens_the_bottom` and `scx-make::relations a_sweep_of_a_moved_body_is_the_moved_sweep`.
+  - All three also fail at the base `ee2cd357`, so they predate this branch.
+- New truth tests: 4 of 4 pass.
+- Difftest `t_fillets`: 307 calls. The outcome table is byte-identical to the BL45b baseline, outcomes and work units both, with no changed row.
+- Difftest `t_blend_replay`: 239 cases, `{built 160, differs 1, refused 17, unsupported 61}`, passes.
+
+### Open
+- Step 2 as in Decision 3:
+  - side blends, near and far spans with `σ` and the joint gap;
+  - the one-sided `rail_knot` for a station on the line (the two `[t, t]` cases);
+  - the `u_j'` sign and coverage checks;
+  - the trace wiring in `march`, `knot_free` and `k0`;
+  - `rail_curve`'s `C0` doc;
+  - `leave.rs` seeds for two knots at one `t`;
+  - a split-pieces-equal test.
+- BL45d (the face net's split) after it.
+- bbench was not run, since no existing path's work changed (the fillets table's work column is identical).
+- The 7 calls stay `rail_knot_line`.
