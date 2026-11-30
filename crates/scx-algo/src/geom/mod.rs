@@ -32,3 +32,6 @@ pub mod fit;
 pub mod line;
 pub mod plane;
 pub mod polygon;
+
+#[cfg(test)]
+mod tests;

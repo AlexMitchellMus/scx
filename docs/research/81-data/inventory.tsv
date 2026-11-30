@@ -6433,7 +6433,7 @@ sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p1.rs::derivs_address_ov
 sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p1.rs::derivs_position_short_and_zero_directions	C-pin	difftest t_pset.rs::ps_set	low
 sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p1.rs::derivs_surface_mixed_orders_and_strides	C-pin	difftest t_pset.rs::ps_set	low
 sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p1.rs::derivs_volume_mixed_orders_and_strides	C-pin	difftest t_pset.rs::ps_set	low
-sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p1.rs::line_helpers	C-pin	difftest t_pset.rs::ps_set	low
+sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p1.rs::line_helpers	C-truth	crates/scx-algo/src/geom/tests.rs::line_point_distance_is_the_perpendicular_distance_and_the_parameter	med
 sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p1.rs::line_tangent_up_to_rounding_stays_one_point	P	crates/scx-difftest/tests/diff/t_curve_query.rs::curve_line_tangent	med
 sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p1.rs::lines_overlapping_a_circle_below_the_contact_tolerance_touch	C-pin	difftest t_pset.rs::ps_set	low
 sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p1.rs::misc	C-pin	difftest t_pset.rs::ps_set	low
@@ -6442,9 +6442,9 @@ sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p1.rs::small_matrices	P	
 sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p1.rs::sphere_and_planes	C-pin	difftest t_pset.rs::ps_set	low
 sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p1.rs::start_plane	C-pin	difftest t_pset.rs::ps_set	low
 sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p1.rs::triangle_measures	P	named in docs/research/16-stage-c-offset-sweep.md:106	med
-sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p1.rs::wr10_axis_aligned_collinear_points	C-pin	difftest t_pset.rs::ps_set	low
-sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p1.rs::wr10_general_oblique_collinear_and_noisy_line	C-pin	difftest t_pset.rs::ps_set	low
-sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p1.rs::wr10_rectangle_line_minimises_squared_residual	C-pin	difftest t_pset.rs::ps_set	low
+sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p1.rs::wr10_axis_aligned_collinear_points	C-truth	crates/scx-algo/src/geom/tests.rs::collinear_points_along_each_axis_fit_a_line_and_a_degenerate_plane	med
+sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p1.rs::wr10_general_oblique_collinear_and_noisy_line	C-truth	crates/scx-algo/src/geom/tests.rs::line_fit_recovers_the_line_the_points_were_taken_from	med
+sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p1.rs::wr10_rectangle_line_minimises_squared_residual	C-truth	crates/scx-algo/src/geom/tests.rs::line_fit_of_a_rectangle_runs_along_its_long_side	med
 sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p1.rs::wr11_inside_radius_parallel_and_degenerate	C-pin	difftest t_pset.rs::ps_set	low
 sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p1.rs::wr11_perspective_origin_circle_to_eye_sign	C-pin	difftest t_pset.rs::ps_set	low
 sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p1.rs::wr11_perspective_translated_tilted_circle_and_non_unit_normal	C-pin	difftest t_pset.rs::ps_set	low
@@ -6457,7 +6457,7 @@ sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p2.rs::minor_skips_row_a
 sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p2.rs::mult_4x4_identity_and_product	P	named in crates/scx-num/src/small_matrix.rs:11	med
 sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p2.rs::scaled_length_is_exact_and_does_not_overflow	C-pin	difftest t_pset.rs::ps_set	low
 sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p2.rs::sphere_circles_parallel	C-pin	difftest t_pset.rs::ps_set	low
-sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p2.rs::two_planes_parallel_and_invalid	C-pin	difftest t_pset.rs::ps_set	low
+sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p2.rs::two_planes_parallel_and_invalid	C-truth	crates/scx-algo/src/geom/tests.rs::parallel_planes_report_whether_they_coincide	med
 sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p2.rs::wr10_plane_fit_collinear_planar_and_scattered	P	named in docs/research/03-kernel-ambient-state.md:157	med
 sc-src	solidcore/crates/solidcore/src/geom/global_solver.rs::a_dropped_duplicate_merges_its_contact_into_the_kept_one	G	nearest: crates/scx-difftest/tests/diff/t_tol.rs::within_contact_tol (0.21); crate scx-algo	low
 sc-src	solidcore/crates/solidcore/src/geom/global_solver.rs::a_range_made_from_a_point_is_unclassified	G	nearest: crates/scx-algo/src/solution.rs::a_point_inside_a_range_is_within (0.34); crate scx-algo	low
