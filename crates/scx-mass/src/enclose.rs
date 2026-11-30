@@ -780,6 +780,52 @@ fn join_length(face: Face<'_>, e: Point2, d: Vec2) -> Result<Ivl, MassError> {
     Ok(mag(su) * mag(Ivl::from(d.x)) + mag(sv) * mag(Ivl::from(d.y)))
 }
 
+/// What a span cell's `u(t)` follows: the trim, or the chord from `u0` at `t0` with slope
+/// `k` (a cell between two constant ends, see [`Engine::span`]).
+#[derive(Clone, Copy)]
+enum Trace {
+    Trim,
+    Chord { u0: Ivl, k: Ivl, t0: f64 },
+}
+
+impl Trace {
+    /// The `[u, v]` Taylor coefficients at `t` up to degree `n`; a chord's `v` is zero, as
+    /// a cell between constant ends never reads it.
+    fn coeffs<'a>(self, memo: &mut Memo<'a>, p: &Piece<'a>, t: Ivl, n: usize) -> Vec<[Ivl; 2]> {
+        match self {
+            Self::Trim => memo.coeffs(p, t, n),
+            Self::Chord { u0, k, t0 } => {
+                let zero = Ivl::from(0.0);
+                let mut out = vec![[u0 + (t - Ivl::from(t0)) * k, zero]];
+                if n >= 1 {
+                    out.push([k, zero]);
+                }
+                out.resize(n + 1, [zero, zero]);
+                out
+            }
+        }
+    }
+}
+
+/// The range of a span's `v = a + s (b - a)` over `s` in `[s0, s1]`, `a` and `b` held in `va`
+/// and `vb`: `v` is linear in `s` at each `t`, so it lies between its values at `s0` and
+/// `s1`, and at `s = 0` (`1`) it is `a` (`b`) itself. Taken this way a span's end on a break
+/// line (a constant end, which the columns put there) stays on it; the product form
+/// `va + [s0, s1] (vb - va)` rounds a hair past it, so every cell at that end would be read as
+/// over the line and enclosed by its range, never by its series, however far it is split.
+fn span_range(va: Ivl, vb: Ivl, s0: f64, s1: f64) -> Ivl {
+    let at = |s: f64| {
+        if s == 0.0 {
+            va
+        } else if s == 1.0 {
+            vb
+        } else {
+            va + Ivl::from(s) * (vb - va)
+        }
+    };
+    at(s0).hull(at(s1))
+}
+
 /// `∫ dt^i` over `[dl, dh]`, and `∫ |dt|^i`, for `i <= n`.
 fn moments(dl: Ivl, dh: Ivl, n: usize) -> (Vec<Ivl>, Vec<Ivl>) {
     let (al, ah) = (mag(dl), mag(dh));
@@ -1008,31 +1054,51 @@ impl<'a> Engine<'a, '_> {
         (s0, s1): (f64, f64),
         n: usize,
     ) -> Result<(), MassError> {
-        // Across a join the trim is only `C^k` and the integrand's Taylor form holds to
-        // degree `k - 1` with its remainder (its `k - 1`-th derivative, in the trim's `k`-th,
-        // being absolutely continuous): the order drops to `k`, and to the range at `0`.
-        let n = self.joins(cell).iter().fold(n, |n, j| n.min(j.1));
-        self.charge(face, n)?;
+        // Across a join of smoothness `k < n` the trim's Taylor form fails, but each run
+        // between such joins is smooth to its ends: the cell is the sum of one series per
+        // run, each charged as a cell of its own. (A traced trim's thousands of `C^0` knots
+        // would otherwise need a cell each before any series held, past the cell cap.)
+        let cuts: Vec<f64> = self
+            .joins(cell)
+            .iter()
+            .filter(|j| j.1 < n)
+            .map(|j| j.0)
+            .collect();
         let Some(f) = self.set.faces.get(face) else {
             return Ok(());
         };
         let Some(p) = f.pieces.get(piece).copied() else {
             return Ok(());
         };
-        let memo = &mut self.memo;
         let (fc, w, z0) = (f.face, f.weight, self.set.z0);
         let (t0, t1) = (cell.t0, cell.t1);
-        let (tm, sm) = (t0 + (t1 - t0) / 2.0, s0 + (s1 - s0) / 2.0);
-        let (u, v, _) = memo.ranges(&p, t0, t1);
+        // Between two constant ends the integrand is `g(u(t), s) u'(t)`: its integral over
+        // `t` is that of `g` over `u` from `u(t0)` to `u(t1)` whatever the trim does between,
+        // so a cell across joins follows the chord instead, one smooth run.
+        let (trace, cuts, u, v) =
+            if let (End::Const(_), End::Const(_), false) = (ends.0, ends.1, cuts.is_empty()) {
+                let at = |memo: &mut Memo<'a>, t: f64| {
+                    memo.coeffs(&p, Ivl::from(t), 0)
+                        .first()
+                        .map_or(Ivl::whole(), |c| c[0])
+                };
+                let (u0, u1) = (at(&mut self.memo, t0), at(&mut self.memo, t1));
+                let k = (u1 - u0) / (Ivl::from(t1) - Ivl::from(t0));
+                let trace = Trace::Chord { u0, k, t0 };
+                (trace, Vec::new(), u0.hull(u1), Ivl::whole())
+            } else {
+                let (u, v, _) = self.memo.ranges(&p, t0, t1);
+                (Trace::Trim, cuts, u, v)
+            };
         let at = |e: End| match e {
             End::Const(c) => Ivl::from(c),
             End::Curve => v,
         };
         let (va, vb) = (at(ends.0), at(ends.1));
-        let vr = va + Ivl::new(s0, s1) * (vb - va);
+        let vr = span_range(va, vb, s0, s1);
         let surface = fc.surface();
         let (on_u, on_v) = (crosses(surface, Dir::U, u), crosses(surface, Dir::V, vr));
-        if on_u || on_v || n == 0 {
+        if on_u || on_v {
             // Over a line where the surface may not be smooth: the integrand's range,
             // hulled over each patch the cell meets, times the cell's area.
             // Along `t` when `u` is on the line, or when `v` is and its range over the cell
@@ -1042,12 +1108,14 @@ impl<'a> Engine<'a, '_> {
             let from_t = s0.abs().max(s1.abs()) * (dv.hi - dv.lo);
             let from_s = (s1 - s0) * dv.mag();
             cell.rem = 0.0;
-            cell.split_t = on_u || (on_v && from_t >= from_s) || n == 0;
+            cell.split_t = on_u || (on_v && from_t >= from_s) || !cuts.is_empty();
+            self.charge(face, 1)?;
+            let memo = &mut self.memo;
             let Some(near) = patches(surface, u, vr) else {
                 cell.value = Ivl::whole();
                 return Ok(());
             };
-            let c = memo.coeffs(&p, Ivl::new(t0, t1), 1);
+            let c = trace.coeffs(memo, &p, Ivl::new(t0, t1), 1);
             let cu: Vec<Ivl> = c.iter().map(|x| x[0]).collect();
             let cv: Vec<Ivl> = c.iter().map(|x| x[1]).collect();
             let (ut, vt) = (Ser::in_t(&cu, 1), Ser::in_t(&cv, 1));
@@ -1068,9 +1136,63 @@ impl<'a> Engine<'a, '_> {
             return Ok(());
         }
         let near = Point2::new(u.mid(), vr.mid());
+        let sm = s0 + (s1 - s0) / 2.0;
+        let (mut taylor, mut rem) = (Ivl::from(0.0), Ivl::from(0.0));
+        let (mut wt, mut ws) = (0.0, 0.0);
+        let mut from = t0;
+        for to in cuts.iter().copied().chain([t1]) {
+            self.charge(face, n)?;
+            let part = Self::series_part(
+                &mut self.memo,
+                (&p, trace),
+                fc,
+                ends,
+                (from, to),
+                (s0, s1, sm),
+                n,
+                (near, z0),
+            )?;
+            taylor = taylor + part.0;
+            rem = rem + part.1;
+            wt += part.2;
+            ws += part.3;
+            from = to;
+        }
+        let value = (taylor + rem) * Ivl::from(p.sign * w);
+        cell.value = if value.is_finite() {
+            value
+        } else {
+            Ivl::whole()
+        };
+        cell.rem = rem.hi - rem.lo;
+        // An unbounded remainder weighs nothing (its `0 x inf` is NaN): halve `t` and `s`
+        // in turn, since a box's ranges can widen an enclosure past any bound along either
+        // (a rational surface's weight over a wide box can hold zero).
+        cell.split_t = if wt.is_finite() && ws.is_finite() {
+            wt >= ws
+        } else {
+            cell.depth.is_multiple_of(2)
+        };
+        Ok(())
+    }
+
+    /// One smooth run `[t0, t1]` of a span cell: the Taylor part at its middle, degree
+    /// `n - 1`, its remainder, and the remainder's weights along `t` and `s`.
+    #[allow(clippy::too_many_arguments)]
+    fn series_part(
+        memo: &mut Memo<'a>,
+        (p, trace): (&Piece<'a>, Trace),
+        fc: Face<'a>,
+        ends: (End, End),
+        (t0, t1): (f64, f64),
+        (s0, s1, sm): (f64, f64, f64),
+        n: usize,
+        (near, z0): (Point2, f64),
+    ) -> Result<(Ivl, Ivl, f64, f64), MassError> {
+        let tm = t0 + (t1 - t0) / 2.0;
         // The Taylor part at the middle, degree n - 1.
         let mut series = |t: Ivl, s: Ivl, n: usize| -> Result<Ser, MassError> {
-            let c = memo.coeffs(&p, t, n);
+            let c = trace.coeffs(memo, p, t, n);
             let cu: Vec<Ivl> = c.iter().map(|x| x[0]).collect();
             let cv: Vec<Ivl> = c.iter().map(|x| x[1]).collect();
             let (ut, vt) = (Ser::in_t(&cu, n), Ser::in_t(&cv, n));
@@ -1119,22 +1241,7 @@ impl<'a> Engine<'a, '_> {
             ws += j as f64 * e;
             rem = rem + term;
         }
-        let value = (taylor + rem) * Ivl::from(p.sign * w);
-        cell.value = if value.is_finite() {
-            value
-        } else {
-            Ivl::whole()
-        };
-        cell.rem = rem.hi - rem.lo;
-        // An unbounded remainder weighs nothing (its `0 x inf` is NaN): halve `t` and `s`
-        // in turn, since a box's ranges can widen an enclosure past any bound along either
-        // (a rational surface's weight over a wide box can hold zero).
-        cell.split_t = if wt.is_finite() && ws.is_finite() {
-            wt >= ws
-        } else {
-            cell.depth.is_multiple_of(2)
-        };
-        Ok(())
+        Ok((taylor, rem, wt, ws))
     }
 
     /// A strip cell: its flux is at most `max |z - z0|` times its area, at most
@@ -1291,11 +1398,11 @@ impl<'a> Engine<'a, '_> {
         let Some(c) = self.cells.get(i).copied() else {
             return Ok(false);
         };
-        // A cell across a join is split there first: its order is held down by the join.
+        // A cell across joins splits along `t` at its middle join: its runs are each
+        // smooth, and a split elsewhere would leave them as they are.
         let joins = self.joins(&c);
         let at_join = joins.get(joins.len() / 2).map(|j| j.0);
         if let Kind::Span { order, .. } = c.kind
-            && at_join.is_none()
             && order < ORDER
             && c.rem > 0.5 * (c.value.hi - c.value.lo)
         {
@@ -1310,7 +1417,7 @@ impl<'a> Engine<'a, '_> {
         if c.depth >= MAX_DEPTH {
             return Ok(false);
         }
-        let along_s = matches!(c.kind, Kind::Span { .. }) && !c.split_t && at_join.is_none();
+        let along_s = matches!(c.kind, Kind::Span { .. }) && !c.split_t;
         if along_s {
             let Kind::Span {
                 face,
@@ -2189,12 +2296,52 @@ mod tests {
             }
         }
         assert!(fine.hi - fine.lo < 1e-9 && fine.mag() > 0.1, "{fine:?}");
+        // One series per run between the joins: the coarse cell is as tight as the fine
+        // ones it stands for, and they agree.
         let v = coarse.value;
-        assert!(v.lo <= fine.lo && fine.hi <= v.hi, "{v:?} {fine:?}");
+        assert!(v.hi - v.lo < 1e-9, "{v:?}");
+        assert!(v.lo <= fine.hi && fine.lo <= v.hi, "{v:?} {fine:?}");
         e.insert(coarse);
         assert!(e.refine(0).unwrap());
         assert_eq!((e.cells[0].t0, e.cells[0].t1), (0.0, 0.5));
         assert_eq!((e.cells[1].t0, e.cells[1].t1), (0.5, 1.0));
+        // Between two constant ends the coarse cell follows the chord, one run in place of
+        // ten, and holds what the runs between the joins sum to.
+        let flat = |t0: f64, t1: f64| {
+            let mut c = span(t0, t1, FIRST_ORDER);
+            if let Kind::Span { b, .. } = &mut c.kind {
+                *b = End::Const(0.5);
+            }
+            c
+        };
+        let mut chord = flat(0.0, 1.0);
+        e.evaluate(&mut chord).unwrap();
+        let mut runs = Ivl::from(0.0);
+        for w in ends.windows(2) {
+            let mut c = flat(w[0], w[1]);
+            e.evaluate(&mut c).unwrap();
+            runs = runs + c.value;
+        }
+        let v = chord.value;
+        assert!(
+            v.hi - v.lo < 1e-12 && runs.hi - runs.lo < 1e-12,
+            "{v:?} {runs:?}"
+        );
+        assert!(
+            v.lo <= runs.hi && runs.lo <= v.hi && v.mag() > 0.1,
+            "{v:?} {runs:?}"
+        );
+    }
+
+    #[test]
+    fn a_spans_range_keeps_its_constant_end() {
+        // The product form `a + [0, 1/2] (b - a)` rounds below `a`; the end stays put.
+        let (a, b) = (Ivl::from(0.1), Ivl::new(0.7, 0.9));
+        let r = span_range(a, b, 0.0, 0.5);
+        assert_eq!(r.lo, 0.1);
+        assert!(r.hi >= 0.5 && r.hi < 0.51, "{r:?}");
+        assert_eq!(span_range(a, b, 0.5, 1.0).hi, 0.9);
+        assert!((a + Ivl::new(0.0, 0.5) * (b - a)).lo < 0.1);
     }
 
     #[test]

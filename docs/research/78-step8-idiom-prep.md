@@ -3626,6 +3626,107 @@ Open questions:
 - Loops of one region that touch at a vertex (`LoopsMeet`) and regions that meet
   (`RegionsMeet`) are refused, not split; the pin went to the general reconstruction there.
 
+## ME8 as built (11-30)
+
+Branch `me8`, from main b63dc7f5. `scx_mesh::stl` (`crates/scx-mesh/src/stl.rs`), tests in
+`crates/scx-mesh/tests/stl.rs`.
+
+### API
+
+- `stl::read(&[u8]) -> Result<Vec<[Point3; 3]>, StlError>`: binary or ASCII, facets in file order.
+- `stl::write(&[[Point3; 3]], Format::{Binary, Ascii}) -> Result<Vec<u8>, StlError>`.
+- `StlError` (all `Refused`, `kind()` and `name()`): `TooShort { len }`, `Count { declared,
+  present, extra }`, `NotFinite { facet }`, `Expected { facet, word: Word }`, `ExtraVertex { facet }`,
+  `TooMany { facets }`, `OutOfRange { facet }`. It is its own type, not a `MeshError` variant: the
+  stl module's causes are file causes (a count, a word), and the caller of `read` has no mesh yet.
+  The plan's `StlError` name is kept.
+- The facets are a soup, so `weld` (ME1) is the next call; a read that welds into a closed box
+  is a test.
+
+### Rules
+
+- **Format.** Binary iff the length is exactly `84 + 50 n` for the header's `n` (a header that
+  begins `solid` is common in binary files). Else ASCII iff the first word is `solid` and the
+  next line's first word is `facet` or `endsolid`. Else a binary count error (or `TooShort`).
+  Only an ASCII file whose length equals `84 + 50 n` for the number its bytes 80..84 spell is
+  misread, and the length rule decides it.
+- **Wrong count.** The pin replaced a wrong or zero count by the facets that fit (`:2051`). Here it is
+  `Count { declared, present, extra }`, with a partial facet's bytes in `extra`.
+- **Bad facet.** A non-finite vertex coordinate is `NotFinite { facet }` in both formats (the pin
+  dropped the facet, and any `|x| >= 1e9`; the size limit is not a validity rule and is not kept).
+  ASCII structure faults are `Expected { facet, word }` (the word the grammar needed, or a number
+  that did not parse) and `ExtraVertex`. A file with no `endsolid` is `Expected { word: EndSolid }`:
+  a cut-off file is refused rather than read as shorter. The first fault by file order is named.
+- **Normals** are ignored on read (garbage is common and the winding decides); they are present
+  in ASCII and must parse as numbers.
+- **ASCII reader** works on bytes (a Latin-1 name reads), ignores case, takes CRLF, a missing final
+  newline and several solids in a row, and parses numbers straight to `f64`.
+- **Memory.** A binary reservation is `records.len()` over the bytes present, and a count the
+  bytes do not hold is refused first: a header claiming `u32::MAX` facets over 84 bytes allocates
+  nothing (tested). ASCII grows by facet, bounded by the text.
+- **Write.** Binary rounds each coordinate to nearest `f32` (the format's precision) and refuses a
+  coordinate that overflows it (`OutOfRange`) or any non-finite one; ASCII writes `{:e}`, the
+  shortest text that reads back as the same `f64`. More than `u32::MAX` facets in binary is
+  `TooMany` (the count check is tested directly; a 4-billion-facet array is not built). The
+  normal is the unit normal in `f64` (zero for no area). The binary header is `scx binary STL`
+  padded with spaces (it does not begin `solid`).
+
+### Decisions (proposed coordinator rulings)
+
+1. *Binary write narrows with round-to-nearest, no report of the loss.* For: the file format is
+   `f32`; the only exact route (refusing a non-`f32` point) would refuse nearly every body; ASCII is
+   the exact route and is bit-equal. Against: a caller may not expect 1e-7 relative movement. Check:
+   the volume test bounds the binary volume's change by `3 * 2^-24` of the box. A later
+   `Written { max_narrowing }` is cheap if wanted.
+2. *Own error type, `Refused` only.* For: causes are file causes and name facets by index; `read`
+   runs before any mesh exists. Against: a caller combining reads and welds handles two error
+   types; `From<StlError> for MeshError` can be added when ME10 needs it.
+3. *Missing `endsolid` is refused.* For: truncation is the commonest hostile or accidental fault and
+   the only sign in ASCII. Against: a few exporters omit it. Check: the error names the facet
+   count so a caller can see how far it read.
+4. *Count mismatch refused, not repaired.* For: the pin's repair hides truncation (a count of 0 with
+   data is accepted, and a count too high reads what is there). Against: some writers leave 0
+   (streamed output); they now get `Count { declared: 0, present: n }`, which names the fix.
+
+### Sources
+
+The pin (`IO/lib.rs:1194, :1217, :2017`, tests `:2270, :2296`) as reference and lessons; the
+STL layout as the format is commonly documented (80-byte header, `u32` count, 50-byte
+records, 2-byte attribute; ASCII `solid`/`facet`/`endsolid` grammar). No other source was consulted and no code from other kernels (the format is 40 lines). Kept from the
+pin: the length rule for binary and a `solid`-headed binary file. Dropped: silent drops, count
+repair, the `1e9` limit, the `u32::MAX` clamp on write.
+
+### Tests (`tests/stl.rs`, 14, plus 1 unit)
+
+Binary bit-equal for `f32` points (with `-0`, `MIN_POSITIVE`, `1e30f32`); ASCII bit-equal for `f64`
+(`f64::MAX`, `5e-324`, `1/3`, `-0`); the round-trip volume of the 10 x 20 x 30 box (port of
+`IO/lib.rs:2296`) equal to 6000 exactly in both formats (integer coordinates, so the sum is
+exact), ASCII bit-equal to the in-memory volume for 0.1 x 0.7 x 1.3 and binary within `3 * 2^-24`
+of the closed form; welded to 8 vertices, 12 triangles, closed; widening of `0.1f32` exact; bad
+facets 0, 5, 11 named, first of two named, ignored normal; counts too high, too low, zero, partial
+facet, trailing byte, under 84 bytes; `u32::MAX` header over 84 bytes; `solid`-headed binary;
+every ASCII fault by index; Latin-1 names, upper case, CRLF, several and empty solids, trailing
+junk; write refusals (`NotFinite { facet: 12 }`, `OutOfRange`); unit normals; determinism. The pin's
+`stl_quirks_read_cleanly` is not ported: it asserts the drops and the count repair that are removed on
+purpose (a NaN normal, a zero count with data and non-finite facets read "cleanly" there; here the
+NaN normal still reads, and the others are refused by index).
+
+### Cost (release, 1M facets of a 708 x 708 grid; two runs)
+
+| | bytes | write | read |
+|---|---|---|---|
+| binary | 50 MB | 46-69 ms | 22-42 ms |
+| ASCII (irregular `f64`) | 240 MB | 1.1-1.6 s | 0.60-0.76 s |
+
+No existing code path changes, so there is no before/after work to count.
+
+### Open
+
+- `TriMesh` to a soup (`write` takes `&[[Point3; 3]]`) is a small helper ME10 may want.
+- ASCII read allocates a facet at a time with no up-front reservation; a pre-count of `facet`
+  words would save the growth reallocations if the 0.6 s matters.
+- A caller-set cap on facets read (the pin had 20M) is not built: the bound is the bytes.
+
 ## LO5 as built (11-30)
 
 `scx_local::delete_faces(body, faces, cx) -> Result<Done<Deleted>, LocalError>`: the faces
