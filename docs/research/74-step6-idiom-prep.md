@@ -1050,6 +1050,9 @@ crate, Q2).
 | MR1p | boolean | the lens proof joins seam-cut arcs into a closed chain, so a touch loop split by periodic seams is recognised (`torus-through-a-square-slab` far) (74 §85.6) | MR1f | — | Opus |
 | MR1q | boolean | wrong results on bbench variants: 4 `far` and 7 `x0.3` cases build bodies that miss truth; find each cause, fix or refuse by name (74 §85) | MR1f | — | Opus |
 | MR1r | boolean | a half torus whose tube is profiled as two arcs reports `Defect/Loops` against any torus cavity; the same body profiled as one circle builds (bbench shell half-torus-open-ends) (74 §94) | CO13 | — | Opus |
+| MR1s | blend | the trace plan refuses the far copies of four tees that build in place (`cov-junction-tee-oblique-round`, `cov-junction-tee-oblique-unequal-round`, `cov-junction-tee-unequal-round`, `cov-fillet-tee-pipe-r8-into-pipe-r20-r3`, call 3: `plan_trace trace_not_smooth`); the trace's smoothness decision depends on the placement (74 §89; BL31c fixed the turned and scaled copies) | MR1i | — | Opus |
+| MR1t | mass | the volume estimate of a blend (rational NURBS net) face far out gives up (`StepControl`) on 8 fillets `far` variants: the net is evaluated about the world origin, so its derivatives' rounding grows with the distance past the integrator's rounding model (`Terms::Hull`/`Unknown` scale it by the derivative's own size); evaluate about the span's control point as MR1n and 74 §89 did for the hull and the enclosure's series, or model that rounding (74 §89) | MR1i | — | Opus |
+| MR1u | blend | cases BL31b first built (`851-fillet-top-front-then-front-left-upright`, `1667-fillet-rim-line-beside-quarter-turns`, `5236-fillet-cylinder-end-with-its-own-radius`, `every-fillet-after-fillet-*-r2`, `report-fillet-corner-after-round-running-into-cylinder*`, `2719-chamfer-as-wide-as-corner-round`, `2893-chamfer-two-distances-across-the-whole-top-is-a-cone`, call 3) refuse their far copies (`plan_trace trace_station`) and mirrored copies (`geom_orient`) in `wide_fillets_corpus_transformed`; the same on main without MR1i; 16 KNOWN entries (74 §89) | BL31b | — | Opus |
 
 ### 8.1 Graph and critical path
 
@@ -12872,6 +12875,214 @@ passed; difftest `t_mass` 1 passed (scx-mass's memo key changed).
 3. Scoped findings check (CF7 Open 2), unchanged.
 4. A body made or imported and never edited pays the firm refinement (1.55-1.81x of test 5);
    an option to stop at the sign for one-shot checks could be added if a caller needs it.
+
+## 89. MR1i/MR1n/MR1h as built (11-30)
+
+Three MR1 rows on the fillets corpus's transformed variants (§80.5, §84, §86). Branch
+`mr1i`, from a023f3ec (after CF7b, §88).
+
+### 89.1 Built
+
+- **MR1n: the hull's derivative about the span's own point** (`scx-curve/src/hull.rs`).
+  Cause: `piece` summed a rational span's homogeneous points about the coordinate origin,
+  and the derivative `(A' - w' C) / w` multiplies the box of `w'` by the box of the
+  point, so the tangent box grew with the distance (the `2903-original-rim` rim, 1e6 out:
+  a tangent box of about ±7e5 for a speed of 1.4). The radial-order certificate, which
+  encloses the tangent, could not separate the fins and spent `MAX_PIECES` on a 5e-8 wide
+  interval. Fix: `piece` takes the span's first control point `o` (exact) and works on
+  `w (P - o)` (the `about` argument `blossoms` already had; `hodograph` now passes it),
+  adding `o` back to the point's box at the end. The derivative's box is then the size of
+  the piece wherever it sits.
+- **MR1i, part 1: a blend face is its net** (`scx-surface`). A blend face's
+  `eval` and `jet` read its placed NURBS net exactly; `BlendSurface::bound` is the net's
+  gap to the rolling-ball surface it stands for, not a gap between the face and its
+  points. The gap arms (`curve_surface_gap`, `pcurve_edge_gap`) and the normal enclosure
+  (`Surface::normal_over`) refused every procedural face (`GapError::Procedural`, so
+  `Undecided::Procedural` in check, and `RadialOrder { why: Enclosure }`), so every fillet
+  result with a smooth, variable or oblique-cone section kept 10 to 22 faces undecided.
+  New `Procedural::exact_net() -> Option<&NurbsSurface<3>>` (the blend's net; `None` for
+  revolution, extrusion, sweep, in-volume, offset and draft wall, whose nets are within a
+  bound of their definitions); the gap arms, `normal_over` and the offset's `net_of` read
+  it as the NURBS surface. `Procedural::net_over` gives bound 0 for an exact net, so the
+  face's box is its net's box: the blend's bound is infinite where a span is unproven
+  (`BlendNet::undecided`), and on the far variants that made every blend face's box
+  `None` and the contract refused the body (`Breach::FaceUnbounded`, the MR1h class seen
+  far out; the before tree shows it on all ten MR1i cases' `far` copies).
+- **MR1i, part 2: kinks only where the derivative jumps** (`scx-check/src/radial.rs`).
+  `kinks` cut the radial-order interval at every inner knot of full multiplicity. A traced
+  edge stores its Hermite pieces as Bezier spans, so every inner knot has multiplicity
+  3 while the derivative is continuous: the tee's edge 6 has 67,694 knots (about 22,500
+  runs), each certified on its own, and spent `MAX_PIECES` a quarter of the way along
+  (`RadialOrder { edges 6, 8, at t = 9.207, Exhausted }`). New `jumps(n, k)`: a knot is a
+  kink only where the one-sided derivatives differ by more than `TIED` of the larger (or
+  either cannot be read). Leaving a smooth knot uncut is sound: a piece across it encloses
+  both sides.
+- **The enclosure's series about the patch's point** (`scx-mass/src/patch.rs`). The same
+  cause as MR1n in the certified volume: `nurbs` built a rational patch's Taylor series
+  from `w P` about the origin, so the quotient's remainder grew with the distance. It now
+  builds `w (P - o)` in intervals (`o` the patch's first control point) and adds `o` back
+  after the division; a polynomial patch is unchanged. Found because the far copies,
+  once bounded, refused with `SignUndecided`; it also cuts the contract's work in place
+  (89.3).
+- **MR1h: already fixed by BL18b.** The four MR1h results (`1986-chamfer-arc-edge-of-joined-sectors`,
+  `219-pattern-of-filleted-pockets`, `2852-fillet-outer-round-concentric-with-inner`,
+  `every-l-bracket-both-bends-r3-r8-concentric`, call 3) failed the radial contract with
+  `FaceUnbounded` because the importer built cylinders, cones, spheres and tori against
+  the record's form normal; BL18b (77f3b9d7, research 80 "BL18b as built") builds them in
+  the form normal's sense. It reached MR1 through the merge at 4331736f before MR1
+  merged, so its 20 entries were stale at 823b1d81 (an old build of that commit lists all
+  20 STALE), and MR1m removed them (§86). Measured here: all four hold in place and far,
+  contract work 3,037 to 26,670. Nothing to build.
+- **KNOWN list.** The two MR1n entries and the ten MR1i entries are removed (the
+  `2893-chamfer-two-distances-past-the-top-refused#3 *` entry was dead: its base is
+  refused by the blend, `trace_too_tight`, and the wide test skips calls that do not
+  build). The MR1i cases' `far` copies now reach the volume relation, where the estimate
+  gives up on a blend face (`StepControl`): 8 entries under new row MR1t. The tee's turned,
+  x3 and far copies were refused by the blend's trace plan and its x0.3 result had an
+  undecided pcurve band; after merging BL31c only the far copy is refused, as are three
+  tees BL31c first built: 4 far entries under new row MR1s. Both rows were hidden by the base
+  being undecided. Merging main brought BL31b, whose newly built cases refuse their far
+  (`trace_station`) and mirrored (`geom_orient`) copies on main alone too (filtered runs of
+  main at 4fe64284): 16 entries under new row MR1u, so the sweep ends at 0 stale, 0 broken.
+
+### 89.2 Decisions (proposed rulings)
+
+**A blend face is read as its net, not as the rolling-ball surface.** For: the face's
+points are the net's (eval and jet read it), so its gaps, normals and box are the net's;
+the blend's bound measures the net against an ideal the body does not hold. Against: a
+reader that wants the rolling-ball surface (a re-blend, a curvature check against the
+radius) must use the definition and the bound, not these queries. Adversarial: is any
+caller relying on `net_over`'s bound for a blend to cover the definition? The two
+callers are the box and the along-range in `enclose.rs` (geometry of the face) and
+`restrict` (ignores the bound); `BlendSurface::bound` itself is unchanged for the blend
+crate's certificates.
+
+**Kinks by the derivative, not by multiplicity.** For: multiplicity is a storage fact;
+the certificate needs the break only where the tangent jumps. Against: one jet pair per
+full-multiplicity knot (67,694 on the tee's edge, about 0.1% of its check work).
+Adversarial: a knot with a true corner below `TIED` relative is left uncut; the piece
+across it still encloses both one-sided derivatives (the hull is taken over the
+interval), so the answer is Open or proved, never wrong.
+
+**Work about a span's own point (hull, mass series).** For: the rounding depends on
+the piece, not the placement (truth: a moved body is the same body); exact in `o`.
+Against: three more interval products per control point in the mass series. Adversarial:
+the series test at 1e6 shows widths equal to in place (89.4); contract work fell on every
+case measured in place (89.3).
+
+**Far-out failures that remain are listed, not loosened.** MR1t (mass estimate's
+rounding model for rational faces) and MR1s (the tee's trace plan) are other modules'
+causes; listing them keeps the harness honest without raising a budget.
+
+### 89.3 Work counts (release difftest probe on server-class host, side-channel counters, not committed)
+
+Check work (budget units) and undecided, `contract(Radial)` work; before a023f3ec, after
+this branch. FU = `Broken(FaceUnbounded)`.
+
+| case | check in place | contract in place | check far | contract far |
+|---|---|---|---|---|
+| 2903 chamfer#0 | 4,100 / 0 -> 3,644 / 0 | 57,668 -> 43,556 | 37,729 / 4 -> 5,033 / 0 | 4,942,750 -> 109,256 |
+| 2903 round#0 | 4,132 / 0 -> 3,676 / 0 | 59,398 -> 45,068 | 37,741 / 4 -> 5,045 / 0 | 4,947,059 -> 111,429 |
+| 862 box-edge | 3,227 / 12 -> 5,837 / 0 | 7,371 -> 7,371 | 264,355 / 12 -> 597,369 / 0 | FU -> 11,770,372 |
+| variable 1-to-5 | 22,663 / 12 -> 41,418 / 0 | 353,670 -> 82,368 | 262,925 / 12 -> 590,080 / 0 | FU -> 6,024,839 |
+| l-bracket inside | 3,255 / 12 -> 5,585 / 0 | 11,978 -> 11,978 | 264,391 / 12 -> 591,411 / 0 | FU -> 12,256,208 |
+| boss-root r2 | 149,298 / 10 -> 263,344 / 0 | 19,741,066 -> 2,871,388 | 470,780 / 10 -> 841,752 / 0 | FU -> 12,370,405 |
+| box-edge r3 | 3,307 / 12 -> 5,841 / 0 | 9,434 -> 8,018 | 337,963 / 12 -> 678,917 / 0 | FU -> SignUndecided |
+| pipe-on-plate r2 | 3,708 / 12 -> 5,824 / 0 | 13,967 -> 12,767 | 465,200 / 12 -> 841,946 / 0 | FU -> 11,913,241 |
+| oblique cone r1.5 | 372,690 / 22 -> 673,774 / 0 | 11,940,704 -> 4,885,854 | 669,275 / 22 -> 1,318,555 / 0 | FU -> 9,996,002 |
+| hole top rim r1 | 116,014 / 10 -> 208,920 / 0 | 17,772,102 -> 2,036,190 | 386,804 / 10 -> 716,751 / 0 | FU -> 12,187,132 |
+| tee oblique round | 828,167 / 13 -> 1,810,735 / 0 | 2,511,185 -> 2,509,636 | refused by blend | refused |
+
+Times (one run, shared host): the tee's check 6.0 s -> 122 s, boss-root 1.3 -> 10.6 s,
+oblique cone 3.0 -> 11.0 s, hole rim 1.0 -> 8.4 s; the small cases 0.04 -> 0.2 s. Almost
+all of the added check work is the new blend-face gaps (tee: 1,810,423 of 1,810,735 after
+the gaps pass): faces that were skipped as undecided are now proved. Steps on the tee: the
+blend gaps alone gave 1,859,925 with 2 `RadialOrder Exhausted`; the kink test then 1,810,735
+and 0. Far out, check work is 2-100x in place, again in the gaps (862: 552,687 of
+597,369): MR1t's cause (a rational net's derivatives evaluated about the origin) in the gap
+arms; see Open. Wide sweep: 488 held, 12 broken before the new rows (all MR1t/MR1s), then
+0 stale and 0 broken (89.5).
+
+**After the rail first pass (closes Open 3).** The figures above predate two changes: main's
+BL31c (the tee fell to 450k work and 7.5 s once merged) and the first pass below. The 122 s
+is stale. A blend's rail is the clamped end row of its net, copied, on the same knots and
+weights, and its pcurve runs along that row. So `S(p(t)) - C(t)` is a combination of the
+control-point differences, with weights that sum to one, and the gap is at most
+`max |w Q_i - w P_i| / w_i` (`gap::nurbs::row_gap`). `pcurve_edge_gap` tries that first and
+searches only if the bound misses the aim. On an exact rail the bound is 0, with no search.
+Short ribs still search (about 130 units each). Main 639e05e1 against this branch, one run
+each on a loaded shared host (load about 16); "gaps" is the gaps pass alone:
+
+| case | check in place | gaps in place | check far | gaps far | time in place | time far |
+|---|---|---|---|---|---|---|
+| tee oblique round | 267,154 / 13 -> 267,381 / 0 | 266,872 -> 267,007 | refused (MR1s) | refused | 2.9 -> 2.9 s | - |
+| 862 box-edge | 3,227 / 12 -> 3,315 / 0 | 3,109 -> 3,109 | 264,355 / 12 -> 308,949 / 0 | 264,237 -> 264,237 | 0.07 -> 0.06 s | 2.9 -> 4.3 s |
+| variable 1-to-5 | 22,663 / 12 -> 22,623 / 0 | 22,545 -> 22,545 | 262,925 / 12 -> 302,997 / 0 | 262,807 -> 262,807 | 0.16 -> 0.16 s | 2.0 -> 2.4 s |
+| l-bracket inside | 3,255 / 12 -> 3,343 / 0 | 3,109 -> 3,109 | 264,391 / 12 -> 303,271 / 0 | 264,245 -> 264,245 | 0.05 -> 0.05 s | 2.2 -> 4.0 s |
+| boss-root r2 | 149,298 / 10 -> 149,434 / 0 | 149,125 -> 149,125 | 470,780 / 10 -> 509,042 / 0 | 470,607 -> 470,607 | 1.4 -> 1.6 s | 4.3 -> 6.2 s |
+| oblique cone r1.5 | 372,690 / 22 -> 372,952 / 0 | 372,555 -> 372,813 | 669,275 / 22 -> 744,736 / 0 | 669,088 -> 669,217 | 5.6 -> 3.6 s | 6.0 -> 7.0 s |
+| hole top rim r1 | 116,014 / 10 -> 116,150 / 0 | 115,841 -> 115,841 | 386,804 / 10 -> 425,058 / 0 | 386,631 -> 386,631 | 1.3 -> 1.3 s | 3.6 -> 5.4 s |
+
+Gap work is now within 0.1% of main's in place and far, and every undecided face is decided.
+The far gap work is 2-100x in place on main too: it is in the analytic faces' gaps along the
+far trace (about twice the knots), not in the blend arms, so it is not this branch's. What is
+left of the added far work is the radial pass, which main skips while faces are undecided:
+38,000-75,000 units, 0.5-2 s, from the far rail's kinks (MR1t's class). See Open 5.
+
+### 89.4 Tests
+
+- `scx-curve` `hull::a_far_rational_arc_keeps_a_tight_derivative` (new): a quarter circle
+  at the origin and 1e6 out; the far derivative box is no wider than near (+1e-9) and
+  holds the sampled derivative.
+- `scx-surface` `blend::net::a_blend_face_answers_as_its_net` (new): the square round's net
+  as a procedural face gives the same normal box and curve gap as the net read as a NURBS
+  surface and the net's box rounded outward (within 1e-12, no bound added), and the foot
+  line's gap is within the net's bound.
+- `scx-check` radial: `kinks_are_the_knots_of_full_multiplicity_inside` renamed
+  `kinks_are_the_knots_where_the_derivative_jumps` and strengthened: a curve with real
+  corners at both triple knots gives both; the same knots on evenly spaced collinear
+  points give none.
+- `scx-mass` `patch::a_far_rational_patch_keeps_tight_partials` (new): a rational patch 1e6
+  out keeps its partials' widths within 1e-6 of in place and its point holds the surface's.
+- difftest `t_fillets`: 12 KNOWN entries removed (2 MR1n, 10 MR1i), after merging main
+  28 added (8 MR1t, 4 MR1s, 16 MR1u), on narrower keys (one map each instead of `*`). No test removed or weakened.
+
+### 89.5 Checks
+
+On the merged tip: fmt clean; clippy `-p scx-curve -p scx-surface -p scx-check -p scx-mass
+-p scx-difftest -p scx-blend --all-targets -D warnings` clean; `xtask lint` passed; nextest
+on the touched modules, scx-check and scx-mass 373 passed; difftest `t_fillets` 1 passed
+(1 ignored); `wide_fillets_corpus_transformed` (release, ignored) passed, so 0 stale and 0
+broken (final tip after merging BL31c: 118 built calls, 718 s; 1391 s before any merge). Before the merge also `t_curve*`, `t_surface*`, `t_pcurve*`
+and `t_mass` passed. No wasm check (scx-num, scx-algo, scx-nurbs untouched).
+
+### 89.6 Sources
+
+Piegl and Tiller, *The NURBS Book*, §4.2-4.3 (rational derivatives as `(A' - w' C) / w`)
+and §5 (blossoms and knot insertion, for taking a span about a point); Farin, *Curves and
+Surfaces for CAGD*, ch. 13 (rational Bezier hodographs); Moore, Kearfott and Cloud,
+*Introduction to Interval Analysis*, ch. 5-6 (dependency: a quotient's enclosure scales
+with its operands, so centre them first); Higham, *Accuracy and Stability of Numerical
+Algorithms*, ch. 3 (rounding of sums relative to their terms, behind MR1t's cause). The
+pin was read as reference: it checks blend faces as NURBS surfaces too (no procedural
+gap arm), and its radial test has no full-multiplicity cut. No other kernel's code was
+read.
+
+### 89.7 Open
+
+1. MR1t: the far volume estimate of rational faces (and, by the same cause, the check's
+   gap work far out, 2-100x in place).
+2. MR1s: the tees' trace plan far out (`trace_not_smooth`); MR1u: BL31b's new cases under far
+   and mirrored.
+3. Closed (89.3): the blend-face gap cost. The rail first pass bounds a rail from its
+   control points. For: it is exact on a copied row, costs one pass over the points, and
+   falls back to the search on any shape mismatch. Against: it covers rails only; ribs and
+   non-blend nets still search (about 130 units each on the fixtures).
+4. `box-edge r3` far: the contract's sign stays undecided after the series fix (MR1t's
+   class; the relation fails on the estimate first).
+5. The radial pass far out: 38,000-75,000 units (0.5-2 s) on the fillet fixtures, where
+   main left the faces undecided and skipped it. Same cause as 1; a frame-local enclosure
+   of the rail's normal would cut it.
 
 ## 87. MR1b as built (11-30)
 
