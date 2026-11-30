@@ -8,8 +8,8 @@
 //! [`Intersection::Coincident`] (one surface, over the pieces of the patches' overlap, each a
 //! polygon in both surfaces' uv), or
 //! [`Intersection::Pieces`], the curves and isolated points. Each [`IntersectionCurve`] is one
-//! connected piece: an exact [`Curve`] kind (a line, a circle, an ellipse, a parabola or a
-//! hyperbola's branch) and the span of its parameter inside both extents. A curve runs along `n_a x n_b`, the first surface's
+//! connected piece: an exact [`Curve`] kind (a line, a circle, an ellipse, a parabola, a
+//! hyperbola's branch, or a rational quartic NURBS for a nodal pair's lobe) and the span of its parameter inside both extents. A curve runs along `n_a x n_b`, the first surface's
 //! normal across the second's (each with its sense); where the surfaces are tangent along
 //! it that product vanishes, and the direction is the construction's (fixed for a given
 //! input).
@@ -26,6 +26,10 @@
 //!   off-axis pairs below (research 73 §4.2);
 //! - a sphere and a cylinder or ring torus off its axis, where they touch or stand apart:
 //!   the touch point or nothing (the off-axis pairs below, BO22);
+//! - a sphere and a cylinder through its centre with the sphere's radius more than the
+//!   cylinder's and tangent to it (Viviani's curve), and two cylinders of unequal radii at
+//!   right angles, internally tangent (the tangent tee): the nodal pairs, two exact rational
+//!   quartic lobes through the node by projection from it (research 74 §82);
 //! - every other pair: [`Closed::General`] for now (63 SS2).
 //!
 //! # The plane sections
@@ -102,6 +106,7 @@
 
 mod clip;
 mod coaxial;
+mod nodal;
 mod overlap;
 mod quadric;
 mod section;

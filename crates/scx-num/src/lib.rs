@@ -33,7 +33,7 @@ pub mod domain;
 pub mod eft;
 pub mod error;
 pub mod exact_sum;
-pub(crate) mod expansion;
+pub mod expansion;
 pub mod extent1d;
 pub mod extent2d;
 pub mod extent3d;
