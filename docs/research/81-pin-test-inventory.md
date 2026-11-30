@@ -4164,3 +4164,117 @@ not in it), `faces_tangent_along_an_edge...` (plane and cylinder only), `a_spher
 body, not one face's flux), `square_corner_station_is_the_closed_form` (the series half is `ser.rs`, cited),
 `a_loop_whose_uses_meet_at_a_pole_a_radian_apart...` (P by the lune test; the pin's window rule for given pcurves is
 its own), and `a_hole_beside_the_seam...` (the pin's hole is a spline, the port's four exact edges).
+
+## 37. TP-nurbs-b as built (11-30)
+
+Second part of TP-nurbs, the curve side of §23's Open list, and the B2 ruling (04 11-30,
+TP-nurbs-a B2). Branch `tp-nurbs-b`, 11-30. Under the 11-30 priority change (new function before
+test porting) the B2 fit guard was done first and the row sorting was kept to one clean
+sub-slice; the rest is in Open.
+
+**B2: a fit that overflows is refused (library change).** `scx-nurbs` fits that solve their
+control points without passing through `NurbsCurve::new`'s finite check could return a `Spline`
+with infinite or NaN control points from finite data near `f64::MAX` (§23 B2). Now:
+- a new `FitError::Overflow { index }` (kind Refused, name `overflow`) names the first solved
+  control point that is not finite. It is distinct from `FitError::NotFinite`, which names a
+  datum that was not finite: the data were checked first, so `Overflow` is the solve's fault, not
+  the caller's;
+- every solve builds its result through one constructor, `Spline::solved`, which does the scan:
+  `interpolate`/`interpolate_on`, `least_squares` and `least_squares_along` (and so `fit_within`,
+  which refits through `least_squares_along`). A grep finds no other place a `Spline` is made;
+- a one-direction reach that overflowed on finite data was refused as `FitError::Reaches` (blaming
+  a singular reach system). The reach system's matrix is read from the knots and parameters alone,
+  so `reach` now refuses only a divisor that is not positive and finite; a reach that is not finite
+  puts a non-finite point into the fit, refused there as `Overflow`. The two-direction case already
+  tested only its (data-free) determinant;
+- work: before, nothing; after, one pass over the `n + 1` solved points of `N` coordinates per fit
+  (`n + 1` `position` steps with `N` `is_finite` each), against the banded solve's `O(n p^2)`. The
+  `reach` change removes one `is_finite` per one-direction fit. No other behaviour changes; no data
+  normalisation was added (Open);
+- TP-nurbs-a's two B2 tests in `scx-nurbs/tests/fit_tp.rs` are un-ignored with the ruled
+  expectation (`huge_samples_never_give_a_curve_of_numbers_that_are_not_finite`,
+  `huge_samples_in_the_plain_fits_give_a_refusal_or_finite_points`): every fit of a sample at
+  `±f64::MAX`, `1e300` or `1e200` is finite (points and reaches) or `Overflow` with an index inside
+  the count, any other error fails the test, and at least one sample must overflow (so the guard
+  is exercised). The first found the `Reaches` mis-blame above.
+
+Sources: Piegl-Tiller, *The NURBS Book*, §9.2-9.4 (interpolation and least squares by a banded
+solve; nothing there guards overflow, the fit is assumed representable); Higham, *Accuracy and
+Stability of Numerical Algorithms*, ch. 2 and 9 (an overflow in a solve is a failure to report,
+not a value); the pin (`nurbs/fit` returns the non-finite points, §23 B2). Of the alternatives in
+04's B2 row, scaling the data into range before solving (as a normalised fit would) is better in
+reach but is a behaviour change with its own rounding cost, so it is Open; returning the non-finite
+curve (the pin) is the defect ruled against.
+
+**Slice (sub-slice "-a").** 46 G rows of the pin's curve tool layer, every pin body and every
+scx counterpart read:
+`nurbs/crv_tool/{p1,p2}` (15), `crv_adv/{p1,p2}` (13), `crv_proportion` (10), `crv_offset` (4),
+`crv_nurb` (2), `bezier::arc_length_recursion_limit` (1), `nurbs_crv::accel_bound_*` (1).
+`bezier::srf_extend_requires_bezier_direction` is a surface row and is left for a surface task.
+
+| | G | P | C-truth | D | N |
+|---|---|---|---|---|---|
+| before | 46 | 0 | 0 | 0 | 0 |
+| after | 0 | 3 | 3 | 5 | 35 |
+
+Inventory-wide: G 2762 to 2716, N 5220 to 5255, D 3746 to 3751, P 1884 to 1887, C-truth 496 to 499.
+
+**Where the rows went.**
+- *P (3), new truth tests in `scx-nurbs/tests/edit_tp.rs`:*
+  - `extract_seg_over_skipped_tiny_span_is_invalid_input` (a fuzz case where upstream wrote past
+    its knot array) as `a_split_beside_a_tiny_span_gives_the_curve_or_a_refusal`: on knots with a
+    first span of `1e-300`, a split at that knot, inside its span and well inside the domain gives
+    pieces on the right domains that are the curve at their ends and inside, or a typed refusal;
+  - `derivs_at_knot_rows` as `derivatives_at_a_knot_past_the_degree_are_zero_and_below_it_agree`:
+    a cubic's fourth derivative is exactly zero from both sides of a simple knot, the point and the
+    first two derivatives agree there (`C^2`), and the zeroth row is the curve's point;
+  - `accel_bound_refuses_underflow_and_overflow` as
+    `the_second_derivative_enclosure_holds_the_parabola_at_every_scale`: scx bounds a derivative by
+    its interval jet (`jet_over::<Ivl, 2>`), not by a control-point bound, so the truth is that the
+    enclosure over the whole domain holds the closed form `2 (P0 - 2 P1 + P2) / l^2` at
+    `l = 1, 1e60`, reaches across zero at `l = 1e200` (the value is below the smallest double), and
+    holds `-4e300` for control points near `f64::MAX`. The pin refuses the last two; scx answers.
+- *C-truth (3):* `split_and_extract_agree` (truth_tv14 split pieces, curve_tp two splits; the
+  pin's `1e-6` snap onto a knot is dropped by `split`'s doc); `make_compatible_common_degree_and_knots`
+  and `make_compatible_rescales_different_ranges` (compatible.rs `evaluate_as_their_sources`,
+  families on different domains).
+- *D (5):* both `huge_degree_is_an_error` and `huge_degree_and_derivative_order_do_not_overflow`
+  (MAX_DEGREE at `KnotVector::new`, MAX_ORDER as a const bound; 01 §6.3);
+  `adj_knots_removes_short_last_span` and `the_map_follows_the_merge` (no knot snapping, so no merge
+  map: compatible.rs module doc, 77 §4.2, `near_knots_stay_two_and_mixed_weights_become_unit`).
+- *N (35):*
+  - knot refinement (2), knot removal (3: 59 §7, 77 Q4), degree reduction (1), the Bezier
+    decomposition (1), degenerate and removed segments (2) — §13's open API list;
+  - rational and arc-length reparametrisation (4), the sum and difference of curves (1), even
+    spacing (1), a sampled second-derivative maximum (1), periodic wrap (1), G1/G2 and
+    distance extensions (1: the Cmax extension to a parameter is `NurbsCurve::extended`), arc
+    length (1), projection and type recognition of a curve (2);
+  - the proportional extension (10): not upstream, no scx function and no task row;
+  - the freeform offset (4): step 10, research 80 OF1-OF7, as TV14 ruled the sibling rows.
+
+**Bugs.** One, fixed as part of B2: `least_squares_along` with one end direction blamed an
+overflowed reach on the reach system (`Reaches`) instead of the solve (`Overflow`). The three new
+tests pass on the first run; none is ignored.
+
+**Spot-check (15 re-read after writing: `split_and_extract_agree`,
+`make_compatible_rescales_different_ranges`, `adj_knots_removes_short_last_span`,
+`the_map_follows_the_merge`, `huge_degree_and_derivative_order_do_not_overflow`,
+`extensions_keep_the_original_curve`, `unbounded_eval_extends_and_wraps`, `derivs_at_knot_rows`,
+`extract_seg_over_skipped_tiny_span_is_invalid_input`, `accel_bound_refuses_underflow_and_overflow`,
+`maps`, `remove_knot_respects_tolerance`, `a_hooked_cubic_grows_by_the_length_asked`,
+`sample_bound_is_input_scaled`, `arc_length_recursion_limit`).** Looser than the rest:
+`extensions_keep_the_original_curve` (N for its G1/G2/distance loop; its Cmax-by-parameter half is
+`extend.rs::a_continued_curve_is_the_same_curve`), `maps` (N; the affine half is
+`Curve::transformed` in scx-curve), `accel_bound_*` (P by enclosure truth, not the pin's bound
+value), and `make_compatible_rescales_different_ranges` (scx maps every domain affinely; the pin's
+check that the first curve keeps `[0, 1]` is a choice of common domain, not a truth).
+
+**Open.**
+- `b_spline_curve/*` (65) and `b_spline_curve_n_lib` (23): the pin's curve object model; not
+  sorted here.
+- The ops curve-editing rows (`solidcore-ops/src/curve.rs`, 31) and `tests/curve_extras.rs`'s
+  proportional extension: not sorted here.
+- B2 follow-up: scaling the data into range before a fit (so a fit of data near `f64::MAX`
+  answers instead of overflowing) is not ruled.
+- The 35 N rows above are §13's open API list grown by reparametrisation, curve sums, the
+  proportional extension and even spacing; an owner should rule whether any is needed.
