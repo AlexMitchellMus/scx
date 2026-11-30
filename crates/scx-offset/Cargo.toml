@@ -21,6 +21,8 @@ scx-check = { path = "../scx-check" }
 scx-curve = { path = "../scx-curve" }
 # The executive's edge meets and vertex placement, topology kept (LO3, OF3a).
 scx-local = { path = "../scx-local" }
+# The shell's plane reading: the cavity revolved or extruded from its section (CO13).
+scx-make = { path = "../scx-make" }
 scx-num = { path = "../scx-num" }
 scx-nurbs = { path = "../scx-nurbs" }
 # A result plane face's loops read as a region (no crossing; OF3a).
@@ -30,7 +32,6 @@ scx-stitch = { path = "../scx-stitch" }
 scx-surface = { path = "../scx-surface" }
 
 [dev-dependencies]
-scx-make = { path = "../scx-make" }
 scx-mass = { path = "../scx-mass" }
 scx-record = { path = "../scx-record" }
 # The result relations (research 74 MR1).

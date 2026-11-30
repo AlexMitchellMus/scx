@@ -219,8 +219,8 @@ impl std::error::Error for OffsetFacesError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum JoinWhy {
-    /// [`Join::Round`](crate::Join::Round) is not built for this operation (a shell or a
-    /// thicken; `offset_faces` builds it, research 80 `OF4`).
+    /// [`Join::Round`](crate::Join::Round) is not built for this operation (a thicken;
+    /// `offset_faces` and `shell` build it, research 80 `OF4`, research 74 §95).
     Round,
     /// [`Join::Round`](crate::Join::Round): the offsets part across the edge, but its two
     /// faces move by different distances, so no one ball rounds it.

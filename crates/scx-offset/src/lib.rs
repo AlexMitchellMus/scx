@@ -25,6 +25,7 @@ mod net;
 mod outline;
 mod planar;
 mod reach;
+mod regions;
 mod round;
 mod sheets;
 mod shell;

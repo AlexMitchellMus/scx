@@ -46,14 +46,14 @@
 use std::collections::BTreeSet;
 
 use scx_brep::op::{Cx, Done, Report};
-use scx_brep::{Brep, EdgeShape, FaceId};
+use scx_brep::{Brep, EdgeShape, Face, FaceId};
 use scx_check::{Finding, Undecided};
 use scx_curve::Curve;
 use scx_local::{LocalCause, LocalError, LocalRefusal, ReplaceRefusal, ReplaceUnsupported};
 use scx_num::frame::Sense;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 
@@ -361,12 +361,26 @@ fn plane_loops_hold(body: &Brep, f: FaceId) -> bool {
         return true;
     };
     let fr = pl.frame();
-    let (o, x, y, z) = (
-        fr.origin(),
-        fr.x().as_vec(),
-        fr.y().as_vec(),
-        fr.z().as_vec(),
-    );
+    let Some(mut loops) = plane_loops(face, fr.origin(), fr.x().as_vec(), fr.y().as_vec()) else {
+        return true;
+    };
+    if loops.is_empty() {
+        return true;
+    }
+    let outer = loops.remove(0);
+    Region::new(outer, loops, body.resolution()).is_ok()
+}
+
+/// The loops of a plane face as segments in the coordinates `((p - o).x, (p - o).y)` of
+/// orthonormal `x, y` in its plane (lines, arcs and circles), in the face's loop order;
+/// `None` for another edge.
+pub(crate) fn plane_loops(
+    face: Face<'_>,
+    o: Point3,
+    x: Vec3,
+    y: Vec3,
+) -> Option<Vec<Vec<Segment>>> {
+    let z = x.cross(y);
     let at = |p: Point3| Point2::new((p - o).dot(x), (p - o).dot(y));
     let mut loops: Vec<Vec<Segment>> = Vec::new();
     for lp in face.loops() {
@@ -395,15 +409,11 @@ fn plane_loops_hold(body: &Brep, f: FaceId) -> bool {
                         Segment::arc(centre, at(s), at(e), sense)
                     }
                 }
-                _ => return true,
+                _ => return None,
             };
             segs.push(seg);
         }
         loops.push(segs);
     }
-    if loops.is_empty() {
-        return true;
-    }
-    let outer = loops.remove(0);
-    Region::new(outer, loops, body.resolution()).is_ok()
+    Some(loops)
 }
