@@ -2074,6 +2074,245 @@ Open: edges that continue each other in a line (a mitre-free meeting); overlappi
 close parallel joints; the corner itself (mitre, #17916); per-joint crowns; `ObtuseToe`, throat
 (WE1).
 
+## FE1 as built (11-30)
+
+Branch `fe1`. New crate `scx-features` (layers.txt after `scx-step`; edges to scx-brep, scx-check,
+scx-record and scx-num; scx-testkit as a dev-dependency). It holds the frame every feature shares
+and no feature yet (FE2 onward add them). It computes no geometry (R18).
+
+**Built.**
+
+- `Featured<C = Cause> { body: Proved, changes: Changes, report: Report<C> }`, non-exhaustive.
+  `exit(feature, Done<C>, &mut Cx, Contacts) -> Result<Featured<C>, FeatureError<E>>` is the only
+  way to build one: it runs `scx_check::contract` and fails as `FeatureError::Contract` at the
+  feature's `Stage::Contract`. `contacts` is a parameter, not a default: the feature says
+  whether a body meeting itself along an edge may pass. `roles: Option<Roles>` from 86 §3.6 is
+  not there: `Roles` belongs to scx-fates (FA1, built at the same time), and the struct is
+  non-exhaustive so the field is added when FA2 lands.
+- `FeatureError<C = Cause>`: `Op { step, cause: C }`, `Contract { step, cause: ContractError }`,
+  `Params { step, cause: ParamError }`; every variant names its `StepName { feature: Feature,
+  stage: Stage }`. `kind()`, `name()` and `Display` read from the cause, never stored. `Caused`
+  (kind + name) is the one-method trait a feature's own cause enum implements; `Cause { kind,
+  name }` is the plain-data default for a feature with no enum.
+- `Feature` (nine variants, a `scx_record::Tag`, stable codes 0-8) and `Stage` (params, make,
+  imprint, select, boolean, contract), both non-exhaustive.
+- Parameters as canonical records (R24): `trait Params: Record { const FEATURE: Feature }` and
+  `Canonical`: `Canonical::of(&p)` writes `SCXF` header, the feature's tag, then the record
+  through the binary `Writer`; `Canonical::decode::<P>(bytes)` reads exactly one record of `P`
+  and refuses trailing bytes, another feature's record, a bad header or tag; `Canonical` is
+  `Eq + Ord + Hash`, so RB6's memo can key on it. No memo and no hash is built here (84 RB6
+  adds `Memo` and `memoized` in this crate; no feature signature changes).
+
+**Decisions (proposed coordinator rulings).**
+
+1. *Generic cause `FeatureError<C>` over a plain `Cause` struct only.* For: each feature maps the
+   operations it calls (boolean, make, imprint) to its own typed enum, so callers match on
+   causes (typed-errors goal); no crate here needs the union of every op's error. Against: a
+   result type per feature; a boxed `dyn Error` or the plain `Cause` would give one type.
+   Adversarial check: the plain `Cause` is kept as the default `C`, so a feature that wants
+   one type loses nothing, and `Contract` and `Params` are uniform. Accepted.
+2. *The step on every variant, including `Contract`.* For: "errors as data carrying the step"
+   (86 §8) with one accessor `step()`; the plan's sketch had it on `Op` only. Against: the
+   contract's stage is implied. It costs 2 words and lets a caller log one shape. Accepted.
+3. *Stage as an enum beside the feature, not a free `&'static str`.* For: comparable, orderable,
+   matchable, no stringly typing. Against: a new stage is a crate change (the enum is
+   non-exhaustive, so not a breaking one). Accepted.
+4. *The parameters' one spelling is the record's own.* For: the format is already canonical and
+   bit-exact (63 §7). Against: `0.0` and `-0.0` are two keys, and `put` of a NaN is refused.
+   The first is a missed reuse and never a wrong one; the second is the right refusal (63 D1).
+   Accepted; a feature that wants the zeros joined normalises in its own `put`.
+5. *`contacts` is passed to `exit`.* For: no hidden default for an edge of more than two fins
+   (a pattern of touching instances needs `Radial`). Against: one more argument. Accepted.
+6. *Magic `SCXF`, a new top-level record in this crate* (the header is scx-record's `header`,
+   version 1). Decoding uses the shared version rule, so a later layout is a new arm.
+
+**Sources.** 86 §1.2 (R18-R24), §3.6; 84 RB1 ruling 4 (the key); the pin's `O/stop.rs` and
+`O/shaft_spline.rs` for what the features return (a body, never a record of why); scx-check's
+`contract` and scx-record's wire primitives. No other kernel's feature API was read: this
+step is the calling frame, and OCCT/Parasolid feature trees are history-document designs (R23
+puts them in the application).
+
+**Truths and tests** (`crates/scx-features/tests/frame.rs`, 12 tests). Equal parameters give
+equal bytes and each changed field (one ulp included), another feature or `-0.0` gives other bytes;
+the bytes are exactly header, tag, fields; decode then encode returns the same bytes; every
+prefix of a record and a one-byte extension are refused (kind `Refused`); a wrong feature, a bad
+magic byte and an unknown tag are refused; NaN and both infinities are refused on write; the
+`Feature` tag maps agree both ways with nine distinct words. `exit` passes five testkit bodies
+(block, prism, holed block, cavity, cylinder) through with `same_content`, the changes and the
+report's work unchanged and twice-equal; a quad sheet is refused as `Breach::FaceNotBounding`
+at `pattern (contract)`; two blocks sharing a corner pass `Contacts::Refused` and are refused
+by `Contacts::Manifold` as `VertexNotManifold { pieces: 2 }`; error kind, name and `Display`
+come from each variant's cause, and a custom cause enum plugs in through `Caused`.
+
+**Work.** No existing code path changes (a new crate and two manifest lines): added work to
+existing paths is none. New cost: `exit` is one `contract` call, whose cost is scx-check's
+(72 §7); the feature owns the `Done` it hands over and nothing is cloned beyond the contract's
+own `Brep` clone, which shares every table. `Canonical::of` is one pass over the fields into
+a `Vec`: 28 bytes for a four-field record, so a memo's miss costs one small allocation before
+RB6's hash.
+
+**Checks.** `cargo fmt --check -p scx-features` clean; `cargo clippy -p scx-features
+--all-targets -- -D warnings` clean; `cargo nextest run -p scx-features`: 12 passed;
+`cargo run -q -p xtask -- lint`: passed; `layers`: 36 crates in order; `headers`: 1183 files.
+No scx-num, scx-algo or scx-nurbs change, so no wasm run; no compared code, so no difftest.
+
+**Open.** `Featured.roles` (waits for FA1/FA2's `Roles`). `Report<C>` carries the operation's
+`Skipped` items with the feature's own cause; whether a feature's report should also name its
+steps' work separately is for FE2's first real use. A numbers-as-text spelling of `Canonical`
+(for logs) is not built: the `TextWriter` is there if a caller asks.
+
+## FE2 as built (11-30)
+
+**Built.** `scx_features::to_next(walls, Start { edges, along }, Reach, bodies, cx) ->
+Result<ToNext, FeatureError<ToNextCause>>` (`crates/scx-features/src/to_next.rs`) and the side
+proof `scx_features::side` (`src/side.rs`). Both pin entries are one function: `Reach::Walls`
+(the pin's `stop_at_bodies`) and `Reach::Extension { original }` (`stop_extension`).
+`ToNext::Clear { work }` means nothing stops the walls. `ToNext::Stopped(Box<Done<NoItems>>)`
+holds the kept sheet, its `Changes` against the walls (operand `k + 1` is `bodies[k]`) and the
+report.
+
+How it runs:
+1. The parameters are checked: `along` finite and non-zero, start edges given and belonging to
+   the walls.
+2. Each body is imprinted on the walls in turn with `scx_boolean::imprint(.., Imprint::Edges)`,
+   and the changes are chained with `Changes::then`.
+3. A cut edge is any edge of the result that is neither a walls edge nor a piece of one, read
+   from the composed origins. Names are ids (R21) and nothing is sampled.
+4. The start edges (and their pieces) must have their faces proved past them.
+5. The kept faces are those reached from the start faces across uncut edges.
+6. For an extension, a kept face that is proved behind an uncut boundary edge that is not a
+   start edge has reached the far end, so the answer is `Clear`. This is the pin's "never
+   meets".
+7. Every kept use of a cut edge must be proved `Behind` or `Along`. `Past` or `Mixed` gives
+   `PartialShadow`, and an unproved side gives `SideUndecided`.
+8. For an extension, a body that cuts `original` (its own imprint makes a section) gives
+   `CutsOriginal`.
+9. The dropped faces are removed in one edit, cleaned as `scx_boolean`'s `finish_target`
+   cleans, and the changes are chained once more.
+
+The feature computes no geometry (R18).
+
+**Side proof.** A use leaves into its face along `d = sense (N x T)`. Over a piece `[a, b]` of
+the edge, the proof encloses three boxes: the pcurve's uv box, the natural normal box over it
+(`Surface::normal_over`) and the tangent box (`Curve::enclose_jet_over`). If the box of
+`d . along`, widened by `1e-12 |N||T||along|` because plain `Ivl` sums do not round outward,
+keeps one sign, that proves the side over the whole piece. A box that holds zero is halved, up
+to 24 times.
+- A piece whose `T x along` box is within `1e-9 |T||along|` of zero runs along a generator, so
+  it is `Along`.
+- A floor piece whose `T x along` box holds zero grazes a tangency root and takes its
+  neighbours' side.
+- Opposite signs on two pieces prove a sign change, so the edge is `Mixed`. That is the
+  certified root.
+
+This follows scx-check's radial certificate (`radial.rs`: leaving direction, normal box over
+the pcurve box).
+
+**Decisions (proposed rulings).**
+- *A partial shadow is refused, not split.* 86 §3.4's fourth truth asks the wall beside a
+  partial body to run on. That needs the walls split along the generators where the shadow
+  begins.
+  - For refusing: the split edge is new geometry on a curved wall, and R18 keeps geometry out
+    of features. `imprint_curves` cuts planar faces only. The pin refuses the same case
+    (`runs_on_past`, Unsupported).
+  - Against: the §3.4 truth is not met yet, and a user's partial body gets a typed refusal
+    (`PartialShadow`, Unsupported) rather than walls.
+  - Adversarial check: can a refusal here be wrong where the pin accepted? Only where the
+    pin's 7 samples missed a sign change between them, and there the pin kept a wrong piece.
+    Every acceptance here is proved.
+- *To Next returns `Done`, not `Featured`.* The result is a sheet, and `scx_check::contract`
+  proves solids only (`FaceNotBounding`). This follows R19's own exception for frames and weld.
+  Against: a caller cannot tell from the type that the sheet was checked. The sheet comes from
+  `Draft::finish`'s checks.
+- *The start is edge ids plus one `along`, and the extension's far end is found by the same
+  proof.* There are no inside points and no nearest-point search (the pin's `cut_feet`).
+  - For: R21, and one rule for both entries.
+  - Against: an extension whose generators do not share one direction (a surface extended
+    across edges facing different ways) is not expressible. The pin handled that through the
+    nearest point of the original.
+- *One imprint per body, chained, not one imprint of all bodies.* 86 §3.5 named
+  `boolean_all`. The bodies can mix solids and sheets, and a Boolean among them is refused for
+  such mixes ("a body of solids and sheets both"). Uniting them first would add a Boolean
+  among the bodies to the same section work on the walls. The pin's `MAX_BODIES` cap becomes
+  one unit of budget per body, per start edge and per piece enclosed, plus each imprint's own
+  work. Against: each imprint meters a fresh `cx.budget()`, so the total may exceed the limit
+  by at most one imprint before `Exhausted`.
+
+**Sources.** The pin's `O/stop.rs` (both entries, `runs_on_past`, `runs_away`, the caps) as
+reference and lessons. scx-check's `radial.rs` for the interval leaving-direction pattern.
+Interval subdivision for sign proofs is the standard method (Moore; Snyder, "Interval analysis
+for computer graphics", SIGGRAPH 1992), used from general knowledge with no text copied. No
+other kernel has a To Next to read: the permissive kernels in 60/66 have no feature layer.
+
+**Truths and tests** (`tests/to_next.rs`, 6 tests; the pin's 4 inventory rows):
+- `walls_stop_at_the_first_body_in_their_way`:
+  - a 10 x 50 wall under a slab keeps area 200 up to z 20;
+  - with a lid at z 8 it keeps 80 up to z 8, in either order;
+  - a block aside or behind the start gives `Clear`;
+  - behind plus slab still keeps 200;
+  - half a block plus a high sheet is refused as `PartialShadow` (Unsupported);
+  - the bodies are unchanged.
+- `walls_stop_on_a_curved_body`:
+  - a drum (axis along y, radius 8) keeps `400 - (5 sqrt 39 + 64 asin(5/8))` up to
+    `40 - sqrt 39`, with the side proved along the arc;
+  - a drum inside the wall cuts a whole circle, whose sign change is proved, giving
+    `PartialShadow`.
+- `an_extension_runs_past_no_side_of_the_body`:
+  - a 2-high wall extended to 100 under a stair keeps 250 up to z 30;
+  - a leaning riser is refused.
+- `an_extension_stops_on_every_face_of_the_body`:
+  - a square tube under the roof `z = 20 - |x|/2` keeps 725 up to z 20. This is a deviation:
+    the pin's ring of radius 5 (`200 pi - 50`) is a square tube here, because no cylinder sheet
+    maker was at hand in the test;
+  - half the roof, or a roof beside the tube, gives `Clear`;
+  - a roof through the original gives `CutsOriginal`.
+- `hostile_stops_are_refused`:
+  - no start;
+  - a zero, NaN or infinite `along`;
+  - a foreign edge id;
+  - the top edge as start gives `StartNotBehind`, while the same edge with `along` reversed
+    stops at z 22.
+- `a_small_budget_is_exhausted`.
+
+Every stopped case also checks `same_content` twice, equal `Changes` twice, and the walls
+unchanged.
+
+**Work.** No existing code path changes: two manifest lines and new modules, so the work added
+to existing paths is none. The new code's cost was counted with a throwaway counter, since
+removed, as pieces enclosed per run, against the pin's 7 samples per kept cut edge use:
+
+| case | pieces (start + far + cut) | pin samples |
+|---|---|---|
+| slab | 2 (1 + 0 + 1) | 7 |
+| lid and slab | 2 | 7 |
+| stair | 6 (1 + 2 + 3) | 21 |
+| tube under roof | 10 (4 + 0 + 6) | 42 |
+| drum arc | 2 (1 + 0 + 1) | 7 |
+
+A piece costs one jet box, one uv box and one normal box, a few point evaluations' worth. No
+case needed a halving. The imprints are the same section work as the pin's per-body imprint
+loop.
+
+**Checks.**
+- `cargo fmt --check -p scx-features`: clean.
+- `cargo clippy -p scx-features --all-targets -- -D warnings`: clean.
+- `cargo nextest run -p scx-features`: 18 passed.
+- `cargo run -q -p xtask -- lint`: passed (36 crates in order, 1186 headers).
+- No scx-num, scx-algo or scx-nurbs change, so no wasm run. No compared code, so no
+  difftest: the pin's `stop.rs` has no difftest entry, and adding one needs the pin's
+  record-order inputs.
+
+**Open.**
+- Generator splits for partial shadows. Planar walls first, through `imprint_curves`; curved
+  walls need a core edge maker.
+- Extensions without one `along`.
+- A test that exercises the grazing excusal: a cut tangent to a generator at an end.
+- The cylinder ring of the pin's test, once a cylinder sheet is easy to build in tests.
+- A difftest entry.
+
+**Merge of main.** Main's `scx_check::contract` now takes `&mut Cx`, so FE1's `exit` takes
+`&mut Cx` too (its one test caller changed with it). After the merge, clippy on scx-features is clean
+and its 18 tests pass.
 
 ## WE3 as built (11-30)
 
@@ -2751,3 +2990,129 @@ test call is changed to match.
 - A `Curve::Helix` edge kind (from FE5a).
 - FT5's spline pair leaving a half-disc footprint undecided (seen before the fix; a pcurve-fit
   matter for 77).
+## FR3 as built (11-30)
+
+**Built.** `scx-frames` gains round-tube copes: a closed-form query (`cope` module) and the
+coped body, built on FR2's single subtraction. No new crate edges (scx-make, scx-planar,
+scx-num were already there).
+
+- The cut. At a tube end `O` with unit axis `a` into the stock and section axes `x`, `y`, a mate
+  of radius `R ≥ r` whose axis `m` passes through `O` removes the stock inside its cylinder.
+  With `c = a·m`, `σ = |a × m|`, a section point `p` (`|p| = ρ`) and `w = p·m`, the stock
+  leaves the mate at the larger root of `|p + s a - ((p + s a)·m) m|² = R²`:
+  `s(p) = (c w + √(w² + σ²(R² - ρ²))) / σ²`. Several mates: the stock survives past the
+  largest `s`. Bounds used: depth `(R + |c| r) / σ`; the span of the joint along the mate
+  `along + min(0, c d) - rσ .. along + max(0, c d) + rσ`; the slope of the outside station in
+  `θ`, `L = r (1 + |c|) / σ` (it holds through the cusp at `R = r` and where one mate takes over
+  from another, because `|w'| ≤ rσ` and `√D ≥ |w|`).
+- API (`cope.rs`): `Terminal::{new, of(&Member, Which)}` (the end frame into the stock and the
+  straight length there), `round(&Region)`, `Tube::{new, of}` (terminal, radius, and the other
+  pieces' boxes padded by the radius), `Mate::{new, of}` (origin, unit axis, radius, length,
+  how far its own ends are coped), `fit(&Tube, &Mate, index) -> Fit` (cosine, sine, depth,
+  the tool cylinder), `cope(&Tube, &[Mate]) -> Cope` with `station`, `point`, `depth`,
+  `slope`, `template(seam) -> Template` (exact `station(u)`, `segments(tol)`,
+  `polyline(tol, &mut Budget, &Stop)`, circumference, diameter, seam direction), and
+  `ends_cross(depths, length, clear)`. One typed `CopeError`: `Range{what: Quantity, value}`,
+  `NotRound`, `NotStraight`, `NoMates`, `OffAxis`, `Smaller`, `Parallel{sine}`,
+  `PastTerminal`, `MateEnd`, `MateCope`, `MeetsOther`, `Exhausted`, `Stopped`.
+- The body: `End::Cope(Vec<Mate>)`. `Member::new` fits each cope end (refusing as
+  `FramesError::Cope{end, cause}`) and keeps the `Cope` (`Member::cope(which)`). `member` adds
+  one outside cylinder per mate (`scx_make::cylinder`, the mate's length) to FR2's tools, so a
+  member with copes and plane or mitre ends is still **one** `boolean_all(Subtract)`. The
+  straight member's `EndsCross` check counts each cope's depth. `Framed.ends` lists, for a
+  coped end, the result's faces on the mates' cylinders.
+
+**Decisions** (proposed coordinator rulings; each For / Against with the adversarial check):
+
+1. *The resolution zone replaces the pin's `AXIS_SNAP` (1e-7) and `CLEAR` (1e-5).* An axis
+   off the end by more than one zone is `OffAxis`; ends cross when their depths leave less than
+   one zone.
+   - For: one document-scaled tolerance instead of two constants; the default zone is the
+     pin's `CLEAR`.
+   - Against: the pin's `AXIS_SNAP` was 100× tighter, so an axis 1e-6 off now fits.
+     Adversarial check: the cut of an axis `e` off is within `e` of the exact cut, which is
+     under a zone, the precision every other placement in the document has.
+2. *`MIN_SINE` (1e-3) removed; σ from the cross product.* A near-parallel mate is refused only
+   when its depth passes `MAX_REACH` (`Parallel{sine}`) or the straight (`PastTerminal`).
+   - For: the pin's own seventh test (sine 0.0014, depth 7.14) needed it lowered; the cross
+     product keeps σ accurate where `√(1 - c²)` loses half its digits.
+   - Against: very oblique joints are thin slivers. Answered: the depth check refuses those that
+     do not fit; those that fit are exact.
+3. *Template interpolation bound without the sag term.* The step is `2 tol / L`, at least 16
+   segments: 1257 segments for the pin's equal-tube case at 0.05, where the pin drew 2514.
+   - For: an unwrapped straight segment wraps back to a helix on the tube, so the only error is
+     the interpolation of the station, bounded by `L h / 2`; the test checks every segment
+     against the exact station.
+   - Against: the pin added the chord sag `r h² / 8`, which is the error of a *flat* drawing
+     wrapped. Adversarial check: a template is printed flat and wrapped; the flat segment
+     becomes the helix, not a chord, so no sag arises.
+4. *The budget replaces `max_segments`, `Stop` replaces the cancel flag.* `polyline` charges
+   its segment count before drawing and checks `Stop` every 1024 points.
+5. *`OutsideDepth` is not ported.* It refused a record whose stored depth disagreed with its
+   mates; a `Cope` is built from its fits, so the state cannot occur.
+6. *`End` is no longer `Copy`* (it carries `Vec<Mate>`).
+   - For: a cope end is data of its own, like a plane; one `End` type keeps `Ends<End>` and
+     `trim` unchanged.
+   - Against: an API change; two FR2 test lines now borrow or clone (`tests/trim.rs`, not
+     weakened). An index into a side table was considered; it splits an end from its data.
+7. *Coped end faces found by geometry* (cylinder faces on a mate's axis and radius, within the
+   zone), as FR2 does for planes, for the same lineage reason.
+8. *The tool cylinder's seam faces into the stock.* scx-ssi cannot yet certify a
+   cylinder/cylinder curve where it crosses a seam (below). Putting the mate's seam on the
+   stock side made every perpendicular case (both ends, either mate direction) and every
+   in-plane oblique solid case work: 9 of 18 probed oblique cases, against 6 with the mate's
+   seam on a fixed world axis.
+   - Against: it works around another crate's limit. Answered: the seam's place is free (the
+     cylinder is a tool, removed by the Boolean), so choosing it costs nothing.
+9. *The cut is not a NURBS curve.* A `CurveFn` would need breaks where one mate takes over
+   from another and a frames → nurbs edge; the closed form and the template serve the
+   current callers. Open below.
+
+**Work** (throwaway timer, optimized build; tube r 20, wall 2, 200 long, one mate R 30
+square to it). `Tube::of` + `cope`: 0.33 µs. Template polyline: tolerance 0.1, 630 points,
+61 µs; 0.01, 6285 points, 0.56 ms. `Member::new` square 0.97 µs, coped 0.97 µs. `member`:
+square 23-27 µs, work 4; coped 0.65-0.73 s, work 102138 (the Boolean of the cylinder pair).
+Existing paths: square, moved and plane ends charge what they did (the cope tools are added
+only for cope ends; FR2's work test passes unchanged).
+
+**Tests** (`tests/cope.rs`, 12; FR1's and FR2's stay):
+
+- The seven inventory rows, ported (the module docs map them): end frame into the stock and
+  refused lengths; a square mate's depth `R` and its coped-end refusal (`MateCope` at 130,
+  fits at 129); every refusal carrying what failed (incl. `MeetsOther` from a member with a
+  bend, `NotRound`, `PastTerminal`, `MateEnd`, `NoMates`); equal tubes unwrapping to
+  `r |cos θ|` with every segment within tolerance; tolerance and cancel refusals; the
+  near-parallel depth `r (1 + c) / σ`; ends crossing within the clearance, NaN and infinite
+  lengths.
+- Cut truths: perpendicular equal tubes cut in the planes `x = ±y` on both cylinders; two
+  slanted mates: every point on the deepest mate and outside the other, slope within `L`
+  and within 5× of it.
+- Bodies against `A L - ∫∫ s dA` (quadrature, Simpson across the wall, trapezoid round it;
+  independent of the kernel): hollow perpendicular, solid at 0.5 rad, hollow at 0.3 rad
+  with R 25, equal radii (1e-9; 1e-6 for equal radii, where the integrand has square-root
+  corners); both ends coped; a cope with a plane end in the same Boolean; coped faces on the
+  mates' cylinders; `scx_check::contract` on each; `EndsCross` for a 50 mm tube coped 30 deep
+  at both ends; `NotStraight` for an arc end.
+
+**Sources.** The pin's `query::tube_cope` (kernel) and `solidcore-ops` `tube_cope` (record)
+as reference and for the seven test cases (cases kept, expectations recomputed from the closed
+form). The cut is elementary cylinder geometry (a line meets a cylinder: the quadratic in `s`);
+the template follows public fabrication documentation for tube notching and saddle templates
+(unwrap the station against the circumference); the body follows FR2's half-space design
+(Mäntylä's regularised difference). Nothing was copied.
+
+**Checks.** `fmt`; `clippy -p scx-frames --all-targets -D warnings` (after the merge of main);
+`nextest run -p scx-frames` (29 tests); `xtask lint`. scx-boolean and scx-ssi are called, not
+changed, so no difftest or wasm run.
+
+**Open.**
+
+- scx-ssi refuses cylinder/cylinder pairs whose curve crosses a cylinder's seam
+  ("a span ... could not be certified", "neither proved apart nor loop-free"). It meets a coped
+  body: a mate tilted out of the tube's seam plane (any tilt toward the section's `y`), a hollow
+  tube's bore at most obliques (seam at radius `r - wall`). The cope query, template and refusals are unaffected. Fix in scx-ssi
+  (needs its difftest), or rotate the swept section's seam away from the cut.
+- The cut as a `CurveFn` / NURBS (for drawings and exports), with breaks where mates take over.
+- `trim::extent` ignores a cope's depth (it reports the square plane).
+- Mates whose axis does not pass through the end (offset copes) are refused as `OffAxis`.
+- FR2's open lineage question for `Framed.faces` holds for copes too.

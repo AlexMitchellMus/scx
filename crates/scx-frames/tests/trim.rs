@@ -183,7 +183,7 @@ fn a_rail_butted_to_a_post_and_cut_to_a_plane_moves_each_end_once() {
     ];
     let ends = trim(&rail, Moves::Nearer, &targets, 0.0).unwrap();
     // The start against the post's side at x = 22.5, facing back along the rail; the end at 250.
-    let (End::Plane(start), End::Plane(end)) = (ends.start, ends.end) else {
+    let (End::Plane(start), End::Plane(end)) = (&ends.start, &ends.end) else {
         panic!("{ends:?}")
     };
     assert!((start.at.x - 22.5).abs() < 1e-9 && (start.normal.as_vec().x + 1.0).abs() < 1e-9);
@@ -309,7 +309,13 @@ fn rebuilding_a_member_from_its_parts_gives_it_back() {
         ends,
     )
     .unwrap();
-    let again = Member::new(m.path().clone(), m.section().clone(), m.turn(), *m.ends()).unwrap();
+    let again = Member::new(
+        m.path().clone(),
+        m.section().clone(),
+        m.turn(),
+        m.ends().clone(),
+    )
+    .unwrap();
     assert_eq!(again, m);
     assert_eq!(again.end_planes(), m.end_planes());
 }

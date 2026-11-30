@@ -809,10 +809,14 @@ dependencies = [
 name = "scx-features"
 version = "0.1.0"
 dependencies = [
+ "scx-boolean",
  "scx-brep",
  "scx-check",
+ "scx-curve",
+ "scx-mass",
  "scx-num",
  "scx-record",
+ "scx-surface",
  "scx-testkit",
 ]
 
