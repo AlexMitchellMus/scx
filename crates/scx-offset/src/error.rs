@@ -4,10 +4,11 @@
 
 use core::fmt;
 
-use scx_brep::FaceId;
+use scx_brep::{EdgeId, FaceId};
+use scx_local::LocalError;
 use scx_num::error::ErrorKind;
 use scx_num::vector2d::Point2;
-use scx_surface::OffsetError;
+use scx_surface::OffsetError as SurfaceOffsetError;
 
 /// What collapsed ([`OffsetSurfaceError::Collapses`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -64,7 +65,7 @@ pub enum OffsetSurfaceError {
     /// The surface's offset failed otherwise ([`scx_surface::Surface::offset`]: an overflow,
     /// a fit's refusal, a nesting limit, the budget or the stop). A context frame: the cause
     /// through [`std::error::Error::source`].
-    Surface(OffsetError),
+    Surface(SurfaceOffsetError),
 }
 
 impl OffsetSurfaceError {
@@ -203,6 +204,138 @@ impl std::error::Error for OffsetFacesError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Face { cause, .. } => Some(cause),
+            _ => None,
+        }
+    }
+}
+
+/// Why a join cannot be made ([`OffsetUnsupported::Join`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum JoinWhy {
+    /// [`Join::Round`](crate::Join::Round) is not built (research 80 `OF4`).
+    Round,
+    /// The two faces' offsets meet tangent along the edge (a blend on its support): the meet
+    /// is the old edge carried along the common normal, not built (research 75 `SM6b`).
+    Tangent,
+    /// The pair of offset surfaces has no closed-form intersection here (`OF3n`).
+    NoClosedForm,
+}
+
+/// What the offset executive does not do yet ([`OffsetError::Unsupported`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum OffsetUnsupported {
+    /// The edge cannot be joined by this join.
+    Join {
+        /// The edge; `None` where the join itself is not built.
+        edge: Option<EdgeId>,
+        /// Why.
+        why: JoinWhy,
+    },
+    /// The face, or a neighbour across an edge of an asked face, is not a plane, cylinder,
+    /// cone, sphere or torus: its edge meets wait on the general SSI (`OF3n`).
+    Kind {
+        /// The face.
+        face: FaceId,
+    },
+    /// The offsets do not meet where the old edges and vertices can follow: an edge's ends
+    /// meet or cross, a pair never meets, or a face's loops cross or two faces pass through
+    /// each other. The offset changes the body's topology; resolving the crossing loops and
+    /// closing the gaps by one merge is not built (`OF3a`'s open half).
+    TopologyChanges {
+        /// The faces where it was found, in id order.
+        faces: Vec<FaceId>,
+    },
+}
+
+/// Why faces of a body have no offset ([`crate::offset_faces`]).
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum OffsetError {
+    /// No face was asked.
+    NoFaces,
+    /// The body was finished under another resolution than the operation's document.
+    OtherDocument,
+    /// A face's surface has no offset ([`crate::offset_surfaces`]: a face not in the body or
+    /// asked twice, a face with solid on both sides, a collapse of its surface).
+    Faces(OffsetFacesError),
+    /// The offset leaves no solid: the faces' offsets enclose nothing. `short` is how far the
+    /// deepest offset overshoots: for one inward distance `d` on every face, the largest
+    /// inward distance that leaves a solid is `|d| - short` (half the least width of a
+    /// block).
+    Collapses {
+        /// The overshoot, millimetres, zero or more.
+        short: f64,
+    },
+    /// Valid input this build cannot offset.
+    Unsupported(OffsetUnsupported),
+    /// The budget ran out before the offset's reach was decided.
+    Exhausted,
+    /// A stage the executive builds on failed for a reason the offset does not name (the
+    /// replacement's refusal or defect). A context frame: the cause through
+    /// [`std::error::Error::source`].
+    Local(LocalError),
+    /// The stop flag was set.
+    Stopped,
+}
+
+impl OffsetError {
+    /// The cause's kind.
+    #[must_use]
+    pub const fn kind(&self) -> ErrorKind {
+        match self {
+            Self::NoFaces | Self::OtherDocument | Self::Collapses { .. } => ErrorKind::Refused,
+            Self::Faces(e) => e.kind(),
+            Self::Unsupported(_) => ErrorKind::Unsupported,
+            Self::Exhausted => ErrorKind::Exhausted,
+            Self::Local(e) => e.kind(),
+            Self::Stopped => ErrorKind::Cancelled,
+        }
+    }
+
+    /// The cause's stable name (62 D6).
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::NoFaces => "offset_no_faces",
+            Self::OtherDocument => "offset_other_document",
+            Self::Faces(_) => "offset_face",
+            Self::Collapses { .. } => "offset_collapses",
+            Self::Unsupported(OffsetUnsupported::Join { .. }) => "offset_unsupported_join",
+            Self::Unsupported(OffsetUnsupported::Kind { .. }) => "offset_unsupported_kind",
+            Self::Unsupported(OffsetUnsupported::TopologyChanges { .. }) => {
+                "offset_unsupported_topology_change"
+            }
+            Self::Exhausted => "offset_exhausted",
+            Self::Local(_) => "offset_local",
+            Self::Stopped => "offset_stopped",
+        }
+    }
+}
+
+impl fmt::Display for OffsetError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoFaces => f.write_str("no face was asked"),
+            Self::OtherDocument => f.write_str("the body belongs to another document"),
+            Self::Faces(_) => f.write_str("a face has no offset"),
+            Self::Collapses { short } => {
+                write!(f, "the offset leaves no solid: it overshoots by {short}")
+            }
+            Self::Unsupported(u) => write!(f, "offset not supported: {u:?}"),
+            Self::Exhausted => f.write_str("the budget ran out deciding the offset's reach"),
+            Self::Local(_) => f.write_str("the faces could not be put on their offsets"),
+            Self::Stopped => f.write_str("stopped"),
+        }
+    }
+}
+
+impl std::error::Error for OffsetError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Faces(e) => Some(e),
+            Self::Local(e) => Some(e),
             _ => None,
         }
     }

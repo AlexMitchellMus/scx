@@ -9,13 +9,23 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+# outline_touch's exact distances from a vertex to an edge (OF3a).
+scx-bodyq = { path = "../scx-bodyq" }
 scx-brep = { path = "../scx-brep" }
+# The executive's gate: no two faces of the result pass through each other (OF3a).
+scx-check = { path = "../scx-check" }
+scx-curve = { path = "../scx-curve" }
+# The executive's edge meets and vertex placement, topology kept (LO3, OF3a).
+scx-local = { path = "../scx-local" }
 scx-num = { path = "../scx-num" }
 scx-nurbs = { path = "../scx-nurbs" }
+# A result plane face's loops read as a region (no crossing; OF3a).
+scx-planar = { path = "../scx-planar" }
 scx-surface = { path = "../scx-surface" }
 
 [dev-dependencies]
-scx-curve = { path = "../scx-curve" }
+scx-mass = { path = "../scx-mass" }
+scx-record = { path = "../scx-record" }
 scx-make = { path = "../scx-make" }
 
 [lints]
