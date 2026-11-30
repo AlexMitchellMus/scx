@@ -8050,6 +8050,71 @@ the post in a conical recess, the basin and the lofted tunnel and flare (need lo
 
 Proposed 04 row: `| 11-30 | Ruled 11-30 (coordinator), for review | PR2: offset and shell replay as a count file, 98 cases against closed forms, scx and pin side by side, gate on scx never ranking lower. Accepted. | For: truth is derived per case; the count shows scx's gaps by name. Against: a polytope truth needs scx and the pin to build the same body (the pin bevels chamfer corners). Open: the remaining files, the OF-a to OF-e rows. | 81 §61 |`
 
+## 65. PR7 as built (11-30)
+
+PR7 replays the pin's STEP write-then-read tests through `scx_step` as `crates/scx-difftest/tests/diff/t_step_replay.rs` (one
+`mod` line in `main.rs`, `scx-step` added to the difftest's dependencies; no library source changed). One line per case goes to
+the committed `step_replay_count.txt` (`<file>::<test>[#body] <class> <detail>`); the test fails when any line changes or goes
+missing, and `SCX_BLESS_STEP_REPLAY=1` rewrites it (`SCX_STEP_REPLAY_ONLY=text` runs and prints the cases whose id holds `text`).
+The slice is every test of the five named sources (154 rows, not the 100 asked: the unreplayable tests are one cheap line each, and
+listing them names the missing pieces). The test runs in 0.10 s (the debug test build; the 154 cases on threads),
+byte-identical on two blesses.
+
+**How a case runs.** The body the pin's test writes is built from its stated inputs (`scx_make` block, cylinder, cone, sphere, torus,
+extrude and revolve, `scx_boolean` for cuts, `scx_blend` for the rounded cube), written with `write_bodies` (or `write` with placed
+children for the assemblies), parsed again from the file text, and imported. The read must build one body per body written, with no
+findings, a solid, a positive volume equal to the closed form (a box 30, a cylinder `pi r^2 h`, a torus `2 pi^2 R r^2`, a rounded
+cube as the Minkowski sum, two equal through holes by the bicylinder's `16 r^3 / 3`), the faces and closed shells the test states, and
+the faces and shells the body had before it was written. The pin was not run.
+
+**Classes.** match-truth 57, match-pin 0, refused-by-name 0, differs 3, unsupported 94 (154). By file: `write_signed_volume.rs` 19 rows
+(12, 0, 0, 0, 7), `smlib/export/tests.rs` 29 (9, 0, 0, 1, 19), `topology_tests.rs` 32 (13, 0, 0, 1, 18), `assembly_tests.rs` 17 (4, 0, 0, 0, 13),
+`kernel/step_in/tests.rs` 57 (19, 0, 0, 1, 37). Every replayed test states a closed form or a body with one, so match-pin is empty.
+
+**Differs (3), one cause.** A horn torus (major radius equal to minor): scx writes it as a plain `TOROIDAL_SURFACE` and its own
+reader refuses the file (`unbuilt` with `Geometry` cause `Surface`: `SelfIntersecting`, since `minor >= major`; the reader's
+`DEGENERATE_TOROIDAL_SURFACE` entry is `Waits::DegenerateTorus`, unbuilt). The writer emits a file the reader of the same crate does
+not read; the pin reads it. Rows: `smlib/export ... #horn_torus`, `topology_tests::a_horn_torus_face_to_its_pole_...`,
+`step_in::horn_torus_written_as_one_spline_face`.
+
+**Unsupported (94), grouped by the missing piece.**
+- Hand-written Part 21 fragments and record-level inputs (16 + 12 + 2 + 2): the tests feed a record or a file with a defect (vertices
+  at one point, a loop with apart ends, a face left out, hostile arrays); `scx-step` writes only valid bodies and has no public record
+  assembly, so these belong to a reader test over text fixtures, not a round trip.
+- SMLib trim rounding (11): the pin's trims are rounded onto SMLib's knots; scx edges carry exact intervals, so the case has no
+  analogue.
+- Sheet models, mixed solid and sheet files and hand-written assemblies (8 + 3): the writer writes solids only.
+- Spline-surface and spline-edge body inputs (7 + 1 + 1), spline profiles (2), partial torus and swept tubes (4), an inside-out body
+  (1), an ellipse region (1): no `scx_make` or `scx_planar` entry builds the input.
+- Kernel session machinery (7), import-time heal and repair options (6), tessellated, style and feature layers (3): no `scx-step`
+  analogue (import only checks).
+- Single rows: the schema-4 writer option, the history export order, and an edit of a written exchange to flip a face bound (2 rows;
+  needs a P21 edit API).
+- Named by scx (3): the tangent hole's file reads `Pending:NonManifold` (the tangent cut is non-manifold, which is the truth for the
+  through case; the pin's test calls the result a manifold boundary); the tangent blind hole's `boolean` is `Unsupported`; a spindle
+  torus is refused by `scx_make::torus` (`SelfIntersecting`).
+
+**Notes.** `Brep::shells` lists each closed shell once per side, so the replay's shell count is half of it (a solid is 1, a body with
+one void 2); a first run that compared the raw count showed 13 false differs. The two-body "touching round a pocket" test holds two
+closed shells in two bodies and reads back as two.
+
+**Decisions (proposed coordinator rulings, JUDGED).**
+- A count file with every test of the named sources, replayable or not. For: the missing pieces are named per test, as `t_defeature_replay`
+  does; a later SP row removes lines from `unsupported`. Against: 94 lines say little; a reader test over fixtures would cover many.
+- The truth is the closed form and the body's own counts before writing, not the pin's output. For: truth over pin, the pin's tests assert
+  the same. Against: counts that are wrong on both sides of a round trip pass.
+- Face and shell counts after the read are held to the written body's, not to the pin's record counts (the pin's test counts regions,
+  edges and vertices of its own record model).
+
+**Cost.** Test only, no library change; no work added to any existing path.
+
+**Proposed new row** (for review; IDs checked absent in docs, crates and the other branches):
+- SP9 horn torus round trip: write a torus with `major == minor` as a `DEGENERATE_TOROIDAL_SURFACE` and read it (`Waits::DegenerateTorus`);
+  3 of the 3 differs.
+
+**Open.** A reader replay over the 28 hand-written fragments (needs a P21 text fixture per test); `scx-step` writing sheets; the tangent
+hole's non-manifold truth.
+
 ## 63. PR1d as built (11-30)
 
 `AREAS` of `t_booleans` now lists every corpus area (the ladder's steps sit in subfolders, so the case walk
