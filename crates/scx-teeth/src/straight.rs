@@ -750,6 +750,10 @@ pub struct Serration {
 }
 
 impl Serration {
+    /// The angle between the flanks of a serration's tooth where none is asked for, in
+    /// degrees: the right angle of the common straight serrations.
+    pub const DEFAULT_FLANK_ANGLE: f64 = 90.0;
+
     fn profile(&self) -> Result<Profile, TeethError> {
         let teeth = checked_teeth(self.teeth)?;
         let (outer, inner) = radii(self.major_diameter, self.minor_diameter)?;
