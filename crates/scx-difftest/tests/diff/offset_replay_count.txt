@@ -6,8 +6,8 @@
 # scx input 5
 # scx refused 4
 # scx refused-as-truth 14
-# scx truth 55
-# scx unsupported 15
+# scx truth 58
+# scx unsupported 12
 block-shell-in-2-open-top truth=vol scx=truth pin=truth
 block-shell-in-2-closed truth=vol scx=truth pin=truth
 block-shell-out-1-open-top truth=vol scx=truth pin=truth
@@ -17,7 +17,7 @@ block-top-moves-out-2 truth=vol scx=truth pin=truth
 ell-prism-shell-in-2-open-top truth=vol scx=truth pin=truth
 cylinder-r5-h10-shell-in-1-open-top truth=vol scx=truth pin=truth
 pin-on-cylinder-shell-in-0.18-closed truth=vol scx=truth pin=truth
-boss-on-block-shell-in-1.2-closed truth=vol scx=unsupported:Unsupported.TopologyChanges pin=truth
+boss-on-block-shell-in-1.2-closed truth=vol scx=truth pin=truth
 three-pins-on-block-shell-in-0.5-closed truth=vol scx=truth pin=truth
 pin-on-cut-ball-cap-shell-in-3-closed truth=vol scx=truth pin=truth
 boss-touching-rim-r70-on-r600-shell-in-72-closed truth=refuse scx=refused:WallTooThin pin=refused:OffsetRefused
@@ -104,5 +104,5 @@ issue1502-equator-cap-shell--1-open-flat truth=vol scx=truth pin=truth
 issue1502-poles-cap-shell--1-open-flat truth=vol scx=truth pin=truth
 issue1130-dome-r20-shell-in-2-open-flat truth=vol scx=truth pin=truth
 issue1453-frustum-r5-r3-shell-in-1-open-top truth=vol scx=truth pin=truth
-issue865-holed-plate-whole-offset-in-1.5 truth=vol scx=unsupported:Unsupported.TopologyChanges pin=truth
-issue865-two-holed-plate-whole-offset-in-1.5 truth=vol scx=unsupported:Unsupported.TopologyChanges pin=truth
+issue865-holed-plate-whole-offset-in-1.5 truth=vol scx=truth pin=truth
+issue865-two-holed-plate-whole-offset-in-1.5 truth=vol scx=truth pin=truth
