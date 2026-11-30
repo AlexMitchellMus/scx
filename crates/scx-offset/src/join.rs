@@ -105,15 +105,19 @@ pub fn offset_faces(
         return Err(OffsetError::NoFaces);
     }
     match join {
-        Join::Extend => extend_resolved(body, asks, cx),
+        Join::Extend => match crate::blends::with_blends(body, asks, cx)? {
+            Some(done) => Ok(done),
+            None => extend_resolved(body, asks, cx),
+        },
         Join::Round => crate::round::round(body, asks, cx),
     }
 }
 
-/// [`Join::Extend`]: the extended join, gated, with a refusal or a crossing that a change of
-/// topology may cause offset again by winding number (module docs, step 5). The work is the
+/// [`Join::Extend`] on faces that touch no blend: the extended join, gated, with a refusal or
+/// a crossing that a change of topology may cause offset again by winding number (module
+/// docs, step 5). The work is the
 /// replacement's plus the budget's, or the budget's alone when step 5 builds the body.
-fn extend_resolved(
+pub(crate) fn extend_resolved(
     body: &Brep,
     asks: &[(FaceId, Length)],
     cx: &mut Cx<'_>,
