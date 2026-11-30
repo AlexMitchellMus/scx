@@ -27,9 +27,14 @@
     clippy::expect_used,
     clippy::missing_docs_in_private_items,
     clippy::too_many_lines,
+    clippy::unnested_or_patterns,
+    clippy::redundant_guards,
+    clippy::field_reassign_with_default,
     missing_docs
 )]
 
+#[path = "../benches/common/blend_cases.rs"]
+mod blend_cases;
 #[path = "../benches/common/slice_cases.rs"]
 mod slice_cases;
 
@@ -763,6 +768,7 @@ struct Tally {
     scx: BTreeMap<&'static str, usize>,
     pin: BTreeMap<&'static str, usize>,
     listed: Vec<String>,
+    why: BTreeMap<&'static str, Vec<String>>,
 }
 
 struct Args {
@@ -790,6 +796,24 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
         }
     }
     Ok(a)
+}
+
+/// Runs `f` on its own thread and gives up on it after the deadline (a hang is a refusal named
+/// `timeout`; the thread is left behind and the process ends without it).
+fn timed(
+    f: impl FnOnce() -> Result<(f64, f64), String> + Send + 'static,
+) -> Result<(f64, f64), String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let spawned = std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(move || {
+            let _ = tx.send(f());
+        });
+    if spawned.is_err() {
+        return Err("thread".to_string());
+    }
+    rx.recv_timeout(std::time::Duration::from_secs(120))
+        .unwrap_or_else(|_| Err("timeout".to_string()))
 }
 
 fn run() -> Result<(), String> {
@@ -835,15 +859,35 @@ fn run() -> Result<(), String> {
             let _ = row.settled;
             continue;
         };
-        let Some(r) = recipe(&row.id) else {
-            t.no_recipe += 1;
-            continue;
-        };
-        let scx = grade(scx_build(&r).and_then(|b| scx_measure(&b)), vol, area);
-        let pin = if args.no_pin {
-            None
+        let (scx, pin) = if let Some(r) = recipe(&row.id) {
+            let scx = grade(scx_build(&r).and_then(|b| scx_measure(&b)), vol, area);
+            let pin = (!args.no_pin).then(|| grade(pin_run(&r), vol, area));
+            (scx, pin)
         } else {
-            Some(grade(pin_run(&r), vol, area))
+            match blend_cases::lookup(&row.id) {
+                Some(blend_cases::Lookup::Plan(plan)) => {
+                    eprintln!("running {}", row.id);
+                    let plan = std::sync::Arc::new(plan);
+                    let p1 = plan.clone();
+                    let got =
+                        timed(move || blend_cases::scx_run(&p1).and_then(|b| scx_measure(&b)));
+                    let scx = grade(got, vol, area);
+                    let pin = (!args.no_pin).then(|| {
+                        let p2 = plan.clone();
+                        grade(timed(move || blend_cases::pin_run(&p2)), vol, area)
+                    });
+                    (scx, pin)
+                }
+                Some(blend_cases::Lookup::No(why)) => {
+                    t.no_recipe += 1;
+                    t.why.entry(why).or_default().push(row.id.clone());
+                    continue;
+                }
+                None => {
+                    t.no_recipe += 1;
+                    continue;
+                }
+            }
         };
         *t.scx.entry(scx.tag()).or_default() += 1;
         if let Some(p) = &pin {
@@ -898,6 +942,11 @@ fn run() -> Result<(), String> {
     for (g, t) in &groups {
         for l in &t.listed {
             println!("not built [{g}] {l}");
+        }
+    }
+    for (g, t) in &groups {
+        for (why, ids) in &t.why {
+            println!("no recipe [{g}] {why}: {}", ids.join(", "));
         }
     }
     Ok(())

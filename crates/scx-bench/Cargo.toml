@@ -28,6 +28,9 @@ scx-brep = { path = "../scx-brep" }
 scx-make = { path = "../scx-make" }
 scx-planar = { path = "../scx-planar" }
 scx-boolean = { path = "../scx-boolean" }
+# The CO10 blend recipes (`benches/common/blend_cases.rs`): fillet and chamfer groups of brep-bench.
+scx-blend = { path = "../scx-blend" }
+scx-surface = { path = "../scx-surface" }
 scx-mass = { path = "../scx-mass" }
 scx-bodyq = { path = "../scx-bodyq" }
 # The rebuild-reuse history (`benches/common/rebuild_history.rs`) proves each step.

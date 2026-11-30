@@ -12060,3 +12060,24 @@ Open:
 - Make each at-resolution coincidence decision once and share it across stages 2 to 5.
 - Add the outer-face pick for coincident pairs.
 - Then land the `ef` fix with the case's truth test.
+
+## 79. CO10 as built, first slice: fillet and chamfer (11-30)
+
+Recipes for the fillet (46) and chamfer (41) groups in `examples/bbench`, in `benches/common/blend_cases.rs`: each case's solid (parts, extruded profiles with lines, arcs and ellipse quarters, Boolean steps, earlier blends), its edges named by geometry (a point on a line, a circle, a test over five samples, or every edge) and its size read from the description, through `scx_blend::blend_with` and the pin's `solidcore-ops` blend entry points (`blend_ordered`, `chamfer_sides`, `fillet_variable`). Truth is the manifest's. Each side runs on its own thread with a 120 s deadline (a hang is a refusal named `timeout`; none hit it). A recipe that has no entry point or whose definition differs from the case's is counted as no recipe, with the reason printed.
+
+Counts (scx built / refused / wrong; pin the same):
+
+| group | cases | no truth | no recipe | recipes | scx | pin |
+|---|---|---|---|---|---|---|
+| fillet | 46 | 2 | 6 | 38 | 19 / 18 / 1 | 29 / 5 / 4 |
+| chamfer | 41 | 0 | 14 | 27 | 3 / 11 / 13 | 9 / 12 / 6 |
+
+No recipe (20): polyhedra with no constructor (octahedron x3, rectangular pyramid); periodic B-spline profile (spline-boss-rim x2); NURBS side; an elliptic round section; the case's quartic G2 section (`g2-edge`, scx's G-n fullness is equal area or a middle radius); chamfer distances that vary along an edge (2); a distance measured as a straight chord on a ball (9: scx measures in the support's tangent plane, so the operation differs).
+
+scx refused (29), by cause, as the error names it: `plan_trace` 14 (every circle or ellipse rim blend: cylinder rim to dome and to point, the elliptic rims and hole rims, the pocket floors, the tee, the sector and frustum chamfers); `blend_trim` 5 (boss s-curve, hole waist, l-block inside corner x2, slab half-round); `blend_finish` 3 (block ridge, lug rim, rib end); `blend_unrolled` (BL16) 2; `blend_corner` (BL9, mitred cube) 1; `blend_via_setback` (BL14g) 1; `blend_corner_solve` 1; `nurbs` 1 (elliptic boss root); `law` 1 (a radius that falls to nothing). The vanishing-face and consumed-face cases are the `blend_trim`, `blend_finish` and `blend_unrolled` group.
+
+scx wrong (14): all 13 chamfers by distance and angle on a ball, sector, hemisphere or frustum except where they refuse (dV 2e-3 to 5e-1), and `l-block-end-mixed-corner` (dV 1.6e-3). The pin is wrong in the same way, to the same digits, on the ball-on-plate, hemisphere and capped-frustum 45 degrees cases. Checked by hand (11-30): the manifest truth of `ball-on-plate-rim-distance-2-angle-45` (1552.99397) and of `hemisphere-rim-distance-1-angle-45` (248.05368) and `-2-` (213.87539) is reproduced to 1e-12 by the case's own reading, the chamfer line starting on the flat face (plate or hemisphere base) at the distance and making the angle with that face, ending on the sphere (at (4, 3), (4.9155, 0.9155), (4.7016, 1.7016)). Reading the angle from the ball's tangent plane gives the same line only at 45 degrees on a square wedge. Reading the distance on the ball's tangent plane (ball-on-plate: second foot 2 up the tangent, volume 1547.76, dV 3.4e-3) or as a chord does not reproduce the truth. So the recipes pass what the case says, and both kernels build a different chamfer from it on a curved second face (their second foot lies on the sphere's tangent plane, not on the sphere); no recipe change, the cases stay counted wrong. The pin's own variable-radius laws are wrong at 2e-5 to 9e-5; scx builds all five it takes.
+
+Where scx builds and the pin does not: `conic-edge`, `parabolic-cylinder-rim` (no pin conic), the semicircular variable rim; where the pin builds and scx refuses: the 18 fillet refusals above except `plate-full-round` and `round-swallowing-a-tiny-face`, and chamfer `cylinder-rim-to-point`, the elliptic rims, `l-block-inside-consumed`, the mitred cube.
+
+Open: a distance-and-angle chamfer on a curved second face (the chamfer ends on the surface, not on its tangent plane; one row); the cause rows for the scx refusals are the coordinator's. Shell, offset and thicken are the next slice. No existing code path changed; no work counts.
