@@ -899,9 +899,13 @@ impl Record for Surface {
                 let frame = Frame::take(r)?;
                 let (major, minor) = (take_length(r)?, take_length(r)?);
                 let sense = take_sense(r)?;
-                Torus::new(frame, major, minor, sense)
-                    .map(Self::Torus)
-                    .map_err(surface_at(at))
+                // Equal radii are a horn torus, which has its own constructor.
+                let torus = if major.mm().to_bits() == minor.mm().to_bits() {
+                    Torus::horn(frame, major, sense)
+                } else {
+                    Torus::new(frame, major, minor, sense)
+                };
+                torus.map(Self::Torus).map_err(surface_at(at))
             }
             SurfaceKind::Nurbs => {
                 r.line();

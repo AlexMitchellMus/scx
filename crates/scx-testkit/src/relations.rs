@@ -166,10 +166,11 @@ pub fn valid(body: &Brep) -> Result<(), String> {
         scx_check::check(body, &mut cx, Scope::Import).map_err(|e| format!("check: {e:?}"))?;
     if !found.list.is_empty() || !found.undecided.is_empty() {
         return Err(format!(
-            "check: {} findings ({:?}), {} undecided",
+            "check: {} findings ({:?}), {} undecided ({:?})",
             found.list.len(),
             found.list.first(),
-            found.undecided.len()
+            found.undecided.len(),
+            found.undecided.first()
         ));
     }
     if body.regions().any(scx_brep::Region::is_solid) {
