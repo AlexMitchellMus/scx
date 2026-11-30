@@ -14498,3 +14498,63 @@ pin's guard has no such check (pin reference only for the lens case).
 - Other variant findings, all refusals (not wrong), outside this row: viviani `ssi_pair`
   (all maps), tangent-tee `ssi_pair` (turned, mirrored, far), torus-slab far (MR1p),
   cube-turned-a-hair far `loose_span` (MR1o), small-cylinder-raised far `build`.
+
+## MR1r as built (11-30)
+
+Task (74 §94, CO13 Open): a half torus whose tube is profiled as two arcs reported
+`Defect/Loops` against a torus cavity; the one-circle profile built.
+
+**Cause.** Two causes, one already fixed on main. (1) The `Defect/Loops` itself: the two-arc
+torus faces split into a pair whose seams lie apart; merging the kept pieces removed every
+inside edge and each loop wound alone (`PcurveWriteError::Winds`). PR1b (a362a1bd, "merged faces
+keep slits where their seams do not meet") fixed that before this branch started: the new test
+fails at a362a1bd~1 with `Defect(Loops { operand: Operand(1), face: FaceId(5) })` and passes from
+a362a1bd on volume. (2) What remained: the result still depended on the profile. Pieces of one
+circle written in two frames (the second arc's x axis turned by pi) were not joined, because
+`join_plan` asked for structurally equal curves, so degree-2 vertices stayed: counts
+[f, e, v] were [4, 7..9, 5..7] against one circle's [4, 6, 4].
+
+**Built.** `scx-boolean` build stage, `join_plan`: two circle edges are one curve when their
+centres, radii and signed normals agree within the coincidence reach
+(`ops.coincidence(recorded(acc), recorded(acc))`, equal accuracies only); the second edge's
+interval is read in the first's frame (shift by the angle of its x axis, `scx_num::fmath::atan2`)
+and the run must meet end to start within the reach over the radius, or modulo the period, and
+span at most one period. Equal curves take the unchanged path (slack 0). `apply_join` still
+rewrites the pcurves exactly and reverts on Unsupported, so anything it cannot join keeps the
+vertex (no new refusal, no new body shape).
+
+**Decision (proposed ruling).** Join across frames in the build stage, not normalise frames at
+the profile or in `revolve`. For: the cause is general (any two operands cutting one circle with
+their own starts), one place covers revolve, cut and imprint, and no profile is special-cased.
+Against: a tolerant comparison in the join is a second notion of "same curve" beside structural
+equality. Adversarial check: a circle near but not on the other (offset by more than the reach,
+or a tilted normal) is refused by `one_circle` (offset plus 2 r tilt bound against reach);
+a join spanning more than one turn is refused by the period check; ellipses and other conics are
+not joined (Open).
+
+**Counts.** bbench (release, --no-pin) before/after identical: shell 51/0/0, boolean 20/0/0
+(37 cases, 17 no recipe); per-case outcomes equal. t_booleans before/after identical: 363 calls,
+built truth+pin 179, pin 41, truth 3, unchecked 18, same failures (build 1, classify_point 5,
+classify_seeds 1, exhausted 2, imprint_trace 1, loose_section 1) and unsupported; 51.1 s before,
+50.1 s after (same host). **Added work** (throwaway eprintln, not committed): t_booleans reaches
+the new circle branch 0 times. bbench shell+boolean reaches it 4 times (half-torus-open-ends 2,
+both accepted; rounded-hemisphere-hollowed-past-its-round 2, refused by `one_circle`); 16 joins
+applied in all, 2 through the new branch. Cost per call: a few vector ops and one atan2.
+
+**Tests.** New `scx-make/tests/torus_profiles.rs`:
+`a_half_torus_less_a_torus_cavity_whatever_its_tubes_profile` (every body/tool profile pair,
+cavity whole and turned past both ends; Pappus volume and area to 1e-9, `Class::Solid`, equal
+record bytes on rerun, counts [4, 6, 4] for all). Extended
+`scx-offset/tests/offset_shell.rs::a_half_torus_open_at_its_ends` to both profiles, held to
+6 pi^2 1.75 and equal counts. No test removed or weakened.
+
+**Checks.** fmt, clippy (scx-boolean, scx-make, scx-offset, --all-targets -D warnings), nextest
+torus_profiles, offset_shell, scx-boolean merge/ring_union/seam_slits, xtask lint, difftest
+t_booleans (unchanged).
+
+**Sources.** Research 81 (Region joins pieces of one curve in scx_planar, the same idea in 2D);
+the existing `join_plan` and PR1b's slit handling in this crate. No other kernel's code or paper
+was read for this narrow fix (flagged): the choice rests on the analysis above.
+
+**Open.** Ellipses (and other conics) written in two frames are not joined. The two-arc input
+body itself keeps its extra seam edges (only results are joined).

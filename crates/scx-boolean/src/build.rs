@@ -13,7 +13,7 @@
 //!   two surfaces has its loops written exact on the survivor's.
 //! - **Vertices.** An edge no kept face bounds goes, and a vertex no edge ends at; a
 //!   vertex left between two edges on one curve, bounding the same faces, goes too: the
-//!   edges are one.
+//!   edges are one. Two circles that are one circle in two frames are one curve.
 //! - **Shells.** Each set of kept faces connected across edges two faces bound bounds one
 //!   solid region, with a shell on each side: the shells of its lowest face of `a` where it
 //!   has one, else new ones. An edge more than two bound (the result touching itself or
@@ -957,6 +957,50 @@ const fn period(c: &Curve) -> Option<f64> {
     }
 }
 
+/// The interval of `curve` from `i0`'s start running on through `i1`, when `i1` starts where
+/// `i0` ends, up to a whole period and `slack` (radians or the curve's parameter) besides
+/// rounding; `None` if it does not, or if the two pass more than a period.
+fn run_on(curve: &Curve, i0: Extent1d, i1: Extent1d, slack: f64) -> Option<Extent1d> {
+    let shift = i0.max() - i1.min();
+    let period = period(curve);
+    let fits = shift.abs() <= 1e-12 * (1.0 + i0.max().abs()) + slack
+        || period.is_some_and(|p| {
+            let k = (shift / p).round();
+            k != 0.0 && (shift - k * p).abs() <= 1e-12 * (1.0 + p) + slack
+        });
+    if !fits {
+        return None;
+    }
+    let end = i1.max() + shift;
+    if period.is_some_and(|p| end - i0.min() > p * (1.0 + 1e-12)) {
+        return None;
+    }
+    Extent1d::new(i0.min(), end)
+}
+
+/// Whether `b` is the circle `a` written in another frame, every point of `b` within
+/// `reach` of `a`'s point at the same place: `Some((at, slack))`, `b`'s parameter `t` being
+/// `a`'s `t + at`, and `slack` the angle `reach` spans on `a`. Both must run the same way
+/// about one axis (their normals by sense within `reach` over the radius). The bound: the
+/// centres' distance, the radii's difference and the radius times twice the normals'
+/// distance (the tilt carrying `b`'s plane onto `a`'s moves no point further) sum to at
+/// most `reach`.
+fn one_circle(a: &scx_curve::Circle, b: &scx_curve::Circle, reach: f64) -> Option<(f64, f64)> {
+    let (fa, fb) = (a.frame(), b.frame());
+    let (sa, sb) = (a.sense().sign(), b.sense().sign());
+    let (ra, rb) = (a.radius().mm(), b.radius().mm());
+    let tilt = (fa.z().as_vec() * sa - fb.z().as_vec() * sb).length();
+    let off = (fa.origin() - fb.origin()).length() + (ra - rb).abs() + 2.0 * rb * tilt;
+    let near = off <= reach && ra > reach;
+    if !near {
+        return None;
+    }
+    // `b`'s start on `a`: its x axis in `a`'s (x, sense y).
+    let x = fb.x().as_vec();
+    let at = scx_num::fmath::atan2(x.dot(fa.y().as_vec()) * sa, x.dot(fa.x().as_vec()));
+    Some((at, reach / ra))
+}
+
 /// How two edges become one: `keep` absorbs `gone`, over `interval` from `ends[0]` to
 /// `ends[1]`.
 struct Join {
@@ -1005,22 +1049,17 @@ fn join_plan(ops: Operands<'_>, m: &Imprint, v: VertexId, e0: EdgeId, e1: EdgeId
     let keep = first.id().min(second.id());
     let gone = first.id().max(second.id());
     let (curve, interval) = if c0 == c1 {
-        // Run on: the second starts where the first ends, up to a period.
-        let shift = i0.max() - i1.min();
-        let period = period(c0);
-        let fits = shift.abs() <= 1e-12 * (1.0 + i0.max().abs())
-            || period.is_some_and(|p| {
-                let k = (shift / p).round();
-                k != 0.0 && (shift - k * p).abs() <= 1e-12 * (1.0 + p)
-            });
-        if !fits {
+        (c0.clone(), run_on(c0, *i0, *i1, 0.0)?)
+    } else if let (Curve::Circle(k0), Curve::Circle(k1)) = (c0, c1) {
+        // One circle written in two frames (a profile's two arcs, each turned or cut with
+        // its own start; MR1r): the second's interval read in the first's frame runs on.
+        if first.accuracy() != second.accuracy() {
             return None;
         }
-        let end = i1.max() + shift;
-        if period.is_some_and(|p| end - i0.min() > p * (1.0 + 1e-12)) {
-            return None;
-        }
-        (c0.clone(), Extent1d::new(i0.min(), end)?)
+        let reach = ops.coincidence(recorded(first.accuracy()), recorded(second.accuracy()));
+        let (at, slack) = one_circle(k0, k1, reach)?;
+        let i1 = Extent1d::new(i1.min() + at, i1.max() + at)?;
+        (c0.clone(), run_on(c0, *i0, i1, slack)?)
     } else if let (Curve::Line(l0), Curve::Line(l1)) = (c0, c1) {
         // One line within the edges' coincidence: every end of both pieces lies that near
         // the kept line, so the absorbed piece runs along it nowhere farther (a near-coplanar
