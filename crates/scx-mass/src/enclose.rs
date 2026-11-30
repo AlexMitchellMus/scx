@@ -40,6 +40,7 @@ use std::collections::{BTreeMap, BinaryHeap};
 use scx_brep::{Brep, EdgeShape, Entity, Face, FaceId, FaceSide, RegionId, ShellId, UseGeom};
 use scx_curve::{AngleAxis, Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
+use scx_num::domain::ParamDomain;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::Sense;
@@ -514,6 +515,7 @@ const SPLITS: u32 = 6;
 fn strip_box(surface: &Surface, curve: &Curve2, lo: f64, hi: f64, depth: u32) -> Option<Extent3d> {
     let trim = curve.enclose_over(lo, hi);
     let whole = Extent2d::from_bounds(trim.x.lo, trim.y.lo, trim.x.hi, trim.y.hi)
+        .map(|uv| within_domain(surface, uv))
         .and_then(|uv| surface.box_over(uv));
     if whole.is_some() {
         return whole;
@@ -525,6 +527,24 @@ fn strip_box(surface: &Surface, curve: &Curve2, lo: f64, hi: f64, depth: u32) ->
     let a = strip_box(surface, curve, lo, mid, depth - 1)?;
     let b = strip_box(surface, curve, mid, hi, depth - 1)?;
     Some(a.union(b))
+}
+
+/// `uv` cut to the ends of each bounded direction of `surface`'s domain: a trim lies on the
+/// surface, so its enclosure's rounding past an end it runs along (a net's knots end at
+/// exactly `0` and `1`) is not part of it, and a box over the domain is one the surface
+/// can enclose. A box that does not meet the domain, and a periodic or open direction, are
+/// left as they are.
+fn within_domain(surface: &Surface, uv: Extent2d) -> Extent2d {
+    let d = surface.domain();
+    let cut = |d: ParamDomain, lo: f64, hi: f64| match d {
+        ParamDomain::Bounded(e) if e.min() <= hi && lo <= e.max() => {
+            (lo.max(e.min()), hi.min(e.max()))
+        }
+        _ => (lo, hi),
+    };
+    let (u0, u1) = cut(d.u, uv.min().x, uv.max().x);
+    let (v0, v1) = cut(d.v, uv.min().y, uv.max().y);
+    Extent2d::from_bounds(u0, v0, u1, v1).unwrap_or(uv)
 }
 
 /// `max |z - z0|` over a box.
@@ -550,7 +570,7 @@ fn eval(face: Face<'_>, u: &Ser, v: &Ser, near: Point2) -> Result<P3, MassError>
 /// rounded range straddle it, so counting it would leave those cells unbounded.
 fn rough(s: &Surface, dir: Dir, lo: f64, hi: f64) -> Vec<f64> {
     let mut lines = surface_breaks(s, dir, lo, hi);
-    if let Surface::Nurbs(n) = s {
+    if let Some(n) = patch::net_of(s) {
         let knots = n.knots(match dir {
             Dir::U => ParamAxis::U,
             Dir::V => ParamAxis::V,
@@ -565,7 +585,7 @@ fn rough(s: &Surface, dir: Dir, lo: f64, hi: f64) -> Vec<f64> {
 /// Whether `s` may be discontinuous across a line in `x` (its ends included): a NURBS
 /// knot of full multiplicity inside the knot vector.
 fn torn(s: &Surface, dir: Dir, x: Ivl) -> bool {
-    let Surface::Nurbs(n) = s else {
+    let Some(n) = patch::net_of(s) else {
         return false;
     };
     let kv = n.knot_vector(match dir {
@@ -1131,6 +1151,9 @@ impl<'a> Engine<'a, '_> {
             cell.value = if value.is_finite() {
                 value
             } else {
+                // A rational surface's weight over a box this wide can hold zero, and
+                // splitting `t` alone never narrows `s`: alternate, as the smooth cells do.
+                cell.split_t = cell.depth.is_multiple_of(2);
                 Ivl::whole()
             };
             return Ok(());
@@ -1594,6 +1617,10 @@ fn engine<'a, 'm>(
     let half = perimeter * Ivl::from(0.5);
     let caps = Ivl::from(reach_all) * half * half;
     let b = caps.hi;
+    let mut b = b;
+    for &(f, w) in faces {
+        b = up(b + up(w.abs() * net_allowance(f)?));
+    }
     let caps = if b.is_finite() {
         Ivl::new(-b, b)
     } else {
@@ -1728,6 +1755,79 @@ fn engine<'a, 'm>(
         }
     }
     Ok(e)
+}
+
+/// The cells per direction the face's uv box is cut into to bound the net's area.
+const AREA_GRID: u32 = 8;
+
+/// What a procedural face's net may differ from its definition in the volume: the net's
+/// gap `g` times an upper bound of the face's area (`0` for any other surface). The
+/// engine encloses the volume of the body closed with the net as the face (its strips
+/// close the net's gap to the edges, which lie on the definition); the definition's
+/// face differs from the net's by the thin lens between them, `g` thick where the two
+/// are within `g` along the normal, so by at most `g` times the area, to first order in
+/// the gap's slope (the net's own gap to the definition is certified in value only).
+/// The area is the face's uv box (over the net's domain) cut into [`AREA_GRID`] squared
+/// cells, each its area times the largest `|S_u x S_v|` over it.
+fn net_allowance(face: Face<'_>) -> Result<f64, MassError> {
+    let Surface::Procedural(p) = face.surface() else {
+        return Ok(0.0);
+    };
+    let at = Entity::from(face.id());
+    let no_box = || MassError::Unsupported(MassUnsupported::NoBox { at });
+    let uv = face.uv_box().ok_or_else(no_box)?;
+    let net = Surface::Nurbs(std::sync::Arc::new(p.net().clone()));
+    let (x0, y0) = (uv.min().x, uv.min().y);
+    let (dx, dy) = (
+        (uv.max().x - x0) / f64::from(AREA_GRID),
+        (uv.max().y - y0) / f64::from(AREA_GRID),
+    );
+    let mut area = Ivl::from(0.0);
+    for i in 0..AREA_GRID {
+        for j in 0..AREA_GRID {
+            let cell = Extent2d::from_bounds(
+                x0 + dx * f64::from(i),
+                y0 + dy * f64::from(j),
+                x0 + dx * f64::from(i + 1),
+                y0 + dy * f64::from(j + 1),
+            )
+            .ok_or_else(no_box)?;
+            area = area + cell_area(&net, cell, 6).ok_or_else(no_box)?;
+        }
+    }
+    // The cells' edges are rounded, so their sum may fall short of the box's area by a few
+    // ulps of it: a relative `1e-12` covers it.
+    Ok(up(up(area.hi * (1.0 + 1e-12)) * p.bound()))
+}
+
+/// An upper bound of the area of `net` over `cell`: its area times the largest
+/// `|S_u x S_v|`, the cell halved (along its longer side) up to `depth` times where the
+/// enclosure of the normal fails (a rational net whose weights the box cannot sign).
+fn cell_area(net: &Surface, cell: Extent2d, depth: u32) -> Option<Ivl> {
+    let (lo, hi) = (cell.min(), cell.max());
+    if let Some(n) = net.normal_over(cell) {
+        let len = norm([n.x, n.y, n.z]);
+        if len.is_finite() {
+            return Some(len * Ivl::from(hi.x - lo.x) * Ivl::from(hi.y - lo.y));
+        }
+    }
+    if depth == 0 {
+        return None;
+    }
+    let (a, b) = if hi.x - lo.x >= hi.y - lo.y {
+        let m = lo.x + (hi.x - lo.x) / 2.0;
+        (
+            Extent2d::from_bounds(lo.x, lo.y, m, hi.y)?,
+            Extent2d::from_bounds(m, lo.y, hi.x, hi.y)?,
+        )
+    } else {
+        let m = lo.y + (hi.y - lo.y) / 2.0;
+        (
+            Extent2d::from_bounds(lo.x, lo.y, hi.x, m)?,
+            Extent2d::from_bounds(lo.x, m, hi.x, hi.y)?,
+        )
+    };
+    Some(cell_area(net, a, depth - 1)? + cell_area(net, b, depth - 1)?)
 }
 
 /// For each piece, the strip of the same use: the first not yet taken with its pcurve and
