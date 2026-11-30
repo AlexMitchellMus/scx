@@ -268,6 +268,9 @@ pub enum OffsetError {
         /// The overshoot, millimetres, zero or more.
         short: f64,
     },
+    /// The offset of a body that is not convex leaves no solid: its moved faces wind round
+    /// nothing (research 80 `OF3b`). How far short is not measured.
+    NoSolid,
     /// Valid input this build cannot offset.
     Unsupported(OffsetUnsupported),
     /// The budget ran out before the offset's reach was decided.
@@ -285,7 +288,9 @@ impl OffsetError {
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
-            Self::NoFaces | Self::OtherDocument | Self::Collapses { .. } => ErrorKind::Refused,
+            Self::NoFaces | Self::OtherDocument | Self::Collapses { .. } | Self::NoSolid => {
+                ErrorKind::Refused
+            }
             Self::Faces(e) => e.kind(),
             Self::Unsupported(_) => ErrorKind::Unsupported,
             Self::Exhausted => ErrorKind::Exhausted,
@@ -302,6 +307,7 @@ impl OffsetError {
             Self::OtherDocument => "offset_other_document",
             Self::Faces(_) => "offset_face",
             Self::Collapses { .. } => "offset_collapses",
+            Self::NoSolid => "offset_no_solid",
             Self::Unsupported(OffsetUnsupported::Join { .. }) => "offset_unsupported_join",
             Self::Unsupported(OffsetUnsupported::Kind { .. }) => "offset_unsupported_kind",
             Self::Unsupported(OffsetUnsupported::TopologyChanges { .. }) => {
@@ -323,6 +329,7 @@ impl fmt::Display for OffsetError {
             Self::Collapses { short } => {
                 write!(f, "the offset leaves no solid: it overshoots by {short}")
             }
+            Self::NoSolid => f.write_str("the offset leaves no solid"),
             Self::Unsupported(u) => write!(f, "offset not supported: {u:?}"),
             Self::Exhausted => f.write_str("the budget ran out deciding the offset's reach"),
             Self::Local(_) => f.write_str("the faces could not be put on their offsets"),

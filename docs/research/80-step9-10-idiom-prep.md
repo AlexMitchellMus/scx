@@ -3104,3 +3104,58 @@ No test was removed.
 6. A gate narrowed to the moved faces' pairs, to cut the 200-330 µs the Full check costs.
 7. A test that finds a positive `outline_touch` on a body with two loops sharing a vertex.
 8. NURBS and procedural meets (OF3n).
+
+## OF3b as built (11-30)
+
+**Landed (the topology-changing half, planar bodies).** `offset_faces` keeps its signature. When LO3 or the gate refuses (`TopologyChanges`, `Join { why: NoClosedForm | Tangent }` or `Local`), the executive now hands the body to a new boundary evaluation, `planar::planar_offset` (crates/scx-offset/src/planar.rs). It returns `None` for a body that is not its input: a curved face, a face with solid on both sides, a curved edge, or an edge without two fins on distinct faces. In that case the original refusal stands. Otherwise:
+
+1. **The raw offset soup.** Each asked face's plane moves by its distance, and the others stay put. Planes are deduped by geometry with a canonical sign. Where an edge's two faces are coplanar but move apart, a step plane goes through the edge, square to the face (normal n × dir). Each corner is the meet of three planes, cached by the sorted key triple so that neighbouring polygons share it bit for bit. A face whose two neighbours at a vertex are parallel takes two corners from the step plane of the third edge. Each moved face becomes its polygon of moved corners. Each step becomes a quad [a_e, a_s, b_e, b_s]. The soup is welded within tolerance and must be closed: every directed edge has a reverse twin.
+2. **Crossing-loop resolution by winding number.** For each distinct plane, W₊ is the projected winding of the soup's parts strictly above the plane: Sutherland–Hodgman clipping, with crossing points computed in canonical id order so they are reproducible. W₋ is W₊ plus the coplanar polygons' winding. The coplanar segments are cut wherever they cross. Each piece samples both sides at ±δ, with δ a quarter of the distance to the nearest other piece. A piece is kept as boundary where the solid indicator (winding ≥ 1) changes across it: solid below gives a face along +n, solid above a face along −n. Kept pieces chain into loops by the smallest clockwise turn. Outer loops and holes are told apart by signed area.
+3. **Gap closes and cell selection.** These come out of step 2 with no separate pass. A slot whose walls cross closes because the two walls' windings add up. A tread pushed past its riser turns the riser over. A step face appears where coplanar halves part. A cell left with no winding drops out.
+4. **Assembly.** Vertices are clustered within tolerance, T-junctions split, and collinear degree-2 vertices removed. Each edge must have exactly one use each way. Shells are union-find components. The sign of a shell's volume makes it a solid or a void. A void goes to the smallest solid around it, found by solid-angle winding (Van Oosterom–Strackee). The result is a fresh `Draft` from `body.edit()`: every old entity is removed, then regions, shells, vertices, line edges and plane faces with `Line2` pcurves are added, as `scx_mesh`'s faceted build does. Lineage is `Origin::Face` for a moved face and `Origin::Edge` for a step. The gate (`Scope::Full`) then runs on the result as before.
+5. **Empty results.** If no cell is solid, `convex_reach` decides. On a convex body it gives `Collapses { short }` as in OF3a. On any other body it gives the new `OffsetError::NoSolid`, a typed "nothing is left" with no measured shortfall.
+
+**Winding rule (decision).** The kept region is winding ≥ 1 of the raw offset (the positive fill rule).
+
+- *For:* this is the standard rule for raw offset curves and surfaces (Chen and McMains; Zhou et al.; Campen and Kobbelt). It resolves every crossing loop, gap close and cell choice in one pass, with no case list. It is exact on planes, and deterministic, because crossings are computed in a canonical order and the welds are by geometry.
+- *Against:* a region inverted twice by a large inward move winds +1 and would be wrongly kept. It is O(n²) in the pieces per plane. It is planar only.
+- *Adversarial check:* the L prism at −5 (past its short arm) did keep a spurious +1 cell. Hence a guard: when no distance is outward, each asked face's removal slab (within |d| of the face, over it, on the material side) is computed. A shell whose faces' inner sample points all lie in slabs is dropped, and assembly reruns. A shell with only some faces in slabs is refused as `TopologyChanges`. It is never returned as a wrong solid. With mixed signs the guard is off, so a double inversion there is listed under Open. The split-top tests with mixed signs pass.
+
+**Why not BO12's merge (deviation).** The plan's row says to select cells in BO12's merge. The merge takes valid operand bodies, at most 64 of them, while the raw offset is one self-crossing soup with no valid operands. Breaking it into operands would first need the very arrangement step 2 already does. So cell selection is the winding classification itself, and `scx-offset` gains no `scx-boolean` dependency.
+
+**The pin.** `offset_resolve_crossing_loops` and the pin's step-gap and cut-ball tests were read as a record of the cases only. No numbers were copied. Every expectation is a closed-form volume.
+
+**Sources:** Chen and McMains, *Polygon Offsetting by Computing Winding Numbers* (2005); Zhou, Grinspun, Zorin and Jacobson, *Mesh Arrangements for Solid Geometry* (2016); Campen and Kobbelt, *Exact and Robust (Self-)Intersections for Polygonal Meshes* (2010); Sunday, *Inclusion of a Point in a Polygon* (2001) for the crossing rule; Van Oosterom and Strackee (1983) for the solid angle; Ziegler, and Boyd and Vandenberghe as in OF3a. No other kernel's source was read.
+
+**Tests** (crates/scx-offset/tests/offset_topology.rs, new; each result is held to the check's `Solid`, a closed-form volume, and equal record bytes on a second run):
+
+- `a_split_top_moves_one_half_out_and_in`: a 30×10×20 block whose top is split in two. +2 on one half gives 6600 and −2 gives 5400. Both halves at +2 give 7200. One half at +2 and the other at −2 gives 6000 with a step face 4 high.
+- `a_tread_moved_past_its_riser_turns_the_riser_over`: tread +3 gives 6300; +2 gives 6000 with 6 faces.
+- `a_slot_narrower_than_twice_the_offset_closes`: all faces +3 close a 4-wide slot, giving 14976 with 6 faces. All faces +1 keep the slot (the LO3 path), giving 8316.
+- `an_l_offset_inward_past_its_short_arm_keeps_the_long_one`: −3 gives 112 with 6 faces, −2.5 gives 225, and −5 gives `NoSolid`.
+
+The 12 tests in `offset_executive` and `offset_topology` pass. No test was removed or changed.
+
+**Costs** (throwaway release timer, removed; median of 21 calls; server load low). Only refusal paths gain work. A body LO3 and the gate accept never reaches `planar_offset`.
+
+| case | before | after |
+|---|---|---|
+| block top +2 (LO3 path) | unchanged | 269 µs, work 8 |
+| slot all +1 (LO3 path) | unchanged | 512 µs, work 40 |
+| split top +2 | refusal `TopologyChanges` | 537 µs, work 1506 |
+| tread +3 | refusal | 496 µs, work 1218 |
+| slot all +3 | refusal | 392 µs, work 2222 |
+| L all −3 | refusal | 328 µs, work 1318 |
+| L all −5 | refusal | 69 µs, `NoSolid` |
+
+Budget is charged per corner, per clipped polygon vertex, and pieces × (segments + 1) per plane, and `Stop` is polled per plane.
+
+**Open.**
+
+1. Curved bodies. The pin's step-gap cases (a half cylinder side, a sphere cap or a cone over a step) and its cut-ball cap need a curved soup and curved arrangements. They still refuse as before.
+2. Double inversions under mixed-sign distances. The slab guard covers inward-only asks.
+3. Singular corners: a parallel-neighbour vertex of degree above 3, and four or more planes through one point. These are refused as `TopologyChanges`.
+4. The gate is not narrowed. `Scope::Full` still runs on both paths and is most of the cost.
+5. The arrangement and vertex clustering are O(n²) per plane. A sweep or grid is needed once faces have hundreds of edges.
+6. A `Draft::finish` refusal maps to `TopologyChanges`, losing its cause.
+7. Carried over from OF3a: the sphere seam in LO3, tangent meets (SM6b), the non-convex reach measuring a shortfall for `NoSolid`, and OF3n.

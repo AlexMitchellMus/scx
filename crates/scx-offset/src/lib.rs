@@ -13,6 +13,7 @@ mod error;
 mod faces;
 mod join;
 mod outline;
+mod planar;
 mod reach;
 mod surface;
 
