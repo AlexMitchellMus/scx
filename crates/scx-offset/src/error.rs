@@ -229,8 +229,6 @@ pub enum JoinWhy {
     /// The two faces' offsets meet tangent along the edge (a blend on its support): the meet
     /// is the old edge carried along the common normal, not built (research 75 `SM6b`).
     Tangent,
-    /// The pair of offset surfaces has no closed-form intersection here (`OF3n`).
-    NoClosedForm,
 }
 
 /// What the offset executive does not do yet ([`OffsetError::Unsupported`]).
@@ -244,11 +242,20 @@ pub enum OffsetUnsupported {
         /// Why.
         why: JoinWhy,
     },
-    /// The face, or a neighbour across an edge of an asked face, is not a plane, cylinder,
-    /// cone, sphere or torus: its edge meets wait on the general SSI (`OF3n`).
+    /// The face, or a neighbour across an edge of an asked face, is procedural (a sweep, an
+    /// offset, a blend not carried as one): the general SSI reads no procedural surface yet
+    /// (research 75 §13.27), so its edge meets are not made (`OF3n` as built).
     Kind {
         /// The face.
         face: FaceId,
+    },
+    /// An asked NURBS face's offset has no NURBS stand-in that holds the offset face
+    /// (research 80 `OF3n`).
+    Net {
+        /// The face.
+        face: FaceId,
+        /// Why.
+        why: NetWhy,
     },
     /// The offsets do not meet where the old edges and vertices can follow: an edge's ends
     /// meet or cross, a pair never meets, or a face's loops cross or two faces pass through
@@ -270,6 +277,15 @@ pub enum OffsetUnsupported {
         /// Why.
         why: BlendWhy,
     },
+}
+
+/// Why an asked NURBS face's offset has no stand-in ([`OffsetUnsupported::Net`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum NetWhy {
+    /// The offset's fitted net is not certified within the approximation tolerance over its
+    /// box, or the box is not proved free of folds.
+    Uncertified,
 }
 
 /// Why a blend is not carried through an offset ([`OffsetUnsupported::Blend`]).
@@ -458,6 +474,7 @@ impl OffsetError {
             Self::NoSolid => "offset_no_solid",
             Self::Unsupported(OffsetUnsupported::Join { .. }) => "offset_unsupported_join",
             Self::Unsupported(OffsetUnsupported::Kind { .. }) => "offset_unsupported_kind",
+            Self::Unsupported(OffsetUnsupported::Net { .. }) => "offset_unsupported_net",
             Self::Unsupported(OffsetUnsupported::TopologyChanges { .. }) => {
                 "offset_unsupported_topology_change"
             }

@@ -634,67 +634,9 @@ impl Reader<'_, '_, '_> {
         same_surface(&exact.surface(), surface, self.zone).then_some(blend)
     }
 
-    /// A face carrying the stored blend `b`: a round by its definition, when its net is
-    /// certified and its supports are the faces beside it. Its rails are the edges to a face
-    /// on a support's surface (its base's, moved by the net's `place`), every other edge is
-    /// transverse. No tangency proof: the definition is the round.
+    /// The face read by its stored blend `b` ([`stored`]).
     fn stored(&self, f: FaceId, b: &BlendSurface) -> Local {
-        if !b.bound().is_finite() {
-            return Local::Not(NotAFillet::Unproven { bound: b.bound() });
-        }
-        let blend = b.base().blend();
-        let placed: Vec<Option<Surface>> = blend
-            .supports()
-            .iter()
-            .map(|s| {
-                if *b.place() == Affine::IDENTITY {
-                    Some(s.surface().clone())
-                } else {
-                    s.surface().transformed(b.place()).ok().map(|(m, _)| m)
-                }
-            })
-            .collect();
-        let Some(face) = self.body.face(f) else {
-            return Local::Not(NotAFillet::SupportsNotBeside);
-        };
-        let mut sides = [BTreeSet::new(), BTreeSet::new()];
-        let mut transverse = Vec::new();
-        for u in face.uses() {
-            let e = u.record().edge;
-            let Some(edge) = self.body.edge(e) else {
-                continue;
-            };
-            for g in edge.fins().map(|x| x.face).filter(|&g| g != f) {
-                let Some(across) = self.body.face(g) else {
-                    continue;
-                };
-                let k = placed
-                    .iter()
-                    .position(|s| s.as_ref() == Some(across.surface()));
-                match k.and_then(|k| sides.get_mut(k)) {
-                    Some(set) => {
-                        set.insert(g);
-                    }
-                    None => transverse.push((e, g)),
-                }
-            }
-        }
-        if sides.iter().any(BTreeSet::is_empty) {
-            return Local::Not(NotAFillet::SupportsNotBeside);
-        }
-        let [a, c] = sides;
-        let radius = match blend.size() {
-            Size::Constant(r) => Some(r.mm()),
-            _ => None,
-        };
-        Local::Round(Box::new(Round {
-            kind: RoundKind::Blend,
-            radius,
-            supports: a.into_iter().chain(c).collect(),
-            transverse,
-            how: Identified::Stored,
-            definition: Some(blend.clone()),
-        }))
+        stored(self.body, f, b)
     }
 
     /// A sphere of `radius` read as a ball: tangent across every edge to a round of its
@@ -751,6 +693,84 @@ impl Reader<'_, '_, '_> {
                 Ok(self.tangent(e)?.is_ok())
             }
         }
+    }
+}
+/// A face carrying the stored blend `b`: a round by its definition, when its net is
+/// certified and its supports are the faces beside it. Its rails are the edges to a face
+/// on a support's surface (its base's, moved by the net's `place`), every other edge is
+/// transverse. No tangency proof: the definition is the round.
+fn stored(body: &Brep, f: FaceId, b: &BlendSurface) -> Local {
+    if !b.bound().is_finite() {
+        return Local::Not(NotAFillet::Unproven { bound: b.bound() });
+    }
+    let blend = b.base().blend();
+    let placed: Vec<Option<Surface>> = blend
+        .supports()
+        .iter()
+        .map(|s| {
+            if *b.place() == Affine::IDENTITY {
+                Some(s.surface().clone())
+            } else {
+                s.surface().transformed(b.place()).ok().map(|(m, _)| m)
+            }
+        })
+        .collect();
+    let Some(face) = body.face(f) else {
+        return Local::Not(NotAFillet::SupportsNotBeside);
+    };
+    let mut sides = [BTreeSet::new(), BTreeSet::new()];
+    let mut transverse = Vec::new();
+    for u in face.uses() {
+        let e = u.record().edge;
+        let Some(edge) = body.edge(e) else {
+            continue;
+        };
+        for g in edge.fins().map(|x| x.face).filter(|&g| g != f) {
+            let Some(across) = body.face(g) else {
+                continue;
+            };
+            let k = placed
+                .iter()
+                .position(|s| s.as_ref() == Some(across.surface()));
+            match k.and_then(|k| sides.get_mut(k)) {
+                Some(set) => {
+                    set.insert(g);
+                }
+                None => transverse.push((e, g)),
+            }
+        }
+    }
+    if sides.iter().any(BTreeSet::is_empty) {
+        return Local::Not(NotAFillet::SupportsNotBeside);
+    }
+    let [a, c] = sides;
+    let radius = match blend.size() {
+        Size::Constant(r) => Some(r.mm()),
+        _ => None,
+    };
+    Local::Round(Box::new(Round {
+        kind: RoundKind::Blend,
+        radius,
+        supports: a.into_iter().chain(c).collect(),
+        transverse,
+        how: Identified::Stored,
+        definition: Some(blend.clone()),
+    }))
+}
+
+/// The support faces of `f` when it is a round by its stored blend definition (`BL19`'s
+/// first route, [`Identified::Stored`]); `None` for every other face. Its rails are its
+/// edges to these faces. A read of the definition: no proof runs.
+pub(crate) fn stored_supports(body: &Brep, f: FaceId) -> Option<BTreeSet<FaceId>> {
+    let Surface::Procedural(p) = body.face(f)?.surface() else {
+        return None;
+    };
+    let Definition::Blend(b) = p.definition() else {
+        return None;
+    };
+    match stored(body, f, b) {
+        Local::Round(r) => Some(r.supports),
+        _ => None,
     }
 }
 

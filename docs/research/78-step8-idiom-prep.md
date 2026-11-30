@@ -6126,3 +6126,107 @@ the procedural kind is proved by the last test.
 - A tangency check for NURBS blend faces: `touches_blend` skips non-analytic faces, so a
   NURBS round moved with its tangent neighbours is not refused as a blend.
 - PK2's cost at the document tolerance for curved rational faces (above).
+
+## LO11n as built (11-30)
+
+`draft_faces` drafts planes, cylinders and cones as LO11 does; what LO11n adds is the
+neighbours and hole faces around them.
+
+- **NURBS neighbours** need nothing new in draft. The rebuild goes through `replace_faces`,
+  which traces a pair with a NURBS side (LO3n).
+- **NURBS hole faces.** The break-through check now traces the drafted wall against a NURBS
+  hole face with the same call and certificate bar as `replace_faces`. The shared code is
+  `replace::Work::trace`, factored out of `traced`, which keeps its own calls.
+- **Edge cuts.** Each traced piece is cut where it crosses an edge of either face, as before,
+  and the midpoints and cuts are tested inside both faces. One case is new: the piece (a
+  NURBS curve) against a NURBS neighbour's surface. Here the edge's own curve is met with
+  the pair face's surface instead, and the hits are inverted onto the piece. If that edge
+  curve is NURBS too, the result is the typed `DraftUnsupported::EdgeCut { face, other, edge }`.
+  A failed trace is `DraftUnsupported::Section { face, other, cause }`.
+- **Faces still refused.** A NURBS or procedural face to be drafted stays `NotAnalytic`, and
+  so does a procedural hole face.
+
+`touches_blend` (LO4) now also reads blends through BL19's stored path. A procedural face on
+`Definition::Blend` whose stored read gives a round (`blend::stored_supports`, the same
+`stored` the reader uses) is torn when the face across the edge is one of its supports. No
+proof runs.
+
+### Decisions
+
+**NURBS hole faces by the certified trace, not by sampling.**
+- For: one bar for every NURBS section in scx-local. A section is held to `approx` (the `to_intersection` and `on_surface` certificates) or refused `Section { cause: Uncertified }`. The refusal still names both faces.
+- Against: it costs a trace per NURBS face whose box the new wall reaches. The pin samples points (68-136) on the wall instead.
+- Adversarial check: can a certified trace miss a meet that sampling would find? A branch missing inside the boxes would be a trace defect that every boolean would share. Sampling misses thin crossings by construction.
+
+**Edge cuts by the edge's curve where the piece cannot be met.**
+- For: the analytic path is unchanged; the fallback runs only where `intersect_curve` returns `NurbsIntersection`.
+- Against: the edge curve's hits are taken onto the piece by inversion, with a 16-tol foot test. A hit near the piece's ends could fall either side of the span.
+- Adversarial check: the cuts only split the piece for midpoint tests. A missed cut can merge two pieces of the section, one inside both faces and one outside. The merged midpoint test could then pass a meet, or refuse one. Kept at the same foot tolerance the analytic path uses for edge hits.
+- Left typed: NURBS against NURBS both ways (`EdgeCut`). No curve-curve intersector exists here to meet the two pcurves on the drafted face. That is the only certified route left, and it is Open below.
+
+**`touches_blend` follows identify, not a new tangency test.**
+- For: one reading of "a round" across scx-local (BL19). A plain NURBS face is `NotAFillet::Kind` to `identify`, so the move does not call it a blend either. No proof is added on any NURBS move path.
+- Against: an imported B-spline fillet, with no stored definition, is still moved and torn without a refusal.
+- Adversarial check: a stored blend beside a moved support was refused before too, but late and wrongly named: `replace_faces` refused it as `Unsupported(Procedural)`. It now gets `TouchesBlend { faces: [round] }` with LO6's remedy.
+
+**Drafted NURBS faces stay `NotAnalytic`.**
+- No closed-form drafted surface exists for a general NURBS wall. TA3's `DraftWall` is the route, and wiring it in is a separate row.
+
+**Sources.**
+- LO3n and LO4n (this doc) for the traced sections and their certificate.
+- Patrikalakis and Maekawa, *Shape Interrogation for CAD/CAM*, ch. 5 (the SSI-tracing behind `general::intersect`, and why a sampled meet test is not a proof).
+- Piegl and Tiller, *The NURBS Book* (the NURBS images used as truth bodies).
+- The pin's draft check (`K/offset/draft.rs`), read as reference. It samples points on the wall against the hole faces; that approach is not kept, for the reason above.
+- BL19 (research 80) for the stored-blend read.
+
+### Counts and tests
+
+Existing paths are unchanged in work. Draft's `report.work` was taken with a throwaway print, base `47034144` against this branch, on every existing draft test:
+
+| test | before | after |
+|---|---|---|
+| cone apex / cone about the pull | 4 / 4, 4 | 4 / 4, 4 |
+| pocket's empty space | 16 | 16 |
+| steeper than its hinge | 8 | 8 |
+| hole near the side | 8 | 8 |
+| drafted cylinder / pin narrows / pin against its axis | 4, 4 / 4, 4 / 4 | the same |
+| side about its line / oblique neutral plane | 8 / 8 | 8 / 8 |
+
+- **Analytic curves.** `invert_within` is `invert` for them.
+- **`traced` refactor.** It makes the same calls as before.
+- **`touches_blend`.** It adds one discriminant match per face beside a changed edge, and no proofs.
+
+New cases:
+- the NURBS-walled hole refused: 8 calls, the same as the analytic hole;
+- the oblique draft past it: 11 calls, of which replace makes 8 and the check makes 3 traces;
+- the wedge among NURBS neighbours: 8 calls.
+
+Tests (`crates/scx-local/tests/draft.rs`; the truths are in closed form):
+- `a_side_drafted_among_nurbs_neighbours_is_the_wedge`:
+  - setup: the cube with top, bottom and three sides as NURBS images of their planes (trimmed patches, pad 2), and side x = 10 drafted 5 degrees;
+  - result: V = 1000 - 500 tan 5, the wedge plane, `Solid`, a second run bit-equal;
+  - a NURBS side to be drafted is `NotAnalytic`.
+- `a_draft_through_a_nurbs_walled_hole_is_refused_naming_both`:
+  - setup: a 40 x 40 x 20 block with a square hole [36, 38] x [19, 21], its four walls NURBS images;
+  - at 30 degrees: `BreaksThrough` naming the side and a wall, with `clear` just under the named wall's truth (atan 0.1 for the near wall and the y walls, atan 0.2 for the far wall);
+  - at 5 degrees: V = 32000 - 80 - 8000 tan 5.
+- `an_oblique_draft_past_a_nurbs_walled_hole_traces_and_keeps_clear`:
+  - setup: the hole at [36, 38] x [2, 4], with the neutral plane 0.6 y + 0.8 z = 0;
+  - at tan phi = 0.08: the side's box reaches three walls, so they are traced, but none meets inside both faces; V = 30640, and the work is at least replace's + 3;
+  - at tan phi = 0.15: `BreaksThrough` naming a wall.
+- `a_nurbs_section_across_a_traced_nurbs_edge_is_refused_typed`:
+  - setup: the holed block with its top also NURBS;
+  - result: `EdgeCut` naming the side and a wall.
+- In `crates/scx-blend/tests/identify.rs`, `moving_a_support_of_a_stored_g2_round_is_refused_naming_the_round`:
+  - setup: a G2 round of radius 2 on the block's top front edge;
+  - raising the top: `TouchesBlend { faces: [round] }`;
+  - lowering the bottom: the rounded block's V + 100, `Solid`.
+
+`with_nurbs_image` moved to the shared test module (`common`), with `with_nurbs_image_over` for a patch wider than its face. No test was removed.
+
+### Open
+
+- **NURBS against NURBS edge cuts (`EdgeCut`).** Needs a certified curve-curve intersection of the two pcurves on the drafted face, or a curve-surface intersector for NURBS pairs.
+- **Patch-corner trace.** A section that ends exactly at the corner of a NURBS patch's domain is left `Unresolved` by the trace. An example is a tilted plane through the corner of an untrimmed image, as in the cube's front image at the hinge (found here and kept off the truth with trimmed patches). This is LO3n's trace, not draft's.
+- **Blends without a definition.** A NURBS face with no stored definition is not read as a round by `touches_blend`. An imported B-spline fillet is moved without a refusal (identify reads it as `Kind`).
+- **Drafting NURBS faces.** This goes through TA3's `DraftWall`.

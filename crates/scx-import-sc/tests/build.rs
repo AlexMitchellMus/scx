@@ -675,7 +675,7 @@ const ISSUE_17016: &[u8] = include_bytes!("data/issue_17016_six_section_loft_bos
 
 #[test]
 fn the_real_body_validates_and_builds() {
-    let saved = scx_import_sc::open(ISSUE_17016, &scx_import_sc::Limits::FORMAT).unwrap();
+    let saved = scx_import_sc::read(ISSUE_17016, &scx_import_sc::Limits::FORMAT).unwrap();
     saved.solid.validate().unwrap();
     let built = build_it(&saved.solid).unwrap();
     assert_eq!(built.index.faces.len(), 16);

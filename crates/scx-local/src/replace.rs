@@ -14,9 +14,10 @@
 //! 2. Every edge with a fin on `G` gets its curve from the closed-form intersection of its
 //!    two faces' new surfaces over a work box (the body's box grown by its diagonal and by how
 //!    far the faces move): closed form ([`scx_ssi::analytic::intersect`]) for two analytic
-//!    surfaces, else traced ([`scx_ssi::general::intersect`]) and held to the boolean's
-//!    bar, every branch certified within the resolution's approximation tolerance. A seam becomes the new
-//!    surface's iso line at its `u` start: a cylinder's or cone's ruling, a sphere's
+//!    surfaces where one holds, else traced ([`scx_ssi::general::intersect`]) and held to
+//!    the boolean's bar, every branch certified within the resolution's approximation
+//!    tolerance. A seam becomes the new surface's iso line at its `u` start: a cylinder's or
+//!    cone's ruling, a sphere's
 //!    meridian, a ring torus's meridian or, for the seam that runs along `u`, its parallel
 //!    at the `v` start. A pole (a collapsed edge) stays collapsed at its vertex.
 //! 3. Every vertex of an edge so changed is put where one of its edges' curves meets a
@@ -125,12 +126,8 @@ pub enum ReplaceUnsupported {
         /// The edge.
         edge: EdgeId,
     },
-    /// The pair, both analytic, has no closed-form intersection here.
-    NoClosedForm {
-        /// The edge.
-        edge: EdgeId,
-    },
-    /// The general surface intersection of a pair with a NURBS side could not answer:
+    /// The general surface intersection of a pair with a NURBS side, or of an analytic
+    /// pair with no closed form here, could not answer:
     /// its own cause, or `Uncertified` for a branch whose certificate is looser than half
     /// the zone.
     Section {
@@ -432,6 +429,17 @@ enum Placing {
     Hit,
 }
 
+/// A certified traced section ([`Work::trace`]).
+pub(crate) enum Trace {
+    /// The surfaces are one where they meet, and no branch leaves the overlap.
+    Coincident,
+    /// The branches, each certified, and the isolated points where the surfaces touch.
+    Pieces {
+        pieces: Vec<IntersectionCurve>,
+        touches: Vec<Point3>,
+    },
+}
+
 /// An edge's curve after the replacement, before its piece is chosen.
 pub(crate) enum NewCurve {
     /// The pieces of its faces' new surfaces' intersection, and whether it gave points only.
@@ -598,13 +606,18 @@ impl Work<'_, '_> {
             let vx = body.vertex(v).ok_or_else(|| absent(v.into()))?;
             touched.extend(vx.edges().map(scx_brep::Edge::id));
         }
-        // The NURBS surfaces round the change, continued past their domains.
-        let mut near: BTreeSet<FaceId> = self.new.keys().copied().collect();
+        // The kept NURBS surfaces round the change, continued past their domains. A new
+        // surface is taken over the domain it is given: its caller states where it holds (an
+        // offset's net is certified only there, research 80 `OF3n`), and a continuation
+        // guessed past it only lengthens the traces over geometry no face keeps.
+        let mut near: BTreeSet<FaceId> = BTreeSet::new();
         for &e in &touched {
             near.extend(self.around(e)?);
         }
         for f in near {
-            self.widen(f)?;
+            if !self.new.contains_key(&f) {
+                self.widen(f)?;
+            }
         }
         // How each moved vertex is placed: by the map, at a pole or seam crossing of its one
         // face, or by a curve meeting a surface.
@@ -701,9 +714,9 @@ impl Work<'_, '_> {
         })
     }
 
-    /// Continues the NURBS surface of `f` by its domain's width past each side (LO1), into
-    /// [`Work::wide`]. An extension refused leaves the surface as it is: the sections are then
-    /// cut over its own domain.
+    /// Continues the kept NURBS surface of `f` by its domain's width past each side (LO1), into
+    /// [`Work::wide`]; a new surface is never widened (research 80 `OF3n`). An extension
+    /// refused leaves the surface as it is: the sections are then cut over its own domain.
     fn widen(&mut self, f: FaceId) -> Result<(), LocalError> {
         if self.no_wide {
             return Ok(());
@@ -906,6 +919,8 @@ impl Work<'_, '_> {
         if !is_analytic(&sa) || !is_analytic(&sb) {
             return self.traced(e, (&sa, &ea), (&sb, &eb));
         }
+        // An analytic pair with no closed form here (a spiric section, say) is traced too
+        // (research 80 OF3n), held to the same bar.
         match analytic::intersect(&sa, &ea, &sb, &eb, [Accuracy::ZERO; 2], self.res) {
             Closed::Solved(Intersection::Coincident(_)) => Ok(NewCurve::Coincident),
             Closed::Solved(Intersection::Pieces { curves, points }) => {
@@ -913,25 +928,39 @@ impl Work<'_, '_> {
                 Ok(NewCurve::Pieces(curves, only_points))
             }
             Closed::Solved(_) => Ok(NewCurve::Pieces(Vec::new(), false)),
-            _ => Err(ReplaceUnsupported::NoClosedForm { edge: e }.into()),
+            _ => self.traced(e, (&sa, &ea), (&sb, &eb)),
         }
     }
 
-    /// Where a pair with a NURBS side meets, by the general method (research 73 SM6, SM7):
+    /// Where a pair with a NURBS side, or an analytic pair with no closed form, meets, by the
+    /// general method (research 73 SM6, SM7):
     /// its branches as pieces, each certified within half the zone, as the boolean's are.
     fn traced(
         &mut self,
         e: EdgeId,
+        a: (&Surface, &Extent2d),
+        b: (&Surface, &Extent2d),
+    ) -> Result<NewCurve, LocalError> {
+        match self.trace(a, b) {
+            Ok(Trace::Coincident) => Ok(NewCurve::Coincident),
+            Ok(Trace::Pieces { pieces, touches }) => {
+                let only_points = pieces.is_empty() && !touches.is_empty();
+                Ok(NewCurve::Pieces(pieces, only_points))
+            }
+            Err(SsiError::Stopped) => Err(LocalError::Stopped),
+            Err(cause) => Err(ReplaceUnsupported::Section { edge: e, cause }.into()),
+        }
+    }
+
+    /// The general method's section of `sa` and `sb` over their extents, asked for
+    /// [`TRACE_ASK`] of the approximation tolerance, every branch held to the whole of it (the
+    /// boolean's bar): a looser branch is [`SsiError::Uncertified`].
+    pub(crate) fn trace(
+        &mut self,
         (sa, ea): (&Surface, &Extent2d),
         (sb, eb): (&Surface, &Extent2d),
-    ) -> Result<NewCurve, LocalError> {
+    ) -> Result<Trace, SsiError> {
         let within = self.res.approx();
-        let section = |cause: SsiError| -> LocalError {
-            match cause {
-                SsiError::Stopped => LocalError::Stopped,
-                cause => ReplaceUnsupported::Section { edge: e, cause }.into(),
-            }
-        };
         let t = general::intersect(
             sa,
             ea,
@@ -942,10 +971,9 @@ impl Work<'_, '_> {
             within * TRACE_ASK,
             self.budget,
             self.stop,
-        )
-        .map_err(section)?;
+        )?;
         if t.branches.is_empty() && !t.coincident.is_empty() {
-            return Ok(NewCurve::Coincident);
+            return Ok(Trace::Coincident);
         }
         let mut pieces = Vec::with_capacity(t.branches.len());
         for b in t.branches {
@@ -960,7 +988,7 @@ impl Work<'_, '_> {
                     .curve
                     .point(span.min(), Approach::Above)
                     .map_or(Point3::ORIGIN, |[x, y, z]| Point3::new(x, y, z));
-                return Err(section(SsiError::Uncertified { at }));
+                return Err(SsiError::Uncertified { at });
             }
             pieces.push(IntersectionCurve {
                 curve: Curve::Nurbs(b.curve),
@@ -968,8 +996,8 @@ impl Work<'_, '_> {
                 contact: b.contact,
             });
         }
-        let only_points = pieces.is_empty() && !t.touches.is_empty();
-        Ok(NewCurve::Pieces(pieces, only_points))
+        let touches = t.touches.iter().map(|x| x.point).collect();
+        Ok(Trace::Pieces { pieces, touches })
     }
 
     /// The new iso line of seam `e` of face `f`, at the new surface's period start: a

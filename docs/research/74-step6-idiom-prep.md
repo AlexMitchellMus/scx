@@ -958,6 +958,7 @@ crate, Q2).
 | BW9 | bodyq | The query and measure map: one line per pin function of §1.3 to its scx function; port the missing ones (2-D helpers to planar) | BW2 | — | Sonnet |
 | BW10 | bodyq | Combs, principal curvatures, sheet seams, `tangent_face_chain_ordered` | BW4 | — | Sonnet |
 | BW11 | bodyq | `face_pair`, `mid_sheet`, `mid_joint`, `cylinder_wall`, `cap`, `face_surface`, `round_face`, `joint_turn` | — | — | Sonnet |
+| BW12 | bodyq | Tight boxes in closed form: conic-edge and analytic-face extremes, and a "sure box" from the vertices plus analytic extremes tried before the cell search (from the 11-30 gist review) | BW11 | — | Sonnet |
 | CF1 | check | Shared structure pass (`contract` calls it): vertex manifoldness, solid-or-sheet; `Findings`, `Finding`, `Scope` types | — | — | Sonnet |
 | CF2a | check | Certified gaps on analytic geometry (edge/face, vertex/edge, pcurve/edge), wide vertex, degeneracy; `Scope::Import` and `Stitched`; one-defect recipes at δ = 10·acc, acc, acc/10 | CF1, SU6 | — | Opus |
 | CF2b | check | Clearance: `VerticesWithinCoincidence`, `TubeNotClear` (09 §6.3) | CF1, BW2 | check → bodyq (01) | Opus |
@@ -965,6 +966,7 @@ crate, Q2).
 | CF3 | check | `FacesCross` on analytic pairs, with depth; tangent pairs to the CK3/BO7 contact classifier first; `NeedsSsi` otherwise | CF2a | check → ssi, check → bodyq (01) | Opus |
 | CF4 | check | Gaps and `FacesCross` on NURBS pairs | CF2a, CF3, SM5-SM8 | — | Opus |
 | CF6 | check | Port the truth tests of §3.4; "check never writes" bit compare over the testkit recipes | CF2a | — | Sonnet |
+| CF7 | check | `Scope::Changes`: the contract checks only the records a feature touched plus their neighbours (from `touched.rs`), with the outward test done by the change's signed volume; features call it instead of the whole-body check, and a full check stays available (from the 11-30 gist review) | CF2a, FE1 | — | Opus |
 | ST1 | stitch | Crate; `stitch` signature and `Done<StitchReport>` with n-operand lineage; vertex identification by rows 108/186 over a spatial index | — | stitch → bodyq | Opus |
 | ST2 | stitch | Edge pairing by certified Hausdorff (port `bounds.rs`), heap acceptance, budget share per edge, ambiguity left open; splits | ST1, SU6 | — | Opus |
 | ST3 | stitch | Orientation: parity; outward by MA4 `volume_sign`; nesting by `classify_point` (analytic now; NURBS after step 5's ray against NURBS); `Want::Solid` refusal | ST2 | stitch → mass (§11 row 2) | Opus |
@@ -990,6 +992,7 @@ crate, Q2).
 | CO2 | testkit | The conformance generator and truths; licence checks for dan335, cadmpeg and the six kernel-cases truths (in progress) | — | — | Sonnet |
 | CO3 | bench | Perf rows, before and after: `check` at each scope against the Boolean on the slice's cases; `Full` against `Import` on the gate sample; stitch on exploded recipes; STEP read per file; drawing time | CF2a, ST3, SP2, HL2 | — | Sonnet |
 | CO4 | bench | The MFCAD gate: verify the model count, fix and hash a sample of up to 1,000 parts, manifest in `crates/scx-bench` | — | — | Sonnet |
+| CO5 | bench | brep-bench as a corpus: check its licence against the permissive-only corpus bar; if it passes, import its cases with truths into the bench and report built/refused/wrong per case beside the pin (from the 11-30 gist review) | CO1 | — | Sonnet |
 
 ### 8.1 Graph and critical path
 
@@ -11535,3 +11538,90 @@ No test removed or weakened.
   gap for conic and line pairs would make those exact too.
 - Plate-12 after the fix (90 ms) was not profiled further; it is 26x under the pin.
 
+
+## 73. BW12 as built (11-30)
+
+`scx-bodyq/src/tight.rs` finds tight boxes by a monotone-cell search; only the sphere's interior
+extreme was closed form (§55c). Now the closed forms come first.
+
+### 73.1 What changed
+
+- **Conic edges.** A line, circle or ellipse edge is boxed from its ends and, for a conic, the one
+  interior peak: a coordinate is `c + p cos t + q sin t`, largest at `t = atan2(q, p)` where it is
+  `c + hypot(p, q)` (negated for the low side). The peak counts when its parameter, taken mod
+  `2 pi`, falls in the edge's interval, within 1e-9 rad (the overshoot is then under `r * 1e-18`,
+  below rounding); the value is an `Ivl` enclosure rounded up by 4 ulps. No cell is charged.
+  Parabola, hyperbola and NURBS edges keep the search.
+- **Analytic faces.** `interior(face, axis, sign)` says what the surface adds beyond the boundary:
+  plane and cylinder, nothing (a cylinder's extreme, where its axis is square to the coordinate, is
+  a whole generator line, which a face holding any of it leaves by its boundary at the same value);
+  cone, its apex (the other flat generator is the cylinder argument), decided by `contains_uv` of
+  `(u, apex v)` and skipped when the apex is not above the edges; sphere, as §55c; ring torus, the
+  one local largest `c_a + R rho + r`, `rho = hypot(x_a, y_a)`, at the tube circle's point along the
+  axis's shadow plus the minor radius along the axis (a whole circle when the axis is the torus's
+  own; one test point decides it, since a face that holds none of the circle but meets it leaves
+  by its boundary there). The other three critical points of a torus coordinate are two saddles and
+  the smallest, so they bound nothing. A horn torus, NURBS and procedural faces keep the cell
+  search, as does any case where the region test answers `Near` or `None`.
+- The "sure box" is this order inside `face_search`: boundary from the edges' closed forms, then
+  the surface's closed form per side; the loose-box cap and `interior_max` run only for a side that
+  stays undecided (so `face.bounding_box()` is no longer asked six times for an analytic face).
+
+### 73.2 Decisions
+
+| Choice | For | Against |
+|---|---|---|
+| Closed form per edge and per face side, search as fallback | Exact where it applies; the search stays the net for NURBS and every undecided case | Two paths to keep equal (the existing NURBS tests and the new truth tests hold both) |
+| Cylinder has no interior candidate | Exact argument (generator line meets the boundary); saves a region test | Rests on the face being bounded, which every finished face is |
+| Torus circle case decided by one test point | Axis-aligned tori (the common case) cost no cell | `Near` at that point falls back to the search, as designed |
+| No new counters in the repo | Brief: side-channel counts only | Counts below came from a throwaway test |
+
+Adversarial check: the first torus truth test sampled `Surface::point` over uv rectangle divided
+by `2 pi` and found the box cutting the samples. The fault was the test: a torus's uv is the
+rational arc parameter of its NURBS form, proportional to the angle only at quarter turns, so the
+samples were not the face's points. Truth is now sampled from the closed form in angles. Sources:
+Patrikalakis-Maekawa (extreme points of a surface along a direction = normal parallel to it),
+Morse count on the torus (one maximum, two saddles, one minimum), the pin for the sphere's §55c.
+
+### 73.3 Work (cells charged, `tight_box_charged` over every face and wire; unlimited budget)
+
+| body | before | after |
+|---|---:|---:|
+| block 3 | 1296 | 0 |
+| cylinder 6 | 948 | 0 |
+| cone 6 | 586 | 0 |
+| sphere 6 | 1192 | 0 |
+| torus 4x4 | 5068 | 0 |
+| holed 4 | 396 | 0 |
+| made cylinder | 534 | 0 |
+| made cone / to apex | 550 / 286 | 0 / 0 |
+| made torus / cut torus | 272 / 925 | 0 / 0 |
+| made sphere / cut sphere | 38 / 318 | 0 / 0 |
+| made bowl | 556 | 0 |
+| NURBS wire quarter circle | 18 | 18 |
+| NURBS wire cubic | 216 | 216 |
+
+Boxes equal the old ones to within the old tolerance on every body; most are tighter (the search
+overshot by up to its tolerance), e.g. made cylinder x: 2.0000100000000107 to 2.0000100000000045.
+The sphere's z sides are 2e-15 wider than the search's (the 4-ulp widening), still certified.
+
+### 73.4 Tests
+
+New in `tests/tight_box.rs`: a cylinder arc face, a torus quarter whose interior holds the `+z`
+circle, a tilted torus patch (three uv windows, against samples), a trimmed sphere cap, a tilted
+ellipse edge (both senses, five intervals, against 200k samples), and the made analytic bodies; each
+asserts zero work. One test changed: `a_hit_equals_the_fill_and_charges_the_same_work` used a
+torus body to get a nonzero work to compare; it now uses the NURBS ramp for that and keeps a
+closed-form torus block checking that cold and warm are bit-equal with zero work. Nothing else
+weakened; all 380 `scx-bodyq` tests pass.
+
+### 73.5 Checks
+
+fmt clean; clippy `-p scx-bodyq --all-targets -D warnings` clean; nextest `-p scx-bodyq` 380 passed;
+`xtask lint` passed.
+
+### 73.6 Open
+
+- A cone face holding its apex in the interior with the apex above the edges reaches the `Near`
+  case at the pole's uv and falls back to the search (correct, not fast).
+- Parabola and hyperbola edges still search.

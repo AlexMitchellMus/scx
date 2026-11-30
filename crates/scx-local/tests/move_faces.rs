@@ -10,7 +10,7 @@ mod common;
 
 use core::f64::consts::PI;
 
-use common::{class, doc, mm, plain, with_cx};
+use common::{class, doc, mm, plain, with_cx, with_nurbs_image};
 use scx_brep::op::Done;
 use scx_brep::{Brep, FaceId};
 use scx_check::Class;
@@ -479,36 +479,6 @@ fn bad_calls_are_refused() {
     ] {
         assert_eq!(refused(mv(&m.body, &[top], by)), MoveRefusal::NotFinite);
     }
-}
-
-/// `body` with face `f`'s surface (a plane, cylinder or other kind with a NURBS image) given
-/// as that image over exactly the box its edges' ends span, its pcurves fitted.
-fn with_nurbs_image(body: &Brep, f: FaceId) -> Brep {
-    use scx_num::extent1d::Extent1d;
-    use scx_num::extent2d::Extent2d;
-    let face = body.face(f).unwrap();
-    let s = face.surface().clone();
-    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-    let uvs: Vec<_> = face
-        .uses()
-        .map(|u| {
-            s.invert(u.start().point(), None, None, &mut budget, &stop)
-                .unwrap()
-                .foot()
-                .at
-        })
-        .collect();
-    let over = Extent2d::from_intervals(
-        Extent1d::hull(uvs.iter().map(|q| q.x)).unwrap(),
-        Extent1d::hull(uvs.iter().map(|q| q.y)).unwrap(),
-    );
-    let n = Surface::Nurbs(std::sync::Arc::new(s.to_nurbs(&over).unwrap()));
-    let doc = doc();
-    let mut d = body.edit();
-    d.face_mut(f).unwrap().surface = n;
-    d.write_pcurves_fitting(f, &doc, &mut budget, &stop)
-        .unwrap();
-    d.finish(&doc).map_err(|u| u.cause).unwrap().0
 }
 
 #[test]

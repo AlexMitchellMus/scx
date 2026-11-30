@@ -86,7 +86,9 @@ fn pcurve_domain(c: &crate::record::Curve2) -> Option<[f64; 2]> {
     Some([*k.get(degree)?, *k.get(count)?])
 }
 
-pub(super) fn check(b: &Brep) -> R {
+/// `regions`: whether each shell must sit in the regions its closure gives (a sheets build,
+/// which ignores regions, asks not).
+pub(super) fn check(b: &Brep, regions: bool) -> R {
     // Regions and shells: which regions list each shell, and as whose outer shell.
     let mut listed = vec![0u32; b.shells.len()];
     let mut outer_of = vec![0u32; b.shells.len()];
@@ -263,7 +265,7 @@ pub(super) fn check(b: &Brep) -> R {
         } else {
             listed == 1 && outer == 0
         };
-        if !ok {
+        if regions && !ok {
             return fail(Site::Shell(index(s)?), C::ShellRegions { closed });
         }
     }
