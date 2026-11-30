@@ -8,19 +8,33 @@
 //! vertical edge at each vertex. A line's wall is a plane, an arc's or a circle's a cylinder
 //! about the vertical through its centre, convex (`Forward`) for a counter-clockwise arc and
 //! concave for a clockwise one, so that every wall's front faces away from the solid.
+//!
+//! An ellipse arc or a cubic (research 72 MK18) is the exact NURBS curve it is: a cubic its
+//! Bézier over `[0, 1]`, an ellipse arc rational quadratic pieces over `[0, n]`, each at most
+//! a quarter of its parameter. Its rims are that curve placed at each height, and its wall
+//! the surface of linear extrusion of the curve along the z axis, `S(u, v) = G(u) + v z`,
+//! written as the exact NURBS surface it is: the curve's knots in `u`, degree 1 in `v` over
+//! the heights, its net the curve's control points at each height (so its `v = lo, hi` iso
+//! curves are the rims to the bit, and two runs give records `Brep::same_content` can
+//! compare: a procedural surface compares by address). Every pcurve on it is a line: the
+//! rims `v` constant, the uprights `u` constant.
+//! Its front, `S_u x S_v`, is right of the direction of travel, as every other wall's.
 
-use core::f64::consts::TAU;
+use core::f64::consts::{FRAC_PI_2, TAU};
+use std::sync::Arc;
 
-use scx_brep::{Document, EdgeId, FaceId, VertexId};
-use scx_curve::{Circle, Curve};
+use scx_brep::{Document, EdgeId, EdgeUse, FaceId, LoopRecord, UseGeom, VertexId};
+use scx_curve::{Circle, Curve, Curve2, Line2};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::{KnotVector, NurbsCurve};
+use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_planar::{LoopId, Region, Segment, SegmentRef};
-use scx_surface::{Cylinder, Plane, Surface};
+use scx_surface::{Cylinder, Plane, Surface, SurfaceError};
 
 use crate::Made;
 use crate::assembly::Assembly;
@@ -65,7 +79,8 @@ pub struct ExtrudeFaces {
 /// - [`Refusal::Resolution`] when the region was built at a resolution other than `doc`'s.
 /// - [`Refusal::Span`] when a height is not finite or they are not more than the
 ///   resolution apart.
-/// - [`Unsupported::Segment`] for a segment kind other than a line, an arc or a circle.
+/// - [`Unsupported::Segment`] for a segment kind other than a line, an arc, a circle, an
+///   ellipse arc or a cubic.
 /// - A [`Defect`] when the body does not finish, or [`MakeError::Full`].
 ///
 /// A profile the planar layer refuses never reaches here: `Region::new`'s error converts to
@@ -249,6 +264,19 @@ fn ring(
         .zip(&uprights_next)
         .enumerate()
     {
+        if s.is_general() {
+            let face = general_wall(
+                asm,
+                place,
+                s,
+                [lo, hi],
+                [b, t],
+                [(here, up), (there, up_next)],
+                at(i),
+            )?;
+            walls.push(face);
+            continue;
+        }
         let surface = wall(place, s, lo, at(i))?;
         // Seen from the front: along the bottom, up at the segment's end, back along the
         // top, down at its start.
@@ -333,8 +361,154 @@ pub(crate) fn rim(
             let turn = Extent1d::new(0.0, TAU).ok_or(MakeError::Defect(Defect::Interval))?;
             Ok((asm.edge(Curve::Circle(circle), turn, [from, from])?, sense))
         }
+        Segment::Ellipse { .. } | Segment::Cubic { .. } => {
+            let c = general_curve(place, s, z, at)?;
+            let along = c.domain();
+            Ok((
+                asm.edge(Curve::Nurbs(Arc::new(c)), along, [from, to])?,
+                Sense::Forward,
+            ))
+        }
         _ => Err(MakeError::Unsupported(Unsupported::Segment(at))),
     }
+}
+
+/// An ellipse arc or a cubic placed at height `z` as the exact NURBS curve it is, running
+/// the way the segment runs: a cubic as its Bézier over `[0, 1]`; an ellipse arc as `n`
+/// rational quadratic pieces over `[0, n]`, each a `n`-th of its sweep and at most a quarter
+/// turn of its parameter, the weight of each middle point `cos` of half the piece's sweep.
+fn general_curve(
+    place: &Place,
+    s: &Segment,
+    z: f64,
+    at: SegmentRef,
+) -> Result<NurbsCurve<3>, MakeError> {
+    let lift = |p: Point2| place.at(p, z).to_array();
+    let (knots, pts, weights, degree) = match *s {
+        Segment::Cubic { start, c1, c2, end } => (
+            vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+            vec![lift(start), lift(c1), lift(c2), lift(end)],
+            None,
+            3,
+        ),
+        Segment::Ellipse {
+            centre,
+            major,
+            ratio,
+            ..
+        } => {
+            let (phi0, sweep) = s
+                .ellipse_angles()
+                .ok_or(MakeError::Unsupported(Unsupported::Segment(at)))?;
+            let minor = Vec2::new(-major.y * ratio, major.x * ratio);
+            let on = |phi: f64, scale: f64| {
+                let (sn, cs) = fmath::sin_cos(phi);
+                Point2::new(
+                    centre.x + scale * (major.x * cs + minor.x * sn),
+                    centre.y + scale * (major.y * cs + minor.y * sn),
+                )
+            };
+            let n = (sweep.abs() / FRAC_PI_2).ceil().max(1.0);
+            // At most four pieces: the sweep is within a turn.
+            let pieces = n as usize;
+            let step = sweep / n;
+            let w = fmath::cos(0.5 * step);
+            let mut knots = Vec::with_capacity(2 * pieces + 4);
+            knots.extend([0.0; 3]);
+            let mut pts = Vec::with_capacity(2 * pieces + 1);
+            pts.push(lift(on(phi0, 1.0)));
+            let mut weights = Vec::with_capacity(2 * pieces + 1);
+            weights.push(1.0);
+            for i in 0..pieces {
+                let a = phi0 + step * i as f64;
+                pts.push(lift(on(a + 0.5 * step, 1.0 / w)));
+                pts.push(lift(on(a + step, 1.0)));
+                weights.extend([w, 1.0]);
+                let k = (i + 1) as f64;
+                if i + 1 == pieces {
+                    knots.extend([k; 3]);
+                } else {
+                    knots.extend([k; 2]);
+                }
+            }
+            (knots, pts, Some(weights), 2)
+        }
+        _ => return Err(MakeError::Unsupported(Unsupported::Segment(at))),
+    };
+    let k = KnotVector::new(degree, knots).map_err(scx_curve::CurveError::Nurbs)?;
+    Ok(NurbsCurve::new(k, pts, weights).map_err(scx_curve::CurveError::Nurbs)?)
+}
+
+/// The wall of an ellipse arc or a cubic between `[lo, hi]`: the linear extrusion of its
+/// curve, with the face's one loop written with its pcurves. `rims` are the uses along the
+/// segment at the bottom and the top (each forward along its NURBS edge), `seams` the
+/// uprights at the segment's start and end as the uses from bottom to top.
+fn general_wall(
+    asm: &mut Assembly<'_>,
+    place: &Place,
+    s: &Segment,
+    [lo, hi]: [f64; 2],
+    [bottom, top]: [(EdgeId, Sense); 2],
+    [start, end]: [(EdgeId, Sense); 2],
+    at: SegmentRef,
+) -> Result<FaceId, MakeError> {
+    let (bot, tip) = (
+        general_curve(place, s, lo, at)?,
+        general_curve(place, s, hi, at)?,
+    );
+    let along = bot.domain();
+    let (u0, u1) = (along.min(), along.max());
+    // The ruled net: row `i` the control point `i` at the bottom then at the top, the same
+    // numbers as the rims', so the surface's `v = lo, hi` iso curves are the rims to the bit.
+    let rows = bot.points().len();
+    let mut points = Vec::with_capacity(2 * rows);
+    for (p, q) in bot.points().iter().zip(tip.points()) {
+        points.extend([*p, *q]);
+    }
+    let nurbs = |e| SurfaceError::Nurbs(e);
+    let weights = match bot.weights() {
+        Some(w) => {
+            let w: Vec<f64> = w.iter().flat_map(|&w| [w, w]).collect();
+            Some(Net::new(rows, 2, w).map_err(nurbs)?)
+        }
+        None => None,
+    };
+    let v = KnotVector::new(1, vec![lo, lo, hi, hi]).map_err(scx_curve::CurveError::Nurbs)?;
+    let net = Net::new(rows, 2, points).map_err(nurbs)?;
+    let surface = NurbsSurface::new(bot.knot_vector().clone(), v, net, weights).map_err(nurbs)?;
+    let pcurve = |e: EdgeId, sense: Sense, from: Point2, dir: Vec2, interval: Extent1d| {
+        Ok::<_, MakeError>(EdgeUse::new(
+            e,
+            sense,
+            UseGeom::Pcurve {
+                curve: Curve2::Line(Line2::new(from, dir)?),
+                interval,
+            },
+        ))
+    };
+    let unit = Extent1d::new(0.0, 1.0).ok_or(MakeError::Defect(Defect::Interval))?;
+    // An upright's line runs over `[0, 1]` from its lower vertex id to its higher: up when
+    // the use from bottom to top is forward.
+    let seam = |(e, up): (EdgeId, Sense), u: f64, sense: Sense| {
+        if up == Sense::Forward {
+            pcurve(e, sense, Point2::new(u, lo), Vec2::new(0.0, hi - lo), unit)
+        } else {
+            pcurve(e, sense, Point2::new(u, hi), Vec2::new(0.0, lo - hi), unit)
+        }
+    };
+    let flat = Vec2::new(1.0, 0.0);
+    // Seen from the front: along the bottom, up at the end, back along the top, down at the
+    // start; in uv, counter-clockwise round `[u0, u1] x [lo, hi]`.
+    let uses = vec![
+        pcurve(bottom.0, bottom.1, Point2::new(0.0, lo), flat, along)?,
+        seam(end, u1, end.1)?,
+        pcurve(top.0, top.1.reversed(), Point2::new(0.0, hi), flat, along)?,
+        seam(start, u0, start.1.reversed())?,
+    ];
+    asm.face_records(
+        Surface::Nurbs(Arc::new(surface)),
+        vec![LoopRecord::new(uses)],
+    )
 }
 
 /// The wall surface of `s`, its front away from the solid: right of the direction of
