@@ -3577,3 +3577,110 @@ bore rows (the pin's face-area and ray-hit asserts are not repeated; volume, val
 profile; scx cuts a ring by a half space, so its cylinder seams sit where the frame puts them, not at the pin's four
 framings by mirror), and `a_traced_cut_flush...` (the pin's records carry 3.756e-11 of sketch noise that the closed form
 states as a number).
+
+## 33. TP-curve-c as built (11-30)
+
+Fourth part of TP-curve, after §13, §19 and §22: the kind files of the pin's `curve/` whose 56 §3.5 home is
+`scx-curve`. Branch `tp-curve-c`, 11-30. The section number is fixed by the task line. A clean sub-slice, cut
+short by the 11-30 priority change (new functionality before test porting, 04 §1); the rest of the task line is in
+the Open list.
+
+**Slice.** 66 G rows in 11 pin files, all homed in `scx-curve` by 56 §3.5: `from_parameters/tests` (17), `proximity`
+(10), `path` (8), `offset_curve` (7), `plane_of` (6), `curve_cache` (5), `blend` (4), `native_affine` (3), `stretch` (3),
+`arc_of` (2), `line` (1). One mis-sorted D row in the same files was corrected (below). Every pin body was read (the 17
+`from_parameters` rows to their heads, which fix the record form under test), and every scx test cited was read
+before the verdict was written (83 §5).
+
+**Counts (MEASURED).**
+
+| | G | P | C-truth | D | N |
+|---|---:|---:|---:|---:|---:|
+| the 66 rows, before | 66 | 0 | 0 | 0 | 0 |
+| the 66 rows, after | 0 | 4 | 2 | 11 | 49 |
+| whole inventory, before and after (before merging main) | 3,353 to 3,287 | 1,774 to 1,778 | 429 to 431 | 3,527 to 3,537 | 5,025 to 5,075 |
+| G rows under `src/curve/`, before and after | 108 | | | | 42 |
+
+(The D and N totals include `stretch.rs::the_pivot_stays_the_handle_moves_whole_and_halfway_moves_half`, D to N.)
+
+**Where the rows went.**
+- *N (49).*
+  - The curve records (19: `from_parameters/tests` 17, `arc_of` 2). solidcore's flat edge record to and from a
+    kernel curve, with conic angles in degrees. 56 §3.5 (the B3 ruling) put them in `scx-curve`, but `scx-record`
+    reads only its own exact form and solidcore's records go to the step-11 helper `scx-import-sc` (01 §1.2; 04
+    11-27), which is not built. The degree handling itself is D whenever that helper is built (radians, 63 X11).
+  - Proximity (10): `Curve::proved_near` and `proved_together`, a certified run-together of two curves over intervals
+    (the proof that two curves are one edge). Not built, with the curve-curve query area of §22; no task row.
+  - `plane_of` (6): the certified plane of a set of curves within a tolerance. Not built, no task row.
+    `scx-surface/src/one_plane.rs` bounds a plane piece against another plane, which is a different query.
+  - The offset curve kind (6): `SmOffsetCurve`, a planar offset along `C' x N`. 56 §3.5 puts it in `scx-curve` over
+    C10's `Procedural` mechanism. It is not in the `Curve` enum and has no task row.
+  - The blend curve (4): one Bezier of least degree meeting two curve ends at G0, G1 or G2 (Farin, *Curves and
+    Surfaces for CAGD*, geometric continuity). Curve joins (`join_with`, S5) belong to `scx-curve`; not built, no row.
+  - Stretch (3, plus the corrected row): control-point stretch with a falloff and a pivot. Not built, and curve
+    control-point editing has no task row. The fourth row was D citing caches (01 §3), which is not what its body
+    tests (a pivot and a handle), so it is N like the others.
+  - `native_affine::exact_trim_products_refuse_an_out_of_range_product`: a helper of the projected-pair solve,
+    the absent area of §22.
+- *D (11).* `curve_cache` (4: `SmCurveCache` is not ported, caches removed per 01 §3, §6.3, no Hermite kind per 01
+  §7.3, an edge's tight search is by enclosures in `scx-bodyq/src/tight.rs`); `path` (5: the pin's straight and
+  circular recognition and its "a closed path is not segments" verdict are gone, because a sweep path is one
+  `frames::Path` of typed pieces with corners by the G1 rule, 75 MK7a §13.7, and closed paths are valid);
+  `native_affine::affine_point_enclosure_uses_actual_right_value_at_a_jump` (a curve with a jump cannot be
+  built: `NurbsCurve::new` refuses a break); `offset_curve::huge_derivative_orders_are_rejected` (a derivative order
+  past the bound is typed away, §13, §22).
+- *C-truth (2).* `line::tessellate_rejects_unallocatable_segment_counts` is checked by
+  `scx-tess/src/edge.rs::a_count_past_the_index_space_is_refused`, and `curve_cache::split_segment_halves` by
+  `scx-nurbs/tests/truth_tv14.rs::the_two_pieces_of_a_split_are_the_curve_on_each_side`.
+- *P (4).* The new tests below: three path rows and the line's interval jet.
+
+**Tests added (5, all pass).**
+- `scx-make/tests/frames_path_tp.rs` (4), against closed forms on `frames::Path`:
+  - a line into a tangent quarter arc is one smooth path of length `2 + pi/2` that turns its tangent by `pi/2`, with
+    its joint at the fraction `2 / (2 + pi/2)`; the same arc about `-z` doubles back;
+  - a kink between lines is one corner of `pi/2`; an arc of no run is refused; an arc that meets the line but turns
+    back doubles back; a run past a whole turn is an arc;
+  - two half circles about one axis make one closed path with no corner, length `2 pi r` and tangent turn `2 pi`;
+  - a square's four sides close with three right-angle corners and length 8, and three sides do not close.
+- `scx-curve/tests/kinds_tp.rs` (+1): a line's `Ivl` jet holds the exact point `o + d t` (dyadic data, so the value is
+  exact) and the direction, a reversed line's jet at `-t` holds the same point and `-d`, the second derivative is
+  zero, and a parameter interval holds the line over it.
+
+**Bugs found: none.** Library code is unchanged, so no work is added (tests only).
+
+**Decisions (JUDGED, for review).**
+- *The pin's path tests are judged on `frames::Path`, not dropped whole.* For: the behaviour that survives (tangent
+  joints, doubling back, closure, lengths) is the path's, and closed forms state it. Against: the pin's
+  `path_as_segments` said `Not` for a kink and a closed loop, and `Path` says yes to both, so two rows read as
+  "ported" check a different answer. Those two are marked D (closed path) or say so in the citation (the kink).
+- *Records are N, not D.* For: solidcore's records will be read by `scx-import-sc` (01 §1.2), and these rows (the
+  trim mapping, a form past a whole turn, the five-quarter grid) are the edge cases that helper must handle. Against:
+  56 §3.5 homed them in `scx-curve`, which the 04 11-27 row superseded; a reader of 56 alone will look there.
+- *Unbuilt `scx-curve` areas (proximity, `plane_of`, offset kind, blend curve, stretch) are N with "no task row".*
+  For: as §13, §19 and §22 ruled for absent helpers. Against: proximity is what the merge of coincident edges
+  needs for a certified answer, which the pin's 30-sample `FindCoincidentEdge` lacks; it may deserve a row before
+  the other four.
+
+Sources: Farin (*Curves and Surfaces for CAGD*, geometric continuity) for the blend rows, the frames closed forms of
+75 §13.7, and the pin for its test bodies. The verdicts here need no new algorithm, so no other kernel was consulted.
+
+**Spot-check (15 re-read after writing: the four path rows above with tests, `a_closed_path_is_not_segments`,
+`native_line_jets_follow_stored_mapping`, `affine_point_enclosure_uses_actual_right_value_at_a_jump`,
+`needs_a_tolerance`, `spans_cover_the_interval`, `bad_circles_and_intervals_are_refused`, `parallel_normal_fails`,
+`bad_picks_are_refused`, `a_trim_runs_over_its_edges_kernel_interval`, `tessellate_rejects_unallocatable_segment_counts`,
+`split_segment_halves`).** All 15 stood. Looser than the rest: `tessellate_rejects_unallocatable_segment_counts`
+(the pin refuses a caller's `u64::MAX` segment count; scx takes no count from a caller, its least count is 2 or 3,
+and it refuses a count past the index space found from the tolerance, so the same refusal is reached another way),
+and `segments_that_kink_part_or_turn_backwards_do_not_join` (P for the refusals; the kink is a corner by design).
+
+**Open (for TP-curve-d, or a task row).**
+- `curve/` rows still G (42): `step_edge` (10; the STEP edge interval from vertices, now in `scx-step/src/build.rs`,
+  compare with `scx-step/tests/analytic.rs`), `spline_projection` (11), `fit_projection` (6), `conic_projection` (4)
+  (all to `scx-planar` by 56 §3.4), `crv_in_volume` (7; `scx-surface/src/volume_map/curve`, many rows are the object's
+  breaks cache), `geodesic_offset` (2; no geodesic offset in scx, likely N), and the 2 turning rows of §22.
+- `solidcore/tests/wr_647_concentric_arcs_nearest_point.rs` (19 G).
+- The 3 fitting G rows of §29 (`eval/folded.rs::a_folded_pcurve_turns_with_its_edge_at_a_joint`,
+  `eval/pcurve_tests.rs::a_spline_edge_ending_on_a_closed_forms_seam_gets_the_segment_between_its_ends`,
+  `eval/pcurve_tests.rs::an_edge_is_fitted_to_its_own_tolerance`).
+- The tight box past a multi-span curve's domain (§22's bug): not investigated, still `#[ignore]`d in
+  `scx-bodyq/tests/tight_turning_tp.rs`.
+- A task row for proximity (certified coincident edges), the largest unbuilt area found here.
