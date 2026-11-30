@@ -1019,6 +1019,17 @@ crate, Q2).
 | CO23 | brep | `Draft::finish` accepts an inside-out closed NURBS solid: check orientation of closed shells by a certified inward test (74 §98) | CO21 | — | Sonnet |
 | CO10d | bench | brep-bench recipes, slice 4: edit (53), draft (15), sweep (15), loft (7); a case whose operation scx lacks is refused by name, never skipped silently (74 §101) | CO10c | — | Sonnet |
 | CO10e | bench | brep-bench recipes, slice 5: swept (96) (74 §102) | CO10c | — | Sonnet |
+| CO24 | make | A screw motion in `sweep_solid` (21 bbench swept cases refused `Unsupported/Screw`, 74 §102) | CO10e | — | Opus |
+| CO25 | make | Turning spheres, cones and tori in `sweep_solid` (18 cases `Unsupported/Turned`) and the torus slide (7 `Unsupported/Surface`) | CO10e | — | Opus |
+| CO26 | make | A general-motion sweep: curve carry, composed turn and slide, envelope, tumble, oblique arc (12 cases) | CO24 | — | Opus |
+| CO27 | bench | Recipe constructors the swept group lacks: triaxial ellipsoid, rounded block, drafted bar as a polyhedron (3 cases) | CO10e | — | Sonnet |
+| CO28 | local | `delete_faces` where both neighbours of the gap are one surface (grooves, notches, slots, flats, keyways), and the ball and torus corner rounds (the `GapDoesNotClose` block, 74 §101) | CO10d | — | Opus |
+| CO29 | local | Wrong answer: `edit/holes-widened-until-merged` (dV 9.2e-3): trim each wall inside the other hole, or refuse by name | CO10d | — | Opus |
+| CO30 | local | Draft that consumes a face (arms-close, hip roof) | CO10d | — | Opus |
+| CO31 | make | Sweep of a helix piece, a round corner style and a scaled section | CO10d | — | Opus |
+| CO32 | make | Wrong answers: loft square-to-octagon (dV 3.1e-2) and square-to-round (two cases, 3.6e-2); find whether pairing or skin is at fault; then loft to a point and spiral rails | CO10d | — | Opus |
+| CO33 | boolean | Boolean of a lofted or screwed NURBS wall (`coil`, `hollow-reducer`) | CO10d | — | Opus |
+| CO34 | bench | Recipe layer: the seamed base the three `*-turned-*` edit cases need | CO10d | — | Sonnet |
 | MR1 | test | Result-relation checks wherever they add value (Brett, 11-30): a shared harness in `scx-testkit` for the relations in 02 §5 and 69 §6 P5 (rigid move, mirror and uniform scale give the moved result with volume x s^3 and area x s^2; inclusion-exclusion, idempotence and cut-then-join; offset volume growing by area to first order; save and load, import and export round trips; a split then a stitch restoring the body; a 1e-9 jitter changing volume continuously), applied beyond BO10's Boolean algebra to blend, offset, sweep, stitch and import, and to every truthed brep-bench and fillets-corpus case as transformed variants; a failure is a KNOWN entry with its cause and a row, never a weakened tolerance | BO10, CO5 | — | Opus |
 | MR1a | offset | thicken is equivariant under a mirror: a sheet records its side (or thicken names it by a point) (74 §80.5) | MR1 | — | Sonnet |
 | MR1b | offset | convexity along an edge whose faces are tangent at its ends decided from its interior (rounded L, Join::Round Convexity) (74 §80.5) | MR1 | — | Opus |
@@ -13504,3 +13515,151 @@ Three constructors the offset group's bases lacked, in `scx-make`, and the two m
 **Checks.** `cargo fmt --check`, `clippy -p scx-make -p scx-bench --all-targets -D warnings`, nextest of all of `scx-make` (373 / 373), `xtask lint`, difftest groups `t_local` and `t_slice` (which build with `block` and `revolve`): see the tails in the hand-back.
 
 **Open.** Offset of a NURBS face through its poles (CO19/CO20's file) and of a procedural revolution (`Unsupported/Kind`, three cases now: the oblate spheroid and both cavity offsets); a cavity of an extruded or swept region, and several cavities in one body; faces with holes in `polyhedron`; a NURBS solid of more than one face or with a non-point end; the polyhedron's self-intersection check.
+
+## 101. CO10d as built (11-30)
+
+Recipes for the edit (53), draft (15), sweep (15) and loft (7) groups in `examples/bbench`, in `benches/common/edit_cases.rs` (the shell and offset slices' pattern: a case becomes a plan, both sides run on a 120 s thread, truth is the manifest's, a refusal keeps its name). Recipes only: no library source changed; `scx-bench` gains the `scx-local` dependency, and `shell_cases.rs` makes `scx_cut` and `pin_cut` `pub`.
+
+**Recipes.** A base from the description (a closed (rho, z) profile turned about z, with `rounded()` corners or arcs placed from the description's own numbers; a prism; a Boolean step; or a `blend_cases` plan where the round is the point: block edges, hole rims, the rim chain), the faces named by a point on each (or "every face that is not a plane" for rounds), then:
+- edit: `scx_local::delete_faces` (45 cases), `move_faces` with `Translate` (top face, riser, top with its round) or `Offset(-d)` (the two hole-widening cases). The pin has no delete-with-heal in `solidcore-ops` (`remove_faces` leaves a sheet), so edit runs scx only, except the two wall offsets, which run the pin's `offset_faces`.
+- draft: `scx_local::draft_faces` and the pin's `draft`, about the plane z = z0, pull +z (the parted cylinder drafts its lower half with pull -z; `box-outward` is the negative angle). The parted cylinder's side is two faces by a split profile.
+- sweep and loft: `scx_make::sweep` (plain, mitered by the path), `revolve` (a hollow square turned a quarter), `screw`, `loft`, `loft_rails` (four Bezier guides), scx only. A Boolean of two made bodies is named `boolean:`, never `base:`. A case that needs an operation scx lacks runs as a named refusal `Lacks:<what>`, never skipped.
+
+No recipe (3, `Lookup::No`): `domed-post-cap-turned-rounds-deleted`, `double-frustum-turned-rounds-deleted`, `turned-post-cone-turned-rounds-deleted`: the base is a union of a turned part and a blend whose rim and round are two edges and two faces; a turned profile makes one face, so the plain sibling cases stand for them.
+
+**Counts** (release; scx built / refused / wrong; pin the same where it runs):
+
+| group | cases | no recipe | scx | pin |
+|---|---|---|---|---|
+| edit | 53 | 3 | 27 / 22 / 1 | 1 / 1 / 0 (2 cases run) |
+| draft | 15 | 0 | 12 / 3 / 0 | 12 / 3 / 0 |
+| sweep | 15 | 0 | 8 / 7 / 0 | not run |
+| loft | 7 | 0 | 1 / 3 / 3 | not run |
+
+scx built: edit 27 (the plain rounds and bevels of prisms and turned solids, boss, hole, step, riser and top moves, both of `hole-widened`), draft 12 (every box, the boss, the tapered hole, the pocket, both rounded sides, the parted cylinder), sweep 8 (circle and square along an arc, 350 degrees too; duct elbow; mitered elbow, picture frame and pipe; twisted duct), loft 1 (slab on four guides). The draft pin agrees case for case: the three arms-close drafts are `OffsetRefused` for the pin and `Replace/GapDoesNotClose` for scx.
+
+**scx wrong (4), each a body the gate does not catch.**
+1. `edit/holes-widened-until-merged` (dV 9.2e-3, dA 2.6e-2): `move_faces` offsets both hole walls to radius 6 and the result keeps both full cylinders where the truth trims each inside the other hole; the pin refuses (`OffsetRefused`). A wrong answer where a refusal or the merged opening is right.
+2. `loft/square-to-octagon` (dV 3.1e-2, dA 1.2e-2), `square-to-round` and `-three-times-larger` (dV 3.6e-2, dA 1.1e-2): the two-section loft pairs the corners and sides its own way and skins them, where the truth's walls are four flat trapezoids and four triangles (the octagon) or tangent triangles and oblique cones (the round). Not isolated here: the pairing or the skin.
+
+**scx refusals, by cause (as the error names it), for the coordinator's rows, not fixed here.** 22 edit, 3 draft, 7 sweep, 3 loft:
+1. `Refused/Delete/GapDoesNotClose` (12): `delete_faces` where the neighbours' extensions do not meet or the gap needs a curved closing: the ring grooves (`shaft-ring-groove`, `frustum-ring-groove`, `tube-bore-ring-groove`), `shaft-round-groove`, `shaft-v-groove`, `shaft-two-flats`, `side-notch`, `open-slot`, `countersink`, `box-every-round`, and the two hole-rim rounds. The truth's own wording for most of them is "neighbour runs on across the gap" (a cylinder continuing over a groove, a side across a notch): one rule for a gap closed by the same surface on both sides.
+2. `Unsupported/Delete/NeighbourCount` (4): `ball-flat`, `frustum-flat`, `shaft-open-keyway` (a face bordered by one neighbour all round, or by more than the rule takes), `cube-corner-rounds` (four faces meeting at the corner).
+3. `Unsupported/Delete/RepeatedNeighbour` (2): `shaft-flat`, `hub-keyway` (the same neighbour on both long sides).
+4. `Unsupported/Delete/Surface` (2): the half torus rim rounds (a torus neighbour).
+5. `Unsupported/Delete/MixedLoops` (1): `rounded-box-top-rim-chain` (a closed chain of eight faces).
+6. `Refused/Move/TouchesBlend` (1): `rounded-block-top-moved-up` (the top and its round are asked together; the move refuses by the blend; cause not isolated).
+7. `Refused/Replace/GapDoesNotClose` (3, draft): the three drafts that consume the top (`box-top-drafted-away`, `l-block-sides-drafted-until-its-arms-close`, `t-block-sides-...-close`); the pin refuses them too.
+8. `Unsupported/HelixPiece` (3, sweep): the three helical pipes; the 40-turn spring needs the same piece.
+9. `boolean:nurbs` (2, sweep): `coil-united-with-a-leaning-rod` (the screw body unites with the rod) and `hollow-reducer` (the outer loft minus the inner loft): the Boolean refuses a NURBS wall.
+10. `Unsupported/NeedsKind` (1, sweep): `narrowing-bend` (a scaled section needs the procedural sweep kind).
+11. `Lacks:CornerStyleRound` (1): `round-cornered-pipe` (the sweep's corners are mitred only). `Lacks:LoftToPoint` (1): `square-spire-on-four-guides` (a loft closing to a point). `Lacks:SpiralGuides` (2): `twisted-tapering-square`, `twisted-thin-blade` (the guides are spirals, not polynomial rails).
+
+**Proposed new plan rows.**
+- CO28 (local): `delete_faces` where the neighbours on both sides of the gap are one surface (grooves, notches, slots, flats, keyways: 12 + 2 + 4 cases), by running the surface on across the gap; and the ball and torus rounds of a corner or half torus (`NeighbourCount`, `Surface`).
+- CO29 (local): `holes-widened-until-merged` returns a wrong body: trim each wall inside the other hole (or refuse by name); with a guard that a moved wall never leaves the body self-overlapping.
+- CO30 (local): draft that consumes a face (the arms-close and the hip-roof cases): run the planes to their ridge and drop the face.
+- CO31 (make): `sweep` of a helix piece (3 helical pipes) and the screw's Boolean with a rod; `sweep` with a round corner style; `sweep` of a scaled section.
+- CO32 (make): `loft` pairing so a square to an octagon or to a circle gives the truth's flat and conic walls (3 wrong); loft to a point; spiral rails (a certified rational fit of a helix).
+- CO33 (boolean): a Boolean of a lofted or screwed NURBS wall with a plane or a quadric (`coil`, `hollow-reducer`).
+- Recipe layer: a seamed base (a union of a turned part with a blend) for the three `turned` edit cases.
+
+**Cost and counts.** No existing code path changed (the helpers made `pub` are two lines), so no work counts are added. Pin is not run for sweep and loft (the pin's sweep and loft entry points take curves and stations, not a profile on a path; not cheap).
+
+**Checks.** `cargo fmt --check`, `clippy -p scx-bench --all-targets -D warnings` clean; `cargo test --release -p scx-bench --example bbench` 7 of 7 (the new test names a recipe or a reason for each of the 90 rows); `xtask lint` passed.
+
+Sources: the brep-bench descriptions (Apache-2.0 OR MIT) and their closed forms; the pin for the pin column and as lesson. No kernel code read.
+
+## 102. CO10e as built (11-30)
+
+Recipes for the swept group (96 cases) in `examples/bbench`, in `benches/common/swept_cases.rs` (the shell and offset slices' pattern: a case becomes a plan, scx runs on a 120 s thread, truth is the manifest's at 1e-6, a refusal keeps its name). `bbench.rs` gains one `mod` line and one dispatch arm. Recipes only: no library source changed.
+
+**Recipes.** A case is a tool body, a motion and a target (or none: the solid is the answer). The tool is a recipe part (block, cylinder, cone, sphere, torus, prism) or a closed (rho, z) profile turned about z, then moved to its place by an `Affine::from_axes` map (leaning drills, a wheel on a y axis, a torus on a tilted axis). The motion is `scx_make::sweep_solid` with `Motion::Translate` or `Motion::Turn`; a turn that starts away from the drawing (the descriptions' "from -140 degrees") first turns the tool to its start, then by `to - from`. The target is the plate, rod or ring sector (a partial turn of a closed profile), and the swept solid is subtracted by `scx_boolean::boolean`. A failure building a tool or a target is named `base:`, a failure of the final cut `cut:`. A motion `sweep_solid` does not have is refused by name without building the tool (`Mot::Needs`): `Unsupported/Screw` is the library's own name for `Motion::Screw` (a unit test calls `sweep_solid` and compares). Test: every swept manifest row has a recipe or a named refusal (96 rows). The pin has no whole-body sweep, so its side is not run (pin counts "-").
+
+**Counts** (release; 96 cases, 20 no truth, 76 graded): **scx 13 built / 63 refused / 0 wrong**. No case is wrong: every body scx builds matches the closed forms at 1e-6.
+
+scx built (13): `bar-plunged-aslant-into-plate`, `bar-swung-partway-into-ring-sector`, `box-slid-along-its-face`, `box-slid-aslant`, `core-drill-pushed-aslant-through-plate`, `drill-pushed-through-plate`, `drum-pushed-through-plate`, `drum-swung-partway-into-ring-sector`, `end-mill-slid-across-block`, `end-mill-turned-about-a-line-through-its-end`, `half-drum-swung-partway-into-ring-sector`, `square-bar-on-its-edge-swung`, `tilted-box-pushed-aslant-through-plate`.
+
+**scx refusals, by cause (as the error names it)**, 63 graded rows:
+1. `Unsupported/Screw` (21 graded): `sweep_solid` has no screw motion (`Motion::Screw`). Every thread, helical groove and screwed rod.
+2. `Unsupported/Turned` (18): a turn sweeps a face that is no plane parallel or normal to the axis and no cylinder parallel to it: spheres, cones, tori, leaning planes and cylinders, the domed and bull-nose mills, the pin (cylinder with axis square to the turn's), `cube-spun-on-its-diagonal` (skew edges, a hyperboloid), the coin and rod crossing the axis.
+3. `Unsupported/Path` (8): a carry along a curve, a composed turn and slide, a variable lead (`ball-along-spline-groove`, `bull-nose-along-line-arc-line`, `bull-nose-carried-along-a-spline`, `key-carried-along-a-spline`, `ball-turned-while-slid`, `square-on-a-planet-carrier`, `square-thread-*`): no general-motion sweep.
+4. `Unsupported/Surface` (7): a slide of a torus (`ring-*`, `torus-slid-through-rod`, `two-beads-*`) or of a leaning bull-nose (its round is a torus).
+5. `Unsupported/Envelope` (2, `plus-cut-wheel`, `rack-cut-tooth-space`) and `Unsupported/Tumble` (1, `tumbling-torus-half-turn`): generating and tumbling motions.
+6. One each: `Unsupported/Quadrics` (`v-wheel-slid-across-block`: its cone and plane faces), `Unsupported/ObliqueArc` (`drum-plunged-aslant-into-plate`: the flat end's rim sweeps an elliptic cylinder, a NURBS face the Boolean does not take), `Boolean/Unsupported/Pcurve` (`v-bit-engraving-stopped`: the cut, not the sweep, refuses).
+7. Recipe gaps, named so they are never read as a kernel result (3): `Unsupported/TriaxialEllipsoid` (`ellipsoid-pushed-aslant-through-plate`: no three-axis ellipsoid constructor), `Unsupported/RoundedBlockTool` (`rounded-block-slid-aslant`: a block rounded on every edge and corner needs a blend of the box first) and `Unsupported/DraftedBarTool` (`creased-bar-turned-through-ring-sector`: the drafted bar is a polyhedron the recipe layer does not build here).
+
+**Proposed new rows** (for the coordinator; none done here):
+- `sweep_solid` for a screw motion (21 cases: the biggest block), carried first as slab regions per pitch interval or as the Boolean union of dense positions certified by the helicoid's closed forms.
+- `sweep_solid` turn of spheres, cones and tori about an axis that crosses or is square to theirs (18 cases): the swept surfaces are tori, spindles and cones of revolution, all quadric or toroidal (the `Turned` list), reading the body in the meridian plane as `regions::by_section` does.
+- `sweep_solid` of a torus slide (7 cases), reading the slide's section instead of the prism covering.
+- A general-motion sweep (curve carry, composed turn and slide, envelope; 11 cases), after the above.
+- Recipe layer: a three-axis ellipsoid and a rounded block (`Unsupported/Kind` and a blend of the base), plus a drafted bar as a polyhedron (3 cases).
+- The pin's side of the swept group (a pin sweep of the tool by positions, if one is wanted).
+
+**Open.** Pin not run on this group (no pin whole-body sweep); the 20 no-truth cases (gear hobbing, tumbling tori, the looping spline) are counted and not graded. Cost: the group runs in about one minute release on one thread; no existing path changed, no work counts.
+
+**Checks.** `cargo fmt`, `clippy -p scx-bench --all-targets -D warnings` clean; `cargo test -p scx-bench --example bbench swept` 2 of 2.
+
+## 99. CO20 / CO19b as built (11-30)
+
+**What landed.** Three small changes let the §97 meridian-section route settle more of the bbench offset refusals. Nothing else in the offset changed.
+1. `join.rs`: the section route is now tried after any refusal that the face-by-face offset makes itself. Before, it ran only after `Collapses` or `Apex`. The new trigger (`sectioned`) also covers `TopologyChanges`, `Unsupported` and `Round`, local `Refused` and `Unsupported` causes, `NoSolid`, and a face cause other than a stop. It still excludes the input's own errors (a face not asked rightly, another document), stops, the budget and defects, which a second route would only hide. `by_section` itself still needs every face asked with one distance and the body certified as one turned section, so every other body keeps its first refusal unchanged.
+2. `regions.rs`:
+   - The round join's dilate or erode step is now `round()`. It skips the clip to the half-plane when every region already lies at `x >= -zone` (`right_of_axis`, a lower bound from each segment's whole circle).
+   - Outward, when the whole section's union is undecided (two halves grown to touch at the axis), the route retries with the right half alone. This is exact: for a point in the half-plane, its nearest point of the body lies in the same half-plane. Erosion still uses the whole section, since the axis is not a boundary.
+3. `scx-make::revolve`: an arc whose circle crosses the axis outside the arc (a spindle torus's outer arc) used to be refused `SpindleTorus`. It is now the exact procedural revolution of the arc, written as an ellipse arc with both semi-axes equal to its radius, by the same `Kind::Ellipse` path the turned ellipses use (one rational quadratic generator, so the surface is the turned circle itself). `SpindleTorus` stays for a whole circle.
+4. `scx-surface::enclose`: a procedural surface's box over a uv range in a periodic direction is now taken over that range moved into the period the net covers. A range spanning a period becomes the whole period; a range across the seam becomes the two pieces' boxes, each end rounded outward. Before, a face whose seam pcurve sat at `u = -2e-16` fell to the definition's interval form. Over a NURBS generator's spans that form is not finite, so `scx_mass` refused `NoBox` on the spindle face.
+
+**Decisions (proposed rulings).**
+- *Broaden the trigger, not a list of causes.* For: one rule ("our own refusal, not the input's"), and the route proves its own result (mirror certificate, one piece, `revolve`). Against: the route now runs on refusals it rarely settles. Adversarial: is the extra cost on failing cases real? Measured below at 17 µs in all over 21 extra entries, each refused by `revolved()` or by the asks check before any planar work. Could the route hide a wrong body? No: it is exact by construction, and the first refusal is returned whenever it does not prove its result.
+- *Right half on an undecided outward union.* For: exact, as argued above, and it settles a tangency at the axis that the planar Boolean cannot decide. Against: a second planar pass on such failures. Adversarial: a section whose right half alone is not the body's meridian half? `right` is the certified mirror half, clipped from the whole section, so it is exactly that half.
+- *Spindle arc as an ellipse-kind revolution*, not a new `Torus { spindle }` kind:
+  - For: the turned conic is already exact and certified (net plus bound), and `touches_axis` still refuses an arc that meets the axis anywhere but at its ends.
+  - Against: the face is procedural rather than an analytic torus, so analytic consumers (SSI closed forms) treat it as general.
+  - Adversarial: the poles at the axis. The arc meets the axis only at its ends, which `revolve` already handles for the turned ellipses and spheres (pole vertices). Both new revolve tests check the mass truths and the topology.
+- *Wrap periodic ranges in the procedural box.* For: the image over a range moved by whole periods is the same set, so the box stays certified (ends kept exact when the shift is exact by an error-free product and sum, else rounded outward, so a range ending on a knot takes no neighbouring span; the shifted lower end clamped to the base only where it is mathematically at or above it). Against: it touches compared code (`scx-surface`). Adversarial: `boxes_and_hulls_hold_the_definition` (boxes past a turn, sampled points inside) still passes, and the difftest groups were run (below).
+
+Sources: Serra 1982 (morphology: dilation, erosion and their restriction to a half-plane for a body of revolution); Rossignac and Requicha 1986 (offsets as Booleans); Steiner and Pappus for the truths; Piegl and Tiller for the rational quadratic circle arc. The pin was read as a lesson only: it refuses all these cases. No kernel code read.
+
+**Counts (bbench `--no-pin`, built / refused / wrong).**
+
+| group | before | after |
+|---|---|---|
+| offset | 35 / 25 / 0 | 41 / 19 / 0 |
+| shell | 48 / 3 / 0 | 48 / 3 / 0 |
+| thicken | 16 / 8 / 0 | 16 / 8 / 0 |
+
+After merging main (CO21's two new offset recipes): offset 42 / 20 / 0, shell 48 / 3 / 0, thicken 16 / 8 / 0, with no wrong bodies.
+
+Newly built:
+- CO20: `flanged-drum-shrunk`, `grooved-drum-grown`, `torus-grown-to-its-hole` (horn torus).
+- CO19b: `torus-grown-past-its-hole`, `filleted-cone-boss-grown-past-its-fillet`, `-twice-its-fillet` (spindle revolve, with the right-half retry for the second).
+
+**Work on existing paths** (throwaway eprintln counters over bbench offset+shell+thicken, not committed):
+- Section route entries:
+  - Under the old trigger: 35 (23 built, 88.8 ms; 12 refused, 5 µs).
+  - Added by the broader trigger: 24 (3 built, 12.0 ms; 21 refused, 17 µs).
+- Right-half retries: 2 (both built).
+- Clips skipped: 1.
+- Procedural boxes wrapped: 11, each one net box per piece where the interval form ran or failed before.
+- No work is added on any path that built before.
+
+**Tests.**
+- `scx-offset/tests/offset_section.rs` gains four tests, each checking V, A and class Solid against hand closed forms (Pappus, with the arcs' integrals done in closed form):
+  - `a_flanged_drum_shrunk_drops_its_thin_flange`: the flange goes, leaving a bump bounded by unit circles about the concave corners.
+  - `a_grooved_drum_grown_fills_its_thin_groove`: the rims round, leaving a notch about the mouth's corners.
+  - `a_torus_grown_to_its_hole_is_a_horn_torus`: V = 2π²Rr², A = 4π²Rr.
+  - `a_torus_grown_past_its_hole_is_a_spindle_apple`.
+- `scx-make/tests/revolve.rs`:
+  - **Replaced on purpose:** `an_arc_whose_circle_crosses_the_axis_outside_it_is_unsupported`. It proved that the spindle arc was refused `SpindleTorus`, which this change retires for arcs.
+  - In its place, `an_arc_whose_circle_crosses_the_axis_outside_it_sweeps_its_revolution` checks the same profile against Pappus V and A over every turn and both frames, with the walls' kinds and the closed-solid check.
+  - New: `a_disc_over_the_axis_clipped_to_it_sweeps_a_spindle_apple` (poles on the axis, closed-form V and A).
+- `scx-surface` (`procedural.rs`): `a_revolution_box_past_its_seam_is_the_turns`. The box over a range a rounding past the seam equals the turn's box, and a range across the seam equals the union of its two pieces' boxes.
+
+**Still refused, by name (Open).**
+- `slant-cut-cylinder-grown-by-one-and-a-half` and `-by-two`: these build, but the canal blend's net is unproven (`NetProof::Unproven { bound: inf, ended: Floor }`), so `scx_mass` refuses `NoBox`. This is the blend's certificate (scx-blend), not the offset. `-by-four` and `-past-its-ellipse-curvature`: `Round/Plan/Trace`, where the blend trace stalls once the ball's radius passes the ellipse's least radius of curvature (b²/a ≈ 2.12). Both need blend work.
+- Elliptic cylinders (3), `Local/Unsupported/Replace/Section` (`Untraced`): the four NURBS quarters meet tangentially, so their offsets touch tangentially along the shared edge, and the general SSI refuses a contact of order 2 by name. A later route: at a G1 edge, the new edge is the old one moved along the common normal, with no section needed.
+- `oblate-spheroid-grown` (and the shell spheroids), `Unsupported/Kind`: the section route has no band about an ellipse (its parallel curve is not a conic). A procedural `Offset` of the revolution has no normal at its poles. A later route could be a certified parallel-curve generator.
+- CO19b remainder, 8 `Collapses`: `blind-bored-block`, `drilled-plate` ×2, `wide-hole-plate`, `pocketed-block`, `recessed-plate`, `windowed-plate` and `l-block-rounded-inside`, each grown past a hole, pocket or round. Their truths carry dimples about the hole axes, or rounds that are not one turned section, so they need a 3D route (moved faces with edge tubes and vertex balls as a Boolean, or a local section about each hole's axis). They are not settled here.
+- `dumbbell-split`: it would leave two bodies, which the single-piece rule refuses.
