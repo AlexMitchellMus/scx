@@ -1041,6 +1041,9 @@ fn run_with_shard<A: Args, RX: Bits, RS: Bits>(
 #[macro_export]
 macro_rules! diff {
     ($name:ident, better = $d:path, |$($a:ident : $t:ty),*| $body:expr) => {
+        $crate::diff!($name, better = $d, |$($a: $t),*| $body, $body);
+    };
+    ($name:ident, better = $d:path, |$($a:ident : $t:ty),*| $xb:expr, $sb:expr) => {
         #[test]
         #[allow(unused_variables, unused_mut, clippy::redundant_closure_call)]
         fn $name() {
@@ -1052,14 +1055,14 @@ macro_rules! diff {
                     use $crate::facade::x as m;
                     #[allow(unused_imports)]
                     use m::ext::*;
-                    $body
+                    $xb
                 },
                 |($($a,)*): ($($t,)*)| {
                     #[allow(unused_imports)]
                     use $crate::facade::s as m;
                     #[allow(unused_imports)]
                     use m::ext::*;
-                    $body
+                    $sb
                 },
             );
         }

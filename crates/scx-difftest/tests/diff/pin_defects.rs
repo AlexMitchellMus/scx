@@ -2856,15 +2856,14 @@ fn ps_fit_moved(pts: &Pts, tol: f64) -> Result<&'static str, String> {
 
 pub fn ps_set() -> PinDefect<(Pts, f64), Option<SetOut>> {
     PinDefect {
-        reason: "the pin's set takes its type from the signed-gap plane fit",
+        reason: "the pin's set takes its type from the signed-gap plane fit; and its tight box (five rotations and a hull-edge turn) is not the least-area box scx's rotating calipers find",
         applies: Applies::Disagreeing,
         check: |(pts, tol), r| {
-            let kind = ps_fit_moved(pts, *tol)?;
-            let got = r.as_ref().ok_or("scx builds this set")?.0;
-            if got == kind {
-                Ok(())
-            } else {
-                Err(format!("the set is {got}, its fit {kind}"))
+            let out = r.as_ref().ok_or("scx builds this set")?;
+            match ps_fit_moved(pts, *tol) {
+                Ok(kind) if out.0 == kind => Ok(()),
+                Ok(kind) => Err(format!("the set is {}, its fit {kind}", out.0)),
+                Err(_) => ps_set_truth(pts, *tol, out),
             }
         },
     }
@@ -2872,7 +2871,7 @@ pub fn ps_set() -> PinDefect<(Pts, f64), Option<SetOut>> {
 
 pub fn ps_tight_about() -> PinDefect<(Pts, f64, V), Option<Option<XBox>>> {
     PinDefect {
-        reason: "the pin's set takes its type, which picks the alignment, from the signed-gap plane fit; and its unitize_or_z loses a z whose squared length is past f64::MAX or under SM_EFF_ZERO_SQ",
+        reason: "the pin's set takes its type, which picks the alignment, from the signed-gap plane fit; its tight box is not the least-area box scx's rotating calipers find; and its unitize_or_z loses a z whose squared length is past f64::MAX or under SM_EFF_ZERO_SQ",
         applies: Applies::Disagreeing,
         check: |(pts, tol, z), r| {
             if ps_unitize_lost(z) {
@@ -2883,7 +2882,10 @@ pub fn ps_tight_about() -> PinDefect<(Pts, f64, V), Option<Option<XBox>>> {
                     None => Err("the pin and scx both have no box".into()),
                 };
             }
-            ps_fit_moved(pts, *tol).map(|_| ())
+            let b = r.as_ref().ok_or("scx takes this z")?;
+            ps_fit_moved(pts, *tol)
+                .map(|_| ())
+                .or_else(|_| ps_tight_least(pts, b, Some(*z)))
         },
     }
 }
@@ -2896,18 +2898,30 @@ fn ps_box_along(b: &Option<XBox>, z: V) -> Result<(), String> {
 
 pub fn ps_with_normal() -> PinDefect<(Pts, f64, V), Option<SetOut>> {
     PinDefect {
-        reason: "the pin's unitize_or_z loses a normal whose squared length is past f64::MAX or under SM_EFF_ZERO_SQ, and fits the points instead",
-        applies: Applies::Inputs(|(_, _, n)| ps_unitize_lost(n)),
-        check: |(_, _, n), r| {
-            let (kind, _, normal, _, tight) = r.as_ref().ok_or("scx builds this set")?;
+        reason: "the pin's unitize_or_z loses a normal whose squared length is past f64::MAX or under SM_EFF_ZERO_SQ, and fits the points instead; and its tight box is not the least-area box scx's rotating calipers find",
+        applies: Applies::Disagreeing,
+        check: |(pts, _, n), r| {
+            let (kind, c, normal, _, tight) = r.as_ref().ok_or("scx builds this set")?;
             if *kind != "Planar" {
                 return Err(format!("a set with a given normal is {kind}"));
             }
             along(normal.ok_or("a set has a normal")?, *n)?;
-            match tight {
-                Some(_) => ps_box_along(tight, *n),
-                None => Ok(()),
+            if ps_unitize_lost(n) {
+                return match tight {
+                    Some(_) => ps_box_along(tight, *n),
+                    None => Ok(()),
+                };
             }
+            let k = pts.0.len().max(1) as f64;
+            let mean = pts
+                .0
+                .iter()
+                .fold([0.0; 3], |s, q| add3(s, scale3(*q, 1.0 / k)));
+            let size = pts.0.iter().fold(1.0_f64, |m, q| m.max(biggest(q)));
+            if len3(sub3(c.to_array(), mean)) > 1e-12 * size {
+                return Err(format!("centroid {c:?}, mean {mean:?}"));
+            }
+            ps_tight_least(pts, tight, Some(*n))
         },
     }
 }
@@ -5337,4 +5351,298 @@ pub fn r_wide() -> PinDefect<(f64, f64), scx_num::interval::Ivl> {
 /// `PinDefect7`. An entry that covers no finding fails the run.
 pub fn sheet() -> Vec<PinDefect7> {
     vec![]
+}
+
+// ---- TV3b: the four truth-test defects scx fixed (research 83 §8) ------------------------
+
+type E1Ops = Option<(
+    (bool, f64, f64, f64),
+    (scx_num::extent1d::Inversion, f64, bool),
+)>;
+
+/// A point interval asked for the parameter of a finite value: `0/0` at its point, which the pin's
+/// `denom < |numer| * SM_EFF_ZERO` lets through as NaN, and `x/0` off it where
+/// `|numer| * SM_EFF_ZERO` underflows to 0, which it lets through as ±inf. scx answers no
+/// parameter (TV3b). The check: no parameter, its own point contained, and the rest of the
+/// answer the point's.
+pub fn e1_point_inversion() -> PinDefect<([f64; 2], f64), E1Ops> {
+    PinDefect {
+        reason: "the pin's inversion of a point interval divides by its zero length: NaN at its point, ±inf off it below SM_EFF_ZERO",
+        applies: Applies::Inputs(|&(a, v)| {
+            a[0] == a[1] && v.is_finite() && crate::facade::x::e1(a).is_some()
+        }),
+        check: |&(a, v), r| {
+            let ((_, clamp, eval, dist), (inv, _, _)) =
+                r.as_ref().ok_or("scx takes this interval")?;
+            if inv.parameter.is_some() {
+                return Err(format!("{inv:?}: a point interval has no parameter"));
+            }
+            if v == a[0] && !inv.contained {
+                return Err(format!("{inv:?}: its own point is contained"));
+            }
+            if *clamp != a[0] || *eval != a[0] || *dist != (v - a[0]).abs() {
+                return Err(format!(
+                    "clamp {clamp}, evaluate {eval}, distance {dist} at {v}"
+                ));
+            }
+            Ok(())
+        },
+    }
+}
+
+/// A point within `tol` of one boundary but outside by more than `tol` in the other
+/// coordinate: the pin clamps every coordinate before its containment test and accepts it;
+/// scx refuses it (TV3b). Picked by scx's own unchanged predicates on the raw inputs.
+fn e2_snapped_outside(a: [f64; 4], p: [f64; 2], tol: f64) -> bool {
+    let Some(e) = crate::facade::x::e2(a) else {
+        return false;
+    };
+    let q = crate::facade::x::p2(p);
+    e.is_point_on_boundary(q, tol).0 && !e.contains_point(q, tol)
+}
+
+fn e2_refused(r: &scx_num::Result<scx_num::vector2d::Point2>) -> Result<(), String> {
+    match r {
+        Err(e)
+            if matches!(
+                e.failure(),
+                Some(scx_num::error::NumFailure::PointOutsideExtent { .. })
+            ) =>
+        {
+            Ok(())
+        }
+        other => Err(format!("{other:?}: a point outside is refused")),
+    }
+}
+
+type E2Tol = Option<(
+    (bool, (bool, f64), (bool, scx_num::vector2d::Vec2)),
+    (u32, scx_num::Result<scx_num::vector2d::Point2>),
+)>;
+
+pub fn e2_point_tol() -> PinDefect<([f64; 4], [f64; 2], f64), E2Tol> {
+    PinDefect {
+        reason: "the pin's inversion clamps a point outside on one axis onto the box when it is on a boundary of the other",
+        applies: Applies::Inputs(|&(a, p, t)| e2_snapped_outside(a, p, t)),
+        check: |_, r| {
+            let ((inside, _, _), (_, inv)) = r.as_ref().ok_or("scx takes this extent")?;
+            if *inside {
+                return Err("the point is outside".into());
+            }
+            e2_refused(inv)
+        },
+    }
+}
+
+type E2Map = Option<scx_num::Result<scx_num::vector2d::Point2>>;
+type E2MapIn = ([f64; 4], [f64; 2], [f64; 4], bool);
+
+pub fn e2_point_map_to_domain() -> PinDefect<E2MapIn, E2Map> {
+    PinDefect {
+        reason: "the pin's inversion clamps a point outside on one axis onto the box when it is on a boundary of the other",
+        applies: Applies::Inputs(|&(a, p, b, _)| {
+            crate::facade::x::e2(b).is_some() && e2_snapped_outside(a, p, scx_num::math::EFF_ZERO)
+        }),
+        check: |_, r| e2_refused(r.as_ref().ok_or("scx takes these extents")?),
+    }
+}
+
+type PbQ = Option<(bool, [scx_num::extent1d::ExtentPointType; 3], f64)>;
+type PbQs = Option<(bool, [solidcore::geom::extent1d::ExtentPointType; 3], f64)>;
+
+/// The distance from `p` to the box `r` by projected coordinate descent on its basis
+/// coordinates (an upper bound: every iterate is a point of the box), and the largest
+/// distance outside one face plane (a lower bound: the box is on the inner side of each).
+fn pb_distance_bounds(r: &BoxR, p: V) -> Option<(f64, f64)> {
+    let b = r.b.map(|v| {
+        let l = len3(v);
+        scale3(v, 1.0 / l)
+    });
+    let det = dot3(b[0], cross3(b[1], b[2]));
+    if !det.is_finite() || det.abs() < 1e-12 {
+        return None;
+    }
+    let lo = r.i.map(|i| i[0].min(i[1]));
+    let hi = r.i.map(|i| i[0].max(i[1]));
+    // the faces: normal of the plane a_k = const is b_i x b_j, outward by the sign
+    let mut lower: f64 = 0.0;
+    for k in 0..3 {
+        let (i, j) = ((k + 1) % 3, (k + 2) % 3);
+        let n = cross3(b[i], b[j]);
+        let n = scale3(n, det.signum() / len3(n));
+        // a_k = dot(x, n) / dot(b_k, n)
+        let bk = dot3(b[k], n);
+        let pk = dot3(p, n);
+        lower = lower.max(lo[k] * bk - pk).max(pk - hi[k] * bk);
+    }
+    let mut a: [f64; 3] = [0, 1, 2].map(|k| 0.5 * (lo[k] + hi[k]));
+    let at = |a: &[f64; 3]| {
+        add3(
+            scale3(b[0], a[0]),
+            add3(scale3(b[1], a[1]), scale3(b[2], a[2])),
+        )
+    };
+    for _ in 0..200_000 {
+        let mut moved: f64 = 0.0;
+        for k in 0..3 {
+            let rr = sub3(p, at(&a));
+            let next = (a[k] + dot3(rr, b[k])).clamp(lo[k], hi[k]);
+            moved = moved.max((next - a[k]).abs());
+            a[k] = next;
+        }
+        if moved == 0.0 {
+            break;
+        }
+    }
+    Some((lower, len3(sub3(p, at(&a)))))
+}
+
+/// `PseudoBox::distance_to_point` is the exact distance (TV3b); the pin's plane
+/// intersections assume square faces and on a skew box can answer more or less than the
+/// distance. The check: containment and classification agree with the pin, and scx's
+/// distance lies between the face-plane lower bound and the descent's upper bound, and
+/// agrees with the descent.
+pub fn pb_point_queries() -> crate::harness::Better<(BoxR, V, f64), PbQ, PbQs> {
+    crate::harness::Better {
+        reason: "the pin's distance to a skew box intersects face planes as if square",
+        check: |(r, p, _), x, s| {
+            use crate::harness::{Verdict, want};
+            let (Some(x), Some(s)) = (x, s) else {
+                return Err("both or neither take this box".into());
+            };
+            if want((x.0, x.1)) != want((s.0, s.1)) {
+                return Err("containment or classification differs".into());
+            }
+            if !finite(p) {
+                return if x.2.is_nan() {
+                    Ok(Verdict::Labelled(
+                        "a point not finite has no distance (NaN)",
+                    ))
+                } else {
+                    Err(format!("distance {} of a point not finite", x.2))
+                };
+            }
+            let (lower, upper) = pb_distance_bounds(r, *p).ok_or("the basis spans a box")?;
+            let d = x.2;
+            let slack = 1e-9 * (1.0 + upper + biggest(p));
+            if d < lower - slack || d > upper + slack || upper - d > 1e-7 * (1.0 + upper) {
+                return Err(format!("distance {d}, bounds [{lower}, {upper}]"));
+            }
+            Ok(Verdict::Defect)
+        },
+    }
+}
+
+/// The least base area of any box about `z` holding `pts`: the least-area rectangle has a
+/// side along a hull edge, and every hull edge is the direction of a pair of points.
+fn ps_least_base_area(pts: &[V], z: V) -> f64 {
+    let z = direction(z);
+    let t = if z[0].abs() < 0.6 {
+        [1.0, 0.0, 0.0]
+    } else {
+        [0.0, 1.0, 0.0]
+    };
+    let u = direction(cross3(z, t));
+    let v = cross3(z, u);
+    let flat: Vec<(f64, f64)> = pts.iter().map(|&q| (dot3(q, u), dot3(q, v))).collect();
+    let mut best = f64::INFINITY;
+    for a in &flat {
+        for c in &flat {
+            let (dx, dy) = (c.0 - a.0, c.1 - a.1);
+            let l = (dx * dx + dy * dy).sqrt();
+            if l.is_nan() || l <= 0.0 {
+                continue;
+            }
+            let (ex, ey) = (dx / l, dy / l);
+            let span = |f: &dyn Fn(&(f64, f64)) -> f64| {
+                let (lo, hi) = flat
+                    .iter()
+                    .map(f)
+                    .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| {
+                        (lo.min(x), hi.max(x))
+                    });
+                hi - lo
+            };
+            best = best.min(span(&|q| q.0 * ex + q.1 * ey) * span(&|q| q.1 * ex - q.0 * ey));
+        }
+    }
+    if best.is_finite() { best } else { 0.0 }
+}
+
+/// scx's tight box (TV3b) is the least-area box about `z` (rotating calipers): it holds
+/// every point, its third vector is `z`, and its base area is the least over every pair
+/// direction. The pin's five rotations and hull-edge turn land near it, not on it.
+fn ps_tight_least(pts: &Pts, b: &Option<XBox>, z: Option<V>) -> Result<(), String> {
+    let Some((v, iv)) = b else {
+        return if pts.0.is_empty() {
+            Ok(())
+        } else {
+            Err("scx boxes these points".into())
+        };
+    };
+    if let Some(z) = z {
+        let w = direction(z);
+        let c = dot3(v[2].to_array(), w);
+        if (c.abs() - 1.0).abs() > 1e-12 {
+            return Err(format!("{:?} is not along {w:?}", v[2]));
+        }
+    }
+    let size = pts.0.iter().fold(1.0_f64, |m, q| m.max(biggest(q)));
+    let tol = 1e-9 * size;
+    let basis = scx_algo::pseudo_box::BoxBasis::new(v[0], v[1], v[2]).ok_or("a basis")?;
+    let bx = scx_algo::pseudo_box::PseudoBox::new(basis, *iv);
+    for q in &pts.0 {
+        if !bx.contains_point(scx_num::vector3d::Point3::new(q[0], q[1], q[2]), tol) {
+            return Err(format!("the box misses {q:?}"));
+        }
+    }
+    let area = iv[0].length() * iv[1].length();
+    let least = ps_least_base_area(&pts.0, v[2].to_array());
+    if (area - least).abs() > 1e-9 * (1.0 + size * size) {
+        return Err(format!("base area {area}, least {least}"));
+    }
+    Ok(())
+}
+
+/// scx's whole set answer where the tight box is what moved: the type is
+/// scx's plane fit's (compared with the pin's in `gu_best_fit_plane`), the centroid is the
+/// mean, the box the hull, and the tight box [`ps_tight_least`].
+fn ps_set_truth(pts: &Pts, tol: f64, out: &SetOut) -> Result<(), String> {
+    use crate::t_gutil::{xdir, xtype};
+    let (kind, c, normal, aab, tight) = out;
+    let xp: Vec<scx_num::vector3d::Point3> = pts
+        .0
+        .iter()
+        .map(|q| scx_num::vector3d::Point3::new(q[0], q[1], q[2]))
+        .collect();
+    let f = scx_algo::geom::fit::best_fit_plane(&xp, tol.abs()).map_err(|e| format!("{e:?}"))?;
+    let fit: FitOut = (
+        xtype(f.set_type),
+        f.point,
+        xdir(f.direction),
+        f.max_plane_gap,
+        f.max_centroid_gap,
+    );
+    if *kind != fit.0 {
+        return Err(format!("the set is {kind}, its fit {}", fit.0));
+    }
+    let n = pts.0.len().max(1) as f64;
+    let mean = pts
+        .0
+        .iter()
+        .fold([0.0; 3], |s, q| add3(s, scale3(*q, 1.0 / n)));
+    let size = pts.0.iter().fold(1.0_f64, |m, q| m.max(biggest(q)));
+    if len3(sub3(c.to_array(), mean)) > 1e-12 * size {
+        return Err(format!("centroid {c:?}, mean {mean:?}"));
+    }
+    if let Some((lo, hi)) = aab {
+        for q in &pts.0 {
+            if (0..3).any(|k| q[k] < lo[k] || q[k] > hi[k]) {
+                return Err(format!("the box misses {q:?}"));
+            }
+        }
+    }
+    // a linear set's box is about its frame's z, not the normal: judged about its own
+    let _ = normal;
+    ps_tight_least(pts, tight, None)
 }

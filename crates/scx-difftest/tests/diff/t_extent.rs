@@ -40,15 +40,19 @@ diff!(
     truth_defect = crate::pin_truths::e1_expanded,
     |a: I, v: f64| m::e1(a).map(|e| (e.expanded(v.abs()), e.expanded_relative(v.abs())))
 );
-diff!(e1_value_ops, |a: I, v: f64| m::e1(a).map(|e| (
-    (
-        e.t_left_eval(v),
-        e.clamp_value(v),
-        e.evaluate(v),
-        e.distance_from(v),
-    ),
-    (e.inversion(v), e.periodic_wrap(v), e.is_closed(v)),
-)));
+diff!(
+    e1_value_ops,
+    pin_defect = crate::pin_defects::e1_point_inversion,
+    |a: I, v: f64| m::e1(a).map(|e| (
+        (
+            e.t_left_eval(v),
+            e.clamp_value(v),
+            e.evaluate(v),
+            e.distance_from(v),
+        ),
+        (e.inversion(v), e.periodic_wrap(v), e.is_closed(v)),
+    ))
+);
 diff!(
     e1_hull_value,
     truth_defect = crate::pin_truths::e1_hull_value,
@@ -246,17 +250,21 @@ diff!(e2_pair_tol, |a: R, b: R, t: f64| m::e2(a)
         e.is_contained_by(&f, t),
         e.is_degenerate(t),
     )));
-diff!(e2_point_tol, |a: R, p: P, t: f64| m::e2(a).map(|e| {
-    let p = m::p2(p);
-    (
+diff!(
+    e2_point_tol,
+    pin_defect = crate::pin_defects::e2_point_tol,
+    |a: R, p: P, t: f64| m::e2(a).map(|e| {
+        let p = m::p2(p);
         (
-            e.contains_point(p, t),
-            e.contains_point_dist(p, t),
-            e.is_point_on_boundary(p, t),
-        ),
-        (e.point_boundaries(p, t), e.inversion(p, t)),
-    )
-}));
+            (
+                e.contains_point(p, t),
+                e.contains_point_dist(p, t),
+                e.is_point_on_boundary(p, t),
+            ),
+            (e.point_boundaries(p, t), e.inversion(p, t)),
+        )
+    })
+);
 diff!(e2_classify_point, |a: R, p: P, t: f64, w: Option<f64>| {
     m::e2(a).map(|e| e.classify_point(m::p2(p), t, w))
 });
@@ -284,16 +292,20 @@ diff!(
 );
 diff!(e2_left_eval, |a: R, x: f64| m::e2(a)
     .map(|e| (e.x_left_eval(x), e.y_left_eval(x))));
-diff!(e2_point_map_to_domain, |a: R, p: P, b: R, sw: bool| {
-    let order = if sw {
-        m::extent2d::ParamOrder::Swapped
-    } else {
-        m::extent2d::ParamOrder::Kept
-    };
-    m::e2(a)
-        .zip(m::e2(b))
-        .map(|(e, f)| e.point_map_to_domain(m::p2(p), &f, order))
-});
+diff!(
+    e2_point_map_to_domain,
+    pin_defect = crate::pin_defects::e2_point_map_to_domain,
+    |a: R, p: P, b: R, sw: bool| {
+        let order = if sw {
+            m::extent2d::ParamOrder::Swapped
+        } else {
+            m::extent2d::ParamOrder::Kept
+        };
+        m::e2(a)
+            .zip(m::e2(b))
+            .map(|(e, f)| e.point_map_to_domain(m::p2(p), &f, order))
+    }
+);
 diff!(e2_consts, || [
     m::extent2d::SS_NONE,
     m::extent2d::SS_UMIN,
