@@ -529,3 +529,46 @@ fn a_view_along_a_direction_is_fixed_by_it_alone() {
         Err(HlrError::BadView(BadView::Direction))
     );
 }
+
+#[test]
+fn two_balls_swept_any_way_split_both_spheres() {
+    // The union of two balls of radius 2 with centres 2.5 apart: each sphere's face is the
+    // ball less a cap, its rim the circle where the spheres meet (in the plane x = 1.25).
+    // Swept along z, the silhouette (the equator) runs through each face, its middle in the
+    // other ball, and the rim's lean changes sign where the equator meets it; judged at one
+    // rim point (the rim's middle, on the equator) the face read `Along` (BO-tilt, 81 §34).
+    let doc = Document::default();
+    let a = sphere(&Frame::WORLD, mm(2.0), &doc).unwrap().body;
+    let b = sphere(
+        &Frame::new(p(2.5, 0.0, 0.0), v(0.0, 0.0, 1.0), v(1.0, 0.0, 0.0)).unwrap(),
+        mm(2.0),
+        &doc,
+    )
+    .unwrap()
+    .body;
+    let settings = Settings::new();
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let both = scx_boolean::boolean(&a, &b, scx_boolean::BooleanOp::Union, &mut cx)
+        .unwrap()
+        .body;
+    let spheres: Vec<_> = both
+        .faces()
+        .filter(|f| matches!(f.surface(), scx_surface::Surface::Sphere(_)))
+        .map(scx_brep::Face::id)
+        .collect();
+    assert_eq!(spheres.len(), 2);
+    for d in [
+        v(0.0, 0.0, 1.0),
+        v(0.0, 0.0, -1.0),
+        v(0.0, 1.0, 0.0),
+        v(1.0, 0.0, 0.0),
+        v(0.3, -0.4, 1.0),
+    ] {
+        let r = rim(&both, d);
+        for &f in &spheres {
+            assert_eq!(lean_of(&r, f), Lean::Split, "face {f:?} along {d:?}");
+        }
+    }
+}

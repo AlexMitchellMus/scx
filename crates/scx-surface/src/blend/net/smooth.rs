@@ -263,7 +263,7 @@ pub(super) fn controls(
     let [h1, h2] = sol.homes;
     let (g1, g2) = (s1.side().sign(), s2.side().sign());
     let [u1, v1, u2, v2] = sol.x;
-    let (c, d) = sol.spine;
+    let (c, d, _) = sol.spine;
     let r = sol.feet.r;
     let ctx = Ctx {
         supports: [

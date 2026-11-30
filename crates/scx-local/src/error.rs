@@ -17,6 +17,8 @@ use scx_surface::SurfaceError;
 
 use crate::delete::{DeleteRefusal, DeleteUnsupported};
 use crate::dome::{DomeDefect, DomeRefusal, DomeUnsupported};
+use crate::draft::{DraftRefusal, DraftUnsupported};
+use crate::extend::{ExtendRefusal, ExtendUnsupported};
 use crate::replace::{ReplaceRefusal, ReplaceUnsupported};
 use crate::untrim::LoopId;
 
@@ -35,7 +37,7 @@ pub enum LocalError {
 }
 
 /// Why the input was refused. Each is checkable before the call.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum LocalRefusal {
     /// The body was finished under another resolution than the operation's document.
@@ -63,6 +65,10 @@ pub enum LocalRefusal {
     Replace(ReplaceRefusal),
     /// Faces whose gap the neighbours cannot close.
     Delete(DeleteRefusal),
+    /// Edges, a distance or a shape a sheet cannot be grown by.
+    Extend(ExtendRefusal),
+    /// Faces or a draft the face draft cannot take.
+    Draft(DraftRefusal),
 }
 
 /// Valid input this build cannot do.
@@ -91,6 +97,10 @@ pub enum LocalCause {
     Replace(ReplaceUnsupported),
     /// A deletion this build does not heal.
     Delete(DeleteUnsupported),
+    /// An extension this build does not make.
+    Extend(ExtendUnsupported),
+    /// Faces the face draft does not handle yet.
+    Draft(DraftUnsupported),
 }
 
 /// A fault of the operation itself, detected.
@@ -193,6 +203,18 @@ impl From<DeleteUnsupported> for LocalError {
     }
 }
 
+impl From<ExtendRefusal> for LocalError {
+    fn from(r: ExtendRefusal) -> Self {
+        Self::Refused(LocalRefusal::Extend(r))
+    }
+}
+
+impl From<ExtendUnsupported> for LocalError {
+    fn from(u: ExtendUnsupported) -> Self {
+        Self::Unsupported(LocalCause::Extend(u))
+    }
+}
+
 impl From<CurveError> for LocalError {
     fn from(e: CurveError) -> Self {
         Self::Defect(LocalDefect::Curve(e))
@@ -261,6 +283,8 @@ impl fmt::Display for LocalError {
             Self::Refused(LocalRefusal::Dome(r)) => write!(f, "dome refused: {r}"),
             Self::Refused(LocalRefusal::Replace(r)) => write!(f, "replace refused: {r:?}"),
             Self::Refused(LocalRefusal::Delete(r)) => write!(f, "delete refused: {r:?}"),
+            Self::Refused(LocalRefusal::Extend(r)) => write!(f, "extend refused: {r:?}"),
+            Self::Refused(LocalRefusal::Draft(r)) => write!(f, "draft refused: {r:?}"),
             Self::Unsupported(LocalCause::Dome(DomeUnsupported::Unproven { edge, limit })) => {
                 write!(
                     f,
@@ -271,7 +295,9 @@ impl fmt::Display for LocalError {
             Self::Unsupported(LocalCause::Replace(u)) => {
                 write!(f, "replace not supported: {u:?}")
             }
+            Self::Unsupported(LocalCause::Draft(u)) => write!(f, "draft not supported: {u:?}"),
             Self::Unsupported(LocalCause::Delete(u)) => write!(f, "delete not supported: {u:?}"),
+            Self::Unsupported(LocalCause::Extend(u)) => write!(f, "extend not supported: {u:?}"),
             Self::Defect(d) => write!(f, "defect: {d:?}"),
             Self::Stopped => f.write_str("stopped"),
         }

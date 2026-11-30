@@ -14,13 +14,17 @@ publish.workspace = true
 # bodies (the faces a distance is measured to); scx-curve's and scx-surface's kinds (the
 # closed forms); scx-num's points, extents, intervals, budget and units. scx-make's prism
 # (MK14) and scx-planar's regions: the body and profile an extrusion is recognised as.
+# scx-boolean's n-ary union (BO11) joins shoulder parts' pieces; scx-tess's constrained
+# Delaunay triangulation caps their sections (research 78 ME5).
 scx-algo = { path = "../scx-algo" }
+scx-boolean = { path = "../scx-boolean" }
 scx-brep = { path = "../scx-brep" }
 scx-curve = { path = "../scx-curve" }
 scx-make = { path = "../scx-make" }
 scx-num = { path = "../scx-num" }
 scx-planar = { path = "../scx-planar" }
 scx-surface = { path = "../scx-surface" }
+scx-tess = { path = "../scx-tess" }
 
 [dev-dependencies]
 # The bodies the distance proof's tests measure (a block, a cylinder, an extruded L whose

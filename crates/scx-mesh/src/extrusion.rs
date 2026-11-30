@@ -190,16 +190,74 @@ pub fn extrusion(
     }
     mesh.check_closed()?;
     let mut budget = cx.budget();
-    let axes = axes(mesh, &mut budget, cx.stop)?;
+    extrusion_on(mesh, fit, cx, &mut budget)
+}
+
+/// [`extrusion`] of a closed mesh and a checked fit, charged to `budget` (shoulder parts
+/// and [`crate::reconstruct`] share one budget over every form and piece).
+pub(crate) fn extrusion_on(
+    mesh: &TriMesh,
+    fit: Fit,
+    cx: &Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Recognised<Extruded, NotExtrusion>, MeshError> {
+    first_axis(mesh, fit, cx, budget, |swept, budget| {
+        let proof = prove_fit(mesh, &swept.made.body, fit, cx.doc, budget, cx.stop)?;
+        if let Proof::Exceeds { at_least } = proof {
+            return Ok(Err(NotExtrusion::Exceeds { at_least }));
+        }
+        Ok(Ok(Extruded {
+            made: swept.made,
+            frame: swept.frame,
+            span: swept.span,
+            proof,
+        }))
+    })
+}
+
+/// The prism of the first axis whose mesh passes the straight-extrusion predicate and
+/// whose fitted profile MK14 builds, with no proof: for shoulder parts' pieces, whose union
+/// is proven against the whole mesh instead (research 78 ME6).
+pub(crate) fn extrusion_unproven(
+    mesh: &TriMesh,
+    fit: Fit,
+    cx: &Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Recognised<Swept, NotExtrusion>, MeshError> {
+    first_axis(mesh, fit, cx, budget, |swept, _| Ok(Ok(swept)))
+}
+
+/// A prism recognised along one axis, before any proof.
+#[derive(Debug, Clone)]
+pub(crate) struct Swept {
+    pub(crate) made: Made<PrismFaces>,
+    pub(crate) frame: Frame,
+    pub(crate) span: Span,
+}
+
+/// The axes tried largest area first, each prism found handed to `accept`; the first it
+/// accepts is returned, else the cause for the axis of largest area.
+fn first_axis<T>(
+    mesh: &TriMesh,
+    fit: Fit,
+    cx: &Cx<'_>,
+    budget: &mut Budget,
+    mut accept: impl FnMut(Swept, &mut Budget) -> Result<Result<T, NotExtrusion>, MeshError>,
+) -> Result<Recognised<T, NotExtrusion>, MeshError> {
+    let zone = cx.doc.resolution().zone().mm();
+    let deviation = fit.deviation.mm();
+    let axes = axes(mesh, budget, cx.stop)?;
     let mut first = None;
     for axis in &axes {
         let tol = Tol { zone, deviation };
-        match along(mesh, axis, tol, fit, cx, &mut budget)? {
-            Recognised::Found(e) => return Ok(Recognised::Found(e)),
-            Recognised::NotRecognised { why } => {
-                first.get_or_insert(why);
-            }
-        }
+        let why = match along(mesh, axis, tol, cx, budget)? {
+            Recognised::Found(swept) => match accept(swept, budget)? {
+                Ok(found) => return Ok(Recognised::Found(found)),
+                Err(why) => why,
+            },
+            Recognised::NotRecognised { why } => why,
+        };
+        first.get_or_insert(why);
     }
     Ok(Recognised::NotRecognised {
         why: first.unwrap_or(NotExtrusion::NoCaps),
@@ -302,7 +360,7 @@ fn axes(mesh: &TriMesh, budget: &mut Budget, stop: &Stop) -> Result<Vec<Axis>, M
 }
 
 /// A hint for the frame's x axis: the world axis least along `n`.
-fn hint(n: Vec3) -> Vec3 {
+pub(crate) fn hint(n: Vec3) -> Vec3 {
     let (x, y, z) = (n.x.abs(), n.y.abs(), n.z.abs());
     if x <= y && x <= z {
         Vec3::X
@@ -362,15 +420,14 @@ fn cross(a: Vec2, b: Vec2) -> f64 {
     a.x * b.y - a.y * b.x
 }
 
-/// The extrusion along one axis, or why not.
+/// The prism along one axis, before its proof, or why not.
 fn along(
     mesh: &TriMesh,
     axis: &Axis,
     tol: Tol,
-    fit: Fit,
     cx: &Cx<'_>,
     budget: &mut Budget,
-) -> Result<Recognised<Extruded, NotExtrusion>, MeshError> {
+) -> Result<Recognised<Swept, NotExtrusion>, MeshError> {
     let not = |why| Ok(Recognised::NotRecognised { why });
     poll(cx.stop)?;
     let tris = mesh.triangles();
@@ -471,15 +528,10 @@ fn along(
         }
         Err(e) => return Err(MeshError::Make(Box::new(e))),
     };
-    let proof = prove_fit(mesh, &made.body, fit, cx.doc, budget, cx.stop)?;
-    if let Proof::Exceeds { at_least } = proof {
-        return not(NotExtrusion::Exceeds { at_least });
-    }
-    Ok(Recognised::Found(Extruded {
+    Ok(Recognised::Found(Swept {
         made,
         frame: proj.frame,
         span,
-        proof,
     }))
 }
 

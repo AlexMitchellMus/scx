@@ -13,8 +13,8 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::units::Resolution;
 use scx_sketch::{
-    Constraint, Degenerate, End, Path, PointVar, ResidualError, SolveError, StartError, System,
-    SystemError, solve,
+    Constraint, Degenerate, End, Path, PointVar, Prepare, ResidualError, SolveError, StartError,
+    System, SystemError, solve, solve_with,
 };
 
 fn run(system: &System, start: &[f64]) -> Result<scx_sketch::Solved, SolveError> {
@@ -22,6 +22,19 @@ fn run(system: &System, start: &[f64]) -> Result<scx_sketch::Solved, SolveError>
         system,
         start,
         Resolution::DEFAULT,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+}
+
+/// SK3a's solve: every free variable an unknown of LM (the tests below that assert LM's
+/// structure or work use it; SK3b's construction leaves those systems no LM work).
+fn run_as_given(system: &System, start: &[f64]) -> Result<scx_sketch::Solved, SolveError> {
+    solve_with(
+        system,
+        start,
+        Resolution::DEFAULT,
+        Prepare::AsGiven,
         &mut Budget::unlimited(),
         &Stop::new(),
     )
@@ -69,7 +82,7 @@ fn triangle() -> (System, [PointVar; 3]) {
 fn three_distances_give_the_closed_form_triangle() {
     let (s, [_, b, c]) = triangle();
     let start = [0.0, 0.0, 4.5, 0.3, 3.0, 2.0];
-    let out = run(&s, &start).unwrap();
+    let out = run_as_given(&s, &start).unwrap();
     // C = ((b² + c² - a²) / 2c, +sqrt(b² - x²)) = (3.2, 2.4), the side of the start.
     let (bx, by) = at(&out.values, b);
     let (cx, cy) = at(&out.values, c);
@@ -186,6 +199,7 @@ fn inconsistent_distances_report_their_rows_at_the_least_squares_point() {
         best,
         residual,
         unmet,
+        ..
     } = err
     else {
         panic!("{err:?}")
@@ -219,16 +233,32 @@ fn an_unmet_constraint_on_fixed_points_is_inconsistent() {
 fn the_budget_ends_the_solve_cleanly() {
     let (s, _) = triangle();
     let start = [0.0, 0.0, 4.5, 0.3, 3.0, 2.0];
-    let full = run(&s, &start).unwrap();
+    let full = run_as_given(&s, &start).unwrap();
     let trials: u64 = full.components.iter().map(|c| u64::from(c.trials)).sum();
     // Exactly enough work completes with the same values.
     let mut budget = Budget::new(trials);
-    let out = solve(&s, &start, Resolution::DEFAULT, &mut budget, &Stop::new()).unwrap();
+    let out = solve_with(
+        &s,
+        &start,
+        Resolution::DEFAULT,
+        Prepare::AsGiven,
+        &mut budget,
+        &Stop::new(),
+    )
+    .unwrap();
     assert_eq!(out.values, full.values);
     assert_eq!(budget.used(), trials);
     // One unit less stops at the best iterate so far, with the values and the limit.
     let mut budget = Budget::new(trials - 1);
-    let err = solve(&s, &start, Resolution::DEFAULT, &mut budget, &Stop::new()).unwrap_err();
+    let err = solve_with(
+        &s,
+        &start,
+        Resolution::DEFAULT,
+        Prepare::AsGiven,
+        &mut budget,
+        &Stop::new(),
+    )
+    .unwrap_err();
     let SolveError::Exhausted {
         best,
         residual,
@@ -241,10 +271,11 @@ fn the_budget_ends_the_solve_cleanly() {
     assert_eq!(best.len(), start.len());
     assert!(residual.is_finite() && residual > 0.0);
     // No work at all stops before the first trial, at the start.
-    let err = solve(
+    let err = solve_with(
         &s,
         &start,
         Resolution::DEFAULT,
+        Prepare::AsGiven,
         &mut Budget::new(0),
         &Stop::new(),
     );
@@ -314,7 +345,7 @@ fn a_distance_whose_points_meet_still_solves() {
         distance: 0.0,
     })
     .unwrap();
-    let out = run(&s, &[2.0, 3.0, 2.0, 3.0]).unwrap();
+    let out = run_as_given(&s, &[2.0, 3.0, 2.0, 3.0]).unwrap();
     assert_eq!(out.values, vec![2.0, 3.0, 2.0, 3.0]);
     assert_eq!(out.components[0].end, End::Zero);
 }
@@ -425,7 +456,7 @@ fn grid_start(m: usize) -> Vec<f64> {
 fn a_large_lattice_solves_on_the_sparse_path() {
     let m = 12;
     let (s, pts) = grid(m);
-    let out = run(&s, &grid_start(m)).unwrap();
+    let out = run_as_given(&s, &grid_start(m)).unwrap();
     assert_eq!(out.components.len(), 1);
     let comp = out.components[0];
     assert_eq!(comp.path, Path::Sparse, "{comp:?}");
@@ -463,7 +494,7 @@ fn independent_parts_are_solved_as_components_in_constraint_order() {
         distance: 1.0,
     })
     .unwrap();
-    let out = run(&s, &[0.0, 0.0, 0.5, 0.5, 10.0, 0.0, 11.0, 0.5, 12.0, 0.5]).unwrap();
+    let out = run_as_given(&s, &[0.0, 0.0, 0.5, 0.5, 10.0, 0.0, 11.0, 0.5, 12.0, 0.5]).unwrap();
     let firsts: Vec<usize> = out.components.iter().map(|c| c.first.index()).collect();
     assert_eq!(firsts, vec![0, 1]);
     assert_eq!(out.components[0].constraints, 2);
@@ -473,4 +504,24 @@ fn independent_parts_are_solved_as_components_in_constraint_order() {
     assert!(bx.abs() < 1e-15 && by.abs() < 1e-15);
     assert!((dist(&out.values, c, d) - 2.0).abs() < 1e-12);
     assert!((dist(&out.values, d, e) - 1.0).abs() < 1e-12);
+}
+
+#[test]
+fn the_rigid_lattice_is_constructed_point_by_point() {
+    // SK3b: every point but the fixed one meets two circles (or a circle and its level line)
+    // on placed neighbours, so LM has nothing left; the diagonals confirm each placement.
+    let m = 12;
+    let (s, pts) = grid(m);
+    let out = run(&s, &grid_start(m)).unwrap();
+    assert!(out.components.is_empty(), "{:?}", out.components);
+    assert_eq!(out.construction.placed as usize, m * m - 1);
+    assert_eq!(out.construction.unknowns, 0);
+    for i in 0..m {
+        for j in 0..m {
+            let (x, y) = at(&out.values, pts[i * m + j]);
+            assert!((x - 10.0 * j as f64).abs() < 1e-9, "{i} {j} {x}");
+            assert!((y + 10.0 * i as f64).abs() < 1e-9, "{i} {j} {y}");
+        }
+    }
+    assert!(out.bound.is_some());
 }

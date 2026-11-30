@@ -2827,6 +2827,102 @@ The `Defined` costs are PK2's own (77), not this step's.
 
 Checks: fmt; clippy on `scx-offset` and `scx-surface` (all targets, `-D warnings`), before and after the merge; `scx-offset` tests (15/15); `xtask lint`; `xtask layers`.
 
+## BL26 as built (11-30)
+
+BL26 puts the fit modes on `to_nurbs` (BL3) and through the ops front (`scx-blend`). The caller chooses; nothing retries.
+
+**What the plan left open, and what was decided.** The row says "exact, reduce and taper", and BL3's note glossed reduce as "a lower-degree or fewer-span net to a looser tolerance" and left taper undefined. The pin's `fit` is the user-level fillet fit (refuse a radius that is too large, reduce the radius, taper it along the edge), which is a size matter (BL17b), not a net matter, and which fails on G2 in both non-exact modes (61 F16). Sources read: 61 (F16 and its two known-failing cases), the pin's `fillet_fitted`, 80's BL3 and BL8c sections, Piegl-Tiller on bounded-error approximation by fewer spans. Decision: `NetFit`, a property of the net, as below.
+
+**API.**
+- `scx_surface::blend::NetFit { Exact (default), Reduce { bound }, Taper { bound } }`.
+  - `Exact`: each span within the tolerance (what BL3 built).
+  - `Reduce { bound }`: each span within `bound >= tolerance`, so fewer spans.
+  - `Taper { bound }`: allowance `tolerance` at the run's two ends, rising linearly to `bound` at its middle; a span's allowance is the least of its two ends' (the allowance is concave, so this holds over the whole span). The ends are where the net meets a neighbour's patch, an end-face rib or a corner, so they stay tight.
+- `Blend::to_nurbs(along, tolerance, fit, &mut Budget, &Stop)`; `BlendNet::fit()`; `NetFit::allowance(tolerance, along, a, b)`. `BlendNet::edited` keeps the fit, and for a taper keeps a certified span only while its bound is still within the moved allowance.
+- `NetError::ContactNeedsExact { fit, order }` (kind Refused, name `blend_net_contact_needs_exact`): a Gⁿ section with reduce or taper (F16). A bound proves a position; an order of contact with the supports is a claim about derivatives, which only the exact form held to the tolerance makes. A bound below the tolerance or not finite is `Refused`.
+- `scx-blend`: `BlendOptions::fit` (default exact), `faces(.., tolerance, fit, ..)`. An exact round (cylinder or torus) has no net and is the same under every fit. A G2 face asked with reduce or taper comes back as `GeomError::Net { cause: ContactNeedsExact }`; today `blend_with` still refuses a non-circle, non-chord section first (BL17), so the answer is reachable through `faces` and arrives at the front when BL17 lifts that.
+- `scx-record`: a blend face record now carries the fit (a `u8` code and a bound after the tolerance), so a reopened face rebuilds the net it was saved as. This changes the face record's spelling; no stored golden held one. `scx-offset` carries the net's fit to the offset round's net.
+
+**Decisions** (proposed coordinator rulings).
+1. **Fit is a net property with a stated bound, not the pin's radius fit.**
+   - For: it is testable against the definition (certified span by span and sampled); size fitting needs a room computation that belongs with BL17b's sizes; F16 reads naturally (a looser net gives up contact).
+   - Against: the name `reduce` differs from the pin's, where it reduces the radius. A caller wanting the pin's reduce needs BL17b's size fit, which this does not build.
+2. **Taper is end-tight, middle-loose.**
+   - For: gaps matter at ends (ribs, end faces, corners); the middle can be coarse; one linear rule, no new certificate.
+   - Against: a taper's end spans bisect geometrically toward the end, so it can have more spans than reduce (rim: 958 against 752). A caller who wants the fewest spans uses reduce.
+3. **`ContactNeedsExact` is raised before any work, for every Gⁿ order.**
+   - For: no wasted certificate; the refusal names order and fit.
+   - Against: a G2 net certified to a loose bound could be of use as a preview; the caller may ask exact with a looser tolerance instead, which is the same net.
+4. **The fit is stored in the face record.** For: reopen gives the same bits. Against: format change (no golden affected).
+
+**Tests.**
+- `scx-surface` `blend::net::tests` (5 new): `exact_reproduces_the_definition_to_rounding` (straight-spine round within 1e-12 of the cylinder); `reduce_and_taper_stay_within_their_stated_bound` (turning spine, tolerance 1e-9, bound 1e-4: every span's certificate within its allowance, every grid point within its span's certificate of the cylinder, fewer spans than exact, taper's end spans within the tolerance); `a_fit_bound_below_the_tolerance_is_refused`; `a_smooth_face_with_reduce_or_taper_answers_by_name` (G2, G3, G4; exact builds); `a_tapered_edit_holds_the_moved_allowance`.
+- `scx-blend` `tests/geom.rs`: `fit_modes_pass_to_the_net_and_a_smooth_round_answers_by_name` (conic net certified within the stated bound under both; G2 named under both, built under exact).
+- `scx-record` `a_blend_face_round_trips_as_its_definition` now runs the three fits.
+- No test removed or weakened. Call sites gained the fit argument (`NetFit::Exact`) and three `BlendOptions` literals gained `..default()`.
+
+**Added work on `to_nurbs`** (throwaway counters and timer, not committed; release; `certs` is the budget used, one unit per span certificate tried; before = main at the seed, after = this branch with `NetFit::Exact`):
+
+| case | spans | certs | bound |
+|---|---|---|---|
+| straight circle [0,4] 1e-6 | 8 / 8 | 15 / 15 | 5.3e-13 / same |
+| turning circle [1.2,1.9] 1e-6 | 52 / 52 | 103 / 103 | 8.9e-7 / same |
+| turning circle 1e-8 | 99 / 99 | 197 / 197 | 9.9e-9 / same |
+| turning chord 1e-8 | 60 / 60 | 119 / 119 | 9.1e-9 / same |
+| rim [0, 2pi] 1e-6 | 1024 / 1024 | 2047 / 2047 | 2.3e-7 / same |
+| turning G2 [0.2,0.7] 1e-4 | 35 / 35 | 69 / 69 | 9.9e-5 / same |
+
+Exact is identical in every count and bound (one allowance call per piece is the only addition). The timings differ by machine load between the two runs and are not evidence. The new modes, same cases at bound 1e-4 (spans / certs): turning circle 1e-8 reduce 32 / 63, taper 36 / 71 (exact 99 / 197); turning chord 1e-8 reduce 8 / 15, taper 14 / 27 (exact 60 / 119); rim reduce 752 / 1503, taper 958 / 1915 (exact 1024 / 2047). G2: named refusal, no work.
+
+**Open.**
+1. The pin-style size fit (reduce the radius to the largest that fits; taper the radius along an edge) is BL17b's, with `Size`. 
+2. Reduce's "lower degree": down `v` the sections' forms are already of least degree, so reduce changes only the spans. A degree-reduced Gⁿ form (a conic with the same end tangents, G1) would need its own certificate.
+3. The rim's whole turn gains little from reduce (752 spans against 1024 at 1e-4 against 1e-6): the cause (the bisection halving, or the rim's rail rows) is not examined here.
+
+Checks: fmt; clippy workspace all targets `-D warnings`; nextest on `scx-surface`, `scx-record`, `scx-blend`, `scx-offset` filtered to blend, fit and net tests; `xtask lint`.
+
+## BL17b as built (11-30)
+
+The rest of row BL17: `Size::Law` (a radius or chord width varying along the edge) and the Smooth and Conic sections in `blend`. Held setbacks on a varying wedge stay Open.
+
+**Built.**
+- `scx_surface::blend::Law` (new `blend/law.rs`): one polynomial piece in Bernstein form, two to four values (linear to cubic), over `s = (t - origin) scale` of the spine parameter, measuring a radius or a chord width (`Measure`). `Law::at` evaluates it in any `Ring`, so the station's system, its Krawczyk certificate, the rail-span series and the net all carry the varying size; `Law::range` is a certified enclosure over any run (32 pieces, each the tighter of the direct and centred forms). `LawError` (`law_count`, `law_not_positive`, `law_map`). `scx_surface::blend::Size::Law(Law)`; the station reads every size through `size_at` in the ring it works in. `exact()` gives `None` for a law (no closed form), `offset` refuses it (`NoIdentity`).
+- The record writes a law under `SizeTag::Law = 3` with its measure, values, origin and scale; a stored law that does not build is refused as `ReadCause::Law` (`bad_law`), with the law's own cause.
+- `scx_blend::EdgeLaw`: the ask's law, values from the vertex `from` to the edge's other vertex; `Size::Law(EdgeLaw)`. `EdgeLaw::on` maps it onto the edge's parameter (reversed when `from` is the end vertex); a closed edge or a vertex off the edge is `size_law_not_on_edge`. `law_at_wedge` turns it into the definition's size at the middle of the edge. New `SizeError`s: `size_law`, `size_law_not_on_edge`, `size_law_not_mapped` (`at_wedge` on a law), `size_law_not_positive`.
+- The trace reads the law's certified range over the edge: its top sets the reach (WR-609, `2 d + r`), and a range not above zero is refused. Past an open end the polynomial runs on and may fall to zero inside the reach: each march limit is drawn in to the furthest parameter where the law's range from the edge's end stays above half its least value on the edge (40 bisection steps of `Law::range`, only for a law).
+- `blend` inserts Smooth and Conic sections: the `InsertError::Section` refusal and its variant are removed (API change). BL16's overflow keeps refusing every ask but a radius with a circle (`RollWhy::Section`), so laws, Smooth and Conic do not roll.
+
+**Decisions** (proposed rulings).
+1. *One polynomial piece, not a B-spline law.* For: smooth everywhere, so a rail span's series never crosses a break and the march needs no stops; the Bernstein convex hull bounds it on the edge for free; linear to cubic covers the asks the docs of the commercial kernels show (two end values, or a few). Against: a law through many interior points needs pieces. Adversarial check: a user's "radius 1 at this vertex, 3 at that, 2 in the middle" is a quadratic, built; anything needing interior breaks is refused at the ask (four values at most), not silently fitted. Pieces are Open.
+2. *The law lives in the definition and is evaluated in every ring*, not sampled into a table. For: every certificate (station box, span series, net bound) holds the true varying size; nothing is fitted. Against: every station evaluation pays a match on the size (`size_at`). Measured below: no extra spans or stations on existing asks.
+3. *Reach and positivity from a certified range; march limits drawn in where the law falls.* For: the reach is a certified upper bound on the room the law needs; a cubic whose extrapolation dives (values 1, 2, 0.8, 1.5) builds instead of being refused for a value no face ever sees. Against: the march may stop before a far exit it would have found with a constant radius. Adversarial check: the limit is only drawn in past an open end, beyond the edge; the face boundary near the end is met within it on every test (the law [0.2, 3.0], which reaches zero 0.71 mm past the end, still builds and reads back). The pin's `law_fits_band` refuses instead; refusing an ask whose edge is fine is worse.
+4. *Lift the Section refusal in `blend`; keep overflow refusing.* For: the sections were built and tested in scx-surface (BL2, BL5); the trace and net are section-agnostic. Against: overflow of a non-circular section has no roll construction yet. Kept refused under BL16's `RollWhy::Section` as the coordinator asked.
+5. *The Smooth contact truth is n + 2 between two planes, n + 1 in general.* The plan said "contact n+1 at the feet". Between planes the section's terms vanish one order further (the scx-surface section test, from the pin's `two_planes_meet_the_section_at_order_n_plus_2`); the made face measures 4.0, 5.1, 6.1 for G2-G4, and the test asserts n + 2 within 0.15. It is stronger than n + 1, not a weakening.
+
+**Tests changed on purpose.** `tests/insert.rs` `other_sections_are_row_bl17` (proved Conic and Smooth were refused with `InsertError::Section`) became `a_conic_section_is_built_no_longer_refused`; `tests/size.rs` `a_corner_of_chords_is_row_bl17` lost its conic-refusal half for the same reason. Both refusals no longer exist; the new behaviour is tested against closed forms in `tests/law.rs`.
+
+**New tests.** `crates/scx-blend/tests/law.rs` (8, between the two planes of a block, each section's area read off the made face and the volume integrated): a linear radius law removes `(1 - π/4) L (r0² + r0 r1 + r1²)/3` (three directions, including constant); a chord-width law is the radius law over √2; a cubic law's sections read back its Bernstein values; a law reaching zero past the edge is marched only where it holds and still reads back; a law on a foreign vertex is refused by name; an equal-area Smooth section (G2-G4) removes the circle's area; a conic of rho 1/2 removes a third of its triangle's area (`r²/6`, the parabola) and rho √2 - 1 the circle's; a Smooth section meets its planes with contact of order n + 2. `scx-surface` `law.rs` (3: a linear law, the range encloses every sample within 0.02, bad laws refused by name); `scx-record` (2: every section and law round-trips; a law that does not build is refused with its cause).
+
+**Work counts** (throwaway `eprintln!` counters in `rail_span` and `station_from`, never committed; scx-blend's tests apart from the new ones, and the scx-surface and scx-make blend, rail, fillet and sheet tests):
+
+| | rail_span calls | stations | tests |
+|---|---|---|---|
+| before (477936ba) | 8017 | 25800 | 170 pass |
+| after | 8021 | 25917 | 173 pass |
+
+Every existing test does the same number of spans and stations; the whole difference is the conic ask that used to be refused and now builds (4 spans, 117 stations), and three new record and range tests that do not trace. A constant size pays one match per station evaluation in `size_at`, not measurable against the solve. A law adds, per traced edge, two `Law::range` calls for the reach and positivity and at most 2 × 41 for drawing in the march limits (each 32 pieces of a cubic), only when it falls past an end; the law tests run in 0.3-0.9 s each in the dev profile, like the constant-radius tests beside them.
+
+**Sources.** The pin as reference and lessons: `fillet_custom_solver.rs` (the law trace and its band check `law_fits_band`) and `chamfer_side.rs` (`widest_wedge_bound`, for the Open held setbacks). Farin, *Curves and Surfaces for CAGD*, and Piegl-Tiller, *The NURBS Book* (Bernstein form, de Casteljau, the convex hull bound). Várady, Rockwood et al. (the survey of vertex and edge blending) and Hoschek-Lasser (variable-radius rolling-ball blends, the conic section and its rho). Public docs of Parasolid, ACIS and OCCT for variable-radius fillet asks (values at vertices, a law along the edge) and conic chamfers, docs only. truck and Fornjot have no variable fillet to compare against.
+
+**Difftest.** No comparable pin function is exposed for laws (the pin's custom solver works on a `&mut Brep`). `t_slice7` and `t_kraw` were rerun after the merge of main because the station and net code changed: `t_slice7` 2 passed, `t_kraw` 10 passed. Checks after the merge: fmt clean; clippy on scx-surface, scx-record, scx-blend and scx-make clean; nextest scx-blend, scx-record, scx-make 465 passed, scx-surface blend 48 passed; `xtask lint` passed.
+
+**Open.**
+1. Laws of several pieces (a B-spline law with interior knots), with the march stopping at each break.
+2. Procedural faces in `scx_check::contract` and `scx_mass::volume`: a blended face on a net has a uv box rounded about one ulp past the net's domain, so `Procedural::net_over` refuses, the box falls back to `analytic`, which fails for a blend, and contract reports `FaceUnbounded`; `scx_mass` has no arm for `Surface::Procedural` (`NoSeries`). The tests here read areas off the face instead. Pre-existing, now reachable by any non-exact blend.
+3. Corners of laws, Smooth and Conic rounds (BL14/BL15 own corners; they route to `Unsupported`).
+4. Held setbacks on edges whose wedge varies, with a certified widest-wedge bound for the fold check (from BL17).
+5. Overflow (BL16's roll) for any ask but a circular radius.
+
 ## PK2fix as built (11-30)
 
 Fixes OF2's open item 1 (PK2 does not finish on some blend nets) and its open item 3 (a cone's limit read from an enclosure), and the same enclosure misuse in `scx-bodyq`'s bore extents. Crates `scx-surface` (`procedural::offset`, `approximate::box_jet`), `scx-offset`, `scx-bodyq`. No public API changes.

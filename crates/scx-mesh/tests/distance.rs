@@ -246,6 +246,72 @@ fn cube_mesh_against_the_cube_is_proven_at_zero() {
     assert_eq!(budget.used(), 24);
 }
 
+/// Each quad cut into an `n` by `n` grid of quads, each as two triangles, counter-clockwise
+/// as the quad; the quads in `skip` (face, row, column) are left out.
+fn grid(q: &[[Point3; 4]], n: usize, skip: &[(usize, usize, usize)]) -> Vec<[Point3; 3]> {
+    let mut soup = Vec::new();
+    for (f, &[a, b, c, d]) in q.iter().enumerate() {
+        let at = |i: usize, j: usize| {
+            let (s, t) = (i as f64 / n as f64, j as f64 / n as f64);
+            let lo = a + (b - a) * s;
+            let hi = d + (c - d) * s;
+            lo + (hi - lo) * t
+        };
+        for i in 0..n {
+            for j in 0..n {
+                if !skip.contains(&(f, i, j)) {
+                    let quad = [at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)];
+                    soup.extend(quads(&[quad]));
+                }
+            }
+        }
+    }
+    soup
+}
+
+#[test]
+fn a_finely_meshed_cube_is_proven_one_piece_per_face() {
+    // Each face lies over its 128 triangles' shadows, so one piece per face is bounded by
+    // rounding alone. The grid is even, so each face's middle is a corner six triangles
+    // share: the winding count there must still be one.
+    let body = cube_body(10.0);
+    let m = mesh(&grid(&cube_quads(10.0, 0.0), 8, &[]));
+    let stop = Stop::new();
+    let mut budget = big();
+    let (dev, lower) =
+        proven(face_to_mesh(&body, &m, Aim::Below(mm(1e-9)), &mut budget, &stop).unwrap());
+    assert!(dev <= 1e-11 && lower == 0.0, "{dev} {lower}");
+    assert_eq!(budget.used(), 6);
+    let mut budget = big();
+    let (dev, _) =
+        proven(mesh_to_body(&m, &body, Aim::Below(mm(1e-9)), &mut budget, &stop).unwrap());
+    assert!(dev <= 1e-11, "{dev}");
+    assert_eq!(budget.used(), 6 * 128);
+}
+
+#[test]
+fn a_hole_in_the_mesh_is_not_covered_by_its_shadow() {
+    // The top face's grid quad at row 3, column 3 is left out: its middle is a point of the
+    // face 0.625 from the mesh (the quad's sides, 1.25 apart), the farthest any face point
+    // lies. The hole's sides are boundary the shadow test must see; were the hole counted
+    // covered, the bound would fall below 0.625.
+    let body = cube_body(10.0);
+    let m = mesh(&grid(&cube_quads(10.0, 0.0), 8, &[(5, 3, 3)]));
+    let stop = Stop::new();
+    let mut budget = big();
+    let slack = 1e-4;
+    let (dev, lower) =
+        proven(face_to_mesh(&body, &m, Aim::Within(mm(slack)), &mut budget, &stop).unwrap());
+    assert!(
+        lower <= 0.625 && 0.625 <= dev && dev - lower <= slack,
+        "{lower} {dev}"
+    );
+    // Proving the bound below it fails: the mesh is farther.
+    let mut budget = big();
+    let r = face_to_mesh(&body, &m, Aim::Below(mm(0.6)), &mut budget, &stop).unwrap();
+    assert!(matches!(r, Proof::Exceeds { .. }), "{r:?}");
+}
+
 #[test]
 fn an_apex_displaced_by_d_inside_a_face_is_bounded_in_d_and_d_plus_slack() {
     let (s, d, slack) = (10.0, 0.01, 1e-4);
@@ -640,17 +706,66 @@ fn oracle_cylinder(q: Point3, r: f64, h: f64) -> f64 {
 /// An exact distance to a body's faces.
 type Oracle = dyn Fn(Point3) -> f64;
 
+/// A regular `n`-gon about `(0.5, 0.5)` of radius 0.5, counter-clockwise.
+fn gon_corners(n: usize) -> Vec<Point2> {
+    (0..n)
+        .map(|i| {
+            let a = TAU * i as f64 / n as f64;
+            Point2::new(0.5 + 0.5 * cos(a), 0.5 + 0.5 * sin(a))
+        })
+        .collect()
+}
+
+/// The polygon `corners` extruded over `z` in `[0, 1]`.
+fn gon_prism(corners: &[Point2]) -> Brep {
+    let n = corners.len();
+    let outer = (0..n)
+        .map(|i| Segment::line(corners[i], corners[(i + 1) % n]))
+        .collect();
+    let region = Region::new(outer, vec![], doc().resolution()).unwrap();
+    extrude(&region, &Frame::WORLD, Span::new(mm(0.0), mm(1.0)), &doc())
+        .unwrap()
+        .body
+}
+
+/// The distance from `q` to the surface of the convex prism [`gon_prism`] of `corners`.
+fn oracle_gon(q: Point3, corners: &[Point2]) -> f64 {
+    let n = corners.len();
+    let mut edge = f64::INFINITY;
+    let mut inside = true;
+    for i in 0..n {
+        let (a, b) = (corners[i], corners[(i + 1) % n]);
+        let (dx, dy) = (b.x - a.x, b.y - a.y);
+        let t = (((q.x - a.x) * dx + (q.y - a.y) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+        edge = edge.min(hypot(q.x - a.x - t * dx, q.y - a.y - t * dy));
+        inside &= dx * (q.y - a.y) - dy * (q.x - a.x) >= 0.0;
+    }
+    let dz = (-q.z).max(q.z - 1.0).max(0.0);
+    if inside && dz == 0.0 {
+        edge.min(q.z).min(1.0 - q.z)
+    } else if inside {
+        dz
+    } else {
+        hypot(edge, dz)
+    }
+}
+
 #[test]
 fn sampled_mesh_side_oracle_never_exceeds_the_bound() {
-    // Random triangles, slivers among them, about a concave body (planes) and a cylinder;
+    // Random triangles, slivers among them, about a concave body (planes), a cylinder and
+    // a 40-sided prism (caps with more rims than the face's rim tree takes unindexed);
     // each triangle's points sampled on a grid against an exact distance to the faces.
     let mut rng = Rng(23);
     let stop = Stop::new();
     let l = l_body();
     let cyl = cylinder_body(1.0, 1.0);
-    let bodies: [(&Brep, &Oracle, f64); 2] = [
+    let gon = gon_corners(40);
+    let gon_body = gon_prism(&gon);
+    let gon_oracle = move |q| oracle_gon(q, &gon);
+    let bodies: [(&Brep, &Oracle, f64); 3] = [
         (&l, &oracle_l, 2.0),
         (&cyl, &|q| oracle_cylinder(q, 1.0, 1.0), 1.0),
+        (&gon_body, &gon_oracle, 1.0),
     ];
     for (b, (body, oracle, size)) in bodies.iter().enumerate() {
         for case in 0..10 {
@@ -689,6 +804,33 @@ fn sampled_mesh_side_oracle_never_exceeds_the_bound() {
                 "body {b} case {case}: {lower} {dev} {truth}"
             );
         }
+    }
+}
+
+#[test]
+fn tiny_triangles_about_a_many_sided_prism_meet_the_nearest_rim() {
+    // A triangle a millionth across is all but a point, so its distance is the point's to
+    // within that: the enclosure must hold the exact distance tightly from both sides,
+    // whichever of the 40 rims (indexed in the cap's rim tree) is nearest.
+    let mut rng = Rng(41);
+    let stop = Stop::new();
+    let gon = gon_corners(40);
+    let body = gon_prism(&gon);
+    let w = 1e-6;
+    for case in 0..200 {
+        let q = p(
+            rng.next() * 1.6 - 0.3,
+            rng.next() * 1.6 - 0.3,
+            rng.next() * 1.6 - 0.3,
+        );
+        let m = mesh(&[[q, q + Vec3::new(w, 0.0, 0.0), q + Vec3::new(0.0, w, 0.0)]]);
+        let truth = oracle_gon(q, &gon);
+        let (dev, lower) =
+            proven(mesh_to_body(&m, &body, Aim::Within(mm(w)), &mut big(), &stop).unwrap());
+        assert!(
+            lower <= truth + 2.0 * w && dev >= truth - 1e-12 && dev - lower <= w,
+            "case {case} at {q:?}: {lower} {dev} {truth}"
+        );
     }
 }
 

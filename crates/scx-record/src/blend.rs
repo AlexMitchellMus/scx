@@ -19,7 +19,9 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::blend::{Blend, Fullness, Rho, Section, Side, Size, SmoothOrder, Support};
+use scx_surface::blend::{
+    Blend, Fullness, Law, Measure, NetFit, Rho, Section, Side, Size, SmoothOrder, Support,
+};
 use scx_surface::{BlendSurface, Procedural, ProceduralError, Surface, SurfaceError};
 
 use crate::error::{ReadCause, ReadError, WriteError};
@@ -41,6 +43,15 @@ tags! {
         Constant = 0, "constant";
         ChordWidth = 1, "chord_width";
         Offsets = 2, "offsets";
+        Law = 3, "law";
+    }
+}
+
+tags! {
+    /// A [`Measure`] on the wire.
+    pub(crate) enum MeasureTag: "law_measure" {
+        Radius = 0, "radius";
+        ChordWidth = 1, "chord_width";
     }
 }
 
@@ -96,7 +107,8 @@ impl Record for Support {
     }
 }
 
-/// The size's tag and its length in millimetres (two for [`Size::Offsets`]).
+/// The size's tag and its length in millimetres (two for [`Size::Offsets`]; for a
+/// [`Size::Law`] its measure, origin, scale and values).
 impl Record for Size {
     fn put<S: Sink>(&self, w: &mut S) -> Result<(), WriteError> {
         match *self {
@@ -113,6 +125,20 @@ impl Record for Size {
                 w.f64(a.mm())?;
                 w.f64(b.mm())
             }
+            Self::Law(law) => {
+                w.tag(SizeTag::Law);
+                w.tag(match law.measure() {
+                    Measure::Radius => MeasureTag::Radius,
+                    Measure::ChordWidth => MeasureTag::ChordWidth,
+                });
+                w.f64(law.origin())?;
+                w.f64(law.scale())?;
+                w.count(law.values().len())?;
+                for v in law.values() {
+                    w.f64(*v)?;
+                }
+                Ok(())
+            }
             #[allow(unreachable_patterns)]
             _ => Err(no_record(w, "blend_size")),
         }
@@ -120,13 +146,34 @@ impl Record for Size {
 
     fn take<R: Source>(r: &mut R) -> Result<Self, ReadError> {
         let kind: SizeTag = r.tag()?;
-        let l = Length::from_mm(r.f64()?);
+        let mm = Length::from_mm;
         Ok(match kind {
-            SizeTag::Constant => Self::Constant(l),
-            SizeTag::ChordWidth => Self::ChordWidth(l),
-            SizeTag::Offsets => Self::Offsets([l, Length::from_mm(r.f64()?)]),
+            SizeTag::Constant => Self::Constant(mm(r.f64()?)),
+            SizeTag::ChordWidth => Self::ChordWidth(mm(r.f64()?)),
+            SizeTag::Offsets => {
+                let a = mm(r.f64()?);
+                Self::Offsets([a, mm(r.f64()?)])
+            }
+            SizeTag::Law => Self::Law(take_law(r)?),
         })
     }
+}
+
+/// A law's measure, origin, scale and values, read back through [`Law::new`].
+fn take_law<R: Source>(r: &mut R) -> Result<Law, ReadError> {
+    let measure = match r.tag()? {
+        MeasureTag::Radius => Measure::Radius,
+        MeasureTag::ChordWidth => Measure::ChordWidth,
+    };
+    let at = r.at();
+    let (origin, scale) = (r.f64()?, r.f64()?);
+    let n = r.count()?;
+    let mut values = Vec::with_capacity(n);
+    for _ in 0..n {
+        values.push(r.f64()?);
+    }
+    Law::new(measure, &values, origin, scale)
+        .map_err(|e| ReadError::new(at, ReadCause::Law(Box::new(e))))
 }
 
 /// The section's tag, then a Gⁿ section's order and fullness or a conic's `rho`.
@@ -230,6 +277,14 @@ pub(crate) fn put_face<S: Sink>(w: &mut S, b: &BlendSurface) -> Result<(), Write
     w.f64(along.min())?;
     w.f64(along.max())?;
     w.f64(base.tolerance())?;
+    // the fit: 0 exact, 1 reduce, 2 taper, then its bound (0 for exact)
+    let (code, bound) = match base.fit() {
+        NetFit::Reduce { bound } => (1, bound),
+        NetFit::Taper { bound } => (2, bound),
+        _ => (0, 0.0),
+    };
+    w.u8(code);
+    w.f64(bound)?;
     w.line();
     let a = b.place();
     for v in [a.x_axis(), a.y_axis(), a.z_axis(), a.translation_part()] {
@@ -249,6 +304,8 @@ pub(crate) fn take_face<R: Source>(r: &mut R, at: usize) -> Result<Surface, Read
     let blend = Blend::take(r)?;
     r.line();
     let (t0, t1, tolerance) = (r.f64()?, r.f64()?, r.f64()?);
+    let at_fit = r.at();
+    let (code, bound) = (r.u8()?, r.f64()?);
     r.line();
     let mut v = [Vec3::new(0.0, 0.0, 0.0); 4];
     for slot in &mut v {
@@ -259,8 +316,28 @@ pub(crate) fn take_face<R: Source>(r: &mut R, at: usize) -> Result<Surface, Read
     let place = Affine::from_axes(x, y, z, Point3::ORIGIN + o);
     let refused = |e: ProceduralError| surface_at(at)(SurfaceError::Procedural(e));
     let along = Extent1d::new(t0, t1).ok_or_else(|| refused(ProceduralError::NotFinite))?;
+    let fit = match code {
+        0 => NetFit::Exact,
+        1 => NetFit::Reduce { bound },
+        2 => NetFit::Taper { bound },
+        found => {
+            return Err(ReadError::new(
+                at_fit,
+                ReadCause::BadTag {
+                    record: "blend fit",
+                    found,
+                },
+            ));
+        }
+    };
     let net = blend
-        .to_nurbs(along, tolerance, &mut Budget::unlimited(), &Stop::new())
+        .to_nurbs(
+            along,
+            tolerance,
+            fit,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
         .map_err(|e| refused(ProceduralError::BlendNet(e)))?;
     let face = BlendSurface::placed(net, &place, flip).map_err(surface_at(at))?;
     let p = Procedural::new(face).map_err(refused)?;
