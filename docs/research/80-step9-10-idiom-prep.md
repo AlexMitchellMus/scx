@@ -4299,3 +4299,95 @@ Corner step 6a, a sub-step: the Setback's hole on planes and the scale search wi
 - A G2 spring.
 - The `most` cap on scaled setbacks, and a check that a spring's triangle stays inside its face.
 - Sharp edges, chamfers and law rounds at a setback corner (BL14e).
+## BL14b as built (11-30)
+
+Corner step 6c of the Setback: the n-sided fill of `BL14a`'s hole, made G1 to the rounds and faces it meets, with a certificate on every side.
+
+**Built:**
+
+- scx-make, `n_sided_tangent(sides, neighbours, doc, budget, stop) -> Made<TangentFaces>`. It is `MK11g`'s n-sided Coons fill, with one `Neighbour` per side (`Plane { normal }` or `Cylinder { origin, axis }`, `#[non_exhaustive]`). `TangentFaces { fill: NSidedFaces, outer: Vec<OuterJoin> }`. There is one `OuterJoin { edges, faces, tangency, flipped }` per side, one for each half of the side. `TangentFaces::is_g1` holds only where every inner and outer join is proved within `G1_ANGLE`. The new refusals are `patch_neighbour_count`, `patch_neighbour` and `patch_lead`.
+- `n_sided` itself is unchanged. It is the same `build` with no neighbours and the same arithmetic, so its output is bit-identical (tested on the flat square).
+- scx-blend, `setback_fill(body, plan, asks, corner, opts, budget, stop) -> SetbackFill { hole, sheet, faces }`:
+  - each section arc goes in with its round's cylinder (the ball centre on the axis of the section circle's frame);
+  - each spring goes in with its face's plane, as the exact quadratic Bezier `P, X, Q` on `[0, 1]`;
+  - `section_join(i)` and `spring_join(i)` give each side's certificate;
+  - errors are `FillError::{Hole, NotPlane, Patch}`.
+- scx-blend, `g1_scale(..., grid, budget, stop) -> ScaleSearch` is `BL14a`'s `search_scale` with `setback_fill(..).is_g1()` as its predicate, unchanged. A `Pinched` hole counts as false, and the predicate is `Monotone::unproven()`.
+- scx-blend now depends on scx-make. Layers allow it, since scx-make sits below scx-blend.
+
+**Decisions (proposed coordinator rulings):**
+
+(a) **How G1 to a neighbour is reached: project only the middle lead and the twist.**
+
+Each patch's cross derivative along an outer side is a Hermite blend:
+- the ends are its corner derivatives, which are the next side's rail tangents and so already lie in the neighbour's tangent plane at the corners;
+- the middle is the inner curve's lead `L'(0) = c - m` and the twist.
+
+We project the lead and the twist onto the neighbour's tangent plane at the side's middle point, homogeneously (`E = d_xyz - d_w p`, take out its normal part, keep `d_w`). For a plane this is exact everywhere along the side. For a cylinder, the side is a circle of the section plane, so the axial direction `a` is tangent all along it, and the projected lead `(E·a/a·a) a` is tangent at every point.
+- For: one change at the base of the construction, and the inner G1 of `MK11g` holds for any lead and twist, so nothing else moves. The work is unchanged.
+- Against: G1 at an outer side is exact only where the neighbour's tangent plane holds the projected vector along the whole side (true for planes and for the section circles of cylinders). Other neighbours (cones, tori and NURBS, as in `BL14e`) would need the lead to vary along the side.
+- Adversarial: does the projection fold the patch? The lead keeps its component along the rail, and only the normal part goes. A lead that is all normal (zero after projection) is refused as `patch_lead` rather than giving a degenerate patch. The tests on equal and unequal radii (1, 2, 3) all certify.
+
+(b) **The certificate is a Bernstein bound against the neighbour's exact normal, not a sample.**
+
+For each patch span next to the side:
+- take the Bernstein form of the patch over the box (`bernstein_over`);
+- take the edge form of `N = X_u × X_v`, the point `X` and the weight `w` along the side;
+- build the neighbour's normal as a polynomial in the same parameter: constant `n` for a plane, and `a × (Y × a)` with `Y = X - wO` for a cylinder, with interval-rounded (`Bounded`) arithmetic;
+- bound `|N × M|² / (|N|²|M|²)` by `bernstein_bound`.
+
+A box that does not settle is halved, down to depth 10 at most, at one budget unit per piece. The middle is measured first, so a side whose sample already fails ends early as Unproven. `flipped` records whether the patch faces against the neighbour at the corner.
+- For: it proves the bound over the whole side with rounding counted, as the truth row asks. It reuses `MK11g`'s inner-join machinery (`edge_form` now generalises it).
+- Against: it is degree-heavy: `N` has degree about 2p in the edge parameter, times the cylinder's degree.
+- Adversarial: tilted neighbours that are not tangent come back `Unproven`, not `Proved` (tested). The plain `n_sided` on the same hole shows a worst angle of 0.88 rad, so the certificate does see the difference.
+
+(c) **Springs are passed as the exact Bezier, not through `exact_form`.**
+- For: a spring is a parabola `P, X, Q` (`BL14a`), whose exact NURBS is that Bezier, and its middle is where the fill splits the side.
+- Against: a second place that knows the spring's shape.
+- Adversarial: the Bezier's ends and end tangents are the rail ends and the rails' directions, the same as the hole's, so the corners match.
+
+(d) **A new entry point, `n_sided_tangent`, rather than an option on `n_sided`.**
+- For: `n_sided` keeps its signature and its output to the bit. The neighbour count is checked once.
+- Against: two public functions.
+- Adversarial: they share `build`, so they cannot drift apart.
+
+(e) **The G1 predicate drops into `search_scale` unchanged (checked, as the task asked).**
+- G1 is not proved monotone in the scale, so it is `Monotone::unproven()`, and an answer past the grid's first scale is `Unproven(NotMonotone)`, as `BL14a` intended (F15).
+- Against: a scale search that could prove a least G1 scale would need a monotonicity argument we do not have.
+
+**Sources:**
+- Várady and Rockwood, "Geometric construction for setback vertex blending" (1997), on setbacks and boundary tangent ribbons.
+- Hoschek and Lasser, on Coons, Gregory and twist compatibility.
+- Gregory's and Hosaka-Kimura's n-sided patches, for the cross-derivative Hermite form.
+- `MK11g`.
+- The pin's `blend_setback` as reference. Its fill also takes a zero cross-derivative term at the middle, but it has no bound on the boundary normal jump: it checks by samples. Ours proves the bound instead.
+
+**Work:**
+- Existing path (`n_sided`), measured with a throwaway timer in the optimised test profile over 200 runs:
+
+  | Case | Units before | Units after | Time before | Time after |
+  |---|---|---|---|---|
+  | pentagon | 15 | 15 | 596 µs | 295 µs |
+  | octant | 9 | 9 | 363 µs | 203 µs |
+  | wavy6 | 18 | 18 | 531 µs | 335 µs |
+
+  The units are equal and so is the arithmetic. The time difference is machine noise: both runs execute the same code with no projection.
+- New: `setback_fill` on the block corner is 30 units and about 600 µs (the hole is 4.4 µs of that). The fill is 6 bicubic-by-bicubic faces, (4, 4) with 10 knots each way. `g1_scale` at the defaults is 1 attempt and about 560-610 µs.
+
+**Tests:**
+- scx-make `patch_tangent` (4 tests):
+  - a rounded-corner hole of quarter arcs and Bezier springs: outer proved within about 3e-13 rad on cylinders and 2e-16 on planes, while the plain fill is off by 0.88 rad;
+  - a flat square, bit-identical to `n_sided`;
+  - tilted neighbours, `Unproven`;
+  - refusals.
+- scx-blend `setback_fill` (3 tests):
+  - equal radii proved G1 (about 3e-12 and 7e-13);
+  - unequal radii 1, 2, 3 proved within 2.4e-11, with a bit-equal repeat;
+  - `g1_scale`: `GridStart` at the defaults; with a pinched x of 3.0 it gives `At { 1001, Unproven(NotMonotone) }` after 11 attempts.
+
+**Open:**
+- Neighbours other than planes and section cylinders (cones, tori, NURBS faces and curved springs, `BL14e`), where the lead must vary along the side.
+- Concave and mixed setbacks.
+- Inserting the fill into the body: trimming the rounds at the sections and stitching.
+- A G2 fill.
+- A monotonicity proof for the G1 scale.
