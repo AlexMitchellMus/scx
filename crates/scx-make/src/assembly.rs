@@ -195,6 +195,18 @@ impl<'d> Assembly<'d> {
             .add_face(FaceRecord::new(surface, sides, loops))?)
     }
 
+    /// [`Self::face_records`] between the shells `sides` (front, back).
+    pub(crate) fn face_records_between(
+        &mut self,
+        surface: Surface,
+        loops: Vec<LoopRecord>,
+        sides: [ShellId; 2],
+    ) -> Result<FaceId, MakeError> {
+        Ok(self
+            .draft
+            .add_face(FaceRecord::new(surface, sides, loops))?)
+    }
+
     /// Adds a sheet face on `surface`, with `loops` (the first the outer one) of edges in
     /// their senses, in a shell of its own in the outside region with both sides in it.
     pub(crate) fn sheet_face(
