@@ -41,10 +41,21 @@ below describes the code at 2026-11-30.
     <td valign="top"><sub><b>Bracket.</b> A 90 × 60 × 12 mm plate united with a radius-16 boss, then a radius-9 bore and four radius-5 corner holes subtracted, each by <code>scx_boolean::boolean</code>: 13 faces.</sub></td>
     <td valign="top"><sub><b>Tray.</b> A 60 × 40 × 30 mm block, its four upright edges rounded at radius 8, then <code>scx_offset::shell</code> 2.5 mm inward with the top face removed: 19 faces.</sub></td>
   </tr>
+  <tr>
+    <td align="center" width="33%"><img src="docs/assets/render-housing.svg" alt="A rounded housing with a filleted pocket, a bore and four counterbored holes" width="100%"></td>
+    <td align="center" width="33%"><img src="docs/assets/render-pulley.svg" alt="A revolved V-groove pulley with a hub, a web and six bolt holes" width="100%"></td>
+    <td align="center" width="33%"><img src="docs/assets/render-enclosure.svg" alt="A shelled enclosure with four screw bosses and a rib" width="100%"></td>
+  </tr>
+  <tr>
+    <td valign="top"><sub><b>Housing.</b> An 80 × 60 × 30 mm block rounded on its upright edges by <code>scx_blend::blend</code>, a pocket cut by <code>scx_boolean::boolean</code> and its inside corners rounded by <code>blend</code>, then a bore and four counterbored holes by <code>boolean</code>: 32 faces.</sub></td>
+    <td valign="top"><sub><b>Pulley.</b> A hub, web and V-groove rim turned by <code>scx_make::revolve</code>, the four web edges chamfered by <code>scx_blend::blend</code>, then six bolt holes by <code>scx_boolean::boolean</code>: 25 faces.</sub></td>
+    <td valign="top"><sub><b>Enclosure.</b> A rounded block hollowed by <code>scx_offset::shell</code>, four bosses and a rib united by <code>scx_boolean::boolean</code>, the bosses&#39; feet chamfered by <code>scx_blend::blend</code> and drilled by <code>boolean</code>: 43 faces.</sub></td>
+  </tr>
 </table>
 
 <sub>Each picture is the body as scx builds it, tessellated by <code>scx-tess</code> and drawn
-flat-shaded with its edges. Make them again with
+flat-shaded with its edges, after it passes <code>scx_check::contract</code> and its volume
+agrees with a fine mesh (and a closed form where the part has one). Make them again with
 <code>cargo run --release -p scx-bench --example render_svg</code>
 (<a href="crates/scx-bench/examples/render_svg.rs">source</a>).</sub>
 
