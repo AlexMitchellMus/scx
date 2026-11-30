@@ -643,7 +643,7 @@ fn law_chord_width_and_conic_corners_go_to_the_vertex_blend_by_name() {
             matches!(err, InsertError::ViaSetback { why: w, .. } if w == why),
             "{err:?}"
         );
-        assert_eq!(err.row(), Some("BL14e"));
+        assert_eq!(err.row(), Some("BL14g"));
     }
 }
 

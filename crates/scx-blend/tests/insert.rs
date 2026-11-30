@@ -308,7 +308,7 @@ fn unequal_sizes_at_a_join_go_to_the_vertex_blend() {
         ),
         "{err:?}"
     );
-    assert_eq!(err.row(), Some("BL14e"));
+    assert_eq!(err.row(), Some("BL14g"));
     assert_eq!(err.name(), "blend_via_setback");
 }
 

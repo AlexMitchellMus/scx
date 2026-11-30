@@ -50,8 +50,8 @@ use scx_surface::{Closed, Plane, Surface, pcurve_of};
 
 use crate::chain::{decide_sides, read};
 use crate::{
-    BlendAsk, BlendFace, CornerKind, EndKind, FaceEnd, FaceRail, GeomError, InsertError, Leave,
-    Overflow, Plan, PlanError, Rib,
+    BlendAsk, BlendFace, CornerKind, EndKind, FaceEnd, FaceRail, GeomError, InsertError, JoinKind,
+    Leave, Overflow, Plan, PlanError, Rib,
 };
 
 /// The share of each side an end face's box is widened by before its cut.
@@ -281,7 +281,8 @@ impl Roll {
 }
 
 /// Whether `leave` of the chain's run `run` is at a smooth vertex's cap ([`EndKind::AtSmooth`],
-/// row `BL10`) and past it: its window starts at or beyond the vertex's spine parameter.
+/// row `BL10`) or a set-back join of unequal rounds (row `BL14e`), and past it: its window
+/// starts at or beyond the vertex's spine parameter.
 fn past_cap(body: &Brep, plan: &Plan, chain: usize, run: usize, leave: &Leave) -> bool {
     let Some(r) = plan
         .chains()
@@ -303,9 +304,11 @@ fn past_cap(body: &Brep, plan: &Plan, chain: usize, run: usize, leave: &Leave) -
     } else {
         edge.end().id()
     };
+    // a join of unequal rounds is set back from the vertex (row `BL14e`): past it the
+    // round is cut away, as at a cap
     let capped = matches!(
         plan.corner(v).map(crate::Corner::kind),
-        Some(CornerKind::End(EndKind::AtSmooth { .. }))
+        Some(CornerKind::End(EndKind::AtSmooth { .. }) | CornerKind::Join(JoinKind::Unequal))
     );
     let [a, b] = leave.t();
     capped
