@@ -11268,3 +11268,68 @@ SP4 + CF2h: `close_gaps` builds a body the file leaves open one face per sheet a
 - Gaps between faces on NURBS surfaces: sewing a face whose edges lie off a net waits on the stitch's `EdgePending::Fit` and the fitter, as `PcurveFit` does on the plain build.
 - `tp_step::a_full_circle_between_two_vertices_at_one_point_is_refused_not_joined` pins the plain build; the closing path on that cylinder (a twin vertex on a one-vertex circle) was not run.
 - An enclosure that needs more than 6 halvings stays `Why::Enclosure` (a long spline whose hull holds a chart's axis).
+
+## 69. CO1 as built (11-30)
+
+### 69.1 What it is
+
+The corpus runner of §7.3, as `cargo run --release -p scx-bench --example corpus -- [options] [prefix ...]` (`crates/scx-bench/examples/corpus/`: `main.rs` the command line, manifest, cache check, summary and gate; `classify.rs` the categories; `run.rs` one file's measures and its TSV row; `pin.rs` the smoke column; `tests.rs`). It is an example of `scx-bench`, with `[[example]] test = true`, so `cargo nextest run -p scx-bench --example corpus` runs its 18 tests.
+
+- **Manifest and cache.** It reads `corpus/manifest.tsv` through `scx_testkit::corpus::parse_manifest` and the volumes of `corpus/references.tsv` by file hash. The cache directory is `--cache DIR` or `$SCX_CORPUS_CACHE`; nothing of any machine is in the repository. A prefix selects rows (`mfcad`, `nist-pmi`, ...); archives and non-STEP rows (licences, the conformance set's `.truth.json`) are not scored. Every file is hashed (SHA-256, `sha2`) and sized against its row before it is read: a missing file names itself and `cargo xtask corpus fetch`, a drifted one is an error, never a score. `--fetch` runs that xtask command for the same prefixes first (no second downloader).
+- **Categories (§7.3).** A body's outcome comes from the typed error that ended it, never a message: a built body is Imported, or Imported with raises; `BuildError::Pending` is Skipped, pending kind, except the catch-alls `Waits::OtherCurve` and `OtherSurface` (a kind not on the finite list: Failed); `Undecided` is Skipped, undecided; `Unfinished`, `Check`, `Mass` and `TableFull` are Failed; any other error is Refused when its `ErrorKind` is `Refused`, else Failed. A read refusal or a Part 21 parse refusal goes by its kind the same way. A faceted brep is a skipped pending kind. A file takes its worst body (`Category` is ordered), so the six totals add up to the files. A file that lists no body is Refused (`step_no_bodies`), not dropped. A panic or the wall limit (the stop flag, set by a watchdog after `--timeout`, default 120 s) is Failed (`panic`, `timeout`), and a stopped run claims no determinism or round trip.
+- **Per imported body.** *Check* passes when `findings.list` is empty and the only undecided are `Undecided::SsiRefused` (the finite named `NeedsSsi` list; raises are made by the build before the check, so none is left to excuse); `--full` adds `Scope::Full`. *Contract*: `contract(.., Contacts::Refused)` for each solid. *Volume*: `scx_mass::volume` at 1e-9, summed over the file's solids weighted by their placements in the product tree (the part's placements' `|det|`, so a part used twice counts twice and a unit ratio cubes), against the reference within `max(error, 1e-12 t)`. *Determinism*: a second import with a fresh scratch, compared by `Brep::same_content` (every number by its bits), raises, notes, findings and refusals. *Round trip*: `write_bodies`, parse, import: no refusal, the same body count, each body's shells/faces/edges/vertices equal, the check clean, no raise the first read did not make, each solid's volume within the two certified errors. *Time*: import wall ms including the parse, recorded, not gated.
+- **TSV**: one row per file, the columns of `Row::HEADER` (file, source, sha256, category, cause, bodies, built, raises, max_ratio, findings, undecided, check, contract, full, volume, volume_error, truth, volume_vs_truth, deterministic, round_trip, import_ms, timeout, then the pin's status, solids, failures, volume, ms and the smoke word). The pin run.py's counts (opened, refused, timeouts, closed, volume within tolerance, time) are the category, `timeout`, `contract`, `volume_vs_truth` and `import_ms` columns. The summary prints totals by source and category, each measure's failures, every cause, the smoke list and the time percentiles.
+- **Pin smoke.** `solidcore_step::topology::read_solids` on the same text (a panic is a refusal), the solids and failures counted, each solid built with `to_kernel_body` and its volume summed where all convert. `smoke` is `both`, `ours_only`, `pin_only` (the ones to look at) or `neither`. The pin's volume is printed, never compared.
+- **Gate.** `--gate` exits 1 unless "step 6 done" (§7.3) holds on the rows run: every MFCAD file imported; elsewhere no Failed, Refused or undecided skip (a pending skip is allowed); every imported body passing the measures. It prints each lack.
+
+### 69.2 Decisions (proposed for ruling)
+
+1. **An example of `scx-bench`, not a library module.** For: `layers.txt` lets a bench crate use any library and the pin; the one new external crate (`sha2`, added to `[bench-external]`) stays a dev-dependency; the runner is a tool, never called by a library. Against: it is not reusable as a crate. Adversarial: the logic (categories, measures, gate) is in plain functions with tests, so a later move to a `src` module is mechanical; no other crate wants it.
+2. **Fetch by the vetted xtask, hashing by `sha2`.** For: one downloader (CO2's) with the licence column and the archive member rule; the runner's own hash is the check that the cache is the manifest. Against: a third SHA-256 would be a copy of xtask's hand-rolled one. Adversarial: a hand-rolled copy in a bench crate needs its own vectors; `sha2` is a standard dependency and its vectors are in a test here.
+3. **A file's volume counts placements.** For: the reference of `dan335 cylinder_twice` is two cylinders (18,849.6), and a part used twice is two bodies of volume in the world; the first run scored it Off because each body is built once. Against: the volume of an unplaced or unplaceable body is guessed to count once. Adversarial: an `Unplaced` entry counts once and the row says so by volume only; no truth file in the manifest is an assembly with an unplaced body.
+4. **Pass is "list empty and undecided only `SsiRefused`".** For: it is the finite named list of §7.3, and `Scope::Import` makes no other undecided a pass. Against: an `AtAllowance` gap is also a clean answer in spirit. Adversarial: it stays a failure here, so a body whose gap sits at its allowance is looked at, not hidden; the TSV carries both counts.
+5. **Round trip compares topology counts, volume and check, not bit equality.** For: the writer writes the context's resolution as the uncertainty and the reader rebuilds, so ids and raises may differ legitimately; counts, certified volume and a clean check are the §7.3 definition. Against: a changed face split would pass with equal counts. Adversarial: the counts are per body and in order, the volume is certified, and the check is rerun; a stronger comparison needs the lineage (Open).
+
+### 69.3 Sources
+
+Research 74 §7 and the pin's `bench/step/run.py` (columns and manifest shape, reference volumes within 0.1%); `scx-testkit::corpus` and `xtask corpus` (CO2's manifest and fetch); `Brep::same_content` (RB5) for the bit comparison; the pin's `solidcore-step` reader for the smoke column. No other kernel's code was read; the choices are ours.
+
+### 69.4 Results on the manifest (30 s per file; one run on one machine, optimised dev profile)
+
+| Source | Files | Imported | Skipped (pending) | Refused | Failed |
+|---|---:|---:|---:|---:|---:|
+| MFCAD | 480 | 480 | 0 | 0 | 0 |
+| NIST PMI | 33 | 10 | 16 | 4 | 3 |
+| dan335 conformance | 20 | 19 | 0 | 0 | 1 |
+| Pin fixtures | 4 | 2 | 1 | 0 | 1 |
+| Total | 537 | 511 | 17 | 4 | 5 |
+
+On the MFCAD sample every file is Imported, with check, contract, determinism and the round trip passing and no raise (median import 5 ms, slowest 21 ms); the gate sample of step 6 is met (the manifest lists 480 STEP files, which is CO4's count to verify). Of 520 files with an imported body, 519 pass every measure; 0 volumes off their truth (the 19 conformance volumes and the fixtures' are closed forms); 0 non-deterministic; 1 round trip failed. The pin reads 10 files we do not (NIST AP203 and AP242 bodies with B-spline surfaces: 17 skipped on `step_waits_pcurve_fit`, plus the refusals and failures below) and we read one it does not.
+
+Findings for the owners of those rows (none fixed here):
+
+- `nist_ctc_04_asme1_ap203` imports and checks clean, but its round trip changes a body's topology counts (write then read). Needs a look at SP3 or the first build.
+- `fit_pcurve_off_surface` (2 files) and `pcurve_crosses_pole` (1) are typed refusals from the step-5 fitter; `loop_orientation` (`nist_stc_06`) and `sign_undecided` (`closed-spline-cylinder`) are Failed by §7.3 and block "zero Failed" off the sample.
+- Three files hit the 30 s wall (`nist_ctc_02_ap242-e2`, `nist_stc_07`, `freeform_panel`, which took 111 s under a 120 s limit before): the B-spline build is slow, which CO3 measures.
+- `step_no_bodies`: `nist_ftc_08_ap242-e1-tg` lists no solid or sheet body.
+
+### 69.5 Tests and costs
+
+18 tests (`cargo nextest run -p scx-bench --example corpus`): the category mapping and worst-of rule, a box (30), a cylinder (pi r^2 h) and an assembly of one box used twice (60) through every measure and the pin column, a wrong truth failing, a non-STEP text and a bodiless file refused, the TSV's column count, the gate on good, refused, skipped and failing rows, the summary adding up, SHA-256 vectors, the cache check (selection, a missing file, a drifted file), the bundled manifest (parses, selects only STEP rows, every reference hash is a row), and the arguments. Truths are closed forms and the manifest's hashes, never a pin number.
+
+Work: no existing code path is touched (new example, one `Cargo.toml` section, one `layers.txt` line, `Cargo.lock` gains `sha2` and its dependencies). The run's own cost is two imports per file (determinism) plus one write and import (round trip): about three imports of time per file, which `--no-determinism` and `--no-round-trip` remove; the MFCAD sample runs in a few minutes (the wall-limit files dominate the full run).
+
+Checks: `cargo fmt -p scx-bench --check` clean; `cargo clippy -p scx-bench --example corpus --all-targets -- -D warnings` clean; nextest 18 of 18; `cargo xtask lint` and `layers` run before hand-back.
+
+### 69.6 Proposed 04 row
+
+CO1: the corpus runner is an example of `scx-bench`: it scores each manifest STEP file into one of the six categories of §7.3 from typed errors (a file takes its worst body), measures check, contract, certified volume against the closed form (placements counted), determinism by `same_content`, the round trip and import time, and writes the TSV with the pin smoke column; `--gate` evaluates "step 6 done". `sha2` joins `[bench-external]`.
+
+### 69.7 Open
+
+- `Scope::Full` over the MFCAD sample (`--full` exists; not run: CO3 decides whether it is affordable).
+- Sheets carry no area truth; the measures skip their volume.
+- A round trip that compares faces by lineage rather than counts.
+- Unit pairs and revision pairs are not scored (§7.3); the smoke column is the only cross-reader signal.
+- `--jobs` (the run is sequential so that times are comparable); the gate's wall limit is a flag, not a ruling.
+- The `AtAllowance` undecided kind is counted but fails check (decision 4).
