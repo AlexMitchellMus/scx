@@ -243,8 +243,8 @@ fn e1_evaluate_and_inversion_are_inverse_on_dyadic_parameters() {
             let v = e.evaluate(t);
             let inv = e.inversion(v);
             if e.length() == 0.0 {
-                // a point interval: the quotient is 0/0 (see the ignored test below)
-                continue;
+                // a point interval has no parameter, even at its own point
+                assert_eq!(inv.parameter, None, "{e:?} {v}");
             } else {
                 // evaluate is affine and inversion its inverse: exact for these dyadic values
                 assert_eq!(inv.parameter, Some(t), "{e:?} {t}");
@@ -851,12 +851,10 @@ fn e3_expansion_and_point_size_follow_the_side_lengths() {
     }
 }
 
-/// A point 1 outside the box in x, on its low y side, is outside it with tolerance 0. The
-/// boundary snap in `inversion` clamps every coordinate of a point that is on any one
-/// boundary, so this point is clamped into the box and accepted: a bug against the closed
-/// form (a point is inside iff every coordinate is), kept as the pin has it (ignored).
+/// A point 1 outside the box in x, on its low y side, is outside it with tolerance 0 (a point
+/// is inside iff every coordinate is). The pin's boundary snap clamped every coordinate of a
+/// point on any one boundary, so it accepted this point (fixed in TV3b).
 #[test]
-#[ignore = "inversion clamps a point outside in x onto the box when it sits on a y boundary; kept as upstream until the owner rules"]
 fn e2_inversion_refuses_a_point_outside_on_one_axis_even_when_on_a_boundary_of_another() {
     let e = Extent2d::from_bounds(0.0, 0.0, 4.0, 4.0).unwrap();
     assert!(e.inversion(pt2(5.0, 0.0), 0.0).is_err());
@@ -866,7 +864,6 @@ fn e2_inversion_refuses_a_point_outside_on_one_axis_even_when_on_a_boundary_of_a
 /// A point interval has no parameter ([`Extent1d::inversion`] documents `None` for a
 /// zero-length interval), at its own point as anywhere: the quotient there is 0/0.
 #[test]
-#[ignore = "inversion of a point interval at its own point answers Some(NaN), not None; kept as upstream's 0/0 until the owner rules"]
 fn e1_a_point_interval_has_no_parameter_even_at_its_own_point() {
     let e = Extent1d::point(3.0).unwrap();
     assert_eq!(e.inversion(3.0).parameter, None);

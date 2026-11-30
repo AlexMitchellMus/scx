@@ -60,7 +60,7 @@
 //! | [`HashTable::remove`]                       | `SmHashTable::Remove`                            |
 //! | [`BucketItem`]                              | `SmBucketItem<TYPE>`                             |
 //! | [`gap_histogram_index`]                     | `SM_HISTOGRAM_GAPSIZE_INDEX`                     |
-//! | `ulong_from_f64` (private)                  | the `(ULONG)double` conversions of `MapPointToVoxel` (x86-64 g++) |
+//! | `voxel_along` (private)                     | the `(ULONG)double` conversions of `MapPointToVoxel` (clamped, not wrapped) |
 //!
 //! Deviations:
 //! * Pointers become indices: a bucket item's `m_sItem` (a `SmPointItem*` into
@@ -107,25 +107,19 @@ pub fn gap_histogram_index(gap: f64) -> usize {
     }
 }
 
-/// `cvttsd2si`: truncation to `i64`, with `i64::MIN` for NaN and out-of-range.
-fn cvttsd2si(v: f64) -> i64 {
-    if v.is_nan() || v >= 9_223_372_036_854_775_808.0 || v < -9_223_372_036_854_775_808.0 {
-        i64::MIN
+/// The voxel along one axis of `n >= 1` voxels each `step` wide, for a point `offset` past the
+/// box's near side: a point before the near side is in the first voxel, one past the far side in
+/// the last. The sign test is on the offset, not the quotient, so a zero-width axis (`step` of
+/// `0.0` or `-0.0`) still puts a point before the box in the first voxel. NaN (a NaN
+/// coordinate, or `0 / 0` at the near side of a zero-width axis) is the first voxel, the same as
+/// the saturating cast gives; it is stated so the answer does not rest on that rule. Upstream
+/// casts the quotient to `unsigned long` first, which is undefined for a negative value and
+/// wrapped to the last voxel on the reference build.
+fn voxel_along(offset: f64, step: f64, n: usize) -> usize {
+    if offset.is_nan() || offset < 0.0 {
+        0
     } else {
-        v as i64
-    }
-}
-
-/// Upstream `(ULONG)v` as the x86-64 g++ reference build evaluates it (the
-/// conversion is undefined for negative / out-of-range values in C++): values
-/// below `2^63` (and NaN) go through a signed truncation, so negative values
-/// wrap to huge indices; values from `2^63` are offset by `2^63` first.
-fn ulong_from_f64(v: f64) -> u64 {
-    const TWO_63: f64 = 9_223_372_036_854_775_808.0;
-    if v >= TWO_63 {
-        (cvttsd2si(v - TWO_63) as u64) ^ (1u64 << 63)
-    } else {
-        cvttsd2si(v) as u64
+        ((offset / step.abs()) as usize).min(n - 1)
     }
 }
 
@@ -691,19 +685,9 @@ impl<T: Copy + PartialEq> ObjsInVoxels<T> {
         let dx = bbox.x_length() / self.x_cnt as f64;
         let dy = bbox.y_length() / self.y_cnt as f64;
         let dz = bbox.z_length() / self.z_cnt as f64;
-        let mut ix = ulong_from_f64((p.x - bbox.min().x) / dx);
-        let mut iy = ulong_from_f64((p.y - bbox.min().y) / dy);
-        let mut iz = ulong_from_f64((p.z - bbox.min().z) / dz);
-        if ix >= self.x_cnt as u64 {
-            ix = self.x_cnt as u64 - 1;
-        }
-        if iy >= self.y_cnt as u64 {
-            iy = self.y_cnt as u64 - 1;
-        }
-        if iz >= self.z_cnt as u64 {
-            iz = self.z_cnt as u64 - 1;
-        }
-        let (ix, iy, iz) = (ix as usize, iy as usize, iz as usize);
+        let ix = voxel_along(p.x - bbox.min().x, dx, self.x_cnt);
+        let iy = voxel_along(p.y - bbox.min().y, dy, self.y_cnt);
+        let iz = voxel_along(p.z - bbox.min().z, dz, self.z_cnt);
         let index = self.map_indices_to_voxel_index(ix, iy, iz);
         Some(VoxelHit {
             index,
@@ -1073,15 +1057,22 @@ mod tests {
     }
 
     #[test]
-    fn ulong_conversion_matches_x86_gcc() {
-        assert_eq!(ulong_from_f64(-0.5), 0);
-        assert_eq!(ulong_from_f64(-3.2), u64::MAX - 2);
-        assert_eq!(ulong_from_f64(f64::NAN), 1 << 63);
-        assert_eq!(ulong_from_f64(f64::INFINITY), 0);
-        assert_eq!(ulong_from_f64(f64::NEG_INFINITY), 1 << 63);
-        assert_eq!(ulong_from_f64(1e19), 10_000_000_000_000_000_000);
-        assert_eq!(ulong_from_f64(2e19), 0);
-        assert_eq!(ulong_from_f64(3.9), 3);
+    fn voxel_along_clamps_to_the_axis() {
+        assert_eq!(voxel_along(-0.5, 0.25, 4), 0);
+        assert_eq!(voxel_along(-3.2, 0.25, 4), 0);
+        assert_eq!(voxel_along(f64::NEG_INFINITY, 0.25, 4), 0);
+        assert_eq!(voxel_along(f64::NAN, 0.25, 4), 0);
+        assert_eq!(voxel_along(0.975, 0.25, 4), 3);
+        assert_eq!(voxel_along(1.0, 0.25, 4), 3);
+        assert_eq!(voxel_along(1e19, 0.25, 4), 3);
+        assert_eq!(voxel_along(f64::INFINITY, 0.25, 4), 3);
+        assert_eq!(voxel_along(2.5, 1.0, 1), 0);
+        // a zero-width axis, either sign of zero
+        for w in [0.0, -0.0] {
+            assert_eq!(voxel_along(-0.1, w, 4), 0);
+            assert_eq!(voxel_along(0.0, w, 4), 0);
+            assert_eq!(voxel_along(0.1, w, 4), 3);
+        }
     }
 
     #[test]
@@ -1103,8 +1094,10 @@ mod tests {
             Some(h.extent),
             Extent3d::from_bounds(0.5, 0.5, 0.0, 0.75, 1.0, 1.0)
         );
-        // below the box: the unsigned conversion wraps, then clamps high
+        // before the box: the first voxel; past it: the last
         let h = v.map_point_to_voxel(Point3::new(-2.0, 0.1, 0.1)).unwrap();
+        assert_eq!(h.ix, 0);
+        let h = v.map_point_to_voxel(Point3::new(2.0, 0.1, 0.1)).unwrap();
         assert_eq!(h.ix, 3);
         assert_eq!(v.map_voxel_index_to_indices(6).unwrap(), (2, 1, 0));
         let u: ObjsInVoxels<u32> = ObjsInVoxels::new(2, 2, 2, None, 0).unwrap();

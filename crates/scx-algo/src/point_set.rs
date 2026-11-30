@@ -28,8 +28,8 @@
 //! Cost: [`PointSet::new`] does the work upstream spreads over its getters, once: the plane
 //! fit (three passes over the points and a 3x3 eigen solve) and one pass for both boxes.
 //! [`PointSet::with_normal`] skips the eigen solve (one pass for the centroid, one for the
-//! boxes). [`PointSet::tight_pbox`] is not cached: six box passes for the rotations, and for
-//! planar and linear sets two more passes and a seventh box for the hull-edge alignment.
+//! boxes). [`PointSet::tight_pbox`] is not cached: one pass to project the points, a sort for
+//! their convex hull, a linear rotating-calipers walk over the hull and one box pass.
 //! [`PointLoop::area`] is one pass, [`PointLoop::containment`] one pass after the box test.
 //!
 //! Deviations:
@@ -50,19 +50,19 @@
 //! - [`PointLoop::area`] of no points is 0 (upstream's `polygon_area` fails and it
 //!   answers -1).
 //! - A set with no points has no boxes (`None`; upstream's are empty extents).
-//! - `SetUpTightPseudoBox` keeps upstream's arithmetic, with its projections used
-//!   (`WR-14`, as the pin) and Linear sets aligned as well as Planar ones (`WR-10`, as the
-//!   pin). A rotated basis that `SetBasis` refuses is skipped (upstream keeps the previous
-//!   basis, whose box is no smaller).
+//! - `SetUpTightPseudoBox` tried five rotations about the normal and, for planar sets, one
+//!   that was meant to lay a hull edge on the box, so its base was only roughly the least
+//!   (a rectangle turned 53° in its plane got 13.44 for 10). The tight box here is exact
+//!   (`TV3b`): rotating calipers over the convex hull of the points projected along the
+//!   box's third vector, for every set type. A turned basis that `SetBasis` refuses keeps
+//!   the start box.
 //! - The plane fit's gap is the largest absolute distance ([`best_fit_plane`]), so a set
 //!   bent to one side of its plane is [`PointSetType::Scattered`], with the frame and box
 //!   that follow.
 
 use scx_num::error::Result;
-use scx_num::extent1d::ExtentPointType;
 use scx_num::extent3d::Extent3d;
-use scx_num::math::{BIG_DOUBLE, EFF_ZERO, PI};
-use scx_num::vector3d::{Point3, UnitVec3, Vec3};
+use scx_num::vector3d::{Point3, UnitVec3};
 
 use crate::geom::fit::{PointSetType, best_fit_plane, best_fit_point};
 use crate::geom::line::segment_point_distance;
@@ -243,8 +243,8 @@ impl PointSet {
         self.pbox
     }
 
-    /// The frame's box rotated about the normal to (roughly) its smallest base area
-    /// (`GetTightPBox`); `None` for no points. Not cached: see the module's cost note.
+    /// The frame's box rotated about the normal to its least base area (`GetTightPBox`);
+    /// `None` for no points. Not cached: see the module's cost note.
     #[must_use]
     pub fn tight_pbox(&self) -> Option<PseudoBox> {
         self.pbox.map(|b| self.tighten(b))
@@ -258,137 +258,129 @@ impl PointSet {
         box_of([x, y, zz], &self.points).map(|b| self.tighten(b))
     }
 
-    /// `SetUpTightPseudoBox`: five rotations of `start` about its normal, keeping the
-    /// smallest base area; for a planar or linear set, also the rotation that lays a hull
-    /// edge on the box boundary.
+    /// `SetUpTightPseudoBox`: `start` turned about its third vector to the least base
+    /// area, by rotating calipers over the convex hull of the points projected along it
+    /// (the least-area rectangle about a convex polygon has a side on a hull edge).
     fn tighten(&self, start: PseudoBox) -> PseudoBox {
-        const ROT_CNT: usize = 5;
         let points = &self.points;
-        let rotated = |b: &PseudoBox, axis: Vec3, ang: f64| {
-            let [x, y, z] = b.basis().vectors();
-            let basis = BoxBasis::new(
-                x.rotate_vec_about_axis(axis, ang),
-                y.rotate_vec_about_axis(axis, ang),
-                z,
-            )?;
-            PseudoBox::bounding(basis, points.iter().copied())
+        let [x0, y0, z] = start.basis().vectors();
+        let flat: Vec<[f64; 2]> = points
+            .iter()
+            .map(|p| [p.to_vec().dot(x0), p.to_vec().dot(y0)])
+            .filter(|q| q[0].is_finite() && q[1].is_finite())
+            .collect();
+        let Some([ex, ey]) = least_area_direction(&convex_hull(flat)) else {
+            return start;
         };
-
-        let plane_point = start.evaluate(0.5, 0.5, 0.5);
-        let [x0, y0, _] = start.basis().vectors();
-        let plane_normal = x0.cross(y0).normalized().map_or(Vec3::Z, |n| *n);
-        let mut best = start;
-        let mut area = start.xy_area();
-        for ii in 0..ROT_CNT {
-            #[allow(clippy::cast_precision_loss)] // ii < 6
-            let ang = (ii + 1) as f64 * (PI / 2.0 / (ROT_CNT + 1) as f64);
-            if let Some(b) = rotated(&start, plane_normal, ang) {
-                let a = b.xy_area();
-                if a < area {
-                    area = a;
-                    best = b;
-                }
-            }
-        }
-
-        if !matches!(self.set_type, PointSetType::Planar | PointSetType::Linear) {
-            return best;
-        }
-
-        // align the box with a hull edge: the points on each boundary of x and y, as
-        // [start of x, end of x, start of y, end of y]
-        let [plane_x, plane_y, plane_z] = best.basis().vectors();
-        let mut bounds = [plane_y, plane_y, plane_x, plane_x].map(Bound::new);
-        for (ii, &p) in points.iter().enumerate() {
-            let [c0, c1, _] = best.classify_point(p, EFF_ZERO);
-            let hits = [
-                c0 == ExtentPointType::Start,
-                c0 == ExtentPointType::End,
-                c1 == ExtentPointType::Start,
-                c1 == ExtentPointType::End,
-            ];
-            for (b, hit) in bounds.iter_mut().zip(hits) {
-                if hit {
-                    b.index = ii;
-                    b.found += 1;
-                }
-            }
-        }
-        // a hull edge already lies on a boundary
-        if bounds.iter().any(|b| b.found > 1) {
-            return best;
-        }
-
-        let project = |p: Point3| p.project_point_to_plane(plane_point, plane_z);
-        for b in &mut bounds {
-            b.end = project(points.get(b.index).copied().unwrap_or(Point3::ORIGIN));
-        }
-        for (ii, &raw) in points.iter().enumerate() {
-            if bounds.iter().any(|b| b.index == ii) {
-                continue;
-            }
-            let this = project(raw);
-            for b in &mut bounds {
-                // a failure keeps the previous angle, as upstream
-                b.ang = plane_normal
-                    .ccw_angle_between(b.reference, this - b.end)
-                    .unwrap_or(b.ang);
-                b.min = min2(b.ang, b.min);
-                b.max = max2(b.ang, b.max);
-            }
-        }
-        // the largest rotation that keeps every point inside
-        let [beg0, end0, beg1, end1] = bounds;
-        let pos0 = min2(end0.min, beg0.min + PI);
-        let neg0 = max2(end0.max - PI, beg0.max);
-        let pos1 = min2(end1.min + PI, beg1.min);
-        let neg1 = max2(end1.max, beg1.max - PI);
-        let turn = if min2(pos0, pos1) > -max2(neg0, neg1) {
-            min2(pos0, pos1)
-        } else {
-            max2(neg0, neg1)
-        };
-        match rotated(&best, plane_normal, turn) {
-            Some(b) if b.xy_area() < area => b,
-            _ => best,
+        let turned = BoxBasis::new(ex * x0 + ey * y0, -ey * x0 + ex * y0, z)
+            .and_then(|basis| PseudoBox::bounding(basis, points.iter().copied()));
+        match turned {
+            Some(b) if b.xy_area() < start.xy_area() => b,
+            _ => start,
         }
     }
 }
 
-/// One boundary plane of a box in the hull-edge alignment: the last point on it, how many
-/// are, that point projected, the direction angles are measured from, and the angles seen.
-#[derive(Clone, Copy)]
-struct Bound {
-    index: usize,
-    found: usize,
-    end: Point3,
-    reference: Vec3,
-    ang: f64,
-    min: f64,
-    max: f64,
+/// The counter-clockwise convex hull of `pts` with no three vertices collinear (Andrew's
+/// monotone chain); fewer than three vertices when the points are coincident or collinear.
+fn convex_hull(mut pts: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
+    pts.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
+    pts.dedup();
+    if pts.len() < 3 {
+        return pts;
+    }
+    let turn = |o: [f64; 2], a: [f64; 2], b: [f64; 2]| {
+        (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+    };
+    let mut hull: Vec<[f64; 2]> = Vec::with_capacity(pts.len() + 1);
+    // the lower chain left to right, then the upper one back
+    for pass in [pts.as_slice(), &[]] {
+        let _ = pass;
+    }
+    for &p in &pts {
+        while let [.., a, b] = hull[..] {
+            if turn(a, b, p) > 0.0 {
+                break;
+            }
+            hull.pop();
+        }
+        hull.push(p);
+    }
+    let lower = hull.len() + 1;
+    for &p in pts.iter().rev().skip(1) {
+        while hull.len() >= lower {
+            let [.., a, b] = hull[..] else { break };
+            if turn(a, b, p) > 0.0 {
+                break;
+            }
+            hull.pop();
+        }
+        hull.push(p);
+    }
+    // the last point is the first again
+    hull.pop();
+    hull
 }
 
-impl Bound {
-    const fn new(reference: Vec3) -> Self {
-        Self {
-            index: 0,
-            found: 0,
-            end: Point3::ORIGIN,
-            reference,
-            ang: 0.0,
-            min: BIG_DOUBLE,
-            max: -BIG_DOUBLE,
+/// The unit direction of the hull edge that the least-area bounding rectangle of the
+/// counter-clockwise convex polygon `hull` lies along (rotating calipers, linear in the
+/// vertices); `None` for fewer than two vertices.
+fn least_area_direction(hull: &[[f64; 2]]) -> Option<[f64; 2]> {
+    let m = hull.len();
+    let at = |i: usize| hull.get(i % m).copied().unwrap_or([0.0; 2]);
+    let dot = |a: [f64; 2], d: [f64; 2]| a[0] * d[0] + a[1] * d[1];
+    let edge = |i: usize| {
+        let (a, b) = (at(i), at(i + 1));
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        let len = scx_num::fmath::hypot(dx, dy);
+        [dx / len, dy / len]
+    };
+    match m {
+        0 | 1 => return None,
+        2 => return Some(edge(0)),
+        _ => {}
+    }
+    // the far vertex along the edge, across it (the inward normal), and back along it
+    let e0 = edge(0);
+    let n0 = [-e0[1], e0[0]];
+    let arg = |key: &dyn Fn(usize) -> f64| {
+        (1..m).fold(0, |best, i| if key(i) > key(best) { i } else { best })
+    };
+    let mut far = arg(&|i| dot(at(i), e0));
+    let mut top = arg(&|i| dot(at(i), n0));
+    let mut back = arg(&|i| -dot(at(i), e0));
+    let mut best: Option<(f64, [f64; 2])> = None;
+    for i in 0..m {
+        let e = edge(i);
+        let n = [-e[1], e[0]];
+        // each extreme only moves forward as the edge turns; m steps bound each walk
+        for _ in 0..m {
+            if dot(at(far + 1), e) > dot(at(far), e) {
+                far += 1;
+            } else {
+                break;
+            }
+        }
+        for _ in 0..m {
+            if dot(at(top + 1), n) > dot(at(top), n) {
+                top += 1;
+            } else {
+                break;
+            }
+        }
+        for _ in 0..m {
+            if dot(at(back + 1), e) < dot(at(back), e) {
+                back += 1;
+            } else {
+                break;
+            }
+        }
+        let area = (dot(at(far), e) - dot(at(back), e)) * (dot(at(top), n) - dot(at(i), n));
+        if best.is_none_or(|(a, _)| area < a) {
+            best = Some((area, e));
         }
     }
-}
-
-/// Upstream's `SM_MIN2`: `b` unless `a < b`.
-fn min2(a: f64, b: f64) -> f64 {
-    if a < b { a } else { b }
-}
-/// Upstream's `SM_MAX2`: `b` unless `a > b`.
-fn max2(a: f64, b: f64) -> f64 {
-    if a > b { a } else { b }
+    best.map(|(_, e)| e)
 }
 
 /// A closed loop of points, each joined to the next and the last to the first

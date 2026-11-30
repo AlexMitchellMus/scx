@@ -287,3 +287,191 @@ consistent with the sort being conservative: a wrong G costs a port test that al
 **Open.** 763 new G rows are the work list for the TP tasks; a TP builder who finds a port under
 another name moves the row to P. The reviewers' shallow G calls (names plus the head of a body) are the
 main risk, and are the reason the notes say "cited test does not check it".
+
+## 9. TV14 as built (11-30)
+
+**Scope.** The 185 C-pin rows left after TV12: 146 kernel source (`sc-src`), 16 ops, 15 kernel
+tests, 3 smlib, 3 ssi, 1 kernel and 1 record. Each row's only check was a difftest entry (a
+similarity guess or a named entry). Same standard as TV12: a row is C-truth only if a truth test
+(closed form, invariant, exact reference; runs without the pin, outside `scx-difftest`, no
+pin-copied number) checks what the pin test checks. The difftest entries are untouched.
+
+**Method.**
+1. *Read.* I read every pin test body (up to 45 lines, longer where the head did not settle it)
+   next to its cited difftest entry. In every case the entry was a name-nearest guess that does not
+   test the pin test's behaviour (case c, which is why none of the 185 is closed by its difftest
+   entry); the rows went to the outcomes below by what scx can check.
+2. *Find the scx surface.* For each behaviour I looked for the scx function and for an existing
+   native test (scx-nurbs has 12 modules of unit tests, scx-nurbs-surface exact-reference edit
+   and jet tests, scx-algo `pbox_truth.rs`, scx-ssi `coaxial.rs`).
+3. *Write or cite.* Where an scx API held the behaviour I wrote the test from a closed form
+   (Bernstein and hat functions, the circle `x^2 + y^2 = r^2`, `S = (u, v, u v)`, a cell of
+   `floor(n x)`, the integral `1/6 + a/5`); where a native test already held it I read that test
+   and cited it (case d).
+4. *Rows that stayed open* went to G naming the TP task (the pin function has no scx counterpart,
+   or the counterpart tests another thing), to N (blend, offset, CV editing, polar boxes: the
+   task is already a later step) or to D (type-code and kind queries, cell and cache ownership,
+   allocation budgets that const-generic orders make unrepresentable).
+
+**Outcome (185 rows).**
+
+| Area | rows | C-truth, new test | C-truth, existing test | G | N | D |
+|---|---:|---:|---:|---:|---:|---:|
+| sc-src (kernel source) | 146 | 14 | 4 | 102 | 15 | 11 |
+| ops | 16 | 8 | 0 | 8 | 0 | 0 |
+| sc-tests (kernel tests) | 15 | 0 | 1 | 14 | 0 | 0 |
+| kernel (measure) | 1 | 1 | 0 | 0 | 0 | 0 |
+| smlib | 3 | 0 | 0 | 3 | 0 | 0 |
+| ssi | 3 | 0 | 0 | 3 | 0 | 0 |
+| record | 1 | 0 | 0 | 1 | 0 | 0 |
+| **all** | **185** | **23** | **5** | **131** | **15** | **11** |
+
+The 5 existing tests are `scx-nurbs` `deviation/tests.rs` and `bezier.rs`, `scx-algo`
+`pbox_truth.rs` (twice), `scx-nurbs-surface` `edit.rs` and `scx-ssi` `coaxial.rs`. The inventory now
+reads C-pin 0, C-truth 194, G 5,387, N 4,398, D 2,595, P 1,511. No row went to P: a P row needs a
+test that ports the pin test, and here each C-truth citation checks the behaviour without being
+the pin test's port.
+
+**Tests added (22: 21 run, 1 ignored).**
+- `scx-nurbs/tests/truth_tv14.rs` (12): partition of unity and derivative sums over three knot
+  vectors both sides, the degree-one hat, the cubic Bezier basis against Bernstein, the quadratic
+  end derivatives, knot insertion merging in order, a rational arc staying on its circle
+  through a split, the split pieces being the curve, refusals, Pascal's rule, a cubic and a
+  quartic interpolating their data with end derivatives.
+- `scx-nurbs-surface/tests/truth_tv14.rs` (3): the bilinear saddle's point and partials, a plane,
+  a split and a sub-patch against the surface.
+- `scx-algo/tests/truth_tv14.rs` (5): the voxel of a point and its box, the contact merge table,
+  the sorted-insertion duplicate, a quadrature step on a blind embedded estimate (closed-form
+  integral). One is ignored (below).
+- `scx-mass/tests/truth_tv14.rs` (1): cylinder and cone volumes at three distances from the origin.
+- `scx-curve/tests/truth_tv14.rs` (1): points of a very short ellipse arc invert to themselves.
+
+**Bug found (1, ignored, not fixed).** `ObjsInVoxels::map_point_to_voxel` puts a point before the
+near side of the box in the last voxel of that axis, not the first (`(-5, 2, 0.5)` in a 4-cell unit
+grid is `(3, 3, 2)`, the closed form and the doc say `(0, 3, 2)`). `ulong_from_f64` reproduces the C++
+cast of a negative double to `unsigned long` (undefined behaviour, wrapped to a huge index and then
+clamped by the caller). `a_point_before_the_box_is_in_the_first_voxel`, ignored with the reason
+(fixed by TV14b, below).
+
+**TV14b as built (11-30).** The cast had one caller, `map_point_to_voxel` (three calls); no other
+float-to-integer cast in `scx-algo` can take a negative or NaN input to a wrong index (the rest are
+bit-field reads, a positive growth rule, `gap_histogram_index` after its `> 1e-6` test, and
+`usize` to `i32`/`isize` conversions of small counts). `ulong_from_f64` and `cvttsd2si` are
+removed; `voxel_along(offset, step, n)` is 0 for a negative offset (the sign is read on the offset, not the quotient: a zero-width box axis has a width of `-0.0` in the difftest, whose quotient is `+inf`), else `min(offset / step, n - 1)` through Rust's saturating cast; so a negative
+position or `-inf` is voxel 0 and `+inf` the last. NaN (a NaN coordinate, or `0 / 0` on a
+zero-width axis) is voxel 0, written as an explicit branch: first because it is what the saturating
+cast gives, so no case differs from the plain clamp, and a NaN point has no side of the box to be
+nearer to. Work: per axis one sign compare and one `min` (and an `abs`) replace the x86 cast's range
+compares (two to three per axis); no new calls, no allocation. The ignored test is un-ignored. Test removed: `ulong_conversion_matches_x86_gcc`, which
+proved only that the helper copied the x86 cast (wraps, `2^63` for NaN); replaced by
+`voxel_along_clamps_to_the_axis`. `hash_table::tests::map_point_and_bbox` asserted the defect
+(`ix == 3` at `x = -2`); it now asserts 0, with a point past the far side asserting 3. Difftest:
+`t_hash::ht_voxels` draws points down to `-0.1` times the box, where the pin answers the last
+voxel; its `pin_defect` now covers both the f64-range box and this one (`Applies::Disagreeing`, each
+check held to its truth: finite numbers, and index 0 on every axis where the point is negative);
+the kind-4 record gained the point as its first three numbers, on both sides.
+
+**Divergence noted, not tested as a bug.** Row 173: the pin (#396) types a sphere-sphere meeting as
+a touch only when the circle's radius is within the tolerance (a circle of radius 1e-3 to 1e-5 stays
+a circle, `sphere_plane_loop_above_tolerance_is_a_circle`); scx's `depth_rule` (63 SS4) types it by
+the gap `r^2 / 2` against the tolerance, so a circle of radius 1e-3 at a tolerance of 1e-6 has a gap of
+5e-7 and is a touch. Both agree below a radius of 1e-5; whether a small loop above the tolerance is a
+touch is a ruling for TP-ssi-local, not a result here.
+
+**Spot-check (20 random decisions, seed 1130, re-read by me).** Rows 4, 31, 41, 47, 48, 57, 76, 79,
+81, 91, 94, 100, 101, 110, 122, 138, 142, 144, 166, 176: 5 C-truth or D (4, 100, 101, 110, 138),
+15 G. All 20 verdicts stood. Looser than the rest: row 4 (the pin
+helper's degree-0 side convention is not ported), row 28 (the scx deviation bound is the rounding
+floor, not exactly 0, where the pin returns 0.0), rows 13 and 15 (the line and closed-curve variants
+are ops-level; scx splits at `u` as given where the pin snaps within 1e-8 of an end).
+
+**Open.** 131 G rows are for the TP tasks (TP-nurbs 39, TP-curve 30, TP-surface 21, TP-ssi-local 21,
+TP-nurbs-surface 11, TP-step 5, others 4). The largest families with no scx counterpart are the pin's curve-curve
+intersections (rows 22, 49, 176, 177), curve length (164-167) and the Hermite curve kind (42-44),
+which scx does not have. D and N rows need the owner's glance (cells, blends, offsets).
+
+## 10. TV3b built 11-30
+
+TV3's four ignored truth tests are now fixed in scx and run. None of the four functions has a
+production caller: the only users are the difftest, the bench (`algo_geom.rs`, with its API
+unchanged) and tests. So no caller's behaviour changes.
+
+- **`Extent1d::inversion` of a point interval.**
+  - The test is now `denom <= |numer| * EFF_ZERO` (it was `<`).
+  - At the interval's own point (`0/0`) it answers no parameter, and the point is contained.
+  - Off the point, where `|numer| * EFF_ZERO` underflows to 0, it also answers no parameter where
+    upstream gave ±inf.
+  - Carve-out: `pin_defects::e1_point_inversion`, for a point interval and a finite value.
+- **`Extent2d::inversion`.**
+  - Containment is tested first. Then only a coordinate outside by at most `tol` is snapped.
+  - With a NaN `tol` nothing is snapped, so the degenerate-side test still refuses a point off it,
+    as before and as the pin does.
+  - Carve-outs: `e2_point_tol` and `e2_point_map_to_domain`, on the inputs that scx's own
+    `is_point_on_boundary && !contains_point` picks. scx's answer must be `PointOutsideExtent`.
+- **`PseudoBox::distance_to_point`.**
+  - Exact on every basis. On a square basis it uses the coordinate gaps. On a skew basis it is a
+    least-squares solve over the flats (faces, edges, vertices) that `p` is outside of: 26 held/free
+    patterns, pruned to those holding a face `p` is past, each a 0-, 1- or 2-unknown solve, with
+    the least feasible one kept.
+  - It is 0 inside and NaN for a point that is not finite.
+  - A distance whose square overflows is rescaled by exactly 2^-600. The difftest found that a
+    point at `z = -1e300` gave inf.
+  - Carve-out: `pb_point_queries` is a `better` rule. The harness gained a two-body `better` arm.
+    Containment and classification must equal the pin's. The distance must lie between the
+    largest face-plane distance (a lower bound) and a converged projected coordinate descent (an
+    upper bound), and agree with the descent to 1e-7 relative.
+- **`PointSet::tight_pbox`.**
+  - The start box is turned about its third vector by rotating calipers over the convex hull of
+    the points projected onto its base (Andrew's monotone chain). The result is kept when its base
+    area is smaller.
+  - Upstream's five fixed rotations and hull-edge turn are gone.
+  - Carve-outs: `ps_set`, `ps_tight_about` and `ps_with_normal`. Where the plane-fit explanation
+    does not hold, they hold scx to the truth: the type is the fit's, the centroid the mean, the
+    box the hull, and the tight box holds every point, is about the given `z`, and has the least
+    base area over every point-pair direction (brute force). `ps_with_normal` now applies where
+    scx and the pin disagree (it was the lost-normal predicate only).
+- **Tests.**
+  - The weak/exact pair for the turned rectangle is merged into one exact test,
+    `a_planar_rectangle_turned_in_its_plane_has_the_rectangle_as_its_tight_box`. Removing
+    `a_planar_rectangle_turned_in_its_plane_is_held_by_a_tight_box_no_looser_than_the_axes` is on
+    purpose: it proved that the box holds the points with a base between the rectangle's and the
+    axis box's, and the merged test still asserts all of that before its exact area.
+  - Added:
+    - `a_tight_box_has_the_least_base_area_of_any_turn_about_its_normal` (planar and scattered sets
+      against the brute force)
+    - `distance_to_a_skew_box_is_the_nearest_of_its_surface_to_the_grid_spacing` (sandwiched by
+      surface samples)
+    - `a_distance_past_the_square_root_of_the_largest_float_does_not_overflow`
+- **Cost.** Instruction counts by callgrind, per 1000 calls (per set for the tight box):
+
+  | Case | Before | After |
+  |---|---|---|
+  | `Extent1d::inversion` | 15.0k | 15.0k |
+  | `Extent2d::inversion` | 81.8k | 57.9k |
+  | distance, square basis | 927k | 189k |
+  | distance, skew basis | 928k | 2.10M |
+  | tight box, rectangle | 13.9k | 4.4k |
+  | tight box, planar 100 | 272k | 54.6k |
+  | tight box, planar 10000 | 27.0M | 7.5M |
+  | tight box, scattered 100 | 43.5k | 57.1k |
+  | tight box, scattered 10000 | 3.5M | 7.5M |
+
+  - The skew distance costs 2.3x: the exact answer needs up to 26 small solves where upstream did
+    3 plane intersections.
+  - On scattered sets the hull's sort dominates. Upstream's turns ran on a hull it had already
+    sorted only for planar sets.
+  - No production code calls either function.
+
+Decisions (coordinator to review):
+
+1. **Calipers for every set type, not only planar ones.**
+   - For: one rule; the least area is the documented contract; it is exact where upstream's fixed
+     turns are not.
+   - Against: up to 2x the instructions on large scattered sets.
+2. **The exact distance, not a bound.**
+   - For: there are no callers whose contract a bound would satisfy; "distance" in the name; the
+     truth test can be exact.
+   - Against: 2.3x on a skew basis, though the square basis is 5x cheaper through the fast path.
+3. **The square-basis fast path.**
+   - For: most boxes are square, and its answer is the same closed form.
+   - Against: a second path to test, covered by the truth tests on both bases.

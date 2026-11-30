@@ -92,6 +92,9 @@
 //! - Every end is finite, as [`Extent1d`]'s (research 63 D1): upstream's
 //!   `±SM_INFINITE_PARAMETER` markers and `IsBounded` have no counterpart, and a constructor
 //!   or transform whose end would be ±inf or NaN answers `None`.
+//! - `Inversion` tests containment before it snaps to the boundary, and snaps only the
+//!   coordinates within `tol` outside: upstream clamped every coordinate of a point on any
+//!   boundary, so a point outside in `x` on a `y` boundary was accepted.
 //! - The destructor's "undefined" sentinel values have no Rust counterpart.
 //! - `SM_ASSERT*` checks and the error-log side effect of `SE(...)` are not ported
 //!   (they do not change results in the release build).
@@ -654,10 +657,14 @@ impl Extent2d {
         ))
     }
 
-    /// Normalised coordinates of `p` (snapped to the boundary when within `tol` of
-    /// it, clamped to `[0, 1]`); a [`crate::error::NumFailure::PointOutsideExtent`]
-    /// (`SM_ERR`) when `p` is outside or a side is degenerate and `p` is off it
-    /// (`Inversion`; upstream default `tol = SM_EFF_ZERO`).
+    /// Normalised coordinates of `p` (each coordinate within `tol` outside its interval
+    /// snapped onto it, clamped to `[0, 1]`); a
+    /// [`crate::error::NumFailure::PointOutsideExtent`] (`SM_ERR`) when `p` is outside by
+    /// more than `tol` in either coordinate, or a side is degenerate and `p` is off it
+    /// (`Inversion`; upstream default `tol = SM_EFF_ZERO`). Upstream clamped every
+    /// coordinate of a point within `tol` of any boundary before its containment test, so
+    /// a point on a `y` boundary but outside in `x` was clamped in and accepted; here the
+    /// containment test comes first.
     pub fn inversion(&self, p: Point2, tol: f64) -> Result<Point2> {
         let err = || {
             NumError::failed(
@@ -665,13 +672,24 @@ impl Extent2d {
                 crate::error::NumFailure::PointOutsideExtent { u: p.x, v: p.y },
             )
         };
-        let mut pnt = p;
-        if self.is_point_on_boundary(pnt, tol).0 {
-            pnt = self.clamp_point(pnt);
-        }
-        if !self.contains_point(pnt, tol) {
+        if !self.contains_point(p, tol) {
             return Err(err());
         }
+        // inside to `tol` on both axes: only a coordinate outside by at most `tol` moves
+        // (none for a NaN `tol`, under which `contains_point` holds vacuously)
+        let snap = |v: f64, lo: f64, hi: f64| {
+            if v < lo && v + tol >= lo {
+                lo
+            } else if v > hi && v - tol <= hi {
+                hi
+            } else {
+                v
+            }
+        };
+        let pnt = Point2::new(
+            snap(p.x, self.min.x, self.max.x),
+            snap(p.y, self.min.y, self.max.y),
+        );
         let n = Point2::new(
             normalise(pnt.x - self.min.x, self.max.x - self.min.x),
             normalise(pnt.y - self.min.y, self.max.y - self.min.y),

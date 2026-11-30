@@ -395,6 +395,7 @@ diff!(
 );
 diff!(
     pb_point_queries,
+    better = crate::pin_defects::pb_point_queries,
     |r: BoxR, p: V, t: f64| xbox(&r).map(|b| (
         b.contains_point(xpt(p), t),
         b.classify_point(xpt(p), t),
