@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! Truth tests for the curve kinds (TP-curve-a2, research 81 §14; 83 §5): each kind's points lie
+//! Truth tests for the curve kinds (TP-curve-a2, research 81 §15; 83 §5): each kind's points lie
 //! on its analytic locus, its derivatives obey the kind's identities, curvature is the closed
 //! form, every point inverts to its own parameter, a projection along a plane's normal gives
 //! the closed-form shadow ellipse, and an enclosure of a huge-scale line holds the exact
