@@ -2986,3 +2986,74 @@ The torus band's after figure at aim 1e-4 does not change the path it takes (no 
 **Open.**
 1. Analytic bases still read the naive box jet. The torus band at aim 1e-4 is the slowest case left (447 409 units). A centred form for analytic and other procedural bases would apply the same cure.
 2. `uv_extent` is recomputed on every read. If more callers move to it, caching it with the face's cells would remove the bores cost.
+
+## OF3a as built (11-30)
+
+**Landed (the first sub-step).** `scx_offset::offset_faces(body, &[(FaceId, Length)], Join, &mut Cx) -> Result<Done<Offset>, OffsetError>`: a distance per face, measured away from the material, joined by `Join::Extend`. The steps:
+
+1. OF2's closed-form surface offset for each face. A collapse is the face's own refusal (`OffsetError::Faces`).
+2. Edge meets and vertex placement by `scx_local::replace_faces` (78 LO3), with the topology kept. LO3 already does what this step needs: it takes the edge curves from `scx_ssi::analytic`'s built pairs and puts the vertices at curve-surface hits. So the executive calls it instead of writing a second copy.
+3. The reach, for when LO3 says an edge's ends meet or cross (`GapDoesNotClose`).
+4. A gate on the result. Each plane face's loops must read as a `scx_planar::Region`, and `scx_check` `Scope::Full` must find no `FacesCross`.
+
+New errors: `OffsetError { NoFaces, OtherDocument, Faces, Collapses { short }, Unsupported, Exhausted, Local, Stopped }`, `OffsetUnsupported { Join { edge, why }, Kind { face }, TopologyChanges { faces } }` and `JoinWhy { Round, Tangent, NoClosedForm }`. The mapping:
+
+- `Join::Round` gives `Unsupported(Join { edge: None, why: Round })`.
+- A tangent meet or a meet with no closed form gives `Join` with the edge named.
+- A face that is not analytic, or a neighbour that is not, gives `Kind`.
+- A crossing the gate finds gives `TopologyChanges`.
+- An undecided crossing gives `Exhausted`.
+- There is no pipe fallback and no `MAX_*` cap.
+
+`scx_offset::outline_touch(&Brep, &mut Budget, &Stop) -> Result<Option<OutlineTouch { face, vertex, point }>, BodyqError>` is the pin's read: a loop through a vertex twice that is not a seam's end, or a vertex of one loop that is on another loop of the same face. Distances use `scx_bodyq::closest_to_point`, the exact nearest point within the edge's interval. A vertex counts as on an edge within the sum of the vertex's and the edge's recorded accuracies, with the resolution as the floor.
+
+**The reach (decision).** On a convex body bounded by planes, the offset with extended joins is the intersection of the faces' moved half-spaces, whatever topology results. It holds a solid exactly when the largest inscribed ball has a positive radius, which is the Chebyshev-centre LP `max t s.t. n_i.x + t <= h_i + d_i`. It is solved exactly by enumerating 4-subsets (Cramer's rule), at C(m,4)·m budget units, with no cap. When t* is at most the tolerance, the result is `Collapses { short: -t* }`.
+
+- *For:* exact and deterministic. It gives the overshoot as a number, which is the honest reason. It replaces the pin's fixed travel caps.
+- *Against:* it covers convex planar bodies only. Every other topology change is `TopologyChanges`. The cost is O(m^5): 6 faces cost 15 subsets, but 40 faces would cost about 3.7M units. A simplex would cost about O(m²) per pivot.
+- *Adversarial check:* a non-convex body whose offset is empty would be wrongly called non-empty by the LP. So convexity is checked first (every vertex behind every face plane within tolerance), and a non-convex body returns `None`, which becomes `TopologyChanges`, never a wrong `Collapses`. When t* is exactly 0 (cube 10 at -5), the result is `Collapses { short: 0 }`, a solid of no thickness.
+- *Sources:* Ziegler, *Lectures on Polytopes* §1 (the half-space form); Boyd and Vandenberghe, *Convex Optimization* §8.5.1 (the Chebyshev centre); the pin's `O/offset.rs` (`outline_touch`, the test cases, the travel caps it uses instead). No other kernel's source was read.
+
+**The gate (decision).** A run that keeps the topology can still produce a body that passes through itself, for example when a moved face crosses a face that is not its neighbour.
+
+- *For:* `Scope::Full` is the kernel's own validity proof (CF3), so the executive never returns a crossing body.
+- *Against:* it costs 10-20x the replacement (below).
+- *Adversarial check:* skipping the gate on convex inputs would be cheap. But a convex body offset by unequal distances can still cross itself, so the gate stays on for every input. A narrower check over only the moved faces' pairs would be cheaper; it is listed under Open.
+
+**Deviations from the plan's row.**
+
+- Dependencies are `offset → local, check, bodyq, planar` (plus ssi through local), not `offset → ssi, boolean`. Boolean is needed only once the gap closes merge cells in BO12, which is still open.
+- Line 901's port of `offset_resolve_crossing_loops` is not done here. Crossing loops are refused by name (`TopologyChanges`), not resolved.
+
+**Tests** (crates/scx-offset/tests/offset_executive.rs, all new, all closed forms; each result is held to the check's `Solid` and to equal record bytes on a second run):
+
+- `the_top_moves_out`: the pin's 30x20x10 block with the top +2 gives 7200.
+- `a_block_offset_by_d_is_the_block_grown_by_2d`: d = 1, 2.5, -2 and -4.5 give (a+2d)(b+2d)(c+2d); a different distance on each face gives the box grown face by face.
+- `an_inward_offset_past_half_the_least_width_collapses`: cube 10 at -6, -7.5 and -5 gives short 1, 2.5 and 0; a 30x20x4 slab at -3 gives short 1.
+- `a_cylinder_offset_by_d`: π(r+d)²(h+2d) for d = 1 and -2; the wall alone at -6 is the surface's collapse.
+- `a_non_convex_prism_offset_by_d_extends_every_corner`: an L prism, (h+2d)(A + P·d + 4d²) for d = 1 and -2. The 4d² is five convex mitres less one reflex.
+- `a_sphere_past_its_radius_collapses_and_its_seam_is_typed`: -10 is OF2's `Collapses`. +2 is `Local(Unsupported(Replace(Seam)))`, because LO3 does not move a sphere's seam and poles yet.
+- `the_unbuilt_joins_and_asks_are_typed`: Round, no faces and a repeated face.
+- `a_clean_body_has_no_outline_touch`: the block before and after the offset.
+
+No test was removed.
+
+**Costs** (throwaway release timer, removed; mean of 200 calls; server load low). No existing path changed, so there is no "before". The table splits what the executive adds over `replace_faces` alone:
+
+| case | `offset_faces` | `replace_faces` alone | added (mostly the Full check) |
+|---|---|---|---|
+| block, top +2 | 348 µs (work 8) | 20 µs | 328 µs |
+| block, all +1 | 237 µs (work 20) | 30 µs | 207 µs |
+| cube, all -6 (reach decides) | 14.7 µs | 13.3 µs | 1.4 µs (15 subsets) |
+| cylinder, all +1 | 279 µs (work 4) | 14 µs | 264 µs |
+
+**Open.**
+
+1. Topology changes. Resolve crossing loops (port the pin's `offset_resolve_crossing_loops` as an idiom), close gaps where an edge vanishes or a face shrinks away, and select the cells in BO12's merge. Until then these are `TopologyChanges`.
+2. The pin's step-gap cases (half a cylinder's side, a sphere cap or a cone moved over a step) and its cut-ball cap with a room of 20 need item 1.
+3. A sphere's seam and poles in LO3, so a whole-sphere offset gives (4/3)π(r+d)³.
+4. Tangent meets (SM6b) are `Join { why: Tangent }` today.
+5. A reach for non-convex and curved bodies. For the convex planar reach, a simplex in place of 4-subset enumeration once bodies have tens of faces.
+6. A gate narrowed to the moved faces' pairs, to cut the 200-330 µs the Full check costs.
+7. A test that finds a positive `outline_touch` on a body with two loops sharing a vertex.
+8. NURBS and procedural meets (OF3n).
