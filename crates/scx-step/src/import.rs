@@ -294,6 +294,20 @@ pub enum Note {
         /// The proved deviation, mm.
         deviation: f64,
     },
+    /// The edge has no exact pcurve on the face: the step-5 fitter fitted one, whose image
+    /// is within `bound` (mm) of the edge's curve, certified where `proved`, else the
+    /// largest certified span gap when the search's cap ended it (recorded `Unproven` on
+    /// the use).
+    Fitted {
+        /// The face.
+        face: u64,
+        /// The `EDGE_CURVE`.
+        edge: u64,
+        /// The fit's gap, mm.
+        bound: f64,
+        /// Whether every span came within the aim.
+        proved: bool,
+    },
     /// A raise past `MAX_ACCURACY_RATIO` of the resolution: made, but the entity is
     /// coarser than the kernel's accuracy policy keeps.
     PastRatio {
