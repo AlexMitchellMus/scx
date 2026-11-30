@@ -682,11 +682,21 @@ pub(crate) enum Proof {
     Open(f64, Ivl),
 }
 
+/// How many levels a piece whose middle straddled the threshold is searched below that
+/// middle for a witness: the straddle alone decides nothing about the rest of the piece, so
+/// its two halves are enclosed and bracketed too (4 units per straddling piece). Measured
+/// (81 §39), one level finds every witness two or three levels find on the tilted walls, at
+/// a third of their cost on edges whose angle is the one asked all along.
+const PROBE: u8 = 1;
+
 /// Runs the claim over `pieces`, depth first and left to right: a piece whose enclosure
 /// decides is done; otherwise its middle is bracketed, and a failing bracket ends the proof
-/// with a witness, a straddling one marks the place undecided (no piece holding it can
-/// decide), and a holding one splits the piece in two. A piece too short to split is
-/// undecided at its middle. Each enclosure and each bracket charges one unit to `budget`.
+/// with a witness, and a holding one splits the piece in two. A straddling one marks the place
+/// undecided (no piece holding it can decide) and starts a probe: the piece is still split,
+/// its halves searched for a witness elsewhere, to [`PROBE`] levels below the straddle; past
+/// that a probed piece is dropped, the answer being undecided already. A piece too short to
+/// split is undecided at its middle. Each enclosure and each bracket charges one unit to
+/// `budget`.
 ///
 /// The ranking among undecided places is by the bracket's upper end, then by parameter, so
 /// the same edge gives the same place.
@@ -697,7 +707,13 @@ pub(crate) fn prove(
     mut on_piece: impl FnMut(f64, f64) -> OnPiece,
     mut at_point: impl FnMut(f64) -> AtPoint,
 ) -> Result<Proof, BodyqError> {
-    let mut stack: Vec<(f64, f64)> = pieces.iter().rev().copied().collect();
+    // Each piece with its probe depth: `None` outside a probe, `Some(k)` k levels below a
+    // straddling middle.
+    let mut stack: Vec<(f64, f64, Option<u8>)> = pieces
+        .iter()
+        .rev()
+        .map(|&(lo, hi)| (lo, hi, None))
+        .collect();
     let mut hull: Option<Ivl> = None;
     let mut open: Option<(f64, Ivl)> = None;
     let note = |t: f64, b: Ivl, open: &mut Option<(f64, Ivl)>| {
@@ -705,7 +721,7 @@ pub(crate) fn prove(
             *open = Some((t, b));
         }
     };
-    while let Some((lo, hi)) = stack.pop() {
+    while let Some((lo, hi, probe)) = stack.pop() {
         stop.check()?;
         budget.charge(1)?;
         if let OnPiece::Holds(r) = on_piece(lo, hi) {
@@ -714,14 +730,25 @@ pub(crate) fn prove(
         }
         let m = 0.5 * (lo + hi);
         budget.charge(1)?;
-        match at_point(m) {
+        let verdict = at_point(m);
+        let splits = lo < m && m < hi;
+        // The halves' probe depth, or `None` where they are not searched: a straddle starts
+        // (or deepens) a probe, a hold keeps the piece's own, past the depth a probe stops.
+        let below = match (&verdict, probe) {
+            (AtPoint::Open(_), None) => Some(Some(1)),
+            (_, Some(k)) if k < PROBE => Some(Some(k + 1)),
+            (_, Some(_)) => None,
+            (_, None) => Some(None),
+        };
+        match verdict {
             AtPoint::Fails(b) => return Ok(Proof::Fails(m, b)),
             AtPoint::Open(b) => note(m, b, &mut open),
-            AtPoint::Holds if lo < m && m < hi => {
-                stack.push((m, hi));
-                stack.push((lo, m));
-            }
-            AtPoint::Holds => note(m, Ivl::whole(), &mut open),
+            AtPoint::Holds if !splits && probe.is_none() => note(m, Ivl::whole(), &mut open),
+            AtPoint::Holds => {}
+        }
+        if let (true, Some(depth)) = (splits, below) {
+            stack.push((m, hi, depth));
+            stack.push((lo, m, depth));
         }
     }
     Ok(match (open, hull) {

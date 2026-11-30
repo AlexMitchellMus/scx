@@ -38,25 +38,35 @@
 //!
 //! and, under [`Scope::Full`], by face pairs ([`crate::cross`], `CF3`):
 //!
-//! - [`Finding::FacesCross`]: two analytic faces whose intersection runs into both further
-//!   than coincidence; a pair with a NURBS or procedural face, or no closed-form
-//!   intersection, is [`Undecided::NeedsSsi`], and a pair folded onto each other along a
+//! - [`Finding::FacesCross`]: two faces whose intersection runs into both further than
+//!   coincidence, by the closed forms on analytic pairs and by the general intersector's
+//!   certified branches on the rest (`CF4`); a pair the general intersector refuses is
+//!   [`Undecided::SsiRefused`] with its cause, and a pair folded onto each other along a
 //!   shared edge with tied bends is [`Undecided::FacesTangent`].
 //!
-//! Tube clearance (74 §3.3's `TubeNotClear`), radial order along the whole edge and
-//! crossing on NURBS pairs (`CF4`) are added by later tasks as further [`Finding`]
-//! variants.
+//! and, by the radial order along the whole edge ([`crate::radial`], `CF2c`):
+//!
+//! - [`Finding::RadialOrder`]: two consecutive faces round an edge pass through each other
+//!   somewhere along it, with the parameter bracketed; a tie at the middle among three or
+//!   more fins, a piece the certificate cannot close and a spent share are
+//!   [`Undecided::RadialOrder`].
+//!
+//! Tube clearance (74 §3.3's `TubeNotClear`, the edge half of the plan's `CF2b`; its vertex
+//! half is RP1's) is not built yet.
 
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, FaceId, Fin, ShellId, VertexId};
+use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector3d::Point3;
+use scx_ssi::SsiError;
 use scx_surface::Bracket;
 
 use crate::clearance;
 use crate::cross;
 use crate::error::CheckError;
 use crate::gaps;
+use crate::radial;
 use crate::structure::{Class, classify, pinched};
 
 /// How much of the check to run. Every scope runs the structure part and the gaps; the
@@ -64,16 +74,18 @@ use crate::structure::{Class, classify, pinched};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[non_exhaustive]
 pub enum Scope {
-    /// Structure, gaps against the recorded accuracies and (`CF2b`) clearance: the default at
-    /// import. An accuracy past the ratio limit is not a defect of imported data (09 §6: it
-    /// is a recorded raise with a warning, and clearance is what holds it), so no
+    /// Structure, gaps against the recorded accuracies, vertex clearance and radial order:
+    /// the default at import. An accuracy past the ratio limit is not a defect of imported
+    /// data (09 §6: it is a recorded raise with a warning, and clearance is what holds it),
+    /// so no
     /// [`Finding::WideVertex`] or [`Finding::WideEdge`] is made.
     #[default]
     Import,
     /// As [`Scope::Import`], for a body a stitch produced. The pin's `ValidityScope::Stitched`
     /// excuses a gap past half a vertex's tolerance up to the sum of the two zones; here every
     /// allowance already is that sum (09 §3: distances add), so the two scopes ask the same
-    /// gaps, and the clearance the pin then proves is `CF2b`'s.
+    /// gaps, and the clearance the pin then proves is the plan's tube clearance (not built;
+    /// the vertex pairs are RP1's).
     Stitched,
     /// Everything: as [`Scope::Import`], the ratio limit of results of our own operations
     /// ([`Finding::WideVertex`], [`Finding::WideEdge`]) and faces crossing
@@ -199,6 +211,19 @@ pub enum Finding {
         /// the two faces' accuracies): the tolerance their intersection is found to.
         allowed: Length,
     },
+    /// Two consecutive faces round the edge pass through each other along it (74 §3.3,
+    /// `CF2c`): the angle between the directions they leave the edge in crosses zero inside
+    /// `at`, a bracket on the edge's parameter, while it is clear of zero at the middle.
+    /// `fins` is `None` when the order is already wrong at the middle (`at` is then that
+    /// point).
+    RadialOrder {
+        /// The edge.
+        edge: EdgeId,
+        /// The two fins, in the edge's order.
+        fins: Option<[Fin; 2]>,
+        /// The bracket on the parameter where the order changes.
+        at: Ivl,
+    },
 }
 
 /// Why a gap is undecided.
@@ -215,6 +240,9 @@ pub enum Why {
     /// The enclosure the method uses cannot be made tighter by its own cuts (a degenerate
     /// edge's box pairs over its fixed pieces).
     Enclosure,
+    /// Two faces leave an edge in one direction (within their spread): the order is past
+    /// first order and no enclosure of the bends is built.
+    Tangent,
 }
 
 /// A question the check could not decide: the bracket reached, the allowance and why.
@@ -317,13 +345,18 @@ pub enum Undecided {
         /// Why.
         why: Why,
     },
-    /// Two faces whose boxes meet, one of them not analytic (NURBS or procedural) or the
-    /// pair without a closed-form intersection: the general intersector (`CF4`) answers it.
-    NeedsSsi {
+    /// Two faces whose boxes meet and whose intersection has no closed form, which the
+    /// general intersector refused (`CF4`): a region it could not resolve, a march that
+    /// stalled, a contact it has not built, a span it could not certify, or a procedural
+    /// face. Whether they cross is not known.
+    SsiRefused {
         /// The lower face.
         a: FaceId,
         /// The higher face.
         b: FaceId,
+        /// The intersector's refusal (never its budget or its stop: those are
+        /// [`Why::Exhausted`] and [`CheckError::Cancelled`]).
+        cause: SsiError,
     },
     /// Two faces that share `edge` and leave it in one direction with bends that tie (the
     /// contact classifier's fold, 72 §14.37): which lies where near the edge is not known.
@@ -334,6 +367,18 @@ pub enum Undecided {
         b: FaceId,
         /// The edge.
         edge: EdgeId,
+    },
+    /// As [`Finding::RadialOrder`], undecided over `at`: a piece the certificate could not
+    /// close ([`Why::Precision`]), a spent share ([`Why::Exhausted`]), a geometry it could
+    /// not enclose ([`Why::Enclosure`], `at` the whole interval) or faces tangent at the
+    /// middle among three or more fins ([`Why::Tangent`], `at` the whole interval).
+    RadialOrder {
+        /// The edge.
+        edge: EdgeId,
+        /// The piece left.
+        at: Ivl,
+        /// Why.
+        why: Why,
     },
 }
 
@@ -375,6 +420,8 @@ impl Findings {
 /// structure, one per vertex and one per vertex pair tested for clearance, then each edge in id order gets an equal share of what is left for its gaps
 /// (74 R6), one unit per point evaluated; an edge that spends its share is listed as
 /// undecided with what it reached, and its unspent share passes to the edges after it.
+/// The radial order then shares what is left the same way over the edges with two fins or
+/// more, one unit per fin's normal enclosed over a piece.
 ///
 /// # Errors
 ///
@@ -401,10 +448,13 @@ pub fn check(body: &Brep, cx: &mut Cx<'_>, scope: Scope) -> Result<Findings, Che
     list.extend(shells.into_iter().map(|shell| Finding::NotSolid { shell }));
     let found = gaps::run(body, scope, &mut budget, cx.stop)?;
     let clear = clearance::run(body, &mut budget, cx.stop)?;
+    let order = radial::run(body, &mut budget, cx.stop)?;
     list.extend(found.list);
     list.extend(clear.list);
+    list.extend(order.list);
     let mut undecided = found.undecided;
     undecided.extend(clear.undecided);
+    undecided.extend(order.undecided);
     if scope == Scope::Full {
         let crossed = cross::run(body, &mut budget, cx.stop)?;
         list.extend(crossed.list);

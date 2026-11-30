@@ -7,7 +7,9 @@ use core::fmt;
 
 use scx_num::budget::{Exhausted, Stopped};
 use scx_num::error::ErrorKind;
+use scx_num::units::Length;
 
+use scx_boolean::BooleanError;
 use scx_brep::{EdgeId, FaceId};
 use scx_make::MakeError;
 
@@ -21,13 +23,17 @@ pub enum MeshError {
     Refused(MeshRefusal),
     /// The input is valid but holds a kind the operation does not handle yet.
     Unsupported(MeshCause),
-    /// The body a recognition rebuilds was not made (MK14's error, other than the form
+    /// The body a recognition or the faceted build makes was not made (MK14's error, other than the form
     /// not fitting, which is `NotRecognised`). Boxed: the error is large.
     Make(Box<MakeError>),
+    /// The operation's own fault: a result its construction rules out.
+    Defect(MeshDefect),
     /// The caller's stop flag was set.
     Stopped,
     /// The caller's budget ran out.
     Exhausted(Exhausted),
+    /// The union of recognised pieces did not finish (research 78 ME5).
+    Boolean(BooleanError),
 }
 
 /// What an operation does not handle yet.
@@ -52,6 +58,32 @@ pub enum MeshCause {
         /// The face.
         face: FaceId,
     },
+    /// A triangle with no area in its own plane: it cannot seed a planar face.
+    FlatTriangle {
+        /// The triangle.
+        triangle: TriangleId,
+    },
+    /// A planar face whose loops do not enclose its triangles once in its plane: no loop,
+    /// or more than one, turns counter-clockwise.
+    FoldedFace {
+        /// The face's seed triangle.
+        triangle: TriangleId,
+    },
+}
+
+/// What an operation's construction rules out, found anyway.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum MeshDefect {
+    /// The proof found a body built within the resolution of the mesh farther from it than
+    /// the fit.
+    FitExceeded {
+        /// The certified lower bound.
+        at_least: Length,
+    },
+    /// A cut's section has an edge whose ends do not both lie on the cutting plane, or no
+    /// frame for the plane.
+    SectionOffPlane,
 }
 
 /// One corner of a triangle of a soup: the triangle and which of its three corners.
@@ -137,6 +169,35 @@ pub enum MeshRefusal {
     /// A precision that is not positive and finite: a bound is enclosed to some positive
     /// width.
     PrecisionNotPositive,
+    /// A side between two planar faces no longer than its recorded accuracy or the
+    /// resolution: the body's edge would be shorter than its own reach.
+    ShortEdge {
+        /// The lower vertex.
+        a: VertexId,
+        /// The higher vertex.
+        b: VertexId,
+    },
+    /// A shell (a component of the mesh) whose exact signed volume is zero.
+    NoVolume {
+        /// The shell's least triangle.
+        triangle: TriangleId,
+    },
+    /// A vertex of one shell lies on a triangle of another: the shells touch.
+    ShellsMeet {
+        /// The vertex.
+        vertex: VertexId,
+    },
+    /// A shell that faces the wrong way for its nesting: one facing in that no solid holds
+    /// (an inverted mesh), or one facing out inside a solid.
+    InsideOut {
+        /// The shell's least triangle.
+        triangle: TriangleId,
+    },
+    /// More triangles than reconstruction and the shoulder-parts search take (their bound).
+    TooManyTriangles {
+        /// The mesh's triangle count.
+        triangles: usize,
+    },
 }
 
 impl MeshError {
@@ -147,8 +208,10 @@ impl MeshError {
             Self::Refused(_) => ErrorKind::Refused,
             Self::Unsupported(_) => ErrorKind::Unsupported,
             Self::Make(e) => e.kind(),
+            Self::Defect(_) => ErrorKind::Defect,
             Self::Stopped => ErrorKind::Cancelled,
             Self::Exhausted(e) => e.kind(),
+            Self::Boolean(e) => e.kind(),
         }
     }
 
@@ -170,6 +233,16 @@ impl MeshError {
             Self::Refused(MeshRefusal::NormalsCount { .. }) => "normals_count",
             Self::Refused(MeshRefusal::NormalNotFinite { .. }) => "normal_not_finite",
             Self::Refused(MeshRefusal::PrecisionNotPositive) => "precision_not_positive",
+            Self::Refused(MeshRefusal::ShortEdge { .. }) => "short_edge",
+            Self::Refused(MeshRefusal::NoVolume { .. }) => "no_volume",
+            Self::Refused(MeshRefusal::ShellsMeet { .. }) => "shells_meet",
+            Self::Refused(MeshRefusal::InsideOut { .. }) => "inside_out",
+            Self::Refused(MeshRefusal::TooManyTriangles { .. }) => "too_many_triangles",
+            Self::Unsupported(MeshCause::FlatTriangle { .. }) => "flat_triangle",
+            Self::Unsupported(MeshCause::FoldedFace { .. }) => "folded_face",
+            Self::Defect(MeshDefect::FitExceeded { .. }) => "fit_exceeded",
+            Self::Defect(MeshDefect::SectionOffPlane) => "section_off_plane",
+            Self::Boolean(_) => "boolean",
             Self::Unsupported(MeshCause::FaceKind { .. }) => "unsupported_face_kind",
             Self::Unsupported(MeshCause::EdgeKind { .. }) => "unsupported_edge_kind",
             Self::Unsupported(MeshCause::Unbounded { .. }) => "unbounded_face",
@@ -240,6 +313,43 @@ impl fmt::Display for MeshError {
             Self::Refused(MeshRefusal::PrecisionNotPositive) => {
                 write!(f, "the precision is not positive and finite")
             }
+            Self::Refused(MeshRefusal::ShortEdge { a, b }) => {
+                write!(f, "edge {a}-{b}: no longer than its accuracy")
+            }
+            Self::Refused(MeshRefusal::NoVolume { triangle }) => {
+                write!(f, "the shell of {triangle}: bounds no volume")
+            }
+            Self::Refused(MeshRefusal::ShellsMeet { vertex }) => {
+                write!(f, "{vertex}: lies on another shell")
+            }
+            Self::Refused(MeshRefusal::InsideOut { triangle }) => {
+                write!(
+                    f,
+                    "the shell of {triangle}: faces the wrong way for its nesting"
+                )
+            }
+            Self::Refused(MeshRefusal::TooManyTriangles { triangles }) => {
+                write!(f, "{triangles} triangles: more than reconstruction takes")
+            }
+            Self::Defect(MeshDefect::SectionOffPlane) => {
+                write!(f, "a cut's section leaves its plane")
+            }
+            Self::Unsupported(MeshCause::FlatTriangle { triangle }) => {
+                write!(f, "{triangle}: no area in its own plane")
+            }
+            Self::Unsupported(MeshCause::FoldedFace { triangle }) => {
+                write!(
+                    f,
+                    "the face seeded by {triangle}: its loops do not enclose it once"
+                )
+            }
+            Self::Defect(MeshDefect::FitExceeded { at_least }) => {
+                write!(
+                    f,
+                    "the faceted body is at least {} mm from the mesh",
+                    at_least.mm()
+                )
+            }
             Self::Unsupported(MeshCause::FaceKind { face }) => {
                 write!(f, "{face}: no closed-form distance for its surface")
             }
@@ -252,6 +362,7 @@ impl fmt::Display for MeshError {
             Self::Make(ref e) => write!(f, "the rebuilt body: {e}"),
             Self::Stopped => write!(f, "stopped"),
             Self::Exhausted(e) => e.fmt(f),
+            Self::Boolean(e) => write!(f, "the union of the pieces: {e}"),
         }
     }
 }

@@ -1,0 +1,509 @@
+// Written for solidcorex. Apache-2.0.
+//! Corners against closed forms (row `BL9`'s truth). Each built body passes the check as a
+//! solid, and its volume is the block's less each round's corner section along its edge,
+//! corrected at each corner:
+//!
+//! - a mitre of two rounds `r` at a turn of interior angle `α` on the top face: each round
+//!   stops at the bisector plane, so at depth `b` into the face it is `b cot(α/2)` short, and
+//!   the section's first moment `∫ b = r³ (5/6 − π/4)` gives the correction; an end cut by a
+//!   face at angle `β` to the edge is short by `b cot β` the same way;
+//! - a ball where three equal rounds meet on a block corner: the corner cube `r³` less the
+//!   sphere's octant, `r³ (1 − π/6)`, with each round's straight part `L − r`.
+//!
+//! [`setbacks`] gives the least, default and chosen distances read off the block's faces by
+//! hand; a corner that is not a closed form is routed to the vertex blend by name.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
+
+use core::f64::consts::{FRAC_PI_4, PI};
+
+use scx_blend::{
+    BlendAsk, BlendOptions, Blended, CornerEvent, CornerKind, CornerRoute, Fallback, InsertError,
+    SetBack, SetbackError, SetbackWhy, Size, TurnKind, blend, blend_with, classify, plan, setbacks,
+};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_check::{Class, Contacts, Scope};
+use scx_curve::Curve;
+use scx_mass::{RelAccuracy, volume};
+use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
+use scx_num::frame::Frame;
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::Surface;
+use scx_surface::blend::Section;
+use scx_testkit::bodies::made::{self, Region, Segment, Span};
+
+fn mm(x: f64) -> Length {
+    Length::from_mm(x)
+}
+
+fn p(x: f64, y: f64, z: f64) -> Point3 {
+    Point3::new(x, y, z)
+}
+
+fn block() -> Brep {
+    let frame = Frame::new(
+        p(0.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    made::block(&frame, [mm(10.0); 3], &Document::default())
+        .unwrap()
+        .body
+}
+
+/// `h` (the height of the slanted side's run) for the prism below.
+const H: f64 = 8.660_254_037_844_386;
+
+/// A prism 10 high on the quadrilateral `(0,0) (10,0) (15,H) (0,H)`: interior angles 90°,
+/// 120°, 60°, 90°; both sides from `(10, 0)` are 10 long.
+fn prism() -> Brep {
+    let doc = Document::default();
+    let pts = [[0.0, 0.0], [10.0, 0.0], [15.0, H], [0.0, H]];
+    let segs = (0..pts.len())
+        .map(|i| {
+            let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
+            Segment::line(Point2::new(a[0], a[1]), Point2::new(b[0], b[1]))
+        })
+        .collect();
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    made::extrude(&region, &Frame::WORLD, Span::new(mm(0.0), mm(10.0)), &doc)
+        .unwrap()
+        .body
+}
+
+/// The edge whose curve passes nearest `q` at its middle.
+fn edge_at(body: &Brep, q: Point3) -> EdgeId {
+    let mut best = (f64::INFINITY, None);
+    for e in body.edges() {
+        if let EdgeShape::Curve { curve, interval } = e.shape() {
+            let d = (curve.point(interval.mid()) - q).length();
+            if d < best.0 {
+                best = (d, Some(e.id()));
+            }
+        }
+    }
+    assert!(best.0 < 1e-6, "no edge at {q:?}");
+    best.1.unwrap()
+}
+
+fn ask(edges: Vec<EdgeId>, r: f64) -> BlendAsk {
+    BlendAsk {
+        edges,
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    }
+}
+
+fn run_with(body: &Brep, asks: &[BlendAsk], opts: &BlendOptions) -> Result<Blended, InsertError> {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    blend_with(body, asks, opts, &mut cx)
+}
+
+fn run(body: &Brep, asks: &[BlendAsk]) -> Result<Blended, InsertError> {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    blend(body, asks, &mut cx)
+}
+
+fn planned(body: &Brep, asks: &[BlendAsk]) -> scx_blend::Plan {
+    let doc = Document::default();
+    plan(
+        body,
+        asks,
+        doc.resolution().approx(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+}
+
+fn vol(b: &Brep) -> f64 {
+    volume(
+        b,
+        RelAccuracy::new(1e-12).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+/// The body passes the check as a solid, and its contract.
+fn sound(b: &Brep) {
+    let d = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    let report = scx_check::check(b, &mut cx, Scope::Import).unwrap();
+    assert_eq!(report.class, Class::Solid, "{report:?}");
+    scx_check::contract(b, &cx, Contacts::Refused).unwrap();
+}
+
+fn close(a: f64, b: f64) {
+    assert!((a - b).abs() <= 1e-9 * b.abs().max(1.0), "{a} != {b}");
+}
+
+/// The corner section's area at `r`.
+fn section(r: f64) -> f64 {
+    (1.0 - FRAC_PI_4) * r * r
+}
+
+/// The corner section's first moment about the edge, across one face: `∫ b`.
+fn moment(r: f64) -> f64 {
+    r * r * r * (5.0 / 6.0 - FRAC_PI_4)
+}
+
+/// The block corner at `(10, 10, 10)`: its edges along x, y and z.
+fn corner_edges(body: &Brep) -> [EdgeId; 3] {
+    [p(5.0, 10.0, 10.0), p(10.0, 5.0, 10.0), p(10.0, 10.0, 5.0)].map(|q| edge_at(body, q))
+}
+
+fn spheres(b: &Brep) -> Vec<scx_surface::Sphere> {
+    b.faces()
+        .filter_map(|f| match f.surface() {
+            Surface::Sphere(s) => Some(*s),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn three_equal_rounds_at_a_block_corner_meet_on_a_sphere_octant() {
+    for r in [0.5, 1.0, 2.5] {
+        let body = block();
+        let got = run(&body, &[ask(corner_edges(&body).to_vec(), r)]).unwrap();
+        let out = &got.done.body;
+        sound(out);
+        let removed = r * r * r * (1.0 - PI / 6.0) + 3.0 * section(r) * (10.0 - r);
+        close(vol(out), 1000.0 - removed);
+        // six faces, three rounds and the ball
+        assert_eq!(out.faces().len(), 10);
+        let s = spheres(out);
+        assert_eq!(s.len(), 1);
+        close(s[0].radius().mm(), r);
+        let c = s[0].frame().origin();
+        assert!(
+            (c - p(10.0 - r, 10.0 - r, 10.0 - r)).length() < 1e-9,
+            "{c:?}"
+        );
+    }
+}
+
+#[test]
+fn every_edge_of_a_block_rounds_to_eight_balls() {
+    let body = block();
+    let all: Vec<EdgeId> = body.edges().map(scx_brep::Edge::id).collect();
+    let r = 1.5;
+    let got = run(&body, &[ask(all, r)]).unwrap();
+    let out = &got.done.body;
+    sound(out);
+    let removed = 8.0 * r * r * r * (1.0 - PI / 6.0) + 12.0 * section(r) * (10.0 - 2.0 * r);
+    close(vol(out), 1000.0 - removed);
+    assert_eq!(out.faces().len(), 6 + 12 + 8);
+    assert_eq!(spheres(out).len(), 8);
+}
+
+#[test]
+fn a_turn_of_two_block_edges_is_a_mitre_on_the_bisector_plane() {
+    for r in [0.5, 1.0, 3.0] {
+        let body = block();
+        let [x, y, _] = corner_edges(&body);
+        let got = run(&body, &[ask(vec![x, y], r)]).unwrap();
+        let out = &got.done.body;
+        sound(out);
+        let removed = 2.0 * (section(r) * 10.0 - moment(r));
+        close(vol(out), 1000.0 - removed);
+        assert_eq!(out.faces().len(), 8);
+        // the shared rib: one ellipse, its ends on the plane x = y
+        let ribs: Vec<_> = out
+            .edges()
+            .filter(|e| {
+                matches!(
+                    e.shape(),
+                    EdgeShape::Curve {
+                        curve: Curve::Ellipse(_),
+                        ..
+                    }
+                )
+            })
+            .collect();
+        assert_eq!(ribs.len(), 1);
+        for v in [ribs[0].start(), ribs[0].end()] {
+            let q = v.point();
+            assert!((q.x - q.y).abs() < 1e-9, "{q:?}");
+        }
+    }
+}
+
+#[test]
+fn a_mitre_at_a_120_degree_turn_on_a_prism() {
+    let body = prism();
+    let a = edge_at(&body, p(5.0, 0.0, 10.0));
+    let b = edge_at(&body, p(12.5, H / 2.0, 10.0));
+    let before = 12.5 * H * 10.0;
+    close(vol(&body), before);
+    for r in [0.5, 1.0] {
+        let got = run(&body, &[ask(vec![a, b], r)]).unwrap();
+        let out = &got.done.body;
+        sound(out);
+        // the turn's bisector at 60° to each edge; a's far end square, b's far end at 60°
+        let cot60 = 1.0 / 3.0_f64.sqrt();
+        let removed =
+            2.0 * section(r) * 10.0 - (cot60 + 0.0) * moment(r) - (cot60 + cot60) * moment(r);
+        close(vol(out), before - removed);
+    }
+}
+
+#[test]
+fn three_equal_rounds_at_a_prism_corner_meet_on_a_ball_equidistant_from_its_planes() {
+    let body = prism();
+    let edges =
+        [p(5.0, 0.0, 10.0), p(12.5, H / 2.0, 10.0), p(10.0, 0.0, 5.0)].map(|q| edge_at(&body, q));
+    let r = 1.0;
+    let got = run(&body, &[ask(edges.to_vec(), r)]).unwrap();
+    let out = &got.done.body;
+    sound(out);
+    let s = spheres(out);
+    assert_eq!(s.len(), 1);
+    let c = s[0].frame().origin();
+    // r below the top, r inside y = 0, r inside the slanted side through (10, 0)
+    let n = Vec3::new(3.0_f64.sqrt() / 2.0, -0.5, 0.0);
+    let d = [10.0 - c.z, c.y, -(c - p(10.0, 0.0, 0.0)).dot(n)];
+    for x in d {
+        assert!((x - r).abs() < 1e-9, "{d:?}");
+    }
+    assert!(vol(out) < vol(&body));
+}
+
+#[test]
+fn unequal_rounds_at_a_corner_go_to_the_vertex_blend_with_closed_form_setbacks() {
+    let body = block();
+    let [x, y, z] = corner_edges(&body);
+    let asks = [ask(vec![x], 1.0), ask(vec![y], 2.0), ask(vec![z], 3.0)];
+    let plan = planned(&body, &asks);
+    let opts = BlendOptions::default();
+    let corner = plan
+        .corners()
+        .iter()
+        .find(|c| c.blended().len() == 3)
+        .unwrap();
+    assert_eq!(
+        classify(&body, &plan, &asks, corner, &opts),
+        CornerRoute::ViaSetback {
+            event: CornerEvent::Ball,
+            why: SetbackWhy::UnequalSizes,
+            fallback: None,
+        }
+    );
+    // on a block each rail lies r into each face, so the least along an edge is the larger
+    // of its neighbours' radii, and the default max(1.5 r, least + r/4)
+    let got = setbacks(&body, &plan, &asks, corner, &opts).unwrap();
+    let want = [(x, 3.0, 3.25), (y, 3.0, 3.5), (z, 2.0, 4.5)];
+    for (e, least, default) in want {
+        let s = got.iter().find(|s| s.edge == e).unwrap();
+        close(s.least.mm(), least);
+        close(s.default.mm(), default);
+        close(s.chosen.mm(), default);
+    }
+    // x's section at 3.25 from the corner, 1 into the top and into y = 10
+    let sx = got.iter().find(|s| s.edge == x).unwrap();
+    for q in sx.section {
+        let ok =
+            (q - p(6.75, 9.0, 10.0)).length() < 1e-9 || (q - p(6.75, 10.0, 9.0)).length() < 1e-9;
+        assert!(ok, "{q:?}");
+    }
+    let err = run(&body, &asks).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            InsertError::ViaSetback {
+                event: CornerEvent::Ball,
+                why: SetbackWhy::UnequalSizes,
+                ..
+            }
+        ),
+        "{err:?}"
+    );
+    assert_eq!(err.row(), Some("BL14d"));
+    assert_eq!(err.kind(), ErrorKind::Unsupported);
+}
+
+#[test]
+fn an_asked_setback_is_honoured_and_one_under_the_least_refused() {
+    let body = block();
+    let [x, y, z] = corner_edges(&body);
+    let asks = [ask(vec![x, y, z], 1.0)];
+    let plan = planned(&body, &asks);
+    let corner = plan
+        .corners()
+        .iter()
+        .find(|c| c.blended().len() == 3)
+        .unwrap();
+    let plain = BlendOptions::default();
+    assert_eq!(
+        classify(&body, &plan, &asks, corner, &plain),
+        CornerRoute::Built(CornerEvent::Ball)
+    );
+    let opts = BlendOptions {
+        setbacks: vec![SetBack {
+            edge: x,
+            vertex: Some(corner.vertex()),
+            distance: mm(2.0),
+        }],
+    };
+    let got = setbacks(&body, &plan, &asks, corner, &opts).unwrap();
+    for s in &got {
+        close(s.least.mm(), 1.0);
+        close(s.default.mm(), 1.5);
+        close(s.chosen.mm(), if s.edge == x { 2.0 } else { 1.5 });
+    }
+    assert_eq!(
+        classify(&body, &plan, &asks, corner, &opts),
+        CornerRoute::ViaSetback {
+            event: CornerEvent::Ball,
+            why: SetbackWhy::AskedSetback,
+            fallback: None,
+        }
+    );
+    let err = run_with(&body, &asks, &opts).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            InsertError::ViaSetback {
+                why: SetbackWhy::AskedSetback,
+                ..
+            }
+        ),
+        "{err:?}"
+    );
+    let short = BlendOptions {
+        setbacks: vec![SetBack {
+            edge: y,
+            vertex: None,
+            distance: mm(0.5),
+        }],
+    };
+    let err = setbacks(&body, &plan, &asks, corner, &short).unwrap_err();
+    let SetbackError::TooShort { edge, least } = err else {
+        panic!("{err:?}");
+    };
+    assert_eq!(edge, y);
+    close(least.mm(), 1.0);
+    // an asked setback at another corner leaves this one a ball
+    let elsewhere = BlendOptions {
+        setbacks: vec![SetBack {
+            edge: x,
+            vertex: Some(edge_far(&body, x, corner.vertex())),
+            distance: mm(2.0),
+        }],
+    };
+    assert_eq!(
+        classify(&body, &plan, &asks, corner, &elsewhere),
+        CornerRoute::Built(CornerEvent::Ball)
+    );
+}
+
+fn edge_far(body: &Brep, e: EdgeId, v: scx_brep::VertexId) -> scx_brep::VertexId {
+    let [a, b] = body.edge(e).unwrap().ends();
+    if a == v { b } else { a }
+}
+
+#[test]
+fn every_corner_gets_a_route() {
+    let body = block();
+    let [x, y, z] = corner_edges(&body);
+    let cases: Vec<Vec<BlendAsk>> = vec![
+        vec![ask(vec![x], 1.0)],
+        vec![ask(vec![x, y], 1.0)],
+        vec![ask(vec![x, y], 1.0), ask(vec![z], 2.0)],
+        vec![ask(vec![x], 1.0), ask(vec![y], 2.0)],
+        vec![ask(body.edges().map(scx_brep::Edge::id).collect(), 1.0)],
+    ];
+    let opts = BlendOptions::default();
+    for asks in cases {
+        let plan = planned(&body, &asks);
+        for c in plan.corners() {
+            let route = classify(&body, &plan, &asks, c, &opts);
+            let want = match c.kind() {
+                CornerKind::End(_) => {
+                    CornerRoute::Built(CornerEvent::End(scx_blend::EndKind::OnEndFace))
+                }
+                CornerKind::Turn if asks.len() == 1 => {
+                    CornerRoute::Built(CornerEvent::Turn(TurnKind::Mitre))
+                }
+                CornerKind::Turn => CornerRoute::ViaSetback {
+                    event: CornerEvent::Turn(TurnKind::Mitre),
+                    why: SetbackWhy::UnequalSizes,
+                    fallback: None,
+                },
+                CornerKind::Meet { .. } if asks.len() == 1 => CornerRoute::Built(CornerEvent::Ball),
+                _ => CornerRoute::ViaSetback {
+                    event: CornerEvent::Ball,
+                    why: SetbackWhy::UnequalSizes,
+                    fallback: None,
+                },
+            };
+            assert_eq!(route, want, "{:?}", c.kind());
+        }
+    }
+}
+
+#[test]
+fn a_mixed_corner_names_concave_first() {
+    // an L prism: the inside edge along z at (5, 5) is concave, the top edges convex
+    let doc = Document::default();
+    let pts = [
+        [0.0, 0.0],
+        [10.0, 0.0],
+        [10.0, 5.0],
+        [5.0, 5.0],
+        [5.0, 10.0],
+        [0.0, 10.0],
+    ];
+    let segs = (0..pts.len())
+        .map(|i| {
+            let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
+            Segment::line(Point2::new(a[0], a[1]), Point2::new(b[0], b[1]))
+        })
+        .collect();
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    let body = made::extrude(&region, &Frame::WORLD, Span::new(mm(0.0), mm(4.0)), &doc)
+        .unwrap()
+        .body;
+    let inside = edge_at(&body, p(5.0, 5.0, 2.0));
+    let top = edge_at(&body, p(7.5, 5.0, 4.0));
+    let asks = [ask(vec![inside, top], 1.0)];
+    let plan = planned(&body, &asks);
+    let corner = plan
+        .corners()
+        .iter()
+        .find(|c| c.blended().len() == 2)
+        .unwrap();
+    assert_eq!(corner.kind(), CornerKind::Mixed);
+    assert_eq!(
+        classify(&body, &plan, &asks, corner, &BlendOptions::default()),
+        CornerRoute::ViaSetback {
+            event: CornerEvent::Mixed,
+            why: SetbackWhy::MixedConvexity,
+            fallback: Some(Fallback::ConcaveFirst {
+                concave: vec![inside],
+                convex: vec![top],
+            }),
+        }
+    );
+    let err = run(&body, &asks).unwrap_err();
+    assert_eq!(err.row(), Some("BL14d"));
+}

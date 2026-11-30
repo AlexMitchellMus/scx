@@ -651,6 +651,9 @@ pub(crate) fn finding_key(f: &Finding) -> (u8, Entity, Option<Entity>, u8, u64) 
             (10, Entity::Vertex(*a), Some(Entity::Vertex(*b)), 0, 0)
         }
         Finding::FacesCross { a, b, .. } => (11, Entity::Face(*a), Some(Entity::Face(*b)), 0, 0),
+        Finding::RadialOrder { edge, at, .. } => {
+            (14, Entity::Edge(*edge), None, 0, at.lo.to_bits())
+        }
     }
 }
 
@@ -687,9 +690,12 @@ pub(crate) fn undecided_key(u: &Undecided) -> (u8, Entity, Option<Entity>, u8, u
             (10, Entity::Vertex(*a), Some(Entity::Vertex(*b)), 0, 0)
         }
         Undecided::FacesCross { a, b, .. } => (11, Entity::Face(*a), Some(Entity::Face(*b)), 0, 0),
-        Undecided::NeedsSsi { a, b } => (12, Entity::Face(*a), Some(Entity::Face(*b)), 0, 0),
+        Undecided::SsiRefused { a, b, .. } => (12, Entity::Face(*a), Some(Entity::Face(*b)), 0, 0),
         Undecided::FacesTangent { a, b, .. } => {
             (13, Entity::Face(*a), Some(Entity::Face(*b)), 0, 0)
+        }
+        Undecided::RadialOrder { edge, at, .. } => {
+            (14, Entity::Edge(*edge), None, 0, at.lo.to_bits())
         }
     }
 }

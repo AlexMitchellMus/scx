@@ -855,3 +855,39 @@ fn whole_forms_and_far_cylinders() {
         at,
     );
 }
+
+/// A sphere's rational form far from the origin is its sphere, and the same form with one
+/// control point moved by 1e-3 is not, at every distance to 1e6 (the pin's
+/// `far_sphere_recognised::a_form_or_label_1e3_off_is_refused_to_1e6`: the accuracy asked is
+/// the coordinates' rounding at that distance, far below the move).
+#[test]
+fn a_far_sphere_form_moved_by_a_millimetre_is_refused() {
+    for far in [0.0, 1e3, 1e4, 1e5, 1e6] {
+        let o = [far, far, far + 10.0];
+        let s = Surface::Sphere(
+            Sphere::new(
+                frame(o, [0.3, -0.4, 0.86], [1.0, 0.2, 0.0]),
+                mm(2.5),
+                Sense::Forward,
+            )
+            .unwrap(),
+        );
+        let base = s.to_nurbs(&ext((0.05, 0.3), (0.3, 0.7))).unwrap();
+        let a = (1e-6f64 * 2.5).max(1e3 * f64::EPSILON * (far + 2.5));
+        let (exact, over) = nurbs(base.clone());
+        assert!(rec(&exact, &over, a).is_some(), "exact form at {far}");
+        let mut pts = base.points().points().to_vec();
+        let mid = pts.len() / 2;
+        pts[mid][0] += 1e-3;
+        let moved = NurbsSurface::new(
+            base.knot_vector(scx_nurbs_surface::ParamAxis::U).clone(),
+            base.knot_vector(scx_nurbs_surface::ParamAxis::V).clone(),
+            Net::new(base.points().nrows(), base.points().ncols(), pts).unwrap(),
+            base.weights().cloned(),
+        )
+        .unwrap();
+        let (moved, over) = nurbs(moved);
+        let r = rec(&moved, &over, a);
+        assert!(r.is_none(), "moved form at {far}: {r:?}");
+    }
+}

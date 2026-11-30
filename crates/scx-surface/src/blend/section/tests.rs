@@ -653,6 +653,7 @@ fn refusals_are_typed() {
         feet: [Point3::new(0.0, 1.0, 0.0); 2],
         centre: Point3::new(0.0, 1.0, 1.0),
         radius: 1.0,
+        offsets: [1.0; 2],
         proved: [Ivl::from(0.0); 4],
         bound: 0.0,
     };

@@ -8,7 +8,7 @@
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
-use scx_blend::{Chain, Run, TraceEnd, TraceError, sides, trace};
+use scx_blend::{Chain, Run, Size, TraceEnd, TraceError, sides, trace};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
@@ -46,7 +46,7 @@ fn run_of(body: &Brep, e: EdgeId, r: f64, section: Section) -> Result<Run, Trace
     let t = trace(
         body,
         &chain,
-        mm(r),
+        Size::Radius(mm(r)),
         section,
         mm(TOL),
         &mut budget,

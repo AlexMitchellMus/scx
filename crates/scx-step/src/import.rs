@@ -29,9 +29,12 @@ pub enum Waits {
     OffsetCurve,
     /// A curve kind not listed here.
     OtherCurve,
-    /// A `SURFACE_OF_REVOLUTION` face (SP6).
+    /// A `SURFACE_OF_REVOLUTION` face on no quadric (SP6 makes those): the procedural
+    /// surface, whose edges' gaps and pcurves are not built yet, or a generator it does not
+    /// take (a parabola, a hyperbola).
     Revolution,
-    /// A `SURFACE_OF_LINEAR_EXTRUSION` face (SP6).
+    /// A `SURFACE_OF_LINEAR_EXTRUSION` face on no plane or cylinder (SP6 makes those): the
+    /// procedural surface, as for [`Waits::Revolution`].
     Extrusion,
     /// An `OFFSET_SURFACE` face (SP6).
     OffsetSurface,

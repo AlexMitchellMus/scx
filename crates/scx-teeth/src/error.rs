@@ -137,6 +137,17 @@ pub enum Quantity {
     MajorClearance,
     /// The gap between a straight-sided shaft's minor circle and its hub's teeth.
     MinorClearance,
+    /// The distance between the axes of a pair of gears: above 0 (open).
+    CentreDistance,
+}
+
+/// Which member of a pair of gears a refusal concerns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Member {
+    /// The pinion: the external gear the pair is worked out from.
+    Pinion,
+    /// The wheel it meshes with, external or internal.
+    Wheel,
 }
 
 /// Why the numbers describe teeth that cannot exist.
@@ -220,6 +231,37 @@ pub enum TeethRefusal {
     /// A master spline needs a shaft (material inside) and its hub (outside), of one count of
     /// teeth on one axis, turning as one.
     NotAShaftAndHub,
+    /// The two gears of a pair have different base pitches: not one module and pressure angle.
+    BasePitchesDiffer,
+    /// An internal gear has no more teeth than the pinion inside it.
+    InternalNotLarger,
+    /// At this centre distance the teeth of the pair overlap: the backlash would be negative
+    /// (or, for an external pair, the base circles overlap).
+    TeethJam,
+    /// No working pressure angle lets the pair's flanks touch on both sides at once.
+    NoTightCentre,
+    /// The path of contact is empty: the tip circles do not cross the line of action between
+    /// the base circles' tangent points (or there is no line of action).
+    NoContact,
+    /// A tip meets the other member's flank past where the line of action touches that
+    /// member's base circle, below its involute.
+    InvoluteInterference {
+        /// Whose flank.
+        of: Member,
+    },
+    /// A tip meets the other member's flank beyond where its involute ends in the root
+    /// fillet (for an internal wheel, the root round).
+    TipReachesFillet {
+        /// Whose flank.
+        of: Member,
+    },
+    /// The other member's tip circle reaches this member's root circle.
+    TipReachesRoot {
+        /// Whose root.
+        of: Member,
+    },
+    /// An internal pair's tips meet as the pinion's tooth leaves the wheel's space.
+    TrochoidInterference,
 }
 
 impl fmt::Display for Quantity {
@@ -254,6 +296,16 @@ impl fmt::Display for Quantity {
             Self::ChamferSize => "chamfer size",
             Self::MajorClearance => "major clearance",
             Self::MinorClearance => "minor clearance",
+            Self::CentreDistance => "centre distance",
+        })
+    }
+}
+
+impl fmt::Display for Member {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Pinion => "pinion",
+            Self::Wheel => "wheel",
         })
     }
 }
@@ -310,6 +362,23 @@ impl fmt::Display for TeethRefusal {
             Self::TurnsFreely => f.write_str("the hub turns on its shaft without touching"),
             Self::NoCornerOnCircle => f.write_str("no joint of the pieces lies on that circle"),
             Self::NotAShaftAndHub => f.write_str("not a shaft and its hub turning as one"),
+            Self::BasePitchesDiffer => f.write_str("the gears' base pitches differ"),
+            Self::InternalNotLarger => {
+                f.write_str("the internal gear has no more teeth than its pinion")
+            }
+            Self::TeethJam => f.write_str("the teeth overlap at this centre distance"),
+            Self::NoTightCentre => f.write_str("no centre distance lets both flanks touch"),
+            Self::NoContact => f.write_str("the path of contact is empty"),
+            Self::InvoluteInterference { of } => {
+                write!(f, "a tip meets the {of}'s flank below its base circle")
+            }
+            Self::TipReachesFillet { of } => {
+                write!(f, "a tip meets the {of}'s flank beyond its involute")
+            }
+            Self::TipReachesRoot { of } => write!(f, "a tip circle reaches the {of}'s root"),
+            Self::TrochoidInterference => {
+                f.write_str("the tips meet as the pinion's tooth leaves the internal gear")
+            }
         }
     }
 }

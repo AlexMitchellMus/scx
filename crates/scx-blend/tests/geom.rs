@@ -18,7 +18,7 @@
 
 use std::sync::Arc;
 
-use scx_blend::{BlendAsk, BlendFace, FaceEnd, GeomError, Plan, Rib, faces, plan};
+use scx_blend::{BlendAsk, BlendFace, FaceEnd, GeomError, Plan, Rib, Size, faces, plan};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
@@ -120,7 +120,7 @@ fn plan_with(body: &Brep, edges: Vec<EdgeId>, r: f64, section: Section) -> Plan 
     let mut budget = Budget::new(10_000_000);
     let ask = BlendAsk {
         edges,
-        radius: mm(r),
+        size: Size::Radius(mm(r)),
         section,
     };
     plan(body, &[ask], mm(TOL), &mut budget, &Stop::new()).unwrap()
