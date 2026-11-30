@@ -4164,3 +4164,176 @@ not in it), `faces_tangent_along_an_edge...` (plane and cylinder only), `a_spher
 body, not one face's flux), `square_corner_station_is_the_closed_form` (the series half is `ser.rs`, cited),
 `a_loop_whose_uses_meet_at_a_pole_a_radian_apart...` (P by the lune test; the pin's window rule for given pcurves is
 its own), and `a_hole_beside_the_seam...` (the pin's hole is a spline, the port's four exact edges).
+
+## 38. TP-kernel-a as built (11-30)
+
+First part of TP-kernel: the STEP import rows of the pin's `kernel` crate. Branch `tp-kernel-a`, 11-30.
+
+**Slice.** The task's slice is the G and C rows with area `kernel`, less the Boolean rows
+(`tests/boolean_props.rs` and the Boolean cases of `kernel_cases.rs`, which are TP-boolean-b's).
+That is about 440 rows. The coordinator's 11-30 ruling put new work ahead of test porting, so this
+part takes one clean sub-slice and leaves the rest Open. The sub-slice is every G row in
+`src/step_in/tests.rs` (96), `src/step_in/conic_tests.rs` (4), `src/step_in/p21.rs` (1) and
+`src/step_out.rs` (1), which is 102 rows. These rows are owned by `scx-step` and `scx-p21` (04 §1).
+TP-step-a (§27) was read first, and its rules are kept: no healing, no joining, and a typed wait
+for what is not yet built. Every row touched has a citation that starts `TP-kernel-a (81 §38):`.
+
+**Counts (102 rows, MEASURED).**
+
+| | P | C-truth | D | N | G | X |
+|---|---:|---:|---:|---:|---:|---:|
+| before | 0 | 0 | 0 | 0 | 102 | 0 |
+| after | 8 | 9 | 50 | 23 | 12 | 0 |
+
+Every row was sorted by reading the pin test body. For the C-truth rows the scx test body was
+read too (83 §5).
+
+**Where the rows went.**
+
+- **D, 50 rows.** Most fall into five groups:
+  - 24 rows on the pin's background SMLib check-and-heal of imported parts: threads, wakers, the
+    heal preference, stopping mid-heal, and per-instance heal decisions. scx-step never heals
+    (74 §29.2, §29.3; 75 §1.3), and scx-check runs on the built body (`Built.findings`), with no
+    session or worker state (01 §6.3).
+  - 5 cache and memo rows (01 §3, §11.1).
+  - 5 worker-pool rows, including the ignored benchmark. scx-step builds each body once, in read
+    order (`analytic.rs::import_builds_each_body_once_and_lists_the_rest`).
+  - 3 rows where the pin makes a surface body from the faces of a refused solid. scx-step puts the
+    body in `Import.unbuilt` with its typed cause instead.
+  - 2 spindle-torus rows. scx-step refuses spindle tori by rule (`geom_truth.rs::a_horn_or_spindle_torus_is_refused_and_only_a_near_sphere_is_recognised`).
+
+  The other 11 D rows are mostly SMLib-specific: the face-index naming, the cone naming
+  threshold, the plane box padding, the NURBS face fallback (63 X4), the SMLib conversion of the
+  conformance parts, the second finer read, legacy model validation, and the closure budget.
+  The last three are the raise-and-note in place of a refused face, progress and stop
+  (`scx-p21` Progress and Stop), and features on an imported body (which have their own tests).
+- **N, 23 rows.**
+  - 11 wait for SP5 (B-spline edges and faces).
+  - 4 wait for faces with no seam edge (`Waits::Seamless`, 74 §29.8, no task row yet).
+  - 1 waits for a cone reached through a vertex loop.
+  - 1 waits for an edge of three faces (NonManifold).
+  - 2 use app fixtures whose licence is not established.
+  - 1 is the CC0 conformance-part round trip (it needs SP5 and the corpus harness).
+  - 1 is invisibility (74 §27.6).
+  - 2 are SP3 writer rows.
+- **C-truth, 9 rows.** These cover assembly placement in any order, instances and parts, a shared
+  part placed once per use, an operator without its description, curve against surface styles, an
+  open surface model, hostile files, knot multiplicities checked before expansion, and the memory
+  check before reading. Each cites the scx test in `scx-step/tests/products.rs`, `analytic.rs` or
+  `tp_step.rs`, or in `scx-p21/tests/{product,grammar,part42_read}.rs`.
+- **P, 8 rows**, in the new `crates/scx-step/tests/tp_kernel.rs`. They are listed under Tests
+  added below.
+- **G, 12 rows** (Open):
+  - the slit-bound row, whose ported test is ignored (bug 2)
+  - bore line-edge pairing order
+  - pocketed-cylinder bound order
+  - a circle arc between near-coincident vertices
+  - an edge over a sphere's pole (area by spherical excess)
+  - an explicit outer bound on a shallow cylinder patch
+  - an implicit bound against the face sense
+  - roots through nested mappings and linked representations
+  - failed mappings keeping their source product
+  - a template product that is never used, which needs a ruling on whether it is a root: the pin
+    drops it, and ISO 10303-44 does not say
+  - hyperbola-bounded solids, which need a cone-section volume closed form
+  - parabola-bounded solids, which need the same
+
+**Tests added (8, one of them ignored).** All are in `crates/scx-step/tests/tp_kernel.rs`. Its
+helpers are copied from `tp_step.rs`.
+
+- `a_torus_loop_round_its_seams_is_whole_from_any_first_use`: the loop starts at either seam, at
+  all four rotations. The result is one face, 2 edges and 1 vertex, with volume 2π²Rr² (Pappus).
+- `a_torus_bounded_by_seam_edge_uses_is_a_whole_ring`: each seam is used once as an `ORIENTED_EDGE`
+  and once as a `SEAM_EDGE`. Same truth as the test above.
+- `a_plane_face_with_a_slit_for_an_inner_bound_keeps_the_solid_closed` (ignored, bug 2): the unit
+  cube with a slit on its top face, with the bound written both ways round. It should give volume 1,
+  with 6 faces, 13 edges and 10 vertices.
+- `an_unknown_ap242_edition_is_read_with_a_warning`: `{ 1 0 10303 442 9 1 4 }` gives exactly one
+  `Protocol(UnknownEdition)` warning and the box is built (volume 6000). Edition 4's identifier
+  (`442 7 1 4`) gives no warning.
+- `several_bodies_keep_their_names_and_volumes`: two named solids in one representation keep their
+  names, their entity order and their volumes.
+- `a_solid_mapped_three_times_in_a_part_is_placed_at_each_target`: a cube representation mapped at
+  x = 0, 30 and 60, beside a spare solid. The cube is built once and placed three times by pure
+  translation (ISO 10303-43 mapped_item). The spare is built once and placed once.
+- `a_face_listing_its_bound_past_reason_is_refused`: a face that lists one hole 5000 times gives a
+  typed answer with no body built.
+- `spoilt_conic_edges_are_typed_answers_never_a_panic`: a hyperbola or parabola edge spoilt in nine
+  ways:
+  - a zero, negative, missing, huge or tiny semi-axis
+  - axes (5, 4) that the ends are not on
+  - a parabola with focal distance 0, or 1 with the ends off it
+  - both ends on one vertex
+
+  Every case is either refused, or built with a raise, note or finding. None panics, and none is
+  built without comment. The true hyperbola builds clean.
+
+**Bugs found.**
+
+1. **`SEAM_EDGE` refused (fixed, tiny).** The loop builder in `scx-step/src/build.rs` accepted only
+   `ORIENTED_EDGE` uses, so a loop that uses `SEAM_EDGE` (an AP242 subtype of oriented_edge that
+   adds a pcurve reference, ISO 10303-42) was refused as `wrong_type`. The fix tries
+   `SEAM_EDGE` when the `ORIENTED_EDGE` lookup misses. It reads the same attributes 3 and 4 and
+   ignores the pcurve, as scx-step already does for `PCURVE`s.
+
+   Work count: files without SEAM_EDGE uses do no added work. The extra lookup, one linear scan
+   of the instance's records, runs only where the old code refused. The rest of scx-step is
+   unchanged, and all of its tests pass.
+2. **A slit inner loop fails validation (open, test ignored).** A plane face whose inner bound is one
+   line edge used both ways (zero area in uv) is built. Then `scx-brep`'s finish validation
+   (`finish.rs`, `LoopOrientation`) judges that loop to turn the wrong way, so the body is refused
+   as invalid. It needs a rule for zero-area loops in the orientation check. That change is not
+   local, so it is left for the owner of `scx-brep`'s finish.
+
+**Spot-check (15 decisions re-read).**
+
+- `a_stopped_heal_changes_nothing` (D, heal and stop)
+- `the_checks_report_in_read_order_whatever_the_threads` (D, check)
+- `instanced_parts_are_oriented_once` (D, cache; the placement truth is in `products.rs`)
+- `a_refused_solid_with_a_cavity_comes_in_as_surfaces` (D, unbuilt)
+- `a_shoulder_cone_flatter_than_smlib_names_a_cone_imports_closed` (D)
+- `spindle_torus_pin_tip_imports_whole` (D)
+- `a_cap_whose_rim_is_one_closed_edge_measures_its_whole_volume` (N, Seamless)
+- `a_coil_spring_wire_with_its_surface_a_little_off_its_edges_imports_in_bounded_work` (N, SP5)
+- `hand_written_assembly` (C-truth for placement; D for its parallel half)
+- `a_mapped_item_placed_by_an_operator_without_its_description_comes_in` (C-truth)
+- `knot_multiplicities_are_checked_before_they_are_expanded` (C-truth)
+- `a_curve_style_beside_a_surface_style_does_not_colour_the_solid` (C-truth)
+- `a_product_with_an_unmapped_shape_stays_in_the_import` (P)
+- `mapped_template_product_adds_no_standalone_cube` (G, pending a ruling)
+- `imported_bodies_take_features` (D, which could be argued X)
+
+All 15 verdicts held on re-reading.
+
+**Sources.**
+
+- ISO 10303-42 (seam_edge, edge_loop), 10303-43 (mapped_item, representation_map), 10303-44
+  (product structure) and 10303-442 (AP242 editions)
+- closed forms: Pappus for the torus, and the box volumes
+- 74 §6, §27, §29
+- 81 §27 (TP-step-a)
+- the pin's import tests, as the record of cases only
+
+**Open.**
+
+- The rest of the slice, about 336 rows. By file:
+  - `src/tests.rs` 26
+  - `boolean_history_tests` 14
+  - `splitface` 14
+  - `surface_trim` 14
+  - `step_in/records_tests.rs` 10
+  - `body_lump` 9
+  - `history` 9
+  - `sew` 9
+  - `surface_extend` 9
+  - `surface_untrim` 8
+  - `loft_region` 7
+  - `smlib_import` 7
+  - 6 each in `continuity`, `coplanar`, `drawing_centre_mark`, `face_source`, `fill`, `pinch`,
+    `placement`, `smooth_edges` and `validation`
+  - `record_eval_tests` and `record_tests`
+  - `iges_in/tests.rs` 1 (TP-iges)
+  - many smaller files
+- The 12 G rows above.
+- Bug 2.
+- The tube-circle slit variant of the pin's seam-only torus.
