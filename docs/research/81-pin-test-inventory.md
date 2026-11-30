@@ -1977,7 +1977,7 @@ cases at every 5°. `scx-make/tests/split_by_sheets.rs` `an_arc_ending_on_a_circ
 `touching_circles_are_not_answered_yet`, in both files, asserts the `Touching` refusal for
 touching outside and inside, in 3 directions, at every 5° (432 cases each).
 
-## 13. TP-surface-b as built (11-30)
+## 14. TP-surface-b as built (11-30)
 
 **Slice.** The second TP-surface task, the NURBS-surface queries and the curve-surface gap. It
 takes the G rows (original G rows, and rows that TV12/TV14 returned to G) whose §5 home is
