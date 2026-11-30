@@ -5527,3 +5527,55 @@ Totals go from failed 23, setback 23, unsupported 153 to failed 24, setback 24, 
 2. Chamfers to an apex (`cylinder-rim-to-point`) and the five distance-angle chamfers on cone and sphere rims: the definition comes first (74 §79: the built ones already disagree with the truth).
 3. The stall on dense traced spines (`elliptic-hole-rim` fillet and chamfer, likely `tee-of-two-cylinders`). The cause and the remedies are above. Remedy (a), the exact iso-line cut of an extrusion by a plane square to it, belongs to scx-ssi/scx-boolean and would also make the edge exact.
 4. `4332-two-distance-chamfer-of-spline-rim`: the trim at its chain end (vertex 0) fails now that the plan reaches it.
+
+## BL30 as built (11-30): distance-and-angle chamfers end on a curved second face
+
+**What was wrong.** A distance-and-angle chamfer was turned into two offsets `[r1, r2]` by the wedge formula (plane trigonometry on the two faces' tangent lines at the edge's middle). When the second face's section square to the edge is curved (a ball's meridian, a cylinder's circle), the chamfer line stopped on that face's tangent line, not on the face. So the 13 brep-bench cases built wrong (74 §79), and five more were refused at `plan_trace`, where the tangent-line offsets put the station off the ball.
+
+**What landed.** New module `crates/scx-blend/src/angle.rs` (`true_feet`), wired into `trace.rs` before the size is read:
+- At the edge's reading point `p`, both faces' normal curvature vectors in the direction into each face are read (`chain::curvature_vector`, now `pub(crate)`). When both sections are lines (`|κ| d <= 1e-10`), `true_feet` returns `None` and the existing wedge formula runs, unchanged.
+- When the other face's section is curved, it is a normal section, so near `p` it is the circle of curvature: centre `q = p + κ/|κ|²`, radius `1/|κ|`. In every class where the chamfer's section stays a rigid copy along the edge (`Blend::exact()`: a sphere centred on the axis, a coaxial torus, a cylinder beside a straight edge), that circle is the section itself, not an approximation.
+- The foot `a = p + d b` (`b` into the along face). The line `a + t u`, `u = -cos θ b + sin θ w`, meets that circle at the smaller positive root of a quadratic, solved by the non-cancelling pair of forms. This is the far foot `f`. It must lie on the other face's side (`AngleMissesFace` otherwise).
+- The station solves `c = a + r_k m_k = f + r_o m_o` (the `m`s are the unit normals towards the ball at the feet; the curved one turns with its circle). The 2 by 2 solve in the plane's axes gives the two offsets, both above zero (`Folds` otherwise). Those offsets are handed to the trace as `Offsets`, and the seeds are the true feet. Every station, rail and trim downstream is the existing machinery.
+- If the seed definition has no `exact()` class, the constant offsets would drift from the true chamfer along the edge, so it is refused by name: `SizeError::AngleNotHeld`.
+- A distance measured along a face whose section is curved is refused by name: `SizeError::AlongCurved`. Its distance could be read along the arc, as a chord, or on the tangent plane, and none of these is settled.
+
+New typed causes (`SizeError`): `AlongCurved { edge, face }`, `AngleMissesFace { edge, angle }`, `AngleNotHeld { edge }`.
+
+**bbench** (brep-bench cache at fd392175, `--no-pin chamfer fillet`; before = e44e35fb, after = this branch):
+
+| group | before scx built/refused/wrong | after |
+|---|---|---|
+| chamfer | 5/9/13 | 23/4/0 |
+| fillet | 20/17/1 | 20/17/1 (the same lines) |
+
+- All 13 wrong cases now build within the manifest's tolerance: ball-in-conical-seat x3, ball-on-plate x3, hemisphere x2, spherical-sector 1-45, wide-sector x3 and capped-frustum 1-45.
+- The five `plan_trace` refusals also build, and match their truth: capped-frustum 1-60 and 2-45, narrow-sector 2-45, spherical-sector 2-60 and 3-30. These were BL31 Open 2's distance-angle part.
+- Four chamfers are still refused, all for causes outside this row: `block-ridge` (blend_finish), `cylinder-rim-to-point` and `elliptic-hole-rim` (plan_trace, BL31 Open 2 apex and Open 3 stall), and `l-block-inside-consumed` (blend_trim).
+
+**t_fillets.** `cargo test --release -p scx-difftest --test diff t_fillets`: ok before and after (1 passed, 1 ignored). The corpus's only distance-angle case (`2893`, past the wall) stays refused. No re-bless.
+
+**Work on existing paths.** Side-channel print in `true_feet` (not committed), over every bbench fillet and chamfer case. `true_feet` ran once per case on exactly the 18 distance-angle chamfers (two curvature reads each), and on no other case. Fillets and every chamfer that is not distance-and-angle never reach `true_feet` (the match arm in `trace.rs`). A distance-and-angle chamfer on two straight sections pays two curvature-vector reads per edge trace, then takes the unchanged wedge formula. New code cost: one quadratic and one 2 by 2 solve per edge trace, on top of those two reads.
+
+**Decisions (proposed rulings).**
+1. *Translate the true feet into constant offsets, versus a new size variant in scx-surface's station system.* For: one place to compute the definition (the closed form). The station, rail, trim and record code stay as they are, and the result is exact wherever the section is rigid, which covers all 18 distance-angle bench cases. Against: it does not give the true chamfer along a non-rigid edge (a sphere beside an off-axis edge, a free-form face), where the true feet vary. Adversarial check: could the offsets be right at the edge's middle but wrong at its ends in a class `exact()` admits? No. In those classes every section is a rigid motion of the middle one (exact.rs's line and circle classes), so the same offsets give the same feet. The volume tests confirm this to 1e-9 relative. Outside the classes, the refusal (`AngleNotHeld`) keeps it from building wrong. Per-station true feet (the station solving the angle condition directly) are Open.
+2. *Refuse rather than approximate when the along face is curved or the class is not rigid.* For: a wrong body is worse than a named refusal (truth over pin; the pin builds these wrong too). Against: some users would accept a close chamfer. Adversarial check: does any bench case lose a build? No. All 18 have the along face on a plane or cone (a straight meridian), and all build.
+3. *Read the curved section from the normal curvature, versus from the surface's kind (sphere radius, torus minor radius).* For: one rule for every analytic kind and any orientation. It is exact for a normal section (Meusnier), and the rigid-class gate already guarantees the section is that circle. Against: a curvature read on a NURBS face is only local, but the gate refuses those. Adversarial check: is the circle of curvature the section when the edge is not a line of curvature? Only if the class is rigid. That is exactly what the gate requires.
+
+**Sources.** 74 §79 (CO10's recipes and the true-chamfer finding; its feet for ball-on-plate and the hemisphere are reproduced in the tests). The pin's `blend/chamfer_side.rs` as reference: it uses the same wedge-at-the-middle conversion, which is the defect, so nothing is ported. OCCT's public documentation of the distance-angle chamfer (`BRepFilletAPI_MakeChamfer::AddDA`), docs only: it measures the distance on the reference face, and the angle against it. Hoschek and Lasser's blending chapter (chordal blends between the rolling ball's feet). do Carmo for the normal curvature and Meusnier's theorem. truck and Fornjot (permissive) have no distance-angle chamfer to compare.
+
+**Tests.** New `crates/scx-blend/tests/chamfer_angle.rs` (5 tests, about 50 s in debug). Every expected volume is a hand-derived closed form (Green/Pappus `π|∮ρ² dh|` on lines and arcs, the end point from the line-circle quadratic). Each body is checked as a solid, against the contract, and for bit-identical repeats:
+- the hemisphere rim, d 1 and 2 at 45° (removed ring);
+- ball-on-plate, d 2 at 45° (end at (4, 3), as 74 §79) and d 1 at 50° (added ring);
+- the spherical sector (cos 0.6), d 1 at 45° along the cone;
+- a D-prism's straight edge beside its half cylinder (the line class: area times length);
+- `AlongCurved` refused by name.
+
+No test was removed or weakened.
+
+**Checks.** `cargo fmt -p scx-blend` clean. Workspace `cargo fmt --all --check` and `xtask lint` report only a diff in `crates/scx-offset/tests/relations.rs`, which is already on main and not touched here. `cargo clippy -p scx-blend --all-targets -- -D warnings`: clean (no output). Filtered `cargo nextest run -p scx-blend` (chamfer_angle, size, trace, plan, ellipse_rim, chamfer and angle tests): `61 tests run: 61 passed`. t_fillets ok. No wasm check: scx-num, scx-algo and scx-nurbs are untouched.
+
+**Open.**
+1. True feet per station for non-rigid supports (now `AngleNotHeld`): the station would solve the angle condition itself, with a new size variant in scx-surface.
+2. A distance measured along a curved section (`AlongCurved`): which reading (arc, chord, tangent plane) to settle.
+3. `corner.rs` still sizes chamfer corners by `at_wedge`. No bench case has a distance-angle chamfer meeting a corner beside a curved face.

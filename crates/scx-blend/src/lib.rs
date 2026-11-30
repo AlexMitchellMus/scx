@@ -71,6 +71,7 @@
 //! of the normals' angle along every side and inside ([`SetbackFill::is_g1`]), and
 //! [`g1_scale`] is the scale search with that as its predicate, not proved monotone.
 
+mod angle;
 mod chain;
 mod closed;
 mod corner;

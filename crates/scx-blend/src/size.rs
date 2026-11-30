@@ -31,8 +31,9 @@
 //! distances (equal or two) holds its setbacks at every station instead
 //! ([`DefSize::Setbacks`], the 80 `BL17c` write-up): each foot lies its distance back from
 //! the edge along its support's tangent plane, square to the spine, read in the plane of the
-//! two feet's normals. A distance and angle is still converted at the middle (its second
-//! setback follows the wedge; Open).
+//! two feet's normals. A distance and angle is converted at the middle: by the wedge where
+//! both supports' sections square to the edge are lines, and beside a curved face by the
+//! true chamfer's feet, its line ending on that face (row `BL30`, `crate::angle`).
 //!
 //! A chamfer is a chord: asked with another section it is refused
 //! ([`SizeError::ChamferNeedsChord`]), never quietly rounded.
@@ -470,6 +471,29 @@ pub enum SizeError {
         /// The range's bottom, millimetres.
         low: f64,
     },
+    /// A distance-and-angle chamfer is measured along a face whose section square to the
+    /// edge is curved: no reading of the distance on it is settled (row `BL30`; Open).
+    AlongCurved {
+        /// The edge.
+        edge: EdgeId,
+        /// The face measured along.
+        face: FaceId,
+    },
+    /// A distance-and-angle chamfer's line never meets the other face's curved section
+    /// inside the wedge.
+    AngleMissesFace {
+        /// The edge.
+        edge: EdgeId,
+        /// The angle asked, radians.
+        angle: f64,
+    },
+    /// A distance-and-angle chamfer beside a curved face whose supports have no class that
+    /// keeps the section the same along the edge: the true chamfer is not one pair of
+    /// offsets, and the per-station definition is not built (row `BL30`; Open).
+    AngleNotHeld {
+        /// The edge.
+        edge: EdgeId,
+    },
 }
 
 impl SizeError {
@@ -494,6 +518,9 @@ impl SizeError {
             Self::LawNotOnEdge { .. } => "size_law_not_on_edge",
             Self::LawNotMapped { .. } => "size_law_not_mapped",
             Self::LawNotPositive { .. } => "size_law_not_positive",
+            Self::AlongCurved { .. } => "size_along_curved",
+            Self::AngleMissesFace { .. } => "size_angle_misses_face",
+            Self::AngleNotHeld { .. } => "size_angle_not_held",
         }
     }
 }
@@ -546,6 +573,20 @@ impl fmt::Display for SizeError {
             Self::LawNotPositive { edge, low } => write!(
                 f,
                 "the size law at edge {edge:?} falls to {low} mm, not above zero, on the edge"
+            ),
+            Self::AlongCurved { edge, face } => write!(
+                f,
+                "a distance-and-angle chamfer at edge {edge:?} is measured along face \
+                 {face:?}, whose section is curved"
+            ),
+            Self::AngleMissesFace { edge, angle } => write!(
+                f,
+                "the chamfer's line at angle {angle} at edge {edge:?} never meets the other face"
+            ),
+            Self::AngleNotHeld { edge } => write!(
+                f,
+                "the distance-and-angle chamfer at edge {edge:?} beside a curved face varies \
+                 along the edge (no analytic class holds it)"
             ),
         }
     }
