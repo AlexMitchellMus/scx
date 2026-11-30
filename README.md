@@ -255,6 +255,7 @@ with the change.
 | [docs/02-testing.md](docs/02-testing.md) | How results are proved: pin comparison, properties, determinism, tiers |
 | [docs/04-decisions.md](docs/04-decisions.md) | Every decision, with its date and evidence, and what is still open |
 | [docs/05-status.md](docs/05-status.md) | What is built, by plan row, with the figures behind it |
+| [docs/11-api.md](docs/11-api.md) | The public API reference: an overview, then one page per crate |
 | [docs/research/](docs/research/README.md) | Numbered investigation reports and plans |
 
 ## Licence
