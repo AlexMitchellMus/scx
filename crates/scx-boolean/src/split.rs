@@ -116,8 +116,9 @@ pub enum SplitRefusal {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SplitUnsupported {
-    /// The cutting surface is not a plane: a tool body bounded by a curved surface waits
-    /// (its kind given).
+    /// The cutting surface is not one the call takes (its kind given): [`split`] takes a
+    /// plane, and a body bounded by another surface waits; [`split_faces`](crate::split_faces)
+    /// takes a plane, cylinder, cone or sphere, so a torus or NURBS surface answers this.
     Surface(SurfaceKind),
     /// Two tools' cuts (by index, ascending) may cross on `face`, where crossings are not
     /// computed yet: neither tool face is a plane met by the other cut's line, circle or

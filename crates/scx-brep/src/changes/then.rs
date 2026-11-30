@@ -19,7 +19,10 @@ impl Changes {
     ///
     /// What one edit makes and the next removes is in neither; an origin `next` declares
     /// that names an entity this edit made stands for that entity's origins, and one naming
-    /// the survivor of this edit's merge for it and what it took in, as within one edit. A
+    /// the survivor of this edit's merge for it and all it took in (the entities it
+    /// absorbed and what the new ones it took in came from), as within one edit; so a
+    /// piece cut from a survivor comes from what it absorbed too, as a step-by-step walk
+    /// finds. A
     /// coincidence onto an entity this edit made names no entity of the first body and is
     /// dropped. Splits follow from the composed origins, ordered as within one edit.
     #[must_use]
@@ -66,6 +69,8 @@ impl Changes {
 /// What the first edit made and merged, across the kinds, for resolving the next's origins.
 struct First {
     made: BTreeMap<Entity, Vec<Origin>>,
+    /// Each survivor's holdings beyond itself: the entities it absorbed, then what the new
+    /// entities it took in came from (`Log`'s `held` as the edit finished).
     taken: BTreeMap<Entity, Vec<Origin>>,
 }
 
@@ -80,9 +85,11 @@ impl First {
                 made.insert((*id).into(), o.as_slice().to_vec());
             }
             for m in &k.merged {
-                if !m.taken.is_empty() {
-                    taken.insert(m.survivor.into(), m.taken.clone());
-                }
+                let held = m.absorbed.iter().map(|&a| a.origin());
+                taken.insert(
+                    m.survivor.into(),
+                    held.chain(m.taken.iter().copied()).collect(),
+                );
             }
         }
         let mut made = BTreeMap::new();
@@ -93,7 +100,9 @@ impl First {
         Self { made, taken }
     }
 
-    /// An entity of the first edit's result, in the first body's terms.
+    /// An entity of the first edit's result, in the first body's terms: a new one its
+    /// origins; a kept one itself and all it took in, the entities it absorbed among them,
+    /// as `Log::resolve` reads it within one edit.
     fn own(&self, e: Entity) -> Vec<Origin> {
         if let Some(o) = self.made.get(&e) {
             o.clone()
