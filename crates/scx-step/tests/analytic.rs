@@ -1215,3 +1215,106 @@ fn a_bspline_beyond_coincidence_with_a_cylinder_is_pending_not_approximated() {
     assert_eq!(b.recognized.len(), 1);
     assert!(b.recognized[0].deviation.mm() <= 1e-7);
 }
+
+/// SP6 (74 §63): the cylinder of `cylinder`, its side written as `SURFACE_OF_REVOLUTION` of
+/// its seam's line about its axis or as `SURFACE_OF_LINEAR_EXTRUSION` of its bottom circle;
+/// either sweeps outward (the standard's normal), so the face agrees with it.
+fn swept_cylinder(revolved: bool) -> Exchange {
+    let mut w = W::default();
+    let mut c = cylinder(&mut w, [1.0, 2.0], 5.0, [0.0, 10.0]);
+    c.surface = if revolved {
+        let (p, d) = (w.pt([6.0, 2.0, 0.0]), w.dir([0.0, 0.0, 1.0]));
+        let v = w.add(format!("VECTOR('',#{d},1.)"));
+        let line = w.add(format!("LINE('',#{p},#{v})"));
+        let (o, z) = (w.pt([1.0, 2.0, 0.0]), w.dir([0.0, 0.0, 1.0]));
+        let axis = w.add(format!("AXIS1_PLACEMENT('',#{o},#{z})"));
+        w.add(format!("SURFACE_OF_REVOLUTION('',#{line},#{axis})"))
+    } else {
+        let k = w.circle([1.0, 2.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], 5.0);
+        let d = w.dir([0.0, 0.0, 1.0]);
+        let v = w.add(format!("VECTOR('',#{d},10.)"));
+        w.add(format!("SURFACE_OF_LINEAR_EXTRUSION('',#{k},#{v})"))
+    };
+    let side_face = side(&mut w, &c, true);
+    let ob = w.oe(c.circles[0], false);
+    let bottom_bound = w.bound(&[ob], true, true);
+    let bottom_plane = w.plane([1.0, 2.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let bottom = w.face(&[bottom_bound], bottom_plane, false);
+    let ot = w.oe(c.circles[1], true);
+    let top_bound = w.bound(&[ot], true, true);
+    let top_plane = w.plane([1.0, 2.0, 10.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let top = w.face(&[top_bound], top_plane, true);
+    let shell = closed_shell(&mut w, &[bottom, side_face, top]);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
+    w.file(&[solid])
+}
+
+#[test]
+fn a_cylinder_side_swept_by_revolution_or_extrusion_builds_as_the_cylinder() {
+    for revolved in [true, false] {
+        let s = built(&swept_cylinder(revolved));
+        assert_eq!(counts(&s), [2, 2, 3, 3, 2], "{revolved}");
+        assert!(
+            s.notes
+                .iter()
+                .any(|n| matches!(n, Note::Recognized { deviation, .. } if *deviation == 0.0)),
+            "{:?}",
+            s.notes
+        );
+        near(vol(&s), PI * 25.0 * 10.0);
+    }
+}
+
+/// The torus of `a_torus_is_one_face_bounded_by_its_two_seams` written as the revolution of
+/// its meridian (whose turn about +z faces out) is the same solid.
+#[test]
+fn a_torus_swept_by_revolving_its_meridian_builds_as_the_torus() {
+    let mut w = W::default();
+    let v = w.vertex([12.0, 0.0, 0.0]);
+    let equator = w.circle([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], 12.0);
+    let meridian = w.circle([10.0, 0.0, 0.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0], 2.0);
+    let eu = w.add(format!("EDGE_CURVE('',#{v},#{v},#{equator},.T.)"));
+    let ev = w.add(format!("EDGE_CURVE('',#{v},#{v},#{meridian},.T.)"));
+    let ring = [
+        w.oe(eu, true),
+        w.oe(ev, true),
+        w.oe(eu, false),
+        w.oe(ev, false),
+    ];
+    let bound = w.bound(&ring, true, true);
+    let (o, z) = (w.pt([0.0; 3]), w.dir([0.0, 0.0, 1.0]));
+    let axis = w.add(format!("AXIS1_PLACEMENT('',#{o},#{z})"));
+    let torus = w.add(format!("SURFACE_OF_REVOLUTION('',#{meridian},#{axis})"));
+    let face = w.face(&[bound], torus, true);
+    let shell = closed_shell(&mut w, &[face]);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('ring',#{shell})"));
+    let s = built(&w.file(&[solid]));
+    assert_eq!(counts(&s), [2, 2, 1, 2, 1]);
+    near(vol(&s), 2.0 * PI * PI * 10.0 * 4.0);
+}
+
+/// A circle extruded askew sweeps an elliptic cylinder: no quadric the build takes, so the
+/// face waits as its kind before any of the body is built.
+#[test]
+fn a_circle_extruded_askew_waits_as_an_extrusion() {
+    let mut w = W::default();
+    let mut c = cylinder(&mut w, [0.0, 0.0], 5.0, [0.0, 10.0]);
+    let k = w.circle([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], 5.0);
+    let d = w.dir([0.6, 0.0, 0.8]);
+    let v = w.add(format!("VECTOR('',#{d},10.)"));
+    c.surface = w.add(format!("SURFACE_OF_LINEAR_EXTRUSION('',#{k},#{v})"));
+    let face = side(&mut w, &c, true);
+    let shell = w.add(format!("OPEN_SHELL('',(#{face}))"));
+    let model = w.add(format!("SHELL_BASED_SURFACE_MODEL('',(#{shell}))"));
+    let e = try_built(&w.file(&[model])).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            BuildError::Pending {
+                waits: Waits::Extrusion,
+                ..
+            }
+        ),
+        "{e:?}"
+    );
+}

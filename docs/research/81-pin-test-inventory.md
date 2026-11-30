@@ -5634,6 +5634,215 @@ the pin read for its placements and lessons (the interior-maximum case), never f
 - `ByValueWithParameter` with equal values: a test that ties settle by the parameters.
 - `SideRecord` and the line solve that uses it, when the curve and surface crates build it.
 
+## §43 TP-geom-c (11-30)
+
+**Slice.** The pin's `src/geom/geom_utility/p1.rs` (16 G rows), `p2.rs` (4) and `tree.rs` (16), 36 of the 74 `src/geom`
+G rows that §41 left open, plus the 5 C-truth rows of `p1` and `p2` re-read (`line_helpers`, `two_planes_parallel_and_invalid`, the three `wr10_*`). Each was sorted with the §6
+procedure by reading the pin test body (for `derivs_*`, `crossings_*`, `a_contact_*` and `lines_overlapping_*` the
+functions the body calls) and for a C-truth row the scx bodies. Owning crates `scx-algo` (`geom`, `box_tree`,
+`split_tree`). No library code changed (added work: none). The other 38 `src/geom` G rows are in Open.
+
+**Counts (MEASURED from the TSV, rows whose test path contains `src/geom/`).**
+
+| class | before | after |
+|---|---:|---:|
+| P | 203 | 206 |
+| C-truth | 16 | 14 |
+| D | 72 | 78 |
+| N | 25 | 54 |
+| G | 74 | 38 |
+
+**Where the rows went.**
+- N 29. The finding of this slice is that most of `geom_utility` is not built in scx. `crates/scx-algo/src/geom` holds
+  planes, lines and segments, polygons and triangles and the best fits (its header table lists what moved). Not built:
+  - the contact-tolerance circle, ellipse and sphere helpers (`line_coplanar_circle_intersect*`,
+    `line_coplanar_ellipse_touch`, `circle_coplanar_circle_intersect*`, `line_intersect_sphere`,
+    `sphere_circle_sphere_circle_intersect`): 6 `p1` rows plus `sphere_circles_parallel`;
+  - `directional_derivs` and `vol_directional_derivs`: 4 `derivs_*` rows;
+  - `circle_find_silhouette_points`: 3 `wr11_*` rows;
+  - `transform_point_to_start_plane`: `start_plane`;
+  - `frenet_from_derivatives`, `evaluate_curve_continuity` and the private `scaled_length`: 3 `p2` rows (the body-edge
+    continuity of `scx-bodyq` is a certified decision from the model, a different design);
+  - `misc` (eight helpers: sorting and `add_sorted` are held in `sort.rs` and `solution.rs`; the cone, dog-leg,
+    add-point, closest-points and silhouette helpers are not built) and `sphere_and_planes` (the plane and projection
+    halves are held by the named `geom/tests.rs` tests; sphere and plane evaluate/drop are not built);
+  - `tree.rs`: the four curve-tree sharing rows (no handle space, no retag, no curve cache in the tree) and the five
+    surface-subdivision rows (neighbour searches, mark and class propagation; the `split_tree.rs` header leaves them to
+    the surface crate).
+  Each N row records the truth to test when the function is built (a closed form or invariant), so the next builder
+  starts from it, not from the pin's numbers.
+- D 6, all `tree.rs`. `cyclic_links_are_errors` and `downward_side_cycles_preserve_error_timing`: a `SplitTree` is built
+  bottom up (`children_must_be_in_the_tree`), so no link is cyclic. `empty_tree_errors_and_point_tree`: an empty tree
+  is an answer, not an error (`BoxTree` over no boxes, `queries_match_brute_force` with n = 0; an empty `SplitTree` has no
+  root). `re_adding_grows_box_and_remove`, `outside_box_rebuilds`, `non_finite_boxes_rebuild_at_most_once`: `BoxTree` is
+  static, has no top box to outgrow, and an `Extent3d` cannot hold NaN or an infinite end; a changed set is a new tree,
+  a moved box is `refit` (`refitted_queries_match_brute_force`).
+- P 3, the `wr10_*` rows, by the new tests below. All three were C-truth by the TV rows and are re-read: the cited
+  scx tests held the direction and gap but not minimality (rectangle), the plane-fit gap, the shifted uneven set (axis
+  rows), or the noisy-set tolerance edge and the tilted-plane recovery (oblique row).
+- C-truth: `spatial_insert_and_query` moves from G (`box_tree.rs::queries_match_brute_force` checks the exact set of
+  overlapping boxes, which is the pin's behaviour; the pin's split at 10 objects is structure). `line_helpers` and
+  `two_planes_parallel_and_invalid` re-read and held: `line_helpers` is six functions, now cited as six scx tests, not
+  the one the TV row named; the pin answers a zero direction with a value or status 1001, scx refuses with `None`.
+
+**Tests added (5 tests in 1 new file).**
+
+| File | Test | Closed form or invariant |
+|---|---|---|
+| `scx-algo/tests/geom_fit_truth.rs` | `no_direction_leaves_a_smaller_squared_residual_than_the_fitted_line` | the 10 x 6 rectangle: residual about the long axis is 4 x 3^2 = 36, about the short axis 4 x 5^2 = 100, no direction of 360 is better; a 40-point cloud against 4000 directions on the sphere |
+| | `a_collinear_set_is_a_line_with_no_gap_wherever_it_sits` | three axes, centred and shifted with uneven spacing: Linear in the line and plane fits, gap under 1e-12, centroid the mean (shift + axis/3) |
+| | `an_oblique_collinear_set_is_a_line_in_the_line_fit_and_the_plane_fit` | direction (2,1,-3), centroid at the mean parameter 0.5 |
+| | `a_noisy_line_is_a_line_exactly_when_the_tolerance_reaches_its_worst_offset` | offsets +e,-e,-e,+e at t = -10,-5,5,10 sum to zero and t x offset sums to zero, so the fitted line is the line and every gap is e; tolerance e(1 +- 1e-6) decides Linear or Scattered |
+| | `a_planar_rectangle_in_a_tilted_plane_gives_back_its_plane` | corners on x + 2y - z = 4: line along the long side with gap 1.5, plane normal the plane's, gap under 1e-12 |
+
+**Bugs.** None found. Every test passed on its first run.
+
+**Looser than the rest.** The cloud test checks the least-squares property against sampled directions, not against the
+exact eigenvector, so a direction a hair off the optimum would pass at 1e-12 relative.
+
+**Decisions (JUDGED, for review).**
+- *A pin test of a function scx does not have is N, with the truth it should test written in the row, not G.*
+  - For: a G row asks for a test of existing code; 29 of the 36 rows have none, and a row naming the closed form is a
+    ready brief. It is the call §40 made for `polar_box`.
+  - Against: 29 N rows hide that the contact-tolerance helpers are a real area to build (the boolean and curve
+    intersectors need them); a reviewer should read the N list as a build list, not as settled.
+- *`cyclic_links_are_errors` is D, not N.* For: the property it guards (no corrupt link walk) is excluded by construction,
+  as §41 ruled for its sibling. Against: a `BoxTree` has no links at all, so the spatial half is N-like.
+- *`spatial_insert_and_query` is C-truth though the pin tested a dynamic tree.* For: it checks the answer set of a box
+  query, which scx checks against brute force with more cases. Against: `intersects_box` has no scx counterpart (a
+  non-empty `overlapping`), so that half is not tested by name.
+
+**Spot-check (15 re-read after writing).** `a_line_touches_an_ellipse_only...` (function unbuilt: grep of every crate,
+not the TV12 guess), `circles_overlapping...`, `derivs_address_overflow`, `derivs_volume_mixed_orders_and_strides`,
+`misc` (each of its eight helpers searched), `sphere_and_planes` (the three scx tests cited re-read), `start_plane`,
+`wr11_perspective_origin_circle_to_eye_sign`, `issue_933_geometric_g2_continuity` (the bodyq continuity tests read:
+different design), `scaled_length_is_exact...` (scx `length` read), `line_helpers` (six scx tests read), `wr10_*` x3
+(both bodies; the old citations held less than the TV rows said), `grid_neighbors` (split_tree.rs header),
+`cyclic_links_are_errors`, `spatial_insert_and_query` (`queries_match_brute_force` read).
+
+**Sources.** Closed forms from the geometry itself: the principal-axis (least-squares) property of the covariance
+matrix, symmetric offsets cancelling in the regression, plane `x + 2y - z = 4`. The pin read for placements and lessons
+only, never for its numbers.
+
+**Open.**
+- The 38 other `src/geom` G rows: `assert_array` 8, `grid` 8, `paper_gaps` 6, `plane_height` 4, `tol` 4, `tools` 8.
+- The N list above is a build list: contact-tolerance line/circle/ellipse/sphere helpers, directional derivatives,
+  circle silhouette points, start-plane transform, Frenet and curve-join continuity, surface neighbour searches. Each
+  row names its truth test.
+- The `src/geom` C-truth rows outside this slice that §40 and §41 did not re-read: `from_to_maps_frames`,
+  `voxel_address_and_box` (`grid`), and `a_translation_inverse_moves_back`.
+
+## §44 TP-geom-d (11-30)
+
+**Slice.** The last 38 `src/geom` G rows that §43 left open: `assert_array` 8, `grid` 8, `paper_gaps` 6, `plane_height` 4,
+`tol` 4, `tools` 8, plus the three C-truth rows §43 named (`from_to_maps_frames`, `voxel_address_and_box`,
+`a_translation_inverse_moves_back`). Each was sorted by reading the pin test body, and for a covered row the scx body too.
+Every N row was grepped across every crate first, not only the home crate of 01 §2. Owning crates `scx-num`, `scx-bodyq`,
+`scx-make`, `scx-check`, `scx-algo`, `scx-planar`, `scx-brep`. No library code changed (added work: none). No `src/geom` G
+row is left.
+
+**Counts (MEASURED from the TSV, rows whose test path contains `src/geom/`).**
+
+| class | before | after |
+|---|---:|---:|
+| P | 206 | 211 |
+| C-truth | 14 | 12 |
+| D | 78 | 88 |
+| N | 54 | 79 |
+| G | 38 | 0 |
+
+(The user-facing "G, cite the covering test" of the task line is the TSV's C-truth: a row whose behaviour an existing scx
+test checks. Rows that a new test now covers are P.)
+
+**Where the rows went.**
+- D 10. `assert_array` 8: the pin's `SmAssert` report (a numbered type, label lists by (type code, list index), a message
+  that a label may override, a C `%g` log string, warning-by-label, `unique add`) is a diagnostic container for the
+  validity check. scx's `check` returns typed `Finding` values naming their entity and the measured amount, nothing is
+  numbered, and what is not decided is listed apart (`scx-check/src/findings.rs` header). The one property that is
+  behaviour, no defect reported twice and the same list every run, is held by `scx-check/tests/gaps.rs::an_edge_off_its_face_is_found_past_its_reach_only`
+  (the pattern `[Finding::EdgeOffFace {..}] = f.list[..]` fails on a second finding) and `::the_same_body_gives_the_same_findings`.
+  `tol` 2: `brep_zone_tolerances_...` and `brep_gap_zone_tolerances_...`: a body has no tolerance of its own (01-architecture.md, the size-checks line: "Body
+  tolerances ... do not exist"); the factors zone, approx = zone/2, xsect = 2 zone are held by `scx-num/src/tol.rs::tol_constructors`.
+- N 25. Each row records the truth to test when the function exists.
+  - `grid` 8: `SmGrid` (a voxel grid with a 3D-DDA ray walk and surface hierarchy elements) is not built. `scx-algo`'s
+    `ObjsInVoxels` is `SmObjsInVoxels`, a hash of points with no boxes and no ray walk. Grep for `find_voxels_in_box`,
+    `setup_3ddda`, `GridElement`, `expand_hierarchy`, `add_surface_node`: nothing.
+  - `paper_gaps` 6: no module in `scx-planar` or elsewhere (01 §2 names `scx-planar` as the home). The functions are closed
+    form (stroke cutting by the union of excluded parameter intervals, Liang-Barsky and Cyrus-Beck; a cross; a stroke
+    extension), so the rows are a ready brief.
+  - `tools` 8: `SmTools` (nearest point and vertex within a tolerance, the coincident edge, edge and face pick) is not built
+    as such. Ray picks and nearest members are `scx-bodyq` (`pick`, `pick_at`, `closest_to_point`, `faces_at`), a different
+    design with no tolerance argument; `unported_paths` is two halves held there, two halves waiting. The two proof rows
+    carry a lesson for `scx-boolean`'s `intersect.rs::edge`, which accepts "the same ends and one midpoint within the zone": a
+    curve that shares ends and midpoint with an edge but differs elsewhere is called the same edge (a question, not a found
+    bug: the stages before it may exclude the case).
+  - `tol` 2: `SmRelation` (a pointer-pair store with a cardinality) has no scx type; its only user is the offset executive
+    and `scx-offset` is a stub.
+  - `plane_height` 1: `plane_departures` (where a polyline leaves a plane, used to open a closed guide rail) is not built.
+- P 5, by the new tests below. The two C-truth rows re-read were not held by their citation: `from_to_maps_frames` was cited to
+  a test of one frame's own map (the frame-to-frame map was untested); `a_translation_inverse_moves_back` was cited to a test
+  of a turn, move and scale inverted to `1e-15` of their size (the exact translation case was not). The third,
+  `voxel_address_and_box`, held: both `truth_tv14.rs` tests run (the "(ignored)" note was stale since TV14b) and the pin's
+  out-of-box flag has no scx field (the point is clamped).
+
+**Tests added (5 tests in 3 new files, all pass; one mutation check below).**
+
+| File | Test | Closed form or invariant |
+|---|---|---|
+| `scx-num/tests/frame_map_truth.rs` | `the_map_from_one_frame_to_another_keeps_every_coordinate` | for 5 frames, all 25 ordered pairs (the identity on each diagonal): `G.to_affine() * F.to_affine().inverse()` is rigid, sends F's origin to G's, sends the world place of coordinates (a,b,c) in F to that in G for 5 coordinate triples, sends F's x and z axes to G's, and its inverse is the map from G to F |
+| | `a_translations_inverse_is_the_opposite_translation_exactly` | `T(t)^-1 == T(-t)`, both products are the identity bit for bit, for 4 translations including zero and 1e6, 1e-6 |
+| `scx-bodyq/tests/plane_height_truth.rs` | `a_value_that_is_not_finite_is_refused_wherever_it_is` | every number the three tests read (face origin and normal, plane origin, direction, height, point, corner), made NaN or infinite one coordinate at a time, is a refusal |
+| | `lifting_any_one_corner_takes_a_face_off_the_plane` | a point 1e-7 either side of the plane is on it, 0.5 either side is not; lifting or lowering any one of four corners (first or last) takes a 1000 square off; corner order does not matter |
+| `scx-make/tests/loft_facing.rs` | `a_section_given_either_way_round_makes_the_same_loft` | a plane given with a normal or its opposite is the same plane: the same volume (`1e-8` relative) and centroid (`1e-7`) at 0, 45, 90 and 135 degrees between the sections and with the second middle on either side |
+
+Mutation check: with `faces_back` in `loft/section.rs` made to return `false`, the loft test fails at the quarter turn (volume
+123.3 against 23.3), and at the parallel case. The pin's `loft.rs::winding_and_facing_do_not_matter` held only the parallel
+case. The source was restored (diff empty).
+
+**Bugs.** None found. Every test passed on its first run.
+
+**Looser than the rest.**
+- The loft test compares two lofts with each other, not with a closed form: the volume of a ruled loft between squares in
+  turned planes has no closed form I could derive cheaply. It catches a missing flip (the mutation does) but not a loft that
+  is wrong the same way for both.
+- The frame-map test builds the map from `to_affine` and `inverse`: it tests that those compose into what a frame-to-frame map
+  means, not a named function, since scx has none. If a `from_to` is added, the test is its test.
+
+**Decisions (JUDGED, for review).**
+- *The `SmAssert` report is D, not N.*
+  - For: it is a container for a diagnostic the check now returns as typed data; each of its eight tests is about numbering,
+    labels or text. Findings are not numbered by design.
+  - Against: `warnings_are_classified_by_label_not_text` and `equality_and_unique_add` hold behaviour (what is a warning;
+    no duplicates) that scx either decides differently (no warning class) or tests only for one finding kind. A reviewer
+    may want a duplicate test over a body with two defects.
+- *`paper_gaps` and `grid` are N though the closed forms are known.*
+  - For: a test needs a function; a row naming the truth is a build brief (§40, §43 made the same call).
+  - Against: 14 rows wait on two modules nobody has a task row for beyond 01 §2; `paper_gaps` is small and closed form and
+    could be built and tested at once.
+- *`from_to_maps_frames` and `a_translation_inverse_moves_back` are P, not C-truth, though a test of the same functions
+  existed.* For: the old tests did not check the frame-to-frame map or the exact translation. Against: P says an scx test
+  ports the pin test; here it ports it through a composition of existing functions, not a function of the same name.
+
+**Spot-check (15 re-read after writing).** `equality_and_unique_add` (gaps.rs pattern read: exactly one finding),
+`warnings_are_classified_by_label_not_text` (findings.rs `Scope::Import` doc), `new_report_from_label`, `find_and_add`
+(grep of every crate for the grid calls), `stalled_walk_is_an_error` (pin comment: fuzz case, loops forever upstream),
+`centre_cross_...` (pin body), `extend_lengthens_...` (pin 3-4-5 case, truth re-derived), `a_face_is_on_the_plane_...`
+(wall.rs read: lean and no-corners held; the pin's tilt of 4e-5 matches), `a_section_faces_back_...` (private function,
+cases at 0 and 90 degrees re-derived), `a_polyline_leaves_a_plane_...` (sweep_laws.rs read: different function),
+`brep_gap_zone_tolerances_...` (01 propagation text), `relation_cardinalities` (grep: no scx type), `point_double_hit_...`,
+`unported_paths` (reads.rs both tests read), `voxel_address_and_box` (both scx tests and the pin body read).
+
+**Sources.** Closed forms from the geometry (a frame's coordinate map, a plane's two normals, exact translation
+arithmetic) and Liang and Barsky (1984), Cyrus and Beck (1978) for the unbuilt `paper_gaps` truths, taken from the pin's own
+header citation. No kernel source read; the pin read for its placements and lessons, never for its numbers.
+
+**Open.**
+- No `src/geom` G row remains. The N lists of §40, §43 and §44 are the build list for `src/geom`: unbuilt are `SmGrid`,
+  `paper_gaps`, `SmTools`, `SmRelation`, `plane_departures`, the contact-tolerance helpers, directional derivatives and the
+  silhouette points.
+- A duplicate-free test over a body with two defects of different kinds (the `equality_and_unique_add` residue).
+- Whether `scx-boolean`'s same-ends-and-midpoint test for an existing edge needs the pin's proof (the balls rule) too.
+
 ## 45. FX2 as built (11-30)
 
 Fix of §42 bug 1: untrim restored an analytic face to `Face::uv_box`, an enclosure of its loops'
