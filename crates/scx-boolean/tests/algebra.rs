@@ -498,7 +498,7 @@ fn run_cause(cause: &'static str) {
         .flat_map(|cases| cases())
         .filter(|c| known_cause(c) == Some(cause))
         .collect();
-    sweep_all(cause, &cases);
+    sweep_all(cause, &cases, "");
 }
 
 struct Case {
@@ -526,11 +526,90 @@ fn sweep(law: &str, cases: Vec<Case>) {
         .into_iter()
         .filter(|c| known_cause(c).is_none())
         .collect();
-    sweep_all(law, &cases);
+    let (cases, note) = match sample_size() {
+        None => (cases, String::new()),
+        Some(per) => {
+            let total = cases.len();
+            let cases = sample_of(cases, per);
+            let note = format!(" [SAMPLE {} of {total} cases]", cases.len());
+            (cases, note)
+        }
+    };
+    sweep_all(law, &cases, &note);
 }
 
-/// [`sweep`] over exactly `cases`.
-fn sweep_all(law: &str, cases: &[Case]) {
+/// The sample size from `SCX_ALGEBRA_SAMPLE` (XT7): unset runs the full sweep; `1` or `2` runs that
+/// many cases of every (law, shape family) the law has. Any other value is an error, so a
+/// misspelt setting cannot quietly run the full sweep or nothing.
+fn sample_size() -> Option<usize> {
+    let v = std::env::var("SCX_ALGEBRA_SAMPLE").ok()?;
+    match v.trim().parse::<usize>() {
+        Ok(n @ 1..=2) => Some(n),
+        _ => panic!("SCX_ALGEBRA_SAMPLE must be 1 or 2 (or unset), got {v:?}"),
+    }
+}
+
+/// The pool pieces by name: `(name, solid kind, rank)`. The kind is what a family is made of
+/// (the boxes with flush and abut, their contact variants, are one kind; so are the quadrics
+/// cylinder, cone and sphere with sphereOnFace; turned and torus, the NURBS-bound solid, stand
+/// alone). The rank is the cost, from a one-off timing of a sample (cone, sphere and torus
+/// operands made the slowest cases): the cheapest case of a family is the lowest total rank.
+const PIECES: &[(&str, &str, u32)] = &[
+    ("boxA", "box", 0),
+    ("boxB", "box", 0),
+    ("boxC", "box", 0),
+    ("flush", "box", 0),
+    ("abut", "box", 0),
+    ("turned", "turned", 1),
+    ("cyl", "quadric", 1),
+    ("sphere", "quadric", 2),
+    ("sphereOnFace", "quadric", 2),
+    ("cone", "quadric", 3),
+    ("torus", "torus", 3),
+];
+
+/// A case's family and its rank: its law, the leading word of its label when the label is
+/// `<word> a/b/..` (rigid-motion, determinism), and the set of solid kinds of the operands. A
+/// label that is no list of pool names (the collar cases) is its own family.
+fn family(c: &Case) -> ((&'static str, String), u32) {
+    let (head, names) = c.label.rsplit_once(' ').unwrap_or(("", &c.label));
+    let pieces: Option<Vec<&(&str, &str, u32)>> = names
+        .split('/')
+        .map(|n| PIECES.iter().find(|p| p.0 == n))
+        .collect();
+    match pieces {
+        Some(ps) => {
+            let kinds: std::collections::BTreeSet<&str> = ps.iter().map(|p| p.1).collect();
+            let key = format!("{head} {}", kinds.into_iter().collect::<Vec<_>>().join("+"));
+            ((c.law, key), ps.iter().map(|p| p.2).sum())
+        }
+        None => ((c.law, c.label.clone()), 0),
+    }
+}
+
+/// The `per` cheapest cases (by rank, then list order) of each family (see [`family`]), in
+/// list order.
+fn sample_of(cases: Vec<Case>, per: usize) -> Vec<Case> {
+    let mut by = BTreeMap::<(&'static str, String), Vec<(u32, usize)>>::new();
+    for (k, c) in cases.iter().enumerate() {
+        let (key, rank) = family(c);
+        by.entry(key).or_default().push((rank, k));
+    }
+    let mut keep = std::collections::BTreeSet::new();
+    for mut v in by.into_values() {
+        v.sort_unstable();
+        keep.extend(v.into_iter().take(per).map(|(_, k)| k));
+    }
+    cases
+        .into_iter()
+        .enumerate()
+        .filter(|(k, _)| keep.contains(k))
+        .map(|(_, c)| c)
+        .collect()
+}
+
+/// [`sweep`] over exactly `cases`; `note` is appended to the coverage line.
+fn sweep_all(law: &str, cases: &[Case], note: &str) {
     let next = Mutex::new(0usize);
     let out: Mutex<Vec<(usize, Verdict)>> = Mutex::new(Vec::new());
     let threads = std::thread::available_parallelism()
@@ -564,7 +643,7 @@ fn sweep_all(law: &str, cases: &[Case]) {
         }
     }
     println!(
-        "coverage {law}: {pass} asserted, {} unsupported {skips:?}, {} failed",
+        "coverage {law}: {pass} asserted, {} unsupported {skips:?}, {} failed{note}",
         skips.values().sum::<usize>(),
         fails.len()
     );
@@ -579,13 +658,32 @@ fn sweep_all(law: &str, cases: &[Case]) {
 /// [`sweep`] over shard `part` of `parts`: every `parts`-th case from `part` (known failures
 /// excepted), so the shards of a law together run its whole list once, each case in one shard.
 fn sweep_part(law: &str, cases: Vec<Case>, part: usize, parts: usize) {
-    let cases: Vec<Case> = cases
-        .into_iter()
-        .enumerate()
-        .filter(|&(k, ref c)| k % parts == part && known_cause(c).is_none())
-        .map(|(_, c)| c)
-        .collect();
-    sweep_all(&format!("{law} {part}/{parts}"), &cases);
+    let (cases, note) = if let Some(per) = sample_size() {
+        // The sample is chosen from the whole law, then dealt out to the shards in turn.
+        let all: Vec<Case> = cases
+            .into_iter()
+            .filter(|c| known_cause(c).is_none())
+            .collect();
+        let total = all.len();
+        let sample = sample_of(all, per);
+        let note = format!(" [SAMPLE {} of the law's {total} cases]", sample.len());
+        let mine = sample
+            .into_iter()
+            .enumerate()
+            .filter(|&(k, _)| k % parts == part)
+            .map(|(_, c)| c)
+            .collect::<Vec<_>>();
+        (mine, note)
+    } else {
+        let mine = cases
+            .into_iter()
+            .enumerate()
+            .filter(|&(k, ref c)| k % parts == part && known_cause(c).is_none())
+            .map(|(_, c)| c)
+            .collect::<Vec<_>>();
+        (mine, String::new())
+    };
+    sweep_all(&format!("{law} {part}/{parts}"), &cases, &note);
 }
 
 /// A law too long for one test (XT6): a module of tests `part_0` .. that each sweep every
