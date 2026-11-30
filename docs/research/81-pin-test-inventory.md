@@ -2249,3 +2249,76 @@ certified_line, assert_valid, p1-p11, exact_pieces, approximate), and the group 
 `procedural_blend`, `from_parameters`, `implicit`, `curve_bounded_surface`, `geom/grid`,
 `kernel` and ops tests homed in scx-surface; 267 rows). Planning gaps: CV editing, surface join,
 the degenerate-net test, closure detection of a written net.
+
+## 15. TP-bodyq-a as built (11-30)
+
+First part of TP-bodyq: `scx-bodyq` face and loop queries and point classification. Branch
+`tp-bodyq-a`.
+
+**Slice.** 140 G rows, each sorted by reading the pin test. 120 are rows whose home crate is
+`scx-bodyq` in these files: `query/face/p1-p4`, `query/face_surface.rs`, `query/loop.rs`,
+`query/normal.rs`, `intersect/point_class.rs`, `surface/face_surface/tests.rs`, the ops
+`classify_point_grazing_ray` and `face_surface_eval` tests, `face_closest_point_live_box`,
+`issue_1440`, `issue_19829`, and the kernel `body_lump_tests`, `bridge_tests` frames and
+`api_queries` solution-point rows. 20 are rows TV12 had routed to TP-bodyq whose note no longer
+names the crate (the `tight_box_of_*` rows, `square_inside_outside_on`, the cylinder seam
+points, the face normal wrappers and others). Left out: `face_turn_over` (a sheet edit, TP-brep)
+and two `face_surface_eval` torus rows (TV12 routed them to TP-ops).
+
+| | P | C-truth | D | N | G |
+|---|---:|---:|---:|---:|---:|
+| before | 0 | 0 | 0 | 0 | 140 |
+| after | 34 | 10 | 87 | 8 | 1 |
+
+Main D citations: the stateful `PointClassification` and its setters (72 §3.1, §12.4 row 2;
+12 rows); the loop walk, winding hull and lazy trim creation (63 §6.9, 72 §12.4 row 1; 17);
+typed errors in place of status codes and null arguments (62, 01 §5; 15); record-to-kernel
+conversion of face surfaces (74 §34.4; 13); the injected cell solver of the pin's tight-box search
+(74 §22; 10); the offset-surface kind (80 OF2a; 5); the SMLib healer's loop pairing (75 §1.3; 3).
+N (8): blends and mixed corners (step 9, 80 BL1-BL27).
+
+**Tests added (23, one ignored), all in `scx-bodyq/tests`.** Judged by closed forms, never pin numbers.
+- `classify_walls.rs` (4): a block's points by distance to each face (inside, outside, on a face,
+  edge, corner, at 10 coincidences); a cylinder R30.475 in three frames (seams at 0, 0.613 rad, and
+  turned), 720 angles x 3 heights, 0.075 either side and on the wall; axis and ends; R10 at the pin's
+  8 seam angles.
+- `face_reads.rs` (7): outward normals of sphere, torus, cylinder, cone (with None at the pole)
+  in two frames; the six faces of a block against a point 10 above; corner and face membership
+  of a 1x2x3 box (24 of 48); long thin cylinders at two seams.
+- `face_uv.rs` (4): a plate face with two round holes 0.2 apart; a disc in two frames; a square
+  of lines of step 1e-9 to 1e150; a hair inside and a coincidence beyond a round trim.
+- `curve_on_face.rs` (3, one ignored): a bump and an arc 0.99 and 1.005 of a band from a plane.
+- `tight_box.rs` (+5): the crowned height field trimmed (9 (2/3)^2 = 4, the surface peaking at 50
+  outside); a NURBS face whose side turns back; faces of a turned block; an unclamped arc; a
+  stop before the call. Suite time added is under 1 s (the largest is 0.17 s).
+
+**Limitation found (not fixed; no library change).** `curve_lies_on_face` answers `Undecided`,
+never wrongly, for a curve whose gap from the plane is above the document's resolution (1e-5) but
+within `tol`: the gap closes, but the trim proof lifts the curve to uv with `pcurve_of` at the
+resolution, which refuses. Ignored test:
+`a_bump_off_the_plane_by_more_than_the_resolution_but_within_tol_lies_on_it`. The ported cases
+use a band under the resolution. Minor: a cone face's uv box overshoots the apex by 2 ulps, and
+`outward_normal` there is the other nappe's; at the pole itself it is None.
+
+**Work counts.** No library code changed: none added.
+
+**Spot-check (15 rows re-read).** Held: `a_walk_exclusion_leaves_out_only_walks_off_a_circle`,
+`a_label_with_its_origin..._passes_the_kernels_check`, `classify_param_on_faces_by_domain`,
+`a_point_a_period_away_is_read_in_each_loops_period` (stays G), `missing_seam_cylinder_pairs...`
+(module doc: the healer's analysis), `edgeless_face_bodies_fail_check_brep_level_2`,
+`tight_box_holds_a_face_side_that_turns_back`, `points_classify_exactly_against_the_body`,
+`a_zero_vectors_status...`, `vertex_loop_face_and_missing_trim` (changed on purpose: a lone-vertex
+loop is the whole domain), `sub_patch_rounding_overflow...`, `outside_the_domain_is_unknown...`,
+`a_point_on_a_line_edges_infinite_line_is_walked`. Changed: `a_loop_with_an_ellipse_edge_of_
+decreasing_knots_is_walked` (C-truth to D: it swaps two knots to test the hull). Narrowed:
+`a_circular_edge_parts_from_a_plane...` (the first-quarter sub-interval is not ported).
+
+**Decisions (JUDGED).**
+- A hole's lift on a periodic face stays G. For: needs a closed non-analytic edge the builders
+  here lack. Against: lifts of holes are untested.
+- Tolerance arguments (`1e-9`, `1e-5`) became the document's coincidence. For: one rule. Against:
+  no per-call tolerance.
+
+**Open.** 362 bodyq G rows remain for TP-bodyq-b: curves and edges (121), tangent edges and
+continuity (62), SSI topology solver (50), contact and thin walls (39), ray firing and picks (37),
+other (53).
