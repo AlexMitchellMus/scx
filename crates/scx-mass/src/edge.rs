@@ -7,7 +7,6 @@
 //! curve (`edge_properties`' tube terms); no caller here asks for those, so they are not
 //! ported.
 
-use scx_brep::op::Scratch;
 use scx_brep::{Edge, EdgeShape, Entity};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
@@ -27,11 +26,9 @@ use crate::spec::{Estimate, RelAccuracy};
 pub fn edge_length(
     edge: Edge<'_>,
     accuracy: RelAccuracy,
-    scratch: &mut Scratch,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Estimate, MassError> {
-    let _ = scratch;
     let at = Entity::from(edge.id());
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
         return Ok(Estimate {

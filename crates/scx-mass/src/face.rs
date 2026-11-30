@@ -52,6 +52,12 @@ pub(crate) struct FaceIntegral {
     pub(crate) error: [f64; MAX_COMPONENTS],
 }
 
+impl scx_brep::op::Weigh for FaceIntegral {
+    fn heap_bytes(&self) -> usize {
+        0
+    }
+}
+
 /// What a piece of a loop runs along.
 #[derive(Clone, Copy)]
 enum Path<'a> {

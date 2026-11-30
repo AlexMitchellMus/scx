@@ -115,7 +115,7 @@ fn made_face(ask: BlendAsk) -> Made {
     let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
     let report = scx_check::check(&out, &mut cx, Scope::Import).unwrap();
     assert_eq!(report.class, Class::Solid, "{report:?}");
-    scx_check::contract(&out, &cx, Contacts::Refused).unwrap();
+    scx_check::contract(&out, &mut cx, Contacts::Refused).unwrap();
     assert_eq!(got.made.len(), 1);
     let face = out.face(got.made[0].face()).unwrap();
     let uv = face.uv_box().unwrap();

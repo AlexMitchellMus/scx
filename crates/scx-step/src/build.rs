@@ -39,6 +39,8 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use scx_brep::op::Scratch;
+
 use scx_brep::op::Cx;
 use scx_brep::{
     Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, Entity, FaceId, FaceRecord, FaceSide,
@@ -1205,7 +1207,7 @@ impl Builder<'_> {
         for (k, pair) in shells.iter().enumerate() {
             let Some(shell) = pair.signed else { continue };
             let entity = self.shell_entity(k);
-            match volume_sign(&body, shell, budget, stop) {
+            match volume_sign(&body, shell, &mut Scratch::new(), budget, stop) {
                 Ok(Sign::Positive) => {}
                 Ok(Sign::Negative) => turn.push(k),
                 Ok(Sign::Zero) => return Err(BuildError::Flat { shell: entity }),

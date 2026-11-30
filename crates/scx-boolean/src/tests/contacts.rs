@@ -110,14 +110,14 @@ pub(super) fn result(a: &Brep, b: &Brep, which: BooleanOp, doc: Document) -> Bre
     let mut scratch = Scratch::new();
     let stop = Stop::new();
     let settings = Settings::new();
-    let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    match scx_check::contract(&body, &cx, Contacts::Refused) {
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    match scx_check::contract(&body, &mut cx, Contacts::Refused) {
         Err(ContractError::Broken(Breach::NonManifoldEdge { edge, fins })) => {
             assert_eq!((edge, fins), (pinch.id(), pinch.fins().len()), "{which:?}");
         }
         other => panic!("{which:?}: contract {other:?}"),
     }
-    scx_check::contract(&body, &cx, Contacts::Radial)
+    scx_check::contract(&body, &mut cx, Contacts::Radial)
         .unwrap_or_else(|e| panic!("{which:?}: contract with radial edges {e:?}"));
     body
 }

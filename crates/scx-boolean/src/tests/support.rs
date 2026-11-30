@@ -3,6 +3,8 @@
 //! volume: every shell of convex, non-convex, holed and cavity bodies, axis-aligned and
 //! tilted, and the curved and tilted cases where no plane is found.
 
+use scx_brep::op::Scratch;
+
 use scx_brep::ShellId;
 use scx_mass::{Sign, volume_sign};
 use scx_num::units::Length;
@@ -18,7 +20,14 @@ fn signs(body: &Brep) -> Vec<(ShellId, Option<Sign>)> {
         .map(|s| {
             let mut budget = Budget::unlimited();
             let got = supported(body, s.id(), &mut budget).unwrap();
-            let want = volume_sign(body, s.id(), &mut Budget::unlimited(), &Stop::new()).unwrap();
+            let want = volume_sign(
+                body,
+                s.id(),
+                &mut Scratch::new(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
             if let Some(got) = got {
                 assert_eq!(got, want, "{:?}", s.id());
             }
