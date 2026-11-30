@@ -40,7 +40,7 @@ fn a_horn_torus_is_a_checked_solid() {
         [scx_check::Finding::VertexNotManifold { pieces: 2, .. }]
     ));
     for contacts in [Contacts::Refused, Contacts::Radial, Contacts::Manifold] {
-        let r = contract(&body, &cx, contacts);
+        let r = contract(&body, &mut cx, contacts);
         println!("{contacts:?}: {:?}", r.as_ref().map(|_| ()));
     }
 }

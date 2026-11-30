@@ -37,6 +37,7 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BinaryHeap};
 
+use scx_brep::op::Scratch;
 use scx_brep::{Brep, EdgeShape, Entity, Face, FaceId, FaceSide, RegionId, ShellId, UseGeom};
 use scx_curve::{AngleAxis, Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
@@ -55,6 +56,7 @@ use crate::error::{MassDefect, MassError, MassRefusal, MassUnsupported};
 use crate::face::{fail, reference};
 use crate::kronrod::Meter;
 use crate::patch::{self, P3, PatchFail};
+use crate::sign_memo;
 use crate::tseries::{Ser, len};
 
 /// The order a cell starts at.
@@ -1921,6 +1923,10 @@ pub fn enclose_shell(
 /// The certified sign of the volume a shell bounds (as [`enclose_shell`] counts it): refined
 /// until its enclosure excludes zero. A shell of sheets only is [`Sign::Zero`].
 ///
+/// A decided sign is kept in `scratch`, keyed by everything the enclosure reads (the
+/// `sign_memo` module): a later call on a shell with the same faces, in this body or another,
+/// is a hit, which charges the recorded work and gives the same sign.
+///
 /// # Errors
 ///
 /// [`MassUnsupported::SignUndecided`] when the enclosure still holds zero at the cell cap or
@@ -1929,10 +1935,17 @@ pub fn enclose_shell(
 pub fn volume_sign(
     body: &Brep,
     shell: ShellId,
+    scratch: &mut Scratch,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Sign, MassError> {
-    sign_of(&shell_weights(body, shell)?, shell, budget, stop)
+    let faces = shell_weights(body, shell)?;
+    if faces.is_empty() {
+        return Ok(Sign::Zero);
+    }
+    sign_memo::sign(&faces, shell, scratch, budget, stop, |budget| {
+        sign_of(&faces, shell, budget, stop)
+    })
 }
 
 /// Checks that every shell faces the way its region says: the outside's shells are not
@@ -1943,13 +1956,18 @@ pub fn volume_sign(
 ///
 /// [`MassRefusal::NotOutward`] naming the first shell that faces the wrong way; otherwise
 /// as [`volume_sign`].
-pub fn outward(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<(), MassError> {
+pub fn outward(
+    body: &Brep,
+    scratch: &mut Scratch,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), MassError> {
     for region in body.regions() {
         let mut positive = None;
         let mut first = None;
         for s in region.shells() {
             first = first.or_else(|| Some(s.id()));
-            let sign = volume_sign(body, s.id(), budget, stop)?;
+            let sign = volume_sign(body, s.id(), scratch, budget, stop)?;
             if sign == Sign::Positive {
                 if region.is_outside() {
                     return Err(MassError::Refused(MassRefusal::NotOutward {

@@ -72,7 +72,7 @@ pub(crate) fn integrate(
 }
 
 /// The scratch key: the bits folded eight bytes at a time.
-fn key(bits: &[u8]) -> u64 {
+pub(crate) fn key(bits: &[u8]) -> u64 {
     let mut words = Vec::with_capacity(bits.len().div_ceil(8) + 1);
     words.push(bits.len() as u64);
     for c in bits.chunks(8) {

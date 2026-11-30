@@ -149,7 +149,7 @@ fn sound(b: &Brep) {
     let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
     let report = scx_check::check(b, &mut cx, Scope::Import).unwrap();
     assert_eq!(report.class, Class::Solid, "{report:?}");
-    scx_check::contract(b, &cx, Contacts::Refused).unwrap();
+    scx_check::contract(b, &mut cx, Contacts::Refused).unwrap();
 }
 
 fn close(a: f64, b: f64) {

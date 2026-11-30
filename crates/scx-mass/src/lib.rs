@@ -62,6 +62,7 @@ mod kronrod;
 mod memo;
 mod patch;
 mod rounding;
+mod sign_memo;
 mod spec;
 mod tseries;
 

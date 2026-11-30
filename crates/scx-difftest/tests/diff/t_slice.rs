@@ -1722,8 +1722,8 @@ fn scx_contract_with(b: &scx_brep::Brep, contacts: scx_check::Contacts) -> Verdi
     let mut scratch = Scratch::default();
     let settings = Settings::new();
     let stop = scx_num::budget::Stop::new();
-    let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    match scx_check::contract(b, &cx, contacts) {
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    match scx_check::contract(b, &mut cx, contacts) {
         Ok(_) => Verdict::Pass,
         Err(e) => Verdict::Fail(format!("contract: {e} ({e:?})")),
     }

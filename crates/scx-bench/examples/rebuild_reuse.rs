@@ -18,7 +18,7 @@
 #[path = "../benches/common/rebuild_history.rs"]
 mod history;
 
-use history::{Pass, passes, rebuild};
+use history::{Pass, Work, passes, rebuild};
 use scx_brep::op::Scratch;
 
 fn row(name: &str, p: &Pass, kept: usize) {
@@ -44,9 +44,13 @@ fn row(name: &str, p: &Pass, kept: usize) {
 }
 
 fn main() {
-    let work = std::env::args().any(|a| a == "--work");
+    let work = if std::env::args().any(|a| a == "--work") {
+        Work::Kept
+    } else {
+        Work::Skip
+    };
     // Warm the code paths once on a throwaway scratch, so pass A is not first-touch.
-    rebuild(history::BASE, &mut Scratch::new(), false);
+    rebuild(history::BASE, &mut Scratch::new(), Work::Skip);
     println!(
         "| Pass | Faces | Mass new | Tight new | Contract new | Kept | Kept bytes | Mass work | Tight / contract work | Boolean ms | Mass ms | Tight ms | Contract ms |"
     );
@@ -59,7 +63,15 @@ fn main() {
     }
     for (name, p) in passes().into_iter().skip(2) {
         let mut fresh = Scratch::new();
-        let pass = rebuild(p, &mut fresh, work);
+        let pass = rebuild(
+            p,
+            &mut fresh,
+            if work == Work::Skip {
+                work
+            } else {
+                Work::Fresh
+            },
+        );
         row(&format!("{} cold", &name[..1]), &pass, pass.len);
     }
 }

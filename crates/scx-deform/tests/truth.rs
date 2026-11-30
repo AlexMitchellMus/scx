@@ -89,7 +89,7 @@ fn run_with(
     let mut scratch = Scratch::new();
     let mut cx = Cx::new(&doc, settings, &mut scratch, stop, &NoTrace);
     let done = deform(body, map, &mut cx)?;
-    contract(&done.body, &cx, Contacts::Refused).unwrap_or_else(|e| panic!("contract: {e:?}"));
+    contract(&done.body, &mut cx, Contacts::Refused).unwrap_or_else(|e| panic!("contract: {e:?}"));
     Ok(done.body)
 }
 

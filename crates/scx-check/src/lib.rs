@@ -85,6 +85,9 @@
 //!
 //! **Reads only.** The body is `&Brep`; the [`Proved`] holds a clone, which shares every
 //! table and cell. The work goes to a fresh budget of `cx`'s settings and polls `cx.stop`.
+//! Each shell's certified sign is kept in `cx.scratch` (`scx_mass::volume_sign`), so proving
+//! a body whose shells were proved before, in a rebuild that left them as they were, charges
+//! their recorded work and skips the enclosure; the verdict is the same warm or cold.
 
 mod clearance;
 mod cross;
@@ -97,7 +100,7 @@ mod structure;
 use std::collections::BTreeMap;
 
 use core::f64::consts::TAU;
-use scx_brep::op::Cx;
+use scx_brep::op::{Cx, Scratch};
 use scx_brep::{Brep, Edge, EdgeShape, FaceId, FaceSide, ShellId, UseGeom};
 use scx_mass::{MassError, MassRefusal, Sign};
 use scx_num::budget::{Budget, Stop};
@@ -162,7 +165,7 @@ impl AsRef<Brep> for Proved {
 /// cannot close;
 /// [`ContractError::Mass`] when the certified sign cannot be finished (a sign still
 /// undecided at its cap, the budget, the stop flag).
-pub fn contract(body: &Brep, cx: &Cx<'_>, contacts: Contacts) -> Result<Proved, ContractError> {
+pub fn contract(body: &Brep, cx: &mut Cx<'_>, contacts: Contacts) -> Result<Proved, ContractError> {
     let mut budget = cx.budget();
     structure(body, contacts, &mut budget)?;
     for f in body.faces() {
@@ -175,7 +178,7 @@ pub fn contract(body: &Brep, cx: &Cx<'_>, contacts: Contacts) -> Result<Proved, 
             }));
         }
     }
-    outward(body, &mut budget, cx.stop).map_err(|e| match e {
+    outward(body, cx.scratch, &mut budget, cx.stop).map_err(|e| match e {
         MassError::Refused(MassRefusal::NotOutward { shell }) => {
             ContractError::Broken(Breach::NotOutward { shell })
         }
@@ -186,14 +189,19 @@ pub fn contract(body: &Brep, cx: &Cx<'_>, contacts: Contacts) -> Result<Proved, 
 
 /// Test 5, `scx_mass::outward`'s rule in its order (regions, then their shells, by id), with
 /// each shell's sign certified once per mirror pair (see the crate doc).
-fn outward(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<(), MassError> {
+fn outward(
+    body: &Brep,
+    scratch: &mut Scratch,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), MassError> {
     let mut signs = Signs::new(body);
     for region in body.regions() {
         let mut positive = false;
         let mut first = None;
         for s in region.shells() {
             first = first.or_else(|| Some(s.id()));
-            if signs.of(s.id(), budget, stop)? == Sign::Positive {
+            if signs.of(s.id(), scratch, budget, stop)? == Sign::Positive {
                 if region.is_outside() {
                     return Err(MassError::Refused(MassRefusal::NotOutward {
                         shell: s.id(),
@@ -266,14 +274,20 @@ impl<'a> Signs<'a> {
     }
 
     /// The shell's certified sign: its mirror's negated when that is known, else certified.
-    fn of(&mut self, shell: ShellId, budget: &mut Budget, stop: &Stop) -> Result<Sign, MassError> {
+    fn of(
+        &mut self,
+        shell: ShellId,
+        scratch: &mut Scratch,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Sign, MassError> {
         if let Some(&s) = self.known.get(&shell) {
             return Ok(s);
         }
         if let Some(&s) = self.mirror.get(&shell).and_then(|m| self.known.get(m)) {
             return Ok(negated(s));
         }
-        let s = scx_mass::volume_sign(self.body, shell, budget, stop)?;
+        let s = scx_mass::volume_sign(self.body, shell, scratch, budget, stop)?;
         self.known.insert(shell, s);
         Ok(s)
     }

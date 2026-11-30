@@ -174,10 +174,21 @@ fn steps(p: Params, doc: Document) -> (Brep, Vec<(Brep, BooleanOp)>) {
     (body, out)
 }
 
-/// Rebuilds history `p` on `scratch`, measuring each module. With `work`, also finds the
-/// tight box's and the contract's work by search (each probe is a whole call on `scratch`,
-/// after the timed call, so it hits what the timed call kept).
-pub fn rebuild(p: Params, scratch: &mut Scratch, work: bool) -> Pass {
+/// Whether [`rebuild`] finds the tight box's and the contract's work, and on which scratch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Work {
+    /// Time and entries only.
+    Skip,
+    /// Each probe is a whole call on the pass's scratch, after the timed call, so it hits
+    /// what the timed call kept: the work a hit charges.
+    Kept,
+    /// Each probe is a whole call on a fresh scratch: the work a cold call does.
+    Fresh,
+}
+
+/// Rebuilds history `p` on `scratch`, measuring each module, and the tight box's and the
+/// contract's work by search as `work` says.
+pub fn rebuild(p: Params, scratch: &mut Scratch, work: Work) -> Pass {
     let doc = Document::default();
     let settings = Settings::new();
     let stop = Stop::new();
@@ -218,14 +229,26 @@ pub fn rebuild(p: Params, scratch: &mut Scratch, work: bool) -> Pass {
         pass.contract.secs += s.elapsed().as_secs_f64();
         pass.contract.new += scratch.len() - n0;
 
-        if work {
+        if work != Work::Skip {
             pass.tight.work += work_of(|limit| {
+                let mut cold = Scratch::new();
+                let s = if work == Work::Fresh {
+                    &mut cold
+                } else {
+                    &mut *scratch
+                };
                 let st = settings.with_budget(limit);
-                let mut cx = Cx::new(&doc, &st, scratch, &stop, &NoTrace);
+                let mut cx = Cx::new(&doc, &st, s, &stop, &NoTrace);
                 scx_bodyq::tight_body_box(&body, &mut cx).is_ok()
             });
             pass.contract.work += work_of(|limit| {
-                contract(&body, doc, &settings.with_budget(limit), scratch, &stop).is_ok()
+                let mut cold = Scratch::new();
+                let s = if work == Work::Fresh {
+                    &mut cold
+                } else {
+                    &mut *scratch
+                };
+                contract(&body, doc, &settings.with_budget(limit), s, &stop).is_ok()
             });
         }
         pass.answers.push(Answers {
@@ -247,8 +270,8 @@ fn contract(
     scratch: &mut Scratch,
     stop: &Stop,
 ) -> Result<(), String> {
-    let cx = Cx::new(&doc, settings, scratch, stop, &NoTrace);
-    scx_check::contract(body, &cx, scx_check::Contacts::Refused)
+    let mut cx = Cx::new(&doc, settings, scratch, stop, &NoTrace);
+    scx_check::contract(body, &mut cx, scx_check::Contacts::Refused)
         .map(|_| ())
         .map_err(|e| format!("{e:?}"))
 }

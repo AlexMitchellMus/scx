@@ -108,7 +108,7 @@ fn common(a: &Brep, b: &Brep, doc: Document) -> Brep {
     let body = boolean(a, b, BooleanOp::Intersect, &mut cx)
         .unwrap_or_else(|e| panic!("intersect: {e:?}"))
         .body;
-    scx_check::contract(&body, &cx, Contacts::Refused)
+    scx_check::contract(&body, &mut cx, Contacts::Refused)
         .unwrap_or_else(|e| panic!("contract: {e:?}"));
     body
 }
