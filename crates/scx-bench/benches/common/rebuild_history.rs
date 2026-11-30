@@ -116,6 +116,8 @@ pub struct Pass {
     pub answers: Vec<Answers>,
     /// The scratch's entries after the pass (before `end_pass`).
     pub len: usize,
+    /// The scratch's bytes after the pass (before `end_pass`).
+    pub bytes: usize,
 }
 
 /// The smallest budget limit under which `run` succeeds: the call's work. `run` must succeed
@@ -139,7 +141,8 @@ pub fn work_of(mut run: impl FnMut(u64) -> bool) -> u64 {
 }
 
 /// The seven steps' tools of history `p`, on `doc`.
-fn steps(p: Params, doc: &Document) -> (Brep, Vec<(Brep, BooleanOp)>) {
+fn steps(p: Params, doc: Document) -> (Brep, Vec<(Brep, BooleanOp)>) {
+    let doc = &doc;
     let body = scx_make::block(&frame([0.0; 3]), [mm(p.len), mm(80.0), mm(20.0)], doc)
         .unwrap()
         .body;
@@ -180,7 +183,7 @@ pub fn rebuild(p: Params, scratch: &mut Scratch, work: bool) -> Pass {
     let stop = Stop::new();
     let spec = scx_mass::MassSpec::new(scx_mass::RelAccuracy::new(1e-9).unwrap());
     let mut pass = Pass::default();
-    let (mut body, tools) = steps(p, &doc);
+    let (mut body, tools) = steps(p, doc);
     for (tool, op) in tools {
         let n0 = scratch.len();
         let s = Instant::now();
@@ -211,7 +214,7 @@ pub fn rebuild(p: Params, scratch: &mut Scratch, work: bool) -> Pass {
 
         let n0 = scratch.len();
         let s = Instant::now();
-        let verdict = contract(&body, &doc, &settings, scratch, &stop);
+        let verdict = contract(&body, doc, &settings, scratch, &stop);
         pass.contract.secs += s.elapsed().as_secs_f64();
         pass.contract.new += scratch.len() - n0;
 
@@ -222,7 +225,7 @@ pub fn rebuild(p: Params, scratch: &mut Scratch, work: bool) -> Pass {
                 scx_bodyq::tight_body_box(&body, &mut cx).is_ok()
             });
             pass.contract.work += work_of(|limit| {
-                contract(&body, &doc, &settings.with_budget(limit), scratch, &stop).is_ok()
+                contract(&body, doc, &settings.with_budget(limit), scratch, &stop).is_ok()
             });
         }
         pass.answers.push(Answers {
@@ -232,18 +235,19 @@ pub fn rebuild(p: Params, scratch: &mut Scratch, work: bool) -> Pass {
         });
     }
     pass.len = scratch.len();
+    pass.bytes = scratch.bytes();
     pass
 }
 
 /// The contract on `body`, its verdict as text.
 fn contract(
     body: &Brep,
-    doc: &Document,
+    doc: Document,
     settings: &Settings,
     scratch: &mut Scratch,
     stop: &Stop,
 ) -> Result<(), String> {
-    let cx = Cx::new(doc, settings, scratch, stop, &NoTrace);
+    let cx = Cx::new(&doc, settings, scratch, stop, &NoTrace);
     scx_check::contract(body, &cx, scx_check::Contacts::Refused)
         .map(|_| ())
         .map_err(|e| format!("{e:?}"))

@@ -349,13 +349,8 @@ fn edge_lengths_hold_their_accuracy() {
                     let EdgeShape::Curve { .. } = edge.shape() else {
                         continue;
                     };
-                    let l = edge_length(
-                        edge,
-                        acc(a),
-                        &mut Budget::unlimited(),
-                        &Stop::new(),
-                    )
-                    .unwrap();
+                    let l =
+                        edge_length(edge, acc(a), &mut Budget::unlimited(), &Stop::new()).unwrap();
                     sum.0 += l.value;
                     sum.1 += l.error;
                     sum.2 = f64::max(sum.2, l.value);

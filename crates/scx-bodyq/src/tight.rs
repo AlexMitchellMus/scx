@@ -46,7 +46,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use scx_brep::op::{Cx, Memo, Scratch};
+use scx_brep::op::{Cx, Memo, Scratch, Weigh};
 use scx_brep::{Brep, EdgeId, EdgeShape, Entity, Face, UseGeom, UvSide};
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
@@ -171,6 +171,25 @@ impl PartialEq for EdgeIn {
             (Self::Point(a), Self::Point(b)) => a == b,
             _ => false,
         }
+    }
+}
+
+/// An edge input owns nothing on the heap: a NURBS curve is shared with the body.
+impl Weigh for EdgeIn {
+    fn heap_bytes(&self) -> usize {
+        0
+    }
+}
+
+/// A face input owns its loop lists; its surface and curves are shared with the body.
+impl Weigh for FaceIn {
+    fn heap_bytes(&self) -> usize {
+        self.loops.len() * size_of::<Vec<(Sense, UseGeom, EdgeIn)>>()
+            + self
+                .loops
+                .iter()
+                .map(|l| l.len() * size_of::<(Sense, UseGeom, EdgeIn)>())
+                .sum::<usize>()
     }
 }
 

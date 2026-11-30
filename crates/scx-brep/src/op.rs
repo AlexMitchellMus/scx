@@ -114,8 +114,8 @@ impl Default for Settings {
     }
 }
 
-/// A memo of work that outlives one call (research 84 §3.1, RB2). Entries are keyed by their
-/// type and a caller's key word, held in key order.
+/// A memo of work that outlives one call (research 84 §3.1, RB2, RB3). Entries are keyed by
+/// their type and a caller's key word, held in key order.
 ///
 /// **A hit is the recompute.** The only way in is [`Miss::keep`], which stores the full input
 /// beside the answer and the work its fill charged; the only way out is [`Scratch::memo`],
@@ -126,17 +126,127 @@ impl Default for Settings {
 ///
 /// The lookup and the keep are two calls, not one taking a closure, because a fill may itself
 /// read the scratch (a face's tight box asks for its edges' boxes).
-#[derive(Default)]
+///
+/// **Eviction is blind to results** (RB3). A caller that keeps a scratch across rebuilds ends
+/// each rebuild with [`Scratch::end_pass`], which drops the entries no lookup has hit or kept
+/// for [`Limits::idle_passes`] passes, then, while the kept bytes pass [`Limits::byte_cap`],
+/// the least recently used, ties in key order. It reads only use passes, sizes and keys, never
+/// answers, and since a hit equals the recompute, no limit changes an answer or a work count:
+/// only speed. Nothing is evicted inside a pass, so a lookup costs one map search and one store.
 pub struct Scratch {
-    memo: BTreeMap<(TypeId, u64), Box<dyn Any + Send + Sync>>,
+    memo: BTreeMap<(TypeId, u64), Slot>,
+    limits: Limits,
+    /// Passes ended so far.
+    pass: u64,
+    /// The kept entries' [`Slot::bytes`], summed.
+    bytes: usize,
+}
+
+impl Default for Scratch {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl core::fmt::Debug for Scratch {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("Scratch")
             .field("entries", &self.memo.len())
+            .field("bytes", &self.bytes)
+            .field("pass", &self.pass)
+            .field("limits", &self.limits)
             .finish()
     }
+}
+
+/// How much a [`Scratch`] keeps between passes ([`Scratch::end_pass`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    /// An entry no lookup has hit or kept in this many passes is dropped. 0 drops every entry
+    /// at each pass's end.
+    pub idle_passes: u64,
+    /// After the idle entries go, the least recently used are dropped until the kept bytes
+    /// ([`Scratch::bytes`]) are at most this.
+    pub byte_cap: usize,
+}
+
+impl Limits {
+    /// Eight idle passes and 256 MiB: an edit session's recent rebuilds, well inside a
+    /// desktop's memory.
+    pub const DEFAULT: Self = Self {
+        idle_passes: 8,
+        byte_cap: 256 << 20,
+    };
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// What [`Scratch::end_pass`] dropped.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Trimmed {
+    /// Entries dropped.
+    pub entries: usize,
+    /// Their bytes.
+    pub bytes: usize,
+}
+
+/// The heap bytes a memo input or answer owns beyond its own size, for the byte cap
+/// ([`Limits::byte_cap`]). A payload shared behind an `Arc` with the body it was read from is
+/// the body's and counts as its pointer only.
+pub trait Weigh {
+    /// Bytes owned on the heap.
+    fn heap_bytes(&self) -> usize;
+}
+
+macro_rules! weigh_flat {
+    ($($t:ty),*) => {$(
+        impl Weigh for $t {
+            fn heap_bytes(&self) -> usize {
+                0
+            }
+        }
+    )*};
+}
+weigh_flat!(
+    u8,
+    u16,
+    u32,
+    u64,
+    usize,
+    i32,
+    i64,
+    f64,
+    bool,
+    scx_num::extent3d::Extent3d
+);
+
+impl<T: Weigh> Weigh for Vec<T> {
+    fn heap_bytes(&self) -> usize {
+        self.len() * size_of::<T>() + self.iter().map(Weigh::heap_bytes).sum::<usize>()
+    }
+}
+
+impl<A: Weigh, B: Weigh> Weigh for (A, B) {
+    fn heap_bytes(&self) -> usize {
+        self.0.heap_bytes() + self.1.heap_bytes()
+    }
+}
+
+/// A kept entry with its eviction facts.
+struct Slot {
+    /// The `Entry<K, V>`.
+    entry: Box<dyn Any + Send + Sync>,
+    /// The pass it was last hit or kept in.
+    last: u64,
+    /// The entry's size plus its input's and answer's heap bytes.
+    bytes: usize,
+    /// The entry's type name: the tie-break after the key word, stable across builds (a
+    /// `TypeId`'s order is not).
+    name: &'static str,
 }
 
 /// One kept answer: the full input it was computed from, the answer and the work it charged.
@@ -195,8 +305,8 @@ pub struct Miss<K, V> {
 
 impl<K, V> Miss<K, V>
 where
-    K: PartialEq + Any + Send + Sync,
-    V: Clone + Any + Send + Sync,
+    K: PartialEq + Weigh + Any + Send + Sync,
+    V: Clone + Weigh + Any + Send + Sync,
 {
     /// The input looked up.
     #[must_use]
@@ -207,23 +317,42 @@ where
     /// Keeps `value`, computed from the input with `work` units charged, replacing any entry
     /// of the same type under the same key (a collision).
     pub fn keep(self, scratch: &mut Scratch, value: V, work: u64) {
-        scratch.memo.insert(
-            (TypeId::of::<Entry<K, V>>(), self.key),
-            Box::new(Entry {
+        let bytes = size_of::<Entry<K, V>>() + self.input.heap_bytes() + value.heap_bytes();
+        let slot = Slot {
+            entry: Box::new(Entry {
                 input: self.input,
                 value,
                 work,
             }),
-        );
+            last: scratch.pass,
+            bytes,
+            name: core::any::type_name::<Entry<K, V>>(),
+        };
+        scratch.bytes += bytes;
+        if let Some(old) = scratch
+            .memo
+            .insert((TypeId::of::<Entry<K, V>>(), self.key), slot)
+        {
+            scratch.bytes -= old.bytes;
+        }
     }
 }
 
 impl Scratch {
-    /// An empty memo.
+    /// An empty memo under [`Limits::DEFAULT`].
     #[must_use]
     pub fn new() -> Self {
+        Self::with_limits(Limits::DEFAULT)
+    }
+
+    /// An empty memo under `limits`.
+    #[must_use]
+    pub const fn with_limits(limits: Limits) -> Self {
         Self {
             memo: BTreeMap::new(),
+            limits,
+            pass: 0,
+            bytes: 0,
         }
     }
 
@@ -233,25 +362,71 @@ impl Scratch {
     /// equal to itself (a NaN) never hits.
     pub fn memo<K, V>(&mut self, key: u64, input: K) -> Memo<K, V>
     where
-        K: PartialEq + Any + Send + Sync,
-        V: Clone + Any + Send + Sync,
+        K: PartialEq + Weigh + Any + Send + Sync,
+        V: Clone + Weigh + Any + Send + Sync,
     {
+        let pass = self.pass;
         let found = self
             .memo
-            .get(&(TypeId::of::<Entry<K, V>>(), key))
-            .and_then(|b| b.downcast_ref::<Entry<K, V>>())
-            .filter(|e| e.input == input);
+            .get_mut(&(TypeId::of::<Entry<K, V>>(), key))
+            .and_then(|slot| {
+                let e = slot.entry.downcast_ref::<Entry<K, V>>()?;
+                (e.input == input).then(|| {
+                    slot.last = pass;
+                    (e.value.clone(), e.work)
+                })
+            });
         match found {
-            Some(e) => Memo::Hit(Hit {
-                value: e.value.clone(),
-                work: e.work,
-            }),
+            Some((value, work)) => Memo::Hit(Hit { value, work }),
             None => Memo::Miss(Miss {
                 key,
                 input,
                 value: core::marker::PhantomData,
             }),
         }
+    }
+
+    /// Ends a pass (a rebuild): drops the entries idle for [`Limits::idle_passes`] passes,
+    /// then the least recently used, ties in key order (the key word, then the entry's type
+    /// name), until the kept bytes are at most [`Limits::byte_cap`].
+    pub fn end_pass(&mut self) -> Trimmed {
+        let (pass, idle) = (self.pass, self.limits.idle_passes);
+        let mut out = Trimmed::default();
+        self.memo.retain(|_, slot| {
+            let keep = pass - slot.last < idle;
+            if !keep {
+                out.entries += 1;
+                out.bytes += slot.bytes;
+            }
+            keep
+        });
+        self.bytes -= out.bytes;
+        if self.bytes > self.limits.byte_cap {
+            let mut order: Vec<_> = self
+                .memo
+                .iter()
+                .map(|(&(t, key), slot)| (slot.last, key, slot.name, t))
+                .collect();
+            order.sort_unstable_by(|a, b| (a.0, a.1, a.2).cmp(&(b.0, b.1, b.2)));
+            for (_, key, _, t) in order {
+                if self.bytes <= self.limits.byte_cap {
+                    break;
+                }
+                if let Some(slot) = self.memo.remove(&(t, key)) {
+                    self.bytes -= slot.bytes;
+                    out.entries += 1;
+                    out.bytes += slot.bytes;
+                }
+            }
+        }
+        self.pass += 1;
+        out
+    }
+
+    /// The limits.
+    #[must_use]
+    pub const fn limits(&self) -> Limits {
+        self.limits
     }
 
     /// The number of entries.
@@ -264,6 +439,19 @@ impl Scratch {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.memo.is_empty()
+    }
+
+    /// The kept entries' bytes: each entry's size plus its input's and answer's
+    /// [`Weigh::heap_bytes`].
+    #[must_use]
+    pub const fn bytes(&self) -> usize {
+        self.bytes
+    }
+
+    /// Passes ended so far.
+    #[must_use]
+    pub const fn passes(&self) -> u64 {
+        self.pass
     }
 }
 
@@ -502,6 +690,50 @@ mod tests {
         // NaN is not equal to itself.
         miss(scratch.memo(8, (0, f64::NAN))).keep(&mut scratch, 0, 0);
         let _ = miss(scratch.memo(8, (0, f64::NAN)));
+    }
+
+    #[test]
+    fn end_pass_drops_idle_then_least_recent_in_key_order() {
+        fn keep(s: &mut Scratch, key: u64, input: Vec<u8>) {
+            if let Memo::Miss(m) = s.memo::<Vec<u8>, u64>(key, input) {
+                m.keep(s, key, 1);
+            }
+        }
+        fn hit(s: &mut Scratch, key: u64, input: Vec<u8>) -> bool {
+            matches!(s.memo::<Vec<u8>, u64>(key, input), Memo::Hit(_))
+        }
+        let entry = size_of::<Entry<Vec<u8>, u64>>();
+        let mut s = Scratch::with_limits(Limits {
+            idle_passes: 2,
+            byte_cap: 3 * (entry + 4),
+        });
+        for k in [3, 1, 2, 4] {
+            keep(&mut s, k, vec![0; 4]);
+        }
+        assert_eq!(s.bytes(), 4 * (entry + 4));
+        // Over the cap by one entry, all used in pass 0: the lowest key goes.
+        let t = s.end_pass();
+        assert_eq!((t.entries, t.bytes), (1, entry + 4));
+        assert!(!hit(&mut s, 1, vec![0; 4]));
+        assert_eq!(s.len(), 3);
+        // Pass 1 hits key 4 only; at the end of pass 2, 2 and 3 (last used in pass 0) are idle.
+        assert!(hit(&mut s, 4, vec![0; 4]));
+        assert_eq!(s.end_pass(), Trimmed::default());
+        let t = s.end_pass();
+        assert_eq!(t.entries, 2);
+        assert_eq!(s.len(), 1);
+        assert_eq!(s.bytes(), entry + 4);
+        assert!(hit(&mut s, 4, vec![0; 4]));
+        // Replacing an entry keeps the byte sum right; a zero cap empties the scratch.
+        keep(&mut s, 4, vec![1; 9]);
+        assert_eq!(s.bytes(), entry + 9);
+        let mut z = Scratch::with_limits(Limits {
+            idle_passes: u64::MAX,
+            byte_cap: 0,
+        });
+        keep(&mut z, 5, vec![0; 2]);
+        assert_eq!(z.end_pass().entries, 1);
+        assert_eq!((z.len(), z.bytes(), z.passes()), (0, 0, 1));
     }
 
     #[test]

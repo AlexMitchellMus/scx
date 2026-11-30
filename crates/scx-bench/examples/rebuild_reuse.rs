@@ -23,12 +23,13 @@ use scx_brep::op::Scratch;
 
 fn row(name: &str, p: &Pass, kept: usize) {
     println!(
-        "| {name} | {} | {} | {} | {} | {} | {} | {} | {:.2} | {:.3} | {:.3} | {:.2} |",
+        "| {name} | {} | {} | {} | {} | {} | {} | {} | {} | {:.2} | {:.3} | {:.3} | {:.2} |",
         p.faces,
         p.mass.new,
         p.tight.new,
         p.contract.new,
         kept,
+        p.bytes,
         p.mass.work,
         if p.contract.work == 0 {
             "-".to_owned()
@@ -47,13 +48,14 @@ fn main() {
     // Warm the code paths once on a throwaway scratch, so pass A is not first-touch.
     rebuild(history::BASE, &mut Scratch::new(), false);
     println!(
-        "| Pass | Faces | Mass new | Tight new | Contract new | Kept | Mass work | Tight / contract work | Boolean ms | Mass ms | Tight ms | Contract ms |"
+        "| Pass | Faces | Mass new | Tight new | Contract new | Kept | Kept bytes | Mass work | Tight / contract work | Boolean ms | Mass ms | Tight ms | Contract ms |"
     );
-    println!("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
+    println!("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
     let mut scratch = Scratch::new();
     for (name, p) in passes() {
         let pass = rebuild(p, &mut scratch, work);
         row(name, &pass, pass.len);
+        scratch.end_pass();
     }
     for (name, p) in passes().into_iter().skip(2) {
         let mut fresh = Scratch::new();
