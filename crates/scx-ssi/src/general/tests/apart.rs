@@ -231,8 +231,11 @@ fn touching_and_crossing_pairs_are_never_dropped() {
                     .collect(),
                 out => panic!("{name} at {g} was dropped or not refused: {out:?}"),
             };
+            // A tangent answer's points are evaluations of the net side (row SM6b), within
+            // their rounding of its box.
+            let slack = 8.0 * f64::EPSILON * within.max_length();
             for p in at {
-                assert!(within.contains_point(p, 0.0), "{name} at {g}: {p:?}");
+                assert!(within.contains_point(p, slack), "{name} at {g}: {p:?}");
             }
         }
     }
@@ -240,16 +243,18 @@ fn touching_and_crossing_pairs_are_never_dropped() {
 
 #[test]
 fn a_refusal_at_a_touch_names_the_touch() {
-    // Sphere and plane tangent at the pole (0, 0, 3): the pair that survives down to the
-    // resolution is the one holding it.
+    // Sphere and plane tangent at the pole (0, 0, 3): the field path's valley along the
+    // pole's row has no length in space, a touch answered at the pole (row SM6b; it was
+    // refused at the pair holding it before).
     let (a, b) = (sphere([0.0; 3], 3.0), plane_z(3.0));
-    let Err(SsiError::Unresolved { at, size }) = run(&a, &b) else {
-        panic!("not refused")
+    let t = run(&a, &b).unwrap_or_else(|e| panic!("{e:?}"));
+    let [touch] = t.touches.as_slice() else {
+        panic!("{t:?}")
     };
-    // Within the coincidence of the plane: the sphere's disc of radius sqrt(2 R tol).
+    assert!(t.branches.is_empty(), "{t:?}");
     assert!(
-        (at - Point3::new(0.0, 0.0, 3.0)).length() <= size.mm() + 2.0 * (6.0 * TOL).sqrt(),
-        "{at:?} {size:?}"
+        (touch.point - Point3::new(0.0, 0.0, 3.0)).length() <= 1e-6,
+        "{t:?}"
     );
     // Two NURBS spheres touching at (1, 0, 0) (as analytic spheres the field path answers
     // the touch: `the_sm0_truths_decide_spheres_and_parallel_cylinders`).
@@ -594,9 +599,30 @@ fn the_sm0_truths_decide_spheres_and_parallel_cylinders() {
         } else if crossing {
             assert!(kept(&a, &b) > 0, "cylinders at {e}");
         } else {
+            // Tangent along the line (1, 0, z): a tangent branch along it, its whole length
+            // (row SM6b; refused before).
+            let t = out.unwrap_or_else(|err| panic!("cylinders at {e}: {err:?}"));
             assert!(
-                matches!(out, Err(SsiError::Unresolved { .. })),
-                "cylinders at {e}: {out:?}"
+                !t.branches.is_empty() && t.touches.is_empty(),
+                "cylinders at {e}"
+            );
+            let mut span = (f64::MAX, f64::MIN);
+            for b in &t.branches {
+                assert_eq!(
+                    b.contact,
+                    crate::analytic::Contact::Tangent,
+                    "cylinders at {e}"
+                );
+                let claim = b.certificate.to_intersection.mm();
+                for &[x, y, z] in b.curve.points() {
+                    let off = scx_num::fmath::hypot(x - 1.0, y);
+                    assert!(off <= claim, "cylinders at {e}: {off} past {claim}");
+                    span = (span.0.min(z), span.1.max(z));
+                }
+            }
+            assert!(
+                span.0 <= -4.0 + 1e-9 && span.1 >= 4.0 - 1e-9,
+                "cylinders at {e}: {span:?}"
             );
         }
     }
