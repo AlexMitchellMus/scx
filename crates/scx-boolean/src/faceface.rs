@@ -1000,7 +1000,7 @@ impl Found {
     /// (the march's, beside a node) is refused `Uncertified`: the edge is written with no
     /// accuracy, and with the whole zone as the bar the later stages built wrong or
     /// undecided bodies (73 §25.2, §27).
-    fn traced(t: Traced, res: Resolution) -> Result<Self, SsiError> {
+    fn traced(t: Traced, res: Resolution, seams: [[Option<f64>; 2]; 2]) -> Result<Self, SsiError> {
         let tol = res.approx();
         let mut arcs: Vec<Arc3> = Vec::with_capacity(t.branches.len());
         for b in t.branches {
@@ -1025,6 +1025,10 @@ impl Found {
             let at = |t: f64| b.curve.point(t, Approach::Above).ok();
             // Both ends on the boxes' rims at one point: the rim there is a periodic box's
             // seam (the box is one period), which the curve crosses; in space it is a loop.
+            let rims = match b.ends {
+                Ends::Open { start, end } => [start, end].map(|e| matches!(e, End::Rim(_))),
+                Ends::Closed => [false, false],
+            };
             let (ends, closed) = match b.ends {
                 Ends::Open {
                     start: End::Rim(_),
@@ -1042,6 +1046,7 @@ impl Found {
                 pcurves: [pa, pb].map(|p| nurbs2(p).filter(|n| n.domain() == d)),
                 contact: b.contact,
                 ends,
+                rims,
                 closed,
             });
         }
@@ -1081,7 +1086,52 @@ impl Found {
                 pcurves,
                 contact: a.contact,
                 ends: [a.ends[0], b.ends[1]],
+                rims: [a.rims[0], b.rims[1]],
                 closed: false,
+            };
+            let (lo, hi) = (i.min(j), i.max(j));
+            arcs.remove(hi);
+            arcs.remove(lo);
+            arcs.insert(lo, merged);
+        }
+        // An arc leaving across a rim where another comes back in: the rim is a periodic
+        // box's seam (the box is one period), which the curve crosses, on a face whose own
+        // boundary has no edge there (a seam a Boolean dropped). In space it is one curve,
+        // joined as at a seam node; its pcurves join where they meet in uv a whole number
+        // of periods apart (75 §13.85d).
+        while let Some((i, j, shift)) = rim_join(&arcs, seams, tol.mm()) {
+            let (Some(a), Some(b)) = (arcs.get(i), arcs.get(j)) else {
+                break;
+            };
+            let Some(curve) = joined(&a.curve, &b.curve) else {
+                break;
+            };
+            let [pa, pb] = &a.pcurves;
+            let [qa, qb] = &b.pcurves;
+            let [sa, sb] = shift;
+            let pcurves = [(pa, qa, sa), (pb, qb, sb)].map(|pq| match pq {
+                (Some(p), Some(q), d) => joined_on(p, &moved(q, d)?),
+                _ => None,
+            });
+            let d = curve.domain();
+            let at = |t: f64| curve.point(t, Approach::Above).ok();
+            let closed =
+                matches!((at(d.min()), at(d.max())), (Some(p), Some(q)) if dist(p, q) <= tol.mm());
+            let merged = Arc3 {
+                curve,
+                pcurves,
+                contact: a.contact,
+                ends: if closed {
+                    [None, None]
+                } else {
+                    [a.ends[0], b.ends[1]]
+                },
+                rims: if closed {
+                    [false, false]
+                } else {
+                    [a.rims[0], b.rims[1]]
+                },
+                closed,
             };
             let (lo, hi) = (i.min(j), i.max(j));
             arcs.remove(hi);
@@ -1160,7 +1210,83 @@ struct Arc3 {
     pcurves: [Option<NurbsCurve<2>>; 2],
     contact: Contact,
     ends: [Option<usize>; 2],
+    /// Whether it starts, and ends, across a rim.
+    rims: [bool; 2],
     closed: bool,
+}
+
+/// The first arc `i` ending across a rim where arc `j` starts across one at the same point
+/// (within `tol` in space), with each side's pcurve of `j` to be moved by the whole periods
+/// of `seams` (each side's periods, where its box spans one and its face keeps no seam
+/// edge) that bring its start to `i`'s end. `None` when no two arcs meet so, or a side's
+/// pcurves stand apart by other than whole periods (a bounded NURBS face's rims, which its
+/// kept seam edge cuts at instead).
+fn rim_join(
+    arcs: &[Arc3],
+    seams: [[Option<f64>; 2]; 2],
+    tol: f64,
+) -> Option<(usize, usize, [Point2; 2])> {
+    let end = |a: &Arc3, last: bool| {
+        let d = a.curve.domain();
+        a.curve
+            .point(if last { d.max() } else { d.min() }, Approach::Above)
+            .ok()
+    };
+    let uv = |n: &NurbsCurve<2>, last: bool| {
+        let d = n.domain();
+        n.point(if last { d.max() } else { d.min() }, Approach::Above)
+            .ok()
+    };
+    for (i, a) in arcs.iter().enumerate() {
+        if a.closed || !a.rims[1] {
+            continue;
+        }
+        let Some(p) = end(a, true) else { continue };
+        for (j, b) in arcs.iter().enumerate() {
+            if i == j || b.closed || !b.rims[0] {
+                continue;
+            }
+            if !end(b, false).is_some_and(|q| dist(p, q) <= tol) {
+                continue;
+            }
+            let mut shift = [Point2::new(0.0, 0.0); 2];
+            let mut whole = true;
+            for ((sh, [pu, pv]), (pc, qc)) in shift
+                .iter_mut()
+                .zip(seams)
+                .zip(a.pcurves.iter().zip(&b.pcurves))
+            {
+                let (Some(pc), Some(qc)) = (pc, qc) else {
+                    continue;
+                };
+                let (Some([eu, ev]), Some([su, sv])) = (uv(pc, true), uv(qc, false)) else {
+                    whole = false;
+                    break;
+                };
+                let k = |g: f64, per: Option<f64>| per.map_or(0.0, |per| (g / per).round() * per);
+                *sh = Point2::new(k(eu - su, pu), k(ev - sv, pv));
+                whole &= uv_meet([eu, ev], [su + sh.x, sv + sh.y]);
+            }
+            if whole {
+                return Some((i, j, shift));
+            }
+        }
+    }
+    None
+}
+
+/// The pcurve `n` moved by `d` in uv.
+fn moved(n: &NurbsCurve<2>, d: Point2) -> Option<NurbsCurve<2>> {
+    if d.x == 0.0 && d.y == 0.0 {
+        return Some(n.clone());
+    }
+    let kv = KnotVector::new(n.degree(), n.knots().to_vec()).ok()?;
+    let points = n
+        .points()
+        .iter()
+        .map(|&[u, v]| [u + d.x, v + d.y])
+        .collect();
+    NurbsCurve::new(kv, points, n.weights().map(<[f64]>::to_vec)).ok()
 }
 
 /// Whether a node splits a branch only for one surface's uv (a seam, a pole), so the arcs
@@ -1190,6 +1316,29 @@ fn one_period(s: &Surface, uv: Extent2d) -> Extent2d {
     };
     let (u, v) = (axis(d.u, uv.x_interval()), axis(d.v, uv.y_interval()));
     Extent2d::from_bounds(u.min(), v.min(), u.max(), v.max()).unwrap_or(uv)
+}
+
+/// Each direction's period where the box `uv` spans one whole period of `face`'s surface
+/// and the face has no seam edge (no edge it uses twice): a face a Boolean made, whose
+/// seam was dropped, so that the curve crosses the seam at no point of the face's boundary.
+/// None for a face that keeps its seam, whose edge there cuts the curve as any edge does.
+fn seams(face: Face<'_>, uv: Extent2d) -> [Option<f64>; 2] {
+    let mut edges: Vec<EdgeId> = face
+        .loops()
+        .flat_map(|l| l.uses().map(|u| u.record().edge))
+        .collect();
+    let n = edges.len();
+    edges.sort_unstable();
+    edges.dedup();
+    if edges.len() != n {
+        return [None, None];
+    }
+    let d = face.surface().domain();
+    let axis = |dom: ParamDomain, e: Extent1d| match dom {
+        ParamDomain::Periodic { period, .. } if e.length() >= period => Some(period),
+        _ => None,
+    };
+    [axis(d.u, uv.x_interval()), axis(d.v, uv.y_interval())]
 }
 
 /// Stage 4 over the stages before it. A branch point of a pair (where its curves cross, the
@@ -1299,33 +1448,35 @@ fn pairs(
                 ))?;
                 apart(sa, xa, sb, xb, reach, budget)
             };
-        let found_here =
-            if let Closed::Solved(answer) = analytic::intersect(sa, &ua, sb, &ub, acc, res) {
-                match Found::closed(answer) {
-                    Some(f) => f,
-                    // A kind of answer this stage does not read yet: refused at the first
-                    // region `apart` could not clear.
-                    None => match undecided(budget)? {
-                        Some(x) => {
-                            let cause = SsiError::Unresolved {
-                                at: x.mid(),
-                                size: Length::from_mm(x.max_length()),
-                            };
-                            return Err(BooleanError::of_ssi(cause, fa, fb, kinds));
-                        }
-                        None => continue,
-                    },
-                }
-            } else {
-                if undecided(budget)?.is_none() {
-                    continue;
-                }
-                let (wa, wb) = (one_period(sa, ua), one_period(sb, ub));
-                let within = res.approx();
-                let traced = general::intersect(sa, &wa, sb, &wb, acc, res, within, budget, stop)
-                    .map_err(|e| BooleanError::of_ssi(e, fa, fb, kinds))?;
-                Found::traced(traced, res).map_err(|e| BooleanError::of_ssi(e, fa, fb, kinds))?
-            };
+        let found_here = if let Closed::Solved(answer) =
+            analytic::intersect(sa, &ua, sb, &ub, acc, res)
+        {
+            match Found::closed(answer) {
+                Some(f) => f,
+                // A kind of answer this stage does not read yet: refused at the first
+                // region `apart` could not clear.
+                None => match undecided(budget)? {
+                    Some(x) => {
+                        let cause = SsiError::Unresolved {
+                            at: x.mid(),
+                            size: Length::from_mm(x.max_length()),
+                        };
+                        return Err(BooleanError::of_ssi(cause, fa, fb, kinds));
+                    }
+                    None => continue,
+                },
+            }
+        } else {
+            if undecided(budget)?.is_none() {
+                continue;
+            }
+            let (wa, wb) = (one_period(sa, ua), one_period(sb, ub));
+            let seams = [seams(face_a, wa), seams(face_b, wb)];
+            let within = res.approx();
+            let traced = general::intersect(sa, &wa, sb, &wb, acc, res, within, budget, stop)
+                .map_err(|e| BooleanError::of_ssi(e, fa, fb, kinds))?;
+            Found::traced(traced, res, seams).map_err(|e| BooleanError::of_ssi(e, fa, fb, kinds))?
+        };
         let worst = if pa.accuracy >= pb.accuracy {
             pa.accuracy
         } else {
