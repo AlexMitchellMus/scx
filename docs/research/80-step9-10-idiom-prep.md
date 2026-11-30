@@ -3363,3 +3363,65 @@ The scx-record dev-dependency was added for the bytes check. No test was removed
 - The held cap, where a support's next edge leans over the round (#15437). The cap plane must then be trimmed by that edge's face.
 - A concave AtSmooth cap is built by the same code but untested.
 - A smooth end whose rail leaves before the cap (`CapShort`) is the overflow's (BL16).
+
+## BL11 as built (11-30)
+
+**What landed.** A corner where rounds of both convexities meet (`CornerKind::Mixed`, and `Meet { bend: None }` for three blended edges of mixed bend) is now `CornerRoute::Built(CornerEvent::Mixed)`. Before, it was `ViaSetback { why: MixedConvexity, fallback: Some(ConcaveFirst) }`, refused as BL14d. `blend_with` builds such a corner in two passes. Pass 1 blends every concave chain of the asks on the body. Pass 2 blends the rest on pass 1's body. Edge ids survive pass 1, so pass 2 takes the same ids. Each pass's corners are of one convexity, and each is built by the existing BL8/BL9/BL10 code:
+
+- the concave fillet ends `OnEndFace` on the top face;
+- the convex round now runs into the fillet's tangent arc, so it ends `AtSmooth` and gets the BL10 plane cap square to its edge at x = 5 + r.
+
+The changes are the two passes' changes composed with `Changes::then`. The work is the sum of both passes. Each `MadeFace` is renamed back to the chain and ask of the asked plan, sorted by chain. A blend with no mixed corner runs the same single pass as before (`once`), and its work is unchanged.
+
+**Truth** (crates/scx-blend/tests/corner.rs). Both cases use an L prism of height h = 4.
+
+- `a_mixed_corner_is_built_concave_first` (replaces `a_mixed_corner_names_concave_first`; see below). This is the old 3×2, the L notch: the concave inside edge plus one convex top edge, with the third edge convex and not asked. For r ∈ {0.5, 1, 2}:
+  - volume = V0 + (1 − π/4) r² h − (1 − π/4) r² (5 − r);
+  - vertices on the closed-form patch boundaries: the fillet's tangent point (5, 5 + r, h); the round's rails ending on the cap plane at (5 + r, 5, h − r) and (5 + r, 5 − r, h); the rails' outer ends at x = 10;
+  - one cap plane at x = 5 + r with normal along x;
+  - `Class::Solid` and the contract;
+  - bit-equal `scx_record` bytes on a second run;
+  - two `MadeFace`s, both naming ask 0 and the two asked edges.
+- `a_concave_edge_between_two_asked_convex_edges_is_built_concave_first`: the concave edge and both top edges, as two asks. For r ∈ {0.5, 1}: volume = V0 + (1 − π/4) r² h − 2 (1 − π/4) r² (5 − r); Solid and bytes as above; the faces name asks [0, 1, 1].
+
+The outer-end vertices sit within the resolution of x = 10 (3.6e-7 at r = 0.5), not on it. That is the existing `OnEndFace` cut, not this row. The vertex check uses the document resolution.
+
+**Removed test, on purpose.** `a_mixed_corner_names_concave_first` asserted that the L-prism Mixed corner routes to `ViaSetback { MixedConvexity, ConcaveFirst { [inside], [top] } }` and that the blend is refused with row BL14d. Both assertions are now false by design. Its corner-kind assertion (`CornerKind::Mixed`) is kept in the replacement, which asserts `Built(Mixed)` and builds the body.
+
+**Decisions.**
+
+1. *Concave first in two passes, rather than the pin's mixed patches.* The pin's `blend_corner/mixed.rs` builds two Coons patches in R⁴ for the case where the rails cross (the peg, #2360), and one Coons patch for the old 3×2.
+   - For: every face is a closed form already proven (cylinder, plane cap), and the volume is exact. Nothing new is fitted. The order is decided up front from the plan's bends, so there is no refuse-and-retry. Rounding fills before rounds at a mixed vertex is common rolling-ball practice in the blending literature (Várady et al.'s survey of vertex blends). I recalled this rather than re-reading it for this row.
+   - Against: the convex round ends on a plane cap, a G0 step at the cap, where the pin's patch blends smoothly into the fillet. The two-pass body also costs a second plan.
+   - Adversarial check: is the cap wrong rather than just different? The 3×2's unasked third edge stays sharp, so the corner is not G1 in either kernel. The cap is the closed form of "round ends at a smooth vertex" (BL10), and the volume matches the hand formula exactly. The smooth wrap is reached by asking the fillet's tangent arc too; see Open.
+2. *Split per chain by the plan's bend, keeping each ask's size and section.* An ask that holds both bends becomes one ask per pass. `MadeFace::ask` still names the original ask, so callers see one blend.
+   - Against: a caller that relied on `Changes` from one draft now gets a composed `Changes`. `Changes::then` is the kernel's own composition, so this is its contract.
+3. *A second pass that meets a mixed corner again is `ViaSetback { Mixed, MixedConvexity }`, not a loop.* That cannot happen with one concave and one convex part, but the guard keeps it total.
+4. `Fallback::ConcaveFirst` is no longer produced by `classify`. It stays in the public API for now: removing it and the `fallback` field touches about 40 asserts shared with parallel rows (see Open).
+
+**Work** (budget units, L prism, r = 1, inside + top; throwaway count, not committed):
+
+| case | before | after |
+| --- | --- | --- |
+| no mixed corner (every existing test) | n | n (same code path; one scan of the routes) |
+| L notch 3×2 | refused BL14d (plan only) | 627 = first plan 310 + pass 1 179 + pass 2 138 |
+| same, as two caller calls | — | 317 |
+
+Wall time is 26.6 ms against 12.9 ms for the two calls by hand. The first plan, which is needed to see the mixed corner and the bends, is about half the work and is thrown away. Reusing its concave chains for pass 1 is Open.
+
+**Sources.** The pin's `blend_corner/mixed.rs` and the fork_cae8618/issue_1475 3×2 were read as references, and research 76's census for the cases. The concave-first order is the general blending-literature practice, recalled rather than re-read. No other kernel's code or docs were read for this sub-step, which reuses closed forms already built (BL9, BL10). No code was copied.
+
+**Check tails:**
+- fmt clean;
+- `cargo clippy -p scx-blend --all-targets -- -D warnings`: clean;
+- `cargo nextest run -p scx-blend`: 96 tests run, 96 passed, 1 skipped;
+- `xtask lint`: passed.
+
+Difftest was not run, because scx-blend is not compared. The difftest's scx-blend use (t_slice7) blends single edges only.
+
+**Open.**
+
+- The smooth wrap with three blended edges: pass 2 asking line + tangent arc + line as one chain gives the torus (major radius rc + rv, minor rv). It fails at finish with `UseEndOffVertex`. At a Plain join between a line run and an arc run, the smooth seam edge between the wall and the fillet is not re-ended to the rails' common end. That is an insert fix, and it would let a caller (or an automatic "wrap" option) ask for the G1 corner.
+- The peg (rails cross; 76's `MIXED_CORNER_RAILS_CROSS`): a convex and a concave round continuing each other G1. It goes through the same two passes. Pass 1's fillet then ends at a smooth vertex of the other convexity, which is untested here and refuses by its own pass's name if not built.
+- Reusing the first plan's concave chains for pass 1, to drop about half the work.
+- Removing `Fallback`, and `ViaSetback.fallback` (always `None` now), in a cleanup once parallel blend rows have merged.

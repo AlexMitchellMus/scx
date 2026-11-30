@@ -10,10 +10,12 @@
 //! rounds meeting on one sharp edge (a mitre: the two cylinders meet on their bisector plane,
 //! in one ellipse), and three equal plane rounds of one convexity meeting at a vertex of
 //! three edges (a ball: the sphere of the same radius about the point the three axes meet,
-//! the zero-setback case). A corner the vertex blend fills (row `BL14d`) is
-//! [`CornerRoute::ViaSetback`], with why it cannot take a closed form ([`SetbackWhy`]); a
-//! mixed-convexity corner names the concave-first order the fill falls back on
-//! ([`Fallback::ConcaveFirst`]). A corner another row builds without a setback is
+//! the zero-setback case), and a corner where rounds of both convexities meet, built in two
+//! passes, the concave rounds first and the convex ones on that body (row `BL11`: each
+//! pass's corners are of one convexity, and the convex round ends on the fillet's tangent
+//! line, an end or a smooth end the passes build in closed form). A corner the vertex blend
+//! fills (row `BL14d`) is [`CornerRoute::ViaSetback`], with why it cannot take a closed form
+//! ([`SetbackWhy`]). A corner another row builds without a setback is
 //! [`CornerRoute::Unsupported`] with that row (`BL10`: ends that run out, and smooth ends
 //! other than the plane round along a line, whose plane cap is built here; `BL12`: a cliff;
 //! `BL15`: a chord's or a chamfer's mitre or facet). A corner where a
@@ -80,7 +82,7 @@ pub enum CornerEvent {
     Turn(TurnKind),
     /// Three equal rounds of one convexity meet: a ball.
     Ball,
-    /// Rounds of both convexities meet.
+    /// Rounds of both convexities meet: built concave first (row `BL11`).
     Mixed,
     /// Rounds meet where no closed form takes them: the vertex blend's.
     Setback,
@@ -265,19 +267,9 @@ pub fn classify(
         CornerKind::Turn => closed(CornerEvent::Turn(TurnKind::Mitre), 1),
         CornerKind::Meet { bend: Some(_) } if blended.len() == 3 => closed(CornerEvent::Ball, 0),
         CornerKind::Meet { bend: Some(_) } => via(CornerEvent::Setback, SetbackWhy::Crowded),
+        // concave rounds first, then the convex ones on that body (row BL11)
         CornerKind::Mixed | CornerKind::Meet { bend: None } => {
-            let (mut concave, mut convex) = (Vec::new(), Vec::new());
-            for &e in blended {
-                match bend_of(plan, e) {
-                    Some(Bend::Concave) => concave.push(e),
-                    _ => convex.push(e),
-                }
-            }
-            CornerRoute::ViaSetback {
-                event: CornerEvent::Mixed,
-                why: SetbackWhy::MixedConvexity,
-                fallback: Some(Fallback::ConcaveFirst { concave, convex }),
-            }
+            CornerRoute::Built(CornerEvent::Mixed)
         }
     }
 }

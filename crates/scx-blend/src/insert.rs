@@ -13,7 +13,8 @@
 //! or [`CornerKind::End`] ([`EndKind::OnEndFace`] at a vertex of three edges: the round is cut
 //! by the end face), and the closed-form plane corners of row `BL9` ([`crate::classify`]): a
 //! turn of two equal line rounds between planes meets in a mitre on their bisector plane, and
-//! three equal line rounds between planes meet on a ball. Everything else is refused by name
+//! three equal line rounds between planes meet on a ball. A corner of both convexities
+//! (`BL11`) is two such blends, the concave rounds first ([`blend_with`]). Everything else is refused by name
 //! before the draft is written, with the row that builds it ([`InsertError::row`]): a corner
 //! routed to the vertex blend (`BL14d`), an end that runs out or a smooth end with no
 //! plane cap (`BL10`), a cliff (`BL12`), an overflow (`BL16`), a corner of another section or size (`BL17`), a NURBS
@@ -55,7 +56,7 @@ use std::sync::Arc;
 
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{
-    Brep, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, FinishCause,
+    Brep, Changes, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, FinishCause,
     LineageError, LoopRecord, Origin, TableFull, UseGeom, VertexId, VertexRecord,
 };
 use scx_curve::{Curve, Curve2, Line};
@@ -75,9 +76,9 @@ use scx_surface::pcurve_of;
 use crate::corner::{self, Cap, CornerFace};
 use crate::overflow::{OverflowPlan, RollWhy, plan_overflow};
 use crate::{
-    BlendAsk, BlendFace, BlendOptions, CornerError, CornerEvent, CornerKind, CornerRoute, EndKind,
-    FaceEnd, GeomError, JoinKind, Overflow, Plan, PlanError, Rib, SetbackWhy, classify, faces,
-    plan,
+    Bend, BlendAsk, BlendFace, BlendOptions, CornerError, CornerEvent, CornerKind, CornerRoute,
+    EndKind, FaceEnd, GeomError, JoinKind, Overflow, Plan, PlanError, Rib, SetbackWhy, classify,
+    faces, plan,
 };
 
 const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
@@ -406,6 +407,13 @@ pub fn blend(body: &Brep, asks: &[BlendAsk], cx: &mut Cx<'_>) -> Result<Blended,
 /// Every refusal is decided before the draft is written. The work is the plan's and the
 /// faces', plus one unit per face inserted.
 ///
+/// Where rounds of both convexities meet ([`CornerEvent::Mixed`], row `BL11`) the blend is
+/// two passes: the concave edges of `asks` on `body`, then the convex ones on that body, each
+/// pass's corners of one convexity; the changes are the two passes' composed
+/// ([`Changes::then`]), and each [`MadeFace`] names the chain and the ask of the plan of
+/// `asks` on `body`. A pass refuses as one blend does; a second pass that meets a mixed
+/// corner again is [`InsertError::ViaSetback`].
+///
 /// # Errors
 ///
 /// - [`InsertError::OtherDocument`] for a body under another resolution than `cx.doc`'s.
@@ -431,30 +439,134 @@ pub fn blend_with(
     let tolerance = cx.doc.resolution().approx();
     let mut budget = cx.budget();
     let plan = plan(body, asks, tolerance, &mut budget, cx.stop).map_err(InsertError::Plan)?;
-    let routes: Vec<(VertexId, CornerRoute)> = plan
-        .corners()
+    let routes = route(body, &plan, asks, opts);
+    if !routes
         .iter()
-        .map(|c| (c.vertex(), classify(body, &plan, asks, c, opts)))
-        .collect();
-    refuse_corners(&plan, &routes)?;
+        .any(|(_, r)| *r == CornerRoute::Built(CornerEvent::Mixed))
+    {
+        let (out, changes, made) = once(body, &plan, asks, &routes, opts, &mut budget, cx)?;
+        return Ok(Blended {
+            done: Done::new(out, changes, Report::empty(budget.used())),
+            made,
+        });
+    }
+    // a mixed corner (row BL11): the concave rounds first, then the convex ones on that
+    // body, so each pass's corners are of one convexity; the edges kept their ids
+    let (concave, convex) = split_by_bend(&plan, asks);
+    let mut passes = Vec::with_capacity(2);
+    let mut at = body.clone();
+    for part in [concave, convex] {
+        if part.is_empty() {
+            continue;
+        }
+        let p =
+            crate::plan(&at, &part, tolerance, &mut budget, cx.stop).map_err(InsertError::Plan)?;
+        let r = route(&at, &p, &part, opts);
+        if let Some((vertex, _)) = r
+            .iter()
+            .find(|(_, r)| *r == CornerRoute::Built(CornerEvent::Mixed))
+        {
+            return Err(InsertError::ViaSetback {
+                vertex: *vertex,
+                event: CornerEvent::Mixed,
+                why: SetbackWhy::MixedConvexity,
+            });
+        }
+        let (out, changes, made) = once(&at, &p, &part, &r, opts, &mut budget, cx)?;
+        at = out;
+        passes.push((changes, made));
+    }
+    let mut made = Vec::new();
+    let mut changes: Option<Changes> = None;
+    for (c, m) in passes {
+        changes = Some(match changes {
+            None => c,
+            Some(first) => first.then(c, &at, |o| o),
+        });
+        made.extend(m);
+    }
+    let changes = changes.ok_or(InsertError::Full)?;
+    // name each face by the chain and the ask of the one plan the caller asked
+    for m in &mut made {
+        if let Some((chain, c)) = plan
+            .chains()
+            .iter()
+            .enumerate()
+            .find(|(_, c)| c.chain().links().iter().any(|l| l.edge() == m.edge))
+        {
+            m.chain = chain;
+            m.ask = c.ask();
+        }
+    }
+    made.sort_by_key(|m| m.chain);
+    Ok(Blended {
+        done: Done::new(at, changes, Report::empty(budget.used())),
+        made,
+    })
+}
+
+/// Each planned corner's route ([`classify`]).
+fn route(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+) -> Vec<(VertexId, CornerRoute)> {
+    plan.corners()
+        .iter()
+        .map(|c| (c.vertex(), classify(body, plan, asks, c, opts)))
+        .collect()
+}
+
+/// `asks` split into their concave edges and the rest, each part keeping its ask's size and
+/// section; an ask with no edge in a part is left out of it.
+fn split_by_bend(plan: &Plan, asks: &[BlendAsk]) -> (Vec<BlendAsk>, Vec<BlendAsk>) {
+    let (mut concave, mut convex) = (Vec::new(), Vec::new());
+    for (i, ask) in asks.iter().enumerate() {
+        let (mut cc, mut cx) = (Vec::new(), Vec::new());
+        for c in plan.chains().iter().filter(|c| c.ask() == i) {
+            let to = if c.bend() == Bend::Concave {
+                &mut cc
+            } else {
+                &mut cx
+            };
+            to.extend(c.chain().links().iter().map(crate::chain::Link::edge));
+        }
+        for (edges, to) in [(cc, &mut concave), (cx, &mut convex)] {
+            if !edges.is_empty() {
+                to.push(BlendAsk {
+                    edges,
+                    size: ask.size,
+                    section: ask.section,
+                });
+            }
+        }
+    }
+    (concave, convex)
+}
+
+/// One pass of [`blend_with`]: `plan`'s chains inserted into one draft of `body`.
+fn once(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    routes: &[(VertexId, CornerRoute)],
+    opts: &BlendOptions,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<(Brep, Changes, Vec<MadeFace>), InsertError> {
+    let tolerance = cx.doc.resolution().approx();
+    refuse_corners(plan, routes)?;
     let res = Resolution::new(tolerance * 2.0).ok_or(InsertError::Full)?;
-    let rolls = plan_overflow(body, &plan, asks, tolerance.mm(), res, &mut budget, cx.stop)?;
+    let rolls = plan_overflow(body, plan, asks, tolerance.mm(), res, budget, cx.stop)?;
     let mut all = Vec::with_capacity(plan.chains().len());
     for chain in 0..plan.chains().len() {
         let got = match rolls.roll(chain) {
             Some(roll) => vec![roll.face().clone()],
-            None => faces(
-                body,
-                &plan,
-                chain,
-                tolerance,
-                opts.fit,
-                &mut budget,
-                cx.stop,
-            )
-            .map_err(|cause| InsertError::Geom { chain, cause })?,
+            None => faces(body, plan, chain, tolerance, opts.fit, budget, cx.stop)
+                .map_err(|cause| InsertError::Geom { chain, cause })?,
         };
-        refuse_ends(&plan, &routes, chain, &got)?;
+        refuse_ends(plan, routes, chain, &got)?;
         all.push(got);
     }
     // corners after every chain's rails (04, BL8c Q3): each solved from all its rounds
@@ -469,7 +581,7 @@ pub fn blend_with(
     }
     let reach = 4.0 * tol + bound;
     let mut extra = Vec::new();
-    for (v, route) in &routes {
+    for (v, route) in routes {
         let solve = |cause| InsertError::CornerSolve { vertex: *v, cause };
         match route {
             CornerRoute::Built(CornerEvent::Turn(_)) => {
@@ -485,7 +597,7 @@ pub fn blend_with(
     }
     // each smooth vertex's cap (row BL10), read off the body
     let mut caps = Vec::new();
-    for (c, (v, route)) in plan.corners().iter().zip(&routes) {
+    for (c, (v, route)) in plan.corners().iter().zip(routes) {
         if let CornerRoute::Built(CornerEvent::End(EndKind::AtSmooth { .. })) = route {
             let refused = InsertError::Corner {
                 vertex: *v,
@@ -495,14 +607,14 @@ pub fn blend_with(
                 return Err(refused);
             };
             budget.charge(1)?;
-            caps.push(corner::cap(body, &plan, *v, *e).ok_or(refused)?);
+            caps.push(corner::cap(body, plan, *v, *e).ok_or(refused)?);
         }
     }
     let mut draft = body.edit();
     let mut made = Vec::new();
     let mut ins = Insert {
         draft: &mut draft,
-        plan: &plan,
+        plan,
         rolls: &rolls,
         reach,
         res,
@@ -510,15 +622,12 @@ pub fn blend_with(
         verts: Vec::new(),
         ribs: Vec::new(),
     };
-    ins.all(&all, &extra, tol, &mut budget, &mut made)?;
+    ins.all(&all, &extra, tol, budget, &mut made)?;
     cx.stop.check()?;
     let (out, changes) = draft
         .finish(cx.doc)
         .map_err(|u| InsertError::Finish(Box::new(u.cause)))?;
-    Ok(Blended {
-        done: Done::new(out, changes, Report::empty(budget.used())),
-        made,
-    })
+    Ok((out, changes, made))
 }
 
 /// Refuses each corner not routed to a builder here ([`classify`]); the overflows are
