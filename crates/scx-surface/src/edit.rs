@@ -377,12 +377,18 @@ impl Torus {
     /// As [`Cylinder::transformed`].
     pub fn transformed(&self, a: &Affine) -> Result<(Self, UvMap)> {
         let (frame, sense, k) = similarity(self.frame(), a)?;
-        let t = Self::new(
-            frame,
-            length(k * self.major().mm()),
-            length(k * self.minor().mm()),
-            compose(self.sense(), sense),
-        )?;
+        let sense = compose(self.sense(), sense);
+        // A horn torus stays a horn torus: equal radii scale to equal radii.
+        let t = if self.pole().is_some() {
+            Self::horn(frame, length(k * self.major().mm()), sense)?
+        } else {
+            Self::new(
+                frame,
+                length(k * self.major().mm()),
+                length(k * self.minor().mm()),
+                sense,
+            )?
+        };
         Ok((t, UvMap::IDENTITY))
     }
 }
@@ -748,6 +754,29 @@ mod tests {
         assert_eq!(m.matrix(), [[1.0, 0.7], [0.0, 2.0]]);
         assert_eq!(p.frame().x(), f.x());
         assert_eq!(m.apply(Point2::new(1.0, 1.0)), Point2::new(1.7, 2.0));
+    }
+
+    #[test]
+    fn a_horn_torus_transforms_to_a_horn_torus() {
+        let f = Frame::new(Point3::new(1.0, 2.0, 3.0), Vec3::Z, Vec3::X).unwrap();
+        let horn = Torus::horn(f, length(1.3), Sense::Forward).unwrap();
+        let maps = [
+            Affine::translation(Vec3::new(1e6, -2.0, 3.0)),
+            Affine::from_axes(
+                Vec3::new(0.3, 0.0, 0.0),
+                Vec3::new(0.0, 0.3, 0.0),
+                Vec3::new(0.0, 0.0, 0.3),
+                Point3::new(0.0, 0.0, 0.0),
+            ),
+            Affine::from_axes(Vec3::X, Vec3::Y, -Vec3::Z, Point3::new(0.0, 0.0, 0.0)),
+        ];
+        for a in maps {
+            let (t, _) = horn.transformed(&a).unwrap();
+            assert!(t.pole().is_some());
+            assert_eq!(t.major().mm(), t.minor().mm());
+        }
+        let (t, _) = horn.transformed(&maps[1]).unwrap();
+        assert!((t.major().mm() - 0.39).abs() < 1e-12);
     }
 
     #[test]

@@ -1016,11 +1016,6 @@ const VARIANTS_KNOWN: &[relations::Known] = &[
         cause: "the untransformed result keeps two vertices 1e-15 apart (`VerticesWithinCoincidence`)",
         row: "MR1j",
     },
-    relations::Known {
-        case: "2752-fillet-rim-of-flat-cut-on-sphere#3 *",
-        cause: "the transform refuses the body's horn torus (major radius equal to minor) as `SelfIntersecting`, a face the record holds",
-        row: "MR1k",
-    },
 ];
 
 /// One call on the transformed copies of its body.

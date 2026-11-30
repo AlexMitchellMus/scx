@@ -424,6 +424,12 @@ pub enum OffsetError {
     NotSolid,
     /// The body is not a sheet: [`crate::thicken`] takes a body with no solid region.
     NotSheet,
+    /// The point that names a thicken's side ([`crate::Thicken::Toward`]) is within the
+    /// resolution of the sheet's plane, so it names no side.
+    SideOnPlane {
+        /// The point's signed distance from the plane, along the natural normal, millimetres.
+        distance: f64,
+    },
     /// Every face of the body is asked open: nothing is left to offset.
     AllOpen,
     /// The operation's own defect ([`OffsetDefect`]).
@@ -451,6 +457,7 @@ impl OffsetError {
             | Self::Thickness { .. }
             | Self::NotSolid
             | Self::NotSheet
+            | Self::SideOnPlane { .. }
             | Self::AllOpen
             | Self::NoSolid => ErrorKind::Refused,
             Self::Defect(_) => ErrorKind::Defect,
@@ -485,6 +492,7 @@ impl OffsetError {
             Self::Thickness { .. } => "offset_thickness",
             Self::NotSolid => "offset_not_solid",
             Self::NotSheet => "offset_not_sheet",
+            Self::SideOnPlane { .. } => "offset_side_on_plane",
             Self::AllOpen => "offset_all_open",
             Self::Defect(_) => "offset_defect",
             Self::Exhausted => "offset_exhausted",
@@ -519,6 +527,10 @@ impl fmt::Display for OffsetError {
             Self::Thickness { value } => write!(f, "thickness {value} is not usable"),
             Self::NotSolid => f.write_str("the body is not one solid"),
             Self::NotSheet => f.write_str("the body is not a sheet"),
+            Self::SideOnPlane { distance } => write!(
+                f,
+                "the point naming the side is {distance} from the sheet's plane: no side"
+            ),
             Self::AllOpen => f.write_str("every face is asked open"),
             Self::Defect(d) => write!(f, "the result could not be built: {d:?}"),
             Self::Round(_) => f.write_str("the round join's tubes and balls could not be built"),

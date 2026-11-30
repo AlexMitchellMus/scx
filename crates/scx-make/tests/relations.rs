@@ -97,25 +97,6 @@ fn motions() -> Vec<(&'static str, Motion)> {
 /// (research 74 MR1).
 const KNOWN: &[Known] = &[
     Known {
-        case: "block along scaled x3",
-        cause: "the sweep of the block along its axis keeps each long side edge split \
-                where the body met the prism of its leading face (16 edges, 12 vertices, \
-                Euler-consistent, for a prism's 12 and 8; the same faces, volume and area); \
-                the copy scaled by 3 merges them, so the counts depend on scale: the union \
-                leaves a vertex between collinear edges unmerged",
-        row: "MR1d",
-    },
-    Known {
-        case: "cylinder along scaled x3",
-        cause: "as `block along scaled x3`: split side edges left unmerged",
-        row: "MR1d",
-    },
-    Known {
-        case: "slot along scaled x3",
-        cause: "as `block along scaled x3`: split side edges left unmerged",
-        row: "MR1d",
-    },
-    Known {
         case: "frustum along turned",
         cause: "the sweep's union (`boolean_all`) refuses with a defect, `LooseSpan`, on the \
                 turned frustum, the same sweep at the base placement building",

@@ -1608,6 +1608,22 @@ fn join_chain_uses(
     Some(out)
 }
 
+/// Whether two pcurves are one curve: equal, or two lines with the same direction whose
+/// origins differ by rounding only (the two fins of a seam, each written on its own).
+fn same_pcurve(a: &Curve2, b: &Curve2) -> bool {
+    if a == b {
+        return true;
+    }
+    let (Curve2::Line(l), Curve2::Line(m)) = (a, b) else {
+        return false;
+    };
+    let (p, q) = (l.origin(), m.origin());
+    let scale = 1.0 + p.x.abs().max(p.y.abs()).max(q.x.abs()).max(q.y.abs());
+    l.direction() == m.direction()
+        && (p.x - q.x).abs() <= RUN_ON * scale
+        && (p.y - q.y).abs() <= RUN_ON * scale
+}
+
 /// The pcurve of two uses, `a` then `b` along the edge, when they are one curve and `b`
 /// starts where `a` ends in parameter (no period between): over the joined interval.
 fn joined_geom(a: &UseGeom, b: &UseGeom, interval: Extent1d) -> Option<UseGeom> {
@@ -1624,7 +1640,7 @@ fn joined_geom(a: &UseGeom, b: &UseGeom, interval: Extent1d) -> Option<UseGeom> 
     else {
         return None;
     };
-    if ca != cb {
+    if !same_pcurve(ca, cb) {
         return None;
     }
     let scale = 1.0 + ia.max().abs().max(ib.min().abs());
