@@ -829,8 +829,13 @@ impl Path {
         for w in cuts.windows(2) {
             let &[a, b] = w else { continue };
             let mid = c.point(0.5 * (a + b));
+            // A point within `tol` of a side is on it (as `uv_near` reads it). Where the
+            // curve touches a side from inside, the side's plane meets it in a double root
+            // that rounding splits into two roots a hair apart (or a pair a hair outside):
+            // the window between them is the curve at the side, its middle the farthest
+            // from it, and is kept, so the span is not cut in two at a touching point.
             let inside = if along.is_empty() {
-                target.uv_in(mid, se).is_some()
+                target.uv_near(mid, se, tol).is_some()
             } else {
                 target.in_along(mid, se, &along, tol)
             };

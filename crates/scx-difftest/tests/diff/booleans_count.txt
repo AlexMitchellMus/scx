@@ -12,7 +12,7 @@ booleans/1649-crossing-cylinders-union-far-from-origin#6 unsupported non_manifol
 booleans/16870-sphere-joins-the-end-of-a-cylinder-along-minus-y#8 built truth+pin
 booleans/17167-cylinder-touching-a-spheres-seam#8 built truth+pin
 booleans/17167-cylinder-touching-a-torus-seam-r10#8 built truth+pin
-booleans/17167-cylinder-touching-a-torus-seam-r2-5#8 failed loose_section
+booleans/17167-cylinder-touching-a-torus-seam-r2-5#8 built truth+pin
 booleans/1717-two-overlapping-sphere-cuts#6 built truth+pin
 booleans/1730-cut-short-of-far-face-keeps-skin#6 built truth+pin
 booleans/17439-cylinder-cavity-along-x-touching-the-floor#8 unsupported non_manifold
@@ -43,7 +43,7 @@ booleans/2826-cut-up-to-face-leaves-no-skin#6 built truth+pin
 booleans/2896-join-arm-end-into-ring-wall#6 built truth+pin
 booleans/2896-join-arm-end-near-ring-wall-gap#6 built truth+pin
 booleans/2904-countersunk-hole-with-distant-body#7 built pin
-booleans/3011-revolved-dome-1e-8-off-joined-flush-to-a-cylinder#8 failed loose_span
+booleans/3011-revolved-dome-1e-8-off-joined-flush-to-a-cylinder#8 built truth+pin
 booleans/3011-revolved-dome-1e-8-off-joined-to-its-mirror#11 unsupported nurbs
 booleans/3012-filleted-boxes-1e-4-apart-cut-reversed#12 failed classify_point
 booleans/3012-filleted-boxes-1e-4-apart-cut#12 failed classify_point
@@ -78,7 +78,7 @@ booleans/3850-hole-through-wall-after-cross-cut#6 built truth+pin
 booleans/3968-hole-as-wide-as-a-cones-top#6 unsupported nurbs
 booleans/4008-symmetric-revolve-cut-ends-in-side-face#6 unsupported nurbs
 booleans/4011-mirror-of-cut-under-wall#6 unsupported nurbs
-booleans/4058-walls-joined-flush-round-a-floor#6 failed build
+booleans/4058-walls-joined-flush-round-a-floor#6 built truth+pin
 booleans/4095-slab-cut-standing-off-a-bore-r10#6 built truth+pin
 booleans/423-through-all-cut-must-not-reach-behind-sketch-plane#6 built truth+pin
 booleans/4286-split-body-and-join-pieces-back#6 built truth+pin
@@ -86,7 +86,7 @@ booleans/4294-oblique-through-all-cut-of-slotted-ring#6 built truth+pin
 booleans/4313-join-3x3-grid-of-overlapping-rings#27 built truth+pin
 booleans/4322-join-rectangle-cornered-on-slanted-edge#6 built truth+pin
 booleans/4347-slab-joined-under-tapered-pyramid-base#6 unsupported nurbs
-booleans/4431-tapered-text-cut-over-block-edge#6 input build: body record did not build at Face(0)
+booleans/4431-tapered-text-cut-over-block-edge#6 unsupported nurbs
 booleans/4468-box-minus-bore-measures-exact#6 built truth+pin
 booleans/4505-join-coil-through-cylinder-wall#6 unsupported nurbs
 booleans/451-cut-block-crossing-hollow-sphere-tool#6 built truth+pin
@@ -106,7 +106,7 @@ booleans/5149-circular-pattern-of-40-fins-joined-to-plate#120 built truth+pin
 booleans/5291-join-pin-on-prism-face-beside-blind-bore#6 built truth+pin
 booleans/5322-cut-with-a-5000-mm-tool#6 built truth+pin
 booleans/5353-through-hole-beside-a-blind-drill-tip#6 built truth+pin
-booleans/5413-join-rib-flush-on-channel-floor#6 input build: body record did not build at Face(1)
+booleans/5413-join-rib-flush-on-channel-floor#6 built truth+pin
 booleans/5462-press-pull-inner-wall-of-rectangular-opening#6 built truth+pin
 booleans/559-through-hole-into-shelled-box-rim#6 built truth+pin
 booleans/562-press-pull-floor-beside-rounds#6 built truth+pin
@@ -131,7 +131,7 @@ fillets/16654-fillet-drum-rim-under-a-tube-standing-across-it-r4#8 built pin
 fillets/16654-fillet-equal-tube-tee-pinched-at-the-sides-r2#8 built pin
 fillets/16654-fillet-tube-joint-across-a-chamfer-crease-r1#12 unsupported ssi_pair
 fillets/16654-fillet-tube-joint-through-its-cylinders-own-splits-r4#8 built pin
-fillets/20421-round-ending-on-a-side-a-hair-inside-its-cylinders-tangent-plane#8 failed classify_seeds
+fillets/20421-round-ending-on-a-side-a-hair-inside-its-cylinders-tangent-plane#8 built pin
 fillets/20450-two-chamfers-that-exactly-use-up-the-face-between-them#8 built pin
 fillets/20450-two-chamfers-that-exactly-use-up-the-face-between-them#16 built pin
 fillets/20450-two-chamfers-that-exactly-use-up-the-face-between-them#24 built pin
@@ -183,7 +183,7 @@ ladder/02-booleans/021-holes-touching-at-a-point#6 built truth+pin
 ladder/02-booleans/022-cylinder-grazing-a-hole-edge#6 built truth+pin
 ladder/02-booleans/023-lips-1e-4-off-the-walls-joined#6 failed classify_point
 ladder/02-booleans/024-wall-halves-merged-into-a-flange#6 built truth+pin
-ladder/02-booleans/025-flush-chord-layers-joined#6 failed build
+ladder/02-booleans/025-flush-chord-layers-joined#6 built truth+pin
 ladder/03-analytic-profiles/009-part-boss-and-slot#6 built truth+pin
 ladder/04-spline-profiles/010-part-bezier-window#6 unsupported nurbs
 ladder/04-spline-profiles/011-crossing-pleated-loft-skins-joined#6 unsupported nurbs
@@ -295,9 +295,9 @@ sweeps/5195-revolve-cut-cove-replacing-a-chamfer#6 built truth+pin
 sweeps/5323-sweep-circle-along-polyline-turning-in-two-planes#2 built unchecked
 sweeps/5323-sweep-circle-along-polyline-turning-in-two-planes#5 built unchecked
 sweeps/5323-sweep-circle-along-polyline-turning-in-two-planes#7 built unchecked
-sweeps/5323-sweep-circle-along-polyline-turning-in-two-planes#8 failed loose_span
+sweeps/5323-sweep-circle-along-polyline-turning-in-two-planes#8 built unchecked
 sweeps/5323-sweep-circle-along-polyline-turning-in-two-planes#11 built unchecked
-sweeps/5323-sweep-circle-along-polyline-turning-in-two-planes#12 unsupported earlier failed loose_span
+sweeps/5323-sweep-circle-along-polyline-turning-in-two-planes#12 built truth
 sweeps/5324-sweep-square-round-closed-path-from-mid-edge#2 built unchecked
 sweeps/5324-sweep-square-round-closed-path-from-mid-edge#5 built unchecked
 sweeps/5324-sweep-square-round-closed-path-from-mid-edge#7 built unchecked
@@ -309,7 +309,7 @@ sweeps/5324-sweep-square-round-closed-path-from-mid-edge#17 built unchecked
 sweeps/5324-sweep-square-round-closed-path-from-mid-edge#19 built unchecked
 sweeps/5324-sweep-square-round-closed-path-from-mid-edge#20 built unchecked
 sweeps/5324-sweep-square-round-closed-path-from-mid-edge#23 built unchecked
-sweeps/5324-sweep-square-round-closed-path-from-mid-edge#24 failed build
+sweeps/5324-sweep-square-round-closed-path-from-mid-edge#24 built truth
 sweeps/5325-sweep-cut-along-quarter-arc-from-face#6 built truth+pin
 sweeps/561-extrude-the-end-face-of-a-loft#6 unsupported nurbs
 sweeps/561-extrude-the-end-face-of-a-sweep#6 built truth+pin

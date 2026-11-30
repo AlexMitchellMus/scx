@@ -1205,9 +1205,12 @@ impl Found {
         // An arc from a seam or pole node to a rim at the same point: the node is on the
         // other box's seam too, where the curve crosses both seams at once (crossed
         // cylinders whose seams meet on the curve). In space it is a loop, closed as two
-        // rim ends that meet are (73 §27).
+        // rim ends that meet are (73 §27). So is an arc joined at nodes whose two ends are
+        // rims at one point: a loop that crosses one box's seam twice and the other's once,
+        // away from those (a radial hole whose seam lies across the drum's, BO30).
         for a in &mut arcs {
-            if a.closed || !matches!(a.ends, [Some(_), None] | [None, Some(_)]) {
+            let both = a.ends.iter().zip(a.rims).all(|(e, r)| e.is_some() || r);
+            if a.closed || !both {
                 continue;
             }
             let d = a.curve.domain();

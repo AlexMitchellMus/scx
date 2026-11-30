@@ -565,6 +565,88 @@ Not changed: no test's cases, verdicts or expectations.
 | XT9 | mass, ssi | Rigid-motion torus/box algebra cases went 0.03 → ~200 s CPU at mr1f (20fb0cac) and still end `skip:ssi_pair`; the cause is its Local frame move, and ~70% of the time is scx-mass `enclose` on the torus (`Torus::eval` over tseries, `cos_sin_at`). The same enclosure dominates de_morgan part_2 (sphere/torus, 657 CPU s). Make the torus enclosure fast and exact (closed-form bounds), or refuse earlier where the later step refuses anyway; no answer may change for the worse | XT8 | Opus |
 | XT10 | blend | t_fillets wall time is one case, 14283-chamfer-tangent-bore-edges#3: 75 s to answer unsupported, in the trace march (plan → trace::run → march → knot_at; blend/net.rs system_series, rail.rs rail_span). Refuse it early by a named cause or bound the march | XT8 | Opus |
 
+## 12. XT10 as built (11-30)
+
+Task (§11 follow-up row `XT10`): `t_fillets`' wall was one case, `14283-chamfer-tangent-bore-edges#3`,
+answering `unsupported` after a long trace march.
+
+**The cause.** The case chamfers the two edges where a cylindrical bore meets a revolved cut, and each
+edge ends where the two faces touch tangentially (the faces' directions into each other read
+`|b·n| ≈ 4e-16` at `t = 87.13`, the edge's far end). Marching from the edge's middle toward that end,
+the step was the contraction rule every time (`CONTRACTION / rate`). The knot's rate grew as the
+inverse fourth power of the faces' angle off tangency: `rate · (1 + n0·n1)^2` held at 11.1-13.0 while
+the rate went from 356 to 2,799 (and `1 + n0·n1` from 0.18 to 0.068). The march took 65,536 spans,
+about 0.84 ms each (55 s alone), and covered t = 43.6 to 52.5 of the 43.6 to 92.0 leg. Then it stopped
+with `trace_stalled`. With `h ≤ c·θ^4` and θ falling linearly toward the end, the spans `∫ dt / θ^4`
+diverge, so no span cap or step rule reaches a tangent end. The cause is the singular system, not the
+budget, and no faster rate bound (BL37's work) changes that: any power θ^-k with k ≥ 1 still
+diverges.
+
+**The fix: refusal by a named cause.** `trace::run`, on the marched path (after the closed forms
+decline), reads the edge at both ends (`chain::read`). Where each face's direction into the edge lies
+in the other's tangent plane (`|b1·n0|, |b0·n1| ≤ 1e-9`) and the faces run on into each other
+(`b0·b1 ≤ 0`), the trace stops with `TraceError::TangentEnd { edge, t }` (`trace_tangent_end`,
+`ErrorKind::Unsupported`). This is the first-order test `decide_sides` uses for `Smooth`, taken at
+the end instead of the middle. A reading that fails at the end (no foot) is not taken as tangent, so
+the march decides as before. Neither `rail.rs` nor the plan is touched, and the march loop is
+unchanged.
+
+Decision (proposed ruling). Refuse up front versus bound the march by Budget:
+- For refusal: the condition is exact and cheap. The corpora's tangent ends read ≤ 4.2e-16 and the
+  nearest other end 0.27, so 1e-9 has margin on both sides. It names the real cause. It also catches
+  the legs that died some other way on the same singularity: eight more cases change from
+  `trace_rail` to `trace_tangent_end`.
+- For the Budget charge: charging spans to Budget would leave the answer `failed` (`Exhausted`),
+  which ranks below `unsupported`, so it would make the answer worse.
+- Against refusal: a leg whose rails leave their faces well before a tangent end would have been
+  marched and might have built. None exists in either corpus (every built case is unchanged, below),
+  and with the rate at θ^-4 even such a leg would march very long.
+- Adversarial check: the pin builds this case (truth met) by running the chamfer out where the faces
+  turn tangent. The better answer is that run-out, not a faster refusal. It is listed as Open
+  (`BL52`).
+
+**Outcomes.** `t_fillets`: the full outcome tables before and after differ in nine rows, all
+`unsupported` both times, with the name changed only: `14283...#3` from `trace_stalled`, and from
+`trace_rail` `16654-fillet-equal-tube-tee-pinched-at-the-sides-r2#12`,
+`16654-fillet-tube-joint-through-its-cylinders-own-splits-r4#20`, `cov-junction-tee-equal-round#3`,
+`cov-junction-y-junction-120-round#3`, `report-fillet-edge-tangent-at-one-end-into-cylinder#3`,
+`report-peg-front-round-r1-5-then-concave-round-r3#3` and
+`report-peg-front-round-then-concave-round-r2#3`. Every built row keeps its volume and work exactly.
+`t_blend_replay`: no change. `fillets_count.txt` records categories only, so it needs no re-bless.
+
+**Times** (one host, light lane, `e2bcba31` against this branch):
+
+| Measure | Before | After |
+|---|---|---|
+| `14283...#3` scx, alone | 54.8 s | < 0.1 s |
+| same, inside the full run | 63.9 s | < 0.1 s |
+| the eight `trace_rail` → `trace_tangent_end` cases, sum inside the full run | 16.5 s | 0.3 s |
+| `t_fillets` wall, alone | 70.1 s | 41.8 s |
+| `t_fillets` wall, back to back (base then new) | 65.7 s | 44.7 s |
+| `t_fillets` sum of scx per-case wall | 336 s | 210 s |
+| `t_blend_replay` wall, alone | 0.56 s | 0.55 s |
+
+`t_fillets`' wall is now set by built cases (`cov-fillet-exact-oblique-plane-cone-rim-r1-5#3` 21 s,
+`cov-fillet-exact-cone-cylinder-sharing-a-ball-r1#3` 20 s, `cov-fillet-section-curvature-boss-root-r2#3`
+20 s, all under the full run's contention). No unsupported or refused case is among the slowest ten.
+
+**Added work** (side-channel timers, not committed): two edge readings per marched trace. In
+`t_fillets` there were 797 checks costing 1.77 ms in all (at most 54 µs each) and 2,571 budget units.
+In `t_blend_replay` there were 540 checks, 0.14 ms and 1,080 units. Built cases' recorded work (`w=`)
+is unchanged in every row.
+
+**Tests.** No test was added in `scx-blend`: building a body with a tangent edge end there needs a
+Boolean of touching surfaces, which is outside this fix. The nine corpus rows above are the evidence,
+and the count file keeps them `unsupported`. No test was removed or weakened.
+
+**Checks.** fmt; clippy `-p scx-blend --all-targets -D warnings`; nextest `-p scx-blend`;
+`xtask lint`; difftest `t_fillets` and `t_blend_replay` pass (no re-bless).
+
+**Open.** `BL52`: build the run-out of a round or chamfer whose edge ends where its faces turn tangent
+(the pin builds `14283...#3` to truth). The march would stop at a certified angle off tangency and
+close the end with the faces' common tangent plane. This needs its own row, its own truth tests, and
+a design that is not a march through the singularity.
+
 ## 13. XT9 as built (11-30)
 
 **Cause.** The time in the far rigid-motion torus/box cases was not `Torus::eval` as such but how loose
