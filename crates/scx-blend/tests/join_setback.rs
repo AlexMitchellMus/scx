@@ -193,6 +193,6 @@ fn a_seam_off_the_springs_middle_stays_refused_by_name() {
         ),
         "{err:?}"
     );
-    assert_eq!(err.row(), Some("BL14f"));
+    assert_eq!(err.row(), Some("BL14g"));
     assert_eq!(err.kind(), ErrorKind::Unsupported);
 }

@@ -20,10 +20,11 @@
 //! rounds meeting, or two turning, where no closed form takes them are set back and the hole
 //! filled (row `BL14d`, [`crate::setback_fill`]), and so is a join of two unequal ball
 //! rounds between planes along one line (row `BL14e`), its spring crossing any seam of a
-//! split side at its middle: the fill's faces are `Unproven`, with only their sides' G0
-//! bounds proved ([`MadeFill`]). Everything else is refused by name before the draft is
+//! split side at its middle, and a turn of two ball rounds with one sharp edge, the spring
+//! creased across it (row `BL14f`): the fill's faces are `Unproven`, with only their sides'
+//! G0 bounds proved ([`MadeFill`]). Everything else is refused by name before the draft is
 //! written, with the row that builds it ([`InsertError::row`]): a hole the fill does not
-//! take yet, or an end of unequal rounds (`BL14f`), an end that runs out or a smooth end with no
+//! take yet, or an end of unequal rounds (`BL14g`), an end that runs out or a smooth end with no
 //! plane cap (`BL10`), any other cliff (`BL12`), an overflow (`BL16`), a corner of another section or size (`BL17`), a procedural
 //! support (`BL8n`, from [`crate::faces`]).
 //!
@@ -220,15 +221,15 @@ pub enum InsertError {
         /// What the plan named it.
         kind: CornerKind,
     },
-    /// The chain ends on a face at a vertex of more than three edges: row `BL14f`.
+    /// The chain ends on a face at a vertex of more than three edges: row `BL14g`.
     Crowded {
         /// The vertex.
         vertex: VertexId,
     },
     /// A corner routed to the vertex blend ([`CornerRoute::ViaSetback`]) whose hole the
-    /// Setback's fill does not take yet: a join or an end of unequal rounds, a sharp edge at
-    /// the vertex, a round that is not a ball's circular round, or setbacks with no closed
-    /// form ([`crate::HoleError::row`]): row `BL14f`.
+    /// Setback's fill does not take yet: an end of unequal rounds, a join off a seam, a sharp
+    /// edge at the vertex but a turn's one, a round that is not a ball's circular round, or
+    /// setbacks with no closed form ([`crate::HoleError::row`]): row `BL14g`.
     ViaSetback {
         /// The vertex.
         vertex: VertexId,
@@ -370,7 +371,7 @@ impl InsertError {
                 CornerKind::End(EndKind::RunsOut | EndKind::AtSmooth { .. }) => "BL10",
                 _ => "BL9",
             }),
-            Self::Crowded { .. } | Self::ViaSetback { .. } => Some("BL14f"),
+            Self::Crowded { .. } | Self::ViaSetback { .. } => Some("BL14g"),
             Self::Geom {
                 cause: GeomError::NeedsFitter { .. },
                 ..
@@ -403,11 +404,11 @@ impl fmt::Display for InsertError {
             ),
             Self::Crowded { vertex } => write!(
                 f,
-                "the chain ends on a face at {vertex:?}, a vertex of more than three edges (row BL14f)"
+                "the chain ends on a face at {vertex:?}, a vertex of more than three edges (row BL14g)"
             ),
             Self::ViaSetback { vertex, event, why } => write!(
                 f,
-                "the corner at {vertex:?} is {event:?}, for the vertex blend: {why:?}, a hole the fill does not take yet (row BL14f)"
+                "the corner at {vertex:?} is {event:?}, for the vertex blend: {why:?}, a hole the fill does not take yet (row BL14g)"
             ),
             Self::Fill { vertex, cause } => {
                 write!(f, "the setback corner at {vertex:?} is not filled: {cause}")
@@ -640,7 +641,7 @@ fn once(
                 setback_fill(body, plan, asks, c, opts, budget, cx.stop).map_err(|cause| {
                     match cause {
                         FillError::Hole(h)
-                            if h.row() == Some("BL14f") && h.kind() == ErrorKind::Unsupported =>
+                            if h.row() == Some("BL14g") && h.kind() == ErrorKind::Unsupported =>
                         {
                             InsertError::ViaSetback {
                                 vertex: *vertex,
