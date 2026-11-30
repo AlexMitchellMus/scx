@@ -967,6 +967,7 @@ crate, Q2).
 | CF4 | check | Gaps and `FacesCross` on NURBS pairs | CF2a, CF3, SM5-SM8 | — | Opus |
 | CF6 | check | Port the truth tests of §3.4; "check never writes" bit compare over the testkit recipes | CF2a | — | Sonnet |
 | CF7 | check | `Scope::Changes`: the contract checks only the records a feature touched plus their neighbours (from `touched.rs`), with the outward test done by the change's signed volume; features call it instead of the whole-body check, and a full check stays available (from the 11-30 gist review) | CF2a, FE1 | — | Opus |
+| CF7b | check | CF7 follow-ups (74 §74 Open): a typed proof field on `Brep` in place of the `dyn Any` slot; decide and, if it pays, build the proof at import so the first feature is scoped; find why every Boolean rewrites unchanged shell and region tables; use-level matching in a changed loop if cheap | CF7 | — | Opus |
 | ST1 | stitch | Crate; `stitch` signature and `Done<StitchReport>` with n-operand lineage; vertex identification by rows 108/186 over a spatial index | — | stitch → bodyq | Opus |
 | ST2 | stitch | Edge pairing by certified Hausdorff (port `bounds.rs`), heap acceptance, budget share per edge, ambiguity left open; splits | ST1, SU6 | — | Opus |
 | ST3 | stitch | Orientation: parity; outward by MA4 `volume_sign`; nesting by `classify_point` (analytic now; NURBS after step 5's ray against NURBS); `Want::Solid` refusal | ST2 | stitch → mass (§11 row 2) | Opus |
