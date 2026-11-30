@@ -2250,7 +2250,7 @@ certified_line, assert_valid, p1-p11, exact_pieces, approximate), and the group 
 `kernel` and ops tests homed in scx-surface; 267 rows). Planning gaps: CV editing, surface join,
 the degenerate-net test, closure detection of a written net.
 
-## 15. TP-curve-a2 as built (11-30)
+## 19. TP-curve-a2 as built (11-30)
 
 Second part of TP-curve: the kernel curve kinds' own files in `scx-curve`. Branch `tp-curve-a2`, 11-30.
 The section number is provisional until merge.
