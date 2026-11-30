@@ -576,6 +576,44 @@ fn sweep_all(law: &str, cases: &[Case]) {
     );
 }
 
+/// [`sweep`] over shard `part` of `parts`: every `parts`-th case from `part` (known failures
+/// excepted), so the shards of a law together run its whole list once, each case in one shard.
+fn sweep_part(law: &str, cases: Vec<Case>, part: usize, parts: usize) {
+    let cases: Vec<Case> = cases
+        .into_iter()
+        .enumerate()
+        .filter(|&(k, ref c)| k % parts == part && known_cause(c).is_none())
+        .map(|(_, c)| c)
+        .collect();
+    sweep_all(&format!("{law} {part}/{parts}"), &cases);
+}
+
+/// A law too long for one test (XT6): a module of tests `part_0` .. that each sweep every
+/// `parts`-th case, so the runner spreads the law over its pool. The parts must be listed
+/// `0 ..` in order; the module's `PARTS` is their count.
+macro_rules! shards {
+    ($name:ident, $law:literal, $cases:ident, [$($k:literal => $part:ident),+ $(,)?]) => {
+        mod $name {
+            use super::{$cases, sweep_part};
+            const PARTS: usize = [$($k),+].len();
+            const _: () = {
+                let ks = [$($k),+];
+                let mut i = 0;
+                while i < PARTS {
+                    assert!(ks[i] == i, "parts must be listed 0, 1, .. in order");
+                    i += 1;
+                }
+            };
+            $(
+                #[test]
+                fn $part() {
+                    sweep_part($law, $cases(), $k, PARTS);
+                }
+            )+
+        }
+    };
+}
+
 fn pairs(n: usize) -> Vec<(usize, usize)> {
     (0..n)
         .flat_map(|a| (a + 1..n).map(move |b| (a, b)))
@@ -667,10 +705,17 @@ fn cases_commutativity_of_union() -> Vec<Case> {
     })
 }
 
-#[test]
-fn commutativity_of_union() {
-    sweep("commutativity-union", cases_commutativity_of_union());
-}
+shards!(
+    commutativity_of_union,
+    "commutativity-union",
+    cases_commutativity_of_union,
+    [
+        0 => part_0,
+        1 => part_1,
+        2 => part_2,
+        3 => part_3,
+    ]
+);
 
 fn cases_commutativity_of_intersection() -> Vec<Case> {
     pair_law("commutativity-intersection", false, |a, b| {
@@ -678,13 +723,18 @@ fn cases_commutativity_of_intersection() -> Vec<Case> {
     })
 }
 
-#[test]
-fn commutativity_of_intersection() {
-    sweep(
-        "commutativity-intersection",
-        cases_commutativity_of_intersection(),
-    );
-}
+shards!(
+    commutativity_of_intersection,
+    "commutativity-intersection",
+    cases_commutativity_of_intersection,
+    [
+        0 => part_0,
+        1 => part_1,
+        2 => part_2,
+        3 => part_3,
+        4 => part_4,
+    ]
+);
 
 fn cases_idempotence_of_union_and_intersection() -> Vec<Case> {
     let (pool, _) = pool();
@@ -821,13 +871,25 @@ fn cases_partition_and_inclusion_exclusion_in_volume() -> Vec<Case> {
     cases
 }
 
-#[test]
-fn partition_and_inclusion_exclusion_in_volume() {
-    sweep(
-        "volume-relations",
-        cases_partition_and_inclusion_exclusion_in_volume(),
-    );
-}
+shards!(
+    partition_and_inclusion_exclusion_in_volume,
+    "volume-relations",
+    cases_partition_and_inclusion_exclusion_in_volume,
+    [
+        0 => part_0,
+        1 => part_1,
+        2 => part_2,
+        3 => part_3,
+        4 => part_4,
+        5 => part_5,
+        6 => part_6,
+        7 => part_7,
+        8 => part_8,
+        9 => part_9,
+        10 => part_10,
+        11 => part_11,
+    ]
+);
 
 /// A box about every pool member: a body to take complements in.
 fn with_box(mut parts: Vec<Part>) -> (Vec<Part>, usize) {
@@ -867,10 +929,18 @@ fn cases_de_morgan_in_a_box() -> Vec<Case> {
     cases
 }
 
-#[test]
-fn de_morgan_in_a_box() {
-    sweep("de-morgan", cases_de_morgan_in_a_box());
-}
+shards!(
+    de_morgan_in_a_box,
+    "de-morgan",
+    cases_de_morgan_in_a_box,
+    [
+        0 => part_0,
+        1 => part_1,
+        2 => part_2,
+        3 => part_3,
+        4 => part_4,
+    ]
+);
 
 fn cases_associativity_of_union() -> Vec<Case> {
     triple_law(
@@ -880,10 +950,17 @@ fn cases_associativity_of_union() -> Vec<Case> {
     )
 }
 
-#[test]
-fn associativity_of_union() {
-    sweep("associativity-union", cases_associativity_of_union());
-}
+shards!(
+    associativity_of_union,
+    "associativity-union",
+    cases_associativity_of_union,
+    [
+        0 => part_0,
+        1 => part_1,
+        2 => part_2,
+        3 => part_3,
+    ]
+);
 
 fn cases_associativity_of_intersection() -> Vec<Case> {
     triple_law(
@@ -893,13 +970,22 @@ fn cases_associativity_of_intersection() -> Vec<Case> {
     )
 }
 
-#[test]
-fn associativity_of_intersection() {
-    sweep(
-        "associativity-intersection",
-        cases_associativity_of_intersection(),
-    );
-}
+shards!(
+    associativity_of_intersection,
+    "associativity-intersection",
+    cases_associativity_of_intersection,
+    [
+        0 => part_0,
+        1 => part_1,
+        2 => part_2,
+        3 => part_3,
+        4 => part_4,
+        5 => part_5,
+        6 => part_6,
+        7 => part_7,
+        8 => part_8,
+    ]
+);
 
 fn cases_distributivity_of_intersection_over_union() -> Vec<Case> {
     triple_law(
@@ -909,13 +995,19 @@ fn cases_distributivity_of_intersection_over_union() -> Vec<Case> {
     )
 }
 
-#[test]
-fn distributivity_of_intersection_over_union() {
-    sweep(
-        "distributivity",
-        cases_distributivity_of_intersection_over_union(),
-    );
-}
+shards!(
+    distributivity_of_intersection_over_union,
+    "distributivity",
+    cases_distributivity_of_intersection_over_union,
+    [
+        0 => part_0,
+        1 => part_1,
+        2 => part_2,
+        3 => part_3,
+        4 => part_4,
+        5 => part_5,
+    ]
+);
 
 // ---------------------------------------------------------------------------------------
 // Coaxial collars (the radial order at a shared circular edge, R2; solidcraft#20408)
@@ -1133,10 +1225,18 @@ fn cases_rigid_motion() -> Vec<Case> {
     cases
 }
 
-#[test]
-fn rigid_motion() {
-    sweep("rigid-motion", cases_rigid_motion());
-}
+shards!(
+    rigid_motion,
+    "rigid-motion",
+    cases_rigid_motion,
+    [
+        0 => part_0,
+        1 => part_1,
+        2 => part_2,
+        3 => part_3,
+        4 => part_4,
+    ]
+);
 
 fn cases_determinism_of_encodings() -> Vec<Case> {
     let (pool, _) = pool();
@@ -1172,10 +1272,15 @@ fn cases_determinism_of_encodings() -> Vec<Case> {
     cases
 }
 
-#[test]
-fn determinism_of_encodings() {
-    sweep("determinism", cases_determinism_of_encodings());
-}
+shards!(
+    determinism_of_encodings,
+    "determinism",
+    cases_determinism_of_encodings,
+    [
+        0 => part_0,
+        1 => part_1,
+    ]
+);
 
 // ---------------------------------------------------------------------------------------
 // Known failures, for BO10b

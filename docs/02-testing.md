@@ -261,6 +261,56 @@ for incremental builds (less debug info to write and link) and leaves a target d
 40% the size. Against it: a debugger sees line numbers but not local variables; build a crate
 at `debug = true` locally when that is needed.
 
+### 8.4 Algebra laws split into parts (XT6, 11-30)
+
+Nine `scx-boolean` algebra laws are now modules of strided parts, each test sweeping every
+`parts`-th case of the law's list (`shards!` and `sweep_part` in `tests/algebra.rs`). Together
+the parts run the same cases, each case exactly once, with the same `KNOWN` skips. The part counts
+are commutativity of union 4, of intersection 5, inclusion-exclusion in volume 12, De Morgan 5,
+associativity of union 4, of intersection 9, distributivity 6, rigid motion 5 and determinism 2.
+Tests are named `<law>::part_<k>`. `.config/nextest.toml` starts the algebra binary at priority 80.
+
+Measured on the 32-core box, whole algebra binary, each run alone in its lane:
+
+| | tests | longest | 5th | 10th | over 60 s | user CPU s | wall s |
+|---|---|---|---|---|---|---|---|
+| before (15 tests) | 15 | 1013 | 787 | 162 | 11 | 14,714 | 1013 |
+| after, parts | 58 | 526 | 455 | 424 | 46 | 14,232 | 566 |
+| after, parts with `threads-required = 8` | 58 | 356 | | | | 10,796 | 1454 |
+
+**The 60 s goal cannot be met by splitting cases.** A case is one Boolean and its judging, on one
+thread. Over the 1,171 cases, 67 take more than 60 s and the longest takes 397 s
+(distributivity `cyl/sphere/cone`). Cases over 60 s hold 76% of the CPU, and cases over 10 s hold 97%. No
+split goes below the longest case. The suite's total, about 11,300 to 14,700 CPU s, also
+sets a floor of 350 to 460 s on 32 cores. Research 82's 150 to 200 s estimate summed wall times
+of tests that each run eight threads. Lower times need a cheaper case: the classifier on
+traced faces (8.3) or points judged in parallel inside a case.
+
+Reserving each part's eight threads keeps the runner from oversubscribing cores, but a part's few
+uneven cases leave most of those threads idle, and the binary's wall time rose to 1454 s. It is not set.
+
+### 8.5 Verified means a truth test, not the pin (ruled 11-30, TV1)
+
+Ruled by the owner 11-30; the measurements and task rows are in research 83.
+
+1. **The difftest stays as the edge-case net.** It keeps running alongside the truth tests,
+   because it reaches edge-case behaviours that are hard to capture or set up as explicit tests.
+   Every disagreement with the pin is investigated: the truth decides which side is right, and an
+   edge case it turns up becomes a truth test. Agreement with the pin is not evidence that scx is
+   right, and a difftest entry alone never closes a behaviour. Retiring it is a later decision,
+   not part of this rule.
+2. **A behaviour counts as verified only when a truth test checks it.** A truth test checks a
+   closed form, a higher-precision or exact reference, an invariant, a metamorphic relation or a
+   census. It builds and runs without the pin, in the scx crate or `scx-testkit`, never in
+   `scx-difftest`. It must not assert a number copied from the pin's output.
+3. **Truth oracles that live in the difftest move out.** `TruthDefect` judges, `pin_truths` and
+   `pin_geom_truths` count once they run in a native test (research 83, TV13). A `PinDefect`
+   entry counts only when its property check moves the same way.
+4. **Nothing may be C-pin at the switch.** In research 81's inventory, every C-pin row becomes
+   C-truth (a native truth test named and read), G, D or N before the switch. C-truth rows that
+   rest on a similarity guess are sorted (TV12) before they count.
+5. **New ports follow this from now on.** A port whose only check is a difftest entry is not done.
+
 ### 8.1 Benchmarks (`scx-bench`)
 
 Added 11-27 (proposed; 04 §3). scx against the pin, case by case: wall time with criterion,
