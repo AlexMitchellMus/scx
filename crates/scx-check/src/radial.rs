@@ -544,27 +544,51 @@ fn kinks(curve: &Curve, lo: f64, hi: f64) -> Vec<f64> {
     };
     let p = n.degree();
     let mut out: Vec<f64> = Vec::new();
+    let knots = n.knots();
     let mut run = (f64::NAN, 0usize);
-    for &k in n.knots() {
+    for (i, &k) in knots.iter().enumerate() {
         run = if k == run.0 { (k, run.1 + 1) } else { (k, 1) };
-        if run.1 == p.max(1) && lo < k && k < hi && jumps(n, k) {
+        // The run's last copy is `i`; `i + 1 - run` its first.
+        if run.1 == p.max(1) && lo < k && k < hi && jumps(n, k, (i + 1).saturating_sub(run.1)) {
             out.push(k);
         }
     }
     out
 }
 
-/// Whether the derivative of `n` jumps at knot `k`: its one-sided values differ by more
-/// than [`TIED`] of the larger, or either cannot be read. A traced edge stores its
-/// Hermite pieces as Bezier spans, every inner knot at full multiplicity with the
-/// derivative continuous across it (research 74 §89: 22,000 such knots on one edge, each
-/// a run of its own, spent [`MAX_PIECES`] a quarter of the way along). Leaving such a
-/// knot uncut is sound either way: a piece over it encloses both sides' derivatives.
-fn jumps(n: &scx_nurbs::NurbsCurve<3>, k: f64) -> bool {
-    let (Ok((_, [below])), Ok((_, [above]))) = (
-        n.jet::<1>(k, Approach::Below),
-        n.jet::<1>(k, Approach::Above),
-    ) else {
+/// Whether the derivative of `n` jumps at knot `k`, whose run of copies starts at index
+/// `first` of the knots: its one-sided values differ by more than [`TIED`] of the larger, or
+/// either cannot be read. A traced edge stores its Hermite pieces as Bezier spans, every
+/// inner knot at full multiplicity with the derivative continuous across it (research 74
+/// §89: 22,000 such knots on one edge, each a run of its own, spent [`MAX_PIECES`] a quarter
+/// of the way along). Leaving such a knot uncut is sound either way: a piece over it
+/// encloses both sides' derivatives.
+///
+/// **The derivatives from the control legs** (research 74, MR1v). Where `k` has
+/// multiplicity exactly the degree `p`, the curve passes through the one control point
+/// `P_j` there (`j = first - 1`), and its one-sided derivatives are its legs (the first
+/// derivative's control points, Piegl-Tiller (3.4), with the quotient rule at `w = w_j`):
+///
+/// `C'(k-) = p w_{j-1} (P_j - P_{j-1}) / (w_j (U_{j+p} - U_j))`,
+/// `C'(k+) = p w_{j+1} (P_{j+1} - P_j) / (w_j (U_{j+p+1} - U_{j+1}))`.
+///
+/// Only differences of neighbouring points enter, so the rounding is relative to the legs
+/// and the answer does not depend on where the curve sits. Evaluating the jet instead sums
+/// `w P` about the origin: a body taken 1e6 out reads a smooth knot's derivative with a
+/// relative error near 1e-7, past [`TIED`], and the fillets' far rails had 7,411 false
+/// kinks on two edges (74 §104). Any other run (a degree-0 curve, a run past the degree,
+/// legs off the ends) reads the jet as before.
+fn jumps(n: &scx_nurbs::NurbsCurve<3>, k: f64, first: usize) -> bool {
+    let legs = legs(n, k, first).or_else(|| {
+        let (Ok((_, [below])), Ok((_, [above]))) = (
+            n.jet::<1>(k, Approach::Below),
+            n.jet::<1>(k, Approach::Above),
+        ) else {
+            return None;
+        };
+        Some((below, above))
+    });
+    let Some((below, above)) = legs else {
         return true;
     };
     let (mut gap, mut size) = (0.0f64, 0.0f64);
@@ -572,8 +596,39 @@ fn jumps(n: &scx_nurbs::NurbsCurve<3>, k: f64) -> bool {
         gap = gap.max((x - y).abs());
         size = size.max(x.abs()).max(y.abs());
     }
+    // A NaN fails the comparison and reads as a jump.
     let tied = gap <= TIED * size;
     !tied
+}
+
+/// The one-sided derivatives at `k` from the control legs (see [`jumps`]), or `None`
+/// where the run starting at `first` is not exactly `p` long, `p` is 0, or a leg would
+/// reach off the control points.
+fn legs(n: &scx_nurbs::NurbsCurve<3>, k: f64, first: usize) -> Option<([f64; 3], [f64; 3])> {
+    let p = n.degree();
+    let u = n.knots();
+    let pts = n.points();
+    let j = first.checked_sub(1)?;
+    if p == 0 || u.get(j + p) != Some(&k) || u.get(j + p + 1).is_none_or(|&x| x == k) {
+        return None;
+    }
+    let (Some(a), Some(b), Some(c)) = (pts.get(j.checked_sub(1)?), pts.get(j), pts.get(j + 1))
+    else {
+        return None;
+    };
+    let w = |i: usize| n.weights().map_or(Some(1.0), |w| w.get(i).copied());
+    let (wa, wb, wc) = (w(j - 1)?, w(j)?, w(j + 1)?);
+    let d0 = k - *u.get(j)?;
+    let d1 = *u.get(j + p + 1)? - k;
+    let pf = p as f64;
+    let (fa, fc) = (pf * wa / (wb * d0), pf * wc / (wb * d1));
+    let [ax, ay, az] = *a;
+    let [bx, by, bz] = *b;
+    let [cx, cy, cz] = *c;
+    Some((
+        [fa * (bx - ax), fa * (by - ay), fa * (bz - az)],
+        [fc * (cx - bx), fc * (cy - by), fc * (cz - bz)],
+    ))
 }
 
 /// [`Verdict::Open`] over `[a, b]`.
@@ -807,5 +862,83 @@ mod tests {
         // The same knots on points evenly spaced along a line: every leg is (1, 0), the
         // derivative is continuous, and no knot is a kink (a traced edge's Bezier spans).
         assert_eq!(kinks(&cubic(knots), 0.0, 3.0), Vec::<f64>::new());
+    }
+
+    /// Rational Bezier spans of a parabola's Hermite pieces, `n` spans `h` long (`h` a
+    /// power of two), the whole moved by `o`. Each junction `J` is placed first (rounded to
+    /// its place) and its two inner neighbours at `J -+ (h / 2) T`, `T = (1, t / 4, 0)`,
+    /// which is exact; with the inner weights both 0.9, the legs into and out of `J` are
+    /// equal, so the curve is exactly `C^1` at its knots wherever it sits, as a traced
+    /// blend rail is.
+    fn hermite(n: usize, h: f64, o: [f64; 3]) -> Curve {
+        let mut knots = vec![0.0; 4];
+        for m in 1..n {
+            knots.extend([m as f64; 3]);
+        }
+        knots.extend([n as f64; 4]);
+        let junction = |m: usize| {
+            let t = m as f64 * h;
+            let j = [t + o[0], 0.125 * t * t + o[1], o[2]];
+            let l = [0.5 * h, 0.125 * h * t, 0.0];
+            (j, l)
+        };
+        let mut pts = Vec::new();
+        let mut weights = Vec::new();
+        for m in 0..n {
+            let (j0, l0) = junction(m);
+            let (j1, l1) = junction(m + 1);
+            if m == 0 {
+                pts.push(j0);
+                weights.push(1.0);
+            }
+            pts.push([j0[0] + l0[0], j0[1] + l0[1], j0[2]]);
+            pts.push([j1[0] - l1[0], j1[1] - l1[1], j1[2]]);
+            pts.push(j1);
+            weights.extend([0.9, 0.9, 1.0]);
+        }
+        Curve::Nurbs(Arc::new(
+            NurbsCurve::new(KnotVector::new(3, knots).unwrap(), pts, Some(weights)).unwrap(),
+        ))
+    }
+
+    /// MR1v: a smooth knot is smooth wherever the curve sits. In place and a million out
+    /// the Hermite junctions are no kinks (the jet, its weighted points summed about the
+    /// origin, read the far ones as jumps), and the legs' derivatives are the jet's in place.
+    #[test]
+    fn smooth_knots_stay_smooth_far_out() {
+        let n = 40;
+        let near = hermite(n, 1.0 / 64.0, [0.0; 3]);
+        let far = hermite(n, 1.0 / 64.0, [1.0e6 / 3.0, -1.0e6, 1.0e6 + 0.1]);
+        let top = n as f64;
+        assert_eq!(kinks(&near, 0.0, top), Vec::<f64>::new());
+        assert_eq!(kinks(&far, 0.0, top), Vec::<f64>::new());
+        let Curve::Nurbs(c) = &near else {
+            unreachable!()
+        };
+        for m in 1..n {
+            let k = m as f64;
+            let (below, above) = super::legs(c, k, 3 * m + 1).unwrap();
+            let (_, [jb]) = c.jet::<1>(k, scx_nurbs::Approach::Below).unwrap();
+            let (_, [ja]) = c.jet::<1>(k, scx_nurbs::Approach::Above).unwrap();
+            for i in 0..3 {
+                assert!((below[i] - jb[i]).abs() <= 1e-12, "{m} {below:?} {jb:?}");
+                assert!((above[i] - ja[i]).abs() <= 1e-12, "{m} {above:?} {ja:?}");
+            }
+        }
+        // A corner far out is still a kink: bend the legs out of one junction.
+        let Curve::Nurbs(f) = &far else {
+            unreachable!()
+        };
+        let mut pts = f.points().to_vec();
+        pts[3 * 7 + 1][2] += 0.001;
+        let bent = Curve::Nurbs(Arc::new(
+            NurbsCurve::new(
+                KnotVector::new(3, f.knots().to_vec()).unwrap(),
+                pts,
+                f.weights().map(<[f64]>::to_vec),
+            )
+            .unwrap(),
+        ));
+        assert_eq!(kinks(&bent, 0.0, top), vec![7.0]);
     }
 }
