@@ -6322,3 +6322,62 @@ No test was removed or weakened. In the replay, the two-grooves selector was tig
 - **The tapered groove.** Cones rounded apart by about 4e-16. Closing it needs either cones stored by apex and slope (so equal cones compare equal) or a certified "same surface within the representation's rounding" proof. Both are larger than LO12.
 - **The bore groove.** `MeetsOtherFaces` comes from the face-box hull test, which is §2.6's conservative predicate. A tighter test (the patch against the other faces' surfaces) would let it build.
 - **Closed spokes in a collapse fuse** (a notch whose spokes are circles, round a cylinder) are not fused: `straight` takes only open curves.
+
+## LO13 as built (11-30)
+
+`delete_faces` now names the retained face a heal would meet. A face outside the gap that crosses a surface the heal extends, or touches it at a single point of the deleted faces' own box, is `DeleteRefusal::PatchIntersectsFace { face }`. A face lying wholly in the material the heal adds is `DeleteRefusal::PatchEnclosesFace { face }`. Both name the least such face and are named after the pin's two failures.
+
+### Is the pin's refusal right?
+
+- **One-point touch (cavity z = -0.1).** Yes, so we refuse. The cavity's pole lies on the plate plane the heal extends, with material below the cavity and the new face above it. The healed solid would have zero thickness at that point, a non-manifold pinch. The kernel's solids are two-manifold, so no exact solid exists; building it (what scx did before) gave a face touching another at a vertex. This is not a case of truth over pin: the pin's answer is the truth.
+- **A face crossing the patch (cavity z0, the blocked sleeve's lip).** The healed face would pass through the retained one: no solid. Refuse.
+- **A face swallowed whole (the ball in the groove, the cavity at z0.25).** The pin refuses (`PatchEnclosesFace`). A body built over an island of other material would be two shells overlapping, not a solid; refuse. Only the ball is certified here; the z0.25 cavity needs a sphere-side proof (below) and stays unsupported.
+- **The bore groove (`MeetsOtherFaces`).** Not changed. The pin builds it, so it should build; it needs a patch-extent test, not a certificate.
+
+### Built
+
+- `plan` first finds `near` faces: those whose box meets the closing hull at all (the old test keeps its `-4 zone` rounding room, which is why a one-point touch used to pass).
+- `patch_meets` tests each near face, ascending, against the piece's carriers: the plane, cylinder or sphere neighbours, each with the side the deleted faces lie on (their vertex farthest from it). Certificates only:
+  - a vertex of the face on the carrier (within the intersection tolerance) and inside the deleted faces' box: touch;
+  - vertices strictly on both sides of a carrier, for a face whose box already overlapped the hull beyond the rounding room (the old `MeetsOtherFaces` set): crossing;
+  - every vertex and every box corner strictly on the material side (distance to a plane, cylinder or sphere is convex, so its maximum is at a corner): swallowed.
+  A face with no certificate falls to the old box test, as before.
+
+### Decisions (proposed rulings)
+
+1. **Certificates from vertices and box corners, not a full patch-versus-face intersection.** For: exact where it answers, cheap, and a miss only keeps the old `MeetsOtherFaces`. Against: a retained face with a vertex on a carrier inside the deleted faces' box, but outside the actual patch, is named though it would build (rare: such a vertex must sit in the gap's box). Adversarial check: the first try used the whole closing hull and wrongly refused the plain ring groove's end caps (their vertices lie on the carrier cylinder); the gap's own box is what shipped, and `a_ring_groove_deleted_fuses_the_shaft_into_one_face` holds it.
+2. **Two new named refusals, not one.** The pin has both. For: callers can tell a crossing from a swallowing. Against: one more variant. Both are `#[non_exhaustive]`.
+
+Sources: the pin (`DefeatureFailure` and `issue_3218_defeature_limits.rs`, for the cases and names only), 2-manifold validity of solids (a zero-thickness pinch is not a manifold).
+
+### Rows moved (replay count file, re-blessed)
+
+| Row | Before | After |
+|---|---|---|
+| cavity z-0.1 (one-point touch) | differs, built where the pin refuses | refused-by-name `PatchIntersectsFace` |
+| cavity z0 | unsupported `MeetsOtherFaces` | refused-by-name `PatchIntersectsFace` |
+| sleeve blocked alone | unsupported `MeetsOtherFaces` | refused-by-name `PatchIntersectsFace` |
+| ball inside the missing material | unsupported `MeetsOtherFaces` | refused-by-name `PatchEnclosesFace` |
+
+No row got worse. The count file has one differs left (the tapered groove). Still unsupported `MeetsOtherFaces`: cavity z0.25 and the bore groove.
+
+### Work and time
+
+- Whole replay (82 cases): 55 ms in this run against 53.3 ms recorded for LO12's tip (one run each, noise-level; not a median).
+- Added work on a delete that heals: one more pass over the faces with a box test (the `near` filter). With no near face, which is every healing call in the nine pre-LO12 tests and the 70 replay rows that build, nothing else runs: no carrier is built, no vertex read. Counts: faces scanned +1 pass; carriers built 0; vertex reads 0 on those calls.
+
+### Tests
+
+In `crates/scx-local/tests/delete.rs` (a shaft with a groove, a ball as a second shell, poles on the x axis):
+
+- `a_ball_touching_the_healing_cylinder_at_one_point_is_refused_by_name`
+- `a_ball_through_the_healing_cylinder_is_refused_by_name`
+- `a_ball_wholly_inside_the_missing_material_is_refused_as_swallowed`
+- `a_ball_clear_of_the_healing_cylinder_does_not_stop_the_heal` (volume `pi 25 12` plus the ball's, so the new test code does not refuse a clear body)
+
+No test removed or weakened.
+
+### Open
+
+- Cavity z0.25 (a sphere carrier's removed side, where the box-corner proof does not hold) and the bore groove stay `MeetsOtherFaces`.
+- The touch certificate is not clipped to the patch's real extent (decision 1).
