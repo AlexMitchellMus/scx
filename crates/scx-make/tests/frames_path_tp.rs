@@ -1,7 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! The pin's sweep path tests (`curve/path.rs`, research 81 §33) judged against closed forms on
 //! `frames::Path`, the one path of typed pieces that replaced the pin's line, arc and segment
-//! dispatch (research 75 MK7a, §13.7).
+//! dispatch (research 75 `MK7a`, §13.7).
 //!
 //! Where the two differ on purpose: the pin's `path_as_segments` said `Not` for a kink and for a
 //! closed path; a `Path` keeps a kink as a mitred corner and a closed path as a closed one, so
@@ -86,7 +86,7 @@ fn a_kink_is_a_corner_of_its_angle_and_a_backward_or_empty_arc_is_refused() {
         new(&[along, turned]).unwrap_err(),
         FrameError::DoublesBack { index: 1 }
     );
-    // Past a whole turn is still an arc (a helix-like winding is allowed up to MAX_TURNS).
+    // Past a whole turn is still an arc (a helix-like winding is allowed up to `MAX_TURNS`).
     let more = arc(p(4.0, 2.0, 0.0), UnitVec3::Z, p(4.0, 0.0, 0.0), TAU + 1e-6);
     let wound = new(&[along, more]).unwrap();
     assert!((wound.tangent_turn() - (TAU + 1e-6)).abs() <= 1e-14);
