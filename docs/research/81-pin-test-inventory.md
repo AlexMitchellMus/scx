@@ -7827,3 +7827,80 @@ by the count file naming each case). The count file is the regression record, bl
 
 **Open.** The remaining slices: the 55 skipped-D tests with a replayable solve, the unsupported ones as the
 kinds land, the wire and profile families.
+
+## 64. PR6 as built (11-30)
+
+PR6 replays the pin's defeature and fillet-removal tests through `scx_local::delete_faces` as
+`crates/scx-difftest/tests/diff/t_defeature_replay.rs` (one `mod` line in `main.rs`; no library source
+changed). One line per case goes to the committed `defeature_replay_count.txt`
+(`<file>::<test>[#step] <class> <detail>`); the test fails when any line changes or goes missing, and
+`SCX_BLESS_DEFEATURE_REPLAY=1` rewrites it (`SCX_DEFEATURE_REPLAY_ONLY=text` runs and prints the cases whose id holds
+`text`). First slice: the four named files (`delete_face.rs` 16 tests, `issue_3218` 21, `fillet_removal_check` 13,
+`issue_3093` 5), 82 rows, 0.04 s in the gate, byte-identical on two runs.
+
+**How a case runs.** The body is built from the test's stated inputs: `scx_make` and `scx_boolean` for blocks, cylinders,
+spheres, cones, prisms and the cuts; `scx_blend` for the rounds and chamfers the pin asks `fillet`/`chamfer` for; a revolve of
+the `(rho, z)` profile for the turned parts (the shaft grooves, the ball on a plate, the bevel, the hemisphere rim, the post and
+cap). The faces are picked by where they lie (the pin's `faces_where` and `faces_in_band`: a face whose box lies in a box or a
+z band). `delete_faces` is asked, and the result is held to `scx_check::contract` and to the closed form the test states (volume,
+area, face count). The pin was not run; its numbers are never an expectation.
+
+**Classes.** match-truth 20, match-pin 1, refused-by-name 10, differs 13, unsupported 38 (82). Per file: `delete_face.rs` 26 rows
+(9, 1, 4, 5, 7), `issue_3218` 36 (5, 0, 5, 8, 18), `fillet_removal_check` 15 (6, 0, 1, 0, 8), `issue_3093` 5 unsupported.
+
+- *match-truth (20)*: fillet, chamfer, through hole, blind hole and boss deleted on blocks (24000 and 12000); the four-sided cube
+  round; the root round of a ball on a plate (volume 464 pi / 3 and area 176 pi); the hemisphere rim; the round between a post
+  and a spherical cap (340 pi / 3); the post and frustum, and two-frustum rounds; the bevel, with and without a cavity wholly in
+  the plate (`(464 - 4 r^3) pi / 3`); a cylinder and a cone meeting at a circle; a plate's through hole (6000 and area 3100).
+- *match-pin (1)*: the sheet's chamfer deleted leaves five faces and an open rim.
+- *refused-by-name (10)*: every face (`EveryFace`), no face (`NoFaces`), a box face, a tube's outer wall (`OuterBoundary`), a round
+  between a plane and a cylinder, unequal-radius supports, the blocked step groove, the rib's shoulders, a ball inside the
+  missing material (all `Refused:Delete:GapDoesNotClose:NoMeet` but the first two and the tube).
+- *unsupported, scx-named (12)*: `Junction` (a ball corner of three rounds), `Surface` (a strip round between spherical corners),
+  `MixedLoops` (the rim round of the stepped block with its bore; the four-round ring of issue 1557; the eight rim rounds; a face
+  listed twice), `NeighbourCount` (a cylinder cap; seven of the eight rim rounds; the open chain), `MeetsOtherFaces` (cavity at
+  z = 0 and 0.25, the sleeve's blocked groove: the pin refuses these by name, scx answers unsupported).
+- *unsupported, not replayed (26)*: the pin's native `.smb` files (box_with_large_fillet 6, cyl_on_box_w_fillet 1, fillet1019 4,
+  `Defeature/extrusion.smb` 5), the feature executive's extension reach option (3) and report, tolerance and observer bookkeeping
+  (4 of `fillet_removal_check`), the record agreement check (1), a cavity sphere turned by a transform (1), and one input scx's
+  blend does not make (a round at the end of a wall on a ridge: `blend_via_setback`).
+- Notes. The turned inputs of `fillet_removal_check` are replayed unturned (the seam position is not asked of scx); the pin's face
+  history and origin assertions (`delete_face.rs`) are not replayed: scx's deletion has no history record. The two rib rows are
+  refusals only because the pin's extension reach (0.5, 1.0) cannot close the gap; the closed form of the slab is 300, and scx
+  refuses (`NoMeet`).
+
+**Differs (13), grouped by cause.**
+
+1. Neighbours on one surface (12): the faces on either side of a gap lie on the same plane, cylinder or cone, so there is no
+   section to close on and scx refuses `GapDoesNotClose:NoMeet`; the pin builds the merged face (truth: the shaft or block
+   restored). V notch and V groove (volume 8000), the notch across two blocks, two grooves beside one strip (12000), the ring groove
+   (500 pi), the five shaft grooves of `issue_3218` (square, vee, round, tapered cone, bore), the free step groove (552 pi), the
+   free sleeve groove. The cylinder-and-cone case, whose neighbours are distinct surfaces, builds to the closed form.
+2. A cavity touching the healed face at one point (1): `a_cavity_in_the_removed_bevel` at z = -0.1 builds; the pin refuses
+   (`PatchIntersectsFace`). The sphere's top lies on the restored plane at one point; scx's box test does not see the contact
+   and the contract passes. Truth is arguable (a void touching the boundary at a point is not a valid manifold solid).
+
+**Decisions (proposed coordinator rulings, JUDGED).**
+
+- Face picking by box and band, as the pin does, rather than by face id. For: the pin's faces are named by geometry; the box tests
+  need no scx-specific order. Against: a loose box (a spherical corner's box exceeds its patch) needs margins chosen per case;
+  checked by printing the boxes of the housing, bottom, cone and block bodies, and by asserting each pick's count.
+- Turned parts by revolve, not by union and blend, where the pin's body is a union of primitives rounded by `fillet`. For: exact
+  profiles with the round as one face (the pin's seam splits it in two); the closed form is the pin's. Against: the replay
+  skips the union-and-blend path, and `fillet_removal_check`'s own split-ring cases (which take the blend path) are replayed
+  separately where they build.
+- Exact-line gate (any change fails), not a rank gate. For: the brief; a fix that moves a line is a reviewed edit with
+  `SCX_BLESS_DEFEATURE_REPLAY=1`. Against: an improvement fails the test until blessed.
+
+**Proposed new rows** (for review; IDs checked against the docs):
+
+1. LO12 same-surface neighbours: a gap whose neighbours lie on one surface (coplanar walls of a V notch or groove, equal cylinders
+   or one cone either side of a ring groove) closes by merging them; today `NoMeet`. 12 of the 13 differs.
+2. LO13 contact check: a body with a void or face touching the healing face at one point is refused by name
+   (`PatchIntersectsFace`) instead of built; 1 differs and the three `MeetsOtherFaces` rows.
+3. LO14 deletion of a round between spherical corners and across a rounded outline: `Junction`, `Surface`, `MixedLoops` and
+   `NeighbourCount` rows (ball corner, strip, four-round ring, rim chains, a cap).
+
+**Remaining** (about 9 rows of the PR6 estimate, in small files not yet replayed): `fork_52bfef0_ring_fillet_removal.rs` 3,
+`fork_5b0534b_exact_fillet_removal.rs` 2, `hang52_defeature_trace_budget.rs` 1, `wr_656_defeature_open_base.rs` 2,
+`defeature_glue_failure_goes_on.rs` 1, `defeature_imprint_without_vertex_sector.rs` 1, and the `blend/fillet_removal*.rs` unit tests (13).

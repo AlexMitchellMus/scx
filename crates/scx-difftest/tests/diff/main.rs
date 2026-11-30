@@ -37,6 +37,7 @@ mod t_cell_grid;
 mod t_curve;
 mod t_curve_query;
 mod t_curve_surface;
+mod t_defeature_replay;
 mod t_extent;
 mod t_fillets;
 mod t_gsolve;
