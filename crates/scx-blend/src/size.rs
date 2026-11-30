@@ -31,15 +31,24 @@
 //!
 //! A chamfer is a chord: asked with another section it is refused
 //! ([`SizeError::ChamferNeedsChord`]), never quietly rounded.
+//!
+//! **A law** ([`EdgeLaw`], the 80 `BL17b` write-up) is a radius or chord width varying along
+//! one edge: a polynomial in Bernstein form whose first value is at the vertex `from` and
+//! whose last is at the edge's other vertex. On the edge it becomes the definition's
+//! [`scx_surface::blend::Law`] over the edge's parameter ([`EdgeLaw::on`]), and the station
+//! reads it at every point, so every certificate holds the varying size. The trace reaches by
+//! the top of the law's certified range over the edge, refuses a law whose range there is
+//! not above zero ([`SizeError::LawNotPositive`]), and past an open end marches no further
+//! than the law stays, certified, above half its least value on the edge.
 
 use core::f64::consts::PI;
 use core::fmt;
 
-use scx_brep::{EdgeId, FaceId};
+use scx_brep::{EdgeId, FaceId, VertexId};
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::units::Length;
-use scx_surface::blend::{Section, Size as DefSize};
+use scx_surface::blend::{LAW_VALUES, Law, LawError, Measure, Section, Size as DefSize};
 
 /// The size an ask names (module docs).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -53,6 +62,101 @@ pub enum Size {
     ChordWidth(Length),
     /// A chamfer's distances back from the edge (a [`Section::Chord`] only).
     Chamfer(Chamfer),
+    /// A radius or chord width varying along the edge (module docs).
+    Law(EdgeLaw),
+}
+
+/// A radius or chord width varying along one edge, from its vertex `from` to its other
+/// (module docs).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EdgeLaw {
+    measure: Measure,
+    values: [f64; LAW_VALUES],
+    count: usize,
+    from: VertexId,
+}
+
+impl EdgeLaw {
+    /// The law of `measure` with Bernstein values `values` (two to four), the first at
+    /// vertex `from`.
+    ///
+    /// # Errors
+    ///
+    /// [`SizeError::Law`] for values a [`Law`] does not take.
+    pub fn new(measure: Measure, values: &[Length], from: VertexId) -> Result<Self, SizeError> {
+        let mm: Vec<f64> = values.iter().map(|l| l.mm()).collect();
+        let law = Law::new(measure, &mm, 0.0, 1.0).map_err(|cause| SizeError::Law { cause })?;
+        let mut v = [0.0; LAW_VALUES];
+        for (slot, x) in v.iter_mut().zip(law.values()) {
+            *slot = *x;
+        }
+        Ok(Self {
+            measure,
+            values: v,
+            count: law.values().len(),
+            from,
+        })
+    }
+
+    /// What it measures.
+    #[must_use]
+    pub const fn measure(&self) -> Measure {
+        self.measure
+    }
+
+    /// The Bernstein values, millimetres.
+    #[must_use]
+    pub fn values(&self) -> &[f64] {
+        self.values.get(..self.count).unwrap_or(&[])
+    }
+
+    /// The vertex the first value is at.
+    #[must_use]
+    pub const fn from(&self) -> VertexId {
+        self.from
+    }
+
+    /// The largest value: the law's top over the edge.
+    #[must_use]
+    pub fn largest(&self) -> f64 {
+        self.values().iter().copied().fold(0.0, f64::max)
+    }
+
+    /// The definition's law on `edge`, whose parameter runs over `interval` from its vertex
+    /// `ends[0]` to `ends[1]`.
+    ///
+    /// # Errors
+    ///
+    /// [`SizeError::LawNotOnEdge`] when `from` is neither end, or the edge is closed on
+    /// itself (both ends one vertex, so the law has no start); [`SizeError::Law`] for an
+    /// interval of no length.
+    pub fn on(
+        &self,
+        edge: EdgeId,
+        interval: [f64; 2],
+        ends: [VertexId; 2],
+    ) -> Result<Law, SizeError> {
+        let [ta, tb] = interval;
+        let span = tb - ta;
+        let (origin, scale) = match ends {
+            [a, b] if a == b => {
+                return Err(SizeError::LawNotOnEdge {
+                    edge,
+                    from: self.from,
+                });
+            }
+            [a, _] if a == self.from => (ta, 1.0 / span),
+            [_, b] if b == self.from => (tb, -1.0 / span),
+            _ => {
+                return Err(SizeError::LawNotOnEdge {
+                    edge,
+                    from: self.from,
+                });
+            }
+        };
+        Law::new(self.measure, self.values(), origin, scale)
+            .map_err(|cause| SizeError::Law { cause })
+    }
 }
 
 /// A chamfer's distances back from the edge along its two faces (module docs).
@@ -85,8 +189,9 @@ impl Size {
     /// The largest length the size names: the scale the edge reads (smooth or sharp, the
     /// knife-edge rule) are judged at.
     #[must_use]
-    pub const fn scale(self) -> Length {
+    pub fn scale(self) -> Length {
         match self {
+            Self::Law(law) => Length::from_mm(law.largest()),
             Self::Radius(l) | Self::ChordWidth(l) | Self::Chamfer(Chamfer::Equal(l)) => l,
             Self::Chamfer(Chamfer::Distances { first, second, .. }) => {
                 if first.mm() >= second.mm() {
@@ -150,6 +255,7 @@ impl Size {
                 return Ok(ball(d * half_tan, DefSize::ChordWidth(w)));
             }
             Self::Chamfer(chamfer) => chamfer,
+            Self::Law(_) => return Err(SizeError::LawNotMapped { edge }),
         };
         if section != Section::Chord {
             return Err(SizeError::ChamferNeedsChord { section });
@@ -203,6 +309,34 @@ impl Size {
             setbacks: [d1, d2],
         })
     }
+}
+
+/// A law's size at spine parameter `t` across a wedge of angle `wedge` (radians): the
+/// definition's [`DefSize::Law`] and the offsets and setbacks of the law's value at `t`
+/// (module docs).
+///
+/// # Errors
+///
+/// [`SizeError::NoWedge`] for a wedge not inside `(0, π]`, [`SizeError::LawNotPositive`] for
+/// a value at `t` not above zero.
+pub fn law_at_wedge(law: Law, edge: EdgeId, t: f64, wedge: f64) -> Result<AtWedge, SizeError> {
+    if !(wedge.is_finite() && wedge > 0.0 && wedge <= PI) {
+        return Err(SizeError::NoWedge { edge, wedge });
+    }
+    let v = law.at(t);
+    if !(v.is_finite() && v > 0.0) {
+        return Err(SizeError::LawNotPositive { edge, low: v });
+    }
+    let half_tan = fmath::tan(0.5 * wedge);
+    let r = match law.measure() {
+        Measure::Radius => v,
+        Measure::ChordWidth => v / (2.0 * fmath::sin(0.5 * wedge)) * half_tan,
+    };
+    Ok(AtWedge {
+        size: DefSize::Law(law),
+        offsets: [r; 2],
+        setbacks: [r / half_tan; 2],
+    })
 }
 
 /// An ask's size at one edge (module docs): the definition's size, how far its centre
@@ -269,6 +403,31 @@ pub enum SizeError {
         /// The section asked.
         section: Section,
     },
+    /// A law's values do not make a [`Law`].
+    Law {
+        /// Why.
+        cause: LawError,
+    },
+    /// A law's vertex `from` is not an end of the edge, or the edge is closed on itself.
+    LawNotOnEdge {
+        /// The edge.
+        edge: EdgeId,
+        /// The vertex named.
+        from: VertexId,
+    },
+    /// A law was read at a wedge without its edge's map ([`Size::at_wedge`]; the trace maps
+    /// it with [`EdgeLaw::on`] and reads it with [`law_at_wedge`]).
+    LawNotMapped {
+        /// The edge.
+        edge: EdgeId,
+    },
+    /// A law's certified range over its edge is not above zero: `low` is its bottom.
+    LawNotPositive {
+        /// The edge.
+        edge: EdgeId,
+        /// The range's bottom, millimetres.
+        low: f64,
+    },
 }
 
 impl SizeError {
@@ -289,6 +448,10 @@ impl SizeError {
             Self::Folds { .. } => "size_folds",
             Self::NotAlong { .. } => "size_not_along",
             Self::ChamferNeedsChord { .. } => "size_chamfer_needs_chord",
+            Self::Law { .. } => "size_law",
+            Self::LawNotOnEdge { .. } => "size_law_not_on_edge",
+            Self::LawNotMapped { .. } => "size_law_not_mapped",
+            Self::LawNotPositive { .. } => "size_law_not_positive",
         }
     }
 }
@@ -326,8 +489,31 @@ impl fmt::Display for SizeError {
             Self::ChamferNeedsChord { section } => {
                 write!(f, "a chamfer takes a chord section, not {section:?}")
             }
+            Self::Law { cause } => write!(f, "the size law does not build: {cause}"),
+            Self::LawNotOnEdge { edge, from } => write!(
+                f,
+                "the size law's vertex {from:?} is not an end of edge {edge:?} (or the edge \
+                 is closed)"
+            ),
+            Self::LawNotMapped { edge } => {
+                write!(
+                    f,
+                    "the size law at edge {edge:?} was read without its edge's map"
+                )
+            }
+            Self::LawNotPositive { edge, low } => write!(
+                f,
+                "the size law at edge {edge:?} falls to {low} mm, not above zero, on the edge"
+            ),
         }
     }
 }
 
-impl std::error::Error for SizeError {}
+impl std::error::Error for SizeError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Law { cause } => Some(cause),
+            _ => None,
+        }
+    }
+}
