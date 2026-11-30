@@ -135,7 +135,7 @@ pub fn revolve(
     turn: Turn,
     doc: &Document,
 ) -> Result<Made<RevolveFaces>, MakeError> {
-    let plan = Plan::new(region, frame, turn, *doc)?;
+    let plan = Plan::new(region, frame, turn, false, *doc)?;
     let mut build = Build::new(&plan, Assembly::new(doc)?, false);
     let walls = build.walls()?;
     let (start, end) = if plan.partial {
@@ -161,13 +161,72 @@ pub fn revolve_sheet(
     turn: Turn,
     doc: &Document,
 ) -> Result<Made<RevolveSheetFaces>, MakeError> {
-    let plan = Plan::new(region, frame, turn, *doc)?;
+    let plan = Plan::new(region, frame, turn, false, *doc)?;
     let mut build = Build::new(&plan, Assembly::sheets(doc), true);
     let walls = build.walls()?;
     Ok(Made {
         body: build.asm.finish()?,
         faces: RevolveSheetFaces { walls },
     })
+}
+
+/// The walls of `region` turned a whole turn as the lining of a hollow in the solid `asm` is
+/// writing: the same walls [`revolve`] makes, each facing into the region (its front the
+/// void, its back the solid), in a void region of their own. Returns the assembly with the
+/// walls written, the walls by segment, and a bound on where they reach (see
+/// [`Plan::reach`]).
+pub(crate) fn revolve_cavity<'d>(
+    asm: Assembly<'d>,
+    region: &Region,
+    frame: &Frame,
+    doc: Document,
+) -> Result<(Assembly<'d>, Vec<Wall>, Reach), MakeError> {
+    let plan = Plan::new(region, frame, Turn::Full, true, doc)?;
+    let reach = plan.reach();
+    let mut build = Build::new(&plan, asm, false);
+    let mut walls = build.walls()?;
+    let walls = if walls.is_empty() {
+        Vec::new()
+    } else {
+        walls.swap_remove(0)
+    };
+    Ok((build.asm, walls, reach))
+}
+
+/// A bound on where a revolve reaches: the greatest radius from its axis and the least and
+/// greatest height along it, from the pieces' circles and ellipses taken whole.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Reach {
+    pub(crate) rho: f64,
+    pub(crate) h: [f64; 2],
+}
+
+impl Plan {
+    /// A bound on where the walls reach, never less than they do.
+    fn reach(&self) -> Reach {
+        let mut r = Reach {
+            rho: 0.0,
+            h: [f64::MAX, f64::MIN],
+        };
+        let mut take = |rho: f64, lo: f64, hi: f64| {
+            r.rho = r.rho.max(rho);
+            r.h = [r.h[0].min(lo), r.h[1].max(hi)];
+        };
+        for p in self.loops.iter().flatten() {
+            for q in [p.a, p.b] {
+                take(q.r, q.h, q.h);
+            }
+            match p.shape {
+                Shape::Line => {}
+                Shape::Arc { c, radius, .. } => take(c.r + radius, c.h - radius, c.h + radius),
+                Shape::Ellipse { c, a, b, .. } => {
+                    let (er, eh) = (fmath::hypot(a.0, b.0), fmath::hypot(a.1, b.1));
+                    take(c.r + er, c.h - eh, c.h + eh);
+                }
+            }
+        }
+        r
+    }
 }
 
 /// A point of the profile in the half-plane: its radius from the axis and its height.
@@ -265,9 +324,13 @@ struct Plan {
     /// Whether the turn is partial, and its sweep (a whole turn for a full one).
     partial: bool,
     sweep: f64,
-    /// `+1` when the region is on the frame's `+x` side, `-1` on its `-x` side: then the
-    /// half-plane is the mirror image and every loop runs the other way in it.
-    side: f64,
+    /// Which way the walls face, `+1` when the region is on the frame's `+x` side and `-1` on
+    /// its `-x` side (then the half-plane is the mirror image and every loop runs the other
+    /// way in it) for a solid, whose fronts are away from the region's inside; the other sign
+    /// for a cavity, whose fronts are into it.
+    facing: f64,
+    /// Whether the region is a cavity: its walls line a hollow of a solid made apart.
+    cavity: bool,
     /// The pieces of each loop, in the region's stored order.
     loops: Vec<Vec<Piece>>,
     /// Each loop's segment count and whether the region turned it.
@@ -275,7 +338,13 @@ struct Plan {
 }
 
 impl Plan {
-    fn new(region: &Region, frame: &Frame, turn: Turn, doc: Document) -> Result<Self, MakeError> {
+    fn new(
+        region: &Region,
+        frame: &Frame,
+        turn: Turn,
+        cavity: bool,
+        doc: Document,
+    ) -> Result<Self, MakeError> {
         if region.resolution() != doc.resolution() {
             return Err(MakeError::Refused(Refusal::Resolution {
                 region: region.resolution(),
@@ -369,7 +438,8 @@ impl Plan {
             radial: [start, end],
             partial,
             sweep,
-            side,
+            facing: if cavity { -side } else { side },
+            cavity,
             loops: pieces,
             given,
         })
@@ -406,7 +476,7 @@ impl Plan {
     /// The surface `p` revolves to, its front away from the solid: the solid lies left of
     /// the loop's travel in the half-plane when `side` is `+1`, right of it otherwise.
     fn surface(&self, p: &Piece) -> Result<Surface, MakeError> {
-        let o = self.side;
+        let o = self.facing;
         let sense = |forward: bool| {
             if forward {
                 Sense::Forward
@@ -1004,7 +1074,7 @@ impl<'p, 'd> Build<'p, 'd> {
             // loop only when the turn is whole (a partial turn's caps join them).
             let sides = if self.sheet {
                 self.asm.sheet_shell()?
-            } else if l == 0 || self.plan.partial {
+            } else if self.plan.partial || (l == 0 && !self.plan.cavity) {
                 self.asm.sides()?
             } else {
                 self.asm.hollow()?
@@ -1047,7 +1117,7 @@ impl<'p, 'd> Build<'p, 'd> {
             return self.ellipse_wall(l, j, p, surface, phi);
         }
         let next = (j + 1) % self.count(l);
-        let flip = self.plan.side < 0.0;
+        let flip = self.plan.facing < 0.0;
         let turn = |s: Sense| if flip { s.reversed() } else { s };
         let plane = matches!(p.kind, Kind::Plane { .. });
         if plane && !self.plan.partial {
@@ -1098,8 +1168,8 @@ impl<'p, 'd> Build<'p, 'd> {
     ) -> Result<FaceId, MakeError> {
         let plan = self.plan;
         let next = (j + 1) % self.count(l);
-        let s = (phi[1] - phi[0]).signum() * plan.side;
-        let mirrored = plan.side < 0.0;
+        let s = (phi[1] - phi[0]).signum() * plan.facing;
+        let mirrored = plan.facing < 0.0;
         // `v` is the generator's parameter over `[0, n]`, which runs up the ellipse's `phi`
         // for `s > 0` and down it otherwise.
         let n = ((phi[1] - phi[0]).abs() / FRAC_PI_2).ceil().max(1.0);
@@ -1219,7 +1289,7 @@ impl<'p, 'd> Build<'p, 'd> {
             Frame::new(plan.origin, normal, radial).ok_or(MakeError::Defect(Defect::PlaneFrame))?;
         // Seen from the start cap's front the half-plane's `(rho, h)` turn counter-clockwise,
         // so the loops run as the region's on the `+x` side; the end cap is the other way.
-        let along = (plan.side > 0.0) != end;
+        let along = (plan.facing > 0.0) != end;
         let mut loops = Vec::with_capacity(plan.loops.len());
         for l in 0..plan.loops.len() {
             let mut uses = Vec::with_capacity(self.count(l));

@@ -40,12 +40,16 @@
 
 #[path = "../benches/common/blend_cases.rs"]
 mod blend_cases;
+#[path = "../benches/common/edit_cases.rs"]
+mod edit_cases;
 #[path = "../benches/common/offset_cases.rs"]
 mod offset_cases;
 #[path = "../benches/common/shell_cases.rs"]
 mod shell_cases;
 #[path = "../benches/common/slice_cases.rs"]
 mod slice_cases;
+#[path = "../benches/common/swept_cases.rs"]
+mod swept_cases;
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -916,6 +920,32 @@ fn run() -> Result<(), String> {
                     continue;
                 }
             }
+        } else if let Some(look) = edit_cases::lookup(&row.id) {
+            match look {
+                edit_cases::Lookup::Case(case) => {
+                    eprintln!("running {}", row.id);
+                    let case = std::sync::Arc::new(case);
+                    let c1 = case.clone();
+                    let got = timed(move || edit_cases::scx_run(&c1).and_then(|b| scx_measure(&b)));
+                    let scx = grade(got, vol, area);
+                    let pin = (!args.no_pin && case.has_pin()).then(|| {
+                        let c2 = case.clone();
+                        grade(timed(move || edit_cases::pin_run(&c2)), vol, area)
+                    });
+                    (scx, pin)
+                }
+                edit_cases::Lookup::No(why) => {
+                    t.no_recipe += 1;
+                    t.why.entry(why).or_default().push(row.id.clone());
+                    continue;
+                }
+            }
+        } else if let Some(swept_cases::Lookup::Case(case)) = swept_cases::lookup(&row.id) {
+            // the pin has no whole-body sweep: its side is not run
+            eprintln!("running {}", row.id);
+            let case = std::sync::Arc::new(case);
+            let got = timed(move || swept_cases::scx_run(&case).and_then(|b| scx_measure(&b)));
+            (grade(got, vol, area), None)
         } else if let Some(look) = shell_cases::lookup(&row.id) {
             match look {
                 shell_cases::Lookup::Case(case) => {
@@ -1144,6 +1174,27 @@ mod tests {
             n += 1;
         }
         assert_eq!(n, 63);
+    }
+
+    #[test]
+    fn every_edit_draft_sweep_and_loft_case_has_a_recipe_or_a_reason() {
+        let rows = parse_manifest(MANIFEST).unwrap();
+        let mut n = 0;
+        for row in rows
+            .iter()
+            .filter(|r| matches!(group(&r.id), "edit" | "draft" | "sweep" | "loft"))
+        {
+            assert!(row.volume.is_some() && row.area.is_some(), "{}", row.id);
+            match edit_cases::lookup(&row.id) {
+                Some(edit_cases::Lookup::No(why)) => {
+                    assert_ne!(why, "no recipe", "{}", row.id);
+                }
+                Some(edit_cases::Lookup::Case(_)) => {}
+                None => panic!("{}", row.id),
+            }
+            n += 1;
+        }
+        assert_eq!(n, 90);
     }
 
     #[test]

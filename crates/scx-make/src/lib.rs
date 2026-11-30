@@ -29,6 +29,7 @@
 mod assembly;
 mod blend;
 mod block;
+mod cavity;
 mod cone;
 mod cylinder;
 mod error;
@@ -39,7 +40,9 @@ mod face_nurbs;
 use scx_surface::frames;
 pub mod loft;
 mod nurbs_form;
+mod nurbs_solid;
 mod patch;
+mod polyhedron;
 mod prism;
 mod radial;
 mod revolve;
@@ -55,6 +58,7 @@ mod torus;
 
 pub use blend::{BlendError, BlendRefusal, Blended, EndOrder, SectionFrame, section_blend};
 pub use block::{BlockFaces, block};
+pub use cavity::{CavityFaces, CavityFault, block_with_cavity};
 pub use cone::{ConeFaces, cone};
 pub use cylinder::{CylinderFaces, cylinder};
 pub use error::{Defect, Dimension, MakeError, Refusal, Unsupported};
@@ -65,12 +69,14 @@ pub use frames::{
     Corner, FrameError, G1_TANGENTS, MAX_PIECES, MAX_TURNS, Path, Piece, PieceFault, Rotation,
     Station, Stop, frames,
 };
+pub use nurbs_solid::{NurbsSolidFaces, NurbsSolidFault, nurbs_solid};
 pub use patch::{
     CoonsFaces, CurvatureJump, CurvedFaces, G1_ANGLE, GordonFaces, GordonFit, InnerJoin,
     MAX_CURVES, MAX_SIDES, MIN_CURVES, MIN_SIDES, NSidedFaces, Neighbour, OuterJoin, PatchError,
     PatchRefusal, PatchSide, PatchUnsupported, Tangency, TangentFaces, coons, gordon, n_sided,
     n_sided_curvature, n_sided_tangent,
 };
+pub use polyhedron::{PolyhedronFaces, PolyhedronFault, polyhedron};
 pub use prism::{PrismFaces, prism};
 pub use radial::{RadialCone, RadialFaces, radial};
 pub use revolve::{RevolveFaces, RevolveSheetFaces, Turn, Wall, revolve, revolve_sheet};

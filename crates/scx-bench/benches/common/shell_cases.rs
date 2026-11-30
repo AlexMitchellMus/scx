@@ -56,8 +56,23 @@ pub enum Base {
     Torus(f64, f64),
     /// The base after a Boolean step with a tool.
     Cut(Box<Base>, Op, Solid),
-    /// The base after a Boolean step with a tool that is itself a base (a turned cavity).
-    Tooled(Box<Base>, Op, Box<Base>),
+    /// The block at `at` of `size` with a closed cavity inside it: the closed profile in
+    /// (rho, z) turned about the world z axis through the origin. scx builds it with no Boolean
+    /// (`block_with_cavity`); the pin subtracts the turned solid from the block.
+    Hollowed {
+        at: Pt,
+        size: Pt,
+        cavity: Vec<Pc>,
+    },
+    /// The standard biquadratic NURBS ball of that radius about the origin: one closed face
+    /// with a pole at each end (`nurbs_solid`); the pin turns the NURBS half circle.
+    NurbsBall(f64),
+    /// A polyhedron by its corners and the rings of corners of its faces, counter-clockwise
+    /// seen from outside (`polyhedron`); the pin reconstructs it from the faces' triangles.
+    Poly {
+        corners: Vec<Pt>,
+        rings: Vec<Vec<usize>>,
+    },
 }
 
 /// A shell: the base, the faces opened (a point on each), the
@@ -223,6 +238,11 @@ fn ball_below(z0: f64) -> (Base, Pt) {
 }
 
 pub fn spheroid(a: f64, c: f64) -> Base {
+    rev(spheroid_profile(a, c))
+}
+
+/// The right half of the spheroid's section in (rho, z): two quarter ellipses and the axis.
+pub fn spheroid_profile(a: f64, c: f64) -> Vec<Pc> {
     let q = |s: Pt2, e: Pt2| Pc::Quarter {
         c: [0.0, 0.0],
         a,
@@ -231,11 +251,100 @@ pub fn spheroid(a: f64, c: f64) -> Base {
         e,
         ccw: true,
     };
-    rev(vec![
+    vec![
         q([0.0, -c], [a, 0.0]),
         q([a, 0.0], [0.0, c]),
         ln([0.0, c], [0.0, -c]),
-    ])
+    ]
+}
+
+/// The brep-bench `geometry/nurbs-sphere` net: nine control points round the axis (u) times
+/// five along the meridian (v) with their weights, the first and last meridian points the
+/// poles, of radius `r` about the origin.
+fn nurbs_ball_scx(r: f64) -> Result<NurbsSurface<3>, String> {
+    let h = FRAC_1_SQRT_2;
+    let circle: [([f64; 2], f64); 9] = [
+        ([1.0, 0.0], 1.0),
+        ([1.0, 1.0], h),
+        ([0.0, 1.0], 1.0),
+        ([-1.0, 1.0], h),
+        ([-1.0, 0.0], 1.0),
+        ([-1.0, -1.0], h),
+        ([0.0, -1.0], 1.0),
+        ([1.0, -1.0], h),
+        ([1.0, 0.0], 1.0),
+    ];
+    let (mut points, mut weights) = (Vec::new(), Vec::new());
+    for (c, w) in circle {
+        for (m, v) in NURBS_MERIDIAN {
+            points.push([r * m[0] * c[0], r * m[0] * c[1], r * m[1]]);
+            weights.push(w * v);
+        }
+    }
+    let err = |e: &dyn core::fmt::Debug| format!("base:nurbs_ball:{}", deep_name(e));
+    let u = KnotVector::new(
+        2,
+        vec![
+            0.0, 0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0, 1.0,
+        ],
+    )
+    .map_err(|e| err(&e))?;
+    let v =
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0]).map_err(|e| err(&e))?;
+    NurbsSurface::new(
+        u,
+        v,
+        Net::new(9, 5, points).map_err(|e| err(&e))?,
+        Some(Net::new(9, 5, weights).map_err(|e| err(&e))?),
+    )
+    .map_err(|e| err(&e))
+}
+
+/// The meridian's (rho, z) control points of the unit NURBS ball and their weights: a half
+/// circle from the south pole to the north.
+const NURBS_MERIDIAN: [([f64; 2], f64); 5] = [
+    ([0.0, -1.0], 1.0),
+    ([1.0, -1.0], FRAC_1_SQRT_2),
+    ([1.0, 0.0], 1.0),
+    ([1.0, 1.0], FRAC_1_SQRT_2),
+    ([0.0, 1.0], 1.0),
+];
+
+/// The pin's NURBS ball: the half circle as a rational quadratic, with the axis, turned.
+fn nurbs_ball_pin(r: f64) -> Result<ops::Body, String> {
+    let points = NURBS_MERIDIAN
+        .iter()
+        .map(|&([rho, z], w)| [r * rho, 0.0, r * z, w])
+        .collect();
+    let half = Curve::Nurbs {
+        degree: 2,
+        points,
+        knots: vec![0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0],
+    };
+    let axis = Curve::Line {
+        start: [0.0, 0.0, r],
+        end: [0.0, 0.0, -r],
+    };
+    ops::sweep::revolve(&[half, axis], [0.0; 3], [0.0, 0.0, 1.0], TAU, true).map_err(perr)
+}
+
+/// The pin's polyhedron: its faces' triangles (fans, keeping each ring's orientation) given to
+/// the mesh reconstruction, and the record it certifies read back as a body.
+fn poly_pin(corners: &[Pt], rings: &[Vec<usize>]) -> Result<ops::Body, String> {
+    let positions: Vec<_> = corners
+        .iter()
+        .map(|c| solidcore_record::Vec3::new(c[0], c[1], c[2]))
+        .collect();
+    let mut triangles = Vec::new();
+    for ring in rings {
+        for k in 1..ring.len().saturating_sub(1) {
+            triangles.push([ring[0] as u32, ring[k] as u32, ring[k + 1] as u32]);
+        }
+    }
+    let rec = ops::mesh::reconstruct_mesh(&positions, &triangles, 1e-5).map_err(perr)?;
+    ops::Body::from_record(&rec.body, false)
+        .map(|(b, _)| b)
+        .map_err(perr)
 }
 
 fn l_step() -> Solid {
@@ -540,15 +649,30 @@ pub fn scx_base(b: &Base, doc: Document) -> Result<Brep, String> {
             let tool = scx_solid(tool, doc).map_err(|e| format!("base:{e}"))?;
             scx_cut(&body, &tool, *op, doc)
         }
-        Base::Tooled(inner, op, tool) => {
-            let body = scx_base(inner, doc)?;
-            let tool = scx_base(tool, doc)?;
-            scx_cut(&body, &tool, *op, doc)
+        Base::Hollowed { at, size, cavity } => {
+            let block = scx_frame_of(*at, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0])?;
+            let turned = scx_frame_of([0.0; 3], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0])?;
+            let segs: Vec<_> = cavity.iter().map(scx_pc).collect();
+            let region = scx_planar::Region::new(segs, Vec::new(), doc.resolution())
+                .map_err(|_| "base:region".to_string())?;
+            let size = [mm(size[0]), mm(size[1]), mm(size[2])];
+            scx_make::block_with_cavity(&block, size, &region, &turned, &doc)
+                .map(|m| m.body)
+                .map_err(|e| format!("base:{}", e.name()))
+        }
+        Base::NurbsBall(r) => scx_make::nurbs_solid(nurbs_ball_scx(*r)?, &doc)
+            .map(|m| m.body)
+            .map_err(|e| format!("base:{}", e.name())),
+        Base::Poly { corners, rings } => {
+            let corners: Vec<_> = corners.iter().map(|c| XP3::new(c[0], c[1], c[2])).collect();
+            scx_make::polyhedron(&corners, rings, &doc)
+                .map(|m| m.body)
+                .map_err(|e| format!("base:{}", e.name()))
         }
     }
 }
 
-fn scx_cut(body: &Brep, tool: &Brep, op: Op, doc: Document) -> Result<Brep, String> {
+pub fn scx_cut(body: &Brep, tool: &Brep, op: Op, doc: Document) -> Result<Brep, String> {
     let mut scratch = Scratch::new();
     let settings = Settings::new().with_budget(1_000_000_000);
     let stop = Stop::new();
@@ -649,15 +773,16 @@ pub fn pin_base(b: &Base) -> Result<ops::Body, String> {
             let tool = pin_solid(tool)?;
             pin_cut(body, tool, *op)
         }
-        Base::Tooled(inner, op, tool) => {
-            let body = pin_base(inner)?;
-            let tool = pin_base(tool)?;
-            pin_cut(body, tool, *op)
+        Base::Hollowed { at, size, cavity } => {
+            let block = pin_solid(&blk(*at, *size))?;
+            pin_cut(block, pin_base(&rev(cavity.clone()))?, Op::Difference)
         }
+        Base::NurbsBall(r) => nurbs_ball_pin(*r),
+        Base::Poly { corners, rings } => poly_pin(corners, rings),
     }
 }
 
-fn pin_cut(body: ops::Body, tool: ops::Body, op: Op) -> Result<ops::Body, String> {
+pub fn pin_cut(body: ops::Body, tool: ops::Body, op: Op) -> Result<ops::Body, String> {
     let o = match op {
         Op::Union => ops::BooleanOp::Union,
         Op::Intersection => ops::BooleanOp::Intersect,
