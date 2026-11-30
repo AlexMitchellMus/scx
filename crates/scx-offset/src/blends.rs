@@ -1,0 +1,332 @@
+// Written for solidcorex. Apache-2.0.
+//! Offset with blends (research 80 §6g, row `OF6`): a blend touched by the offset is carried
+//! with its recorded [`Size`] and [`Section`], never pushed to a circle.
+//!
+//! **Which faces are blends.** A face whose surface is a stored blend definition
+//! ([`Definition::Blend`]), its supports the faces across its edges that lie on the
+//! definition's two support surfaces; and an analytic round (a cylinder between two faces it is
+//! tangent to along its rulings, `scx_local`'s `LO6` predicate, a chain of one face), a circle
+//! of the cylinder's radius, when one of its supports is asked. Every other face is offset as
+//! an ordinary face (and a procedural one stays the executive's
+//! [`OffsetUnsupported::Kind`]).
+//!
+//! **The route, by case** (80 Q5). With `d1`, `d2` the supports' distances (zero for an
+//! unasked one):
+//!
+//! - `d1 = d2 = d ≠ 0`: the blend face is offset by `d`. A constant circle is the exact
+//!   route: the ball of the offset radius `r'` rolling on the moved supports with the old
+//!   spine has, as its feet, the old feet moved by `d` along the normals, so it *is* the
+//!   offset of the round; it is made again on the moved supports at `r'` (zero or less
+//!   leaves the edge sharp, the extended join's truth). Any other section is offset by its
+//!   procedural [`Definition::Offset`](scx_surface::Definition::Offset) (77 `PK2`): not built
+//!   yet, [`BlendWhy::NotExact`].
+//! - Otherwise (one support moves, or neither and an end face does): the blend is removed
+//!   ([`scx_local::delete_faces`], `LO5`), the other faces are offset as without blends, and
+//!   the blend is made again on the supports' new edge at its recorded size and section
+//!   ([`scx_blend::blend`]): a G2 round stays G2, a conic keeps its `ρ`.
+//!
+//! A blend face asked with a distance other than both its supports' is
+//! [`BlendWhy::Distance`]: its offset alone is no blend of its supports.
+//!
+//! **Cost.** The scan for stored blends reads each asked face's neighbours' surface kinds; an
+//! analytic round adds `LO6`'s tangency proofs only when one of its rulings' faces is asked.
+//! A body with neither does no more work than before.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use scx_blend::{BlendAsk, Size as AskSize};
+use scx_brep::op::{Cx, Done, Report};
+use scx_brep::{Brep, EdgeId, EdgeShape, FaceId};
+use scx_curve::Curve;
+use scx_local::blend::{Identified, Recognised, RoundKind};
+use scx_num::units::Length;
+use scx_surface::blend::{Section, Size};
+use scx_surface::{Definition, Surface};
+
+use crate::error::{
+    BlendWhy, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported,
+};
+use crate::faces::offset_surfaces;
+use crate::join::{Offset, extend_resolved, gate};
+
+/// A blend face the offset carries, and how.
+#[derive(Debug, Clone)]
+struct Carried {
+    face: FaceId,
+    supports: [FaceId; 2],
+    /// The recorded size, as the blend asks it.
+    size: AskSize,
+    section: Section,
+    route: Route,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Route {
+    /// Made again on the supports' new edge at the recorded size and section.
+    Reblend,
+    /// A constant circle made again at the offset radius; `None` where it collapses.
+    Exact(Option<Length>),
+}
+
+/// The blends `asks` touch, routed (module docs); empty where there are none, so the
+/// executive runs as without blends.
+fn found(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    cx: &mut Cx<'_>,
+) -> Result<Vec<Carried>, OffsetError> {
+    let asked: BTreeMap<FaceId, Length> = asks.iter().copied().collect();
+    let mut near: BTreeSet<FaceId> = BTreeSet::new();
+    for &(id, _) in asks {
+        let Some(face) = body.face(id) else { continue };
+        near.insert(id);
+        for u in face.uses() {
+            near.extend(u.edge().fins().map(|f| f.face));
+        }
+    }
+    let mut out = Vec::new();
+    for f in near {
+        let Some(face) = body.face(f) else { continue };
+        let read = match face.surface() {
+            Surface::Procedural(p) => match p.definition() {
+                Definition::Blend(b) => stored(body, f, b.base().blend())?,
+                _ => None,
+            },
+            Surface::Cylinder(c) => analytic(body, f, c.radius(), &asked, cx)?,
+            _ => None,
+        };
+        let Some((supports, size, section)) = read else {
+            continue;
+        };
+        let d = |g: FaceId| asked.get(&g).map_or(0.0, |l| l.mm());
+        let (d1, d2) = (d(supports[0]), d(supports[1]));
+        if let Some(db) = asked.get(&f)
+            && (db.mm() != d1 || db.mm() != d2)
+        {
+            return Err(unsupported(f, BlendWhy::Distance));
+        }
+        let route = if d1 == d2 && d1 != 0.0 {
+            if section != Section::Circle || !matches!(size, AskSize::Radius(_)) {
+                return Err(unsupported(f, BlendWhy::NotExact));
+            }
+            Route::Exact(exact_radius(body, f, Length::from_mm(d1), cx)?)
+        } else {
+            Route::Reblend
+        };
+        out.push(Carried {
+            face: f,
+            supports,
+            size,
+            section,
+            route,
+        });
+    }
+    // Blends that meet each other (a chain, a corner) are carried as one in a later step.
+    let faces: BTreeSet<FaceId> = out.iter().map(|c| c.face).collect();
+    for c in &out {
+        let Some(face) = body.face(c.face) else {
+            continue;
+        };
+        for u in face.uses() {
+            if u.edge()
+                .fins()
+                .any(|n| n.face != c.face && faces.contains(&n.face))
+            {
+                return Err(unsupported(c.face, BlendWhy::Chain));
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn unsupported(face: FaceId, why: BlendWhy) -> OffsetError {
+    OffsetError::Unsupported(OffsetUnsupported::Blend { face, why })
+}
+
+type Read = Option<([FaceId; 2], AskSize, Section)>;
+
+/// A stored blend's supports (the faces across its edges on the definition's support
+/// surfaces, one face each) and its size as the blend asks it.
+fn stored(body: &Brep, f: FaceId, blend: &scx_surface::blend::Blend) -> Result<Read, OffsetError> {
+    let Some(face) = body.face(f) else {
+        return Ok(None);
+    };
+    let mut on: [BTreeSet<FaceId>; 2] = [BTreeSet::new(), BTreeSet::new()];
+    for u in face.uses() {
+        for n in u.edge().fins().filter(|n| n.face != f) {
+            let Some(g) = body.face(n.face) else { continue };
+            for (k, s) in blend.supports().iter().enumerate() {
+                if g.surface() == s.surface()
+                    && let Some(set) = on.get_mut(k)
+                {
+                    set.insert(n.face);
+                }
+            }
+        }
+    }
+    let [a, b] = on;
+    let (Some(&s1), Some(&s2)) = (a.first(), b.first()) else {
+        // Its supports are not beside it: not this body's blend; an ordinary face.
+        return Ok(None);
+    };
+    if a.len() != 1 || b.len() != 1 || s1 == s2 {
+        return Err(unsupported(f, BlendWhy::Supports));
+    }
+    let size = match blend.size() {
+        Size::Constant(r) => AskSize::Radius(r),
+        Size::ChordWidth(w) => AskSize::ChordWidth(w),
+        _ => return Err(unsupported(f, BlendWhy::Size)),
+    };
+    Ok(Some(([s1, s2], size, blend.section())))
+}
+
+/// An analytic round (`LO6`, a chain of this one cylinder) when a face across one of its
+/// rulings is asked; its supports are those faces, its size the cylinder's radius.
+fn analytic(
+    body: &Brep,
+    f: FaceId,
+    radius: Length,
+    asked: &BTreeMap<FaceId, Length>,
+    cx: &mut Cx<'_>,
+) -> Result<Read, OffsetError> {
+    let Some(face) = body.face(f) else {
+        return Ok(None);
+    };
+    let surface = face.surface();
+    let mut across: BTreeSet<FaceId> = BTreeSet::new();
+    for u in face.uses() {
+        let edge = u.edge();
+        let EdgeShape::Curve {
+            curve: Curve::Line(_),
+            ..
+        } = edge.shape()
+        else {
+            continue;
+        };
+        for n in edge.fins().filter(|n| n.face != f) {
+            if body.face(n.face).is_some_and(|g| g.surface() != surface) {
+                across.insert(n.face);
+            }
+        }
+    }
+    if !across.iter().any(|g| asked.contains_key(g)) {
+        return Ok(None);
+    }
+    let chain = match scx_local::blend::identify(body, f, cx) {
+        Ok(Recognised::Found(chain)) => chain,
+        Ok(_) => return Ok(None),
+        Err(e) => return Err(OffsetError::Local(e)),
+    };
+    debug_assert_eq!(chain.how(), Identified::ByPredicate);
+    if chain.faces() != [f] || chain.kinds() != [RoundKind::Cylinder] {
+        return Err(unsupported(f, BlendWhy::Chain));
+    }
+    let mut it = across.iter().copied();
+    let (Some(s1), Some(s2), None) = (it.next(), it.next(), it.next()) else {
+        return Err(unsupported(f, BlendWhy::Supports));
+    };
+    Ok(Some(([s1, s2], AskSize::Radius(radius), Section::Circle)))
+}
+
+/// The radius of a constant circular round offset by `d` away from the material, `None`
+/// where it collapses.
+fn exact_radius(
+    body: &Brep,
+    f: FaceId,
+    d: Length,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Length>, OffsetError> {
+    let aim = body.resolution().xsect().mm();
+    let mut budget = cx.budget();
+    let made = match offset_surfaces(body, &[(f, d)], aim, &mut budget, cx.stop) {
+        Ok(made) => made,
+        Err(OffsetFacesError::Face {
+            cause: OffsetSurfaceError::Collapses { .. },
+            ..
+        }) => return Ok(None),
+        Err(e) => return Err(OffsetError::Faces(e)),
+    };
+    let r = match made.first().map(|m| &m.offset.surface) {
+        Some(Surface::Cylinder(c)) => c.radius(),
+        Some(Surface::Procedural(p)) => match p.definition() {
+            Definition::Blend(b) => match b.base().blend().size() {
+                Size::Constant(r) => r,
+                _ => return Err(unsupported(f, BlendWhy::NotExact)),
+            },
+            _ => return Err(unsupported(f, BlendWhy::NotExact)),
+        },
+        _ => return Err(unsupported(f, BlendWhy::NotExact)),
+    };
+    Ok(Some(r))
+}
+
+/// The offset of `asks` with the blends they touch carried (module docs), or `None` where
+/// they touch none.
+pub(crate) fn with_blends(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Offset>>, OffsetError> {
+    let carried = found(body, asks, cx)?;
+    if carried.is_empty() {
+        return Ok(None);
+    }
+    let gone: Vec<FaceId> = carried.iter().map(|c| c.face).collect();
+    let removed = scx_local::delete_faces(body, &gone, cx).map_err(OffsetError::Local)?;
+    let mut work = removed.report.work;
+    let rest: Vec<(FaceId, Length)> = asks
+        .iter()
+        .copied()
+        .filter(|(f, _)| !gone.contains(f))
+        .collect();
+    let (moved, changes) = if rest.is_empty() {
+        (removed.body, removed.changes)
+    } else {
+        let off = extend_resolved(&removed.body, &rest, cx)?;
+        work = work.saturating_add(off.report.work);
+        let changes = removed.changes.then(off.changes, &off.body, |o| o);
+        (off.body, changes)
+    };
+    let mut blend_asks = Vec::with_capacity(carried.len());
+    for c in &carried {
+        let size = match c.route {
+            Route::Reblend => c.size,
+            Route::Exact(Some(r)) => AskSize::Radius(r),
+            // The round collapses: the edge stays sharp.
+            Route::Exact(None) => continue,
+        };
+        let edge =
+            between(&moved, c.supports).ok_or_else(|| unsupported(c.face, BlendWhy::NoEdge))?;
+        blend_asks.push(BlendAsk {
+            edges: vec![edge],
+            size,
+            section: c.section,
+        });
+    }
+    if blend_asks.is_empty() {
+        gate(&moved, cx)?;
+        return Ok(Some(Done::new(moved, changes, Report::empty(work))));
+    }
+    let made = scx_blend::blend(&moved, &blend_asks, cx).map_err(OffsetError::Reblend)?;
+    let done = made.done;
+    gate(&done.body, cx)?;
+    let work = work.saturating_add(done.report.work);
+    let changes = changes.then(done.changes, &done.body, |o| o);
+    Ok(Some(Done::new(done.body, changes, Report::empty(work))))
+}
+
+/// The one edge between the two faces, where they now meet.
+fn between(body: &Brep, [a, b]: [FaceId; 2]) -> Option<EdgeId> {
+    let face = body.face(a)?;
+    let mut found = None;
+    for u in face.uses() {
+        let e = u.edge();
+        if e.fins().any(|n| n.face == b) {
+            if found.is_some_and(|x| x != e.id()) {
+                return None;
+            }
+            found = Some(e.id());
+        }
+    }
+    found
+}
