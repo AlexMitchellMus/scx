@@ -125,6 +125,30 @@ impl Alive {
         }
     }
 
+    /// Kind `kind`'s table by id for a record: one slot per id below the next id, a live one
+    /// where the id is held.
+    pub(crate) fn table(
+        &self,
+        kind: usize,
+    ) -> impl ExactSizeIterator<Item = Option<&'static ()>> + '_ {
+        let n = self.next.get(kind).copied().unwrap_or(0);
+        let held = self.held.get(kind);
+        (0..n).map(move |i| held.filter(|b| b.has(i)).map(|_| &()))
+    }
+
+    /// Kind `kind`'s table as a record holds it, made held. Its last slot must be live (the
+    /// next id is one past the greatest held), which the caller checks.
+    pub(crate) fn fill(&mut self, kind: usize, table: &[Option<()>]) {
+        for (i, slot) in table.iter().enumerate() {
+            if slot.is_some()
+                && let Ok(raw) = u32::try_from(i)
+                && let Some(e) = entity(kind, raw)
+            {
+                self.make(e);
+            }
+        }
+    }
+
     /// The entities held, by kind then id.
     pub(crate) fn iter(&self) -> impl Iterator<Item = Entity> + '_ {
         self.held

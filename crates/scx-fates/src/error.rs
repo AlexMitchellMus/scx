@@ -10,7 +10,8 @@ use scx_num::error::ErrorKind;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Conflict {
     /// The step changes, removes, merges, splits or names as an origin an entity the
-    /// history's last body does not hold.
+    /// history's last body does not hold, or its roles name a face the body it makes does
+    /// not hold.
     NotAlive,
     /// The step creates an entity under an id the history's last body holds, or one an
     /// earlier body used: ids are never reused (01 §2.2).
@@ -114,7 +115,7 @@ impl fmt::Display for FateError {
                 Conflict::NotAlive => {
                     write!(
                         f,
-                        "step {step} names {entity}, which the body before it lacks"
+                        "step {step} names {entity}, which the body it acts on or makes lacks"
                     )
                 }
                 Conflict::Reused => write!(f, "step {step} creates {entity} under a used id"),

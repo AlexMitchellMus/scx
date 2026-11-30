@@ -81,6 +81,19 @@ pub struct Gaps {
 }
 
 impl Pair {
+    /// A shaft and its hub on one axis, turning as one, the hub at its centred place; a cycle
+    /// of one pitch.
+    #[must_use]
+    pub fn shaft_and_hub(shaft: &Outline, hub: &Outline) -> Self {
+        Self {
+            first: Part::new(shaft, Material::Inside),
+            second: Part::new(hub, Material::Outside),
+            motion: Motion::Turning { ratio: 1.0 },
+            second_start: 0.0,
+            cycle: TAU / f64::from(shaft.teeth()),
+        }
+    }
+
     /// The angle and the place of the second part's axis when the first part is turned by
     /// `turn`.
     #[must_use]

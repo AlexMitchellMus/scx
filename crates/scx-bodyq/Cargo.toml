@@ -17,6 +17,8 @@ scx-num = { path = "../scx-num" }
 scx-planar = { path = "../scx-planar" }
 scx-ssi = { path = "../scx-ssi" }
 scx-surface = { path = "../scx-surface" }
+# The one `SeatFrame` (research 79, TE8); scx-teeth sits below this crate in layers.txt.
+scx-teeth = { path = "../scx-teeth" }
 
 [dev-dependencies]
 scx-nurbs-surface = { path = "../scx-nurbs-surface" }

@@ -25,6 +25,7 @@ use scx_surface::blend::{
 
 use crate::TraceError;
 use crate::chain::{Chain, ROUNDING, curve_of, decide_sides, read};
+use crate::closed::{self, Closed};
 use crate::size::{Size, SizeError};
 
 const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
@@ -79,6 +80,7 @@ pub struct Run {
     rails: [[f64; 2]; 2],
     ends: [[TraceEnd; 2]; 2],
     exact: Option<ExactRound>,
+    closed: Option<Closed>,
 }
 
 impl Run {
@@ -100,7 +102,8 @@ impl Run {
         &self.blend
     }
 
-    /// The certified spans, in increasing spine parameter, covering both rails' runs.
+    /// The certified spans, in increasing spine parameter, covering both rails' runs; none
+    /// where the run is closed-form ([`Run::closed_form`]).
     #[must_use]
     pub fn spans(&self) -> &[RailSpan] {
         &self.spans
@@ -125,10 +128,26 @@ impl Run {
         self.exact
     }
 
-    /// A certified upper bound on the distance from a stored rail's point to the exact foot,
-    /// over both rails' runs.
+    /// Whether the run is closed-form (research 80, OF4f): a ball of one radius along a line
+    /// or about a circle's axis, its rails the spine's rigid copies through the feet and
+    /// nothing marched, so it has no spans.
+    #[must_use]
+    pub const fn closed_form(&self) -> bool {
+        self.closed.is_some()
+    }
+
+    pub(crate) const fn closed(&self) -> Option<&Closed> {
+        self.closed.as_ref()
+    }
+
+    /// An upper bound on the distance from a stored rail's point to the exact foot, over
+    /// both rails' runs: certified by the spans, or a closed-form run's rounding-level bound
+    /// ([`Run::closed_form`]).
     #[must_use]
     pub fn bound(&self) -> f64 {
+        if let Some(c) = &self.closed {
+            return c.bound;
+        }
         let mut b = 0.0_f64;
         for s in &self.spans {
             let [a, z] = s.t();
@@ -393,28 +412,6 @@ fn run(
         tol,
     };
 
-    // the first station, on the seeded root, inside both faces
-    budget.charge(1)?;
-    let first = tracer
-        .blend
-        .station_from(tm, seeds)
-        .map_err(|cause| TraceError::Station { edge: e, cause })?;
-    for (k, (foot, face)) in first.feet().iter().zip(reading.faces).enumerate() {
-        if !((*foot - reading.p).length() <= reach) {
-            return Err(TraceError::StartsOutside { edge: e, face });
-        }
-        let uv = first.uv().get(k).copied().unwrap_or(Point2::ORIGIN);
-        match tracer.point_side(k, uv)? {
-            UvSide::Inside | UvSide::Near => {}
-            UvSide::Outside => return Err(TraceError::StartsOutside { edge: e, face }),
-        }
-    }
-    budget.charge(1)?;
-    let k0 = tracer
-        .blend
-        .rail_knot(&first)
-        .map_err(|cause| TraceError::Rail { edge: e, cause })?;
-
     let speed = |t: f64| curve.jet::<1>(t, Approach::Above).d[0].length();
     // an open spine that turns back on itself (an arc past half a turn) is continued no
     // further than where its ends' tangent lines meet: past that it holds points twice
@@ -437,6 +434,53 @@ fn run(
             law_held(l, tb, lims[1], 0.5 * low),
         ];
     }
+    if law.is_none() {
+        let ask = closed::Ask {
+            body,
+            edge: e,
+            faces: reading.faces,
+            lims,
+            tm,
+            joins,
+            seeds,
+            blend: &tracer.blend,
+            tol,
+        };
+        if let Some(m) = closed::run(&ask, |j, uv| tracer.point_side(j, uv), budget, stop)? {
+            return Ok(Run {
+                edge: e,
+                faces: reading.faces,
+                blend: m.blend,
+                spans: Vec::new(),
+                rails: m.rails,
+                ends: m.ends,
+                exact: Some(m.exact),
+                closed: Some(m.closed),
+            });
+        }
+    }
+    // the first station, on the seeded root, inside both faces
+    budget.charge(1)?;
+    let first = tracer
+        .blend
+        .station_from(tm, seeds)
+        .map_err(|cause| TraceError::Station { edge: e, cause })?;
+    for (k, (foot, face)) in first.feet().iter().zip(reading.faces).enumerate() {
+        if !((*foot - reading.p).length() <= reach) {
+            return Err(TraceError::StartsOutside { edge: e, face });
+        }
+        let uv = first.uv().get(k).copied().unwrap_or(Point2::ORIGIN);
+        match tracer.point_side(k, uv)? {
+            UvSide::Inside | UvSide::Near => {}
+            UvSide::Outside => return Err(TraceError::StartsOutside { edge: e, face }),
+        }
+    }
+    budget.charge(1)?;
+    let k0 = tracer
+        .blend
+        .rail_knot(&first)
+        .map_err(|cause| TraceError::Rail { edge: e, cause })?;
+
     let fwd = tracer.march(&k0, 1.0, lims[1], budget, stop)?;
     let bwd = tracer.march(&k0, -1.0, lims[0], budget, stop)?;
 
@@ -495,6 +539,7 @@ fn run(
         rails,
         ends,
         exact,
+        closed: None,
     })
 }
 

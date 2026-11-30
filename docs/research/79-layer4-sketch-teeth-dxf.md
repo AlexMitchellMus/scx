@@ -2554,11 +2554,77 @@ The owner's SK-arch ruling (04, 11-30) keeps interactive speed-ups open without 
 
 No point fails. The open item is the one 04 names: SK5, which re-solves only the edited part with work counts per drag step.
 
-## 36. TE6 as built (11-30)
+## 36. TE8 as built (11-30)
+
+TE8 ports `seat.rs` and the planning half of `shaft_spline.rs` into `scx-teeth`. New modules `seat` and `shaft_spline` (both `pub`); `scx-bodyq` imports the one `SeatFrame`. Sources: the pin's two files and their tests, read for reference and lessons; ISO 4156-1 (30 degree fillet root basic rack; the proportions were read from a secondary table, RoyMech's reproduction of it, whose columns are garbled, and cross-checked against ANSI B92.1's diameters `(N+1)/P` and `(N-1.8)/P` for a fillet root external spline); no other kernel's code.
+
+### 36.1 API
+
+Seat (`scx_teeth::seat`).
+- `RoundFace::new(axis_point, axis, radius, start, end) -> Result<RoundFace, TeethError>` checks the numbers once: an axis with a direction (stored as a `UnitVec3`), a radius above 0, finite positions, `end` above `start`. Fields are private with getters. No later call has a size or a direction to refuse.
+- `SeatFrame { plane: Frame, inward: Inward, room, at }` and `Inward { Along, Against }` (with `sign`, `flipped`) are the types `scx-bodyq` had, moved here. `scx_bodyq::{SeatFrame, Inward}` are re-exports, so there is one type; `far_end` now uses `Inward::flipped`.
+- `seat_frame(&face, pick, start) -> Result<SeatFrame, TeethError>`; `angle_zero(UnitVec3) -> Result<(x, axis)>` (infallible by a stated proof: the axis is at least `1/sqrt 3` along the world axis it matched; the `Err` is unreachable for a unit axis); `start_candidates(&face, pick, Cutting::{Shaft, Bore}) -> Result<[Point3; 4]>` (the pin's `bool` and `Option`); `off_cylinder`, `nearer_start`, `moved_out`.
+- Measures: `axis_gap`, `chord_gap`, `centre_angle`, `copy_turn(from, to, Sense)`, `turned_sense(plane, min, max, from, to) -> Option<Sense>` (the pin's `turn_tells_sense` and `lies_turned_back` as one answer; `None` where the turn does not tell), `quarter_turn_in(Inward, Sense)`, `lies_inward -> Result<bool>`.
+- Not ported: `into_frame` (it is `scx-bodyq`'s `into_seat`, same map), `points_apart` (a `Point2` distance), and the `Transform`/`line_point_distance`/`Extent3d` wrappers (plain sums here).
+
+Plan (`scx_teeth::shaft_spline`).
+- `plan(&SplineNumbers, &mut Budget, &Stop) -> Result<SplinePlan, PlanError>`.
+- `SplineNumbers { form: SplineForm, teeth, length, make: SplineMake, master: SplineMaster, cutter_diameter, end_chamfer, entry_chamfer }`. `SplineForm::{Involute(InvoluteNumbers), Straight(StraightNumbers), Serration(SerrationNumbers)}` carries only its own numbers. `SplineMake::{Shaft, Hub { diameter }, Both { hub_diameter }}`, `SplineMaster::{None, ToothOut { angle }, WideTooth { angle }}`, `Chamfer { size, shape: ChamferShape::{Equal, Across(d), Angle(deg)} }`. Straight forms reuse `StraightFit` and `TipCorner`. Lengths are in the caller's unit; angles in degrees; angles of a result in radians.
+- Defaults, written once: `InvoluteRack::standard(module, teeth)` (with `STANDARD_*` constants), `HubFit::standard(side, tip)` (`STANDARD_HUB_ADDENDUM`), `Serration::DEFAULT_FLANK_ANGLE`. `InvoluteNumbers`' `None` means the standard's.
+- `SplinePlan { pair, made, master: Option<MasterPlaced>, tooth_pitch, tooth_at, hub_arc_on_shaft, end_chamfer, entry_chamfer, shaft_seam, hub_seam, spaced_teeth }`; `SplineMade` as the pin's, plus `module`, with `turning_play: Option<f64>` (involute only, radians).
+- `PlanError::{Refused(PlanRefusal), Teeth { change: Option<SplineQuantity>, cause: TeethError }}`, `.change()` and `.kind()`. `SplineQuantity` names the number to change; the pin's string tables are `match`es on the typed causes (`blame`).
+- Helpers: `module_for_major_radius(teeth: u32, addendum, shift, radius)`, `fit_to_shaft_within(&SplineNumbers, radius)`, `same_size`, `tool_margin`, `cutter_radius`. Also new in the teeth modules: `hub::spline_pair(&RackCut, &HubFit)` and `Pair::shaft_and_hub` (the pin's involute `spline_pair`; TE5 had left it).
+- New `TeethRefusal::NoAxis`; `Quantity::{FaceLength, Coordinate}`.
+
+### 36.2 Decisions
+
+1. **The standard is ISO 4156-1's 30 degree fillet root rack: addendum 0.5, dedendum 0.9, tip round 0.4. The pin's dedendum was 0.85, which no standard has.** For: the three values agree with the table and with ANSI B92.1's major and minor diameters (the test checks `2 ra = (z+1) m` and `2 rf = (z-1.8) m` from the built tooth); naming them once makes the next change one line. Against: a spline planned with an omitted dedendum is 0.05 m shallower in the root than the pin's (documents saved with the default move); the 0.9 and 0.4 were read from a secondary reproduction with an ambiguous column layout. Adversarial check: ANSI's fillet root minor diameter `(N-1.8)/P` is independent of that table and gives 0.9 too; but its fillet radius is not 0.4 in every edition, so 0.4 rests on ISO alone. Proposed ruling: accept; confirm the table against the ISO text when it is at hand; FE4 decides whether a saved record with an omitted dedendum keeps 0.85 by writing it in.
+2. **A tagged `SplineNumbers` in place of the flat record of options.** For: a number cannot be given without what it belongs to, so `HubDiameterWithoutHub`, `MasterAngleWithoutMaster`, `ChamferShapeWithout`, `ChamferBothShapes`, every `Required` but module and major diameter, and `NotANumber` for most numbers are gone by construction; the standard's defaults are not scattered. Against: FE4 converts its record (with options) into this shape, and a record number that does not apply to its kind is dropped in that conversion rather than ignored here. Alternative kept out: a flat struct with `Option`s and a private `resolve()`; it would keep the pin's refusals and need tests for each.
+3. **The count is charged to the budget before anything is built** (2 per tooth: the pair's bodies and the spaced-teeth list). Found by the hostile sweep: `u32::MAX` teeth asked for 3.3 TB (`Body::of_outline` expands every tooth). Against: an unlimited budget still allocates what it asks for; that is the caller's choice.
+4. **`MOST_MM`, the least length of 1e-3 and the "up to the next hundredth" rounding of the rim are gone.** A length is finite and above 0; a thin hub is told the exact diameter it must exceed (`NoRim { above }`).
+5. **The plan keeps the exact pair; the pin's `fit.rs` fits and `flank_tolerance` are TE6's views.** The straight kinds' turning play is not in the plan: it needs an aim, and `straight::turning_play` takes one. For: no literal tolerance enters the plan. Against: `SplineMade.turning_play` is `None` for them; FE4 asks `straight::turning_play` itself where it reports it.
+6. **Kept as named constants, to be judged by the owner (Open):** `SAME_SIZE_SHARE` (1e-3), `LEAST_SAME_SIZE` (1e-3), `TOOL_MARGIN_SHARE` (0.1), `LEAST_TOOL_MARGIN` (1e-3), `LEAST_RIM` (0.5), `TELLING_TURN` (1e-3). Each is a modelling choice of the caller's (what counts as the shaft's size, how far a tool overreaches, how thick a hub's rim is, when a turn tells its sense), not a geometric decision; the pin wrote them as literals.
+7. **`angle_zero` and `start_candidates` cannot fail; `RoundFace` is validated at construction.** The pin's `LEAST_LENGTH` of 1e-9 (a shorter axis had no direction) is gone: a direction exists or it does not.
+
+### 36.3 Tests (`tests/seat.rs` 8, `tests/shaft_spline.rs` 12)
+
+Truths, not pin output:
+- Seat: the origin lies on the face's axis at the end the start (or pick) is nearer, within `1e-13` of the scale, for 300 askew faces with and without a start; the plane is square to the axis; the face runs on from the free end for its whole length the way `inward` says (the far end of the face is reached); the pick lands on the cylinder at its own height; closed-form start candidates at `1/2, 3/4, 9/10` of the radius (shaft) and `3/2, 5/4, 11/10` (bore); `angle_zero` is a unit vector square to the turned axis on the positive side of the matched world axis (2,000 random axes); `centre_angle` of a box about angle `a` is `a`; refusals are typed (zero, NaN, infinite axis; radius, length, coordinates); hostile magnitudes never panic.
+- Plan: the standard's defaults equal ISO 4156-1's values, written out in the test on their own, with ANSI's diameters from the built tooth; a given number replaces only its own default; the plan's module from a major radius inverts `module_for_major_radius` (4 cases: the module equals the inverse and the tips lie on the radius to `1e-12`); `same_size` fits; the reported diameters and gaps are the geometry's (tip gap equals the tip clearance, root radius `r - dedendum m`, turning play `side/(2r)`); a serration's sharp tip diameter equals the closed form `D_mean (cos q + sin q)`; the master spline's tooth, turn, opposite tooth, spaced teeth and seams follow from the count of teeth; chamfers (`tan 60 = sqrt 3`); the hub rim and cutter boundaries are exact; every refusal names its number; the budget and stop are the caller's; 300 random involute numbers give a plan or a refusal (over 50 accepted); hostile numbers never panic.
+- Ported by cause from the pin's `tests/seat.rs` (its 8 tests) and `hostile.rs`'s planner sweep. Not ported: the word lists of `hostile.rs` (not truths), `into_frame` tests (that map is `scx-bodyq`'s `into_seat`, whose tests stand), `points_apart` (removed), and the refusals for numbers that cannot be given any more (decision 2). No test was removed or weakened; `scx-bodyq`'s 18 `round_face` tests pass unchanged.
+
+### 36.4 Work
+
+No existing path does more work: the additions to `rack.rs`, `hub.rs`, `pair.rs` and `straight.rs` are new functions or constants; `scx-bodyq`'s `SeatFrame` is the same struct moved (the only change in its code is `Inward::flipped` in `far_end`, the same branch). New code, throwaway timer (`#[ignore]` test, not committed), optimized dev profile, 200 plans each, unlimited budget:
+
+| case | per plan | budget units |
+|---|---|---|
+| involute, 20 teeth | 121 us | 74 (40 for the teeth, the rest the separation proof) |
+| involute, 20 teeth, master spline | 277 us | 74 |
+| straight-sided, 8 teeth | 29 us | 16 |
+
+Seat functions are a few dozen flops each (no timing taken).
+
+### 36.5 Open
+
+- The ISO 4156-1 table should be read from the standard itself; the flat root rack (0.5, 0.75, root radius 0.2) is a second preset FE4 may want (`InvoluteRack::standard` names only the fillet root).
+- The straight kinds' turning play is not in `SplineMade` (decision 5).
+- The six constants of decision 6.
+- Memory per tooth of `Body::of_outline` (about 780 bytes per tooth at `u32::MAX`) is charged by count here; a body that stores the tooth once and the count would remove the proportionality.
+- FE4 maps its record onto `SplineNumbers`; `PlanError::change()` is the number it highlights.
+
+## 37. TE7 as built (11-30)
+
+TE7 amends `docs/01-architecture.md`'s crate table; no code. Each number was checked against the tree at 819e2333.
+- `scx-teeth`: description now "spline (and later gear) tooth outlines, their planning and seats", with the `InvoluteRack::standard` numbers named (§36: ISO 4156-1 30 degree fillet root, addendum 0.5, dedendum 0.9, tip round 0.4, no shift, no thinning). Line count 7,512 (`wc -l crates/scx-teeth/src/*.rs`; tests not counted, as for the other rows); the plan's "about 7,200" was written before TE8's `seat` and `shaft_spline` landed. `round_face` is not in the crate (it is `scx-bodyq`'s). Dependencies column: planar, algo, num, nurbs (the Cargo.toml's four; the row said planar only).
+- `scx-planar`: the row's instruction was to drop `curve`, but `crates/scx-planar/Cargo.toml` depends on `scx-algo`, `scx-curve` and `scx-num`, and `ellipse_arc.rs` (DX6) uses `scx_curve::Ellipse2`. The row now reads "curve, algo, num" (it had only `curve`): the plan's claim that `curve` is not a dependency is out of date. Its line count (14,915) is the pin's figure and was left alone; the crate's source is 13,949 lines.
+- No ruling is involved.
+
+## 38. TE6 as built (11-30)
 
 Branch `te6` (seed `ae7ba642`). `scx-teeth` gains the views of an exact outline: `points` (certified chords), `nurbs` (FT3 spans with their bounds), and `section` (profile segments for the tools). New files `chords.rs`, `spline.rs`, `section.rs`, `view.rs` and `tests/views.rs`; `lib.rs` gains four `mod` lines and three `pub use` lines. No existing function changed, so no existing path gained work.
 
-### 36.1 What exists
+### 38.1 What exists
 
 - **`Piece::sampled(aim, budget, stop) -> Chain`** and **`Outline::points(aim, ..) -> Sampled`** (`outline::sampled` kept as this view). A `Chain` is points plus a `bound`: every point of every chord is within `bound <= aim` of the exact piece.
   - A line is its two ends.
@@ -2570,9 +2636,9 @@ Branch `te6` (seed `ae7ba642`). `scx-teeth` gains the views of an exact outline:
 - **`section`**: `outline_loop(&Outline, turn, within, ..) -> OutlineLoop` (segments, joints, `LoopPiece { kind, top, middle, corner, first, segments }`, and a `bound`); `cutter_section(floor, root, cutter_radius, out_to)`; `space_region(floor, out_to)`; `chamfer_section(&EndChamfer, margin, outside)`; `chamfer_plane(&Frame, Sense, seam) -> Result<Frame, FrameError>`; `tooth_at -> Option<u32>`; `MOST_SPACE`. `floor` is `&[Drawn]`, from the corner of the tooth after the space down round to the corner before it.
 - **`ViewError`** and **`SectionRefusal`** (`view.rs`), `ChamferRefusal` (`section.rs`): every cause named; budget and stop pass through.
 
-### 36.2 Decisions (proposed coordinator rulings)
+### 38.2 Decisions (proposed coordinator rulings)
 
-1. **Chords by our own jets search, not FT3 at degree 1.** For: a degree-1 least-squares fit has vertices off the curve, so neighbouring pieces would not share ends; the search gives points on the curve with the proof `h^2/8 sup |C''|`; no LSQ solve. Against: a second certificate to keep. Adversarial: is the vertex enclosure term needed? Yes: a chord of rounded vertices is within the vertices' error of the true chord, and `Ivl` gives it. Measured against the pin (36.4): at a fine aim ours takes up to about 1.4 times the pin's points, because `sup |C''|` over an interval is an enclosure, not the true supremum; at coarse aims ours takes fewer. Kept: the bound is proved, and the count is a property of the aim, not of a sample.
+1. **Chords by our own jets search, not FT3 at degree 1.** For: a degree-1 least-squares fit has vertices off the curve, so neighbouring pieces would not share ends; the search gives points on the curve with the proof `h^2/8 sup |C''|`; no LSQ solve. Against: a second certificate to keep. Adversarial: is the vertex enclosure term needed? Yes: a chord of rounded vertices is within the vertices' error of the true chord, and `Ivl` gives it. Measured against the pin (38.4): at a fine aim ours takes up to about 1.4 times the pin's points, because `sup |C''|` over an interval is an enclosure, not the true supremum; at coarse aims ours takes fewer. Kept: the bound is proved, and the count is a property of the aim, not of a sample.
 2. **A `Run` adapter instead of mirroring and reversing fitted splines.** For: the bound is against the piece as run, by construction; `Ivl` and `Jet2` pass through unchanged. Against: the two flanks of a tooth are fitted twice (the pin fitted one and mirrored it). Open 1.
 3. **Cubic spans from a degree-3 fit, not Bezier pieces of any degree.** For: `Segment` has lines, arcs and cubics, and the 79 §3 row says `scx-planar` segments; no degree lowering (`profile_pieces`) is needed. Against: a higher-degree fit would need fewer spans. `nurbs` takes any degree for callers that want it.
 4. **Floors are `&[Drawn]` and the corners are the floor's ends.** For: the pin passed `after`, `before` and a floor that could disagree; one source of truth. Against: a caller builds the floor from loop segments (`Drawn::from_segments`).
@@ -2580,7 +2646,7 @@ Branch `te6` (seed `ae7ba642`). `scx-teeth` gains the views of an exact outline:
 6. **`Role` is `Kind`** (line, arc, flank, fillet, hub flank), plus `LoopPiece::top` for an arc about the axis within `16 eps` of the largest such radius. For: the outline knows geometry; "tip" and "root" are the caller's words, and a hub's arcs swap them. Against: `shaft_spline` will map kinds to its roles itself.
 7. **No floors on short pieces.** The pin dropped lines under `1e-12 (1 + |p|)` and arcs under radius `1e-9` or sweep `1e-12`; here a piece is never dropped, and a zero-length one is the caller's to see.
 
-### 36.3 Tests (`tests/views.rs`, 16, all pass)
+### 38.3 Tests (`tests/views.rs`, 16, all pass)
 
 - Chords: every piece of five outlines (shaft 20, undercut shaft 7, shifted shaft 10, sharp tool, hub 20) at three aims, 3,000 exact points per piece within the chain's `bound`, `bound <= aim`, first point is the piece's start; a finer aim never gives fewer points; an arc takes the chords its closed-form sagitta needs (quarter circle, four aims; vertices on the circle to `1e-13`; a clockwise half turn takes at least two chords).
 - Outline points: tooth `k` is tooth 0 turned by `turn(k)` vertex for vertex (bit equal), every exact point of every tooth within the bound of the closed chain, counter-clockwise.
@@ -2595,7 +2661,7 @@ Branch `te6` (seed `ae7ba642`). `scx-teeth` gains the views of an exact outline:
 - Not ported, Open 2: `the_source_decides_which_joins_are_smooth`, `smooth_joins_stay_smooth_whether_or_not_a_piece_is_a_mirror_image`, `the_two_flanks_of_a_tooth_are_mirror_images`; `what_cannot_be_fitted_is_refused` and `hostile_numbers_never_panic` and `a_sweep_of_plausible_teeth_gives_sound_splines_or_a_refusal` are covered in part by the refusal and five-outline cases above, not by a proptest sweep.
 - `teeth/tests/section.rs` has 9: `an_angle_belongs_to_the_tooth_whose_top_is_nearest`, `an_outline_is_one_loop_with_its_pieces_in_order`, `a_cutter_section_follows_the_space_and_keeps_its_arcs`, `a_space_too_wide_for_one_cutter_ends_square`, `an_involute_space_region_closes`, `a_chamfer_section_takes_off_the_corner` and `a_chamfer_plane_runs_through_the_axis` are ported as truths above; `a_spline_of_a_high_degree_becomes_pieces_a_profile_holds` is removed (no degree lowering); `an_outline_that_is_no_profile_is_refused_as_data` cannot be built (an `Outline` holds only pieces it can draw; `NotDrawable` is for a future segment kind).
 
-### 36.4 Measured
+### 38.4 Measured
 
 Throwaway timers on the second build machine (release), the pin's `External::outline(tol/50)` then `fit::fit(tol, degree 3)` against our `Piece::nurbs(tol, 3)`, one tooth, spans per curve piece in tooth order (fillet, flank, flank, fillet), bound reached by ours in brackets; the pin's own fit time includes its source outline.
 
@@ -2614,11 +2680,11 @@ Points on the whole outline (`Outline::points` against the pin's `outline(tol).p
 
 Work added on existing paths: none (new methods and modules only). A chain's work is its budget units (one per interval tested, two per vertex, `n` per arc), counted before any allocation for an arc.
 
-### 36.5 Sources
+### 38.5 Sources
 
 Hoschek and Lasser (distance of a curve from its chord, `h^2/8 sup |C''|`); Piegl and Tiller (Bezier extraction by knot insertion to multiplicity `p`, A5.1); the `Jet2` chord bound already in `scx-num` (SU6, FT3); the pin's `outline.rs`, `section.rs` and `fit.rs` for reference and lessons (the tooth template turned per tooth, the middle-line construction of the cutter section, the chamfer's closed form). No other kernel's code was read.
 
-### 36.6 Open
+### 38.6 Open
 
 1. **Fit one flank and mirror it**, halving the fit work (the `Run` adapter fits the lower and the upper flank separately; their spans are symmetric but not bit mirrors).
 2. **G1 at joins.** The pin held a fit's end directions to the neighbour where the source ran smoothly (fillet into flank). `FitAim::start` and `end` can take the tangent of the neighbour (the curves' own derivatives are exact); until then the fits meet within the aim, not tangentially, and the fillet takes more spans than the pin's.

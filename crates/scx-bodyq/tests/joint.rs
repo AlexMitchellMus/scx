@@ -18,8 +18,8 @@ use std::f64::consts::{FRAC_PI_2, PI};
 
 use along_common::{between, doc, extrude_polygon, extruded, nurbs_crease, stadium};
 use scx_bodyq::{
-    BodyqError, BodyqRefusal, Convexity, Leaving, Missing, Turn, convex_at, joint_turn, leaving,
-    turn_at,
+    BodyqError, BodyqRefusal, Convexity, Leaving, Missing, Turn, convex_at, convex_mid, joint_turn,
+    leaving, turn_at,
 };
 use scx_brep::{Brep, EdgeId, VertexId};
 use scx_num::frame::Frame;
@@ -308,4 +308,42 @@ fn a_notch_s_rim_is_convex_and_a_bulge_s_concave_where_the_arc_meets_the_line_sq
             }
         }
     }
+}
+
+#[test]
+fn convex_mid_reads_a_closed_rim_and_agrees_with_the_ends_elsewhere() {
+    // A rim circle has no distinct end, but its middle is convex: the wall and a cap meet at
+    // a right angle all round.
+    let c = cylinder(&Frame::WORLD, mm(3.0), mm(7.0), &doc()).unwrap();
+    for cap in [c.faces.top, c.faces.bottom] {
+        let rim = between(&c.body, c.faces.wall, cap)[0];
+        assert_eq!(convex_mid(&c.body, rim, SMOOTH).unwrap(), Convexity::Convex);
+    }
+    // On an L section the middle reading is the end reading: concave only at the inside
+    // corner.
+    let (body, f) = extrude_polygon(
+        &[
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [10.0, 4.0],
+            [4.0, 4.0],
+            [4.0, 10.0],
+            [0.0, 10.0],
+        ],
+        5.0,
+    );
+    for e in body.edges() {
+        let v = e.ends()[0];
+        assert_eq!(
+            convex_mid(&body, e.id(), SMOOTH).unwrap(),
+            convex_at(&body, e.id(), v, SMOOTH).unwrap()
+        );
+    }
+    let inside = between(&body, f.walls[0][2], f.walls[0][3])[0];
+    assert_eq!(
+        convex_mid(&body, inside, SMOOTH).unwrap(),
+        Convexity::Concave
+    );
+    // The same refusals as convex_at.
+    assert!(convex_mid(&body, inside, 0.0).is_err());
 }

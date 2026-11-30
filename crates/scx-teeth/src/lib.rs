@@ -32,15 +32,17 @@ mod outline;
 pub mod pair;
 mod piece;
 mod rack;
+pub mod seat;
 pub mod section;
 mod separation;
+pub mod shaft_spline;
 mod spline;
 pub mod straight;
 mod view;
 
 pub use chords::{Chain, Sampled};
 pub use error::{Member, Proof, Quantity, TeethError, TeethRefusal};
-pub use hub::{HubFit, HubForm, HubSpaces, hub_for};
+pub use hub::{HubFit, HubForm, HubSpaces, hub_for, spline_pair};
 pub use involute::{inv, roll_angle};
 pub use join::Join;
 pub use outline::{Outline, Piece, Side, external, hub};
