@@ -6708,3 +6708,63 @@ blend is unchanged. Added work: none.
 at the end first; check every built chamfer against truth before and after). BL52b: the blow-up endgame for
 rounds (7 calls), plus the insert end kind for rails that meet at a vertex. Identify XT10's ninth
 row.
+## BL41 as built (11-30)
+
+**Cause.** A round whose edge `e` runs on tangentially into an unasked sharp edge `o` took
+`AtSmooth`, a cap square to `e` at the vertex, whatever `o` did past it. Where `o` turns into
+the face `A` the two share, toward the round's side (an earlier round's end arc, or a wall
+running on into a convex cylinder), the part falls away from the round run on: the rolling
+ball runs on past the vertex until it leaves the material, and the cap built a body off that
+truth (rig_1207, upright#r3, round_runs_out r0.42 to r2: 7e-7 to 1e-4 off). Planned as the
+run-on end, the box case still failed on one mirror side (`SidesDisagree`): the round's two
+rails read the periodic cylinder on different turns (u = 18.85 and 4.71 at r = 3), so the
+round's box spanned the long way; and the closed cylinder-cylinder cut over a bounded domain
+put a foot on its seam at the wrong end, so the rib took the three-quarter arc round the far
+side.
+
+**What was built.** `plan::end_at` takes `AtSmooth` only where `run_on_leaves` is false: the
+pin's `run_on_leaves_the_part` test (#2656, its `depth_under_edge_continued` too), comparing
+`e` and `o` as heights over the distance past the vertex into `A`, third order, over the
+shorter chord, against the resolution. Otherwise the end is the trace's (`OnEndFace` or
+`RunsOut`). `geom::same_turn` moves rail 1's pcurve on the round by whole periods to rail 0's
+turn; `Ctx::inner_arc` takes, for a closed cut piece with a foot at a domain end whose arc's
+middle falls off the round's box, the other arc when its middle falls on it.
+
+**For.** The run-on is the rolling ball's own continuation, the closed form the rows are
+judged by; the pin made the same change (#2656, solidcore-ops
+`round_runs_out_past_its_side_edge`). The test is local to the vertex (one read, two order-3
+jets). **Against.** It changes `BL10`'s cap at a wall running on into a tangent arc (scx's
+`line_and_arc`): that body was the cap convention, now off the run-on truth.
+**Adversarial check.** The wall case is the box case turned on its side (the face continuing
+tangentially, the arc turning into the shared face, convex); a rule telling them apart would
+be arbitrary, so both run on. At r = 2 the wall case builds and meets its closed form to
+1e-9; at r = 0.5 and r = 1 the trace runs out and it is refused as `End(RunsOut)`.
+Neither body is wrong geometry: the cap body (removed volume `(1 − π/4) r² · 10`, sound) and
+the run-on body (that, less the run-on's closed form) are both valid solids, and the rolling
+ball alone does not fix where a round stops at a tangent continuation: they differ by the end
+convention. The corpus's truths for this turn use the run-on (the pin's #2656 regression rows
+and `round_runs_out_past_its_side_edge`, as SMLib did before smlib#124); no corpus row holds
+the cap where the continuing edge turns into the shared face toward the round, and the cap
+rows that remain (continuing edge straight, or turning away) are unchanged. Both mirror sides of
+the box case meet the closed form to 1e-9.
+
+**Counts.** t_blend_replay built/differs/refused/unsupported 159/16/10/54 → 160/4/10/65:
+rig_1207 builds its truth; upright#r3, round_runs_out r1 and r2 refused
+`rib_needs_general`, r0.7 `rib_trace`, r0.42 to r0.65 `End(RunsOut)`; ladder_012 moves
+between unsupported names (`AtSmooth` → `rib_needs_general`). t_fillets: no row moved. Added
+work (side-channel counts, replay / fillets): `run_on_leaves` 27 / 2 calls, only at tangent
+continuations; `same_turn` 422 / 370 calls, two pcurve evaluations each (103 / 81 shifted);
+`inner_arc` 495 / 304 calls, a domain match, plus two curve points on 12 / 1 closed pieces and
+two inversions on 12 / 1 seam feet.
+
+**Tests.** Added `crates/scx-blend/tests/run_on.rs`: the box run-on on both mirror sides
+(8 faces, volume to 1e-9), and the wall into a tangent arc (built: 7 faces and its run-on
+volume; else refused `End(RunsOut)`). Changed on purpose: end.rs
+`a_line_round_running_on_into_a_tangent_arc_ends_on_a_cap_square_to_it` removed (it proved
+the cap at the vertex, now off truth; the run_on.rs test replaces it) and plan.rs
+`a_line_asked_alone_ends_at_the_smooth_vertex_into_the_arc` became
+`..._runs_on_past_the_smooth_vertex_into_the_arc` (`End(RunsOut)`).
+
+**Open.** The run-on that ends across two faces (the third step's upright and upright#r3:
+the earlier round and the top, Cuts/BL14h) and a run-on end where the rail runs out (`BL10`
+RunsOut) are refused by name; ladder_021's third step stays unsupported (its edge address).
