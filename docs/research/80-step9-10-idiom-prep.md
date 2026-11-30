@@ -6801,3 +6801,55 @@ Rows moved (re-blessed): countersink-cone-moves-out-{2.9, 3, 3.1, 3.18} `refused
 **Sources.** Requicha, "Representations for rigid solids" (ACM Computing Surveys 1980), on r-sets and regularization; Rossignac and Requicha, "Offsetting operations in solid modelling" (CAGD 1986), offsets as regularized erosions; the pin's offset executive and #21188 apex check (reference only).
 
 **Open.** The 3.5 row: build the vanishing well face (a topology-change event in the join) or give the row its closed-form truth. The ringed countersink rows still fail at input (the scx Boolean).
+## BL45 as built (11-30): the knot line in the rate probe is named; the crossing stays Open
+
+**Scope landed.** Sub-step 1 of BL45: the zero-length step is refused by its true cause. The crossing itself (sub-step 2) is designed below and left Open; it did not fit this sitting's budget with a sound certificate (see Decision 2).
+
+**Cause, confirmed.** `Blend::rail_knot` sizes the next step by `RailKnot::rate`, Krawczyk's contraction over a probe of `PROBE` (1/1024) about the knot. Where that probe's box meets an interior knot line of a NURBS support, `station::contraction_over` returned `None`, the rate became infinite, `Tracer::step` gave `h = 0`, and the march asked for a span over `[t, t]`, refused as `rail_order` ("the ends are not increasing and finite"). The knot line was the cause; the empty span was a symptom.
+
+**What changed.**
+- `scx-surface` `blend::station::contraction_over` returns `Result<f64, Miss>` (was `Option<f64>`), so a probe that met a knot line says so (`Miss::KnotLine`), as `over_met` and `over_box_met` already did (BL8n decision 5). Crate-private.
+- `scx-surface` `blend::rail`: `RailKnot` keeps whether its rate's probe met a knot line; new `RailKnot::rate_knot_line() -> Option<RailError>` gives `RailError::KnotLine` over the probe's span `[t - PROBE/2, t + PROBE/2]`. `rate()` is unchanged (still infinite there).
+- `scx-blend` `trace::Tracer::march`: when the step is not above zero and the current knot's probe met a knot line, the march refuses with `TraceError::Rail { cause: RailError::KnotLine }` before asking for the empty span. Any other zero step still reaches `rail_order` as before.
+
+**Decision 1 (proposed ruling): the name is `rail_knot_line`, over the probe's span.**
+- For: it is the cause (the rail would have to cross the knot line within the probe), the same stable name BL8n gives a crossing found by the predicted landing or by the proof, so the 7 calls now share one name and one row (BL45) and the harness groups them.
+- Against: a separate name (say `rail_knot_probe`) would tell "the probe met it" from "the step would cross it". That difference is where the line was found, not why the rail cannot go on; both are cured by the same crossing.
+- Adversarial check: could the probe meet a knot line the rail never crosses (a line just behind the knot, opposite to the march)? Yes: the probe is two-sided, so a line within `PROBE/2 |x'|` behind the station also stops the march. The name is still honest (a knot line is within the probe), and the one-sided probe of Decision 2 removes that case. No body changes: every such call was refused before and is refused now.
+
+**Decision 2 (proposed design for the crossing, Open): split at the knot with one-sided pieces.** From the papers (Piegl-Tiller §2.2, §5.2: a B-spline is a polynomial on each knot span and `C^(p-k)` across a knot of multiplicity `k`; de Boor's *Practical Guide* for the truncated-power form `P_hi - P_lo = c (u - u_k)^p` at a simple knot; Patrikalakis-Maekawa §5.8 for the marching rail with fixed parameter constraints) and BL8n Open 1:
+1. When a step's predicted landing crosses a knot line `u = u_k` of support `j` (BL8n's `knot_free` test), solve for the station on the line: unknowns `t` and the three other foot parameters, `u_j` pinned at `u_k` (a 4x4 Newton from the predicted crossing), and take the f64 `t*` on the near side (nudged by ulps until the computed foot is not past the line).
+2. The span `cur..t*` is proved in the piece `cur` lies in, its box allowed past `u_k` by the polynomial's continuation, with the crossing unknown's derivative over the span box (`feet_coefficients` order 1, already computed) of one strict sign. Then the continued root stays on the near side on `[cur, t*)`, so it is the true root there (the two systems agree on the near piece).
+3. A second knot at `t*` homed in the far piece (`Approach::Below`/`Above` by the march's direction, in `Patch::at`, `in_piece` and the rate probe, which becomes one-sided along the march). Position is shared; the tangent `x'` is shared for `p >= 3` and may jump for `p = 2` (the normal's derivative jumps), so spans meet `C0` there and each span keeps its own end derivative.
+4. What is not yet settled: the sliver between the near-side `t*` and the line is a few ulps of `u` read on the far piece's continuation; its error is `|c| δ^p` with `δ` the sliver, which must enter `RailSpan::bound` through `||C|| / (1 - q)` to keep the certificate honest; and the rail's consumers (`rail_curve`, `faces`) must accept a `C0` joint.
+- For: every span stays one polynomial piece, so the Hermite remainder `h^4/16 |x_4|` stays valid; no new tolerance; cost only at crossings (one pinned solve and one extra `rail_knot`).
+- Against: two knots at one `t` (or one-ulp apart) need care in every consumer that assumes strictly increasing span ends.
+- Rejected: a piecewise (hulled) enclosure over a box straddling the line. It is sound for Krawczyk (the mean-value inclusion holds for a piecewise `C1` map with the hull of both Jacobians), but the series bound needs `x` in `C^4` over the span, which fails across the line.
+- Pin: builds these calls without a certificate (read as lessons only; not copied).
+
+**Truth.** No call builds that did not before, so there is no new body to check against pin truth. The five renamed calls (pin truth: 1213 bent tube V 131367.94 built truth; the four 15858 lofts pin-built, no truth) stay refused.
+
+**Counts** (t_fillets outcome table, base e77f2318 vs this branch; categories in `fillets_count.txt` unchanged, both `unsupported`):
+
+| call | before | after |
+|---|---|---|
+| `1213-round-end-circle-of-bent-tube#3` | `rail_order` over `[0.5, 0.5]` | `rail_knot_line` over `[0.49951, 0.50049]` |
+| `15858-chamfer-spline-loft-larger-end-rim#4` | `rail_order` `[6, 6]` | `rail_knot_line` `[5.99951, 6.00049]` |
+| `15858-round-loft-circle-to-ellipse-rim-normal-jump-7e-11#4` | `rail_order` | `rail_knot_line` |
+| `15858-round-loft-circle-to-ellipse-rim-normal-jump-7e-9#4` | `rail_order` | `rail_knot_line` |
+| `15858-round-spline-loft-larger-end-rim#4` | `rail_order` | `rail_knot_line` |
+| every other call | | identical line for line |
+
+t_blend_replay passes before and after, identical. Wall time (debug difftest binaries, back to back on one host, base / new / base / new): t_fillets 71.9 / 66.2 / 73.0 / 81.4 s (load noise, shared host); t_blend_replay 0.49 / 0.49 / 0.49 / 0.49 s.
+
+**Work added on calls that already built: none.** The rate probe runs exactly as before (the same `contraction_over` call; only its error is typed). The march adds one `!(h > 0.0)` test per step; the `rate_knot_line` read happens only on a zero step, which no building call takes (a zero step always ended in `rail_order`).
+
+bbench (brep-bench fd392175, `--no-pin fillet chamfer`, release), before and after identical row for row: fillet 32 built / 6 refused / 0 wrong, chamfer 27 / 0 / 0.
+
+**Tests.** New: `scx-blend/tests/nurbs_support.rs` `a_knot_line_in_the_first_knots_probe_is_named` (a u knot 3e-5 either side of the first station, inside its probe but not its proved box: `rail_knot_line`; it failed before with `rail_order`). None removed or weakened.
+
+**Checks.** fmt clean; `clippy -p scx-surface -p scx-blend --all-targets -D warnings` clean; nextest `scx-blend` + `scx-surface` filtered to `nurbs_support`, `/blend/`, `/trace/`: 72 passed; `xtask lint` passed; difftest t_fillets and t_blend_replay pass (above). scx-surface's blend module is not compared by difftest beyond t_fillets/t_blend_replay.
+
+**Sources.** Piegl and Tiller, *The NURBS Book* §2.2, §5.2 (continuity across knots); de Boor, *A Practical Guide to Splines* (truncated powers); Patrikalakis and Maekawa §5.8 (marching with a pinned parameter); the pin as reference only. The permissive kernels in 60 and 66 were not read: the open questions are certificate questions the texts settle.
+
+**Open.** The crossing itself (Decision 2), 7 calls: the pinned station on the line, one-sided homes and probe, the sliver's bound, and `C0` joints in `rail_curve`/`faces`.

@@ -1237,6 +1237,16 @@ impl Tracer<'_> {
             if let Some((p, b)) = h_prev {
                 h = h.min(p * grow(AIM * self.tol, b));
             }
+            // no step: where the rate's probe met a knot line, that is the cause, not the
+            // empty span the march would ask for next (research 80, `BL45`)
+            if !(h > 0.0)
+                && let Some(cause) = cur.rate_knot_line()
+            {
+                return Err(TraceError::Rail {
+                    edge: self.edge,
+                    cause,
+                });
+            }
             if leg.spans.len() >= MAX_SPANS {
                 return Err(TraceError::Stalled {
                     edge: self.edge,
