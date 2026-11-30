@@ -10565,3 +10565,149 @@ Open:
   not split. This predates MS2.
 - Bound-sized grouping, or a larger refinement budget, for the 62 grouped calls that are
   still undecided.
+
+## 62. CF4 as built (11-30)
+
+CF4 gives NURBS and procedural face pairs, and analytic pairs the closed forms answer
+`Closed::General` for, a certified `FacesCross` verdict. Before it they were all
+`Undecided::NeedsSsi`, so no body with a NURBS face pair whose boxes meet was ever clean
+under `Scope::Full` (§57's Against).
+
+### 62.1 What these pairs got before, and what they get now
+
+- **Gaps** (CF2a, CF2b): unchanged. A NURBS face's edges and vertices have had certified
+  `EdgeOffFace`/`VertexOffFace` brackets since FT4, through the surface's own enclosures;
+  CF4 does not touch `gaps.rs` beyond the renamed undecided key.
+- **Crossings** (CF3, CF3b): `cross::pair` runs the contact classifier as before. Then it
+  calls `scx_ssi::analytic::intersect` when both faces are analytic and the answer is
+  solved; otherwise it calls `scx_ssi::general::intersect` over the faces' uv boxes (cut by
+  the rim strips, §62.3) at the same tolerance. Each fitted transversal branch becomes a
+  scored item with a claim of `3 c` (§62.2). Closed-form pieces are scored as in CF3.
+  Coincident pieces from either path are handled by CF3's coincident rule.
+- **Refusals** are the new `Undecided::SsiRefused { a, b, cause: SsiError }`, which
+  replaces `NeedsSsi`. The intersector's `Budget` becomes `Why::Exhausted` and its `Stopped`
+  becomes `CheckError::Cancelled`, so `cause` is never either of those. Every result is a
+  certified `Finding::FacesCross` bracket, a clean proof, or a typed undecided. Nothing is
+  sampled.
+
+**Tolerance.** The checks use `allowed = coincident(res, acc_a, acc_b)`, the largest of the
+three. That is the tolerance every operation intersects these faces to (§57). The
+published sources add the two accuracies instead. That remains the open SS4 item, and CF4
+does not change the rule.
+
+**pcurve_edge_gap.** CF4 never calls `pcurve_edge_gap`, so the far-from-origin 1e-9 bug
+path is not touched.
+
+### 62.2 Decisions
+
+1. **Branch claim `3 c (1 + 4 eps)`.** `c` is the branch certificate's `to_intersection`.
+   The true point `q` lies within `c` of the fitted point `p`, and `p` lies within `c` of
+   each surface, so `p`'s foot is within `2 c` of `q`. `min(sd_a, sd_b)` therefore moves by
+   at most `3 c`. The claim widens each piece's bracket both ways. It is taken off the
+   allowance in the end cuts and in the plane cells, and twice the largest claim is added to
+   the band at which the search settles.
+   - For: the bound is exact for this score, and it keeps a finding a finding.
+   - Against: a branch with a loose certificate settles at the allowance more often.
+   - Adversarial check: the poke twins at 10 acc give brackets that hold the truth at
+     raise 0 and raise 1 (§62.4).
+2. **`WITHIN = 1/16`.** Each branch's certificate is asked to be within `allowed / 16`.
+   - For: the claim is then at most about a fifth of the allowance, so the search can still
+     settle a crossing at `NEAR`.
+   - Against: a tighter request costs more Krawczyk refinement on long branches. Not
+     measured beyond the bodies here.
+3. **Branch pcurve cells.** In the uv short-cut, a branch's cell on face `k` is read on its
+   own pcurve when `r_k` plus the claim is within the allowance.
+   - For: it is the same argument as CF3b's boundary pcurves, with `r_k` in place of the
+     use's bound.
+   - Against: a large residual drops the pair to the search, which costs more but gives the
+     same verdict.
+4. **Rim strips, `RIM = NEAR` (1e-3).** The general method documents that curves along its
+   extent's rim stay `Unresolved`, and adjacent faces meet exactly along that rim. Without
+   strips, every adjacent pair of a twin was refused: the block went from 338 to 3,021
+   units with 12 refusals. Each box is cut at each side by a strip whose image is at most
+   `RIM allowed / 3` wide. The width uses a certified speed bound from `Surface::along`. A
+   strip point reaches a curve edge within `RIM allowed` (module doc), so a strip holds
+   nothing deeper than `allowed (1 + RIM) + g`, where `g` is the edge's distance from its
+   pcurve and is at most the face's accuracy. Sides stay whole on a face with no loop,
+   across a closed direction whose whole period the box spans, and where a collapsed edge's
+   point or a seam comes within the strip. The exception is a seam that runs from side to
+   side and is no wider across than the other direction's strip (a cylinder's or a cone's):
+   it lets both sides be cut, because a strip point that reaches it first is within
+   `2 RIM allowed / 3` of the seam's end, which is a vertex of curve edges.
+   - For: the excess lies inside the band the verdict already leaves to `AtAllowance`. It
+     is the cheapest sound way past the rim limit; even `k = 0.001` resolves the planar
+     twins.
+   - Against: near box rims, the result is certified against `allowed (1 + RIM)` plus `g`
+     rather than exactly `allowed`. **This is a deviation.**
+   - Adversarial check: a large `k` is unsound. At `k = 4`, the poke at acc (true depth
+     1.41 allowed) came out clean. That is why `k` is kept at `NEAR`.
+   - The classical alternative (Patrikalakis-Maekawa, ch. 5) seeds the boundary points by
+     intersecting each face's boundary curves with the other surface. That is the
+     intersector's job (`scx-ssi`, owned elsewhere), so it goes in Open.
+
+### 62.3 Sources
+
+- In-repo: §57 and §58 (CF3 and CF3b), and the `scx_ssi::general` docs (the parametric
+  Krawczyk certificate and the rim limit).
+- Patrikalakis and Maekawa, *Shape Interrogation for Computer Aided Design and
+  Manufacturing*, ch. 5 (subdivision SSI, boundary-point seeding).
+- Piegl and Tiller, *The NURBS Book* (degree elevation, used for the test twins).
+- The pin was used only as a reference for what these pairs never got: it has no certified
+  crossing check on NURBS pairs to keep or depart from.
+- No kernel source was read.
+
+### 62.4 Measurements (work units, `Settings::new()` budget)
+
+Twins are made BO23's way: each face's surface is replaced by its NURBS image over the
+face's uv box, then degree-elevated in U and V by `raise`. The table gives raise 0; raise 1
+is within 5%.
+
+| body (faces) | analytic Full | twin Import | twin Full before | twin Full after |
+|---|---|---|---|---|
+| block, tilted frame (6) | 338 | 284 | 284, 12 `NeedsSsi` | 516, clean |
+| testkit Block / Prism (6) | 338 / 341 | 284 | 284, all `NeedsSsi` | 452 / 457, clean |
+| testkit Cavity (12) | 663 | 568 | 568, all `NeedsSsi` | 929, clean |
+| cylinder (3) | 73 | 1,123 | 1,123, 2 `NeedsSsi` | 4,255, clean |
+| cone (3) | 73 | 993 | 993, 2 `NeedsSsi` | 5,077, clean |
+| cylinder, tilted frame (3) | 73 | 1,123 | 1,123, 2 `NeedsSsi` | 1.8M to 2.4M, `SsiRefused` Unresolved |
+| sphere, torus (1) | 29, 47 | 289, 1,391 | same | same (no pair) |
+| poke twin 10 acc | 663 | 568 | 568, `NeedsSsi` | about 1,240, 4 findings, brackets hold the truth |
+| poke twin acc, acc/10 | 663 | 568 | 568, `NeedsSsi` | 970, 2 `SsiRefused` Stalled |
+
+- Analytic bodies' work is identical before and after: `Closed::General` pairs are the only
+  analytic pairs that change, and none of these bodies has one.
+- Per pair, a planar twin adds about 15 to 20 units over Import (block: 232 units over 12
+  pairs). The cylinder and cone add about 1,600 to 2,000 units for each side/cap pair.
+
+### 62.5 Tests (`crates/scx-check/tests/faces_cross_nurbs.rs`)
+
+- `valid_twins_are_clean`: block, cylinder, cone, sphere, torus, and testkit Block, Cavity
+  and Prism, each at raise 0 and raise 1. All clean, with Full at most 8 times Import.
+- `an_unresolved_pair_is_refused_not_found`: the tilted cylinder never gives a finding, and
+  any undecided is about its pairs.
+- `a_void_poking_through_its_wall_is_found_on_nurbs_twins`, at raise 0 and raise 1:
+  - 10 acc: 4 findings, truth inside each bracket, nothing undecided;
+  - acc: not clean, and everything said is about the near pairs;
+  - acc/10: no finding.
+- `the_same_twin_gives_the_same_findings`.
+- `a_small_budget_never_finds_a_false_crossing_on_twins`.
+- `a_stop_ends_it_cancelled_on_twins`.
+- `explore` (ignored) prints the table above.
+
+No test was removed or weakened.
+
+### 62.6 Open
+
+1. **Rim corners stall.** On the poke twins at acc and acc/10, the (wall, side) pairs give
+   `SsiRefused Stalled step 0` at the strip corner where the side face's edge meets the
+   wall. The truth at acc/10 is clean, so the right answer there is clean, not refused. The
+   fix is in `scx-ssi`: seed boundary points by curve-surface intersection, or trace a
+   branch that starts on the extent's rim.
+2. **Tilted cylinder.** The twin costs 1.8M to 2.4M units and is still Unresolved along the
+   cap circles. The axis-aligned twin costs 4k. This is an `scx-ssi` cost and resolution
+   issue with skewed enclosures.
+3. **`RIM` deviation.** Results near box rims are certified to `allowed (1 + RIM) + g`, not
+   exactly `allowed`. This goes away once item 1 lands and the strips can be dropped.
+4. **SS4** (max versus sum) stays as ruled.
+
+CF4 unblocks SP5.
