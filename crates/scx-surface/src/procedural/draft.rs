@@ -1,0 +1,425 @@
+// Written for solidcorex. Apache-2.0.
+//! [`DraftWall`]: the wall a profile curve sweeps when it is extruded with a draft, every
+//! point of the curve moving to its left in proportion to the height (research 78 §5.5, task
+//! TA3).
+//!
+//! # The definition
+//!
+//! With `G(u)` the generator, `k` the unit direction, `t` the slope (the tangent of the draft
+//! angle) and `n(u) = (k x G'(u)) / |k x G'(u)|` the generator's left normal looking down `k`:
+//!
+//! `S(u, v) = place(G(u) + v (k + t n(u)))`.
+//!
+//! For a generator in a plane square to `k`, the section at height `v` is the generator's
+//! planar offset by `t v` to its left (inward for a counter-clockwise outer loop and a
+//! positive `t`, as research 78's taper signs it), raised by `v`: a line's wall is a plane,
+//! a circle's a cone, an ellipse's the ruled surface of its offsets. `u` is the generator's
+//! parameter (a conic's quarter-arc parameter, as [`super::Extrusion`]'s), `v` the height.
+//! `place` is the identity until the surface is transformed. A generator off that plane is
+//! read through the same formula; the fold check below is exact for it too.
+//!
+//! A point reads the generator and its first derivative in one evaluation in a dual number
+//! ([`D1`]) over the caller's scalar, so an enclosure over a box (each direction cut at the
+//! generator's breaks) is the same code in intervals and a jet the same code in a truncated
+//! series.
+//!
+//! # Folds
+//!
+//! `S_u = G' + v t n'` and `S_v = k + t n`. With `c = k x G'`, `n' = mu tau` for the unit
+//! `tau = n x k` and `S_u x S_v` is
+//! `-(alpha + v t mu) n + t (alpha + v t mu) k - t (G'.k) tau`, `alpha = |c|`, so the wall
+//! keeps the generator's side exactly where `alpha + v t mu > 0`. Multiplied by `|c|^2`:
+//!
+//! `Phi(u, v) = |c|^3 - v t k . (G' x G'')`,
+//!
+//! which for a plane curve is `|G'|^3 (1 - v t kappa)`, `kappa` the signed curvature: the wall
+//! folds where the offset passes a radius of curvature on its side. `Phi` is linear in `v`, so
+//! it is positive over the heights exactly where it is positive at both ends. [`DraftWall::new`]
+//! encloses it over pieces of the generator's range (cut at its breaks), natural and centred
+//! on the piece's middle (the generator read in a dual of a dual of a dual), and bisects: a
+//! piece proved positive at both heights is clear; a piece whose middle is not proved positive
+//! even as a point is refused, [`ProceduralError::SelfIntersecting`] with the least radius of
+//! curvature there; past [`MAX_DRAFT_PIECES`] the wall is kept with [`Fold::Undecided`]. A
+//! generator whose tangent runs along `k` (or vanishes) at a piece's middle has no wall there,
+//! [`ProceduralError::NoNormal`]. Nothing is sampled. A self-intersection that is not local
+//! (two far parts of the wall meeting, as a taper's walls do at an event) is not decided here.
+//!
+//! # The net
+//!
+//! `FT7`'s certified fit ([`approximate`]) of the definition over the generator's range and
+//! the heights, cubic in `u` and linear in `v` (the definition is linear in `v`, so the fit's
+//! `v` direction is exact and only `u` is split), aimed at the resolution's approximation
+//! tolerance, the generator's breaks its breaks. As for a path sweep, its work is bounded by
+//! `FT7`'s constant cap, and where the certificate stops past the aim the net is kept with the
+//! bound reached ([`NetProof::Unproven`](super::NetProof::Unproven)). `to_nurbs` refuses it.
+
+use std::collections::VecDeque;
+
+use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
+use scx_num::interval::Ivl;
+use scx_num::math::Affine;
+use scx_num::ring::Ring;
+use scx_num::trig::Trig;
+use scx_num::units::Resolution;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
+use scx_nurbs::Approach;
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
+
+use super::base::placed;
+use super::dual::D1;
+use super::path::profile_breaks;
+use super::{Fold, ProceduralError, Profile};
+use crate::approximate::{Ended, SurfaceAim, SurfaceFn, approximate};
+use scx_curve::Curve;
+
+/// The pieces the fold check bisects the generator's range into before the wall is kept
+/// with [`Fold::Undecided`]. The check is one-dimensional and its centred form converges
+/// quadratically, so a margin of `m` of the least radius needs pieces about `sqrt(m)` of the
+/// range: a margin of `1e-6` about a thousand.
+pub const MAX_DRAFT_PIECES: usize = 1 << 12;
+
+/// A drafted wall: its generator, direction, slope and heights (module docs).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DraftWall {
+    pub(super) profile: Profile,
+    up: UnitVec3,
+    slope: f64,
+    heights: Extent1d,
+    aim: f64,
+    fold: Fold,
+    place: Affine,
+}
+
+impl DraftWall {
+    /// `generator` over `range` (its own parameter; radians for a circle or ellipse, whole
+    /// quarter turns) raised along `up` over `heights`, each point moving to its left by
+    /// `slope` times the height (`slope` the tangent of the draft angle; positive leans to
+    /// the left of the generator looking down `up`, negative to its right); its net fitted
+    /// within `res.approx()` when the surface is made.
+    ///
+    /// # Errors
+    ///
+    /// [`ProceduralError::Generator`] (`Unsupported`) for a parabola or hyperbola;
+    /// `Refused`: [`ProceduralError::Range`] (either range), [`ProceduralError::NotFinite`]
+    /// for a direction or slope not finite, [`ProceduralError::ZeroDirection`],
+    /// [`ProceduralError::NoNormal`] where the generator's tangent runs along `up`, and
+    /// [`ProceduralError::SelfIntersecting`] where the wall folds over the heights.
+    pub fn new(
+        generator: &Curve,
+        range: Extent1d,
+        up: Vec3,
+        slope: f64,
+        heights: Extent1d,
+        res: Resolution,
+    ) -> Result<Self, ProceduralError> {
+        if !(up.is_finite() && slope.is_finite()) {
+            return Err(ProceduralError::NotFinite);
+        }
+        let up = up.normalized().ok_or(ProceduralError::ZeroDirection)?;
+        let (h0, h1) = (heights.min(), heights.max());
+        if !(h0.is_finite() && h1.is_finite()) || h0 >= h1 {
+            return Err(ProceduralError::Range { min: h0, max: h1 });
+        }
+        let profile = Profile::new(generator, range)?;
+        Self::of(
+            profile,
+            up,
+            slope,
+            heights,
+            res.approx().mm(),
+            Affine::IDENTITY,
+        )
+    }
+
+    /// The wall from its parts, after the fold check.
+    pub(super) fn of(
+        profile: Profile,
+        up: UnitVec3,
+        slope: f64,
+        heights: Extent1d,
+        aim: f64,
+        place: Affine,
+    ) -> Result<Self, ProceduralError> {
+        let fold = fold(&profile, up, slope, heights, MAX_DRAFT_PIECES)?;
+        Ok(Self {
+            profile,
+            up,
+            slope,
+            heights,
+            aim,
+            fold,
+            place,
+        })
+    }
+
+    /// The direction the wall rises along: `S_v` less the lean.
+    #[must_use]
+    pub const fn up(&self) -> UnitVec3 {
+        self.up
+    }
+
+    /// The slope: the lean to the generator's left per unit of height.
+    #[must_use]
+    pub const fn slope(&self) -> f64 {
+        self.slope
+    }
+
+    /// The heights: the range of `v`.
+    #[must_use]
+    pub const fn heights(&self) -> Extent1d {
+        self.heights
+    }
+
+    /// The generator's range in the surface's `u`.
+    #[must_use]
+    pub const fn range(&self) -> Extent1d {
+        self.profile.range
+    }
+
+    /// The aim the net is fitted within (the resolution's approximation tolerance, mm).
+    #[must_use]
+    pub const fn aim(&self) -> f64 {
+        self.aim
+    }
+
+    /// What the fold check proved over the generator's range and the heights.
+    #[must_use]
+    pub const fn fold(&self) -> Fold {
+        self.fold
+    }
+
+    /// The affine map applied after the definition ([`Affine::IDENTITY`] until the surface
+    /// is transformed).
+    #[must_use]
+    pub const fn place(&self) -> &Affine {
+        &self.place
+    }
+
+    /// `S(u, v)` in any [`Trig`] scalar, the generator's formulas those of the arc holding
+    /// `near` (a NURBS generator's span picked by `side`).
+    pub(crate) fn eval<T: Trig>(&self, u: T, v: T, near: f64, side: Approach) -> Point3<T> {
+        let g = self.profile.point_on(D1::u(u), near, side);
+        let l = T::lift;
+        let k = self.up.as_vec().map(l);
+        let gp = Vec3::new(g.x.du, g.y.du, g.z.du);
+        let c = k.cross(gp);
+        let len = c.dot(c).sqrt();
+        // Each component of a unit vector is in [-1, 1]: a free tightening of an enclosure.
+        let n = Vec3::new(
+            (c.x / len).clip(-1.0, 1.0),
+            (c.y / len).clip(-1.0, 1.0),
+            (c.z / len).clip(-1.0, 1.0),
+        );
+        let p = Point3::new(g.x.v, g.y.v, g.z.v) + (k + n * l(self.slope)) * v;
+        if self.place == Affine::IDENTITY {
+            p
+        } else {
+            placed(&self.place, p)
+        }
+    }
+
+    /// The same wall run the other way along `axis`, `S'(-u, v) = S(u, v)` (or in `v`),
+    /// exactly: in `u` the generator reversed and the slope negated (its left is the old
+    /// right); in `v` the direction and the heights negated, the slope kept.
+    pub(crate) fn reversed(&self, axis: ParamAxis) -> Self {
+        match axis {
+            ParamAxis::U => Self {
+                profile: self.profile.reversed(),
+                slope: -self.slope,
+                ..self.clone()
+            },
+            ParamAxis::V => Self {
+                up: -self.up,
+                heights: Extent1d::new(-self.heights.max(), -self.heights.min())
+                    .unwrap_or(self.heights),
+                ..self.clone()
+            },
+        }
+    }
+
+    /// The wall with `a` applied after it (the fold check kept: an invertible map keeps a
+    /// regular surface regular).
+    pub(crate) fn transformed(&self, a: &Affine) -> Self {
+        Self {
+            place: *a * self.place,
+            ..self.clone()
+        }
+    }
+
+    /// The same wall over a domain that covers `to`, its generator continued by
+    /// [`Profile::extended`] and its heights widened, with the joints a continued NURBS
+    /// generator left; `None` where `to` lies in the domain.
+    pub(crate) fn extended(
+        &self,
+        to: Extent2d,
+    ) -> Result<Option<(Self, Vec<f64>)>, crate::SurfaceError> {
+        let (tu, tv) = (to.x_interval(), to.y_interval());
+        let profile = self.profile.extended(ParamAxis::U, tu)?;
+        let wide = !(self.heights.min() <= tv.min() && tv.max() <= self.heights.max());
+        if profile.is_none() && !wide {
+            return Ok(None);
+        }
+        let (profile, at) = profile.unwrap_or_else(|| (self.profile.clone(), Vec::new()));
+        let heights = if wide {
+            self.heights.union(tv)
+        } else {
+            self.heights
+        };
+        let w = Self::of(profile, self.up, self.slope, heights, self.aim, self.place)
+            .map_err(crate::SurfaceError::Procedural)?;
+        Ok(Some((w, at)))
+    }
+}
+
+/// `G'` and `G''` at `u` in `T`, the generator read in a dual of a dual.
+fn second<T: Trig>(profile: &Profile, u: T, near: f64) -> (Vec3<T>, Vec3<T>) {
+    let (zero, one) = (D1::lift(0.0), D1::lift(1.0));
+    let x = D1 {
+        v: D1::u(u),
+        du: one,
+        dv: zero,
+    };
+    let g = profile.point_on(x, near, Approach::Above);
+    (
+        Vec3::new(g.x.v.du, g.y.v.du, g.z.v.du),
+        Vec3::new(g.x.du.du, g.y.du.du, g.z.du.du),
+    )
+}
+
+/// The fold check's quantities at `u`: `|c|^2` and `k . (G' x G'')`.
+fn shape<T: Trig>(profile: &Profile, up: UnitVec3, u: T, near: f64) -> (T, T) {
+    let (g1, g2) = second(profile, u, near);
+    let k = up.as_vec().map(T::lift);
+    let c = k.cross(g1);
+    (c.dot(c), k.dot(g1.cross(g2)))
+}
+
+/// `Phi` at the height `v` from the quantities (module docs).
+fn phi<T: Trig>((c2, w): (T, T), slope: f64, v: f64) -> T {
+    c2 * c2.sqrt() - T::lift(v * slope) * w
+}
+
+/// Positive over the piece, proved: the natural enclosure or the centred one
+/// `f(m) + f_u (u - u_m)` above zero.
+fn above(f: D1<Ivl>, mid: Ivl, h: Ivl) -> bool {
+    f.v.lo > 0.0 || (mid + f.du * h).lo > 0.0
+}
+
+/// The fold check over the generator's range and the heights (module docs).
+fn fold(
+    profile: &Profile,
+    up: UnitVec3,
+    slope: f64,
+    heights: Extent1d,
+    cap: usize,
+) -> Result<Fold, ProceduralError> {
+    let (lo, hi) = (profile.range.min(), profile.range.max());
+    let mut cuts = vec![lo];
+    cuts.extend(profile_breaks(profile));
+    cuts.push(hi);
+    let mut queue: VecDeque<[f64; 2]> = cuts
+        .windows(2)
+        .filter_map(|w| match *w {
+            [a, b] => Some([a, b]),
+            _ => None,
+        })
+        .collect();
+    let ends = [heights.min(), heights.max()];
+    let mut pieces = 0_usize;
+    while let Some([u0, u1]) = queue.pop_front() {
+        pieces += 1;
+        let um = u0 + (u1 - u0) / 2.0;
+        let at = shape(profile, up, Ivl::from(um), um);
+        let over = shape(profile, up, D1::u(Ivl::new(u0, u1)), um);
+        let h = Ivl::new(u0 - um, u1 - um);
+        let clear = above(over.0, at.0, h)
+            && ends
+                .iter()
+                .all(|&v| above(phi(over, slope, v), phi(at, slope, v), h));
+        if clear {
+            continue;
+        }
+        if at.0.hi.is_nan() || at.0.lo <= 0.0 {
+            return Err(ProceduralError::NoNormal {
+                at: Point2::new(um, ends[0]),
+            });
+        }
+        if let Some(&v) = ends.iter().find(|&&v| phi(at, slope, v).lo <= 0.0) {
+            let (c2, w) = shape(profile, up, um, um);
+            return Err(ProceduralError::SelfIntersecting {
+                at: Point2::new(um, v),
+                radius: c2 * c2.sqrt() / w.abs(),
+            });
+        }
+        let room = um > u0 && um < u1;
+        if pieces + queue.len() >= cap || !room {
+            return Ok(Fold::Undecided {
+                at: Point2::new(um, ends[0]),
+            });
+        }
+        queue.push_back([u0, um]);
+        queue.push_back([um, u1]);
+    }
+    Ok(Fold::Clear)
+}
+
+/// The definition over its domain, for [`approximate`].
+struct Source<'a> {
+    wall: &'a DraftWall,
+    over: Extent2d,
+    breaks: [Vec<f64>; 2],
+}
+
+impl SurfaceFn<3> for Source<'_> {
+    fn domain(&self) -> Extent2d {
+        self.over
+    }
+
+    fn breaks(&self, axis: ParamAxis) -> &[f64] {
+        let [u, v] = &self.breaks;
+        match axis {
+            ParamAxis::U => u,
+            ParamAxis::V => v,
+        }
+    }
+
+    fn eval<T: Trig>(&self, u: T, v: T) -> [T; 3] {
+        let (lo, hi) = u.ends();
+        let p = self.wall.eval(u, v, lo + (hi - lo) / 2.0, Approach::Above);
+        [p.x, p.y, p.z]
+    }
+}
+
+/// The fitted net of `wall`, its certified bound and why the search stopped (module docs).
+///
+/// # Errors
+///
+/// [`ProceduralError::Fit`] over the fit's refusals (a definition not finite on the domain).
+pub(super) fn fit(wall: &DraftWall) -> Result<(NurbsSurface<3>, f64, Ended), ProceduralError> {
+    let (u, v) = (wall.profile.range, wall.heights);
+    let over = Extent2d::from_bounds(u.min(), v.min(), u.max(), v.max())
+        .ok_or(ProceduralError::NotFinite)?;
+    let source = Source {
+        wall,
+        over,
+        breaks: [profile_breaks(&wall.profile), Vec::new()],
+    };
+    // The cap bounds the work; nothing else stops the fit.
+    let fit = approximate(
+        &source,
+        &SurfaceAim {
+            within: wall.aim,
+            degrees: (3, 1),
+        },
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .map_err(ProceduralError::Fit)?;
+    Ok((fit.surface, fit.bound.value(), fit.ended))
+}
+
+#[cfg(test)]
+mod tests;

@@ -276,6 +276,11 @@ impl Brep {
     pub(crate) const fn tables(&self) -> &Tables {
         &self.t
     }
+
+    /// The body's content hash cell (`content`).
+    pub(crate) fn body_content(&self) -> &std::sync::OnceLock<u64> {
+        self.cells.content()
+    }
 }
 
 /// Each slot's new number: live slots numbered in order, empty ones `None`.
