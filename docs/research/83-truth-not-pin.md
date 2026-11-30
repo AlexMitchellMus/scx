@@ -160,3 +160,39 @@ running beside it until the switch, so nothing is lost meanwhile.
    inputs where the pin is wrong, and only there. The draft says no until it moves (TV13).
 3. Should `xplat_pin.rs` and `fmath_pin.rs` be renamed? They pin scx's own bits, not the pin's,
    and the name invites the wrong reading.
+
+## 7. TV13 built 11-30
+
+The difftest's truth oracles, judged one by one:
+
+- **Moved (22 of 27 `TruthDefect`).** `crates/scx-num/tests/truth_oracles.rs` (18 tests) runs the
+  t_extent 14, t_math 6 and t_tol 2 oracles on edge values (NaN, infinities, `±BIG_DOUBLE`, the
+  `EFF_ZERO` and zone thresholds and an ulp either side, huge and tiny) and seeded draws, with no
+  pin. Each oracle is the closed form `pin_truths.rs` already held (NaN-skipping extremes, the hull
+  of the non-NaN values, a bound moved by a distance, the ordered image under a scale, `EFF_ZERO (1
+  + m)`, the line-box crossing parameters, a NaN period as period 0). Each runs on every input,
+  not only where the pin disagreed; all agree with scx. No number is read from the pin. The six
+  max/min cases test `f64::max` and `f64::min` (scx has no function of its own for them): they
+  state what every extent routine relies on, nothing more.
+- **Kept in the difftest.** The `truth_defect` entries stay in `t_extent`, `t_math` and `t_tol`:
+  they carve the pin's disagreeing inputs out of the pin comparison, so removing them would fail
+  the smoke test. The oracle code in `pin_truths.rs` is therefore still used there; nothing was
+  removed.
+- **Left (1 `TruthDefect` family).** The ODE entries (`pin_truths::ode_powf`, every `t_ode` test):
+  the truth is the pin's own integrator rebuilt with `fmath::powf`. That needs the pin; the closed
+  forms are held by `t_ode`'s `truth_*` tests, to be ported with the ODE rows. The harness's
+  remaining count of 4 are definitions, not entries.
+- **`pin_geom_truths.rs` (5 tests): left.** They judge the pin's intersectors against the
+  testkit's truths and assert known pin defects; they check no scx behaviour. The scx side is
+  already native against the same truths: `scx-surface/tests/intersect.rs` (T2) and
+  `scx-ssi/tests/plane_sections.rs`, `quadrics.rs`, `coaxial.rs` (T5).
+- **Exact partials: already native.** `scx-nurbs-surface/src/enclose/tests.rs` holds every
+  enclosure to the exact partials (`over_holds_the_exact_partials`, `piece_is_over_inside_a_span`,
+  `regrouped_sums_hold_the_truth_and_lie_inside_the_pin_order`). `pin_defects::enclose_inside`
+  keeps only its inside-the-pin half.
+- **Inventory.** Of the 400 C-pin rows, 4 cite a moved oracle, all as a similarity guess (low). One
+  is re-cited to C-truth (`a_box_across_a_knot_line_is_enclosed_piece_by_piece`, to the exact-partials
+  tests above, med). The other three stay C-pin: `unbounded_ends_do_not_expand` (the pin's end
+  marker, which scx does not have), `point_just_outside_the_sphere_pole...` and
+  `a_scaled_body_is_measured_at_its_own_zone_tolerance` (a heal run) share a name with an oracle, not
+  its behaviour. Open: these three need their own truth test (TV2 and TV7's families).
