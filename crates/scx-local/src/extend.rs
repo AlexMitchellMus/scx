@@ -220,6 +220,7 @@ pub fn extend_sheet(
             calls: 0,
             carry: None,
             wide: BTreeMap::new(),
+            no_wide: false,
         },
         d,
         corners: [Point3::ORIGIN; 8],
