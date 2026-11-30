@@ -12838,3 +12838,160 @@ passed; difftest `t_mass` 1 passed (scx-mass's memo key changed).
 3. Scoped findings check (CF7 Open 2), unchanged.
 4. A body made or imported and never edited pays the firm refinement (1.55-1.81x of test 5);
    an option to stop at the sign for one-shot checks could be added if a caller needs it.
+
+## 87. MR1b as built (11-30)
+
+The L block rounded by 1 then by 2 refused (`Unsupported(Join { why: Convexity })`, §80.5)
+while rounding by 3 built. The rounded L has two concave creases (edges 65, 67) where the rim
+tubes cross, each a Steinmetz ellipse; the tubes are tangent where they leave the cap, so
+`convex_at` reads `Tangent` at one end, `Concave` at the other and in the middle, and the
+three-sample rule in `round.rs` would not decide.
+
+### 87.1 Built
+
+- `scx_bodyq::convex_along(body, edge, smooth, budget, stop) -> Result<ConvexAlong, _>`
+  (new `convex_along.rs`): `Convex`, `Concave`, `Tangent`, `Mixed { convex, concave }`,
+  `Undecided { at }`, `NoMaterial { face }`. The edge is cut at its curve's knots and bisected
+  (to depth 40); on each piece the curve is a Taylor model (along.rs, §25) and each face's
+  closed-form normal field gives `m_a`, `m_b` (normals into the material) and `w_a`, `w_b`
+  (directions from the edge into each face). A piece is tangent where every coordinate of
+  `m_a - m_b` is enclosed below `2 sin(smooth / 2) / sqrt 3`; convex or concave where
+  `w_b . m_a` or `w_a . m_b` is enclosed away from 0 and the other is not of the other sign.
+  Every point of the closed edge lies in a decided piece, so every answer but `Undecided` is a
+  proof over the whole edge, ends included. One budget unit per piece.
+- `round.rs`: the gap pass reads `convex_along` once per edge in place of
+  `convex_mid` + `convex_at` at both ends; `Convex`/`Concave`/`Tangent` map to the bend as
+  before; `Mixed`, `Undecided` and refusals stay `Join { why: Convexity }`; budget exhaustion
+  and cancellation pass through as `Exhausted`/`Stopped`.
+- The KNOWN entry `ell 1 + 2` is removed from `relations.rs` (the list is empty); the case
+  now counts as held.
+
+### 87.2 Decisions (proposed rulings)
+
+1. **Certify over the whole edge, not three samples.** For: the samples were what failed here
+   and can miss a side change between them on any non-line/circle edge; the certificate covers
+   ends included; it reuses along.rs's machinery (no new numerics). Against: costs more than
+   three point readings (87.3). Adversarial: a crease whose side flips without tangency gives
+   `Undecided` at depth 40 (refused, as before) rather than a wrong answer; a crease tangent at
+   an end decides only once its end piece is short enough that the normals stay within
+   `smooth`, about `log2(rate / smooth)` levels (31 pieces on the L's crease); the pin's
+   `is_convex_radial_sector` samples interior points and skips the ends, which is the same
+   lesson (decide from the interior) without the proof.
+2. **Concave with tangent ends gets no tube.** For: concave along all of it, the outward
+   offset's surfaces of the two tubes meet on their own (the Minkowski sum of a concave crease
+   adds no material); the volume then equals truth exactly. Against: an inward offset across a
+   concave crease with tangent ends would ask a tube that ends where the tubes are tangent; the
+   blend may refuse it typed (not met here). Adversarial: checked by volume against the hand
+   truth and by face/edge counts equal to the single offset by 3.
+3. **Tangent test on the coordinates, not the squared length.** The squared length is
+   quadratic in the enclosure's width and needs shorter pieces to reach the same angle; the
+   per-coordinate bound is linear. Measured: the same piece counts here (the sign readings,
+   not the angle, set the depth), so it is kept as the sound and no-worse form.
+
+### 87.3 Work counts (release, server, side-channel probe, not committed)
+
+Convexity reading per body (all edges), old = `convex_mid` + two `convex_at`, new =
+`convex_along` pieces:
+
+| body | edges | old readings | new pieces (worst edge) | old time | new time |
+|---|---|---|---|---|---|
+| block | 12 | 36 | 12 (1) | 56 µs | 52 µs |
+| L prism | 18 | 54 | 18 (1) | 82 µs | 72 µs |
+| cylinder | 2 | 2 | 14 (7) | 2 µs | 102 µs |
+| block rounded by 1 | 48 | 144 | 192 (7) | 115 µs | 3.7 ms |
+| L rounded by 1 | 67 | 201 | 307 (31, crease 65) | 157 µs | 5.2 ms |
+| cylinder rounded by 1 | 4 | 4 | 124 (31) | 4 µs | 2.4 ms |
+
+Whole offsets (Round): L by 1 2.50 ms, L-by-1 by 2 7.86 ms (refused before), L by 3 2.51 ms.
+Planar bodies cost the same; on a body with tubes the reading is now most of the offset's time
+(5.2 of 7.9 ms on the L-by-1 by 2). Most pieces go to proving tangent edges (tube to cap, tube
+to ball) within 1e-4 rad. Added work on an existing path: flagged.
+
+### 87.4 Tests
+
+- `scx-bodyq/tests/convex_along.rs`: an L prism's reflex edge concave and 17 others convex,
+  one piece each, agreeing with `convex_at` at both ends; a stadium's walls tangent along
+  their lines and its rims convex (≤ 8 pieces); a cylinder's rims convex and its seam
+  tangent; a sheet gives `NoMaterial`; angles 0, -1, π/2, π, NaN refused.
+- `scx-offset/tests/offset_round.rs`
+  `an_ell_prism_rounded_by_one_then_two_is_rounded_by_three`: hand truth
+  `V(d) = 2 S(20,10,h,d) - S(10,10,h,d) - (1 - π/4)(h d² + (4/3) d³)` (Steiner box volumes;
+  the notch term is the square-less-quarter-disc along the reflex edge plus the Steinmetz
+  corners past each end); `V(3) = 7074 + 517.5 π` for h = 10. The L rounded by 1 and then by 2
+  has `V(3)` within 1e-9, the two creases (tangent at one end, concave at the other) read
+  `Concave` along, and its face and edge counts equal the once-by-3 offset's.
+- `relations.rs`: `ell 1 + 2` moves from known to held.
+
+No test removed or weakened.
+
+### 87.5 Bugs
+
+None beyond the finding. The Extend route of the same case still refuses
+`Unsupported(Blend { face, why: Chain })`: that is the Join::Extend carry of blends, a separate
+path, not a convexity read.
+
+### 87.6 Checks
+
+See the hand-back's tails (fmt, clippy on scx-bodyq and scx-offset, nextest on the touched
+test binaries, `xtask lint`). No difftest: scx-difftest uses scx-bodyq only for
+`classify_point`, which is unchanged. No wasm check (scx-num, scx-algo, scx-nurbs untouched).
+
+### 87.7 Open
+
+- The crease tangent at its ends still costs about 31 pieces (87.9); proving tangency there
+  from the blend's construction (records) rather than by enclosure would cut it.
+- `Join::Extend` on a rounded body: `Blend { why: Chain }` (blends.rs carry).
+- Inward offsets across a concave crease tangent at its ends (a tube ending where tubes are
+  tangent) and `Mixed` edges are still refused, typed.
+- `convex_mid` is no longer used by scx-offset; it stays public in scx-bodyq.
+
+### 87.8 Sources
+
+- The pin's `is_convex_radial_sector` (reference and lesson only: interior samples, ends
+  skipped); no pin code ported.
+- along.rs's Taylor-model proof over pieces (§25) and its normal fields.
+- The Steinmetz solid's geometry (two perpendicular cylinders: the crease is a pair of
+  ellipses, the solids tangent where the cylinders' rims meet) for the hand truth; Steiner's
+  formula for a box grown by a ball.
+- No other kernel's code was read.
+
+### 87.9 Cheap first pass (coordinator review, 11-30)
+
+Review: 87.3's cost was too high on an ordinary path. `convex_along` now decides **by form**
+first: where the edge and both faces share a symmetry carrying the edge onto itself, the
+faces' angle is the same at every point, so one reading (`convex_mid`) is the answer for the
+whole edge, exactly. The cases: a line whose faces' normals are constant along it (a plane; a
+cylinder with the line along its axis; a cone with the line through its apex); a circle whose
+faces are surfaces of revolution about its axis (a plane square to it; a cylinder, cone or
+torus on that axis; a sphere centred on it); a seam (the same surface on both sides).
+Parallel and on-axis are judged to 1e-9 (relative), far below what moves the angle by the
+smooth angle. A middle reading that is not decided falls through to the proof. The proof's
+own first pass is one enclosure per knot piece, which decides an edge whose faces are not
+tangent anywhere; only an undecided piece is split, so bisection is spent only on edges tangent
+somewhere.
+
+For: exact on the symmetric classes (constant angle is a theorem, not a sample); every edge of
+a rounded block or cylinder is one reading. Against: the symmetry tests carry a tolerance; an
+edge just off coaxial (by more than 1e-9) is proved instead, which is slower but still right.
+Adversarial: a near-coaxial edge within 1e-9 has its angle vary by about 1e-9 rad along it,
+four orders below the 1e-4 smooth angle, so the one reading cannot be wrong by more than a
+knife edge, the same as `convex_at`'s.
+
+Counts after (release, same probe; old = `convex_mid` + two `convex_at`, all edges; times
+from one run, the machine shared):
+
+| body | edges | old readings | new units (worst edge) | old | new |
+|---|---|---|---|---|---|
+| block 30x20x10 | 12 | 36 | 12 (1) | 32 µs | 12 µs |
+| L prism | 18 | 54 | 18 (1) | 46 µs | 18 µs |
+| cylinder | 3 | 9 | 3 (1) | 6 µs | 4 µs |
+| block rounded by 1 | 48 | 144 | 48 (1) | 158 µs | 56 µs |
+| L rounded by 1 | 67 | 201 | 127 (31) | 212 µs | 857 µs |
+| cylinder rounded by 1 | 7 | 21 | 7 (1) | 16 µs | 9 µs |
+
+Before this pass (87.3): block rounded 192 units, 3.7 ms; L rounded 307, 5.2 ms; cylinder
+rounded 124, 2.4 ms. On the L rounded by 1 the 65 symmetric edges cost one unit each and the
+two creases tangent at one end 31 each (the only edges the old reading refused on). Whole
+offsets now: the L by 1 then by 2 3.3 ms (was 7.9 ms at 87.3; 4.4 ms on a loaded run), L by 1
+2.5 ms, block by 1 1.6 ms, cylinder by 1 0.5 ms. `offset_round`'s L test asserts every edge
+but the two creases costs one unit.
