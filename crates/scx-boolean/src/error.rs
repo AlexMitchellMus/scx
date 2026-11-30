@@ -7,7 +7,7 @@
 use core::fmt;
 
 use scx_bodyq::BodyqError;
-use scx_brep::{EdgeId, Entity, FaceId, Operand, VertexId};
+use scx_brep::{EdgeId, Entity, FaceId, Operand, RegionId, VertexId};
 use scx_mass::{MassError, MassUnsupported};
 use scx_num::budget::{Exhausted, Stopped};
 use scx_num::error::ErrorKind;
@@ -77,6 +77,16 @@ pub enum BooleanRefusal {
         operand: Operand,
         /// The face.
         face: FaceId,
+    },
+    /// The operands' faces `faces` (`a`'s, then `b`'s) meet tangentially within coincidence,
+    /// yet their exact surfaces cross there, and the operation makes the sliver
+    /// between them solid with void on both sides: the result holds a solid thinner than the
+    /// document's resolution, which no body of that resolution represents (two balls
+    /// overlapping by 1e-6 under a 1e-5 resolution, intersected). A finer document's
+    /// resolution builds it (CO8, 74 §77).
+    ThinnerThanResolution {
+        /// `a`'s face, then `b`'s.
+        faces: [FaceId; 2],
     },
     /// A [`merge`](crate::merge) of no operands: there are no cells to select.
     NoOperands,
@@ -339,6 +349,12 @@ pub enum BooleanDefect {
         /// The draft's face.
         face: FaceId,
     },
+    /// A solid region of the built result whose certified volume is not above the cube of
+    /// the resolution: faces and shells round no material (CO8's guard, 74 §77).
+    NoVolume {
+        /// The result's region.
+        region: RegionId,
+    },
     /// The result's draft did not finish, or an edge of it bounds one face only: the
     /// classification or selection left it open.
     Build,
@@ -418,6 +434,9 @@ impl BooleanError {
             Self::Unsupported(BooleanUnsupported::PlanarEdge { .. }) => "planar_edge",
             Self::Unsupported(BooleanUnsupported::PlanarUndecided) => "planar_undecided",
             Self::Refused(BooleanRefusal::FalseFact { .. }) => "false_fact",
+            Self::Refused(BooleanRefusal::ThinnerThanResolution { .. }) => {
+                "thinner_than_resolution"
+            }
             Self::Refused(BooleanRefusal::NoOperands) => "no_operands",
             Self::Refused(BooleanRefusal::TooManyOperands { .. }) => "too_many_operands",
             Self::Refused(BooleanRefusal::Cut(_)) => "cut_refused",
@@ -457,6 +476,7 @@ impl BooleanError {
             Self::Defect(BooleanDefect::Draft) => "imprint_draft",
             Self::Defect(BooleanDefect::Seeds { .. }) => "classify_seeds",
             Self::Defect(BooleanDefect::Classify { .. }) => "classify_point",
+            Self::Defect(BooleanDefect::NoVolume { .. }) => "no_volume",
             Self::Defect(BooleanDefect::Build) => "build",
             Self::Defect(BooleanDefect::Query(_)) => "query",
             Self::Defect(BooleanDefect::Interference) => "interference",
@@ -534,6 +554,10 @@ impl fmt::Display for BooleanError {
             Self::Unsupported(BooleanUnsupported::PlanarUndecided) => {
                 f.write_str("the planar Boolean's crossings or result cannot be settled")
             }
+            Self::Refused(BooleanRefusal::ThinnerThanResolution { faces: [fa, fb] }) => write!(
+                f,
+                "{fa} and {fb} cross by less than the resolution and the result is the solid between them"
+            ),
             Self::Refused(BooleanRefusal::NoOperands) => f.write_str("no operands to merge"),
             Self::Refused(BooleanRefusal::TooManyOperands { count }) => {
                 write!(f, "{count} operands: a merge takes at most 64")
@@ -782,6 +806,9 @@ impl fmt::Display for BooleanError {
             }
             Self::Defect(BooleanDefect::Classify { operand, face }) => {
                 write!(f, "{operand}: {face}: a piece could not be placed")
+            }
+            Self::Defect(BooleanDefect::NoVolume { region }) => {
+                write!(f, "the result's {region} encloses no volume above the resolution's cube")
             }
             Self::Defect(BooleanDefect::Build) => f.write_str("the result's draft did not close"),
             Self::Defect(BooleanDefect::Query(e)) => write!(f, "a body query failed: {e}"),
