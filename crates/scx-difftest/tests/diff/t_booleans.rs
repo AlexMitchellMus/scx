@@ -67,14 +67,40 @@ const SAME: f64 = 1e-6;
 const BUDGET: u64 = 5_000_000;
 /// The areas of the corpus replayed (every area holds `boolean` steps; the rig's `booleans`
 /// area is the operation's own).
-const AREAS: [&str; 1] = ["booleans"];
+const AREAS: [&str; 19] = [
+    "assemblies",
+    "booleans",
+    "construction",
+    "continuity",
+    "crashes",
+    "fillets",
+    "frames",
+    "history",
+    "import",
+    "inspect",
+    "ladder",
+    "plastic",
+    "sheet-metal",
+    "shell",
+    "solids",
+    "surfaces",
+    "sweeps",
+    "tessellation",
+    "threads",
+];
 /// Calls scx does not finish in reasonable time: the work they spend is not charged to the
 /// budget, so the run lands them as `failed` with this reason instead of running them. Each is a
 /// defect to fix, then to take off this list.
-const HANGS: [(&str, &str); 1] = [(
-    "booleans/4829-cut-from-flat-top-bounded-by-fillet-edge#6",
-    "hang: 549 s (release) before refusing ssi_pair, none of it charged to the budget",
-)];
+const HANGS: [(&str, &str); 2] = [
+    (
+        "booleans/4829-cut-from-flat-top-bounded-by-fillet-edge#6",
+        "hang: 549 s (release) before refusing ssi_pair, none of it charged to the budget",
+    ),
+    (
+        "sweeps/4305-sweep-cut-groove-round-rounded-pocket-wall#6",
+        "hang: 234 s (release) before refusing nurbs, none of it charged to the budget",
+    ),
+];
 /// Calls that build a volume missing the closed form today, each with its cause. They are
 /// listed in the outcome table and do not fail the gate; a listed call that stops missing does.
 const KNOWN: [(&str, &str); 0] = [];
@@ -251,17 +277,23 @@ fn line(c: &Call, scx: &Land, pin: &Land) -> Line {
 // ---------------------------------------------------------------------------------------
 // The corpus
 
+/// The case files under `dir`, descending into subfolders (the ladder's steps).
+fn walk(dir: &Path, paths: &mut Vec<PathBuf>) {
+    for e in std::fs::read_dir(dir).unwrap() {
+        let p = e.unwrap().path();
+        let name = p.file_name().unwrap().to_string_lossy().into_owned();
+        if p.is_dir() {
+            walk(&p, paths);
+        } else if name.ends_with(".json") && !name.ends_with(".bodies.json") {
+            paths.push(p);
+        }
+    }
+}
+
 fn case_files() -> Vec<PathBuf> {
     let mut paths = Vec::new();
     for a in AREAS {
-        let dir = corpus().join(a);
-        for e in std::fs::read_dir(&dir).unwrap() {
-            let p = e.unwrap().path();
-            let name = p.file_name().unwrap().to_string_lossy().into_owned();
-            if name.ends_with(".json") && !name.ends_with(".bodies.json") {
-                paths.push(p);
-            }
-        }
+        walk(&corpus().join(a), &mut paths);
     }
     paths.sort();
     paths
@@ -309,9 +341,12 @@ fn calls() -> Vec<Call> {
             [r] => r["made"].as_str().map(str::to_owned),
             _ => None,
         };
+        // The refusal is the Boolean's only where nothing but bookkeeping follows it: a later
+        // fillet or shell is what a case of another area expects refused.
         let last_boolean = (0..steps.len())
             .rev()
-            .find(|&i| matches!(steps[i]["op"].as_str(), Some("boolean" | "union_all")));
+            .find(|&i| !matches!(steps[i]["op"].as_str(), Some("copy" | "tagged")))
+            .filter(|&i| matches!(steps[i]["op"].as_str(), Some("boolean" | "union_all")));
         for (i, s) in steps.iter().enumerate() {
             let op = s["op"].as_str().unwrap_or("").to_owned();
             let ins: Vec<String> = s["inputs"]
