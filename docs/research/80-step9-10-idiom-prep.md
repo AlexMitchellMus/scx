@@ -6532,6 +6532,33 @@ gate itself is unchanged and still guards open runs and other blends.
 
 **Open.** Open-run folds (refused `trace_folds`); a non-ring chain of several edges that
 folds; whether OF14a's gate can be relaxed once open runs are covered.
+
+## OF12 as built (11-30)
+
+**Built.** The five hostile rows the replay marked `truth=refuse` for a build are checked against their closed forms, independently of the pin, and all five meet them. No scx-offset code changed. The replay's truth table changed (`crates/scx-difftest/tests/diff/t_offset_replay.rs`): a new `Truth::Exact { vol, area, counts, rel }` judges the body's face, edge and vertex counts, volume and boundary area (each at `RelAccuracy` 1e-12 integration) on its own, then the body contract (`scx_check` class `Solid`). The five rows now read `truth=exact scx=truth`; the pin still refuses all five with `Argument`.
+
+| Row | Closed form | Counts (f/e/v) | Volume err | Area err | Solid |
+| --- | --- | --- | --- | --- | --- |
+| hostile-offset-faces-0 | the input: 6000, area 2200 | 6/12/8 | 0 | 0 | yes |
+| hostile-offset-sheet-0 | the input: 6000, area 2200 | 6/12/8 | 0 | 0 | yes |
+| hostile-offset-faces-2e6 | top moved out: 600 (10 + t), area 1200 + 100 (10 + t) = 1.2e9, 2.000022e8 | 6/12/8 | 0 | 0 | yes |
+| hostile-offset-sheet-2e6 | box of each side + 2t (`Join::Extend`: sharp corners, so not the rounded Steiner polynomial): 6.4000960004400005e19, area 9.60009600022e13 | 6/12/8 | 0 | 0 | yes |
+| hostile-shell-2e6 | that box minus the block (two shells): volume 6.40009600044e19, area 9.60009600044e13 | 12/24/16 | 0 | 0 | yes |
+
+The errors are exact to the printed value (relative 0e0 against the closed form evaluated in f64), well inside the 1e-12 (zero) and 1e-9 (2e6) bounds the rows are held to. The brief's "Steiner" is the mitred box here because the replay joins with `Join::Extend`; the rounded join would add the `4/3 pi t^3`, `pi t^2 S/2` and `t^2` edge terms and is covered by the ball and cylinder rows.
+
+**Still refused (unchanged).** `hostile-shell-0` and `hostile-thicken-0` (`Thickness`: a zero wall has no solid), the four nan rows (`Thickness`, `Faces.Face`), `hostile-thicken-2e6` and `hostile-thicken-a-solid` (`NotSheet`: the source is a solid, not the distance).
+
+**Decision (proposed coordinator ruling).** A zero distance in `offset_faces` and `offset_sheet` returns the body unchanged; `shell` and `thicken` at zero keep refusing `Thickness`. An offset of 2e6 mm builds when the result meets its closed form and the body contract; scx has no absolute length cap.
+- For: the zero offset has one exact answer, refusing it is the pin's argument check (a C++ failing default); scx tolerances are relative, so scale alone is no reason to refuse; the 2e6 bodies are exact to the closed form and check as `Solid`; a cap would be a constant with no derivation.
+- Against: a caller that passes zero by mistake gets a silent no-op; a 2e6 mm offset (2 km) on a 30 mm part is almost surely a unit slip, and downstream tolerances (absolute 1e-6 mm of a consumer) lose meaning at 6e19 mm^3.
+- Adversarial check: ran every row's volume, area and counts through an independent closed form (above); a wrong body at 2e6 would show as a volume or area error and none does. Where the answer is not exact the replay would land `differs` and the count gate fails, so a regression to a wrong body cannot pass quietly. The no-op's silent nature is the same as `offset_faces` with an empty ask.
+- Open: whether a caller-side sanity cap belongs in the app (a unit-slip warning), not the kernel; the zero rows compare counts, volume and area, not vertex coordinates (a zero move that returned a moved copy of equal area would pass the area test; the offset code returns the input unchanged, which the counts and exact zero errors bear out).
+
+**Counts (work).** No code on any path changed, so no added work. Replay landings, before to after: scx truth 58 to 63, scx differs 5 to 0, scx refused-as-truth 14 (unchanged), pin refused-as-truth 23 to 18 (the five rows are no longer truth-refuse; they land as pin `refused`, now counted as `# pin refused 5`).
+
+**Tests changed.** `t_offset_replay::offset_replay` (the five rows' truth changed from `Refuse` to `Exact`, re-blessed; `judge_exact` added; the `Truth` enum gained `Exact`). No test removed or weakened.
+
 ## OF15 as built (11-30)
 
 **Built.** `crates/scx-offset/src/terms.rs` (new): a body with a concave edge whose face-by-face offset changes topology is read as a union of terms of its faces' sides, and shelled as the body less the same union with its closed sides moved by the wall. It runs only after `offset_faces`, the regions route (OF9) and the prism/revolved route have all refused, from the `reshapes` branch of `shell`; a `None` keeps the `TopologyChanges` refusal by name. The slotted frustum at t = 1 builds (its z = 10 step face vanishes: the moved slot wall y = 5.8 leaves the moved cone below the moved step z = 11, so the wall meets the cone). The ledge frustum stays refused at 0.5, 1 and 2.
