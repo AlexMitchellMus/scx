@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
 //! `boolean_all`: closed-form volumes, operand order, work summed step by step, the budget
-//! and the refusals; box-disjoint tools composed into one cut (BO26).
+//! and the refusals; box-disjoint tools composed into one cut (BO28).
 //!
 //! Ported (judged by outcome, against closed forms): solidcore's `union_all` tests of two
 //! disjoint boxes, two overlapping boxes, a five-box chain and a single body.
@@ -218,7 +218,7 @@ fn work_is_the_steps_summed_in_the_folds_order() {
     let plate = cuboid([-2.0, -2.0, 0.0], [6.0, 2.0, 1.0], doc);
     let b0 = cyl([0.0, 0.0, -1.0], Z, X, 1.0, 3.0, doc);
     let b1 = cyl([4.0, 0.0, -1.0], Z, X, 1.0, 3.0, doc);
-    // The two bores' boxes are apart (BO26): they are composed, one unit per face copied
+    // The two bores' boxes are apart (BO28): they are composed, one unit per face copied
     // (b1's three), and cut in one step.
     let tools = op(&b0, &b1, UNION, doc).unwrap();
     let cut = op(&plate, &tools.body, SUBTRACT, doc).unwrap();
@@ -277,7 +277,7 @@ fn an_operand_of_another_document_is_refused_by_its_place_in_the_call() {
     );
 }
 
-// BO26: box-disjoint tools composed into one cut.
+// BO28: box-disjoint tools composed into one cut.
 
 /// A plate `4n` square and 1 thick, and an `n` x `n` grid of through bores of radius 1 at
 /// the centres of its 4 x 4 cells, in rows.

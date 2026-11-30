@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
 //! [`boolean_all`]: one Boolean over many operands, as a balanced fold in operand order, with
-//! box-disjoint tools composed into one cut (BO26).
+//! box-disjoint tools composed into one cut (BO28).
 
 use std::collections::BTreeMap;
 

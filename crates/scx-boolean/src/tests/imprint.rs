@@ -378,7 +378,7 @@ fn swapped_operands_cut_the_same_faces() {
     }
 }
 
-/// A ring's span rules a point out only where the crossings do (BO26): over a square, a
+/// A ring's span rules a point out only where the crossings do (BO28): over a square, a
 /// circle's polygon and a ring across a period, at points inside, outside and on the
 /// span's edges, unshifted and with periods.
 #[test]

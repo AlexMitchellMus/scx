@@ -9248,9 +9248,9 @@ tests and the `tp_kernel_trim` tests pass with the same work.
 - Ellipse images (a tilted circle dropped onto a plane) are `Unsupported(Cut(Curve))` from BO13b.
 - An `Unbounded` line could take the face's reach as its interval, as `Cut::whole` does for an imprint.
 
-### 13.93 BO26 box-disjoint tools as built (11-30)
+### 13.93 BO28 box-disjoint tools as built (11-30)
 
-The BO26 row of §7 (the many-tools task; §13.52 is the earlier corner-ball BO26). `boolean_all` with
+The BO28 row of §7 (the many-tools task, filed 11-30 as BO26, which §13.52's corner-ball BO26 already used). `boolean_all` with
 `Subtract` or `Union` and two or more tools now sets aside the tools whose boxes miss every other tool's
 box, joins them into one multi-lump body with no Boolean between them, and applies that body to `first`
 in one two-operand pass: one face-pair search, each tool's faces imprinted only on the body faces its box
