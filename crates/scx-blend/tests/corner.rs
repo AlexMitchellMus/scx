@@ -20,7 +20,8 @@
 //!   top face, takes its section off its length `5 − r` from there.
 //!
 //! [`setbacks`] gives the least, default and chosen distances read off the block's faces by
-//! hand; a corner that is not a closed form is routed to the vertex blend by name.
+//! hand; a corner that is not a closed form is routed to the vertex blend by name and, where
+//! the Setback's fill takes it, filled (row `BL14d`).
 
 #![allow(
     clippy::unwrap_used,
@@ -299,7 +300,7 @@ fn three_equal_rounds_at_a_prism_corner_meet_on_a_ball_equidistant_from_its_plan
 }
 
 #[test]
-fn unequal_rounds_at_a_corner_go_to_the_vertex_blend_with_closed_form_setbacks() {
+fn unequal_rounds_at_a_corner_are_set_back_by_closed_forms_and_filled() {
     let body = block();
     let [x, y, z] = corner_edges(&body);
     let asks = [ask(vec![x], 1.0), ask(vec![y], 2.0), ask(vec![z], 3.0)];
@@ -335,20 +336,11 @@ fn unequal_rounds_at_a_corner_go_to_the_vertex_blend_with_closed_form_setbacks()
             (q - p(6.75, 9.0, 10.0)).length() < 1e-9 || (q - p(6.75, 10.0, 9.0)).length() < 1e-9;
         assert!(ok, "{q:?}");
     }
-    let err = run(&body, &asks).unwrap_err();
-    assert!(
-        matches!(
-            err,
-            InsertError::ViaSetback {
-                event: CornerEvent::Ball,
-                why: SetbackWhy::UnequalSizes,
-                ..
-            }
-        ),
-        "{err:?}"
-    );
-    assert_eq!(err.row(), Some("BL14d"));
-    assert_eq!(err.kind(), ErrorKind::Unsupported);
+    // the vertex blend fills the hole the setbacks leave (row BL14d; setback_insert.rs
+    // bounds its volume)
+    let out = run(&body, &asks).unwrap();
+    sound(&out.done.body);
+    assert_eq!(out.fills.len(), 1);
 }
 
 #[test]
@@ -389,17 +381,9 @@ fn an_asked_setback_is_honoured_and_one_under_the_least_refused() {
             fallback: None,
         }
     );
-    let err = run_with(&body, &asks, &opts).unwrap_err();
-    assert!(
-        matches!(
-            err,
-            InsertError::ViaSetback {
-                why: SetbackWhy::AskedSetback,
-                ..
-            }
-        ),
-        "{err:?}"
-    );
+    let out = run_with(&body, &asks, &opts).unwrap();
+    sound(&out.done.body);
+    assert_eq!(out.fills.len(), 1);
     let short = BlendOptions {
         setbacks: vec![SetBack {
             edge: y,
@@ -659,7 +643,7 @@ fn law_chord_width_and_conic_corners_go_to_the_vertex_blend_by_name() {
             matches!(err, InsertError::ViaSetback { why: w, .. } if w == why),
             "{err:?}"
         );
-        assert_eq!(err.row(), Some("BL14d"));
+        assert_eq!(err.row(), Some("BL14e"));
     }
 }
 
@@ -857,7 +841,7 @@ fn the_suitcase_corner_is_bit_equal_run_to_run() {
 }
 
 #[test]
-fn unequal_rounds_off_the_suitcase_go_to_the_vertex_blend_by_name() {
+fn unequal_rounds_off_the_suitcase_go_to_the_vertex_blend_and_are_filled() {
     let body = block();
     let [x, y, z] = corner_edges(&body);
     let cases = [
@@ -892,10 +876,8 @@ fn unequal_rounds_off_the_suitcase_go_to_the_vertex_blend_by_name() {
                 fallback: None,
             }
         );
-        let err = run(&body, &asks).unwrap_err();
-        assert!(
-            matches!(err, InsertError::ViaSetback { why: w, .. } if w == why),
-            "{err:?}"
-        );
+        let out = run(&body, &asks).unwrap();
+        sound(&out.done.body);
+        assert_eq!(out.fills.len(), 1);
     }
 }
