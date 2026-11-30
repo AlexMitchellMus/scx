@@ -31,7 +31,7 @@ use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface, NurbsSurfaceError, ParamAxis};
 use scx_p21::part42::geom::{self, Placement};
 use scx_surface::{
-    Cylinder, Plane, Sphere, Surface, SurfaceError, Written, recognize, recognize_written,
+    Cylinder, Plane, Sphere, Surface, SurfaceError, Torus, Written, recognize, recognize_written,
 };
 
 use crate::import::{GeomCause, Waits};
@@ -324,6 +324,18 @@ pub(crate) fn surface(
         geom::Surface::Offset {
             basis, distance, ..
         } => offset(basis, *distance, rec),
+        // The horn torus: the outer part of a degenerate torus whose radii are equal, the
+        // surface the writer gives a horn torus. A spindle torus (`major < minor`) and the
+        // inner part (`select_outer` false) still wait.
+        geom::Surface::DegenerateTorus {
+            position,
+            major_radius,
+            minor_radius,
+            select_outer: true,
+        } if major_radius == minor_radius => exact(Surface::Torus(
+            Torus::horn(placed(position)?, mm(*minor_radius), Sense::Forward)
+                .map_err(surface_err)?,
+        )),
         geom::Surface::DegenerateTorus { .. } => Err(NotMade::Waits(Waits::DegenerateTorus)),
         geom::Surface::RectangularTrimmed { .. } => Err(NotMade::Waits(Waits::TrimmedSurface)),
         _ => Err(NotMade::Waits(Waits::OtherSurface)),
@@ -410,7 +422,6 @@ mod tests {
 
     use scx_num::extent2d::Extent2d;
     use scx_p21::part42::geom::{KnotSpec, Logical, SurfaceForm};
-    use scx_surface::Torus;
 
     fn accuracy(mm: f64) -> Accuracy {
         Accuracy::new(Length::from_mm(mm)).unwrap()
@@ -684,6 +695,24 @@ mod tests {
                 SurfaceError::SelfIntersecting { .. }
             )))
         ));
+        // SP9: a degenerate torus of equal radii, outer part, is the horn torus, exactly;
+        // a spindle (major < minor) or the inner part still waits.
+        let degenerate = |major, select_outer| geom::Surface::DegenerateTorus {
+            position,
+            major_radius: major,
+            minor_radius: 2.0,
+            select_outer,
+        };
+        let (s, dev) = surface(&degenerate(2.0, true), &mut rec).unwrap();
+        assert!(matches!(&s, Surface::Torus(t) if t.pole().is_some()
+            && t.major().mm() == 2.0 && t.minor().mm() == 2.0));
+        assert_eq!(dev, None);
+        for bad in [degenerate(1.5, true), degenerate(2.0, false)] {
+            assert!(matches!(
+                surface(&bad, &mut rec),
+                Err(NotMade::Waits(Waits::DegenerateTorus))
+            ));
+        }
         // An ordinary cone and torus are not recognitions.
         let cone = geom::Surface::Cone {
             position,
