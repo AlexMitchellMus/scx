@@ -473,8 +473,6 @@ const KNOWN: &[(&str, &str, &str)] = &[
     ("loosespan", "rigid-motion", "difference torus/boxB"),
     ("loosespan", "rigid-motion", "intersection boxB/torus"),
     ("loosespan", "rigid-motion", "union boxB/torus"),
-    ("nurbsreach", "distributivity", "sphere/cyl/cone"),
-    ("nurbsreach", "distributivity", "torus/sphere/turned"),
     ("piece", "partition", "boxA/cone"),
     ("uvundecided", "absorption-intersection", "boxB/torus"),
     ("uvundecided", "absorption-intersection", "sphere/abut"),
@@ -1418,12 +1416,6 @@ fn known_loops() {
 #[ignore = "BO10b: Defect(LooseSpan) on a torus against a box moved (rigid motion)"]
 fn known_loosespan() {
     run_cause("loosespan");
-}
-
-#[test]
-#[ignore = "BO23c: Defect(LooseSection) and Defect(Build) on NURBS-vs-analytic sections that BO23 now reaches (were Unsupported(SsiPair) skips)"]
-fn known_nurbsreach() {
-    run_cause("nurbsreach");
 }
 
 #[test]
