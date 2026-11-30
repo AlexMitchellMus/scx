@@ -1091,8 +1091,10 @@ impl<'a> Assembler<'a> {
         stop: &Stop,
     ) -> Result<Brep> {
         let draft = core::mem::take(&mut self.draft);
+        // The file's shells may be inside out: the volume signs below decide, and the
+        // second finish checks the result.
         let (body, _) = draft
-            .finish(self.doc)
+            .finish_unoriented(self.doc)
             .map_err(|u| BuildError::Unfinished(u.cause))?;
         let mut turn = Vec::new();
         for (k, pair) in shells.iter().enumerate() {

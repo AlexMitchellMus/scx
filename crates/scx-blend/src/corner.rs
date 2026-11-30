@@ -62,7 +62,7 @@ use scx_nurbs::Approach;
 use scx_surface::blend::{ExactRound, Measure, NetFit, Section};
 use scx_surface::{PcurveError, Plane, Sphere, Surface, pcurve_of};
 
-use crate::size::{Size, SizeError};
+use crate::size::{Chamfer, Size, SizeError};
 use crate::{
     Bend, BlendAsk, BlendFace, Corner, CornerKind, EndKind, FaceEnd, FaceRail, JoinKind, Plan, Rib,
 };
@@ -451,6 +451,91 @@ fn chord_corner(
     } else {
         CornerRoute::Built(event)
     }
+}
+
+/// A size scaled by `k`; `None` for a law, which has no one scale.
+pub(crate) fn scaled_size(size: Size, k: f64) -> Option<Size> {
+    let by = |l: Length| Length::from_mm(l.mm() * k);
+    match size {
+        Size::Radius(l) => Some(Size::Radius(by(l))),
+        Size::ChordWidth(l) => Some(Size::ChordWidth(by(l))),
+        Size::Chamfer(Chamfer::Equal(l)) => Some(Size::Chamfer(Chamfer::Equal(by(l)))),
+        Size::Chamfer(Chamfer::Distances {
+            first,
+            second,
+            along,
+        }) => Some(Size::Chamfer(Chamfer::Distances {
+            first: by(first),
+            second: by(second),
+            along,
+        })),
+        Size::Chamfer(Chamfer::DistanceAngle {
+            distance,
+            angle,
+            along,
+        }) => Some(Size::Chamfer(Chamfer::DistanceAngle {
+            distance: by(distance),
+            angle,
+            along,
+        })),
+        _ => None,
+    }
+}
+
+/// The chamfer whose size is too large for a facet's or a mitre's corner (row `BL43`: the
+/// mitre point of its planes would lie outside the corner), and the largest size it builds
+/// at with the others held: the edge and that size's [`Size::scale`]. A refusal that names
+/// where the corner closes instead of a corner no builder takes.
+///
+/// The corner is judged by [`chord_corner`] itself, one chamfer's size scaled at a time:
+/// scanned down in sixteenths to the first scale it routes to [`CornerRoute::Built`], then
+/// bisected to the build's edge (the closed form's tests are linear in the scale, so the
+/// built scales are an interval). Where no scale of any one chamfer builds, the corner is
+/// not refused for a size and `None` is answered; the least fit of the chamfers is the
+/// one named. Called on a refusal only, never on a corner that builds.
+pub(crate) fn too_large(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    corner: &Corner,
+    opts: &BlendOptions,
+) -> Option<(EdgeId, Length)> {
+    let routes = |at: usize, size: Size| {
+        let mut moved = asks.to_vec();
+        moved.get_mut(at)?.size = size;
+        Some(matches!(
+            chord_corner(body, plan, &moved, corner, opts),
+            CornerRoute::Built(_)
+        ))
+    };
+    let mut best: Option<(f64, EdgeId, Length)> = None;
+    for &e in corner.blended() {
+        let at = planned_of(plan, e)?.ask();
+        let size = asks.get(at)?.size;
+        let builds = |k: f64| scaled_size(size, k).and_then(|s| routes(at, s));
+        let Some(k_ok) = (1..16)
+            .map(|i| 1.0 - f64::from(i) / 16.0)
+            .find(|&k| builds(k) == Some(true))
+        else {
+            continue;
+        };
+        let (mut lo, mut hi) = (k_ok, k_ok + 1.0 / 16.0);
+        for _ in 0..40 {
+            let mid = 0.5 * (lo + hi);
+            if builds(mid) == Some(true) {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        // the build's edge is where a mitre's ridge has no length: stand off it
+        let fit = scaled_size(size, lo)?.scale();
+        let fit = Length::from_mm((fit.mm() - 4.0 * body.resolution().approx().mm()).max(0.0));
+        if best.is_none_or(|(k, _, _)| lo < k) {
+            best = Some((lo, e, fit));
+        }
+    }
+    best.map(|(_, e, fit)| (e, fit))
 }
 
 /// Whether two chords at a turn mitre: on each face beside the sharp edge, the chord's rail

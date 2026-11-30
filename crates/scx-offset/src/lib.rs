@@ -31,6 +31,7 @@ mod round;
 mod sheets;
 mod shell;
 mod surface;
+mod terms;
 mod thicken;
 mod thin;
 

@@ -61,6 +61,12 @@ const CONTRACTION: f64 = 0.15;
 /// 29,500 spans (research 80, the `BL18b` as built section), under half of this.
 const MAX_SPANS: usize = 65_536;
 
+/// How far from tangent, as the sine of the angle each face's direction into it makes with
+/// the other face's tangent plane, an end of the edge may read and still be taken as a
+/// tangent end ([`TraceError::TangentEnd`]). The corpora's tangent ends read below 1e-15 and
+/// the nearest other end 0.27 (research 82, `XT10` as built).
+const TANGENT_END: f64 = 1e-9;
+
 /// How a rail ends at one end of its run.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
@@ -544,6 +550,13 @@ fn run(
             });
         }
     }
+    // a march toward an end where the faces meet tangentially never reaches it: the rails'
+    // system turns singular there (TraceError::TangentEnd)
+    for t in [ta, tb] {
+        if tangent_end(body, e, t, budget, stop)? {
+            return Err(TraceError::TangentEnd { edge: e, t });
+        }
+    }
     // the march along the edge's own spine; where its stations' planes fold (row BL44) round
     // a ring, once more along a spine through the ball's centres. A march that stalls is
     // tried again too: where the fold begins the planes turn tangent to the centre's path
@@ -706,6 +719,27 @@ fn march_run(
         exact,
         closed: None,
     })
+}
+
+/// Whether the faces of `e` meet tangentially at its parameter `t`: each face's direction
+/// into it lies in the other's tangent plane, and the two run on into each other (the
+/// first-order test of [`decide_sides`] reading [`TraceError::Smooth`], taken at the end). A
+/// reading that fails there (no foot) is not taken as tangent: the march decides as before.
+fn tangent_end(
+    body: &Brep,
+    e: EdgeId,
+    t: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TraceError> {
+    let r = match read(body, e, t, budget, stop) {
+        Ok(r) => r,
+        Err(x @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(x),
+        Err(_) => return Ok(false),
+    };
+    let [n0, n1] = r.n;
+    let [b0, b1] = r.into;
+    Ok(b1.dot(n0).abs() <= TANGENT_END && b0.dot(n1).abs() <= TANGENT_END && b0.dot(b1) <= 0.0)
 }
 
 /// The centre march's step, as a share of the edge's length.

@@ -788,7 +788,7 @@ mod tests {
         use scx_testkit::bodies::{Kind, generate};
 
         let doc = Document::default();
-        let fin = |d: scx_brep::Draft| d.finish(&doc).ok().map(|x| x.0);
+        let fin = |d: scx_brep::Draft| d.finish_unoriented(&doc).ok().map(|x| x.0);
         let g = fin(generate(Kind::Block, 0, 1).unwrap().draft).unwrap();
         let mut d = g.edit();
         for f in g.faces() {
