@@ -147,6 +147,15 @@ pub enum LoftRefusal {
         /// Between which sections.
         span: usize,
     },
+    /// A hull loft's section is not convex: it turns right somewhere, or winds round more
+    /// than once ([`loft_hull`](super::loft_hull)).
+    NotConvex {
+        /// Which section.
+        section: usize,
+    },
+    /// A hull loft's sections are not on parallel planes: the second tilts past the
+    /// resolution over its own extent ([`loft_hull`](super::loft_hull)).
+    NotParallel,
     /// A two-rail sweep's profile ends where it starts.
     ProfileClosed,
     /// A two-rail sweep's profile does not start on one rail's start and end on the other's.
@@ -249,6 +258,8 @@ impl LoftError {
             Self::Refused(LoftRefusal::RailsInLine { .. }) => "loft_rails_in_line",
             Self::Refused(LoftRefusal::RailsTooClose { .. }) => "loft_rails_too_close",
             Self::Refused(LoftRefusal::Turning { .. }) => "loft_sections_turn",
+            Self::Refused(LoftRefusal::NotConvex { .. }) => "loft_hull_not_convex",
+            Self::Refused(LoftRefusal::NotParallel) => "loft_hull_not_parallel",
             Self::Refused(LoftRefusal::ProfileClosed) => "birail_profile_closed",
             Self::Refused(LoftRefusal::ProfileOffRails) => "birail_profile_off_rails",
             Self::Refused(LoftRefusal::RailsOpposite) => "birail_rails_opposite",
@@ -351,6 +362,12 @@ impl fmt::Display for LoftError {
                 "sections {span} and {} face opposite ways: no station plane between them",
                 span + 1
             ),
+            Self::Refused(LoftRefusal::NotConvex { section }) => {
+                write!(f, "section {section} of a hull loft is not convex")
+            }
+            Self::Refused(LoftRefusal::NotParallel) => {
+                write!(f, "the sections of a hull loft are not on parallel planes")
+            }
             Self::Refused(LoftRefusal::ProfileClosed) => {
                 write!(
                     f,

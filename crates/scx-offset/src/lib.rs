@@ -26,6 +26,7 @@ mod outline;
 mod planar;
 mod reach;
 mod regions;
+mod revolved;
 mod round;
 mod sheets;
 mod shell;

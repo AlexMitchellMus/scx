@@ -75,6 +75,7 @@ mod t_slice7;
 mod t_solve;
 mod t_ssi;
 mod t_ssi_coaxial;
+mod t_step_replay;
 mod t_surface;
 mod t_taper;
 mod t_tol;

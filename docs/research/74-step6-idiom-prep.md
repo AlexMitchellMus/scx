@@ -989,6 +989,7 @@ crate, Q2).
 | SP5 | step | B-spline curves and surfaces; pcurves by the step-5 fitter | SP2, the NURBS surface kind, the step-5 pcurve fitter, CF4 | — | Opus |
 | SP6 | step | Revolution, extrusion and offset kinds to the procedural kinds | SP2, the step-5 procedural kinds | — | Opus |
 | SP8 | step | Product structure: placed instances (`placed_bodies`, occurrences, parts) | SP1 | — | Sonnet |
+| SP9 | step | Horn torus round trip: write a torus with `major == minor` as a DEGENERATE_TOROIDAL_SURFACE and read it back (`Waits::DegenerateTorus`); the pin reads it, scx refuses its own file (3 PR7 differs, 81 §65) | PR7  — | — |
 | CO1 | bench | Corpus runner in `crates/scx-bench`: manifest fetch, the categories and TSV of §7.3, determinism, round trip, the pin smoke column | SP2, CF2a | — | Sonnet |
 | CO2 | testkit | The conformance generator and truths; licence checks for dan335, cadmpeg and the six kernel-cases truths (in progress) | — | — | Sonnet |
 | CO3 | bench | Perf rows, before and after: `check` at each scope against the Boolean on the slice's cases; `Full` against `Import` on the gate sample; stitch on exploded recipes; STEP read per file; drawing time | CF2a, ST3, SP2, HL2 | — | Sonnet |
@@ -13818,6 +13819,121 @@ scx built (13): `bar-plunged-aslant-into-plate`, `bar-swung-partway-into-ring-se
 
 **Checks.** `cargo fmt`, `clippy -p scx-bench --all-targets -D warnings` clean; `cargo test -p scx-bench --example bbench swept` 2 of 2.
 
+## 103. CO32 and CO29 as built (11-30)
+
+Two kinds of wrong answer on brep-bench (74 §101) are fixed. Three loft cases now build the right solid, and the merged-holes edit now refuses by name.
+
+**Counts** (`examples/bbench`, release, groups loft / edit / draft):
+
+| group | before (built/refused/wrong) | after |
+|---|---|---|
+| loft | 1/3/3 | 4/3/0 |
+| edit | 27/22/1 | 27/23/0 |
+| draft | 12/3/0 | 12/3/0 |
+
+### CO32: the pairing was at fault, not the skin
+
+The three cases (`loft/square-to-octagon`, `square-to-round`, `square-to-round-three-times-larger`) describe the transition piece used in sheet metal. Their prose describes the solid in two ways:
+
+- wall by wall: each square side is a flat triangle to the nearest point or cut side of the other section, and each corner is an oblique cone, or a triangle, to the arc or side between;
+- as a set: the convex hull of the two sections. Its section at height `t` is the Minkowski blend `(1-t)A + tB`.
+
+The closed forms follow from the second description. The volume comes from the prismatoid rule with the mixed area. The octagon's area is `2256 + 624√26 + 160√22`. The round case's area is `1600 + 225π + 400√37` plus four cone integrals.
+
+The default `loft` pairs vertex with vertex at least cost (MK9 `align`). Each event is a pair or a lone vertex that cuts the other section's segment. It has no event in which one vertex is joined to a whole segment of the other section, so it can never make the hull's corner-to-side triangles or corner-to-arc cones. The skin is degree 1 across, so it is exact for the pieces it is given. The error therefore lies entirely in the correspondence:
+- with the octagon, square corners are paired with octagon corners, which twists each wall;
+- with the circle, the circle is cut at the square's corner directions.
+
+**Built.** `scx_make::loft::loft_hull(&[Section; 2], &Document) -> Result<Made<HullFaces>, MakeError>` builds a separate definition, the convex-hull (developable) loft. It does not change the default:
+- `sweep/twisted-duct`'s truth needs the default's corner-to-corner pairing, and a ruled loft between non-convex sections has no hull.
+- Each section is read as features over the outward normal's angle: a side is one angle, an arc is an interval, a corner is the interval between its neighbours' normals. Collinear sides are merged into one.
+- The breaks of both sections are merged within `res / reach`.
+- At each break where either section has a side there is a flat wall: a trapezoid if both have a side, else a triangle. It is built as a `Plane`.
+- Over each open interval where either section has an arc there is a ruled wall. It is a rational quadratic × linear NURBS. The arc is cut into equal spans of at most a quarter turn, with weights `cos(half)` on both rows. A corner's row is its point repeated and is closed by a collapsed edge. Every `u` isoline is the straight ruling, so the wall is the exact oblique cone or circle-to-circle quadric.
+- Corner-to-corner intervals make no face; their ruling is the edge between neighbouring walls.
+- The work is linear in the pieces, plus a binary search per break.
+- New refusals:
+  - `LoftRefusal::NotConvex { section }` (`loft_hull_not_convex`): a right turn, an arc running clockwise after the loop is wound counter-clockwise, or a loop that does not turn exactly once.
+  - `LoftRefusal::NotParallel` (`loft_hull_not_parallel`): the second plane tilts by more than the resolution over its own reach.
+  - The existing `StepInPlane`, `SectionOpen` and `Degenerate` still apply.
+- The three bench recipes call `loft_hull`, because their prose names the hull.
+
+**Sources.**
+- The cases' own prose, which defines the hull and the wall pieces.
+- The NURBS Book §7.5 (Piegl–Tiller) for the rational arc. This is the same construction as `loft/nurbs.rs`.
+- The classical sheet-metal development of transition pieces (triangulation into flat triangles and oblique-cone fans), as in standard pattern-drafting texts.
+- The pin's `loft`, which has the same vertex pairing as our default, as the record that it does not produce the hull. The pin builds no body for these cases (bbench pin column 0/0/0).
+- I did not read another kernel's loft code. Truth is the closed forms.
+
+**Decision (proposed ruling).** Offer the hull as its own named definition and leave the default loft unchanged.
+- For: the prose is exactly the hull. The default's pairing is right for twisted ducts and wrong here, so no single pairing serves both. A separate function has an honest signature, with no mode flag on `Loft`. The cost is linear.
+- Against: a user who wants "a loft" of these sections must pick the definition. The hull covers only two convex sections on parallel planes.
+- Adversarial check:
+  - Could the default pairing gain a vertex-to-segment fan event instead? That changes the MK9 cost model for every case, including `twisted-duct`, whose truth needs corner-to-corner pairing. Two definitions are clearer than a heuristic choosing between them.
+  - Could a non-convex section be accepted with a fan where it is locally convex? No: then the solid is not the hull, and the prose's closed form no longer holds. Refusing by name is right.
+
+**Tests** (`crates/scx-make/tests/loft_hull.rs`, 8):
+- the square to octagon: 8 plane walls, V `33760`, A `2256 + 624√26 + 160√22`, at 1e-9;
+- the square to round at scales 1 and 3: 4 planes and 4 cones, V `(28000 + 2250π)s³`, A the flat part plus four cone areas, integrated by Simpson's rule on the fan integrand `|(C−apex)×C'|/2`;
+- a coaxial frustum (V and A in closed form) and an oblique cylinder (V `πr²h`);
+- clockwise sections with the second plane below the first;
+- collinear sides merged (4 walls; pyramid-frustum volume);
+- refusals: an L section (`NotConvex { section: 1 }`), tilted planes (`NotParallel`), a step within the plane (`StepInPlane`).
+- Every body passes the testkit validity check.
+
+**Cost.** This is new code; the existing loft path is unchanged, so it adds no work there. Medians of 100 release runs on the main box (a timing test kept out of the repo): `loft_hull` takes 48.2 µs for the square to octagon and 43.5 µs for the square to round. The default `loft` of the same sections takes 88.9 and 59.9 µs.
+
+### CO29: each face's loops were met again on their own
+
+`edit/holes-widened-until-merged` offsets both r 3 hole walls of a 40 × 30 × 8 plate by −3, so each becomes an r 6 bore with the centres 10 apart. The bores overlap in a lens.
+
+`move_faces` goes through `replace_carrying`, which meets each changed edge with its new surfaces independently. On the top and bottom planes the two r 6 circles become two hole loops that cross each other, and both full cylinders are kept. The body is the plate minus two full bores, so the lens (area `72α − 10√11`, with α = acos(5/6)) is subtracted twice: dV `9.2e-3`. No check looked at a plane face's loops after replacement. The pin refuses this case (`OffsetRefused`).
+
+**Built.** The case is refused by a precise name:
+- After the body is finished, every plane face whose loops were met again (`plan.faces`) is read back in its plane's coordinates. The reading uses `loops::plane_loops`, factored out of `extend::check_loops`, which now uses it too with unchanged behaviour.
+- The face is then checked as a `scx_planar::Region`. A `Crossing`, `Touching`, `HoleOutside` or `HoleInHole` is `ReplaceRefusal::LoopsCross { face }`. The bench reads this as `Refused/Replace/LoopsCross`.
+- A face with an edge other than a line or a circle, or a region the planar check leaves `Undecided`, is not checked, so no existing result becomes a refusal.
+- The check runs on `move_faces` and `draft_faces` only, not on `replace_faces`. Offset calls `replace_faces`, lets loops cross, and then judges the shell itself (its own loop gate gives `TopologyChanges`, or the shell builds correctly). The first build checked `replace_faces` too. That turned two `scx-offset` shell tests and two `t_offset_replay` cases into `LoopsCross` refusals, so main backed it out.
+- `replace_faces` and `move_faces` run the check (it sits in `replace_carrying`).
+- `draft_faces` now calls `replace_open` and runs the check after its own break-through check. `DraftRefusal::BreaksThrough`, which names the face and the hole, stays the answer where it applies. Three draft tests showed that order matters.
+
+**Decision (proposed ruling).** Refuse; don't trim.
+- For: correct trimming means cutting each bore by the other, which is a Boolean (union of the two bores) inside a local operation. The guard is general and cheap, and it catches any replacement whose plane faces' loops cross, not only holes.
+- Against: the brief allowed the trim, and the case stays unbuilt (refused, as the pin does). The guard covers plane faces only: overlapping blind-hole floors, or crossing loops on curved faces, are not caught here.
+- Adversarial check: could the guard refuse a correct body? Only if a correct face's loops cross or touch, and then the face is not a region, so the body is not valid either. Touching is refused too: two holes tangent at a point would be a non-manifold vertex.
+
+**Sources.**
+- The pin's `offset_faces` refusal, as the record that the pin also does not build this case.
+- Our own `extend` loop check (research 78), reused.
+- No other kernel's documentation or code was consulted for CO29; trimming is left Open.
+
+**Test** (`crates/scx-local/tests/move_faces.rs`): `holes_widened_until_they_overlap_are_refused_not_double_cut`:
+- the −3 offset refuses with `LoopsCross` on a cap;
+- a −1.9 offset (r 4.9 bores, still apart) builds with the closed-form volume `9600 − 2π·4.9²·8`, passes the check, and gives the same bytes on a second run.
+
+The scx-local move, extend, replace, draft and delete tests pass (90). The difftest group `t_local` (which runs `move_faces` against the pin) passes, 2 of 2.
+
+**Added work on existing paths.** After every replacement (move, replace, draft), each touched plane face's loops are read in plane coordinates. A face with one loop is passed. For a face with several, loop boxes are tested first: if each hole's box (grown by 8 resolutions) meets no other hole's box and no outer segment's box, and a ray cast puts a point of the hole inside an outer loop of lines, the face is passed. Only otherwise does `Region::new` run, so the refusal is unchanged. A loop crossing itself is not looked for, as on a face of one loop.
+
+The first build ran `Region::new` on every touched plane face, about 10 µs per move (two hole walls of one plate 68.9 → 78.3 µs median, 14 %; 2–4 % on larger bodies). After the box test, timing `loops_hold` in-process on the same four moves (release, median of 40) gives:
+- two hole walls of one plate (4 faces): 0.50 µs of a 71.5 µs move;
+- the top of that plate (7 faces): 0.49 µs of 70.6 µs;
+- 16 hole walls of an 8-pair plate (18 faces): 2.9 µs of 511.8 µs;
+- its top (21 faces): 1.6 µs of 325.8 µs.
+
+That is under 1 % on each; in all four, the exact check does not run. Whole-move A/B medians on the loaded box varied by more than this. It is not reported as work, because no intersections are added.
+
+**Open.**
+- A general face-face guard for crossing loops on curved faces and for overlapping floors.
+- A trimming mode that would build this case (a Boolean of the moved walls).
+- From CO32's row: a loft to a point (`square-spire-on-four-guides`) and spiral rails (`twisted-*`), left for later as the brief says.
+- A hull of more than two sections, or of non-parallel sections, is not defined here.
+
+**Proposed new rows.**
+- `CO32b` (make): a loft to a point, from the apex as a collapsed section for the hull and the default.
+- `CO32c` (make): spiral-guide loft.
+- `CO29b` (local): a loop-crossing check on curved faces by uv loops, as `extend::check_uv`, extended to traced pcurves.
+
 ## 99. CO20 / CO19b as built (11-30)
 
 **What landed.** Three small changes let the §97 meridian-section route settle more of the bbench offset refusals. Nothing else in the offset changed.
@@ -13880,3 +13996,101 @@ Newly built:
 - `oblate-spheroid-grown` (and the shell spheroids), `Unsupported/Kind`: the section route has no band about an ellipse (its parallel curve is not a conic). A procedural `Offset` of the revolution has no normal at its poles. A later route could be a certified parallel-curve generator.
 - CO19b remainder, 8 `Collapses`: `blind-bored-block`, `drilled-plate` ×2, `wide-hole-plate`, `pocketed-block`, `recessed-plate`, `windowed-plate` and `l-block-rounded-inside`, each grown past a hole, pocket or round. Their truths carry dimples about the hole axes, or rounds that are not one turned section, so they need a 3D route (moved faces with edge tubes and vertex balls as a Boolean, or a local section about each hole's axis). They are not settled here.
 - `dumbbell-split`: it would leave two bodies, which the single-piece rule refuses.
+
+## 104. CO22 as built (11-30)
+
+**What landed.** Offsets of surfaces of revolution with poles, as revolutions of the offset meridian.
+1. `scx-surface::offset_revolved` (new, `procedural/revolved.rs`). It takes a procedural revolution, or a NURBS surface recognised as one, and returns a `RevolvedOffset`: the new surface, its meridian, the axis and the fit's bound. Method:
+   - In the meridian's half-plane (radial `x`, `t = z × x`), the natural normal is `n = t × g'/|g'|`. This is `S_u × S_v` normalised, and it is defined at the poles, where `S_u` vanishes but `g'` does not. That makes the pole's normal exact: it is the limit of the normals along the collapsed edge.
+   - The offset meridian `g + d n` is fitted with `fit_within` (cubic, the ends held along `g'`, the same parameter domain, so the uv map is the identity). It must come back `Ended::Within` at the resolution's approximation tolerance. Pole ends are snapped onto the axis.
+   - The new surface is the revolution of the fitted meridian over the source's turn.
+   - Typed refusals, checked before the fit:
+     - `OffPlane`: the generator is not in one half-plane (`PLANE` = 1e-9 relative).
+     - `Apex`: a pole that does not meet the axis square, which is a cone tip (`SQUARE` = 1e-9).
+     - `NoTangent`.
+     - `Fold`: `λ = 1 + d t·(g''×g')/|g'|³ ≤ 0`, the offset past a radius of curvature.
+     - `CrossesAxis`: `ρ̃ ≤ 0` off the poles. On a piece at a pole, the check is instead that `ρ'` leaves the pole, since `ρ̃' = λρ'` there.
+   - The fold and axis checks are proved on `D1<D1<Ivl>>` enclosures over pieces, bisected breadth-first up to `MAX_PIECES` = 4096 (`Undecided` past that).
+   - NURBS recognition (Piegl and Tiller §7.3 and §8.5) needs four things: u of degree 2 in Bézier segments, every column a circular arc about one centre and axis, every other column a scaled copy of the reference column, and one set of weight ratios (`RECOGNISED` = 1e-10). The offset net is then written directly as `A + h̃_j e + s̃_j (R_i − A)` with weights `c_i w̃_j`. The u direction stays exact, and only the meridian is fitted.
+2. `scx-offset::revolved::carry` (new), tried first by `offset_faces`.
+   - Which faces: the asked revolutions, grouped across their edges into closed groups. A group must have every fin's face in it, one distance and one axis (`ONE_AXIS` = 1e-12).
+   - Each face gets `offset_revolved`. Then the topology is kept and the geometry moved:
+     - A seam edge (a `Line2` pcurve at the turn's end) becomes the offset meridian, reparameterised `t → m(o + k t)`.
+     - A parallel circle is re-centred on the axis, with its radius read from the new surface.
+     - A collapsed pole's vertex goes to the new pole. Its use may be a point or a line across the turn.
+   - Self-checks before the edit is kept:
+     - each edge at 9 samples against every fin's new surface (tolerance: the zone);
+     - each face's midpoint moved by `d` along the old normal;
+     - every vertex agreeing.
+   - The rest of the asks are joined on the carried body, with the lineage composed by `Changes::then`. A body that is all carried is gated as before.
+   - A fold is returned as `Collapses { part: Fold }`, so the meridian-section route of §99 still gets its chance. Any other failure gives `None`, and the old route runs unchanged.
+3. `scx-offset::surface::defined`: a procedural or NURBS `NoNormal` now tries `offset_revolved` (`Route::Revolved`). A fold there becomes `Collapses { Fold }`.
+
+**Decisions (proposed rulings).**
+- *Revolve the offset meridian, not offset the surface with a pole patch.*
+  - For: the offset of a revolution is exactly the revolution of the meridian's planar offset (Hoschek and Lasser §13; Maekawa 1999). Only one curve is approximated, the error is one bound, and the pole's normal is exact. The u direction keeps its exact rational circle.
+  - Against: it covers only revolutions. A general NURBS pole, such as a degenerate patch corner not on an axis, is still refused `NoNormal`.
+  - Adversarial: is the fitted meridian's bound the surface's bound? Yes. Revolution is an isometry on each parallel, so a point's distance from the true offset is at most the meridian's distance at its `v`.
+- *Keep the topology and move the geometry, gated by self-checks, in place of rebuilding through the joins.*
+  - For: a closed group of revolutions at one distance has no new edges or intersections when `λ > 0` and `ρ̃ > 0` hold, and both are proved. The checks catch any record the edit got wrong.
+  - Against: it is a second route next to the join, with its own edge rules.
+  - Adversarial: a group that touches an unasked or non-revolution face. `groups` requires closure, so such a group is never carried and the old route runs unchanged.
+- *NURBS revolutions are recognised from the net, not tagged by their maker.*
+  - For: imported NURBS spheres and spheroids are the common case, and the test is exact algebra on the net at 1e-10.
+  - Against: a net that is a revolution only within tolerance is refused.
+  - Adversarial: a skewed net (the 0.01 test) is not read as a revolution.
+- *A fold maps to `Collapses { Fold }`, not to a new error.*
+  - For: callers already handle it, and the section route stays as the fallback.
+  - Against: its `at` is the curvature radius where the breadth-first check first found `λ ≤ 0`, not the least radius. On the cavity cube grown by 2 it is 1.73, where the true least is `c²/a` = 1.5. So "one short of it does not collapse" does not hold for this cause (Open).
+
+Sources: Hoschek and Lasser, *Fundamentals of CAGD* §13 (offsets); Maekawa, "An overview of offset curves and surfaces" (1999); Piegl and Tiller, *The NURBS Book* §7.3 and §8.5 (rational circles, surfaces of revolution); Steiner and Pappus for the truths. The pin was read as reference: it builds `nurbs-ball-grown` by a general NURBS offset that samples the pole's normal. Its procedural revolutions are refused `Kind`. No kernel code was read.
+
+**Truth tests.**
+- scx-surface, 7 tests:
+  - a sphere grown and shrunk to the concentric spheres;
+  - the oblate spheroid's meridian against the exact ellipse offset (a = 6, c = 3, d = ±1);
+  - folds refused (d = −2 on the spheroid, −3 on a sphere of radius 2);
+  - the cone apex refused;
+  - a generator off its half-plane refused;
+  - the 9 × 5 NURBS ball of radius 5 grown by 2 and shrunk by 1 to radii 7 and 4;
+  - a skewed net not read as a revolution.
+- scx-offset (`tests/offset_revolved.rs`, 7 tests). The truth is an integral: the volume inside the exact offset meridian, by Simpson's rule from the ellipse's closed-form normal. That integral is itself checked against the spheroid's volume and its area (the Steiner slope).
+  - the spheroid grown and shrunk by both joins (2 faces, `Solid`);
+  - the same result twice;
+  - the cavity cube grown by 1 (the cube's Steiner growth less the shrunk cavity) and shrunk by 1 (a box of side 18 less the grown cavity);
+  - the cavity cube grown by 2, refused as `Fold`;
+  - the NURBS ball grown by 2 to `4/3 π 343`, with its poles on the axis at 7, by both joins;
+  - the spheroid hollowed by the shell to a wall of 1.
+
+**Counts (bbench `--no-pin`, built / refused / wrong).**
+
+| group | before | after |
+|---|---|---|
+| offset | 42/20/0 | 46/16/0 |
+| shell | 48/3/0 | 50/1/0 |
+| thicken | 16/8/0 | 16/8/0 |
+
+After the merge of main at `8d759810`, the branch reads offset 46/14/2, shell 49/2/0 and thicken 16/8/0. Main alone at `90c5b4c2`, compared on the same machine, differs from the branch by exactly the six cases below.
+
+Changes that came from main, not from CO22, and were confirmed with the CO22 route switched off:
+- The two `slant-cut-cylinder-grown-by-one-and-a-half` and `-by-two` cases moved from `NoBox` to wrong (dA = 5.9e-3 and 4.6e-2).
+- `shell/dumbbell-neck-filled` now refuses `Round/BreaksThrough`. Its test `a_dumbbell_whose_neck_the_wall_fills` fails on main.
+
+Six cases now build, and none got worse:
+- `box-with-a-spheroidal-cavity-grown` and `-shrunk`;
+- `oblate-spheroid-grown`;
+- `nurbs-ball-grown`;
+- `shell/oblate-spheroid-hollowed` and `shell/prolate-spheroid-hollowed`.
+
+**Work added on existing paths.** These are release timings from a throwaway probe, not committed.
+- `offset_faces` now calls `revolution_axis` once per asked face. That costs 3 ns on a procedural face, and 0.94 µs on a NURBS face, where the net is read.
+- `defined` tries the revolution only after `NoNormal`, which was a refusal before.
+- Nothing else runs on bodies that have no closed revolution group.
+
+**Cost of the new route.** About 1.3 to 1.6 s for each new case in release (spheroid 1.30 s, cavity cube 1.53 s, ball 1.56 s). Nearly all of it is the meridian fit at the approximation tolerance, run once per face. These cases were refused before.
+
+**Open.**
+- Speed up the fit: seed it from the exact conic offset where the generator is a conic, or loosen its iteration.
+- Make the fold's `at` the least radius of curvature.
+- General (non-revolution) NURBS poles.
+- A revolution group that is open, or that touches non-revolution faces, still runs the old route.

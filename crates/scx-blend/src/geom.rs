@@ -382,6 +382,14 @@ pub enum GeomError {
         /// The rail's face.
         face: FaceId,
     },
+    /// A rail that runs out at an end face (row `BL35`) does not cross its support's edge on
+    /// `face`, or crosses it beyond the edge's end ([`crate::runout`]).
+    RunOut {
+        /// The traced edge.
+        edge: EdgeId,
+        /// The end face.
+        face: FaceId,
+    },
     /// A round whose rail stands at a pole (row `BL31b`) ends other than at a join or a
     /// corner: that end has no closed form here.
     PoleEnd {
@@ -449,6 +457,7 @@ impl GeomError {
             | Self::RibTrace { .. }
             | Self::Crossing { .. }
             | Self::CapShort { .. }
+            | Self::RunOut { .. }
             | Self::PoleEnd { .. }
             | Self::Net { .. }
             | Self::Surface { .. }
@@ -471,6 +480,7 @@ impl GeomError {
             Self::RibTrace { .. } => "geom_rib_trace",
             Self::Crossing { .. } => "geom_crossing",
             Self::CapShort { .. } => "geom_cap_short",
+            Self::RunOut { .. } => "geom_run_out",
             Self::PoleEnd { .. } => "geom_pole_end",
             Self::Tolerance => "geom_tolerance",
             Self::Empty { .. } => "geom_empty",
@@ -512,6 +522,11 @@ impl fmt::Display for GeomError {
                 f,
                 "the rail along edge {edge:?} leaves face {face:?} before the cap at the \
                  smooth vertex: row BL16's overflow"
+            ),
+            Self::RunOut { edge, face } => write!(
+                f,
+                "the rail along edge {edge:?} that runs out does not cross its support's edge \
+                 on end face {face:?} (row BL35)"
             ),
             Self::PoleEnd { edge, vertex } => write!(
                 f,
@@ -669,6 +684,47 @@ fn face(
             }
         }
     }
+    // a rail that runs out at an end face (row BL35) ends where it crosses its support's
+    // edge on that face; the end is then the face's cut
+    let mut run_out = [None; 2];
+    for (end, (v, kind)) in [verts.0, verts.1].into_iter().zip(kinds).enumerate() {
+        if kind != Some(CornerKind::End(EndKind::RunsOut)) {
+            continue;
+        }
+        let Some(f) = crate::runout::end_face(body, plan, v, e) else {
+            continue;
+        };
+        let reach = 4.0 * tol + run.bound();
+        for (k, (r, traced)) in runs.iter_mut().zip(run.ends()).enumerate() {
+            let (Some(TraceEnd::RunsOut { t: reached }), Some(&t_v), Some(&inner)) =
+                (traced.get(end), tv.get(end), r.get(1 - end))
+            else {
+                continue;
+            };
+            let t = crate::runout::crossing(
+                body,
+                run,
+                k,
+                f,
+                v,
+                [t_v, *reached, inner],
+                reach,
+                budget,
+                stop,
+            )
+            .map_err(|m| match m {
+                crate::runout::Missed::NoCrossing => GeomError::RunOut { edge: e, face: f },
+                crate::runout::Missed::Exhausted(x) => GeomError::Exhausted(x),
+                crate::runout::Missed::Stopped => GeomError::Stopped,
+            })?;
+            if let Some(slot) = r.get_mut(end) {
+                *slot = t;
+            }
+        }
+        if let Some(slot) = run_out.get_mut(end) {
+            *slot = Some(f);
+        }
+    }
     let [[e00, e01], [e10, e11]] = run.ends();
     let [[r00, r01], [r10, r11]] = runs;
     let at_ends = [
@@ -682,6 +738,9 @@ fn face(
         let plain = kind == Some(CornerKind::Join(JoinKind::Plain));
         if let Some(CornerKind::End(EndKind::AtSmooth { .. })) = kind {
             return EndAt::Capped(v, if end == 0 { ta.min(tb) } else { ta.max(tb) });
+        }
+        if let Some(Some(f)) = run_out.get(end) {
+            return EndAt::Cut(v, *f);
         }
         // a plane cliff (row BL12): the rail on the shared face runs on, the rail on the
         // pinched face leaves onto its cliff (or runs on to it, a cliff square to the edge),
