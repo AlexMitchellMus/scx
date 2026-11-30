@@ -12,7 +12,9 @@ publish.workspace = true
 scx-boolean = { path = "../scx-boolean" }
 scx-brep = { path = "../scx-brep" }
 scx-check = { path = "../scx-check" }
+scx-make = { path = "../scx-make" }
 scx-num = { path = "../scx-num" }
+scx-planar = { path = "../scx-planar" }
 scx-record = { path = "../scx-record" }
 
 [dev-dependencies]

@@ -3,7 +3,9 @@
 //!
 //! A feature composes core operations into a body and computes no geometry itself (R18). This
 //! crate holds what every feature shares, and the features: [`to_next`] (FE2) cuts walls or an
-//! extension where they first meet other bodies.
+//! extension where they first meet other bodies; [`hole`], [`pocket`] and [`extrude_cut`]
+//! (`FE6a`) subtract a revolved or extruded tool in one Boolean; [`extrude_to_next`] (`FE6a`) extrudes
+//! a profile up to the first solid in its way.
 //!
 //! - [`Featured`] is what a feature returns: the body as [`scx_check::Proved`], what changed,
 //!   and the report. A feature builds one only through [`exit`], which runs
@@ -21,14 +23,24 @@
 //! [`Cx`](scx_brep::op::Cx), whose document and settings belong to the key. Nothing here
 //! reads the clock, a random source or a global.
 
+mod cut;
 mod error;
 mod exit;
+mod extrude_cut;
+mod extrude_to_next;
+mod hole;
 mod params;
+mod pocket;
 mod side;
 mod to_next;
 
+pub use cut::{CutCause, Order, Quantity};
 pub use error::{Cause, Caused, FeatureError, Stage, StepName};
 pub use exit::{Featured, exit};
+pub use extrude_cut::{Extent, ExtrudeCut, extrude_cut};
+pub use extrude_to_next::{UpTo, UpToCause, extrude_to_next};
+pub use hole::{Depth, Hole, Shape, hole};
 pub use params::{Canonical, Feature, MAGIC, ParamError, Params};
+pub use pocket::{Pocket, pocket};
 pub use side::{DEPTH, Side, TOUCH, Work, side};
 pub use to_next::{Reach, Start, ToNext, ToNextCause, to_next};

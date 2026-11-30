@@ -2662,3 +2662,103 @@ kernel stores this record. Piegl-Tiller for the rational circle's form.
 - Rebuilding blend, revolution and ball-patch kinds from `stored` (Q13).
 - `Saved::check` against the pin's `native::check` and this validate against the pin's
   `Brep::validate` have no difftest (a pin build); the one-defect fixtures are the net.
+
+## FE6a as built (11-30)
+
+Branch `fe6a`, in `scx-features` (own modules `cut`, `hole`, `pocket`, `extrude_cut`,
+`extrude_to_next`; new edges to scx-make and scx-planar, both below it in layers.txt).
+
+**Built.**
+- `hole(&Brep, &Hole, &mut Cx) -> Result<Featured<NoItems>, FeatureError<CutCause>>`.
+  `Hole { at: Frame, shape: Shape, depth: Depth }`; `Shape::{Simple, Counterbore,
+  Countersink}`, `Depth::{Blind, Through}`. One revolved tool (profile of radius against
+  height, revolved by `scx_make::revolve`) and one `scx_boolean::boolean` subtraction, then
+  `exit` with `Contacts::Refused`. `Hole` is a `Params` record (`Feature::Hole`), with
+  `Canonical` round trip.
+- `pocket(&Brep, &Pocket { profile: &Region, plane: Frame, depth }, cx)`: the profile
+  extruded `0..depth` along the plane's z and subtracted. Profile holes stay as islands.
+- `extrude_cut(&Brep, &ExtrudeCut { profile, plane, extent: Extent }, cx)`;
+  `Extent::{Blind, Symmetric, Both { forward, backward }, Through, ThroughBoth}`. A cut that
+  parts the body gives one result of two solids.
+- `extrude_to_next(&UpTo { profile, plane, reach }, stops: &[&Brep], cx)`: the profile
+  extruded to `reach`, `boolean_all` Subtract of the stops, then the piece reached from the
+  start cap, with every section edge its wall pieces border proved `Behind` or `Along` by
+  FE2's `side`. Returns the extrusion alone as a `Featured` (unite it with what it joins).
+- `CutCause` (shared by the three cuts: `Size { what: Quantity, value }`, `Order`, `Frame`,
+  `Unbounded`, `Make`, `Boolean`, `Misses`) and `UpToCause` (`Reach`, `NoStops`, `Make`,
+  `Boolean`, `NothingWithin`, `StartCovered`, `PartlyClear`, `PartialShadow(EdgeId)`,
+  `SideUndecided(EdgeId)`, `Build`, `Exhausted`); both implement `Caused`, kinds fixed per
+  variant. `to_next.rs`'s private `without` became `pub(crate)` over `Document` and returns
+  `Option` (no behaviour change).
+
+**Decisions (proposed coordinator rulings).**
+1. *Cuts are a tool body and one subtraction; the tool starts where the truth says.* A hole's
+   tool is carried behind its datum plane to start outside the body, continuing its first
+   wall (cylinder or cone), so a tilted or curved entry surface is cut to the surface, not to
+   a flat cap (a first version that started on the datum plane left a wedge on a 30-degree
+   entry and failed its closed form by 6 of 24000). A pocket and an extrude cut start exactly
+   on the sketch plane: a sketch plane inside the body is a real start, and the coplanar case
+   (plane on the entry face) passed the Boolean as a touching face in every test.
+   - Against the lead: the cone grows with the lead (radius `rc + lead tan(half)`), so a very
+     large body gives a large cone. It cuts nothing outside the body, and the lead is the
+     body's box along the axis, not its diagonal.
+2. *A cut that removes nothing is `Misses`, not the body back.* For: a misplaced frame is
+   the commonest error and a silent no-op hides it. Against: a pattern over a region where
+   some instances miss must filter. Open: a buried tool (wholly inside) is a cavity and is
+   not refused.
+3. *`extrude_to_next` does not call `to_next`; it uses `side`.* `to_next` takes a walls
+   sheet and returns a sheet, and scx-make has no extrude-sheet constructor. For the solid
+   the Boolean builds the end from the stop's own surface (a curved stop gives a curved end,
+   closed form checked). The ray-sense decision `to_next` makes is kept: the same `side`
+   proof on the section edges of the result, with the same `PartialShadow` refusal. The
+   far cap reached by the start piece is `PartlyClear`. A Boolean alone is not enough: with a
+   half-width stop and a full stop behind it, the connected result wraps behind the first
+   stop and only the side proof sees it (test `a_stop_that_covers_only_part...`).
+   - Against: one Boolean on an extrusion `reach` long, where `to_next` imprints only the
+     walls. Measured: 164 work units for a slab stop; no `to_next` call is made.
+4. *`reach` is the caller's.* The extrusion's far cap must lie beyond every stop; no default
+   is chosen from the stops. A stop beyond `reach` is `NothingWithin`.
+5. *One cause enum for the three cuts, one for the up-to.* The step names the feature; the
+   causes are the same refusals.
+6. *`pocket` is `extrude_cut` with a blind end* with its own `Feature` tag and the depth as
+   its one end condition. Kept because the plan lists both and a memo key names the feature.
+
+**Sources.** The pin has no hole, pocket or cut feature (86 §3.1); the pin's `O/stop.rs`
+for the up-to semantics and FE2's side proof; `scx_make::{revolve, extrude}` and
+`scx_boolean::{boolean, boolean_all}`. Hole kinds (simple, counterbore, countersink with an
+included angle, blind or through, flat floor) are the standard drilled-hole vocabulary of
+engineering drawing practice (ISO 286 / ASME B18 hole callouts name diameters and depths
+the same way) and of commercial CAD hole features, taken from general knowledge with no
+text copied. The extrusion end conditions (blind, symmetric, both, through) follow the same
+vocabulary. No other kernel's feature code was read.
+
+**Truths and tests.**
+- `tests/cuts.rs`, 13 tests. Volumes of a 40 x 30 x 20 block less: a blind and a through
+  cylinder (`pi r^2 d`); a counterbore, blind and through; a countersink as a frustum over a
+  cylinder (right angle blind, 60 degrees through); an oblique through hole at 30 degrees
+  (`pi r^2 t / cos`); a coaxial through hole in a cylinder body (`pi (R^2 - r^2) h`); a
+  rectangular pocket, a round pocket equal to the blind hole of its size, a pocket with an
+  island; every `Extent` from a slot (blind, symmetric half outside, both, through, through
+  both); a cut across the whole body gives two solids of the right volume. Refusals each by
+  cause: zero, negative, NaN diameter; infinite depth; counterbore not wider or not
+  shallower; angle 0, pi, negative, NaN; cone deeper than the blind depth; a hole and a
+  cut that miss; a pocket facing out; a profile at another resolution. Hole parameters
+  round trip and give distinct keys. Every result is the same twice and leaves its input
+  unchanged.
+- `tests/up_to.rs`, 9 tests. Slab stop (`16 x 20`); nearest of two in either order; a stop
+  behind the profile ignored; the base among the stops; a drum stop (`4 (40 - (a sqrt(64 -
+  a^2) + 64 asin(a/8)))` with `a = 2`); a sloped stop (`16 x 12`); a ring profile (`48 x 20`);
+  the result united with base and lid (`1000 + 4000 + 320`); refusals `PartlyClear`,
+  `NothingWithin` (beside, and beyond reach), `PartialShadow`.
+- No difftest: the pin has no comparable function.
+
+**Work.** Existing paths: none change (`without`'s signature only). New code, 4-case sample
+(optimised dev profile): simple blind hole 24 Boolean work units, 2.4 ms; counterbore 26,
+2.7 ms; countersink through 59, 2.7 ms; `extrude_to_next` slab stop 164 (Boolean plus
+side pieces), 1.9 ms. Measured with a throwaway timer, not committed.
+
+**Open.** A drill-point bottom (conical floor) for blind holes; threads and tapped holes as
+data, not geometry. A `Params` record for the profile-bearing features (needs a `Region`
+record in scx-record). `extrude_to_next` for an extension of a surface is still FE2's
+`to_next` only. A buried tool (a cavity) is not refused. A merge-with-the-stops option for
+`extrude_to_next` (the caller unites today).
