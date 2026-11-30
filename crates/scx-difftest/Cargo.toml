@@ -40,8 +40,6 @@ scx-blend = { path = "../scx-blend" }
 scx-import-sc = { path = "../scx-import-sc" }
 scx-planar = { path = "../scx-planar" }
 scx-record = { path = "../scx-record" }
-# The opening of saved bodies over the rig corpus (`examples/open_count.rs`).
-scx-import-sc = { path = "../scx-import-sc" }
 scx-bodyq = { path = "../scx-bodyq" }
 # The mass properties against the pin's (`t_mass`).
 scx-mass = { path = "../scx-mass" }
