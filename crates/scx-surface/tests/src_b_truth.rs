@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
 //! What the pin's `surface/surface` tests assert about geometry, against closed forms
-//! (TP-src-b, 81 §52). The pin's drop, curve-lift, local-line and geometric-property tests
+//! (TP-src-b, 81 §53). The pin's drop, curve-lift, local-line and geometric-property tests
 //! check `evaluate_geometric`, `lift_second_derivative`, `local_line_intersect` and the
 //! drop-from-a-guess solver; here:
 //! - a straight uv line on a cylinder has the chain-rule jet to order 3, as its closed form;
