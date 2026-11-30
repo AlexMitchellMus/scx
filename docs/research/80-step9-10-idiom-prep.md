@@ -4455,3 +4455,93 @@ A box that does not settle is halved, down to depth 10 at most, at one budget un
 - Inserting the fill into the body: trimming the rounds at the sections and stitching.
 - A G2 fill.
 - A monotonicity proof for the G1 scale.
+## BL15 as built (11-30)
+
+A clean sub-step of row BL15: the chamfer corners where the closed form holds (the two-chamfer mitre and the three-chamfer facet), with every other chord or chamfer corner routed by name. The Swept turn, the corner roll-over and End Open are left Open (below).
+
+**Built (`scx-blend`).**
+
+- `classify` routes a corner where chords and chamfers alone meet (any `Section::Chord` ask of a radius, chord width or chamfer) through `chord_corner`; that replaces the blanket `Unsupported { row: "BL15" }`. A chord meeting rounds is now `ViaSetback { why: SetbackWhy::Section }`, because no plane face meets a ball tangentially. The route is total and exhaustive:
+  - a turn whose two side rails reach the sharp edge at one point is `Built(Turn(Mitre))`;
+  - three chamfers at a vertex of three edges are `Built(Facet)` under `ChamferCorner::Facet`, and `Unsupported { event: Apex, row: "BL15" }` under the default `ChamferCorner::Mitre` (Open 1);
+  - an asked setback is `ViaSetback { why: AskedSetback }`;
+  - a turn whose side rails miss each other, a law's ruled chord, a curved support, a crowded vertex, four or more chamfers, and a facet lying along a chamfer or tilting past it are all `Unsupported { row: "BL22" }`, the generalised chamfer.
+- New public API:
+  - `ChamferCorner { Mitre (default), Facet }`, a field of `BlendOptions`;
+  - `CornerEvent::Facet` and `CornerEvent::Apex`;
+  - `CornerError::NotPlane { edge }`.
+- `TurnKind::Mitre` now also names the chord mitre. A turn of chords meets on the line its planes meet in, not on the bisector plane.
+- Corner solves:
+  - `mitre` hands plane faces to `chord_mitre`. Each face's rails are trimmed at the other face's plane, and both faces end on the straight rib of `Pa ∩ Pb`, from the crossing on the shared support to the sharp edge.
+  - `facet` solves `Built(Facet)`. It takes the three rail crossings, one per support (each checked against the neighbour's plane within the reach), and the plane through them. Each chamfer is trimmed at that plane and ends on the straight rib between its two crossings. The facet is a plane `CornerFace` inserted by the ball's machinery.
+  - `insert.rs` dispatches `Facet` and accepts its face ends in `refuse_ends`.
+- Two checks are read from the plan and the body before any solve:
+  - `chord_turn_closes`: each side rail `d` back from its edge, at `θ` to the sharp edge, reaches that edge `d / sin θ` from the vertex. The two must agree to the body's resolution.
+  - `facet_crossings`: the crossings by the setbacks' rail-meet formula, with every chamfer's edge crossing the facet plane to the same side.
+- `setbacks`' rail closure is now the function `rails_at`, shared with these checks. It does the same work.
+
+**Decisions (proposed rulings).**
+
+1. *How the three-chamfer default behaves: route the apex mitre by name, and build the facet when asked.*
+   - For: the facet needs one rib per face end, which is the machinery that exists. The apex needs two ribs per end (one to each neighbour, through the apex), which means a new `FaceEnd` and new `Insert::add_face` work.
+   - Against: the pin's default (`ChamferCorner::Mitre`) at three chamfers now refuses where the pin builds.
+   - Adversarial check: would making `Facet` the default be better? No. It would silently change the meaning of the default option, and a caller porting from the pin would get a different shape. The refusal names the row and the event, so nothing is built wrong.
+2. *What a chamfer meeting rounds is: `SetbackWhy::Section`, not a new variant.*
+   - For: the reason is the same as for Smooth and Conic rounds, namely no closed form meets both tangentially, and the same fill (BL14d/e) takes it.
+   - Against: `Section` was documented as Smooth or Conic only. Its doc now names the chord too.
+   - Adversarial check: a `MixedKinds` variant would let a caller tell the cases apart. But the caller already can, from the asks, and an extra variant would widen `SetbackWhy` matches in setback.rs (BL14b's file) for no new behaviour.
+3. *Unequal or non-closing chamfer turns go to BL22, with no setback.*
+   - For: row BL22 is the generalised chamfer, which builds the corners the pin sends to old patches. The pin refuses where no mitre exists (`O/blend.rs` `ChamferCorner::Mitre` docs).
+   - Against: the vertex blend could fill them.
+   - Adversarial check: is a closed form being missed? The gap between the side rails is a triangle on the side faces, and closing it needs an extra planar face. That is BL22's corner face, not a mitre.
+4. *Checks in `classify`, not in the solve.*
+   - For: a `Built` route should not fail in the solve for a reason the body already shows.
+   - Against: the checks repeat some of the solve's geometry.
+   - Adversarial check: the solve keeps its own reach checks (`Apart`, `Trim`), so a wrong classify still fails typed, never builds a bad body.
+
+**Sources.**
+- The pin as reference: `O/blend.rs` `Turn`, `ChamferCorner` and `Corners` docs; `blend_corner/rollover.rs` read for Open 3.
+- The polyhedral closed forms are worked by hand (prism unions by inclusion-exclusion).
+- The Várady et al. blend survey's vertex-blend taxonomy: setback versus closed-form corner.
+- The permissive kernels in 60/66 were not read for this sub-step. The corners here are plane-plane-plane intersections with no design choice left open beyond the routing; the Swept turn and roll-over (Open 2, 3) are where they should be consulted.
+
+**Work counts.**
+- Existing paths: the round corner tests (the corner and setback binaries, 23 tests) were counted with throwaway call counters on `away`, `beside`, `rails_of`, `trim_rail` and `rib_on`. Before and after, the counts are identical: 1413, 911, 342, 134 and 67. The round classify gains one count over the asks per corner, and `mitre` gains two `exact` matches.
+- New code costs:
+  - chord mitre: 4 `trim_rail` (8 pcurves) and 2 ribs (2 pcurves);
+  - facet: 6 `trim_rail` (12 pcurves) and 3 ribs (6 pcurves);
+  - classify of a chord turn: 3 `away` and 2 `rails_at`;
+  - classify of a facet: 3 `rails_at` plus one per face.
+- Each new test runs in 0.1 to 0.3 s in debug, like the round corner tests.
+
+**Tests** (`tests/chamfer_corner.rs`, new; all closed-form volumes to 1e-9):
+- two equal chamfers mitre at a block turn, `1000 − (10 d² − d³/3)`, with the mitre's ends at `(10−d, 10−d, 10)` and `(10, 10, 10−d)`;
+- a radius chord mitres as the chamfer of its feet;
+- 2/1 distances on both edges mitre, `10 t s − t² s / 3`;
+- a 120° prism turn, `d² 10 − 3 cot 60° d³/6`;
+- unequal 1/2 chamfers at a turn are BL22's;
+- three equal chamfers meet on a facet normal to (1,1,1), through the three crossings, `1000 − (15 d² − 2 d³/3)`;
+- unequal 1/2/2 chamfers meet on the facet through `(8,9,10)`, `(8,10,9)` and `(10,8,8)`, while 1/2/3 (a facet lying along z's chamfer) is BL22's;
+- routes by name: the apex is BL15, an asked setback is `AskedSetback`, and a chamfer with rounds is `Section`;
+- the facet is bit-equal from run to run.
+
+**Tests changed on purpose.**
+- `tests/size.rs` `a_corner_of_chords_is_row_bl15` is renamed `a_corner_of_chords_is_row_bl15_s`. It proved chord and chamfer corners were refused naming BL15. Now a two-chord turn is built, and three chords under the default are refused naming BL15 (the apex).
+- `tests/corner.rs` `chord_width_and_chamfer_rails_set_the_setbacks_per_face` asserted that a chamfer meeting two rounds was `Unsupported { row: "BL15" }`. It now asserts `ViaSetback { why: Section }`.
+- Nothing was removed.
+
+**Bugs.** None found in existing code. One finding: the truth row names the pin test `turn_over.rs`, but that file is about turning a sheet over (SwapUV), not blend corners. The pin's chamfer-corner reference is `blend_chamfer_corner.rs`.
+
+**Checks.**
+- `cargo fmt --all`: clean.
+- `cargo clippy -p scx-blend --all-targets -- -D warnings`: clean, also after the merge of main.
+- `cargo nextest run -p scx-blend` on the chamfer_corner, corner, size and setback binaries: 41 passed.
+- `xtask lint`: clean.
+- No compared code changed (scx-blend has no difftest group yet), so no difftest ran.
+
+**Open.**
+1. The three-chamfer apex mitre (`ChamferCorner::Mitre`, the default): each face end needs two straight ribs through the apex. This needs a `FaceEnd` with two ribs and `Insert::add_face` taking more than one edge per end.
+2. Swept turn (`Turn::Swept`): for a convex upright edge between concave rounds, the corner is the inner horn torus about the upright edge. Its pole on the axis needs a collapsed edge in a corner face, and the plate gets a new quarter-circle contact. The volume follows from Pappus.
+3. Corner roll-over (#10876), classified from the plan and the `Leave` records: a torus about the convex round's axis (major `r1 + r2`, minor `r2`) plus creases with the cliff faces.
+4. End Open (`Corners::Open`): remove each set-back corner's patch and return the named `Hole`. It waits on the vertex blend's fill (BL14d) to have a patch to leave out.
+5. Concave chamfer corners (a pocket's inside corner) take the same routes but have no closed-form test yet.
