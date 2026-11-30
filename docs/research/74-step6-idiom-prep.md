@@ -989,6 +989,7 @@ crate, Q2).
 | SP5 | step | B-spline curves and surfaces; pcurves by the step-5 fitter | SP2, the NURBS surface kind, the step-5 pcurve fitter, CF4 | — | Opus |
 | SP6 | step | Revolution, extrusion and offset kinds to the procedural kinds | SP2, the step-5 procedural kinds | — | Opus |
 | SP8 | step | Product structure: placed instances (`placed_bodies`, occurrences, parts) | SP1 | — | Sonnet |
+| SP9 | step | Horn torus round trip: write a torus with `major == minor` as a DEGENERATE_TOROIDAL_SURFACE and read it back (`Waits::DegenerateTorus`); the pin reads it, scx refuses its own file (3 PR7 differs, 81 §65) | PR7  — | — |
 | CO1 | bench | Corpus runner in `crates/scx-bench`: manifest fetch, the categories and TSV of §7.3, determinism, round trip, the pin smoke column | SP2, CF2a | — | Sonnet |
 | CO2 | testkit | The conformance generator and truths; licence checks for dan335, cadmpeg and the six kernel-cases truths (in progress) | — | — | Sonnet |
 | CO3 | bench | Perf rows, before and after: `check` at each scope against the Boolean on the slice's cases; `Full` against `Import` on the gate sample; stitch on exploded recipes; STEP read per file; drawing time | CF2a, ST3, SP2, HL2 | — | Sonnet |
