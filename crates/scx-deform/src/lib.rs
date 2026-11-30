@@ -47,18 +47,20 @@ use scx_brep::{
     Brep, Edge, EdgeId, EdgeShape, Entity, Face, FaceId, FinishCause, Finished, Loop,
     PcurveWriteError, UseGeom,
 };
-use scx_curve::{Curve, Curve2};
+use scx_curve::arcs::Arcs;
+use scx_curve::{AngleAxis, AngleLine2, Curve, Curve2, Line, Line2};
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::cert::{Basis, Cert, Claim, Method, Reads, Recorded};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
+use scx_num::frame::Sense;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_nurbs::fit::FitError;
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_surface::{
-    CurveImage, CurveNot, CurveParam, Image, NotExact, PcurveAim, Surface, Uv, VolumeMap,
-    spline_pcurve,
+    ApproximateError, Bend, CurveImage, CurveNot, CurveParam, Image, NotExact, PcurveAim,
+    ProceduralError, Surface, Uv, VolumeMap, spline_pcurve,
 };
 
 /// A deformation has no items to skip: it finishes whole or fails.
@@ -133,6 +135,15 @@ pub enum DeformUnsupported {
         /// The edge.
         edge: EdgeId,
     },
+    /// A face whose image is the in-volume kind keeps its uv, so its pcurves carry over at
+    /// their edges' new parameters; this use's pcurve is of a kind not carried to another
+    /// parameter (only lines and B-splines are, and any kind at the same parameter).
+    Carry {
+        /// The face.
+        face: FaceId,
+        /// The edge.
+        edge: EdgeId,
+    },
     /// The moved face needs a pcurve the exact writer has no form for (a fitted one).
     Pcurve {
         /// The face.
@@ -190,6 +201,7 @@ impl DeformError {
             Self::Unsupported(DeformUnsupported::Surface { .. }) => "surface_image_pending",
             Self::Unsupported(DeformUnsupported::Curve { .. }) => "curve_image_pending",
             Self::Unsupported(DeformUnsupported::Wire { .. }) => "wire_image_pending",
+            Self::Unsupported(DeformUnsupported::Carry { .. }) => "carry_pending",
             Self::Unsupported(DeformUnsupported::Pcurve { .. }) => "pcurve_pending",
             Self::Exhausted { .. } => "exhausted",
             Self::Cancelled => "cancelled",
@@ -287,6 +299,12 @@ impl fmt::Display for DeformError {
             }
             Self::Unsupported(DeformUnsupported::Wire { edge }) => {
                 write!(f, "deform: wire {edge}: no exact image in the map's domain")
+            }
+            Self::Unsupported(DeformUnsupported::Carry { face, edge }) => {
+                write!(
+                    f,
+                    "deform: {face}, {edge}: its pcurve is not carried to the new parameter"
+                )
             }
             Self::Unsupported(DeformUnsupported::Pcurve { face, cause }) => {
                 write!(f, "deform: {face}: {cause}")
@@ -387,6 +405,34 @@ struct EdgeImage {
     same: bool,
     /// The fit's span count and certified bound, for an edge whose image is VM2's fit.
     fitted: Option<(usize, f64)>,
+    /// The new parameter against the source's, `(k, c)` with `k > 0`: the image at
+    /// `k t + c` is the map of the source at `t`, to the fit's bound where it is fitted.
+    param: (f64, f64),
+    /// The source of a bend's helix, whose fit runs at the helix's angle (task `FE5b`).
+    helix: Option<Helix>,
+}
+
+/// A slanted line in a plane `u = u0` of a bend's frame, whose image is a helix
+/// ([`Bend::helix_image`]): the edge is fitted at `tau = |k| s + sigma c`, the helix's angle
+/// `t = k s + c` run the edge's way (`sigma` the sign of `k`), so the exact pcurve on the
+/// cylinder is an [`AngleLine2`] at the edge's own parameter.
+#[derive(Clone, Copy)]
+struct Helix {
+    /// The source line.
+    line: Line,
+    /// Its span, in its own parameter.
+    over: Extent1d,
+    /// The sign of the helix's angle against the edge's parameter.
+    sigma: f64,
+}
+
+/// The positive-scale parameter relation of an exact image as [`forward`] writes it.
+fn forward_param(param: CurveParam) -> (f64, f64) {
+    match param {
+        CurveParam::Affine { scale, shift } if scale < 0.0 => (-scale, -shift),
+        CurveParam::Affine { scale, shift } => (scale, shift),
+        CurveParam::Same => (1.0, 0.0),
+    }
 }
 
 /// A face's new surface, and how its pcurves are made again.
@@ -402,6 +448,9 @@ enum Rewrite {
     Kept,
     /// By the exact writer.
     Exact,
+    /// Carried over: the face's image is the in-volume kind in the source's uv, so each
+    /// pcurve carries over at its edge's new parameter ([`carried`]).
+    Carried,
     /// By the fitted writer, within the largest reach (mm) of the face's fitted edges.
     Fitted {
         /// The largest reach.
@@ -439,17 +488,34 @@ impl Edges<'_> {
         }
         budget.charge(1)?;
         let g = edge.geometry();
+        let mut param = (1.0, 0.0);
+        let mut helix = None;
         let (shape, same, fitted) = match &g.shape {
             EdgeShape::Curve { curve, interval } => {
-                match self
-                    .map
-                    .image_curve(curve, *interval, self.aim, budget, stop)
-                {
-                    Ok(CurveImage::Exact { curve, over, param }) => {
-                        let (shape, same) = forward(curve, over, param);
+                let at_angle = match self.helix(curve, *interval) {
+                    Ok(h) => h,
+                    Err(why) => return Err(refuse(why.into())),
+                };
+                let (source, over) = match &at_angle {
+                    Some((h, line, over, p)) => {
+                        helix = Some(*h);
+                        param = *p;
+                        (Curve::Line(*line), *over)
+                    }
+                    None => (curve.clone(), *interval),
+                };
+                match self.map.image_curve(&source, over, self.aim, budget, stop) {
+                    Ok(CurveImage::Exact {
+                        curve,
+                        over,
+                        param: p,
+                    }) if helix.is_none() => {
+                        param = forward_param(p);
+                        let (shape, same) = forward(curve, over, p);
                         (shape, same, None)
                     }
-                    // No rule: VM2's certified fit, on the source's span and parameter.
+                    // No rule: VM2's certified fit, on the source's span and parameter (a
+                    // helix's: at its angle).
                     Ok(CurveImage::Fitted(fit)) => (
                         EdgeShape::Curve {
                             curve: fit.curve,
@@ -492,6 +558,8 @@ impl Edges<'_> {
             accuracy,
             same,
             fitted,
+            param,
+            helix,
         };
         let reach = fitted.map(|_| self.reach(&image));
         let (Some(slot), Some(g)) = (self.images.get_mut(at), self.grows.get_mut(at)) else {
@@ -500,6 +568,43 @@ impl Edges<'_> {
         *slot = Some(image);
         *g = grow;
         Ok((same, reach))
+    }
+
+    /// The helix a bend makes of `curve` over `over`, when it is a slanted line in a plane
+    /// `u = u0` of the bend's frame: its [`Helix`], the line and span re-parametrised at the
+    /// helix's angle run the edge's way, and that parameter against the source's. `None`
+    /// for any other curve or map.
+    #[allow(clippy::type_complexity)]
+    fn helix(
+        &self,
+        curve: &Curve,
+        over: Extent1d,
+    ) -> core::result::Result<Option<(Helix, Line, Extent1d, (f64, f64))>, CurveNot> {
+        let (VolumeMap::Bend(b), Curve::Line(line)) = (self.map, curve) else {
+            return Ok(None);
+        };
+        let Some(h) = b.helix_image(line, over, Sense::Forward)? else {
+            return Ok(None);
+        };
+        let CurveParam::Affine { scale, shift } = h.param else {
+            return Ok(None);
+        };
+        // tau = |k| s + sigma c, so s = (tau - sigma c) / |k|.
+        let (k, sigma) = (scale.abs(), scale.signum());
+        let c = sigma * shift;
+        let (o, d) = (line.origin(), line.direction());
+        let Ok(at_angle) = Line::new(o - d * (c / k), d * (1.0 / k)) else {
+            return Ok(None);
+        };
+        let Some(span) = Extent1d::spanning(k * over.min() + c, k * over.max() + c) else {
+            return Err(CurveNot::BadSpan);
+        };
+        let h = Helix {
+            line: *line,
+            over,
+            sigma,
+        };
+        Ok(Some((h, at_angle, span, (k, c))))
     }
 
     /// An image's reach, mm: its accuracy, at least the zone.
@@ -546,6 +651,112 @@ fn forward(curve: Curve, over: Extent1d, param: CurveParam) -> (EdgeShape, bool)
     }
 }
 
+/// The in-volume image of `face`'s surface (PK4, [`VolumeMap::image_over`]) over the face's
+/// uv box, its net within `aim`: exact by definition in the source's uv, so the face's
+/// pcurves carry over. A slanted wall of a wrapped prism is a helicoid, a wall of an arc a
+/// free surface (research 86, task `FE5a`'s table).
+fn in_volume(
+    map: &VolumeMap,
+    face: Face<'_, Finished>,
+    near: scx_num::vector3d::Point3,
+    aim: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Surface> {
+    let id = face.id();
+    let unsupported = DeformError::Unsupported(DeformUnsupported::Surface { face: id });
+    let Some(over) = face.uv_box() else {
+        return Err(unsupported);
+    };
+    match map.image_over(face.surface(), near, over, aim, budget, stop) {
+        Ok(Image::Exact { surface, .. }) => Ok(surface),
+        Ok(Image::NotExact(why)) => Err(DeformError::not_exact(why.into(), id, None)),
+        Err(ProceduralError::Fit(ApproximateError::Exhausted(e))) => Err(e.into()),
+        Err(ProceduralError::Fit(ApproximateError::Stopped(e))) => Err(e.into()),
+        Err(_) => Err(unsupported),
+    }
+}
+
+/// `curve` over `over` carried to the parameter `tau = k t + c` (`k > 0`):
+/// `p'(tau) = p((tau - c) / k)` over the image of `over`, exactly. Any kind at the same
+/// parameter; a line or a B-spline at another (a line's origin and direction, a B-spline's
+/// knots); `None` for another kind there.
+fn carried(curve: &Curve2, over: Extent1d, k: f64, c: f64) -> Option<UseGeom> {
+    let interval = Extent1d::spanning(k * over.min() + c, k * over.max() + c)?;
+    let curve = if k == 1.0 && c == 0.0 {
+        curve.clone()
+    } else {
+        match curve {
+            Curve2::Line(l) => {
+                let (o, d) = (l.origin(), l.direction());
+                Curve2::Line(Line2::new(o - d * (c / k), d * (1.0 / k)).ok()?)
+            }
+            Curve2::Nurbs(n) => {
+                let knots = n.knots().iter().map(|t| k * t + c).collect();
+                let moved = KnotVector::new(n.degree(), knots)
+                    .and_then(|kv| {
+                        NurbsCurve::new(kv, n.points().to_vec(), n.weights().map(<[f64]>::to_vec))
+                    })
+                    .ok()?;
+                Curve2::Nurbs(Arc::new(moved))
+            }
+            _ => return None,
+        }
+    };
+    Some(UseGeom::Pcurve { curve, interval })
+}
+
+/// What the fitted writer reads of a bend's helices: the bend, and every edge's image.
+struct Helices<'a> {
+    bend: Option<&'a Bend>,
+    edges: &'a [Option<EdgeImage>],
+}
+
+impl Helices<'_> {
+    /// The exact pcurve of `edge`'s helix on `surface` at the edge's parameter, and the
+    /// edge's fit bound: where `edge` is a bend's helix and `surface` is the cylinder the
+    /// bend gives the helix's plane ([`Bend::helix_image`]'s, compared whole).
+    fn pcurve(&self, edge: EdgeId, surface: &Surface) -> Option<(Curve2, Extent1d, f64)> {
+        let (Some(bend), Surface::Cylinder(cyl)) = (self.bend, surface) else {
+            return None;
+        };
+        let image = self.edges.get(edge.index())?.as_ref()?;
+        let (h, (_, bound)) = (image.helix?, image.fitted?);
+        let exact = bend.helix_image(&h.line, h.over, cyl.sense()).ok()??;
+        // The face's cylinder is the image of its plane, the helix's of the line's: the
+        // same frame and sense, the radii the same plane's u0 found from two origins. The
+        // gap between the two radii is the whole gap of the pcurve, added to the bound.
+        let (r0, r1) = (cyl.radius().mm(), exact.cylinder.radius().mm());
+        let apart = (r1 - r0).abs();
+        if exact.cylinder.frame() != cyl.frame() || apart > SAME_RADIUS * r0.max(1.0) {
+            return None;
+        }
+        // The angle t = sigma tau: the same uv line, run at the edge's parameter.
+        let (sense, sigma) = if h.sigma < 0.0 {
+            (Sense::Reversed, -1.0)
+        } else {
+            (Sense::Forward, 1.0)
+        };
+        let uv = &exact.uv;
+        let line = AngleLine2::new(
+            Arcs::turn(2.0 * core::f64::consts::PI * r0),
+            AngleAxis::U,
+            uv.start(),
+            sense,
+            uv.other(),
+            sigma * uv.rate(),
+        )
+        .ok()?;
+        let (k, c) = image.param;
+        let over = Extent1d::spanning(k * h.over.min() + c, k * h.over.max() + c)?;
+        Some((Curve2::AngleLine(line), over, bound + apart))
+    }
+}
+
+/// The relative gap below which a helix's cylinder and its face's are one radius (a few
+/// roundings of the two origins' `u0`).
+const SAME_RADIUS: f64 = 1e-12;
+
 /// Writes every use of `face`, whose loops hold the edges `fitted` by VM2, each standing within
 /// `within` mm of the face's image surface: the one place a fitted edge's pcurve is made.
 ///
@@ -556,11 +767,15 @@ fn forward(curve: Curve, over: Extent1d, param: CurveParam) -> (EdgeShape, bool)
 /// is then replaced by FT5's B-spline ([`spline_pcurve`], [`fitted`]), moved by whole periods
 /// onto the lift's place: a spline's control hull encloses it, where a lift's enclosure goes
 /// through the 3-D fit's spans and is too wide for the face's region sign to decide. A use
-/// FT5 does not fit within `within` keeps its lift.
+/// FT5 does not fit within `within` keeps its lift. A bend's helix on the cylinder of its
+/// plane takes its exact pcurve instead ([`Helices::pcurve`]), moved the same way, its gap
+/// the edge's certified fit bound.
+#[allow(clippy::too_many_arguments)]
 fn fitted_pcurves(
     draft: &mut scx_brep::Draft,
     face: FaceId,
     fitted_edges: &[EdgeId],
+    helices: &Helices<'_>,
     doc: scx_brep::Document,
     within: f64,
     budget: &mut Budget,
@@ -588,6 +803,12 @@ fn fitted_pcurves(
             else {
                 continue;
             };
+            if let Some((exact, over, bound)) = helices.pcurve(u.edge, &surface)
+                && let Some(w) = placed(&surface, lift, &exact, over, bound)
+            {
+                swaps.push((l, i, w));
+                continue;
+            }
             let res = doc.resolution();
             if let Some(w) = fitted(&surface, lift, curve, *interval, within, res, budget, stop) {
                 swaps.push((l, i, w));
@@ -676,6 +897,62 @@ fn fitted(
     ))
 }
 
+/// The exact pcurve `exact` over `over`, moved by whole periods to start where `lift` starts
+/// (as [`fitted`] moves its spline), with the certified gap `bound` as the use's record.
+fn placed(
+    surface: &Surface,
+    lift: &Curve2,
+    exact: &Curve2,
+    over: Extent1d,
+    bound: f64,
+) -> Option<(UseGeom, Arc<Recorded>)> {
+    let domain = surface.domain();
+    let periods = [domain.u.period(), domain.v.period()];
+    let (want, got) = (lift.point(over.min()), exact.point(over.min()));
+    let shift = |gap: f64, period: Option<f64>| period.map_or(0.0, |p| (gap / p).round() * p);
+    let d = [
+        shift(want.x - got.x, periods[0]),
+        shift(want.y - got.y, periods[1]),
+    ];
+    let curve = match exact {
+        _ if d == [0.0, 0.0] => exact.clone(),
+        // A whole period of the cylinder's angle parameter is a whole turn of the line's
+        // start angle.
+        Curve2::AngleLine(a) if d[1] == 0.0 => {
+            let turns = (d[0] / periods[0]?).round();
+            Curve2::AngleLine(
+                AngleLine2::new(
+                    a.arcs(),
+                    a.axis(),
+                    a.start() + turns * core::f64::consts::TAU,
+                    a.sense(),
+                    a.other(),
+                    a.rate(),
+                )
+                .ok()?,
+            )
+        }
+        _ => return None,
+    };
+    let bound = Length::from_mm(bound);
+    let recorded = Recorded {
+        acc: Accuracy::new(bound)?,
+        basis: Basis::Certified(Cert {
+            claim: Claim::PcurveOnSurface,
+            bound,
+            method: Method::Interval,
+            reads: Reads::NONE,
+        }),
+    };
+    Some((
+        UseGeom::Pcurve {
+            curve,
+            interval: over,
+        },
+        Arc::new(recorded),
+    ))
+}
+
 fn overflow(entity: Entity) -> DeformError {
     DeformError::Defect(DeformDefect::Overflow { entity })
 }
@@ -725,8 +1002,11 @@ pub fn deform(body: &Brep, map: &VolumeMap, cx: &mut Cx<'_>) -> Result<Done<NoIt
                 EdgeShape::Collapsed => None,
             })
             .ok_or(DeformError::Defect(DeformDefect::NoPoint { face: id }))?;
+        // No rule: the in-volume kind (PK4), once the edges have shown the face inside the
+        // domain (the boundary is enough, module docs).
         let (surface, uv) = match map.image(face.surface(), near) {
-            Image::Exact { surface, uv } => (surface, uv),
+            Image::Exact { surface, uv } => (Some(surface), uv),
+            Image::NotExact(NotExact::NoRule) => (None, Uv::Same),
             Image::NotExact(why) => return Err(DeformError::not_exact(why.into(), id, None)),
         };
         let mut same = uv == Uv::Same;
@@ -744,14 +1024,24 @@ pub fn deform(body: &Brep, map: &VolumeMap, cx: &mut Cx<'_>) -> Result<Done<NoIt
                 fitted.push(eid);
             }
         }
+        let (surface, rewrite) = match surface {
+            Some(surface) => (
+                surface,
+                match within {
+                    _ if same => Rewrite::Kept,
+                    None => Rewrite::Exact,
+                    Some((within, edges)) => Rewrite::Fitted { within, edges },
+                },
+            ),
+            None => (
+                in_volume(map, face, near, edges.aim, &mut budget, cx.stop)?,
+                Rewrite::Carried,
+            ),
+        };
         faces.push(FaceImage {
             id,
             surface,
-            rewrite: match within {
-                _ if same => Rewrite::Kept,
-                None => Rewrite::Exact,
-                Some((within, edges)) => Rewrite::Fitted { within, edges },
-            },
+            rewrite,
         });
     }
     // Wire edges, on no face.
@@ -778,18 +1068,46 @@ pub fn deform(body: &Brep, map: &VolumeMap, cx: &mut Cx<'_>) -> Result<Done<NoIt
             scaled(v.record().accuracy.as_ref(), grow, zone).map_err(|()| overflow(id.into()))?;
         vertices.push((id, point, accuracy));
     }
-    // The kept uses' bounds, scaled by their edges' stretch.
+    // The kept uses' bounds, scaled by their edges' stretch; a carried use's pcurve at its
+    // edge's new parameter, its bound widened by the edge's fit.
     let mut bounds = Vec::new();
-    for f in faces.iter().filter(|f| matches!(f.rewrite, Rewrite::Kept)) {
+    let mut carries = Vec::new();
+    for f in &faces {
+        let carry = match f.rewrite {
+            Rewrite::Kept => false,
+            Rewrite::Carried => true,
+            _ => continue,
+        };
         let mut b = Vec::new();
+        let mut c = Vec::new();
         for u in body.face(f.id).into_iter().flat_map(Face::uses) {
             let edge = u.edge().id();
+            let grow = edges.grow(edge);
+            let image = edges.images.get(edge.index()).and_then(Option::as_ref);
+            let fit = image.and_then(|i| i.fitted).map(|(_, bound)| bound);
+            let old = u.record().bound.as_ref();
             b.push(
-                scaled(u.record().bound.as_ref(), edges.grow(edge), zone)
-                    .map_err(|()| overflow(edge.into()))?,
+                match fit {
+                    Some(bound) if carry => widened(old, grow, zone, bound),
+                    _ => scaled(old, grow, zone),
+                }
+                .map_err(|()| overflow(edge.into()))?,
             );
+            if carry {
+                let (k, s) = image.map_or((1.0, 0.0), |i| i.param);
+                let geom = match &u.record().geom {
+                    UseGeom::Pcurve { curve, interval } => carried(curve, *interval, k, s).ok_or(
+                        DeformError::Unsupported(DeformUnsupported::Carry { face: f.id, edge }),
+                    )?,
+                    point @ UseGeom::Point(_) => point.clone(),
+                };
+                c.push(geom);
+            }
         }
         bounds.push((f.id, b));
+        if carry {
+            carries.push((f.id, c));
+        }
     }
 
     // Write them: vertices, edges, each face's surface (and its uses' bounds where its
@@ -803,12 +1121,12 @@ pub fn deform(body: &Brep, map: &VolumeMap, cx: &mut Cx<'_>) -> Result<Done<NoIt
     }
     for edge in body.edges() {
         let id = edge.id();
-        let Some(Some(image)) = edges.images.get_mut(id.index()).map(Option::take) else {
+        let Some(Some(image)) = edges.images.get_mut(id.index()) else {
             continue;
         };
         if let Some(g) = draft.edge_mut(id) {
-            g.shape = image.shape;
-            g.accuracy = image.accuracy;
+            g.shape = core::mem::replace(&mut image.shape, EdgeShape::Collapsed);
+            g.accuracy = image.accuracy.take();
         }
     }
     for f in &faces {
@@ -824,19 +1142,35 @@ pub fn deform(body: &Brep, map: &VolumeMap, cx: &mut Cx<'_>) -> Result<Done<NoIt
             }
         }
     }
+    for (id, c) in carries {
+        if let Some(rec) = draft.face_mut(id) {
+            let uses = rec.loops.iter_mut().flat_map(|l| l.uses.iter_mut());
+            for (u, geom) in uses.zip(c) {
+                u.geom = geom;
+            }
+        }
+    }
+    let helices = Helices {
+        bend: match map {
+            VolumeMap::Bend(b) => Some(b),
+            _ => None,
+        },
+        edges: &edges.images,
+    };
     for f in &faces {
-        if matches!(f.rewrite, Rewrite::Kept) {
+        if matches!(f.rewrite, Rewrite::Kept | Rewrite::Carried) {
             continue;
         }
         let uses = body.face(f.id).map_or(0, |v| v.uses().count());
         budget.charge(uses as u64)?;
         match &f.rewrite {
-            Rewrite::Kept => continue,
+            Rewrite::Kept | Rewrite::Carried => continue,
             Rewrite::Exact => draft.write_pcurves(f.id, cx.doc),
             Rewrite::Fitted { within, edges } => fitted_pcurves(
                 &mut draft,
                 f.id,
                 edges,
+                &helices,
                 *cx.doc,
                 *within,
                 &mut budget,

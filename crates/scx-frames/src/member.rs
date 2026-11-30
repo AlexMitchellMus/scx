@@ -24,14 +24,17 @@
 use scx_boolean::{BooleanOp, boolean_all};
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, Changes, FaceId};
-use scx_make::{Path, PathFrame, Piece, Shape, Station, Stop, SweepFaces, block, frames, sweep};
+use scx_make::{
+    Path, PathFrame, Piece, Shape, Station, Stop, SweepFaces, block, cylinder, frames, sweep,
+};
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_planar::Region;
 
-use crate::cut::{MIN_CROSSING, MIN_LENGTH, Plan, faces_in, plan, reach, section_box};
+use crate::cope::{Cope, Mate, Tube, cope};
+use crate::cut::{MIN_CROSSING, MIN_LENGTH, Plan, faces_in, faces_on, plan, reach, section_box};
 use crate::error::{Defect, FramesError, Which};
 use crate::path::chain;
 
@@ -115,7 +118,7 @@ pub struct Cut {
 }
 
 /// How a member ends.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum End {
     /// Square to the path, at the path's end.
     Square,
@@ -127,6 +130,9 @@ pub enum End {
         /// The direction the mating member runs away from the joint.
         other: UnitVec3,
     },
+    /// A round tube's straight end coped to fit the outside cylinders of these mates, each
+    /// axis through the path's end ([`crate::cope`]): the stock inside any of them is cut away.
+    Cope(Vec<Mate>),
 }
 
 /// A pair of values, one per end.
@@ -158,6 +164,7 @@ pub struct Member {
     turn: Turn,
     ends: Ends<End>,
     stations: Ends<Station>,
+    copes: Ends<Option<Cope>>,
 }
 
 impl Member {
@@ -182,15 +189,28 @@ impl Member {
             [s, e] => Ends { start: *s, end: *e },
             _ => return Err(FramesError::Path(scx_make::FrameError::Pieces(0))),
         };
-        let m = Self {
+        let mut m = Self {
             path,
             section,
             turn,
             ends,
             stations,
+            copes: Ends {
+                start: None,
+                end: None,
+            },
         };
         for which in [Which::Start, Which::End] {
             m.cut(which)?;
+            if let End::Cope(mates) = m.ends.get(which) {
+                let fitted = Tube::of(&m, which)
+                    .and_then(|tube| cope(&tube, mates))
+                    .map_err(|cause| FramesError::Cope { end: which, cause })?;
+                match which {
+                    Which::Start => m.copes.start = Some(fitted),
+                    Which::End => m.copes.end = Some(fitted),
+                }
+            }
         }
         Ok(m)
     }
@@ -217,6 +237,13 @@ impl Member {
     #[must_use]
     pub const fn ends(&self) -> &Ends<End> {
         &self.ends
+    }
+
+    /// The cope at end `which`, fitted when the member was laid out; `None` for an end that is
+    /// not [`End::Cope`].
+    #[must_use]
+    pub const fn cope(&self, which: Which) -> Option<&Cope> {
+        self.copes.get(which).as_ref()
     }
 
     /// The section's axes at the path's start.
@@ -267,12 +294,12 @@ impl Member {
     fn cut(&self, which: Which) -> Result<Cut, FramesError> {
         let s = self.stations.get(which);
         let t = s.tangent.as_vec();
-        match *self.ends.get(which) {
-            End::Square => Ok(Cut {
+        match self.ends.get(which) {
+            End::Square | End::Cope(_) => Ok(Cut {
                 at: s.at,
                 normal: s.tangent,
             }),
-            End::Plane(c) => {
+            &End::Plane(c) => {
                 let along = c.normal.dot(t);
                 if !(along.abs() >= MIN_CROSSING) {
                     return Err(FramesError::CutAlong { end: which });
@@ -280,7 +307,7 @@ impl Member {
                 let normal = if along > 0.0 { c.normal } else { -c.normal };
                 Ok(Cut { at: c.at, normal })
             }
-            End::Mitre { other } => {
+            &End::Mitre { other } => {
                 // Where the mate runs on along the member (at the end) or arrives along it
                 // (at the start) the plane is square: `t + other` at the end, `t - other` at
                 // the start.
@@ -309,7 +336,8 @@ pub struct Framed {
     /// Boolean renumbers.
     pub faces: SweepFaces,
     /// The faces of `done.body` lying in each end's plane: the cap of a square end, the cut
-    /// face of a cut one (several where the cut meets a bent member more than once).
+    /// face of a cut one (several where the cut meets a bent member more than once), the faces
+    /// on the mates' cylinders of a coped one.
     pub ends: Ends<Vec<FaceId>>,
 }
 
@@ -358,11 +386,17 @@ pub fn member(m: &Member, cx: &mut Cx<'_>) -> Result<Framed, FramesError> {
     let diag = bx.0.distance(bx.1);
     let rho = |which: Which| -> Result<[f64; 4], FramesError> {
         match m.ends.get(which) {
-            End::Square => Ok([0.0; 4]),
+            End::Square | End::Cope(_) => Ok([0.0; 4]),
             _ => reach(frames.get(which), bx, planes.get(which), which),
         }
     };
     let (rho_s, rho_e) = (rho(Which::Start)?, rho(Which::End)?);
+    // A cope's cut reaches up to its depth in from the end, at any point of the section.
+    let inward = |which: Which, r: [f64; 4]| match m.cope(which) {
+        Some(c) => [-c.depth(); 4],
+        None => r,
+    };
+    let (in_s, in_e) = (inward(Which::Start, rho_s), inward(Which::End, rho_e));
     let single = match m.path.joints().collect::<Vec<_>>().as_slice() {
         [(Piece::Line { from, to }, ..)] => Some(from.distance(*to)),
         _ => None,
@@ -380,9 +414,9 @@ pub fn member(m: &Member, cx: &mut Cx<'_>) -> Result<Framed, FramesError> {
     // A straight member's ends cross when, at any corner, the end's plane is not past the
     // start's. (Other members: an empty result, below.)
     if let Some(l) = single
-        && rho_s
+        && in_s
             .iter()
-            .zip(&rho_e)
+            .zip(&in_e)
             .any(|(a, b)| !(l + a + b > MIN_LENGTH))
     {
         return Err(FramesError::EndsCross);
@@ -435,6 +469,23 @@ pub fn member(m: &Member, cx: &mut Cx<'_>) -> Result<Framed, FramesError> {
 
     // One half-space tool per cut end, subtracted in one Boolean.
     let mut tools: Vec<Brep> = Vec::new();
+    // A cope's tools are its mates' outside cylinders, as long as the mates.
+    for which in [Which::Start, Which::End] {
+        // The cylinder's seam faces into the stock: scx-ssi cannot yet certify a
+        // cylinder/cylinder curve where it crosses a seam, and this keeps the mate's seam
+        // off the cut for the joints the tests cover (86, FR3 as built).
+        let into = m.cope(which).map(|c| c.tube().end().frame().z().as_vec());
+        for f in m.cope(which).map_or_default(Cope::fits) {
+            let z = f.axis.as_vec();
+            let fallback = if z.x.abs() < 0.5 { Vec3::X } else { Vec3::Y };
+            let frame = into
+                .and_then(|a| Frame::new(f.origin, z, a))
+                .or_else(|| Frame::new(f.origin, z, fallback))
+                .ok_or(FramesError::Defect(Defect::Frame { end: which }))?;
+            let len = Length::from_mm(f.length);
+            tools.push(cylinder(&frame, Length::from_mm(f.radius), len, cx.doc)?.body);
+        }
+    }
     let cuts = [(Which::Start, plan_s), (Which::End, plan_e)];
     if cuts.iter().any(|(_, p)| matches!(p, Plan::Cut { .. })) {
         let hull = made
@@ -479,9 +530,13 @@ pub fn member(m: &Member, cx: &mut Cx<'_>) -> Result<Framed, FramesError> {
         }
         (done.body, done.report.work)
     };
+    let at = |which: Which| match m.cope(which) {
+        Some(c) => faces_on(&body, c.fits(), zone),
+        None => faces_in(&body, planes.get(which), zone),
+    };
     let ends = Ends {
-        start: faces_in(&body, planes.get(Which::Start), zone),
-        end: faces_in(&body, planes.get(Which::End), zone),
+        start: at(Which::Start),
+        end: at(Which::End),
     };
     Ok(Framed {
         done: Done::new(

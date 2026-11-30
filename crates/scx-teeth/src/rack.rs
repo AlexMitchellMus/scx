@@ -69,6 +69,39 @@ pub struct InvoluteRack {
     pub thinning: f64,
 }
 
+impl InvoluteRack {
+    /// The pressure angle of [`InvoluteRack::standard`], in degrees: the 30 degrees of
+    /// ISO 4156-1 and ANSI B92.1 splines.
+    pub const STANDARD_PRESSURE_ANGLE_DEGREES: f64 = 30.0;
+    /// The addendum of [`InvoluteRack::standard`], in modules: the major diameter is
+    /// `(z + 1) / P` in ANSI B92.1 and `m (z + 1)` in ISO 4156-1.
+    pub const STANDARD_ADDENDUM: f64 = 0.5;
+    /// The dedendum of [`InvoluteRack::standard`], in modules: the 30 degree fillet root
+    /// basic rack of ISO 4156-1 has a tooth `0.9 m` above its root line (ANSI B92.1's minor
+    /// diameter of a fillet root shaft is `(z - 1.8) / P`).
+    pub const STANDARD_DEDENDUM: f64 = 0.9;
+    /// The tip round of [`InvoluteRack::standard`], in modules: the root radius `0.4 m` of the
+    /// 30 degree fillet root basic rack of ISO 4156-1.
+    pub const STANDARD_TIP_ROUND: f64 = 0.4;
+
+    /// The rack of the 30 degree fillet root splines of ISO 4156-1 for `module` and `teeth`:
+    /// the standard's pressure angle, addendum, dedendum and tip round, no profile shift and
+    /// no thinning. The one place these numbers are written.
+    #[must_use]
+    pub fn standard(module: f64, teeth: u32) -> Self {
+        Self {
+            module,
+            teeth,
+            pressure_angle: Self::STANDARD_PRESSURE_ANGLE_DEGREES.to_radians(),
+            addendum: Self::STANDARD_ADDENDUM,
+            dedendum: Self::STANDARD_DEDENDUM,
+            shift: 0.0,
+            tip_round: Self::STANDARD_TIP_ROUND,
+            thinning: 0.0,
+        }
+    }
+}
+
 /// What the module, count of teeth and pressure angle fix.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Base {

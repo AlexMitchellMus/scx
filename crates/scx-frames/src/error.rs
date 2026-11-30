@@ -4,6 +4,8 @@
 use core::fmt;
 
 use scx_boolean::BooleanError;
+
+use crate::cope::CopeError;
 use scx_make::{FrameError, MakeError};
 use scx_num::budget::{Exhausted, Stopped};
 use scx_num::error::ErrorKind;
@@ -110,6 +112,13 @@ pub enum FramesError {
     Stopped(Stopped),
     /// The Boolean that cuts the ends refused or failed.
     Boolean(BooleanError),
+    /// An end's cope was refused: the cause names the mate and what failed.
+    Cope {
+        /// The end.
+        end: Which,
+        /// Why.
+        cause: CopeError,
+    },
     /// The crate's own fault.
     Defect(Defect),
 }
@@ -131,6 +140,11 @@ impl FramesError {
             | Self::SameEnd { .. }
             | Self::MeetsNone
             | Self::NotStraight { .. } => ErrorKind::Refused,
+            Self::Cope { cause, .. } => match cause {
+                CopeError::Exhausted(_) => ErrorKind::Exhausted,
+                CopeError::Stopped(_) => ErrorKind::Cancelled,
+                _ => ErrorKind::Refused,
+            },
             Self::Make(e) => e.kind(),
             Self::Exhausted(_) => ErrorKind::Exhausted,
             Self::Stopped(_) => ErrorKind::Cancelled,
@@ -159,6 +173,7 @@ impl FramesError {
             Self::Exhausted(_) => "exhausted",
             Self::Stopped(_) => "stopped",
             Self::Boolean(e) => e.name(),
+            Self::Cope { cause, .. } => cause.name(),
             Self::Defect(Defect::Frame { .. }) => "end_frame",
         }
     }
@@ -210,6 +225,7 @@ impl fmt::Display for FramesError {
             Self::Exhausted(e) => write!(f, "{e}"),
             Self::Stopped(e) => write!(f, "{e}"),
             Self::Boolean(e) => write!(f, "the end cuts: {e}"),
+            Self::Cope { end, cause } => write!(f, "the {} cope: {cause}", end.name()),
             Self::Defect(Defect::Frame { end }) => {
                 write!(f, "no section frame at the {} end", end.name())
             }
