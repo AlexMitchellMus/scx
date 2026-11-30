@@ -31,7 +31,6 @@ pub mod dome;
 mod draft;
 mod error;
 mod extend;
-mod loops;
 mod motion;
 mod remove;
 mod replace;

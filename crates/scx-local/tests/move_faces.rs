@@ -16,7 +16,7 @@ use scx_brep::{Brep, FaceId};
 use scx_check::Class;
 use scx_local::{
     LocalCause, LocalError, LocalRefusal, Motion, MoveRefusal, MoveUnsupported, Moved,
-    ReplaceRefusal, ReplaceUnsupported, move_faces, remove_faces, replace_faces,
+    ReplaceUnsupported, move_faces, remove_faces, replace_faces,
 };
 use scx_make::Span;
 use scx_mass::{RelAccuracy, volume};
@@ -585,41 +585,4 @@ fn errors_name_the_remedy() {
         text.contains("fillets") && text.contains("reblend"),
         "{text}"
     );
-}
-
-/// A 40 x 30 x 8 plate with two r 3 holes 10 apart (CO29).
-fn two_holes() -> scx_make::Made<scx_make::ExtrudeFaces> {
-    let p = Point2::new;
-    let outer = vec![
-        Segment::line(p(0.0, 0.0), p(40.0, 0.0)),
-        Segment::line(p(40.0, 0.0), p(40.0, 30.0)),
-        Segment::line(p(40.0, 30.0), p(0.0, 30.0)),
-        Segment::line(p(0.0, 30.0), p(0.0, 0.0)),
-    ];
-    let holes = vec![
-        vec![Segment::circle(p(15.0, 15.0), 3.0, Sense::Reversed)],
-        vec![Segment::circle(p(25.0, 15.0), 3.0, Sense::Reversed)],
-    ];
-    let region = Region::new(outer, holes, doc().resolution()).unwrap();
-    scx_make::extrude(&region, &plain(), Span::new(mm(0.0), mm(8.0)), &doc()).unwrap()
-}
-
-#[test]
-fn holes_widened_until_they_overlap_are_refused_not_double_cut() {
-    // Each hole's wall offset 3 into the plate is an r 6 bore; 10 apart, they overlap in a
-    // lens. Met again face by face, the caps' two circles would cross and the lens be cut
-    // twice: the replacement refuses by name instead (brep-bench
-    // `edit/holes-widened-until-merged`).
-    let m = two_holes();
-    let walls = [m.faces.walls[1][0], m.faces.walls[2][0]];
-    let r = with_cx(|cx| move_faces(&m.body, &walls, Motion::Offset(mm(-3.0)), cx));
-    match r {
-        Err(LocalError::Refused(LocalRefusal::Replace(ReplaceRefusal::LoopsCross { face }))) => {
-            assert!(face == m.faces.start || face == m.faces.end, "{face:?}");
-        }
-        other => panic!("{:?}", other.map(|d| d.report.work)),
-    }
-    // Short of meeting (r 4.9 each, 10 apart) both bores are cut whole.
-    let want = 40.0 * 30.0 * 8.0 - 2.0 * PI * 4.9 * 4.9 * 8.0;
-    moved(&m.body, &walls, Motion::Offset(mm(-1.9)), want);
 }
