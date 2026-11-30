@@ -152,6 +152,14 @@ pub(crate) fn surface(s: &Surface) -> Result<g::Surface, Unwritable> {
             position: placement(c.frame(), 1.0),
             radius: c.radius().mm(),
         },
+        // A horn torus (equal radii) is the degenerate torus's outer part; the plain
+        // `TOROIDAL_SURFACE` is a ring torus only, which a reader refuses at `minor >= major`.
+        Surface::Torus(c) if c.pole().is_some() => g::Surface::DegenerateTorus {
+            position: placement(c.frame(), 1.0),
+            major_radius: c.major().mm(),
+            minor_radius: c.minor().mm(),
+            select_outer: true,
+        },
         Surface::Torus(c) => g::Surface::Torus {
             position: placement(c.frame(), 1.0),
             major_radius: c.major().mm(),

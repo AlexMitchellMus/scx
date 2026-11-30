@@ -14211,3 +14211,54 @@ difftest's pin comparisons), so no difftest group; the corpus probe above replac
 1. `4332 far` keeps 24 kinks (0 in place), 180 units: knots whose stored far data jumps
    past `TIED` (the far build's rounding, not the reading). Cheap; left.
 2. The far gaps pass (2-100x in place) is MR1t's, untouched here.
+
+## 108. SP9 as built (11-30)
+
+**Task.** A horn torus round trip (the 3 PR7 differs, 81 §65): scx wrote a horn torus as a plain
+`TOROIDAL_SURFACE`, which its own reader refused (`minor >= major`, `SelfIntersecting`), and read no
+`DEGENERATE_TOROIDAL_SURFACE` (`Waits::DegenerateTorus`).
+
+### 108.1 Built
+
+- Write (`write/geometry.rs`): a `Torus` with a pole (`major == minor`, `Torus::pole()`) is a
+  `DEGENERATE_TOROIDAL_SURFACE` with `select_outer` true; a ring torus stays a `TOROIDAL_SURFACE`.
+  `scx-surface`'s `Torus` holds only ring and horn tori, so the writer's `major <= minor` case is the
+  horn.
+- Read (`geom.rs`): `DegenerateTorus { major == minor, select_outer: true }` is `Torus::horn`, exact
+  (no deviation), the way `scx_make` builds it. A spindle (`major < minor`) and the inner part
+  (`select_outer` false) still wait with `Waits::DegenerateTorus`.
+- Assembly (`assemble.rs` `pole_joint`, `assemble/seam.rs` `poles`): a horn torus's pole joins the
+  sphere's and cone's, so the file's one meridian edge (used twice, the vertex at the pole) gets the
+  collapsed edge that closes the loop in uv. Without it the shell's volume sign was undecided
+  (`SignUndecided`). The only change to a shared path is one extra match arm on the surface kind.
+- Replay judge (`t_step_replay.rs`): `VertexNotManifold { pieces: 2 }` is accepted as the only finding
+  when the source body has a horn torus face: the pole is a pinch, and the made body has the same finding
+  (`scx-check` `tests/horn.rs`). Every other finding still differs.
+
+### 108.2 Decisions
+
+- Spindle read: For: it is the whole of "the way `scx_make` builds spindle tori" (a procedural
+  revolution of an ellipse arc). Against: that needs a `Torus` major below minor, which `scx-surface`
+  does not hold, and no PR7 row asks for it. Decided: left waiting; named in Open.
+- Horn only on exact equal radii: both radii take the same unit factor, so equal in the file is equal
+  here; a tolerance would turn a near-horn spindle into a pole it does not have.
+
+### 108.3 Truth and counts
+
+- New `scx-step` test `a_horn_torus_written_and_read_back_keeps_its_closed_form_volume_and_area`:
+  written text has the degenerate kind and no plain one; read back volume `2 pi^2 R r^2` and area
+  `4 pi^2 R r` (R = r = 2); face and shell counts equal before and after; the one finding is the pinch.
+  Unit test in `geom.rs` for the reader (horn read exact; spindle and inner part wait).
+- Replay: the 3 horn rows `differs unbuilt_Geometry_Surface` -> `match-truth faces1_shells1`; blessed
+  file changes only those 3 lines (differs 3 -> 0, match-truth 57 -> 60, unsupported 94 unchanged).
+- Two expectations in `t_step_replay.rs` were wrong against the closed form and are corrected:
+  `horn_torus` (3,3) wanted `2 pi^2 * 9`, truth `2 pi^2 R r^2 = 2 pi^2 * 27`; the topology-test row
+  (2,2) wanted `2 pi^2 * 4`, truth `2 pi^2 * 2 * 4`. (The pin's own test did not reach them.)
+- Added work: none on a path without a torus; a face on a torus does one `Torus::pole()` test in
+  `pole_joint`/`poles`.
+
+### 108.4 Open
+
+1. Spindle torus (`major < minor`) and `select_outer` false: need a surface kind that is not a ring or
+   horn `Torus`; wait as before.
+2. A near-horn within the accuracy is not read as a horn.
