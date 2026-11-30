@@ -2,7 +2,8 @@
 //! The cylinder and cone pairs off one axis that still have a closed form (research 73
 //! §4.2; the table in [`super`]): two cylinders with parallel axes, and the Miller-Goldman
 //! pairs, two cylinders or cones whose axes meet and that share an inscribed sphere; a
-//! sphere touching a cylinder or torus is [`super::touch`]'s.
+//! sphere touching a cylinder or torus is [`super::touch`]'s, and the nodal pairs (Viviani,
+//! the tangent tee) are [`super::nodal`]'s, tried first.
 //!
 //! **Parallel cylinders.** Moved onto `a`'s direction, `b`'s axis moves no point of its
 //! extent by more than its tilt times its reach, `delta`; within the tolerance the pair is
@@ -49,6 +50,9 @@ pub(super) fn pair(
     tol: f64,
 ) -> Closed<Intersection> {
     if let Some(answer) = parallel(ra, rb, clip, tol) {
+        return answer;
+    }
+    if let Some(answer) = super::nodal::nodal([ra, rb], clip, tol) {
         return answer;
     }
     if let Some(answer) = super::touch::touch(ra, rb, clip, tol) {

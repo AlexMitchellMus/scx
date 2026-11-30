@@ -607,8 +607,26 @@ impl<'a> Clip<'a> {
         self.a.region.tube().or_else(|| self.b.region.tube())
     }
 
-    fn contains(&self, p: Point3) -> bool {
+    pub(super) fn contains(&self, p: Point3) -> bool {
         self.a.region.contains(p, self.tol) && self.b.region.contains(p, self.tol)
+    }
+
+    /// The sides of both extents, as linear functions `(w, c)` of the point, zero on the
+    /// side (for a curve this module's shapes do not hold, as [`super::nodal`]'s).
+    pub(super) fn sides(&self) -> Vec<(Vec3, f64)> {
+        let mut out = Vec::new();
+        self.a.region.sides(&mut out);
+        self.b.region.sides(&mut out);
+        out.into_iter().map(|s| (s.w, s.c)).collect()
+    }
+
+    /// Whether a curve through `at` with tangent `tangent` runs against `n_a x n_b` there
+    /// (false where a normal is missing).
+    pub(super) fn backwards(&self, at: Point3, tangent: Vec3) -> bool {
+        match (self.a.normal(at), self.b.normal(at)) {
+            (Some(na), Some(nb)) => tangent.dot(na.cross(nb)) < 0.0,
+            _ => false,
+        }
     }
 
     /// The pieces of `raws` inside both extents, onto `curves` and `points`. `None` when a
@@ -636,11 +654,7 @@ impl<'a> Clip<'a> {
             // over, so each piece decides its own.
             let backwards = |[t0, t1]: [f64; 2]| {
                 let t = 0.5 * (t0 + t1);
-                let at = raw.shape.at(t);
-                match (self.a.normal(at), self.b.normal(at)) {
-                    (Some(na), Some(nb)) => raw.shape.tangent(t).dot(na.cross(nb)) < 0.0,
-                    _ => false,
-                }
+                self.backwards(raw.shape.at(t), raw.shape.tangent(t))
             };
             let turned = raw.contact == Contact::Transversal && backwards(*first);
             let (forward, reversed) = (raw.shape, raw.shape.reversed());
