@@ -2941,10 +2941,15 @@ Concentric as a kind, the curve distances, ellipse, conic and spline are later s
 - **Added work on existing solves** (side-channel timers, release, the same host, the best of
   20 runs per row; never committed): iterations, Jacobians and solves are unchanged on all 54
   existing rows (152 / 176 / 80 before and after).
-  Time per row: median +5.6%, total +2.7% (254 ms to 261 ms, mostly the large lattice
-  rows at +1-2%). The first build, which made `vars()` from the point list, measured a
-  median of +12%. Building `vars()` in one match again recovered half of that. The rest is the
-  wider dispatch over 18 kinds, plus noise on rows of 1-15 µs on a shared host.
+  A callgrind profile of the 54 rows put the added cost in two places. `vars()` had stopped
+  inlining (an iterator over points then radii) and cost 28M of the 40M added instructions.
+  The replay adapter also built its tangency bookkeeping for every scene. `vars()` now
+  returns literal arrays and is `#[inline]`; the adapter builds the bookkeeping only for
+  scenes with circles. Instructions, per 2 runs of all 54 rows: +0.19% (7.880G to 7.895G).
+  On a 2.7 µs row: +0.46% (58,095 to 58,365). Time, best of 40 per row over 4 interleaved
+  runs on a loaded host: median +1.5%, total +1.1%. What remains is the wider match over 18
+  kinds in `vars()`/`gather` (about 110 instructions per small solve) and in
+  `residual::<Ivl>`, plus `Grad<4>::hypot3` no longer inlined (1.1M over the 54 rows).
 - **New rows**: 37 rows, 146 iterations and 178 Jacobians in all, 0.39 ms together (the largest row is 45 µs); the tangent cluster is placed by construction
   with 7 LM iterations left on the rest of the component.
 - **Tests.** scx-sketch, 81 tests in all (12 new):

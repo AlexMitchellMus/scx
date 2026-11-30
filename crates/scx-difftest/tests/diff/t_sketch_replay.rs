@@ -391,7 +391,8 @@ fn build(
             radius: sys.var(),
         })
         .collect();
-    let touch = Touch::new(s);
+    // Only a scene with circles has tangents to place; the others skip the bookkeeping.
+    let touch = (!s.circles.is_empty()).then(|| Touch::new(s));
     signs.resize(s.cons.len(), None);
     let mut owner = Vec::new();
     for (ci, c) in s.cons.iter().enumerate() {
@@ -489,7 +490,7 @@ fn build(
             C::TanLineCirc(l, k) => {
                 let (a, b) = ln(l);
                 let circle = cv[k];
-                if let Some(p) = touch.line_circle(l, k) {
+                if let Some(p) = touch.as_ref().and_then(|t| t.line_circle(l, k)) {
                     vec![Constraint::TangentLineAt {
                         circle,
                         a,
@@ -513,7 +514,7 @@ fn build(
             }
             C::TanCircles(ka, kb) => {
                 let (a, b) = (cv[ka], cv[kb]);
-                if let Some(p) = touch.circles(ka, kb) {
+                if let Some(p) = touch.as_ref().and_then(|t| t.circles(ka, kb)) {
                     vec![Constraint::TangentCirclesAt { a, b, p: pv[p] }]
                 } else {
                     // The contact nearest to holding at the start, kept.

@@ -307,27 +307,21 @@ pub(crate) struct Linearized {
 impl Constraint {
     /// The variables the constraint reads, in the order its residual takes them, and how
     /// many of the `MAX_LOCAL` are used.
+    #[inline]
     pub(crate) fn vars(&self) -> ([Var; MAX_LOCAL], usize) {
-        // One match straight to the variables (no point list in between): this runs per
-        // constraint per iteration.
-        let flat = |ps: &[PointVar], rs: &[Var]| {
-            let mut out = [Var(0); MAX_LOCAL];
-            let mut k = 0;
-            let vs = ps.iter().flat_map(|p| [p.x, p.y]).chain(rs.iter().copied());
-            for (slot, v) in out.iter_mut().zip(vs) {
-                *slot = v;
-                k += 1;
-            }
-            (out, k)
-        };
+        // One match straight to literal arrays (no iterator, no point list in between): this
+        // runs per constraint per iteration and must inline.
+        let z = Var(0);
         match *self {
             Self::Coincident { a, b }
             | Self::Distance { a, b, .. }
             | Self::Horizontal { a, b }
             | Self::Vertical { a, b }
             | Self::HorizontalDistance { a, b, .. }
-            | Self::VerticalDistance { a, b, .. } => flat(&[a, b], &[]),
-            Self::PointOnLine { p, a, b } | Self::Midpoint { m: p, a, b } => flat(&[p, a, b], &[]),
+            | Self::VerticalDistance { a, b, .. } => ([a.x, a.y, b.x, b.y, z, z, z, z], 4),
+            Self::PointOnLine { p, a, b } | Self::Midpoint { m: p, a, b } => {
+                ([p.x, p.y, a.x, a.y, b.x, b.y, z, z], 6)
+            }
             Self::PointOnCircle { p, a, b, c }
             | Self::Symmetric {
                 p,
@@ -340,16 +334,31 @@ impl Constraint {
                 b0: a,
                 a1: b,
                 b1: c,
-            } => flat(&[p, a, b, c], &[]),
-            Self::OnCircle { p, circle } => flat(&[p, circle.centre], &[circle.radius]),
-            Self::Radius { circle, .. } => flat(&[], &[circle.radius]),
-            Self::EqualRadius { a, b } => flat(&[], &[a.radius, b.radius]),
-            Self::TangentLine { circle, a, b, .. } => {
-                flat(&[circle.centre, a, b], &[circle.radius])
             }
-            Self::TangentLineAt { circle, a, b, p } => flat(&[circle.centre, a, b, p], &[]),
-            Self::TangentCircles { a, b, .. } => flat(&[a.centre, b.centre], &[a.radius, b.radius]),
-            Self::TangentCirclesAt { a, b, p } => flat(&[p, a.centre, b.centre], &[]),
+            | Self::TangentLineAt {
+                circle: CircleVar { centre: p, .. },
+                a,
+                b,
+                p: c,
+            } => ([p.x, p.y, a.x, a.y, b.x, b.y, c.x, c.y], 8),
+            Self::OnCircle { p, circle } => {
+                let c = circle.centre;
+                ([p.x, p.y, c.x, c.y, circle.radius, z, z, z], 5)
+            }
+            Self::Radius { circle, .. } => ([circle.radius, z, z, z, z, z, z, z], 1),
+            Self::EqualRadius { a, b } => ([a.radius, b.radius, z, z, z, z, z, z], 2),
+            Self::TangentLine { circle, a, b, .. } => {
+                let c = circle.centre;
+                ([c.x, c.y, a.x, a.y, b.x, b.y, circle.radius, z], 7)
+            }
+            Self::TangentCircles { a, b, .. } => {
+                let (c, d) = (a.centre, b.centre);
+                ([c.x, c.y, d.x, d.y, a.radius, b.radius, z, z], 6)
+            }
+            Self::TangentCirclesAt { a, b, p } => {
+                let (c, d) = (a.centre, b.centre);
+                ([p.x, p.y, c.x, c.y, d.x, d.y, z, z], 6)
+            }
         }
     }
 
