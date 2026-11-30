@@ -83,7 +83,7 @@ use crate::mesh::{TriMesh, TriangleId, VertexId};
 const PAD_SHARE: f64 = 1.0 / 281_474_976_710_656.0;
 
 /// No triangle, face or shell.
-const NONE: u32 = u32::MAX;
+pub(crate) const NONE: u32 = u32::MAX;
 
 /// A faceted body and its proof.
 #[derive(Debug, Clone)]
@@ -178,7 +178,7 @@ fn make<T, E: Into<MakeError>>(r: Result<T, E>) -> Result<T, MeshError> {
 }
 
 /// A triangle's sides, side `k` from corner `k` to corner `k + 1`.
-const fn sides(t: &[VertexId; 3]) -> [(VertexId, VertexId); 3] {
+pub(crate) const fn sides(t: &[VertexId; 3]) -> [(VertexId, VertexId); 3] {
     [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])]
 }
 
@@ -206,7 +206,7 @@ fn at(list: &[u32], i: u32) -> u32 {
 
 /// Each triangle's neighbour across each side (side `k` as in [`sides`]); [`NONE`] where
 /// there is none (never, in a closed mesh).
-fn neighbours(mesh: &TriMesh) -> Vec<[u32; 3]> {
+pub(crate) fn neighbours(mesh: &TriMesh) -> Vec<[u32; 3]> {
     let tris = mesh.triangles();
     let mut directed: Vec<(u32, u32, u32)> = Vec::with_capacity(tris.len() * 3);
     for (t, tri) in (0_u32..).zip(tris) {

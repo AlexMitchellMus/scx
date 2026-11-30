@@ -186,8 +186,8 @@ fn proved(body: &Brep, what: &str) {
     let settings = Settings::new();
     let mut scratch = Scratch::new();
     let stop = Stop::new();
-    let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    match scx_check::contract(body, &cx, Contacts::Radial) {
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    match scx_check::contract(body, &mut cx, Contacts::Radial) {
         Ok(_) | Err(ContractError::Mass(_)) => {}
         Err(e) => panic!("{what}: {e:?}"),
     }
@@ -677,9 +677,9 @@ fn cut_is_valid_solid(log: &mut Log, a: &Brep, b: &Brep, want: f64, what: &str) 
             let settings = Settings::new();
             let mut scratch = Scratch::new();
             let stop = Stop::new();
-            let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
             let valid = matches!(
-                scx_check::contract(&r, &cx, Contacts::Radial),
+                scx_check::contract(&r, &mut cx, Contacts::Radial),
                 Ok(_) | Err(ContractError::Mass(_))
             );
             let v = volume(&r);

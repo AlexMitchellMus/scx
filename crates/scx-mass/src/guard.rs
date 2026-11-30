@@ -12,6 +12,7 @@
 
 use std::collections::BTreeMap;
 
+use scx_brep::op::Scratch;
 use scx_brep::{Brep, Face, FaceSide, ShellId};
 use scx_num::budget::{Budget, Stop};
 
@@ -87,13 +88,14 @@ impl Shells {
     pub(crate) fn check(
         &self,
         body: &Brep,
+        scratch: &mut Scratch,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<(), MassError> {
         let Some(shell) = self.contradicted(body) else {
             return Ok(());
         };
-        outward(body, budget, stop)?;
+        outward(body, scratch, budget, stop)?;
         Err(MassError::Defect(MassDefect::EstimateMissed { shell }))
     }
 }

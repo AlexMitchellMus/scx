@@ -60,7 +60,6 @@ fn the_range_of_a_cubic_holds_its_interior_peak_at_any_weight_scale() {
 /// 1e300 a box 91.8 wide (a side that is no point of the curve), where the pin keeps both
 /// to its tolerance. Weight scale is a free factor of a rational curve.
 #[test]
-#[ignore = "extent_over loses a uniformly tiny or huge weight scale (1e-300: None; 1e300: loose box)"]
 fn the_range_of_a_cubic_survives_extreme_weight_scales() {
     for scale in [1e-300, 1e300] {
         let c = curve(3, &[0.0, 90.0, 17.0, 0.0], Some(vec![scale; 4]));

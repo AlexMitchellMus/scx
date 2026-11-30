@@ -273,5 +273,11 @@ fn an_enclosure_across_a_c0_knot_holds_its_closed_form() {
     let want = 1.0 + added;
     let e = scx_mass::enclose_volume(&b, 1e-9, &mut Budget::unlimited(), &Stop::new()).unwrap();
     assert!(e.holds(want) && e.width() <= 1e-9, "{e:?} against {want}");
-    scx_mass::outward(&b, &mut Budget::unlimited(), &Stop::new()).unwrap();
+    scx_mass::outward(
+        &b,
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
 }

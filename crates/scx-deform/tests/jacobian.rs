@@ -91,7 +91,7 @@ fn run(body: &Brep, map: &VolumeMap) -> Brep {
     let stop = Stop::new();
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let done = deform(body, map, &mut cx).unwrap();
-    contract(&done.body, &cx, Contacts::Refused).unwrap_or_else(|e| panic!("contract: {e:?}"));
+    contract(&done.body, &mut cx, Contacts::Refused).unwrap_or_else(|e| panic!("contract: {e:?}"));
     done.body
 }
 
