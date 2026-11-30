@@ -2612,3 +2612,10 @@ Seat functions are a few dozen flops each (no timing taken).
 - The six constants of decision 6.
 - Memory per tooth of `Body::of_outline` (about 780 bytes per tooth at `u32::MAX`) is charged by count here; a body that stores the tooth once and the count would remove the proportionality.
 - FE4 maps its record onto `SplineNumbers`; `PlanError::change()` is the number it highlights.
+
+## 37. TE7 as built (11-30)
+
+TE7 amends `docs/01-architecture.md`'s crate table; no code. Each number was checked against the tree at 819e2333.
+- `scx-teeth`: description now "spline (and later gear) tooth outlines, their planning and seats", with the `InvoluteRack::standard` numbers named (§36: ISO 4156-1 30 degree fillet root, addendum 0.5, dedendum 0.9, tip round 0.4, no shift, no thinning). Line count 7,512 (`wc -l crates/scx-teeth/src/*.rs`; tests not counted, as for the other rows); the plan's "about 7,200" was written before TE8's `seat` and `shaft_spline` landed. `round_face` is not in the crate (it is `scx-bodyq`'s). Dependencies column: planar, algo, num, nurbs (the Cargo.toml's four; the row said planar only).
+- `scx-planar`: the row's instruction was to drop `curve`, but `crates/scx-planar/Cargo.toml` depends on `scx-algo`, `scx-curve` and `scx-num`, and `ellipse_arc.rs` (DX6) uses `scx_curve::Ellipse2`. The row now reads "curve, algo, num" (it had only `curve`): the plan's claim that `curve` is not a dependency is out of date. Its line count (14,915) is the pin's figure and was left alone; the crate's source is 13,949 lines.
+- No ruling is involved.
