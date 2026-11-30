@@ -1976,3 +1976,233 @@ cases at every 5°. `scx-make/tests/split_by_sheets.rs` `an_arc_ending_on_a_circ
 (two directions) and `two_crossing_circles_cut_four_pieces_at_any_turn` cover `split_faces`.
 `touching_circles_are_not_answered_yet`, in both files, asserts the `Touching` refusal for
 touching outside and inside, in 3 directions, at every 5° (432 cases each).
+
+## 13. TP-ssi-local as built (11-30)
+
+**Slice.** The surface intersector's local cases and the keep-features cases. The rows are the
+G rows whose §2 match put them in `scx-ssi` (the pin's `intersect/` source tests, the `solidcore-ssi`
+and `ssi` crates, the ssi-corpus and tangent-contact integration tests, `smlib/tests/ssi_corpus.rs`),
+the 21 rows TV14 routed here (83 §9), the 22 rows of `tests/fork_eb883ad_keep_features.rs` and
+`tests/issue_2370_keep_features_band_clear_of_boss.rs`, and the five `issue_396` rows that decide the
+open question below. That is 172 rows, all G (no C or C-pin row sits in the slice: the C-truth rows
+that cite `scx-ssi` tests, such as the cone and plane `p3.rs` rows, were sorted by TV12 and are left
+as they are). §8's "about 90" counted the surface intersector alone. Every row was sorted with the §6
+procedure, reading the pin body and, where a class other than D was claimed, the scx test body.
+Library code is unchanged, so no work is added.
+
+**Counts (MEASURED).**
+
+| class | before | after |
+|---|---:|---:|
+| G | 172 | 3 |
+| D | 0 | 109 |
+| N | 0 | 33 |
+| P | 0 | 16 |
+| C-truth | 0 | 11 |
+
+The whole inventory now reads G 5,218, D 2,704, N 4,428, P 1,530, C-truth 205, X 759 (before: G 5,387,
+D 2,595, N 4,395, P 1,514, C-truth 194). Of TV14's 21 rows: D 12, N 6, P 2, G 1. Of the 22 keep-features
+rows: N 20, D 2.
+
+**Where the rows went.**
+- **D 109.** 73 §2.2 and 04 11-27 (R73): scx proves where curves can be and then traces; the pin's
+  marcher is not ported. That is the singular-direction table and the Dupin classification
+  (`adv_surface_intersector.rs`), every `surface_intersector/p1` to `p5` row on points, start and
+  through points, trace-back, closed-curve extensions, grazing boxes and boundary bounding planes (about
+  70), the singular splits (3), the fitted-UV-span certificates next to a pole (`sphere_span.rs`, 12:
+  scx's pcurves are the chart's exact inverse, 73 §4.7b), the default tolerance read from the surfaces'
+  sizes (4: scx takes the tolerance as an argument, 73 §4.11), the stepped drop (4: 75 SF1 drops in
+  closed form), the pin crate's `trace2d`, `taylor` and arc-folding internals (9), the Python-scorer
+  parity and pass-list rows (3), and 6 rows of C++ status plumbing (62). Two keep-features rows count
+  copies and snapshots (01 §1.3, 02-body-lazy-writes). Four rows wait for the ruling below (12538, 12540,
+  14409, 14410).
+- **N 33.** Tangent curves (7233, 12529, 12531, 13310, 13450, 12534): scx refuses a contact of order two
+  as `ssi_untraced` and above two as `ssi_singular`; answering them is 73 §26b.1 class B and SM12.
+  Keep features (20): every case calls `fillet_edges`, and `scx-blend` plans and builds nothing yet
+  (`lib.rs`, BL6 to BL8a). The overflow trim is BL16 and the ops front BL18 (80); **no BL row names keep
+  features** (WR-703: a boss or hole in a round's band stays), which is a planning gap. Law-curve
+  intersection (BL23, 2 rows), offset self-intersection (80 OF3a, 2 rows), a curve dropped across a
+  NURBS C0 knot line (the writer's fit, 63 §4.11), the algebraic form of a NURBS patch, and a critical
+  point on a cell corner (73 §26b.5, open).
+- **P 16, from the new tests below.** **C-truth 11:** `plane_sections.rs::sphere_sections` (3 rows:
+  the sphere's touch and circle), `scx-surface/tests/truth.rs::to_nurbs_is_on_the_quadric_and_keeps_uv`
+  (the patch is the surface), `invert.rs` and `nurbs_invert.rs` (the closest point, 2 rows),
+  `general/tests/field.rs::the_field_path_traces_the_sm0_truths` with `march.rs` (every traced point on
+  the zero set), `apart.rs::separated_pairs_are_proved_empty_where_the_truth_is_empty`,
+  `corpus/main.rs::verdicts_follow_the_truth`, `shared.rs` and `analytic/tests.rs` (patches on one
+  plane), and the corpus census for `y23_t6_ex4_tangential_point` (73 §18.4; the run is `#[ignore]`d and
+  needs `SCX_SSI_CORPUS`). TV12 had cited the wrong scx test for three of these (it named `coaxial.rs::
+  sphere_sphere` for plane-sphere rows); the right test is `plane_sections.rs::sphere_sections`.
+- **G 3.** 14377 and 14378 (the corpus files are well formed and their NURBS surfaces lie on their
+  truths): scx loads the corpus from `SCX_SSI_CORPUS`, and only the smoke subset checks the fit, so the
+  whole-corpus check is not run in CI. 12537 (a box and a sphere poking a hair through a face, closed
+  solid with exact volume over a gap table, #2412) is a Boolean case: TP-boolean's, and the downstream
+  evidence for the ruling.
+
+**Ports.** `crates/scx-ssi/tests/local.rs`, 16 tests, 15 run and 1 ignored (one ported row, 9816, is `a_curve_on_a_nurbs_surface_is_refused_by_name_not_fitted`). All assert closed forms,
+exact zeros, invariants or certificates; none copies a pin number. Added test time: about 2.6 s in
+debug under nextest (the saddle 1.7 s and the crossing line 0.7 s are the only slow ones).
+- `a_plane_through_a_spheres_centre_is_a_great_circle_and_through_the_poles_a_meridian`: radius `R`, on
+  both, whole turn; where the plane holds the poles `pcurve_of` names the pole it crosses (the caller
+  splits there), and each half lifts and stays on one meridian.
+- `a_tilted_plane_across_a_cylinders_seam_is_one_ellipse_and_its_pcurve_runs_on`: one ellipse over the
+  whole turn, its pcurve starts in the base turn, has no jump at the seam and lifts to the curve.
+- `planes_a_hair_apart_are_apart_or_coincident_by_the_tolerance`: at tolerances 1e-8 and 1e-6, a gap
+  under the coincidence is `Coincident`, past it `Empty`, both senses.
+- `a_thin_lens_is_a_touch_by_its_depth_and_a_circle_past_it` and
+  `two_spheres_overlapping_by_a_thin_lens_follow_the_same_rule`: a cap `depth` high on spheres of radius
+  1, 3 and 1000 and on two spheres overlapping by `depth`: one tangent point within the zone of both
+  while `depth <= zone`, else one circle of the closed-form radius, never shorter than the zone.
+- `a_graph_touching_a_plane_at_isolated_points_gives_those_points`: a paraboloid apex and the four
+  zeros of `(x^2 - 1)^2 + (y^2 - 1)^2`, touches only, at the exact zeros, both operand orders.
+- `two_contacts_a_few_tolerances_apart_are_not_lost`: a quartic sheet `z = (x^2 - a^2)^2 / 4a^2 + y^2`
+  has two exact contacts `2a = 5e-5` apart, with and without a C0 knot away from them. At `1e-11`, both
+  points to 1e-9; at `1e-6`, which the sheet stays within between them, one touch on both surfaces or
+  a typed `Unresolved`, never nothing.
+- `a_saddle_a_hair_off_its_plane_has_two_branches_and_no_node`, `an_isolated_contact_beside_a_crossing_curve_is_retained`,
+  `a_plane_across_a_paraboloid_is_one_loop_of_the_exact_radius`: two branches on `xy = -e` and no node
+  at the origin; the line `x = 0` across the sheet plus the touch at `(a, 0, 0)`; one closed
+  transversal branch of radius `r`, to its certificate.
+- `a_run_cut_by_the_budget_anywhere_ends_typed_and_the_whole_run_is_the_same_answer`: every cut of the
+  work (0, 1, 1/16 to 3/4, all but one unit) is a typed `Budget` error, a budget of the work or more is
+  the same answer bit for bit.
+- `a_loop_a_hair_deep_is_the_circle_of_the_exact_radius_or_left_to_the_general_method`,
+  `a_paraboloid_apex_a_hair_under_a_plane_is_a_loop_or_a_refusal`,
+  `spheres_apart_and_one_inside_the_other_meet_nowhere`, `a_curve_on_a_nurbs_surface_is_refused_by_name_not_fitted`.
+- `closed_forms_and_the_general_path_type_a_thin_cap_alike`: **ignored**, see below.
+
+**What the tests show (MEASURED, no library change).**
+1. *Two rules for one lens.* The closed forms type a cap by its depth (04 11-27, 63 SS4: a touch while
+   the lens is no deeper than the zone); the general path types a loop by whether it may be wider than
+   the tolerance (73 §20 decision 5, §26b class D: "a loop within the tolerance stays a touch", a loop
+   past it is traced even where the surfaces stay within the coincidence). One cap, 1.6e-9 deep on a
+   sphere of radius 3 at accuracy 1e-6, is one touch from `analytic::intersect` and one traced loop
+   about 1e-4 across from `general::intersect` with the plane as a NURBS (the pair of
+   `closed_forms_and_the_general_path_type_a_thin_cap_alike`, ignored for that reason). 73 §20 proposed
+   aligning them and §17 decision 5 held the depth rule; the proposal is still open. It is a
+   contradiction in scx, not a defect of either answer, so the test is ignored with its reason.
+2. *Contacts a few tolerances apart.* At a tolerance the sheet stays within between two contacts, scx
+   refuses (`ssi_unresolved`) where the pin answers two points; at a tolerance that tells them apart it
+   answers both, to 3e-14. The refusal is honest.
+3. *A loop at the rounding floor.* A plane 5e-15 under a unit sphere's pole cuts a circle 1e-7 across.
+   At tolerance 1e-15 the closed form answers `General` (the circle is within rounding of its extent's
+   edge, past the clip's `2^-50` precision), and the general method refuses with `ssi_unresolved`
+   whose `size` is the whole 100 mm plane, which names nothing. A smaller tolerance cannot be asked
+   usefully. Not fixed.
+4. *A loose certificate.* On the cap of observation 1 the branch's certificate bounds the distance to
+   the analytic sphere by 8.1e-3 where the points are within 1e-9 (the loop circles the sphere's pole,
+   where the chart is singular). Sound, 6 orders loose. Not fixed; for the SM owner.
+
+**Spot-check (15 random decisions, seed 1130, re-read by me).** Rows 6907, 7163, 7169, 7183, 7209, 7215,
+7218, 7232, 7236, 11584, 11585, 11594, 12525, 14335, 14381. All 15 stood. Looser than the rest: row 7236
+(the pin answers no direction for patches 1e-9 apart at a tolerance of 1e-6; scx calls such patches
+coincident, which is the same tolerance question as the ruling below, filed D), and rows 11584 and 11585
+(read as N on the call to `fillet_edges` alone; their closed forms, the block volume less the spandrel
+`(1 - pi/4) r^2` along the edge and the rim round's Pappus centroid, are the truths for BL16 and BL18).
+
+### Ruling proposal: how a thin lens is typed (83 §9 row 173)
+
+*For the coordinator to rule; nothing here changes the rule.*
+
+**The question.** Where two surfaces meet in a closed loop whose lens (the region between the two
+surfaces inside the loop) is no deeper than the tolerance, is the answer a circle or a touch? The pin's
+tests type a sphere-sphere or sphere-plane loop as a circle once its *radius* exceeds the tolerance
+(`issue_396_small_loops.rs`: radii 1e-3, 1e-4, 1e-5 at 1e-6 stay circles; 1e-7 is a touch). scx's
+`depth_rule` types it by the lens's *depth*: for a cap of height `h` on a sphere of radius `R` cut by a
+plane, `h = R - sqrt(R^2 - r^2)`, about `r^2 / 2R`; for two unit spheres the overlap, about `r^2`. The
+two agree below `r = tau` and disagree for `tau < r <= sqrt(2 R tau)`. At `R = 1` and `tau = 1e-6`
+the band is 1e-6 to 1.41e-3, a factor of 1,414; at `R = 1000` it reaches 4.5e-2. At `tau = 1e-6` and
+`R = 1`, a circle of radius 1e-3 has a lens 5e-7 deep: a circle to the pin, a touch to scx.
+
+**What each rule is, in each place (READ).**
+
+| where | rule | source |
+|---|---|---|
+| pin, surface level (`IntersectWithSphere`, `IntersectWithPlane`) | circle iff radius > tolerance | #396 part 1, WR-79 |
+| pin, face level (`FaceIntersect`) | touch where the cap lies within the merge tolerance (5e-6) | #2412: gaps 4e-6 and below touch, 1e-5 crosses |
+| pin, plane against a cylinder wall | two lines at the bare surface, one tangent line within the face's zone | WR-510 (#1525), #20390 |
+| pin `ssi` crate | no threshold: any proved loop is a loop, down to 5e-15 deep | 73 §2.2 item 5, §2.3 lesson 3 |
+| scx closed forms | touch iff the lens is no deeper than `coincident(res, acc_a, acc_b)` | 04 11-27 (SS4), 63 §5.8 |
+| scx general path | traced loop iff its radius may exceed the tolerance | 73 §20 decision 5, §26b |
+
+The pin itself has two rules for one lens, the surface's by width and the face's by depth, and the
+second exists because the first made invalid bodies (#2412 built volume 0 or an open body from a 10^3
+box and a radius-3 sphere through its face by a hair). scx has two as well, one per method, with one
+tolerance: `scx-boolean` passes the document's resolution and the faces' accuracies to both methods
+(`faceface.rs`), so the zone a lens is judged against is the Boolean's own.
+
+**The case for depth (the current rule).**
+1. *It is what the tolerance says.* 09 §3.1: two entities coincide when their distance is at most
+   `max(resolution, acc_a, acc_b)`. Distance between surfaces is the only quantity in that definition;
+   a loop's width is not. Over a lens no deeper than the tolerance the two surfaces are one surface by
+   the kernel's own predicate, so a circle bounding it bounds a region that is both a face of one
+   surface and coincident with the other. Nothing downstream can classify that region as in or out.
+2. *The Boolean needs it.* The pin arrived at the depth rule three times at face level (#2412, WR-510,
+   #20390) because the width rule alone built wrong bodies. With one rule at the intersector, and the
+   Boolean's zone passed in, scx needs no second rule at the face.
+3. *No sliver faces.* A circle whose lens is within the tolerance bounds a cap face of area `pi r^2`
+   and thickness at most `tau`: a sliver, wide laterally and nothing normally. The depth rule never
+   makes one.
+4. *No edge shorter than the tolerance.* A circle past the depth rule has `r > sqrt(2 R tau)`, which
+   is above `tau` whenever `R > tau / 2`. So scx never returns a circle the pin's rule would have
+   collapsed, and the converse does not hold. (`a_thin_lens_is_a_touch_by_its_depth_and_a_circle_past_it`
+   asserts the circumference exceeds the zone for every circle it gets.)
+5. *The answer is faithful as a pair of surfaces.* Replacing a lens no deeper than `tau` by a point moves
+   each surface by at most `tau` over the lens. A tolerant kernel promises exactly that.
+
+**The strongest counter-argument.** *The depth rule's answer is not within the tolerance of the exact
+intersection as a set, and every consumer but the Boolean reads it as one.* The exact answer is a
+circle of radius `r`; the touch is a point; the Hausdorff distance between them is `r`, up to 1.4e-3
+here and 4.5e-2 for a sphere of radius 1000 mm, thousands of tolerances. Faithfulness of the pair of
+surfaces (point 5 above) is a promise about the solid, and it holds; it is not a promise about the
+curve. A section view of a plane through a dome's cap, a projected curve, a drawn intersection or a
+`scx-bodyq` query reads the curve, and the depth rule hands it nothing where a 1 mm circle is plainly
+visible. The same rule collapses two contacts 50 tolerances apart whose sheet stays within the
+tolerance between them (`two_contacts_a_few_tolerances_apart_are_not_lost`: scx refuses at 1e-6 rather
+than answer two points). And scx's own `Coincident` answer shows the inconsistency: where a whole
+patch lies within the tolerance of another, scx returns the overlap *with its boundary*; for a lens
+that cannot be expressed as a polygon in both uv's, it returns a point, which discards the boundary of
+the region it has just called coincident. The pin's two levels are, on this reading, the right design:
+the surface answers exactly (width), and the face, which knows the zone it is building in, collapses
+by depth. scx merged them and gave the Boolean's rule to every caller. The ssi-corpus agrees with the
+width reading: its truth counts the loop, and 6 of its 113 cases (the two tiny sphere loops and four
+sunk-cylinder cases) fail at the corpus's own tolerance because of it (73 §16.3).
+
+**Weighing.** The counter is about consumers, not about the Boolean, and the repository has one
+consumer that matters today (the Boolean, through `faceface.rs`), which passes the same zone. Under
+the depth rule the Boolean is right and simple; under the width rule it would need the pin's second
+rule back, with the cost that sliver caps appear in the intersector's output and every consumer must
+collapse them. A non-Boolean consumer that reads the curve (sections, projection, drawing) is
+affected today only by the closed forms' collapse of lenses between `tau` and `sqrt(2 R tau)`. I did
+not run a Boolean on #2412's gap table (it is a `scx-boolean` test and the suite is long); that run is
+the experiment that would settle the Boolean side.
+
+**Recommendation (JUDGED).** Keep the depth rule in the closed forms (04 11-27 stands), and record the
+divergence from the pin as deliberate: rows 12538, 12540, 14409, 14410 are D under it. Then settle the two
+open items it leaves:
+1. *Align the general path.* Either its width test (73 §20 decision 5) gives way to the depth rule, or
+   the closed forms' rule is changed; leaving both is the one position nobody argued for. The ignored
+   test is the acceptance: when the rule is single, un-ignore it.
+2. *Give the curve readers the lens.* Option B: the intersector answers the exact circle with the lens's
+   proved depth in the answer (a new `Contact` or field on `IntersectionCurve`, the enum being
+   `non_exhaustive`), and the Boolean collapses by depth against its zone. That is the pin's two-level
+   design with the second level in one place, and it keeps sections and projections whole. It changes
+   `Intersection` and `scx-boolean`, so it is its own task, worth doing when a non-Boolean consumer
+   asks for the circle (scx-hlr's sections or scx-bodyq's projection are the first).
+Option C, adopting the pin's width rule at the intersector, is not recommended: it reintroduces #2412.
+
+**What would change this.** A Boolean run on #2412's gap table (box and sphere through a face by
+1e-11 to 1e-5, exact volume `1000 -+ 36 pi +- pi h^2 (9 - h) / 3`, seven faces, a closed valid solid)
+that passes with the width rule and no face-level collapse would remove point 2. A section or
+projection consumer in the application that needs lenses between `tau` and `sqrt(2 R tau)` would move
+the choice to option B.
+
+**Open (TP-ssi-local).**
+- The ruling above; 4 D rows flip if it goes to B or C.
+- Keep features has no BL row. When BL16 and BL18 land, port the 20 N rows against their closed forms
+  (block volume `24000 - 40 (1 - pi/4) r^2 +- 20 pi` for a boss or hole in the band, Pappus for the rim
+  round, volumes at accuracy 1e-7 against 1e-12 within the sum's rounding bound for 11589 and 11596).
+- Tangent curves of order two and more (6 N rows): 73 §26b class B and SM12.
+- G left: 14377 and 14378 (the corpus's own checks, outside CI), 12537 (TP-boolean).
+- The `ssi_unresolved` `size` of 100 mm on a tolerance at the precision floor, and the 8.1e-3
+  certificate on a tiny loop about a pole, are for the SM owner.
