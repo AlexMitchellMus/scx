@@ -203,7 +203,7 @@ fn a_non_convex_prism_offset_by_d_extends_every_corner() {
 }
 
 #[test]
-fn a_sphere_past_its_radius_collapses_and_out_grows_whole() {
+fn a_sphere_past_its_radius_collapses_and_grows_past_its_seam() {
     let m = scx_make::sphere(&plain(), mm(10.0), &doc()).unwrap();
     match off(&m.body, &[(m.faces.face, -10.0)]) {
         Err(OffsetError::Faces(OffsetFacesError::Face {
@@ -215,8 +215,13 @@ fn a_sphere_past_its_radius_collapses_and_out_grows_whole() {
             other.map(|r| r.report.work)
         ),
     }
-    // LO3s moves a sphere's seam and poles: the whole sphere grows to radius 12.
-    offset(&m.body, &[(m.faces.face, 2.0)], 4.0 / 3.0 * PI * 1728.0);
+    // The replacement moves a sphere's seam and poles since 78 `LO3s`: the ball grows to
+    // radius 12.
+    offset(
+        &m.body,
+        &[(m.faces.face, 2.0)],
+        4.0 / 3.0 * PI * 12.0 * 12.0 * 12.0,
+    );
 }
 
 #[test]

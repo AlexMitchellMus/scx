@@ -48,8 +48,8 @@ fn contract_with(b: &Brep, contacts: Contacts) -> Result<(), ContractError> {
     let doc = Document::with_resolution(b.resolution());
     let (settings, stop) = (Settings::new(), Stop::new());
     let mut scratch = Scratch::default();
-    let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    contract(b, &cx, contacts).map(|_| ())
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    contract(b, &mut cx, contacts).map(|_| ())
 }
 
 /// Two blocks meeting at one corner: that vertex is the one pinch, in two pieces; no other

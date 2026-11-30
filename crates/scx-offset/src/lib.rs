@@ -7,7 +7,9 @@
 //! procedural [`Definition::Offset`](scx_surface::Definition::Offset) (77 `PK2`) for every
 //! other surface, other blends included. A collapse is a typed refusal
 //! ([`OffsetSurfaceError::Collapses`], naming the [`Part`]). The executive that joins the
-//! offset faces (`OF3a`'s `offset_faces` with its `Join`) builds on this step.
+//! offset faces (`OF3a`'s `offset_faces` with its `Join`) builds on this step, and `OF5` builds
+//! the shell, the thicken and the sheet offset on the executive ([`shell`], [`thicken`],
+//! [`offset_sheet`]), a wall that does not fit being [`OffsetError::WallTooThin`].
 //!
 //! The `OF7` fronts: [`offset_sheets`], the faces of a body copied out at a distance and
 //! stitched where they meet (the pin's `offset_surface`), and [`certified_offset_net`], the
@@ -21,10 +23,13 @@ mod outline;
 mod planar;
 mod reach;
 mod sheets;
+mod shell;
 mod surface;
+mod thicken;
 
 pub use error::{
-    JoinWhy, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported, Part,
+    JoinWhy, OffsetDefect, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported,
+    Part, SheetWhy, ShellWhy,
 };
 pub use faces::{FaceOffset, offset_surfaces};
 pub use join::{Join, Offset, offset_faces};
@@ -33,4 +38,6 @@ pub use outline::{OutlineTouch, outline_touch};
 pub use sheets::{
     DefectCause, EdgeImage, OffsetSheets, OffsetSheetsError, SheetFace, offset_sheets,
 };
+pub use shell::{Shelled, offset_sheet, shell};
 pub use surface::{Route, SurfaceOffset, offset_surface};
+pub use thicken::{Thicken, Thickened, thicken};

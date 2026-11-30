@@ -4,9 +4,12 @@
 
 use core::fmt;
 
-use scx_brep::{EdgeId, FaceId};
+use scx_brep::{
+    EdgeId, FaceId, FinishCause, LineageError, PcurveWriteError, TableFull, TransformError,
+};
 use scx_local::LocalError;
 use scx_num::error::ErrorKind;
+use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_surface::OffsetError as SurfaceOffsetError;
 
@@ -247,6 +250,73 @@ pub enum OffsetUnsupported {
         /// The faces where it was found, in id order.
         faces: Vec<FaceId>,
     },
+    /// The shell cannot be built this way yet ([`crate::shell`], research 80 `OF5`).
+    Shell(ShellWhy),
+    /// The sheet cannot be thickened or offset this way yet ([`crate::thicken`],
+    /// [`crate::offset_sheet`]).
+    Sheet(SheetWhy),
+}
+
+/// Why a shell is not built ([`OffsetUnsupported::Shell`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ShellWhy {
+    /// Two open faces share an edge: the rim is not one face with a hole.
+    OpenFacesMeet {
+        /// The edge they share.
+        edge: EdgeId,
+    },
+    /// The open face's rim is not one face with one new hole: the offset of the open face
+    /// keeps several loops (the open face had a hole, so the rim splits), or the face that
+    /// takes the rim's outer loop has more than one.
+    RimSplits {
+        /// The open face.
+        face: FaceId,
+    },
+    /// The body's faces bound more than one pair of shells (a body already hollow, or
+    /// several solids).
+    Shells,
+}
+
+/// Why a sheet is not thickened or offset ([`OffsetUnsupported::Sheet`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SheetWhy {
+    /// The sheet has this many faces: only a sheet of one face is built (the joins between
+    /// a sheet's faces are `OF3a`'s open half).
+    Faces {
+        /// The count.
+        count: usize,
+    },
+    /// The face is not on a plane.
+    NotPlane {
+        /// The face.
+        face: FaceId,
+    },
+    /// The edge is not a line or a circle, or the face uses it twice.
+    Edge {
+        /// The edge.
+        edge: EdgeId,
+    },
+}
+
+/// A stage the shell or thicken builds through refused what it was given: the
+/// operation's own defect, not the caller's.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum OffsetDefect {
+    /// The result did not finish.
+    Finish(FinishCause),
+    /// A face's exact pcurves could not be written.
+    Pcurve(PcurveWriteError),
+    /// A table ran out of ids.
+    Table(TableFull),
+    /// A lineage the operation declared was refused.
+    Lineage(LineageError),
+    /// The sheet could not be moved.
+    Transform(TransformError),
+    /// A curve or surface of the result could not be made.
+    Geometry,
 }
 
 /// Why faces of a body have no offset ([`crate::offset_faces`]).
@@ -281,6 +351,31 @@ pub enum OffsetError {
     Local(LocalError),
     /// The stop flag was set.
     Stopped,
+    /// The wall asked does not fit ([`crate::shell`]): `room` is the largest wall that
+    /// does. `face` is the face whose offset collapses first, or `None` where the offsets
+    /// of the faces miss each other as a whole (a convex body of planes, read by the reach).
+    WallTooThin {
+        /// The face, where one face decides.
+        face: Option<FaceId>,
+        /// The largest wall the body has room for.
+        room: Length,
+        /// The wall asked.
+        asked: Length,
+    },
+    /// A thickness is not finite, or not above the resolution where it must be.
+    Thickness {
+        /// The value, millimetres.
+        value: f64,
+    },
+    /// The body is not one solid: a shell or a solid's offset needs every face between the
+    /// solid and the void.
+    NotSolid,
+    /// The body is not a sheet: [`crate::thicken`] takes a body with no solid region.
+    NotSheet,
+    /// Every face of the body is asked open: nothing is left to offset.
+    AllOpen,
+    /// The operation's own defect ([`OffsetDefect`]).
+    Defect(OffsetDefect),
 }
 
 impl OffsetError {
@@ -288,9 +383,16 @@ impl OffsetError {
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
-            Self::NoFaces | Self::OtherDocument | Self::Collapses { .. } | Self::NoSolid => {
-                ErrorKind::Refused
-            }
+            Self::NoFaces
+            | Self::OtherDocument
+            | Self::Collapses { .. }
+            | Self::WallTooThin { .. }
+            | Self::Thickness { .. }
+            | Self::NotSolid
+            | Self::NotSheet
+            | Self::AllOpen
+            | Self::NoSolid => ErrorKind::Refused,
+            Self::Defect(_) => ErrorKind::Defect,
             Self::Faces(e) => e.kind(),
             Self::Unsupported(_) => ErrorKind::Unsupported,
             Self::Exhausted => ErrorKind::Exhausted,
@@ -313,6 +415,14 @@ impl OffsetError {
             Self::Unsupported(OffsetUnsupported::TopologyChanges { .. }) => {
                 "offset_unsupported_topology_change"
             }
+            Self::Unsupported(OffsetUnsupported::Shell(_)) => "offset_unsupported_shell",
+            Self::Unsupported(OffsetUnsupported::Sheet(_)) => "offset_unsupported_sheet",
+            Self::WallTooThin { .. } => "offset_wall_too_thin",
+            Self::Thickness { .. } => "offset_thickness",
+            Self::NotSolid => "offset_not_solid",
+            Self::NotSheet => "offset_not_sheet",
+            Self::AllOpen => "offset_all_open",
+            Self::Defect(_) => "offset_defect",
             Self::Exhausted => "offset_exhausted",
             Self::Local(_) => "offset_local",
             Self::Stopped => "offset_stopped",
@@ -334,6 +444,17 @@ impl fmt::Display for OffsetError {
             Self::Exhausted => f.write_str("the budget ran out deciding the offset's reach"),
             Self::Local(_) => f.write_str("the faces could not be put on their offsets"),
             Self::Stopped => f.write_str("stopped"),
+            Self::WallTooThin { face, room, asked } => write!(
+                f,
+                "a wall of {} does not fit (face {face:?}): the room is {}",
+                asked.mm(),
+                room.mm()
+            ),
+            Self::Thickness { value } => write!(f, "thickness {value} is not usable"),
+            Self::NotSolid => f.write_str("the body is not one solid"),
+            Self::NotSheet => f.write_str("the body is not a sheet"),
+            Self::AllOpen => f.write_str("every face is asked open"),
+            Self::Defect(d) => write!(f, "the result could not be built: {d:?}"),
         }
     }
 }
