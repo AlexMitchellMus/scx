@@ -4151,7 +4151,7 @@ stops the whole.
 5. *The fit is a request (04 Q5).* It is passed to the proof only. Faceted keeps its
    resolution-wide coincidence test. Cones, spheres and tori are left to ME6q (04 Q6).
 
-**Work counts** (server-side, optimized test profile, one thread, throwaway `Instant` timers
+**Work counts** (optimized test profile, tests run serially, throwaway `Instant` timers
 in `reconstruct`, not committed):
 
 | Case | Triangles | Form | Recognise + prove | Sources |
