@@ -21,11 +21,20 @@
 //!   hole (inward), or takes the offset's loop as its outer loop and turns its own into the
 //!   hole (outward).
 //!
-//! Otherwise (open faces that meet, a cylinder's side, a dome, a body of planes the offset
-//! built afresh) the rim is not one face gaining one hole, and the shell is the Boolean of the
+//! A rim is also written directly where the open face is a cap (one seam, one pole, one
+//! circle) and its offset is a cap on the same surface and pole inside it: the rim is the
+//! band between the two circles (research 74 §94, `CO14b`), as for a dome opened at its top.
+//!
+//! Otherwise (open faces that meet, a body of planes the offset built afresh, a direct write
+//! the gate refuses as `TopologyChanges`) the shell is the Boolean of the
 //! body and its offset (research 74 §93, `CO14`): the body less the cavity inward, the grown
 //! body less the body outward, each open face the offset kept stated as lying on its offset.
 //! Walls that just meet leave a flat cavity, a set of no volume: the shell is the body.
+//!
+//! **Topology changes** (research 74 §94, `CO13`). Where the offset itself refuses with
+//! `TopologyChanges` or `ConePastApex`, an inward shell of a revolved or prism body that is
+//! the intersection of its faces' sides is built from its plane section (`regions`): the body
+//! less the closed faces' offset sides, by the Boolean. Anything else keeps the refusal.
 //!
 //! The result passes the executive's gate (no loops crossing on a plane face, no two faces
 //! passing through each other), so a cavity reaching through the outside is
@@ -44,16 +53,21 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_boolean::{BooleanOp, Fact, Incidences, boolean_given};
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{
-    Brep, Changes, Draft, EdgeGeom, EdgeId, EdgeUse, Entity, FaceId, FaceRecord, Fin, LoopRecord,
-    Origin, RegionId, ShellId, ShellRecord, VertexId,
+    Brep, Changes, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceRecord, Fin,
+    LoopRecord, Origin, RegionId, ShellId, ShellRecord, UseGeom, VertexId,
 };
+use scx_local::{LocalError, LocalRefusal, ReplaceRefusal};
+use scx_num::extent1d::Extent1d;
+use scx_num::frame::Sense;
 use scx_num::units::Length;
+use scx_num::vector2d::Point2;
 
 use crate::error::{
     JoinWhy, OffsetDefect, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported,
     ShellWhy,
 };
 use crate::join::{Join, Offset, gate, offset_faces};
+use crate::regions::by_regions;
 
 /// The result kind of [`shell`]: nothing is skipped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -176,30 +190,66 @@ pub fn shell(
                 Report::empty(0),
             ));
         }
+        // The offsets change the topology (a wall sealing below an opening, a cone past
+        // its apex): a body that is the intersection of its faces' sides is shelled in one
+        // plane (research 74 §94, `CO13`); any other keeps the refusal.
+        Err(e) if reshapes(&e) => {
+            return match by_regions(body, &opened, t, cx)? {
+                Some(done) => Ok(done),
+                None => Err(wall(e, thickness)),
+            };
+        }
         Err(e) => return Err(wall(e, thickness)),
     };
     let work = other.report.work;
-    if !direct(body, &other, &opened) {
+    let Some(rims) = direct(body, &other, &opened, t < 0.0) else {
         return by_boolean(body, &other, &opened, t, work, cx);
-    }
+    };
     let mut draft = body.edit();
     if t < 0.0 {
-        inward(&mut draft, body, &other.body, &opened, pair)?;
+        inward(&mut draft, body, &other.body, &rims, pair)?;
     } else {
-        outward(&mut draft, body, &other.body, &opened, pair)?;
+        outward(&mut draft, body, &other.body, &rims, pair)?;
     }
     let (made, changes) = draft
         .finish(cx.doc)
         .map_err(|un| OffsetError::Defect(OffsetDefect::Finish(un.cause)))?;
-    gate(&made, cx)?;
-    Ok(Done::new(made, changes, Report::empty(work)))
+    match gate(&made, cx) {
+        Ok(()) => Ok(Done::new(made, changes, Report::empty(work))),
+        // The cavity's wall reaches past an open face (an L-block open at its step): the
+        // direct write's faces pass through each other, and the Boolean is the shell's
+        // definition (research 74 §94).
+        Err(OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { .. })) => {
+            by_boolean(body, &other, &opened, t, work, cx)
+        }
+        Err(e) => Err(e),
+    }
 }
 
-/// Whether the direct writer takes the open faces: no two share an edge, and each is one
-/// loop with no seam or pole on the same surface as its offset's face, itself
-/// one loop; and the offset kept the body's faces. Otherwise the rim is not one face gaining
-/// one hole, and the shell is the Boolean ([`by_boolean`]).
-fn direct(body: &Brep, other: &Done<Offset>, opened: &BTreeSet<FaceId>) -> bool {
+/// How the direct writer makes an open face its rim.
+#[derive(Debug, Clone)]
+enum Rim {
+    /// A plain face (one loop, no seam or pole): it gains the other body's loop as a hole.
+    Hole,
+    /// A cap on a surface closed in `u`, which the other body's cap on the same surface and
+    /// pole lies inside: the rim is the band between their circles ([`Band`]).
+    Band(Band),
+}
+
+/// The direct writer's open faces, each with how it becomes its rim.
+type Rims = BTreeMap<FaceId, Rim>;
+
+/// Which open faces the direct writer takes, and how; `None` when the shell is the Boolean
+/// ([`by_boolean`]). It takes them when no two share an edge, the offset kept the body's faces,
+/// and each lies on the same surface as its offset's face with both plain (one loop, no seam
+/// or pole: [`Rim::Hole`]), or both caps of one seam and pole, the inner inside the outer
+/// ([`Rim::Band`], research 74 §94, `CO14b`).
+fn direct(
+    body: &Brep,
+    other: &Done<Offset>,
+    opened: &BTreeSet<FaceId>,
+    inward: bool,
+) -> Option<Rims> {
     let kept = |f: FaceId| {
         let ch = &other.changes.faces;
         ch.split_of(f).is_none() && ch.removed.binary_search(&f).is_err()
@@ -207,31 +257,246 @@ fn direct(body: &Brep, other: &Done<Offset>, opened: &BTreeSet<FaceId>) -> bool 
     // The writer copies the offset in by the body's ids: every face kept (a body of planes
     // offset by winding number is built afresh).
     if !body.faces().all(|f| kept(f.id())) {
-        return false;
+        return None;
     }
     let other = &other.body;
-    opened.iter().all(|&o| {
-        let (Some(own), Some(top)) = (body.face(o), other.face(o)) else {
-            return false;
-        };
+    let mut rims = Rims::new();
+    for &o in opened {
+        let (own, top) = (body.face(o)?, other.face(o)?);
         // One loop, with no pole and no seam (an edge the face meets on both sides): the
         // other's loop as a hole would cut the pole off, or cross the seam.
         let plain = |f: &scx_brep::Face<'_>| {
             f.record().loops.len() == 1
                 && f.uses().all(|u| {
                     let e = u.edge();
-                    !matches!(e.shape(), scx_brep::EdgeShape::Collapsed)
+                    !matches!(e.shape(), EdgeShape::Collapsed)
                         && e.fins().filter(|x| x.face == f.id()).count() < 2
                 })
         };
-        own.surface() == top.surface()
-            && plain(&own)
-            && plain(&top)
-            && own.uses().all(|u| {
-                !u.edge()
-                    .fins()
-                    .any(|f| f.face != o && opened.contains(&f.face))
-            })
+        let alone = own.uses().all(|u| {
+            !u.edge()
+                .fins()
+                .any(|f| f.face != o && opened.contains(&f.face))
+        });
+        if own.surface() != top.surface() || !alone {
+            return None;
+        }
+        let rim = if plain(&own) && plain(&top) {
+            Rim::Hole
+        } else {
+            // The band is the outer cap less the inner: the body's face less the cavity's
+            // inward, the grown face less the body's outward.
+            let (outer, inner) = if inward {
+                ((body, o), (other, o))
+            } else {
+                ((other, o), (body, o))
+            };
+            Rim::Band(band(outer, inner)?)
+        };
+        rims.insert(o, rim);
+    }
+    Some(rims)
+}
+
+/// A cap on a surface closed in `u`: a face of one loop of four uses, its seam twice (once
+/// each way, at the two ends of `u`'s period), a pole, and a circle (a closed edge, straight
+/// in uv at one `v`) running once round. In uv it is a rectangle, one side the pole.
+#[derive(Debug, Clone, Copy)]
+struct Cap {
+    /// The positions in the loop of the pole's and the circle's uses.
+    pole: usize,
+    circle: usize,
+    /// The seam.
+    seam: EdgeId,
+    /// The `v` of the pole and of the circle.
+    pole_v: f64,
+    circle_v: f64,
+}
+
+/// A use's ends in uv, in the loop's direction.
+fn uv_ends(u: &EdgeUse) -> (Point2, Point2) {
+    match &u.geom {
+        UseGeom::Point(q) => (*q, *q),
+        UseGeom::Pcurve { curve, interval } => {
+            let (a, b) = (curve.point(interval.min()), curve.point(interval.max()));
+            if u.sense == Sense::Forward {
+                (a, b)
+            } else {
+                (b, a)
+            }
+        }
+    }
+}
+
+/// Whether two uv numbers are the same, to a relative `1e-12`.
+fn same(a: f64, b: f64) -> bool {
+    (a - b).abs() <= 1e-12 * (1.0 + a.abs().max(b.abs()))
+}
+
+/// Whether a use's image is straight in uv along one `v` (`along_v` false: its `v` is fixed)
+/// or one `u` (`along_v` true: its `u` is fixed).
+fn straight(u: &EdgeUse, along_v: bool) -> bool {
+    let line = match &u.geom {
+        UseGeom::Point(_) => true,
+        UseGeom::Pcurve { curve, .. } => {
+            matches!(
+                curve,
+                scx_curve::Curve2::Line(_) | scx_curve::Curve2::AngleLine(_)
+            )
+        }
+    };
+    let (a, b) = uv_ends(u);
+    line && if along_v {
+        same(a.x, b.x)
+    } else {
+        same(a.y, b.y)
+    }
+}
+
+/// `face` of `body` read as a [`Cap`], when it is one.
+fn cap(body: &Brep, face: FaceId) -> Option<Cap> {
+    let f = body.face(face)?;
+    let [l] = f.record().loops.as_slice() else {
+        return None;
+    };
+    let [u0, u1, u2, u3] = l.uses.as_slice() else {
+        return None;
+    };
+    let uses = [u0, u1, u2, u3];
+    let at = |k: usize| uses.get(k % 4).copied();
+    let s = (0..2).find(|&i| {
+        at(i)
+            .zip(at(i + 2))
+            .is_some_and(|(a, b)| a.edge == b.edge && a.sense != b.sense)
+    })?;
+    let (ends_a, ends_b) = ((s + 1) % 4, (s + 3) % 4);
+    let kind = |k: usize| {
+        at(k)
+            .and_then(|u| body.edge(u.edge))
+            .map(scx_brep::Edge::shape)
+    };
+    let (pole, circle) = match (kind(ends_a)?, kind(ends_b)?) {
+        (EdgeShape::Collapsed, EdgeShape::Curve { .. }) => (ends_a, ends_b),
+        (EdgeShape::Curve { .. }, EdgeShape::Collapsed) => (ends_b, ends_a),
+        _ => return None,
+    };
+    let (seam_use, other_use, pole_use, circle_use) = (at(s)?, at(s + 2)?, at(pole)?, at(circle)?);
+    let seam = body.edge(seam_use.edge)?;
+    let circle_edge = body.edge(circle_use.edge)?;
+    let [c0, c1] = circle_edge.ends();
+    // The seam is met only by this face, twice; the pole only once; the circle is closed.
+    let only =
+        |e: scx_brep::Edge<'_>, n: usize| e.fins().len() == n && e.fins().all(|x| x.face == face);
+    if !only(seam, 2) || !only(body.edge(pole_use.edge)?, 1) || c0 != c1 {
+        return None;
+    }
+    // A rectangle in uv: the seam's uses along one `u` each, the pole and circle along one
+    // `v`, each use ending where the next starts.
+    let closed = uses
+        .iter()
+        .zip(uses.iter().cycle().skip(1))
+        .all(|(this, next)| {
+            let (_, end) = uv_ends(this);
+            let (start, _) = uv_ends(next);
+            same(end.x, start.x) && same(end.y, start.y)
+        });
+    let sides = straight(seam_use, true)
+        && straight(other_use, true)
+        && straight(pole_use, false)
+        && straight(circle_use, false);
+    let (s_u, other_u) = (uv_ends(seam_use).0.x, uv_ends(other_use).0.x);
+    if !closed || !sides || same(s_u, other_u) {
+        return None;
+    }
+    Some(Cap {
+        pole,
+        circle,
+        seam: seam.id(),
+        pole_v: uv_ends(pole_use).0.y,
+        circle_v: uv_ends(circle_use).0.y,
+    })
+}
+
+/// The band an outer cap less an inner one leaves, on one surface: the outer's loop with its
+/// pole's use replaced by the inner's circle run backwards, and the seam's uses narrowed to
+/// run between the two circles.
+#[derive(Debug, Clone)]
+struct Band {
+    /// The outer and inner caps.
+    outer: Cap,
+    inner: Cap,
+    /// The narrowed seam: the outer seam's curve over this interval.
+    interval: Extent1d,
+    /// Whether the inner circle's vertex is at the interval's start (else the outer's is).
+    inner_first: bool,
+}
+
+/// The band of `outer` less `inner` (each a body and face on one surface, checked by the
+/// caller), when both are caps of the same seam and pole and the inner circle lies strictly
+/// between the outer circle and the pole: on the outer seam's curve, within the resolution.
+fn band(outer: (&Brep, FaceId), inner: (&Brep, FaceId)) -> Option<Band> {
+    let (a, b) = (cap(outer.0, outer.1)?, cap(inner.0, inner.1)?);
+    let (lo, hi) = if a.circle_v < a.pole_v {
+        (a.circle_v, a.pole_v)
+    } else {
+        (a.pole_v, a.circle_v)
+    };
+    if !same(a.pole_v, b.pole_v)
+        || b.circle_v <= lo
+        || b.circle_v >= hi
+        || same(b.circle_v, a.circle_v)
+    {
+        return None;
+    }
+    let seam = outer.0.edge(a.seam)?;
+    let EdgeShape::Curve { curve, interval } = seam.shape() else {
+        return None;
+    };
+    let face = outer.0.face(outer.1)?;
+    let circle_use = face.record().loops.first()?.uses.get(a.circle)?;
+    let pole_use = face.record().loops.first()?.uses.get(a.pole)?;
+    let circle_vertex = outer.0.edge(circle_use.edge)?.ends()[0];
+    let pole_vertex = outer.0.edge(pole_use.edge)?.ends()[0];
+    // The outer seam runs from its circle's vertex to its pole.
+    let [s0, s1] = seam.ends();
+    let circle_at_start = match (
+        s0 == circle_vertex,
+        s1 == pole_vertex,
+        s0 == pole_vertex,
+        s1 == circle_vertex,
+    ) {
+        (true, true, _, _) => true,
+        (_, _, true, true) => false,
+        _ => return None,
+    };
+    let b_face = inner.0.face(inner.1)?;
+    let b_circle = b_face.record().loops.first()?.uses.get(b.circle)?;
+    let b_vertex = inner.0.vertex(inner.0.edge(b_circle.edge)?.ends()[0])?;
+    let b_pole = inner
+        .0
+        .edge(b_face.record().loops.first()?.uses.get(b.pole)?.edge)?;
+    let zone = outer.0.resolution().zone();
+    let pole_point = outer.0.vertex(pole_vertex)?.point();
+    if (inner.0.vertex(b_pole.ends()[0])?.point() - pole_point).length() > zone.mm() {
+        return None;
+    }
+    let scx_curve::Inversion::Inside(foot) = curve.invert(b_vertex.point(), Some(interval)).ok()?
+    else {
+        return None;
+    };
+    if !foot.is_on(zone) || foot.at <= interval.min() || foot.at >= interval.max() {
+        return None;
+    }
+    let (start, end) = if circle_at_start {
+        (interval.min(), foot.at)
+    } else {
+        (foot.at, interval.max())
+    };
+    Some(Band {
+        outer: a,
+        inner: b,
+        interval: Extent1d::new(start, end)?,
+        inner_first: !circle_at_start,
     })
 }
 
@@ -269,6 +534,17 @@ fn by_boolean(
         done.changes,
         Report::empty(work.saturating_add(done.report.work)),
     ))
+}
+
+/// Whether the offset's refusal is a change of topology the plane reading may settle.
+fn reshapes(e: &OffsetError) -> bool {
+    matches!(
+        e,
+        OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { .. })
+            | OffsetError::Local(LocalError::Refused(LocalRefusal::Replace(
+                ReplaceRefusal::ConePastApex { .. }
+            )))
+    )
 }
 
 /// The offset's refusal as the shell's: a collapse is the wall's room.
@@ -317,15 +593,15 @@ fn lining(draft: &mut Draft, pair: Pair, closed: bool) -> Result<(ShellId, Shell
 }
 
 /// The inward shell: `cavity` copied in, turned to face the material, and each open face
-/// given the cavity's loop on it as a hole.
+/// given the cavity's loop on it as a hole, or cut to its band.
 fn inward(
     draft: &mut Draft,
     body: &Brep,
     cavity: &Brep,
-    opened: &BTreeSet<FaceId>,
+    rims: &Rims,
     pair: Pair,
 ) -> Result<(), OffsetError> {
-    let (material, hollow) = lining(draft, pair, opened.is_empty())?;
+    let (material, hollow) = lining(draft, pair, rims.is_empty())?;
     // The cavity's old void side faces the wall's material now; its solid side the hollow.
     let turn = Turn {
         void: material,
@@ -334,14 +610,20 @@ fn inward(
     let faces: Vec<FaceId> = cavity
         .faces()
         .map(scx_brep::Face::id)
-        .filter(|f| !opened.contains(f))
+        .filter(|f| !rims.contains_key(f))
         .collect();
     let edges = copy_in(draft, body, cavity, &faces, &[], turn)?;
-    for &o in opened {
-        let (Some(rim), Some(top)) = (body.face(o), cavity.face(o)) else {
+    for (&o, rim) in rims {
+        let (Some(rim_face), Some(top)) = (body.face(o), cavity.face(o)) else {
             continue;
         };
-        if rim.surface() != top.surface() || top.record().loops.len() != 1 {
+        if let Rim::Band(band) = rim {
+            let own = |e: EdgeId| Some(e);
+            let copied = |e: EdgeId| edges.get(&e).copied();
+            write_band(draft, o, band, (body, &own), (cavity, &copied), band.outer)?;
+            continue;
+        }
+        if rim_face.surface() != top.surface() || top.record().loops.len() != 1 {
             return Err(OffsetError::Unsupported(OffsetUnsupported::Shell(
                 ShellWhy::RimSplits { face: o },
             )));
@@ -361,19 +643,134 @@ fn inward(
     Ok(())
 }
 
+/// An edge map into the draft: the body's own edges map to themselves, a copied body's to
+/// their copies.
+type Ids<'m> = &'m dyn Fn(EdgeId) -> Option<EdgeId>;
+
+/// Writes `band` into the open face `o`: its loop is the outer cap's, the pole's use replaced
+/// by the inner circle's run backwards and the seam's uses narrowed to the band; the face's
+/// seam (the body's, `own.seam`) takes the outer seam's curve over the band and ends at the
+/// two circles' vertices; the body's pole edge and vertex go. `outer` and `inner` are each a
+/// body and its edges' ids in the draft; `own` is the body's own cap of `o`.
+fn write_band(
+    draft: &mut Draft,
+    o: FaceId,
+    band: &Band,
+    outer: (&Brep, Ids<'_>),
+    inner: (&Brep, Ids<'_>),
+    own: Cap,
+) -> Result<(), OffsetError> {
+    let bad = || OffsetError::Defect(OffsetDefect::Geometry);
+    let a_loop = outer
+        .0
+        .face(o)
+        .and_then(|f| f.record().loops.first().cloned())
+        .ok_or_else(bad)?;
+    let b_circle = inner
+        .0
+        .face(o)
+        .and_then(|f| {
+            f.record()
+                .loops
+                .first()?
+                .uses
+                .get(band.inner.circle)
+                .cloned()
+        })
+        .ok_or_else(bad)?;
+    let mapped = |u: &EdgeUse, ids: Ids<'_>| -> Result<EdgeUse, OffsetError> {
+        let mut c = EdgeUse::new(ids(u.edge).ok_or_else(bad)?, u.sense, u.geom.clone());
+        c.bound.clone_from(&u.bound);
+        Ok(c)
+    };
+    let mut uses = Vec::with_capacity(4);
+    for (k, u) in a_loop.uses.iter().enumerate() {
+        uses.push(if k == band.outer.pole {
+            let c = mapped(&b_circle, inner.1)?;
+            let mut r = EdgeUse::new(c.edge, c.sense.reversed(), c.geom);
+            r.bound = c.bound;
+            r
+        } else if u.edge == band.outer.seam {
+            let geom = match &u.geom {
+                UseGeom::Pcurve { curve, .. } => UseGeom::Pcurve {
+                    curve: curve.clone(),
+                    interval: band.interval,
+                },
+                UseGeom::Point(_) => return Err(bad()),
+            };
+            let mut c = EdgeUse::new(own.seam, u.sense, geom);
+            c.bound.clone_from(&u.bound);
+            c
+        } else {
+            mapped(u, outer.1)?
+        });
+    }
+    let r = LoopRecord::new(uses);
+    // The seam's new geometry: the outer seam's curve over the band, between the circles.
+    let seam = outer.0.edge(band.outer.seam).ok_or_else(bad)?;
+    let circle_of = |l: &LoopRecord, k: usize| l.uses.get(k).map(|u| u.edge);
+    let a_circle = circle_of(&a_loop, band.outer.circle)
+        .and_then(outer.1)
+        .and_then(|e| draft.edge(e))
+        .map(|e| e.ends()[0])
+        .ok_or_else(bad)?;
+    let b_vertex = inner.1(b_circle.edge)
+        .and_then(|e| draft.edge(e))
+        .map(|e| e.ends()[0])
+        .ok_or_else(bad)?;
+    let EdgeShape::Curve { curve, .. } = seam.shape() else {
+        return Err(bad());
+    };
+    let shape = EdgeShape::Curve {
+        curve: curve.clone(),
+        interval: band.interval,
+    };
+    let ends = if band.inner_first {
+        [b_vertex, a_circle]
+    } else {
+        [a_circle, b_vertex]
+    };
+    let accuracy = seam.geometry().accuracy.clone();
+    // The face's old fins go; the body's pole edge and vertex with them.
+    let old: Vec<LoopRecord> = draft
+        .face(o)
+        .map(|f| f.record().loops.clone())
+        .ok_or_else(bad)?;
+    let pole = old
+        .first()
+        .and_then(|l| l.uses.get(own.pole))
+        .map(|u| u.edge)
+        .ok_or_else(bad)?;
+    for u in old.iter().flat_map(|l| &l.uses) {
+        if let Some(adj) = draft.adjacency_mut(u.edge) {
+            adj.fins.retain(|f| f.face != o);
+        }
+    }
+    let pole_vertex = draft.edge(pole).map(|e| e.ends()[0]).ok_or_else(bad)?;
+    draft.remove_edge(pole);
+    draft.remove_vertex(pole_vertex);
+    let geom = draft.edge_mut(own.seam).ok_or_else(bad)?;
+    geom.shape = shape;
+    geom.ends = ends;
+    geom.accuracy = accuracy;
+    add_fins(draft, o, &r);
+    draft.face_mut(o).ok_or_else(bad)?.loops = vec![r];
+    Ok(())
+}
+
 /// The outward shell: `grown` copied in as the outside, the body's faces turned round to
 /// line the cavity, and each open face given the grown face's loop as its outer loop and its
-/// own loop, reversed, as the hole.
+/// own loop, reversed, as the hole, or cut to its band.
 fn outward(
     draft: &mut Draft,
     body: &Brep,
     grown: &Brep,
-    opened: &BTreeSet<FaceId>,
+    rims: &Rims,
     pair: Pair,
 ) -> Result<(), OffsetError> {
-    let (material, hollow) = lining(draft, pair, opened.is_empty())?;
+    let (material, hollow) = lining(draft, pair, rims.is_empty())?;
     for face in body.faces() {
-        if opened.contains(&face.id()) {
+        if rims.contains_key(&face.id()) {
             continue;
         }
         let rec = draft
@@ -390,14 +787,31 @@ fn outward(
     let faces: Vec<FaceId> = grown
         .faces()
         .map(scx_brep::Face::id)
-        .filter(|f| !opened.contains(f))
+        .filter(|f| !rims.contains_key(f))
         .collect();
-    let rims: Vec<FaceId> = opened.iter().copied().collect();
-    let edges = copy_in(draft, body, grown, &faces, &rims, turn)?;
-    for &o in opened {
+    let holes: Vec<FaceId> = rims
+        .iter()
+        .filter(|(_, r)| matches!(r, Rim::Hole))
+        .map(|(&o, _)| o)
+        .collect();
+    let edges = copy_in(draft, body, grown, &faces, &holes, turn)?;
+    for (&o, rim) in rims {
         let (Some(own), Some(top)) = (body.face(o), grown.face(o)) else {
             continue;
         };
+        if let Rim::Band(band) = rim {
+            let copied = |e: EdgeId| edges.get(&e).copied();
+            let own_ids = |e: EdgeId| Some(e);
+            write_band(
+                draft,
+                o,
+                band,
+                (grown, &copied),
+                (body, &own_ids),
+                band.inner,
+            )?;
+            continue;
+        }
         if own.surface() != top.surface()
             || own.record().loops.len() != 1
             || top.record().loops.len() != 1
