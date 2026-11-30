@@ -6854,3 +6854,92 @@ bbench (brep-bench fd392175, `--no-pin fillet chamfer`, release), before and aft
 **Sources.** Piegl and Tiller, *The NURBS Book* §2.2, §5.2 (continuity across knots); de Boor, *A Practical Guide to Splines* (truncated powers); Patrikalakis and Maekawa §5.8 (marching with a pinned parameter); the pin as reference only. The permissive kernels in 60 and 66 were not read: the open questions are certificate questions the texts settle.
 
 **Open.** The crossing itself (Decision 2), 7 calls: the pinned station on the line, one-sided homes and probe, the sliver's bound, and `C0` joints in `rail_curve`/`faces`.
+
+## BL52a as built (11-30)
+
+**Outcome: named refusal, no code.** The row asked for a setback chamfer station system with no 1/θ term, proved regular at the tangent end, so that `14283-chamfer-tangent-bore-edges#3` builds to truth. The analysis below shows two things. First, no regular held-setback system exists at that end: the held chamfer degenerates long before the end. Second, the case's truth is not a held-setback chamfer at all. 14283 therefore stays `unsupported` with its present refusal (`trace_tangent_end`). Building it to truth needs a coordinator decision on the chamfer's definition (see the proposed ruling) and then BL52b's endgame. No code changed, so the t_fillets, t_blend_replay, bbench chamfer and work-count rows are unchanged by construction and were not run.
+
+### The case
+
+- **Geometry.** The bore is the cylinder x² + y² = 625. The cut is a torus with major radius 50 and minor radius 25, centred at (−50, 0, 0) with its axis along y. Edges 17 and 18 are x = 25 cos α, y = 25 sin α, z = sqrt(−200x) for α in [π/2, π]. They run from (−25, 0, 70.71) down to V = (0, ±25, 0) on the floor z = 0.
+- **The tangency is degenerate.** The cylinder and the torus are tangent along the whole circle z = 0, so the contact is degenerate, not transversal: the gap between the two faces goes as z² times a smooth factor. The dihedral defect φ between the face normals along the edge falls as z²:
+  - 1.91 rad at the top;
+  - 0.58 at z = 39;
+  - 0.12 at z = 17.7;
+  - 0.031 at z = 8.9.
+- **What the truth is.** The case JSON gives the volume 740832.7227191 (abs tolerance 0.03) and the removed volume 272.7938832, described as "symmetric offset wedges". The topology is 10 faces, 24 edges and 15 vertices, which means the rails meet at V.
+  - Our own mesh integration (signed tetrahedra) of the **fixed-offsets** chamfer reproduces this. The offsets are measured once, at the edge's arc-length middle (α = 1.93627, wedge 141.56°, offset r = tan(a/2) = 2.86850). That gives a removed volume of 136.3817 per edge, converged to about 2e-4, against the truth's 136.3969.
+  - The gap is consistent with where the middle is read. dV/dr ≈ 92, so the gap equals Δr ≈ 1.7e-4. Spline length 87.134 against arc length 87.139 accounts for it.
+  - This is the pin's `prepare_chamfers_along` (two_offsets.rs): "with fixed offsets on a curved face, the sizes hold where the wedge was measured". The offsets' contact curves converge at V, which matches the truth's topology.
+- **A held-setback chamfer is a different body.** With setbacks held at 1 and 1 (BL17c), the removed volume is about 24.6 per edge. The feet stay at least the setback away from the edge and cannot meet at V.
+
+### Analysis: the feet form, and where it loses rank
+
+The held-setback station (`SizeAt::Setbacks`) solves for r1 = (d2 + d1 q)/s and r2 = (d1 + d2 q)/s, where q = m1·m2 and s = sqrt(1 − q²). The 1/s term is the 1/θ term the row names. Multiplying through by s gives the **feet form**, which has no division:
+
+- (p2 − p1)·m1 = d2 s
+- (p1 − p2)·m2 = d1 s
+- (p2 − p1)·(m1 × m2) = 0 (the feet and the normals are coplanar)
+- the station plane equation
+
+With unsigned s, the form is not C¹ at s = 0. With signed s = (m1 × m2)·T it is smooth.
+
+**It is still not regular at the end.** At s = 0 we have m1 = ±m2, so:
+
+- the first two equations become the same equation;
+- the coplanarity equation vanishes identically.
+
+The Jacobian loses rank 2 at the end. No Krawczyk box around the end point contracts, so the regularity the row asked for cannot be proved, because it does not hold.
+
+### Numbers: what held setbacks do on this edge
+
+Newton continuation of the signed-s feet form, from the middle towards V (scratch script, not committed):
+
+| z | s | \|p1 − E\| | \|p2 − E\| |
+|---|---|---|---|
+| 33 | 0.34 | ~1 | ~1 |
+| 16.6 | 0.036 | 1.02 | |
+| 13 | 0.0059 | 1.64 | |
+| 10 | 0.001 | 4.0 | |
+| 3 | 1e-5 | 10.9 | |
+| 1.8 | 1.9e-6 | 12.09 | 11.98 |
+| 0.014 | 4.0e-12 | 13.87 | 13.74 |
+
+- The residual stays at round-off (≤ 4e-14) all the way down. So this is the solve's true root, not a Newton failure: the held feet **run away from the edge**, to nearly 14 setbacks away.
+- A circle model explains it. On circles of radius R, the chord of setback d enters the opposite face once φ < 2d/R, which is about 0.08 rad here (z ≈ 13).
+- So the held chamfer leaves the wedge from about z ≈ 13–15 onward. This contradicts BL17c decision 3 ("No fold check for held setbacks ... the chamfer cannot leave the wedge"), which holds only for planar supports.
+
+### Decisions (proposed rulings)
+
+1. **Refuse; land no feet-form system.**
+   - For: the brief requires a proof of regularity and forbids wrong bodies. The proof fails (the rank drops by 2 at s = 0), and even a regular held system would build a body about 5.5 times smaller in removed volume than the truth.
+   - Against: the feet form is still a cleaner station system than the 1/s form for held chamfers away from the end. It could land on its own merit.
+   - Adversarial check: "a blow-up chart (divide out s, or use (s, t) polar coordinates) would make it regular". A blow-up regularises the parameterisation, but the limit it reaches is the held body, which here runs off the edge by 14 setbacks. It cannot reach this case's truth, so it does not serve the row.
+   - The feet form is left for a design row of its own, if wanted.
+2. **14283's truth is the fixed-offsets chamfer, and that needs a coordinator ruling.** Building it means measuring the chamfer once, at the middle, as the pin does and as the case's own method describes. That reverses BL17c (held setbacks) for at least this family of chamfers.
+   - For: the truth says so, and the mesh check agrees to 1.7e-4 in r. Fixed offsets are a round with a known ball (radius r, offset supports), so they inherit OF1/BL4 machinery and are well defined at every station.
+   - Against: on curved supports, fixed offsets drift from the stated sizes away from the middle, which is why BL17c chose held setbacks. Other rows that build today under held setbacks may move.
+   - Adversarial check: are other varying-wedge chamfer truths fixed-offset too? `2893-chamfer-two-distances-elliptical-rim` is: its JSON measures one wedge (86.43°) and gives the offsets 1.9415 and 0.8772. Today it is `failed`. `4332-two-distance-chamfer-of-spline-rim` is invariants-only (built, no volume truth). So the truths lean towards fixed offsets, and the ruling should cover the family, not one case.
+3. **Even with fixed offsets, 14283 needs BL52b's endgame.** The offsets' ball centre curve is the intersection of the cylinder of radius 25 + 2.87 with the torus tube of radius 25 + 2.87. That has the same degenerate tangency along z = 0, so the round station system's end needs the same treatment as BL52b's (blow-up or limit end).
+
+### Sources
+
+- The pin: `two_offsets.rs` (`prepare_chamfers_along`, fixed offsets at the middle) and `setback_station.rs` (unbuilt, refused).
+- The case JSONs: 14283, 2893-elliptical-rim and 4332.
+- 80 BL17c as built and 80 BL52+BL46 as built; 04's BL17c ruling.
+- Literature on numerical continuation at singular endpoints: endgames, deflation and blow-up of rank-deficient roots (Sommese–Wampler, *The Numerical Solution of Systems of Polynomials*, ch. 10; Allgower–Georg, *Introduction to Numerical Continuation Methods*, on turning points and bifurcation).
+- Hoschek–Lasser on rolling-ball and chordal blends, for the definitions of held setbacks and constant chord.
+
+### Checks
+
+- No code changed.
+- Docs only: doc 80 (this section) and 05 (the row clause).
+- t_fillets, t_blend_replay, bbench chamfer, the work counts and nextest: not run, because nothing compiled changed.
+- `14283-chamfer-tangent-bore-edges#3` stays `unsupported`.
+
+### Open
+
+- **Coordinator: definition ruling.** Use fixed offsets measured at the middle for chamfers on curved supports whose truth says "offset wedges" (14283, 2893-elliptical). This is a partial BL17c reversal.
+- **BL52b:** the round tangent-end endgame (needed by 14283 under fixed offsets).
+- **Held-setback fold check:** BL17c decision 3 is wrong on curved supports. A held chamfer can leave the wedge (here from z ≈ 13). Add a check that refuses when a foot leaves its face's wedge side, or when s falls below a tolerance-scaled bound. Until then, a held chamfer on curved tangent-ending supports may build a wrong body instead of refusing. In 14283 the tangent_end refusal fires first, so nothing wrong is built today.
+- **Optional:** the feet form as a division-free held-setback station away from the ends (a design row of its own).
