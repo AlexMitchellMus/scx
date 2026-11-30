@@ -1,0 +1,113 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="820" height="560" viewBox="0 0 820 560" role="img" aria-label="scx crates by layer">
+<title>scx crates by layer</title>
+<text x="16" y="28" font-family="ui-sans-serif, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="17" font-weight="600" fill="#1f2733">The 37 library crates, by layer</text>
+<text x="16" y="46" font-family="ui-sans-serif, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" fill="#5b6675">Each crate depends only on crates in lower rows. Names drop the scx- prefix.</text>
+<line x1="16" y1="494" x2="804" y2="494" stroke="#d0d7de" stroke-width="1"/>
+<text x="22" y="481" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#5b6675">L0</text>
+<rect x="64.0" y="462" width="42.8" height="26" rx="6" fill="#dbe9ff" stroke="#3d6fd1" stroke-width="1.2"/>
+<text x="85.4" y="479.5" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#1f2733">num</text>
+<line x1="16" y1="454" x2="804" y2="454" stroke="#d0d7de" stroke-width="1"/>
+<text x="22" y="441" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#5b6675">L1</text>
+<rect x="64.0" y="422" width="58.0" height="26" rx="6" fill="#dbe9ff" stroke="#3d6fd1" stroke-width="1.2"/>
+<text x="93.0" y="439.5" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#1f2733">nurbs</text>
+<rect x="130.0" y="422" width="42.8" height="26" rx="6" fill="#e3f5f7" stroke="#16808d" stroke-width="1.2"/>
+<text x="151.4" y="439.5" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#1f2733">p21</text>
+<rect x="180.8" y="422" width="50.4" height="26" rx="6" fill="#dbe9ff" stroke="#3d6fd1" stroke-width="1.2"/>
+<text x="206.0" y="439.5" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#1f2733">algo</text>
+<rect x="239.2" y="422" width="65.6" height="26" rx="6" fill="#e6f4ea" stroke="#2f8a4a" stroke-width="1.2"/>
+<text x="272.0" y="439.5" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#1f2733">sketch</text>
+<line x1="16" y1="414" x2="804" y2="414" stroke="#d0d7de" stroke-width="1"/>
+<text x="22" y="401" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#5b6675">L2</text>
+<rect x="64.0" y="382" width="118.8" height="26" rx="6" fill="#dbe9ff" stroke="#3d6fd1" stroke-width="1.2"/>
+<text x="123.4" y="399.5" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#1f2733">nurbs-surface</text>
+<rect x="190.8" y="382" width="58.0" height="26" rx="6" fill="#dbe9ff" stroke="#3d6fd1" stroke-width="1.2"/>
+<text x="219.8" y="399.5" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#1f2733">curve</text>
+<line x1="16" y1="374" x2="804" y2="374" stroke="#d0d7de" stroke-width="1"/>
+<text x="22" y="361" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#5b6675">L3</text>
+<rect x="64.0" y="342" width="65.6" height="26" rx="6" fill="#dbe9ff" stroke="#3d6fd1" stroke-width="1.2"/>
+<text x="96.8" y="359.5" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#1f2733">planar</text>
+<rect x="137.6" y="342" width="73.2" height="26" rx="6" fill="#dbe9ff" stroke="#3d6fd1" stroke-width="1.2"/>
+<text x="174.2" y="359.5" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#1f2733">surface</text>
+<line x1="16" y1="334" x2="804" y2="334" stroke="#d0d7de" stroke-width="1"/>
+<text x="22" y="321" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#5b6675">L4</text>
+<rect x="64.0" y="302" width="96.0" height="26" rx="6" fill="#e6f4ea" stroke="#2f8a4a" stroke-width="1.2"/>
+<text x="112.0" y="319.5" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#1f2733">sheetmetal</text>
+<rect x="168.0" y="302" width="58.0" height="26" rx="6" fill="#e6f4ea" stroke="#2f8a4a" stroke-width="1.2"/>
+<text x="197.0" y="319.5" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#1f2733">teeth</text>
+<rect x="234.0" y="302" width="42.8" height="26" rx="6" fill="#e6f4ea" stroke="#2f8a4a" stroke-width="1.2"/>
+<text x="255.4" y="319.5" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#1f2733">dxf</text>
+<rect x="284.8" y="302" width="42.8" height="26" rx="6" fill="#dbe9ff" stroke="#3d6fd1" stroke-width="1.2"/>
+<text x="306.2" y="319.5" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#1f2733">ssi</text>
+<rect x="335.6" y="302" width="50.4" height="26" rx="6" fill="#efe6ff" stroke="#7a52c7" stroke-width="1.2"/>
+<text x="360.8" y="319.5" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#1f2733">brep</text>
+<line x1="16" y1="294" x2="804" y2="294" stroke="#d0d7de" stroke-width="1"/>
+<text x="22" y="281" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#5b6675">L5</text>
+<rect x="64.0" y="262" width="65.6" height="26" rx="6" fill="#efe6ff" stroke="#7a52c7" stroke-width="1.2"/>
+<text x="96.8" y="279.5" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#1f2733">record</text>
+<rect x="137.6" y="262" width="50.4" height="26" rx="6" fill="#efe6ff" stroke="#7a52c7" stroke-width="1.2"/>
+<text x="162.8" y="279.5" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#1f2733">tess</text>
+<rect x="196.0" y="262" width="58.0" height="26" rx="6" fill="#efe6ff" stroke="#7a52c7" stroke-width="1.2"/>
+<text x="225.0" y="279.5" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#1f2733">bodyq</text>
+<rect x="262.0" y="262" width="65.6" height="26" rx="6" fill="#fff0dc" stroke="#c46d12" stroke-width="1.2"/>
+<text x="294.8" y="279.5" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#1f2733">deform</text>
+<line x1="16" y1="254" x2="804" y2="254" stroke="#d0d7de" stroke-width="1"/>
+<text x="22" y="241" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#5b6675">L6</text>
+<rect x="64.0" y="222" width="50.4" height="26" rx="6" fill="#efe6ff" stroke="#7a52c7" stroke-width="1.2"/>
+<text x="89.2" y="239.5" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#1f2733">mass</text>
+<rect x="122.4" y="222" width="42.8" height="26" rx="6" fill="#efe6ff" stroke="#7a52c7" stroke-width="1.2"/>
+<text x="143.8" y="239.5" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#1f2733">hlr</text>
+<rect x="173.2" y="222" width="58.0" height="26" rx="6" fill="#efe6ff" stroke="#7a52c7" stroke-width="1.2"/>
+<text x="202.2" y="239.5" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#1f2733">fates</text>
+<line x1="16" y1="214" x2="804" y2="214" stroke="#d0d7de" stroke-width="1"/>
+<text x="22" y="201" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#5b6675">L7</text>
+<rect x="64.0" y="182" width="58.0" height="26" rx="6" fill="#efe6ff" stroke="#7a52c7" stroke-width="1.2"/>
+<text x="93.0" y="199.5" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#1f2733">check</text>
+<rect x="130.0" y="182" width="73.2" height="26" rx="6" fill="#fff0dc" stroke="#c46d12" stroke-width="1.2"/>
+<text x="166.6" y="199.5" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#1f2733">boolean</text>
+<rect x="211.2" y="182" width="65.6" height="26" rx="6" fill="#efe6ff" stroke="#7a52c7" stroke-width="1.2"/>
+<text x="244.0" y="199.5" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#1f2733">stitch</text>
+<line x1="16" y1="174" x2="804" y2="174" stroke="#d0d7de" stroke-width="1"/>
+<text x="22" y="161" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#5b6675">L8</text>
+<rect x="64.0" y="142" width="50.4" height="26" rx="6" fill="#fff0dc" stroke="#c46d12" stroke-width="1.2"/>
+<text x="89.2" y="159.5" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#1f2733">make</text>
+<rect x="122.4" y="142" width="50.4" height="26" rx="6" fill="#e3f5f7" stroke="#16808d" stroke-width="1.2"/>
+<text x="147.6" y="159.5" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#1f2733">step</text>
+<rect x="180.8" y="142" width="88.4" height="26" rx="6" fill="#e3f5f7" stroke="#16808d" stroke-width="1.2"/>
+<text x="225.0" y="159.5" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#1f2733">import-sc</text>
+<line x1="16" y1="134" x2="804" y2="134" stroke="#d0d7de" stroke-width="1"/>
+<text x="22" y="121" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#5b6675">L9</text>
+<rect x="64.0" y="102" width="65.6" height="26" rx="6" fill="#fff0dc" stroke="#c46d12" stroke-width="1.2"/>
+<text x="96.8" y="119.5" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#1f2733">repair</text>
+<rect x="137.6" y="102" width="58.0" height="26" rx="6" fill="#fff0dc" stroke="#c46d12" stroke-width="1.2"/>
+<text x="166.6" y="119.5" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#1f2733">local</text>
+<rect x="203.6" y="102" width="50.4" height="26" rx="6" fill="#fff0dc" stroke="#c46d12" stroke-width="1.2"/>
+<text x="228.8" y="119.5" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#1f2733">mesh</text>
+<rect x="262.0" y="102" width="58.0" height="26" rx="6" fill="#fff0dc" stroke="#c46d12" stroke-width="1.2"/>
+<text x="291.0" y="119.5" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#1f2733">taper</text>
+<rect x="328.0" y="102" width="58.0" height="26" rx="6" fill="#fff0dc" stroke="#c46d12" stroke-width="1.2"/>
+<text x="357.0" y="119.5" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#1f2733">blend</text>
+<rect x="394.0" y="102" width="65.6" height="26" rx="6" fill="#fde7ef" stroke="#b8406b" stroke-width="1.2"/>
+<text x="426.8" y="119.5" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#1f2733">frames</text>
+<rect x="467.6" y="102" width="80.8" height="26" rx="6" fill="#fde7ef" stroke="#b8406b" stroke-width="1.2"/>
+<text x="508.0" y="119.5" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#1f2733">features</text>
+<rect x="556.4" y="102" width="50.4" height="26" rx="6" fill="#fde7ef" stroke="#b8406b" stroke-width="1.2"/>
+<text x="581.6" y="119.5" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#1f2733">weld</text>
+<rect x="614.8" y="102" width="58.0" height="26" rx="6" fill="#e3f5f7" stroke="#16808d" stroke-width="1.2"/>
+<text x="643.8" y="119.5" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#1f2733">cadir</text>
+<line x1="16" y1="94" x2="804" y2="94" stroke="#d0d7de" stroke-width="1"/>
+<text x="22" y="81" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#5b6675">L10</text>
+<rect x="64.0" y="62" width="65.6" height="26" rx="6" fill="#fff0dc" stroke="#c46d12" stroke-width="1.2"/>
+<text x="96.8" y="79.5" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#1f2733">offset</text>
+<rect x="16" y="506" width="14" height="14" rx="3" fill="#dbe9ff" stroke="#3d6fd1" stroke-width="1.2"/>
+<text x="36" y="518" font-family="ui-sans-serif, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" fill="#1f2733">geometry</text>
+<rect x="118.0" y="506" width="14" height="14" rx="3" fill="#e6f4ea" stroke="#2f8a4a" stroke-width="1.2"/>
+<text x="138.0" y="518" font-family="ui-sans-serif, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" fill="#1f2733">2-D and sketch</text>
+<rect x="262.0" y="506" width="14" height="14" rx="3" fill="#efe6ff" stroke="#7a52c7" stroke-width="1.2"/>
+<text x="282.0" y="518" font-family="ui-sans-serif, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" fill="#1f2733">body, reads, checks</text>
+<rect x="441.0" y="506" width="14" height="14" rx="3" fill="#fff0dc" stroke="#c46d12" stroke-width="1.2"/>
+<text x="461.0" y="518" font-family="ui-sans-serif, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" fill="#1f2733">operations</text>
+<rect x="557.0" y="506" width="14" height="14" rx="3" fill="#e3f5f7" stroke="#16808d" stroke-width="1.2"/>
+<text x="577.0" y="518" font-family="ui-sans-serif, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" fill="#1f2733">exchange</text>
+<rect x="659.0" y="506" width="14" height="14" rx="3" fill="#fde7ef" stroke="#b8406b" stroke-width="1.2"/>
+<text x="679.0" y="518" font-family="ui-sans-serif, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" fill="#1f2733">features and helpers</text>
+</svg>
