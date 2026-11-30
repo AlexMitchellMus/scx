@@ -1,0 +1,715 @@
+// Written for solidcorex. Apache-2.0.
+//! The plan (row `BL8a`; research 80 §4.5): a read of `&Brep` that says, before anything is
+//! built, which chains the asked edges form, how each is traced, where its rails leave their
+//! faces, and what happens at every vertex a blend reaches. It is the only step of a blend
+//! that may say no; it holds no session state and writes nothing.
+//!
+//! | pin (`fillet_executive/`) | here |
+//! |---|---|
+//! | `filleted_vertices`: vertices in the order the solvers load, `create_fillet_corners_*` in that order | [`Plan::corners`]: each vertex once, in the order the chains reach it |
+//! | `process_smooth_edge_sequences` / `collect_tangent_edge_sequence`: walk back, then on, through the corners' tangent solvers | the chains: asked edges linked where exactly two meet, tangentially, of one convexity and one ask's size and section; walked back from the first asked edge, then on |
+//! | `FilletCorner::create_noting_roll_overs`: a switch on the edge uses at a vertex, `Option<FilletCorner>` with `None` for "not implemented" | [`CornerKind`]: the event read from the vertex's geometry, total; which builder takes it is row `BL9`'s `classify` |
+//! | `overflow_first`, `OVERFLOW_GOES_FIRST`: rounds that overflow built first on a copy | [`Overflow`]: each rail that leaves its face away from its corner, from the `Leave` records; the build order is row `BL16`'s |
+//!
+//! **Chains.** An asked edge is linked to another at a vertex where they are the only asked
+//! edges, run on into each other without turning ([`crate::Chain::new`]'s test), are of one
+//! convexity and were asked with the same size and section. Nothing is propagated to edges not
+//! asked: the app's tangent-chain query is row `BL18`'s. A chain starts at the first asked edge
+//! (in the order of the asks, then of each ask's edges) not yet in a chain, walked back to its
+//! start and then on; chains are in that order.
+//!
+//! **Convexity** of an edge is the knife-edge rule's side of each face ([`crate::sides`], at
+//! the edge's middle) against the side of that face its material is on: convex where the ball
+//! lies in the material on both faces, concave where it lies in it on neither.
+//!
+//! **Corners.** At each vertex an asked edge ends, `n` asked edges meet (a closed edge once)
+//! among others not asked:
+//!
+//! - `n = 1`, the edge closed: the chain closes on itself, a [`CornerKind::Join`].
+//! - `n = 1`, open: an [`CornerKind::End`]: [`EndKind::AtSmooth`] where the edge runs on
+//!   without turning into an edge not asked of its convexity (a fact of the body, so first),
+//!   else [`EndKind::RunsOut`] where a rail runs out there, else [`EndKind::OnEndFace`].
+//! - `n = 2`: linked, a [`CornerKind::Join`]; of opposite convexity, [`CornerKind::Mixed`]; of
+//!   one convexity running on into each other but asked with different sizes or sections,
+//!   [`JoinKind::Unequal`]; else a [`CornerKind::Turn`].
+//! - `n >= 3`: a [`CornerKind::Meet`], with the convexity they share if they do.
+//!
+//! A join is [`JoinKind::Plain`] where every edge not asked there is smooth (its faces
+//! continue each other), and [`JoinKind::Cliff`] where one is sharp.
+//!
+//! **Overflow.** A rail that leaves its face onto a face that does not hold the vertex at that
+//! end of its edge leaves before its corner: an [`Overflow::Leaves`]. A rail whose first foot
+//! is off its face ([`TraceError::StartsOutside`]) is an [`Overflow::Off`], and its chain has
+//! no trace. A run whose leaves cannot be certified (a rail meeting its face's boundary
+//! without a clean crossing, as across a smooth edge) is an [`Overflow::Unsettled`].
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use scx_brep::{Brep, EdgeId, FaceId, FaceSide, VertexId};
+use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
+use scx_num::units::Length;
+use scx_surface::blend::{Section, Side};
+
+use crate::chain::runs_on;
+use crate::{Chain, Leave, Trace, TraceEnd, TraceError, leaves, sides, trace};
+
+use crate::error::PlanError;
+
+/// Edges to blend with one constant-size round.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BlendAsk {
+    /// The edges, in any order.
+    pub edges: Vec<EdgeId>,
+    /// The ball's radius.
+    pub radius: Length,
+    /// The cross-section.
+    pub section: Section,
+}
+
+/// Whether an edge's faces meet at less (convex) or more (concave) than 180 degrees inside
+/// the material.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Bend {
+    /// The ball lies in the material: the round takes material away.
+    Convex,
+    /// The ball lies outside it: the round adds material.
+    Concave,
+}
+
+/// How a chain ends at a vertex.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum EndKind {
+    /// On the faces across the vertex (the pin's Nx1 corner).
+    OnEndFace,
+    /// A rail runs out of its reach there (WR-609; the pin's degenerate corner).
+    RunsOut,
+    /// The edge runs on without turning into `edge`, not asked, of its convexity (the pin's
+    /// `end_at_smooth_vertex`).
+    AtSmooth {
+        /// The edge run on into.
+        edge: EdgeId,
+    },
+}
+
+/// How two rounds of one convexity meet tangentially.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum JoinKind {
+    /// Every edge not asked at the vertex is smooth: one section is shared.
+    Plain,
+    /// An edge not asked at the vertex is sharp: the shared section ends on a cliff.
+    Cliff,
+    /// The edges run on into each other, but were asked with different sizes or sections:
+    /// two chains, not linked.
+    Unequal,
+}
+
+/// What happens at a vertex an asked edge ends at (the module docs).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CornerKind {
+    /// One chain ends.
+    End(EndKind),
+    /// Two rounds of one convexity run on into each other.
+    Join(JoinKind),
+    /// Two rounds of one convexity meet at an angle.
+    Turn,
+    /// A convex and a concave round meet.
+    Mixed,
+    /// Three or more rounds meet.
+    Meet {
+        /// Their convexity, where they share one.
+        bend: Option<Bend>,
+    },
+}
+
+/// The event at one vertex.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Corner {
+    vertex: VertexId,
+    kind: CornerKind,
+    blended: Vec<EdgeId>,
+    others: Vec<EdgeId>,
+}
+
+impl Corner {
+    /// The vertex.
+    #[must_use]
+    pub const fn vertex(&self) -> VertexId {
+        self.vertex
+    }
+
+    /// The event.
+    #[must_use]
+    pub const fn kind(&self) -> CornerKind {
+        self.kind
+    }
+
+    /// The asked edges that end at the vertex, in the order they were asked.
+    #[must_use]
+    pub fn blended(&self) -> &[EdgeId] {
+        &self.blended
+    }
+
+    /// The vertex's other edges, in the body's order.
+    #[must_use]
+    pub fn others(&self) -> &[EdgeId] {
+        &self.others
+    }
+}
+
+/// A round that leaves its face before its corner.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum Overflow {
+    /// Rail [`Leave::rail`] of the chain's run `run` leaves its face onto [`Leave::onto`],
+    /// which does not hold the vertex at that end of the run's edge.
+    Leaves {
+        /// The chain's index in [`Plan::chains`].
+        chain: usize,
+        /// The run's index in the chain's trace.
+        run: usize,
+        /// Where the rail leaves.
+        leave: Leave,
+    },
+    /// The rail on `face` has its first foot at `edge`'s middle off the face: the round is
+    /// wider than the face all across there.
+    Off {
+        /// The chain's index in [`Plan::chains`].
+        chain: usize,
+        /// The edge.
+        edge: EdgeId,
+        /// The face.
+        face: FaceId,
+    },
+    /// The leaves of the chain's run `run` could not be certified: a rail meets its face's
+    /// boundary without a clean crossing ([`TraceError::NoCrossing`] or
+    /// [`TraceError::Grazing`]), as where a rail runs across a smooth edge onto a tangent
+    /// face. The run's leaves are left empty; settling it is the overflow rows' work.
+    Unsettled {
+        /// The chain's index in [`Plan::chains`].
+        chain: usize,
+        /// The run's index in the chain's trace.
+        run: usize,
+        /// Why the leaves were not certified.
+        cause: TraceError,
+    },
+}
+
+/// One chain of the plan: the asked edges in order, the ask they came from, their convexity,
+/// and the trace with its leaves.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Planned {
+    chain: Chain,
+    ask: usize,
+    bend: Bend,
+    trace: Option<Trace>,
+    leaves: Vec<Vec<Leave>>,
+}
+
+impl Planned {
+    /// The chain.
+    #[must_use]
+    pub const fn chain(&self) -> &Chain {
+        &self.chain
+    }
+
+    /// The index of the ask its edges came from.
+    #[must_use]
+    pub const fn ask(&self) -> usize {
+        self.ask
+    }
+
+    /// The convexity of its edges.
+    #[must_use]
+    pub const fn bend(&self) -> Bend {
+        self.bend
+    }
+
+    /// The trace; none where the round is off a face from the start ([`Overflow::Off`]).
+    #[must_use]
+    pub const fn trace(&self) -> Option<&Trace> {
+        self.trace.as_ref()
+    }
+
+    /// Where each run's rails leave their faces, one list per run of the trace.
+    #[must_use]
+    pub fn leaves(&self) -> &[Vec<Leave>] {
+        &self.leaves
+    }
+}
+
+/// The plan of a blend (the module docs).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Plan {
+    chains: Vec<Planned>,
+    corners: Vec<Corner>,
+    overflows: Vec<Overflow>,
+}
+
+impl Plan {
+    /// The chains, in the order of their first asked edge.
+    #[must_use]
+    pub fn chains(&self) -> &[Planned] {
+        &self.chains
+    }
+
+    /// The corners, each vertex once, in the order the chains reach them.
+    #[must_use]
+    pub fn corners(&self) -> &[Corner] {
+        &self.corners
+    }
+
+    /// The corner at `vertex`, if an asked edge ends there.
+    #[must_use]
+    pub fn corner(&self, vertex: VertexId) -> Option<&Corner> {
+        self.corners.iter().find(|c| c.vertex == vertex)
+    }
+
+    /// The overflows, in chain order and then run order.
+    #[must_use]
+    pub fn overflows(&self) -> &[Overflow] {
+        &self.overflows
+    }
+}
+
+/// An edge not asked at a corner: smooth (its faces continue each other, or it is a seam of
+/// one face) or sharp with a convexity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Character {
+    Smooth,
+    Sharp(Bend),
+}
+
+/// The plan of blending `asks` on `body`, each chain traced to `tolerance` (the module docs).
+/// Each work unit is one edge read, or the trace's and the intersector's.
+///
+/// # Errors
+///
+/// [`PlanError::NoEdges`] for an ask with no edges, [`PlanError::Twice`] for an edge asked
+/// twice, [`PlanError::NoBend`] for an asked edge whose ball lies in the material on one face
+/// only, [`PlanError::Read`] where an edge at a corner is not read, [`PlanError::Trace`] where a
+/// chain is not formed, traced or left (other than off its face from the start), the budget's
+/// and the stop's.
+pub fn plan(
+    body: &Brep,
+    asks: &[BlendAsk],
+    tolerance: Length,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Plan, PlanError> {
+    // The asked edges in first-appearance order, each with its ask and convexity.
+    let mut order = Vec::new();
+    let mut ask_of = BTreeMap::new();
+    for (i, ask) in asks.iter().enumerate() {
+        if ask.edges.is_empty() {
+            return Err(PlanError::NoEdges { ask: i });
+        }
+        for &e in &ask.edges {
+            if ask_of.insert(e, i).is_some() {
+                return Err(PlanError::Twice { edge: e });
+            }
+            order.push(e);
+        }
+    }
+    let mut bend_of = BTreeMap::new();
+    for &e in &order {
+        stop.check()?;
+        let ask = ask_of.get(&e).copied().unwrap_or(0);
+        let radius = asks.get(ask).map_or(0.0, |a| a.radius.mm());
+        let Character::Sharp(bend) = character(body, e, radius, budget, stop)? else {
+            return Err(PlanError::Read {
+                edge: e,
+                cause: TraceError::Smooth { edge: e },
+            });
+        };
+        bend_of.insert(e, bend);
+    }
+
+    // The asked edges at each vertex, in first-appearance order, a closed edge once.
+    let mut at: BTreeMap<VertexId, Vec<EdgeId>> = BTreeMap::new();
+    for &e in &order {
+        for v in ends(body, e)? {
+            let list = at.entry(v).or_default();
+            if !list.contains(&e) {
+                list.push(e);
+            }
+        }
+    }
+
+    // Links: two asked edges, the only ones at the vertex, open, of one convexity and one
+    // ask's size and section, running on into each other.
+    let same_ask = |a: EdgeId, b: EdgeId| {
+        let (Some(&i), Some(&j)) = (ask_of.get(&a), ask_of.get(&b)) else {
+            return false;
+        };
+        match (asks.get(i), asks.get(j)) {
+            (Some(x), Some(y)) => x.radius == y.radius && x.section == y.section,
+            _ => false,
+        }
+    };
+    let mut links: BTreeMap<VertexId, [EdgeId; 2]> = BTreeMap::new();
+    for (&v, list) in &at {
+        let &[a, b] = list.as_slice() else {
+            continue;
+        };
+        if is_closed(body, a)? || is_closed(body, b)? {
+            continue;
+        }
+        if bend_of.get(&a) == bend_of.get(&b)
+            && same_ask(a, b)
+            && runs_on(body, a, b, v).map_err(|cause| PlanError::Read { edge: a, cause })?
+        {
+            links.insert(v, [a, b]);
+        }
+    }
+    let partner = |v: VertexId, e: EdgeId| -> Option<EdgeId> {
+        let [a, b] = *links.get(&v)?;
+        if a == e {
+            Some(b)
+        } else if b == e {
+            Some(a)
+        } else {
+            None
+        }
+    };
+
+    // The chains, walked back from the first asked edge not yet in one, then on.
+    let mut placed = BTreeSet::new();
+    let mut chains = Vec::new();
+    let mut overflows = Vec::new();
+    for &first in &order {
+        if placed.contains(&first) {
+            continue;
+        }
+        let [start, end] = ends(body, first)?;
+        let mut edges = std::collections::VecDeque::from([first]);
+        let mut closed = false;
+        let (mut v, mut cur) = (start, first);
+        while let Some(p) = partner(v, cur) {
+            if p == first {
+                closed = true;
+                break;
+            }
+            edges.push_front(p);
+            v = other_end(body, p, v)?;
+            cur = p;
+        }
+        if closed {
+            // A loop: from `first` on, in its own direction.
+            edges.clear();
+            edges.push_back(first);
+            let (mut v, mut cur) = (end, first);
+            while let Some(p) = partner(v, cur) {
+                if p == first {
+                    break;
+                }
+                edges.push_back(p);
+                v = other_end(body, p, v)?;
+                cur = p;
+            }
+        } else {
+            let (mut v, mut cur) = (end, first);
+            while let Some(p) = partner(v, cur) {
+                edges.push_back(p);
+                v = other_end(body, p, v)?;
+                cur = p;
+            }
+        }
+        let edges: Vec<EdgeId> = edges.into_iter().collect();
+        placed.extend(edges.iter().copied());
+        let ask = ask_of.get(&first).copied().unwrap_or(0);
+        let index = chains.len();
+        let chain = Chain::new(body, &edges).map_err(|cause| PlanError::trace(ask, cause))?;
+        let bend = bend_of.get(&first).copied().unwrap_or(Bend::Convex);
+        let Some(a) = asks.get(ask) else {
+            return Err(PlanError::NoEdges { ask });
+        };
+        let (traced, left) = match trace(body, &chain, a.radius, a.section, tolerance, budget, stop)
+        {
+            Ok(t) => {
+                let mut left = Vec::with_capacity(t.runs().len());
+                for (k, run) in t.runs().iter().enumerate() {
+                    let ls = match leaves(body, run, budget, stop) {
+                        Ok(ls) => ls,
+                        Err(
+                            cause @ (TraceError::NoCrossing { .. } | TraceError::Grazing { .. }),
+                        ) => {
+                            overflows.push(Overflow::Unsettled {
+                                chain: index,
+                                run: k,
+                                cause,
+                            });
+                            Vec::new()
+                        }
+                        Err(cause) => return Err(PlanError::trace(ask, cause)),
+                    };
+                    let ev = ends(body, run.edge())?;
+                    for l in &ls {
+                        let v = ev.get(l.end()).copied();
+                        if !v.is_some_and(|v| face_holds(body, l.onto(), v)) {
+                            overflows.push(Overflow::Leaves {
+                                chain: index,
+                                run: k,
+                                leave: *l,
+                            });
+                        }
+                    }
+                    left.push(ls);
+                }
+                (Some(t), left)
+            }
+            Err(TraceError::StartsOutside { edge, face }) => {
+                overflows.push(Overflow::Off {
+                    chain: index,
+                    edge,
+                    face,
+                });
+                (None, Vec::new())
+            }
+            Err(cause) => return Err(PlanError::trace(ask, cause)),
+        };
+        chains.push(Planned {
+            chain,
+            ask,
+            bend,
+            trace: traced,
+            leaves: left,
+        });
+    }
+
+    // The corners, each vertex once, in the order the chains reach them.
+    let mut seen = BTreeSet::new();
+    let mut corners = Vec::new();
+    for planned in &chains {
+        for link in planned.chain.links() {
+            let [s, t] = ends(body, link.edge())?;
+            let (entry, exit) = if link.is_forward() { (s, t) } else { (t, s) };
+            for v in [entry, exit] {
+                if !seen.insert(v) {
+                    continue;
+                }
+                stop.check()?;
+                let blended = at.get(&v).cloned().unwrap_or_default();
+                let corner = corner_at(
+                    body,
+                    v,
+                    blended,
+                    &Ctx {
+                        chains: &chains,
+                        bend_of: &bend_of,
+                        links: &links,
+                        asks,
+                        ask_of: &ask_of,
+                    },
+                    budget,
+                    stop,
+                )?;
+                corners.push(corner);
+            }
+        }
+    }
+
+    Ok(Plan {
+        chains,
+        corners,
+        overflows,
+    })
+}
+
+/// What a corner reads from the plan so far.
+struct Ctx<'a> {
+    chains: &'a [Planned],
+    bend_of: &'a BTreeMap<EdgeId, Bend>,
+    links: &'a BTreeMap<VertexId, [EdgeId; 2]>,
+    asks: &'a [BlendAsk],
+    ask_of: &'a BTreeMap<EdgeId, usize>,
+}
+
+fn corner_at(
+    body: &Brep,
+    v: VertexId,
+    blended: Vec<EdgeId>,
+    ctx: &Ctx<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Corner, PlanError> {
+    let vertex = body.vertex(v).ok_or(PlanError::NoVertex { vertex: v })?;
+    let mut others = Vec::new();
+    for e in vertex.edges() {
+        let id = e.id();
+        if !blended.contains(&id) && !others.contains(&id) {
+            others.push(id);
+        }
+    }
+    let size = blended
+        .first()
+        .and_then(|e| ctx.ask_of.get(e))
+        .and_then(|&i| ctx.asks.get(i))
+        .map_or(0.0, |a| a.radius.mm());
+    let bend = |e: &EdgeId| ctx.bend_of.get(e).copied();
+    let join = |budget: &mut Budget| -> Result<CornerKind, PlanError> {
+        for &o in &others {
+            if character(body, o, size, budget, stop)? != Character::Smooth {
+                return Ok(CornerKind::Join(JoinKind::Cliff));
+            }
+        }
+        Ok(CornerKind::Join(JoinKind::Plain))
+    };
+    let kind = match blended.as_slice() {
+        [e] if is_closed(body, *e)? => join(budget)?,
+        [e] => end_at(body, v, *e, &others, size, ctx, budget, stop)?,
+        [a, b] => {
+            let linked = ctx.links.get(&v).is_some();
+            if linked {
+                join(budget)?
+            } else if bend(a) != bend(b) {
+                CornerKind::Mixed
+            } else if runs_on(body, *a, *b, v)
+                .map_err(|cause| PlanError::Read { edge: *a, cause })?
+            {
+                CornerKind::Join(JoinKind::Unequal)
+            } else {
+                CornerKind::Turn
+            }
+        }
+        _ => {
+            let first = blended.first().and_then(bend);
+            let shared = blended.iter().all(|e| bend(e) == first);
+            CornerKind::Meet {
+                bend: if shared { first } else { None },
+            }
+        }
+    };
+    Ok(Corner {
+        vertex: v,
+        kind,
+        blended,
+        others,
+    })
+}
+
+/// The end of the chain holding `e` at its open end `v`.
+#[allow(clippy::too_many_arguments)]
+fn end_at(
+    body: &Brep,
+    v: VertexId,
+    e: EdgeId,
+    others: &[EdgeId],
+    size: f64,
+    ctx: &Ctx<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<CornerKind, PlanError> {
+    // A tangent continuation into an unasked sharp edge of the same bend comes first: it
+    // is a fact of the body, where a rail running out is a fact of the trace (the spine
+    // past the open end), and the round meeting a tangent edge is what the end is.
+    let mine = ctx.bend_of.get(&e).copied();
+    for &o in others {
+        if is_closed(body, o)? {
+            continue;
+        }
+        if runs_on(body, e, o, v).map_err(|cause| PlanError::Read { edge: o, cause })?
+            && Some(character(body, o, size, budget, stop)?) == mine.map(Character::Sharp)
+        {
+            return Ok(CornerKind::End(EndKind::AtSmooth { edge: o }));
+        }
+    }
+    // A rail that runs out at this end of its run.
+    let [s, _] = ends(body, e)?;
+    let side = usize::from(s != v);
+    let runs_out = ctx
+        .chains
+        .iter()
+        .filter_map(|p| p.trace.as_ref())
+        .flat_map(Trace::runs)
+        .find(|r| r.edge() == e)
+        .is_some_and(|r| {
+            r.ends()
+                .iter()
+                .any(|rail| matches!(rail.get(side), Some(TraceEnd::RunsOut { .. })))
+        });
+    if runs_out {
+        return Ok(CornerKind::End(EndKind::RunsOut));
+    }
+    Ok(CornerKind::End(EndKind::OnEndFace))
+}
+
+/// The edge's convexity, or smooth.
+fn character(
+    body: &Brep,
+    e: EdgeId,
+    size: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Character, PlanError> {
+    let edge = body.edge(e).ok_or(PlanError::Read {
+        edge: e,
+        cause: TraceError::NoEdge { edge: e },
+    })?;
+    let fins: Vec<_> = edge.fins().collect();
+    if let [a, b] = fins.as_slice()
+        && a.face == b.face
+    {
+        // a seam: one face on both sides
+        return Ok(Character::Smooth);
+    }
+    let side = match sides(body, e, size, budget, stop) {
+        Ok(s) => s,
+        Err(TraceError::Smooth { .. }) => return Ok(Character::Smooth),
+        Err(TraceError::Exhausted(x)) => return Err(PlanError::Exhausted(x)),
+        Err(TraceError::Stopped) => return Err(PlanError::Stopped),
+        Err(cause) => return Err(PlanError::Read { edge: e, cause }),
+    };
+    let mut inside = [false; 2];
+    for ((slot, fin), s) in inside.iter_mut().zip(&fins).zip(side) {
+        let face = body.face(fin.face).ok_or(PlanError::Read {
+            edge: e,
+            cause: TraceError::NotTwoFaces { edge: e },
+        })?;
+        let solid_front = face.shell(FaceSide::Front).region().is_solid();
+        *slot = (s == Side::Front) == solid_front;
+    }
+    match inside {
+        [true, true] => Ok(Character::Sharp(Bend::Convex)),
+        [false, false] => Ok(Character::Sharp(Bend::Concave)),
+        _ => Err(PlanError::NoBend { edge: e }),
+    }
+}
+
+fn ends(body: &Brep, e: EdgeId) -> Result<[VertexId; 2], PlanError> {
+    let edge = body.edge(e).ok_or(PlanError::Read {
+        edge: e,
+        cause: TraceError::NoEdge { edge: e },
+    })?;
+    Ok([edge.start().id(), edge.end().id()])
+}
+
+fn is_closed(body: &Brep, e: EdgeId) -> Result<bool, PlanError> {
+    let [s, t] = ends(body, e)?;
+    Ok(s == t)
+}
+
+fn other_end(body: &Brep, e: EdgeId, v: VertexId) -> Result<VertexId, PlanError> {
+    let [s, t] = ends(body, e)?;
+    Ok(if s == v { t } else { s })
+}
+
+/// Whether a loop of `face` passes through `v`.
+fn face_holds(body: &Brep, face: FaceId, v: VertexId) -> bool {
+    body.face(face)
+        .is_some_and(|f| f.uses().any(|u| u.start().id() == v))
+}
+
+impl From<Exhausted> for PlanError {
+    fn from(e: Exhausted) -> Self {
+        Self::Exhausted(e)
+    }
+}
+
+impl From<Stopped> for PlanError {
+    fn from(_: Stopped) -> Self {
+        Self::Stopped
+    }
+}

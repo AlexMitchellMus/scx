@@ -4439,9 +4439,9 @@ sc-src	solidcore/crates/solidcore/src/blend/feature_executive.rs::a_split_patch_
 sc-src	solidcore/crates/solidcore/src/blend/feature_executive.rs::add_feature_without_faces_makes_none	N	step 9 (01 §10.2), research 80 BL rows	med
 sc-src	solidcore/crates/solidcore/src/blend/feature_executive.rs::defeature_carries_attributes_as_their_behaviours_say	N	step 9 (01 §10.2), research 80 BL rows	med
 sc-src	solidcore/crates/solidcore/src/blend/feature_executive.rs::edge_number_in_brep_is_the_get_edges_index	N	step 9 (01 §10.2), research 80 BL rows	med
-sc-src	solidcore/crates/solidcore/src/blend/feature_executive.rs::fix_edge_chain_list_closed_edges_are_separate_chains	N	step 9 (01 §10.2), research 80 BL rows	med
-sc-src	solidcore/crates/solidcore/src/blend/feature_executive.rs::fix_edge_chain_list_empty	N	step 9 (01 §10.2), research 80 BL rows	med
-sc-src	solidcore/crates/solidcore/src/blend/feature_executive.rs::fix_edge_chain_list_orders_a_shuffled_face_loop	N	step 9 (01 §10.2), research 80 BL rows	med
+sc-src	solidcore/crates/solidcore/src/blend/feature_executive.rs::fix_edge_chain_list_closed_edges_are_separate_chains	P	crates/scx-blend/tests/plan.rs::cylinder_rims_are_separate_closed_chains_joining_themselves	med
+sc-src	solidcore/crates/solidcore/src/blend/feature_executive.rs::fix_edge_chain_list_empty	P	crates/scx-blend/tests/plan.rs::no_asks_plan_nothing_and_bad_asks_are_named	med
+sc-src	solidcore/crates/solidcore/src/blend/feature_executive.rs::fix_edge_chain_list_orders_a_shuffled_face_loop	P	crates/scx-blend/tests/plan.rs::a_tangent_line_and_arc_are_one_chain_in_path_order_whatever_the_ask_order	med
 sc-src	solidcore/crates/solidcore/src/blend/feature_executive.rs::no_feature_built_is_an_input_check_with_its_status	N	step 9 (01 §10.2), research 80 BL rows	med
 sc-src	solidcore/crates/solidcore/src/blend/feature_executive.rs::open_base_refusal_reads_the_status_of_a_typed_failure	N	step 9 (01 §10.2), research 80 BL rows	med
 sc-src	solidcore/crates/solidcore/src/blend/feature_executive.rs::patch_copy_into_a_populated_brep_takes_no_destination_attributes	N	step 9 (01 §10.2), research 80 BL rows	med
