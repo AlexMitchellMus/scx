@@ -4362,3 +4362,86 @@ No test removed or weakened.
 1. *The gate's first half is not met:* a G2 (or conic, chord) round with all supports moved by `d` is `BlendWhy::NotExact`. The offset of such a round is not the same section at another size (the offset of a G2 curve is no curve of its family), so it needs the face put on `Definition::Offset` of the blend. The design: reblend at `r + d` with the recorded section, which puts the rails exactly where the offset's rails are (the section's feet are the ball's feet); then a draft edit puts the face on `offset_surface(blend, d)` (identity uv map), keeps the rail edges, and replaces the end edges on unmoved end faces with the offset net's end iso curves, with pcurves written and the gate run. `replace_faces` (LO3) is analytic only, so this needs its own draft step. Contact order 3 then follows from the offset of a G2 contact (curvature zero at the rails stays zero), and is measured the same way.
 2. Chains and corners of blends (`BlendWhy::Chain`), law and setback sizes (`BlendWhy::Size`), and `Join::Round` with blends.
 3. Exact rounds carry no record on the body (BL8c Open 1): an analytic round is recognised by LO6's predicate only, so a cylinder round between non-planar supports is not carried yet.
+
+## BL19 as built (11-30)
+
+**Built.** 78's LO6 entry, widened in place (ruling B: one `identify`, one `remove`, no second API), in `crates/scx-local/src/blend.rs`:
+
+- `identify` reads each face by three routes, strongest first, and every chain face carries how it was read:
+  1. **Stored** (`Identified::Stored`, `RoundKind::Blend`): a procedural face on `Definition::Blend` is a round when its net is certified (a finite bound; `NotAFillet::Unproven { bound }` otherwise) and a face on each support's surface (the base's, moved by the net's `place`) lies beside it (`NotAFillet::SupportsNotBeside` otherwise). The edges to those faces are its rails, every other edge is transverse, its radius is the constant size where there is one. The definition is the round, so no tangency proof runs.
+  2. **Certified** (`Identified::Certified`): a cylinder or torus round that passes LO6's predicate and has one support face on each side gets a definition rebuilt from the body (spine the ball centre's path, the cylinder's axis or the torus's core circle; rails the supports' pcurves of the rail edges; each side the one the centre lies on; `Size::Constant(r)`, `Section::Circle`). It is the certificate when BL4's `Blend::exact` decides it is exactly this face's surface (same kind, radius and axis to the zone).
+  3. **By predicate** (`Identified::ByPredicate`): cones, balls, and rounds whose supports BL4 has no class for (a NURBS support, a split side). No definition.
+- `FilletChain` gains `hows()` and `definitions()` per face; `how()` is the weakest of them (the enum is ordered weakest first).
+- A face that only samples agree with is never a round: a NURBS face is `NotAFillet::Kind` whatever it approximates.
+- `remove` is unchanged: `LO5`'s `delete_faces` over the chains' faces. LO5 extends analytic supports only, unbounded closed forms, so a grown support is exact. A NURBS or procedural support is refused as `DeleteUnsupported::Surface`, so `grow_face` is never run without a bound. Rings stay geometry: `closed` is read from the walk, with no flag.
+- OF6 (`scx-offset/src/blends.rs`): its `debug_assert` now takes `Certified` too. It still asks LO6 only when a ruling-across face is offset. Its tests pass unchanged.
+
+**Bug found and fixed (LO5).** `ring()` boxed the part added to each spoke by comparing the new interval with the old. A periodic spoke (a sphere's meridian seam) can come back a whole period on (`[6.20, 7.13]` against `[0, 0.85]`). The box then took in nearly the whole circle and reported `MeetsOtherFaces` on faces the closure never reaches. Every ring next to a sphere was refused (post with a spherical cap, plate with a ball). The new interval is now read in the old one's period before comparing.
+
+**Decisions (proposed rulings).**
+
+1. *Certify by rebuilding a definition and asking BL4, not by a second predicate.*
+   - For: BL4 is the one place that says which blends are analytic. Its answer for the rebuilt definition being exactly the face is a certificate in the plan's sense (80 row BL19: "uses BL4 with a certificate"). The rebuilt definition is what a caller (OF6, a reblend) needs anyway.
+   - Against: the rebuild reads the face's own axis to place the spine, so the check is partly circular. The circularity is broken by the supports: BL4 derives the centre line from the support offsets alone and must land on the face's axis and radius.
+   - Adversarial: a face tangent to supports that BL4 can't class (a NURBS support) loses nothing; it stays `ByPredicate`. A wrong side choice gives a different `exact()` that fails the comparison, so no false certificate results, at worst a demotion.
+2. *Stored definitions are trusted without tangency proofs.*
+   - For: the net is certified against the definition within its bound (BL3). Proving tangency of a net to its supports would re-derive what the record states, at the cost of the slowest proofs LO6 runs.
+   - Against: a corrupted record (supports edited since) could be read as a round. That is why the supports must be the faces beside it (exact surface equality, `place` applied), and an unproven net is refused.
+   - Adversarial: a face whose supports were trimmed but not re-surfaced still matches, which is right, because trimming keeps the surface.
+3. *Exact equality for stored supports*, as OF6 does, rather than geometric near-equality.
+   - For: `blend` writes the same surface, `Draft::transform` moves both the same way (tested: a translated G2 round is still `Stored`, its `place` not the identity).
+   - Against: a support re-fitted by another op would no longer match. That gives `SupportsNotBeside`, a refusal, never a false round.
+4. *Remove recertification is not built.* The plan's "or recertifies them" applies to procedural supports. LO5 refuses those by name, so nothing is grown unbounded. `BlendNet::edited` recertification for a grown procedural support is Open, below.
+
+**Sources.**
+- The pin, as reference and lessons: `identify_fillet.rs`, a sampled circle fit with a `9999` sentinel, not ported; the `fillet_removal_check` and `fork_*_fillet_removal` tests, used as cases with our own closed forms.
+- BL3's and BL4's write-ups (this doc).
+- The public behaviour of commercial defeaturing, from general knowledge, not re-read in this session. Parasolid documents blend identification returning the blend's parameters, and blend deletion that heals by extending the neighbours. OCCT documents `BRepAlgoAPI_Defeaturing` (documentation only, its code is LGPL) as removing faces and extending the adjacent ones.
+
+Both match the route taken here: definition first, heal by exact extension.
+
+**Work counts** (release, best of 5×300 `identify` calls on a 24-core build machine; before = 583d7fc3):
+
+| Case | Before | After |
+|---|---|---|
+| one block-edge round (one cylinder face) | 22.7 µs | 23.9 µs (+1.2 µs: one certificate) |
+| every block edge rounded (20-face chain, 12 cylinders) | 8452.7 µs | 8445.2 µs (noise; 12 certificates ≈ 0.15%) |
+| tangency proofs per `identify` | unchanged | unchanged (the certificate runs none; a stored face runs none) |
+| LO5 `ring()` | — | 2 flops per spoke; rings beside spheres now close instead of refusing |
+
+**Tests.**
+
+`crates/scx-local/tests/blend.rs`: revolved rings with the round in the profile (the 2-D round by half-angle forms). Each is identified as one closed certified torus whose definition's `exact()` has the face's radii, and is removed back to the closed-form sharp volume (solid, bit-equal second run):
+
+| Case | Sharp volume |
+|---|---|
+| post r5 h6 with a frustum 5→2 h4, at r 0.5 and r 1 | 202π |
+| two frustums | 352π/3 |
+| post r4 with a spherical cap (R5 about z 3) | 340π/3 |
+| concave ring between a plate r8 and a ball r3 | 464π/3 |
+
+The same file also has `a_nurbs_face_that_samples_agree_with_a_round_is_not_identified` (the cube round's exact rational NURBS as a face: `Kind`). `a_cube_edge_round...` now asserts `Certified` where it asserted `ByPredicate`. This is a stronger truth, on purpose.
+
+`crates/scx-blend/tests/identify.rs`:
+- `a_circular_block_round_is_certified_and_its_definition_is_the_face`: size, section, axis and radius to 1e-12.
+- `a_g2_block_round_is_read_from_its_stored_definition_and_round_trips`: `Stored`, `RoundKind::Blend`, G2 section and size 2 read back. Removed to 1000 and 6 faces; reblended from the read definition, the rounded volume comes back to 1e-9.
+- `a_moved_g2_round_is_still_read_from_its_stored_definition`: translated body, `place` not the identity, still `Stored`, removed to 1000.
+
+No test removed or weakened.
+
+**Checks.**
+- fmt clean.
+- `cargo clippy -p scx-local -p scx-blend -p scx-offset --all-targets -D warnings` clean.
+- nextest of `scx-local` `blend` and `delete`, `scx-blend` `identify` and `scx-offset` `offset_blends`: 34 passed.
+- `xtask lint` passed; difftest `t_local` 2 passed.
+
+**Open.**
+1. An unproven stored net (`NotAFillet::Unproven`) has no test body. No public route builds a blend face with an infinite bound on a body. The arm is a one-line read of `BlendSurface::bound`.
+2. `SupportsNotBeside` likewise has no test body: no op yet edits a support's surface under a stored round.
+3. A turned (oblique-rotated) body: the stored round is still read, but LO5's axis-aligned box check refuses the removal as `MeetsOtherFaces`. An oriented-box or exact-patch check in LO5 is needed.
+4. Recertifying a grown procedural support on removal (`BlendNet::edited` over the grown span) instead of refusing it.
+5. Still open from LO6:
+   - chains past one round or ring (turns, balls, the rounded block's top rim, which needs a band closure in LO5: one whole loop on the top face, the other over the walls with a spoke at each junction);
+   - an open chain ending on a section plane;
+   - rounds split along a ruling (`NoRails`).
+6. OF6 could read `definitions()` instead of its own stored-definition reader. Left as is, to keep OF6's tested path unchanged.

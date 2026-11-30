@@ -217,7 +217,10 @@ fn analytic(
         Ok(_) => return Ok(None),
         Err(e) => return Err(OffsetError::Local(e)),
     };
-    debug_assert_eq!(chain.how(), Identified::ByPredicate);
+    debug_assert!(matches!(
+        chain.how(),
+        Identified::ByPredicate | Identified::Certified
+    ));
     if chain.faces() != [f] || chain.kinds() != [RoundKind::Cylinder] {
         return Err(unsupported(f, BlendWhy::Chain));
     }

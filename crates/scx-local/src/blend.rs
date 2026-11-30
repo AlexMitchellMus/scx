@@ -32,18 +32,37 @@
 //! *closed* when no round in it has an end (a ring, a loop of turns). A ring needs no class of
 //! its own (the pin's `RingFilletRemoval`).
 //!
-//! **What is not ported.** The pin's `identify_fillet` fits circles through iso curves and
-//! cross sections (a sampled fit with a `9999` sentinel, `identify_fillet.rs:508`); it has no
-//! caller in ops or the app. Here the analytic kinds are read exactly; a NURBS or procedural
-//! face is [`NotAFillet::Kind`] until `BL19` reads stored definitions.
+//! **Three routes, strongest first (research 80 `BL19`).** A face is read:
+//!
+//! 1. by its *stored definition* ([`Identified::Stored`]): a procedural face carrying a
+//!    [`Definition::Blend`] is a round ([`RoundKind::Blend`]) when its net is certified
+//!    (a finite bound; else [`NotAFillet::Unproven`]) and a face on each support's surface
+//!    lies beside it (else [`NotAFillet::SupportsNotBeside`]); the edges to those faces are
+//!    its rails, every other edge transverse. The definition is the round: no proof is run;
+//! 2. by the predicate above with `BL4`'s *certificate* ([`Identified::Certified`]): for a
+//!    cylinder or torus round with one support face on each side, the definition rebuilt
+//!    from the supports (module `certify`) is exactly the face's surface by
+//!    [`Blend::exact`];
+//! 3. by the predicate alone ([`Identified::ByPredicate`]): cones, balls, and rounds whose
+//!    supports `BL4` has no exact class for (a NURBS support, a support split along a side).
+//!
+//! Nothing else is a round. A NURBS face that sampling would agree with a round (the pin's
+//! `identify_fillet` fits circles through iso curves and cross sections, a sampled fit with a
+//! `9999` sentinel, `identify_fillet.rs:508`, and no caller in ops or the app) is
+//! [`NotAFillet::Kind`]: a face is read exactly or not at all.
 //!
 //! **Removal** is [`delete_faces`](crate::delete_faces) (`LO5`) over every face of the chains:
-//! the supports close the gap at their closed-form meet. What `LO5` does not close comes back
-//! with its own typed cause.
+//! the supports close the gap at their closed-form meet. `LO5` extends only analytic supports,
+//! whose surfaces are unbounded closed forms, so a grown support is exact and no face is grown
+//! without a bound; a gap it does not close (a NURBS or procedural support) comes back with
+//! its own typed cause ([`DeleteUnsupported`](crate::DeleteUnsupported)), never a
+//! grown net. Recertifying a grown procedural support is open (research 80 "BL19 as built").
 //!
 //! The cost of [`identify`] is the tangency proofs: one per rail of each face reached and of
 //! each round met across a transverse edge, and one per transverse edge between two rounds;
-//! faces that are not curved analytic kinds cost none.
+//! faces that are not curved analytic kinds cost none, nor does a stored definition. Each
+//! cylinder or torus round adds one certificate (a handful of evaluations and `BL4`'s
+//! closed-form decision).
 
 use core::f64::consts::{PI, TAU};
 use std::collections::{BTreeMap, BTreeSet};
@@ -51,13 +70,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_bodyq::{BodyqError, Tangency, tangent_all_along};
 use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, UseGeom};
-use scx_curve::Curve;
+use scx_curve::{Circle, Curve, Curve2, Line};
 use scx_num::budget::Budget;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
+use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_surface::Surface;
+use scx_surface::blend::{Blend, Section, Side, Size, Support};
+use scx_surface::{BlendSurface, Definition, Surface};
 
 use crate::delete::{Deleted, delete_faces};
 use crate::error::{LocalDefect, LocalError, LocalRefusal};
@@ -80,9 +101,19 @@ pub enum Recognised<T> {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum NotAFillet {
-    /// Its surface is not a cylinder, cone, torus or sphere (planes, NURBS and procedural
-    /// faces; stored blend definitions are research 80's `BL19`).
+    /// Its surface is not a cylinder, cone, torus or sphere, nor a stored blend definition
+    /// (planes, NURBS, other procedural faces). A NURBS face that samples agree with a round
+    /// is this: a round is read exactly or not at all.
     Kind,
+    /// A stored blend definition whose net is not certified within its aim: the face is only
+    /// near the round, by a bound that may be infinite.
+    Unproven {
+        /// The net's bound, mm (infinite where a span is undecided).
+        bound: f64,
+    },
+    /// A stored blend definition whose supports are not the faces beside it (one side, or
+    /// both, has no edge to a face on its support's surface): not this body's blend.
+    SupportsNotBeside,
     /// Its rails do not reach both sides of a section: none, or all at one place.
     NoRails,
     /// Its rails sit at more than two places across the section.
@@ -121,15 +152,24 @@ pub enum RoundKind {
     Torus,
     /// A vertex round joining chains.
     Sphere,
+    /// A face carrying a stored blend definition (any section and size; research 80
+    /// `BL19`): [`FilletChain::definitions`] holds it.
+    Blend,
 }
 
-/// How a chain was recognised.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// How a face (or, weakest over its faces, a chain) was recognised. Ordered weakest first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]
 pub enum Identified {
-    /// By the module's exact predicates on the body (step 8). Research 80's `BL19` adds
-    /// stored definitions and certified recognition.
+    /// By the module's exact predicates on the body alone: a cone, a ball, or a cylinder or
+    /// torus round whose supports `BL4` has no exact class for. No definition.
     ByPredicate,
+    /// By the predicates and `BL4`'s certificate: the definition rebuilt from the supports
+    /// (spine the ball centre's path, constant radius, circular section) is exactly this
+    /// face's surface ([`Blend::exact`]).
+    Certified,
+    /// By the face's stored blend definition, its net certified within its bound.
+    Stored,
 }
 
 /// A chain of rounds (and the balls joining them), as [`identify`] reads it.
@@ -137,6 +177,8 @@ pub enum Identified {
 pub struct FilletChain {
     faces: Vec<FaceId>,
     kinds: Vec<RoundKind>,
+    hows: Vec<Identified>,
+    definitions: Vec<Option<Blend>>,
     closed: bool,
     how: Identified,
 }
@@ -160,7 +202,21 @@ impl FilletChain {
         self.closed
     }
 
-    /// How it was recognised.
+    /// How each face was recognised, in the order of [`FilletChain::faces`].
+    #[must_use]
+    pub fn hows(&self) -> &[Identified] {
+        &self.hows
+    }
+
+    /// Each face's blend definition, in the order of [`FilletChain::faces`]: the stored one
+    /// ([`Identified::Stored`], in the net's base frame before its `place`), the certified
+    /// rebuild ([`Identified::Certified`]), or none ([`Identified::ByPredicate`]).
+    #[must_use]
+    pub fn definitions(&self) -> &[Option<Blend>] {
+        &self.definitions
+    }
+
+    /// How it was recognised: the weakest of [`FilletChain::hows`].
     #[must_use]
     pub const fn how(&self) -> Identified {
         self.how
@@ -200,7 +256,7 @@ pub fn identify(
     if let Local::Not(why) = first {
         return Ok(Recognised::NotRecognised { why });
     }
-    let mut seen: BTreeMap<FaceId, RoundKind> = BTreeMap::new();
+    let mut seen: BTreeMap<FaceId, (RoundKind, Identified, Option<Blend>)> = BTreeMap::new();
     let mut todo = vec![face];
     let mut closed = true;
     while let Some(f) = todo.pop() {
@@ -209,7 +265,7 @@ pub fn identify(
         }
         match r.local(f)? {
             Local::Round(round) => {
-                seen.insert(f, round.kind);
+                seen.insert(f, (round.kind, round.how, round.definition.clone()));
                 for &(e, g) in &round.transverse {
                     if r.joins(&round, e, g)? {
                         todo.push(g);
@@ -219,19 +275,35 @@ pub fn identify(
                 }
             }
             Local::Ball { rounds, .. } => {
-                seen.insert(f, RoundKind::Sphere);
+                seen.insert(f, (RoundKind::Sphere, Identified::ByPredicate, None));
                 todo.extend(rounds);
             }
             // Never: a face is pushed only once it is known to be a round or a ball.
             Local::Not(_) => {}
         }
     }
-    let (faces, kinds) = seen.into_iter().unzip();
+    let mut faces = Vec::with_capacity(seen.len());
+    let mut kinds = Vec::with_capacity(seen.len());
+    let mut hows = Vec::with_capacity(seen.len());
+    let mut definitions = Vec::with_capacity(seen.len());
+    for (f, (kind, how, definition)) in seen {
+        faces.push(f);
+        kinds.push(kind);
+        hows.push(how);
+        definitions.push(definition);
+    }
+    let how = hows
+        .iter()
+        .copied()
+        .min()
+        .unwrap_or(Identified::ByPredicate);
     Ok(Recognised::Found(FilletChain {
         faces,
         kinds,
+        hows,
+        definitions,
         closed,
-        how: Identified::ByPredicate,
+        how,
     }))
 }
 
@@ -259,7 +331,7 @@ pub fn remove(
 /// One face read on its own.
 #[derive(Debug, Clone)]
 enum Local {
-    Round(Round),
+    Round(Box<Round>),
     Ball { radius: f64, rounds: Vec<FaceId> },
     Not(NotAFillet),
 }
@@ -273,6 +345,10 @@ struct Round {
     supports: BTreeSet<FaceId>,
     /// Each transverse edge and its other face.
     transverse: Vec<(EdgeId, FaceId)>,
+    /// How it was read.
+    how: Identified,
+    /// Its definition, stored or certified.
+    definition: Option<Blend>,
 }
 
 /// How the section angle is read on a round's surface.
@@ -376,12 +452,18 @@ impl Reader<'_, '_, '_> {
                 Axial::Tube(*t.frame(), t.major().mm()),
             ),
             Surface::Sphere(s) => return self.ball(f, s.radius().mm()),
+            Surface::Procedural(p) => {
+                return Ok(match p.definition() {
+                    Definition::Blend(b) => self.stored(f, b),
+                    _ => Local::Not(NotAFillet::Kind),
+                });
+            }
             _ => return Ok(Local::Not(NotAFillet::Kind)),
         };
         let reach = radius.unwrap_or(1.0).max(self.zone);
         let tol = self.zone / reach;
-        // (angle, inward growth sign) of each rail, and the transverse edges.
-        let mut rails: Vec<(EdgeId, f64, f64)> = Vec::new();
+        // (rail, support, angle, inward growth sign) of each rail, and the transverse edges.
+        let mut rails: Vec<(EdgeId, FaceId, f64, f64)> = Vec::new();
         let mut supports = BTreeSet::new();
         let mut transverse = Vec::new();
         for u in face.uses() {
@@ -421,10 +503,10 @@ impl Reader<'_, '_, '_> {
             if let Err(why) = self.tangent(e)? {
                 return Ok(Local::Not(why));
             }
-            rails.push((e, axial.angle(p), sign));
+            rails.push((e, g, axial.angle(p), sign));
             supports.insert(g);
         }
-        let Some(&(_, a, sign)) = rails.first() else {
+        let Some(&(_, _, a, sign)) = rails.first() else {
             return Ok(Local::Not(NotAFillet::NoRails));
         };
         let near = |x: f64, y: f64| {
@@ -432,7 +514,7 @@ impl Reader<'_, '_, '_> {
             d.min(TAU - d) <= tol
         };
         let mut b = None;
-        for &(_, x, _) in &rails {
+        for &(_, _, x, _) in &rails {
             if near(x, a) {
                 continue;
             }
@@ -453,11 +535,165 @@ impl Reader<'_, '_, '_> {
         if span >= PI - tol {
             return Ok(Local::Not(NotAFillet::FullRound { span }));
         }
-        Ok(Local::Round(Round {
+        let side = |near_a: bool| -> Vec<(EdgeId, FaceId)> {
+            rails
+                .iter()
+                .filter(|r| near(r.2, a) == near_a)
+                .map(|r| (r.0, r.1))
+                .collect()
+        };
+        let definition = self.certify(&surface, [&side(true), &side(false)]);
+        let how = if definition.is_some() {
+            Identified::Certified
+        } else {
+            Identified::ByPredicate
+        };
+        Ok(Local::Round(Box::new(Round {
             kind,
             radius,
             supports,
             transverse,
+            how,
+            definition,
+        })))
+    }
+
+    /// `BL4`'s certificate for a cylinder or torus round with one support face on each side
+    /// (`sides`, each its rails and their support): the definition rebuilt from the
+    /// supports, its spine the ball centre's path (the cylinder's axis, the torus's core
+    /// circle), its rails the supports' pcurves of the rail edges, the ball on the side of
+    /// each support its centre lies, radius constant, section circular. It is the
+    /// certificate when [`Blend::exact`] decides it is exactly this face's surface; else
+    /// none (a support `BL4` has no class for, a split support), and the round stays
+    /// [`Identified::ByPredicate`].
+    fn certify(&self, surface: &Surface, sides: [&[(EdgeId, FaceId)]; 2]) -> Option<Blend> {
+        let (spine, radius) = match surface {
+            Surface::Cylinder(c) => (
+                Curve::Line(Line::new(c.frame().origin(), c.frame().z().as_vec()).ok()?),
+                c.radius(),
+            ),
+            Surface::Torus(t) => (
+                Curve::Circle(Circle::new(*t.frame(), t.major(), Sense::Forward).ok()?),
+                t.minor(),
+            ),
+            _ => return None,
+        };
+        // The ball's centre for the foot `p`: on the cylinder's axis, on the torus's core.
+        let centre = |p: Point3| -> Point3 {
+            match surface {
+                Surface::Torus(t) => {
+                    let f = t.frame();
+                    let z = f.z().as_vec();
+                    let d = p - f.origin();
+                    let flat = d - z * d.dot(z);
+                    f.origin() + flat * (t.major().mm() / flat.length())
+                }
+                Surface::Cylinder(c) => {
+                    let f = c.frame();
+                    let z = f.z().as_vec();
+                    f.origin() + z * (p - f.origin()).dot(z)
+                }
+                _ => p,
+            }
+        };
+        let mut supports = Vec::with_capacity(2);
+        for side in sides {
+            let &(e, g) = side.first()?;
+            if side.iter().any(|&(_, h)| h != g) {
+                return None;
+            }
+            let edge = self.body.edge(e)?;
+            let EdgeShape::Curve { curve, interval } = edge.shape() else {
+                return None;
+            };
+            let face = self.body.face(g)?;
+            let rail: Curve2 = face.uses().find_map(|u| {
+                let rec = u.record();
+                match &rec.geom {
+                    UseGeom::Pcurve { curve, .. } if rec.edge == e => Some(curve.clone()),
+                    _ => None,
+                }
+            })?;
+            let t = interval.mid();
+            let foot = curve.point(t);
+            let n = face.surface().normal(rail.point(t), [Approach::Above; 2])?;
+            let side = if (centre(foot) - foot).dot(n.as_vec()) > 0.0 {
+                Side::Front
+            } else {
+                Side::Back
+            };
+            supports.push(Support::new(
+                std::sync::Arc::new(face.surface().clone()),
+                side,
+                rail,
+            ));
+        }
+        let [s0, s1]: [Support; 2] = supports.try_into().ok()?;
+        let blend = Blend::new([s0, s1], spine, Size::Constant(radius), Section::Circle).ok()?;
+        let exact = blend.exact()?;
+        same_surface(&exact.surface(), surface, self.zone).then_some(blend)
+    }
+
+    /// A face carrying the stored blend `b`: a round by its definition, when its net is
+    /// certified and its supports are the faces beside it. Its rails are the edges to a face
+    /// on a support's surface (its base's, moved by the net's `place`), every other edge is
+    /// transverse. No tangency proof: the definition is the round.
+    fn stored(&self, f: FaceId, b: &BlendSurface) -> Local {
+        if !b.bound().is_finite() {
+            return Local::Not(NotAFillet::Unproven { bound: b.bound() });
+        }
+        let blend = b.base().blend();
+        let placed: Vec<Option<Surface>> = blend
+            .supports()
+            .iter()
+            .map(|s| {
+                if *b.place() == Affine::IDENTITY {
+                    Some(s.surface().clone())
+                } else {
+                    s.surface().transformed(b.place()).ok().map(|(m, _)| m)
+                }
+            })
+            .collect();
+        let Some(face) = self.body.face(f) else {
+            return Local::Not(NotAFillet::SupportsNotBeside);
+        };
+        let mut sides = [BTreeSet::new(), BTreeSet::new()];
+        let mut transverse = Vec::new();
+        for u in face.uses() {
+            let e = u.record().edge;
+            let Some(edge) = self.body.edge(e) else {
+                continue;
+            };
+            for g in edge.fins().map(|x| x.face).filter(|&g| g != f) {
+                let Some(across) = self.body.face(g) else {
+                    continue;
+                };
+                let k = placed
+                    .iter()
+                    .position(|s| s.as_ref() == Some(across.surface()));
+                match k.and_then(|k| sides.get_mut(k)) {
+                    Some(set) => {
+                        set.insert(g);
+                    }
+                    None => transverse.push((e, g)),
+                }
+            }
+        }
+        if sides.iter().any(BTreeSet::is_empty) {
+            return Local::Not(NotAFillet::SupportsNotBeside);
+        }
+        let [a, c] = sides;
+        let radius = match blend.size() {
+            Size::Constant(r) => Some(r.mm()),
+            _ => None,
+        };
+        Local::Round(Box::new(Round {
+            kind: RoundKind::Blend,
+            radius,
+            supports: a.into_iter().chain(c).collect(),
+            transverse,
+            how: Identified::Stored,
+            definition: Some(blend.clone()),
         }))
     }
 
