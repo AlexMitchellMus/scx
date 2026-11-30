@@ -42,8 +42,8 @@ fn dist_to(q: Point2, s: &Segment) -> f64 {
     fmath::hypot(q.x - (a.x + t * dx), q.y - (a.y + t * dy))
 }
 
-/// A closed loop of lines is thinned from its first vertex and the one farthest from it, both
-/// kept as run ends, so a seam that falls inside a straight run leaves a redundant vertex there.
+/// A closed loop of lines is cut at its least vertex, a corner, so the seam never falls inside a
+/// straight run: the four corners come out whichever node the loop is given from.
 fn four_corners(starts: impl Iterator<Item = usize>) {
     let corners = [p(10., 0.), p(10., 10.), p(0., 10.), p(0., 0.)];
     for start in starts {
@@ -70,7 +70,6 @@ fn a_square_of_nodes_started_at_a_corner_is_its_four_corners() {
 }
 
 #[test]
-#[ignore = "simplify keeps a closed loop's first vertex as a run end, so a seam inside a straight run stays a collinear vertex (5 segments, not 4)"]
 fn a_square_of_nodes_is_its_four_corners_whichever_node_it_starts_at() {
     four_corners(0..20);
 }

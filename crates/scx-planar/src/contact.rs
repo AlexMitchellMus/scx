@@ -30,6 +30,8 @@ use crate::segment::Segment;
 pub(crate) enum Shape {
     Line(LineG),
     Arc(ArcG),
+    /// An ellipse arc or a cubic, decided by subdivision ([`crate::general`]).
+    General(Segment),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -53,7 +55,7 @@ pub(crate) struct ArcG {
     /// The radius band: every radius between the two end distances.
     pub(crate) r: Iv,
     /// A whole circle: every direction is inside it, and `s` and `e` are its seam.
-    full: bool,
+    pub(crate) full: bool,
 }
 
 impl Shape {
@@ -118,6 +120,7 @@ impl Shape {
                     full: true,
                 })
             }
+            Segment::Ellipse { .. } | Segment::Cubic { .. } => Self::General(*seg),
         }
     }
 
@@ -125,6 +128,7 @@ impl Shape {
         match self {
             Self::Line(l) => [l.a, l.b],
             Self::Arc(a) => [a.s, a.e],
+            Self::General(g) => [g.start(), g.end()],
         }
     }
 
@@ -132,7 +136,10 @@ impl Shape {
     /// `[x_lo, x_hi, y_lo, y_hi]`.
     pub(crate) fn bbox(&self, pad: f64) -> [f64; 4] {
         let [p, q] = self.ends();
-        let mut b = [p.x.min(q.x), p.x.max(q.x), p.y.min(q.y), p.y.max(q.y)];
+        let mut b = match self {
+            Self::General(g) => crate::general::bbox(g),
+            _ => [p.x.min(q.x), p.x.max(q.x), p.y.min(q.y), p.y.max(q.y)],
+        };
         if let Self::Arc(a) = self {
             let r = a.r.hi();
             let axes = [
@@ -228,6 +235,7 @@ pub(crate) fn point_apart(p: IP, s: &Shape, res: Iv) -> Verdict {
             let q = p.sub(a.ic);
             ends.and(or(radial_far(q.norm2(), a.r, res), not(a.contains_dir(q))))
         }
+        Shape::General(g) => crate::general::point_apart(p, g, res),
     }
 }
 
@@ -304,12 +312,15 @@ impl Acc<'_> {
 /// a tangent joint's ambiguity (an arc stays within `res` of its tangent for
 /// `sqrt(2 R res)`).
 pub(crate) fn contact(a: &Shape, b: &Shape, joints: &[Point2], res: f64) -> Contact {
+    if matches!(a, Shape::General(_)) || matches!(b, Shape::General(_)) {
+        return crate::general::contact(a, b, joints, res);
+    }
     let ires = Iv::exact(res);
     let rmax = [a, b]
         .iter()
         .map(|s| match s {
-            Shape::Line(_) => 0.0,
             Shape::Arc(g) => g.r.hi(),
+            _ => 0.0,
         })
         .fold(0.0_f64, f64::max);
     let rho = 4.0 * (rmax * res).sqrt() + 4.0 * res;
@@ -329,6 +340,7 @@ pub(crate) fn contact(a: &Shape, b: &Shape, joints: &[Point2], res: f64) -> Cont
                 return Contact::Apart;
             }
         }
+        (Shape::General(_), _) | (_, Shape::General(_)) => return Contact::Touching,
     }
     if acc.crossing {
         return Contact::Crossing;

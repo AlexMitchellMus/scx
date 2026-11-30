@@ -21,9 +21,16 @@
 //!    body is checked for faces passing through each other (`scx_check`, `CF3`). A crossing is
 //!    [`OffsetUnsupported::TopologyChanges`]: never a self-crossing body.
 //!
-//! **Not built** (research 80 `OF3a`'s open half): resolving crossing loops and closing gaps
-//! where the topology changes, with the cells selected in BO12's merge; tangent meets;
-//! [`Join::Round`] (`OF4`). Each is a typed [`OffsetUnsupported`], and there is no pipe.
+//! 5. **Topology changes** (row `OF3b`). Where the replacement refuses a change of topology
+//!    or the gate finds a crossing, a body of planes is offset again by winding number
+//!    (`planar`): the raw offset's faces, with step faces where coplanar sides part, are
+//!    resolved to where they wind at least once, and the result is gated as in step 4. A
+//!    body of planes that is not convex and winds round nothing is
+//!    [`OffsetError::NoSolid`].
+//!
+//! **Not built**: topology changes on curved faces (the pin's curved step gaps and cut
+//! ball); tangent meets; [`Join::Round`] (`OF4`). Each is a typed [`OffsetUnsupported`], and
+//! there is no pipe.
 
 use std::collections::BTreeSet;
 
@@ -41,6 +48,7 @@ use scx_surface::Surface;
 
 use crate::error::{JoinWhy, OffsetError, OffsetUnsupported};
 use crate::faces::offset_surfaces;
+use crate::planar::{Planar, planar_offset};
 use crate::reach::{Reach, convex_reach};
 
 /// How the offsets of two faces across an edge are joined.
@@ -67,7 +75,8 @@ pub enum Offset {}
 /// - [`OffsetError::NoFaces`], [`OffsetError::OtherDocument`];
 /// - [`OffsetError::Faces`] for a face not in the body, asked twice, with solid on both
 ///   sides, or whose surface collapses;
-/// - [`OffsetError::Collapses`] when the offset leaves no solid;
+/// - [`OffsetError::Collapses`] when the offset leaves no solid, [`OffsetError::NoSolid`]
+///   when it leaves none of a body that is not convex;
 /// - [`OffsetError::Unsupported`]: [`Join::Round`], a tangent or non-closed-form meet, a
 ///   face of another kind, a change of topology;
 /// - [`OffsetError::Exhausted`], [`OffsetError::Stopped`];
@@ -102,14 +111,63 @@ pub fn offset_faces(
         .collect();
     let done = match scx_local::replace_faces(body, &with, cx) {
         Ok(done) => done,
-        Err(e) => return Err(replaced(body, asks, e, &mut budget)),
+        Err(e) => {
+            let refused = replaced(body, asks, e, &mut budget);
+            return resolve(body, asks, refused, &mut budget, cx);
+        }
     };
-    gate(&done.body, cx)?;
+    if let Err(e) = gate(&done.body, cx) {
+        return resolve(body, asks, e, &mut budget, cx);
+    }
     Ok(Done::new(
         done.body,
         done.changes,
         Report::empty(done.report.work.saturating_add(budget.used())),
     ))
+}
+
+/// A refusal that a change of topology may cause, offset again by winding number when the
+/// body is all planes (module docs, step 5); any other refusal stands.
+fn resolve(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    refused: OffsetError,
+    budget: &mut scx_num::budget::Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Offset>, OffsetError> {
+    let changes = |e: &OffsetError| {
+        matches!(
+            e,
+            OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { .. })
+        )
+    };
+    let resolvable = changes(&refused)
+        || matches!(
+            refused,
+            OffsetError::Unsupported(OffsetUnsupported::Join {
+                why: JoinWhy::NoClosedForm | JoinWhy::Tangent,
+                ..
+            }) | OffsetError::Local(_)
+        );
+    if !resolvable {
+        return Err(refused);
+    }
+    match planar_offset(body, asks, budget, cx) {
+        Ok(None) => Err(refused),
+        Ok(Some(Planar::Empty)) => Err(match convex_reach(body, asks, budget) {
+            Ok(Some(Reach::Empty { short })) => OffsetError::Collapses { short },
+            Ok(_) => OffsetError::NoSolid,
+            Err(_) => OffsetError::Exhausted,
+        }),
+        Ok(Some(Planar::Solid(built))) => {
+            let (brep, changes) = *built;
+            gate(&brep, cx)?;
+            Ok(Done::new(brep, changes, Report::empty(budget.used())))
+        }
+        // The winding path's own refusal hides no more telling cause.
+        Err(e) if changes(&e) && !changes(&refused) => Err(refused),
+        Err(e) => Err(e),
+    }
 }
 
 /// Every asked face and every neighbour across its edges is analytic.
