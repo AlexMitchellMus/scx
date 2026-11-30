@@ -5597,3 +5597,63 @@ derivation; Against: two forms to keep. (2) No work rows: `extrude` keeps no cou
 
 **Open.** General-profile (TA3b) cases are not in the difftest: the pin has no general drafted
 extrude, and the ellipse build takes seconds at 1e-5. Multi-event tapers stay open as in TA2.
+## ME10 as built (11-30)
+
+**Built.** The mesh family judged by outcome, in two places. Nothing in `src/` changed, and
+no existing test or difftest entry was touched.
+
+- `crates/scx-mesh/tests/outcome.rs` (6 tests). A body made by `scx_make` (a block, a
+  cylinder, a cone frustum, a sphere, a ring torus, each in a plain and a tilted frame) is
+  tessellated at a 0.01 chord, written as STL, read back, welded and reconstructed at a 0.05
+  fit. The volume is judged against `scx_testkit::solid`'s closed form within
+  `2 A (deviation + chord)`, `A` the closed-form area, the deviation the proof's own
+  certificate. Each body is checked through:
+  - ASCII STL: the soup read back equals the soup written bit for bit, its weld equals the
+    original weld (positions and triangles by bits), and the reconstruction of the file has
+    the same fingerprint (form, every face's triangle list, the proof's bounds, the volume)
+    as the mesh's own;
+  - binary STL: each coordinate moves by at most half an `f32` ulp, the narrowed points are
+    a fixed point of write-then-read, and their reconstruction meets the same volume bound;
+  - run twice: the second reconstruction of the same mesh and the second ASCII write are
+    equal by bits.
+  An octahedron of integer coordinates (exact in both formats) is faceted with 8 faces and
+  volume `4/3 r³` to 1e-9, in both formats.
+- `crates/scx-difftest/tests/diff/t_mesh.rs` (`t_mesh`). Every constructor recipe of T12 that
+  builds and states an area (17: blocks, cylinders, cones, a sphere, tori, extrusions) is
+  made by scx, tessellated at 1% of `cbrt(V)`, and welded. scx reconstructs it, and the pin's
+  `reconstruct_mesh` takes the same triangles. Each side is judged against the closed
+  form (the pin at the requested fit), never against the other. scx's checks must all pass:
+  the volume bound, two runs equal by bits, and the ASCII file reproducing the soup and the
+  reconstruction. The pin's misses would be printed, not failed; it has none (17 of 17 within
+  truth). The horn torus (major radius not over the minor) welds to a pinched vertex: scx's
+  typed `NonManifoldVertex` refusal is the accepted outcome there (the pin welds it
+  anyway and its volume is within truth).
+- `t_slice.rs`: `scx_build`, `scx_frame` and `mm` became `pub(crate)` for `t_mesh`; `scx-mesh`
+  is a new difftest dependency (layers allow it).
+
+**Decisions (proposed coordinator rulings).**
+1. The fit for the difftest is `1.5 x chord`, not a fixed 0.05. For: the tessellator
+   states vertices within the chord of the body, so the proof's pass is not luck on small
+   and large recipes alike. Against: a recipe with a tiny chord is limited by the
+   resolution floor (taken as `max(fit, 1e-3)`). Adversarial check: all 16 that weld pass with
+   the certified deviation below the fit.
+2. The pin is printed against truth, not defect-registered. For: its volume test is the
+   thing R13 replaces; none of the 17 contradicts truth, so there is nothing to record.
+   Against: a future pin finding would not fail the run. A `pin_defects` entry is the route if
+   one appears.
+3. A horn torus's weld refusal is accepted by name, restricted to a torus whose major radius
+   is no more than its minor. A refusal on any other recipe fails.
+
+**Work counts.** No existing code path changed: none added. New cost: `outcome.rs` takes
+about 21 s optimized (the torus is 15 s of it: three reconstructions per frame); `t_mesh`
+finishes in about 4 s on 17 recipes.
+
+**Checks.** See the hand-back; fmt, clippy on `scx-mesh` and `scx-difftest`, nextest of
+`outcome`, `t_mesh` and `xtask lint`.
+
+### Open
+
+- Prism recipes through `Boolean` steps (non-constructor recipes) are not run: most are not a
+  single prism or revolution, and a faceted reconstruction of a curved body is refused by
+  design. A planar-only subset could be added.
+- A pin finding, should one appear, needs a `pin_defects` entry.
