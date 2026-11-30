@@ -3300,3 +3300,73 @@ vertex merge within tolerance; Tarjan's union-find with path compression.
 - A failed finishing step refuses the whole region; a per-face fallback would be a second
   decision on the same entities, against R22.
 - Angular tolerance is still absent from `Model`.
+
+## CD3 as built (11-30)
+
+`scx_cadir::write(&Brep, cx) -> Result<Written, WriteError>`: a body into the neutral `Model`, in
+millimetres, the inverse of `read`. `Written` carries the model, the faces, edges and vertices
+written with their ids, and `approximations`.
+
+### What landed
+
+- `scx-cadir/src/write.rs` (+ `write/carrier.rs`, `write/error.rs`). Topology follows STEP's
+  writer: a solid region is a `Solid` body (outer shell first, voids after, told apart by
+  `scx_mass::volume_sign`); sheets are one `Sheet` body; faces are written with normals out of
+  the material and loops counter-clockwise about them; a pole's collapsed edge is left out and a
+  loop of nothing else is a `Boundary::Vertex`. Edges are `EdgeCarrier::Bounded` (the interval
+  the edge runs, which the reader does not yet read). Edge, vertex and face accuracies become the
+  model's per-entity tolerances; the model tolerance is the body's resolution.
+- `scx_step::carriers::{to_part42_curve, to_part42_surface}`: the STEP writer's own conversion
+  made public (reversed conics, a cone that narrows, and whether the face's normal agrees with
+  the carrier's), so the model's carriers are written exactly as a STEP file's are.
+- `scx_surface::Generator` and `Revolution::generator`, `Extrusion::generator`: read access to
+  a procedural surface's generator curve. Additive.
+- `WriteError` (6 typed causes, kind and name): `Curve`, `Surface`, `Unbounded`, `NoOuterShell`,
+  `Sign`, `Dangling`.
+
+### Decisions (JUDGED)
+
+- **Exact where the model has the definition (Q5).** A revolution or extrusion whose generator
+  is a line, a circle, an ellipse with square semi-diameters or a NURBS curve is written as
+  `Revolution` / `Extrusion` with its profile curve: zero deviation. For: no approximation to
+  certify, the reader gets a procedural kind back. Against: a reader that lacks them gets nothing
+  usable; the reader here converts both through STEP's `geom` so the same recognitions apply.
+  Adversarial: "write every procedural surface as a net, one rule": loses exactness for the
+  common case and adds a bound that is then nonzero for no reason.
+- **Every other procedural surface as its net, bound recorded, not 16 samples.** A sweep, blend,
+  offset, in-volume, draft wall, or a conic generator not in square axes is
+  `Procedural::net()`, which `Procedural::bound()` certifies against the definition at the same
+  parameters (rounding included). It is recorded per surface in `Approximation { face, of, bound,
+  within_aim }` and added to the tolerance of each face on it when above the model's tolerance, so
+  a reader that sews with tolerances sees it. An infinite bound (unproven blend) is
+  `WriteError::Unbounded`, not written. For: a certified number the application can display and
+  a reader can honour. Against: the net's uv is the definition's, but a reader that re-fits
+  pcurves does so on the net; the bound is on the surface, not on pcurves.
+- **Bounded intervals always written.** For: a reader that reads them (not ours yet) gets exact
+  trims. Against: redundant with vertices for ours.
+- **Ids are counters** (`b0`, `f3`, ...), deterministic in the body's order.
+
+### Sources
+
+STEP writer (`scx-step/src/write`) for orientation and edge conventions; cadmpeg-ir 0.6.12 shapes
+(Apache-2.0) for the shell/region layout; ISO 10303-42 for the carriers. The pin's `write_body`
+(`D/write.rs`) for lessons only (it samples procedural surfaces; here the net is certified).
+
+### Tests and work counts
+
+`scx-cadir/tests/write.rs` (4): box (8/12/6, volume 24), cylinder pi r^2 h, sphere 4/3 pi r^3 and
+frustum closed forms (each read, write, read with equal counts and volume to 1e-9); cavity (one
+region, two shells, volume 216 - 8); screw (procedural walls as nets, finite bound within the
+resolution recorded, read-back volume within 1e-6). Existing 19 cadir tests and 42 step tests
+pass. Work added to existing paths: none (a re-exported function, additive accessors). New code
+cost: linear in the body's entities; the screw case (net clones) dominates its 9 s test, which is
+the screw build itself.
+
+### Open
+
+- No test builds a revolution or extrusion face by the exact path (no constructor in scx-make
+  yields one outside screw); the arm is exercised only by `Generator` mapping, not a round trip.
+- Pcurves are not written (the model has none); the reader refits.
+- A conic generator with non-square conjugate diameters is written as its net, not normalised
+  to principal axes.
+- Wire bodies are written as a `Wire` body but not round-tripped (the reader refuses them).
