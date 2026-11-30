@@ -6,8 +6,8 @@
 //! of radius `r` on the circle `R - r` at height `h - r`. A slanted end face cuts the
 //! cylinder in an ellipse; a tangent line and arc share one section where they join. Every
 //! pcurve lifts onto its curve. A round that is no analytic surface (a conic section) is the
-//! certified net, its rails on the faces within their bounds. A NURBS support is row
-//! `BL8n`'s, refused by name.
+//! certified net, its rails on the faces within their bounds. A NURBS support takes
+//! the traced rail as its pcurve, within its bound (`BL8n`).
 
 #![allow(
     clippy::unwrap_used,
@@ -491,7 +491,7 @@ fn as_nurbs(body: &Brep, f: FaceId) -> Brep {
 }
 
 #[test]
-fn a_nurbs_support_is_row_bl8n() {
+fn a_nurbs_support_takes_the_traced_rail() {
     let body = block();
     let e = edge_at(&body, p(5.0, 0.0, 10.0));
     let plan = plan_with(&body, vec![e], 1.0, Section::Circle);
@@ -502,10 +502,21 @@ fn a_nurbs_support_is_row_bl8n() {
         .unwrap();
     let body = as_nurbs(&body, top);
     let plan = plan_with(&body, vec![e], 1.0, Section::Circle);
-    let err = faces_of(&body, &plan, 0).unwrap_err();
-    assert_eq!(err, GeomError::NeedsFitter { face: top });
-    assert_eq!(err.name(), "geom_needs_fitter");
-    assert!(err.to_string().contains("BL8n"), "{err}");
+    let got = faces_of(&body, &plan, 0).unwrap();
+    assert_eq!(got.len(), 1);
+    let rails = got[0].rails();
+    let on_top = rails.iter().find(|r| r.face() == top).unwrap();
+    assert!(!on_top.closed_form());
+    let bound = on_top.bound().unwrap();
+    assert!(bound <= TOL, "{bound}");
+    // the rail lies on the plane z = 10, a radius in from the front edge, within its bound
+    let over = on_top.over();
+    for k in 0..=8 {
+        let t = over.min() + (over.max() - over.min()) * f64::from(k) / 8.0;
+        let q = on_top.curve().point(t);
+        assert!((q.z - 10.0).abs() <= bound + 1e-12, "{q:?}");
+        assert!((q.y - 1.0).abs() <= bound + 1e-12, "{q:?}");
+    }
 }
 
 #[test]

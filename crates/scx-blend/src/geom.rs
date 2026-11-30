@@ -47,8 +47,10 @@
 //! - otherwise the end is the corner step's (row `BL9`) or the overflow's (`BL16`): the rails
 //!   end where they leave, and no rib is built, a [`FaceEnd::Corner`].
 //!
-//! A support that is not analytic is row `BL8n`'s ([`GeomError::NeedsFitter`]); an end face a
-//! closed form does not cut is the general intersector's, row `BL7n`
+//! A NURBS support takes the traced rail as its pcurve, with the trace's certified bound, as
+//! any support `pcurve_of` has no closed form for (row `BL8n`; research 80, `BL8n` as built
+//! decision 4). A procedural support is still refused ([`GeomError::NeedsFitter`]); an end
+//! face a closed form does not cut is the general intersector's, row `BL7n`
 //! ([`GeomError::RibNeedsGeneral`]).
 
 // `!(x <= bound)` is the test that refutes a NaN too.
@@ -297,8 +299,8 @@ pub enum GeomError {
         /// The chain.
         chain: usize,
     },
-    /// A support is a NURBS or procedural surface: its pcurves are the fitter's and its
-    /// face reads general, row `BL8n`.
+    /// A support is a procedural surface: its trace has no certified series yet, so its
+    /// pcurves wait for the fitter (row `BL8n`'s open item; a NURBS support is built).
     NeedsFitter {
         /// The face.
         face: FaceId,
@@ -415,7 +417,7 @@ impl fmt::Display for GeomError {
             Self::NoTrace { chain } => write!(f, "chain {chain} has no trace"),
             Self::NeedsFitter { face } => write!(
                 f,
-                "support face {face:?} is NURBS or procedural: row BL8n's pcurves by the fitter"
+                "support face {face:?} is procedural: row BL8n's pcurves by the fitter"
             ),
             Self::RibNeedsGeneral { edge, face } => write!(
                 f,
@@ -468,7 +470,7 @@ impl From<Stopped> for GeomError {
 /// # Errors
 ///
 /// [`GeomError::NoChain`] and [`GeomError::NoTrace`] for the chain;
-/// [`GeomError::NeedsFitter`] for a support that is not analytic (row `BL8n`);
+/// [`GeomError::NeedsFitter`] for a procedural support (row `BL8n`);
 /// [`GeomError::RibNeedsGeneral`] for an end face no closed form cuts (row `BL7n`);
 /// [`GeomError::Empty`], [`GeomError::Net`], [`GeomError::Surface`], [`GeomError::Orient`],
 /// [`GeomError::Station`] and [`GeomError::Pcurve`] where a piece cannot be built;
@@ -522,7 +524,7 @@ fn face(
     let e = run.edge();
     let blend = run.blend();
     for (s, face) in blend.supports().iter().zip(run.faces()) {
-        if Implicit::of(s.surface()).is_none() {
+        if Implicit::of(s.surface()).is_none() && !matches!(s.surface(), Surface::Nurbs(_)) {
             return Err(GeomError::NeedsFitter { face });
         }
     }

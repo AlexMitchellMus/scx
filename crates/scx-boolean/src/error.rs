@@ -20,6 +20,7 @@ use crate::interference::{InterferenceRefusal, InterferenceUnsupported};
 use crate::section::{SectionRefusal, SectionUnsupported};
 use crate::split::{SplitRefusal, SplitUnsupported};
 use crate::trim::TrimRefusal;
+use crate::trim_dropped::{DroppedRefusal, DroppedUnsupported};
 
 /// Why a Boolean did not finish.
 ///
@@ -105,6 +106,9 @@ pub enum BooleanRefusal {
     /// A [`trim`](crate::trim) of a sheet by a sheet that does not cut it, or with a point
     /// that picks no region for sure.
     Trim(TrimRefusal),
+    /// Curves given to [`trim_by_dropped_curves`](crate::trim_by_dropped_curves) that cannot
+    /// be dropped onto the body or bound nothing on it.
+    Dropped(DroppedRefusal),
 }
 
 /// What this method does not answer yet.
@@ -215,6 +219,9 @@ pub enum BooleanUnsupported {
     /// shell's volume sign, which places it among the regions, beside a traced edge say
     /// (73 §27). The cause is scx-mass's own; its ids are the unfinished result's.
     Mass(MassUnsupported),
+    /// Curves given to [`trim_by_dropped_curves`](crate::trim_by_dropped_curves) whose drop
+    /// waits for the fitter.
+    Dropped(DroppedUnsupported),
 }
 
 /// The method's own failure on valid operands.
@@ -421,6 +428,8 @@ impl BooleanError {
             Self::Unsupported(BooleanUnsupported::Split(_)) => "split_unsupported",
             Self::Refused(BooleanRefusal::Interference(_)) => "interference_refused",
             Self::Refused(BooleanRefusal::Trim(_)) => "trim_refused",
+            Self::Refused(BooleanRefusal::Dropped(_)) => "dropped_refused",
+            Self::Unsupported(BooleanUnsupported::Dropped(_)) => "dropped_unsupported",
             Self::Unsupported(BooleanUnsupported::Interference(_)) => "interference_unsupported",
             Self::Unsupported(BooleanUnsupported::Nurbs { .. }) => "nurbs",
             Self::Unsupported(BooleanUnsupported::Chain { .. }) => "chain",
@@ -615,6 +624,50 @@ impl fmt::Display for BooleanError {
                 TrimRefusal::AmbiguousPick(i) => write!(
                     f,
                     "point {i} is as near one region as another: pick inside the region to keep"
+                ),
+            },
+            Self::Refused(BooleanRefusal::Dropped(c)) => match c {
+                DroppedRefusal::NoChains => f.write_str("no chain of curves to drop"),
+                DroppedRefusal::EmptyChain(i) => write!(f, "chain {i} has no curve"),
+                DroppedRefusal::Unbounded(s) => write!(
+                    f,
+                    "chain {} curve {}: a line to drop needs an interval",
+                    s.chain, s.curve
+                ),
+                DroppedRefusal::LandsNowhere(s) => write!(
+                    f,
+                    "chain {} curve {} comes near no face of the body",
+                    s.chain, s.curve
+                ),
+                DroppedRefusal::DoesNotCut(i) => {
+                    write!(f, "chain {i} bounds nothing on any face of the body")
+                }
+                DroppedRefusal::Overlap([p, q]) => write!(
+                    f,
+                    "chain {} curve {} and chain {} curve {} share a stretch",
+                    p.chain, p.curve, q.chain, q.curve
+                ),
+                DroppedRefusal::OnAxis(s) => write!(
+                    f,
+                    "chain {} curve {} lies on the axis of a face's surface",
+                    s.chain, s.curve
+                ),
+                DroppedRefusal::Unrepresentable(s) => write!(
+                    f,
+                    "chain {} curve {}: its drop is not representable",
+                    s.chain, s.curve
+                ),
+            },
+            Self::Unsupported(BooleanUnsupported::Dropped(c)) => match c {
+                DroppedUnsupported::NeedsFitter {
+                    source,
+                    face,
+                    curve,
+                    surface,
+                } => write!(
+                    f,
+                    "chain {} curve {} dropped onto {face} ({surface:?}): a {curve:?} has no closed drop",
+                    source.chain, source.curve
                 ),
             },
             Self::Unsupported(BooleanUnsupported::Interference(c)) => match c {

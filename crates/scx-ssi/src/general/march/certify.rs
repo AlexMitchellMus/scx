@@ -235,10 +235,12 @@ impl March<'_, '_> {
             let mut out_v = Vec::with_capacity(vs.len());
             let mut out_s = Vec::with_capacity(spans.len());
             let mut cut = false;
-            for (i, s) in spans.iter().enumerate() {
-                let (Some(&a), Some(&b)) = (vs.get(i), vs.get(i + 1)) else {
+            for i in 0..spans.len() {
+                let (Some(&span), Some(&a), Some(&b)) = (spans.get(i), vs.get(i), vs.get(i + 1))
+                else {
                     continue;
                 };
+                let s = &span;
                 out_v.push(a);
                 if s.proved.is_some() {
                     out_s.push(*s);
@@ -259,11 +261,51 @@ impl March<'_, '_> {
                     }),
                     Verdict::Knot { k, axis, at } => {
                         cut = true;
-                        if let Some(m) = self.knot_vert(&a, &b, k, axis, at)? {
-                            out_v.push(m);
-                            out_s.extend([Span { proved: None, ..*s }; 2]);
-                        } else {
-                            out_s.push(Span { knots: false, ..*s });
+                        match self.knot_vert(&a, &b, k, axis, at)? {
+                            // A cut within the resolution of an end is that end (points
+                            // within it are one point): the end is on the knot line to
+                            // rounding (two surfaces' knot lines a rounding apart), so its
+                            // parameter is put there and the spans it ends are proved again,
+                            // never a span of no length (research 80 `OF3n`).
+                            Some(m) if (m.p - a.p).length() <= self.res => {
+                                if let Some(l) = out_v.last_mut() {
+                                    set_coord(&mut l.uv, k, axis, at);
+                                }
+                                if let Some(l) = out_s.last_mut() {
+                                    l.proved = None;
+                                }
+                                if closed && i == 0 {
+                                    if let Some(l) = vs.last_mut() {
+                                        set_coord(&mut l.uv, k, axis, at);
+                                    }
+                                    if let Some(l) = spans.last_mut() {
+                                        l.proved = None;
+                                    }
+                                }
+                                out_s.push(Span { proved: None, ..*s });
+                            }
+                            Some(m) if (b.p - m.p).length() <= self.res => {
+                                if let Some(n) = vs.get_mut(i + 1) {
+                                    set_coord(&mut n.uv, k, axis, at);
+                                }
+                                if let Some(n) = spans.get_mut(i + 1) {
+                                    n.proved = None;
+                                }
+                                if closed && i + 2 == vs.len() {
+                                    if let Some(f) = out_v.first_mut() {
+                                        set_coord(&mut f.uv, k, axis, at);
+                                    }
+                                    if let Some(f) = out_s.first_mut() {
+                                        f.proved = None;
+                                    }
+                                }
+                                out_s.push(Span { proved: None, ..*s });
+                            }
+                            Some(m) => {
+                                out_v.push(m);
+                                out_s.extend([Span { proved: None, ..*s }; 2]);
+                            }
+                            None => out_s.push(Span { knots: false, ..*s }),
                         }
                     }
                     Verdict::Split { conceded } => {
