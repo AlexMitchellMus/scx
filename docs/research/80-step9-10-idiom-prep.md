@@ -5018,3 +5018,70 @@ Row `BL8n`: rounds on **NURBS supports** trace, leave and insert end to end. Thi
 2. Closed NURBS supports (a periodic image with a seam) are untested. BL-ins splits analytic seams only.
 3. Procedural supports stay `GeomError::NeedsFitter` (PF-proc's open item: a derivative bound on the net's gap).
 4. The difference-form evaluator could replace `NurbsSurface::point_over` for every ring caller. That is compared code and needs its own difftest pass.
+
+## OF3n as built (11-30)
+
+OF3n asked for edge meets on NURBS and procedural faces. Before it, `offset_faces` refused any asked face or neighbour that was not analytic (`Unsupported(Kind)`), and an analytic pair with no closed-form intersection (`JoinWhy::NoClosedForm`, from `ReplaceUnsupported::NoClosedForm`). Now a NURBS face goes on the certified net of its offset, and every pair the closed forms do not cover is traced by `scx_ssi::general::intersect` and held to the boolean's bar, as 78 `LO3n` does for NURBS faces. New module `scx-offset/src/meets.rs`; `join.rs` calls it; `scx-local` `replace.rs` traces analytic pairs with no closed form and stops widening replacement surfaces; one `scx-ssi` certify defect fixed.
+
+**Decision 1: a NURBS face's offset goes on its certified net (A), not on the procedural surface (B), not refused (C).**
+
+- For A: OF2's `Definition::Offset` already carries a fitted net with a Krawczyk-certified bound (`o.proof().is_certified()`, `o.bound()`). The general intersector reads NURBS, so the net needs no new SSI path. The fit is held to the resolution's approximation tolerance (5e-6 mm), the bar every fitted entity meets. An uncertified or loose net is refused by name: `OffsetUnsupported::Net { face, why: NetWhy::Uncertified }`.
+- Against A: the face moves onto an approximation, not the exact offset. The approximation tolerance bounds the error, and the tests hold every volume to area times that tolerance.
+- For B: exact. Against B: the general intersector reads no procedural surface (research 75 §13.27), so B means building procedural SSI first.
+- Adversarial check: can the net certify while the face strays from it? The certificate covers the whole fitted box, folds included (OF2's fold check), and the replacement takes the net over that box and no further (decision 4). Every NURBS test checks volume against the closed form of the analytic body the NURBS images, so a stray face would show.
+
+**Decision 2: analytic pairs with no closed form are traced (A), not refused (B).** `ReplaceUnsupported::NoClosedForm`, `DeleteUnsupported::NoClosedForm` and `JoinWhy::NoClosedForm` are removed. The pair goes to `traced()`, the same path as a NURBS pair, with the same bar. For: one path for every pair the closed forms miss, with typed `Section` causes when a trace is not certified. Against: a trace costs milliseconds to seconds where the refusal cost nothing. Only a refused case pays, though, and it now gets an answer. Adversarial check: `round_walls`' tilted plane through a torus (a spiric section) used to refuse with `NoClosedForm`. It is now traced and refused as `ClosedTraced`, because the loop closes on itself and LO3n builds no periodic traced edge. The refusal is still typed, but the cause has changed. `DraftUnsupported::NoClosedForm` stays: draft's hinge check reads the pair before any replacement.
+
+**Decision 3: room to grow, in two steps (A), not one fixed margin (B) or the whole net widened by LO3n (C).** An outward offset moves an edge past the face's old box. The base is continued by `scx_surface::extend`. The net is fitted over the face's box, grown in each parameter direction by `GROW` (4 distances at the least chord speed, at most one box width). A mitre at interior angle `a` runs `d cot(a/2)` past the face, so 4 distances hold corners down to 28 degrees. When nets are in play and the replacement refuses with `GapDoesNotClose` or `Undecided`, the replacement is run once more at `WIDE` (16 distances, at most 4 widths: corners down to 7 degrees).
+
+- For A: the common corner pays for a small net. Only a sharp corner pays for a second fit. The retry runs only on a refusal path with nets in play, so analytic bodies never see it.
+- Against A: a sharp corner pays twice. The 20-degree corner test costs 32 154 work units against 8 203 for the 30-degree one.
+- Against B: one margin is either too small for sharp corners or too costly for every face. The pin uses B with one correction: `extended_by_margin` in `offset_executive/reach.rs` extends by a margin, then once more by `margin²/shortest` when the surface reached short. We keep the shape but grow the fitted net, not only the base, because the certificate must cover the whole net.
+- Against C: LO3n's `widen` continues a surface by its own domain width on each side. For a net, that extrapolates past the certified box. In the segment prism, the trace's certificate was 1.48e-5 over the widened net, above the 5e-6 bar, and 4.65e-6 over the net alone.
+- Adversarial check: is "Gap or Undecided means the net was short" sound? Not always: the retry may refuse the same way, and then that second refusal stands. The retry is bounded at one, it is deterministic, and its cost is charged to the same budget.
+
+**Decision 4: LO3n does not widen replacement surfaces.** `replace_faces` continues only kept NURBS neighbours. A new surface is taken over the domain its caller gives it. For: the caller knows where the surface holds (a net is certified only on its box), and a guessed continuation only lengthens traces over geometry no face keeps. Against: a caller passing a small new NURBS surface now gets a gap where it used to get an extrapolated meet. Every scx-local suite passes unchanged (replace, round_walls, move_faces, draft, delete, extend, dome, blend: 116/116).
+
+**Defect fixed: a zero-length span from near-coincident knot lines** (`scx-ssi` `general/march/certify.rs`). When the fully-NURBS block marched, two surfaces' knot lines lay a rounding apart. The knot cut made a span of zero length, the fit got a knot of multiplicity 4 in a cubic (`KnotVector` Multiplicity 4 > 3), and the march ended `Stalled` at step 0. The fix: a knot cut that lands within the resolution of a span's end snaps that end onto the knot line and drops the end's certificate, so the span is recertified, instead of cutting a sliver. Closed curves wrap the snap to the other end. For: no sliver span, and the certificate is recomputed rather than assumed. Against: the end vertex moves by up to the resolution, which is within the zone. Dropping the cut instead was tried and gave `Uncertified`.
+
+**Refusals kept (typed).**
+
+- Procedural faces, asked or adjacent: `OffsetUnsupported::Kind` (no procedural SSI).
+- A vertex where a traced edge meets a third NURBS face: `ReplaceUnsupported::Undecided`. A NURBS curve against a NURBS surface is `SurfaceError::NurbsIntersection`, not built.
+- A traced loop that closes on itself: `ClosedTraced`.
+- An uncertified net: `OffsetUnsupported::Net { why: Uncertified }`.
+
+**Work counts** (`report.work` of `offset_faces`, side-channel prints, not committed; debug build).
+
+| Case | Before | After |
+|---|---|---|
+| analytic bodies (every existing offset test) | same | same: no budget is charged on analytic routes, `widen` skips non-NURBS surfaces, the retry needs nets |
+| NURBS block (4 of 6 faces NURBS), d 1 / -1.5 | `Unsupported(Kind)` | 324 / 324, 0.3-0.4 s |
+| NURBS block, top only, d 2 | `Unsupported(Kind)` | 83, 0.9 s |
+| segment prism 60° (NURBS wall, caps), d 1 / -0.5 | `Unsupported(Kind)` | 8 203 / 6 369, 5.2 / 1.6 s |
+| segment prism 40°, d 1 (retry at `WIDE`) | `Unsupported(Kind)` | 32 154, 4.7 s |
+| all six faces NURBS | `Unsupported(Kind)` | `Undecided`, 0.2 s |
+
+**Tests.** `crates/scx-offset/tests/offset_nurbs.rs` (new). Each case is held to the closed-form volume of the analytic body its NURBS images, within area × approximation tolerance, plus `Class::Solid` and equal record bytes on a second run.
+
+- `a_nurbs_block_offset_by_d_is_the_block_grown_by_2d`: `(a + 2d)³`.
+- `a_nurbs_top_moves_out_and_its_sides_are_met_past_their_domain`.
+- `a_segment_prism_with_a_nurbs_wall_offset_by_d`: closed-form circular-segment area × height.
+- `a_sharp_corner_runs_past_the_first_net_and_is_fitted_again_wider`.
+- `a_vertex_of_three_nurbs_faces_is_undecided_by_name`: the typed refusal.
+
+**Test changed on purpose:** `scx-local` `round_walls::a_tilted_plane_cuts_a_torus_in_no_closed_form` is renamed `a_tilted_plane_cuts_a_torus_in_a_closed_traced_loop`. It now asserts `ClosedTraced` instead of `NoClosedForm`. It still proves the spiric case is refused by name, now after a trace. No test removed.
+
+**Sources.**
+
+- Maekawa, "An overview of offset curves and surfaces" (CAD 1999), and Patrikalakis-Maekawa ch. 11: an offset of a NURBS surface is not NURBS, so it is approximated within a tolerance, with self-intersection (fold) checks.
+- Patrikalakis-Maekawa ch. 5, on marching SSI with certified branches.
+- Piegl-Tiller ch. 2 and 5: a knot's multiplicity is at most degree + 1, so a sliver span between near-coincident knots breaks the fit.
+- The pin, as reference only: `offset_executive/p1.rs` `get_create_extended_surface` and `reach.rs` `extended_by_margin` (a margin extension with one longer retry, ruled continuation), and the approximation tolerance on approximate offsets. We keep its two-step reach but fit and certify the grown net, and we refuse uncertified nets instead of using them.
+
+**Open.**
+
+1. A NURBS curve against a NURBS surface (`SurfaceError::NurbsIntersection`), needed for a vertex of three NURBS faces.
+2. Periodic traced edges (`ClosedTraced`): a closed spiric loop, or a full NURBS cylinder wall.
+3. Procedural SSI, for procedural faces (`Kind`).
+4. Speed: the 60-degree prism takes about 5 s in debug, most of it in tracing. A coarser certified net, or a trace that reuses the old edge's parameters, would cut this.

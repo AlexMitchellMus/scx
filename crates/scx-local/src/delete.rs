@@ -147,11 +147,6 @@ pub enum DeleteUnsupported {
         /// A gap edge of the face pair.
         edge: EdgeId,
     },
-    /// The pair has no closed-form intersection here.
-    NoClosedForm {
-        /// A gap edge of the face pair.
-        edge: EdgeId,
-    },
     /// An edge with other than two fins.
     NonManifold {
         /// The edge.
@@ -1094,9 +1089,6 @@ fn lift(e: LocalError) -> LocalError {
         LocalError::Unsupported(LocalCause::Replace(u)) => match u {
             ReplaceUnsupported::TangentMeet { edge } => {
                 DeleteUnsupported::TangentMeet { edge }.into()
-            }
-            ReplaceUnsupported::NoClosedForm { edge } => {
-                DeleteUnsupported::NoClosedForm { edge }.into()
             }
             ReplaceUnsupported::NonManifold { edge } => {
                 DeleteUnsupported::NonManifold { edge }.into()
