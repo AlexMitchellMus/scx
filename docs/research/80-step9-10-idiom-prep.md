@@ -2987,6 +2987,40 @@ The torus band's after figure at aim 1e-4 does not change the path it takes (no 
 1. Analytic bases still read the naive box jet. The torus band at aim 1e-4 is the slowest case left (447 409 units). A centred form for analytic and other procedural bases would apply the same cure.
 2. `uv_extent` is recomputed on every read. If more callers move to it, caching it with the face's cells would remove the bores cost.
 
+## PF-proc as built (11-30)
+
+Open 2 of "BL17b as built": a blended face on a net failed `scx_check::contract` (`FaceUnbounded`) and `scx_mass` had no arm for `Surface::Procedural` (`NoSeries`).
+
+**Causes.** (1) The face's `uv_box` is the hull of its loops' enclosures, rounded outward, so it ran about 1e-300 to 1 ulp past the net's domain (`[0, 1]` by `[-1, -0.0]`); `Procedural::net_over` then refused, the box fell to `analytic`, which has no blend, and `Face::bounding_box` was `None` (`mass::volume` said `NoBox`). (2) `scx_mass` evaluated no procedural kind in series. (3) Found on the way: a rational net's cell on a knot line never refined its `s` (it split `t` only), so its weight over the whole `s` range held zero and the cell stayed infinite to the cell cap.
+
+**Built.**
+- `scx-brep` `Boundary::made`: the face's `uv_box` is cut to the ends of each bounded direction of its surface's domain (`within_domain`; periodic and open directions, and a box not meeting the domain, are left). A face lies on its surface's domain, so the cut box still holds the region; `Face::uv_extent` and the boxes of every other face are unchanged unless they protruded.
+- `scx-mass` (revised after review, see Decision 2): `patch::net_of` (a NURBS surface, or a procedural surface's net) feeds the series (`patch::eval`), the break lines (`surface_breaks`, `rough`) and the torn-knot test. `walk`'s `strip_box` cuts a pcurve's enclosure to the domain the same way. A knot-straddling cell with a non-finite value alternates `t` and `s` splits, as the smooth cells do.
+- Soundness (revised): the enclosure engine reads a procedural face as its net, and the net's gap to the definition is certified in value only, so no enclosure of the definition's volume is proved. `enclose_volume`, `enclose_shell`, `volume_sign` and `outward` therefore refuse a procedural face as `MassUnsupported::ProceduralGap` (`procedural_gap`). New `enclose_net_volume` and `net_volume_sign` are true enclosures of the body whose procedural faces are their nets, with no gap term, identical to the others on any other body. `scx_check::contract` signs shells with `net_volume_sign`, so it certifies the net body's orientation (the net's value gap is the `NetProof`'s).
+- The estimate (`volume`, `mass`, `area`) needed only the box: it integrates the definition itself through `Surface::point`/`jet` with the `Unknown` rounding terms.
+
+**Decisions** (proposed rulings).
+1. *Clip the face's box to the surface domain in `scx-brep`, not widen `net_over` to accept a box within rounding of the domain.* For: the face is a region of the domain, so the cut box is as true as the loose one and tighter; every consumer (the 3D box, mass, contract, bodyq) gains and none needs a tolerance; `net_over`'s bound stays exact ("inside the knots' box"). Against: it changes `Face::uv_box` bits for NURBS and procedural faces that protruded by rounding. Adversarial check: `uv_box` stays an enclosure of the true region; 389 faces' boxes changed over the scx-brep, scx-check and scx-mass tests, all by rounding past a domain end, every test passing. A widened `net_over` would have read the net where its bound does not hold. PK2fix's switch to `uv_extent` is orthogonal.
+2. *Refuse the definition's enclosure and offer the net body's, not a first-order allowance.* The first version added `bound x area` to the caps and was unsound at second order (a gap's slope is unbounded by a value bound); the coordinator asked for a bound or a refusal. A bound needs the difference of first partials between net and definition over each cell, which the blend's solved definition does not give (it has no series form). For (refusal plus a named net variant): every interval returned is true for what it names; the contract keeps working on blended bodies; nothing is hidden in a sum. Against: the contract's sign is the net body's, not the definition's (documented; the value gap is certified separately and orders of magnitude under any sign margin); a caller wanting the definition's volume gets only the estimate. Adversarial check: the refusal is tested by name, and the net body's enclosure holds the closed form.
+
+**Tests.** `crates/scx-blend/tests/law.rs`: `made_face` asserts `scx_check::contract` clean for every made face, and `holds` reads the body's volume through `scx_mass::volume` (within its stated error) for the linear, chord-width, falling-law, Smooth G2-G4 and conic cases; the cubic test gets the contract. `the_net_bodys_enclosure_holds_the_closed_form_and_the_definitions_is_refused` runs `enclose_net_volume` at width 50 on a constant radius and asserts `enclose_volume` refuses by name; the width-1 enclosure of a 32-span linear law is `#[ignore]` with its reason (about 20 s). Each law test takes 3-14 s in the dev profile under a parallel run (7-10 s alone for the contract on the cubic: the contract's sign enclosure on the 32-span net is the cost). No test removed or weakened.
+
+**Work counts** (throwaway `eprintln!` in `within_domain` and `net_allowance`, never committed; scx-brep, scx-check and scx-mass tests together, 351 tests, all pass, before and after):
+
+| | box cuts that changed a box | strip cuts that changed a box | allowances | tests |
+|---|---|---|---|---|
+| before | 0 | 0 | n/a | 351 pass |
+| after | 389 | 354 | n/a | 351 pass |
+
+No existing test reaches a procedural face (the new arm costs nothing on other kinds: one `match`; the first version's area allowance is gone). The cuts are a min and a max per box; they changed boxes only by rounding past a domain end. New code on the blend cases: the contract's sign on a 32-span net takes 5-10 s in the dev profile; the width-1 net enclosure about 20 s.
+
+**Sources.** The pin (`scx_mass`'s own series engine as reference); Piegl-Tiller (convex hull and the weight positivity of rational patches); Patrikalakis-Maekawa (offset and approximation gaps of surfaces); no other kernel's code.
+
+**Open.**
+1. A certified bound of the net-versus-definition gap's slope (the difference of first partials over a cell), which would let `enclose_volume` accept a procedural face; today it refuses.
+2. The enclosure's speed on many-span nets: a 32-span rational net needs about 20 000 cells for width 1 (about 20 s) and its contract sign 5-10 s in the dev profile; a net of fewer spans, or span-local refinement, would help.
+3. A procedural face whose net does not cover the face's uv (a periodic revolution past its base box) is not read by the series arm.
+
 ## BL17c as built (11-30)
 
 Two items from "BL17b as built" Open: (a) held setbacks on a varying wedge, built; (b) corners where law, chord-width, Smooth or Conic rounds meet, a clean sub-step: honest routing and closed-form setbacks for every size, with the corner fills left to the rows that own them (BL14d/e, BL15).
@@ -3104,6 +3138,66 @@ No test was removed.
 6. A gate narrowed to the moved faces' pairs, to cut the 200-330 µs the Full check costs.
 7. A test that finds a positive `outline_touch` on a body with two loops sharing a vertex.
 8. NURBS and procedural meets (OF3n).
+
+## OF7 as built (11-30)
+
+Two parts: the `OF7` fronts (`scx-offset`: `offset_sheets`, `certified_offset_net`) and the PK2fix follow-up (`Face::uv_extent` cached with the face's cells, `scx-brep`). Crates `scx-offset`, `scx-brep`; `scx-offset` gains `scx-curve` and `scx-stitch` as dependencies (both below it in `layers.txt`) and `scx-mass` as a dev-dependency.
+
+### Part 1: the fronts
+
+**`offset_sheets(body, asks, aim, cx) -> OffsetSheets`** is the pin's `offset_surface` (`solidcore-ops/src/offset/surface.rs`) on `offset_surfaces` and `scx_stitch::stitch`. It takes a distance per face (the pin took one for all), measured away from the material, and an `aim` for the surfaces that need a fit. Each asked face becomes a sheet of one face on its offset surface; the sheets are stitched at the document's coincidence (the pin's `tolerance` argument), first with `Want::Solid`, and with `Want::Sheets` when the stitch refuses with `NotSolid { why: Open }`. `OffsetSheets { done, closed, joined, faces }`: `faces` pairs each asked face's `FaceOffset` (route, uv map, distance) with its face in the result (sheet 0 keeps its id; the others are found by their `Origin::Operand`). Typed `OffsetSheetsError`: `NoFaces`, `NotAim`, `Faces` (the surface step's refusals, a collapse naming the radius), `NeedsEdgeCurves` and `Edge` (Unsupported, below), `Pcurves`, `Stitch`, `Defect`. The name is not `offset_surface` because that is the surface step's (`scx_offset::offset_surface`).
+
+**How an edge moves.** The image of an edge with pcurve `p` is `S'(map(p(t)))`, the offset surface at the mapped pcurve. For every kind the surface step gives in closed form that image is a line or a circle: a plane's edge is translated, a cylinder's ruling is translated and its rim scaled about the axis, a cone's rim is moved along the axis and scaled, a sphere's or torus's circle is scaled about the centre or tube. So the sheet's edge is the line or circle through three image points (the circumcircle, counter-clockwise from the first point), checked at nine more to 1e-9 of the image's size; the pcurves are then `Draft::exact_loops` on the new surface, which checks them against the document's resolution. A distance of zero copies the face with its records as they are, so it works on any surface. A pole's collapsed edge takes its vertex from the pole's image.
+
+**Decisions.**
+1. **Image of an edge: three points and a check, not a table of closed forms by kind.**
+   - For: one rule for plane, cylinder, cone, sphere and torus, no curve kind added, and it fails by name (`EdgeImage::Off`) where the image is not a line or circle (a cylinder's slanted section is an ellipse), instead of making a wrong edge.
+   - Against: sampled, not certified: nine points to 1e-9 relative would pass a curve that bends less than that between them. A per-kind table is exact but is five kinds by two curves of formulas that repeat the surface step's.
+   - Adversarial check: the vertices and pcurves go through `exact_loops` and the stitch's own certified gap, which check the edge against the surface and the neighbour at the document's resolution (above 1e-9 of the image for any model of size under 1000 at the default). The `Off` refusal has no test: no fixture in the workspace has a face whose edge image is an ellipse. Open.
+2. **Faces on `Defined` or `Identity` routes are refused (`NeedsEdgeCurves`).**
+   - For: their edges need a curve on `Definition::Offset` or a certified fit of each edge's image, which 77's Open named for `OF7` and which no caller needs yet (OF3a/n's edge meets are on the face's own pcurves).
+   - Against: a NURBS face or a blend face cannot be offset into a body here.
+   - Adversarial check: the refusal is Unsupported and names the route; the test builds a NURBS face and checks it.
+3. **Stitch with `Want::Solid` first, `Sheets` on `Open`.**
+   - For: one stitch gives the body and the `Changes` the faces are found by; a closed set is oriented by MA4's sign, so a ball is a solid with its material inside.
+   - Against: a result that stays open runs the stitch twice (the join is cheap: block top and side moved by 1: about 12 µs for one face, 108 to 117 µs for six).
+   - Adversarial check: only `NotSolid { why: Open }` falls back; any other refusal, budget and stop come out as they are.
+4. **`certified_offset_net(surface, tolerance, budget, stop) -> Option<OffsetNet>`** reads the net a `Definition::Offset` already carries (`Offset::net`, `bound`) when its proof is `Certified` and its bound is within `tolerance`, at no budget; otherwise it builds the same offset again at `tolerance` (`Offset::new`) and returns that net if certified. `OffsetNet { net: Surface::Nurbs, bound, over }` carries the box, since a net holds only over it.
+   - For: PK2 already certifies the net and its bound, so the front is a read in the common case; no net is built for a surface that is not an offset (`Ok(None)`, as the pin's `None`).
+   - Against: a transformed or reversed offset (`place`, `flip`) whose net is looser than the tolerance is `Placed` (Unsupported), not refitted: the refit would have to rebuild through the base's `reversed` and `transformed` and the offset's box in the flipped coordinates. The pin's choice of an extended base first has no counterpart: the offset evaluates at any `uv` of the base, so the net's box is the offset's.
+   - Adversarial check: the test's NURBS cylinder offset has a known radius, so the net's radial miss is measured against 6 at 81 points, below the bound returned, for the recorded net (no budget) and for a refit at a twentieth of the recorded bound (budget used, bound within the tolerance).
+
+**Sources.** The pin's `offset_surface.rs` tests (4) and its two front functions as the reference and the lessons (distance per call, the stitch at a tolerance, `None` for a non-offset); `scx-stitch`'s and `scx-surface`'s own docs; the standard circumcentre formula of three points in space. No other kernel's code was read.
+
+**Tests (`scx-offset/tests/offset_sheets.rs`, 9).** The pin's four, as truth: `planes_move_and_sharp_edges_come_apart` (a cube's top moved by 5 has area 100 and its four corners at the closed form's, two faces moved by 1 have 8 edges and none joined, a distance of zero copies and joins the shared edge, the volume of the body is 1000), `a_cylinder_side_changes_radius` (area `2 pi 12 20`, two rims of radius 12, as many edges as the copy, refusal past the axis naming `Part::Radius`), `a_ball_closes_and_is_refused_at_its_centre` (closed, as many edges as the ball, area `4 pi 144`, volume `4/3 pi 1728`, refusal at the centre), `bad_arguments_are_refused` (no face, a face twice, a face the body lacks, `aim` 0). Not ported by intent: the pin's `recorded_into` history lines (`Change::Generated`, `FaceOrigin::OffsetOf`), which `SheetFace::offset` and the stitch's `Changes` replace. New truths: `a_cone_wall_moves_to_the_closed_form_frustum` (area `pi (r1 + r2 + 2 d cos a) L` and both rim radii, for +1.5 and -1), `a_torus_closes_on_its_seams_with_the_new_tube` (area `4 pi^2 R r'`, volume `2 pi^2 R r'^2`), `a_defined_offset_is_refused_by_name`, and for `certified_offset_net` `the_stand_in_net_is_within_its_certified_bound_of_the_known_radius` and `a_surface_that_is_no_offset_has_no_net_and_a_bad_tolerance_is_refused`. No test was removed.
+
+**Cost (release, one call each averaged over 300, loaded machine).** `offset_surfaces` alone for a block face: 0.1 µs. `offset_sheets`: block top 11-12 µs, six block faces (open) 108-117 µs, cylinder wall 19-28 µs, ball 23-51 ms. The ball's time is the stitch's certified volume sign: `scx_mass::outward` of the source ball alone takes 41 ms. Nothing existing was changed by part 1.
+
+### Part 2: `uv_extent` cached with the face cells
+
+**What it was.** After PK2fix, `bores` and a cone's limit call `Face::uv_extent` on every read, which finds the box of every pcurve of the face: 7-9 µs per wall.
+
+**What it is.** `uv_extent` is a third face cell (`UvExtent` in `scx-brep`'s `cells.rs`, a `OnceLock<Box<_>>` beside the boundary tree and the surface box), filled on first read by the same search. `FaceRecord::uv_extent` reads the cell.
+
+**Decision: a face cell, not a `Scratch` memo (RB1, 84).**
+- For: a cell reads its record alone, so what a hit must compare, the full input, is the record itself: nothing to key or hash. The existing rules already make it sound: `face_mut` and `add_face` reset the cells, `edit_face` leaves a seed that carries no extent (the first read refills it), a clone keeps equal fields and so an equal value, `PartialEq` ignores cells, and `shed_cells` empties it. Nothing is evicted, so nothing depends on what was evicted.
+- Against: 16 bytes more per face record (a pointer and a once-flag; the record-size test's cell allowance goes from 32 to 48, the documented 16 per cell). A `Scratch` memo grows no record, but its key must be the full input (every pcurve, the surface and the loops: as costly to hash as the search it saves), a `FaceId` key is wrong across bodies and edits, and it needs an eviction rule.
+- Adversarial check: the brep cell tests fill the cell (`fill` reads it twice and compares with the record's own search) and then every write path's reset is asserted through `FaceCells::is_empty`, which now includes it. A stale value could only come from a path that changes a record's fields without going through `add_face`, `face_mut`, `edit_face` or a copy: the module's rules say there is none.
+
+**Before and after (release, `bores` on one body called 2 000 times, warm):**
+
+| case | before | after |
+|---|---|---|
+| `bores`, one drilled plate | 8.4 µs (7.7-10.4 in PK2fix) | 0.76 µs |
+| `bores`, plate with four holes | 52 µs (28-30 in PK2fix) | 2.3 µs |
+| first call on a fresh body (build included) | 57 / 226 µs | 108 / 283 µs (machine load; the first read does the same search plus one allocation) |
+
+The before column was measured on the same loaded machine as the after; PK2fix's figures were on a quieter one. The first call is unchanged in work (the same search once). Added work on existing paths: one `OnceLock` check per `uv_extent` read and 16 bytes per face record.
+
+**Open.**
+1. An edge image that is neither a line nor a circle (`EdgeImage::Off`) is untested for lack of a fixture.
+2. Faces on `Defined` or `Identity` routes need a curve on the offset surface or a certified fit of each edge's image (also the `OF3n` need); a placed or reversed offset's refit in `certified_offset_net`.
+3. The sampled check on edge images could be a certified one (the gap of the edge from the surface by `scx_surface`'s edge-gap bound, which the stitch's own join already computes between neighbours).
 
 ## OF3b as built (11-30)
 

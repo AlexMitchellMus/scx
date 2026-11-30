@@ -8,13 +8,19 @@
 //! other surface, other blends included. A collapse is a typed refusal
 //! ([`OffsetSurfaceError::Collapses`], naming the [`Part`]). The executive that joins the
 //! offset faces (`OF3a`'s `offset_faces` with its `Join`) builds on this step.
+//!
+//! The `OF7` fronts: [`offset_sheets`], the faces of a body copied out at a distance and
+//! stitched where they meet (the pin's `offset_surface`), and [`certified_offset_net`], the
+//! B-spline net that stands in for an offset surface within a tolerance.
 
 mod error;
 mod faces;
 mod join;
+mod net;
 mod outline;
 mod planar;
 mod reach;
+mod sheets;
 mod surface;
 
 pub use error::{
@@ -22,5 +28,9 @@ pub use error::{
 };
 pub use faces::{FaceOffset, offset_surfaces};
 pub use join::{Join, Offset, offset_faces};
+pub use net::{OffsetNet, OffsetNetError, certified_offset_net};
 pub use outline::{OutlineTouch, outline_touch};
+pub use sheets::{
+    DefectCause, EdgeImage, OffsetSheets, OffsetSheetsError, SheetFace, offset_sheets,
+};
 pub use surface::{Route, SurfaceOffset, offset_surface};

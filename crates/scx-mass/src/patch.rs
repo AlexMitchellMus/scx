@@ -26,6 +26,17 @@ pub(crate) enum PatchFail {
     Table,
 }
 
+/// The NURBS surface whose knots cut `s` into smooth patches and whose series stand for it:
+/// a NURBS surface itself, a procedural surface's net (within its
+/// [`bound`](scx_surface::Procedural::bound) of the definition).
+pub(crate) fn net_of(s: &Surface) -> Option<&NurbsSurface<3>> {
+    match s {
+        Surface::Nurbs(n) => Some(n),
+        Surface::Procedural(p) => Some(p.net()),
+        _ => None,
+    }
+}
+
 /// `S(u, v)` on the patch holding `near`.
 pub(crate) fn eval(s: &Surface, u: &Ser, v: &Ser, near: Point2) -> Result<P3, PatchFail> {
     let (u, v) = (*u, *v);
@@ -36,6 +47,9 @@ pub(crate) fn eval(s: &Surface, u: &Ser, v: &Ser, near: Point2) -> Result<P3, Pa
         Surface::Sphere(c) => c.eval(u, v, near),
         Surface::Torus(c) => c.eval(u, v, near),
         Surface::Nurbs(n) => return nurbs(n, &u, &v, near),
+        // The net: the series are the net's, and the gap to the definition is added by
+        // the caller ([`crate::enclose`]'s allowance), not read here.
+        Surface::Procedural(p) => return nurbs(p.net(), &u, &v, near),
         _ => return Err(PatchFail::Kind),
     };
     Ok([p.x, p.y, p.z])

@@ -30,7 +30,7 @@ impl Reach {
     };
 
     /// The enclosure `[lo, hi]`, its lower end clamped at 0.
-    fn new(lo: f64, hi: f64) -> Self {
+    pub(crate) fn new(lo: f64, hi: f64) -> Self {
         Self {
             lo: if lo > 0.0 { lo } else { 0.0 },
             hi,

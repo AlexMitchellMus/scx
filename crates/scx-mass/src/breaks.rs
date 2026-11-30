@@ -26,7 +26,10 @@ pub(crate) fn surface_breaks(s: &Surface, dir: Dir, lo: f64, hi: f64) -> Vec<f64
         ) => domain.u.period().map(Arcs::turn),
         (Surface::Sphere(_), Dir::V) => Some(Arcs::half()),
         (Surface::Torus(_), Dir::V) => domain.v.period().map(Arcs::turn),
-        (Surface::Nurbs(n), _) => {
+        (Surface::Nurbs(_) | Surface::Procedural(_), _) => {
+            let Some(n) = crate::patch::net_of(s) else {
+                return Vec::new();
+            };
             let axis = match dir {
                 Dir::U => ParamAxis::U,
                 Dir::V => ParamAxis::V,

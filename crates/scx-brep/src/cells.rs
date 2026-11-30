@@ -7,8 +7,8 @@
 //! a pure function of what it is derived from, so a read takes `&Brep`, two threads that
 //! race to fill one store the same bits, and a cell never changes a result, only its speed.
 //!
-//! **A record's cells read that record alone** (63 §6.9). A face's boundary tree, uv box and
-//! surface box come from its surface and pcurves; an edge's curve box from its shape. So:
+//! **A record's cells read that record alone** (63 §6.9). A face's boundary tree, uv box,
+//! surface box and uv extent come from its surface and pcurves; an edge's curve box from its shape. So:
 //!
 //! - [`Draft::face_mut`](crate::Draft::face_mut) and
 //!   [`Draft::edge_mut`](crate::Draft::edge_mut) reset the cells of the record they hand
@@ -41,6 +41,7 @@ use std::sync::OnceLock;
 use scx_curve::Curve;
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::interval::{Ivl, round_down, round_up};
 use scx_num::vector3d::Point3;
@@ -69,6 +70,9 @@ pub(crate) trait FaceCell: Send + Sync + Sized + 'static {
 pub(crate) struct FaceCells {
     boundary: OnceLock<Box<Boundary>>,
     surface_box: OnceLock<Box<SurfaceBox>>,
+    uv_extent: OnceLock<Box<UvExtent>>,
+    /// The content hash (`content`, research 84 RB5).
+    content: OnceLock<u64>,
     /// What an edit kept of the face before it, for the first reads to fill from.
     seed: Option<Box<Seed>>,
 }
@@ -77,7 +81,16 @@ impl FaceCells {
     /// Whether no cell is filled or seeded: a reset would change nothing.
     #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {
-        self.boundary.get().is_none() && self.surface_box.get().is_none() && self.seed.is_none()
+        self.boundary.get().is_none()
+            && self.surface_box.get().is_none()
+            && self.uv_extent.get().is_none()
+            && self.content.get().is_none()
+            && self.seed.is_none()
+    }
+
+    /// The content hash's cell.
+    pub(crate) const fn content(&self) -> &OnceLock<u64> {
+        &self.content
     }
 
     /// Empties every cell.
@@ -122,6 +135,23 @@ impl FaceCells {
             seed: seed.map(Box::new),
             ..Self::default()
         }
+    }
+}
+
+/// The extent the face's region reaches in uv ([`FaceRecord::uv_extent`]): the box of its
+/// loops' points and pcurves, `None` where there is none. Not carried by a seed: it is read
+/// from the loops, so an edit that changes any loop refills it, and the cell reads the record
+/// alone like the others.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct UvExtent(pub(crate) Option<Extent2d>);
+
+impl FaceCell for UvExtent {
+    fn slot(cells: &FaceCells) -> &OnceLock<Box<Self>> {
+        &cells.uv_extent
+    }
+
+    fn fill(rec: &FaceRecord) -> Self {
+        Self(rec.find_uv_extent())
     }
 }
 
@@ -235,13 +265,20 @@ fn spans_a_period(s: &Surface, b: &Boundary) -> bool {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct EdgeCells {
     curve_box: OnceLock<Option<Box<Extent3d>>>,
+    /// The content hash (`content`, research 84 RB5).
+    content: OnceLock<u64>,
 }
 
 impl EdgeCells {
     /// Whether no cell is filled.
     #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {
-        self.curve_box.get().is_none()
+        self.curve_box.get().is_none() && self.content.get().is_none()
+    }
+
+    /// The content hash's cell.
+    pub(crate) const fn content(&self) -> &OnceLock<u64> {
+        &self.content
     }
 
     /// Empties every cell.

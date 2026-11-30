@@ -273,7 +273,7 @@ impl<'a> Signs<'a> {
         if let Some(&s) = self.mirror.get(&shell).and_then(|m| self.known.get(m)) {
             return Ok(negated(s));
         }
-        let s = scx_mass::volume_sign(self.body, shell, budget, stop)?;
+        let s = scx_mass::net_volume_sign(self.body, shell, budget, stop)?;
         self.known.insert(shell, s);
         Ok(s)
     }

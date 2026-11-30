@@ -396,7 +396,7 @@ impl SurfaceFn<3> for Source<'_> {
 
 /// The profile's parameters inside its range where it may fail to be twice differentiable:
 /// a conic's quarter-arc breaks, a NURBS curve's interior knots.
-fn profile_breaks(profile: &Profile) -> Vec<f64> {
+pub(super) fn profile_breaks(profile: &Profile) -> Vec<f64> {
     let (lo, hi) = (profile.range.min(), profile.range.max());
     let mut out: Vec<f64> = match &profile.shape {
         Shape::Nurbs(n) => n
