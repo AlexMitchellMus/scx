@@ -2827,6 +2827,60 @@ The `Defined` costs are PK2's own (77), not this step's.
 
 Checks: fmt; clippy on `scx-offset` and `scx-surface` (all targets, `-D warnings`), before and after the merge; `scx-offset` tests (15/15); `xtask lint`; `xtask layers`.
 
+## BL26 as built (11-30)
+
+BL26 puts the fit modes on `to_nurbs` (BL3) and through the ops front (`scx-blend`). The caller chooses; nothing retries.
+
+**What the plan left open, and what was decided.** The row says "exact, reduce and taper", and BL3's note glossed reduce as "a lower-degree or fewer-span net to a looser tolerance" and left taper undefined. The pin's `fit` is the user-level fillet fit (refuse a radius that is too large, reduce the radius, taper it along the edge), which is a size matter (BL17b), not a net matter, and which fails on G2 in both non-exact modes (61 F16). Sources read: 61 (F16 and its two known-failing cases), the pin's `fillet_fitted`, 80's BL3 and BL8c sections, Piegl-Tiller on bounded-error approximation by fewer spans. Decision: `NetFit`, a property of the net, as below.
+
+**API.**
+- `scx_surface::blend::NetFit { Exact (default), Reduce { bound }, Taper { bound } }`.
+  - `Exact`: each span within the tolerance (what BL3 built).
+  - `Reduce { bound }`: each span within `bound >= tolerance`, so fewer spans.
+  - `Taper { bound }`: allowance `tolerance` at the run's two ends, rising linearly to `bound` at its middle; a span's allowance is the least of its two ends' (the allowance is concave, so this holds over the whole span). The ends are where the net meets a neighbour's patch, an end-face rib or a corner, so they stay tight.
+- `Blend::to_nurbs(along, tolerance, fit, &mut Budget, &Stop)`; `BlendNet::fit()`; `NetFit::allowance(tolerance, along, a, b)`. `BlendNet::edited` keeps the fit, and for a taper keeps a certified span only while its bound is still within the moved allowance.
+- `NetError::ContactNeedsExact { fit, order }` (kind Refused, name `blend_net_contact_needs_exact`): a Gⁿ section with reduce or taper (F16). A bound proves a position; an order of contact with the supports is a claim about derivatives, which only the exact form held to the tolerance makes. A bound below the tolerance or not finite is `Refused`.
+- `scx-blend`: `BlendOptions::fit` (default exact), `faces(.., tolerance, fit, ..)`. An exact round (cylinder or torus) has no net and is the same under every fit. A G2 face asked with reduce or taper comes back as `GeomError::Net { cause: ContactNeedsExact }`; today `blend_with` still refuses a non-circle, non-chord section first (BL17), so the answer is reachable through `faces` and arrives at the front when BL17 lifts that.
+- `scx-record`: a blend face record now carries the fit (a `u8` code and a bound after the tolerance), so a reopened face rebuilds the net it was saved as. This changes the face record's spelling; no stored golden held one. `scx-offset` carries the net's fit to the offset round's net.
+
+**Decisions** (proposed coordinator rulings).
+1. **Fit is a net property with a stated bound, not the pin's radius fit.**
+   - For: it is testable against the definition (certified span by span and sampled); size fitting needs a room computation that belongs with BL17b's sizes; F16 reads naturally (a looser net gives up contact).
+   - Against: the name `reduce` differs from the pin's, where it reduces the radius. A caller wanting the pin's reduce needs BL17b's size fit, which this does not build.
+2. **Taper is end-tight, middle-loose.**
+   - For: gaps matter at ends (ribs, end faces, corners); the middle can be coarse; one linear rule, no new certificate.
+   - Against: a taper's end spans bisect geometrically toward the end, so it can have more spans than reduce (rim: 958 against 752). A caller who wants the fewest spans uses reduce.
+3. **`ContactNeedsExact` is raised before any work, for every Gⁿ order.**
+   - For: no wasted certificate; the refusal names order and fit.
+   - Against: a G2 net certified to a loose bound could be of use as a preview; the caller may ask exact with a looser tolerance instead, which is the same net.
+4. **The fit is stored in the face record.** For: reopen gives the same bits. Against: format change (no golden affected).
+
+**Tests.**
+- `scx-surface` `blend::net::tests` (5 new): `exact_reproduces_the_definition_to_rounding` (straight-spine round within 1e-12 of the cylinder); `reduce_and_taper_stay_within_their_stated_bound` (turning spine, tolerance 1e-9, bound 1e-4: every span's certificate within its allowance, every grid point within its span's certificate of the cylinder, fewer spans than exact, taper's end spans within the tolerance); `a_fit_bound_below_the_tolerance_is_refused`; `a_smooth_face_with_reduce_or_taper_answers_by_name` (G2, G3, G4; exact builds); `a_tapered_edit_holds_the_moved_allowance`.
+- `scx-blend` `tests/geom.rs`: `fit_modes_pass_to_the_net_and_a_smooth_round_answers_by_name` (conic net certified within the stated bound under both; G2 named under both, built under exact).
+- `scx-record` `a_blend_face_round_trips_as_its_definition` now runs the three fits.
+- No test removed or weakened. Call sites gained the fit argument (`NetFit::Exact`) and three `BlendOptions` literals gained `..default()`.
+
+**Added work on `to_nurbs`** (throwaway counters and timer, not committed; release; `certs` is the budget used, one unit per span certificate tried; before = main at the seed, after = this branch with `NetFit::Exact`):
+
+| case | spans | certs | bound |
+|---|---|---|---|
+| straight circle [0,4] 1e-6 | 8 / 8 | 15 / 15 | 5.3e-13 / same |
+| turning circle [1.2,1.9] 1e-6 | 52 / 52 | 103 / 103 | 8.9e-7 / same |
+| turning circle 1e-8 | 99 / 99 | 197 / 197 | 9.9e-9 / same |
+| turning chord 1e-8 | 60 / 60 | 119 / 119 | 9.1e-9 / same |
+| rim [0, 2pi] 1e-6 | 1024 / 1024 | 2047 / 2047 | 2.3e-7 / same |
+| turning G2 [0.2,0.7] 1e-4 | 35 / 35 | 69 / 69 | 9.9e-5 / same |
+
+Exact is identical in every count and bound (one allowance call per piece is the only addition). The timings differ by machine load between the two runs and are not evidence. The new modes, same cases at bound 1e-4 (spans / certs): turning circle 1e-8 reduce 32 / 63, taper 36 / 71 (exact 99 / 197); turning chord 1e-8 reduce 8 / 15, taper 14 / 27 (exact 60 / 119); rim reduce 752 / 1503, taper 958 / 1915 (exact 1024 / 2047). G2: named refusal, no work.
+
+**Open.**
+1. The pin-style size fit (reduce the radius to the largest that fits; taper the radius along an edge) is BL17b's, with `Size`. 
+2. Reduce's "lower degree": down `v` the sections' forms are already of least degree, so reduce changes only the spans. A degree-reduced Gⁿ form (a conic with the same end tangents, G1) would need its own certificate.
+3. The rim's whole turn gains little from reduce (752 spans against 1024 at 1e-4 against 1e-6): the cause (the bisection halving, or the rim's rail rows) is not examined here.
+
+Checks: fmt; clippy workspace all targets `-D warnings`; nextest on `scx-surface`, `scx-record`, `scx-blend`, `scx-offset` filtered to blend, fit and net tests; `xtask lint`.
+
 ## BL17b as built (11-30)
 
 The rest of row BL17: `Size::Law` (a radius or chord width varying along the edge) and the Smooth and Conic sections in `blend`. Held setbacks on a varying wedge stay Open.

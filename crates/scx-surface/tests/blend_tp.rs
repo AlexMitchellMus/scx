@@ -87,6 +87,7 @@ fn net(b: &Blend, a: f64, z: f64, tol: f64) -> BlendNet {
     b.to_nurbs(
         Extent1d::new(a, z).unwrap(),
         tol,
+        scx_surface::blend::NetFit::Exact,
         &mut Budget::unlimited(),
         &Stop::new(),
     )

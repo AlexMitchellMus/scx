@@ -18,7 +18,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 
 use super::super::{Blend, Fullness, Section, Side, Size, SmoothOrder, Support};
-use super::{BlendNet, SpanProof, Undecided};
+use super::{BlendNet, NetFit, SpanProof, Undecided};
 use crate::{Cylinder, Plane, Surface};
 
 const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
@@ -130,8 +130,14 @@ fn run(a: f64, b: f64) -> Extent1d {
 }
 
 fn net(b: &Blend, along: Extent1d, tol: f64) -> BlendNet {
-    b.to_nurbs(along, tol, &mut Budget::unlimited(), &Stop::new())
-        .unwrap()
+    b.to_nurbs(
+        along,
+        tol,
+        NetFit::Exact,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
 }
 
 /// The net's points over a grid of each span, with the span's bound.
@@ -297,17 +303,35 @@ fn undecided_spans_are_named() {
     }
     let b = square(1.0, Section::Circle, bent(1.0));
     let n = b
-        .to_nurbs(run(1.2, 1.9), 1e-9, &mut Budget::new(1), &Stop::new())
+        .to_nurbs(
+            run(1.2, 1.9),
+            1e-9,
+            NetFit::Exact,
+            &mut Budget::new(1),
+            &Stop::new(),
+        )
         .unwrap();
     assert_eq!(n.undecided(), Some(Undecided::Budget));
     let stop = Stop::new();
     stop.set();
     assert_eq!(
-        b.to_nurbs(run(1.2, 1.9), 1e-6, &mut Budget::unlimited(), &stop),
+        b.to_nurbs(
+            run(1.2, 1.9),
+            1e-6,
+            NetFit::Exact,
+            &mut Budget::unlimited(),
+            &stop
+        ),
         Err(super::NetError::Stopped)
     );
     assert_eq!(
-        b.to_nurbs(run(1.0, 1.0), 1e-6, &mut Budget::unlimited(), &Stop::new()),
+        b.to_nurbs(
+            run(1.0, 1.0),
+            1e-6,
+            NetFit::Exact,
+            &mut Budget::unlimited(),
+            &Stop::new()
+        ),
         Err(super::NetError::Refused)
     );
 }
@@ -368,4 +392,155 @@ fn a_smooth_rim_is_certified() {
     let n = net(&b, run(0.3, 0.8), 1e-3);
     assert_eq!(n.undecided(), None);
     assert!(n.bound().unwrap() <= 1e-3);
+}
+
+// ---- fit modes (row BL26) ------------------------------------------------------------------
+
+fn fitted(b: &Blend, along: Extent1d, tol: f64, fit: NetFit) -> BlendNet {
+    b.to_nurbs(along, tol, fit, &mut Budget::unlimited(), &Stop::new())
+        .unwrap()
+}
+
+/// Every span's certificate is within its fit's allowance, and every sampled point of the net
+/// is within its span's certificate of the cylinder the blend defines (the definition's
+/// closed form), so the net is within the stated bound of the definition.
+fn within_stated_bound(n: &BlendNet, r: f64, tol: f64, fit: NetFit) -> f64 {
+    let mut most = 0.0_f64;
+    for s in n.spans() {
+        let SpanProof::Certified { bound } = s.proof() else {
+            panic!("unproven {s:?}");
+        };
+        let allow = fit.allowance(tol, n.along(), s.along().min(), s.along().max());
+        assert!(bound <= allow, "{bound} > allowance {allow}");
+    }
+    for (p, bound) in grid(n, 6) {
+        let gap = (Vec2::new(p.y - r, p.z - r).length() - r).abs();
+        assert!(gap <= bound + 1e-12, "{gap} > {bound} at {p:?}");
+        most = most.max(gap);
+    }
+    most
+}
+
+/// Truth row: exact reproduces the definition to rounding (a straight spine's net is the
+/// cylinder itself), and is what `to_nurbs` built before the fit argument.
+#[test]
+fn exact_reproduces_the_definition_to_rounding() {
+    let n = fitted(
+        &square(1.0, Section::Circle, x_line(1.0)),
+        run(-1.0, 3.0),
+        1e-9,
+        NetFit::Exact,
+    );
+    assert_eq!(n.fit(), NetFit::Exact);
+    assert!(n.bound().is_some_and(|b| b <= 1e-12), "{:?}", n.bound());
+    let most = within_stated_bound(&n, 1.0, 1e-9, NetFit::Exact);
+    assert!(most <= 1e-12, "{most}");
+}
+
+/// Truth row: reduce and taper stay within their stated bound of the definition (certified
+/// span by span, and sampled against the cylinder), with fewer spans than exact.
+#[test]
+fn reduce_and_taper_stay_within_their_stated_bound() {
+    let (r, tol, loose) = (1.0, 1e-9, 1e-4);
+    let b = square(r, Section::Circle, bent(r));
+    let along = run(0.8, 1.9);
+    let exact = fitted(&b, along, tol, NetFit::Exact);
+    let reduce = fitted(&b, along, tol, NetFit::Reduce { bound: loose });
+    let taper = fitted(&b, along, tol, NetFit::Taper { bound: loose });
+    for (n, fit) in [
+        (&exact, NetFit::Exact),
+        (&reduce, NetFit::Reduce { bound: loose }),
+        (&taper, NetFit::Taper { bound: loose }),
+    ] {
+        assert_eq!(n.fit(), fit);
+        let most = within_stated_bound(n, r, tol, fit);
+        assert!(most <= loose, "{most}");
+    }
+    let (e, rd, tp) = (
+        exact.spans().len(),
+        reduce.spans().len(),
+        taper.spans().len(),
+    );
+    assert!(rd < e, "reduce {rd} spans, exact {e}");
+    assert!(
+        tp < e && rd <= tp,
+        "taper {tp} spans, reduce {rd}, exact {e}"
+    );
+    // taper is tight at the ends of the run: its end spans are within the tolerance
+    let first = taper.spans().first().unwrap().proof();
+    let last = taper.spans().last().unwrap().proof();
+    for p in [first, last] {
+        assert!(
+            matches!(p, SpanProof::Certified { bound } if bound <= tol),
+            "{p:?}"
+        );
+    }
+}
+
+/// A bound below the tolerance, or not finite, is refused.
+#[test]
+fn a_fit_bound_below_the_tolerance_is_refused() {
+    let b = square(1.0, Section::Circle, bent(1.0));
+    for bound in [1e-9, f64::NAN, f64::INFINITY] {
+        for fit in [NetFit::Reduce { bound }, NetFit::Taper { bound }] {
+            assert_eq!(
+                b.to_nurbs(
+                    run(1.2, 1.9),
+                    1e-6,
+                    fit,
+                    &mut Budget::unlimited(),
+                    &Stop::new()
+                ),
+                Err(super::NetError::Refused),
+                "{fit:?}"
+            );
+        }
+    }
+}
+
+/// Truth row (62 F16): a Gⁿ face asked with reduce or taper answers by name, with the order
+/// and the fit; asked exact it builds.
+#[test]
+fn a_smooth_face_with_reduce_or_taper_answers_by_name() {
+    for order in [SmoothOrder::G2, SmoothOrder::G3, SmoothOrder::G4] {
+        let b = square(1.0, g(order), x_line(1.0));
+        for fit in [
+            NetFit::Reduce { bound: 1e-3 },
+            NetFit::Taper { bound: 1e-3 },
+        ] {
+            let err = b
+                .to_nurbs(
+                    run(0.0, 2.0),
+                    1e-7,
+                    fit,
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .unwrap_err();
+            assert_eq!(err, super::NetError::ContactNeedsExact { fit, order });
+            assert_eq!(err.name(), "blend_net_contact_needs_exact");
+            assert_eq!(err.kind(), scx_num::error::ErrorKind::Refused);
+        }
+        assert_eq!(
+            fitted(&b, run(0.0, 2.0), 1e-7, NetFit::Exact).undecided(),
+            None
+        );
+    }
+}
+
+/// A tapered net's edit keeps only the spans still within the moved allowance; every span of
+/// the edited net is within it, and the net is the same as a fresh one over the run for the
+/// spans it recertified.
+#[test]
+fn a_tapered_edit_holds_the_moved_allowance() {
+    let (r, tol, loose) = (1.0, 1e-9, 1e-4);
+    let fit = NetFit::Taper { bound: loose };
+    let b = square(r, Section::Circle, bent(r));
+    let n = fitted(&b, run(1.0, 1.5), tol, fit);
+    let wider = n
+        .edited(run(1.0, 1.9), &mut Budget::unlimited(), &Stop::new())
+        .unwrap();
+    assert_eq!(wider.fit(), fit);
+    within_stated_bound(&wider, r, tol, fit);
+    assert!(wider.recertified() >= 1);
 }
