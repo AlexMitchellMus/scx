@@ -3139,6 +3139,66 @@ No test was removed.
 7. A test that finds a positive `outline_touch` on a body with two loops sharing a vertex.
 8. NURBS and procedural meets (OF3n).
 
+## OF7 as built (11-30)
+
+Two parts: the `OF7` fronts (`scx-offset`: `offset_sheets`, `certified_offset_net`) and the PK2fix follow-up (`Face::uv_extent` cached with the face's cells, `scx-brep`). Crates `scx-offset`, `scx-brep`; `scx-offset` gains `scx-curve` and `scx-stitch` as dependencies (both below it in `layers.txt`) and `scx-mass` as a dev-dependency.
+
+### Part 1: the fronts
+
+**`offset_sheets(body, asks, aim, cx) -> OffsetSheets`** is the pin's `offset_surface` (`solidcore-ops/src/offset/surface.rs`) on `offset_surfaces` and `scx_stitch::stitch`. It takes a distance per face (the pin took one for all), measured away from the material, and an `aim` for the surfaces that need a fit. Each asked face becomes a sheet of one face on its offset surface; the sheets are stitched at the document's coincidence (the pin's `tolerance` argument), first with `Want::Solid`, and with `Want::Sheets` when the stitch refuses with `NotSolid { why: Open }`. `OffsetSheets { done, closed, joined, faces }`: `faces` pairs each asked face's `FaceOffset` (route, uv map, distance) with its face in the result (sheet 0 keeps its id; the others are found by their `Origin::Operand`). Typed `OffsetSheetsError`: `NoFaces`, `NotAim`, `Faces` (the surface step's refusals, a collapse naming the radius), `NeedsEdgeCurves` and `Edge` (Unsupported, below), `Pcurves`, `Stitch`, `Defect`. The name is not `offset_surface` because that is the surface step's (`scx_offset::offset_surface`).
+
+**How an edge moves.** The image of an edge with pcurve `p` is `S'(map(p(t)))`, the offset surface at the mapped pcurve. For every kind the surface step gives in closed form that image is a line or a circle: a plane's edge is translated, a cylinder's ruling is translated and its rim scaled about the axis, a cone's rim is moved along the axis and scaled, a sphere's or torus's circle is scaled about the centre or tube. So the sheet's edge is the line or circle through three image points (the circumcircle, counter-clockwise from the first point), checked at nine more to 1e-9 of the image's size; the pcurves are then `Draft::exact_loops` on the new surface, which checks them against the document's resolution. A distance of zero copies the face with its records as they are, so it works on any surface. A pole's collapsed edge takes its vertex from the pole's image.
+
+**Decisions.**
+1. **Image of an edge: three points and a check, not a table of closed forms by kind.**
+   - For: one rule for plane, cylinder, cone, sphere and torus, no curve kind added, and it fails by name (`EdgeImage::Off`) where the image is not a line or circle (a cylinder's slanted section is an ellipse), instead of making a wrong edge.
+   - Against: sampled, not certified: nine points to 1e-9 relative would pass a curve that bends less than that between them. A per-kind table is exact but is five kinds by two curves of formulas that repeat the surface step's.
+   - Adversarial check: the vertices and pcurves go through `exact_loops` and the stitch's own certified gap, which check the edge against the surface and the neighbour at the document's resolution (above 1e-9 of the image for any model of size under 1000 at the default). The `Off` refusal has no test: no fixture in the workspace has a face whose edge image is an ellipse. Open.
+2. **Faces on `Defined` or `Identity` routes are refused (`NeedsEdgeCurves`).**
+   - For: their edges need a curve on `Definition::Offset` or a certified fit of each edge's image, which 77's Open named for `OF7` and which no caller needs yet (OF3a/n's edge meets are on the face's own pcurves).
+   - Against: a NURBS face or a blend face cannot be offset into a body here.
+   - Adversarial check: the refusal is Unsupported and names the route; the test builds a NURBS face and checks it.
+3. **Stitch with `Want::Solid` first, `Sheets` on `Open`.**
+   - For: one stitch gives the body and the `Changes` the faces are found by; a closed set is oriented by MA4's sign, so a ball is a solid with its material inside.
+   - Against: a result that stays open runs the stitch twice (the join is cheap: block top and side moved by 1: about 12 µs for one face, 108 to 117 µs for six).
+   - Adversarial check: only `NotSolid { why: Open }` falls back; any other refusal, budget and stop come out as they are.
+4. **`certified_offset_net(surface, tolerance, budget, stop) -> Option<OffsetNet>`** reads the net a `Definition::Offset` already carries (`Offset::net`, `bound`) when its proof is `Certified` and its bound is within `tolerance`, at no budget; otherwise it builds the same offset again at `tolerance` (`Offset::new`) and returns that net if certified. `OffsetNet { net: Surface::Nurbs, bound, over }` carries the box, since a net holds only over it.
+   - For: PK2 already certifies the net and its bound, so the front is a read in the common case; no net is built for a surface that is not an offset (`Ok(None)`, as the pin's `None`).
+   - Against: a transformed or reversed offset (`place`, `flip`) whose net is looser than the tolerance is `Placed` (Unsupported), not refitted: the refit would have to rebuild through the base's `reversed` and `transformed` and the offset's box in the flipped coordinates. The pin's choice of an extended base first has no counterpart: the offset evaluates at any `uv` of the base, so the net's box is the offset's.
+   - Adversarial check: the test's NURBS cylinder offset has a known radius, so the net's radial miss is measured against 6 at 81 points, below the bound returned, for the recorded net (no budget) and for a refit at a twentieth of the recorded bound (budget used, bound within the tolerance).
+
+**Sources.** The pin's `offset_surface.rs` tests (4) and its two front functions as the reference and the lessons (distance per call, the stitch at a tolerance, `None` for a non-offset); `scx-stitch`'s and `scx-surface`'s own docs; the standard circumcentre formula of three points in space. No other kernel's code was read.
+
+**Tests (`scx-offset/tests/offset_sheets.rs`, 9).** The pin's four, as truth: `planes_move_and_sharp_edges_come_apart` (a cube's top moved by 5 has area 100 and its four corners at the closed form's, two faces moved by 1 have 8 edges and none joined, a distance of zero copies and joins the shared edge, the volume of the body is 1000), `a_cylinder_side_changes_radius` (area `2 pi 12 20`, two rims of radius 12, as many edges as the copy, refusal past the axis naming `Part::Radius`), `a_ball_closes_and_is_refused_at_its_centre` (closed, as many edges as the ball, area `4 pi 144`, volume `4/3 pi 1728`, refusal at the centre), `bad_arguments_are_refused` (no face, a face twice, a face the body lacks, `aim` 0). Not ported by intent: the pin's `recorded_into` history lines (`Change::Generated`, `FaceOrigin::OffsetOf`), which `SheetFace::offset` and the stitch's `Changes` replace. New truths: `a_cone_wall_moves_to_the_closed_form_frustum` (area `pi (r1 + r2 + 2 d cos a) L` and both rim radii, for +1.5 and -1), `a_torus_closes_on_its_seams_with_the_new_tube` (area `4 pi^2 R r'`, volume `2 pi^2 R r'^2`), `a_defined_offset_is_refused_by_name`, and for `certified_offset_net` `the_stand_in_net_is_within_its_certified_bound_of_the_known_radius` and `a_surface_that_is_no_offset_has_no_net_and_a_bad_tolerance_is_refused`. No test was removed.
+
+**Cost (release, one call each averaged over 300, loaded machine).** `offset_surfaces` alone for a block face: 0.1 µs. `offset_sheets`: block top 11-12 µs, six block faces (open) 108-117 µs, cylinder wall 19-28 µs, ball 23-51 ms. The ball's time is the stitch's certified volume sign: `scx_mass::outward` of the source ball alone takes 41 ms. Nothing existing was changed by part 1.
+
+### Part 2: `uv_extent` cached with the face cells
+
+**What it was.** After PK2fix, `bores` and a cone's limit call `Face::uv_extent` on every read, which finds the box of every pcurve of the face: 7-9 µs per wall.
+
+**What it is.** `uv_extent` is a third face cell (`UvExtent` in `scx-brep`'s `cells.rs`, a `OnceLock<Box<_>>` beside the boundary tree and the surface box), filled on first read by the same search. `FaceRecord::uv_extent` reads the cell.
+
+**Decision: a face cell, not a `Scratch` memo (RB1, 84).**
+- For: a cell reads its record alone, so what a hit must compare, the full input, is the record itself: nothing to key or hash. The existing rules already make it sound: `face_mut` and `add_face` reset the cells, `edit_face` leaves a seed that carries no extent (the first read refills it), a clone keeps equal fields and so an equal value, `PartialEq` ignores cells, and `shed_cells` empties it. Nothing is evicted, so nothing depends on what was evicted.
+- Against: 16 bytes more per face record (a pointer and a once-flag; the record-size test's cell allowance goes from 32 to 48, the documented 16 per cell). A `Scratch` memo grows no record, but its key must be the full input (every pcurve, the surface and the loops: as costly to hash as the search it saves), a `FaceId` key is wrong across bodies and edits, and it needs an eviction rule.
+- Adversarial check: the brep cell tests fill the cell (`fill` reads it twice and compares with the record's own search) and then every write path's reset is asserted through `FaceCells::is_empty`, which now includes it. A stale value could only come from a path that changes a record's fields without going through `add_face`, `face_mut`, `edit_face` or a copy: the module's rules say there is none.
+
+**Before and after (release, `bores` on one body called 2 000 times, warm):**
+
+| case | before | after |
+|---|---|---|
+| `bores`, one drilled plate | 8.4 µs (7.7-10.4 in PK2fix) | 0.76 µs |
+| `bores`, plate with four holes | 52 µs (28-30 in PK2fix) | 2.3 µs |
+| first call on a fresh body (build included) | 57 / 226 µs | 108 / 283 µs (machine load; the first read does the same search plus one allocation) |
+
+The before column was measured on the same loaded machine as the after; PK2fix's figures were on a quieter one. The first call is unchanged in work (the same search once). Added work on existing paths: one `OnceLock` check per `uv_extent` read and 16 bytes per face record.
+
+**Open.**
+1. An edge image that is neither a line nor a circle (`EdgeImage::Off`) is untested for lack of a fixture.
+2. Faces on `Defined` or `Identity` routes need a curve on the offset surface or a certified fit of each edge's image (also the `OF3n` need); a placed or reversed offset's refit in `certified_offset_net`.
+3. The sampled check on edge images could be a certified one (the gap of the edge from the surface by `scx_surface`'s edge-gap bound, which the stitch's own join already computes between neighbours).
+
 ## MS-net as built (11-30)
 
 **Task.** Make the certified volume sign and enclosure fast on many-span rational NURBS nets. PF-proc left two costs. `scx_check::contract` signed the 32-span cubic-law blend body in 7-10 s (`net_volume_sign`). `enclose_net_volume` took about 20 s at width 1, so its test was ignored.

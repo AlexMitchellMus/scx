@@ -40,8 +40,8 @@ pub enum MeshError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum MeshCause {
-    /// A face whose surface the distance proof has no closed form for: it takes planes and
-    /// cylinders.
+    /// A face whose surface the distance proof has no closed form for: it takes planes,
+    /// cylinders, cones, spheres and tori.
     FaceKind {
         /// The face.
         face: FaceId,

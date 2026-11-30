@@ -1,0 +1,391 @@
+// Written for solidcorex. Apache-2.0.
+//! The offset surface as a body and the stand-in net (research 80 row OF7) against closed
+//! forms: the pin's `offset_surface.rs` cases (box planes, a cylinder side, a ball, bad
+//! arguments), measured on the exact B-rep as there, plus the cone's and torus's closed forms
+//! and `certified_offset_net` on a NURBS cylinder whose offset radius is known. No number is
+//! read from the pin.
+//!
+//! Not ported, by intent: the pin's `recorded_into` history lines (`Change::Generated`,
+//! `FaceOrigin::OffsetOf`): the result's faces are named with the source face's own
+//! `FaceOffset` in `OffsetSheets::faces`, and the stitch's `Changes` carries the operand
+//! origin. The pin's `tolerance` argument is the document's resolution here.
+
+#![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
+
+use std::f64::consts::PI;
+use std::sync::Arc;
+
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document, FaceId};
+use scx_curve::Curve;
+use scx_mass::{RelAccuracy, area, volume};
+use scx_num::budget::{Budget, Stop};
+use scx_num::extent2d::Extent2d;
+use scx_num::frame::Frame;
+use scx_num::units::Length;
+use scx_num::vector3d::Vec3;
+use scx_offset::{
+    OffsetNetError, OffsetSheets, OffsetSheetsError, OffsetSurfaceError, Part, Route,
+    certified_offset_net, offset_sheets, offset_surface,
+};
+use scx_surface::{Cylinder, Definition, Surface};
+
+const AIM: f64 = 1e-2;
+
+fn mm(x: f64) -> Length {
+    Length::from_mm(x)
+}
+
+fn run(body: &Brep, asks: &[(FaceId, f64)]) -> Result<OffsetSheets, OffsetSheetsError> {
+    let doc = Document::default();
+    let asks: Vec<_> = asks.iter().map(|&(f, d)| (f, mm(d))).collect();
+    let mut scratch = Scratch::new();
+    let settings = Settings::new();
+    let stop = Stop::new();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    offset_sheets(body, &asks, AIM, &mut cx)
+}
+
+fn rel(a: f64, b: f64) -> f64 {
+    (a - b).abs() / b.abs().max(1e-9)
+}
+
+fn area_of(b: &Brep) -> f64 {
+    area(
+        b,
+        RelAccuracy::new(1e-10).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+fn volume_of(b: &Brep) -> f64 {
+    volume(
+        b,
+        RelAccuracy::new(1e-10).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+fn cube() -> scx_make::Made<scx_make::BlockFaces> {
+    scx_make::block(&Frame::WORLD, [mm(10.0); 3], &Document::default()).unwrap()
+}
+
+/// A cube's top 5 up is a 10 x 10 square at z = 15, the offset of the top, its four corners
+/// where the closed form puts them. Two faces across a sharp edge come apart (8 edges, none
+/// shared); a distance of zero copies, and the two faces still share their edge. The body
+/// is unchanged.
+#[test]
+fn planes_move_and_sharp_edges_come_apart() {
+    let b = cube();
+    let (top, side) = (b.faces.top, b.faces.sides[0]);
+    let up = run(&b.body, &[(top, 5.0)]).unwrap();
+    assert!(!up.closed);
+    assert!(rel(area_of(&up.done.body), 100.0) < 1e-9);
+    let mut corners: Vec<[f64; 3]> = up
+        .done
+        .body
+        .vertices()
+        .map(|v| v.point().to_array())
+        .collect();
+    corners.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let want = [
+        [0.0, 0.0, 15.0],
+        [0.0, 10.0, 15.0],
+        [10.0, 0.0, 15.0],
+        [10.0, 10.0, 15.0],
+    ];
+    assert_eq!(corners.len(), 4);
+    for (g, w) in corners.iter().zip(want) {
+        for k in 0..3 {
+            assert!((g[k] - w[k]).abs() < 1e-9, "{g:?} {w:?}");
+        }
+    }
+    assert_eq!(up.faces.len(), 1);
+    assert_eq!(up.faces[0].offset.face, top);
+    assert_eq!(up.faces[0].offset.offset.route, Route::Closed);
+    assert!(up.done.body.face(up.faces[0].face).is_some());
+
+    let two = run(&b.body, &[(top, 1.0), (side, 1.0)]).unwrap();
+    assert!(!two.closed);
+    assert_eq!(
+        (two.done.body.faces().len(), two.done.body.edges().len()),
+        (2, 8)
+    );
+    assert!(two.joined.joined.is_empty());
+
+    let copy = run(&b.body, &[(top, 0.0), (side, 0.0)]).unwrap();
+    assert!(rel(area_of(&copy.done.body), 200.0) < 1e-9);
+    assert_eq!(copy.done.body.edges().len(), 7, "the shared edge is joined");
+    assert_eq!(copy.faces[0].offset.offset.route, Route::Unmoved);
+    assert!(rel(volume_of(&b.body), 1000.0) < 1e-9);
+}
+
+/// A cylinder's side (r 10, h 20, one face closed round its seam) moved out by 2 keeps its
+/// seam joined, radius 12: area 2 pi 12 20, its rims circles of radius 12. Moved in past its
+/// axis: refused, naming the radius.
+#[test]
+fn a_cylinder_side_changes_radius() {
+    let c = scx_make::cylinder(&Frame::WORLD, mm(10.0), mm(20.0), &Document::default()).unwrap();
+    let wall = c.faces.wall;
+    let out = run(&c.body, &[(wall, 2.0)]).unwrap();
+    assert!(rel(area_of(&out.done.body), 2.0 * PI * 12.0 * 20.0) < 1e-9);
+    let joined = run(&c.body, &[(wall, 0.0)]).unwrap();
+    assert_eq!(
+        out.done.body.edges().len(),
+        joined.done.body.edges().len(),
+        "the side still closes on its seam"
+    );
+    let radii: Vec<f64> = out
+        .done
+        .body
+        .edges()
+        .filter_map(|e| match e.shape() {
+            scx_brep::EdgeShape::Curve {
+                curve: Curve::Circle(k),
+                ..
+            } => Some(k.radius().mm()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(radii.len(), 2);
+    assert!(radii.iter().all(|r| (r - 12.0).abs() < 1e-9), "{radii:?}");
+    let Err(OffsetSheetsError::Faces(e)) = run(&c.body, &[(wall, -10.5)]) else {
+        panic!("a radius past the axis is refused");
+    };
+    let scx_offset::OffsetFacesError::Face { face, cause } = e else {
+        panic!("{e:?}");
+    };
+    assert_eq!(face, wall);
+    assert!(matches!(
+        cause,
+        OffsetSurfaceError::Collapses {
+            part: Part::Radius,
+            ..
+        }
+    ));
+}
+
+/// A ball (r 10) moved out by 2: its one face closes on its seam and poles into the ball of
+/// radius 12 (area 4 pi 144, volume 4 pi 1728 / 3), as many edges as the ball; moved in to
+/// its centre: refused.
+#[test]
+fn a_ball_closes_and_is_refused_at_its_centre() {
+    let s = scx_make::sphere(&Frame::WORLD, mm(10.0), &Document::default()).unwrap();
+    let out = run(&s.body, &[(s.faces.face, 2.0)]).unwrap();
+    assert!(out.closed, "the offset ball closes into a solid");
+    assert_eq!(out.done.body.edges().len(), s.body.edges().len());
+    assert!(rel(area_of(&out.done.body), 4.0 * PI * 144.0) < 1e-9);
+    assert!(rel(volume_of(&out.done.body), 4.0 / 3.0 * PI * 1728.0) < 1e-9);
+    assert!(matches!(
+        run(&s.body, &[(s.faces.face, -10.0)]),
+        Err(OffsetSheetsError::Faces(_))
+    ));
+}
+
+/// Arguments: no face, a face twice, a face the body lacks, an aim of 0.
+#[test]
+fn bad_arguments_are_refused() {
+    let b = cube();
+    let top = b.faces.top;
+    assert!(matches!(run(&b.body, &[]), Err(OffsetSheetsError::NoFaces)));
+    assert!(matches!(
+        run(&b.body, &[(top, 1.0), (top, 1.0)]),
+        Err(OffsetSheetsError::Faces(
+            scx_offset::OffsetFacesError::Repeated { .. }
+        ))
+    ));
+    let absent = FaceId::from_raw(60);
+    assert!(matches!(
+        run(&b.body, &[(absent, 1.0)]),
+        Err(OffsetSheetsError::Faces(
+            scx_offset::OffsetFacesError::NoFace { .. }
+        ))
+    ));
+    let doc = Document::default();
+    let (mut scratch, settings, stop) = (Scratch::new(), Settings::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    assert!(matches!(
+        offset_sheets(&b.body, &[(top, mm(1.0))], 0.0, &mut cx),
+        Err(OffsetSheetsError::NotAim { .. })
+    ));
+}
+
+/// A frustum's wall (radii 2 and 6, height 8, slant sqrt 80) moved out by d is the frustum
+/// of the same slant with radii r + d cos(a), where cos(a) = 8 / sqrt 80 for the half angle
+/// a: lateral area pi (r1 + r2 + 2 d cos a) sqrt 80. Moved in by 1 it is the same with -1.
+/// Each of its rims is a circle of that radius.
+#[test]
+fn a_cone_wall_moves_to_the_closed_form_frustum() {
+    let c = scx_make::cone(
+        &Frame::WORLD,
+        [mm(2.0), mm(6.0)],
+        mm(8.0),
+        &Document::default(),
+    )
+    .unwrap();
+    let slant = 80.0_f64.sqrt();
+    let cos_a = 8.0 / slant;
+    for d in [1.5, -1.0] {
+        let out = run(&c.body, &[(c.faces.wall, d)]).unwrap();
+        let want = PI * (2.0 + 6.0 + 2.0 * d * cos_a) * slant;
+        assert!(rel(area_of(&out.done.body), want) < 1e-9, "{d}");
+        let mut radii: Vec<f64> = out
+            .done
+            .body
+            .edges()
+            .filter_map(|e| match e.shape() {
+                scx_brep::EdgeShape::Curve {
+                    curve: Curve::Circle(k),
+                    ..
+                } => Some(k.radius().mm()),
+                _ => None,
+            })
+            .collect();
+        radii.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        assert_eq!(radii.len(), 2);
+        assert!((radii[0] - (2.0 + d * cos_a)).abs() < 1e-9, "{radii:?}");
+        assert!((radii[1] - (6.0 + d * cos_a)).abs() < 1e-9, "{radii:?}");
+    }
+}
+
+/// A ring torus (R 10, r 3) moved out by 1: its one face closes on its two seams into the
+/// torus of tube radius 4: area 4 pi^2 R r', volume 2 pi^2 R r'^2.
+#[test]
+fn a_torus_closes_on_its_seams_with_the_new_tube() {
+    let t = scx_make::torus(&Frame::WORLD, mm(10.0), mm(3.0), &Document::default()).unwrap();
+    let out = run(&t.body, &[(t.faces.face, 1.0)]).unwrap();
+    assert!(out.closed);
+    assert_eq!(out.done.body.edges().len(), t.body.edges().len());
+    assert!(rel(area_of(&out.done.body), 4.0 * PI * PI * 10.0 * 4.0) < 1e-9);
+    assert!(rel(volume_of(&out.done.body), 2.0 * PI * PI * 10.0 * 16.0) < 1e-9);
+}
+
+/// A NURBS face has no edge image here: it is refused by name, whatever its distance.
+#[test]
+fn a_defined_offset_is_refused_by_name() {
+    let c = Cylinder::new(Frame::WORLD, mm(5.0), scx_num::frame::Sense::Forward).unwrap();
+    let n = c
+        .to_nurbs(&Extent2d::from_bounds(0.0, 0.0, 2.5 * PI, 10.0).unwrap())
+        .unwrap();
+    let s = Surface::Nurbs(Arc::new(n));
+    let dom = match &s {
+        Surface::Nurbs(n) => n.domain(),
+        _ => unreachable!(),
+    };
+    let made = scx_make::face(&s, &scx_make::Bound::Box(dom), &Document::default()).unwrap();
+    let e = run(&made.body, &[(made.faces, 1.0)]).unwrap_err();
+    assert!(matches!(
+        e,
+        OffsetSheetsError::NeedsEdgeCurves {
+            route: Route::Defined,
+            ..
+        }
+    ));
+    assert_eq!(e.kind(), scx_num::error::ErrorKind::Unsupported);
+}
+
+// ------------------------------------------------------- certified_offset_net
+
+/// A radius-5 NURBS cylinder over its whole domain, offset by 1: every point of the offset is
+/// 6 from the axis, so the net's gap is the distance from 6.
+fn offset_of_nurbs_cylinder() -> (Surface, Extent2d) {
+    let c = Cylinder::new(Frame::WORLD, mm(5.0), scx_num::frame::Sense::Forward).unwrap();
+    let n = c
+        .to_nurbs(&Extent2d::from_bounds(0.0, 0.0, 2.5 * PI, 10.0).unwrap())
+        .unwrap();
+    let dom = n.domain();
+    let s = Surface::Nurbs(Arc::new(n));
+    let off = offset_surface(
+        &s,
+        mm(1.0),
+        Some(dom),
+        AIM,
+        &mut Budget::new(50_000_000),
+        &Stop::new(),
+    )
+    .unwrap();
+    assert!(
+        matches!(&off.surface, Surface::Procedural(p) if matches!(p.definition(), Definition::Offset(_)))
+    );
+    (off.surface, dom)
+}
+
+fn radial_gaps(net: &Surface, over: Extent2d) -> f64 {
+    let mut worst = 0.0_f64;
+    for i in 0..9 {
+        for j in 0..9 {
+            let uv = scx_num::vector2d::Point2::new(
+                over.x_min() + (over.x_max() - over.x_min()) * f64::from(i) / 8.0,
+                over.y_min() + (over.y_max() - over.y_min()) * f64::from(j) / 8.0,
+            );
+            let p = net.point(uv);
+            worst = worst.max((scx_num::fmath::hypot(p.x, p.y) - 6.0).abs());
+        }
+    }
+    worst
+}
+
+/// Within the offset's own bound the net is the recorded one, for no work; a tighter
+/// tolerance refits it, and in both the net's radial miss from 6 is within the bound given
+/// and the bound is within the tolerance.
+#[test]
+fn the_stand_in_net_is_within_its_certified_bound_of_the_known_radius() {
+    let (s, dom) = offset_of_nurbs_cylinder();
+    let Surface::Procedural(p) = &s else { panic!() };
+    let Definition::Offset(o) = p.definition() else {
+        panic!()
+    };
+    let recorded = o.bound();
+
+    let mut b = Budget::new(50_000_000);
+    let loose = certified_offset_net(&s, AIM.max(recorded), &mut b, &Stop::new())
+        .unwrap()
+        .unwrap();
+    assert_eq!(b.used(), 0, "a read");
+    assert_eq!(loose.bound, recorded);
+    assert_eq!(loose.over, dom);
+    assert!(radial_gaps(&loose.net, loose.over) <= loose.bound + 1e-12);
+
+    let tol = recorded / 20.0;
+    let mut b = Budget::new(50_000_000);
+    let tight = certified_offset_net(&s, tol, &mut b, &Stop::new())
+        .unwrap()
+        .unwrap();
+    assert!(b.used() > 0, "a refit");
+    assert!(tight.bound <= tol, "{} {tol}", tight.bound);
+    assert!(radial_gaps(&tight.net, tight.over) <= tight.bound + 1e-12);
+    assert!(matches!(tight.net, Surface::Nurbs(_)));
+}
+
+#[test]
+fn a_surface_that_is_no_offset_has_no_net_and_a_bad_tolerance_is_refused() {
+    let cyl = Surface::Cylinder(
+        Cylinder::new(Frame::WORLD, mm(5.0), scx_num::frame::Sense::Forward).unwrap(),
+    );
+    let stop = Stop::new();
+    assert_eq!(
+        certified_offset_net(&cyl, 1e-3, &mut Budget::new(10), &stop),
+        Ok(None)
+    );
+    let (s, _) = offset_of_nurbs_cylinder();
+    for t in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        assert!(matches!(
+            certified_offset_net(&s, t, &mut Budget::new(10), &stop),
+            Err(OffsetNetError::NotTolerance { .. })
+        ));
+    }
+    // A refit that cannot be afforded says so, by the fit's own refusal.
+    assert!(matches!(
+        certified_offset_net(&s, 1e-9, &mut Budget::new(1), &stop),
+        Err(OffsetNetError::Refit(_))
+    ));
+    let _ = Vec3::new(0.0, 0.0, 0.0);
+}
