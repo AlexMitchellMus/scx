@@ -11942,3 +11942,24 @@ Step 2 ran because step 1 passed. **A clean first sub-step, not the whole import
 Sources: brep-bench's SPEC.md and case files (MIT OR Apache-2.0), the pin's `bench` slice cases for the pin-side reuse, 74 §69 (CO1) for the manifest-and-cache pattern. No other kernel's code was read.
 
 Open: the teapot (held out, licence); Benchy (CC0, listed in the manifest, not fetched or built: it needs a STEP reader scored against the reference's mass, which is CO1's runner, not recipes); the per-group recipes above; the 24 unsettled cases need two agreeing kernels before they have a truth. No existing code path changed, so no before/after work counts.
+
+## 77. CO10 as built, first slice: fillet and chamfer (11-30)
+
+Recipes for the fillet (46) and chamfer (41) groups in `examples/bbench`, in `benches/common/blend_cases.rs`: each case's solid (parts, extruded profiles with lines, arcs and ellipse quarters, Boolean steps, earlier blends), its edges named by geometry (a point on a line, a circle, a test over five samples, or every edge) and its size read from the description, through `scx_blend::blend_with` and the pin's `solidcore-ops` blend entry points (`blend_ordered`, `chamfer_sides`, `fillet_variable`). Truth is the manifest's. Each side runs on its own thread with a 120 s deadline (a hang is a refusal named `timeout`; none hit it). A recipe that has no entry point or whose definition differs from the case's is counted as no recipe, with the reason printed.
+
+Counts (scx built / refused / wrong; pin the same):
+
+| group | cases | no truth | no recipe | recipes | scx | pin |
+|---|---|---|---|---|---|---|
+| fillet | 46 | 2 | 6 | 38 | 19 / 18 / 1 | 29 / 5 / 4 |
+| chamfer | 41 | 0 | 14 | 27 | 3 / 11 / 13 | 9 / 12 / 6 |
+
+No recipe (20): polyhedra with no constructor (octahedron x3, rectangular pyramid); periodic B-spline profile (spline-boss-rim x2); NURBS side; an elliptic round section; the case's quartic G2 section (`g2-edge`, scx's G-n fullness is equal area or a middle radius); chamfer distances that vary along an edge (2); a distance measured as a straight chord on a ball (9: scx measures in the support's tangent plane, so the operation differs).
+
+scx refused (29), by cause, as the error names it: `plan_trace` 14 (every circle or ellipse rim blend: cylinder rim to dome and to point, the elliptic rims and hole rims, the pocket floors, the tee, the sector and frustum chamfers); `blend_trim` 5 (boss s-curve, hole waist, l-block inside corner x2, slab half-round); `blend_finish` 3 (block ridge, lug rim, rib end); `blend_unrolled` (BL16) 2; `blend_corner` (BL9, mitred cube) 1; `blend_via_setback` (BL14g) 1; `blend_corner_solve` 1; `nurbs` 1 (elliptic boss root); `law` 1 (a radius that falls to nothing). The vanishing-face and consumed-face cases are the `blend_trim`, `blend_finish` and `blend_unrolled` group.
+
+scx wrong (14): all 13 chamfers by distance and angle on a ball, sector, hemisphere or frustum except where they refuse (dV 2e-3 to 5e-1), and `l-block-end-mixed-corner` (dV 1.6e-3). The pin is wrong in the same way, to the same digits, on the ball-on-plate, hemisphere and capped-frustum 45 degrees cases: the kernels agree with each other and not with the truth, so those recipes may read the angle differently from the case (the chamfer's angle to the face versus its supplement); not checked, so not claimed as a kernel bug. The pin's own variable-radius laws are wrong at 2e-5 to 9e-5; scx builds all five it takes.
+
+Where scx builds and the pin does not: `conic-edge`, `parabolic-cylinder-rim` (no pin conic), the semicircular variable rim; where the pin builds and scx refuses: the 18 fillet refusals above except `plate-full-round` and `round-swallowing-a-tiny-face`, and chamfer `cylinder-rim-to-point`, the elliptic rims, `l-block-inside-consumed`, the mitred cube.
+
+Open: check the angle convention on the 45 degree wrong cases; the cause rows for the scx refusals are the coordinator's. Shell, offset and thicken are the next slice. No existing code path changed; no work counts.
