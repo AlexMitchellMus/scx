@@ -13892,6 +13892,7 @@ The default `loft` pairs vertex with vertex at least cost (MK9 `align`). Each ev
 - After the body is finished, every plane face whose loops were met again (`plan.faces`) is read back in its plane's coordinates. The reading uses `loops::plane_loops`, factored out of `extend::check_loops`, which now uses it too with unchanged behaviour.
 - The face is then checked as a `scx_planar::Region`. A `Crossing`, `Touching`, `HoleOutside` or `HoleInHole` is `ReplaceRefusal::LoopsCross { face }`. The bench reads this as `Refused/Replace/LoopsCross`.
 - A face with an edge other than a line or a circle, or a region the planar check leaves `Undecided`, is not checked, so no existing result becomes a refusal.
+- The check runs on `move_faces` and `draft_faces` only, not on `replace_faces`. Offset calls `replace_faces`, lets loops cross, and then judges the shell itself (its own loop gate gives `TopologyChanges`, or the shell builds correctly). The first build checked `replace_faces` too. That turned two `scx-offset` shell tests and two `t_offset_replay` cases into `LoopsCross` refusals, so main backed it out.
 - `replace_faces` and `move_faces` run the check (it sits in `replace_carrying`).
 - `draft_faces` now calls `replace_open` and runs the check after its own break-through check. `DraftRefusal::BreaksThrough`, which names the face and the hole, stays the answer where it applies. Three draft tests showed that order matters.
 
