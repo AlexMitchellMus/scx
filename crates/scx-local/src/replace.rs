@@ -70,7 +70,7 @@ use scx_ssi::analytic::{self, Intersection, IntersectionCurve};
 use scx_ssi::general::{self, OnSurface};
 use scx_surface::{Closed, CurveSurfaceHit, Surface, SurfaceError, extend, intersect_curve};
 
-use crate::error::{LocalDefect, LocalError, LocalRefusal};
+use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
 
 /// Nothing is skipped by a replacement: the type of the cause of its skipped items.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -234,6 +234,7 @@ pub(crate) fn replace_carrying(
         calls: 0,
         carry,
         wide: BTreeMap::new(),
+        no_wide: false,
     };
     for (face, surface) in with {
         let old = body.face(*face).ok_or(LocalRefusal::NoFace(*face))?;
@@ -251,7 +252,20 @@ pub(crate) fn replace_carrying(
             .map_err(|u| LocalDefect::Finish(u.cause))?;
         return Ok(Done::new(same, changes, Report::empty(0)));
     }
-    let plan = work.plan()?;
+    let plan = match work.plan() {
+        // A continued surface far from its patch can be too loose to certify a trace there (a
+        // fitted net's polynomial continuation, say): the sections are cut over the surfaces'
+        // own domains instead, and a hit past them is the gap refusal.
+        Err(LocalError::Unsupported(LocalCause::Replace(ReplaceUnsupported::Section {
+            cause: SsiError::Uncertified { .. },
+            ..
+        }))) if !work.wide.is_empty() => {
+            work.wide.clear();
+            work.no_wide = true;
+            work.plan()?
+        }
+        other => other?,
+    };
     let calls = work.calls;
     let new = std::mem::take(&mut work.new);
     let wide = std::mem::take(&mut work.wide);
@@ -396,6 +410,8 @@ pub(crate) struct Work<'a, 'b> {
     /// (LO1's [`extend`]): the same surface on the old domain, so the new edges and vertices
     /// can lie past it.
     pub(crate) wide: BTreeMap<FaceId, Surface>,
+    /// Set on the second plan: no surface is continued.
+    pub(crate) no_wide: bool,
 }
 
 /// The geometry the draft is given.
@@ -689,6 +705,9 @@ impl Work<'_, '_> {
     /// [`Work::wide`]. An extension refused leaves the surface as it is: the sections are then
     /// cut over its own domain.
     fn widen(&mut self, f: FaceId) -> Result<(), LocalError> {
+        if self.no_wide {
+            return Ok(());
+        }
         let s = self.surface_of(f)?;
         if !matches!(s, Surface::Nurbs(_)) {
             return Ok(());

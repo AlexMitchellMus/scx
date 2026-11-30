@@ -213,6 +213,7 @@ pub fn delete_faces(
         calls: 0,
         carry: None,
         wide: BTreeMap::new(),
+        no_wide: false,
     };
     let plan = plan(&mut work, &gone).map_err(lift)?;
     let calls = work.calls;

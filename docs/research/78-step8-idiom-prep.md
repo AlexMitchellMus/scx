@@ -5993,3 +5993,136 @@ Tests removed or changed on purpose:
 - NURBS-on-NURBS curve-surface hits (`SurfaceError::NurbsIntersection`), today passed over:
   a vertex met only by two NURBS faces and a traced curve is `Undecided`.
 - Procedural faces (drafted walls, offsets): wait on a general method for them.
+
+## LO4n as built (11-30)
+
+Row LO4n (ruling I's NURBS-later half of LO4): `move_faces` with `Motion::Offset` on a NURBS
+face. The refusal was one line in `motion.rs` (`!is_analytic(face.surface())` returned
+`NurbsOffset`); LO3n had already made `replace_faces` take NURBS surfaces, so the work is what
+the offset hands it.
+
+Built (`crates/scx-local/src/motion.rs`; `replace.rs` one retry):
+
+- **The offset.** A NURBS face's surface is offset by PK2's certified `Definition::Offset`
+  (`Surface::offset`, OF2) along the outward normal, and the face's new surface is the offset's
+  fitted net (`Offset::net`, a `Surface::Nurbs`), the same shape every NURBS face has, so
+  `replace_faces` traces against it as for any NURBS face. The net is held to the document's
+  approximation tolerance: the aim is `approx`, and the offset is accepted only if its proof is
+  `Certified` and its bound is within the aim; otherwise `Unsupported(OffsetUnproven)`.
+- **The box.** The base surface is continued by a quarter of its width on each side (LO1
+  `extend`; where that refuses, as for a rational surface whose weight would go negative, the
+  surface's own box), and the offset is made over that box.
+- **Errors.** `MoveRefusal::OffsetFolds { face, radius }` (PK2's `SelfIntersecting`: a distance
+  past a radius of curvature, with the least radius found); `MoveUnsupported::OffsetFit` (no
+  normal at a corner, the fit or fold limits, the budget, a nest past three offsets) and
+  `OffsetUnproven`; the stop is `LocalError::Stopped`. `NurbsOffset` stays for procedural
+  faces and for a NURBS face with an unbounded uv box. An offset that collapses is not
+  possible for a NURBS surface (it folds first).
+- **One retry in `replace_carrying`.** When the first plan is refused `Section { cause:
+  Uncertified }` and a surface was continued, the plan is made again with no continuation:
+  the sections are cut over each surface's own domain, and a hit past it is the existing
+  `GapDoesNotClose`. Before this a continued fit net of a curved face (the polynomial
+  continuation past the margin, which is not the offset) could not certify and the move was
+  refused; the retry leaves that only to the cases that need the continuation.
+
+### Decisions
+
+**The net stands in for the offset (a fitted NURBS face), not a procedural face.**
+- For: the face then has the kind LO3n already traces; the stand-in is within `approx` of the
+  exact offset by PK2's certificate (the same tolerance at which the kernel identifies points),
+  and every closed-form truth below holds to a millionth.
+- Against: the face carries a fitted net and not the offset's definition. A later move of the
+  same face offsets the net again (a fit of a fit, each within `approx`), where the
+  definition's own folding (OF2) would add the distances exactly. The second move's net bound
+  is not the sum of the two, since the definition is not kept.
+- Adversarial check: could a traced result be wrong but accepted? The new surface is the net, so
+  the sections certify against the net exactly; the net's gap from the true offset is PK2's
+  certified bound, at most `approx`. Past the box the net is a polynomial continuation, not the
+  offset: a move large enough to cut there would put a vertex on a surface that is not the
+  offset. The margin (a quarter width) bounds that, and a continuation that does not certify
+  falls back to the face's own domain, so the failure is the gap refusal. A move that meets the
+  neighbours inside the margin is exact to the bound.
+- Open: a procedural-surface route through `replace_faces` (the definition with its net per
+  query, as PK1 intends) would keep the exact offset and fold nested offsets.
+
+**A margin of a quarter width, not the whole width.**
+- For: the first form (the box as it was) failed on a plane's NURBS image: the continuation
+  `replace` adds puts knots on the old edges, and a section that runs along an edge lies on a
+  knot line, which the tracer left `Unresolved`. Offsetting over a wider box makes the edge
+  interior to one piece. A whole width fails for a periodic cylinder patch: a width of a
+  half-cylinder patch is a half turn each side, past a turn, and the net overlaps itself (the
+  trace then fails `Uncertified`).
+- Against: a move whose neighbours meet the new surface past a quarter width from the face is
+  `GapDoesNotClose`, not answered. A cost, too: the fit is over 2.25 times the area.
+- Adversarial check: the plane truths (offset 2 and -3 of a top, 1.5 of a side) and the
+  half-cylinder (offset 0.5) are met inside the margin, and the full block volumes agree to the
+  closed forms. A margin that depends on the move (a distance over the least angle between the
+  face and a neighbour) is the better rule, and Open.
+
+**Aim `approx`.**
+- For: it is the kernel's own identity tolerance for geometry; the net's certified bound is at
+  most that.
+- Against: the cost is steep for a curved rational face (PK2's measure): see Counts.
+- Adversarial check: a looser aim (1e-4 or 1e-3) cuts the fit by 3 to 10 times, but the
+  stand-in then differs from the true offset by 20 to 200 times the tolerance; the truth tests
+  would still pass at their 1e-5 relative bar, which is why it is no test of the choice. Kept
+  at `approx` until PK2's fit is cheaper.
+
+**Procedural faces stay refused by name.** The offset of a procedural face is a nest the
+traced sections do not read (`general::intersect` refuses procedural operands); `NurbsOffset`.
+
+**Sources.** PK2's as-built note (Taylor-model offset with a fold enclosure) and OF2's folding; Patrikalakis and
+Maekawa, *Shape Interrogation for CAD/CAM*, offset surfaces (ch. 11: the offset is regular
+only inside the curvature radius, the fold check); Piegl and Tiller, *The NURBS Book*, for the
+continuation behind LO1. The pin was not read for this row: the design is PK2's, and the
+certificate is the judge.
+
+### Counts and tests
+
+Existing paths. The analytic `Offset`, `Translate` and `Rotate` arms are unchanged except
+that the offset arm tests `Surface::Procedural` before `is_analytic` (one discriminant
+compare per face); the NURBS arm was a refusal before. `replace_carrying`'s retry runs only
+where the first plan returned `Section { cause: Uncertified }` with a continuation in play,
+which was a refusal before, so no plan that succeeded before does any more work. Every other
+`scx-local` and `scx-offset` test gives the same results (the `scx-local` suite and
+`scx-offset` pass unchanged); no counter was added to the repo.
+
+New work, per call (optimized test profile, one machine, loaded):
+
+| case | cost |
+|---|---|
+| NURBS image of a plane, 10 x 10 offset | about 0.1 s per offset, whole move (PK2's plane fit is 23 budget units) |
+| half-cylinder round, radius 1, height 2, offset 0.5 | about 28 s (the rational fit at aim 5e-6) |
+| half-cylinder round, radius 5, height 10, offset 1 | about 96 s |
+| same surface fitted at aim 1e-3 / 1e-4 / 1e-5 / 5e-6 (box 4.6 x 15) | 18 s / 37 s / 114 s / 199 s |
+
+The cost is PK2's fit (`FT7`), not the move's: the move adds one offset per face, one trace
+per edge and the fitted pcurves.
+
+Tests (`crates/scx-local/tests/move_faces.rs`):
+- `a_nurbs_plane_offset_is_the_parallel_block`: the cube's top as the NURBS image of its plane,
+  offset by 2 and -3 (volumes 1200 and 700), and its east side by 1.5 (1150); each `Solid`,
+  second run bit-equal.
+- `a_nurbs_cylinder_wall_offset_is_the_cylinder_of_the_larger_radius`: the round of a half
+  cylinder (radius 1, height 2) as the NURBS image of its cylinder, offset by 0.5: V = pi
+  (1.5)^2 within 1e-5, `Solid`.
+- `a_nurbs_offset_past_the_radius_of_curvature_is_refused_by_name`: the same face offset by
+  -1.2: `OffsetFolds`.
+- `a_procedural_offset_is_unsupported_by_name`: a procedural top, `NurbsOffset`.
+
+Removed on purpose: `a_nurbs_offset_is_unsupported_by_name`. It proved a NURBS top was
+refused `NurbsOffset`; a NURBS top is now offset (the plane test above), and its refusal of
+the procedural kind is proved by the last test.
+
+### Open
+
+- A sphere NURBS patch cannot be a face of a body through the constructors here (a seam and a
+  pole, both refused by LO3n for NURBS faces: `Seam`), so the sphere truth is PK2's own
+  (OF2); the move is tested on the plane and the cylinder.
+- Margin by the move's distance and the neighbours' angle; the offset over the face's work
+  box only.
+- Keep the offset's definition on the face (the procedural route above), so a second move
+  folds exactly.
+- A tangency check for NURBS blend faces: `touches_blend` skips non-analytic faces, so a
+  NURBS round moved with its tangent neighbours is not refused as a blend.
+- PK2's cost at the document tolerance for curved rational faces (above).
