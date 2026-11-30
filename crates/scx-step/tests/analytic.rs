@@ -20,7 +20,7 @@ use std::fmt::Write as _;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Document, EdgeShape, UseGeom};
-use scx_check::{Class, Undecided, Why};
+use scx_check::Class;
 use scx_curve::Curve;
 use scx_mass::{RelAccuracy, area, volume};
 use scx_num::budget::{Budget, Stop};
@@ -32,7 +32,8 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::ParamAxis;
 use scx_p21::{Exchange, parse};
 use scx_step::{
-    BuildError, Built, GapKind, Note, ReadOptions, SolidOrSheet, Waits, build, import, read,
+    BuildError, Built, GapKind, Note, ReadOptions, SolidOrSheet, Waits, build, build_closing_gaps,
+    import, read,
 };
 use scx_surface::{Cylinder, Surface};
 
@@ -1294,17 +1295,11 @@ fn a_cylinder_with_spline_circles_is_built_on_its_charts() {
     let solid = w.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
     let b = try_built(&w.file(&[solid])).unwrap();
     assert!(b.findings.list.is_empty(), "{:?}", b.findings.list);
-    // The radial-order pass (CF2c) leaves each circle undecided: its exact pcurve on the
-    // cylinder (on the chart) has no finite uv box over the whole turn, and the pass does not
-    // halve a piece it cannot enclose (74 §67.6). Nothing else is undecided.
+    // The radial-order pass (CF2c) decides each circle: its exact pcurve on the cylinder has no
+    // finite uv box over the whole turn, so the pass halves the piece (CF2h) until each box is
+    // finite. A decided pass has nothing undecided.
     assert!(
-        b.findings.undecided.iter().all(|u| matches!(
-            u,
-            Undecided::RadialOrder {
-                why: Why::Enclosure,
-                ..
-            }
-        )),
+        b.findings.undecided.is_empty(),
         "{:?}",
         b.findings.undecided
     );
@@ -1534,5 +1529,215 @@ fn a_circle_extruded_askew_waits_as_an_extrusion() {
             }
         ),
         "{e:?}"
+    );
+}
+
+// ---- SP4: closing gaps (74 §68) ----
+
+/// The box 10 x 20 x 30 with every face written on edges and vertices of its own, each
+/// corner of each face moved in the face's plane by `gap` (a different way each time): the
+/// faces close on themselves and not on each other. A solid (`CLOSED_SHELL`) or, with
+/// `sheet`, a `SHELL_BASED_SURFACE_MODEL` of an `OPEN_SHELL`; the file states `uncertainty`.
+fn gapped_box(gap: f64, uncertainty: f64, sheet: bool) -> Exchange {
+    let (lo, hi) = ([0.0; 3], [10.0, 20.0, 30.0]);
+    let mut w = W::default();
+    let mut faces = Vec::new();
+    let mut count = 0usize;
+    for a in 0..3 {
+        for side in [false, true] {
+            let (bx, cx) = ((a + 1) % 3, (a + 2) % 3);
+            let bit = |axis: usize| 1usize << axis;
+            let base = if side { bit(a) } else { 0 };
+            let mut ring = [
+                base,
+                base | bit(bx),
+                base | bit(bx) | bit(cx),
+                base | bit(cx),
+            ];
+            if !side {
+                ring.reverse();
+            }
+            let corner = |i: usize| {
+                [
+                    if i & 1 == 0 { lo[0] } else { hi[0] },
+                    if i & 2 == 0 { lo[1] } else { hi[1] },
+                    if i & 4 == 0 { lo[2] } else { hi[2] },
+                ]
+            };
+            let vs: Vec<(u64, V)> = ring
+                .iter()
+                .enumerate()
+                .map(|(k, &i)| {
+                    let angle = 0.7 * (count * 4 + k) as f64 + 0.3;
+                    let mut at = corner(i);
+                    at[bx] += gap * fmath::cos(angle);
+                    at[cx] += gap * fmath::sin(angle);
+                    (w.vertex(at), at)
+                })
+                .collect();
+            let oes: Vec<u64> = (0..4)
+                .map(|k| {
+                    let e = w.line_edge(vs[k], vs[(k + 1) % 4], true);
+                    w.oe(e, true)
+                })
+                .collect();
+            let bound = w.bound(&oes, true, true);
+            let mut normal = [0.0; 3];
+            normal[a] = if side { 1.0 } else { -1.0 };
+            let mut x = [0.0; 3];
+            x[bx] = 1.0;
+            let mut center = [0.0; 3];
+            for (c, (l, h)) in center.iter_mut().zip(lo.iter().zip(&hi)) {
+                *c = 0.5 * (l + h);
+            }
+            center[a] = if side { hi[a] } else { lo[a] };
+            let plane = w.plane(center, normal, x);
+            faces.push(w.face(&[bound], plane, true));
+            count += 1;
+        }
+    }
+    let item = if sheet {
+        let shell = w.add(format!("OPEN_SHELL('',({}))", list(&faces)));
+        w.add(format!("SHELL_BASED_SURFACE_MODEL('gapped',(#{shell}))"))
+    } else {
+        let shell = closed_shell(&mut w, &faces);
+        w.add(format!("MANIFOLD_SOLID_BREP('gapped',#{shell})"))
+    };
+    w.file_in(&[item], uncertainty, false)
+}
+
+fn imported(ex: &Exchange, opts: &ReadOptions) -> scx_step::Import {
+    let doc = Document::default();
+    let (settings, stop) = (Settings::new(), Stop::new());
+    let mut scratch = Scratch::default();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    import(ex, opts, &mut cx).unwrap()
+}
+
+/// A solid whose faces miss each other by less than the file's uncertainty is refused as
+/// written, and is a closed, checked body with the box's volume when gaps are closed.
+#[test]
+fn a_solid_with_small_edge_gaps_is_closed_by_close_gaps() {
+    let (gap, area) = (1e-3, 2.0 * (200.0 + 300.0 + 600.0));
+    let ex = gapped_box(gap, 0.01, false);
+    // As written: every edge has one fin, the shell is not closed.
+    let off = imported(&ex, &ReadOptions::default());
+    assert!(off.built.is_empty());
+    assert!(
+        matches!(off.unbuilt[0].why, BuildError::Unfinished(_)),
+        "{:?}",
+        off.unbuilt
+    );
+    let on = imported(&ex, &ReadOptions::default().closing_gaps());
+    assert!(on.unbuilt.is_empty(), "{:?}", on.unbuilt);
+    let s = &on.built[0];
+    assert!(s.findings.list.is_empty(), "{:?}", s.findings.list);
+    assert!(
+        s.findings.undecided.is_empty(),
+        "{:?}",
+        s.findings.undecided
+    );
+    assert_eq!(s.findings.class, Class::Solid);
+    assert_eq!(counts(s), [2, 2, 6, 12, 8]);
+    assert_eq!(s.faces.len(), 6);
+    for e in s.body.edges() {
+        assert_eq!(e.uses().count(), 2);
+    }
+    let report = s.stitch.as_ref().unwrap();
+    assert_eq!(report.joined.len(), 12, "{report:?}");
+    assert_eq!(report.identified.len(), 8, "{report:?}");
+    assert!(report.left.is_empty(), "{report:?}");
+    // The box's volume, to the reach of the moved corners.
+    assert!((vol(s) - 6000.0).abs() <= 3.0 * gap * area, "{}", vol(s));
+}
+
+/// Corners further apart than the allowance are not joined: the solid is refused with the
+/// stitch's typed cause, and as written it is refused too.
+#[test]
+fn a_gap_past_the_allowance_is_refused_with_a_typed_error() {
+    // Corners 0.03 mm off, so the same corner of two faces is up to 0.06 apart: past 0.01.
+    let ex = gapped_box(0.03, 0.01, false);
+    let on = imported(&ex, &ReadOptions::default().closing_gaps());
+    assert!(on.built.is_empty());
+    let why = &on.unbuilt[0].why;
+    assert!(
+        matches!(why, BuildError::Stitch(_)),
+        "{why:?} ({})",
+        why.name()
+    );
+    assert_eq!(why.kind(), scx_num::error::ErrorKind::Refused);
+    assert_eq!(why.name(), "not_solid");
+    let off = imported(&ex, &ReadOptions::default());
+    assert!(matches!(off.unbuilt[0].why, BuildError::Unfinished(_)));
+}
+
+/// A solid that closes as written is built exactly as without the option: no stitch runs.
+#[test]
+fn close_gaps_leaves_a_closed_solid_as_written() {
+    let ex = cube(BoxStyle::default());
+    let r = read(&ex, &ReadOptions::default().closing_gaps()).unwrap();
+    let doc = Document::default();
+    let (settings, stop) = (Settings::new(), Stop::new());
+    let mut scratch = Scratch::default();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let on = build_closing_gaps(&ex, &r.bodies[0], &mut cx).unwrap();
+    let off = build(&ex, &r.bodies[0], &mut cx).unwrap();
+    assert!(on.stitch.is_none());
+    assert_eq!(counts(&on), counts(&off));
+    assert_eq!(on.faces, off.faces);
+    assert_eq!(on.edges, off.edges);
+    assert_eq!(on.vertices, off.vertices);
+    assert_eq!(vol(&on), vol(&off));
+}
+
+/// A sheet model of the gapped faces is sewn too: one sheet of six faces, no open edge.
+#[test]
+fn a_sheet_with_small_edge_gaps_is_sewn_by_close_gaps() {
+    let ex = gapped_box(1e-3, 0.01, true);
+    let off = imported(&ex, &ReadOptions::default());
+    // As written, one shell of six faces that do not meet is not a shell.
+    assert!(matches!(off.unbuilt[0].why, BuildError::Unfinished(_)));
+    let on = imported(&ex, &ReadOptions::default().closing_gaps());
+    assert!(on.unbuilt.is_empty(), "{:?}", on.unbuilt);
+    let s = &on.built[0];
+    assert_eq!(s.kind, SolidOrSheet::Sheet);
+    assert_eq!(counts(s)[2..], [6, 12, 8]);
+    assert!(s.body.edges().all(|e| e.fins().len() == 2));
+    assert!(s.stitch.as_ref().unwrap().left.is_empty());
+    assert!((sheet_area(s) - 2200.0).abs() <= 0.1);
+}
+
+/// The cube whose first edge starts at a twin of its first corner: as written the loops
+/// through it do not close. Within the allowance the option joins the twin to its corner;
+/// 1 mm off it does not.
+#[test]
+fn a_vertex_written_twice_is_joined_by_close_gaps_within_the_allowance() {
+    let close = ReadOptions::default().closing_gaps();
+    for off in [0.0, 5e-6] {
+        let ex = cube(BoxStyle {
+            dup_vertex: Some(off),
+            ..Default::default()
+        });
+        let on = imported(&ex, &close);
+        assert!(on.unbuilt.is_empty(), "{off}: {:?}", on.unbuilt);
+        let s = &on.built[0];
+        assert!(s.findings.list.is_empty(), "{:?}", s.findings.list);
+        assert_eq!(counts(s), [2, 2, 6, 12, 8]);
+        // The box's volume, to the reach of the moved corner over the surface area.
+        assert!((vol(s) - 6000.0).abs() <= 1e-6 + off * 2200.0, "{}", vol(s));
+    }
+    let ex = cube(BoxStyle {
+        dup_vertex: Some(1.0),
+        ..Default::default()
+    });
+    let on = imported(&ex, &close);
+    assert!(on.built.is_empty());
+    assert!(
+        matches!(
+            on.unbuilt[0].why,
+            BuildError::Stitch(_) | BuildError::Pending { .. } | BuildError::Unfinished(_)
+        ),
+        "{:?}",
+        on.unbuilt
     );
 }
