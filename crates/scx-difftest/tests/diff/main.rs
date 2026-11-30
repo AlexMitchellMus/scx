@@ -42,6 +42,7 @@ mod t_interval;
 mod t_kraw;
 mod t_mass;
 mod t_math;
+mod t_mesh;
 mod t_nurbs;
 mod t_nurbs_surface;
 mod t_nurbs_surface_edit;
