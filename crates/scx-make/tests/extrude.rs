@@ -18,8 +18,9 @@
 //! - `an_uncapped_profile_with_a_short_segment_keeps_every_wall`'s uncapped (open sheet)
 //!   half: there is no `cap: bool`; a sheet is not this constructor's.
 //!
-//! Deferred: `a_profile_with_a_short_cubic_extrudes_to_a_valid_solid` waits for NURBS
-//! profile segments (step 5).
+//! Ellipse arcs and cubics (research 72 MK18) are `extrude_general.rs`'s; the pin's
+//! `a_profile_with_a_short_cubic_extrudes_to_a_valid_solid` is covered there by the cubic
+//! profiles' truths (volume, contract, rims, determinism).
 
 #![allow(
     clippy::unwrap_used,

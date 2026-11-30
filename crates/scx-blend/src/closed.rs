@@ -46,7 +46,7 @@ use scx_nurbs::Approach;
 use scx_surface::blend::{Blend, ExactRound, Section, Size as DefSize, Support};
 use scx_surface::{Contact, CurveSurfaceHit, Surface, SurfaceError, intersect_curve, pcurve_of};
 
-use crate::leave::{Candidate, candidates};
+use crate::leave::{Across, Candidate, candidates};
 use crate::{Leave, TraceEnd, TraceError};
 
 /// The share of the tolerance a closed-form run's bound may reach.
@@ -211,6 +211,11 @@ pub(crate) fn run(
         let Ok(cands) = candidates(ask.body, ask.edge, face) else {
             return Ok(None);
         };
+        // a NURBS face across: its hit with the rail is not certified to the window's
+        // rule here, so the general trace's certified system decides it (row `BL7n`)
+        if cands.iter().any(|c| matches!(c.across, Across::Nurbs(_))) {
+            return Ok(None);
+        }
         let Some(hits) = crossings(ask, rail, &reach, &cands, bound, budget, stop)? else {
             return Ok(None);
         };

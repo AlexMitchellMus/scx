@@ -12,8 +12,10 @@
 //! What is done is [`Fit`]: the plan's size is the shaft's own where the caller left it out,
 //! and the feature says so, never silently. Not built here, each refused with a named
 //! [`Unbuilt`]: a master spline, a cutter that ends the spaces, the spline's own chamfers, and
-//! involute teeth, whose flanks are cubic spans and have no extruded wall yet (the straight
-//! kinds are exact lines and arcs).
+//! involute teeth cut into a part. Every kind's body extrudes exactly: lines and arcs as
+//! planes and cylinders, the cubic spans of involute flanks as exact NURBS walls
+//! (`scx_make::extrude`); the subtraction of an involute tool from a round part is not yet
+//! certified where the flank walls meet the round face at the tips.
 
 use scx_boolean::NoItems;
 use scx_brep::op::{Cx, Done, Report};
@@ -82,7 +84,9 @@ pub enum Fit {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Unbuilt {
-    /// Involute teeth: flanks of cubic spans have no extruded wall.
+    /// Involute teeth cut into a part ([`shaft_spline`]): the subtraction does not yet
+    /// certify the flanks' exact NURBS walls where they meet the part's round face at the
+    /// tips. [`spline_body`] builds involute bodies.
     InvoluteWalls,
     /// A master spline.
     Master,
@@ -181,9 +185,6 @@ fn cut_fail(stage: Stage, c: CutCause) -> Error {
 /// What the feature builds, refused before any work.
 fn check_built(n: &SplineNumbers) -> Result<(), Error> {
     let un = |u| Err(fail(Stage::Params, SplineCause::Unbuilt(u)));
-    if matches!(n.form, SplineForm::Involute(_)) {
-        return un(Unbuilt::InvoluteWalls);
-    }
     if n.master != SplineMaster::None {
         return un(Unbuilt::Master);
     }
@@ -247,6 +248,12 @@ pub fn shaft_spline(
     cx: &mut Cx<'_>,
 ) -> Result<(Featured<NoItems>, Fit), Error> {
     let numbers = spline.numbers;
+    if matches!(numbers.form, SplineForm::Involute(_)) {
+        return Err(fail(
+            Stage::Params,
+            SplineCause::Unbuilt(Unbuilt::InvoluteWalls),
+        ));
+    }
     check_built(&numbers)?;
     let (seat, on_shaft) = match place {
         Place::Shaft(s) => (s, true),

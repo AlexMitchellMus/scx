@@ -112,10 +112,11 @@ pub enum TraceError {
         /// The cause.
         cause: SizeError,
     },
-    /// A rail's support or the face across its boundary is a NURBS or procedural surface
-    /// (or its boundary curve has no inversion): where such a rail leaves its face is the
-    /// general intersector's, row `BL7n`, not built yet. Returned by [`crate::leaves`].
-    NeedsGeneral {
+    /// A rail's support or the face across its boundary is a procedural surface: no
+    /// enclosure of a procedural surface's points and partials over a box is built yet
+    /// (research 75 §13.27, as `scx-ssi` refuses it), so no crossing with it can be
+    /// certified. Returned by [`crate::leaves`].
+    Procedural {
         /// The face.
         face: FaceId,
     },
@@ -132,6 +133,17 @@ pub enum TraceError {
     /// that is not proved away from zero over the exit, so the root is not certified.
     /// Returned by [`crate::leaves`].
     Grazing {
+        /// The traced edge.
+        edge: EdgeId,
+        /// The boundary edge.
+        boundary: EdgeId,
+    },
+    /// A rail's crossing of a NURBS face across a boundary edge is found near the edge but
+    /// not certified: Krawczyk's test on the rail against the surface proves no box about
+    /// it (a crossing near tangent, or a box that leaves the surface's knot span), or the
+    /// boundary edge's curve gives no foot of the crossing. Never a sampled point in place
+    /// of the proof. Returned by [`crate::leaves`].
+    Undecided {
         /// The traced edge.
         edge: EdgeId,
         /// The boundary edge.
@@ -165,9 +177,10 @@ impl TraceError {
             | Self::RegionUnproved { .. }
             | Self::Station { .. }
             | Self::Rail { .. }
-            | Self::NeedsGeneral { .. }
+            | Self::Procedural { .. }
             | Self::NoCrossing { .. }
-            | Self::Grazing { .. } => ErrorKind::Unsupported,
+            | Self::Grazing { .. }
+            | Self::Undecided { .. } => ErrorKind::Unsupported,
             Self::Exhausted(_) => ErrorKind::Exhausted,
             Self::Stopped => ErrorKind::Cancelled,
         }
@@ -194,9 +207,10 @@ impl TraceError {
             Self::Rail { .. } => "trace_rail",
             Self::Blend { .. } => "trace_blend",
             Self::Size { .. } => "trace_size",
-            Self::NeedsGeneral { .. } => "trace_needs_general",
+            Self::Procedural { .. } => "trace_procedural",
             Self::NoCrossing { .. } => "trace_no_crossing",
             Self::Grazing { .. } => "trace_grazing",
+            Self::Undecided { .. } => "trace_undecided",
             Self::Exhausted(_) => "trace_exhausted",
             Self::Stopped => "trace_stopped",
         }
@@ -237,9 +251,10 @@ impl fmt::Display for TraceError {
             Self::Rail { edge, cause } => write!(f, "along edge {edge:?}: {cause}"),
             Self::Blend { cause } => write!(f, "{cause}"),
             Self::Size { edge, cause } => write!(f, "at edge {edge:?}: {cause}"),
-            Self::NeedsGeneral { face } => write!(
+            Self::Procedural { face } => write!(
                 f,
-                "face {face:?} or its boundary is NURBS or procedural: row BL7n's intersector"
+                "face {face:?} or its boundary is procedural: no enclosure certifies a \
+                 crossing with it"
             ),
             Self::NoCrossing { edge, face } => write!(
                 f,
@@ -249,6 +264,11 @@ impl fmt::Display for TraceError {
             Self::Grazing { edge, boundary } => write!(
                 f,
                 "the rail along edge {edge:?} grazes boundary edge {boundary:?}"
+            ),
+            Self::Undecided { edge, boundary } => write!(
+                f,
+                "the rail along edge {edge:?} crosses the NURBS face across boundary edge \
+                 {boundary:?}, but the crossing is not certified"
             ),
             Self::Exhausted(e) => write!(f, "{e}"),
             Self::Stopped => write!(f, "the trace was stopped"),

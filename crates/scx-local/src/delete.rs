@@ -632,12 +632,19 @@ fn ring(
         let EdgeShape::Curve { interval: was, .. } = &edge.geometry().shape else {
             return Err(absent(e.into()));
         };
-        // The part added to the spoke.
-        if i.min() < was.min() {
-            patch = patch.union(enclose(&c, i.min(), was.min())?);
+        // The part added to the spoke, read in the old interval's period: a periodic spoke
+        // (a sphere's meridian) may come back a whole period on, which compared as is would
+        // take in nearly the whole circle and meet faces the closure never reaches.
+        let shift = c
+            .domain()
+            .period()
+            .map_or(0.0, |per| ((was.mid() - i.mid()) / per).round() * per);
+        let (lo, hi) = (i.min() + shift, i.max() + shift);
+        if lo < was.min() {
+            patch = patch.union(enclose(&c, lo, was.min())?);
         }
-        if i.max() > was.max() {
-            patch = patch.union(enclose(&c, was.max(), i.max())?);
+        if hi > was.max() {
+            patch = patch.union(enclose(&c, was.max(), hi)?);
         }
         plan.spokes.insert(e, (c, i));
     }
