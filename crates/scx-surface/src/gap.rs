@@ -1666,7 +1666,8 @@ impl Field for CurveCurve<'_> {
 
 /// How far `a` over `a_over` strays from `b` over `b_over`: the one-sided Hausdorff
 /// distance `sup_t min_s |a(t) - b(s)|`, to `aim`, one budget unit per point of either
-/// search. The symmetric distance is the larger of both ways.
+/// search. The symmetric distance is the larger of both ways. The same curve over a part
+/// of `b_over` is exactly zero, with no search.
 ///
 /// # Errors
 ///
@@ -1683,6 +1684,14 @@ pub fn curve_curve_gap(
     let aim = aim.check()?;
     let (lo, hi) = range(a_over)?;
     let b_range = range(b_over)?;
+    // The same curve over a part of its own range: every point of `a` is a point of `b`,
+    // so the gap is exactly zero (a stitch's two copies of one edge).
+    if a == b && b_range.0 <= lo && hi <= b_range.1 {
+        return Ok(Bracket {
+            lower: 0.0,
+            upper: 0.0,
+        });
+    }
     let scale = [a.point(lo), a.point(hi)]
         .iter()
         .map(|p| p.x.abs().max(p.y.abs()).max(p.z.abs()))
