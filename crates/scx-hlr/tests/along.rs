@@ -556,7 +556,7 @@ fn two_balls_swept_any_way_split_both_spheres() {
     let spheres: Vec<_> = both
         .faces()
         .filter(|f| matches!(f.surface(), scx_surface::Surface::Sphere(_)))
-        .map(|f| f.id())
+        .map(scx_brep::Face::id)
         .collect();
     assert_eq!(spheres.len(), 2);
     for d in [
