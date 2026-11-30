@@ -2203,3 +2203,35 @@ BL7a finds where each rail of a traced run leaves its face, on analytic supports
 3. A `Grazing` rail (a tangent crossing) is refused. A double-root test (`g = g' = 0` with `g''` signed) could certify it if BL8a's plan meets one in practice.
 
 Checks: fmt; clippy on `scx-blend`, `scx-ssi` and `scx-surface` (all targets, `-D warnings`), before and after the merge; scx-blend's tests, scx-ssi's field tests and scx-surface's blend tests; difftest `t_ssi` and `t_surface`.
+
+## BL21 as measured (11-30)
+
+BL21 re-ran the 31 G2 cases through SolidCraft with the current exporter, and the 25 `blend.*`
+goldens units with the upstream models in place. Both runs used side-channel counts on a copy of
+the pin; nothing from the runs is committed. The full results are in 76 §9.
+
+What BL9's Setback interface is designed against:
+
+- **11 corners reach `blend_setback_open`.** All have three edges. The default setback is 1.5 r,
+  and every hole has 9 edges.
+  - 4 have Round sections. `classify_setback` declines them, and the marked-setback path takes
+    them at order 1.
+  - 6 have Curvature sections and are the Setback of order 2 at creation.
+  - 1 declines and fails with 1001.
+- **The kernel's fill is never used.** It is discarded (`Corners::Open`), and the app's patch
+  refuses 5 of the 6 order-2 holes on curvature match.
+- **The app refuses the 4- and 5-edge apex corners before the kernel.** The default setback
+  does not reach there, so no N > 3 corner reaches the Setback from the G2 set.
+- **With the models, every goldens unit runs and passes.** One unit, `fillet_executive_p3`,
+  reaches four of 76 §4's paths:
+  - End Open, 14 vertices;
+  - the old N x N patches, 97 vertices;
+  - the declining classification, 95;
+  - a marked Setback, 1.
+
+  So BL9's routing of the N x N corners to the Setback re-blesses that unit.
+
+Decision (JUDGED): the runner should port `blend_setback_open` with BL18's corpus, not now.
+
+- **For:** the 11 entries make the Setback's demand visible at the gate.
+- **Against:** porting the call now builds a runner path ahead of BL9's redesign of it.
