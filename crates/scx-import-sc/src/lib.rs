@@ -6,8 +6,8 @@
 //! binary value tree in the shape of a JSON value (null, flags, integers, floats by their bits,
 //! text, arrays, objects). [`native`] reads that tree ([`decode_value`]), checking every cap
 //! before anything is allocated and refusing with a typed [`DecodeCause`]. The record the tree
-//! holds (the body, its metadata) is mapped by hand in a later step (86 `IS1b`), and the body is
-//! built by `open` (86 IS3).
+//! holds is mapped by hand to plain data by [`record`] ([`open`], [`Saved`]); the body is built
+//! from it by a later step (86 IS2, IS3).
 //!
 //! The reader is canonical: every tree has one spelling, the one solidcore's writer gives it
 //! (object keys in ascending byte order, a non-negative integer as unsigned), and any other is
@@ -16,5 +16,7 @@
 //! The standard library only (86 R20): no serde, no JSON crate.
 
 pub mod native;
+pub mod record;
 
 pub use native::{DecodeCause, DecodeError, Limits, MAGIC, Object, Value, decode_value};
+pub use record::{OpenError, RecordCause, RecordError, Saved, open};
