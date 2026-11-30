@@ -57,7 +57,7 @@ pub enum Base {
     /// The base after a Boolean step with a tool.
     Cut(Box<Base>, Op, Solid),
     /// The base after a Boolean step with a tool that is itself a base (a turned cavity).
-    CutBase(Box<Base>, Op, Box<Base>),
+    Tooled(Box<Base>, Op, Box<Base>),
 }
 
 /// A shell: the base, the faces opened (a point on each), the
@@ -540,7 +540,7 @@ pub fn scx_base(b: &Base, doc: Document) -> Result<Brep, String> {
             let tool = scx_solid(tool, doc).map_err(|e| format!("base:{e}"))?;
             scx_cut(&body, &tool, *op, doc)
         }
-        Base::CutBase(inner, op, tool) => {
+        Base::Tooled(inner, op, tool) => {
             let body = scx_base(inner, doc)?;
             let tool = scx_base(tool, doc)?;
             scx_cut(&body, &tool, *op, doc)
@@ -649,7 +649,7 @@ pub fn pin_base(b: &Base) -> Result<ops::Body, String> {
             let tool = pin_solid(tool)?;
             pin_cut(body, tool, *op)
         }
-        Base::CutBase(inner, op, tool) => {
+        Base::Tooled(inner, op, tool) => {
             let body = pin_base(inner)?;
             let tool = pin_base(tool)?;
             pin_cut(body, tool, *op)

@@ -232,7 +232,7 @@ fn drilled(r: f64, half: f64, h: f64) -> Base {
 
 impl Base {
     fn cut_with(self, op: Op, tool: Base) -> Self {
-        Base::CutBase(Box::new(self), op, Box::new(tool))
+        Base::Tooled(Box::new(self), op, Box::new(tool))
     }
 }
 
