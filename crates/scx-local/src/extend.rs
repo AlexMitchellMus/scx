@@ -85,7 +85,6 @@ use scx_planar::{PlanarError, Region, Segment};
 use scx_surface::{CurveSurfaceHit, Cylinder, Plane, Surface, intersect_curve};
 
 use crate::error::{LocalDefect, LocalError, LocalRefusal};
-use crate::loops::plane_loops;
 use crate::replace::{Work, absent};
 
 /// How the surface is continued past its old trim. On a plane or a cylinder each is the
@@ -1035,11 +1034,53 @@ fn build(
 fn check_loops(body: &Brep, faces: &BTreeSet<FaceId>) -> Result<(), LocalError> {
     for &f in faces {
         let face = body.face(f).ok_or_else(|| absent(f.into()))?;
-        if !matches!(face.surface(), Surface::Plane(_)) {
+        let Surface::Plane(pl) = face.surface() else {
             check_uv(body, face)?;
             continue;
+        };
+        let fr = pl.frame();
+        let (o, x, y, z) = (
+            fr.origin(),
+            fr.x().as_vec(),
+            fr.y().as_vec(),
+            fr.z().as_vec(),
+        );
+        let at = |p: Point3| Point2::new((p - o).dot(x), (p - o).dot(y));
+        let mut loops: Vec<Vec<Segment>> = Vec::new();
+        for lp in face.loops() {
+            let mut segs = Vec::new();
+            for u in lp.uses() {
+                let edge = u.edge();
+                let (s, e) = (u.start().point(), u.end().point());
+                let seg = match edge.shape() {
+                    EdgeShape::Curve {
+                        curve: Curve::Line(_),
+                        ..
+                    } => Segment::line(at(s), at(e)),
+                    EdgeShape::Curve {
+                        curve: Curve::Circle(c),
+                        ..
+                    } => {
+                        let turn =
+                            c.frame().z().as_vec().dot(z) * c.sense().sign() * u.sense().sign();
+                        let sense = if turn > 0.0 {
+                            Sense::Forward
+                        } else {
+                            Sense::Reversed
+                        };
+                        let centre = at(c.frame().origin());
+                        if u.start().id() == u.end().id() {
+                            Segment::circle(centre, c.radius().mm(), sense)
+                        } else {
+                            Segment::arc(centre, at(s), at(e), sense)
+                        }
+                    }
+                    _ => return Err(ExtendUnsupported::Unchecked(f).into()),
+                };
+                segs.push(seg);
+            }
+            loops.push(segs);
         }
-        let mut loops = plane_loops(face).ok_or(ExtendUnsupported::Unchecked(f))?;
         if loops.is_empty() {
             continue;
         }
