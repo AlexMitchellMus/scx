@@ -8,6 +8,10 @@
 //! resolution the lens is built and holds its closed forms.
 //!
 //! The empty answers stay answers: `A - A`, disjoint `A ∩ B` and a cut that takes all.
+//!
+//! `MR1q` (74 §106): the same lens a million out is refused as in place, and a cube less a
+//! copy of itself raised by less than the resolution (stage 4 reads the faces coincident) is
+//! refused rather than returned empty.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 // The operands' geometry and the closed forms the test checks against, not code under test.
 #![allow(clippy::disallowed_methods)]
@@ -216,4 +220,101 @@ fn a_wall_thinned_to_the_resolution_at_a_touch_is_kept() {
             &format!("box less ball, gap {gap}"),
         );
     }
+}
+
+#[test]
+fn a_lens_a_million_out_is_refused_as_in_place() {
+    // MR1q (74 §106): the guard read the feet's offset against `1e-12` times the distance
+    // from the origin, so a million out the 1e-6 lens was "rounding" and came back empty.
+    let doc = doc(1e-5);
+    let d = 9.999_999;
+    let o = [1.0e6, -1.0e6, 1.0e6];
+    let a = ball(o, doc);
+    let b = ball([o[0] + d, o[1], o[2]], doc);
+    let got = run(&a, &b, BooleanOp::Intersect, doc);
+    assert!(
+        matches!(
+            got,
+            Err(BooleanError::Refused(
+                BooleanRefusal::ThinnerThanResolution { .. }
+            ))
+        ),
+        "{got:?}"
+    );
+    // The union is still built, within its far rounding of the closed form.
+    let ball_v = 4.0 / 3.0 * PI * R * R * R;
+    let (lv, _) = lens(d);
+    let (v, _) = measure(&run(&a, &b, BooleanOp::Union, doc).unwrap());
+    close(v, 2.0 * ball_v - lv, 1e-6, "far union volume");
+}
+
+/// A cube of side `s` at the origin and a copy raised by `t` along `z`.
+fn cube_and_raised(s: f64, t: f64, doc: Document) -> (Brep, Brep) {
+    let cube = |z: f64| {
+        block(&at([0.0, 0.0, z]), [Length::from_mm(s); 3], &doc)
+            .unwrap()
+            .body
+    };
+    (cube(0.0), cube(t))
+}
+
+#[test]
+fn a_cube_less_itself_raised_within_the_resolution_is_refused() {
+    // MR1q (74 §106): brep-bench `small-cube-raised-a-hundredth-cut` at 0.3 its size. The
+    // copy's bottom stands 4.5e-6 over the cube's, within the 1e-5 resolution, so stage 4
+    // finds the two coincident; the slab between them is all the cut keeps, and no body of
+    // that resolution holds it. It was returned empty; it is refused by name.
+    let (s, t) = (4.5e-4, 4.5e-6);
+    let doc = doc(1e-5);
+    let (a, b) = cube_and_raised(s, t, doc);
+    let got = run(&a, &b, BooleanOp::Subtract, doc);
+    assert!(
+        matches!(
+            got,
+            Err(BooleanError::Refused(
+                BooleanRefusal::ThinnerThanResolution { .. }
+            ))
+        ),
+        "{got:?}"
+    );
+    // The common part and the union join the slab to solid on one side: built, each face
+    // within the resolution of the truth, so the volume within the zone times the area.
+    let zone = 1e-5;
+    for (op, want_v, want_a) in [
+        (
+            BooleanOp::Intersect,
+            s * s * (s - t),
+            2.0 * s * s + 4.0 * s * (s - t),
+        ),
+        (
+            BooleanOp::Union,
+            s * s * (s + t),
+            2.0 * s * s + 4.0 * s * (s + t),
+        ),
+    ] {
+        let (v, _) = measure(&run(&a, &b, op, doc).unwrap());
+        assert!(
+            (v - want_v).abs() <= zone * want_a,
+            "{op:?}: {v} against {want_v}"
+        );
+    }
+    // Under a resolution below the gap the slab is a body, and holds its closed form.
+    let fine = doc_fine();
+    let (a, b) = cube_and_raised(s, t, fine);
+    let (v, ar) = measure(&run(&a, &b, BooleanOp::Subtract, fine).unwrap());
+    close(v, s * s * t, 1e-9, "slab volume");
+    close(ar, 2.0 * s * s + 4.0 * s * t, 1e-9, "slab area");
+    // Exactly on the cube (no gap) the cut takes all: an answer, not a refusal.
+    let (a, b) = cube_and_raised(s, 0.0, doc);
+    assert_eq!(
+        run(&a, &b, BooleanOp::Subtract, doc)
+            .unwrap()
+            .faces()
+            .count(),
+        0
+    );
+}
+
+fn doc_fine() -> Document {
+    doc(3e-6)
 }
