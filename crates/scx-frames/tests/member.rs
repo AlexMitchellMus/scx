@@ -25,8 +25,7 @@ use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::Contacts;
 use scx_frames::{
-    Axes, Cut, End, Ends, FramesError, Member, Turn, Unsupported, VERTICAL_SINE, Which, member,
-    order, reversed,
+    Axes, Cut, End, Ends, FramesError, Member, Turn, VERTICAL_SINE, Which, member, order, reversed,
 };
 use scx_make::{FrameError, MakeError, Path, Piece, Refusal};
 use scx_mass::{MassSpec, RelAccuracy, mass};
@@ -448,13 +447,13 @@ fn end_planes_are_square_the_callers_or_the_mitres_bisector() {
     );
 }
 
-fn with_cx<T>(budget: u64, f: impl FnOnce(&Cx<'_>) -> T) -> T {
+fn with_cx<T>(budget: u64, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
     let doc = doc();
     let settings = Settings::new().with_budget(budget);
     let mut scratch = Scratch::new();
     let stop = Stop::new();
-    let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    f(&cx)
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    f(&mut cx)
 }
 
 fn volume(b: &Brep) -> f64 {
@@ -512,29 +511,13 @@ fn a_straight_member_is_area_times_length_and_a_bent_one_adds_pappus() {
 }
 
 #[test]
-fn a_member_refuses_tight_bends_cut_ends_and_an_empty_budget() {
+fn a_member_refuses_tight_bends_and_an_empty_budget() {
     // The section reaches the bend's axis: the sweep's bend clearance refusal.
     let m = laid(&bent(10.0, 1.5, 7.0), rect(4.0, 4.0), SQUARE).unwrap();
     match with_cx(u64::MAX, |cx| member(&m, cx)) {
         Err(FramesError::Make(MakeError::Refused(Refusal::TightArc { piece: 1, .. }))) => {}
         other => panic!("{other:?}"),
     }
-    // A cut end waits for FR2.
-    let m = laid(
-        &bent(10.0, 5.0, 7.0),
-        rect(2.0, 2.0),
-        Ends {
-            start: End::Square,
-            end: End::Mitre { other: UnitVec3::Y },
-        },
-    )
-    .unwrap();
-    assert!(matches!(
-        with_cx(u64::MAX, |cx| member(&m, cx)),
-        Err(FramesError::Unsupported(Unsupported::CutEnd {
-            end: Which::End
-        }))
-    ));
     // Work: 3 pieces × 4 segments + 2 caps = 14 units, charged before the sweep.
     let m = laid(&bent(10.0, 5.0, 7.0), rect(2.0, 2.0), SQUARE).unwrap();
     assert!(matches!(

@@ -3,6 +3,7 @@
 
 use core::fmt;
 
+use scx_boolean::BooleanError;
 use scx_make::{FrameError, MakeError};
 use scx_num::budget::{Exhausted, Stopped};
 use scx_num::error::ErrorKind;
@@ -25,18 +26,6 @@ impl Which {
             Self::End => "end",
         }
     }
-}
-
-/// Valid input this build does not make yet.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Unsupported {
-    /// An end that is not square: the cut is FR2's (one Boolean for both ends, research 86
-    /// §8), so [`member`](crate::member) builds square ends only until then.
-    CutEnd {
-        /// The end.
-        end: Which,
-    },
 }
 
 /// This crate's own fault: a frame that a valid member always has could not be laid.
@@ -70,8 +59,9 @@ pub enum FramesError {
     Closed,
     /// The section's turn about the path is not finite.
     Turn(f64),
-    /// An end's cut plane runs along the member there (its normal is exactly square to the
-    /// end's tangent), so it never crosses the member.
+    /// An end's cut plane runs along the member there (its normal leans less than
+    /// [`MIN_CROSSING`](crate::MIN_CROSSING) from square to the end's tangent), so it never
+    /// crosses the member.
     CutAlong {
         /// The end.
         end: Which,
@@ -82,6 +72,35 @@ pub enum FramesError {
         /// The end.
         end: Which,
     },
+    /// An end's plane is more than [`MAX_REACH`](crate::MAX_REACH) from the section it cuts.
+    TooFar {
+        /// The end.
+        end: Which,
+    },
+    /// The two end planes cross inside the section: nothing of the member is left.
+    EndsCross,
+    /// The side asked for of the target member faces away from the member butted against it.
+    FacesAway {
+        /// The target, by place in the call.
+        target: usize,
+    },
+    /// Two targets both move the same end.
+    SameEnd {
+        /// The first target that moves it.
+        first: usize,
+        /// The second.
+        second: usize,
+        /// The end.
+        end: Which,
+    },
+    /// None of the targets meets the member.
+    MeetsNone,
+    /// A trim of a member whose path is not one straight line (`target` none: the member
+    /// being trimmed; otherwise the target by place in the call).
+    NotStraight {
+        /// The target, or none for the trimmed member.
+        target: Option<usize>,
+    },
     /// The sweep refused the member or could not make it. Bend clearance is the sweep's
     /// [`Refusal::TightArc`](scx_make::Refusal::TightArc): a section reaching an arc's axis.
     Make(MakeError),
@@ -89,8 +108,8 @@ pub enum FramesError {
     Exhausted(Exhausted),
     /// The caller stopped the call.
     Stopped(Stopped),
-    /// Valid input this build does not make yet.
-    Unsupported(Unsupported),
+    /// The Boolean that cuts the ends refused or failed.
+    Boolean(BooleanError),
     /// The crate's own fault.
     Defect(Defect),
 }
@@ -105,11 +124,17 @@ impl FramesError {
             | Self::Closed
             | Self::Turn(_)
             | Self::CutAlong { .. }
-            | Self::MitreFolds { .. } => ErrorKind::Refused,
+            | Self::MitreFolds { .. }
+            | Self::TooFar { .. }
+            | Self::EndsCross
+            | Self::FacesAway { .. }
+            | Self::SameEnd { .. }
+            | Self::MeetsNone
+            | Self::NotStraight { .. } => ErrorKind::Refused,
             Self::Make(e) => e.kind(),
             Self::Exhausted(_) => ErrorKind::Exhausted,
             Self::Stopped(_) => ErrorKind::Cancelled,
-            Self::Unsupported(_) => ErrorKind::Unsupported,
+            Self::Boolean(e) => e.kind(),
             Self::Defect(_) => ErrorKind::Defect,
         }
     }
@@ -124,10 +149,16 @@ impl FramesError {
             Self::Turn(_) => "turn",
             Self::CutAlong { .. } => "cut_along",
             Self::MitreFolds { .. } => "mitre_folds",
+            Self::TooFar { .. } => "too_far",
+            Self::EndsCross => "ends_cross",
+            Self::FacesAway { .. } => "faces_away",
+            Self::SameEnd { .. } => "same_end",
+            Self::MeetsNone => "meets_none",
+            Self::NotStraight { .. } => "not_straight",
             Self::Make(e) => e.name(),
             Self::Exhausted(_) => "exhausted",
             Self::Stopped(_) => "stopped",
-            Self::Unsupported(Unsupported::CutEnd { .. }) => "cut_end",
+            Self::Boolean(e) => e.name(),
             Self::Defect(Defect::Frame { .. }) => "end_frame",
         }
     }
@@ -151,14 +182,34 @@ impl fmt::Display for FramesError {
                 "the mitre's mating member at the {} runs back along the member",
                 end.name()
             ),
+            Self::TooFar { end } => write!(
+                f,
+                "the {} end's plane is too far from the member's section",
+                end.name()
+            ),
+            Self::EndsCross => write!(f, "the end planes cross inside the section"),
+            Self::FacesAway { target } => {
+                write!(
+                    f,
+                    "the side asked of target {target} faces away from the member"
+                )
+            }
+            Self::SameEnd { first, second, end } => write!(
+                f,
+                "targets {first} and {second} both move the {} end",
+                end.name()
+            ),
+            Self::MeetsNone => write!(f, "no target meets the member"),
+            Self::NotStraight { target: None } => {
+                write!(f, "the member's path is not one straight line")
+            }
+            Self::NotStraight { target: Some(t) } => {
+                write!(f, "target {t}'s path is not one straight line")
+            }
             Self::Make(e) => write!(f, "the sweep: {e}"),
             Self::Exhausted(e) => write!(f, "{e}"),
             Self::Stopped(e) => write!(f, "{e}"),
-            Self::Unsupported(Unsupported::CutEnd { end }) => write!(
-                f,
-                "the {} end is cut, and cut ends are not made yet",
-                end.name()
-            ),
+            Self::Boolean(e) => write!(f, "the end cuts: {e}"),
             Self::Defect(Defect::Frame { end }) => {
                 write!(f, "no section frame at the {} end", end.name())
             }
@@ -171,6 +222,12 @@ impl core::error::Error for FramesError {}
 impl From<FrameError> for FramesError {
     fn from(e: FrameError) -> Self {
         Self::Path(e)
+    }
+}
+
+impl From<BooleanError> for FramesError {
+    fn from(e: BooleanError) -> Self {
+        Self::Boolean(e)
     }
 }
 

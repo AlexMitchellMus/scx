@@ -21,15 +21,18 @@
 //! returned as an operation's [`Done`] (86 R19). The caller runs the result contract (80
 //! R17). Bend clearance is the sweep's refusal of a section reaching an arc's axis.
 
-use scx_brep::Changes;
+use scx_boolean::{BooleanOp, boolean_all};
 use scx_brep::op::{Cx, Done, Report};
-use scx_make::{Path, PathFrame, Shape, Station, Stop, SweepFaces, frames, sweep};
+use scx_brep::{Brep, Changes, FaceId};
+use scx_make::{Path, PathFrame, Piece, Shape, Station, Stop, SweepFaces, block, frames, sweep};
 use scx_num::fmath;
 use scx_num::frame::Frame;
+use scx_num::units::Length;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_planar::Region;
 
-use crate::error::{Defect, FramesError, Unsupported, Which};
+use crate::cut::{MIN_CROSSING, MIN_LENGTH, Plan, faces_in, plan, reach, section_box};
+use crate::error::{Defect, FramesError, Which};
 use crate::path::chain;
 
 /// The sine of the angle from vertical below which a member's tangent counts as vertical for
@@ -116,7 +119,7 @@ pub struct Cut {
 pub enum End {
     /// Square to the path, at the path's end.
     Square,
-    /// In the caller's plane (trimmed or extended to it; the cut is FR2's).
+    /// In the caller's plane (trimmed or extended to it).
     Plane(Cut),
     /// Mitred with a member that runs away from the joint along `other`: in the plane
     /// bisecting the two at the path's end.
@@ -271,7 +274,7 @@ impl Member {
             }),
             End::Plane(c) => {
                 let along = c.normal.dot(t);
-                if along == 0.0 {
+                if !(along.abs() >= MIN_CROSSING) {
                     return Err(FramesError::CutAlong { end: which });
                 }
                 let normal = if along > 0.0 { c.normal } else { -c.normal };
@@ -296,36 +299,43 @@ impl Member {
     }
 }
 
-/// A member made: the operation's result and the sweep's faces by role.
+/// A member made: the operation's result and its faces by role.
 #[derive(Debug, Clone)]
 pub struct Framed {
     /// The body, its changes (none: a new body, every entity new, 72 S6) and the report.
     pub done: Done<NoItems>,
-    /// The caps and walls, as the sweep names them.
+    /// The sweep's caps and walls, as the sweep names them. The ids are the sweep's own body's:
+    /// they name the faces of `done.body` only for a member with no cut end, because the cuts'
+    /// Boolean renumbers.
     pub faces: SweepFaces,
+    /// The faces of `done.body` lying in each end's plane: the cap of a square end, the cut
+    /// face of a cut one (several where the cut meets a bent member more than once).
+    pub ends: Ends<Vec<FaceId>>,
 }
 
 /// A member has no items to skip: it is made whole or refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoItems {}
 
-/// The member's body: its section swept along its path (module docs).
+/// The member's body: its section swept along its path, its ends cut (module docs).
+///
+/// A square end is the sweep's cap. A plane or mitre end is made as research 86 §4 says: where
+/// the plane is square to the path and beyond the cap the path is run on to it (no cut);
+/// otherwise the path is run on past the farthest corner of the section's box and one
+/// half-space tool per cut end is subtracted, all in one Boolean.
 ///
 /// The work charged is one unit per wall (path pieces times section segments) and one per
-/// cap, before the sweep starts.
+/// cap, before the sweep starts, plus the Boolean's own.
 ///
 /// # Errors
 ///
-/// [`FramesError::Unsupported`] for an end that is not square (FR2);
-/// [`FramesError::Exhausted`] when the work is past the budget; [`FramesError::Stopped`];
-/// [`FramesError::Make`] for the sweep's refusal (a section reaching an arc's axis is
-/// [`Refusal::TightArc`](scx_make::Refusal::TightArc)) or failure.
-pub fn member(m: &Member, cx: &Cx<'_>) -> Result<Framed, FramesError> {
-    for which in [Which::Start, Which::End] {
-        if *m.ends.get(which) != End::Square {
-            return Err(FramesError::Unsupported(Unsupported::CutEnd { end: which }));
-        }
-    }
+/// [`FramesError::TooFar`] for an end plane past [`MAX_REACH`](crate::MAX_REACH);
+/// [`FramesError::EndsCross`] when the end planes leave nothing of a straight member (or of
+/// any member, found as an empty result); [`FramesError::Exhausted`] when the work is past
+/// the budget; [`FramesError::Stopped`]; [`FramesError::Make`] for the sweep's refusal (a
+/// section reaching an arc's axis is [`Refusal::TightArc`](scx_make::Refusal::TightArc)) or
+/// failure; [`FramesError::Boolean`] for the cuts'.
+pub fn member(m: &Member, cx: &mut Cx<'_>) -> Result<Framed, FramesError> {
     let segments = m.section.outer().segments().len()
         + m.section
             .holes()
@@ -339,16 +349,147 @@ pub fn member(m: &Member, cx: &Cx<'_>) -> Result<Framed, FramesError> {
     let mut budget = cx.budget();
     budget.charge(work).map_err(FramesError::Exhausted)?;
     cx.stop.check().map_err(FramesError::Stopped)?;
-    let frame = m.end_frames()?.start;
+
+    let res = m.section.resolution();
+    let zone = res.zone().mm();
+    let frames = m.end_frames()?;
+    let planes = m.end_planes();
+    let bx = section_box(&m.section);
+    let diag = bx.0.distance(bx.1);
+    let rho = |which: Which| -> Result<[f64; 4], FramesError> {
+        match m.ends.get(which) {
+            End::Square => Ok([0.0; 4]),
+            _ => reach(frames.get(which), bx, planes.get(which), which),
+        }
+    };
+    let (rho_s, rho_e) = (rho(Which::Start)?, rho(Which::End)?);
+    let single = match m.path.joints().collect::<Vec<_>>().as_slice() {
+        [(Piece::Line { from, to }, ..)] => Some(from.distance(*to)),
+        _ => None,
+    };
+    // A bent member's path cannot be shortened to a plane: that move is a cut.
+    let settle = |p: Plan| match p {
+        Plan::Move(r) if single.is_none() && r < 0.0 => Plan::Cut { ext: 0.0 },
+        p => p,
+    };
+    let (plan_s, plan_e) = (
+        settle(plan(&rho_s, zone, diag)),
+        settle(plan(&rho_e, zone, diag)),
+    );
+
+    // A straight member's ends cross when, at any corner, the end's plane is not past the
+    // start's. (Other members: an empty result, below.)
+    if let Some(l) = single
+        && rho_s
+            .iter()
+            .zip(&rho_e)
+            .any(|(a, b)| !(l + a + b > MIN_LENGTH))
+    {
+        return Err(FramesError::EndsCross);
+    }
+
+    // Move or run on the path where an end needs it.
+    let (out_s, out_e) = (plan_s.ext(), plan_e.ext());
+    let (moved_s, moved_e) = (out_s.abs() > zone, out_e.abs() > zone);
+    let mut start = frames.start;
+    let path = if moved_s || moved_e {
+        let (at_s, t_s) = (frames.start.origin(), frames.start.z().as_vec());
+        let (at_e, t_e) = (frames.end.origin(), frames.end.z().as_vec());
+        let from = if moved_s { at_s - t_s * out_s } else { at_s };
+        let to = if moved_e { at_e + t_e * out_e } else { at_e };
+        let list: Vec<Piece> = if single.is_some() {
+            vec![Piece::Line { from, to }]
+        } else {
+            // A line is lengthened, never followed by a collinear one: two lines on one
+            // cylinder would be two walls of the same surface.
+            let mut list: Vec<Piece> = m.path.joints().map(|(p, _, _)| *p).collect();
+            if moved_e {
+                match list.last_mut() {
+                    Some(Piece::Line { to: t, .. }) => *t = to,
+                    _ => list.push(Piece::Line { from: at_e, to }),
+                }
+            }
+            if moved_s {
+                match list.first_mut() {
+                    Some(Piece::Line { from: f, .. }) => *f = from,
+                    _ => list.insert(0, Piece::Line { from, to: at_s }),
+                }
+            }
+            list
+        };
+        if moved_s {
+            start = Frame::new(from, t_s, frames.start.x().as_vec())
+                .ok_or(FramesError::Defect(Defect::Frame { end: Which::Start }))?;
+        }
+        Path::new(&list, res)?
+    } else {
+        m.path.clone()
+    };
     let made = sweep(
         &m.section,
-        &frame,
-        &m.path,
+        &start,
+        &path,
         &PathFrame::Shaped(Shape::PLAIN),
         cx.doc,
     )?;
+
+    // One half-space tool per cut end, subtracted in one Boolean.
+    let mut tools: Vec<Brep> = Vec::new();
+    let cuts = [(Which::Start, plan_s), (Which::End, plan_e)];
+    if cuts.iter().any(|(_, p)| matches!(p, Plan::Cut { .. })) {
+        let hull = made
+            .body
+            .bounding_box()
+            .ok_or(FramesError::Defect(Defect::Frame { end: Which::End }))?;
+        for (which, p) in cuts {
+            if !matches!(p, Plan::Cut { .. }) {
+                continue;
+            }
+            let (cut, f) = (planes.get(which), frames.get(which));
+            let (n, z) = (cut.normal.as_vec(), f.z().as_vec());
+            // Where the path's line through the end meets the plane, and the tool's axis
+            // (out of the member) and size: a cube reaching past the whole body.
+            let p0 = f.origin() + z * (n.dot(cut.at - f.origin()) / n.dot(z));
+            let h = 1.5 * hull.max_distance_to_point(p0) + 1.0;
+            let out = match which {
+                Which::Start => -n,
+                Which::End => n,
+            };
+            let hint = f.x().as_vec();
+            let basis = Frame::new(p0, out, hint)
+                .ok_or(FramesError::Defect(Defect::Frame { end: which }))?;
+            let corner = p0 - basis.x().as_vec() * h - basis.y().as_vec() * h;
+            let frame = Frame::new(corner, out, basis.x().as_vec())
+                .ok_or(FramesError::Defect(Defect::Frame { end: which }))?;
+            let size = [
+                Length::from_mm(2.0 * h),
+                Length::from_mm(2.0 * h),
+                Length::from_mm(h),
+            ];
+            tools.push(block(&frame, size, cx.doc)?.body);
+        }
+    }
+    let (body, work) = if tools.is_empty() {
+        (made.body, 0)
+    } else {
+        let refs: Vec<&Brep> = tools.iter().collect();
+        let done = boolean_all(&made.body, &refs, BooleanOp::Subtract, cx)?;
+        if done.body.faces().len() == 0 {
+            return Err(FramesError::EndsCross);
+        }
+        (done.body, done.report.work)
+    };
+    let ends = Ends {
+        start: faces_in(&body, planes.get(Which::Start), zone),
+        end: faces_in(&body, planes.get(Which::End), zone),
+    };
     Ok(Framed {
-        done: Done::new(made.body, Changes::default(), Report::empty(budget.used())),
+        done: Done::new(
+            body,
+            Changes::default(),
+            Report::empty(budget.used().saturating_add(work)),
+        ),
         faces: made.faces,
+        ends,
     })
 }

@@ -736,3 +736,110 @@ compared crate and no scx-num/algo/nurbs change, so no difftest or wasm run.
 - Should a new body's `Done` list its entities as created? This affects every maker (72 S6).
 - The anchor offset: add a `Region` translate if callers need it.
 - Helix pieces order and reverse, but the sweep refuses them (`Unsupported::HelixPiece`).
+
+## FR2 as built (11-30)
+
+**Built.** `scx-frames` gains cut ends and the trim workflow (layer edge frames → boolean; the
+crate now depends on scx-boolean and scx-surface, both below it in `layers.txt`).
+
+- `member(&Member, &mut Cx)` (the context is now `&mut`, since the Boolean needs it) builds
+  plane and mitre ends. It returns `Framed { done, faces, ends }`; `ends: Ends<Vec<FaceId>>`
+  are the faces of the *result* lying in each end's plane (the cap, or the cut face).
+  `faces` stays the sweep's own `SweepFaces`, whose ids are the pre-cut body's.
+- How an end is made (`cut.rs`). The reach `rho` of the end's plane beyond the cap is taken at
+  the four corners of the section's box (arcs and circles count as their circles' boxes, which
+  bound them). Equal reaches (a plane square to the path): the cap is *moved* to the plane, no
+  Boolean. A straight member's line is moved either way; a bent member's path is run on for an
+  outward move, and an inward one is a cut. Unequal reaches (every mitre, any slanted plane):
+  the path is run on past the farthest corner by half the box diagonal, and the plane is cut.
+  All cuts of one member are **one** `boolean_all(Subtract)`: one cube tool per cut end,
+  unioned first, then subtracted. The tool is a cube reaching `1.5 × (farthest hull corner) + 1`
+  past the plane, centred on where the path's line meets it, so it is a half-space for the body.
+- `trim` module: `axis`, `extent`, `trim(&Member, Moves, &[Target], gap) -> Ends<End>`, with
+  `Target::{Member{member, side}, Plane(Cut)}`, `Side`, `Moves::{Nearer, Start, End}`. It ports
+  the pin's `axis`, `extent`, `to_plane` and `butt`. The result is typed `End`s (an end no
+  target moves keeps its end), not `[Option<Cut>; 2]`. Cuts keep the pin's convention (normal
+  out of the member); `Member::new` accepts either sign.
+- Errors added to `FramesError` (one typed cause; `Unsupported` and `CutEnd` are gone):
+  `TooFar{end}`, `EndsCross`, `FacesAway{target}`, `SameEnd{first, second, end}`, `MeetsNone`,
+  `NotStraight{target}`, `Boolean(BooleanError)`. `CutAlong` now refuses a plane leaning less
+  than `MIN_CROSSING` (1e-6) from along, as the pin did (it was exactly 0 in FR1).
+- Public constants kept from the pin: `MIN_CROSSING`, `MAX_REACH` (1e6), `MIN_LENGTH` (1e-6),
+  nothing else. The pin's `FRAME_TOLERANCE` and `MIN_SINE`-style snaps are not needed (axes are
+  unit by type); `ALONGSIDE` and the butt contact slack are private, named and documented.
+
+**Decisions** (proposed coordinator rulings; each For / Against with the adversarial check):
+
+1. *One Boolean, not one cut per end.*
+   - For: the brief and 86 §8; `boolean_all` unions the tools, so the work is one fold; order
+     of ends cannot change the result.
+   - Against: two tools can overlap when the ends cross. Answered: a straight member is refused
+     before any geometry (`EndsCross`), a bent one by its empty result, also `EndsCross`.
+2. *Move the cap when the plane is square; cut only when slanted.* The pin extruded to the
+   plane exactly in that case (its `Extent.cut == false`); a Boolean there would add work and
+   a seam for nothing.
+   - Against: two code paths. Answered: both are tested to the same closed forms, and the work
+     test shows a moved end costs the same as a square one (6 units, 33 µs).
+3. *Cut faces found by geometry, not lineage.* After a fold of tools the final `Changes` name
+   the folded tool, not the member's, so the faces in each end's plane are found by plane
+   equality (`n × z` ≤ 1e-9, offset ≤ one resolution zone).
+   - Against: a face on the plane that is not the cut (a wall that happens to lie in it) would
+     be listed. A plane within `MIN_CROSSING` of the walls is refused as `CutAlong`, so no wall
+     can lie in an end's plane.
+4. *Lengthen the last line, never follow it by a collinear one.* A second line on a tube
+   made two walls of one cylinder and the Boolean refused operand 0 (`Defect::Loops`); caught
+   by the bent-tube mitre test.
+5. *Section box from the section's circles, not exact.* The reach only needs a bound; the
+   margin (half the diagonal) keeps the plane off the extended cap's vertices, which would be a
+   degenerate contact for the Boolean.
+   - Against: the body is run on further than needed. Answered: the extension is cut away.
+6. *`trim` takes straight members only* (`NotStraight`): the pin's kernel members are lines.
+   A bent member's end is trimmed by choosing its plane, not by a target search.
+
+**Work** (throwaway timer, optimized build, mean of 200; line 10 long, 4 x 2 section unless
+said). `member` before this task, square ends: 33 µs (work 6) and unchanged by it (the square
+path adds one `Plan::Keep` branch and the reach is not computed). After: moved planes 33 µs,
+work 6 (no Boolean); one mitre 388 µs, work 145; two mitres 1.01 ms, work 505. Tube (R1,
+0.75 wall): square 38 µs (4); one mitre 642 µs (94). Bent tube (line, quarter bend, line):
+square 223 µs (8); mitre at the end 1.22 ms (128). No existing path changed; the FR1 work
+test (`14` units, and `13` exhausted) still passes as written.
+
+**Tests** (`tests/trim.rs`, 9; the FR1 file's 8 stay, one reworded):
+
+- The four inventory rows. Butt and plane trim (the rail and the post, volume `45² × 227.5`,
+  one face of area `45²` per end, axis length 227.5, extent -77.5..150 uncut); two targets on
+  one end and none meeting; the refusal naming its target (`FacesAway{0}`, `CutAlong`,
+  `NotStraight` as member and as target); the data row was FR1's, and a rebuild from parts
+  incl. ends gives the member back.
+- Straight 4 x 2 member between two planes: volume `A × axial distance at the centroid` for
+  square planes moved (extension, trim, both) and for slanted planes (three angles, two tilt
+  axes, with and without a slanted start), and the cut face's area `A / cos`.
+- Mitre pair: both bisector normals equal `(1,1,0)/√2`; each volume 40; the cut faces equal
+  `4√2` and lie on `x + y = 0` (box corners); their union is one solid of volume 80, through
+  `scx_check::contract`.
+- Bent member (rect and tube): a trim of 3 is `A (along - 3)`, mitres at both ends `A × along`,
+  an extension by 2 is `A (along + 2)`; each through `contract`.
+- Refusals: `EndsCross` (also from `extent`), `TooFar`, a normal 1e-7 from square is `CutAlong`.
+- Work: moved ends cost what square ones do; a cut costs more.
+
+**Sources.** The pin's `frame_trim` (ops) and `prism::member` (`axis`, `extent`, `to_plane`,
+`butt`) as reference; its test for the inventory rows. For the design (a half-space tool
+subtracted in one Boolean, run-on past the farthest corner): the solid-modelling texts' trim
+by half-space (Mäntylä, "An Introduction to Solid Modeling", the regularised difference) and
+public documentation of commercial "trim to plane" and mitre-joint features (the mitre is the
+bisector of the two axes' directions; the pin and these agree). Nothing was copied.
+
+**Checks.** See the hand-back; `fmt`, `clippy -p scx-frames --all-targets -D warnings`, `nextest
+run -p scx-frames` (17 tests), `xtask lint`. scx-boolean is called, not changed, so no difftest
+or wasm run.
+
+**Open.**
+
+- `Framed.faces` ids name the pre-cut body for a cut member. Should the result's `Changes`
+  carry the lineage from the sweep's faces through the tools (a composed `Changes`)?
+- A section whose box is far larger than its outline (a thin diagonal bar) runs on further
+  than needed; an exact bound needs the outline's support function.
+- Mitre of a mate that is not in the same plane as the member's section axes (a compound
+  mitre) is the same bisector; a mitre with unequal sections leaves a step. Both are the
+  caller's, not detected here.
+- A trim of a *bent* member by targets: only plane ends exist.

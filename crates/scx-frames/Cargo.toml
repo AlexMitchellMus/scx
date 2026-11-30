@@ -8,13 +8,16 @@ version.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+# FR2: the end cuts are one scx-boolean subtraction.
 # FR1 (research 86 §4): the sweep and its path are scx-make's; Done, Cx and the bodies are
 # scx-brep's; the section is an scx-planar region. All are below this crate in layers.txt.
 [dependencies]
+scx-boolean = { path = "../scx-boolean" }
 scx-brep = { path = "../scx-brep" }
 scx-make = { path = "../scx-make" }
 scx-num = { path = "../scx-num" }
 scx-planar = { path = "../scx-planar" }
+scx-surface = { path = "../scx-surface" }
 
 [dev-dependencies]
 scx-check = { path = "../scx-check" }
