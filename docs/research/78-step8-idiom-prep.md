@@ -4351,3 +4351,137 @@ in `reconstruct`, not committed):
 - Sources for cones, spheres and tori come with ME6q (04 Q6). `score` returns none for those
   surfaces today, so they never win a triangle.
 - ME5's other Open items stand, including the Manifold split-by-plane comparison.
+## ME11p as built (11-30)
+
+ME2 measured `prove_fit` at 22-29 s for a 99k-triangle box, about 50 s for a 200k-triangle
+sphere, and 46-93 s for a 16k-triangle cylinder of 4096 strips. ME11p makes it fast without
+changing what it certifies. Each bound is still a rigorous upper bound (rounded up, with the
+same pad and face accuracy). The proof's outcomes and the existing tests are unchanged. No
+public signature changed.
+
+Where the work went (side-channel counters, removed):
+- **Box.** 17k face pieces, each refined until it lay over at most 48 triangles so the clip
+  bound could retire it. That meant 7.5M clip candidates for six planar faces that lie exactly
+  on the mesh.
+- **Cylinder.** The two caps are faces with 4096 rims each. Every distance and cover bound
+  measured all 4096 rims; the mesh side made 5.8M face cover calls.
+- **Sphere.** The mesh side took three quarters of the time. Alternate pole-fan triangles put
+  the nearest-face hint far from the next probe, so each query measured about 450 faces.
+
+Changes, each argued for and against and then checked adversarially:
+
+1. **A third piece bound, the shadow bound** (face to mesh). Take the triangles near a
+   piece `Q` whose corners all lie within height `H` of `Q`'s plane, and cast them onto that
+   plane. Their boundary chain is their sides less those a neighbour runs the other way,
+   matched by vertex number. A point's winding number is the signed count of shadows that
+   hold it, computed with exact `orient2d` and a simulated perturbation on a side. If it is
+   nonzero, some mesh point lies straight above or below, no farther than the highest cast
+   corner. The existing `spill` treats the chain as rims and nonzero winding as inside, and
+   bounds how far a point of `Q` can be from a covered point. The bound is `Q`'s height plus
+   the spill plus the highest corner. `H` is `d` under `Below(d)`, else the Lipschitz bound.
+   The clip is skipped when the shadow bound retires the piece. The shadow gives up as soon as
+   one cast triangle's height alone would keep it from retiring the piece.
+   - For: a planar face over any number of triangles is one piece. The box needs 6 face
+     pieces instead of 17k, and its deviation drops from 8.6e-4 to 1.5e-12, which is the
+     rounding. Tang et al. use the same idea when they cull a whole triangle group once its
+     bound already meets the goal.
+   - Against: each piece the shadow does not retire pays one more box-tree query and a height
+     check per near triangle. On the inscribed-prism test that was 2,754 shadow attempts and
+     8,359 height checks, against the clip's 18,880 candidates and 128,665 cuts, with
+     unchanged piece counts. Paired times stayed within noise (0.161 to 0.150 s; 0.204 to
+     0.214 s).
+   - Adversarial: could the chain miss a hole or a fold-back?
+     - A hole leaves its rim in the chain.
+     - A fold-back cancels its count to zero, so `spill` sees an Outside point or a deep chain
+       edge and fails.
+     - A triangle above `H` is not cast. Its sides then stay in the chain, so its shadow
+       counts as uncovered.
+     - An edge shared by three or more triangles keeps its net count, which is handled
+       correctly.
+     - Tests cover a hole (`a_hole_in_the_mesh_is_not_covered_by_its_shadow`; it fails if the
+       chain is dropped) and a fold-back and a shared corner (unit tests).
+2. **Rim trees.** A face with more than 16 rims keeps a box tree over them (segment hulls,
+   and the full circle box for arcs).
+   - Distance to a face: when the point's foot lies Inside, only the surface is measured. When
+     the foot lies Outside, the nearest rim is found by an expanding search that starts from
+     the surface distance.
+   - Cover bound: only rims within reach of the piece are passed to `spill`.
+   - For: a 4096-rim cap costs a few rims per query. Against: one tree per many-rimmed face,
+     built once per `prove_fit`.
+   - Adversarial: `spill`'s rounding slack counts only the rims it is given, so fewer rims
+     means less slack. This is sound, because each rim distance is itself rounded up.
+   - The unit test `a_rim_tree_finds_what_every_rim_finds` compares indexed and plain faces,
+     face by face. Distances must match exactly; cover bounds must agree within 1e-10. It fails
+     when the tree's filter is widened wrongly.
+3. **Staged nearest face, nearest-first cover with early exit** (mesh to body).
+   - The nearest-face query starts at a sixteenth of the hint and widens fourfold.
+   - The cover bound tries the probe's nearest face first. It then tries only faces whose
+     boxes lie within the best bound so far of the piece's box, and stops once a face retires
+     the piece.
+   - For: sphere cover calls fell from 2.9M to 0.2M. Against: under `Below(d)` the reported
+     deviation can be any value at or below `d`, not the least, because the search stops at
+     the first face that suffices. The result `Proven` is unchanged.
+4. **Under `Below(d)`, the clip is capped at `d`.** No triangle farther than `d` can bring a
+   point under it.
+
+Not done:
+- **Long-axis splitting.** After change 1, thin cylinder strips are retired by the shadow
+  bound whole, so splitting is not needed.
+- **A BVH shared across calls.** Each `prove_fit` builds one `Target`, so there is nothing to
+  share.
+- **Metro-style sampling** (Cignoni et al.). It is not certified. It remains the test oracle.
+
+**ME2's open note (face accuracy counted twice) is not a real double count.**
+- A face's accuracy bounds stored-to-exact. The measured distance bounds stored-to-mesh. So
+  exact-to-mesh is at most their sum (09 §3), and adding both is the correct bound.
+- Every bench case ends `Proven` at fit equal to the zone (1e-5), because faceted bodies here
+  carry no records above the zone.
+- An edge-based bound would be tighter only where faceted records exist. Left open.
+
+Measurements: release build, `prove_fit` alone after `faceted`. Pieces are budget units (face
+pieces plus mesh pieces). Times are noisy: machine load was 5-45.
+
+| case | triangles | faces | fit | before | after | pieces before / after |
+|---|---|---|---|---|---|---|
+| box, 91×91 per side | 99,372 | 6 | 1e-3 | 20.3 s | 0.14 s | 116k / 99,378 |
+| sphere, 224×448 | 199,808 | 97,378 | 1e-3 | 49.7 s | 3.4-8.5 s | — / 297,208 |
+| sphere | | | 1e-5 | — | 4.2-7.1 s | — / 299,552 |
+| cylinder, 4096 strips, h 1 | 16,384 | 1,367 | 1e-3 | 80.5 s | 0.47 s | 41,425 face / 1,367 face (17,751 total) |
+| cylinder, 4096 strips | | | 0.05 | — | 0.58 s | 3,419 face / 1,367 face |
+| cylinder, 256 of 4096 strips, h 0.05 | 1,024 | 89 | 1e-3 / 0.05 / 1e-5 | 1.52 / 0.24 / 10.98 s | 0.055 / 0.073 / 0.041 s | face 2,803 / 99 / 40,801 → 123 / 99 / 89 |
+| cylinder, 64 strips, r 100 | 256 | 66 | 1e-3 | 0.1 s | 0.004 s | face 554 → 66 |
+
+- Every case ends `Proven` at all three fits, including fit = zone.
+- Existing tests:
+  - Piece counts on the inscribed-prism test are unchanged (2,780).
+  - The gentle-cylinder extrusion test went from 2.22 to 0.10 s, and the 7×7 plate from 1.98
+    to 1.36 s.
+
+Tests added (`tests/distance.rs`, 3, plus 3 unit tests and a third body in the sampled
+oracle):
+- `a_finely_meshed_cube_is_proven_one_piece_per_face`: 6 face pieces, deviation ≤ 1e-11.
+- `a_hole_in_the_mesh_is_not_covered_by_its_shadow`.
+- `tiny_triangles_about_a_many_sided_prism_meet_the_nearest_rim`: 200 random cases near a
+  40-gon prism's 40-rim caps.
+- The 40-gon prism added as a third body to `sampled_mesh_side_oracle_never_exceeds_the_bound`.
+- Unit tests: the winding count at a shared side or corner, a fold-back cancelling, and the
+  rim tree against every rim.
+
+No tests were removed or weakened.
+
+Sources:
+- Tang, Lee, Kim, "Interactive Hausdorff Distance Computation for General Polygonal Models"
+  (SIGGRAPH 2009): culling against the goal and nearest-first traversal.
+- Cignoni, Rocchini, Scopigno, "Metro: Measuring Error on Simplified Surfaces" (1998):
+  sampling, not taken.
+- Edelsbrunner and Mücke, "Simulation of Simplicity" (1990).
+- Shewchuk's adaptive predicates (`orient2d`).
+- The winding number of a closed chain as a coverage count.
+- ME11 and ME11b as built (the clip, the spill).
+
+Open:
+- Under `Below(d)`, the reported deviation is any certified value ≤ `d`, not the least.
+  Callers that want the least use `Within`.
+- An edge-based bound for faceted records (see above).
+- Sphere cost is now mostly the mesh side: 200k triangle pieces, each against its nearest
+  faces.

@@ -27,7 +27,7 @@
 //! run, an arc's held by its tangents), so that a cell on a curved rim is not bounded by
 //! the corners past the face; a cylinder cell, inside one quarter turn, is the rectangle of its four
 //! corners, and the arc between two corners `c` apart rises at most `c² / 4r` off its
-//! chord; a triangle is itself. A piece's upper bound is the smaller of two:
+//! chord; a triangle is itself. A piece's upper bound is the least of three:
 //!
 //! - **The Lipschitz bound** `d(probe) + R + sigma`: the distance to the mesh moves by at
 //!   most the distance moved, and every point of the piece lies within `R + sigma` of the
@@ -39,10 +39,28 @@
 //!   nearest on its plane, but a sliver along a prism's side may be far from it). The parts
 //!   cover `Q`, so the largest part bound holds for `Q`. A piece lying over one triangle (a face on the mesh) is then bounded by
 //!   the rounding alone, not by its size.
+//! - **The shadow bound.** The triangles near `Q` whose corners all lie within a
+//!   height `H` of `Q`'s plane are cast onto it; where their shadows cover a point of `Q`,
+//!   a triangle point lies straight above or below it, no farther than their highest
+//!   corner (a triangle's height is linear over it). Coverage is the winding number of
+//!   the cast triangles' boundary chain (their sides less those a neighbour runs the other
+//!   way, by vertex number), the signed count of shadows holding a point, taken with exact
+//!   orientation and a simulated perturbation on a side (Edelsbrunner and Mucke); the
+//!   spill below, with the chain as the rims and nonzero winding as inside, bounds how far
+//!   a point of `Q` lies from a covered one, so the bound is `Q`'s own height off the plane
+//!   plus the spill plus the highest corner. A face lying over a whole grid of triangles
+//!   (a faceted body's face, a fine mesh's flat side) is then one piece bounded by the
+//!   rounding, where the clip needs pieces small enough to lie over [`CLIP_TRIANGLES`]
+//!   triangles; a hole or a fold back (a winding of zero) leaves a chain edge deep in `Q`
+//!   and the test fails. `H` is the aim's `d` under `Below(d)` (a triangle farther cannot
+//!   bring a point under it), else the Lipschitz bound. The clip is skipped when the shadow
+//!   bound retires the piece, and the shadow is abandoned as soon as a cast triangle's
+//!   height alone would keep it from retiring the piece.
 //!
 //! **The mesh side's bounds.** A triangle piece against the body has the Lipschitz bound
 //! (the distance to the body's nearest face from the probe) and a cover bound per face near
-//! it, the least taken: the largest corner distance to one of the face's line rims (the
+//! it, the least taken (the probe's nearest face first, then only the faces whose boxes lie
+//! within the best so far of the piece's box, until one retires the piece): the largest corner distance to one of the face's line rims (the
 //! distance to a segment is convex), or the surface's own. Every point `x` of the piece has
 //! a foot on the surface, the plane's below it or the cylinder's straight out from the
 //! axis, at most `h` from `x` (the plane's: the largest corner height; the cylinder's: the
@@ -65,6 +83,11 @@
 //! **Seams.** An edge a face uses twice is a seam inside it, not a boundary, and is left out
 //! of its rims.
 //!
+//! **Rim trees.** A face with more than [`RIM_TREE`] rims (a faceted cap fanned from
+//! thousands of corners, a plate's many holes) keeps a box tree over them: a point's
+//! distance to the face measures only the rims nearest it (none when its foot lies inside
+//! the face), and a cover bound only the rims within reach of the piece.
+//!
 //! The lower bound is the probe's own distance, when the probe is a point of the face
 //! (inside its region) or of the source triangle. Pieces sit in a heap by upper bound; the
 //! top one is split (a cell across its longer side, or across `u` on a cylinder when the
@@ -85,10 +108,12 @@
 //! **Cost.** Vertex to body: a box-tree query over the body's faces per vertex, warm-started
 //! from the previous vertex's distance, and a closed form per face it returns. Mesh to body:
 //! per piece, two box-tree queries over the body's faces and a cover bound per face near.
-//! Face to mesh
-//! and mesh to mesh: per piece, two or three box-tree queries over the mesh's triangles and
-//! at most [`CLIP_TRIANGLES`] triangles clipped against; the piece count is what the budget
-//! meters.
+//! Face to mesh and mesh to mesh: per piece, two or three box-tree queries over the mesh's
+//! triangles, the near triangles' heights for the shadow bound (and, when it retires the
+//! piece, a sort of their sides), and at most [`CLIP_TRIANGLES`] triangles clipped against
+//! when it does not; the piece count is what the budget meters. A nearest-face or
+//! nearest-triangle query starts at a sixteenth of its hint (a root's hint comes from the
+//! previous piece, which need not be a neighbour) and widens fourfold.
 
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
@@ -103,7 +128,7 @@ use scx_num::fmath::{acos, atan2, cos, hypot, sin};
 use scx_num::interval::round_up;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::{Point3, Vec3};
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_surface::Surface;
 
 use crate::closed::{Reach, to_arc, to_cylinder, to_plane, to_segment, to_triangle};
@@ -244,7 +269,7 @@ pub fn face_to_mesh(
     let faces = Faces::new(body)?;
     let target = Target::new(mesh)?;
     let pad = pad(body, mesh.positions());
-    let mut search = Search::new(To::Mesh(Box::new(target)), Some(&faces), pad);
+    let mut search = Search::new(To::Mesh(Box::new(target)), Some(&faces), pad, aim);
     let mut last = None;
     for (index, f) in faces.list.iter().enumerate() {
         for uv in f.first_cells() {
@@ -254,7 +279,7 @@ pub fn face_to_mesh(
             }
         }
     }
-    search.run(aim, budget, stop)
+    search.run(budget, stop)
 }
 
 /// The one-sided Hausdorff distance from `mesh` to `body`'s faces: the supremum over every
@@ -278,7 +303,7 @@ pub fn mesh_to_body(
     }
     let faces = Faces::new(body)?;
     let pad = pad(body, mesh.positions());
-    let mut search = Search::new(To::Body(&faces), None, pad);
+    let mut search = Search::new(To::Body(&faces), None, pad, aim);
     let mut last = None;
     for t in mesh.triangles() {
         let shape = Shape::Triangle(corners(mesh.positions(), t));
@@ -286,7 +311,7 @@ pub fn mesh_to_body(
             return Ok(Proof::Unproven { why: short });
         }
     }
-    search.run(aim, budget, stop)
+    search.run(budget, stop)
 }
 
 /// The one-sided Hausdorff distance from `from` to `to`: the supremum over `from`'s
@@ -305,7 +330,7 @@ pub fn mesh_to_mesh(
 ) -> Result<Proof, MeshError> {
     let target = Target::new(to)?;
     let scale = largest(from.positions()).max(largest(to.positions()));
-    let mut search = Search::new(To::Mesh(Box::new(target)), None, scale * PAD_SHARE);
+    let mut search = Search::new(To::Mesh(Box::new(target)), None, scale * PAD_SHARE, aim);
     let mut last = None;
     for t in from.triangles() {
         let shape = Shape::Triangle(corners(from.positions(), t));
@@ -313,7 +338,7 @@ pub fn mesh_to_mesh(
             return Ok(Proof::Unproven { why: short });
         }
     }
-    search.run(aim, budget, stop)
+    search.run(budget, stop)
 }
 
 /// The Hausdorff distance between `a` and `b`, both ways: [`mesh_to_mesh`] from `a` to `b`
@@ -427,13 +452,31 @@ impl Rim {
             Self::Arc(c, t0, t1) => to_arc(p, c, *t0, *t1, pad),
         }
     }
+
+    /// A box holding the rim: a segment's ends', an arc's whole circle's.
+    fn bounds(&self) -> Option<Extent3d> {
+        match self {
+            Self::Segment(a, b) => Extent3d::hull([*a, *b]),
+            Self::Arc(c, _, _) => {
+                Extent3d::from_point(c.frame().origin()).and_then(|b| b.expanded(c.radius().mm()))
+            }
+        }
+        .and_then(|b| b.expanded(1e-14 * (largest(&[b.min(), b.max()]) + b.max_length())))
+    }
 }
+
+/// Faces with more rims than this index them in a box tree.
+const RIM_TREE: usize = 16;
 
 /// A face, checked to be a kind the closed forms take.
 struct FaceGeom<'b> {
     face: Face<'b>,
     uv: Extent2d,
     rims: Vec<Rim>,
+    /// A box tree over the rims' boxes ([`Rim::bounds`]), for a face with more than
+    /// [`RIM_TREE`] rims: a query near a part of the face then measures only the rims near
+    /// it, not all (a cap fanned from 4096 corners has 4096).
+    rim_tree: Option<BoxTree<Extent3d>>,
     acc: f64,
 }
 
@@ -454,26 +497,66 @@ impl FaceGeom<'_> {
             // Refused when the face was taken.
             _ => return Reach::NONE,
         };
-        let rims = self
-            .rims
-            .iter()
-            .fold(Reach::NONE, |r, e| r.min(e.reach(p, pad)));
         let r = match (on_axis, self.face.contains_uv(foot)) {
-            // The foot is a point of the face: the surface's distance is the face's.
-            (false, Some(UvSide::Inside)) => Reach {
-                lo: surface.lo,
-                hi: surface.hi.min(rims.hi),
-            },
+            // The foot is a point of the face: the surface's distance is the face's, and
+            // no rim (a part of the face) is nearer.
+            (false, Some(UvSide::Inside)) => surface,
             // The surface's only interior minimum is the foot (a plane has no other
             // critical point; a cylinder's other is a saddle), so the face's nearest point
             // is on its boundary.
-            (false, Some(UvSide::Outside)) => rims,
-            _ => Reach {
-                lo: surface.lo.min(rims.lo),
-                hi: rims.hi,
-            },
+            (false, Some(UvSide::Outside)) => self.nearest_rim(p, surface.hi, pad),
+            _ => {
+                let rims = self.nearest_rim(p, surface.hi, pad);
+                Reach {
+                    lo: surface.lo.min(rims.lo),
+                    hi: rims.hi,
+                }
+            }
         };
         r.padded(pad + self.acc)
+    }
+
+    /// The rims within `tol` of the box `b` (every rim when the face has no rim tree): a
+    /// rim farther from `b` is not among them.
+    fn rims_near(&self, b: &Extent3d, tol: f64) -> Vec<&Rim> {
+        match &self.rim_tree {
+            Some(tree) if tol.is_finite() => tree
+                .overlapping(b, tol)
+                .into_iter()
+                .filter_map(|i| self.rims.get(i))
+                .collect(),
+            _ => self.rims.iter().collect(),
+        }
+    }
+
+    /// The distance from `p` to the nearest rim, `from` a start for the search radius: the
+    /// rims within a radius are measured, and the radius doubled until the nearest found
+    /// lies within it (every rim within it was measured, so it is the nearest).
+    fn nearest_rim(&self, p: Point3, from: f64, pad: f64) -> Reach {
+        let Some(q) = Extent3d::from_point(p) else {
+            return Reach::NONE;
+        };
+        if self.rim_tree.is_none() {
+            return self
+                .rims
+                .iter()
+                .fold(Reach::NONE, |r, e| r.min(e.reach(p, pad)));
+        }
+        let mut tol = round_up(from.max(pad) * 2.0);
+        loop {
+            let best = self
+                .rims_near(&q, tol)
+                .into_iter()
+                .fold(Reach::NONE, |r, e| r.min(e.reach(p, pad)));
+            if best.hi <= tol || !tol.is_finite() {
+                return best;
+            }
+            tol = if best.hi.is_finite() {
+                best.hi
+            } else {
+                tol * 2.0
+            };
+        }
     }
 
     /// The uv polygon holding the part of a plane face in `cell`, for a cell the face's
@@ -569,10 +652,23 @@ impl FaceGeom<'_> {
     /// (the mesh side, see the module): the least of the surface's bound and each line
     /// rim's (the distance to a segment is convex, so its largest is at a corner); infinite
     /// when neither applies.
-    fn cover(&self, polygon: &[Point3], pad: f64) -> f64 {
-        let rims = self
-            .rims
-            .iter()
+    /// A rim's bound is at least its distance from the polygon's box, so only the rims
+    /// within the better of the surface's bound and `cap` (a bound the caller has) are
+    /// tried.
+    fn cover(&self, polygon: &[Point3], cap: f64, pad: f64) -> f64 {
+        let surface = match self.face.surface() {
+            Surface::Plane(s) => self.cover_plane(s, polygon),
+            Surface::Cylinder(c) => self.cover_cylinder(c, polygon),
+            _ => None,
+        }
+        .unwrap_or(f64::INFINITY);
+        let reach = round_up(surface.min(cap) * (1.0 + 1e-9) + pad);
+        let rims = match Extent3d::hull(polygon.iter().copied()) {
+            Some(b) => self.rims_near(&b, reach),
+            None => self.rims.iter().collect(),
+        };
+        let rims = rims
+            .into_iter()
             .filter_map(|r| match r {
                 Rim::Segment(a, b) => Some(
                     polygon
@@ -583,12 +679,7 @@ impl FaceGeom<'_> {
                 Rim::Arc(..) => None,
             })
             .fold(f64::INFINITY, f64::min);
-        let surface = match self.face.surface() {
-            Surface::Plane(s) => self.cover_plane(s, polygon),
-            Surface::Cylinder(c) => self.cover_cylinder(c, polygon),
-            _ => None,
-        };
-        round_up(surface.unwrap_or(f64::INFINITY).min(rims) + pad + self.acc)
+        round_up(surface.min(rims) + pad + self.acc)
     }
 
     /// The plane's bound: the largest corner height off the plane (the height's size is
@@ -604,8 +695,14 @@ impl FaceGeom<'_> {
             .map(|&v| (v - o).dot(n).abs())
             .fold(0.0, f64::max);
         let shadow: Vec<Point2> = polygon.iter().map(|&v| to_uv(v)).collect();
-        let mut rims = Vec::with_capacity(self.rims.len());
-        for rim in &self.rims {
+        // A rim lies on the plane, so one that meets the shadow lies within `height` of
+        // the polygon; the others miss it and do not count.
+        let near = match Extent3d::hull(polygon.iter().copied()) {
+            Some(b) => self.rims_near(&b, round_up(height * (1.0 + 1e-9) + 1e-14 * b.max_length())),
+            None => self.rims.iter().collect(),
+        };
+        let mut rims = Vec::with_capacity(near.len());
+        for rim in near {
             rims.push(match rim {
                 Rim::Segment(a, b) => UvRim::Segment(to_uv(*a), to_uv(*b)),
                 Rim::Arc(c, _, _) => {
@@ -799,10 +896,15 @@ impl<'b> Faces<'b> {
             if let Some(slot) = place.get_mut(id.index()) {
                 *slot = Some(list.len());
             }
+            let rim_tree = (rims.len() > RIM_TREE)
+                .then(|| rims.iter().map(Rim::bounds).collect::<Option<Vec<_>>>())
+                .flatten()
+                .map(|boxes| BoxTree::new(&boxes));
             list.push(FaceGeom {
                 face,
                 uv,
                 rims,
+                rim_tree,
                 acc,
             });
         }
@@ -822,48 +924,92 @@ impl<'b> Faces<'b> {
     }
 
     /// The distance from `p` to the nearest face, `hint` an upper bound on it if it can be.
+    /// As for the mesh ([`Target::nearest`]) the hint is often loose (a root's comes from
+    /// the previous triangle, which need not be a neighbour), so a sixteenth of it is tried
+    /// first, widened fourfold to it while nothing is found within.
     fn nearest(&self, p: Point3, hint: f64, pad: f64) -> Reach {
-        let mut tol = round_up(hint * (1.0 + 1e-9) + pad).max(pad);
+        self.nearest_face(p, hint, pad).0
+    }
+
+    /// [`Faces::nearest`], with the place in [`Faces::list`] of the face whose upper bound
+    /// is the least.
+    fn nearest_face(&self, p: Point3, hint: f64, pad: f64) -> (Reach, Option<usize>) {
+        let full = round_up(hint * (1.0 + 1e-9) + pad).max(pad);
+        let mut tol = (full / 16.0).max(pad);
         loop {
             let near = Extent3d::from_point(p).and_then(|b| b.expanded(tol));
             let mut best = Reach::NONE;
-            let Some(q) = near else {
-                for g in &self.list {
-                    best = best.min(g.reach(p, pad));
+            let mut which = None;
+            let mut take = |i: usize, g: &FaceGeom<'_>, best: &mut Reach| {
+                let r = g.reach(p, pad);
+                if which.is_none() || r.hi < best.hi {
+                    which = Some(i);
                 }
-                return best;
+                *best = best.min(r);
+            };
+            let Some(q) = near else {
+                for (i, g) in self.list.iter().enumerate() {
+                    take(i, g, &mut best);
+                }
+                return (best, which);
             };
             for f in self.body.faces_meeting(q) {
                 let at = self.place.get(f.id().index()).copied().flatten();
-                if let Some(g) = at.and_then(|i| self.list.get(i)) {
-                    best = best.min(g.reach(p, pad));
+                if let Some((i, g)) = at.and_then(|i| self.list.get(i).map(|g| (i, g))) {
+                    take(i, g, &mut best);
                 }
             }
             // Every face within `tol` was met, so a nearest one within it is the nearest.
             if best.hi <= tol || !tol.is_finite() {
-                return best;
+                return (best, which);
             }
             tol = if best.hi.is_finite() {
                 best.hi
-            } else {
+            } else if tol < full {
+                (tol * 4.0).min(full)
+            } else if tol > 0.0 {
                 tol * 2.0
+            } else {
+                f64::MIN_POSITIVE
             };
         }
     }
 
-    /// An upper bound of the distance from every point of the convex `polygon` to the body:
-    /// the least of the faces' [`FaceGeom::cover`] bounds, over the faces within `within`
-    /// of `probe` (a face farther cannot do better than `within`).
-    fn cover(&self, polygon: &[Point3], probe: Point3, within: f64, pad: f64) -> f64 {
-        let Some(q) = Extent3d::from_point(probe).and_then(|b| b.expanded(round_up(within + pad)))
+    /// An upper bound of the distance from every point of the convex `polygon` to the body,
+    /// at most `within`: the least of the faces' [`FaceGeom::cover`] bounds. The face at
+    /// `first` (the probe's nearest) is tried first; a face's bound is at least its box's
+    /// distance from the polygon's box, so then only the faces within the best so far of
+    /// that box are tried, and none once the best is `enough` (it retires the piece).
+    fn cover(
+        &self,
+        polygon: &[Point3],
+        first: Option<usize>,
+        within: f64,
+        enough: impl Fn(f64) -> bool,
+        pad: f64,
+    ) -> f64 {
+        let mut best = within;
+        if let Some(g) = first.and_then(|i| self.list.get(i)) {
+            best = best.min(g.cover(polygon, best, pad));
+        }
+        if enough(best) {
+            return best;
+        }
+        let Some(q) = Extent3d::hull(polygon.iter().copied())
+            .and_then(|b| b.expanded(round_up(best * (1.0 + 1e-9) + pad)))
         else {
-            return f64::INFINITY;
+            return best;
         };
-        let mut best = f64::INFINITY;
         for f in self.body.faces_meeting(q) {
             let at = self.place.get(f.id().index()).copied().flatten();
+            if at == first {
+                continue;
+            }
             if let Some(g) = at.and_then(|i| self.list.get(i)) {
-                best = best.min(g.cover(polygon, pad));
+                best = best.min(g.cover(polygon, best, pad));
+                if enough(best) {
+                    break;
+                }
             }
         }
         best
@@ -875,6 +1021,8 @@ impl<'b> Faces<'b> {
 /// The triangles distances are measured to, in a box tree.
 struct Target {
     triangles: Vec<[Point3; 3]>,
+    /// Each triangle's corners' vertex numbers, for [`Target::shadow`]'s boundary.
+    ids: Vec<[u32; 3]>,
     tree: BoxTree<Extent3d>,
     /// The triangle each of the tree's boxes covers part of.
     owner: Vec<usize>,
@@ -948,8 +1096,10 @@ impl Target {
         if triangles.is_empty() {
             return Err(MeshError::Refused(MeshRefusal::Empty));
         }
+        let ids = mesh.triangles().iter().map(|t| t.map(|v| v.0)).collect();
         Ok(Self {
             tree: BoxTree::new(&boxes),
+            ids,
             owner,
             seen: vec![0; triangles.len()],
             query: 0,
@@ -1026,6 +1176,133 @@ impl Target {
 
     fn get(&self, i: usize) -> Option<&[Point3; 3]> {
         self.triangles.get(i)
+    }
+
+    /// The shadow bound of the module over the convex `polygon` (planar up to its corners'
+    /// heights `hq` off the plane fitted to it): the triangles within `g` of the polygon's
+    /// box whose corners all lie within `cap` of that plane are cast onto it, and where
+    /// their shadows cover the polygon's every point has a triangle point straight above
+    /// or below it, no farther than the highest of their corners. Coverage is the winding
+    /// number of the cast triangles' boundary chain (the edges not cancelled by a
+    /// neighbour run the other way), which is the signed count of shadows holding a point:
+    /// not zero, some shadow holds it. [`spill`] takes that chain as the rims and bounds
+    /// how far a polygon point can lie from a covered one; the bound is
+    /// `hq + spill + highest`. Infinite when no triangle is cast, when the spill test fails
+    /// (a chain edge deep in the polygon, its middle uncovered), or when `hq + highest`
+    /// already passes `limit` (the bound would not retire the piece, and the clip is left
+    /// to bound it, so a piece the shadow cannot retire costs one pass over the near
+    /// triangles' heights).
+    fn shadow(&mut self, polygon: &[Point3], cap: f64, limit: f64, pad: f64) -> f64 {
+        let Some(&o) = polygon.first() else {
+            return f64::INFINITY;
+        };
+        // Newell's normal, then a frame in the plane.
+        let mut n = Vec3::new(0.0, 0.0, 0.0);
+        for (i, &v) in polygon.iter().enumerate() {
+            let w = polygon.get(i + 1).copied().unwrap_or(o);
+            n += (v - o).cross(w - o);
+        }
+        let Some(n) = n.normalized().map(UnitVec3::as_vec) else {
+            return f64::INFINITY;
+        };
+        let Some(x) = polygon
+            .iter()
+            .map(|&v| v - o)
+            .max_by(|a, b| a.length_squared().total_cmp(&b.length_squared()))
+            .and_then(|d| (d - n * d.dot(n)).normalized())
+            .map(UnitVec3::as_vec)
+        else {
+            return f64::INFINITY;
+        };
+        let y = n.cross(x);
+        let height = |p: Point3| (p - o).dot(n);
+        let to_uv = |p: Point3| {
+            let d = p - o;
+            Point2::new(d.dot(x), d.dot(y))
+        };
+        let hq = polygon.iter().map(|&v| height(v).abs()).fold(0.0, f64::max);
+        let Some(b) = Extent3d::hull(polygon.iter().copied()) else {
+            return f64::INFINITY;
+        };
+        let shadow: Vec<Point2> = polygon.iter().map(|&v| to_uv(v)).collect();
+        // The covered point a polygon point is moved to lies in the polygon's shadow, in a
+        // cast triangle that meets the shadow's box; only those count for `highest`.
+        let Some(sb) = Extent2d::hull(shadow.iter().copied())
+            .and_then(|sb| sb.expanded(1e-12 * (largest(polygon) + b.max_length())))
+        else {
+            return f64::INFINITY;
+        };
+        let mut highest: f64 = 0.0;
+        let g = round_up((cap + hq) * (1.0 + 1e-9) + pad);
+        let near = self.find(&b, g);
+        // The cast triangles' corners in the plane, and their sides by vertex numbers.
+        let mut cast: Vec<[Point2; 3]> = Vec::new();
+        let mut edges: Vec<(u32, u32, i32, Point2, Point2)> = Vec::new();
+        let mut scale = largest(polygon) + b.max_length();
+        for &i in &near {
+            let (Some(t), Some(id)) = (self.triangles.get(i), self.ids.get(i)) else {
+                continue;
+            };
+            let h = t.iter().map(|&c| height(c).abs()).fold(0.0, f64::max);
+            if h.is_nan() || h > cap {
+                continue;
+            }
+            scale = scale.max(largest(t));
+            let uv = t.map(to_uv);
+            if Extent2d::hull(uv.iter().copied()).is_some_and(|tb| !tb.are_disjoint(&sb, 0.0)) {
+                highest = highest.max(h);
+                if (hq + highest).is_nan() || hq + highest > limit {
+                    self.hits = near;
+                    return f64::INFINITY;
+                }
+            }
+            for k in 0..3 {
+                let (ka, kb) = (k, (k + 1) % 3);
+                let (Some(&ia), Some(&ib), Some(&pa), Some(&pb)) =
+                    (id.get(ka), id.get(kb), uv.get(ka), uv.get(kb))
+                else {
+                    continue;
+                };
+                if ia < ib {
+                    edges.push((ia, ib, 1, pa, pb));
+                } else {
+                    edges.push((ib, ia, -1, pb, pa));
+                }
+            }
+            cast.push(uv);
+        }
+        self.hits = near;
+        if cast.is_empty() {
+            return f64::INFINITY;
+        }
+        edges.sort_unstable_by_key(|e| (e.0, e.1));
+        let mut chain = Vec::new();
+        let mut at = 0;
+        while let Some(&(a, b2, _, pa, pb)) = edges.get(at) {
+            let mut net = 0;
+            while let Some(&(a2, b3, s, _, _)) = edges.get(at) {
+                if (a2, b3) != (a, b2) {
+                    break;
+                }
+                net += s;
+                at += 1;
+            }
+            if net != 0 {
+                chain.push(UvRim::Segment(pa, pb));
+            }
+        }
+        let Some(e) = spill(&shadow, &chain, |q| {
+            Some(if winding(q, &cast) != 0 {
+                UvSide::Inside
+            } else {
+                UvSide::Outside
+            })
+        }) else {
+            return f64::INFINITY;
+        };
+        // The frame's and the casting's rounding (a few units in the last place of the
+        // coordinates), against the coordinates' size.
+        round_up(round_up(round_up(hq + e) + highest) + 1e-14 * scale)
     }
 
     /// The clip bound of the module over `polygon`, against the [`CLIP_TRIANGLES`] nearest
@@ -1197,6 +1474,7 @@ struct Search<'f, 'b> {
     /// The faces whose cells are pieces (the face side).
     faces: Option<&'f Faces<'b>>,
     pad: f64,
+    aim: Aim,
     heap: BinaryHeap<Piece>,
     seq: u64,
     lower: f64,
@@ -1204,11 +1482,12 @@ struct Search<'f, 'b> {
 }
 
 impl<'f, 'b> Search<'f, 'b> {
-    fn new(to: To<'f, 'b>, faces: Option<&'f Faces<'b>>, pad: f64) -> Self {
+    fn new(to: To<'f, 'b>, faces: Option<&'f Faces<'b>>, pad: f64, aim: Aim) -> Self {
         Self {
             to,
             faces,
             pad,
+            aim,
             heap: BinaryHeap::new(),
             seq: 0,
             lower: 0.0,
@@ -1243,7 +1522,8 @@ impl<'f, 'b> Search<'f, 'b> {
         Ok((self.evaluated > MAX_PIECES).then_some(Short::PieceLimit))
     }
 
-    fn run(mut self, aim: Aim, budget: &mut Budget, stop: &Stop) -> Result<Proof, MeshError> {
+    fn run(mut self, budget: &mut Budget, stop: &Stop) -> Result<Proof, MeshError> {
+        let aim = self.aim;
         loop {
             let lower = Length::from_mm(self.lower);
             if let Aim::Below(d) = aim
@@ -1404,20 +1684,41 @@ impl<'f, 'b> Search<'f, 'b> {
                 };
                 let near = target.nearest(g.probe, hint, pad);
                 let lipschitz = near.hi + radius + g.sigma;
-                let clip = target.clip(&g.polygon, g.probe, lipschitz, g.sigma, pad) + g.sigma;
-                // Under the clip bound the polygon's part is exact at its corners, so the
-                // offset is what halving along the flat direction cannot remove.
-                let across = clip < lipschitz && g.sigma > 0.0 && 2.0 * g.sigma >= clip - near.lo;
-                (near, lipschitz.min(clip), across)
+                // What retires the piece, and how far a triangle can lie and still help:
+                // under `Below(d)` one farther than `d` bounds nothing below `d`.
+                let (goal, reach) = match self.aim {
+                    Aim::Below(d) => (d.mm(), lipschitz.min(d.mm())),
+                    Aim::Within(slack) => (self.lower + slack.mm(), lipschitz),
+                };
+                let limit = goal - g.sigma - pad - g.acc;
+                let shadow = target.shadow(&g.polygon, reach, limit, pad) + g.sigma;
+                // The clip is tried only when the shadow bound does not retire the piece.
+                let clip = if round_up(shadow + pad + g.acc) <= goal {
+                    f64::INFINITY
+                } else {
+                    target.clip(&g.polygon, g.probe, reach, g.sigma, pad) + g.sigma
+                };
+                let bound = shadow.min(clip);
+                // Under the clip and shadow bounds the polygon's part is exact at its
+                // corners, so the offset is what halving along the flat direction cannot
+                // remove.
+                let across = bound < lipschitz && g.sigma > 0.0 && 2.0 * g.sigma >= bound - near.lo;
+                (near, lipschitz.min(bound), across)
             }
             To::Body(faces) => {
                 let hint = match from {
                     Some((q, d)) => d + g.probe.distance(q),
                     None => faces.reach_from(g.probe),
                 };
-                let near = faces.nearest(g.probe, hint, pad);
+                let (near, first) = faces.nearest_face(g.probe, hint, pad);
                 let lipschitz = near.hi + radius;
-                let cover = faces.cover(&g.polygon, g.probe, lipschitz, pad);
+                let goal = match self.aim {
+                    Aim::Below(d) => d.mm(),
+                    Aim::Within(slack) => self.lower + slack.mm(),
+                };
+                let acc = g.acc;
+                let enough = |b: f64| round_up(b + pad + acc) <= goal;
+                let cover = faces.cover(&g.polygon, first, lipschitz, enough, pad);
                 (near, lipschitz.min(cover), false)
             }
         };
@@ -1435,6 +1736,32 @@ impl<'f, 'b> Search<'f, 'b> {
             across,
         })
     }
+}
+
+/// The winding number about `q` of the cast triangles' boundary chain: the signed count of
+/// the triangles holding `q`, each by the sign of its turn. A point on a side is taken as
+/// moved by `(eps, eps^2)` for a vanishing `eps` (simulation of simplicity, Edelsbrunner
+/// and Mucke), so two triangles sharing the side agree which one holds it and the count is
+/// that of the chain about a point near `q` off every side.
+fn winding(q: Point2, cast: &[[Point2; 3]]) -> i64 {
+    use scx_num::predicates::orient2d;
+    // The side of the directed line `p r` the moved `q` is on (never on it unless `p = r`).
+    let side = |p: Point2, r: Point2| match orient2d(p, r, q) {
+        Ordering::Equal if p.y != r.y => (p.y - r.y).partial_cmp(&0.0).unwrap_or(Ordering::Equal),
+        Ordering::Equal => (r.x - p.x).partial_cmp(&0.0).unwrap_or(Ordering::Equal),
+        o => o,
+    };
+    let mut count = 0;
+    for [a, b, c] in cast {
+        let turn = orient2d(*a, *b, *c);
+        if turn == Ordering::Equal {
+            continue;
+        }
+        if side(*a, *b) == turn && side(*b, *c) == turn && side(*c, *a) == turn {
+            count += if turn == Ordering::Greater { 1 } else { -1 };
+        }
+    }
+    count
 }
 
 /// The squared distance from `p` to the triangle `t` in plain floating point, by the
@@ -1747,6 +2074,115 @@ mod tests {
 
     fn q(x: f64, y: f64) -> Point2 {
         Point2::new(x, y)
+    }
+
+    /// Six triangles fanned counter-clockwise about the origin.
+    fn fan() -> Vec<[Point2; 3]> {
+        let ring = [
+            q(2.0, 0.0),
+            q(1.0, 2.0),
+            q(-1.0, 2.0),
+            q(-2.0, 0.0),
+            q(-1.0, -2.0),
+            q(1.0, -2.0),
+        ];
+        (0..6)
+            .map(|i| [q(0.0, 0.0), ring[i], ring[(i + 1) % 6]])
+            .collect()
+    }
+
+    #[test]
+    fn the_winding_count_holds_a_shared_side_or_corner_once() {
+        let fan = fan();
+        // Inside one triangle, on a side two share, and at the corner all six share.
+        for p in [q(1.0, 0.5), q(1.0, 0.0), q(0.5, 1.0), q(0.0, 0.0)] {
+            assert_eq!(winding(p, &fan), 1, "{p:?}");
+        }
+        assert_eq!(winding(q(3.0, 0.0), &fan), 0);
+        // Turned the other way, the count is minus one.
+        let back: Vec<[Point2; 3]> = fan.iter().map(|&[a, b, c]| [a, c, b]).collect();
+        assert_eq!(winding(q(0.0, 0.0), &back), -1);
+        assert_eq!(winding(q(1.0, 0.0), &back), -1);
+    }
+
+    #[test]
+    fn a_rim_tree_finds_what_every_rim_finds() {
+        // A 40-sided prism's caps index their rims; a face's distance and cover bounds
+        // through the tree must equal those over every rim (a rim the tree leaves out
+        // is farther than one it keeps), the cover up to its rounding slack. Neighbouring faces would hide a miss in a whole
+        // search, so the faces are compared one by one.
+        use scx_brep::Document;
+        use scx_num::frame::Frame;
+        use scx_num::units::Resolution;
+        use scx_planar::{Region, Segment};
+        use scx_testkit::bodies::made::{Span, extrude};
+        let doc = Document::with_resolution(Resolution::DEFAULT);
+        let n = 40;
+        let corners: Vec<Point2> = (0..n)
+            .map(|i| {
+                #[allow(clippy::cast_precision_loss)]
+                let a = core::f64::consts::TAU * i as f64 / n as f64;
+                q(cos(a), sin(a))
+            })
+            .collect();
+        let outer = (0..n)
+            .filter_map(|i| corners.get(i).zip(corners.get((i + 1) % n)))
+            .map(|(&a, &b)| Segment::line(a, b))
+            .collect();
+        let region = Region::new(outer, vec![], doc.resolution()).expect("region");
+        let span = Span::new(Length::from_mm(0.0), Length::from_mm(1.0));
+        let body = extrude(&region, &Frame::WORLD, span, &doc)
+            .expect("prism")
+            .body;
+        let indexed = Faces::new(&body).expect("faces");
+        let mut plain = Faces::new(&body).expect("faces");
+        for g in &mut plain.list {
+            g.rim_tree = None;
+        }
+        assert_eq!(
+            indexed.list.iter().filter(|g| g.rim_tree.is_some()).count(),
+            2
+        );
+        let pad = 1e-15;
+        let mut seed = 0x2545_f491_u64;
+        let mut next = || {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            #[allow(clippy::cast_precision_loss)]
+            let r = (seed >> 11) as f64 / (1_u64 << 53) as f64;
+            r * 3.0 - 1.5
+        };
+        for _ in 0..300 {
+            let p = Point3::new(next(), next(), next());
+            let t = [
+                p,
+                p + Vec3::new(0.1 * next(), 0.1 * next(), 0.0),
+                p + Vec3::new(0.1 * next(), 0.0, 0.1 * next()),
+            ];
+            for (a, b) in indexed.list.iter().zip(&plain.list) {
+                let (ra, rb) = (a.reach(p, pad), b.reach(p, pad));
+                assert!(ra.lo == rb.lo && ra.hi == rb.hi, "{p:?}: {ra:?} {rb:?}");
+                let (ca, cb) = (
+                    a.cover(&t, f64::INFINITY, pad),
+                    b.cover(&t, f64::INFINITY, pad),
+                );
+                // Equal but for the rounding slack, which counts only the rims tried.
+                assert!(
+                    (ca - cb).abs() <= 1e-10 || (ca.is_infinite() && cb.is_infinite()),
+                    "{t:?}: {ca} {cb}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_fold_back_over_a_shadow_cancels_its_count() {
+        // A triangle covered twice, once each way, counts as uncovered: the shadow bound
+        // then treats it as a hole (the clip still bounds it).
+        let mut cast = fan();
+        let [a, b, c] = cast[0];
+        cast.push([a, c, b]);
+        assert_eq!(winding(q(1.0, 0.5), &cast), 0);
+        assert_eq!(winding(q(-1.0, 0.5), &cast), 1);
     }
 
     #[test]
