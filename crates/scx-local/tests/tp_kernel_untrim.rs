@@ -161,7 +161,6 @@ fn a_cylinder_face_cut_aslant_is_restored_to_its_span() {
 /// z -10 to -4.4 over the whole quarter. Restored: a quarter turn times the slant factor
 /// sqrt(1 + 1/4) times the integral of the radius over that range.
 #[test]
-#[ignore = "bug 1 (81 §42): the box untrim restores to is the face enclosure, which overshoots the cone cut's pcurve in u by 0.02 at each end, so the area is 11% over"]
 fn a_cone_face_cut_aslant_is_restored_to_its_span() {
     let cone =
         Surface::Cone(Cone::new(plain(), mm(5.0), -fmath::atan(0.5), Sense::Forward).unwrap());
