@@ -3020,3 +3020,121 @@ No existing test reaches a procedural face (the new arm costs nothing on other k
 1. A certified bound of the net-versus-definition gap's slope (the difference of first partials over a cell), which would let `enclose_volume` accept a procedural face; today it refuses.
 2. The enclosure's speed on many-span nets: a 32-span rational net needs about 20 000 cells for width 1 (about 20 s) and its contract sign 5-10 s in the dev profile; a net of fewer spans, or span-local refinement, would help.
 3. A procedural face whose net does not cover the face's uv (a periodic revolution past its base box) is not read by the series arm.
+
+## BL17c as built (11-30)
+
+Two items from "BL17b as built" Open: (a) held setbacks on a varying wedge, built; (b) corners where law, chord-width, Smooth or Conic rounds meet, a clean sub-step: honest routing and closed-form setbacks for every size, with the corner fills left to the rows that own them (BL14d/e, BL15).
+
+**Built.**
+- `scx_surface::blend::Size::Setbacks([Length; 2])`: a chamfer's setbacks held at every station. With `q = m_1 . m_2` (the feet's unit normals towards the wedge) and `s = sqrt(1 - q^2)`, the offsets are `r_1 = (d_2 + d_1 q)/s` and `r_2 = (d_1 + d_2 q)/s`, so each foot lies its setback back from where the supports' tangent planes at the feet meet, in the plane of the two normals. The station's system carries it in every ring (f64, intervals, series): its Jacobian gains `r_1' = q' r_2/s^2`, `r_2' = q' r_1/s^2` with `q'` per unknown `[m_1u.m_2, m_1v.m_2, m_1.m_2u, m_1.m_2v]`, so each support's offset now has its own column term (`dr1`, `dr2`; a ball and a width keep one). The net's series arm is the same formula. Only a Chord takes it (`OffsetsNeedChord`); `exact()` gives `None`, `offset` refuses it (`NoIdentity`). Equal setbacks reduce to `d sqrt((1+q)/(1-q))`, the pin's stationwise formula.
+- The record writes it under `SizeTag::Setbacks = 4` (two lengths, as Offsets).
+- `scx_blend::Size::held(edge, faces)`: a chamfer's setbacks (Equal or Distances) in the trace's support order. The trace builds the seed definition with the middle's offsets as before; where its `exact()` is `None` (no analytic class: the wedge varies) it switches to `Size::Setbacks`. Between planes and on the other analytic classes nothing changes, closed forms included. DistanceAngle stays converted at the middle.
+- Corner routing (`classify`): a corner with a Chord round (chord or chamfer) is `Unsupported { row: "BL15" }` (BL15 owns chamfer mitres and facets; it said BL17, which is done); one with a law or chord-width round is `ViaSetback { why: SetbackWhy::SizeNotRadius }`; one with a Smooth or Conic round of a radius is `ViaSetback { why: SetbackWhy::Section }`. Both new `SetbackWhy` variants reach `InsertError::ViaSetback` (row BL14d) as before.
+- `setbacks` takes every size the trace takes (BL17 Open 5). Each round's rails at the corner are per face: `Size::at_wedge`'s setbacks at the face corner's wedge (a ball's `r cot(φ/2)` for any section, a chord width's `w / 2 sin(φ/2)`, a chamfer's own per face). A law whose Bernstein values step evenly (linear, any degree) has a straight rail `ρ(x) = α + β x`; the rails of `i` and `j` on a face at angle `θ` meet at `x (sin θ - β_i cos θ - β_j cos θ - β_i β_j sin θ) = α_j + α_i cos θ + β_j α_i sin θ`, closed form, reducing to the old `(ρ_j + ρ_i cos θ)/sin θ`. The default's `r` is the round's radius at the vertex (a chamfer's larger offset). New `SetbackError`s: `Size { edge, cause }` (the size gives no rail at the wedge), `LawNotLinear { edge }`, `NeverClears { edge, beside }` (rails parallel or running apart; Refused).
+
+**Decisions** (proposed rulings).
+1. *Held setbacks measured in the tangent planes at the feet (option A), not the chordal `|S - C(s)| = d` station (option B, the pin's unbuilt `setback_station`, OCCT's `BlendFunc_Corde` shape).* For: one formula in the existing four-unknown system, so every certificate (station box, span series, net bound) holds it without a new solver; equal setbacks give the pin's stationwise chamfer formula; between planes it is exactly the offsets chamfer (tested to 1e-12). Against: on a curved support the foot is `d` back from the tangent planes' meeting point, not from the edge itself; they differ by about `d^2 κ / 2` (0.1 mm on the rim test's 5 mm bar at `d = 1`). Adversarial check: the user's "1 mm back from the edge" on a strongly curved support reads short by that term; option B fixes it but decouples into two 2x2 systems with their own certificate, a larger change. Option A is the definition the pin's stationwise chamfer surface uses; B is Open as a refinement.
+2. *Switch only where `exact()` is None.* For: every chamfer with an analytic class (two planes, a plane square to an axis, coaxial pairs) keeps its offsets definition and closed form, so no existing output moves; the class test is the definition's own. Against: one more `analyse` per chamfer trace (counted below), and a class with a fixed centre (`Class::Fixed`, a chord) has no closed form yet switches although its wedge is constant; there both definitions are the same chamfer, so it is equally correct. Adversarial check: could a varying-wedge edge have an analytic class? The classes are exactly those where the section is the same rigid shape at every station, so no.
+3. *No fold check for held setbacks.* The feet are defined by the setbacks, so the chamfer cannot leave the wedge; a negative offset is only an artefact of measuring from the point the feet hang from. A wedge reaching `π` at the feet sends `s` to zero and the certificate fails, a typed `TraceError::Station`. A certified widest-wedge bound for an earlier, clearer refusal is Open.
+4. *Corners of law, chord-width, Smooth and Conic rounds go to the vertex blend, not to a closed form.* For: a law's rail tilts by `dr/dt`, so a sphere meets it only G0, and the mitre's bisector plane cuts a net face along a curve with no closed-form pcurve; the vertex blend (BL14d, setbacks known) is the construction the plan owns for "chord, variable and law rounds". Against: nothing is built at those corners yet; users still get a refusal, now naming BL14d and why. Adversarial check: the brief said follow how the constant-radius corners are built. Those closed forms (the ellipse rib, the sphere) need a rigid circular section of equal radius, which these rounds lack; forcing them would build G0 corners that pass a volume check while being wrong. A ball of three equal Conic rounds has no tangent sphere either (the conic is not a circle).
+5. *Setbacks in closed form for linear laws only.* For: a linear law's rail is a straight line in a plane face, so the least is one linear equation; the old formula is its β = 0 case. Against: quadratic and cubic laws are refused (`LawNotLinear`) though their least is a polynomial root. Open.
+
+**Tests changed on purpose.** `tests/size.rs` `a_corner_of_chords_is_row_bl17` renamed `a_corner_of_chords_is_row_bl15`: it proved chord and chamfer corners were refused naming BL17; they are now refused naming BL15, the row that builds them. Nothing removed.
+
+**New tests.**
+- `scx-blend tests/size.rs`: `a_chamfer_holds_its_setbacks_where_the_wedge_varies` (a 5 mm bar cut by a plane tilted 20°, the rim an ellipse with the wedge running 70° to 110°: at every span start the feet's setbacks from the tangent planes' meeting point equal the asked 1 and 0.6 within 1e-9; the middle's offsets held instead drift by over 1e-2; a second trace gives the same spans bit for bit; the net over the middle span is certified within 1e-6 and its rows end on the feet); `between_planes_held_setbacks_are_the_offsets_chamfer` (prism edge: the trace keeps Offsets and the closed form; held setbacks give the same feet within 1e-12).
+- `scx-blend tests/corner.rs`: `law_chord_width_and_conic_corners_go_to_the_vertex_blend_by_name` (four block-corner mixes, `classify` and `blend` both name the why and BL14d); `a_linear_law_s_setbacks_are_where_its_straight_rails_meet` (law 1 → 6 on a 10 mm edge: least 1/1.5/1.5, defaults 1.5/1.75/1.75, section points by hand; two slope-1 laws `NeverClears`; a bent law `LawNotLinear`; evenly stepped quadratic values give the linear answer bit for bit); `chord_width_and_chamfer_rails_set_the_setbacks_per_face` (chord √2 = the radius-1 ball's setbacks; a 1/2 chamfer's per-face rails set its neighbours' leasts 1 and 2, its default 3, section points by hand; its corner is BL15).
+- `scx-record tests/blend.rs`: `a_chamfer_of_two_held_setbacks_round_trips`.
+
+**Work counts** (throwaway file-append counters in `rail_span`, `station::solve_from` and `Blend::exact`, never committed; scx-blend's tests apart from the new ones, and the scx-surface and scx-make blend, rail, fillet and sheet tests; same test set both sides):
+
+| | rail_span calls | stations | `exact()` calls | tests |
+|---|---|---|---|---|
+| before (main) | 8083 | 35150 | 216 | 185 pass |
+| after | 8083 | 35150 | 237 | 185 pass |
+
+Spans and stations are identical: constant sizes, laws and between-plane chamfers take the same path. The only added work is one `exact()` (the class analysis, no solve) on the seed definition of each Equal or Distances chamfer trace, 21 calls over the set. The station's system pays one more `[zero; 4]` array per evaluation for the split `dr1`/`dr2`, not measurable against the solve. The new varying-wedge test traces its rim in 0.39 s (dev profile) including the boolean that makes the body.
+
+**Not built here, found pre-existing.** Inserting any blend on the varying-wedge test bodies fails before BL17c's code runs, for a constant radius too: the tilted bar's closed rim is `InsertError::Trim` at its one vertex, and an arc on a turned block corner with a tilted top is `Unrolled` (overflow `NotLine`). So the held chamfer is tested at the trace and net, not as an inserted body; no closed form for its volume exists anyway.
+
+**Sources.** The pin as reference: `blend/chamfer_side.rs` (`widest_wedge_bound`, `wedge_at_middle`), `surface/procedural_blend/chamfer.rs` (the stationwise equal-setback formula, which option A generalises to unequal setbacks), `blend/fillet_section/setback_station.rs` (the unbuilt chordal station, option B), `fillet_executive/session/two_offsets.rs` (`unfolded_wedge`). OCCT's public docs for `BRepFilletAPI_MakeChamfer` and `BlendFunc_Corde` (chordal distance chamfers), docs only. Várady, Rockwood et al. on vertex blends (setback vertex blends for rounds of varying size); Hoschek-Lasser on rolling-ball and variable-radius blends. Parasolid and ACIS public docs on chamfer setbacks along curved faces and vertex blends of variable rounds, docs only. truck and Fornjot have no chamfer of curved faces or vertex blend to compare.
+
+**Difftest.** No pin function compares held setbacks. `t_slice7` and `t_kraw` rerun because the station and net code changed: `t_slice7` 2 passed, `t_kraw` 10 passed.
+
+**Open.**
+1. Option B (the chordal setback station) as a refinement for strongly curved supports.
+2. A certified widest-wedge bound over the edge, refusing a chamfer whose wedge reaches π before the march.
+3. DistanceAngle held along a varying wedge (its second setback follows the wedge).
+4. Setbacks of quadratic and cubic laws (the least is a polynomial root), and laws on curved edges or faces.
+5. The corner fills themselves: BL14d/e (vertex blend for law, chord-width, Smooth, Conic) and BL15 (chamfer mitre and facet).
+6. Inserting blends on closed single-vertex rims (`Trim`) and arcs whose ends meet curved boundary edges (`Unrolled NotLine`), for every size.
+## OF3a as built (11-30)
+
+**Landed (the first sub-step).** `scx_offset::offset_faces(body, &[(FaceId, Length)], Join, &mut Cx) -> Result<Done<Offset>, OffsetError>`: a distance per face, measured away from the material, joined by `Join::Extend`. The steps:
+
+1. OF2's closed-form surface offset for each face. A collapse is the face's own refusal (`OffsetError::Faces`).
+2. Edge meets and vertex placement by `scx_local::replace_faces` (78 LO3), with the topology kept. LO3 already does what this step needs: it takes the edge curves from `scx_ssi::analytic`'s built pairs and puts the vertices at curve-surface hits. So the executive calls it instead of writing a second copy.
+3. The reach, for when LO3 says an edge's ends meet or cross (`GapDoesNotClose`).
+4. A gate on the result. Each plane face's loops must read as a `scx_planar::Region`, and `scx_check` `Scope::Full` must find no `FacesCross`.
+
+New errors: `OffsetError { NoFaces, OtherDocument, Faces, Collapses { short }, Unsupported, Exhausted, Local, Stopped }`, `OffsetUnsupported { Join { edge, why }, Kind { face }, TopologyChanges { faces } }` and `JoinWhy { Round, Tangent, NoClosedForm }`. The mapping:
+
+- `Join::Round` gives `Unsupported(Join { edge: None, why: Round })`.
+- A tangent meet or a meet with no closed form gives `Join` with the edge named.
+- A face that is not analytic, or a neighbour that is not, gives `Kind`.
+- A crossing the gate finds gives `TopologyChanges`.
+- An undecided crossing gives `Exhausted`.
+- There is no pipe fallback and no `MAX_*` cap.
+
+`scx_offset::outline_touch(&Brep, &mut Budget, &Stop) -> Result<Option<OutlineTouch { face, vertex, point }>, BodyqError>` is the pin's read: a loop through a vertex twice that is not a seam's end, or a vertex of one loop that is on another loop of the same face. Distances use `scx_bodyq::closest_to_point`, the exact nearest point within the edge's interval. A vertex counts as on an edge within the sum of the vertex's and the edge's recorded accuracies, with the resolution as the floor.
+
+**The reach (decision).** On a convex body bounded by planes, the offset with extended joins is the intersection of the faces' moved half-spaces, whatever topology results. It holds a solid exactly when the largest inscribed ball has a positive radius, which is the Chebyshev-centre LP `max t s.t. n_i.x + t <= h_i + d_i`. It is solved exactly by enumerating 4-subsets (Cramer's rule), at C(m,4)·m budget units, with no cap. When t* is at most the tolerance, the result is `Collapses { short: -t* }`.
+
+- *For:* exact and deterministic. It gives the overshoot as a number, which is the honest reason. It replaces the pin's fixed travel caps.
+- *Against:* it covers convex planar bodies only. Every other topology change is `TopologyChanges`. The cost is O(m^5): 6 faces cost 15 subsets, but 40 faces would cost about 3.7M units. A simplex would cost about O(m²) per pivot.
+- *Adversarial check:* a non-convex body whose offset is empty would be wrongly called non-empty by the LP. So convexity is checked first (every vertex behind every face plane within tolerance), and a non-convex body returns `None`, which becomes `TopologyChanges`, never a wrong `Collapses`. When t* is exactly 0 (cube 10 at -5), the result is `Collapses { short: 0 }`, a solid of no thickness.
+- *Sources:* Ziegler, *Lectures on Polytopes* §1 (the half-space form); Boyd and Vandenberghe, *Convex Optimization* §8.5.1 (the Chebyshev centre); the pin's `O/offset.rs` (`outline_touch`, the test cases, the travel caps it uses instead). No other kernel's source was read.
+
+**The gate (decision).** A run that keeps the topology can still produce a body that passes through itself, for example when a moved face crosses a face that is not its neighbour.
+
+- *For:* `Scope::Full` is the kernel's own validity proof (CF3), so the executive never returns a crossing body.
+- *Against:* it costs 10-20x the replacement (below).
+- *Adversarial check:* skipping the gate on convex inputs would be cheap. But a convex body offset by unequal distances can still cross itself, so the gate stays on for every input. A narrower check over only the moved faces' pairs would be cheaper; it is listed under Open.
+
+**Deviations from the plan's row.**
+
+- Dependencies are `offset → local, check, bodyq, planar` (plus ssi through local), not `offset → ssi, boolean`. Boolean is needed only once the gap closes merge cells in BO12, which is still open.
+- Line 901's port of `offset_resolve_crossing_loops` is not done here. Crossing loops are refused by name (`TopologyChanges`), not resolved.
+
+**Tests** (crates/scx-offset/tests/offset_executive.rs, all new, all closed forms; each result is held to the check's `Solid` and to equal record bytes on a second run):
+
+- `the_top_moves_out`: the pin's 30x20x10 block with the top +2 gives 7200.
+- `a_block_offset_by_d_is_the_block_grown_by_2d`: d = 1, 2.5, -2 and -4.5 give (a+2d)(b+2d)(c+2d); a different distance on each face gives the box grown face by face.
+- `an_inward_offset_past_half_the_least_width_collapses`: cube 10 at -6, -7.5 and -5 gives short 1, 2.5 and 0; a 30x20x4 slab at -3 gives short 1.
+- `a_cylinder_offset_by_d`: π(r+d)²(h+2d) for d = 1 and -2; the wall alone at -6 is the surface's collapse.
+- `a_non_convex_prism_offset_by_d_extends_every_corner`: an L prism, (h+2d)(A + P·d + 4d²) for d = 1 and -2. The 4d² is five convex mitres less one reflex.
+- `a_sphere_past_its_radius_collapses_and_its_seam_is_typed`: -10 is OF2's `Collapses`. +2 is `Local(Unsupported(Replace(Seam)))`, because LO3 does not move a sphere's seam and poles yet.
+- `the_unbuilt_joins_and_asks_are_typed`: Round, no faces and a repeated face.
+- `a_clean_body_has_no_outline_touch`: the block before and after the offset.
+
+No test was removed.
+
+**Costs** (throwaway release timer, removed; mean of 200 calls; server load low). No existing path changed, so there is no "before". The table splits what the executive adds over `replace_faces` alone:
+
+| case | `offset_faces` | `replace_faces` alone | added (mostly the Full check) |
+|---|---|---|---|
+| block, top +2 | 348 µs (work 8) | 20 µs | 328 µs |
+| block, all +1 | 237 µs (work 20) | 30 µs | 207 µs |
+| cube, all -6 (reach decides) | 14.7 µs | 13.3 µs | 1.4 µs (15 subsets) |
+| cylinder, all +1 | 279 µs (work 4) | 14 µs | 264 µs |
+
+**Open.**
+
+1. Topology changes. Resolve crossing loops (port the pin's `offset_resolve_crossing_loops` as an idiom), close gaps where an edge vanishes or a face shrinks away, and select the cells in BO12's merge. Until then these are `TopologyChanges`.
+2. The pin's step-gap cases (half a cylinder's side, a sphere cap or a cone moved over a step) and its cut-ball cap with a room of 20 need item 1.
+3. A sphere's seam and poles in LO3, so a whole-sphere offset gives (4/3)π(r+d)³.
+4. Tangent meets (SM6b) are `Join { why: Tangent }` today.
+5. A reach for non-convex and curved bodies. For the convex planar reach, a simplex in place of 4-subset enumeration once bodies have tens of faces.
+6. A gate narrowed to the moved faces' pairs, to cut the 200-330 µs the Full check costs.
+7. A test that finds a positive `outline_touch` on a body with two loops sharing a vertex.
+8. NURBS and procedural meets (OF3n).

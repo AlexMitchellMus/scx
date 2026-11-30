@@ -15,7 +15,8 @@
 //!
 //! The sections are matched one to one ([`section`](super::section)), written as curves of
 //! one form ([`nurbs`](super::nurbs)) and skinned by CN4's
-//! [`skin`](scx_nurbs_surface::skin::skin) at chord-length parameters, of degree
+//! [`skin`](scx_nurbs_surface::skin::skin) at parameters across them (sections on parallel
+//! planes at their heights, others at chord length), of degree
 //! `min(3, sections - 1 + square ends)` across them. Each matched segment `j` bounds the wall
 //! that is the skin over `u` in `[j, j + 1]`; the first and last sections are closed by plane
 //! caps.
@@ -175,6 +176,31 @@ pub fn loft(
     })
 }
 
+/// The parameters of sections on parallel planes, each its plane's height along the first
+/// normal over the whole rise, when they rise in order; otherwise `None` (chord length).
+///
+/// Every section's points share its plane's height, so the skin's height is the
+/// interpolant of `(v_k, h_k)`: at these parameters that data is linear, a spline
+/// interpolates it exactly, and each wall's height runs linearly with `v` between the end
+/// planes. At chord-length parameters a section that steps far sideways for a small rise
+/// gets a long step in `v`, the height's interpolant is not linear, and the walls overshoot
+/// the end planes (81 §34c; TP-sctests-b 81 §48).
+fn heights(placed: &[Placed]) -> Option<Vec<f64>> {
+    let first = placed.first()?;
+    let n = first.n;
+    let h: Vec<f64> = placed
+        .iter()
+        .map(|p| (p.n.cross(n).length() <= PARALLEL).then(|| (p.origin - first.origin).dot(n)))
+        .collect::<Option<_>>()?;
+    let rise = *h.last()?;
+    let ordered = h.windows(2).all(|w| matches!(w, [a, b] if b > a));
+    (ordered && rise.is_finite() && rise > 0.0).then(|| h.iter().map(|x| x / rise).collect())
+}
+
+/// The largest sine between two section normals taken as parallel: frames hold unit axes,
+/// so parallel planes given parallel normals agree to a few roundings.
+const PARALLEL: f64 = 1e-12;
+
 /// A loft's sections matched and written as curves, with their parameters across the skin.
 pub(super) struct Plan {
     pub(super) placed: Vec<Placed>,
@@ -214,8 +240,14 @@ impl Plan {
         let curves = nurbs::curves(&placed)?;
         let cp = curves.knot_vector().point_count();
         let net = Net::new(curves.count(), cp, curves.points().to_vec())?;
-        let (v, _) = grid_parameters(&net, Param::ChordLength)
-            .map_err(|e| LoftError::Defect(LoftDefect::Fit(e)))?;
+        let v = match heights(&placed) {
+            Some(v) => v,
+            None => {
+                grid_parameters(&net, Param::ChordLength)
+                    .map_err(|e| LoftError::Defect(LoftDefect::Fit(e)))?
+                    .0
+            }
+        };
         Ok(Self {
             placed,
             curves,

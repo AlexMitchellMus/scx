@@ -11,8 +11,15 @@
 
 mod error;
 mod faces;
+mod join;
+mod outline;
+mod reach;
 mod surface;
 
-pub use error::{OffsetFacesError, OffsetSurfaceError, Part};
+pub use error::{
+    JoinWhy, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported, Part,
+};
 pub use faces::{FaceOffset, offset_surfaces};
+pub use join::{Join, Offset, offset_faces};
+pub use outline::{OutlineTouch, outline_touch};
 pub use surface::{Route, SurfaceOffset, offset_surface};

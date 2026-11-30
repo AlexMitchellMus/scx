@@ -11183,3 +11183,88 @@ No test was removed.
 - The radial-order pass (CF2c) leaves a whole-turn spline circle on a cylinder undecided (`Why::Enclosure`). Its exact pcurve is on the chart, and `OnChart::enclose_over` over the whole turn gives an unbounded u. The pass opens a piece it cannot enclose instead of halving it. The body is sound (volume and pcurves check), so this belongs to scx-check or scx-curve: either halve on a failed enclosure, or bound the chart's angle per piece.
 - Swept surfaces with B-spline generators (SP6 Open), and offsets of B-spline bases.
 - SP4 (`close_gaps` through scx-stitch) was not started. It needs per-face sheets when loops do not close at shared vertices, then `scx_stitch` with `Want::Solid`. `read` still answers `Pending::CloseGaps`.
+
+## 68. SP4 as built (11-30)
+
+Two bundled tasks: SP4 (`ReadOptions::close_gaps` through `scx-stitch`) and CF2h (the radial-order pass halves a piece whose normal it cannot enclose, which closes the Open in 67.6).
+
+### 68.1 SP4: what it builds
+
+- `ReadOptions::close_gaps` acts in `import`, which calls the new `build_closing_gaps(ex, body, cx)`. `read` plans bodies and decides nothing about gaps, so it no longer refuses the option. `Pending`, `StepError::Pending` and `close_gaps_pending` are gone: no cause is left that can be returned.
+- **A body that closes as the file writes it is built exactly as without the option.** `build_closing_gaps` runs `build` first. Only where that is refused for topology that does not close (`Unfinished`, `NotOrientable`, `Pending { PcurveFit }`, the last for a vertex that was meant to join an edge and is off its line), or where a sheet builds with open edges, does it run the closing path. No stitch runs on a good file, and `Built::stitch` is `None`.
+- The closing path (`close`):
+  1. The body is rebuilt with one shell and one face at a time: every face gets its own edges and vertices (the file's shared `EDGE_CURVE` and `VERTEX_POINT` are copied per face), as a sheet. A seam stays one edge used twice, since it is one face's.
+  2. Within one face, vertices within the body's **allowance** (the file's stated uncertainty, never below the document's zone) are one vertex. This is what closes a loop whose joint was written on two nearby points. The farther one's gap to its edge end is enclosed and recorded as for any vertex (a `Raise` past the allowance).
+  3. The sheets are one body, and `scx_stitch::sew_within(body, allowance, want, cx)` sews them: vertices of different faces within the allowance are one, edges with the same ends within it are one, each join certified by the stitch (symmetric Hausdorff bound), pcurves on the dropped side projected with a certified bound. `want` is `Want::Solid` for a solid (so the result is oriented by the certified volume sign, voids by point classification) and `Want::Sheets` for a sheet.
+  4. The import check runs on the sewn body (`Scope::Import`), as for any build.
+- **What stays open is typed.** A solid whose faces miss each other by more than the allowance has an open edge left, and the answer is `BuildError::Stitch(StitchError::Refused(NotSolid))` (kind `Refused`, name `not_solid`). Its operand and entity name the face sheets, not the file's entities. A sheet's open edges are left open and listed in `Built::stitch` (`StitchReport::left`).
+- `Built::stitch: Option<StitchReport>`: what the stitch identified, cut, joined and left. A stitched body's `edges` and `vertices` maps are empty (each face was made on its own; the stitch identified them), and `faces` is mapped through the lineage (a face keeps its sheet id or is derived from it).
+
+### 68.2 SP4: decisions (proposed for ruling)
+
+1. **Build as written first; close only where it is refused.**
+   - For:
+     - Good files are untouched: same ids, same bits, and no stitch cost or `Ambiguous`/`Undecided` outcomes on a file that never needed it.
+     - The option's meaning is "close what is open", not "rebuild everything".
+   - Against:
+     - A failing file is built twice (the first attempt stops at records, before the check, so it costs the record steps only).
+     - The trigger list (`Unfinished`, `NotOrientable`, `PcurveFit`) is a judgement.
+   - Adversarial check: an error outside the list is returned as it is, never retried, so a file that fails for another reason (a pending kind, a bad curve) reports that reason, not a stitch one. A file that is retried and still refused returns the stitch's cause. Always exploding was the alternative; it would also change the ids of every closed file.
+2. **One face, one sheet, with the file's sharing dropped.**
+   - For:
+     - The stitch's own rules decide every join (certified, within the allowance), so a file's sharing is not trusted beyond what the stitch can prove, and a wrong share (a vertex written at the wrong place) cannot hide a gap.
+     - It is the shape `sew_within` takes: pieces are the connected sets of faces sharing edges.
+   - Against: edges the file shares are proved again (one Hausdorff certificate per pair), which costs a little on a body that was nearly closed.
+   - Adversarial check: pieces by shared edges would keep the file's sharing and sew only the rest, but then a loop whose joint is on two vertices cannot be built at all, since a face's loop must close first. Per-face is the only shape that handles that.
+3. **The allowance is the join distance, not a new option.** `close_gaps` stays a `bool`.
+   - For: the file says how far it is uncertain; the same number already decides the raises and the quadric recognition, so one rule serves the three.
+   - Against: a caller who knows the gaps are larger has no knob. A later `ReadOptions` field can carry a wider distance; nothing in this change blocks it.
+4. **The stitch's refusal is a `BuildError` variant, not a retry at a wider gap.** 74 §29 already ruled "no wider-tolerance retry".
+
+### 68.3 SP4: sources
+
+- 74 §4.3 and §29.3 (the stitch's rules and the no-join choice this lifts on request); the ST5 row (04, 11-28) for `sew_within`.
+- The stitch crate's own docs (`sew_within`, `Want`, `Left`) and 74 §42 (ST5). No other kernel's sewing was read for this change: the shape (one sheet per face, then a tolerance sew) is the stitch's own input, and the open choices above are argued from it.
+
+### 68.4 SP4: tests and costs
+
+New, in `tests/analytic.rs` (the fixture is a 10 x 20 x 30 box written with every face on edges and vertices of its own, each corner moved in its face's plane by `gap`):
+- `a_solid_with_small_edge_gaps_is_closed_by_close_gaps`: gap 1e-3 mm, uncertainty 0.01 mm. As written: unbuilt, `Unfinished`. With the option: built, two regions, six faces, twelve edges each used twice, eight vertices, `Class::Solid`, no findings and nothing undecided, 12 joins and 8 identified vertices and nothing left, volume 6000 to within `3 * gap * area` (the reach of the moved corners).
+- `a_gap_past_the_allowance_is_refused_with_a_typed_error`: corners 0.03 mm off (pairs up to 0.06 apart, past 0.01): `BuildError::Stitch`, kind `Refused`, name `not_solid`; as written, `Unfinished`.
+- `close_gaps_leaves_a_closed_solid_as_written`: with the option, a cube that closes has the same counts, face, edge and vertex maps and volume as without, and `stitch` is `None`.
+- `a_sheet_with_small_edge_gaps_is_sewn_by_close_gaps`: the same faces as a `SHELL_BASED_SURFACE_MODEL`; six faces, twelve edges each of two fins, area 2200 to 0.1.
+- `a_vertex_written_twice_is_joined_by_close_gaps_within_the_allowance`: the cube with a twin vertex at corner 0 on the first edge, at 0 and at 5e-6 mm (within the zone), is built with volume 6000 and with the option; at 1 mm it is still refused.
+- `synthetic::closing_gaps_is_an_option_of_the_build_not_of_the_read`: `read` is the same with the option on.
+
+Test removed on purpose: `synthetic::closing_gaps_is_pending_until_stitching_is_wired`. It proved `read` answers `Pending::CloseGaps` (kind `Unsupported`, name `close_gaps_pending`) for `close_gaps`. The cause is gone with the feature, so the test is replaced by the one above and the four build tests.
+
+Work: existing paths add none. `build` is the same code (`run` plus the check, split into functions); `import` with the option off calls it as before, and `Builder` gains two fields read only when closing gaps. The closing path costs, on the box fixture, one build of six one-face shells plus one `sew_within` of six pieces (the stitch's per-pair certificate): each SP4 test runs in under 5 ms (nextest, optimised dev profile). A file that closes pays nothing.
+
+### 68.5 CF2h: the radial-order pass halves where it cannot enclose
+
+- `Edgewise::certify` (`crates/scx-check/src/radial.rs`) used to answer `Why::Enclosure` for the whole edge as soon as one piece's normal box could not be enclosed. An exact pcurve on a chart (a circle on a cylinder) has no finite uv box where the piece's 3-D hull holds the chart's axis, which a whole turn does (so does a half turn of the control hull). The pass now halves such a piece like any other.
+- The halving on a failed enclosure goes at most `MAX_MISSES = 6` levels deep along any one line of pieces (a piece 1/64 of the edge). Past it the edge is `Why::Enclosure` as before. A normal that is never enclosable (a curve through a pole) therefore costs about 2 x 6 more enclosures once, not a search to the 2^-40 floor; the counts of `MAX_PIECES` and the floor are untouched.
+- The order is the same on every run (left half first, as every piece).
+- The truth test `a_cylinder_with_spline_circles_is_built_on_its_charts` now requires `findings.undecided.is_empty()`, where it allowed `Undecided::RadialOrder { why: Enclosure }` and nothing else. (The `Why` and `Undecided` imports of that test file went with it.) Volume `pi r^2 h` and the chart pcurves are asserted as before.
+- Decision: **cap the failure depth at 6, not use the floor.** For: the whole-turn circle needs two levels (quarters are enough), the cap bounds work where the failure is real, and the answer for a real failure is unchanged. Against: a hull that needs more than 6 levels (a very long spline whose hull holds the axis for a long span) stays undecided, as before. Adversarial check: the cap is a typed `Enclosure` with `at` naming the piece, never a guess; raising it later is one constant.
+
+Work counts, the radial pass's `enclose` calls (one per piece, instrumented with a throwaway `eprintln` per call, `cargo nextest run -p <crate> --no-capture`, not committed; main's `radial.rs` against this branch's):
+
+| Suite | Before | After |
+|---|---|---|
+| `scx-check` (every test) | 23,229 | 23,229 |
+| `scx-step` (every test) | 7,658 | 7,738 |
+
+No `scx-check` fixture meets a failed enclosure, so its count is identical. In `scx-step` the only change is the spline-circle cylinder: +80 enclosures (two circles, each now decided over 2 or more levels), a 1% rise on the suite, in exchange for two `Undecided` findings becoming a decided pass.
+
+### 68.6 Proposed 04 row
+
+SP4 + CF2h: `close_gaps` builds a body the file leaves open one face per sheet and sews it by `sew_within` at the file's allowance (stated uncertainty, never below the zone); a body that closes as written is built exactly as without the option; what stays open past the allowance is `BuildError::Stitch` (`not_solid`). The radial-order check halves a piece it cannot enclose, at most 6 levels deep.
+
+### 68.7 Open
+
+- `Built::edges` and `Built::vertices` are empty for a stitched body. Mapping them through the stitch's lineage (`inputs`, `identified`) is a small follow-up if a caller needs the file's entity ids on a stitched body.
+- A wider join distance than the allowance (a caller-supplied `Length` beside the `bool`).
+- Gaps between faces on NURBS surfaces: sewing a face whose edges lie off a net waits on the stitch's `EdgePending::Fit` and the fitter, as `PcurveFit` does on the plain build.
+- `tp_step::a_full_circle_between_two_vertices_at_one_point_is_refused_not_joined` pins the plain build; the closing path on that cylinder (a twin vertex on a one-vertex circle) was not run.
+- An enclosure that needs more than 6 halvings stays `Why::Enclosure` (a long spline whose hull holds a chart's axis).

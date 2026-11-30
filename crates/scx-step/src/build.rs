@@ -41,8 +41,9 @@ use std::sync::Arc;
 
 use scx_brep::op::Cx;
 use scx_brep::{
-    Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, FaceId, FaceRecord, FaceSide, FittedUse,
-    Given, LoopRecord, PcurveWriteError, RegionId, ShellId, ShellRecord, VertexId, VertexRecord,
+    Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, Entity, FaceId, FaceRecord, FaceSide,
+    FittedUse, Given, LoopRecord, Origin, PcurveWriteError, RegionId, ShellId, ShellRecord,
+    VertexId, VertexRecord,
 };
 use scx_check::Scope;
 use scx_curve::{Curve, Curve2, Line2};
@@ -58,6 +59,7 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Point3;
 use scx_p21::Exchange;
 use scx_p21::part42::read::Reader;
+use scx_stitch::{Want, open_edges, sew_within};
 use scx_surface::{
     Aim, Bracket, GapError, PcurveError, Surface, curve_surface_gap, pcurve_edge_gap, pcurve_of,
     vertex_curve_gap,
@@ -69,8 +71,8 @@ use crate::skeleton::{boolean, get, reference, refs, wrong};
 mod seam;
 
 use crate::{
-    GapKind, ImportedBody, Raise, ReadOptions, ShellRole, SolidOrSheet, StepError, Uncertainty,
-    read,
+    GapKind, ImportedBody, Raise, ReadOptions, ShellPlan, ShellRole, SolidOrSheet, StepError,
+    Uncertainty, read,
 };
 
 type Result<T> = core::result::Result<T, BuildError>;
@@ -141,6 +143,20 @@ struct Builder<'a> {
     recognized: Vec<Recognition>,
     notes: Vec<Note>,
     raised: Vec<Raise>,
+    /// Closing gaps (74 §68): the distance within which a face's own vertices are one, and
+    /// the vertices made for the face being read.
+    join: Option<f64>,
+    local: Vec<(VertexId, Point3)>,
+}
+
+/// What a built draft says besides its body.
+struct Parts {
+    recognized: Vec<Recognition>,
+    raised: Vec<Raise>,
+    notes: Vec<Note>,
+    faces: Vec<(u64, FaceId)>,
+    edges: Vec<(u64, EdgeId)>,
+    vertices: Vec<(u64, VertexId)>,
 }
 
 /// Builds `body` from `ex` in `cx`'s document. The body is built once; the product tree
@@ -152,6 +168,141 @@ struct Builder<'a> {
 /// geometry the body cannot be made of, a gap the budget leaves undecided, a shell that
 /// cannot be oriented, or records that do not finish.
 pub fn build(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>) -> Result<Built> {
+    let (body_out, parts) = run(ex, body, cx, None)?;
+    finished(body, body_out, parts, None, cx)
+}
+
+/// [`build`], and where the file's own topology leaves the body open, closes it through
+/// `scx-stitch` (SP4, [`ReadOptions::closing_gaps`], 74 §68).
+///
+/// The file is built as [`build`] builds it first: a body that closes is exactly that body,
+/// and the stitch is not run. Where that build is refused for loops that do not close or
+/// edges that do not pair ([`BuildError::Unfinished`], [`BuildError::NotOrientable`], or an
+/// edge off the face its vertex was meant to join ([`Waits::PcurveFit`])), and for a sheet
+/// that has open edges, each face is built as a sheet of its own, on edges and vertices of
+/// its own, with the vertices of one face within the body's allowance (the file's stated
+/// uncertainty, never below the document's zone) made one. The sheets are then sewn by
+/// [`sew_within`] at that allowance: vertices and edges of different faces within it are one,
+/// each join certified, and a solid's result is oriented by the certified volume sign. What
+/// stays open past the allowance is [`BuildError::Stitch`] for a solid, and stays open (named
+/// in [`Built::stitch`]) for a sheet.
+///
+/// # Errors
+///
+/// As [`build`]; [`BuildError::Stitch`] where the stitch refuses or cannot close a solid.
+pub fn build_closing_gaps(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>) -> Result<Built> {
+    match build(ex, body, cx) {
+        Err(
+            BuildError::Unfinished(_)
+            | BuildError::NotOrientable { .. }
+            | BuildError::Pending {
+                waits: Waits::PcurveFit,
+                ..
+            },
+        ) => close(ex, body, cx),
+        Ok(built) if body.kind == SolidOrSheet::Sheet && !open_edges(&built.body).is_empty() => {
+            close(ex, body, cx)
+        }
+        r => r,
+    }
+}
+
+/// The body as one sheet per face, sewn at its allowance.
+fn close(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>) -> Result<Built> {
+    let join = allowance_of(*cx.doc, body);
+    // A shell of its own for each face: the faces do not meet yet, and a shell is connected.
+    let sheets = ImportedBody {
+        kind: SolidOrSheet::Sheet,
+        shells: body
+            .shells
+            .iter()
+            .flat_map(|s| {
+                s.faces.iter().map(|f| ShellPlan {
+                    entity: s.entity,
+                    role: s.role,
+                    closed: s.closed,
+                    reversed: s.reversed,
+                    faces: vec![f.clone()],
+                })
+            })
+            .collect(),
+        ..body.clone()
+    };
+    let (exploded, mut parts) = run(ex, &sheets, cx, Some(join))?;
+    let want = match body.kind {
+        SolidOrSheet::Solid => Want::Solid,
+        SolidOrSheet::Sheet => Want::Sheets,
+    };
+    let sewn =
+        sew_within(&exploded, Length::from_mm(join), want, cx).map_err(BuildError::Stitch)?;
+    // The sewn body's faces are the sheets' faces: kept under their ids or derived from them.
+    let sheet_face: BTreeMap<FaceId, u64> = parts.faces.iter().map(|&(e, f)| (f, e)).collect();
+    parts.faces = sewn
+        .done
+        .body
+        .faces()
+        .filter_map(|f| {
+            let id = f.id();
+            let from = sewn.done.changes.faces.origins(id).map_or(Some(id), |o| {
+                o.iter().find_map(|o| match o {
+                    Origin::Operand(_, Entity::Face(f)) => Some(*f),
+                    _ => None,
+                })
+            })?;
+            sheet_face.get(&from).map(|&e| (e, id))
+        })
+        .collect();
+    // Each face made its own edges and vertices, which the stitch joined: none of them is the
+    // file's one.
+    parts.edges.clear();
+    parts.vertices.clear();
+    finished(body, sewn.done.body, parts, Some(sewn.report), cx)
+}
+
+/// The built body of `parts`, after the import check.
+fn finished(
+    body: &ImportedBody,
+    body_out: Brep,
+    mut parts: Parts,
+    stitch: Option<scx_stitch::StitchReport>,
+    cx: &mut Cx<'_>,
+) -> Result<Built> {
+    let findings = scx_check::check(&body_out, cx, Scope::Import).map_err(BuildError::Check)?;
+    parts.raised.sort_by_key(|r| r.entity);
+    Ok(Built {
+        entity: body.entity,
+        name: body.name.clone(),
+        kind: body.kind,
+        body: body_out,
+        recognized: parts.recognized,
+        raised: parts.raised,
+        notes: parts.notes,
+        findings,
+        faces: parts.faces,
+        edges: parts.edges,
+        vertices: parts.vertices,
+        stitch,
+    })
+}
+
+/// The body's allowance as [`Builder::allowance`].
+fn allowance_of(doc: Document, body: &ImportedBody) -> f64 {
+    let zone = doc.resolution().zone().mm();
+    match body.context.uncertainty {
+        Uncertainty::Stated(u) => u.max(zone),
+        Uncertainty::Absent => zone,
+    }
+}
+
+/// Everything of the build but the check: the finished body and what it says. With `join`,
+/// every face is made on edges and vertices of its own, its vertices within `join` of each
+/// other one vertex (a sheet per face, for [`close`]).
+fn run(
+    ex: &Exchange,
+    body: &ImportedBody,
+    cx: &mut Cx<'_>,
+    join: Option<f64>,
+) -> Result<(Brep, Parts)> {
     let mut b = Builder {
         ex,
         body,
@@ -166,6 +317,8 @@ pub fn build(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>) -> Result<Buil
         recognized: Vec::new(),
         notes: Vec::new(),
         raised: Vec::new(),
+        join,
+        local: Vec::new(),
     };
     // A surface may be stated as a quadric within the body's allowance (SP2b).
     let accuracy = Accuracy::new(Length::from_mm(b.allowance())).ok_or(BuildError::Pending {
@@ -175,6 +328,12 @@ pub fn build(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>) -> Result<Buil
     let mut recognition_budget = cx.budget();
     for (k, shell) in body.shells.iter().enumerate() {
         for plan in &shell.faces {
+            if join.is_some() {
+                // A face of its own: nothing of the others' edges and vertices is shared.
+                b.vertex_at.clear();
+                b.edge_at.clear();
+                b.local.clear();
+            }
             let mut rec = geom::Recognize {
                 accuracy,
                 budget: &mut recognition_budget,
@@ -198,17 +357,10 @@ pub fn build(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>) -> Result<Buil
     )?;
     b.orient(&shells)?;
     let body_out = b.finish(&shells, &mut budget, cx.stop)?;
-    let findings = scx_check::check(&body_out, cx, Scope::Import).map_err(BuildError::Check)?;
-    b.raised.sort_by_key(|r| r.entity);
-    Ok(Built {
-        entity: body.entity,
-        name: body.name.clone(),
-        kind: body.kind,
-        body: body_out,
+    let parts = Parts {
         recognized: b.recognized,
         raised: b.raised,
         notes: b.notes,
-        findings,
         faces: b
             .faces
             .iter()
@@ -221,7 +373,8 @@ pub fn build(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>) -> Result<Buil
             .map(|e| (e.entity, e.id))
             .collect(),
         vertices: b.vertices.iter().map(|&(s, v, _)| (s, v)).collect(),
-    })
+    };
+    Ok((body_out, parts))
 }
 
 /// Reads `ex` and builds each body it lists, once. A body that cannot be built is
@@ -240,7 +393,12 @@ pub fn import(
     let mut built = Vec::new();
     let mut unbuilt = Vec::new();
     for body in &read.bodies {
-        match build(ex, body, cx) {
+        let made = if opts.close_gaps {
+            build_closing_gaps(ex, body, cx)
+        } else {
+            build(ex, body, cx)
+        };
+        match made {
             Ok(b) => {
                 read.report.raised.extend(b.raised.iter().copied());
                 built.push(b);
@@ -286,9 +444,20 @@ impl Builder<'_> {
         let at = reference(id, p, 1)?;
         let q = self.reader.point(at).map_err(|x| x.within(id))?;
         let point = Point3::new(q[0], q[1], q[2]);
+        if let Some(join) = self.join
+            && let Some(&near) = self
+                .local
+                .iter()
+                .find(|(_, p)| (*p - point).length() <= join)
+        {
+            // Closing gaps: this face's other vertex within the allowance stands for it.
+            self.vertex_at.insert(id, near);
+            return Ok(near);
+        }
         let v = self.draft.add_vertex(VertexRecord::new(point))?;
         self.vertices.push((id, v, point));
         self.vertex_at.insert(id, (v, point));
+        self.local.push((v, point));
         Ok((v, point))
     }
 
@@ -493,11 +662,7 @@ impl Builder<'_> {
     /// The accuracy a gap, or a surface written as another kind, is allowed without a raise:
     /// the file's stated uncertainty, never below the document's zone.
     fn allowance(&self) -> f64 {
-        let zone = self.doc.resolution().zone().mm();
-        match self.body.context.uncertainty {
-            Uncertainty::Stated(u) => u.max(zone),
-            Uncertainty::Absent => zone,
-        }
+        allowance_of(*self.doc, self.body)
     }
 
     /// The gap's upper bound, or `None` within the zone.
