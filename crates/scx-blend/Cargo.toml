@@ -24,6 +24,9 @@ scx-surface = { path = "../scx-surface" }
 # The bodies the truth tests trace (layers.txt [testkit]).
 [dev-dependencies]
 scx-boolean = { path = "../scx-boolean" }
+# The blended bodies' contract and volume (BL8c's truth).
+scx-check = { path = "../scx-check" }
+scx-mass = { path = "../scx-mass" }
 scx-planar = { path = "../scx-planar" }
 scx-testkit = { path = "../scx-testkit", features = ["bodies"] }
 
