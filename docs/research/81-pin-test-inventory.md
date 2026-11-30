@@ -3054,3 +3054,102 @@ uses); `issue_476_loop_junction_uses_previous_end_not_previous_start`,
 `issue_530_projected_rotational_sweep_loops_cross_periodic_seams` (periodic seams and mixed
 vertex accuracies on a swept cylinder). Not done: the real-face tangent-fin body of #18639
 (see Decisions); and the rest of the topology G rows.
+
+## 30. TP-brep-b as built (11-30)
+
+Second sub-slice of TP-brep: the pin's mirror, trim and side extension, vertex, vertex corner,
+vertex use and loop use tests. Branch `tp-brep-b`, 11-30.
+
+**Slice.** 63 G rows under `solidcore/crates/solidcore/src/topology`: `brep/mirror.rs` (11),
+`brep/trim_extend.rs` (6), `brep/side_extend.rs` (3), `vertex.rs` (17), `vertex/corner.rs` (4),
+`vertexuse.rs` (8), `loopuse.rs` (14). Every row was sorted by reading the pin test body and the
+scx test or doc cited; rows touched end their citation with `(TP-brep-b 81 §30)`. The scx
+homes are `scx-brep` (transform, join, boundary), `scx-check` (validation) and `scx-local`
+(extend, not built). Sources consulted: 04 11-27 (transform), 01 §2.4 (accuracy under a
+map), 63 §6.5 and §6.9, 74 §3, 75 §2.1, 78 LO8. Closed forms for the new tests (the
+reflection of a point, the determinant of a map, the size of a scaled edge); no pin output
+number is used.
+
+**Counts (63 rows, MEASURED).**
+
+| | P | C-truth | D | N | G |
+|---|---:|---:|---:|---:|---:|
+| before | 0 | 0 | 0 | 0 | 63 |
+| after | 6 | 7 | 38 | 11 | 1 |
+
+**Where the rows went.**
+
+- *P (6, new tests).* Four of the pin's degenerate-matrix tests: a rank-two, a zero-row, a short
+  parallel-row and a NaN map are refused and the body is as it was
+  (`a_map_not_regular_or_not_finite_is_refused_and_leaves_the_body`). A tiny uniform scale
+  (`a_map_that_shrinks_a_body_below_the_resolution_is_not_finished`: scx applies the regular map
+  and `finish` names `EdgeTooShort`; the pin refuses in the transform). A mirror takes circles
+  to circles (`a_mirror_takes_circles_to_circles_of_the_same_radius`).
+- *C-truth (7).* The mirror of a box: `transform.rs::every_body_moves_under_rigid_scale_and_mirror`
+  puts each vertex and edge sample at its reflection and `a_map_and_its_inverse_return_the_body`
+  restores it. A box corner is clean (`gaps.rs::valid_and_loose_block_is_clean`). A corner moved off
+  its faces beyond its bound is refused, and a loop gap is closed by the shared vertex's accuracy
+  plus the edge's reach and by no other vertex (`pin_validation.rs`, 81 §20): `vertex_off_its_faces`
+  and the four loop closure rows (`closure`, `is_closed_3d_reports_open_gaps`, the two
+  bounded-junction tests).
+- *D (38).* The 6 tangency and topological-vertex tests (`is_topological_vertex`, the G1 and cusp
+  rule at the 0.5 degree continuity angle, the default-vector tangent): scx joins two edges only when
+  they run on along one curve and bound the same faces (`scx-boolean/src/build.rs::join_plan`,
+  `scx-brep` `join_edges_at`), so no join between two curves exists to test (75 §2.1). The 3
+  `issue_21340` rows (widening a vertex after a merge, R3) and the 7 `issue_21511`/`21882` rows
+  (the pin's `PointClassification::merge_into_brep`; an edge is a curve and an interval, so a
+  vertex moved along it re-trims and never refits). Caches and pointers (`vertexuse`: memos,
+  read-only copies, connections, null paths; `loopuse`: accessors, walks, setters, class codes, on-demand
+  trims; 01 §3, §11.1, 74 §3.1, §3.3). The singular-matrix sheet (04 11-27: a singular map is refused). A face's
+  uv domain (a face record has none; its uv box is a derived cell). One-gap reports (74 §3.2).
+  Quadrants and uv corners (63 §6.9). The corner's stricter check (74 §3.3).
+- *N (11).* The two mirrored round rows (the fillet executive, step 9, 80 BL1-BL27). The 9 rows of
+  `trim_extend` and `side_extend` (78 LO8/LO8n, `extend_sheet`; scx-local has `remove`, `replace`,
+  `untrim`, `dome` only). 78 §LO8 names `trim_extend.rs:847-848` (the exact meets, `2 + 5/3` and
+  `4.5`) as the port when it is built.
+- *G (1).* See Open.
+
+**Tests added (3, none ignored, no library change).** `scx-brep/tests/transform_pin.rs`:
+`a_map_not_regular_or_not_finite_is_refused_and_leaves_the_body` (2 bodies by 5 maps; the truth is
+a determinant of zero or a non-finite entry), `a_mirror_takes_circles_to_circles_of_the_same_radius`
+(cylinder, cone and torus bodies: each circle edge stays a `Circle` of one radius, each of 9 samples
+is the reflection to 1e-9, a second mirror returns them),
+`a_map_that_shrinks_a_body_below_the_resolution_is_not_finished` (5e-7 gives an edge under the
+resolution; 0.5 finishes). Runtime of the three, MEASURED: under 10 ms each.
+
+**Bugs found.** None. The tiny scale differs from the pin in where it is refused (finish, not
+transform): the body is never accepted, which is the property the pin test guards.
+
+**Decisions (JUDGED).**
+
+- *The G1 vertex rows are D.* The pin merges at a vertex whose two curves meet within 0.5 degrees. scx merges
+  only on one curve. For: no curve is replaced by an approximate join, no tolerance on an angle.
+  Against: a body from a reader that splits a smooth curve into two curves is not merged; scx-blend's chain
+  accepts a joint only to a rounding of 1e-9 (`chain.rs continues`), so a 0.3 degree bend is a corner there,
+  where the pin calls it smooth. Open below.
+- *The vertex corner test is D.* A corner within the resolution of its edges is on its corner; the pin
+  asks for less (a scaled zero). For: the finding list has no vertex-to-corner distance, and a stricter
+  test than the resolution is not a truth.
+- *The loop-closure rows are C-truth through the 3D vertex test, not through uv.* The uv closure
+  against `check_loop` status 0 and 3 is the pin's number; brep-a's open rows hold the uv half.
+
+**Spot-check (15 decisions re-read).** After sorting, re-read: `a_singular_matrix_maps_a_planar_sheet`
+(D: `MapSingular` at `draft/transform.rs:328`), `mirrors_a_box_in_a_plane_through_its_side` (C-truth: the
+pin asserts `4 - x` and a second mirror; transform.rs checks the image of every sample and the inverse),
+`mirrors_a_cylinder_s_circles` (P), `a_reflection_keeps_each_faces_uv_domain` (D: `FaceRecord` has no
+domain), `vertex_off_its_faces` (C-truth, checked by moving a corner by 2.5 zones in `pin_validation.rs`),
+`box_corner_passes` (cited test corrected from the helper to `valid_and_loose_block_is_clean`: found at the
+check), `wr92_*` (D: `join_plan` has no angle), `issue_21340_*` (D: `finish` refuses an uncovered end),
+`issue_21511_*` (D: `EdgeShape::Curve` is a curve and an interval), `closure` (C-truth), `quadrants` (D:
+`boundary.rs::a_square_holds_its_inside`), `types` (D), `connectivity` (D), `trim_extend` rows (N:
+`LO8` is in 78 and not in `scx-local/src`) and `uv_point_bodies_check_as_before` (left G). Changed by the check: 1
+(the corrected citation). D citations are doc-level, so `med` confidence.
+
+**Open (G left, 1; slice rows left, about 355 topology G rows).** `uv_point_bodies_check_as_before`:
+box and cylinder are covered by `gaps.rs::valid_and_loose_block_is_clean` and `_cylinder_`; the box less a
+drill needs scx-boolean and the filleted boss needs an smb reader (the same two as brep-a's
+`binormal_bodies...`). Not done: `scx-blend` chains have no test that a corner or a cusp is `NotSmooth`
+(the closest scx home for the G1 rows; `tests/trace.rs::a_tangent_edge_is_smooth` holds the smooth case); and
+the rest of the topology G rows: `brep/p1`-`p10` (about 130), `local_operation` (37), `face/*` (50),
+`edgeuse/*` (31), `edge.rs` (11), `topology.rs`, `brep_data*`, `database_io`, `part_file`, `shell`, `stamped`,
+`proto_topology`, `topology_traverser`, and the `solidcore-step/topology_tests.rs` rows (90, TP-step).
