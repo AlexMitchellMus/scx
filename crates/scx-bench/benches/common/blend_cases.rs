@@ -156,7 +156,7 @@ pub fn prism(outer: Vec<Pc>, z0: f64, h: f64) -> Solid {
 }
 
 /// A prism on the polygon `pts` read as (x, z) in the plane y = `y0`, from there to `y0 + h`.
-fn xz_prism(pts: &[Pt2], y0: f64, h: f64) -> Solid {
+pub fn xz_prism(pts: &[Pt2], y0: f64, h: f64) -> Solid {
     let flipped: Vec<Pt2> = pts.iter().map(|p| [p[0], -p[1]]).collect();
     Solid::Prism {
         frame: placed([0.0, y0, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]),
@@ -167,7 +167,7 @@ fn xz_prism(pts: &[Pt2], y0: f64, h: f64) -> Solid {
 }
 
 /// The ellipse about `c` as four quarters.
-fn ellipse(c: Pt2, a: f64, b: f64) -> Vec<Pc> {
+pub fn ellipse(c: Pt2, a: f64, b: f64) -> Vec<Pc> {
     let at = |x: f64, y: f64| [c[0] + x, c[1] + y];
     let q = |s: Pt2, e: Pt2| Pc::Quarter {
         c,
@@ -288,7 +288,7 @@ fn box_xy(s: &Samples, lo: Pt2, hi: Pt2) -> bool {
 // The cases
 
 const CHORD: &str = "a distance measured as a straight chord on a ball: scx measures a chamfer distance in the support's tangent plane, so the operation differs from the case's";
-const POLYHEDRON: &str =
+pub const POLYHEDRON: &str =
     "no polyhedron constructor in the recipe layer (the solid is given by its corners)";
 
 fn lobed() -> Vec<Pc> {
