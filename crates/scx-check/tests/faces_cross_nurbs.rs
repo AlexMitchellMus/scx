@@ -1,0 +1,475 @@
+// Written for solidcorex. Apache-2.0.
+//! Faces that cross, on NURBS faces (research 74 §3.3, CF4). Each body is a testkit body
+//! with every face rewritten as the NURBS image of its surface over the face's uv box (the
+//! same uv, so the pcurves still hold), optionally degree-elevated, so the pair goes to the
+//! general intersector while the truths stay the analytic body's: the poking cavity's
+//! depths `delta sqrt 2` and `delta / sqrt 2` (CF3's recipe, `faces_cross.rs`), and no
+//! crossing on a valid body.
+
+#![allow(
+    missing_docs,
+    clippy::pedantic,
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::expect_used
+)]
+
+use std::collections::BTreeSet;
+use std::f64::consts::{FRAC_PI_4, SQRT_2};
+use std::sync::Arc;
+
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId, VertexId};
+use scx_check::{CheckError, Finding, Findings, Scope, Undecided};
+use scx_curve::ParamShift;
+use scx_num::budget::Stop;
+use scx_num::cert::{Basis, Recorded};
+use scx_num::extent2d::Extent2d;
+use scx_num::math::Affine;
+use scx_num::units::{Accuracy, Length};
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs_surface::ParamAxis;
+use scx_surface::{Surface, UvMap};
+use scx_testkit::bodies::{Kind, generate};
+
+const ACC: f64 = 1e-5;
+
+fn finish(d: scx_brep::Draft) -> Brep {
+    d.finish(&Document::default())
+        .map_err(|u| u.cause)
+        .unwrap()
+        .0
+}
+
+fn run(b: &Brep, settings: &Settings, stop: &Stop, scope: Scope) -> Result<Findings, CheckError> {
+    let doc = Document::with_resolution(b.resolution());
+    let mut scratch = Scratch::default();
+    let mut cx = Cx::new(&doc, settings, &mut scratch, stop, &NoTrace);
+    scx_check::check(b, &mut cx, scope)
+}
+
+fn found(b: &Brep, scope: Scope) -> Findings {
+    run(b, &Settings::new(), &Stop::new(), scope).unwrap()
+}
+
+fn recorded(mm: f64) -> Option<Arc<Recorded>> {
+    Some(Arc::new(Recorded {
+        acc: Accuracy::new(Length::from_mm(mm)).unwrap(),
+        basis: Basis::Measured,
+    }))
+}
+
+fn crosses(f: &Findings) -> Vec<&Finding> {
+    f.list
+        .iter()
+        .filter(|x| matches!(x, Finding::FacesCross { .. }))
+        .collect()
+}
+
+/// `x`, or `to` when it is a rounding off it.
+fn snap(x: f64, to: f64) -> f64 {
+    if (x - to).abs() < 1e-12 { to } else { x }
+}
+
+/// `body` with every face rewritten as the NURBS image of its surface over the face's uv
+/// box, in the same uv, each direction's degree raised by `raise` (BO23's twin).
+fn twin(body: &Brep, raise: usize) -> Brep {
+    let swaps: Vec<(FaceId, Surface)> = body
+        .faces()
+        .map(|f| {
+            let b = f.uv_box().expect("a uv box");
+            let over = Extent2d::from_bounds(
+                snap(b.x_interval().min(), 0.0),
+                snap(b.y_interval().min(), 0.0),
+                snap(b.x_interval().max(), 1.0),
+                snap(b.y_interval().max(), 1.0),
+            )
+            .expect("a box");
+            let mut image = f
+                .surface()
+                .to_nurbs(&over)
+                .unwrap_or_else(|e| panic!("a NURBS image of {:?}: {e:?}", f.surface()));
+            if raise > 0 {
+                image = image
+                    .elevate(ParamAxis::U, raise)
+                    .and_then(|s| s.elevate(ParamAxis::V, raise))
+                    .unwrap();
+            }
+            (f.id(), Surface::Nurbs(Arc::new(image)))
+        })
+        .collect();
+    let mut draft = body.clone().into_draft();
+    for (id, s) in swaps {
+        draft.face_mut(id).expect("the face").surface = s;
+    }
+    finish(draft)
+}
+
+/// CF3's poking cavity (`faces_cross.rs`): the body, the outer +x face, and the void's four
+/// faces at the poking edge with their depths' truths.
+fn poking(delta: f64) -> (Brep, FaceId, Vec<(FaceId, f64)>) {
+    let mut d = generate(Kind::Cavity, 0, 1).unwrap().draft;
+    let points: Vec<(VertexId, Point3)> = d.vertices().map(|v| (v.id(), v.point())).collect();
+    let inside = |p: Point3| [p.x, p.y, p.z].iter().all(|c| *c > 0.25 && *c < 2.75);
+    let inner_v: BTreeSet<VertexId> = points
+        .iter()
+        .filter(|(_, p)| inside(*p))
+        .map(|(v, _)| *v)
+        .collect();
+    assert_eq!(inner_v.len(), 8);
+    let inner_e: BTreeSet<EdgeId> = d
+        .edges()
+        .filter(|e| e.ends().iter().all(|v| inner_v.contains(v)))
+        .map(|e| e.id())
+        .collect();
+    let inner_f: BTreeSet<FaceId> = d
+        .faces()
+        .filter(|f| {
+            f.record()
+                .loops
+                .iter()
+                .all(|lp| lp.uses.iter().all(|u| inner_e.contains(&u.edge)))
+        })
+        .map(|f| f.id())
+        .collect();
+    assert_eq!(inner_f.len(), 6);
+    let centre = Point3::new(1.5, 1.5, 1.5);
+    let turn = Affine::rotation(centre, Vec3::new(0.0, 0.0, 1.0), FRAC_PI_4).unwrap();
+    let reach = inner_v
+        .iter()
+        .map(|v| turn.apply(points.iter().find(|(w, _)| w == v).unwrap().1).x)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let map = Affine::translation(Vec3::new(3.0 + delta - reach, 0.0, 0.0)) * turn;
+    for (v, p) in &points {
+        if inner_v.contains(v) {
+            d.vertex_mut(*v).unwrap().point = map.apply(*p);
+        }
+    }
+    for e in &inner_e {
+        let g = d.edge_mut(*e).unwrap();
+        let EdgeShape::Curve { curve, .. } = &mut g.shape else {
+            panic!("a cavity's edge is a curve");
+        };
+        let (moved, shift) = curve.transformed(&map).unwrap();
+        assert_eq!(shift, ParamShift::NONE);
+        *curve = moved;
+        g.accuracy = recorded(ACC);
+    }
+    for f in &inner_f {
+        let rec = d.face_mut(*f).unwrap();
+        let (moved, uv) = rec.surface.transformed(&map).unwrap();
+        assert_eq!(uv, UvMap::IDENTITY);
+        rec.surface = moved;
+    }
+    let b = finish(d);
+    let wall = b
+        .faces()
+        .find(|f| !inner_f.contains(&f.id()) && f.bounding_box().unwrap().min().x > 2.9)
+        .unwrap()
+        .id();
+    let near: Vec<(FaceId, f64)> = b
+        .faces()
+        .filter(|f| inner_f.contains(&f.id()) && f.bounding_box().unwrap().max().x > 3.0)
+        .map(|f| {
+            let bx = f.bounding_box().unwrap();
+            let side = bx.max().z - bx.min().z > 0.5;
+            (f.id(), if side { delta * SQRT_2 } else { delta / SQRT_2 })
+        })
+        .collect();
+    assert_eq!(near.len(), 4);
+    (b, wall, near)
+}
+
+fn pair(x: FaceId, y: FaceId) -> (FaceId, FaceId) {
+    (x.min(y), x.max(y))
+}
+
+fn made_bodies() -> Vec<(&'static str, Brep)> {
+    use scx_num::frame::Frame;
+    use scx_testkit::bodies::made;
+    let doc = Document::default();
+    let f = Frame::new(
+        Point3::new(0.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let t = Frame::new(
+        Point3::new(0.3, -0.2, 0.1),
+        Vec3::new(0.2, 0.3, 1.0),
+        Vec3::new(1.0, 0.0, -0.2),
+    )
+    .unwrap();
+    let l = Length::from_mm;
+    vec![
+        (
+            "block",
+            made::block(&t, [l(2.0), l(3.0), l(1.5)], &doc)
+                .unwrap()
+                .body,
+        ),
+        (
+            "cylinder",
+            made::cylinder(&f, l(1.0), l(2.0), &doc).unwrap().body,
+        ),
+        (
+            "cylinder-tilted",
+            made::cylinder(&t, l(1.0), l(2.0), &doc).unwrap().body,
+        ),
+        ("sphere", made::sphere(&f, l(1.0), &doc).unwrap().body),
+        (
+            "cone",
+            made::cone(&f, [l(1.0), l(0.5)], l(2.0), &doc).unwrap().body,
+        ),
+        ("torus", made::torus(&f, l(2.0), l(0.5), &doc).unwrap().body),
+    ]
+}
+
+/// The pairs `f` says anything about.
+fn about(f: &Findings) -> BTreeSet<(FaceId, FaceId)> {
+    let mut out = BTreeSet::new();
+    for x in &f.list {
+        match x {
+            Finding::FacesCross { a, b, .. } => out.insert(pair(*a, *b)),
+            o => panic!("not a crossing: {o:?}"),
+        };
+    }
+    for x in &f.undecided {
+        match x {
+            Undecided::FacesCross { a, b, .. } | Undecided::SsiRefused { a, b, .. } => {
+                out.insert(pair(*a, *b))
+            }
+            o => panic!("not about a pair: {o:?}"),
+        };
+    }
+    out
+}
+
+/// The valid bodies' twins, plain and degree-elevated, have no crossing and no pair left
+/// undecided, at no more than eight times the Import scope's work (planar twins about 1.6
+/// times, the cylinder's and cone's about 4 and 5).
+#[test]
+fn valid_twins_are_clean() {
+    for raise in [0, 1] {
+        let mut all: Vec<(String, Brep)> = made_bodies()
+            .into_iter()
+            .filter(|(n, _)| *n != "cylinder-tilted")
+            .map(|(n, b)| (n.to_string(), b))
+            .collect();
+        for kind in [Kind::Block, Kind::Cavity, Kind::Prism] {
+            all.push((
+                format!("{kind:?}"),
+                finish(generate(kind, 1, 1).unwrap().draft),
+            ));
+        }
+        for (name, b) in all {
+            let b = twin(&b, raise);
+            let import = found(&b, Scope::Import).spent.work;
+            let f = found(&b, Scope::Full);
+            assert!(
+                f.is_clean(),
+                "{name} raise {raise}: {:?} {:?}",
+                f.list,
+                f.undecided
+            );
+            assert!(
+                f.spent.work <= 8 * import,
+                "{name} raise {raise}: {import} -> {}",
+                f.spent.work
+            );
+        }
+    }
+}
+
+/// The tilted cylinder's side and caps: the general intersector does not resolve the
+/// near-contact along the caps' circles (research 74, CF4 Open). What it says is about
+/// those pairs, and never a crossing.
+#[test]
+fn an_unresolved_pair_is_refused_not_found() {
+    let (_, b) = made_bodies()
+        .into_iter()
+        .find(|(n, _)| *n == "cylinder-tilted")
+        .unwrap();
+    let f = found(&twin(&b, 0), Scope::Full);
+    assert!(crosses(&f).is_empty(), "{:?}", f.list);
+    for x in &f.undecided {
+        assert!(
+            matches!(
+                x,
+                Undecided::SsiRefused { .. } | Undecided::FacesCross { .. }
+            ),
+            "{x:?}"
+        );
+    }
+}
+
+#[test]
+fn a_void_poking_through_its_wall_is_found_on_nurbs_twins() {
+    for raise in [0, 1] {
+        // 10 acc: the wall crosses each near face, the depth bracket holds the truth.
+        let (b, wall, near) = poking(10.0 * ACC);
+        let f = found(&twin(&b, raise), Scope::Full);
+        let want: BTreeSet<_> = near.iter().map(|&(n, _)| pair(wall, n)).collect();
+        let mut got = BTreeSet::new();
+        for x in crosses(&f) {
+            let Finding::FacesCross {
+                a,
+                b: c,
+                witness,
+                depth,
+                allowed,
+            } = x
+            else {
+                unreachable!()
+            };
+            assert_eq!(allowed.mm(), ACC, "{x:?}");
+            let truth = near.iter().find(|n| pair(wall, n.0) == (*a, *c)).unwrap().1;
+            assert!(
+                depth.lower() <= truth * (1.0 + 1e-9) && truth * (1.0 - 1e-9) <= depth.upper(),
+                "raise {raise}: {x:?}"
+            );
+            assert!((witness.x - 3.0).abs() <= 2.0 * ACC, "{x:?}");
+            got.insert((*a, *c));
+        }
+        assert_eq!(got, want, "raise {raise}: {:?} {:?}", f.list, f.undecided);
+        assert_eq!(f.list.len(), 4, "{:?}", f.list);
+        assert!(f.undecided.is_empty(), "raise {raise}: {:?}", f.undecided);
+
+        // acc: just past the allowance at the side faces. Not clean, and whatever is said
+        // is about the near pairs (a finding only past the allowance).
+        let (b, wall, near) = poking(ACC);
+        let want: BTreeSet<_> = near.iter().map(|&(n, _)| pair(wall, n)).collect();
+        let f = found(&twin(&b, raise), Scope::Full);
+        for x in crosses(&f) {
+            assert!(
+                matches!(x, Finding::FacesCross { depth, .. } if depth.lower() > ACC),
+                "{x:?}"
+            );
+        }
+        assert!(about(&f).is_subset(&want), "{:?} {:?}", f.list, f.undecided);
+        assert!(!f.is_clean());
+
+        // acc / 10: within the allowance. No crossing; the intersector stalls at the side
+        // faces' corner on the wall (research 74, CF4 Open), so those pairs may be refused.
+        let (b, wall, near) = poking(ACC / 10.0);
+        let want: BTreeSet<_> = near.iter().map(|&(n, _)| pair(wall, n)).collect();
+        let f = found(&twin(&b, raise), Scope::Full);
+        assert!(f.list.is_empty(), "{:?}", f.list);
+        for x in &f.undecided {
+            assert!(
+                matches!(x, Undecided::SsiRefused { a, b, .. } if want.contains(&pair(*a, *b))),
+                "{x:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_same_twin_gives_the_same_findings() {
+    for d in [10.0 * ACC, ACC] {
+        let b = twin(&poking(d).0, 1);
+        assert_eq!(found(&b, Scope::Full), found(&b, Scope::Full));
+    }
+}
+
+/// A budget too small for the crossings leaves them undecided or ends `Exhausted`, and
+/// never finds what is not there.
+#[test]
+fn a_small_budget_never_finds_a_false_crossing_on_twins() {
+    let (b, wall, near) = poking(10.0 * ACC);
+    let b = twin(&b, 0);
+    let want: BTreeSet<_> = near.iter().map(|&(n, _)| pair(wall, n)).collect();
+    let full = found(&b, Scope::Full).spent.work;
+    let import = found(&b, Scope::Stitched).spent.work;
+    for limit in [
+        import,
+        import + 1,
+        import + 3,
+        import + (full - import) / 4,
+        import + (full - import) / 2,
+        full - 1,
+    ] {
+        match run(
+            &b,
+            &Settings::new().with_budget(limit),
+            &Stop::new(),
+            Scope::Full,
+        ) {
+            Err(CheckError::Exhausted { limit: l }) => assert_eq!(l, limit),
+            Err(e) => panic!("{limit}: {e:?}"),
+            Ok(f) => {
+                for x in crosses(&f) {
+                    let Finding::FacesCross { a, b, .. } = x else {
+                        unreachable!()
+                    };
+                    assert!(want.contains(&(*a, *b)), "{limit}: {x:?}");
+                }
+                assert!(f.list.len() <= 4, "{limit}: {:?}", f.list);
+                assert!(!f.is_clean(), "{limit}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_stop_ends_it_cancelled_on_twins() {
+    let b = twin(&poking(10.0 * ACC).0, 0);
+    let stop = Stop::new();
+    stop.set();
+    assert_eq!(
+        run(&b, &Settings::new(), &stop, Scope::Full),
+        Err(CheckError::Cancelled)
+    );
+}
+
+#[test]
+#[ignore = "prints work per body for research 74 (CF4 as built)"]
+fn explore() {
+    for raise in [0, 1] {
+        let mut all: Vec<(String, Brep)> = made_bodies()
+            .into_iter()
+            .map(|(n, b)| (n.to_string(), b))
+            .collect();
+        for kind in [Kind::Block, Kind::Cavity, Kind::Prism] {
+            all.push((
+                format!("{kind:?}"),
+                finish(generate(kind, 1, 1).unwrap().draft),
+            ));
+        }
+        for (name, b0) in all {
+            let b = twin(&b0, raise);
+            let i = found(&b, Scope::Import);
+            let f = found(&b, Scope::Full);
+            let a = found(&b0, Scope::Full);
+            eprintln!(
+                "{name} raise {raise}: analytic full {} | import {} full {} faces {} list {:?} undecided {:?}",
+                a.spent.work,
+                i.spent.work,
+                f.spent.work,
+                b.faces().count(),
+                f.list,
+                f.undecided
+            );
+        }
+        for d in [10.0 * ACC, ACC, ACC / 10.0] {
+            let (b, wall, near) = poking(d);
+            let b = twin(&b, raise);
+            let f = found(&b, Scope::Full);
+            eprintln!(
+                "poke {d} raise {raise}: wall {wall:?} near {near:?} work {} n {} list {:?} undecided {:?}",
+                f.spent.work,
+                f.list.len(),
+                f.list
+                    .iter()
+                    .map(|x| match x {
+                        Finding::FacesCross { a, b, depth, .. } =>
+                            format!("{a:?}{b:?} [{:e},{:e}]", depth.lower(), depth.upper()),
+                        o => format!("{o:?}"),
+                    })
+                    .collect::<Vec<_>>(),
+                f.undecided
+            );
+        }
+    }
+}
