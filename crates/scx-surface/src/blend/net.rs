@@ -83,7 +83,7 @@ use scx_num::ring::Ring;
 use scx_num::trig::Ranged;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3, sqrt};
-use scx_nurbs::{Approach, KnotVector};
+use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface, NurbsSurfaceError};
 
 use super::section::SectionMemo;
@@ -504,7 +504,7 @@ type SpineSer = (Vec3<Ser>, Vec3<Ser>, Ser);
 /// The spine's point and derivative as series over `ts`, and the parameter itself (`t`:
 /// value `ts`, slope 1), which a law of the size is evaluated in.
 fn spine_series(spine: &Curve, ts: Ivl) -> SpineSer {
-    let j = spine.jet_over::<Ivl, K>(ts, Approach::Above);
+    let j = spine.enclose_derivs_over::<K>(ts);
     let fact = [1.0, 1.0, 2.0, 6.0, 24.0];
     let coef = |k: usize| -> Vec3<Ivl> {
         let d =
