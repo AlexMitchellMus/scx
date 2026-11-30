@@ -281,6 +281,43 @@ impl Implicit {
         }
     }
 
+    /// The local coordinates `M (x - O)` of every point within `r` of `net`'s patch, as a
+    /// box: the hull of its control points' images, each component grown by `r (1 + 2 eta)`.
+    /// A rational patch with positive weights lies in its control points' hull, `M (x - O)`
+    /// is affine, so it maps that hull onto the hull of the images, and a row of `M` is no
+    /// longer than `sqrt(1 + eta)`. The image of the piece's world box is this box only when
+    /// the kind's axes run along the world's (74 §85.3): turned, the world box's corners and
+    /// the map's wrapping take in points the piece is nowhere near, such as a cylinder's
+    /// axis, where the gradient vanishes. `None` when not finite or a weight is not positive.
+    pub(crate) fn local_hull(&self, net: &Net, r: f64) -> Option<[Ivl; 3]> {
+        let [hx, hy, hz] = &net.h;
+        let mut out: Option<[Ivl; 3]> = None;
+        for (((x, y), z), w) in hx
+            .coefficients()
+            .iter()
+            .zip(hy.coefficients())
+            .zip(hz.coefficients())
+            .zip(net.w.coefficients())
+        {
+            // The hull holds the patch only for positive weights.
+            if !w.is_finite() || *w <= 0.0 {
+                return None;
+            }
+            let w = Ivl::from(*w);
+            let p = Vec3::new(Ivl::from(*x) / w, Ivl::from(*y) / w, Ivl::from(*z) / w);
+            let [b1, b2, b3] = self.local(p, 0.0);
+            out = Some(match out {
+                None => [b1, b2, b3],
+                Some([a1, a2, a3]) => [a1.hull(b1), a2.hull(b2), a3.hull(b3)],
+            });
+        }
+        let grow = up(r * (1.0 + 2.0 * self.eta));
+        let out = out?.map(|c| c + Ivl::new(-grow, grow));
+        out.iter()
+            .all(|c| c.lo.is_finite() && c.hi.is_finite())
+            .then_some(out)
+    }
+
     /// The gradient of `f_used` over the box `x` in space, `M^T grad f0`, enclosed.
     #[must_use]
     pub fn grad(&self, x: Vec3<Ivl>) -> Vec3<Ivl> {
@@ -297,14 +334,29 @@ impl Implicit {
     /// gradient of `f0` in interval arithmetic over the box's local coordinates, widened by
     /// [`Self::shift`], times `1 + 2 eta` (the norm of `M^T`) for the upper bound and
     /// divided by it for the lower. `None` when not finite.
-    pub(crate) fn gradient(&self, b: &Extent3d) -> Option<(f64, f64)> {
+    ///
+    /// `hull`, when given, is another enclosure of the same points in local coordinates
+    /// ([`Self::local_hull`]); the bounds are taken over the two boxes' common part, which
+    /// does not depend on how the points are turned against the world's axes.
+    pub(crate) fn gradient(&self, b: &Extent3d, hull: Option<[Ivl; 3]>) -> Option<(f64, f64)> {
         let x = Vec3::new(
             Ivl::new(b.x_min(), b.x_max()),
             Ivl::new(b.y_min(), b.y_max()),
             Ivl::new(b.z_min(), b.z_max()),
         );
         let widen = self.shift(self.reach(b));
-        let grad = self.local_gradient(self.local(x, widen));
+        let mut y = self.local(x, widen);
+        if let Some(h) = hull {
+            let pad = Ivl::new(-widen, widen);
+            let met = |a: Ivl, c: Ivl| {
+                let c = c + pad;
+                let (lo, hi) = (a.lo.max(c.lo), a.hi.min(c.hi));
+                if lo <= hi { Ivl::new(lo, hi) } else { a }
+            };
+            let ([a1, a2, a3], [h1, h2, h3]) = (y, h);
+            y = [met(a1, h1), met(a2, h2), met(a3, h3)];
+        }
+        let grad = self.local_gradient(y);
         let n = grad.norm();
         if !n.is_finite() {
             return None;

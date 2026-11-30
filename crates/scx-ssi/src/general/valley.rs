@@ -59,7 +59,7 @@ use scx_surface::Surface;
 
 use super::field::{bounds, signed_past};
 use super::implicit::Implicit;
-use super::net::up;
+use super::net::{Net, up};
 use super::zeros::{
     Chain, Open, at_first, casteljau_err, column, eval1, lerp, range, strict_sign, transpose,
 };
@@ -103,8 +103,6 @@ pub(super) struct Floor {
 pub(super) struct Margins<'a> {
     pub(super) form: &'a Implicit,
     pub(super) ns: &'a Surface,
-    /// The net's distance from the surface.
-    pub(super) delta: f64,
     /// `|g| <= coincident W^k` is within the tolerance (over the piece).
     pub(super) coincident: f64,
     /// `|g| > exact W^k` holds no exact zero (over the piece).
@@ -166,8 +164,8 @@ pub(super) fn piece(
         stop.check()?;
         // The square's own bounds, else the piece's.
         let (coincident, exact) = q_uv(uv, &q)
-            .and_then(|r| m.ns.box_over(r))
-            .and_then(|b| bounds(m.form, &b, m.delta, m.tol))
+            .and_then(|r| Some((m.ns.box_over(r)?, Net::of(m.ns, &r)?)))
+            .and_then(|(b, net)| bounds(m.form, &b, &net, m.tol))
             .map_or((m.coincident, m.exact), |b| (b.coincident, b.exact));
         if signed_past(&q.g, &q.wk, exact) {
             continue;

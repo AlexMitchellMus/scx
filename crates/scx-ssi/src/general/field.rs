@@ -214,8 +214,12 @@ pub(super) struct Bounds {
     pub(super) exact: f64,
 }
 
-/// The bounds over a piece with box `bbox` of a net with distance `delta` (module docs).
-pub(super) fn bounds(form: &Implicit, bbox: &Extent3d, delta: f64, tol: f64) -> Option<Bounds> {
+/// The bounds over a piece with box `bbox` of `net` (module docs). The gradient's bounds are
+/// over the piece's box met with its control hull in the form's frame
+/// ([`Implicit::local_hull`]), so a piece turned against the world's axes is bounded as
+/// tightly as one along them (74 §85.3).
+pub(super) fn bounds(form: &Implicit, bbox: &Extent3d, net: &Net, tol: f64) -> Option<Bounds> {
+    let delta = net.delta;
     let pre = up(tol + delta);
     let wide = grow(bbox, 4.0 * pre)?;
     let shift = form.shift(form.reach(&wide));
@@ -223,7 +227,8 @@ pub(super) fn bounds(form: &Implicit, bbox: &Extent3d, delta: f64, tol: f64) -> 
         return None;
     }
     let d = up(pre + shift);
-    let (l, m) = form.gradient(&wide)?;
+    let hull = form.local_hull(net, up(4.0 * pre + delta));
+    let (l, m) = form.gradient(&wide, hull)?;
     let margin = (Ivl::from(tol) - Ivl::from(shift) - Ivl::from(delta)).lo;
     Some(Bounds {
         drop: up(l * d),
@@ -249,7 +254,7 @@ pub(crate) fn apart(
         let net = Net::of(s, uv)?;
         let g = form.field(&net)?;
         let wk = net.weight_power(form.degree())?;
-        let b = bounds(form, bbox, net.delta, tol)?;
+        let b = bounds(form, bbox, &net, tol)?;
         Some(signed_past(&g, &wk, b.drop))
     };
     proved().unwrap_or(false)
@@ -1960,7 +1965,7 @@ pub(crate) fn trace(
         let net = Net::of(ns, &uv).ok_or_else(refuse)?;
         let g = form.field(&net).ok_or_else(refuse)?;
         let wk = net.weight_power(form.degree()).ok_or_else(refuse)?;
-        let b = bounds(&form, &bbox, net.delta, tol).ok_or_else(refuse)?;
+        let b = bounds(&form, &bbox, &net, tol).ok_or_else(refuse)?;
         let piece = FieldRules {
             ns,
             fs,
@@ -2002,7 +2007,6 @@ pub(crate) fn trace(
                 let margins = Margins {
                     form: &form,
                     ns,
-                    delta: net.delta,
                     coincident: piece.b.coincident,
                     exact: piece.b.exact,
                     tol,
@@ -2024,7 +2028,6 @@ pub(crate) fn trace(
             let margins = Margins {
                 form: &form,
                 ns,
-                delta: net.delta,
                 coincident: piece.b.coincident,
                 exact: piece.b.exact,
                 tol,

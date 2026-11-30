@@ -474,7 +474,6 @@ const KNOWN: &[(&str, &str, &str)] = &[
     ("loosespan", "rigid-motion", "difference torus/boxB"),
     ("loosespan", "rigid-motion", "intersection boxB/torus"),
     ("loosespan", "rigid-motion", "union boxB/torus"),
-    ("piece", "partition", "boxA/cone"),
     ("uvundecided", "absorption-intersection", "boxB/torus"),
     ("uvundecided", "absorption-intersection", "sphere/abut"),
     ("uvundecided", "distributivity", "boxA/boxB/cyl"),
@@ -1417,12 +1416,6 @@ fn known_loops() {
 #[ignore = "BO10b: Defect(LooseSpan) on a torus against a box moved (rigid motion)"]
 fn known_loosespan() {
     run_cause("loosespan");
-}
-
-#[test]
-#[ignore = "BO10b: Defect(Piece) in (box - cone) u (box n cone)"]
-fn known_piece() {
-    run_cause("piece");
 }
 
 #[test]
