@@ -642,16 +642,19 @@ fn mirror_shells_have_opposite_signs() {
     assert!(pairs > 30, "{pairs} pairs");
 }
 
-/// CK2's saving, in budget units: the contract proves the torus on half the work
-/// `scx_mass::outward` spends, which is exhausted on that budget.
+/// CK2's saving, in budget units: the contract certifies each mirror pair of shells once, so
+/// it proves the torus on less than the work `scx_mass::outward` spends (2,088 units against
+/// 2,304), which is exhausted on that budget. Half before 74 CF7b: the contract now refines
+/// its one certificate past the sign until it is firm, so a later scoped check can start
+/// from it.
 #[test]
-fn the_contract_spends_half_the_work() {
+fn the_contract_spends_less_than_outward() {
     let b = torus(&frames()[0], mm(3.0), mm(1.0), &Document::default())
         .unwrap()
         .body;
     let mut full = Budget::unlimited();
     outward(&b, &mut Scratch::new(), &mut full, &Stop::new()).unwrap();
-    let half = full.used().div_ceil(2);
+    let half = (full.used() * 19).div_ceil(20);
     let got = check_with(&b, &Settings::new().with_budget(half), &Stop::new());
     assert!(got.is_ok(), "{got:?}");
     let mut budget = Budget::new(half);
