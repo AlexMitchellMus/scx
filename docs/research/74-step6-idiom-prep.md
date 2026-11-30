@@ -13463,3 +13463,64 @@ Sources: Steiner/Hadwiger (mixed volumes) for the truth; Rossignac and Requicha 
 **Tests** (`tests/offset_section.rs`): cone grown round to Steiner V and A, the check, equal bytes on a rerun, lineage 2 faces + 1 edge tube + 1 vertex ball; a cone asked alone keeps `Apex`; a puck shrunk past its rounds gives the closed-form cylinder by both joins. Whole scx-offset suite 118 passed. Difftest does not compare scx-offset (no run needed).
 
 Open: outward offsets of prisms and blind holes past their round need rim tubes or dimples (not a turned section; a Boolean of sweeps or a 3D region route); the torus past its hole and the cone boss past its fillet need the spindle torus in `revolve`; Extend outward on a section needs a certificate; flanged-drum and grooved-drum (`TopologyChanges`, CO20) would build by this route if it were tried there.
+
+## 99. CO20 / CO19b as built (11-30)
+
+**What landed.** Three small changes let the §97 meridian-section route settle more of the bbench offset refusals. Nothing else in the offset changed.
+1. `join.rs`: the section route is now tried after any refusal that the face-by-face offset makes itself. Before, it ran only after `Collapses` or `Apex`. The new trigger (`sectioned`) also covers `TopologyChanges`, `Unsupported` and `Round`, local `Refused` and `Unsupported` causes, `NoSolid`, and a face cause other than a stop. It still excludes the input's own errors (a face not asked rightly, another document), stops, the budget and defects, which a second route would only hide. `by_section` itself still needs every face asked with one distance and the body certified as one turned section, so every other body keeps its first refusal unchanged.
+2. `regions.rs`:
+   - The round join's dilate or erode step is now `round()`. It skips the clip to the half-plane when every region already lies at `x >= -zone` (`right_of_axis`, a lower bound from each segment's whole circle).
+   - Outward, when the whole section's union is undecided (two halves grown to touch at the axis), the route retries with the right half alone. This is exact: for a point in the half-plane, its nearest point of the body lies in the same half-plane. Erosion still uses the whole section, since the axis is not a boundary.
+3. `scx-make::revolve`: an arc whose circle crosses the axis outside the arc (a spindle torus's outer arc) used to be refused `SpindleTorus`. It is now the exact procedural revolution of the arc, written as an ellipse arc with both semi-axes equal to its radius, by the same `Kind::Ellipse` path the turned ellipses use (one rational quadratic generator, so the surface is the turned circle itself). `SpindleTorus` stays for a whole circle.
+4. `scx-surface::enclose`: a procedural surface's box over a uv range in a periodic direction is now taken over that range moved into the period the net covers. A range spanning a period becomes the whole period; a range across the seam becomes the two pieces' boxes, each end rounded outward. Before, a face whose seam pcurve sat at `u = -2e-16` fell to the definition's interval form. Over a NURBS generator's spans that form is not finite, so `scx_mass` refused `NoBox` on the spindle face.
+
+**Decisions (proposed rulings).**
+- *Broaden the trigger, not a list of causes.* For: one rule ("our own refusal, not the input's"), and the route proves its own result (mirror certificate, one piece, `revolve`). Against: the route now runs on refusals it rarely settles. Adversarial: is the extra cost on failing cases real? Measured below at 17 µs in all over 21 extra entries, each refused by `revolved()` or by the asks check before any planar work. Could the route hide a wrong body? No: it is exact by construction, and the first refusal is returned whenever it does not prove its result.
+- *Right half on an undecided outward union.* For: exact, as argued above, and it settles a tangency at the axis that the planar Boolean cannot decide. Against: a second planar pass on such failures. Adversarial: a section whose right half alone is not the body's meridian half? `right` is the certified mirror half, clipped from the whole section, so it is exactly that half.
+- *Spindle arc as an ellipse-kind revolution*, not a new `Torus { spindle }` kind:
+  - For: the turned conic is already exact and certified (net plus bound), and `touches_axis` still refuses an arc that meets the axis anywhere but at its ends.
+  - Against: the face is procedural rather than an analytic torus, so analytic consumers (SSI closed forms) treat it as general.
+  - Adversarial: the poles at the axis. The arc meets the axis only at its ends, which `revolve` already handles for the turned ellipses and spheres (pole vertices). Both new revolve tests check the mass truths and the topology.
+- *Wrap periodic ranges in the procedural box.* For: the image over a range moved by whole periods is the same set, so the box stays certified (ends kept exact when the shift is exact by an error-free product and sum, else rounded outward, so a range ending on a knot takes no neighbouring span; the shifted lower end clamped to the base only where it is mathematically at or above it). Against: it touches compared code (`scx-surface`). Adversarial: `boxes_and_hulls_hold_the_definition` (boxes past a turn, sampled points inside) still passes, and the difftest groups were run (below).
+
+Sources: Serra 1982 (morphology: dilation, erosion and their restriction to a half-plane for a body of revolution); Rossignac and Requicha 1986 (offsets as Booleans); Steiner and Pappus for the truths; Piegl and Tiller for the rational quadratic circle arc. The pin was read as a lesson only: it refuses all these cases. No kernel code read.
+
+**Counts (bbench `--no-pin`, built / refused / wrong).**
+
+| group | before | after |
+|---|---|---|
+| offset | 35 / 25 / 0 | 41 / 19 / 0 |
+| shell | 48 / 3 / 0 | 48 / 3 / 0 |
+| thicken | 16 / 8 / 0 | 16 / 8 / 0 |
+
+Newly built:
+- CO20: `flanged-drum-shrunk`, `grooved-drum-grown`, `torus-grown-to-its-hole` (horn torus).
+- CO19b: `torus-grown-past-its-hole`, `filleted-cone-boss-grown-past-its-fillet`, `-twice-its-fillet` (spindle revolve, with the right-half retry for the second).
+
+**Work on existing paths** (throwaway eprintln counters over bbench offset+shell+thicken, not committed):
+- Section route entries:
+  - Under the old trigger: 35 (23 built, 88.8 ms; 12 refused, 5 µs).
+  - Added by the broader trigger: 24 (3 built, 12.0 ms; 21 refused, 17 µs).
+- Right-half retries: 2 (both built).
+- Clips skipped: 1.
+- Procedural boxes wrapped: 11, each one net box per piece where the interval form ran or failed before.
+- No work is added on any path that built before.
+
+**Tests.**
+- `scx-offset/tests/offset_section.rs` gains four tests, each checking V, A and class Solid against hand closed forms (Pappus, with the arcs' integrals done in closed form):
+  - `a_flanged_drum_shrunk_drops_its_thin_flange`: the flange goes, leaving a bump bounded by unit circles about the concave corners.
+  - `a_grooved_drum_grown_fills_its_thin_groove`: the rims round, leaving a notch about the mouth's corners.
+  - `a_torus_grown_to_its_hole_is_a_horn_torus`: V = 2π²Rr², A = 4π²Rr.
+  - `a_torus_grown_past_its_hole_is_a_spindle_apple`.
+- `scx-make/tests/revolve.rs`:
+  - **Replaced on purpose:** `an_arc_whose_circle_crosses_the_axis_outside_it_is_unsupported`. It proved that the spindle arc was refused `SpindleTorus`, which this change retires for arcs.
+  - In its place, `an_arc_whose_circle_crosses_the_axis_outside_it_sweeps_its_revolution` checks the same profile against Pappus V and A over every turn and both frames, with the walls' kinds and the closed-solid check.
+  - New: `a_disc_over_the_axis_clipped_to_it_sweeps_a_spindle_apple` (poles on the axis, closed-form V and A).
+- `scx-surface` (`procedural.rs`): `a_revolution_box_past_its_seam_is_the_turns`. The box over a range a rounding past the seam equals the turn's box, and a range across the seam equals the union of its two pieces' boxes.
+
+**Still refused, by name (Open).**
+- `slant-cut-cylinder-grown-by-one-and-a-half` and `-by-two`: these build, but the canal blend's net is unproven (`NetProof::Unproven { bound: inf, ended: Floor }`), so `scx_mass` refuses `NoBox`. This is the blend's certificate (scx-blend), not the offset. `-by-four` and `-past-its-ellipse-curvature`: `Round/Plan/Trace`, where the blend trace stalls once the ball's radius passes the ellipse's least radius of curvature (b²/a ≈ 2.12). Both need blend work.
+- Elliptic cylinders (3), `Local/Unsupported/Replace/Section` (`Untraced`): the four NURBS quarters meet tangentially, so their offsets touch tangentially along the shared edge, and the general SSI refuses a contact of order 2 by name. A later route: at a G1 edge, the new edge is the old one moved along the common normal, with no section needed.
+- `oblate-spheroid-grown` (and the shell spheroids), `Unsupported/Kind`: the section route has no band about an ellipse (its parallel curve is not a conic). A procedural `Offset` of the revolution has no normal at its poles. A later route could be a certified parallel-curve generator.
+- CO19b remainder, 8 `Collapses`: `blind-bored-block`, `drilled-plate` ×2, `wide-hole-plate`, `pocketed-block`, `recessed-plate`, `windowed-plate` and `l-block-rounded-inside`, each grown past a hole, pocket or round. Their truths carry dimples about the hole axes, or rounds that are not one turned section, so they need a 3D route (moved faces with edge tubes and vertex balls as a Boolean, or a local section about each hole's axis). They are not settled here.
+- `dumbbell-split`: it would leave two bodies, which the single-piece rule refuses.
