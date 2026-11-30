@@ -11333,3 +11333,55 @@ CO1: the corpus runner is an example of `scx-bench`: it scores each manifest STE
 - Unit pairs and revision pairs are not scored (§7.3); the smoke column is the only cross-reader signal.
 - `--jobs` (the run is sequential so that times are comparable); the gate's wall limit is a flag, not a ruling.
 - The `AtAllowance` undecided kind is counted but fails check (decision 4).
+
+## 70. CF6 as built (11-30)
+
+Sources: 74 §3.4; the TP-brep-a sort of the pin's validation tests (81, §3.4 notes); `scx_brep::content`
+(`same_content`, `content_hash`). No pin code read: this is a property of our own `check`.
+
+### 70.1 What was left
+
+Most of §3.4's port list was already in: `a_repeated_check_leaves_the_body_as_it_was`
+(`tests/structure.rs`), the `offset_edge_curve_fails_test_13` case and the wide vertex (`tests/gaps.rs`),
+the one-defect δ rows (gaps, faces_cross, radial_order, structure), and the pin rows TP-brep-a sorted
+(`tangent_sections` and `face34_*` are D there, the horn torus `issue_1515` is not portable). The one
+item missing was the bit compare over the testkit recipes. CF6 adds it. The pin has no test that this
+replaces and none is removed or weakened.
+
+### 70.2 `crates/scx-check/tests/never_writes.rs` (5 tests)
+
+Each body is built twice by the same constructor. One twin is checked twice under each of `Import`,
+`Stitched` and `Full`; the other is never touched. Then the two are compared by `Brep::same_content`
+(every record by its bits, ids included), by `content_hash`, and the findings of the two runs are equal.
+A clone would share records with the original (`same_content` shortcuts shared records), so the twin is
+rebuilt rather than cloned. Bodies:
+
+- every valid generator (`Kind::ALL`, 13) at seeds 0 and 1, sizes 1 and 3 (52 bodies);
+- every generator's loose variant at offsets 1e-9 and 1e-6 (26);
+- `corner_touch` (a pinched vertex), both forms;
+- a block with one edge moved off its face by 1e-3, 1e-6 and 1e-9, so the checked body has a finding (the
+  test also asserts the 1e-3 case has one);
+- every part of every step-4 recipe that the constructors build (`made::part` over `recipe::all`, more
+  than 20 parts, refused or unsupported shapes skipped).
+
+### 70.3 Decision: what "bit for bit" means
+
+For: `same_content` is the library's own decision of sameness, to the bit. Against: it ignores lazy
+caches. The debug form lists those too, and it does change under `Full`: `Full` reads a face's boundary
+and fills its `OnceLock` boundary cache (uv box and tree), a derived memo, not content. Adversarial: is
+that a write? It is a deterministic memo of a pure function of the records, filled on first read like the
+hash cells, and the records, the hash and every answer are unchanged; `Import` and `Stitched` fill
+nothing, and the test asserts the debug form is identical across those two. Proposed ruling: the "never
+writes" contract is content-equal, with memo cells allowed.
+
+### 70.4 Work and checks
+
+No library code touched; nothing added to any path. Test run: 5 of 5 pass in 0.5 s. `cargo fmt -p scx-check`
+clean; `cargo clippy -p scx-check --all-targets -- -D warnings` clean; `cargo xtask lint` passed.
+
+### 70.5 Open
+
+- Booleans' multi-part results are not built here (scx-check does not depend on scx-boolean); the Boolean
+  crate's own recipe tests cover `check` on results.
+- The pin's `tangent_sections` real-face case (a box face 5e-6 inside a radius-1 cylinder, #18639) still has no
+  scx test on real faces (81 open item).
