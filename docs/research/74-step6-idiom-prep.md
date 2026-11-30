@@ -13907,13 +13907,15 @@ The default `loft` pairs vertex with vertex at least cost (MK9 `align`). Each ev
 
 The scx-local move, extend, replace, draft and delete tests pass (90). The difftest group `t_local` (which runs `move_faces` against the pin) passes, 2 of 2.
 
-**Added work on existing paths.** One `Region::new` per touched plane face, after every replacement (move, replace, draft). Medians of 40 release runs of `move_faces` on the main box, with and without the guard:
-- two hole walls of one plate: 68.9 → 78.3 µs;
-- the top of that plate: 70.3 → 83.2 µs (5 plane faces checked);
-- 16 hole walls of an 8-pair plate: 509.4 → 521.2 µs;
-- its top: 322.8 → 333.8 µs.
+**Added work on existing paths.** After every replacement (move, replace, draft), each touched plane face's loops are read in plane coordinates. A face with one loop is passed. For a face with several, loop boxes are tested first: if each hole's box (grown by 8 resolutions) meets no other hole's box and no outer segment's box, and a ray cast puts a point of the hole inside an outer loop of lines, the face is passed. Only otherwise does `Region::new` run, so the refusal is unchanged. A loop crossing itself is not looked for, as on a face of one loop.
 
-That is about 10 µs per move, or 2–4 % on the larger bodies. It is not reported as work, because no intersections are added.
+The first build ran `Region::new` on every touched plane face, about 10 µs per move (two hole walls of one plate 68.9 → 78.3 µs median, 14 %; 2–4 % on larger bodies). After the box test, timing `loops_hold` in-process on the same four moves (release, median of 40) gives:
+- two hole walls of one plate (4 faces): 0.50 µs of a 71.5 µs move;
+- the top of that plate (7 faces): 0.49 µs of 70.6 µs;
+- 16 hole walls of an 8-pair plate (18 faces): 2.9 µs of 511.8 µs;
+- its top (21 faces): 1.6 µs of 325.8 µs.
+
+That is under 1 % on each; in all four, the exact check does not run. Whole-move A/B medians on the loaded box varied by more than this. It is not reported as work, because no intersections are added.
 
 **Open.**
 - A general face-face guard for crossing loops on curved faces and for overlapping floors.

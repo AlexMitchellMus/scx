@@ -73,7 +73,7 @@ use scx_ssi::general::{self, OnSurface};
 use scx_surface::{Closed, CurveSurfaceHit, Surface, SurfaceError, extend, intersect_curve};
 
 use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
-use crate::loops::plane_loops;
+use crate::loops::{loops_apart, plane_loops};
 
 /// Nothing is skipped by a replacement: the type of the cause of its skipped items.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -364,16 +364,21 @@ pub(crate) fn replace_open(
     ))
 }
 
+/// The resolutions by which [`loops_hold`] grows loop boxes before it lets them clear a face.
+const LOOP_BOX_PAD: f64 = 8.0;
+
 /// Each plane face among `faces` still bounds a region in `made`: no two of its loops'
 /// segments cross or touch, and no hole lies outside the outer loop or inside another hole.
-/// A face whose loops hold an edge other than a line or circle, or whose region the planar
-/// check leaves undecided, is not checked here.
+/// A face with one loop, one whose loops hold an edge other than a line or circle, or one
+/// whose region the planar check leaves undecided, is not checked here. Faces whose loop
+/// boxes stand apart ([`loops_apart`]) are cleared without the exact check.
 pub(crate) fn loops_hold(made: &Brep, faces: &BTreeSet<FaceId>) -> Result<(), LocalError> {
     for &f in faces {
         let Some(mut loops) = made.face(f).and_then(plane_loops) else {
             continue;
         };
-        if loops.is_empty() {
+        // One loop meets no other; boxes clear most faces of several before the exact check.
+        if loops.len() < 2 || loops_apart(&loops, LOOP_BOX_PAD * made.resolution().zone().mm()) {
             continue;
         }
         let outer = loops.remove(0);
