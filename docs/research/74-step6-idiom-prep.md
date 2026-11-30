@@ -11941,3 +11941,121 @@ Step 2 ran because step 1 passed. **A clean first sub-step, not the whole import
 Sources: brep-bench's SPEC.md and case files (MIT OR Apache-2.0), the pin's `bench` slice cases for the pin-side reuse, 74 §69 (CO1) for the manifest-and-cache pattern. No other kernel's code was read.
 
 Open: the teapot (held out, licence); Benchy (CC0, listed in the manifest, not fetched or built: it needs a STEP reader scored against the reference's mass, which is CO1's runner, not recipes); the per-group recipes above; the 24 unsettled cases need two agreeing kernels before they have a truth. No existing code path changed, so no before/after work counts.
+
+## 77. CO8 as built (11-30)
+
+`tangent/thin-lens` is two balls of radius 5 whose centres are 9.999999 apart, so they overlap by 1e-6. Under the default 1e-5 resolution, stage 4's analytic SSI reads the two spheres as tangent: their meridian circles meet within tolerance. It records one touch point and no section. Selection then finds no cell inside both balls, so the intersection came back as the **empty body**. It was not a body with faces around no volume. An empty answer is correct for `A - A`, for disjoint `A ∩ B` and for a cut that removes everything. Here it is wrong, because the true answer is a lens 1e-6 thick. That lens has volume π(4R + d)(2R − d)²/12 = 7.853981e-12 and area 4πR(R − d/2) = 3.141593e-5.
+
+### 77.1 What landed
+
+- **`BooleanRefusal::ThinnerThanResolution { faces }`** (name `thinner_than_resolution`) comes from `guard::thin_at_contacts`. `build` calls it once the faces are picked.
+  - It looks at each touch point and at the midpoint of each tangent section that stage 4 recorded.
+  - Along `a`'s face normal, `a`'s surface sits at 0 and `b`'s at `s`. Three cells are read: below both surfaces, between them, and above both.
+    - `a`'s part of each cell comes from the cells on the front and back of its face (`Labels::face_cells`, new).
+    - `b`'s part comes from which side of `b`'s face the cell is on (`material_back`).
+  - It refuses only when all three of these hold:
+    - The operation makes the middle cell solid.
+    - Both outer cells are void.
+    - No kept face bounds a solid cell of the middle cell's kind.
+  - That third condition tells apart two cases:
+    - A lost isolated solid, such as the lens of an intersection, is refused.
+    - A wall thinned to the resolution at a touch, such as a ball inside a box that stops 1e-6 short of a face, is the rest of a kept solid and passes.
+  - Two other cases also pass:
+    - A middle cell that is solid on one side as well (a union's neck, a subtraction's dimple).
+    - A void middle cell (a gap closed within the resolution).
+  - Taking the feet: the cells are first read for all four ways the surfaces could lie. If none of them loses a solid, it takes no feet. Otherwise it takes the two feet of the contact and the real `s`. If `|s|` is no more than rounding (`EPS_REL` × scale), the contact is truly tangent and passes.
+- **`BooleanDefect::NoVolume { region }`** (name `no_volume`) comes from `guard::encloses_volume`, which runs after `finish`.
+  - Each solid region's shells are checked with `scx_mass::net_volume_signed`.
+  - It is a defect if any shell's sign is `Zero` or undecided, or if the region's upper bound is no more than the cube of the resolution.
+  - An empty result (no faces) passes.
+  - A shell that scx-mass cannot read is passed unasked.
+  - It asks only about a region whose faces all come from operand faces that stage 4 found coincident over a patch with the other operand (`guard::near_faces`).
+- **A finer resolution builds the true lens.** Under a document resolution of 1e-7 or 1e-8, the SSI finds the crossing circle. The lens then builds with 2 faces, 1 edge and 1 vertex. Its volume and area match the closed forms to within 1.5e-9 relative.
+- **Tests:** `crates/scx-boolean/tests/thin_lens.rs`. These check against closed forms, never against pin output.
+  - At 1e-5 the intersection is refused, in both operand orders.
+  - The union and the subtraction still build. Their volume matches 2V_ball − V_lens and V_ball − V_lens to 1e-9, and the union's area to 1e-6.
+  - At 1e-7 and 1e-8 the true lens is built.
+  - Balls exactly tangent (d = 10) or 1e-6 apart intersect to the empty body, returned as Ok.
+  - `A - A` (the same body, and a copy) gives the empty body as Ok. So do disjoint `A ∩ B` and a cut by a tool that holds the whole part.
+  - `A ∪ copy` gives V = 1000. This is the one case where the volume guard asks.
+  - A ball inside a box, 1e-6 short of a face or 1e-6 past it, subtracted from the box: V_box − V_ball (+ the cap past the face) to 1e-9.
+
+### 77.2 Decisions (proposed coordinator ruling)
+
+**Refuse rather than build the lens at the default resolution.** For refusing: every edge of the lens is within 1e-6 of every other, so no body under a 1e-5 resolution can hold it. Its vertices and edges would be within coincidence, and `finish` refuses that. The caller can build it by choosing a finer document resolution, and the test shows that works. Against: a user who wants "something" gets an error. Adversarial check: could the empty body count as within tolerance? It is not. Every point of the lens is in both operands, and the empty body loses the whole solid. The coordinator's ruling is that only a true empty answer may be empty.
+
+**Check at contacts, not after the build.** For checking at contacts: the wrong result has no faces, so no check on the built body can see it. Only the contacts know that the surfaces cross. Against: it relies on stage 4 recording the touch. A near-tangency that stage 4 reads as clear would still empty silently.
+
+Adversarial checks:
+
+- Two balls 1e-6 apart, intersected: the middle cell is void, and the result is empty Ok.
+- A wall thinned at a touch (the box-and-ball test): the first version refused it, because it read only the three local cells. It now asks whether the middle cell's kind is kept elsewhere.
+- Two separate overlaps of the same kind, one thick and one thin at a touch: the kept thick one hides the lost thin one. This case is Open and named in the doc comment.
+
+**Ask the zero-volume guard only for all-coincident regions.** For this limit: a closed shell encloses no volume only where its faces lie within coincidence of each other over patches. A tangency along a curve or at a point bounds a cell of some volume, or a sliver that the contact check handles. Stage 4 records every such patch as a coincident pair. The cost decided it:
+
+- A first version asked whenever any coincident, touch or tangent contact was present. It cost 109,787 units over 30 of the 58 bench builds, against 87,460 for those Booleans.
+- A second version asked when every face came from any contact. It still cost 22,013 units over 5 builds.
+- The second version also raised difftest `t_slice`'s work baseline 26 to 212 times on the 11 point-contact recipes. Against the gate's 10% limit, that failed.
+- Against: it does not catch a zero-volume region from a stage 4 bug that recorded no coincident pair.
+
+### 77.3 Work counts (side-channel `eprintln`, not committed)
+
+| | before | after |
+|---|---|---|
+| bbench boolean, primitives, scale and tangent (58 `build` calls, release), units | 87,460 | 87,460 (+0) |
+| the same, wall time of the two guards | — | 0.03 ms and 0.3 ms in all (`encloses_volume` walks the solid regions' faces and asks none) |
+| difftest `t_slice` Boolean work baselines | — | pass (no rise over 10%) |
+| `thin_lens.rs` `A ∪ copy` (the one asking case), units | 1,056 | 2,220 (+1,164, 0.7 ms debug) |
+| `thin-lens` intersection at 1e-5 | built empty | refused after 2 foot points |
+
+### 77.4 bbench (scx; before → after)
+
+| group | built/refused/wrong before | after |
+|---|---|---|
+| boolean | 20/0/0 | 20/0/0 |
+| primitives | 6/0/0 | 6/0/0 |
+| scale | 5/3/0 | 5/3/0 |
+| tangent | 25/11/1 | 25/12/0 |
+
+The one change is `thin-lens`: it was wrong (dV = dA = 1.0) and is now refused as `thinner_than_resolution`.
+
+### 77.5 Checks, sources, Open
+
+- **Checks:** fmt, clippy on `scx-boolean` with `--all-targets -D warnings`, nextest `thin_lens` and the crate's lib tests, difftest `t_local` and `t_slice` (including its work gate), and xtask lint. The BO10 algebra laws were run at `SCX_ALGEBRA_SAMPLE=2`: `self_difference_is_empty`, `idempotence_of_union_and_intersection`, `absorption`, `partition_as_a_union` and `collars_in_both_operand_orders`. All five pass, so the "empty body excepted" cases still pass.
+- **Sources:**
+  - scx's stage 4 (`faceface`, the analytic coaxial SSI) and scx-mass's sign enclosure.
+  - Tolerant-modelling papers: Jackson, "Boundary representation modelling with local tolerances" (1995), and Segal, "Using tolerances to guarantee valid polyhedral modeling results" (1990). These were known from prior reading, not re-read; both treat a feature thinner than the tolerance as one a model cannot hold.
+  - The pin gets this case wrong the same way, so it served only as a counter-example.
+  - No other kernel's code was read.
+- **Open:**
+  - A near-tangency that stage 4 reads as clear (no touch) is not caught.
+  - `NoVolume` has no test that triggers it: no known path builds such a body. A unit test needs a hand-made degenerate body.
+  - A union of bodies that coincide face for face pays the sign enclosure (about the Boolean's own work again).
+  - Two overlaps of one kind, one thin at a touch and one kept elsewhere, are not caught.
+  - The name may sit close to CO7's thin-wall cause. The coordinator may want one name for both.
+
+## 78. CO9 as built (11-30): diagnosis and gap rule, not built
+
+`tangent/boxes-a-hair-apart-united`: box A is [0,10]×[0,6]×[0,4]. B matches it within 1e-8 to 1e-5 on every face:
+
+- x faces at −1e-7 and 10 + 1e-6.
+- y faces at 2e-7 and 6 − 1e-8.
+- z faces at −1e-5 and 4 + 5e-8.
+
+So all six face pairs are within coincidence. The bottom pair is exactly at the resolution.
+
+**Gap rule (proposed ruling): merged within tolerance, keeping the outer face of each coincident pair.** For merging: faces within the resolution are one face in our model; separate faces at that distance would put vertices within coincidence, which `finish` refuses. Keeping the outer face gives the box [−1e-7, 10 + 1e-6]×[0, 6]×[−1e-5, 4 + 5e-8]. Its volume is off from the truth (240.0006294) by 1.6e-7 relative and its area by 7e-8, inside the bench's 1e-6 grading. Keeping A's faces would be off by 2.6e-6, and both answers are inside the resolution. Against: "outer" depends on the operation (outer for a union, inner for an intersection) and needs the coincident-pair pick to know it. Adversarial check: separate lumps are impossible here, because the boxes overlap. For a true gap below the resolution, merging matches `thin_at_contacts`, which lets a void sliver close.
+
+**What was found:**
+
+1. **Fixed locally (not landed).** The first refusal (`near_without_boundary`) comes from `contact::ef`. The hit of B's edge 0 on A's face 2 (y = 0) has uv clamped onto the face's corner (`UvSide::Near`). Its 3D point is 1.00025e-5 from that corner, just beyond coincidence, so no boundary entity is near. The `Near` and `Clear` combination is therefore a hit beyond the face, not a defect. A local fix skips the hit when its point is farther than `reach` from `surface(uv)`.
+2. **The next failure, with that fix.** The Boolean then fails in the imprint walk on A's bottom face (`imprint_trace`), where B's bottom face is exactly 1e-5 away. Decisions made right at the resolution, rounded differently in different stages, split the edges that the walk joins.
+
+Neither step changes the outcome on its own, so neither landed, and compared code is untouched.
+
+Open:
+
+- Make each at-resolution coincidence decision once and share it across stages 2 to 5.
+- Add the outer-face pick for coincident pairs.
+- Then land the `ef` fix with the case's truth test.
