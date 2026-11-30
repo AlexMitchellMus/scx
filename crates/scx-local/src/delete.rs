@@ -83,6 +83,19 @@ pub enum NoClosure {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum DeleteRefusal {
+    /// A retained face crosses, or touches at a point, a surface the heal extends, inside the
+    /// patch's reach: the healed body would have the face through its own new face (or a
+    /// pinch where a point of it meets the new face). Named for the least such face.
+    PatchIntersectsFace {
+        /// The face the patch meets.
+        face: FaceId,
+    },
+    /// A retained face lies wholly inside the material the heal adds: the healed body would
+    /// swallow it. Named for the least such face.
+    PatchEnclosesFace {
+        /// The face the patch swallows.
+        face: FaceId,
+    },
     /// The faces' gap does not close by its neighbours alone.
     GapDoesNotClose {
         /// The deleted faces of the piece, ascending.
@@ -305,17 +318,23 @@ fn plan(work: &mut Work<'_, '_>, gone: &BTreeSet<FaceId>) -> Result<Plan, LocalE
             .collect();
         let patch = close(work, &faces, cycles, &mut plan)?;
         let mut hull = patch;
+        let mut gap: Option<Extent3d> = None;
         for &g in &faces {
             let b = body.face(g).ok_or_else(|| absent(g.into()))?;
-            hull = hull.union(b.bounding_box().ok_or(LocalDefect::NoBox)?);
+            let b = b.bounding_box().ok_or(LocalDefect::NoBox)?;
+            hull = hull.union(b);
+            gap = Some(gap.map_or(b, |x| x.union(b)));
         }
+        let gap = gap.ok_or(LocalDefect::NoBox)?;
         // Face boxes are grown by the zone, so two that only touch (an outer wall ending on
         // a neighbour's plane at the patch's height) overlap by twice it; a true overlap
         // under four zones (rounding room) is below the resolution.
         let touch = -4.0 * work.res.zone().mm();
-        let mut meets: Vec<FaceId> = body
-            .faces()
-            .filter(|f| !gone.contains(&f.id()) && !neighbours.contains(&f.id()))
+        let others = || {
+            body.faces()
+                .filter(|f| !gone.contains(&f.id()) && !neighbours.contains(&f.id()))
+        };
+        let mut meets: Vec<FaceId> = others()
             .filter(|f| {
                 f.bounding_box()
                     .is_none_or(|b| !b.are_disjoint(&hull, touch))
@@ -323,11 +342,157 @@ fn plan(work: &mut Work<'_, '_>, gone: &BTreeSet<FaceId>) -> Result<Plan, LocalE
             .map(scx_brep::Face::id)
             .collect();
         meets.sort_unstable();
+        // Faces whose boxes meet the hull at all (touching ones too): a face that crosses a
+        // surface the heal extends, or touches it at a point of the deleted faces' own box, is named.
+        let near: Vec<FaceId> = others()
+            .filter(|f| f.bounding_box().is_none_or(|b| !b.are_disjoint(&hull, 0.0)))
+            .map(scx_brep::Face::id)
+            .collect();
+        if !near.is_empty() {
+            let carriers = carriers(body, cycles, &faces)?;
+            if let Some(r) = patch_meets(work, &near, &meets, &carriers, &gap)? {
+                return Err(r.into());
+            }
+        }
         if !meets.is_empty() {
             return Err(DeleteUnsupported::MeetsOtherFaces { faces: meets }.into());
         }
     }
     Ok(plan)
+}
+
+/// A surface the heal extends, as a signed distance (outside positive), and the side of the
+/// deleted faces: the material the heal adds lies on that side.
+struct Carrier {
+    surface: Surface,
+    /// `-1.0` or `1.0`: the side the deleted faces' points lie on.
+    inside: f64,
+}
+
+impl Carrier {
+    /// Signed distance of `p` (plane along its normal, cylinder and sphere radially).
+    fn dist(&self, p: Point3) -> Option<f64> {
+        match &self.surface {
+            Surface::Plane(s) => {
+                let f = s.frame();
+                Some((p - f.origin()).dot(*f.z()))
+            }
+            Surface::Cylinder(s) => {
+                let f = s.frame();
+                let q = p - f.origin();
+                let z = *f.z();
+                let h = q.dot(z);
+                Some((q - z * h).length() - s.radius().mm())
+            }
+            Surface::Sphere(s) => Some((p - s.frame().origin()).length() - s.radius().mm()),
+            _ => None,
+        }
+    }
+}
+
+/// The plane, cylinder and sphere neighbours of a piece's cycles, each with the side its
+/// deleted faces lie on (taken at the deleted vertex farthest from it).
+fn carriers(
+    body: &Brep,
+    cycles: &[Vec<Bound>],
+    gone: &[FaceId],
+) -> Result<Vec<Carrier>, LocalError> {
+    let mut pts = Vec::new();
+    for &g in gone {
+        pts.extend(face_points(body, g)?);
+    }
+    let seen: BTreeSet<FaceId> = cycles.iter().flatten().map(|b| b.face).collect();
+    let mut out = Vec::new();
+    for f in seen {
+        let face = body.face(f).ok_or_else(|| absent(f.into()))?;
+        let c = Carrier {
+            surface: face.surface().clone(),
+            inside: 1.0,
+        };
+        let far = pts
+            .iter()
+            .filter_map(|p| c.dist(*p))
+            .fold(0.0_f64, |m, d| if d.abs() > m.abs() { d } else { m });
+        if far != 0.0 && c.dist(Point3::ORIGIN).is_some() {
+            out.push(Carrier {
+                inside: far.signum(),
+                ..c
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// A retained face the heal's extended surfaces meet inside the patch's reach, if any (the
+/// least by id). Certificates only, from the face's own vertices and box: vertices strictly
+/// on both sides of a carrier, or one on it and inside the hull, mean the face meets the
+/// patch; a face whose box lies strictly on the material side of a carrier, with every
+/// vertex there, is swallowed. A face with no certificate is left to the box test.
+fn patch_meets(
+    work: &Work<'_, '_>,
+    near: &[FaceId],
+    meets: &[FaceId],
+    carriers: &[Carrier],
+    gap: &Extent3d,
+) -> Result<Option<DeleteRefusal>, LocalError> {
+    let body = work.body;
+    let tol = work.tol;
+    for &f in near {
+        let face = body.face(f).ok_or_else(|| absent(f.into()))?;
+        let pts = face_points(body, f)?;
+        let b = face.bounding_box().ok_or(LocalDefect::NoBox)?;
+        let wide = meets.binary_search(&f).is_ok();
+        for c in carriers {
+            let d: Vec<f64> = pts.iter().filter_map(|p| c.dist(*p)).collect();
+            let on_in_hull = pts.iter().zip(&d).any(|(p, d)| {
+                d.abs() <= tol && !Extent3d::hull([*p, *p]).is_none_or(|e| e.are_disjoint(gap, 0.0))
+            });
+            let both = d.iter().any(|&x| x > tol) && d.iter().any(|&x| x < -tol);
+            if on_in_hull || (wide && both) {
+                return Ok(Some(DeleteRefusal::PatchIntersectsFace { face: f }));
+            }
+            // Wholly on the material side: every corner of the box (the farthest point of a
+            // convex distance), and every vertex, strictly inside.
+            let side = c.inside;
+            let corners = box_corners(&b);
+            let inner = !d.is_empty()
+                && d.iter().all(|&x| x * side > tol)
+                && corners
+                    .iter()
+                    .all(|p| c.dist(*p).is_some_and(|x| x * side > tol));
+            if inner && c.inside < 0.0 {
+                return Ok(Some(DeleteRefusal::PatchEnclosesFace { face: f }));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// The points of a face's vertices.
+fn face_points(body: &Brep, f: FaceId) -> Result<Vec<Point3>, LocalError> {
+    let face = body.face(f).ok_or_else(|| absent(f.into()))?;
+    let mut out = Vec::new();
+    for u in face.uses() {
+        let e = u.record().edge;
+        let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
+        for v in edge.ends() {
+            out.push(body.vertex(v).ok_or_else(|| absent(v.into()))?.point());
+        }
+    }
+    Ok(out)
+}
+
+/// The eight corners of a box.
+fn box_corners(b: &Extent3d) -> Vec<Point3> {
+    let mut v = Vec::with_capacity(8);
+    for i in [b.x_min(), b.x_max()] {
+        for j in [b.y_min(), b.y_max()] {
+            for k in [b.z_min(), b.z_max()] {
+                v.push(Point3::new(i, j, k));
+            }
+        }
+    }
+    v
 }
 
 /// The neighbours' uses of gap edges, by neighbour, loop and position.
