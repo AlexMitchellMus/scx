@@ -3676,3 +3676,122 @@ drill needs scx-boolean and the filleted boss needs an smb reader (the same two 
 the rest of the topology G rows: `brep/p1`-`p10` (about 130), `local_operation` (37), `face/*` (50),
 `edgeuse/*` (31), `edge.rs` (11), `topology.rs`, `brep_data*`, `database_io`, `part_file`, `shell`, `stamped`,
 `proto_topology`, `topology_traverser`, and the `solidcore-step/topology_tests.rs` rows (90, TP-step).
+
+## 21. TP-surface-c as built (11-30)
+
+**Slice.** The third TP-surface task, the remaining `surface/` rows after §9 and §14. This sitting
+takes one clean sub-slice, "-a": the G rows of nine pin files, 117 rows: `surface/surface/{assert_valid,
+approximate, fold_certificate, exact_pieces, p1, p4, p6, p11}.rs` and `surface/curve_bounded_surface.rs`.
+Each pin test body was read, with the scx test or code it was set against. The rest of
+`surface/surface/*` and group 5 stay G (see Open).
+
+**Counts (MEASURED from the TSV).**
+
+| class | before | after |
+|---|---|---|
+| G | 117 | 0 |
+| C-truth | 0 | 13 |
+| P | 0 | 18 |
+| D | 0 | 37 |
+| N | 0 | 49 |
+
+By file (rows, then P / C-truth / D / N): `assert_valid` 44 (4 / 5 / 7 / 28), `exact_pieces` 16 (8 / 1 / 6 / 1),
+`p1` 15 (0 / 1 / 9 / 5), `p11` 11 (3 / 3 / 4 / 1), `p6` 9 (0 / 0 / 5 / 4), `p4` 7 (2 / 0 / 3 / 2),
+`approximate` 7 (1 / 3 / 2 / 1), `curve_bounded_surface` 7 (0 / 0 / 0 / 7), `fold_certificate` 1 (D).
+(`exact_pieces` and `p1` had a few rows already sorted; only their G rows moved.)
+
+**Ports (16 tests, 4 files; none ignored).**
+- `scx-surface/tests/validity_truth.rs` (7): a cone 1e-6 degrees from flat, and one 5e-6 radians from a
+  cylinder, hold their closed form (radius `r + v tan a`, height `v`, unit normal square to both partials);
+  the limits of the cone (a right angle, zero, NaN) are refused by name; an extrusion with a one-valued `v`
+  range is refused as a range; a revolution of a generator 1e-12 long builds and lies on its circle; a
+  plane's normal is its frame's z and it bends nowhere; a curve on a surface is the surface at its pcurve at
+  any parameter speed (1e-3 to 1e3) and past the domain.
+- `scx-ssi/tests/seam_circles.rs` (3): a sphere cut by a plane across its seam twice, starting on it, or
+  away from it gives one turn of a circle of the closed-form radius, on both surfaces, with a continuous
+  pcurve that lifts back; `u` returns to its start, changes by exactly one period, or stays in `(0, 1/2)`.
+- `scx-surface/tests/lift_gap_curved.rs` (4): the same-parameter gap of a cubic bumped off a parabolic NURBS
+  strip is the bump's peak (`9/4 peak` at the control point, maximum `peak` at a third), at 0.9 and 1.15
+  of a tolerance and a million from the origin; the bracket tells inside from past.
+- `scx-surface/tests/approximate_exact.rs` (2): a bilinear patch is its own bicubic approximation in one
+  cell at rounding; a bicubic patch is reproduced within the aim, certified.
+
+Each asserts a closed form, a count, a refusal by cause or a certificate. No pin number is copied. All 16
+run in under 0.1 s each (the slowest, the bicubic, 0.06 s).
+
+**Where the rows went (main citations).**
+- *N, 49.*
+  - 22 `assert_valid` rows are the pin's NURBS surface health check: a collapsed row inside the domain
+    (`HasInternalPole`), a net that doubles back (control-net monotonicity, with its #2560 and #2683
+    rounding cases). scx has no check of a written NURBS net for either; `scx-nurbs-surface` refuses by
+    construction only and `scx-check` tests bodies. No plan row names it. It needs a task row or a D ruling.
+  - 15 rows of a curve-bounded surface (the five `assert_valid` reports, two `p1` rows, one `p11`, seven of
+    `curve_bounded_surface.rs`): not a kind in `scx-surface`; faces carry loops in `scx-brep`. Needs a row or a
+    D ruling.
+  - 4 rows of derived-surface definition sampling and a blend's net certificate: step 9 (BL).
+  - The rest: the spindle torus (04 11-28 MK4), knot removal (77 §11 Q4), analytic seam and iso curves (§9's
+    open API list), continuity of a NURBS at its knots, `GetDomainWithContinuity`, degeneracy and closure of
+    a written net (open since §14).
+- *D, 37.* Cache, memo and report machinery (01 §3, §11.1, §5; 62 §10): the validity report's levels and
+  keys, memo identity, status numbers and their replacement samples (the three `typed_surface_failures` rows
+  follow `p7.rs`'s); the offset of a procedural or NURBS surface is a `Definition::Offset` (04 11-29 PK2);
+  the pin's global point solve and solver plumbing (63 §4.2, SU4; 73 §2.2, R73); in-place curve trims
+  (01 §1.3); a plane's uv scale and an extrusion's origin (no such field in scx); the WR-99 boundary
+  retries of the 4D Newton solve.
+- *C-truth, 13.* Each row names the scx test and both bodies were read. Examples: a knot of multiplicity
+  `p + 1` (`surface.rs::surfaces_with_a_break_are_refused`); a negative radius, a flat half-angle, a window
+  past a pole (`truth.rs::construction_is_refused_with_kinds`, `to_nurbs_is_refused_with_kinds`); two
+  planes crossing or parallel (`plane_sections.rs::plane_plane`); the certified fit within every aim
+  (`approximate/tests.rs::a_sphere_is_within_every_aim`, `the_cap_ends_the_search_with_the_last_fit`); an
+  offset of a plane (`offset.rs::the_offsets_point_is_the_sources_plus_d_along_its_normal`).
+- *P, 18.* The ports above; a section split at a seam is a P with a stated DIVERGENCE (below).
+
+**Bugs and findings.**
+1. (Divergence, by design) the pin splits a plane's circle on a sphere at each crossing of the seam and gives
+   a circle starting on the seam as one piece; scx gives one turn whose pcurve runs on across the seam
+   (`local.rs::a_tilted_plane_across_a_cylinders_seam_...`). The three seam rows are P on the whole-turn tests.
+2. (Divergence) the pin's validity check reports a generator 1e-12 long as degenerate (`SmSurfOfRevolution`
+   test 15); scx builds the revolution, whose points lie on the circle. Judged valid on the closed form.
+3. (Observation, no fix) `pcurve_edge_gap` with `Aim::Width(1e-9)` on a strip and an edge a million away from
+   the origin did not finish in two minutes under a 50 million budget (killed by me); with `Aim::Width(1e-7)`
+   and 5 million it finishes at once and holds the peak to 1e-9. The aim is below what rounding at that
+   distance allows (one rounding is 1e-10, a width of 1e-9 is a few); the search should end `Floor` or
+   undecided, not spend the budget. Not reproduced as a test (it would take the budget to show). The
+   far-origin test uses the reachable width.
+4. (Observation) a bicubic patch that is exactly its bicubic approximation needed 7 fits (2.4 s at aim 1e-9)
+   to be certified, where a bilinear one needs 1: the interval enclosure of `F_uu - S_uu` over a box does
+   not cancel for a product expression. Not a bug; the port uses aim 1e-6 (0.06 s).
+
+**Work.** Library code did not change; no work is added.
+
+**Open (for -d and later).**
+- Not read here: `surface/surface/certified_line.rs` (56 rows) and `p10.rs` (12): the certified line-surface leaf
+  pass; the scx counterpart is `scx-ssi` (line against NURBS) and `nurbs_hits.rs`; the rows need a read against
+  those. `p2.rs` (39), `p3.rs` (17: the fold certificate and extension), `p5.rs` (12), `p7.rs` (23), `p8.rs`
+  (16), `exact_pieces.rs`' quadrant row, `p9.rs` (2: tessellation splits, TP-tess-mass).
+- Group 5: `step_seam` (16), `step_window` (22), volumes and `bend`/`twist`/`unbend` (12 + 10 + 10 + 8 + 6 + 5),
+  `procedural_blend` (12 + 8), `from_parameters` (10), `implicit` (3), `face_pair*` (4), `side` (7),
+  `normal_cone` (2), `srf_in_volume` (2), `plane/p2` (4), `torus` (1), `geom/grid`, and the kernel and ops
+  tests homed in `scx-surface`.
+- Task rows or D rulings wanted: the NURBS surface health check (22 rows); a curve-bounded surface kind (15);
+  the spindle torus (MK4); NURBS continuity at knots; closure of a written net.
+
+**Decisions (JUDGED, for review).**
+- The NURBS surface health check is N, not D.
+  - For: the pin's check is real geometry, a net that doubles back makes a self-intersecting surface, and
+    scx neither refuses nor reports it.
+  - Against: a surface that is built from a fit or an import is checked where it is used (the gap, the
+    check of a body), and a pole row inside a domain is found by the pcurve and projection code when it
+    matters.
+- A pin test that asserts a *refusal* where scx builds (the 1e-12 generator) is P with a divergence note.
+  Against: the row's assertion, a report, is not what scx's test asserts.
+- Cache and memo tests that also assert values (`continuities_are_a_function_of_the_surface`) go D with the
+  value rows kept as their own N row. Against: one test, two classes.
+
+**Spot-check (15 decisions re-read against both bodies; 1 revised).** `consistent_cone_at_89_999999`,
+`extrusion_without_extent`, `revolution_of_a_tiny_generator`, `sphere_domain_past_the_pole`,
+`a_lift_within_the_tolerance...`, `certified_lift_checks_supremum...`, `a_circle_across_the_seam_once...`,
+`a_lazy_uv_line_lifts...`, `two_perpendicular_planes...`, `a_target_distance_never_empties...`,
+`a_cones_seam_is_its_ruling...`, `wr726_every_row_checked_refuses...`, `create_offset_surface_dispatches_to_plane`,
+`degeneracy_and_periodicity` and `continuities_are_a_function_of_the_surface` were re-read; the last went from
+N to D (a memo test). The other 14 stood.
