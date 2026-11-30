@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! One face's area against its closed form (research 81 §13, TP-tess-mass): the faces of the
+//! One face's area against its closed form (research 81 §15, TP-tess-mass): the faces of the
 //! step-4 primitives at a far, tilted frame, among them a sphere with a round hole cut in it
 //! and a cone wall, each within the accuracy asked and each stated error covering its miss;
 //! the faces of one body add to the body's area; a face's area does not depend on where the

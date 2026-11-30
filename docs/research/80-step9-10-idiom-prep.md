@@ -2340,3 +2340,113 @@ No difftest: the pin exposes no comparable plan value.
 4. BL7a's double-root test (BL7a Q3) would settle the line-alone case.
 
 Checks: fmt; clippy on `scx-blend` (all targets, `-D warnings`), before and after the merge; `scx-blend`'s plan, trace and leave tests; `xtask lint`.
+
+## BL8b as built (11-30)
+
+BL8b is the blend face geometry: for each run of a planned chain, the round's surface, its two rails with their pcurves on the round and on the supports, and a rib at each end the plan settles. It adds `scx-blend`'s `geom` module, ported from `BL/fillet_geom/` (the surface from the blend definition, the end ribs, and the supports trimmed on the rails). It is a read of `&Brep` and a `Plan`, and returns typed values. Insertion into a `Draft` is BL8c's. Supports are analytic only: a NURBS support is BL8n's.
+
+**API** (all reads of `&Brep`):
+
+- `scx_blend::faces(&Brep, &Plan, chain: usize, tolerance: Length, &mut Budget, &Stop) -> Result<Vec<BlendFace>, GeomError>`: one face per run of the chain's trace, in run order.
+- `BlendFace`: `edge()`, `surface() -> &Surface`, `exact() -> Option<ExactRound>` (BL3's closed form, when the face is one), `proof() -> Option<NetProof>` (the net's certificate, when it is a net), `rails() -> &[FaceRail; 2]`, `ends() -> &[FaceEnd; 2]` (the edge's start, then its end).
+- `FaceRail`: `face()` (the support), `curve()` with `over()`, `on_blend() -> &Curve2` (on the round), `on_support() -> &Curve2`, `closed_form()` (whether `on_support` is `pcurve_of`'s closed form or the traced rail), `bound() -> Option<f64>` (the certified gap between `curve` and `on_support`'s lift: 0 for a closed form; the trace's bound, plus the net's for a net, otherwise).
+- `Rib`: `curve()`, `over()`, `on_blend()`, `on_face() -> Option<&Curve2>` (on the end face, for a cut).
+- `FaceEnd` (non-exhaustive): `Join { vertex, rib }` (the section the next face shares), `Cut { vertex, face, rib }` (the round cut by its end face), `Corner { vertex }` (BL9's or BL16's; no rib).
+- `GeomError` (non-exhaustive, `Copy`, names `geom_*`): `NoChain`, `NoTrace` (an `Off` chain), `Tolerance` (not positive), `Empty { edge }` (a rail of no length) (Refused); `NeedsFitter { face }` (names row BL8n), `RibNeedsGeneral { edge, face }` (names BL7n), `Net`, `Surface`, `Orient`, `Station`, `Pcurve` (each with its cause) (Unsupported); `Exhausted`, `Stopped`.
+- `scx-blend` gains `scx-nurbs-surface` as a dependency (for `ParamAxis` and the net's iso rows); the layer table allows it.
+
+**How it builds a face.**
+1. A support that `scx_ssi::general::Implicit::of` cannot read is `NeedsFitter`.
+2. Each rail runs from where it leaves (the middle of the leave's certified window), else the middle of the trace's boundary bracket, else the traced end.
+3. Each end is a `Join`, a `Cut` or a `Corner` (the module docs give the rule; decisions 4 and 5).
+4. **The exact path.** BL3 gives `ExactRound` (a cylinder about a line, a torus about a circle). Each rail is the spine moved rigidly through the traced foot at the middle of the rail's run: a line along a line, or a coaxial circle along a circle. It is accepted only if it lies within the trace's bound plus the tolerance of the traced rail at 9 stations. `pcurve_of` gives its pcurve on the round (a failure is an error) and on the support (a failure falls back to the traced rail).
+   - A join rib is the station's section: the arc from foot to foot about the centre for a circle, else the chord.
+   - A cut rib is the piece of `analytic::intersect(round, end face)` whose curve both rails' ends invert onto, within four tolerances plus the trace's bound. On a circle or ellipse it takes the short arc between them. Its pcurves on the round and on the end face come from `pcurve_of`.
+   - If BL3 has no closed form, or a rail fails its check, the face takes the net path.
+5. **The net path.** BL3's `to_nurbs` covers the union of both rails' runs. The net's `v` is flipped where its normal disagrees with support 0's, the same rule as scx-make's rolling face. Each rail is the boundary row (`v = vmin` or `vmax`, whichever is nearer that rail's foot) with the pcurve `v = const`; on the support it takes `pcurve_of`'s closed form where it holds, else the traced rail.
+   - A join rib is the net's `u` row at that `t`.
+   - A cut rib is the net's end row, accepted only where the end face is a plane and `pcurve_of` puts the row on it; anything else is `RibNeedsGeneral`.
+
+**Decisions.** Each was decided by analysis followed by an adversarial pass.
+
+1. **One call per chain, taking the `Plan`.**
+   - For: the end rules need the plan's corners and leaves, and a chain is the unit BL8c inserts.
+   - Against: a caller with a bare `Run` cannot use it. The run-level work is private and could be exposed if BL9 needs it.
+2. **Exact rails are built rigidly and checked against the trace; there is no new solve.**
+   - For: on an `ExactRound` the rail is a rigid copy of the spine, so a closed form with a 1e-9 lift is available without a fitter. The check against the traced rail catches a support whose rail is not that copy (the slanted end face, any future surprise) and sends it to the net path.
+   - Against: the check samples 9 stations and is not a proof. The closed form itself is exact, and the sample only guards the choice between the two paths.
+3. **A support pcurve is the closed form first, else the traced rail with its bound recorded.**
+   - For: the plane, cylinder and torus cases in the tests are all closed forms. Where none exists, the traced rail is BL6's certified curve, so its gap is known and goes in `bound()`.
+   - Against: a traced rail is a fitted curve on the support, not an exact one; BL8c must carry `bound()` into the edge's tolerance.
+4. **`Join` also covers a plain join where only one rail reports `Join`.** At the tangent line and arc, BL6 ends the wall rail at a `Boundary` on the smooth seam (BL8a decision 7). The plan's `Join(Plain)` decides that end.
+   - For: the section at the joint is shared, and the test shows both faces' ribs coincide within 1e-4 (the trace's bracket).
+   - Against: this accepts BL8a's open question 3 instead of settling it in BL6. If BL6 changes, this arm is dead code, not wrong.
+5. **A `Cut` needs both rails to leave onto one face. Where the plan left the run's leaves unsettled, the end face is read from the corner:** the one face that every unblended edge at the vertex bounds, other than the supports.
+   - For: the arc of the line and arc has its leaves `Unsettled` because of its seam at the start, not its end, so its far end would otherwise be a `Corner` although its end face is plain. The corner's other edges name that face exactly.
+   - Against: a run whose leaves were refused at its far end (a genuine graze) gets a cut there anyway. The SSI piece must still pass through both rails' ends within four tolerances plus the trace's bound, or the cut is `RibNeedsGeneral`.
+6. **Closed-form cuts only.** Anything the analytic intersector does not solve is `RibNeedsGeneral`, naming BL7n.
+   - For: the plan's analytic-now/NURBS-later split (04, research 80 ruling). The block, trapezoid and line-and-arc cuts are all closed forms (a circle, an ellipse, a meridian circle).
+   - Against: a torus cut by an oblique plane, or a net cut by a curved end face, is refused now.
+7. **A conic's cut takes the short arc between the rails' feet.**
+   - For: the rib lies between the rails on the round, which is under a half turn for a convex round of either section.
+   - Against: a round sweeping more than a half turn would need the long arc; no analytic support pair gives one.
+8. **A net's orientation follows scx-make's `rolling_face` rule** (the normal at one probe point agrees with support 0's).
+   - For: one rule across the crate family.
+   - Against: a single probe; a net folded on itself would fool it, but BL3 certifies the net first.
+
+**Deviations from the plan.**
+- The plan says "supports trimmed on the rails". BL8b returns each support's trimming curve (the rail with its pcurve) but trims no face: trimming is a `Draft` edit and belongs to BL8c.
+- Decision 5's corner reading is new; the plan expects `Cut` to come from `Leave` records only.
+
+**Tests** (`scx-blend/tests/geom.rs`, 7; every expectation from closed forms):
+- `a_block_edge_round_is_a_cylinder_about_the_offset_edge`:
+  - the surface is a `Cylinder`;
+  - both rails are lines at distance 1 from the axis `y = 1, z = 9`, one on the top `z = 10` and one on the wall `y = 0`, running from `x = 0` to `x = 10`;
+  - their support pcurves are closed-form `Line2`s with `bound() == 0`;
+  - every pcurve lifts within 1e-9;
+  - both ends are `Cut`s onto planes: quarter circles about the axis, meeting the rails' ends.
+- `a_cylinder_rim_round_is_a_torus`: the surface is a `Torus`; the rails are full circles at radius 4, `z = 4` and radius 5, `z = 3`, both 1 from the tube's centre circle; both ends are `Join`s whose sections coincide.
+- `a_slanted_end_face_cuts_the_cylinder_in_an_ellipse`: the trapezoid prism `(0,0),(10,0),(8,6),(2,6)`. Both cuts are `Ellipse`s, lying on the slanted wall and at 1 from the axis.
+- `a_tangent_line_and_arc_share_their_section_and_the_arc_is_a_torus`:
+  - a cylinder and then a torus about `(10, 5)`;
+  - the joint ribs coincide on the plane `x = 10`;
+  - the arc's far end is a meridian circle on `y = 5` (decisions 4 and 5).
+- `a_conic_round_is_the_certified_net_with_its_rails_on_the_faces`: `Section::Conic(ρ = 0.5)` on the block edge.
+  - `exact()` is `None` and `proof()` is `Certified` within the tolerance;
+  - the rails lie on the foot lines within 1e-4, with closed-form plane pcurves;
+  - the cut ribs are the net's end rows on `x = 0` and `x = 10`.
+- `a_nurbs_support_is_row_bl8n`: the block's top replaced by its NURBS image gives `NeedsFitter { face: top }`, whose message names BL8n.
+- `bad_reads_are_named`: `NoChain`, `Tolerance`, `Exhausted` and `Stopped`.
+
+No difftest: the pin's `fillet_geom` builds faces into its session body and exposes no comparable value from a plan.
+
+**Added work.**
+- **For existing callers: none.** `faces` is a new function that nothing calls yet. `plan`, `trace` and `leaves` are unchanged.
+- **The new call.** Measured on the BL8a bodies with a throwaway test (not committed), in release, 20 runs each, summed over every chain. BL8a's plan numbers are given for scale.
+
+| case | geom units | geom time | BL8a plan units | BL8a plan time |
+|---|---|---|---|---|
+| block edge | 7 | 0.01 ms | 162 | 6.3 ms |
+| block top, 4 edges | 20 | 0.02 ms | 695 | 24.4 ms |
+| line + arc | 14 | 0.15-0.30 ms | 425 | 29.7 ms |
+| cylinder rims | 14 | 0.33-0.63 ms | 2056 | 184 ms |
+| trapezoid (overflowing cap) | 6 | 0.01 ms | 216 | 7.6 ms |
+| block edge, conic ρ 0.5 (net path) | 38 | 32.4 ms | — | — |
+
+  The units undercount: `pcurve_of` and the analytic intersector take no budget, so only the run, rail and rib steps and BL3's net are charged. The time is the real measure. The exact path costs under 1% of the plan. The net path costs about as much as the plan, almost all of it BL3's `to_nurbs`. The ranges are two runs on a loaded machine.
+
+**Pin tests.**
+- **Ported (1, now P in 81's inventory):** `fillet_geom/p4.rs::uv_curve_on_plane_is_a_line`, as the block's rail pcurves on the planes being closed-form lines that lift within 1e-9.
+- **Not ported:**
+  - the `fillet_geom` session, pseudo-brep, trim-installation, executive and solver-lookup rows have no counterpart in a pure read; the trim rows go to BL8c;
+  - the corner, mate and int-fillet rows belong to BL9-BL15;
+  - the tangent-end-rib rows belong to BL13/BL18 (a smooth end);
+  - `fillet_intersector`'s skin-bound and span rows stay with BL3's net certification, which this row reuses without re-testing it.
+
+**Open questions.**
+1. General cuts: a torus cut by an oblique plane, or a net cut by a curved end face, is `RibNeedsGeneral` until BL7n's general intersector lands. Should BL8b then take any SSI piece through both rail ends?
+2. Should `Plan` carry its tolerance, so that `faces` cannot be called with a different one?
+3. Decision 4 accepts BL8a's open question 3 (BL6's boundary-at-the-seam). If BL6 learns to report the joined rail as a `Join`, this arm can go.
+4. Decision 5 reads the end face off the corner when leaves are unsettled. Should BL8a instead record leaves per end, so that one unsettled end does not empty the other?
+
+Checks: fmt; clippy on `scx-blend` (all targets, `-D warnings`), before and after the merge; `scx-blend`'s geom tests (7/7); `xtask lint`.

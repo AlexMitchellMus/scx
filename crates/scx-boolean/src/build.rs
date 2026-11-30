@@ -30,8 +30,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::pcurve::moved_by_periods;
 use scx_brep::{
-    Brep, Changes, Document, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceSide, LoopRecord,
-    PcurveWriteError, RegionId, ShellId, ShellRecord, UseGeom, UvSide, VertexId,
+    Brep, Changes, Document, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceRecord, FaceSide,
+    LoopRecord, Origin, PcurveWriteError, RegionId, ShellId, ShellRecord, UseGeom, UvSide,
+    VertexId,
 };
 use scx_curve::Curve;
 use scx_mass::Sign;
@@ -50,7 +51,7 @@ use crate::classify::{Classes, Joins, material_back};
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported};
 use crate::faceface::FaceFace;
 use crate::geom::{Operands, Side, recorded};
-use crate::imprint::{Imprint, loops_error, pole_use, ring, shoelace};
+use crate::imprint::{Imprint, contains, loops_error, pole_use, ring, shoelace};
 use crate::pinch;
 
 /// Two uses' middles closer than this in uv are one place: a cut, not a seam.
@@ -234,6 +235,9 @@ pub(crate) fn build(
     join_edges(ops, &mut m, doc)?;
     vertices(&mut m);
     stop.check()?;
+    // Before the shells, whose nesting reads a finished copy of the draft: a face's loops
+    // passing one vertex are one loop there already.
+    one_loop(&mut m, &mut kept)?;
     if cellular {
         let solid: BTreeMap<FaceId, [bool; 2]> = kept
             .iter()
@@ -244,7 +248,6 @@ pub(crate) fn build(
     } else {
         shells(ops, &mut m, &kept, &absorbed, doc, budget, stop)?;
     }
-    one_loop(&mut m)?;
     let (body, changes) = m.draft.finish(&doc).map_err(|_| defect())?;
     // A result that cannot be enclosed (a face or an edge with no box) is one its own
     // queries (classification, mass, the contract) cannot answer for: not a result.
@@ -664,8 +667,10 @@ fn spliced(
 /// Joins a face's loops that pass one vertex into one loop: the face's boundary there
 /// touches itself, so it is one walk passing the vertex twice (the loop that runs to the
 /// vertex, round the other loop from it, and on). The first loop stays first; a lone
-/// vertex's loop (one collapsed use) is left as it is.
-fn one_loop(m: &mut Imprint) -> Result<(), BooleanError> {
+/// vertex's loop (one collapsed use) is left as it is. Two loops that meet at the vertex
+/// only in space, a gap in uv that whole periods do not close, are two faces: the other
+/// loop, with the holes inside it, goes to a new face on the surface, kept as `f` was.
+fn one_loop(m: &mut Imprint, kept: &mut BTreeMap<FaceId, Kept>) -> Result<(), BooleanError> {
     let faces: Vec<FaceId> = m.draft.faces().map(scx_brep::Face::id).collect();
     for f in faces {
         loop {
@@ -689,7 +694,10 @@ fn one_loop(m: &mut Imprint) -> Result<(), BooleanError> {
                 break;
             };
             let surface = view.surface().clone();
-            m.draft
+            let domain = surface.domain();
+            let periods = [domain.u.period(), domain.v.period()];
+            let split = m
+                .draft
                 .edit_face(f, |r| {
                     let mut other = r.loops.remove(k);
                     let lp = r.loops.get_mut(l)?;
@@ -699,22 +707,54 @@ fn one_loop(m: &mut Imprint) -> Result<(), BooleanError> {
                     // the vertex, so the joined loop runs on in uv (a loop placed a turn
                     // round a torus from the first).
                     let gap = use_end(lp.uses.last()?, true) - use_end(other.uses.first()?, false);
-                    let domain = surface.domain();
+                    let [pu, pv] = periods;
                     let whole = |g: f64, p: Option<f64>| p.map_or(0.0, |p| (g / p).round());
-                    let m = [
-                        whole(gap.x, domain.u.period()),
-                        whole(gap.y, domain.v.period()),
-                    ];
+                    let m = [whole(gap.x, pu), whole(gap.y, pv)];
+                    // Where whole periods do not close the gap, the loops only meet at the
+                    // vertex in space: on a closed surface with a bounded parameter (a
+                    // sphere's or a pipe's spline twin) a piece crossed by its seam is two
+                    // loops at its two ends in uv, each closed there. Joined they would jump
+                    // the whole range, so the other loop bounds a face of its own.
+                    let left = |g: f64, n: f64, p: Option<f64>| (g - n * p.unwrap_or(0.0)).abs();
+                    let [mu, mv] = m;
+                    if left(gap.x, mu, pu) > SAME_UV || left(gap.y, mv, pv) > SAME_UV {
+                        let outer = ring(&other);
+                        let mut moved = vec![other];
+                        // The holes inside the loop go with it.
+                        let mut kk = 0;
+                        while let Some(h) = r.loops.get(kk) {
+                            let pts = ring(h);
+                            let inside = shoelace(&pts).signum() != shoelace(&outer).signum()
+                                && pts.first().is_some_and(|&q| contains(&outer, q, periods));
+                            if inside {
+                                moved.push(r.loops.remove(kk));
+                            } else {
+                                kk += 1;
+                            }
+                        }
+                        return Some(Some((r.sides, moved)));
+                    }
                     if m != [0.0, 0.0] {
                         for u in &mut other.uses {
                             u.geom = moved_by_periods(&surface, &u.geom, m)?;
                         }
                     }
                     lp.uses.append(&mut other.uses);
-                    Some(())
+                    Some(None)
                 })
                 .flatten()
                 .ok_or_else(defect)?;
+            if let Some((sides, loops)) = split {
+                let k = *kept.get(&f).ok_or_else(defect)?;
+                let new = m
+                    .draft
+                    .add_face(FaceRecord::new(surface, sides, loops))
+                    .map_err(|_| defect())?;
+                m.draft
+                    .derive(new, Origin::Operand(k.side.operand(), Entity::Face(k.of)))
+                    .map_err(|_| defect())?;
+                kept.insert(new, k);
+            }
         }
     }
     Ok(())
