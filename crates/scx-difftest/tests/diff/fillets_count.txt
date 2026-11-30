@@ -81,7 +81,7 @@
 18823-chain-and-wall-window-s1p9-top4p98-d0p4-bands-overlap-refused#3 unsupported -
 18823-chain-and-wall-window-s1p95-top4p95-d0p4-bands-overlap-refused#3 unsupported -
 18823-chamfer-slot-wall-edge-running-on-into-a-round#3 unsupported -
-190-fillet-disc-rim-past-its-2mm-wall#3 unsupported -
+190-fillet-disc-rim-past-its-2mm-wall#3 built truth
 190-fillet-rim-as-tall-as-wall#3 built truth
 193-paste-copies-the-fillets#3 built -
 193-paste-copies-the-fillets#7 built -
@@ -267,7 +267,7 @@ every-hole-top-rim-chamfer-9-9-fits#3 built truth
 every-hole-top-rim-r1-curvature#3 built truth
 every-hole-top-rim-r1#3 built truth
 every-hole-top-rim-r10-as-deep-as-plate#3 built truth
-every-hole-top-rim-r12-past-plate-bottom#3 unsupported -
+every-hole-top-rim-r12-past-plate-bottom#3 built truth
 every-l-bracket-both-bends-r3-r8-concentric#3 built truth
 every-l-bracket-front-inner-outline-after-bend-round-r1#3 built truth
 every-l-bracket-inside-bend-r3-curvature#3 built truth
