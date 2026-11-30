@@ -518,11 +518,13 @@ pub(super) fn analyse(blend: &Blend) -> Option<Analysis> {
 
 /// How far the centre stands off each support: the constant radius twice, a chord width's
 /// where both sections are lines (`w / |m_0 - m_1|`, the same at every station), or the
-/// two offsets.
+/// two offsets; `None` for a law.
 fn radii(size: Size, traces: [Trace; 2], sides: [Side; 2]) -> Option<[f64; 2]> {
     match size {
         Size::Constant(r) => Some([r.mm(); 2]),
         Size::Offsets([a, b]) => Some([a.mm(), b.mm()]),
+        // a law's round is no analytic surface: the net's
+        Size::Law(_) => None,
         Size::ChordWidth(w) => {
             let [Trace::Line { n, .. }, Trace::Line { n: m, .. }] = traces else {
                 return None;

@@ -7,12 +7,13 @@ use scx_algo::krawczyk::{
     Invert, contraction, krawczyk_region, newton, plus_c_times, start_minus_y,
 };
 use scx_num::interval::Ivl;
+use scx_num::ring::Ring;
 use scx_num::trig::{Ranged, Trig};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 
-use super::{Blend, Size, Station, StationError};
+use super::{Blend, Measure, Size, Station, StationError};
 use crate::Surface;
 use crate::patch::{Jet, Patch};
 
@@ -58,24 +59,50 @@ struct Value<T> {
     radii: [T; 2],
 }
 
-/// The station's system (the parent module's docs) at the feet `a` and `b`, the spine's
-/// point `c` and derivative `d`.
-fn system<T: Trig>(a: &Foot<T>, b: &Foot<T>, size: Size, c: Vec3<T>, d: Vec3<T>) -> Value<T> {
+/// A size at one spine parameter (or over a run of them), in the system's scalar: the two
+/// offsets, or a chord width the radius follows from.
+#[derive(Clone, Copy)]
+pub(super) enum SizeAt<T> {
+    /// How far the centre stands off each support.
+    Radii(T, T),
+    /// The distance between the feet.
+    Width(T),
+}
+
+/// `size` at `t`: a law evaluated in `t`'s ring (a point, an interval of spine parameters,
+/// or a series over one), every other size lifted.
+pub(super) fn size_at<T: Ring>(size: Size, t: T) -> SizeAt<T> {
+    match size {
+        Size::Constant(l) => SizeAt::Radii(T::lift(l.mm()), T::lift(l.mm())),
+        Size::ChordWidth(w) => SizeAt::Width(T::lift(w.mm())),
+        Size::Offsets([l1, l2]) => SizeAt::Radii(T::lift(l1.mm()), T::lift(l2.mm())),
+        Size::Law(law) => {
+            let v = law.at(t);
+            match law.measure() {
+                Measure::Radius => SizeAt::Radii(v, v),
+                Measure::ChordWidth => SizeAt::Width(v),
+            }
+        }
+    }
+}
+
+/// The station's system (the parent module's docs) at the feet `a` and `b`, the size
+/// `size` there, the spine's point `c` and derivative `d`.
+fn system<T: Trig>(a: &Foot<T>, b: &Foot<T>, size: SizeAt<T>, c: Vec3<T>, d: Vec3<T>) -> Value<T> {
     let zero = T::lift(0.0);
     let o = Vec3::new(zero, zero, zero);
     // the change of m_1 - m_2 along each unknown
     let dm = [a.mu, a.mv, -b.mu, -b.mv];
     // each support's offset and its change along each unknown
     let (r1, r2, dr) = match size {
-        Size::Constant(l) => (T::lift(l.mm()), T::lift(l.mm()), [zero; 4]),
-        Size::ChordWidth(w) => {
+        SizeAt::Radii(r1, r2) => (r1, r2, [zero; 4]),
+        SizeAt::Width(w) => {
             // r = w / |m_1 - m_2|, r_k = -r (dm . dm_k) / (dm . dm)
             let gap = a.m - b.m;
             let q = gap.dot(gap);
-            let r = T::lift(w.mm()) / q.sqrt();
+            let r = w / q.sqrt();
             (r, r, dm.map(|k| -(r * gap.dot(k)) / q))
         }
-        Size::Offsets([l1, l2]) => (T::lift(l1.mm()), T::lift(l2.mm()), [zero; 4]),
     };
     let v1 = a.p + a.m * r1;
     let v2 = b.p + b.m * r2;
@@ -181,7 +208,7 @@ pub(super) fn solve_from(blend: &Blend, t: f64, start: [f64; 4]) -> Result<Stati
         let [Some(a), Some(b)] = feet else {
             return Ok(None);
         };
-        let v = system(&a, &b, size, c, d);
+        let v = system(&a, &b, size_at(size, t), c, d);
         Ok(value_finite(&v).then_some((v.f, v.columns)))
     });
     if let Some(support) = no_foot {
@@ -200,7 +227,7 @@ pub(super) fn solve_from(blend: &Blend, t: f64, start: [f64; 4]) -> Result<Stati
         let [u1, v1, u2, v2] = y;
         let a = foot(&p1.jet(u1, v1)?, signs[0]);
         let b = foot(&p2.jet(u2, v2)?, signs[1]);
-        let v = system(&a, &b, size, ci, di);
+        let v = system(&a, &b, size_at(size, Ivl::from(t)), ci, di);
         value_finite(&v).then_some(v)
     };
     let at_x = over(x.map(Ivl::from));
@@ -226,11 +253,12 @@ pub(super) fn solve_from(blend: &Blend, t: f64, start: [f64; 4]) -> Result<Stati
         return Err(undecided);
     };
     let (a, b) = (foot(&ja, signs[0]), foot(&jb, signs[1]));
-    let v = system(&a, &b, size, c, d);
+    let v = system(&a, &b, size_at(size, t), c, d);
     let [v1, v2] = v.centres;
     let centre = Point3::ORIGIN + (v1 + v2) * 0.5;
     let feet = [Point3::ORIGIN + a.p, Point3::ORIGIN + b.p];
-    let Some(boxed) = proved_points(&p1, &p2, signs, size, ci, di, proof.root) else {
+    let at_t = size_at(size, Ivl::from(t));
+    let Some(boxed) = proved_points(&p1, &p2, signs, at_t, ci, di, proof.root) else {
         return Err(undecided);
     };
     let bound = [
@@ -274,7 +302,7 @@ fn proved_points(
     p1: &Patch<'_>,
     p2: &Patch<'_>,
     signs: [f64; 2],
-    size: Size,
+    size: SizeAt<Ivl>,
     c: Vec3<Ivl>,
     d: Vec3<Ivl>,
     root: [Ivl; 4],
@@ -321,7 +349,7 @@ pub(super) fn over(blend: &Blend, ts: Ivl, x: [f64; 4]) -> Option<Over> {
         }
         let a = foot(&p1.jet(u1, v1)?, signs[0]);
         let b = foot(&p2.jet(u2, v2)?, signs[1]);
-        let v = system(&a, &b, size, ci, di);
+        let v = system(&a, &b, size_at(size, ts), ci, di);
         value_finite(&v).then_some(v)
     };
     let c_inv = point_columns(value(x.map(Ivl::from)).as_ref())?.inverse_of_columns()?;
@@ -394,7 +422,7 @@ fn system_over(
         }
         let a = foot(&p1.jet(u1, v1)?, signs[0]);
         let b = foot(&p2.jet(u2, v2)?, signs[1]);
-        let v = system(&a, &b, size, ci, di);
+        let v = system(&a, &b, size_at(size, ts), ci, di);
         value_finite(&v).then_some(v)
     })
 }

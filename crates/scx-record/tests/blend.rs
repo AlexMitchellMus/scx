@@ -27,7 +27,7 @@ use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_record::{ReadCause, ReadError, Reader, Record, Source, TextReader, TextWriter, Writer};
 use scx_surface::blend::{
-    Blend, Fullness, Rho, Section, Side, Size, SmoothOrder, StationCache, Support,
+    Blend, Fullness, Law, Measure, Rho, Section, Side, Size, SmoothOrder, StationCache, Support,
 };
 use scx_surface::{Cone, Cylinder, Plane, Sphere, Surface, Torus};
 
@@ -200,6 +200,55 @@ fn every_section_and_size_round_trips() {
         for size in sizes() {
             round_trip(&square(size, section));
         }
+    }
+}
+
+fn laws() -> Vec<Size> {
+    let mut out = Vec::new();
+    for (measure, values, origin, scale) in [
+        (Measure::Radius, &[1.0, 2.0][..], 0.0, 0.1),
+        (
+            Measure::ChordWidth,
+            &[0.3, 0.1 + 0.2, 4.0][..],
+            -2.5,
+            -1.0 / 3.0,
+        ),
+        (
+            Measure::Radius,
+            &[2.5e-9, 1e12, 1.0, f64::MIN_POSITIVE][..],
+            1e6,
+            7.0,
+        ),
+    ] {
+        out.push(Size::Law(Law::new(measure, values, origin, scale).unwrap()));
+    }
+    out
+}
+
+#[test]
+fn every_section_and_size_law_round_trips() {
+    for section in sections() {
+        for size in laws() {
+            round_trip(&square(size, section));
+        }
+    }
+}
+
+#[test]
+fn a_law_that_does_not_build_is_refused_with_its_cause() {
+    let good = square(laws()[0], Section::Circle);
+    let b = bin(&good);
+    // the last value is the 8 bytes before the section tag (one byte)
+    let at = b.len() - 1 - 8;
+    for bad in [0.0f64, -1.0] {
+        let mut m = b.clone();
+        m[at..at + 8].copy_from_slice(&bad.to_le_bytes());
+        let e = from_bin::<Blend>(&m).unwrap_err();
+        let ReadCause::Law(c) = &e.cause else {
+            panic!("{e:?}")
+        };
+        assert_eq!(c.name(), "law_not_positive");
+        assert_eq!(e.name(), "bad_law");
     }
 }
 
