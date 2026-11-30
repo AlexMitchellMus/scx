@@ -5335,6 +5335,11 @@ pub fn slice7() -> Vec<PinDefect7> {
     ]
 }
 
+/// The pin's contradictions of truth, found by `t_local` (research 78 LO10).
+pub fn local() -> Vec<PinDefect7> {
+    vec![]
+}
+
 /// What differs by design.
 pub fn slice7_by_design() -> Vec<ByDesign7> {
     vec![]

@@ -38,9 +38,9 @@
 12342-round-wall-and-ledge-edges-r5-refused#0 unsupported -
 12342-round-wall-edge-r5-past-the-wall-refused#0 unsupported -
 1262-fillet-boss-bottom-arc#3 unsupported -
-1390-chamfer-hole-rim-touching-bottom#3 setback -
+1390-chamfer-hole-rim-touching-bottom#3 unsupported -
 14283-chamfer-tangent-bore-edges#3 failed -
-14755-round-between-cone-and-plane-chamfers#0 unsupported -
+14755-round-between-cone-and-plane-chamfers#0 setback -
 1488-fillet-slab-end-after-nudged-loft-join#3 built -
 15437-fillet-round-ends-at-crease-beside-drafted-side#13 unsupported -
 15505-chamfer-end-cap-between-two-faces-of-one-cylinder#3 setback -
@@ -127,7 +127,7 @@
 3868-chamfer-concave-edge-adds-material#3 built truth
 4055-chamfer-bar-edge-over-joined-pin#3 unsupported -
 4101-chamfer-tapered-plug-corners#3 unsupported -
-4141-fillet-corner-after-wedge-cut-beside-bspline#3 unsupported -
+4141-fillet-corner-after-wedge-cut-beside-bspline#3 setback -
 4143-fillet-notch-rim-on-bspline-ramp#3 unsupported -
 4174-fillet-cylinder-base-arc-ending-at-block-edge#3 unsupported -
 4265-chamfers-meeting-on-a-face-as-tall-as-both#3 failed -
@@ -254,7 +254,7 @@ every-chamfer-box-edge-two-distances-3-1#3 built truth
 every-chamfer-pocket-rim-4-9-fits#3 unsupported -
 every-chamfer-pocket-rim-5-5-past-the-floor#3 unsupported -
 every-chamfer-pocket-rim-5-full-depth#3 unsupported -
-every-chamfer-pocket-rim-two-distances-2-1#3 unsupported -
+every-chamfer-pocket-rim-two-distances-2-1#3 built truth
 every-fillet-after-fillet-curvature-front-then-side-r3-partial-chain#3 unsupported -
 every-fillet-after-fillet-curvature-front-then-side-r3#3 unsupported -
 every-fillet-after-fillet-front-r3-then-vertical-r2#3 failed -

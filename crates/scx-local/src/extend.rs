@@ -1,8 +1,10 @@
 // Written for solidcorex. Apache-2.0.
 //! A sheet grown past its boundary edges (research 78 LO8, §2.1 Extend):
-//! [`extend_sheet`] for line and arc edges on planes and cylinders.
+//! [`extend_sheet`] for line and arc edges on planes, and for the edges of cylinders, cones,
+//! spheres and tori whose curves at a distance are again closed-form curves (`LO8n`).
 //!
-//! Each picked edge `e` on face `f` (surface `S`) moves `by` outward across `f`: it becomes
+//! Each picked edge `e` on face `f` (surface `S`) moves `by` outward across `f`, the
+//! distance measured along `S` (geodesically; on a plane, straight): it becomes
 //! the curve where `S` meets a **wall** `W_e`, built in closed form from `e`'s curve and the
 //! outward direction `o = t × N` (`t` the loop's direction along `e`, `N` the natural normal;
 //! the face lies to the left of its uses):
@@ -12,11 +14,27 @@
 //! - an arc on a plane: the cylinder about the arc's axis of radius `r ± by`; the new edge is
 //!   the circle of that radius (refused where the radius would reach the centre);
 //! - a cross-section circle of a cylinder: the plane square to the axis moved `by` along
-//!   it; the new edge is the circle moved so.
+//!   it; the new edge is the circle moved so;
+//! - a ruling of a cylinder: the ruling turned `by/r` about the axis, its wall the plane
+//!   through the axis and the new ruling (a turn of a full period or more wraps the face onto
+//!   itself and is refused);
+//! - a parallel of a cone: the circle moved `by` along the generators (its height changes by
+//!   `by/√(1 + k²)`, `k` the slope), its wall the plane square to the axis there;
+//! - any circle on a sphere: the circle whose polar angle about its own axis through the
+//!   centre changes by `by/R`, its wall the plane square to that axis;
+//! - a parallel of a torus: the parallel whose tube angle changes by `by/r`, its wall the
+//!   plane square to the axis where the tube's tangent is steep (`|cos w| ≥ 1/√2`), else the
+//!   coaxial cylinder through it, so the wall always crosses the meridians at 45° or more.
+//!
+//! Each is exact: these are the curves at a constant geodesic distance from the edge (the
+//! surface's symmetry carries one to the other). A cone's ruling, a torus's meridian and a
+//! circle off a cone's or torus's axis have no closed-form curve at a distance and are
+//! unsupported, as are NURBS faces (no distance across them is defined in closed form).
+//! A centre or pole reached, or passed, is refused ([`ExtendRefusal::PastCentre`]).
 //!
 //! The surfaces themselves are extended through LO1 ([`scx_surface::extend`]), which is the
 //! identity on analytic kinds: an analytic face stores no uv box, so only its trim moves, and
-//! the trim moves exactly. On a plane or cylinder every [`Continuation`] is the surface
+//! the trim moves exactly. On an analytic surface every [`Continuation`] is the surface
 //! itself (it is `C∞`), so all three give one result.
 //!
 //! **The sides** follow the edges (LO3's engine: [`intersect_curve`] within the work box,
@@ -28,6 +46,9 @@
 //!   any one pick, and the corner must lie on each of their walls;
 //! - a picked **neighbour** meets it where the moved curve crosses the neighbour's wall;
 //! - an unpicked **straight neighbour** is lengthened along its line to the wall;
+//! - an unpicked **conic neighbour on a curved face** is lengthened along its own conic: a
+//!   line or conic with an arc on an algebraic surface lies on it whole (a cylinder's or
+//!   torus's circles, a cone's rulings, a sphere's meridians); a NURBS one is unsupported;
 //! - an unpicked **curved neighbour on a plane** is kept, and a straight edge is added from
 //!   `v` along its end tangent to the wall (`G1`, the pin's `trim_extend`);
 //! - a closed picked edge takes its vertex onto its moved curve.
@@ -35,20 +56,26 @@
 //! A neighbour is followed forward only, away from its own edge, and only within the work
 //! box (the body's box grown by its diagonal and twice `by`, not a reach constant): one that
 //! never meets the wall there, or meets it only behind `v`, is refused
-//! ([`ExtendRefusal::NeverMeets`]). An edge whose ends cross is refused
-//! ([`ExtendRefusal::Flips`]), and each plane face's new loops are checked for crossings
-//! exactly ([`scx_planar::Region::new`]); a crossing is [`ExtendRefusal::Crosses`].
+//! ([`ExtendRefusal::NeverMeets`]). Where the wall meets the surface in a second curve (a
+//! torus's, a cylinder ruling's plane), only hits on the new curve count. An edge whose ends
+//! cross is refused ([`ExtendRefusal::Flips`]); a neighbour arc grown to a full turn wraps
+//! ([`ExtendRefusal::Wraps`]). Each plane face's new loops are checked for crossings exactly
+//! ([`scx_planar::Region::new`]), and a curved face's likewise in its uv when every pcurve is
+//! straight there and no loop crosses a seam (any other curved face is not checked); a
+//! crossing is [`ExtendRefusal::Crosses`].
 //!
 //! The result contract is not run (research 78 R11); the input is read only.
 
+use core::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{
     Brep, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, UseGeom, VertexId, VertexRecord,
 };
-use scx_curve::{Circle, Curve, Line};
+use scx_curve::{Circle, Curve, Curve2, Line};
 use scx_num::extent1d::Extent1d;
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -92,8 +119,13 @@ pub enum ExtendRefusal {
     NotPositive,
     /// The distance is within the resolution: the edge would not move.
     BelowResolution,
-    /// The arc would shrink to its centre or past it.
+    /// The arc would shrink to its centre or past it; a circle on a cone, sphere or torus
+    /// would reach the apex, a pole or the axis.
     PastCentre(EdgeId),
+    /// The face would wrap round its surface onto itself: the edge would turn a whole turn
+    /// or more round the axis or the tube, or a neighbour carried round its circle would
+    /// close on itself.
+    Wraps(EdgeId),
     /// The neighbour, followed forward from its end, never meets the moved edge's wall
     /// within the work box (it runs along the picked edge's line, or turns away).
     NeverMeets(EdgeId),
@@ -109,13 +141,16 @@ pub enum ExtendRefusal {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ExtendUnsupported {
-    /// The face is not a plane or a cylinder (cones, spheres, tori and NURBS: `LO8n`).
+    /// The face is a NURBS or procedural surface: no distance across it is defined in
+    /// closed form (research 78, `LO8n` as built).
     Surface(FaceId),
-    /// The picked edge is not a line or arc this face's kind moves: a cylinder's ruling, a
-    /// conic other than a circle, a NURBS curve, or a circle off the face's axis.
+    /// The picked edge is not one whose curves at a distance `by` on this face's kind are
+    /// known in closed form: a cone's ruling, a torus's meridian or other circle off its
+    /// axis, a conic other than a circle, a NURBS curve, or a circle off a cylinder's or
+    /// cone's axis.
     Curve(EdgeId),
-    /// The neighbour is curved and the face is not a plane, so its end tangent leaves the
-    /// surface.
+    /// The neighbour is a NURBS curve and the face is not a plane: carried on, it would
+    /// leave the surface.
     Neighbour(EdgeId),
     /// The vertex has more than one seam, a closed neighbour, or an arrangement of edges
     /// this build does not follow.
@@ -126,7 +161,7 @@ pub enum ExtendUnsupported {
 }
 
 /// `sheet` grown by `by` past each of `edges` (module docs), the neighbours carried along.
-/// `how` is honoured exactly: on a plane or cylinder every continuation is the surface.
+/// `how` is honoured exactly: on an analytic surface every continuation is the surface.
 ///
 /// The work in the report is the curve-surface intersections made.
 ///
@@ -184,6 +219,7 @@ pub fn extend_sheet(
             stop: cx.stop,
             calls: 0,
             carry: None,
+            wide: BTreeMap::new(),
         },
         d,
         corners: [Point3::ORIGIN; 8],
@@ -350,7 +386,14 @@ impl Grow<'_, '_> {
     /// Calls LO1 on the face's surface over the work box: the identity on the kinds built.
     fn lo1(&mut self, face: FaceId) -> Result<(), LocalError> {
         let s = self.work.surface_of(face)?.clone();
-        if !matches!(s, Surface::Plane(_) | Surface::Cylinder(_)) {
+        if !matches!(
+            s,
+            Surface::Plane(_)
+                | Surface::Cylinder(_)
+                | Surface::Cone(_)
+                | Surface::Sphere(_)
+                | Surface::Torus(_)
+        ) {
             return Err(ExtendUnsupported::Surface(face).into());
         }
         let over = self.work.extent(&s, &self.corners)?;
@@ -442,6 +485,42 @@ impl Grow<'_, '_> {
                     wall: Surface::Plane(wall),
                 })
             }
+            (Surface::Cylinder(cy), Curve::Line(l)) => {
+                let (axis, base) = (cy.frame().z().as_vec(), cy.frame().origin());
+                if l.direction().cross(axis).length() > SQUARE * l.direction().length() {
+                    return Err(ExtendUnsupported::Curve(e).into());
+                }
+                let r = cy.radius().mm();
+                let turn = d / r;
+                if turn >= TAU {
+                    return Err(ExtendRefusal::Wraps(e).into());
+                }
+                let rel = p - base;
+                let radial = (rel - axis * rel.dot(axis)) * (1.0 / r);
+                let round = axis.cross(radial);
+                let phi = if o.dot(round) > 0.0 { turn } else { -turn };
+                let (sin, cos) = (fmath::sin(phi), fmath::cos(phi));
+                let radial2 = radial * cos + round * sin;
+                let foot = base + axis * (l.origin() - base).dot(axis);
+                let new = Line::new(foot + radial2 * r, l.direction())?;
+                let wall = Plane::new(frame(base, axis.cross(radial2), axis)?);
+                Ok(Moved {
+                    face,
+                    curve: new.into(),
+                    wall: Surface::Plane(wall),
+                })
+            }
+            (Surface::Cone(_) | Surface::Sphere(_) | Surface::Torus(_), Curve::Circle(c)) => {
+                let par = parallel(&s, c, p, o, d, tol).ok_or(ExtendUnsupported::Curve(e))?;
+                let (centre, radius, wall) = par.map_err(|why| why.of(e))?;
+                let new_frame = frame(centre, c.frame().z().as_vec(), c.frame().x().as_vec())?;
+                let new = Circle::new(new_frame, Length::from_mm(radius), c.sense())?;
+                Ok(Moved {
+                    face,
+                    curve: new.into(),
+                    wall,
+                })
+            }
             _ => Err(ExtendUnsupported::Curve(e).into()),
         }
     }
@@ -473,8 +552,9 @@ impl Grow<'_, '_> {
             (&[first, ..], &[s], &[]) => {
                 let (k, out) = self.carried(s, v)?;
                 let wall = wall_of(first)?.wall.clone();
+                let on = self.filter(wall_of(first)?)?;
                 let p = self
-                    .reach(&k, old, out, &wall)?
+                    .reach(&k, old, out, &wall, on.as_ref())?
                     .ok_or(ExtendRefusal::NeverMeets(s))?;
                 for &e in &mine {
                     let w = wall_of(e)?.wall.clone();
@@ -494,6 +574,11 @@ impl Grow<'_, '_> {
                     .work
                     .hit(&c, &w, old, &corners)?
                     .ok_or(ExtendRefusal::NeverMeets(b))?;
+                if let Some(on) = self.filter(wall_of(b)?)?
+                    && !on_curve(&on, p, self.work.tol)?
+                {
+                    return Err(ExtendRefusal::NeverMeets(b).into());
+                }
                 Ok(End::Moves(p))
             }
             // A closed picked edge alone: its vertex onto its new curve.
@@ -511,18 +596,23 @@ impl Grow<'_, '_> {
                     return Err(ExtendUnsupported::Vertex(v).into());
                 };
                 let (k, out) = self.carried(n, v)?;
-                if matches!(curve, Curve::Line(_)) {
+                let on = self.filter(wall_of(e)?)?;
+                let plane = matches!(self.work.surface_of(face)?, Surface::Plane(_));
+                // A line on any face, and a conic on a curved one, is carried on as its own
+                // curve: a conic with an arc on an algebraic surface lies on it whole.
+                if matches!(curve, Curve::Line(_)) || (!plane && !matches!(curve, Curve::Nurbs(_)))
+                {
                     let p = self
-                        .reach(&k, old, out, &wall)?
+                        .reach(&k, old, out, &wall, on.as_ref())?
                         .ok_or(ExtendRefusal::NeverMeets(n))?;
                     return Ok(End::Moves(p));
                 }
-                if !matches!(self.work.surface_of(face)?, Surface::Plane(_)) {
+                if !plane {
                     return Err(ExtendUnsupported::Neighbour(n).into());
                 }
                 let tangent: Curve = Line::new(old, out)?.into();
                 let to = self
-                    .reach(&tangent, old, out, &wall)?
+                    .reach(&tangent, old, out, &wall, on.as_ref())?
                     .ok_or(ExtendRefusal::NeverMeets(n))?;
                 let slot = slot(body, face, n, e, v)?;
                 Ok(End::Adds(Added {
@@ -554,14 +644,29 @@ impl Grow<'_, '_> {
         Ok((curve.clone(), out))
     }
 
+    /// The new curve to keep a wall's hits on, where the wall meets the face's surface in
+    /// more than that curve: a torus's parallel's plane or cylinder meets it in a second
+    /// circle, and a cylinder's ruling's plane through the axis in the opposite ruling.
+    /// Elsewhere the wall meets the surface in the new curve alone and no hit is filtered
+    /// (research 78, `LO8n` as built).
+    fn filter(&self, m: &Moved) -> Result<Option<Curve>, LocalError> {
+        let twice = match self.work.surface_of(m.face)? {
+            Surface::Torus(_) => true,
+            Surface::Cylinder(_) => matches!(m.curve, Curve::Line(_)),
+            _ => false,
+        };
+        Ok(twice.then(|| m.curve.clone()))
+    }
+
     /// Where `k`, followed from `from` in the direction `out`, first crosses `wall` past
-    /// `from`, within the work box.
+    /// `from` (on the curve `on`, when given), within the work box, first by `k`'s parameter.
     fn reach(
         &mut self,
         k: &Curve,
         from: Point3,
         out: Vec3,
         wall: &Surface,
+        on: Option<&Curve>,
     ) -> Result<Option<Point3>, LocalError> {
         let t = k.invert(from, None)?.foot().at;
         let vel = k.jet::<1>(t, Approach::Above).d[0];
@@ -569,7 +674,8 @@ impl Grow<'_, '_> {
             Some(p) => p,
             None => self.corners[0].distance(self.corners[7]) / vel.length().max(f64::MIN_POSITIVE),
         };
-        let ce = if vel.dot(out) >= 0.0 {
+        let ahead = vel.dot(out) >= 0.0;
+        let ce = if ahead {
             Extent1d::new(t, t + length)
         } else {
             Extent1d::new(t - length, t)
@@ -589,14 +695,26 @@ impl Grow<'_, '_> {
             self.work.stop,
         )?;
         let tol = self.work.tol;
-        Ok(hits
-            .iter()
-            .filter_map(|h| match h {
-                CurveSurfaceHit::Point { point, .. } => Some(*point),
-                CurveSurfaceHit::Overlap { .. } => None,
-            })
-            .filter(|p| (*p - from).dot(out) > tol * out.length())
-            .min_by(|a, b| a.distance(from).total_cmp(&b.distance(from))))
+        let least = tol / vel.length().max(f64::MIN_POSITIVE);
+        let mut best: Option<(f64, Point3)> = None;
+        for h in &hits {
+            let CurveSurfaceHit::Point { t: th, point, .. } = h else {
+                continue;
+            };
+            let gone = if ahead { th - t } else { t - th };
+            if gone <= least || point.distance(from) <= tol {
+                continue;
+            }
+            if let Some(c) = on
+                && !on_curve(c, *point, tol)?
+            {
+                continue;
+            }
+            if best.is_none_or(|(g, _)| gone < g) {
+                best = Some((gone, *point));
+            }
+        }
+        Ok(best.map(|(_, p)| p))
     }
 
     /// The edge's curve (its new one when given, turned to run as the old one did) over its
@@ -617,6 +735,35 @@ impl Grow<'_, '_> {
         else {
             return Err(ExtendUnsupported::Curve(e).into());
         };
+        let tol = self.work.tol;
+        if let (None, Some(per), false) = (new, old.domain().period(), closed) {
+            // The old curve grown at its ends: unwrap the new ends outward from the old ones.
+            let eps = tol
+                / old.jet::<1>(interval.min(), Approach::Above).d[0]
+                    .length()
+                    .max(tol);
+            let mut t0 = old.invert(p0, None)?.foot().at;
+            while t0 > interval.min() + eps {
+                t0 -= per;
+            }
+            while t0 + per <= interval.min() + eps {
+                t0 += per;
+            }
+            let mut t1 = old.invert(p1, None)?.foot().at;
+            while t1 < interval.max() - eps {
+                t1 += per;
+            }
+            while t1 - per >= interval.max() - eps {
+                t1 -= per;
+            }
+            if t1 - t0 >= per - eps {
+                return Err(ExtendRefusal::Wraps(e).into());
+            }
+            return match Extent1d::new(t0, t1) {
+                Some(ivl) if t1 > t0 => Ok((old.clone(), ivl)),
+                _ => Err(ExtendRefusal::Flips(e).into()),
+            };
+        }
         let mut curve = new.unwrap_or(old).clone();
         let old_dir = old.jet::<1>(interval.min(), Approach::Above).d[0];
         let mut t0 = curve.invert(p0, None)?.foot().at;
@@ -638,7 +785,7 @@ impl Grow<'_, '_> {
             }
             None => curve.invert(p1, None)?.foot().at,
         };
-        if !closed && p0.distance(p1) <= self.work.tol {
+        if !closed && p0.distance(p1) <= tol {
             return Err(ExtendRefusal::Flips(e).into());
         }
         match Extent1d::new(t0, t1) {
@@ -646,6 +793,12 @@ impl Grow<'_, '_> {
             _ => Err(ExtendRefusal::Flips(e).into()),
         }
     }
+}
+
+/// Whether `p` lies on `c` within `tol`.
+fn on_curve(c: &Curve, p: Point3, tol: f64) -> Result<bool, LocalError> {
+    let at = c.invert(p, None)?.foot().at;
+    Ok(c.point(at).distance(p) <= tol)
 }
 
 /// Where a picked edge's end goes.
@@ -656,6 +809,124 @@ enum End {
 
 /// Below this sine two axes are taken as parallel.
 const SQUARE: f64 = 1.0e-9;
+
+/// Why a parallel cannot move as asked.
+#[derive(Clone, Copy)]
+enum Past {
+    /// It would reach the apex, a pole or the axis.
+    Centre,
+    /// It would turn a whole turn round the tube.
+    Wraps,
+}
+
+impl Past {
+    fn of(self, e: EdgeId) -> LocalError {
+        match self {
+            Self::Centre => ExtendRefusal::PastCentre(e).into(),
+            Self::Wraps => ExtendRefusal::Wraps(e).into(),
+        }
+    }
+}
+
+/// The circle `c` on the cone, sphere or torus `s`, moved `d` along the surface's meridians
+/// the way `o` points at its point `p` (a meridian meets every parallel square, and its arc
+/// length is the distance on the surface, so the moved circle is the parallel at geodesic
+/// distance `d`): its centre, radius and wall. The wall is a plane square to the axis, or
+/// for a torus near its top or bottom a coaxial cylinder, which the meridians cross
+/// transversally. `None` when `c` is not a parallel of `s` (a torus's meridian, a circle
+/// off the cone's or torus's axis): those move by no closed form.
+fn parallel(
+    s: &Surface,
+    c: &Circle,
+    p: Point3,
+    o: Vec3,
+    d: f64,
+    tol: f64,
+) -> Option<Result<(Point3, f64, Surface), Past>> {
+    let centre = c.frame().origin();
+    let rho = c.radius().mm();
+    let along = |fr: &Frame| -> Option<(Vec3, Point3, f64)> {
+        let axis = fr.z().as_vec();
+        let off = centre - fr.origin();
+        let h = off.dot(axis);
+        let square = c.frame().z().as_vec().cross(axis).length() <= SQUARE;
+        let on_axis = (off - axis * h).length() <= tol;
+        (square && on_axis).then_some((axis, fr.origin(), h))
+    };
+    let flat = |at: Point3, z: Vec3, x: Vec3| Frame::new(at, z, x).map(Plane::new);
+    let x = c.frame().x().as_vec();
+    let radial = (p - centre) * (1.0 / rho);
+    let out = match s {
+        Surface::Cone(k) => {
+            let (axis, base, h) = along(k.frame())?;
+            let slope = k.slope();
+            let speed = (1.0 + slope * slope).sqrt();
+            let up = (radial * slope + axis) * (1.0 / speed);
+            let dh = if o.dot(up) > 0.0 {
+                d / speed
+            } else {
+                -d / speed
+            };
+            let r2 = k.radius().mm() + slope * (h + dh);
+            if r2 <= tol {
+                return Some(Err(Past::Centre));
+            }
+            let at = base + axis * (h + dh);
+            Ok((at, r2, Surface::Plane(flat(at, axis, x)?)))
+        }
+        Surface::Sphere(sp) => {
+            // Every circle on a sphere is a parallel about the line through its centre.
+            let (base, big) = (sp.frame().origin(), sp.radius().mm());
+            let n = c.frame().z().as_vec();
+            let h = (centre - base).dot(n);
+            if ((centre - base) - n * h).length() > tol {
+                return None;
+            }
+            let phi = fmath::atan2(rho, h);
+            let down = radial * fmath::cos(phi) - n * fmath::sin(phi);
+            let phi2 = if o.dot(down) > 0.0 {
+                phi + d / big
+            } else {
+                phi - d / big
+            };
+            let r2 = big * fmath::sin(phi2);
+            if phi2 <= 0.0 || phi2 >= PI || r2 <= tol {
+                return Some(Err(Past::Centre));
+            }
+            let at = base + n * (big * fmath::cos(phi2));
+            Ok((at, r2, Surface::Plane(flat(at, n, x)?)))
+        }
+        Surface::Torus(t) => {
+            let (axis, base, h) = along(t.frame())?;
+            let (big, small) = (t.major().mm(), t.minor().mm());
+            if d / small >= TAU {
+                return Some(Err(Past::Wraps));
+            }
+            let w = fmath::atan2(h, rho - big);
+            let round = axis * fmath::cos(w) - radial * fmath::sin(w);
+            let w2 = if o.dot(round) > 0.0 {
+                w + d / small
+            } else {
+                w - d / small
+            };
+            let (sin, cos) = (fmath::sin(w2), fmath::cos(w2));
+            let r2 = big + small * cos;
+            if r2 <= tol {
+                return Some(Err(Past::Centre));
+            }
+            let at = base + axis * (small * sin);
+            let wall = if cos.abs() >= FRAC_1_SQRT_2 {
+                Surface::Plane(flat(at, axis, x)?)
+            } else {
+                let fr = Frame::new(base, axis, x)?;
+                Surface::Cylinder(Cylinder::new(fr, Length::from_mm(r2), Sense::Forward).ok()?)
+            };
+            Ok((at, r2, wall))
+        }
+        _ => return None,
+    };
+    Some(out)
+}
 
 /// Where an edge added at `v` between the neighbour `n` and the picked edge `e` goes in the
 /// face's loops, and its sense: it runs from `v` out to the wall.
@@ -763,6 +1034,7 @@ fn check_loops(body: &Brep, faces: &BTreeSet<FaceId>) -> Result<(), LocalError> 
     for &f in faces {
         let face = body.face(f).ok_or_else(|| absent(f.into()))?;
         let Surface::Plane(pl) = face.surface() else {
+            check_uv(body, face)?;
             continue;
         };
         let fr = pl.frame();
@@ -821,4 +1093,50 @@ fn check_loops(body: &Brep, faces: &BTreeSet<FaceId>) -> Result<(), LocalError> 
         }
     }
     Ok(())
+}
+
+/// A curved face's loops as uv polygons, when every pcurve is straight in uv and each loop closes
+/// in uv (it crosses no seam), checked as a region; any other face is left unchecked here,
+/// as before (research 78, `LO8n` as built).
+fn check_uv(body: &Brep, face: scx_brep::Face<'_>) -> Result<(), LocalError> {
+    let mut loops: Vec<Vec<Segment>> = Vec::new();
+    for lp in face.loops() {
+        let mut ends: Vec<(Point2, Point2)> = Vec::new();
+        for u in lp.uses() {
+            match u.geom() {
+                UseGeom::Pcurve {
+                    curve: c @ (Curve2::Line(_) | Curve2::AngleLine(_)),
+                    interval,
+                } => {
+                    let (a, b) = (c.point(interval.min()), c.point(interval.max()));
+                    ends.push(if u.sense() == Sense::Forward {
+                        (a, b)
+                    } else {
+                        (b, a)
+                    });
+                }
+                UseGeom::Point(_) => {}
+                UseGeom::Pcurve { .. } => return Ok(()),
+            }
+        }
+        let tol = body.resolution().zone().mm();
+        let next = ends.iter().cycle().skip(1);
+        if ends.len() < 2 || ends.iter().zip(next).any(|(a, b)| a.1.distance(b.0) > tol) {
+            return Ok(());
+        }
+        loops.push(ends.iter().map(|&(a, b)| Segment::line(a, b)).collect());
+    }
+    if loops.is_empty() {
+        return Ok(());
+    }
+    let outer = loops.remove(0);
+    match Region::new(outer, loops, body.resolution()) {
+        Err(
+            PlanarError::Crossing { .. }
+            | PlanarError::Touching { .. }
+            | PlanarError::HoleOutside { .. }
+            | PlanarError::HoleInHole { .. },
+        ) => Err(ExtendRefusal::Crosses(face.id()).into()),
+        _ => Ok(()),
+    }
 }

@@ -65,9 +65,10 @@ pub use frames::{
     Station, Stop, frames,
 };
 pub use patch::{
-    CoonsFaces, G1_ANGLE, GordonFaces, GordonFit, InnerJoin, MAX_CURVES, MAX_SIDES, MIN_CURVES,
-    MIN_SIDES, NSidedFaces, PatchError, PatchRefusal, PatchSide, PatchUnsupported, Tangency, coons,
-    gordon, n_sided,
+    CoonsFaces, CurvatureJump, CurvedFaces, G1_ANGLE, GordonFaces, GordonFit, InnerJoin,
+    MAX_CURVES, MAX_SIDES, MIN_CURVES, MIN_SIDES, NSidedFaces, Neighbour, OuterJoin, PatchError,
+    PatchRefusal, PatchSide, PatchUnsupported, Tangency, TangentFaces, coons, gordon, n_sided,
+    n_sided_curvature, n_sided_tangent,
 };
 pub use prism::{PrismFaces, prism};
 pub use radial::{RadialCone, RadialFaces, radial};

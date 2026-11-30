@@ -5547,6 +5547,19 @@ Checks:
 - BL19 adds stored definitions (`Identified` grows) and BL4's certificate. `remove` could
   then check its chains.
 
+## LO10 as built (11-30)
+
+A clean first sub-step: `t_local` in scx-difftest (`tests/diff/t_local.rs`), the local family by outcome.
+
+**Built.** Seven cases on a 30 x 20 x 10 block (and a 20 x 20 x 10 block with a round hole r 4; a 10 cube with a boss): `move_faces` (top out, top in, wall out), `remove_faces` (top), `untrim` (top hole), `dome` (box top), `delete_faces` (boss). Each states closed-form truths: volume `ab(c+d)`, area of the box, the box less a face, the untrimmed square 400, the dome `abc + (2/3)ab h`. Kept faces are read from `changes.faces.removed` (input faces less removed) and checked as counts. The result contract is applied by the test: `scx_check::contract` for solids, class `Sheet` for sheets. Each scx run is made twice and compared by bits (measures, `scx_record::encode`, `Report::work`). Work rows `lo-<case>` live in `slice_work.txt` (10% rise fails; `SCX_BLESS_WORK=1` rewrites them; `t_slice`'s own bless keeps `lo-` rows). The pin side runs `offset_faces`, `remove_faces`, `untrim_face` and `dome` of `solidcore-ops` on the same parts. `delete-boss` is scx alone (the pin's delete is the app's `A/delete_face.rs`, not in `solidcore-ops`). `pin_defects::local()` is empty: the pin agrees with truth on all six.
+
+**Result.** scx passes 7 of 7; the pin agrees with truth on 6 of 6. Work: moves 8, dome 28, remove, untrim and delete 0. No existing difftest entry changed; existing code paths are untouched (no added work).
+
+**Classification of the unclassified tests (§2.3).** Not done in this step.
+
+**Decision (proposed ruling).** Work rows share `slice_work.txt` under the `lo-` prefix (For: one baseline file, one bless idiom. Against: three tests rewrite one file; mitigated by prefix filters).
+
+**Open.** Classify `A/delete_face.rs`, `surface_extend.rs`, `surface_untrim.rs`, `offset_faces.rs`, `O/extend.rs`, `side_extend.rs`, `ring.rs`, `chain.rs` tests; `extend_sheet`, blend, replace and `draft_faces` cases; the ops draft cases (`O/offset/tests.rs:2606-3181`) wait for LO11; LO5's refusal count against the pin's heals; more delete cases (grooves, round junctions).
 ## TA5 as built (11-30)
 
 TA5 adds the tapered-extrusion family to `scx-difftest` as `tests/diff/t_taper.rs` (`scx-taper`
@@ -5584,3 +5597,399 @@ derivation; Against: two forms to keep. (2) No work rows: `extrude` keeps no cou
 
 **Open.** General-profile (TA3b) cases are not in the difftest: the pin has no general drafted
 extrude, and the ellipse build takes seconds at 1e-5. Multi-event tapers stay open as in TA2.
+## ME10 as built (11-30)
+
+**Built.** The mesh family judged by outcome, in two places. Nothing in `src/` changed, and
+no existing test or difftest entry was touched.
+
+- `crates/scx-mesh/tests/outcome.rs` (6 tests). A body made by `scx_make` (a block, a
+  cylinder, a cone frustum, a sphere, a ring torus, each in a plain and a tilted frame) is
+  tessellated at a 0.01 chord, written as STL, read back, welded and reconstructed at a 0.05
+  fit. The volume is judged against `scx_testkit::solid`'s closed form within
+  `2 A (deviation + chord)`, `A` the closed-form area, the deviation the proof's own
+  certificate. Each body is checked through:
+  - ASCII STL: the soup read back equals the soup written bit for bit, its weld equals the
+    original weld (positions and triangles by bits), and the reconstruction of the file has
+    the same fingerprint (form, every face's triangle list, the proof's bounds, the volume)
+    as the mesh's own;
+  - binary STL: each coordinate moves by at most half an `f32` ulp, the narrowed points are
+    a fixed point of write-then-read, and their reconstruction meets the same volume bound;
+  - run twice: the second reconstruction of the same mesh and the second ASCII write are
+    equal by bits.
+  An octahedron of integer coordinates (exact in both formats) is faceted with 8 faces and
+  volume `4/3 r³` to 1e-9, in both formats.
+- `crates/scx-difftest/tests/diff/t_mesh.rs` (`t_mesh`). Every constructor recipe of T12 that
+  builds and states an area (17: blocks, cylinders, cones, a sphere, tori, extrusions) is
+  made by scx, tessellated at 1% of `cbrt(V)`, and welded. scx reconstructs it, and the pin's
+  `reconstruct_mesh` takes the same triangles. Each side is judged against the closed
+  form (the pin at the requested fit), never against the other. scx's checks must all pass:
+  the volume bound, two runs equal by bits, and the ASCII file reproducing the soup and the
+  reconstruction. The pin's misses would be printed, not failed; it has none (17 of 17 within
+  truth). The horn torus (major radius not over the minor) welds to a pinched vertex: scx's
+  typed `NonManifoldVertex` refusal is the accepted outcome there (the pin welds it
+  anyway and its volume is within truth).
+- `t_slice.rs`: `scx_build`, `scx_frame` and `mm` became `pub(crate)` for `t_mesh`; `scx-mesh`
+  is a new difftest dependency (layers allow it).
+
+**Decisions (proposed coordinator rulings).**
+1. The fit for the difftest is `1.5 x chord`, not a fixed 0.05. For: the tessellator
+   states vertices within the chord of the body, so the proof's pass is not luck on small
+   and large recipes alike. Against: a recipe with a tiny chord is limited by the
+   resolution floor (taken as `max(fit, 1e-3)`). Adversarial check: all 16 that weld pass with
+   the certified deviation below the fit.
+2. The pin is printed against truth, not defect-registered. For: its volume test is the
+   thing R13 replaces; none of the 17 contradicts truth, so there is nothing to record.
+   Against: a future pin finding would not fail the run. A `pin_defects` entry is the route if
+   one appears.
+3. A horn torus's weld refusal is accepted by name, restricted to a torus whose major radius
+   is no more than its minor. A refusal on any other recipe fails.
+
+**Work counts.** No existing code path changed: none added. New cost: `outcome.rs` takes
+about 21 s optimized (the torus is 15 s of it: three reconstructions per frame); `t_mesh`
+finishes in about 4 s on 17 recipes.
+
+**Checks.** See the hand-back; fmt, clippy on `scx-mesh` and `scx-difftest`, nextest of
+`outcome`, `t_mesh` and `xtask lint`.
+
+### Open
+
+- Prism recipes through `Boolean` steps (non-constructor recipes) are not run: most are not a
+  single prism or revolution, and a faceted reconstruction of a curved body is refused by
+  design. A planar-only subset could be added.
+- A pin finding, should one appear, needs a `pin_defects` entry.
+
+## LO8n as built (11-30)
+
+**Built.** `scx_local::extend_sheet` now also grows cylinder rulings, cone parallels, any circle
+on a sphere and torus parallels, each exactly. The signature is unchanged. NURBS faces, spline
+edges, cone rulings, torus meridians and circles off a cone's or torus's axis still refuse with
+typed causes.
+
+- **Distance.** An edge moves `by` measured along the surface: the geodesic distance, which is
+  straight-line distance on a plane. For every supported kind the curve at that distance is
+  again an iso-curve, found by symmetry:
+  - cylinder ruling: turned `by/r` about the axis. The wall is the plane through the axis and
+    the new ruling.
+  - cone parallel: moved `by` along the generators, so the height changes by `by/√(1 + k²)`.
+    The wall is the plane square to the axis.
+  - sphere circle, about any axis through the centre: its polar angle about that axis changes
+    by `by/R`. The wall is the plane square to that axis.
+  - torus parallel: its tube angle changes by `by/r`. The wall is the plane square to the axis
+    where `|cos w| ≥ 1/√2`, and otherwise the coaxial cylinder through the new parallel.
+- **New refusals.**
+  - `ExtendRefusal::Wraps(EdgeId)`: a ruling or tube turned a full period or more, or a
+    neighbour arc grown to a full turn.
+  - `PastCentre` now also covers an apex, a pole, or a parallel reaching a torus's axis.
+  - `ExtendUnsupported` documents now say exactly which kinds are refused and why: `Surface`
+    for NURBS or procedural faces, `Curve`, and `Neighbour` for a NURBS neighbour on a curved
+    face.
+- **Neighbours on curved faces.** A conic neighbour (line, circle, ellipse, parabola or
+  hyperbola) is lengthened along its own curve. On a plane, a curved neighbour still gets the
+  tangent line.
+- **Reach.** The reach now orders hits by how far they advance along the neighbour's
+  parameter, not by Euclidean distance; for lines the two orders agree. Where the wall meets
+  the surface in a second curve (a torus's, or a cylinder ruling's plane through the axis),
+  only hits on the new curve count. The two-picked meet is checked the same way.
+- **`span`.** An unpicked periodic neighbour (an arc grown at its ends) is now unwrapped
+  outward from its old interval. This replaces a tangent-sign test that would have reversed an
+  arc grown by more than 90°. That case was unreachable in LO8, because cylinder rulings were
+  refused.
+- **Crossing check on curved faces.** A curved face's loops are checked as a `Region` in uv
+  when every pcurve is straight there (`Curve2::Line` or `AngleLine`) and each loop closes in
+  uv. Crossings, touches and holes outside or inside other holes are refused as `Crosses`. Any
+  other curved face is still not checked, as in LO8.
+
+**Decisions** (proposed rulings, each with an adversarial check):
+
+1. *Uniform geodesic distance, exact, instead of the pin's "across the side at its middle".*
+   The pin (`surface/extend.rs` `extended_by_distance`) grows a whole box face by a distance
+   measured at the middle of the side. Its `trim_extend` handles planes only.
+   - For: on every supported kind, the curve at constant geodesic distance is an iso-curve, so
+     the result is exact and the same along the edge. It reduces to LO8's straight-line rule on
+     a plane, and it agrees with LO8's cylinder-circle case, where the axis direction is a
+     geodesic.
+   - Against: on a cone or torus, a box side's midpoint distance and the geodesic distance can
+     differ from the pin's numbers.
+   - Adversarial check: is the cone's slant move the geodesic distance? Generators are
+     geodesics square to the parallels, so yes. The test checks the frustum area
+     `(π/4)(r0 + r1)·slant` and the rise `4·cos 30°`. A sphere circle off the pole axis is
+     moved about its own axis, where great circles are the square geodesics. The torus
+     meridians are geodesics square to the parallels. Truth over pin.
+2. *Refuse what has no closed form.* Cone rulings, torus meridians and circles off a cone's or
+   torus's axis are `Unsupported(Curve)`.
+   - For: their geodesic parallels are not iso-curves. For example, a cone ruling's parallel is
+     a straight line in the development that misses the apex, which is a non-planar curve on
+     the cone. No curve kind we have holds them exactly.
+   - Against: a user may want "turn by angle". That is a different operation, and it is listed
+     as Open.
+3. *Conic neighbours on curved faces carry on as themselves.*
+   - For: an irreducible algebraic curve that meets an algebraic surface in infinitely many
+     points lies in it, so the whole conic of an arc on the face lies on the surface. The tangent
+     line used on planes would leave a curved surface.
+   - Against: this gives `C∞` continuation rather than the plane's `G1` tangent. That is the
+     same as the surface's own continuation, so it is consistent.
+   - Adversarial check: the torus and sphere tests carry meridian arcs (circles) round to their
+     walls, and their areas match the closed forms.
+4. *Torus wall chosen by slope, plus a filter for the second component.*
+   - For: a plane `z = z'` crosses a meridian badly near the tube's top, and a cylinder crosses
+     it badly near the equator. Switching at 45° keeps every crossing at 45° or more.
+   - Against: both walls meet the torus in two circles. The on-new-curve filter, a curve
+     inversion per candidate hit, resolves this.
+   - Adversarial check: the test moves the lower parallel to `w = -0.3` (plane wall, which also
+     meets the inner circle) and the upper one to `π/4 + 0.5` (cylinder wall), and checks the
+     box and area. Without the filter, a cylinder ruling turned 5 rad met the opposite ruling
+     and produced a defect (`LoopOpen`); with it, the case is the `Wraps` refusal.
+5. *Filter only where the wall meets the surface twice* (torus faces, cylinder rulings).
+   - For: on LO8's planes and cylinder circles the wall meets the surface in the new curve
+     alone, so LO8's paths do exactly the same work as before (table below).
+   - Against: a future wall kind must declare itself here. The doc comment on `filter` says so.
+6. *Curved-face crossing check in uv, partial.*
+   - For: it catches the J case on a cylinder (`a_tip_grown_into_its_own_cylinder_face_is_refused`),
+     which LO8 let through silently.
+   - Against: uv is not mm. The zone is applied in parameter units, so a near-touch in 3D can
+     be missed. Faces whose loops cross a seam, and non-straight pcurves, are skipped rather
+     than reported as `Unchecked`. Reporting them would refuse every full-turn face, including
+     LO8's own cylinder cases.
+7. *NURBS faces and spline edges stay unsupported.* No uniform distance across a NURBS face is
+   defined in closed form. The pin's middle-of-side rule is a convention, not a truth.
+
+**Sources.**
+- The pin as the record of cases: `trim_extend.rs`, `side_extend.rs`, `surface/extend.rs`
+  (`extended_by_distance`), the ops-layer `extend.rs` and the kernel's `surface_extend.rs`.
+- Standard differential geometry, from memory and not re-read: do Carmo, *Differential Geometry
+  of Curves and Surfaces*, on geodesic parallels and surfaces of revolution (meridians are
+  geodesics, square to the parallels).
+- Patrikalakis–Maekawa, *Shape Interrogation*, on geodesic offsets on surfaces, also not
+  re-read.
+- No other kernel's code or documentation was read. The closed forms are textbook.
+
+**Work counts** (throwaway counters, per extend test: surface/curve intersections and curve
+inversions, at 441084b4 and after; never committed). On every LO8 path the counts are
+unchanged:
+
+| test | before (x, inv) | after (x, inv) |
+|---|---|---|
+| rectangle (4 calls) | 8, 20 | 8, 20 |
+| trapezoid (4) | 8, 20 | 8, 20 |
+| arch from any pick (4) | 14, 41 | 14, 41 |
+| arc offset (2) | 4, 11 | 4, 11 |
+| quarter cylinder up (1) | 2, 6 | 2, 6 |
+| tangent neighbour (1) | 2, 4 | 2, 4 |
+| J tip (2) | 4, 10 | 4, 10 |
+| others (plane) | same | same |
+| new: ruling (2) | refused | 4, 14 + filter |
+| new: cone (3), sphere (2), torus (5) | refused | 2, 6 / 1, 4 / 10, 54 |
+
+The curved-face uv check adds one `Region::new` on the uv polygon, for curved faces only.
+
+**Tests** (`crates/scx-local/tests/extend.rs`, all closed form).
+- `a_ruling_turns_round_its_cylinder` replaces `a_ruling_is_unsupported`. This is on purpose:
+  the old test proved that the ruling was refused, and the ruling is now built. The new test
+  checks the area `10·(π/2 + 0.5)·20`, the new ruling at angle `-0.5`, and `Wraps` at 5 rad.
+- `a_cone_s_parallel_moves_along_its_generators`: the frustum area and rise, `PastCentre` past
+  the apex, and the ruling as `Unsupported(Curve)`.
+- `a_sphere_s_cap_grows_down_its_meridians`: a seam and a pole, the area `2πR²(1 - sin lat)`,
+  and `PastCentre` past the far pole.
+- `a_torus_s_parallels_move_round_its_tube`: the plane and cylinder walls, both edges picked,
+  the area `(π/2)·r·[R w + r sin w]`, `Wraps`, and the meridian as `Unsupported(Curve)`.
+- `a_tip_grown_into_its_own_cylinder_face_is_refused`: the uv crossing check.
+
+**Checks.**
+- `cargo fmt --all -- --check`: clean.
+- `cargo clippy -p scx-local --all-targets -- -D warnings`: clean.
+- `cargo nextest run -p scx-local -E 'binary(extend)'`: 18 passed.
+- `cargo run -q -p xtask -- lint`: passed.
+- No compared crate changed, so no difftest was run.
+
+**Open.**
+- Spline edges on planes. The design: a certified offset fit (`scx_nurbs::fit::within` on
+  `C + s·d·perp(C')/|C'|`), a fold check by an interval enclosure of `1 - sκd`, a procedural
+  extrusion wall, and the edge's accuracy recorded.
+- NURBS faces: a defined distance first, then LO1's Tangent and Curvature joints.
+- "Turn by angle" for cone rulings and torus meridians.
+- Curved faces whose loops cross a seam, or have curved pcurves: no crossing check yet.
+- A vertex with two or more seams, and neighbours that meet only past the work box (as in LO8).
+
+## LO3n as built (11-30)
+
+Row LO3n (ruling I's NURBS-later half of LO3): `replace_faces`, and so `move_faces` and
+`draft_faces`, takes NURBS faces and NURBS neighbours, and tangent meets. Procedural surfaces
+stay refused by name.
+
+Built (`crates/scx-local/src/replace.rs`; `error.rs` maps `CurveError::Stopped` to
+`LocalError::Stopped`; the public `replace_faces` signature is unchanged):
+
+- **`ReplaceUnsupported`.** `NotAnalytic` is gone. In its place:
+  - `Procedural { face }`, for a procedural old surface, new surface or neighbour;
+  - `Section { edge, cause: SsiError }`, for a traced section the general method could not
+    finish, or one whose certificate is looser than the bar;
+  - `Undecided { vertex }`, for a vertex whose only hits were NURBS-on-NURBS or undecided;
+  - `ClosedTraced { edge }`, for a closed edge whose traced curve is not periodic.
+
+  `TangentMeet` and `NoClosedForm` stay: the first for a tangent meet that no crossing places,
+  the second for analytic pairs with no closed form (spiric sections). The enum is now
+  `Clone, Copy, PartialEq`, since `SsiError` is not `Eq`. scx-offset's join maps `Procedural`
+  where it mapped `NotAnalytic`.
+- **Sections.**
+  - Two analytic surfaces: the closed form, as before.
+  - A pair with a NURBS side: `scx_ssi::general::intersect` over the same work box. It is
+    asked for a quarter of `Resolution::approx` (`TRACE_ASK`). Every branch must certify
+    within `approx`, the boolean's bar (`faceface.rs` `traced`), or the edge is refused
+    `Section { cause: Uncertified }`.
+  - Each branch becomes a `Curve::Nurbs` piece with its contact.
+  - A traced curve is inverted by `Curve::invert_within` (the certified Bezier search, under
+    the call's budget and stop). The plain `invert` refuses NURBS curves.
+- **Extension.**
+  - A bounded NURBS surface on a replaced face, or on a face around a touched edge, is
+    extended by its own width on each side (`scx_surface::extend`, LO1; the same surface,
+    bit for bit, on its old domain). Sections and hits may then leave the old patch, as a
+    neighbour must when the replaced face moves out.
+  - An extension refused (a rational one) leaves the surface as it is.
+  - After the pcurves are written, a face whose pcurves all stay inside its own domain keeps
+    its own surface. The test encloses each pcurve over eighths of its interval, with a slack
+    of 1e-9 of the domain's width. Otherwise the face keeps the extended surface.
+- **Vertices.**
+  - Among the candidates (unchanged edge, carried, seam, new section), the first crossing
+    hit wins. The first tangent hit is kept as a fallback.
+  - A NURBS-on-NURBS hit (`SurfaceError::NurbsIntersection`) or an undecided one is passed
+    over. It becomes `Undecided { vertex }` only when nothing else places the vertex.
+  - A traced curve's hit range is clipped to its own domain.
+  - On a fillet's end, the round's tangent side meets the round's edge tangentially, but the
+    end face crosses it cleanly. So the vertex is placed by a crossing, and the tangent meet
+    needs no refusal.
+- **Turning an edge.**
+  - Where the new curve's direction at the start is within a thousandth of square to the old
+    run (`|cos| <= SQUARE`), the dot product does not tell the run. This is a tangent meet's
+    circle leaving its vertex across where the old line ran.
+  - A periodic curve then takes the arc whose middle is nearer the old edge's middle.
+  - A bounded curve runs on from its start (`t1 > t0`).
+- **Pcurves.**
+  - A NURBS face, or a face with a NURBS edge curve, gets `Draft::write_pcurves_fitting`
+    (FT5/FT6). Its degree raises go into `Report::raised`.
+  - Other faces keep `write_pcurves`.
+- **Domain-corner feet.** The work extent skips them when both directions are bounded or
+  periodic. The whole domain is the extent, and a corner foot on a NURBS patch is
+  `Unsupported`.
+
+### Decisions
+
+**Analytic pairs stay closed form only; a NURBS side is traced.**
+- For: the closed forms are exact and cost no march. The general method is what the boolean
+  already trusts for NURBS pairs, held to the same certificate bar.
+- Against: a spiric section (torus with a plane off its axis) is still `NoClosedForm`, though
+  the general method could trace it.
+- Adversarial check: could a traced edge be wrong but accepted? Only if a branch's
+  certificate lied. The bar is the boolean's, and the certificate states what was proved,
+  never sampled. A loose branch is refused, not used.
+- Open: route `NoClosedForm` pairs to the tracer.
+
+**The trace is asked for a quarter of the bar.**
+- For: asked the whole `approx` (5e-6 at the default resolution), the field path's bound on
+  the NURBS side of the Bezier top came to 1e-5 (twice the ask), and the edge was refused.
+  Asked a quarter, every traced case certifies.
+- Against: more chords (about twice as many vertices on a curved section) on every traced
+  edge.
+- Adversarial check: a retry ladder (ask `approx`, then a quarter only if loose) costs a
+  wasted trace on exactly the cases that need it, and is two code paths. The quarter is
+  deterministic and is a constant.
+
+**NURBS surfaces near the change are extended by their width.**
+- For: a neighbour must reach the moved face. One width each way covers any move smaller than
+  the patch. LO1's continuation is exact on the old domain, so nothing already built moves.
+- Against: a wider patch means a longer traced curve (30 mm for a 10 mm edge on the Bezier
+  top) and more march.
+- Adversarial check: a face that did not need the extension keeps its own surface, so the
+  body grows no wider surfaces than it needs. A face that needs more than a width is
+  refused (`GapDoesNotClose`), not silently clipped.
+- Open: extend to the face's work box instead of a whole width.
+- Pin lesson (`local_operation.rs`, `continued_planes`): the pin replaces a B-spline it cannot
+  extend (a pole) by its plane. We refuse instead, by name. That is truth over pin: a plane is
+  not the face's surface.
+
+**Tangent meets: a crossing places the vertex.**
+- For: on a tangent meet, the old edge's curve along the meet touches the tangent face, so a
+  hit on it is ill-conditioned. The other edge at the vertex crosses its face cleanly.
+- Against: a vertex whose every candidate is tangent still takes a tangent hit. It is exact
+  for closed forms, but less well conditioned.
+- Adversarial check: the half-cylinder end, and a round offset with its tangent sides (the
+  former `TangentMeet` cases), close to their closed-form volumes, and check `Solid`.
+
+**The ambiguous-turn rule.**
+- For: at a square turn, the arc nearer the old edge's middle is the one on the old edge's
+  side of the vertex. This holds whenever the move is smaller than the edge.
+- Against: a move larger than half the edge could pick the other arc.
+- Adversarial check: the resulting body is checked by its volume in the tests. A wrong arc
+  folds the face, and the check's `Solid` class fails.
+
+**Procedural surfaces stay refused.**
+- For: `general::intersect` refuses them at once (`SsiError::Procedural`). A NURBS stand-in
+  would not be the face's surface.
+- Against: drafted walls (TA3) and offsets are procedural, so moving such a face waits.
+
+**Sources.**
+- The pin: `local_operation.rs` (`continued_planes`, `is_own_surface`, the pyramid-side
+  case), its lesson on unextendable B-splines.
+- Piegl and Tiller, *The NURBS Book*: knot insertion (ch. 5), behind LO1's continuation,
+  and the convex-hull property behind the pcurve domain check.
+- Patrikalakis and Maekawa, *Shape Interrogation for CAD/CAM*, surface intersection (ch. 5)
+  and its tangential cases: why a crossing curve conditions the vertex better than a
+  tangent one.
+- The boolean's own traced-section rule (`scx-boolean` `faceface.rs`), for the certificate
+  bar.
+
+### Counts and tests
+
+Work counts per test, from a serial run of the scx-local and scx-offset tests. They were
+taken with a throwaway counter, since removed. `ssi` is sections (closed form or traced),
+`trace` is traced sections (a subset of `ssi`), and `cs` is curve-surface hits.
+
+| | before | after |
+|---|---|---|
+| all tests, `ssi` | 2030 | 2068 |
+| all tests, `cs` | 1594 | 1650 |
+| all tests, `trace` | 0 | 22 |
+
+The difference is all in the new and changed tests below. Every other test gives the same
+counts, call for call, so no work is added on any existing path.
+
+| test | ssi | trace | cs |
+|---|---|---|---|
+| `a_nurbs_top_raised_is_the_taller_block` | 4 | 4 | 4 |
+| `a_bezier_top_adds_its_closed_form_volume` | 4 | 4 | 4 |
+| `a_bspline_face_replaced_by_its_parallel_copy_...` (2 cases) | 12 | 12 | 12 |
+| `a_nurbs_side_is_extended_to_meet_a_raised_top` (2 cases) | 8 | 2 | 8 |
+| `a_tangent_meet_at_a_half_cylinder_end_...` | 4 | 0 | 8 |
+| `a_blend_offset_with_its_tangent_sides_...` (was refused at 10 ssi, 8 cs) | 20 | 0 | 32 |
+
+Tests added:
+- `replace`:
+  - `a_nurbs_top_raised_is_the_taller_block`: the NURBS image of z = 12 gives V = 1200.
+  - `a_bezier_top_adds_its_closed_form_volume`: V = 100 (10 + c/9).
+  - `a_bspline_face_replaced_by_its_parallel_copy_moves_the_volume_by_its_area`: the truth
+    row's B-spline case, ΔV = 100 d for d = 2 and -1.5.
+  - `a_nurbs_side_is_extended_to_meet_a_raised_top`: V = 1300. At V = 700, the side keeps
+    its own surface.
+  - `a_tangent_meet_at_a_half_cylinder_end_has_its_closed_form_volume`: the truth row's
+    fillet end, V = 500 + 125π, vertices at (5, 0, 10) and (5, 10, 0).
+  - `a_procedural_top_is_unsupported_by_name`.
+  - All are checked `Solid` where they build.
+
+Tests removed or changed on purpose:
+- `replace::nurbs_surface_is_unsupported_by_name`: removed. It proved a NURBS top was refused
+  `NotAnalytic`. A NURBS top is now answered (the first two tests above).
+- `replace::tangent_meet_is_unsupported`: removed. It proved the half-cylinder side was
+  refused `TangentMeet`. That case is now built to its closed-form volume.
+- `move_faces::a_blend_moved_with_its_tangent_sides_waits_on_the_tangent_meet`: replaced by
+  `a_blend_offset_with_its_tangent_sides_is_the_offset_section`. It proved an offset of a
+  round and its tangent sides was refused. It now gives 20 (405 + 9π), with the rerun
+  bit-equal.
+- `replace::errors_are_the_crates_one_type_with_computed_kinds`: its `Unsupported` kind is
+  now shown by a procedural top instead of a NURBS one.
+
+### Open
+
+- Spiric and other `NoClosedForm` pairs through the tracer.
+- Extension to the work box instead of a whole width; rational NURBS that `extend` refuses.
+- NURBS-on-NURBS curve-surface hits (`SurfaceError::NurbsIntersection`), today passed over:
+  a vertex met only by two NURBS faces and a traced curve is `Undecided`.
+- Procedural faces (drafted walls, offsets): wait on a general method for them.

@@ -70,8 +70,21 @@ use crate::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum TurnKind {
-    /// The two rounds meet on their bisector plane.
+    /// The two rounds meet on their bisector plane; two chords or chamfers, on the line their
+    /// planes meet in (row `BL15`).
     Mitre,
+}
+
+/// How three chords or chamfers meeting at a corner are built (row `BL15`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ChamferCorner {
+    /// Each chamfer's plane runs on until it meets the other two, at one apex.
+    #[default]
+    Mitre,
+    /// The plane through the three points where the chamfers' rails cross on the supports:
+    /// a triangle at the corner, each chamfer ending on one straight edge of it.
+    Facet,
 }
 
 /// The event a corner is, as its builder names it.
@@ -90,6 +103,12 @@ pub enum CornerEvent {
     Ball,
     /// Rounds of both convexities meet: built concave first (row `BL11`).
     Mixed,
+    /// Three chords or chamfers meet on the plane through their rails' crossings
+    /// ([`ChamferCorner::Facet`], row `BL15`).
+    Facet,
+    /// Three chords or chamfers run on to the point their planes meet in
+    /// ([`ChamferCorner::Mitre`]).
+    Apex,
     /// Rounds meet where no closed form takes them: the vertex blend's.
     Setback,
 }
@@ -115,7 +134,8 @@ pub enum SetbackWhy {
     /// sphere nor the mitre's bisector plane meets it tangentially.
     SizeNotRadius,
     /// A round's section is not a circle (Smooth or Conic): its surface is the net's, with
-    /// no closed form for a sphere or a plane to meet (research 80 `BL17c`).
+    /// no closed form for a sphere or a plane to meet (research 80 `BL17c`); or a chord or
+    /// chamfer meets a round, whose ball no plane face meets tangentially (row `BL15`).
     Section,
     /// Two equal rounds `r` meet a larger round `R` square to both, but `R < 2 r`: the torus
     /// the small ball sweeps about the large round's axis would be a spindle torus, whose
@@ -183,6 +203,25 @@ pub struct BlendOptions {
     /// [`GeomError::Net`](crate::GeomError::Net) naming
     /// [`NetError::ContactNeedsExact`](scx_surface::blend::NetError::ContactNeedsExact).
     pub fit: NetFit,
+    /// How three chords or chamfers meet at a corner (row `BL15`).
+    pub chamfer_corner: ChamferCorner,
+    /// What a G2 corner does beside a curved face, where its fill can only be G1 (row
+    /// `BL14c`; 04, 11-27 and 11-29).
+    pub continuity: ContinuityDemand,
+}
+
+/// What a corner whose rounds ask G2 does where its fill cannot be: beside a face that is not
+/// a plane (research 61 F11, 04 11-27). The fill's continuity is never asserted, only
+/// recorded ([`FillContinuity`](crate::FillContinuity)).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum ContinuityDemand {
+    /// Build the fill G1, record it and warn
+    /// ([`FillContinuity::G1Beside`](crate::FillContinuity::G1Beside)): the default.
+    #[default]
+    AcceptG1Fill,
+    /// Refuse the corner ([`FillError::BelowG2`](crate::FillError::BelowG2)).
+    RefuseBelowG2,
 }
 
 impl BlendOptions {
@@ -224,13 +263,16 @@ pub fn classify(
     // the closed forms' conditions, in the order they are refused
     let closed = |event: CornerEvent, sharp: usize| {
         let ask = |e: EdgeId| ask_of(plan, asks, e);
-        if blended
+        let chords = blended
             .iter()
-            .any(|&e| ask(e).is_none_or(|a| a.section == Section::Chord))
-        {
-            // the mitre and the ball are a ball's: a chord's or a chamfer's corner (a mitre
-            // or a facet) is row BL15's
-            CornerRoute::Unsupported { event, row: "BL15" }
+            .filter(|&&e| ask(e).is_some_and(|a| a.section == Section::Chord))
+            .count();
+        if chords > 0 && chords == blended.len() {
+            // chords and chamfers alone: plane faces, a corner of their own
+            chord_corner(body, plan, asks, corner, opts)
+        } else if chords > 0 {
+            // a chord meeting rounds: no sphere or bisector plane meets both tangentially
+            via(event, SetbackWhy::Section)
         } else if blended
             .iter()
             .any(|&e| ask(e).is_some_and(|a| a.size.radius().is_none()))
@@ -295,12 +337,147 @@ pub fn classify(
         }
         CornerKind::Turn => closed(CornerEvent::Turn(TurnKind::Mitre), 1),
         CornerKind::Meet { bend: Some(_) } if blended.len() == 3 => closed(CornerEvent::Ball, 0),
+        CornerKind::Meet { bend: Some(_) } if all_chords(plan, asks, blended) => {
+            chord_corner(body, plan, asks, corner, opts)
+        }
         CornerKind::Meet { bend: Some(_) } => via(CornerEvent::Setback, SetbackWhy::Crowded),
         // concave rounds first, then the convex ones on that body (row BL11)
         CornerKind::Mixed | CornerKind::Meet { bend: None } => {
             CornerRoute::Built(CornerEvent::Mixed)
         }
     }
+}
+
+/// Whether every edge at the corner is blended by a chord or a chamfer.
+fn all_chords(plan: &Plan, asks: &[BlendAsk], blended: &[EdgeId]) -> bool {
+    !blended.is_empty()
+        && blended
+            .iter()
+            .all(|&e| ask_of(plan, asks, e).is_some_and(|a| a.section == Section::Chord))
+}
+
+/// Routes a corner where chords and chamfers alone meet (row `BL15`). Each is a plane face
+/// between plane supports along a line edge, so the corner is a polyhedron's: two at a turn
+/// mitre on the line their planes meet in, where both rails beside the sharp edge reach it at
+/// one point ([`chord_turn_closes`]); three at a vertex of three edges take the facet through
+/// their rails' crossings ([`ChamferCorner::Facet`]) or run on to their apex. The rest (a
+/// turn whose rails reach the sharp edge apart, a law's ruled chord, curved supports, four or
+/// more chamfers, a crowded vertex, the apex) are row `BL22`'s generalised chamfer, or the
+/// vertex blend's where a setback is asked.
+fn chord_corner(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    corner: &Corner,
+    opts: &BlendOptions,
+) -> CornerRoute {
+    let v = corner.vertex();
+    let blended = corner.blended();
+    let (event, sharp) = match (corner.kind(), blended.len()) {
+        (CornerKind::Turn, _) => (CornerEvent::Turn(TurnKind::Mitre), 1),
+        (CornerKind::Meet { .. }, 3) => match opts.chamfer_corner {
+            ChamferCorner::Facet => (CornerEvent::Facet, 0),
+            ChamferCorner::Mitre => (CornerEvent::Apex, 0),
+        },
+        _ => (CornerEvent::Setback, 0),
+    };
+    let later = CornerRoute::Unsupported { event, row: "BL22" };
+    let law = blended
+        .iter()
+        .any(|&e| ask_of(plan, asks, e).is_none_or(|a| matches!(a.size, Size::Law(_))));
+    if blended.iter().any(|&e| opts.asked(e, v).is_some()) {
+        CornerRoute::ViaSetback {
+            event,
+            why: SetbackWhy::AskedSetback,
+            fallback: None,
+        }
+    } else if event == CornerEvent::Setback
+        || law
+        || !blended.iter().all(|&e| plane_round(body, e))
+        || corner.others().len() != sharp
+    {
+        later
+    } else if event == CornerEvent::Apex {
+        // each chamfer would end on two ribs, to the apex from its two neighbours' rails
+        CornerRoute::Unsupported { event, row: "BL15" }
+    } else if sharp == 1 && !chord_turn_closes(body, plan, asks, corner) {
+        later
+    } else if event == CornerEvent::Facet && facet_crossings(body, plan, asks, corner).is_none() {
+        // a chamfer as deep as its neighbours together: the facet lies along it, or beyond
+        later
+    } else {
+        CornerRoute::Built(event)
+    }
+}
+
+/// Whether two chords at a turn mitre: on each face beside the sharp edge, the chord's rail
+/// `d` back from its edge, at angle `θ` to the sharp edge, reaches it `d / sin θ` from the
+/// vertex; the mitre closes where both reach it at one point (to the body's resolution).
+fn chord_turn_closes(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &Corner) -> bool {
+    let v = corner.vertex();
+    let ([a, b], [s]) = (corner.blended(), corner.others()) else {
+        return false;
+    };
+    let Ok((us, beside_s)) = away(body, *s, v) else {
+        return false;
+    };
+    let reach = |e: EdgeId| -> Option<f64> {
+        let (ue, faces) = away(body, e, v).ok()?;
+        let side = faces.into_iter().find(|f| beside_s.contains(f))?;
+        let rails = rails_at(body, plan, asks, corner.blended(), e, v).ok()?;
+        let [d, _] = rails.on(side)?;
+        let sin = ue.cross(us).length();
+        (sin > 1e-9).then(|| d / sin)
+    };
+    let (Some(ra), Some(rb)) = (reach(*a), reach(*b)) else {
+        return false;
+    };
+    (ra - rb).abs() <= body.resolution().approx().mm()
+}
+
+/// The three points where the chords' rails at `corner` cross, one per support, where the
+/// facet through them crosses each chord: every chord's edge runs through the facet's plane
+/// to the same side, so each chord ends on a proper side of the triangle. `None` where the
+/// facet lies along a chord or tilts past it (one chamfer as deep as its two neighbours
+/// together, on a cube corner).
+fn facet_crossings(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    corner: &Corner,
+) -> Option<[Point3; 3]> {
+    let v = corner.vertex();
+    let blended = corner.blended();
+    let at = body.vertex(v)?.point();
+    let mut cross: Vec<(FaceId, Point3)> = Vec::with_capacity(3);
+    let mut dirs = Vec::with_capacity(3);
+    for &e in blended {
+        let (a, faces) = away(body, e, v).ok()?;
+        dirs.push(a);
+        let mine = rails_at(body, plan, asks, blended, e, v).ok()?;
+        for face in faces {
+            if cross.iter().any(|(f, _)| *f == face) {
+                continue;
+            }
+            let j = beside(body, face, e, v).ok()?;
+            let (b, _) = away(body, j, v).ok()?;
+            let theirs = rails_at(body, plan, asks, blended, j, v).ok()?;
+            let ([di, _], [dj, _]) = (mine.on(face)?, theirs.on(face)?);
+            let (cos, sin) = (a.dot(b), a.cross(b).length());
+            if !(sin > 1e-9) {
+                return None;
+            }
+            let w = (b - a * cos).normalized()?.as_vec();
+            cross.push((face, at + a * ((dj + di * cos) / sin) + w * di));
+        }
+    }
+    let [(_, x0), (_, x1), (_, x2)] = cross.as_slice() else {
+        return None;
+    };
+    let n = (*x1 - *x0).cross(*x2 - *x0).normalized()?.as_vec();
+    let ups: Vec<f64> = dirs.iter().map(|d| d.dot(n)).collect();
+    let one_side = ups.iter().all(|u| *u > 1e-9) || ups.iter().all(|u| *u < -1e-9);
+    one_side.then_some([*x0, *x1, *x2])
 }
 
 /// The planned chain holding `e`.
@@ -315,7 +492,7 @@ fn bend_of(plan: &Plan, e: EdgeId) -> Option<Bend> {
 }
 
 /// The ask that blends `e`.
-fn ask_of<'a>(plan: &Plan, asks: &'a [BlendAsk], e: EdgeId) -> Option<&'a BlendAsk> {
+pub(crate) fn ask_of<'a>(plan: &Plan, asks: &'a [BlendAsk], e: EdgeId) -> Option<&'a BlendAsk> {
     planned_of(plan, e).and_then(|c| asks.get(c.ask()))
 }
 
@@ -847,27 +1024,7 @@ pub fn setbacks(
         .ok_or(SetbackError::NoVertex { vertex: v })?;
     // each edge's rails at `v`: per face (fin order), the rail's distance from the edge
     // `x` along it as `alpha + beta x`, and the round's radius at `v`; zero for a sharp edge
-    let rails = |e: EdgeId| -> Result<Rails, SetbackError> {
-        let (a, faces) = away(body, e, v)?;
-        if !blended.contains(&e) {
-            return Ok(Rails {
-                faces,
-                line: [[0.0; 2]; 2],
-                radius: 0.0,
-            });
-        }
-        let ask = ask_of(plan, asks, e).ok_or(SetbackError::NoSize { edge: e })?;
-        let mut w = [Vec3::new(0.0, 0.0, 0.0); 2];
-        for (slot, face) in w.iter_mut().zip(faces) {
-            let (b, _) = away(body, beside(body, face, e, v)?, v)?;
-            *slot = (b - a * b.dot(a))
-                .normalized()
-                .ok_or(SetbackError::FaceCorner { face })?
-                .as_vec();
-        }
-        let phi = fmath::acos(w[0].dot(w[1]).clamp(-1.0, 1.0));
-        rails_of(body, e, v, ask, faces, phi)
-    };
+    let rails = |e: EdgeId| rails_at(body, plan, asks, blended, e, v);
     let mut out = Vec::with_capacity(blended.len());
     for &e in blended {
         let (a, faces) = away(body, e, v)?;
@@ -950,6 +1107,37 @@ impl Rails {
             .zip(self.line)
             .find_map(|(f, l)| (*f == face).then_some(l))
     }
+}
+
+/// The rails of edge `e` at its end `v`, per face (fin order): a round's of `blended`
+/// ([`rails_of`], at the wedge its faces' other edges at `v` span), zero for a sharp edge.
+fn rails_at(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    blended: &[EdgeId],
+    e: EdgeId,
+    v: VertexId,
+) -> Result<Rails, SetbackError> {
+    let (a, faces) = away(body, e, v)?;
+    if !blended.contains(&e) {
+        return Ok(Rails {
+            faces,
+            line: [[0.0; 2]; 2],
+            radius: 0.0,
+        });
+    }
+    let ask = ask_of(plan, asks, e).ok_or(SetbackError::NoSize { edge: e })?;
+    let mut w = [Vec3::new(0.0, 0.0, 0.0); 2];
+    for (slot, face) in w.iter_mut().zip(faces) {
+        let (b, _) = away(body, beside(body, face, e, v)?, v)?;
+        *slot = (b - a * b.dot(a))
+            .normalized()
+            .ok_or(SetbackError::FaceCorner { face })?
+            .as_vec();
+    }
+    let phi = fmath::acos(w[0].dot(w[1]).clamp(-1.0, 1.0));
+    rails_of(body, e, v, ask, faces, phi)
 }
 
 /// The rails of round `e` (asked by `ask`) at its end `v`, between planes `faces` meeting
@@ -1040,6 +1228,11 @@ pub enum CornerError {
         /// The round's edge.
         edge: EdgeId,
     },
+    /// A face at a chamfer's corner is not a plane.
+    NotPlane {
+        /// The chamfer's edge.
+        edge: EdgeId,
+    },
     /// The faces at the corner are not the ones its route names.
     Faces,
     /// The rounds' axes do not meet within the reach: their gap.
@@ -1069,6 +1262,7 @@ impl fmt::Display for CornerError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotCylinder { edge } => write!(f, "the round of edge {edge:?} is not a cylinder"),
+            Self::NotPlane { edge } => write!(f, "the chamfer of edge {edge:?} is not a plane"),
             Self::Faces => write!(f, "the faces at the corner are not its route's"),
             Self::AxesApart { gap } => write!(f, "the rounds' axes pass {gap} mm apart"),
             Self::Trim { edge } => write!(f, "a rail of edge {edge:?} does not cross the corner"),
@@ -1258,6 +1452,9 @@ pub(crate) fn mitre(
         return Err(CornerError::Faces);
     };
     let (a, b) = (*a, *b);
+    if let (Some(pa), Some(pb)) = (plane_of(face_at(all, a)?), plane_of(face_at(all, b)?)) {
+        return chord_mitre(body, all, v, [a, b], [pa, pb], reach, res);
+    }
     let (ca, ua) = axis(face_at(all, a)?, a.2)?;
     let (cb, ub) = axis(face_at(all, b)?, b.2)?;
     let r = ca.radius().mm();
@@ -1330,6 +1527,188 @@ pub(crate) fn mitre(
         }
     }
     Ok(())
+}
+
+/// The plane of a chord's or a chamfer's face, as a point on it and its unit normal.
+fn plane_of(f: &BlendFace) -> Option<(Point3, Vec3)> {
+    match f.exact {
+        Some(ExactRound::Plane(p)) => Some((p.frame().origin(), p.frame().z().as_vec())),
+        _ => None,
+    }
+}
+
+/// Trims both rails of face end `x` at the plane through `q` normal to `n`, and gives their
+/// new ends, by support.
+fn trim_both(
+    body: &Brep,
+    all: &mut [Vec<BlendFace>],
+    x: At,
+    q: Point3,
+    n: Vec3,
+    res: Resolution,
+) -> Result<[(FaceId, Point3); 2], CornerError> {
+    let f = face_at(all, x)?;
+    let (surface, edge) = (f.surface.clone(), f.edge);
+    let [r0, r1] = &mut f.rails;
+    let p0 = trim_rail(body, &surface, r0, x.2, q, n, res, edge)?;
+    let p1 = trim_rail(body, &surface, r1, x.2, q, n, res, edge)?;
+    Ok([(r0.face, p0), (r1.face, p1)])
+}
+
+/// The straight rib from `p` to `q`.
+fn segment(p: Point3, q: Point3) -> Result<(Curve, Extent1d), CornerError> {
+    let line = scx_curve::Line::through(p, q).map_err(|_| CornerError::Shape)?;
+    let over = Extent1d::new(0.0, 1.0).ok_or(CornerError::Shape)?;
+    Ok((Curve::Line(line), over))
+}
+
+/// Solves the mitre of two chords or chamfers at `v` (row `BL15`): each face's rails are
+/// trimmed at the other's plane, and both end on the line the planes meet in, from their
+/// rails' crossing on the shared support to the sharp edge, where [`classify`] found both
+/// side rails arrive at one point.
+fn chord_mitre(
+    body: &Brep,
+    all: &mut [Vec<BlendFace>],
+    v: VertexId,
+    [a, b]: [At; 2],
+    [(qa, na), (qb, nb)]: [(Point3, Vec3); 2],
+    reach: f64,
+    res: Resolution,
+) -> Result<(), CornerError> {
+    let ends_a = trim_both(body, all, a, qb, nb, res)?;
+    let ends_b = trim_both(body, all, b, qa, na, res)?;
+    // pair the ends by support: one shared, and the two beside the sharp edge
+    let mut shared = None;
+    let mut side = Vec::with_capacity(2);
+    for (f, p) in ends_a {
+        match ends_b.iter().find(|(g, _)| *g == f) {
+            Some((_, q)) => shared = Some((p, *q)),
+            None => side.push(p),
+        }
+    }
+    for (g, q) in ends_b {
+        if !ends_a.iter().any(|(f, _)| *f == g) {
+            side.push(q);
+        }
+    }
+    let (Some(shared), [s0, s1]) = (shared, side.as_slice()) else {
+        return Err(CornerError::Faces);
+    };
+    for (p, q) in [shared, (*s0, *s1)] {
+        let gap = (p - q).length();
+        if !(gap <= reach) {
+            return Err(CornerError::Apart { gap });
+        }
+    }
+    let (curve, over) = segment(shared.0, *s0)?;
+    for x in [a, b] {
+        let f = face_at(all, x)?;
+        let rib = rib_on(f, &curve, over, res)?;
+        if let Some(end) = f.ends.get_mut(x.2) {
+            *end = FaceEnd::Rounded {
+                vertex: v,
+                slot: 0,
+                rib,
+            };
+        }
+    }
+    Ok(())
+}
+
+/// Solves the facet of three chords or chamfers at `v` (row `BL15`,
+/// [`ChamferCorner::Facet`]): on each support two chamfers' rails cross; the facet is the
+/// plane through the three crossings, and each chamfer, trimmed there, ends on the straight
+/// rib between its two crossings, one side of the facet's triangle.
+pub(crate) fn facet(
+    body: &Brep,
+    all: &mut [Vec<BlendFace>],
+    v: VertexId,
+    reach: f64,
+    res: Resolution,
+) -> Result<CornerFace, CornerError> {
+    let at = ends_at(all, v);
+    if at.len() != 3 {
+        return Err(CornerError::Faces);
+    }
+    let mut planes = Vec::with_capacity(3);
+    for &x in &at {
+        let f = face_at(all, x)?;
+        planes.push(plane_of(f).ok_or(CornerError::NotPlane { edge: f.edge })?);
+    }
+    // each support's crossing, where one chamfer's rail on it meets the other's plane; the
+    // other's rail meets the first's plane there too, within the reach
+    let mut rails: Vec<(FaceId, usize, Point3, Vec3)> = Vec::with_capacity(6);
+    for (k, &x) in at.iter().enumerate() {
+        let f = face_at(all, x)?;
+        for rail in &f.rails {
+            let Curve::Line(l) = &rail.curve else {
+                return Err(CornerError::Trim { edge: f.edge });
+            };
+            rails.push((rail.face, k, l.origin(), l.direction()));
+        }
+    }
+    let hit = |o: Point3, d: Vec3, (q, n): (Point3, Vec3)| {
+        let along = n.dot(d);
+        (along.abs() > 1e-12).then(|| o + d * (n.dot(q - o) / along))
+    };
+    let mut cross: Vec<(FaceId, Point3)> = Vec::with_capacity(3);
+    for (k, &(s, i, o, d)) in rails.iter().enumerate() {
+        let Some(&(_, j, oj, dj)) = rails.iter().skip(k + 1).find(|r| r.0 == s) else {
+            continue;
+        };
+        let (Some(&pi), Some(&pj)) = (planes.get(i), planes.get(j)) else {
+            return Err(CornerError::Faces);
+        };
+        let (Some(x), Some(y)) = (hit(o, d, pj), hit(oj, dj, pi)) else {
+            return Err(CornerError::Shape);
+        };
+        let gap = (x - y).length();
+        if !(gap <= reach) {
+            return Err(CornerError::Apart { gap });
+        }
+        cross.push((s, x));
+    }
+    let [(_, x0), (_, x1), (_, x2)] = cross.as_slice() else {
+        return Err(CornerError::Faces);
+    };
+    let (x0, x1, x2) = (*x0, *x1, *x2);
+    let n = (x1 - x0)
+        .cross(x2 - x0)
+        .normalized()
+        .ok_or(CornerError::Shape)?
+        .as_vec();
+    let frame = Frame::new(x0, n, x1 - x0).ok_or(CornerError::Shape)?;
+    let plane = Surface::Plane(Plane::new(frame));
+    let at_support = |f: FaceId| {
+        cross
+            .iter()
+            .find(|(g, _)| *g == f)
+            .map(|(_, p)| *p)
+            .ok_or(CornerError::Faces)
+    };
+    let mut ribs = Vec::with_capacity(3);
+    for (slot, &x) in at.iter().enumerate() {
+        let ends = trim_both(body, all, x, x0, n, res)?;
+        let mut feet = [x0; 2];
+        for (foot, (f, p)) in feet.iter_mut().zip(ends) {
+            *foot = at_support(f)?;
+            let gap = (p - *foot).length();
+            if !(gap <= reach) {
+                return Err(CornerError::Apart { gap });
+            }
+        }
+        let [f0, f1] = feet;
+        let (curve, over) = segment(f0, f1)?;
+        end_on(all, x, v, slot, &curve, over, &plane, res, &mut ribs)?;
+    }
+    let like = at.first().copied().ok_or(CornerError::Faces)?;
+    Ok(CornerFace {
+        vertex: v,
+        surface: plane,
+        ribs,
+        like,
+        contacts: Vec::new(),
+    })
 }
 
 /// Solves a ball at `v`: trims each of the three rounds at its section through the point

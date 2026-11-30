@@ -399,11 +399,13 @@ fn a_fold_a_wide_angle_and_a_face_off_the_edge_are_refused_by_name() {
 }
 
 #[test]
-fn a_corner_of_chords_is_row_bl15() {
+fn a_corner_of_chords_is_row_bl15_s() {
+    // two chords at a turn mitre (row BL15); three run on to their apex by default, which
+    // BL15 leaves open
     let body = block();
     let corner =
         [p(5.0, 10.0, 10.0), p(10.0, 5.0, 10.0), p(10.0, 10.0, 5.0)].map(|q| edge_at(&body, q));
-    for (edges, kind) in [(corner.to_vec(), "ball"), (corner[..2].to_vec(), "mitre")] {
+    for (edges, kind) in [(corner.to_vec(), "apex"), (corner[..2].to_vec(), "mitre")] {
         for size in [
             Size::Radius(mm(1.0)),
             Size::Chamfer(Chamfer::Equal(mm(1.0))),
@@ -428,11 +430,16 @@ fn a_corner_of_chords_is_row_bl15() {
                     },
                 )
                 .collect();
-            assert!(rows.contains(&"BL15"), "{kind}: {rows:?}");
-            assert!(matches!(
-                run(&body, &asks).unwrap_err(),
-                InsertError::Corner { .. }
-            ));
+            if kind == "apex" {
+                assert!(rows.contains(&"BL15"), "{kind}: {rows:?}");
+                assert!(matches!(
+                    run(&body, &asks).unwrap_err(),
+                    InsertError::Corner { .. }
+                ));
+            } else {
+                assert!(rows.is_empty(), "{kind}: {rows:?}");
+                assert!(run(&body, &asks).is_ok(), "{kind}");
+            }
         }
     }
 }

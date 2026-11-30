@@ -239,7 +239,10 @@ impl From<ExtendUnsupported> for LocalError {
 
 impl From<CurveError> for LocalError {
     fn from(e: CurveError) -> Self {
-        Self::Defect(LocalDefect::Curve(e))
+        match e {
+            CurveError::Stopped => Self::Stopped,
+            e => Self::Defect(LocalDefect::Curve(e)),
+        }
     }
 }
 
