@@ -79,5 +79,5 @@ pub use leave::{Leave, leaves};
 pub use plan::{
     Bend, BlendAsk, Corner, CornerKind, EndKind, JoinKind, Overflow, Plan, Planned, plan,
 };
-pub use size::{AtWedge, Chamfer, Size, SizeError};
+pub use size::{AtWedge, Chamfer, EdgeLaw, Size, SizeError, law_at_wedge};
 pub use trace::{Run, Trace, TraceEnd, trace};

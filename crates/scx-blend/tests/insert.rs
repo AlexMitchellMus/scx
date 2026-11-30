@@ -313,16 +313,14 @@ fn unequal_sizes_at_a_join_go_to_the_vertex_blend() {
 }
 
 #[test]
-fn other_sections_are_row_bl17() {
+fn a_conic_section_is_built_no_longer_refused() {
+    // BL17b lifted the BL17 refusal; tests/law.rs holds the conic's volume to its closed form
     let body = block();
     let e = edge_at(&body, p(5.0, 0.0, 10.0));
     let mut a = ask(vec![e], 1.0);
     a.section = Section::Conic(Rho::new(0.5).unwrap());
-    let err = run(&body, &[ask(vec![e], 1.0), a]).unwrap_err();
-    assert_eq!(err, InsertError::Section { ask: 1 });
-    assert_eq!(err.kind(), ErrorKind::Unsupported);
-    assert_eq!(err.row(), Some("BL17"));
-    assert_eq!(err.name(), "blend_section");
+    let got = run(&body, &[a]).unwrap();
+    assert_eq!(got.made.len(), 1);
 }
 
 #[test]

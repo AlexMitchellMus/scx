@@ -16,7 +16,7 @@
 //! three equal line rounds between planes meet on a ball. Everything else is refused by name
 //! before the draft is written, with the row that builds it ([`InsertError::row`]): a corner
 //! routed to the vertex blend (`BL14d`), a join that runs out or meets a smooth edge
-//! (`BL10`), a cliff (`BL12`), an overflow (`BL16`), another section (`BL17`), a NURBS
+//! (`BL10`), a cliff (`BL12`), an overflow (`BL16`), a corner of another section or size (`BL17`), a NURBS
 //! support (`BL8n`, from [`crate::faces`]).
 //!
 //! **Insertion.** Every chain's faces are read first; each built corner is then solved
@@ -69,7 +69,7 @@ use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_surface::blend::{Blend, Section};
+use scx_surface::blend::Blend;
 
 use crate::corner::{self, CornerFace};
 use crate::{
@@ -144,11 +144,6 @@ impl MadeFace {
 pub enum InsertError {
     /// The body was finished under another resolution than the context's document.
     OtherDocument,
-    /// An ask's section is neither the circle nor the chord (Smooth, Conic): row `BL17`.
-    Section {
-        /// The ask.
-        ask: usize,
-    },
     /// The plan is refused.
     Plan(PlanError),
     /// A rail leaves its face before its corner: row `BL16`.
@@ -240,8 +235,7 @@ impl InsertError {
     pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::OtherDocument => ErrorKind::Refused,
-            Self::Section { .. }
-            | Self::Overflow(_)
+            Self::Overflow(_)
             | Self::Corner { .. }
             | Self::Crowded { .. }
             | Self::ViaSetback { .. }
@@ -266,7 +260,6 @@ impl InsertError {
     pub const fn name(&self) -> &'static str {
         match self {
             Self::OtherDocument => "blend_other_document",
-            Self::Section { .. } => "blend_section",
             Self::Plan(cause) => cause.name(),
             Self::Overflow(_) => "blend_overflow",
             Self::Corner { .. } => "blend_corner",
@@ -292,7 +285,6 @@ impl InsertError {
     #[must_use]
     pub const fn row(&self) -> Option<&'static str> {
         match self {
-            Self::Section { .. } => Some("BL17"),
             Self::Overflow(_) => Some("BL16"),
             Self::Corner { kind, .. } => Some(match kind {
                 CornerKind::Join(JoinKind::Cliff) => "BL12",
@@ -317,12 +309,6 @@ impl fmt::Display for InsertError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::OtherDocument => write!(f, "the body is under another document's resolution"),
-            Self::Section { ask } => {
-                write!(
-                    f,
-                    "ask {ask}'s section is neither the circle nor the chord (row BL17)"
-                )
-            }
             Self::Plan(cause) => write!(f, "{cause}"),
             Self::Overflow(o) => write!(f, "a rail leaves its face early, {o:?} (row BL16)"),
             Self::Corner { vertex, kind } => write!(
@@ -405,7 +391,7 @@ pub fn blend(body: &Brep, asks: &[BlendAsk], cx: &mut Cx<'_>) -> Result<Blended,
 /// # Errors
 ///
 /// - [`InsertError::OtherDocument`] for a body under another resolution than `cx.doc`'s.
-/// - By name, with its row ([`InsertError::row`]): [`InsertError::Section`],
+/// - By name, with its row ([`InsertError::row`]):
 ///   [`InsertError::Overflow`], [`InsertError::Corner`], [`InsertError::ViaSetback`],
 ///   [`InsertError::Crowded`], and a [`InsertError::Geom`] of [`GeomError::NeedsFitter`] or
 ///   [`GeomError::RibNeedsGeneral`].
@@ -423,12 +409,6 @@ pub fn blend_with(
 ) -> Result<Blended, InsertError> {
     if body.resolution() != cx.doc.resolution() {
         return Err(InsertError::OtherDocument);
-    }
-    if let Some(ask) = asks
-        .iter()
-        .position(|a| !matches!(a.section, Section::Circle | Section::Chord))
-    {
-        return Err(InsertError::Section { ask });
     }
     let tolerance = cx.doc.resolution().approx();
     let mut budget = cx.budget();

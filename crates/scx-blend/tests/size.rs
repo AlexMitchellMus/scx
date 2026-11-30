@@ -11,7 +11,8 @@
 //!   (the angle at the first foot read back from the feet, not from the formula);
 //! - a chord width `w` sets equal setbacks `w / (2 sin(a/2))`;
 //! - a chamfer that folds, an angle too large, a face off the edge and a chamfer with a
-//!   round section are refused by name; a corner of chords is routed to row BL17.
+//!   round section are refused by name; a corner of chords is routed to row BL17 (a
+//!   conic's edge is built since `BL17b`: tests/law.rs).
 
 #![allow(
     clippy::unwrap_used,
@@ -38,7 +39,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
-use scx_surface::blend::{Rho, Section};
+use scx_surface::blend::Section;
 use scx_testkit::bodies::made::{self, Region, Segment, Span};
 
 fn mm(x: f64) -> Length {
@@ -395,7 +396,7 @@ fn a_fold_a_wide_angle_and_a_face_off_the_edge_are_refused_by_name() {
 }
 
 #[test]
-fn a_corner_of_chords_is_row_bl17_and_a_conic_is_refused() {
+fn a_corner_of_chords_is_row_bl17() {
     let body = block();
     let corner =
         [p(5.0, 10.0, 10.0), p(10.0, 5.0, 10.0), p(10.0, 10.0, 5.0)].map(|q| edge_at(&body, q));
@@ -431,15 +432,6 @@ fn a_corner_of_chords_is_row_bl17_and_a_conic_is_refused() {
             ));
         }
     }
-    let conic = BlendAsk {
-        edges: vec![corner[0]],
-        size: Size::Radius(mm(1.0)),
-        section: Section::Conic(Rho::new(0.5).unwrap()),
-    };
-    assert_eq!(
-        run(&body, &[conic]).unwrap_err(),
-        InsertError::Section { ask: 0 }
-    );
 }
 
 #[test]

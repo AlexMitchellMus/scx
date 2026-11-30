@@ -1,0 +1,306 @@
+// Written for solidcorex. Apache-2.0.
+//! A size that varies along the spine (research 80 row BL17): a radius or a chord width as
+//! a polynomial in Bernstein form of the spine parameter.
+//!
+//! The law's value at spine parameter `t` is `Σ b_i B_i^n(s)` with `s = (t - origin) scale`
+//! (`n` from 1 to 3, the Bernstein basis on `[0, 1]`), so `s` runs from 0 at `origin` to 1
+//! at `origin + 1 / scale` (a negative `scale` runs the law against the spine). The map is
+//! the definition: `origin` and `scale` are the stored `f64`s, and an interval or series
+//! evaluation of it encloses the exact law at every point.
+//!
+//! Every value `b_i` is above zero, so the law is above zero over `s ∈ [0, 1]` by the
+//! convex hull of the Bernstein basis, and at most the largest value there. Past `[0, 1]`
+//! the polynomial runs on (a trace reaches past an open end, WR-609); [`Law::range`] gives a
+//! certified enclosure of the law over any run of `t`, which the trace reads to march past
+//! an open end only as far as the law stays above zero.
+//!
+//! One polynomial piece, so the law is smooth everywhere and a span's series never crosses
+//! a break. A law of several pieces (a B-spline with interior knots) needs the march to
+//! stop at each break and is not built (the 80 `BL17b` write-up, Open).
+
+use core::fmt;
+
+use scx_num::error::ErrorKind;
+use scx_num::interval::Ivl;
+use scx_num::ring::Ring;
+
+/// The most values a law holds: a cubic.
+pub const LAW_VALUES: usize = 4;
+
+/// What a [`Law`] measures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Measure {
+    /// The ball's radius.
+    Radius,
+    /// The distance between the two feet; the radius follows from the angle between the
+    /// supports' normals, as for [`super::Size::ChordWidth`].
+    ChordWidth,
+}
+
+/// A radius or chord width varying along the spine (module docs).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Law {
+    measure: Measure,
+    values: [f64; LAW_VALUES],
+    count: usize,
+    origin: f64,
+    scale: f64,
+}
+
+/// The pieces [`Law::range`] splits a run into: each piece is enclosed by the centred form,
+/// whose excess falls with the square of the piece's width.
+const RANGE_PIECES: usize = 32;
+
+impl Law {
+    /// The law of `measure` with Bernstein values `values` (two to four, millimetres) over
+    /// `s = (t - origin) scale` (module docs).
+    ///
+    /// # Errors
+    ///
+    /// [`LawError::Count`] for fewer than two or more than four values,
+    /// [`LawError::NotPositive`] for a value not finite and above zero, and
+    /// [`LawError::Map`] for an `origin` not finite or a `scale` not finite and nonzero.
+    pub fn new(
+        measure: Measure,
+        values: &[f64],
+        origin: f64,
+        scale: f64,
+    ) -> Result<Self, LawError> {
+        let count = values.len();
+        if !(2..=LAW_VALUES).contains(&count) {
+            return Err(LawError::Count { count });
+        }
+        let mut v = [0.0; LAW_VALUES];
+        for (slot, &x) in v.iter_mut().zip(values) {
+            if !(x.is_finite() && x > 0.0) {
+                return Err(LawError::NotPositive { value: x });
+            }
+            *slot = x;
+        }
+        if !(origin.is_finite() && scale.is_finite() && scale != 0.0) {
+            return Err(LawError::Map { origin, scale });
+        }
+        Ok(Self {
+            measure,
+            values: v,
+            count,
+            origin,
+            scale,
+        })
+    }
+
+    /// What it measures.
+    #[must_use]
+    pub const fn measure(&self) -> Measure {
+        self.measure
+    }
+
+    /// The Bernstein values, millimetres.
+    #[must_use]
+    pub fn values(&self) -> &[f64] {
+        self.values.get(..self.count).unwrap_or(&[])
+    }
+
+    /// The spine parameter where `s = 0`.
+    #[must_use]
+    pub const fn origin(&self) -> f64 {
+        self.origin
+    }
+
+    /// `ds / dt`.
+    #[must_use]
+    pub const fn scale(&self) -> f64 {
+        self.scale
+    }
+
+    /// The largest value: the law's bound over `s ∈ [0, 1]` (module docs).
+    #[must_use]
+    pub fn largest(&self) -> f64 {
+        self.values().iter().copied().fold(0.0, f64::max)
+    }
+
+    /// The law at `t`, in any ring: a point (`f64`), an enclosure over an interval of `t`,
+    /// or a series over a run of spine parameters. De Casteljau's steps, each a ring
+    /// operation, so a ring of ranges encloses the exact value.
+    #[must_use]
+    pub fn at<T: Ring>(&self, t: T) -> T {
+        let s = (t - T::lift(self.origin)) * T::lift(self.scale);
+        bernstein(self.values(), s)
+    }
+
+    /// The law's rate `d/dt` at `t`, in any ring: the derivative's Bernstein values
+    /// `n (b_{i+1} - b_i)`, times `scale`.
+    fn rate<T: Ring>(&self, t: T) -> T {
+        let v = self.values();
+        let n = v.len().saturating_sub(1);
+        let d: Vec<T> = v
+            .windows(2)
+            .map(|w| match w {
+                [a, b] => (T::lift(*b) - T::lift(*a)) * T::lift(n as f64),
+                _ => T::lift(0.0),
+            })
+            .collect();
+        let s = (t - T::lift(self.origin)) * T::lift(self.scale);
+        bernstein_in(&d, s) * T::lift(self.scale)
+    }
+
+    /// A certified enclosure of the law over every `t` between `a` and `b` (either order):
+    /// the run split into [`RANGE_PIECES`] pieces, each enclosed by the tighter of the
+    /// direct form and the centred form `L(m) + L'(I) (I - m)`, and the hull taken. `None`
+    /// for an end that is not finite.
+    #[must_use]
+    pub fn range(&self, a: f64, b: f64) -> Option<Ivl> {
+        if !(a.is_finite() && b.is_finite()) {
+            return None;
+        }
+        let (lo, hi) = (a.min(b), a.max(b));
+        let w = (hi - lo) / RANGE_PIECES as f64;
+        let mut out: Option<Ivl> = None;
+        for k in 0..RANGE_PIECES {
+            let p_lo = lo + w * k as f64;
+            let p_hi = if k + 1 == RANGE_PIECES {
+                hi
+            } else {
+                lo + w * (k + 1) as f64
+            };
+            let i = Ivl::new(p_lo, p_hi);
+            let m = i.mid();
+            let direct = self.at(i);
+            let centred = self.at(Ivl::from(m)) + self.rate(i) * (i - Ivl::from(m));
+            let piece = Ivl::new(direct.lo.max(centred.lo), direct.hi.min(centred.hi));
+            let piece = if piece.lo <= piece.hi { piece } else { direct };
+            out = Some(out.map_or(piece, |o| o.hull(piece)));
+        }
+        out.filter(|x| x.lo.is_finite() && x.hi.is_finite())
+    }
+}
+
+/// `Σ b_i B_i^n(s)` by de Casteljau's steps.
+fn bernstein<T: Ring>(values: &[f64], s: T) -> T {
+    let lifted: Vec<T> = values.iter().map(|&v| T::lift(v)).collect();
+    bernstein_in(&lifted, s)
+}
+
+fn bernstein_in<T: Ring>(values: &[T], s: T) -> T {
+    let mut b: Vec<T> = values.to_vec();
+    let one_less = T::lift(1.0) - s;
+    let n = b.len();
+    for level in 1..n {
+        for i in 0..n - level {
+            if let (Some(&x), Some(&y)) = (b.get(i), b.get(i + 1))
+                && let Some(slot) = b.get_mut(i)
+            {
+                *slot = x * one_less + y * s;
+            }
+        }
+    }
+    b.first().copied().unwrap_or_else(|| T::lift(0.0))
+}
+
+/// Why a [`Law`] cannot be made.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum LawError {
+    /// Fewer than two or more than [`LAW_VALUES`] values.
+    Count {
+        /// The values given.
+        count: usize,
+    },
+    /// A value is not finite and above zero.
+    NotPositive {
+        /// The value.
+        value: f64,
+    },
+    /// The map from the spine parameter is not finite, or its scale is zero.
+    Map {
+        /// The origin given.
+        origin: f64,
+        /// The scale given.
+        scale: f64,
+    },
+}
+
+impl LawError {
+    /// The cause's kind (research 62 §10): a refused request.
+    #[must_use]
+    pub const fn kind(&self) -> ErrorKind {
+        ErrorKind::Refused
+    }
+
+    /// A stable name.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::Count { .. } => "law_count",
+            Self::NotPositive { .. } => "law_not_positive",
+            Self::Map { .. } => "law_map",
+        }
+    }
+}
+
+impl fmt::Display for LawError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Count { count } => {
+                write!(f, "a law takes two to {LAW_VALUES} values, not {count}")
+            }
+            Self::NotPositive { value } => {
+                write!(f, "the law's value {value} is not finite and above zero")
+            }
+            Self::Map { origin, scale } => write!(
+                f,
+                "the law's map (origin {origin}, scale {scale}) is not finite with a nonzero \
+                 scale"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for LawError {}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    #[test]
+    fn a_linear_law_runs_between_its_values() {
+        let l = Law::new(Measure::Radius, &[1.0, 3.0], 2.0, 0.5).unwrap();
+        assert!((l.at(2.0) - 1.0).abs() < 1e-15);
+        assert!((l.at(4.0) - 3.0).abs() < 1e-15);
+        assert!((l.at(3.0) - 2.0).abs() < 1e-15);
+        assert!((l.rate(3.0) - 1.0).abs() < 1e-15);
+    }
+
+    #[test]
+    fn the_range_holds_every_sampled_value_and_is_tight() {
+        let l = Law::new(Measure::Radius, &[2.0, 0.5, 4.0, 1.0], 0.0, 1.0).unwrap();
+        let r = l.range(-0.25, 1.25).unwrap();
+        let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+        for k in 0..=1000 {
+            let v = l.at(-0.25 + 1.5 * f64::from(k) / 1000.0);
+            assert!(r.lo <= v && v <= r.hi);
+            lo = lo.min(v);
+            hi = hi.max(v);
+        }
+        assert!(lo - r.lo < 2e-2 && r.hi - hi < 2e-2, "{r:?} {lo} {hi}");
+    }
+
+    #[test]
+    fn bad_laws_are_refused_by_name() {
+        let name = |r: Result<Law, LawError>| r.unwrap_err().name();
+        assert_eq!(
+            name(Law::new(Measure::Radius, &[1.0], 0.0, 1.0)),
+            "law_count"
+        );
+        assert_eq!(
+            name(Law::new(Measure::Radius, &[1.0, 0.0], 0.0, 1.0)),
+            "law_not_positive"
+        );
+        assert_eq!(
+            name(Law::new(Measure::Radius, &[1.0, 2.0], 0.0, 0.0)),
+            "law_map"
+        );
+    }
+}
