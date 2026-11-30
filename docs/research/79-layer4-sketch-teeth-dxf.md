@@ -2691,3 +2691,123 @@ Hoschek and Lasser (distance of a curve from its chord, `h^2/8 sup |C''|`); Pieg
 3. **Not ported here:** `Outline::radii`, `space_section` (and `space_section_of`), `outline_crossings` and the crossing tree (`Ring`); `radii` and `space_section` read the outline's pieces and belong with the seat work (TE8) or `scx-features`; the crossing tree has no caller until the pin's `outline_crossings` tests are ported.
 4. A tighter chord bound (a second-order box in the normal direction of the chord) would cut the points at fine aims to about the pin's count; not done, the proof is the point.
 5. A sweep (proptest) of plausible teeth through all three views.
+
+## 39. SK3c as built (11-30)
+
+Least motion as an objective of the solve in `scx-sketch`: a private `motion` module, `Objective`, and `solve_for` / `solve_part_for`. The crate still depends on `scx-num` only. Rulings asked: the SK3c rows of §5 and §6, and §35.6's "least motion" Open item.
+
+### 39.1 What exists
+
+- **`Objective::{Feasible, LeastMotion}`** (default `Feasible`). `solve`, `solve_with` and `solve_part` are `Feasible`, bit for bit as before. `solve_for(system, start, resolution, prepare, objective, budget, stop)` and `solve_part_for` take the objective.
+- **`Solved::motion: Vec<Refinement>`**, in part order and empty for `Feasible`. `Refinement { first, vars, rows, iterations, trials, moved, end: MotionEnd::{Converged, Stalled, TooLarge} }` reports what each part's refinement cost and ended as. `moved` is `|x - x0|` over the part's free variables.
+- **What least motion means.** Among the solutions of a part, the one nearest the start `x0`, with every free variable weighted 1 (every variable is a length):
+
+  ```text
+  minimise ½|x - x0|²   subject to   c(x) = 0
+  ```
+
+  Fixed variables are constants. The first-order condition is `x - x0 = -Jᵀλ`: the displacement is a combination of the constraints' gradients.
+- **The method** (`LeastMotion` runs it after the normal solve, per part, on the part's whole problem):
+  1. The normal solve (construction, elimination, LM) gives a solution within the zone. A part left outside the zone is not refined; the verdict reports it as before.
+  2. Every free variable of the part becomes an unknown again. What construction and elimination bound or merged is released, and fixed variables stay constants. This is what the pin's "`pinned` elimination" feeds: exact elimination is SK3b's, and refinement is the numerical step that follows it.
+  3. Each step linearises at `x`, with SK1's exact `Grad` rows, and factors `JJᵀ` (the constraints' Gram matrix) once by a pivoted Cholesky that drops dependent rows. It then takes two moves:
+     - the **normal step** `-J⁺c`, the shortest move that satisfies the linearised constraints;
+     - the **tangent step** `-(I - J⁺J)(x - x0)`, the move along the linearised constraints that shortens the distance to `x0` most. Its length is the reduced gradient's.
+  4. The tangent step is scaled by `t = 1, ½, ¼, ...` (up to 30 halvings) until the trial keeps the residuals no larger than they were or half the step, and the reduced gradient shrinks. One budget unit is charged per linearisation.
+  5. The iteration ends when a whole step is below rounding (`Converged`), or when no `t` is accepted or a derivative does not exist (`Stalled`). The returned point is the last accepted iterate within the zone and no more than the zone farther from `x0` than the normal solve's own point.
+- **A fixed point of the iteration has `c = 0` and a zero reduced gradient**, so it satisfies the first-order condition exactly, whatever the constraints' curvature. The curvature changes only how fast it converges.
+- **A part with more than 1,000 rows** keeps the normal solve's solution, with `end: TooLarge` and zero trials. The Gram matrix is dense.
+- **Budget, Stop and parts.** Each part's refinement runs on its own budget of what was left after the LM components and is then charged in part order, as the LM components are. A halt in refinement leaves the part at its last accepted iterate within the zone, so `Exhausted.best` is always a solution. `solve_part_for` refines one part and the parts merge to the whole solve bit for bit (test).
+
+### 39.2 Decisions
+
+1. **Refinement after the feasible solve, not an objective inside LM.**
+   - For:
+     - LM's damping already prefers short steps, but it does not minimise them. On a nonlinear constraint it ends within the zone at a point that is not the nearest.
+     - SK3b's construction and elimination break least motion on purpose (a class takes the root's start, 35.2.3; a binding keeps its source's start). A refinement over the unreduced problem repairs all of them in one place and cannot be defeated by a future elimination.
+     - `Feasible` is untouched: no added work and no changed bits.
+     - It starts from a solution, so the start is in the basin and the verdict is already known.
+   - Against: two phases cost more than one. A part is linearised about 7 to 19 times on top of LM's 6 to 8 (39.4).
+   - Adversarial check: an objective term inside LM (a weak pull `ε|x - x0|²`) would be one phase, but it biases the solution off the constraints by `O(ε)` and needs `ε → 0` continuation to reach the zone. The exact conditions above do not.
+   - Proposed ruling: accept.
+2. **Tangent and normal steps with a reduced-gradient line search, not Newton on the Lagrangian and not an ℓ1-merit SQP.**
+   - For:
+     - It needs only first derivatives, which `Grad` gives exactly. No Hessian of a constraint is needed.
+     - Accuracy is set by the reduced gradient (tested to `1e-13` on a nearest-point-on-circle case), not by a function value.
+   - Against:
+     - The tangent step ignores curvature, so convergence is linear, at the ratio of the move to the radius of curvature, and a long move needs halvings. The nearest point on a circle of radius 2 from 5 away takes steps of `t = ½`.
+     - It finds a stationary point of the distance on the solution set, not necessarily the global nearest one (a local minimum, a saddle or a maximum all have a zero reduced gradient). The caller's start is in the right basin in practice, since the normal solve began there.
+   - Adversarial check:
+     - The first version used the full step and accepted by residual only. On `|x0 - A| = 5`, `R = 2` it overshot the tangent correction by `5/2` and diverged at rounding, ending `5e-13` off.
+     - An ℓ1 merit `½|e|² + w‖c‖₁` with an Armijo test (Nocedal and Wright §18.3) cannot see the last digits: the objective is quadratic at the optimum, so a position error of `1e-13` changes it by `1e-25`, below `ε` times the value. A step test in gradient space can.
+     - Newton on the KKT system would converge quadratically but needs `Σ λ_i ∇²c_i`, and `I + H` can be indefinite where the reduced Hessian is not.
+   - Proposed ruling: accept. A second-order step is Open (39.6).
+3. **A pivoted Cholesky of `JJᵀ` that drops dependent rows, not `JᵀJ` with a damping or a QR.**
+   - For: a consistent redundant constraint (three `Horizontal`s on one pair, tested) gives a zero pivot and its row is dropped without error. Damping `JJᵀ + μI` would bias the solution toward `x0` by `μ λ` and the iteration's fixed point would no longer be the optimum.
+   - Against: a dense `m × m` matrix (`m³/3` multiply-adds a step), hence the 1,000-row limit. A near-dependent row with a pivot just above the floor (`1e-12` of the largest diagonal) is kept and its multiplier is large.
+   - Adversarial check: CG on `JJᵀ λ = b` would handle rank deficiency and sparsity, but its accuracy follows the square of `J`'s condition number, which a lattice makes large. Sparse refinement is Open.
+   - Proposed ruling: accept.
+4. **Unit weights; no per-variable weights.**
+   - For: every variable is a length, so unit weights are the natural metric and `μI` in SK3a made the same choice. The pin's weights (`SLIDE_WEIGHT`, `MIRROR_AXIS_WEIGHT`) were replaced by exact elimination in SK3b, and least motion covers what they expressed: a free mirror axis moves only as far as the mirror needs, not by a stiffness constant.
+   - Against: a drag wants the dragged point to stay and the rest to give way (a weight), and a mirror axis wants more stiffness than its image.
+   - Adversarial check: weights are a diagonal `W` in `½(x - x0)ᵀW(x - x0)`, so the change is local to the Gram matrix `J W⁻¹ Jᵀ` and the step. It is not built because no caller has asked for one.
+   - Proposed ruling: accept; weights Open.
+5. **The returned point is the last accepted iterate within the zone, not the nearest to `x0` within the zone.**
+   - For: the nearest within the zone favours points just off the constraints, which are nearer. The first version did this and ended `6e-13` off.
+   - Against: an iterate that ends slightly farther than a worse one is kept.
+   - Adversarial check: a guard rejects an iterate more than the zone farther from `x0` than the normal solve's point.
+   - Proposed ruling: accept.
+6. **Refinement is charged to the budget, one unit per linearisation, and not before the LM components.**
+   - For: the unit is the dominant cost. The budget API is unchanged.
+   - Against: `Budget` counts linearisations, which cost `m³/3` and so are not one unit of time.
+   - Proposed ruling: accept.
+
+### 39.3 Tests
+
+`tests/motion.rs` (12). No pin comparison: the pin has no least-motion result to compare, and its outputs are not truths here.
+- **The row's truth, one point and one line.** A point held on the line `y = 3x/4` from `(3, 1)` goes to the foot `(2.4, 1.8)` within `1e-13`, under both preparations, converged, certified, `moved = 1`.
+- **A point and a circle.** `|P - A| = 5` to a distance of 2 goes to `A + 2(3, 4)/5` within `1e-13`, under both preparations.
+- **A distance between two free points.** Each takes half of the correction: `(1.2, 1.6)` and `(1.8, 2.4)`; `|x - x0| = √8`, and it is no more than the plain solve's.
+- **A midpoint of three free points.** `A, B += r/3` and `M -= 2r/3` for the residual `r`, within `1e-13`.
+- **A class.** Two free points held `Horizontal` go to the mean y (the plain `Construct` solve keeps the root's start, tested), within `1e-14`.
+- **Dependent rows.** Three identical `Horizontal`s give the class mean.
+- **Optimality on a nonlinear case.** A chain `|AB| = 5`, `|BC| = 3`, `A` fixed: `x - x0` lies in the span of the two constraint gradients within `1e-10`, and is no farther than the plain solve's.
+- **Rigid-motion invariance, the same bits twice, fixed points never moving.**
+- **Parts.** Two parts refined alone and merged equal the whole solve bit for bit.
+- **Budget and Stop.** The exact charge completes; one unit less is `Exhausted` with a best that meets its constraint; a set stop is `Cancelled`.
+- **A conflict** (distances 1, 1, 3) is still `Inconsistent`; refinement is not reached.
+- **A part of 1,001 rows** is `TooLarge`, with the normal solve's values.
+
+The existing 57 `scx-sketch` tests are unchanged and pass.
+
+### 39.4 Cost
+
+Throwaway timers on a 24-core build box, optimised test build, best of 5, never committed. Lattices as in 33.4 (offsets up to 0.8 on a spacing of 10, one point fixed); "flex" has no diagonals. `Construct` preparation. Linearisations are LM's trials against refinement's.
+
+| system | rows | LM trials | refinement linearisations | `Feasible` | `LeastMotion` | distance moved, plain → least |
+|---|---|---|---|---|---|---|
+| flex 3 × 3 | 12 | 6 | 14 | 0.016 ms | 0.064 ms | 2.6535 → 2.6446 |
+| flex 5 × 5 | 40 | 7 | 16 | 0.084 ms | 0.49 ms | 4.3264 → 4.3188 |
+| flex 8 × 8 | 112 | 7 | 19 | 0.38 ms | 7.5 ms | 6.7253 → 6.7221 |
+| rigid 3 × 3 | 20 | 6 | 8 | 0.019 ms | 0.069 ms | equal |
+| rigid 5 × 5 | 72 | 7 | 7 | 0.10 ms | 0.75 ms | equal |
+
+- **Added work on existing paths: none.** `Feasible` runs the code it ran before (one branch on `objective`, an empty `Vec`). The existing tests' values are unchanged.
+- **New work:** a flex part pays 7 to 19 extra linearisations, and the 112-row lattice about 20 times `Feasible` (the dense Gram factor, `m³/3` a step). A rigid system, whose solution set is isolated, is refined to the same point in 7 to 8 steps.
+- Least motion is shorter than the plain solve on every flexible case, and equal on rigid ones, as it must be (a rigid part has one local solution).
+
+### 39.5 Sources
+
+- Nocedal and Wright, "Numerical Optimization" (2nd ed.): ch. 12 (first-order conditions and the Lagrange multipliers), ch. 18 (sequential quadratic programming: the linearised-constraint step with `B = I`, and why a merit function cannot see an optimum's last digits), and ch. 10 (the LM background of §33).
+- Golub and Van Loan, "Matrix Computations": the pivoted Cholesky for semidefinite matrices.
+- Hoffmann, "Constraint-based computer-aided design" (2005), on solution selection ("closest to the sketch") among a constraint system's solutions.
+- The pin's `crates/sketch/src/solver.rs` module doc ("Small steps from the current positions are preferred") and its weights, as reference and lessons. Its mechanism (damping by per-variable weights inside LM) was not kept: it prefers short steps without minimising them.
+- No other kernel's code was read.
+
+### 39.6 Open
+
+- **Sparse refinement** for parts of more than 1,000 rows (the dense Gram matrix). A sparse `JJᵀ` or a primal sparse KKT solve would lift the limit.
+- **A second-order tangent step** (the Lagrangian's curvature by finite differences of `Grad` rows) for linear rather than geometric convergence on long moves.
+- **Per-variable weights** (a dragged point stays, a mirror axis resists), as a diagonal `W` (39.2.4).
+- **A global choice among local optima.** The refinement finds the nearest solution on the branch the normal solve chose; it does not compare branches.
+- **Drag use.** SK5 may pass the previous solution as `start` and the dragged target as a fixed variable; least motion then keeps the rest near the previous sketch. Not built here.

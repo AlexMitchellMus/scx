@@ -38,6 +38,9 @@
 //!   whose value exists but whose derivative does not (SK1's derivative-only refusals: a
 //!   distance's two points coinciding, a point on a circle's axis) contributes its value and
 //!   a zero Jacobian row for that iteration, counted in [`Component::dropped`].
+//! - **Objective.** [`Objective::LeastMotion`] refines each part, after LM, to the solution
+//!   nearest the start (the private `motion` module, research 79 §39); the default solves
+//!   as before.
 //! - **Certificate.** At the end each residual is evaluated over
 //!   [`Ivl`](scx_num::interval::Ivl) at the returned values. [`Solved::bound`] is the
 //!   certified bound on every exact residual when that bound is within the zone; a wider
@@ -51,6 +54,7 @@ use scx_num::units::{Length, Resolution};
 
 use crate::chol::{Dense, Pattern};
 use crate::error::ResidualError;
+use crate::motion::{self, Refinement};
 use crate::reduce::{self, Reduction, VarMap};
 use crate::system::{Constraint, ConstraintId, MAX_LOCAL, Part, System, Var};
 
@@ -130,6 +134,23 @@ pub struct Solved {
     /// The components LM solved, in solve order (none when construction and elimination
     /// left no unknown).
     pub components: Vec<Component>,
+    /// The parts [`Objective::LeastMotion`] refined, in part order (empty for
+    /// [`Objective::Feasible`]).
+    pub motion: Vec<Refinement>,
+}
+
+/// What a solve asks of the solution it picks among those the constraints allow (research 79
+/// `SK3c`, §39).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Objective {
+    /// Any solution the solve reaches: construction, elimination and LM, which take small
+    /// steps from the start but do not minimise them.
+    #[default]
+    Feasible,
+    /// The solution nearest the start, `min |x - x0|` over the free variables, found by
+    /// refining the feasible one (research 79 §39): under-constrained parts move as
+    /// little as possible. Costs extra work per part (reported in [`Solved::motion`]).
+    LeastMotion,
 }
 
 /// How a solve prepares the system before LM (research 79 `SK3b`, §35).
@@ -674,7 +695,7 @@ impl Lm<'_> {
     }
 }
 
-enum Halt {
+pub(crate) enum Halt {
     Cancelled,
     Exhausted,
     /// A residual refused at an accepted iterate (cannot happen: the start was checked and
@@ -838,8 +859,37 @@ pub fn solve_with(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Solved, SolveError> {
+    solve_for(
+        system,
+        start,
+        resolution,
+        prepare,
+        Objective::Feasible,
+        budget,
+        stop,
+    )
+}
+
+/// [`solve_with`] with the objective chosen: [`Objective::LeastMotion`] moves each part to
+/// the solution nearest `start` (research 79 §39). One budget unit is also charged per
+/// refinement step, after every LM component's; a halt in the refinement returns the best
+/// iterate within the zone.
+///
+/// # Errors
+/// As [`solve`].
+pub fn solve_for(
+    system: &System,
+    start: &[f64],
+    resolution: Resolution,
+    prepare: Prepare,
+    objective: Objective,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Solved, SolveError> {
     let sel = vec![true; system.constraints().len()];
-    solve_selected(system, &sel, start, resolution, prepare, budget, stop)
+    solve_selected(
+        system, &sel, start, resolution, prepare, objective, budget, stop,
+    )
 }
 
 /// Solves one [`Part`] of `system` alone: only its constraints are read and judged, only its
@@ -859,13 +909,41 @@ pub fn solve_part(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Solved, SolveError> {
+    solve_part_for(
+        system,
+        part,
+        start,
+        resolution,
+        prepare,
+        Objective::Feasible,
+        budget,
+        stop,
+    )
+}
+
+/// [`solve_part`] with the objective chosen ([`solve_for`]).
+///
+/// # Errors
+/// As [`solve_part`].
+pub fn solve_part_for(
+    system: &System,
+    part: &Part,
+    start: &[f64],
+    resolution: Resolution,
+    prepare: Prepare,
+    objective: Objective,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Solved, SolveError> {
     let mut sel = vec![false; system.constraints().len()];
     for id in part.constraints() {
         if let Some(e) = sel.get_mut(id.index()) {
             *e = true;
         }
     }
-    solve_selected(system, &sel, start, resolution, prepare, budget, stop)
+    solve_selected(
+        system, &sel, start, resolution, prepare, objective, budget, stop,
+    )
 }
 
 /// The solve over the constraints selected by `sel`.
@@ -875,6 +953,7 @@ fn solve_selected(
     start: &[f64],
     resolution: Resolution,
     prepare: Prepare,
+    objective: Objective,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Solved, SolveError> {
@@ -967,6 +1046,60 @@ fn solve_selected(
             limit: budget.limit(),
         });
     }
+    let mut motion = Vec::new();
+    if objective == Objective::LeastMotion {
+        // Every part LM left within the zone is refined, in part order, each on its own
+        // budget of what is left (as the LM components are).
+        let share = budget.remaining();
+        for part in system.parts() {
+            let cons: Vec<usize> = part.constraints().iter().map(|c| c.index()).collect();
+            if !cons.first().is_some_and(|&c| selected(c)) {
+                continue;
+            }
+            let met = cons.iter().all(|&ci| {
+                system
+                    .constraints()
+                    .get(ci)
+                    .is_some_and(|c| worst(c, &x).is_ok_and(|w| w <= zone))
+            });
+            if !met {
+                continue;
+            }
+            let size = cons
+                .iter()
+                .filter_map(|&ci| system.constraints().get(ci))
+                .map(Constraint::target)
+                .fold(0.0, f64::max);
+            let mut own = Budget::new(share);
+            let ran = motion::refine(
+                system,
+                &cons,
+                part.vars(),
+                start,
+                &mut x,
+                zone,
+                size,
+                &mut own,
+                stop,
+            );
+            let charged = budget.charge(own.used());
+            match ran {
+                Err(Halt::Cancelled) => return Err(SolveError::Cancelled),
+                Ok(r) if charged.is_ok() => {
+                    motion.push(r);
+                    continue;
+                }
+                // Refinement evaluates only residuals the solve already evaluated.
+                Err(Halt::Internal | Halt::Exhausted) | Ok(_) => {}
+            }
+            let residual = max_residual(system, sel, &x);
+            return Err(SolveError::Exhausted {
+                best: x,
+                residual,
+                limit: budget.limit(),
+            });
+        }
+    }
     let mut unmet = Vec::new();
     let mut residual: f64 = 0.0;
     for (ci, c) in system.constraints().iter().enumerate() {
@@ -1005,5 +1138,6 @@ fn solve_selected(
         bound,
         construction,
         components: reports,
+        motion,
     })
 }
