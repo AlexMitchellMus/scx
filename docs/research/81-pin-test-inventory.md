@@ -7827,3 +7827,60 @@ by the count file naming each case). The count file is the regression record, bl
 
 **Open.** The remaining slices: the 55 skipped-D tests with a replayable solve, the unsupported ones as the
 kinds land, the wire and profile families.
+
+## 61. PR2 as built (11-30)
+
+**What landed (first slice, stopped on the coordinator's token note).** `crates/scx-difftest/tests/diff/t_offset_replay.rs`
+(registered by one `mod` line in `main.rs` and one dev-dependency, `scx-offset`) and the committed count
+`offset_replay_count.txt`. 98 cases, each a body described once (primitives, Booleans, a polygon prism, a plate,
+a blend of chosen edges), built by scx (`scx_make`, `scx_boolean`, `scx_blend`) and by the pin (`make_box` and the
+rest, `boolean`, `blend`), then shelled, moved, thickened or offset whole by both. Faces are named by what they are
+(a plane `n . x = d`, the one cone) so both sides pick the same face. The truth is a closed form derived in the test
+from each pin test's comment (Pappus, frusta, lens areas, Gauss-Legendre of a closed-form section, and a half-space
+polytope volume for the chamfered boxes), never a result of either side. A line reads
+`name truth=<vol|refuse> scx=<o> pin=<o>`; outcomes `truth`, `refused:<Name>`, `unsupported:<Name>`,
+`differs:<rel>`, `failed:`, `input:`. The gate fails when a case's scx landing ranks below the recorded one;
+`SCX_BLESS_OFFSET=1` rewrites the file. Release run: 48 s (under the pin's slow boolean builds).
+
+**Sources.** The pin's tests (reference and lessons), Pappus and prismatoid formulas, half-space polytope volume by
+the divergence theorem. No other kernel's code.
+
+**Totals (98 cases).** scx: 48 truth, 14 refusals where a refusal is the truth, 11 refused where a body is the truth,
+15 unsupported, 5 input (scx's Boolean could not build the operand), 5 differ (hostile arguments, below), 0 failed.
+Pin: 63 truth, 23 refusals as truth, 9 differ, 3 input.
+
+**Scx differs (all on hostile arguments, a design question, not a defect).** `hostile-offset-faces-0` and
+`hostile-offset-sheet-0` (a zero distance is a no-op body where the pin says Argument); `hostile-shell-2e6`,
+`hostile-offset-faces-2e6`, `hostile-offset-sheet-2e6` (2 km offsets build where the pin caps at an Argument limit).
+Truth over pin: neither is wrong geometry.
+
+**Pin differs (truth over pin).** `cone-side-broken-by-a-hole-shell-in-2-open-bottom` 1.6e-4 (scx could not build the
+operand); the two-chamfer and three-chamfer cases `wr657-*` 3e-3 to 3.6e-2: the pin's `blend` chamfer bevels the corner
+where chamfers meet, the test's `fillet_edges` mitres it, so the input differs, not the shell (scx mitres and meets the
+polytope truth on all three-chamfer offsets and shells).
+
+**Top refusal names (scx).** `Unsupported.TopologyChanges` 10 (boss on a block, slotted frustum t=1, ledge frustum x3,
+two-chamfer shells x4, holed plate x2, cut-ball cap past the sphere), `WallTooThin` 6 (thin pins and disc rounded at the
+open end), `Faces.Face` 7, `Local.Unsupported.Replace.Collapsed` 2, `Unsupported.Blend` 1.
+
+**Proposed new rows (scx bugs, none fixed here; scx-offset untouched).**
+- OF-a: a feature thinner than twice the wall (pin on a cylinder, three pins on a block, pin on a cut ball cap) is
+  `WallTooThin` where the closed form (feature left solid) exists; the pin builds all three.
+- OF-b: `TopologyChanges` on a boss on a block, a ledge frustum, a slotted frustum at t=1 and a holed plate whole offset
+  where the closed form exists and the pin builds them.
+- OF-c: `Faces.Face` for a countersink cone moved 2.9 to 3.18 (closed form exists, pin builds), and for a sheet
+  offset of a ball at its centre (refusal is right; the name is not).
+- OF-d: half-ball with its flat on x = 0 shelled either way is `Local.Unsupported.Replace.Collapsed`; the same on z = 0 builds.
+- OF-e: a disc rounded at the end it is shelled open at is `WallTooThin` (round and wall 1.6 to 2); the pin builds it.
+- BO-x: `scx_boolean` refuses the cone minus an off-axis cylinder through its top and the ringed countersink blocks
+  (base 3.99), five cases.
+- Cases with an unsupported scx blend (`issue460` rounded box shelled, `Unsupported.Blend`) belong to OF6.
+
+**Remaining (not run).** From `offset/tests.rs`: the split-face move cases (about 12, need `split_faces`), the half torus,
+the post in a conical recess, the basin and the lofted tunnel and flare (need lofts), the rounds-inset case, drafts
+(another family), typed-status unit tests (D). The tail's other offset files (`issue_398`, `1795`, `1818`, `460` open top,
+`offset_tests` 10) and the 12 reach truths as `scx-offset` tests.
+
+**Cost.** Test only, no library change; no work added to any existing path.
+
+Proposed 04 row: `| 11-30 | Ruled 11-30 (coordinator), for review | PR2: offset and shell replay as a count file, 98 cases against closed forms, scx and pin side by side, gate on scx never ranking lower. Accepted. | For: truth is derived per case; the count shows scx's gaps by name. Against: a polytope truth needs scx and the pin to build the same body (the pin bevels chamfer corners). Open: the remaining files, the OF-a to OF-e rows. | 81 §61 |`
