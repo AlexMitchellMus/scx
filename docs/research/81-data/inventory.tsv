@@ -4854,15 +4854,15 @@ sc-src	solidcore/crates/solidcore/src/blend/fillet_intersector.rs::construction_
 sc-src	solidcore/crates/solidcore/src/blend/fillet_intersector.rs::flush_curve_short_lists	N	step 9 (01 §10.2), research 80 BL1-BL27	high
 sc-src	solidcore/crates/solidcore/src/blend/fillet_intersector.rs::mid_point_and_flush_crv	N	step 9 (01 §10.2), research 80 BL1-BL27	high
 sc-src	solidcore/crates/solidcore/src/blend/fillet_intersector.rs::next_point_aliased_non_crossing_is_no_point	N	step 9 (01 §10.2), research 80 BL1-BL27	high
-sc-src	solidcore/crates/solidcore/src/blend/fillet_intersector.rs::next_point_needs_a_crossing	N	step 9 (01 §10.2), research 80 BL1-BL27	high
-sc-src	solidcore/crates/solidcore/src/blend/fillet_intersector.rs::next_point_uses_the_step_size_step_solve_returns	N	step 9 (01 §10.2), research 80 BL1-BL27	high
+sc-src	solidcore/crates/solidcore/src/blend/fillet_intersector.rs::next_point_needs_a_crossing	P	crates/scx-blend/tests/leave.rs::a_closed_rim_leaves_nowhere	med
+sc-src	solidcore/crates/solidcore/src/blend/fillet_intersector.rs::next_point_uses_the_step_size_step_solve_returns	P	crates/scx-blend/tests/leave.rs::a_block_edge_leaves_onto_its_end_faces	med
 sc-src	solidcore/crates/solidcore/src/blend/fillet_intersector.rs::smoothing_that_drops_curves_is_the_callers_input	N	step 9 (01 §10.2), research 80 BL1-BL27	high
 sc-src	solidcore/crates/solidcore/src/blend/fillet_intersector.rs::span_accepts_straight_line_on_planes	N	step 9 (01 §10.2), research 80 BL1-BL27	high
 sc-src	solidcore/crates/solidcore/src/blend/fillet_intersector.rs::span_rejects_large_turn_and_keeps_offsets	N	step 9 (01 §10.2), research 80 BL1-BL27	high
 sc-src	solidcore/crates/solidcore/src/blend/fillet_intersector.rs::stations_the_span_equalisation_takes_past_the_cap_are_refused	N	step 9 (01 §10.2), research 80 BL1-BL27	high
 sc-src	solidcore/crates/solidcore/src/blend/fillet_intersector.rs::the_skin_check_measures_the_worst_distance_and_splits_where_it_is_past	N	step 9 (01 §10.2), research 80 BL1-BL27	high
 sc-src	solidcore/crates/solidcore/src/blend/fillet_intersector.rs::the_skin_check_polls_cancellation	N	step 9 (01 §10.2), research 80 BL1-BL27	high
-sc-src	solidcore/crates/solidcore/src/blend/fillet_intersector.rs::wr503_next_point_rejects_unclipped_short_step	N	step 9 (01 §10.2), research 80 BL1-BL27	high
+sc-src	solidcore/crates/solidcore/src/blend/fillet_intersector.rs::wr503_next_point_rejects_unclipped_short_step	P	crates/scx-blend/tests/leave.rs::a_sphere_is_left_on_the_nearer_root_at_each_end	med
 sc-src	solidcore/crates/solidcore/src/blend/fillet_intersector/skin_bound.rs::a_family_needs_three_finite_balls_in_increasing_parameter_over_its_span	N	step 9 (01 §10.2), research 80 BL1-BL27	high
 sc-src	solidcore/crates/solidcore/src/blend/fillet_intersector/skin_bound.rs::a_quotient_with_a_coefficient_that_is_not_finite_has_no_range	N	step 9 (01 §10.2), research 80 BL1-BL27	high
 sc-src	solidcore/crates/solidcore/src/blend/fillet_intersector/skin_bound.rs::a_side_that_is_nan_leaves_the_piece_unproved	N	step 9 (01 §10.2), research 80 BL1-BL27	high

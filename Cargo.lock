@@ -633,11 +633,13 @@ dependencies = [
 name = "scx-blend"
 version = "0.1.0"
 dependencies = [
+ "scx-boolean",
  "scx-brep",
  "scx-curve",
  "scx-num",
  "scx-nurbs",
  "scx-planar",
+ "scx-ssi",
  "scx-surface",
  "scx-testkit",
 ]
