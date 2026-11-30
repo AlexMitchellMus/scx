@@ -47,8 +47,18 @@
 //! It builds constant-size circular rounds on analytic supports whose ends join or are cut
 //! by one end face; every other corner, an overflow and another section are refused by name
 //! with the row that builds them ([`InsertError::row`]) before the draft is written.
+//!
+//! `BL9`, corners: [`classify`] routes every planned corner, totally, to the builder that
+//! takes it ([`CornerRoute`]): built here in closed form (an end cut by its end face, a plain
+//! join, a mitre where two equal plane rounds turn on a sharp edge, a ball where three equal
+//! plane rounds of one convexity meet), the vertex blend's from the setbacks (row `BL14d`),
+//! or another row's. [`setbacks`] gives each round's least, default and chosen setback in
+//! closed form for plane rounds, honouring the setbacks asked in [`BlendOptions`].
+//! [`blend_with`] solves each built corner after every chain's rails, from all its rounds,
+//! and inserts every face, the balls' included, in the one draft.
 
 mod chain;
+mod corner;
 mod error;
 mod geom;
 mod insert;
@@ -57,9 +67,13 @@ mod plan;
 mod trace;
 
 pub use chain::{Chain, Link, sides};
+pub use corner::{
+    BlendOptions, CornerError, CornerEvent, CornerRoute, EdgeSetback, Fallback, SetBack,
+    SetbackError, SetbackWhy, TurnKind, classify, setbacks,
+};
 pub use error::{PlanError, TraceError};
 pub use geom::{BlendFace, FaceEnd, FaceRail, GeomError, Rib, faces};
-pub use insert::{Blended, InsertError, MadeFace, NoItems, blend};
+pub use insert::{Blended, InsertError, MadeFace, NoItems, blend, blend_with};
 pub use leave::{Leave, leaves};
 pub use plan::{
     Bend, BlendAsk, Corner, CornerKind, EndKind, JoinKind, Overflow, Plan, Planned, plan,
