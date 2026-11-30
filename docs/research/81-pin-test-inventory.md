@@ -4766,3 +4766,100 @@ check that the first curve keeps `[0, 1]` is a choice of common domain, not a tr
   answers instead of overflowing) is not ruled.
 - The 35 N rows above are §13's open API list grown by reparametrisation, curve sums, the
   proportional extension and even spacing; an owner should rule whether any is needed.
+## 31. TP-small-b as built (11-30)
+
+Second part of TP-small: a clean sub-slice of TP-small-a's Open list (§28), cut short by the 11-30 priority change
+(04 §1: new functionality before test porting). Branch `tp-small-b`, 11-30.
+
+**Slice.** The 26 G rows of `solidcore/src/mass/` (7), `cell_grid/` (5), `prism/profile/line_family/` (6) and
+`sweep/skin_ends.rs` (8, the end-condition rows §15 left "for TP-nurbs"; the loft owns them now, `scx-make`
+`LoftEnd`). Every pin body was read to its closing brace, and every scx test or source named below was read before
+its verdict. The rest of TP-small-a's Open list is not touched (Open, below).
+
+**Counts (MEASURED from the TSV, before merging main).**
+
+| | G | P | C-truth | D | N |
+|---|---:|---:|---:|---:|---:|
+| mass, before | 7 | 33 | 10 | 7 | 0 |
+| mass, after | 1 | 36 | 11 | 9 | 0 |
+| cell_grid, before | 5 | 3 | 0 | 0 | 91 |
+| cell_grid, after | 0 | 3 | 0 | 0 | 96 |
+| line_family, before | 6 | 3 | 0 | 2 | 114 |
+| line_family, after | 0 | 3 | 0 | 2 | 120 |
+| sweep (all of `sweep/`), before | 19 | 30 | 10 | 105 | 3 |
+| sweep (all of `sweep/`), after | 11 | 33 | 13 | 107 | 3 |
+| whole inventory G, before and after | 3,353 | | | | 3,328 |
+
+**Where the rows went.**
+- *Loop-area sign (`mass/loop_area.rs`, 5).* The pin's `loop_area_sign` is scx-brep's boundary tree's area sign,
+  public as `FaceRecord::is_bounded_region` (`Some(true)` positive, `Some(false)` negative, `None` undecided). P (3),
+  by new tests: the far thin quarter annulus (radius 1e4, thickness 1e-3, and two more) decides as its closed-form
+  area's sign both ways round; an arc and its own way back, and a self-touching figure eight of +1 and -1, stay
+  undecided; and no NaN loop can be written (`Line2`, `Extent1d`, `Circle2` refuse it), so the NaN row holds by
+  construction. D (2): `a_lifted_square_decides_as_the_square` (scx lifts pcurves when they are written, the
+  `pcurve.rs` Periods rule, 63 §6.7, and `finish` refuses `LoopOpenInUv`, so there are no query-time shifts) and
+  `a_remembered_loop_area_is_the_certificate` (01 §3, §11.1: no answer memos; the tree is the certificate).
+- *Integrator failure (`mass/integrator.rs`, 1): C-truth.* An accuracy of 0 cannot be made (`RelAccuracy::new`;
+  `behaviour.rs::bad_inputs_are_refused_by_name`). The pin used a B-spline only to reach the integrator; scx
+  integrates every curve, circles included (`behaviour.rs::edge_lengths_hold_their_accuracy`), and the curved
+  face half is `faces.rs::a_curved_faces_area_holds_its_closed_form`.
+- *A fin inside the material (`mass/integrator/properties.rs`, 1): stays G, a question to rule.* The pin counts it
+  once in the area (22.25). scx-mass leaves out every face with solid on both sides (`counts_in_area`), so a fin with
+  one region on both sides counts zero. For counting it: a fin is real boundary that a part's area includes (paint,
+  coating). Against: scx's docs say a face "between two solid regions" is not boundary, and a fin is a defect a
+  `check` rejects. If ruled for, the rule becomes "both sides solid and different regions"; no fin generator exists
+  in `scx-testkit` yet.
+- *Cell grid (5) and line families (6): N.* Each tests the pin module's own types (cell_grid's flatten, loops and
+  plan; line_family's phase, clip and generate). 01 §1.3 puts both in `scx-planar`, which has no task row for them
+  (the same planning gap and citation as their N siblings). The rounded-rectangle weld is like
+  `scx-planar/tests/join.rs`'s exact joints, but on cell_grid's own type.
+- *Skin ends (`sweep/skin_ends.rs`, 8).* C-truth (3): the two-section Hermite rows
+  (`loft.rs::shifted_squares_have_their_closed_form_centroids`, closed-form Hermite corners with weight times chord),
+  weight one through like circles (`loft.rs::stacked_circles_loft_to_the_cylinder`) and the hostile weights
+  (`loft.rs::bad_input_is_refused_with_its_cause`: 0, -1, NaN, inf; the overflow half is the new test; direction and
+  parameters are not inputs in scx). P (3), by new tests. D (2): `a_strip_point_that_overflows_is_refused` (the loft
+  computes each derivative and holds it on the rows, 75 §13.28, so no caller point-plus-derivative exists) and
+  `v_curves_skin_the_same_surface_with_u_and_v_swapped` (`skin` takes no direction; `NurbsSurface::swapped`).
+
+**Tests added (7, none ignored).** The expected values are closed forms of the rule the code documents, not pin
+numbers.
+- `scx-brep/tests/loop_area_sign.rs` (3): `a_far_thin_quarter_annulus_decides_around_its_closed_form`,
+  `a_loop_of_zero_area_stays_undecided`, `a_nan_point_decides_nothing`.
+- `scx-make/tests/loft_ends.rs` (4): `each_point_takes_its_own_length` (two squares whose corner chords differ, 125^0.5
+  and 15: at every wall corner `|S_v|` times the v range is the weight times that corner's chord, along the normal,
+  weights 0.5, 1, 2), `given_parameters_set_the_speed` (like squares at heights 0, 2, 8: chord-length steps 1/4 and
+  3/4, start speed `w 2 / 0.25` and end speed `w 6 / 0.75` of the range, at three u per wall),
+  `rational_sections_leave_along_the_direction_everywhere` (circles 2, 2, 3 at heights 0, 3, 7: rational wall, `S_v`
+  along the normal to 1e-9 at 41 u at both ends) and `an_overflowing_end_is_refused_not_made` (weight `f64::MAX` and a
+  quarter of it).
+
+**Finding (not a bug, not fixed).** An overflowing square-end weight is refused, but as
+`Loft(Defect(Skin(Fit(NotFinite { index: usize::MAX }))))` (the end-derivative sentinel), not as a `LoftRefusal`: the
+caller's input is reported as an internal defect. A check of `weight * chord / dv` being finite in the loft's `edge`
+would name it (`LoftRefusal::Weight`); left for the loft's owner since library code was not to change here.
+
+**Decisions and cases (for review).**
+1. *`is_bounded_region` is the counterpart of `loop_area_sign`.* For: the same question (the sign of the loops' uv
+   area, undecided when it does not show), used for the same thing (outer loop and face sense). Against: the pin's
+   function took bare curves; scx's takes a face record, so a loop that is not a face cannot be asked. Nothing in scx
+   needs that.
+2. *Truth tests read the wall surfaces directly.* For: the speed rule is about the skin, and each wall keeps the
+   skin's parameters, so `|S_v| (v range)` is invariant under the wall's affine reparametrization. Against: the test
+   relies on walls being NURBS restrictions (it panics on another kind, so a change would be seen, not hidden).
+3. *The fin row stays G.* Ruling it D would bless scx's count without the question being asked.
+
+**Spot-check of 15 decisions, re-read.** Re-read after the TSV was written: the three loop-area P rows (pin bodies
+against the new tests; the pin's figure eight touches at (1, 1), the new one at the origin, the same shape);
+`a_lifted_square_decides_as_the_square` (D: `pcurve.rs` Periods rule read); the memo row (its sibling's D verdict);
+the integrator row (`bad_inputs_are_refused_by_name` and `edge_lengths_hold_their_accuracy` read); the fin row
+(`counts_in_area` read); `given_parameters_set_the_speed` and `hostile_end_conditions_are_refused` (pin bodies against
+the new tests and `bad_input_is_refused_with_its_cause`: the pin also refuses a zero or NaN direction and given
+parameters, which scx has no input for); `two_sections_are_the_hermite_rows` and `weight_one_along_the_rows_*`
+(against the two `loft.rs` tests); `v_curves_*` (`skin.rs` module table); two cell_grid N rows and one line_family N
+row (their bodies call only the pin module's own functions). The weakest is `weight_one_along_the_rows_is_the_straight_skin`:
+the cylinder test checks the exact volume and area, which a bent skin would miss only by a coincidence.
+
+**Open.** Area `smlib` (97 G), `heal` (42 G; GapArray, stitch bounds and the tolerance defects, homes scx-stitch and
+scx-repair), `develop` (23 G, scx-sheetmetal), `prism/tests.rs` (34 G, scx-planar), `primitive` (4 G) and the other
+11 `sweep` G rows (§15's new-API gaps: loft pairing with arcs 5, warp 1, the rest of the sweep rows). The fin ruling
+above. The overflowing-weight refusal by name (finding above).
