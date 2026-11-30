@@ -1976,3 +1976,109 @@ cases at every 5°. `scx-make/tests/split_by_sheets.rs` `an_arc_ending_on_a_circ
 (two directions) and `two_crossing_circles_cut_four_pieces_at_any_turn` cover `split_faces`.
 `touching_circles_are_not_answered_yet`, in both files, asserts the `Touching` refusal for
 touching outside and inside, in 3 directions, at every 5° (432 cases each).
+
+## 13. TP-surface-b as built (11-30)
+
+**Slice.** The second TP-surface task, the NURBS-surface queries and the curve-surface gap. It
+takes the G rows (original G rows, and rows that TV12/TV14 returned to G) whose §5 home is
+`scx-surface` or `scx-nurbs-surface` and whose pin file is not in §9's slice, in five groups:
+`query/{curve_surface_gap, distance_bound, seam_bound, deviation}` (88 rows); `nurbs/` surface
+files (`b_spline_surface*`, `srf_*`, `nurbs_srf`, `gordon`; 185); `curve/{crv_on_surf, iso_curve,
+projected_curve, tangent_field}` and `eval/{collapse, pole, query, uv}` (75); `intersect/surface_drop*`
+and `surface_tracer` (75); `surface_point_solve` with the issue tests on point solve, iso drop, pole
+traces and nets (59). That is 482 rows (483 TSV lines; one name occurs twice). Rows were matched to
+their home by the §5 file and test names, not by the file alone. Seven sub-builders sorted
+chunks of 50 to 88 rows, reading both test bodies; the verdicts are in the TSV. This is a sub-slice:
+see Open.
+
+**Counts (MEASURED from the TSV).**
+
+| class | before | after |
+|---|---|---|
+| G | 483 | 8 |
+| D | 0 | 231 |
+| N | 0 | 138 |
+| C-truth | 0 | 55 |
+| P | 0 | 51 |
+
+Of the 483 rows, 55 stand as covered (C-truth) after reading both bodies, and 51 are ported by
+the 56 new tests below (one test often covers several rows).
+
+**Ports (56 tests, 5 `#[ignore]`d).**
+- `scx-surface/tests/gap_truth.rs` (7): no gap for a NURBS cubic in its plane; a spike between
+  knots is seen; a quartic bowing off a plane has its polynomial peak as gap; a rational line across a
+  knot line; a same-parameter pcurve gap counts the edge's slip; an arc lifted off its uv arc; an arc
+  tangent to the patch end.
+- `scx-nurbs-surface/tests/truth_tpb1.rs` (3): a grid fit passes through every sample; short or
+  empty grids are refused; restricted-surface iso sides meet bit for bit at the corners.
+- `scx-nurbs-surface/tests/truth_tb2.rs` (4): the hull of a restricted piece holds the surface and
+  shrinks; Bezier pieces tile it; surfaces are made compatible on the union of their knots; a plane
+  net outside its domain is the plane.
+- `scx-make/tests/gordon_truth.rs` (5): Gordon networks of a cubic patch's iso curves, 2e5 from the
+  origin, weighted one throughout, refit decks and a refused deck.
+- `scx-nurbs-surface/tests/truth_tp_b3.rs` (5): huge degrees and counts are typed refusals.
+- `scx-surface/tests/offset_nurbs_b3.rs` (3): a NURBS plane and a cubic extrusion offset to their
+  closed forms; a bad aim is refused by name.
+- `scx-surface/tests/curves_on_surfaces.rs` (2): uv iso lines lift to the closed form; knots a rounding
+  apart are evaluated as written.
+- `scx-surface/tests/drop_truth.rs` (6, 1 ignored): drops across closed seams and C0 knot lines,
+  stopped fits refused.
+- `scx-surface/tests/closed_nets.rs` (4) and `nurbs_feet.rs` (4): exact nets of the four quadrics,
+  feet and pcurves on rational strips, collapsed rows and shifted parameters.
+- `scx-curve/tests/interval_foot.rs` (5): the nearest point over an interval ending a rounding off a knot.
+- `scx-ssi/tests/pole_trace.rs` (7, 4 ignored): a ball near a pole against a cylinder.
+- `scx-boolean/tests/hair_through.rs` (1): a hair of a ball through a box face, closed-form volume.
+
+**Bugs found.**
+1. (Fixed, tiny) `scx-nurbs/src/fit/knots.rs`, `averaging` and `approximation`: `needed: degree + 1`
+   overflowed for `usize::MAX` (debug panic, release wrap to 0). Now `saturating_add`. Work added: none
+   on any success path.
+2. (Open, ignored) `scx-surface` `fit_pcurve` on a NURBS cylinder, for a curve that touches the seam at
+   an interior parameter, ends `Missed(NoRoom)` after 106 fits (about 5 s): the nearest point's u flips
+   between the seam copies. Test `drop_truth.rs::a_curve_touching_a_closed_seam_stays_on_its_side`.
+3. (Open, ignored) `scx-ssi` `intersect` returns `Unresolved` when a crossing passes within about 1e-3 of a
+   sphere pole (the pin's #16669 case); and the ball pcurve's certified bound is 0.24 mm when 1e-6 was
+   asked (sound but loose). Tests in `scx-ssi/tests/pole_trace.rs` (4 ignored).
+4. (Divergence, for review) the pin's WR-79 radius rule calls a circle of radius 1e-3 on a unit sphere at
+   tolerance 1e-6 a circle; scx's depth rule (04 11-27 SS4) calls it a touch. Ruled D.
+
+**Where rows went (main citations).**
+- D: the pin's bisect and span-walk engines replaced by certified branch and bound or closed forms (04
+  SU6 11-27, 11-28 SF1 and certificates, 11-29 FT5; 74 §17; 77 §2.2-2.3); `surface_point_solve`
+  replaced by the certified `Surface::invert` (04 11-27 SU4, 63 §4.2); storage and allocation helpers
+  (63 §2.6, 83 §9); extension by G1/G2/Cmax (04 11-29 LO1); typed refusals for absurd degrees and NaN;
+  SmHCR-only callers (04 11-27, 74 §11.6); `curve-on-surface` flags and caches (04 11-27 SU8).
+- N: CV editing (`srf_match`, `srf_seam`, `face_editable_sheet`: no task row, 81 §8), knot removal (77 §11
+  Q4), surface deviation, NURBS pole detection (63 §4), blend corner steps (80 BL9-BL15), the
+  `sphere_from_arcs` join (BL13, OF4), the closure helpers of `move_seam` (no plan row), NURBS
+  `replace_faces` (78 LO3n), `ProjectedCurve` and `TangentField` as curve arms, `seam_bound` (SU6b).
+- C-truth examples: `gap/tests.rs::curves_against_curves`; `edit.rs::swapping_is_exact`;
+  `project.rs::a_line_above_a_level_drops_to_its_foot`; `invert.rs::invert_places_the_foot_against_the_domain`.
+TV12/TV14 citations were rejected on reading in at least seven rows (for example a CV-match refusal cited
+for a skin refusal, and a weights-only test cited for counts and weights).
+
+**Remaining G (8), with owners.**
+- `eval/uv.rs` periodic closed nets (2): scx gives a written NURBS or revolution a Bounded domain; whether
+  to detect closure of a written net is not ruled.
+- `surface_drop_lib/p3` seam touch rows (2): bug 2.
+- `nurbs_srf::alloc_copy_degenerate`: a degenerate-net test has no API; needs a task row or a D ruling.
+- `srf_tool/p3::split_then_join_round_trips`: no surface join; likely D (callers are the MK7b sweeps).
+- `wr72_valid_surfaces_directed_maximize`: no argmax-along-a-direction API.
+- `issue_16669` pole trace: bug 3.
+
+**Decisions (JUDGED, for review).**
+- Cancel and budget rows are C-truth through `a_budget_run_out_is_undecided_with_the_bracket_reached`
+  (medium; the pin pokes bisect internals). Against: a Stop and a Budget are separate paths.
+- Free-reparametrisation trim-image gap rows are D (04 SU6: a face-trim gap waits for a caller). If CF2a or
+  BW3 needs them they become N.
+- Gordon is in `scx-make`, not `scx-nurbs-surface`; its rows are tested there.
+- The 20 closure rows are N, as a planning gap, not D.
+Spot-check of 15 decisions re-read by the sub-builders (five each in their reports): the SU4, SU8,
+NS4, FT4, FT5, SF1, SS4 rows above and the 04 SU6 deferral; all stood.
+
+**Open.** Not done in this task, to finish as TP-surface-c: `surface/surface/*` (284 G rows:
+certified_line, assert_valid, p1-p11, exact_pieces, approximate), and the group 5 files
+(`step_seam`, `step_window`, volumes and `bend`/`twist`/`unbend`, `fillet_section`,
+`procedural_blend`, `from_parameters`, `implicit`, `curve_bounded_surface`, `geom/grid`,
+`kernel` and ops tests homed in scx-surface; 267 rows). Planning gaps: CV editing, surface join,
+the degenerate-net test, closure detection of a written net.
