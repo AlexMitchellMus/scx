@@ -17,7 +17,8 @@ use crate::{Approach, KnotVector};
 ///
 /// Errors for fewer than two points, data or parameters that are not finite or not strictly
 /// increasing, parameter and point counts that differ, and an end condition the degree
-/// cannot hold (an order not below the degree). For any one parameterisation of the same
+/// cannot hold (an order not below the degree); [`FitError::Overflow`] when the solve of finite
+/// data overflows (a control point not finite). For any one parameterisation of the same
 /// points, see [`parameters`](super::parameters).
 pub fn interpolate<const N: usize>(
     data: &[[f64; N]],
@@ -42,7 +43,7 @@ pub fn interpolate<const N: usize>(
 /// The first and last parameter must be the ends of the knots' domain, and the knots must
 /// give exactly `n + 1 + start.order() + end.order()` control points. A system without a
 /// unique solution (the parameters and knots break the Schoenberg-Whitney condition) is
-/// [`FitError::Singular`].
+/// [`FitError::Singular`]; a solve that overflows is [`FitError::Overflow`].
 pub fn interpolate_on<const N: usize>(
     knots: &KnotVector,
     data: &[[f64; N]],
@@ -117,5 +118,5 @@ pub fn interpolate_on<const N: usize>(
     }
     derivative_rows(tn, end, &mut band)?;
     point_row(tn, *qn, &mut band)?;
-    Ok(Spline::new(knots.clone(), band.solve()?))
+    Spline::solved(knots.clone(), band.solve()?)
 }

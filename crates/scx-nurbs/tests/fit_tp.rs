@@ -318,10 +318,10 @@ fn a_directed_fit_refuses_what_it_cannot_hold() {
     ));
 }
 
-/// A sample at the top of the floating range gives a refusal or a fit whose control points and
-/// reaches are finite: never a curve of numbers that are not.
+/// A sample at the top of the floating range gives a fit whose control points and reaches are
+/// finite, or [`FitError::Overflow`]: never a curve of numbers that are not finite, and never a
+/// cause that blames the (finite) data (04 11-30, TP-nurbs-a B2).
 #[test]
-#[ignore = "bug: least_squares_along returns Ok with NaN control points for a sample at f64::MAX (found by TP-nurbs-a)"]
 fn huge_samples_never_give_a_curve_of_numbers_that_are_not_finite() {
     let (data, t, d0, d1) = parabola(12);
     let knots = kv(&t, 3, 6);
@@ -335,52 +335,81 @@ fn huge_samples_never_give_a_curve_of_numbers_that_are_not_finite() {
                 .flatten()
                 .all(f64::is_finite)
     };
+    let mut overflows = 0;
+    let mut check = |r: Result<scx_nurbs::fit::Directed<3>, FitError>, what: &str| match r {
+        Ok(fit) => assert!(
+            finite(&fit),
+            "{what}: {:?} {:?} {:?}",
+            fit.spline.points(),
+            fit.start_reach,
+            fit.end_reach
+        ),
+        Err(FitError::Overflow { index }) => {
+            assert!(index < knots.point_count(), "{what}: {index}");
+            overflows += 1;
+        }
+        Err(e) => panic!("{what}: {e:?}"),
+    };
     for (s, e) in held(d0, d1) {
         for big in [f64::MAX, -f64::MAX, 1e300, 1e200] {
             for at in [3, 6, 9] {
                 let mut d = data.clone();
                 d[at] = [big, big, 0.0];
-                if let Ok(fit) = least_squares_along(&knots, &d, &t, s, e) {
-                    assert!(
-                        finite(&fit),
-                        "{s:?} {e:?} {big} at {at}: {:?} {:?} {:?}",
-                        fit.spline.points(),
-                        fit.start_reach,
-                        fit.end_reach
-                    );
-                }
+                let what = format!("{s:?} {e:?} {big} at {at}");
+                check(least_squares_along(&knots, &d, &t, s, e), &what);
             }
         }
         // the largest sample along a start direction on x: the reach overflows
         let mut d = data.clone();
         d[6] = [f64::MAX, 0.0, 0.0];
-        if let Ok(fit) = least_squares_along(&knots, &d, &t, Some([1.0, 0.0, 0.0]), None) {
-            assert!(finite(&fit));
-        }
+        check(
+            least_squares_along(&knots, &d, &t, Some([1.0, 0.0, 0.0]), None),
+            "reach",
+        );
     }
+    assert!(
+        overflows > 0,
+        "no sample at the top of the range overflowed"
+    );
 }
 
-/// The plain fits, interpolation and least squares, on the same hostile samples: a refusal or
-/// finite control points.
+/// The plain fits, interpolation and least squares, on the same hostile samples: finite control
+/// points or [`FitError::Overflow`] (04 11-30, TP-nurbs-a B2).
 #[test]
-#[ignore = "bug: interpolate returns Ok with infinite or NaN control points for a sample at f64::MAX (found by TP-nurbs-a)"]
 fn huge_samples_in_the_plain_fits_give_a_refusal_or_finite_points() {
     let (data, t, _, _) = parabola(12);
     let knots = kv(&t, 3, 6);
+    let mut overflows = 0;
+    let mut check = |r: Result<scx_nurbs::fit::Spline<3>, FitError>, what: &str| match r {
+        Ok(f) => {
+            let bad = f.points().iter().any(|q| q.iter().any(|x| !x.is_finite()));
+            assert!(!bad, "{what}: {:?}", f.points());
+        }
+        Err(FitError::Overflow { index }) => {
+            assert!(index < data.len(), "{what}: {index}");
+            overflows += 1;
+        }
+        Err(e) => panic!("{what}: {e:?}"),
+    };
     for big in [f64::MAX, -f64::MAX, 1e300, 1e200] {
         for at in [3, 6, 9] {
             let mut d = data.clone();
             d[at] = [big, big, 0.0];
-            if let Ok(f) = least_squares(&knots, &d, &t, &End::Point, &End::Point) {
-                let bad = f.points().iter().any(|q| q.iter().any(|x| !x.is_finite()));
-                assert!(!bad, "least squares {big} at {at}: {:?}", f.points());
-            }
-            if let Ok(f) = interpolate(&d, &t, 3, &End::Point, &End::Point) {
-                let bad = f.points().iter().any(|q| q.iter().any(|x| !x.is_finite()));
-                assert!(!bad, "interpolation {big} at {at}: {:?}", f.points());
-            }
+            let what = format!("{big} at {at}");
+            check(
+                least_squares(&knots, &d, &t, &End::Point, &End::Point),
+                &format!("least squares {what}"),
+            );
+            check(
+                interpolate(&d, &t, 3, &End::Point, &End::Point),
+                &format!("interpolation {what}"),
+            );
         }
     }
+    assert!(
+        overflows > 0,
+        "no sample at the top of the range overflowed"
+    );
 }
 
 /// Two points with a tangent at each end, cubic: the fit is the cubic Hermite curve, `h00 p0 +

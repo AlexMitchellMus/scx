@@ -93,8 +93,14 @@ pub struct Spline<const N: usize> {
 }
 
 impl<const N: usize> Spline<N> {
-    pub(crate) const fn new(knots: KnotVector, points: Vec<[f64; N]>) -> Self {
-        Self { knots, points }
+    /// The fit of a solve: `points` as solved on `knots`, refused with
+    /// [`FitError::Overflow`] when a coordinate is not finite. The data were finite (they are
+    /// checked first), so such a point is a solve that overflowed; one scan of the points.
+    pub(crate) fn solved(knots: KnotVector, points: Vec<[f64; N]>) -> Result<Self, FitError> {
+        if let Some(index) = points.iter().position(|q| !q.iter().all(|x| x.is_finite())) {
+            return Err(FitError::Overflow { index });
+        }
+        Ok(Self { knots, points })
     }
 
     /// The knot vector.

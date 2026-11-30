@@ -23,9 +23,11 @@ scx-surface = { path = "../scx-surface" }
 
 [dev-dependencies]
 # The tests hold each result to the check and to closed-form areas and volumes.
+scx-boolean = { path = "../scx-boolean" }
 scx-check = { path = "../scx-check" }
 scx-mass = { path = "../scx-mass" }
 scx-planar = { path = "../scx-planar" }
+scx-record = { path = "../scx-record" }
 
 [lints]
 workspace = true

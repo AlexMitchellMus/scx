@@ -802,6 +802,7 @@ dependencies = [
 name = "scx-local"
 version = "0.1.0"
 dependencies = [
+ "scx-boolean",
  "scx-brep",
  "scx-check",
  "scx-curve",
@@ -811,6 +812,7 @@ dependencies = [
  "scx-nurbs",
  "scx-nurbs-surface",
  "scx-planar",
+ "scx-record",
  "scx-ssi",
  "scx-surface",
 ]

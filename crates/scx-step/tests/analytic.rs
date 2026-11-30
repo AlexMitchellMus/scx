@@ -723,8 +723,9 @@ fn a_torus_is_one_face_bounded_by_its_two_seams() {
     near(vol(&s), 2.0 * PI * PI * 10.0 * 4.0);
 }
 
-/// The cone from its apex at z = 10 widening to radius 5 at z = 0, and its base disk.
-fn cone_with(w: &mut W, apex_loop: bool) -> u64 {
+/// The cone from its apex at z = 10 widening to radius 5 at z = 0, and its base disk: its
+/// side has a seam to the apex, or, given `point`, no seam and a `VERTEX_LOOP` there.
+fn cone_with(w: &mut W, point: Option<V>) -> u64 {
     let (p, top) = ([5.0, 0.0, 0.0], [0.0, 0.0, 10.0]);
     let (v, apex) = (w.vertex(p), w.vertex(top));
     let k = w.circle([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], 5.0);
@@ -734,10 +735,11 @@ fn cone_with(w: &mut W, apex_loop: bool) -> u64 {
         "CONICAL_SURFACE('',#{a},5.,{})",
         real(fmath::atan(0.5))
     ));
-    let side = if apex_loop {
+    let side = if let Some(q) = point {
         let o = w.oe(e, true);
         let outer = w.bound(&[o], true, true);
-        let vl = w.add(format!("VERTEX_LOOP('',#{apex})"));
+        let at = if q == top { apex } else { w.vertex(q) };
+        let vl = w.add(format!("VERTEX_LOOP('',#{at})"));
         let point = w.add(format!("FACE_BOUND('',#{vl},.T.)"));
         w.face(&[outer, point], cone, true)
     } else {
@@ -757,7 +759,7 @@ fn cone_with(w: &mut W, apex_loop: bool) -> u64 {
 #[test]
 fn a_cone_with_its_seam_to_the_apex_is_a_third_of_its_cylinder() {
     let mut w = W::default();
-    let solid = cone_with(&mut w, false);
+    let solid = cone_with(&mut w, None);
     let s = built(&w.file(&[solid]));
     let [regions, shells, faces, _, vertices] = counts(&s);
     assert_eq!([regions, shells, faces, vertices], [2, 2, 2, 2]);
@@ -766,12 +768,28 @@ fn a_cone_with_its_seam_to_the_apex_is_a_third_of_its_cylinder() {
     near(vol(&s), PI * 25.0 * 10.0 / 3.0);
 }
 
-/// The pin adds a seam to the apex for a `VERTEX_LOOP`; that is a change to the file's
-/// topology, so it waits, by name.
+/// A cone whose side is its base circle and a `VERTEX_LOOP` at the apex, with no seam (ISO
+/// 10303-42 allows the point bound): the read adds the seam from the circle's vertex to the
+/// apex vertex the loop names, and the solid is a third of its cylinder, `pi r^2 h / 3`.
 #[test]
-fn a_cone_reaching_its_apex_through_a_vertex_loop_waits() {
+fn a_cone_reaching_its_apex_through_a_vertex_loop_is_a_third_of_its_cylinder() {
     let mut w = W::default();
-    let solid = cone_with(&mut w, true);
+    let solid = cone_with(&mut w, Some([0.0, 0.0, 10.0]));
+    let s = built(&w.file(&[solid]));
+    let [regions, shells, faces, _, vertices] = counts(&s);
+    assert_eq!([regions, shells, faces, vertices], [2, 2, 2, 2]);
+    // The file's one edge; the seam is the read's, not listed as a file edge.
+    assert_eq!(s.edges.len(), 1);
+    assert_eq!(s.vertices.len(), 2);
+    near(vol(&s), PI * 25.0 * 10.0 / 3.0);
+}
+
+/// A `VERTEX_LOOP` at a point of the cone that is not its apex bounds nothing the read can
+/// join to a seam: it waits, by name.
+#[test]
+fn a_vertex_loop_off_the_apex_waits() {
+    let mut w = W::default();
+    let solid = cone_with(&mut w, Some([2.5, 0.0, 5.0]));
     let e = try_built(&w.file(&[solid])).unwrap_err();
     assert!(
         matches!(
@@ -1011,7 +1029,7 @@ fn import_builds_each_body_once_and_lists_the_rest() {
     let faces = box_faces(&mut w, [0.0; 3], [1.0; 3], BoxStyle::default(), none);
     let shell = closed_shell(&mut w, &faces);
     let good = w.add(format!("MANIFOLD_SOLID_BREP('good',#{shell})"));
-    let bad = cone_with(&mut w, true);
+    let bad = cone_with(&mut w, Some([2.5, 0.0, 5.0]));
     let ex = w.part(&[good, bad]);
     let doc = Document::default();
     let (settings, stop) = (Settings::new(), Stop::new());

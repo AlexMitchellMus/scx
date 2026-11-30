@@ -759,3 +759,76 @@ fn the_cause_is_the_lowest_and_the_same_every_run() {
     };
     assert_eq!(face, faces[1]);
 }
+
+/// The block with an inner loop on its top face (`z = 1`, `u = x`, `v = y`): a slit from
+/// `(0.3, 0.5)` to `(0.7, 0.5)`, one line edge used out then back (`out_first`) or back then
+/// out, or a T of three slits from `(0.5, 0.5)`.
+fn block_with_inner(inner: Inner) -> Draft {
+    let (mut d, faces) = block();
+    let top = faces[5];
+    let surface = d.face_mut(top).unwrap().surface.clone();
+    let unit = ext(0.0, 1.0);
+    let at = |x: f64, y: f64| Point3::new(x, y, 1.0);
+    let uses = match inner {
+        Inner::Slit { out_first } => {
+            let (p, q) = (at(0.3, 0.5), at(0.7, 0.5));
+            let [vp, vq] = [p, q].map(|x| d.add_vertex(VertexRecord::new(x)).unwrap());
+            let c = line(p, q);
+            let e = curve_edge(&mut d, &c, unit, [vp, vq]);
+            let g = pcurve(&c, unit, &surface);
+            let mut uses = vec![
+                EdgeUse::new(e, Sense::Forward, g.clone()),
+                EdgeUse::new(e, Sense::Reversed, g),
+            ];
+            if !out_first {
+                uses.reverse();
+            }
+            uses
+        }
+        Inner::Tee => {
+            // Three slits from the middle of the face, each out and back.
+            let c = at(0.5, 0.5);
+            let vc = d.add_vertex(VertexRecord::new(c)).unwrap();
+            let mut uses = Vec::new();
+            for tip in [at(0.7, 0.5), at(0.5, 0.7), at(0.3, 0.5)] {
+                let vt = d.add_vertex(VertexRecord::new(tip)).unwrap();
+                let l = line(c, tip);
+                let e = curve_edge(&mut d, &l, unit, [vc, vt]);
+                let g = pcurve(&l, unit, &surface);
+                uses.push(EdgeUse::new(e, Sense::Forward, g.clone()));
+                uses.push(EdgeUse::new(e, Sense::Reversed, g));
+            }
+            uses
+        }
+    };
+    // A loop edit leaves the fins to the caller.
+    for u in &uses {
+        d.adjacency_mut(u.edge)
+            .unwrap()
+            .fins
+            .push(Fin::new(top, u.sense));
+    }
+    d.face_mut(top).unwrap().loops.push(LoopRecord::new(uses));
+    d
+}
+
+#[derive(Clone, Copy)]
+enum Inner {
+    Slit { out_first: bool },
+    Tee,
+}
+
+/// A slit inner loop (81 §38, §39) is its own reverse: read backwards it is the same two
+/// uses, so it has no way to turn and either order finishes; so does a tree of slits. (A
+/// loop that does turn the wrong way is still refused: the inside-out sphere above.)
+#[test]
+fn a_slit_inner_loop_has_no_way_to_turn_and_finishes() {
+    for out_first in [true, false] {
+        assert_eq!(
+            outcome(block_with_inner(Inner::Slit { out_first })),
+            Ok(()),
+            "{out_first}"
+        );
+    }
+    assert_eq!(outcome(block_with_inner(Inner::Tee)), Ok(()));
+}

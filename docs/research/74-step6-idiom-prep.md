@@ -10566,14 +10566,135 @@ Open:
 - Bound-sized grouping, or a larger refinement budget, for the 62 grouped calls that are
   still undecided.
 
-## 62. CF4 as built (11-30)
+## 62. ST-poles as built (11-30)
+
+ST-poles makes `scx_step::build` read three exporter shapes that it refused before. The change is on the read side only; scx-surface and scx-brep are untouched.
+
+- **Edges through a pole.** An edge through a sphere's pole or a cone's apex used to be `BuildError::Pcurve`.
+- **Seamless faces.** A face on a periodic surface written without a seam edge used to wait (`Waits::Seamless`). So did a `VERTEX_LOOP` at a pole or apex (`Waits::VertexLoop`).
+- **`ORIENTED_FACE` in a shell.** It used to be a skipped body. This answers the two open questions of §29.8 about vertex loops and seamless faces.
+
+### 62.1 Sources
+
+- **ISO 10303-42**, read through the public STEP Tools (steptools) schema pages:
+  - `advanced_face`: its where-rules require no seam edge on a closed surface and allow a `vertex_loop` bound.
+  - `oriented_face`: its bounds are `conditional_reverse(orientation, face_element.bounds)`, and WR1 forbids nesting one inside another.
+
+  So a file without a seam is valid AP203/AP214/AP242.
+- **OCCT Shape Healing documentation** (documentation only):
+  - A face on a closed surface without its seam is invalid in OCCT's model.
+  - `ShapeFix_Face::FixMissingSeam` inserts the seam.
+  - `FixDegenerated` adds the degenerate edges at poles.
+
+  So OCCT also completes the topology on read, in its healing pass.
+- **The pin.** `solidcore-step`'s `seams.rs` and `split_at_poles` add seams and split at poles on read. Its topology tests are the record of the hard cases: the hole straddling the seam line, the seam shorter than its tolerance, and the loop that turns back.
+- **The kernel's own model.**
+  - `scx-make`'s sphere is the reference topology: a meridian seam from pole to pole, and a collapsed edge at each pole.
+  - 07 §3 rule 5 requires every loop to be closed in uv.
+
+### 62.2 Decision: complete the topology on read, in scx-step
+
+| Alternative | For | Against |
+|---|---|---|
+| **Chosen:** scx-step adds the seam and splits at poles while building. | The model keeps one invariant everywhere (uv-closed loops, 07 §3), so no other crate meets a seamless face. The change is local to one crate and touches no compared code. It follows the three precedents above (OCCT healing, the pin, scx-make). | The body has an edge that no file entity wrote. Mitigations: the edge is marked `file: false`, it carries the face's entity, and `Built::edges` lists only the file's edges. A split edge becomes two pieces of one entity. |
+| scx-brep accepts seamless loops (a winding loop as a bound). | Closer to the file's own topology. | Every uv consumer would have to learn winding loops: tessellation, mass, the boolean, the checks. 07 §3 would be rewritten for one exporter shape. |
+| Keep waiting (§29.8). | No topology the file did not state. | Common files stay unreadable: cylinders and tori from several exporters, and cones to an apex. |
+
+Adversarial check. *Is adding a seam a heal that 74 §29.3 forbids?*
+
+- §29.3 forbids changing what the file says: joining vertices, dropping slivers, re-looping. A seam on a face with no seam changes no face, loop or vertex of the file. It cuts the face's interior along an iso line, as the standard's own uv parametrisation implies.
+- A split at a pole keeps the curve, and adds a vertex where the surface's parametrisation is singular.
+- Shapes the read cannot seam soundly still wait by name:
+  - more than two winding loops;
+  - an edge used twice together with a missing seam;
+  - a `VERTEX_LOOP` off a pole or apex.
+
+  So no guess is made.
+
+### 62.3 Algorithm (`crates/scx-step/src/build/seam.rs`)
+
+Both passes run in `build` before the gaps are certified, so the added edges and vertices are enclosed like the file's.
+
+1. **Split at poles.**
+   - For each face on a sphere or cone, each edge's closed-form `pcurve_of` is tried.
+   - On `PcurveError::CrossesPole`, the edge is split at that parameter in every face that uses it. The pieces keep the file entity and the order of uses.
+   - At most `MAX_SPLITS` = 8 splits per face.
+   - The probe runs over the edge's interval shrunk by 1e-6 of its width at each end. Reason: scx-surface's `sphere_meridian` reports a circle starting at one pole and crossing the other as `at = t0` (it chooses the half with `find`). This is open: the fix belongs in scx-surface.
+2. **Seam.** This runs only on faces with a periodic direction where no edge is used twice.
+   - Each loop is lifted into one chain about the natural normal (16 samples per use), and its turns are counted per periodic direction. A loop within the pole allowance counts zero turns.
+   - What happens next depends on the winding loops:
+
+     | Winding loops | Action |
+     |---|---|
+     | None, sphere | A meridian is added from pole to pole. |
+     | One | It is joined to the pole on the face's side, adding a pole vertex or using a `VERTEX_LOOP` there. |
+     | Two, opposite ways in one direction | They are joined along an iso line. First, a vertex of the second loop on the first loop's iso line is used, if one exists (within a zone). Otherwise the second loop is split at the crossing, found by bisection. A seam that would cross another loop is skipped (`blocked`), and the next vertex of the first loop is tried. If none is clear, the face waits. The seam is never moved to an angle with no vertex. |
+     | More | The face waits (`Waits::Seamless`). |
+
+   - The seam curve is a ruling on a cylinder or cone. On a sphere or torus it is the circle through the two ends and the middle of the iso line.
+   - The loops are merged into one natural loop: A from va, the seam forward, B from vb, the seam reversed. The merged loop is reversed if the face is not natural.
+   - A `VERTEX_LOOP` that no seam reached waits (`Waits::VertexLoop`).
+3. **`ORIENTED_FACE`.**
+   - `skeleton::face` unwraps it and sets `FacePlan::reversed`.
+   - The build reverses the bounds and flips `natural`. This is the standard's `conditional_reverse` and the face's own flip, with nothing nested (WR1).
+   - The face maps to the wrapped entity.
+
+### 62.4 Measurements
+
+Throwaway timers and counters were used and not committed. scx-step tests ran 5 times with one thread each, in debug. Times are the minimum per test, summed over `build` calls.
+
+| | Tests | Builds | Ok | Faces | `pcurve_of` probes | Build time |
+|---|---|---|---|---|---|---|
+| Before, all | 85 | 725 | 272 | 1783 | 0 | 308.8 ms |
+| After, all (new tests included) | 89 | 743 | 295 | 1847 | 66 | 407.0 ms |
+| Before, the 79 unchanged tests | 79 | 718 | 272 | 1783 | 0 | 308.2 ms |
+| After, the same 79 | 79 | 718 | 272 | 1783 | 11 | 307.0 ms |
+
+- On shapes that already built, the added work is 11 pole probes in total; the time difference is within noise.
+- Two existing tests changed outcome: the pole cap went from 0 to 4 builds Ok, and the oriented-face sheet from 0 to 3.
+- Three tests were added after the measurement (torus band, elbow, near-apex cone). They are new shapes and add no work to the old ones.
+
+### 62.5 Tests
+
+- **Un-ignored:**
+  - `tp_step::a_half_sphere_cap_is_half_a_ball_when_its_rim_runs_through_both_poles` (a sixth frame was added);
+  - `tp_step::a_shell_listing_an_oriented_face_reads_the_face_it_wraps`.
+- **Wait tests that became build tests:**
+
+  | Before | After | Truth checked |
+  |---|---|---|
+  | `..._rim_clears_the_poles_waits_...` | `a_half_sphere_cap_whose_rim_clears_the_poles_is_half_a_ball` | five frames |
+  | `a_ball_bounded_by_vertex_loops_at_its_poles_waits` | `..._is_a_ball` | 4/3 pi r^3 and 4 pi r^2, both senses |
+  | `a_band_round_its_axis_with_no_seam_edge_waits` | `..._is_its_cylinder` | pi r^2 h and 2 pi r (r + h); four cases, including split rims |
+
+- **New in tp_step:**
+  - `a_half_sphere_cap_with_a_vertex_loop_at_its_pole_is_half_a_ball`;
+  - `a_half_torus_between_its_rims_with_no_seam_edge_is_half_the_torus` (pi^2 R r^2);
+  - `a_quarter_elbow_with_no_seam_edge_is_its_quarter_torus` (pi r^2 (pi R / 2));
+  - `a_cone_whose_apex_vertex_is_a_little_off_its_apex_is_its_cone` (offsets up to 1e-6 under uncertainty 1e-5);
+  - `a_closed_shell_of_oriented_faces_of_both_senses_is_the_cube` (volume 1, area 6, no turn notes);
+  - `a_vertex_loop_off_the_poles_waits`.
+- **New in analytic:**
+  - `a_cone_reaching_its_apex_through_a_vertex_loop_is_a_third_of_its_cylinder`;
+  - `a_vertex_loop_off_the_apex_waits`.
+
+  The import test's refused body is now a vertex loop off the apex.
+- No test was removed.
+
+### 62.6 Open
+
+- scx-surface `sphere_meridian`: `CrossesPole{at}` should give the interior crossing, not `t0`. Once it does, the shrunk probe in 62.3 step 1 can go.
+- Four pin cases stay G in the inventory: the seam shorter than its tolerance, the hole across the vertices' meridian, the loop that turns back, and the rim 0.2 um off its cylinder. The read handles their general shape. Their specific geometry is not yet a truth test.
+- More than two winding loops, and periodic faces whose seam is partly given, still wait.
+
+## 63. CF4 as built (11-30)
 
 CF4 gives NURBS and procedural face pairs, and analytic pairs the closed forms answer
 `Closed::General` for, a certified `FacesCross` verdict. Before it they were all
 `Undecided::NeedsSsi`, so no body with a NURBS face pair whose boxes meet was ever clean
 under `Scope::Full` (§57's Against).
 
-### 62.1 What these pairs got before, and what they get now
+### 63.1 What these pairs got before, and what they get now
 
 - **Gaps** (CF2a, CF2b): unchanged. A NURBS face's edges and vertices have had certified
   `EdgeOffFace`/`VertexOffFace` brackets since FT4, through the surface's own enclosures;
@@ -10581,8 +10702,8 @@ under `Scope::Full` (§57's Against).
 - **Crossings** (CF3, CF3b): `cross::pair` runs the contact classifier as before. Then it
   calls `scx_ssi::analytic::intersect` when both faces are analytic and the answer is
   solved; otherwise it calls `scx_ssi::general::intersect` over the faces' uv boxes (cut by
-  the rim strips, §62.3) at the same tolerance. Each fitted transversal branch becomes a
-  scored item with a claim of `3 c` (§62.2). Closed-form pieces are scored as in CF3.
+  the rim strips, §63.3) at the same tolerance. Each fitted transversal branch becomes a
+  scored item with a claim of `3 c` (§63.2). Closed-form pieces are scored as in CF3.
   Coincident pieces from either path are handled by CF3's coincident rule.
 - **Refusals** are the new `Undecided::SsiRefused { a, b, cause: SsiError }`, which
   replaces `NeedsSsi`. The intersector's `Budget` becomes `Why::Exhausted` and its `Stopped`
@@ -10598,7 +10719,7 @@ does not change the rule.
 **pcurve_edge_gap.** CF4 never calls `pcurve_edge_gap`, so the far-from-origin 1e-9 bug
 path is not touched.
 
-### 62.2 Decisions
+### 63.2 Decisions
 
 1. **Branch claim `3 c (1 + 4 eps)`.** `c` is the branch certificate's `to_intersection`.
    The true point `q` lies within `c` of the fitted point `p`, and `p` lies within `c` of
@@ -10609,7 +10730,7 @@ path is not touched.
    - For: the bound is exact for this score, and it keeps a finding a finding.
    - Against: a branch with a loose certificate settles at the allowance more often.
    - Adversarial check: the poke twins at 10 acc give brackets that hold the truth at
-     raise 0 and raise 1 (§62.4).
+     raise 0 and raise 1 (§63.4).
 2. **`WITHIN = 1/16`.** Each branch's certificate is asked to be within `allowed / 16`.
    - For: the claim is then at most about a fifth of the allowance, so the search can still
      settle a crossing at `NEAR`.
@@ -10645,7 +10766,7 @@ path is not touched.
      intersecting each face's boundary curves with the other surface. That is the
      intersector's job (`scx-ssi`, owned elsewhere), so it goes in Open.
 
-### 62.3 Sources
+### 63.3 Sources
 
 - In-repo: §57 and §58 (CF3 and CF3b), and the `scx_ssi::general` docs (the parametric
   Krawczyk certificate and the rim limit).
@@ -10656,7 +10777,7 @@ path is not touched.
   crossing check on NURBS pairs to keep or depart from.
 - No kernel source was read.
 
-### 62.4 Measurements (work units, `Settings::new()` budget)
+### 63.4 Measurements (work units, `Settings::new()` budget)
 
 Twins are made BO23's way: each face's surface is replaced by its NURBS image over the
 face's uv box, then degree-elevated in U and V by `raise`. The table gives raise 0; raise 1
@@ -10679,7 +10800,7 @@ is within 5%.
 - Per pair, a planar twin adds about 15 to 20 units over Import (block: 232 units over 12
   pairs). The cylinder and cone add about 1,600 to 2,000 units for each side/cap pair.
 
-### 62.5 Tests (`crates/scx-check/tests/faces_cross_nurbs.rs`)
+### 63.5 Tests (`crates/scx-check/tests/faces_cross_nurbs.rs`)
 
 - `valid_twins_are_clean`: block, cylinder, cone, sphere, torus, and testkit Block, Cavity
   and Prism, each at raise 0 and raise 1. All clean, with Full at most 8 times Import.
@@ -10696,7 +10817,7 @@ is within 5%.
 
 No test was removed or weakened.
 
-### 62.6 Open
+### 63.6 Open
 
 1. **Rim corners stall.** On the poke twins at acc and acc/10, the (wall, side) pairs give
    `SsiRefused Stalled step 0` at the strip corner where the side face's edge meets the
