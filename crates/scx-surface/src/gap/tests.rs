@@ -1017,3 +1017,155 @@ fn a_cones_generator_closes_in_few_pieces() {
         holds(gap(&c, o, &s), by);
     }
 }
+
+// ---------------------------------------------------------------------------------------
+// The first pass for a pcurve that is its edge's curve through the surface's own chart.
+
+mod self_chart {
+    use scx_curve::OnChart;
+    use scx_nurbs::{KnotVector, NurbsCurve};
+
+    use super::*;
+
+    /// A cubic B-spline through local points of `f`, every inner knot doubled (the field
+    /// path's C1 Hermite shape).
+    fn cubic(f: &Frame, local: &[(f64, f64, f64)]) -> Curve {
+        let n = local.len();
+        let spans = (n - 2) / 2;
+        let mut knots = vec![0.0; 4];
+        for i in 1..spans {
+            knots.extend([i as f64; 2]);
+        }
+        knots.extend([spans as f64; 4]);
+        let pts = local
+            .iter()
+            .map(|&(x, y, z)| {
+                let p = at(f, x, y, z);
+                [p.x, p.y, p.z]
+            })
+            .collect();
+        let c = NurbsCurve::new(KnotVector::new(3, knots).unwrap(), pts, None).unwrap();
+        Curve::Nurbs(Arc::new(c))
+    }
+
+    fn ruling(f: &Frame, r: f64) -> Curve {
+        cubic(
+            f,
+            &(0..6)
+                .map(|i| (r, 0.0, 0.3 * f64::from(i)))
+                .collect::<Vec<_>>(),
+        )
+    }
+
+    fn coarse() -> Resolution {
+        Resolution::new(mm(0.1)).unwrap()
+    }
+
+    fn decide(s: &Surface, p: &Curve2, c: &Curve, o: Extent1d, a: f64) -> Bracket {
+        let mut budget = Budget::new(1_000_000);
+        let aim = Aim::Decide {
+            allowance: a,
+            width: 0.5 * a,
+        };
+        pcurve_edge_gap(s, p, c, &o, aim, &mut budget, &Stop::new()).unwrap()
+    }
+
+    /// `|rho - r|` sampled densely: a lower bound on the true supremum.
+    fn sampled(f: &Frame, c: &Curve, r: f64, o: Extent1d) -> f64 {
+        (0..=4000)
+            .map(|i| {
+                let t = o.min() + o.length() * f64::from(i) / 4000.0;
+                let q = c.point(t) - f.origin();
+                let h = q.dot(*f.z());
+                ((q.dot(q) - h * h).sqrt() - r).abs()
+            })
+            .fold(0.0, f64::max)
+    }
+
+    #[test]
+    fn a_ruling_on_its_cylinder_is_decided_by_the_first_pass() {
+        let f = tilted();
+        let s = cylinder(f, 2.0);
+        let o = over(0.0, 2.0);
+        let c = ruling(&f, 2.0);
+        let p = pcurve_of(&c, &s, o, res()).unwrap();
+        let g = chart::self_gap(&s, &p, &c, (0.0, 2.0), 1e-5).unwrap();
+        assert!(g.upper <= 1e-12, "{}", g.upper);
+        assert_eq!(g.spans, 2);
+        let b = decide(&s, &p, &c, o, 1e-5);
+        assert_eq!(b.exceeds(1e-5), Some(false));
+    }
+
+    #[test]
+    fn an_offset_ruling_bounds_its_offset_and_the_search_still_decides() {
+        let f = tilted();
+        let s = cylinder(f, 2.0);
+        let o = over(0.0, 2.0);
+        let c = ruling(&f, 2.0 + 2e-5);
+        let p = pcurve_of(&c, &s, o, coarse()).unwrap();
+        let g = chart::self_gap(&s, &p, &c, (0.0, 2.0), 1e-5).unwrap();
+        assert!(g.upper >= 2e-5 && g.upper <= 2e-5 + 1e-12, "{}", g.upper);
+        // The pass does not meet the aim, so the search decides: the gap exceeds.
+        let b = decide(&s, &p, &c, o, 1e-5);
+        assert_eq!(b.exceeds(1e-5), Some(true));
+    }
+
+    #[test]
+    fn a_bowed_cubic_is_bounded_from_above_and_closely() {
+        let f = tilted();
+        let r = 2.0;
+        let s = cylinder(f, r);
+        let o = over(0.0, 2.0);
+        // Points on the circle with legs along it: the cubic bows inside between them.
+        let ang = [0.0, 0.2, 0.4, 0.6, 0.8, 1.0_f64];
+        let c = cubic(
+            &f,
+            &ang.map(|a| (r * fmath::cos(a), r * fmath::sin(a), 0.1 * a)),
+        );
+        let p = pcurve_of(&c, &s, o, coarse()).unwrap();
+        let truth = sampled(&f, &c, r, o);
+        let g = chart::self_gap(&s, &p, &c, (0.0, 2.0), 0.0).unwrap();
+        assert!(truth > 1e-6, "{truth}");
+        assert!(
+            g.upper >= truth && g.upper <= 1.5 * truth,
+            "{} vs {truth}",
+            g.upper
+        );
+    }
+
+    #[test]
+    fn a_plane_bounds_the_height() {
+        let f = tilted();
+        let s = plane(f);
+        let o = over(0.0, 2.0);
+        let c = cubic(
+            &f,
+            &[
+                (0.0, 0.0, 3e-6),
+                (0.5, 0.2, 3e-6),
+                (1.0, 0.1, -3e-6),
+                (1.5, 0.4, 3e-6),
+                (2.0, 0.0, 1e-6),
+                (2.4, 0.3, 3e-6),
+            ],
+        );
+        // A NURBS edge on a plane gets a projected pcurve; the chart's is made directly.
+        let ends = [Point2::new(0.0, 0.0), Point2::new(2.4, 0.3)];
+        let on = OnChart::new(c.clone(), s.chart().unwrap(), o, ends).unwrap();
+        let p = Curve2::OnChart(Arc::new(on));
+        let g = chart::self_gap(&s, &p, &c, (0.0, 2.0), 1e-5).unwrap();
+        assert!(g.upper >= 3e-6 && g.upper <= 3e-6 + 1e-12, "{}", g.upper);
+    }
+
+    #[test]
+    fn another_curve_or_surface_is_left_to_the_search() {
+        let f = tilted();
+        let s = cylinder(f, 2.0);
+        let c = ruling(&f, 2.0);
+        let p = pcurve_of(&c, &s, over(0.0, 2.0), res()).unwrap();
+        let other = ruling(&f, 2.0 + 1e-12);
+        assert!(chart::self_gap(&s, &p, &other, (0.0, 2.0), 1e-5).is_none());
+        let wider = cylinder(f, 2.0 + 1e-12);
+        assert!(chart::self_gap(&wider, &p, &c, (0.0, 2.0), 1e-5).is_none());
+    }
+}
