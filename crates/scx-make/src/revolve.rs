@@ -13,6 +13,12 @@
 //!   cone however low; an arc revolves to a sphere when its centre is on the axis, a ring
 //!   torus when its circle stays off the axis, and a horn torus when its circle touches the
 //!   axis. A spindle torus (the circle crosses the axis outside the arc) is not made yet.
+//!   An ellipse arc revolves to the exact procedural revolution of the ellipse itself: a
+//!   spheroid when the ellipse is about an axis of its own (its centre on the axis and a
+//!   semi-axis along it), otherwise a general surface of revolution; every edge is a line
+//!   in its `(u, v)` and its pcurves are written out, not fitted. An ellipse that touches
+//!   the axis inside itself, or leaves it tangent at an end, is
+//!   [`Unsupported::EllipseTouch`].
 //! - **Poles.** A profile vertex on the axis is one vertex of the body: each face round it
 //!   (a cone's apex, a sphere's or a horn torus's pole) has its own collapsed edge there,
 //!   and a plane's loop passes through it. A segment along the axis is no face; its line is
@@ -25,19 +31,25 @@
 //! - **Faces.** Every wall's front faces away from the solid. The loops are given in the
 //!   orientation the front needs and the writer gives each use its exact pcurve.
 
-use core::f64::consts::{PI, TAU};
+use core::f64::consts::{FRAC_PI_2, PI, TAU};
 use std::collections::BTreeMap;
 
-use scx_brep::{Document, EdgeId, FaceId, ShellId, VertexId};
-use scx_curve::{Circle, Curve};
+use scx_brep::{Document, EdgeId, EdgeUse, FaceId, LoopRecord, ShellId, UseGeom, VertexId};
+use scx_curve::arcs::Arcs;
+use scx_curve::{AngleAxis, AngleLine2, Circle, Curve, Curve2, Line2};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_planar::{LoopId, Region, Segment, SegmentRef};
-use scx_surface::{Cone, Cylinder, Plane, Sphere, Surface, Torus};
+use scx_surface::{
+    Cone, Cylinder, Plane, Procedural, ProceduralError, Revolution, Sphere, Surface, SurfaceError,
+    Torus,
+};
+use std::sync::Arc;
 
 use crate::Made;
 use crate::assembly::Assembly;
@@ -111,7 +123,8 @@ pub struct RevolveSheetFaces {
 ///   more than the resolution apart (either way round).
 /// - [`Refusal::CrossesAxis`] when the region reaches more than the resolution across the
 ///   axis, at the first segment that does.
-/// - [`Unsupported::Segment`] for a segment kind other than a line, an arc or a circle, and
+/// - [`Unsupported::Segment`] for a segment kind other than a line, an arc, a circle or an
+///   ellipse arc, [`Unsupported::EllipseTouch`] for an ellipse that touches the axis, and
 ///   [`Unsupported::SpindleTorus`] for an arc whose circle crosses the axis outside it.
 /// - A [`Defect`] when the body does not finish, or [`MakeError::Full`].
 pub fn revolve(
@@ -185,6 +198,14 @@ enum Shape {
         ccw: bool,
         sweep: f64,
     },
+    /// The ellipse `c + a cos(phi) + b sin(phi)` in `(rho, h)` (the semi-axes `a` and `b`
+    /// as `(dr, dh)`), from `phi[0]` to `phi[1]` along the piece, rising or falling.
+    Ellipse {
+        c: Rh,
+        a: (f64, f64),
+        b: (f64, f64),
+        phi: [f64; 2],
+    },
 }
 
 /// The surface a piece revolves to.
@@ -205,6 +226,10 @@ enum Kind {
     Torus {
         horn: bool,
     },
+    /// An ellipse's surface of revolution: a spheroid when the ellipse is about an axis of
+    /// its own (its centre on the axis, a semi-axis along it), otherwise a general surface
+    /// of revolution. Exact either way: the procedural revolution of the ellipse itself.
+    Ellipse,
 }
 
 /// Which part of its segment a piece is.
@@ -432,8 +457,91 @@ impl Plan {
                     Torus::new(frame, Length::from_mm(c.r), Length::from_mm(radius), s)?
                 })
             }
+            (Kind::Ellipse, Shape::Ellipse { phi, .. }) => {
+                let reversed = (phi[1] - phi[0]).signum() * o < 0.0;
+                self.ellipse_surface(p, reversed)?
+            }
             _ => return Err(MakeError::Defect(Defect::Interval)),
         })
+    }
+
+    /// The ellipse piece's arc as an exact rational quadratic NURBS curve in the meridian
+    /// plane at angle `k`, over `[0, n]` for `n` pieces of at most a quarter of the
+    /// parameter each, running up `phi` (down it when `reversed`). Its ends are the piece's
+    /// own, so a vertex on the axis is exactly on it.
+    fn ellipse_curve(
+        &self,
+        p: &Piece,
+        k: usize,
+        reversed: bool,
+    ) -> Result<NurbsCurve<3>, MakeError> {
+        let Shape::Ellipse { c, a, b, phi } = p.shape else {
+            return Err(MakeError::Defect(Defect::Interval));
+        };
+        let up = phi[1] > phi[0];
+        let (lo, hi) = (phi[0].min(phi[1]), phi[0].max(phi[1]));
+        let on = |t: f64, scale: f64| {
+            let (sn, cs) = fmath::sin_cos(t);
+            Rh {
+                r: c.r + scale * (a.0 * cs + b.0 * sn),
+                h: c.h + scale * (a.1 * cs + b.1 * sn),
+            }
+        };
+        let n = ((hi - lo) / FRAC_PI_2).ceil().max(1.0);
+        let pieces = n as usize;
+        let step = (hi - lo) / n;
+        let w = fmath::cos(0.5 * step);
+        let (first, last) = if up { (p.a, p.b) } else { (p.b, p.a) };
+        let mut pts = Vec::with_capacity(2 * pieces + 1);
+        let mut weights = Vec::with_capacity(2 * pieces + 1);
+        let mut knots = vec![0.0; 3];
+        pts.push(self.at(first, k).to_array());
+        weights.push(1.0);
+        for i in 0..pieces {
+            let t = lo + step * i as f64;
+            pts.push(self.at(on(t + 0.5 * step, 1.0 / w), k).to_array());
+            let end = if i + 1 == pieces {
+                last
+            } else {
+                on(t + step, 1.0)
+            };
+            pts.push(self.at(end, k).to_array());
+            weights.extend([w, 1.0]);
+            let knot = (i + 1) as f64;
+            knots.extend(if i + 1 == pieces {
+                [knot; 3].to_vec()
+            } else {
+                [knot; 2].to_vec()
+            });
+        }
+        if reversed {
+            pts.reverse();
+            weights.reverse();
+        }
+        let knots = KnotVector::new(2, knots).map_err(scx_curve::CurveError::Nurbs)?;
+        Ok(NurbsCurve::new(knots, pts, Some(weights)).map_err(scx_curve::CurveError::Nurbs)?)
+    }
+
+    /// The revolution of an ellipse piece's arc about the axis, a whole-turn surface whose
+    /// `u` is a turn and whose `v` is the generator's own parameter. The generator runs so
+    /// that the surface's normal, the right of the generator's travel in `(rho, h)`, is the
+    /// wall's front: along the piece's travel on the `+x` side, against it on the mirrored
+    /// side (`reversed`: the generator runs down the ellipse's parameter).
+    fn ellipse_surface(&self, p: &Piece, reversed: bool) -> Result<Surface, MakeError> {
+        let curve = self.ellipse_curve(p, 0, reversed)?;
+        let range = curve.domain();
+        let defect =
+            |e: ProceduralError| MakeError::Defect(Defect::Surface(SurfaceError::Procedural(e)));
+        let rev = Revolution::new(
+            &Curve::Nurbs(Arc::new(curve)),
+            range,
+            self.origin,
+            self.axis,
+        )
+        .map_err(defect)?;
+        Ok(Surface::Procedural(Arc::new(
+            Procedural::new(rev).map_err(defect)?,
+        )))
     }
 }
 
@@ -468,6 +576,33 @@ fn reach_x(s: &Segment) -> Option<(f64, f64)> {
             Some((lo, hi))
         }
         Segment::Circle { centre, radius, .. } => Some((centre.x - radius, centre.x + radius)),
+        Segment::Ellipse {
+            centre,
+            major,
+            ratio,
+            start,
+            end,
+            ..
+        } => {
+            let (phi0, sweep) = s.ellipse_angles()?;
+            let (lo, sweep) = if sweep < 0.0 {
+                (phi0 + sweep, -sweep)
+            } else {
+                (phi0, sweep)
+            };
+            let minor_x = -major.y * ratio;
+            let top = fmath::atan2(minor_x, major.x);
+            let mut lo_x = start.x.min(end.x);
+            let mut hi_x = start.x.max(end.x);
+            let radius = fmath::hypot(major.x, minor_x);
+            if within(top, lo, sweep) {
+                hi_x = hi_x.max(centre.x + radius);
+            }
+            if within(top + PI, lo, sweep) {
+                lo_x = lo_x.min(centre.x - radius);
+            }
+            Some((lo_x, hi_x))
+        }
         _ => None,
     }
 }
@@ -609,9 +744,73 @@ fn pieces_of(
                 kind,
             });
         }
+        Segment::Ellipse {
+            centre,
+            major,
+            ratio,
+            start,
+            end,
+            ..
+        } => {
+            let (phi0, sweep) = s
+                .ellipse_angles()
+                .ok_or(MakeError::Unsupported(Unsupported::Segment(at)))?;
+            let (a, b) = (rh(start), rh(end));
+            let minor = (-major.y * ratio, major.x * ratio);
+            // A mirror turns each semi-axis's `x` and leaves the parameter alone.
+            let (ax, bx) = ((side * major.x, major.y), (side * minor.0, minor.1));
+            let phi = [phi0, phi0 + sweep];
+            let c = rh(centre);
+            if touches_axis(c, ax, bx, phi, [a, b], zone) {
+                return Err(MakeError::Unsupported(Unsupported::EllipseTouch { at }));
+            }
+            out.push(Piece {
+                at,
+                part: Part::Whole,
+                a,
+                b,
+                shape: Shape::Ellipse {
+                    c,
+                    a: ax,
+                    b: bx,
+                    phi,
+                },
+                kind: Kind::Ellipse,
+            });
+        }
         _ => return Err(MakeError::Unsupported(Unsupported::Segment(at))),
     }
     Ok(())
+}
+
+/// Whether an ellipse arc `c + a cos(phi) + b sin(phi)` (in `(rho, h)`) over `phi` meets the
+/// axis other than by crossing it at an end: it touches the axis inside itself, or an end on
+/// the axis leaves it tangent to it.
+fn touches_axis(
+    c: Rh,
+    a: (f64, f64),
+    b: (f64, f64),
+    phi: [f64; 2],
+    ends: [Rh; 2],
+    zone: f64,
+) -> bool {
+    let (lo, hi) = (phi[0].min(phi[1]), phi[0].max(phi[1]));
+    let reach = fmath::hypot(a.0, b.0);
+    // The nearest approach to the axis is at `top + pi`, where `rho = c.r - reach`.
+    let top = fmath::atan2(b.0, a.0);
+    if within(top + PI, lo, hi - lo) && c.r - reach <= zone {
+        return true;
+    }
+    // An end on the axis must cross it: its `rho` changes at a rate that is not
+    // negligible against the speed along the arc.
+    [(ends[0], phi[0]), (ends[1], phi[1])]
+        .into_iter()
+        .any(|(p, t)| {
+            let (sn, cs) = fmath::sin_cos(t);
+            let drho = -a.0 * sn + b.0 * cs;
+            let dh = -a.1 * sn + b.1 * cs;
+            p.r == 0.0 && drho.abs() <= 1e-6 * fmath::hypot(drho, dh)
+        })
 }
 
 /// An arc's surface from its circle: a sphere (the centre on the axis, put there), a ring
@@ -735,6 +934,21 @@ impl<'p, 'd> Build<'p, 'd> {
                     Extent1d::new(0.0, sweep).ok_or(MakeError::Defect(Defect::Interval))?;
                 (self.asm.edge(Curve::Circle(circle), interval, ends)?, sense)
             }
+            Shape::Ellipse { phi, .. } => {
+                // The edge runs up the parameter; a use runs the piece's way.
+                let (ends, sense) = if phi[1] > phi[0] {
+                    ([va, vb], Sense::Forward)
+                } else {
+                    ([vb, va], Sense::Reversed)
+                };
+                let curve = self.plan.ellipse_curve(&p, k, false)?;
+                let interval = curve.domain();
+                (
+                    self.asm
+                        .edge(Curve::Nurbs(Arc::new(curve)), interval, ends)?,
+                    sense,
+                )
+            }
         };
         self.meridians.insert((l, j, k), m);
         Ok(m)
@@ -792,6 +1006,9 @@ impl<'p, 'd> Build<'p, 'd> {
     /// The wall of piece `j` of loop `l`.
     fn wall(&mut self, l: usize, j: usize, p: &Piece) -> Result<FaceId, MakeError> {
         let surface = self.plan.surface(p)?;
+        if let Shape::Ellipse { phi, .. } = p.shape {
+            return self.ellipse_wall(l, j, p, surface, phi);
+        }
         let next = (j + 1) % self.count(l);
         let flip = self.plan.side < 0.0;
         let turn = |s: Sense| if flip { s.reversed() } else { s };
@@ -826,6 +1043,101 @@ impl<'p, 'd> Build<'p, 'd> {
             }
         }
         self.asm.face_between(surface, &[uses], self.sides(l)?)
+    }
+
+    /// The wall of an ellipse piece on its procedural revolution, with its pcurves written
+    /// out: `u` turns about the axis from the start meridian, `v` runs the generator, so
+    /// every edge is a line in uv. The loop is counter-clockwise in uv (front outside):
+    /// along the lower parallel, up the end meridian, back along the upper parallel and
+    /// down the start meridian. The generator runs with the piece on the `+x` side, so the
+    /// piece's start is the lower end there and the upper end on the mirrored side.
+    fn ellipse_wall(
+        &mut self,
+        l: usize,
+        j: usize,
+        p: &Piece,
+        surface: Surface,
+        phi: [f64; 2],
+    ) -> Result<FaceId, MakeError> {
+        let plan = self.plan;
+        let next = (j + 1) % self.count(l);
+        let s = (phi[1] - phi[0]).signum() * plan.side;
+        let mirrored = plan.side < 0.0;
+        // `v` is the generator's parameter over `[0, n]`, which runs up the ellipse's `phi`
+        // for `s > 0` and down it otherwise.
+        let n = ((phi[1] - phi[0]).abs() / FRAC_PI_2).ceil().max(1.0);
+        let (lo, hi) = if mirrored {
+            ((next, p.b), (j, p.a))
+        } else {
+            ((j, p.a), (next, p.b))
+        };
+        let (v_lo, v_hi) = (0.0, n);
+        let [k0, k1] = plan.ends();
+        let sweep = plan.sweep;
+        let arcs = Arcs::turn(1.0);
+        // The surface's `u` is the turn's rational arc parameter, not the angle: a whole
+        // turn ends at 1, a partial one at the parameter of its end angle.
+        let end_u = if plan.partial {
+            arcs.parameter(sweep)
+        } else {
+            1.0
+        };
+        let unit = Extent1d::new(0.0, 1.0).ok_or(MakeError::Defect(Defect::Interval))?;
+        let turn = Extent1d::new(0.0, sweep).ok_or(MakeError::Defect(Defect::Interval))?;
+        let line = |o: [f64; 2], d: [f64; 2]| {
+            Line2::new(Point2::new(o[0], o[1]), Vec2::new(d[0], d[1]))
+                .map_err(|e| MakeError::Defect(Defect::Curve(e)))
+        };
+        let pc = |curve: Line2, interval: Extent1d| UseGeom::Pcurve {
+            curve: Curve2::Line(curve),
+            interval,
+        };
+        // A parallel at `v` over the angle from the start meridian, in its own parameter
+        // (the angle), run forward (`up`) or back; a pole is a collapsed edge, whose use
+        // runs the way the loop does.
+        let ring = |this: &mut Self, (at, q): (usize, Rh), v: f64, up: bool| {
+            let along = |start: f64, sense: Sense| {
+                AngleLine2::new(arcs, AngleAxis::U, start, sense, v, 0.0)
+                    .map(|a| UseGeom::Pcurve {
+                        curve: Curve2::AngleLine(a),
+                        interval: turn,
+                    })
+                    .map_err(|e| MakeError::Defect(Defect::Curve(e)))
+            };
+            Ok::<_, MakeError>(if q.r == 0.0 {
+                let vertex = this.vertex(l, at, 0)?;
+                let edge = this.asm.collapsed(vertex)?;
+                // A line in `u` from one meridian to the other, over the edge's `[0, 1]`.
+                let (from, d) = if up { (0.0, end_u) } else { (end_u, -end_u) };
+                let geom = pc(line([from, v], [d, 0.0])?, unit);
+                EdgeUse::new(edge, Sense::Forward, geom)
+            } else {
+                let edge = this.parallel(l, at)?;
+                let sense = if up { Sense::Forward } else { Sense::Reversed };
+                EdgeUse::new(edge, sense, along(0.0, Sense::Forward)?)
+            })
+        };
+        let (edge_0, along) = self.meridian(l, j, k0)?;
+        let (edge_1, _) = self.meridian(l, j, k1)?;
+        // Up the meridian is along the piece's travel on the `+x` side, against it mirrored.
+        let up = if mirrored { along.reversed() } else { along };
+        let meridian = Extent1d::new(0.0, n).ok_or(MakeError::Defect(Defect::Interval))?;
+        let v0 = if s > 0.0 { 0.0 } else { n };
+        let bottom = ring(self, lo, v_lo, true)?;
+        let top = ring(self, hi, v_hi, false)?;
+        let uses = vec![
+            bottom,
+            EdgeUse::new(edge_1, up, pc(line([end_u, v0], [0.0, s])?, meridian)),
+            top,
+            EdgeUse::new(
+                edge_0,
+                up.reversed(),
+                pc(line([0.0, v0], [0.0, s])?, meridian),
+            ),
+        ];
+        let sides = self.sides(l)?;
+        self.asm
+            .face_records_between(surface, vec![LoopRecord::new(uses)], sides)
     }
 
     fn sides(&self, l: usize) -> Result<[ShellId; 2], MakeError> {
