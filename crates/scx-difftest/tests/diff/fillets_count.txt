@@ -292,7 +292,7 @@ report-fillet-edge-tangent-at-one-end-into-cylinder#3 unsupported -
 report-peg-concave-chamfer-d2#3 built truth
 report-peg-concave-round-r3-then-front-round-r1-5#3 unsupported -
 report-peg-concave-round-then-front-round-r2#3 unsupported -
-report-peg-front-and-concave-chamfers-together-d2#3 built -
+report-peg-front-and-concave-chamfers-together-d2#3 unsupported -
 report-peg-front-and-concave-rounds-together-r2#3 unsupported -
 report-peg-front-and-concave-rounds-together-r5#3 unsupported -
 report-peg-front-chamfer-d1-then-concave-chamfer-d2#3 unsupported -

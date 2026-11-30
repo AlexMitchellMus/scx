@@ -373,6 +373,15 @@ pub fn classify(
                 row: "BL22b",
             }
         }
+        // rounds of both convexities that continue each other, one running out (row BL35j)
+        CornerKind::Mixed | CornerKind::Meet { bend: None }
+            if crate::runout::runs_out_into_mixed(body, plan, v, blended) =>
+        {
+            CornerRoute::Unsupported {
+                event: CornerEvent::Mixed,
+                row: "BL35j",
+            }
+        }
         // concave rounds first, then the convex ones on that body (row BL11)
         CornerKind::Mixed | CornerKind::Meet { bend: None } => {
             CornerRoute::Built(CornerEvent::Mixed)

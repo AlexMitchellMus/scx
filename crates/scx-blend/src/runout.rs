@@ -223,3 +223,31 @@ fn run_of(plan: &Plan, e: EdgeId) -> Option<(&Run, &[Leave])> {
     }
     None
 }
+
+/// Whether the rounds at the mixed corner `v` (row `BL11`) touch there (two blended edges
+/// meet tangent, here turning back on each other: 76's rails-cross peg) and one of them
+/// runs out there, unled by any leave: pass 1's round then ends by running out against the
+/// other pass's round, a corner no truth fixes yet (row `BL35j`).
+pub(crate) fn runs_out_into_mixed(
+    body: &Brep,
+    plan: &Plan,
+    v: VertexId,
+    blended: &[EdgeId],
+) -> bool {
+    let touch = |a: EdgeId, b: EdgeId| crate::chain::touch(body, a, b, v).unwrap_or(false);
+    let touching = blended
+        .iter()
+        .any(|&a| blended.iter().any(|&b| a != b && touch(a, b)));
+    touching && blended.iter().any(|&e| runs_out(plan, body, v, e))
+}
+
+/// Whether a rail of the run on `e` runs out at `v`, unled by any leave.
+fn runs_out(plan: &Plan, body: &Brep, v: VertexId, e: EdgeId) -> bool {
+    let (Some((run, leaves)), Some(end)) = (run_of(plan, e), end_at(body, e, v)) else {
+        return false;
+    };
+    run.ends().iter().enumerate().any(|(j, ends)| {
+        matches!(ends.get(end), Some(TraceEnd::RunsOut { .. }))
+            && !leaves.iter().any(|l| l.rail() == j && l.end() == end)
+    })
+}
