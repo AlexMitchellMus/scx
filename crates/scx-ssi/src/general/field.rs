@@ -130,6 +130,7 @@ use super::pieces::{Candidates, boxes_apart};
 use super::traced::{
     Branch, Certificate, End, Ends, Node, NodeKind, OnSurface, Rim, Touch, Traced,
 };
+use super::valley::{self, Margins};
 use super::zeros::{
     ArcOut, Cell, Chain, Critical, Halt, Near, Open, RimSpan, Rules, Screen, Square, StallAt,
     casteljau_err, derivative_bounds, diagonal, lerp, link, range, rim, root, strict_sign,
@@ -187,7 +188,7 @@ pub(super) struct Bounds {
     pub(super) coincident: f64,
     /// `L (shift + delta)`: how far `g` of the exact surfaces may be from the computed one's
     /// zero, in units of `W^k`.
-    exact: f64,
+    pub(super) exact: f64,
 }
 
 /// The bounds over a piece with box `bbox` of a net with distance `delta` (module docs).
@@ -232,7 +233,7 @@ pub(crate) fn apart(
 }
 
 /// Whether `g - c W^k > 0` or `g + c W^k < 0` over the square.
-fn signed_past(g: &Bounded, wk: &Bounded, c: f64) -> bool {
+pub(super) fn signed_past(g: &Bounded, wk: &Bounded, c: f64) -> bool {
     g.add_scaled(wk, -c)
         .is_ok_and(|p| strict_sign(&p) == Some(1))
         || g.add_scaled(wk, c)
@@ -1162,14 +1163,22 @@ fn branch(
     cuts: [Cut; 2],
     closed: bool,
     chain: &Chain,
+    contact: Contact,
 ) -> Result<Option<Branch>, SsiError> {
+    // A vertex is kept only where it moves the arc length, so the knots below increase:
+    // a chord shorter than the running length's rounding adds no knot (and no vertex).
     let mut vs: Vec<Placed> = Vec::with_capacity(run.len());
+    let mut len = 0.0_f64;
     for v in run {
-        if vs
-            .last()
-            .is_none_or(|l: &Placed| (v.p - l.p).length() > 0.0)
-        {
-            vs.push(v);
+        match vs.last() {
+            None => vs.push(v),
+            Some(l) => {
+                let next = len + (v.p - l.p).length();
+                if next > len {
+                    len = next;
+                    vs.push(v);
+                }
+            }
         }
     }
     // A closed run whose last vertex is already its first (BO23) is not closed again: a
@@ -1177,7 +1186,7 @@ fn branch(
     if closed
         && vs.len() > 2
         && let (Some(&f), Some(l)) = (vs.first(), vs.last())
-        && (l.p - f.p).length() > 0.0
+        && len + (l.p - f.p).length() > len
     {
         vs.push(f);
     }
@@ -1261,7 +1270,7 @@ fn branch(
     Ok(Some(Branch {
         curve: Arc::new(curve),
         pcurves: [Curve2::Nurbs(Arc::new(pa)), Curve2::Nurbs(Arc::new(pb))],
-        contact: Contact::Transversal,
+        contact,
         ends,
         certificate: Certificate {
             to_intersection: Length::from_mm(to_intersection),
@@ -1644,6 +1653,10 @@ pub(crate) fn trace(
     let mut overlaps = Vec::new();
     let mut near = Vec::new();
     let mut spans = Vec::new();
+    let mut floors = Vec::new();
+    // The pieces whose only answer is touches: a run of them along a curve may be a
+    // tangency (research 73 §38).
+    let mut touched = Vec::new();
     for (id, (uv, bbox, partners)) in order.into_iter().enumerate() {
         let refuse = || unresolved(&bbox);
         let net = Net::of(ns, &uv).ok_or_else(refuse)?;
@@ -1683,7 +1696,46 @@ pub(crate) fn trace(
             rim: rim(&uv, ne),
             rules: &piece,
         };
-        let o = trace_cell(&cell, Some(wk), budget, stop).map_err(|h| piece_error(h, ns, &uv))?;
+        let o = match trace_cell(&cell, Some(wk), budget, stop) {
+            Ok(o) => o,
+            // A refused piece may be a tangency: its floors (research 73 §38).
+            Err(Halt::Stall(at)) => {
+                let wk = net.weight_power(form.degree()).ok_or_else(refuse)?;
+                let margins = Margins {
+                    form: &form,
+                    ns,
+                    delta: net.delta,
+                    coincident: piece.b.coincident,
+                    exact: piece.b.exact,
+                    tol,
+                    bar,
+                    d2,
+                    rim: *ne,
+                };
+                match valley::piece(&uv, &cell.g, &wk, &margins, budget, stop)? {
+                    Some(f) => {
+                        floors.extend(f);
+                        continue;
+                    }
+                    None => return Err(piece_error(Halt::Stall(at), ns, &uv)),
+                }
+            }
+            Err(h) => return Err(piece_error(h, ns, &uv)),
+        };
+        if o.arcs.is_empty() && !o.touches.is_empty() {
+            let margins = Margins {
+                form: &form,
+                ns,
+                delta: net.delta,
+                coincident: piece.b.coincident,
+                exact: piece.b.exact,
+                tol,
+                bar,
+                d2,
+                rim: *ne,
+            };
+            touched.push((uv, margins, near.len()..near.len() + o.touches.len()));
+        }
         arcs.extend(o.arcs);
         ports.extend(o.ports);
         overlaps.extend(o.overlaps);
@@ -1711,8 +1763,55 @@ pub(crate) fn trace(
         Vec::new()
     };
     let out = Out { ns, fs, fe, nside };
+    let found = match touches(&out, &near, &arcs, tol, budget, stop) {
+        Ok(t) => t,
+        Err(e) => {
+            // Touches that do not make isolated contacts: the pieces that gave only
+            // touches, as valleys, else the refusal stands.
+            if touched.is_empty() {
+                return Err(e);
+            }
+            let mut keep = vec![true; near.len()];
+            for (uv, margins, members) in &touched {
+                let Some(net) = Net::of(ns, uv) else {
+                    return Err(e);
+                };
+                let (Some(g), Some(wk)) = (form.field(&net), net.weight_power(form.degree()))
+                else {
+                    return Err(e);
+                };
+                let Some(f) = valley::piece(uv, &g, &wk, margins, budget, stop)? else {
+                    return Err(e);
+                };
+                floors.extend(f);
+                for k in members.clone() {
+                    if let Some(x) = keep.get_mut(k) {
+                        *x = false;
+                    }
+                }
+            }
+            let rest: Vec<Near> = near
+                .iter()
+                .zip(&keep)
+                .filter(|(_, k)| **k)
+                .map(|(n, _)| n.clone())
+                .collect();
+            touches(&out, &rest, &arcs, tol, budget, stop)?
+        }
+    };
+    let tangent = if floors.is_empty() {
+        Vec::new()
+    } else {
+        valley::chains(ne, &floors).ok_or_else(|| {
+            let at = floors
+                .first()
+                .and_then(valley::Floor::first)
+                .unwrap_or_else(|| ne.mid());
+            unresolved_at(ns.point(at), tol)
+        })?
+    };
     let mut traced = Traced {
-        touches: touches(&out, &near, &arcs, tol, budget, stop)?,
+        touches: found,
         ..Traced::default()
     };
     let mut crossings = BTreeMap::new();
@@ -1733,8 +1832,32 @@ pub(crate) fn trace(
         for (run, cuts, closed) in
             runs(&out, chain, &mut traced.nodes, &mut crossings, budget, stop)?
         {
-            if let Some(b) = branch(&out, run, cuts, closed, chain)? {
+            if let Some(b) = branch(&out, run, cuts, closed, chain, Contact::Transversal)? {
                 traced.branches.push(b);
+            }
+        }
+    }
+    for chain in &tangent {
+        if chain.verts.len() < 2 {
+            continue;
+        }
+        for (run, cuts, closed) in
+            runs(&out, chain, &mut traced.nodes, &mut crossings, budget, stop)?
+        {
+            let first = run.first().map(|v| (v.p, v.uv, v.q));
+            match branch(&out, run, cuts, closed, chain, Contact::Tangent)? {
+                Some(b) => traced.branches.push(b),
+                // A floor of no length in space (along a pole's row) is a touch there.
+                None => {
+                    if let Some((p, uv, q)) = first
+                        && !traced.touches.iter().any(|t| (t.point - p).length() <= tol)
+                    {
+                        traced.touches.push(Touch {
+                            point: p,
+                            uv: if nside == 0 { [uv, q] } else { [q, uv] },
+                        });
+                    }
+                }
             }
         }
     }
