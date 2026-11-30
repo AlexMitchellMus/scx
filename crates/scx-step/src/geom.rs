@@ -5,8 +5,10 @@
 //! A B-spline surface goes through `scx_surface::recognize` over its whole domain and is a
 //! quadric only where that proves it within the body's allowance (`SP2b`, 74 §38); a cone or
 //! torus whose written sizes the kinds refuse goes through `recognize_written`. Every other
-//! kind is a typed [`Waits`](crate::Waits): the B-splines no quadric fits are task SP5's, the
-//! swept and offset kinds task SP6's. Nothing is approximated without a record. A `SURFACE_CURVE` or `SEAM_CURVE` is its 3-D
+//! kind is a typed [`Waits`](crate::Waits): the B-splines no quadric fits are task SP5's. A
+//! swept surface is the quadric its generator sweeps where it is one (`SP6`, 74 §63, the
+//! `swept` module), and an offset of an exact analytic basis its closed form; a procedural
+//! one waits as the file's kind. Nothing is approximated without a record. A `SURFACE_CURVE` or `SEAM_CURVE` is its 3-D
 //! curve, and a `TRIMMED_CURVE` its basis: an edge is bounded by its vertices, never by the
 //! file's trims, and the file's `PCURVE`s are not read (the writer gives each use its
 //! exact pcurve).
@@ -31,6 +33,10 @@ use scx_surface::{
 };
 
 use crate::import::{GeomCause, Waits};
+
+mod swept;
+#[cfg(test)]
+mod swept_truth;
 
 /// Why a curve or surface entity is not built: a kind a later task reads, or one whose
 /// numbers do not make the kind.
@@ -264,8 +270,10 @@ pub(crate) fn surface(
                 None => Err(NotMade::Waits(Waits::BSplineSurface)),
             }
         }
-        geom::Surface::Revolution { .. } => Err(NotMade::Waits(Waits::Revolution)),
-        geom::Surface::Extrusion { .. } => Err(NotMade::Waits(Waits::Extrusion)),
+        geom::Surface::Revolution { profile, axis } => swept::revolution(profile, axis, rec, None),
+        geom::Surface::Extrusion { profile, vector } => {
+            swept::extrusion(profile, vector, rec, None)
+        }
         geom::Surface::Offset {
             basis, distance, ..
         } => offset(basis, *distance, rec),

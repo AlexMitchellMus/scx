@@ -38,7 +38,7 @@ use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::blend::ExactRound;
+use scx_surface::blend::{ExactRound, Section};
 use scx_surface::{PcurveError, Sphere, Surface, pcurve_of};
 
 use crate::{
@@ -173,7 +173,10 @@ pub fn classify(
     };
     // the closed forms' conditions, in the order they are refused
     let closed = |event: CornerEvent, sharp: usize| {
-        if blended.iter().any(|&e| opts.asked(e, v).is_some()) {
+        if !blended.iter().all(|&e| ball_round(plan, asks, e)) {
+            // the mitre and the ball are a ball's: a chord's or a chamfer's corner is BL17's
+            CornerRoute::Unsupported { event, row: "BL17" }
+        } else if blended.iter().any(|&e| opts.asked(e, v).is_some()) {
             via(event, SetbackWhy::AskedSetback)
         } else if !equal_sizes(plan, asks, blended) {
             via(event, SetbackWhy::UnequalSizes)
@@ -240,10 +243,18 @@ fn bend_of(plan: &Plan, e: EdgeId) -> Option<Bend> {
     planned_of(plan, e).map(crate::Planned::bend)
 }
 
+/// The ball's radius of the ask that blends `e`; `None` for a size that is not a ball's.
 fn size_of(plan: &Plan, asks: &[BlendAsk], e: EdgeId) -> Option<Length> {
     planned_of(plan, e)
         .and_then(|c| asks.get(c.ask()))
-        .map(|a| a.radius)
+        .and_then(|a| a.size.radius())
+}
+
+/// Whether `e` is blended by a ball's circular round, the only one the closed corners take.
+fn ball_round(plan: &Plan, asks: &[BlendAsk], e: EdgeId) -> bool {
+    planned_of(plan, e)
+        .and_then(|c| asks.get(c.ask()))
+        .is_some_and(|a| a.section == Section::Circle && a.size.radius().is_some())
 }
 
 /// Whether every round at the corner has one size (to a part in 10^12).

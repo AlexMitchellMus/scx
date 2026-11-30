@@ -5731,3 +5731,553 @@ only, never for its numbers.
   row names its truth test.
 - The `src/geom` C-truth rows outside this slice that §40 and §41 did not re-read: `from_to_maps_frames`,
   `voxel_address_and_box` (`grid`), and `a_translation_inverse_moves_back`.
+
+## §44 TP-geom-d (11-30)
+
+**Slice.** The last 38 `src/geom` G rows that §43 left open: `assert_array` 8, `grid` 8, `paper_gaps` 6, `plane_height` 4,
+`tol` 4, `tools` 8, plus the three C-truth rows §43 named (`from_to_maps_frames`, `voxel_address_and_box`,
+`a_translation_inverse_moves_back`). Each was sorted by reading the pin test body, and for a covered row the scx body too.
+Every N row was grepped across every crate first, not only the home crate of 01 §2. Owning crates `scx-num`, `scx-bodyq`,
+`scx-make`, `scx-check`, `scx-algo`, `scx-planar`, `scx-brep`. No library code changed (added work: none). No `src/geom` G
+row is left.
+
+**Counts (MEASURED from the TSV, rows whose test path contains `src/geom/`).**
+
+| class | before | after |
+|---|---:|---:|
+| P | 206 | 211 |
+| C-truth | 14 | 12 |
+| D | 78 | 88 |
+| N | 54 | 79 |
+| G | 38 | 0 |
+
+(The user-facing "G, cite the covering test" of the task line is the TSV's C-truth: a row whose behaviour an existing scx
+test checks. Rows that a new test now covers are P.)
+
+**Where the rows went.**
+- D 10. `assert_array` 8: the pin's `SmAssert` report (a numbered type, label lists by (type code, list index), a message
+  that a label may override, a C `%g` log string, warning-by-label, `unique add`) is a diagnostic container for the
+  validity check. scx's `check` returns typed `Finding` values naming their entity and the measured amount, nothing is
+  numbered, and what is not decided is listed apart (`scx-check/src/findings.rs` header). The one property that is
+  behaviour, no defect reported twice and the same list every run, is held by `scx-check/tests/gaps.rs::an_edge_off_its_face_is_found_past_its_reach_only`
+  (the pattern `[Finding::EdgeOffFace {..}] = f.list[..]` fails on a second finding) and `::the_same_body_gives_the_same_findings`.
+  `tol` 2: `brep_zone_tolerances_...` and `brep_gap_zone_tolerances_...`: a body has no tolerance of its own (01-architecture.md, the size-checks line: "Body
+  tolerances ... do not exist"); the factors zone, approx = zone/2, xsect = 2 zone are held by `scx-num/src/tol.rs::tol_constructors`.
+- N 25. Each row records the truth to test when the function exists.
+  - `grid` 8: `SmGrid` (a voxel grid with a 3D-DDA ray walk and surface hierarchy elements) is not built. `scx-algo`'s
+    `ObjsInVoxels` is `SmObjsInVoxels`, a hash of points with no boxes and no ray walk. Grep for `find_voxels_in_box`,
+    `setup_3ddda`, `GridElement`, `expand_hierarchy`, `add_surface_node`: nothing.
+  - `paper_gaps` 6: no module in `scx-planar` or elsewhere (01 §2 names `scx-planar` as the home). The functions are closed
+    form (stroke cutting by the union of excluded parameter intervals, Liang-Barsky and Cyrus-Beck; a cross; a stroke
+    extension), so the rows are a ready brief.
+  - `tools` 8: `SmTools` (nearest point and vertex within a tolerance, the coincident edge, edge and face pick) is not built
+    as such. Ray picks and nearest members are `scx-bodyq` (`pick`, `pick_at`, `closest_to_point`, `faces_at`), a different
+    design with no tolerance argument; `unported_paths` is two halves held there, two halves waiting. The two proof rows
+    carry a lesson for `scx-boolean`'s `intersect.rs::edge`, which accepts "the same ends and one midpoint within the zone": a
+    curve that shares ends and midpoint with an edge but differs elsewhere is called the same edge (a question, not a found
+    bug: the stages before it may exclude the case).
+  - `tol` 2: `SmRelation` (a pointer-pair store with a cardinality) has no scx type; its only user is the offset executive
+    and `scx-offset` is a stub.
+  - `plane_height` 1: `plane_departures` (where a polyline leaves a plane, used to open a closed guide rail) is not built.
+- P 5, by the new tests below. The two C-truth rows re-read were not held by their citation: `from_to_maps_frames` was cited to
+  a test of one frame's own map (the frame-to-frame map was untested); `a_translation_inverse_moves_back` was cited to a test
+  of a turn, move and scale inverted to `1e-15` of their size (the exact translation case was not). The third,
+  `voxel_address_and_box`, held: both `truth_tv14.rs` tests run (the "(ignored)" note was stale since TV14b) and the pin's
+  out-of-box flag has no scx field (the point is clamped).
+
+**Tests added (5 tests in 3 new files, all pass; one mutation check below).**
+
+| File | Test | Closed form or invariant |
+|---|---|---|
+| `scx-num/tests/frame_map_truth.rs` | `the_map_from_one_frame_to_another_keeps_every_coordinate` | for 5 frames, all 25 ordered pairs (the identity on each diagonal): `G.to_affine() * F.to_affine().inverse()` is rigid, sends F's origin to G's, sends the world place of coordinates (a,b,c) in F to that in G for 5 coordinate triples, sends F's x and z axes to G's, and its inverse is the map from G to F |
+| | `a_translations_inverse_is_the_opposite_translation_exactly` | `T(t)^-1 == T(-t)`, both products are the identity bit for bit, for 4 translations including zero and 1e6, 1e-6 |
+| `scx-bodyq/tests/plane_height_truth.rs` | `a_value_that_is_not_finite_is_refused_wherever_it_is` | every number the three tests read (face origin and normal, plane origin, direction, height, point, corner), made NaN or infinite one coordinate at a time, is a refusal |
+| | `lifting_any_one_corner_takes_a_face_off_the_plane` | a point 1e-7 either side of the plane is on it, 0.5 either side is not; lifting or lowering any one of four corners (first or last) takes a 1000 square off; corner order does not matter |
+| `scx-make/tests/loft_facing.rs` | `a_section_given_either_way_round_makes_the_same_loft` | a plane given with a normal or its opposite is the same plane: the same volume (`1e-8` relative) and centroid (`1e-7`) at 0, 45, 90 and 135 degrees between the sections and with the second middle on either side |
+
+Mutation check: with `faces_back` in `loft/section.rs` made to return `false`, the loft test fails at the quarter turn (volume
+123.3 against 23.3), and at the parallel case. The pin's `loft.rs::winding_and_facing_do_not_matter` held only the parallel
+case. The source was restored (diff empty).
+
+**Bugs.** None found. Every test passed on its first run.
+
+**Looser than the rest.**
+- The loft test compares two lofts with each other, not with a closed form: the volume of a ruled loft between squares in
+  turned planes has no closed form I could derive cheaply. It catches a missing flip (the mutation does) but not a loft that
+  is wrong the same way for both.
+- The frame-map test builds the map from `to_affine` and `inverse`: it tests that those compose into what a frame-to-frame map
+  means, not a named function, since scx has none. If a `from_to` is added, the test is its test.
+
+**Decisions (JUDGED, for review).**
+- *The `SmAssert` report is D, not N.*
+  - For: it is a container for a diagnostic the check now returns as typed data; each of its eight tests is about numbering,
+    labels or text. Findings are not numbered by design.
+  - Against: `warnings_are_classified_by_label_not_text` and `equality_and_unique_add` hold behaviour (what is a warning;
+    no duplicates) that scx either decides differently (no warning class) or tests only for one finding kind. A reviewer
+    may want a duplicate test over a body with two defects.
+- *`paper_gaps` and `grid` are N though the closed forms are known.*
+  - For: a test needs a function; a row naming the truth is a build brief (§40, §43 made the same call).
+  - Against: 14 rows wait on two modules nobody has a task row for beyond 01 §2; `paper_gaps` is small and closed form and
+    could be built and tested at once.
+- *`from_to_maps_frames` and `a_translation_inverse_moves_back` are P, not C-truth, though a test of the same functions
+  existed.* For: the old tests did not check the frame-to-frame map or the exact translation. Against: P says an scx test
+  ports the pin test; here it ports it through a composition of existing functions, not a function of the same name.
+
+**Spot-check (15 re-read after writing).** `equality_and_unique_add` (gaps.rs pattern read: exactly one finding),
+`warnings_are_classified_by_label_not_text` (findings.rs `Scope::Import` doc), `new_report_from_label`, `find_and_add`
+(grep of every crate for the grid calls), `stalled_walk_is_an_error` (pin comment: fuzz case, loops forever upstream),
+`centre_cross_...` (pin body), `extend_lengthens_...` (pin 3-4-5 case, truth re-derived), `a_face_is_on_the_plane_...`
+(wall.rs read: lean and no-corners held; the pin's tilt of 4e-5 matches), `a_section_faces_back_...` (private function,
+cases at 0 and 90 degrees re-derived), `a_polyline_leaves_a_plane_...` (sweep_laws.rs read: different function),
+`brep_gap_zone_tolerances_...` (01 propagation text), `relation_cardinalities` (grep: no scx type), `point_double_hit_...`,
+`unported_paths` (reads.rs both tests read), `voxel_address_and_box` (both scx tests and the pin body read).
+
+**Sources.** Closed forms from the geometry (a frame's coordinate map, a plane's two normals, exact translation
+arithmetic) and Liang and Barsky (1984), Cyrus and Beck (1978) for the unbuilt `paper_gaps` truths, taken from the pin's own
+header citation. No kernel source read; the pin read for its placements and lessons, never for its numbers.
+
+**Open.**
+- No `src/geom` G row remains. The N lists of §40, §43 and §44 are the build list for `src/geom`: unbuilt are `SmGrid`,
+  `paper_gaps`, `SmTools`, `SmRelation`, `plane_departures`, the contact-tolerance helpers, directional derivatives and the
+  silhouette points.
+- A duplicate-free test over a body with two defects of different kinds (the `equality_and_unique_add` residue).
+- Whether `scx-boolean`'s same-ends-and-midpoint test for an existing edge needs the pin's proof (the balls rule) too.
+
+## 45. FX2 as built (11-30)
+
+Fix of §42 bug 1: untrim restored an analytic face to `Face::uv_box`, an enclosure of its loops'
+pcurves, so a quarter cone cut by a slanted plane came back with area 93.75 against the true
+84.58 (u overshot by about 0.02 at each end, from the interval form of the cut's pcurve through
+the cone's chart inverse).
+
+**Built.**
+- `Curve2::extent_over(lo, hi, tol) -> Option<Extent2d>` (new module `scx-curve/src/extent.rs`):
+  the box a plane curve's points over a range reach. Each side is a coordinate of a point of the
+  curve. Closed form for a line (its ends), a circle and an ellipse (a coordinate
+  `o + a cos t + b sin t` is stationary only at `atan2(b, a) + k pi`). Every other kind (parabola,
+  hyperbola, NURBS, the angle pcurves, `OnChart`) takes a certified branch and bound on
+  `enclose_jet_over`: a cell is dropped when its enclosure is within `tol` of the best value at a
+  point, or when its derivative's enclosure excludes 0 (its ends are evaluated), else halved and
+  its middle evaluated. A side that cannot be proved within 4096 cells or 60 halvings is the
+  largest enclosure left (a certified overshoot, never a cut); an enclosure that stays infinite
+  gives `None`.
+- `FaceRecord::uv_extent` and `Face::uv_extent`: where the loops bound the region from outside,
+  the union of every use's `extent_over` (points as themselves), with `tol = 1e-12` times the uv
+  box's largest coordinate (at least 1), met with `uv_box` (never wider). Otherwise (holes in the
+  whole domain, undecided sign) it is `uv_box`. Computed on each read, not cached.
+- `scx-local` untrim: one line, `view.uv_box()` to `view.uv_extent()` for an analytic surface.
+  `a_cone_face_cut_aslant_is_restored_to_its_span` is un-ignored and passes (rel < 1e-9).
+
+**Decision (proposed ruling): a new tight query, `uv_box` untouched.**
+- For: about 40 production callers use `uv_box` as an enclosure (inversion windows,
+  curve-on-surface and ray windows, cell roots, `range_along` bounds, the surface box over uv). It
+  is filled once per face in `Boundary::made`, the hot path of every Boolean, and seeded cells
+  promise the same bits as a fresh build. A tight search there would add cells to every face for
+  callers that cannot use them. Keeping the two apart also keeps the meanings apart: `uv_box`
+  encloses, `uv_extent` is attained.
+- Against: two queries with near names, so a caller could pick the wrong one. Both docs say
+  which one encloses. A certified tight side, rounded outward, would also be an enclosure, so
+  tightening `uv_box` would be sound. It would only be slower, and it would change the bits of
+  every caller's windows (difftest churn) for no correctness gain.
+- Adversarial check: is `uv_extent` safe for untrim when a side falls short of the truth by
+  `tol`? The restored face is a box of the surface. A shortfall of 1e-12 of scale trims a sliver
+  of the original face at most that thin, below the resolution in uv for any model coordinate.
+  Each side is attained (a vertex, a stationary angle, a sample), so a vertex extreme, the common
+  case, is exact. The cone gives u [0, 0.25000000000000006], v [-10, -4.4]. Pin: `loop_uv_span`
+  takes the outer loop's per-trim `calculate_tight_bounding_box`. We take every loop, which is the
+  same set for a valid face and keeps every hole that stays inside the restored box.
+
+**Callers of `uv_box` (production).** Every one wants an enclosure except untrim and, as an
+open question, bores:
+- scx-boolean: imprint_curves 414 (`curve_on_surface` window), geom 101 and cells 495 and build
+  127 (inversion domain), interference 449 (`range_along`), pinch 858 (cell search root), build 426
+  (two faces' boxes overlap), given 304 and contact 525 (curve windows), faceface 1413 (window).
+- scx-blend: trace 492 (period shift towards the window; either works), geom 718 (padded window).
+- scx-bodyq: rays 126, pick 233/363, reads 499 (ray windows), face_surface 64 (domain), side 174
+  (window), geom 59 (inversion), contact 517 (cell root), contact 1493 (`range_along` upper
+  bound), tight 590 (interior search domain), tight 837 (inversion hint). These use only a
+  middle or samples, so either works: flush 286, near 330, contact 1343, contact 1458.
+  recognize/bores 211 reads the v span as "the face's extent along its axis": it **wants the
+  tight extent**. A cylinder cut aslant reads its v overshoot (about 1e-14 measured on the
+  §42 cylinder, larger on cones and NURBS pcurves). Not changed here, because it is a
+  recognition change and needs its own truth test (Open).
+- scx-mesh distance 766, scx-repair rebuild 312 (restricts a NURBS surface to the box; an
+  enclosure keeps the face on it), scx-check cross 278, scx-hlr silhouette 378, freeform 611,
+  visibility 614/801: enclosure.
+- scx-brep cells 163 (surface box over uv, certified) and 228 (`spans_a_period`: an overshoot
+  only makes it conservative): enclosure.
+- scx-local untrim 158: **tight**, changed.
+- Tests (scx-brep, -make, -blend, -bodyq, -boolean, -check, -mass, -repair, -hlr) use it as a
+  sampling or conversion domain: either works, unchanged.
+
+**Work counts** (side-channel counters, removed).
+- `uv_box` and all its callers: the non-test code of `boundary.rs` is unchanged, so the added
+  work is 0.
+- New cost, untrim of an analytic face, one `uv_extent` per call:
+
+  | Case | Uses | Cells (one `enclose_jet_over` each) | Before: extent | After: extent |
+  |---|---|---|---|---|
+  | Cone cut aslant | 4 | 14 | u [-0.0199, 0.2597] | u [0, 0.25] v [-10, -4.4] |
+  | Cylinder cut aslant | 4 | 10 | u [-3.2e-14, 31.41592653589799] | u [0, 31.41592653589793] v [0, 15] |
+
+  Lines and conics cost no cells, only their end points and stationary angles.
+
+**Tests.**
+- Un-ignored: `a_cone_face_cut_aslant_is_restored_to_its_span`.
+- Added in `scx-curve` `extent::tests`: `a_line_reaches_its_ends`,
+  `a_tilted_ellipse_reaches_its_closed_form_span` (semi-axes 3 and 1 at 30°, ±sqrt(9c²+s²),
+  ±sqrt(9s²+c²); the enclosure overshoots by more than 0.1), and
+  `a_quadratic_nurbs_reaches_its_apex` (y = 4t(1-t) peaks at 1; over [0.6, 1] the span is 0.96
+  and 1.2).
+- Added in `scx-brep` `boundary::tests`: `an_ellipse_loop_extends_to_its_closed_form_span` (an
+  ellipse-pcurve face) and `a_nurbs_arch_extends_to_its_apex` (a NURBS-pcurve face, (2t, 4t-3t²),
+  apex 4/3 inside a part, where the enclosure passes it by more than 1e-3).
+
+**Sources.**
+- Our own `scx-bodyq` tight box (74 §2.3), the same drop-by-best and drop-by-monotone rules.
+- Interval branch and bound for global optimisation (Moore; Hansen and Walster).
+- The convex-hull property of NURBS (Piegl and Tiller §4), which `enclose_over` uses.
+- The pin's `loop_uv_span`, as above.
+
+**Open.**
+- `recognize/bores` should read `uv_extent` (needs its own test).
+- A NURBS pcurve of degree 3 or less, not rational, could take a closed form per span (the roots
+  of its derivative) in place of the search. It is not needed for correctness.
+- `uv_extent` is not memoised. It is cheap and only untrim calls it.
+
+## 47. TP-sctests-a as built (11-30)
+
+**Slice.** 113 `sc-tests` rows of class G (449 in all) from 36 whole files of `solidcore/tests`,
+chosen as the files no other TP task has claimed (grep of §30 to §46 for each file name; the
+five that match are left: `boolean_uv_trim_owners`, `issue_933_geometric_g2`, `panic_fuzz`,
+`tangent_edge`, `wr_647_concentric_arcs_nearest_point`) and not Boolean (§34's list: the issue
+1513, 2110 and 1462 files, the WR-619 union leak, wr490, `boolean_uv_trim_owners`). In five
+groups: curve length and edge properties (19: `curve_length_bound`,
+`curve_length_holds_its_accuracy`, `edge_properties_hold_their_accuracy`,
+`precise_area_holds_its_accuracy`); the check (32: `issue_1419_brep_check`,
+`issue_1584_check_brep_naming`, `issue_1631_caller_keyed_ops_check`, `issue_2013_brep_check_warnings`,
+`issue_2574_straight_trim_min_radius`, `check_memo_incremental`, `issue_2568_curve_analysis_shortcuts`,
+`issue_2867_uv_line_end_past_coordinate_bound`, one row); the stitch's gap report (16:
+`issue_2975_stitch_gap_report`); curves, trims and boxes (26: `subdivide_face_v_knots`, `issue_1054`,
+`issue_1799`, `iso_curve_continuity`, `continuity_measure`, `curve_point_handles`,
+`curve_owner_zone_tol`, `issue_17062`, `wr211`, `wr96`, `issue_2479`); and the pin's identity,
+attribute, lazy-cache and heal tests (20: `issue_1766`, `issue_1730`, `curve_assert_valid`,
+`integrity_public_outputs`, `public_scale_ownership`, `uv_trim_edge_tolerance`,
+`uv_trim_owner_default_naming`, `wr263`, `wr266`, `issue_2015_helpers`, `lazy_analytic_nurb`,
+`lazy_generic_surface_domain`). Every row's citation starts "TP-sctests-a (81 §47): pin test read".
+
+| Class | Before | After |
+|---|---:|---:|
+| G | 113 | 2 |
+| P | 0 | 21 |
+| C-truth | 0 | 11 |
+| D | 0 | 63 |
+| N | 0 | 16 |
+
+All `sc-tests` after: G 338 (449 before), P 192, C-truth 66, D 275, N 1432.
+
+**Where the rows went.**
+- **P 21**, to five new test files, all against closed forms and independent quadrature, no pin number:
+  - `crates/scx-mass/tests/length_tp.rs` (11 tests, 12 rows): the length of a one-edge wire at each accuracy
+    from 1e-3 to 1e-10, the miss within the accuracy and within the error the answer states
+    (plus 64 ulps of the position). Rational arcs (`r theta`, at the origin and 1e5 away), a circle of
+    six unequal arcs on five knot sets (`2 pi R`), every knot-to-knot and knot-to-middle piece of it, a
+    collinear cubic (10), a quadratic Bezier, its elevated cubic and a half of it (the antiderivative of
+    `sqrt(a t^2 + b t + c)`), the parabola `(a t, a^2 t^2)` and its rational
+    reparametrisations (`a sqrt(1+4a^2)/2 + asinh(2a)/4`), a quintic at scales `2^-10`, `2^-7` and
+    offsets 0, 1e6 (composite Gauss-Legendre of its hodograph), circle kind arcs in a tilted frame
+    at radius 1e-3 to 1e4 and centre 1e6 away, a segment, an ellipse (periodic trapezoid
+    rule and Gauss on a quarter). Nine P rows of `curve_length_holds_its_accuracy`, three of
+    `curve_length_bound`.
+  - `crates/scx-stitch/tests/gap_tp.rs` (5 tests): two sheets on planes `g` apart share a conic arc
+    and its chord, so the Hausdorff distance is exactly `g` (a point's distance to any point of the
+    copy is at least `g`): ellipse, parabola, hyperbola and a half circle at `g` = 0, 1e-6, 4e-6; the
+    identified spreads are `g`, nothing is left or undecided, nothing is raised at `g` = 0; and two
+    squares offset half along and `gap` up, whose two cuts each report `gap` (1e-6 to 9e-6). Six P rows
+    of `issue_2975_stitch_gap_report`.
+  - `crates/scx-make/tests/revolve_area_tp.rs`: a rectangle turned a quarter makes two quarter annuli
+    (`6.25 pi`), two walls, two caps; each face's area at 1e-2 to 1e-10 in a plane and a tilted frame at
+    three start angles. One P row (`precise_area`).
+  - `crates/scx-nurbs-surface/tests/iso_tp.rs`: an iso curve of a degree (1, 1) net with 3 and 2 points
+    along its directions, both fixed directions. One P row.
+  - `crates/scx-bodyq/tests/tight_box.rs::a_trimmed_faces_dip_is_found_below_its_trims` (a negative of the
+    existing crown test; the field helper takes the middle point). One P row (`issue_1799` #13753).
+- **C-truth 11**, each after reading both bodies: the four `issue_1054` rows (to
+  `tight_box.rs::a_wire_boxes_its_arc_interval_only`, `::a_wire_keeps_an_interior_kink_and_not_the_outside_knots`),
+  the `issue_1799` WR-588 barrel (`::a_trimmed_faces_peak_is_found_where_the_surface_peaks_outside`), the
+  `continuity_measure` box edge (`continuity.rs::box_edges_meet_square_with_flat_faces`), two stitch rows
+  (`stitch.rs::edges_are_joined_within_coincidence_and_not_beyond`, `::a_shared_edge_is_joined`), the
+  sew-within-tolerance row, and the two check rows (`contract.rs::every_primitive_is_proved`;
+  `pin_validation.rs::a_vertex_accuracy_covers...`).
+- **D 63**, three causes: owner links, naming schemes, caches, memos and lazy NURBS (01 §3, §11.1;
+  the 11 `issue_1584`, `issue_1631`, `issue_2013` and `uv_trim_owner` naming rows, the 9 memo and
+  shortcut rows, the lazy-surface, attribute and curve-owner rows); the check report and
+  its numbered lines are typed `Finding`s and typed construction (81 §21, §44); and kinds scx has
+  no curve for (a Hermite, iso, curve-on-surface or tangent-field edge: `Curve` has six kinds).
+  Also the healer (`wr266`, `issue_2867` below-the-bound: 75 §1.3, Q7) and the STEP-interval rebuild of a
+  NURBS ellipse (`issue_17062`, `wr211`: the analytic ellipse is never rebuilt).
+- **N 16** (nothing built to port to): the bracket query for a length (2: floor, piece cap, "at most";
+  `edge_length` gives one value with its error), the tube terms of an edge (3: `edge.rs` header),
+  the per-curve minimum-radius and cusp test (6: scx-check has none), and the cut of a face at its
+  surface's knots (5: `SubdivideFaceAtDiscontinuities`; no such operation). Each N row names its
+  truth for when it is built.
+- **G 2, left**: `a_planar_conic_disc_in_a_holed_face_reports_its_gap` (an ellipse as a hole's loop
+  is not tested; the open arc is) and `every_pcurve_ends_in_its_face_domain` (no scan of every
+  operation's output for pcurve ends outside the domain).
+
+**Left in G, outside this slice.** `issue_2058_ascii_junk_read` (4) and `issue_2857_smb_writers` (4) are
+`database_io` rows (TP-record, §34 Open); `issue_2867` a trim ending at 1e300 is refused at the
+first coincidence check (1) needs a face built with a 1e300 trim and a timed run (scx-num has
+`MAX_COORDINATE_MAGNITUDE`, but no production caller uses it: grep); `issue_1105` the narrow NURBS
+trim feature (1) needs a face with a NURBS pcurve trim; the Boolean files above and the five claimed
+ones.
+
+**Bugs.**
+1. **The reported gap of a curved shared edge is only a bound within the coincidence, not the
+   distance** (`gap_tp.rs`, flagged, not fixed). For a join of two copies of an ellipse arc, a
+   hyperbola arc or a half circle `g` apart the stitch reports `Joined::gap` of 7.8e-6 to 9.8e-6
+   (ellipse), 9.8e-6 (hyperbola) and 2.8e-6 to 6.8e-6 (circle) where the true distance is `g` = 0 to
+   4e-6; the same edge as a line or a parabola reports `g` to 1e-9 (pin: 1e-12 for the same net),
+   and the chord of every sheet is exact. The value is a valid certified upper bound
+   (`Joined::gap` is documented as one), so no truth is broken, and nothing is raised at `g` = 0; but
+   where a caller reads the gap as the distance (the stitched edge's recorded accuracy), a curved
+   edge is looser than a straight one by up to the coincidence. The search for a circle-kind
+   pair seems to stop once the bracket is decided to be within coincidence, where a line is narrowed to
+   a 64th of the zone (74 §40). The fix is the Aim the stitch asks `curve_curve_gap` for, not
+   under 20 lines to judge without a work count; the tests assert the bound
+   (`g <= reported <= coincidence`) and the parabola's tightness, and print nothing else.
+2. No other bug. A first draft of the near-point test found that the pin's "length 0 / within its
+   polygon" cases cannot be built: an edge shorter than its accuracy is refused at finish
+   (`EdgeTooShort`), so the row is D and the test checks the refusal.
+
+**Decisions (For/Against).**
+- **Lengths through a one-edge wire (`scx_testkit::bodies::made::wire` and `edge_length`), not a new
+  curve-length API.** For: the library has no standalone curve length, and an edge's length is what
+  the kernel measures; the accuracy contract is the estimate's. Against: the edge refuses a curve
+  shorter than its zone, so the pin's point-curve rows are D; a wire body is heavier than a curve.
+- **The Hausdorff distance by a translation off the plane, not along it** (stitch). For: it is exactly
+  `g` for every kind (the nearest point of the copy is its own copy), so no sampled oracle is needed.
+  Against: the pin translates in the plane (its `witness` is a station distance), a different
+  quantity; the in-plane case has no closed form for a conic.
+- **Class of the lazy-NURB and attribute rows is D, with low confidence**, from the headers and the
+  scx surface and attribute structure, not from a test body each; the confidence column says "low".
+  Against: a reviewer may want one P per kind that checks closed-form evaluation of the made NURB
+  (the surface `to_nurbs` tests are in scx-surface).
+- **Reported gaps are asserted as a bound, not tight, for arcs (bug 1).** For: the contract says
+  upper bound; a tight assertion would pin an unspecified looseness. Against: the looseness hides a
+  regression of the pin's 1e-12.
+
+**Sources.** Closed forms and quadrature: the parabola's arc length, the circle's `r theta`, the
+quadratic's antiderivative of `sqrt(a t^2 + b t + c)`; the periodic trapezoid rule (exponential
+convergence for an analytic periodic integrand: Trefethen and Weideman, SIAM Review 2014) for the
+ellipse; composite 5-point Gauss-Legendre (Abramowitz and Stegun 25.4.30) for the quintic and the
+quarter ellipse; the convex hull and variation diminishing properties of Bezier and B-spline curves
+(Piegl and Tiller ch. 2 and 4) for the point-to-rounding bound. No code was read from another
+kernel; the pin supplied the cases and its lessons (a stale speed at a double knot, the speed in
+difference form for a curve far from the origin).
+
+**Spot-check of 15 decisions re-read** after the table was written (cited tests checked to exist by a
+script, 0 missing; then these re-read against both bodies): the four `issue_1054` C-truth rows
+(same intervals and boxes in `tight_box.rs`: held); `continuity_measure` (held: G0 proved, G1 at pi/2);
+`a_known_gap` and `an_exact_match` C-truth (held, but the first needs two scx tests, as cited);
+`issue_1419` valid bodies C-truth (held); `local_vertex_tolerances` C-truth (**held for the check half
+only**: the pin's boolean cut of the wide-tolerance body is not tested, so the row is confidence low
+and Open names it); the two `curve_length_bound` N rows (held: the whole file's other tests are P);
+`issue_2574` N (held: grep of `scx-check/src`); `subdivide_face_v_knots` N (held: grep of every crate for
+a face cut at knots); `issue_1766` D (held: type codes and arena keys); `iso_curve_continuity` second
+row D (held: the mismatch is between two parallel lists); `curve_assert_valid` D (held: no Hermite
+kind). 15 re-read, 14 held, 1 held in part. The 20 rows marked low confidence were sorted
+from the file header and the first test's body, not every body: `issue_17062`, `wr211`, `wr96`,
+`issue_2015_helpers`, `public_scale_ownership`, `uv_trim_edge_tolerance`, `lazy_analytic_nurb`,
+`lazy_generic_surface_domain` and the stitch scope rows. Two rows were first thought P and are D:
+the near-point length (the edge cannot be built) and the 1e-8 vertex tolerance (an accuracy has no
+floor).
+
+**Work counts.** No library code changed; nothing is added to any existing path. The new tests run
+in 0.015 s (`length_tp`), 0.034 s (`gap_tp`), 0.017 s (`revolve_area_tp`), 0.004 s (`iso_tp`).
+
+**Checks** (local, this branch). `cargo fmt --check` clean; `cargo clippy -p scx-mass -p scx-stitch
+-p scx-bodyq -p scx-make -p scx-nurbs-surface --all-targets -- -D warnings` clean (test files allow
+`clippy::disallowed_methods`, as `closest_tp.rs` does); nextest `length_tp` 11 passed, `gap_tp` 5,
+`revolve_area_tp` 1, `iso_tp` 1, `tight_box` 22; `cargo run -q -p xtask -- lint` passed. No
+`scx-num`, `scx-algo` or `scx-nurbs` change, so no wasm check. No difftest group (no compared code
+changed).
+
+**Open.**
+- Bug 1 (the arcs' reported gap); decide whether `Joined::gap` should be narrowed like a line's.
+- The boolean difference of a body with wide local vertex accuracy (`issue_1419`'s second half).
+- The 1e300 trim hang test (no production caller of `MAX_COORDINATE_MAGNITUDE`), `issue_1105`'s NURBS
+  trim feature, the holed-face conic disc, and the pcurve-ends-in-domain scan.
+- The six N groups' truths when built: bracket query, tube terms, curve minimum radius (a new check
+  finding), face cut at surface knots.
+- The remaining 338 `sc-tests` G rows, of which about 120 are Boolean (TP-boolean) and 8 `database_io`
+  (TP-record).
+## §46 TP-kernel-c (11-30)
+
+Third part of TP-kernel (after §38 and §42). Branch `tp-kernel-c`, 11-30, seeded from main `cdcac93d`.
+§45 is FX2's. Every row touched cites `TP-kernel-c (81 §46):`.
+
+**Slice.** 109 G rows of the pin's `kernel` crate, in the files that are about making and keeping
+faces, bodies and regions through a cut, a join, a sew or a placement. By file:
+`splitface` 14, `sew` 9, `body_lump_tests` 9, `history_tests` 9, `loft_region_tests` 7,
+`continuity` 6 and `continuity_order` 2, `coplanar_tests` 6, `pinch_tests` 6, `fill` 6,
+`smooth_edges` 6, `validation` 6, `face_source_tests` 6, `placement_tests` 6, `modify_history_tests` 5,
+`seam_faces_tests` 2, `untouched_faces_tests` 2, and one each of `split_cone_tests` and
+`sphere_lens_tests`. The geom rows are finished and §42's rows (`surface_trim`, `surface_untrim`,
+`surface_extend`) are not touched. Owners: `scx-boolean` (split, contact, lumps, untouched),
+`scx-stitch` and `scx-repair` (sew, fill), `scx-check` (placement), `scx-bodyq` (continuity),
+`scx-brep` (history).
+
+**Counts (109 rows, MEASURED from the TSV).**
+
+| | P | C-truth | D | N | G |
+|---|---:|---:|---:|---:|---:|
+| before | 0 | 0 | 0 | 0 | 109 |
+| after | 39 | 12 | 26 | 31 | 1 |
+
+Every pin test body was read; for each C-truth row both bodies were read (83 §5), and the scx test
+named was checked against the pin's assertions one by one.
+
+**Where the rows went.**
+
+- **P, 39 rows.** They are listed under Tests added below. Four of the ignored tests are P rows held
+  by bugs 1 to 3 (the slab's volume, the two stacked-disc cases, the lens cut). Three loft rows are P
+  through the ignored tests TP-make-b wrote: plane walls for coplanar sections (R5, 75 §13.57). The
+  other two ignored tests are the truths of N rows (ellipse rims in `patch_holes`).
+- **C-truth, 12 rows.** Each cites the scx test that checks the same thing:
+  - a sheet that ends inside or misses does not divide: `split.rs::a_sheet_that_ends_inside_or_misses_does_not_divide`
+    (two rows; scx refuses with a typed `DoesNotDivide` where the pin returns the body whole);
+  - a turned wall keeps its way round when cut (`tp_kernel_trim.rs`);
+  - a face turned over swaps the sides (`split.rs::a_box_by_an_l_sheet_read_from_either_face`);
+  - closed faces in two pieces, edge ends a hair apart, and a cavity's orientation:
+    `scx-stitch/tests/orient.rs` and `stitch.rs`;
+  - box edges and a line into a tangent arc: `scx-bodyq/tests/continuity.rs` (three rows);
+  - a plane tangent to a cylinder: `sheet_seams.rs`;
+  - a transform and a mirror keep every face and edge: `scx-brep/tests/transform.rs` (two rows).
+- **D, 26 rows.**
+  - 6 rows on the pin's SMLib check modes (each step, each feature, off), their worker threads and
+    detached checks. `scx-check` runs on the finished body (01 §6.3).
+  - 6 rows on `FaceSource` certificates (a side table of how a face was built) and their lump
+    grouping; a scx face carries its exact surface.
+  - 7 rows on the `History` value and its algebra, replaced by `Changes` and `Changes::then`
+    (per-operation results).
+  - 7 rows on the pin's own artefacts: the session fix set, the Bezier-chain grid key, lazy placement
+    of a record, the pole normal that says nothing (scx gives the limit, which is better), authored
+    split lines, edges picked by point, and UI message ids.
+- **N, 31 rows.** Each names what it waits on and keeps its truth:
+  - 7 wait on curved or NURBS cutters (SP5; a split tool that is a sphere, cylinder or cone answers
+    `Unsupported(Split(Surface(kind)))`; sheets of cubic faces; a one-face curved sheet);
+  - 4 wait on `scx_make::loft::Section` holding holes;
+  - 4 wait on `patch_holes` taking ellipse sides (`PatchUnsupported::Form`); two of their truth tests are
+    written and ignored;
+  - 4 wait on an authoring path for a plane face with a NURBS side (the bulged box, three rows, and the
+    spline-edge fill);
+  - 3 wait on a cubic or quartic profile wall (G2 and G3 transitions, and a G2 join kept hidden);
+  - 2 wait on mesh smooth and sharp edge flags and the drawing threshold, which have no scx home;
+  - 3 wait on the SP3 writer or the blend chain (a STEP round trip, a read cone, rounded boxes);
+  - 4 wait on a contour-rim query (`outline_cuts`), a construction policy table, shell (step 8), and
+    trim and extend histories (BO16, LO8).
+- **G, 1 row (Open):** `union_with_a_surface_crossing_a_certified_face_keeps_the_circle_it_meets_it_along`
+  (a solid united with an open cone sheet; I did not probe whether `scx-boolean` takes a sheet operand
+  beside a solid, and no cone-sheet maker was found).
+
+**Tests added (44 tests in 7 new files; 6 ignored).**
+
+`crates/scx-boolean/tests/tp_kernel_split.rs` (7):
+
+- a plane through a box top (80 and 120, 7 faces);
+- a plane through a plate's top round a hole (each half (1200 - 25 pi) / 2);
+- a hole cut through a split top (volume less pi 4 30);
+- a bent two-face sheet on a cube (437.5 and 562.5, read from either face);
+- a quarter circle on a top (9 pi and 200 - 9 pi);
+- a split face's changes (one split, one line from the face and the tool);
+- a body split's changes (four faces cut, one wall from the tool).
+
+`crates/scx-boolean/tests/tp_kernel_lump.rs` (5): nested cavities (56000 and 488000, five regions), the
+same body moved and scaled (0.01, 0.25, 2), a sphere cut far from a sealed void, a cube with a spherical
+cavity and an island (closed-form volumes), and two spheres apart.
+
+`crates/scx-boolean/tests/tp_kernel_contact.rs` (17, 3 ignored): a channel cut up to a face a rib stands
+on; a pocket and a pad in a common plane; a disc joined into its hole at three heights; a block flush with a
+hemisphere; a cylinder and a sphere sharing a great circle on four axes; a hole tangent to a side; holes tangent
+to a flat side of a stepped block; a row of touching holes; a disc cut tangent to a stepped block's back (two posts by
+an independent integral); a diamond hole with a corner on a stepped side; a corner on an edge; a diamond through a
+square (four posts); the cap split by a plane ending past the last chord; a block pressed into a pin's side.
+Ignored: the disc stacked on a larger one with its rim tangent inside, the same stepped boss with a tangent hole, and
+the lens cut from a dome.
+
+`crates/scx-boolean/tests/tp_kernel_untouched.rs` (2): six seeds of openings and bosses on an open case never split an
+outer side (+4 faces per opening, +5 per boss); notches, a pocket and a slot leave every straight edge whole and no vertex
+joins two collinear lines.
+
+`crates/scx-repair/tests/tp_kernel_sew.rs` (4, 1 ignored): a frustum strip revolved 100, 200 and 359 degrees, exploded and
+stitched in either order (Pappus: 50 x 44.6 x sweep); a slab with a hair of bow at three places stitches to 6 faces, 12 edges and
+8 vertices; two blocks touching at a corner are two regions sharing the vertex (the pin refuses this; here it is built, BO7 D5). The
+ignored one is the slab's volume (bug 1). It lives in `scx-repair` because `scx-stitch` may not depend on `scx-make`, even for tests
+(xtask lint).
+
+`crates/scx-repair/tests/tp_kernel_fill.rs` (4, 2 ignored): a post cut by a tilted plane at three tilts is one planar fill and
+closes to pi 100 15 (a linear height has its mean at the disc's centre); an ellipse rim is a typed `Unsupported(Form)`, never a
+wrong patch. Ignored: 3 to 8 sided rims, and the dart, arrow and plus rims (the bounds a membrane over the rim must meet).
+
+`crates/scx-check/tests/tp_kernel_placement.rs` (5): a box under stretch, shear and a negative determinant keeps its planes and has volume |det| x 1000;
+five long boxes (to 2000 long, 3000 out) mirrored keep every edge a line, the volume and the box; a mirrored cylinder keeps two circles of radius 10
+centred on the mirrored axis; a mirrored holed plate is a proved solid of the same volume; a cylinder's seam used twice survives three rigid motions.
+
+`scx-repair`'s `Cargo.toml` gains a dev-dependency on `scx-boolean` (tests only; `Cargo.lock` follows).
+
+**Bugs found.**
+
+1. **`scx-mass` volume fails on a flat arc wall (open, test ignored).** A slab 12 x 30 x 2, 1000 mm from the origin, one side bowing 8e-5 mm
+   (a 225 m radius arc), extruded by `scx-make`, answers `Defect(StepControl)` on the wall when its volume is asked, before any stitch (the stitch
+   itself is fine). `scx-repair/tests/tp_kernel_sew.rs::a_hair_of_bow_far_from_the_origin_has_the_slab_plus_segment_volume`. The pin's own test of
+   this slab is the stitch of a flat arc far out.
+2. **Union of discs stacked with one rim tangent inside the other's fails (open, two tests ignored).** A disc prism of radius 10 at (-2, 0) with a
+   disc of radius 12 at the origin stacked on it (rims tangent at (-12, 0)) answers `Defect(Trace)` on the tool's face; the stepped base and boss of
+   the pin's pinch test fails the same way, so its tangent-hole cut is never reached. `tp_kernel_contact.rs::a_disc_standing_on_a_larger_one_tangent_inside_joins` and
+   `a_hole_tangent_to_a_stepped_boss_and_its_base_cuts_exactly`. The tangent hole alone on a block, and flat tangent sides, work.
+3. **A lens tool touching the ball along a great circle fails (open, test ignored).** A dome (a quarter ball of radius 25) less the lens of a cylinder of
+   radius 25 about the y axis and a bore of radius 15 at z = 20 answers `Defect(Trace)` on the tool. The same shape as the pin's #2750.
+   `tp_kernel_contact.rs::a_lens_cut_from_a_dome_leaves_the_integrated_volume`; the truth is an integral of a circle-circle lens area, not the pin's 8810.0897.
+4. **Not a bug, a limit:** `patch_holes` refuses ellipse sides (`PatchUnsupported::Form`), so every rim the pin fills that is a plane-cylinder section
+   is N. That is the pin's whole `fill` family (rims of cut prisms). It is `MK11`'s unfinished edge kinds; it needs the exact rational form of an ellipse.
+
+**Work counts.** Library code is unchanged; no work is added. The only manifest change is a test-only dev-dependency.
+
+**Spot-check (15 decisions re-read).**
+
+- `a_face_that_ends_inside_the_body_leaves_it_whole` (C-truth: both bodies; scx refuses, the pin returns the body)
+- `a_turned_wall_splits_and_its_pieces_keep_its_side` (C-truth: `tp_kernel_trim.rs`, both ways round)
+- `disconnected_closed_faces_keep_every_material_component` (C-truth for two solids; mesh and STEP halves are queries and SP3)
+- `edge_ends_a_hair_apart_across_a_grid_border_weld` (C-truth; the grid border is the pin's key)
+- `a_box_edge_is_a_gap_free_right_angle` (C-truth, `box_edges_meet_square_with_flat_faces`)
+- `the_highest_order_met_needs_every_order_below_it` (C-truth through the box edge: G2 to G4 drops are 0 yet the proved order is G0)
+- `a_plane_tangent_to_a_cylinder_is_drawn` (C-truth for the geometry only; the display flags are N)
+- `mirrored_copy_keeps_every_face_and_edge` (C-truth: sides swap and fins reverse in `transform.rs`)
+- `a_degenerate_normal_says_nothing` (D: scx gives the pole's limit normal, per `truth.rs`)
+- `sketch_arc_splits_exactly_and_misses_are_named` (first N, then P: `Cut::over` takes an arc)
+- `hole_touching_the_outline_stays_one_piece` (P in two tests: one passes, one is bug 2)
+- `a_ruled_wall_between_bezier_chains_closes_the_solid` (N: no way to author a plane face with a NURBS side)
+- `regular_rims_of_three_to_eight_sides_fill_with_one_face_and_close_the_cup` (N: probed, `Unsupported(Form)`)
+- `outline_cuts_answer_through_solidcore` (N: no public query for contour-rim crossings)
+- `union_with_a_surface_crossing_a_certified_face_keeps_the_circle_it_meets_it_along` (G: not probed)
+
+One verdict changed on re-reading: the quarter-arc row, first N ("Cut is a line or a circle") then P, after finding
+`Cut::over` takes a circle over an interval. The other 14 held. I also moved the sew tests from `scx-stitch` to `scx-repair`
+after xtask lint refused the dev-dependency.
+
+**Sources.** Closed forms from the geometry (Pappus, circular segments, circle-circle lens area, shoelace areas, a linear
+height over a disc); ISO 10303-42 is not needed. The pin's tests as the record of cases; no pin output number is an expectation.
+No other kernel's code was read.
+
+**Open.**
+
+- The 1 G row above.
+- Bugs 1 to 3; when fixed, un-ignore their tests.
+- The 31 N rows, each behind its named feature (SP5, SP3, curved split tools, ellipse sides in `patch_holes`, loft sections with
+  holes, plane-face-with-NURBS-side authoring, mesh edge flags, blend chain, shell, trim, extend).
+- The rounded-box half of `mirrored_bodies_read_back_from_their_records_valid` and the stretched cylinder of
+  `a_box_scaled_or_sheared_keeps_its_planes` (the cylinder's 4000 pi).
+- The rest of TP-kernel: about 190 rows, by file `src/tests.rs` 26, `boolean_history_tests` 14, `record_eval_tests` 16,
+  `boolean_props.rs` 17 (TP-boolean-b's), `step_in/records_tests.rs` 10, `smlib_import_tests` 7, `drawing_centre_mark` 6, `planar_sources` 5, `surfaces` 5, `native` 5,
+  `thread_tests` 4, `measure` 4, and about 40 smaller files; §38's 12 G rows.

@@ -1,0 +1,669 @@
+// Written for solidcorex. Apache-2.0.
+//! Shoulder parts (research 78 ME5, R13, R14, R6): a closed mesh cut at its planar
+//! shoulders into pieces that are each an extrusion (ME4), the pieces joined by the n-ary
+//! union (BO11), and the whole accepted by the two-sided distance proof (ME11).
+//!
+//! - **Shoulders.** Triangles are grouped by their normal's axis (the normal flipped into
+//!   one hemisphere and keyed to [`AXIS_KEY`], as ME4 does). Along a group's axis a
+//!   triangle is flat when its corners' heights lie within the resolution of each other;
+//!   flat triangles are clustered by height, each cluster no wider than the resolution. A
+//!   group with two clusters or more (a step and the end it steps towards) is measured
+//!   along its axis, and each cluster strictly inside the mesh's extent along it (by more
+//!   than the resolution at both ends) is a shoulder, weighed by its area. Groups with one
+//!   cluster (a cylinder's wall strips) are not measured, so finding the shoulders costs a
+//!   sort and one pass over the vertices per stepped axis, not one per normal.
+//! - **The cut** at a shoulder's plane: each vertex within the resolution of the plane is
+//!   projected onto it; each edge from one side to the other is cut once, as a function of
+//!   the edge (its lower vertex first), so the two triangles sharing it share the point; a
+//!   triangle lying in the plane goes to the half it faces out of. The section (the edges
+//!   the two halves share) is capped by [`scx_tess::cdt::triangulate`], with no point
+//!   added: one triangulation in the plane's frame, counter-clockwise about the normal for
+//!   the lower half and turned over for the upper. Each half is split into its connected
+//!   pieces, each checked closed and manifold as a [`TriMesh`].
+//! - **Recursion with fixed limits** (01 §5.2): every piece is first tried as an
+//!   extrusion ([`crate::extrusion`]); one that is not is cut again, to [`MAX_DEPTH`] levels,
+//!   and at most [`MAX_ATTEMPTS`] cuts are tried over the whole search. Shoulders are tried
+//!   largest area first; the first cut whose every piece is an extrusion is kept. The
+//!   whole mesh is not tried as an extrusion: R14's order tries it first.
+//! - **The union** of the pieces' prisms by [`scx_boolean::boolean_all`], then
+//!   [`prove_fit`] of the union against the whole mesh. Each piece's prism was already
+//!   accepted by the proof against its piece (ME4); the union's proof is the result's.
+//!   [`Proof::Exceeds`] is not this form.
+//! - **"Not this form" is typed** ([`NotParts`], R14); any error stops the operation.
+//!   [`MAX_TRIANGLES`] is a refusal, since it bounds the recursion; the pin's caps that give
+//!   up quietly (32 components, 256 faces, 16 axes, 8 cuts a level) are not ported: the
+//!   work is charged to the operation's budget.
+//!
+//! Units of work charged: one per triangle grouped and per vertex measured for the
+//! shoulders, one per triangle cut and per section edge, the triangulation's own, and
+//! those of the extrusions, the union and the proofs.
+
+use std::collections::BTreeMap;
+
+use scx_boolean::{BooleanError, BooleanOp, boolean_all};
+use scx_brep::Brep;
+use scx_brep::op::Cx;
+use scx_num::budget::{Budget, Exhausted, Stop};
+use scx_num::frame::Frame;
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_tess::cdt::{CdtError, triangulate};
+
+use crate::distance::{Fit, Proof, prove_fit};
+use crate::error::{MeshDefect, MeshError, MeshRefusal};
+use crate::extrusion::{AXIS_KEY, Extruded, NotExtrusion, Recognised, extrusion_on, hint};
+use crate::mesh::{TriMesh, VertexId};
+
+/// The deepest a piece is cut: a piece made by this many cuts is not cut again (the pin's
+/// eight levels, `MR/parts.rs:16`).
+pub const MAX_DEPTH: usize = 8;
+
+/// The most cuts tried over one search, those whose pieces failed included (the pin's 24,
+/// `MR/parts.rs:15`).
+pub const MAX_ATTEMPTS: usize = 24;
+
+/// The most triangles a mesh may have for [`parts`]: the bound on the recursion's size
+/// (the pin's `MAX_TRIANGLES`, `MR/mod.rs:73`; research 78 §3.6 keeps it a refusal).
+pub const MAX_TRIANGLES: usize = 50_000;
+
+/// A plane a mesh was cut at: the points `p` with `p · normal = height`, `p` from the
+/// world origin.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Cut {
+    /// The plane's unit normal: the lower half lies on its negative side.
+    pub normal: Vec3,
+    /// The plane's height along the normal.
+    pub height: Length,
+}
+
+/// A mesh recognised as shoulder parts.
+#[derive(Debug, Clone)]
+pub struct Parted {
+    /// The union of the pieces' prisms.
+    pub body: Brep,
+    /// Each piece as recognised, in the order cut: the lower half's pieces before the
+    /// upper's, each with its proof against its own piece of the mesh.
+    pub pieces: Vec<Extruded>,
+    /// The planes cut at, each before the cuts of its halves.
+    pub cuts: Vec<Cut>,
+    /// The two-sided proof of [`Parted::body`] against the whole mesh:
+    /// [`Proof::Proven`] within the fit, or [`Proof::Unproven`], stating no deviation.
+    pub proof: Proof,
+}
+
+/// Why a mesh is not shoulder parts: the first reason met in the search's order (R14).
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum NotParts {
+    /// No planar shoulder lies strictly inside the mesh along any axis.
+    NoShoulder,
+    /// A piece is not an extrusion, and is not cut further.
+    Piece {
+        /// Why not (for its axis of largest area).
+        why: NotExtrusion,
+    },
+    /// A section could not be capped: the triangulation refused its edges (two at one
+    /// place in the plane, or crossing).
+    Cap(CdtError),
+    /// A half, once capped, is not a closed manifold mesh (two loops of the section touch
+    /// at a vertex, or a piece pinches).
+    Half(MeshRefusal),
+    /// A piece is still not an extrusion after [`MAX_DEPTH`] cuts.
+    Depth,
+    /// [`MAX_ATTEMPTS`] cuts were tried.
+    Attempts,
+    /// The union lies farther than the fit from the mesh (ME11).
+    Exceeds {
+        /// A certified lower bound above the deviation.
+        at_least: Length,
+    },
+}
+
+/// The mesh as pieces cut at its planar shoulders, each an extrusion, joined by a union
+/// and accepted by the two-sided proof (research 78 ME5).
+///
+/// One budget from `cx` ([`Cx::budget`]) is charged for the whole search: the shoulders,
+/// the cuts, the caps, every piece's extrusion and proof, the union and the final proof.
+///
+/// # Errors
+///
+/// - [`MeshRefusal::DeviationBelowResolution`] for a deviation below the resolution or not
+///   finite; [`MeshRefusal::OpenEdge`] for a mesh that is not closed;
+///   [`MeshRefusal::TooManyTriangles`] for more than [`MAX_TRIANGLES`].
+/// - [`MeshError::Exhausted`] when the budget runs out before the form is decided, and
+///   [`MeshError::Stopped`] for a stop.
+/// - [`MeshError::Boolean`] for a union [`boolean_all`] does not finish; those of
+///   [`crate::extrusion`] and [`prove_fit`].
+pub fn parts(
+    mesh: &TriMesh,
+    fit: Fit,
+    cx: &mut Cx<'_>,
+) -> Result<Recognised<Parted, NotParts>, MeshError> {
+    let zone = cx.doc.resolution().zone().mm();
+    let deviation = fit.deviation.mm();
+    if !(deviation.is_finite() && deviation >= zone) {
+        return Err(MeshError::Refused(MeshRefusal::DeviationBelowResolution));
+    }
+    mesh.check_closed()?;
+    let triangles = mesh.triangles().len();
+    if triangles > MAX_TRIANGLES {
+        return Err(MeshError::Refused(MeshRefusal::TooManyTriangles {
+            triangles,
+        }));
+    }
+    let mut search = Search {
+        fit,
+        zone,
+        budget: cx.budget(),
+        attempts: 0,
+        first: None,
+    };
+    let Some((pieces, cuts)) = search.split(mesh, 0, cx)? else {
+        let why = search.first.unwrap_or(NotParts::NoShoulder);
+        return Ok(Recognised::NotRecognised { why });
+    };
+    let mut budget = search.budget;
+    let body = union(&pieces, cx, &mut budget)?;
+    let proof = prove_fit(mesh, &body, fit, cx.doc, &mut budget, cx.stop)?;
+    if let Proof::Exceeds { at_least } = proof {
+        return Ok(Recognised::NotRecognised {
+            why: NotParts::Exceeds { at_least },
+        });
+    }
+    Ok(Recognised::Found(Parted {
+        body,
+        pieces,
+        cuts,
+        proof,
+    }))
+}
+
+/// The search's state: the fit, the resolution, the one budget, the cuts tried and the
+/// first reason met.
+struct Search {
+    fit: Fit,
+    zone: f64,
+    budget: Budget,
+    attempts: usize,
+    first: Option<NotParts>,
+}
+
+/// A piece's recognised pieces and the cuts that made them.
+type Split = (Vec<Extruded>, Vec<Cut>);
+
+impl Search {
+    fn note(&mut self, why: NotParts) {
+        self.first.get_or_insert(why);
+    }
+
+    /// `mesh`, made by `depth` cuts, as extrusions: itself when `depth > 0` and it is one,
+    /// else cut at its shoulders. `None` when no cut within the limits gives extrusions.
+    fn split(
+        &mut self,
+        mesh: &TriMesh,
+        depth: usize,
+        cx: &Cx<'_>,
+    ) -> Result<Option<Split>, MeshError> {
+        poll(cx.stop)?;
+        if depth > 0 {
+            match extrusion_on(mesh, self.fit, cx, &mut self.budget)? {
+                Recognised::Found(e) => return Ok(Some((vec![e], Vec::new()))),
+                Recognised::NotRecognised { why } => self.note(NotParts::Piece { why }),
+            }
+        }
+        if depth >= MAX_DEPTH {
+            self.note(NotParts::Depth);
+            return Ok(None);
+        }
+        let candidates = shoulders(mesh, self.zone, &mut self.budget, cx.stop)?;
+        if candidates.is_empty() {
+            self.note(NotParts::NoShoulder);
+            return Ok(None);
+        }
+        'cuts: for cut in candidates {
+            if self.attempts >= MAX_ATTEMPTS {
+                self.note(NotParts::Attempts);
+                return Ok(None);
+            }
+            self.attempts += 1;
+            let halves = match halve(mesh, &cut, self.zone, &mut self.budget, cx.stop)? {
+                Ok(h) => h,
+                Err(why) => {
+                    self.note(why);
+                    continue;
+                }
+            };
+            let mut found = Vec::new();
+            let mut cuts = vec![Cut {
+                normal: cut.normal,
+                height: Length::from_mm(cut.height),
+            }];
+            for piece in &halves {
+                match self.split(piece, depth + 1, cx)? {
+                    Some((e, c)) => {
+                        found.extend(e);
+                        cuts.extend(c);
+                    }
+                    None => continue 'cuts,
+                }
+            }
+            return Ok(Some((found, cuts)));
+        }
+        Ok(None)
+    }
+}
+
+fn charge(budget: &mut Budget, work: usize) -> Result<(), MeshError> {
+    budget.charge(work as u64).map_err(MeshError::Exhausted)
+}
+
+fn poll(stop: &Stop) -> Result<(), MeshError> {
+    stop.check().map_err(|_| MeshError::Stopped)
+}
+
+fn point(mesh: &TriMesh, v: VertexId) -> Point3 {
+    mesh.positions()
+        .get(v.index())
+        .copied()
+        .unwrap_or(Point3::ORIGIN)
+}
+
+/// A candidate cut: a plane and the area of the mesh's triangles lying in it.
+struct Shoulder {
+    normal: Vec3,
+    height: f64,
+    area: f64,
+}
+
+/// The shoulders of `mesh`, largest area first (equal areas in axis-key then height
+/// order).
+fn shoulders(
+    mesh: &TriMesh,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Shoulder>, MeshError> {
+    struct Group {
+        normal: Vec3,
+        largest: f64,
+        members: Vec<(usize, f64)>,
+    }
+    poll(stop)?;
+    let tris = mesh.triangles();
+    charge(budget, tris.len())?;
+    let mut groups: BTreeMap<[i64; 3], Group> = BTreeMap::new();
+    for (i, t) in tris.iter().enumerate() {
+        let [a, b, c] = t.map(|v| point(mesh, v));
+        let Some((twice, n)) = (b - a).cross(c - a).length_and_unit() else {
+            continue;
+        };
+        let n = n.as_vec();
+        let key = n.map(|x| (x * AXIS_KEY).round() as i64);
+        let up = key.x > 0 || (key.x == 0 && (key.y > 0 || (key.y == 0 && key.z > 0)));
+        let (n, key) = if up {
+            (n, [key.x, key.y, key.z])
+        } else {
+            (-n, [-key.x, -key.y, -key.z])
+        };
+        let g = groups.entry(key).or_insert(Group {
+            normal: n,
+            largest: 0.0,
+            members: Vec::new(),
+        });
+        if twice > g.largest {
+            g.largest = twice;
+            g.normal = n;
+        }
+        g.members.push((i, twice / 2.0));
+    }
+    let mut out = Vec::new();
+    for g in groups.into_values() {
+        // The flat members along the group's axis: (lowest, highest corner height, area).
+        let mut flat: Vec<(f64, f64, f64)> = g
+            .members
+            .iter()
+            .filter_map(|&(i, area)| {
+                let t = tris.get(i)?;
+                let hs = t.map(|v| point(mesh, v).to_vec().dot(g.normal));
+                let lo = hs.iter().copied().fold(f64::INFINITY, f64::min);
+                let hi = hs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                (hi - lo <= zone).then_some((lo, hi, area))
+            })
+            .collect();
+        flat.sort_by(|a, b| a.0.total_cmp(&b.0));
+        // Clusters no wider than the resolution: (lowest, highest, area).
+        let mut clusters: Vec<(f64, f64, f64)> = Vec::new();
+        for (lo, hi, area) in flat {
+            match clusters.last_mut() {
+                Some(c) if hi <= c.0 + zone => {
+                    c.1 = c.1.max(hi);
+                    c.2 += area;
+                }
+                _ => clusters.push((lo, hi, area)),
+            }
+        }
+        if clusters.len() < 2 {
+            continue;
+        }
+        charge(budget, mesh.positions().len())?;
+        let (lo, hi) =
+            mesh.positions()
+                .iter()
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| {
+                    let h = p.to_vec().dot(g.normal);
+                    (lo.min(h), hi.max(h))
+                });
+        for (c_lo, c_hi, area) in clusters {
+            if c_lo - lo > zone && hi - c_hi > zone {
+                out.push(Shoulder {
+                    normal: g.normal,
+                    height: 0.5 * c_lo + 0.5 * c_hi,
+                    area,
+                });
+            }
+        }
+    }
+    // Stable: equal areas keep the key and height order.
+    out.sort_by(|a, b| b.area.total_cmp(&a.area));
+    Ok(out)
+}
+
+/// Which side of the cut a vertex lies on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Side {
+    Below,
+    On,
+    Above,
+}
+
+/// The vertices of a cut: the mesh's (those on the plane projected onto it) and one per
+/// edge cut, keyed by the edge's ends, lower first.
+struct Cutting {
+    positions: Vec<Point3>,
+    side: Vec<Side>,
+    height: Vec<f64>,
+    crossings: BTreeMap<(u32, u32), u32>,
+    normal: Vec3,
+    plane: f64,
+}
+
+impl Cutting {
+    fn side(&self, v: u32) -> Side {
+        self.side.get(v as usize).copied().unwrap_or(Side::On)
+    }
+
+    /// The point where the edge `a`-`b` (one end each side) meets the plane: a function
+    /// of the edge, so both triangles sharing it get one vertex.
+    fn crossing(&mut self, a: u32, b: u32) -> u32 {
+        let (a, b) = (a.min(b), a.max(b));
+        if let Some(&v) = self.crossings.get(&(a, b)) {
+            return v;
+        }
+        let at = |v: u32| self.positions.get(v as usize).copied();
+        let h = |v: u32| self.height.get(v as usize).copied().unwrap_or(0.0);
+        let (pa, pb) = (
+            at(a).unwrap_or(Point3::ORIGIN),
+            at(b).unwrap_or(Point3::ORIGIN),
+        );
+        let (da, db) = (h(a), h(b));
+        let p = pa + (pb - pa) * (da / (da - db));
+        let p = p - self.normal * (p.to_vec().dot(self.normal) - self.plane);
+        let v = u32::try_from(self.positions.len()).unwrap_or(u32::MAX);
+        self.positions.push(p);
+        self.side.push(Side::On);
+        self.height.push(0.0);
+        self.crossings.insert((a, b), v);
+        v
+    }
+}
+
+/// The convex polygon `poly` (3 or 4 corners) as a fan from its first corner.
+fn fan(poly: &[u32], out: &mut Vec<[u32; 3]>) {
+    if let Some((&a, rest)) = poly.split_first() {
+        for w in rest.windows(2) {
+            if let [b, c] = *w {
+                out.push([a, b, c]);
+            }
+        }
+    }
+}
+
+/// `mesh` cut at `cut`'s plane, each half capped, as its closed pieces: the lower half's
+/// first. Or why the cut gives no pieces.
+fn halve(
+    mesh: &TriMesh,
+    cut: &Shoulder,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Result<Vec<TriMesh>, NotParts>, MeshError> {
+    poll(stop)?;
+    let n = cut.normal;
+    let mut c = Cutting {
+        positions: Vec::with_capacity(mesh.positions().len()),
+        side: Vec::with_capacity(mesh.positions().len()),
+        height: Vec::with_capacity(mesh.positions().len()),
+        crossings: BTreeMap::new(),
+        normal: n,
+        plane: cut.height,
+    };
+    for &p in mesh.positions() {
+        let d = p.to_vec().dot(n) - cut.height;
+        if d.abs() <= zone {
+            c.positions.push(p - n * d);
+            c.side.push(Side::On);
+            c.height.push(0.0);
+        } else {
+            c.positions.push(p);
+            c.side.push(if d < 0.0 { Side::Below } else { Side::Above });
+            c.height.push(d);
+        }
+    }
+    let tris = mesh.triangles();
+    charge(budget, tris.len())?;
+    let (mut lower, mut upper) = (Vec::new(), Vec::new());
+    for t in tris {
+        let v = t.map(|x| x.0);
+        let s = v.map(|x| c.side(x));
+        let below = s.contains(&Side::Below);
+        let above = s.contains(&Side::Above);
+        match (below, above) {
+            (false, false) => {
+                // In the plane: the half it faces out of.
+                let [a, b, d] = v.map(|x| c.positions.get(x as usize).copied());
+                let facing = match (a, b, d) {
+                    (Some(a), Some(b), Some(d)) => (b - a).cross(d - a).dot(n),
+                    _ => 0.0,
+                };
+                if facing > 0.0 {
+                    lower.push(v);
+                } else {
+                    upper.push(v);
+                }
+            }
+            (true, false) => lower.push(v),
+            (false, true) => upper.push(v),
+            (true, true) => {
+                let (mut lo, mut hi) = (Vec::with_capacity(4), Vec::with_capacity(4));
+                for k in 0..3 {
+                    let (a, b) = (v.get(k).copied(), v.get((k + 1) % 3).copied());
+                    let (Some(a), Some(b)) = (a, b) else { continue };
+                    let (sa, sb) = (c.side(a), c.side(b));
+                    if sa != Side::Above {
+                        lo.push(a);
+                    }
+                    if sa != Side::Below {
+                        hi.push(a);
+                    }
+                    if matches!(
+                        (sa, sb),
+                        (Side::Below, Side::Above) | (Side::Above, Side::Below)
+                    ) {
+                        let x = c.crossing(a, b);
+                        lo.push(x);
+                        hi.push(x);
+                    }
+                }
+                fan(&lo, &mut lower);
+                fan(&hi, &mut upper);
+            }
+        }
+    }
+    // The section: the lower half's edges whose reverse it does not have.
+    let mut edges: Vec<(u32, u32)> = lower
+        .iter()
+        .flat_map(|t| [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])])
+        .collect();
+    edges.sort_unstable();
+    let open: Vec<(u32, u32)> = edges
+        .iter()
+        .copied()
+        .filter(|&(a, b)| edges.binary_search(&(b, a)).is_err())
+        .collect();
+    charge(budget, open.len())?;
+    if open
+        .iter()
+        .any(|&(a, b)| c.side(a) != Side::On || c.side(b) != Side::On)
+    {
+        return Err(MeshError::Defect(MeshDefect::SectionOffPlane));
+    }
+    if !open.is_empty() {
+        let mut ends: Vec<u32> = open.iter().flat_map(|&(a, b)| [a, b]).collect();
+        ends.sort_unstable();
+        ends.dedup();
+        let origin = Point3::ORIGIN + n * cut.height;
+        let Some(frame) = Frame::new(origin, n, hint(n)) else {
+            return Err(MeshError::Defect(MeshDefect::SectionOffPlane));
+        };
+        let (x, y) = (frame.x().as_vec(), frame.y().as_vec());
+        let flat: Vec<Point2> = ends
+            .iter()
+            .map(|&v| {
+                let d = c.positions.get(v as usize).copied().unwrap_or(origin) - origin;
+                Point2::new(d.dot(x), d.dot(y))
+            })
+            .collect();
+        let local = |v: u32| u32::try_from(ends.binary_search(&v).unwrap_or(0)).unwrap_or(0);
+        let segments: Vec<[u32; 2]> = open.iter().map(|&(a, b)| [local(a), local(b)]).collect();
+        let cap = match triangulate(&flat, &segments, budget) {
+            Ok(t) => t,
+            Err(CdtError::Exhausted(e)) => return Err(MeshError::Exhausted(e)),
+            Err(e) => return Ok(Err(NotParts::Cap(e))),
+        };
+        for t in cap {
+            let [a, b, d] = t.map(|i| ends.get(i as usize).copied().unwrap_or(0));
+            // Counter-clockwise about the normal: out of the lower half.
+            lower.push([a, b, d]);
+            upper.push([a, d, b]);
+        }
+    }
+    let mut out = Vec::new();
+    for half in [&lower, &upper] {
+        match pieces(&c.positions, half) {
+            Ok(p) => out.extend(p),
+            Err(MeshError::Refused(r)) => return Ok(Err(NotParts::Half(r))),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(Ok(out))
+}
+
+/// A piece being built: its positions, triangles, and the map from the half's vertices.
+type Building = (Vec<Point3>, Vec<[VertexId; 3]>, BTreeMap<u32, u32>);
+
+/// `triangles` (into `positions`) split into their edge-connected pieces, each with its
+/// own vertices in order of first use, checked closed and manifold.
+fn pieces(positions: &[Point3], triangles: &[[u32; 3]]) -> Result<Vec<TriMesh>, MeshError> {
+    // Union-find over the triangles, joined across each edge.
+    let mut parent: Vec<u32> = (0..u32::try_from(triangles.len()).unwrap_or(u32::MAX)).collect();
+    let mut uses: Vec<(u32, u32, u32)> = Vec::with_capacity(triangles.len() * 3);
+    for (i, t) in (0_u32..).zip(triangles) {
+        for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+            uses.push((a.min(b), a.max(b), i));
+        }
+    }
+    uses.sort_unstable();
+    for g in uses.chunk_by(|x, y| (x.0, x.1) == (y.0, y.1)) {
+        if let Some((first, rest)) = g.split_first() {
+            for u in rest {
+                join(&mut parent, first.2, u.2);
+            }
+        }
+    }
+    let mut piece_of: BTreeMap<u32, usize> = BTreeMap::new();
+    let mut built: Vec<Building> = Vec::new();
+    for (i, t) in (0_u32..).zip(triangles) {
+        let root = find(&mut parent, i);
+        let k = *piece_of.entry(root).or_insert_with(|| {
+            built.push((Vec::new(), Vec::new(), BTreeMap::new()));
+            built.len() - 1
+        });
+        let Some((pos, tri, map)) = built.get_mut(k) else {
+            continue;
+        };
+        let mapped = t.map(|v| {
+            *map.entry(v).or_insert_with(|| {
+                pos.push(positions.get(v as usize).copied().unwrap_or(Point3::ORIGIN));
+                u32::try_from(pos.len() - 1).unwrap_or(u32::MAX)
+            })
+        });
+        tri.push(mapped.map(VertexId));
+    }
+    let mut out = Vec::with_capacity(built.len());
+    for (pos, tri, _) in built {
+        let m = TriMesh::checked(pos, tri)?;
+        m.check_closed()?;
+        out.push(m);
+    }
+    Ok(out)
+}
+
+fn find(parent: &mut [u32], mut s: u32) -> u32 {
+    while let Some(&p) = parent.get(s as usize) {
+        if p == s {
+            break;
+        }
+        let gp = parent.get(p as usize).copied().unwrap_or(p);
+        if let Some(slot) = parent.get_mut(s as usize) {
+            *slot = gp;
+        }
+        s = gp;
+    }
+    s
+}
+
+fn join(parent: &mut [u32], a: u32, b: u32) {
+    let (ra, rb) = (find(parent, a), find(parent, b));
+    let (lo, hi) = (ra.min(rb), ra.max(rb));
+    if let Some(slot) = parent.get_mut(hi as usize) {
+        *slot = lo;
+    }
+}
+
+/// The pieces' prisms joined by the n-ary union, its work charged to `budget`.
+fn union(pieces: &[Extruded], cx: &mut Cx<'_>, budget: &mut Budget) -> Result<Brep, MeshError> {
+    let Some((first, rest)) = pieces.split_first() else {
+        return Err(MeshError::Defect(MeshDefect::SectionOffPlane));
+    };
+    if rest.is_empty() {
+        return Ok(first.made.body.clone());
+    }
+    let rest: Vec<&Brep> = rest.iter().map(|e| &e.made.body).collect();
+    let settings = cx.settings.with_budget(budget.remaining());
+    let done = {
+        let mut step = Cx::new(cx.doc, &settings, cx.scratch, cx.stop, cx.trace);
+        boolean_all(&first.made.body, &rest, BooleanOp::Union, &mut step)
+    };
+    match done {
+        Ok(d) => {
+            budget.charge(d.report.work).map_err(MeshError::Exhausted)?;
+            Ok(d.body)
+        }
+        Err(BooleanError::Exhausted { .. }) => Err(MeshError::Exhausted(Exhausted {
+            limit: budget.limit(),
+        })),
+        Err(BooleanError::Cancelled) => Err(MeshError::Stopped),
+        Err(e) => Err(MeshError::Boolean(e)),
+    }
+}

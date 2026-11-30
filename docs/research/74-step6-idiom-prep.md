@@ -10924,3 +10924,166 @@ None in other crates. One shape to note: `scx_surface` normals of a reversed `Co
 - **Validation units** (decision 4) should be checked against the CAx-IF text or a file from a conforming CAD system.
 - **Curved-face signed-volume check from the entities** (Green over lifted pcurves), the pin's `write_signed_volume` method, is left; the per-face normal check and the reader's own notes stand in.
 - The coarsest-accuracy context for foreign readers could carry the per-entity accuracies in a `PROPERTY_DEFINITION` the way some exporters do; not standard, so not done.
+
+## 65. SP6 as built (11-30)
+
+SP6 reads the swept kinds of ISO 10303-42 in `scx-step`: `SURFACE_OF_REVOLUTION` and `SURFACE_OF_LINEAR_EXTRUSION` (new `geom/swept.rs`, truth tests in `geom/swept_truth.rs`). `OFFSET_SURFACE` keeps SP2's closed-form offset of an exact analytic basis; that now includes a swept basis that reads as an exact quadric.
+
+### 65.1 What it builds
+
+A swept surface is the quadric it sweeps wherever there is one, and the procedural surface of scx-surface (`Revolution`, `Extrusion`) otherwise. The standard's formulas, which the tests check point by point and normal by normal:
+
+- revolution: `σ(u, v) = C + r cos u + (r·V)V(1 − cos u) + V×r sin u`, where `r = λ(v) − C`. The normal is along `S_u × S_v`.
+- extrusion: `σ(u, v) = λ(u) + vA`, where `A` is the written vector in mm. The normal is along `λ′ × A`.
+
+| Generator | Revolution | Extrusion | Deviation recorded |
+|---|---|---|---|
+| line along the axis | cylinder | — | 0 |
+| line square to the axis | plane | — | 0 |
+| skew line within `e ≤ allowance` of the axis | cone with its apex at the axis point nearest the line | — | `e` (throat of the hyperboloid) |
+| any line, not parallel to `A` | — | plane | 0 |
+| circle centred within `d ≤ allowance` of the axis | sphere | — | `d` |
+| circle turned `γ` out of a plane of the axis, `2r sin(γ/2) ≤ allowance`, ring torus | torus | — | the chord `2r sin(γ/2)` |
+| circle or ellipse whose section square to `A` has semi-axes `s1 ≥ s2`, `(s1 − s2)/2 ≤ allowance` | — | cylinder of radius `(s1 + s2)/2` | `(s1 − s2)/2` |
+| other line, circle or ellipse | procedural `Revolution` | procedural `Extrusion` | none |
+| conic in a plane square to the axis or holding `A`; line on the axis or parallel to `A` | refused (`ProceduralError::Flat` / `OnAxis`) | | |
+| B-spline generator | waits `BSplineCurve` (SP5) | same | |
+| parabola, hyperbola, other | waits `Revolution` | waits `Extrusion` | |
+
+- A bound at rounding level of its own scale (`16ε` times the radius, the distance and so on) is stored as 0. Without this, a revolved circle's torus would not count as exact, and an `OFFSET_SURFACE` of it would wait.
+- A trimmed generator is read the way the standard parametrises it: with `sense_agreement = .F.` it runs from trim 1 to trim 2 against its basis. Its middle sets the face direction: the quadric is built forward, inverted at the swept middle, and rebuilt reversed if its normal disagrees with the ISO normal there.
+- A procedural surface is built only when the caller passes a box (`procedural_in`); the range is sized from it. In the build, such a face still waits as `Waits::Revolution` / `Waits::Extrusion` before any net is built. Gaps and pcurves on procedural faces are not built yet.
+
+### 65.2 Decisions (proposed for ruling)
+
+1. **Recognise within the allowance by proved bounds, not by rounding only.**
+   - For: each bound is a proved upper bound on every point's distance from the quadric (the cone holds the hyperboloid to within its throat `e`; a circle tilted by `γ` stays within the chord of the in-plane circle; an ellipse's radius lies in `[s2, s1]`). This matches SP2b's rule for B-spline forms and the `Recognized` note that records the deviation. Writers that tessellate or round axes give near-axial generators often, and keeping them as quadrics keeps the downstream exact paths (boolean, mass) available.
+   - Against: the pin recognises only at rounding level (`FIT_REL` 1e-9) and keeps everything else procedural, so results can differ from the pin's by up to the allowance.
+   - Adversarial check: could a face built within the allowance fail to meet its edges? No: the edges are already checked against the allowance, and the gaps the build raises still cover them. Could a recognised surface face the wrong way? The orientation is set from the standard's normal at a point on the generator, not from the quadric's parametrisation.
+   - Truth over pin: ruled for.
+2. **The procedural face waits in the build (no new `Waits` variant).**
+   - For: this follows the precedent of `OffsetSurface`. Building the net of a procedural face needs pcurves and gaps on it, and that is a task of its own. The reader, and any caller with a box, already gets the exact surface.
+   - Against: a file whose faces are mostly true hyperboloids or elliptic cylinders still does not import.
+   - Listed as Open.
+3. **A conic in a plane square to the axis is refused, not built.**
+   - For: ISO asks for a generator whose `(r, z)` map is single-valued. The turn folds such a conic onto a plane covered twice.
+   - Against: a writer might mean the annulus.
+   - Adversarial check: the annulus would be written as a plane, and no corpus case is known to do otherwise.
+4. **Folds.** An untrimmed generator that crosses the axis (sheets) is faced by its first fixed sample (0, ±½, ±1, 2), so the choice there is arbitrary. A trimmed one uses its middle. Open.
+
+### 65.3 Work counts
+
+- Existing kinds: unchanged code paths, so 0 added work. Only the `Revolution` and `Extrusion` arms of `geom::surface` changed, and before SP6 those returned a wait.
+- Faces that used to wait now cost one closed form plus one analytic inversion to set the direction. Throwaway timer, optimised test profile, 20,000 calls each:
+
+| Case | Cost per call |
+|---|---|
+| revolved line to cylinder | 0.60 µs |
+| revolved circle to torus | 0.58 µs |
+| extruded circle to cylinder | 0.35 µs |
+| revolved circle to sphere | 0.36 µs |
+
+### 65.4 Tests
+
+`geom::swept_truth` has 10 tests:
+
+- cylinder;
+- plane facing as trimmed;
+- cone or hyperboloid (`e` = 0, 1e-4, 0.5, the last procedural and checked on the hyperboloid);
+- sphere for both senses and off-axis;
+- torus for `γ` = 0, 2e-4, 1e-2;
+- ellipse to procedural;
+- refusals;
+- extruded plane and cylinder;
+- askew extrusion, procedural, in inch units;
+- offset of a revolved quadric.
+
+Each checks inversion distance and normal agreement against the ISO formulas at sampled parameters.
+
+`tests/analytic.rs` adds three build tests:
+
+- a cylinder whose side is a revolved line or an extruded circle: volume `π r² h`, `Recognized` with deviation 0;
+- a torus written as its revolved meridian: volume `2π² R r²`;
+- an askew extrusion: `Pending { Extrusion }`.
+
+No test was removed.
+
+### 65.5 Sources
+
+- ISO 10303-42 entity definitions, read through the public STEP Tools resource documentation (surface_of_revolution, surface_of_linear_extrusion, offset_surface).
+- The pin's `sweep/analytic_revolution.rs`, read for lessons only. Its lessons: rounding-only recognition; never build inside out; a line square to the axis kept procedural. We depart on the first and third: proved bounds within the allowance, and the plane is exact.
+- scx-surface's procedural `Revolution` and `Extrusion` docs, for their parametrisation (a quarter-arc turn; S_u×S_v agrees with ISO).
+
+### 65.6 Open
+
+- The build of procedural faces (pcurves and gaps on `Revolution` and `Extrusion`), with ranges sized from face boxes once the build passes them.
+- B-spline generators (after SP5).
+- The direction of folded, untrimmed generators in sheets.
+- Offsets of procedural surfaces.
+
+## 66. CF2c as built (11-30)
+
+CF2c certifies the radial order of the fins around a curve edge along the whole edge, not only at its middle, and `contract`'s CK3 check (radial edges under `Contacts::Radial`) now uses that certificate.
+
+### 66.1 Built
+
+- `scx_surface::Surface::normal_over(uv) -> Option<Vec3<Ivl>>`: an enclosure of S_u×S_v over a uv box. Analytic kinds use the gradient ring over their trig parts (plane, cylinder, cone, sphere, torus). NURBS uses the first partials over each knot piece, bisecting where the weights' enclosure is not positive. Procedural surfaces give `None`. Truth test: the normal at a point box lies in the wide box, and is parallel to and points the same way as `Surface::normal`, for all five analytic kinds and a torus NURBS twin.
+- `scx-check` `radial` module (crate-private). `Edgewise` reads each fin's leaving direction and angle at the middle, then pairs the fins: the one pair when n = 2, else the n cyclically consecutive pairs. `certify` walks pieces of the edge from the left. A pair passes over a piece when the cosine enclosure C = p_a·p_b is negative, or when the sine S = (p_a×p_b)·T clears its margin m = spread·|p_a|·|p_b|·|T|, both bounds taken over the piece. A failing piece is halved down to a floor of 2^-40 of the interval. Where C > 0 and S has opposite signs at a piece's two ends, a swap is proved and its bracket narrowed by halving. Limits: 4096 pieces per edge, and one budget unit per fin enclosure.
+- New `Finding::RadialOrder { edge, fins: Option<[Fin; 2]>, at }`. `fins` names the swapped pair when a swap is proved; it is `None` when the middle angles do not turn once around the edge.
+- New `Undecided::RadialOrder { edge, at, why }` and new `Why::Tangent`. `check` runs the certificate in every scope, after clearance, over every curve edge with two or more fins. The per-edge budget shares work as in gaps.
+- `contract`: `structure` now takes the contract budget. After the middle radial test passes, it certifies the untied pairs of each radial edge. A swap gives `Broken(EdgeNotRadial)`. A piece it cannot close gives the new `ContractError::EdgeUndecided { edge, why }` (kind `Exhausted` when the budget ran out, else `Unsupported`; name `edge_order_undecided`).
+- The `findings.rs` header and the `Scope` docs are corrected. The plan's CF2b is partial: its vertex half is RP1's (`clearance.rs`), and tube clearance (`TubeNotClear`) is not built. "CF2b as built" (§35) was the series-lift work.
+
+### 66.2 Decisions (proposed rulings)
+
+1. **Two-fin edges are certified too.** For: two faces that cross through each other mid-edge leave a body that no other check catches (the block test below). Against: it adds work on every edge of every body. Adversarial check: a fold (θ → 0 with C > 0) on a two-fin edge is a tangency, which is CF3's. So a two-fin pair that is tied at the middle is skipped, and only a proved sign change is reported.
+2. **Tied pairs are skipped.** A pair with |θ| ≤ spread at the middle is skipped on two-fin edges and gives `Undecided` `Tangent` on radial edges. For: a tie has no order to certify without bend enclosures, which CF3 builds. Against: a tied radial edge stays undecided where the middle bend test (CF1) did order it. Adversarial check: `contract` keeps CF1's middle bend order for tied pairs and certifies only the untied ones, so no valid body that passed before is refused.
+3. **`ContractError::EdgeUndecided` is a new variant**, not `EdgeNotRadial`. For: an undecided edge has not been shown broken, and callers can retry with more budget. Against: one more error variant. Adversarial check: refusing it as `EdgeNotRadial` would be a false defect.
+4. **The spread is read at the middle**: 2·k·ρ plus half the tie allowance, with k the curve's curvature at the middle. For: one cheap bound per fin. Against: it is not a bound over the whole edge when the curvature varies strongly. A swap's bracket is only as narrow as the spread (about 5e-4 of the edge on the NURBS test block), not narrowed to rounding. Open: carry curvature enclosures per piece.
+5. **Degenerate normals are excused.** A piece whose test failed is excused when some fin's normal box over it is at most 2^-16 of that fin's normal at the middle. At the floor, a box that holds zero also counts. For: at a sphere's pole or a cone's apex the normal orders nothing. A loose import (faces offset 1e-6) runs its edge past one face's apex and ends just short of the other's, which first gave `Precision`, then `Exhausted` at a 2^-20 threshold. Against: order within about 2^-16 of the edge's scale of a singular point is not certified. Adversarial check: above the floor only the length test counts, because a wide box can hold zero by overestimation alone (for example, a cylinder over a large angle). The excuse never applies to a piece whose normals are ordinary.
+6. **The contract budget is shared.** It is created before `structure`, and the same budget then goes to the outward test. For: one cap per call. Against: a body with many radial edges leaves less for outward. That is accepted, because the outward test already reports `Exhausted`.
+7. **Seams and split faces are decided in closed form.** A pair is settled with no pieces when both fins lie on one analytic surface (plane, cylinder, cone, sphere, or a torus whose minor radius is at most its major radius, so the surface meets itself nowhere) and run opposite ways. Both pcurves then name the same point up to a period, so the normals agree and the leaving directions are exact opposites along the whole edge: the angle is π and C = -|p|^2. For: the sphere, torus, cylinder and cone seams no longer pay for pieces, and the proof is exact. Against: a narrow special case, and NURBS seams still take pieces. Adversarial check: a spindle torus, or any NURBS, can meet itself and is excluded. The same surface with equal senses is a fold, tied at the middle and left to CF3. Where the normal vanishes (a pole or apex), the angle is undefined, as decision 5 already allows.
+
+### 66.3 Work counts (side-channel, not committed)
+
+Testkit bodies, 11 kinds × 3 seeds/sizes; `check` with `Scope::Full` and `contract` with `Contacts::Radial`. Times are the best of 21 runs (check) or 11 runs (contract), in a debug-optimized build on the main box. Before and after ran in the same lane call, twice, in both orders; the table shows both runs.
+
+| | before (main 1a778027) | after |
+|---|---|---|
+| check work units (total) | 41801 | 44889 (+7%) |
+| check time (total) | 47.4 / 50.5 ms | 45.8 / 49.6 ms |
+| sphere check | 190 u / 0.76, 0.56 ms | 190 u / 0.55, 0.59 ms |
+| torus check | 1648 u / 10.7, 11.3 ms | 1648 u / 9.7, 10.6 ms |
+| cone check | 1082 u / 4.6, 4.0 ms | 1646 u / 4.8, 4.9 ms |
+| contract time (total) | 300.0 / 281.1 ms | 251.9 / 273.2 ms |
+
+Check time is unchanged within run-to-run noise (about ±5%), and the added units fall on edges between different surfaces. The first cut cost +91% time (39.9 → 76.4 ms; sphere 0.5 → 7.3 ms, torus 9 → 27 ms) for two reasons. Seams were certified piece by piece, halving toward every pole. And each failing piece re-enclosed its normals for the excuse test, work no budget unit counts, which is why time grew far faster than units. The fixes are decision 7 and the reuse of each piece's normal boxes (with each fin's middle normal length found once, when first asked).
+
+### 66.4 Tests
+
+- `scx-surface` `enclose::tests::normal_boxes_hold_the_normal`.
+- `scx-check/tests/radial_order.rs`:
+  - `valid_bodies_keep_their_order_along_every_edge`: 11 kinds × 3, a T (an 8-point polygon extruded), and NURBS twins of the block, cylinder and torus. No order finding, and nothing undecided.
+  - `a_block_whose_faces_cross_mid_edge_is_found`: two faces bent by K·g(s)·h(t) toward each other, with g a quintic with a root at s = 0.6. The finding names the pair, and its bracket holds the root (width < 1e-2).
+  - `contract_refuses_a_radial_edge_that_swaps_along_it`: `Touching`'s four-fin edge passes before the bend and gives `EdgeNotRadial` after it; `check` brackets the swap.
+- Existing `gaps`, `clearance`, `structure`, `faces_cross`, `faces_cross_nurbs`, `horn`, `pin_validation`, `contract` and lib tests pass unchanged. That includes the loose bodies at offsets 1e-9 and 1e-6.
+- No tests were removed or weakened.
+
+### 66.5 Checks
+
+fmt clean; `cargo clippy -p scx-surface -p scx-check --all-targets -- -D warnings` clean after the merge of main; filtered nextest of scx-check: 78 run, 78 passed, 1 skipped; scx-surface enclose tests: 11 passed; `xtask lint` passed. No difftest group was run: scx-surface gained one function that nothing the difftest compares calls, and no compared function changed. No wasm check was needed, because scx-num, scx-algo and scx-nurbs are untouched.
+
+### 66.6 Open
+
+- Bend enclosures for tied pairs (with CF3), so tied radial edges are certified, not left `Tangent`.
+- Curvature enclosures per piece, in place of the middle spread.
+- Tube clearance (`TubeNotClear`), the unbuilt edge half of the plan's CF2b.
+- `normal_over` for procedural surfaces (their edges are `Undecided` `Enclosure` now).
+- The degenerate-normal excuse (decision 5; ruled acceptable for now 11-30): order within about 2^-16 of the edge's scale of a pole or apex is not certified.
+- Closed forms for other analytic pairs sharing a line or circle (for example, a cylinder meeting a plane), if such edges ever show cost.
+
+### 66.7 Sources
+
+- The pin's edge radial-order test (a single sample at 0.456 of the edge) and scx-brep's `check/radial.rs` (the middle sort), read as reference. We depart from both by certifying the whole edge.
+- Moore, Kearfott and Cloud, *Introduction to Interval Analysis*, and Neumaier, *Interval Methods for Systems of Equations*: inclusion functions, bisection to a floor, and sign-change proofs.
+- Patrikalakis and Maekawa, *Shape Interrogation for Computer Aided Design and Manufacturing*: normal enclosures of rational patches and the degeneracies at poles and apexes.
