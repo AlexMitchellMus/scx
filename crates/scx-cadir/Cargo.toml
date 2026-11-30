@@ -16,10 +16,13 @@ publish.workspace = true
 # CD2: the reader converts the model's carriers to Part 42 data (p21) for step's public carrier
 # conversion, names the made kinds (curve, surface) and numbers (num), and runs the import check
 # (check) as the STEP build does. All are below step in layers.txt.
+# CD3: the writer reads a body with brep, tells a solid's outer shell from its voids with mass's
+# certified volume sign, and reads procedural definitions through surface (all below step).
 [dependencies]
 scx-brep = { path = "../scx-brep" }
 scx-check = { path = "../scx-check" }
 scx-curve = { path = "../scx-curve" }
+scx-mass = { path = "../scx-mass" }
 scx-num = { path = "../scx-num" }
 scx-p21 = { path = "../scx-p21" }
 scx-step = { path = "../scx-step" }
@@ -30,4 +33,6 @@ scx-surface = { path = "../scx-surface" }
 workspace = true
 
 [dev-dependencies]
-scx-mass = { path = "../scx-mass" }
+scx-boolean = { path = "../scx-boolean" }
+scx-make = { path = "../scx-make" }
+scx-planar = { path = "../scx-planar" }

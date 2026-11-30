@@ -158,7 +158,7 @@ pub use pcurve::{
 };
 pub use plane::Plane;
 pub use procedural::{
-    BlendSurface, Definition, DraftWall, Extrusion, Fold, InVolume, MAX_DRAFT_PIECES,
+    BlendSurface, Definition, DraftWall, Extrusion, Fold, Generator, InVolume, MAX_DRAFT_PIECES,
     MAX_FOLD_PIECES, Motion, NetProof, Offset, OffsetProof, PathMotion, Procedural,
     ProceduralError, RadialLaw, Revolution, Screw, Sweep,
 };

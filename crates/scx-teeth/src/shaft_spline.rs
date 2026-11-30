@@ -48,6 +48,7 @@ use crate::InvoluteRack;
 use crate::error::{Proof, Quantity, TeethError, TeethRefusal};
 use crate::hub::{HubFit, hub_for};
 use crate::master::{Form, MasterSpline, Placement, Span, master_spline};
+use crate::outline::Outline;
 use crate::pair::Pair;
 use crate::straight::{
     Serration, StraightFit, StraightSpline, TipCorner, hub_for as straight_hub_for,
@@ -318,6 +319,11 @@ pub struct SplineMade {
 /// What the numbers make, before any body is touched.
 #[derive(Clone, Debug)]
 pub struct SplinePlan {
+    /// The shaft's exact outline, every tooth alike: the master spline, where there is one,
+    /// is not in it (it is in [`SplinePlan::pair`] and [`SplinePlan::master`]).
+    pub shaft: Outline,
+    /// The hub's exact opening, every space alike, as the shaft's.
+    pub hub: Outline,
     /// The shaft (first) and its hub (second) with the master spline cut in and the whole
     /// spline turned. Where no hub is made it is still the pair the numbers describe.
     pub pair: Pair,
@@ -733,8 +739,10 @@ pub fn same_size(radius: f64) -> f64 {
 
 /// The major radius the numbers ask for, where they give the size: for involute teeth half the
 /// module times the teeth, and the addendum and the profile shift in modules; for
-/// straight-sided teeth and serrations half the major diameter.
-fn asked_major_radius(n: &SplineNumbers) -> Option<f64> {
+/// straight-sided teeth and serrations half the major diameter. `None` where the size is left
+/// out (the shaft's own, [`fit_to_shaft_within`]).
+#[must_use]
+pub fn asked_major_radius(n: &SplineNumbers) -> Option<f64> {
     match &n.form {
         SplineForm::Involute(i) => {
             let rack = rack_of(i, i.module?, n.teeth);
@@ -826,6 +834,8 @@ pub fn cutter_radius(
 /// What the numbers make before the master spline: the pair, the numbers so far, and the
 /// shaft's root and tip radii.
 struct Built {
+    shaft: Outline,
+    hub: Outline,
     pair: Pair,
     made: SplineMade,
     root: f64,
@@ -884,6 +894,8 @@ fn involute_pair(
     // touch.
     made.turning_play = Some(fit.side_clearance / (2.0 * r));
     Ok(Built {
+        shaft: shaft_outline,
+        hub: hub_outline,
         pair,
         made,
         root: rf,
@@ -943,6 +955,8 @@ fn straight_pair(teeth: u32, s: &StraightNumbers) -> Result<Built, PlanError> {
     );
     Ok(Built {
         pair: Pair::shaft_and_hub(&shaft_outline, &hub_outline),
+        shaft: shaft_outline,
+        hub: hub_outline,
         made,
         root: s.minor_diameter / 2.0,
         top: major / 2.0,
@@ -971,6 +985,8 @@ fn serration_pair(teeth: u32, s: &SerrationNumbers) -> Result<Built, PlanError> 
     made.sharp_tip_diameter = shaft.sharp_tip_radius().ok().map(|r| 2.0 * r);
     Ok(Built {
         pair: Pair::shaft_and_hub(&shaft_outline, &hub_outline),
+        shaft: shaft_outline,
+        hub: hub_outline,
         made,
         root: s.minor_diameter / 2.0,
         top: major / 2.0,
@@ -1080,6 +1096,8 @@ pub fn plan(n: &SplineNumbers, budget: &mut Budget, stop: &Stop) -> Result<Splin
     )?;
 
     let Built {
+        shaft,
+        hub,
         mut pair,
         mut made,
         root,
@@ -1172,6 +1190,8 @@ pub fn plan(n: &SplineNumbers, budget: &mut Budget, stop: &Stop) -> Result<Splin
             .map(|m| (m.placement.tooth, m.placement.turn)),
     );
     Ok(SplinePlan {
+        shaft,
+        hub,
         pair,
         made,
         master: placed,
