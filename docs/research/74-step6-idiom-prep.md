@@ -13515,7 +13515,7 @@ Recipes for the swept group (96 cases) in `examples/bbench`, in `benches/common/
 
 scx built (13): `bar-plunged-aslant-into-plate`, `bar-swung-partway-into-ring-sector`, `box-slid-along-its-face`, `box-slid-aslant`, `core-drill-pushed-aslant-through-plate`, `drill-pushed-through-plate`, `drum-pushed-through-plate`, `drum-swung-partway-into-ring-sector`, `end-mill-slid-across-block`, `end-mill-turned-about-a-line-through-its-end`, `half-drum-swung-partway-into-ring-sector`, `square-bar-on-its-edge-swung`, `tilted-box-pushed-aslant-through-plate`.
 
-**scx refusals, by cause (as the error names it)**, 63 of the 76 graded rows plus the no-truth rows that still have a named motion (the 20 no-truth rows are not graded):
+**scx refusals, by cause (as the error names it)**, 63 graded rows:
 1. `Unsupported/Screw` (21 graded): `sweep_solid` has no screw motion (`Motion::Screw`). Every thread, helical groove and screwed rod.
 2. `Unsupported/Turned` (18): a turn sweeps a face that is no plane parallel or normal to the axis and no cylinder parallel to it: spheres, cones, tori, leaning planes and cylinders, the domed and bull-nose mills, the pin (cylinder with axis square to the turn's), `cube-spun-on-its-diagonal` (skew edges, a hyperboloid), the coin and rod crossing the axis.
 3. `Unsupported/Path` (8): a carry along a curve, a composed turn and slide, a variable lead (`ball-along-spline-groove`, `bull-nose-along-line-arc-line`, `bull-nose-carried-along-a-spline`, `key-carried-along-a-spline`, `ball-turned-while-slid`, `square-on-a-planet-carrier`, `square-thread-*`): no general-motion sweep.
