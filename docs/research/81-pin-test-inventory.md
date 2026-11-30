@@ -2250,7 +2250,7 @@ certified_line, assert_valid, p1-p11, exact_pieces, approximate), and the group 
 `kernel` and ops tests homed in scx-surface; 267 rows). Planning gaps: CV editing, surface join,
 the degenerate-net test, closure detection of a written net.
 
-## 15. TP-bodyq-a as built (11-30)
+## 18. TP-bodyq-a as built (11-30)
 
 First part of TP-bodyq: `scx-bodyq` face and loop queries and point classification. Branch
 `tp-bodyq-a`.
