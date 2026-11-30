@@ -235,7 +235,11 @@ fn a_block_edge_round_is_a_cylinder_about_the_offset_edge() {
     let (o, d) = (p(0.0, 1.0, 9.0), Vec3::new(1.0, 0.0, 0.0));
     for r in f.rails() {
         assert!(r.closed_form(), "a rail on a plane has the closed form");
-        assert!(matches!(r.on_support(), Curve2::Line(_)), "{:?}", r.on_support());
+        assert!(
+            matches!(r.on_support(), Curve2::Line(_)),
+            "{:?}",
+            r.on_support()
+        );
         assert_eq!(r.bound(), Some(0.0));
         assert!(matches!(r.curve(), Curve::Line(_)), "{:?}", r.curve());
         for t in samples(r.over()) {
