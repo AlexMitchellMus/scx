@@ -42,6 +42,7 @@
 
 mod field;
 mod implicit;
+mod lens;
 mod loops;
 mod march;
 mod net;
@@ -61,6 +62,8 @@ pub use zeros::{Interrupted, Stall, StallWhy, ZeroChain, trace_zeros};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
 use scx_num::units::{Accuracy, Length, Resolution};
+use scx_curve::Curve2;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_surface::Surface;
 
@@ -164,6 +167,7 @@ pub fn intersect(
         return Err(SsiError::Untraced { at });
     }
     let mut touches = Vec::new();
+    let mut lenses = Vec::new();
     let mut seeds: Vec<Seed> = Vec::new();
     let mut nodes: Vec<&Critical> = Vec::new();
     // The refusal names the least point (x, then y, then z), so it does not depend on the
@@ -185,10 +189,13 @@ pub fn intersect(
                             singular = Some((c.point, kind));
                         }
                     }
-                    CriticalKind::Touch => touches.push(Touch {
-                        point: c.point,
-                        uv: if swap { [c.uv[1], c.uv[0]] } else { c.uv },
-                    }),
+                    CriticalKind::Touch => {
+                        lenses.push(c.lens());
+                        touches.push(Touch {
+                            point: c.point,
+                            uv: if swap { [c.uv[1], c.uv[0]] } else { c.uv },
+                        });
+                    }
                     CriticalKind::Node => nodes.push(c),
                     // A contact of order above 2: an isolated touch and a curve of them are
                     // not told apart.
@@ -229,12 +236,37 @@ pub fn intersect(
         budget,
         stop,
     )?;
+    // A thin lens's touch inside a traced loop: the loop left the pair whose proof bounds
+    // the lens's depth, so it is answered as traced (module docs of `loops`).
+    let touches = touches
+        .into_iter()
+        .zip(lenses)
+        .filter(|(t, lens)| !lens || !m.branches.iter().any(|b| surrounds(b, t.uv[0])))
+        .map(|(t, _)| t)
+        .collect();
     Ok(Traced {
         branches: m.branches,
         nodes: m.nodes,
         touches,
         coincident: Vec::new(),
     })
+}
+
+/// Whether closed branch `b`'s pcurve on the first surface (a polyline: the march's are of
+/// degree 1) winds around `uv`, by the crossings of a ray along `u`.
+fn surrounds(b: &Branch, uv: Point2) -> bool {
+    let (Ends::Closed, Curve2::Nurbs(c)) = (b.ends, &b.pcurves[0]) else {
+        return false;
+    };
+    let pts = c.points();
+    let mut inside = false;
+    for (p, q) in pts.iter().zip(pts.iter().cycle().skip(1)) {
+        let ([px, py], [qx, qy]) = (*p, *q);
+        if (py > uv.y) != (qy > uv.y) && uv.x < px + (uv.y - py) / (qy - py) * (qx - px) {
+            inside = !inside;
+        }
+    }
+    inside
 }
 
 /// The order key of an operand: its extent's bits, then its points' at a 3 x 3 grid.
