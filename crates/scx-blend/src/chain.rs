@@ -318,18 +318,22 @@ pub(crate) fn curvature_vector(s: &Surface, uv: Point2, b: Vec3) -> Option<Vec3>
 /// cusp) the second order decides, `sign((k_(1-i) n_(1-i) - k_i n_i) . n_i)` for the
 /// normal curvature vectors, and faces that agree there osculate. `size` scales the
 /// second-order test.
+///
+/// With the sides, at a cusp, the faces' curvature gap across the edge (`1/mm`, the lesser of
+/// the two second-order parts): the faces part as `gap s^2 / 2` at a distance `s` back from
+/// the edge, which places a ball in the cusp ([`crate::trace`]).
 pub(crate) fn decide_sides(
     body: &Brep,
     e: EdgeId,
     r: &Reading,
     size: f64,
-) -> Result<([Side; 2], bool), TraceError> {
+) -> Result<([Side; 2], Option<f64>), TraceError> {
     let [n0, n1] = r.n;
     let [b0, b1] = r.into;
     let first = [b1.dot(n0), b0.dot(n1)];
     let side = |x: f64| if x > 0.0 { Side::Front } else { Side::Back };
     if first.iter().all(|x| x.abs() >= ROUNDING) {
-        return Ok((first.map(side), false));
+        return Ok((first.map(side), None));
     }
     if b0.dot(b1) <= 0.0 {
         return Err(TraceError::Smooth { edge: e });
@@ -356,7 +360,8 @@ pub(crate) fn decide_sides(
     {
         return Err(TraceError::Osculating { edge: e });
     }
-    Ok((parts.map(side), true))
+    let gap = parts[0].abs().min(parts[1].abs());
+    Ok((parts.map(side), Some(gap)))
 }
 
 /// The side of each of `edge`'s two faces (in the order of its fins) a ball of radius
