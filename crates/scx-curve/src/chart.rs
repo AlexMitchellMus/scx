@@ -368,16 +368,30 @@ impl OnChart {
     /// and for `D >= 16`; an interval meeting several arcs holds each arc's values.
     #[must_use]
     pub fn jet_over<T: Trig, const D: usize>(&self, t: T, side: Approach) -> CurveJet2<D, T> {
+        self.jet_through(t, side, |at| self.curve.jet_over::<T, D>(at, side))
+    }
+
+    /// As [`OnChart::jet_over`], the 3-D curve's jet at its parameter (`t` moved by the
+    /// shift) given by `curve_jet`: a caller holding a tighter enclosure of it over a box
+    /// (a polynomial span's power form, say) than [`Curve::jet_over`]'s passes it through
+    /// the chart here.
+    #[must_use]
+    pub fn jet_through<T: Trig, const D: usize>(
+        &self,
+        t: T,
+        side: Approach,
+        curve_jet: impl FnOnce(T) -> CurveJet<D, T>,
+    ) -> CurveJet2<D, T> {
         if D + 1 > TERMS {
             return undefined_jet();
         }
         if self.shift == ParamShift::NONE {
-            return self.chart_jet(t, self.curve.jet_over::<T, D>(t, side), side);
+            return self.chart_jet(t, curve_jet(t), side);
         }
         let l = T::lift;
         let k = l(self.shift.stretch());
         let at = t * k - l(self.shift.by());
-        let mut c = self.curve.jet_over::<T, D>(at, side);
+        let mut c = curve_jet(at);
         let mut scale = k;
         for d in &mut c.d {
             *d = *d * scale;

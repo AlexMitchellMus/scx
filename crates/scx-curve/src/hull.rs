@@ -83,6 +83,13 @@ pub(crate) fn hull<const D: usize>(curve: &NurbsCurve<D>, a: f64, b: f64) -> Opt
     let first = kv.span(a, Approach::Above).ok()?;
     let last = kv.span(b, Approach::Below).ok()?;
     let mut all: Option<Hull<D>> = None;
+    let mut add = |h: Hull<D>| all = Some(all.map_or(h, |acc: Hull<D>| acc.join(h)));
+    // A polynomial curve's spans wholly inside the range, two or more in a row, take their
+    // B-spline control points' hull (each span lies in its own `p + 1`) and their
+    // hodograph's: one read of each point, where a span's Bezier points cost a blossom
+    // each. A traced curve has tens of thousands of spans.
+    let polynomial = !curve.is_rational();
+    let mut run: Option<(usize, usize)> = None;
     for s in first..=last.max(first) {
         let (lo, hi) = (*knots.get(s)?, *knots.get(s + 1)?);
         if lo >= hi {
@@ -95,8 +102,17 @@ pub(crate) fn hull<const D: usize>(curve: &NurbsCurve<D>, a: f64, b: f64) -> Opt
         if x >= y {
             continue;
         }
-        let h = piece(curve, s, x, y)?;
-        all = Some(all.map_or(h, |acc| acc.join(h)));
+        if polynomial && x == lo && y == hi {
+            run = Some(run.map_or((s, s), |(s0, _)| (s0, s)));
+            continue;
+        }
+        if let Some((s0, s1)) = run.take() {
+            add(spans(curve, s0, s1)?);
+        }
+        add(piece(curve, s, x, y)?);
+    }
+    if let Some((s0, s1)) = run {
+        add(spans(curve, s0, s1)?);
     }
     let h = all?;
     h.point
@@ -188,6 +204,54 @@ fn weight_norm(ws: &[f64]) -> f64 {
     } else {
         1.0
     }
+}
+
+/// The hull boxes of a polynomial curve's whole spans `s0..=s1`: of their control points,
+/// and of the hodograph's (`p (P[i+1] - P[i]) / (U[i+p+1] - U[i+1])`, Piegl-Tiller §3.3),
+/// each step enclosed. One span alone takes its Bezier points ([`piece`]), the tighter.
+fn spans<const D: usize>(curve: &NurbsCurve<D>, s0: usize, s1: usize) -> Option<Hull<D>> {
+    let p = curve.degree();
+    let (Some(&lo), Some(&hi)) = (curve.knots().get(s0), curve.knots().get(s1 + 1)) else {
+        return None;
+    };
+    let knots = curve.knots();
+    // Span by span where one span alone or a step of no length (a break in the curve).
+    let each = || {
+        let mut all: Option<Hull<D>> = None;
+        for s in s0..=s1 {
+            let (a, b) = (*knots.get(s)?, *knots.get(s + 1)?);
+            if a < b {
+                let h = piece(curve, s, a, b)?;
+                all = Some(all.map_or(h, |acc| acc.join(h)));
+            }
+        }
+        all
+    };
+    if s0 == s1 || p == 0 || lo >= hi {
+        return each();
+    }
+    let points = curve.points();
+    let none = [Ivl::new(f64::INFINITY, f64::NEG_INFINITY); D];
+    let (mut point, mut d) = (none, none);
+    let k = Ivl::from(p as f64);
+    for i in s0.checked_sub(p)?..=s1 {
+        let pi = points.get(i)?;
+        for (x, &c) in point.iter_mut().zip(pi) {
+            *x = Ivl::new(x.lo.min(c), x.hi.max(c));
+        }
+        if i < s1 {
+            let gap = Ivl::from(*knots.get(i + p + 1)?) - Ivl::from(*knots.get(i + 1)?);
+            if gap.lo.is_nan() || gap.lo <= 0.0 {
+                return each();
+            }
+            let pn = points.get(i + 1)?;
+            for ((x, &c0), &c1) in d.iter_mut().zip(pi).zip(pn) {
+                let v = (Ivl::from(c1) - Ivl::from(c0)) * k / gap;
+                *x = Ivl::new(x.lo.min(v.lo), x.hi.max(v.hi));
+            }
+        }
+    }
+    Some(Hull { point, d })
 }
 
 /// The hull boxes of span `s`'s piece over `[a, b]`, `a < b`.
