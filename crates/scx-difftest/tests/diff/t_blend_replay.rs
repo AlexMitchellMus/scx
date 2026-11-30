@@ -2256,8 +2256,8 @@ fn hollow(cs: &mut Vec<Case>) {
                 // at the hollow's corner; the hollow box's 39552 plus the fillet section
                 // `A` over the concave runs (100 + 60 less the mitre's centroid offset
                 // `x r`, twice) less `A` over the top round's 104.
-                let a = (1.0 - std::f64::consts::FRAC_PI_4) * 49.0;
-                let pi = std::f64::consts::PI;
+                let a = (1.0 - PI / 4.0) * 49.0;
+                let pi = PI;
                 let x = (10.0 - 3.0 * pi) / (3.0 * (4.0 - pi));
                 let v = 39552.0 + a * (160.0 - 14.0 * x - 104.0);
                 Ok(blend(

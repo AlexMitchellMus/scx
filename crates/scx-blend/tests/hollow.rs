@@ -150,7 +150,7 @@ fn broken(b: &Brep, asks: &[BlendAsk]) -> Option<f64> {
     };
     assert_eq!(edge, edge_at(b, TOP));
     assert!(t.depth().mm() > 0.0);
-    t.fit().map(|f| f.mm())
+    t.fit().map(Length::mm)
 }
 
 fn r(es: Vec<EdgeId>, s: f64) -> BlendAsk {

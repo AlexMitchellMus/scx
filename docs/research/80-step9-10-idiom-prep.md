@@ -6043,3 +6043,42 @@ bbench gains one more case than the 5 asked in each group: fillet rib-end-rounde
 - A consumed face whose remaining loop is more than two edges (three rounds meeting at one ridge point) is left as is; no case in the corpora has it.
 - `blend_consumed` has no test: no case in the corpora or the replay reaches a consumed strip with a hole in it.
 - BL40 (room check for hollows) now also owns the U shell's R30, which this change moves from an accidental `blend_trim` to a built body with an opening.
+
+## BL40 as built (11-30): the room check for thin walls
+
+**Truth of the six PR3 rows** (`blend_hollow.rs`; bodies rebuilt in `crates/scx-blend/tests/hollow.rs`; each built body checked with `scx_check::faces_cross` and judged by closed forms, never by the pin's numbers):
+
+| row | scx before | truth | now |
+|---|---|---|---|
+| `thin_wall#r7` (R7 top round, 2 mm wall) | built | the round face crosses the hollow's ceiling, side wall and both end walls (depth up to 0.10): not a body. Fit `4 + 2 sqrt 2` | refused `blend_breaks_through`, fit 6.828427 |
+| `concave_round_too_small#r8_r1` (R8 outside, R1 inside) | built | the R8 face crosses the R1 round and both end walls: not a body. Fit `5 + sqrt 8` (the arc reaching the R1 ball) | refused, fit 7.828427 |
+| `an_inside_round_meeting_another_round_is_no_fill` (R7 top + inside + end-roof edge) | built | a valid body: no crossing, contract clean, volume `39552 + A (160 - 14 x - 104)`, `A = (1 - pi/4) 49`, `x = (10 - 3 pi)/(3 (4 - pi))` (two concave rounds mitred at the hollow's corner plus the top round) = 40107.98391, matched to 1e-9 | built truth (kept; the replay now judges it by this volume instead of the pin's refusal) |
+| `hollow_running_on#alone` (stepped hollow, R7 alone) | built | 6 crossings: not a body. Fit `3.5 + sqrt 6` (the step's 1.5 mm wall) | refused, fit 5.949490 |
+| `curved_face_clear#stepped` (R6.5) | built | 4 crossings: not a body | refused, fit 5.949490 |
+| `curved_face_clear#blind_hole` (R6.5, blind hole in the ceiling) | built | 4 crossings: not a body | refused, fit 5.949490 |
+| (BL33's row) `a_round_past_an_inside_round#r30` (U shell, R30 outer rounds over R15 inside rounds) | refused by `blend_trim` by accident; built with an opening once BL33 lands | the R30 arc dips inside the R15 rounds: not a body | refused `blend_breaks_through` (checked with BL33 merged) |
+
+The pin refuses the meeting row by policy (an inside round counts as fill only where it ends alone, `fillet_executive/p3.rs` `NoRoomReason::BreaksThrough`); the body is well defined, so truth over pin keeps it built.
+
+**Built.** `crates/scx-blend/src/room.rs` (new): after each pass's draft, inside `insert::once` (the one call site), each new face (blend faces and setback fill faces) is boxed against the body's box tree; faces sharing a vertex with it are skipped (supports, end faces, neighbouring blends, fill sides: they meet it by construction; a section cutting a neighbour is BL28's); the pairs left go to `scx_check::faces_cross_pairs` (new, `scx-check/src/findings.rs`, a pair-restricted entry to the certified `CF3/CF4` crossing test; `cross::run` now calls `run_pairs`). A proved crossing is `InsertError::BreaksThrough(Box<BreaksThrough>)`, kind Refused, name `blend_breaks_through`, carrying `by()` (`Breaker::Round { edge, ask }` or `Breaker::Fill { vertex }`), `at()` (witness), `depth()` and `fit()`. The fit is closed form for a constant circular round between planes on a cylinder face: obstacles parallel to the spine are points (line edges of crossed planes) or discs (cylinders with the cavity inside, e.g. a concave round), each a quadratic in `r` (module docs); any other crossed face gives `None`. Chamfers get the same check with fit `None`. Shared-file edits: `insert.rs` (one variant with its kind/name/Display arms; `once` calls `room` on its Ok result), `lib.rs` (`mod room`, `pub use room::{Breaker, BreaksThrough}`), `scx-blend/Cargo.toml` (scx-check moved from dev-deps to deps; layers allow it), `scx-check` (`faces_cross_pairs`), and the replay's meeting row.
+
+**Decision: check the result, not the section (proposed ruling).**
+- For: the criterion is the definition of failure (a self-crossing body), certified by the existing crossing test; it judges rounds of one pass together for free (the R7 pair and the meeting row build, R8/R1 is refused) with no fill-policy rules; it covers chamfers, fills and any surface kinds; it costs only box queries where nothing is near.
+- Against: it runs after the draft is built (wasted work on a refusal); a crossing the test leaves undecided builds as before; a void wholly inside the region a round takes (no face crossed) is not seen; the fit is closed form only for planar circular rounds.
+- Alternatives: the pin's section test (centre-to-obstacle distance against the radius, plus policy about which neighbouring rounds count as fill) gives a fit everywhere it applies but refuses the valid meeting row and needs a rule per neighbour kind; a full `scx_check::check` after every blend costs every pair of the body. Sources: the pin's `blend_hollow.rs` and `p3.rs` (reference), Hoschek-Lasser ch. 14 and Várady et al. on rolling-ball blends (the ball's global interference with the rest of the boundary is a separate test from the local construction), Parasolid's public blending docs (blend faults reported by kind, not built).
+- Adversarial check: could the check refuse a valid blend? Only if a new face truly crosses a non-adjacent face, which no valid body has. Could it pass an invalid one? Yes, the undecided and enclosed-void cases above (Open). Could it slow the common path? Counts below.
+
+**Counts.**
+
+| | before (6cd3f5d1) | after |
+|---|---|---|
+| PR3 replay (239) | built 135, refused 4, differs 39, unsupported 61 | built 136, refused 9, differs 33, unsupported 61 (exactly the six lines move; none falls) |
+| t_fillets (307 calls) | built truth 106, failed 19 | unchanged (count file has no diff) |
+| bbench fillet / chamfer | 27/11/0, 25/2/0 | 27/11/0, 25/2/0 |
+| with BL33 merged (`a0749901`) | U shell R30 built with an opening; t_fillets built truth 119, failed 6 | U shell R30 refused `blend_breaks_through`; t_fillets built truth 119, failed 6; replay as above plus R30 |
+
+**Work on existing paths.** Throwaway prints, not committed. Over t_fillets: 123 room checks (one per pass), 86 face pairs sent to the crossing test in all, no refusal; every other check is box queries only. Over the PR3 replay: 221 checks, 104 pairs. t_fillets ran 157.3 s before and 146.8 s after on the main box (noise; 196 s after the BL33 merge, which builds 13 more calls).
+
+**Tests.** `crates/scx-blend/tests/hollow.rs` (7 tests): the walls' controls build with closed-form volumes (R5, R6.8, chamfer 2.5, R7+R7 inside); R7 and R8/R1 refused with fits to 1e-9 of the closed forms; the meeting row built at its closed-form volume; the stepped hollow and blind hole refused at R7 and R6.5 with fit `3.5 + sqrt 6`, built at R5.9; a chamfer of 7 refused with no fit. No test removed.
+
+**Open.** Undecided crossings build as before; a void swallowed whole is not seen; fits for non-planar supports, variable sizes and chamfers; refusing before building the draft (a section pre-test) as a speed-up where refusals are common.

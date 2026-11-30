@@ -251,17 +251,18 @@ fn fit(out: &Brep, m: &MadeFace, across: &[FaceId]) -> Option<f64> {
     let t = cyl.frame().z().as_vec();
     let o = cyl.frame().origin();
     let mut ms = [Vec3::new(0.0, 0.0, 0.0); 2];
-    for (k, s) in blend.supports().iter().enumerate() {
+    for (m, s) in ms.iter_mut().zip(blend.supports().iter()) {
         let Surface::Plane(_) = s.surface() else {
             return None;
         };
-        ms[k] = normal_at_origin(s.surface())? * s.side().sign();
+        *m = normal_at_origin(s.surface())? * s.side().sign();
     }
-    let c = ms[0].dot(ms[1]);
+    let [m0, m1] = ms;
+    let c = m0.dot(m1);
     if !c.is_finite() || 1.0 + c <= SQUARE {
         return None;
     }
-    let d = (ms[0] + ms[1]) * (1.0 / (1.0 + c));
+    let d = (m0 + m1) * (1.0 / (1.0 + c));
     let a = d.dot(d) - 1.0;
     if !a.is_finite() || a <= SQUARE {
         return None;

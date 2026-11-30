@@ -324,7 +324,7 @@ impl InsertError {
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
-            Self::OtherDocument => ErrorKind::Refused,
+            Self::OtherDocument | Self::BreaksThrough(_) => ErrorKind::Refused,
             Self::Overflow(_)
             | Self::Unrolled { .. }
             | Self::Corner { .. }
@@ -345,7 +345,6 @@ impl InsertError {
             | Self::Lineage(_) => ErrorKind::Defect,
             Self::Exhausted(_) => ErrorKind::Exhausted,
             Self::Stopped => ErrorKind::Cancelled,
-            Self::BreaksThrough(_) => ErrorKind::Refused,
         }
     }
 
