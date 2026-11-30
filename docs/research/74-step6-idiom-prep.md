@@ -10686,3 +10686,99 @@ Throwaway timers and counters were used and not committed. scx-step tests ran 5 
 - scx-surface `sphere_meridian`: `CrossesPole{at}` should give the interior crossing, not `t0`. Once it does, the shrunk probe in 62.3 step 1 can go.
 - Four pin cases stay G in the inventory: the seam shorter than its tolerance, the hole across the vertices' meridian, the loop that turns back, and the rim 0.2 um off its cylinder. The read handles their general shape. Their specific geometry is not yet a truth test.
 - More than two winding loops, and periodic faces whose seam is partly given, still wait.
+
+## 63. SP6 as built (11-30)
+
+SP6 reads the swept kinds of ISO 10303-42 in `scx-step`: `SURFACE_OF_REVOLUTION` and `SURFACE_OF_LINEAR_EXTRUSION` (new `geom/swept.rs`, truth tests in `geom/swept_truth.rs`). `OFFSET_SURFACE` keeps SP2's closed-form offset of an exact analytic basis; that now includes a swept basis that reads as an exact quadric.
+
+### 63.1 What it builds
+
+A swept surface is the quadric it sweeps wherever there is one, and the procedural surface of scx-surface (`Revolution`, `Extrusion`) otherwise. The standard's formulas, which the tests check point by point and normal by normal:
+
+- revolution: `σ(u, v) = C + r cos u + (r·V)V(1 − cos u) + V×r sin u`, where `r = λ(v) − C`. The normal is along `S_u × S_v`.
+- extrusion: `σ(u, v) = λ(u) + vA`, where `A` is the written vector in mm. The normal is along `λ′ × A`.
+
+| Generator | Revolution | Extrusion | Deviation recorded |
+|---|---|---|---|
+| line along the axis | cylinder | — | 0 |
+| line square to the axis | plane | — | 0 |
+| skew line within `e ≤ allowance` of the axis | cone with its apex at the axis point nearest the line | — | `e` (throat of the hyperboloid) |
+| any line, not parallel to `A` | — | plane | 0 |
+| circle centred within `d ≤ allowance` of the axis | sphere | — | `d` |
+| circle turned `γ` out of a plane of the axis, `2r sin(γ/2) ≤ allowance`, ring torus | torus | — | the chord `2r sin(γ/2)` |
+| circle or ellipse whose section square to `A` has semi-axes `s1 ≥ s2`, `(s1 − s2)/2 ≤ allowance` | — | cylinder of radius `(s1 + s2)/2` | `(s1 − s2)/2` |
+| other line, circle or ellipse | procedural `Revolution` | procedural `Extrusion` | none |
+| conic in a plane square to the axis or holding `A`; line on the axis or parallel to `A` | refused (`ProceduralError::Flat` / `OnAxis`) | | |
+| B-spline generator | waits `BSplineCurve` (SP5) | same | |
+| parabola, hyperbola, other | waits `Revolution` | waits `Extrusion` | |
+
+- A bound at rounding level of its own scale (`16ε` times the radius, the distance and so on) is stored as 0. Without this, a revolved circle's torus would not count as exact, and an `OFFSET_SURFACE` of it would wait.
+- A trimmed generator is read the way the standard parametrises it: with `sense_agreement = .F.` it runs from trim 1 to trim 2 against its basis. Its middle sets the face direction: the quadric is built forward, inverted at the swept middle, and rebuilt reversed if its normal disagrees with the ISO normal there.
+- A procedural surface is built only when the caller passes a box (`procedural_in`); the range is sized from it. In the build, such a face still waits as `Waits::Revolution` / `Waits::Extrusion` before any net is built. Gaps and pcurves on procedural faces are not built yet.
+
+### 63.2 Decisions (proposed for ruling)
+
+1. **Recognise within the allowance by proved bounds, not by rounding only.**
+   - For: each bound is a proved upper bound on every point's distance from the quadric (the cone holds the hyperboloid to within its throat `e`; a circle tilted by `γ` stays within the chord of the in-plane circle; an ellipse's radius lies in `[s2, s1]`). This matches SP2b's rule for B-spline forms and the `Recognized` note that records the deviation. Writers that tessellate or round axes give near-axial generators often, and keeping them as quadrics keeps the downstream exact paths (boolean, mass) available.
+   - Against: the pin recognises only at rounding level (`FIT_REL` 1e-9) and keeps everything else procedural, so results can differ from the pin's by up to the allowance.
+   - Adversarial check: could a face built within the allowance fail to meet its edges? No: the edges are already checked against the allowance, and the gaps the build raises still cover them. Could a recognised surface face the wrong way? The orientation is set from the standard's normal at a point on the generator, not from the quadric's parametrisation.
+   - Truth over pin: ruled for.
+2. **The procedural face waits in the build (no new `Waits` variant).**
+   - For: this follows the precedent of `OffsetSurface`. Building the net of a procedural face needs pcurves and gaps on it, and that is a task of its own. The reader, and any caller with a box, already gets the exact surface.
+   - Against: a file whose faces are mostly true hyperboloids or elliptic cylinders still does not import.
+   - Listed as Open.
+3. **A conic in a plane square to the axis is refused, not built.**
+   - For: ISO asks for a generator whose `(r, z)` map is single-valued. The turn folds such a conic onto a plane covered twice.
+   - Against: a writer might mean the annulus.
+   - Adversarial check: the annulus would be written as a plane, and no corpus case is known to do otherwise.
+4. **Folds.** An untrimmed generator that crosses the axis (sheets) is faced by its first fixed sample (0, ±½, ±1, 2), so the choice there is arbitrary. A trimmed one uses its middle. Open.
+
+### 63.3 Work counts
+
+- Existing kinds: unchanged code paths, so 0 added work. Only the `Revolution` and `Extrusion` arms of `geom::surface` changed, and before SP6 those returned a wait.
+- Faces that used to wait now cost one closed form plus one analytic inversion to set the direction. Throwaway timer, optimised test profile, 20,000 calls each:
+
+| Case | Cost per call |
+|---|---|
+| revolved line to cylinder | 0.60 µs |
+| revolved circle to torus | 0.58 µs |
+| extruded circle to cylinder | 0.35 µs |
+| revolved circle to sphere | 0.36 µs |
+
+### 63.4 Tests
+
+`geom::swept_truth` has 10 tests:
+
+- cylinder;
+- plane facing as trimmed;
+- cone or hyperboloid (`e` = 0, 1e-4, 0.5, the last procedural and checked on the hyperboloid);
+- sphere for both senses and off-axis;
+- torus for `γ` = 0, 2e-4, 1e-2;
+- ellipse to procedural;
+- refusals;
+- extruded plane and cylinder;
+- askew extrusion, procedural, in inch units;
+- offset of a revolved quadric.
+
+Each checks inversion distance and normal agreement against the ISO formulas at sampled parameters.
+
+`tests/analytic.rs` adds three build tests:
+
+- a cylinder whose side is a revolved line or an extruded circle: volume `π r² h`, `Recognized` with deviation 0;
+- a torus written as its revolved meridian: volume `2π² R r²`;
+- an askew extrusion: `Pending { Extrusion }`.
+
+No test was removed.
+
+### 63.5 Sources
+
+- ISO 10303-42 entity definitions, read through the public STEP Tools resource documentation (surface_of_revolution, surface_of_linear_extrusion, offset_surface).
+- The pin's `sweep/analytic_revolution.rs`, read for lessons only. Its lessons: rounding-only recognition; never build inside out; a line square to the axis kept procedural. We depart on the first and third: proved bounds within the allowance, and the plane is exact.
+- scx-surface's procedural `Revolution` and `Extrusion` docs, for their parametrisation (a quarter-arc turn; S_u×S_v agrees with ISO).
+
+### 63.6 Open
+
+- The build of procedural faces (pcurves and gaps on `Revolution` and `Extrusion`), with ranges sized from face boxes once the build passes them.
+- B-spline generators (after SP5).
+- The direction of folded, untrimmed generators in sheets.
+- Offsets of procedural surfaces.
