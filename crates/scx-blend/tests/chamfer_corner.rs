@@ -294,7 +294,7 @@ fn a_turn_whose_side_rails_miss_each_other_is_the_generalised_chamfer_s() {
         route(&body, &asks, &BlendOptions::default()),
         CornerRoute::Unsupported {
             event: CornerEvent::Turn(TurnKind::Mitre),
-            row: "BL22"
+            row: "BL22b"
         }
     );
     assert!(matches!(
@@ -387,7 +387,7 @@ fn unequal_chamfers_meet_on_the_facet_through_their_crossings() {
         route(&body, &flat, &facet()),
         CornerRoute::Unsupported {
             event: CornerEvent::Facet,
-            row: "BL22"
+            row: "BL22b"
         }
     );
 }
@@ -397,13 +397,11 @@ fn chamfer_corners_off_the_closed_forms_are_routed_by_name() {
     let body = block();
     let [x, y, z] = corner_edges(&body);
     let three = [equal(vec![x, y, z], 1.0)];
-    // the default mitre at three chamfers runs on to the apex: each would end on two ribs
+    // the default mitre at three chamfers runs on to the apex (row `BL22`; built and
+    // measured in `chamfer_apex`)
     assert_eq!(
         route(&body, &three, &BlendOptions::default()),
-        CornerRoute::Unsupported {
-            event: CornerEvent::Apex,
-            row: "BL15"
-        }
+        CornerRoute::Built(CornerEvent::Apex)
     );
     // a setback asked at a chamfer's corner is the vertex blend's
     let asked = BlendOptions {
