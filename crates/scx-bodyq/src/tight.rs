@@ -460,7 +460,15 @@ impl Run<'_> {
             self.charge(1 + scanned / 256)?;
             return Ok(Some(best.max(corners)));
         }
-        let mut stack = vec![(iv.min(), iv.max(), 0u32)];
+        let (mut stack, cap) = match hull_scan(curve, iv, axis, sign, tol, best) {
+            Some(scan) => {
+                // One unit for every 256 spans read.
+                self.charge(1 + scan.scanned / 256)?;
+                best = best.max(scan.floor);
+                (scan.loose, scan.cap)
+            }
+            None => (vec![(iv.min(), iv.max(), 0u32)], f64::NEG_INFINITY),
+        };
         while let Some((a, b, depth)) = stack.pop() {
             self.charge(1)?;
             let cell = Ivl::new(a, b);
@@ -514,7 +522,7 @@ impl Run<'_> {
             stack.push((mid, b, depth + 1));
             stack.push((a, mid, depth + 1));
         }
-        Ok(Some(best))
+        Ok(Some(best.max(cap)))
     }
 
     // ----- faces ---------------------------------------------------------------------------
@@ -846,6 +854,105 @@ enum Interior {
     Peak { top: f64, at: Option<UvSide> },
     /// No closed form: the cells decide (a NURBS or procedural surface, a horn torus).
     Search,
+}
+
+/// What [`hull_scan`] reads off a B-spline's spans.
+struct HullScan {
+    /// The largest enclosure's top of the coordinate at the knots strictly inside the
+    /// interval: a value the curve reaches, up to rounding upward.
+    floor: f64,
+    /// The largest control-hull top over the spans left out of `loose`.
+    cap: f64,
+    /// The pieces of the interval, one per span, whose hull top passes the largest known
+    /// value by more than the tolerance: the interval search's starting cells.
+    loose: Vec<(f64, f64, u32)>,
+    /// The number of spans read.
+    scanned: u64,
+}
+
+/// On a B-spline of degree two or more (not rational), the spans' control hulls: a span lies
+/// in the hull of its `degree + 1` control points, so its largest coordinate is at most
+/// theirs. Where that top is within `tol` of the largest value known (`known`, or the
+/// curve's value at a knot inside `iv`), the span needs no search; the rest are returned
+/// as cells for it. `None` on any other curve, or where `iv` leaves the knot range.
+///
+/// A field-path joint curve is a cubic of tens of thousands of short spans, each within
+/// a hundred nanometres of its chord, so nearly every hull is tight and only the spans at a
+/// turn of the coordinate are searched: each span is read once, where the halving search
+/// reads every span its cells cover at every depth.
+fn hull_scan(
+    curve: &Curve,
+    iv: Extent1d,
+    axis: usize,
+    sign: f64,
+    tol: f64,
+    known: f64,
+) -> Option<HullScan> {
+    let Curve::Nurbs(n) = curve else {
+        return None;
+    };
+    let p = n.degree();
+    if p < 2 || n.is_rational() {
+        return None;
+    }
+    let (a, b) = (iv.min(), iv.max());
+    let (lo, hi) = n.knot_vector().ends();
+    if !(lo <= a && a < b && b <= hi) {
+        return None;
+    }
+    let knots = n.knots();
+    let points = n.points();
+    let value = |t: f64| {
+        let q = curve.point_over(Ivl::from(t));
+        signed(pick(q.x, q.y, q.z, axis), sign).hi
+    };
+    // The spans meeting `iv`, each as its piece of `iv` and its hull top.
+    let mut spans: Vec<(f64, f64, f64)> = Vec::new();
+    let mut floor = f64::NEG_INFINITY;
+    let first = knots.partition_point(|&k| k <= a).checked_sub(1)?;
+    for i in first..knots.len().saturating_sub(1) {
+        let (k0, k1) = (*knots.get(i)?, *knots.get(i + 1)?);
+        if k0 >= b {
+            break;
+        }
+        if k1 <= k0 {
+            continue;
+        }
+        let cps = points.get(i.checked_sub(p)?..=i)?;
+        let mut top = f64::NEG_INFINITY;
+        for q in cps {
+            top = top.max(sign * q.get(axis).copied()?);
+        }
+        let top = round_up(top);
+        if !top.is_finite() {
+            return None;
+        }
+        let (s0, s1) = (k0.max(a), k1.min(b));
+        if s1 < b {
+            let v = value(s1);
+            if !v.is_finite() {
+                return None;
+            }
+            floor = floor.max(v);
+        }
+        spans.push((s0, s1, top));
+    }
+    let known = known.max(floor);
+    let mut cap = f64::NEG_INFINITY;
+    let mut loose = Vec::new();
+    for &(s0, s1, top) in &spans {
+        if top - known <= tol {
+            cap = cap.max(top);
+        } else {
+            loose.push((s0, s1, 0));
+        }
+    }
+    Some(HullScan {
+        floor,
+        cap,
+        loose,
+        scanned: spans.len() as u64,
+    })
 }
 
 /// The closed form of one side's interior extreme on an analytic surface (research 74, BW12).

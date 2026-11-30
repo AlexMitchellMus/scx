@@ -10,6 +10,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::Surface;
 
 pub fn doc() -> Document {
     Document::default()
@@ -67,4 +68,44 @@ pub fn one_area(b: &Brep, f: FaceId) -> f64 {
 /// The check's class of the body, after the check reports no finding it counts as an error.
 pub fn class(b: &Brep) -> Class {
     with_cx(|cx| scx_check::check(b, cx, Scope::Import).unwrap().class)
+}
+
+/// `body` with face `f`'s surface (a plane, cylinder or other kind with a NURBS image) given
+/// as that image over exactly the box its edges' ends span, its pcurves fitted.
+pub fn with_nurbs_image(body: &Brep, f: FaceId) -> Brep {
+    with_nurbs_image_over(body, f, 0.0)
+}
+
+/// [`with_nurbs_image`] over that box widened by `pad` in each parameter (a trimmed patch).
+pub fn with_nurbs_image_over(body: &Brep, f: FaceId, pad: f64) -> Brep {
+    use scx_num::extent1d::Extent1d;
+    use scx_num::extent2d::Extent2d;
+    let face = body.face(f).unwrap();
+    let s = face.surface().clone();
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let uvs: Vec<_> = face
+        .uses()
+        .map(|u| {
+            s.invert(u.start().point(), None, None, &mut budget, &stop)
+                .unwrap()
+                .foot()
+                .at
+        })
+        .collect();
+    let over = Extent2d::from_intervals(
+        Extent1d::hull(uvs.iter().map(|q| q.x)).unwrap(),
+        Extent1d::hull(uvs.iter().map(|q| q.y)).unwrap(),
+    );
+    let over = if pad > 0.0 {
+        over.expanded(pad).unwrap()
+    } else {
+        over
+    };
+    let n = Surface::Nurbs(std::sync::Arc::new(s.to_nurbs(&over).unwrap()));
+    let doc = doc();
+    let mut d = body.edit();
+    d.face_mut(f).unwrap().surface = n;
+    d.write_pcurves_fitting(f, &doc, &mut budget, &stop)
+        .unwrap();
+    d.finish(&doc).map_err(|u| u.cause).unwrap().0
 }
