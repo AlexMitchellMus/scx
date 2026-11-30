@@ -746,3 +746,20 @@ was not needed.
 - Splitting span cells at the pcurve's knots, or a remainder in the spline's own degree there, is the
   next step.
 - The far case's `volume` and `area` estimates (Kronrod, about 7-8 s each) are a separate path.
+
+## GT84 as built (11-30)
+
+Main failed three tests whose expectations were stale improvements. No library code changed.
+
+- **Blend, found by probing.** At 5d00e42e (parent of LO14 merge cc2cdef9) both old tests pass; at cc2cdef9 both fail. LO14 (band closures for delete_faces) made `remove` succeed on a closed chain of turns and on a line-and-arc round.
+- **Blend, proof before changing the tests.** The removal passes the checker (`Class::Solid` at `Scope::Import`), its volume equals the unrounded body to 1e-9 against a closed form (block 1000; extrusion 4 (50 + 25 pi/4)), and its face count equals the unrounded body's.
+- **Ball corner kept.** The ball-corner chain (open, with a sphere) still refuses with Unsupported, so `not_yet` stays for it.
+- **Boolean, found by probing.** The cylinder-seam test with the two refusals dropped fails at 49dbe5f0, b5b3b61a (BO30) and 1a8448f2, and passes at f3efef4d (BO29, cone SSI branch certificates). BO29 made the two solid-cylinder cuts build ("turned 0" and "turned 1.5707963267948966").
+- **Boolean, proof.** The test's own check is the contract (Radial), one solid, and volume within 1e-8 of pi 50^2 40 less the ball inside radius 50. Both bodies pass it. The two roll's-end-edge refusals remain expected.
+
+**Tests changed** (on purpose; each old expectation was a refusal that no longer happens):
+- `scx-blend` `identify`: `the_four_top_rounds_of_a_block_are_one_closed_chain_of_turns` renamed `..._removed_back_to_the_block`; it now proves the removal.
+- `scx-blend` `identify`: `a_tangent_line_and_arc_round_is_one_chain_of_two` renamed `..._removed_back_to_the_extrusion`; same.
+- `scx-boolean` `ops_cases`: `a_ball_with_its_poles_on_a_cylinders_seam_is_cut` loses two expected refusals ("turned 0 Subtract: ssi_pair", "turned 1.5707963267948966 Subtract: ssi_pair"); the cases are proved by the test's own checks.
+
+**Added work:** none (tests only).
