@@ -81,7 +81,8 @@ fn steiner() -> (f64, f64) {
         let (s, c) = fmath::sin_cos((f64::from(i) + 0.5) * step);
         let z = H + R * s;
         side += R * z * step;
-        mean += (0.5 * z + 0.5 * fmath::acos(-s * fmath::sin(FRAC_PI_4)) * fmath::hypot(R, R * c)) * step;
+        mean += (0.5 * z + 0.5 * fmath::acos(-s * fmath::sin(FRAC_PI_4)) * fmath::hypot(R, R * c))
+            * step;
     }
     (
         PI * R * R * (1.0 + SQRT_2) + side,
