@@ -6768,3 +6768,36 @@ the cap at the vertex, now off truth; the run_on.rs test replaces it) and plan.r
 **Open.** The run-on that ends across two faces (the third step's upright and upright#r3:
 the earlier round and the top, Cuts/BL14h) and a run-on end where the rail runs out (`BL10`
 RunsOut) are refused by name; ladder_021's third step stays unsupported (its edge address).
+## OF10 as built (11-30)
+
+**Diagnosis.**
+- *The countersink cone moved out by 2.9 to 3.18.* The cone runs at 45 degrees from the well's rim (radius 4, z = 1.5) to the hole's (radius 2, z = 3.5). The surface step (`surface::cone`) carries the face's own radii along the normals and refuses `Part::Apex` when the least goes below zero: `2 - d cos 45` is negative from d = 2 sqrt 2 = 2.83, so 2.9 and up refused before any join ran. But the join does not carry the face's edges; the replacement makes them again where the moved cone meets its neighbours, and the hole's wall meets it at radius 2, at z = 3.5 - d sqrt 2, far from the new apex (z = 5.5 - d sqrt 2). The refusal was the surface step's, not the geometry's.
+- *The ball offset to its centre.* The sphere's radius reaches zero: `Faces(Face { Collapses { Radius } })`, a name for the face's surface, not for the result.
+
+**Built.**
+- `surface::Apex { Carried, Remade }` and `offset_with` (crate-private). `offset_over` and the public `offset_surface` keep `Carried` (a face offset alone still refuses past its apex). The join's `meet_surface` asks `Remade`: the cone is the closed form whatever the face's old radii, and `scx_local::replace_faces` already refuses any new vertex at or past the new apex (`ReplaceRefusal::ConePastApex`, the pin's #21188 check), so a face that truly reaches the apex is still refused by name.
+- `join::ball_reach`: when the face-by-face refusal is a radius collapse and the body is a ball (every face on one sphere within the intersection tolerance, solid on one side, every face asked at one distance `d <= -r`), `offset_faces` returns `OffsetError::Collapses { short: |d| - r }` (zero at the centre). `shell` then reads a wall of exactly the radius as a cavity of no volume and returns the ball, as it already does for a block whose walls just meet.
+
+**Decisions (proposed coordinator rulings).**
+1. *The apex check moves to the replacement for joined faces.* For: the replacement makes every vertex of the face again and checks each against the new cone's nappe, so a face reaching the apex is still refused, now with its true cause; a connected edge between two vertices on one nappe cannot cross the apex. No body that built before changes (the check only ever returned early). Against: a face with no vertex on an edge it gains at the apex (a ring) would escape the vertex check. Adversarial check: such a face had least radius 0 before, which the old check also let through (`least > 0`), so nothing is newly unguarded; the built cases match closed-form volume and area to 1e-9.
+2. *The ball at its centre is a named refusal, not a point body.* For: solids here are regularized sets (r-sets); the erosion of a ball by its radius is its centre, a set of no volume, whose regularization is empty. A point is not a solid: it has no face, so it cannot meet the body contract (the checker's `Solid`), and an acorn body is not a kind this kernel has. `Collapses { short: 0 }` is the existing name for exactly this (a block offset inward by half its least width), so a caller already handles it. Against: a point-degenerate body would carry the centre's location. Adversarial check: the centre is available from the input sphere; the pin also refuses (`Empty`). Beyond the radius the same name carries the overshoot.
+
+**Counts** (release; before = e77f2318).
+
+| | before | after |
+|---|---|---|
+| t_offset_replay scx | truth 59, refused-as-truth 14, refused 4, unsupported 11, differs 5, input 5 | truth 63, refused-as-truth 13, refused 0, unsupported 12, differs 5, input 5 |
+| bbench offset (built/refused/wrong) | 50/12/0 | 50/12/0 |
+| bbench shell | 51/0/0 | 51/0/0 |
+
+Rows moved (re-blessed): countersink-cone-moves-out-{2.9, 3, 3.1, 3.18} `refused:Faces.Face` → `truth`; ball-r10-offsets-in-10-to-its-centre `refused:Faces.Face` → `refused:Collapses`; countersink-cone-moves-out-3.5-past-the-wells-foot `refused:Faces.Face` → `unsupported:Unsupported.TopologyChanges`. That last row ranks lower (truth `refuse`, landing unsupported): its old refusal was the apex check, a wrong cause, since the hole's wall still meets the moved cone at radius 2. The true cause is that the moved cone's foot (z = 1.5 - 3.5 sqrt 2) passes below the block, so the well's wall vanishes: a change of topology, `Unsupported` because the extended offset exists (the block less a frustum of radii 8.5 - 3.5 sqrt 2 and 2 under the hole). Flagged for the coordinator.
+
+**Work on existing paths.** None on cases that built before: `Apex::Remade` only skips an early return that never fired on them, and `ball_reach` runs only on the error path (once per refused `offset_faces` call, O(faces)). bbench offset and shell result files are byte-identical before and after. Replay wall 30.1 s before, 26.6 s after (noise, shared host).
+
+**Tests.** `crates/scx-offset/tests/offset_apex.rs` (new): `a_countersinks_cone_moves_past_its_narrow_rims_apex` (d = 1, 2.9, 3, 3.1, 3.18: volume `V0 + 12 pi d sqrt 2` and area `4640 + 54 pi + 12 sqrt 2 pi - 4 sqrt 2 pi d` to 1e-9 relative, the checker's `Solid`, equal record bytes on a second run); `a_countersinks_cone_moved_past_the_wells_foot_is_refused`; `a_ball_offset_to_its_centre_leaves_no_solid` (`Collapses` short 0 at -10 and 2 at -12; -9 builds 4 pi / 3); `a_ball_shelled_by_its_radius_is_the_ball`. Changed on purpose: `offset_executive::a_sphere_past_its_radius_collapses_and_grows_past_its_seam` now expects `Collapses { short: 0.0 }` instead of the face's surface collapse (the decision above); it asserts a stricter name, nothing weakened. No test removed.
+
+**Checks.** fmt clean; `clippy -p scx-offset --all-targets -D warnings` clean; nextest offset_apex, offset_faces, offset_reshaped, offset_executive, offset_topology: 37 run, all pass after the executive test's update; `xtask lint`: "lint: passed"; t_offset_replay: "1 passed; 0 failed" (re-blessed).
+
+**Sources.** Requicha, "Representations for rigid solids" (ACM Computing Surveys 1980), on r-sets and regularization; Rossignac and Requicha, "Offsetting operations in solid modelling" (CAGD 1986), offsets as regularized erosions; the pin's offset executive and #21188 apex check (reference only).
+
+**Open.** The 3.5 row: build the vanishing well face (a topology-change event in the join) or give the row its closed-form truth. The ringed countersink rows still fail at input (the scx Boolean).
