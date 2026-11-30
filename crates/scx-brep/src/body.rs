@@ -15,6 +15,7 @@
 //! edit left alone and computes the rest (research 63 §6.14). The tree over them is one
 //! function of the faces' boxes, so a seeded build and a fresh one are the same.
 
+use core::any::Any;
 use core::fmt;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -36,6 +37,8 @@ pub(crate) struct BodyCells {
     /// What the first box read may take from the body this one was edited from; taken by
     /// that read.
     seed: Mutex<Option<Seed>>,
+    /// A proof a checker kept about this body ([`Brep::proof`](crate::Brep::proof)).
+    proof: OnceLock<Box<dyn Any + Send + Sync>>,
 }
 
 /// A base body's boxes, and the faces (sorted) whose box may differ in the new body: every
@@ -55,6 +58,7 @@ impl fmt::Debug for BodyCells {
             .field("boxes", &self.boxes.get().is_some())
             .field("content", &self.content.get().is_some())
             .field("seed", &self.seed.lock().is_ok_and(|s| s.is_some()))
+            .field("proof", &self.proof.get().is_some())
             .finish()
     }
 }
@@ -94,6 +98,11 @@ impl BodyCells {
     /// The content hash's cell.
     pub(crate) const fn content(&self) -> &OnceLock<u64> {
         &self.content
+    }
+
+    /// The proof's cell.
+    pub(crate) const fn proof(&self) -> &OnceLock<Box<dyn Any + Send + Sync>> {
+        &self.proof
     }
 
     /// Whether nothing is filled.
