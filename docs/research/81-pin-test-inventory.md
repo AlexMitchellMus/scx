@@ -17,6 +17,10 @@ root.
 | G | gap: the scx area is built and nothing found covers the test |
 | X | application code the switch leaves in place (app `geom`, the app half of `sketch`) |
 
+TV1 (11-30, research 83) splits C in `inventory.tsv` into **C-truth** (a test outside `scx-difftest`,
+a truth suite, a census or a doc proves it) and **C-pin** (only a difftest entry is cited). The
+counts below predate the split; 83 §1 has the split counts.
+
 ## 2. Method (MEASURED)
 
 1. **Scan.** Every `#[test]`, `#[test_case]` and `#[rstest]` in the pin's kernel crates
@@ -1855,7 +1859,120 @@ added work is the 68 hull passes.
   pass over the coefficients per evaluation (counted above).
 - *Same fixes not carried to `scx-boolean`.* Its face splitting and curve imprinting polish
   meets the same way (`Atom::polish`). Changing them touches difftest-compared crates and is
-  left open.
+  left open (carried by BO25, §12).
 
 **Inventory.** The 6 rows §10 left G (`prism.rs` arc-tangent, overlapping-lines and
 shared-end, in the kernel and ops copies) are now P. TP-make-a's G count goes from 44 to 38.
+
+## 12. BO25 as built (11-30)
+
+§11's two placement fixes, carried from `scx_planar::boolean` to `scx-boolean`'s face
+splitting (`split_faces`, where two tools' sections on a planar face have no closed form)
+and curve imprinting (`imprint_curves`). Both had placed every meet by `Atom::polish` alone,
+and both had the same failure: an end that lands a rounding off a curve or an edge once the
+part is turned cuts nothing. Branch `bo25`, 11-30.
+
+**API.** `scx_planar::Atom::settle(&self, q, at, zone) -> Point2` (polish, then §11's
+`to_end`) and `Atom::ends_on(&self, q, zone) -> Vec<Point2>` (the ends of either atom that
+`lies_on` the other). `boolean` keeps its private helpers; the two methods expose them so
+that the three callers place meets alike.
+
+**Decided counts (MEASURED, throwaway probes, not committed).** A 10 by 10 by 1 block
+turned every 5 degrees (72 turns per family), its top face cut, each answer judged by the
+regions' closed-form areas (to 1e-7, 1e-6 for `split_faces`) and `scx_check::contract`.
+
+| set | cases | correct before | correct after |
+|---|---:|---:|---:|
+| `imprint_curves`: segment ending on an edge | 72 | 39 (33 refused `Dangles`) | 72 |
+| `imprint_curves`: tee (segment ending on a line) | 72 | 29 (43 `Dangles`) | 72 |
+| `imprint_curves`: vee (two segments sharing an end) | 72 | 48 (24 `Dangles`) | 72 |
+| `imprint_curves`: circle touching a line, r 0.5 / 2 / 4 | 216 | 210 (6 Ok with the cuts lost) | 216 |
+| `imprint_curves`: circle touching a circle, outside / inside, 3 directions each | 432 | 236 (196 wrong, most Ok with a face uncut) | 0: all 432 refused `Touching` (244 would be right) |
+| `imprint_curves`: controls (circle touching an edge, at a corner; a diagonal) | 504 | 504 | 504 |
+| `split_faces`, two wall sheets: arc ending on a circle, 4 directions | 288 | 83 (arc dropped as stopping short) | 288 |
+| `split_faces`, two wall sheets: circles crossing, 3 directions | 216 | 183 (33 bodies failing the contract) | 216 |
+| `split_faces`, two wall sheets: circles touching, outside / inside, 3 directions each | 432 | 259 (the rest wrong or `Defect`) | 0: all 432 refused `Touching` (250 would be right) |
+| `split_faces`, two wall sheets: circles crossing on an edge | 72 | 70 (2 `PlanarUndecided`) | 70 |
+| total | 2,376 | 1,661 | 1,510, plus 864 refused `Touching` and 2 `PlanarUndecided` |
+
+After the branch no case in the table is answered wrong: each is right or a typed refusal.
+Before it, the lost cuts, the invalid bodies and most touching cases were wrong answers or
+`Defect`s, not refusals.
+
+**Fixes (MEASURED).**
+
+1. *Meets settled, ends cut* (`imprint_curves::meets`, `split_faces::planar_meets`). Each
+   meet goes through `settle` and each pair of atoms adds `ends_on`, as §11 places them. In
+   `imprint_curves` this decided every dangling case and the touching-line cases that came
+   back Ok with their cuts lost. In `split_faces` it decided the arc ending on a circle (283
+   of 288; the other 5 needed fix 2).
+2. *A whole turn with a seam point is the circle* (`split_faces::atoms`). A wall sheet's
+   section of a face is its whole circle with the sheet's seam vertex on it: ends `[k, k]`
+   over `[0, 2π]`. `atoms` passed it to `segment` as an arc unless it had no ends. Turned,
+   the arc's two ends came out an ulp apart, and the circle became one zero-length atom, so
+   every crossing with it was lost. That gave 33 invalid bodies (a face that `face_area`
+   cannot box) among the crossing circles, and the 5 arc cases. Any circle cut that spans a
+   whole turn is now `Segment::circle`, as `imprint_curves` already reads one.
+
+**Refused, Open: circles that touch** (both callers). Two circles tangent at
+a point not on an axis of the face (direction 17°) are wrong at most turns: Ok with one
+uncut face, `Defect(Build)`, or `Defect(Trace)`. The meet itself is placed: one point, on
+both circles to 1e-12, though 1.7e-6 along the tangent from the true touch. The cuts reach
+stage 5 correctly. Stage 5 loses them there, apparently by ordering the four edges at a
+vertex where all four leave in one direction. That is a tracing defect, not placement, and
+is left open. In `split_faces` fix 2 costs 16 touching-outside cases that had been right
+only because the lost atom hid the touch. Their counterpart in `imprint_curves`, where the
+circle was always read whole, is wrong the same way (23 of 72 right). So the after count is
+the true state of those cases. The 2 `PlanarUndecided` edge crossings are unchanged.
+
+3. *Touching circles refused* (coordinator's condition, 11-30). A wrong body must not come
+   back silently, and the contract check passes most of the wrong answers (an uncut face is
+   a valid body). So both callers now refuse two circle cuts that touch, where the touch
+   lies on both cuts' spans and inside the face's reach: `imprint_curves` with
+   `CutUnsupported::Touching([i, j])` before any meet is placed, `split_faces` with
+   `SplitUnsupported::Touching { tools, face }` in `crossed` for a planar face. The test is
+   closed form: centres `d` apart touch when `|d - (ra + rb)|` or `|d - |ra - rb||` is within
+   the zone (concentric circles are not a touch). It refuses the on-axis touches that
+   happened to be right too: in floating point the two cannot be told apart, and a refusal
+   that holds at some turns and not others is worse. **Open:** stage 5's tracing of four
+   edges leaving a vertex in one direction; when it is fixed, these refusals are removed and
+   the 432 + 432 cases become a regression test of areas.
+
+**Added work (MEASURED, throwaway counters).** Over the existing `imprint_curves`, `split`
+and `split_faces` tests and `scx-make`'s `sheet_blend` tests, the probes excluded:
+
+| count | before | after |
+|---|---:|---:|
+| `crossings` calls (imprint_curves tests / sheet_blend) | 71 / 56 | 71 / 56 |
+| `lies_on` tests (closed-form distance, no isolation) | 0 / 0 | 496 / 312 |
+| meets moved by `settle` | 0 | 0 |
+| `planar_meets` calls (existing `split`, `split_faces` tests: planes only) | 0 | 0 |
+| touch tests (JUDGED by reading, not counted) | 0 | one closed-form distance per pair of circle cuts, inside the existing pair loops; no isolation |
+
+Fix 2 adds atoms only where a whole circle had collapsed to one: those are the cases that
+were wrong. A whole circle with a seam point now costs what one without it already did.
+
+**Decisions (JUDGED).**
+
+- *Expose `settle` and `ends_on` on `Atom` rather than copy them.* For: one placement rule
+  for the three callers, and §11's proof of the zone bound covers all three. Against: two
+  more public methods on `Atom`, whose `boolean` was the only user.
+- *Read every whole turn as the circle.* For: the cut's two ends are one point, and the
+  crossing stage needs only the curve. The seam point is merged with any meet within `coin`
+  as before. Against: the touching-outside count drops by 16, because those cases had been
+  right only by losing the meet. Truth over pin: the crossing stage is now right, and the
+  tracing defect it exposes is recorded above.
+- *Tangent-circle tracing not chased here; refused instead.* It is stage 5 (`imprint`),
+  outside placement, and was as wrong in `imprint_curves` before this branch. Proposed as its
+  own task. For refusing every touch: no wrong body comes back, at any turn, and the refusal
+  names the two cuts. Against: about 494 cases (244 + 250) that were right are now refused,
+  including on-axis touches; and a touch within the zone that is really a near miss is
+  refused too. The alternative, relying on `scx_check::contract`, fails: most wrong answers
+  are valid bodies with a face left uncut.
+
+**Regression tests.** `scx-boolean/tests/imprint_curves.rs`
+`curves_ending_on_others_cut_them_at_any_turn` covers the edge, vee, tee and touching-line
+cases at every 5°. `scx-make/tests/split_by_sheets.rs` `an_arc_ending_on_a_circle_cuts_it_at_any_turn`
+(two directions) and `two_crossing_circles_cut_four_pieces_at_any_turn` cover `split_faces`.
+`touching_circles_are_not_answered_yet`, in both files, asserts the `Touching` refusal for
+touching outside and inside, in 3 directions, at every 5° (432 cases each).

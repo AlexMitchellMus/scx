@@ -187,7 +187,7 @@ count of cells filled, as reported by the test harness's own `FaceCell` wrappers
     starts the longest tests first. The longest tests are split into tests of their own so the
     pool can spread them (XT2, 11-28, section 8.2); the one that now sets the time is
     `scx-mass`'s `widths_fall_to_the_floor`, a single call that runs to its cell cap (about 60 s).
-  - **Tier 2, CI:** every crate's tests, the full difftest, every case at both worker counts, the
+  - **Tier 2, CI:** every crate's tests (the algebra laws in full; the gate runs a sample, 8.6), the full difftest, every case at both worker counts, the
     corpora, the work gate of section 7.
   - **Nightly:** property tests with thousands of cases from the same generators, random operation
     sequences, fuzzing, full audit of every certificate, coverage.
@@ -260,6 +260,85 @@ extra cold-build second: V1 1.7, V2 1.6, V3 2.7. V3 is the one built. It is also
 for incremental builds (less debug info to write and link) and leaves a target directory about
 40% the size. Against it: a debugger sees line numbers but not local variables; build a crate
 at `debug = true` locally when that is needed.
+
+### 8.4 Algebra laws split into parts (XT6, 11-30)
+
+Nine `scx-boolean` algebra laws are now modules of strided parts, each test sweeping every
+`parts`-th case of the law's list (`shards!` and `sweep_part` in `tests/algebra.rs`). Together
+the parts run the same cases, each case exactly once, with the same `KNOWN` skips. The part counts
+are commutativity of union 4, of intersection 5, inclusion-exclusion in volume 12, De Morgan 5,
+associativity of union 4, of intersection 9, distributivity 6, rigid motion 5 and determinism 2.
+Tests are named `<law>::part_<k>`. `.config/nextest.toml` starts the algebra binary at priority 80.
+
+Measured on the 32-core box, whole algebra binary, each run alone in its lane:
+
+| | tests | longest | 5th | 10th | over 60 s | user CPU s | wall s |
+|---|---|---|---|---|---|---|---|
+| before (15 tests) | 15 | 1013 | 787 | 162 | 11 | 14,714 | 1013 |
+| after, parts | 58 | 526 | 455 | 424 | 46 | 14,232 | 566 |
+| after, parts with `threads-required = 8` | 58 | 356 | | | | 10,796 | 1454 |
+
+**The 60 s goal cannot be met by splitting cases.** A case is one Boolean and its judging, on one
+thread. Over the 1,171 cases, 67 take more than 60 s and the longest takes 397 s
+(distributivity `cyl/sphere/cone`). Cases over 60 s hold 76% of the CPU, and cases over 10 s hold 97%. No
+split goes below the longest case. The suite's total, about 11,300 to 14,700 CPU s, also
+sets a floor of 350 to 460 s on 32 cores. Research 82's 150 to 200 s estimate summed wall times
+of tests that each run eight threads. Lower times need a cheaper case: the classifier on
+traced faces (8.3) or points judged in parallel inside a case.
+
+Reserving each part's eight threads keeps the runner from oversubscribing cores, but a part's few
+uneven cases leave most of those threads idle, and the binary's wall time rose to 1454 s. It is not set.
+
+### 8.5 Verified means a truth test, not the pin (ruled 11-30, TV1)
+
+Ruled by the owner 11-30; the measurements and task rows are in research 83.
+
+1. **The difftest stays as the edge-case net.** It keeps running alongside the truth tests,
+   because it reaches edge-case behaviours that are hard to capture or set up as explicit tests.
+   Every disagreement with the pin is investigated: the truth decides which side is right, and an
+   edge case it turns up becomes a truth test. Agreement with the pin is not evidence that scx is
+   right, and a difftest entry alone never closes a behaviour. Retiring it is a later decision,
+   not part of this rule.
+2. **A behaviour counts as verified only when a truth test checks it.** A truth test checks a
+   closed form, a higher-precision or exact reference, an invariant, a metamorphic relation or a
+   census. It builds and runs without the pin, in the scx crate or `scx-testkit`, never in
+   `scx-difftest`. It must not assert a number copied from the pin's output.
+3. **Truth oracles that live in the difftest move out.** `TruthDefect` judges, `pin_truths` and
+   `pin_geom_truths` count once they run in a native test (research 83, TV13). A `PinDefect`
+   entry counts only when its property check moves the same way.
+4. **Nothing may be C-pin at the switch.** In research 81's inventory, every C-pin row becomes
+   C-truth (a native truth test named and read), G, D or N before the switch. C-truth rows that
+   rest on a similarity guess are sorted (TV12) before they count.
+5. **New ports follow this from now on.** A port whose only check is a difftest entry is not done.
+
+
+### 8.6 The algebra sample (XT7, 11-30)
+
+The algebra laws take 9 to 10 minutes of wall time (8.4), so the pre-push gate runs a sample and CI
+runs the full sweep. `SCX_ALGEBRA_SAMPLE=1` (or `2`) in the environment of the algebra binary makes
+each law run its cheapest one (or two) cases of every shape family; unset, the sweep is the full
+one, case for case as before. The gate sets the variable; CI never does. Any other value panics,
+so a misspelt setting cannot quietly run the full sweep or nothing.
+
+- **Family.** A case's law, the leading word of its label where it has one (rigid motion and
+  determinism name the operation), and the set of solid kinds of its operands: box (boxA, boxB, boxC,
+  flush, abut), turned, quadric (cyl, sphere, sphereOnFace, cone) and torus, the NURBS-bound solid.
+  A label that names no pool pieces (the collar cases) is a family of its own.
+- **Choice.** `KNOWN` cases are removed first, so a family's representative is never a known
+  failure. The cheapest case of a family is the one whose operands have the lowest total rank
+  (box 0, turned 1, cyl 1, sphere 2, cone 3, torus 3; ranks from a one-off timing of an earlier
+  sample, in which cone, sphere and torus operands made the slowest cases), ties by list order.
+  The sample is chosen from the whole law, then dealt to the `part_k` tests in turn, so the parts
+  still partition it.
+- **Report.** Each coverage line ends `[SAMPLE n of the law's N cases]`.
+- **Measured (32-core box, binary alone).** 154 cases of the full sweep's 1,171 (pairs and triples
+  8 and 11 families a law; 24 for rigid motion and for determinism, which name three operations).
+  Wall 93 s (libtest 92.3 s), 746 s of case time, against 566 s wall and 14,232 CPU s for the full
+  sweep. The wall time is the longest case, `associativity-union cyl/sphere/cone` at 92 s, the only
+  case of its family; the next longest are 88, 88, 76, 74 and 72 s.
+- **What the sample misses.** Within a family one case runs, so a defect that only some operand
+  pairs of a family show (cone against sphere, say, where the family also holds cyl against sphere)
+  is for CI to find. All 17 laws and every family each law has are present.
 
 ### 8.1 Benchmarks (`scx-bench`)
 

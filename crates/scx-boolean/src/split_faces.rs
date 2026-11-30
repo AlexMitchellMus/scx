@@ -21,7 +21,9 @@
 //!    are one stretch (the same ends, and points along each on the other) are one cut,
 //!    made by every tool on it; sections that share only part of a stretch are refused
 //!    ([`SplitRefusal::ToolsOverlap`]); other crossings wait
-//!    ([`SplitUnsupported::Crossing`]).
+//!    ([`SplitUnsupported::Crossing`]); two circles touching on a planar face are not
+//!    answered either ([`SplitUnsupported::Touching`]): stage 5 does not yet trace them
+//!    reliably.
 //! 3. **What cuts nothing.** A section with an end inside the face that no other section
 //!    reaches (a tool that stops short) cuts nothing off and is dropped, until none is left.
 //!    When nothing is split and one was dropped, the call is refused
@@ -58,7 +60,7 @@ use crate::faceface::{FaceFace, Section, face_face};
 use crate::geom::{Operands, Side, face_foot};
 use crate::given::Given;
 use crate::imprint::{draft_defect, imprint as stage5};
-use crate::imprint_curves::{place, segment};
+use crate::imprint_curves::{place, segment, touch};
 use crate::imprint_op::finish_target;
 use crate::pairs::face_pairs;
 use crate::points::Point;
@@ -140,7 +142,8 @@ struct Cut {
 ///   cuts are the same stretch are not refused: they make one edge.
 /// - [`SplitUnsupported`] (as [`BooleanUnsupported::Split`]): a surface that is not a
 ///   plane, or two tools' cuts that may cross on a face where crossings are not computed
-///   yet (a curved face, or curves other than lines and circles).
+///   yet (a curved face, or curves other than lines and circles), or two tools' circles
+///   touching on a planar face ([`SplitUnsupported::Touching`]).
 /// - [`BooleanRefusal::OtherDocument`]: the body (operand 0) or tool `i`'s sheet (operand
 ///   `i + 1`) finished under another resolution.
 /// - As [`imprint`](crate::imprint) otherwise, an error of tool `i`'s stages naming it as
@@ -504,12 +507,15 @@ fn whole(c: &Cut) -> bool {
     c.ends.is_none() && c.t.length() >= FULL_TURN
 }
 
-/// The cut in the face's plane, as atoms; `None` where it is not a line or a circle.
+/// The cut in the face's plane, as atoms; `None` where it is not a line or a circle. A
+/// whole turn is the circle, a point on it or not: its two ends are one point, and as an
+/// arc between them, a rounding apart, it would be the hairline between.
 fn atoms(c: &Cut, k: usize, frame: &Frame) -> Option<Vec<Atom>> {
     if !matches!(c.curve, Curve::Line(_) | Curve::Circle(_)) {
         return None;
     }
-    let seg = segment(&c.curve, &c.t, whole(c), frame);
+    let round = matches!(c.curve, Curve::Circle(_)) && c.t.length() >= FULL_TURN;
+    let seg = segment(&c.curve, &c.t, round, frame);
     Some(Atom::split(seg, Which::A, k))
 }
 
@@ -568,6 +574,16 @@ fn crossed(
                 budget.charge(1)?;
                 let pair = [c.tool.min(d.tool), c.tool.max(d.tool)];
                 let overlap = || refused(SplitRefusal::ToolsOverlap { tools: pair, face });
+                if let (Some(_), Curve::Circle(a), Curve::Circle(b)) = (frame, &c.curve, &d.curve)
+                    && let Some(p) = touch(a, b, cx.doc.resolution().zone().mm())
+                    && on_cut(c, p, coin)
+                    && on_cut(d, p, coin)
+                {
+                    return Err(unsupported(SplitUnsupported::Touching {
+                        tools: pair,
+                        face,
+                    }));
+                }
                 let meet =
                     match closed(held, c, d, coin) {
                         Some(m) => m,
@@ -670,9 +686,10 @@ fn crossed(
     Ok(out)
 }
 
-/// Where `c` and `d` cross on a planar face by the planar crossings of their atoms: the
-/// points, or `Meet::Along` when they overlap; `None` off a planar face or for a curve with
-/// no atom.
+/// Where `c` and `d` cross on a planar face by the planar crossings of their atoms (each
+/// meet settled onto an atom end within the resolution, and each atom end within the
+/// resolution of the other cut): the points, or `Meet::Along` when they overlap; `None`
+/// off a planar face or for a curve with no atom.
 fn planar_meets(
     c: &Cut,
     i: usize,
@@ -704,7 +721,11 @@ fn planar_meets(
             if !found.overlaps.is_empty() {
                 return Ok(Some(Meet::Along));
             }
-            at.extend(found.meets.iter().map(|m| place(frame, p.polish(q, m.at))));
+            // As the planar Boolean places them (81 §11): a meet a rounding before an end is
+            // that end, and an end on the other cut a rounding short of it cuts it there.
+            let zone = res.zone().mm();
+            let meets = found.meets.iter().map(|m| p.settle(q, m.at, zone));
+            at.extend(meets.chain(p.ends_on(q, zone)).map(|pt| place(frame, pt)));
         }
     }
     Ok(Some(Meet::At(at)))

@@ -93,6 +93,8 @@
 //! - `ContainsPeriodicValue` moves a value within the tolerance of the top of the period
 //!   above the start down by the period, and keeps it where that lies in the interval,
 //!   instead of setting it to the start (WR-509, #1518; tangency-labs/smlib#46).
+//! - `Inversion` of a zero-length interval at its own point has no parameter (`None`):
+//!   upstream's `denom < |numer| * SM_EFF_ZERO` test let `0/0` through as NaN.
 //! - `SM_ASSERT*` debug checks and the error-log side effect of `SE(...)` are not
 //!   ported (they do not change results). The destructor's "undefined" sentinel has
 //!   no Rust counterpart (a dropped value cannot be used), nor has `AssertDefined`.
@@ -475,13 +477,14 @@ impl Extent1d {
     }
 
     /// The normalised parameter of `v` (inverse of [`Extent1d::evaluate`], not
-    /// clamped) (`Inversion`).
+    /// clamped) (`Inversion`); `None` for a zero-length interval, at its own point too
+    /// (upstream's `<` let `0/0` through there as NaN).
     #[must_use]
     pub fn inversion(&self, v: f64) -> Inversion {
         let contained = self.contains_value(v, 0.0);
         let numer = v - self.min;
         let denom = self.max - self.min;
-        let parameter = if denom < numer.abs() * EFF_ZERO {
+        let parameter = if denom <= numer.abs() * EFF_ZERO {
             None
         } else {
             Some(numer / denom)

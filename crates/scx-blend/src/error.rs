@@ -103,6 +103,31 @@ pub enum TraceError {
         /// The cause.
         cause: BlendError,
     },
+    /// A rail's support or the face across its boundary is a NURBS or procedural surface
+    /// (or its boundary curve has no inversion): where such a rail leaves its face is the
+    /// general intersector's, row `BL7n`, not built yet. Returned by [`crate::leaves`].
+    NeedsGeneral {
+        /// The face.
+        face: FaceId,
+    },
+    /// A rail ends on its face's boundary, but no boundary edge of the face is certified to
+    /// cross it there (no sign change of a neighbour's form across the exit, or none whose
+    /// crossing lies on its edge). Returned by [`crate::leaves`].
+    NoCrossing {
+        /// The traced edge.
+        edge: EdgeId,
+        /// The rail's face.
+        face: FaceId,
+    },
+    /// A rail grazes a boundary edge: the neighbour's form along the rail has a derivative
+    /// that is not proved away from zero over the exit, so the root is not certified.
+    /// Returned by [`crate::leaves`].
+    Grazing {
+        /// The traced edge.
+        edge: EdgeId,
+        /// The boundary edge.
+        boundary: EdgeId,
+    },
     /// The budget ran out.
     Exhausted(Exhausted),
     /// The caller stopped the trace.
@@ -129,7 +154,10 @@ impl TraceError {
             | Self::NoFoot { .. }
             | Self::RegionUnproved { .. }
             | Self::Station { .. }
-            | Self::Rail { .. } => ErrorKind::Unsupported,
+            | Self::Rail { .. }
+            | Self::NeedsGeneral { .. }
+            | Self::NoCrossing { .. }
+            | Self::Grazing { .. } => ErrorKind::Unsupported,
             Self::Exhausted(_) => ErrorKind::Exhausted,
             Self::Stopped => ErrorKind::Cancelled,
         }
@@ -155,6 +183,9 @@ impl TraceError {
             Self::Station { .. } => "trace_station",
             Self::Rail { .. } => "trace_rail",
             Self::Blend { .. } => "trace_blend",
+            Self::NeedsGeneral { .. } => "trace_needs_general",
+            Self::NoCrossing { .. } => "trace_no_crossing",
+            Self::Grazing { .. } => "trace_grazing",
             Self::Exhausted(_) => "trace_exhausted",
             Self::Stopped => "trace_stopped",
         }
@@ -194,6 +225,19 @@ impl fmt::Display for TraceError {
             Self::Station { edge, cause } => write!(f, "along edge {edge:?}: {cause}"),
             Self::Rail { edge, cause } => write!(f, "along edge {edge:?}: {cause}"),
             Self::Blend { cause } => write!(f, "{cause}"),
+            Self::NeedsGeneral { face } => write!(
+                f,
+                "face {face:?} or its boundary is NURBS or procedural: row BL7n's intersector"
+            ),
+            Self::NoCrossing { edge, face } => write!(
+                f,
+                "no boundary edge of face {face:?} is certified where the rail along edge \
+                 {edge:?} leaves it"
+            ),
+            Self::Grazing { edge, boundary } => write!(
+                f,
+                "the rail along edge {edge:?} grazes boundary edge {boundary:?}"
+            ),
             Self::Exhausted(e) => write!(f, "{e}"),
             Self::Stopped => write!(f, "the trace was stopped"),
         }
@@ -213,3 +257,108 @@ impl From<Stopped> for TraceError {
         Self::Stopped
     }
 }
+
+/// Why [`crate::plan`] gives no plan.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum PlanError {
+    /// Ask `ask` names no edge.
+    NoEdges {
+        /// The ask's index.
+        ask: usize,
+    },
+    /// An edge is asked twice.
+    Twice {
+        /// The edge.
+        edge: EdgeId,
+    },
+    /// A vertex id is not in the body.
+    NoVertex {
+        /// The vertex.
+        vertex: VertexId,
+    },
+    /// An asked edge's ball lies in the material on one of its faces and outside it on the
+    /// other: the edge has no convexity (a face bounds material on neither or both sides).
+    NoBend {
+        /// The edge.
+        edge: EdgeId,
+    },
+    /// An edge (asked, or at a corner) is not read: its sides or its run into another edge.
+    Read {
+        /// The edge.
+        edge: EdgeId,
+        /// Why.
+        cause: TraceError,
+    },
+    /// Ask `ask`'s chain is not formed, traced, or left.
+    Trace {
+        /// The ask's index.
+        ask: usize,
+        /// Why.
+        cause: TraceError,
+    },
+    /// The budget ran out.
+    Exhausted(Exhausted),
+    /// The caller stopped the plan.
+    Stopped,
+}
+
+impl PlanError {
+    /// Ask `ask`'s trace error, the budget's and the stop's as the plan's own.
+    pub(crate) const fn trace(ask: usize, cause: TraceError) -> Self {
+        match cause {
+            TraceError::Exhausted(e) => Self::Exhausted(e),
+            TraceError::Stopped => Self::Stopped,
+            cause => Self::Trace { ask, cause },
+        }
+    }
+
+    /// What kind of failure.
+    #[must_use]
+    pub const fn kind(&self) -> ErrorKind {
+        match self {
+            Self::NoEdges { .. }
+            | Self::Twice { .. }
+            | Self::NoVertex { .. }
+            | Self::NoBend { .. } => ErrorKind::Refused,
+            Self::Read { cause, .. } | Self::Trace { cause, .. } => cause.kind(),
+            Self::Exhausted(_) => ErrorKind::Exhausted,
+            Self::Stopped => ErrorKind::Cancelled,
+        }
+    }
+
+    /// A stable name.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::NoEdges { .. } => "plan_no_edges",
+            Self::Twice { .. } => "plan_twice",
+            Self::NoVertex { .. } => "plan_no_vertex",
+            Self::NoBend { .. } => "plan_no_bend",
+            Self::Read { .. } => "plan_read",
+            Self::Trace { .. } => "plan_trace",
+            Self::Exhausted(_) => "plan_exhausted",
+            Self::Stopped => "plan_stopped",
+        }
+    }
+}
+
+impl fmt::Display for PlanError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoEdges { ask } => write!(f, "ask {ask} names no edge"),
+            Self::Twice { edge } => write!(f, "edge {edge:?} is asked twice"),
+            Self::NoVertex { vertex } => write!(f, "vertex {vertex:?} is not in the body"),
+            Self::NoBend { edge } => write!(
+                f,
+                "edge {edge:?} is neither convex nor concave: a face bounds no material"
+            ),
+            Self::Read { edge, cause } => write!(f, "reading edge {edge:?}: {cause}"),
+            Self::Trace { ask, cause } => write!(f, "a chain of ask {ask}: {cause}"),
+            Self::Exhausted(e) => write!(f, "{e}"),
+            Self::Stopped => write!(f, "the plan was stopped"),
+        }
+    }
+}
+
+impl std::error::Error for PlanError {}

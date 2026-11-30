@@ -2092,3 +2092,251 @@ Open questions:
 1. The derivatives of `I` (1.1 ms, a quarter of the round) depend on the wedge only; a caller-owned table of them across calls would take it to zero. `to_nurbs` has no such argument yet.
 2. A Gⁿ section on a NURBS support (the feet's series over a knot span's polynomial in two variables) stays `NoSeries`.
 3. The 1e-9 floor could come down with a finer grid, at the price of fewer shared integrals.
+
+## BL7a as built (11-30)
+
+BL7a finds where each rail of a traced run leaves its face, on analytic supports and analytic faces across. It adds `scx-blend`'s `leave` module and builds on BL6's `trace`. NURBS and procedural supports or faces across are BL7n's: they are refused with a cause that names that row.
+
+**API** (all reads of `&Brep`):
+
+- `scx_blend::leaves(&Brep, &Run, &mut Budget, &Stop) -> Result<Vec<Leave>, TraceError>`. It gives one `Leave` per rail end that BL6 ended at `TraceEnd::Boundary`, in rail order and then start before end. A rail end at `Join` or `RunsOut` gives none.
+- Each `Leave` holds:
+  - `rail()`, `end()`;
+  - `t()`, the spine window that holds the one crossing;
+  - `point()`, the rail's certified point there, and `bound()`, its certified distance to the exact crossing;
+  - `edge()`, the boundary edge crossed; `at()` and `on_edge()`, the edge's nearest point; `gap()`, the distance to it;
+  - `onto()`, the face across (the face the section meets at the rail's end, and the one an overflow rolls onto);
+  - `vertex()`, the edge's end vertex where the crossing is within the bound of one.
+- `TraceError` gains three causes, all `Unsupported`:
+  - `NeedsGeneral { face }` (`trace_needs_general`): the support or the face across is NURBS or procedural, row BL7n's;
+  - `NoCrossing { edge, face }` (`trace_no_crossing`): no boundary edge is certified in the window;
+  - `Grazing { edge, boundary }` (`trace_grazing`): the rail is tangent to the surface across, so the root is not simple.
+- `scx-ssi`: `general::Implicit` is now public, with `of`, `shift` and `reach`, and two new reads over a box in space: `value` (the form `f_used`) and `grad` (its gradient, `Mᵀ ∇f0`). The private `gradient` reuses the same local-coordinate helpers and does the same arithmetic.
+- `scx-surface`: `Blend::rail_sweep(a, b, sub) -> Option<[RailSweep; 2]>` encloses each rail's `(u, v)` and their derivatives in `t` over a sub-window of a span. It is `rail_cells`' box (the Hermite middle, the sweep radius, `station::over_box`) followed by the feet's first two Taylor coefficients.
+
+**How a crossing is certified.** `g(t) = f_N(x_j(t))`, where `f_N` is the implicit form of the surface across a candidate edge and `x_j(t)` is rail `j`'s exact foot.
+
+1. **Candidates.** Every edge of the face's loops except the traced edge, seams and collapsed edges.
+2. **Window.** It starts from BL6's bracket. The inside end is widened back by the bracket's width, doubling up to 6 times, until some candidate's `g` has proved signs that differ at the two ends. The outside end widens outwards too, while a sign there is unproved (decision 5).
+3. **Root.** `g'(T)` is enclosed over the window from `rail_sweep` and `Patch::jet1` and `Implicit::grad`.
+   - While `0 ∈ g'(T)`, the window is halved by the sign at its middle, at most 24 times. If that fails, the cause is `Grazing`.
+   - Otherwise interval Newton `N(T) = m − g(m)/g'(T)` narrows `T`, at most 40 steps. Each `g(m)` is evaluated over the certified station's proved uv box at `m`, widened by `|∇f|·shift(reach)` so that it holds the exact surface's root too.
+4. **Boundary.** The point is inverted onto the edge's curve inside its interval. It is accepted when the foot is inside and `gap ≤ bound + accuracy`, or outside the interval but near an edge end. Otherwise the candidate's surface is crossed away from this edge, and the candidate is passed over.
+5. **First.** Of the accepted candidates, the first along the march is taken.
+
+**Decisions.** Each was decided by analysis followed by an adversarial pass.
+
+1. **`leaves` is its own function, not a field of `Trace`.**
+   - For: BL6's trace stays usable on a body that has NURBS faces next to its supports. Only callers that need `Leave` records (BL8a's plan, BL16's overflow) pay for them. The trace's signature and tests are unchanged.
+   - Against: 80 §3.6 sketches `Trace.leaves`, so `plan_overflow` must call `leaves` itself, and a caller could pair a run with the wrong body. That costs one call in the plan. The run comes from the same `&Brep`, and a wrong body fails as `NoCrossing` or `RegionUnproved`; it does not return a wrong point.
+2. **"Where the section meets neighbours" is the `Leave`'s `onto`.** At the root, the section's end lies on the face across, so the section meets that face there, and only there along this rail's end.
+   - For: this is the record BL16's overflow needs: which face, at which spine parameter, at which point. One record answers both halves of the row.
+   - Against: a section that cuts through a neighbour's interior while both rails stay on their faces (a ball wider than a groove's far wall) is not a rail leaving its face, so no `Leave` sees it. That is the blend surface against a face, the general intersection that BL9 and BL16 run. It is open question 1.
+3. **A crossing is certified by a proved sign change together with `0 ∉ g'(T)`.** Together they prove exactly one root in the window. Newton only narrows the window. It is never the proof.
+   - For: no tolerance enters the proof. It is the pin's interval rule (`fillet_intersector`'s clipped step that lands on the boundary) without its retry ladder. A second root in the window cannot pass, because `g'` would then have to vanish (the wr503 lesson, kept as a proof, not as a landing distance).
+   - Against: a rail that meets the neighbour tangentially (a fillet whose rail grazes a cylinder) is refused as `Grazing` and not solved. That is the right answer at this row. A double root needs the higher-order test that BL9 owns.
+4. **"Through `scx-ssi`" means `scx-ssi`'s implicit forms, not `scx_ssi::intersect`.** The plan's row says "through `scx-ssi`'s built analytic pairs".
+   - For: the question is where one curve (the rail) crosses a surface, not where two surfaces meet. Intersecting the blend's support with the neighbour, then matching that curve against the rail, would be a second root-find on top of the first, and it would need the blend surface, which is BL3's spline, not a pair. `Implicit` is the analytic kinds' form that `scx-ssi`'s field path already proves (`shift`, the 73 §4.5 bound), so the certified sign comes from the same proof.
+   - Against: `Implicit` was crate-private. Making it public widens `scx-ssi`'s API by one type and five methods. It is a read-only value type with no setters. The existing field path is unchanged (the shared helpers do the same arithmetic, and difftest `t_ssi` still passes).
+5. **The outside end of the window widens too, while a sign there is unproved.**
+   - Why: on a block edge, the end face is square to the spine, and the rail meets it exactly at the spine's end. BL6's outside parameter is then `-2.8e-17`, and the foot's proved box straddles the plane, so no candidate had a proved sign there. The first build refused the block and the arc profile as `NoCrossing`.
+   - For: the outside end is BL6's "proved off the face", which is a region test, not a sign of `f_N`. Moving out by the same doubling restores a proved sign. The certificate (decision 3) still decides the root.
+   - Against: station solves past the spine's end. The spine curves are analytic and evaluate there, and the reach is at most 64 times the bracket's width (6e-6 here).
+6. **Errors stay in `TraceError`; there is no new `LeaveError`.**
+   - For: a `leaves` failure is either a station or knot failure the trace already names (`Station`, `Rail`), or one of three new causes about the same run. Callers (BL8a) match one enum. The stable names follow the `trace_*` prefix.
+   - Against: `TraceError` grows to 21 variants, and a trace caller sees variants that `trace` never returns. The docs of each name the function that returns it.
+
+**Tests** (`scx-blend/tests/leave.rs`, 10; one in `scx-ssi`):
+- **plane:**
+  - `a_block_edge_leaves_onto_its_end_faces`: the cap rail leaves at `(0|10, 1, 10)` and the wall rail at `(0|10, 0, 9)`, with no vertex;
+  - `a_slanted_end_face_is_left_at_the_lean`: the cap rail leaves half a radius in.
+- **cylinder:**
+  - `an_arc_in_the_profile_is_a_cylinder_left_on_its_circle`: `x = 8 + √7`;
+  - `a_round_bar_is_left_on_its_cylinder`: a block cut by a bar, `(x − 5)² + 16 = 36`.
+- **cone:** `a_cone_is_left_where_its_radius_meets_the_rail`.
+- **sphere:** `a_sphere_is_left_on_the_nearer_root_at_each_end`. Each rail's line crosses the ball twice, and each end takes its own root.
+- **torus:** `a_torus_is_left_on_its_outer_tube`.
+- **cylinder support:** `a_cylinder_support_leaves_on_its_planes`, the rim of a bar through a block leaving on the walls `y = 0` and `x = 10`.
+- **no crossing:** `a_closed_rim_leaves_nowhere`.
+- **refusal:** `a_nurbs_face_across_is_row_bl7n`. The end face is rewritten as its NURBS image, and the refusal names that face and BL7n.
+- **What every closed form checks:**
+  - the point lies within its certified bound of the truth (each bound at most 1e-4; measured 1.5e-13 to 7.1e-13);
+  - the edge foot lies within the bound plus the edge accuracy;
+  - the window is at most 1e-6 wide;
+  - each rail leaves at both of its truths.
+- **`scx-ssi`:** `general::tests::field::the_value_and_gradient_over_a_box_hold_the_point_forms`.
+  - At a surface point of every kind (tilted, both senses), the value is a rounding off zero.
+  - Over a box about the point, the value holds every corner's value, and the gradient holds a central difference.
+
+**Added work.**
+
+- **For existing callers: none.**
+  - `trace` is unchanged.
+  - `rail_sweep` is new and reached only from `leaves`.
+  - `Implicit::gradient` (the field path) does the same operations through the shared helpers.
+- **The new work.** Counted with a throwaway test (not committed), one `leaves` call after one trace, release build, averaged over 200 runs. The trace's count is shown for scale. Budget units are those of `leaves`' docs: a station, knot or inversion is 1, a sweep is 2.
+
+| case (4 leaves each) | trace units | trace time | `leaves` units | `leaves` time | worst bound |
+|---|---|---|---|---|---|
+| block | 114 | 4.6 ms | 46 | 2.3 ms | 1.9e-13 |
+| slanted prism | 171 | 7.2 ms | 42 | 2.1 ms | 1.6e-13 |
+| bar (cylinder across) | 168 | 7.6 ms | 80 | 4.1 ms | 3.8e-13 |
+| cone across | 170 | 8.0 ms | 80 | 4.1 ms | 4.9e-13 |
+| sphere across | 116 | 5.3 ms | 80 | 4.1 ms | 3.3e-13 |
+| torus across | 176 | 350 ms | 140 | 37 ms | 7.1e-13 |
+
+  Each leave costs 10 to 35 units, mostly certified stations: Newton's steps, plus the window's widening when the inside end is only near the face. The torus's time per unit is its station solve, the same cost that makes its trace 350 ms. That is BL6's cost, not this row's.
+
+**Pin tests.**
+- **Ported (3 of 31 `fillet_intersector` rows, now P in 81's inventory):**
+  - `next_point_uses_the_step_size_step_solve_returns`: a clipped step lands exactly on the boundary. Ported as the block's leaves on the edge.
+  - `wr503_next_point_rejects_unclipped_short_step`: a landing on another root is refused. Ported as the sphere's nearer root at each end.
+  - `next_point_needs_a_crossing`: ported as the closed rim.
+- **Not ported (28 rows, still N):**
+  - the skin-bound and span-accuracy rows belong to the fillet surface's certification (BL3/BL3b and BL8b);
+  - the plumbing rows (construction, flags, solver delegation, flush lists) have no counterpart;
+  - `next_point_aliased_non_crossing_is_no_point` tests aliasing two point handles, which `&Run` reads cannot express.
+
+**Open questions.**
+1. A section that cuts a neighbour while both rails stay on their faces (decision 2) is not a `Leave`. BL9/BL16's blend-against-face intersection must cover it. Should BL8a's plan ask for it explicitly?
+2. BL6's `RunsOut` still carries no cause (BL6 Q1). `leaves` skips it. An undecided boundary that ran to the reach is not examined.
+3. A `Grazing` rail (a tangent crossing) is refused. A double-root test (`g = g' = 0` with `g''` signed) could certify it if BL8a's plan meets one in practice.
+
+Checks: fmt; clippy on `scx-blend`, `scx-ssi` and `scx-surface` (all targets, `-D warnings`), before and after the merge; scx-blend's tests, scx-ssi's field tests and scx-surface's blend tests; difftest `t_ssi` and `t_surface`.
+
+## BL21 as measured (11-30)
+
+BL21 re-ran the 31 G2 cases through SolidCraft with the current exporter, and the 25 `blend.*`
+goldens units with the upstream models in place. Both runs used side-channel counts on a copy of
+the pin; nothing from the runs is committed. The full results are in 76 §9.
+
+What BL9's Setback interface is designed against:
+
+- **11 corners reach `blend_setback_open`.** All have three edges. The default setback is 1.5 r,
+  and every hole has 9 edges.
+  - 4 have Round sections. `classify_setback` declines them, and the marked-setback path takes
+    them at order 1.
+  - 6 have Curvature sections and are the Setback of order 2 at creation.
+  - 1 declines and fails with 1001.
+- **The kernel's fill is never used.** It is discarded (`Corners::Open`), and the app's patch
+  refuses 5 of the 6 order-2 holes on curvature match.
+- **The app refuses the 4- and 5-edge apex corners before the kernel.** The default setback
+  does not reach there, so no N > 3 corner reaches the Setback from the G2 set.
+- **With the models, every goldens unit runs and passes.** One unit, `fillet_executive_p3`,
+  reaches four of 76 §4's paths:
+  - End Open, 14 vertices;
+  - the old N x N patches, 97 vertices;
+  - the declining classification, 95;
+  - a marked Setback, 1.
+
+  So BL9's routing of the N x N corners to the Setback re-blesses that unit.
+
+Decision (JUDGED): the runner should port `blend_setback_open` with BL18's corpus, not now.
+
+- **For:** the 11 entries make the Setback's demand visible at the gate.
+- **Against:** porting the call now builds a runner path ahead of BL9's redesign of it.
+
+## BL8a as built (11-30)
+
+BL8a is the plan: which asked edges form chains, each chain's trace and leaves, and typed events at each corner and each overflow, for the corner rows (BL9-BL15) and the overflow row (BL16) to settle. It adds `scx-blend`'s `plan` module, ported from `BL/fillet_executive/`'s chain selection and work order. It is a read of `&Brep` with no session state: the pin's executive builds `filleted_vertices` and overflow lists on a session object as it goes; here they are fields of the returned `Plan`.
+
+**API** (all reads of `&Brep`):
+
+- `scx_blend::plan(&Brep, &[BlendAsk], tolerance: Length, &mut Budget, &Stop) -> Result<Plan, PlanError>`.
+- `BlendAsk { edges, radius, section }`, 80 §4.5's ask with a constant circular-or-chord radius.
+- `Plan`: `chains() -> &[Planned]`, `corners() -> &[Corner]`, `corner(VertexId) -> Option<&Corner>`, `overflows() -> &[Overflow]`.
+- `Planned`: `chain()` (BL6's `Chain`, edges in path order), `ask()` (index into the asks), `bend()` (`Bend::{Convex, Concave}`), `trace() -> Option<&Trace>` (none when `Off`), `leaves() -> &[Vec<Leave>]` (one list per run).
+- `Corner`: `vertex()`, `kind()`, `blended()` (asked edges there), `others()` (the rest).
+- `CornerKind` (non-exhaustive), the plan's half of 80 §5.6:
+  - `End(EndKind::{OnEndFace, RunsOut, AtSmooth { edge }})`: one open blended edge;
+  - `Join(JoinKind::{Plain, Cliff, Unequal})`: a closed edge meeting itself, or two blended edges running on tangentially; `Cliff` when another edge there is sharp, `Unequal` when the two tangent edges are in different chains (different radius or section);
+  - `Turn`: two blended edges of the same bend meeting at an angle;
+  - `Mixed`: a convex and a concave blended edge;
+  - `Meet { bend }`: three or more, with the bend they share if any.
+- `Overflow` (non-exhaustive), BL16's input:
+  - `Leaves { chain, run, leave }`: a rail leaves onto a face that does not hold the vertex at that end of its edge;
+  - `Off { chain, edge, face }`: BL6's `StartsOutside`, the round wider than the face all across;
+  - `Unsettled { chain, run, cause }`: `leaves` gave `NoCrossing` or `Grazing`; that run's leaves are empty.
+- `PlanError` (non-exhaustive, `Copy`): `NoEdges { ask }`, `Twice { edge }`, `NoVertex`, `NoBend { edge }` (Refused); `Read { edge, cause }` and `Trace { ask, cause }` (the cause's kind); `Exhausted`, `Stopped`. Names `plan_*`.
+- `chain.rs` gains a crate-private `runs_on(body, a, b, v)` (does `a` continue tangentially into `b` at `v`), sharing `smooth_join`'s test.
+
+**How it plans.**
+1. Asked edges in first-appearance order; an edge asked twice is `Twice`. Each edge's bend is read from BL6's `sides` at its middle against the material side of each face (`(side == Front) == solid in front`): both faces agree convex or concave, or `NoBend` (a sheet). A smooth asked edge is `Read { cause: Smooth }`.
+2. Two open asked edges link at a vertex when they are the only asked edges there, have the same bend, radius and section, and `runs_on` holds.
+3. Chains: from the first unplaced edge walk back by links, then forward; a loop is rebuilt from its first edge. `Chain::new`, then `trace`, then `leaves` per run.
+4. Corners: each chain's vertices in path order, first appearance only, classified as above from the asked edges at the vertex.
+
+**Decisions.** Each was decided by analysis followed by an adversarial pass.
+
+1. **No propagation to unasked tangent edges.** The pin's executive asks the caller for propagated lists; here the plan blends exactly what was asked, and an unasked tangent continuation is an `End(AtSmooth { edge })`.
+   - For: the plan is a pure function of the asks; propagation is a UI policy (and BL18's corner work decides what a smooth end becomes).
+   - Against: a caller who wants tangent chains must expand the asks. A helper can be added without changing `plan`.
+2. **Links need equal radius and section, not the same ask.**
+   - For: two asks with the same size on tangent edges are one round; splitting them would make an `Unequal` join at a seam with nothing unequal.
+   - Against: a caller who asks twice on purpose gets one chain; `Planned::ask` names the first ask. Asks with different sizes stay apart and meet as `Join(Unequal)`.
+3. **Convexity from `sides` and material, not `scx-bodyq`'s `convex_at`.**
+   - For: `convex_at` gives `NoEnd(Closed)` on closed edges and is `Unsupported` on NURBS; `sides` is what the trace uses, so the plan and the trace cannot disagree on which side is which.
+   - Against: one point (the middle) decides a whole edge; an edge whose convexity changes along it gets one bend. That edge is BL13's (inflection) and is not planned specially here.
+4. **A closed edge never links to another**; it is its own chain and its vertex a `Join`.
+   - For: a closed edge's ends meet at its own vertex, so a second edge there cannot continue it.
+   - Against: none found that holds on a manifold body.
+5. **Overflow is "the face across does not hold the end vertex".**
+   - For: a rail that leaves across an end face at the edge's end is an ordinary end (the block); one that leaves earlier onto another face is the round outgrowing its face. The test is topological and exact.
+   - Against: a face that holds the vertex but is met far from it (a long curved end face) is not flagged. BL16 sees every `Leave` anyway.
+6. **`StartsOutside` is `Overflow::Off`, not an error.** BL6's note says the plan may split the edge; splitting is BL16's.
+   - For: the plan stays total over valid bodies; BL16 gets the edge and face.
+   - Against: the chain has no trace, so callers must handle `trace() == None`.
+7. **`leaves`' `NoCrossing` and `Grazing` are `Overflow::Unsettled`, not errors.**
+   - Why: the tangent line and arc. The wall rail of the line meets the smooth seam onto the tangent quarter cylinder, where `g(t) = (t − 10)²` has a double root, so `leaves` refuses it (BL7a Q3). With both edges asked, BL6 still ends the arc's wall rail at a `Boundary` on that seam rather than a `Join` (the rail starts on the seam), with the same refusal.
+   - For: the plan of a whole body should not fail on one run's undecided leave; the event names the run and the cause, and the run's leaves are empty, not guessed.
+   - Against: a caller that ignores `Unsettled` builds without that run's leaves. Every other `leaves` error still fails the plan.
+8. **`AtSmooth` is decided before `RunsOut`.** The pin checks run-out (degenerate) first.
+   - For: a tangent continuation is a fact of the body; BL6's `RunsOut` is a fact of the trace (here the cap rail of the line runs past the open end), so it said `RunsOut` where the round plainly meets a tangent edge.
+   - Against: a round that truly runs out of the part at a smooth vertex is now `AtSmooth`; the pin's run-out exclusion is open question 2.
+9. **Sheets refused (`NoBend`), so no `End(Open)`.**
+   - For: a lamina edge has material on one side only and no bend; the rows that blend sheets are not planned.
+   - Against: 80 §5.6 lists `Open`; it can be added to the non-exhaustive enum when sheets are.
+10. **No reordering of work.** The pin's order (overflowing chains last, corners by valence) is a build order. The plan keeps ask order and leaves the build order to BL16.
+    - For: deterministic and simple; the plan records the facts an order needs.
+    - Against: the build rows must sort; they have every field to do it.
+
+**Tests** (`scx-blend/tests/plan.rs`, 13; every expectation from the body's geometry):
+- `a_block_edge_is_one_chain_ending_on_its_end_faces`: one convex chain, two `End(OnEndFace)`, four leaves, no overflow.
+- `the_top_edges_of_a_block_are_four_chains_turning_at_four_corners`.
+- `three_block_edges_at_a_vertex_meet_there_convex`: `Meet { bend: Some(Convex) }`.
+- `a_tangent_line_and_arc_are_one_chain_in_path_order_whatever_the_ask_order`: one chain both ways, three corners, a `Plain` join at the joint, the arc run `Unsettled` (decision 7).
+- `a_line_asked_alone_ends_at_the_smooth_vertex_into_the_arc`: `AtSmooth { edge: arc }`.
+- `a_tangent_pair_asked_with_two_radii_is_two_chains_joining_unequally`.
+- `cylinder_rims_are_separate_closed_chains_joining_themselves`: two closed chains, each a `Join(Plain)` at its own vertex (the cylinder's seam is not a sharp edge), no leaves.
+- `a_cap_narrowing_below_the_radius_overflows_where_its_width_is_the_radius`: trapezoid cap `(0,0),(10,0),(10,1),(0,4)`, r = 2: one `Leaves` at `(20/3, 2, 5)`, where the cap's width is the radius.
+- `a_round_wider_than_its_wall_is_off_the_wall`: 1 mm plate, r = 2: `Off`.
+- `a_convex_and_a_concave_round_meet_mixed`: an L prism.
+- `no_asks_plan_nothing_and_bad_asks_are_named`, `a_smooth_edge_asked_is_refused_by_name`, `a_spent_budget_and_a_stop_are_the_plans_own`.
+
+No difftest: the pin exposes no comparable plan value.
+
+**Added work.**
+- **For existing callers: none.** `trace` and `leaves` are unchanged; `smooth_join` calls the shared `continues` with the same arithmetic.
+- **The new call**, throwaway test (not committed), release, 20 runs each, against the bare `Chain::new` + `trace` + `leaves` on the same chains:
+
+| case | plan units | plan time | bare units | bare time |
+|---|---|---|---|---|
+| block edge | 162 | 6.3 ms | 160 | 5.6 ms |
+| block top, 4 edges | 695 | 24.4 ms | 687 | 24.2 ms |
+| line + arc | 425 | 29.7 ms | 419 | 29.8 ms |
+| cylinder rims | 2056 | 184 ms | 2052 | 184 ms |
+| trapezoid | 216 | 7.6 ms | 214 | 7.6 ms |
+
+  The plan adds two `sides` reads per asked edge (one unit each) plus a `character` read of the other edges at each corner; time is within run noise except the single block edge (+0.7 ms).
+
+**Pin tests.**
+- **Ported (3, now P in 81's inventory):** `feature_executive.rs::fix_edge_chain_list_orders_a_shuffled_face_loop` (as the line and arc in either ask order; a tangent path, not a face loop), `fix_edge_chain_list_closed_edges_are_separate_chains` (the cylinder rims), `fix_edge_chain_list_empty` (no asks).
+- **Not ported:** the corner-creation and session overflow rows build geometry (BL9-BL16); the session-state rows have no counterpart in a pure read.
+
+**Open questions.**
+1. Knife edges at two blended edges: the pin gives no corner; here they are `Turn`. Should the plan detect them?
+2. `AtSmooth` lacks the pin's run-out-of-part exclusion (decision 8).
+3. BL6 ends the arc's wall rail at a `Boundary` on the smooth seam at a tangent joint, not a `Join` (decision 7). Should BL6 treat a rail that starts on a smooth edge into the neighbour run's face as joined?
+4. BL7a's double-root test (BL7a Q3) would settle the line-alone case.
+
+Checks: fmt; clippy on `scx-blend` (all targets, `-D warnings`), before and after the merge; `scx-blend`'s plan, trace and leave tests; `xtask lint`.
