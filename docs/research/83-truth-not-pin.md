@@ -139,6 +139,24 @@ Total: 400 C-pin rows across TV2 to TV11. TV2 to TV8 and TV13 can start now and 
 files. TV9 and TV11 start with an audit, since most of their behaviour may already be checked
 under generic names. TV12 is the large one and goes with each crate's TP task (81 §8).
 
+### 4a. Re-plan after TV12 (11-30, coordinator, for review)
+
+The rows of §4 were sized from the inventory's similarity guesses. Reading the tests showed those
+guesses rarely hold: TV2 kept 4 of 119, TV3 1 of 65, TV4 0 of 29, TV12 38 of 807. Most of what
+§4 counted as C-pin or C-truth was a gap (G): a pin behaviour no scx test checks yet. After
+TV2-TV4, TV6, TV12 and TV13 the inventory reads C-truth 166, C-pin 185, G 5,256, P 1,511.
+
+- **TV5, TV7-TV11 are withdrawn as sized.** Their C-pin rows were mostly reclassed G; the families
+  they named (tolerances, solvers, Bernstein, NURBS and conic curves, surfaces, the audits) are
+  now work for each crate's TP task, which ports the pin test as a truth test.
+- **TV14 (new, M):** read each of the 185 remaining C-pin rows (146 in the kernel source). Where
+  the difftest entry is the only check, write the truth test if it is small, or reclass G with
+  the TP task named. Same standard as TV12: "pin test read; <test> checks that behaviour".
+- **G rows go to the TP tasks.** A TP builder that ports a pin test writes it as a truth test
+  (02 §8.5), and moves the row to P; a G row found already ported under another name moves to P
+  with the citation.
+- **The difftest keeps running** as the edge-case net (owner, 11-30; 02 §8.5 rule 1).
+
 ## 5. The rule (draft for 02 section 8.5)
 
 See `docs/02-testing.md` 8.5. In short:
