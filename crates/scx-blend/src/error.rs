@@ -8,6 +8,8 @@ use scx_num::budget::{Exhausted, Stopped};
 use scx_num::error::ErrorKind;
 use scx_surface::blend::{BlendError, RailError, StationError};
 
+use crate::size::SizeError;
+
 /// Why [`crate::Chain::new`], [`crate::sides`] or [`crate::trace`] gives no answer.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
@@ -103,6 +105,13 @@ pub enum TraceError {
         /// The cause.
         cause: BlendError,
     },
+    /// The ask's size gives no definition at the edge (row BL17's sizes).
+    Size {
+        /// The edge.
+        edge: EdgeId,
+        /// The cause.
+        cause: SizeError,
+    },
     /// A rail's support or the face across its boundary is a NURBS or procedural surface
     /// (or its boundary curve has no inversion): where such a rail leaves its face is the
     /// general intersector's, row `BL7n`, not built yet. Returned by [`crate::leaves`].
@@ -148,7 +157,8 @@ impl TraceError {
             | Self::NotTwoFaces { .. }
             | Self::Smooth { .. }
             | Self::StartsOutside { .. }
-            | Self::Blend { .. } => ErrorKind::Refused,
+            | Self::Blend { .. }
+            | Self::Size { .. } => ErrorKind::Refused,
             Self::Osculating { .. }
             | Self::KnifeEdge { .. }
             | Self::NoFoot { .. }
@@ -183,6 +193,7 @@ impl TraceError {
             Self::Station { .. } => "trace_station",
             Self::Rail { .. } => "trace_rail",
             Self::Blend { .. } => "trace_blend",
+            Self::Size { .. } => "trace_size",
             Self::NeedsGeneral { .. } => "trace_needs_general",
             Self::NoCrossing { .. } => "trace_no_crossing",
             Self::Grazing { .. } => "trace_grazing",
@@ -225,6 +236,7 @@ impl fmt::Display for TraceError {
             Self::Station { edge, cause } => write!(f, "along edge {edge:?}: {cause}"),
             Self::Rail { edge, cause } => write!(f, "along edge {edge:?}: {cause}"),
             Self::Blend { cause } => write!(f, "{cause}"),
+            Self::Size { edge, cause } => write!(f, "at edge {edge:?}: {cause}"),
             Self::NeedsGeneral { face } => write!(
                 f,
                 "face {face:?} or its boundary is NURBS or procedural: row BL7n's intersector"

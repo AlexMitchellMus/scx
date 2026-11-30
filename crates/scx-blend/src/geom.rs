@@ -84,12 +84,12 @@ const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
 /// ends at each end of the run.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BlendFace {
-    edge: EdgeId,
-    surface: Surface,
-    exact: Option<ExactRound>,
-    proof: Option<NetProof>,
-    rails: [FaceRail; 2],
-    ends: [FaceEnd; 2],
+    pub(crate) edge: EdgeId,
+    pub(crate) surface: Surface,
+    pub(crate) exact: Option<ExactRound>,
+    pub(crate) proof: Option<NetProof>,
+    pub(crate) rails: [FaceRail; 2],
+    pub(crate) ends: [FaceEnd; 2],
 }
 
 impl BlendFace {
@@ -133,13 +133,13 @@ impl BlendFace {
 /// Where a blend face meets one support: the new boundary of both, by the spine parameter.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FaceRail {
-    face: FaceId,
-    curve: Curve,
-    over: Extent1d,
-    on_blend: Curve2,
-    on_support: Curve2,
-    closed_form: bool,
-    bound: Option<f64>,
+    pub(crate) face: FaceId,
+    pub(crate) curve: Curve,
+    pub(crate) over: Extent1d,
+    pub(crate) on_blend: Curve2,
+    pub(crate) on_support: Curve2,
+    pub(crate) closed_form: bool,
+    pub(crate) bound: Option<f64>,
 }
 
 impl FaceRail {
@@ -194,10 +194,10 @@ impl FaceRail {
 /// order of its parameter).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Rib {
-    curve: Curve,
-    over: Extent1d,
-    on_blend: Curve2,
-    on_face: Option<Curve2>,
+    pub(crate) curve: Curve,
+    pub(crate) over: Extent1d,
+    pub(crate) on_blend: Curve2,
+    pub(crate) on_face: Option<Curve2>,
 }
 
 impl Rib {
@@ -251,6 +251,17 @@ pub enum FaceEnd {
     Corner {
         /// The vertex.
         vertex: VertexId,
+    },
+    /// A corner solved by [`blend`](crate::blend) (row `BL9`): the round ends on one of the
+    /// corner's ribs, shared by every face at the corner that names the same `slot` (a
+    /// mitre's two rounds, or a round and the ball at a three-round corner).
+    Rounded {
+        /// The vertex.
+        vertex: VertexId,
+        /// Which of the corner's ribs.
+        slot: usize,
+        /// The rib.
+        rib: Rib,
     },
 }
 

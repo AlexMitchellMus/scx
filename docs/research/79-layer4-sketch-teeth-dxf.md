@@ -1973,3 +1973,295 @@ Measured (units are `Budget` charges, the 20-tooth involute pair of the tests, c
 The spline turning play (lines and arcs only, no branch and bound) is untouched: 1.2 to 1.8 ms (TE5: 0.9 to 1.8 ms; a run-to-run spread). Every `tests/pair.rs` and `tests/straight.rs` test passes unchanged; `tests/pair.rs` now asserts under 20,000 units at aim `1e-2`.
 
 Open. Pieces are still searched on the aim itself: a pair of curves that are not parallel but graze (the work is then the square root of the aim as for any second-order bound) is not measured.
+
+## 31. SK1 as built (11-30)
+
+The crate `scx-sketch` (layers.txt after `scx-planar`; it depends on `scx-num` only, since nothing in SK1 needs `scx-planar`). Rulings asked: §1.2 R1, the §1.3 rows marked SK1, the SK1 rows of §5 and §6.
+
+### 31.1 What exists
+
+- **`Grad<const N>`** `{ pub v: f64, pub d: [f64; N] }`, `Ring` and `Elem`. `constant`; `var::<I>` with `I >= N` a compile error (a `const` assertion; a `compile_fail` doctest); `seed(v, i)` and `seed_point(p, first)` return `SeedOutOfRange { index, width }` for a run-time index past the width. `v` is computed by exactly the `f64` operations (`fmath::sin_cos`, `sinh_cosh`, `atan2`, the `f64` root), so `Grad::v` is the `f64` residual bit for bit. Derivative rules are the exact ones, rounded once per operation: the quotient as `(a' - q b') / b` with `q` reused; `atan2` as `(x/h)/h y' - (y/h)/h x'` with `h = fmath::hypot(y, x)`, so no square underflows or overflows. There is no cut-off: where the derivative does not exist (root at 0, `atan2` at the origin, a length at the zero vector) every component is NaN and the residuals refuse the result.
+- **`Scalar: Elem`** (`f64`, `Ivl`, `Grad<N>`): `DERIVATIVES`, `bounds()` (a point's `(v, v)`, an interval's ends), `hypot3` (the `f64` length is naive inside `[2^-500, 2^500]` and scaled by `2^-+600` outside it; the `Ivl` length is a tight sum of squares; the `Grad` length takes the `f64` value with `d = sum (x_i/h) x_i'`), and `representable()`.
+- **Errors.** `Degenerate { CoincidentLinePoints, CollinearCirclePoints, ZeroVector, RunAlongNormal, PointOnCircleAxis }` and `ResidualError { Degenerate, Unrepresentable, AngleOutOfRange }`. Each has `Display` and `Error`.
+- **Residuals** (`scx_sketch::residual`), written once over `T: Scalar`, each returning `Result`:
+  - `unit`, `circumcenter` (the pin's formula), `circumradius`;
+  - `point_on_line -> [T; 3]` (`(p - a) x (d / |d|)`; the direction is made a unit first so the cross product does not underflow at `1e-300`);
+  - `point_on_circle -> [T; 2]` (height and radial error);
+  - `point_on_curve(p, &CurveOperands::{Line{a, b}, Circle{a, b, c}}) -> OnCurve::{Line([T; 3]), Circle([T; 2])}`;
+  - `plane_distance`, `plane_angle -> (angle, |run|)`;
+  - `plane_reversed -> Option<bool>`;
+  - `plane_angle_residual(start, end, normal, reversed, value, Weight) -> [T; 3]`;
+  - `Weight` (`new(len)`, `of_vector`, `mean`) is a plain `f64` that the caller computes once per iteration.
+- **Exact decisions on points.** These apply when the operands are points: every `f64` and `Grad` operand, and an `Ivl` operand with equal ends.
+  - Coincident line points: the values are equal.
+  - Collinear circle points: a float filter on the three cross components (Shewchuk's `ccwerrboundA`, floored at `FILTER_FLOOR`), then three `orient2d` projections that are all zero.
+  - Zero vector: an exact zero length.
+  - Reversal: the exact `dot_sign` of `(end - start) . n`.
+  - A run along the normal, under `DERIVATIVES` only: the exact `cross_is_zero`.
+
+  Ranges skip these decisions, and the enclosure stays sound (dividing by a range that holds zero gives the whole line). `scx-num::predicates` gains `dot_sign(a, b, v) -> Ordering` and `cross_is_zero(a, b, v) -> bool`, each a filter followed by an exact `Expansion` sum.
+- **Operands** (`scx_sketch::operand`):
+  - `plane_point`, `plane_normal` (`frame.z()`);
+  - `circle_points` and `arc_circle_points` (with `fmath` trig);
+  - `same_plane(a, b, Resolution, reach: Length)`, which tests `|(o_b - o_a) . n_a| + reach |n_a x n_b| <= zone`;
+  - `lift`, `lift_vec`, which replace the pin's `of`;
+  - the pin's `size` is `Scalar::hypot3`.
+- **`scx_sketch::arc`** re-exports SK2's arc arithmetic (§5.1).
+
+### 31.2 Decisions
+
+1. **A local `Scalar: Elem`, not bare `T: Elem`.**
+   - For: exact degeneracy decisions need a point's value (`bounds`), the residuals need a length that neither overflows nor underflows (`hypot3`), and the refusal of a NaN derivative needs `representable`. `Elem` stays as SK0 left it.
+   - Against: one more trait, which SK3a's solver must name.
+   - Adversarial check: could `Ranged` serve? No, because `Grad` has no range, and adding `bounds` to `Elem` would change `scx-num` for one consumer.
+   - Proposed ruling: keep it local. Move it to `scx-num` only if a second crate needs it.
+2. **No cut-off; an undefined derivative is NaN, refused as `Unrepresentable`.** Where a residual can reach such a point, it decides the point exactly first and gives a typed `Degenerate`.
+   - For: the pin's `1e-150`/`1e-300` floors gave a zero derivative at a radius of `5e-200`, where the true derivative is `1.2e199`. The tests check that value, `sqrt(1e-300)`, lengths at `2^-700`, `2^700` and `2^-1030`, and a quotient at `1e-150`.
+   - Against: a NaN inside a `Grad` that the caller does not pass through a residual is silent.
+   - Adversarial check: every public residual ends in `finish`, which checks `representable`. A bare `Grad` is the caller's own arithmetic, as with `f64`.
+   - Proposed ruling: accept.
+3. **`PointOnCircleAxis` is decided on the evaluated in-plane offset `w`, not exactly on the inputs.**
+   - For: exactness would need the circumcentre exactly (a rational with a degree-6 denominator), and only `w == 0` exactly makes the derivative undefined. A nonzero `w` has a finite, honest derivative.
+   - Against: a point a few ulps off the axis gives a huge but finite derivative, not a refusal.
+   - Adversarial check: the function is continuous there, and only its derivative blows up. The solver's step control, not this residual, owns that.
+   - Proposed ruling: accept, Open below.
+4. **`plane_reversed` is exact, with no `1e-9` band.** It returns `Option<bool>`: on points it is exactly `dot < 0`, and on ranges it is `None` when the sign is not decided.
+   - For: the run `(1, 4, -3)` against the normal `(0, 0.8, -0.6)` has the exact dot `-2^-52`, and it is reversed. The test asserts it.
+   - Against: a caller that relied on the band to call a near-square run "not reversed" now sees whichever sign is true.
+   - Adversarial check: the band lived next to `plane_angle_residual`'s two shapes, and the one shape below removes the reason for it.
+   - Proposed ruling: accept.
+5. **`plane_angle_residual` has one shape: `[r0, r1, r2]`.**
+   - At `value == FRAC_PI_2` exactly, it is `(unit(run) - n) w`, which has a derivative at the solution, where `angle - pi/2` does not.
+   - At every other value, it is `[(angle - value) w, 0, 0]`.
+   - Outside `[0, pi/2]`, it gives `AngleOutOfRange`.
+   - For: SK3a sees one width for every constraint.
+   - Against: the switch is on the bits of `value`. `90f64.to_radians()` is `FRAC_PI_2` (the test asserts this), but a value computed some other way may miss it by an ulp and take the first form.
+   - Proposed ruling: accept. Record the exact-bits contract in the doc comment (done).
+6. **`same_plane` takes the resolution and a reach** in place of the pin's `1e-6`/`1e-9`.
+   - For: §1.3 says "decided exactly or with the resolution as input". The test is the worst-case distance of a point within `reach` of `a`'s origin to the other plane.
+   - Against: the callers must now say how far the sketch reaches.
+   - Proposed ruling: accept.
+7. **`Weight` is a frozen `f64`, not a `T` (Q3).** A weight carried in `Grad` would put the derivative of the scaling into the Jacobian, which is the pin's moving objective.
+   - Proposed ruling: accept.
+8. **Circle residuals lose range past about `|coordinates| 1e+-70`**, because the circumcentre squares `n . n`, which is the fourth power of the coordinates. There the result is typed `Unrepresentable`, never wrong. Rescaling is SK3a's job (it owns the problem's units).
+   - Proposed ruling: accept, Open.
+
+### 31.3 Tests
+
+`tests/grad.rs` (6) and `tests/residual.rs` (10, the two ported pin tests among them), the `scx-num` predicate test, and two doctests. They cover:
+- derivative rules against closed forms at random points, and a chained composite;
+- line, circle and plane partials against their closed forms, also at the `1e6` offset (#10608; the derivatives are bitwise equal to those at the origin);
+- the circle's translation, rotation and homogeneity invariances;
+- zero residuals on constructed solutions;
+- `f64 == Grad.v` bit for bit, and `f64` inside the `Ivl` result, on points and boxes;
+- every `Degenerate` and its typed refusal, including a circle 1 ulp off collinear (it gives a circle), `unit` at `3e-300`, and `point_on_line` at `1e-300`;
+- the pin tests `eval/tests.rs:2063` and `:2094`, ported, with their exact equalities kept.
+
+No difftest group was added or run. The `scx-num` change only adds two functions; no compared path changes.
+
+### 31.4 Cost
+
+These are throwaway timers on an unloaded 20-core build host, release build, best of 5 over 4,096 random point sets × 200, in ns per evaluation. They were never committed.
+
+| | f64 | Grad | Grad / f64 | central difference (2N f64) / f64 |
+|---|---|---|---|---|
+| `point_on_circle`, N = 12 | 29.6 | 400 | 13.5 | 27.0 |
+| `point_on_line`, N = 9 | 4.5 to 5.3 | 136 to 181 | 26 to 40 | n/a |
+| collinear check (3 `orient2d`) alone | 14.2 | | | |
+| `cross_is_zero` | 2.7 | | | |
+
+- A full exact Jacobian row costs about half as much as central differences, which are inexact. The line's ratio is large only because its `f64` body is a handful of operations: seeding nine `[f64; 9]` values and copying them dominates.
+- A reciprocal-and-multiply quotient was tried and gained nothing (390 against 400 ns), so it was dropped.
+- Before the float filter, the collinear refusal took 19 of the circle's 26 ns. The filter skips it except near collinearity.
+
+### 31.5 Sources
+
+- The pin: `eval/constraint.rs` (the residual formulas and `Dual`), `eval/tests.rs` (the two ported tests), `O/constraint.rs` (operand helpers), and `plane_height` in geom.
+- Shewchuk 1997, "Adaptive Precision Floating-Point Arithmetic and Fast Robust Geometric Predicates" (the filter bounds).
+- Griewank and Walther, "Evaluating Derivatives" (the forward-mode rules).
+- The scaled Euclidean norm of Blue (1978) and LAPACK's `dnrm2`, as an idea only, not code.
+- No other kernel's code was read.
+
+### 31.6 Open
+
+- `PointOnCircleAxis` is decided on the evaluated offset (31.2.3).
+- The circle's range is about `1e+-70` (31.2.8).
+- The exact-bits contract of `FRAC_PI_2` (31.2.5).
+- `Ivl` operands with nonzero width never give `Degenerate`. A range whose box holds a degenerate configuration gives a whole or wide enclosure instead. This is sound, but SK3a's certificates must read wide as "not proved".
+
+## 32. TE9 as built (11-30)
+
+TE9 adds `scx_teeth::gear`: external and internal spur gears from the one `InvoluteRack`, and the mesh of a pinion with either kind of wheel in closed form. Sources: textbook gear geometry as general knowledge (the involute function, the working pressure angle from the tooth thicknesses, the contact ratio from the line of action, `z_min = 2/sin^2 a`, the trochoid condition for internal pairs, in the form found in Litvin's *Gear Geometry and Applied Theory* and the usual gear handbooks); none of these texts was opened for this work, and every formula is checked by a construction in the plane or by certified gaps, not by the texts. The pin was not used (it has no gear mesh).
+
+API.
+- `InvoluteRack::spur(module, teeth)`: the ISO 53 profile A rack (20°, addendum 1, dedendum 1.25, tip round 0.38).
+- `InvoluteRack::internal() -> Result<InternalGear, TeethError>`: the internal gear cut by the same rack. Its tooth is the rack's space: `pitch/2 + 2 x m tan a - thinning` on the pitch circle; tips an addendum (plus shift) inside it, roots a dedendum (less shift) outside it, the root fillet the rack's tip round. It is built as a `HubSpaces`/`HubForm` (the hub already is an internal involute outline), so `outline()` gives the same `Outline` and `Piece`s and `turn(k)` places it. A positive shift thickens the internal gear's teeth and moves its tips toward the axis (texts differ on this sign; it is stated in the module docs).
+- `Wheel::{External(&RackCut), Internal(&InternalGear)}` and `mesh(pinion, wheel, centre_distance) -> Result<GearMesh, TeethError>`: working pressure angle and pitch radii, backlash on the pitch circle and normal to the flanks, path of contact on the line of action, base pitch, contact ratio.
+- `tight_centre_distance(pinion, wheel)`: the centre distance with no backlash, from `inv a_w = (z1 c1 ± z2 c2 ∓ π)/(z2 ± z1)` (`c` half the tooth, or for an internal gear half the space, as an angle on the base circle) through `inv_inverse`, the involute function inverted to the nearest double by bisection on the bit pattern.
+- Refusals (`TeethRefusal`): `BasePitchesDiffer`, `InternalNotLarger`, `TeethJam`, `NoTightCentre`, `NoContact`, `InvoluteInterference { of }`, `TipReachesFillet { of }`, `TipReachesRoot { of }`, `TrochoidInterference`, with `Member::{Pinion, Wheel}`; `Quantity::CentreDistance`.
+
+Decisions.
+- One rack for both kinds (Q4). For: the internal gear's tooth is exactly the rack's space read inside out, so one set of numbers, one shift and one thinning describe both members; the hub outline already existed. Against: an internal gear "cut by the rack" is a fiction (it is shaped by a pinion cutter), so a real shaper-cut ring's root differs from this one's; the fillet here is the rack's tip round on the hub, stated as such.
+- `JAM_SLACK = 64 ε` relative to `R1 + R2`. A standard pair at exactly `m (z1 + z2)/2` computes a backlash of a few roundings below zero. For: refusing it as `TeethJam` would refuse the textbook pair; the slack only accepts pairs whose backlash is zero to rounding, and the backlash is then reported as 0. Against: a pair jammed by less than 64 ε is accepted as touching; the certified gap check (`Pair`) is the place to see it.
+- Order of checks: argument ranges, then the members (same rack, ring larger), then the working angle, jam, contact, involute interference and tip on fillet (pinion, then wheel), tip on root, and last, for internal pairs, the trochoid. For: each later check assumes what the earlier ones proved (a working angle exists, the path is real), so the first refusal is the cause and is named. Against: a pair failing two ways reports only the first.
+- Trochoid interference by the textbook closed form `(z1/z2) θ1 + inv a_w - inv a_a2 >= θ2`, with `θ` the half angles where the tip circles cross. For: a closed form costs nothing and the boundary it gives agrees with certified gaps through a cycle (tested: refused pairs' parts meet or overlap as placed, the first accepted pair runs clear). Against: it is a tip-corner check; a tip round or a cutter-made tip is not modelled, so near the boundary it may refuse a pair a rounded tip would clear.
+- An internal pair jams farther out, not nearer in. The backlash of an internal pair falls as the centre distance grows (`dj/da_w = -2 a tan^2 a_w`), the opposite of an external pair; nearer in it loses contact (`NoContact` below `rb2 - rb1`). Tested both ways.
+- Finding: ISO 53 profile A's form circle (where the tip round meets the straight flank) is exactly where a standard external mate's tip meets the involute, but an internal mate of addendum 1 reaches deeper, so every standard ISO internal pair is refused as `TipReachesFillet { of: Pinion }` or `InvoluteInterference { of: Pinion }`. This is the theory, not a defect: internal pairs in practice use a shorter ring addendum or a pinion with a smaller tip round. The tests run internal pairs with a pinion of tip round 0.1 and a ring of addendum 0.8, and assert the ISO refusals by name.
+
+Truths tested (`tests/gear.rs`, 9 tests): base radius `r cos a` for both kinds at 14.5° to 30°; contact ratio equal to a construction of the line of action cut by the tip discs in the plane, for external and internal pairs, shifted and thinned; the tight centre distance has zero backlash and is the textbook one; backlash equals the thinning on the pitch circle, and moving the centre by `da` changes the normal backlash by `2 da sin a` (sign reversed for internal); undercut exactly below `z_min = 2/sin^2 a` for a sharp rack at several angles, and below `2 (h - x)/sin^2 a` for the ISO rack with its tip round; accepted external and internal pairs placed as `Pair`s run clear through a cycle with the certified least gap equal to half the normal backlash per side to the aim; a pinion of 30 in a ring of 32 to 37 is refused by `TrochoidInterference` and the 32 pair's parts meet as placed, a ring of 38 is accepted and the 40 pair runs clear; every other refusal by name; `inv_inverse` within rounding of the true inverse.
+
+Work (new code only; throwaway timers, the optimized dev profile on the 24-core build machine, means over 200,000 calls): `mesh` is a closed form of a few trigonometric calls, 165 ns for an external pair and 289 ns for an internal one (the trochoid check); `internal()` 135 ns; `tight_centre_distance` 1.4 µs and `inv_inverse` 1.8 µs (at most 64 halvings on the bit pattern, each an `inv`). For scale, cutting a 40-tooth `RackCut` costs 15.5 µs. Existing paths are unchanged: the only edit outside the new module makes `HubForm::base` crate-visible, which adds no work.
+
+Open. Profile shift for internal pairs is given by the sign convention above; a ring made by a pinion cutter (its own trochoid root and tip) is not modelled. Helical gears are left to `scx-features` sweeps.
+
+## 33. SK3a as built (11-30)
+
+The 2-D solve core in `scx-sketch` (`system`, `solve`, and a private `chol`). It still depends on `scx-num` only: the plan's edge `sketch → algo` is not needed, because nothing in the solve uses `scx-algo`. Rulings asked: the SK3a rows of §5 and §6, and §31.6's last Open item.
+
+### 33.1 What exists
+
+- **`System`** holds variables (`var`, `fixed_var`, `point`, `fixed_point` give `Var` and `PointVar`) and constraints (`add(Constraint) -> Result<ConstraintId, SystemError>`). A fixed variable keeps its start value. `SystemError::{UnknownVar, BadDistance}` refuses a variable from another system and a negative or non-finite distance when the constraint is added, not during the solve.
+- **`Constraint`**: `Coincident`, `Distance`, `Horizontal`, `Vertical`, `PointOnLine` (SK1's `point_on_line`, its in-plane component) and `PointOnCircle` (SK1's `point_on_circle`, the radial error). Each constraint's rows are evaluated by one generic body over `Scalar`: in `f64` for the values, in `Grad<4|6|8>` for the exact Jacobian row (one forward pass per constraint, the width its variables need), and in `Ivl` for the certificate. A distance of 0 has the two rows of `Coincident`, because `|b - a|` has no derivative where the constraint is met.
+- **`solve(&System, start, Resolution, &mut Budget, &Stop) -> Result<Solved, SolveError>`**.
+  - `Solved { values, residual, bound: Option<Length>, components: Vec<Component> }`.
+  - `Component { first, constraints, unknowns, rows, path: Path::{Dense, Sparse}, fill, iterations, jacobians, trials, dropped, end: End::{Zero, Stationary} }` reports what each component cost.
+  - `SolveError`:
+    - `Start(StartError::{Length, NotFinite})`;
+    - `Degenerate { constraint, cause: ResidualError }`;
+    - `Inconsistent { best, residual, unmet: Vec<Unmet { constraint, residual }> }`;
+    - `Exhausted { best, residual, limit }`;
+    - `Cancelled`.
+
+    It implements `Display` and `Error`.
+- **Components.** Union-find runs over the free variables, and a union keeps the lower root. A component is numbered by its first constraint and solved in that order. Its columns follow variable order and its rows follow constraint order. A constraint on fixed variables only is checked but not solved. A free variable with no constraint keeps its start value.
+- **Factorisations** (`chol`).
+  - Dense: lower Cholesky of `JᵀJ + μI`, in place.
+  - Sparse: the structure is found once per component, by greedy minimum degree on the normal matrix's graph. The candidates sit in a `BTreeSet` of `(degree, index)`, so ties go to the lower index (deterministic). Each new `μ` then gets a left-looking numeric factorisation with permuted solves.
+  - A pivot that is not positive or not finite rejects the trial, and `μ` grows.
+
+### 33.2 Decisions
+
+1. **Levenberg's damping `μI`, not Marquardt's `μ diag(JᵀJ)`.**
+   - For:
+     - Every variable is a length and every residual is a length, so `J` has no units and `I` is the natural metric.
+     - Of the steps that fit equally, `μI` takes the shortest, so whatever the constraints leave free moves least. This is the pin's lesson, where a point held on a line slid along it under a scaled damping.
+     - A zero column (a variable whose rows were all dropped) makes no singular system.
+     - `μI` commutes with rotations, which the rigid-motion test needs.
+   - Against: Marquardt's scaling is invariant to per-variable units. Angle or parameter unknowns (SK3b) will need a per-variable scale `D`, and `μDᵀD` is the general form.
+   - Adversarial check: the triangle, lattice and circle cases converge in 5 to 16 steps without it (33.4).
+   - Proposed ruling: accept. Add `D` when a non-length unknown arrives.
+2. **`μ` update by the gain ratio (Madsen, Nielsen and Tingleff 2004 §3.2; Nielsen 1999), not the pin's fixed ÷3 / ×4.**
+   - The rule:
+     - `μ0 = τ trace(JᵀJ)/n`, with `τ = 1e-3`;
+     - `ρ = (F - F_new) / (½ hᵀ(μh - g))`;
+     - on acceptance, `μ ← μ max(⅓, 1 - (2ρ - 1)³)` and `ν ← 2`;
+     - on rejection, `μ ← μν` and `ν ← 2ν`;
+     - `μ` is floored at `ε/2 · trace`.
+   - For:
+     - The update is continuous in `ρ`, so `μ` does not oscillate between accept and reject the way fixed factors do.
+     - The doubling `ν` reaches a usable `μ` in log steps after repeated rejections.
+     - The trace, unlike the pin's or MNT's `max diag`, is invariant under rotation.
+   - Against: there is one more state variable (`ν`), and `ρ` is noise when the predicted decrease is at rounding level; a non-positive predicted decrease is taken as `ρ = 1`.
+   - Adversarial check: Nocedal and Wright (ch. 10.3) give the trust-region form (Moré's) as the alternative. It needs a secular-equation solve per step, about 2 to 3 factorisations, for a gain that matters only when the steps are far from Gauss-Newton. Sketch starts are usually close, so it was not taken.
+   - Proposed ruling: accept.
+3. **Acceptance: a strict decrease of `F = ½|r|²`, finite.** A trial at which a residual refuses (degenerate, or not representable) is rejected like a rise.
+   - For: `F` strictly decreases, so the solve terminates without any iteration cap. The pin's `MAX_ITERS = 500` is gone, and `Budget` owns the limit.
+   - Against: there is no `ρ > 0.25`-style acceptance threshold. The gain-ratio update makes a poor step shrink `μ` little, so a threshold adds nothing here.
+   - Proposed ruling: accept.
+4. **The end: `F == 0`, `g == 0`, or `|h| <= 2^-50 (|x| + s)`; no tolerance.** Here `s` is the component's size (its largest distance and its coordinate spread). The test runs on every computed step, so repeated rejections end too. The caller's `Resolution` then judges the result: every residual within the zone is `Solved`, and anything else is `Inconsistent`, with the unmet constraints in order.
+   - For:
+     - The pin's absolute `TOL = 1e-9` mixed "when to stop" with "is it solved", and it was wrong for a sketch of size `1e4` or `1e-3`.
+     - Here the iteration runs to rounding, and the resolution decides only the verdict.
+   - Against:
+     - An inconsistent system at a stationary point with a weak Hessian converges slowly. On 1-1-3 the stop comes within `1e-10` of the least-squares point, since the steps reach rounding before the point does.
+     - `Inconsistent` cannot tell a conflict from a local minimum. That is SK4's rank work, and the variant's doc says so.
+   - Proposed ruling: accept, Open below.
+5. **Normal equations with Cholesky, not QR.**
+   - For: they keep sparsity, and they cost half of QR's flops on dense tall systems.
+   - Against: they square the condition number. This affects only the step, not the residuals the verdict reads, and the damping bounds it.
+   - Proposed ruling: accept.
+6. **Dense or sparse by predicted work.**
+   - Dense below 96 unknowns.
+   - At 96 or more, the minimum-degree structure is built, and the sparse path is taken when 4 times its multiply-adds `Σ c_j²` is under the dense `n³/6`.
+   - For: the measured crossover on rigid lattices lies between 70 unknowns (dense 293 µs, sparse 339 µs) and 126 (dense 1,341 µs, sparse 837 µs).
+   - Against: one family of systems sets the threshold. A dense, fully coupled sketch of 100 unknowns builds a structure only to throw it away, which costs one symbolic pass, well under one dense factorisation.
+   - Proposed ruling: accept.
+7. **Budget and Stop.** One unit is charged per trial step (a factorisation plus a residual evaluation) before the step, and `Stop` is polled at every trial.
+   - For: the unit is the solve's dominant cost, and an exact count makes "this budget completes, one less does not" testable.
+   - Against: a trial on a 3,000-unknown sparse component costs about 10,000 times a trial on a triangle. `Budget` measures steps, not time.
+   - Proposed ruling: accept.
+8. **Derivative-only refusals drop the row for that iteration.**
+   - SK1's `Grad` refuses where the value exists but the derivative does not: a distance whose two points coincide, or a point on a circle's axis.
+   - Such a row contributes its value to `F` and a zero row to `J`, counted in `dropped`.
+   - An `f64` refusal at the start is `Degenerate { constraint, cause }`, checked for every constraint before any work.
+   - For: the point is not degenerate, only the linearisation is, and the other rows steer away (tested).
+   - Against: if every row of a component drops, `g = 0` and the solve ends `Stationary` where it started. The verdict then reads the residuals honestly.
+   - Proposed ruling: accept.
+9. **The certificate (§31.6's Open).** Each constraint is evaluated over `Ivl` at the returned values.
+   - `bound` is `Some(max |enclosure|)` only when that is within the zone.
+   - A refusing, non-finite or wider enclosure is `None`, "not proved". It is never `Degenerate`, and it never turns a solution into an error.
+   - Proposed ruling: accept.
+
+### 33.3 Tests
+
+`tests/solve.rs` (13) and two `chol` unit tests:
+- The 3-4-5 triangle from three distances and a horizontal: `B = (5, 0)`, `C = (3.2, ±2.4)` within `1e-12`, on the side of the start. It is certified, dense, 4 × 4.
+- A point on the circle through three fixed points, level with a fixed point: `(0.8, 0.6)`.
+- Rigid-motion invariance: rotating by 0.7 and translating the start moves the solution with it, within `1e-9`, and the centroid stays near the start (least motion).
+- The same 12 × 12 lattice solved twice gives the same bits and the same reports.
+- Distances 1, 1, 3:
+  - the result is `Inconsistent`, with all three rows in order and every residual `1/3 ± 1e-9`;
+  - `best` is collinear with `|AB| = |BC| = 4/3` (the closed-form least-squares point).
+- An unmet constraint on fixed points is `Inconsistent`.
+- Budget:
+  - exactly the solve's trial count completes with identical values;
+  - one unit less is `Exhausted` with the limit, the best values and their residual;
+  - zero units return the start.
+- A stop that is set gives `Cancelled`.
+- A point on the line through two coincident points gives `Degenerate { 1, CoincidentLinePoints }`. A wrong start length and a NaN start are typed.
+- A zero distance between coincident points still solves.
+- `SystemError` cases.
+- A 12 × 12 rigid lattice (286 unknowns) solves on the sparse path to the exact square lattice, within `1e-9`, and is certified.
+- Components are numbered and solved in constraint order.
+- `chol`: the sparse and dense solves agree within `1e-12` on a random SPD pattern, and an indefinite matrix is refused while a larger `μ` solves it.
+
+No difftest group was added. The pin's solver has no difftest entry, and its outputs are not truths for these cases.
+
+### 33.4 Cost
+
+These are throwaway timers on the main build box, release build, best of 20, never committed.
+- "Rigid" is an m × m lattice with every edge and both cell diagonals, start offsets up to 0.8 on a spacing of 10.
+- "Flex" is the same lattice without diagonals (underdetermined).
+
+| system | unknowns | rows | path (fill) | steps | Jacobians | trials | time |
+|---|---|---|---|---|---|---|---|
+| 3-4-5 triangle | 4 | 4 | dense (10) | 5 | 6 | 6 | 4.0 µs |
+| 1-1-3 inconsistent | 6 | 3 | dense | | | | 13.7 µs |
+| rigid 3 × 3 | 16 | 21 | dense (136) | 7 | 8 | 8 | 32 µs |
+| rigid 5 × 5 | 48 | 73 | dense (1,176) | 9 | 10 | 10 | 138 µs |
+| rigid 8 × 8 | 126 | 211 | sparse (1,889) | 10 | 11 | 11 | 850 µs (dense 1,341) |
+| rigid 12 × 12 | 286 | 507 | sparse (6,101) | 12 | 13 | 13 | 3.0 ms (dense 15.4) |
+| rigid 16 × 16 | 510 | 931 | sparse (13,737) | 13 | 14 | 14 | 8.0 ms (dense 101) |
+| rigid 40 × 40 | 3,198 | 6,163 | sparse (150,349) | 16 | 17 | 17 | 179 ms |
+| flex 16 × 16 | 510 | 481 | sparse (7,949) | 7 | 8 | 8 | 3.1 ms (dense 58) |
+| flex 30 × 30 | 1,798 | 1,741 | sparse (40,497) | 8 | 9 | 9 | 23.6 ms |
+
+- Steps grow by about one each time the lattice doubles, and every case converges quadratically once close.
+- On these systems no trial was rejected (trials = Jacobians) and no row dropped.
+
+### 33.5 Sources
+
+- Madsen, Nielsen and Tingleff, "Methods for Non-Linear Least Squares Problems" (2004), §3.2 (the damping update, the gain ratio and the stopping tests).
+- Nielsen, "Damping Parameter in Marquardt's Method" (1999).
+- Nocedal and Wright, "Numerical Optimization", ch. 10 (Levenberg-Marquardt as a trust region; normal equations against QR).
+- George and Liu, "Computer Solution of Large Sparse Positive Definite Systems" (minimum degree, left-looking Cholesky).
+- The pin's `sketch/src/solver.rs` and `sparse.rs`, as reference and lessons: the identity damping, union-find components and the minimum-degree tie rule. Its damping schedule, `TOL`, `MAX_ITERS` and dense fallback were not kept.
+- No other kernel's code was read.
+
+### 33.6 Open
+
+- No `rank` in `Solved`. Telling a conflict from a local minimum, and naming redundant rows, is SK4.
+- A per-variable scale `D` for non-length unknowns (33.2.1).
+- The slow final convergence on inconsistent systems (33.2.4). An inconsistent `best` is the least-squares point to about `1e-10` relative.
+- Rescaling of very large or small sketches for the circle's `1e±70` range (§31.6). The solve does not rescale yet.
+- More constraint kinds (angle, tangency, the plane residuals) arrive with SK3b and the features that need them.

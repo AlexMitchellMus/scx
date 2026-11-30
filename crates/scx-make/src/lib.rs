@@ -49,6 +49,7 @@ mod sheet;
 mod sheet_blend;
 mod sphere;
 mod sweep;
+mod sweep_solid;
 mod torus;
 
 pub use blend::{BlendError, BlendRefusal, Blended, EndOrder, SectionFrame, section_blend};
@@ -83,6 +84,9 @@ pub use sphere::{SphereFaces, sphere};
 pub use sweep::{
     LawFault, MAX_SKIN_STATIONS, MIN_SKIN_STATIONS, Needed, Orientation, PathFrame, Placement,
     Rail, RailFault, RailFit, Rails, Shape, SweepFaces, fractions, placements, sweep,
+};
+pub use sweep_solid::{
+    Motion, Route, SweepSolidError, SweepSolidRefusal, SweepSolidUnsupported, Swept, sweep_solid,
 };
 pub use torus::{TorusFaces, torus};
 

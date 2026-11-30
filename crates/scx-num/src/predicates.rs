@@ -33,7 +33,7 @@ use core::cmp::Ordering;
 use crate::eft::{fast_two_sum, two_prod, two_sum};
 use crate::expansion::Expansion as X;
 use crate::vector2d::Point2;
-use crate::vector3d::Point3;
+use crate::vector3d::{Point3, Vec3};
 
 /// Half the machine epsilon, `2^-53`.
 const EPS: f64 = f64::EPSILON / 2.0;
@@ -293,6 +293,66 @@ pub fn orient3d_exact(a: Point3, b: Point3, c: Point3, d: Point3) -> Ordering {
         .add(&bdz.mul(&cross(&cdx, &cdy, &adx, &ady)))
         .add(&cdz.mul(&cross(&adx, &ady, &bdx, &bdy)));
     sign(&det)
+}
+
+/// The sign of `(b - a) · v`: whether `b` lies ahead of `a` along `v` (`Greater`), behind it
+/// (`Less`) or on the plane through `a` normal to `v` (`Equal`, also when `v` is zero).
+/// Exact: a float filter first (its bound covers the rounding of the differences, the
+/// products and the sum, and is skipped below [`FILTER_FLOOR`] or past overflow), then the
+/// dot product in the crate's expansions.
+#[must_use]
+pub fn dot_sign(a: Point3, b: Point3, v: Vec3) -> Ordering {
+    let (dx, dy, dz) = (b.x - a.x, b.y - a.y, b.z - a.z);
+    let (px, py, pz) = (dx * v.x, dy * v.y, dz * v.z);
+    let dot = px + py + pz;
+    let permanent = px.abs() + py.abs() + pz.abs();
+    let bound = (4.0 + 32.0 * EPS) * EPS * permanent;
+    if permanent >= FILTER_FLOOR && permanent.is_finite() {
+        if dot > bound {
+            return Ordering::Greater;
+        }
+        if -dot > bound {
+            return Ordering::Less;
+        }
+    }
+    let term = |q: f64, p: f64, w: f64| X::difference(q, p).mul(&X::of(w));
+    sign(
+        &term(b.x, a.x, v.x)
+            .add(&term(b.y, a.y, v.y))
+            .add(&term(b.z, a.z, v.z)),
+    )
+}
+
+/// Whether `(b - a) × v` is exactly zero: `b - a` parallel to `v` (or either zero). Exact:
+/// a component whose float value clears its rounding bound proves `false` at once; the
+/// rest are decided in the crate's expansions.
+#[must_use]
+pub fn cross_is_zero(a: Point3, b: Point3, v: Vec3) -> bool {
+    let d = [b.x - a.x, b.y - a.y, b.z - a.z];
+    let w = [v.x, v.y, v.z];
+    let pairs = [(1_usize, 2_usize), (2, 0), (0, 1)];
+    for &(i, j) in &pairs {
+        let (Some(&di), Some(&dj), Some(&wi), Some(&wj)) = (d.get(i), d.get(j), w.get(i), w.get(j))
+        else {
+            continue;
+        };
+        let (p, q) = (di * wj, dj * wi);
+        let permanent = p.abs() + q.abs();
+        let bound = (3.0 + 24.0 * EPS) * EPS * permanent;
+        if permanent >= FILTER_FLOOR && permanent.is_finite() && (p - q).abs() > bound {
+            return false;
+        }
+    }
+    let (ad, bd) = ([a.x, a.y, a.z], [b.x, b.y, b.z]);
+    pairs.iter().all(|&(i, j)| {
+        let at = |s: &[f64; 3], k: usize| s.get(k).copied().unwrap_or(0.0);
+        let di = X::difference(at(&bd, i), at(&ad, i));
+        let dj = X::difference(at(&bd, j), at(&ad, j));
+        di.mul(&X::of(at(&w, j)))
+            .sub(&dj.mul(&X::of(at(&w, i))))
+            .sign()
+            == 0
+    })
 }
 
 fn sign(x: &X) -> Ordering {
@@ -770,5 +830,80 @@ mod tests {
             assert_eq!(orient3d(a, b, c, d), Ordering::Less);
             assert_eq!(orient3d(a, b, c, b), Ordering::Equal);
         }
+    }
+
+    /// The exact `(b - a) · v` and `(b - a) × v` of lattice points, in `i128` (units of
+    /// `2^-60`).
+    fn dot_cross_truth(a: [i64; 3], b: [i64; 3], v: [i64; 3]) -> (Ordering, bool) {
+        let d = [0, 1, 2].map(|i| i128::from(b[i]) - i128::from(a[i]));
+        let w = v.map(i128::from);
+        let dot = d[0] * w[0] + d[1] * w[1] + d[2] * w[2];
+        let cross = [
+            d[1] * w[2] - d[2] * w[1],
+            d[2] * w[0] - d[0] * w[2],
+            d[0] * w[1] - d[1] * w[0],
+        ];
+        (dot.cmp(&0), cross == [0; 3])
+    }
+
+    #[test]
+    fn dot_sign_and_cross_is_zero_are_exact_on_lattices_and_near_degeneracy() {
+        let mut rng = Rng::new(0xd07);
+        for round in 0..20_000 {
+            let (a, mut b, v) = (lattice(&mut rng), lattice(&mut rng), lattice(&mut rng));
+            if round % 3 == 1 {
+                // b - a square to v, then nudged by one lattice unit.
+                let (vx, vy) = (v[0] >> 20, v[1] >> 20);
+                b = [a[0] + vy, a[1] - vx, a[2] + (rng.next_u64() % 3) as i64 - 1];
+                let vv = [vx, vy, (rng.next_u64() % 3) as i64 - 1];
+                let (want, par) = dot_cross_truth(a, b, vv);
+                let vec = Vec3::new(vv[0] as f64, vv[1] as f64, vv[2] as f64);
+                assert_eq!(dot_sign(at(a), at(b), vec), want);
+                assert_eq!(cross_is_zero(at(a), at(b), vec), par);
+                continue;
+            }
+            if round % 3 == 2 {
+                // b - a parallel to v, then perhaps nudged.
+                let k = (rng.next_u64() % 7) as i64 - 3;
+                let small = v.map(|x| x >> 12);
+                let nudge = (rng.next_u64() % 2) as i64;
+                b = [
+                    a[0] + k * small[0] + nudge,
+                    a[1] + k * small[1],
+                    a[2] + k * small[2],
+                ];
+                let vec = Vec3::new(small[0] as f64, small[1] as f64, small[2] as f64);
+                let (want, par) = dot_cross_truth(a, b, small);
+                assert_eq!(dot_sign(at(a), at(b), vec), want);
+                assert_eq!(
+                    cross_is_zero(at(a), at(b), vec),
+                    par,
+                    "{a:?} {b:?} {small:?}"
+                );
+                continue;
+            }
+            let vec = Vec3::new(v[0] as f64, v[1] as f64, v[2] as f64);
+            let (want, par) = dot_cross_truth(a, b, v);
+            assert_eq!(dot_sign(at(a), at(b), vec), want);
+            assert_eq!(cross_is_zero(at(a), at(b), vec), par);
+        }
+        // Extreme exponents, where the float filter is skipped.
+        let tiny = q3(1e-300, -2e-300, 3e-300);
+        let o = q3(0.0, 0.0, 0.0);
+        assert_eq!(
+            dot_sign(o, tiny, Vec3::new(1e-300, 1e-300, 1e-300)),
+            Ordering::Greater
+        );
+        assert_eq!(
+            dot_sign(o, tiny, Vec3::new(2e-300, 1e-300, 0.0)),
+            Ordering::Equal
+        );
+        let fine = q3(1e-300, -2e-300, 4e-300);
+        assert!(cross_is_zero(o, fine, Vec3::new(-1e300, 2e300, -4e300)));
+        let off = f64::from_bits((-4e300_f64).to_bits() + 1);
+        assert!(!cross_is_zero(o, fine, Vec3::new(-1e300, 2e300, off)));
+        assert!(cross_is_zero(o, o, Vec3::new(1.0, 2.0, 3.0)));
+        assert!(cross_is_zero(o, tiny, Vec3::new(0.0, 0.0, 0.0)));
+        assert_eq!(dot_sign(o, o, Vec3::new(1.0, 2.0, 3.0)), Ordering::Equal);
     }
 }

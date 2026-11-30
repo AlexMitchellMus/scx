@@ -46,6 +46,7 @@ mod conic;
 mod curve;
 mod edit;
 mod error;
+mod extent;
 mod hull;
 mod invert;
 mod line;

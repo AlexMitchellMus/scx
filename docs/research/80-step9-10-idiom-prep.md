@@ -2529,3 +2529,300 @@ BL8c is the blend operation: `scx_blend::blend` plans the asked edges (BL8a), re
 3. `blend` builds one chain at a time in one draft. Chains that share a vertex (corners) are refused today; BL9 must decide whether a corner is built inside a chain's insertion or after all chains.
 
 Checks: fmt; clippy on `scx-blend` and `scx-brep` (all targets, `-D warnings`), before and after the merge; `scx-blend`'s insert tests (12/12); `xtask lint`; `t_slice7` difftest.
+
+## BL9 as built (11-30)
+
+Corner step 1 of `scx-blend` (`corner.rs`, with the insertion in `insert.rs`): a total `classify` routing every planned corner, the closed-form plane corners built, and the Setback interface's distances in closed form.
+
+**Routes** (`classify(body, plan, asks, corner, opts) -> CornerRoute`, an exhaustive match on `CornerKind` with no refusing arm):
+
+| plan's kind | route |
+|---|---|
+| `End(OnEndFace)` at a vertex of three edges | `Built(End(OnEndFace))`; more edges: `ViaSetback { Crowded }` |
+| `End(RunsOut \| AtSmooth)` | `Unsupported { row: "BL10" }` |
+| `Join(Plain)` | `Built(Join(Plain))` |
+| `Join(Unequal)` | `ViaSetback { UnequalSizes }` |
+| `Join(Cliff)` | `Unsupported { row: "BL12" }` |
+| `Turn` | `Built(Turn(Mitre))` when the closed form holds, else `ViaSetback` with why |
+| `Meet { bend: Some }`, 3 edges | `Built(Ball)` when the closed form holds, else `ViaSetback` with why |
+| `Meet { bend: Some }`, more edges | `ViaSetback { Setback, Crowded }` |
+| `Mixed`, `Meet { bend: None }` | `ViaSetback { MixedConvexity, fallback: ConcaveFirst { concave, convex } }` |
+
+The closed form's conditions are checked in this order, and the first that fails names the why: no asked setback at the corner (`AskedSetback`); equal sizes, to 1e-12 relative (`UnequalSizes`); every round a line edge between two planes (`NotPlanar`); one sharp edge for a turn, none for a ball (`Crowded`). `blend_with` refuses a `ViaSetback` corner as `InsertError::ViaSetback` (row `BL14d`, name `blend_via_setback`), and an `Unsupported` one as `InsertError::Corner` with its row. `blend` is `blend_with` with `BlendOptions::default()`.
+
+**Built corners.**
+- **Mitre.** Two equal cylinders whose axes meet at `M` meet on the plane through `M` with normal `normalize(u_a - u_b)` (`u` each axis toward the corner), in an ellipse centred at `M` with semi-axes `r / |u_a · n|` (in the plane's direction `j` of `u_a`) and `r`. Each rail is trimmed where it crosses the plane; the rib is the ellipse's short arc between the two rail ends, shared by both faces (`FaceEnd::Rounded`).
+- **Ball.** The centre `C` is the least-squares meeting point of the three axes, refused (`AxesApart`) when its gap passes the reach. Each round is trimmed at the plane through `C` normal to its axis; its rib is the circle of radius `r` about `C` there. The sphere of radius `r` about `C` is the fourth face, bounded by the three ribs end to start, its sides those of the round it meets compared by normal at a rib's middle. This is the zero-setback case of the vertex blend: the three section planes meet in one point and the hole closes on one sphere.
+- Both are solved after every chain's faces are read, and every face goes into one `Draft` (04, BL8c Q3). Each rail's pcurves are recomputed by `pcurve_of` after the trim (closed forms on planes and cylinders), and each rib's pcurves by `pcurve_of` on the cylinder and the sphere. Each corner solve charges one budget unit.
+
+**Setbacks** (`setbacks(body, plan, asks, corner, opts) -> Vec<EdgeSetback>`): for each round at a corner of line edges between planes, the rail lies `rail_i = r_i cot(φ/2)` into each face (`φ` the angle between the two faces' in-face perpendiculars; a sharp edge's rail is 0). On a face between round `i` and edge `j` at angle `θ`, `i`'s section clears `j`'s rail at `(rail_j + rail_i cos θ) / sin θ` along `i`; `least` is the largest over its two faces. `default = max(1.5 r, least + r/4)`; `chosen` is the asked override (`BlendOptions::setbacks`, per edge, at one vertex or all), refused below `least` as `SetbackError::TooShort`; `section` gives the two points on the faces where the round is cut, `v + d·chosen + rail·w`. Non-line edges and non-plane faces are `SetbackError::NotLine` and `NotPlanar` (`Unsupported`, for BL14d).
+
+**Decisions** (proposed coordinator rulings):
+1. **Route by name, refuse in the front.** `classify` never refuses; `blend_with` refuses what is not built. For: one place decides what builds what, and every corner's route is testable without a body edit; BL10, BL12 and BL14d replace a route's target without touching the match. Against: two enums (`CornerKind`, `CornerEvent`) say nearly the same thing. Adversarial check: could `CornerEvent` be `CornerKind`? No: `Turn` becomes `Turn(Mitre)` here and later other turns (unequal mitre, setback turn), and `Meet` splits into `Ball` and `Setback`, which the plan cannot read without radii and options.
+2. **The mitre and ball are built only for equal plane rounds on line edges.** For: these are exact closed forms (Várady and Rockwood 1997 treat the equal-radius ball as the degenerate setback vertex blend; Hoschek-Lasser's blending chapter the rolling ball's bisector intersection of equal cylinders), checked against closed-form volumes. Against: an equal torus-torus turn or a ball on curved supports also has an analytic answer in special cases. They go to the vertex blend until a closed form is shown; the conditions are named (`NotPlanar`), so they are findable.
+3. **Setbacks in closed form from the faces, with the default `max(1.5 r, least + r/4)`.** For: BL21 measured 1.5 r as the app's default at all 11 setback corners; the least guards the case 1.5 r does not clear (unequal radii: the small round's section must pass the large round's rail). Against: the pin's `blend_setback` reads its distances off traced rails; ours needs plane faces. Pin formulas were read as reference, the least was derived here.
+4. **Concave-first as a named fallback, not executed.** `Fallback::ConcaveFirst { concave, convex }` carries the order: the concave rounds first, the convex ones then run onto their faces. For: the vertex blend (BL14d) is the only consumer and executes it; naming it now fixes the interface. Against: nothing builds it yet, so a mixed corner is still refused.
+5. **An asked setback forces the vertex blend.** For: the user asked for a distance only a setback hole honours; a ball ignoring it would be wrong. Against: an asked setback equal to zero could mean "ball"; none can be asked below the least, which is positive, so the case does not arise.
+6. **No attribute store** (04): the corner's records are the route and `EdgeSetback`, returned as data.
+
+**Sources.** Várady and Rockwood, "Geometric construction for setback vertex blending" (Computer-Aided Design, 1997): the setback, the hole bounded by section curves and face curves, and the equal-radius ball as its degenerate case. Hoschek and Lasser, *Fundamentals of Computer Aided Geometric Design*, the blending chapter: rolling-ball corners and bisector intersections. springrep (permissive code only): nothing ported; its corner handling is not exact. The pin's fillet executive as reference: `blend_corner.rs` `exact_mitre_curve` (the ellipse frame: the same construction, re-derived here), `blend_setback.rs` default formulas (the 1.5 r default, matched against BL21), `fillet_classification` (nothing to port: its switch is `classify`'s match).
+
+**Tests** (`scx-blend/tests/corner.rs`, 9; every built body passes `scx_check::check` as a `Solid` and its contract, volumes to 1e-9 against closed forms):
+- `three_equal_rounds_at_a_block_corner_meet_on_a_sphere_octant` (r 0.5, 1, 2.5): `1000 - r³(1 - π/6) - 3(1 - π/4)r²(10 - r)`, 10 faces, one sphere of radius r about `(10 - r)³`.
+- `every_edge_of_a_block_rounds_to_eight_balls` (r 1.5): `1000 - 8r³(1 - π/6) - 12(1 - π/4)r²(10 - 2r)`, 26 faces, 8 spheres.
+- `a_turn_of_two_block_edges_is_a_mitre_on_the_bisector_plane` (r 0.5, 1, 3): `1000 - 2((1 - π/4)r²10 - r³(5/6 - π/4))`, one ellipse rib with both ends on `x = y`.
+- `a_mitre_at_a_120_degree_turn_on_a_prism` (r 0.5, 1): each round short by `(cot(α/2) + cot β) r³(5/6 - π/4)` at its ends.
+- `three_equal_rounds_at_a_prism_corner_meet_on_a_ball_equidistant_from_its_planes`: the plane-only corner of 120°, 90°, 90°; the sphere's centre r from all three planes.
+- `unequal_rounds_at_a_corner_go_to_the_vertex_blend_with_closed_form_setbacks` (r 1, 2, 3): route `ViaSetback { Ball, UnequalSizes }`; least 3, 3, 2 and default 3.25, 3.5, 4.5; x's section at `(6.75, 9, 10)` and `(6.75, 10, 9)`; `blend` refuses with row `BL14d`.
+- `an_asked_setback_is_honoured_and_one_under_the_least_refused`: an asked 2 is chosen and routes `AskedSetback`; 0.5 is `TooShort { least 1 }`; one asked at the edge's other vertex leaves the ball.
+- `every_corner_gets_a_route`: every corner of five ask sets on the block.
+- `a_mixed_corner_names_concave_first`: an L prism's inside edge and a top edge; the concave edge first.
+
+**Deliberately changed tests** (`tests/insert.rs`): `the_four_top_edges_of_a_block_turn_at_corners_row_bl9` proved the turn was refused; it is now `the_four_top_edges_of_a_block_turn_in_four_mitres` (volume `1000 - 4((1 - π/4)10 - 2(5/6 - π/4))`, 10 faces). `unequal_sizes_at_a_join_are_row_bl9` proved an unequal join was refused as `Corner`; it is now `unequal_sizes_at_a_join_go_to_the_vertex_blend` (`ViaSetback`, row `BL14d`). Both changes are on purpose: the behaviour they pinned is what this row replaces.
+
+**Added work.** A throwaway timer (not committed), 300 runs each in the test profile on the 10 mm block at r 1, against `plan` plus `faces` alone in the same process, on the branch base and on BL9:
+
+| case | base: plan + faces | base: blend | BL9: plan + faces | BL9: blend |
+|---|---|---|---|---|
+| one edge | 7.10 ms | 7.15 ms | 7.24 ms | 7.25 ms |
+| two parallel edges | 14.5 ms | 14.3 ms | 14.5 ms | 14.6 ms |
+| mitre (two edges) | 14.5 ms | refused | 14.5 ms | 14.7 ms |
+| ball (three edges) | 21.8 ms | refused | 22.0 ms | 22.0 ms |
+
+- **For existing callers:** none measurable. A blend without corners adds one `classify` per corner (a match and, for an end, a count of the vertex's edges) and the reach computed once instead of per chain.
+- **The new corners:** the mitre and ball solves add under 0.2 ms over plan and faces, within the noise of a loaded machine (load 7-28). The plan (BL8a's trace) dominates every case. A first pair of runs without the control showed BL9 up to 3x slower on one edge; with `plan` + `faces` timed in the same process as a control, the control moved with it (all 12 edges: 92 ms on the base, 152 ms on BL9 for the same unchanged code), so it was the machine's load.
+
+**Open.**
+1. Executing `Fallback::ConcaveFirst`, and the vertex blend's fill itself (BL14d) from `EdgeSetback`.
+2. Unequal mitres (a turn of two radii) and turns or balls on curved supports.
+3. BL21's holes have 9 edges at three-edge corners; `EdgeSetback` gives the N sections and their 2N ends on the faces. BL14d must say whether the other 3 are the trimmed sharp edges' pieces or rail stubs.
+4. `fillet_executive_p3`'s N x N corners re-bless when BL14d's runner path lands (BL21).
+
+## BL17 as built (11-30)
+
+A clean first sub-step of row BL17: chords and chamfers, and the chord width. `Size::Law`, Smooth and Conic sections in `blend` are Open below.
+
+**Built.**
+- `scx_blend::Size` (`Radius`, `ChordWidth`, `Chamfer`) and `scx_blend::Chamfer` (`Equal`, `Distances { first, second, along }`, `DistanceAngle { distance, angle, along }`). These are the ask's sizes, and `BlendAsk.size` is now this type (API change; the callers' literals become `Size::Radius(..)`). `Size::at_wedge` turns an ask's size into the definition's size at an edge, with typed `SizeError` causes (`size_not_positive`, `size_angle_out_of_range`, `size_no_wedge`, `size_angle_too_large`, `size_folds`, `size_not_along`, `size_chamfer_needs_chord`), surfaced as `TraceError::Size`.
+- `scx_surface::blend::Size::Offsets([Length; 2])` is a chord whose centre stands off support 1 by `r1` and support 2 by `r2`. The station solves it, `exact()` gives the plane between planes, `to_nurbs` nets it, and the record writes it under `SizeTag::Offsets = 2` (round-trip test). Any other section is refused (`BlendError::OffsetsNeedChord`), and so is `offset` (`NoIdentity`).
+- The formulas, with the wedge angle `a` between the supports: setbacks `d1 = (r2 + r1 cos a)/sin a` and `d2 = (r1 + r2 cos a)/sin a`, inverted to give the offsets. A distance and angle give `d2 = d sin θ / sin(a+θ)`, and need `a + θ < π`. An equal chamfer is a ball's chord of radius `d tan(a/2)`. A chord width `w` gives `d = w / (2 sin(a/2))`.
+- `blend` inserts `Section::Chord` with every size above. Corners whose edges are not all circular ball rounds route to `Unsupported { row: "BL17" }`. Conic and Smooth are still refused by name.
+
+**Decisions** (proposed rulings).
+1. *The definition keeps offsets, not setbacks.* For: the station's system stays the ball's with two radii; between planes this is exact and the setbacks hold all along; it adds one tag and needs no new solver. Against: on curved supports the setbacks drift as the wedge changes, whereas a chamfer of held setbacks is a different surface. Adversarial check: a user asks for a 2 mm chamfer on a cylinder rim and gets 2 mm at the middle only. This is acceptable for analytic supports at this step, because every blended edge's wedge is constant between planes and the cylinder rim's wedge is constant too. Edges with a varying wedge are Open (held setbacks).
+2. *The wedge is read once, at the edge's middle.* This matches the pin's `chamfer_side::wedge_at_middle`. For: it is cheap and exact wherever the wedge is constant. Against: a varying wedge would need the pin's certified `widest_wedge_bound` to prove the chamfer never folds. Open, together with decision 1.
+3. *Corners of chords and chamfers are `Unsupported` by row BL17.* For: no ball or mitre closed form exists for unequal offsets, and the refusal is honest. Against: an equal chord's mitre is the plane cut of the equal round's mitre, which could be built now. Left to BL15 (chamfer corners), which owns Mitre and Facet.
+4. *A rail's span is judged inside the Krawczyk uniqueness region, not the tight root* (bug fix, `scx-surface` rail and station). Unequal-offset chords on a 60° prism failed with a spurious `RailError::Branch`. The tight root K∩Y in a component that does not move can be narrower than a station's own proved box. Containment in Y, where the root is proved unique, is what soundness needs. For: it is sound and removes false branch refusals. Against: Y is wider, so a true branch switch inside Y would be missed. Adversarial check: Y holds exactly one root by the Krawczyk test, so two stations inside Y are on the same branch.
+
+**Work counts** (throwaway `eprintln!` counters, not committed; the scx-blend, scx-surface and scx-make blend, rail, fillet and sheet tests, 170 tests):
+
+| change | rail_span calls | Branch refusals | tests |
+|---|---|---|---|
+| root test (before) | 8016 | 1 | 169 pass, 1 fail |
+| region test (after) | 8017 | 0 | 170 pass |
+
+The one extra span is the prism test, which now finishes. Existing traces do the same work. `at_wedge` costs one call per traced edge: a handful of trigonometric calls, which cannot be measured against the trace.
+
+**Tests.** `crates/scx-blend/tests/size.rs` (7 tests): a ball's chord equals the equal chamfer of `r cot(a/2)`; two distances land on their faces and swap with the face named; a distance and an angle land where the triangle puts them, with the angle read back from the feet; a chord width gives equal setbacks; the fold, too-wide angle, off-edge face, non-chord and non-positive cases are refused by name; corners of chords are row BL17 and a conic is refused; the wedge conversion inverts the setbacks. `scx-surface` has 2 more blend tests (two offsets chamfer a wedge at the trigonometric setbacks; offsets refuse a round section). `scx-record` has 1 more (an offsets chamfer round-trips). No tests were removed or weakened.
+
+**Sources.** The pin: `blend/chamfer_side.rs` (wedge at the middle, the certified widest-wedge bound) and `fillet_custom_solver.rs` (the law trace, read for the Open part). The formulas are plane trigonometry (the two right triangles, and the law of sines). Hoschek-Lasser's blending chapter covers chords across a rolling ball's feet. The public chamfer definitions of Parasolid, ACIS and OCCT (two distances, or a distance and an angle, measured from a named face) set the ask's shape, from their docs only. The permissive kernels (truck, Fornjot) have no chamfer of this kind to compare against.
+
+**Difftest.** The pin's comparable function is `wedge_at_middle`, which reads a `&mut Brep` the difftest facade does not build here. Our wedge is internal to `trace`, so no entry was added. The `t_slice7` and `t_kraw` groups were rerun because the rail and station code changed.
+
+**Open.**
+1. `Size::Law` traced as in `fillet_custom_solver`, with a certified room bound.
+2. Smooth and Conic sections in `blend` on straight runs (BL2 and BL5 have the sections), and the test that a Smooth round on a straight run has contact order n+1.
+3. Held setbacks on edges whose wedge varies, using a certified widest-wedge bound for the fold check.
+4. Mitre and ball corners of chords and chamfers (BL15).
+5. `scx_blend::setbacks` still returns `SetbackError::NoSize` for an edge whose size is not a ball's radius.
+
+## BL16 as built (11-30)
+
+BL16 builds the blend overflow in its own module, `scx-blend/src/overflow.rs`. `blend_with` calls `plan_overflow` once after the corners are routed, and builds what it returns in the same `Draft` as every other round. There is no copy, no second pass, no `overflow_first` and no flag. Where a rail runs off its face, the round is built across. Shapes not built yet are refused by name before the draft is written; nothing is refused merely for overflowing.
+
+**API.**
+- `plan_overflow(body: &Brep, plan: &Plan, asks: &[BlendAsk], tol: f64, res: Resolution, budget, stop) -> Result<OverflowPlan, InsertError>`.
+  - It is a `&Brep` read and charges 1 per `Overflow::Off`.
+  - An overflow it cannot build is `InsertError::Unrolled { overflow: Box<Overflow>, why: RollWhy }`, with kind `Unsupported`, name `blend_unrolled` and row `BL16`.
+- `OverflowPlan::{rolls, roll(chain)}`. Each `Roll` exposes `chain`, `edge`, `off` (the face consumed), `onto` (the face across), `blend` (the definition kept) and `face` (the `BlendFace` built).
+- `RollWhy` is `#[non_exhaustive]`. Its variants are `Partway`, `Chain`, `NotPlane`, `NotLine`, `NotStrip`, `Crowded`, `NoCrossing`, `Blocked`, `Interacts`, `NotExact` and `Section`. `Section` covers BL17's chords, chamfers and chord widths, which do not roll yet.
+- The edits to `insert.rs` are small:
+  - `refuse_corners` stops refusing overflows.
+  - A rolled chain's faces come from its `Roll`.
+  - `Insert` clears the consumed strip first and sweeps its edges last.
+  - `replace_use` takes the sense of the face across.
+  - `reend` keys on the vertex it re-ends.
+  - `InsertError::Overflow` stays for `Unsettled` ends, which `refuse_ends` still refuses.
+
+**Construction.** The round keeps its definition: the same supports, size and circular section, continued past their edges. The face F_off that the rail leaves is consumed, and the face across F3 is trimmed (convex edge) or run on (concave edge) to where the round's cylinder crosses it.
+- The cylinder's axis is the ball's centre line: the lift `αn0 + βn1`, with `α = r(σ0 − gσ1)/(1−g²)`, `β = r(σ1 − gσ0)/(1−g²)` and `g = n0·n1`.
+- The crossing with plane 3 is the closed form `B ± w √(r² − h²)`, where `h = (A − q3)·n3`, `B = A − h n3` and `w = du × n3`. The root kept lies on the ball's arc between its feet, which means both arc coefficients are ≥ 0.
+- The rail ends are line ∩ end plane. The ribs are `analytic::intersect` of the cylinder with each end plane, as in `geom.rs`'s round cut.
+- `blend.exact()` must give a cylinder whose axis and radius match the construction, so `MadeFace::blend` is the definition the face is.
+- Built scope:
+  - an `Overflow::Off` chain of one line edge between planes;
+  - F_off is a four-edge strip `[E, s0, E2, s1]` with E2 along E;
+  - E's ends meet plane end faces at three-edge vertices.
+
+**Decisions** (proposed coordinator rulings):
+1. **One overflow behaviour: keep the section and trim the face across (the pin's cliff overflow, with its flag retired).**
+   - For:
+     - The round stays analytic and its definition stays the face's.
+     - Convex and concave are one topology.
+     - The crossing is a closed form with no marching.
+     - Vida, Martin and Várady's blending survey and Hoschek and Lasser's blending chapter treat the constant-section round continued across a neighbour as the base case. Parasolid's documentation describes overflow options that keep the cross-section as distinct from the roll along a cliff edge.
+   - Against: where the user wants the ball rolled along E2 (a smooth cliff-edge roll), the result has a sharp edge at the crossing instead. That needs a new definition (a pipe about E2) and is Open.
+2. **`plan_overflow(&Brep, &Plan, …)`, not 80 §6's `(&Trace, &Brep)`.**
+   - For: an `Off` chain has no trace (the rail starts outside), so a trace argument cannot carry it. The plan already holds both the `Leave` records and the `Off` overflows.
+   - Against: the signature differs from the plan text, and a caller could pass a plan from another body. The plan is built from the same `&Brep` inside `blend_with`, and every face id is re-read from the body and refused if absent.
+   - Adversarial check: could a `Leaves` overflow need the trace runs themselves? Yes, for `Partway`. Its runs are reachable through `plan.chains()` without changing the signature.
+3. **Refuse by named shape before writing, not by trying and rolling back.**
+   - For: the draft is never half-written. Each refusal says which face or edge blocks it.
+   - Against: the checks are conservative:
+     - a convex-quad clearance test (Cyrus-Beck clipping of every other line edge against the changed quads on F1, F3 and each end face);
+     - lies-on checks for each new end;
+     - `Interacts` when another chain touches the strip.
+
+     Some bodies a general trimmer would build are refused.
+   - Adversarial check: a refusal is never a wrong body. The 12 mm round on the 10 mm block, which overflows both faces, is refused as `Blocked`, not built wrongly.
+4. **A 12 mm round on a 10 mm cube is now `Unrolled { why: Blocked }`, not `Overflow`.**
+   - For: the round is planned and only the both-sides case is refused.
+   - Against: the error name changes, from `blend_overflow` to `blend_unrolled`. The row (BL16) and the kind (Unsupported) are unchanged.
+
+**Tests** (`tests/overflow.rs`, 4; every built body passes `scx_check::check` as a `Solid` and its contract, and volumes and areas match closed forms to 1e-9):
+- `a_round_wider_than_the_front_face_rolls_onto_the_bottom`: a 10×10×3 block with its top front edge rounded at r 4.
+  - Volume `300 − 10A`, where `A = 12 − (4π − √15/2 − 8 asin(1/4))`.
+  - Area `60 + 30 + 10(6 + √15) + 2(30 − A) + 40 acos(1/4)`.
+  - 6 faces and one cylinder face, whose definition is the cylinder of radius 4 about `(y, z) = (4, −1)`.
+  - The crossing vertices are at `y = 4 − √15` on the bottom.
+- `a_concave_round_taller_than_its_wall_runs_the_top_on`: a step whose 2 mm wall is under an r 4 round.
+  - Volume `340 + 4(8 − 8π/3 + 2√3)`.
+  - 8 faces.
+  - The top runs on to `x = 4 − √12`.
+- `a_round_too_wide_for_both_its_faces_is_refused_by_name`: `Unrolled { Off, Blocked }`, `blend_unrolled`, row BL16.
+- `a_rail_leaving_partway_is_refused_as_partway`: `Unrolled { Leaves, Partway }`.
+
+**Deliberately changed test** (`tests/insert.rs`): `a_round_too_wide_for_its_faces_overflows_row_bl16` proved that the 12 mm round was refused as `Overflow`. It is now `a_round_too_wide_for_both_its_faces_is_unrolled_row_bl16`, which asserts `Unrolled`, `blend_unrolled`, row BL16 and kind Unsupported. Nothing is weakened: the refusal now names its reason.
+
+**Added work.** I timed this with a throwaway timer that is not committed. Each case ran 5 × 300 times in the test profile on server-class hardware at load 15-29, and the table gives the best of the 5. Each run times `blend` against `plan` + `faces` (chain 0) in the same process, on the branch base (BL9) and on BL16:
+
+| case | base: plan + faces | base: blend | BL16: plan + faces | BL16: blend |
+|---|---|---|---|---|
+| 10 mm block, r 2 (no overflow) | 7.25 ms | 7.45 ms | 7.09 ms | 7.13 ms |
+| 10×10×3 block, r 2.9 (no overflow) | 7.24 ms | 9.31 ms* | 6.87 ms | 6.90 ms |
+| 10×10×3 block, r 4 (overflow) | 30 µs | refused, 30 µs | 29 µs | built, 67 µs |
+
+\* This run hit a load spike (load 29). Its own control is 7.24 ms.
+
+- **For existing callers:** none measurable. With no overflow, the added work is a scan of `plan.overflows()` (empty), plus the `removes`/`replaced` lookups and `clear`/`sweep` over an empty roll list. The gap between `blend` and its control stays within 0.05-0.2 ms on both sides.
+- **The overflow itself:** the roll costs about 38 µs over the plan: the closed forms, the clearance checks, two end-plane cuts and the draft edits. A rolled `Off` chain has no trace, so its whole blend takes 67 µs, against about 7 ms for an ordinary round.
+
+**Sources.**
+- Vida, Martin and Várady, "A survey of blending methods that use parametric surfaces" (Computer-Aided Design 26(5), 1994).
+- Hoschek and Lasser, *Fundamentals of Computer Aided Geometric Design*, the blending chapter.
+- Parasolid's public documentation on blend overflow.
+- The pin's `overflow` and `cliff_overflow` modules, as reference and as the record of lessons.
+
+No pin numbers are used as expectations.
+
+**Open.**
+1. `Overflow::Leaves`, where a rail leaves partway (`RollWhy::Partway`). The face across must be cut at the leave point, and the round split into a kept piece and a rolled piece.
+2. `Unsettled` ends still refused by `refuse_ends` (`InsertError::Overflow`).
+3. Both rails off (`Blocked`), chains of several edges (`Chain`), curved strips and curved supports. The NURBS cases follow BL7n.
+6. Overflow of BL17's chords, chamfers and chord widths (`RollWhy::Section`). The crossing is a plane, not a cylinder, so the construction carries over.
+4. The cliff-edge roll along E2 (a pipe about the far edge), as a user option. It needs a new definition and a row.
+5. Overflow at a corner (an `Off` chain meeting another round) is refused as `Interacts`. BL12 and BL15 take it.
+## OF2 brep half as built (11-30)
+
+Row OF2's face step, crate `scx-offset` (the surface half, `Surface::offset`, merged earlier). Each asked face's surface is offset by its own distance, by kind; edges, neighbours and joins are left to OF3a.
+
+**API.**
+- `offset_surfaces(body: &Brep, asks: &[(FaceId, Length)], aim, &mut Budget, &Stop) -> Result<Vec<FaceOffset>, OffsetFacesError>`: one `FaceOffset { face, distance, along, offset }` per ask, in order.
+- `offset_surface(&Surface, Length, over: Option<Extent2d>, aim, &mut Budget, &Stop) -> Result<SurfaceOffset, OffsetSurfaceError>`: the same step for one surface, `over` its box in uv.
+- `SurfaceOffset { surface, map: UvMap, route: Route }`: `map` takes the source's uv to the offset's, so a source pcurve is an offset pcurve under it. `Route` is `Unmoved | Closed | Identity | Defined`.
+- `OffsetSurfaceError { NotFinite, Collapses { part: Part, radius, at }, Spindle, NoBox, Stopped, Surface(OffsetError) }`. `Part` is `Radius | Tube | Apex | Round | Fold { at }`. `radius` is the size the offset would have and `at` the signed distance where it reaches zero.
+- `OffsetFacesError { NoFace, Repeated, Interior, Face { face, cause }, Stopped }`. Every error has `kind()` and `name()`.
+- `scx_surface::UvMap::shifting(du, dv)`: a new public constructor, used for a re-placed cone.
+
+**Routes.**
+
+| surface | offset | route |
+|---|---|---|
+| any, by zero | itself, no budget | `Unmoved` |
+| plane, cylinder, sphere, torus | OF2a's closed form | `Closed` |
+| cone | OF2a's closed form, the face's least radius checked against the new apex; re-placed at the face's wide end when the kind cannot hold its frame | `Closed` |
+| circle or chord round, analytic supports, rigid placement | OF1's round of the offset supports, its net built again | `Identity` |
+| NURBS, other procedurals, other blends; a spindle torus offset | `Definition::Offset` (PK2) over the face's box | `Defined` |
+
+**Decisions.**
+1. **The step is `offset_surfaces`, not `offset_faces`.** §6c.4's `offset_faces(b, faces, Join, ..) -> Done` makes a body, and joins belong to OF3a. This step makes surfaces only, so it takes another name and leaves `offset_faces` to OF3a.
+   - For: OF3a keeps the plan's name and shape, and this step's return type does not pretend to be a body.
+   - Against: it departs from the task's wording ("`offset_faces`"). Any caller wanting one body-level call waits for OF3a.
+2. **A distance is measured away from the material.** A face with solid in front of its normal is offset by `-distance` along the normal (`along` records it). A sheet's face takes its natural normal. A face with solid on both sides is refused as `Interior`. Every face is checked before any surface is offset.
+   - For: one sign means "grow" on every face of a solid, whichever way its surface was made. OF3a and shell/thicken (OF5, OF4) read a solid's sides, not surface normals.
+   - Against: the caller cannot ask a solid's face to move "along its normal" directly; it negates the distance when the material is in front. `along` gives that back.
+3. **A cone face is judged on its own radii.** OF2a refuses a cone whose radius at `v = 0` would go negative, even where the face (its `v` box) stays clear of the new apex. Here the least radius over the face's `v` box decides: below zero is `Collapses { Apex }` with `at` where the face's narrow end reaches the apex. Otherwise, when OF2a refuses, the cone is re-placed at the face's wide end and offset there, its map `UvMap::shifting(0, -v0)`.
+   - For: a frustum face far from its kind's apex offsets inward as far as its own geometry allows. That is the truth, which the kind's frame placement does not change.
+   - Against: the face's box is an enclosure of its pcurves, so a loose box can refuse a little early near the limit. It needs a new public constructor in `scx-surface` (additive; no compared code changes).
+4. **A spindle torus is offset by its definition.** When OF2a refuses a torus as a spindle and the face has a box, `Offset::new` on the torus itself decides. A face clear of the inner equator builds (`Defined`); a face reaching it folds (`Collapses { Fold }`).
+   - For: an outer band of a torus has a true offset, and the fold check is the right judge of whether the face reaches the fold.
+   - Against: a spindle face pays a fit (0.37 s at aim 1e-2, release) where a refusal was free. A face with no box still gets `Spindle`.
+5. **OF1 is tried only for rigidly placed rounds on analytic supports.** The face's normal is compared with the way to the ball's centre at the middle station: `|cos| > 0.5` decides the sign between the face's and the round's normals. OF1's `Collapses` is a refusal (`Part::Round`). Every other OF1 or net failure falls to `Defined`.
+   - For: §6c.4 limits the identity to non-B-spline supports. A rigid placement keeps distances, so the face's distance is the round's. Falling back keeps every face offsettable.
+   - Against: a NURBS-supported circular round loses its blend record and pays a fit. The middle-station sign test assumes the face's normal does not turn against the round within the face, which holds for a round's single-signed curvature.
+6. **PK2's fold is a collapse.** `ProceduralError::SelfIntersecting { at, radius }` becomes `Collapses { part: Fold { at }, radius: radius - |d|, at: radius·sign(d) }`, in the same shape as the closed forms' collapses.
+   - For: callers handle one refusal shape. `at` is where it folds at that point.
+   - Against: `at` is the local radius at the point found, not the least radius over the face, so it is an upper bound on where the face first folds.
+7. **The extension flags hold by construction.** The pin's `offset_extension_as_itself` and `offset_extension_from_base` each have one path. A closed form is the whole surface of its kind. `Definition::Offset` evaluates `base + d n` at any uv of its base. No flag exists. A test evaluates a NURBS offset made over a part of its domain across the whole domain.
+8. **Closed forms read nothing else.** The face's box is passed lazily and read only by the cone, a spindle torus and `Defined`. Plane, cylinder, sphere and torus offsets cost no budget and no box.
+   - For: an analytic face costs about 50 ns.
+   - Against: none found.
+
+**Sources.**
+- The pin (read-only): `offset_geometry_creation.rs` `faceuse_offset`, which checks a collapse with the signed distance before making the offset; and its offset surface's two extension flags.
+- Research 77 (PK2) and this document's §6c.
+- The offset regularity condition `1 - k d > 0` as in Patrikalakis and Maekawa, *Shape Interrogation for Computer Aided Design and Manufacturing*, ch. 11, from the standard result rather than a re-reading. PK2 already applies it, and here it only names the fold.
+- No other kernel's code was read. The choices above are geometry argued from closed forms.
+
+**Tests** (`scx-offset/tests/offset_faces.rs`, 15; every expectation from closed forms):
+- `a_blocks_faces_move_outward_each_by_its_own_distance`: six faces, six distances. Each point moves by its distance away from the block's centre; zero budget used.
+- `a_cylinders_wall_grows_by_the_distance_and_collapses_at_its_radius`: radius 7 at +2. -4.99 builds; -5 is `Collapses { Radius, 0, -5 }`.
+- `a_sphere_grows_and_collapses_at_its_centre`: radius 5 at +1, points moved; -6 is `{ Radius, -2, -4 }`.
+- `a_frustums_wall_refuses_only_past_its_narrow_rims_apex`: radii 2 and 6 over 8. 0.99 of `-2 / cos h` builds with points moved; 1.01 of it is `Apex` with `at = -2 / cos h`.
+- `a_cone_to_its_apex_refuses_any_inward_offset`: `Apex` at 0.
+- `a_cone_face_clear_of_its_apex_is_placed_again_at_its_wide_end`: a face over `v` in [4, 8] of an apex-at-origin cone. -1 builds with `v = 8` mapped to 0 and points moved; past its own limit is `Apex`.
+- `a_torus_tube_collapses_and_a_spindle_folds_over_the_whole_torus`: minor 4 at +1; `Tube` at -3; the whole torus at +8 is a `Fold`.
+- `a_spindle_offset_of_a_torus_face_clear_of_the_axis_is_defined`: an outer band at +8 is `Defined`, points moved to 1e-9.
+- `a_nurbs_face_offsets_to_its_definition_and_extends_past_its_box`: the exact NURBS cylinder at +1 lies on radius 6. An offset made over the middle box agrees with `B + d N` over the whole domain.
+- `a_g2_round_has_no_identity_and_offsets_to_its_definition`: `Defined` over a part of the face, with points moved. The whole face runs out of a small budget in the fit (Open 1).
+- `a_circular_round_offsets_as_the_round_of_the_offset_supports`: a boss round as placed, flipped, and rotated and flipped. Of ±2 one is `Collapses { Round, 0, at }` and the other is `Identity` of radius 4 with points moved; ±0.5 are `Identity`.
+- `a_round_scaled_by_its_placement_takes_its_definition`: within 3000 budget units the rigid round is `Identity`; the scaled one runs out in its definition's fit (Open 1).
+- `zero_moves_nothing_and_charges_nothing`, `a_nurbs_surface_without_a_box_is_refused`, `faces_not_in_the_body_asked_twice_or_not_finite_are_refused` (`NoFace`, `Repeated`, `NotFinite` inside `Face`, `Stopped`).
+
+**Added work.** No existing caller changes: `scx-offset` was a stub and nothing calls it. `UvMap::shifting` is new. Costs of the new call were measured with a throwaway timer (not committed), in release, on one face per call:
+
+| face | time | budget |
+|---|---|---|
+| plane, cylinder, torus (closed) | 0.05 µs | 0 |
+| cone frustum (closed, radii checked) | 0.15 µs | 0 |
+| cone re-placed | 0.21 µs | 0 |
+| boss round, identity (net rebuilt at 1e-9) | 0.43 s | 1023 |
+| torus outer band at +8, defined, aim 1e-2 / 1e-4 | 0.37 s / 8.4 s | 18 600 / 454 107 |
+| NURBS cylinder quarter turn, defined, aim 1e-2 / 1e-4 | 1.5 s / 4.5 s | 45 639 / 126 192 |
+| G2 round, defined, part [0, 0.05] × [0.4, 0.6] | 2.2 s | 11 834 |
+| G2 round, defined, whole face | not finished: 2 000 000 units in 233 s on [0, 0.05] × [0, 1] | — |
+
+The `Defined` costs are PK2's own (77), not this step's.
+
+**Pin tests.** None ported. The pin's offset tests drive whole-body offsets (OF3a and later).
+
+**Difftest.** Not run: no compared code changed. `UvMap::shifting` is a new constructor that nothing compared calls.
+
+**Open.**
+1. **PK2 does not finish on some blend nets.** A G2 round's net, as a procedural or as a plain NURBS copy, exhausts 2 000 000 units (about 4 min in release) on a strip that reaches its rails, but fits its middle in 2 s. A uniformly scaled circular round's net does not finish in debug even on a 0.02 × 0.1 part. This is for PK2 (`scx-surface` `procedural::offset`) and blocks the truth row's "a non-identity blend's offset is within its PK2 bound" over whole faces.
+2. OF1 for rounds on NURBS or procedural supports is not routed (decision 5).
+3. A cone face's limit uses the face's uv box, an enclosure; a loose box refuses early (decision 3).
+4. `Interior` is not tested: `scx-make` has no body with a face between two solid regions.
+5. OF3a wraps this step as `offset_faces` with `Join` (decision 1).
+
+Checks: fmt; clippy on `scx-offset` and `scx-surface` (all targets, `-D warnings`), before and after the merge; `scx-offset` tests (15/15); `xtask lint`; `xtask layers`.

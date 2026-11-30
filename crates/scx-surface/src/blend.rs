@@ -144,14 +144,34 @@ pub enum Size {
     /// The distance between the two feet, the same at every station; the radius follows
     /// from the angle between the supports' normals there.
     ChordWidth(Length),
+    /// How far the point whose feet are the rails stands off each support, the same at
+    /// every station: a chamfer of unequal setbacks (research 80 row BL17). Only a
+    /// [`Section::Chord`] takes it: no ball touches both supports.
+    Offsets([Length; 2]),
 }
 
 impl Size {
-    /// The length the size states.
+    /// The length the size states (the larger offset for [`Size::Offsets`]).
     #[must_use]
     pub const fn length(self) -> Length {
         match self {
             Self::Constant(l) | Self::ChordWidth(l) => l,
+            Self::Offsets([a, b]) => {
+                if a.mm() >= b.mm() {
+                    a
+                } else {
+                    b
+                }
+            }
+        }
+    }
+
+    /// The lengths the size states: the length twice, or the two offsets.
+    #[must_use]
+    pub const fn lengths(self) -> [Length; 2] {
+        match self {
+            Self::Constant(l) | Self::ChordWidth(l) => [l, l],
+            Self::Offsets(o) => o,
         }
     }
 }
@@ -240,18 +260,21 @@ impl Blend {
     ///
     /// # Errors
     ///
-    /// [`BlendError::SizeNotPositive`] for a size that is not finite and above zero.
+    /// [`BlendError::SizeNotPositive`] for a size that is not finite and above zero, and
+    /// [`BlendError::OffsetsNeedChord`] for [`Size::Offsets`] with another section.
     pub fn new(
         supports: [Support; 2],
         spine: Curve,
         size: Size,
         section: Section,
     ) -> Result<Self, BlendError> {
-        let l = size.length().mm();
-        if !(l.is_finite() && l > 0.0) {
-            return Err(BlendError::SizeNotPositive {
-                size: size.length(),
-            });
+        for l in size.lengths() {
+            if !(l.mm().is_finite() && l.mm() > 0.0) {
+                return Err(BlendError::SizeNotPositive { size: l });
+            }
+        }
+        if matches!(size, Size::Offsets(_)) && section != Section::Chord {
+            return Err(BlendError::OffsetsNeedChord { section });
         }
         Ok(Self {
             supports,
@@ -317,6 +340,7 @@ pub struct Station {
     feet: [Point3; 2],
     centre: Point3,
     radius: f64,
+    offsets: [f64; 2],
     proved: [Ivl; 4],
     bound: f64,
 }
@@ -346,10 +370,18 @@ impl Station {
         self.centre
     }
 
-    /// The ball's radius (the size for [`Size::Constant`]).
+    /// The ball's radius (the size for [`Size::Constant`]); for [`Size::Offsets`], support
+    /// 0's offset.
     #[must_use]
     pub const fn radius(&self) -> f64 {
         self.radius
+    }
+
+    /// How far [`Station::centre`] stands off each support: the radius twice for a ball,
+    /// the two offsets for [`Size::Offsets`].
+    #[must_use]
+    pub const fn offsets(&self) -> [f64; 2] {
+        self.offsets
     }
 
     /// The box `[u1, v1, u2, v2]` proved to hold the exact feet's parameters, the only root
@@ -423,6 +455,11 @@ pub enum BlendError {
         /// The length given.
         size: Length,
     },
+    /// [`Size::Offsets`] was asked with a section other than [`Section::Chord`].
+    OffsetsNeedChord {
+        /// The section asked.
+        section: Section,
+    },
 }
 
 impl BlendError {
@@ -437,6 +474,7 @@ impl BlendError {
     pub const fn name(&self) -> &'static str {
         match self {
             Self::SizeNotPositive { .. } => "blend_size_not_positive",
+            Self::OffsetsNeedChord { .. } => "blend_offsets_need_chord",
         }
     }
 }
@@ -450,6 +488,9 @@ impl fmt::Display for BlendError {
                     "the blend's size {} mm is not finite and above zero",
                     size.mm()
                 )
+            }
+            Self::OffsetsNeedChord { section } => {
+                write!(f, "a blend of two offsets takes a chord, not {section:?}")
             }
         }
     }
