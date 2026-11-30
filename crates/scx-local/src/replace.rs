@@ -66,12 +66,14 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
+use scx_planar::{PlanarError, Region};
 use scx_ssi::SsiError;
 use scx_ssi::analytic::{self, Intersection, IntersectionCurve};
 use scx_ssi::general::{self, OnSurface};
 use scx_surface::{Closed, CurveSurfaceHit, Surface, SurfaceError, extend, intersect_curve};
 
 use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
+use crate::loops::{loops_apart, plane_loops};
 
 /// Nothing is skipped by a replacement: the type of the cause of its skipped items.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,6 +109,13 @@ pub enum ReplaceRefusal {
     GapDoesNotClose {
         /// The faces around the gap.
         faces: Vec<FaceId>,
+    },
+    /// A plane face's loops, each met again on its own, cross or touch in the result: two
+    /// holes widened until they overlap, say (task `CO29`). The faces' walls would need
+    /// trimming against each other, which a replacement does not do.
+    LoopsCross {
+        /// The plane face.
+        face: FaceId,
     },
 }
 
@@ -215,6 +224,20 @@ pub(crate) fn replace_carrying(
     carry: Option<Carry>,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Replaced>, LocalError> {
+    let (done, touched) = replace_open(body, with, carry, cx)?;
+    loops_hold(&done.body, &touched)?;
+    Ok(done)
+}
+
+/// [`replace_carrying`] before the plane faces' loops are checked ([`loops_hold`]), with
+/// the faces whose loops were met again: for a caller with its own, more precise check of
+/// the same faces to run first.
+pub(crate) fn replace_open(
+    body: &Brep,
+    with: &[(FaceId, Surface)],
+    carry: Option<Carry>,
+    cx: &mut Cx<'_>,
+) -> Result<(Done<Replaced>, BTreeSet<FaceId>), LocalError> {
     let res = cx.doc.resolution();
     if body.resolution() != res {
         return Err(LocalRefusal::OtherDocument.into());
@@ -247,7 +270,7 @@ pub(crate) fn replace_carrying(
             .edit()
             .finish(cx.doc)
             .map_err(|u| LocalDefect::Finish(u.cause))?;
-        return Ok(Done::new(same, changes, Report::empty(0)));
+        return Ok((Done::new(same, changes, Report::empty(0)), BTreeSet::new()));
     }
     let plan = match work.plan() {
         // A continued surface far from its patch can be too loose to certify a trace there (a
@@ -331,11 +354,45 @@ pub(crate) fn replace_carrying(
     let (made, changes) = draft
         .finish(cx.doc)
         .map_err(|u| LocalDefect::Finish(u.cause))?;
-    Ok(Done::new(
-        made,
-        changes,
-        Report::new(Vec::new(), Vec::new(), raised, calls),
+    Ok((
+        Done::new(
+            made,
+            changes,
+            Report::new(Vec::new(), Vec::new(), raised, calls),
+        ),
+        plan.faces,
     ))
+}
+
+/// The resolutions by which [`loops_hold`] grows loop boxes before it lets them clear a face.
+const LOOP_BOX_PAD: f64 = 8.0;
+
+/// Each plane face among `faces` still bounds a region in `made`: no two of its loops'
+/// segments cross or touch, and no hole lies outside the outer loop or inside another hole.
+/// A face with one loop, one whose loops hold an edge other than a line or circle, or one
+/// whose region the planar check leaves undecided, is not checked here. Faces whose loop
+/// boxes stand apart ([`loops_apart`]) are cleared without the exact check.
+pub(crate) fn loops_hold(made: &Brep, faces: &BTreeSet<FaceId>) -> Result<(), LocalError> {
+    for &f in faces {
+        let Some(mut loops) = made.face(f).and_then(plane_loops) else {
+            continue;
+        };
+        // One loop meets no other; boxes clear most faces of several before the exact check.
+        if loops.len() < 2 || loops_apart(&loops, LOOP_BOX_PAD * made.resolution().zone().mm()) {
+            continue;
+        }
+        let outer = loops.remove(0);
+        if let Err(
+            PlanarError::Crossing { .. }
+            | PlanarError::Touching { .. }
+            | PlanarError::HoleOutside { .. }
+            | PlanarError::HoleInHole { .. },
+        ) = Region::new(outer, loops, made.resolution())
+        {
+            return Err(ReplaceRefusal::LoopsCross { face: f }.into());
+        }
+    }
+    Ok(())
 }
 
 /// Whether face `f`'s pcurves need the fitting writer: its surface is not analytic, or one
