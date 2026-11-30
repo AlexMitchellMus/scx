@@ -9351,3 +9351,96 @@ boxes all meet pays the x-sweep only (tested bit- and work-equal to the fold).
   thousands of holes.
 - Build is the next superlinear stage on hole grids (about 70 ms at n = 48).
 - Lineage over the composed tools is the fold's (BO11); BO12 `merge` callers do not compose.
+
+### 13.94 BO29 as built (11-30)
+
+BO29 (row above, 81 §61): `scx_boolean` refused five PR2 offset operands, a cone less an off-axis
+cylinder and the ringed countersink blocks. Two causes, one SSI and one in classification.
+
+**Cause 1, SSI certificate (cone less an off-axis cylinder).** The cone's side meets the parallel
+cylinder in a curve traced by the general intersector's field path, the cone on the pcurve side. The
+branch's `on_f` bound charged the chord sag as `h^2/8` times the largest second partial of the surface,
+with `h` the L1 uv step. The cone's u is in turns, so `|S_uu|` is about `(2 pi)^2 r`, and that was
+charged to steps that move almost only in v. `on_f` came out 6e-4 against the 5e-6 bar, so the branch was
+`Uncertified` at the rim. Fix (`scx-ssi/src/general/field.rs`): `jet_bounds` returns the three second
+partial norms apart, and the sag of a span `d` is bounded by `|S_uu| du^2 + 2|S_uv| |du dv| + |S_vv| dv^2`
+(Taylor along the span; each term rounded up). It is never larger than the old bound, so no branch that
+was certified loses it. The on-n side is unchanged.
+
+**Cause 2, classification of a coincident face piece (ringed countersink).** At base 3.99 the cone leaves
+a ring 0.01 wide on the counterbore's ceiling. `inner_uv` found an inner point by scan lines over the
+loops sampled at 16 points each; for a ring that thin the two 16-gons cross, no scan line had an inside
+span, and the case was `Defect(Classify)`. Fix (`classify.rs`, `imprint.rs`): `inner_uv` retries at 16x
+and 256x the samples, only when the 16-point scan found nothing. `ring` became `ring_of(lp, samples)`.
+
+**Replay truth corrected.** `cone-side-broken-by-a-hole-shell-in-2-open-bottom` took the hole's disc up
+to the top; the hole breaks out through the cone's side at z = 63/tan 18, so the truth was 29 mm^3 too
+large. With the corrected truth the pin's former `differs:1.6e-4` is `truth`.
+
+Decisions.
+- Per-axis sag bound. For: rigorous (second-order Taylor along the chord), tighter only, a few flops per
+  span. Against: the cone case could also pass by reparametrizing u in radians or by refining spans.
+  Refining adds points everywhere; radians changes the surface API. Adversarial: a skew span (du and dv
+  both large) gets the cross term `2|S_uv||du dv|`, so the bound does not drop below the true sag.
+- Denser retry in `inner_uv`. For: zero work where 16 samples work, and the denser rings are the same
+  loops, so the point found is still inside. Against: a thinner ring (under about 1/256 of the 16-chord
+  sag) still refuses; an exact inner-point construction (offset of a loop edge inward) would not.
+  Adversarial: a wrong inner point would give a wrong classification; the scan's span is between two
+  crossings of one scan line on the denser polygon, and at 256x the polygon's sag is far under the ring
+  width in the tested cases. A ring thinner than the sag still refuses (`Defect(Classify)`), never builds
+  wrong.
+
+Counts (seed 1ac522b8 against the branch, same host).
+
+| measure | before | after |
+|---|---|---|
+| Boolean replay (offset operands) `scx input` | 5 | 0 |
+| replay `scx truth` / `refused-as-truth` / `refused` / `unsupported` | 58 / 14 / 4 / 12 | 59 / 15 / 5 / 14 |
+| replay pin `truth` / `differs` (truth fix) | 63 / 9 | 64 / 8 |
+| t_booleans: built (3 cases) | failed classify_point x2, unsupported ssi_pair | built truth+pin x2, built pin |
+| bbench `--no-pin` built / refused | 306 / 130 | 308 / 128 |
+| algebra asserted / unsupported / failed | 969 / 203 / 0 | 1003 / 166 / 0 (+3 known) |
+
+The five replay cases: the ringed countersink in 0.005 builds to truth; its three closes-a-face cases are
+refusals (truth is a refusal); the cone case's Boolean now builds and the offset refuses with
+`Local.Unsupported.Replace.Section` (an offset gap, not a Boolean one). bbench's two new builds are
+`tangent/cone-hollowed-to-a-thousandth-wall` and `tangent/cylinder-bored-to-a-thousandth-wall`, graded
+against their closed forms at 1e-6. The t_booleans cases are `1984-near-coaxial-pin-overlaps-bore-wall`,
+`ladder/02-booleans/023-lips-1e-4-off-the-walls-joined` and
+`fillets/16654-fillet-tube-joint-across-a-chamfer-crease-r1#12`.
+
+Algebra: 37 cases left `unsupported` (ssi_pair). 34 assert. Three (turned/cone/torus, all on an earlier
+result `I(P5, P6)` or `U(P5, P6)`) reach the known BO10b `Defect(Loops)` on a Boolean of an earlier
+Boolean result; they were added to `KNOWN` under `loops` and run by the ignored `known_loops`, like the
+other cases of that cause. They are refusals, not wrong bodies.
+
+Added work on cases that already build: the field path does one extra pass over the branch's spans per
+attempt (a quadratic form per span); `inner_uv` adds nothing unless 16 samples found no point, where the
+case used to refuse. Algebra wall time 886 s before, 984 s after on the same lane, with 34 more cases
+building (each of those is now a full Boolean instead of an early refusal).
+
+**Tests.**
+- New (`scx-boolean/tests/bo29_operands.rs`):
+  `a_cone_less_an_off_axis_cylinder_through_its_side_and_top` (frustum less the hole's cylinder below
+  the break-out less the integrated disc lens above it, 5-point Gauss-Legendre on 200 pieces, 1e-9);
+  `a_countersink_whose_cone_leaves_a_thin_ring_on_the_counterbores_ceiling` (bases 4, 3.99, 3.999 against
+  the closed form). Each result passes `scx_check::contract`.
+- Changed: `t_offset_replay` truth of `cone-side-broken-by-a-hole-shell-in-2-open-bottom` (above);
+  `booleans_count.txt` and `offset_replay_count.txt` re-blessed (improvements only); algebra `KNOWN` gains
+  three `loops` rows (`associativity-intersection` and `associativity-union` turned/cone/torus,
+  `distributivity` torus/turned/cone).
+- Removed: none.
+
+**Checks.**
+- `cargo fmt --all -- --check`: clean.
+- `cargo clippy -p scx-ssi -p scx-boolean -p scx-difftest --all-targets -- -D warnings`: clean.
+- `cargo nextest run -p scx-ssi`: 147 passed, 5 skipped.
+- `cargo test --release -p scx-difftest --test diff -- t_booleans t_offset_replay t_ssi`: `test result: ok. 4 passed`.
+- `cargo test --release -p scx-boolean --test algebra`: full run 55 passed, 3 failed (the three cases now in `KNOWN`); the three shards rerun after: `test result: ok. 3 passed`.
+- `cargo nextest run --release -p scx-boolean` (lib + bo29_operands): 134 passed
+- `cargo xtask lint`: passed.
+
+**Open.**
+- The cone replay case now stops in the offset (`Local.Unsupported.Replace.Section`).
+- The three turned/cone/torus algebra cases wait on BO10b's `Defect(Loops)`.
+- `inner_uv` could construct an inner point exactly instead of sampling denser.

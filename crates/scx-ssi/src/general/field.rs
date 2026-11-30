@@ -1171,9 +1171,9 @@ fn seam_cut(
     Ok((end, start, NodeKind::Seam))
 }
 
-/// The first- and second-partial bounds of `fs` over the uv box of `qs` (each the largest
-/// of the partials' lengths of that order).
-fn jet_bounds(fs: &Surface, fe: &Extent2d, b: Option<Extent2d>) -> Option<(f64, f64)> {
+/// The first- and second-partial bounds of `fs` over the uv box of `qs`: the largest first
+/// partial's length, and the lengths of `S_uu`, `S_uv` and `S_vv` each.
+fn jet_bounds(fs: &Surface, fe: &Extent2d, b: Option<Extent2d>) -> Option<(f64, [f64; 3])> {
     let b = b?;
     let n = fs.to_nurbs(fe).ok()?;
     let jet = n
@@ -1188,10 +1188,23 @@ fn jet_bounds(fs: &Surface, fe: &Extent2d, b: Option<Extent2d>) -> Option<(f64, 
         .ok()?;
     let norm = |v: Option<[Ivl; 3]>| v.map(|[x, y, z]| Vec3::new(x, y, z).norm().hi);
     let j1 = norm(jet.get(1, 0))?.max(norm(jet.get(0, 1))?);
-    let d2 = norm(jet.get(2, 0))?
-        .max(norm(jet.get(1, 1))?)
-        .max(norm(jet.get(0, 2))?);
-    (j1.is_finite() && d2.is_finite()).then_some((up(j1), up(d2)))
+    let d2 = [
+        norm(jet.get(2, 0))?,
+        norm(jet.get(1, 1))?,
+        norm(jet.get(0, 2))?,
+    ];
+    (j1.is_finite() && d2.iter().all(|x| x.is_finite())).then_some((up(j1), d2.map(up)))
+}
+
+/// A bound of the second derivative of a surface along the uv step `d`, with `k` the bounds
+/// of its second partials `|S_uu|, |S_uv|, |S_vv|` ([`jet_bounds`]): `S_dd = S_uu du^2 +
+/// 2 S_uv du dv + S_vv dv^2`, term by term. Each partial is weighed by its own step, so a
+/// surface curved hard along `u` (a cone's `u` is in turns) does not charge that curvature
+/// to the step along its straight `v` (research 75, BO29).
+fn along(d: Vec2, k: [f64; 3]) -> f64 {
+    let (u, v) = (d.x.abs(), d.y.abs());
+    let [uu, uv, vv] = k;
+    up(uu * u * u + 2.0 * uv * u * v + vv * v * v)
 }
 
 /// A running box of uv points.
@@ -1523,7 +1536,14 @@ fn branch(
             _ => m,
         })
     };
-    let (hn, hf) = (step(&|v| v.uv), step(&|v| v.q));
+    let hn = step(&|v| v.uv);
+    // The field side's chords' second derivative, each span by its own uv step ([`along`]).
+    let bend_f = |k: [f64; 3]| {
+        vs.windows(2).fold(0.0_f64, |m, w| match w {
+            [a, b] => m.max(along(b.q - a.q, k)),
+            _ => m,
+        })
+    };
     let residual = vs.iter().fold(0.0_f64, |e, v| e.max(v.residual));
     // Each curve is its chord's bound plus its distance from the chord (module docs,
     // "Cubic branches"); a pcurve's distance maps to space by the side's first partials
@@ -1546,7 +1566,7 @@ fn branch(
             on_n = up(on_n + cubic.dev3 + j1n * cubic.dev_n + round);
             on_f_dev = up(cubic.dev3 + j1f * cubic.dev_f + round);
         }
-        let on_f = up(residual + 0.125 * hf * hf * d2f + on_f_dev + round);
+        let on_f = up(residual + 0.125 * bend_f(d2f) + on_f_dev + round);
         let to_intersection = up(cubic.reach_err + chain.sag + 2.0 * round);
         let over = on_n.max(on_f) > out.bar;
         built = Some((cubic, to_intersection, on_n, on_f));

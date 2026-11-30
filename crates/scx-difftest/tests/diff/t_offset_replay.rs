@@ -1137,7 +1137,12 @@ fn cases_curved(v: &mut Vec<Case>) {
     let notch = |z: f64| discs_overlap(inside(z), 7.0, 32.0);
     let cavity =
         integral(0.0, 198.0, section) - integral(148.0, out, notch) - integral(out, 198.0, notch);
-    let whole = frustum(100.0, top, 200.0) - PI * 25.0 * 50.0;
+    // The hole's disc leaves the cone's section where the cone's radius drops below 37
+    // (BO29: the first truth took the whole disc up to the top, 29 mm^3 too much).
+    let breaks = (100.0 - 37.0) / t18;
+    let hole = |z: f64| discs_overlap(100.0 - z * t18, 5.0, 32.0);
+    let whole =
+        frustum(100.0, top, 200.0) - PI * 25.0 * (breaks - 150.0) - integral(breaks, 200.0, hole);
     v.push(case(
         "cone-side-broken-by-a-hole-shell-in-2-open-bottom",
         body,
