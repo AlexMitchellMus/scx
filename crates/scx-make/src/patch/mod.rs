@@ -51,6 +51,17 @@
 //! proved within [`G1_ANGLE`] or reported
 //! [`Tangency::Unproven`], never assumed.
 //!
+//! **G1 to the neighbours too** ([`n_sided_tangent`], research 80 `BL14b`). Given the surface each side
+//! lies on ([`Neighbour`]: a plane or a cylinder), the derivative across each outer side is
+//! made tangent to it: the bicubic blend takes the side's derivative at its corners (the
+//! next side's, tangent there where the sides meet at the neighbours' common edge) and the
+//! middle's lead (the inner curve's first derivative) and twist, which are projected onto the
+//! neighbour's tangent directions: for a plane, `(D - D_w P) . n = 0`, linear and the same
+//! at every point of it, so the cubic between valid ends stays valid; for a cylinder, the
+//! axis with weight 0, tangent at every point of it. The inner sides stay G1 for any lead
+//! and twist. The angle between each outer side's normals and the neighbour's closed-form
+//! normal is bounded from Bernstein coefficients ([`OuterJoin`]), every piece a whole span.
+//!
 //! The face is bounded by `face` (MK15b): the Coons patch's face is `face` over the surface's
 //! whole domain, and the n-sided sheet writes the same iso-curve edges and line pcurves.
 
@@ -73,7 +84,7 @@ use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve, NurbsError};
 use scx_nurbs_surface::fit::SurfaceFitError;
 use scx_nurbs_surface::{Net, NurbsSurface, NurbsSurfaceError};
@@ -84,6 +95,61 @@ use crate::error::MakeError;
 use crate::nurbs_form::{FormFault, exact_form};
 
 pub use join::G1_ANGLE;
+
+/// The surface an n-sided patch's side lies on, for [`n_sided_tangent`]: the patch is made
+/// tangent to it along the side.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum Neighbour {
+    /// The plane with this normal (any length but zero; the sign is not used).
+    Plane {
+        /// The normal.
+        normal: Vec3,
+    },
+    /// The cylinder of this axis (the line through `origin` along `axis`, any length but
+    /// zero); its radius is the side's distance from it.
+    Cylinder {
+        /// A point of the axis.
+        origin: Point3,
+        /// The axis direction.
+        axis: Vec3,
+    },
+}
+
+/// An outer side of an n-sided patch made tangent to its [`Neighbour`]: the two edges it is
+/// and their faces.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OuterJoin {
+    /// The edges, from the side's start to its middle and from its middle on (as the side
+    /// runs in the patch's loop).
+    pub edges: [EdgeId; 2],
+    /// The faces of those edges.
+    pub faces: [FaceId; 2],
+    /// The angle between the faces' normals and the neighbour's along both edges.
+    pub tangency: Tangency,
+    /// Whether the faces' normals face against the neighbour's outward normal (a cylinder's
+    /// away from its axis; a plane's as given), measured at the side's middle.
+    pub flipped: bool,
+}
+
+/// An n-sided patch made tangent to its neighbours ([`n_sided_tangent`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct TangentFaces {
+    /// The patch, its certificates and inner joins, as [`n_sided`] gives.
+    pub fill: NSidedFaces,
+    /// For each side in the order given, its tangency to its neighbour.
+    pub outer: Vec<OuterJoin>,
+}
+
+impl TangentFaces {
+    /// Whether every side, inner and outer, is proved within [`G1_ANGLE`].
+    #[must_use]
+    pub fn is_g1(&self) -> bool {
+        let within = |t: &Tangency| matches!(t, Tangency::Within { .. });
+        self.fill.joins.iter().all(|j| within(&j.tangency))
+            && self.outer.iter().all(|j| within(&j.tangency))
+    }
+}
 
 /// The fewest sides of an n-sided patch.
 pub const MIN_SIDES: usize = 3;
@@ -208,6 +274,15 @@ pub enum PatchRefusal {
     /// A Gordon curve's crossings are not in the order of the other family, either way (the
     /// u-curves counted first, then the v-curves).
     Order(usize),
+    /// [`n_sided_tangent`] given a different number of neighbours than sides.
+    Neighbours {
+        /// The sides.
+        sides: usize,
+        /// The neighbours.
+        given: usize,
+    },
+    /// A neighbour's normal or axis is zero or not finite, or its origin not finite.
+    Neighbour(usize),
     /// A Gordon curve runs past an outer curve of the other family: its first or last crossing
     /// is further than the zone from its end (the u-curves counted first, then the v-curves).
     Overhang(usize),
@@ -234,6 +309,10 @@ pub enum PatchUnsupported {
     /// middles about it spans less than a plane (the middles on a line through it, within the
     /// zone).
     CentrePlane,
+    /// A side's middle lead, projected onto its neighbour's tangent directions, is within
+    /// the zone's share of nothing: the line from the middle to the centre runs along the
+    /// neighbour's normal (a cylinder's, square to its axis).
+    Lead(usize),
 }
 
 /// Why no patch was made.
@@ -294,11 +373,14 @@ impl PatchError {
             Self::Refused(PatchRefusal::Touching { .. }) => "patch_touching",
             Self::Refused(PatchRefusal::Order(_)) => "patch_order",
             Self::Refused(PatchRefusal::Overhang(_)) => "patch_overhang",
+            Self::Refused(PatchRefusal::Neighbours { .. }) => "patch_neighbour_count",
+            Self::Refused(PatchRefusal::Neighbour(_)) => "patch_neighbour",
             Self::Refused(PatchRefusal::PastTolerance { .. }) => "patch_past_tolerance",
             Self::Unsupported(PatchUnsupported::Form(_)) => "patch_curve_form",
             Self::Unsupported(PatchUnsupported::Weights) => "patch_weights",
             Self::Unsupported(PatchUnsupported::Centre) => "patch_centre",
             Self::Unsupported(PatchUnsupported::CentrePlane) => "patch_centre_plane",
+            Self::Unsupported(PatchUnsupported::Lead(_)) => "patch_lead",
             Self::Compatible(_) => "patch_not_compatible",
             Self::Surface(_) => "patch_surface",
             Self::Fit(_) => "patch_fit",
@@ -352,7 +434,7 @@ const fn defect(why: &'static str) -> PatchError {
 
 pub use coons::coons;
 pub use gordon::{GordonFaces, GordonFit, MAX_CURVES, MIN_CURVES, gordon};
-pub use n_sided::n_sided;
+pub use n_sided::{n_sided, n_sided_tangent};
 
 /// A homogeneous point `(w x, w y, w z, w)`.
 type H = [f64; 4];

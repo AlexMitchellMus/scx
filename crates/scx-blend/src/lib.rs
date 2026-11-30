@@ -63,11 +63,17 @@
 //! loop, and [`search_scale`] finds the least scale of the setbacks on a grid at which a
 //! predicate holds, claiming the least only where the predicate is proved monotone
 //! ([`ScaleClaim`]).
+//!
+//! `BL14b`, the Setback's G1 fill: [`setback_fill`] fills that hole with scx-make's n-sided
+//! patch made tangent to each round's cylinder and each face's plane, with the certificate
+//! of the normals' angle along every side and inside ([`SetbackFill::is_g1`]), and
+//! [`g1_scale`] is the scale search with that as its predicate, not proved monotone.
 
 mod chain;
 mod closed;
 mod corner;
 mod error;
+mod fill;
 mod geom;
 mod insert;
 mod leave;
@@ -83,6 +89,7 @@ pub use corner::{
     SetbackError, SetbackWhy, TurnKind, classify, setbacks,
 };
 pub use error::{PlanError, TraceError};
+pub use fill::{FillError, SetbackFill, g1_scale, setback_fill};
 pub use geom::{BlendFace, FaceEnd, FaceRail, GeomError, Rib, faces};
 pub use insert::{Blended, InsertError, MadeFace, NoItems, blend, blend_with};
 pub use leave::{Leave, leaves};
