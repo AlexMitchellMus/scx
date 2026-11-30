@@ -225,6 +225,12 @@ pub enum Unsupported {
         /// The segment.
         at: SegmentRef,
     },
+    /// A revolve's ellipse arc that touches the axis inside itself, or meets it at an end
+    /// tangent to it: its surface has a cusp or a pinch there, not made.
+    EllipseTouch {
+        /// The segment.
+        at: SegmentRef,
+    },
     /// A sweep's helix piece: its walls are not of an analytic kind, and the procedural
     /// kind is not made yet.
     HelixPiece {
@@ -320,6 +326,7 @@ impl MakeError {
             Self::Refused(Refusal::CrossesAxis { .. }) => "crosses_axis",
             Self::Refused(Refusal::Turn { .. }) => "turn",
             Self::Unsupported(Unsupported::SpindleTorus { .. }) => "spindle_torus",
+            Self::Unsupported(Unsupported::EllipseTouch { .. }) => "ellipse_touch",
             Self::Refused(Refusal::Path(_)) => "path",
             Self::Refused(Refusal::Placement { .. }) => "placement",
             Self::Refused(Refusal::TightArc { .. }) => "tight_arc",
@@ -422,6 +429,12 @@ impl fmt::Display for MakeError {
             ),
             Self::Unsupported(Unsupported::SpindleTorus { at }) => {
                 write!(f, "{at} revolves to a spindle torus, which is not made yet")
+            }
+            Self::Unsupported(Unsupported::EllipseTouch { at }) => {
+                write!(
+                    f,
+                    "{at} is an ellipse that touches the axis, which is not made"
+                )
             }
             Self::Refused(Refusal::Path(e)) => write!(f, "the path: {e}"),
             Self::Refused(Refusal::Placement { offset, tilt }) => write!(

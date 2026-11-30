@@ -20,12 +20,14 @@ use core::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use scx_brep::{Entity, EntityKind, FaceId};
-use scx_make::{Bound, Turn, face, revolve, sheet};
+use scx_make::{Bound, Turn, face, nurbs_sheet, revolve, sheet};
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame as NFrame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3 as XP3, Vec3 as XV3};
+use scx_nurbs::KnotVector;
+use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_offset::{Join, Thicken, shell, thicken};
 use scx_stitch::{Want, stitch};
 use scx_surface::{Cone, Cylinder, Sphere, Surface, Torus};
@@ -867,9 +869,15 @@ fn thicken_lookup(id: &str) -> Lookup {
             1.0,
             [-0.5, 5.0, 5.0],
         ),
-        "parabolic-trough" => {
-            Lookup::No("a B-spline surface sheet (no constructor in the recipe layer)")
-        }
+        // The sheet is thickened to its concave side (up, toward the focus), so the point
+        // inside the result is 0.5 above the vertex.
+        "parabolic-trough" => thick(
+            trough_scx,
+            trough_pin,
+            Hw::Toward([0.0, 5.0, -1.5]),
+            1.0,
+            [0.0, 5.0, -1.5],
+        ),
         _ => Lookup::No("a thicken case with no recipe"),
     }
 }
@@ -1123,6 +1131,49 @@ fn pin_extrude(profile: &[Curve], dir: Pt, dist: f64) -> Result<ops::Body, Strin
 /// The profile turned a whole turn about the z axis, no caps: a sheet.
 fn pin_turn(profile: &[Curve]) -> Result<ops::Body, String> {
     ops::sweep::revolve(profile, [0.0; 3], [0.0, 0.0, 1.0], TAU, false).map_err(perr)
+}
+
+/// The parabolic trough `z = x^2 / 8`, `x` in `[-4, 4]`, `y` in `[0, 10]`: the B-spline
+/// surface of degree 2 by 1 with no interior knots, weights 1 and control points
+/// `(-4, y, 2)`, `(0, y, -2)`, `(4, y, 2)` at `y = 0` and `y = 10` (the case's own).
+fn trough_scx(d: Document) -> Result<Brep, String> {
+    let sheet_err = |e: &dyn core::fmt::Debug| format!("sheet:{}", deep_name(e));
+    let net = Net::new(
+        3,
+        2,
+        vec![
+            [-4.0, 0.0, 2.0],
+            [-4.0, 10.0, 2.0],
+            [0.0, 0.0, -2.0],
+            [0.0, 10.0, -2.0],
+            [4.0, 0.0, 2.0],
+            [4.0, 10.0, 2.0],
+        ],
+    )
+    .map_err(|e| sheet_err(&e))?;
+    let ku = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).map_err(|e| sheet_err(&e))?;
+    let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).map_err(|e| sheet_err(&e))?;
+    let surface = NurbsSurface::new(ku, kv, net, None).map_err(|e| sheet_err(&e))?;
+    nurbs_sheet(surface, None, &d)
+        .map(|m| m.body)
+        .map_err(|e| format!("sheet:{}", e.name()))
+}
+
+/// The trough's profile (the same parabola as a quadratic Bezier) extruded along y, no caps.
+fn trough_pin() -> Result<ops::Body, String> {
+    pin_extrude(
+        &[Curve::Nurbs {
+            degree: 2,
+            points: vec![
+                [-4.0, 0.0, 2.0, 1.0],
+                [0.0, 0.0, -2.0, 1.0],
+                [4.0, 0.0, 2.0, 1.0],
+            ],
+            knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        }],
+        [0.0, 1.0, 0.0],
+        10.0,
+    )
 }
 
 fn angle_pin() -> Result<ops::Body, String> {

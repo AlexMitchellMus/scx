@@ -26,6 +26,8 @@ gungraun = "0.20.0"
 # The libraries the step-4 slice cases run (`benches/common/slice_cases.rs`), against the pin.
 scx-brep = { path = "../scx-brep" }
 scx-make = { path = "../scx-make" }
+scx-nurbs = { path = "../scx-nurbs" }
+scx-nurbs-surface = { path = "../scx-nurbs-surface" }
 scx-planar = { path = "../scx-planar" }
 scx-boolean = { path = "../scx-boolean" }
 # The CO10 blend recipes (`benches/common/blend_cases.rs`): fillet and chamfer groups of brep-bench.
