@@ -19,10 +19,14 @@
 //!   procedural face's offset stays [`MoveUnsupported::NurbsOffset`].
 //!
 //! **No reblend (ruling F).** A face a move would tear from a face it is tangent to is a
-//! blend's: its fillet would have to be rebuilt. Each edge with exactly one face moved, a
-//! curved analytic face on one side and the two faces' normals within [`TANGENT_ANGLE`] all
-//! along it (proved by `scx_bodyq::tangent_all_along`; an undecided edge counts as tangent) is
-//! [`MoveRefusal::TouchesBlend`], naming the curved faces. Moving a blend with its tangent
+//! blend's: its fillet would have to be rebuilt. Each edge with exactly one face moved is
+//! [`MoveRefusal::TouchesBlend`] when a face across it is read as a round by its stored
+//! definition (`BL19`'s first route: a procedural face on `Definition::Blend`, its net
+//! certified, the edge one of its rails to a support; no proof runs), naming that face; or when
+//! a curved analytic face is on one side and the two faces' normals are within
+//! [`TANGENT_ANGLE`] all along it (proved by `scx_bodyq::tangent_all_along`; an undecided edge
+//! counts as tangent), naming the curved faces. A NURBS face with no definition is not read as
+//! a round (as `identify` does not read it). Moving a blend with its tangent
 //! neighbours together keeps its tangency (a rigid motion of both, or an offset of both) and
 //! is not refused. The remedy is to remove the fillets first (`LO6`) or to move with reblend
 //! (research 80's entry in `scx-offset`, translate and rotate), which composes remove, move and
@@ -50,6 +54,7 @@ use scx_num::units::Length;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_surface::{OffsetError, Surface};
 
+use crate::blend::stored_supports;
 use crate::draft::out_side;
 use crate::error::{LocalDefect, LocalError, LocalRefusal};
 use crate::replace::{Carry, ReplaceRefusal, absent, is_analytic, replace_carrying};
@@ -334,7 +339,9 @@ fn offset_cause(e: OffsetError, face: FaceId) -> LocalError {
     }
 }
 
-/// The curved faces of the tangent edges between a face of `moved` and a face outside it.
+/// The blends torn by moving `moved`: across each edge between a face of `moved` and a face
+/// outside it, a round read by its stored definition whose support is the face across, and
+/// the curved analytic faces of the edges proved tangent.
 fn touches_blend(
     body: &Brep,
     moved: &BTreeSet<FaceId>,
@@ -357,6 +364,14 @@ fn touches_blend(
         let (Some(sa), Some(sb)) = (body.face(a), body.face(b)) else {
             continue;
         };
+        // A round by its stored definition (BL19's first route): the edge is a rail when the
+        // face across is one of its supports. No proof runs.
+        let rail = |x: FaceId, y: FaceId| stored_supports(body, x).is_some_and(|s| s.contains(&y));
+        let (ra, rb) = (rail(a, b), rail(b, a));
+        if ra || rb {
+            torn.extend([(a, ra), (b, rb)].into_iter().filter(|x| x.1).map(|x| x.0));
+            continue;
+        }
         let curved = |s: &Surface| is_analytic(s) && !matches!(s, Surface::Plane(_));
         let (ca, cb) = (curved(sa.surface()), curved(sb.surface()));
         if !(ca || cb) || !is_analytic(sa.surface()) || !is_analytic(sb.surface()) {

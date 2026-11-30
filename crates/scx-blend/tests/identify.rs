@@ -365,3 +365,57 @@ fn a_moved_g2_round_is_still_read_from_its_stored_definition() {
     solid(&back);
     close(vol(&back), 1000.0);
 }
+
+/// The plane face of `body` at height `z` (a block's top or bottom).
+fn flat_at(body: &Brep, z: f64) -> FaceId {
+    body.faces()
+        .find(|f| match f.surface() {
+            Surface::Plane(q) => {
+                q.frame().z().as_vec().cross(Vec3::Z).length() < 1e-12
+                    && (q.frame().origin().z - z).abs() < 1e-12
+            }
+            _ => false,
+        })
+        .map(scx_brep::Face::id)
+        .unwrap()
+}
+
+#[test]
+fn moving_a_support_of_a_stored_g2_round_is_refused_naming_the_round() {
+    // LO11n: `touches_blend` reads a procedural round through BL19's stored path (no proof):
+    // raising the top, one of its supports, would tear it. Lowering the bottom, which the
+    // round does not touch, is the rounded block 1 taller: V + 100.
+    let body = block();
+    let ask = BlendAsk {
+        edges: vec![edge_at(&body, p(5.0, 0.0, 10.0))],
+        size: Size::Radius(mm(2.0)),
+        section: g2(),
+    };
+    let got = with_cx(|cx| blend(&body, &[ask], cx)).unwrap();
+    let out = &got.done.body;
+    let round = faces_of(&got);
+    assert_eq!(round.len(), 1);
+    assert!(matches!(
+        out.face(round[0]).unwrap().surface(),
+        Surface::Procedural(_)
+    ));
+    let top = flat_at(out, 10.0);
+    let up = scx_local::Motion::Translate(Vec3::new(0.0, 0.0, 1.0));
+    let r = with_cx(|cx| scx_local::move_faces(out, &[top], up, cx));
+    assert!(
+        matches!(
+            &r,
+            Err(LocalError::Refused(scx_local::LocalRefusal::Move(
+                scx_local::MoveRefusal::TouchesBlend { faces }
+            ))) if faces == &round
+        ),
+        "{:?}",
+        r.map(|d| d.report.work)
+    );
+    let bottom = flat_at(out, 0.0);
+    let down = scx_local::Motion::Translate(Vec3::new(0.0, 0.0, -1.0));
+    let moved = with_cx(|cx| scx_local::move_faces(out, &[bottom], down, cx)).unwrap();
+    solid(&moved.body);
+    let (a, b) = (vol(out) + 100.0, vol(&moved.body));
+    assert!((a - b).abs() <= 1e-9 * a, "{a} != {b}");
+}
