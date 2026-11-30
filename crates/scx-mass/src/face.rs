@@ -106,6 +106,14 @@ impl Piece<'_> {
         }
     }
 
+    /// The size the piece's points are summed from, where it is a conic: [`conic_size`].
+    fn build(&self) -> f64 {
+        match self.path {
+            Path::Curve { curve, .. } => conic_size(curve),
+            Path::Segment { .. } => 0.0,
+        }
+    }
+
     /// Where the loop enters the piece.
     fn start(&self) -> Point2 {
         match self.path {
@@ -269,6 +277,72 @@ pub(crate) fn reachable(min: Point3, max: Point3, size: f64) -> f64 {
     } else {
         0.0
     }
+}
+
+/// The same, for a surface that sums its points from a frame's origin and local terms: the
+/// rounding is of the terms' size, so the far coordinate is also the origin's and the
+/// box's corners' distance from it. A flat face of a huge cylinder is small and near the
+/// world's origin, but its points are a radius from the cylinder's own, and carry that
+/// radius's rounding; so the answer does not depend on where the body sits.
+fn reachable_on(surface: &Surface, pcurve_far: f64, min: Point3, max: Point3, size: f64) -> f64 {
+    let plain = reachable(min, max, size);
+    let mut far = pcurve_far;
+    let Terms::Frame { origin, .. } = Terms::of(surface) else {
+        return plain.max(far_noise(far, size));
+    };
+    far = far
+        .max(origin.x.abs())
+        .max(origin.y.abs())
+        .max(origin.z.abs());
+    for x in [min.x, max.x] {
+        for y in [min.y, max.y] {
+            for z in [min.z, max.z] {
+                far = far
+                    .max((x - origin.x).abs())
+                    .max((y - origin.y).abs())
+                    .max((z - origin.z).abs());
+            }
+        }
+    }
+    plain.max(far_noise(far, size))
+}
+
+/// The rounding of coordinates up to `far`, over `size`.
+fn far_noise(far: f64, size: f64) -> f64 {
+    if size > 0.0 && far.is_finite() {
+        COORD_ROUNDINGS * f64::EPSILON * far / size
+    } else {
+        0.0
+    }
+}
+
+/// The size a conic pcurve's point is summed from: its centre's larger coordinate and its
+/// radius. A flat arc of a huge circle runs near the origin but is a radius from its
+/// centre, and its points carry that radius's rounding; a line or a NURBS curve's are of
+/// the point's own size (see [`Piece::build`]).
+fn conic_size(curve: &Curve2) -> f64 {
+    match curve {
+        Curve2::Circle(c) => {
+            let o = c.frame().origin();
+            o.x.abs().max(o.y.abs()) + c.radius().mm()
+        }
+        Curve2::Ellipse(e) => {
+            let o = e.frame().origin();
+            o.x.abs().max(o.y.abs()) + e.semi_x().mm().max(e.semi_y().mm())
+        }
+        _ => 0.0,
+    }
+}
+
+/// The largest [`conic_size`] of the face's pcurves.
+fn pcurve_far(face: Face<'_>) -> f64 {
+    face.loops()
+        .flat_map(scx_brep::Loop::uses)
+        .filter_map(|u| match u.geom() {
+            UseGeom::Pcurve { curve, .. } => Some(conic_size(curve)),
+            UseGeom::Point(_) => None,
+        })
+        .fold(0.0, f64::max)
 }
 
 /// The pin's area estimate of a box: half its surface, the larger of a face's projections.
@@ -686,7 +760,13 @@ pub(crate) fn integrate(
     meter: &mut Meter<'_>,
 ) -> Result<FaceIntegral, MassError> {
     let noise = match face.bounding_box() {
-        Some(b) => reachable(b.min(), b.max(), b.max_length()),
+        Some(b) => reachable_on(
+            face.surface(),
+            pcurve_far(face),
+            b.min(),
+            b.max(),
+            b.max_length(),
+        ),
         None => 0.0,
     };
     if noise <= accuracy / 10.0 {
@@ -798,6 +878,7 @@ fn attempt(
         ends.sort_by(f64::total_cmp);
         ends.dedup();
         let width = p.hi - p.lo;
+        let build = p.build();
         for w in ends.windows(2) {
             let [a, b] = *w else { continue };
             let share = len / total * (b - a) / width;
@@ -837,7 +918,7 @@ fn attempt(
                     // `G` by the integrand there times `dq`, and in `u` by `G`'s change
                     // along `u`, at most the integrand's over the span from the base; the
                     // derivative off by its own rounding; the product's.
-                    let dq = gamma(PCURVE_ROUNDINGS) * q.x.abs().max(q.y.abs());
+                    let dq = gamma(PCURVE_ROUNDINGS) * q.x.abs().max(q.y.abs()).max(build);
                     let dd = gamma(PCURVE_ROUNDINGS) * d.x.abs().max(d.y.abs());
                     let span = (q.y - inner.base).abs();
                     let dx = d.x.abs();

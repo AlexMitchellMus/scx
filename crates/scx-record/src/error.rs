@@ -13,7 +13,7 @@ use scx_curve::CurveError;
 use scx_num::error::ErrorKind;
 use scx_num::frame::FrameError;
 use scx_surface::SurfaceError;
-use scx_surface::blend::{BlendError, SectionError};
+use scx_surface::blend::{BlendError, LawError, SectionError};
 
 /// Bytes or text that did not read: where, and why.
 #[derive(Debug, Clone, PartialEq)]
@@ -133,6 +133,10 @@ pub enum ReadCause {
     ///
     /// [`Rho::new`]: scx_surface::blend::Rho::new
     Section(Box<SectionError>),
+    /// A blend's size law as read does not build: [`Law::new`]'s cause.
+    ///
+    /// [`Law::new`]: scx_surface::blend::Law::new
+    Law(Box<LawError>),
     /// A value spelled in a form its writer never picks for it: a rational NURBS record in
     /// the homogeneous form whose homogeneous points are also each point times its weight,
     /// rounded, which the writer spells by its points. [`ErrorKind::Refused`]: each value has
@@ -187,6 +191,7 @@ impl ReadCause {
             Self::Surface(e) => e.kind(),
             Self::Blend(e) => e.kind(),
             Self::Section(e) => e.kind(),
+            Self::Law(e) => e.kind(),
             Self::BadVersion { found } => {
                 if *found > crate::FORMAT_VERSION {
                     ErrorKind::Unsupported
@@ -217,6 +222,7 @@ impl ReadCause {
             Self::Surface(_) => "bad_surface",
             Self::Blend(_) => "bad_blend",
             Self::Section(_) => "bad_section",
+            Self::Law(_) => "bad_law",
             Self::NonCanonical { .. } => "non_canonical",
             Self::BadInterval => "bad_interval",
             Self::BadAccuracy => "bad_accuracy",
@@ -249,6 +255,7 @@ impl fmt::Display for ReadCause {
             Self::Surface(_) => f.write_str("a surface record does not build"),
             Self::Blend(_) => f.write_str("a blend record does not build"),
             Self::Section(_) => f.write_str("a blend section record does not build"),
+            Self::Law(_) => f.write_str("a blend size law record does not build"),
             Self::NonCanonical { record } => {
                 write!(f, "a {record} record is not in its canonical form")
             }
@@ -272,6 +279,7 @@ impl std::error::Error for ReadCause {
             Self::Surface(e) => Some(&**e),
             Self::Blend(e) => Some(&**e),
             Self::Section(e) => Some(&**e),
+            Self::Law(e) => Some(&**e),
             Self::Invalid(e) => Some(&**e),
             _ => None,
         }

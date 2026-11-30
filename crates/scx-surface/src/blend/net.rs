@@ -70,8 +70,8 @@ use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{Net, NurbsSurface, NurbsSurfaceError};
 
 use super::section::SectionMemo;
-use super::station::{self, Over};
-use super::{Blend, Section, SectionError, Size, Station, StationError};
+use super::station::{self, Over, SizeAt};
+use super::{Blend, Section, SectionError, Station, StationError};
 use crate::Surface;
 
 mod ser;
@@ -409,8 +409,12 @@ fn surface_series(s: &Surface, near: Point2, u: Ser, v: Ser) -> Option<[Vec3<Ser
     ])
 }
 
-/// The spine's point and derivative as series over `ts`.
-fn spine_series(spine: &Curve, ts: Ivl) -> (Vec3<Ser>, Vec3<Ser>) {
+/// The spine's point and derivative as series over `ts`, and the spine parameter's own.
+type SpineSer = (Vec3<Ser>, Vec3<Ser>, Ser);
+
+/// The spine's point and derivative as series over `ts`, and the parameter itself (`t`:
+/// value `ts`, slope 1), which a law of the size is evaluated in.
+fn spine_series(spine: &Curve, ts: Ivl) -> SpineSer {
     let j = spine.jet_over::<Ivl, K>(ts, Approach::Above);
     let fact = [1.0, 1.0, 2.0, 6.0, 24.0];
     let coef = |k: usize| -> Vec3<Ivl> {
@@ -434,7 +438,16 @@ fn spine_series(spine: &Curve, ts: Ivl) -> (Vec3<Ser>, Vec3<Ser>) {
     let point = Vec3::new(c(|v| v.x, p.x), c(|v| v.y, p.y), c(|v| v.z, p.z));
     let d =
         |pick: fn(Vec3<Ivl>) -> Ivl| -> Ser { Ser::of(core::array::from_fn(|k| pick(coef(k)))) };
-    (point, Vec3::new(d(|v| v.x), d(|v| v.y), d(|v| v.z)))
+    let t = core::array::from_fn(|k| match k {
+        0 => ts,
+        1 => Ivl::from(1.0),
+        _ => Ivl::from(0.0),
+    });
+    (
+        point,
+        Vec3::new(d(|v| v.x), d(|v| v.y), d(|v| v.z)),
+        Ser::of(t),
+    )
 }
 
 /// The station's system at the feet's series `x`: its value and the feet.
@@ -442,7 +455,7 @@ fn system_series(
     blend: &Blend,
     homes: [Point2; 2],
     x: &[Ser; 4],
-    spine: &(Vec3<Ser>, Vec3<Ser>),
+    spine: &SpineSer,
 ) -> Option<([Ser; 4], Feet<Ser>)> {
     let [s1, s2] = blend.supports();
     let [u1, v1, u2, v2] = *x;
@@ -455,17 +468,16 @@ fn system_series(
     };
     let (p1, m1) = foot(s1, h1, u1, v1)?;
     let (p2, m2) = foot(s2, h2, u2, v2)?;
-    let (r, r2) = match blend.size() {
-        Size::Constant(l) => (Ser::lift(l.mm()), Ser::lift(l.mm())),
-        Size::ChordWidth(w) => {
+    let (c, d, t) = *spine;
+    let (r, r2) = match station::size_at(blend.size(), t) {
+        SizeAt::Radii(r1, r2) => (r1, r2),
+        SizeAt::Width(w) => {
             let g = m1 - m2;
-            let r = Ser::lift(w.mm()) / g.dot(g).sqrt();
+            let r = w / g.dot(g).sqrt();
             (r, r)
         }
-        Size::Offsets([l1, l2]) => (Ser::lift(l1.mm()), Ser::lift(l2.mm())),
     };
     let (o1, o2) = (p1 + m1 * r, p2 + m2 * r2);
-    let (c, d) = *spine;
     let g = o1 - o2;
     let f = [g.x, g.y, g.z, (o1 - c).dot(d)];
     let feet = Feet {
@@ -503,7 +515,7 @@ fn exact_controls(
 struct Solved {
     x: [Ser; 4],
     feet: Feet<Ser>,
-    spine: (Vec3<Ser>, Vec3<Ser>),
+    spine: SpineSer,
     homes: [Point2; 2],
 }
 
@@ -550,12 +562,7 @@ pub(super) fn system_slope(blend: &Blend, ts: Ivl, x: [f64; 4]) -> Option<[Ivl; 
 }
 
 /// The feet's parameters as series (module docs, step 2).
-fn feet_series(
-    blend: &Blend,
-    homes: [Point2; 2],
-    spine: &(Vec3<Ser>, Vec3<Ser>),
-    ov: &Over,
-) -> Option<[Ser; 4]> {
+fn feet_series(blend: &Blend, homes: [Point2; 2], spine: &SpineSer, ov: &Over) -> Option<[Ser; 4]> {
     let y = ov
         .columns
         .map(|col| col.map(Ivl::mid))

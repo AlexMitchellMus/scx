@@ -1,0 +1,533 @@
+// Written for solidcorex. Apache-2.0.
+//! `draft_faces` (research 78 LO11): a box side drafted about its bottom edge to the wedge, a
+//! cylinder to the frustum, a pin that narrows and a hole that widens, each held to its
+//! closed-form volume and surface and to the check, run twice for the same record bytes; the
+//! hinge proof's refusals by name; and a draft whose wall meets a hole refused, naming both.
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+
+mod common;
+
+use core::f64::consts::PI;
+
+use common::{class, doc, mm, plain, with_cx};
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::Done;
+use scx_brep::{Brep, FaceId};
+use scx_check::Class;
+use scx_local::{DraftRefusal, Drafted, LocalError, LocalRefusal, ReplaceRefusal, draft_faces};
+use scx_make::Span;
+use scx_mass::{RelAccuracy, volume};
+use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
+use scx_num::frame::{Frame, Sense};
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
+use scx_planar::{Region, Segment};
+use scx_surface::{Plane, Surface};
+
+const DEG: f64 = PI / 180.0;
+
+fn vol(b: &Brep) -> f64 {
+    volume(
+        b,
+        RelAccuracy::new(1e-12).unwrap(),
+        &mut scx_brep::op::Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+fn close(a: f64, b: f64) {
+    assert!((a - b).abs() <= 1e-9 * b.abs().max(1.0), "{a} != {b}");
+}
+
+fn unit(x: f64, y: f64, z: f64) -> UnitVec3 {
+    Vec3::new(x, y, z).normalized().unwrap()
+}
+
+/// The plane through `o` with normal `n`.
+fn neutral(o: [f64; 3], n: [f64; 3]) -> Plane {
+    let z = Vec3::new(n[0], n[1], n[2]);
+    let hint = if n[0].abs() < 0.9 { Vec3::X } else { Vec3::Z };
+    Plane::new(Frame::new(Point3::new(o[0], o[1], o[2]), z, hint).unwrap())
+}
+
+fn floor() -> Plane {
+    neutral([0.0; 3], [0.0, 0.0, 1.0])
+}
+
+fn up() -> UnitVec3 {
+    UnitVec3::Z
+}
+
+fn draft(
+    b: &Brep,
+    faces: &[FaceId],
+    n: &Plane,
+    pull: UnitVec3,
+    angle: f64,
+) -> Result<Done<Drafted>, LocalError> {
+    with_cx(|cx| draft_faces(b, faces, n, pull, angle, cx))
+}
+
+/// Drafts, then holds the result to the check, its volume and a second run's bytes.
+fn drafted(
+    b: &Brep,
+    faces: &[FaceId],
+    n: &Plane,
+    pull: UnitVec3,
+    angle: f64,
+    want: f64,
+) -> Done<Drafted> {
+    let done = draft(b, faces, n, pull, angle).unwrap();
+    close(vol(&done.body), want);
+    assert_eq!(class(&done.body), Class::Solid);
+    let again = draft(b, faces, n, pull, angle).unwrap();
+    assert_eq!(
+        scx_record::encode(&done.body).unwrap(),
+        scx_record::encode(&again.body).unwrap()
+    );
+    done
+}
+
+fn refusal(r: Result<Done<Drafted>, LocalError>) -> DraftRefusal {
+    match r {
+        Err(LocalError::Refused(LocalRefusal::Draft(d))) => d,
+        other => panic!("not a draft refusal: {:?}", other.map(|d| d.report.work)),
+    }
+}
+
+fn block_at(lo: [f64; 3], size: [f64; 3]) -> scx_make::Made<scx_make::BlockFaces> {
+    let f = Frame::new(
+        Point3::new(lo[0], lo[1], lo[2]),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    scx_make::block(&f, size.map(mm), &doc()).unwrap()
+}
+
+fn cube() -> scx_make::Made<scx_make::BlockFaces> {
+    block_at([0.0; 3], [10.0; 3])
+}
+
+fn polygon(pts: &[[f64; 2]]) -> Vec<Segment> {
+    (0..pts.len())
+        .map(|i| {
+            let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
+            Segment::line(Point2::new(a[0], a[1]), Point2::new(b[0], b[1]))
+        })
+        .collect()
+}
+
+/// A square `size` x `size` block `h` high with a hole of radius `r` at `at` through it.
+fn holed(size: f64, h: f64, at: [f64; 2], r: f64) -> scx_make::Made<scx_make::ExtrudeFaces> {
+    let outer = polygon(&[[0.0, 0.0], [size, 0.0], [size, size], [0.0, size]]);
+    let hole = vec![Segment::circle(
+        Point2::new(at[0], at[1]),
+        r,
+        Sense::Reversed,
+    )];
+    let region = Region::new(outer, vec![hole], doc().resolution()).unwrap();
+    scx_make::extrude(&region, &plain(), Span::new(mm(0.0), mm(h)), &doc()).unwrap()
+}
+
+fn plane_of(b: &Brep, f: FaceId) -> Plane {
+    match b.face(f).unwrap().surface() {
+        Surface::Plane(p) => *p,
+        s => panic!("not a plane: {s:?}"),
+    }
+}
+
+/// The plane holds `q` and has the unit normal `n` up to sign.
+fn plane_is(p: &Plane, q: Point3, n: Vec3) {
+    let z = p.frame().z().as_vec();
+    assert!(
+        (z.dot(n).abs() - 1.0).abs() < 1e-14,
+        "normal {z:?} not {n:?}"
+    );
+    let d = (q - p.frame().origin()).dot(z);
+    assert!(d.abs() < 1e-12, "{q:?} {d} off the plane");
+}
+
+fn frustum(h: f64, r_lo: f64, r_hi: f64) -> f64 {
+    PI * h / 3.0 * (r_lo * r_lo + r_lo * r_hi + r_hi * r_hi)
+}
+
+/// Truth: a box side drafted 5 degrees about its bottom edge, pulled up, is the wedge's plane
+/// `x = 10 - z tan 5`, through (10, 0, 0) with normal (cos 5, 0, sin 5); the volume loses
+/// the wedge `500 tan 5`.
+#[test]
+fn a_side_turns_about_its_line_on_the_neutral_plane() {
+    let b = cube();
+    let side = b.faces.sides[1];
+    let t = 5.0 * DEG;
+    let done = drafted(
+        &b.body,
+        &[side],
+        &floor(),
+        up(),
+        t,
+        1000.0 - 500.0 * fmath::tan(t),
+    );
+    let p = plane_of(&done.body, side);
+    let (s, c) = fmath::sin_cos(t);
+    plane_is(&p, Point3::new(10.0, 0.0, 0.0), Vec3::new(c, 0.0, s));
+    plane_is(&p, Point3::new(10.0, 7.0, 0.0), Vec3::new(c, 0.0, s));
+    // No face apart from the four neighbours stands near the new side: the break-through
+    // check computes nothing beyond the replacement's own sections.
+    let replaced =
+        with_cx(|cx| scx_local::replace_faces(&b.body, &[(side, Surface::Plane(p))], cx)).unwrap();
+    assert_eq!(done.report.work, replaced.report.work);
+}
+
+/// An oblique neutral plane `0.6 y + 0.8 z = 0`: the hinge is the side's trace on it, the
+/// lean direction (0, 0.6, 0.8) at sin alpha = 0.8, so sin phi = sin 5 / 0.8 and the side
+/// loses `tan phi * (0.6 * 500 + 0.8 * 500)`.
+#[test]
+fn an_oblique_neutral_plane_hinges_on_its_trace() {
+    let b = cube();
+    let side = b.faces.sides[1];
+    let t = 5.0 * DEG;
+    let sp = fmath::sin(t) / 0.8;
+    let cp = (1.0 - sp * sp).sqrt();
+    let want = 1000.0 - sp / cp * 700.0;
+    let n = neutral([0.0; 3], [0.0, 0.6, 0.8]);
+    let done = drafted(&b.body, &[side], &n, up(), t, want);
+    let p = plane_of(&done.body, side);
+    let normal = Vec3::new(cp, 0.6 * sp, 0.8 * sp);
+    plane_is(&p, Point3::new(10.0, 0.0, 0.0), normal);
+    // its trace on the neutral plane stays put
+    plane_is(&p, Point3::new(10.0, -8.0, 6.0), normal);
+    assert!((p.frame().z().dot(*up()).abs() - fmath::sin(t)).abs() < 1e-15);
+}
+
+#[test]
+fn a_face_that_is_no_side_is_refused() {
+    let b = cube();
+    let (top, side) = (b.faces.top, b.faces.sides[1]);
+    let t = 5.0 * DEG;
+    assert_eq!(
+        refusal(draft(&b.body, &[top], &floor(), up(), t)),
+        DraftRefusal::PlaneAcrossPull { face: top }
+    );
+    let wall = neutral([0.0; 3], [1.0, 0.0, 0.0]);
+    assert_eq!(
+        refusal(draft(&b.body, &[side], &wall, up(), t)),
+        DraftRefusal::PullInNeutralPlane { face: side }
+    );
+    // a side parallel to the neutral plane, the pull a hair off it: no hinge
+    assert_eq!(
+        refusal(draft(&b.body, &[side], &wall, unit(1e-7, 0.0, 1.0), t)),
+        DraftRefusal::PlaneParallelToNeutral { face: side }
+    );
+    // the hinge along the pull: the side leans to neither side of it
+    let along = neutral([0.0; 3], [0.6, 0.8, 0.0]);
+    assert_eq!(
+        refusal(draft(&b.body, &[side], &along, unit(1e-7, 0.0, 1.0), t)),
+        DraftRefusal::HingeAlongPull { face: side }
+    );
+    let ball = scx_make::sphere(&plain(), mm(5.0), &doc()).unwrap();
+    let f = ball.faces.face;
+    assert_eq!(
+        refusal(draft(&ball.body, &[f], &floor(), up(), t)),
+        DraftRefusal::NotPlaneOrCone { face: f }
+    );
+}
+
+#[test]
+fn bad_calls_are_refused() {
+    let b = cube();
+    let side = b.faces.sides[1];
+    for a in [f64::INFINITY, f64::NAN, PI / 2.0, -PI / 2.0] {
+        assert_eq!(
+            refusal(draft(&b.body, &[side], &floor(), up(), a)),
+            DraftRefusal::AngleOutOfRange
+        );
+    }
+    assert!(matches!(
+        draft(&b.body, &[], &floor(), up(), 0.1),
+        Err(LocalError::Refused(LocalRefusal::NoFaces))
+    ));
+    assert!(matches!(
+        draft(&b.body, &[side, side], &floor(), up(), 0.1),
+        Err(LocalError::Refused(LocalRefusal::Replace(
+            ReplaceRefusal::Repeated { face }
+        ))) if face == side
+    ));
+    // angle 0: the faces are checked, the body comes back with no work
+    let same = draft(&b.body, &[side], &floor(), up(), 0.0).unwrap();
+    close(vol(&same.body), 1000.0);
+    assert_eq!(same.report.work, 0);
+}
+
+/// Truth: a pin (cylinder r 5 about z, 10 high) drafted 5 degrees about its bottom narrows to
+/// the frustum of radii 5 and 5 - 10 tan 5; a hole of radius 2 through a 10 cube widens to
+/// the frustum of radii 2 and 2 + 10 tan 5.
+#[test]
+fn a_pin_narrows_and_a_hole_widens() {
+    let t = 5.0 * DEG;
+    let k = fmath::tan(t);
+    let pin = scx_make::cylinder(&plain(), mm(5.0), mm(10.0), &doc()).unwrap();
+    let wall = pin.faces.wall;
+    let done = drafted(
+        &pin.body,
+        &[wall],
+        &floor(),
+        up(),
+        t,
+        frustum(10.0, 5.0, 5.0 - 10.0 * k),
+    );
+    let Surface::Cone(c) = done.body.face(wall).unwrap().surface() else {
+        panic!("not a cone");
+    };
+    // the cone keeps the cylinder's axis, its radius 5 on the neutral plane
+    assert_eq!(c.frame().z().as_vec().cross(Vec3::Z).length(), 0.0);
+    assert!((c.half_angle().abs() - t).abs() < 1e-15);
+    assert!((c.radius().mm() - 5.0).abs() < 1e-12);
+
+    let h = holed(10.0, 10.0, [5.0, 5.0], 2.0);
+    let hole = h.faces.walls[1][0];
+    let want = 1000.0 - PI * (40.0 + 200.0 * k + 1000.0 * k * k / 3.0);
+    drafted(&h.body, &[hole], &floor(), up(), t, want);
+}
+
+/// The pull against a pin's axis: pulled down it narrows going down, so drafted about its
+/// bottom it widens going up, radius 5 + z tan 5.
+#[test]
+fn a_pin_pulled_against_its_axis() {
+    let t = 5.0 * DEG;
+    let pin = scx_make::cylinder(&plain(), mm(5.0), mm(10.0), &doc()).unwrap();
+    let want = frustum(10.0, 5.0, 5.0 + 10.0 * fmath::tan(t));
+    drafted(&pin.body, &[pin.faces.wall], &floor(), -up(), t, want);
+}
+
+/// A drafted cylinder keeps its source axis to the bit, about a neutral plane at its top
+/// pulled either way.
+#[test]
+fn a_drafted_cylinder_keeps_its_source_axis() {
+    let pin = scx_make::cylinder(&plain(), mm(5.0), mm(10.0), &doc()).unwrap();
+    let wall = pin.faces.wall;
+    let Surface::Cylinder(src) = pin.body.face(wall).unwrap().surface() else {
+        panic!("not a cylinder");
+    };
+    let top = neutral([0.0, 0.0, 10.0], [0.0, 0.0, 1.0]);
+    for (pull, deg) in [(up(), 3.0), (-up(), 5.0)] {
+        let t = deg * DEG;
+        // radius 5 at z = 10, slope -s tan t along +z for pull s z
+        let s = pull.z;
+        let want = frustum(10.0, 5.0 + 10.0 * s * fmath::tan(t), 5.0);
+        let done = drafted(&pin.body, &[wall], &top, pull, t, want);
+        let Surface::Cone(c) = done.body.face(wall).unwrap().surface() else {
+            panic!("not a cone");
+        };
+        assert_eq!(c.frame().x(), src.frame().x());
+        assert_eq!(
+            c.frame()
+                .z()
+                .as_vec()
+                .cross(src.frame().z().as_vec())
+                .length(),
+            0.0
+        );
+        assert_eq!(c.frame().origin(), Point3::new(0.0, 0.0, 10.0));
+    }
+}
+
+/// A frustum r 10 to 8 over 20 drafted 5 degrees turns its generators from atan(-0.1) to
+/// atan(-0.1) - 5 degrees; drafted by its own half-angle it becomes the cylinder r 10.
+#[test]
+fn a_cone_about_the_pull_turns_its_generators() {
+    let made = scx_make::cone(&plain(), [mm(10.0), mm(8.0)], mm(20.0), &doc()).unwrap();
+    let wall = made.faces.wall;
+    let t = 5.0 * DEG;
+    let k = fmath::tan(fmath::atan(-0.1) - t);
+    drafted(
+        &made.body,
+        &[wall],
+        &floor(),
+        up(),
+        t,
+        frustum(20.0, 10.0, 10.0 + 20.0 * k),
+    );
+    let Surface::Cone(c) = made.body.face(wall).unwrap().surface() else {
+        panic!("not a cone");
+    };
+    let half = c.half_angle();
+    // the angle that cancels the taper: half' = half - theta = 0 for a pin pulled along +z
+    let s = c.sense().sign() * c.frame().z().z;
+    let done = drafted(
+        &made.body,
+        &[wall],
+        &floor(),
+        up(),
+        half * s,
+        PI * 100.0 * 20.0,
+    );
+    let Surface::Cylinder(cyl) = done.body.face(wall).unwrap().surface() else {
+        panic!("not a cylinder");
+    };
+    assert!((cyl.radius().mm() - 10.0).abs() < 1e-12);
+}
+
+/// A cone r 10 to 5 over 10 has its apex at z = 20: a neutral plane at 25 or 21 is past it,
+/// at 15 (radius 2.5) the cone drafts about its circle there.
+#[test]
+fn a_cone_about_a_plane_at_or_past_its_apex_is_refused_as_such() {
+    let made = scx_make::cone(&plain(), [mm(10.0), mm(5.0)], mm(10.0), &doc()).unwrap();
+    let wall = made.faces.wall;
+    let t = 5.0 * DEG;
+    for z in [25.0, 21.0, 20.0] {
+        assert_eq!(
+            refusal(draft(
+                &made.body,
+                &[wall],
+                &neutral([0.0, 0.0, z], [0.0, 0.0, 1.0]),
+                up(),
+                t
+            )),
+            DraftRefusal::NeutralPlanePastApex { face: wall }
+        );
+    }
+    let k = fmath::tan(fmath::atan(-0.5) - t);
+    let want = frustum(10.0, 2.5 - 15.0 * k, 2.5 - 5.0 * k);
+    let n = neutral([0.0, 0.0, 15.0], [0.0, 0.0, 1.0]);
+    drafted(&made.body, &[wall], &n, up(), t, want);
+}
+
+#[test]
+fn a_cylinder_off_the_pull_is_refused() {
+    let pin = scx_make::cylinder(&plain(), mm(5.0), mm(10.0), &doc()).unwrap();
+    let wall = pin.faces.wall;
+    let t = 5.0 * DEG;
+    let x = neutral([0.0; 3], [1.0, 0.0, 0.0]);
+    assert_eq!(
+        refusal(draft(&pin.body, &[wall], &x, UnitVec3::X, t)),
+        DraftRefusal::AxisNotAlongPull { face: wall }
+    );
+    assert_eq!(
+        refusal(draft(&pin.body, &[wall], &x, up(), t)),
+        DraftRefusal::AxisInNeutralPlane { face: wall }
+    );
+}
+
+/// The hinge `x = 10, 0.99 y + 0.141 z = 0` is at sin alpha = 0.141 / |(0.99, 0.141)| to
+/// the pull: 10 degrees cannot be reached about it, and the refusal's bound is just under
+/// asin(sin alpha); 5 degrees can, its new normal at sin 5 to the pull.
+#[test]
+fn a_draft_steeper_than_its_hinge_is_refused() {
+    let b = cube();
+    let side = b.faces.sides[1];
+    let n = neutral([0.0; 3], [0.0, 0.99, 0.141]);
+    let sin_alpha = 0.141 / fmath::hypot(0.99, 0.141);
+    let DraftRefusal::AngleTooSteep { face, clear } =
+        refusal(draft(&b.body, &[side], &n, up(), 10.0 * DEG))
+    else {
+        panic!("not too steep");
+    };
+    assert_eq!(face, side);
+    let clear = clear.unwrap();
+    let truth = fmath::asin(sin_alpha);
+    assert!(clear <= truth && clear > truth - 1e-12, "{clear} {truth}");
+    // the bound itself passes the hinge
+    assert!(!matches!(
+        draft(&b.body, &[side], &n, up(), clear),
+        Err(LocalError::Refused(LocalRefusal::Draft(
+            DraftRefusal::AngleTooSteep { .. }
+        )))
+    ));
+    let t = 5.0 * DEG;
+    let sp = fmath::sin(t) / sin_alpha;
+    let tan_phi = sp / (1.0 - sp * sp).sqrt();
+    let want = 1000.0 - tan_phi * (0.99 * 500.0 + 0.141 * 500.0) / fmath::hypot(0.99, 0.141);
+    let done = drafted(&b.body, &[side], &n, up(), t, want);
+    let p = plane_of(&done.body, side);
+    assert!((p.frame().z().dot(*up()).abs() - fmath::sin(t)).abs() < 1e-15);
+    plane_is(&p, Point3::new(10.0, 0.0, 0.0), p.frame().z().as_vec());
+}
+
+/// A face 1e-7 radians off parallel to a neutral plane that holds the pull to 1e-7: its
+/// hinge is not proved to the condition, a typed refusal (never a NaN hinge); at 1e-170
+/// radians `|n x N|^2` underflows and no hinge is proved either.
+#[test]
+fn an_ill_conditioned_hinge_is_refused() {
+    let b = cube();
+    let side = b.faces.sides[1];
+    let pull = unit(1e-7, 0.0, 1.0);
+    for n in [
+        neutral([3.0, 0.0, 0.0], [1.0, 1e-7, 0.0]),
+        neutral([0.0; 3], [1.0, 1e-170, 0.0]),
+    ] {
+        assert_eq!(
+            refusal(draft(&b.body, &[side], &n, pull, 5.0 * DEG)),
+            DraftRefusal::PlaneParallelToNeutral { face: side }
+        );
+    }
+}
+
+/// Truth: a 40 x 40 x 20 block with a hole r 1 at (37, 20); its side x = 40 drafted 30
+/// degrees reaches the hole (the plane meets x = 38 at z = 20 from atan 0.1 on), refused
+/// naming both faces with a bound just under atan 0.1; at 5 degrees it keeps clear and the
+/// block loses the wedge `8000 tan 5`.
+#[test]
+fn a_draft_through_a_hole_near_the_side_is_refused() {
+    let h = holed(40.0, 20.0, [37.0, 20.0], 1.0);
+    let (side, hole) = (h.faces.walls[0][1], h.faces.walls[1][0]);
+    let DraftRefusal::BreaksThrough {
+        face,
+        hole: g,
+        clear,
+    } = refusal(draft(&h.body, &[side], &floor(), up(), 30.0 * DEG))
+    else {
+        panic!("not a break-through");
+    };
+    assert_eq!((face, g), (side, hole));
+    let clear = clear.unwrap();
+    let truth = fmath::atan(0.1_f64);
+    assert!(clear <= truth && clear > truth - 1e-6, "{clear} {truth}");
+    let t = 5.0 * DEG;
+    let want = 32000.0 - PI * 20.0 - 8000.0 * fmath::tan(t);
+    let done = drafted(&h.body, &[side], &floor(), up(), t, want);
+    // at 5 degrees the side's box (x from 40 - 20 tan 5) misses the hole's (x to 38), so
+    // the check adds no section to the replacement's own work; no point sampling
+    assert!(done.report.work > 0);
+}
+
+/// A pocket 5 deep into the side x = 40 (y 15..25, z 5..15): its faces share the side's
+/// vertices, so the replacement judges them; at 5 degrees the side and the pocket close to
+/// `31500 - 7000 tan 5`, at 30 degrees the pocket's ceiling would turn inside out and is no
+/// break-through.
+#[test]
+fn a_draft_into_the_empty_space_of_a_pocket_is_not_a_break_through() {
+    let block = block_at([0.0; 3], [40.0, 40.0, 20.0]);
+    let cut = block_at([35.0, 15.0, 5.0], [6.0, 10.0, 10.0]);
+    let body = with_cx(|cx| boolean(&block.body, &cut.body, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    let side = body
+        .faces()
+        .find(|f| {
+            let bb = f.bounding_box().unwrap();
+            (bb.min().x - 40.0).abs() < 1e-3 && (bb.max().x - 40.0).abs() < 1e-3
+        })
+        .unwrap()
+        .id();
+    let t = 5.0 * DEG;
+    drafted(
+        &body,
+        &[side],
+        &floor(),
+        up(),
+        t,
+        31500.0 - 7000.0 * fmath::tan(t),
+    );
+    let steep = draft(&body, &[side], &floor(), up(), 30.0 * DEG);
+    assert!(!matches!(
+        steep,
+        Err(LocalError::Refused(LocalRefusal::Draft(
+            DraftRefusal::BreaksThrough { .. }
+        )))
+    ));
+}
