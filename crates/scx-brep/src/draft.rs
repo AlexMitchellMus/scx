@@ -82,10 +82,22 @@ impl Draft {
     }
 
     /// A draft of the finished body `t`, stamped `resolution`, with its body cells.
-    pub(crate) fn from_body(t: Tables, resolution: Resolution, cells: Arc<BodyCells>) -> Self {
+    ///
+    /// A body whose orientation `finish` never checked ([`Draft::finish_unoriented`]) is
+    /// drafted as a whole: the next `finish` has nothing proved to build on.
+    pub(crate) fn from_body(
+        t: Tables,
+        resolution: Resolution,
+        cells: Arc<BodyCells>,
+        oriented: bool,
+    ) -> Self {
         Self {
             log: Log::new(&t),
-            touched: Touched::of(&t, resolution, cells),
+            touched: if oriented {
+                Touched::of(&t, resolution, cells)
+            } else {
+                Touched::whole()
+            },
             t,
             pending: BTreeSet::new(),
         }
@@ -101,6 +113,11 @@ impl Draft {
     /// A draft made by [`Brep::edit`] or [`Brep::into_draft`] and finished under that
     /// body's resolution checks only the records it wrote or made and those whose rules read
     /// them, and refuses exactly when checking the whole body would, with the same cause.
+    ///
+    /// A closed shell must enclose the side of its region it is the boundary of: a body
+    /// inside out is refused with [`FinishCause::Orientation`](crate::FinishCause::Orientation),
+    /// and so is one whose side the volume cannot decide ([`Draft::finish_unoriented`] skips
+    /// the check).
     ///
     /// # Errors
     ///
@@ -128,10 +145,33 @@ impl Draft {
     /// As [`finish`](Self::finish).
     #[doc(hidden)]
     pub fn finish_checking_all(self, doc: &Document) -> Result<(Brep, Changes), Box<Unfinished>> {
-        match check::run(&self.t, &self.pending, doc.resolution()) {
+        self.finish_whole(doc.resolution(), true)
+    }
+
+    /// [`finish`](Self::finish) without the orientation check of closed shells
+    /// ([`FinishCause::Orientation`](crate::FinishCause::Orientation)): a closed shell may
+    /// enclose the wrong side of its region.
+    ///
+    /// For a builder that labels a trial body and decides its orientation afterwards by a
+    /// certified volume sign, and for tests of what reads a body inside out. The body
+    /// remembers it: a draft of it is finished whole, so an edit cannot launder it.
+    ///
+    /// # Errors
+    ///
+    /// As [`finish`](Self::finish), but never an orientation cause.
+    pub fn finish_unoriented(self, doc: &Document) -> Result<(Brep, Changes), Box<Unfinished>> {
+        self.finish_whole(doc.resolution(), false)
+    }
+
+    fn finish_whole(
+        self,
+        res: Resolution,
+        oriented: bool,
+    ) -> Result<(Brep, Changes), Box<Unfinished>> {
+        match check::run(&self.t, &self.pending, res, oriented) {
             Ok(()) => {
                 let changes = self.log.changes(&self.t);
-                Ok((Brep::from_tables(self.t, doc.resolution()), changes))
+                Ok((Brep::from_tables(self.t, res, oriented), changes))
             }
             Err(cause) => Err(Box::new(Unfinished { draft: self, cause })),
         }
@@ -151,7 +191,7 @@ impl Draft {
         match checked {
             Ok(()) => {
                 let changes = self.log.changes(&self.t);
-                Ok((Brep::from_tables(self.t, doc.resolution()), changes))
+                Ok((Brep::from_tables(self.t, doc.resolution(), true), changes))
             }
             Err(cause) => Err(Box::new(Unfinished { draft: self, cause })),
         }

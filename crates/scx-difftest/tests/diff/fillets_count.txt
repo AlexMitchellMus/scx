@@ -81,7 +81,7 @@
 18823-chain-and-wall-window-s1p9-top4p98-d0p4-bands-overlap-refused#3 unsupported -
 18823-chain-and-wall-window-s1p95-top4p95-d0p4-bands-overlap-refused#3 unsupported -
 18823-chamfer-slot-wall-edge-running-on-into-a-round#3 unsupported -
-190-fillet-disc-rim-past-its-2mm-wall#3 unsupported -
+190-fillet-disc-rim-past-its-2mm-wall#3 built truth
 190-fillet-rim-as-tall-as-wall#3 built truth
 193-paste-copies-the-fillets#3 built -
 193-paste-copies-the-fillets#7 built -
@@ -140,7 +140,7 @@
 4782-fillet-end-top-edge-half-the-wall#3 built truth
 4782-fillet-full-round-two-end-verticals#3 built truth
 4782-fillet-two-end-verticals-past-a-full-round-reduce-fit#3 built truth
-4782-fillet-two-end-verticals-past-a-full-round#3 failed -
+4782-fillet-two-end-verticals-past-a-full-round#3 refused truth
 485-fillet-d-prism-top-outline-arc-and-flat#3 setback -
 4859-chamfer-inside-corner-of-thin-wall-ring#3 built truth
 4989-chamfer-top-edge-of-drafted-face#3 built truth
@@ -158,14 +158,14 @@
 814-chamfer-hex-hole-corners#3 built truth
 851-chamfer-arc-and-top-front-2#3 unsupported -
 851-chamfer-arc-top-edge-9-5#3 unsupported -
-851-chamfer-knife-edge-tip-2-box-less-cylinder#3 unsupported -
-851-chamfer-knife-edge-tip-2-sketched#3 unsupported -
-851-chamfer-knife-edge-tip-5#3 unsupported -
+851-chamfer-knife-edge-tip-2-box-less-cylinder#3 built truth
+851-chamfer-knife-edge-tip-2-sketched#3 built truth
+851-chamfer-knife-edge-tip-5#3 built truth
 851-fillet-arc-and-upright#3 setback -
 851-fillet-arc-then-top-front#3 input -
 851-fillet-arc-top-edge-9-5#3 unsupported -
 851-fillet-arc-top-edge-full-wall-height#3 unsupported -
-851-fillet-knife-edge-tip-r2#3 unsupported -
+851-fillet-knife-edge-tip-r2#3 built truth
 851-fillet-three-edges-at-knife-edge-arc-corner#3 setback -
 851-fillet-top-front-and-arc#3 setback -
 851-fillet-top-front-and-front-left-upright#3 built -
@@ -257,7 +257,7 @@ every-chamfer-pocket-rim-5-full-depth#3 unsupported -
 every-chamfer-pocket-rim-two-distances-2-1#3 built truth
 every-fillet-after-fillet-curvature-front-then-side-r3-partial-chain#3 unsupported -
 every-fillet-after-fillet-curvature-front-then-side-r3#3 unsupported -
-every-fillet-after-fillet-front-r3-then-vertical-r2#3 failed -
+every-fillet-after-fillet-front-r3-then-vertical-r2#3 refused -
 every-fillet-after-fillet-front-then-vertical-r2#3 built truth
 every-fillet-after-fillet-vertical-then-front-r2#3 built truth
 every-hole-both-rims-chamfer-1#3 built truth
@@ -267,7 +267,7 @@ every-hole-top-rim-chamfer-9-9-fits#3 built truth
 every-hole-top-rim-r1-curvature#3 built truth
 every-hole-top-rim-r1#3 built truth
 every-hole-top-rim-r10-as-deep-as-plate#3 built truth
-every-hole-top-rim-r12-past-plate-bottom#3 unsupported -
+every-hole-top-rim-r12-past-plate-bottom#3 built truth
 every-l-bracket-both-bends-r3-r8-concentric#3 built truth
 every-l-bracket-front-inner-outline-after-bend-round-r1#3 built truth
 every-l-bracket-inside-bend-r3-curvature#3 built truth

@@ -693,8 +693,11 @@ fn deleted_cases(cs: &mut Vec<Case>) {
             });
             let b = round(&block, &corners, 3.0)?;
             let drilled = minus(&b, &cyl([10.0, 6.0, -1.0], 1.25, 10.0))?;
+            // The pin's rim is the tangent chain from (10, 0, 8): it stops at the sharp
+            // corners on x = 0, so that edge is not rounded.
             let rim = edges_where(&drilled, |p| {
                 p.iter().all(|q| near(q.z, 8.0))
+                    && !p.iter().all(|q| near(q.x, 0.0))
                     && !p
                         .iter()
                         .all(|q| ((q.x - 10.0).hypot(q.y - 6.0) - 1.25).abs() < 1e-6)

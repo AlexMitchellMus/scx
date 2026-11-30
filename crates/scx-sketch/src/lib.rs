@@ -45,7 +45,7 @@ pub use motion::{MotionEnd, Refinement};
 pub use scalar::Scalar;
 pub use solve::{
     Component, Construction, End, Objective, Path, Prepare, SolveError, Solved, StartError,
-    Stationarity, Unmet, solve, solve_for, solve_part, solve_part_for, solve_with,
+    Stationarity, Unmet, solve, solve_for, solve_from, solve_part, solve_part_for, solve_with,
 };
 pub use system::{
     CircleVar, Constraint, ConstraintId, Contact, Part, PointVar, Side, System, SystemError, Var,

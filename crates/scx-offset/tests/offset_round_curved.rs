@@ -201,3 +201,15 @@ fn a_steeply_cut_cylinder_rounds_to_its_steiner_volume() {
 fn a_cut_cone_rounds_to_its_steiner_volume() {
     rounds_to_steiner(6.0, 0.15, 0.4, 1.0);
 }
+
+/// A cylinder of radius 3 cut at 45 degrees grown by 1.5 and 2: the extended edge's normal
+/// planes fold near the ellipse's major end (research 80 `OF14`), so the round is traced
+/// along the ball's centres instead (row `BL44`) and the face no longer folds: the body
+/// builds to its Steiner volume, sound, and passes the fold gate. By 1 it never folded.
+/// Each face's area against its closed form is `slant_cut_round.rs`.
+#[test]
+fn a_blend_face_past_the_rims_fold_builds_unfolded() {
+    for d in [1.0, 1.5, 2.0] {
+        rounds_to_steiner(3.0, 0.0, PI / 4.0, d);
+    }
+}

@@ -66,8 +66,9 @@ use scx_num::cert::{Basis, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
 use scx_num::units::{Accuracy, Length};
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
-use scx_nurbs::{KnotVector, NurbsCurve};
+use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_surface::Surface;
 
 use crate::record::{self, Brep, Loop, Shell, Site, StructureCause};
@@ -400,11 +401,23 @@ pub fn build_as(
                 LoopIn::Vertex(..) => None,
             })
             .collect();
-        let given = if matches!(surf, Surface::Nurbs(_)) {
+        let mut given = if matches!(surf, Surface::Nurbs(_)) {
             givens(body, &intervals, f, &edge_loops)
         } else {
             Vec::new()
         };
+        if matches!(surf, Surface::Nurbs(_)) {
+            at_collapsed_sides(
+                &mut draft,
+                &ends,
+                &surf,
+                f,
+                zone,
+                &mut edge_loops,
+                &mut given,
+                site,
+            )?;
+        }
         let poles = poles(&surf);
         if !poles.is_empty() {
             at_poles(
@@ -570,6 +583,117 @@ fn at_poles(
     }
     *all = kept;
     Ok(())
+}
+
+/// Where a spline face's loop joins two uses across a side of its patch that collapses to a
+/// point (a triangle written as a degenerate quad: its row of control points all one
+/// vertex), the record's uv jumps along that side while its 3-D ends meet. The kernel's loop
+/// runs along the side: the build inserts a collapsed edge at that vertex, its pcurve the
+/// straight uv segment from where the use before ends to where the next starts, which it
+/// checks lies on the surface at that one point (within the vertex's reach). A jump that
+/// does not collapse is left to the writer to refuse as before.
+#[allow(clippy::too_many_arguments)]
+fn at_collapsed_sides(
+    draft: &mut Draft,
+    ends: &BTreeMap<EdgeId, [VertexId; 2]>,
+    surf: &Surface,
+    f: &record::Face,
+    zone: f64,
+    edge_loops: &mut [Vec<(EdgeId, Sense)>],
+    given: &mut Vec<Given>,
+    site: Site,
+) -> Result<(), BuildError> {
+    let record_loops = f.loops.iter().filter_map(|l| match l {
+        Loop::Edges { edges } => Some(edges),
+        Loop::Vertex { .. } => None,
+    });
+    for (uses, lp) in record_loops.zip(edge_loops.iter_mut()) {
+        // Each use's uv ends, in the loop's direction; none where the record's pcurve is not
+        // a spline (the writer then has its own say).
+        let uv: Option<Vec<[Point2; 2]>> = uses
+            .iter()
+            .zip(lp.iter())
+            .map(|(u, &(_, sense))| {
+                // The spline's own parameter range: its first and last points.
+                let Curve2::Nurbs(n) = pcurve(&u.pcurve)? else {
+                    return None;
+                };
+                let d = n.domain();
+                let at = |t| {
+                    n.point(t, Approach::Above)
+                        .ok()
+                        .map(|[x, y]| Point2::new(x, y))
+                };
+                let (a, b) = (at(d.min())?, at(d.max())?);
+                Some(if sense == Sense::Forward {
+                    [a, b]
+                } else {
+                    [b, a]
+                })
+            })
+            .collect();
+        let Some(uv) = uv else { continue };
+        let n = lp.len();
+        let mut inserts: Vec<(usize, EdgeId, Point2, Point2)> = Vec::new();
+        for k in 0..n {
+            let (Some(&here), Some(&next)) = (lp.get(k), lp.get((k + 1) % n)) else {
+                continue;
+            };
+            let (Some(&[_, from]), Some(&[to, _])) = (uv.get(k), uv.get((k + 1) % n)) else {
+                continue;
+            };
+            let gap = (from.x - to.x).abs().max((from.y - to.y).abs());
+            if n < 2 || gap <= JUMP {
+                continue;
+            }
+            let (Some(v), Some(_)) = (end(ends, here), start(ends, next)) else {
+                continue;
+            };
+            let Some(vx) = draft.vertex(v) else { continue };
+            let reach = vx
+                .accuracy()
+                .map_or(zone, |r| r.acc.length().mm().max(zone));
+            let at = vx.point();
+            let collapses = (0..=8).all(|i| {
+                let t = f64::from(i) / 8.0;
+                let p = Point2::new(from.x + t * (to.x - from.x), from.y + t * (to.y - from.y));
+                (surf.point(p) - at).length() <= reach
+            });
+            if !collapses {
+                continue;
+            }
+            let c = draft
+                .add_edge(EdgeGeom::new(EdgeShape::Collapsed, [v, v]))
+                .map_err(full(site))?;
+            inserts.push((k + 1, c, from, to));
+        }
+        for &(pos, c, from, to) in inserts.iter().rev() {
+            lp.insert(pos.min(lp.len()), (c, Sense::Forward));
+            let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]);
+            let line = kv.ok().and_then(|kv| {
+                NurbsCurve::new(kv, vec![[from.x, from.y], [to.x, to.y]], None).ok()
+            });
+            if let (Some(line), Some(interval)) = (line, Extent1d::new(0.0, 1.0)) {
+                given.push(Given {
+                    edge: c,
+                    sense: Sense::Forward,
+                    pcurve: Curve2::Nurbs(Arc::new(line)),
+                    interval,
+                    bound: None,
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A uv jump between two uses past this is a jump the build looks into.
+const JUMP: f64 = 1e-6;
+
+/// The vertex a use ends at: its edge's end forward, its start reversed.
+fn end(ends: &BTreeMap<EdgeId, [VertexId; 2]>, (e, s): (EdgeId, Sense)) -> Option<VertexId> {
+    ends.get(&e)
+        .map(|v| if s == Sense::Forward { v[1] } else { v[0] })
 }
 
 /// A face's loop as the writer takes it, or a lone vertex.

@@ -201,7 +201,16 @@ fn round_trip(bodies: &[(&str, &Brep)], want: &Want) -> Out {
     }
     let mut total = 0.0;
     for (built, (_, src)) in imp.built.iter().zip(bodies) {
-        if !built.findings.list.is_empty() || !built.findings.undecided.is_empty() {
+        // A horn torus's pole is a pinch, where two lobes meet: the one finding the made
+        // body has too (`scx-check` tests/horn.rs), so it is not a difference.
+        let pinch = src.faces().any(|f| match f.surface() {
+            scx_surface::Surface::Torus(t) => t.pole().is_some(),
+            _ => false,
+        });
+        let pinch_only = |f: &scx_check::Finding| {
+            pinch && matches!(f, scx_check::Finding::VertexNotManifold { pieces: 2, .. })
+        };
+        if !built.findings.list.iter().all(pinch_only) || !built.findings.undecided.is_empty() {
             return Out::Differs("findings".to_owned());
         }
         if built.kind != SolidOrSheet::Solid {
@@ -668,9 +677,13 @@ fn export_cases(cs: &mut Vec<Case>) {
         vol(2.0 * PI * PI * 4.0 * 1.0),
         || torus(4.0, 1.0),
     );
-    one(cs, id(E, t, "horn_torus"), vol(2.0 * PI * PI * 9.0), || {
-        torus(3.0, 3.0)
-    });
+    // volume 2 pi^2 R r^2, here R = r = 3
+    one(
+        cs,
+        id(E, t, "horn_torus"),
+        vol(2.0 * PI * PI * 27.0),
+        || torus(3.0, 3.0),
+    );
     // Minkowski sum of a cube of side s with a ball of radius r
     one(
         cs,
@@ -859,7 +872,7 @@ fn topology_cases(cs: &mut Vec<Case>) {
             "a_horn_torus_face_to_its_pole_has_a_form_that_ends_on_the_pole",
             "",
         ),
-        vol(2.0 * PI * PI * 4.0),
+        vol(2.0 * PI * PI * 2.0 * 4.0),
         || torus(2.0, 2.0),
     );
     one(

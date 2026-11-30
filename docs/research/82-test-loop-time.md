@@ -494,3 +494,255 @@ with `StepControl` in `scx-mass` (`a_coped_tube_loses_the_stock_inside_its_mate`
   cases that the first version (always the first point) moved match the pin again under the
   per-coordinate rule.
 - The point is unchanged bit for bit, and so is a rational curve.
+
+## 11. XT8 as built (11-30)
+
+Task: find the gate's unexpected slow-downs, fix them without changing any answer, and list the
+slowest gate tests with their hot spots. Timings were taken one lane at a time; per-case cost is
+thread CPU (`/proc/thread-self/schedstat`), profiles with `perf record -g` (dwarf stacks).
+
+**The gate's long difftests are contention, not regressions.** Alone, one lane, `-j1`, `a1bccd09`
+against `d3857836`: `poly_from_roots_0` 16.0 to 15.6 s, `_4` 15.0 to 13.0 s,
+`nurbs_surface_elevate` 21.3 to 17.3 s, `ssi_section_by_plane` 9.0 to 8.5 s. The gate's 62-78 s per
+`poly_from_roots` shard is eight shards and the algebra sharing the box.
+
+**`t_offset_replay::offset_replay`** (new 11-30, not a slow-down) ran its 98 cases one after
+another: scx 1.6 s of CPU, the pin 58 s, its largest case (`issue460-rounded-box-r3-shell-in-2-closed`)
+25 s. Fixed: the cases run on a worker per core, as `t_fillets` does, and the lines are written in
+case order. Alone on one host, back to back: 70.2 s before, 28.0 and 44.6 s after (host load
+varied); the floor is the 25 s case. The output is unchanged: the test passes against the recorded
+counts with no "changed" line.
+
+**`t_fillets::fillets_corpus_progress`** (new 11-30) is faster than when it landed, not slower: the
+scx side was 1,737 CPU s at `37d8a85f` and is 497 s now. Its wall is one case,
+`14283-chamfer-tangent-bore-edges#3`, 75 s for an `unsupported` answer (234 s at `37d8a85f`). The time
+is all in `scx-blend`'s trace march (`plan` to `trace::run`, `march`, `knot_at`), inside
+`scx-surface`'s `blend/net.rs` `system_series` and `rail.rs` `rail_span` (Taylor series and interval
+products). That crate is being edited (BL39, BL40b), so it is reported there, not changed.
+
+**The algebra laws.** Per case, old `a1bccd09` against new `d3857836`: of 1,155 common cases,
+CPU went 7,014 to 25,702 s, almost all in pairs with a torus, sphere or cone. Thread CPU swings
+about 2x with host load (`volume-relations sphere/cone` measured 53-227 s on the same and nearby
+commits), so only growth far past that is attributed:
+
+- `rigid-motion difference torus/boxA` went 0.03 to 150-205 s with the same verdict
+  (`skip:ssi_pair`). Bisected over 123 first-parent merges to `20fb0cac` (mr1f). Split by sub-change:
+  reverting the `faceface` branch-point change leaves 140 s and dropping the gradient hull 211 s;
+  working the pair in place (no `Local` move) gives 0.026 s. So mr1f's local frame lets a moved
+  torus pair certify where it was refused at once before; the case then builds the earlier
+  operations and checks their volumes before a later operation is refused as before. The profile:
+  `scx-mass` `enclose` 70% (`Engine::series_part`, `patch::eval`, `Torus::eval` over Taylor series,
+  `Arcs::cos_sin_at`), `widening_tiny` 6% self. The same holds for `difference boxA/torus` (0 to
+  223 s) and `intersection boxA/torus` (0.1 to 218 s). The answer is reached further but the verdict
+  is unchanged, so the added work is spent on a case that still skips. Reported to the SSI owners
+  (MR1v), not changed here.
+- `absorption-union turned/torus` (13 to 28-115 s, now `skip:nurbs`) spends its time in the same
+  `scx-mass` torus enclosure (`tseries` mul and div 30% self).
+- The rest of the growth is cases that newly pass (old `skip:mass_unsupported` or `skip:ssi_pair`, now
+  `pass`), which is an accepted reason. The gate's test stage went from 516 s (§5) to 350 s.
+
+**The slowest ten gate tests** (the gate at `8d759810`, under load), with the per-case hot spot:
+
+| Test | Gate s | Hot spot |
+|---|---|---|
+| algebra `de_morgan_in_a_box::part_2` | 350 | `de-morgan sphere/torus` 657 CPU s, `turned/torus` 601; `scx-mass` torus enclosure |
+| algebra `partition...::part_7` | 272 | torus and sphere pairs; mass enclosure |
+| algebra `commutativity_of_intersection::part_2` | 265 | `turned/torus` 462 CPU s (now passes) |
+| algebra `associativity_of_union::part_1`, `part_0` | 255, 247 | `sphere/turned/torus` 452, `cyl/sphere/torus` 428 |
+| algebra `commutativity_of_union::part_3` | 187 | torus pairs |
+| algebra `associativity_of_union::part_2` | 174 | `cyl/sphere/cone` 378 |
+| algebra `rigid_motion::part_1` | 148 | `difference torus/boxA` 205 CPU s (mr1f local frame, above) |
+| `scx-blend` `hole_rim` round | 133 | the blend trace march |
+| `scx-boolean` `tilt_area_faces_match_closed_form` | 117 | traced Boolean plus mass |
+| `t_fillets::fillets_corpus_progress` | 114 | `14283...#3` 75 s, blend trace march |
+
+Not changed: no test's cases, verdicts or expectations.
+
+### Follow-up rows (11-30)
+
+| ID | Area | Task | From | Model |
+|---|---|---|---|---|
+| XT9 | mass, ssi | Rigid-motion torus/box algebra cases went 0.03 → ~200 s CPU at mr1f (20fb0cac) and still end `skip:ssi_pair`; the cause is its Local frame move, and ~70% of the time is scx-mass `enclose` on the torus (`Torus::eval` over tseries, `cos_sin_at`). The same enclosure dominates de_morgan part_2 (sphere/torus, 657 CPU s). Make the torus enclosure fast and exact (closed-form bounds), or refuse earlier where the later step refuses anyway; no answer may change for the worse | XT8 | Opus |
+| XT10 | blend | t_fillets wall time is one case, 14283-chamfer-tangent-bore-edges#3: 75 s to answer unsupported, in the trace march (plan → trace::run → march → knot_at; blend/net.rs system_series, rail.rs rail_span). Refuse it early by a named cause or bound the march | XT8 | Opus |
+
+## 12. XT10 as built (11-30)
+
+Task (§11 follow-up row `XT10`): `t_fillets`' wall was one case, `14283-chamfer-tangent-bore-edges#3`,
+answering `unsupported` after a long trace march.
+
+**The cause.** The case chamfers the two edges where a cylindrical bore meets a revolved cut, and each
+edge ends where the two faces touch tangentially (the faces' directions into each other read
+`|b·n| ≈ 4e-16` at `t = 87.13`, the edge's far end). Marching from the edge's middle toward that end,
+the step was the contraction rule every time (`CONTRACTION / rate`). The knot's rate grew as the
+inverse fourth power of the faces' angle off tangency: `rate · (1 + n0·n1)^2` held at 11.1-13.0 while
+the rate went from 356 to 2,799 (and `1 + n0·n1` from 0.18 to 0.068). The march took 65,536 spans,
+about 0.84 ms each (55 s alone), and covered t = 43.6 to 52.5 of the 43.6 to 92.0 leg. Then it stopped
+with `trace_stalled`. With `h ≤ c·θ^4` and θ falling linearly toward the end, the spans `∫ dt / θ^4`
+diverge, so no span cap or step rule reaches a tangent end. The cause is the singular system, not the
+budget, and no faster rate bound (BL37's work) changes that: any power θ^-k with k ≥ 1 still
+diverges.
+
+**The fix: refusal by a named cause.** `trace::run`, on the marched path (after the closed forms
+decline), reads the edge at both ends (`chain::read`). Where each face's direction into the edge lies
+in the other's tangent plane (`|b1·n0|, |b0·n1| ≤ 1e-9`) and the faces run on into each other
+(`b0·b1 ≤ 0`), the trace stops with `TraceError::TangentEnd { edge, t }` (`trace_tangent_end`,
+`ErrorKind::Unsupported`). This is the first-order test `decide_sides` uses for `Smooth`, taken at
+the end instead of the middle. A reading that fails at the end (no foot) is not taken as tangent, so
+the march decides as before. Neither `rail.rs` nor the plan is touched, and the march loop is
+unchanged.
+
+Decision (proposed ruling). Refuse up front versus bound the march by Budget:
+- For refusal: the condition is exact and cheap. The corpora's tangent ends read ≤ 4.2e-16 and the
+  nearest other end 0.27, so 1e-9 has margin on both sides. It names the real cause. It also catches
+  the legs that died some other way on the same singularity: eight more cases change from
+  `trace_rail` to `trace_tangent_end`.
+- For the Budget charge: charging spans to Budget would leave the answer `failed` (`Exhausted`),
+  which ranks below `unsupported`, so it would make the answer worse.
+- Against refusal: a leg whose rails leave their faces well before a tangent end would have been
+  marched and might have built. None exists in either corpus (every built case is unchanged, below),
+  and with the rate at θ^-4 even such a leg would march very long.
+- Adversarial check: the pin builds this case (truth met) by running the chamfer out where the faces
+  turn tangent. The better answer is that run-out, not a faster refusal. It is listed as Open
+  (`BL52`).
+
+**Outcomes.** `t_fillets`: the full outcome tables before and after differ in nine rows, all
+`unsupported` both times, with the name changed only: `14283...#3` from `trace_stalled`, and from
+`trace_rail` `16654-fillet-equal-tube-tee-pinched-at-the-sides-r2#12`,
+`16654-fillet-tube-joint-through-its-cylinders-own-splits-r4#20`, `cov-junction-tee-equal-round#3`,
+`cov-junction-y-junction-120-round#3`, `report-fillet-edge-tangent-at-one-end-into-cylinder#3`,
+`report-peg-front-round-r1-5-then-concave-round-r3#3` and
+`report-peg-front-round-then-concave-round-r2#3`. Every built row keeps its volume and work exactly.
+`t_blend_replay`: no change. `fillets_count.txt` records categories only, so it needs no re-bless.
+
+**Times** (one host, light lane, `e2bcba31` against this branch):
+
+| Measure | Before | After |
+|---|---|---|
+| `14283...#3` scx, alone | 54.8 s | < 0.1 s |
+| same, inside the full run | 63.9 s | < 0.1 s |
+| the eight `trace_rail` → `trace_tangent_end` cases, sum inside the full run | 16.5 s | 0.3 s |
+| `t_fillets` wall, alone | 70.1 s | 41.8 s |
+| `t_fillets` wall, back to back (base then new) | 65.7 s | 44.7 s |
+| `t_fillets` sum of scx per-case wall | 336 s | 210 s |
+| `t_blend_replay` wall, alone | 0.56 s | 0.55 s |
+
+`t_fillets`' wall is now set by built cases (`cov-fillet-exact-oblique-plane-cone-rim-r1-5#3` 21 s,
+`cov-fillet-exact-cone-cylinder-sharing-a-ball-r1#3` 20 s, `cov-fillet-section-curvature-boss-root-r2#3`
+20 s, all under the full run's contention). No unsupported or refused case is among the slowest ten.
+
+**Added work** (side-channel timers, not committed): two edge readings per marched trace. In
+`t_fillets` there were 797 checks costing 1.77 ms in all (at most 54 µs each) and 2,571 budget units.
+In `t_blend_replay` there were 540 checks, 0.14 ms and 1,080 units. Built cases' recorded work (`w=`)
+is unchanged in every row.
+
+**Tests.** No test was added in `scx-blend`: building a body with a tangent edge end there needs a
+Boolean of touching surfaces, which is outside this fix. The nine corpus rows above are the evidence,
+and the count file keeps them `unsupported`. No test was removed or weakened.
+
+**Checks.** fmt; clippy `-p scx-blend --all-targets -D warnings`; nextest `-p scx-blend`;
+`xtask lint`; difftest `t_fillets` and `t_blend_replay` pass (no re-bless).
+
+**Open.** `BL52`: build the run-out of a round or chamfer whose edge ends where its faces turn tangent
+(the pin builds `14283...#3` to truth). The march would stop at a certified angle off tangency and
+close the end with the faces' common tangent plane. This needs its own row, its own truth tests, and
+a design that is not a march through the singularity.
+
+## 13. XT9 as built (11-30)
+
+**Cause.** The time in the far rigid-motion torus/box cases was not `Torus::eval` as such but how loose
+the box jets of traced curves were. The volume enclosure (`scx-mass` `enclose`) takes a curve's jet over a
+box of parameter from the interval evaluator. On a traced edge (a non-rational cubic with 8 to 18 knots
+inside a cell), and on its NURBS pcurve or chart curve, that jet's first derivative was many times its
+true variation, for example `x'` in `[-4.6, 2.7]` where the control hull gives a few tenths. Every strip
+cell over such an edge took the coarse Lipschitz bound `|D| <= |D(tm)| + d1 |t - tm|`. There `d1` came
+to 16 to 84, while the true `|D'|` is about 1e-9, so the bound shrank only linearly as cells split.
+Strips were 33 of the total width of 36 in each sign run. The truth was about 1e-9 per cell (sampled gap
+2.6e-10 to 5.7e-10).
+
+**Fix.** Box jets of NURBS curves are now met with the control hulls of each order, which are
+certified and never wider. This covers the 3-D edge and a chart's curve (`Curve::enclose_derivs_over`,
+already used by the blend march) and NURBS pcurves (new `Curve2::enclose_derivs_over`, its 2-D twin).
+Only `scx-mass` `patch` (`take2`, `take3`) changes how it reads them. Each order's hull is the same
+whatever the jet order, so the memo's lower-order coefficients stay bit-for-bit truncations; its
+existing test still passes.
+
+Sources: Piegl and Tiller, *The NURBS Book* §3.3 (the derivative of a B-spline is a B-spline on its
+hodograph control points, so the convex hull property bounds every order); Makino and Berz on Taylor
+models (enclosures from the range bound of the highest term); and this crate's own `hull`, TR-cubic §10.
+The pin's `boundary_properties` is an estimate, not an enclosure, so it has no counterpart here.
+
+**Rejected.** I also tried reading a rational span about one of its own control points (a centring
+of the rational quotient). It made no difference, because these edges are polynomial, so it was dropped.
+
+**Work counts** (a 20-core build host, one light slot, alone, before and after back to back; the timers were
+throwaway and none are committed):
+
+| Measure | Before (1bdbef31) | After |
+|---|---|---|
+| `difference torus/boxA`, case wall time | 114-130 s | 81-97 s |
+| the same, sign runs in the far op (4 per op) | 52-57k cells, 10-23 s each | 20.6-24.7k cells, 5.8-8.0 s each |
+| the same, certified runs in `contract` (4) | 78-82k cells, 13-15 s each | 21.5-25.3k cells, 8.6-10.4 s each |
+| the same, strip share of the sign-run width | 33 of 36 | 0.004 of 36 |
+| algebra `rigid_motion::part_1` | 90.6 s | 70.0 s |
+| algebra `partition...::part_7` | 117.4 s | 82.2 s |
+| algebra `associativity_of_union::part_1` | 134.0 s | 89.2 s |
+| algebra `associativity_of_union::part_0` | 120.1 s | 110.4 s |
+| algebra `associativity_of_union::part_2` | 84.0 s | 55.1 s |
+| algebra `commutativity_of_union::part_3` | 72.5 s | 67.9 s |
+| algebra `de_morgan_in_a_box::part_2` | 0.19 s | 0.19 s |
+| algebra `commutativity_of_intersection::part_2` | 0.13 s | 0.12 s |
+| `scx-mass` lib tests (small bodies), 34 tests | 0.11 s | 0.11 s |
+
+- **Verdicts.** Every part has the same verdicts: asserted, unsupported (with the same reasons) and
+  failed counts are identical.
+- **Certified enclosures.** These stay certified. The far torus shell's volume interval moves from
+  `[-20.18, -16.15]` to `[-20.25, -16.20]`: a different cell split, the same width class.
+- **Added work on non-NURBS curves:** none (one comparison).
+- **Added work on NURBS curves:** one hull walk over the spans a box meets. That is under 1% of a cell
+  and was lost in noise on the small-body tests.
+- **Already fast at the seed.** de_morgan part_2 (350 s in §11) and commutativity_of_intersection
+  part_2 were already fast at the seed: their torus cases are decided earlier on main since 8d759810.
+- The blend rows of the slowest ten (hole_rim, tilt_area, t_fillets) do not use this path, so they were
+  not re-timed.
+- The full gate test stage was not run, because there was no quiet slot.
+
+**Who asks.** The far op's keep-sign (`volume_sign` through `sign_memo`) runs four sign enclosures, and
+`scx_check::contract` (`outward`) runs four certified ones.
+- Each is bounded by `CELL_BUDGET` (131072 cells) and charged to `Budget` per cell.
+- Nothing is unbounded or uncharged, and nothing was changed there.
+- The same shells are recomputed between the op and the contract, but at different stopping rules
+  (sign against 4x certified width). A per-face cache would share only the setup, about 2 s of the
+  8 to 10 s of each run.
+
+**Refusing earlier.** In these cases the plain op refuses at once (0.007 s, `ssi_pair`). The far op
+succeeds and its contract passes, and the case skips because of the plain op. Refusing the far op
+earlier would drop a check that passes, so there is no earlier refusal that is honest. The test still
+builds both bodies.
+
+**Decision (proposed ruling).** Meet box jets with control hulls rather than split strip cells at
+every knot.
+- For: certified, never wider, local to `patch`, no new knobs, and it also tightens span cells.
+- Against: one hull walk per box jet on NURBS curves.
+- Adversarial check: a hull over a box that crosses knots of lower continuity still holds every order
+  up to the degree, because the hodograph is taken span by span. Past the degree, `derivatives`
+  returns none and the evaluator's value is kept. The new truth test samples a traced pcurve of
+  40 spans over boxes across many knots.
+
+**Tests.** Added `scx-curve` `curve::tests::a_traced_pcurve_box_jet_meets_the_hulls`. It holds every
+sampled point and derivative, is never wider than `jet_over` at any order, stays the same at each order
+whatever `K`, and is at least 2x narrower in the first derivative over wide boxes. No test was changed
+or removed.
+
+**Checks** (after merging main): fmt clean; `clippy -p scx-curve -p scx-mass --all-targets -D warnings`
+clean; `xtask lint` clean; nextest `scx-curve` and `scx-mass`, all passed (238 in scx-mass); difftest
+`t_mass t_curve t_pcurve t_booleans`, 30 passed. scx-num, scx-algo and scx-nurbs are untouched, so wasm
+was not needed.
+
+**Open.**
+- Span cells now carry the whole width: 13-17k cells with a sum of 36, the widest 0.048 at `dt` from
+  8e-4 to 5e-3, not shrinking with `dt`.
+- The likely cause is the order-`n+1` remainder over boxes across the pcurve's knots. Past the degree,
+  no hull applies, and the evaluator's interval is kept.
+- Splitting span cells at the pcurve's knots, or a remainder in the spline's own degree there, is the
+  next step.
+- The far case's `volume` and `area` estimates (Kronrod, about 7-8 s each) are a separate path.

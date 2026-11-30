@@ -317,6 +317,36 @@ pub enum InsertError {
     Stopped,
     /// A new face runs through the cavity behind a wall (row `BL40`).
     BreaksThrough(Box<crate::room::BreaksThrough>),
+    /// Two rounds at a turn so near straight that their mitre's place is not certified
+    /// within the model's reach (row `BL39`): the corner, the sine of the turn and the bound
+    /// on the mitre's drift along the rounds, in mm.
+    NearStraight {
+        /// The corner's vertex.
+        vertex: VertexId,
+        /// The sine of the angle between the rounds' axes.
+        sine: f64,
+        /// The bound on the mitre's drift along them, in mm.
+        drift: f64,
+    },
+    /// A size too large for the body: a chamfer too wide for the others at its corner (the
+    /// mitre point of their planes lies outside the corner, so neither the facet nor the
+    /// mitre closes it, row `BL43`), or a blend whose faces overlap or leave the part (rows
+    /// `BL42`). `fits` is the largest size of `edge`'s ask ([`Size::scale`]) that builds, the
+    /// asks held in their ratios; the blend was built at it to find it.
+    TooLarge {
+        /// An edge of the ask that limits: for a corner, the chamfer's.
+        edge: EdgeId,
+        /// The largest size that builds, in mm.
+        fits: f64,
+    },
+    /// A size too small to change the part (within its tolerance, row `BL42`). `fits` is
+    /// the least size of `edge`'s ask that builds, the asks held in their ratios.
+    TooSmall {
+        /// An edge of the ask.
+        edge: EdgeId,
+        /// The least size that builds, in mm.
+        fits: f64,
+    },
 }
 
 impl InsertError {
@@ -324,7 +354,11 @@ impl InsertError {
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
-            Self::OtherDocument | Self::BreaksThrough(_) => ErrorKind::Refused,
+            Self::OtherDocument
+            | Self::BreaksThrough(_)
+            | Self::NearStraight { .. }
+            | Self::TooLarge { .. }
+            | Self::TooSmall { .. } => ErrorKind::Refused,
             Self::Overflow(_)
             | Self::Unrolled { .. }
             | Self::Corner { .. }
@@ -374,6 +408,9 @@ impl InsertError {
             Self::Exhausted(_) => "blend_exhausted",
             Self::Stopped => "blend_stopped",
             Self::BreaksThrough(_) => "blend_breaks_through",
+            Self::NearStraight { .. } => "blend_near_straight",
+            Self::TooLarge { .. } => "blend_too_large",
+            Self::TooSmall { .. } => "blend_too_small",
         }
     }
 
@@ -461,6 +498,25 @@ impl fmt::Display for InsertError {
                 b.at(),
                 b.fit()
             ),
+            Self::TooLarge { edge, fits } => write!(
+                f,
+                "the size asked along edge {edge:?} is too large; it builds up to {fits} mm \
+                 (rows BL42, BL43)"
+            ),
+            Self::TooSmall { edge, fits } => write!(
+                f,
+                "the size asked along edge {edge:?} is too small to change the part; it builds \
+                 from {fits} mm (row BL42)"
+            ),
+            Self::NearStraight {
+                vertex,
+                sine,
+                drift,
+            } => write!(
+                f,
+                "the rounds at {vertex:?} turn by a sine of {sine:e}, too near straight to place \
+                 their mitre: it may drift {drift:e} mm along them (row BL39)"
+            ),
         }
     }
 }
@@ -534,6 +590,166 @@ pub fn blend(body: &Brep, asks: &[BlendAsk], cx: &mut Cx<'_>) -> Result<Blended,
 ///   [`InsertError::Full`], [`InsertError::Lineage`]) when the faces cannot be stitched in.
 /// - [`InsertError::Exhausted`] and [`InsertError::Stopped`].
 pub fn blend_with(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
+    match blend_once(body, asks, opts, cx) {
+        Err(e @ (InsertError::Trim { .. } | InsertError::Rib { .. } | InsertError::Finish(_))) => {
+            Err(refit(body, asks, opts, cx, e))
+        }
+        done => done,
+    }
+}
+
+/// The failure `first` of the blend of `asks`, named by size where the size is the cause
+/// (row `BL42`): the asks scaled together (their ratios held) build smaller, or larger, and
+/// the least or largest scale that builds is bisected, the blend built at it. The failure
+/// of a size too large is [`InsertError::TooLarge`], of one within the part's tolerance
+/// [`InsertError::TooSmall`], each naming the fit; where no scale builds, or a size is not a
+/// scalable one (a law), `first` is answered as it was. A stop or a spent budget in a trial
+/// is answered as it is. Runs on a failure only, never on a blend that builds.
+fn refit(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+    first: InsertError,
+) -> InsertError {
+    refit_search(body, asks, opts, cx, first).unwrap_or_else(|stopped| stopped)
+}
+
+/// [`refit`]: `Err` is a stop or a spent budget in a trial.
+fn refit_search(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+    first: InsertError,
+) -> Result<InsertError, InsertError> {
+    /// How many tolerances a fit stands off the boundary.
+    const MARGIN: f64 = 4.0;
+    /// The scales tried below the ask: a fit under an eighth of it is not a fit worth naming,
+    /// and each trial of a failing blend costs as much as the failure did.
+    const HALVINGS: i32 = 3;
+    /// A size within this many tolerances is tried upward; one above is not a size too small.
+    const SMALL: f64 = 64.0;
+    // the asks at scale `k`
+    let scaled = |k: f64| -> Option<Vec<BlendAsk>> {
+        asks.iter()
+            .map(|a| {
+                Some(BlendAsk {
+                    edges: a.edges.clone(),
+                    size: corner::scaled_size(a.size, k)?,
+                    section: a.section,
+                })
+            })
+            .collect()
+    };
+    let mut builds = |k: f64| -> Result<bool, InsertError> {
+        let Some(moved) = scaled(k) else {
+            return Ok(false);
+        };
+        match blend_once(body, &moved, opts, cx) {
+            Ok(_) => Ok(true),
+            Err(e @ (InsertError::Exhausted(_) | InsertError::Stopped)) => Err(e),
+            Err(_) => Ok(false),
+        }
+    };
+    if scaled(1.0).is_none() {
+        return Ok(first);
+    }
+    // too large: halve until it builds, then bisect between that and the last that failed
+    let mut fit = None;
+    let mut hi = 1.0;
+    for _ in 1..=HALVINGS {
+        let lo = 0.5 * hi;
+        if builds(lo)? {
+            fit = Some((bisect(&mut builds, lo, hi)?, true));
+            break;
+        }
+        hi = lo;
+    }
+    // too small: double until it builds, the least that does
+    let least = SMALL * body.resolution().approx().mm();
+    let small = asks.iter().all(|a| a.size.scale().mm() < least);
+    if fit.is_none() && small {
+        let mut lo = 1.0;
+        for _ in 1..=8 {
+            let hi = 2.0 * lo;
+            if builds(hi)? {
+                // the least scale that builds: `builds` is true above, false below
+                fit = Some((bisect_up(&mut builds, lo, hi)?, false));
+                break;
+            }
+            lo = hi;
+        }
+    }
+    // the ask that limits: the one of the largest size
+    let Some((at, a)) = asks
+        .iter()
+        .enumerate()
+        .max_by(|(_, x), (_, y)| x.size.scale().mm().total_cmp(&y.size.scale().mm()))
+    else {
+        return Ok(first);
+    };
+    let (Some((k, large)), Some(&edge)) = (fit, a.edges.first()) else {
+        return Ok(first);
+    };
+    let Some(mut size) = scaled(k).and_then(|m| m.get(at).map(|m| m.size.scale().mm())) else {
+        return Ok(first);
+    };
+    if large {
+        // the least that builds is within the part's tolerance of the boundary, where a
+        // strip too narrow to see is consumed and a ridge has no length: back off from it,
+        // keeping the margin only where the blend builds at it too
+        let back = MARGIN * body.resolution().approx().mm();
+        if size > back && builds(k * (1.0 - back / size))? {
+            size -= back;
+        }
+        Ok(InsertError::TooLarge { edge, fits: size })
+    } else {
+        Ok(InsertError::TooSmall { edge, fits: size })
+    }
+}
+
+/// The largest scale in `[lo, hi]` that builds, where `lo` does and `hi` does not.
+fn bisect(
+    builds: &mut impl FnMut(f64) -> Result<bool, InsertError>,
+    mut lo: f64,
+    mut hi: f64,
+) -> Result<f64, InsertError> {
+    for _ in 0..16 {
+        let mid = 0.5 * (lo + hi);
+        if builds(mid)? {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    Ok(lo)
+}
+
+/// The least scale in `[lo, hi]` that builds, where `hi` does and `lo` does not.
+fn bisect_up(
+    builds: &mut impl FnMut(f64) -> Result<bool, InsertError>,
+    mut lo: f64,
+    mut hi: f64,
+) -> Result<f64, InsertError> {
+    for _ in 0..16 {
+        let mid = 0.5 * (lo + hi);
+        if builds(mid)? {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    Ok(hi)
+}
+
+/// One blend of `asks` ([`blend_with`] without the size search).
+fn blend_once(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
@@ -729,7 +945,7 @@ fn once(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<(Brep, Changes, Vec<MadeFace>, Vec<MadeFill>), InsertError> {
-    refuse_corners(plan, routes)?;
+    refuse_corners(body, plan, asks, opts, routes)?;
     let two = plan.corners().iter().zip(routes).find_map(|(c, (v, r))| {
         let end = CornerEvent::End(EndKind::OnEndFace);
         (*r == CornerRoute::Built(end) && c.others().len() == 3).then_some(*v)
@@ -807,7 +1023,14 @@ fn once_routed(
     let reach = 4.0 * tol + bound;
     let mut extra = Vec::new();
     for (v, route) in routes {
-        let solve = |cause| InsertError::CornerSolve { vertex: *v, cause };
+        let solve = |cause| match cause {
+            CornerError::NearStraight { sine, drift } => InsertError::NearStraight {
+                vertex: *v,
+                sine,
+                drift,
+            },
+            cause => InsertError::CornerSolve { vertex: *v, cause },
+        };
         match route {
             CornerRoute::Built(CornerEvent::Turn(_)) => {
                 budget.charge(1)?;
@@ -891,7 +1114,13 @@ struct SetbackCorner {
 /// [`plan_overflow`]'s. A corner routed to the vertex blend is left to the fill
 /// ([`setback_fill`]) where it is a meeting or a turn of rounds or a join of unequal ones
 /// (row `BL14e`); an end of unequal rounds leaves no hole of its own and is refused.
-fn refuse_corners(plan: &Plan, routes: &[(VertexId, CornerRoute)]) -> Result<(), InsertError> {
+fn refuse_corners(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    routes: &[(VertexId, CornerRoute)],
+) -> Result<(), InsertError> {
     for (c, (vertex, route)) in plan.corners().iter().zip(routes) {
         match route {
             CornerRoute::Built(_) => {}
@@ -909,7 +1138,15 @@ fn refuse_corners(plan: &Plan, routes: &[(VertexId, CornerRoute)]) -> Result<(),
                     why: *why,
                 });
             }
-            CornerRoute::Unsupported { .. } => {
+            CornerRoute::Unsupported { event, .. } => {
+                if matches!(event, CornerEvent::Facet | CornerEvent::Apex)
+                    && let Some((edge, fits)) = corner::too_large(body, plan, asks, c, opts)
+                {
+                    return Err(InsertError::TooLarge {
+                        edge,
+                        fits: fits.mm(),
+                    });
+                }
                 return Err(InsertError::Corner {
                     vertex: *vertex,
                     kind: c.kind(),

@@ -367,3 +367,176 @@ fn a_ring_groove_deleted_fuses_the_shaft_into_one_face() {
     let done = healed(&m.body, &groove, pi * 25.0 * 12.0);
     assert_eq!(done.body.faces().len(), 3);
 }
+
+/// A shaft of radius 5 and length 12 with a groove to radius 3 between z = 4 and 8, and its
+/// groove's three faces.
+fn grooved_shaft() -> (Brep, Vec<FaceId>) {
+    let p = |x: f64, y: f64| Point2::new(x, y);
+    let pts = [
+        p(0.0, 0.0),
+        p(5.0, 0.0),
+        p(5.0, 4.0),
+        p(3.0, 4.0),
+        p(3.0, 8.0),
+        p(5.0, 8.0),
+        p(5.0, 12.0),
+        p(0.0, 12.0),
+    ];
+    let segs = (0..pts.len())
+        .map(|i| Segment::line(pts[i], pts[(i + 1) % pts.len()]))
+        .collect();
+    let region = Region::new(segs, vec![], doc().resolution()).unwrap();
+    let up = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let m = scx_make::revolve(&region, &up, scx_make::Turn::Full, &doc()).unwrap();
+    let groove = faces_in(&m.body, ext([-5.0, -5.0, 4.0], [5.0, 5.0, 8.0]));
+    assert_eq!(groove.len(), 3);
+    (m.body, groove)
+}
+
+/// `body` with a ball of radius `r` about `at` as a second shell, its poles on the x axis,
+/// and the ball's face.
+fn with_ball(body: &Brep, at: [f64; 3], r: f64) -> (Brep, FaceId) {
+    let f = Frame::new(
+        Point3::new(at[0], at[1], at[2]),
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+    )
+    .unwrap();
+    let ball = scx_make::sphere(&f, mm(r), &doc()).unwrap().body;
+    let b = combine(body, &ball, BooleanOp::Union);
+    let at = Point3::new(at[0], at[1], at[2]);
+    let face = b
+        .faces()
+        .find(|f| {
+            f.bounding_box().unwrap().is_contained_by(
+                &ext(
+                    [at.x - r, at.y - r, at.z - r],
+                    [at.x + r, at.y + r, at.z + r],
+                ),
+                1e-3,
+            )
+        })
+        .map(scx_brep::Face::id)
+        .unwrap();
+    (b, face)
+}
+
+fn refusal(b: &Brep, faces: &[FaceId]) -> DeleteRefusal {
+    match delete(b, faces).unwrap_err() {
+        LocalError::Refused(LocalRefusal::Delete(r)) => r,
+        e => panic!("expected a named refusal, got {e:?}"),
+    }
+}
+
+#[test]
+fn a_ball_touching_the_healing_cylinder_at_one_point_is_refused_by_name() {
+    // The ball (radius 0.5, pole on the x axis) reaches r = 5 at one point of the cylinder
+    // the groove would heal to: the healed body would pinch there, so no solid is built.
+    let (body, groove) = grooved_shaft();
+    let (b, ball) = with_ball(&body, [4.5, 0.0, 6.0], 0.5);
+    assert_eq!(
+        refusal(&b, &groove),
+        DeleteRefusal::PatchIntersectsFace { face: ball }
+    );
+}
+
+#[test]
+fn a_ball_through_the_healing_cylinder_is_refused_by_name() {
+    let (body, groove) = grooved_shaft();
+    let (b, ball) = with_ball(&body, [5.0, 0.0, 6.0], 0.5);
+    assert_eq!(
+        refusal(&b, &groove),
+        DeleteRefusal::PatchIntersectsFace { face: ball }
+    );
+}
+
+#[test]
+fn a_ball_wholly_inside_the_missing_material_is_refused_as_swallowed() {
+    let (body, groove) = grooved_shaft();
+    let (b, ball) = with_ball(&body, [4.0, 0.0, 6.0], 0.5);
+    assert_eq!(
+        refusal(&b, &groove),
+        DeleteRefusal::PatchEnclosesFace { face: ball }
+    );
+}
+
+#[test]
+fn a_ball_clear_of_the_healing_cylinder_does_not_stop_the_heal() {
+    // Beyond the shaft's end: not near the patch.
+    let (body, groove) = grooved_shaft();
+    let (b, _) = with_ball(&body, [4.0, 0.0, 20.0], 0.5);
+    let pi = core::f64::consts::PI;
+    let done = delete(&b, &groove).unwrap();
+    close(vol(&done.body), pi * 25.0 * 12.0 + 4.0 / 3.0 * pi * 0.125);
+}
+
+/// A 20 x 14 x 10 prism with corners rounded 2, a step 1 in and 2 down cut round its top
+/// (the step's inner walls a plain 18 x 12 rectangle), and the step's faces.
+fn stepped(half: bool) -> (Brep, Vec<FaceId>) {
+    let prism = extrude(rounded(20.0, 14.0, 2.0), vec![], 10.0).body;
+    let ring = combine(
+        &block_at([-1.0, -1.0, 8.0], [22.0, 16.0, 3.0]),
+        &block_at([1.0, 1.0, 7.0], [18.0, 12.0, 5.0]),
+        BooleanOp::Subtract,
+    );
+    let mut body = combine(&prism, &ring, BooleanOp::Subtract);
+    if half {
+        let keep = block_at([-1.0, -1.0, -1.0], [22.0, 8.0, 12.0]);
+        body = combine(&body, &keep, BooleanOp::Intersect);
+    }
+    // The step's floor and inner walls: within z 8..10 and reaching below the top.
+    let gone = faces_in(&body, ext([-1.0, -1.0, 7.9], [21.0, 15.0, 10.0]))
+        .into_iter()
+        .filter(|&f| body.face(f).unwrap().bounding_box().unwrap().min().z < 9.0)
+        .collect();
+    (body, gone)
+}
+
+#[test]
+fn a_step_round_the_top_deleted_gives_the_prism_back() {
+    // LO14's closed band: the top's whole loop and the walls' cycle of eight runs; each
+    // wall's spoke runs up to the top's plane and each wall meets it on a line or an arc.
+    let (body, gone) = stepped(false);
+    assert_eq!(gone.len(), 5);
+    let done = healed(&body, &gone, 2640.0 + 40.0 * std::f64::consts::PI);
+    assert_eq!(counts(&done.body), [10, 24, 16]);
+}
+
+#[test]
+fn half_a_step_deleted_closes_at_the_section_at_both_ends() {
+    // LO14's open band: the section face ends the band at both ends, where its two
+    // junctions merge on the corner of the top, the section and the end wall.
+    let (body, gone) = stepped(true);
+    assert_eq!(gone.len(), 4);
+    let done = healed(&body, &gone, 1320.0 + 20.0 * std::f64::consts::PI);
+    assert_eq!(done.body.faces().len(), 8);
+}
+
+#[test]
+fn a_cylinder_cap_deleted_is_refused_as_unbounded() {
+    let m = scx_make::cylinder(&plain(), mm(10.0), mm(20.0), &doc()).unwrap();
+    let why = refusal(&m.body, &[m.faces.top]);
+    assert!(matches!(
+        why,
+        DeleteRefusal::GapDoesNotClose {
+            why: NoClosure::Unbounded,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn a_face_listed_twice_is_refused() {
+    let (body, gone) = stepped(false);
+    let mut twice = gone.clone();
+    twice.push(gone[0]);
+    assert_eq!(
+        refusal(&body, &twice),
+        DeleteRefusal::RepeatedFace { face: gone[0] }
+    );
+}

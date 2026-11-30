@@ -47,7 +47,7 @@ use scx_num::vector3d::Point3;
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported};
 use crate::faceface::FaceFace;
 use crate::geom::{Operands, Side};
-use crate::imprint::{Imprint, ring};
+use crate::imprint::{Imprint, SAMPLES, ring_of};
 
 /// Where a piece of one operand lies against the other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -468,10 +468,27 @@ fn inside(ops: Operands<'_>, m: &Imprint, side: Side, f: FaceId) -> Result<Point
 /// line seldom runs through a vertex.
 const SCANS: [f64; 5] = [0.513_791, 0.381_966, 0.618_034, 0.257_135, 0.742_865];
 
+/// The samples per use [`inner_uv`] tries, in order: a region narrower than its loops'
+/// chords' sag at the first (a ring 0.01 wide between circles of radius 4, whose 16-chord
+/// polygons cross) is found at a finer one (research 75, BO29). Each finer try runs only
+/// when the coarser found no point.
+const DENSITIES: [usize; 3] = [SAMPLES, 16 * SAMPLES, 256 * SAMPLES];
+
 /// A uv point inside `face`'s region: the middle of the widest run of a scan line across
-/// its loops' samples that the face's own test proves inside.
+/// its loops' samples that the face's own test proves inside, at the first of
+/// [`DENSITIES`] that finds one.
 pub(crate) fn inner_uv(face: Face<'_, Drafting<'_>>) -> Option<Point2> {
-    let rings: Vec<Vec<Point2>> = face.record().loops.iter().map(ring).collect();
+    DENSITIES.into_iter().find_map(|n| scan_uv(face, n))
+}
+
+/// [`inner_uv`] with the loops sampled `samples` times per use.
+fn scan_uv(face: Face<'_, Drafting<'_>>, samples: usize) -> Option<Point2> {
+    let rings: Vec<Vec<Point2>> = face
+        .record()
+        .loops
+        .iter()
+        .map(|lp| ring_of(lp, samples))
+        .collect();
     let mut lo = Point2::new(f64::INFINITY, f64::INFINITY);
     let mut hi = Point2::new(f64::NEG_INFINITY, f64::NEG_INFINITY);
     for p in rings.iter().flatten() {

@@ -832,6 +832,7 @@ dependencies = [
  "scx-bodyq",
  "scx-boolean",
  "scx-brep",
+ "scx-cadir",
  "scx-check",
  "scx-curve",
  "scx-import-sc",
@@ -849,6 +850,7 @@ dependencies = [
  "scx-sheetmetal",
  "scx-sketch",
  "scx-ssi",
+ "scx-step",
  "scx-surface",
  "scx-taper",
  "scx-tess",
@@ -1546,6 +1548,11 @@ dependencies = [
 [[package]]
 name = "xtask"
 version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
 
 [[package]]
 name = "zerocopy"

@@ -62,7 +62,7 @@ use scx_nurbs::Approach;
 use scx_surface::blend::{ExactRound, Measure, NetFit, Section};
 use scx_surface::{PcurveError, Plane, Sphere, Surface, pcurve_of};
 
-use crate::size::{Size, SizeError};
+use crate::size::{Chamfer, Size, SizeError};
 use crate::{
     Bend, BlendAsk, BlendFace, Corner, CornerKind, EndKind, FaceEnd, FaceRail, JoinKind, Plan, Rib,
 };
@@ -451,6 +451,91 @@ fn chord_corner(
     } else {
         CornerRoute::Built(event)
     }
+}
+
+/// A size scaled by `k`; `None` for a law, which has no one scale.
+pub(crate) fn scaled_size(size: Size, k: f64) -> Option<Size> {
+    let by = |l: Length| Length::from_mm(l.mm() * k);
+    match size {
+        Size::Radius(l) => Some(Size::Radius(by(l))),
+        Size::ChordWidth(l) => Some(Size::ChordWidth(by(l))),
+        Size::Chamfer(Chamfer::Equal(l)) => Some(Size::Chamfer(Chamfer::Equal(by(l)))),
+        Size::Chamfer(Chamfer::Distances {
+            first,
+            second,
+            along,
+        }) => Some(Size::Chamfer(Chamfer::Distances {
+            first: by(first),
+            second: by(second),
+            along,
+        })),
+        Size::Chamfer(Chamfer::DistanceAngle {
+            distance,
+            angle,
+            along,
+        }) => Some(Size::Chamfer(Chamfer::DistanceAngle {
+            distance: by(distance),
+            angle,
+            along,
+        })),
+        _ => None,
+    }
+}
+
+/// The chamfer whose size is too large for a facet's or a mitre's corner (row `BL43`: the
+/// mitre point of its planes would lie outside the corner), and the largest size it builds
+/// at with the others held: the edge and that size's [`Size::scale`]. A refusal that names
+/// where the corner closes instead of a corner no builder takes.
+///
+/// The corner is judged by [`chord_corner`] itself, one chamfer's size scaled at a time:
+/// scanned down in sixteenths to the first scale it routes to [`CornerRoute::Built`], then
+/// bisected to the build's edge (the closed form's tests are linear in the scale, so the
+/// built scales are an interval). Where no scale of any one chamfer builds, the corner is
+/// not refused for a size and `None` is answered; the least fit of the chamfers is the
+/// one named. Called on a refusal only, never on a corner that builds.
+pub(crate) fn too_large(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    corner: &Corner,
+    opts: &BlendOptions,
+) -> Option<(EdgeId, Length)> {
+    let routes = |at: usize, size: Size| {
+        let mut moved = asks.to_vec();
+        moved.get_mut(at)?.size = size;
+        Some(matches!(
+            chord_corner(body, plan, &moved, corner, opts),
+            CornerRoute::Built(_)
+        ))
+    };
+    let mut best: Option<(f64, EdgeId, Length)> = None;
+    for &e in corner.blended() {
+        let at = planned_of(plan, e)?.ask();
+        let size = asks.get(at)?.size;
+        let builds = |k: f64| scaled_size(size, k).and_then(|s| routes(at, s));
+        let Some(k_ok) = (1..16)
+            .map(|i| 1.0 - f64::from(i) / 16.0)
+            .find(|&k| builds(k) == Some(true))
+        else {
+            continue;
+        };
+        let (mut lo, mut hi) = (k_ok, k_ok + 1.0 / 16.0);
+        for _ in 0..40 {
+            let mid = 0.5 * (lo + hi);
+            if builds(mid) == Some(true) {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        // the build's edge is where a mitre's ridge has no length: stand off it
+        let fit = scaled_size(size, lo)?.scale();
+        let fit = Length::from_mm((fit.mm() - 4.0 * body.resolution().approx().mm()).max(0.0));
+        if best.is_none_or(|(k, _, _)| lo < k) {
+            best = Some((lo, e, fit));
+        }
+    }
+    best.map(|(_, e, fit)| (e, fit))
 }
 
 /// Whether two chords at a turn mitre: on each face beside the sharp edge, the chord's rail
@@ -1577,6 +1662,15 @@ pub enum CornerError {
         /// The round's edge.
         edge: EdgeId,
     },
+    /// Two rounds turn so near straight that where their axes meet is not certified within
+    /// the reach (row `BL39`): the sine of their turn and the bound on the meet's drift along
+    /// them, in mm.
+    NearStraight {
+        /// The sine of the angle between the axes.
+        sine: f64,
+        /// The bound on the meet's drift along the axes, in mm.
+        drift: f64,
+    },
     /// Two rails that should end at one point do not: their gap.
     Apart {
         /// The gap, in mm.
@@ -1598,6 +1692,10 @@ impl fmt::Display for CornerError {
             Self::Faces => write!(f, "the faces at the corner are not its route's"),
             Self::AxesApart { gap } => write!(f, "the rounds' axes pass {gap} mm apart"),
             Self::Trim { edge } => write!(f, "a rail of edge {edge:?} does not cross the corner"),
+            Self::NearStraight { sine, drift } => write!(
+                f,
+                "the rounds turn by a sine of {sine:e}: their meet may drift {drift:e} mm along them"
+            ),
             Self::Apart { gap } => write!(f, "two rail ends are {gap} mm apart"),
             Self::Wide => write!(f, "the ball's feet span a hemisphere"),
             Self::Shape => write!(f, "a rib or ball has no closed form"),
@@ -1708,6 +1806,51 @@ fn meet(lines: &[(Point3, Vec3)]) -> Option<(Point3, f64)> {
     Some((p, gap))
 }
 
+/// Where two lines meet near a corner ([`meet_two`]).
+#[derive(Debug, Clone, Copy)]
+struct Meet {
+    /// The midpoint of the lines' closest points.
+    point: Point3,
+    /// The distance between those points.
+    gap: f64,
+    /// The sine of the angle between the lines.
+    sine: f64,
+    /// A bound on how far along the lines `point` may stand from the exact meet: the gap and
+    /// the rounding of the inputs' scale, over the sine.
+    drift: f64,
+}
+
+/// The meet of two lines `(o_i, z_i)` (unit `z_i`) near point `near` (row BL39). Each line's
+/// origin is first moved to its foot of `near`, so the solve works on the short vector
+/// between the feet; the closest points then follow in closed form with one division by the
+/// squared sine, an error of order the rounding over the sine. (The normal equations of
+/// [`meet`] square that: their determinant is `2 sin² θ`, which at a near-straight turn loses
+/// the meet's place along the axes by millimetres.)
+fn meet_two(near: Point3, [(oa, za), (ob, zb)]: [(Point3, Vec3); 2]) -> Option<Meet> {
+    let pa = oa + za * za.dot(near - oa);
+    let pb = ob + zb * zb.dot(near - ob);
+    let c = za.cross(zb);
+    let s2 = c.dot(c);
+    if !(s2 > 0.0) {
+        return None;
+    }
+    let w = pb - pa;
+    let ta = w.cross(zb).dot(c) / s2;
+    let tb = w.cross(za).dot(c) / s2;
+    let (qa, qb) = (pa + za * ta, pb + zb * tb);
+    let gap = (qb - qa).length();
+    let point = qa + (qb - qa) * 0.5;
+    let sine = s2.sqrt();
+    let scale = (near - Point3::ORIGIN).length() + w.length() + ta.abs().max(tb.abs());
+    let drift = (gap + 8.0 * f64::EPSILON * scale) / sine;
+    Some(Meet {
+        point,
+        gap,
+        sine,
+        drift,
+    })
+}
+
 /// Moves rail end `k` of `rail` (a line, by the spine parameter) to where it crosses the
 /// plane through `q` normal to `n`, and rebuilds its pcurves there.
 fn trim_rail(
@@ -1790,10 +1933,23 @@ pub(crate) fn mitre(
     let (ca, ua) = axis(face_at(all, a)?, a.2)?;
     let (cb, ub) = axis(face_at(all, b)?, b.2)?;
     let r = ca.radius().mm();
-    let (m, gap) = meet(&[(ca.frame().origin(), ua), (cb.frame().origin(), ub)])
-        .ok_or(CornerError::AxesApart { gap: f64::INFINITY })?;
+    let vertex = body.vertex(v).ok_or(CornerError::Faces)?.point();
+    let two = meet_two(
+        vertex,
+        [(ca.frame().origin(), ua), (cb.frame().origin(), ub)],
+    )
+    .ok_or(CornerError::AxesApart { gap: f64::INFINITY })?;
+    let (m, gap) = (two.point, two.gap);
     if !(gap <= reach) {
         return Err(CornerError::AxesApart { gap });
+    }
+    // a turn so near straight that the meet's place along the axes is not certified within
+    // the reach (row BL39): refused by name, never built with its ends apart
+    if !(two.drift <= reach) {
+        return Err(CornerError::NearStraight {
+            sine: two.sine,
+            drift: two.drift,
+        });
     }
     let n = (ua - ub).normalized().ok_or(CornerError::Shape)?.as_vec();
     // trim the four rails; the two on the shared support must meet, and the other two

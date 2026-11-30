@@ -1248,7 +1248,7 @@ fn ring(pts: &[[f64; 2]]) -> Vec<Segment> {
 
 /// A face's point and the unit normal pointing away from its material, at the middle of
 /// its box in uv.
-fn outward(face: Face<'_>) -> Option<(Point3, Vec3)> {
+pub(crate) fn outward(face: Face<'_>) -> Option<(Point3, Vec3)> {
     let b = face.uv_box()?;
     let uv = Point2::new(0.5 * (b.min().x + b.max().x), 0.5 * (b.min().y + b.max().y));
     let s = face.surface();

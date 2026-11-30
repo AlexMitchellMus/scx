@@ -419,7 +419,7 @@ fn merge(
             .find(|f| kept.get(f).is_some_and(|k| k.side == Side::A))
             .or_else(|| faces.first().copied())
             .ok_or_else(defect)?;
-        let loops = splice(m, &faces, survivor, kept, doc)?;
+        let loops = splice(m, &faces, survivor, kept, doc, budget)?;
         for &f in &faces {
             if f != survivor {
                 m.draft.merge_face(f, survivor).ok_or_else(defect)?;
@@ -476,24 +476,71 @@ type At = (FaceId, usize, usize);
 /// goes with the other edges inside, unless that leaves a loop winding round the surface
 /// (BO22: a ruling cut through a periodic face rim to rim, the pieces joined again): then
 /// the seam stays and the pieces' own pcurves are kept.
+///
+/// Where the edges inside close round the surface (two bands of a cylinder meeting along a
+/// whole circle, their seams at different places), removing them all leaves each
+/// band's loop winding alone. Edges inside then stay as slits, each used both ways, so the
+/// bands' seams join through them into one: one edge, else two, the first set in edge
+/// order whose loops close (at most [`SLIT_PAIRS`] edges inside are tried in pairs). The
+/// face covers the same points, and every loop is still written and checked by the exact
+/// writer, so slits that do not close them are refused like any other.
 fn splice(
     m: &mut Imprint,
     faces: &[FaceId],
     survivor: FaceId,
     kept: &BTreeMap<FaceId, Kept>,
     doc: Document,
+    budget: &mut Budget,
 ) -> Result<Vec<LoopRecord>, BooleanError> {
     let side = kept.get(&survivor).map_or(Side::A, |k| k.side);
     let refused = |e: PcurveWriteError| loops_error(&e, side.operand(), survivor);
-    match spliced(m, faces, survivor, kept, doc, false)? {
-        Err(PcurveWriteError::Winds { .. }) => {
-            spliced(m, faces, survivor, kept, doc, true)?.map_err(refused)
+    let r = match spliced(m, faces, survivor, kept, doc, false, &[])? {
+        Err(PcurveWriteError::Winds { .. }) => spliced(m, faces, survivor, kept, doc, true, &[])?,
+        r => r,
+    };
+    let Err(PcurveWriteError::Winds { .. }) = r else {
+        return r.map_err(refused);
+    };
+    let edges = inside(m, faces);
+    let singles = edges.iter().map(|&e| vec![e]);
+    let pairs = edges
+        .iter()
+        .enumerate()
+        .filter(|_| edges.len() <= SLIT_PAIRS)
+        .flat_map(|(i, &e)| edges.iter().skip(i + 1).map(move |&d| vec![e, d]));
+    for slits in singles.chain(pairs) {
+        budget.charge(1)?;
+        match spliced(m, faces, survivor, kept, doc, true, &slits)? {
+            Err(PcurveWriteError::Winds { .. }) => {}
+            r => return r.map_err(refused),
         }
-        r => r.map_err(refused),
     }
+    r.map_err(refused)
 }
 
-/// [`splice`], keeping the seam where `seams`; the exact writer's refusal is returned for
+/// The most edges inside a merged group whose pairs [`splice`] tries as slits.
+const SLIT_PAIRS: usize = 16;
+
+/// The edges each used once by two faces of the group `faces`, in edge order: the edges
+/// inside the group a slit may keep ([`splice`]).
+fn inside(m: &Imprint, faces: &[FaceId]) -> Vec<EdgeId> {
+    let mut by_edge: BTreeMap<EdgeId, Vec<FaceId>> = BTreeMap::new();
+    for &f in faces {
+        let Some(view) = m.draft.face(f) else {
+            continue;
+        };
+        for u in view.record().loops.iter().flat_map(|l| &l.uses) {
+            by_edge.entry(u.edge).or_default().push(f);
+        }
+    }
+    by_edge
+        .into_iter()
+        .filter(|(e, fs)| matches!(fs.as_slice(), [p, q] if p != q) && !is_collapsed(m, *e))
+        .map(|(e, _)| e)
+        .collect()
+}
+
+/// [`splice`], keeping the seam where `seams` and the edges `slits` as slits; the exact writer's refusal is returned for
 /// [`splice`] to read.
 /// A refused try may leave pole edges ([`pole_use`]) no face bounds; [`edges`] sweeps them.
 #[expect(clippy::too_many_lines, reason = "one walk over the group's loops")]
@@ -504,6 +551,7 @@ fn spliced(
     kept: &BTreeMap<FaceId, Kept>,
     doc: Document,
     seams: bool,
+    slits: &[EdgeId],
 ) -> Result<Result<Vec<LoopRecord>, PcurveWriteError>, BooleanError> {
     let members: BTreeSet<FaceId> = faces.iter().copied().collect();
     let one_face = {
@@ -548,7 +596,7 @@ fn spliced(
         };
         // A pole is no edge inside: the pieces meet there at a point, and the face goes on
         // passing it (each pass its own collapsed edge, [`pole_use`]).
-        if p.0 == q.0 || is_collapsed(m, e) {
+        if p.0 == q.0 || is_collapsed(m, e) || slits.contains(&e) {
             continue;
         }
         let fins_inside = m
@@ -634,7 +682,7 @@ fn spliced(
             cycles.push(cycle);
         }
     }
-    if one_face && !shifted {
+    if one_face && !shifted && slits.is_empty() {
         let mut loops = cycles
             .into_iter()
             .map(|c| {
@@ -676,8 +724,35 @@ fn spliced(
             *edge = pole_use(&mut m.draft, &mut seen, *edge, *sense)?;
         }
     }
-    let view = m.draft.face(survivor).ok_or_else(defect)?;
-    Ok(m.draft.exact_loops(view.surface(), &seqs, &doc))
+    let surface = m.draft.face(survivor).ok_or_else(defect)?.surface().clone();
+    let loops = match m.draft.exact_loops(&surface, &seqs, &doc) {
+        Ok(loops) => loops,
+        Err(e) => return Ok(Err(e)),
+    };
+    // The walk finds the loops in the order of the uses it starts from, so where the
+    // pieces close round a hole (faces of the two operands joined along two separate
+    // edges, a ring closed by a union) the hole's loop may come first. The outer loop
+    // runs counter-clockwise in uv and goes first: the loop of largest area, written
+    // again with the others after it so their periods are placed from it.
+    let area = |lp: &LoopRecord| shoelace(&ring(lp));
+    if loops.len() < 2 || loops.first().is_none_or(|lp| area(lp) >= 0.0) {
+        return Ok(Ok(loops));
+    }
+    let outer = loops
+        .iter()
+        .enumerate()
+        .skip(1)
+        .map(|(k, lp)| (k, area(lp)))
+        .filter(|&(_, a)| a > 0.0)
+        .max_by(|p, q| p.1.total_cmp(&q.1));
+    let Some((k, _)) = outer else {
+        return Ok(Ok(loops));
+    };
+    let Some(head) = seqs.get_mut(..=k) else {
+        return Ok(Ok(loops));
+    };
+    head.rotate_right(1);
+    Ok(m.draft.exact_loops(&surface, &seqs, &doc))
 }
 
 /// Joins a face's loops that pass one vertex into one loop: the face's boundary there

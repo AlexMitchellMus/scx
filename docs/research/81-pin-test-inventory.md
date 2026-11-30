@@ -67,7 +67,7 @@ counts below predate the split; 83 §1 has the split counts.
 | app smlib | 272 | 18 | 30 | 29 | 111 | 84 | 0 |
 | tess (solidcore-tess, nurbs-grid-mesh) | 148 | 6 | 23 | 0 | 0 | 119 | 0 |
 | solidcore-record | 119 | 66 | 4 | 0 | 29 | 20 | 0 |
-| solidcore-cadir | 61 | 0 | 0 | 0 | 61 | 0 | 0 |
+| solidcore-cadir | 61 | 9 | 13 | 0 | 39 | 0 | 0 |
 | solidcore-convert | 38 | 0 | 0 | 38 | 0 | 0 | 0 |
 | ssi crates | 34 | 3 | 9 | 1 | 2 | 19 | 0 |
 | **all** | **14842** | **1382** | **1411** | **2315** | **4224** | **4777** | **733** |
@@ -7544,6 +7544,7 @@ chamfers (`t_fillets`, 307 calls). These rows turn the pin's own tests into pari
 | PR1d | difftest | Replay the other areas of the pin's Boolean cases: 240 more Boolean and 5 more union_all steps (ladder 82, sweeps 66, fillets 26, threads 23, the rest); `AREAS` is a one-line change; some operands need `scx-make` constructors (81 §59) | PR1 | Sonnet |
 | PR1e | boolean | Charge the uncharged loop behind `sweeps/4305-sweep-cut-groove-round-rounded-pocket-wall#6` (234 s, then `nurbs`) to `Budget`; fold into PR1a (81 §63) | PR1a | Opus |
 | PR1f | difftest, make | Thread an earlier Boolean's result as the next operand (11 calls) and add a `sweep`-along-path constructor to scx-make (10 calls) (81 §63) | PR1d | Opus |
+| PR1g | boolean | Chained sweep and extrude results fail: `sweeps/5323#8` `loose_span` and `5324#24` `build` (the case's final union, closed form V=3200); both surfaced by PR1f (81 §67) | PR1f | Opus |
 | PR2 | difftest | Replay the pin's offset and shell tests (about 150 rows, 81 §58; `offset/tests.rs` first) like PR1 | TP-resort | Sonnet |
 | PR3 | difftest | Replay the pin's blend tests beyond `t_fillets` (about 800 rows, 81 §58; `tests/blend.rs`, `kernel/blend.rs`, `tangent_rollover`, `blend_bead_section`, `wr697_ball_corner` first) like PR1 | TP-resort | Sonnet |
 | PR4 | difftest | Replay the pin's sketch tests (about 330 rows): an adapter from the pin's constraint kinds to `scx_sketch::Constraint`, then solve, degrees of freedom and conflicts compared | TP-resort | Sonnet |
@@ -7551,7 +7552,7 @@ chamfers (`t_fillets`, 307 calls). These rows turn the pin's own tests into pari
 | PR6 | difftest | Defeature and fillet removal (about 57 rows) | TP-resort | Sonnet |
 | PR7 | difftest | STEP write and read round trips (about 100 rows) | TP-resort | Sonnet |
 | PR8 | difftest | `scx-planar` closed forms (cell_grid, line_family, prism_fill; about 264 rows); waits on IN6 and a planar task row | TP-resort, IN6 | Sonnet |
-| PR9 | difftest | `scx-cadir` record round trips (about 61 rows; the not-built citation is stale) | TP-resort | Sonnet |
+| PR9 | difftest | `scx-cadir` record round trips (61 rows; the not-built citation was stale: corrected in §67) | TP-resort | Sonnet |
 
 ## 59. PR1 as built (11-30)
 
@@ -7733,7 +7734,7 @@ IDs checked absent with `grep -rlw`: PR2 to PR12 are free.
 | PR6 | difftest, local | Replay defeature and fillet-removal cases: `delete_face.rs` 16, `issue_3218` 18, `fillet_removal_check` 12, `issue_3093` 5 and small files, about 57: delete the named faces of a body built from stated inputs; volume and refusal name as the check | LO5 | Sonnet |
 | PR7 | difftest, step | Write-read round trips: `write_signed_volume` 14, `smlib/export` 19, `topology_tests` and `assembly_tests` about 30, `kernel/step_in` about 40: volume, sign, shell and face counts after `scx_step` write then read | SP3, TP-step-a | Sonnet |
 | PR8 | planar | A task row first, then replay (planning gap): `cell_grid` 96, `line_family` 111, `prism_fill` 30, `prism/tests` 27: lattice dimensions, chord counts and piece areas, dash and phase clip, channel fill areas as closed-form tests in `scx-planar` | 01 §1.3 row (new) | Sonnet |
-| PR9 | difftest, cadir | Record write and read-back of the pin's primitives and records through `scx-cadir`, the example cube's volume (about 61 rows; the "not built" citation is stale and is to be corrected) | — | Sonnet |
+| PR9 | difftest, cadir | Record write and read-back of the pin's primitives and records through `scx-cadir`, the example cube's volume (61 rows; built 11-30, §67; the stale "not built" citation is corrected) | — | Sonnet |
 
 **Decisions (JUDGED, for review).**
 - Triage by file with names and a few bodies, and the tail by directory (tests directories replayable,
@@ -8185,3 +8186,307 @@ path is the 30 s call.
 - Add the five new `failed` lines to PR1b's scope.
 
 Proposed 04 row: `| 11-30 | Ruled 11-30 (coordinator), for review | PR1d: t_booleans replays every corpus area (246 more calls, 363 in all); gate unchanged; the pin's 234 s sweep cut listed as a hang. Accepted. | For: no scx call misses truth or the pin (differs 0); the gaps are named by cause. Against: 98 nurbs and 21 missing-operand lines say little until the spline path and chained operands land. Open: PR1e hang, PR1f operands, five new defects into PR1b. | 81 §63 |`
+
+## 66. PR1b as built (11-30)
+
+PR1a, PR1e and the first PR1b group (§59 rows; branch `pr1b`). The hangs came first, by the
+11-30 priority ruling (slow-downs before parity).
+
+**PR1a and PR1e: the two hangs.** Both cases (`booleans/4829`, cut from a flat top bounded by a
+fillet edge, and `sweeps/4305`, a groove swept round a rounded pocket wall) spend their time in
+the curve-against-NURBS-surface search (`scx_surface::nurbs_hits`), found by stack samples of
+the release replay. Two causes:
+
+1. An uncharged quadratic loop. `Search::answer` grouped the stretches where the curve lies
+   along the surface into runs by testing each new stretch against every stretch of the last
+   run. A fillet edge lying along a bicubic face leaves 1,835,380 stretches in one run, so the
+   grouping took about 370 s of 4829's 549 s with no charge. The stretches are sorted by `lo`,
+   so the test against every member is exactly the test against the run's highest `hi`
+   (floating-point addition is monotone), kept as one number: the grouping is linear and gives
+   the same runs bit for bit.
+2. A unit that did not match its work. Each search step (box, piece of `T`, foot or crossing
+   refined) charged one unit, but encloses a surface piece afresh (about three enclosures,
+   ~48 µs a step on a bicubic piece): 4829's 3.68 M steps took 178 s and stayed under the
+   replay's 5 M budget. A step now charges as many units as a piece has control points
+   (`(p+1)(q+1)`, 16 for bicubic), so the budget measures the work done.
+
+Both cases now refuse `exhausted` quickly (the whole 363-call replay, both included, runs in
+46 s on the second build machine); they are off `HANGS`. No other call's outcome changed
+(diff of the outcome table against the blessed count file: only these two and the three below).
+For: the budget is the kernel's promise that work is bounded and charged; a refusal in seconds
+beats one in minutes. Against: other NURBS curve–surface searches now use 16× the units, so a
+caller with a tight budget may exhaust sooner; the replay shows none at 5 M. Adversarial check:
+would a finished search change its answer? No: the charge is only a count, and a search that
+finishes gives the same bits whatever the limit (the module's promise, kept). Open: the 1.8 M
+stretches come from cutting a curve that lies along the surface down to the floor; proving the
+lying-along stretch whole (as the pin's overlap detection does) would let 4829 build rather
+than refuse.
+
+**PR1b, group 1: imprint_loops (114, 1865, 4286).** Coincident faces of one cylinder from both
+operands (bands meeting along a whole circle, their seams at different angles) are merged by
+`build::splice`, which removes the edges used by two faces of the group. Removing all of them
+leaves each band's loop winding once round the surface on its own, which the exact pcurve
+writer refuses (`PcurveWriteError::Winds`), reported as `imprint_loops`. Now, only after both
+existing tries wind, edges inside the group stay as slits (each used both ways, a period
+apart, so the bands' seams join through it into one seam): one edge, else two, the first set in
+edge order whose loops the exact writer accepts (pairs only where the group has at most 16
+edges inside; one unit per try). 1865 (five faces, two bands) needs two slits. Every loop is
+still written and checked by the exact writer, so a wrong slit is refused, never built.
+For: the face keeps the same points; seams already are such edges in this model; no new
+geometry. Against: the merged face keeps an extra seam-like edge where the pin has one seam;
+the face count and volume match truth, the edge count differs from the pin. Alternative
+considered: re-seaming the merged face at one angle (re-parametrising every pcurve), more code
+on the common merge path for the same body. Sources: the pin's merge of coincident faces (as
+reference), Mäntylä's *An Introduction to Solid Modeling* (strut edges joining loops, the
+same device as a slit), our own pcurve writer's contract.
+
+Added work: none on the common path. The slit tries run only where both earlier tries already
+wound (before, a refusal). Measured with throwaway counters over the replay at the time (117
+calls): 1,004 `splice` calls, 22 slit tries, all in 114, 1865 and 4286. bbench `boolean`
+(`--variants`) could not run: the bench cache on the build machine is older than the manifest
+(a case file is missing), so it is not reported.
+
+Truth tests (`scx-boolean/tests/seam_slits.rs`): coaxial collars of one radius, abutting and
+overlapping, seams turned 0 to π apart, and a third collar with its own seam, all in both
+operand orders: one cylinder with its closed-form volume and area (1e-6) and three faces. All
+three fail at the seed (`imprint_loops`) and pass now.
+
+Counts (t_booleans): seed 117 calls, truth+pin 70; after (main merged, 363 calls) truth+pin 175
+with 114, 1865, 4286 built truth+pin and 4829, 4305 `failed exhausted` instead of hangs.
+
+Not done (listed for the next sitting): classify_point (1984, 3012 both orders; 3012's
+`point_class` finds every tried point On the other operand, likely the 1e-4 sliver inside the
+coincidence tolerance, unverified), classify_seeds (20390), imprint_trace (pocket grazing a
+slanted face), loose_span (3011), loose_section (17167 r2.5), build (4058), and PR1d's five
+(ladder 02-booleans/023 and 06-threads/023 classify_point; 02-booleans/025 and crashes/2357#270
+build; fillets/20421 classify_seeds).
+## 67. PR1f as built (11-30)
+
+`t_booleans` now builds operands that no record holds. An operand is a `Src`: a recorded body, an `extrude` step,
+a `sweep` step, or an earlier `boolean`/`union_all` step with its own operands. scx builds it by recursion, so the
+earlier Boolean is scx's own result (the pin is never consulted for it). Test only; no scx-make change, none
+needed: `scx_make::sweep` and `scx_make::extrude` were enough. The pin side still runs only on recorded
+operands (`unsupported operand is a built step`), so the closed form is the judge of these calls.
+
+**What the constructors cover.** `extrude`: line profile, any direction, no draft, capped (frame at the profile's
+first point, z along the direction, span 0..distance). `sweep`: `follow` frame, a path of lines (plain frame,
+`Shape::PLAIN`), line or whole-circle profile placed in the plane at the path's start; the sweeps here run along
+straight, collinear pieces (a mitred-corner test cut in pieces), so scx's mitre code meets joints of zero turn.
+Anything else (arc profile pieces, an arc path, an open sweep, a draft, a twist) lands `unsupported <name>`.
+
+**The 21 calls (all in sweeps).**
+
+| class | calls | detail |
+|---|---|---|
+| built, meets closed form | 1 | 96-sweep-rectangle-round-a-mitred-corner#6 (V = 2800) |
+| built, no closed form for the step | 17 | the sweeps' own Boolean steps, intermediate results; `built unchecked` |
+| failed, typed | 2 | 5323#8 `loose_span`, 5324#24 `build` (final union of the case: 3200 not reached) |
+| unsupported, earlier step failed | 1 | 5323#12 `earlier failed loose_span` (listed as such, rank unchanged) |
+
+Also: `booleans/fragmented-hemisphere-cut-at-hex-corners#2` moved from `operand made by extrude` to `operand made
+by revolve` (its extrusion is built now; a revolve is the next missing constructor).
+
+**Gate.** The two `failed` lines are scx defects that were hidden behind `unsupported`; the count file records
+them as the new floor (rank 3 -> 1 on those two rows, an advance in what is measured, not a regression of a call
+that built). They join PR1b's list (typed `Defect`/`loose_span` and `build` on chained sweep results). No `differs`.
+`sweeps/4305#6` was on `HANGS` when this was built; PR1e since made it refuse `exhausted`, and `HANGS` is empty. scx-boolean untouched. No new hang: the new chains run in 0.1 s all told.
+
+**Time (release, a shared 20-core build host, one `--light` run each, noisy).** before 39.2, 46.3, 50.4 s; after 52.0,
+48.2 s. The 30 s `crashes/2357#270` call is the critical path; the chains add about 0.2 s.
+
+**On the PR1b base (main 9aa18206, no hangs).** Re-blessed on top of it: the 21 calls land as above, the other 342 rows
+are unchanged. The replay ran 56.2 s and 47.6 s (two runs, shared host, the second after the bless).
+
+**Decisions (JUDGED, for review).**
+- *Recompute the chain per call, no cache.* For: calls run in parallel in any order, a cache needs locking and
+  order; the chains are 12 Booleans at most (0.1 s). Against: O(n^2) work in a longer chain.
+- *An earlier step that does not build lands `unsupported earlier <how> <name>`.* For: never `differs`, and rank 3
+  keeps a row from getting worse for a cause that is not its own. Against: a failure two steps back is named by
+  the first one only.
+- *Collinear path pieces passed to `sweep` unmerged.* For: exercises scx's joint code, which built. Against: a
+  merged path would be cheaper; not needed.
+
+Proposed 04 row: `| 11-30 | Ruled 11-30 (coordinator), for review | PR1f: t_booleans threads scx's own earlier result and builds extrude and straight-path sweep operands with scx_make; 18 of 21 calls build (1 meets closed form), 2 fail typed, 1 unsupported-earlier. Accepted. | For: no scx-make change, no differs, time unchanged. Against: 16 built calls have no closed form for intermediates; two defects surface. Open: loose_span and build into PR1b; revolve operand next. | 81 §67 |`
+
+
+## 68. PR9 as built (11-30)
+
+PR9 replays the pin's CADIR tests (`solidcore-cadir/src/tests.rs`, 34, the reader; `src/write/tests.rs`, 27, the writer: 61 tests) through
+`scx_cadir` as `crates/scx-difftest/tests/diff/t_cadir_replay.rs` (one `mod` line, `scx-cadir` added to the difftest's dependencies; no
+library source changed). One line per case goes to the committed `cadir_replay_count.txt`; the test fails when a line changes or goes
+missing (`SCX_BLESS_CADIR_REPLAY=1` rewrites it, `SCX_CADIR_REPLAY_ONLY=text` prints the cases whose id holds `text`). 67 case lines (a
+test with labelled bodies has one line per body). Added wall time: 0.18 s (the cases run on threads).
+
+**The gap, listed first.** The inventory sorted all 61 as N ("step 11 helper scx-cadir"); the crate was built (CD1-CD3), so the
+citation was stale, and is corrected in the inventory table and in `81-data/inventory.tsv`. The scx side already had 50 tests
+(`scx-cadir/tests/{model,read,write}.rs`: unit cube, hostile references and units, placements, collapsed edges, stitched reads, box,
+cylinder, sphere, cone, cavity, screw nets). What it lacked was the round trip of every primitive with closed boundary area, the carriers
+the writer picks, the cavity and blend cases, and a count file naming what is not replayed. The scx-cadir entry points used:
+`write(&Brep, &mut Cx) -> Written` (its `model`), `read(&Model, Gaps::AsWritten, &mut Cx) -> Read` (bodies, regions, `Loaded.body`,
+`refused`), and `Model`'s `bodies`, `surfaces` (`SurfaceCarrier`), `faces`, `edges`, `vertices`.
+
+**Method.** Each replayed case builds the body from the test's stated inputs with `scx_make` (and `scx_boolean`, `scx_blend`), writes
+it, reads the model, then writes and reads that again, and judges: one body, one region, no face refused, the written body's vertex,
+edge and face counts, volume and boundary area at 1e-6 of the closed form (box, cylinder, sphere, cone, frustum, torus, slot prism,
+cube with a box cavity and with a sphere cavity, a cube with its twelve edges rounded: `a^3 - 12(1-pi/4) r^2 (a-2r) - 8(r^3 - pi r^3/6)`),
+and the second trip equal to the first (volume, area, counts). One case reads the model's carriers: six planes, a cylinder of radius 4,
+a sphere of 6, a torus of 10 and 3, a cone whose `tan(half angle)` is 5/8. The pin is not run and its numbers are not used.
+
+**Result.** 61 tests: 13 replayed and equal to truth (18 case lines), 9 covered by a named existing scx-cadir test, 39 not replayed,
+none differing. In `81-data/inventory.tsv` the 13 are C, the 9 P, the 39 N with the reason; all cite "scx-cadir built". Findings (a
+pin test scx cannot pass): none. One expectation of my own was wrong at first (the slot's closed-form width) and was corrected to the
+closed form; no test was weakened.
+
+**Open (the 39 not replayed, by reason).**
+- 4 `kernel_cases` shares: application data outside the corpus licence bar (§58.2).
+- 8 write tests on cadmpeg's curve and surface parameter images and the arc comparison: scx's carriers hold their own frames, so
+  there is no image to compare. A truth test would compare an edge's end points and middle before and after; wanted for arcs on
+  spline forms.
+- 2 broken-record refusals: a `Brep` cannot be made broken through the API.
+- 2 general bodies with faces left out and 1 sheets-apart test: needs a body with a missing face, or a body of two sheets, built from
+  stated inputs (`scx_make` has no entry for sheets apart in one body; `a_hollow_solid_beside_a_sheet` was replayed as its cavity only,
+  labelled `#cavity-only`).
+- 5 reader tests wanting hand-edited models (reversed edge vertices, caps, a vertex far from its edges, a coedge on its own curve,
+  wire edges and free vertices); 10 on cadmpeg carrier forms (polyline parameters and deflection, fitted procedural caches, a periodic
+  seam, an extruded ellipse, near-right cones, negative radii, reversed NURBS, a procedural revolution, region tolerance); 5 on
+  placement rounding; 2 spindle tori (`scx_make::torus` refuses a minor radius above the major). Each wants a `Model` built by hand in
+  `scx-cadir/tests` with typed expectations; the cheapest next ones are the carriers (negative radius turns the side, reversed NURBS)
+  and placement rounding.
+
+**Decisions (proposed coordinator ruling).**
+- Cases keyed by the pin's test name with a `#body` label, as PR7 does.
+  For: the same gate and tooling as the other replays. Against: a row per test would hide the cases inside one test.
+- A hazard test whose input scx's typed `Model` cannot express is `unsupported` with the reason, not a weakened replay.
+  For: the count file lists exactly what is not proved. Against: the 39 stay N until a hand-built `Model` test is written.
+- `covered` is claimed only where a named scx-cadir test proves the same hazard.
+  For: no double counting. Against: the nine are matched by subject, not run against the same input.
+
+Added work on existing paths: none (tests only). New rows: none.
+## 69. PR1c as built (11-30)
+
+Records 4431 and 5413 of the Boolean replay now build, so `t_booleans` asks their Booleans.
+
+**Cause.** Both records hold a triangle written as a degenerate patch: a spline quad (4431 face 0) or a ball patch's
+rational spline (5413 face 1) one of whose sides is a single point (a row of equal control points). The record's loop
+runs the three real edges and its uv jumps by one whole side across the collapsed one, while the 3-D ends meet at one
+vertex. The pin accepts that (its loops close in space). `scx-import-sc` wrote the loop by the exact pcurve writer,
+which closes each joint in uv and refused it, `PcurveWriteError::LoopOpen` (gap 1.0), because it knows no pole of a
+spline surface (`poles()` knows a sphere's, a cone's apex and a horn torus). The record is valid and the pin is right to
+accept it; the refusal was our gap, not a defect of the record.
+
+**Built.** `build::at_collapsed_sides` (scx-import-sc, spline faces only): at each joint of an edge loop whose record uv
+jumps by more than 1e-6, it samples nine points on the straight uv segment from where the use before ends to where the
+next starts; if the surface is within the vertex's reach (zone, or its recorded accuracy) of that vertex at all of them,
+the side is collapsed and the build inserts a collapsed edge at the vertex, its pcurve that segment (a `Given`, the way
+the writer already takes a collapsed edge at no known pole). A jump that does not collapse is left to the writer, which
+refuses it as before. A use's uv ends are its spline pcurve's own domain ends: the record's pcurve parameter is not the
+edge's interval (a first version that read the pcurves at the interval missed on 5413).
+
+**Outcomes** (`booleans_count.txt`, two lines, none worse): 5413 `input` to `built truth+pin` (volume 30437.543482681, the
+pin's and the closed form's); 4431 `input` to `unsupported nurbs` (BO23, the NURBS Boolean, as its siblings; the pin
+builds it). Every other line is unchanged.
+
+**Work and time.** Added work: per edge loop of a spline face, two uv evaluations per use and, only at a joint whose uv
+jumps, nine surface evaluations; none for planes and analytic faces. The two cases ask in 0.3 s together. Whole replay,
+release, on a shared 20-core host at load 12-16: 40 s without the change, 43 s with it (after merging main; one
+earlier run read 66 s under heavier load); the documented 7.5 s was a quiet host. The two cases alone cost 0.3 s.
+
+**Tests.** New in `scx-import-sc/tests/build.rs`: `a_loop_across_a_collapsed_side_of_a_spline_patch_gets_a_collapsed_edge`
+(a tetrahedron whose bottom face is a degenerate bilinear patch: builds, finishes, volume 1/6 and area 1.5 + sqrt(3)/2
+at 1e-9) and `a_jump_along_a_side_that_does_not_collapse_is_still_refused` (a true quad: still a `Pcurve` refusal).
+None removed or weakened.
+
+**Decisions (JUDGED, for review).**
+- *Insert the collapsed edge in the build, not teach `scx-brep`'s writer a spline pole.* For: the build already inserts
+  collapsed edges for sphere, cone and torus poles (86 IS3) and `Given` is the writer's way to take a collapsed edge's
+  pcurve; scx-surface is not touched. Against: the writer still cannot meet a degenerate spline side for other
+  callers (a STEP file with such a patch). Open.
+- *Decide collapse by sampling the surface, not by reading the control net.* For: it covers a rational patch and any
+  degenerate side, and uses the document's zone. Against: nine samples could miss a side that leaves the vertex between
+  samples; that side is then not taken as collapsed and the refusal remains (the safe side).
+
+Sources: the pin's `to_kernel` handling as reference (it closes loops in space), the writer's own pole rules (63 §6.5),
+the record itself; no other kernel's code read.
+
+Proposed 04 row: `| 11-30 | Ruled 11-30 (coordinator), for review | PR1c: scx-import-sc inserts a collapsed edge where a spline face loop's uv jumps across a side the surface collapses to the loop vertex; records 4431 and 5413 build (5413 truth+pin; 4431 unsupported nurbs); no row worse. Accepted. | For: the record is valid and the pin builds it; the build already inserts pole edges. Against: the exact writer still knows no spline pole. Open: a writer-level spline pole (STEP callers). | 81 §69 |`
+
+## 70. PR1g as built (11-30)
+
+Both PR1f defects are fixed exactly; neither needed a refusal.
+
+**`sweeps/5323#8` `loose_span`: a touching point cut a lying span in two.** The call unions two mitred tubes.
+They share the lower half of the mitre ellipse: one edge on each, from (0,-5,-30) through (-5,0,-35) to
+(0,5,-30). The half lies on the other tube's cylinder face for its whole length. That face's uv box starts
+at the axial coordinate -5, which the ellipse touches from inside at (-5,0,-35). Stage 2 reads the span with
+`curve_on_surface`, which goes to `Path::clip` because every event is near. The plane of that box side meets
+the ellipse in a double root, and rounding split it into two roots 5.6e-8 apart in parameter (the usual
+sqrt-epsilon spread of a tangential root; Patrikalakis-Maekawa, *Shape Interrogation*, ch. 5 on tangential
+intersections). The window between the two roots is the curve at the side, 2e-14 outside it. `uv_in` read
+that window as outside, so the span came back as two pieces. The inner end of each piece had no point, so
+stage 4 raised `LooseSpan`. Fix (`scx-surface/src/intersect.rs`, `Path::clip`): a window's middle is tested
+with `uv_near(mid, se, tol)`. This is the rule `uv_near` already states and stage 4 uses: a point within
+`tol` of a side is on it. Planes and the `along` branch are unchanged.
+
+**`sweeps/5324#24` `build`: a ring's hole loop came first.** The final union closes a square ring. The top
+faces of the two operands (and the bottom faces) are coplanar and join along two separate edges into one
+face with a hole. In `spliced`, the two-operand path writes the loops in the order the walk finds them. Here
+the hole's clockwise loop came first, and `Draft::finish` refused the face with `LoopOrientation` (loop 0
+must be the counter-clockwise outer loop). Fix (`scx-boolean/src/build.rs`, `spliced`): when loop 0 has
+negative uv area, the loop of largest positive area is moved to the front, and the loops are written again
+so their periods are placed from it. The rewrite runs only where the build failed before. Shoelace areas
+over the written loops are the standard outer-loop test (Mäntylä, *An Introduction to Solid Modeling*, faces
+with rings).
+
+The pin was not read for either fix. Both are local tolerance and order rules, judged against closed forms.
+
+**Outcomes (truth).** `5324#24` builds, `built truth`: V = 3200, the closed form. `5323#12` builds, `built
+truth`: V = π·25·75 = 5890.4862. `5323#8` builds `unchecked`: the replay has no truth entry for that call, and
+its closed form π·25·55 = 4319.69 is not yet asserted there (Open).
+
+**Other rows (re-blessed, no row worse).** These rows also cleared: `booleans/3011#8` (`loose_span` to `built
+truth+pin`), `booleans/4058#6` (`build` to `built truth+pin`), `ladder/02-booleans/025#6` (`build` to `built
+truth+pin`) and `fillets/20421#8` (`classify_seeds` to `built pin`). In total, 7 rows improve and the other
+rows are unchanged. `crashes/2357#270` is not touched and stays open.
+
+**Tests.**
+- `scx-surface/tests/tangent_side.rs` (new): the half mitre ellipse on its tube face, with the face's box
+  side touching it. `curve_on_surface` and `intersect_curve` each give one span over the whole interval, at
+  tol 1e-8, 1e-6 and 1e-5. Before the fix: two pieces split at 2π ± 2.8e-8.
+- `scx-boolean/tests/ring_union.rs` (new): a 64×44 ring with a 56×36 hole, 4 thick, cut at a corner and
+  rebuilt from its two pieces, in two variants: `ring_closed_by_a_square_cut_bar` and
+  `ring_closed_by_a_mitred_bar`. The union runs in both
+  orders and must give V = A·h = 3200 and 10 faces, two of them with two loops. Before the fix: `Err(build)`.
+
+No test was removed or weakened.
+
+**Added work (side-channel counters over the whole `t_booleans` replay, then removed).**
+- `clip`: 8101 windows. 5667 are inside at once, so their cost is unchanged. 2434 read outside by `uv_in`
+  now pay one `uv_near` (its sides and a second `uv_in`). 31 of those are kept as within `tol`.
+- `spliced`: 1173 loop sets. 991 single-loop sets pay nothing. 181 multi-loop sets pay one shoelace over
+  loop 0. 3 are rewritten, and all three failed before.
+
+**Time (release, the shared 20-core host, `--light`, noisy).** Before: 61.8 s and 46.3 s. After: 47.0 s and
+45.5 s. No change beyond noise.
+
+**Decisions (JUDGED, for review).**
+- *Window test within tol (`uv_near`) rather than merging roots closer than some epsilon.*
+  - For: it is the tolerance rule the module already states. It needs no new constant. It handles the split
+    pair and a pair landing just outside alike. When both ends of a window are roots of one side's plane, the
+    window's middle is its farthest point from that plane, so the test is exact there.
+  - Against: a window between cuts from different sides is judged by its middle alone, so a curve that runs
+    along within tol of a side for a stretch reads as on the face.
+  - Adversarial check: such a curve is within the face's tolerance along the whole stretch, so reading it on
+    the face is consistent with how stage 4 places a point. A root-merging epsilon would need a scale and
+    would miss the case where the pair falls outside.
+- *Reorder after `exact_loops`, keyed on loop 0's sign, rather than sorting loops in the walk.*
+  - For: the change is confined to the failing case. The 181 multi-loop sets that already built keep their
+    output byte for byte.
+  - Against: in the 3 reordered cases the loops are written twice.
+  - Adversarial check: the largest positive area is the outer loop for any valid face in a period-free uv
+    chart. For a face that wraps a period, if no loop has positive area, the loops are left as they are and
+    the finish check still refuses with its own cause.
+
+**Open.** Assert `5323#8`'s closed form (4319.69) in the replay's truth table. Add an scx-boolean truth test of
+the mitred-tube union: built from testkit cylinders cut by half-spaces it did not reproduce the shared
+half-edge, so the cause is covered by the scx-surface test and the replay row. `crashes/2357#270` and the other
+PR1b/PR1d defects stay open.

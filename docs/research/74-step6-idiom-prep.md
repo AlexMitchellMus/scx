@@ -14094,6 +14094,70 @@ Six cases now build, and none got worse:
 - Make the fold's `at` the least radius of curvature.
 - General (non-revolution) NURBS poles.
 - A revolution group that is open, or that touches non-revolution faces, still runs the old route.
+## 100. CO23 as built (11-30)
+
+`Draft::finish` now refuses a closed shell that encloses the wrong side of its region, in `scx-brep` (`check/orient.rs`), and `Draft::finish_unoriented` is the finish for builders that decide orientation afterwards. Nothing in `scx-offset` or `scx-blend` changed.
+
+**Sources.** The pin's `finish` has no such check (the NURBS ball it accepts inside out is what 74 §98 found); CO21's `nurbs_solid` quadrature (a 4-point Gauss rule on every knot span) and the MA4 certified sign in `scx-mass` (`volume_sign`, the pin's `enclosure.rs`) for what a sign certificate is. The divergence theorem and Green's theorem on a trimmed face (Mantyla, solid modelling; Patrikalakis-Maekawa on trimmed-surface integrals), from memory. Gauss-Legendre 2, 4, 6 and 10 point rules from the standard tables. No permissive kernel's source was read.
+
+**What is checked.** For a closed shell `S` (no wire, no lone vertex, no face on both its sides), `V(S) = 1/3 sum (P - c) . n_away dA` over its face sides, `n_away` the natural normal turned away from the shell's own region and `c` the mean of the shell's vertices. `V > 0` when the region is inside the shell. Rules, per region: the outside's closed shells must each have `V < 0`; a bounded region whose shells are all closed must have one with `V > 0`. A body that breaks either is `FinishCause::Orientation(OrientationCause::Inward { shell, region, volume })` (`inward_shell`). A sign the quadrature cannot separate from zero is `OrientationCause::Undecided { shell, volume, error }` (`orientation_undecided`), never a guess. The touched path checks the shells of the written faces and every sibling shell of their regions; a body finished with `finish_unoriented` remembers it and a draft of it is finished whole.
+
+**How the volume is found.** A face's term is `1/3 integral of h = (S - c) . (S_u x S_v)` over its uv domain.
+- A plane has `h` constant: `h` times the area of its loops, `1/2` closed integral of `(p - p0) x p'` along the edges' own curves. A straight edge is exact (closed form); any other by Gauss rules. Planar bodies (the block) cost no evaluation of any surface or curve.
+- Any other face: Green's theorem, `integral of h = closed integral of H dv`, `H(u, v) = integral from u_ref to u of h(s, v) ds`, nested Gauss rules over the trim's pieces and the surface's breaks (an analytic kind's arc joins, a net's corners; the spans between a net's corners are grouped, so a net of thousands of spans costs what a small one does).
+- Each try runs two rules; the second's value is kept and their difference is its error. The shell's sign must clear four times the summed error plus 1e-12 of the summed absolute face terms. Four tries in turn, each only where the one before could not decide: (2, 4) points on coarse pieces, (4, 6), (6, 10) with four times the pieces, (6, 10) with sixteen times. Beyond the last, `Undecided`. A shell whose volume and error are both under 1e-12 of the cube of its largest extent encloses nothing to the arithmetic's precision (the loft that returns to its start plane is two coincident passes) and has no side to be wrong about: it is accepted.
+
+**Decisions (proposed coordinator rulings).**
+1. **A quadrature with a two-rule error bound, not interval arithmetic.** For: cheap (a block costs no evaluation, a cylinder 320), no dependency on `scx-mass` (which depends on `scx-brep`); `finish` already runs on every operation. Against: not a rigorous certificate: a kink the pieces miss can make two rules agree on a wrong value; it does not catch a shell that meets itself. Adversarial check: the closed forms (block 120, cylinder 197.92...) to 1e-8 and the cone-and-cylinder wedge to 1e-6 (the first draft broke the cone by treating its `u` as an angle: it is the rational arc parameter, so pieces are cut at the arc joins, not by width); `scx-mass`'s `volume_sign` remains the certified sign where one is wanted (`scx-stitch`, `scx-step` use it), and `Undecided` names what the estimate could not settle.
+2. **Region rules by sign, not by topology.** For: the outside's shell must enclose negative volume whoever built the body, and a cavity wall (negative volume, solid side) needs no special case. Against: a body with two overlapping positive shells in one region passes. Adversarial check: tests flip every face of a block, cylinder, NURBS ball and two cavity cubes (refused by the outside), and only a cavity's lining (refused by the cavity's own region, volume negative).
+3. **`finish_unoriented`, not a flag on `Document` or on `finish`.** For: the callers that need it are few and each decides orientation by a certified sign right after (`scx-stitch`'s trial body, `scx-step`'s first finish, `scx-boolean`'s `pinch` trial), plus the tests of what reads an inside-out body; a named method says so at the call. Against: a way round the check. Adversarial check: the body remembers it, so `edit().finish()` of it checks whole and cannot launder it (a test).
+
+**Callers moved to `finish_unoriented`** (each decides orientation after, by a certified sign, and finishes again checked): `scx-stitch` (the trial body of `solid`), `scx-step` (`finish_draft`'s first finish), `scx-boolean` (`pinch`'s trial body). Test helpers that build inside-out bodies on purpose: `scx-check` (`contract.rs`, `since.rs` and one unit test) and `scx-mass`'s `enclosure.rs`; none removed or weakened.
+
+**Tests** (`scx-make/tests/inward_finish.rs`, 5): a block, a cylinder, a NURBS ball far from the origin, a cube with a cylindrical and one with a spheroidal cavity, each with every face's two sides swapped is refused `inward_shell` by the outside region with a positive volume, the cavities' linings alone by their own region with a negative one, the bodies as made finish, and an unoriented body is not laundered by an edit. Existing: `scx-brep`, `scx-make`, `scx-check`, `scx-record`, `scx-stitch`, `scx-repair`, `scx-import-sc`, `scx-mass`, `scx-step`, `scx-boolean` (all but `algebra`) pass.
+
+**Work counts** (release, one `finish_checking_all` of a finished body, measured with a throwaway evaluation counter and timer, not committed; pin-free).
+
+| body | before | after: evaluations added | after: time |
+|---|---|---|---|
+| block (6 planes) | 5 us | 0 | 5 us + the shell scan |
+| cylinder (2 planes, 1 wall) | 4 us | 320 | 24 us |
+| fillet corpus body (plate with a rounded elliptic hole rim: 14 faces, 4 procedural walls, 4 NURBS blend faces) | 95 us | 5740 | 1.5 ms |
+
+Planar and straight-edged bodies pay a pass over the face sides; a body of curved faces pays about 20 us per analytic face and 100-300 us per net face. The untouched shells of an edit are not re-measured.
+
+**Open.** Closed forms for the analytic faces bounded by iso lines (cylinder, cone, sphere, torus: no quadrature at all); a rigorous interval version where a certificate is wanted (`scx-mass`'s enclosure, reached from `finish` only if the crate order allowed it); a producer that proves its own orientation could skip the check; a shell that meets itself.
+
+### 100.1 CO23 second pass (11-30): support planes, extreme points, closed forms
+
+**Cause of the three failures on the first draft of this pass.** The support-plane test judged shells of sheet bodies, whose faces have the same shell on both sides. Such a shell encloses nothing, and every test here assumes each face separates the shell's region from another one, so the plane test returned a side for it and the region rules raised a spurious `Inward` (its volume reported `NaN`). Now a shell with any face that has it on both sides is not judged, as the volume path already did (`measure` returned `None` for it). No test changed.
+
+**Order of decision, per closed shell.**
+1. *Support plane*: one of the shell's first three planar faces whose plane has every face of the shell on one side. A plane face's range is the affine range of its frame over its uv box (widened by `2e-12` of its scale); any other face's range comes from its cached `SurfaceBox` (the same enclosure the queries use, kept with the record), with `1e-12` relative slack at the box corners; failing that, the net hull or interval range as before. Sides must clear `1e-9` of the extent, and the far side `1e3` times that, so a flat shell is never decided here. The body lies on the side the shell does; the face's outward normal points the other way.
+2. *Extreme point*, only for shells with a NURBS face: for each axis direction `d`, an interpolated control point `P` of a net (clamped ends or an inner knot of multiplicity exactly the degree in both directions, not on the domain's edge) with `d . P` at least the upper bound of `d . x` over every face (nets by their exact control hull). The ray from `P` along `d` meets no face, so it lies on the unbounded side. If the normal is within 60 degrees of `+d` or `-d` from all four sides of the knots, and `P` is certainly inside the face's region (`Boundary::side`), the sign follows as for a support plane.
+3. *Volume*, as in §100, but in closed form for planes with conic edges and for every turned face (cylinder, cone, sphere, torus) along pcurves on iso lines.
+
+**Closed forms (new `scx-surface::revolution`, `Surface::turned`).** For a surface of revolution `S = O + rho(phi) e(theta) + zeta(phi) Z`, `h = (S - c) . (S_theta x S_phi)` has a potential in `theta`: `P = sigma(rho zeta' a + (rho^2 zeta' - rho rho' (b + zeta)) T)`, with `a`, `b` and `T` from `c` in the surface's frame and `sigma` the sense. Along a meridian (an iso-`theta` pcurve) the integral of `P dphi` is closed. For a line profile (cylinder, cone) it is a quadratic in the profile parameter. For a circle profile (sphere, torus), with `s = sin phi`, it is `I1 = R m s + m^2 (phi/2 + sin 2phi / 4)` and `I2 = m[(R^2 + m^2) s + R m phi - R b cos phi + m R (phi/2 + sin 2phi / 4) + m b s^2 / 2]`. Iso-`phi` pcurves (parallels) add nothing. Any other pcurve keeps the Gauss rules over `P`. A plane's conic edge contributes its segment area in closed form. The test `the_closed_forms_match_quadrature_of_the_volume_integrand` (in `revolution.rs`) checks all four kinds in a tilted frame, in both senses, against Simpson's rule on 2000 panels, to 1e-8.
+
+**Sources.** Divergence and Green's theorems, as §100. The extreme-point argument is the standard one for orienting a closed surface: the point of a surface farthest along a direction has its outward normal along that direction. The interpolation of control points at full-multiplicity knots is from Piegl-Tiller, *The NURBS Book*, ch. 2-3, from memory. The closed forms are derived here and checked by the test above. No permissive kernel's source was read.
+
+**Decisions (proposed coordinator rulings).**
+1. **Support planes first, by enclosures already cached.** For: most bodies have a planar face on their hull (blocks, extrusions, plates), and the test is a few dot products per face against the `SurfaceBox` the queries keep anyway. Against: a box enclosure is loose for curved faces, so a plane is missed when a wall bulges past its box corner; that falls through to the next test, never to a wrong answer. Adversarial check: an enclosure is a bound, so a plane passed has the whole shell on one side for real; the `1e3` far-side margin stops a coplanar sheet, and the sides fix stops sheet shells. All 5 `inward_finish` tests (flipped block, cylinder, NURBS ball and cavities) are still refused.
+2. **Extreme control points for nets, not for exact shells.** For: a NURBS ball or blend has an interpolated control point on its hull in most axis directions, so it decides with one jet and one insideness query instead of a quadrature. Against: an extra pass over the nets when it fails, and an insideness query (`Boundary::side`) that costs about as much as the quadrature for a one-face ball. Adversarial check: the point is on the surface exactly (full multiplicity), at least as far along `d` as any face's bound (so the ray from it leaves the body), and the normal is checked from all four sides of the knots; a point on the domain's edge is skipped (it may be across a seam). The flipped NURBS ball is refused.
+3. **Closed forms, not finer quadrature, for turned faces.** For: exact, and no evaluation of the surface. Against: more code (the `Turned` profile and two meridian forms). Adversarial check: the quadrature test above, plus the cylinder and cavity volumes in `inward_finish`.
+
+**Times** (release, per `finish_checking_all` of a finished body, a throwaway timer on server-class hardware, not committed; base is main before CO23, best of two interleaved long runs, noise about 10%).
+
+| body | base | §100 (quadrature, from its table) | now |
+|---|---|---|---|
+| block (6 planes) | 4.3 us | 5 us | 4.7 us (+9%) |
+| cylinder (2 planes, 1 wall) | 3.1 us | 24 us | 3.4 us (+9%) |
+| NURBS ball (1 net face) | 4.5 us | not timed | 6.7 us (+49%) |
+| fillet corpus body (14 faces) | 69 us | 1.5 ms | 69 us (+1%) |
+
+Difftests (debug, same host, back to back): `t_fillets` 66.0 s base, 67.2 s now; `t_booleans` 38.3 s and 38.7 s; `t_local` 0.15 s and 0.14 s; all pass. Full nextest of `scx-brep`, `scx-stitch`, `scx-features` and `scx-surface` (895 pass) and `scx-make`'s `inward_finish`, `closed_solids` and `closed_form` (24 pass).
+
+**Open.** The one-face NURBS ball pays about 2 us (+49%) for its insideness query; a cheaper test for faces whose loops lie on the domain's edge would remove it. The block and cylinder pay for the shell map and the support test, about 0.5 us. Shells with no support plane and no extreme point still fall to the quadrature (blends without a planar face on their hull).
 
 ## 105. MR1v as built (11-30)
 
@@ -14211,6 +14275,58 @@ difftest's pin comparisons), so no difftest group; the corpus probe above replac
 1. `4332 far` keeps 24 kinks (0 in place), 180 units: knots whose stored far data jumps
    past `TIED` (the far build's rounding, not the reading). Cheap; left.
 2. The far gaps pass (2-100x in place) is MR1t's, untouched here.
+
+## 108. SP9 as built (11-30)
+
+**Task.** A horn torus round trip (the 3 PR7 differs, 81 §65): scx wrote a horn torus as a plain
+`TOROIDAL_SURFACE`, which its own reader refused (`minor >= major`, `SelfIntersecting`), and read no
+`DEGENERATE_TOROIDAL_SURFACE` (`Waits::DegenerateTorus`).
+
+### 108.1 Built
+
+- Write (`write/geometry.rs`): a `Torus` with a pole (`major == minor`, `Torus::pole()`) is a
+  `DEGENERATE_TOROIDAL_SURFACE` with `select_outer` true; a ring torus stays a `TOROIDAL_SURFACE`.
+  `scx-surface`'s `Torus` holds only ring and horn tori, so the writer's `major <= minor` case is the
+  horn.
+- Read (`geom.rs`): `DegenerateTorus { major == minor, select_outer: true }` is `Torus::horn`, exact
+  (no deviation), the way `scx_make` builds it. A spindle (`major < minor`) and the inner part
+  (`select_outer` false) still wait with `Waits::DegenerateTorus`.
+- Assembly (`assemble.rs` `pole_joint`, `assemble/seam.rs` `poles`): a horn torus's pole joins the
+  sphere's and cone's, so the file's one meridian edge (used twice, the vertex at the pole) gets the
+  collapsed edge that closes the loop in uv. Without it the shell's volume sign was undecided
+  (`SignUndecided`). The only change to a shared path is one extra match arm on the surface kind.
+- Replay judge (`t_step_replay.rs`): `VertexNotManifold { pieces: 2 }` is accepted as the only finding
+  when the source body has a horn torus face: the pole is a pinch, and the made body has the same finding
+  (`scx-check` `tests/horn.rs`). Every other finding still differs.
+
+### 108.2 Decisions
+
+- Spindle read: For: it is the whole of "the way `scx_make` builds spindle tori" (a procedural
+  revolution of an ellipse arc). Against: that needs a `Torus` major below minor, which `scx-surface`
+  does not hold, and no PR7 row asks for it. Decided: left waiting; named in Open.
+- Horn only on exact equal radii: both radii take the same unit factor, so equal in the file is equal
+  here; a tolerance would turn a near-horn spindle into a pole it does not have.
+
+### 108.3 Truth and counts
+
+- New `scx-step` test `a_horn_torus_written_and_read_back_keeps_its_closed_form_volume_and_area`:
+  written text has the degenerate kind and no plain one; read back volume `2 pi^2 R r^2` and area
+  `4 pi^2 R r` (R = r = 2); face and shell counts equal before and after; the one finding is the pinch.
+  Unit test in `geom.rs` for the reader (horn read exact; spindle and inner part wait).
+- Replay: the 3 horn rows `differs unbuilt_Geometry_Surface` -> `match-truth faces1_shells1`; blessed
+  file changes only those 3 lines (differs 3 -> 0, match-truth 57 -> 60, unsupported 94 unchanged).
+- Two expectations in `t_step_replay.rs` were wrong against the closed form and are corrected:
+  `horn_torus` (3,3) wanted `2 pi^2 * 9`, truth `2 pi^2 R r^2 = 2 pi^2 * 27`; the topology-test row
+  (2,2) wanted `2 pi^2 * 4`, truth `2 pi^2 * 2 * 4`. (The pin's own test did not reach them.)
+- Added work: none on a path without a torus; a face on a torus does one `Torus::pole()` test in
+  `pole_joint`/`poles`.
+
+### 108.4 Open
+
+1. Spindle torus (`major < minor`) and `select_outer` false: need a surface kind that is not a ring or
+   horn `Torus`; wait as before.
+2. A near-horn within the accuracy is not read as a horn.
+
 ## 107. AC1 as built (11-30)
 
 Task AC1 (69 B6): the CAD acid tests (https://github.com/theironchef/cad-acid-tests, commit 240eec6d, Apache-2.0 per the owner's ruling of 11-30) as `scx-bench` recipes. No library source changed.
@@ -14255,6 +14371,133 @@ No wrong body was found: every scx failure is a named refusal or an undecided ch
 
 Proposed rows: AC2 torus × cylinder SSI certification (acid-1 s3, acid-11 s2); AC3 check and classification on rounds of NURBS (procedural) faces (acid-2 s2); AC4 Boolean classify defect on screw-sweep operands (acid-3 s3) and on near-tangent cylinder × plane (acid-10 s2); AC5 Boolean with NURBS operand edges from cylinder × cylinder intersections and lofts (acid-4 s3, acid-9 s2); AC6 blend end at a rounded vertex (`UseEndOffVertex`, acid-5 s3); AC7 draft of a cone face with holes (`NoClosedForm`, acid-7 s3); AC8 shell of a body whose walls holes pierce (`WallTooThin` at 2 mm, acid-8 s5); AC9 assembly operations (gear, motion, interference; acid-11 s4-s6), deferred to a layer that owns assemblies; AC10 `scx_check::check` (Scope::Import) 89 s and `contract` (Radial) 28 s on acid-8 s2 (cylinder R50 h120 at the origin less 24 cylinders R3 h20 from (50cos a, 50sin a, 20) along the inward radius, a = 15k degrees), over 300 s on s3 (rings at z = 20..100): find the loop that grows with the hole count and bound or charge it.
 
+## 106. MR1q as built (11-30)
+
+Row MR1q (§85, §89): the brep-bench variants (`bbench --variants`, recipes rebuilt under a
+map and graded against truth times `s³` and `s²` at 1e-6) found 4 wrong `far` bodies and 7
+wrong `x0.3` bodies on 80c08b6c. Each was traced; three causes, two fixed in the kernel, one
+in the bench's grade, and one class left for a ruling.
+
+**Causes.**
+1. `tangent/thin-lens` far (an empty body; in place it refuses `thinner_than_resolution`).
+   The CO8 guard (`guard::lost_sliver`) read the feet's offset `s` as rounding when
+   `|s| <= 1e-12 × max|coord|`. A million out that floor is 1.7e-6, above the lens's 1e-6:
+   the sliver was dismissed and the intersection came back empty. A zero relative to the
+   distance from the origin is frame-dependent (the MR1f family). Fix: the floor is now
+   `1e-12 × the faces' own size + 16 ε × max|coord|`, the feet's rounding at the
+   coordinates they are written in. Far out the lens refuses by name, as in place.
+2. `small-cube-raised-a-hundredth-cut` and `small-cylinder-raised-a-hundredth-cut` at x0.3
+   (empty bodies). The raised copy's bottom stands 4.5e-6 over the cube's, inside the
+   1e-5 resolution, so stage 4 reads the faces coincident; the cut keeps only the slab
+   between them, which the selection drops. The guard asked only touches and tangent
+   sections. Fix: each coincident pair is also asked, at the vertex centroid of its first
+   overlap piece on `a`'s surface (`faceface::centroid`, now `pub(crate)`). Both refuse
+   `thinner_than_resolution`; exactly coincident faces (`s` = 0) still give the empty answer.
+3. Far tiny parts: `pole-cap-a-ten-thousandth-high`, `small-cube-raised-a-hundredth-cut`
+   and `small-cylinder-slid-a-fiftieth-cut` far (dV 1.4e-6 to 3.3e-6). The bodies are
+   right: the cube cut moved back to the origin measures within 1.5e-7. The map writes
+   every point a million out, rounding it by up to `4 ε × 1.7e6` ≈ 1.5e-9; on a slab
+   1.5e-5 thick that moves the *input's own* volume by up to 1e-4 relative, above the
+   1e-6 grade. Fix in the bench, not the kernel: the volume grade of a variant adds the
+   map's rounding bound, `4 ε × max|coord of the result's box| × area` (as
+   `scx_testkit::relations::Map::rounding`); the area grade is unchanged.
+4. Within the resolution (ruled MR1w, below): `small-cube` / `small-cylinder-raised-a-hundredth-common` and
+   `-united`, and `boxes-a-hair-apart-united`, at x0.3 (dV 1e-2 on the small parts,
+   2.6e-6 on the boxes). At 0.3 scale the hair gap (4.5e-6, 1.5e-5 × 0.3) is inside the
+   default resolution, so the inputs *are* coincident at that resolution, and the sliver
+   joins solid on one side: CO8 ruled that within the resolution of the result, kept. The
+   bodies differ from truth by the gap times the face (common: `s³` against `s²(s − t)`),
+   that is by less than the zone times the area. These are not kernel bugs; the bench's
+   1e-6 grade does not know the resolution.
+
+**MR1w, ruled 11-30 (coordinator), for review.** CO8 stands: a sliver within the
+resolution joined to solid is kept, and no operation refuses it. bbench grades such a
+variant apart, `within`: off the 1e-6 grade, but its volume within the zone times the
+faces' area (the larger of truth's and the result's, times `s²`) of truth, plus the input
+rounding. The summary line counts it on its
+own (`built / refused / within / wrong`), neither correct nor wrong, and it is still listed
+as a variant finding, so nothing is hidden. A real error that small would land there too;
+it stays visible in the findings.
+
+**Decisions.**
+- Guard floor relative to the faces' size plus coordinate roundings. For: a sliver's
+  thickness is a length in the model, so its zero must not grow with the distance from the
+  origin; 16 ε × |coord| bounds two feet each computed in a few roundings at that
+  magnitude (Higham, *Accuracy and Stability*, ch. 2, model `fl(x op y) = (x op y)(1+δ)`),
+  and the size term keeps the old floor for parts near the origin. Against: a feet offset
+  of genuine rounding larger than 16 ulp (a badly conditioned foot) would now refuse a
+  build that passed. Adversarial check: the normal groups did not change (below), and the
+  difftest is unchanged; a far lens 9.95e-7 thick is still 6e2 times the new floor.
+- Coincident pairs asked at the overlap's vertex centroid. For: the slab is lost wherever
+  the patch is, and one point reads the cells, which are the same across the patch;
+  stage 4 already holds the patch. Against: a non-convex first overlap piece can put its
+  centroid outside the piece; the point still lies on `a`'s surface and the feet are taken
+  on both faces, so a wrong point gives a farther foot, not a missed sliver of the cells.
+  Adversarial check: `a + copy` and `a − copy` (exactly coincident) still build
+  (`empty_answers_stay_answers`).
+- Bench grade with the input's rounding. For: a variant is the same model in other
+  coordinates, and the map cannot write it more exactly than `4 ε` of its coordinates; the
+  kernel cannot be graded below the input's own error. Against: the slack grows with the
+  distance, so far out a small real error could hide; it is at most 1e-4 relative on the
+  thinnest far part and nil near the origin. Adversarial check: the slack decided only the
+  three far tiny parts; every other far variant was already inside 1e-6.
+- Tried and dropped: building a scaled variant in a document whose resolution is scaled by
+  `s` (a change of units). It turned the 5 x0.3 cases of cause 4 to built, but made the
+  same 5 wrong at x3 (resolution 3e-5 against a 4.5e-5 gap gave the same merges and other
+  refusals), because tolerances elsewhere do not all scale with the document. Not kept.
+
+**Counts** (`bbench --no-pin --variants`, release; built/refused/wrong):
+
+| variant | before (80c08b6c) | after |
+|---|---|---|
+| far | 49/18/4 | 52/19/0 |
+| x0.3 | 50/14/7 | 50/16/5 |
+| x3 | 65/6/0 | 65/6/0 |
+
+After the MR1w grade and the merge of main 51a1f9f4, Boolean groups only (`bbench --no-pin
+--variants boolean tangent`; built/refused/within/wrong): far 41/16/0/0, x0.3 39/13/4/1,
+x3 51/6/0/0, turned and mirrored 46/11/0/0. The 4 within are the small cube and cylinder
+common and united. The 1 wrong was `boxes-a-hair-apart-united` x0.3 (dV 2.6e-6), whose
+untransformed case refuses `near_without_boundary`.
+
+**MR1w extended, ruled 11-30 (coordinator), for review.** Within applies whatever the
+untransformed case did, by the same bound against the case's truth. For: a body within the
+resolution of truth is correct to the resolution, whatever the base did. Against: the base
+refusing while the variant builds is inconsistent, so such a variant stays a finding with
+the base's refusal named. Rerun (boolean, tangent): far 41/16/0/0, x0.3 39/13/5/0, x3
+51/6/0/0, turned and mirrored 46/11/0/0. The boxes case meets the bound (dV 2.6e-6
+relative of its volume is far under the zone times its area) and is listed as `within ...
+(untransformed: refused near_without_boundary)`.
+| turned | 57/14/0 | 57/14/0 |
+| mirrored | 57/14/0 | 57/14/0 |
+
+All normal groups unchanged (boolean 20/0/0, tangent 31/6/0, edit 27/22/1, loft 1/3/3,
+offset 42/18/2; the rest as before).
+
+**Added work** (throwaway counters, not committed): over the whole bench
+(`bbench --no-pin`, 596 cases) the guard now asks 113 coincident pairs; each is one
+centroid, one surface point and the cell reads, and only 1 went on to take feet (two foot
+points). With `--variants`, 306 asked, 9 with feet. Touches and tangent sections are as
+before. Bench wall time 409 s (no variants) and 492 s (variants), within run-to-run noise of
+the seed; the cell reads are a few label lookups per pair.
+
+**Tests** (`crates/scx-boolean/tests/thin_lens.rs`): `a_lens_a_million_out_is_refused_as_in_place`
+(far lens refuses; far union within 1e-6 of the closed form);
+`a_cube_less_itself_raised_within_the_resolution_is_refused` (cut refuses; common and union
+within zone × area of the truth; at resolution 3e-6 the slab builds `s²t`, area
+`2s² + 4st`, to 1e-9; zero gap gives the empty answer).
+
+**Sources.** CO8 ruling and §89 (the guard); Higham, *Accuracy and Stability of Numerical
+Algorithms* (2nd ed.), ch. 2 (rounding model, for the floor); Sterbenz's lemma (exact
+difference of close floats, why the feet's offset carries only their own rounding); the
+pin's guard has no such check (pin reference only for the lens case).
+
+**Open.**
+- Far mass precision: integrating about the body's centre rather than the origin would
+  shrink the far slack (§83.7). Row MR1x, open (not built).
+- Other variant findings, all refusals (not wrong), outside this row: viviani `ssi_pair`
+  (all maps), tangent-tee `ssi_pair` (turned, mirrored, far), torus-slab far (MR1p),
+  cube-turned-a-hair far `loose_span` (MR1o), small-cylinder-raised far `build`.
 
 ## 109. AC10 as built (11-30)
 

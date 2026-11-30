@@ -61,6 +61,12 @@ const CONTRACTION: f64 = 0.15;
 /// 29,500 spans (research 80, the `BL18b` as built section), under half of this.
 const MAX_SPANS: usize = 65_536;
 
+/// How far from tangent, as the sine of the angle each face's direction into it makes with
+/// the other face's tangent plane, an end of the edge may read and still be taken as a
+/// tangent end ([`TraceError::TangentEnd`]). The corpora's tangent ends read below 1e-15 and
+/// the nearest other end 0.27 (research 82, `XT10` as built).
+const TANGENT_END: f64 = 1e-9;
+
 /// How a rail ends at one end of its run.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
@@ -263,6 +269,28 @@ pub fn trace(
 /// A law's certified range over the spine parameters `run`, refused unless above zero there
 /// ([`SizeError::LawNotPositive`]); its top as the largest offset and setback across a
 /// wedge of angle `wedge` (`crate::size`'s ball: `d = r / tan(a/2)`).
+/// The size of a ball in a cusp whose faces part by `gap` (`1/mm`, [`decide_sides`]): a
+/// circular round of radius `r`, or an equal chamfer `d` cut along the chord of the ball of radius
+/// `d` that fits there (the cusp has no wedge to measure a setback along), its feet
+/// `sqrt(4 r / gap)` back from the edge, where the faces part by `2 r` to second order (the
+/// seed; the station is solved from it). `None` for any other size or section: a chamfer by
+/// distances or by an angle, a chord width, a law, and a conic or smooth section (whose
+/// apex the near-parallel tangents put far off) are not defined in a cusp.
+fn in_cusp(asked: Size, section: Section, gap: f64) -> Option<crate::size::AtWedge> {
+    let r = match asked {
+        Size::Radius(r) if section == Section::Circle => r,
+        Size::Chamfer(Chamfer::Equal(d)) if section == Section::Chord => d,
+        _ => return None,
+    };
+    let x = r.mm();
+    let s = (4.0 * x / gap).sqrt();
+    (x.is_finite() && x > 0.0 && s.is_finite()).then_some(crate::size::AtWedge {
+        size: DefSize::Constant(r),
+        offsets: [x; 2],
+        setbacks: [s; 2],
+    })
+}
+
 fn law_top(law: Law, e: EdgeId, run: [f64; 2], wedge: f64) -> Result<[f64; 2], TraceError> {
     let range = law.range(run[0], run[1]).ok_or(TraceError::Size {
         edge: e,
@@ -358,9 +386,11 @@ fn run(
     let tm = 0.5 * (ta + tb);
     let reading = read(body, e, tm, budget, stop)?;
     let (sides, cusp) = decide_sides(body, e, &reading, asked.scale().mm())?;
-    if cusp {
-        return Err(TraceError::KnifeEdge { edge: e });
-    }
+    // at a cusp the ball sits back from the edge where the faces part by its diameter
+    let cusp = match cusp {
+        Some(gap) => Some(in_cusp(asked, section, gap).ok_or(TraceError::KnifeEdge { edge: e })?),
+        None => None,
+    };
     // the wedge the ball sits in, read at the edge's middle; the size there (crate::size):
     // the centre's offsets off each face and its feet's setbacks back from the edge
     let [b0, b1] = reading.into;
@@ -389,10 +419,11 @@ fn run(
         }
         _ => None,
     };
-    let at = match (law, true_feet) {
-        (Some(l), _) => crate::size::law_at_wedge(l, e, tm, theta).map_err(size_err)?,
-        (None, Some(t)) => t.at,
-        (None, None) => asked
+    let at = match (cusp, law, true_feet) {
+        (Some(at), _, _) => at,
+        (None, Some(l), _) => crate::size::law_at_wedge(l, e, tm, theta).map_err(size_err)?,
+        (None, None, Some(t)) => t.at,
+        (None, None, None) => asked
             .at_wedge(e, reading.faces, theta, section)
             .map_err(size_err)?,
     };
@@ -453,7 +484,8 @@ fn run(
     // a chamfer's setbacks are held at every station where no analytic class keeps the
     // wedge fixed (research 80 BL17c); where one does, the middle's offsets are the same
     // chamfer and keep the round's closed form
-    if let Some(held) = asked.held(e, reading.faces).map_err(size_err)?
+    if cusp.is_none()
+        && let Some(held) = asked.held(e, reading.faces).map_err(size_err)?
         && seed_blend.exact().is_none()
     {
         size = DefSize::Setbacks(held);
@@ -518,6 +550,75 @@ fn run(
             });
         }
     }
+    // a march toward an end where the faces meet tangentially never reaches it: the rails'
+    // system turns singular there (TraceError::TangentEnd)
+    for t in [ta, tb] {
+        if tangent_end(body, e, t, budget, stop)? {
+            return Err(TraceError::TangentEnd { edge: e, t });
+        }
+    }
+    // the march along the edge's own spine; where its stations' planes fold (row BL44) round
+    // a ring, once more along a spine through the ball's centres. A march that stalls is
+    // tried again too: where the fold begins the planes turn tangent to the centre's path
+    // and the steps shrink before a knot shows the fold. Should the second march fail, the
+    // first one's error stands.
+    let ring = beside.iter().all(|b| *b == Some(e));
+    let go = |tracer: &Tracer<'_>, budget: &mut Budget| {
+        march_run(
+            tracer,
+            &reading,
+            tm,
+            seeds,
+            [lims, [reach, 0.0]],
+            joins,
+            size,
+            section,
+            budget,
+            stop,
+        )
+    };
+    match go(&tracer, budget) {
+        Err(first @ (TraceError::Folds { .. } | TraceError::Stalled { .. })) if ring => {
+            let spine = centre_spine(
+                curve,
+                [ta, tb],
+                tracer.blend.supports(),
+                reading.uv,
+                at.offsets,
+                e,
+                budget,
+                stop,
+            );
+            let Ok(blend) = spine.and_then(|spine| {
+                Blend::new([s0, s1], spine, size, section)
+                    .map_err(|cause| TraceError::Blend { cause })
+            }) else {
+                return Err(first);
+            };
+            go(&Tracer { blend, ..tracer }, budget).map_err(|_| first)
+        }
+        r => r,
+    }
+}
+
+/// The march of `tracer`'s blend both ways from its first station at `tm` to `lims` (or the
+/// joins), its first feet within `reach` of the edge, and the run it traces.
+#[allow(clippy::too_many_arguments)]
+fn march_run(
+    tracer: &Tracer<'_>,
+    reading: &crate::chain::Reading,
+    tm: f64,
+    seeds: [Point2; 2],
+    [lims, [reach, _]]: [[f64; 2]; 2],
+    joins: [Option<VertexId>; 2],
+    size: DefSize,
+    section: Section,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Run, TraceError> {
+    let e = tracer.edge;
+    let [start_join, end_join] = joins;
+    let [s0, s1] = tracer.blend.supports();
     // the first station, on the seeded root, inside both faces
     budget.charge(1)?;
     let first = tracer
@@ -554,6 +655,9 @@ fn run(
         .blend
         .rail_knot(&first)
         .map_err(|cause| TraceError::Rail { edge: e, cause })?;
+    if tracer.folds(&k0) {
+        return Err(TraceError::Folds { edge: e, t: tm });
+    }
 
     let fwd = tracer.march(&k0, 1.0, lims[1], end_join, budget, stop)?;
     let bwd = tracer.march(&k0, -1.0, lims[0], start_join, budget, stop)?;
@@ -599,7 +703,7 @@ fn run(
             Support::new(s0.shared().clone(), s0.side(), c0),
             Support::new(s1.shared().clone(), s1.side(), c1),
         ],
-        curve.clone(),
+        tracer.blend.spine().clone(),
         size,
         section,
     )
@@ -615,6 +719,179 @@ fn run(
         exact,
         closed: None,
     })
+}
+
+/// Whether the faces of `e` meet tangentially at its parameter `t`: each face's direction
+/// into it lies in the other's tangent plane, and the two run on into each other (the
+/// first-order test of [`decide_sides`] reading [`TraceError::Smooth`], taken at the end). A
+/// reading that fails there (no foot) is not taken as tangent: the march decides as before.
+fn tangent_end(
+    body: &Brep,
+    e: EdgeId,
+    t: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TraceError> {
+    let r = match read(body, e, t, budget, stop) {
+        Ok(r) => r,
+        Err(x @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(x),
+        Err(_) => return Ok(false),
+    };
+    let [n0, n1] = r.n;
+    let [b0, b1] = r.into;
+    Ok(b1.dot(n0).abs() <= TANGENT_END && b0.dot(n1).abs() <= TANGENT_END && b0.dot(b1) <= 0.0)
+}
+
+/// The centre march's step, as a share of the edge's length.
+const CENTRE_STEPS: f64 = 256.0;
+
+/// The ball's centre at offsets `o` off both supports, on the plane through `a` normal to
+/// `n`, from the start `x`: the feet of `x` on the supports, the corner of their tangent
+/// planes moved out by `o` and the plane, repeated until it stays (the corrector of a
+/// surface-intersection march, Patrikalakis-Maekawa section 5.8.2). Its unit tangent
+/// `m0 x m1` comes with it. None where a foot is not found or the planes have no corner.
+#[allow(clippy::too_many_arguments)]
+fn centre_on(
+    supports: &[Support; 2],
+    uv: &mut [Point2; 2],
+    o: [f64; 2],
+    mut x: Point3,
+    a: Point3,
+    n: Vec3,
+    scale: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Option<(Point3, Vec3)> {
+    for _ in 0..32 {
+        let mut m = [Vec3::ZERO; 2];
+        let mut d = [0.0; 3];
+        for (k, s) in supports.iter().enumerate() {
+            budget.charge(1).ok()?;
+            let slot = uv.get_mut(k)?;
+            let foot = s
+                .surface()
+                .invert(x, Some(*slot), None, budget, stop)
+                .ok()?
+                .foot()
+                .at;
+            *slot = foot;
+            let mk = s.surface().normal(foot, ABOVE)?.as_vec() * s.side().sign();
+            let f = s.surface().point(foot);
+            *m.get_mut(k)? = mk;
+            *d.get_mut(k)? = (f - Point3::ORIGIN).dot(mk) + o.get(k)?;
+        }
+        let [m0, m1] = m;
+        let [d0, d1, _] = d;
+        let d2 = (a - Point3::ORIGIN).dot(n);
+        let t = m0.cross(m1);
+        let det = n.dot(t);
+        if !(det.abs() > 1e-9 * n.length() * t.length()) || !(t.length() > 1e-6) {
+            return None;
+        }
+        let next = Point3::ORIGIN + (m1.cross(n) * d0 + n.cross(m0) * d1 + t * d2) * (1.0 / det);
+        let moved = (next - x).length();
+        x = next;
+        if moved <= 1e-13 * scale {
+            return Some((x, t.normalized()?.as_vec()));
+        }
+    }
+    None
+}
+
+/// A spine through the ball's centres around the ring edge `e` (row `BL44`), used where the
+/// edge's own stations' planes fold. The centre curve, where the supports' offsets by the
+/// centre's `offsets` meet, is marched once round from the centre at the edge's start
+/// `ta` (predictor along its tangent, [`centre_on`] as corrector in the plane normal to it)
+/// and parametrized by its arc length, scaled so one lap spans the edge's period
+/// `[ta, tb]`, closed on its first point: the ring's vertex has one centre at both ends.
+/// Its normal planes are the centre curve's own: they meet the centre curve once each, so
+/// its stations run on. Each station is still the
+/// exact ball in its plane, and the march checks the fold again along it. A foot not
+/// found, a wedge with no corner or a march that does not close is named as the fold.
+#[allow(clippy::too_many_arguments)]
+fn centre_spine(
+    curve: &Curve,
+    [ta, tb]: [f64; 2],
+    supports: &[Support; 2],
+    uv_seed: [Point2; 2],
+    offsets: [f64; 2],
+    e: EdgeId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Curve, TraceError> {
+    let refuse = |t: f64| TraceError::Folds { edge: e, t };
+    let period = tb - ta;
+    let mid = curve.jet::<1>(ta, Approach::Above);
+    let n = (0..=8).fold(0.0, |l, i| {
+        let t = ta + period * f64::from(i) / 8.0;
+        l + curve.jet::<1>(t, Approach::Above).d[0].length() * period / 8.0
+    });
+    let h = n / CENTRE_STEPS;
+    let scale = n.max(1.0);
+    let mut uv = uv_seed;
+    let (x0, mut tan) = centre_on(
+        supports, &mut uv, offsets, mid.point, mid.point, mid.d[0], scale, budget, stop,
+    )
+    .ok_or_else(|| refuse(ta))?;
+    if tan.dot(mid.d[0]) < 0.0 {
+        tan = -tan;
+    }
+    // one lap: (arc length, centre, unit tangent)
+    let mut lap = vec![(0.0, x0, tan)];
+    let mut x = x0;
+    let mut s = 0.0;
+    let most = 4 * CENTRE_STEPS as usize;
+    loop {
+        let pred = x + tan * h;
+        let (y, t1) = centre_on(
+            supports, &mut uv, offsets, pred, pred, tan, scale, budget, stop,
+        )
+        .ok_or_else(|| refuse(ta))?;
+        let t1 = if t1.dot(tan) < 0.0 { -t1 } else { t1 };
+        s += (y - x).length();
+        x = y;
+        tan = t1;
+        let back = x0 - x;
+        if lap.len() > 8 && back.dot(tan) > 0.0 && back.length() <= 1.5 * h {
+            s += back.length();
+            break;
+        }
+        lap.push((s, x, tan));
+        if lap.len() > most {
+            return Err(refuse(ta));
+        }
+    }
+    let rate = s / period;
+    // the lap by the edge's parameter, closed on its first point and tangent
+    let mut ts = Vec::with_capacity(lap.len() + 1);
+    let mut pts = Vec::with_capacity(lap.len() + 1);
+    let mut ends = Vec::with_capacity(lap.len() + 1);
+    for (si, xi, ti) in lap
+        .iter()
+        .chain(lap.first().map(|(_, x, t)| (s, *x, *t)).iter())
+    {
+        ts.push(ta + si / rate);
+        pts.push(xi.to_array());
+        ends.push(*ti * rate);
+    }
+    let (Some(d_lo), Some(d_hi)) = (ends.first(), ends.last()) else {
+        return Err(refuse(ta));
+    };
+    let fit = scx_nurbs::fit::interpolate(
+        &pts,
+        &ts,
+        3,
+        &scx_nurbs::fit::End::Tangent {
+            d1: d_lo.to_array(),
+        },
+        &scx_nurbs::fit::End::Tangent {
+            d1: d_hi.to_array(),
+        },
+    )
+    .map_err(|_| refuse(ta))?
+    .into_curve()
+    .map_err(|_| refuse(ta))?;
+    Ok(Curve::Nurbs(Arc::new(fit)))
 }
 
 /// How far past its ends, in its parameter, a curve leaving `low` against its derivative
@@ -916,6 +1193,18 @@ impl Tracer<'_> {
         Ok(false)
     }
 
+    /// Whether the stations' planes fold at `k` (row `BL44`): `|C'|^2 - (P - C) . C''` not
+    /// above zero, `C` the spine at `k`'s parameter and `P` the ball's centre. Differentiating
+    /// the plane `(P - C(t)) . C'(t) = 0` along the centre's path, the centre's rate along
+    /// it as the spine runs on has this sign: past zero the planes meet between the spine
+    /// and the centre and the centre runs back. One spine jet per knot.
+    fn folds(&self, k: &RailKnot) -> bool {
+        let j = self.blend.spine().jet::<2>(k.t(), Approach::Above);
+        let [d1, d2] = j.d;
+        let g = d1.length_squared() - (k.station().centre() - j.point).dot(d2);
+        !(g > 0.0)
+    }
+
     fn inside_edge(&self, t: f64) -> bool {
         let [a, b] = self.edge_t;
         a <= t && t <= b
@@ -972,6 +1261,12 @@ impl Tracer<'_> {
                 }
                 Err(err) => return Err(err),
             };
+            if self.folds(&knot) {
+                return Err(TraceError::Folds {
+                    edge: self.edge,
+                    t: knot.t(),
+                });
+            }
             // each open rail's exit in this span; the march is cut at the first along it,
             // and every rail whose exit is not past the cut ends there with its own bracket
             let mut found: [Option<([f64; 2], Station)>; 2] = [None, None];
@@ -1014,6 +1309,12 @@ impl Tracer<'_> {
                         edge: self.edge,
                         cause,
                     })?;
+                if self.folds(&kout) {
+                    return Err(TraceError::Folds {
+                        edge: self.edge,
+                        t: kout.t(),
+                    });
+                }
                 budget.charge(2)?;
                 let cut = self.span(&cur, &kout).map_err(|cause| TraceError::Rail {
                     edge: self.edge,
@@ -1225,6 +1526,37 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    /// A cusp between a plane and a wall of radius `R` tangent to it: the ball of radius `r`
+    /// touching both sits `sqrt((R + r)^2 - (R - r)^2) = sqrt(4 R r)` back from the edge,
+    /// and the faces' curvature gap is `1 / R`; an equal chamfer takes the ball of its
+    /// distance, and the sizes a cusp does not define are refused.
+    #[test]
+    fn a_cusp_seats_its_ball_where_the_faces_part_by_its_diameter() {
+        let (big, r) = (21.0, 2.0);
+        let mm = Length::from_mm;
+        let round = in_cusp(Size::Radius(mm(r)), Section::Circle, 1.0 / big).unwrap();
+        let back = (4.0 * big * r).sqrt();
+        assert!(
+            round
+                .setbacks
+                .iter()
+                .all(|s| (s - back).abs() <= 1e-12 * back)
+        );
+        assert_eq!(round.offsets, [r; 2]);
+        let cut = Size::Chamfer(Chamfer::Equal(mm(r)));
+        assert_eq!(in_cusp(cut, Section::Chord, 1.0 / big), Some(round));
+        assert_eq!(in_cusp(cut, Section::Circle, 1.0 / big), None);
+        assert_eq!(
+            in_cusp(Size::ChordWidth(mm(r)), Section::Chord, 1.0 / big),
+            None
+        );
+        assert_eq!(
+            in_cusp(Size::Radius(mm(r)), Section::Chord, 1.0 / big),
+            None
+        );
+        assert_eq!(in_cusp(Size::Radius(mm(r)), Section::Circle, 0.0), None);
+    }
 
     /// The unit circle's point and derivative at angle `a`.
     fn on_circle(a: f64) -> (Point3, Vec3) {

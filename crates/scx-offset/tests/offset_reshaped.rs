@@ -1,7 +1,8 @@
 // Written for solidcorex. Apache-2.0.
 //! Offsets whose topology changes (research 80 `OF9`): a boss on a block the wall reaches
 //! through, a holed plate offset whole whose hole opens into a notch, held to closed forms,
-//! the check and equal record bytes on a second run; the curved cases that stay refused.
+//! the check and equal record bytes on a second run; a slotted frustum whose step face
+//! vanishes (`OF15`); the curved case that stays refused.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use scx_boolean::{BooleanOp, boolean};
@@ -185,22 +186,112 @@ fn changes_topology(r: &Result<scx_brep::op::Done<scx_offset::Shelled>, OffsetEr
     )
 }
 
-#[test]
-fn curved_topology_changes_stay_refused() {
-    // The slotted frustum's lens face vanishes at t = 1; the ledge frustum's walls are tangent
-    // to its cone. Neither is built yet (research 80 `OF9 as built`, Open): a refusal by name.
-    let slotted = op(
+/// `f` integrated over `[a, b]` by 64-point composite Gauss-Legendre (5 points per panel).
+fn integral(a: f64, b: f64, f: impl Fn(f64) -> f64) -> f64 {
+    let x = [0.0, 0.538_469_310_105_683_1, 0.906_179_845_938_664];
+    let w = [
+        0.568_888_888_888_889,
+        0.478_628_670_499_366_5,
+        0.236_926_885_056_189_1,
+    ];
+    let n = 64;
+    let h = (b - a) / f64::from(n);
+    let mut sum = 0.0;
+    for k in 0..n {
+        let c = a + h * (f64::from(k) + 0.5);
+        sum += w[0] * f(c);
+        for j in 1..3 {
+            sum += w[j] * (f(c - 0.5 * h * x[j]) + f(c + 0.5 * h * x[j]));
+        }
+    }
+    0.5 * h * sum
+}
+
+/// The slotted frustum: r 10 to r 4 over 20, the half-space y > 6.8 cut away up to z = 10.
+fn slotted() -> Brep {
+    op(
         &cone([0.0; 3], 10.0, 4.0, 20.0),
         &bx([-20.0, 6.8, -1.0], [40.0, 20.0, 11.0]),
         BooleanOp::Subtract,
-    );
-    assert!(changes_topology(&with_cx(|cx| shell(
-        &slotted,
-        &[],
-        mm(-1.0),
-        Join::Extend,
-        cx
-    ))));
+    )
+}
+
+/// The slotted frustum's sharp core moved in by `t`: the frustum moved in (its radius less
+/// `t sqrt(1.09)`, its caps by `t`) less the slot moved out (`y > 6.8 - t`, `z < 10 + t`).
+/// The slot's part of each disc is a circular segment; with `u^2 = r(z) - wall` the integrand
+/// is smooth up to where the moved wall leaves the cone.
+fn slotted_core(t: f64) -> f64 {
+    let radius = |z: f64| 10.0 - 0.3 * z - t * 1.09_f64.sqrt();
+    let (bottom, top) = (radius(t), radius(20.0 - t));
+    let frustum = core::f64::consts::PI / 3.0
+        * (20.0 - 2.0 * t)
+        * (bottom * bottom + bottom * top + top * top);
+    let wall = 6.8 - t;
+    let segment =
+        |r: f64| r * r * scx_num::fmath::acos(wall / r) - wall * (r * r - wall * wall).sqrt();
+    // z = z0 - u^2 / 0.3, dz = 2u / 0.3 du, from u = 0 (the wall leaves) to the slot's top.
+    let z0 = (10.0 - t * 1.09_f64.sqrt() - wall) / 0.3;
+    let z1 = z0.min(10.0 + t);
+    let u_of = |z: f64| (0.3 * (z0 - z)).sqrt();
+    let slot = integral(u_of(z1), u_of(t), |u| {
+        segment(radius(z0 - u * u / 0.3)) * 2.0 * u / 0.3
+    });
+    frustum - slot
+}
+
+fn area_of(b: &Brep) -> f64 {
+    scx_mass::area(
+        b,
+        RelAccuracy::new(1e-12).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+#[test]
+fn a_slotted_frustum_whose_step_face_vanishes_shells() {
+    // At t = 1 the moved slot wall (y = 5.8) leaves the moved cone below the moved step
+    // (z = 11), so the step face vanishes and the wall meets the cone (research 80 `OF15`).
+    let b = slotted();
+    let core0 = slotted_core(0.0);
+    assert!((vol(&b) - core0).abs() <= 1e-9 * core0);
+    for t in [1.0, 0.1] {
+        let run = || {
+            with_cx(|cx| shell(&b, &[], mm(-t), Join::Extend, cx))
+                .unwrap()
+                .body
+        };
+        held(run, core0 - slotted_core(t));
+        // An independent construction: the body less the moved frustum less the moved slot.
+        let s = 1.09_f64.sqrt();
+        let moved = cone(
+            [0.0, 0.0, t],
+            10.0 - 0.3 * t - t * s,
+            10.0 - 0.3 * (20.0 - t) - t * s,
+            20.0 - 2.0 * t,
+        );
+        let cavity = op(
+            &moved,
+            &bx([-20.0, 6.8 - t, -1.0], [40.0, 20.0, 11.0 + t]),
+            BooleanOp::Subtract,
+        );
+        let want = op(&b, &cavity, BooleanOp::Subtract);
+        let got = run();
+        let (a, w) = (area_of(&got), area_of(&want));
+        assert!((a - w).abs() <= 1e-9 * w, "area {a} != {w}");
+        assert!((vol(&got) - vol(&want)).abs() <= 1e-9 * vol(&want));
+    }
+}
+
+#[test]
+fn a_ledge_frustum_tangent_to_its_walls_stays_refused() {
+    // The box's side planes are tangent to the cylinder along a ruling and to the cone's foot
+    // at a point: the cavity needs a side no face lies on (the plane through the rulings), so
+    // the union of terms of the faces' sides fails its certificate. Not built yet (research
+    // 80 `OF15`, Open): a refusal by name.
     let (tan, r0, h, len) = (0.017_455_064_928_217_585_f64, 27.5, 30.0, 69.94);
     let ledge = op(
         &op(
@@ -215,11 +306,13 @@ fn curved_topology_changes_stay_refused() {
         plane(&ledge, [0.0, 1.0, 0.0], len),
         plane(&ledge, [0.0, 0.0, 1.0], h),
     ];
-    assert!(changes_topology(&with_cx(|cx| shell(
-        &ledge,
-        &open,
-        mm(-1.0),
-        Join::Extend,
-        cx
-    ))));
+    for t in [0.5, 1.0, 2.0] {
+        assert!(changes_topology(&with_cx(|cx| shell(
+            &ledge,
+            &open,
+            mm(-t),
+            Join::Extend,
+            cx
+        ))));
+    }
 }

@@ -915,6 +915,7 @@ impl<'a> Assembler<'a> {
         let poles: Vec<Point3> = match &face.surface {
             Surface::Sphere(s) => s.poles().iter().map(|p| p.point).collect(),
             Surface::Cone(c) => vec![c.pole().point],
+            Surface::Torus(t) => t.pole().map(|p| p.point).into_iter().collect(),
             _ => return None,
         };
         let uses = face.loops.get(lp)?;
@@ -1090,8 +1091,10 @@ impl<'a> Assembler<'a> {
         stop: &Stop,
     ) -> Result<Brep> {
         let draft = core::mem::take(&mut self.draft);
+        // The file's shells may be inside out: the volume signs below decide, and the
+        // second finish checks the result.
         let (body, _) = draft
-            .finish(self.doc)
+            .finish_unoriented(self.doc)
             .map_err(|u| BuildError::Unfinished(u.cause))?;
         let mut turn = Vec::new();
         for (k, pair) in shells.iter().enumerate() {

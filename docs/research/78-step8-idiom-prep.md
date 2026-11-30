@@ -6322,3 +6322,140 @@ No test was removed or weakened. In the replay, the two-grooves selector was tig
 - **The tapered groove.** Cones rounded apart by about 4e-16. Closing it needs either cones stored by apex and slope (so equal cones compare equal) or a certified "same surface within the representation's rounding" proof. Both are larger than LO12.
 - **The bore groove.** `MeetsOtherFaces` comes from the face-box hull test, which is §2.6's conservative predicate. A tighter test (the patch against the other faces' surfaces) would let it build.
 - **Closed spokes in a collapse fuse** (a notch whose spokes are circles, round a cylinder) are not fused: `straight` takes only open curves.
+
+## LO13 as built (11-30)
+
+`delete_faces` now names the retained face a heal would meet. A face outside the gap that crosses a surface the heal extends, or touches it at a single point of the deleted faces' own box, is `DeleteRefusal::PatchIntersectsFace { face }`. A face lying wholly in the material the heal adds is `DeleteRefusal::PatchEnclosesFace { face }`. Both name the least such face and are named after the pin's two failures.
+
+### Is the pin's refusal right?
+
+- **One-point touch (cavity z = -0.1).** Yes, so we refuse. The cavity's pole lies on the plate plane the heal extends, with material below the cavity and the new face above it. The healed solid would have zero thickness at that point, a non-manifold pinch. The kernel's solids are two-manifold, so no exact solid exists; building it (what scx did before) gave a face touching another at a vertex. This is not a case of truth over pin: the pin's answer is the truth.
+- **A face crossing the patch (cavity z0, the blocked sleeve's lip).** The healed face would pass through the retained one: no solid. Refuse.
+- **A face swallowed whole (the ball in the groove, the cavity at z0.25).** The pin refuses (`PatchEnclosesFace`). A body built over an island of other material would be two shells overlapping, not a solid; refuse. Only the ball is certified here; the z0.25 cavity needs a sphere-side proof (below) and stays unsupported.
+- **The bore groove (`MeetsOtherFaces`).** Not changed. The pin builds it, so it should build; it needs a patch-extent test, not a certificate.
+
+### Built
+
+- `plan` first finds `near` faces: those whose box meets the closing hull at all (the old test keeps its `-4 zone` rounding room, which is why a one-point touch used to pass).
+- `patch_meets` tests each near face, ascending, against the piece's carriers: the plane, cylinder or sphere neighbours, each with the side the deleted faces lie on (their vertex farthest from it). Certificates only:
+  - a vertex of the face on the carrier (within the intersection tolerance) and inside the deleted faces' box: touch;
+  - vertices strictly on both sides of a carrier, for a face whose box already overlapped the hull beyond the rounding room (the old `MeetsOtherFaces` set): crossing;
+  - every vertex and every box corner strictly on the material side (distance to a plane, cylinder or sphere is convex, so its maximum is at a corner): swallowed.
+  A face with no certificate falls to the old box test, as before.
+
+### Decisions (proposed rulings)
+
+1. **Certificates from vertices and box corners, not a full patch-versus-face intersection.** For: exact where it answers, cheap, and a miss only keeps the old `MeetsOtherFaces`. Against: a retained face with a vertex on a carrier inside the deleted faces' box, but outside the actual patch, is named though it would build (rare: such a vertex must sit in the gap's box). Adversarial check: the first try used the whole closing hull and wrongly refused the plain ring groove's end caps (their vertices lie on the carrier cylinder); the gap's own box is what shipped, and `a_ring_groove_deleted_fuses_the_shaft_into_one_face` holds it.
+2. **Two new named refusals, not one.** The pin has both. For: callers can tell a crossing from a swallowing. Against: one more variant. Both are `#[non_exhaustive]`.
+
+Sources: the pin (`DefeatureFailure` and `issue_3218_defeature_limits.rs`, for the cases and names only), 2-manifold validity of solids (a zero-thickness pinch is not a manifold).
+
+### Rows moved (replay count file, re-blessed)
+
+| Row | Before | After |
+|---|---|---|
+| cavity z-0.1 (one-point touch) | differs, built where the pin refuses | refused-by-name `PatchIntersectsFace` |
+| cavity z0 | unsupported `MeetsOtherFaces` | refused-by-name `PatchIntersectsFace` |
+| sleeve blocked alone | unsupported `MeetsOtherFaces` | refused-by-name `PatchIntersectsFace` |
+| ball inside the missing material | unsupported `MeetsOtherFaces` | refused-by-name `PatchEnclosesFace` |
+
+No row got worse. The count file has one differs left (the tapered groove). Still unsupported `MeetsOtherFaces`: cavity z0.25 and the bore groove.
+
+### Work and time
+
+- Whole replay (82 cases): 55 ms in this run against 53.3 ms recorded for LO12's tip (one run each, noise-level; not a median).
+- Added work on a delete that heals: one more pass over the faces with a box test (the `near` filter). With no near face, which is every healing call in the nine pre-LO12 tests and the 70 replay rows that build, nothing else runs: no carrier is built, no vertex read. Counts: faces scanned +1 pass; carriers built 0; vertex reads 0 on those calls.
+
+### Tests
+
+In `crates/scx-local/tests/delete.rs` (a shaft with a groove, a ball as a second shell, poles on the x axis):
+
+- `a_ball_touching_the_healing_cylinder_at_one_point_is_refused_by_name`
+- `a_ball_through_the_healing_cylinder_is_refused_by_name`
+- `a_ball_wholly_inside_the_missing_material_is_refused_as_swallowed`
+- `a_ball_clear_of_the_healing_cylinder_does_not_stop_the_heal` (volume `pi 25 12` plus the ball's, so the new test code does not refuse a clear body)
+
+No test removed or weakened.
+
+### Open
+
+- Cavity z0.25 (a sphere carrier's removed side, where the box-corner proof does not hold) and the bore groove stay `MeetsOtherFaces`.
+- The touch certificate is not clipped to the patch's real extent (decision 1).
+
+## LO14 as built (11-30)
+
+Pin parity for `delete_faces` on the nine PR6 replay rows that answered `Junction`, `Surface`, `MixedLoops` or `NeighbourCount`.
+
+### Built
+
+- **Band closure** (`band`, `band_try` in `scx-local/src/delete.rs`). The gap is a band of runs between one cap face and a ring of side faces. Each junction between two side runs has exactly one spoke (the off-gap edge shared by the two side faces). The spoke is extended to meet the cap's surface. Each side meets the cap along the section through its two spoke points, trimmed by `arc` to the run's own side.
+  - *Closed form:* two cycles, one of them the cap face's whole loop.
+  - *Open form:* one cycle of at least five runs [cap, end, sides.., end]. Each end face ends the band. There the end spoke is hit with the next side's surface, the hit is checked to lie on the neighbouring spoke, and the two junctions merge into one vertex. Every rotation of the cycle is tried; more than one success is `Ambiguous`.
+  - Bands are reached only where the old code failed: several cycles, which was `MixedLoops`, or collapse's `NeighbourCount` with count ≥ 5. They refuse (fall back to the old error) when any of these holds:
+    - a sphere or torus side;
+    - a second spoke at a junction;
+    - an off-gap edge inside a run;
+    - the cap or end face among the sides;
+    - a tangent section.
+- **Per-piece zones for `patch_meets`.** A band's reach is several boxes (the spokes' extensions and the new edges), not one hull. The LO13 meet test now uses those pieces, each joined to the deleted-face boxes it meets. Non-band closures keep the single hull: the zone test is `!split || ..` and short-circuits.
+- **`NoClosure::Unbounded`.** The gap is a single circle round a cylinder neighbour's own axis, found by an exact `on_axis` test. The cylinder runs past it without end, so no closure exists. This is a named refusal, where the pin also refuses.
+- **`DeleteRefusal::RepeatedFace { face }`.** A face listed twice is refused. Without this, `#repeated` (eight rims, one listed twice) would build once eight-rim bands exist, a body where the pin refuses.
+- **Harness.** `delete_open_rim_of_step_block_keeps_the_unselected_bore` now selects the pin's rim, the tangent chain from (10, 0, 8), which stops at the sharp corners on x = 0. Before this it also rounded the x = 0 edge.
+
+### Decisions
+
+1. **Bands only on the old failure paths.**
+   - For: calls that already heal do no new work and give byte-identical results.
+   - Against: a band shape that collapse could also take never reaches `band`. No such case is known, and collapse needs 3 or 4 runs, a band at least 5 open or 2 closed.
+   - Adversarial check: could a band build where the pin refuses? Only `#repeated` and the cylinder cap are pin refusals among the touched rows, and both now refuse by name ahead of the band.
+2. **The spoke meets the cap, not a fitted patch.**
+   - For: it is exact for analytic faces, the pin's rebuild gives the same vertex, and truth is the restored primitive.
+   - Against: it cannot heal ball corners (two spokes at a junction) or sphere strips. Those stay `Junction` and `Surface`.
+   - Adversarial check: two spokes would need a 3-star miter vertex. Not attempted; it stays a named refusal.
+3. **Refuse a repeated face rather than de-duplicate it.**
+   - For: pin parity, and a repeated id is a caller error that silently de-duplicating would hide.
+   - Against: lenient callers must de-duplicate first.
+   - Adversarial check: every workspace caller (`scx-local` blend removal, `scx-offset` thin and blends) builds its list from a set, so none passes repeats.
+4. **The open form ends only at a merged junction pair** (the end face's two spokes meet at one point on the cap).
+   - For: this is the section-plane case, it is checked exactly, and otherwise the row refuses.
+   - Against: an end face whose spokes don't meet (a skew end) is not healed.
+   - Adversarial check: a mismatch returns `None`, and that row keeps its old error.
+
+Sources: the pin's `delete_face` and `fillet_removal_check` tests, for which rows the pin heals or refuses (reference only, no numbers copied), and this doc's LO6/LO12/LO13 closures, whose `extend`, `arc`, `section` and `patch_meets` the band reuses. No outside source was consulted for this step: the band follows the same neighbour-extension model as the earlier closures.
+
+### Rows moved (defeature replay)
+
+| Row | Before | After |
+|---|---|---|
+| issue1557_delete_closed_fillet_ring_keeps_the_floor | unsupported MixedLoops | match-truth |
+| removes_the_eight_top_rim_rounds_and_keeps_all_four_upright_rounds | unsupported MixedLoops | match-truth |
+| removes_an_open_chain_between_two_ends_on_a_section_plane | unsupported NeighbourCount | match-truth |
+| deleting_a_planar_cylinder_cap_explains_the_healing_limit | unsupported NeighbourCount | refused-by-name Unbounded |
+| #repeated | unsupported MixedLoops | refused-by-name RepeatedFace |
+
+Totals: 82 cases. Unsupported went from 37 to 32, match-truth from 32 to 35, refused-by-name from 11 to 13. Differs stays 1 and match-pin stays 1. No row got worse.
+
+Unchanged: `#ball_corner` (Junction), `#strip` (Surface), `delete_open_rim…` (MixedLoops), `#seven_of_eight` (NeighbourCount).
+
+### Work and time
+
+- Healing calls on the old paths do no added work: the band code runs only after the old error, and the zone test short-circuits on `!split`.
+- New band cost per call: one section and one or two spoke hits per side, plus one spoke hit per end.
+- The whole replay took 53–111 ms in four warm runs (noisy, 82 cases). LO13 recorded about 55 ms.
+
+### Tests
+
+New in `scx-local/tests/delete.rs`. The band tests check volume against the closed form, Class::Solid and identical bytes on two runs:
+- `a_step_round_the_top_deleted_gives_the_prism_back` (closed band, 8 runs, 2640 + 40π, faces/edges/vertices 10/24/16);
+- `half_a_step_deleted_closes_at_the_section_at_both_ends` (open band, 1320 + 20π, 8 faces);
+- `a_cylinder_cap_deleted_is_refused_as_unbounded`;
+- `a_face_listed_twice_is_refused`.
+
+The replay count file was re-blessed for the five improvements only. No test was removed or weakened.
+
+### Open
+
+- `#ball_corner`: needs a 3-star miter vertex where two spokes meet a junction.
+- `#strip`: sphere neighbours; the pin also rebuilds the corner balls.
+- `delete_open_rim…` still reports MixedLoops after the harness fix. The bore loop on the top face is the likely second cycle that the band shape does not take (cap with a hole). Not diagnosed further.
+- `#seven_of_eight` stays unsupported, not refused. The pin refuses; a named refusal would need to prove that no closure exists.
