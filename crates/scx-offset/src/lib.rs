@@ -16,6 +16,7 @@
 //! stitched where they meet (the pin's `offset_surface`), and [`certified_offset_net`], the
 //! B-spline net that stands in for an offset surface within a tolerance.
 
+mod blends;
 mod error;
 mod faces;
 mod join;
@@ -30,7 +31,7 @@ mod surface;
 mod thicken;
 
 pub use error::{
-    JoinWhy, OffsetDefect, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported,
+    BlendWhy, JoinWhy, OffsetDefect, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported,
     Part, SheetWhy, ShellWhy,
 };
 pub use faces::{FaceOffset, offset_surfaces};

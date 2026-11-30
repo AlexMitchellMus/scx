@@ -102,18 +102,29 @@ pub fn offset_faces(
         return Err(OffsetError::NoFaces);
     }
     match join {
-        Join::Extend => {
-            let mut budget = cx.budget();
-            let done = match extend(body, asks, &mut budget, cx) {
-                Ok(done) => done,
-                Err(refused) => return resolve(body, asks, refused, &mut budget, cx),
-            };
-            match gate(&done.body, cx) {
-                Ok(()) => Ok(done),
-                Err(e) => resolve(body, asks, e, &mut budget, cx),
-            }
-        }
+        Join::Extend => match crate::blends::with_blends(body, asks, cx)? {
+            Some(done) => Ok(done),
+            None => extended(body, asks, cx),
+        },
         Join::Round => crate::round::round(body, asks, cx),
+    }
+}
+
+/// [`Join::Extend`] on faces that touch no blend: the extended offset, gated, with a change
+/// of topology resolved by winding number where the body is all planes.
+pub(crate) fn extended(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    cx: &mut Cx<'_>,
+) -> Result<Done<Offset>, OffsetError> {
+    let mut budget = cx.budget();
+    let done = match extend(body, asks, &mut budget, cx) {
+        Ok(done) => done,
+        Err(refused) => return resolve(body, asks, refused, &mut budget, cx),
+    };
+    match gate(&done.body, cx) {
+        Ok(()) => Ok(done),
+        Err(e) => resolve(body, asks, e, &mut budget, cx),
     }
 }
 
