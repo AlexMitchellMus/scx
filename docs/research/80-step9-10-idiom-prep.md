@@ -5820,3 +5820,74 @@ The 4 changes:
 1. Remedy (a), the exact iso-line cut, is still worth doing for exact geometry: it would make `elliptic-hole-rim`'s edge an ellipse. It belongs to scx-ssi/scx-boolean.
 2. Rational NURBS spines keep the evaluator's higher derivatives. A dense rational trace would need the quotient rule over the homogeneous hodographs. None is in the corpus.
 3. `cov-fillet-exact-cone-cylinder-sharing-a-ball-r1` now refuses at `blend_trim`, which is a separate cause.
+
+## BL14h as built (11-30): a round ending on two end faces, and traced end cuts
+
+BL14h takes the biggest setback refusal BL14g left, `Crowded` ends, where the geometry allows it, and lets an end face no closed form cuts be traced. `NotPlanar` springs and G2 rail trims were not reached; they are Open below. This is a partial landing, as the brief allows.
+
+**Corpus first.** At the seed (c43a23fd) t_fillets had 307 calls: 118 built (105 truth met, 11 with no truth, 2 missed), 20 failed, 5 input, 2 refused, 24 setback (`Crowded` 12, `NotPlanar` 10, `Section` 2), 138 unsupported. Every `Crowded` call is an `End(OnEndFace)` whose vertex has three other edges: `e_AF` (support A to face F), `x` (F to G) and `e_GB` (G to support B). Rail 0 leaves A onto F and rail 1 leaves B onto G, so the round's end meets two faces, not one.
+
+**Built.**
+- `corner.rs`: `two_end_faces(body, others, supports)` recognises that end. There must be exactly three other edges, each with two distinct faces. Exactly one other edge must bound each support, giving F across support 0 and G across support 1. F and G must differ, neither may be a support, and the third edge must have faces {F, G}. `classify` routes such a corner (one blended edge) to `Built(End(OnEndFace))`, as it routes a one-face end.
+- `geom.rs`: `FaceEnd::Cuts { vertex, edge, cuts: [(FaceId, Rib); 2] }`. The shared edge `x` goes through `scx_surface::intersect_curve` against the round over the rails' padded uv box. It must cross at points, and an overlap is `GeomError::Crossing`. The point P nearest the midpoint of the rails' ends is kept. The two ribs are the round cut by F from rail 0's end to P and by G from P to rail 1's end (`cut_between`). `round_cut` (the one-face end) now uses the same `cut_between`.
+- `geom.rs`: `cut_pieces` takes the closed forms (`analytic::intersect`) where they answer in pieces. Where they do not, it traces with `scx_ssi::general::intersect` over the face's own uv box. Each branch must be certified on its intersection and on both surfaces to `res.approx()`, the bar the Boolean and the local operations hold traced edges to. A branch outside that bar is kept but marked loose, and a rib on it is `GeomError::RibTrace { cause: Uncertified }`. A tracer refusal is also `RibTrace` (row `BL7n`). A closed form that answers other than in pieces is still `RibNeedsGeneral`. A traced piece's feet are found by `Curve::invert_within`, the certified NURBS inversion.
+- `insert.rs`:
+  - each Cuts rib makes or reuses its vertex (P is registered on both F and G), so `reend` puts `x` at P and `e_AF`/`e_GB` at the rails' vertices;
+  - both ribs go to `cuts`, so both faces' gaps are closed;
+  - the chain is walked as a mitre's is;
+  - `refuse_ends` checks the three edges;
+  - `reend` now finds an old NURBS edge's foot with `invert_within` (charged to the budget, polled against the stop) where `invert` refused NURBS.
+- `insert.rs` `once`: a pass with a two-face end that cannot finish with an `Unsupported` answer (a crossing that is not one point, an untraceable cut, an overflow) answers that corner's old refusal, `ViaSetback { End(OnEndFace), Crowded }`. A corner the cuts cannot prove is refused by the same name as before. A defect, a spent budget or a stop is answered as it is.
+- New `GeomError` variants `RibTrace { edge, face, cause: SsiError }` (`geom_rib_trace`, row `BL7n`) and `Crossing { edge, other }` (`geom_crossing`).
+
+**Decisions (proposed rulings).**
+1. *Two ribs meeting at P = x ∩ round, with x re-ended at P, rather than sending the end to the vertex blend.*
+   - For: the true body of a convex round ending on two faces is exactly this. The round is clipped by F and by G, and the two cuts meet on their common edge. No fill surface is needed, so the result is exact wherever the cuts are.
+   - Against: it holds only where x crosses the round once near the end. Beside a concave round (15768: the line x stays outside the round, and the cuts would meet on x's extension, which lengthens x), it does not.
+   - Adversarial check: could a wrong P be picked when x crosses the round twice? P is the crossing nearest the rails' ends, and each rib must then pass within `4·tol + bound` of both its points on one certified piece, or the end is refused. Could a concave end build wrongly? No: `intersect_curve` finds no crossing, and the end is `Crossing`, then `Crowded` as before (15768 ×2, 10876, drafted-peg-front-and-concave).
+2. *Fall back to the old refusal, not the new cause, when a two-face pass cannot finish.*
+   - For: classify cannot know before geometry whether the cuts exist. Without this, 12 calls moved from `setback` to `unsupported` or `BL16` (the gate ranks that worse), and their cause would hide that the vertex blend would also take them once it handles crowded holes.
+   - Against: the precise cause (`geom_crossing`, `RibNeedsGeneral`) is not reported for those calls.
+   - Adversarial check: is a body that used to build now refused? No. Before BL14h every such corner was refused in `refuse_corners`, so any failure of the pass maps to exactly the earlier answer. The table shows no call worse.
+3. *Trace a cut no closed form gives, with the Boolean's certificate bar, rather than refusing it (BL7n).*
+   - For: it is what gains 851 and 926 (the latter against truth) and the second rib of 4141.
+   - Against: 9 BL7n calls now refuse inside the tracer (`geom_rib_trace`: e.g. 1207 "a region of size 0 ... is neither proved apart nor loop-free") after spending its work, where before they refused at once.
+   - Adversarial check: could an uncertified branch make a rib? No. A loose branch refuses by name, and the traced pcurves are the tracer's certified ones.
+4. *Certified inversion for NURBS edges in `reend`.* Before, a NURBS edge at a corner could not be re-ended (`invert` refuses NURBS), which failed `4332-two-distance-chamfer-of-spline-rim` with `blend_trim` (a defect). Analytic edges answer as before and charge nothing.
+
+**Sources consulted.**
+- Closed-form geometry of a cylinder clipped by two planes (the test's truths).
+- Várady, Rockwood et al. on vertex blends and setbacks, for when an end needs a fill and when the cut faces close it.
+- Patrikalakis and Maekawa on curve-surface intersection and point inversion (the certified foot).
+- The Boolean's and local operations' use of `general::intersect` in this repo, for the certificate bar.
+- The pin's end-face cut, named in `geom.rs`'s table, as reference only. It was not followed. No pin numbers were copied: every expectation is a closed form or the corpus truth.
+
+**Tests** (new `crates/scx-blend/tests/two_end_faces.rs`). The bar is x ≥ c·max(y, z), x ≤ 10, y and z in [−4, 0]. The round is along the top-back edge, ending on the two slanted faces.
+- `the_corner_of_two_end_faces_routes_to_the_built_end`: classify gives `Built(End(OnEndFace))`, and `faces()` gives a `Cuts` end on the diagonal edge whose ribs meet the rails' ends and P = (−c·s, −s, −s), with s = r(1 − 1/√2).
+- `a_round_ending_on_two_end_faces_removes_the_clipped_corner`: (c, r) ∈ {(0.5, 1), (0.25, 2), (1, 0.5)}. Volume = LW² + cW³/3 − [L(1−π/4)r² + c(r³(1+√2)/3 − πr³/4)]. Each case is sound, a bit-equal repeat, 8 faces, a vertex at P and none at the old corner.
+- No test removed or weakened.
+
+**t_fillets** (307 calls), before → after (blessed):
+
+| outcome | seed | BL14h |
+|---|---|---|
+| built, truth met | 105 | 106 (`926-fillet-top-edge-ending-on-boss-wall-above-it`) |
+| built, no truth | 11 | 14 (4141 two-face end; 4332 NURBS reend; 851-top-front-and-front-left-upright traced cut) |
+| built, missed | 2 | 2 |
+| failed | 20 | 19 (4332) |
+| setback | 24 (Crowded 12) | 23 (Crowded 11) |
+| unsupported | 138 | 136 |
+
+The three new no-truth builds match the pin's volume to within 2e-6 relative. That is corroboration only, not truth. Nine BL7n calls change cause from `geom_rib_needs_general` to `geom_rib_trace`, with the same category and row.
+
+**bbench** (`--no-pin fillet chamfer`, built/refused/wrong): chamfer 25/2/0 and fillet 26/11/1, unchanged from BL31c (no brep-bench case has a crowded end or an end face only the tracer cuts).
+
+**Work.** Every call built at the seed has the same `w=` before and after (the t_fillets work column is unchanged on all 118). That includes every existing corner path: mitre, ball, facet, apex, setback, cap, and the one-face cut. No unit is added on any path that built before. `reend` charges only for a NURBS edge, which failed before. The new paths cost: 4141 2853, 926 2646, 4332 7044, 851 7706 units. The traced cuts are the bulk of that.
+
+**Checks** (after the merge of main): `cargo fmt --all --check`: clean; `cargo clippy -p scx-blend --all-targets -- -D warnings`: `Finished`; `cargo nextest run -p scx-blend`: `194 tests run: 194 passed (4 slow), 1 skipped`; `cargo test --release -p scx-difftest --test diff t_fillets`: `test result: ok. 1 passed` (blessed, no call worse); `cargo run -q -p xtask -- lint`: `lint: passed`.
+
+**Open.**
+1. Concave rounds ending on two faces (15768 ×2, 10876, drafted-peg-front-and-concave): the cuts meet on x's extension past the vertex, so x must be lengthened, not trimmed. They are `Crowded` as before.
+2. The other `Crowded` ends: 14755, 15505 ×2 (the end face is a whole cylinder with no uv box), report-drafted-peg-front-round (cone), 3369, 4365, 4369 (the overflow, `BL16`, after routing). They are `Crowded` as before.
+3. `NotPlanar` springs (10) and G2 rail trims on procedural rails (2): not reached; unchanged from BL14g's Open.
+4. The tracer's refusals on the 9 `geom_rib_trace` calls (degenerate regions at tangent end faces) belong to scx-ssi.
