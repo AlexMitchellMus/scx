@@ -296,6 +296,17 @@ fn a_directed_fit_refuses_what_it_cannot_hold() {
             Err(FitError::Unclamped)
         );
     }
+    // interior parameters all the same fix no free control point: refused
+    let mut same = t.clone();
+    for x in same.iter_mut().take(29).skip(1) {
+        *x = 0.5;
+    }
+    for (s, e) in held(d0, d1) {
+        assert!(matches!(
+            least_squares_along(&knots, &data, &same, s, e),
+            Err(FitError::ParametersNotIncreasing { .. })
+        ));
+    }
     // no data, one datum, a parameter count that differs
     assert!(matches!(
         least_squares_along::<3>(&knots, &[], &[], None, None),
@@ -305,6 +316,41 @@ fn a_directed_fit_refuses_what_it_cannot_hold() {
         least_squares_along(&knots, &data, &t[..29], None, None),
         Err(FitError::ParameterCount { .. })
     ));
+}
+
+/// A sample at the top of the floating range gives a refusal or a fit whose control points and
+/// reaches are finite: never a curve of numbers that are not.
+#[test]
+fn huge_samples_never_give_a_curve_of_numbers_that_are_not_finite() {
+    let (data, t, d0, d1) = parabola(12);
+    let knots = kv(&t, 3, 6);
+    let finite = |fit: &scx_nurbs::fit::Directed<3>| {
+        fit.spline
+            .points()
+            .iter()
+            .all(|q| q.iter().all(|x| x.is_finite()))
+            && [fit.start_reach, fit.end_reach]
+                .into_iter()
+                .flatten()
+                .all(f64::is_finite)
+    };
+    for (s, e) in held(d0, d1) {
+        for big in [f64::MAX, -f64::MAX, 1e300, 1e200] {
+            for at in [3, 6, 9] {
+                let mut d = data.clone();
+                d[at] = [big, big, 0.0];
+                if let Ok(fit) = least_squares_along(&knots, &d, &t, s, e) {
+                    assert!(finite(&fit), "{s:?} {e:?} {big}");
+                }
+            }
+        }
+        // the largest sample along a start direction on x: the reach overflows
+        let mut d = data.clone();
+        d[6] = [f64::MAX, 0.0, 0.0];
+        if let Ok(fit) = least_squares_along(&knots, &d, &t, Some([1.0, 0.0, 0.0]), None) {
+            assert!(finite(&fit));
+        }
+    }
 }
 
 /// A degree or a count no memory could hold, in any argument of the knot, interpolation and
