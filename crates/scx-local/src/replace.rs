@@ -627,6 +627,8 @@ impl Work<'_, '_> {
                 Placing::Carried
             } else if let Some(g) = self.lone_face(v)? {
                 Placing::Lone(g)
+            } else if let Some(g) = self.pole_on_faces(v, &touched)? {
+                Placing::Lone(g)
             } else {
                 Placing::Hit
             };
@@ -754,6 +756,61 @@ impl Work<'_, '_> {
             }
         }
         Ok(one.filter(|g| self.new.contains_key(g)))
+    }
+
+    /// The face whose pole `v` is, when `v` ends a collapsed edge of a replaced sphere or
+    /// cone face `g` (a pole on the face's boundary, as where a half ball's flat runs through
+    /// both poles), and the new surface's pole lies on every other face's surface round `v`
+    /// (within the resolution's approximation): the vertex is then placed there, as a lone
+    /// pole is (research 80 `OF11`). `None` otherwise, and the vertex is placed by a hit.
+    fn pole_on_faces(
+        &mut self,
+        v: VertexId,
+        touched: &BTreeSet<EdgeId>,
+    ) -> Result<Option<FaceId>, LocalError> {
+        let vx = self.body.vertex(v).ok_or_else(|| absent(v.into()))?;
+        let mut pole: Option<FaceId> = None;
+        let mut round: BTreeSet<FaceId> = BTreeSet::new();
+        let edges: Vec<EdgeId> = vx.edges().map(scx_brep::Edge::id).collect();
+        for e in edges {
+            let faces = self.around(e)?;
+            let edge = self.body.edge(e).ok_or_else(|| absent(e.into()))?;
+            if touched.contains(&e) && matches!(edge.geometry().shape, EdgeShape::Collapsed) {
+                match faces.as_slice() {
+                    [g, ..] if faces.iter().all(|f| f == g) && pole.is_none_or(|p| p == *g) => {
+                        pole = Some(*g);
+                    }
+                    _ => return Ok(None),
+                }
+            }
+            round.extend(faces);
+        }
+        let Some(g) = pole.filter(|g| self.new.contains_key(g)) else {
+            return Ok(None);
+        };
+        let kinds = (
+            self.body.face(g).map(scx_brep::Face::surface),
+            self.new.get(&g),
+        );
+        if !matches!(
+            kinds,
+            (Some(Surface::Sphere(_)), Some(Surface::Sphere(_)))
+                | (Some(Surface::Cone(_)), Some(Surface::Cone(_)))
+        ) {
+            return Ok(None);
+        }
+        let p = self.lone_point(v, g)?;
+        let within = self.res.approx().mm();
+        for f in round {
+            if f == g {
+                continue;
+            }
+            let s = self.surface_of(f)?.clone();
+            if self.foot(&s, p)?.1 > within {
+                return Ok(None);
+            }
+        }
+        Ok(Some(g))
     }
 
     /// Where the lone vertex `v` of face `g` goes on its new surface: the sphere's pole on
