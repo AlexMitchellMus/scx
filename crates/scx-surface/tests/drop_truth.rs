@@ -1,0 +1,363 @@
+// Written for solidcorex. Apache-2.0.
+//! What the pin's surface-drop tests assert about geometry, against closed forms (TP-surface-b,
+//! chunk E2). The pin walks a curve span by span and clamps and snaps its uv polygon; here the
+//! drop is closed form (`drop_curve`) and the uv is `pcurve_of` or the certified fit
+//! (`fit_pcurve`), so the checks are on the results: a seam generator drops to itself and has
+//! both copies of the seam, a curve across a closed NURBS face's seam is refused at the seam and
+//! each part fits within the aim, and a curve across a C0 knot line turns its corner there.
+
+#![allow(
+    missing_docs,
+    clippy::pedantic,
+    clippy::indexing_slicing,
+    clippy::unwrap_used,
+    clippy::float_cmp,
+    clippy::panic,
+    clippy::disallowed_methods
+)]
+
+use core::f64::consts::TAU;
+use std::sync::Arc;
+
+use scx_curve::{Curve, Curve2, Line};
+use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
+use scx_num::frame::{Frame, Sense};
+use scx_num::units::{Length, Resolution};
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::KnotVector;
+use scx_nurbs_surface::{Net, NurbsSurface};
+use scx_surface::{
+    Cone, Cylinder, PcurveAim, PcurveFit, PcurveFitError, Surface, drop_curve, fit_pcurve,
+    pcurve_of, spline_pcurve,
+};
+
+fn mm(x: f64) -> Length {
+    Length::from_mm(x)
+}
+
+fn res() -> Resolution {
+    Resolution::new(mm(2e-9)).unwrap()
+}
+
+fn span(lo: f64, hi: f64) -> Extent1d {
+    Extent1d::new(lo, hi).unwrap()
+}
+
+fn world() -> Frame {
+    Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap()
+}
+
+fn line(a: Point3, b: Point3) -> Curve {
+    Curve::Line(Line::new(a, b - a).unwrap())
+}
+
+/// The largest `|S(p(t)) - C(t)|` over `n + 1` even parameters of `over`.
+fn edge_gap(surface: &Surface, pc: &Curve2, curve: &Curve, over: Extent1d, n: u32) -> f64 {
+    (0..=n)
+        .map(|i| {
+            let t = over.min() + over.length() * f64::from(i) / f64::from(n);
+            (surface.point(pc.point(t)) - curve.point(t)).length()
+        })
+        .fold(0.0, f64::max)
+}
+
+/// A generator of a cone on its seam (`u = 0`) dropped onto it is itself: the foot of a point of
+/// the surface is the point. Its pcurve is the line `u = 0`, in the window `[0, period)`, and the
+/// same line one period on, the other copy of the seam, is the same 3-D curve: the two uv curves
+/// of one 3-D piece, from which a face picks its side.
+#[test]
+fn a_generator_on_a_cone_seam_drops_to_itself_with_both_copies_of_the_seam() {
+    let (r, half) = (2.0, 0.3);
+    let cone = Cone::new(world(), mm(r), half, Sense::Forward).unwrap();
+    let slope = half.tan();
+    let s = Surface::Cone(cone);
+    let over = span(0.0, 1.0);
+    let seam = line(
+        Point3::new(r, 0.0, 0.0),
+        Point3::new(r + 4.0 * slope, 0.0, 4.0),
+    );
+    let pieces = drop_curve(&seam, over, &s, res()).unwrap();
+    assert_eq!(pieces.len(), 1);
+    let kept = pieces[0].kept.unwrap();
+    for i in 0..=8 {
+        let t = f64::from(i) / 8.0;
+        let image = pieces[0].curve.point(kept.apply(t));
+        assert!((image - seam.point(t)).length() <= 1e-9, "{t}");
+    }
+    let pc = pcurve_of(&seam, &s, over, res()).unwrap();
+    let period = s.domain().u.period().unwrap();
+    let Curve2::Line(l) = &pc else {
+        panic!("{pc:?}");
+    };
+    assert_eq!(l.direction().x, 0.0);
+    assert!((0.0..period).contains(&l.origin().x));
+    for i in 0..=8 {
+        let t = f64::from(i) / 8.0;
+        let uv = pc.point(t);
+        let twin = Point2::new(uv.x + period, uv.y);
+        assert!((s.point(uv) - seam.point(t)).length() <= 1e-9, "{t}");
+        assert!((s.point(twin) - seam.point(t)).length() <= 1e-9, "{t}");
+    }
+}
+
+/// The parameter in `over` at which `curve`'s `y` crosses zero, by bisection (the seam of a
+/// cylinder about `z` is the half plane `y = 0, x > 0`).
+fn crossing(curve: &Curve, over: Extent1d) -> f64 {
+    let (mut lo, mut hi) = (over.min(), over.max());
+    let up = curve.point(hi).y > curve.point(lo).y;
+    for _ in 0..80 {
+        let mid = 0.5 * (lo + hi);
+        if (curve.point(mid).y > 0.0) == up {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    0.5 * (lo + hi)
+}
+
+fn nurbs_cylinder(r: f64, h: f64) -> Surface {
+    let analytic = Cylinder::new(world(), mm(r), Sense::Forward).unwrap();
+    let net = analytic
+        .to_nurbs(&Extent2d::from_bounds(0.0, 0.0, TAU * r, h).unwrap())
+        .unwrap();
+    Surface::Nurbs(Arc::new(net))
+}
+
+/// The pin's #20836 case: a chord across a closed cylinder's seam, dropped onto it, crosses the
+/// seam. Dropped square the chord is the arc at its height (closed form); on the cylinder as a
+/// NURBS face, whose uv ends at the seam, the fit is refused where the arc crosses it, in either
+/// direction along the chord, and each part fits within the aim with its end on its own copy of
+/// the seam (`u = 0` and `u = 2 pi r`).
+#[test]
+fn a_dropped_chord_across_a_closed_nurbs_seam_fits_in_two_parts() {
+    let (r, h, d, a) = (10.0, 40.0, 20.0, 3.0);
+    let analytic = Surface::Cylinder(Cylinder::new(world(), mm(r), Sense::Forward).unwrap());
+    let face = nurbs_cylinder(r, h);
+    let aim = PcurveAim::within(1e-5);
+    let stop = Stop::new();
+    for (y0, y1) in [(-a, a), (a, -a)] {
+        let chord = line(Point3::new(d, y0, 20.0), Point3::new(d, y1, 20.0));
+        let pieces = drop_curve(&chord, span(0.0, 1.0), &analytic, res()).unwrap();
+        assert_eq!(pieces.len(), 1);
+        let (arc, over) = (&pieces[0].curve, pieces[0].extent);
+        // The arc is the circle about `z` whose parameter 0 is the chord's foot at its middle,
+        // on the seam: so the crossing is `t = 0`, and the bisection agrees.
+        let seam_point = arc.point(0.0);
+        assert!(
+            seam_point.y.abs() <= 1e-12 && seam_point.x > 0.0,
+            "{seam_point:?}"
+        );
+        assert!(crossing(arc, over).abs() <= 1e-9);
+        let at = 0.0;
+        let mut budget = Budget::unlimited();
+        let e = fit_pcurve(arc, &face, over, aim, res(), &mut budget, &stop).unwrap_err();
+        let PcurveFitError::Jumps { at: found } = e else {
+            panic!("{e:?}");
+        };
+        assert!((found - at).abs() < 1e-6, "{found} against {at}");
+        let mut ends = Vec::new();
+        for part in [span(over.min(), at), span(at, over.max())] {
+            let fit = spline_pcurve(arc, &face, part, aim, res(), &mut budget, &stop).unwrap();
+            assert!(fit.bound <= 1e-5, "{}", fit.bound);
+            let pc = fit.curve();
+            assert!(edge_gap(&face, &pc, arc, part, 800) <= 1e-5);
+            // The end at the crossing, on whichever copy of the seam its part lies.
+            let x = pc.point(at).x;
+            ends.push(x);
+        }
+        let on = |x: f64, copy: f64| (x - copy).abs() <= 1e-5;
+        assert!(
+            (on(ends[0], 0.0) && on(ends[1], TAU * r))
+                || (on(ends[0], TAU * r) && on(ends[1], 0.0)),
+            "{ends:?}"
+        );
+    }
+}
+
+/// A circle turning twice about a closed NURBS cylinder crosses its seam twice: the fit is
+/// refused at each crossing in turn and the curve is three parts, each within the aim, the
+/// first and last shorter than a turn and the middle a whole one.
+#[test]
+fn a_curve_across_a_closed_seam_twice_is_three_parts() {
+    let (r, h) = (2.0, 0.3);
+    let face = nurbs_cylinder(r, 1.0);
+    let frame = Frame::new(Point3::new(0.0, 0.0, h), Vec3::Z, Vec3::X).unwrap();
+    let circle = Curve::Circle(scx_curve::Circle::new(frame, mm(r), Sense::Forward).unwrap());
+    let aim = PcurveAim::within(1e-5);
+    let stop = Stop::new();
+    let (lo, hi) = (1.0, 1.0 + 2.0 * TAU);
+    let mut budget = Budget::unlimited();
+    let mut parts = Vec::new();
+    let mut from = lo;
+    while from < hi {
+        let over = span(from, hi);
+        let to = match fit_pcurve(&circle, &face, over, aim, res(), &mut budget, &stop) {
+            Ok(_) => hi,
+            Err(PcurveFitError::Jumps { at }) => {
+                let turn = (at / TAU).round() * TAU;
+                assert!((at - turn).abs() < 1e-6, "{at}");
+                turn
+            }
+            Err(e) => panic!("{e:?}"),
+        };
+        let part = span(from, to);
+        let fit = spline_pcurve(&circle, &face, part, aim, res(), &mut budget, &stop).unwrap();
+        assert!(fit.bound <= 1e-5, "{}", fit.bound);
+        assert!(edge_gap(&face, &fit.curve(), &circle, part, 800) <= 1e-5);
+        parts.push(part);
+        from = to;
+    }
+    assert_eq!(parts.len(), 3);
+    assert!((parts[1].length() - TAU).abs() < 1e-9);
+}
+
+/// A plane written as a degree-one NURBS surface whose `u` runs at three times the speed after
+/// the knot `u = 1` (`x = u` before it, `1 + 3 (u - 1)` after): a C0 knot line. A straight line
+/// across it is a corner in uv, exactly: `u = x` up to the line and `1 + (x - 1) / 3` past it.
+/// The fit is within the aim, its uv within the aim of the closed form (the surface's `u` speed
+/// is at least 1, so the uv error is at most the 3-D one), through the corner at the crossing,
+/// and its slopes on the two sides are the two closed-form ones.
+#[test]
+fn a_line_across_a_c0_knot_line_turns_its_corner_there() {
+    let u = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 2.0]).unwrap();
+    let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let points = vec![
+        [0.0, 0.0, 0.0],
+        [0.0, 2.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [1.0, 2.0, 0.0],
+        [4.0, 0.0, 0.0],
+        [4.0, 2.0, 0.0],
+    ];
+    let net = NurbsSurface::new(u, v, Net::new(3, 2, points).unwrap(), None).unwrap();
+    let face = Surface::Nurbs(Arc::new(net));
+    let (x0, y0, dx, dy) = (0.2, 0.1, 1.0, 0.5);
+    let edge = Curve::Line(Line::new(Point3::new(x0, y0, 0.0), Vec3::new(dx, dy, 0.0)).unwrap());
+    let over = span(0.0, 2.5);
+    let aim = PcurveAim::within(1e-6);
+    let mut budget = Budget::unlimited();
+    let fit = fit_pcurve(&edge, &face, over, aim, res(), &mut budget, &Stop::new()).unwrap();
+    let PcurveFit::Fitted(fit) = &fit else {
+        panic!("a NURBS face has no exact pcurve: {fit:?}");
+    };
+    assert!(fit.bound <= 1e-6, "{}", fit.bound);
+    let pc = fit.curve();
+    assert!(edge_gap(&face, &pc, &edge, over, 1000) <= 1e-6);
+    let truth = |t: f64| {
+        let x = x0 + dx * t;
+        let u = if x <= 1.0 { x } else { 1.0 + (x - 1.0) / 3.0 };
+        Point2::new(u, (y0 + dy * t) / 2.0)
+    };
+    for i in 0..=1000 {
+        let t = over.length() * f64::from(i) / 1000.0;
+        let (got, want) = (pc.point(t), truth(t));
+        assert!(
+            (got.x - want.x).abs() <= 1e-6 && (got.y - want.y).abs() <= 1e-6,
+            "{t}: {got:?} {want:?}"
+        );
+    }
+    let slope = |t: f64| {
+        let h = 0.05;
+        let (a, b) = (pc.point(t - h), pc.point(t + h));
+        ((b.x - a.x) / (2.0 * h), (b.y - a.y) / (2.0 * h))
+    };
+    let (before, after) = (slope(0.5), slope(1.6));
+    assert!(
+        (before.0 - 1.0).abs() < 1e-3 && (before.1 - 0.25).abs() < 1e-3,
+        "{before:?}"
+    );
+    assert!(
+        (after.0 - 1.0 / 3.0).abs() < 1e-3 && (after.1 - 0.25).abs() < 1e-3,
+        "{after:?}"
+    );
+}
+
+/// The pin polls its cancel token once per step of the span walk (#20575) and refuses where it
+/// polls. Here a fit is stopped by the caller's `Stop` (`Stopped`) or the budget
+/// (`Exhausted`), never answered with a part of a pcurve; a budget of the unlimited run's own
+/// use gives the same fit as the unlimited run, and any less is refused.
+#[test]
+fn a_stopped_or_exhausted_fit_is_refused_never_partial() {
+    let (r, h) = (2.0, 0.3);
+    let face = nurbs_cylinder(r, 1.0);
+    let frame = Frame::new(Point3::new(0.0, 0.0, h), Vec3::Z, Vec3::X).unwrap();
+    let circle = Curve::Circle(scx_curve::Circle::new(frame, mm(r), Sense::Forward).unwrap());
+    let aim = PcurveAim::within(1e-5);
+    let over = span(0.5, 5.5);
+    let run = |budget: &mut Budget, stop: &Stop| {
+        spline_pcurve(&circle, &face, over, aim, res(), budget, stop)
+    };
+    let mut free = Budget::unlimited();
+    let whole = run(&mut free, &Stop::new()).unwrap();
+    let used = free.used();
+    assert!(used > 1, "{used}");
+    for limit in [0, 1, used / 2, used - 1] {
+        let mut budget = Budget::new(limit);
+        let e = run(&mut budget, &Stop::new()).unwrap_err();
+        assert!(matches!(e, PcurveFitError::Exhausted(_)), "{limit}: {e:?}");
+    }
+    let mut exact = Budget::new(used);
+    assert_eq!(run(&mut exact, &Stop::new()).unwrap(), whole);
+    let stop = Stop::new();
+    stop.set();
+    let e = run(&mut Budget::unlimited(), &stop).unwrap_err();
+    assert_eq!(e, PcurveFitError::Stopped);
+}
+
+/// The cubic interpolating `f` at `count + 1` even parameters of `[lo, hi]` with `f`'s end
+/// tangents (central differences): a curve within its fourth-order interpolation error of `f`.
+fn through(f: impl Fn(f64) -> [f64; 3], lo: f64, hi: f64, count: u32) -> Curve {
+    use scx_nurbs::fit::{End, interpolate};
+    let t: Vec<f64> = (0..=count)
+        .map(|i| lo + (hi - lo) * f64::from(i) / f64::from(count))
+        .collect();
+    let points: Vec<[f64; 3]> = t.iter().map(|&t| f(t)).collect();
+    let h = 1e-4;
+    let d1 = |t: f64| {
+        let (a, b) = (f(t - h), f(t + h));
+        End::Tangent {
+            d1: core::array::from_fn(|k| (b[k] - a[k]) / (2.0 * h)),
+        }
+    };
+    let spline = interpolate(&points, &t, 3, &d1(lo), &d1(hi)).unwrap();
+    Curve::Nurbs(Arc::new(spline.into_curve().unwrap()))
+}
+
+/// A curve on a closed NURBS cylinder that comes up to its seam at an interior parameter and
+/// turns back (the pin's seam touch at a knot, `a bounce`): its angle `-0.3 (t - 1)^2` reaches
+/// the seam at `t = 1` and leaves on the side it came from. Its uv is one continuous branch: no
+/// part of it is on the far copy of the seam. Where the touch is read as a crossing by rounding
+/// the fit is refused at it (`Jumps`, the caller splits), never answered with a uv that wraps.
+#[test]
+#[ignore = "bug: a curve touching a NURBS face's seam at an interior parameter ends fit_pcurve in Missed(NoRoom) after 106 fits (5 s), the nearest point's u flipping between the seam copies, instead of one branch or Jumps at the touch"]
+fn a_curve_touching_a_closed_seam_stays_on_its_side() {
+    let (r, h) = (2.0, 0.3);
+    let face = nurbs_cylinder(r, 1.0);
+    let bounce = |t: f64| {
+        let theta = -0.3 * (t - 1.0) * (t - 1.0);
+        let (s, c) = theta.sin_cos();
+        [r * c, r * s, h + 0.3 * t]
+    };
+    let edge = through(bounce, 0.0, 2.0, 40);
+    let over = span(0.0, 2.0);
+    let aim = PcurveAim::within(1e-4);
+    let mut budget = Budget::unlimited();
+    match fit_pcurve(&edge, &face, over, aim, res(), &mut budget, &Stop::new()) {
+        Ok(fit) => {
+            let pc = fit.curve();
+            assert!(edge_gap(&face, &pc, &edge, over, 800) <= 1e-4);
+            // On the arriving side: u stays within the angle's reach of the far copy.
+            let reach = r * 0.3 + 1e-3;
+            for i in 0..=400 {
+                let u = pc.point(2.0 * f64::from(i) / 400.0).x;
+                assert!(u >= TAU * r - reach && u <= TAU * r + 1e-3, "{i}: {u}");
+            }
+        }
+        Err(PcurveFitError::Jumps { at }) => assert!((at - 1.0).abs() < 1e-3, "{at}"),
+        Err(e) => panic!("{e:?}"),
+    }
+}
