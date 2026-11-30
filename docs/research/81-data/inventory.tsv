@@ -2054,7 +2054,7 @@ kernel	crates/kernel/src/issue_788_tests.rs::equal_bores_crossing_along_every_ax
 kernel	crates/kernel/src/issue_788_tests.rs::equal_bores_crossing_at_an_angle	D	01 §6.3 (no session, no fix switches) and §5 (typed errors in place of status codes)	med
 kernel	crates/kernel/src/issue_788_tests.rs::equal_bores_crossing_at_right_angles	D	01 §6.3 (no session, no fix switches) and §5 (typed errors in place of status codes)	med
 kernel	crates/kernel/src/issue_788_tests.rs::equal_bores_crossing_off_the_middle_of_the_block	D	01 §6.3 (no session, no fix switches) and §5 (typed errors in place of status codes)	med
-kernel	crates/kernel/src/issue_788_tests.rs::equal_cylinders_joined_and_intersected	C-pin	crates/scx-difftest/tests/diff/t_extent.rs::e2_union_intersect (nearest scx test; behaviour overlap unverified)	low
+kernel	crates/kernel/src/issue_788_tests.rs::equal_cylinders_joined_and_intersected	G	TV12 (sort): kernel or ops behaviour that uses an extent, not an extent test (TV3: not checked by extent_truth.rs or pbox_truth.rs)	med
 kernel	crates/kernel/src/issue_788_tests.rs::faces_split_for_the_crossing_leave_the_operands_alone	C-truth	crates/scx-boolean/src/planar/tests.rs::an_operand_of_two_faces (nearest scx test; behaviour overlap unverified)	low
 kernel	crates/kernel/src/issue_788_tests.rs::the_result_keeps_a_history_over_the_operands_as_given	C-truth	crates/scx-brep/src/changes/tests/ports.rs::an_offset_reads_as_the_pins_history (nearest scx test; behaviour overlap unverified)	low
 kernel	crates/kernel/src/issue_851_tests.rs::a_ball_as_wide_as_the_round_it_rolls_on_is_refused_saying_why	N	step 9 (01 §10.2), research 80 BL1-BL27	high
@@ -2956,7 +2956,7 @@ ops	solidcore/crates/solidcore-ops/src/curve.rs::a_closed_curve_or_a_bad_length_
 ops	solidcore/crates/solidcore-ops/src/curve.rs::a_closed_curve_stays_closed	G	nearest: crates/scx-difftest/tests/diff/t_curve.rs::curve_line_new (0.33); crate scx-nurbs	low
 ops	solidcore/crates/solidcore-ops/src/curve.rs::a_cubic_is_its_chord_only_within_the_zone_tolerance	C-pin	crates/scx-difftest/tests/diff/t_algo.rs::poly_cubic (nearest scx test; behaviour overlap unverified)	low
 ops	solidcore/crates/solidcore-ops/src/curve.rs::a_cubic_reflected_about_y_0_has_its_cvs_mirrored_exactly	G	nearest: crates/scx-difftest/tests/diff/t_rest.rs::tf_mirror_simple (0.26); crate scx-nurbs	low
-ops	solidcore/crates/solidcore-ops/src/curve.rs::a_cubic_through_four_points_is_clamped_on_its_end_points	C-pin	crates/scx-difftest/tests/diff/t_extent.rs::end_clamp_vector (nearest scx test; behaviour overlap unverified)	low
+ops	solidcore/crates/solidcore-ops/src/curve.rs::a_cubic_through_four_points_is_clamped_on_its_end_points	G	TV9 (F13/F14 curves and knots): curve or knot behaviour, not an extent (TV3: not checked by extent_truth.rs or pbox_truth.rs)	med
 ops	solidcore/crates/solidcore-ops/src/curve.rs::a_linear_extension_is_straight_along_the_end_tangent_and_as_long_as_asked	G	nearest: crates/scx-nurbs/src/deviation/tests.rs::the_work_is_linear_in_the_spans (0.24); crate scx-nurbs	low
 ops	solidcore/crates/solidcore-ops/src/curve.rs::a_motion_takes_rows_as_the_axes_images_and_row_3_as_the_move	G	nearest: crates/scx-difftest/tests/diff/t_rest.rs::mx_row (0.27); crate scx-nurbs	low
 ops	solidcore/crates/solidcore-ops/src/curve.rs::a_natural_extension_keeps_the_ends_curvature	G	nearest: crates/scx-nurbs/src/curve.rs::domain_ends_are_the_end_points (0.17); crate scx-nurbs	low
@@ -3721,7 +3721,7 @@ ops	solidcore/crates/solidcore-ops/tests/ep_curve_ends.rs::both_ends_free_is_the
 ops	solidcore/crates/solidcore-ops/tests/ep_curve_ends.rs::both_ends_given_and_a_reversed_direction_kept	G	nearest: crates/scx-difftest/tests/diff/t_vector.rs::v3_unit_axis_direction (0.22); crate scx-curve	low
 ops	solidcore/crates/solidcore-ops/tests/ep_curve_ends.rs::ends_square_to_planes_the_points_leave_run_along_their_normals_toward_the_curve	G	nearest: crates/scx-surface/tests/offset.rs::the_offsets_point_is_the_sources_plus_d_along_its_normal (0.21); crate scx-surface	low
 ops	solidcore/crates/solidcore-ops/tests/ep_curve_ends.rs::hostile_end_conditions_and_points_are_refused	G	nearest: crates/scx-difftest/tests/diff/t_extent.rs::end_new_get (0.23); crate scx-curve	low
-ops	solidcore/crates/solidcore-ops/tests/ep_curve_ends.rs::only_the_end_given	C-pin	crates/scx-difftest/tests/diff/t_extent.rs::end_new_get (nearest scx test; behaviour overlap unverified)	low
+ops	solidcore/crates/solidcore-ops/tests/ep_curve_ends.rs::only_the_end_given	G	TV9 (F13/F14 curves and knots): curve or knot behaviour, not an extent (TV3: not checked by extent_truth.rs or pbox_truth.rs)	med
 ops	solidcore/crates/solidcore-ops/tests/ep_curve_ends.rs::points_off_the_plane_by_less_than_the_model_tolerance_are_in_it	G	nearest: crates/scx-surface/tests/intersect.rs::a_stated_line_off_a_plane_is_proved_only_within_the_tolerance (0.34); crate scx-surface	low
 ops	solidcore/crates/solidcore-ops/tests/ep_curve_ends.rs::the_sense_is_the_side_the_points_first_leave_the_ends_plane_to	G	nearest: crates/scx-difftest/tests/diff/t_ode.rs::truth_the_final_step_ends_at_the_interval_end (0.19); crate scx-surface	low
 ops	solidcore/crates/solidcore-ops/tests/extend_dispatch.rs::a_curved_face_and_the_planes_beside_it_are_extended_as_one_side	G	nearest: crates/scx-local/tests/dome.rs::a_dome_on_a_box_top_has_a_face_per_side_and_an_edge_per_corner (0.15); crate scx-local	low
@@ -3914,7 +3914,7 @@ ops	solidcore/crates/solidcore-ops/tests/measure.rs::a_ray_at_a_box_hits_the_fac
 ops	solidcore/crates/solidcore-ops/tests/measure.rs::a_ray_beside_a_box_is_nearest_the_edge_it_passes	G	nearest: crates/scx-mass/src/kronrod.rs::noise_within_the_reported_rounding_passes (0.14); crate scx-mass	low
 ops	solidcore/crates/solidcore-ops/tests/measure.rs::a_ray_through_a_box_edge_hits_one_of_its_two_faces_on_the_edge	G	nearest: crates/scx-difftest/tests/diff/t_extent.rs::e3_line_hit_count (0.34); crate scx-mass	low
 ops	solidcore/crates/solidcore-ops/tests/measure.rs::a_ray_through_a_box_edge_or_corner_hits_every_face_there_once	G	nearest: crates/scx-difftest/tests/diff/t_curve.rs::curve_line_through (0.15); crate scx-mass	low
-ops	solidcore/crates/solidcore-ops/tests/measure.rs::a_ray_through_a_faces_plane_outside_its_trim_misses_that_face	C-pin	crates/scx-difftest/tests/diff/t_extent.rs::e3_line_hit_count (nearest scx test; behaviour overlap unverified)	low
+ops	solidcore/crates/solidcore-ops/tests/measure.rs::a_ray_through_a_faces_plane_outside_its_trim_misses_that_face	G	TV12 (sort): kernel or ops behaviour that uses an extent, not an extent test (TV3: not checked by extent_truth.rs or pbox_truth.rs)	med
 ops	solidcore/crates/solidcore-ops/tests/measure.rs::a_ray_through_a_sphere_hits_its_near_side	G	nearest: crates/scx-difftest/tests/diff/t_extent.rs::e3_line_hit_count (0.31); crate scx-mass	low
 ops	solidcore/crates/solidcore-ops/tests/measure.rs::a_ray_through_a_tube_hits_both_sides_nearest_first	G	nearest: crates/scx-difftest/tests/diff/t_curve.rs::curve_line_through (0.15); crate scx-mass	low
 ops	solidcore/crates/solidcore-ops/tests/measure.rs::a_ray_through_a_tube_hits_its_nearer_side_with_the_face_and_uv	G	nearest: crates/scx-difftest/tests/diff/t_extent.rs::e3_line_hit_count (0.25); crate scx-mass	low
@@ -5419,7 +5419,7 @@ sc-src	solidcore/crates/solidcore/src/curve/arc.rs::equal_pieces_put_the_seam_in
 sc-src	solidcore/crates/solidcore/src/curve/arc.rs::pieces_of_one_circle_lie_on_it_and_share_its_frame	G	nearest: crates/scx-curve/src/curve.rs::nurbs_failures_are_nan_and_clones_share (0.24); crate scx-curve	low
 sc-src	solidcore/crates/solidcore/src/curve/arc.rs::the_tilt_is_measured_by_the_rim_s_move	G	nearest: crates/scx-difftest/tests/diff/t_pbox.rs::pb_measures (0.26); crate scx-curve	low
 sc-src	solidcore/crates/solidcore/src/curve/arc_of.rs::a_circle_is_the_arc_about_x_cross_y_from_x	G	nearest: crates/scx-difftest/tests/diff/t_curve.rs::curve_circle_new (0.31); crate scx-curve	low
-sc-src	solidcore/crates/solidcore/src/curve/arc_of.rs::bad_circles_and_intervals_are_refused	C-pin	crates/scx-difftest/tests/diff/t_extent.rs::e3_with_intervals (nearest scx test; behaviour overlap unverified)	low
+sc-src	solidcore/crates/solidcore/src/curve/arc_of.rs::bad_circles_and_intervals_are_refused	G	TV9 (F13/F14 curves and knots): curve or knot behaviour, not an extent (TV3: not checked by extent_truth.rs or pbox_truth.rs)	med
 sc-src	solidcore/crates/solidcore/src/curve/blend.rs::a_circle_arc_to_a_line_at_g2	G	nearest: crates/scx-difftest/tests/diff/t_curve.rs::curve_line_new (0.25); crate scx-curve	low
 sc-src	solidcore/crates/solidcore/src/curve/blend.rs::a_larger_shape_factor_pushes_the_inner_points_out	G	nearest: crates/scx-difftest/tests/diff/t_curve.rs::curve_line_point (0.10); crate scx-curve	low
 sc-src	solidcore/crates/solidcore/src/curve/blend.rs::degenerate_asks_are_refused	G	nearest: crates/scx-difftest/tests/diff/t_tol.rs::is_degenerate_vec3 (0.34); crate scx-curve	low
@@ -5487,7 +5487,7 @@ sc-src	solidcore/crates/solidcore/src/curve/crv_on_surf.rs::copy_rejects_overdee
 sc-src	solidcore/crates/solidcore/src/curve/crv_on_surf.rs::direct_curve_depth_boundary_rejects_construction_and_replacement	G	nearest: crates/scx-surface/tests/truth.rs::construction_is_refused_with_kinds (0.23); crate scx-surface	low
 sc-src	solidcore/crates/solidcore/src/curve/crv_on_surf.rs::evaluate_excessive_request_preserves_uv_error_precedence	G	nearest: crates/scx-difftest/tests/diff/t_extent.rs::e2_evaluate (0.31); crate scx-surface	low
 sc-src	solidcore/crates/solidcore/src/curve/crv_on_surf.rs::evaluate_lifts_derivatives	P	crates/scx-difftest/tests/diff/t_extent.rs::e2_evaluate	low
-sc-src	solidcore/crates/solidcore/src/curve/crv_on_surf.rs::evaluate_request_bound_preserves_lifted_derivatives	C-pin	crates/scx-difftest/tests/diff/t_extent.rs::e2_evaluate (nearest scx test; behaviour overlap unverified)	low
+sc-src	solidcore/crates/solidcore/src/curve/crv_on_surf.rs::evaluate_request_bound_preserves_lifted_derivatives	G	TV9 (F13/F14 curves and knots): curve or knot behaviour, not an extent (TV3: not checked by extent_truth.rs or pbox_truth.rs)	med
 sc-src	solidcore/crates/solidcore/src/curve/crv_on_surf.rs::huge_derivative_orders_are_rejected	G	nearest: crates/scx-surface/src/procedural.rs::the_jet_is_the_derivative_of_the_point (0.27); crate scx-surface	low
 sc-src	solidcore/crates/solidcore/src/curve/crv_on_surf.rs::lifts_match_the_formulas	G	nearest: crates/scx-surface/src/any_curve.rs::the_written_out_lift_is_the_taylor_lift (0.16); crate scx-surface	low
 sc-src	solidcore/crates/solidcore/src/curve/crv_on_surf.rs::offset_approximation_keeps_duplicate_supplied_breaks_and_reuses_the_cache	D	01 §3, §11.1 (owner links, caches and memos replaced by cells; no session) / §5 (typed errors, no status codes)	low
@@ -5567,7 +5567,7 @@ sc-src	solidcore/crates/solidcore/src/curve/curve/p4.rs::issue_2009_unevaluable_
 sc-src	solidcore/crates/solidcore/src/curve/curve/p4.rs::issue_2009_unevaluable_curves_link_nothing_and_have_no_polar_box	G	nearest: crates/scx-curve/src/chart.rs::off_axis_curves_match_the_chain_rule (0.14); crate scx-curve	low
 sc-src	solidcore/crates/solidcore/src/curve/curve/p4.rs::issue_2009_unreversible_link_ends_the_chain	G	nearest: crates/scx-curve/src/chart.rs::off_axis_curves_match_the_chain_rule (0.20); crate scx-curve	low
 sc-src	solidcore/crates/solidcore/src/curve/curve/p4.rs::projected_maximum_equation_has_its_actual_derivative	G	nearest: crates/scx-difftest/tests/diff/t_vector.rs::v3_project_to_plane (0.26); crate scx-curve	low
-sc-src	solidcore/crates/solidcore/src/curve/curve/p4.rs::snap_and_property	C-pin	crates/scx-difftest/tests/diff/t_extent.rs::e1_snap_value (nearest scx test; behaviour overlap unverified)	low
+sc-src	solidcore/crates/solidcore/src/curve/curve/p4.rs::snap_and_property	G	TV9 (F13/F14 curves and knots): curve or knot behaviour, not an extent (TV3: not checked by extent_truth.rs or pbox_truth.rs)	med
 sc-src	solidcore/crates/solidcore/src/curve/curve/p5.rs::arc_and_line_recognition	G	nearest: crates/scx-difftest/tests/diff/t_curve.rs::curve_line_new (0.20); crate scx-curve	low
 sc-src	solidcore/crates/solidcore/src/curve/curve/p5.rs::cleanup_removes_tiny_curves	G	nearest: crates/scx-curve/src/chart.rs::off_axis_curves_match_the_chain_rule (0.10); crate scx-curve	low
 sc-src	solidcore/crates/solidcore/src/curve/curve/p5.rs::curve_curve_equations	C-pin	crates/scx-difftest/tests/diff/t_vector.rs::v3_solve_two_linear_equations (nearest scx test; behaviour overlap unverified)	low
@@ -5601,7 +5601,7 @@ sc-src	solidcore/crates/solidcore/src/curve/curve/p6.rs::wr36_curve_max_distance
 sc-src	solidcore/crates/solidcore/src/curve/curve/p6.rs::wr36_curve_max_distance_single_sample_hermite_midpoint	G	nearest: crates/scx-difftest/tests/diff/t_rest.rs::c_distance (0.18); crate scx-curve	low
 sc-src	solidcore/crates/solidcore/src/curve/curve/p7.rs::a_leaf_without_a_span_is_the_callers_tree	G	nearest: crates/scx-curve/src/chart.rs::the_lift_follows_the_span_past_a_turn (0.11); crate scx-curve	low
 sc-src	solidcore/crates/solidcore/src/curve/curve/p7.rs::crossing_curves_intersect_once	G	nearest: crates/scx-difftest/tests/diff/t_curve_surface.rs::curve_surface_intersect (0.26); crate scx-curve	low
-sc-src	solidcore/crates/solidcore/src/curve/curve/p7.rs::far_apart_curves_do_not_intersect	C-pin	crates/scx-difftest/tests/diff/t_extent.rs::e3_union_intersect_far (nearest scx test; behaviour overlap unverified)	low
+sc-src	solidcore/crates/solidcore/src/curve/curve/p7.rs::far_apart_curves_do_not_intersect	G	TV9 (F13/F14 curves and knots): curve or knot behaviour, not an extent (TV3: not checked by extent_truth.rs or pbox_truth.rs)	med
 sc-src	solidcore/crates/solidcore/src/curve/curve/p7.rs::intersection_test_counts_overlapping_spans	C-pin	crates/scx-difftest/tests/diff/t_btree.rs::overlapping (nearest scx test; behaviour overlap unverified)	low
 sc-src	solidcore/crates/solidcore/src/curve/curve/p7.rs::perpendicular_to_vector_of_a_line_has_no_solution	C-pin	crates/scx-difftest/tests/diff/t_vector.rs::v3_is_perpendicular_to (nearest scx test; behaviour overlap unverified)	low
 sc-src	solidcore/crates/solidcore/src/curve/curve/p7.rs::plane_intersection_and_classification	G	nearest: crates/scx-difftest/tests/diff/t_slice.rs::t_slice_controls (0.11); crate scx-curve	low
@@ -5779,8 +5779,8 @@ sc-src	solidcore/crates/solidcore/src/curve/hyperbola.rs::transform_and_failures
 sc-src	solidcore/crates/solidcore/src/curve/hyperbola.rs::unported_paths_and_step_solve	G	nearest: crates/scx-difftest/tests/diff/t_ode.rs::ode_step (0.32); crate scx-curve	low
 sc-src	solidcore/crates/solidcore/src/curve/iso_curve.rs::clamps_to_domain	P	crates/scx-difftest/tests/diff/t_extent.rs::e2_clamp_point	low
 sc-src	solidcore/crates/solidcore/src/curve/iso_curve.rs::equality_and_types	G	nearest: crates/scx-difftest/tests/diff/t_algo.rs::poly_roots_type (0.20); crate scx-surface	low
-sc-src	solidcore/crates/solidcore/src/curve/iso_curve.rs::evaluation_and_errors	C-pin	crates/scx-difftest/tests/diff/t_extent.rs::e2_evaluate (nearest scx test; behaviour overlap unverified)	low
-sc-src	solidcore/crates/solidcore/src/curve/iso_curve.rs::interval_and_knots	C-pin	crates/scx-difftest/tests/diff/t_extent.rs::e3_with_intervals (nearest scx test; behaviour overlap unverified)	low
+sc-src	solidcore/crates/solidcore/src/curve/iso_curve.rs::evaluation_and_errors	G	TV9 (F13/F14 curves and knots): curve or knot behaviour, not an extent (TV3: not checked by extent_truth.rs or pbox_truth.rs)	med
+sc-src	solidcore/crates/solidcore/src/curve/iso_curve.rs::interval_and_knots	G	TV9 (F13/F14 curves and knots): curve or knot behaviour, not an extent (TV3: not checked by extent_truth.rs or pbox_truth.rs)	med
 sc-src	solidcore/crates/solidcore/src/curve/iso_curve.rs::uv_iso_line_equal_domain_control	C-truth	crates/scx-surface/src/procedural.rs::the_sweep_iso_line_is_a_circle (nearest scx test; behaviour overlap unverified)	low
 sc-src	solidcore/crates/solidcore/src/curve/iso_curve.rs::uv_iso_line_opt_in_translated_domain_origin	C-truth	crates/scx-surface/src/procedural.rs::the_sweep_iso_line_is_a_circle (nearest scx test; behaviour overlap unverified)	low
 sc-src	solidcore/crates/solidcore/src/curve/iso_curve.rs::uv_iso_line_uses_each_varying_interval_and_origin	C-truth	crates/scx-surface/src/procedural.rs::the_sweep_iso_line_is_a_circle (nearest scx test; behaviour overlap unverified)	low
@@ -6250,7 +6250,7 @@ sc-src	solidcore/crates/solidcore/src/eval/pole/tests.rs::the_three_faces_have_t
 sc-src	solidcore/crates/solidcore/src/eval/query.rs::a_ray_meets_a_ball_patch_on_its_sphere_and_refuses_a_torus	G	nearest: crates/scx-surface/tests/extend.rs::a_rational_sphere_patch_continues_on_the_sphere (0.27); crate scx-surface	low
 sc-src	solidcore/crates/solidcore/src/eval/query.rs::a_trim_piece_past_degree_nine_is_read_on_itself	G	nearest: crates/scx-surface/tests/offset.rs::zero_is_the_surface_itself (0.31); crate scx-surface	low
 sc-src	solidcore/crates/solidcore/src/eval/ruling/tests.rs::a_piece_across_the_angle_meets_it_where_its_angle_is_that	P	crates/scx-difftest/tests/diff/t_vector.rs::v3_angle_between	low
-sc-src	solidcore/crates/solidcore/src/eval/ruling/tests.rs::a_piece_meets_the_angle_of_its_end_at_that_end	C-pin	crates/scx-difftest/tests/diff/t_extent.rs::end_new_get (nearest scx test; behaviour overlap unverified)	low
+sc-src	solidcore/crates/solidcore/src/eval/ruling/tests.rs::a_piece_meets_the_angle_of_its_end_at_that_end	G	TV11 (F16 surfaces, intersection, projection): the extent is incidental (TV3: not checked by extent_truth.rs or pbox_truth.rs)	med
 sc-src	solidcore/crates/solidcore/src/eval/ruling/tests.rs::a_piece_short_of_the_angle_or_across_its_opposite_does_not_meet_it	C-truth	crates/scx-surface/src/one_plane.rs::opposite_normals_are_opposite (nearest scx test; behaviour overlap unverified)	low
 sc-src	solidcore/crates/solidcore/src/eval/sphere.rs::a_great_circle_arc_is_on_its_sphere_near_and_far	D	74 §34.4 (not-ported table)	med
 sc-src	solidcore/crates/solidcore/src/eval/sphere.rs::hostile_numbers_are_refused	D	74 §34.4 (not-ported table)	med
@@ -6306,7 +6306,7 @@ sc-src	solidcore/crates/solidcore/src/eval/tests.rs::swapped_parameters_reverse_
 sc-src	solidcore/crates/solidcore/src/eval/uv.rs::a_revolution_of_a_closed_profile_is_periodic_along_it	G	nearest: crates/scx-surface/src/procedural.rs::an_extended_line_revolution_is_its_cone (0.28); crate scx-surface	low
 sc-src	solidcore/crates/solidcore/src/eval/uv.rs::a_spline_closed_on_itself_is_periodic_over_its_knot_interval	C-truth	crates/scx-surface/tests/offset.rs::zero_is_the_surface_itself (nearest scx test; behaviour overlap unverified)	low
 sc-src	solidcore/crates/solidcore/src/eval/uv.rs::closure_rejects_impossible_degrees_without_overflowing	G	nearest: crates/scx-difftest/tests/diff/t_bern.rs::truth_extreme_degrees (0.24); crate scx-surface	low
-sc-src	solidcore/crates/solidcore/src/eval/uv.rs::domain_clamping_propagates_two_nan_bounds_in_each_direction	C-pin	crates/scx-difftest/tests/diff/t_extent.rs::e2_clamp_point (nearest scx test; behaviour overlap unverified)	low
+sc-src	solidcore/crates/solidcore/src/eval/uv.rs::domain_clamping_propagates_two_nan_bounds_in_each_direction	G	TV11 (F16 surfaces, intersection, projection): the extent is incidental (TV3: not checked by extent_truth.rs or pbox_truth.rs)	med
 sc-src	solidcore/crates/solidcore/src/eval/uv.rs::domain_clamping_retains_valid_and_unclamped_ranges	C-pin	crates/scx-difftest/tests/diff/t_interval.rs::t_ranges (nearest scx test; behaviour overlap unverified)	low
 sc-src	solidcore/crates/solidcore/src/eval/uv.rs::projects_points_back_to_their_parameters	P	crates/scx-difftest/tests/diff/t_vector.rs::v3_project_point_to_plane	med
 sc-src	solidcore/crates/solidcore/src/eval/uv.rs::unwraps_across_the_period	G	nearest: crates/scx-surface/src/pcurve.rs::window_moves_by_whole_periods (0.22); crate scx-surface	low
@@ -6402,9 +6402,9 @@ sc-src	solidcore/crates/solidcore/src/geom/extent2d.rs::point_boundaries_and_dis
 sc-src	solidcore/crates/solidcore/src/geom/extent2d.rs::scale_scales_the_bounded_ends	P	crates/scx-num/src/extent2d.rs::scale_scales_the_bounded_ends	med
 sc-src	solidcore/crates/solidcore/src/geom/extent2d.rs::scaled_zero_of_extent	P	crates/scx-num/src/extent2d.rs::scaled_zero_of_extent	med
 sc-src	solidcore/crates/solidcore/src/geom/extent2d.rs::set_min_max_rejects_inverted	C-truth	crates/scx-num/src/periodic_extent1d.rs::set_min_max_cases (nearest scx test; behaviour overlap unverified)	low
-sc-src	solidcore/crates/solidcore/src/geom/extent2d.rs::unbounded_ends_do_not_expand	C-pin	crates/scx-difftest/tests/diff/t_extent.rs::e3_expand (nearest scx test; behaviour overlap unverified)	low
+sc-src	solidcore/crates/solidcore/src/geom/extent2d.rs::unbounded_ends_do_not_expand	N	unbounded extents and polar boxes are not in scx (ParamDomain, no PolarBox); no task row yet (TV3: not checked by extent_truth.rs or pbox_truth.rs)	med
 sc-src	solidcore/crates/solidcore/src/geom/extent2d.rs::upstream_my_test_extent2d	P	crates/scx-num/src/extent2d.rs::upstream_my_test_extent2d	med
-sc-src	solidcore/crates/solidcore/src/geom/extent3d.rs::bounded_and_approximation	C-pin	difftest t_pbox.rs::pb_frame	low
+sc-src	solidcore/crates/solidcore/src/geom/extent3d.rs::bounded_and_approximation	N	unbounded extents and polar boxes are not in scx (ParamDomain, no PolarBox); no task row yet (TV3: not checked by extent_truth.rs or pbox_truth.rs)	med
 sc-src	solidcore/crates/solidcore/src/geom/extent3d.rs::distances	P	crates/scx-num/src/extent3d.rs::distances	med
 sc-src	solidcore/crates/solidcore/src/geom/extent3d.rs::evaluate_exact_ends_and_corners	P	crates/scx-num/src/extent3d.rs::evaluate_exact_ends_and_corners	med
 sc-src	solidcore/crates/solidcore/src/geom/extent3d.rs::line_intersections	P	crates/scx-num/src/extent3d.rs::line_intersections	med
@@ -6415,48 +6415,48 @@ sc-src	solidcore/crates/solidcore/src/geom/extent3d.rs::swap_and_setters	P	crate
 sc-src	solidcore/crates/solidcore/src/geom/extent3d.rs::the_largest_distance_to_a_point_is_to_the_farthest_corner	P	crates/scx-num/src/extent3d.rs::the_largest_distance_to_a_point_is_to_the_farthest_corner	med
 sc-src	solidcore/crates/solidcore/src/geom/extent3d.rs::the_span_along_a_direction_runs_from_the_lowest_corner_to_the_highest	P	crates/scx-num/src/extent3d.rs::the_span_along_a_direction_runs_from_the_lowest_corner_to_the_highest	med
 sc-src	solidcore/crates/solidcore/src/geom/extent3d.rs::upstream_my_test_extent3d	P	crates/scx-num/src/extent3d.rs::upstream_my_test_extent3d	med
-sc-src	solidcore/crates/solidcore/src/geom/extent3d.rs::wr4_approx_axis_bit_identical_to_mutated_min_across_ieee754	C-pin	difftest t_pbox.rs::pb_frame	low
-sc-src	solidcore/crates/solidcore/src/geom/extent3d.rs::wr4_mixed_boundary_types_and_negative_half_size	C-pin	difftest t_pbox.rs::pb_frame	low
-sc-src	solidcore/crates/solidcore/src/geom/extent3d.rs::wr4_unbounded_max_center_regimes_and_expanded	C-pin	difftest t_pbox.rs::pb_frame	low
+sc-src	solidcore/crates/solidcore/src/geom/extent3d.rs::wr4_approx_axis_bit_identical_to_mutated_min_across_ieee754	N	unbounded extents and polar boxes are not in scx (ParamDomain, no PolarBox); no task row yet (TV3: not checked by extent_truth.rs or pbox_truth.rs)	med
+sc-src	solidcore/crates/solidcore/src/geom/extent3d.rs::wr4_mixed_boundary_types_and_negative_half_size	N	unbounded extents and polar boxes are not in scx (ParamDomain, no PolarBox); no task row yet (TV3: not checked by extent_truth.rs or pbox_truth.rs)	med
+sc-src	solidcore/crates/solidcore/src/geom/extent3d.rs::wr4_unbounded_max_center_regimes_and_expanded	N	unbounded extents and polar boxes are not in scx (ParamDomain, no PolarBox); no task row yet (TV3: not checked by extent_truth.rs or pbox_truth.rs)	med
 sc-src	solidcore/crates/solidcore/src/geom/facing_trough.rs::a_pick_facing_the_travel_runs_its_wings_back	P	crates/scx-surface/tests/facing_trough.rs::a_pick_facing_the_travel_runs_its_wings_back	med
 sc-src	solidcore/crates/solidcore/src/geom/facing_trough.rs::coming_from_the_far_side_the_wings_run_on_ahead	P	crates/scx-surface/tests/facing_trough.rs::coming_from_the_far_side_the_wings_run_on_ahead	med
 sc-src	solidcore/crates/solidcore/src/geom/facing_trough.rs::no_one_half_gives_none	P	crates/scx-surface/tests/facing_trough.rs::no_one_half_is_a_typed_cause	med
-sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p1.rs::a_contact_at_the_tolerance_is_one_decision_at_every_copy	C-pin	difftest t_pset.rs::ps_set	low
-sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p1.rs::a_line_touches_an_ellipse_only_within_the_contact_tolerance_of_tangent	C-pin	difftest t_pset.rs::ps_set	low
-sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p1.rs::a_near_circle_ellipse_touches_where_its_circle_does	C-pin	difftest t_pset.rs::ps_set	low
+sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p1.rs::a_contact_at_the_tolerance_is_one_decision_at_every_copy	G	TV6 (F6 geometric utilities): the pin test checks contact, derivative or silhouette helpers, not a point set (TV3: not checked by extent_truth.rs or pbox_truth.rs)	med
+sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p1.rs::a_line_touches_an_ellipse_only_within_the_contact_tolerance_of_tangent	G	TV6 (F6 geometric utilities): the pin test checks contact, derivative or silhouette helpers, not a point set (TV3: not checked by extent_truth.rs or pbox_truth.rs)	med
+sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p1.rs::a_near_circle_ellipse_touches_where_its_circle_does	G	TV6 (F6 geometric utilities): the pin test checks contact, derivative or silhouette helpers, not a point set (TV3: not checked by extent_truth.rs or pbox_truth.rs)	med
 sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p1.rs::best_fit	P	crates/scx-difftest/tests/diff/t_gutil.rs::gu_best_fit_point_line	med
 sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p1.rs::circles	P	named in docs/research/01-geometry-caches.md:526	med
-sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p1.rs::circles_overlapping_below_the_contact_tolerance_touch	C-pin	difftest t_pset.rs::ps_set	low
-sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p1.rs::crossings_farther_apart_than_the_point_tolerance_stay_two	C-pin	difftest t_pset.rs::ps_set	low
+sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p1.rs::circles_overlapping_below_the_contact_tolerance_touch	G	TV6 (F6 geometric utilities): the pin test checks contact, derivative or silhouette helpers, not a point set (TV3: not checked by extent_truth.rs or pbox_truth.rs)	med
+sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p1.rs::crossings_farther_apart_than_the_point_tolerance_stay_two	G	TV6 (F6 geometric utilities): the pin test checks contact, derivative or silhouette helpers, not a point set (TV3: not checked by extent_truth.rs or pbox_truth.rs)	med
 sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p1.rs::derivs	P	crates/scx-difftest/tests/diff/t_nurbs.rs::nurbs_derivs	med
-sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p1.rs::derivs_address_overflow	C-pin	difftest t_pset.rs::ps_set	low
-sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p1.rs::derivs_position_short_and_zero_directions	C-pin	difftest t_pset.rs::ps_set	low
-sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p1.rs::derivs_surface_mixed_orders_and_strides	C-pin	difftest t_pset.rs::ps_set	low
-sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p1.rs::derivs_volume_mixed_orders_and_strides	C-pin	difftest t_pset.rs::ps_set	low
+sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p1.rs::derivs_address_overflow	G	TV6 (F6 geometric utilities): the pin test checks contact, derivative or silhouette helpers, not a point set (TV3: not checked by extent_truth.rs or pbox_truth.rs)	med
+sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p1.rs::derivs_position_short_and_zero_directions	G	TV6 (F6 geometric utilities): the pin test checks contact, derivative or silhouette helpers, not a point set (TV3: not checked by extent_truth.rs or pbox_truth.rs)	med
+sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p1.rs::derivs_surface_mixed_orders_and_strides	G	TV6 (F6 geometric utilities): the pin test checks contact, derivative or silhouette helpers, not a point set (TV3: not checked by extent_truth.rs or pbox_truth.rs)	med
+sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p1.rs::derivs_volume_mixed_orders_and_strides	G	TV6 (F6 geometric utilities): the pin test checks contact, derivative or silhouette helpers, not a point set (TV3: not checked by extent_truth.rs or pbox_truth.rs)	med
 sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p1.rs::line_helpers	C-truth	crates/scx-algo/src/geom/tests.rs::line_point_distance_is_the_perpendicular_distance_and_the_parameter	med
 sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p1.rs::line_tangent_up_to_rounding_stays_one_point	P	crates/scx-difftest/tests/diff/t_curve_query.rs::curve_line_tangent	med
-sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p1.rs::lines_overlapping_a_circle_below_the_contact_tolerance_touch	C-pin	difftest t_pset.rs::ps_set	low
-sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p1.rs::misc	C-pin	difftest t_pset.rs::ps_set	low
+sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p1.rs::lines_overlapping_a_circle_below_the_contact_tolerance_touch	G	TV6 (F6 geometric utilities): the pin test checks contact, derivative or silhouette helpers, not a point set (TV3: not checked by extent_truth.rs or pbox_truth.rs)	med
+sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p1.rs::misc	G	TV6 (F6 geometric utilities): the pin test checks contact, derivative or silhouette helpers, not a point set (TV3: not checked by extent_truth.rs or pbox_truth.rs)	med
 sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p1.rs::polygon_area_unit_square	P	crates/scx-difftest/tests/diff/t_gutil.rs::gu_polygon_area	low
 sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p1.rs::small_matrices	P	named in crates/scx-num/src/small_matrix.rs:10	med
-sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p1.rs::sphere_and_planes	C-pin	difftest t_pset.rs::ps_set	low
-sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p1.rs::start_plane	C-pin	difftest t_pset.rs::ps_set	low
+sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p1.rs::sphere_and_planes	G	TV6 (F6 geometric utilities): the pin test checks contact, derivative or silhouette helpers, not a point set (TV3: not checked by extent_truth.rs or pbox_truth.rs)	med
+sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p1.rs::start_plane	G	TV6 (F6 geometric utilities): the pin test checks contact, derivative or silhouette helpers, not a point set (TV3: not checked by extent_truth.rs or pbox_truth.rs)	med
 sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p1.rs::triangle_measures	P	named in docs/research/16-stage-c-offset-sweep.md:106	med
 sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p1.rs::wr10_axis_aligned_collinear_points	C-truth	crates/scx-algo/src/geom/tests.rs::collinear_points_along_each_axis_fit_a_line_and_a_degenerate_plane	med
 sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p1.rs::wr10_general_oblique_collinear_and_noisy_line	C-truth	crates/scx-algo/src/geom/tests.rs::line_fit_recovers_the_line_the_points_were_taken_from	med
 sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p1.rs::wr10_rectangle_line_minimises_squared_residual	C-truth	crates/scx-algo/src/geom/tests.rs::line_fit_of_a_rectangle_runs_along_its_long_side	med
-sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p1.rs::wr11_inside_radius_parallel_and_degenerate	C-pin	difftest t_pset.rs::ps_set	low
-sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p1.rs::wr11_perspective_origin_circle_to_eye_sign	C-pin	difftest t_pset.rs::ps_set	low
-sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p1.rs::wr11_perspective_translated_tilted_circle_and_non_unit_normal	C-pin	difftest t_pset.rs::ps_set	low
+sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p1.rs::wr11_inside_radius_parallel_and_degenerate	G	TV6 (F6 geometric utilities): the pin test checks contact, derivative or silhouette helpers, not a point set (TV3: not checked by extent_truth.rs or pbox_truth.rs)	med
+sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p1.rs::wr11_perspective_origin_circle_to_eye_sign	G	TV6 (F6 geometric utilities): the pin test checks contact, derivative or silhouette helpers, not a point set (TV3: not checked by extent_truth.rs or pbox_truth.rs)	med
+sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p1.rs::wr11_perspective_translated_tilted_circle_and_non_unit_normal	G	TV6 (F6 geometric utilities): the pin test checks contact, derivative or silhouette helpers, not a point set (TV3: not checked by extent_truth.rs or pbox_truth.rs)	med
 sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p2.rs::calls_into_p1	P	named in docs/research/05-parallel-sites.md:72; docs/research/07-boolean-gather-apply.md:44	med
 sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p2.rs::continuity_levels	P	named in docs/research/31-tolerance-sources.md:141	med
-sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p2.rs::frenet_low_orders	C-pin	difftest t_pset.rs::ps_set	low
+sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p2.rs::frenet_low_orders	G	TV6 (F6 geometric utilities): the pin test checks contact, derivative or silhouette helpers, not a point set (TV3: not checked by extent_truth.rs or pbox_truth.rs)	med
 sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p2.rs::frenet_torsion	P	named in docs/research/07-boolean-gather-apply.md:51	med
-sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p2.rs::issue_933_geometric_g2_continuity	C-pin	difftest t_pset.rs::ps_set	low
+sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p2.rs::issue_933_geometric_g2_continuity	G	TV6 (F6 geometric utilities): the pin test checks contact, derivative or silhouette helpers, not a point set (TV3: not checked by extent_truth.rs or pbox_truth.rs)	med
 sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p2.rs::minor_skips_row_and_column	D	named as removed in docs/research/04-cache-holders.md:25; docs/research/26-tree-rebuilds.md:269; docs/research/53-interval-and-algo.md:157; docs/research/reviews/review-scx-num.md:417; docs/research/reviews/review-scx-nu	med
 sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p2.rs::mult_4x4_identity_and_product	P	named in crates/scx-num/src/small_matrix.rs:11	med
-sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p2.rs::scaled_length_is_exact_and_does_not_overflow	C-pin	difftest t_pset.rs::ps_set	low
-sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p2.rs::sphere_circles_parallel	C-pin	difftest t_pset.rs::ps_set	low
+sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p2.rs::scaled_length_is_exact_and_does_not_overflow	G	TV6 (F6 geometric utilities): the pin test checks contact, derivative or silhouette helpers, not a point set (TV3: not checked by extent_truth.rs or pbox_truth.rs)	med
+sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p2.rs::sphere_circles_parallel	G	TV6 (F6 geometric utilities): the pin test checks contact, derivative or silhouette helpers, not a point set (TV3: not checked by extent_truth.rs or pbox_truth.rs)	med
 sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p2.rs::two_planes_parallel_and_invalid	C-truth	crates/scx-algo/src/geom/tests.rs::parallel_planes_report_whether_they_coincide	med
 sc-src	solidcore/crates/solidcore/src/geom/geom_utility/p2.rs::wr10_plane_fit_collinear_planar_and_scattered	P	named in docs/research/03-kernel-ambient-state.md:157	med
 sc-src	solidcore/crates/solidcore/src/geom/global_solver.rs::a_dropped_duplicate_merges_its_contact_into_the_kept_one	G	nearest: crates/scx-difftest/tests/diff/t_tol.rs::within_contact_tol (0.21); crate scx-algo	low
@@ -6583,7 +6583,7 @@ sc-src	solidcore/crates/solidcore/src/geom/point_set.rs::empty_set	P	crates/scx-
 sc-src	solidcore/crates/solidcore/src/geom/point_set.rs::given_pbox_z_is_unitized_in_place	C-pin	crates/scx-difftest/tests/diff/t_vector.rs::v3_unitized_derivative (nearest scx test; behaviour overlap unverified)	low
 sc-src	solidcore/crates/solidcore/src/geom/point_set.rs::negative_tolerance_is_its_magnitude	G	nearest: crates/scx-difftest/tests/diff/t_rest.rs::l_consts (0.31); crate scx-algo	low
 sc-src	solidcore/crates/solidcore/src/geom/point_set.rs::open_sequence_is_outside	P	crates/scx-difftest/tests/diff/t_rng.rs::rng_sequence	med
-sc-src	solidcore/crates/solidcore/src/geom/point_set.rs::square_area_and_containment	C-pin	crates/scx-difftest/tests/diff/t_pset.rs::ps_loop (nearest scx test; behaviour overlap unverified)	low
+sc-src	solidcore/crates/solidcore/src/geom/point_set.rs::square_area_and_containment	C-truth	crates/scx-algo/tests/pbox_truth.rs::a_loops_area_is_the_shoelace_sum_and_flips_sign_with_its_direction, a_loops_containment_matches_a_crossing_count_and_a_scan_of_its_edges	med
 sc-src	solidcore/crates/solidcore/src/geom/point_set.rs::wr10_linear_set_tight_box_aligns_with_the_line	P	crates/scx-algo/src/point_set.rs::a_tight_box_is_no_larger	low
 sc-src	solidcore/crates/solidcore/src/geom/point_set.rs::wr10_point_set_collinear_axes	G	nearest: crates/scx-algo/src/point_set.rs::a_square_loop_contains_its_middle (0.28); crate scx-algo	low
 sc-src	solidcore/crates/solidcore/src/geom/point_set.rs::wr14_tight_box_on_projected_points	P	crates/scx-algo/src/point_set.rs::a_tight_box_is_no_larger	low
@@ -6594,7 +6594,7 @@ sc-src	solidcore/crates/solidcore/src/geom/point_set.rs::wr15_multiples_of_50_po
 sc-src	solidcore/crates/solidcore/src/geom/point_set.rs::wr15_nonfinite_coordinates_follow_existing_arithmetic	G	nearest: crates/scx-difftest/tests/diff/t_pbox.rs::pb_coordinates (0.27); crate scx-algo	low
 sc-src	solidcore/crates/solidcore/src/geom/polar_box.rs::cross_and_union	G	nearest: crates/scx-difftest/tests/diff/t_extent.rs::e2_union_intersect (0.30); crate scx-num	low
 sc-src	solidcore/crates/solidcore/src/geom/polar_box.rs::disjoint_points_and_cones	P	crates/scx-num/src/periodic_extent1d.rs::containment_and_disjoint	low
-sc-src	solidcore/crates/solidcore/src/geom/polar_box.rs::expand_absolute_unbounds	C-pin	crates/scx-difftest/tests/diff/t_pbox.rs::pb_expand_union (nearest scx test; behaviour overlap unverified)	low
+sc-src	solidcore/crates/solidcore/src/geom/polar_box.rs::expand_absolute_unbounds	N	unbounded extents and polar boxes are not in scx (ParamDomain, no PolarBox); no task row yet (TV3: not checked by extent_truth.rs or pbox_truth.rs)	med
 sc-src	solidcore/crates/solidcore/src/geom/polar_box.rs::opposite_is_unbounded	C-truth	crates/scx-num/src/expansion.rs::range_is_unbounded (nearest scx test; behaviour overlap unverified)	low
 sc-src	solidcore/crates/solidcore/src/geom/polar_box.rs::optional_basis	C-pin	crates/scx-difftest/tests/diff/t_nurbs.rs::nurbs_basis (nearest scx test; behaviour overlap unverified)	low
 sc-src	solidcore/crates/solidcore/src/geom/polar_box.rs::polar_coord_round_trip	G	nearest: crates/scx-num/src/transform.rs::evaluate_and_inverse_round_trip (0.22); crate scx-num	low
@@ -6633,16 +6633,16 @@ sc-src	solidcore/crates/solidcore/src/geom/step_matrix.rs::a_translation_inverse
 sc-src	solidcore/crates/solidcore/src/geom/step_matrix.rs::an_identity_inverse_is_the_identity	P	crates/scx-num/src/math.rs::a_map_after_its_inverse_is_the_identity_and_a_singular_one_has_none	med
 sc-src	solidcore/crates/solidcore/src/geom/step_matrix.rs::an_omitted_frame_axis_is_z_and_omitted_x_is_chosen	G	nearest: crates/scx-difftest/tests/diff/t_math.rs::tr_axis_squared_frame (0.11); crate scx-num	low
 sc-src	solidcore/crates/solidcore/src/geom/step_matrix.rs::an_operator_applies_its_scales	P	crates/scx-difftest/tests/diff/t_interval.rs::i_operators	med
-sc-src	solidcore/crates/solidcore/src/geom/tol.rs::brep_gap_zone_tolerances_default_to_the_brep_tolerance	C-pin	difftest t_pbox.rs::pb_measures (+1 more)	low
+sc-src	solidcore/crates/solidcore/src/geom/tol.rs::brep_gap_zone_tolerances_default_to_the_brep_tolerance	G	TV5 (F4 tolerances): relation store and zone tolerances, not a pbox (TV3: not checked by extent_truth.rs or pbox_truth.rs)	med
 sc-src	solidcore/crates/solidcore/src/geom/tol.rs::brep_model_size_estimate_and_ratio_chase_the_context	P	crates/scx-num/src/tol.rs::size_estimate_table	low
 sc-src	solidcore/crates/solidcore/src/geom/tol.rs::brep_scaled_zero_is_that_of_its_bounding_box	P	crates/scx-difftest/tests/diff/t_tol.rs::scaled_zero_of_each	med
-sc-src	solidcore/crates/solidcore/src/geom/tol.rs::brep_zone_tolerances_are_the_brep_tolerance_as_a_zone_tolerance	C-pin	difftest t_pbox.rs::pb_measures (+1 more)	low
+sc-src	solidcore/crates/solidcore/src/geom/tol.rs::brep_zone_tolerances_are_the_brep_tolerance_as_a_zone_tolerance	G	TV5 (F4 tolerances): relation store and zone tolerances, not a pbox (TV3: not checked by extent_truth.rs or pbox_truth.rs)	med
 sc-src	solidcore/crates/solidcore/src/geom/tol.rs::coincidence_is_the_larger_tolerance_and_a_nan_tolerance_is_apart	P	crates/scx-num/src/tol.rs::coincidence_is_the_larger_tolerance	med
 sc-src	solidcore/crates/solidcore/src/geom/tol.rs::curve_tolerances	P	crates/scx-difftest/tests/diff/t_tol.rs::tolerances_default	med
 sc-src	solidcore/crates/solidcore/src/geom/tol.rs::gap_zone_tolerances	P	crates/scx-difftest/tests/diff/t_tol.rs::tolerances_default	low
 sc-src	solidcore/crates/solidcore/src/geom/tol.rs::in_tol_and_predicates	D	named as removed in crates/scx-num/src/tol.rs:24	med
-sc-src	solidcore/crates/solidcore/src/geom/tol.rs::relation_cardinalities	C-pin	difftest t_pbox.rs::pb_measures (+1 more)	low
-sc-src	solidcore/crates/solidcore/src/geom/tol.rs::relation_removal_preserves_other_pairs_and_releases_empty_keys	C-pin	difftest t_pbox.rs::pb_measures (+1 more)	low
+sc-src	solidcore/crates/solidcore/src/geom/tol.rs::relation_cardinalities	G	TV5 (F4 tolerances): relation store and zone tolerances, not a pbox (TV3: not checked by extent_truth.rs or pbox_truth.rs)	med
+sc-src	solidcore/crates/solidcore/src/geom/tol.rs::relation_removal_preserves_other_pairs_and_releases_empty_keys	G	TV5 (F4 tolerances): relation store and zone tolerances, not a pbox (TV3: not checked by extent_truth.rs or pbox_truth.rs)	med
 sc-src	solidcore/crates/solidcore/src/geom/tol.rs::scaled_zero_of_unbounded_volume	P	crates/scx-difftest/tests/diff/t_tol.rs::scaled_zero_of_each	med
 sc-src	solidcore/crates/solidcore/src/geom/tol.rs::scaled_zeros	P	crates/scx-difftest/tests/diff/t_tol.rs::fixed_zeros	med
 sc-src	solidcore/crates/solidcore/src/geom/tol.rs::size_estimate_table	D	named as removed in crates/scx-num/src/tol.rs:25	med
@@ -7083,7 +7083,7 @@ sc-src	solidcore/crates/solidcore/src/intersect/surface_drop_lib/clamped_sliver.
 sc-src	solidcore/crates/solidcore/src/intersect/surface_drop_lib/clamped_sliver.rs::a_span_is_stretched_only_where_proved_within_the_tolerance	C-truth	crates/scx-surface/src/volume_map/stretch/tests.rs::stretch_bounds_the_jacobian (nearest scx test; behaviour overlap unverified)	low
 sc-src	solidcore/crates/solidcore/src/intersect/surface_drop_lib/clamped_sliver.rs::a_span_leaving_the_boundary_inward_is_kept	C-truth	crates/scx-surface/tests/truth.rs::outward_for_forward_inward_for_reversed (nearest scx test; behaviour overlap unverified)	low
 sc-src	solidcore/crates/solidcore/src/intersect/surface_drop_lib/clamped_sliver.rs::a_span_on_a_pole_is_kept	C-truth	crates/scx-surface/src/pcurve.rs::a_curve_through_a_pole_is_split_there (nearest scx test; behaviour overlap unverified)	low
-sc-src	solidcore/crates/solidcore/src/intersect/surface_drop_lib/clamped_sliver.rs::a_span_outside_the_boundary_clamps_to_a_sliver	C-pin	crates/scx-difftest/tests/diff/t_extent.rs::e2_clamp_point (nearest scx test; behaviour overlap unverified)	low
+sc-src	solidcore/crates/solidcore/src/intersect/surface_drop_lib/clamped_sliver.rs::a_span_outside_the_boundary_clamps_to_a_sliver	G	TV11 (F16 surfaces, intersection, projection): the extent is incidental (TV3: not checked by extent_truth.rs or pbox_truth.rs)	med
 sc-src	solidcore/crates/solidcore/src/intersect/surface_drop_lib/clamped_sliver.rs::a_stretched_span_keeps_its_polygon	C-truth	crates/scx-surface/src/volume_map/stretch/tests.rs::stretch_bounds_the_jacobian (nearest scx test; behaviour overlap unverified)	low
 sc-src	solidcore/crates/solidcore/src/intersect/surface_drop_lib/clamped_sliver.rs::a_tiny_span_inside_the_domain_is_kept	G	nearest: crates/scx-surface/tests/truth.rs::domains (0.31); crate scx-surface	low
 sc-src	solidcore/crates/solidcore/src/intersect/surface_drop_lib/clamped_sliver.rs::only_a_continuous_net_is_enclosed	C-truth	crates/scx-surface/src/procedural/path/tests.rs::the_surface_is_continuous_across_joints_and_its_jet_is_right_sided (nearest scx test; behaviour overlap unverified)	low
@@ -7217,8 +7217,8 @@ sc-src	solidcore/crates/solidcore/src/intersect/surface_intersector/sphere_span.
 sc-src	solidcore/crates/solidcore/src/intersect/surface_intersector/sphere_span.rs::a_net_that_is_only_c0_at_a_double_knot_is_refused	G	nearest: crates/scx-ssi/src/general/solve.rs::a_double_root_is_unresolved_and_work_is_charged (0.29); crate scx-ssi	low
 sc-src	solidcore/crates/solidcore/src/intersect/surface_intersector/sphere_span.rs::a_plane_is_not_a_sphere	G	nearest: crates/scx-ssi/tests/coaxial.rs::sphere_sphere (0.33); crate scx-ssi	low
 sc-src	solidcore/crates/solidcore/src/intersect/surface_intersector/sphere_span.rs::a_refit_off_the_3d_curve_is_refused	G	nearest: crates/scx-difftest/tests/diff/t_tol.rs::zone_reach_3d (0.24); crate scx-ssi	low
-sc-src	solidcore/crates/solidcore/src/intersect/surface_intersector/sphere_span.rs::a_span_crossing_the_seam_is_bounded_with_its_clamp	C-pin	crates/scx-difftest/tests/diff/t_extent.rs::e2_clamp_point (nearest scx test; behaviour overlap unverified)	low
-sc-src	solidcore/crates/solidcore/src/intersect/surface_intersector/sphere_span.rs::a_span_reaching_the_pole_is_bounded_with_its_clamp	C-pin	crates/scx-difftest/tests/diff/t_extent.rs::e2_clamp_point (nearest scx test; behaviour overlap unverified)	low
+sc-src	solidcore/crates/solidcore/src/intersect/surface_intersector/sphere_span.rs::a_span_crossing_the_seam_is_bounded_with_its_clamp	G	TV11 (F16 surfaces, intersection, projection): the extent is incidental (TV3: not checked by extent_truth.rs or pbox_truth.rs)	med
+sc-src	solidcore/crates/solidcore/src/intersect/surface_intersector/sphere_span.rs::a_span_reaching_the_pole_is_bounded_with_its_clamp	G	TV11 (F16 surfaces, intersection, projection): the extent is incidental (TV3: not checked by extent_truth.rs or pbox_truth.rs)	med
 sc-src	solidcore/crates/solidcore/src/intersect/surface_intersector/sphere_span.rs::a_span_whose_uv_image_leaves_the_curve_is_not_certified	G	nearest: crates/scx-difftest/tests/diff/t_gutil.rs::gu_line_plane_intersect_uv (0.20); crate scx-ssi	low
 sc-src	solidcore/crates/solidcore/src/intersect/surface_intersector/sphere_span.rs::a_span_zigzagging_in_u_next_to_a_pole_turns_back	G	nearest: crates/scx-ssi/src/analytic/tests.rs::span_merges_across_turn_start (0.21); crate scx-ssi	low
 sc-src	solidcore/crates/solidcore/src/intersect/surface_intersector/sphere_span.rs::a_turning_span_and_a_span_to_the_pole_are_free	C-truth	crates/scx-ssi/src/analytic/tests.rs::span_merges_across_turn_start (nearest scx test; behaviour overlap unverified)	low
@@ -7465,8 +7465,8 @@ sc-src	solidcore/crates/solidcore/src/nurbs/b_spline_curve/p1.rs::edits	G	neares
 sc-src	solidcore/crates/solidcore/src/nurbs/b_spline_curve/p1.rs::empty_curve_has_no_nurb	P	named in docs/research/16-stage-c-offset-sweep.md:106	med
 sc-src	solidcore/crates/solidcore/src/nurbs/b_spline_curve/p1.rs::evaluate_ends_and_clamping	P	crates/scx-difftest/tests/diff/t_extent.rs::e2_evaluate	med
 sc-src	solidcore/crates/solidcore/src/nurbs/b_spline_curve/p1.rs::evaluate_into_matches_evaluate_bit_for_bit	P	crates/scx-difftest/tests/diff/t_extent.rs::e2_evaluate	med
-sc-src	solidcore/crates/solidcore/src/nurbs/b_spline_curve/p1.rs::evaluate_point_keeps_the_evaluation_failure_as_its_cause	C-pin	crates/scx-difftest/tests/diff/t_extent.rs::e2_evaluate (nearest scx test; behaviour overlap unverified)	low
-sc-src	solidcore/crates/solidcore/src/nurbs/b_spline_curve/p1.rs::expanded_knots_lookup	C-pin	crates/scx-difftest/tests/diff/t_extent.rs::e3_expand (nearest scx test; behaviour overlap unverified)	low
+sc-src	solidcore/crates/solidcore/src/nurbs/b_spline_curve/p1.rs::evaluate_point_keeps_the_evaluation_failure_as_its_cause	G	TV9 (F13/F14 curves and knots): curve or knot behaviour, not an extent (TV3: not checked by extent_truth.rs or pbox_truth.rs)	med
+sc-src	solidcore/crates/solidcore/src/nurbs/b_spline_curve/p1.rs::expanded_knots_lookup	G	TV9 (F13/F14 curves and knots): curve or knot behaviour, not an extent (TV3: not checked by extent_truth.rs or pbox_truth.rs)	med
 sc-src	solidcore/crates/solidcore/src/nurbs/b_spline_curve/p1.rs::factories	G	nearest: crates/scx-difftest/tests/diff/t_curve.rs::curve_circle_point (0.19); crate scx-curve	low
 sc-src	solidcore/crates/solidcore/src/nurbs/b_spline_curve/p1.rs::fair_blend	G	nearest: crates/scx-curve/src/angle_line.rs::derivatives_match_differences_on_both_sides (0.06); crate scx-curve	low
 sc-src	solidcore/crates/solidcore/src/nurbs/b_spline_curve/p1.rs::queries	C-pin	crates/scx-difftest/tests/diff/t_interval.rs::i_queries (nearest scx test; behaviour overlap unverified)	low
@@ -7576,7 +7576,7 @@ sc-src	solidcore/crates/solidcore/src/nurbs/b_spline_surface/closure.rs::closes_
 sc-src	solidcore/crates/solidcore/src/nurbs/b_spline_surface/closure.rs::end_knots_past_the_degree_certify_nothing	G	nearest: crates/scx-surface/src/approximate/tests.rs::a_torus_at_degree_two_and_five (0.22); crate scx-surface	low
 sc-src	solidcore/crates/solidcore/src/nurbs/b_spline_surface/closure.rs::equal_homogeneous_lines_bound_zero_at_any_weight	C-pin	crates/scx-difftest/tests/diff/t_nurbs_surface.rs::nurbs_surface_from_homogeneous (nearest scx test; behaviour overlap unverified)	low
 sc-src	solidcore/crates/solidcore/src/nurbs/b_spline_surface/closure.rs::equal_lines_bound_zero	P	crates/scx-difftest/tests/diff/t_extent.rs::e1_are_equal_bounds	low
-sc-src	solidcore/crates/solidcore/src/nurbs/b_spline_surface/closure.rs::equal_lines_of_weight_one_bound_zero	C-pin	crates/scx-difftest/tests/diff/t_extent.rs::e1_are_equal_bounds (nearest scx test; behaviour overlap unverified)	low
+sc-src	solidcore/crates/solidcore/src/nurbs/b_spline_surface/closure.rs::equal_lines_of_weight_one_bound_zero	G	TV10 (F15 NURBS surfaces): surface closure or IGES clamping (TV3: not checked by extent_truth.rs or pbox_truth.rs)	med
 sc-src	solidcore/crates/solidcore/src/nurbs/b_spline_surface/closure.rs::full_revolutions_close_in_their_sweep	G	nearest: crates/scx-surface/src/procedural.rs::an_extended_line_revolution_is_its_cone (0.34); crate scx-surface	low
 sc-src	solidcore/crates/solidcore/src/nurbs/b_spline_surface/closure.rs::proportional_weights_add_no_spread	G	nearest: crates/scx-difftest/tests/diff/t_ode.rs::truth_weights_are_their_exact_rationals (0.19); crate scx-surface	low
 sc-src	solidcore/crates/solidcore/src/nurbs/b_spline_surface/closure.rs::subnormal_weight_ratios_certify_nothing	G	nearest: crates/scx-surface/src/one_plane.rs::the_same_plane_on_another_frame_is_nothing_apart (0.17); crate scx-surface	low
@@ -7723,7 +7723,7 @@ sc-src	solidcore/crates/solidcore/src/nurbs/circle_deviation.rs::an_interior_kno
 sc-src	solidcore/crates/solidcore/src/nurbs/circle_deviation.rs::an_offset_whose_square_underflows_is_still_bounded	P	crates/scx-difftest/tests/diff/t_rest.rs::c_underflow_root	low
 sc-src	solidcore/crates/solidcore/src/nurbs/circle_deviation.rs::arcs_of_one_circle_differing_in_extent_are_bounded_by_their_end_chord	G	nearest: crates/scx-difftest/tests/diff/t_math.rs::box_extent_along (0.29); crate scx-nurbs	low
 sc-src	solidcore/crates/solidcore/src/nurbs/circle_deviation.rs::concentric_arcs_are_bounded_by_their_closed_form_distance	G	nearest: crates/scx-difftest/tests/diff/t_rest.rs::c_distance (0.27); crate scx-nurbs	low
-sc-src	solidcore/crates/solidcore/src/nurbs/circle_deviation.rs::sub_intervals_are_bounded	C-pin	crates/scx-difftest/tests/diff/t_extent.rs::e2_with_bounds (nearest scx test; behaviour overlap unverified)	low
+sc-src	solidcore/crates/solidcore/src/nurbs/circle_deviation.rs::sub_intervals_are_bounded	G	TV9 (F13/F14 curves and knots): curve or knot behaviour, not an extent (TV3: not checked by extent_truth.rs or pbox_truth.rs)	med
 sc-src	solidcore/crates/solidcore/src/nurbs/crv_adv/p1.rs::derivs_at_knot_rows	C-pin	crates/scx-difftest/tests/diff/t_nurbs.rs::nurbs_derivs (nearest scx test; behaviour overlap unverified)	low
 sc-src	solidcore/crates/solidcore/src/nurbs/crv_adv/p1.rs::eval_pt_is_homogeneous	P	crates/scx-difftest/tests/diff/t_nurbs_surface.rs::nurbs_surface_from_homogeneous	low
 sc-src	solidcore/crates/solidcore/src/nurbs/crv_adv/p1.rs::even_spaced_points	G	nearest: crates/scx-difftest/tests/diff/t_nurbs.rs::nurbs_point (0.16) (spot-checked); crate scx-nurbs	high
@@ -7798,7 +7798,7 @@ sc-src	solidcore/crates/solidcore/src/nurbs/crv_fit/end_directions.rs::an_end_sq
 sc-src	solidcore/crates/solidcore/src/nurbs/crv_fit/end_directions.rs::approx_end_directions_never_panics_on_hostile_input	P	crates/scx-nurbs/src/fit/within_tests.rs::hostile_input_is_refused_never_a_panic	low
 sc-src	solidcore/crates/solidcore/src/nurbs/crv_fit/end_directions.rs::approx_end_directions_refuses_bad_directions_degrees_and_counts	C-pin	crates/scx-difftest/tests/diff/t_vector.rs::v2_approx (nearest scx test; behaviour overlap unverified)	low
 sc-src	solidcore/crates/solidcore/src/nurbs/crv_fit/end_directions.rs::data_not_finite_or_too_large_never_give_a_curve_of_such_numbers	C-truth	crates/scx-nurbs/src/deviation/tests.rs::numbers_not_finite_are_refused_not_dropped (nearest scx test; behaviour overlap unverified)	low
-sc-src	solidcore/crates/solidcore/src/nurbs/crv_fit/end_directions.rs::knots_not_clamped_to_the_degree_are_refused_with_a_direction	C-pin	crates/scx-difftest/tests/diff/t_extent.rs::end_clamp_vector (nearest scx test; behaviour overlap unverified)	low
+sc-src	solidcore/crates/solidcore/src/nurbs/crv_fit/end_directions.rs::knots_not_clamped_to_the_degree_are_refused_with_a_direction	G	TV9 (F13/F14 curves and knots): curve or knot behaviour, not an extent (TV3: not checked by extent_truth.rs or pbox_truth.rs)	med
 sc-src	solidcore/crates/solidcore/src/nurbs/crv_fit/end_directions.rs::off_the_model_the_ends_hold_their_directions_and_the_normal_equations_hold	G	nearest: crates/scx-nurbs/src/eval_over.rs::intervals_hold_the_exact_curve (0.29); crate scx-nurbs	low
 sc-src	solidcore/crates/solidcore/src/nurbs/crv_fit/end_directions.rs::points_of_a_cubic_b_spline_on_the_two_lines_give_it_back	C-pin	crates/scx-difftest/tests/diff/t_algo.rs::poly_cubic (nearest scx test; behaviour overlap unverified)	low
 sc-src	solidcore/crates/solidcore/src/nurbs/crv_fit/end_directions.rs::points_of_a_cubic_bezier_on_the_two_lines_give_it_back	P	crates/scx-nurbs/src/basis.rs::derivatives_of_a_cubic_bezier	low
@@ -7836,7 +7836,7 @@ sc-src	solidcore/crates/solidcore/src/nurbs/crv_fit/p3.rs::knots_and_tangents_re
 sc-src	solidcore/crates/solidcore/src/nurbs/crv_fit/p4.rs::approximation_passes_through_the_ends	G	nearest: crates/scx-difftest/tests/diff/t_curve.rs::curve_line_through (0.25); crate scx-nurbs	low
 sc-src	solidcore/crates/solidcore/src/nurbs/crv_fit/p4.rs::huge_counts_are_rejected_without_overflow	G	nearest: crates/scx-nurbs/src/deviation/tests.rs::curves_too_far_apart_for_the_bound_overflow_by_name (0.23); crate scx-nurbs	low
 sc-src	solidcore/crates/solidcore/src/nurbs/crv_fit/p4.rs::input_checks	P	named in docs/research/75-step7-idiom-prep.md:294	med
-sc-src	solidcore/crates/solidcore/src/nurbs/crv_fit/p4.rs::knots_are_clamped_and_increasing	C-pin	crates/scx-difftest/tests/diff/t_extent.rs::e2_clamp_point (nearest scx test; behaviour overlap unverified)	low
+sc-src	solidcore/crates/solidcore/src/nurbs/crv_fit/p4.rs::knots_are_clamped_and_increasing	G	TV9 (F13/F14 curves and knots): curve or knot behaviour, not an extent (TV3: not checked by extent_truth.rs or pbox_truth.rs)	med
 sc-src	solidcore/crates/solidcore/src/nurbs/crv_fit/p4.rs::no_points_is_an_input_error	G	nearest: crates/scx-difftest/tests/diff/t_nurbs.rs::nurbs_derivs (0.33); crate scx-nurbs	low
 sc-src	solidcore/crates/solidcore/src/nurbs/crv_fit/within.rs::a_direction_of_any_finite_length_is_read_as_its_unit	P	named in docs/research/75-step7-idiom-prep.md:3260	med
 sc-src	solidcore/crates/solidcore/src/nurbs/crv_fit/within.rs::a_leg_a_few_roundings_long_is_not_called_along_its_direction	G	nearest: crates/scx-nurbs/src/fit/within_tests.rs::a_quadratic_with_both_directions_starts_on_two_spans (0.16); crate scx-nurbs	low
@@ -7966,7 +7966,7 @@ sc-src	solidcore/crates/solidcore/src/nurbs/iges.rs::curve_126_clean_is_unchange
 sc-src	solidcore/crates/solidcore/src/nurbs/iges.rs::curve_126_errors	P	crates/scx-nurbs-surface/src/iges.rs::weights_have_no_range	low
 sc-src	solidcore/crates/solidcore/src/nurbs/iges.rs::curve_126_rational_and_2d	C-pin	crates/scx-difftest/tests/diff/t_math.rs::unit_between_2d (nearest scx test; behaviour overlap unverified)	low
 sc-src	solidcore/crates/solidcore/src/nurbs/iges.rs::huge_degree_is_an_error	N	IGES import: only entity 128 built (scx-nurbs-surface iges.rs); no task row yet (planning gap)	med
-sc-src	solidcore/crates/solidcore/src/nurbs/iges.rs::surface_128_clamps_both_directions	C-pin	crates/scx-difftest/tests/diff/t_extent.rs::e2_clamp_point (nearest scx test; behaviour overlap unverified)	low
+sc-src	solidcore/crates/solidcore/src/nurbs/iges.rs::surface_128_clamps_both_directions	G	TV10 (F15 NURBS surfaces): surface closure or IGES clamping (TV3: not checked by extent_truth.rs or pbox_truth.rs)	med
 sc-src	solidcore/crates/solidcore/src/nurbs/iges.rs::validate_checks_bounds_and_order	N	IGES import: only entity 128 built (scx-nurbs-surface iges.rs); no task row yet (planning gap)	med
 sc-src	solidcore/crates/solidcore/src/nurbs/index.rs::signed_access	G	nearest: crates/scx-difftest/tests/diff/t_vector.rs::v3_signed_unit_angle (0.23); crate scx-nurbs	low
 sc-src	solidcore/crates/solidcore/src/nurbs/index.rs::storage_sizes	G	nearest: crates/scx-difftest/tests/diff/t_solve.rs::solve_nd_sizes (0.23); crate scx-nurbs	low
@@ -7980,11 +7980,11 @@ sc-src	solidcore/crates/solidcore/src/nurbs/knots.rs::basis_i_eval_errors	P	crat
 sc-src	solidcore/crates/solidcore/src/nurbs/knots.rs::basis_i_eval_rejects_excessive_degrees	C-pin	crates/scx-difftest/tests/diff/t_nurbs.rs::nurbs_basis (nearest scx test; behaviour overlap unverified)	low
 sc-src	solidcore/crates/solidcore/src/nurbs/knots.rs::basis_i_quadratic_endpoints_and_derivatives	C-pin	crates/scx-difftest/tests/diff/t_nurbs.rs::nurbs_basis (nearest scx test; behaviour overlap unverified)	low
 sc-src	solidcore/crates/solidcore/src/nurbs/knots.rs::bounds_and_end_params	G	nearest: crates/scx-difftest/tests/diff/t_extent.rs::end_new_get (0.33); crate scx-nurbs	low
-sc-src	solidcore/crates/solidcore/src/nurbs/knots.rs::clamped_uniform_knots_clamp_both_ends_and_space_the_rest_evenly	C-pin	crates/scx-difftest/tests/diff/t_extent.rs::e2_clamp_point (nearest scx test; behaviour overlap unverified)	low
+sc-src	solidcore/crates/solidcore/src/nurbs/knots.rs::clamped_uniform_knots_clamp_both_ends_and_space_the_rest_evenly	G	TV9 (F13/F14 curves and knots): curve or knot behaviour, not an extent (TV3: not checked by extent_truth.rs or pbox_truth.rs)	med
 sc-src	solidcore/crates/solidcore/src/nurbs/knots.rs::construction_and_last_index	C-truth	crates/scx-nurbs/src/curves.rs::construction_checks (nearest scx test; behaviour overlap unverified)	low
 sc-src	solidcore/crates/solidcore/src/nurbs/knots.rs::degenerate_end_spans_are_skipped	P	crates/scx-nurbs/src/knots.rs::spans_of_tiny_end_spans	low
 sc-src	solidcore/crates/solidcore/src/nurbs/knots.rs::joints_are_the_inner_knots_held_as_many_times_as_the_degree	G	nearest: crates/scx-nurbs/src/curve.rs::elevation_at_degree_15_keeps_the_exact_curve (0.30); crate scx-nurbs	low
-sc-src	solidcore/crates/solidcore/src/nurbs/knots.rs::periodic_knots_repeat_their_spans_one_period_on	C-pin	crates/scx-difftest/tests/diff/t_extent.rs::e2_contains_periodic_point (nearest scx test; behaviour overlap unverified)	low
+sc-src	solidcore/crates/solidcore/src/nurbs/knots.rs::periodic_knots_repeat_their_spans_one_period_on	G	TV9 (F13/F14 curves and knots): curve or knot behaviour, not an extent (TV3: not checked by extent_truth.rs or pbox_truth.rs)	med
 sc-src	solidcore/crates/solidcore/src/nurbs/knots.rs::periodic_uniform_knots_are_evenly_spaced_with_the_domain_zero_to_one	G	nearest: crates/scx-difftest/tests/diff/t_extent.rs::e2_contains_periodic_point (0.32); crate scx-nurbs	low
 sc-src	solidcore/crates/solidcore/src/nurbs/knots.rs::short_knot_vectors_error_instead_of_panicking	G	nearest: crates/scx-nurbs/src/basis.rs::basis_jet_is_basis_derivs_one_row_longer (0.22); crate scx-nurbs	low
 sc-src	solidcore/crates/solidcore/src/nurbs/knots.rs::spans	P	crates/scx-nurbs/src/knots.rs::spans_of_tiny_end_spans	med
@@ -8917,7 +8917,7 @@ sc-src	solidcore/crates/solidcore/src/query/curve_surface_gap.rs::a_short_part_p
 sc-src	solidcore/crates/solidcore/src/query/curve_surface_gap.rs::a_slack_a_cut_shrinks_is_cut_down	G	nearest: crates/scx-surface/tests/project.rs::a_tilted_circle_projected_along_z_onto_a_level_plane_shrinks_by_the_cosine (0.24); crate scx-surface	low
 sc-src	solidcore/crates/solidcore/src/query/curve_surface_gap.rs::a_slack_no_cut_shrinks_does_not_hold_the_bisection_open	G	nearest: crates/scx-surface/tests/project.rs::a_tilted_circle_projected_along_z_onto_a_level_plane_shrinks_by_the_cosine (0.21); crate scx-surface	low
 sc-src	solidcore/crates/solidcore/src/query/curve_surface_gap.rs::a_structured_trim_bound_still_sees_a_moved_curve_or_trim	G	nearest: crates/scx-difftest/tests/diff/t_ode.rs::truth_quadrature_estimate_sees_the_fifth_derivative (0.14); crate scx-surface	low
-sc-src	solidcore/crates/solidcore/src/query/curve_surface_gap.rs::a_trim_clamped_inside_the_range_is_bounded	C-pin	crates/scx-difftest/tests/diff/t_extent.rs::e2_clamp_point (nearest scx test; behaviour overlap unverified)	low
+sc-src	solidcore/crates/solidcore/src/query/curve_surface_gap.rs::a_trim_clamped_inside_the_range_is_bounded	G	TV11 (F16 surfaces, intersection, projection): the extent is incidental (TV3: not checked by extent_truth.rs or pbox_truth.rs)	med
 sc-src	solidcore/crates/solidcore/src/query/curve_surface_gap.rs::a_trim_is_bounded_by_its_distance_not_its_parameter_slip	G	nearest: crates/scx-difftest/tests/diff/t_rest.rs::c_distance (0.21); crate scx-surface	low
 sc-src	solidcore/crates/solidcore/src/query/curve_surface_gap.rs::a_trim_off_its_curve_is_not_bounded_close	G	nearest: crates/scx-difftest/tests/diff/t_curve.rs::curve_line_point (0.26); crate scx-surface	low
 sc-src	solidcore/crates/solidcore/src/query/curve_surface_gap.rs::a_trim_on_its_plane_nets_edge_is_in_the_box	G	nearest: crates/scx-surface/src/gap/tests.rs::a_circle_in_its_plane_has_no_gap (0.22); crate scx-surface	low
@@ -9816,7 +9816,7 @@ sc-src	solidcore/crates/solidcore/src/surface/surface/exact_pieces.rs::a_full_ci
 sc-src	solidcore/crates/solidcore/src/surface/surface/exact_pieces.rs::a_later_trims_knot_snap_is_given_to_the_curves_trimmed_before	G	nearest: crates/scx-difftest/tests/diff/t_extent.rs::e1_snap_value (0.32); crate scx-surface	low
 sc-src	solidcore/crates/solidcore/src/surface/surface/exact_pieces.rs::a_lift_off_its_curve_between_the_ends_is_refused	P	crates/scx-surface/src/any_curve.rs::the_written_out_lift_is_the_taylor_lift	low
 sc-src	solidcore/crates/solidcore/src/surface/surface/exact_pieces.rs::a_lift_within_the_tolerance_is_bounded_above_its_largest_distance	C-truth	crates/scx-surface/tests/intersect.rs::a_stated_line_off_a_plane_is_proved_only_within_the_tolerance (nearest scx test; behaviour overlap unverified)	low
-sc-src	solidcore/crates/solidcore/src/surface/surface/exact_pieces.rs::a_unit_weight_ruling_stays_on_the_exact_periodic_seam	C-pin	crates/scx-difftest/tests/diff/t_extent.rs::e1_intersect_periodic (nearest scx test; behaviour overlap unverified)	low
+sc-src	solidcore/crates/solidcore/src/surface/surface/exact_pieces.rs::a_unit_weight_ruling_stays_on_the_exact_periodic_seam	G	TV11 (F16 surfaces, intersection, projection): the extent is incidental (TV3: not checked by extent_truth.rs or pbox_truth.rs)	med
 sc-src	solidcore/crates/solidcore/src/surface/surface/exact_pieces.rs::an_exact_lift_is_bounded_by_rounding	P	crates/scx-surface/src/any_curve.rs::the_written_out_lift_is_the_taylor_lift	low
 sc-src	solidcore/crates/solidcore/src/surface/surface/exact_pieces.rs::certificate_sm_err_reads_the_status_of_a_typed_failure	C-truth	crates/scx-surface/src/approximate/tests.rs::a_break_cuts_the_certificate (nearest scx test; behaviour overlap unverified)	low
 sc-src	solidcore/crates/solidcore/src/surface/surface/exact_pieces.rs::certified_lift_checks_supremum_on_plane_bspline_and_offset	G	nearest: crates/scx-surface/tests/offset.rs::an_offset_of_an_offset_is_the_offset_by_the_sum (0.29); crate scx-surface	low
@@ -9839,10 +9839,10 @@ sc-src	solidcore/crates/solidcore/src/surface/surface/p1.rs::domain_with_continu
 sc-src	solidcore/crates/solidcore/src/surface/surface/p1.rs::domain_with_continuity_off_the_domain_is_the_span_next_to_the_point	C-truth	crates/scx-surface/tests/truth.rs::domains (nearest scx test; behaviour overlap unverified)	low
 sc-src	solidcore/crates/solidcore/src/surface/surface/p1.rs::evaluation_wrappers	G	nearest: crates/scx-difftest/tests/diff/t_extent.rs::e2_evaluate (0.34); crate scx-surface	low
 sc-src	solidcore/crates/solidcore/src/surface/surface/p1.rs::faces_of_owners	D	01 §3, §11.1 (owner links, caches and memos replaced by cells; no session) / §5 (typed errors, no status codes)	low
-sc-src	solidcore/crates/solidcore/src/surface/surface/p1.rs::is_periodic_is_false_after_failed_tangent_repairs	C-pin	crates/scx-difftest/tests/diff/t_extent.rs::e2_contains_periodic_point (nearest scx test; behaviour overlap unverified)	low
+sc-src	solidcore/crates/solidcore/src/surface/surface/p1.rs::is_periodic_is_false_after_failed_tangent_repairs	G	TV11 (F16 surfaces, intersection, projection): the extent is incidental (TV3: not checked by extent_truth.rs or pbox_truth.rs)	med
 sc-src	solidcore/crates/solidcore/src/surface/surface/p1.rs::issue_2009_unevaluable_param_direction_is_passed_on	G	nearest: crates/scx-difftest/tests/diff/t_vector.rs::v3_unit_axis_direction (0.22); crate scx-surface	low
 sc-src	solidcore/crates/solidcore/src/surface/surface/p1.rs::issue_2009_unevaluable_surface_is_not_shown_degenerate_or_a_flat_corner	C-pin	crates/scx-difftest/tests/diff/t_tol.rs::is_degenerate_vec3 (nearest scx test; behaviour overlap unverified)	low
-sc-src	solidcore/crates/solidcore/src/surface/surface/p1.rs::issue_2009_unevaluable_surface_is_not_shown_periodic	C-pin	crates/scx-difftest/tests/diff/t_extent.rs::e2_contains_periodic_point (nearest scx test; behaviour overlap unverified)	low
+sc-src	solidcore/crates/solidcore/src/surface/surface/p1.rs::issue_2009_unevaluable_surface_is_not_shown_periodic	G	TV11 (F16 surfaces, intersection, projection): the extent is incidental (TV3: not checked by extent_truth.rs or pbox_truth.rs)	med
 sc-src	solidcore/crates/solidcore/src/surface/surface/p1.rs::map_to_2d_on_curve_uses_the_uv_curve_of_a_curve_on_this_surface	P	named in docs/research/01-geometry-caches.md:505	med
 sc-src	solidcore/crates/solidcore/src/surface/surface/p1.rs::snap_and_seams	P	crates/scx-difftest/tests/diff/t_extent.rs::e1_snap_value	med
 sc-src	solidcore/crates/solidcore/src/surface/surface/p1.rs::step_surface_wraps_base	C-pin	crates/scx-difftest/tests/diff/t_ode.rs::ode_step (nearest scx test; behaviour overlap unverified)	low
@@ -9915,7 +9915,7 @@ sc-src	solidcore/crates/solidcore/src/surface/surface/p2.rs::retained_end_defini
 sc-src	solidcore/crates/solidcore/src/surface/surface/p2.rs::retained_swept_definition_obeys_geometry_depth_limit	G	nearest: crates/scx-surface/tests/offset_definition.rs::a_procedural_surface_offsets_to_its_definition (0.30); crate scx-surface	low
 sc-src	solidcore/crates/solidcore/src/surface/surface/p2.rs::reversing_a_nonplanar_revolution_is_consistent_or_fails_unchanged	G	nearest: crates/scx-difftest/tests/diff/pin_quadric.rs::pin_torus (0.26); crate scx-surface	low
 sc-src	solidcore/crates/solidcore/src/surface/surface/p2.rs::scale_step_derivatives	C-truth	crates/scx-surface/src/procedural/offset/tests.rs::plane_offset_point_and_derivatives (nearest scx test; behaviour overlap unverified)	low
-sc-src	solidcore/crates/solidcore/src/surface/surface/p2.rs::set_up_breaks_clamps	C-pin	crates/scx-difftest/tests/diff/t_extent.rs::e2_clamp_point (nearest scx test; behaviour overlap unverified)	low
+sc-src	solidcore/crates/solidcore/src/surface/surface/p2.rs::set_up_breaks_clamps	G	TV11 (F16 surfaces, intersection, projection): the extent is incidental (TV3: not checked by extent_truth.rs or pbox_truth.rs)	med
 sc-src	solidcore/crates/solidcore/src/surface/surface/p2.rs::small_helpers	G	nearest: crates/scx-surface/tests/recognize.rs::small_cone_nurbs (0.24); crate scx-surface	low
 sc-src	solidcore/crates/solidcore/src/surface/surface/p2.rs::step_inversion_answered_reads_the_status_of_a_typed_failure	G	nearest: crates/scx-surface/src/procedural.rs::inversion_finds_points_on_the_surface (0.34); crate scx-surface	low
 sc-src	solidcore/crates/solidcore/src/surface/surface/p2.rs::surface_dispatch	C-truth	crates/scx-surface/src/surface.rs::dispatch_has_the_bits_of_the_kind (nearest scx test; behaviour overlap unverified)	low
@@ -10132,7 +10132,7 @@ sc-src	solidcore/crates/solidcore/src/surface/volume/p1.rs::concat_with_identity
 sc-src	solidcore/crates/solidcore/src/surface/volume/p1.rs::copies_drop_maps_they_cannot_copy	G	nearest: crates/scx-surface/src/edit.rs::transformed_maps_every_point (0.33); crate scx-surface	low
 sc-src	solidcore/crates/solidcore/src/surface/volume/p1.rs::domains_and_discontinuities	C-truth	crates/scx-surface/tests/truth.rs::domains (nearest scx test; behaviour overlap unverified)	low
 sc-src	solidcore/crates/solidcore/src/surface/volume/p1.rs::equality	G	nearest: crates/scx-surface/src/procedural/in_volume/tests.rs::bend_then_unbend_is_the_base (0.17); crate scx-surface	low
-sc-src	solidcore/crates/solidcore/src/surface/volume/p1.rs::evaluate_compounds_with_the_chain_rule	C-pin	crates/scx-difftest/tests/diff/t_extent.rs::e2_evaluate (nearest scx test; behaviour overlap unverified)	low
+sc-src	solidcore/crates/solidcore/src/surface/volume/p1.rs::evaluate_compounds_with_the_chain_rule	G	TV11 (F16 surfaces, intersection, projection): the extent is incidental (TV3: not checked by extent_truth.rs or pbox_truth.rs)	med
 sc-src	solidcore/crates/solidcore/src/surface/volume/p1.rs::find_pv_intersect	G	nearest: crates/scx-difftest/tests/diff/t_curve_surface.rs::curve_surface_intersect (0.29); crate scx-surface	low
 sc-src	solidcore/crates/solidcore/src/surface/volume/p1.rs::identity_orient_and_simple_maps	D	named as removed in docs/research/07-boolean-gather-apply.md:50	med
 sc-src	solidcore/crates/solidcore/src/surface/volume/p1.rs::lifts_match_the_chain_rule_of_linear_maps	P	named in docs/research/75-step7-idiom-prep.md:4671	med
@@ -12383,7 +12383,7 @@ sc-tests	solidcore/crates/solidcore/tests/issue_2656_blend_regressions.rs::rim_e
 sc-tests	solidcore/crates/solidcore/tests/issue_2656_blend_regressions.rs::second_pass_runs_on_into_the_first_without_its_faces	N	step 9 (01 §10.2), research 80 BL1-BL27	high
 sc-tests	solidcore/crates/solidcore/tests/issue_2656_blend_regressions.rs::upright_runs_on_into_the_earlier_round	N	step 9 (01 §10.2), research 80 BL1-BL27	high
 sc-tests	solidcore/crates/solidcore/tests/issue_2656_point_solve_at_interval_end.rs::a_foot_before_a_start_a_rounding_before_its_knot_solves_to_the_start	G	spot-check (81 §6) moved from C; was: crates/scx-surface/src/closed.rs::map_and_solved (nearest scx test; behaviour overlap unverified); crate scx-surface	high
-sc-tests	solidcore/crates/solidcore/tests/issue_2656_point_solve_at_interval_end.rs::a_foot_in_the_next_span_beyond_the_interval_solves_there_when_the_interval_reaches_it	C-pin	crates/scx-difftest/tests/diff/t_extent.rs::e3_with_intervals (nearest scx test; behaviour overlap unverified)	low
+sc-tests	solidcore/crates/solidcore/tests/issue_2656_point_solve_at_interval_end.rs::a_foot_in_the_next_span_beyond_the_interval_solves_there_when_the_interval_reaches_it	G	TV12 (sort): kernel or ops behaviour that uses an extent, not an extent test (TV3: not checked by extent_truth.rs or pbox_truth.rs)	med
 sc-tests	solidcore/crates/solidcore/tests/issue_2656_point_solve_at_interval_end.rs::a_foot_inside_the_interval_is_unchanged	G	nearest: crates/scx-difftest/tests/diff/t_extent.rs::e3_with_intervals (0.33); crate scx-surface	low
 sc-tests	solidcore/crates/solidcore/tests/issue_2656_point_solve_at_interval_end.rs::a_foot_past_an_end_a_rounding_beyond_its_knot_solves_to_the_end	C-truth	crates/scx-surface/src/closed.rs::map_and_solved (nearest scx test; behaviour overlap unverified)	low
 sc-tests	solidcore/crates/solidcore/tests/issue_2656_point_solve_at_interval_end.rs::the_same_feet_solve_to_the_end_when_the_interval_ends_on_the_knot	C-truth	crates/scx-difftest/tests/diff/t_ode.rs::truth_the_final_step_ends_at_the_interval_end (nearest scx test; behaviour overlap unverified)	low
@@ -12931,7 +12931,7 @@ sc-tests	solidcore/crates/solidcore/tests/wr492_mitred_cylinders.rs::small_turns
 sc-tests	solidcore/crates/solidcore/tests/wr493_class_proofs.rs::box_w_slot_sphere_corners_are_the_area_their_trims_bound	N	step 9 (01 §10.2), research 80 BL1-BL27	high
 sc-tests	solidcore/crates/solidcore/tests/wr493_class_proofs.rs::box_w_slot_volume_and_mass_are_those_their_trims_bound	G	nearest: crates/scx-boolean/src/tests/nonmanifold.rs::box_on_a_box_shares_a_patch (0.19); crate scx-boolean	low
 sc-tests	solidcore/crates/solidcore/tests/wr493_class_proofs.rs::found_spheres_and_tori_keep_the_file_nurb_and_trims	G	nearest: crates/scx-boolean/tests/interference.rs::spheres_apart_bracket_their_distance (0.12); crate scx-boolean	low
-sc-tests	solidcore/crates/solidcore/tests/wr493_class_proofs.rs::point_just_outside_the_sphere_pole_is_in_the_infinite_region	C-pin	crates/scx-difftest/tests/diff/t_extent.rs::e2_intersect_with_infinite_line (nearest scx test; behaviour overlap unverified)	low
+sc-tests	solidcore/crates/solidcore/tests/wr493_class_proofs.rs::point_just_outside_the_sphere_pole_is_in_the_infinite_region	G	TV12 (sort): kernel or ops behaviour that uses an extent, not an extent test (TV3: not checked by extent_truth.rs or pbox_truth.rs)	med
 sc-tests	solidcore/crates/solidcore/tests/wr493_class_proofs.rs::sphere_plane_area_is_closed_form	C-truth	crates/scx-mass/tests/truth.rs::every_kind_holds_its_closed_form (nearest scx test; behaviour overlap unverified)	low
 sc-tests	solidcore/crates/solidcore/tests/wr493_class_proofs.rs::ss_plane_sph_area_is_the_area_its_edges_bound	G	nearest: crates/scx-mass/tests/knot_spans.rs::an_area_across_a_c0_knot_holds_its_accuracy (0.30); crate scx-mass	low
 sc-tests	solidcore/crates/solidcore/tests/wr493_corner_sphere_polar_domain.rs::found_spheres_sweep_their_polar_curves_interval	N	step 9 (01 §10.2), research 80 BL1-BL27	high
@@ -14113,7 +14113,7 @@ smlib	crates/smlib/src/check.rs::a_stopped_token_stops_an_owned_check_and_never_
 smlib	crates/smlib/src/check.rs::every_primitive_is_valid_at_every_level	P	crates/scx-check/tests/contract.rs::every_primitive_is_proved (every primitive proved at origin, tilted, far); Scope replaces CheckLevel (TP-make-a)	med
 smlib	crates/smlib/src/core.rs::a_box_measures_exactly	P	crates/scx-mass/tests/behaviour.rs::a_plate_is_measured_exactly	med
 smlib	crates/smlib/src/core.rs::a_panic_is_an_error_and_the_kernel_is_fresh_after	D	01 §6.3 (no session, no fix switches) and §5 (typed errors in place of status codes)	med
-smlib	crates/smlib/src/core.rs::a_volume_accuracy_out_of_range_is_clamped	C-pin	crates/scx-difftest/tests/diff/t_extent.rs::e2_clamp_point (nearest scx test; behaviour overlap unverified)	low
+smlib	crates/smlib/src/core.rs::a_volume_accuracy_out_of_range_is_clamped	G	TV12 (sort): kernel or ops behaviour that uses an extent, not an extent test (TV3: not checked by extent_truth.rs or pbox_truth.rs)	med
 smlib	crates/smlib/src/core.rs::every_upstream_fix_is_on	D	01 §6.3 (no session, no fix switches) and §5 (typed errors in place of status codes)	med
 smlib	crates/smlib/src/core.rs::hostile_numbers_are_refused	D	01 §6.3 (no session, no fix switches) and §5 (typed errors in place of status codes)	med
 smlib	crates/smlib/src/core/blend.rs::b_spline_failures_pass_on_as_their_status	N	step 9 (01 §10.2), research 80 BL1-BL27	high
@@ -14384,7 +14384,7 @@ ssi	solidcore/crates/solidcore-ssi/src/lib.rs::a_plane_touching_a_sphere	P	crate
 ssi	solidcore/crates/solidcore-ssi/src/lib.rs::an_ellipse_across_the_seam	C-pin	crates/scx-difftest/tests/diff/t_curve.rs::curve_ellipse_new (nearest scx test; behaviour overlap unverified)	low
 ssi	solidcore/crates/solidcore-ssi/src/lib.rs::engines_share_one_entry_point	G	nearest: crates/scx-difftest/tests/diff/t_ssi.rs::ssi_section_by_plane (0.15); crate scx-ssi	low
 ssi	solidcore/crates/solidcore-ssi/src/lib.rs::plane_cuts_a_sphere_in_one_circle	C-truth	crates/scx-ssi/tests/coaxial.rs::sphere_sphere (nearest scx test; behaviour overlap unverified)	low
-ssi	solidcore/crates/solidcore-ssi/src/patch.rs::a_face_domain_keeps_the_parameters	C-pin	crates/scx-difftest/tests/diff/t_extent.rs::e2_point_map_to_domain (nearest scx test; behaviour overlap unverified)	low
+ssi	solidcore/crates/solidcore-ssi/src/patch.rs::a_face_domain_keeps_the_parameters	G	TV11 (F16 surfaces, intersection, projection): the extent is incidental (TV3: not checked by extent_truth.rs or pbox_truth.rs)	med
 ssi	solidcore/crates/solidcore-ssi/src/patch.rs::patch_parameters_are_the_surfaces	G	nearest: crates/scx-ssi/src/general/tests/field.rs::a_coincident_patch_is_told_from_a_coplanar_neighbour (0.22); crate scx-ssi	low
 ssi	solidcore/crates/ssi/src/algebraic.rs::a_null_vector_of_points_on_a_sphere_is_the_sphere	G	nearest: crates/scx-ssi/tests/coaxial.rs::sphere_sphere (0.33); crate scx-ssi	low
 ssi	solidcore/crates/ssi/src/intersect.rs::a_closed_loop_is_not_folded	C-truth	crates/scx-ssi/tests/survey.rs::a_loop_inside_one_pair_is_never_proved_loop_free (nearest scx test; behaviour overlap unverified)	low
