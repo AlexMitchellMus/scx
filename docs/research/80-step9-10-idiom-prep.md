@@ -3233,3 +3233,105 @@ Four small fixes left Open by merged work, one commit each. Sources: the hull co
 1. `a_sphere_past_its_radius_collapses_and_its_seam_is_typed` fails at the seed (above): its owner should look.
 2. Builders that wind their own polygons could use `exact_face_loops` (boolean section, trim and split helpers; scx-make assembly) so BO16's silent no-cut becomes a typed refusal.
 3. `exact_face_loops` decides only by the first loop; a face whose loops are all holes with a sign that never shows is left to `finish`.
+
+## OF5 as built (11-30)
+
+**Landed (the first sub-step: shell on plane, cylinder and turned bodies; thicken and sheet offset of one plane face).** Three functions in `scx-offset`, built on OF3a's `offset_faces`:
+
+- `shell(&Brep, open: &[FaceId], thickness: Length, Join, &mut Cx) -> Result<Done<Shelled>, OffsetError>`. A negative thickness puts the wall inside the body, a positive one outside it (the sign rule of `offset_faces`: positive grows).
+- `thicken(&Brep, Thicken, Join, &mut Cx) -> Result<Done<Thickened>, OffsetError>` with `Thicken::{Out(Length), In(Length), Both { out, inside }}`, along and against the face's natural normal.
+- `offset_sheet(&Brep, distance, Join, &mut Cx) -> Result<Done<Offset>, OffsetError>`: a solid has every face offset (`offset_faces` of all of them); a sheet of one plane face moves along its natural normal.
+
+New errors: `OffsetError::{WallTooThin { face: Option<FaceId>, room, asked }, Thickness { value }, NotSolid, NotSheet, AllOpen, Defect(OffsetDefect)}`, `OffsetUnsupported::{Shell(ShellWhy), Sheet(SheetWhy)}`, `ShellWhy::{OpenFacesMeet { edge }, RimSplits { face }, Shells}`, `SheetWhy::{Faces { count }, NotPlane { face }, Edge { edge }}`, and `OffsetDefect::{Finish, Pcurve, Table, Lineage, Transform, Geometry}`. Each has a stable name (`offset_wall_too_thin` and so on) and a kind: the refusals are `Refused`, the shapes not built are `Unsupported`, and `Defect` is `Defect`.
+
+**How the shell is built (decision).** The wall's other side is `offset_faces` of every closed face by the thickness, with the open faces left where they are. Its topology is the body's, or it is refused. That offset is written straight into the body's own draft, with no Boolean.
+
+- Inward: the offset (the cavity) is copied in. Each face's sides are turned so its old void side faces the wall's material.
+- Outward: the offset is copied in as the new outside, and the body's own faces turn round to line the cavity.
+- Closed (no open face): the lining is its own shell round a new void region.
+- Each open face becomes the rim. It keeps its id and gains the cavity's loop on its plane as a hole (inward). Outward, it takes the grown face's loop as its outer loop and its own loop, reversed, as the hole.
+- The result goes through OF3a's gate: plane loops read as regions, and `scx_check` `Scope::Full` finds no `FacesCross`.
+- *For:* exact wherever `offset_faces` is exact, with no intersection work beyond the offset itself. Every id of the body is kept. The new records have true lineage: each copied face, edge and vertex is `Origin::Offset` of the entity it offsets, and an open face is a kept face with `Touch::Boundary`. That is what the pin's `offset_history.rs` asks for. The cost is about 3x `offset_faces` alone (below); a Boolean of the body less the cavity would add a full face-pair intersection pass on top of the offset.
+- *Against:* it covers only shells whose cavity keeps the body's topology. A pin thinner than the wall, a cavity that would split or reach through, and a rim with more than one cavity loop are refused, not resolved. A Boolean route (body minus cavity) would get the open-face rims for free once the cavity existed, but it needs the cavity to exist, which is the same limit.
+- *Adversarial check:* could the copied cavity cross the body's outside while the topology is kept (a wall thinner than zero somewhere that no face collapse names)? The gate finds it: `FacesCross` gives `TopologyChanges`, never a self-crossing body. An L-prism at wall 6, past half an arm, is refused that way in the tests. Could an open face's cavity loop leave the face? The cavity face is on the same surface (checked: `surface ==`, otherwise `RimSplits`), and the gate's plane-loop read finds a hole outside its outer loop.
+- *Sources:* the pin's `O/offset.rs:440-620` (shell and thicken wrap `shell_brep_full` and `offset_brep_simple`; symmetric thicken moves the sheet back by half first) and its tests as cases; Rossignac and Requicha, "Offsetting operations in solid modelling" (CAGD 3, 1986), from memory and not re-read, for the definition of a shell as the body less its inward offset; our own `scx-make` assembly for the shell and region layout of a hollow. No other kernel's source was read.
+
+**Wall room (decision).** A wall that does not fit is `WallTooThin { face, room, asked }`. `room` is the largest wall that fits and `asked` is the thickness asked, both as positive lengths.
+
+- A face whose surface collapses (OF2's `Collapses { at, .. }`, for example a cylinder's radius) names that face, with `room = |at|`.
+- A convex body of planes whose offsets miss each other (OF3a's reach, `Collapses { short }`) has `face: None` and `room = |t| - short`.
+- *For:* the caller gets the number it needs to pick a thinner wall, and which face stops it when one face does.
+- *Against (deviation):* the plan's row named `WallTooThin` without a shape. `face` is an `Option`, because the reach's answer is a property of the whole body and no single face can be named honestly.
+- *Adversarial check:* the 30 x 20 x 10 block open at the top has room exactly 10. That is half its least width (20/2) and also its height from the bottom alone (the top does not move). The reach gives 10 there, and the test asserts it. The thin pin (radius 0.15, wall 0.18) names the pin's wall with room 0.15.
+
+**Thicken (decision).** Built for a sheet of one plane face bounded by lines, arcs and circles. The solid is a prism:
+
+- the face is kept;
+- a copy of it is moved along the natural normal (the copied face, edges and vertices are `Origin::Offset`);
+- each edge gets a wall (`Origin::Edge`): a plane on a line, or a cylinder about the circle's axis on an arc or a circle, its seam at the counter-clockwise-first end;
+- each vertex gets an upright edge (`Origin::Vertex`);
+- `Both` first moves the draft back by `inside` (the face is then `Touch::Geometry`), so `Both { out: t/2, inside: t/2 }` is symmetric about the sheet;
+- the work in the report is one unit per record written.
+- *For:* exact, with no intersection at all and every id of the sheet kept. A sheet of one face is the common case (the pin's tests all are).
+- *Against:* several faces and curved faces are refused (`SheetWhy`). A curved sheet needs `offset_faces` of a sheet, with walls ruled between the two edges.
+- *Adversarial check:* do the walls face out on holes? Each wall's front is the right of the use's travel seen from the natural normal, which is outward on a counter-clockwise outer loop and into the hole on a clockwise hole. The holed plate (a circle hole, so a concave cylinder wall) holds its closed-form volume and the check's `Solid`. `Join` is kept as a parameter for the curved case, and only `Round`'s refusal reads it for now.
+
+**offset_sheet (decision).** For a solid it is `offset_faces` of every face, so a block grows by 2d in each direction. For a sheet of one plane face it is a translation.
+
+- *For:* one entry point, as the pin has (`O/offset.rs:618`). It is not OF7's `offset_sheets` (merged alongside), which copies a body's faces out as a stitched sheet (the pin's `offset_surface`); the names differ by one letter, so the docs of each say which.
+- *Against:* a curved sheet's offset is `offset_faces` work on a sheet, and `offset_faces` reads solid sides. It is refused as `SheetWhy`.
+
+**Work counts.** No existing path does more work: `join::gate` became `pub(crate)` and nothing else changed. The new functions' own costs, as release medians of 41 runs on a build machine (throwaway timer, not committed):
+
+| case | `offset_faces` alone | new function |
+|---|---|---|
+| block 30x20x10, wall 2, closed | 376 µs | `shell` 1184 µs |
+| block, wall 2, open top | 236 µs | `shell` 726 µs |
+| cylinder r5 h10, wall 1, open top | 278 µs | `shell` 821 µs |
+| plate 30x20 | — | `thicken` 19 µs (work 19) |
+| rounded plate 30x40 r6 | — | `thicken` 52 µs |
+| plate, `Both` | — | `thicken` 23 µs |
+
+The shell's extra time is the copy plus a second gate on the result (the `Scope::Full` check), which dominates. A narrower gate over only the new face pairs is Open, as it is for OF3a.
+
+**Tests** (crates/scx-offset/tests/offset_shell.rs, 16, all new, every expectation in closed form; each result is held to its volume, the check's `Solid`, and equal record bytes on a second run):
+
+- `a_block_shells_to_its_closed_forms`: 30x20x10 at t ∈ {1, 2, 3.5}, inward/outward and open-top/closed (abc - (a-2t)(b-2t)(c-t) and so on). This ports the pin's block cases.
+- `a_closed_shell_has_a_void_region`: counts 12/24/16; the open top has two loops.
+- `a_block_open_at_two_opposite_faces_is_a_tube`.
+- `an_ell_shells_round_its_inside_corner`: the L-prism's inset-L cavity; at wall 6, `TopologyChanges`.
+- `a_cylinder_shells_open_at_its_top`: r5 h10 at t ∈ {1, 2.5}, open, closed and outward. This ports the pin's cylinder case.
+- `a_turned_pin_shells_while_the_wall_fits`: a revolved base and pin at wall 0.1.
+- `a_pin_thinner_than_the_wall_is_wall_too_thin`: the pin's thin-feature case, with `face = pin wall` and `room = 0.15`.
+- `a_wall_with_no_room`: block wall 15 gives room 10 with `face: None`; cylinder wall 6 gives the wall face with room 5.
+- `shell_refusals_are_typed`: `AllOpen`, `Thickness`, `NotSolid`, `Repeated`, `OpenFacesMeet`, `Join::Round`.
+- `a_shelled_cube_carries_its_lineage`: the pin's `offset_history.rs` cube, at 1000 - 8·8·9. Every face is kept, the top has `Touch::Boundary`, the 5 new faces are `Offset` of the 5 closed faces, and the 12 edges are kept with 12 `Offset` edges added.
+- `a_plate_thickens_each_way`: `Out`, `In`, symmetric `Both` and unequal `Both`, with vertex heights at the span's ends and counts 6/12/8. This ports the pin's plate case.
+- `a_rounded_plate_thickens_to_its_prism`: 30x40 with r ∈ {2, 6, 14} and t ∈ {2, 104}, area lh - (4-π)r², counts 10/24/16. The pin's radii do not fit a 30-wide plate, so the radii are our own.
+- `a_disc_and_a_holed_plate_thicken`: πr²t with counts 3/3/2; (lh - πr²)·t for the holed plate.
+- `a_thickened_sheet_carries_its_lineage`: the pin's history sheet. The face is kept, one `Offset` copy, the walls `Edge(e)` for each edge, and `Both` touches the face's geometry.
+- `thicken_refusals_are_typed`: `Thickness` (zero, negative, NaN, a negative part), `NotSheet`, `Sheet(Faces { count: 2 })`.
+- `offset_sheet_grows_a_solid_and_moves_a_sheet`.
+
+Not ported:
+
+- the pin's ball offset as a sheet (a sphere is a solid here, and its offset is OF3a's);
+- the Y-sheet thicken (several faces: `SheetWhy::Faces`);
+- the #865 plate's `offset_sheet` (it needs crossing loops, OF3b).
+
+No test was removed or weakened.
+
+**Bugs found:** none in existing code.
+
+**Check tails:** listed in the hand-back of this branch: fmt clean, clippy `-p scx-offset --all-targets -D warnings` clean, nextest `binary(offset_shell) | binary(offset_executive)` passed, and `xtask lint` passed. Difftest was not run: no compared code changed, and scx-offset is not compared.
+
+**Open.**
+
+- Thin features: take off a feature thinner than the wall, shell, and put it back. They are `WallTooThin` naming the face for now.
+- Shells whose cavity changes topology, which need OF3b's crossing loops and gap closes.
+- Open faces that share an edge (`OpenFacesMeet`), and a rim with several cavity loops (`RimSplits`).
+- A body that is already hollow (`Shells`).
+- A sheet of several faces or a curved sheet, for both thicken and `offset_sheet`.
+- `Join::Round` (OF4).
+- A narrower result gate.
+- Non-analytic faces, as `offset_faces` refuses them.
