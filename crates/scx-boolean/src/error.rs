@@ -198,6 +198,15 @@ pub enum BooleanUnsupported {
     /// Two or more of the result's surfaces enclose each other in a way the shell
     /// placement does not decide: more than one outer surface with a cavity among them.
     Nesting,
+    /// Faces that touch where an edge of one dips across the other by less than the
+    /// coincidence, so close to a third surface that their section leaves the touch beside
+    /// it, more than the coincidence from the touch's merged point but within it of the edge:
+    /// building it needs merged points that record a spread of a few coincidences (60 §3.1).
+    /// `a`'s face, then `b`'s.
+    TouchSpread {
+        /// The faces.
+        faces: [FaceId; 2],
+    },
     /// A mass query the build needs of the result that scx-mass does not answer yet: a
     /// shell's volume sign, which places it among the regions, beside a traced edge say
     /// (73 §27). The cause is scx-mass's own; its ids are the unfinished result's.
@@ -413,6 +422,7 @@ impl BooleanError {
             Self::Unsupported(BooleanUnsupported::SsiPair { .. }) => "ssi_pair",
             Self::Unsupported(BooleanUnsupported::NonManifold { .. }) => "non_manifold",
             Self::Unsupported(BooleanUnsupported::Nesting) => "nesting",
+            Self::Unsupported(BooleanUnsupported::TouchSpread { .. }) => "touch_spread",
             Self::Unsupported(BooleanUnsupported::Mass(_)) => "mass_unsupported",
             Self::Unsupported(BooleanUnsupported::Pcurve { .. }) => "no_exact_pcurve",
             Self::Unsupported(BooleanUnsupported::HornPole { .. }) => "horn_pole",
@@ -634,6 +644,10 @@ impl fmt::Display for BooleanError {
             Self::Unsupported(BooleanUnsupported::Nesting) => {
                 f.write_str("the result's surfaces nest in a way not placed yet")
             }
+            Self::Unsupported(BooleanUnsupported::TouchSpread { faces: [a, b] }) => write!(
+                f,
+                "operand 0 {a} and operand 1 {b}: a touch spread over more than the coincidence is not built yet"
+            ),
             Self::Unsupported(BooleanUnsupported::Mass(cause)) => write!(
                 f,
                 "the result's mass query is not answered yet: {}",

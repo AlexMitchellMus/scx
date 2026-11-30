@@ -1,0 +1,1043 @@
+// Written for solidcorex. Apache-2.0.
+//! Faces deleted and the gap closed by their neighbours (research 78 LO5, §2.6):
+//! [`delete_faces`].
+//!
+//! With `G` the deleted faces and `N` the faces left that share an edge with them, the
+//! neighbours' uses of edges on `G` chain into closed gap cycles, one or more per connected
+//! piece of `G`. A piece closes in one of two ways, each exact:
+//!
+//! - **Loop drop.** Every cycle of the piece is a whole loop of one neighbour and that loop
+//!   is a hole of it (a boss's foot, a pocket's or hole's rim): the loop is taken off and the
+//!   neighbour's own surface covers the gap. No geometry is computed, so the neighbour may be
+//!   any surface.
+//! - **Collapse.** The piece has one cycle running over three or four distinct analytic
+//!   neighbours, with one spoke edge (not on `G`) at each junction between two runs. Three
+//!   neighbours meet at one point: the junctions merge there and the spokes extend to it.
+//!   Four neighbours close to an edge: for each pair of opposite neighbours `(n_t, n_t+2)`
+//!   the two junction pairs move to where the spokes meet the opposite face, and the new
+//!   edge is the closed-form intersection of the pair through both points. Exactly one
+//!   pair must close; two is [`DeleteUnsupported::Ambiguous`] and none is
+//!   [`DeleteRefusal::GapDoesNotClose`]. A chamfer and a frustum's top close so.
+//!
+//! The predicate of §2.6 (a closure through other faces needs the Boolean branch) is checked
+//! conservatively: a face outside `G` and `N` whose box meets the closing patch's box (the
+//! deleted faces' boxes, the new points and the new edge) is
+//! [`DeleteUnsupported::MeetsOtherFaces`]. The exact geometry reuses LO3's engine: the
+//! closed-form section of two surfaces, the curve-surface hit nearest the old point, and an
+//! edge's interval between moved ends (refused where the ends cross).
+//!
+//! Every edge of `G` goes, every vertex left on no edge goes, the touched neighbours get
+//! exact pcurves ([`Draft::write_pcurves`](scx_brep::Draft::write_pcurves)), the spokes and
+//! the new edge are healed across and the draft finishes. The result contract is not run
+//! (research 78 R11). The input is read only.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use scx_brep::op::{Cx, Done, Report};
+use scx_brep::{Brep, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, UseGeom, VertexId};
+use scx_curve::Curve;
+use scx_num::budget::Budget;
+use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
+use scx_num::extent3d::Extent3d;
+use scx_num::frame::Sense;
+use scx_num::interval::Ivl;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::Point3;
+use scx_ssi::analytic::Contact;
+use scx_surface::Surface;
+
+use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
+use crate::replace::{NewCurve, ReplaceRefusal, ReplaceUnsupported, Work, absent, is_analytic};
+
+/// Nothing is skipped by a deletion: the type of the cause of its skipped items.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Deleted {}
+
+/// Why a gap does not close.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum NoClosure {
+    /// The neighbours do not meet where the gap could close: parallel or missing meets, a
+    /// spoke that would run backwards, or a new edge through neither point.
+    NoMeet,
+    /// The cycle is a neighbour's outer loop: dropping it leaves the face unbounded.
+    OuterBoundary,
+}
+
+/// Why a deletion is refused: the input asks for a gap that cannot be closed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum DeleteRefusal {
+    /// The faces' gap does not close by its neighbours alone.
+    GapDoesNotClose {
+        /// The deleted faces of the piece, ascending.
+        faces: Vec<FaceId>,
+        /// Why.
+        why: NoClosure,
+    },
+    /// The faces share an edge with no face left: they are whole shells.
+    NoNeighbours,
+}
+
+/// What a deletion does not heal yet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum DeleteUnsupported {
+    /// A piece's gap runs over other than three or four neighbours in one cycle (a slot
+    /// end over five, a ring groove over two).
+    NeighbourCount {
+        /// The deleted faces of the piece.
+        faces: Vec<FaceId>,
+        /// The runs of the cycle.
+        count: usize,
+    },
+    /// A piece has several cycles and not all of them are whole hole loops.
+    MixedLoops {
+        /// The deleted faces of the piece.
+        faces: Vec<FaceId>,
+    },
+    /// A neighbour comes twice round one cycle.
+    RepeatedNeighbour {
+        /// The face.
+        face: FaceId,
+    },
+    /// A junction with other than one spoke between its two runs, or a vertex inside a run
+    /// with an edge off the gap.
+    Junction {
+        /// The vertex.
+        vertex: VertexId,
+    },
+    /// Two gap uses start at one vertex, or a chain does not close.
+    Pinched {
+        /// The vertex.
+        vertex: VertexId,
+    },
+    /// A collapsing neighbour is not on a plane, cylinder or cone.
+    Surface {
+        /// The face.
+        face: FaceId,
+    },
+    /// A hole loop whose sense does not show (a loop round a cylinder, an unproved area).
+    LoopSense {
+        /// The face.
+        face: FaceId,
+    },
+    /// Faces outside the gap meet the closing patch's box: the Boolean branch (§2.6, Q3).
+    MeetsOtherFaces {
+        /// The faces, ascending.
+        faces: Vec<FaceId>,
+    },
+    /// Both pairs of opposite neighbours close the gap.
+    Ambiguous {
+        /// The deleted faces of the piece.
+        faces: Vec<FaceId>,
+    },
+    /// Two pieces share a junction, a spoke or a loop.
+    Interacting {
+        /// A face of the second piece.
+        face: FaceId,
+    },
+    /// The new edge's surfaces meet tangent.
+    TangentMeet {
+        /// A gap edge of the face pair.
+        edge: EdgeId,
+    },
+    /// The pair has no closed-form intersection here.
+    NoClosedForm {
+        /// A gap edge of the face pair.
+        edge: EdgeId,
+    },
+    /// An edge with other than two fins.
+    NonManifold {
+        /// The edge.
+        edge: EdgeId,
+    },
+}
+
+/// `body` less `faces`, the gap closed by the neighbours (module docs).
+///
+/// `faces` may list a face twice and in any order. The work in the report is the
+/// closed-form surface intersections plus the curve-surface intersections made.
+///
+/// # Errors
+///
+/// - [`LocalRefusal::OtherDocument`], [`LocalRefusal::NoFaces`], [`LocalRefusal::NoFace`]
+///   and [`LocalRefusal::EveryFace`] as [`remove_faces`](crate::remove_faces);
+///   [`LocalRefusal::Delete`] for a gap that does not close ([`DeleteRefusal`]).
+/// - [`LocalCause::WireOrVertex`] for a body with a wire edge or a lone vertex, and
+///   [`LocalCause::Delete`] for gaps not healed yet ([`DeleteUnsupported`]).
+/// - A [`LocalDefect`] when a stage's own postcondition failed; [`LocalError::Stopped`] when
+///   the stop flag was set.
+pub fn delete_faces(
+    body: &Brep,
+    faces: &[FaceId],
+    cx: &mut Cx<'_>,
+) -> Result<Done<Deleted>, LocalError> {
+    let res = cx.doc.resolution();
+    if body.resolution() != res {
+        return Err(LocalRefusal::OtherDocument.into());
+    }
+    if faces.is_empty() {
+        return Err(LocalRefusal::NoFaces.into());
+    }
+    let mut gone = BTreeSet::new();
+    for &f in faces {
+        if body.face(f).is_none() {
+            return Err(LocalRefusal::NoFace(f).into());
+        }
+        gone.insert(f);
+    }
+    if gone.len() == body.faces().len() {
+        return Err(LocalRefusal::EveryFace.into());
+    }
+    let wired = body
+        .shells()
+        .any(|s| s.wires().next().is_some() || s.lone_vertices().next().is_some());
+    if wired {
+        return Err(LocalCause::WireOrVertex.into());
+    }
+    cx.stop.check().map_err(|_| LocalError::Stopped)?;
+    let mut budget: Budget = cx.budget();
+    let mut work = Work {
+        body,
+        new: BTreeMap::new(),
+        res,
+        tol: res.xsect().mm(),
+        budget: &mut budget,
+        stop: cx.stop,
+        calls: 0,
+    };
+    let plan = plan(&mut work, &gone).map_err(lift)?;
+    let calls = work.calls;
+    let made = apply(body, &gone, &plan, cx)?;
+    Ok(Done::new(made.0, made.1, Report::empty(calls)))
+}
+
+/// A neighbour's use of an edge on the gap.
+#[derive(Clone, Copy, Debug)]
+struct Bound {
+    face: FaceId,
+    lp: usize,
+    pos: usize,
+    from: VertexId,
+    to: VertexId,
+}
+
+/// One loop's change: the uses taken out, and the new edge's use put where the first of
+/// them stood (the index into [`Plan::edges`] and its sense).
+#[derive(Debug, Default)]
+struct LoopEdit {
+    out: BTreeSet<usize>,
+    first: Option<usize>,
+    new: Option<(usize, Sense)>,
+}
+
+/// Everything the draft is given.
+#[derive(Debug, Default)]
+struct Plan {
+    /// Loops taken off, by face.
+    drops: BTreeMap<FaceId, BTreeSet<usize>>,
+    /// Loops edited, by face and loop.
+    edits: BTreeMap<(FaceId, usize), LoopEdit>,
+    /// Vertices merged, absorbed to survivor.
+    merges: BTreeMap<VertexId, VertexId>,
+    /// Survivors' new points.
+    points: BTreeMap<VertexId, Point3>,
+    /// Spokes' new curves, intervals and ends.
+    spokes: BTreeMap<EdgeId, (Curve, Extent1d)>,
+    /// New edges: curve, interval, ends.
+    edges: Vec<(Curve, Extent1d, [VertexId; 2])>,
+    /// Neighbours whose loops change shape.
+    touched: BTreeSet<FaceId>,
+}
+
+/// The gap cycles of each piece, then the closure of each.
+fn plan(work: &mut Work<'_, '_>, gone: &BTreeSet<FaceId>) -> Result<Plan, LocalError> {
+    let body = work.body;
+    let bounds = bounds(work, gone)?;
+    if bounds.is_empty() {
+        return Err(DeleteRefusal::NoNeighbours.into());
+    }
+    let cycles = cycles(&bounds)?;
+    let piece = pieces(body, gone)?;
+    let mut by_piece: BTreeMap<usize, Vec<Vec<Bound>>> = BTreeMap::new();
+    for c in cycles {
+        let first = c.first().copied().ok_or(LocalDefect::Boundary)?;
+        let g = gap_face(body, gone, first)?;
+        let p = *piece.get(&g).ok_or_else(|| absent(g.into()))?;
+        by_piece.entry(p).or_default().push(c);
+    }
+    let neighbours: BTreeSet<FaceId> = bounds.iter().map(|b| b.face).collect();
+    let mut plan = Plan::default();
+    for (p, cycles) in &by_piece {
+        let faces: Vec<FaceId> = piece
+            .iter()
+            .filter(|(_, q)| *q == p)
+            .map(|(f, _)| *f)
+            .collect();
+        let patch = close(work, &faces, cycles, &mut plan)?;
+        let mut hull = patch;
+        for &g in &faces {
+            let b = body.face(g).ok_or_else(|| absent(g.into()))?;
+            hull = hull.union(b.bounding_box().ok_or(LocalDefect::NoBox)?);
+        }
+        let mut meets: Vec<FaceId> = body
+            .faces()
+            .filter(|f| !gone.contains(&f.id()) && !neighbours.contains(&f.id()))
+            .filter(|f| f.bounding_box().is_none_or(|b| !b.are_disjoint(&hull, 0.0)))
+            .map(scx_brep::Face::id)
+            .collect();
+        meets.sort_unstable();
+        if !meets.is_empty() {
+            return Err(DeleteUnsupported::MeetsOtherFaces { faces: meets }.into());
+        }
+    }
+    Ok(plan)
+}
+
+/// The neighbours' uses of gap edges, by neighbour, loop and position.
+fn bounds(work: &Work<'_, '_>, gone: &BTreeSet<FaceId>) -> Result<Vec<Bound>, LocalError> {
+    let body = work.body;
+    let mut neighbours = BTreeSet::new();
+    for &g in gone {
+        let face = body.face(g).ok_or_else(|| absent(g.into()))?;
+        for u in face.uses() {
+            let e = u.record().edge;
+            let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
+            if edge.fins().count() != 2 {
+                return Err(DeleteUnsupported::NonManifold { edge: e }.into());
+            }
+            neighbours.extend(edge.fins().map(|f| f.face).filter(|f| !gone.contains(f)));
+        }
+    }
+    let mut out = Vec::new();
+    for &n in &neighbours {
+        let face = body.face(n).ok_or_else(|| absent(n.into()))?;
+        for (lp, l) in face.record().loops.iter().enumerate() {
+            for (pos, u) in l.uses.iter().enumerate() {
+                let edge = body.edge(u.edge).ok_or_else(|| absent(u.edge.into()))?;
+                if edge.fins().any(|f| gone.contains(&f.face)) {
+                    let geom = edge.geometry();
+                    out.push(Bound {
+                        face: n,
+                        lp,
+                        pos,
+                        from: geom.start(u.sense),
+                        to: geom.end(u.sense),
+                    });
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The bounds chained end to start into closed cycles, each from its lowest bound.
+fn cycles(bounds: &[Bound]) -> Result<Vec<Vec<Bound>>, LocalError> {
+    let mut by_from: BTreeMap<VertexId, usize> = BTreeMap::new();
+    for (i, b) in bounds.iter().enumerate() {
+        if by_from.insert(b.from, i).is_some() {
+            return Err(DeleteUnsupported::Pinched { vertex: b.from }.into());
+        }
+    }
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for start in 0..bounds.len() {
+        if seen.contains(&start) {
+            continue;
+        }
+        let mut c = Vec::new();
+        let mut i = start;
+        loop {
+            let b = *nth(bounds, i)?;
+            if !seen.insert(i) {
+                if i == start {
+                    break;
+                }
+                return Err(DeleteUnsupported::Pinched { vertex: b.from }.into());
+            }
+            c.push(b);
+            let to = b.to;
+            i = *by_from
+                .get(&to)
+                .ok_or(DeleteUnsupported::Pinched { vertex: to })?;
+        }
+        out.push(c);
+    }
+    Ok(out)
+}
+
+/// The deleted faces in pieces joined by shared edges, each face's piece number (pieces by
+/// their lowest face).
+fn pieces(body: &Brep, gone: &BTreeSet<FaceId>) -> Result<BTreeMap<FaceId, usize>, LocalError> {
+    let mut piece: BTreeMap<FaceId, usize> = BTreeMap::new();
+    let mut next = 0;
+    for &start in gone {
+        if piece.contains_key(&start) {
+            continue;
+        }
+        let mut stack = vec![start];
+        piece.insert(start, next);
+        while let Some(f) = stack.pop() {
+            let face = body.face(f).ok_or_else(|| absent(f.into()))?;
+            for u in face.uses() {
+                let e = u.record().edge;
+                let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
+                for fin in edge.fins() {
+                    if gone.contains(&fin.face) && !piece.contains_key(&fin.face) {
+                        piece.insert(fin.face, next);
+                        stack.push(fin.face);
+                    }
+                }
+            }
+        }
+        next += 1;
+    }
+    Ok(piece)
+}
+
+/// The deleted face on the other side of a bound's edge.
+fn gap_face(body: &Brep, gone: &BTreeSet<FaceId>, b: Bound) -> Result<FaceId, LocalError> {
+    let face = body.face(b.face).ok_or_else(|| absent(b.face.into()))?;
+    let u = face
+        .record()
+        .loops
+        .get(b.lp)
+        .and_then(|l| l.uses.get(b.pos))
+        .ok_or(LocalDefect::Boundary)?;
+    let edge = body.edge(u.edge).ok_or_else(|| absent(u.edge.into()))?;
+    edge.fins()
+        .map(|f| f.face)
+        .find(|f| gone.contains(f))
+        .ok_or_else(|| LocalDefect::Boundary.into())
+}
+
+/// Plans the closure of one piece into `plan`; returns the box of what it adds.
+fn close(
+    work: &mut Work<'_, '_>,
+    faces: &[FaceId],
+    cycles: &[Vec<Bound>],
+    plan: &mut Plan,
+) -> Result<Extent3d, LocalError> {
+    let body = work.body;
+    let whole = |c: &[Bound]| -> bool {
+        let Some(b) = c.first() else { return false };
+        let len = body
+            .face(b.face)
+            .and_then(|f| f.record().loops.get(b.lp).map(|l| l.uses.len()));
+        c.iter().all(|x| x.face == b.face && x.lp == b.lp) && len == Some(c.len())
+    };
+    if cycles.iter().all(|c| whole(c)) {
+        let mut patch: Option<Extent3d> = None;
+        for c in cycles {
+            let b = *nth(c, 0)?;
+            let rec = body
+                .face(b.face)
+                .ok_or_else(|| absent(b.face.into()))?
+                .record();
+            let lp = rec.loops.get(b.lp).ok_or(LocalDefect::Boundary)?;
+            let alone = FaceRecord::new(rec.surface.clone(), rec.sides, vec![lp.clone()]);
+            match alone.is_bounded_region() {
+                Some(false) => {}
+                Some(true) => {
+                    return Err(DeleteRefusal::GapDoesNotClose {
+                        faces: faces.to_vec(),
+                        why: NoClosure::OuterBoundary,
+                    }
+                    .into());
+                }
+                None => return Err(DeleteUnsupported::LoopSense { face: b.face }.into()),
+            }
+            if !plan.drops.entry(b.face).or_default().insert(b.lp) {
+                return Err(DeleteUnsupported::Interacting {
+                    face: *nth(faces, 0)?,
+                }
+                .into());
+            }
+            let cover = loop_cover(&rec.surface, lp)?;
+            patch = Some(patch.map_or(cover, |p| p.union(cover)));
+        }
+        return patch.ok_or_else(|| LocalDefect::Boundary.into());
+    }
+    let [c] = cycles else {
+        return Err(DeleteUnsupported::MixedLoops {
+            faces: faces.to_vec(),
+        }
+        .into());
+    };
+    collapse(work, faces, c, plan)
+}
+
+/// A box over the part of `s` inside the loop: the surface over the uv box of its pcurves.
+fn loop_cover(s: &Surface, lp: &scx_brep::LoopRecord) -> Result<Extent3d, LocalError> {
+    let mut uv: Option<Extent2d> = None;
+    for u in &lp.uses {
+        let b = match &u.geom {
+            UseGeom::Pcurve { curve, interval } => {
+                let p = curve.enclose_over(interval.min(), interval.max());
+                Extent2d::from_intervals(span(p.x)?, span(p.y)?)
+            }
+            UseGeom::Point(p) => Extent2d::hull([*p]).ok_or(LocalDefect::NoBox)?,
+        };
+        uv = Some(uv.map_or(b, |a| a.union(b)));
+    }
+    let uv = uv.ok_or(LocalDefect::NoBox)?;
+    s.box_over(uv).ok_or_else(|| LocalDefect::NoBox.into())
+}
+
+fn span(i: Ivl) -> Result<Extent1d, LocalError> {
+    Extent1d::new(i.lo, i.hi).ok_or_else(|| LocalDefect::NoBox.into())
+}
+
+/// One run of a cycle: consecutive bounds on one neighbour.
+struct Run {
+    face: FaceId,
+    bounds: Vec<Bound>,
+    /// The vertex at its end, where the next run starts.
+    junction: VertexId,
+}
+
+/// Plans a collapse of the one cycle `c` (module docs).
+fn collapse(
+    work: &mut Work<'_, '_>,
+    faces: &[FaceId],
+    c: &[Bound],
+    plan: &mut Plan,
+) -> Result<Extent3d, LocalError> {
+    let body = work.body;
+    let gone: BTreeSet<FaceId> = faces.iter().copied().collect();
+    // Rotate to start at a run's first bound.
+    let n = c.len();
+    let start = (0..n)
+        .find(|&i| c.get(i).map(|b| b.face) != c.get((i + n - 1) % n).map(|b| b.face))
+        .ok_or_else(|| DeleteUnsupported::NeighbourCount {
+            faces: faces.to_vec(),
+            count: 1,
+        })?;
+    let mut runs: Vec<Run> = Vec::new();
+    for k in 0..n {
+        let b = *nth(c, (start + k) % n)?;
+        match runs.last_mut() {
+            Some(r) if r.face == b.face => {
+                r.bounds.push(b);
+                r.junction = b.to;
+            }
+            _ => runs.push(Run {
+                face: b.face,
+                bounds: vec![b],
+                junction: b.to,
+            }),
+        }
+    }
+    let k = runs.len();
+    if k != 3 && k != 4 {
+        return Err(DeleteUnsupported::NeighbourCount {
+            faces: faces.to_vec(),
+            count: k,
+        }
+        .into());
+    }
+    let mut seen = BTreeSet::new();
+    for r in &runs {
+        if !seen.insert(r.face) {
+            return Err(DeleteUnsupported::RepeatedNeighbour { face: r.face }.into());
+        }
+        let s = body
+            .face(r.face)
+            .ok_or_else(|| absent(r.face.into()))?
+            .surface();
+        let ok = is_analytic(s) && !matches!(s, Surface::Sphere(_) | Surface::Torus(_));
+        if !ok {
+            return Err(DeleteUnsupported::Surface { face: r.face }.into());
+        }
+    }
+    // The spoke at each junction, and no other edge off the gap inside a run.
+    let off_gap = |v: VertexId| -> Result<Vec<EdgeId>, LocalError> {
+        let vx = body.vertex(v).ok_or_else(|| absent(v.into()))?;
+        Ok(vx
+            .edges()
+            .filter(|e| !e.fins().any(|f| gone.contains(&f.face)))
+            .map(scx_brep::Edge::id)
+            .collect())
+    };
+    let mut spokes: Vec<(EdgeId, Curve)> = Vec::new();
+    for (i, r) in runs.iter().enumerate() {
+        for b in r.bounds.iter().take(r.bounds.len().saturating_sub(1)) {
+            if !off_gap(b.to)?.is_empty() {
+                return Err(DeleteUnsupported::Junction { vertex: b.to }.into());
+            }
+        }
+        let next = nth(&runs, (i + 1) % k)?.face;
+        let [s] = off_gap(r.junction)?[..] else {
+            return Err(DeleteUnsupported::Junction { vertex: r.junction }.into());
+        };
+        let fins = work.fins(s)?;
+        let pair = (fins[0] == r.face && fins[1] == next) || (fins[1] == r.face && fins[0] == next);
+        let edge = body.edge(s).ok_or_else(|| absent(s.into()))?;
+        let EdgeShape::Curve { curve, .. } = &edge.geometry().shape else {
+            return Err(DeleteUnsupported::Junction { vertex: r.junction }.into());
+        };
+        if !pair || spokes.iter().any(|(e, _)| *e == s) || plan.spokes.contains_key(&s) {
+            return Err(DeleteUnsupported::Junction { vertex: r.junction }.into());
+        }
+        spokes.push((s, curve.clone()));
+    }
+    let corners = work.work_box(&BTreeSet::new())?;
+    let point = |v: VertexId| -> Result<Point3, LocalError> {
+        Ok(body.vertex(v).ok_or_else(|| absent(v.into()))?.point())
+    };
+    let refuse = || -> LocalError {
+        DeleteRefusal::GapDoesNotClose {
+            faces: faces.to_vec(),
+            why: NoClosure::NoMeet,
+        }
+        .into()
+    };
+    let junctions: Vec<VertexId> = runs.iter().map(|r| r.junction).collect();
+    let mut centroid = Point3::new(0.0, 0.0, 0.0);
+    for &j in &junctions {
+        let p = point(j)?;
+        centroid = Point3::new(centroid.x + p.x, centroid.y + p.y, centroid.z + p.z);
+    }
+    let w = 1.0 / junctions.len() as f64;
+    let centroid = Point3::new(centroid.x * w, centroid.y * w, centroid.z * w);
+
+    // The candidates: one point for three runs, each opposite pair for four.
+    let mut found: Vec<Candidate> = Vec::new();
+    if k == 3 {
+        if let Some(cand) = meet_point(work, &runs, &spokes, &corners)? {
+            found.push(cand);
+        }
+    } else {
+        for t in 0..2 {
+            if let Some(cand) = meet_edge(work, &runs, &spokes, &corners, t, centroid)? {
+                found.push(cand);
+            }
+        }
+    }
+    let cand = match found.len() {
+        0 => return Err(refuse()),
+        1 => found.remove(0),
+        _ => {
+            return Err(DeleteUnsupported::Ambiguous {
+                faces: faces.to_vec(),
+            }
+            .into());
+        }
+    };
+
+    // Into the plan.
+    let mut patch = Extent3d::hull(cand.places.values().copied()).ok_or(LocalDefect::NoBox)?;
+    for (j, s) in &cand.survivor {
+        if j != s {
+            plan.merges.insert(*j, *s);
+        }
+    }
+    for (v, p) in &cand.places {
+        plan.points.insert(*v, *p);
+    }
+    for (e, (curve, ivl)) in cand.spokes {
+        let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
+        let EdgeShape::Curve { interval: old, .. } = &edge.geometry().shape else {
+            return Err(absent(e.into()));
+        };
+        // The part added to the spoke.
+        let (a, b) = (ivl.min().min(old.min()), ivl.max().max(old.max()));
+        if a < old.min() {
+            patch = patch.union(enclose(&curve, a, old.min())?);
+        }
+        if b > old.max() {
+            patch = patch.union(enclose(&curve, old.max(), b)?);
+        }
+        plan.spokes.insert(e, (curve, ivl));
+    }
+    for r in &runs {
+        plan.touched.insert(r.face);
+        for b in &r.bounds {
+            let ed = plan.edits.entry((r.face, b.lp)).or_default();
+            ed.out.insert(b.pos);
+            if ed.first.is_none() {
+                ed.first = Some(b.pos);
+            }
+        }
+    }
+    if let Some((curve, ivl, ends, fwd, rev)) = cand.edge {
+        patch = patch.union(enclose(&curve, ivl.min(), ivl.max())?);
+        let idx = plan.edges.len();
+        plan.edges.push((curve, ivl, ends));
+        for (run, sense) in [(fwd, Sense::Forward), (rev, Sense::Reversed)] {
+            let r = nth(&runs, run)?;
+            let ed = plan
+                .edits
+                .get_mut(&(r.face, nth(&r.bounds, 0)?.lp))
+                .ok_or(LocalDefect::Boundary)?;
+            ed.new = Some((idx, sense));
+        }
+    }
+    Ok(patch)
+}
+
+/// A closure found: where the junctions go and what the spokes become.
+struct Candidate {
+    /// Each junction's survivor.
+    survivor: BTreeMap<VertexId, VertexId>,
+    /// Each survivor's point.
+    places: BTreeMap<VertexId, Point3>,
+    spokes: BTreeMap<EdgeId, (Curve, Extent1d)>,
+    /// The new edge: curve, interval, ends, the run it replaces forwards and the one it
+    /// replaces reversed.
+    edge: Option<(Curve, Extent1d, [VertexId; 2], usize, usize)>,
+}
+
+/// Three runs closing at one point: spoke 0 meets the third face.
+fn meet_point(
+    work: &mut Work<'_, '_>,
+    runs: &[Run],
+    spokes: &[(EdgeId, Curve)],
+    corners: &[Point3; 8],
+) -> Result<Option<Candidate>, LocalError> {
+    let body = work.body;
+    let j0 = body
+        .vertex(nth(runs, 0)?.junction)
+        .ok_or(LocalDefect::Boundary)?;
+    let s2 = work.surface_of(nth(runs, 2)?.face)?.clone();
+    let Some(p) = work.hit(&nth(spokes, 0)?.1, &s2, j0.point(), corners)? else {
+        return Ok(None);
+    };
+    for r in runs {
+        let s = work.surface_of(r.face)?.clone();
+        if work.foot(&s, p)?.1 > work.tol {
+            return Ok(None);
+        }
+    }
+    let keep = runs
+        .iter()
+        .map(|r| r.junction)
+        .min()
+        .ok_or(LocalDefect::Boundary)?;
+    let moved: BTreeMap<VertexId, Point3> = runs.iter().map(|r| (r.junction, p)).collect();
+    let Some(spokes) = extend(work, spokes, &moved)? else {
+        return Ok(None);
+    };
+    Ok(Some(Candidate {
+        survivor: runs.iter().map(|r| (r.junction, keep)).collect(),
+        places: BTreeMap::from([(keep, p)]),
+        spokes,
+        edge: None,
+    }))
+}
+
+/// Four runs closing to an edge between runs `t` and `t + 2`.
+fn meet_edge(
+    work: &mut Work<'_, '_>,
+    runs: &[Run],
+    spokes: &[(EdgeId, Curve)],
+    corners: &[Point3; 8],
+    t: usize,
+    centroid: Point3,
+) -> Result<Option<Candidate>, LocalError> {
+    let body = work.body;
+    let at = |i: usize| i % 4;
+    let tol = work.tol;
+    // Point A where runs t, t+1, t+2 meet; point B where t+2, t+3, t meet.
+    let mut pts = Vec::with_capacity(2);
+    for (i, far, also) in [(t, at(t + 2), at(t + 1)), (at(t + 2), t, at(t + 3))] {
+        let j = nth(runs, i)?.junction;
+        let old = body.vertex(j).ok_or_else(|| absent(j.into()))?.point();
+        let s = work.surface_of(nth(runs, far)?.face)?.clone();
+        let Some(p) = work.hit(&nth(spokes, i)?.1, &s, old, corners)? else {
+            return Ok(None);
+        };
+        // On the other spoke of the pair too (not another branch of the same surfaces).
+        let other = &nth(spokes, also)?.1;
+        if other.invert(p, None)?.foot().distance > tol {
+            return Ok(None);
+        }
+        pts.push(p);
+    }
+    let [pa, pb] = pts[..] else {
+        return Err(LocalDefect::Boundary.into());
+    };
+    if pa.distance(pb) <= tol {
+        return Ok(None);
+    }
+    let (ja, jb) = (
+        [nth(runs, t)?.junction, nth(runs, at(t + 1))?.junction],
+        [
+            nth(runs, at(t + 2))?.junction,
+            nth(runs, at(t + 3))?.junction,
+        ],
+    );
+    let (va, vb) = (ja[0].min(ja[1]), jb[0].min(jb[1]));
+    let mut moved = BTreeMap::new();
+    for j in ja {
+        moved.insert(j, pa);
+    }
+    for j in jb {
+        moved.insert(j, pb);
+    }
+    let Some(spokes) = extend(work, spokes, &moved)? else {
+        return Ok(None);
+    };
+    // The new edge on runs t and t+2's surfaces, from B to A.
+    let (ft, fo) = (nth(runs, t)?.face, nth(runs, at(t + 2))?.face);
+    let gap_edge = gap_edge(body, nth(runs, t)?)?;
+    let NewCurve::Pieces(pieces, _) = work.section(gap_edge, ft, fo, corners)? else {
+        return Ok(None);
+    };
+    let through = pieces.iter().find(|pc| {
+        [pa, pb].iter().all(|&p| {
+            pc.curve
+                .invert(p, None)
+                .is_ok_and(|i| i.foot().distance <= tol)
+        })
+    });
+    let Some(pc) = through else {
+        return Ok(None);
+    };
+    if pc.contact == Contact::Tangent {
+        return Err(DeleteUnsupported::TangentMeet { edge: gap_edge }.into());
+    }
+    let Some((curve, ivl)) = arc(&pc.curve, pb, pa, centroid)? else {
+        return Ok(None);
+    };
+    let mut survivor = BTreeMap::new();
+    for j in ja {
+        survivor.insert(j, va);
+    }
+    for j in jb {
+        survivor.insert(j, vb);
+    }
+    Ok(Some(Candidate {
+        survivor,
+        places: BTreeMap::from([(va, pa), (vb, pb)]),
+        spokes,
+        edge: Some((curve, ivl, [vb, va], t, at(t + 2))),
+    }))
+}
+
+/// The first gap edge of a run (named by causes about its face pair).
+fn gap_edge(body: &Brep, r: &Run) -> Result<EdgeId, LocalError> {
+    let b = *nth(&r.bounds, 0)?;
+    body.face(b.face)
+        .and_then(|f| f.record().loops.get(b.lp))
+        .and_then(|l| l.uses.get(b.pos))
+        .map(|u| u.edge)
+        .ok_or_else(|| LocalDefect::Boundary.into())
+}
+
+/// Edges' new curves and intervals, by edge.
+type Extended = BTreeMap<EdgeId, (Curve, Extent1d)>;
+
+/// The spokes' new intervals with their junctions moved, `None` when one would run
+/// backwards or shrink to a point.
+fn extend(
+    work: &mut Work<'_, '_>,
+    spokes: &[(EdgeId, Curve)],
+    moved: &BTreeMap<VertexId, Point3>,
+) -> Result<Option<Extended>, LocalError> {
+    let mut out = BTreeMap::new();
+    for (e, _) in spokes {
+        match work.edge(*e, None, moved) {
+            Ok(ci) => {
+                out.insert(*e, ci);
+            }
+            Err(LocalError::Refused(LocalRefusal::Replace(ReplaceRefusal::GapDoesNotClose {
+                ..
+            }))) => return Ok(None),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(Some(out))
+}
+
+/// The arc of `c` from `from` to `to` (either sense of `c`) whose middle is nearest `near`.
+fn arc(
+    c: &Curve,
+    from: Point3,
+    to: Point3,
+    near: Point3,
+) -> Result<Option<(Curve, Extent1d)>, LocalError> {
+    let mut best: Option<(f64, Curve, Extent1d)> = None;
+    for cand in [c.clone(), c.reversed()] {
+        let t0 = cand.invert(from, None)?.foot().at;
+        let mut t1 = cand.invert(to, None)?.foot().at;
+        if let Some(per) = cand.domain().period() {
+            while t1 <= t0 {
+                t1 += per;
+            }
+            while t1 > t0 + per {
+                t1 -= per;
+            }
+        }
+        if t1 <= t0 {
+            continue;
+        }
+        let Some(ivl) = Extent1d::new(t0, t1) else {
+            continue;
+        };
+        let d = cand.point(0.5 * (t0 + t1)).distance(near);
+        if best.as_ref().is_none_or(|(bd, ..)| d < *bd) {
+            best = Some((d, cand, ivl));
+        }
+    }
+    Ok(best.map(|(_, c, i)| (c, i)))
+}
+
+fn enclose(c: &Curve, a: f64, b: f64) -> Result<Extent3d, LocalError> {
+    let p = c.enclose_over(a, b);
+    Ok(Extent3d::from_intervals(span(p.x)?, span(p.y)?, span(p.z)?))
+}
+
+/// LO3's causes that name a face pair said as the deletion's own.
+fn lift(e: LocalError) -> LocalError {
+    match e {
+        LocalError::Unsupported(LocalCause::Replace(u)) => match u {
+            ReplaceUnsupported::TangentMeet { edge } => {
+                DeleteUnsupported::TangentMeet { edge }.into()
+            }
+            ReplaceUnsupported::NoClosedForm { edge } => {
+                DeleteUnsupported::NoClosedForm { edge }.into()
+            }
+            ReplaceUnsupported::NonManifold { edge } => {
+                DeleteUnsupported::NonManifold { edge }.into()
+            }
+            other => LocalError::Unsupported(LocalCause::Replace(other)),
+        },
+        other => other,
+    }
+}
+
+/// Builds the plan in one draft.
+fn apply(
+    body: &Brep,
+    gone: &BTreeSet<FaceId>,
+    plan: &Plan,
+    cx: &mut Cx<'_>,
+) -> Result<(Brep, scx_brep::Changes), LocalError> {
+    let mut draft = body.edit();
+    // New edges first, so the loops can use them.
+    let mut new_ids = Vec::new();
+    for (curve, interval, ends) in &plan.edges {
+        let ends = ends.map(|v| *plan.merges.get(&v).unwrap_or(&v));
+        let id = draft
+            .add_edge(EdgeGeom::new(
+                EdgeShape::Curve {
+                    curve: curve.clone(),
+                    interval: *interval,
+                },
+                ends,
+            ))
+            .map_err(LocalDefect::Full)?;
+        new_ids.push(id);
+    }
+    for (face, lps) in &plan.drops {
+        draft
+            .edit_face(*face, |r| {
+                for &lp in lps.iter().rev() {
+                    if lp < r.loops.len() {
+                        r.loops.remove(lp);
+                    }
+                }
+            })
+            .ok_or_else(|| absent((*face).into()))?;
+    }
+    let mut by_face: BTreeMap<FaceId, Vec<(usize, &LoopEdit)>> = BTreeMap::new();
+    for ((f, lp), ed) in &plan.edits {
+        by_face.entry(*f).or_default().push((*lp, ed));
+    }
+    for (face, eds) in &by_face {
+        draft
+            .edit_face(*face, |r| {
+                for (lp, ed) in eds {
+                    let Some(l) = r.loops.get_mut(*lp) else {
+                        continue;
+                    };
+                    let old = std::mem::take(&mut l.uses);
+                    for (pos, u) in old.into_iter().enumerate() {
+                        if Some(pos) == ed.first
+                            && let Some((idx, sense)) = ed.new
+                            && let Some(&e) = new_ids.get(idx)
+                        {
+                            l.uses
+                                .push(EdgeUse::new(e, sense, UseGeom::Point(Point2::ORIGIN)));
+                        }
+                        if !ed.out.contains(&pos) {
+                            l.uses.push(u);
+                        }
+                    }
+                }
+            })
+            .ok_or_else(|| absent((*face).into()))?;
+    }
+    for (e, (curve, interval)) in &plan.spokes {
+        let geom = draft.edge_mut(*e).ok_or_else(|| absent((*e).into()))?;
+        geom.shape = EdgeShape::Curve {
+            curve: curve.clone(),
+            interval: *interval,
+        };
+        geom.ends = geom.ends.map(|v| *plan.merges.get(&v).unwrap_or(&v));
+        geom.accuracy = None;
+    }
+    for (absorbed, survivor) in &plan.merges {
+        draft
+            .merge_vertex(*absorbed, *survivor)
+            .ok_or_else(|| absent((*absorbed).into()))?;
+    }
+    for (v, p) in &plan.points {
+        let rec = draft.vertex_mut(*v).ok_or_else(|| absent((*v).into()))?;
+        rec.point = *p;
+        rec.accuracy = None;
+    }
+    // The deleted faces, their edges and the vertices left on no edge.
+    let mut edges = BTreeSet::new();
+    for &g in gone {
+        let face = body.face(g).ok_or_else(|| absent(g.into()))?;
+        edges.extend(face.uses().map(|u| u.record().edge));
+    }
+    let mut vertices = BTreeSet::new();
+    for &e in &edges {
+        let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
+        for v in edge.ends() {
+            let alone = body
+                .vertex(v)
+                .is_some_and(|x| x.edges().all(|o| edges.contains(&o.id())));
+            if alone && !plan.merges.contains_key(&v) && !plan.points.contains_key(&v) {
+                vertices.insert(v);
+            }
+        }
+    }
+    for &g in gone {
+        draft.remove_face(g);
+    }
+    for &e in &edges {
+        draft.remove_edge(e);
+    }
+    for &v in &vertices {
+        draft.remove_vertex(v);
+    }
+    for &f in &plan.touched {
+        draft
+            .write_pcurves(f, cx.doc)
+            .map_err(LocalDefect::Pcurves)?;
+    }
+    let mut open: BTreeSet<EdgeId> = plan.spokes.keys().copied().collect();
+    open.extend(new_ids.iter().copied());
+    let protected: BTreeSet<EdgeId> = body
+        .edges()
+        .map(scx_brep::Edge::id)
+        .filter(|e| !open.contains(e) && !edges.contains(e))
+        .collect();
+    draft
+        .heal(&protected, cx.doc)
+        .map_err(LocalDefect::Absent)?;
+    draft
+        .finish(cx.doc)
+        .map_err(|u| LocalDefect::Finish(u.cause).into())
+}
+
+/// The `i`th item, a defect when it is not there.
+fn nth<T>(v: &[T], i: usize) -> Result<&T, LocalError> {
+    v.get(i).ok_or_else(|| LocalDefect::Boundary.into())
+}
