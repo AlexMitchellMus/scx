@@ -22,11 +22,15 @@
 //!   vertices, one fixed plane per face from its seed triangle, cavities by exact winding,
 //!   accepted by [`prove_fit`]; [`FacetedFaces`] the triangles behind each face.
 //! - Reconstruction (task ME6): [`reconstruct`], the first of extrusion, shoulder parts,
-//!   a solid of revolution and the faceted body recognised within a [`Fit`] (R14's order), with its [`Form`]
+//!   a solid of revolution, a mixed body and the faceted body recognised within a [`Fit`] (R14's order), with its [`Form`]
 //!   and the reasons the earlier forms were not, its proof, and each face's triangles.
 //! - Revolution recognition (task ME6q): [`revolution`], a closed mesh as the revolve of its
 //!   profile of lines and arcs (planes, cylinders, cones, spheres, tori), accepted by
 //!   [`prove_fit`]; [`reconstruct`] tries it after the shoulder parts.
+//! - Mixed bodies (task ME-mix): [`mixed`], a closed mesh cut along the rims of its planar
+//!   faces' holes into prisms and solids of revolution (a cone boss off its plate, a
+//!   spherical dimple out of its block), joined by Booleans and accepted by [`prove_fit`];
+//!   [`reconstruct`] tries it after the revolution, before the faceted body.
 //! - [`reduce`] (task ME7): endpoint collapses under boundary, crease, seam, fold and exact
 //!   crossing guards, towards a [`Target`]; with [`Report::Deviation`] a certified upper
 //!   bound on the Hausdorff distance to the input, else none (ruling J).
@@ -43,6 +47,7 @@ mod error;
 mod extrusion;
 mod faceted;
 mod mesh;
+mod mixed;
 mod parts;
 mod reconstruct;
 mod reduce;
@@ -60,6 +65,7 @@ pub use error::{Corner, MeshCause, MeshDefect, MeshError, MeshRefusal};
 pub use extrusion::{AXIS_KEY, Extruded, NotExtrusion, Recognised, extrusion};
 pub use faceted::{FaceSource, Faceted, FacetedFaces, faceted};
 pub use mesh::{TriMesh, TriangleId, VertexId};
+pub use mixed::{Assembly, Join, Mixed, MixedPiece, NotMixed, PieceForm, mixed};
 pub use parts::{Cut, MAX_ATTEMPTS, MAX_DEPTH, MAX_TRIANGLES, NotParts, Parted, Piece, parts};
 pub use reconstruct::{Form, Reconstructed, reconstruct};
 pub use reduce::{Reduced, Report, Target, reduce};

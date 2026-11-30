@@ -418,8 +418,8 @@ fn curves_ending_on_others_cut_them_at_any_turn() {
             let settings = Settings::new();
             let mut scratch = Scratch::new();
             let stop = Stop::new();
-            let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-            scx_check::contract(&r.done.body, &cx, scx_check::Contacts::Refused)
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            scx_check::contract(&r.done.body, &mut cx, scx_check::Contacts::Refused)
                 .unwrap_or_else(|e| panic!("{name} at {deg}: {e:?}"));
         }
     }

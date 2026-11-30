@@ -70,8 +70,8 @@ fn radial_contract(b: &Brep) -> Result<(), ContractError> {
     let settings = Settings::new();
     let stop = Stop::new();
     let mut scratch = Scratch::default();
-    let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    contract(b, &cx, Contacts::Radial).map(|_| ())
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    contract(b, &mut cx, Contacts::Radial).map(|_| ())
 }
 
 fn order_findings(f: &Findings) -> Vec<Finding> {

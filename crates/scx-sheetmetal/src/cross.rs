@@ -952,4 +952,28 @@ mod tests {
         let all = (a.len() * b.len()) as u64;
         assert!(tested < all / 8, "{tested} units against {all} pairs");
     }
+
+    /// Two unit circles a unit apart (each drawn as two half arcs) cross at `(1/2, +-sqrt 3 / 2)`,
+    /// twice and no more; each crossing's parameters reach that point on both.
+    #[test]
+    fn two_circles_cross_where_they_should() {
+        let circle = |c: Point2| {
+            let (e, w) = (c + Vec2::new(1.0, 0.0), c - Vec2::new(1.0, 0.0));
+            [(e, w), (w, e)].map(|(start, end)| Seg::Arc {
+                centre: c,
+                start,
+                end,
+                sense: scx_num::frame::Sense::Forward,
+            })
+        };
+        let (a, b) = (circle(Point2::new(0.0, 0.0)), circle(Point2::new(1.0, 0.0)));
+        let found = crossings(&a, &b, &mut Budget::new(1 << 20)).unwrap();
+        let h = 3.0_f64.sqrt() / 2.0;
+        assert_eq!(found.len(), 2, "{found:?}");
+        for want in [Point2::new(0.5, h), Point2::new(0.5, -h)] {
+            let c = found.iter().find(|c| c.at.distance(want) < 1e-12).unwrap();
+            assert!(a[c.ia].point_at(c.u).distance(want) < 1e-12, "{c:?}");
+            assert!(b[c.ib].point_at(c.v).distance(want) < 1e-12, "{c:?}");
+        }
+    }
 }

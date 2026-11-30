@@ -115,7 +115,7 @@ fn made_face(ask: BlendAsk) -> Made {
     let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
     let report = scx_check::check(&out, &mut cx, Scope::Import).unwrap();
     assert_eq!(report.class, Class::Solid, "{report:?}");
-    scx_check::contract(&out, &cx, Contacts::Refused).unwrap();
+    scx_check::contract(&out, &mut cx, Contacts::Refused).unwrap();
     assert_eq!(got.made.len(), 1);
     let face = out.face(got.made[0].face()).unwrap();
     let uv = face.uv_box().unwrap();
@@ -448,9 +448,9 @@ fn the_net_bodys_enclosure_holds_the_closed_form_and_the_definitions_is_refused(
     m.enclosure(CIRCLE * 10.0, 50.0);
 }
 
-/// The same body to a width of one: 20 000 cells over the net's 32 spans, about 20 s.
+/// The same body to a width of one: about 2 800 cells over the net's 32 spans, about 2 s
+/// in debug, since the patches and trims are each span's power form about the cell's middle.
 #[test]
-#[ignore = "about 20 s: the enclosure's cost on a 32-span rational net (80 PF-proc, Open)"]
 fn the_net_bodys_enclosure_is_tight_on_a_many_span_net() {
     let v0 = top_front(&block()).1;
     let (r0, r1) = (1.0, 2.0);

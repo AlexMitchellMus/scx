@@ -7,7 +7,7 @@ use scx_curve::{Curve, Curve2};
 use scx_num::interval::Ivl;
 use scx_num::ring::Ring;
 use scx_num::vector2d::Point2;
-use scx_nurbs::Approach;
+use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::Surface;
 
@@ -55,39 +55,65 @@ pub(crate) fn eval(s: &Surface, u: &Ser, v: &Ser, near: Point2) -> Result<P3, Pa
     Ok([p.x, p.y, p.z])
 }
 
-/// The `p + 1` basis functions of degree `p` on span `i` at `x` (Cox-de Boor, the knot
-/// differences taken as constants, so nothing divides by a series).
-fn basis(knots: &[f64], p: usize, i: usize, x: &Ser) -> Result<Vec<Ser>, PatchFail> {
+/// A polynomial in `d = x - m`: its coefficients, lowest first.
+type Poly = Vec<Ivl>;
+
+/// The `p + 1` basis functions of degree `p` on span `i` as polynomials in `d = x - m`
+/// (Cox-de Boor on polynomials, every knot difference a constant, so nothing divides by a
+/// polynomial): the span's own formula, exact up to rounding, continued past the span where
+/// `x` reaches past it.
+fn basis(knots: &[f64], p: usize, i: usize, m: f64) -> Result<Vec<Poly>, PatchFail> {
     let k = |j: usize| knots.get(j).copied().ok_or(PatchFail::Table);
-    let zero = Ser::lift(0.0);
-    let mut n = vec![zero; p + 1];
-    let mut left = vec![zero; p + 1];
-    let mut right = vec![zero; p + 1];
+    let below = |j: usize| (i + 1).checked_sub(j).ok_or(PatchFail::Table);
+    let zero = Ivl::from(0.0);
+    let mut n: Vec<Poly> = vec![vec![zero]; p + 1];
     if let Some(f) = n.first_mut() {
-        *f = Ser::lift(1.0);
+        *f = vec![Ivl::from(1.0)];
     }
+    // left[j] = x - U[i + 1 - j] = (m - U[i + 1 - j]) + d; right[j] = U[i + j] - x.
+    let (mut left, mut right) = (vec![zero; p + 1], vec![zero; p + 1]);
+    let mx = Ivl::from(m);
     for j in 1..=p {
-        let lo = k((i + 1).checked_sub(j).ok_or(PatchFail::Table)?)?;
-        let hi = k(i + j)?;
         if let (Some(l), Some(r)) = (left.get_mut(j), right.get_mut(j)) {
-            *l = *x - Ser::lift(lo);
-            *r = Ser::lift(hi) - *x;
+            *l = mx - Ivl::from(k(below(j)?)?);
+            *r = Ivl::from(k(i + j)?) - mx;
         }
-        let mut saved = zero;
+    }
+    // `q (a + s d)`, `s` = 1 for a left factor, -1 for a right one.
+    let lin = |q: &Poly, a: Ivl, s: f64| -> Poly {
+        let mut out = vec![zero; q.len() + 1];
+        for (e, &c) in q.iter().enumerate() {
+            if let Some(o) = out.get_mut(e) {
+                *o = *o + c * a;
+            }
+            if let Some(o) = out.get_mut(e + 1) {
+                *o = *o + c * Ivl::from(s);
+            }
+        }
+        out
+    };
+    for j in 1..=p {
+        let mut saved: Poly = vec![zero];
         for r in 0..j {
             // right[r + 1] + left[j - r] = U[i + r + 1] - U[i + 1 - j + r], free of x.
-            let a = k(i + r + 1)?;
-            let b = k((i + 1 + r).checked_sub(j).ok_or(PatchFail::Table)?)?;
-            let width = Ivl::from(a) - Ivl::from(b);
-            let inv = Ser::constant(Ivl::from(1.0) / width, crate::tseries::MAX);
-            let nr = n.get(r).copied().ok_or(PatchFail::Table)?;
-            let temp = nr * inv;
+            let width = Ivl::from(k(i + r + 1)?) - Ivl::from(k(below(j - r)?)?);
+            let inv = Ivl::from(1.0) / width;
+            let temp: Poly = n
+                .get(r)
+                .ok_or(PatchFail::Table)?
+                .iter()
+                .map(|&c| c * inv)
+                .collect();
             let rr = right.get(r + 1).copied().ok_or(PatchFail::Table)?;
             let lr = left.get(j - r).copied().ok_or(PatchFail::Table)?;
+            let a = lin(&temp, rr, -1.0);
+            let sum: Poly = (0..a.len().max(saved.len()))
+                .map(|e| a.get(e).copied().unwrap_or(zero) + saved.get(e).copied().unwrap_or(zero))
+                .collect();
             if let Some(slot) = n.get_mut(r) {
-                *slot = saved + rr * temp;
+                *slot = sum;
             }
-            saved = lr * temp;
+            saved = lin(&temp, lr, 1.0);
         }
         if let Some(slot) = n.get_mut(j) {
             *slot = saved;
@@ -96,7 +122,35 @@ fn basis(knots: &[f64], p: usize, i: usize, x: &Ser) -> Result<Vec<Ser>, PatchFa
     Ok(n)
 }
 
-/// A NURBS surface's point on the knot span holding `near` (`Above` at a knot).
+/// `Σ_k c[k] d^k` at the series `d`, by Horner.
+fn horner(c: &[Ivl], d: &Ser) -> Ser {
+    let mut acc = Ser::lift(0.0);
+    for (e, &x) in c.iter().enumerate().rev() {
+        acc = if e + 1 == c.len() {
+            Ser::constant(x, crate::tseries::MAX)
+        } else {
+            acc * *d + Ser::constant(x, crate::tseries::MAX)
+        };
+    }
+    acc
+}
+
+/// The least and greatest of `w`.
+fn bounds<'w>(w: impl IntoIterator<Item = &'w f64>) -> (f64, f64) {
+    w.into_iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &x| {
+            (a.min(x), b.max(x))
+        })
+}
+
+/// A NURBS surface's point on the knot span holding `near` (`Above` at a knot), in the
+/// span's power form about the middles `(mu, mv)` of `u`'s and `v`'s constant terms:
+/// `S = Σ c_kl (u - mu)^k (v - mv)^l` (homogeneous, then divided by the weight's). Over a
+/// box this is a centred form: each term's width is its coefficient's times the box's
+/// half-width to its power, where the basis form's interval Cox-de Boor holds every basis
+/// function's whole range at once and, rational, can hold a zero weight over a span. Where
+/// the box lies on the span, the weight's constant term is also met with the span's least
+/// and greatest weights (the basis is a partition of unity, non-negative there).
 fn nurbs(n: &NurbsSurface<3>, u: &Ser, v: &Ser, near: Point2) -> Result<P3, PatchFail> {
     let (ku, kv) = (n.knot_vector(ParamAxis::U), n.knot_vector(ParamAxis::V));
     let (p, q) = (ku.degree(), kv.degree());
@@ -106,35 +160,163 @@ fn nurbs(n: &NurbsSurface<3>, u: &Ser, v: &Ser, near: Point2) -> Result<P3, Patc
     let j = kv
         .span(near.y, Approach::Above)
         .map_err(|_| PatchFail::Table)?;
-    let nu = basis(ku.knots(), p, i, u)?;
-    let nv = basis(kv.knots(), q, j, v)?;
+    let (u0, v0) = (u.at(0, 0), v.at(0, 0));
+    let (mu, mv) = (u0.mid(), v0.mid());
+    if !(mu.is_finite() && mv.is_finite()) {
+        return Err(PatchFail::Table);
+    }
+    let nu = basis(ku.knots(), p, i, mu)?;
+    let nv = basis(kv.knots(), q, j, mv)?;
     let (i0, j0) = (
         i.checked_sub(p).ok_or(PatchFail::Table)?,
         j.checked_sub(q).ok_or(PatchFail::Table)?,
     );
-    let zero = Ser::lift(0.0);
-    let mut sum = [zero; 3];
-    let mut w = zero;
+    let zero = Ivl::from(0.0);
     let points = n.weighted_points().unwrap_or_else(|| n.points());
+    let weights = n.weights();
+    let comps = if weights.is_some() { 4 } else { 3 };
+    // c[comp][k][l], the homogeneous point's power coefficients.
+    let mut c = vec![vec![vec![zero; q + 1]; p + 1]; comps];
+    let mut local_w = Vec::new();
     for (a, bu) in nu.iter().enumerate() {
         for (b, bv) in nv.iter().enumerate() {
-            let basis = *bu * *bv;
             let pt = points.get(i0 + a, j0 + b).ok_or(PatchFail::Table)?;
-            for (s, &c) in sum.iter_mut().zip(pt) {
-                *s = *s + basis * Ser::lift(c);
-            }
-            if let Some(ws) = n.weights() {
-                let wt = ws.get(i0 + a, j0 + b).ok_or(PatchFail::Table)?;
-                w = w + basis * Ser::lift(*wt);
+            let wt = match weights {
+                Some(ws) => {
+                    let w = *ws.get(i0 + a, j0 + b).ok_or(PatchFail::Table)?;
+                    local_w.push(w);
+                    Some(w)
+                }
+                None => None,
+            };
+            for (k, &x) in bu.iter().enumerate() {
+                for (l, &y) in bv.iter().enumerate() {
+                    let xy = x * y;
+                    let vals = pt.iter().copied().chain(wt);
+                    for (cc, val) in c.iter_mut().zip(vals) {
+                        if let Some(slot) = cc.get_mut(k).and_then(|r| r.get_mut(l)) {
+                            *slot = *slot + xy * Ivl::from(val);
+                        }
+                    }
+                }
             }
         }
     }
-    if n.is_rational() {
-        let r = Ser::lift(1.0) / w;
-        Ok(sum.map(|s| s * r))
-    } else {
-        Ok(sum)
+    let du = *u - Ser::lift(mu);
+    let dv = *v - Ser::lift(mv);
+    let mut pv = vec![Ser::lift(1.0)];
+    for l in 1..=q {
+        let next = pv.get(l - 1).map_or(dv, |x| *x * dv);
+        pv.push(next);
     }
+    let comp = |cc: &Vec<Vec<Ivl>>| -> Ser {
+        let rows: Vec<Ser> = cc
+            .iter()
+            .map(|row| {
+                row.iter()
+                    .zip(&pv)
+                    .fold(Ser::lift(0.0), |acc, (&x, d)| acc + d.scale(x))
+            })
+            .collect();
+        // Σ_k du^k row_k, by Horner over the rows.
+        let mut acc = Ser::lift(0.0);
+        for (e, r) in rows.iter().enumerate().rev() {
+            acc = if e + 1 == rows.len() {
+                *r
+            } else {
+                acc * du + *r
+            };
+        }
+        acc
+    };
+    let mut out = [Ser::lift(0.0), Ser::lift(0.0), Ser::lift(0.0)];
+    for (o, cc) in out.iter_mut().zip(&c) {
+        *o = comp(cc);
+    }
+    let Some(cw) = c.get(3) else {
+        return Ok(out);
+    };
+    let mut w = comp(cw);
+    let on = |kv: &scx_nurbs::KnotVector, s: usize, x: Ivl| {
+        let k = kv.knots();
+        matches!((k.get(s), k.get(s + 1)), (Some(&a), Some(&b)) if a <= x.lo && x.hi <= b)
+    };
+    if on(ku, i, u0) && on(kv, j, v0) {
+        let (lo, hi) = bounds(&local_w);
+        if lo > 0.0 {
+            w = w.clip_constant(lo, hi);
+        }
+    }
+    let r = Ser::lift(1.0) / w;
+    Ok(out.map(|s| s * r))
+}
+
+/// A NURBS curve's Taylor coefficients up to degree `n` over a box `t` lying on one knot
+/// span (no knot strictly inside it), in the span's power form about the box's middle, as
+/// [`nurbs`]: `None` for a point, a box across a knot, or one not finite.
+fn curve_centred<const D: usize>(c: &NurbsCurve<D>, t: Ivl, n: usize) -> Option<Vec<[Ivl; D]>> {
+    let (lo, hi) = (t.lo, t.hi);
+    if !(lo < hi && lo.is_finite() && hi.is_finite()) || n > crate::tseries::MAX {
+        return None;
+    }
+    let kv = c.knot_vector();
+    let knots = kv.knots();
+    if knots.iter().any(|&k| lo < k && k < hi) {
+        return None;
+    }
+    let m = 0.5 * lo + 0.5 * hi;
+    let p = kv.degree();
+    let span = kv.span(m, Approach::Above).ok()?;
+    let nb = basis(knots, p, span, m).ok()?;
+    let first = span.checked_sub(p)?;
+    let points = c.weighted_points().unwrap_or_else(|| c.points());
+    let weights = c.weights();
+    let zero = Ivl::from(0.0);
+    let mut cs = vec![vec![zero; p + 1]; D + 1];
+    let mut local_w = Vec::new();
+    for (a, b) in nb.iter().enumerate() {
+        let pt = points.get(first + a)?;
+        let wt = match weights {
+            Some(ws) => {
+                let w = *ws.get(first + a)?;
+                local_w.push(w);
+                w
+            }
+            None => 0.0,
+        };
+        for (k, &x) in b.iter().enumerate() {
+            for (cc, val) in cs.iter_mut().zip(pt.iter().copied().chain([wt])) {
+                if let Some(slot) = cc.get_mut(k) {
+                    *slot = *slot + x * Ivl::from(val);
+                }
+            }
+        }
+    }
+    let d = Ser::var_t(t - Ivl::from(m), n);
+    let mut sers: Vec<Ser> = cs.iter().take(D).map(|cc| horner(cc, &d)).collect();
+    if weights.is_some() {
+        let mut w = horner(cs.get(D)?, &d);
+        let on = matches!((knots.get(span), knots.get(span + 1)), (Some(&a), Some(&b)) if a <= lo && hi <= b);
+        let (wl, wh) = bounds(&local_w);
+        if on && wl > 0.0 {
+            w = w.clip_constant(wl, wh);
+        }
+        // A weight that may vanish has no quotient here; the jet's own enclosure answers.
+        // (The constant term is the same at every degree, so the choice is too.)
+        let w0 = w.at(0, 0);
+        if !(w0.lo > 0.0 || w0.hi < 0.0) {
+            return None;
+        }
+        let r = Ser::lift(1.0) / w;
+        for x in &mut sers {
+            *x = *x * r;
+        }
+    }
+    Some(
+        (0..=n)
+            .map(|k| core::array::from_fn(|e| sers.get(e).map_or(Ivl::whole(), |x| x.at(k, 0))))
+            .collect(),
+    )
 }
 
 /// The degree up to which [`coeffs2`] and [`coeffs3`] read one jet of this order: at
@@ -170,8 +352,15 @@ fn take3<const D: usize>(c: &Curve, t: Ivl, n: usize) -> Vec<[Ivl; 3]> {
 }
 
 /// A 2-D curve's Taylor coefficients at `t` (a point, or a box for the remainder's), up to
-/// degree `n <= 9`: `[u, v]` per degree.
+/// degree `n <= 9`: `[u, v]` per degree. A NURBS curve over a box on one knot span takes the
+/// span's power form about the box's middle ([`curve_centred`]); its first `n + 1`
+/// coefficients are the same at every degree asked, as the jet's are.
 pub(crate) fn coeffs2(c: &Curve2, t: Ivl, n: usize) -> Vec<[Ivl; 2]> {
+    if let Curve2::Nurbs(nc) = c
+        && let Some(out) = curve_centred(nc, t, n)
+    {
+        return out;
+    }
     if n <= JET {
         take2::<JET>(c, t, n)
     } else {
@@ -181,6 +370,11 @@ pub(crate) fn coeffs2(c: &Curve2, t: Ivl, n: usize) -> Vec<[Ivl; 2]> {
 
 /// A 3-D curve's Taylor coefficients at `t`, as [`coeffs2`].
 pub(crate) fn coeffs3(c: &Curve, t: Ivl, n: usize) -> Vec<[Ivl; 3]> {
+    if let Curve::Nurbs(nc) = c
+        && let Some(out) = curve_centred(nc, t, n)
+    {
+        return out;
+    }
     if n <= JET {
         take3::<JET>(c, t, n)
     } else {
@@ -260,6 +454,95 @@ mod tests {
                     assert!(holds(c.at(0, 0), w[0], slack), "{s:?} {uv:?} point");
                     assert!(holds(c.at(1, 0), w[1], slack), "{s:?} {uv:?} su");
                     assert!(holds(c.at(0, 1), w[2], slack), "{s:?} {uv:?} sv");
+                }
+            }
+        }
+    }
+
+    /// Over a whole box on one knot span, a rational surface's series is finite and its
+    /// point and first partials hold the surface's own at every sampled point of the box.
+    #[test]
+    fn a_rational_patch_series_over_a_span_box_holds_every_sample() {
+        let s = surfaces().pop().unwrap();
+        let (bu, bv) = (Ivl::new(0.4, 1.0), Ivl::new(0.5, 1.0));
+        let u = Ser::var_t(bu, 3);
+        let v = Ser::var_s(bv, 3);
+        let p = eval(&s, &u, &v, Point2::new(0.7, 0.75)).unwrap();
+        for i in 0..=6 {
+            for j in 0..=6 {
+                let uv = Point2::new(0.4 + 0.1 * f64::from(i), 0.5 + f64::from(j) / 12.0);
+                let side = |k: i32| {
+                    if k == 6 {
+                        Approach::Below
+                    } else {
+                        Approach::Above
+                    }
+                };
+                let jt = s.jet::<1>(uv, [side(i), side(j)]);
+                let (q, su, sv) = (jt.point(), jt.get(1, 0).unwrap(), jt.get(0, 1).unwrap());
+                let want = [[q.x, su.x, sv.x], [q.y, su.y, sv.y], [q.z, su.z, sv.z]];
+                for (c, w) in p.iter().zip(want) {
+                    for (k, (a, b)) in [(0, 0), (1, 0), (0, 1)].into_iter().enumerate() {
+                        let x = c.at(a, b);
+                        assert!(x.lo.is_finite() && x.hi.is_finite(), "{x:?}");
+                        assert!(
+                            holds(x, w[k], 1e-12 * (1.0 + w[k].abs())),
+                            "{uv:?} {k} {x:?} {}",
+                            w[k]
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// A rational cubic trim of C0 Bezier pieces, weights 0.2 to 5, over a whole piece (where
+    /// interval Cox-de Boor holds a zero weight): finite Taylor coefficients holding the
+    /// curve's own derivatives over k! at every sample, and the same over a part of the piece.
+    #[test]
+    fn a_rational_trim_over_a_whole_piece_is_finite_and_holds_its_jets() {
+        let kv = KnotVector::new(
+            3,
+            vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0],
+        )
+        .unwrap();
+        let pts = vec![
+            [0.0, 0.0],
+            [1.0, 2.0],
+            [2.0, -1.0],
+            [3.0, 0.5],
+            [4.0, 3.0],
+            [5.0, -2.0],
+            [6.0, 0.0],
+        ];
+        let ws = vec![1.0, 5.0, 0.2, 1.0, 0.2, 5.0, 1.0];
+        let nc = NurbsCurve::new(kv, pts, Some(ws)).unwrap();
+        let c = Curve2::Nurbs(Arc::new(nc.clone()));
+        for (lo, hi) in [(1.0, 2.0), (1.25, 1.5), (0.0, 1.0)] {
+            let co = coeffs2(&c, Ivl::new(lo, hi), 4);
+            // A lower degree is the same arithmetic cut short: the same bits.
+            let bits = |r: &[Ivl; 2]| r.map(|x| (x.lo.to_bits(), x.hi.to_bits()));
+            let short = coeffs2(&c, Ivl::new(lo, hi), 2);
+            assert!(short.iter().zip(&co).all(|(a, b)| bits(a) == bits(b)));
+            for i in 0..=8 {
+                let t = lo + (hi - lo) * f64::from(i) / 8.0;
+                let side = if i == 8 {
+                    Approach::Below
+                } else {
+                    Approach::Above
+                };
+                let (q, d) = nc.jet::<4>(t, side).unwrap();
+                let mut fact = 1.0;
+                for (k, row) in co.iter().enumerate() {
+                    if k > 0 {
+                        fact *= k as f64;
+                    }
+                    let want = if k == 0 { q } else { d[k - 1] };
+                    for (x, w) in row.iter().zip(want) {
+                        assert!(x.lo.is_finite() && x.hi.is_finite(), "{lo} {hi} {k} {x:?}");
+                        let w = w / fact;
+                        assert!(holds(*x, w, 1e-9 * (1.0 + w.abs())), "{t} {k} {x:?} {w}");
+                    }
                 }
             }
         }

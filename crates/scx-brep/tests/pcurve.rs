@@ -960,3 +960,84 @@ fn a_stretch_moves_an_on_chart_pcurve_exactly() {
         assert!(worst <= 1e-12, "the moved rim misses by {worst}");
     }
 }
+
+/// FX3 (BO16's Open note): `exact_face_loops` refuses by name a first loop that runs
+/// clockwise in uv (a polygon wound the wrong way about the normal), where `exact_loops`
+/// writes it as given for importers; a clockwise inner loop and the same loop from the back
+/// are fine, and a loop written alone (`exact_loop`) is a hole or an outer loop as the
+/// caller places it.
+#[test]
+fn a_first_loop_wound_clockwise_is_refused() {
+    let f = Frame::new(
+        Point3::new(0.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let plane = Surface::Plane(Plane::new(f));
+    let (mut d, _) = solid();
+    let doc = doc();
+    let square = |d: &mut Draft, r: f64| -> Vec<(EdgeId, Sense)> {
+        let p = [(-r, -r), (r, -r), (r, r), (-r, r)].map(|(x, y)| Point3::new(x, y, 0.0));
+        let v: Vec<VertexId> = p.iter().map(|&q| vertex(d, q)).collect();
+        (0..4)
+            .map(|i| {
+                let (a, b) = (p[i], p[(i + 1) % 4]);
+                let c = Curve::Line(Line::new(a, b - a).unwrap());
+                (edge(d, c, span(0.0, 1.0), [v[i], v[(i + 1) % 4]]), FWD)
+            })
+            .collect()
+    };
+    let ccw = square(&mut d, 2.0);
+    let cw: Vec<(EdgeId, Sense)> = ccw
+        .iter()
+        .rev()
+        .map(|&(e, s)| (e, if s == FWD { REV } else { FWD }))
+        .collect();
+    assert!(
+        d.exact_face_loops(&plane, std::slice::from_ref(&ccw), &doc)
+            .is_ok()
+    );
+    let got = d
+        .exact_face_loops(&plane, std::slice::from_ref(&cw), &doc)
+        .unwrap_err();
+    // `exact_loops` writes it as given: an importer decides which way the face goes.
+    assert!(
+        d.exact_loops(&plane, std::slice::from_ref(&cw), &doc)
+            .is_ok()
+    );
+    assert_eq!(got, PcurveWriteError::Reversed { lp: 0 });
+    assert_eq!(
+        (got.kind(), got.name()),
+        (ErrorKind::Refused, "pcurve_loop_reversed")
+    );
+    // The same polygon reads counter-clockwise from the back: the surface's sense.
+    let back = Surface::Plane(Plane::new(
+        Frame::new(
+            Point3::new(0.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, -1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap(),
+    ));
+    assert!(
+        d.exact_face_loops(&back, std::slice::from_ref(&cw), &doc)
+            .is_ok()
+    );
+    // An inner loop is clockwise; a lone loop is written as it is.
+    let inner = square(&mut d, 1.0);
+    let hole: Vec<(EdgeId, Sense)> = inner
+        .iter()
+        .rev()
+        .map(|&(e, s)| (e, if s == FWD { REV } else { FWD }))
+        .collect();
+    assert!(
+        d.exact_face_loops(&plane, &[ccw, hole.clone()], &doc)
+            .is_ok()
+    );
+    assert!(d.exact_loop(&plane, &hole, &doc).is_ok());
+    assert_eq!(
+        d.exact_face_loops(&plane, &[hole], &doc).unwrap_err(),
+        PcurveWriteError::Reversed { lp: 0 }
+    );
+}
