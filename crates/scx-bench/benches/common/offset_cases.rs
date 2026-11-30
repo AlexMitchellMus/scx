@@ -22,7 +22,7 @@ use solidcore_ops as ops;
 use super::blend_cases::{Pc, arc, blk, cyl, ellipse, ln, perr, poly, prism, rounded, xz_prism};
 use super::shell_cases::{
     Base, ball_tipped_cone, deep_name, pin_base, pin_fixes, pin_measure, rev, scx_base, solid,
-    spheroid,
+    spheroid, spheroid_profile,
 };
 use super::{Cx, Document, NoTrace, Op, Scratch, Settings, Stop, mm};
 
@@ -39,8 +39,6 @@ pub enum Lookup {
     Case(Offset),
     No(&'static str),
 }
-
-const NURBS_BALL: &str = "a ball that is one closed NURBS face with pole rows: the recipe layer builds a NURBS sheet but no closed solid from one face";
 
 fn round(base: Base, d: f64) -> Lookup {
     Lookup::Case(Offset {
@@ -221,19 +219,33 @@ fn rounded_hemisphere() -> Base {
     ])
 }
 
+/// The cube from (-10, -10, -10) to (10, 10, 10) with the oblate spheroid (6, 6, 3) as a closed
+/// cavity at its middle.
 fn cube_with_cavity() -> Base {
-    solid(blk([-10.0; 3], [20.0; 3])).cut_with(Op::Difference, spheroid(6.0, 3.0))
+    Base::Hollowed {
+        at: [-10.0; 3],
+        size: [20.0; 3],
+        cavity: spheroid_profile(6.0, 3.0),
+    }
+}
+
+/// The regular tetrahedron with corners (3, 3, 3), (3, -3, -3), (-3, 3, -3) and (-3, -3, 3),
+/// each face's ring counter-clockwise seen from outside.
+fn tetrahedron() -> Base {
+    Base::Poly {
+        corners: vec![
+            [3.0, 3.0, 3.0],
+            [3.0, -3.0, -3.0],
+            [-3.0, 3.0, -3.0],
+            [-3.0, -3.0, 3.0],
+        ],
+        rings: vec![vec![0, 1, 2], vec![0, 3, 1], vec![0, 2, 3], vec![1, 3, 2]],
+    }
 }
 
 fn drilled(r: f64, half: f64, h: f64) -> Base {
     solid(blk([-half, -half, 0.0], [2.0 * half, 2.0 * half, h]))
         .with_cut(Op::Difference, cyl([0.0, 0.0, -1.0], r, h + 2.0))
-}
-
-impl Base {
-    fn cut_with(self, op: Op, tool: Base) -> Self {
-        Base::Tooled(Box::new(self), op, Box::new(tool))
-    }
 }
 
 pub fn lookup(id: &str) -> Option<Lookup> {
@@ -359,7 +371,7 @@ fn offset_lookup(id: &str) -> Lookup {
             ]),
             1.0,
         ),
-        "nurbs-ball-grown" => Lookup::No(NURBS_BALL),
+        "nurbs-ball-grown" => round(Base::NurbsBall(5.0), 2.0),
         "oblate-spheroid-grown" => round(spheroid(6.0, 3.0), 1.0),
         "plate-with-a-square-hole-grown" => round(
             solid(blk([0.0; 3], [10.0, 10.0, 2.0]))
@@ -397,7 +409,7 @@ fn offset_lookup(id: &str) -> Lookup {
             1.0,
         ),
         "star-prism-grown" => round(prism_base(star_outline(), 2.0), 0.5),
-        "tetrahedron-grown" => Lookup::No(super::blend_cases::POLYHEDRON),
+        "tetrahedron-grown" => round(tetrahedron(), 1.0),
         "torus-grown-past-its-hole" => round(Base::Torus(4.0, 2.0), 3.0),
         "torus-grown-to-its-hole" => round(Base::Torus(4.0, 2.0), 2.0),
         "torus-shrunk" => extend(Base::Torus(10.0, 3.0), -1.5),
