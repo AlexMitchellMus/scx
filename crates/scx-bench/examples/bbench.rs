@@ -1130,7 +1130,12 @@ mod tests {
         let rows = parse_manifest(MANIFEST).unwrap();
         let mut n = 0;
         for row in rows.iter().filter(|r| group(&r.id) == "offset") {
-            assert!(row.volume.is_some() && row.area.is_some(), "{}", row.id);
+            // the one unsettled row has no truth and is counted, not graded
+            assert!(
+                (row.volume.is_some() && row.area.is_some()) || !row.settled,
+                "{}",
+                row.id
+            );
             match offset_cases::lookup(&row.id) {
                 Some(offset_cases::Lookup::No(why)) => assert_ne!(why, "no recipe", "{}", row.id),
                 Some(offset_cases::Lookup::Case(_)) => {}
