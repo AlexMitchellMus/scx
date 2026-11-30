@@ -8288,10 +8288,13 @@ by revolve` (its extrusion is built now; a revolve is the next missing construct
 **Gate.** The two `failed` lines are scx defects that were hidden behind `unsupported`; the count file records
 them as the new floor (rank 3 -> 1 on those two rows, an advance in what is measured, not a regression of a call
 that built). They join PR1b's list (typed `Defect`/`loose_span` and `build` on chained sweep results). No `differs`.
-`sweeps/4305#6` stays on `HANGS`; scx-boolean untouched. No new hang: the new chains run in 0.1 s all told.
+`sweeps/4305#6` was on `HANGS` when this was built; PR1e since made it refuse `exhausted`, and `HANGS` is empty. scx-boolean untouched. No new hang: the new chains run in 0.1 s all told.
 
 **Time (release, a shared 20-core build host, one `--light` run each, noisy).** before 39.2, 46.3, 50.4 s; after 52.0,
 48.2 s. The 30 s `crashes/2357#270` call is the critical path; the chains add about 0.2 s.
+
+**On the PR1b base (main 9aa18206, no hangs).** Re-blessed on top of it: the 21 calls land as above, the other 342 rows
+are unchanged. The replay ran 56.2 s and 47.6 s (two runs, shared host, the second after the bless).
 
 **Decisions (JUDGED, for review).**
 - *Recompute the chain per call, no cache.* For: calls run in parallel in any order, a cache needs locking and
