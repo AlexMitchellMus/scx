@@ -13173,3 +13173,118 @@ scx refuses the trough as `Unsupported/Sheet/NotPlane` (thicken takes a one-plan
 **Proposed rulings.** (1) A revolved ellipse is the procedural revolution of its exact NURBS arc, not a new spheroid surface kind. For: no new kind to teach every consumer (offset, mass, STEP, tessellation already read procedural revolutions); exact; one path for spheroid and general. Against: a quadric spheroid would let offset and intersection use closed forms. Adversarial check: the closed-form volume and area tests pass at 1e-8, so exactness is not lost; a spheroid kind can be added later behind the same `revolve` entry without changing callers. (2) Parallels' pcurves are `AngleLine2`, not lines: `u` of a procedural revolution is the rational arc parameter, so a straight line in `u` over the edge's angle parameter is off the edge between the quarter points (the first attempt, a line `u = theta / 2 pi`, passed whole turns by luck of sampling at quarters and failed from a partial turn).
 
 Open: `scx-offset` shell of a procedural revolution (CO11); thicken of a curved or multi-face sheet; general (non iso-line) trims for `nurbs_sheet`; `revolve` of a spindle torus; no quadric spheroid kind.
+
+## 91. CO11 as built (11-30)
+
+`scx_offset::thicken` now builds sheets of any number of plane and analytic curved faces (plane, cylinder, cone, sphere, torus), joined along their interior edges, and closes the rim with side faces. Before, it took one plane face only (`Sheet/Faces`, `Sheet/NotPlane`). `one_plane` stays for `shell`.
+
+**How it works** (`crates/scx-offset/src/thicken.rs`).
+1. *Up side.* Each face gets a sign σ so that the up side U = σ·n agrees across every two-fin edge. A breadth-first walk over the edges turns a face whenever its fin has the same sense as its neighbour's. A contradiction is `SheetWhy::NotOrientable`; more than one connected piece is `SheetWhy::Pieces`. `Out` is the natural normal of the lowest face (by id), with the others turned to agree with it; `Toward(p)` picks whichever up side faces p.
+2. *Edges.* Each edge is one of four kinds:
+   - collapsed;
+   - rim (one fin; line or circle);
+   - smooth (a seam, or the two normals agree at three samples within 1e-8);
+   - crease (they disagree at all three samples).
+   An edge whose samples disagree with each other is `SheetWhy::Crease`.
+3. *Layers.*
+   - Each face is offset by `offset_over(S, h·σ)`. A face that collapses (a radius passes zero) is `Faces/Face`.
+   - Smooth vertices move to v + hU.
+   - Rim and smooth edges take `certified_image`, the same certified offset image the sheets path uses.
+   - A crease between two plane faces is the line where the two offset planes meet. Its end vertex is that line met with the wall plane at a rim corner, or with a third face's offset plane, and it is checked on every face around it.
+   - The parameter intervals of re-fitted edges come from `closest`. An interval that does not increase is `TopologyChanges`.
+4. *Walls.*
+   - Rim edges are travelled in loops and cut into runs wherever the wall surface changes. Consecutive coplanar walls merge into one face across a crease.
+   - A line edge sweeps a plane.
+   - A circle edge sweeps:
+     - a plane, when U is radial;
+     - a cylinder, when U is axial;
+     - otherwise a cone with half-angle atan(β/α), both signs tried, since a reversed cone also runs its height the other way. The first candidate that holds the edge and p + U, with its normal outward, is kept.
+   - A whole loop on one plane closes with two loops (`Ends::Ring`). A periodic wall takes one up edge (`Ends::Seam`). Any other run takes up edges at both ends.
+5. *Both.* Builds as the two half-thickness layers. The `lo` layer is written over the sheet's own records (pcurves included).
+6. *Closed sheet* (no rim; a whole sphere skin). Gives a material shell plus a cavity, with the inner layer facing the void.
+7. The solid offset's `gate()` runs on the result unless the sheet was a single plane face (that path is unchanged).
+
+**Error variants.** New `SheetWhy` variants:
+- `Pieces{count}`, which replaces `Faces{count}` for disjoint sheets;
+- `NotOrientable{edge}`;
+- `Crease{edge}`;
+- `Corner{vertex}`;
+- `Wall{edge}`.
+
+**Sources.**
+- The pin's thicken: SMLib `shell_brep_full` of the open sheet, with ruled side walls along the open edges and the symmetric case moved back by half via `offset_brep_full`. The pin's bench tries both signs and picks the side by the inside point. Used as a reference and for lessons.
+- Public Parasolid and ACIS documentation on sheet thickening: side faces swept along the surface normal at the boundary, and the thicken direction given per sheet. Described here in general terms; nothing copied.
+- Patrikalakis-Maekawa (offsets of analytic surfaces stay in their own class; normal sweeps of lines and circles).
+- This crate's own `join` (`gate`) and `sheets::certified_image`.
+
+**Proposed rulings.**
+1. **Side walls are normal sweeps in closed form (plane, cylinder, cone), not ruled surfaces between the two layers' boundary edges.**
+   - For: for a line or circle rim edge on an analytic face, the normal sweep is exactly the ruled surface between the edge and its offset image, so nothing is lost. It is exact, cheap, and closed form for every downstream consumer (mass, intersection, tessellation).
+   - Against: a NURBS rim edge (the parabolic trough) has no closed-form wall, and a ruled surface would cover it.
+   - Adversarial check: the half-pipe, tube, frustum and cap volumes match closed forms at 1e-9 relative. The trough refuses as `Sheet/Edge` rather than building something wrong.
+2. **A crease between two plane faces is joined in closed form (the meeting line of the two offset planes), not through scx-local's replace machinery.**
+   - For: replace needs a two-fin solid and a pre-image, neither of which a sheet has. The plane-plane meet is exact, and its vertices are checked against every face around them.
+   - Against: it duplicates part of the solid join, and curved creases are not covered.
+   - Adversarial check: the angle bracket, V bracket and open box (with corners where three faces meet) match closed-form volumes. A crease between curved faces refuses with a typed cause and is never approximated.
+3. **`Out` on a multi-face sheet is the lowest face's natural normal, with the other faces turned to agree.**
+   - For: deterministic and typed. A single face keeps its old meaning.
+   - Against: the result depends on face numbering, so users of multi-face sheets should use `Toward`.
+   - Adversarial check: the bench recipes for bent-flange, bent-flange-past-its-bend and the three cups used `Out`/`In`, which picked a side by accident (bent-flange was 6.6% off by volume). They now use `Toward` their manifest inside points. The pin side reads the side only for `Both`, so the pin is unaffected.
+4. **Disjoint sheets are refused as `Pieces`, not thickened piece by piece.**
+   - For: one thicken gives one body with one up side.
+   - Against: a caller could expect each piece to be done.
+   - Check: the test with two plates now asserts `Pieces{count: 2}` (it asserted `Faces{count: 2}`, which the new path no longer means).
+5. **A collapsing face is refused, not trimmed.**
+   - For: correct topology after a collapse needs a different face set, which is out of scope here.
+   - Against: the pin builds some of these.
+   - Check: the five past-the-bend and too-small cases refuse with `Faces/Face`, and no wrong volume comes out.
+6. **Walls on one plane merge across a crease**, so an open box's rim is four faces, not eight.
+
+**Tests.** `crates/scx-offset/tests/offset_thicken.rs` (new, 10 tests, all against closed forms):
+- half-pipe In 2, Out 1 and Both 1/1 (80π, 55π, 100π);
+- tube (110π);
+- cone frustum;
+- sphere skin (4/3π·91, with cavity);
+- hemisphere Both (2/3π·152), and In 5 refused as `Faces`;
+- spherical cap;
+- half torus (Pappus);
+- angle bracket (152 and 168);
+- V bracket (160 + 8√3);
+- bent flange Toward the inside of the bend (160 + 10π), and past its bend refused as `Faces`;
+- open box (424 and 584).
+
+One test changed on purpose: `offset_shell.rs`, two disjoint plates, now `SheetWhy::Pieces { count: 2 }` (was `Faces`); it still proves the refusal. No test was removed.
+
+**Work on existing paths.** Measured with a throwaway release timer, 2000 runs, then deleted. Counted work is one per record written.
+
+| case | work before | work after | time before | time after |
+|---|---|---|---|---|
+| rectangle (single plane) | 19 | 19 | 20.2 µs | 21.7 µs |
+| plate with holes (single plane) | 35 | 35 | 72.3 µs | 67.2 µs |
+
+The times are within noise. The new path adds analytic queries only:
+- one inverse and normal per (vertex, face);
+- four normals per rim line edge;
+- for circle edges, five normals plus up to about eight inverses per wall candidate.
+
+**bbench** (release; scx built / refused / wrong; the before column is at 6e0bc6b4, the after column includes main b17a4050):
+
+| group | before | after | pin after |
+|---|---|---|---|
+| thicken, 24 cases | 2 / 21 / 0, 1 no recipe | 16 / 8 / 0 | 17 / 6 / 1 |
+| shell, 51 cases | 17 / 34 / 0 | 17 / 34 / 0 | 38 / 10 / 3 |
+
+Remaining thicken refusals:
+- angle-bracket-rounded and open-box-outward-rounded: `Join` (round joins);
+- bent-flange-past-its-bend, cup-past-its-bend, narrow-cup, pan and hemisphere-to-its-center: `Faces/Face` collapse;
+- parabolic-trough: `Sheet/Edge`, a NURBS rim edge (was `Sheet/NotPlane`).
+
+The two spheroid shell cases stay refused as `Unsupported/Kind`. That is the solid shell path; CO11 does not touch it.
+
+**Open:**
+- creases between curved faces (needs a surface-surface intersection join);
+- `Join::Round` on sheets;
+- collapses that change topology;
+- NURBS rim edges (ruled walls);
+- more than one rim loop through one vertex;
+- shell of a procedural revolution.
