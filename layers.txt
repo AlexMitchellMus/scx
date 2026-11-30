@@ -35,6 +35,7 @@ scx-frames
 # Step 11 helpers (research 86 §8), in the plan's order.
 scx-fates
 scx-import-sc
+scx-features
 scx-weld
 scx-cadir
 

@@ -1,0 +1,181 @@
+// Written for solidcorex. Apache-2.0.
+//! The rounded join (research 80 §6f, row `OF4`): [`Join::Round`](crate::Join::Round).
+//!
+//! Outward by `d`, a solid's rounded offset is the set of points within `d` of it: the body
+//! with a slab on each face, a tube about each edge and a ball about each vertex. Inward by
+//! `d`, it is the erosion: the points at least `d` inside, the body less those pieces.
+//!
+//! **Pieces only at gaps.** Across an edge, the two faces' offsets either overlap or part:
+//!
+//! - where they overlap (a concave edge outward, a convex edge inward), the result near the
+//!   edge is the extended join: the offsets meet on a line or curve, the tube adds nothing
+//!   (outward, a concave edge's tube lies within its two slabs) or removes nothing more
+//!   (inward, a convex edge's).
+//! - where they part (a convex edge outward, a concave edge inward), the gap is filled by the
+//!   tube: the points at distance `d` from the edge, between the two offsets. A ball of
+//!   radius `d` touching both offsets has its centre at distance 0 from both faces, so on
+//!   the old edge, so this is exactly the rolling-ball round of radius `d` of the extended
+//!   join's edge: a cylinder about a line, a torus about a circle. Outward it takes material
+//!   away (the extended corner beyond the tube), inward it adds material back (the corner
+//!   the extended join cut that is more than `d` from the old edge).
+//! - where three rounded edges meet at a vertex, the ball about the vertex: the rolling
+//!   ball's corner, a sphere centred on the old vertex.
+//!
+//! So the join is built in three steps: [`extend`] (the extended join, ungated), the
+//! rolling ball of `scx_blend` on the edges where the offsets part (radius `|d|`, the
+//! circular section), and the executive's gate on the result (no two faces passing through
+//! each other: tubes of edges far apart that collide are `TopologyChanges`).
+//!
+//! **A subset of faces** (§6f): only an edge between two asked faces can part; an edge
+//! between an asked face and an unasked one is closed by extending the unasked face, which
+//! the extended join already does, and a tube ends on the unasked face (the blend's end on
+//! its end face). A ball comes only where three rounded edges meet, so only where every face
+//! is asked.
+//!
+//! **Not built** (typed): faces moved by different distances across an edge whose offsets
+//! part ([`JoinWhy::Unequal`]: no one ball rounds it); an edge whose convexity is not proved
+//! or not the same along it ([`JoinWhy::Convexity`]); every shape the extended join refuses,
+//! as it refuses it (a change of topology, a tangent meet); every corner or overflow the
+//! blend refuses ([`OffsetError::Round`], naming the blend row that builds it).
+
+use std::collections::BTreeMap;
+
+use scx_blend::{BlendAsk, Size};
+use scx_bodyq::{Convexity, convex_at, convex_mid};
+use scx_brep::op::{Cx, Done, Report};
+use scx_brep::{Brep, EdgeId, FaceId};
+use scx_num::units::Length;
+use scx_surface::blend::Section;
+
+use crate::error::{JoinWhy, OffsetError, OffsetUnsupported};
+use crate::join::{Offset, extend, gate};
+
+/// The angle (radians) below which two faces across an edge are tangent and their offsets
+/// do not part. A gap left unrounded below it is at most `d (1 / cos(a / 2) - 1)`, about
+/// `1.3e-9 d`.
+const SMOOTH: f64 = 1e-4;
+
+/// `body` with `asks` offset and joined by [`Join::Round`](crate::Join::Round) (module docs).
+/// The work is the extended join's plus the blend's.
+pub(crate) fn round(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    cx: &mut Cx<'_>,
+) -> Result<Done<Offset>, OffsetError> {
+    let ext = extend(body, asks, cx)?;
+    let tubes = gaps(body, asks)?;
+    if tubes.is_empty() {
+        gate(&ext.body, cx)?;
+        return Ok(ext);
+    }
+    // The extended join keeps the topology (a change of it is refused above), so the old
+    // edge ids name the extended body's edges.
+    if let Some(&(e, _)) = tubes.iter().find(|(e, _)| ext.body.edge(*e).is_none()) {
+        let faces = fins(body, e).map_or_else(Vec::new, |[a, b]| vec![a, b]);
+        return Err(OffsetError::Unsupported(
+            OffsetUnsupported::TopologyChanges { faces },
+        ));
+    }
+    // One ask per radius, in the order of the radii's bits (all are positive), edges in id
+    // order.
+    let mut by: BTreeMap<u64, Vec<EdgeId>> = BTreeMap::new();
+    for &(e, r) in &tubes {
+        by.entry(r.to_bits()).or_default().push(e);
+    }
+    let blend_asks: Vec<BlendAsk> = by
+        .into_iter()
+        .map(|(bits, edges)| BlendAsk {
+            edges,
+            size: Size::Radius(Length::from_mm(f64::from_bits(bits))),
+            section: Section::Circle,
+        })
+        .collect();
+    let blended = scx_blend::blend(&ext.body, &blend_asks, cx).map_err(OffsetError::Round)?;
+    let done = blended.done;
+    gate(&done.body, cx)?;
+    let work = ext.report.work.saturating_add(done.report.work);
+    let changes = ext.changes.then(done.changes, &done.body, |o| o);
+    Ok(Done::new(done.body, changes, Report::empty(work)))
+}
+
+/// The two faces of `e`, when it has two fins.
+fn fins(body: &Brep, e: EdgeId) -> Option<[FaceId; 2]> {
+    let edge = body.edge(e)?;
+    let mut it = edge.fins().map(|f| f.face);
+    let (a, b) = (it.next()?, it.next()?);
+    if it.next().is_some() {
+        return None;
+    }
+    Some([a, b])
+}
+
+/// The edges of `body` whose offsets part, each with its tube's radius, in id order.
+fn gaps(body: &Brep, asks: &[(FaceId, Length)]) -> Result<Vec<(EdgeId, f64)>, OffsetError> {
+    let dist: BTreeMap<FaceId, f64> = asks.iter().map(|&(f, d)| (f, d.mm())).collect();
+    let join = |edge, why| {
+        OffsetError::Unsupported(OffsetUnsupported::Join {
+            edge: Some(edge),
+            why,
+        })
+    };
+    let mut out = Vec::new();
+    for edge in body.edges() {
+        let e = edge.id();
+        let Some([fa, fb]) = fins(body, e) else {
+            continue;
+        };
+        // A seam: one face both sides, it continues itself.
+        if fa == fb {
+            continue;
+        }
+        let (Some(&da), Some(&db)) = (dist.get(&fa), dist.get(&fb)) else {
+            continue;
+        };
+        if da == 0.0 && db == 0.0 {
+            continue;
+        }
+        let bend = convexity(body, e).ok_or_else(|| join(e, JoinWhy::Convexity))?;
+        let parts = |d: f64| match bend {
+            Bend::Tangent => false,
+            Bend::Convex => d > 0.0,
+            Bend::Concave => d < 0.0,
+        };
+        if !(parts(da) || parts(db)) {
+            continue;
+        }
+        if da.to_bits() != db.to_bits() {
+            return Err(join(e, JoinWhy::Unequal));
+        }
+        out.push((e, da.abs()));
+    }
+    Ok(out)
+}
+
+/// An edge's convexity, proved and the same along it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Bend {
+    Convex,
+    Concave,
+    Tangent,
+}
+
+/// `e`'s convexity read at its middle and at each distinct end, `None` where one reading is
+/// not proved or two disagree.
+fn convexity(body: &Brep, e: EdgeId) -> Option<Bend> {
+    let read = |c: Convexity| match c {
+        Convexity::Convex => Some(Bend::Convex),
+        Convexity::Concave => Some(Bend::Concave),
+        Convexity::Tangent => Some(Bend::Tangent),
+        _ => None,
+    };
+    let mid = read(convex_mid(body, e, SMOOTH).ok()?)?;
+    let ends = body.edge(e)?.ends();
+    if ends[0] != ends[1] {
+        for v in ends {
+            if read(convex_at(body, e, v, SMOOTH).ok()?)? != mid {
+                return None;
+            }
+        }
+    }
+    Some(mid)
+}

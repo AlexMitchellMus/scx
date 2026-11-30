@@ -41,7 +41,8 @@ use scx_brep::{
 use scx_num::units::Length;
 
 use crate::error::{
-    OffsetDefect, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported, ShellWhy,
+    JoinWhy, OffsetDefect, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported,
+    ShellWhy,
 };
 use crate::join::{Join, Offset, gate, offset_faces};
 
@@ -110,7 +111,8 @@ fn pair(body: &Brep) -> Result<Pair, OffsetError> {
 /// - [`OffsetError::WallTooThin`] when the wall does not fit, with the room it has;
 ///   [`OffsetError::NoSolid`] when the cavity of a body that is not convex vanishes (the
 ///   room is not measured there);
-/// - [`OffsetError::Unsupported`]: [`ShellWhy`], and every refusal of [`offset_faces`]
+/// - [`OffsetError::Unsupported`]: [`ShellWhy`], [`Join::Round`] (not built for a shell),
+///   and every refusal of [`offset_faces`]
 ///   (`TopologyChanges` among them, also for a cavity that reaches the outside);
 /// - [`OffsetError::Exhausted`], [`OffsetError::Stopped`], [`OffsetError::Local`],
 ///   [`OffsetError::Defect`].
@@ -127,6 +129,13 @@ pub fn shell(
     }
     if body.resolution() != cx.doc.resolution() {
         return Err(OffsetError::OtherDocument);
+    }
+    // The wall is copied in with the body's topology; a rounded wall adds faces (OF4 Open).
+    if join == Join::Round {
+        return Err(OffsetError::Unsupported(OffsetUnsupported::Join {
+            edge: None,
+            why: JoinWhy::Round,
+        }));
     }
     let pair = pair(body)?;
     let mut opened: BTreeSet<FaceId> = BTreeSet::new();
