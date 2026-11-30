@@ -3300,3 +3300,66 @@ No test was removed or weakened.
 - `Join::Round` (OF4).
 - A narrower result gate.
 - Non-analytic faces, as `offset_faces` refuses them.
+
+## BL10 as built (11-30)
+
+**Landed (a sub-step: the AtSmooth cap of a plane round along a line).** A constant circular round on a line edge between two planes that ends at a smooth vertex (the chain stops there, but the edge runs on smoothly into an edge that is not blended) now builds. It ends on a plane cap through the vertex, square to the edge. `RunsOut`, and AtSmooth ends of any other kind, stay `CornerRoute::Unsupported { row: "BL10" }` (Open below).
+
+- `corner::classify`: `End(AtSmooth)` is `Built` when the vertex has one blended edge, the round is a ball radius between planes along a line (`ball_round`, `plane_round`), and `corner::cap` finds the cap. Otherwise it is `Unsupported { row: "BL10" }`, as before.
+- `corner::cap(&Brep, &Plan, v, e) -> Option<Cap>` (crate-private) reads the cap off the body. It has the vertex, the cap plane, the two spokes, and the cap's sides. Each spoke runs from a rail's foot at the vertex's spine parameter to the vertex. It is one of two kinds:
+  - **lean-away:** the support's next edge at `v` leans away from the round, so the spoke is a new line on the support;
+  - **split:** the next edge is a line through the foot, longer than the setback, so it is split at the foot and the spoke goes on its other face.
+  Anything else returns `None` and the route stays BL10. That covers an edge leaning over the round (a held cap, the pin's #15437), and one that runs through the foot but is no line or ends short.
+- geom: `FaceEnd::Capped { vertex, rib }`, the rib being `round_section(t_v)`. Both rails are cut to end exactly at `t_v`. A rail that leaves its face before `t_v` is the new `GeomError::CapShort { edge, face }`, `Unsupported` (it is the overflow's, BL16).
+- insert: `Insert::add_cap` writes the spokes (splitting the next edge with `reend` for a split spoke), closes each host face's loop gap, and adds the cap face on the cap plane. Its loop is rib, spoke, spoke, turned counter-clockwise by signed area. Its lineage is `Origin::Vertex(v)`. The vertex is kept, and the edge that runs on keeps it.
+- overflow: an `Overflow::Leaves` whose window lies past a capped vertex's spine parameter is cut off by the cap, and is no longer an overflow (`past_cap`). Before this, a rail that ran past the cap point on the far piece of a split face read as an overflow.
+
+**The cap shape (decision).** A plane through the smooth vertex, square to the edge; the rib is the round's section there.
+
+- *For:* it is exact (the round's section on a plane square to a line spine is its circular arc), and it needs no intersection. It leaves the edge that runs on, and its vertex, untouched. The removed volume is a closed form: the spandrel's area times the capped length. It is the cap the pin builds for this case (`end_at_smooth_vertex`, #2656), and it is the end condition the blend literature calls a cap. Vida, Martin and Várady's survey of parametric blending (CAD 26(5), 1994) and Hoschek-Lasser's blending chapter treat a blend that stops short of the end of its edge chain as needing a terminating cap or a run-out. Both are recalled from memory, not re-read this session. ACIS and Parasolid's public docs describe a "cap" (an end face at a blend that stops) the same way, as an option beside letting the blend run out or roll on.
+- *Against:* a cap square to the edge is not the only reasonable end. A designer may want the round to run out along the next edge (a tapering blend, `RunsOut`), which is smoother but needs a net blend with a degenerate end. A cap also leaves a sharp step where the round meets the cap plane. It is chosen here because it is exact and cheap. The run-out stays BL10 Open, and a caller who wants it can't get it yet.
+- *Adversarial check:* could the cap plane cut a support's next edge somewhere other than the spoke? Only an edge leaning over the round can reach the cap's side, and `cap` refuses that case (held cap → `None` → BL10). Is the next edge's split right when its far end is within the setback? It is refused: `split` needs length > d + tol. Could a rail end before the cap without being noticed? `CapShort` checks each rail's traced end (its `Boundary` leave or its `RunsOut` trace end) against `t_v` in the outward direction.
+
+**Keep v (decision).** The smooth vertex stays, and the round's ends land on the spokes' feet.
+
+- *For:* the edge that runs on keeps its ids and its geometry, so no other face is touched beyond the support split. It also matches how the vertex reads after the blend: the cap's corner.
+- *Against:* the vertex trades the blended edge for the two spokes, so it gains an edge. A later blend of the edge that runs on sees the cap as an end face. That is the right reading, but it is new.
+
+**Sides from support 0 (decision).** The cap face's sides are support 0's, swapped if support 0's front region is solid, so the cap faces out of the material. The normal is −out for a convex edge and +out for a concave one. *Adversarial check:* the tests check `Class::Solid` and the closed-form volume, both of which fail on a flipped cap. The concave case is untested (Open).
+
+**Sources consulted.** The pin's `end_at_smooth_vertex` path and its #2656 and #15437 regressions (the held cap), as reference and lessons. The literature and docs named above, from memory. No other kernel's source was read.
+
+**Work counts** (`Report::work` from `blend`, a throwaway test, not committed; seed e5344a39 against this branch):
+
+| body | before | after |
+|---|---|---|
+| block, one edge (OnEndFace both ends) | 187 | 187 |
+| block, two edges (mitre) | 373 | 373 |
+| block, three edges (ball) | 560 | 560 |
+| prism, both pieces of a split edge (Plain join) | 232 | 232 |
+| prism, one piece of a split edge (a cap) | refused `blend_corner` | 154 |
+
+No existing path does more work. Where no end is AtSmooth, the cap lookups run no extra corner lookups: the corner kinds are read once per run and reused. The cap itself costs 1 unit to find and 1 to insert, plus its records.
+
+**Tests** (crates/scx-blend/tests/end.rs, 4, new). Every case is checked against its closed-form removed volume, `Class::Solid`, its face count and cap face, and bit-equal `scx_record` bytes on a second run.
+
+- `a_line_round_running_on_into_a_tangent_arc_ends_on_a_cap_square_to_it`: the edge runs on into a tangent arc, r ∈ {0.5, 1, 2}. The removed volume is (1 − π/4)·r²·10, with 8 faces, one cap at x = 10, and the vertex kept.
+- `a_round_on_part_of_a_split_edge_ends_on_a_cap_at_the_split`: a prism edge split at x = 6, r ∈ {0.5, 2, 3}, removed (1 − π/4)·r²·6. At r = 2 and 3 the far piece's rail passes the overflow exemption; at r = 0.5 it is the run-out trace end.
+- `a_round_on_the_middle_of_a_split_edge_is_capped_at_both_ends`: split at 3 and 7, r ∈ {0.5, 1.5}, removed (1 − π/4)·r²·4, with a cap at each end.
+- `a_smooth_end_routes_to_the_cap_and_a_chamfer_s_stays_bl10_s`: a Circle end is `Built`; a Chord end is `Unsupported` with `row() == Some("BL10")`.
+
+The scx-record dev-dependency was added for the bytes check. No test was removed or weakened.
+
+**Inventory.** No row in 81-data/inventory.tsv waits on BL10 as P or C-truth. The nearest N rows are `round_ending_at_a_slight_bend.rs`, `round_runs_out_past_its_side_edge.rs`, blend_room's variable rounds, and #2656's `a_tangent_field_edge_at_the_smooth_vertex_keeps_the_cap` and crease caps. They are run-outs, creases (not smooth vertices), variable rounds, or tangent-field curves, so none is covered by this sub-step and none is re-cited. 80's truth row for BL10 (a round that runs out on a smooth face) is the run-out, still Open.
+
+**Bugs found:** none in existing code.
+
+**Check tails:** fmt clean (`cargo fmt --all --check`); `cargo clippy -p scx-blend --all-targets -- -D warnings` finished clean; nextest `binary(end)|binary(corner)|binary(geom)|binary(insert)|binary(plan)|binary(overflow)`: 53 tests run, 53 passed (4 of them `end`); `xtask lint`: passed. Difftest was not run: only scx-blend changed, and it is not compared.
+
+**Open.**
+
+- `RunsOut`: a round that tapers out along the next edge. It needs a net blend with a degenerate point end and the wedge closing.
+- AtSmooth for chamfers and chords, laws, rounds on non-plane supports, and arc spines. These stay `Unsupported { row: "BL10" }`.
+- The held cap, where a support's next edge leans over the round (#15437). The cap plane must then be trimmed by that edge's face.
+- A concave AtSmooth cap is built by the same code but untested.
+- A smooth end whose rail leaves before the cap (`CapShort`) is the overflow's (BL16).
