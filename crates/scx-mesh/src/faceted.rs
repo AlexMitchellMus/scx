@@ -1,0 +1,785 @@
+// Written for solidcorex. Apache-2.0.
+//! The faceted body (research 78 §3.6, task ME2): a closed mesh as a body of planar faces
+//! through the mesh's own vertices, accepted by the two-sided proof (ME11, R13).
+//!
+//! **Faces.** Triangles are taken in order; each one no face holds yet seeds a face, whose
+//! plane is the seed's own (its first corner, its normal, its first side) and stays fixed.
+//! The face grows through shared sides. A neighbour joins when
+//! - each of its three corners lies within the resolution of **that one plane** (a
+//!   rigorous upper bound on the distance, in interval arithmetic). Neighbours are never
+//!   compared with each other, so a fine tessellation of a gentle curve cannot drift into
+//!   one face. The test is coincidence; the caller's [`Fit`] never widens it (04, 78 Q5);
+//! - its corners, placed in the plane's `(u, v)`, turn counter-clockwise (exact
+//!   `orient2d` on the very `(u, v)` the pcurves are made from), so the face's loops bound
+//!   the triangles they came from and no triangle folds back over another;
+//! - it adds no second wedge at any corner: a corner already on the face must meet it
+//!   across one of the triangle's two sides there. Each face is then a disc with holes
+//!   whose boundary passes each vertex once, so every boundary vertex leaves by one side
+//!   and its loops chain without choice (the pin's rotation through the triangles, here
+//!   with nothing left to rotate through) and no vertex is on two loops of a face.
+//!
+//! **The body.** A vertex for each mesh vertex on a face's boundary, at its own position;
+//! a line for each mesh side between two faces; per use, the line between the two ends'
+//! `(u, v)`. Interior vertices and sides are dropped.
+//!
+//! **Accuracy (04 §1, 11-26).** Each vertex records its largest distance to the planes of
+//! the faces it bounds, and each edge the largest distance of its two ends to its two
+//! faces' planes, measured; each use the larger of its ends' distances to its face's plane
+//! plus the rounding of `(u, v)`, certified (the distance to a plane is affine along a
+//! line, so the ends bound the whole use). Each is kept only where it exceeds the
+//! resolution (`None` means within it).
+//!
+//! **Shells and cavities.** The mesh's components (through shared sides) are the shells.
+//! Each one's exact signed volume (`det` sums, [`TripleProducts`]) says which way it faces:
+//! positive bounds a solid, negative a cavity, zero is refused. Nesting is by exact
+//! winding: a ray along `+x` from one vertex of each shell, crossings counted with exact
+//! `orient2d` across the ray (simulation of simplicity for a ray through a side or corner)
+//! and exact `orient3d` for which side of the start a crossing lies. A shell's parent is the
+//! container nested deepest; depth even must face out and depth odd in. A solid's faces
+//! have its own region behind them and its parent cavity's void (or the outside) in front;
+//! a cavity's have its own void in front and its parent's solid behind.
+//!
+//! **Acceptance.** [`prove_fit`] at the caller's [`Fit`], on the same budget. The body lies
+//! within the resolution of the mesh by construction, so [`Proof::Exceeds`] is the
+//! operation's own fault ([`MeshDefect::FitExceeded`]); [`Proof::Unproven`] is returned as
+//! found, stating no deviation (R13).
+//!
+//! **Cost.** Each triangle is tested against a plane at most once per side added to a
+//! face (three closed forms and an `orient2d` each); loops are a sort of the boundary
+//! sides; nesting is one ray per shell against the triangles of each shell whose box holds
+//! it. One unit of budget per triangle tested or counted, the stop flag polled per face
+//! and per shell; then the proof's own.
+
+use core::cmp::Ordering;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use scx_brep::op::Cx;
+use scx_brep::{
+    Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, LoopRecord, RegionId, ShellId,
+    ShellRecord, UseGeom, VertexId as BodyVertex, VertexRecord,
+};
+use scx_curve::{Curve, Curve2, Line, Line2};
+use scx_make::{Defect, Made, MakeError};
+use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Basis, Cert, Claim, Method, Reads, Recorded};
+use scx_num::exact_sum::TripleProducts;
+use scx_num::extent1d::Extent1d;
+use scx_num::frame::{Frame, Sense};
+use scx_num::predicates::{orient2d, orient3d};
+use scx_num::units::{Accuracy, Length};
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::{Plane, Surface};
+
+use crate::closed::to_plane;
+use crate::distance::{Fit, Proof, prove_fit};
+use crate::error::{MeshCause, MeshDefect, MeshError, MeshRefusal};
+use crate::mesh::{TriMesh, TriangleId, VertexId};
+
+/// The rounding of a vertex's `(u, v)` and its lift back onto the plane, as a share of the
+/// mesh's largest coordinate: `2^-48`, sixteen units of the last place, where the two
+/// subtractions, two dot products and the lift take a few.
+const PAD_SHARE: f64 = 1.0 / 281_474_976_710_656.0;
+
+/// No triangle, face or shell.
+const NONE: u32 = u32::MAX;
+
+/// A faceted body and its proof.
+#[derive(Debug, Clone)]
+pub struct Faceted {
+    /// The body and the triangles behind each face.
+    pub made: Made<FacetedFaces>,
+    /// The two-sided proof against the mesh: [`Proof::Proven`] within the fit, or
+    /// [`Proof::Unproven`], stating no deviation.
+    pub proof: Proof,
+}
+
+/// The faces of a faceted body, each with the mesh triangles it was made from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FacetedFaces {
+    /// One per face, in face id order.
+    pub faces: Vec<FaceSource>,
+}
+
+/// A face and the mesh triangles it stands for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FaceSource {
+    /// The face.
+    pub face: FaceId,
+    /// Its triangles, in mesh order; the first is the seed whose plane the face takes.
+    pub triangles: Vec<TriangleId>,
+}
+
+/// The faceted body of a closed `mesh`: planar faces through its own vertices, a face per
+/// run of triangles within the resolution of their seed's plane, cavities placed by exact
+/// winding, accepted by [`prove_fit`] at `fit` (see the module).
+///
+/// # Errors
+///
+/// - [`MeshRefusal::DeviationBelowResolution`] for a fit below the resolution or not
+///   finite; [`MeshRefusal::OpenEdge`] for a mesh that is not closed;
+///   [`MeshRefusal::Empty`] for no triangles.
+/// - [`MeshRefusal::ShortEdge`] for a side between two faces no longer than its recorded
+///   accuracy or the resolution.
+/// - [`MeshRefusal::NoVolume`], [`MeshRefusal::ShellsMeet`] and [`MeshRefusal::InsideOut`]
+///   for shells that bound no volume, touch, or face the wrong way for their nesting.
+/// - [`MeshError::Unsupported`]: [`MeshCause::FlatTriangle`] for a triangle with no area in
+///   its own plane, [`MeshCause::FoldedFace`] for a face whose loops do not enclose it once.
+/// - [`MeshError::Make`] with a [`Defect`] when the body does not finish, or a full table.
+/// - [`MeshDefect::FitExceeded`] when the proof finds the body farther than `fit`.
+/// - [`MeshError::Stopped`] and [`MeshError::Exhausted`]; otherwise as [`prove_fit`].
+pub fn faceted(mesh: &TriMesh, fit: Fit, cx: &mut Cx<'_>) -> Result<Faceted, MeshError> {
+    let zone = cx.doc.resolution().zone().mm();
+    let deviation = fit.deviation.mm();
+    if !(deviation.is_finite() && deviation >= zone) {
+        return Err(MeshError::Refused(MeshRefusal::DeviationBelowResolution));
+    }
+    mesh.check_closed()?;
+    if mesh.triangles().is_empty() {
+        return Err(MeshError::Refused(MeshRefusal::Empty));
+    }
+    let mut budget = cx.budget();
+    let near = neighbours(mesh);
+    let faces = grow(mesh, &near, zone, &mut budget, cx.stop)?;
+    let shells = shells(mesh, &near, &mut budget, cx.stop)?;
+    let made = build(mesh, &near, &faces, &shells, zone, cx)?;
+    let proof = prove_fit(mesh, &made.body, fit, cx.doc, &mut budget, cx.stop)?;
+    if let Proof::Exceeds { at_least } = proof {
+        return Err(MeshError::Defect(MeshDefect::FitExceeded { at_least }));
+    }
+    Ok(Faceted { made, proof })
+}
+
+fn charge(budget: &mut Budget, work: usize) -> Result<(), MeshError> {
+    budget.charge(work as u64).map_err(MeshError::Exhausted)
+}
+
+fn poll(stop: &Stop) -> Result<(), MeshError> {
+    stop.check().map_err(|_| MeshError::Stopped)
+}
+
+fn make<T, E: Into<MakeError>>(r: Result<T, E>) -> Result<T, MeshError> {
+    r.map_err(|e| MeshError::Make(Box::new(e.into())))
+}
+
+/// A triangle's sides, side `k` from corner `k` to corner `k + 1`.
+const fn sides(t: &[VertexId; 3]) -> [(VertexId, VertexId); 3] {
+    [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])]
+}
+
+fn point(mesh: &TriMesh, v: VertexId) -> Point3 {
+    mesh.positions()
+        .get(v.index())
+        .copied()
+        .unwrap_or(Point3::ORIGIN)
+}
+
+fn triangle(mesh: &TriMesh, t: u32) -> [VertexId; 3] {
+    mesh.triangles()
+        .get(t as usize)
+        .copied()
+        .unwrap_or([VertexId(0); 3])
+}
+
+fn corners(mesh: &TriMesh, t: u32) -> [Point3; 3] {
+    triangle(mesh, t).map(|v| point(mesh, v))
+}
+
+fn at(list: &[u32], i: u32) -> u32 {
+    list.get(i as usize).copied().unwrap_or(NONE)
+}
+
+/// Each triangle's neighbour across each side (side `k` as in [`sides`]); [`NONE`] where
+/// there is none (never, in a closed mesh).
+fn neighbours(mesh: &TriMesh) -> Vec<[u32; 3]> {
+    let tris = mesh.triangles();
+    let mut directed: Vec<(u32, u32, u32)> = Vec::with_capacity(tris.len() * 3);
+    for (t, tri) in (0_u32..).zip(tris) {
+        for (a, b) in sides(tri) {
+            directed.push((a.0, b.0, t));
+        }
+    }
+    directed.sort_unstable();
+    tris.iter()
+        .map(|tri| {
+            sides(tri).map(|(a, b)| {
+                directed
+                    .binary_search_by(|e| (e.0, e.1).cmp(&(b.0, a.0)))
+                    .ok()
+                    .and_then(|i| directed.get(i))
+                    .map_or(NONE, |e| e.2)
+            })
+        })
+        .collect()
+}
+
+/// A face's plane: its frame and the frame's axes as vectors.
+#[derive(Clone, Copy)]
+struct Facet {
+    frame: Frame,
+    x: Vec3,
+    y: Vec3,
+}
+
+impl Facet {
+    /// The plane of a triangle: its first corner, its normal, its first side; `None` when
+    /// the triangle has no normal.
+    fn of(c: &[Point3; 3]) -> Option<Self> {
+        let [a, b, k] = *c;
+        let frame = Frame::new(a, (b - a).cross(k - a), b - a)?;
+        Some(Self {
+            frame,
+            x: frame.x().as_vec(),
+            y: frame.y().as_vec(),
+        })
+    }
+
+    /// A rigorous upper bound on `p`'s distance from the plane.
+    fn distance(&self, p: Point3) -> f64 {
+        to_plane(p, self.frame.origin(), self.x, self.y).0.hi
+    }
+
+    /// `p` in the plane's `(u, v)`.
+    fn uv(&self, p: Point3) -> Point2 {
+        let f = p - self.frame.origin();
+        Point2::new(f.dot(self.x), f.dot(self.y))
+    }
+
+    /// Whether the triangle `c` lies within `zone` of the plane and turns counter-clockwise
+    /// in its `(u, v)`.
+    fn holds(&self, c: &[Point3; 3], zone: f64) -> bool {
+        c.iter().all(|&p| self.distance(p) <= zone)
+            && orient2d(self.uv(c[0]), self.uv(c[1]), self.uv(c[2])) == Ordering::Greater
+    }
+}
+
+/// The faces: each triangle's face, each face's plane and triangles.
+struct Faces {
+    of: Vec<u32>,
+    planes: Vec<Facet>,
+    members: Vec<Vec<u32>>,
+}
+
+/// Grows the faces (see the module).
+fn grow(
+    mesh: &TriMesh,
+    near: &[[u32; 3]],
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Faces, MeshError> {
+    let n = mesh.triangles().len();
+    let mut of = vec![NONE; n];
+    let mut touch = vec![NONE; mesh.positions().len()];
+    let mut planes = Vec::new();
+    let mut members: Vec<Vec<u32>> = Vec::new();
+    let mut stack = Vec::new();
+    for seed in 0..n as u32 {
+        if at(&of, seed) != NONE {
+            continue;
+        }
+        poll(stop)?;
+        let c = corners(mesh, seed);
+        let flat = MeshError::Unsupported(MeshCause::FlatTriangle {
+            triangle: TriangleId(seed),
+        });
+        let Some(plane) = Facet::of(&c).filter(|p| p.holds(&c, zone)) else {
+            return Err(flat);
+        };
+        let g = planes.len() as u32;
+        planes.push(plane);
+        let mut list = Vec::new();
+        join(mesh, seed, g, &mut of, &mut touch, &mut list);
+        stack.push(seed);
+        while let Some(t) = stack.pop() {
+            let around = near.get(t as usize).copied().unwrap_or([NONE; 3]);
+            charge(budget, 3)?;
+            for u in around {
+                if u == NONE || at(&of, u) != NONE {
+                    continue;
+                }
+                if plane.holds(&corners(mesh, u), zone) && !pinches(mesh, near, &of, &touch, u, g) {
+                    join(mesh, u, g, &mut of, &mut touch, &mut list);
+                    stack.push(u);
+                }
+            }
+        }
+        list.sort_unstable();
+        members.push(list);
+    }
+    Ok(Faces {
+        of,
+        planes,
+        members,
+    })
+}
+
+fn join(mesh: &TriMesh, t: u32, g: u32, of: &mut [u32], touch: &mut [u32], list: &mut Vec<u32>) {
+    if let Some(s) = of.get_mut(t as usize) {
+        *s = g;
+    }
+    for v in triangle(mesh, t) {
+        if let Some(s) = touch.get_mut(v.index()) {
+            *s = g;
+        }
+    }
+    list.push(t);
+}
+
+/// Whether `t` would give face `g` a second wedge at one of its corners: a corner already
+/// on the face, with neither of `t`'s sides there shared with the face.
+fn pinches(mesh: &TriMesh, near: &[[u32; 3]], of: &[u32], touch: &[u32], t: u32, g: u32) -> bool {
+    let tri = triangle(mesh, t);
+    let around = near.get(t as usize).copied().unwrap_or([NONE; 3]);
+    // At corner `k`, side `k` leaves and side `k + 2` arrives.
+    let [s0, s1, s2] = around.map(|u| at(of, u) == g);
+    let shared = [s0 || s2, s1 || s0, s2 || s1];
+    tri.iter()
+        .zip(shared)
+        .any(|(v, shared)| touch.get(v.index()) == Some(&g) && !shared)
+}
+
+/// A shell: a component of the mesh through shared sides.
+struct Shell {
+    /// Whether it faces out (positive volume).
+    out: bool,
+    /// The shell it lies directly inside.
+    parent: Option<usize>,
+}
+
+/// The shells and each triangle's.
+struct Shells {
+    of: Vec<u32>,
+    list: Vec<Shell>,
+}
+
+/// Finds the shells, their facing and nesting (see the module).
+fn shells(
+    mesh: &TriMesh,
+    near: &[[u32; 3]],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Shells, MeshError> {
+    let n = mesh.triangles().len();
+    let mut of = vec![NONE; n];
+    let mut members: Vec<Vec<u32>> = Vec::new();
+    let mut stack = Vec::new();
+    for first in 0..n as u32 {
+        if at(&of, first) != NONE {
+            continue;
+        }
+        poll(stop)?;
+        let s = members.len() as u32;
+        let mut list = vec![first];
+        if let Some(x) = of.get_mut(first as usize) {
+            *x = s;
+        }
+        stack.push(first);
+        while let Some(t) = stack.pop() {
+            for u in near.get(t as usize).copied().unwrap_or([NONE; 3]) {
+                if let Some(x) = of.get_mut(u as usize).filter(|x| **x == NONE) {
+                    *x = s;
+                    list.push(u);
+                    stack.push(u);
+                }
+            }
+        }
+        charge(budget, list.len())?;
+        list.sort_unstable();
+        members.push(list);
+    }
+    // Facing, by the exact sign of the summed determinants (six times the volume).
+    let mut facing = Vec::with_capacity(members.len());
+    let mut boxes = Vec::with_capacity(members.len());
+    for list in &members {
+        let mut sum = TripleProducts::new();
+        let mut b = [
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::INFINITY,
+            -f64::INFINITY,
+            -f64::INFINITY,
+            -f64::INFINITY,
+        ];
+        for &t in list {
+            let [p, q, r] = corners(mesh, t);
+            sum.add(p, q, r);
+            for c in [p, q, r] {
+                b = [
+                    b[0].min(c.x),
+                    b[1].min(c.y),
+                    b[2].min(c.z),
+                    b[3].max(c.x),
+                    b[4].max(c.y),
+                    b[5].max(c.z),
+                ];
+            }
+        }
+        let first = list.first().copied().unwrap_or(0);
+        match sum.sign() {
+            0 => {
+                return Err(MeshError::Refused(MeshRefusal::NoVolume {
+                    triangle: TriangleId(first),
+                }));
+            }
+            s => facing.push(s > 0),
+        }
+        boxes.push(b);
+    }
+    // Nesting: which shells hold each shell's first vertex.
+    let count = members.len();
+    let mut holders: Vec<Vec<usize>> = vec![Vec::new(); count];
+    for (j, inner) in members.iter().enumerate() {
+        let (Some(bj), Some(&t)) = (boxes.get(j), inner.first()) else {
+            continue;
+        };
+        let v = triangle(mesh, t)[0];
+        let q = point(mesh, v);
+        for (i, outer) in members.iter().enumerate() {
+            let Some(bi) = boxes.get(i) else { continue };
+            let inside_box = bi[0] <= bj[0]
+                && bi[1] <= bj[1]
+                && bi[2] <= bj[2]
+                && bj[3] <= bi[3]
+                && bj[4] <= bi[4]
+                && bj[5] <= bi[5];
+            if i == j || !inside_box {
+                continue;
+            }
+            poll(stop)?;
+            charge(budget, outer.len())?;
+            match winding(mesh, outer, q) {
+                None => {
+                    return Err(MeshError::Refused(MeshRefusal::ShellsMeet { vertex: v }));
+                }
+                Some(0) => {}
+                Some(_) => {
+                    if let Some(h) = holders.get_mut(j) {
+                        h.push(i);
+                    }
+                }
+            }
+        }
+    }
+    let mut list = Vec::with_capacity(count);
+    for (j, held) in holders.iter().enumerate() {
+        let depth = held.len();
+        let parent = match depth.checked_sub(1) {
+            None => None,
+            Some(up) => held
+                .iter()
+                .copied()
+                .find(|&i| holders.get(i).map(Vec::len) == Some(up)),
+        };
+        let out = facing.get(j).copied().unwrap_or(true);
+        let first = members.get(j).and_then(|m| m.first()).copied().unwrap_or(0);
+        if out != (depth % 2 == 0) || (depth > 0 && parent.is_none()) {
+            return Err(MeshError::Refused(MeshRefusal::InsideOut {
+                triangle: TriangleId(first),
+            }));
+        }
+        list.push(Shell { out, parent });
+    }
+    Ok(Shells { of, list })
+}
+
+/// The winding number about `q` of the triangles `list`, by a ray along `+x`; `None` when
+/// `q` lies on one of them.
+fn winding(mesh: &TriMesh, list: &[u32], q: Point3) -> Option<i32> {
+    let yz = |p: Point3| Point2::new(p.y, p.z);
+    let q2 = yz(q);
+    let mut w = 0;
+    for &t in list {
+        let c = corners(mesh, t);
+        let [a, b, k] = c.map(yz);
+        let s = orient2d(a, b, k);
+        if s == Ordering::Equal {
+            // Seen along the ray the triangle is a segment: the perturbed ray misses it.
+            continue;
+        }
+        if side(a, b, q2) != s || side(b, k, q2) != s || side(k, a, q2) != s {
+            continue;
+        }
+        match orient3d(c[0], c[1], c[2], q) {
+            Ordering::Equal => return None,
+            o if o == s => w += if s == Ordering::Greater { 1 } else { -1 },
+            _ => {}
+        }
+    }
+    Some(w)
+}
+
+/// Which side of the line `p r` the point `q` lies, with `q` moved to `q + (ε, ε²)` for an
+/// infinitesimal `ε` (simulation of simplicity): never `Equal` unless `p` and `r` coincide.
+fn side(p: Point2, r: Point2, q: Point2) -> Ordering {
+    match orient2d(p, r, q) {
+        Ordering::Equal => {
+            // d/dε of (r - p) × (q - p): -(r.y - p.y), then d/dε²: r.x - p.x.
+            match p.y.partial_cmp(&r.y) {
+                Some(Ordering::Equal) | None => r.x.partial_cmp(&p.x).unwrap_or(Ordering::Equal),
+                Some(o) => o,
+            }
+        }
+        o => o,
+    }
+}
+
+/// A face's loops by mesh vertex, the outer first.
+type Loops = Vec<Vec<VertexId>>;
+
+/// The loops of every face: each face's boundary sides chained.
+fn loops(mesh: &TriMesh, near: &[[u32; 3]], faces: &Faces) -> Result<Vec<Loops>, MeshError> {
+    // Each boundary side as (face, from, to), sorted.
+    let mut rim: Vec<(u32, u32, u32)> = Vec::new();
+    for (t, around) in (0_u32..).zip(near) {
+        let g = at(&faces.of, t);
+        for (k, (a, b)) in sides(&triangle(mesh, t)).into_iter().enumerate() {
+            if at(&faces.of, around.get(k).copied().unwrap_or(NONE)) != g {
+                rim.push((g, a.0, b.0));
+            }
+        }
+    }
+    rim.sort_unstable();
+    let mut used = vec![false; rim.len()];
+    let mut out: Vec<Loops> = vec![Vec::new(); faces.planes.len()];
+    let mut start = 0;
+    while start < rim.len() {
+        if used.get(start).copied().unwrap_or(true) {
+            start += 1;
+            continue;
+        }
+        let Some(&(g, first, _)) = rim.get(start) else {
+            break;
+        };
+        let mut chain = Vec::new();
+        let mut i = start;
+        while let Some(&(_, a, b)) = rim.get(i) {
+            if let Some(u) = used.get_mut(i) {
+                *u = true;
+            }
+            chain.push(VertexId(a));
+            if b == first || chain.len() > rim.len() {
+                break;
+            }
+            match rim.binary_search_by(|e| (e.0, e.1).cmp(&(g, b))) {
+                Ok(next) if !used.get(next).copied().unwrap_or(true) => i = next,
+                _ => break,
+            }
+        }
+        if let Some(face) = out.get_mut(g as usize) {
+            face.push(chain);
+        }
+        start += 1;
+    }
+    for (g, face) in out.iter_mut().enumerate() {
+        let (Some(plane), Some(members)) = (faces.planes.get(g), faces.members.get(g)) else {
+            continue;
+        };
+        let seed = members.first().copied().unwrap_or(0);
+        let folded = MeshError::Unsupported(MeshCause::FoldedFace {
+            triangle: TriangleId(seed),
+        });
+        let area = |l: &Vec<VertexId>| {
+            let uv: Vec<Point2> = l.iter().map(|&v| plane.uv(point(mesh, v))).collect();
+            uv.iter()
+                .zip(uv.iter().cycle().skip(1))
+                .map(|(p, q)| p.x * q.y - p.y * q.x)
+                .sum::<f64>()
+        };
+        let mut positive = face.iter().enumerate().filter(|(_, l)| area(l) > 0.0);
+        let (Some((outer, _)), None) = (positive.next(), positive.next()) else {
+            return Err(folded);
+        };
+        if face.iter().any(|l| l.len() < 3) {
+            return Err(folded);
+        }
+        face.swap(0, outer);
+    }
+    Ok(out)
+}
+
+fn measured(mm: f64, zone: f64) -> Option<Arc<Recorded>> {
+    if mm <= zone {
+        return None;
+    }
+    Accuracy::new(Length::from_mm(mm)).map(|acc| {
+        Arc::new(Recorded {
+            acc,
+            basis: Basis::Measured,
+        })
+    })
+}
+
+fn certified(mm: f64, zone: f64) -> Option<Arc<Recorded>> {
+    if mm <= zone {
+        return None;
+    }
+    let bound = Length::from_mm(mm);
+    Accuracy::new(bound).map(|acc| {
+        Arc::new(Recorded {
+            acc,
+            basis: Basis::Certified(Cert {
+                claim: Claim::PcurveOnSurface,
+                bound,
+                method: Method::Interval,
+                reads: Reads::NONE,
+            }),
+        })
+    })
+}
+
+/// Builds and finishes the body.
+fn build(
+    mesh: &TriMesh,
+    near: &[[u32; 3]],
+    faces: &Faces,
+    shells: &Shells,
+    zone: f64,
+    cx: &mut Cx<'_>,
+) -> Result<Made<FacetedFaces>, MeshError> {
+    let loops = loops(mesh, near, faces)?;
+    let largest = mesh
+        .positions()
+        .iter()
+        .map(|p| p.x.abs().max(p.y.abs()).max(p.z.abs()))
+        .fold(0.0, f64::max);
+    let pad = PAD_SHARE * largest;
+    // Each boundary vertex's and side's largest distance to the planes they bound.
+    let mut vertex_acc = vec![0.0_f64; mesh.positions().len()];
+    let mut side_acc: BTreeMap<(u32, u32), f64> = BTreeMap::new();
+    for (face, plane) in loops.iter().zip(&faces.planes) {
+        poll(cx.stop)?;
+        for l in face {
+            let d: Vec<f64> = l.iter().map(|&v| plane.distance(point(mesh, v))).collect();
+            for (k, &v) in l.iter().enumerate() {
+                let w = l.get((k + 1) % l.len()).copied().unwrap_or(v);
+                let (dv, dw) = (
+                    d.get(k).copied().unwrap_or(0.0),
+                    d.get((k + 1) % l.len()).copied().unwrap_or(0.0),
+                );
+                if let Some(a) = vertex_acc.get_mut(v.index()) {
+                    *a = a.max(dv);
+                }
+                let e = side_acc.entry((v.0.min(w.0), v.0.max(w.0))).or_insert(0.0);
+                *e = e.max(dv.max(dw) + pad);
+            }
+        }
+    }
+    for (&(a, b), &acc) in &side_acc {
+        let length = (point(mesh, VertexId(b)) - point(mesh, VertexId(a))).length();
+        if length.is_nan() || length <= acc.max(zone) {
+            return Err(MeshError::Refused(MeshRefusal::ShortEdge {
+                a: VertexId(a),
+                b: VertexId(b),
+            }));
+        }
+    }
+    let mut draft = Draft::new();
+    // Regions, then two shells per mesh shell: in front of its faces and behind them.
+    let mut regions = Vec::with_capacity(shells.list.len());
+    for s in &shells.list {
+        regions.push(make(draft.add_region(s.out))?);
+    }
+    let mut sides_of: Vec<[ShellId; 2]> = Vec::with_capacity(shells.list.len());
+    for s in &shells.list {
+        let own = regions
+            .get(sides_of.len())
+            .copied()
+            .unwrap_or(RegionId::OUTSIDE);
+        let parent = s
+            .parent
+            .and_then(|p| regions.get(p).copied())
+            .unwrap_or(RegionId::OUTSIDE);
+        let (front, back) = if s.out { (parent, own) } else { (own, parent) };
+        let front = make(draft.add_shell(ShellRecord::new(front)))?;
+        let back = make(draft.add_shell(ShellRecord::new(back)))?;
+        sides_of.push([front, back]);
+    }
+    let mut vertices: Vec<Option<BodyVertex>> = vec![None; mesh.positions().len()];
+    let mut edges: BTreeMap<(u32, u32), EdgeId> = BTreeMap::new();
+    let mut sources = Vec::with_capacity(loops.len());
+    for (g, face) in loops.iter().enumerate() {
+        poll(cx.stop)?;
+        let (Some(plane), Some(members)) = (faces.planes.get(g), faces.members.get(g)) else {
+            continue;
+        };
+        let seed = members.first().copied().unwrap_or(0);
+        let shell = at(&shells.of, seed) as usize;
+        let Some(sides) = sides_of.get(shell).copied() else {
+            continue;
+        };
+        let mut records = Vec::with_capacity(face.len());
+        for l in face {
+            let mut uses = Vec::with_capacity(l.len());
+            for (k, &a) in l.iter().enumerate() {
+                let b = l.get((k + 1) % l.len()).copied().unwrap_or(a);
+                let (lo, hi) = if a < b { (a, b) } else { (b, a) };
+                let mut vertex = |v: VertexId| -> Result<BodyVertex, MeshError> {
+                    if let Some(Some(id)) = vertices.get(v.index()) {
+                        return Ok(*id);
+                    }
+                    let mut rec = VertexRecord::new(point(mesh, v));
+                    rec.accuracy =
+                        measured(vertex_acc.get(v.index()).copied().unwrap_or(0.0), zone);
+                    let id = make(draft.add_vertex(rec))?;
+                    if let Some(slot) = vertices.get_mut(v.index()) {
+                        *slot = Some(id);
+                    }
+                    Ok(id)
+                };
+                let (vl, vh) = (vertex(lo)?, vertex(hi)?);
+                let (pl, ph) = (point(mesh, lo), point(mesh, hi));
+                let interval =
+                    make(Extent1d::new(0.0, 1.0).ok_or(MakeError::Defect(Defect::Interval)))?;
+                let edge = if let Some(&e) = edges.get(&(lo.0, hi.0)) {
+                    e
+                } else {
+                    let line = make(Line::new(pl, ph - pl))?;
+                    let mut geom = EdgeGeom::new(
+                        EdgeShape::Curve {
+                            curve: Curve::Line(line),
+                            interval,
+                        },
+                        [vl, vh],
+                    );
+                    geom.accuracy =
+                        measured(side_acc.get(&(lo.0, hi.0)).copied().unwrap_or(0.0), zone);
+                    let e = make(draft.add_edge(geom))?;
+                    edges.insert((lo.0, hi.0), e);
+                    e
+                };
+                let (ul, uh) = (plane.uv(pl), plane.uv(ph));
+                let line = make(Line2::new(ul, uh - ul))?;
+                let mut u = EdgeUse::new(
+                    edge,
+                    if a == lo {
+                        Sense::Forward
+                    } else {
+                        Sense::Reversed
+                    },
+                    UseGeom::Pcurve {
+                        curve: Curve2::Line(line),
+                        interval,
+                    },
+                );
+                u.bound = certified(plane.distance(pl).max(plane.distance(ph)) + pad, zone);
+                uses.push(u);
+            }
+            records.push(LoopRecord::new(uses));
+        }
+        let surface = Surface::Plane(Plane::new(plane.frame));
+        let id = make(draft.add_face(FaceRecord::new(surface, sides, records)))?;
+        sources.push(FaceSource {
+            face: id,
+            triangles: members.iter().map(|&t| TriangleId(t)).collect(),
+        });
+    }
+    let (body, _) = draft
+        .finish(cx.doc)
+        .map_err(|u| MeshError::Make(Box::new(MakeError::Defect(Defect::Finish(u.cause)))))?;
+    Ok(Made {
+        body,
+        faces: FacetedFaces { faces: sources },
+    })
+}

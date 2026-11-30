@@ -40,6 +40,7 @@ tags! {
     pub(crate) enum SizeTag: "blend_size" {
         Constant = 0, "constant";
         ChordWidth = 1, "chord_width";
+        Offsets = 2, "offsets";
     }
 }
 
@@ -95,7 +96,7 @@ impl Record for Support {
     }
 }
 
-/// The size's tag and its length in millimetres.
+/// The size's tag and its length in millimetres (two for [`Size::Offsets`]).
 impl Record for Size {
     fn put<S: Sink>(&self, w: &mut S) -> Result<(), WriteError> {
         match *self {
@@ -106,6 +107,11 @@ impl Record for Size {
             Self::ChordWidth(l) => {
                 w.tag(SizeTag::ChordWidth);
                 w.f64(l.mm())
+            }
+            Self::Offsets([a, b]) => {
+                w.tag(SizeTag::Offsets);
+                w.f64(a.mm())?;
+                w.f64(b.mm())
             }
             #[allow(unreachable_patterns)]
             _ => Err(no_record(w, "blend_size")),
@@ -118,6 +124,7 @@ impl Record for Size {
         Ok(match kind {
             SizeTag::Constant => Self::Constant(l),
             SizeTag::ChordWidth => Self::ChordWidth(l),
+            SizeTag::Offsets => Self::Offsets([l, Length::from_mm(r.f64()?)]),
         })
     }
 }

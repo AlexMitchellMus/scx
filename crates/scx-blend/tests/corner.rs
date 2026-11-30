@@ -24,7 +24,7 @@ use core::f64::consts::{FRAC_PI_4, PI};
 
 use scx_blend::{
     BlendAsk, BlendOptions, Blended, CornerEvent, CornerKind, CornerRoute, Fallback, InsertError,
-    SetBack, SetbackError, SetbackWhy, TurnKind, blend, blend_with, classify, plan, setbacks,
+    SetBack, SetbackError, SetbackWhy, Size, TurnKind, blend, blend_with, classify, plan, setbacks,
 };
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -99,7 +99,7 @@ fn edge_at(body: &Brep, q: Point3) -> EdgeId {
 fn ask(edges: Vec<EdgeId>, r: f64) -> BlendAsk {
     BlendAsk {
         edges,
-        radius: mm(r),
+        size: Size::Radius(mm(r)),
         section: Section::Circle,
     }
 }

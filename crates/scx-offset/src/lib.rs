@@ -1,5 +1,18 @@
 // Written for solidcorex. Apache-2.0.
 //! solidcorex layer 11: offset faces, shell and thicken (research 80, tasks OF1-OF7).
 //!
-//! Empty until OF2: the crate exists so that its place in `layers.txt` (after `scx-blend`) is
-//! fixed before work starts (task LY4).
+//! Built so far (OF2): the offset surface of each face, a distance per face, by kind
+//! ([`offset_surfaces`], [`offset_surface`]): the closed forms of the analytic kinds (80
+//! `OF2a`), a blend's offset as a blend where the identity holds (80 `OF1`), and the
+//! procedural [`Definition::Offset`](scx_surface::Definition::Offset) (77 `PK2`) for every
+//! other surface, other blends included. A collapse is a typed refusal
+//! ([`OffsetSurfaceError::Collapses`], naming the [`Part`]). The executive that joins the
+//! offset faces (`OF3a`'s `offset_faces` with its `Join`) builds on this step.
+
+mod error;
+mod faces;
+mod surface;
+
+pub use error::{OffsetFacesError, OffsetSurfaceError, Part};
+pub use faces::{FaceOffset, offset_surfaces};
+pub use surface::{Route, SurfaceOffset, offset_surface};
