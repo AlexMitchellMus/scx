@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! TP-ssi-local (research 81 section 14): the truths behind pin tests of the surface
+//! TP-ssi-local (research 81 section 15): the truths behind pin tests of the surface
 //! intersector's local cases, written against closed forms and invariants, never against pin
 //! output.
 //!
@@ -380,7 +380,7 @@ fn trace(
 }
 
 #[test]
-#[ignore = "contradiction (81 section 14): the closed forms type a thin lens by its depth (04 11-27, SS4), the general path by its width (73 section 26b, class D); a coordinator ruling is proposed"]
+#[ignore = "contradiction (81 section 15): the closed forms type a thin lens by its depth (04 11-27, SS4), the general path by its width (73 section 26b, class D); a coordinator ruling is proposed"]
 fn closed_forms_and_the_general_path_type_a_thin_cap_alike() {
     let tol = 1e-6;
     let delta = 1.6e-9;
