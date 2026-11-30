@@ -1193,8 +1193,8 @@ impl Work<'_, '_> {
     }
 
     /// Where a tie between hits is broken toward: the mean of the old corners of the curved
-    /// analytic faces among `faces` (a round's side of a tangent point), else of the
-    /// replaced ones.
+    /// analytic faces among `faces` that keep their surface, else of all the curved ones (a
+    /// round's side of a tangent point), else of the replaced ones.
     fn centroid(&self, faces: &BTreeSet<FaceId>) -> Option<Point3> {
         let mean = |keep: &dyn Fn(&FaceId) -> bool| -> Option<Point3> {
             let (mut sum, mut n) = (Vec3::ZERO, 0.0_f64);
@@ -1211,7 +1211,12 @@ impl Work<'_, '_> {
                 is_analytic(face.surface()) && !matches!(face.surface(), Surface::Plane(_))
             })
         };
-        mean(&curved).or_else(|| mean(&|f| self.new.contains_key(f)))
+        // Curved faces that keep their surface first: the moved ones run on to meet them (a
+        // cylinder moved in under a tangent dome left where it is meets the dome above their
+        // old edge, not below it).
+        mean(&|f| curved(f) && !self.new.contains_key(f))
+            .or_else(|| mean(&curved))
+            .or_else(|| mean(&|f| self.new.contains_key(f)))
     }
 
     /// Where `c` crosses `s` nearest `old`, over the work box.

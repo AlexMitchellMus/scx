@@ -217,7 +217,9 @@ fn cone(c: &Cone, d: f64, over: Option<Extent2d>) -> Result<SurfaceOffset, Offse
         }
     });
     let moved = least + s * d * cos;
-    if moved < 0.0 {
+    // A face that reaches its apex has none of its radii to lose: the offset is the cone
+    // whose apex has moved along the axis, and the face runs to the new apex.
+    if moved < 0.0 && least > 0.0 {
         return Err(OffsetSurfaceError::Collapses {
             part: Part::Apex,
             radius: moved,

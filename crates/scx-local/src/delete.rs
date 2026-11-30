@@ -226,13 +226,13 @@ struct Bound {
     to: VertexId,
 }
 
-/// One loop's change: the uses taken out, and the new edge's use put where the first of
-/// them stood (the index into [`Plan::edges`] and its sense).
+/// One loop's change: the uses taken out, and each closure's new edge put where the first
+/// use of its run stood (by that position: the index into [`Plan::edges`] and its sense). A
+/// loop met by several gaps (a side between two deleted corner rounds) takes one per gap.
 #[derive(Debug, Default)]
 struct LoopEdit {
     out: BTreeSet<usize>,
-    first: Option<usize>,
-    new: Option<(usize, Sense)>,
+    new: BTreeMap<usize, (usize, Sense)>,
 }
 
 /// Everything the draft is given.
@@ -535,7 +535,7 @@ fn ring(
                 let EdgeShape::Curve { curve, .. } = &edge.geometry().shape else {
                     return Err(DeleteUnsupported::Junction { vertex: x.from }.into());
                 };
-                if plan.spokes.contains_key(&s) || spokes.iter().any(|q| q.0 == s) {
+                if spokes.iter().any(|q| q.0 == s) || !shared_ok(body, plan, s, x.from)? {
                     return Err(DeleteUnsupported::Junction { vertex: x.from }.into());
                 }
                 spokes.push((s, curve.clone(), x.from, i));
@@ -592,7 +592,8 @@ fn ring(
     let keep = b[0].from.min(b[1].from);
     let moved: BTreeMap<VertexId, Point3> = b.iter().map(|x| (x.from, p)).collect();
     let pairs: Vec<(EdgeId, Curve)> = spokes.iter().map(|q| (q.0, q.1.clone())).collect();
-    let Some(extended) = extend(work, &pairs, &moved)? else {
+    let prior = placed(plan);
+    let Some(extended) = extend(work, &pairs, &moved, &prior)? else {
         return Err(refuse());
     };
     // The new closed edge from `p`, run the way the first cycle's rail ran.
@@ -656,8 +657,7 @@ fn ring(
         plan.touched.insert(x.face);
         let ed = plan.edits.entry((x.face, x.lp)).or_default();
         ed.out.insert(x.pos);
-        ed.first = Some(x.pos);
-        ed.new = Some((idx, sense));
+        ed.new.insert(x.pos, (idx, sense));
     }
     Ok(patch)
 }
@@ -771,7 +771,7 @@ fn collapse(
         let EdgeShape::Curve { curve, .. } = &edge.geometry().shape else {
             return Err(DeleteUnsupported::Junction { vertex: r.junction }.into());
         };
-        if !pair || spokes.iter().any(|(e, _)| *e == s) || plan.spokes.contains_key(&s) {
+        if !pair || spokes.iter().any(|(e, _)| *e == s) || !shared_ok(body, plan, s, r.junction)? {
             return Err(DeleteUnsupported::Junction { vertex: r.junction }.into());
         }
         spokes.push((s, curve.clone()));
@@ -787,6 +787,7 @@ fn collapse(
         }
         .into()
     };
+    let prior = placed(plan);
     let junctions: Vec<VertexId> = runs.iter().map(|r| r.junction).collect();
     let mut centroid = Point3::new(0.0, 0.0, 0.0);
     for &j in &junctions {
@@ -799,12 +800,12 @@ fn collapse(
     // The candidates: one point for three runs, each opposite pair for four.
     let mut found: Vec<Candidate> = Vec::new();
     if k == 3 {
-        if let Some(cand) = meet_point(work, &runs, &spokes, &corners)? {
+        if let Some(cand) = meet_point(work, &runs, &spokes, &corners, &prior)? {
             found.push(cand);
         }
     } else {
         for t in 0..2 {
-            if let Some(cand) = meet_edge(work, &runs, &spokes, &corners, t, centroid)? {
+            if let Some(cand) = meet_edge(work, &runs, &spokes, &corners, t, centroid, &prior)? {
                 found.push(cand);
             }
         }
@@ -850,9 +851,6 @@ fn collapse(
         for b in &r.bounds {
             let ed = plan.edits.entry((r.face, b.lp)).or_default();
             ed.out.insert(b.pos);
-            if ed.first.is_none() {
-                ed.first = Some(b.pos);
-            }
         }
     }
     if let Some((curve, ivl, ends, fwd, rev)) = cand.edge {
@@ -861,14 +859,42 @@ fn collapse(
         plan.edges.push((curve, ivl, ends));
         for (run, sense) in [(fwd, Sense::Forward), (rev, Sense::Reversed)] {
             let r = nth(&runs, run)?;
+            let b0 = nth(&r.bounds, 0)?;
             let ed = plan
                 .edits
-                .get_mut(&(r.face, nth(&r.bounds, 0)?.lp))
+                .get_mut(&(r.face, b0.lp))
                 .ok_or(LocalDefect::Boundary)?;
-            ed.new = Some((idx, sense));
+            ed.new.insert(b0.pos, (idx, sense));
         }
     }
     Ok(patch)
+}
+
+/// Where earlier closures placed each vertex they moved, merged ones included.
+fn placed(plan: &Plan) -> BTreeMap<VertexId, Point3> {
+    let mut out = plan.points.clone();
+    for (absorbed, survivor) in &plan.merges {
+        if let Some(p) = plan.points.get(survivor) {
+            out.insert(*absorbed, *p);
+        }
+    }
+    out
+}
+
+/// Whether spoke `s`, met at `at`, is free for this closure: unclaimed, or claimed by an
+/// earlier closure only at its other end (a spoke running between two gaps, as a side's top
+/// edge between two deleted corner rounds).
+fn shared_ok(body: &Brep, plan: &Plan, s: EdgeId, at: VertexId) -> Result<bool, LocalError> {
+    if !plan.spokes.contains_key(&s) {
+        return Ok(true);
+    }
+    let edge = body.edge(s).ok_or_else(|| absent(s.into()))?;
+    let [v0, v1] = edge.geometry().ends;
+    let other = if v0 == at { v1 } else { v0 };
+    Ok(v0 != v1
+        && !plan.points.contains_key(&at)
+        && !plan.merges.contains_key(&at)
+        && (plan.points.contains_key(&other) || plan.merges.contains_key(&other)))
 }
 
 /// A closure found: where the junctions go and what the spokes become.
@@ -889,6 +915,7 @@ fn meet_point(
     runs: &[Run],
     spokes: &[(EdgeId, Curve)],
     corners: &[Point3; 8],
+    prior: &BTreeMap<VertexId, Point3>,
 ) -> Result<Option<Candidate>, LocalError> {
     let body = work.body;
     let j0 = body
@@ -910,7 +937,7 @@ fn meet_point(
         .min()
         .ok_or(LocalDefect::Boundary)?;
     let moved: BTreeMap<VertexId, Point3> = runs.iter().map(|r| (r.junction, p)).collect();
-    let Some(spokes) = extend(work, spokes, &moved)? else {
+    let Some(spokes) = extend(work, spokes, &moved, prior)? else {
         return Ok(None);
     };
     Ok(Some(Candidate {
@@ -929,6 +956,7 @@ fn meet_edge(
     corners: &[Point3; 8],
     t: usize,
     centroid: Point3,
+    prior: &BTreeMap<VertexId, Point3>,
 ) -> Result<Option<Candidate>, LocalError> {
     let body = work.body;
     let at = |i: usize| i % 4;
@@ -970,7 +998,7 @@ fn meet_edge(
     for j in jb {
         moved.insert(j, pb);
     }
-    let Some(spokes) = extend(work, spokes, &moved)? else {
+    let Some(spokes) = extend(work, spokes, &moved, prior)? else {
         return Ok(None);
     };
     // The new edge on runs t and t+2's surfaces, from B to A.
@@ -1024,15 +1052,19 @@ fn gap_edge(body: &Brep, r: &Run) -> Result<EdgeId, LocalError> {
 type Extended = BTreeMap<EdgeId, (Curve, Extent1d)>;
 
 /// The spokes' new intervals with their junctions moved, `None` when one would run
-/// backwards or shrink to a point.
+/// backwards or shrink to a point. `prior` holds the places earlier closures gave, so a spoke
+/// between two gaps takes both its new ends.
 fn extend(
     work: &mut Work<'_, '_>,
     spokes: &[(EdgeId, Curve)],
     moved: &BTreeMap<VertexId, Point3>,
+    prior: &BTreeMap<VertexId, Point3>,
 ) -> Result<Option<Extended>, LocalError> {
+    let mut all = prior.clone();
+    all.extend(moved.iter().map(|(v, p)| (*v, *p)));
     let mut out = BTreeMap::new();
     for (e, _) in spokes {
-        match work.edge(*e, None, moved) {
+        match work.edge(*e, None, &all) {
             Ok(ci) => {
                 out.insert(*e, ci);
             }
@@ -1146,8 +1178,7 @@ fn apply(
                     };
                     let old = std::mem::take(&mut l.uses);
                     for (pos, u) in old.into_iter().enumerate() {
-                        if Some(pos) == ed.first
-                            && let Some((idx, sense)) = ed.new
+                        if let Some(&(idx, sense)) = ed.new.get(&pos)
                             && let Some(&e) = new_ids.get(idx)
                         {
                             l.uses

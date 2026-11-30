@@ -5,8 +5,10 @@
 //! **How.** The wall's other side is the body with every closed face offset by the
 //! thickness and every open face left where it is: [`offset_faces`] with [`Join`], so the
 //! wall's other side is exact wherever the offset is, and refused wherever it is (a change
-//! of topology is `TopologyChanges`). The shell is then written directly into the body's
-//! draft, with no Boolean:
+//! of topology is `TopologyChanges`). Where each open face is one plain face (one loop, no
+//! seam or pole) on the same surface in both bodies, no two open faces meet,
+//! and the offset kept the body's faces, the shell is written directly into the body's
+//! draft:
 //!
 //! - **Inward** (a negative thickness): the body is the outside; the offset (the cavity) is
 //!   copied in, each face's sides turned to face the material, its records lineage
@@ -19,6 +21,12 @@
 //!   hole (inward), or takes the offset's loop as its outer loop and turns its own into the
 //!   hole (outward).
 //!
+//! Otherwise (open faces that meet, a cylinder's side, a dome, a body of planes the offset
+//! built afresh) the rim is not one face gaining one hole, and the shell is the Boolean of the
+//! body and its offset (research 74 §93, `CO14`): the body less the cavity inward, the grown
+//! body less the body outward, each open face the offset kept stated as lying on its offset.
+//! Walls that just meet leave a flat cavity, a set of no volume: the shell is the body.
+//!
 //! The result passes the executive's gate (no loops crossing on a plane face, no two faces
 //! passing through each other), so a cavity reaching through the outside is
 //! `TopologyChanges`, never a self-crossing body.
@@ -28,15 +36,16 @@
 //! radius; a convex body of planes whose offsets miss each other gives the reach's overshoot.
 //!
 //! **Not built** (listed in research 80 `OF5 as built`): thin features (a pin thinner than
-//! the wall taken off, shelled round and put back), open faces that meet, an open face with
-//! a hole, a body already hollow, and everything `offset_faces` refuses.
+//! the wall taken off, shelled round and put back), a body already hollow, and everything
+//! `offset_faces` refuses.
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use scx_boolean::{BooleanOp, Fact, Incidences, boolean_given};
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{
-    Brep, Draft, EdgeGeom, EdgeId, EdgeUse, Entity, FaceId, FaceRecord, Fin, LoopRecord, Origin,
-    RegionId, ShellId, ShellRecord, VertexId,
+    Brep, Changes, Draft, EdgeGeom, EdgeId, EdgeUse, Entity, FaceId, FaceRecord, Fin, LoopRecord,
+    Origin, RegionId, ShellId, ShellRecord, VertexId,
 };
 use scx_num::units::Length;
 
@@ -156,11 +165,23 @@ pub fn shell(
     if asks.is_empty() {
         return Err(OffsetError::AllOpen);
     }
-    for &o in &opened {
-        meets_open(body, o, &opened)?;
-    }
-    let other = offset_faces(body, &asks, join, cx).map_err(|e| wall(e, thickness))?;
+    let other = match offset_faces(body, &asks, join, cx) {
+        Ok(other) => other,
+        // The walls just meet: the cavity is flat, a set of no volume, and the body less it
+        // is the body (research 74 §93).
+        Err(OffsetError::Collapses { short }) if short <= body.resolution().zone().mm() => {
+            return Ok(Done::new(
+                body.clone(),
+                Changes::default(),
+                Report::empty(0),
+            ));
+        }
+        Err(e) => return Err(wall(e, thickness)),
+    };
     let work = other.report.work;
+    if !direct(body, &other, &opened) {
+        return by_boolean(body, &other, &opened, t, work, cx);
+    }
     let mut draft = body.edit();
     if t < 0.0 {
         inward(&mut draft, body, &other.body, &opened, pair)?;
@@ -174,20 +195,80 @@ pub fn shell(
     Ok(Done::new(made, changes, Report::empty(work)))
 }
 
-/// An open face sharing an edge with another open face is not built.
-fn meets_open(body: &Brep, o: FaceId, opened: &BTreeSet<FaceId>) -> Result<(), OffsetError> {
-    let Some(face) = body.face(o) else {
-        return Ok(());
+/// Whether the direct writer takes the open faces: no two share an edge, and each is one
+/// loop with no seam or pole on the same surface as its offset's face, itself
+/// one loop; and the offset kept the body's faces. Otherwise the rim is not one face gaining
+/// one hole, and the shell is the Boolean ([`by_boolean`]).
+fn direct(body: &Brep, other: &Done<Offset>, opened: &BTreeSet<FaceId>) -> bool {
+    let kept = |f: FaceId| {
+        let ch = &other.changes.faces;
+        ch.split_of(f).is_none() && ch.removed.binary_search(&f).is_err()
     };
-    for u in face.uses() {
-        let edge = u.edge();
-        if edge.fins().any(|f| f.face != o && opened.contains(&f.face)) {
-            return Err(OffsetError::Unsupported(OffsetUnsupported::Shell(
-                ShellWhy::OpenFacesMeet { edge: edge.id() },
-            )));
-        }
+    // The writer copies the offset in by the body's ids: every face kept (a body of planes
+    // offset by winding number is built afresh).
+    if !body.faces().all(|f| kept(f.id())) {
+        return false;
     }
-    Ok(())
+    let other = &other.body;
+    opened.iter().all(|&o| {
+        let (Some(own), Some(top)) = (body.face(o), other.face(o)) else {
+            return false;
+        };
+        // One loop, with no pole and no seam (an edge the face meets on both sides): the
+        // other's loop as a hole would cut the pole off, or cross the seam.
+        let plain = |f: &scx_brep::Face<'_>| {
+            f.record().loops.len() == 1
+                && f.uses().all(|u| {
+                    let e = u.edge();
+                    !matches!(e.shape(), scx_brep::EdgeShape::Collapsed)
+                        && e.fins().filter(|x| x.face == f.id()).count() < 2
+                })
+        };
+        own.surface() == top.surface()
+            && plain(&own)
+            && plain(&top)
+            && own.uses().all(|u| {
+                !u.edge()
+                    .fins()
+                    .any(|f| f.face != o && opened.contains(&f.face))
+            })
+    })
+}
+
+/// The shell as a Boolean of the body and its offset (`other`): the body less the cavity
+/// inward, the grown body less the body outward. Each open face the offset kept lies on its
+/// offset's face (left where it is), stated to the Boolean as a fact.
+fn by_boolean(
+    body: &Brep,
+    other: &Done<Offset>,
+    opened: &BTreeSet<FaceId>,
+    t: f64,
+    work: u64,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Shelled>, OffsetError> {
+    let ch = &other.changes.faces;
+    let facts: Incidences = opened
+        .iter()
+        .filter(|&&o| {
+            other.body.face(o).is_some()
+                && ch.split_of(o).is_none()
+                && ch.removed.binary_search(&o).is_err()
+        })
+        .map(|&o| Fact::FaceOnFace { a: o, b: o })
+        .collect();
+    let other = &other.body;
+    let (a, b) = if t < 0.0 {
+        (body, other)
+    } else {
+        (other, body)
+    };
+    let done =
+        boolean_given(a, b, BooleanOp::Subtract, &facts, cx).map_err(OffsetError::Boolean)?;
+    Ok(Done::new(
+        done.body,
+        done.changes,
+        Report::empty(work.saturating_add(done.report.work)),
+    ))
 }
 
 /// The offset's refusal as the shell's: a collapse is the wall's room.
