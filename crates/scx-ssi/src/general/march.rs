@@ -446,7 +446,7 @@ struct Hermite {
 /// The parameter length of the span from `p0` to `p1` with unit tangents `t0`, `t1`: the
 /// chord times `1 + |t1 - t0|^2 / 24`, a circular arc's length over its chord to the fourth
 /// order in the turn, so unit tangents are the curve's derivatives to that order.
-fn span_length(p0: Point3, t0: Vec3, p1: Point3, t1: Vec3) -> f64 {
+pub(super) fn span_length(p0: Point3, t0: Vec3, p1: Point3, t1: Vec3) -> f64 {
     let d = t1 - t0;
     (p1 - p0).length() * (1.0 + d.dot(d) / 24.0)
 }

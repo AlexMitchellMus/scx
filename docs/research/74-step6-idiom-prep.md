@@ -958,6 +958,7 @@ crate, Q2).
 | BW9 | bodyq | The query and measure map: one line per pin function of §1.3 to its scx function; port the missing ones (2-D helpers to planar) | BW2 | — | Sonnet |
 | BW10 | bodyq | Combs, principal curvatures, sheet seams, `tangent_face_chain_ordered` | BW4 | — | Sonnet |
 | BW11 | bodyq | `face_pair`, `mid_sheet`, `mid_joint`, `cylinder_wall`, `cap`, `face_surface`, `round_face`, `joint_turn` | — | — | Sonnet |
+| BW12 | bodyq | Tight boxes in closed form: conic-edge and analytic-face extremes, and a "sure box" from the vertices plus analytic extremes tried before the cell search (from the 11-30 gist review) | BW11 | — | Sonnet |
 | CF1 | check | Shared structure pass (`contract` calls it): vertex manifoldness, solid-or-sheet; `Findings`, `Finding`, `Scope` types | — | — | Sonnet |
 | CF2a | check | Certified gaps on analytic geometry (edge/face, vertex/edge, pcurve/edge), wide vertex, degeneracy; `Scope::Import` and `Stitched`; one-defect recipes at δ = 10·acc, acc, acc/10 | CF1, SU6 | — | Opus |
 | CF2b | check | Clearance: `VerticesWithinCoincidence`, `TubeNotClear` (09 §6.3) | CF1, BW2 | check → bodyq (01) | Opus |
@@ -965,12 +966,14 @@ crate, Q2).
 | CF3 | check | `FacesCross` on analytic pairs, with depth; tangent pairs to the CK3/BO7 contact classifier first; `NeedsSsi` otherwise | CF2a | check → ssi, check → bodyq (01) | Opus |
 | CF4 | check | Gaps and `FacesCross` on NURBS pairs | CF2a, CF3, SM5-SM8 | — | Opus |
 | CF6 | check | Port the truth tests of §3.4; "check never writes" bit compare over the testkit recipes | CF2a | — | Sonnet |
+| CF7 | check | `Scope::Changes`: the contract checks only the records a feature touched plus their neighbours (from `touched.rs`), with the outward test done by the change's signed volume; features call it instead of the whole-body check, and a full check stays available (from the 11-30 gist review) | CF2a, FE1 | — | Opus |
 | ST1 | stitch | Crate; `stitch` signature and `Done<StitchReport>` with n-operand lineage; vertex identification by rows 108/186 over a spatial index | — | stitch → bodyq | Opus |
 | ST2 | stitch | Edge pairing by certified Hausdorff (port `bounds.rs`), heap acceptance, budget share per edge, ambiguity left open; splits | ST1, SU6 | — | Opus |
 | ST3 | stitch | Orientation: parity; outward by MA4 `volume_sign`; nesting by `classify_point` (analytic now; NURBS after step 5's ray against NURBS); `Want::Solid` refusal | ST2 | stitch → mass (§11 row 2) | Opus |
 | ST4 | stitch | Truth tests: exploded recipes, perturbation at ±coincidence, permuted input bit-identical; port pin tests | ST3 | — | Sonnet |
 | ST5 | stitch | `sew`, `gather`, `open_edges`, `merge_faces` | ST2 | — | Sonnet |
 | ST6 | stitch | `rebase` to a new resolution; the `AccuracyPastResolution` warning kind | ST2, CF2b | — | Opus |
+| ST12 | stitch | Perf: stitch of exploded recipes 50-100x slower than the pin (§71.3); profile and fix, results unchanged or more correct (§72) | ST3, CO3 | — | Opus |
 | HL1 | hlr | Crate; HLR on scx evaluators: frames, exact quadric and torus silhouettes (SU7), `Stop`/`Trace`, typed errors, named tolerances | SU7 | hlr → bodyq | Opus |
 | HL2 | hlr | Visibility: all crossings (PL6), one classification per span, batched per face over a box tree; `uncertain` only on Exhausted | HL1, PL6 | hlr → planar | Opus |
 | HL3 | hlr | Port (C) as `outline`; port the 88 tests; new closed-form view tests | HL1 | — | Sonnet |
@@ -989,6 +992,7 @@ crate, Q2).
 | CO2 | testkit | The conformance generator and truths; licence checks for dan335, cadmpeg and the six kernel-cases truths (in progress) | — | — | Sonnet |
 | CO3 | bench | Perf rows, before and after: `check` at each scope against the Boolean on the slice's cases; `Full` against `Import` on the gate sample; stitch on exploded recipes; STEP read per file; drawing time | CF2a, ST3, SP2, HL2 | — | Sonnet |
 | CO4 | bench | The MFCAD gate: verify the model count, fix and hash a sample of up to 1,000 parts, manifest in `crates/scx-bench` | — | — | Sonnet |
+| CO5 | bench | brep-bench as a corpus: check its licence against the permissive-only corpus bar; if it passes, import its cases with truths into the bench and report built/refused/wrong per case beside the pin (from the 11-30 gist review) | CO1 | — | Sonnet |
 
 ### 8.1 Graph and critical path
 
@@ -11456,3 +11460,420 @@ No existing code path changes (bench cases, corpus columns, two dev-dependencies
 - STEP read on the freeform NIST files (40 s) belongs to the B-spline build.
 - `Full` over the full corpus once the pending files import.
 
+## 72. ST12 as built (11-30)
+
+### 72.1 Cause
+
+Callgrind of `slice/stitch/box-cyl-hole` (one stitch plus the bench's own runs): 98.5% of the
+stitch's instructions in `scx_surface::curve_curve_gap`, 94% under `edges::tightened`. Every joined
+curved pair (each circle of a hole, the gear's curved flanks) is the same curve twice, since both
+faces' copies of an edge carry the edge's own geometry. `tightened` then searches both directed
+gaps of identical curves to a 1e-9 mm width, and the interval search on a zero plateau must bound
+every piece below the width: the cost grows as the width to the -1/3 (§17) for each joined arc,
+and the decision pass (`Aim::Against`) pays a smaller share of the same. Plate-12's superlinear
+growth is its number of hole circles times this per-arc cost, not a quadratic pairing: the
+candidate stage was already a box tree per end group (work there is a few hundred units).
+
+### 72.2 What was built
+
+`curve_curve_gap(a, a_over, b, b_over, ..)` answers exactly `[0, 0]`, with no search and no
+budget, when `a == b` (the same curve, `PartialEq` on its bits) and `a_over` lies inside
+`b_over`: every point of the first arc is a point of the second, so the one-sided Hausdorff
+distance is zero in exact arithmetic. Anything else (a different curve, or an overhanging
+interval) goes to the search as before. The rule sits in `scx-surface`, not in `scx-stitch`, so
+every caller (`scx-check` crossings, `scx-repair` sew and sliver, `scx-bodyq`) gets it.
+
+Test: `gap::tests::curves_against_curves` gains the exact cases (full range, a part inside a
+wider range, both with a zero budget) and the overhang case, which is still searched and
+matches its closed form (the chord `2r sin(1/2)`).
+
+Decisions (proposed for ruling):
+
+1. Where the shortcut lives. For `scx-surface`: one rule, true for every caller, and the cheapest
+   correct answer is the gap's own. Against: it changes a compared crate's output (brackets of
+   identical curves become exactly zero instead of a width-wide bracket). Adversarial: a caller
+   relying on a nonzero upper bound for identical curves would be relying on search slack; none
+   does (the stitch truth tests and the callers' tests pass unchanged).
+2. Bit equality, not geometric equality. For: exact and free; it is what an exploded or
+   unstitched body gives. Against: two separately built copies of one circle (another frame
+   phase, a rounded centre) still pay the search. Adversarial: a tolerant "same circle" test
+   would be a claim needing its own certificate; left Open as an analytic closed form (circle vs
+   circle, line vs line already has one) rather than guessed.
+3. Spatial hashing of vertices and edges by tolerance, as the brief suggested reading for. Not
+   pursued: the profile puts the pairing stage (already a vertex index plus a box tree per end
+   group) under 1% of the cost; the cost was certification. No other kernel's source was read for
+   this change; the pin's `bounds.rs` (64 cells of a mean-value form per pair, no equality
+   shortcut, edges.rs's table) was the reference, and its bounded-cell approach is why its pairs
+   cost little: it never certifies to a fixed tiny width.
+
+### 72.3 Before and after (main box, 32 cores, release)
+
+Work is the stitch's own budget units (`Report::work`, the side channel); times are criterion
+medians (after) and one run each (before, the same binary built without the change). The pin's
+row includes its Boolean build and `unstitch` (§71.1).
+
+| recipe | work before | work after | scx before | scx after | pin | pin / scx after |
+|---|---:|---:|---:|---:|---:|---:|
+| box-cyl-hole | 243,156 | 3,468 | 689 ms | 1.11 ms | 11.6 ms | 10 |
+| plate-4 | 3,902,685 | 15,389 | 11.4 s | 4.07 ms | 218 ms | 54 |
+| plate-12 | 35,213,173 | 266,725 | 120.8 s | 90 ms | 2.31 s | 26 |
+| gear-60 | 407,589 | 117,189 | 1.66 s | 32.1 ms | 1.05 s | 33 |
+
+Results: the body (every face, edge and vertex record), warnings, raises, identified vertices,
+splits and left edges hash identical before and after on all four recipes. The one change is
+`StitchReport::joined[].gap`: before, the curved joins reported the 1e-9 search's upper bound
+(max 9.0e-10 mm); after, identical arcs report 0 (exact) and the largest remaining gap is a line
+pair's 6.4e-14 mm. Equal or more correct.
+
+### 72.4 Checks
+
+fmt, clippy (`scx-surface`, `scx-stitch`, all targets, -D warnings), nextest of `scx-surface`,
+`scx-stitch` (ST4's truth tests), `scx-check` and `scx-repair` (824 passed), `xtask lint`, and the
+whole difftest after merging main (555 passed; none calls `curve_curve_gap` or the stitch directly).
+No test removed or weakened.
+
+### 72.5 Open
+
+- Same circle or line built twice with different bits (frame phase): an analytic closed-form
+  gap for conic and line pairs would make those exact too.
+- Plate-12 after the fix (90 ms) was not profiled further; it is 26x under the pin.
+
+
+## 73. BW12 as built (11-30)
+
+`scx-bodyq/src/tight.rs` finds tight boxes by a monotone-cell search; only the sphere's interior
+extreme was closed form (§55c). Now the closed forms come first.
+
+### 73.1 What changed
+
+- **Conic edges.** A line, circle or ellipse edge is boxed from its ends and, for a conic, the one
+  interior peak: a coordinate is `c + p cos t + q sin t`, largest at `t = atan2(q, p)` where it is
+  `c + hypot(p, q)` (negated for the low side). The peak counts when its parameter, taken mod
+  `2 pi`, falls in the edge's interval, within 1e-9 rad (the overshoot is then under `r * 1e-18`,
+  below rounding); the value is an `Ivl` enclosure rounded up by 4 ulps. No cell is charged.
+  Parabola, hyperbola and NURBS edges keep the search.
+- **Analytic faces.** `interior(face, axis, sign)` says what the surface adds beyond the boundary:
+  plane and cylinder, nothing (a cylinder's extreme, where its axis is square to the coordinate, is
+  a whole generator line, which a face holding any of it leaves by its boundary at the same value);
+  cone, its apex (the other flat generator is the cylinder argument), decided by `contains_uv` of
+  `(u, apex v)` and skipped when the apex is not above the edges; sphere, as §55c; ring torus, the
+  one local largest `c_a + R rho + r`, `rho = hypot(x_a, y_a)`, at the tube circle's point along the
+  axis's shadow plus the minor radius along the axis (a whole circle when the axis is the torus's
+  own; one test point decides it, since a face that holds none of the circle but meets it leaves
+  by its boundary there). The other three critical points of a torus coordinate are two saddles and
+  the smallest, so they bound nothing. A horn torus, NURBS and procedural faces keep the cell
+  search, as does any case where the region test answers `Near` or `None`.
+- The "sure box" is this order inside `face_search`: boundary from the edges' closed forms, then
+  the surface's closed form per side; the loose-box cap and `interior_max` run only for a side that
+  stays undecided (so `face.bounding_box()` is no longer asked six times for an analytic face).
+
+### 73.2 Decisions
+
+| Choice | For | Against |
+|---|---|---|
+| Closed form per edge and per face side, search as fallback | Exact where it applies; the search stays the net for NURBS and every undecided case | Two paths to keep equal (the existing NURBS tests and the new truth tests hold both) |
+| Cylinder has no interior candidate | Exact argument (generator line meets the boundary); saves a region test | Rests on the face being bounded, which every finished face is |
+| Torus circle case decided by one test point | Axis-aligned tori (the common case) cost no cell | `Near` at that point falls back to the search, as designed |
+| No new counters in the repo | Brief: side-channel counts only | Counts below came from a throwaway test |
+
+Adversarial check: the first torus truth test sampled `Surface::point` over uv rectangle divided
+by `2 pi` and found the box cutting the samples. The fault was the test: a torus's uv is the
+rational arc parameter of its NURBS form, proportional to the angle only at quarter turns, so the
+samples were not the face's points. Truth is now sampled from the closed form in angles. Sources:
+Patrikalakis-Maekawa (extreme points of a surface along a direction = normal parallel to it),
+Morse count on the torus (one maximum, two saddles, one minimum), the pin for the sphere's §55c.
+
+### 73.3 Work (cells charged, `tight_box_charged` over every face and wire; unlimited budget)
+
+| body | before | after |
+|---|---:|---:|
+| block 3 | 1296 | 0 |
+| cylinder 6 | 948 | 0 |
+| cone 6 | 586 | 0 |
+| sphere 6 | 1192 | 0 |
+| torus 4x4 | 5068 | 0 |
+| holed 4 | 396 | 0 |
+| made cylinder | 534 | 0 |
+| made cone / to apex | 550 / 286 | 0 / 0 |
+| made torus / cut torus | 272 / 925 | 0 / 0 |
+| made sphere / cut sphere | 38 / 318 | 0 / 0 |
+| made bowl | 556 | 0 |
+| NURBS wire quarter circle | 18 | 18 |
+| NURBS wire cubic | 216 | 216 |
+
+Boxes equal the old ones to within the old tolerance on every body; most are tighter (the search
+overshot by up to its tolerance), e.g. made cylinder x: 2.0000100000000107 to 2.0000100000000045.
+The sphere's z sides are 2e-15 wider than the search's (the 4-ulp widening), still certified.
+
+### 73.4 Tests
+
+New in `tests/tight_box.rs`: a cylinder arc face, a torus quarter whose interior holds the `+z`
+circle, a tilted torus patch (three uv windows, against samples), a trimmed sphere cap, a tilted
+ellipse edge (both senses, five intervals, against 200k samples), and the made analytic bodies; each
+asserts zero work. One test changed: `a_hit_equals_the_fill_and_charges_the_same_work` used a
+torus body to get a nonzero work to compare; it now uses the NURBS ramp for that and keeps a
+closed-form torus block checking that cold and warm are bit-equal with zero work. Nothing else
+weakened; all 380 `scx-bodyq` tests pass.
+
+### 73.5 Checks
+
+fmt clean; clippy `-p scx-bodyq --all-targets -D warnings` clean; nextest `-p scx-bodyq` 380 passed;
+`xtask lint` passed.
+
+### 73.6 Open
+
+- A cone face holding its apex in the interior with the apex above the edges reaches the `Near`
+  case at the pole's uv and falls back to the search (correct, not fast).
+- Parabola and hyperbola edges still search.
+
+## 74. CF7 as built (11-30)
+
+Task CF7 (§8 row): a scoped contract that checks only the records a feature touched and their
+neighbours, with the outward test done by the change's signed volume. Features call it, and the full
+check stays available.
+
+### What landed
+
+- **`scx_brep`**
+  - `Brep::changed_since(base) -> Option<Since>`: the faces, edges and vertices that are new or
+    differ, record by record, and whether the shells' and regions' tables are the same.
+    - It returns `None` when the two bodies have different resolutions.
+    - A face that is the same `Arc` as the base's face costs one pointer test. Every other record
+      is compared as `same_content` compares it.
+  - `Brep::proof::<T>()` and `Brep::keep_proof(T)`: a once-only slot in the body's cells.
+    - The body's clones share the slot.
+    - `finish` and `compact` start a new body with an empty slot, and `shed_cells` empties it.
+- **`scx_mass`**
+  - `SignedVolume { sign, lo, hi }` with `is_firm`. A volume is firm when it lies at least its own
+    width from zero.
+  - `net_volume_signed`: the certified sign together with its enclosure. It shares the memo
+    entry of `net_volume_sign`, which is unchanged.
+  - `net_volume_certified`: the shell's volume refined until it lies 4 widths from zero. It is
+    not memoised.
+  - `net_volume_since(before, after, shell, prior, ..)`: the change's enclosure added to `prior`.
+- **`scx_check`**
+  - `contract_since(body, base, cx, contacts)`.
+  - `contract` now keeps a private `Certificate` on the body it proves: the contacts and each
+    shell's certified volume. Its tests and their order are unchanged, and so is its work.
+- **`scx_features`**
+  - `exit_since(feature, base, ..)`: `cut::subtract` (hole, pocket and extrude-cut) and `pattern`
+    end in it.
+  - `extrude_to_next`, `shaft_spline` and `toothed` make their bodies from nothing, so they keep
+    `exit`.
+
+What `contract_since` reads (Ch = the records `changed_since` lists):
+
+| test | full `contract` | `contract_since` |
+|---|---|---|
+| 1 not empty | body | body |
+| 2 every face bounds | every face | Ch faces; every face when the regions' table changed |
+| 3 manifold edges | every edge | touched edges: Ch edges, the edges of Ch faces, the edges at Ch vertices |
+| 3 lone vertices | every shell | only when the shells' table changed |
+| vertex test (`Manifold`) | body | body |
+| 4 region proved, box | every face | Ch faces and the faces of the touched edges' fins |
+| 5 outward | each shell's certified sign | each shell: base certificate + the change, refined; certified whole and firm on fallback |
+
+It scopes only when `base` carries a certificate under the same `contacts`, and `changed_since`
+answers. Otherwise it is `contract` itself. This covers an import, a body never proved, a
+different resolution and different contacts.
+
+### Decisions (proposed coordinator rulings)
+
+**D1. The changed records come from a record diff against the base, not from `touched.rs`.**
+
+The row said "from `touched.rs`". The draft's marks:
+
+- are gone after `finish`;
+- cover one draft, while a feature runs several (pattern's n-ary Boolean, extrude-to-next's
+  trims);
+- do not exist for an op built by `Draft::new`.
+
+`Changes` (lineage) leaves out shells and regions. The neighbour rule is `touched.rs`'s: the
+edges of a changed face and the edges at a changed vertex.
+
+- For: it is exact whatever op wrote the body, and it is cheap. It costs 77-124 µs on
+  plate-12 and gear-60, 6 µs on box-cyl-hole. Faces shared by `Arc` short-circuit.
+- Against: it is one more pass over the record tables per feature, where marks would be free.
+- Adversarial check:
+  - **Can a record that differs be missed?** The compare is the one `same_content` uses, plus
+    each use's edge ids, the edges' ends and the fins.
+  - **Can a record that is the same carry a new defect?**
+    - Every test reads only its record and the records named here.
+    - A changed neighbour is caught through the adjacency compare (an edge's fins) or through
+      the vertex's edges.
+    - Test 2 reads the regions' solidity, so a changed regions table widens it to every face.
+
+**D2. The certificate is kept on the body (its cells' proof slot), not in `Scratch`.**
+
+The memo rule says a hit charges the recorded work, so warm and cold runs cost the same. A
+certificate held in scratch would make the scoped check's work depend on what the scratch had
+seen.
+
+On the body, the certificate is a fact about that body value. The type is private, so only
+`contract` and `contract_since` write one, and another crate cannot forge one.
+
+- For: deterministic per body value; nothing to invalidate; clones share the certificate; a
+  finished edit starts without one.
+- Against:
+  - The work of a feature's exit depends on its input's history (proved or not), not only on its
+    content. Two bodies with equal content can cost differently. Their verdicts are the same.
+  - `Brep` gains a generic `Any` slot.
+- Alternative weighed: the pin's incremental check (`geom/check_memo.rs`, T-1208) keeps a
+  kernel-wide set of "clean" content digests and skips the geometric tests of clean
+  neighbourhoods. Its body-wide tests and volume still run every time. Under our rules:
+  - a kernel-wide memo whose hits charge less is the nondeterminism the memo rule forbids;
+  - a digest per neighbourhood costs hashing every record each check.
+
+  We keep its lesson: a check after each step meets the same geometry again. Two things are
+  better here. The outward test is scoped as well, and the work stays deterministic.
+
+**D3. The outward test is the change's signed volume.**
+
+The volume is a sum over faces, and over a face's loops' pieces and strips. Each term is measured
+from one base `v` per face and one `z0` (the divergence theorem, as in Mirtich 1996 for
+polyhedra; `enclose.rs`'s existing walk).
+
+- A face both bodies hold with the same weight and surface contributes the same terms for every
+  loop the two share bit for bit (senses, pcurves, intervals, edge ids and shapes, end points),
+  whatever base and `z0` are used. So those terms cancel.
+- The change set holds:
+  - the faces only one body has;
+  - the faces whose weight or surface changed;
+  - the unmatched loops.
+
+  The before body's terms are negated. The set uses one `z0` and one base per face pair, and
+  the caps are bounded over its own corners.
+- The set's edge uses must balance. An edge whose shape changed counts as one key per body. With
+  the base shell closed, this proves the after shell is closed.
+- The winding (`VWrap`, net winding) of a partly matched after face is read over all its loops.
+
+Refinement stops when one of these holds:
+
+- the sum excludes zero, and the change is at most a 64th of the prior's distance from zero
+  wide, so a chain stays firm for many steps;
+- no refinement could decide, because the prior's own width reaches zero.
+
+When the prior is not firm, or the sum is undecided, or the enclosure refuses the change, the
+shell is certified whole with `net_volume_certified`. That makes it firm again for the next
+feature.
+
+- For: the cost is the change's, not the body's (see the counts below). The verdict is the full
+  contract's.
+- Against:
+  - Matching is per loop. A loop that changes anywhere is enclosed whole in both versions. On
+    gear-60 the outline loop changes every step, so the saving there is small (Open 1).
+  - A first edit after an import pays a firm whole certificate, about 1.6x a sign-only one.
+    `contract` stays sign-only so that imports are not charged.
+- Adversarial check:
+  - **Soundness.**
+    - Every interval is outward-rounded.
+    - Matched terms are bitwise equal in both sums, so they cancel exactly in real arithmetic.
+      The change set's enclosure bounds the difference of the remaining terms, and the caps term
+      bounds the corner sums of the unmatched pieces only. So `prior + Δ` encloses the after
+      shell's volume.
+    - The first implementation tagged the balance keys by the sign of the weight, not by body.
+      It refused every change as `OpenBoundary`. It was caught by the probe and fixed (keys are
+      tagged by body).
+  - **Loose priors.** The first measurement started from `contract`'s sign-only certificate.
+    Plate-12's change could not decide beside it and spent 22.8M work. That is why:
+    - a scoped attempt needs a firm prior;
+    - the fallback certifies firm;
+    - the stop rule has an "impossible" exit.
+
+**D4. A separate function, not a `Scope` variant.**
+
+`Scope` is the findings check's `Copy` enum (`check`). Features never call `check`, only
+`contract`. A `Scope::Changes` variant would need the base body (a lifetime on `Scope`), and it
+would scope the findings rather than the contract.
+
+- For: `contract` is unchanged, and the scoped call names its base.
+- Against: the name differs from the row's. A scoped findings check (gaps, clearance, radial
+  order) is not built (Open 2).
+
+**By design.** A record the edit left alone is not read again. A defect it carried could only
+have been certified by a check that let it through. The crate doc and the unit test
+`an_untouched_broken_record_is_not_read` (a forged certificate on an inside-out block) say so.
+
+### Work counts
+
+These are side-channel counts: the budget's units at the end of `contract` / `contract_since`
+(throwaway `eprintln`, not committed), on a release build. Each step of a bench recipe's chain is
+proved by `contract` (full), and separately by `contract_since` from the previous step, with the
+base proved by `contract`.
+
+| case | last step full | last step scoped | step 1 full / scoped | chain total full | chain total scoped |
+|---|---|---|---|---|---|
+| box-cyl-hole (1 step) | 2,991 | 4,691 | 2,991 / 4,691 | 2,991 | 4,691 |
+| plate-4 (16 steps) | 14,432 | 1,802 | 1,718 / 1,802 | 119,716 | 28,832 |
+| plate-12 (144 steps) | 261,672 | 1,874 | 1,743 / 1,827 | 17,273,518 | 797,174 |
+| gear-60 (60 steps) | 92,712 | 72,902 | 3,954 / 5,362 | 2,879,366 | 2,615,594 |
+
+Wall time, min of 5:
+
+| case | last step full | last step scoped |
+|---|---|---|
+| plate-12 | 59 ms | 1.0 ms |
+| gear-60 | 21 ms | 15 ms |
+
+`changed_since` itself takes 6 µs to 124 µs.
+
+On plate-12, 2 of 144 steps fell back to a whole certificate after the first; on gear-60, 2 of 60.
+
+**Added work on existing paths.**
+
+- `contract` is unchanged. It keeps a certificate, which is a `BTreeMap` of shells.
+- `net_volume_sign` is unchanged. Its memo value is now the enclosure rather than the sign, and
+  it charges the same work.
+- `enclose.rs`'s walk and engine were split into per-loop pieces (`walk_loop`, `prepare` /
+  `build`). The summation order and the charges are the same.
+- A small body's first scoped step costs more than its full check: box-cyl-hole +57%, plate-4
+  step 1 +5%. The cause is the firm certificate, or the change refined to a 64th.
+
+### Tests
+
+- **scx-check, `tests/since.rs`**
+  - `a_broken_touched_record_is_caught`: every face of a block, cylinder, sphere and cavity set
+    inside out, and a cavity's lining alone. The scoped and full contracts give the same error,
+    naming the same shell.
+  - `an_unchanged_edit_passes_and_an_unproved_base_is_checked_whole`.
+  - `changes_and_the_proof_slot`: `changed_since` lists exactly the swapped face; the proof slot
+    is kept once, shared by clones, typed, and empty after an edit.
+- **scx-check, unit test `an_untouched_broken_record_is_not_read`**: the by-design case.
+- **scx-features, `tests/since.rs`**
+  - `scoped_and_full_agree_on_a_chain_of_features`: a through hole, a blind hole, a rectangular
+    pocket, a round pocket, a 4-hole pattern, and a cut into two solids.
+    - Each result is proved scoped and equals the result the same feature gives on a never-proved
+      copy (proved whole).
+    - Each result passes the full contract.
+  - `the_change_holds_the_closed_form_volume`: `net_volume_since` holds 24,000 - 180π for the
+    drilled slab, and the sum is firm. An unchanged body returns the prior at 0 cells.
+
+### Checks
+
+- fmt clean.
+- `cargo clippy -p scx-brep -p scx-mass -p scx-check -p scx-features --all-targets -D warnings`
+  clean.
+- nextest: scx-brep and scx-mass in full, scx-check `since` / `contract` / lib, and scx-features
+  `since` / `cuts` / `pattern` / `up_to` / `to_next` / `shaft_spline` / `toothed`. All pass.
+- `xtask lint` and the `t_mass` difftest group: see the hand-back.
+
+### Sources
+
+- The pin's incremental check, `geom/check_memo.rs` and `tests/check_memo_incremental.rs`
+  (T-1208): its lesson is kept and its kernel-wide memo is not adopted (D2).
+- The divergence-theorem volume sum: Mirtich, "Fast and Accurate Computation of Polyhedral Mass
+  Properties" (1996), and `scx-mass`'s own `enclose.rs` derivation.
+- `touched.rs`'s neighbour rule (D1).
+
+### Open
+
+1. **Use-level matching inside a changed loop.** It would make gear-60's steps cost their notch,
+   not their outline. Pieces are per use, but the joins and caps need care.
+2. **A scoped findings check** (`Scope::Changes` for `check`: gaps, clearance, radial order).
+   Features do not call `check` today.
+3. **Whether `contract` should certify firm at import**, so that the first feature is scoped
+   too. It costs about 1.6x the sign at every import.
+4. **Every Boolean result rewrites the shells' and regions' tables** with the same content,
+   judged unequal, so tests 2 and the lone-vertex test read the whole body each time (cheap, but
+   needless). Find out why.
+5. **The generic proof slot on `Brep`**: for review.

@@ -147,11 +147,6 @@ pub enum DeleteUnsupported {
         /// A gap edge of the face pair.
         edge: EdgeId,
     },
-    /// The pair has no closed-form intersection here.
-    NoClosedForm {
-        /// A gap edge of the face pair.
-        edge: EdgeId,
-    },
     /// An edge with other than two fins.
     NonManifold {
         /// The edge.
@@ -213,6 +208,7 @@ pub fn delete_faces(
         calls: 0,
         carry: None,
         wide: BTreeMap::new(),
+        no_wide: false,
     };
     let plan = plan(&mut work, &gone).map_err(lift)?;
     let calls = work.calls;
@@ -1093,9 +1089,6 @@ fn lift(e: LocalError) -> LocalError {
         LocalError::Unsupported(LocalCause::Replace(u)) => match u {
             ReplaceUnsupported::TangentMeet { edge } => {
                 DeleteUnsupported::TangentMeet { edge }.into()
-            }
-            ReplaceUnsupported::NoClosedForm { edge } => {
-                DeleteUnsupported::NoClosedForm { edge }.into()
             }
             ReplaceUnsupported::NonManifold { edge } => {
                 DeleteUnsupported::NonManifold { edge }.into()

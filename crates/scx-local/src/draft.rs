@@ -24,17 +24,21 @@
 //!   kept, so the drafted surface keeps its source axis to the bit.
 //!
 //! Positive `theta` turns every outward normal toward the pull. Spheres and tori are
-//! [`DraftRefusal::NotPlaneOrCone`]; NURBS and procedural faces are
-//! [`DraftUnsupported::NotAnalytic`].
+//! [`DraftRefusal::NotPlaneOrCone`]; a NURBS or procedural face to be drafted is
+//! [`DraftUnsupported::NotAnalytic`]. Its neighbours may be NURBS: [`replace_faces`] traces
+//! those sections (`LO3n`).
 //!
 //! **Break-through.** After [`replace_faces`] (which judges every face that shares a vertex
 //! with a drafted face), each other face `g` is checked against each drafted face `D`:
 //!
-//! 1. where their boxes meet, the closed-form intersection of their surfaces over their uv
-//!    boxes is cut where it crosses an edge of either face (a curve-surface intersection
-//!    against the edge's other face, kept when the point lies on the edge) and each piece's
-//!    middle, each cut and each isolated point is tested against both faces' regions
-//!    (`contains_uv`); a point on both is [`DraftRefusal::BreaksThrough`];
+//! 1. where their boxes meet, the intersection of their surfaces over their uv boxes (the
+//!    closed form when `g` is analytic; when `g` is NURBS (`LO11n`), the general method's
+//!    trace held to the approximation tolerance, as [`replace_faces`] holds its sections) is
+//!    cut where it crosses an edge of either face (a curve-surface intersection against the
+//!    edge's other face, kept when the point lies on the edge; where that pair is a NURBS
+//!    curve on a NURBS surface, the edge's own curve against the pair's other surface
+//!    instead) and each piece's middle, each cut and each isolated point is tested against
+//!    both faces' regions (`contains_uv`); a point on both is [`DraftRefusal::BreaksThrough`];
 //! 2. a vertex of `g` strictly on different sides of `D`'s old and new surfaces (the swept
 //!    band) whose foot falls on `D`'s new region is also [`DraftRefusal::BreaksThrough`]: `g`
 //!    lies in the material the draft adds or takes away.
@@ -59,11 +63,14 @@ use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
-use scx_ssi::analytic::{self, Intersection};
-use scx_surface::{Closed, Cone, CurveSurfaceHit, Cylinder, Plane, Surface, intersect_curve};
+use scx_ssi::SsiError;
+use scx_ssi::analytic::{self, Intersection, IntersectionCurve};
+use scx_surface::{
+    Closed, Cone, CurveSurfaceHit, Cylinder, Plane, Surface, SurfaceError, intersect_curve,
+};
 
 use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
-use crate::replace::{ReplaceRefusal, Work, absent, is_analytic, replace_faces};
+use crate::replace::{ReplaceRefusal, Trace, Work, absent, is_analytic, replace_faces};
 
 /// The largest `|n . p|` of a planar face that holds the pull.
 pub const PLANE_ACROSS_PULL: f64 = 1e-6;
@@ -158,13 +165,35 @@ pub enum DraftRefusal {
 }
 
 /// Valid drafts this build cannot do.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub enum DraftUnsupported {
-    /// A drafted face, or a face a drafted face's new surface may cross, is not analytic.
+    /// A drafted face is not analytic, or a face a drafted face's new surface may cross is
+    /// procedural.
     NotAnalytic {
         /// The face.
         face: FaceId,
+    },
+    /// The traced section of the drafted face's new surface with a NURBS face did not
+    /// finish, or its certificate is looser than the approximation tolerance.
+    Section {
+        /// The drafted face.
+        face: FaceId,
+        /// The NURBS face.
+        other: FaceId,
+        /// Why.
+        cause: SsiError,
+    },
+    /// Where the section of the drafted face and `other` crosses `edge` is a NURBS curve on
+    /// a NURBS surface both ways (the section against the edge's other face, and the
+    /// edge's curve against the pair's other surface): not built.
+    EdgeCut {
+        /// The drafted face.
+        face: FaceId,
+        /// The other face.
+        other: FaceId,
+        /// The edge.
+        edge: scx_brep::EdgeId,
     },
     /// The pair's intersection has no closed form here.
     NoClosedForm {
@@ -482,6 +511,7 @@ fn break_through(
         calls: 0,
         carry: None,
         wide: BTreeMap::new(),
+        no_wide: false,
     };
     let drafted: BTreeSet<FaceId> = moves.iter().map(|(f, _)| *f).collect();
     for &(d, mv) in moves {
@@ -554,39 +584,60 @@ fn sections_meet(work: &mut Work<'_, '_>, d: FaceId, g: FaceId) -> Result<bool, 
         body.face(d).ok_or(LocalRefusal::NoFace(d))?,
         body.face(g).ok_or(LocalRefusal::NoFace(g))?,
     );
-    if !is_analytic(gf.surface()) {
+    let nurbs = matches!(gf.surface(), Surface::Nurbs(_));
+    if !nurbs && !is_analytic(gf.surface()) {
         return Err(DraftUnsupported::NotAnalytic { face: g }.into());
     }
     let ed = df.uv_box().ok_or(LocalCause::NoUvBox(d))?;
     let eg = gf.uv_box().ok_or(LocalCause::NoUvBox(g))?;
     work.calls += 1;
-    let (curves, points) = match analytic::intersect(
-        df.surface(),
-        &ed,
-        gf.surface(),
-        &eg,
-        [Accuracy::ZERO; 2],
-        work.res,
-    ) {
-        Closed::Solved(Intersection::Pieces { curves, points }) => (curves, points),
-        Closed::Solved(Intersection::Coincident(_)) => {
-            return Err(DraftUnsupported::Coincident { face: d, other: g }.into());
+    let (curves, points) = if nurbs {
+        match work.trace((df.surface(), &ed), (gf.surface(), &eg)) {
+            Ok(Trace::Pieces { pieces, touches }) => (pieces, touches),
+            Ok(Trace::Coincident) => {
+                return Err(DraftUnsupported::Coincident { face: d, other: g }.into());
+            }
+            Err(SsiError::Stopped) => return Err(LocalError::Stopped),
+            Err(cause) => {
+                return Err(DraftUnsupported::Section {
+                    face: d,
+                    other: g,
+                    cause,
+                }
+                .into());
+            }
         }
-        Closed::Solved(_) => return Ok(false),
-        _ => return Err(DraftUnsupported::NoClosedForm { face: d, other: g }.into()),
+    } else {
+        match analytic::intersect(
+            df.surface(),
+            &ed,
+            gf.surface(),
+            &eg,
+            [Accuracy::ZERO; 2],
+            work.res,
+        ) {
+            Closed::Solved(Intersection::Pieces { curves, points }) => {
+                (curves, points.iter().map(|p| p.point).collect())
+            }
+            Closed::Solved(Intersection::Coincident(_)) => {
+                return Err(DraftUnsupported::Coincident { face: d, other: g }.into());
+            }
+            Closed::Solved(_) => return Ok(false),
+            _ => return Err(DraftUnsupported::NoClosedForm { face: d, other: g }.into()),
+        }
     };
     let on_both = |work: &mut Work<'_, '_>, p: Point3| -> Result<bool, LocalError> {
         Ok(on_face(work, d, p)? && on_face(work, g, p)?)
     };
-    for p in &points {
-        if on_both(work, p.point)? {
+    for &p in &points {
+        if on_both(work, p)? {
             return Ok(true);
         }
     }
     for piece in &curves {
         let mut cuts = Vec::new();
-        for f in [d, g] {
-            cuts.extend(edge_cuts(work, f, &piece.curve, &piece.span)?);
+        for (f, pair) in [(d, g), (g, d)] {
+            cuts.extend(edge_cuts(work, (d, g), f, pair, piece)?);
         }
         cuts.sort_by(f64::total_cmp);
         cuts.dedup();
@@ -608,16 +659,21 @@ fn sections_meet(work: &mut Work<'_, '_>, d: FaceId, g: FaceId) -> Result<bool, 
     Ok(false)
 }
 
-/// The parameters over `span` where `c` (on face `f`'s surface) crosses an edge of `f`: one
-/// curve-surface intersection per edge, against the surface of its other face, the hits on
-/// the edge kept. Seams and collapsed edges bound nothing in uv and are passed over.
+/// The parameters over `piece`'s span where it (on face `f`'s surface and `pair`'s) crosses
+/// an edge of `f`: one curve-surface intersection per edge, against the surface of its other
+/// face, the hits on the edge kept. Where that is a NURBS curve against a NURBS surface, the
+/// edge's own curve is met with `pair`'s surface instead and the hits on the piece kept.
+/// Seams and collapsed edges bound nothing in uv and are passed over. `(d, g)` name the
+/// pair for a refusal.
 fn edge_cuts(
     work: &mut Work<'_, '_>,
+    (d, g): (FaceId, FaceId),
     f: FaceId,
-    c: &Curve,
-    span: &Extent1d,
+    pair: FaceId,
+    piece: &IntersectionCurve,
 ) -> Result<Vec<f64>, LocalError> {
     let body = work.body;
+    let (c, span) = (&piece.curve, &piece.span);
     let face = body.face(f).ok_or(LocalRefusal::NoFace(f))?;
     let edges: BTreeSet<_> = face.uses().map(|u| u.edge().id()).collect();
     let near = 16.0 * work.tol;
@@ -635,11 +691,25 @@ fn edge_cuts(
         let of = body.face(other).ok_or(LocalRefusal::NoFace(other))?;
         let se = of.uv_box().ok_or(LocalCause::NoUvBox(other))?;
         work.calls += 1;
-        let hits = intersect_curve(c, span, of.surface(), &se, work.res, work.budget, work.stop)?;
+        let hits =
+            match intersect_curve(c, span, of.surface(), &se, work.res, work.budget, work.stop) {
+                Err(SurfaceError::NurbsIntersection) => {
+                    cuts.extend(edge_on_pair(
+                        work,
+                        (d, g),
+                        e,
+                        (curve, interval),
+                        pair,
+                        piece,
+                    )?);
+                    continue;
+                }
+                hits => hits?,
+            };
         for h in hits {
             match h {
                 CurveSurfaceHit::Point { t, point, .. } => {
-                    let inv = curve.invert(point, None)?;
+                    let inv = curve.invert_within(point, None, work.budget, work.stop)?;
                     let foot = inv.foot();
                     if foot.distance <= near && within(curve, interval, foot.at, near) {
                         cuts.push(t);
@@ -647,6 +717,63 @@ fn edge_cuts(
                 }
                 CurveSurfaceHit::Overlap { t } => cuts.extend([t.min(), t.max()]),
             }
+        }
+    }
+    Ok(cuts)
+}
+
+/// The parameters on `piece` where edge `e`'s curve meets the surface of face `pair` (the
+/// pair's face across from the edge's): the points on the edge and on both surfaces, so on
+/// the section; each kept when its foot on `piece` lies on it and within its span.
+fn edge_on_pair(
+    work: &mut Work<'_, '_>,
+    (d, g): (FaceId, FaceId),
+    e: scx_brep::EdgeId,
+    (curve, interval): (&Curve, &Extent1d),
+    pair: FaceId,
+    piece: &IntersectionCurve,
+) -> Result<Vec<f64>, LocalError> {
+    let body = work.body;
+    let pf = body.face(pair).ok_or(LocalRefusal::NoFace(pair))?;
+    let se = pf.uv_box().ok_or(LocalCause::NoUvBox(pair))?;
+    let near = 16.0 * work.tol;
+    work.calls += 1;
+    let hits = match intersect_curve(
+        curve,
+        interval,
+        pf.surface(),
+        &se,
+        work.res,
+        work.budget,
+        work.stop,
+    ) {
+        Err(SurfaceError::NurbsIntersection) => {
+            return Err(DraftUnsupported::EdgeCut {
+                face: d,
+                other: g,
+                edge: e,
+            }
+            .into());
+        }
+        hits => hits?,
+    };
+    let mut points = Vec::new();
+    for h in hits {
+        match h {
+            CurveSurfaceHit::Point { point, .. } => points.push(point),
+            CurveSurfaceHit::Overlap { t } => {
+                points.extend([curve.point(t.min()), curve.point(t.max())]);
+            }
+        }
+    }
+    let mut cuts = Vec::with_capacity(points.len());
+    for p in points {
+        let inverted = piece
+            .curve
+            .invert_within(p, Some(&piece.span), work.budget, work.stop)?;
+        let foot = inverted.foot();
+        if foot.distance <= near {
+            cuts.push(foot.at);
         }
     }
     Ok(cuts)

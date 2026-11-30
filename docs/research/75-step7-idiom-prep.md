@@ -964,6 +964,7 @@ names each new Cargo dependency; each must be legal under layers.txt after LY2.
 | BO23 | boolean | NURBS faces: stage 4 on `General` (SM9), stage 5 pcurves by the fitter, stage 6 classify by step 5's ray against NURBS | SM9, the fitter, the NURBS ray | — | Opus |
 | BO24 | boolean | Lift `Unsupported(Pcurve)` on analytic faces whose cut curve has no closed-form pcurve (a quartic on a torus) by the fitter | the fitter | — | Opus |
 | BO25 | boolean | Non-manifold results: sheets, laminas, mixed regions in the build stage; `Unsupported(NonManifold)` kept only for what scx-brep cannot hold | — | — | Opus |
+| BO28 | boolean | Box-disjoint composition for many tools (66 §11.2): tools whose boxes miss each other and every other tool's are set aside and applied as one combined cut with no tool-tool intersection, the rest go through BO11/BO12; a pattern of 1,000 separated holes must cost close to linear (from the 11-30 gist review) | BO11, BO12 | — | Opus |
 | BR11 | brep | Draft methods merging faces on one surface across an edge and edges on one curve at a free vertex, with a protected-edge set; called by the Boolean's build stage | — | — | Sonnet |
 | SF1 | surface | Curves projected along a direction and dropped along the normal onto a surface (`project_curves`, `drop_curves`): closed forms now (a line or circle onto a plane, a line onto a cylinder or cone along its axis), the fitter for the rest. Home: `scx-surface`, because the map is curve against surface with no view and no topology; the restriction to a face's trim is `scx-bodyq`'s existing curve-onto-body projection (01 row for bodyq). Not `scx-hlr`, whose projections are view-dependent visibility | general curves wait on the fitter | — | Opus |
 | DT4 | difftest | The step-7 outcome difftest: t_slice widened to every step-7 entry and constructor, each side judged against truth, pin defects in `pin_defects.rs`, work rows in `slice_work.txt` | BO11, MK4 (first rows); grows with each task | — | Sonnet |
@@ -9141,3 +9142,211 @@ other.
 - The `Pinch` band near a whole turn.
 - Lineage of the result's faces.
 - A difftest entry: the pin's `sweep_whole` is private, and the difftest has no sweep harness.
+
+### 13.92 BO16b as built (11-30)
+
+**Built.** `scx_boolean::trim_by_dropped_curves(body, chains: &[impl AsRef<[Cut]>], keep: &[Point3], cx) ->
+Result<Done<NoItems>, BooleanError>` in the new module `trim_dropped.rs` (tests `tests/trim_dropped.rs`, 14).
+A chain is the curves that together bound something; each curve is a BO13b `Cut` (a line with its interval, a
+circle whole or over an arc).
+
+Steps, per face of the body in id order:
+1. **Drop (SF1).** Each curve goes through `scx_surface::drop_curve` onto the face's surface. A piece whose box
+   (grown by the zone) misses the face's box is not on the face. On a cylinder the foot keeps its height along the
+   axis, so a curve whose height range misses the face's is skipped before its drop is built (a polygon above a can
+   does not hit the wall's `NeedsFitter`).
+2. **Imprint (BO13b).** All pieces on the face go to one `imprint_curves`. `Dangles(i)` takes chain `i`'s pieces
+   off the face and retries; `Misses(i)` takes that piece off; an `Overlap` of two curves of one chain takes the
+   chain off (a loop seen edge-on drops onto one segment run twice, as the square does on a wall). The result body
+   is the next face's input; the changes are composed with `Changes::then`.
+3. **Checks.** Every curve must have come near some face (`LandsNowhere`), and every chain must have cut some face
+   (`DoesNotCut(chain)`).
+4. **Regions and picks.** The cut lines are the edges with exactly two fins, both in pieces of one original face
+   (recorded from `Imprinted::regions`; no origin-tagging of the body's own edges). `trim`'s `regions`,
+   `picked_regions` and `without` do the rest (all three now `pub(crate)`; the pick block was moved out of `trim`,
+   not changed). `without` also drops the solid and void regions, so a solid cut open is a sheet, as the pin's
+   result and `scx_local::remove_faces`. For a sheet it removes none, so `trim` is unchanged.
+
+Types: `Source { chain, curve }`; `DroppedRefusal` (`NoChains`, `EmptyChain`, `Unbounded`, `LandsNowhere`,
+`DoesNotCut`, `Overlap`, `OnAxis`, `Unrepresentable`) as `BooleanRefusal::Dropped`; `DroppedUnsupported::NeedsFitter
+{ source, face, curve, surface }` as `BooleanUnsupported::Dropped`. Picks reuse `TrimRefusal` (`NoPicks`,
+`NotFinite`, `AmbiguousPick`). Names `dropped_refused`, `dropped_unsupported`. Two variants in `error.rs`, kept in
+their own arms, for the FX4 merge.
+
+**Decisions (proposed coordinator rulings, 11-30).**
+1. **One imprint per face over all chains, with retry, not the pin's chain-at-a-time loop on pieces.**
+   - For: a chain that ends on another's line cuts with it in either order with no waiting list; the order of
+     chains cannot change the result; `imprint_curves` already crosses curves with each other. The faces keep their
+     ids across steps, so the next face reads the previous result.
+   - Against: a retry loop of up to one imprint per hanging chain on a face; the pin tries each chain on each piece
+     once.
+   - Adversarial check: can removing a hanging chain make a valid chain hang? Dangling means an end meets nothing
+     of any candidate, so removing others cannot cure it, and removing it can only leave others that ended on it,
+     which then also hang and go: the loop reaches a fixed point, never a cut that depends on order. Truth tests run
+     both orders.
+2. **Cut lines from the faces' lineage (two fins, one original face), not by tagging edges.** For: no mutation of
+   the input, nothing to clear, and a boundary edge split by a cut is correctly not a cut line. Against: leans on
+   faces keeping their ids across `imprint_curves` (checked: a missing face is a defect, not a guess).
+3. **A chain that bounds nothing on a face leaves that face whole; a chain that bounds nothing anywhere, or a
+   curve near no face, is refused** (`DoesNotCut`, `LandsNowhere`). Same as the pin, but typed and with the chain's
+   index. The pin calls the two `CurveDoesNotCut` and `Unsupported`; the off-the-face segment on the triangle is
+   `DoesNotCut` in both.
+4. **Two different chains sharing a stretch on a face is refused** (`Overlap`), not merged. Against: two chains
+   that flatten onto one stretch of a face seen edge-on would be refused though they are fine; recorded in Open.
+5. **A line with no interval is refused** (`Unbounded`): a drop needs the extent; a whole circle is `0..2 pi`.
+6. **Curved faces read only as far as their drop.** A cylinder or cone wall that a curve lands on is
+   `Unsupported(Cut(Surface))` (imprint on a wall waits for the step-5 intersector), and a pair with no closed drop
+   (an arc on a cylinder: the slot's round ends) is `NeedsFitter`. Never a wrong cut.
+
+C++/SMLib shapes checked: the pin's `tolerance` argument, `MAX_CURVES` and `MAX_PICKS` caps, and `Error::Argument`
+are not carried (a `Resolution` is the document's; the picks are a slice); no out-params, no failing defaults.
+
+**Sources.** The pin's `trim_by_dropped_curves` and its tests (`tests/trim.rs:381-698`), BO13b, BO16, SF1 as built.
+No outside kernel: this is a composition of three built pieces, and the open choices (grouping, cut-line
+identification) were judged against the pin's tag-and-retry shape above.
+
+**Truth tests** (14; areas by `scx_mass::face_area`, 1e-9 relative, no pin number): square cut from a sheet
+(100 / 300 / both 400 in 2 faces); a circle (`16 pi`, `400 - 16 pi`); a line across (200 each); crossing chains
+(four 100s; two picks 200 in 2 faces); a chain ending on another's line in both orders (200, 100, 100); the
+triangle with a line past its edge (87.5 / 112.5); chains that bound nothing beside one that cuts, both orders
+(`DoesNotCut` with the chain's index); floor and wall (the wall stays whole: 16, and 184 in 2 faces); a cut ending
+on a shared edge (200 in 3 faces from any pick); a disc over a unit cube (`pi r^2` from top or bottom, `6 - 2 pi
+r^2` in 6 faces from the top ring, `6 - pi r^2` in 7 faces from both, which checks regions joined across box
+edges); a square over a cube (0.25; 5.5); the refusals (`NoChains`, `EmptyChain`, `Unbounded`, `NoPicks`,
+`NotFinite`, `LandsNowhere`, `AmbiguousPick` on a cut and as pick 1, `DoesNotCut`, `Overlap`); a tube (`NeedsFitter`
+for a coaxial circle, `Unsupported(Cut(Surface))` for a ruling, `LandsNowhere` at other heights); determinism.
+
+**Not ported.** The pin's slot on a half cylinder and on a whole can (`:381`-`:418`, `:580`): they need the drop of
+an arc onto a cylinder (`NeedsFitter`) and imprint on a cylinder wall; the slot's closed form
+`32 r atan(a/d) + 2 pi r (sqrt(a^2 + d^2) - d)` stays the BO16b/BO16 round-end truth for when both land. The pin's
+numeric argument tests (`tolerance` NaN or 0, `MAX_PICKS`) have no counterpart: those inputs do not exist here.
+
+**Work** (`report.work`; optimized profile, 200 calls, throwaway timer not committed):
+
+| case | work | time per call |
+|---|---|---|
+| sheet / square (2 regions) | 47 | 78 us |
+| sheet / two crossing lines (4 regions) | 59 | 81 us |
+| unit cube / disc (top and bottom imprinted) | 48 | 154 us |
+| unit cube / square (4 sides tried, dropped) | 114 | 153 us |
+
+Added to existing paths: none. `trim` and `without` are the same code for a sheet (the pick block moved into
+`picked_regions`; `without` loops the body's regions, which a sheet has none besides the outside); the 8 `trim`
+tests and the `tp_kernel_trim` tests pass with the same work.
+
+**Checks.**
+- `cargo fmt`: clean.
+- `cargo clippy -p scx-boolean --all-targets -- -D warnings`: clean.
+- `cargo nextest run -p scx-boolean -E 'binary(trim_dropped) | binary(trim) | binary(tp_kernel_trim)'`: 30 passed.
+- No difftest entry: the pin's function takes `Curve` chains with a tolerance and the difftest has no trim harness;
+  no compared code changed.
+
+**Open.**
+- The slot's round ends: an arc dropped onto a cylinder (the fitter) and imprint on cylinder and cone walls.
+- A cone's drop has no height invariant, so a curve far from a cone face is `NeedsFitter`, not skipped.
+- Two chains flattened onto one stretch of a face seen edge-on are refused as `Overlap`.
+- Ellipse images (a tilted circle dropped onto a plane) are `Unsupported(Cut(Curve))` from BO13b.
+- An `Unbounded` line could take the face's reach as its interval, as `Cut::whole` does for an imprint.
+
+### 13.93 BO28 box-disjoint tools as built (11-30)
+
+The BO28 row of §7 (the many-tools task, filed 11-30 as BO26, which §13.52's corner-ball BO26 already used). `boolean_all` with
+`Subtract` or `Union` and two or more tools now sets aside the tools whose boxes miss every other tool's
+box, joins them into one multi-lump body with no Boolean between them, and applies that body to `first`
+in one two-operand pass: one face-pair search, each tool's faces imprinted only on the body faces its box
+meets, one classification flood and one build. The tools whose boxes meet another's still go through the
+BO11 fold (their union, made first and joined last). `Intersect` and fewer than two tools are unchanged.
+
+**What was built** (`scx-boolean/src/nary.rs`, `imprint.rs`).
+- `Split::of(tools)`: an x-sweep over the tools' boxes (already grown by accuracy and resolution), sorted
+  by their corner (min x, y, z then max x, y, z, by `total_cmp`). Two boxes meet unless
+  `are_disjoint(.., 0.0)`, so touching boxes meet. A tool with no box meets every other tool. `None` when
+  no tool is apart, and the call takes the fold exactly as before.
+- `composed`: the apart tools in corner order, then the overlapping tools' fold union last; `compose`
+  copies each part's regions, vertices, edges (with their radial fin order), shells and faces into the
+  first part's draft by id maps and finishes it once. The copy charges one work unit per face copied
+  against the budget, before the copy.
+- `folded`: the old fold body, unchanged.
+- `imprint::trace`: a clockwise cycle (a hole) is placed in the smallest counter-clockwise cycle around a
+  point beside it; that test was every hole against every piece's crossings, so a face receiving k holes
+  cost k^2 polygon tests (415 + 461 ms on the plate's two faces at k = 2304). Each piece's uv span is now
+  taken once and a point outside it (below, above or right of every point, with a 1e-9 relative margin
+  for the crossing's rounding, each period shift tried) skips the crossings. The span rules a point out
+  only where the crossings do, so the pieces and every result are unchanged.
+
+**Decisions.**
+- *Order by box corner, not input order.* For: the composed body, and so the result, is the same for any
+  order of the tools (tested under rotations and reversals). Against: the result is bit-equal to the fold
+  only when the fold is given the same order; the fold itself is order-dependent in ids, so no order of
+  input could match both. Adversarial: two tools with equal corners keep their input order (stable sort);
+  equal corners mean coincident boxes, which meet, so they are never both apart.
+- *Union and Subtract only.* For: both are "first op (union of tools)", which is what the composition
+  builds. Against: Intersect of disjoint tools is empty, a shortcut not taken here (the fold already
+  ends quickly on an empty body). Open.
+- *The overlapping tools' union joined last, as one part.* For: one cut instead of two passes; their
+  union's box may meet apart tools' boxes, which is harmless since the solids are disjoint. Against: that
+  union can meet an apart tool's box after all (a tool apart from each overlapping tool's box can still lie
+  inside the union's hull box); the joined body is still valid (the lumps are disjoint solids), only the
+  face-pair search sees more candidates.
+- *Charge per copied face.* For: the composition is visible in `report.work` and stops on the budget like
+  every other stage. Against: it changes the work number of `boolean_all` on box-disjoint tools (the
+  changed test below).
+- *x-sweep rather than a box tree.* For: about 30 lines, deterministic, no allocation per query. Against:
+  on a square grid it tests about N^1.5 pairs (each x-slab holds a column); at 2304 tools that is about
+  0.1 M box tests, under 1 ms. A tree is the follow-up if a pattern makes the sweep show.
+- *Span rejection in `trace` rather than an index.* For: a couple of compares per test, same answer by
+  construction, no ordering change. Against: still k^2 compares (5 M at k = 2304, a few ms); an index
+  over the spans would make it k log k. Open, not needed at these sizes.
+
+**Sources.** Manifold's batch boolean (Apache-2.0; as summarised in 66 §11.2: operands whose boxes do not
+overlap are concatenated, not intersected). The pin was not used for this step: the BO11 fold it
+informed is kept for overlapping tools. Even-odd point-in-polygon with a bounding-box
+precheck is the standard textbook form (O'Rourke, *Computational Geometry in C*).
+
+**Work and time** (plate `[0,4n]^2 x [0,1]` minus n^2 bores r = 1; `report.work`; optimized profile on a
+loaded 24-core machine, best of three, throwaway timers not committed):
+
+| n | holes | work before | work after | ms before | ms after |
+|---|---|---|---|---|---|
+| 2 | 4 | 146 | 143 | 1.5 | 1.4 |
+| 8 | 64 | 2570 | 2183 | 16.2 | 15.5 |
+| 16 | 256 | 11018 | 8711 | 75.3 | 48.4 |
+| 32 | 1024 | 47114 | 34823 | 390.7 | 201.5 |
+| 48 | 2304 | 109066 | 78343 | 1100.5 | 494.3 |
+
+Work after is 34 units per hole from n = 16 on (linear in n^2; before it was the fold's n^2 log n^2 tool
+union plus about 31 per hole for the cut). Time after grows 4.2x from n = 16 to 32 and 2.45x from 32 to 48
+for 4x and 2.25x the holes: about (n^2)^1.04. Before the `trace` change the composed cut alone spent
+339 ms of imprint at n = 48 against 9.6 ms at n = 16 (35x for 9x holes). The remaining superlinear part is
+build (about 70 ms at n = 48).
+
+Added to existing paths: two-operand booleans gain one span per counter-clockwise cycle on a face cut by
+`trace` (one pass over points `shoelace` already walks); no work units. `boolean_all` with tools whose
+boxes all meet pays the x-sweep only (tested bit- and work-equal to the fold).
+
+**Tests** (`scx-boolean/src/tests/nary.rs`, `tests/imprint.rs`).
+- Changed: `work_is_the_steps_summed_in_the_folds_order`. Its two bores were box-disjoint, so they are
+  now composed: the work is 3 (b1's faces copied) plus the cut, not the fold's union plus the cut. An
+  overlapping pair was added that keeps the old assertion. Changed on purpose.
+- New: `hole_grids_have_their_closed_form_volumes` (n = 2, 10, 32; `(4n)^2 - n^2 pi` at 1e-9 relative,
+  6 + n^2 faces); `composed_cuts_are_the_folds_to_the_bit` (grids n = 2 and 5, and a union of three
+  disjoint cylinders, against the fold in the same order: points, edges, fins, faces, sides, volume and
+  changes, with shells named by their least face); `any_order_of_the_tools_gives_the_same_body`;
+  `separated_and_overlapping_tools_mix` (4 apart and 2 overlapping bores, holes and bosses, volume with
+  the lens closed form); `a_tool_touching_anothers_box_but_not_its_solid_takes_the_fold`;
+  `tools_whose_boxes_all_meet_take_the_fold_unchanged`; `a_span_rules_out_only_what_the_crossings_do`.
+- Removed: none.
+
+**Checks.**
+- `cargo fmt --all -- --check`: clean.
+- `cargo clippy -p scx-boolean --all-targets -- -D warnings`: clean.
+- `cargo nextest run -p scx-boolean -E 'test(/^tests::(nary|imprint)::/)'`: 31 passed.
+- `cargo xtask lint`: passed.
+- `cargo test -p scx-difftest --test diff t_slice` (t_slice, t_slice7): `test result: ok. 4 passed`; `t_local`: `test result: ok. 2 passed`.
+
+**Open.**
+- Intersect of box-disjoint tools (empty) is not short-cut.
+- `trace`'s hole placement is still k^2 span compares; an index over spans if a face ever takes tens of
+  thousands of holes.
+- Build is the next superlinear stage on hole grids (about 70 ms at n = 48).
+- Lineage over the composed tools is the fold's (BO11); BO12 `merge` callers do not compose.

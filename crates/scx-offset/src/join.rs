@@ -10,7 +10,10 @@
 //!    two faces' new surfaces (`scx_ssi::analytic`'s built pairs), and every vertex of such an
 //!    edge the meet of its edges' curves with its faces' surfaces. Unasked neighbours keep
 //!    their surfaces and are extended to the moved faces: `scx_local::replace_faces` (78
-//!    `LO3`) does exactly this with the topology kept, so it is called, not repeated.
+//!    `LO3`) does exactly this with the topology kept, so it is called, not repeated. A
+//!    NURBS face goes on the certified net of its offset, and a pair with no closed form is
+//!    traced by the general intersection held to the approximation tolerance (row `OF3n`,
+//!    [`crate::meets`]); an uncertified net is [`OffsetUnsupported::Net`].
 //! 3. **Reach.** Where the meets cannot follow the old edges (an edge's ends meet or cross,
 //!    a pair never meets), the offset changes the topology. A convex body of planes then has
 //!    an exact answer: its offset is the intersection of its faces' moved half-spaces, and
@@ -36,8 +39,9 @@
 //! A change of topology under [`Join::Round`] stays [`OffsetUnsupported::TopologyChanges`].
 //!
 //! **Not built**: topology changes on curved faces (the pin's curved step gaps and cut
-//! ball) and under [`Join::Round`]; tangent meets. Each is a typed [`OffsetUnsupported`],
-//! and there is no pipe.
+//! ball) and under [`Join::Round`]; tangent meets; procedural faces
+//! ([`OffsetUnsupported::Kind`]); a vertex where a traced edge meets a third NURBS face
+//! (`OF3n`, undecided). Each is typed, and there is no pipe.
 
 use std::collections::BTreeSet;
 
@@ -54,7 +58,8 @@ use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 
 use crate::error::{JoinWhy, OffsetError, OffsetUnsupported};
-use crate::faces::offset_surfaces;
+use crate::faces::offsets_by;
+use crate::meets::{GROW, Growth, Meet, WIDE, meet_surface};
 use crate::planar::{Planar, planar_offset};
 use crate::reach::{Reach, convex_reach};
 
@@ -154,20 +159,66 @@ fn extended(
     budget: &mut scx_num::budget::Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
-    // Analytic faces read no aim and no budget (OF2's closed forms).
-    let aim = body.resolution().xsect().mm();
-    let offsets = offset_surfaces(body, asks, aim, budget, cx.stop).map_err(OffsetError::Faces)?;
-    let with: Vec<(FaceId, Surface)> = offsets
-        .iter()
-        .map(|o| (o.face, o.offset.surface.clone()))
-        .collect();
-    let done =
-        scx_local::replace_faces(body, &with, cx).map_err(|e| replaced(body, asks, e, budget))?;
+    // Analytic faces read no aim and no budget (OF2's closed forms); a NURBS face's offset
+    // stands on its certified net, fitted within the approximation tolerance (OF3n). An edge
+    // that runs past a net does not close (a gap), or leaves only a NURBS pair to place its
+    // vertex (undecided): with nets in play, once more at the wider growth.
+    let aim = body.resolution().approx().mm();
+    let done = match replaced_on_nets(body, asks, aim, GROW, budget, cx)? {
+        (Err(e), true) if short_net(&e) => replaced_on_nets(body, asks, aim, WIDE, budget, cx)?.0,
+        (done, _) => done,
+    }
+    .map_err(|e| replaced(body, asks, e, budget))?;
     Ok(Done::new(
         done.body,
         done.changes,
         Report::empty(done.report.work.saturating_add(budget.used())),
     ))
+}
+
+/// Whether the replacement's refusal may be a net too small for its face (`extended`).
+fn short_net(e: &LocalError) -> bool {
+    matches!(
+        e,
+        LocalError::Refused(LocalRefusal::Replace(
+            ReplaceRefusal::GapDoesNotClose { .. }
+        )) | LocalError::Unsupported(LocalCause::Replace(ReplaceUnsupported::Undecided { .. }))
+    )
+}
+
+/// The replacement with every asked face on its offset's surface, NURBS faces on nets grown
+/// by `grow` ([`meet_surface`]); and whether any face is on a net.
+fn replaced_on_nets(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    aim: f64,
+    grow: Growth,
+    budget: &mut scx_num::budget::Budget,
+    cx: &mut Cx<'_>,
+) -> Result<(Result<Done<scx_local::Replaced>, LocalError>, bool), OffsetError> {
+    let stop = cx.stop;
+    let made = offsets_by(body, asks, stop, |face, along| {
+        meet_surface(face, along, aim, grow, budget, stop)
+    })
+    .map_err(OffsetError::Faces)?;
+    let mut with: Vec<(FaceId, Surface)> = Vec::with_capacity(made.len());
+    let mut nets = false;
+    for (face, _, _, meet) in made {
+        match meet {
+            Meet::Exact(s) => with.push((face, s)),
+            Meet::Net(s) => {
+                nets = true;
+                with.push((face, s));
+            }
+            Meet::No(why) => {
+                return Err(OffsetError::Unsupported(OffsetUnsupported::Net {
+                    face,
+                    why,
+                }));
+            }
+        }
+    }
+    Ok((scx_local::replace_faces(body, &with, cx), nets))
 }
 
 /// A refusal that a change of topology may cause, offset again by winding number when the
@@ -189,7 +240,7 @@ fn resolve(
         || matches!(
             refused,
             OffsetError::Unsupported(OffsetUnsupported::Join {
-                why: JoinWhy::NoClosedForm | JoinWhy::Tangent,
+                why: JoinWhy::Tangent,
                 ..
             }) | OffsetError::Local(_)
         );
@@ -214,18 +265,9 @@ fn resolve(
     }
 }
 
-/// Every asked face and every neighbour across its edges is analytic.
+/// No asked face and no neighbour across its edges is procedural: the general surface
+/// intersection reads no procedural surface yet (`OF3n` as built).
 fn kinds(body: &Brep, asks: &[(FaceId, Length)]) -> Result<(), OffsetError> {
-    let analytic = |s: &Surface| {
-        matches!(
-            s,
-            Surface::Plane(_)
-                | Surface::Cylinder(_)
-                | Surface::Cone(_)
-                | Surface::Sphere(_)
-                | Surface::Torus(_)
-        )
-    };
     for &(id, _) in asks {
         // A face not in the body is the face step's refusal.
         let Some(face) = body.face(id) else { continue };
@@ -234,7 +276,10 @@ fn kinds(body: &Brep, asks: &[(FaceId, Length)]) -> Result<(), OffsetError> {
             near.extend(u.edge().fins().map(|f| f.face));
         }
         for f in near {
-            if body.face(f).is_some_and(|n| !analytic(n.surface())) {
+            if body
+                .face(f)
+                .is_some_and(|n| matches!(n.surface(), Surface::Procedural(_)))
+            {
                 return Err(OffsetError::Unsupported(OffsetUnsupported::Kind {
                     face: f,
                 }));
@@ -265,10 +310,6 @@ fn replaced(
             ReplaceUnsupported::TangentMeet { edge } => unsupported(OffsetUnsupported::Join {
                 edge: Some(edge),
                 why: JoinWhy::Tangent,
-            }),
-            ReplaceUnsupported::NoClosedForm { edge } => unsupported(OffsetUnsupported::Join {
-                edge: Some(edge),
-                why: JoinWhy::NoClosedForm,
             }),
             ReplaceUnsupported::Procedural { face } => {
                 unsupported(OffsetUnsupported::Kind { face })

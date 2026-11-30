@@ -475,11 +475,6 @@ const KNOWN: &[(&str, &str, &str)] = &[
     ("loosespan", "rigid-motion", "intersection boxB/torus"),
     ("loosespan", "rigid-motion", "union boxB/torus"),
     ("piece", "partition", "boxA/cone"),
-    (
-        "tiltarea",
-        "associativity-intersection",
-        "boxC/turned/torus",
-    ),
     ("uvundecided", "absorption-intersection", "boxB/torus"),
     ("uvundecided", "absorption-intersection", "sphere/abut"),
     ("uvundecided", "distributivity", "boxA/boxB/cyl"),
@@ -1428,15 +1423,6 @@ fn known_loosespan() {
 #[ignore = "BO10b: Defect(Piece) in (box - cone) u (box n cone)"]
 fn known_piece() {
     run_cause("piece");
-}
-
-/// The case was a `nurbs` skip until BO-tilt (merge 1f14cb5d) let it through; the two
-/// orders then agree in volume to 2e-10 but in area only to 4.6e-9 (28.329411277 against
-/// 28.329411145), past `REL` and both estimates' errors (FIX-main, research 82 §8).
-#[test]
-#[ignore = "FIX-main: boxC/turned/torus intersection associativity, reached since BO-tilt (1f14cb5d), differs in area by 4.6e-9 relative between the two orders"]
-fn known_tiltarea() {
-    run_cause("tiltarea");
 }
 
 #[test]

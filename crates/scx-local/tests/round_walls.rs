@@ -264,8 +264,10 @@ fn a_half_ring_given_a_new_torus() {
 }
 
 #[test]
-fn a_tilted_plane_cuts_a_torus_in_no_closed_form() {
-    // A plane neither across nor along the axis, nor a Villarceau plane: a spiric section.
+fn a_tilted_plane_cuts_a_torus_in_a_closed_traced_loop() {
+    // A plane neither across nor along the axis, nor a Villarceau plane: a spiric section,
+    // no closed form. It is traced now (research 80 `OF3n`); its one branch closes on
+    // itself, and a closed traced edge needs a periodic curve, so it is refused by name.
     let (b, flat, _) = half_ring(10.0, 2.0);
     let tilted = Surface::Plane(Plane::new(
         Frame::new(
@@ -279,7 +281,7 @@ fn a_tilted_plane_cuts_a_torus_in_no_closed_form() {
     assert!(
         matches!(
             e,
-            LocalError::Unsupported(LocalCause::Replace(ReplaceUnsupported::NoClosedForm { .. }))
+            LocalError::Unsupported(LocalCause::Replace(ReplaceUnsupported::ClosedTraced { .. }))
         ),
         "{e:?}"
     );

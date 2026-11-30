@@ -149,7 +149,7 @@ fn closed_form(body: &Brep, f: &SetbackFill, k: usize, q: Point3) -> Vec3 {
         let y = q - s.centre;
         y - a * y.dot(a)
     } else {
-        let face = f.hole.springs[k / 2].face;
+        let face = f.hole.springs[k / 2].faces[0];
         match body.face(face).unwrap().surface() {
             Surface::Plane(p) => Vec3::from(p.normal(Point2::new(0.0, 0.0))),
             other => panic!("not a plane: {other:?}"),

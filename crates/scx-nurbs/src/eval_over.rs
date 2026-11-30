@@ -62,13 +62,20 @@ impl<const D: usize> NurbsCurve<D> {
             return self.jet_over::<T, 1>(u, side).0;
         }
         let undefined = [T::undefined(); D];
-        self.pieces(u, side, undefined, join, |u, span| {
-            if self.degree() < SMALL {
-                self.point_span::<T, SMALL>(u, span)
-            } else {
-                self.point_span::<T, FULL>(u, span)
-            }
-        })
+        self.pieces(
+            u,
+            side,
+            undefined,
+            join,
+            |u, span| {
+                if self.degree() < SMALL {
+                    self.point_span::<T, SMALL>(u, span)
+                } else {
+                    self.point_span::<T, FULL>(u, span)
+                }
+            },
+            |s0, s1| self.run_hull::<T, 0>(s0, s1).map(|j| j.0),
+        )
     }
 
     /// `C(u)` and `C^(k)(u)` for `k` in `1..=K` over a scalar: in `f64` the arithmetic of
@@ -94,13 +101,20 @@ impl<const D: usize> NurbsCurve<D> {
             }
             (join(a.0, b.0), d)
         };
-        let jet = self.pieces(u, side, undefined, both, |u, span| {
-            if self.degree() < SMALL {
-                self.jet_span::<T, SMALL, K>(u, span)
-            } else {
-                self.jet_span::<T, FULL, K>(u, span)
-            }
-        });
+        let jet = self.pieces(
+            u,
+            side,
+            undefined,
+            both,
+            |u, span| {
+                if self.degree() < SMALL {
+                    self.jet_span::<T, SMALL, K>(u, span)
+                } else {
+                    self.jet_span::<T, FULL, K>(u, span)
+                }
+            },
+            |s0, s1| self.run_hull::<T, K>(s0, s1),
+        );
         self.centred(u, side, jet)
     }
 
@@ -169,7 +183,8 @@ impl<const D: usize> NurbsCurve<D> {
     }
 
     /// `eval` on every piece `u` meets, each with `u` clipped to it, joined; on the one piece
-    /// `side` picks for a point.
+    /// `side` picks for a point. A run of two or more pieces wholly inside `u` is `run`'s
+    /// (the first and last piece's spans), where it gives one; else piece by piece.
     fn pieces<T: Ranged, R: Copy>(
         &self,
         u: T,
@@ -177,6 +192,7 @@ impl<const D: usize> NurbsCurve<D> {
         undefined: R,
         join: impl Fn(R, R) -> R,
         eval: impl Fn(T, usize) -> Option<R>,
+        run: impl Fn(usize, usize) -> Option<R>,
     ) -> R {
         let (lo, hi) = u.ends();
         if !(lo.is_finite() && hi.is_finite() && lo <= hi) {
@@ -189,6 +205,36 @@ impl<const D: usize> NurbsCurve<D> {
         let (low, high) = kv.ends();
         let knots = kv.knots();
         let mut all: Option<R> = None;
+        let mut add = |r: R| all = Some(all.map_or(r, |acc| join(acc, r)));
+        // The piece `span` alone, `u` clipped to it (the end pieces continued past the domain).
+        let one = |span: usize| -> Option<Option<R>> {
+            let (&a, &b) = (knots.get(span)?, knots.get(span + 1)?);
+            if a >= b {
+                return Some(None);
+            }
+            let a = if a <= low { f64::NEG_INFINITY } else { a };
+            let b = if b >= high { f64::INFINITY } else { b };
+            eval(u.clip(a, b), span).map(Some)
+        };
+        // The pending run of whole pieces: its first and last span, and how many.
+        let mut pending: Option<(usize, usize, usize)> = None;
+        let flush = |pending: &mut Option<(usize, usize, usize)>, add: &mut dyn FnMut(R)| {
+            let Some((s0, s1, count)) = pending.take() else {
+                return Some(());
+            };
+            if count >= 2
+                && let Some(r) = run(s0, s1)
+            {
+                add(r);
+                return Some(());
+            }
+            for span in s0..=s1 {
+                if let Some(r) = one(span)? {
+                    add(r);
+                }
+            }
+            Some(())
+        };
         for span in kv.span_of(lo, side)..=kv.span_of(hi, side) {
             let (Some(&a), Some(&b)) = (knots.get(span), knots.get(span + 1)) else {
                 return undefined;
@@ -196,14 +242,76 @@ impl<const D: usize> NurbsCurve<D> {
             if a >= b {
                 continue;
             }
-            let a = if a <= low { f64::NEG_INFINITY } else { a };
-            let b = if b >= high { f64::INFINITY } else { b };
-            let Some(r) = eval(u.clip(a, b), span) else {
+            // Wholly inside `u`: the piece's own interval, not continued past the domain.
+            let whole = lo <= a && b <= hi && (a > low || lo == a) && (b < high || hi == b);
+            if whole {
+                pending = Some(match pending {
+                    Some((s0, _, count)) => (s0, span, count + 1),
+                    None => (span, span, 1),
+                });
+                continue;
+            }
+            if flush(&mut pending, &mut add).is_none() {
                 return undefined;
-            };
-            all = Some(all.map_or(r, |acc| join(acc, r)));
+            }
+            match one(span) {
+                Some(Some(r)) => add(r),
+                Some(None) => {}
+                None => return undefined,
+            }
+        }
+        if flush(&mut pending, &mut add).is_none() {
+            return undefined;
         }
         all.unwrap_or(undefined)
+    }
+
+    /// The point and first derivative (for `K` at most one) of a polynomial curve over the
+    /// whole spans `s0..=s1`: the hull of the B-spline control points and of the hodograph's,
+    /// `p (P[i+1] - P[i]) / (U[i+p+1] - U[i+1])` (Piegl and Tiller, *The NURBS Book*, §3.3;
+    /// each span lies in its own `p + 1` points, by the convex hull property). `None` for a
+    /// rational curve, `K` above one, or a step of no length (a break in the curve).
+    fn run_hull<T: Ranged, const K: usize>(
+        &self,
+        s0: usize,
+        s1: usize,
+    ) -> Option<([T; D], [[T; D]; K])> {
+        if K > 1 || self.weights().is_some() {
+            return None;
+        }
+        let p = self.degree();
+        let points = self.points().get(s0.checked_sub(p)?..=s1)?;
+        let mut point = [T::undefined(); D];
+        let (first, rest) = points.split_first()?;
+        for (x, &a) in point.iter_mut().zip(first) {
+            *x = T::lift(a);
+        }
+        for q in rest {
+            for (x, &a) in point.iter_mut().zip(q) {
+                *x = x.join(T::lift(a));
+            }
+        }
+        let mut d = [[T::undefined(); D]; K];
+        if let Some(d1) = d.first_mut() {
+            let knots = self.knots();
+            let k = T::lift(p as f64);
+            let mut acc: Option<[T; D]> = None;
+            for (j, w) in points.windows(2).enumerate() {
+                let [c0, c1] = w else { continue };
+                let i = s0 - p + j;
+                let gap = T::lift(*knots.get(i + p + 1)?) - T::lift(*knots.get(i + 1)?);
+                if gap.ends().0.is_nan() || gap.ends().0 <= 0.0 {
+                    return None;
+                }
+                let mut v = [T::undefined(); D];
+                for ((x, &a), &b) in v.iter_mut().zip(c0).zip(c1) {
+                    *x = (T::lift(b) - T::lift(a)) * k / gap;
+                }
+                acc = Some(acc.map_or(v, |a| join(a, v)));
+            }
+            *d1 = acc?;
+        }
+        Some((point, d))
     }
 
     /// `C(u)` on the piece `span`, with scratch width `N > p`: [`NurbsCurve::point`]'s
@@ -253,9 +361,14 @@ impl<const D: usize> NurbsCurve<D> {
             for (&b, q) in n0.iter().zip(points) {
                 c0 = blend_about(c0, b, q, 1.0, o);
             }
+            // The derivatives' basis functions sum to zero, so at a point they are taken
+            // about [`derivative_origin`]: each term is then of the points' spread over the
+            // knot gaps, not of their distance from the origin over the gaps, whose
+            // rounding would swamp a short span's derivative far from the origin.
+            let od = o.or_else(|| derivative_origin(points));
             for (ck, row) in c.iter_mut().zip(&nd) {
                 for (&b, q) in row.iter().zip(points) {
-                    *ck = blend_about(*ck, b, q, 1.0, o);
+                    *ck = blend_about(*ck, b, q, 1.0, od);
                 }
             }
             return Some((moved(c0, o), c));
@@ -350,6 +463,27 @@ fn origin<T: Ranged, const D: usize>(u: T, points: &[[f64; D]]) -> Option<[f64; 
     } else {
         None
     }
+}
+
+/// Per coordinate, the first of `points` where the points spread less from it than they
+/// reach from zero, else zero: the origin a point's derivatives `Σ N^(k)_i P_i` are taken
+/// about (their basis functions sum to zero, so any origin gives the same value in exact
+/// arithmetic), the one whose terms, and so roundings, are the smaller.
+pub(crate) fn derivative_origin<const D: usize>(points: &[[f64; D]]) -> Option<[f64; D]> {
+    let first = *points.first()?;
+    let mut o = [0.0; D];
+    for (c, (oc, &f)) in o.iter_mut().zip(&first).enumerate() {
+        let (mut spread, mut reach) = (0.0_f64, 0.0_f64);
+        for q in points {
+            let x = q.get(c).copied().unwrap_or(0.0);
+            spread = spread.max((x - f).abs());
+            reach = reach.max(x.abs());
+        }
+        if spread < reach {
+            *oc = f;
+        }
+    }
+    Some(o)
 }
 
 /// [`blend`] of the point `q` (weighted by `w` when it is a weighted point, else `w = 1`)

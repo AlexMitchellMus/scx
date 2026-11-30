@@ -1083,6 +1083,8 @@ gap heal.
 | BL14b | blend | Corner step 6c: the G1 fill with its certificate (`certify`) | BL14a; MK11g | — | Opus |
 | BL14c | blend | Corner step 6d: G2. `Unproven` with a certified curvature-jump bound or none. G2 beside a curved face becomes G1 with a warning, and is refused only under `ContinuityDemand::RefuseBelowG2`. G2 needs fit exact (F16) | BL14b, BL21 | — | Opus |
 | BL14e | blend | Corner step 6e: the 13 F11 reasons `classify_setback` returns `None` for, each built by the Setback or its N-sided fill. One sub-row per group: unequal radii; chord, variable and law rounds; a curved edge between planes; mixed kinds; G2 beside a curved face; the rest, as named in 61 F11. B-spline faces wait on BL8n | BL14d; BL8n for B-spline faces | — | Opus |
+| BL14f | blend | Corner step 6f: the cases BL14e refused by name, most common first: a turn of two unequal rounds across its sharp edge; unequal asked setbacks at a join's seam; then ends of unequal rounds, joins with no seam, curved neighbours, law/chord/conic/G2 holes, setbacks with no closed form and `Crowded` | BL14e | — | Opus |
+| BL14g | blend | Corner step 6g: what BL14f left refused by name (`SharpEdge` beyond a turn's one edge, `Seam` at a ratio of 3 or more, `NotLine`, `NotCircle`, setbacks with no closed form, ends, `Crowded`), listed in 80 "BL14f as built" | BL14f; BL8n for B-spline faces | — | Opus |
 | BL15 | blend | Corner step 7: Chamfer corners (Mitre, Facet) where the closed form holds, Swept turn, the corner roll-over (classified from the plan and `Leave` records, no second pass), End Open | BL9, BL16 | — | Opus |
 | BL16 | blend | Overflow: `plan_overflow` from the trace's `Leave` records, with ordered builds. No copy, no `overflow_first`, no `OVERFLOW_GOES_FIRST`. Where a rail leaves its face, the overflow is built, never refused. Analytic now; NURBS cases follow BL7n | BL7a, BL8c | — | Opus |
 | BL17 | blend | Sizes and sections: `Section::Chord` and chamfers (`Distances`, `DistanceAngle`), `ChordWidth`, `Size::Law` (traced as in `fillet_custom_solver`; the law is checked against the room by a certified bound, not 32 stations), and Smooth and Conic sections from BL2 on straight runs. Conic corner cells are `Unsupported` (04, 11-27) | BL8c, BL2 | — | Opus |
@@ -1097,6 +1099,8 @@ gap heal.
 | BL25 | blend | The tangent roll-over along a whole chain (`fillet_tangent_rollover`, 76 Q5; tests in `tangent_rollover.rs`), planned from the trace and distinct from BL15's corner roll-over | BL16 | — | Opus |
 | BL26 | blend | Fit modes through the ops front: exact, reduce and taper as a caller's choice on `to_nurbs` (BL3), with no fit retries. A G2 face asked with reduce or taper answers by name (F16) | BL3, BL8c | — | Sonnet |
 | BL27 | blend | `move_faces` (translate, rotate) with reblend (§6h; ruling F) | BL19, BL8c, BL17; 78's local move | blend → local | Opus |
+| BL28 | blend | A section that cuts a non-support face's interior while both rails stay on their supports (BL7a open question 1): test each blend face against the faces that are not its supports by a certified separation before the draft, and refuse by name or trim (from the 11-30 gist review) | BL16, BL7a | — | Opus |
+| BL29 | blend | Chamfers of every edge of a convex polyhedron (the octahedron brep-bench cases): each vertex a plane-only corner solved in closed form, built with no setback search (from the 11-30 gist review) | BL15, BL22 | — | Sonnet |
 | OF2a | surface | Analytic surface offsets in closed form: plane, cylinder, cone, sphere, torus, with `Collapses` named. One function, called by 78's LO4 and by OF2 (ruling C). No blend dependency | — | — | Sonnet |
 | OF1 | surface | `Blend::offset(d)`, exact only for `Section::Circle` with constant size on non-B-spline supports, and for BL4's exact classes: the blend of the offset supports (by OF2a), radius r ± d. `Collapses` when r − d ≤ 0. Any other blend answers `NoIdentity` (pin `procedural_blend/offset.rs` header) | BL1, BL4, OF2a | — | Opus |
 | OF2 | offset | Offset faces by kind, with a distance per face (new): OF2a for analytic kinds, OF1 where its identity holds, `Definition::Offset` (PK2) for everything else, including other blends. `Collapses` named. The fixed paths of `offset_extension_as_itself` and `offset_extension_from_base` are the only paths | LY4, OF2a; PK2 and OF1 for the rest | offset → surface, brep | Opus |
@@ -4851,6 +4855,362 @@ Sources: the pin's rig (`solidcore-ops/tests/kernel_cases.rs`: the step semantic
 2. The step-9 gate: waits on the corner rows BL14b (running), BL14c/d/e, BL15, BL22, BL24, and on BL7n and the plan for the 58 trace and 14 geometry `unsupported` calls; then the three conditions of the row (total `classify`, built/Setback/`Unsupported` only where the N-sided fill is missing, moved results checked against §8 truths).
 3. Bugs 1-7 above; the 15 `blend_trim` and 8 `blend_finish` failures (each a call the pin builds) are not yet diagnosed one by one.
 4. The 10 `input` calls are scx-import-sc gaps (a face that does not build), outside blends.
+
+## BL14d as built (11-30)
+
+`blend_with` now fills a setback corner in the body. A corner routed `ViaSetback` that is a meeting of three or more rounds or a turn of two gets the Setback's hole and G1 fill (`setback_fill`, BL14a/BL14b). Its rounds end at their sections. The fill's sheet is copied into the same draft as the rounds.
+
+The result is reported as `Blended::fills`, one `MadeFill { vertex, faces, sides }` per corner:
+- `faces` are the fill's faces in the blended body;
+- `sides` are the G0 bounds that `n_sided` proved, one per side of the hole.
+
+The fill has no exact surface to measure against. Its faces are `Unproven`, and nothing is claimed for them except the sides' bounds (R16).
+
+**Insertion** (`insert.rs`, `corner::setback`):
+1. **Routing.** `refuse_corners` lets a `ViaSetback` corner of kind `Meet` or `Turn` through. Each such corner's fill is made before any face is read, so every refusal still comes before the draft is written.
+2. **Corner solve.** `corner::setback` trims each round's two rails at its section's plane (the circle's plane, at the setback). It checks each rail end against the hole's section end on the same face, within the reach, and sets the face end to `FaceEnd::Rounded` with slot `i` and the section arc as its rib. From there the ball's machinery makes the rib edge, shared by slot.
+3. **Sheet vertices.** A sheet corner takes the new vertex at the rail end within reach (the vertices the rails made). The centre and the side middles are new vertices derived from the old vertex.
+4. **Sheet edges.** Every sheet edge is copied with its shape and recorded accuracy.
+5. **Sections.** Side `2i`'s two sheet edges replace round `i`'s rib in its loop (`splice_rib`). They are chained from the rib use's start vertex to its end, each with its own sense. Each takes its pcurve on the cylinder from `pcurve_of` and is moved by a period where needed (`fit_face`). The rib edge is then removed.
+6. **Springs.** Side `2i+1`'s two edges go into the plane face's gap between the two trimmed rails (`close_gap_with`, the old `close_gap` generalised to a chain of pieces; one piece gives the old behaviour exactly).
+7. **Fill faces.** Each sheet face is copied with its surface and loops, the edges remapped and each use's sense, pcurve and bound kept. It takes the sides of the face across an outer side, swapped where the normals at the edge's middle disagree (`add_face`'s rule). Budget: one unit for the corner solve and one per fill face, plus the fill's own units.
+
+**Decisions.**
+1. **Copy the sheet's edges rather than split each round's rib at its middle.**
+   - For: the sheet's sides are exact rational forms of the circle and parabola, and the fill faces' pcurves are lines over those edges' own parameter. A circle edge in place of a sheet edge would need its fill pcurve reparametrised (rational against angle), which is not exact.
+   - Against: each section's round gets a vertex at its middle and two edges where one would do.
+   - Adversarial check: is the middle vertex a defect for the check or for downstream booleans? No. The check passes the body as a solid, and the vertex is on the circle exactly (to the sheet's recorded accuracy).
+2. **Map the refusals.** A hole that `setback_fill` refuses with row `BL14e` and kind `Unsupported` stays `InsertError::ViaSetback`, now with row `BL14e`. These are a sharp edge at the vertex, a round that is not a ball's circular one (law, chord, conic, G2), and setbacks with no closed form. Any other fill refusal is the new `InsertError::Fill { vertex, cause: FillError }`, named `blend_setback_fill` with the cause's kind and no row: a setback asked under the least (`Refused`), no room for a spring, or a patch not made.
+   - For: callers keep one by-name variant for "a later row builds this", and a caller's own mistake is not dressed as unsupported.
+   - Against: two variants about one step.
+   - Adversarial check: could `Fill` hide a real BL14e case? Only the hole's own `row()` decides, and it is the same table the fill uses.
+3. **Only meetings and turns are filled.** A join or end of unequal rounds (`Join(Unequal)`, `End`), a cap needing a fill, and `Crowded` stay refused, now with row BL14e. They have no hole of their own; the Setback hole is defined at a vertex where rounds meet.
+4. **Sides from the neighbour's normal, not `OuterJoin::flipped`.**
+   - For: this is `add_face`'s rule for rounds, read off the body as it stands. `flipped` is relative to the hole's idea of the neighbour's outward normal, not the face's sides.
+   - Against: one normal evaluation per fill face.
+5. **The fill is made before the faces.**
+   - For: refusals stay before any write, and the fill reads only the input body.
+   - Against: a corner whose chains later fail still paid for its fill (about 30 units at a block corner).
+
+**Truth tests** (`scx-blend/tests/setback_insert.rs`, 3). Block `[0,10]³`, corner `(10,10,10)`:
+- **Volume bounds.** Each round takes `rᵢ²(1 − π/4)` off its straight run `10 − sᵢ`. Those runs are disjoint and lie outside the setback box `Π[10 − sᵢ, 10]`, so `1000 − Σ rᵢ²(1 − π/4)(10 − sᵢ) − Π sᵢ < V < 1000 − Σ rᵢ²(1 − π/4)(10 − sᵢ)`.
+- **Cases:**
+  - radii 1/2/3, setbacks 3.25/3.5/4.5: V = 962.559, in (931.16, 982.35);
+  - radii 1/1.5/2, setbacks 2.25/2.375/3: V = 982.060, in (972.61, 988.65);
+  - equal radii 1 with x's setback asked at 2: setbacks 2/1.5/1.5.
+- **Each case checks:**
+  - `Class::Solid` and the contract;
+  - 15 faces;
+  - one `MadeFill` of 6 faces, every side `Bounded` under 1e-9 mm;
+  - a second run bit-equal (`scx_record::encode`, and equal `fills`).
+- **Refusals kept by name:**
+  - a conic corner → `ViaSetback { Ball, Section }`, row BL14e, `Unsupported`;
+  - two unequal rounds turning at a sharp edge → `ViaSetback`, row BL14e;
+  - a setback asked under the least → `InsertError::Fill { Hole(_) }`, `Refused`, no row.
+
+**Deliberately changed tests.** All on purpose: what they pinned is what this row replaces.
+- `tests/corner.rs`:
+  - `unequal_rounds_at_a_corner_go_to_the_vertex_blend_with_closed_form_setbacks` proved `blend` refused radii 1/2/3 with row BL14d. It is now `unequal_rounds_at_a_corner_are_set_back_by_closed_forms_and_filled`: same route and setbacks; the blend builds a sound solid with one fill.
+  - `an_asked_setback_is_honoured_and_one_under_the_least_refused`: the asked setback at 2 on equal rounds was refused as `ViaSetback { AskedSetback }`. It now builds a sound solid with one fill; the rest is unchanged.
+  - `law_chord_width_and_conic_corners_go_to_the_vertex_blend_by_name`: row BL14d → BL14e (still refused).
+  - `unequal_rounds_off_the_suitcase_go_to_the_vertex_blend_by_name` proved the three off-suitcase cases were refused. It is now `unequal_rounds_off_the_suitcase_go_to_the_vertex_blend_and_are_filled`: the same routes, each built sound with one fill.
+- `tests/insert.rs` `unequal_sizes_at_a_join_go_to_the_vertex_blend`: row BL14d → BL14e (a join has no hole of its own).
+
+**Work** (release test build on a 20-core host; throwaway counters and timers, not committed).
+
+| path | units | time |
+|---|---|---|
+| ball corner, 3 rounds r 1 (before and after) | 140 | 0.15 ms |
+| setback corner 1/2/3, whole blend | 175 | 1.1 ms |
+| setback corner 1/1.5/2, whole blend | 175 | 0.85 ms |
+| of which `setback_fill` | 30 | 0.35-0.45 ms |
+
+- No unit is charged on any path but a setback corner's. Elsewhere the code adds one `Vec` of one piece per cut rib (`close_gap` through `close_gap_with`) and a scan of the empty fill list in `refuse_ends`.
+- A setback corner adds the fill's units, one for the corner solve and one per fill face.
+
+**Sources.**
+- Read for this row:
+  - this plan's BL14a, BL14b and BL14c as-built sections, with the works they cite: Várady and Rockwood, "Vertex blending based on the setback split" (1995), on the hole's sections and springs; Várady, Rockwood and Salvi on n-sided patches, on a G1 patch whose accuracy is its sides'; Hoschek and Lasser on the springs' conics;
+  - 61 F11 through the BL14e row, for what stays refused;
+  - in-house, BL9's ball insertion (a shared rib per slot, sides from the neighbour's normal), which this reuses.
+- Not read for this row:
+  - the pin's insertion code. It builds no comparable body to diff against, so truth is the closed-form volume bounds and the check;
+  - commercial kernels' vertex-blend documentation. The stitching here is the body's own draft model, with no choice left that those documents would settle.
+
+**Open.**
+1. A G2 round's fill (`setback_fill_g2`) is not inserted. Its hole is refused as `NotCircle` (BL14e).
+2. Joins and ends of unequal rounds, holes beside curved faces, and law, chord and conic rounds are BL14e.
+3. The volume bound inside the setback box is loose (the box). A tighter truth would need the fill's own volume, which has no closed form.
+## BL8n as built (11-30)
+
+Row `BL8n`: rounds on **NURBS supports** trace, leave and insert end to end. This closes BL7n's Open 2 (the trace on a block whose top is a NURBS image ran out at its first station). A face replaced by its exact NURBS image is the same point set, so the truth is the analytic round's closed form.
+
+**What changed.**
+- `scx-surface` `blend::station::in_piece`: past the domain's end, a NURBS support's end span continues the surface (decision 1).
+- `scx-surface` `blend::net::deboor` (new): the series certificate reads a NURBS support by de Boor's triangle in difference form, not as a basis sum (decision 2).
+- `scx-blend` `trace`: a step whose predicted rail crosses an interior knot line is refused before any proof. A knot-line failure is never read as the trace running out (decision 3).
+- `scx-surface` `blend::station`, `rail`: a refusal of the proof because a box met an interior knot line is typed (`station::Miss`). `rail_knot` and `rail_span` then name it `RailError::KnotLine` (`rail_knot_line`), where they gave `NoBox` (decision 5).
+- `scx-blend` `geom`: a NURBS support is no longer `GeomError::NeedsFitter`. Its pcurve is the traced rail with its certified bound (decision 4). `NeedsFitter` now names procedural supports only.
+- `scx-curve` `hull`: unchanged by BL8n at merge. Its own directional-blossom derivative was dropped for `OF4n`'s, which landed first with the same fix (decision 6).
+
+**Decisions.**
+1. *The end span continues past the domain.* `in_piece` accepted a box only inside the home knot span. The block's top image fills exactly its face, so a station box at the edge's end reached past the domain and was refused. `RunsOut { t: 0.5 }` came from this.
+   - For: a NURBS image's end-span polynomial is the analytic continuation, as the analytic kinds' formulas are. BL7n's leave intersector reads a face across the same way (BL7n decision 2). Only an interior knot changes the polynomial.
+   - Against: past the domain the "surface" is not the face's geometry. A rail traced there could be taken for a point on the surface.
+   - Adversarial check: the trace still decides inside or outside by the face's proved boundary (`point_side`, `cell_side`), never by the domain. A rail past the domain is past the face, and `leaves` cuts it at the boundary edge. The continuation only lets the proof boxes that straddle the end exist.
+2. *The series certificate reads a NURBS support by de Boor's triangle in difference form.* On the line-and-arc cylinder image, the old `NurbsSurface::point_over` over `D1<Ser>` enclosed the point's x as `[10.4, 21.1]` for 14.84, over a v share of about 0.175. Its normal then held zero, and the certificate failed as `NoSeries`. The cause: the basis-sum form `Σ N_i(u) Σ_j N_j(v) P_ij` encloses each basis function apart. That loses the partition of unity, so the width grows as `|P|` times the run's share of the span, wherever the piece lies. The difference form `d[i-1] + α (d[i] - d[i-1])` (de Boor's recurrence; Piegl-Tiller §2.5 and Algorithm A3.5 in homogeneous form; Ramshaw's blossoms for why the affine step is exact) carries width as the share times the points' differences. A ruled direction gives no width at all.
+   - For: tight where it matters, the same cost order (`(p+1)(q+1)` points, `p(p+1)/2 + (p+1) q(q+1)/2` affine steps against the basis sum's `(p+1)(q+1)` products plus two basis triangles), deterministic, and no new tolerance.
+   - Against: a second NURBS evaluator in scx-surface's blend module, apart from scx-nurbs-surface's.
+   - Adversarial check: is the enclosure still sound? Each step is a ring operation on enclosures, the knots are lifted exactly, and `t - lo` and `hi - lo` are ring subtractions rounded outward. It is the same polynomial (the home span's, continued as decision 1), so soundness is that of the ring.
+   - The evaluator is private to the series certificate. Moving it into `NurbsSurface::point_over` would tighten every caller, but those are compared code (difftest against the pin), so it is left for its own row.
+3. *A rail crossing an interior knot line is refused by name, before any proof.* One span's series is one polynomial piece (`in_piece`), and the station at a knot line straddles two pieces.
+   - The march now checks the step's predicted landing (`RailKnot::ahead`). If it crosses an interior knot line of either support, the step is refused as `TraceError::Rail { cause: RailError::KnotLine }`.
+   - A `KnotLine` from the proof itself is never swallowed as the trace running out past the edge's end.
+   - Before this, a step past the edge's end that crossed a knot became `RunsOut`, and insertion refused the corner as `End(RunsOut)` (row BL10). That pointed at the wrong row.
+   - For: the refusal names its cause wherever it falls. It costs one span lookup per support per step on NURBS supports only (nothing for analytic kinds).
+   - Against: a real NURBS support usually has interior knots, so many rails across one are refused until the crossing is built (Open 1).
+   - *Tried and dropped:* a fourth step rule capping each step at a quarter of the knot span (`KNOT_SHARE`). With the basis-sum evaluator it was needed (r = 2 on the top image gave `NoSeries`). After decision 2 every test passes without it, and it cost 24-28 more units per NURBS round on the block and 25 on the arc at r = 2.
+4. *Pcurves on a NURBS support are the traced rail, not FT5's `fit_pcurve`.* `faces` already takes the traced rail as the support pcurve wherever `pcurve_of` has no closed form, and it already carries its certified bound (`FaceRail::bound`). On the block top the bound is about 1e-13. Insertion writes it as on a net.
+   - For: no second fit, no added work, and a bound already certified. FT5 would fit the 3-D rail's inverse image and certify it again, to within a tolerance, which is no closer.
+   - Against: the traced rail is a cubic Hermite spline with one span per step, so it has more spans than a fit to the tolerance would have.
+   - Adversarial check: is the trace's pcurve on the right surface? The rail's feet are proved on the support (the station system), and the bound is the certificate's. So the pcurve lifts onto the rail curve within it, which `faces`' test asserts.
+   - The plan row's "point-in-face reads" needed nothing new: `contains_uv` and `side_of_cell` on a NURBS face already answer, given decision 6.
+5. *A proof that failed because a box met a knot line says so.* `station::over_met` and `over_box_met` return `Err(Miss::KnotLine)` when the system's box left the home piece: the closure's error ends Krawczyk's test, as the out-of-piece `None` did before, so no box is tried that was not tried before. Before this, a first station on a knot line gave `rail_no_box`, and a span crossing one gave `rail_no_box` or `rail_knot_line` depending on the hull of three points. The old entry points keep their signatures.
+   - Against: the cause says only that some box tried met a knot line, not that this was the only cause. That is the honest reading: the proof would have needed the next piece.
+6. *A curve piece's derivative by a directional blossom: taken from main (`OF4n`).* With decisions 1-3, rounds of r = 3 on the NURBS top built, but `scx_check::contract` stayed `Undecided`. The region proof's signed area `∮(u - c) dv` used `Curve2::enclose_jet_over` over parts, and a part that ends a rounding past a knot is a sliver of the next span. There the derivative, as the differences of the blossomed points over `b - a`, was about ±4000 for a true value near 10.
+   - BL8n built the blossom with one argument the unit direction, `p f(a^(p-1-j), b^j, δ)` (Ramshaw), and a point-only `hull_points` for `enclose_over`. `OF4n` landed the same derivative on main first, for the same cause (a cut a few ulps from a knot).
+   - For taking main's: one implementation, already reviewed, with its test `an_ulp_range_keeps_a_tight_derivative`; BL8n's NURBS tests pass on it.
+   - Against: BL8n's `hull_points` (point-only callers skip the derivative pass) is dropped, so `enclose_over` keeps main's cost. That is not a regression against main; it is a possible saving left for later.
+   - BL8n's test `a_sliver_of_a_span_keeps_the_derivative_narrow` (a triple knot at 0.25, y = 1000, derivative width under 1e-9 on slivers) was removed on purpose with its code: it proved the same property as main's `an_ulp_range_keeps_a_tight_derivative`.
+
+**Sources.**
+- Piegl and Tiller, *The NURBS Book* §2.5 and A3.5 (de Boor's recurrence for points and its homogeneous form).
+- de Boor, *A Practical Guide to Splines* (the recurrence in difference form).
+- Ramshaw, "Blossoming: a connect-the-dots approach to splines" (directional blossoms for derivatives).
+- The pin's `eval/collapse.rs` evaluates by de Boor's recurrence in point form, for its collapse tests. The interval enclosure here follows the texts, not the pin.
+- The permissive kernels in 60 and 66 were not read for this row: the choices are certified-enclosure questions the texts above settle.
+
+**Tests** (`scx-blend/tests/nurbs_support.rs`, new; closed forms):
+- `a_round_on_a_nurbs_top_takes_the_corner_section`: the block's top as its NURBS image. At r = 0.5, 1, 2 and 3 the volume is `1000 - (1 - π/4) r² · 10` to 1e-9, with 7 faces, one made face, `Class::Solid`, and the contract passed.
+- `a_round_on_two_nurbs_supports_takes_the_corner_section`: the top and the front as NURBS images; the same truths.
+- `a_round_on_a_nurbs_cylinder_takes_the_arc_corner`: a line tangent to a quarter cylinder of radius 5, the cylinder as its degree-(2,1) rational image. At r = 0.5, 1 and 2 the volume loses the closed-form plan corner `R² θ/2 - a r/2 - r² (π/2 + θ)/2`, with `a = √((R-r)² - r²)` and `θ = atan2(r, a)`, times the height, and the result is sound.
+- `a_knot_line_along_the_rail_is_not_crossed`: a v knot inserted at 0.3, 0.5 and 0.95 of the top. The rail runs along it, and the volume is the plane's.
+- `a_rail_crossing_a_knot_line_is_refused_by_name`: a u knot at 0.3, 0.5 and 0.95 gives `TraceError::Rail` with `rail_knot_line` each time. Before this they gave `rail_no_box`, `rail_no_box` and `rail_knot_line`.
+- In `scx-blend/tests/geom.rs`, `a_nurbs_support_takes_the_traced_rail` replaces `a_nurbs_support_is_row_bl8n`. The old test proved that `faces` refused a NURBS top as `NeedsFitter` naming BL8n. That refusal is what this row removes, so the test was removed on purpose. The new one asserts the traced pcurve and its bound, with the rail on `z = 10`, `y = r` within it.
+- In `scx-curve` `hull`: none at merge. BL8n's `a_sliver_of_a_span_keeps_the_derivative_narrow` was removed on purpose with its code; main's `an_ulp_range_keeps_a_tight_derivative` proves the same (decision 6).
+
+**Work** (budget units per `blend` call, from `Blended.done.report.work`, measured with a throwaway test):
+
+| case | base 81e04688 | BL8n |
+|---|---|---|
+| block edge, analytic, r = 0.5..3 | 47 | 47 |
+| line-and-arc edge, analytic, r = 0.5..2 | 47 | 47 |
+| block, NURBS top, r = 0.5 / 1 / 2 / 3 | refused (`blend_corner`) | 264 / 236 / 220 / 216 |
+| block, NURBS top and front | refused | 282 / 254 / 238 / 234 |
+| line and arc, NURBS cylinder, r = 0.5 / 1 / 2 | refused (`plan_trace`, `blend_corner`) | 390 / 400 / 318 |
+| with `KNOT_SHARE` (dropped), NURBS top / arc r = 2 | | 292-244 / 343 |
+
+- Analytic paths do identical work. The knot check is one match on the surface kind per step.
+- The de Boor evaluator replaces the basis sum in the NURBS arm only.
+- The hull is main's (`OF4n`); BL8n adds nothing there.
+
+**Checks.** See the hand-back for the tails: fmt; `clippy -p scx-blend -p scx-surface -p scx-curve --all-targets -D warnings`; `nextest -p scx-blend -p scx-curve` and `-p scx-surface -E 'test(/blend/)'`; `xtask lint`; difftest `t_slice7`, `t_curve`, `t_extent` and `pin_extent` (scx-curve and scx-surface are compared).
+
+**Open.**
+1. Crossing an interior knot line. A station on the line can be proved with the foot's `u` pinned at the knot and `t` free. There the two pieces agree to order `p - 1`, so either piece's polynomial is the surface at a simple knot of degree 2 or more. The spans on each side are then one piece each. Until then the crossing is `rail_knot_line`.
+2. Closed NURBS supports (a periodic image with a seam) are untested. BL-ins splits analytic seams only.
+3. Procedural supports stay `GeomError::NeedsFitter` (PF-proc's open item: a derivative bound on the net's gap).
+4. The difference-form evaluator could replace `NurbsSurface::point_over` for every ring caller. That is compared code and needs its own difftest pass.
+
+## OF3n as built (11-30)
+
+OF3n asked for edge meets on NURBS and procedural faces. Before it, `offset_faces` refused any asked face or neighbour that was not analytic (`Unsupported(Kind)`), and an analytic pair with no closed-form intersection (`JoinWhy::NoClosedForm`, from `ReplaceUnsupported::NoClosedForm`). Now a NURBS face goes on the certified net of its offset, and every pair the closed forms do not cover is traced by `scx_ssi::general::intersect` and held to the boolean's bar, as 78 `LO3n` does for NURBS faces. New module `scx-offset/src/meets.rs`; `join.rs` calls it; `scx-local` `replace.rs` traces analytic pairs with no closed form and stops widening replacement surfaces; one `scx-ssi` certify defect fixed.
+
+**Decision 1: a NURBS face's offset goes on its certified net (A), not on the procedural surface (B), not refused (C).**
+
+- For A: OF2's `Definition::Offset` already carries a fitted net with a Krawczyk-certified bound (`o.proof().is_certified()`, `o.bound()`). The general intersector reads NURBS, so the net needs no new SSI path. The fit is held to the resolution's approximation tolerance (5e-6 mm), the bar every fitted entity meets. An uncertified or loose net is refused by name: `OffsetUnsupported::Net { face, why: NetWhy::Uncertified }`.
+- Against A: the face moves onto an approximation, not the exact offset. The approximation tolerance bounds the error, and the tests hold every volume to area times that tolerance.
+- For B: exact. Against B: the general intersector reads no procedural surface (research 75 §13.27), so B means building procedural SSI first.
+- Adversarial check: can the net certify while the face strays from it? The certificate covers the whole fitted box, folds included (OF2's fold check), and the replacement takes the net over that box and no further (decision 4). Every NURBS test checks volume against the closed form of the analytic body the NURBS images, so a stray face would show.
+
+**Decision 2: analytic pairs with no closed form are traced (A), not refused (B).** `ReplaceUnsupported::NoClosedForm`, `DeleteUnsupported::NoClosedForm` and `JoinWhy::NoClosedForm` are removed. The pair goes to `traced()`, the same path as a NURBS pair, with the same bar. For: one path for every pair the closed forms miss, with typed `Section` causes when a trace is not certified. Against: a trace costs milliseconds to seconds where the refusal cost nothing. Only a refused case pays, though, and it now gets an answer. Adversarial check: `round_walls`' tilted plane through a torus (a spiric section) used to refuse with `NoClosedForm`. It is now traced and refused as `ClosedTraced`, because the loop closes on itself and LO3n builds no periodic traced edge. The refusal is still typed, but the cause has changed. `DraftUnsupported::NoClosedForm` stays: draft's hinge check reads the pair before any replacement.
+
+**Decision 3: room to grow, in two steps (A), not one fixed margin (B) or the whole net widened by LO3n (C).** An outward offset moves an edge past the face's old box. The base is continued by `scx_surface::extend`. The net is fitted over the face's box, grown in each parameter direction by `GROW` (4 distances at the least chord speed, at most one box width). A mitre at interior angle `a` runs `d cot(a/2)` past the face, so 4 distances hold corners down to 28 degrees. When nets are in play and the replacement refuses with `GapDoesNotClose` or `Undecided`, the replacement is run once more at `WIDE` (16 distances, at most 4 widths: corners down to 7 degrees).
+
+- For A: the common corner pays for a small net. Only a sharp corner pays for a second fit. The retry runs only on a refusal path with nets in play, so analytic bodies never see it.
+- Against A: a sharp corner pays twice. The 20-degree corner test costs 32 154 work units against 8 203 for the 30-degree one.
+- Against B: one margin is either too small for sharp corners or too costly for every face. The pin uses B with one correction: `extended_by_margin` in `offset_executive/reach.rs` extends by a margin, then once more by `margin²/shortest` when the surface reached short. We keep the shape but grow the fitted net, not only the base, because the certificate must cover the whole net.
+- Against C: LO3n's `widen` continues a surface by its own domain width on each side. For a net, that extrapolates past the certified box. In the segment prism, the trace's certificate was 1.48e-5 over the widened net, above the 5e-6 bar, and 4.65e-6 over the net alone.
+- Adversarial check: is "Gap or Undecided means the net was short" sound? Not always: the retry may refuse the same way, and then that second refusal stands. The retry is bounded at one, it is deterministic, and its cost is charged to the same budget.
+
+**Decision 4: LO3n does not widen replacement surfaces.** `replace_faces` continues only kept NURBS neighbours. A new surface is taken over the domain its caller gives it. For: the caller knows where the surface holds (a net is certified only on its box), and a guessed continuation only lengthens traces over geometry no face keeps. Against: a caller passing a small new NURBS surface now gets a gap where it used to get an extrapolated meet. Every scx-local suite passes unchanged (replace, round_walls, move_faces, draft, delete, extend, dome, blend: 116/116).
+
+**Defect fixed: a zero-length span from near-coincident knot lines** (`scx-ssi` `general/march/certify.rs`). When the fully-NURBS block marched, two surfaces' knot lines lay a rounding apart. The knot cut made a span of zero length, the fit got a knot of multiplicity 4 in a cubic (`KnotVector` Multiplicity 4 > 3), and the march ended `Stalled` at step 0. The fix: a knot cut that lands within the resolution of a span's end snaps that end onto the knot line and drops the end's certificate, so the span is recertified, instead of cutting a sliver. Closed curves wrap the snap to the other end. For: no sliver span, and the certificate is recomputed rather than assumed. Against: the end vertex moves by up to the resolution, which is within the zone. Dropping the cut instead was tried and gave `Uncertified`.
+
+**Refusals kept (typed).**
+
+- Procedural faces, asked or adjacent: `OffsetUnsupported::Kind` (no procedural SSI).
+- A vertex where a traced edge meets a third NURBS face: `ReplaceUnsupported::Undecided`. A NURBS curve against a NURBS surface is `SurfaceError::NurbsIntersection`, not built.
+- A traced loop that closes on itself: `ClosedTraced`.
+- An uncertified net: `OffsetUnsupported::Net { why: Uncertified }`.
+
+**Work counts** (`report.work` of `offset_faces`, side-channel prints, not committed; debug build).
+
+| Case | Before | After |
+|---|---|---|
+| analytic bodies (every existing offset test) | same | same: no budget is charged on analytic routes, `widen` skips non-NURBS surfaces, the retry needs nets |
+| NURBS block (4 of 6 faces NURBS), d 1 / -1.5 | `Unsupported(Kind)` | 324 / 324, 0.3-0.4 s |
+| NURBS block, top only, d 2 | `Unsupported(Kind)` | 83, 0.9 s |
+| segment prism 60° (NURBS wall, caps), d 1 / -0.5 | `Unsupported(Kind)` | 8 203 / 6 369, 5.2 / 1.6 s |
+| segment prism 40°, d 1 (retry at `WIDE`) | `Unsupported(Kind)` | 32 154, 4.7 s |
+| all six faces NURBS | `Unsupported(Kind)` | `Undecided`, 0.2 s |
+
+**Tests.** `crates/scx-offset/tests/offset_nurbs.rs` (new). Each case is held to the closed-form volume of the analytic body its NURBS images, within area × approximation tolerance, plus `Class::Solid` and equal record bytes on a second run.
+
+- `a_nurbs_block_offset_by_d_is_the_block_grown_by_2d`: `(a + 2d)³`.
+- `a_nurbs_top_moves_out_and_its_sides_are_met_past_their_domain`.
+- `a_segment_prism_with_a_nurbs_wall_offset_by_d`: closed-form circular-segment area × height.
+- `a_sharp_corner_runs_past_the_first_net_and_is_fitted_again_wider`.
+- `a_vertex_of_three_nurbs_faces_is_undecided_by_name`: the typed refusal.
+
+**Test changed on purpose:** `scx-local` `round_walls::a_tilted_plane_cuts_a_torus_in_no_closed_form` is renamed `a_tilted_plane_cuts_a_torus_in_a_closed_traced_loop`. It now asserts `ClosedTraced` instead of `NoClosedForm`. It still proves the spiric case is refused by name, now after a trace. No test removed.
+
+**Sources.**
+
+- Maekawa, "An overview of offset curves and surfaces" (CAD 1999), and Patrikalakis-Maekawa ch. 11: an offset of a NURBS surface is not NURBS, so it is approximated within a tolerance, with self-intersection (fold) checks.
+- Patrikalakis-Maekawa ch. 5, on marching SSI with certified branches.
+- Piegl-Tiller ch. 2 and 5: a knot's multiplicity is at most degree + 1, so a sliver span between near-coincident knots breaks the fit.
+- The pin, as reference only: `offset_executive/p1.rs` `get_create_extended_surface` and `reach.rs` `extended_by_margin` (a margin extension with one longer retry, ruled continuation), and the approximation tolerance on approximate offsets. We keep its two-step reach but fit and certify the grown net, and we refuse uncertified nets instead of using them.
+
+**Open.**
+
+1. A NURBS curve against a NURBS surface (`SurfaceError::NurbsIntersection`), needed for a vertex of three NURBS faces.
+2. Periodic traced edges (`ClosedTraced`): a closed spiric loop, or a full NURBS cylinder wall.
+3. Procedural SSI, for procedural faces (`Kind`).
+4. Speed: the 60-degree prism takes about 5 s in debug, most of it in tracing. A coarser certified net, or a trace that reuses the old edge's parameters, would cut this.
+
+## BL14e as built (11-30)
+
+A sub-step. A join of unequal rounds is now set back and filled. The other BL14e groups stay refused by name, now as row BL14f.
+
+**Built.** A `Join(Unequal)` corner: two asked edges that run on through a vertex with different radii. Each edge must be a line between two planes, with a circular round of `Size::Radius`, and the vertex's other edges must be seams. A seam splits one support into two coplanar faces and runs from the vertex square to the line.
+1. **The hole.** It has four sides: the two rounds' sections at their setbacks, and two springs, one on each support. A spring joins the rails `P` (on a) and `Q` (on b). The rails are parallel and offset by `r_b/tan(φ/2) − r_a/tan(φ/2)`, so no parabola PXQ fits between them. The spring is a cubic S-curve `P, P + (L/3) d, Q − (L/3) d, Q` along the line's direction `d`. It is tangent to both rails, lies in the plane, and its middle is the midpoint of PQ. `SpringForm::{Parabola, Cubic}` says which form a spring has. `Spring::faces` names the face on each half, so a spring split by a seam closes each half in its own face.
+2. **Setbacks.** The default is `1.5 max(r_a, r_b)` on both edges. An asked setback is honoured. When a seam is present the two setbacks must be equal, so that the spring's middle lies on the seam. Unequal setbacks with a seam are `HoleError::Seam` (row BL14f).
+3. **The fill.** This is BL14b's `n_sided_tangent`, unchanged, with section cylinders and spring planes as neighbours. `bezier()` now builds a spring of any degree from its control points.
+4. **Insertion.** BL14d's `add_fill` adds the fill. Each seam edge is re-ended at the sheet's vertex at the spring's middle, and the split spring's halves close the two faces' gaps.
+5. **Trace.** A rail in a split support runs in the plane of the face across the seam. The closed-form run read that as an overlap and gave the run to the general trace, which found no crossing. `seam_at_end` now skips an overlap with a coplanar plane across a straight seam from the edge's own vertex, where the rail meets the seam on its segment. A seam from elsewhere, or a rail meeting the seam's line off the segment, is still not crossed. The other rail runs past the vertex over the unsplit face. Overflow's `past_cap` now treats a leave past a `Join(Unequal)` vertex as it treats one past a smooth vertex's cap: the setback cuts the round there.
+
+**Decisions.**
+1. **A cubic S-curve spring, not two parabolas or a conic.**
+   - For: it is tangent to both parallel rails with one segment, and it lies in the plane. It is symmetric about its middle, so the seam meets it at a known point. The fill takes any degree with no change.
+   - Against: it is not a conic, so it has no implicit form for a later closed-form check. Its lead of `L/3` is a choice; a longer lead bulges the spring.
+   - Adversarial check: could the S-curve leave its face? It stays inside the strip between the rails, which is in the face when both setbacks fit within their edges. A face shorter than that is untested (BL14f).
+2. **Equal setbacks when seamed, not a spring bent to the seam.**
+   - For: it keeps the seam straight and unchanged, and the default case meets it exactly.
+   - Against: an asked unequal setback at a seamed join is refused (BL14f).
+3. **Skip the coplanar overlap in the closed-form run, not in the general trace.**
+   - For: the closed form already knows both lines, and the skip is decided exactly from the seam's segment. The general trace has no exact reading of an overlap.
+   - Against: closed.rs is shared trace code. The skip is reached only where the run was given up before, so no existing run changes.
+   - Adversarial check: could a rail cross a seam mid-run and be skipped? Only if the seam leaves from the asked edge's own end vertex and the rail meets it on the segment. That is the corner the setback cuts back from.
+
+**Sources.**
+- Várady and Rockwood, "Vertex blending based on the setback split" (1995): the hole as sections plus springs at setbacks. A join is the two-sided case they do not treat; the springs here follow their rule (tangent to the rails, in the face).
+- Hoschek and Lasser, *Fundamentals of CAGD*: the cubic Bézier with tangent end conditions, and degree elevation for the fill's sides.
+- The pin, as reference: its `classify_setback` refuses two edges tangent at the vertex (61 F11), so a join of unequal rounds falls to the old NxN patch there. This departs from the pin: the join is built through the Setback and certified as BL14d's fills are. The truth is closed-form bounds, never the pin's output.
+
+**Tests.**
+- New `tests/join_setback.rs`:
+  - `unequal_rounds_at_a_join_are_set_back_and_filled`: a split prism over `[0, 10]²` with a vertex at `(5, 0)`, rounds 1/2 and 1.5/0.5. It is a sound solid with 13 faces, two made rounds and one fill of four faces, every side G0 within 1e-9. The seam ends at the spring's middle. `V₀ − 2 s R² < V < V₀` with `V₀ = 1000 − (1 − π/4)(r_a² + r_b²)(5 − s)`. Bit-equal repeat.
+  - `a_seam_off_the_springs_middle_stays_refused_by_name`: an asked setback of 2 on a gives `ViaSetback { Join(Unequal), UnequalSizes }`, row BL14f.
+- Row names changed on purpose, BL14e → BL14f, with the same assertions: `corner.rs` `law_chord_width_and_conic_corners_go_to_the_vertex_blend_by_name`; `setback_insert.rs` (two asserts); `setback.rs` (the sharp-edge hole); `insert.rs` `unequal_sizes_at_a_join_go_to_the_vertex_blend`. That last one is a line-and-arc join, still refused, now from the hole (`NotLine`).
+- `setback.rs` and `setback_fill.rs` read `Spring::faces` and `SpringForm::Parabola` in place of `face` and `crossing`. They assert the same.
+
+**Work** (budget units per `blend` call, `Blended.done.report.work`, throwaway release test, not committed):
+
+| path | before (seed) | after |
+|---|---|---|
+| ball corner, 3 rounds r 1 | 140 | 140 |
+| setback corner 1/2/3 | 175 | 175 |
+| join 1/2 | refused after 15 ms | 120, 0.86 ms |
+| join 1.5/0.5 | refused after 24 ms | 119, 0.84 ms |
+
+- No unit is added on the ball or setback path. Each corner vertex adds one scan of the setback list. `add_fill` adds one check that the corner has other edges. `past_cap` adds one pattern arm. `seam_at_end` runs only on an overlap hit, which before ended the closed-form run.
+
+**Row BL14f (refused by name, built later).**
+1. A join whose seam would not meet the spring's middle (unequal asked setbacks), or with no seam (a two-edge vertex), or whose other edges are not seams. The last two are untested.
+2. A join where an edge is not a line between planes (a curved neighbour, the line-and-arc join).
+3. Ends of unequal rounds, and turns of unequal rounds with sharp edges at the vertex (`SharpEdge`).
+4. Law, chord, conic and G2 rounds at a setback (`NotCircle`), and setbacks with no closed form.
+5. `Crowded` corners.
+
+## BL14f as built (11-30)
+
+BL14f builds the two most common cases BL14e refused by name, one commit each. The rest stay refused by name under the new row BL14g. This is a partial landing, as the brief allows.
+
+**Group 1: a turn of two unequal rounds across its sharp edge.** `hole()` used to refuse any corner with a sharp edge (`SharpEdge`). A turn has two rounds sharing one face (`top`) and one sharp edge between the other two faces (`fa`, `fb`). That turn is now set back and filled (`turn_hole` in `setback.rs`):
+- Each round's setback and section come from `setbacks()`. The sharp edge's fins must be `{fa, fb}`, otherwise `SharpEdge`.
+- The least setback is where each round's rail meets the sharp edge's line, `u = (w·c − k w·a)/(1 − k²)`. A rail that does not cross it ahead of the vertex is `Pinched`. The default setback is `max(1.5 r, least + r/4)`, with `r` the larger section radius. An asked setback at or under `least` is `Setback(TooShort { edge: sharp, least })`. An edge shorter than the setback is `Pinched`.
+- The spring on `top` is BL14d's parabola. The spring across the sharp edge is the new `SpringForm::Crease { inner, at, normal }`: a degree-2 NURBS with knots `[0,0,0,.5,.5,1,1,1]` and controls `[p_b, inner_0, cut, inner_1, p_a]`. Each half is a quadratic tangent to its rail at the end and lying in its own face. They meet at `cut`, the point the setback leaves on the sharp edge. The fill's side there has the mitre plane (normal `(w_a − w_b)/|·|`) as its neighbour, through `fill.rs`'s new `spring_side`.
+
+**Group 2: unequal asked setbacks at a join's seam.** BL14e required the seam to end at the cubic spring's middle, so it refused unequal asked setbacks (`Seam`). `cubic_spring` now takes the seam point. It shifts the two inner controls along the spring's chord by `shift = −2((p − o)·d + (q − o)·d)/3`, so the Bézier's value at `t = ½`, `(P + 3A + 3B + Q)/8`, is the seam point. That needs `|shift| < l/3`, otherwise `Pinched`. The ratio of the two setbacks must be under 3, otherwise `Seam` (row BL14g). With equal setbacks the shift is zero and the spring is bit-identical to BL14e's.
+
+**Decisions (proposed rulings).**
+1. *A crease spring with the mitre plane as its neighbour, rather than one curve through the corner point K.*
+   - For: K is where the rails cross. A single curve through K has a cusp, because the two faces' tangents disagree there. Two quadratics, each in its own face and joined at the setback point on the sharp edge, keep every point on a face of the body. The fill meets them at G0, which the side check proves. The mitre plane is the one plane holding both halves' end tangents at the crease.
+   - Against: the fill is G0 across the crease, not G1. A sharp edge is G0 already, so this matches the body.
+   - Adversarial check: can the crease leave its faces? Each half's three controls lie in its face plane, and a quadratic lies in the plane of its controls. The test checks this point-wise.
+2. *Shift the cubic's inner controls (polynomial), rather than a Möbius (rational) reparametrisation that moves `t = ½`.*
+   - For: it stays polynomial, lands exactly on the seam, needs no rational support in the fill, and leaves the equal case bit-equal.
+   - Against: it works only within a setback ratio under 3. Past that the inner controls cross. A Möbius map would reach further but brings weights into the N-sided fill.
+   - Adversarial check: does the shift change the spring's end tangents? Only their lengths. Both inner controls move along the spring's own direction `d`, so the tangent at each end keeps direction `d`. Its lengths `l/3 + shift` and `l/3 − shift` both stay positive because `|shift| < l/3` is required. The spring stays in its face plane, since `p`, `q` and `d` lie in it.
+3. *A sharp-edge setback under its least is refused as `TooShort`*, the same as a round's, rather than clamped.
+   - For: no failing default; the caller's ask is honoured or refused by name.
+
+**Sources consulted.** The pin's vertex-blend code, as reference only (it has no set-back turn across a sharp edge). Várady, Rockwood et al. on vertex blends and setbacks (the setback vertex blend, with springs on the faces). Piegl and Tiller, *The NURBS Book*, ch. 2-3 and 5 (knot vectors with a double interior knot, and Bernstein forms for the cubic's midpoint). No numbers were copied from the pin.
+
+**Tests.**
+- New `tests/turn_setback.rs`:
+  - `unequal_rounds_turning_at_a_sharp_edge_are_filled`: rounds 1/2 (setbacks 2.25, 3, 3) and 2/0.5 (3, 2.125, 3).
+  - `an_asked_setback_on_a_turn_is_filled`: x asked 2 at 1/1 (2, 1.5, 1.5), and z asked 4 at 1/2 (2.25, 3, 4).
+  - `the_creased_spring_is_on_its_faces_and_tangent_to_its_rails`: closed-form ends, `at`, inner points, the faces, tangency, the crease angle and the mitre normal.
+  - `a_sharp_edge_setback_under_its_least_is_refused`: z asked 1.5 gives `Fill { Hole(Setback(TooShort)) }`.
+  - Each built case checks: 12 faces; one fill of four faces; every side Bounded G0 under 1e-9; `Class::Solid`; the sharp edge ends at `10 − s_z`; `U − s_x s_y s_z < V < U` with `U` the closed-form volume of the rounded box; and a bit-equal repeat.
+- `tests/join_setback.rs`:
+  - New `unequal_asked_setbacks_at_a_seam_are_filled`: a asked 2 at 1/2 gives setbacks (2, 3), and b asked 4 at 1.5/0.5 gives (2.25, 4). It uses the same bounds as BL14e, with the box widened to `[5 − s_a, 5 + s_b]`.
+  - The refusal test now asks a = 1.0 at 1/2, a ratio of 3, and expects row BL14g. Its old ask (2.0) now builds and is covered by the new test.
+- Removed on purpose: the turn case in `setback_insert.rs` `what_the_fill_does_not_take_stays_refused_by_name`. It proved the turn was refused; the turn is now built and tested in `turn_setback.rs`.
+- Changed on purpose: `setback.rs` `corners_the_hole_does_not_take_are_named` now takes its sharp-edge case from a single round (`SharpEdge`, row BL14g), since a turn is now built.
+- Row names changed from BL14f to BL14g, with the same assertions: `corner.rs` `law_chord_width_and_conic_corners_go_to_the_vertex_blend_by_name`, `insert.rs` `unequal_sizes_at_a_join_go_to_the_vertex_blend`, and the conic row in `setback_insert.rs`.
+
+**Work** (budget units per `blend` call, `Blended.done.report.work`, throwaway release test, not committed):
+
+| path | before (seed) | after |
+|---|---|---|
+| ball corner, 3 rounds r 1 | 140 | 140 |
+| setback corner 1/2/3 | 175 | 175 |
+| mitre corner r 1 | 93 | 93 |
+| join 1/2 (BL14e) | 120 | 120 |
+| join 1.5/0.5 (BL14e) | 119 | 119 |
+| turn 1/2 | refused (BL14f) | 117, about 1-1.5 ms |
+| turn 2/0.5 | refused (BL14f) | 117, about 1-1.5 ms |
+| join 1/2, a asked 2 | refused (BL14f) | 120 |
+
+No unit is added on any existing path. `hole()` adds one length check on the other edges, and only when some exist. `spring_side` adds one match per spring. The cubic's shift is a few dot products, and it is zero when the setbacks are equal.
+
+**Checks.** `cargo fmt --check` clean; `cargo clippy -p scx-blend --all-targets -- -D warnings` clean (`Finished`); `cargo nextest run -p scx-blend`: `160 tests run: 160 passed, 0 skipped`; `cargo run -q -p xtask -- lint`: `lint: passed`.
+
+**Row BL14g (refused by name, built later).**
+1. Ends of unequal rounds (`End`, by `Crowded` or `CapNeedsFill`).
+2. Sharp edges anywhere but a turn's single edge (`SharpEdge`): ends and meetings with sharp edges.
+3. A join with no seam (a two-edge vertex), or whose other edges are not seams. No test body yet; untested.
+4. Unequal setbacks at a seam with a ratio of 3 or more (`Seam`). These need a rational reparametrisation or a split spring.
+5. Joins with a curved neighbour (`NotLine`, the line-and-arc join).
+6. Law, chord, conic and G2 rounds at a setback (`NotCircle`), and setbacks with no closed form.
+7. `Crowded` corners.
+
+**Open.**
+- The crease is G0 across the sharp edge, as the body is. A G1 option there would need a neighbour other than the mitre plane.
+- The cases in BL14g, most common first: ends, then curved neighbours.
 
 ## BL18b as built (11-30)
 

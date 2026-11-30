@@ -6,6 +6,7 @@
 //! - on an unclamped B-spline, the same;
 //! - on exact rational NURBS of a sphere, a torus and a cylinder, the distance is the
 //!   analytic one, also for a query at the sphere's centre, where every point is nearest;
+//! - every patch of the face is charged, so a big face is never searched for free;
 //! - the budget and the stop flag end the search with errors, and a search that finishes
 //!   returns the same bits under any budget that lets it and any warm start's place.
 
@@ -350,6 +351,42 @@ fn the_budget_ends_the_search() {
     let mut b = Budget::new(0);
     assert!(matches!(
         n.invert(p, None, None, &mut b, &Stop::new()),
+        Err(SurfaceError::Exhausted(_))
+    ));
+}
+
+/// A bicubic of `m` x `m` uniform spans over the unit square, with low bumps.
+fn many_spans(m: usize) -> NurbsSurface<3> {
+    let mut knots = vec![0.0; 4];
+    knots.extend((1..m).map(|i| i as f64));
+    knots.extend([m as f64; 4]);
+    let k = m + 3;
+    let mut points = Vec::with_capacity(k * k);
+    for i in 0..k {
+        for j in 0..k {
+            let (x, y) = (i as f64 / (k - 1) as f64, j as f64 / (k - 1) as f64);
+            points.push([x, y, 0.05 * fmath::sin(7.0 * x) * fmath::cos(5.0 * y)]);
+        }
+    }
+    build((3, 3), knots.clone(), knots, points, None)
+}
+
+#[test]
+fn the_charge_counts_every_patch_of_the_face() {
+    // Each query builds a piece for every Bezier patch of the face before it searches, so
+    // even a query warm-started at its own foot is charged at least the patch count; a big
+    // face cannot be searched for free.
+    let m = 30;
+    let n = many_spans(m);
+    let p = Point3::new(0.4, 0.6, 0.3);
+    let (foot, _) = solve(&n, p, None);
+    let (again, used) = solve(&n, p, Some(foot.at));
+    assert_eq!(again.at, foot.at);
+    assert!(used >= (m * m) as u64, "{used}");
+    let s = Surface::from(n);
+    let mut b = Budget::new(used - 1);
+    assert!(matches!(
+        s.invert(p, Some(foot.at), None, &mut b, &Stop::new()),
         Err(SurfaceError::Exhausted(_))
     ));
 }

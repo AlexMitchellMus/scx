@@ -493,21 +493,28 @@ fn holds(case: &Case, t: &Traced) {
         let bound = b.certificate.to_intersection.mm();
         assert!(bound <= ACC, "{}: {bound}", case.name);
         let c = &b.curve;
-        assert_eq!(c.degree(), 1, "{}", case.name);
-        let pts: Vec<Point3> = c.points().iter().map(|&p| p3(p)).collect();
-        for &p in &pts {
+        // A cubic through the vertices (a span may stay a chord): the vertices are at the
+        // distinct knots; the curve is held at them and at each span's middle.
+        assert_eq!(c.degree(), 3, "{}", case.name);
+        let mut knots: Vec<f64> = c.knots().to_vec();
+        knots.dedup();
+        let mut at = Vec::new();
+        for w in knots.windows(2) {
+            at.push(w[0]);
+            at.push(0.5 * (w[0] + w[1]));
+        }
+        at.extend(knots.last().copied());
+        let pts: Vec<Point3> = knots
+            .iter()
+            .map(|&k| p3(c.point(k, Approach::Above).unwrap()))
+            .collect();
+        for &k in &at {
+            let p = p3(c.point(k, Approach::Above).unwrap());
             let r = case.surfs[0]
                 .distance([p.x, p.y, p.z])
                 .abs()
                 .max(case.surfs[1].distance([p.x, p.y, p.z]).abs());
             assert!(r <= bound + 1e-12, "{}: {r} > {bound}", case.name);
-        }
-        // Degree 1: the i-th vertex is at the knot i + 1.
-        let knots = c.knots();
-        for (i, &p) in pts.iter().enumerate() {
-            let k = knots[i + 1];
-            let q = p3(c.point(k, Approach::Above).unwrap());
-            assert!(dist(p, q) <= 1e-12, "{}", case.name);
             for (side, pc) in b.pcurves.iter().enumerate() {
                 let on = case.pair[side].0.point(pc.point(k));
                 let within = match b.certificate.on_surface[side] {

@@ -37,8 +37,9 @@
 //! procedural blend surface), each rail as a curve by the spine parameter with its pcurves on
 //! the face and on the support (closed forms where they hold, else the traced rail with its
 //! bound), and each end as the shared section where the chain runs on, the round cut by the
-//! end face in closed form where it ends on one, or the corner step's. A support that is not
-//! analytic is row `BL8n`'s, refused by name. It builds nothing: insertion is row `BL8c`'s.
+//! end face in closed form where it ends on one, or the corner step's. A NURBS support takes
+//! the traced rail (`BL8n`); a procedural one is refused by name. It builds nothing:
+//! insertion is row `BL8c`'s.
 //!
 //! `BL8c`, the operation: [`blend`] plans the asks, reads each chain's faces and inserts them
 //! in one draft: the rails replace each edge in its supports, the other edges at its corners
@@ -53,7 +54,7 @@
 //! takes it ([`CornerRoute`]): built here in closed form (an end cut by its end face, a plain
 //! join, a mitre where two equal plane rounds turn on a sharp edge, a ball where three equal
 //! plane rounds of one convexity meet, and, in two passes with the concave rounds first, a
-//! corner of both convexities, row `BL11`), the vertex blend's from the setbacks (row `BL14d`),
+//! corner of both convexities, row `BL11`), the vertex blend's from the setbacks, filled (row `BL14d`),
 //! or another row's. [`setbacks`] gives each round's least, default and chosen setback in
 //! closed form for plane rounds, honouring the setbacks asked in [`BlendOptions`].
 //! [`blend_with`] solves each built corner after every chain's rails, from all its rounds,
@@ -95,7 +96,7 @@ pub use fill::{
     FillContinuity, FillError, SetbackFill, SmoothFill, g1_scale, setback_fill, setback_fill_g2,
 };
 pub use geom::{BlendFace, FaceEnd, FaceRail, GeomError, Rib, faces};
-pub use insert::{Blended, InsertError, MadeFace, NoItems, blend, blend_with};
+pub use insert::{Blended, InsertError, MadeFace, MadeFill, NoItems, blend, blend_with};
 pub use leave::{Leave, leaves};
 pub use overflow::{OverflowPlan, Roll, RollWhy, plan_overflow};
 pub use plan::{
@@ -104,7 +105,8 @@ pub use plan::{
 pub use query::edge_faces_along;
 pub use setback::{
     HoleError, Monotone, ScaleClaim, ScaleFound, ScaleGrid, ScaleProof, ScaleSearch, ScaleWhy,
-    SectionArc, SetbackHole, Spring, open_scale, scaled_options, search_scale, setback_hole,
+    SectionArc, SetbackHole, Spring, SpringForm, open_scale, scaled_options, search_scale,
+    setback_hole,
 };
 pub use size::{AtWedge, Chamfer, EdgeLaw, Size, SizeError, law_at_wedge};
 pub use trace::{Run, Trace, TraceEnd, trace};

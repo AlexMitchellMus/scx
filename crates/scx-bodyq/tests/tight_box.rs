@@ -10,7 +10,7 @@
     clippy::similar_names
 )]
 
-use std::f64::consts::{FRAC_1_SQRT_2, TAU};
+use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, FRAC_PI_6, TAU};
 use std::sync::Arc;
 
 use scx_bodyq::{BodyqError, tight_body_box, tight_box, tight_box_charged};
@@ -19,7 +19,7 @@ use scx_brep::{
     Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceRecord, LoopRecord,
     RegionId, ShellId, ShellRecord, UseGeom, UvSide, VertexId, VertexRecord,
 };
-use scx_curve::{Circle, Curve, Curve2, Line, Line2};
+use scx_curve::{Circle, Curve, Curve2, Ellipse, Line, Line2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
@@ -30,7 +30,7 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface};
-use scx_surface::{Sphere, Surface, pcurve_of};
+use scx_surface::{Cylinder, Sphere, Surface, Torus, pcurve_of};
 use scx_testkit::bodies::{Kind, generate};
 
 // ---- helpers -------------------------------------------------------------------------------
@@ -1056,7 +1056,9 @@ fn a_ramp_trimmed_across_its_spans_is_boxed_to_its_trims() {
 /// stops at the same place; a budget below the work is `Exhausted` both ways.
 #[test]
 fn a_hit_equals_the_fill_and_charges_the_same_work() {
-    let body = generated(Kind::Torus, 1, 3);
+    // A NURBS face (its box is searched, so it costs work; a torus's is closed form and costs
+    // none, BW12: its warm hit is checked below).
+    let body = trimmed_ramp(3).0;
     let stop = Stop::new();
     let mut scratch = Scratch::new();
     let entities: Vec<Entity> = body.faces().map(|f| Entity::Face(f.id())).collect();
@@ -1103,6 +1105,24 @@ fn a_hit_equals_the_fill_and_charges_the_same_work() {
         cold_scratch.is_empty() || cold_scratch.len() < filled,
         "an unfinished fill keeps nothing"
     );
+    // A closed-form face (a torus's patches) costs no work, cold or warm, and a hit is bit for
+    // bit the fill.
+    let torus = generated(Kind::Torus, 1, 3);
+    let mut scratch = Scratch::new();
+    let mut cold = Vec::new();
+    for f in torus.faces() {
+        let mut budget = Budget::unlimited();
+        let e = Entity::Face(f.id());
+        cold.push(tight_box_charged(&torus, e, &mut scratch, &mut budget, &stop).unwrap());
+        assert_eq!(budget.used(), 0);
+    }
+    for (f, was) in torus.faces().zip(&cold) {
+        let mut budget = Budget::unlimited();
+        let e = Entity::Face(f.id());
+        let warm = tight_box_charged(&torus, e, &mut scratch, &mut budget, &stop).unwrap();
+        assert_eq!(corners(&warm), corners(was));
+        assert_eq!(budget.used(), 0);
+    }
 }
 
 /// The memo is keyed by what the answer reads: the same face of another body (other ids)
@@ -1558,4 +1578,337 @@ fn a_whole_surface_face_whose_side_turns_back_is_boxed_to_its_peak() {
         "box top {} against the surface's own peak {peak}",
         got.max().z
     );
+}
+
+// ---- closed forms on analytic faces and conic edges (BW12) ----------------------------------
+
+/// A face of `surface` bounded by the chained segments `(curve, lo, hi, forward)` (a segment
+/// run from `lo` to `hi`, or back), its region the side that holds `probe` in uv.
+fn trimmed_face(surface: &Surface, segs: &[(Curve, f64, f64, bool)], probe: Point2) -> Brep {
+    let res = Resolution::default();
+    let mut orders: Vec<Vec<(Curve, f64, f64, bool)>> = vec![segs.to_vec()];
+    orders.push(
+        segs.iter()
+            .rev()
+            .map(|(c, lo, hi, fwd)| (c.clone(), *lo, *hi, !fwd))
+            .collect(),
+    );
+    for order in orders {
+        let mut b = B::new();
+        let mut verts: Vec<(Point3, VertexId)> = Vec::new();
+        let mut vertex = |b: &mut B, p: Point3| {
+            if let Some((_, v)) = verts.iter().find(|(q, _)| (*q - p).length() < 1e-7) {
+                return *v;
+            }
+            let v = b.vertex([p.x, p.y, p.z]);
+            verts.push((p, v));
+            v
+        };
+        let mut uses = Vec::new();
+        for (curve, lo, hi, fwd) in &order {
+            let a = vertex(&mut b, curve.point(*lo));
+            let z = vertex(&mut b, curve.point(*hi));
+            let e = b.edge(curve.clone(), *lo, *hi, [a, z]);
+            let pc = pcurve_of(curve, surface, Extent1d::new(*lo, *hi).unwrap(), res).unwrap();
+            let sense = if *fwd {
+                Sense::Forward
+            } else {
+                Sense::Reversed
+            };
+            uses.push((e, sense, pc, (*lo, *hi)));
+        }
+        b.face(surface.clone(), uses);
+        let body = finish(b.d);
+        let f = body.faces().next().unwrap();
+        if f.contains_uv(probe) == Some(UvSide::Inside) {
+            return body;
+        }
+    }
+    panic!("neither sense of the loop holds the probe");
+}
+
+/// `tight_box` of the body's one face and the work it cost, on a fresh scratch.
+fn face_box_work(body: &Brep) -> (Extent3d, u64) {
+    let f = body.faces().next().unwrap();
+    let stop = Stop::new();
+    let mut scratch = Scratch::new();
+    let mut budget = Budget::unlimited();
+    let b =
+        tight_box_charged(body, Entity::Face(f.id()), &mut scratch, &mut budget, &stop).unwrap();
+    (b, budget.used())
+}
+
+fn circle_at(f: Frame, r: f64) -> Curve {
+    Curve::Circle(Circle::new(f, Length::from_mm(r), Sense::Forward).unwrap())
+}
+
+/// The arc face of a cylinder over angles `a0..a1` and heights `0..h`: bounded by two circle
+/// arcs and two lines. Its sides are the arc's closed forms, `x` from the end at `a1` to the
+/// end at `a0`, `y` to the cylinder's own `+y` line (inside the angles), and `z` the
+/// heights; no cell is searched.
+#[test]
+fn a_cylinder_arc_face_is_boxed_in_closed_form() {
+    let (r, h) = (1.8, 2.5);
+    let (a0, a1) = (30f64.to_radians(), 120f64.to_radians());
+    let f0 = Frame::WORLD;
+    let f1 = frame([0.0, 0.0, h], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let surface = Surface::Cylinder(Cylinder::new(f0, Length::from_mm(r), Sense::Forward).unwrap());
+    let line = |a: f64| {
+        let (p, q) = (
+            [r * fmath::cos(a), r * fmath::sin(a), 0.0],
+            [r * fmath::cos(a), r * fmath::sin(a), h],
+        );
+        Curve::Line(Line::through(pt(p), pt(q)).unwrap())
+    };
+    let segs = [
+        (circle_at(f0, r), a0, a1, true),
+        (line(a1), 0.0, 1.0, true),
+        (circle_at(f1, r), a0, a1, false),
+        (line(a0), 0.0, 1.0, false),
+    ];
+    let probe = surface_probe_cyl(&surface, 0.5 * (a0 + a1), 0.5 * h, r);
+    let body = trimmed_face(&surface, &segs, probe);
+    let (got, work) = face_box_work(&body);
+    let truth = [
+        r * fmath::cos(a1),
+        r * fmath::sin(a0),
+        0.0,
+        r * fmath::cos(a0),
+        r,
+        h,
+    ];
+    assert_tight("cylinder arc", &got, truth, zone(&body) + 1e-9);
+    assert_eq!(work, 0, "a closed form searches no cell");
+}
+
+fn surface_probe_cyl(s: &Surface, a: f64, z: f64, r: f64) -> Point2 {
+    let Surface::Cylinder(c) = s else { panic!() };
+    c.invert(pt([r * fmath::cos(a), r * fmath::sin(a), z]), None)
+        .into_foot()
+        .at
+}
+
+/// A torus patch over angles `u0..u1` about the axis and `v0..v1` about the tube, on a frame
+/// of the given axis: bounded by two parallels and two meridian arcs. The truth is sampled.
+fn torus_patch(f: Frame, big: f64, small: f64, u: (f64, f64), v: (f64, f64)) -> Brep {
+    let surface = Surface::Torus(
+        Torus::new(
+            f,
+            Length::from_mm(big),
+            Length::from_mm(small),
+            Sense::Forward,
+        )
+        .unwrap(),
+    );
+    let (x, z) = (*f.x(), *f.z());
+    let y = *f.y();
+    let parallel = |b: f64| {
+        let o = f.origin() + z * (small * fmath::sin(b));
+        let fr = Frame::new(o, Vec3::new(z.x, z.y, z.z), Vec3::new(x.x, x.y, x.z)).unwrap();
+        circle_at(fr, big + small * fmath::cos(b))
+    };
+    let meridian = |a: f64| {
+        let rad = x * fmath::cos(a) + y * fmath::sin(a);
+        let tan = y * fmath::cos(a) - x * fmath::sin(a);
+        let o = f.origin() + rad * big;
+        let fr = Frame::new(o, tan, rad).unwrap();
+        Curve::Circle(Circle::new(fr, Length::from_mm(small), Sense::Reversed).unwrap())
+    };
+    let segs = [
+        (parallel(v.0), u.0, u.1, true),
+        (meridian(u.1), v.0, v.1, true),
+        (parallel(v.1), u.0, u.1, false),
+        (meridian(u.0), v.0, v.1, false),
+    ];
+    let mid = torus_at(f, big, small, 0.5 * (u.0 + u.1), 0.5 * (v.0 + v.1));
+    let Surface::Torus(t) = &surface else {
+        panic!()
+    };
+    let probe = t.invert(mid, None).into_foot().at;
+    trimmed_face(&surface, &segs, probe)
+}
+
+/// The torus point at angle `a` about the axis and `b` about the tube, from the closed form
+/// (the surface's own uv is not proportional to either angle between the quarter turns).
+fn torus_at(f: Frame, big: f64, small: f64, a: f64, b: f64) -> Point3 {
+    let rho = big + small * fmath::cos(b);
+    f.origin()
+        + *f.x() * (rho * fmath::cos(a))
+        + *f.y() * (rho * fmath::sin(a))
+        + *f.z() * (small * fmath::sin(b))
+}
+
+/// A quarter of a torus (a quarter turn about the axis, the tube from `30` to `150` degrees)
+/// holds the torus's `+z` circle in its interior with no edge on it, so the top is the tube's
+/// radius, found without a cell; the other sides are the meridian arcs' and parallels'.
+#[test]
+fn a_torus_quarter_is_boxed_in_closed_form() {
+    let (big, small) = (5.0, 1.5);
+    let (u, v) = ((0.0, FRAC_PI_2), (FRAC_PI_6, 5.0 * FRAC_PI_6));
+    let body = torus_patch(Frame::WORLD, big, small, u, v);
+    let (got, work) = face_box_work(&body);
+    let reach = big + small * fmath::cos(FRAC_PI_6);
+    let truth = [0.0, 0.0, 0.5 * small, reach, reach, small];
+    assert_tight("torus quarter", &got, truth, zone(&body) + 1e-9);
+    assert_eq!(work, 0, "a closed form searches no cell");
+}
+
+/// A tilted torus patch: the sampled surface over the patch is held by the box and reaches
+/// it, on every side, with no cell searched.
+#[test]
+fn a_tilted_torus_patch_is_boxed_to_its_samples() {
+    let f = frame([0.5, -1.0, 2.0], [0.3, -0.5, 0.8], [1.0, 0.2, 0.0]);
+    let (big, small) = (4.0, 1.2);
+    for (u, v) in [
+        ((0.2, 2.9), (0.4, 2.2)),
+        ((1.0, 3.0), (2.0, 4.5)),
+        ((0.5, 5.5), (0.3, 1.1)),
+    ] {
+        let body = torus_patch(f, big, small, u, v);
+        let (got, work) = face_box_work(&body);
+        let n = 600;
+        let mut hull = [f64::MAX, f64::MAX, f64::MAX, f64::MIN, f64::MIN, f64::MIN];
+        for i in 0..=n {
+            for j in 0..=n {
+                let a = u.0 + (u.1 - u.0) * f64::from(i) / f64::from(n);
+                let b = v.0 + (v.1 - v.0) * f64::from(j) / f64::from(n);
+                let p = torus_at(f, big, small, a, b);
+                for (k, c) in [p.x, p.y, p.z].into_iter().enumerate() {
+                    hull[k] = hull[k].min(c);
+                    hull[k + 3] = hull[k + 3].max(c);
+                }
+            }
+        }
+        // The grid's step is 0.01 rad: its sampled extreme is within `big * step^2 / 2`.
+        assert_tight("tilted torus", &got, hull, zone(&body) + 5e-4);
+        assert_eq!(work, 0, "a closed form searches no cell");
+    }
+}
+
+/// A sphere cap whose peak along `+x` the cap holds, and whose other sides are not the
+/// peak's: boxed to `r cos(max(0, gamma - alpha))` on each side to within the zone, with no
+/// cell searched.
+#[test]
+fn a_trimmed_sphere_cap_is_boxed_in_closed_form() {
+    let (r, alpha) = (2.0, 25f64.to_radians());
+    let c = [0.8, 0.3, 0.5];
+    let body = cap(r, c, alpha);
+    let (got, work) = face_box_work(&body);
+    let truth = [
+        -cap_extent(r, c, alpha, [-1.0, 0.0, 0.0]),
+        -cap_extent(r, c, alpha, [0.0, -1.0, 0.0]),
+        -cap_extent(r, c, alpha, [0.0, 0.0, -1.0]),
+        cap_extent(r, c, alpha, [1.0, 0.0, 0.0]),
+        cap_extent(r, c, alpha, [0.0, 1.0, 0.0]),
+        cap_extent(r, c, alpha, [0.0, 0.0, 1.0]),
+    ];
+    assert_tight("sphere cap", &got, truth, zone(&body) + 1e-9);
+    assert_eq!(work, 0, "a closed form searches no cell");
+}
+
+/// A tilted ellipse edge, whole and in part: its box is the closed form `c +- hypot(a x_k,
+/// b y_k)` where the interval holds the peak and the ends' coordinates where it does not,
+/// judged against a fine sampling of the curve; no cell is searched.
+#[test]
+fn a_tilted_ellipse_edge_is_boxed_to_its_samples() {
+    let f = frame([1.0, -2.0, 0.5], [0.4, 0.3, 0.86], [1.0, -0.5, 0.1]);
+    let ellipse = Curve::Ellipse(
+        Ellipse::new(
+            f,
+            Length::from_mm(3.0),
+            Length::from_mm(1.4),
+            Sense::Forward,
+        )
+        .unwrap(),
+    );
+    let reversed = Curve::Ellipse(
+        Ellipse::new(
+            f,
+            Length::from_mm(3.0),
+            Length::from_mm(1.4),
+            Sense::Reversed,
+        )
+        .unwrap(),
+    );
+    for curve in [&ellipse, &reversed] {
+        for (lo, hi) in [(0.0, TAU), (0.3, 2.9), (-1.0, 0.4), (2.0, 4.0), (5.0, 7.5)] {
+            let body = wire(curve, lo, hi);
+            let e = body.edges().next().unwrap().id();
+            let stop = Stop::new();
+            let mut scratch = Scratch::new();
+            let mut budget = Budget::unlimited();
+            let got = tight_box_charged(&body, Entity::Edge(e), &mut scratch, &mut budget, &stop)
+                .unwrap();
+            let n = 200_000;
+            let mut hull = [f64::MAX, f64::MAX, f64::MAX, f64::MIN, f64::MIN, f64::MIN];
+            for i in 0..=n {
+                let p = curve.point(lo + (hi - lo) * f64::from(i) / f64::from(n));
+                for (k, c) in [p.x, p.y, p.z].into_iter().enumerate() {
+                    hull[k] = hull[k].min(c);
+                    hull[k + 3] = hull[k + 3].max(c);
+                }
+            }
+            // The sampling's step is under 4e-5 rad: its extreme is within `3 * step^2 / 2`.
+            assert_tight("ellipse edge", &got, hull, zone(&body) + 1e-8);
+            assert_eq!(budget.used(), 0, "a closed form searches no cell");
+        }
+    }
+}
+
+/// The made analytic bodies (cylinder, frustum, cone to its apex, torus, cut torus, bowl) are
+/// boxed to their closed forms with no cell searched: before BW12 the same boxes cost 534,
+/// 550, 286, 272, 925 and 556 units of work.
+#[test]
+fn made_analytic_bodies_are_boxed_without_a_search() {
+    use scx_testkit::bodies::made;
+    let doc = Document::default();
+    let l = Length::from_mm;
+    let f = Frame::WORLD;
+    let cases = [
+        (
+            "cylinder",
+            made::cylinder(&f, l(2.0), l(5.0), &doc).unwrap().body,
+            [-2.0, -2.0, 0.0, 2.0, 2.0, 5.0],
+        ),
+        (
+            "frustum",
+            made::cone(&f, [l(3.0), l(1.0)], l(4.0), &doc).unwrap().body,
+            [-3.0, -3.0, 0.0, 3.0, 3.0, 4.0],
+        ),
+        (
+            "cone",
+            made::cone(&f, [l(3.0), l(0.0)], l(4.0), &doc).unwrap().body,
+            [-3.0, -3.0, 0.0, 3.0, 3.0, 4.0],
+        ),
+        (
+            "torus",
+            made::torus(&f, l(5.0), l(1.5), &doc).unwrap().body,
+            [-6.5, -6.5, -1.5, 6.5, 6.5, 1.5],
+        ),
+        (
+            "cut torus",
+            made::cut_torus(&f, l(5.0), l(1.5), l(0.5), &doc)
+                .unwrap()
+                .body,
+            [-6.5, -6.5, -1.5, 6.5, 6.5, 0.5],
+        ),
+        (
+            "bowl",
+            made::bowl(&f, l(2.0), l(3.0), &doc).unwrap().body,
+            [-3.0, -3.0, -3.0, 3.0, 3.0, 0.0],
+        ),
+    ];
+    for (name, body, truth) in cases {
+        let stop = Stop::new();
+        let mut scratch = Scratch::new();
+        let mut budget = Budget::unlimited();
+        let mut hull: Option<Extent3d> = None;
+        for fc in body.faces() {
+            let e = Entity::Face(fc.id());
+            let b = tight_box_charged(&body, e, &mut scratch, &mut budget, &stop).unwrap();
+            hull = Some(hull.map_or(b, |h| h.union(b)));
+        }
+        assert_tight(name, &hull.unwrap(), truth, zone(&body) + 1e-9);
+        assert_eq!(budget.used(), 0, "{name}: a closed form searches no cell");
+    }
 }

@@ -5,8 +5,10 @@
 
 use scx_curve::{Curve, Curve2};
 use scx_num::interval::Ivl;
+use scx_num::jet::CurveJet;
 use scx_num::ring::Ring;
 use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::Surface;
@@ -251,6 +253,13 @@ fn nurbs(n: &NurbsSurface<3>, u: &Ser, v: &Ser, near: Point2) -> Result<P3, Patc
     Ok(out.map(|s| s * r))
 }
 
+/// Whether a knot of the nondecreasing `knots` lies strictly between `lo` and `hi` (a
+/// binary search: a traced curve has tens of thousands of knots).
+fn knot_inside(knots: &[f64], lo: f64, hi: f64) -> bool {
+    let i = knots.partition_point(|&k| k <= lo);
+    knots.get(i).is_some_and(|&k| k < hi)
+}
+
 /// A NURBS curve's Taylor coefficients up to degree `n` over a box `t` lying on one knot
 /// span (no knot strictly inside it), in the span's power form about the box's middle, as
 /// [`nurbs`]: `None` for a point, a box across a knot, or one not finite.
@@ -261,7 +270,7 @@ fn curve_centred<const D: usize>(c: &NurbsCurve<D>, t: Ivl, n: usize) -> Option<
     }
     let kv = c.knot_vector();
     let knots = kv.knots();
-    if knots.iter().any(|&k| lo < k && k < hi) {
+    if knot_inside(knots, lo, hi) {
         return None;
     }
     let m = 0.5 * lo + 0.5 * hi;
@@ -327,7 +336,35 @@ pub(crate) const JET: usize = 4;
 /// The `[u, v]` coefficients up to degree `D`, from a jet of order `D`; `n`
 /// below `D` takes the first `n + 1` (the same arithmetic, so the same bits).
 fn take2<const D: usize>(c: &Curve2, t: Ivl, n: usize) -> Vec<[Ivl; 2]> {
-    let j = c.jet_over::<Ivl, D>(t, Approach::Above);
+    let j = match c {
+        // A pcurve through a chart of a NURBS curve: over a box on one knot span, the 3-D
+        // curve's jet from its power form ([`curve_centred`]), whose derivatives grow with
+        // the curve's own; the basis form's grow with the control points' size over the
+        // knot gaps, which on a traced curve's short spans is far wider.
+        Curve2::OnChart(o) => o.jet_through::<Ivl, D>(t, Approach::Above, |at| {
+            if let Curve::Nurbs(nc) = o.curve()
+                && let Some(cs) = curve_centred(nc, at, D)
+            {
+                let mut fact = 1.0;
+                let mut d = [Vec3::new(Ivl::whole(), Ivl::whole(), Ivl::whole()); D];
+                for (k, slot) in d.iter_mut().enumerate() {
+                    fact *= (k + 1) as f64;
+                    let f = Ivl::from(fact);
+                    if let Some(&[x, y, z]) = cs.get(k + 1) {
+                        *slot = Vec3::new(x * f, y * f, z * f);
+                    }
+                }
+                if let Some(&[x, y, z]) = cs.first() {
+                    return CurveJet {
+                        point: Point3::new(x, y, z),
+                        d,
+                    };
+                }
+            }
+            o.curve().jet_over::<Ivl, D>(at, Approach::Above)
+        }),
+        _ => c.jet_over::<Ivl, D>(t, Approach::Above),
+    };
     let mut out = vec![[j.point.x, j.point.y]];
     let mut fact = 1.0;
     for (k, d) in j.d.iter().enumerate().take(n) {

@@ -3571,3 +3571,325 @@ Refusals and causes:
 - Explicit placement lists (`Layout::Maps`) and per-instance skips chosen by the user.
 - Charge tool making to the budget.
 - `Contacts::Radial` for instances that touch along an edge.
+
+## IS3 as built (11-30)
+
+**What was built.** `scx_import_sc::open` (new `open.rs`), with a dependency edge to
+`scx-stitch` (below the crate in `layers.txt`).
+
+- `open(&Brep, Trust, &mut Cx) -> Result<Opened, OpenError>`. `Trust::{Exact, Heal}`.
+- `Opened { body, index, changes, report, stitched, forms, stored, fitted }`. `index` is a
+  `RecordIndex` (IS2's `Index`, with `face_of`, `edge_of`, `vertex_of` and `site_of`, so it reads
+  back both ways). `changes` maps the build's ids through a stitch and is empty when nothing was
+  sewn. `report` holds the raises, their `AccuracyRaised` warnings and the work charged.
+- `OpenError { site: Option<Site>, cause: OpenCause::{Build, Finish, Stitch} }`, with computed
+  `kind()` and `name()`.
+- `build::build_as(.., Layout::{Record, Sheets}, ..)`. `build` is `Layout::Record`. `Sheets`
+  builds every shell as an open sheet, so a heal can hand the faces to the stitch. For this the
+  record check gained `validate_sheets`, which skips only the check of where shells sit among
+  their regions. The topology check now takes a `regions` flag.
+- To free the name, IS1b's `record::open` / `OpenError` are renamed `record::read` /
+  `ReadError`.
+
+**Flow.**
+
+1. Build as recorded, then finish.
+2. Under `Exact`, any failure is refused, with the record site of the entity the kernel names.
+3. Under `Heal`:
+   - A geometry failure that a measured raise answers is raised, and the draft is finished
+     again.
+   - A structure failure (a shell its regions misplace, faces turned against their neighbours,
+     an open edge in a closed shell) is built again as sheets. Each sheet is settled the same
+     way, then sewn with `Want::Solid` if the record has a bounded solid region, otherwise
+     `Want::Sheets`.
+   - Anything else is refused.
+
+**Rulings** (proposed, for review). Each has a For, an Against and an adversarial check.
+
+1. *Tolerances: a recorded tolerance past the zone is a stated accuracy of half of it.* This
+   applies to vertex and edge tolerances. A tolerance within the zone (plus 1e-6 of it for
+   rounding) states nothing. The body tolerance has no kernel field and is not carried.
+   - For: the record's tolerance is SMLib's gap diameter, and the kernel's `Accuracy` is a
+     radius about the exact entity, so half is the same claim. `Basis::Stated` says the producer
+     claimed it, as scx-step does for a file's uncertainty. The finish then checks the claim
+     instead of trusting it.
+   - Against: a producer that writes a loose tolerance everywhere gets loose entities everywhere,
+     with nothing measured. Half assumes the diameter reading. If SMLib meant radius, every
+     claim is half what it should be, and such records fail `Exact` where the pin opened them.
+   - Check: a vertex with tolerance 1e-3 under a 1e-6 zone opens with a stated accuracy of
+     5e-4 (`a_tolerance_past_the_zone_is_a_stated_accuracy_of_half_of_it`). Over the corpus,
+     the one record the IS2 baseline refused as `pcurve OffSurface` (`fillets/851-fillet-top-front..`
+     b27) opens. The other outcome changes have pole causes (ruling 2).
+2. *Poles become the kernel's collapsed edges at pole joints.* On a sphere, cone or horn torus,
+   where a loop passes a pole (its pcurve jumps along the pole's line with no edge, as the pin
+   writes it), the build inserts a collapsed edge at the pole vertex. This is scx-step's
+   `pole_joint` / `PcurveWriteError::PoleNeedsEdge`. The retry stops after as many inserts as
+   the loop has joints. A vertex loop at a pole that an edge loop of the face passes through is
+   that joint's collapsed edge, so it is folded in. A vertex loop at a pole that no loop passes
+   would need a seam the record does not have, and is refused as `BuildCause::PoleVertexLoop`
+   (Unsupported).
+   - For: this is the kernel's single form for a pole (IS2's Open), produced the way the STEP
+     reader already produces it, so no second rule exists.
+   - Against: a pole is found by distance (within the vertex's accuracy or the zone), not by
+     the record saying so. A vertex near but not at a pole on a very small sphere could be
+     taken as one.
+   - Check: a cone whose loop jumps along its apex opens `Exact` with 3 edges (seam, circle and
+     the inserted collapsed edge) and the volume `pi/3` to 1e-9
+     (`an_apex_the_record_passes_with_no_edge_is_a_collapsed_edge`). The corpus has no vertex
+     loops at all, so the refusal is reached by no recorded body. Against the IS2 baseline
+     (work counts), 10 of its 11 `pcurve Winds` refusals open (drill tips and countersinks are
+     cone apexes; sphere fillets pass sphere poles), as do its 2 `pcurve Fit` refusals.
+3. *A heal raises by measure, once per entity, else stitches; nothing is repaired (Q14).*
+   - A curve or use end off its vertex raises the vertex to the measured gap.
+   - A pcurve off its edge raises that use's bound, which is what the check compares against,
+     not the edge's accuracy. The raise is reported on the face.
+   - All raises are `Basis::Measured`, as scx-stitch raises what it merges.
+   - The kernel reports one sample at a time, so a re-raise is allowed while the measured gap
+     grows, at most 16 times per entity. The `Raise` keeps the first `before` and the last
+     `after`. An entity found off again by no more than its raise is refused.
+   - Structure failures go to the stitch (86 §7.5). Loop orientation, pcurve shape (`LoopOpen`,
+     `Winds`) and backward sheet faces are refused.
+   - For: every raise is a measured number, so a heal never claims more than it found. One
+     path (stitch) handles topology, as review-86 asked.
+   - Against, and the adversarial check: R22 says one decision per entity in one pass with no
+     rounds. The re-raise loop is rounds, bounded at 16 but still rounds. The fix is a measure
+     in scx-brep that returns an entity's worst gap over all its samples, so the raise is one
+     pass (Open). Bounded and deterministic (the order is the kernel's check order) is the
+     reason it is accepted for now. A second objection: a raised use bound makes the face
+     looser for later operations. That is the honest state of the record, and the warning
+     names it.
+   - Check: a vertex 1e-4 off its edges is refused `Exact` and raised once under `Heal`, to a
+     measured accuracy of at least 1e-4. A face turned against its neighbours is refused
+     `Exact` (`ShellRegions { closed: false }`) and under `Heal` is stitched into a solid with
+     the tetrahedron's volume. In the corpus, `fillets/851` b27 has a pcurve 1.37e-5 off its
+     edge against a 1e-5 bound. It is refused `Exact` and opens under `Heal` with one raise.
+4. *`Changes` are the stitch's.* The build creates entities with record positions as ids
+   (R21). Only a stitch merges or turns anything, and its `Changes` are returned. A raise
+   changes no id.
+5. *The pin's 10 corpus rows* (`solidcore-record/tests/kernel_cases_corpus.rs`): only row 3's
+   record half is ported. It is the difftest `t_open_corpus`: for every distinct corpus record,
+   the pin's serde and `validate_built` pass, and scx's tree → `from_value` → `validate` gives
+   the same verdict, twice. Result: 1248 inputs, 1248 agree, 0 mismatches, 11.6 s.
+   - The other nine check the rig's own data and the test's own checkers: replay identity, no
+     duplicate entries, analytic volume scalars and intervals, rig-status handling, skipped
+     comparisons, manifest file names, refusal markers, final references. scx neither owns nor
+     reads that data, so they stay with the corpus and are not ported, on purpose: Open if the
+     corpus moves here.
+   - Opening each record (rather than only validating it) is `scx-difftest`'s example
+     `open_count`, a measuring tool rather than a test, because of its run time (below).
+
+**Corpus** (`open_count`: every distinct body record of the pin's kernel-cases corpus, opened
+`Exact`, then `Heal` if refused):
+
+| outcome | records |
+|---|---|
+| opened `Exact` | 1232 |
+| refused `Exact`, opened `Heal` with one measured raise (pcurve off edge) | 1 |
+| refused by both: backward sheet face (Unsupported) | 5 |
+| refused by both: pcurve `LoopOpen` | 6 |
+| refused by both: pcurve `Winds` | 2 |
+| refused by both: loop orientation | 2 |
+| total | 1248 |
+
+The pin's `to_kernel` opens all of these. The 15 refusals are the kernel's stricter checks
+(orientation, pcurve shape) or IS2's Unsupported (backward sheet faces). Each is a correct
+refusal of a record whose geometry the kernel cannot verify, not a wrong body. Repair is Q14.
+
+**Work counts** (light slot on the build host under load near 38; release; throwaway timers
+only, nothing committed).
+
+- Opening against the pin's `to_kernel(trusted)`, on the 1232 records both open: scx 528.7 s
+  against the pin's 1.006 s.
+  - Seven fillet G2-corner records take 60–100 s each (`9-fillet-corner-r5..`,
+    `every-box-corner..`, the two `report-fillet-g2-corner..`, ladder `07-fillets/015` and
+    `019`). Three more take 2.9–4.4 s (a thickened spline revolve, a G1 patch, a vase).
+  - The other 1222 records take 8.25 s, about 6.8 ms each against the pin's 0.8 ms.
+  - The slow records are IS2's fitted-pcurve path, not IS3. A throwaway timer put 72–77 s of
+    one record in a single `Draft::fitted_loops` call on one spline face, with 138,848 budget
+    units charged. Budget does not follow time there (scx work over the corpus: 21,432,001).
+    The pin reads the record's pcurves and fits nothing. Filed as a bug below.
+- Before/after on the build path: IS2's build + finish at the seed (`db9f8d51`), same corpus,
+  host and lane, with a throwaway line per record. It hit a 25-minute cap after 905 of the 1248
+  records, stuck on ladder `07-fillets/015`, which IS3 opens in 100 s.
+  - Outcomes on those 905: the baseline opened 885 and refused 20 (11 `pcurve Winds`, 5
+    `LoopOpen`, 2 `Fit`, 1 `OffSurface`, 1 `PcurveOffEdge`). IS3 opens at least 13 of these
+    20 exactly and heals 1. Outside `fillets/` (checked directory by directory), IS3 refuses
+    only records the baseline also refused. IS3 has one `LoopOpen` refusal not yet located by
+    name, which may be a `fillets/` record the baseline opened (Open).
+  - Added work: the two `Fit` records (`9-fillet-corner-r5..`, `every-box-corner..`) were
+    refused in 1.2–1.9 s and now open in 86–98 s. This is IS2's slow fit, now reached rather
+    than failed. Both `report-fillet-g2-corner..` records already took 84 s in the baseline.
+    So the slow fit predates IS3.
+  - Fast records (under 2 s): the baseline took 12.8 ms each (900 records, 11.55 s; median
+    0.16 ms). IS3 took 6.8 ms each. The host load differed between the runs, so this shows no
+    slowdown from the new checks (the stated-accuracy pass, the pole search per analytic face,
+    the regions flag), not a speedup.
+
+**Tests.**
+
+- 7 in `tests/open.rs`:
+  - an exact record at both trusts;
+  - a stated tolerance;
+  - a vertex raise;
+  - a turned face stitched;
+  - a build refusal with its site;
+  - determinism (opening twice gives the same body);
+  - the cone's apex collapsed edge.
+- 87 in the crate in all. The difftest `t_open_corpus` is new.
+- The pin rows map as in ruling 5.
+
+**Bugs found.**
+
+- Slow fit (IS2, `scx-brep`): `Draft::fitted_loops` takes 60–100 s on the seven fillet
+  G2-corner patches, and its budget charge does not track that time. The pin uses the record's
+  pcurves there. Either give those uses the record's pcurve (as IS2 does where the edge has no
+  form), or make the fitter's charge follow its iterations.
+- The raise target: `PcurveOffEdge` is checked against the use's bound, not the edge's
+  accuracy. A heal that raises the edge does nothing. Found and fixed here.
+- None in the pin.
+
+**Checks** (after merging main):
+- `cargo fmt --check`: clean.
+- `cargo clippy -p scx-import-sc -p scx-difftest --all-targets -- -D warnings`: clean.
+- `cargo nextest run -p scx-import-sc`: 87 passed.
+- Difftest `open_corpus` and the `t_fillets` row, which also builds through `build`: 2 passed.
+  `open_corpus` reported 1248 inputs, 1248 exact, 0 mismatches, 0 nondeterministic.
+- `xtask lint`: passed, with 42 crates in layer order and 1367 headers.
+- The wasm check was not run, because `scx-num`, `scx-algo` and `scx-nurbs` are untouched.
+
+**Sources.**
+
+- scx-step `assemble.rs` (`pole_joint`, `PoleNeedsEdge`), for poles.
+- scx-stitch (`sew`, `Want`, raises with `AccuracyRaised`).
+- scx-brep `check/geometry.rs`, for what is sampled and against which bound.
+- The pin's `solidcore-convert` `to_kernel` and its healer, for the comparison and for what
+  the pin repairs that scx refuses.
+- The pin's `kernel_cases_corpus.rs`, for the 10 rows.
+- No other kernel reads this record.
+
+**Open.**
+
+- A worst-gap measure in scx-brep, so a heal raises each entity once (R22) instead of
+  re-raising while the gap grows.
+- The slow fit above.
+- The 15 refused corpus records. Backward sheet faces are IS2's Unsupported. Loop orientation
+  and pcurve shape would be repair (Q14).
+- A vertex loop at a pole that no loop passes (refused; none in the corpus).
+- The body tolerance (no kernel field).
+- The nine corpus rows that check the rig's own data, if the corpus moves here.
+- Name IS3's sixth `LoopOpen` refusal and confirm it is not one the IS2 baseline opened.
+- `Index` lookups are linear scans, which is fine for the 1–2 lookups an error needs. A map
+  would be needed if callers walk a whole body through it.
+
+## IS3b as built (11-30)
+
+IS3's bug: seven fillet G2-corner records took 60-100 s each to open, against the pin's
+1.1 s for the whole corpus, and the budget charge did not track that time (about 140k units
+for 90 s).
+
+**Cause (callgrind, one record).** 95 % of the time was in `nurbs_invert::invert`, called
+by the pcurve fit's `InverseSource::foot` and by `seen_off`. Each call cut the face's Bezier
+patches (`patches`, 22 %) and built a piece per patch (`Piece::new`, 70 %) before the tree
+search began. The G2-corner face has about 123 x 125 cubic spans, so each call did about
+15k patch setups and charged none of them. The fit asks once per sample, and `seen_off`
+asks 64 times per call. The circle edges on these faces carry a `nurbs` form, so IS2's
+`givens` passes them over and they are fitted with no given pcurve.
+
+**Built.**
+
+- `nurbs_invert`: `invert_in` takes the patches already cut, and `invert` cuts them and
+  calls it. The search (`nearest`) and `farther_than` charge one unit per patch for the
+  pieces they build, so the charge now grows with the face.
+- `InverseSource::foot` tries Newton from the walk's warm start first (`local_foot`) and
+  takes its foot when the foot is within `tol` of the curve's point. Elsewhere, and at the
+  first sample, it runs the global search, with the face's patches cut once per source
+  (`OnceLock`).
+- `seen_off` does the same along its 65 points: Newton from the last point's foot, and the
+  global search only for a point Newton does not settle within `within`.
+- `open_count --records` prints one line per record (outcome, time, work, content hash).
+  This is a measuring aid in an example; it adds no counter.
+
+**Decisions.**
+
+1. Local first, then global. For: it is the idiom the span certificate already uses
+   (`certificate::span`: `local_foot`, then `farther_than`, then `invert`). Newton from a
+   nearby start is the standard point inversion (Piegl-Tiller §6.1; Ma and Hewitt 2003 use
+   subdivision only to find the start). The fit's uv only seeds the fit, and every fitted
+   pcurve is certified against its edge span by span (`EdgeGap`). In `seen_off`, a point of
+   the face within `within` proves the nearest is within `within`, so the answer is the same
+   by construction. Against: a Newton foot within `tol` need not be the global nearest
+   where the face comes back within `tol` of itself, so the seed uv can be on the other
+   sheet. Adversarial check: such a seed is a point of the face on the curve to the
+   resolution. If it jumps sheets, the walk's continuity or the certificate refuses the fit,
+   and no record changed outcome (1232/1/15 before and after). The only change is in the
+   last bits of the uv seeds, because Newton's foot replaces the global search's polish.
+2. One unit per patch, not per Bernstein product. For: it counts the work that dominated,
+   it uses the existing unit, and it is deterministic. Against: a patch's cost grows with
+   its degree, and the unit ignores that. Adversarial check: the corpus is cubic. A
+   finer unit would only rescale the charge. It can be added if higher-degree faces show
+   the same gap.
+3. The patches are cached per source and per `seen_off` call, not on the surface. For: no
+   shared state on `Surface`, and no change to its API. Against: two sources on one face
+   cut it twice. Adversarial check: after the fix, the cut runs once or a few times per
+   edge, and the G2 records spend under 3 s in all.
+
+**Work counts (corpus, `open_count --records`, release, the main box).**
+
+| | before | after |
+|---|---|---|
+| outcomes | 1232 exact, 1 heal (851 b27, raised), 15 refused | same |
+| scx open, total | 502.7 s | 20.6 s |
+| pin `to_kernel`, total | 1.1 s | 1.7 s (load noise) |
+| scx work charged | 21,432,001 | 8,246,201 |
+| records under 2 s, summed | 12.76 s | 8.50 s |
+
+The seven slow records: time before -> after (work before -> after).
+
+| record | before | after |
+|---|---|---|
+| 9-fillet-corner b8 | 88.0 s (138,848) | 2.68 s (279,288) |
+| every-box-corner b8 | 86.4 s (148,999) | 3.07 s (298,202) |
+| report-g2 outside-setback b21 | 63.8 s (96,589) | 2.20 s (206,673) |
+| report-g2 b18 | 62.8 s (96,071) | 1.43 s (206,408) |
+| ladder 07/015 b8 | 83.0 s (139,174) | 1.16 s (278,640) |
+| ladder 07/019 b18 | 95.8 s (135,590) | 1.21 s (294,361) |
+| 4879 thickened revolve b9 | 2.86 s (569,829) | 0.40 s (209,733) |
+
+Other records also fell: the torus saddle g1 patch went from 5.24 s to 0.10 s, and the g1
+patch g3 from 2.20 s to 0.09 s. The G2 records' work rose, because the patch setups are now
+charged. The charge now runs at about 100-250k units a second on these records, close to
+the corpus mean of 400k a second, where before it was 1.6k a second. A caller's finite
+budget now ends a runaway fit in proportion to its time. `open`'s default budget is still
+unlimited.
+
+**Hashes.** 39 bodies changed content hash: 38 opened records, plus the 851 b27 heal. Every
+one has uv fitted on a NURBS face. The cause is decision 1: different last bits in the uv
+seeds give different fitted pcurve poles. All 39 open with the same outcome, and every other
+body is unchanged. A few small records got slower in time while their work fell to about a
+third: 11991 chamfer went from 13.8 to 31.7 ms, and 1207 from 25 to 53 ms. The summed time
+of the records under 2 s fell, and the before run shared the machine with a lane build, so
+this is not settled (Open).
+
+**Tests.** A new truth test in `tests/nurbs_invert.rs`,
+`the_charge_counts_every_patch_of_the_face`. On a bicubic of 30 x 30 spans, warm-started at
+its foot, the work charged is at least the 900 patches, and a budget one short of the work
+used refuses. The existing budget, stop and determinism tests pass unchanged. No tests were
+removed.
+
+**Bugs.** The bug fixed here. None found beyond it.
+
+**Sources.** Callgrind profiles of every-box-corner b8 before and after each step.
+`certificate::span`'s local-then-global idiom. Piegl and Tiller, *The NURBS Book*, §6.1
+(point inversion by Newton from a start). Ma and Hewitt, "Point inversion and projection
+for NURBS curve and surface" (CAGD 2003), for subdivision as the start finder. The pin was
+used only for the corpus timing comparison. It has no comparable split.
+
+**Open.**
+
+- The per-record gap left: 20.6 s over 1232 records is about 17 ms a record, against the
+  pin's 1.4 ms. Most of it is in the vase (2.6 s, work 0, not in the fit) and the G2
+  records. The rest was not profiled this round.
+- Some fast records are slower in time (above). Re-time them on a quiet machine.
+- `gap::nurbs::PcurveOnNurbs::over` is uncharged. It was not hot here.
+- The vase record (`shell/4567` b2) takes 2.6 s with no work charged, so its time is spent
+  outside every budgeted search.

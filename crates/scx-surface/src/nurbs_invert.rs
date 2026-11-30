@@ -45,8 +45,8 @@
 //!   loses the incumbent. It sets the foot's `uv` to rounding: the search alone fixes the
 //!   distance to `eps`, but the place only to about `sqrt(eps)`.
 //!
-//! The work is charged to the [`Budget`]: one unit for each tree node tested, each piece
-//! refined and each surface evaluation of Newton. The [`Stop`] is polled at the same points
+//! The work is charged to the [`Budget`]: one unit for each patch's piece built for the
+//! query, each tree node tested, each piece refined and each surface evaluation of Newton. The [`Stop`] is polled at the same points
 //! and by the solve before every branch. Both end the search with an error, never a partial
 //! answer; a search that finishes returns the same bits whatever the budget's limit and
 //! whatever the flag did not do. The solve takes the same `&mut Budget` and `&Stop`, which it
@@ -126,13 +126,26 @@ pub(crate) fn invert(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Inversion<Point2>, SurfaceError> {
+    invert_in(n, &patches(n), p, near, domain, budget, stop)
+}
+
+/// [`invert`] over `n`'s [`patches`], cut once by a caller that inverts many points.
+pub(crate) fn invert_in(
+    n: &NurbsSurface<3>,
+    patches: &[Patch],
+    p: Point3,
+    near: Option<Point2>,
+    domain: Option<&Extent2d>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Inversion<Point2>, SurfaceError> {
     stop.check().map_err(|_| SurfaceError::Stopped)?;
     if !(p.x.is_finite() && p.y.is_finite() && p.z.is_finite()) {
         let nan = Point2::new(f64::NAN, f64::NAN);
         let point = Point3::new(f64::NAN, f64::NAN, f64::NAN);
         return Ok(Inversion::Outside(invert::foot(p, nan, point)));
     }
-    let uv = nearest(n, p, near, budget, stop)?;
+    let uv = nearest(n, patches, p, near, budget, stop)?;
     let point_at = |uv: Point2| {
         let s = n.point(uv.to_array(), ABOVE).unwrap_or([f64::NAN; 3]);
         invert::foot(p, uv, Point3::new(s[0], s[1], s[2]))
@@ -183,7 +196,8 @@ const DECIDE_PIECES: usize = 256;
 /// Whether every point of the surface whose [`patches`] these are is farther than `d` from
 /// `p`: `Some(true)` proved (each piece of the patches bounded below past `d`, the bounds of the search), `Some(false)` where a
 /// corner of a piece, a point of the surface, is within `d`, `None` past [`DECIDE_PIECES`]
-/// pieces or where `p` is not finite. Each piece is one unit of `budget` and polls `stop`.
+/// pieces or where `p` is not finite. Each patch's first piece and each piece tested is one
+/// unit of `budget`; each test polls `stop`.
 pub(crate) fn farther_than(
     patches: &[Patch],
     p: Point3,
@@ -196,6 +210,10 @@ pub(crate) fn farther_than(
     }
     // A bound proves "farther" only past `d^2` rounded up.
     let d_sq = up(d * d);
+    // Each patch's piece is built for the query: one unit.
+    budget
+        .charge(patches.len() as u64)
+        .map_err(SurfaceError::Exhausted)?;
     let mut work = Vec::new();
     for patch in patches {
         work.push(Piece::of_patch(patch, p)?);
@@ -223,18 +241,23 @@ pub(crate) fn farther_than(
     Ok(Some(true))
 }
 
-/// The `uv` of the nearest point of `n` to `p` (finite).
+/// The `uv` of the nearest point of `n`, whose [`patches`] these are, to `p` (finite).
 fn nearest(
     n: &NurbsSurface<3>,
+    patches: &[Patch],
     p: Point3,
     near: Option<Point2>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Point2, Halt> {
-    let patches = patches(n);
+    // Each patch's piece is built for the query (its bound's Bernstein products): one unit.
+    budget
+        .charge(patches.len() as u64)
+        .map_err(Halt::Exhausted)?;
+    stop.check().map_err(|_| Halt::Stopped)?;
     let mut pieces = Vec::with_capacity(patches.len());
     let mut hull: Option<Extent3d> = None;
-    for patch in &patches {
+    for patch in patches {
         let piece = Piece::of_patch(patch, p)?;
         hull = Some(hull.map_or(patch.bbox, |h| h.union(patch.bbox)));
         pieces.push(piece);
@@ -271,7 +294,7 @@ fn nearest(
             .fold(0.0_f64, |m, c| m.max(c.abs()))
     });
     search.eps = (GAP_REL * (diagonal + search.best_sq.sqrt())).max(NOISE * scale);
-    let tree = tree(&patches, &pieces)?;
+    let tree = tree(patches, &pieces)?;
     search.leaves = pieces.into_iter().map(Some).collect();
     let options = SolveOptions::new(Operation::Minimize, 0.0);
     match global_solve::solve(

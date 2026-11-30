@@ -4,12 +4,12 @@
 
 use std::collections::BTreeSet;
 
-use scx_brep::{Brep, FaceId, FaceSide};
+use scx_brep::{Brep, Face, FaceId, FaceSide};
 use scx_num::budget::{Budget, Stop};
 use scx_num::units::Length;
 use scx_surface::Surface;
 
-use crate::error::OffsetFacesError;
+use crate::error::{OffsetFacesError, OffsetSurfaceError};
 use crate::surface::{SurfaceOffset, offset_over};
 
 /// One face's offset.
@@ -51,6 +51,35 @@ pub fn offset_surfaces(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<FaceOffset>, OffsetFacesError> {
+    let made = offsets_by(body, asks, stop, |face, along| {
+        // A cone's limit is judged on the radii the face reaches, so it reads the face's
+        // extent (research 81 §45); a fit covers the enclosure, which holds every pcurve.
+        let reach = || match face.surface() {
+            Surface::Cone(_) => face.uv_extent(),
+            _ => face.uv_box(),
+        };
+        offset_over(face.surface(), along, reach, aim, budget, stop)
+    })?;
+    Ok(made
+        .into_iter()
+        .map(|(face, distance, along, offset)| FaceOffset {
+            face,
+            distance,
+            along,
+            offset,
+        })
+        .collect())
+}
+
+/// [`offset_surfaces`]' checks and sides, each face's offset made by `make` from the face
+/// and its distance along the surface's natural normal: `(face, distance, along, made)` in
+/// the order asked.
+pub(crate) fn offsets_by<T>(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    stop: &Stop,
+    mut make: impl FnMut(Face<'_>, Length) -> Result<T, OffsetSurfaceError>,
+) -> Result<Vec<(FaceId, Length, Length, T)>, OffsetFacesError> {
     let mut seen = BTreeSet::new();
     let mut faces = Vec::with_capacity(asks.len());
     for &(id, distance) in asks {
@@ -70,20 +99,9 @@ pub fn offset_surfaces(
     for (face, distance, along) in faces {
         stop.check().map_err(|_| OffsetFacesError::Stopped)?;
         let id = face.id();
-        // A cone's limit is judged on the radii the face reaches, so it reads the face's
-        // extent (research 81 §45); a fit covers the enclosure, which holds every pcurve.
-        let reach = || match face.surface() {
-            Surface::Cone(_) => face.uv_extent(),
-            _ => face.uv_box(),
-        };
-        let offset = offset_over(face.surface(), along, reach, aim, budget, stop)
-            .map_err(|cause| OffsetFacesError::Face { face: id, cause })?;
-        made.push(FaceOffset {
-            face: id,
-            distance,
-            along,
-            offset,
-        });
+        let offset =
+            make(face, along).map_err(|cause| OffsetFacesError::Face { face: id, cause })?;
+        made.push((id, distance, along, offset));
     }
     Ok(made)
 }

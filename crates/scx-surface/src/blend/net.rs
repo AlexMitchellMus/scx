@@ -91,6 +91,7 @@ use super::station::{self, Over, SizeAt};
 use super::{Blend, Section, SectionError, Station, StationError};
 use crate::Surface;
 
+mod deboor;
 mod ser;
 mod smooth;
 
@@ -486,7 +487,7 @@ fn surface_series(s: &Surface, near: Point2, u: Ser, v: Ser) -> Option<[Vec3<Ser
         Surface::Cone(k) => k.eval(du, dv, near).to_array(),
         Surface::Sphere(k) => k.eval(du, dv, near).to_array(),
         Surface::Torus(k) => k.eval(du, dv, near).to_array(),
-        Surface::Nurbs(n) => n.point_over([du, dv], [Approach::Above; 2]),
+        Surface::Nurbs(n) => deboor::point(n, near, du, dv)?,
         Surface::Procedural(_) => return None,
     };
     let [x, y, z] = p;

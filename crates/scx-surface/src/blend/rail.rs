@@ -329,12 +329,16 @@ impl Blend {
     /// # Errors
     ///
     /// [`RailError::NoBox`] or [`RailError::NoSeries`] where the series at the point is not
-    /// reached.
+    /// reached; [`RailError::KnotLine`] where the proof's box met a NURBS support's interior
+    /// knot line.
     pub fn rail_knot(&self, s: &Station) -> Result<RailKnot, RailError> {
         let t = s.t();
         let x = station_x(s);
         let ts = Ivl::from(t);
-        let ov = station::over(self, ts, x).ok_or(RailError::NoBox { t: [t, t] })?;
+        let ov = station::over_met(self, ts, x).map_err(|miss| match miss {
+            station::Miss::KnotLine => RailError::KnotLine { t: [t, t] },
+            station::Miss::NoBox => RailError::NoBox { t: [t, t] },
+        })?;
         let c = feet_coefficients(self, ts, x, &ov).ok_or(RailError::NoSeries { t: [t, t] })?;
         let coef = |i: usize, k: usize| -> Ivl {
             c.get(i)
@@ -413,12 +417,17 @@ impl Blend {
                 m,
             )
         });
-        let Some(ov) = station::over_box(self, ts, mid, radius) else {
-            return Err(if self.crosses(xa, xb, mid) {
-                RailError::KnotLine { t }
-            } else {
-                RailError::NoBox { t }
-            });
+        let ov = match station::over_box_met(self, ts, mid, radius) {
+            Ok(ov) => ov,
+            Err(miss) => {
+                return Err(
+                    if miss == station::Miss::KnotLine || self.crosses(xa, xb, mid) {
+                        RailError::KnotLine { t }
+                    } else {
+                        RailError::NoBox { t }
+                    },
+                );
+            }
         };
         // the ends' stations on the run's branch: each proved inside the box the run's
         // test ran on, where the run's system has one root (its tight enclosure `root` can

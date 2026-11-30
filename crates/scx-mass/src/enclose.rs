@@ -38,7 +38,9 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BinaryHeap};
 
 use scx_brep::op::Scratch;
-use scx_brep::{Brep, EdgeShape, Entity, Face, FaceId, FaceSide, RegionId, ShellId, UseGeom};
+use scx_brep::{
+    Brep, EdgeId, EdgeShape, Entity, Face, FaceId, FaceSide, Loop, RegionId, ShellId, UseGeom,
+};
 use scx_curve::{AngleAxis, Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::domain::ParamDomain;
@@ -123,6 +125,64 @@ pub enum Sign {
     Negative,
     /// Exactly zero: a shell with no face counted once (sheets only).
     Zero,
+}
+
+/// A shell's certified sign with the enclosure that decided it: the true volume lies in
+/// `[lo, hi]`, which excludes zero unless the shell has no face counted once (then both are
+/// zero and the sign is [`Sign::Zero`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SignedVolume {
+    /// The sign.
+    pub sign: Sign,
+    /// The enclosure's low end.
+    pub lo: f64,
+    /// The enclosure's high end.
+    pub hi: f64,
+}
+
+impl SignedVolume {
+    /// The sign of a shell with no face counted once.
+    const ZERO: Self = Self {
+        sign: Sign::Zero,
+        lo: 0.0,
+        hi: 0.0,
+    };
+
+    /// The sign `[lo, hi]` decides, if it excludes zero.
+    #[must_use]
+    pub fn of(lo: f64, hi: f64) -> Option<Self> {
+        let sign = if lo > 0.0 {
+            Sign::Positive
+        } else if hi < 0.0 {
+            Sign::Negative
+        } else {
+            return None;
+        };
+        Some(Self { sign, lo, hi })
+    }
+
+    /// Whether the enclosure lies at least its own width from zero: firm enough that a
+    /// change's enclosure ([`net_volume_since`]) can decide the sign beside it cheaply. A
+    /// sign decided only just (the enclosure barely past zero) leaves a change nothing to
+    /// spend, and the sum stays undecided whatever the change.
+    #[must_use]
+    pub fn is_firm(self) -> bool {
+        firm(Ivl::new(self.lo, self.hi), 1.0)
+    }
+
+    /// The volume of the shell's mirror (its faces' weights negated).
+    #[must_use]
+    pub const fn negated(self) -> Self {
+        Self {
+            sign: match self.sign {
+                Sign::Positive => Sign::Negative,
+                Sign::Negative => Sign::Positive,
+                Sign::Zero => Sign::Zero,
+            },
+            lo: -self.hi,
+            hi: -self.lo,
+        }
+    }
 }
 
 /// Whether the enclosure reads a procedural face as its net.
@@ -473,7 +533,7 @@ fn body_weights(body: &Brep) -> Vec<(Face<'_>, f64)> {
 
 /// Refuses a weighted face set whose edges' uses do not balance: its boundary is open.
 fn balanced(faces: &[(Face<'_>, f64)]) -> Result<(), MassError> {
-    let mut sum: BTreeMap<scx_brep::EdgeId, i64> = BTreeMap::new();
+    let mut sum: BTreeMap<EdgeId, i64> = BTreeMap::new();
     for &(f, w) in faces {
         for lp in f.loops() {
             for u in lp.uses() {
@@ -650,99 +710,198 @@ fn crosses(s: &Surface, dir: Dir, x: Ivl) -> bool {
     !x.is_finite() || !rough(s, dir, x.lo, x.hi).is_empty()
 }
 
-/// A face's loops as pieces, joined straight where consecutive pcurves do not meet (the
-/// estimate's walk, `face::pieces`); its strips; and its caps' perimeter.
-fn walk(face: Face<'_>, z0: f64) -> Result<(Vec<Piece<'_>>, Vec<Strip<'_>>, Ivl), MassError> {
+/// One loop as the enclosure reads it: its pieces, its uses' strips, its corners' cap
+/// perimeter and its net `u` winding.
+struct Walked<'a> {
+    pieces: Vec<Piece<'a>>,
+    strips: Vec<Strip<'a>>,
+    perimeter: Ivl,
+    wind_u: f64,
+}
+
+/// A loop's pcurve uses as pieces, each with its target, its entry and exit parameters and
+/// its end vertices' points.
+type LoopUse<'a> = (Piece<'a>, Target<'a>, f64, f64, Point3, Point3);
+
+/// A loop's pcurve uses (`LoopUse`).
+fn loop_uses(lp: Loop<'_>) -> Vec<LoopUse<'_>> {
+    let mut uses = Vec::new();
+    for u in lp.uses() {
+        let UseGeom::Pcurve { curve, interval } = u.geom() else {
+            continue;
+        };
+        let target = match u.edge().shape() {
+            EdgeShape::Curve { curve: c, .. } => Target::Curve(c),
+            EdgeShape::Collapsed => Target::Point(u.start().point()),
+        };
+        let sign = match u.sense() {
+            Sense::Forward => 1.0,
+            Sense::Reversed => -1.0,
+        };
+        let (lo, hi) = (interval.min(), interval.max());
+        let (t_in, t_out) = if sign < 0.0 { (hi, lo) } else { (lo, hi) };
+        uses.push((
+            Piece {
+                path: Path::Curve(curve),
+                lo,
+                hi,
+                sign,
+            },
+            target,
+            t_in,
+            t_out,
+            u.start().point(),
+            u.end().point(),
+        ));
+    }
+    uses
+}
+
+/// The joins of a loop's uses: for each use, where it ends and the straight step (reduced
+/// by the periods) to the next use's start.
+fn loop_joins(uses: &[LoopUse<'_>], periods: (Option<f64>, Option<f64>)) -> Vec<(Point2, Vec2)> {
+    uses.iter()
+        .enumerate()
+        .map(|(i, a)| {
+            let b = uses.get((i + 1) % uses.len()).unwrap_or(a);
+            let e = a.0.point(a.3);
+            let gap = b.0.point(b.2) - e;
+            (
+                e,
+                Vec2::new(reduce(gap.x, periods.0), reduce(gap.y, periods.1)),
+            )
+        })
+        .collect()
+}
+
+/// A loop's net winding in `u` and `v`, its pieces and joins summed.
+fn loop_winding(uses: &[LoopUse<'_>], joins: &[(Point2, Vec2)]) -> (f64, f64) {
+    let (mut wind_u, mut wind_v) = (0.0, 0.0);
+    for (a, &(e, d)) in uses.iter().zip(joins) {
+        let s = a.0.point(a.2);
+        wind_u += (e.x - s.x) + d.x;
+        wind_v += (e.y - s.y) + d.y;
+    }
+    (wind_u, wind_v)
+}
+
+/// The periods of a face's surface domain.
+fn face_periods(face: Face<'_>) -> (Option<f64>, Option<f64>) {
+    let domain = face.surface().domain();
+    (domain.u.period(), domain.v.period())
+}
+
+/// Refuses a loop winding round the `v` period; else its `u` winding.
+fn checked_winding(face: Face<'_>, lp: Loop<'_>) -> Result<f64, MassError> {
+    let periods = face_periods(face);
+    let uses = loop_uses(lp);
+    let (wind_u, wind_v) = loop_winding(&uses, &loop_joins(&uses, periods));
+    if let Some(pv) = periods.1
+        && wind_v.abs() > 0.5 * pv
+    {
+        return Err(MassError::Unsupported(MassUnsupported::VWrap {
+            face: face.id(),
+        }));
+    }
+    Ok(wind_u)
+}
+
+/// Refuses `u` windings that do not cancel over a face's loops.
+fn check_net_winding(face: Face<'_>, net_u: f64) -> Result<(), MassError> {
+    if let Some(pu) = face_periods(face).0
+        && net_u.abs() > 0.5 * pu
+    {
+        return Err(MassError::Unsupported(MassUnsupported::NetWinding {
+            face: face.id(),
+        }));
+    }
+    Ok(())
+}
+
+/// One loop of `face` as pieces, joined straight where consecutive pcurves do not meet (the
+/// estimate's walk, `face::pieces`); its strips; its caps' perimeter added to `perimeter`
+/// (a face's walk sums its loops' in one run); its `u` winding.
+fn walk_loop<'a>(
+    face: Face<'a>,
+    lp: Loop<'a>,
+    z0: f64,
+    mut perimeter: Ivl,
+) -> Result<Walked<'a>, MassError> {
     let id = face.id();
     let surface = face.surface();
-    let domain = surface.domain();
-    let periods = (domain.u.period(), domain.v.period());
+    let periods = face_periods(face);
+    let uses = loop_uses(lp);
+    let mut strips = Vec::with_capacity(uses.len());
+    for (u, a) in lp
+        .uses()
+        .filter(|u| matches!(u.geom(), UseGeom::Pcurve { .. }))
+        .zip(&uses)
+    {
+        let edge = u.edge();
+        let ebox = edge
+            .bounding_box()
+            .ok_or_else(|| no_box(Entity::from(edge.id())))?;
+        let Path::Curve(curve) = a.0.path else {
+            continue;
+        };
+        let sbox = strip_box(surface, curve, a.0.lo, a.0.hi, SPLITS)
+            .ok_or_else(|| no_box(Entity::from(id)))?;
+        strips.push(Strip {
+            pcurve: curve,
+            edge: a.1,
+            lo: a.0.lo,
+            hi: a.0.hi,
+            reach: reach(&sbox.union(ebox), z0),
+        });
+    }
+    let joins = loop_joins(&uses, periods);
+    let mut pieces = Vec::with_capacity(2 * uses.len());
+    for (i, (a, &(e, d))) in uses.iter().zip(&joins).enumerate() {
+        let b = uses.get((i + 1) % uses.len()).unwrap_or(a);
+        pieces.push(a.0);
+        if d.x != 0.0 {
+            pieces.push(Piece {
+                path: Path::Segment { a: e, d },
+                lo: 0.0,
+                hi: 1.0,
+                sign: 1.0,
+            });
+        }
+        // The corner's cap: from S at a's end along the join to S at b's start, to the
+        // edges' ends and the vertex between them.
+        perimeter = perimeter
+            + gap_at(face, &a.0, a.1, a.3, a.5)?
+            + gap_at(face, &b.0, b.1, b.2, b.4)?
+            + join_length(face, e, d)?;
+    }
+    let (wind_u, wind_v) = loop_winding(&uses, &joins);
+    if let Some(pv) = periods.1
+        && wind_v.abs() > 0.5 * pv
+    {
+        return Err(MassError::Unsupported(MassUnsupported::VWrap { face: id }));
+    }
+    Ok(Walked {
+        pieces,
+        strips,
+        perimeter,
+        wind_u,
+    })
+}
+
+/// A face's loops as pieces ([`walk_loop`]), its strips, and its caps' perimeter.
+fn walk(face: Face<'_>, z0: f64) -> Result<(Vec<Piece<'_>>, Vec<Strip<'_>>, Ivl), MassError> {
     let mut pieces = Vec::new();
     let mut strips = Vec::new();
     let mut perimeter = Ivl::from(0.0);
     let mut net_u = 0.0;
     for lp in face.loops() {
-        let mut uses = Vec::new();
-        for u in lp.uses() {
-            let UseGeom::Pcurve { curve, interval } = u.geom() else {
-                continue;
-            };
-            let edge = u.edge();
-            let ebox = edge
-                .bounding_box()
-                .ok_or_else(|| no_box(Entity::from(edge.id())))?;
-            let target = match edge.shape() {
-                EdgeShape::Curve { curve: c, .. } => Target::Curve(c),
-                EdgeShape::Collapsed => Target::Point(u.start().point()),
-            };
-            let sign = match u.sense() {
-                Sense::Forward => 1.0,
-                Sense::Reversed => -1.0,
-            };
-            let (lo, hi) = (interval.min(), interval.max());
-            let sbox = strip_box(surface, curve, lo, hi, SPLITS)
-                .ok_or_else(|| no_box(Entity::from(id)))?;
-            strips.push(Strip {
-                pcurve: curve,
-                edge: target,
-                lo,
-                hi,
-                reach: reach(&sbox.union(ebox), z0),
-            });
-            let (t_in, t_out) = if sign < 0.0 { (hi, lo) } else { (lo, hi) };
-            uses.push((
-                Piece {
-                    path: Path::Curve(curve),
-                    lo,
-                    hi,
-                    sign,
-                },
-                target,
-                t_in,
-                t_out,
-                u.start().point(),
-                u.end().point(),
-            ));
-        }
-        let (mut wind_u, mut wind_v) = (0.0, 0.0);
-        for (i, a) in uses.iter().enumerate() {
-            let b = uses.get((i + 1) % uses.len()).unwrap_or(a);
-            let (s, e) = (a.0.point(a.2), a.0.point(a.3));
-            let to = b.0.point(b.2);
-            let gap = to - e;
-            let d = Vec2::new(reduce(gap.x, periods.0), reduce(gap.y, periods.1));
-            wind_u += (e.x - s.x) + d.x;
-            wind_v += (e.y - s.y) + d.y;
-            pieces.push(a.0);
-            if d.x != 0.0 {
-                pieces.push(Piece {
-                    path: Path::Segment { a: e, d },
-                    lo: 0.0,
-                    hi: 1.0,
-                    sign: 1.0,
-                });
-            }
-            // The corner's cap: from S at a's end along the join to S at b's start, to the
-            // edges' ends and the vertex between them.
-            perimeter = perimeter
-                + gap_at(face, &a.0, a.1, a.3, a.5)?
-                + gap_at(face, &b.0, b.1, b.2, b.4)?
-                + join_length(face, e, d)?;
-        }
-        if let Some(pv) = periods.1
-            && wind_v.abs() > 0.5 * pv
-        {
-            return Err(MassError::Unsupported(MassUnsupported::VWrap { face: id }));
-        }
-        net_u += wind_u;
+        let w = walk_loop(face, lp, z0, perimeter)?;
+        pieces.extend(w.pieces);
+        strips.extend(w.strips);
+        perimeter = w.perimeter;
+        net_u += w.wind_u;
     }
-    if let Some(pu) = periods.0
-        && net_u.abs() > 0.5 * pu
-    {
-        return Err(MassError::Unsupported(MassUnsupported::NetWinding {
-            face: id,
-        }));
-    }
+    check_net_winding(face, net_u)?;
     Ok((pieces, strips, perimeter))
 }
 
@@ -1661,12 +1820,8 @@ fn intersect(a: Ivl, b: Ivl) -> Ivl {
 }
 
 /// Sets up the enclosure of the weighted faces.
-fn engine<'a, 'm>(
-    faces: &[(Face<'a>, f64)],
-    meter: Meter<'m>,
-    nets: Nets,
-) -> Result<Engine<'a, 'm>, MassError> {
-    balanced(faces)?;
+/// Refuses a procedural face under [`Nets::Refused`].
+fn refuse_procedural(faces: &[(Face<'_>, f64)], nets: Nets) -> Result<(), MassError> {
     if nets == Nets::Refused
         && let Some(&(f, _)) = faces
             .iter()
@@ -1676,10 +1831,46 @@ fn engine<'a, 'm>(
             face: f.id(),
         }));
     }
-    let z0 = match set_box(faces)? {
+    Ok(())
+}
+
+/// The `z0` of a set whose edges' box is `b`.
+fn set_z0(b: Option<Extent3d>) -> f64 {
+    match b {
         Some(b) => reference(b.mid(), b.max_length()).z,
         None => 0.0,
-    };
+    }
+}
+
+/// The lowest `v` sampled over `pieces`, if any is finite.
+fn lowest_v(pieces: &[Piece<'_>]) -> f64 {
+    let mut base = f64::INFINITY;
+    for p in pieces {
+        for k in 0..=SAMPLES {
+            let t = p.lo + (p.hi - p.lo) * f64::from(k) / f64::from(SAMPLES);
+            base = base.min(p.point(t).y);
+        }
+    }
+    base
+}
+
+/// The caps' bound from the weighted perimeter and the largest reach.
+fn caps_bound(perimeter: Ivl, reach_all: f64) -> Ivl {
+    let half = perimeter * Ivl::from(0.5);
+    let caps = Ivl::from(reach_all) * half * half;
+    let b = caps.hi;
+    if b.is_finite() {
+        Ivl::new(-b, b)
+    } else {
+        Ivl::whole()
+    }
+}
+
+/// The set of weighted faces, walked: nothing is charged.
+fn prepare<'a>(faces: &[(Face<'a>, f64)], nets: Nets) -> Result<Set<'a>, MassError> {
+    balanced(faces)?;
+    refuse_procedural(faces, nets)?;
+    let z0 = set_z0(set_box(faces)?);
     let mut data = Vec::new();
     let mut perimeter = Ivl::from(0.0);
     let mut reach_all = 0.0_f64;
@@ -1690,13 +1881,7 @@ fn engine<'a, 'm>(
             reach_all = reach_all.max(s.reach);
         }
         // The base: the lowest sampled v.
-        let mut base = f64::INFINITY;
-        for p in &pieces {
-            for k in 0..=SAMPLES {
-                let t = p.lo + (p.hi - p.lo) * f64::from(k) / f64::from(SAMPLES);
-                base = base.min(p.point(t).y);
-            }
-        }
+        let base = lowest_v(&pieces);
         let base = if base.is_finite() { base } else { 0.0 };
         data.push(FaceData {
             face: f,
@@ -1708,20 +1893,25 @@ fn engine<'a, 'm>(
             strip_joins: Vec::new(),
         });
     }
-    let half = perimeter * Ivl::from(0.5);
-    let caps = Ivl::from(reach_all) * half * half;
-    let b = caps.hi;
-    let caps = if b.is_finite() {
-        Ivl::new(-b, b)
-    } else {
-        Ivl::whole()
-    };
+    Ok(Set {
+        faces: data,
+        z0,
+        caps: caps_bound(perimeter, reach_all),
+    })
+}
+
+fn engine<'a, 'm>(
+    faces: &[(Face<'a>, f64)],
+    meter: Meter<'m>,
+    nets: Nets,
+) -> Result<Engine<'a, 'm>, MassError> {
+    build(prepare(faces, nets)?, meter)
+}
+
+/// The engine over a prepared set, its start's cells laid and charged.
+fn build<'a, 'm>(set: Set<'a>, meter: Meter<'m>) -> Result<Engine<'a, 'm>, MassError> {
     let mut e = Engine {
-        set: Set {
-            faces: data,
-            z0,
-            caps,
-        },
+        set,
         meter,
         cells: Vec::new(),
         heap: BinaryHeap::new(),
@@ -1845,6 +2035,239 @@ fn engine<'a, 'm>(
         }
     }
     Ok(e)
+}
+
+/// A face's loops in the change set: those of one body's face left unmatched by the other's,
+/// counted at `weight` (the after body's weight, or the before body's negated), and the
+/// group whose faces share a base (the two versions of one face share one, so their matched
+/// loops' spans would have been equal and cancel).
+struct Part<'a> {
+    face: Face<'a>,
+    weight: f64,
+    loops: Vec<Loop<'a>>,
+    group: usize,
+    /// Whether the face is the after body's.
+    after: bool,
+}
+
+/// The faces of `shell` keyed by id, with their weights.
+fn weights_by_id(
+    body: &Brep,
+    shell: ShellId,
+) -> Result<BTreeMap<FaceId, (Face<'_>, f64)>, MassError> {
+    Ok(shell_weights(body, shell)?
+        .into_iter()
+        .map(|x| (x.0.id(), x))
+        .collect())
+}
+
+/// The change from `before`'s faces of `shell` to `after`'s (`net_volume_since`): a face
+/// held by both with the same weight and surface keeps out the loops the two share bit for
+/// bit, a loop counted once in each; every other face is in whole. `None` when nothing
+/// differs.
+fn change_parts<'a>(
+    before: &'a Brep,
+    after: &'a Brep,
+    shell: ShellId,
+) -> Result<Vec<Part<'a>>, MassError> {
+    let wb = weights_by_id(before, shell)?;
+    let wa = weights_by_id(after, shell)?;
+    let ids: std::collections::BTreeSet<FaceId> = wb.keys().chain(wa.keys()).copied().collect();
+    let mut parts = Vec::new();
+    let mut group = 0;
+    for id in ids {
+        let (a, b) = (wa.get(&id).copied(), wb.get(&id).copied());
+        if let (Some((fa, w)), Some((fb, v))) = (a, b)
+            && w == v
+            && let Some(sa) = sign_memo::surface_bits(fa)
+            && sign_memo::surface_bits(fb).is_some_and(|sb| sb == sa)
+        {
+            // Each after loop takes the first unmatched before loop with its bits.
+            let mut by_bits: BTreeMap<Vec<u8>, std::collections::VecDeque<usize>> = BTreeMap::new();
+            let before_loops: Vec<Loop<'a>> = fb.loops().collect();
+            for (i, lp) in before_loops.iter().enumerate() {
+                if let Some(k) = sign_memo::loop_bits(*lp) {
+                    by_bits.entry(k).or_default().push_back(i);
+                }
+            }
+            let mut matched = vec![false; before_loops.len()];
+            let mut ua = Vec::new();
+            for lp in fa.loops() {
+                let hit = sign_memo::loop_bits(lp).and_then(|k| {
+                    by_bits
+                        .get_mut(&k)
+                        .and_then(std::collections::VecDeque::pop_front)
+                });
+                match hit.and_then(|i| matched.get_mut(i)) {
+                    Some(m) => *m = true,
+                    None => ua.push(lp),
+                }
+            }
+            let ub: Vec<Loop<'a>> = before_loops
+                .into_iter()
+                .zip(&matched)
+                .filter_map(|(lp, &m)| (!m).then_some(lp))
+                .collect();
+            if !ua.is_empty() || !ub.is_empty() {
+                // The after face's matched loops: winding read here, as its walk would.
+                let mut net_u = 0.0;
+                for lp in fa.loops() {
+                    net_u += checked_winding(fa, lp)?;
+                }
+                check_net_winding(fa, net_u)?;
+            }
+            if !ua.is_empty() {
+                parts.push(Part {
+                    face: fa,
+                    weight: w,
+                    loops: ua,
+                    group,
+                    after: true,
+                });
+            }
+            if !ub.is_empty() {
+                parts.push(Part {
+                    face: fb,
+                    weight: -v,
+                    loops: ub,
+                    group,
+                    after: false,
+                });
+            }
+            group += 1;
+            continue;
+        }
+        if let Some((fa, w)) = a {
+            parts.push(Part {
+                face: fa,
+                weight: w,
+                loops: fa.loops().collect(),
+                group,
+                after: true,
+            });
+            group += 1;
+        }
+        if let Some((fb, v)) = b {
+            parts.push(Part {
+                face: fb,
+                weight: -v,
+                loops: fb.loops().collect(),
+                group,
+                after: false,
+            });
+            group += 1;
+        }
+    }
+    Ok(parts)
+}
+
+/// Refuses a change whose edges' uses do not balance. An edge with the same shape in both
+/// bodies is one key; an edge whose shape changed, or which only one body has, is a key per
+/// body. With both bodies' shells balanced and the matched loops equal bit for bit, the
+/// after shell balances exactly when this does.
+fn change_balanced(parts: &[Part<'_>], before: &Brep, after: &Brep) -> Result<(), MassError> {
+    let mut same: BTreeMap<EdgeId, bool> = BTreeMap::new();
+    let mut sum: BTreeMap<(EdgeId, u8), i64> = BTreeMap::new();
+    for p in parts {
+        let tag = if p.after { 1 } else { 2 };
+        for lp in &p.loops {
+            for u in lp.uses() {
+                let e = u.edge();
+                if matches!(e.shape(), EdgeShape::Collapsed) {
+                    continue;
+                }
+                let id = e.id();
+                let shared =
+                    *same
+                        .entry(id)
+                        .or_insert_with(|| match (before.edge(id), after.edge(id)) {
+                            (Some(x), Some(y)) => sign_memo::shape_bits(x.shape())
+                                .is_some_and(|b| sign_memo::shape_bits(y.shape()) == Some(b)),
+                            _ => false,
+                        });
+                let s: i64 = match u.sense() {
+                    Sense::Forward => 1,
+                    Sense::Reversed => -1,
+                };
+                *sum.entry((id, if shared { 0 } else { tag })).or_insert(0) += s * p.weight as i64;
+            }
+        }
+    }
+    match sum.into_iter().find(|&(_, s)| s != 0) {
+        Some(((edge, _), _)) => Err(MassError::Refused(MassRefusal::OpenBoundary { edge })),
+        None => Ok(()),
+    }
+}
+
+/// The change set walked (`change_parts`), or `None` when nothing differs: nothing is
+/// charged.
+fn change_set<'a>(
+    before: &'a Brep,
+    after: &'a Brep,
+    shell: ShellId,
+    nets: Nets,
+) -> Result<Option<Set<'a>>, MassError> {
+    let parts = change_parts(before, after, shell)?;
+    if parts.is_empty() {
+        return Ok(None);
+    }
+    change_balanced(&parts, before, after)?;
+    let faces: Vec<(Face<'a>, f64)> = parts.iter().map(|p| (p.face, p.weight)).collect();
+    refuse_procedural(&faces, nets)?;
+    let mut b: Option<Extent3d> = None;
+    for p in &parts {
+        for lp in &p.loops {
+            for u in lp.uses() {
+                let e = u.edge();
+                let eb = e
+                    .bounding_box()
+                    .ok_or_else(|| no_box(Entity::from(e.id())))?;
+                b = Some(b.map_or(eb, |x| x.union(eb)));
+            }
+        }
+    }
+    let z0 = set_z0(b);
+    let mut perimeter = Ivl::from(0.0);
+    let mut reach_all = 0.0_f64;
+    let mut walked = Vec::with_capacity(parts.len());
+    for p in &parts {
+        let (mut pieces, mut strips, mut per) = (Vec::new(), Vec::new(), Ivl::from(0.0));
+        for &lp in &p.loops {
+            let w = walk_loop(p.face, lp, z0, per)?;
+            pieces.extend(w.pieces);
+            strips.extend(w.strips);
+            per = w.perimeter;
+        }
+        perimeter = perimeter + per * Ivl::from(p.weight.abs());
+        for s in &strips {
+            reach_all = reach_all.max(s.reach);
+        }
+        walked.push((pieces, strips));
+    }
+    // A face's two versions share the lowest v over both.
+    let mut bases: BTreeMap<usize, f64> = BTreeMap::new();
+    for (p, (pieces, _)) in parts.iter().zip(&walked) {
+        let low = bases.entry(p.group).or_insert(f64::INFINITY);
+        *low = low.min(lowest_v(pieces));
+    }
+    let mut data = Vec::with_capacity(parts.len());
+    for (p, (pieces, strips)) in parts.iter().zip(walked) {
+        let base = bases.get(&p.group).copied().unwrap_or(0.0);
+        data.push(FaceData {
+            face: p.face,
+            weight: p.weight,
+            base: if base.is_finite() { base } else { 0.0 },
+            pieces,
+            strips,
+            piece_joins: Vec::new(),
+            strip_joins: Vec::new(),
+        });
+    }
+    Ok(Some(Set {
+        faces: data,
+        z0,
+        caps: caps_bound(perimeter, reach_all),
+    }))
 }
 
 /// For each piece, the strip of the same use: the first not yet taken with its pcurve and
@@ -1975,21 +2398,15 @@ fn sign_of(
     budget: &mut Budget,
     stop: &Stop,
     nets: Nets,
-) -> Result<Sign, MassError> {
+) -> Result<SignedVolume, MassError> {
     if faces.is_empty() {
-        return Ok(Sign::Zero);
+        return Ok(SignedVolume::ZERO);
     }
     let mut e = engine(faces, Meter::new(budget, stop), nets)?;
     let (v, _) = e.run(|x| x.lo > 0.0 || x.hi < 0.0)?;
-    if v.lo > 0.0 {
-        Ok(Sign::Positive)
-    } else if v.hi < 0.0 {
-        Ok(Sign::Negative)
-    } else {
-        Err(MassError::Unsupported(MassUnsupported::SignUndecided {
-            shell,
-        }))
-    }
+    SignedVolume::of(v.lo, v.hi).ok_or(MassError::Unsupported(MassUnsupported::SignUndecided {
+        shell,
+    }))
 }
 
 /// Checks a width: finite and at least zero.
@@ -2082,7 +2499,7 @@ pub fn volume_sign(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Sign, MassError> {
-    kept_sign(body, shell, scratch, budget, stop, Nets::Refused)
+    kept_sign(body, shell, scratch, budget, stop, Nets::Refused).map(|s| s.sign)
 }
 
 /// As [`volume_sign`] for the body whose procedural faces are their nets (see
@@ -2099,6 +2516,23 @@ pub fn net_volume_sign(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Sign, MassError> {
+    net_volume_signed(body, shell, scratch, budget, stop).map(|s| s.sign)
+}
+
+/// As [`net_volume_sign`], with the enclosure that decided it: the certificate
+/// [`net_volume_since`] starts from. Kept in `scratch` as [`net_volume_sign`] keeps it (one
+/// entry serves both), so the two charge the same work.
+///
+/// # Errors
+///
+/// As [`net_volume_sign`].
+pub fn net_volume_signed(
+    body: &Brep,
+    shell: ShellId,
+    scratch: &mut Scratch,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<SignedVolume, MassError> {
     kept_sign(body, shell, scratch, budget, stop, Nets::Read)
 }
 
@@ -2110,13 +2544,117 @@ fn kept_sign(
     budget: &mut Budget,
     stop: &Stop,
     nets: Nets,
-) -> Result<Sign, MassError> {
+) -> Result<SignedVolume, MassError> {
     let faces = shell_weights(body, shell)?;
     if faces.is_empty() {
-        return Ok(Sign::Zero);
+        return Ok(SignedVolume::ZERO);
     }
     sign_memo::sign(&faces, shell, nets, scratch, budget, stop, |budget| {
         sign_of(&faces, shell, budget, stop, nets)
+    })
+}
+
+/// How far from zero, in its own widths, [`net_volume_certified`] refines an enclosure.
+const CERTIFIED: f64 = 4.0;
+
+/// The width a change is refined to in [`net_volume_since`], as a share of the prior's
+/// distance from zero.
+const CHAIN: f64 = 1.0 / 64.0;
+
+/// Whether `x` excludes zero by at least `k` times its width.
+fn firm(x: Ivl, k: f64) -> bool {
+    let w = x.hi - x.lo;
+    (x.lo > 0.0 && x.lo >= k * w) || (x.hi < 0.0 && -x.hi >= k * w)
+}
+
+/// As [`net_volume_signed`], refined past the sign until the enclosure lies four times its
+/// width from zero ([`SignedVolume::is_firm`] with room to spare), so a chain of changes
+/// ([`net_volume_since`]) can start from it. Not memoised: it is asked of a body once, when
+/// a change could not be decided from a looser certificate. If the cell cap or the floor
+/// ends the refinement first, the enclosure reached is returned as long as it decides the
+/// sign.
+///
+/// # Errors
+///
+/// As [`net_volume_sign`].
+pub fn net_volume_certified(
+    body: &Brep,
+    shell: ShellId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<SignedVolume, MassError> {
+    let faces = shell_weights(body, shell)?;
+    if faces.is_empty() {
+        return Ok(SignedVolume::ZERO);
+    }
+    let mut e = engine(&faces, Meter::new(budget, stop), Nets::Read)?;
+    let (v, _) = e.run(|x| firm(x, CERTIFIED))?;
+    SignedVolume::of(v.lo, v.hi).ok_or(MassError::Unsupported(MassUnsupported::SignUndecided {
+        shell,
+    }))
+}
+
+/// An enclosure of the volume `shell` bounds in `after` (as [`enclose_shell`] counts it,
+/// procedural faces read as their nets), from `prior`, the shell's certified volume in
+/// `before` ([`net_volume_signed`], or an earlier call of this): the change between the two
+/// face sets is enclosed and added to `prior`, refined until the sum excludes zero (or the
+/// cell cap or the floor first: see [`VolumeEnclosure::settle`]; the caller then falls back
+/// to [`net_volume_certified`] on `after`). Past the sign the change is refined until it is
+/// at most a sixty-fourth of `prior`'s distance from zero wide, so the sum's width grows
+/// slowly over a chain of changes and the next can start from it; it stops early when no
+/// refinement could decide (the prior is too loose). A caller starts it only from a firm
+/// prior ([`SignedVolume::is_firm`]).
+///
+/// **The change** (research 74 CF7). A shell's volume is a sum over its faces, and a face's
+/// over its loops' pieces and strips, its spans measured from one base `v` and one `z0`.
+/// A face both bodies hold with the same weight and surface keeps out every loop the two
+/// share bit for bit (uses' senses, pcurves, intervals, edges' ids and shapes, end
+/// points): the two are equal terms of the two sums. The rest — the faces only one body
+/// holds, those whose surface or weight changed, and the unmatched loops — is enclosed as one
+/// set, the before body's terms negated, with one `z0` and one base for a face's two
+/// versions; the caps are bounded over its corners alone. So the cost is the change's, not
+/// the shell's. The set's edges' uses must balance (an edge whose shape changed is a key
+/// per body), which with `before`'s shell closed proves `after`'s is.
+///
+/// A shell with nothing changed returns `prior` at no cost.
+///
+/// # Errors
+///
+/// As [`enclose_shell`] (on the change set), and [`MassRefusal::NoShell`] for a shell either
+/// body lacks.
+pub fn net_volume_since(
+    before: &Brep,
+    after: &Brep,
+    shell: ShellId,
+    prior: SignedVolume,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<VolumeEnclosure, MassError> {
+    let Some(set) = change_set(before, after, shell, Nets::Read)? else {
+        return Ok(VolumeEnclosure {
+            lo: prior.lo,
+            hi: prior.hi,
+            settle: Settle::Reached,
+            cells: 0,
+        });
+    };
+    let p = Ivl::new(prior.lo, prior.hi);
+    // The prior's distance from zero: the change is refined to a sixty-fourth of it, so a
+    // chain of changes keeps the sum firm for many steps before one is certified whole.
+    let reach = CHAIN * prior.lo.max(-prior.hi);
+    let mut e = build(set, Meter::new(budget, stop))?;
+    let (d, settle) = e.run(|x| {
+        let t = p + x;
+        ((t.lo > 0.0 || t.hi < 0.0) && x.hi - x.lo <= reach)
+            // No refinement of the change can decide: the prior's own width spans zero.
+            || (p.lo + x.hi <= 0.0 && p.hi + x.lo >= 0.0)
+    })?;
+    let t = p + d;
+    Ok(VolumeEnclosure {
+        lo: t.lo,
+        hi: t.hi,
+        settle,
+        cells: e.cells.len(),
     })
 }
 
