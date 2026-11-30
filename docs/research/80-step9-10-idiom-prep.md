@@ -1134,6 +1134,7 @@ gap heal.
 | OF10 | offset | `Faces.Face` on a countersink cone moved 2.9 to 3.18 (the pin builds it) and on a whole ball offset to its centre (PR2) | PR2 | — | Opus |
 | OF11 | offset | A half ball with its flat on x=0, shelled either way, refused `Local.Unsupported.Replace.Collapsed`; the same on z=0 builds (PR2) | PR2 | — | Opus |
 | OF12 | offset | Argument rulings for hostile offsets: a zero distance (scx builds the no-op body, the pin says Argument) and a 2e6 mm offset (scx builds, the pin caps it); decide and record, no wrong geometry either way (PR2) | PR2 | — | Sonnet |
+| OF13 | offset | Shell thin bosses that are not cylinders (prisms, cones) and pins on curved, tilted or open bases, as OF8 does for cylinder pins on planes; the rounded disc at wall 1 in configuration (-5, -5), still `TopologyChanges` (80 OF8 as built) | OF8 | — | Opus |
 
 ### 7.1 Graph and critical path
 
