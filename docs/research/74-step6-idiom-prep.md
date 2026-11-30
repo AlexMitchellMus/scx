@@ -11020,3 +11020,66 @@ No test was removed.
 - B-spline generators (after SP5).
 - The direction of folded, untrimmed generators in sheets.
 - Offsets of procedural surfaces.
+
+## 66. CF2c as built (11-30)
+
+CF2c certifies the radial order of the fins around a curve edge along the whole edge, not only at its middle, and `contract`'s CK3 check (radial edges under `Contacts::Radial`) now uses that certificate.
+
+### 66.1 Built
+
+- `scx_surface::Surface::normal_over(uv) -> Option<Vec3<Ivl>>`: an enclosure of S_u×S_v over a uv box. Analytic kinds use the gradient ring over their trig parts (plane, cylinder, cone, sphere, torus). NURBS uses the first partials over each knot piece, bisecting where the weights' enclosure is not positive. Procedural surfaces give `None`. Truth test: the normal at a point box lies in the wide box, and is parallel to and points the same way as `Surface::normal`, for all five analytic kinds and a torus NURBS twin.
+- `scx-check` `radial` module (crate-private). `Edgewise` reads each fin's leaving direction and angle at the middle, then pairs the fins: the one pair when n = 2, else the n cyclically consecutive pairs. `certify` walks pieces of the edge from the left. A pair passes over a piece when the cosine enclosure C = p_a·p_b is negative, or when the sine S = (p_a×p_b)·T clears its margin m = spread·|p_a|·|p_b|·|T|, both bounds taken over the piece. A failing piece is halved down to a floor of 2^-40 of the interval. Where C > 0 and S has opposite signs at a piece's two ends, a swap is proved and its bracket narrowed by halving. Limits: 4096 pieces per edge, and one budget unit per fin enclosure.
+- New `Finding::RadialOrder { edge, fins: Option<[Fin; 2]>, at }`. `fins` names the swapped pair when a swap is proved; it is `None` when the middle angles do not turn once around the edge.
+- New `Undecided::RadialOrder { edge, at, why }` and new `Why::Tangent`. `check` runs the certificate in every scope, after clearance, over every curve edge with two or more fins. The per-edge budget shares work as in gaps.
+- `contract`: `structure` now takes the contract budget. After the middle radial test passes, it certifies the untied pairs of each radial edge. A swap gives `Broken(EdgeNotRadial)`. A piece it cannot close gives the new `ContractError::EdgeUndecided { edge, why }` (kind `Exhausted` when the budget ran out, else `Unsupported`; name `edge_order_undecided`).
+- The `findings.rs` header and the `Scope` docs are corrected. The plan's CF2b is partial: its vertex half is RP1's (`clearance.rs`), and tube clearance (`TubeNotClear`) is not built. "CF2b as built" (§35) was the series-lift work.
+
+### 66.2 Decisions (proposed rulings)
+
+1. **Two-fin edges are certified too.** For: two faces that cross through each other mid-edge leave a body that no other check catches (the block test below). Against: it adds work on every edge of every body. Adversarial check: a fold (θ → 0 with C > 0) on a two-fin edge is a tangency, which is CF3's. So a two-fin pair that is tied at the middle is skipped, and only a proved sign change is reported.
+2. **Tied pairs are skipped.** A pair with |θ| ≤ spread at the middle is skipped on two-fin edges and gives `Undecided` `Tangent` on radial edges. For: a tie has no order to certify without bend enclosures, which CF3 builds. Against: a tied radial edge stays undecided where the middle bend test (CF1) did order it. Adversarial check: `contract` keeps CF1's middle bend order for tied pairs and certifies only the untied ones, so no valid body that passed before is refused.
+3. **`ContractError::EdgeUndecided` is a new variant**, not `EdgeNotRadial`. For: an undecided edge has not been shown broken, and callers can retry with more budget. Against: one more error variant. Adversarial check: refusing it as `EdgeNotRadial` would be a false defect.
+4. **The spread is read at the middle**: 2·k·ρ plus half the tie allowance, with k the curve's curvature at the middle. For: one cheap bound per fin. Against: it is not a bound over the whole edge when the curvature varies strongly. A swap's bracket is only as narrow as the spread (about 5e-4 of the edge on the NURBS test block), not narrowed to rounding. Open: carry curvature enclosures per piece.
+5. **Degenerate normals are excused.** A piece whose test failed is excused when some fin's normal box over it is at most 2^-16 of that fin's normal at the middle. At the floor, a box that holds zero also counts. For: at a sphere's pole or a cone's apex the normal orders nothing. A loose import (faces offset 1e-6) runs its edge past one face's apex and ends just short of the other's, which first gave `Precision`, then `Exhausted` at a 2^-20 threshold. Against: order within about 2^-16 of the edge's scale of a singular point is not certified. Adversarial check: above the floor only the length test counts, because a wide box can hold zero by overestimation alone (for example, a cylinder over a large angle). The excuse never applies to a piece whose normals are ordinary.
+6. **The contract budget is shared.** It is created before `structure`, and the same budget then goes to the outward test. For: one cap per call. Against: a body with many radial edges leaves less for outward. That is accepted, because the outward test already reports `Exhausted`.
+
+### 66.3 Work counts (side-channel, not committed)
+
+Testkit bodies, 11 kinds × 3 seeds/sizes, `check` with `Scope::Full`, and `contract` with `Contacts::Radial`; times are the best of 5 runs, debug-optimized build, main box.
+
+| | before (94b2c309) | after |
+|---|---|---|
+| check work units (total) | 41801 | 47333 (+13%) |
+| check time (total) | 39.9 ms | 76.4 ms |
+| sphere check | 190 u / 0.5 ms | 1314 u / 7.3 ms |
+| torus check | 1648 u / 9.0 ms | 2512 u / 27.0 ms |
+| contract time (total) | 236.9 ms | 277.9 ms |
+
+The added check work sits on every curve edge with two or more fins. The contract only adds work on radial edges. Its torus difference (115 → 146 ms) is on a body with no radial edges, so it is run-to-run noise. Seam and pole pieces dominate the sphere and torus growth.
+
+### 66.4 Tests
+
+- `scx-surface` `enclose::tests::normal_boxes_hold_the_normal`.
+- `scx-check/tests/radial_order.rs`:
+  - `valid_bodies_keep_their_order_along_every_edge`: 11 kinds × 3, a T (an 8-point polygon extruded), and NURBS twins of the block, cylinder and torus. No order finding, and nothing undecided.
+  - `a_block_whose_faces_cross_mid_edge_is_found`: two faces bent by K·g(s)·h(t) toward each other, with g a quintic with a root at s = 0.6. The finding names the pair, and its bracket holds the root (width < 1e-2).
+  - `contract_refuses_a_radial_edge_that_swaps_along_it`: `Touching`'s four-fin edge passes before the bend and gives `EdgeNotRadial` after it; `check` brackets the swap.
+- Existing `gaps`, `clearance`, `structure`, `faces_cross`, `faces_cross_nurbs`, `horn`, `pin_validation`, `contract` and lib tests pass unchanged. That includes the loose bodies at offsets 1e-9 and 1e-6.
+- No tests were removed or weakened.
+
+### 66.5 Checks
+
+fmt clean; `cargo clippy -p scx-surface -p scx-check --all-targets -- -D warnings` clean after the merge of main; filtered nextest of scx-check: 78 run, 78 passed, 1 skipped; scx-surface enclose tests: 11 passed; `xtask lint` passed. No difftest group was run: scx-surface gained one function that nothing the difftest compares calls, and no compared function changed. No wasm check was needed, because scx-num, scx-algo and scx-nurbs are untouched.
+
+### 66.6 Open
+
+- Bend enclosures for tied pairs (with CF3), so tied radial edges are certified, not left `Tangent`.
+- Curvature enclosures per piece, in place of the middle spread.
+- Tube clearance (`TubeNotClear`), the unbuilt edge half of the plan's CF2b.
+- `normal_over` for procedural surfaces (their edges are `Undecided` `Enclosure` now).
+
+### 66.7 Sources
+
+- The pin's edge radial-order test (a single sample at 0.456 of the edge) and scx-brep's `check/radial.rs` (the middle sort), read as reference. We depart from both by certifying the whole edge.
+- Moore, Kearfott and Cloud, *Introduction to Interval Analysis*, and Neumaier, *Interval Methods for Systems of Equations*: inclusion functions, bisection to a floor, and sign-change proofs.
+- Patrikalakis and Maekawa, *Shape Interrogation for Computer Aided Design and Manufacturing*: normal enclosures of rational patches and the degeneracies at poles and apexes.
