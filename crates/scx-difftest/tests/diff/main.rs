@@ -32,6 +32,7 @@ mod t_algo;
 mod t_bern;
 mod t_blend_replay;
 mod t_bodies;
+mod t_booleans;
 mod t_btree;
 mod t_cell_grid;
 mod t_curve;
