@@ -420,7 +420,10 @@ impl Blend {
                 RailError::NoBox { t }
             });
         };
-        if !(within(a.station.proved(), ov.root) && within(b.station.proved(), ov.root)) {
+        // the ends' stations on the run's branch: each proved inside the box the run's
+        // test ran on, where the run's system has one root (its tight enclosure `root` can
+        // be narrower than a station's own in a component that does not move)
+        if !(within(a.station.proved(), ov.region) && within(b.station.proved(), ov.region)) {
             return Err(RailError::Branch { t });
         }
         let c = feet_coefficients(self, ts, mid, &ov).ok_or(RailError::NoSeries { t })?;

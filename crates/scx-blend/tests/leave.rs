@@ -17,7 +17,7 @@
 
 use std::sync::Arc;
 
-use scx_blend::{Chain, Leave, Run, TraceEnd, TraceError, leaves, trace};
+use scx_blend::{Chain, Leave, Run, Size, TraceEnd, TraceError, leaves, trace};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
@@ -68,7 +68,7 @@ fn run_of(body: &Brep, e: EdgeId, r: f64) -> Run {
     let t = trace(
         body,
         &chain,
-        mm(r),
+        Size::Radius(mm(r)),
         Section::Circle,
         mm(TOL),
         &mut budget,

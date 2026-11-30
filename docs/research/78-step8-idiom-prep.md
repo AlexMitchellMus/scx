@@ -3817,3 +3817,119 @@ Open: the Boolean branch for closures through other faces (Q3, BO12); the materi
 four runs meeting at one point; five or more runs (a slot end), two runs (a ring groove),
 repeated neighbours and mixed cycles; spheres and tori as collapsing neighbours; NURBS
 neighbours in a collapse (`LO3n`); §7.2's merge-branch count waits for that branch.
+
+## ME2 as built (11-30)
+
+`scx_mesh::faceted(mesh: &TriMesh, fit: Fit, cx: &mut Cx<'_>) -> Result<Faceted, MeshError>`,
+with `Faceted { made: Made<FacetedFaces>, proof: Proof }` and `FacetedFaces { faces:
+Vec<FaceSource> }`, where `FaceSource { face, triangles }` names each face's mesh triangles. A
+closed mesh becomes a body of planar faces through the mesh's own vertices, accepted by ME11's
+`prove_fit`. New typed endings: refusals `ShortEdge { a, b }`, `NoVolume { triangle }`,
+`ShellsMeet { vertex }`, `InsideOut { triangle }`; unsupported `FlatTriangle { triangle }`,
+`FoldedFace { triangle }`; `MeshError::Defect(MeshDefect::FitExceeded { at_least })`.
+
+Decisions (each argued against the alternatives; sources at the end):
+
+1. **Faces join at the resolution, not at the fit.** Each face keeps its seed triangle's plane
+   (its first corner, normal and first side as the frame); a neighbour joins when the rigorous
+   upper bound of each of its three corners' distance to that one plane is within the zone.
+   For: Q5's ruling (fit is a request, never a coincidence test); 3.6 says "within coincidence";
+   neighbours are never compared with each other, so a fine tessellation of a gentle curve
+   cannot drift into one face (the cylinder test: 256 strips of a 4096-gon, each strip's
+   sagitta 2.9e-7 and its neighbour's far corner 2.4e-6 off its plane, become 86 faces of at
+   most the angle whose sagitta is the zone). Against: a mesh made in another writer's float
+   noise above the zone gets one face per triangle; the caller then reduces or rewelds first.
+   The pin joins at an absolute 1e-7 (`COPLANAR`, `MR/faceted.rs:25`), not the document's
+   resolution, and compares every corner to the seed plane as here.
+2. **`faceted` takes a `Fit` and returns the proof** (78's shape had `faceted(mesh, cx)`).
+   For: acceptance by ME11 needs an aim, and ME4's `extrusion` already takes one and returns
+   its proof; the caller sees `Proven` or `Unproven`. Against: the body does not depend on the
+   fit, only the acceptance; a caller who wants no proof pays for it. Kept: R13 says every form
+   is accepted by the proof.
+3. **Join tests orientation and pinching as well as distance.** A triangle joins only if its
+   corners in the plane's `(u, v)` turn counter-clockwise by exact `orient2d` (on the very
+   `(u, v)` the pcurves are made from), and it adds no second wedge at any corner (a corner
+   already on the face must meet it across one of the triangle's two sides there). For: each
+   face is then a disc with holes whose boundary passes each vertex once, so loops chain
+   without choice, no vertex is on two loops (finish's `VertexOnTwoLoops`), and no triangle
+   folds back over another (a fold would bound the wrong area). Against: a face that would be
+   pinched at a vertex is split into two faces on one plane; coplanar neighbours are not
+   merged afterwards. The pin has neither test and walks strands by rotating through the
+   triangles at each vertex (`MR/faceted.rs:353`); that handles a pinch but has no answer for a
+   fold.
+4. **Accuracy records.** A vertex records its largest distance to the planes of the faces it
+   bounds and an edge the largest of its ends' distances to its two faces' planes, both
+   `Basis::Measured` (no `Claim` states a vertex or edge on a surface; `CurveToIntersection`
+   does not fit); a use's bound is certified (`Claim::PcurveOnSurface`, `Method::Interval`, as
+   scx-blend and scx-step record theirs) from its ends' distances plus a rounding pad of
+   2^-48 of the largest coordinate, since the distance to a plane is affine along a line. Each
+   is kept only above the zone. For: 04 §1 (11-26), a record states its basis honestly.
+   Against: `Measured` is weaker than a claim; a `Claim` for "vertex on surface" is open.
+   Sides shorter than their reach are refused (`ShortEdge`) before finish would report
+   `EdgeTooShort`.
+5. **Shells and nesting by exact predicates.** Shells are the components through shared
+   sides; each faces out or in by the sign of its exact signed volume (`TripleProducts`), zero
+   refused as `NoVolume`. Nesting: a ray along +x from one vertex of each shell, crossings
+   counted by exact `orient2d` in (y, z) with simulation of simplicity (the ray start moved by
+   (ε, ε²)), and exact `orient3d` for whether the crossing lies ahead; a crossing at the start
+   itself is `ShellsMeet`. Depth is the number of containers, the parent the container one
+   shallower; even depth must face out, odd in, else `InsideOut`. For: decided exactly, so a
+   vertex near a face cannot flip containment, and islands in cavities nest to any depth.
+   Against: one ray per shell finds a touch only at its start; shells that touch or cross
+   elsewhere are not detected (see open). The pin sums a float solid angle against 0.5
+   (`MR/faceted.rs:335`), picks the smallest container by volume and nests cavities only one
+   level deep.
+6. **`Exceeds` is a defect.** The body lies within the zone of the mesh by construction and the
+   fit is at least the zone, but ME11 adds each face's accuracy into its upper bound, which can
+   reach about twice the zone; at fit = zone the proof may end `Unproven`, never `Exceeds`. So
+   `Exceeds` is the operation's own fault (`MeshDefect::FitExceeded`), not a refusal.
+7. **The volume test is dropped** (as 3.6 says): the pin compares the rebuilt volume to the
+   mesh's at 1e-6 relative (`MR/faceted.rs:220`); the two-sided proof is stronger.
+
+Tests (`crates/scx-mesh/tests/faceted.rs`, 5): a 10 mm cube (1 and 4 by 4 grids per side) has
+6 planar faces, 12n edges and `faceted_volume` 1000, no vertex records, every vertex within the
+zone of the body (`vertex_distances`), sources covering every triangle once, proven; a cube with
+a 4 mm cavity has 12 faces and 936; an island in the cavity plus a separate cube give 945 with 3
+solid regions, nesting by winding not order; the gentle cylinder (above) and a 64-gon at radius
+100 (66 faces); the pin's `MR/tests.rs:939` (a cube 1e9 from the origin: 6 faces, every vertex
+one of the mesh's positions); refusals and endings: deviation below the resolution, open edge,
+inside out (an inverted cube; a solid inside a solid), shells meeting, short edge, flat
+triangle, exhausted, stopped. Removed tests: none.
+
+Cost (test profile, optimized with debug info, loaded machine; throwaway timers, removed). Build
+is the faceting up to `finish`; proof is ME11's `prove_fit` at fit 1e-3 (0.05 in brackets).
+
+| mesh | triangles | faces | build | proof |
+|---|---|---|---|---|
+| box, 91 by 91 grid per side | 99,372 | 6 | 0.14 s | 22-29 s (26 s) |
+| UV sphere r 10, 224 rings | 199,808 | 97,378 | 0.98 s | 19 s (20 s) |
+| cylinder r 1, 4096 strips, h 1 | 16,384 | 1,367 | 0.05-0.16 s | 72-93 s (46 s) |
+
+Work added by the build: each triangle is tested against a face's plane once per side by which
+a face reaches it (three closed forms and one `orient2d`), so at most three tests per triangle;
+loops are one sort of the boundary sides; nesting is one ray per shell against the triangles of
+the shells whose box holds its start. One budget unit per triangle tested or counted. Total
+budget used with the proof: 513,974 units (box), 1,100,792 (sphere), 124,621 (cylinder). The pin
+does the same plane tests; its winding is every triangle of every outer shell per cavity.
+
+Open:
+- ME11's proof is the whole cost, and long thin triangles cost it most (the cylinder: 16k
+  triangles take longer than the 100k box). Its per-piece cost is ME11's open item.
+- Self-intersecting meshes, and shells that touch or cross away from their ray start, are not
+  detected; the result would overlap itself. A box-tree triangle-pair check is the natural
+  addition (with ME5's validity work).
+- Nesting tests each shell's ray against every shell whose box holds it: O(S²) box pairs on
+  meshes with many shells.
+- Coplanar faces split by the pinch rule are not merged.
+- No `Claim` for a vertex or edge on a surface; the records are `Measured`.
+- ME11 adds face accuracy into its bound on top of the measured distance, which double counts
+  for faceted bodies; the proof can end `Unproven` at fit equal to the zone.
+
+Sources: the pin's `MR/faceted.rs` (seed plane, 1e-7 joining, strand rotation, float solid
+angle at 0.5, volume check) and `MR/tests.rs:939`; Shewchuk, "Adaptive Precision
+Floating-Point Arithmetic and Fast Robust Geometric Predicates" (1997) for `orient2d` and
+`orient3d`; Edelsbrunner and Mücke, "Simulation of Simplicity" (1990) for the ray through a
+side or corner; Jacobson, Kavan and Sorkine-Hornung, "Robust Inside-Outside Segmentation using
+Generalized Winding Numbers" (2013) for the float solid-angle alternative not taken; the public
+Parasolid documentation on tolerant edges and vertices for recording a local accuracy rather
+than widening the global one.

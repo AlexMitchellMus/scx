@@ -65,6 +65,7 @@ mod insert;
 mod leave;
 mod overflow;
 mod plan;
+mod size;
 mod trace;
 
 pub use chain::{Chain, Link, sides};
@@ -80,4 +81,5 @@ pub use overflow::{OverflowPlan, Roll, RollWhy, plan_overflow};
 pub use plan::{
     Bend, BlendAsk, Corner, CornerKind, EndKind, JoinKind, Overflow, Plan, Planned, plan,
 };
+pub use size::{AtWedge, Chamfer, Size, SizeError};
 pub use trace::{Run, Trace, TraceEnd, trace};
