@@ -643,6 +643,7 @@ dependencies = [
  "scx-nurbs",
  "scx-nurbs-surface",
  "scx-planar",
+ "scx-record",
  "scx-ssi",
  "scx-surface",
  "scx-testkit",
@@ -797,6 +798,14 @@ dependencies = [
  "scx-ssi",
  "scx-surface",
  "scx-testkit",
+]
+
+[[package]]
+name = "scx-import-sc"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "scx-num",
 ]
 
 [[package]]

@@ -4,7 +4,7 @@
 //!
 //! With `G` the deleted faces and `N` the faces left that share an edge with them, the
 //! neighbours' uses of edges on `G` chain into closed gap cycles, one or more per connected
-//! piece of `G`. A piece closes in one of two ways, each exact:
+//! piece of `G`. A piece closes in one of three ways, each exact:
 //!
 //! - **Loop drop.** Every cycle of the piece is a whole loop of one neighbour and that loop
 //!   is a hole of it (a boss's foot, a pocket's or hole's rim): the loop is taken off and the
@@ -18,6 +18,10 @@
 //!   edge is the closed-form intersection of the pair through both points. Exactly one
 //!   pair must close; two is [`DeleteUnsupported::Ambiguous`] and none is
 //!   [`DeleteRefusal::GapDoesNotClose`]. A chamfer and a frustum's top close so.
+//! - **Ring** (LO6). The piece has two cycles of one closed edge each, on two distinct
+//!   analytic neighbours (a ring round's rails): they close to one closed edge, the closed
+//!   piece of the neighbours' closed-form section nearest the gap, and the two cycles'
+//!   vertices merge on it, each carrying at most one spoke (a seam) along.
 //!
 //! The predicate of §2.6 (a closure through other faces needs the Boolean branch) is checked
 //! conservatively: a face outside `G` and `N` whose box meets the closing patch's box (the
@@ -85,7 +89,7 @@ pub enum DeleteRefusal {
 #[non_exhaustive]
 pub enum DeleteUnsupported {
     /// A piece's gap runs over other than three or four neighbours in one cycle (a slot
-    /// end over five, a ring groove over two).
+    /// end over five, a ring groove over two), and is not a ring of two single-edge cycles.
     NeighbourCount {
         /// The deleted faces of the piece.
         faces: Vec<FaceId>,
@@ -283,10 +287,17 @@ fn plan(work: &mut Work<'_, '_>, gone: &BTreeSet<FaceId>) -> Result<Plan, LocalE
             let b = body.face(g).ok_or_else(|| absent(g.into()))?;
             hull = hull.union(b.bounding_box().ok_or(LocalDefect::NoBox)?);
         }
+        // Face boxes are grown by the zone, so two that only touch (an outer wall ending on
+        // a neighbour's plane at the patch's height) overlap by twice it; a true overlap
+        // under four zones (rounding room) is below the resolution.
+        let touch = -4.0 * work.res.zone().mm();
         let mut meets: Vec<FaceId> = body
             .faces()
             .filter(|f| !gone.contains(&f.id()) && !neighbours.contains(&f.id()))
-            .filter(|f| f.bounding_box().is_none_or(|b| !b.are_disjoint(&hull, 0.0)))
+            .filter(|f| {
+                f.bounding_box()
+                    .is_none_or(|b| !b.are_disjoint(&hull, touch))
+            })
             .map(scx_brep::Face::id)
             .collect();
         meets.sort_unstable();
@@ -461,6 +472,12 @@ fn close(
         }
         return patch.ok_or_else(|| LocalDefect::Boundary.into());
     }
+    if let [c0, c1] = cycles
+        && let ([b0], [b1]) = (&c0[..], &c1[..])
+        && b0.face != b1.face
+    {
+        return ring(work, faces, [*b0, *b1], plan);
+    }
     let [c] = cycles else {
         return Err(DeleteUnsupported::MixedLoops {
             faces: faces.to_vec(),
@@ -468,6 +485,177 @@ fn close(
         .into());
     };
     collapse(work, faces, c, plan)
+}
+
+/// Plans a ring's closure (research 78 LO6): two cycles of one closed edge each, on two
+/// neighbours, close to one closed edge where the neighbours meet. Each cycle's vertex moves
+/// to the new edge, carrying at most one spoke with it, and merges with the other's.
+fn ring(
+    work: &mut Work<'_, '_>,
+    faces: &[FaceId],
+    b: [Bound; 2],
+    plan: &mut Plan,
+) -> Result<Extent3d, LocalError> {
+    let body = work.body;
+    let gone: BTreeSet<FaceId> = faces.iter().copied().collect();
+    let refuse = || -> LocalError {
+        DeleteRefusal::GapDoesNotClose {
+            faces: faces.to_vec(),
+            why: NoClosure::NoMeet,
+        }
+        .into()
+    };
+    let mut rails = Vec::with_capacity(2);
+    for x in b {
+        let s = body
+            .face(x.face)
+            .ok_or_else(|| absent(x.face.into()))?
+            .surface();
+        if !is_analytic(s) || matches!(s, Surface::Torus(_)) {
+            return Err(DeleteUnsupported::Surface { face: x.face }.into());
+        }
+        let u = body
+            .face(x.face)
+            .and_then(|f| f.record().loops.get(x.lp))
+            .and_then(|l| l.uses.get(x.pos))
+            .cloned()
+            .ok_or(LocalDefect::Boundary)?;
+        rails.push(u);
+    }
+    // The spokes: edges off the gap at either cycle's vertex, at most one each.
+    let mut spokes: Vec<(EdgeId, Curve, VertexId, usize)> = Vec::new();
+    for (i, x) in b.iter().enumerate() {
+        let vx = body.vertex(x.from).ok_or_else(|| absent(x.from.into()))?;
+        let off: Vec<EdgeId> = vx
+            .edges()
+            .filter(|e| !e.fins().any(|f| gone.contains(&f.face)))
+            .map(scx_brep::Edge::id)
+            .collect();
+        match off[..] {
+            [] => {}
+            [s] => {
+                let edge = body.edge(s).ok_or_else(|| absent(s.into()))?;
+                let EdgeShape::Curve { curve, .. } = &edge.geometry().shape else {
+                    return Err(DeleteUnsupported::Junction { vertex: x.from }.into());
+                };
+                if plan.spokes.contains_key(&s) || spokes.iter().any(|q| q.0 == s) {
+                    return Err(DeleteUnsupported::Junction { vertex: x.from }.into());
+                }
+                spokes.push((s, curve.clone(), x.from, i));
+            }
+            _ => return Err(DeleteUnsupported::Junction { vertex: x.from }.into()),
+        }
+    }
+    let corners = work.work_box(&BTreeSet::new())?;
+    let gap = nth(&rails, 0)?.edge;
+    let NewCurve::Pieces(pieces, _) = work.section(gap, b[0].face, b[1].face, &corners)? else {
+        return Err(refuse());
+    };
+    let old = |v: VertexId| -> Result<Point3, LocalError> {
+        Ok(body.vertex(v).ok_or_else(|| absent(v.into()))?.point())
+    };
+    let (p0, p1) = (old(b[0].from)?, old(b[1].from)?);
+    let mid = Point3::new(
+        0.5 * (p0.x + p1.x),
+        0.5 * (p0.y + p1.y),
+        0.5 * (p0.z + p1.z),
+    );
+    // The closed piece nearest the gap.
+    let mut best: Option<(f64, &scx_ssi::analytic::IntersectionCurve)> = None;
+    for pc in &pieces {
+        if pc.curve.domain().period().is_none() {
+            continue;
+        }
+        let d = pc.curve.invert(mid, None)?.foot().distance;
+        if best.is_none_or(|(bd, _)| d < bd) {
+            best = Some((d, pc));
+        }
+    }
+    let Some((_, pc)) = best else {
+        return Err(refuse());
+    };
+    if pc.contact == Contact::Tangent {
+        return Err(DeleteUnsupported::TangentMeet { edge: gap }.into());
+    }
+    // The new vertex: where a spoke reaches the other neighbour, else the foot of the first
+    // cycle's vertex on the new edge.
+    let p = match spokes.first() {
+        Some((_, c, v, i)) => {
+            let far = work.surface_of(nth(&b, 1 - i)?.face)?.clone();
+            let Some(p) = work.hit(c, &far, old(*v)?, &corners)? else {
+                return Err(refuse());
+            };
+            p
+        }
+        None => pc.curve.point(pc.curve.invert(p0, None)?.foot().at),
+    };
+    if pc.curve.invert(p, None)?.foot().distance > work.tol {
+        return Err(refuse());
+    }
+    let keep = b[0].from.min(b[1].from);
+    let moved: BTreeMap<VertexId, Point3> = b.iter().map(|x| (x.from, p)).collect();
+    let pairs: Vec<(EdgeId, Curve)> = spokes.iter().map(|q| (q.0, q.1.clone())).collect();
+    let Some(extended) = extend(work, &pairs, &moved)? else {
+        return Err(refuse());
+    };
+    // The new closed edge from `p`, run the way the first cycle's rail ran.
+    let curve = pc.curve.clone();
+    let t0 = curve.invert(p, None)?.foot().at;
+    let period = curve.domain().period().ok_or_else(refuse)?;
+    let ivl = Extent1d::new(t0, t0 + period).ok_or_else(refuse)?;
+    let along = curve.jet::<1>(t0, scx_nurbs::Approach::Above).d[0];
+    let mut senses = Vec::with_capacity(2);
+    for (k, u) in rails.iter().enumerate() {
+        let edge = body.edge(u.edge).ok_or_else(|| absent(u.edge.into()))?;
+        let EdgeShape::Curve { curve: rc, .. } = &edge.geometry().shape else {
+            return Err(LocalDefect::Boundary.into());
+        };
+        let t = rc.invert(nth(&[p0, p1], k).copied()?, None)?.foot().at;
+        let d = rc.jet::<1>(t, scx_nurbs::Approach::Above).d[0];
+        let d = if u.sense == Sense::Forward { d } else { -d };
+        senses.push(if d.dot(along) >= 0.0 {
+            Sense::Forward
+        } else {
+            Sense::Reversed
+        });
+    }
+    let [s0, s1] = senses[..] else {
+        return Err(LocalDefect::Boundary.into());
+    };
+    if s0 == s1 {
+        return Err(refuse());
+    }
+    let mut patch = enclose(&curve, ivl.min(), ivl.max())?;
+    for (e, (c, i)) in extended {
+        let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
+        let EdgeShape::Curve { interval: was, .. } = &edge.geometry().shape else {
+            return Err(absent(e.into()));
+        };
+        // The part added to the spoke.
+        if i.min() < was.min() {
+            patch = patch.union(enclose(&c, i.min(), was.min())?);
+        }
+        if i.max() > was.max() {
+            patch = patch.union(enclose(&c, was.max(), i.max())?);
+        }
+        plan.spokes.insert(e, (c, i));
+    }
+    for x in b {
+        if x.from != keep {
+            plan.merges.insert(x.from, keep);
+        }
+    }
+    plan.points.insert(keep, p);
+    let idx = plan.edges.len();
+    plan.edges.push((curve, ivl, [keep, keep]));
+    for (x, sense) in b.iter().zip([s0, s1]) {
+        plan.touched.insert(x.face);
+        let ed = plan.edits.entry((x.face, x.lp)).or_default();
+        ed.out.insert(x.pos);
+        ed.first = Some(x.pos);
+        ed.new = Some((idx, sense));
+    }
+    Ok(patch)
 }
 
 /// A box over the part of `s` inside the loop: the surface over the uv box of its pcurves.
