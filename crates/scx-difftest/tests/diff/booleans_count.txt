@@ -86,7 +86,7 @@ booleans/4294-oblique-through-all-cut-of-slotted-ring#6 built truth+pin
 booleans/4313-join-3x3-grid-of-overlapping-rings#27 built truth+pin
 booleans/4322-join-rectangle-cornered-on-slanted-edge#6 built truth+pin
 booleans/4347-slab-joined-under-tapered-pyramid-base#6 unsupported nurbs
-booleans/4431-tapered-text-cut-over-block-edge#6 input build: body record did not build at Face(0)
+booleans/4431-tapered-text-cut-over-block-edge#6 unsupported nurbs
 booleans/4468-box-minus-bore-measures-exact#6 built truth+pin
 booleans/4505-join-coil-through-cylinder-wall#6 unsupported nurbs
 booleans/451-cut-block-crossing-hollow-sphere-tool#6 built truth+pin
@@ -106,7 +106,7 @@ booleans/5149-circular-pattern-of-40-fins-joined-to-plate#120 built truth+pin
 booleans/5291-join-pin-on-prism-face-beside-blind-bore#6 built truth+pin
 booleans/5322-cut-with-a-5000-mm-tool#6 built truth+pin
 booleans/5353-through-hole-beside-a-blind-drill-tip#6 built truth+pin
-booleans/5413-join-rib-flush-on-channel-floor#6 input build: body record did not build at Face(1)
+booleans/5413-join-rib-flush-on-channel-floor#6 built truth+pin
 booleans/5462-press-pull-inner-wall-of-rectangular-opening#6 built truth+pin
 booleans/559-through-hole-into-shelled-box-rim#6 built truth+pin
 booleans/562-press-pull-floor-beside-rounds#6 built truth+pin

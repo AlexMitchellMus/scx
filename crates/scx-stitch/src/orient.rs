@@ -102,7 +102,7 @@ impl Build<'_> {
         let units = self.units(left)?;
         let mut trial = self.draft.clone();
         let made = label(&mut trial, &units, &Plan::trivial(units.len()))?;
-        let (body, changes) = trial.finish(&doc).map_err(finish_defect)?;
+        let (body, changes) = trial.finish_unoriented(&doc).map_err(finish_defect)?;
         let plan = self.plan(&body, &units, &made, doc, budget, stop)?;
         if plan.is_trivial() {
             return Ok((body, changes));

@@ -68,7 +68,7 @@ fn broken(b: &Brep) -> Breach {
 }
 
 fn finish_in(d: Draft, doc: &Document) -> Brep {
-    d.finish(doc).map_err(|u| u.cause).unwrap().0
+    d.finish_unoriented(doc).map_err(|u| u.cause).unwrap().0
 }
 
 fn finish(d: Draft) -> Brep {
@@ -418,7 +418,7 @@ fn one_face_set_inside_out_is_refused() {
     let doc = Document::with_resolution(build_resolution());
     let g = finish_in(quarter_shell(1e4, 1e-3, 1.0).unwrap(), &doc);
     for face in all_faces(&g) {
-        match swapped(g.edit(), &[face]).finish(&doc) {
+        match swapped(g.edit(), &[face]).finish_unoriented(&doc) {
             Err(_) => {}
             Ok((b, _)) => assert!(check(&b).is_err(), "{face}"),
         }
