@@ -46,7 +46,7 @@ pub struct HubSpaces {
 /// in the x axis, the space centred on it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HubForm {
-    base: Base,
+    pub(crate) base: Base,
     half_at_base: f64,
     minor: f64,
     major: f64,
