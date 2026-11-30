@@ -6998,3 +6998,100 @@ These 7 are the only `knot line` refusals in the t_fillets baseline (c4e8c5b5). 
 **Sources.** Piegl and Tiller, *The NURBS Book* §2.2 and §5.2 (`C^(p-k)` across a knot of multiplicity `k`); de Boor, *A Practical Guide to Splines* (truncated powers, which explain why the sliver bound needs `k < p`); Neumaier, *Interval Methods for Systems of Equations* §5 (Krawczyk with interval parameters; mean-value inclusion per member of a family); Clarke, *Optimization and Nonsmooth Analysis* §2 (generalized gradients, the hulled Jacobian of a piecewise map); Patrikalakis and Maekawa §5.8 (marching with a pinned parameter); the corpus's support nets (measured above); the pin as reference only.
 
 **Open.** BL45c and BL45d above. The 7 calls keep the named refusal `rail_knot_line`.
+
+## BL52b as built (11-30)
+
+**Scope landed.** Doc only, a measured design sub-step. No code changes and no outcome changes. The six tangent-end round calls keep their named refusal `trace_tangent_end` (the 16654 drum rows fail on BL7n first), because no endgame could be certified in this sitting. Chamfers are untouched (BL54).
+
+**What the pin does.** The pin's fillet solver traces the intersection of the two offset surfaces with an uncertified marcher. At a tangent end it reverses the trace, so the march starts at the regular end and runs toward the tangent point (`c3_trace_start`). On reaching a point whose offset normals are parallel to within `100 * EFF_ZERO`, it marks the point `TangentPoint`. It reuses the previous point's direction there, or takes a one-sided finite difference with step `1e-3` and orients it by the cross product of the normals stepped off. The trace then stops at the tangent point, and a lone tangent point flushes to a degenerate curve. Where the rails meet at the edge's vertex, it picks the branch from the regular end and the edge tangent, because there "the offsets admit multiple intersection directions".
+
+Pin outcomes on the targets:
+
+| Call | Pin outcome | Truth check |
+|---|---|---|
+| `report-fillet-edge-tangent-at-one-end-into-cylinder#3` | builds, V = 9399.38 | inside truth [9395, 9622] |
+| `report-peg-front-round-then-concave-round-r2#3` | builds | — |
+| `report-peg-front-round-r1-5-then-concave-round-r3#3` | builds | — |
+| `cov-junction-tee-equal-round#3` | builds | — |
+| `16654-fillet-equal-tube-tee-pinched-at-the-sides-r2#12` | builds | — |
+| `cov-junction-y-junction-120-round#3` | refuses ("round too small to change the part") | — |
+
+The two `16654-fillet-drum-rim-under-*` rows also build in the pin. In scx they fail earlier, on BL7n `geom_rib_trace`, not on the tangent end, so they are out of BL52b's scope and stay with BL7n.
+
+**Why we leave the pin's method.** It is unsound at the end it must reach. Near the tangent end the station system has a near-double root: two branches cross in an X. An uncertified step there, especially a `1e-3` finite difference, can land on the other branch, and nothing detects it. Our refusal stands until a certificate covers the end. The pin's ordering survives as the starting point: march from the regular end toward the tangent point, and pick the branch from the regular end.
+
+**Measurement.** The refusal was lifted locally, in an uncommitted measurement build, so the existing certified march could be run on each target:
+
+| Call | Where the certificate stops | Named refusal |
+|---|---|---|
+| equal-tube-tee | 2.2e-7 short of the end | `trace_rail`, Krawczyk proves no box |
+| tee-equal | 2.1e-7 short | same |
+| y-120 | 1.3e-7 short of `t = π` | same |
+| edge-tangent-into-cylinder | 3.6e-5 short | `trace_rail`, "the station's series is not enclosed" |
+| peg-front r2 | 3.6e-5 short | same |
+| peg-front r1.5/r3 | 5.1e-5 short | same |
+
+So with the guard off the march stays sound. It never produces a wrong body, it only stops short of the end.
+
+There are two failure modes:
+- **Tee and Y calls.** The Krawczyk box can no longer contract. The step size goes as `h ~ θ⁴`, where θ is the angle between the faces, and the stall happens a few tenths of a micro-unit short of the end.
+- **Peg and edge-tangent calls.** The cubic Hermite remainder's series is no longer enclosed. This happens about 1000 times earlier, at about 4e-5.
+
+**Options weighed (proposed ruling).**
+
+*A. A certified blow-up endgame.*
+- **Construction:**
+  - Change variables to `x = x_e + s ξ` and `t = t_e − s`.
+  - Divide the tangent-plane rows by `s`, the normal row by `s²` and the plane row by `s`.
+  - At `s = 0` the system becomes three linear equations plus a quadratic with two simple roots, so it is regular there.
+- **For:** it is the textbook endgame for a singular end in numerical continuation (Morgan, Sommese and Wampler's power-series endgame; Sommese and Wampler, *The Numerical Solution of Systems of Polynomials*, ch. 10). It keeps the march regular right down to `s = 0`. It also tells the branches apart: the two roots of the quadratic are separated at `s = 0`.
+- **Against:**
+  - The end point `x_e`, the end parameter `t_e` and the normal `n` are known only in floating point. A residual of `δ` divided by `s²` is unbounded as `s → 0`, so the centred enclosure has to carry `x_e` as an interval and be second order.
+  - That needs either third surface derivatives, or a nested dual over the `Ser` series ring already used by the face net.
+  - The face net needs the same endgame.
+  - It is the larger build: about 600 to 900 lines across station, rail and net.
+- **Adversarial check:** could the closing interval `[0, s_lo]` hide a jump to the other branch? No. Both roots of the quadratic are simple at `s = 0`, so a Krawczyk test on the blown-up system over `[0, s_lo] × Ξ₁` proves a unique root on branch 1 all the way down, provided Ξ₁ excludes Ξ₂. That is exactly the part the pin cannot show.
+
+*B. The pin's march, certified afterwards (the coordinator's cheaper option).*
+- **Construction:** trace toward the tangent point as the pin does, then run a Krawczyk or interval check on the produced piece, and refuse by name if it fails.
+- **For:** it reuses the pin's algorithm, and the certificate is a check rather than a new march.
+- **Against:** the check runs Krawczyk on the same unblown system, and that test is what stops our own march at 2e-7 and 4e-5. An after-the-fact check on a traced piece faces the same near-double root, so it can certify no more of the piece than the march already does. It can never cover the last `s_lo` gap, so it makes none of the six pin-built calls sound. Tracing first is also not cheaper: the certified march already produces the certified spans.
+- **Adversarial check:** could a larger box rescue B? No. Near `s = 0` the box must hold both branches or neither. When it holds both, the uniqueness proof fails, and that proof is the soundness claim.
+
+*C. Closing the last gap by tolerance.*
+- **Construction:** stop the certified march at `s_lo`, then close the gap to the vertex with a straight piece. This is sound if every root of the station system at any `t` in `[t_e − s_lo, t_e]` lies within `K s_lo` of `x_e`, and `K s_lo` is below the model tolerance.
+- **For:**
+  - It needs no branch identity, because both branches converge to `x_e` at the rate `s`.
+  - It needs no new march.
+  - On the tee and Y calls, `s_lo ≈ 2e-7`, so `K s_lo` is sub-micron for any modest `K`.
+- **Against:**
+  - Certifying `K` takes a root-exclusion proof on the shell `K s ≤ |x − x_e| ≤ R`. That proof needs the same second-order normal-row bound as A, so most of A's difficulty remains.
+  - It cannot serve the peg and edge-tangent calls, where `s_lo ≈ 4e-5`.
+  - It closes rails but not the face net.
+- **Adversarial check:** is a straight closing piece a wrong body within tolerance? Only if `K` is proved. An estimated `K` would be the pin's unsoundness by another route.
+
+**Ruling proposed.** Build A. Treat C as A's first increment for the tee and Y calls: one closing box on the blown-up system, with its normal row enclosed by a nested `D1<Ser>` dual. Reject B, because it adds no certified reach. Keep `trace_tangent_end` until A lands.
+
+y-120 matches the pin's refusal ("too small to change the part"). Its truth check (invariants only) cannot tell a sub-micron round from none, so it stays refused even after A until a truth for it exists.
+
+**Work counts.** None added; no code changed.
+
+**Checks.** None run beyond the measurement, because the docs-only change compares no code. t_fillets and t_blend_replay rows are unchanged, as no code changed.
+
+**Sources.**
+- The pin: fillet solver `c3_trace_start` and the tangent-point step, the surface tracer's `test_point_base` and `flush_curve`, and the `tangent_end_rib` module.
+- Sommese and Wampler, ch. 10 (endgames).
+- Morgan, Sommese and Wampler, "A power series method for computing singular solutions to nonlinear analytic systems" (Numer. Math. 1992).
+- Neumaier, *Interval Methods for Systems of Equations* §5 (Krawczyk).
+- Hoschek and Lasser §14 (rolling-ball blends at tangent edges).
+
+**Open.**
+1. Option A in station.rs: the blown-up residual, with `x_e` as an interval and a `D1<Ser>` normal row.
+2. Rail spans to the vertex.
+3. The face net to the vertex.
+4. The insert end kind for rails meeting at a vertex.
+5. Truth checks:
+   - the edge-tangent call against its volume interval;
+   - tee-equal, equal-tube-tee and the peg calls against a fine mesh.
+
+Items 1 to 5 are the remaining BL52b work. The 16654 drum rows wait on BL7n.
