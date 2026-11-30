@@ -31,6 +31,8 @@ use crate::tables::Tables;
 pub(crate) struct BodyCells {
     adjacency: OnceLock<Adjacency>,
     boxes: OnceLock<Arc<Boxes>>,
+    /// The body's content hash (`content`, research 84 RB5).
+    content: OnceLock<u64>,
     /// What the first box read may take from the body this one was edited from; taken by
     /// that read.
     seed: Mutex<Option<Seed>>,
@@ -51,6 +53,7 @@ impl fmt::Debug for BodyCells {
         f.debug_struct("BodyCells")
             .field("adjacency", &self.adjacency.get().is_some())
             .field("boxes", &self.boxes.get().is_some())
+            .field("content", &self.content.get().is_some())
             .field("seed", &self.seed.lock().is_ok_and(|s| s.is_some()))
             .finish()
     }
@@ -88,10 +91,15 @@ impl BodyCells {
         })
     }
 
+    /// The content hash's cell.
+    pub(crate) const fn content(&self) -> &OnceLock<u64> {
+        &self.content
+    }
+
     /// Whether nothing is filled.
     #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {
-        self.adjacency.get().is_none() && self.boxes.get().is_none()
+        self.adjacency.get().is_none() && self.boxes.get().is_none() && self.content.get().is_none()
     }
 }
 

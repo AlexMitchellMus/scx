@@ -1,0 +1,378 @@
+// Written for solidcorex. Apache-2.0.
+//! The drafted wall against closed forms: an ellipse's wall against the ellipse's normal
+//! offset, a circle's against the cone (as a circle and as a rational NURBS arc), a line's
+//! against the plane; drafted prism volumes against Steiner's formula; the fold refused at
+//! the least radius of curvature; the net within its bound; the edits.
+
+use core::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
+use std::sync::Arc;
+
+use scx_curve::{Circle, Curve, Ellipse, Line};
+use scx_num::extent1d::Extent1d;
+use scx_num::fmath;
+use scx_num::frame::{Frame, Sense};
+use scx_num::math::Affine;
+use scx_num::units::{Length, Resolution};
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::{Approach, KnotVector, NurbsCurve};
+use scx_nurbs_surface::ParamAxis;
+
+use super::DraftWall;
+use crate::procedural::{Definition, Fold, NetProof, Procedural, ProceduralError};
+
+const ABOVE: [Approach; 2] = [Approach::Above; 2];
+const UP: Vec3 = Vec3::new(0.0, 0.0, 1.0);
+
+fn res() -> Resolution {
+    Resolution::new(Length::from_mm(2e-2)).unwrap()
+}
+
+fn ext(a: f64, b: f64) -> Extent1d {
+    Extent1d::new(a, b).unwrap()
+}
+
+fn ellipse(a: f64, b: f64, sense: Sense) -> Curve {
+    Curve::Ellipse(
+        Ellipse::new(Frame::WORLD, Length::from_mm(a), Length::from_mm(b), sense).unwrap(),
+    )
+}
+
+fn circle(r: f64, sense: Sense) -> Curve {
+    Curve::Circle(Circle::new(Frame::WORLD, Length::from_mm(r), sense).unwrap())
+}
+
+/// The quarter circle of radius `r` from `(r, 0)` to `(0, r)` as a rational quadratic.
+fn nurbs_quarter(r: f64) -> Curve {
+    let k = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let pts = vec![[r, 0.0, 0.0], [r, r, 0.0], [0.0, r, 0.0]];
+    let w = vec![1.0, FRAC_1_SQRT_2, 1.0];
+    Curve::Nurbs(Arc::new(NurbsCurve::new(k, pts, Some(w)).unwrap()))
+}
+
+fn wall(g: &Curve, range: Extent1d, slope: f64, h: f64) -> Result<Procedural, ProceduralError> {
+    let w = DraftWall::new(g, range, UP, slope, ext(0.0, h), res())?;
+    Procedural::new(w)
+}
+
+fn draft(s: &Procedural) -> &DraftWall {
+    match s.definition() {
+        Definition::DraftWall(w) => w,
+        _ => panic!("not a drafted wall"),
+    }
+}
+
+/// `n x m` samples of the domain's box, its corners and edges included.
+fn grid(s: &Procedural, n: u32, m: u32) -> Vec<Point2> {
+    let e = s.net().domain();
+    let (lo, hi) = (e.min(), e.max());
+    let mut out = Vec::new();
+    for i in 0..=n {
+        for j in 0..=m {
+            let u = lo.x + (hi.x - lo.x) * f64::from(i) / f64::from(n);
+            let v = lo.y + (hi.y - lo.y) * f64::from(j) / f64::from(m);
+            out.push(Point2::new(u, v));
+        }
+    }
+    out
+}
+
+/// Every net point at the samples within the bound of the definition.
+fn net_within(s: &Procedural) {
+    let round = 64.0 * f64::EPSILON * 10.0;
+    for uv in grid(s, 60, 6) {
+        let q = Point3::from_array(s.net().point(uv.to_array(), ABOVE).unwrap());
+        let gap = (q - s.point(uv)).length();
+        assert!(gap <= s.bound() + round, "{uv:?} {gap} {}", s.bound());
+    }
+}
+
+/// An ellipse's wall: the base point on the ellipse, and the section at height `v` the
+/// ellipse's normal offset by `t v` inward, the normal at `(x, y)` along `(x / a^2, y / b^2)`.
+#[test]
+fn an_ellipse_wall_is_the_ellipse_offset() {
+    let (a, b, t, h) = (4.0, 2.0, 0.3, 3.0);
+    let s = wall(&ellipse(a, b, Sense::Forward), ext(0.0, TAU), t, h).unwrap();
+    assert_eq!(draft(&s).fold(), Fold::Clear);
+    for uv in grid(&s, 97, 7) {
+        let g = s.point(Point2::new(uv.x, 0.0));
+        assert!((g.x * g.x / (a * a) + g.y * g.y / (b * b) - 1.0).abs() <= 1e-14);
+        assert_eq!(g.z, 0.0);
+        let n = Vec3::new(g.x / (a * a), g.y / (b * b), 0.0)
+            .normalized()
+            .unwrap()
+            .as_vec();
+        let want = g + UP * uv.y - n * (t * uv.y);
+        assert!((s.point(uv) - want).length() <= 1e-14 * 8.0, "{uv:?}");
+    }
+    // the same wall clockwise leans outward: its left is the outside
+    let c = wall(&ellipse(a, b, Sense::Reversed), ext(0.0, TAU), t, h).unwrap();
+    for uv in grid(&c, 31, 3) {
+        let g = c.point(Point2::new(uv.x, 0.0));
+        let n = Vec3::new(g.x / (a * a), g.y / (b * b), 0.0)
+            .normalized()
+            .unwrap()
+            .as_vec();
+        let want = g + UP * uv.y + n * (t * uv.y);
+        assert!((c.point(uv) - want).length() <= 1e-14 * 8.0, "{uv:?}");
+    }
+    assert!(matches!(s.proof(), NetProof::Certified { .. }));
+    assert!(s.bound() <= res().approx().mm());
+    net_within(&s);
+    net_within(&c);
+}
+
+/// A circle's wall is the cone `|p_xy| = r - t z`, as a circle and as a rational arc.
+#[test]
+fn a_circle_wall_is_the_cone() {
+    let (r, t, h) = (3.0, 0.4, 5.0);
+    let walls = [
+        (
+            wall(&circle(r, Sense::Forward), ext(0.0, TAU), t, h).unwrap(),
+            -t,
+        ),
+        (
+            wall(&circle(r, Sense::Reversed), ext(0.0, TAU), t, h).unwrap(),
+            t,
+        ),
+        (wall(&nurbs_quarter(r), ext(0.0, 1.0), t, h).unwrap(), -t),
+        (
+            wall(&circle(r, Sense::Forward), ext(0.0, TAU), -t, h).unwrap(),
+            t,
+        ),
+    ];
+    for (s, lean) in &walls {
+        for uv in grid(s, 41, 5) {
+            let p = s.point(uv);
+            assert!((p.z - uv.y).abs() <= 1e-15 * 8.0);
+            let rad = fmath::hypot(p.x, p.y);
+            assert!(
+                (rad - (r + lean * p.z)).abs() <= 1e-14 * 8.0,
+                "{uv:?} {rad}"
+            );
+        }
+        assert_eq!(draft(s).fold(), Fold::Clear);
+        net_within(s);
+    }
+}
+
+/// A line's wall is the plane through it leaning to its left: `y = t z`.
+#[test]
+fn a_line_wall_is_the_plane() {
+    let g = Curve::Line(Line::new(Point3::new(0.0, 0.0, 0.0), Vec3::new(2.0, 0.0, 0.0)).unwrap());
+    let s = wall(&g, ext(-1.0, 3.0), 0.7, 2.0).unwrap();
+    for uv in grid(&s, 9, 9) {
+        let p = s.point(uv);
+        assert!((p.y - 0.7 * p.z).abs() <= 1e-15);
+        assert!((p.x - 2.0 * uv.x).abs() <= 1e-15 * 8.0);
+    }
+    net_within(&s);
+}
+
+/// The wall is exactly linear in `v`: the jet's `S_v` is `k + t n`, unit `n` square to `k`,
+/// and `S_vv` is zero.
+#[test]
+fn the_jet_is_linear_in_height() {
+    let (t, h) = (0.25, 2.0);
+    let s = wall(&ellipse(3.0, 1.5, Sense::Forward), ext(0.0, TAU), t, h).unwrap();
+    for uv in grid(&s, 23, 2) {
+        let j = s.jet::<2>(uv, ABOVE);
+        let sv = j.get(0, 1).unwrap();
+        let n = (sv - UP) / t;
+        assert!((n.length() - 1.0).abs() <= 1e-14);
+        assert!(n.dot(UP).abs() <= 1e-14);
+        assert!(j.get(0, 2).unwrap().length() <= 1e-14);
+        let su = j.get(1, 0).unwrap();
+        let d = 1e-6;
+        let fd = (s.point(Point2::new(uv.x + d, uv.y)) - s.point(Point2::new(uv.x - d, uv.y)))
+            / (2.0 * d);
+        if uv.x > d && uv.x < 1.0 - d {
+            assert!((su - fd).length() <= 1e-6 * su.length().max(1.0), "{uv:?}");
+        }
+    }
+}
+
+/// The fold: an ellipse's least radius of curvature is `b^2 / a`, at its major vertices.
+/// Leaning inward the wall is refused past that height and kept below it; leaning outward a
+/// convex wall never folds.
+#[test]
+fn the_fold_is_refused_at_the_least_radius() {
+    let (a, b, t) = (4.0, 2.0, 0.5);
+    let least = b * b / a;
+    let g = ellipse(a, b, Sense::Forward);
+    let kept = wall(&g, ext(0.0, TAU), t, 0.95 * least / t).unwrap();
+    assert_eq!(draft(&kept).fold(), Fold::Clear);
+    match wall(&g, ext(0.0, TAU), t, 1.05 * least / t) {
+        Err(ProceduralError::SelfIntersecting { at, radius }) => {
+            assert!((least..=1.05 * least).contains(&radius), "{radius}");
+            // at a major vertex: u = 0 or a half turn
+            let off = at.x.min((at.x - 0.5).abs()).min((1.0 - at.x).abs());
+            assert!(off < 0.1, "{at:?}");
+        }
+        other => panic!("{other:?}"),
+    }
+    let out = wall(&g, ext(0.0, TAU), -t, 50.0).unwrap();
+    assert_eq!(draft(&out).fold(), Fold::Clear);
+    // the same through the heights below zero: `t v` is the lean
+    assert!(matches!(
+        DraftWall::new(
+            &g,
+            ext(0.0, TAU),
+            UP,
+            -t,
+            ext(-1.05 * least / t, 0.0),
+            res()
+        ),
+        Err(ProceduralError::SelfIntersecting { .. })
+    ));
+}
+
+/// The refusals of the definition's data.
+#[test]
+fn bad_data_is_refused() {
+    let g = circle(1.0, Sense::Forward);
+    let r = ext(0.0, TAU);
+    assert!(matches!(
+        DraftWall::new(&g, r, Vec3::new(0.0, 0.0, 0.0), 0.1, ext(0.0, 1.0), res()),
+        Err(ProceduralError::ZeroDirection)
+    ));
+    assert!(matches!(
+        DraftWall::new(&g, r, UP, f64::NAN, ext(0.0, 1.0), res()),
+        Err(ProceduralError::NotFinite)
+    ));
+    // a line along the direction has no left
+    let l = Curve::Line(Line::new(Point3::new(0.0, 0.0, 0.0), UP).unwrap());
+    assert!(matches!(
+        DraftWall::new(&l, ext(0.0, 1.0), UP, 0.1, ext(0.0, 1.0), res()),
+        Err(ProceduralError::NoNormal { .. })
+    ));
+}
+
+/// Reversal and an affine map move every point exactly as the definition's; the net is the
+/// original's mapped.
+#[test]
+fn reversal_and_transform_map_every_point() {
+    let s = wall(&ellipse(4.0, 2.5, Sense::Forward), ext(0.0, TAU), 0.3, 2.0).unwrap();
+    let (r, _) = s.reversed(ParamAxis::U);
+    let (rv, _) = s.reversed(ParamAxis::V);
+    let a = Affine::from_axes(
+        Vec3::new(0.0, 2.0, 0.0),
+        Vec3::new(-2.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, -2.0),
+        Point3::new(1.0, -3.0, 7.0),
+    );
+    let (tr, _) = s.transformed(&a).unwrap();
+    let tol = 1e-13;
+    for uv in grid(&s, 31, 5) {
+        let q = s.point(uv);
+        assert!(
+            (r.point(Point2::new(-uv.x, uv.y)) - q).length() <= tol,
+            "{uv:?}"
+        );
+        assert!(
+            (rv.point(Point2::new(uv.x, -uv.y)) - q).length() <= tol,
+            "{uv:?}"
+        );
+        assert!((tr.point(uv) - a.apply(q)).length() <= 4.0 * tol, "{uv:?}");
+    }
+    for e in [&r, &rv, &tr] {
+        net_within(e);
+    }
+}
+
+/// Gauss-Legendre nodes and weights on `[-1, 1]`, by Newton on the Legendre polynomial.
+fn gauss(n: usize) -> Vec<(f64, f64)> {
+    (0..n)
+        .map(|i| {
+            let mut x = fmath::cos(PI * (i as f64 + 0.75) / (n as f64 + 0.5));
+            let mut dp = 0.0;
+            for _ in 0..100 {
+                let (mut p0, mut p1) = (1.0, x);
+                for k in 2..=n {
+                    let kf = k as f64;
+                    (p0, p1) = (p1, ((2.0 * kf - 1.0) * x * p1 - (kf - 1.0) * p0) / kf);
+                }
+                dp = n as f64 * (x * p1 - p0) / (x * x - 1.0);
+                let dx = p1 / dp;
+                x -= dx;
+                if dx.abs() < 1e-16 {
+                    break;
+                }
+            }
+            (x, 2.0 / ((1.0 - x * x) * dp * dp))
+        })
+        .collect()
+}
+
+/// The section's area at height `z`, `1/2 oint (x y_u - y x_u) du`, each quarter arc by
+/// Gauss-Legendre.
+fn section_area(s: &Procedural, z: f64, nodes: &[(f64, f64)]) -> f64 {
+    let mut area = 0.0;
+    for q in 0..4_u8 {
+        let (lo, hi) = (f64::from(q) / 4.0, f64::from(q + 1) / 4.0);
+        for &(x, w) in nodes {
+            let u = lo + (hi - lo) * (x + 1.0) / 2.0;
+            let j = s.jet::<1>(Point2::new(u, z), ABOVE);
+            let (p, su) = (j.get(0, 0).unwrap(), j.get(1, 0).unwrap());
+            area += w * (hi - lo) / 2.0 * 0.5 * (p.x * su.y - p.y * su.x);
+        }
+    }
+    area
+}
+
+/// The ellipse's perimeter `4 a E(e)` by the arithmetic-geometric mean.
+fn ellipse_perimeter(a: f64, b: f64) -> f64 {
+    let (mut x, mut y) = (1.0, b / a);
+    let mut c = (1.0 - y * y).sqrt();
+    let (mut sum, mut p) = (0.5 * c * c, 1.0);
+    // quadratic convergence: past a dozen steps `c` is below rounding
+    for _ in 0..16 {
+        (x, y, c) = ((x + y) / 2.0, (x * y).sqrt(), (x - y) / 2.0);
+        p *= 2.0;
+        sum += 0.5 * p * c * c;
+    }
+    4.0 * a * PI / (2.0 * x) * (1.0 - sum)
+}
+
+/// A drafted prism's volume: a convex section offset inward by `d` has area
+/// `A - L d + pi d^2` (Steiner), so over the heights `[0, h]` the volume is
+/// `A h - L t h^2 / 2 + pi t^2 h^3 / 3`; the section areas integrated from the wall
+/// (exactly quadratic in `z`, so two Gauss points in `z` are exact).
+#[test]
+fn drafted_prism_volumes_are_steiners() {
+    let nodes = gauss(24);
+    let two = gauss(2);
+    for (a, b, t, h) in [
+        (4.0, 2.0, 0.5, 1.8),
+        (3.0, 3.0, 0.2, 4.0),
+        (5.0, 1.0, -0.3, 2.0),
+    ] {
+        let s = wall(&ellipse(a, b, Sense::Forward), ext(0.0, TAU), t, h).unwrap();
+        let vol: f64 = two
+            .iter()
+            .map(|&(x, w)| w * h / 2.0 * section_area(&s, h * (x + 1.0) / 2.0, &nodes))
+            .sum();
+        let (area, len) = (PI * a * b, ellipse_perimeter(a, b));
+        let want = area * h - len * t * h * h / 2.0 + PI * t * t * h * h * h / 3.0;
+        assert!(
+            (vol - want).abs() <= 1e-11 * want,
+            "{a} {b} {t} {h}: {vol} {want}"
+        );
+    }
+}
+
+/// Extending continues the generator and widens the heights, the fold check run again.
+#[test]
+fn extension_widens_the_heights() {
+    let s = wall(&nurbs_quarter(3.0), ext(0.0, 1.0), 0.4, 2.0).unwrap();
+    let to = scx_num::extent2d::Extent2d::from_bounds(0.0, -1.0, 1.0, 3.0).unwrap();
+    let (e, _) = s.extended(to).unwrap().unwrap();
+    assert_eq!(draft(&e).heights(), ext(-1.0, 3.0));
+    for uv in grid(&e, 11, 4) {
+        let p = e.point(uv);
+        assert!((fmath::hypot(p.x, p.y) - (3.0 - 0.4 * p.z)).abs() <= 1e-13);
+    }
+    // a lean past the radius is refused when the heights grow into it
+    let far = scx_num::extent2d::Extent2d::from_bounds(0.0, 0.0, 1.0, 8.0).unwrap();
+    assert!(s.extended(far).is_err());
+}

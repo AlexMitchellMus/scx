@@ -180,7 +180,7 @@ fn replaced(
 
 /// The result's plane faces have loops that do not cross, and no two faces of the body pass
 /// through each other.
-fn gate(body: &Brep, cx: &mut Cx<'_>) -> Result<(), OffsetError> {
+pub(crate) fn gate(body: &Brep, cx: &mut Cx<'_>) -> Result<(), OffsetError> {
     let changes =
         |faces: Vec<FaceId>| OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { faces });
     for face in body.faces() {
