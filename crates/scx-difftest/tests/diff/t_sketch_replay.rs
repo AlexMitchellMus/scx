@@ -462,7 +462,7 @@ fn scx_solve(b: &Built, start: &[f64], least: bool, stop: &Stop) -> Got {
             "degenerate at the start: constraint {} ({cause})",
             b.owner[constraint.index()]
         )),
-        Err(e) => Got::Refused(format!("{}", short(&e))),
+        Err(e) => Got::Refused(short(&e)),
     }
 }
 
