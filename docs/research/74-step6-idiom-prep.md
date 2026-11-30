@@ -14262,3 +14262,175 @@ difftest's pin comparisons), so no difftest group; the corpus probe above replac
 1. Spindle torus (`major < minor`) and `select_outer` false: need a surface kind that is not a ring or
    horn `Torus`; wait as before.
 2. A near-horn within the accuracy is not read as a horn.
+
+## 107. AC1 as built (11-30)
+
+Task AC1 (69 B6): the CAD acid tests (https://github.com/theironchef/cad-acid-tests, commit 240eec6d, Apache-2.0 per the owner's ruling of 11-30) as `scx-bench` recipes. No library source changed.
+
+**Built.** `crates/scx-bench/benches/common/acid_cases.rs` holds the 11 tests' 72 stages, re-built from the prose and dimensions of the repository's `TESTS.md`, with their checks: body count, validity (`relations::measure`: scx_check plus the contract), probe points inside or outside (a point counts as inside only in a solid region), and the volume where the test states one (exact to 1e-5 relative, a change from the previous stage, or a window). `crates/scx-bench/examples/acid.rs` runs them stage by stage with a 300 s watchdog `Stop` and scores each test as the site does: the stages passed before the first failure. `--pin-input DIR` writes the input of the repository's own solidcore harness (probes, acid-2's outline, acid-9's edge picks); `--pin-score DIR` grades that harness's output lines with the same checks. Assembly stages scx has no operation for (acid-11 s4-s6: gear, driven motion, interference) fail as the named refusal `lacks:assembly-*`, never a skip.
+
+**Truths.** Our own closed forms or exact quadratures: the half torus (π²·R·r²), the tricylinder (3πr²L − 16r³ + 8(2−√2)r³), the lens and cap volumes, the needle frustum, the drafted cone with its holes (Gauss-Legendre of the cubic section area, less the circle overlaps), the twisted loft (its section area is quadratic in z, so 16-node Gauss is exact) and its sphere intersection (polygon-disc area), acid-2's periodic C2 chord-length spline (its area by Green's theorem, exact for the degree-5 integrand). `expected/values.py` was read as the cross-check only; no pin number is an expectation. Truth tests: `spline_joins_smoothly`, `quadratures_exact`, `tower_edge_points`, `suite_shape`.
+
+**Scores** (stages passed before the first failure; pin = the repository's harness built against our pin rev, its lines graded by our checks; site = the site's published solidcore column at 70b183bf6, stage-faithful run):
+
+| test | scx | pin | site | scx first failure |
+|---|---|---|---|---|
+| acid-1 Seamstress | 2/8 | 8/8 | 4/8 | s3 notch: boolean `Unsupported:SsiPair` torus × cylinder uncertified |
+| acid-2 Spline bracelet | 1/8 | 3/8 | 3/8 | s2 round on the spline top: check undecided (88 procedural edge/face pairs), probes refused `Unsupported:Nurbs` |
+| acid-3 Hollow clockwork | 2/7 | 5/7 | 5/7 | s3 thread cut (screw sweep): boolean `Unsupported:Nurbs:Operand:Face` (after the merge of main; `Defect:Classify:Operand` before) |
+| acid-4 Crossfire | 2/6 | 3/6 | 3/6 | s3 y holes through the tricylinder bore: boolean `Unsupported:Nurbs:Operand:Edge` |
+| acid-5 Corner cascade | 2/6 | 3/6 | 3/6 | s3 top-loop round after the vertical rounds: blend `Finish:Geometry:UseEndOffVertex` |
+| acid-6 Needle and planet | 6/6 | 6/6 | 6/6 | - |
+| acid-7 Volcano | 2/6 | 3/6 | 2/6 | s3 draft of the cone face: `Unsupported:Draft:NoClosedForm` |
+| acid-8 Lattice drum | 2/7 | 7/7 | 4/7 | s3 timeout in measuring: `scx_check::check` on the drum (AC10); past it, s5 shell refuses `WallTooThin` |
+| acid-9 Twisted tower | 1/6 | 6/6 | 3/6 | s2 bore through the ruled loft: boolean `Unsupported:Nurbs:Operand:Edge` |
+| acid-10 Near misses | 1/6 | 2/6 | 2/6 | s2 cylinder tangent-near the box top (1e-5 gap): boolean `Defect:Classify:Operand` |
+| acid-11 Orrery | 1/6 | 3/6 | 3/6 | s2 the ring (acid-1 s3) inherits acid-1's notch refusal; s4-s6 `lacks:assembly-*` |
+| total | 22/72 | 49/72 | 38/72 | |
+
+The pin's first failures: acid-2 s4 draft of a spline face; acid-3 s6 shell (offset edge closes to nothing); acid-4 s4 kernel check fails, 3 bodies not 2; acid-5 s4 chamfer 0.00002 below eight times tolerance; acid-7 s4 the harness's edge pick is ambiguous; acid-10 s3 union deletes a face; acid-11 s4 not run (gear). The pin rev is newer than the site's 70b183bf6, which is why acid-1, -8 and -9 pass there in full.
+
+No wrong body was found: every scx failure is a named refusal or an undecided check. One harness bug was found and fixed before the scores above: a probe in the void of a closed shell counted as inside (acid-6 s4); probes now need a solid region.
+
+**The acid-8 slow-down (AC10).** Measuring now runs under the same 300 s watchdog as the build, on its own thread, and a stage past it is reported as `timeout in measuring: <call>`. The drum (a cylinder R50 x 120 less radial holes R3, 24 per ring) is built fast (s2 1.1 s, s3 9.4 s) but checked slowly: on s2 (one ring of 24 holes), `scx_check::check(Scope::Import)` takes 89 s and `scx_check::contract(Contacts::Radial)` 28 s, both returning valid; on s3 (five rings, 120 holes) the check passes 300 s. The first run scored s2 and s3 in 1.06 s and 9.75 s with the same recipes; three later runs did not reproduce that, and the cause of the difference is not found (main between the base and the merge changed scx-check only in c2569bf5, the radial contract). The time is in the checker, not the grader: proposed row AC10.
+
+**Decisions** (proposed coordinator rulings).
+1. Recipes re-built from TESTS.md, not translated from the harness. For: the test is the prose; the harness is one reading of it. Against: two readings can differ on picks (edge points, faces). Adversarial check: the picks follow the harness's points where TESTS.md names no point, and the pin column runs the harness itself, so a disagreement shows up as a column difference, not a silent one.
+2. Splits as a Boolean pair with a large half-space block; mirror and pattern as transform plus union. For: these are what scx has; the check is on the resulting solids. Against: a split op would be one call. Check: the volume deltas (0) and body counts guard the pair.
+3. acid-7's draft angle is 18° less the cone's own taper, because scx's cone draft adds to the existing taper (the same reading as the harness). Against: a reader of TESTS.md may expect 18° from vertical; the volume truth uses R(z) = 100 − z·tan18°, so the shape is fixed either way.
+
+**Work.** New code only (a bench example); nothing added to existing paths. Run cost: acid-6 147 s (the R500 sphere and 0.06 mm shell), acid-5 47 s, acid-2 18 s, the rest under 11 s each; the pin harness ran all 11 in about 6 min.
+
+**Checks.** fmt clean; `cargo clippy -p scx-bench --all-targets -- -D warnings` clean; `cargo nextest run -p scx-bench --example acid`: 4 passed; `cargo run -q -p xtask -- lint`: passed.
+
+**Open.** The fix rows AC2-AC9 (below, proposed). Stages past each first failure are not exercised: a fix shows the next one. The site's ±0.5% spline tolerance applies only at acid-2 s1, as values.py has it.
+
+Proposed rows: AC2 torus × cylinder SSI certification (acid-1 s3, acid-11 s2); AC3 check and classification on rounds of NURBS (procedural) faces (acid-2 s2); AC4 Boolean classify defect on screw-sweep operands (acid-3 s3) and on near-tangent cylinder × plane (acid-10 s2); AC5 Boolean with NURBS operand edges from cylinder × cylinder intersections and lofts (acid-4 s3, acid-9 s2); AC6 blend end at a rounded vertex (`UseEndOffVertex`, acid-5 s3); AC7 draft of a cone face with holes (`NoClosedForm`, acid-7 s3); AC8 shell of a body whose walls holes pierce (`WallTooThin` at 2 mm, acid-8 s5); AC9 assembly operations (gear, motion, interference; acid-11 s4-s6), deferred to a layer that owns assemblies; AC10 `scx_check::check` (Scope::Import) 89 s and `contract` (Radial) 28 s on acid-8 s2 (cylinder R50 h120 at the origin less 24 cylinders R3 h20 from (50cos a, 50sin a, 20) along the inward radius, a = 15k degrees), over 300 s on s3 (rings at z = 20..100): find the loop that grows with the hole count and bound or charge it.
+
+## 106. MR1q as built (11-30)
+
+Row MR1q (§85, §89): the brep-bench variants (`bbench --variants`, recipes rebuilt under a
+map and graded against truth times `s³` and `s²` at 1e-6) found 4 wrong `far` bodies and 7
+wrong `x0.3` bodies on 80c08b6c. Each was traced; three causes, two fixed in the kernel, one
+in the bench's grade, and one class left for a ruling.
+
+**Causes.**
+1. `tangent/thin-lens` far (an empty body; in place it refuses `thinner_than_resolution`).
+   The CO8 guard (`guard::lost_sliver`) read the feet's offset `s` as rounding when
+   `|s| <= 1e-12 × max|coord|`. A million out that floor is 1.7e-6, above the lens's 1e-6:
+   the sliver was dismissed and the intersection came back empty. A zero relative to the
+   distance from the origin is frame-dependent (the MR1f family). Fix: the floor is now
+   `1e-12 × the faces' own size + 16 ε × max|coord|`, the feet's rounding at the
+   coordinates they are written in. Far out the lens refuses by name, as in place.
+2. `small-cube-raised-a-hundredth-cut` and `small-cylinder-raised-a-hundredth-cut` at x0.3
+   (empty bodies). The raised copy's bottom stands 4.5e-6 over the cube's, inside the
+   1e-5 resolution, so stage 4 reads the faces coincident; the cut keeps only the slab
+   between them, which the selection drops. The guard asked only touches and tangent
+   sections. Fix: each coincident pair is also asked, at the vertex centroid of its first
+   overlap piece on `a`'s surface (`faceface::centroid`, now `pub(crate)`). Both refuse
+   `thinner_than_resolution`; exactly coincident faces (`s` = 0) still give the empty answer.
+3. Far tiny parts: `pole-cap-a-ten-thousandth-high`, `small-cube-raised-a-hundredth-cut`
+   and `small-cylinder-slid-a-fiftieth-cut` far (dV 1.4e-6 to 3.3e-6). The bodies are
+   right: the cube cut moved back to the origin measures within 1.5e-7. The map writes
+   every point a million out, rounding it by up to `4 ε × 1.7e6` ≈ 1.5e-9; on a slab
+   1.5e-5 thick that moves the *input's own* volume by up to 1e-4 relative, above the
+   1e-6 grade. Fix in the bench, not the kernel: the volume grade of a variant adds the
+   map's rounding bound, `4 ε × max|coord of the result's box| × area` (as
+   `scx_testkit::relations::Map::rounding`); the area grade is unchanged.
+4. Within the resolution (ruled MR1w, below): `small-cube` / `small-cylinder-raised-a-hundredth-common` and
+   `-united`, and `boxes-a-hair-apart-united`, at x0.3 (dV 1e-2 on the small parts,
+   2.6e-6 on the boxes). At 0.3 scale the hair gap (4.5e-6, 1.5e-5 × 0.3) is inside the
+   default resolution, so the inputs *are* coincident at that resolution, and the sliver
+   joins solid on one side: CO8 ruled that within the resolution of the result, kept. The
+   bodies differ from truth by the gap times the face (common: `s³` against `s²(s − t)`),
+   that is by less than the zone times the area. These are not kernel bugs; the bench's
+   1e-6 grade does not know the resolution.
+
+**MR1w, ruled 11-30 (coordinator), for review.** CO8 stands: a sliver within the
+resolution joined to solid is kept, and no operation refuses it. bbench grades such a
+variant apart, `within`: off the 1e-6 grade, but its volume within the zone times the
+faces' area (the larger of truth's and the result's, times `s²`) of truth, plus the input
+rounding. The summary line counts it on its
+own (`built / refused / within / wrong`), neither correct nor wrong, and it is still listed
+as a variant finding, so nothing is hidden. A real error that small would land there too;
+it stays visible in the findings.
+
+**Decisions.**
+- Guard floor relative to the faces' size plus coordinate roundings. For: a sliver's
+  thickness is a length in the model, so its zero must not grow with the distance from the
+  origin; 16 ε × |coord| bounds two feet each computed in a few roundings at that
+  magnitude (Higham, *Accuracy and Stability*, ch. 2, model `fl(x op y) = (x op y)(1+δ)`),
+  and the size term keeps the old floor for parts near the origin. Against: a feet offset
+  of genuine rounding larger than 16 ulp (a badly conditioned foot) would now refuse a
+  build that passed. Adversarial check: the normal groups did not change (below), and the
+  difftest is unchanged; a far lens 9.95e-7 thick is still 6e2 times the new floor.
+- Coincident pairs asked at the overlap's vertex centroid. For: the slab is lost wherever
+  the patch is, and one point reads the cells, which are the same across the patch;
+  stage 4 already holds the patch. Against: a non-convex first overlap piece can put its
+  centroid outside the piece; the point still lies on `a`'s surface and the feet are taken
+  on both faces, so a wrong point gives a farther foot, not a missed sliver of the cells.
+  Adversarial check: `a + copy` and `a − copy` (exactly coincident) still build
+  (`empty_answers_stay_answers`).
+- Bench grade with the input's rounding. For: a variant is the same model in other
+  coordinates, and the map cannot write it more exactly than `4 ε` of its coordinates; the
+  kernel cannot be graded below the input's own error. Against: the slack grows with the
+  distance, so far out a small real error could hide; it is at most 1e-4 relative on the
+  thinnest far part and nil near the origin. Adversarial check: the slack decided only the
+  three far tiny parts; every other far variant was already inside 1e-6.
+- Tried and dropped: building a scaled variant in a document whose resolution is scaled by
+  `s` (a change of units). It turned the 5 x0.3 cases of cause 4 to built, but made the
+  same 5 wrong at x3 (resolution 3e-5 against a 4.5e-5 gap gave the same merges and other
+  refusals), because tolerances elsewhere do not all scale with the document. Not kept.
+
+**Counts** (`bbench --no-pin --variants`, release; built/refused/wrong):
+
+| variant | before (80c08b6c) | after |
+|---|---|---|
+| far | 49/18/4 | 52/19/0 |
+| x0.3 | 50/14/7 | 50/16/5 |
+| x3 | 65/6/0 | 65/6/0 |
+
+After the MR1w grade and the merge of main 51a1f9f4, Boolean groups only (`bbench --no-pin
+--variants boolean tangent`; built/refused/within/wrong): far 41/16/0/0, x0.3 39/13/4/1,
+x3 51/6/0/0, turned and mirrored 46/11/0/0. The 4 within are the small cube and cylinder
+common and united. The 1 wrong was `boxes-a-hair-apart-united` x0.3 (dV 2.6e-6), whose
+untransformed case refuses `near_without_boundary`.
+
+**MR1w extended, ruled 11-30 (coordinator), for review.** Within applies whatever the
+untransformed case did, by the same bound against the case's truth. For: a body within the
+resolution of truth is correct to the resolution, whatever the base did. Against: the base
+refusing while the variant builds is inconsistent, so such a variant stays a finding with
+the base's refusal named. Rerun (boolean, tangent): far 41/16/0/0, x0.3 39/13/5/0, x3
+51/6/0/0, turned and mirrored 46/11/0/0. The boxes case meets the bound (dV 2.6e-6
+relative of its volume is far under the zone times its area) and is listed as `within ...
+(untransformed: refused near_without_boundary)`.
+| turned | 57/14/0 | 57/14/0 |
+| mirrored | 57/14/0 | 57/14/0 |
+
+All normal groups unchanged (boolean 20/0/0, tangent 31/6/0, edit 27/22/1, loft 1/3/3,
+offset 42/18/2; the rest as before).
+
+**Added work** (throwaway counters, not committed): over the whole bench
+(`bbench --no-pin`, 596 cases) the guard now asks 113 coincident pairs; each is one
+centroid, one surface point and the cell reads, and only 1 went on to take feet (two foot
+points). With `--variants`, 306 asked, 9 with feet. Touches and tangent sections are as
+before. Bench wall time 409 s (no variants) and 492 s (variants), within run-to-run noise of
+the seed; the cell reads are a few label lookups per pair.
+
+**Tests** (`crates/scx-boolean/tests/thin_lens.rs`): `a_lens_a_million_out_is_refused_as_in_place`
+(far lens refuses; far union within 1e-6 of the closed form);
+`a_cube_less_itself_raised_within_the_resolution_is_refused` (cut refuses; common and union
+within zone × area of the truth; at resolution 3e-6 the slab builds `s²t`, area
+`2s² + 4st`, to 1e-9; zero gap gives the empty answer).
+
+**Sources.** CO8 ruling and §89 (the guard); Higham, *Accuracy and Stability of Numerical
+Algorithms* (2nd ed.), ch. 2 (rounding model, for the floor); Sterbenz's lemma (exact
+difference of close floats, why the feet's offset carries only their own rounding); the
+pin's guard has no such check (pin reference only for the lens case).
+
+**Open.**
+- Far mass precision: integrating about the body's centre rather than the origin would
+  shrink the far slack (§83.7). Row MR1x, open (not built).
+- Other variant findings, all refusals (not wrong), outside this row: viviani `ssi_pair`
+  (all maps), tangent-tee `ssi_pair` (turned, mirrored, far), torus-slab far (MR1p),
+  cube-turned-a-hair far `loose_span` (MR1o), small-cylinder-raised far `build`.

@@ -849,6 +849,7 @@ dependencies = [
  "scx-sheetmetal",
  "scx-sketch",
  "scx-ssi",
+ "scx-step",
  "scx-surface",
  "scx-taper",
  "scx-tess",
