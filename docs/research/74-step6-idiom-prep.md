@@ -1015,6 +1015,7 @@ crate, Q2).
 | MR1k | make | a transform refuses a horn torus as SelfIntersecting (74 §80.5) | MR1 | — | Sonnet |
 | MR1l | record | `scx-record` writes a horn torus (equal radii) its reader refuses, so a horn-torus body does not round-trip; read it as `Torus::horn` (74 §84) | MR1k | — | Sonnet |
 | MR1m | testkit | `wide_fillets_corpus_transformed` on main: 20 stale MR1h KNOWN entries (now held) and 2 broken `2903-original-rim-*#0 far`; prune the stale entries, root-cause the far pair (74 §84) | MR1 | — | Sonnet |
+| MR1n | check | `2903-original-rim-*#0 far`: the fillet result moved far out leaves 4 faces undecided (`RadialOrder { edge 6, t in [4.8685e-4, 4.8733e-4], Exhausted }`) where the result in place is decided; the radial-order test should be frame-invariant (pairs with MR1i) (74 §86) | MR1m | — | Opus |
 
 ### 8.1 Graph and critical path
 
