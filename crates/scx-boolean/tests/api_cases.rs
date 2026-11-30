@@ -629,8 +629,9 @@ fn lying_cone(big: f64, small: f64, h: f64, turn: f64) -> Brep {
 }
 
 /// A cone or frustum lying on a box's top face along a generator: the box less the cone is the
-/// box, the cone less the box is the cone, and the union is both, for seams on and off the
-/// touching line.
+/// box, the cone less the box is the cone, and the union is both, two solids meeting along
+/// the line (an edge of four fins, the top face slit along it: `BO31b`), for seams on and off
+/// the touching line.
 fn a_cone_lying_on_a_face_along_a_generator_touches_it_along_that_line_cases(strict: bool) {
     let mut log = Log::default();
     for (big, small, h, turn) in [
@@ -652,19 +653,19 @@ fn a_cone_lying_on_a_face_along_a_generator_touches_it_along_that_line_cases(str
         ] {
             if let Some(out) = log.ans(&format!("{label} {name}"), a, b, op) {
                 holds(&out, want, 1e-8, 0.0, &format!("{label} {name}"));
+                let solids = out.regions().filter(|r| r.is_solid()).count();
+                assert_eq!(
+                    solids,
+                    if op == BooleanOp::Union { 2 } else { 1 },
+                    "{label} {name}"
+                );
             }
         }
     }
-    log.expect(&CONE_REFUSED, strict);
+    // Before BO31b three unions were refused as non-manifold (both seams on the line, and
+    // one placement off it): all are answered now.
+    log.expect(&[], strict);
 }
-
-/// The unions refused today as non-manifold (the two solids share only the touching line):
-/// both seams on the line, and one placement off it. The other unions are answered.
-const CONE_REFUSED: [&str; 3] = [
-    "R 2 r 0 turn 61 union Union: non_manifold",
-    "R 3 r 0 turn 0 union Union: non_manifold",
-    "R 4 r 2 turn 0 union Union: non_manifold",
-];
 
 #[test]
 fn a_cone_lying_on_a_face_along_a_generator_touches_it_along_that_line() {
