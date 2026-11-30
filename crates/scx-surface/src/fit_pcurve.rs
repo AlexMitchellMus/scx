@@ -61,6 +61,7 @@ use scx_nurbs::{Approach, NurbsCurve};
 
 use crate::common::Axes;
 use crate::gap::{Aim, Bracket, GapError, Short, curve_surface_gap, pcurve_edge_gap};
+use crate::nurbs_invert::{Patch, invert_in, local_foot, patches};
 use crate::pcurve::{DENSE, PcurveError, axis_crossing, coord, in_window, pcurve_of, step};
 use crate::{Surface, SurfaceError};
 
@@ -451,6 +452,11 @@ const SEEN_OFF: u32 = 64;
 /// certified gap is asked at once ([`off_surface`]). Proving a long curve on the surface
 /// costs about as much as a fit's last round, so a curve seen on it is proved only if its
 /// search ends short.
+///
+/// On a NURBS face each point after the first is first tried by Newton from the last one's
+/// foot ([`local_foot`]): a point of the face within `within` answers "not off" for the
+/// nearest one too, so only a point it does not settle runs the global search (the face's
+/// patches cut once).
 fn seen_off(
     curve: &Curve,
     surface: &Surface,
@@ -459,13 +465,45 @@ fn seen_off(
     budget: &mut Budget,
     stop: &Stop,
 ) -> bool {
+    let mut cut: Option<Vec<Patch>> = None;
+    let mut last: Option<Point2> = None;
     for i in 0..=SEEN_OFF {
         let s = f64::from(i) / f64::from(SEEN_OFF);
         let p = curve.point(over.min() * (1.0 - s) + over.max() * s);
-        let Ok(foot) = surface.invert(p, None, None, budget, stop) else {
+        let foot = match (surface, last) {
+            (Surface::Nurbs(n), Some(start)) => match local_foot(n, p, start, budget, stop) {
+                Err(_) => return true,
+                Ok(Some((uv, d))) if d <= within => {
+                    last = Some(uv);
+                    continue;
+                }
+                Ok(_) => invert_in(
+                    n,
+                    cut.get_or_insert_with(|| patches(n)),
+                    p,
+                    None,
+                    None,
+                    budget,
+                    stop,
+                ),
+            },
+            (Surface::Nurbs(n), None) => invert_in(
+                n,
+                cut.get_or_insert_with(|| patches(n)),
+                p,
+                None,
+                None,
+                budget,
+                stop,
+            ),
+            _ => surface.invert(p, None, None, budget, stop),
+        };
+        let Ok(foot) = foot else {
             return true;
         };
-        if (surface.point(foot.into_foot().at) - p).length() > within {
+        let at = foot.into_foot().at;
+        last = Some(at);
+        if (surface.point(at) - p).length() > within {
             return true;
         }
     }
@@ -682,7 +720,13 @@ const JUMP: f64 = 0.125;
 const DEGENERATE: f64 = 1e-9;
 
 /// The uv a fit follows on a NURBS face: the nearest point of the surface to the curve at
-/// each sample ([`Surface::invert`]), warm-started from the walk's uv at that parameter.
+/// each sample, from the walk's uv at that parameter. As the span certificate's rail does
+/// (`certificate::span`), Newton from that warm start ([`local_foot`]) is taken where it
+/// lands within `tol` of the curve's point (a point of the face on the curve, to the
+/// resolution); only elsewhere, and at the walk's first sample (no warm start), is the
+/// global search over the face's Bezier patches run ([`invert_in`]), its patches cut once
+/// per source. The uv only seeds the fit: the fit's pcurve is certified against the edge
+/// span by span ([`EdgeGap`]), whatever uv seeded it.
 ///
 /// The inverse is a search that can run out or be stopped, while a fit's sample cannot
 /// fail: the inversions charge a budget of their own (the caller's remaining at the start),
@@ -698,6 +742,10 @@ struct InverseSource<'a> {
     breaks: Vec<f64>,
     /// The dense walk, every step under [`JUMP`].
     walk: Vec<(f64, Point2)>,
+    /// The distance within which a warm-started Newton foot is taken.
+    tol: f64,
+    /// The face's Bezier patches, cut on the first global search.
+    patches: std::sync::OnceLock<Vec<Patch>>,
     budget: Mutex<Budget>,
     stop: &'a Stop,
     fault: Mutex<Option<PcurveFitError>>,
@@ -734,6 +782,8 @@ impl<'a> InverseSource<'a> {
             over,
             breaks,
             walk: Vec::new(),
+            tol,
+            patches: std::sync::OnceLock::new(),
             budget: Mutex::new(Budget::new(budget.remaining())),
             stop,
             fault: Mutex::new(None),
@@ -754,10 +804,23 @@ impl<'a> InverseSource<'a> {
         if !(q.x.is_finite() && q.y.is_finite() && q.z.is_finite()) {
             return Err(PcurveFitError::NotFinite { at: t });
         }
-        let inv = self
-            .surface
-            .invert(q, near, None, &mut lock(&self.budget), self.stop)?;
-        let uv = inv.into_foot().at;
+        let Surface::Nurbs(n) = self.surface else {
+            return Err(PcurveFitError::ProceduralFace);
+        };
+        let budget = &mut lock(&self.budget);
+        let local = match near {
+            Some(start) => local_foot(n, q, start, budget, self.stop)?,
+            None => None,
+        };
+        let uv = match local {
+            Some((uv, d)) if d <= self.tol => uv,
+            _ => {
+                let patches = self.patches.get_or_init(|| patches(n));
+                invert_in(n, patches, q, near, None, budget, self.stop)?
+                    .into_foot()
+                    .at
+            }
+        };
         if !(uv.x.is_finite() && uv.y.is_finite()) {
             return Err(PcurveFitError::NotFinite { at: t });
         }

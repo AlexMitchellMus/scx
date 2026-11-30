@@ -7,8 +7,9 @@
 //! again with a heal. Outcomes are counted by cause; the time of each side is summed over the
 //! records both open exactly (the pin's `to_kernel` trusted, which runs no healer).
 //!
-//! Run: `cargo run --release -p scx-difftest --example open_count [name part]`. Deterministic
-//! counts.
+//! Run: `cargo run --release -p scx-difftest --example open_count [name part] [--records]`.
+//! Deterministic counts. `--records` also prints one line per record: its name, outcome, open
+//! time, work charged and the opened body's content hash, for comparing two builds.
 
 // A timing example: the clock is what it reads.
 #![allow(clippy::disallowed_types, clippy::disallowed_methods)]
@@ -133,8 +134,10 @@ fn key(r: &Result<Opened, OpenError>) -> String {
 }
 
 fn main() {
-    // An argument keeps only the records whose name holds it.
-    let only = std::env::args().nth(1);
+    // An argument keeps only the records whose name holds it; `--records` prints each record.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let lines = args.iter().any(|a| a == "--records");
+    let only = args.into_iter().find(|a| a != "--records");
     let mut records = corpus();
     if let Some(only) = &only {
         records.retain(|(name, _)| name.contains(only.as_str()));
@@ -171,6 +174,16 @@ fn main() {
         if dt > Duration::from_secs(2) {
             eprintln!("slow {dt:?} {name}");
         }
+        if lines {
+            let (w, h) = exact
+                .as_ref()
+                .map_or((0, 0), |o| (o.report.work, o.body.content_hash()));
+            println!(
+                "record {name} {} {:.3}ms work {w} hash {h:016x}",
+                key(&exact).replace(' ', "_"),
+                dt.as_secs_f64() * 1e3
+            );
+        }
         let k = if let Ok(o) = &exact {
             work += o.report.work;
             let pin_rec: Option<Record> = serde_json::from_value(j.clone()).ok();
@@ -191,6 +204,13 @@ fn main() {
             };
             if let Ok(o) = &healed {
                 raised += o.report.raised.len();
+            }
+            if lines {
+                let h = healed.as_ref().map_or(0, |o| o.body.content_hash());
+                println!(
+                    "record {name} heal {} hash {h:016x}",
+                    key(&healed).replace(' ', "_")
+                );
             }
             format!("exact {} | heal {}", key(&exact), key(&healed))
         };
