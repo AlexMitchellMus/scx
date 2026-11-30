@@ -1346,8 +1346,8 @@ fn a_drill_grazing_the_seam_vertex_of_a_cut_balls_rim_cuts_it() {
     log.expect(&[], false);
 }
 
-/// The lower rim of the sphere of radius 10 clipped at z = base_z has radius sqrt(100 - z^2). A
-/// bore of radius rim + offset from z = base_z up to z = 0 opens to the exterior even when its
+/// The lower rim of the sphere of radius 10 clipped at z = `base_z` has radius sqrt(100 - z^2). A
+/// bore of radius rim + offset from z = `base_z` up to z = 0 opens to the exterior even when its
 /// rim is only one tolerance inside: the volume alone cannot tell the opening from a sealed
 /// cylindrical void, so one shell is asserted (a void would be a second). Beyond the rim the
 /// tool includes a thin slice outside the sphere.
