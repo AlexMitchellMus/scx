@@ -1135,6 +1135,7 @@ gap heal.
 | OF11 | offset | A half ball with its flat on x=0, shelled either way, refused `Local.Unsupported.Replace.Collapsed`; the same on z=0 builds (PR2) | PR2 | — | Opus |
 | OF12 | offset | Argument rulings for hostile offsets: a zero distance (scx builds the no-op body, the pin says Argument) and a 2e6 mm offset (scx builds, the pin caps it); decide and record, no wrong geometry either way (PR2) | PR2 | — | Sonnet |
 | OF13 | offset | Shell thin bosses that are not cylinders (prisms, cones) and pins on curved, tilted or open bases, as OF8 does for cylinder pins on planes; the rounded disc at wall 1 in configuration (-5, -5), still `TopologyChanges` (80 OF8 as built) | OF8 | — | Opus |
+| OF14 | offset | `TopologyChanges` refusals on curved bodies the pin builds: the slotted frustum at t=1 (a face vanishes on a body with a concave notch) and the ledge frustum at 0.5, 1, 2 (planes tangent to the cone and cylinder); a CSG-of-sides reading or a vanishing-face event in the join (80 OF9 as built) | OF9 | — | Opus |
 
 ### 7.1 Graph and critical path
 
@@ -6130,3 +6131,52 @@ The pin refuses the meeting row by policy (an inside round counts as fill only w
 **Tests.** `crates/scx-blend/tests/hollow.rs` (7 tests): the walls' controls build with closed-form volumes (R5, R6.8, chamfer 2.5, R7+R7 inside); R7 and R8/R1 refused with fits to 1e-9 of the closed forms; the meeting row built at its closed-form volume; the stepped hollow and blind hole refused at R7 and R6.5 with fit `3.5 + sqrt 6`, built at R5.9; a chamfer of 7 refused with no fit. No test removed.
 
 **Open.** Undecided crossings build as before; a void swallowed whole is not seen; fits for non-planar supports, variable sizes and chamfers; refusing before building the draft (a section pre-test) as a speed-up where refusals are common.
+
+## OF9 as built (11-30): offsets whose topology changes
+
+**Cause per case.** The face-by-face offset (`offset_faces`) builds each face's offset and joins them; where a face's offset meets faces it did not meet before, or vanishes, the join gives `TopologyChanges`. The seven replay cases (PR2, 81 §61) fall in three groups.
+
+- *boss-on-block-shell-in-1.2-closed.* The 2 x 2 boss's opposite side planes, each moved in by 1.2, cross (2 < 2 · 1.2). The winding reading of the moved planes keeps a doubly inverted cell on top of the block's cavity, and `assemble`'s slab test finds a shell partly inside the removal slabs and refuses. The true shell has no cavity in the boss: every point of the boss lies within 1.2 of the boss's boundary.
+- *issue865 holed plates, offset whole by -1.5.* The hole (r 1.5, its centre 2.5 from the front wall) grows to r 3, and the front wall moves back to y = 1.5, so the moved hole cuts through the moved wall: the hole opens into a notch. The plate is a prism along z and the intersection of its faces' sides, so every edge is convex. Its extended inward offset is therefore the intersection of the sides moved by the distance, with the caps moved in too. CO13's section reading (`by_section`) read only revolved bodies.
+- *slotted-frustum-lens-shell-in-1-closed and frustum-on-ledge-shell-in-{0.5,1,2}-open-end-and-lid.* On the slotted frustum, the z = 10 step face vanishes at t = 1: the moved cone's radius at z = 11 is 5.656, below the moved slot plane at 5.8, so the slot plane meets the cone directly. The body has a concave notch, so it is neither revolved, nor a prism, nor the intersection of its sides. On the ledge, the box's side planes are tangent to the cone and the cylinder along z = 0, so the moved faces meet tangentially and the curved topology changes with them. Both keep the named refusal (Open, **OF14**).
+
+**Built.**
+
+- **A boss the wall reaches through (`thin.rs`, `boss`).** `thin_pins` also certifies a boss of planes: a cap face, at least three side planes square to its axis, each bounded only by the cap, the other sides and one common base plane facing the cap's way below it; every cap corner on the inner side of every side plane (a convex prism); and two opposite sides no further apart than twice the wall. Every point of such a boss lies within the wall of its own side faces, so the shell has no cavity in it. As for OF8's pins, the boss's faces are deleted (`scx_local::delete_faces`), the rest is offset, and the shell is the body less that cavity (`by_boolean`). `shell` now tries `shell_without_pins` when a `TopologyChanges` refusal has no plane reading, as it already did for `Collapses`.
+- **A prism offset whole, read in its section (`regions.rs`, `by_prism_section`).** When `by_section` finds no revolved reading and the offset is `Join::Extend` with d < 0, it reads the body as a prism (`prism`). It takes the section regions at mid height and proves the body is the intersection of its sides (`proved_sides`, both differences empty). It intersects the moved sides (`intersect` with the wall) and extrudes the one piece between the caps moved in. Lineage: each wall is the offset of the faces whose sides it lies on (`traced`, which needed `prism_along` to keep each face's side), and each cap is the offset of the caps at its height. Several pieces, or none, keep the refusal.
+
+**Decisions (proposed coordinator rulings).**
+
+1. *The boss as a thin feature, rather than clipping the winding offset to the erosion.* For: exact by a certificate (every boss point within the wall of the boss's sides); reuses OF8's delete, offset and Boolean; the result's faces are the raw offset planes. Against: it covers only convex prism bosses of planes on a plane base. Adversarial check: a clip by the pointwise erosion would also cover the other bosses, but the erosion's boundary is curved (cylinders and spheres about edges and corners), not the extended offset's planes, so it builds a different body from the sharp shell. A boss wider than twice the wall is never taken off (opposite-side test), which `a_boss_wider_than_the_wall_keeps_its_cavity` holds.
+2. *The prism section only when the body is proved the intersection of its sides.* For: then every edge is convex, and the extended offset equals the intersection of the moved sides exactly (Rossignac and Requicha). A body with a concave edge fails `proved_sides` and keeps the refusal, so no wrong body. Against: a cost on the refusal path only (one section, one proof). Adversarial check: could two moved sides leave two pieces? Then the extruded body would be correct, but its lineage untested. Kept refused (one piece only).
+3. *The curved cases stay refused.* For: no certificate is at hand that the face-by-face offset with the step face dropped is the true offset. Wrong bodies are never acceptable. Against: the pin builds them. A CSG reading of the sides (Shapiro and Vossler's construction of a body as a Boolean expression of its half-spaces) would cover the slotted frustum. It is larger than this row: OF14.
+
+Sources: the pin's `offset/topology` and `thin_features.rs` (reference and lessons); Rossignac and Requicha, "Offsetting operations in solid modelling" (CAGD 1986), on the offset of a convex intersection of half-spaces; Shapiro and Vossler, "Separation for boundary to CSG conversion" (ACM TOG 1993), for the Open route; CO13/CO17 (74 §94, §95) and OF8 above.
+
+**Counts.**
+
+| | before (087c7737, main with CO29 backed out) | after |
+|---|---|---|
+| offset replay (t_offset_replay) | scx truth 55, refused 4, unsupported 15 | truth 58, refused 4, unsupported 12 (re-blessed; exactly the boss and the two issue865 lines move) |
+| bbench offset (built/refused/wrong) | 42/18/2 | 42/18/2 |
+| bbench shell | 47/4/0 | 47/4/0 (every landing as before, line by line) |
+
+The brief's 42/20/0 and 48/3/0 were not this tree's counts. On 087c7737 shell/dumbbell-neck-filled refuses `Round/BreaksThrough`, and so does `offset_shell::a_dumbbell_whose_neck_the_wall_fills`, with and without this work. Offset's two "wrong" are slant-cut-cylinder grown by 1.5 and 2: the volume is right, the area is off.
+
+**Work on existing paths.** No success path changes: every new call is reached only after `offset_faces` refused. Throwaway prints, not committed. Over the offset replay (108 cases): `shell_without_pins` 11 times from the new `TopologyChanges` branch (and 4 from OF8's), `boss` 114 times (one per face those 15 scan, early exits on non-planes), `by_prism_section` 7 times. Over bbench offset and shell (114 cases): `by_prism_section` 3 times (on cases refused before and after), `boss` and the new branch never. `prism_along` now also keeps each face's side (one push per face) for lineage.
+
+**Tests.** `crates/scx-offset/tests/offset_reshaped.rs` (new). Each built case checks the closed-form volume to 1e-9 relative, the checker's `Solid`, and equal record bytes on a second run.
+- `a_boss_the_wall_reaches_through_stays_solid`: 6000 + 12 − 27.6 · 17.6 · 7.6.
+- `a_boss_wider_than_the_wall_keeps_its_cavity`: the 3 x 3 boss, 6000 + 27 − 27.6 · 17.6 · 7.6 − 0.6² · 3.
+- `a_hole_offset_through_the_plates_front_opens_a_notch`: (27 · 17 − (9π − s)) · 3 with s = 9 acos(1/3) − √8; every face has an origin.
+- `a_second_hole_offset_whole_stays_a_hole`: less π · 2.5² · 3.
+- `curved_topology_changes_stay_refused`: the slotted frustum and the ledge at t = 1 refuse `TopologyChanges` by name.
+
+No test was removed or weakened.
+
+**Checks.** fmt clean; `clippy -p scx-offset --all-targets -D warnings` clean; nextest on offset_reshaped, offset_shell, offset_thin, offset_section, offset_topology: "60 tests run: 59 passed, 1 failed" (the dumbbell, failing before this work too); `xtask lint`: "lint: passed"; difftest t_offset_replay: "1 passed; 0 failed".
+
+**Open.**
+- **OF14** (new): the slotted frustum at t = 1 (a vanishing face on a body with a concave notch) and the ledge frustum at 0.5, 1 and 2 (planes tangent to the cone and the cylinder). Both keep `TopologyChanges`. A CSG-of-sides reading, or a vanishing-face event in the join, would build them.
+- OF13 is narrowed: convex prism bosses of planes on a plane base are built here. Cones, non-convex bosses, and bosses on curved or open bases remain.
+- `a_dumbbell_whose_neck_the_wall_fills` fails on 087c7737 (see Counts); it is not touched here.
