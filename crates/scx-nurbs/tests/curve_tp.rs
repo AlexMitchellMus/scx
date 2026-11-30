@@ -43,8 +43,10 @@ fn a_piece_along_an_iso_line_keeps_its_shared_coordinate() {
         for p in before.points().iter().chain(after.points()) {
             assert_eq!(p[0], u, "cut {cut}");
         }
-        assert_eq!(before.points().last().unwrap()[1], cut);
-        assert_eq!(after.points()[0][1], cut);
+        // the cut point is the curve at the cut (a rounding off it), and both halves share it
+        let (e, s) = (before.points().last().unwrap(), after.points()[0]);
+        assert_eq!(e, &s);
+        assert!((e[1] - cut).abs() <= 4.0 * f64::EPSILON * cut, "cut {cut}: {}", e[1]);
     }
     // a trim is two splits: the piece of the second cut's left half over the first's right
     let (_, rest) = line.split(1.0).unwrap();
@@ -52,8 +54,8 @@ fn a_piece_along_an_iso_line_keeps_its_shared_coordinate() {
     for p in trim.points() {
         assert_eq!(p[0], u);
     }
-    assert_eq!(trim.points()[0][1], 1.0);
-    assert_eq!(trim.points().last().unwrap()[1], 21.0);
+    assert!((trim.points()[0][1] - 1.0).abs() <= 4.0 * f64::EPSILON);
+    assert!((trim.points().last().unwrap()[1] - 21.0).abs() <= 8.0 * f64::EPSILON * 21.0);
     // a curve with a rational weight too
     let rational = NurbsCurve::<3>::new(
         KnotVector::new(2, vec![0.0, 0.0, 0.0, 22.0, 22.0, 22.0]).unwrap(),
