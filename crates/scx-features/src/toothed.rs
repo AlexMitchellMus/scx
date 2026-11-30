@@ -8,10 +8,8 @@
 //! - an outline's lines and arcs (tips, roots, straight flanks, rounds) are extruded exactly,
 //!   each to its own plane or cylinder;
 //! - an involute flank or a root fillet is not a conic: it is drawn as the cubic spans of a
-//!   certified fit within `within` ([`scx_teeth::Piece::draw`]), whose walls `scx_make::extrude`
-//!   does not yet make (MK18). Until it does, an outline with such a piece is refused by name,
-//!   [`ToothedCause::CurvedPieces`], before anything is drawn; nothing is approximated by
-//!   other means.
+//!   certified fit within `within` ([`scx_teeth::Piece::draw`]), each extruded to its exact
+//!   NURBS wall (research 72 MK18).
 //!
 //! What fills the outline is the caller's [`Fill`]: the part inside it (a gear, a shaft, with
 //! an optional bore) or the part outside it (an internal gear, a hub, out to a circle). The
@@ -29,7 +27,7 @@ use scx_num::vector2d::Point2;
 use scx_planar::{Region, Segment};
 use scx_teeth::gear::InternalGear;
 use scx_teeth::section::outline_loop;
-use scx_teeth::{Outline, Piece, RackCut, TeethError, ViewError};
+use scx_teeth::{Outline, RackCut, TeethError, ViewError};
 
 use crate::error::{Caused, FeatureError, Stage, StepName};
 use crate::exit::{Featured, exit};
@@ -119,12 +117,6 @@ pub enum ToothedCause {
     },
     /// The gear's own numbers have no outline (a refusal of [`scx_teeth`]).
     Teeth(TeethError),
-    /// The outline has involute or fillet pieces, whose cubic walls `extrude` does not make
-    /// yet (MK18). [`ErrorKind::Unsupported`].
-    CurvedPieces {
-        /// How many pieces of one tooth are curves.
-        count: usize,
-    },
     /// The outline could not be drawn as profile segments within the aim.
     View(ViewError),
     /// The profile or the extrusion was refused, with the constructor's own cause (a bore or
@@ -136,7 +128,6 @@ impl Caused for ToothedCause {
     fn kind(&self) -> ErrorKind {
         match self {
             Self::Size { .. } => ErrorKind::Refused,
-            Self::CurvedPieces { .. } => ErrorKind::Unsupported,
             Self::Teeth(e) => e.kind(),
             Self::View(e) => e.kind(),
             Self::Make(e) => e.kind(),
@@ -146,7 +137,6 @@ impl Caused for ToothedCause {
     fn name(&self) -> &'static str {
         match self {
             Self::Size { what, .. } => what.name(),
-            Self::CurvedPieces { .. } => "curved_pieces",
             Self::Teeth(_) => "teeth",
             Self::View(_) => "view",
             Self::Make(e) => e.name(),
@@ -240,18 +230,6 @@ pub(crate) fn toothed(
             outer: above(feature, Measure::Outer, outer, floor)?,
         },
     };
-    let curved = outline
-        .tooth()
-        .iter()
-        .filter(|p| !matches!(p, Piece::Segment(_)))
-        .count();
-    if curved > 0 {
-        return Err(fail(
-            feature,
-            Stage::Params,
-            ToothedCause::CurvedPieces { count: curved },
-        ));
-    }
     let make = |cause: ToothedCause| fail(feature, Stage::Make, cause);
     let (body, bound, segments, work) =
         solid(outline, fill, frame, [width, within], cx).map_err(|e| match e {

@@ -15,7 +15,7 @@ use scx_num::vector3d::Vec3;
 use scx_nurbs::Approach;
 use scx_nurbs_surface::{About, BernsteinForm, NurbsSurface, ParamAxis};
 
-use super::{PatchError, Tangency};
+use super::{Neighbour, PatchError, Tangency};
 
 /// The angle (radians) within which two faces' normals across an inner side are tangent:
 /// the parallel angle, half a degree ([`scx_num::consts::PARALLEL_ANGLE_RAD`]).
@@ -122,6 +122,198 @@ pub(super) fn tangency(
     })
 }
 
+/// The tangency along an outer side of `patch` (its `Bottom`, `t = 0` over `s`, or its
+/// `Right`, `s = 1` over `t`) to `neighbour`, against the neighbour's normal (negated where
+/// `flipped`): the side cut at the patch's knots and each piece, a whole span along it and
+/// the span next to it across, bounded from the Bernstein coefficients of the patch's normal
+/// and the neighbour's closed-form normal at the patch's own point ([`neighbour_normal`])
+/// ([`bernstein_bound`]); a piece past [`G1_ANGLE`] is halved, at most [`MAX_DEPTH`] times.
+/// Each piece is one unit of `budget` and polls `stop`; the angle at its middle is measured
+/// first, and one past [`G1_ANGLE`] ends the search as [`Tangency::Unproven`].
+pub(super) fn outer_tangency(
+    patch: &NurbsSurface<3>,
+    edge: Edge,
+    neighbour: &Neighbour,
+    flipped: bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Tangency, PatchError> {
+    let (along, across, first) = match edge {
+        Edge::Bottom => (ParamAxis::U, ParamAxis::V, true),
+        Edge::Right => (ParamAxis::V, ParamAxis::U, false),
+        Edge::Start | Edge::Top => return Err(super::defect("an outer side's edge")),
+    };
+    let d = patch.domain();
+    let (lo, hi) = match along {
+        ParamAxis::U => (d.x_min(), d.x_max()),
+        ParamAxis::V => (d.y_min(), d.y_max()),
+    };
+    let Some([c0, c1]) = end_span(patch, across, first) else {
+        return Err(super::defect("an outer side's span across"));
+    };
+    let mut cuts: Vec<f64> = vec![lo, hi];
+    cuts.extend(patch.knots(along).iter().copied());
+    cuts.retain(|&t| (lo..=hi).contains(&t));
+    cuts.sort_by(f64::total_cmp);
+    cuts.dedup();
+    let at = |t: f64| match edge {
+        Edge::Bottom => [t, c0],
+        _ => [c1, t],
+    };
+    let mut pieces = Vec::with_capacity(cuts.len());
+    for w in cuts.windows(2).rev() {
+        if let [a, b] = *w
+            && a < b
+        {
+            let boxed = match edge {
+                Edge::Bottom => Extent2d::from_bounds(a, c0, b, c1),
+                _ => Extent2d::from_bounds(c0, a, c1, b),
+            }
+            .ok_or(super::defect("a span's box"))?;
+            let form = patch.bernstein_over(&boxed).map_err(PatchError::Surface)?;
+            let side = edge_form(&form, edge)?;
+            let theirs = neighbour_normal(neighbour, &side.point, side.weight.as_ref(), flipped)?;
+            pieces.push(Piece {
+                a,
+                b,
+                depth: 0,
+                normals: Some([side.normal, theirs]),
+            });
+        }
+    }
+    let (mut proved, mut sampled, mut open) = (0.0_f64, 0.0_f64, false);
+    while let Some(Piece {
+        a,
+        b,
+        depth,
+        normals,
+    }) = pieces.pop()
+    {
+        budget.charge(1).map_err(PatchError::Exhausted)?;
+        if stop.is_set() {
+            return Err(PatchError::Stopped);
+        }
+        let m = 0.5 * (a + b);
+        let measured = measured_outer(patch, at(m), neighbour, flipped)?;
+        sampled = sampled.max(measured);
+        if measured > G1_ANGLE {
+            return Ok(Tangency::Unproven { sampled });
+        }
+        let Some([p, q]) = normals else {
+            return Err(super::defect("an outer piece's normals"));
+        };
+        match bernstein_bound(&p, &q)? {
+            Some(angle) if angle <= G1_ANGLE => proved = proved.max(angle),
+            _ if depth < MAX_DEPTH && a < m && m < b => {
+                let [pl, pu] = halves(&p);
+                let [ql, qu] = halves(&q);
+                pieces.push(Piece {
+                    a: m,
+                    b,
+                    depth: depth + 1,
+                    normals: Some([pu, qu]),
+                });
+                pieces.push(Piece {
+                    a,
+                    b: m,
+                    depth: depth + 1,
+                    normals: Some([pl, ql]),
+                });
+            }
+            _ => open = true,
+        }
+    }
+    Ok(if open {
+        Tangency::Unproven { sampled }
+    } else {
+        Tangency::Within { angle: proved }
+    })
+}
+
+/// Whether the patch's normal at `uv` faces against `neighbour`'s outward normal at the
+/// patch's point there (their dot product negative).
+pub(super) fn facing_against(
+    patch: &NurbsSurface<3>,
+    uv: [f64; 2],
+    neighbour: &Neighbour,
+) -> Result<bool, PatchError> {
+    let (ours, theirs) = normals_at(patch, uv, neighbour)?;
+    Ok(ours.dot(theirs) < 0.0)
+}
+
+/// The patch's normal at `uv` and `neighbour`'s outward normal at the patch's point there.
+fn normals_at(
+    patch: &NurbsSurface<3>,
+    uv: [f64; 2],
+    neighbour: &Neighbour,
+) -> Result<(Vec3, Vec3), PatchError> {
+    let j = patch
+        .jet::<1>(uv, [side(uv[0]), side(uv[1])])
+        .map_err(PatchError::Surface)?;
+    let (Some(p), Some(su), Some(sv)) = (j.get(0, 0), j.get(1, 0), j.get(0, 1)) else {
+        return Err(super::defect("a point's partials"));
+    };
+    let ours = Vec3::from_array(su).cross(Vec3::from_array(sv));
+    let theirs = match *neighbour {
+        Neighbour::Plane { normal } => normal,
+        Neighbour::Cylinder { origin, axis } => {
+            let y = Vec3::from_array(p) - Vec3::new(origin.x, origin.y, origin.z);
+            axis.cross(y.cross(axis))
+        }
+    };
+    Ok((ours, theirs))
+}
+
+/// The angle between the patch's normal at `uv` and the neighbour's (negated where
+/// `flipped`).
+fn measured_outer(
+    patch: &NurbsSurface<3>,
+    uv: [f64; 2],
+    neighbour: &Neighbour,
+    flipped: bool,
+) -> Result<f64, PatchError> {
+    let (p, q) = normals_at(patch, uv, neighbour)?;
+    let q = if flipped { -q } else { q };
+    Ok(scx_num::fmath::atan2(p.cross(q).length(), p.dot(q)))
+}
+
+/// `neighbour`'s outward normal at the point `X / w` of a patch's side, as a polynomial in
+/// the side's variable with its rounding bound, negated where `flipped`: a plane's normal as
+/// given, constant; a cylinder's `a x (Y x a)` with `Y = X - w O` (`O` its origin, `a` its
+/// axis), `|a|^2 w` times the radial vector from the axis to the point, a positive multiple
+/// where `w` is positive (the patch's weights are proved so when it is made). Only exact
+/// products and sums of the coordinates, each rounding counted, so the polynomial's direction
+/// is the true normal's.
+fn neighbour_normal(
+    neighbour: &Neighbour,
+    x: &Bounded3,
+    w: Option<&Bounded>,
+    flipped: bool,
+) -> Result<Bounded3, PatchError> {
+    let constant = |v: Vec3| {
+        Poly3::new(
+            Bounded::exact(Bernstein2::constant(v.x)),
+            Bounded::exact(Bernstein2::constant(v.y)),
+            Bounded::exact(Bernstein2::constant(v.z)),
+        )
+    };
+    let sign = if flipped { -1.0 } else { 1.0 };
+    let n = match *neighbour {
+        Neighbour::Plane { normal } => constant(normal),
+        Neighbour::Cylinder { origin, axis } => {
+            let o = constant(Vec3::new(origin.x, origin.y, origin.z));
+            let wo = match w {
+                Some(w) => o.mul_each(w).map_err(bern)?,
+                None => o,
+            };
+            let y = x.sub(&wo).map_err(bern)?;
+            let a = constant(axis);
+            a.cross(&y.cross(&a).map_err(bern)?).map_err(bern)?
+        }
+    };
+    Ok(n.map(|c| c.scale(sign)))
+}
+
 /// The lower and upper halves of a polynomial vector in one variable (de Casteljau at
 /// 1/2, its rounding counted).
 fn halves(p: &Bounded3) -> [Bounded3; 2] {
@@ -195,12 +387,27 @@ fn exact_normals(
 }
 
 /// Which side of a patch piece's unit square a normal is taken along.
-#[derive(Clone, Copy)]
-enum Edge {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Edge {
     /// `s = 0`, in `t`.
     Start,
     /// `t = 1`, in `1 - s`.
     Top,
+    /// `t = 0`, in `s`.
+    Bottom,
+    /// `s = 1`, in `t`.
+    Right,
+}
+
+/// A patch piece's polynomials along one side of its unit square, in one variable running
+/// with the side ([`edge_form`]).
+struct EdgeForm {
+    /// A positive multiple of the normal ([`edge_normal`]).
+    normal: Bounded3,
+    /// The homogeneous coordinates `X` (`w P`, or `P`).
+    point: Bounded3,
+    /// The weight `w`, for a rational piece.
+    weight: Option<Bounded>,
 }
 
 /// The polynomial `w X_u x X_v + w_v X x X_u + w_u X_v x X` (`X` the homogeneous
@@ -210,6 +417,12 @@ enum Edge {
 /// `Top` the coefficients are reversed, `1 - s`. Each derivative is of the unit square's
 /// parameters, positive multiples of the patch's, so the direction is the normal's.
 fn edge_normal(form: &BernsteinForm<3>, edge: Edge) -> Result<Bounded3, PatchError> {
+    Ok(edge_form(form, edge)?.normal)
+}
+
+/// [`edge_normal`] along `edge`, with the side's homogeneous coordinates and weight (in the
+/// same variable; `Top` is only taken for its normal, so its others are not reversed).
+fn edge_form(form: &BernsteinForm<3>, edge: Edge) -> Result<EdgeForm, PatchError> {
     let (p, q) = form.degrees();
     // The value and the cross derivative along the edge, as polynomials in one variable.
     let along = |c: &Bernstein2| -> Result<[Bounded; 3], PatchError> {
@@ -223,20 +436,37 @@ fn edge_normal(form: &BernsteinForm<3>, edge: Edge) -> Result<Bounded3, PatchErr
             )
             .map_err(|_| super::defect("an edge's polynomial"))
         };
-        let (edge0, edge1, n) = match edge {
-            Edge::Start => (pick(&|j| j, q + 1)?, pick(&|j| q + 1 + j, q + 1)?, p),
+        // The edge's row, the row next to it and the degree across; whether the row next
+        // to it lies after the edge in the parameter across.
+        let (edge0, edge1, n, inward_after) = match edge {
+            Edge::Start => (pick(&|j| j, q + 1)?, pick(&|j| q + 1 + j, q + 1)?, p, true),
             Edge::Top => (
                 pick(&|i| i * (q + 1) + q, p + 1)?,
                 pick(&|i| (i * (q + 1) + q).wrapping_sub(1), p + 1)?,
                 q,
+                false,
+            ),
+            Edge::Bottom => (
+                pick(&|i| i * (q + 1), p + 1)?,
+                pick(&|i| i * (q + 1) + 1, p + 1)?,
+                q,
+                true,
+            ),
+            Edge::Right => (
+                pick(&|j| p * (q + 1) + j, q + 1)?,
+                pick(&|j| (p * (q + 1) + j).wrapping_sub(q + 1), q + 1)?,
+                p,
+                false,
             ),
         };
         let value = Bounded::exact(edge0.clone());
         let tangent = value.deriv_v();
-        // Across: n (edge1 - edge0) at Start; at Top the edge is the last, n (edge0 - edge1).
-        let across = match edge {
-            Edge::Start => Bounded::exact(edge1).sub(&value).map_err(bern)?,
-            Edge::Top => value.sub(&Bounded::exact(edge1)).map_err(bern)?,
+        // Across: n (edge1 - edge0) where the next row is after the edge (`Start`,
+        // `Bottom`); where the edge is the last row, n (edge0 - edge1).
+        let across = if inward_after {
+            Bounded::exact(edge1).sub(&value).map_err(bern)?
+        } else {
+            value.sub(&Bounded::exact(edge1)).map_err(bern)?
         };
         #[allow(clippy::cast_precision_loss)] // a degree, at most `MAX_DEGREE`
         let across = across.scale(n as f64);
@@ -255,18 +485,18 @@ fn edge_normal(form: &BernsteinForm<3>, edge: Edge) -> Result<Bounded3, PatchErr
     let x = Poly3::new(xx, yx, zx);
     let tangent = Poly3::new(xt, yt, zt);
     let across = Poly3::new(xa, ya, za);
-    // The patch's (X_u, X_v): along Start u is across and v along; along Top u is along.
-    let (xu, xv) = match edge {
-        Edge::Start => (across, tangent),
-        Edge::Top => (tangent, across),
+    // The patch's (X_u, X_v): the edges at fixed s run along v, the others along u.
+    let u_across = matches!(edge, Edge::Start | Edge::Right);
+    let (xu, xv) = if u_across {
+        (across, tangent)
+    } else {
+        (tangent, across)
     };
     let mut n = xu.cross(&xv).map_err(bern)?;
+    let mut weight = None;
     if let Some(w) = form.weight() {
         let [w0, wt, wa] = along(w)?;
-        let (wu, wv) = match edge {
-            Edge::Start => (wa, wt),
-            Edge::Top => (wt, wa),
-        };
+        let (wu, wv) = if u_across { (wa, wt) } else { (wt, wa) };
         n = n.mul_each(&w0).map_err(bern)?;
         n = add3(
             &n,
@@ -276,10 +506,16 @@ fn edge_normal(form: &BernsteinForm<3>, edge: Edge) -> Result<Bounded3, PatchErr
             &n,
             &xv.cross(&x).map_err(bern)?.mul_each(&wu).map_err(bern)?,
         )?;
+        weight = Some(w0);
     }
-    Ok(match edge {
-        Edge::Start => n,
+    let normal = match edge {
         Edge::Top => Poly3::new(reversed(&n.x)?, reversed(&n.y)?, reversed(&n.z)?),
+        _ => n,
+    };
+    Ok(EdgeForm {
+        normal,
+        point: x,
+        weight,
     })
 }
 

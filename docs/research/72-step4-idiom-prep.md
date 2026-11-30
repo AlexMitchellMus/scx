@@ -696,6 +696,7 @@ documents.
 | MK1 | `scx-make` crate, `block` with known topology at a `Frame`, `Made`, `BlockFaces`, `MakeError`; ports `primitives_solid`'s box tests (`boxes_far_from_the_origin_build_closed_and_valid`, `small_boxes_at_1e4_answer_as_at_the_origin`) and the size-refusal tests of `api_primitives` | CX1, T9 |
 | MK2 | `cylinder`, `cone` (with apex), `sphere`, `torus` with known topology; ports `complete_spheres_and_tori_have_analytic_properties`, `primitives_are_closed_solids_with_analytic_properties`, `precise_sphere_properties_scale_and_translate`; `primitive_infinite_region_searches`' 5 become one test that each region is the one built, and the PR names the removed tests and why | MK1, MA1 |
 | MK3 | `extrude` of a `Region` with exact pcurves; ports `sweep/extrude.rs`'s line-and-arc cases (the short-cubic case waits for step 5 and is listed as deferred) | PL1, MK1 |
+| MK18 | `extrude` (and `prism`, `sheet`) of every `Segment` kind: ellipse arcs and cubics get exact NURBS rims and an exact NURBS ruled wall with line pcurves; lifts `ToothedCause::CurvedPieces` and builds involute `spline_body`; the short-cubic case of MK3 is ported (§14.46) | MK3, TE6, TE9 |
 
 ## 5. `scx-boolean` on analytic bodies
 
@@ -4276,3 +4277,82 @@ Nothing rose. The saving is more than the 14% PF1 named because the generic `jet
 **For and against.** For: the arithmetic is the same, the change is local to one struct, and it touches no other crate. Against: a second place that knows a plane's point formula (a change to `Plane::point` must be mirrored; the mass difftests and a bit-comparison against the pin would catch a drift). The alternative, a `Surface::axes`-style accessor or caching `y` in `Frame`, would help every caller but changes `scx-num`'s `Frame` layout; not taken here, left to whoever finds another plane-heavy loop. Curved analytic surfaces keep `jet`, where the trigonometry dominates and nothing is recomputed that could be hoisted.
 
 **Proposed 04 row.** "PF4 (72 §14.45): `scx-mass`'s inner integral reads a plane's origin and axes once per face and evaluates samples from them (the arithmetic of `Plane::point` and `Plane::jet`, same bits), instead of a `jet` call, a cross product for `Frame::y` and a point per sample. `slice_ic` instructions: `mass/plate-12` -16.2% (757.6 M to 635.1 M), `mass/gear-60` -11.4%, `mass_full/plate-12` -3.2%; nothing rose. Against: the plane's point formula is now written twice. Change if: `Frame` caches `y`, making the local copy unnecessary."
+
+### 14.46 MK18 as built (11-30)
+
+**Built.** `scx_make::extrude` (and so `prism` and `sheet`, which share its rims) takes every `scx_planar::Segment` kind: line, arc, circle, ellipse arc and cubic. An ellipse arc or a cubic is the exact NURBS curve it is: a cubic its Bézier over `[0, 1]`; an ellipse arc rational quadratic pieces over `[0, n]`, `n = ceil(|sweep| / (π/2))`, middle points at `1 / cos(step / 2)` with that weight (Piegl and Tiller, *The NURBS Book*, §7.5). Each rim is that curve placed at its height. The wall is the linear extrusion `S(u, v) = G(u) + v z`, written as the exact NURBS surface it is: the curve's knots in `u`, degree 1 in `v` with knots `[lo, lo, hi, hi]`, and as its net the curve's control points at each height (with the weights repeated). Its `v = lo, hi` iso curves are the rims to the bit. Every pcurve on it is a line, written through `Assembly::face_records`: the rims at constant `v` over the curve's domain, the uprights at constant `u` over `[0, 1]`. The caps take the rims through `Draft::exact_loops`, whose `on_plane` maps a NURBS curve's control points into the plane. Front `S_u × S_v` is right of travel, as for every other wall. Line, arc and circle walls are the same code as before. The vertical edges stay lines.
+
+FE4 and FE6c follow-ups (86):
+- `toothed::gear` no longer refuses involute outlines. `ToothedCause::CurvedPieces` is removed, and so is its test `involute_bodies_wait_on_curved_walls`, on purpose: it proved the refusal, which no longer exists. It is replaced by `involute_gears_are_their_outlines_extruded`: an external ISO 53 A gear, solid and bored, and an internal gear in a ring, each with width × area, built twice with `same_content`.
+- `spline_body` builds involute splines through the same builder, tested by `involute_bodies_are_the_outlines_extruded_and_a_cut_is_named`.
+- `shaft_spline` still refuses an involute cut, as `Unbuilt::InvoluteWalls`, now checked in `shaft_spline` only. The doc now gives the true reason: with the refusal lifted, the subtraction failed with `SsiPair { kinds: [Cylinder, Nurbs], cause: Uncertified }` at the tips, on the shaft's own radius, where a flank wall meets the shaft cylinder. The test of that refusal moved into the new test; it is not dropped.
+
+**Decisions (proposed rulings).**
+- *Exact NURBS wall, not a `Procedural` `Extrusion`.*
+  - For: `Brep::same_content` compares a procedural surface by address (content.rs `opaque`), so two runs of the same extrude can never be `same_content`. That is the failure FE6c's builder saw on the involute bodies. The first build here used a `Procedural` `Extrusion` and failed the same way on every general test. All other truths (volume, contract, rims) passed.
+  - Also for: the NURBS form is exact, and bit-tied to the rims. Its records hash and compare by content. Every consumer (mass, check, SSI, export) already reads NURBS surfaces.
+  - Against: a later operation cannot see from the record that the wall is an extrusion (a draft or offset would have to rediscover it).
+  - Adversarial check: is the NURBS form less exact? No. The ruled net of a curve and its translate is that extrusion, with the same parameterisation, so `S(u, v)` is equal in exact arithmetic.
+  - Change if: procedural surfaces gain a content form in scx-brep. Then an `Extrusion` with a NURBS generator would give the same `same_content` and keep the semantics.
+- *Ellipse arcs as NURBS rims, not `Curve::Ellipse` edges.*
+  - For: one wall construction for both general kinds, with the rim and the wall's iso curve bit-identical. A conic generator's `u` is the rational turn parameter, which is not linear in angle, so an `Ellipse` edge would need a non-line pcurve on the wall.
+  - Against: the edge loses its "is an ellipse" kind.
+  - Adversarial check: the caps' pcurves stay exact (`on_plane` maps NURBS).
+- *Sources.*
+  - Piegl and Tiller, §7.5 (conic arcs) and §8.4 (extruded surfaces as NURBS).
+  - scx-taper's `extrude/general.rs` (seam rule and line pcurves).
+  - The pin's `sweep/extrude.rs`, as the test record. Its `a_profile_with_a_short_cubic_extrudes_to_a_valid_solid` (#17735) is ported as an outcome.
+  - The pin's wall is a surface of extrusion whose check failed on a short cubic. Our wall is NURBS, and no point search is involved.
+
+**Work counts (existing paths).**
+- The line, arc and circle path adds one `is_general()` discriminant test per wall, and nothing else.
+- Throwaway timer, `extrude` of a rounded 10 × 6 rectangle with a circle hole (8 + 1 segments), 2000 calls:
+
+  | | µs/call |
+  |---|---|
+  | before | 124.9 |
+  | after | 93.6 |
+
+  The difference is machine load (load average 25 against 12), not the change.
+- The existing extrude, sheet and prism tests' exact topology and pcurve-kind assertions pass unchanged. Their face and edge counts are identical.
+
+**New code's cost** (same timer): test-profile build, build machine at load average about 25: a full ellipse (2 segments) 45.7 µs/call; an 18-tooth ISO 53 A spur outline (990 segments, 936 of them cubics) 18.4 ms/call, about 19 µs per segment.
+
+**Tests** (`crates/scx-make/tests/extrude_general.rs`, 8 tests). Each extrusion checks every one of these truths:
+- face count = segments + 2;
+- `scx_check::contract` passes;
+- volume = `Region::area()` × height (relative 1e-8);
+- every edge has two fins of opposite senses;
+- each use's pcurve has the kind its surface and edge call for;
+- every NURBS edge is a general segment at one of the two heights: its ends are the segment's, a cubic's points match it at the same parameter, and an ellipse arc's points lie on the ellipse to 1e-9;
+- rims = 2 × general segments;
+- a second run is `same_content`.
+
+The cases:
+- a full ellipse, at a plain and at a tilted far frame;
+- a rotated ellipse hole in a square;
+- an off-axis ellipse arc closed by its chord, with the area checked against the sector-minus-triangle closed form;
+- a cubic "D" and the D as a hole in a disc, with the area checked by an independent shoelace sum;
+- TE6: an involute shaft and a hub (as a ring's hole);
+- TE9: an external spur and an internal spur gear;
+- a sheet of a cubic region and an ellipse;
+- the pin's short cubic.
+
+`scx-features`: `involute_bodies_are_the_outlines_extruded_and_a_cut_is_named` (shaft_spline tests), and `involute_gears_are_their_outlines_extruded` (toothed tests).
+
+**Bugs.** None found in existing code. The determinism failure FE6c's builder saw is explained above: procedural surfaces compare by address.
+
+**Checks.**
+- `cargo fmt --all --check`: clean.
+- `cargo clippy -p scx-make -p scx-features --all-targets -- -D warnings`: clean, after the merge of main.
+- nextest:
+  - scx-make extrude, extrude_general, sheet and prism binaries: 36/36;
+  - scx-features toothed, shaft_spline and `test(toothed)`: 15/15.
+- `xtask lint`: passed.
+- difftest `t_slice` and `t_local` (callers of `extrude`): `Summary [  35.683s] 6 tests run: 6 passed (1 slow), 548 skipped`.
+- No scx-num, scx-algo or scx-nurbs change, so no wasm check.
+
+**Open.**
+- The `shaft_spline` involute cut. scx-ssi does not certify the cylinder and NURBS-wall pair where an involute tip meets the shaft cylinder at its own radius. That is a Boolean task, not an extrude task.
+- Dedupe the ellipse-to-NURBS and wall construction with scx-taper's `extrude/general.rs` generator, which builds its own.
+- A content form for procedural surfaces in scx-brep, if extrusion semantics should be kept on the record.
