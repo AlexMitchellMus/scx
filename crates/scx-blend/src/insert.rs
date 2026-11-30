@@ -290,8 +290,8 @@ pub enum InsertError {
         loops: usize,
     },
     /// A support left as a ring of no width (row `BL57`): a whole-circle rail lands on the
-    /// support's other closed edge, but the two edges' vertices are apart, so they are not
-    /// merged into one edge. Never a body with a zero-width face.
+    /// support's other closed edge, but the two edges' vertices are farther apart than the
+    /// reach, so they are not merged into one edge. Never a body with a zero-width face.
     Ring {
         /// The support.
         face: FaceId,
@@ -1526,7 +1526,7 @@ impl Insert<'_> {
         new_edges.extend(contact_edges);
         new_edges.extend(fill_edges);
         self.consume(&corners, &mut touched, &mut new_edges, budget)?;
-        self.rings(budget)?;
+        self.rings(&corners, &mut touched, &mut new_edges, budget)?;
         touched.retain(|f| !self.gone.contains(f));
         for face in touched {
             self.fit_face(face, &new_edges)?;
@@ -2997,9 +2997,20 @@ impl Insert<'_> {
     }
 
     /// The supports a whole-circle rail leaves a ring of no width (row `BL57`): two loops,
-    /// each one closed edge, the two on one curve ([`Insert::on_one_curve`]). Nothing runs
-    /// where no rail is a whole circle.
-    fn rings(&mut self, budget: &mut Budget) -> Result<(), InsertError> {
+    /// each one closed edge, the two on one curve ([`Insert::on_one_curve`]), as a tube's
+    /// top is when its rim is rounded by the wall's width. The ring is removed and its two
+    /// edges are one, as [`Insert::consume`] does for a strip: the two vertices merge (an
+    /// input vertex outlives a new one) and the input edge outlives a rail (else the first
+    /// made), taking the other's uses in the faces beside. Where the two vertices are farther
+    /// apart than the reach, the ring is refused ([`InsertError::Ring`]). Nothing runs where
+    /// no rail is a whole circle.
+    fn rings(
+        &mut self,
+        corners: &[VertexId],
+        touched: &mut Vec<FaceId>,
+        new_edges: &mut Vec<EdgeId>,
+        budget: &mut Budget,
+    ) -> Result<(), InsertError> {
         if self.rings.is_empty() {
             return Ok(());
         }
@@ -3014,9 +3025,50 @@ impl Insert<'_> {
             let Some(pair) = self.ring_pair(face) else {
                 continue;
             };
-            if self.on_one_curve(pair) {
-                return Err(InsertError::Ring { face });
+            if !self.on_one_curve(pair) {
+                continue;
             }
+            let ring = InsertError::Ring { face };
+            let [a, b] = pair.map(|e| self.draft.edge(e).map(|x| x.ends()[0]));
+            let (Some(a), Some(b)) = (a, b) else {
+                return Err(ring);
+            };
+            if a != b {
+                let at = |v: VertexId| self.draft.vertex(v).map(scx_brep::Vertex::point);
+                let (Some(pa), Some(pb)) = (at(a), at(b)) else {
+                    return Err(ring);
+                };
+                if !((pa - pb).length() <= self.reach) {
+                    return Err(ring);
+                }
+                let rank = |v: VertexId| {
+                    if corners.contains(&v) {
+                        2
+                    } else {
+                        u8::from(self.verts.iter().any(|n| n.id == v))
+                    }
+                };
+                let (keep, gone) = if (rank(b), b) < (rank(a), a) {
+                    (b, a)
+                } else {
+                    (a, b)
+                };
+                self.merge_vertex(gone, keep)?;
+            }
+            let started = |e: EdgeId| new_edges.contains(&e);
+            let [p, q] = pair;
+            let (keep, gone) = if (started(q), q) < (started(p), p) {
+                (q, p)
+            } else {
+                (p, q)
+            };
+            self.draft
+                .remove_face(face)
+                .ok_or(InsertError::Loop { face })?;
+            self.gone.push(face);
+            let beside = self.merge_edge(face, gone, keep)?;
+            touched.extend(beside);
+            new_edges.push(keep);
         }
         Ok(())
     }

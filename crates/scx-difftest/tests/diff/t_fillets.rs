@@ -71,11 +71,7 @@ const HANGS: [(&str, &str); 0] = [];
 /// Built calls that break the contract or miss their truth today, each a named defect
 /// (research 80, BL18 as built, bugs 1 to 4). They are listed in the outcome table and
 /// do not fail the gate; a listed call that stops failing does, so the list stays current.
-const KNOWN: [(&str, &str); 3] = [
-    (
-        "5300-fillet-tube-rim-as-wide-as-its-wall#3",
-        "contract undecided: a zero-width rim face is left",
-    ),
+const KNOWN: [(&str, &str); 2] = [
     (
         "cov-fillet-variable-box-edge-1-to-5-on-its-cone#3",
         "law round volume off by 4.8e-5",
