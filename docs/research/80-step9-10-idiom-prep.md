@@ -1137,6 +1137,7 @@ gap heal.
 | OF11 | offset | A half ball with its flat on x=0, shelled either way, refused `Local.Unsupported.Replace.Collapsed`; the same on z=0 builds (PR2) | PR2 | — | Opus |
 | OF12 | offset | Argument rulings for hostile offsets: a zero distance (scx builds the no-op body, the pin says Argument) and a 2e6 mm offset (scx builds, the pin caps it); decide and record, no wrong geometry either way (PR2) | PR2 | — | Sonnet |
 | OF13 | offset | Shell thin bosses that are not cylinders (prisms, cones) and pins on curved, tilted or open bases, as OF8 does for cylinder pins on planes; the rounded disc at wall 1 in configuration (-5, -5), still `TopologyChanges` (80 OF8 as built) | OF8 | — | Opus |
+| OF14 | offset | Wrong bodies: `offset/slant-cut-cylinder-grown-by-one-and-a-half` and `-by-two` build with volume exact and area off (dA 5.9e-3, 4.6e-2) since mr1i-sq (c0744c1f) let mass box the procedural offset face that used to refuse `NoBox`; find whether the offset face or its mass area is wrong and fix it, or refuse by name | — | — | — |
 
 ### 7.1 Graph and critical path
 
