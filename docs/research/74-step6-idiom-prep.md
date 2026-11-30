@@ -971,6 +971,7 @@ crate, Q2).
 | ST4 | stitch | Truth tests: exploded recipes, perturbation at ±coincidence, permuted input bit-identical; port pin tests | ST3 | — | Sonnet |
 | ST5 | stitch | `sew`, `gather`, `open_edges`, `merge_faces` | ST2 | — | Sonnet |
 | ST6 | stitch | `rebase` to a new resolution; the `AccuracyPastResolution` warning kind | ST2, CF2b | — | Opus |
+| ST12 | stitch | Perf: stitch of exploded recipes 50-100x slower than the pin (§71.3); profile and fix, results unchanged or more correct (§72) | ST3, CO3 | — | Opus |
 | HL1 | hlr | Crate; HLR on scx evaluators: frames, exact quadric and torus silhouettes (SU7), `Stop`/`Trace`, typed errors, named tolerances | SU7 | hlr → bodyq | Opus |
 | HL2 | hlr | Visibility: all crossings (PL6), one classification per span, batched per face over a box tree; `uncertain` only on Exhausted | HL1, PL6 | hlr → planar | Opus |
 | HL3 | hlr | Port (C) as `outline`; port the 88 tests; new closed-form view tests | HL1 | — | Sonnet |
@@ -11385,3 +11386,152 @@ clean; `cargo clippy -p scx-check --all-targets -- -D warnings` clean; `cargo xt
   crate's own recipe tests cover `check` on results.
 - The pin's `tangent_sections` real-face case (a box face 5e-6 inside a radius-1 cylinder, #18639) still has no
   scx test on real faces (81 open item).
+
+## 71. CO3 as built (11-30)
+
+### 71.1 What was built
+
+Perf rows reuse CO1's runner and the existing `slice` bench; nothing is duplicated. New criterion and callgrind cases in `crates/scx-bench/benches/common/slice_cases.rs` (names `slice/<phase>/<recipe>`, filter with `SLICE_FILTER`; entries in `slice_ic.rs`):
+
+- `check`, `check_full`: scx `check` at `Scope::Import` and `Scope::Full` of the built body against the pin's `check_brep_scoped(Level2, Body)` (every test; the pin has no cheaper level asking the same questions). The pin's run reuses one body under a lock, so its geometry memos may help later iterations.
+- `stitch`: each built body exploded to one sheet per face, `scx_stitch::stitch(Want::Solid)`. The pin has no B-rep clone and stitching consumes its input, so each pin run builds the recipe, `unstitch`es and runs `api_stitch_into_solid`: the pin row includes `slice/build` and the unstitch.
+- `draw`: one hidden-line drawing from direction (-0.3,-0.5,-0.8), up z: scx `prepare` + `Scene::hidden_lines` against `solidcore_ops::hlr` (record body converted once in setup, `prepare` and `hidden_lines` timed).
+- Corpus runner: `--perf` adds `check_ms` (Scope::Import alone), `--full` now times `full_ms`, and `parse_ms` is always written (TSV and summary percentiles).
+
+### 71.2 Results (a 24-core build host, release, criterion median of 10 samples; wall time)
+
+| Case | scx | pin | pin / scx |
+|---|---:|---:|---:|
+| check box-cyl-hole (Import) | 0.51 ms | 2.32 ms | 4.6 |
+| check plate-4 | 8.9 ms | 37.7 ms | 4.2 |
+| check plate-12 | 140 ms | 458 ms | 3.3 |
+| check gear-60 | 24.8 ms | 188 ms | 7.6 |
+| check Full box-cyl-hole | 0.52 ms | 4.46 ms | 8.6 |
+| check Full plate-4 | 5.8 ms | 26.1 ms | 4.5 |
+| check Full plate-12 | 102 ms | 288 ms | 2.8 |
+| check Full gear-60 | 89 ms | 198 ms | 2.2 |
+| Boolean build box-cyl-hole (for scale) | 0.28 ms | 14.0 ms | 50 |
+| Boolean build plate-4 | 5.8 ms | 211 ms | 36 |
+| Boolean build plate-12 | 224 ms | 2183 ms | 9.7 |
+| Boolean build gear-60 | 110 ms | 393 ms | 3.6 |
+| stitch box-cyl-hole | 949 ms | 17 ms | 0.018 |
+| stitch plate-4 | 19.5 s | 222 ms | 0.011 |
+| stitch plate-12 | 160 s | 1.62 s | 0.010 |
+| stitch gear-60 | 1.01 s | 1.44 s | 1.4 |
+| draw box-cyl-hole | 0.63 ms | 29.4 ms | 46 |
+| draw plate-4 | 5.3 ms | 156 ms | 29 |
+| draw plate-12 | 51.6 ms | 1100 ms | 21 |
+| draw gear-60 | 18.2 ms | 135 ms | 7.5 |
+
+Check against the Boolean on the slice cases: Import check is 0.5 to 63% of the scx Boolean's own cost (box-cyl-hole 1.8x the build, plate-4 1.5x, plate-12 0.6x, gear-60 0.23x): not "well under" the Boolean on the small recipes, where the check costs more than the build. `Full` is cheaper than `Import` on three of four (Import's radial-order and clearance work is not in the Full run's way; timings are of separate calls on fresh scratch, so this is real, not caching, but is worth a look). The 3.3x to 8x edge over the pin's Level 2 holds throughout.
+
+Corpus (`corpus --perf --full`, 533 files, one run, release, no determinism or round trip; all 518 imported files pass every measure):
+
+| Source (files with a body) | parse ms median / max | import ms median / max | check Import ms median / max | check Full ms median / max |
+|---|---:|---:|---:|---:|
+| MFCAD (480) | 0.39 / 1.3 | 2.8 / 9.6 | 0.82 / 2.5 | 1.08 / 3.5 |
+| NIST PMI (19) | 6.2 / 24.9 | 104 / 20,166 | 12 / 557 | 17.9 / 567 |
+| dan335 (19) | 0.04 / 6.9 | 2.0 / 899 | 0.27 / 231 | 0.31 / 563 |
+
+Totals over the gate sample: `Full` 3.3 s against import 115 s, so `Full` at import is affordable (decision below). The import time is dominated by files that end skipped: `freeform_panel` 40.5 s, `nist_stc_07` 20 s, `nist_ctc_02_ap242-e2` 19.6 s (the parse is under 25 ms in all cases, so reading the STEP is not the cost; the B-spline build is). The pin reads 9 NIST files we skip (pending pcurve fit); pin read times are in the TSV (`pin_ms`).
+
+### 71.3 Findings
+
+1. **Stitch on exploded recipes is 50 to 100x slower than the pin on three of four recipes** (plate-12: 160 s). The pin's number even includes its Boolean build. This is the one real perf regression found; ST3's owner should profile it (the O(F^2) candidate pairing on one-face sheets is the first suspect). Not fixed here.
+2. Drawing is 7 to 46x faster; check is 2 to 9x faster.
+3. The check costs more than the Boolean on box-cyl-hole and plate-4, so the 74 §3.5 "well under the Boolean" aim is not met on small recipes; it is met on gear-60.
+
+### 71.4 Decisions (proposed for ruling)
+
+1. `Scope::Full` is run at import for the gate sample: For: 3.3 s of 115 s total, max 567 ms per body. Against: the 2 to 400x ratio of CK1 on tori could return on a heavy assembly. Adversarial: the measure covers analytic MFCAD and the NIST bodies; revisit with the freeform bodies once they import. Keep `Import` the default, make `Full` the corpus gate's setting.
+2. Pin's `Level2` is the comparison for both scopes (no cheaper pin level asks the same questions).
+
+### 71.5 Work counts, tests, checks
+
+No existing code path changes (bench cases, corpus columns, two dev-dependencies `scx-stitch` and `scx-hlr`). Cases return `None` (left out) where a side refuses. Instruction counts (callgrind) were not run: the criterion intervals are tight except stitch, whose gap is two orders of magnitude. Checks: see hand-back.
+
+### 71.6 Open
+
+- Callgrind counts for the new `slice_ic` entries (listed, not run).
+- Profile and fix ST3's stitch on exploded bodies.
+- STEP read on the freeform NIST files (40 s) belongs to the B-spline build.
+- `Full` over the full corpus once the pending files import.
+
+## 72. ST12 as built (11-30)
+
+### 72.1 Cause
+
+Callgrind of `slice/stitch/box-cyl-hole` (one stitch plus the bench's own runs): 98.5% of the
+stitch's instructions in `scx_surface::curve_curve_gap`, 94% under `edges::tightened`. Every joined
+curved pair (each circle of a hole, the gear's curved flanks) is the same curve twice, since both
+faces' copies of an edge carry the edge's own geometry. `tightened` then searches both directed
+gaps of identical curves to a 1e-9 mm width, and the interval search on a zero plateau must bound
+every piece below the width: the cost grows as the width to the -1/3 (§17) for each joined arc,
+and the decision pass (`Aim::Against`) pays a smaller share of the same. Plate-12's superlinear
+growth is its number of hole circles times this per-arc cost, not a quadratic pairing: the
+candidate stage was already a box tree per end group (work there is a few hundred units).
+
+### 72.2 What was built
+
+`curve_curve_gap(a, a_over, b, b_over, ..)` answers exactly `[0, 0]`, with no search and no
+budget, when `a == b` (the same curve, `PartialEq` on its bits) and `a_over` lies inside
+`b_over`: every point of the first arc is a point of the second, so the one-sided Hausdorff
+distance is zero in exact arithmetic. Anything else (a different curve, or an overhanging
+interval) goes to the search as before. The rule sits in `scx-surface`, not in `scx-stitch`, so
+every caller (`scx-check` crossings, `scx-repair` sew and sliver, `scx-bodyq`) gets it.
+
+Test: `gap::tests::curves_against_curves` gains the exact cases (full range, a part inside a
+wider range, both with a zero budget) and the overhang case, which is still searched and
+matches its closed form (the chord `2r sin(1/2)`).
+
+Decisions (proposed for ruling):
+
+1. Where the shortcut lives. For `scx-surface`: one rule, true for every caller, and the cheapest
+   correct answer is the gap's own. Against: it changes a compared crate's output (brackets of
+   identical curves become exactly zero instead of a width-wide bracket). Adversarial: a caller
+   relying on a nonzero upper bound for identical curves would be relying on search slack; none
+   does (the stitch truth tests and the callers' tests pass unchanged).
+2. Bit equality, not geometric equality. For: exact and free; it is what an exploded or
+   unstitched body gives. Against: two separately built copies of one circle (another frame
+   phase, a rounded centre) still pay the search. Adversarial: a tolerant "same circle" test
+   would be a claim needing its own certificate; left Open as an analytic closed form (circle vs
+   circle, line vs line already has one) rather than guessed.
+3. Spatial hashing of vertices and edges by tolerance, as the brief suggested reading for. Not
+   pursued: the profile puts the pairing stage (already a vertex index plus a box tree per end
+   group) under 1% of the cost; the cost was certification. No other kernel's source was read for
+   this change; the pin's `bounds.rs` (64 cells of a mean-value form per pair, no equality
+   shortcut, edges.rs's table) was the reference, and its bounded-cell approach is why its pairs
+   cost little: it never certifies to a fixed tiny width.
+
+### 72.3 Before and after (main box, 32 cores, release)
+
+Work is the stitch's own budget units (`Report::work`, the side channel); times are criterion
+medians (after) and one run each (before, the same binary built without the change). The pin's
+row includes its Boolean build and `unstitch` (§71.1).
+
+| recipe | work before | work after | scx before | scx after | pin | pin / scx after |
+|---|---:|---:|---:|---:|---:|---:|
+| box-cyl-hole | 243,156 | 3,468 | 689 ms | 1.11 ms | 11.6 ms | 10 |
+| plate-4 | 3,902,685 | 15,389 | 11.4 s | 4.07 ms | 218 ms | 54 |
+| plate-12 | 35,213,173 | 266,725 | 120.8 s | 90 ms | 2.31 s | 26 |
+| gear-60 | 407,589 | 117,189 | 1.66 s | 32.1 ms | 1.05 s | 33 |
+
+Results: the body (every face, edge and vertex record), warnings, raises, identified vertices,
+splits and left edges hash identical before and after on all four recipes. The one change is
+`StitchReport::joined[].gap`: before, the curved joins reported the 1e-9 search's upper bound
+(max 9.0e-10 mm); after, identical arcs report 0 (exact) and the largest remaining gap is a line
+pair's 6.4e-14 mm. Equal or more correct.
+
+### 72.4 Checks
+
+fmt, clippy (`scx-surface`, `scx-stitch`, all targets, -D warnings), nextest of `scx-surface`,
+`scx-stitch` (ST4's truth tests), `scx-check` and `scx-repair` (824 passed), `xtask lint`, and the
+whole difftest after merging main (555 passed; none calls `curve_curve_gap` or the stitch directly).
+No test removed or weakened.
+
+### 72.5 Open
+
+- Same circle or line built twice with different bits (frame phase): an analytic closed-form
+  gap for conic and line pairs would make those exact too.
+- Plate-12 after the fix (90 ms) was not profiled further; it is 26x under the pin.
+

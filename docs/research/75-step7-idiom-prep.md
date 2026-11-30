@@ -9141,3 +9141,108 @@ other.
 - The `Pinch` band near a whole turn.
 - Lineage of the result's faces.
 - A difftest entry: the pin's `sweep_whole` is private, and the difftest has no sweep harness.
+
+### 13.92 BO16b as built (11-30)
+
+**Built.** `scx_boolean::trim_by_dropped_curves(body, chains: &[impl AsRef<[Cut]>], keep: &[Point3], cx) ->
+Result<Done<NoItems>, BooleanError>` in the new module `trim_dropped.rs` (tests `tests/trim_dropped.rs`, 14).
+A chain is the curves that together bound something; each curve is a BO13b `Cut` (a line with its interval, a
+circle whole or over an arc).
+
+Steps, per face of the body in id order:
+1. **Drop (SF1).** Each curve goes through `scx_surface::drop_curve` onto the face's surface. A piece whose box
+   (grown by the zone) misses the face's box is not on the face. On a cylinder the foot keeps its height along the
+   axis, so a curve whose height range misses the face's is skipped before its drop is built (a polygon above a can
+   does not hit the wall's `NeedsFitter`).
+2. **Imprint (BO13b).** All pieces on the face go to one `imprint_curves`. `Dangles(i)` takes chain `i`'s pieces
+   off the face and retries; `Misses(i)` takes that piece off; an `Overlap` of two curves of one chain takes the
+   chain off (a loop seen edge-on drops onto one segment run twice, as the square does on a wall). The result body
+   is the next face's input; the changes are composed with `Changes::then`.
+3. **Checks.** Every curve must have come near some face (`LandsNowhere`), and every chain must have cut some face
+   (`DoesNotCut(chain)`).
+4. **Regions and picks.** The cut lines are the edges with exactly two fins, both in pieces of one original face
+   (recorded from `Imprinted::regions`; no origin-tagging of the body's own edges). `trim`'s `regions`,
+   `picked_regions` and `without` do the rest (all three now `pub(crate)`; the pick block was moved out of `trim`,
+   not changed). `without` also drops the solid and void regions, so a solid cut open is a sheet, as the pin's
+   result and `scx_local::remove_faces`. For a sheet it removes none, so `trim` is unchanged.
+
+Types: `Source { chain, curve }`; `DroppedRefusal` (`NoChains`, `EmptyChain`, `Unbounded`, `LandsNowhere`,
+`DoesNotCut`, `Overlap`, `OnAxis`, `Unrepresentable`) as `BooleanRefusal::Dropped`; `DroppedUnsupported::NeedsFitter
+{ source, face, curve, surface }` as `BooleanUnsupported::Dropped`. Picks reuse `TrimRefusal` (`NoPicks`,
+`NotFinite`, `AmbiguousPick`). Names `dropped_refused`, `dropped_unsupported`. Two variants in `error.rs`, kept in
+their own arms, for the FX4 merge.
+
+**Decisions (proposed coordinator rulings, 11-30).**
+1. **One imprint per face over all chains, with retry, not the pin's chain-at-a-time loop on pieces.**
+   - For: a chain that ends on another's line cuts with it in either order with no waiting list; the order of
+     chains cannot change the result; `imprint_curves` already crosses curves with each other. The faces keep their
+     ids across steps, so the next face reads the previous result.
+   - Against: a retry loop of up to one imprint per hanging chain on a face; the pin tries each chain on each piece
+     once.
+   - Adversarial check: can removing a hanging chain make a valid chain hang? Dangling means an end meets nothing
+     of any candidate, so removing others cannot cure it, and removing it can only leave others that ended on it,
+     which then also hang and go: the loop reaches a fixed point, never a cut that depends on order. Truth tests run
+     both orders.
+2. **Cut lines from the faces' lineage (two fins, one original face), not by tagging edges.** For: no mutation of
+   the input, nothing to clear, and a boundary edge split by a cut is correctly not a cut line. Against: leans on
+   faces keeping their ids across `imprint_curves` (checked: a missing face is a defect, not a guess).
+3. **A chain that bounds nothing on a face leaves that face whole; a chain that bounds nothing anywhere, or a
+   curve near no face, is refused** (`DoesNotCut`, `LandsNowhere`). Same as the pin, but typed and with the chain's
+   index. The pin calls the two `CurveDoesNotCut` and `Unsupported`; the off-the-face segment on the triangle is
+   `DoesNotCut` in both.
+4. **Two different chains sharing a stretch on a face is refused** (`Overlap`), not merged. Against: two chains
+   that flatten onto one stretch of a face seen edge-on would be refused though they are fine; recorded in Open.
+5. **A line with no interval is refused** (`Unbounded`): a drop needs the extent; a whole circle is `0..2 pi`.
+6. **Curved faces read only as far as their drop.** A cylinder or cone wall that a curve lands on is
+   `Unsupported(Cut(Surface))` (imprint on a wall waits for the step-5 intersector), and a pair with no closed drop
+   (an arc on a cylinder: the slot's round ends) is `NeedsFitter`. Never a wrong cut.
+
+C++/SMLib shapes checked: the pin's `tolerance` argument, `MAX_CURVES` and `MAX_PICKS` caps, and `Error::Argument`
+are not carried (a `Resolution` is the document's; the picks are a slice); no out-params, no failing defaults.
+
+**Sources.** The pin's `trim_by_dropped_curves` and its tests (`tests/trim.rs:381-698`), BO13b, BO16, SF1 as built.
+No outside kernel: this is a composition of three built pieces, and the open choices (grouping, cut-line
+identification) were judged against the pin's tag-and-retry shape above.
+
+**Truth tests** (14; areas by `scx_mass::face_area`, 1e-9 relative, no pin number): square cut from a sheet
+(100 / 300 / both 400 in 2 faces); a circle (`16 pi`, `400 - 16 pi`); a line across (200 each); crossing chains
+(four 100s; two picks 200 in 2 faces); a chain ending on another's line in both orders (200, 100, 100); the
+triangle with a line past its edge (87.5 / 112.5); chains that bound nothing beside one that cuts, both orders
+(`DoesNotCut` with the chain's index); floor and wall (the wall stays whole: 16, and 184 in 2 faces); a cut ending
+on a shared edge (200 in 3 faces from any pick); a disc over a unit cube (`pi r^2` from top or bottom, `6 - 2 pi
+r^2` in 6 faces from the top ring, `6 - pi r^2` in 7 faces from both, which checks regions joined across box
+edges); a square over a cube (0.25; 5.5); the refusals (`NoChains`, `EmptyChain`, `Unbounded`, `NoPicks`,
+`NotFinite`, `LandsNowhere`, `AmbiguousPick` on a cut and as pick 1, `DoesNotCut`, `Overlap`); a tube (`NeedsFitter`
+for a coaxial circle, `Unsupported(Cut(Surface))` for a ruling, `LandsNowhere` at other heights); determinism.
+
+**Not ported.** The pin's slot on a half cylinder and on a whole can (`:381`-`:418`, `:580`): they need the drop of
+an arc onto a cylinder (`NeedsFitter`) and imprint on a cylinder wall; the slot's closed form
+`32 r atan(a/d) + 2 pi r (sqrt(a^2 + d^2) - d)` stays the BO16b/BO16 round-end truth for when both land. The pin's
+numeric argument tests (`tolerance` NaN or 0, `MAX_PICKS`) have no counterpart: those inputs do not exist here.
+
+**Work** (`report.work`; optimized profile, 200 calls, throwaway timer not committed):
+
+| case | work | time per call |
+|---|---|---|
+| sheet / square (2 regions) | 47 | 78 us |
+| sheet / two crossing lines (4 regions) | 59 | 81 us |
+| unit cube / disc (top and bottom imprinted) | 48 | 154 us |
+| unit cube / square (4 sides tried, dropped) | 114 | 153 us |
+
+Added to existing paths: none. `trim` and `without` are the same code for a sheet (the pick block moved into
+`picked_regions`; `without` loops the body's regions, which a sheet has none besides the outside); the 8 `trim`
+tests and the `tp_kernel_trim` tests pass with the same work.
+
+**Checks.**
+- `cargo fmt`: clean.
+- `cargo clippy -p scx-boolean --all-targets -- -D warnings`: clean.
+- `cargo nextest run -p scx-boolean -E 'binary(trim_dropped) | binary(trim) | binary(tp_kernel_trim)'`: 30 passed.
+- No difftest entry: the pin's function takes `Curve` chains with a tolerance and the difftest has no trim harness;
+  no compared code changed.
+
+**Open.**
+- The slot's round ends: an arc dropped onto a cylinder (the fitter) and imprint on cylinder and cone walls.
+- A cone's drop has no height invariant, so a curve far from a cone face is `NeedsFitter`, not skipped.
+- Two chains flattened onto one stretch of a face seen edge-on are refused as `Overlap`.
+- Ellipse images (a tilted circle dropped onto a plane) are `Unsupported(Cut(Curve))` from BO13b.
+- An `Unbounded` line could take the face's reach as its interval, as `Cut::whole` does for an imprint.

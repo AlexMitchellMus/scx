@@ -26,6 +26,9 @@ pub struct Options {
     pub round_trip: bool,
     /// Also check every imported body at `Scope::Full`.
     pub full: bool,
+    /// Time `Scope::Import` on every imported body again, on its own (the `check_ms`
+    /// column; research 74 CO3). The import already ran it once, with the build.
+    pub perf: bool,
     /// Read the file with the pin too, for the smoke column.
     pub pin: bool,
     /// The wall time after which the stop flag is set.
@@ -38,6 +41,7 @@ impl Default for Options {
             determinism: true,
             round_trip: true,
             full: false,
+            perf: false,
             pin: true,
             timeout: Duration::from_secs(120),
         }
@@ -115,6 +119,12 @@ pub struct Row {
     pub deterministic: Option<bool>,
     pub round_trip: Option<Result<(), String>>,
     pub import_ms: f64,
+    /// The Part 21 parse alone, ms (`import_ms` less this is the read and build).
+    pub parse_ms: f64,
+    /// `Scope::Import` over the imported bodies, ms; zero unless [`Options::perf`].
+    pub check_ms: f64,
+    /// `Scope::Full` over the imported bodies, ms; zero unless [`Options::full`].
+    pub full_ms: f64,
     pub timeout: bool,
     pub pin: Option<Pin>,
 }
@@ -142,6 +152,9 @@ impl Row {
             deterministic: None,
             round_trip: None,
             import_ms: 0.0,
+            parse_ms: 0.0,
+            check_ms: 0.0,
+            full_ms: 0.0,
             timeout: false,
             pin: None,
         }
@@ -216,9 +229,11 @@ fn ours(row: &mut Row, inp: &Input<'_>, opts: &Options, stop: &Stop) {
         Err(e) => {
             row.outcome = classify::of_parse_error(&e);
             row.import_ms = ms(t);
+            row.parse_ms = row.import_ms;
             return;
         }
     };
+    row.parse_ms = ms(t);
     let first = match imports(&ex, &doc, &settings, stop) {
         Ok(i) => i,
         Err(e) => {
@@ -273,8 +288,15 @@ fn measure_bodies(row: &mut Row, first: &Import, opts: &Options, cx: &mut Cx<'_>
         row.findings += b.findings.list.len();
         row.undecided += b.findings.undecided.len();
         row.check.add(classify::check_passes(&b.findings));
+        if opts.perf {
+            let t = Instant::now();
+            let _ = check(&b.body, cx, Scope::Import);
+            row.check_ms += ms(t);
+        }
         if opts.full {
+            let t = Instant::now();
             let ok = check(&b.body, cx, Scope::Full).is_ok_and(|f| classify::check_passes(&f));
+            row.full_ms += ms(t);
             row.full.get_or_insert_with(Tally::default).add(ok);
         }
         if b.kind != SolidOrSheet::Solid {
@@ -425,7 +447,7 @@ fn round_trip(
 
 impl Row {
     /// The TSV header.
-    pub const HEADER: &'static str = "file\tsource\tsha256\tcategory\tcause\tbodies\tbuilt\traises\tmax_ratio\tfindings\tundecided\tcheck\tcontract\tfull\tvolume\tvolume_error\ttruth\tvolume_vs_truth\tdeterministic\tround_trip\timport_ms\ttimeout\tpin_status\tpin_solids\tpin_failures\tpin_volume\tpin_ms\tsmoke";
+    pub const HEADER: &'static str = "file\tsource\tsha256\tcategory\tcause\tbodies\tbuilt\traises\tmax_ratio\tfindings\tundecided\tcheck\tcontract\tfull\tvolume\tvolume_error\ttruth\tvolume_vs_truth\tdeterministic\tround_trip\timport_ms\ttimeout\tpin_status\tpin_solids\tpin_failures\tpin_volume\tpin_ms\tsmoke\tparse_ms\tcheck_ms\tfull_ms";
 
     /// The row as a TSV line.
     pub fn tsv(&self) -> String {
@@ -488,6 +510,9 @@ impl Row {
             pvol,
             pms,
             self.smoke().to_owned(),
+            format!("{:.3}", self.parse_ms),
+            format!("{:.3}", self.check_ms),
+            format!("{:.3}", self.full_ms),
         ];
         cells.map(|c| c.replace(['\t', '\n'], " ")).join("\t")
     }

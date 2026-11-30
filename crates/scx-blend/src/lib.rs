@@ -37,8 +37,9 @@
 //! procedural blend surface), each rail as a curve by the spine parameter with its pcurves on
 //! the face and on the support (closed forms where they hold, else the traced rail with its
 //! bound), and each end as the shared section where the chain runs on, the round cut by the
-//! end face in closed form where it ends on one, or the corner step's. A support that is not
-//! analytic is row `BL8n`'s, refused by name. It builds nothing: insertion is row `BL8c`'s.
+//! end face in closed form where it ends on one, or the corner step's. A NURBS support takes
+//! the traced rail (`BL8n`); a procedural one is refused by name. It builds nothing:
+//! insertion is row `BL8c`'s.
 //!
 //! `BL8c`, the operation: [`blend`] plans the asks, reads each chain's faces and inserts them
 //! in one draft: the rails replace each edge in its supports, the other edges at its corners
@@ -80,17 +81,20 @@ mod insert;
 mod leave;
 mod overflow;
 mod plan;
+mod query;
 mod setback;
 mod size;
 mod trace;
 
 pub use chain::{Chain, Link, sides};
 pub use corner::{
-    BlendOptions, ChamferCorner, CornerError, CornerEvent, CornerRoute, EdgeSetback, Fallback,
-    SetBack, SetbackError, SetbackWhy, TurnKind, classify, setbacks,
+    BlendOptions, ChamferCorner, ContinuityDemand, CornerError, CornerEvent, CornerRoute,
+    EdgeSetback, Fallback, SetBack, SetbackError, SetbackWhy, TurnKind, classify, setbacks,
 };
 pub use error::{PlanError, TraceError};
-pub use fill::{FillError, SetbackFill, g1_scale, setback_fill};
+pub use fill::{
+    FillContinuity, FillError, SetbackFill, SmoothFill, g1_scale, setback_fill, setback_fill_g2,
+};
 pub use geom::{BlendFace, FaceEnd, FaceRail, GeomError, Rib, faces};
 pub use insert::{Blended, InsertError, MadeFace, NoItems, blend, blend_with};
 pub use leave::{Leave, leaves};
@@ -98,6 +102,7 @@ pub use overflow::{OverflowPlan, Roll, RollWhy, plan_overflow};
 pub use plan::{
     Bend, BlendAsk, Corner, CornerKind, EndKind, JoinKind, Overflow, Plan, Planned, plan,
 };
+pub use query::edge_faces_along;
 pub use setback::{
     HoleError, Monotone, ScaleClaim, ScaleFound, ScaleGrid, ScaleProof, ScaleSearch, ScaleWhy,
     SectionArc, SetbackHole, Spring, open_scale, scaled_options, search_scale, setback_hole,
