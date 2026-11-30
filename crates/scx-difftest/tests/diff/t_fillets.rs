@@ -58,42 +58,16 @@ const ACCURACY: f64 = 1e-8;
 const BUDGET: u64 = 1_000_000_000;
 /// Calls scx does not finish: they spin in work the budget does not reach, so the run
 /// lands them as `failed` with this reason instead of running them (research 80, BL18
-/// as built, bugs 5 and 6). Each is a defect to fix, then to take off this list.
-const HANGS: [(&str, &str); 2] = [
-    (
-        "14283-chamfer-tangent-bore-edges#3",
-        "hang: trace march, boundary side_cell halving (unbudgeted)",
-    ),
-    (
-        "cov-fillet-exact-cone-cylinder-sharing-a-ball-r1#3",
-        "hang: trace march, rail_knot feet series (unbudgeted)",
-    ),
-];
+/// as built, bugs 5 and 6). Each is a defect to fix, then to take off this list; BL18b
+/// took off the two it found (both now end as `trace_stalled`).
+const HANGS: [(&str, &str); 0] = [];
 /// Built calls that break the contract or miss their truth today, each a named defect
 /// (research 80, BL18 as built, bugs 1 to 4). They are listed in the outcome table and
 /// do not fail the gate; a listed call that stops failing does, so the list stays current.
-const KNOWN: [(&str, &str); 9] = [
-    (
-        "1986-chamfer-arc-edge-of-joined-sectors#3",
-        "face_unbounded",
-    ),
-    ("219-pattern-of-filleted-pockets#3", "face_unbounded"),
-    (
-        "2852-fillet-outer-round-concentric-with-inner#3",
-        "face_unbounded",
-    ),
+const KNOWN: [(&str, &str); 3] = [
     (
         "5300-fillet-tube-rim-as-wide-as-its-wall#3",
-        "face_unbounded",
-    ),
-    (
-        "every-l-bracket-both-bends-r3-r8-concentric#3",
-        "face_unbounded",
-    ),
-    ("cov-junction-tee-oblique-round#3", "mass sign undecided"),
-    (
-        "2893-chamfer-two-distances-past-the-top-refused#3",
-        "builds where a refusal is due",
+        "contract undecided: a zero-width rim face is left",
     ),
     (
         "cov-fillet-variable-box-edge-1-to-5-on-its-cone#3",

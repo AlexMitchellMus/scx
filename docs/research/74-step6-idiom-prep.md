@@ -998,6 +998,7 @@ crate, Q2).
 | CO8 | boolean | `thin-lens` (two balls overlapping by 1e-6) builds a body of zero volume and area (74 §75.3): a wrong answer; build the true lens or refuse, and add the guard that keeps any Boolean from returning a degenerate body as a success | CO5 | — | Opus |
 | CO9 | boolean | Boxes a hair apart united: `near_without_boundary` refuses (74 §75.3); decide the gap rule (separate lumps, or merged within tolerance) and build it | CO5 | — | Opus |
 | CO10 | bench | brep-bench recipes for the other groups (chamfer, fillet, shell, offset, thicken, draft, edit, sweep, loft, nurbs, spline and the rest, 485 truthed cases), 60 to 100 cases per slice, blend groups first | CO5 | — | Sonnet |
+| MR1 | test | Result-relation checks wherever they add value (Brett, 11-30): a shared harness in `scx-testkit` for the relations in 02 §5 and 69 §6 P5 (rigid move, mirror and uniform scale give the moved result with volume x s^3 and area x s^2; inclusion-exclusion, idempotence and cut-then-join; offset volume growing by area to first order; save and load, import and export round trips; a split then a stitch restoring the body; a 1e-9 jitter changing volume continuously), applied beyond BO10's Boolean algebra to blend, offset, sweep, stitch and import, and to every truthed brep-bench and fillets-corpus case as transformed variants; a failure is a KNOWN entry with its cause and a row, never a weakened tolerance | BO10, CO5 | — | Opus |
 
 ### 8.1 Graph and critical path
 
