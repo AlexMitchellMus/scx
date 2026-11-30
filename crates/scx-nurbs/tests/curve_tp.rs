@@ -46,7 +46,11 @@ fn a_piece_along_an_iso_line_keeps_its_shared_coordinate() {
         // the cut point is the curve at the cut (a rounding off it), and both halves share it
         let (e, s) = (before.points().last().unwrap(), after.points()[0]);
         assert_eq!(e, &s);
-        assert!((e[1] - cut).abs() <= 4.0 * f64::EPSILON * cut, "cut {cut}: {}", e[1]);
+        assert!(
+            (e[1] - cut).abs() <= 4.0 * f64::EPSILON * cut,
+            "cut {cut}: {}",
+            e[1]
+        );
     }
     // a trim is two splits: the piece of the second cut's left half over the first's right
     let (_, rest) = line.split(1.0).unwrap();
@@ -81,7 +85,6 @@ fn two_splits_trim_a_curve_to_its_interval() {
             [3.0, 3.0, 1.0],
             [4.0, 0.0, 2.0],
             [6.0, 1.0, 0.5],
-
         ],
         None,
     )
@@ -184,5 +187,8 @@ fn span_bounds_of_hostile_numbers_chain_or_are_refused() {
             }
         }
     }
-    assert!(answered > 0 && refused > 0, "{answered} answered, {refused} refused");
+    assert!(
+        answered > 0 && refused > 0,
+        "{answered} answered, {refused} refused"
+    );
 }

@@ -107,7 +107,11 @@ fn a_direction_of_any_length_is_read_as_its_unit() {
                     e.map(|d| d.map(|x| x * f)),
                 )
                 .unwrap();
-                assert_eq!(bits(scaled.spline.points()), bits(same.spline.points()), "{f}");
+                assert_eq!(
+                    bits(scaled.spline.points()),
+                    bits(same.spline.points()),
+                    "{f}"
+                );
             }
             for f in [3.7, 1e-9, 1e9] {
                 let scaled = least_squares_along(
@@ -152,7 +156,10 @@ fn the_ends_hold_their_directions_and_the_residual_is_orthogonal() {
                 let leg = sub(pts[1], pts[0]);
                 let r = fit.start_reach.unwrap();
                 let off = len(sub(leg, unit(d).map(|x| x * r)));
-                assert!(off < 1e-12 * (1.0 + len(leg)), "start leg off its line by {off}");
+                assert!(
+                    off < 1e-12 * (1.0 + len(leg)),
+                    "start leg off its line by {off}"
+                );
             } else {
                 assert!(fit.start_reach.is_none());
             }
@@ -160,7 +167,10 @@ fn the_ends_hold_their_directions_and_the_residual_is_orthogonal() {
                 let leg = sub(pts[count - 1], pts[count - 2]);
                 let r = fit.end_reach.unwrap();
                 let off = len(sub(leg, unit(d).map(|x| x * r)));
-                assert!(off < 1e-12 * (1.0 + len(leg)), "end leg off its line by {off}");
+                assert!(
+                    off < 1e-12 * (1.0 + len(leg)),
+                    "end leg off its line by {off}"
+                );
             } else {
                 assert!(fit.end_reach.is_none());
             }
@@ -254,7 +264,10 @@ fn a_directed_fit_refuses_what_it_cannot_hold() {
     let few = kv(&t, 3, 4);
     assert!(matches!(
         least_squares_along(&few, &data, &t, Some(d0), Some(d1)),
-        Err(FitError::TooFewControlPoints { count: 4, needed: 4 }) | Err(FitError::Reaches)
+        Err(FitError::TooFewControlPoints {
+            count: 4,
+            needed: 4
+        }) | Err(FitError::Reaches)
     ));
     // data that are not finite, at the ends and inside
     for at in [0, 6, 29] {
@@ -314,12 +327,18 @@ fn absurd_degrees_and_counts_are_errors() {
             "{degree}"
         );
         // a knot vector of that degree is refused before a fit can use it
-        assert!(KnotVector::new(degree, vec![0.0, 0.0, 1.0, 1.0]).is_err(), "{degree}");
+        assert!(
+            KnotVector::new(degree, vec![0.0, 0.0, 1.0, 1.0]).is_err(),
+            "{degree}"
+        );
     }
     // orders at the ends equal to or above the degree
     assert!(matches!(
         averaging(&u, 2, 2, 0),
-        Err(FitError::DegreeTooLow { degree: 2, order: 2 })
+        Err(FitError::DegreeTooLow {
+            degree: 2,
+            order: 2
+        })
     ));
     // no points at all
     assert!(averaging(&[], 3, 0, 0).is_err());
@@ -397,9 +416,17 @@ fn a_leg_a_few_roundings_long_reports_how_far_it_turned() {
     let leg = sub(pts[1], pts[0]);
     let (i, j) = (leg[0] / g, leg[1] / g);
     assert!(i == i.round() && j == j.round() && leg[2] == 0.0, "{leg:?}");
-    assert!(i.abs() <= 64.0 && j.abs() <= 64.0 && (i, j) != (0.0, 0.0), "{i} {j}");
+    assert!(
+        i.abs() <= 64.0 && j.abs() <= 64.0 && (i, j) != (0.0, 0.0),
+        "{i} {j}"
+    );
     // the turn is the leg's angle from the direction, and no grid step is nearer
-    assert!((held.turn - off(i, j)).abs() < 1e-12, "{} against {}", held.turn, off(i, j));
+    assert!(
+        (held.turn - off(i, j)).abs() < 1e-12,
+        "{} against {}",
+        held.turn,
+        off(i, j)
+    );
     assert!(held.turn >= nearest, "{} against {nearest}", held.turn);
     assert!(fit.end.is_none());
 

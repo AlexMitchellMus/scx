@@ -47,7 +47,10 @@ fn the_rational_form_of_the_arcs_is_the_unit_circle_at_each_angle() {
             for i in 0..=80 {
                 let t = lo + (hi - lo) * f64::from(i) / 80.0;
                 let p = c.point(t, Approach::Above).unwrap();
-                assert!((p[0] * p[0] + p[1] * p[1] - 1.0).abs() < 1e-14, "{t}: {p:?}");
+                assert!(
+                    (p[0] * p[0] + p[1] * p[1] - 1.0).abs() < 1e-14,
+                    "{t}: {p:?}"
+                );
                 let phi = arcs.angle(t);
                 assert!(
                     (p[0] - phi.cos()).abs() < 1e-13 && (p[1] - phi.sin()).abs() < 1e-13,
@@ -62,7 +65,10 @@ fn the_rational_form_of_the_arcs_is_the_unit_circle_at_each_angle() {
         assert!((a[0] - b[0]).abs() < 1e-15 && (a[1] - b[1]).abs() < 1e-15);
         for (q, want) in [(0.25, [0.0, 1.0]), (0.5, [-1.0, 0.0]), (0.75, [0.0, -1.0])] {
             let p = full.point(q * period, Approach::Above).unwrap();
-            assert!((p[0] - want[0]).abs() < 1e-14 && (p[1] - want[1]).abs() < 1e-14, "{q}: {p:?}");
+            assert!(
+                (p[0] - want[0]).abs() < 1e-14 && (p[1] - want[1]).abs() < 1e-14,
+                "{q}: {p:?}"
+            );
         }
         // every weight is positive
         assert!(full.weights().unwrap().iter().all(|&w| w > 0.0));
