@@ -6700,3 +6700,80 @@ The 11 G rows above; the edge integral's box-only noise (49.1); `boolean_history
 (TP-boolean); the remaining small `kernel` files not in this slice (about 85 G rows: `boundary_network`,
 `display_plan_tests`, `drawing_centre_mark_tests` and others of §46's neighbours, the `issue_*` tests,
 `smlib_sweeps_tests`, `iges_in`).
+
+## 51. TP-ops-a as built (11-30)
+
+First part of TP-ops: the `ops` area's tests whose scx owner is built (`scx-bodyq`, `scx-curve`, `scx-nurbs`). Branch
+`tp-ops-a` from main `bc46fe76`. Sections 21 to 50 belong to other TP tasks; this number was fixed by the task line.
+
+**Slice.** 381 `ops` rows were G. I took 88 of them, whole files where the verdicts agreed: `tests/continuity_report.rs` (6),
+`curvature_deviation.rs` (7 of 9), `contact.rs` (4), `curve_closest_point.rs` (6), the ray rows of `tests/measure.rs` (7),
+`tests/kernel_cases.rs` (33), the extension and degree rows of `src/curve.rs` and `src/curve_knots.rs` (4), and 21 D/N rows
+by name (`src/curve.rs` record adapters, `src/tests.rs` facade, `src/surface_cvs.rs`, `face_pair.rs`, `mid_sheet.rs`,
+`profile_hook.rs`). Left alone: `sc-src` rows (TP-src-a), fillet and thread-groove Boolean files, and the rest below. Per the
+11-30 token rule the D/N rows were sorted from test names and file headers; every P and C-truth row had both bodies read.
+
+| | G | P | C-truth | D | N |
+|---|---:|---:|---:|---:|---:|
+| the 88 rows, before | 88 | 0 | 0 | 0 | 0 |
+| the 88 rows, after | 0 | 26 | 8 | 16 | 38 |
+| `ops` area G, before and after | 381 | | | | 293 |
+
+**Where the rows went.**
+- *C-truth (8).* Box edges, a round's rails, the sheet-seam refusals, two sheets apart, half a shared edge: five rows of
+  `continuity_report.rs` against `scx-bodyq` `continuity.rs` and `sheet_seams.rs`. The cylinder's curvature round and not
+  along and the saddle (`curvature.rs`; the torus inner equator stands for the pin's hyperbolic paraboloid, so the
+  sheet-reversal half of the pin test is not ported). The spline nearest point (`scx-curve` `closest_tp.rs`).
+- *P (26), by 14 new tests.* Contact (4 rows, 4 tests), curvature of a plane and a cap (3 rows), the certified distance
+  of a moved curve (2), curve feet of a line and a circle and a query that is not finite (5), six ray rows (8 rows), a tilted
+  sheet's seam (1), extension (2) and degree elevation (2).
+- *D (16).* Record adapters (`transformed_record_curves_*`, `a_motion_takes_rows_*`, a copy's record order, malformed pcurves,
+  `*_through_ops`: 01 §1.3); the panic guard, the check's text and the volume-accuracy refusal (01 §6.3, §5); the profile
+  hook's decision counts (no repo counters).
+- *N (38).* The 33 `kernel_cases.rs` rows (replays of the pin's traced corpus cases, outside the licence bar, 81 §26, and the
+  harness that replays them); CV edits of curves and nets (01 §1.3, no task row, as the 29 rows already filed there).
+- *G kept with a reason (new citation text, 32 rows touched).* `coincidence_gate_definitions.rs` (10: the WR-755 merge gate
+  is Boolean behaviour; `faces_on_one_surface` deliberately calls quadrics on another frame not one surface; for
+  TP-boolean), `curve_closest_to_ray.rs` (4) and `curve_crossings.rs` (6) (no scx owner API: the truth is closed form, the
+  function does not exist), the curve-to-sheet deviation, the trimmed-saddle foot, curve-level knot removal and the linear
+  extension mode.
+
+**Tests added (14 over four files, none ignored).** `scx-bodyq/tests/truth_ops_a.rs` (12): a body meets itself; a
+tolerance equal to the gap is undecided (`None`) and a hair either side is decided; each pair its own tolerance; an aim
+that is no tolerance is refused (seven values); a plane, a cap and a wall read their curvature; a point inside a ball reads
+the foot's curvature; and the ray tests (box faces nearest first, outside the trim, edge and corner ties, a ball's two
+sides, a tube's two walls, the edge beside a box). `scx-bodyq/tests/sheet_seams.rs` (1, appended): a sheet tilted by 0.1,
+0.5 and 1.2 rad about the shared edge is a seam proved G0 and refuted at G1 by the tilt, the bracket holding it.
+`scx-nurbs/tests/truth_ops_a.rs` (4): a curve moved by a constant is that far from itself; elevation keeps a spline and a
+rational arc on its circle; a repeated knot is removed one copy at a time (knot-vector level only; the pin's curve-level
+removal is not built, row stays G); a continued curve keeps three derivatives across its joint. `scx-curve/tests/truth_ops_a.rs`
+(3): a line's foot and end, a circle's foot in radians, a query that is not finite. All closed forms or invariants; no pin
+number is an expectation. Library code did not change; no work counts.
+
+**Decisions and cases.**
+1. *A query that is not finite.* The pin refuses it; `scx-curve` returns a foot of NaN by design (`invert.rs` docs). The new
+   test pins that (no panic, no finite lie) and the row is P with the difference noted. For: no extra error path on a hot
+   closed form. Against: a caller must test `is_finite`; `scx-bodyq` refuses with `NotFinite`, so the layers differ.
+2. *Continuity rows to C-truth, not P.* The pin measures a box round and sewn bodies; scx measures a stadium and sheets.
+   Same closed form (G1 proved, curvature jump 1/r), different bodies, so they are C-truth, and the sewn-body comparison
+   (`two_sheets_sharing_an_edge...`) is P by a new tilt test whose answer is the tilt angle, not the sewn body's number.
+3. *Extension rows P, not C-truth.* The pin extends by an arc length and a mode; scx extends to a domain. The shared truth
+   (same polynomial, derivatives agree at the joint, an arc stays on its circle) is the new test and the two in `extend.rs`.
+4. *Ray rows through analytic faces.* The pin tube is a NURBS sheet; `pick` answers `Unsupported::Nurbs` for those, so the
+   tube row is P by a cylinder. The NURBS tube waits on step 5.
+5. *`kernel_cases.rs` as N, not D.* The cases are real traced parts outside the licence bar; the harness rows test the pin's
+   replay layer. The scx fixes that replace them are the area tests of each operation, not a replay.
+
+**Spot-check (15 verdicts, both bodies read in this session before the verdict; none changed on the second look).** The five `continuity_report` C-truth/P rows, the
+two curvature C-truth rows, the four contact rows, the line and circle feet, the spline foot, the sphere ray and the box-face ray.
+
+**Sources.** Closed forms (a 3-4-5 chord, lines, planes, spheres, circles); Piegl and Tiller on elevation and
+knot insertion; the pin's tests as the record of cases. No other kernel's code was read.
+
+**Open.**
+- 293 `ops` rows remain G. Largest: `tests/boolean.rs` 17 and `tests/trim.rs` 16 (TP-boolean), `src/measure.rs` 31 (the ops
+  measure facade, partly in `scx-bodyq` and `scx-mass`), `src/curve.rs` 21, `src/curve_fit.rs` 14, `tests/extend_*.rs` 16
+  (`scx-surface` `extend.rs`), `src/split/tests.rs` 7, `tests/rebuild_within.rs` 8 and `ep_curve_ends.rs` 10 (`fit_within`,
+  `fit/ends.rs`), `tests/measure.rs` 19, `src/tests.rs` 9 (provenance), stitch 6 (`scx-stitch`), `src/bspline_tests.rs` 7.
+- The 10 gate rows to TP-boolean; the 10 ray/crossing rows need an owner API (curve-to-ray and curve-curve crossings).
+- Curve-level knot removal and the linear extension mode, if ops needs them.
