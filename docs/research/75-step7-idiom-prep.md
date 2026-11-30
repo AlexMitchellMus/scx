@@ -9415,7 +9415,11 @@ into a body that breaks the contract (`NonManifoldEdge`, 4 fins) instead of bein
 **Added work.** The closing loop already visits every traced arc; the change adds two curve point
 evaluations for an arc whose ends are both rims or nodes, not already closed (before: only node+rim
 arcs). Bounded by two evaluations per such arc against the march that made it (hundreds of points);
-on the existing boolean and difftest cases see the check lines below.
+the existing cases' answers are unchanged (below) apart from one improvement.
+
+**Checks.** `cargo fmt --all -- --check` clean. Booleans difftest (`t_booleans`, blessed): one line
+changed, an improvement: `17167-cylinder-touching-a-torus-seam-r2-5#8` from `failed loose_section` to
+`built truth+pin` (the same unclosed-loop shape on a torus seam); nothing worse.
 
 **Tests.** New `scx-boolean/tests/drum.rs`: `a_drum_with_radial_through_holes_is_its_closed_form`
 (30/20/8/3 seam 90; 26/17/7/2.5 phase 10 seam 137), `a_drum_with_blind_radial_holes_is_its_closed_form`
