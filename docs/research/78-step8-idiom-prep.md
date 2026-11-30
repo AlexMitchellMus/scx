@@ -5657,3 +5657,155 @@ finishes in about 4 s on 17 recipes.
   single prism or revolution, and a faceted reconstruction of a curved body is refused by
   design. A planar-only subset could be added.
 - A pin finding, should one appear, needs a `pin_defects` entry.
+
+## LO8n as built (11-30)
+
+**Built.** `scx_local::extend_sheet` now also grows cylinder rulings, cone parallels, any circle
+on a sphere and torus parallels, each exactly. The signature is unchanged. NURBS faces, spline
+edges, cone rulings, torus meridians and circles off a cone's or torus's axis still refuse with
+typed causes.
+
+- **Distance.** An edge moves `by` measured along the surface: the geodesic distance, which is
+  straight-line distance on a plane. For every supported kind the curve at that distance is
+  again an iso-curve, found by symmetry:
+  - cylinder ruling: turned `by/r` about the axis. The wall is the plane through the axis and
+    the new ruling.
+  - cone parallel: moved `by` along the generators, so the height changes by `by/√(1 + k²)`.
+    The wall is the plane square to the axis.
+  - sphere circle, about any axis through the centre: its polar angle about that axis changes
+    by `by/R`. The wall is the plane square to that axis.
+  - torus parallel: its tube angle changes by `by/r`. The wall is the plane square to the axis
+    where `|cos w| ≥ 1/√2`, and otherwise the coaxial cylinder through the new parallel.
+- **New refusals.**
+  - `ExtendRefusal::Wraps(EdgeId)`: a ruling or tube turned a full period or more, or a
+    neighbour arc grown to a full turn.
+  - `PastCentre` now also covers an apex, a pole, or a parallel reaching a torus's axis.
+  - `ExtendUnsupported` documents now say exactly which kinds are refused and why: `Surface`
+    for NURBS or procedural faces, `Curve`, and `Neighbour` for a NURBS neighbour on a curved
+    face.
+- **Neighbours on curved faces.** A conic neighbour (line, circle, ellipse, parabola or
+  hyperbola) is lengthened along its own curve. On a plane, a curved neighbour still gets the
+  tangent line.
+- **Reach.** The reach now orders hits by how far they advance along the neighbour's
+  parameter, not by Euclidean distance; for lines the two orders agree. Where the wall meets
+  the surface in a second curve (a torus's, or a cylinder ruling's plane through the axis),
+  only hits on the new curve count. The two-picked meet is checked the same way.
+- **`span`.** An unpicked periodic neighbour (an arc grown at its ends) is now unwrapped
+  outward from its old interval. This replaces a tangent-sign test that would have reversed an
+  arc grown by more than 90°. That case was unreachable in LO8, because cylinder rulings were
+  refused.
+- **Crossing check on curved faces.** A curved face's loops are checked as a `Region` in uv
+  when every pcurve is straight there (`Curve2::Line` or `AngleLine`) and each loop closes in
+  uv. Crossings, touches and holes outside or inside other holes are refused as `Crosses`. Any
+  other curved face is still not checked, as in LO8.
+
+**Decisions** (proposed rulings, each with an adversarial check):
+
+1. *Uniform geodesic distance, exact, instead of the pin's "across the side at its middle".*
+   The pin (`surface/extend.rs` `extended_by_distance`) grows a whole box face by a distance
+   measured at the middle of the side. Its `trim_extend` handles planes only.
+   - For: on every supported kind, the curve at constant geodesic distance is an iso-curve, so
+     the result is exact and the same along the edge. It reduces to LO8's straight-line rule on
+     a plane, and it agrees with LO8's cylinder-circle case, where the axis direction is a
+     geodesic.
+   - Against: on a cone or torus, a box side's midpoint distance and the geodesic distance can
+     differ from the pin's numbers.
+   - Adversarial check: is the cone's slant move the geodesic distance? Generators are
+     geodesics square to the parallels, so yes. The test checks the frustum area
+     `(π/4)(r0 + r1)·slant` and the rise `4·cos 30°`. A sphere circle off the pole axis is
+     moved about its own axis, where great circles are the square geodesics. The torus
+     meridians are geodesics square to the parallels. Truth over pin.
+2. *Refuse what has no closed form.* Cone rulings, torus meridians and circles off a cone's or
+   torus's axis are `Unsupported(Curve)`.
+   - For: their geodesic parallels are not iso-curves. For example, a cone ruling's parallel is
+     a straight line in the development that misses the apex, which is a non-planar curve on
+     the cone. No curve kind we have holds them exactly.
+   - Against: a user may want "turn by angle". That is a different operation, and it is listed
+     as Open.
+3. *Conic neighbours on curved faces carry on as themselves.*
+   - For: an irreducible algebraic curve that meets an algebraic surface in infinitely many
+     points lies in it, so the whole conic of an arc on the face lies on the surface. The tangent
+     line used on planes would leave a curved surface.
+   - Against: this gives `C∞` continuation rather than the plane's `G1` tangent. That is the
+     same as the surface's own continuation, so it is consistent.
+   - Adversarial check: the torus and sphere tests carry meridian arcs (circles) round to their
+     walls, and their areas match the closed forms.
+4. *Torus wall chosen by slope, plus a filter for the second component.*
+   - For: a plane `z = z'` crosses a meridian badly near the tube's top, and a cylinder crosses
+     it badly near the equator. Switching at 45° keeps every crossing at 45° or more.
+   - Against: both walls meet the torus in two circles. The on-new-curve filter, a curve
+     inversion per candidate hit, resolves this.
+   - Adversarial check: the test moves the lower parallel to `w = -0.3` (plane wall, which also
+     meets the inner circle) and the upper one to `π/4 + 0.5` (cylinder wall), and checks the
+     box and area. Without the filter, a cylinder ruling turned 5 rad met the opposite ruling
+     and produced a defect (`LoopOpen`); with it, the case is the `Wraps` refusal.
+5. *Filter only where the wall meets the surface twice* (torus faces, cylinder rulings).
+   - For: on LO8's planes and cylinder circles the wall meets the surface in the new curve
+     alone, so LO8's paths do exactly the same work as before (table below).
+   - Against: a future wall kind must declare itself here. The doc comment on `filter` says so.
+6. *Curved-face crossing check in uv, partial.*
+   - For: it catches the J case on a cylinder (`a_tip_grown_into_its_own_cylinder_face_is_refused`),
+     which LO8 let through silently.
+   - Against: uv is not mm. The zone is applied in parameter units, so a near-touch in 3D can
+     be missed. Faces whose loops cross a seam, and non-straight pcurves, are skipped rather
+     than reported as `Unchecked`. Reporting them would refuse every full-turn face, including
+     LO8's own cylinder cases.
+7. *NURBS faces and spline edges stay unsupported.* No uniform distance across a NURBS face is
+   defined in closed form. The pin's middle-of-side rule is a convention, not a truth.
+
+**Sources.**
+- The pin as the record of cases: `trim_extend.rs`, `side_extend.rs`, `surface/extend.rs`
+  (`extended_by_distance`), the ops-layer `extend.rs` and the kernel's `surface_extend.rs`.
+- Standard differential geometry, from memory and not re-read: do Carmo, *Differential Geometry
+  of Curves and Surfaces*, on geodesic parallels and surfaces of revolution (meridians are
+  geodesics, square to the parallels).
+- Patrikalakis–Maekawa, *Shape Interrogation*, on geodesic offsets on surfaces, also not
+  re-read.
+- No other kernel's code or documentation was read. The closed forms are textbook.
+
+**Work counts** (throwaway counters, per extend test: surface/curve intersections and curve
+inversions, at 441084b4 and after; never committed). On every LO8 path the counts are
+unchanged:
+
+| test | before (x, inv) | after (x, inv) |
+|---|---|---|
+| rectangle (4 calls) | 8, 20 | 8, 20 |
+| trapezoid (4) | 8, 20 | 8, 20 |
+| arch from any pick (4) | 14, 41 | 14, 41 |
+| arc offset (2) | 4, 11 | 4, 11 |
+| quarter cylinder up (1) | 2, 6 | 2, 6 |
+| tangent neighbour (1) | 2, 4 | 2, 4 |
+| J tip (2) | 4, 10 | 4, 10 |
+| others (plane) | same | same |
+| new: ruling (2) | refused | 4, 14 + filter |
+| new: cone (3), sphere (2), torus (5) | refused | 2, 6 / 1, 4 / 10, 54 |
+
+The curved-face uv check adds one `Region::new` on the uv polygon, for curved faces only.
+
+**Tests** (`crates/scx-local/tests/extend.rs`, all closed form).
+- `a_ruling_turns_round_its_cylinder` replaces `a_ruling_is_unsupported`. This is on purpose:
+  the old test proved that the ruling was refused, and the ruling is now built. The new test
+  checks the area `10·(π/2 + 0.5)·20`, the new ruling at angle `-0.5`, and `Wraps` at 5 rad.
+- `a_cone_s_parallel_moves_along_its_generators`: the frustum area and rise, `PastCentre` past
+  the apex, and the ruling as `Unsupported(Curve)`.
+- `a_sphere_s_cap_grows_down_its_meridians`: a seam and a pole, the area `2πR²(1 - sin lat)`,
+  and `PastCentre` past the far pole.
+- `a_torus_s_parallels_move_round_its_tube`: the plane and cylinder walls, both edges picked,
+  the area `(π/2)·r·[R w + r sin w]`, `Wraps`, and the meridian as `Unsupported(Curve)`.
+- `a_tip_grown_into_its_own_cylinder_face_is_refused`: the uv crossing check.
+
+**Checks.**
+- `cargo fmt --all -- --check`: clean.
+- `cargo clippy -p scx-local --all-targets -- -D warnings`: clean.
+- `cargo nextest run -p scx-local -E 'binary(extend)'`: 18 passed.
+- `cargo run -q -p xtask -- lint`: passed.
+- No compared crate changed, so no difftest was run.
+
+**Open.**
+- Spline edges on planes. The design: a certified offset fit (`scx_nurbs::fit::within` on
+  `C + s·d·perp(C')/|C'|`), a fold check by an interval enclosure of `1 - sκd`, a procedural
+  extrusion wall, and the edge's accuracy recorded.
+- NURBS faces: a defined distance first, then LO1's Tangent and Curvature joints.
+- "Turn by angle" for cone rulings and torus meridians.
+- Curved faces whose loops cross a seam, or have curved pcurves: no crossing check yet.
+- A vertex with two or more seams, and neighbours that meet only past the work box (as in LO8).
