@@ -2947,3 +2947,132 @@ These were not read in this task.
 `drop_and_solve` (the pin clamps to the end where scx reports an Outside foot; the solver modes are D),
 `bad_definitions_are_refused` (the cited constructors do not cover every case of the pin's list), `natural_shapes`
 (cited to the general points test, not a quarter-turn assertion), and the `wr27_*` and `wr31_*` rows (tails not read).
+
+## 22. TP-curve-b as built (11-30)
+
+Third part of TP-curve, after TP-curve-a (§13) and TP-curve-a2 (§19): the pin's `curve/curve/` files (the
+kernel curve's solves, queries and tight box) and the Hermite and composite kinds. Branch `tp-curve-b`, 11-30.
+The section number is fixed by the task line. A clean sub-slice; the rest of `curve/` and the fitting and editing
+files are in the Open list.
+
+**Slice.** 189 G rows, chosen by pin file: `curve/curve/p1` to `p9` (119, among them 15 `projected_pair_maximum_*`
+and `projected_pair_all_*` rows), `turning` (19), the four `projected_pair*` files (23), `hermite_curve.rs` (13) and
+`composite_curve/p1`, `p2` (15). All 189 were G. The pin bodies were read (the long
+`wr35_*`, `wr36_*` and `projected_pair_*` ones to their head, which fixes the case), and every scx test cited as
+covering a row was read before the verdict was written (83 §5). §19 counted 148 rows for the first group (115 + 19 + 14); the TSV has
+161 (p9 has 23 rows, not 15 less, and the pair files 23, not 14).
+
+**Counts (MEASURED).**
+
+| | G | P | C-truth | D | N |
+|---|---:|---:|---:|---:|---:|
+| the 189 rows, before | 189 | 0 | 0 | 0 | 0 |
+| the 189 rows, after | 2 | 11 | 8 | 50 | 118 |
+| whole inventory G, before and after (before merging main) | 3,909 | | | | 3,722 |
+| G rows under `src/curve/`, before and after | 295 | | | | 106 |
+
+(Whole inventory, before and after: P 1,689 to 1,700, C-truth 398 to 406, D 3,319 to 3,369, N 4,793 to 4,911.)
+
+**Where the rows went.**
+- *N (118).*
+  - The curve's solves and queries: 77 rows. A global point solve (nearest, farthest, projected extremes), the
+    curve property analysis (perpendicular, angle, maxima, point inversion), curve-curve and curve-plane
+    intersection (local solve, ranges, contacts, the at-most-once certificate), the projected-pair maximum of two curves
+    (23 rows in four files, and 15 in `p9`, with their retention band, monotone certificate and ellipse edge isolation), and the
+    equations and Jacobians those solves use. `scx-algo/src/global_solve.rs` is the generic search and says in its
+    header that the curve's branch solvers are the curve crate's; 56 §3.5 homes curve-curve queries in `scx-curve`;
+    nothing is built and no task row asks for it (as §19 said of the join and the pair queries). This is the largest
+    absent area of the kernel curve: 77 rows of tested behaviour, with the edge cases the pin's issues
+    recorded. It wants a task row of its own (see the Open list).
+  - Areas with a function missing and no row (41 rows): the normal of a chain of curves (13 rows: a certain area
+    vector, the sense of the turns for a chain of no area, scaled samples); `FixChainCurvesList` (2), curve-list cleanup
+    and duplicate removal (2); recognising an arc or a line from a spline (1); arc length, its parameter finder and
+    step-off (3); `snap_to_knots` (1); `is_planar`, `is_on_plane` and `is_on_positive_side_of_planes` of a curve (3);
+    the continuity of two free curves (1); `approximate_curve` over a `Curve` (2: `scx_nurbs::fit::fit_within` takes a
+    `CurveFn`); the composite curve (9 rows: its boxes, gaps, orientation and bow ties); a rational continuation through a
+    pole (2); a curve against a domain's side and its periodicity (1); a curve on a surface deformed (1).
+- *D (50).*
+  - A curve that cannot be evaluated (the pin's `issue_2009_*`, 8 rows): `NurbsCurve::new` checks counts, knots and
+    that every coordinate and weight is finite, so there is no empty B-spline to ask a question of.
+  - The object model: `clone_for_evaluation` of wrapper curves (4 rows, 01 §3, §5, §6.3), the nesting limit, the
+    native database reader and writer (4 rows, 01 §1.3), memoised caches (1), the Hermite kind's own rules (14 rows with its copy, reversal and deformation slot: no
+    Hermite kind in the `Curve` enum, a Hermite is a cubic NURBS, 01 §7.3), a composite's defaults and copies (2).
+  - Typed away: a solve without its vectors or target (3 rows: `Operation` carries them, `scx-algo/src/global_solve.rs`),
+    a caller-built tree with a node of no data and a solve of no curves (2: `Branch<const N>`), an inverted interval
+    (`Extent1d::new`), a derivative order past the bound (81 §13).
+  - The pin's turning-point isolation internals (extraction bounds, halving, bracketing a cubic, node overflow,
+    non-finite coefficients, the cancel poll): scx's tight search bounds an edge by enclosures, never by isolating
+    roots of a numerator (`scx-bodyq/src/tight.rs`); its Budget and Stop are polled per piece.
+- *C-truth (8) and P (11)* are named in the TSV row by row. The tight box of an edge on a NURBS curve is
+  `scx-bodyq`'s (`tight.rs`), so the turning rows went there rather than to `scx-curve`; the nearest point is
+  `scx-curve`'s.
+- *G (2).* The two past-the-knots rows not ported one by one: a rational circle arc continued to its extremes, and a
+  cubic Hermite continued past its domain. Both want the bug below fixed first.
+
+**Tests added (12, 11 pass and 1 `#[ignore]`d, about 0.5 s with the heavy-weights case at 0.46 s).**
+- `scx-bodyq/tests/tight_turning_tp.rs` (9, 1 ignored): the box of an edge on a NURBS curve, each peak in closed form
+  and held to the zone the edge is grown by (never cut, at most three zones past):
+  a quadratic crawling along x at 1e-7 with z peaking at 1/2, and the same under weights 1, 2, 1 (2/3);
+  equal weights of 1 and 1e155; two rational pieces under weight ratios up to 1e5 (peak
+  `(5 wa + (5 + dz) wb) / (wa + wb)`); end weights 100 against 1e-3 with a bump of 1e-10 and 1e-7 (peak read from the
+  curve's own evaluation, not the pin's digits); an unclamped quadratic on `[2, 3]` (peak 3/4); a span two ulps wide at
+  `2^52` (peak 1/2); a curve folding back on a line (the pin's #17685 controls); a clamped quadratic continued past
+  its end and past its start (peaks 1.25 at `t = 1.25` and `t = -0.25`); and, ignored, the two-span curve over
+  `[-1, 3]`.
+- `scx-curve/tests/closest_tp.rs` (3): the nearest point of a circle for a query `rho` from its centre
+  (1e-2, 1e-4, 1e-6) is at the query's angle, `5 - rho` away, to `256 eps / rho`; the same on the circle as a rational
+  quadratic NURBS, whose answer is certified in distance, so the foot's position is judged to
+  `R sqrt(2 gap (R - rho) / (R rho))`; and the nearest point of a cubic Hermite curve is no farther than 20,001
+  samples, is square to the tangent where it is inside, and is on the curve's axis of symmetry at `t = 1/2` for the
+  query above its middle.
+
+**Bugs found (1).** The tight box of an edge whose interval runs past the domain of a multi-span NURBS curve cuts the
+end pieces' continuations. The curve `(t, 0, z)` with knots `0, 0, 0, 1, 2, 2, 2` and z controls `1, 1/2, -5/2, -3`
+evaluates `z(-0.5) = 1.25` and `z(2.5) = -3.25`, but the edge over `[-1, 3]` is boxed to `z` in
+`[-3.00001, 1.00001]` (the zone is 1e-5). The same continuation on a single span passes (both ends). It is
+`a_box_past_the_knots_of_two_spans_reaches_each_continued_extreme`, `#[ignore]`d with the reason; the library is
+unchanged. Whether an edge may lie past its curve's domain is not decided in the brep's checks I read; if it may not,
+the test should become a refusal instead.
+Library code is unchanged, so no work is added (the new files are tests only).
+
+**Open (for TP-curve-c, or a task row).**
+- The curve solve and curve-curve query area (the 77 N rows above): a task row for the curve's branch solvers over
+  `scx-algo::global_solve` (point, property, curve-curve, curve-plane, the projected pair) is the largest missing piece.
+  The rows' verdict is N, not D: the area is planned and absent.
+- The other kind files of `curve/` still G (106 rows): `from_parameters/tests` (17), `step_edge` (10), `spline_projection`
+  (11), `proximity` (10), `path` (8), `curve_cache` (5), `offset_curve` (7), `crv_in_volume` (7), `plane_of` (6),
+  `fit_projection` (6), `conic_projection` (4), `blend` (4), `native_affine` (3), `stretch` (3), `arc_of` (2),
+  `geodesic_offset` (2), `line` (1). Several belong to other owners by 56 §3.5 (`crv_in_volume`, `geodesic_offset`
+  to `scx-surface`; the projections to `scx-planar`).
+- Fitting and editing (the `nurbs` files `crv_fit`, `crv_tool`, `crv_proportion`, `crv_adv`, `b_spline_curve/*`, and the
+  ops curve rows) are as in §13's Open list; not touched.
+- The two G rows above, and the rational and multi-span past-the-knots cases, after the bug is fixed.
+
+**Decisions (JUDGED, for review).**
+- *The tight-box rows of the pin's curve go to `scx-bodyq`, not `scx-curve`.* For: the box of an edge on a curve is the
+  edge's tight search (`tight.rs`), which already has the wire helper and the closed-form truth style
+  (`scx-bodyq/tests/tight_box.rs`); the curve has no box of its own beyond the enclosure of `hull.rs`. Against: a curve's
+  tight box over an interval was `SmCurve`'s, so a reader looking in `scx-curve` for it finds nothing; the new test
+  file's header says where the rows went.
+- *An absent solve is N.* For: as §13 and §19 ruled for absent helpers; the rows list what a caller will need. Against:
+  77 tested behaviours are lost until the area is built, and the pin's issue-numbered cases (such as #13658,
+  #17735, WR-775, the retention and certificate cases) are the edge cases the build must not rediscover; the rows keep
+  their names for that.
+- *A pin test whose body states a closed form and whose scx counterpart states the same closed form is P even when
+  the tolerance differs.* The pin asserts 4 ulp; scx's tight box is grown by a zone and certified, so the tests assert the
+  peak is not cut and is at most three zones past. Against: a weaker tolerance can hide a regression of a few zones.
+- *Statements of the object model that scx makes unreachable are D* (an unevaluable curve, a Hermite's zero slots),
+  with the construction check or the kind's absence as the citation.
+
+**Spot-check (15 re-read after writing: `drop_point_with_guess`, `drop_point_without_guess_uses_the_global_solve`,
+`tight_box_of_a_segment`, `a_certified_box_shrinks_with_its_interval_inside_a_span`, `approximation_is_within_tolerance`,
+`tessellation_covers_the_interval`, `moved_contacts_go_back_into_first_parameter_order`,
+`closest_point_on_a_hermite_curve`, `issue_2546_closest_point_from_near_an_arcs_centre`, `a_ray_solve_without_an_option_names_it_and_is_no_defect`,
+`interpolates_ends`, `span_accuracy_of_exact_hermite_passes`, `tight_box_over_a_sub_interval_holds_the_knots_inside`,
+`area_normal_closes_an_open_chain_and_uses_its_plane`, `an_inverted_interval_adds_nothing`).** 14 stood. One changed:
+`moved_contacts_go_back_into_first_parameter_order` was N (a curve-curve pass) and is D: its body is a stable sort on a
+key, which `sort_by` with `total_cmp` does. Looser than the rest: `a_certified_box_shrinks_with_its_interval_inside_a_span`
+(the cited `hull.rs` test checks the hull holds and shrinks, not the pin's circle kind, far-corner exclusion or bit-for-bit
+whole), `tight_box_of_a_segment` (cited to the degree-1 NURBS polyline test, a line kind is not asserted),
+`drop_point_*` (the pin's guess and success flag are not inputs of scx's search), and the N rows of `wr35_*`, `wr36_*`
+and `projected_pair_*` (read to their heads; they were sorted as a group on the absent solver).
