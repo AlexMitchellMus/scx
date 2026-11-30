@@ -1127,6 +1127,8 @@ gap heal.
 | BL46 | blend | Tangent fade-out ends (6 t_fillets calls): a round whose edge fades to tangent at an end, refused today | BL37 | — | Opus |
 | BL47 | blend | Roll-on across a G1 seam onto a round (7 t_fillets calls), with BL36's rim work | BL37, BL36 | — | Opus |
 | BL52 | blend | Tangent-end run-out (9 t_fillets calls now `trace_tangent_end`, XT10; the pin builds `14283-chamfer-tangent-bore-edges#3` to truth): a round or chamfer whose edge ends where its faces meet tangentially. Stop the march at a certified angle off tangency and close the end on the faces' common tangent plane, not by marching into the singularity (rate grows as the angle off tangency to the -4). Overlaps BL46 (rounds that fade out at a tangent end); do them as one task | XT10 | — | Opus |
+| BL52a | blend | Tangent-end chamfer without the virtual ball: a setback chamfer station system with no 1/θ term, proved regular at the tangent end, so `14283-chamfer-tangent-bore-edges#3` builds to the pin's truth (80 BL52+BL46 as built) | BL52 | — | Opus |
+| BL52b | blend | Tangent-end endgame for rounds: blow up the tangent vertex (numerical-continuation endgame) so the certified march stays regular to the end, plus an insert end kind for rails meeting at a vertex; the 7 round calls (BL46's six, `cov-junction-y-junction-120-round#3`) (80 BL52+BL46 as built) | BL52 | — | Opus |
 | OF2a | surface | Analytic surface offsets in closed form: plane, cylinder, cone, sphere, torus, with `Collapses` named. One function, called by 78's LO4 and by OF2 (ruling C). No blend dependency | — | — | Sonnet |
 | OF1 | surface | `Blend::offset(d)`, exact only for `Section::Circle` with constant size on non-B-spline supports, and for BL4's exact classes: the blend of the offset supports (by OF2a), radius r ± d. `Collapses` when r − d ≤ 0. Any other blend answers `NoIdentity` (pin `procedural_blend/offset.rs` header) | BL1, BL4, OF2a | — | Opus |
 | OF2 | offset | Offset faces by kind, with a distance per face (new): OF2a for analytic kinds, OF1 where its identity holds, `Definition::Offset` (PK2) for everything else, including other blends. `Collapses` named. The fixed paths of `offset_extension_as_itself` and `offset_extension_from_base` are the only paths | LY4, OF2a; PK2 and OF1 for the rest | offset → surface, brep | Opus |
@@ -6532,6 +6534,33 @@ gate itself is unchanged and still guards open runs and other blends.
 
 **Open.** Open-run folds (refused `trace_folds`); a non-ring chain of several edges that
 folds; whether OF14a's gate can be relaxed once open runs are covered.
+
+## OF12 as built (11-30)
+
+**Built.** The five hostile rows the replay marked `truth=refuse` for a build are checked against their closed forms, independently of the pin, and all five meet them. No scx-offset code changed. The replay's truth table changed (`crates/scx-difftest/tests/diff/t_offset_replay.rs`): a new `Truth::Exact { vol, area, counts, rel }` judges the body's face, edge and vertex counts, volume and boundary area (each at `RelAccuracy` 1e-12 integration) on its own, then the body contract (`scx_check` class `Solid`). The five rows now read `truth=exact scx=truth`; the pin still refuses all five with `Argument`.
+
+| Row | Closed form | Counts (f/e/v) | Volume err | Area err | Solid |
+| --- | --- | --- | --- | --- | --- |
+| hostile-offset-faces-0 | the input: 6000, area 2200 | 6/12/8 | 0 | 0 | yes |
+| hostile-offset-sheet-0 | the input: 6000, area 2200 | 6/12/8 | 0 | 0 | yes |
+| hostile-offset-faces-2e6 | top moved out: 600 (10 + t), area 1200 + 100 (10 + t) = 1.2e9, 2.000022e8 | 6/12/8 | 0 | 0 | yes |
+| hostile-offset-sheet-2e6 | box of each side + 2t (`Join::Extend`: sharp corners, so not the rounded Steiner polynomial): 6.4000960004400005e19, area 9.60009600022e13 | 6/12/8 | 0 | 0 | yes |
+| hostile-shell-2e6 | that box minus the block (two shells): volume 6.40009600044e19, area 9.60009600044e13 | 12/24/16 | 0 | 0 | yes |
+
+The errors are exact to the printed value (relative 0e0 against the closed form evaluated in f64), well inside the 1e-12 (zero) and 1e-9 (2e6) bounds the rows are held to. The brief's "Steiner" is the mitred box here because the replay joins with `Join::Extend`; the rounded join would add the `4/3 pi t^3`, `pi t^2 S/2` and `t^2` edge terms and is covered by the ball and cylinder rows.
+
+**Still refused (unchanged).** `hostile-shell-0` and `hostile-thicken-0` (`Thickness`: a zero wall has no solid), the four nan rows (`Thickness`, `Faces.Face`), `hostile-thicken-2e6` and `hostile-thicken-a-solid` (`NotSheet`: the source is a solid, not the distance).
+
+**Decision (proposed coordinator ruling).** A zero distance in `offset_faces` and `offset_sheet` returns the body unchanged; `shell` and `thicken` at zero keep refusing `Thickness`. An offset of 2e6 mm builds when the result meets its closed form and the body contract; scx has no absolute length cap.
+- For: the zero offset has one exact answer, refusing it is the pin's argument check (a C++ failing default); scx tolerances are relative, so scale alone is no reason to refuse; the 2e6 bodies are exact to the closed form and check as `Solid`; a cap would be a constant with no derivation.
+- Against: a caller that passes zero by mistake gets a silent no-op; a 2e6 mm offset (2 km) on a 30 mm part is almost surely a unit slip, and downstream tolerances (absolute 1e-6 mm of a consumer) lose meaning at 6e19 mm^3.
+- Adversarial check: ran every row's volume, area and counts through an independent closed form (above); a wrong body at 2e6 would show as a volume or area error and none does. Where the answer is not exact the replay would land `differs` and the count gate fails, so a regression to a wrong body cannot pass quietly. The no-op's silent nature is the same as `offset_faces` with an empty ask.
+- Open: whether a caller-side sanity cap belongs in the app (a unit-slip warning), not the kernel; the zero rows compare counts, volume and area, not vertex coordinates (a zero move that returned a moved copy of equal area would pass the area test; the offset code returns the input unchanged, which the counts and exact zero errors bear out).
+
+**Counts (work).** No code on any path changed, so no added work. Replay landings, before to after: scx truth 58 to 63, scx differs 5 to 0, scx refused-as-truth 14 (unchanged), pin refused-as-truth 23 to 18 (the five rows are no longer truth-refuse; they land as pin `refused`, now counted as `# pin refused 5`).
+
+**Tests changed.** `t_offset_replay::offset_replay` (the five rows' truth changed from `Refuse` to `Exact`, re-blessed; `judge_exact` added; the `Truth` enum gained `Exact`). No test removed or weakened.
+
 ## OF15 as built (11-30)
 
 **Built.** `crates/scx-offset/src/terms.rs` (new): a body with a concave edge whose face-by-face offset changes topology is read as a union of terms of its faces' sides, and shelled as the body less the same union with its closed sides moved by the wall. It runs only after `offset_faces`, the regions route (OF9) and the prism/revolved route have all refused, from the `reshapes` branch of `shell`; a `None` keeps the `TopologyChanges` refusal by name. The slotted frustum at t = 1 builds (its z = 10 step face vanishes: the moved slot wall y = 5.8 leaves the moved cone below the moved step z = 11, so the wall meets the cone). The ledge frustum stays refused at 0.5, 1 and 2.
@@ -6579,6 +6608,166 @@ Moved rows (all to `refused`): `a_chamfer_too_large_is_refused_with_the_distance
 
 **Open.** A per-ask fit; naming the limiting face; the pin's exact `TooLarge` point (`at`) is not carried.
 
+## BL52+BL46 as built (11-30): analysis sub-step, no code
+
+**Outcome.** No call moved. The design the row names (stop the march at a certified angle off
+tangency, close the end on the faces' common tangent plane) would build wrong bodies at any angle
+the march can reach, so it was not built. This section records why, what the singularity is, and
+the design that replaces it. The 8 calls stay `trace_tangent_end` (unsupported) by name. Code,
+tests and counts are unchanged, and no work is added.
+
+**The calls.** XT10's list (research 82 §12) names eight rows, not nine:
+`14283-chamfer-tangent-bore-edges#3` (equal-setback chamfer; the pin builds it to truth) and seven
+rounds. Six of the rounds are BL46's rows: `16654-*` ×2, `cov-junction-tee-equal-round#3`,
+`report-fillet-edge-tangent-at-one-end-into-cylinder#3`, and `report-peg-front-round*-then-concave-round*` ×2.
+The seventh is `cov-junction-y-junction-120-round#3`. Open: the ninth row was not identified, and
+the count of nine in BL52's row and 82 §12 may be off by one.
+
+**Why a plane closure at a reachable angle is wrong.** Take θ as the faces' angle off tangency.
+Two costs work against each other.
+- *How deep the march can go.* The march's certified step is `h ≈ c θ⁴`. XT10 measured
+  `rate · (1 + n0·n1)² ≈ 11-13`. With θ falling linearly toward the end, the span count to reach θ
+  grows as `θ⁻³`. 14283#3 took 65,536 spans to reach `1 + n0·n1 = 0.068`, about θ = 0.37 rad
+  (21°). Halving θ costs eight times the spans.
+- *How much the closure leaves out.* Past the stop, the plane closure drops whatever the blend
+  still cuts there.
+  - A round of radius r in a wedge θ off flat cuts to a depth of `r (1 - cos(θ/2)) ≈ r θ²/8`.
+    For r = 2 at θ = 0.37 that is 0.034.
+  - An equal-setback chamfer cuts to `d sin(θ/2) ≈ d θ/2` at the edge, so 0.18 d at the same θ.
+  - Within a 1e-6 tolerance, a round needs `θ ≤ sqrt(8 tol / r)`, about 2e-3 for r = 2. The march
+    would need about `(0.37 / 0.002)³ ≈ 6e6` times the 65,536 spans.
+
+No certified angle exists that is both reachable and within tolerance. A closure at a reachable
+angle is a wrong body, and the brief forbids that.
+
+**What the singularity is.** Near the end vertex V, the faces differ by
+`h ≈ a x² - b y²` in their common tangent frame. That is a saddle tangency, and the zero set of h
+is an X through V. The edge is one branch of the X, and the other branch is the faces' other
+crossing through V. The two ways of building the blend fail differently:
+- *Round.* The offset surfaces at r are tangent at `V + r n`, and the ball's centre curve is one
+  branch of their own X. The true centre curve and rails are smooth up to V: the rails meet at V
+  and the round fades to zero width. The station system `o1 - o2 = 0` has a Jacobian that loses
+  rank in the normal direction as θ → 0, so the solution is a near-double root. A Krawczyk box
+  that isolates it must stay clear of the other branch and shrink with the Jacobian's smallest
+  singular value. That is where the `θ⁻⁴` rate comes from. The geometry is not singular; the
+  isolation of the root is.
+- *Setback chamfer* (14283#3). The station solves a virtual ball, with offsets
+  `r_k = (d_j + d_k q) / s` and `s = |m1 × m2| → 0` (scx-surface `blend/station.rs` and
+  `blend/net.rs` `SizeAt::Setbacks`). The ball's radius goes as 1/θ and its rate as 1/θ², even
+  though the feet stay finite and well defined. The rails do not meet at V: the feet stay d back
+  on each face, and the chamfer face turns into the tangent plane only in the limit. So a chamfer
+  and a round end differently, and one closure cannot serve both.
+
+**Proposed design (not built): an endgame that blows up V.** This is a decision for the
+coordinator.
+- *For.* Path tracking into a singular endpoint is the "endgame" problem of numerical
+  continuation. The stop-and-extrapolate endgames (power-series and Cauchy; Morgan, Sommese and
+  Wampler 1992; Bates, Hauenstein, Sommese and Wampler, *Numerically Solving Polynomial
+  Systems with Bertini*, ch. 3) are fast but not certified. The certified route is to resolve the
+  double point: write the feet about V as `x = s (x̂ + ξ)`, where s is the spine's distance to V
+  and x̂ is the branch's tangent direction, read from h's quadratic part. Then divide the system
+  by the power of s it vanishes to. In those coordinates the X becomes two separate lines.
+  - For a round, the system is regular at s = 0, Krawczyk boxes keep a size bounded below, and
+    the march runs to V itself. The rails close at V on the branch's tangent, which lies in the
+    common tangent plane, so the round fades out in the tangent plane exactly.
+  - For a setback chamfer, the feet-form equivalent of the virtual ball may need no blow-up.
+    From `V = p1 + m1 r1 = p2 + m2 r2`, dotting with m1 and m2 gives
+    `(p2 - p1)·m1 = d2 s` and `(p1 - p2)·m2 = d1 s`. With the coplanarity of the two normal
+    lines and the centre's plane multiplied through by s, these hold no 1/s. They are bounded at
+    s = 0, but their regularity there is not proved: the plane condition reduces to `m1·d = 0`
+    in the limit, and it may need the same blow-up. The chamfer ends where the feet's chord lies
+    in the tangent plane.
+- *Against.*
+  - It is a change inside scx-surface's certified series machinery (`net.rs` system_series and
+    its Krawczyk step), not in `trace.rs`, so it overlaps BL45's knot-line work there.
+  - The blow-up needs h's quadratic part at V to be non-degenerate (a ≠ 0 ≠ b). A higher-order
+    contact (a flat or cusp-like tangency) needs a weighted blow-up, or it stays refused.
+  - A downstream piece is also needed: insert has no end kind for rails that meet at a vertex.
+    Today's ends are OnEndFace, RunsOut, AtSmooth and Join. A round that fades out ends on a
+    vertex with no end face.
+- *Adversarial check.*
+  - Could the feet-form chamfer differ from today's chamfer where both are regular? No: the
+    equations are the virtual-ball system multiplied through by s, which is nonzero away from
+    the end. Built chamfers would not move, though they must still be re-checked against truth.
+  - Could the blow-up pick the wrong branch? The branch is fixed by the march's own last knot,
+    whose direction decides between the X's two lines. Those lines are separated by `2 atan(sqrt(b/a))`,
+    which is not small.
+
+**Sources.** The pin (reference: it builds 14283#3); research 82 §12 (XT10's measurements);
+scx-surface `blend/station.rs`, `blend/net.rs`; the endgame literature above (papers only); the
+rolling-ball blend's centre curve as an offset-surface intersection (Choi and Ju 1989;
+Patrikalakis-Maekawa §5.8, §11.2). No permissive kernel among those in research 60/66 builds a
+fade-out end that could be read.
+
+**Counts.** t_fillets and t_blend_replay are unchanged (no code changed; not re-run). bbench
+blend is unchanged. Added work: none.
+
+**Tests.** None added, changed or removed.
+
+**Open.** BL52a: the feet-form setback chamfer system in scx-surface (14283#3; prove its regularity
+at the end first; check every built chamfer against truth before and after). BL52b: the blow-up endgame for
+rounds (7 calls), plus the insert end kind for rails that meet at a vertex. Identify XT10's ninth
+row.
+## BL41 as built (11-30)
+
+**Cause.** A round whose edge `e` runs on tangentially into an unasked sharp edge `o` took
+`AtSmooth`, a cap square to `e` at the vertex, whatever `o` did past it. Where `o` turns into
+the face `A` the two share, toward the round's side (an earlier round's end arc, or a wall
+running on into a convex cylinder), the part falls away from the round run on: the rolling
+ball runs on past the vertex until it leaves the material, and the cap built a body off that
+truth (rig_1207, upright#r3, round_runs_out r0.42 to r2: 7e-7 to 1e-4 off). Planned as the
+run-on end, the box case still failed on one mirror side (`SidesDisagree`): the round's two
+rails read the periodic cylinder on different turns (u = 18.85 and 4.71 at r = 3), so the
+round's box spanned the long way; and the closed cylinder-cylinder cut over a bounded domain
+put a foot on its seam at the wrong end, so the rib took the three-quarter arc round the far
+side.
+
+**What was built.** `plan::end_at` takes `AtSmooth` only where `run_on_leaves` is false: the
+pin's `run_on_leaves_the_part` test (#2656, its `depth_under_edge_continued` too), comparing
+`e` and `o` as heights over the distance past the vertex into `A`, third order, over the
+shorter chord, against the resolution. Otherwise the end is the trace's (`OnEndFace` or
+`RunsOut`). `geom::same_turn` moves rail 1's pcurve on the round by whole periods to rail 0's
+turn; `Ctx::inner_arc` takes, for a closed cut piece with a foot at a domain end whose arc's
+middle falls off the round's box, the other arc when its middle falls on it.
+
+**For.** The run-on is the rolling ball's own continuation, the closed form the rows are
+judged by; the pin made the same change (#2656, solidcore-ops
+`round_runs_out_past_its_side_edge`). The test is local to the vertex (one read, two order-3
+jets). **Against.** It changes `BL10`'s cap at a wall running on into a tangent arc (scx's
+`line_and_arc`): that body was the cap convention, now off the run-on truth.
+**Adversarial check.** The wall case is the box case turned on its side (the face continuing
+tangentially, the arc turning into the shared face, convex); a rule telling them apart would
+be arbitrary, so both run on. At r = 2 the wall case builds and meets its closed form to
+1e-9; at r = 0.5 and r = 1 the trace runs out and it is refused as `End(RunsOut)`.
+Neither body is wrong geometry: the cap body (removed volume `(1 − π/4) r² · 10`, sound) and
+the run-on body (that, less the run-on's closed form) are both valid solids, and the rolling
+ball alone does not fix where a round stops at a tangent continuation: they differ by the end
+convention. The corpus's truths for this turn use the run-on (the pin's #2656 regression rows
+and `round_runs_out_past_its_side_edge`, as SMLib did before smlib#124); no corpus row holds
+the cap where the continuing edge turns into the shared face toward the round, and the cap
+rows that remain (continuing edge straight, or turning away) are unchanged. Both mirror sides of
+the box case meet the closed form to 1e-9.
+
+**Counts.** t_blend_replay built/differs/refused/unsupported 159/16/10/54 → 160/4/10/65:
+rig_1207 builds its truth; upright#r3, round_runs_out r1 and r2 refused
+`rib_needs_general`, r0.7 `rib_trace`, r0.42 to r0.65 `End(RunsOut)`; ladder_012 moves
+between unsupported names (`AtSmooth` → `rib_needs_general`). t_fillets: no row moved. Added
+work (side-channel counts, replay / fillets): `run_on_leaves` 27 / 2 calls, only at tangent
+continuations; `same_turn` 422 / 370 calls, two pcurve evaluations each (103 / 81 shifted);
+`inner_arc` 495 / 304 calls, a domain match, plus two curve points on 12 / 1 closed pieces and
+two inversions on 12 / 1 seam feet.
+
+**Tests.** Added `crates/scx-blend/tests/run_on.rs`: the box run-on on both mirror sides
+(8 faces, volume to 1e-9), and the wall into a tangent arc (built: 7 faces and its run-on
+volume; else refused `End(RunsOut)`). Changed on purpose: end.rs
+`a_line_round_running_on_into_a_tangent_arc_ends_on_a_cap_square_to_it` removed (it proved
+the cap at the vertex, now off truth; the run_on.rs test replaces it) and plan.rs
+`a_line_asked_alone_ends_at_the_smooth_vertex_into_the_arc` became
+`..._runs_on_past_the_smooth_vertex_into_the_arc` (`End(RunsOut)`).
+
+**Open.** The run-on that ends across two faces (the third step's upright and upright#r3:
+the earlier round and the top, Cuts/BL14h) and a run-on end where the rail runs out (`BL10`
+RunsOut) are refused by name; ladder_021's third step stays unsupported (its edge address).
 ## OF10 as built (11-30)
 
 **Diagnosis.**

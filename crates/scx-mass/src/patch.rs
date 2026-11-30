@@ -380,8 +380,9 @@ fn take2<const D: usize>(c: &Curve2, t: Ivl, n: usize) -> Vec<[Ivl; 2]> {
                     };
                 }
             }
-            o.curve().jet_over::<Ivl, D>(at, Approach::Above)
+            over_box(o.curve(), at)
         }),
+        _ if t.lo < t.hi => c.enclose_derivs_over::<D>(t),
         _ => c.jet_over::<Ivl, D>(t, Approach::Above),
     };
     let mut out = vec![[j.point.x, j.point.y]];
@@ -394,9 +395,24 @@ fn take2<const D: usize>(c: &Curve2, t: Ivl, n: usize) -> Vec<[Ivl; 2]> {
     out
 }
 
+/// A 3-D curve's jet of order `D` over `t`: over a box, a NURBS curve's is met with its
+/// control hulls ([`Curve::enclose_derivs_over`]). A box across a traced curve's short spans
+/// takes the interval evaluator's derivatives many times their true variation (the edge of
+/// a torus section moved far off: `x'` over `[-4.6, 2.7]` where the hull gives a few
+/// tenths), and every strip and span cell over it then shrinks only linearly as it splits.
+/// The meet is never wider than either, and each order's hull is its own (the same at every
+/// `D`), so the coefficients of a lower `n` stay the first of a higher one's, bit for bit.
+fn over_box<const D: usize>(c: &Curve, t: Ivl) -> CurveJet<D, Ivl> {
+    if t.lo < t.hi {
+        c.enclose_derivs_over::<D>(t)
+    } else {
+        c.jet_over::<Ivl, D>(t, Approach::Above)
+    }
+}
+
 /// As [`take2`] for a 3-D curve.
 fn take3<const D: usize>(c: &Curve, t: Ivl, n: usize) -> Vec<[Ivl; 3]> {
-    let j = c.jet_over::<Ivl, D>(t, Approach::Above);
+    let j = over_box::<D>(c, t);
     let mut out = vec![[j.point.x, j.point.y, j.point.z]];
     let mut fact = 1.0;
     for (k, d) in j.d.iter().enumerate().take(n) {
