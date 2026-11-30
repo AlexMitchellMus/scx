@@ -115,7 +115,7 @@ fn a_reflection_and_a_general_map_stay_outward_at_their_determinant() {
         Vec3::new(0.0, 0.0, 1.0),
         Point3::new(5.0, 0.0, 0.0),
     );
-    // a reflecting shear and stretch: det = -(1.5 * 0.8 * 2.2) up to the shear's zero terms
+    // a reflecting map with shear terms off the diagonal
     check(
         "reflecting general",
         Vec3::new(-1.5, 0.1, 0.0),

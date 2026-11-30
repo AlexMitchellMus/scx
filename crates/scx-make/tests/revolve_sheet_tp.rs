@@ -285,3 +285,55 @@ fn two_overlapping_walls_with_coplanar_ends_unite_to_the_closed_form() {
         assert!((v - want).abs() <= 1e-8 * want, "{v}, truth {want}");
     }
 }
+
+/// A torus (major 6, minor 2) off the origin, scaled by 2 and by 0.5 about the origin, loses a
+/// ball of 1.5 times the scale lying inside its tube: the body keeps its volume's closed form
+/// `s^3 (2 pi^2 R r^2 - 4/3 pi 1.5^3)` (the pin's `wr508_transform_matrix_sizes_a_lone_torus`
+/// without its kernel-context size state, which scx does not have).
+#[test]
+fn a_scaled_torus_less_a_ball_in_its_tube_has_the_closed_form_volume() {
+    use scx_num::math::Affine;
+    use scx_num::units::Length;
+    use scx_testkit::bodies::made::sphere;
+    let frame = Frame::new(
+        Point3::new(10.0, 5.0, 3.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    for s in [2.0, 0.5] {
+        let torus = revolve(
+            &circle_region([6.0, 0.0], 2.0, Sense::Forward),
+            &frame,
+            Turn::Full,
+            &Document::default(),
+        )
+        .unwrap()
+        .body;
+        let mut d = torus.edit();
+        d.transform(
+            &Affine::uniform_scaling(Point3::ORIGIN, s).unwrap(),
+            &Document::default(),
+        )
+        .unwrap();
+        let torus = d.finish(&Document::default()).unwrap().0;
+        // the tube's centre circle meets the frame's x axis at (16, 5, 3) before the scale
+        let ball_frame = Frame::new(
+            Point3::new(16.0 * s, 5.0 * s, 3.0 * s),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let ball = sphere(&ball_frame, Length::from_mm(1.5 * s), &Document::default())
+            .unwrap()
+            .body;
+        let cut = run(&torus, &ball, BooleanOp::Subtract);
+        proved(&cut, "torus less ball");
+        let want = s * s * s * (2.0 * PI * PI * 6.0 * 4.0 - 4.0 / 3.0 * PI * 1.5 * 1.5 * 1.5);
+        let v = vol(&cut);
+        assert!(
+            (v - want).abs() <= 1e-8 * want,
+            "scale {s}: {v}, truth {want}"
+        );
+    }
+}
