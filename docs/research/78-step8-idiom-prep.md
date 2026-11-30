@@ -4999,3 +4999,94 @@ in decision 2. No other kernel's code was read.
   a lean of 0.045 per wall: ME4's wall test (a triangle's height over its longest side) already sees
   the lean plus the chord's sagitta, which is what the proof sees, so the two agree; a case needs a
   piece the predicate takes for a reason the proof does not (a different height or nesting error).
+
+## ME-mix as built (11-30)
+
+**Built.** `scx_mesh::mixed` and `Form::Mixed`, tried in `reconstruct` after the revolution and before
+the faceted body (R14's order: extrusion, parts, revolution, mixed, faceted). A closed mesh that is no
+one prism, no shoulder parts and no one solid of revolution is cut along the rims of its planar faces'
+holes into pieces that each are one, the pieces' exact bodies are joined by BO11 Booleans, and the whole
+is accepted by `prove_fit` alone.
+- Segmentation: planar regions grown as ME2 grows faces (seed plane, corners within the resolution, no
+  fit tolerance). What no region holds is curved surface, fitted per piece by ME4's extrusion and
+  ME6q's revolution recognisers, now also callable without a proof (`extrusion_unproven`,
+  `revolution_unproven`; `revolution_on` is the same code with the proof as its accept step).
+- Holes: a region's boundary loop turning clockwise about its normal (a pinched region is passed over),
+  largest area first. The cut floods from the region without crossing the rim (a rim that does not
+  separate is passed over), caps the rim with one `scx_tess::cdt::triangulate` in the plane (no added
+  point), counter-clockwise for the base and turned over for the feature, so both halves share the cap.
+  Positive feature volume is `Join::Add` (union), negative is turned inside out and `Join::Remove`
+  (difference).
+- Recursion: pieces not recognised are cut again, to ME5's `MAX_DEPTH` 8 and `MAX_ATTEMPTS` 24; the
+  first hole whose two sides both resolve is kept. Public: `mixed`, `Mixed { body, assembly, proof }`,
+  `Assembly::{Piece, Joined { base, feature, join, cut }}`, `Join`, `MixedPiece`, `PieceForm` and
+  `NotMixed` (`NoHole`, `Piece`, `Cap`, `Half`, `Inside`, `Depth`, `Attempts`, `Join`, `Exceeds`), both
+  `#[non_exhaustive]`. `Form::Faceted` gains `mixed: NotMixed` (an API change; existing matches use `..`).
+
+**Decisions (proposed rulings).**
+1. *CSG feature cuts, not direct assembly from fitted faces and their meets.* For: every piece is a form
+   with an exact builder already proven (MK14 prism, MK4 revolve), and BO11 computes the meets exactly,
+   so no new edge or vertex solver is needed; the cut is fully determined by the mesh (a rim of a planar
+   face), so the decomposition is deterministic. Against: it only finds features whose foot is a hole
+   in a planar face; a fillet between two curved faces, a blend, or a boss on a cylinder wall have no
+   such rim; each join is a Boolean (milliseconds here, but more on big assemblies). Adversarial check:
+   could a wrong decomposition be accepted? No: the assembled body is proven against the whole mesh, so
+   a wrong cut can only cost time or decline. Could the right body be missed? Yes, for the cases above;
+   they are Open, not wrong.
+2. *Kinds fitted per piece, not per region by RANSAC.* For: on a tessellation the recognisers' fits are
+   exact (closed-form rings and loops), RANSAC adds randomness (needs a fixed seed for determinism) and
+   thresholds. Against: per-piece fitting needs the piece to be a whole form; a scan's noisy regions
+   would want robust per-region fits. Adversarial: a region-level RANSAC would still need an assembly
+   step, which is the hard part, so it does not replace decision 1.
+3. *A Boolean failure declines (`NotMixed::Join`).* Unlike ME5, where a union error stops the whole,
+   here the cut, not the mesh, proposed the assembly, so a refusal says the proposal was poor. Against:
+   it can hide a Boolean bug; the error is kept typed in the reason for that reason.
+4. *The whole mesh is not tried again at depth 0* (R14 already tried it), and the pieces are recognised
+   without proofs: one proof on the assembly, as ME6 decided for parts.
+
+**Sources.** Variational shape approximation (Cohen-Steiner, Alliez and Desbrun 2004), read through the
+CGAL 5.4 Surface_mesh_approximation documentation: Lloyd clustering of planar proxies (L2 and L2,1),
+seeding and teleportation, anchors at vertices of three or more regions joined by chords. Its limits
+(planar proxies only, a one-sided error, parameter dependence) are why regions here are grown by
+coincidence at the resolution and the error is the two-sided proof. Schnabel, Wahl and Klein (2007,
+efficient RANSAC) recalled only (the paper could not be fetched), weighed in decision 2. The pin's
+`mesh_reconstruction` (planes and cylinders, no mixed bodies) as reference only. No kernel code read.
+
+**Work counts** (fit 0.05, chord 0.01, test profile; units are `Budget` charges of the mixed attempt;
+throwaway timers, not committed).
+- Extrusion, parts and revolution paths: no added work (found before mixed is tried; the revolution
+  refactor runs the same steps).
+- Added on meshes that reach the faceted body (the mixed attempt only):
+
+| Mesh | Triangles | mixed units | time |
+|---|---|---|---|
+| octahedron | 8 | 12 | 4 µs |
+| chamfered cube | 16 | 45 | 10 µs |
+| cavity + disjoint shell | 24 | 36 | 10 µs |
+| radial damage (stepped) | 768 | 174,308 | 2.4 ms |
+| cone boss, one vertex pushed 0.4 | 472 | 4,248 | 21 ms |
+| torus, one vertex pushed 0.4 | 19,346 | 29,331 | 7.4 ms |
+
+  The radial damage case charges twice its faceted body's units (85,494) but in 2.4 ms: the pieces'
+  recognisers decline early on cheap units.
+- New forms: cone boss 472 triangles, 12.9k units, 0.32-0.44 s; dimple 990, 13.7-14.2k units,
+  0.39-1.37 s; boss plus dimple 1,450, 165k units, 0.76-0.98 s. The proof and Booleans dominate.
+
+**Tests** (`tests/mixed.rs`, 6, closed forms derived in the file). A plate 20 x 20 x 4 with a cone
+boss (`1600 + 112 pi / 3`, the frustum above the plate from radius 4 to 2 over height 4), a block with a
+spherical dimple (`1600 - 52 pi / 3`, a cap of height 2 of radius 5) and a cylinder boss
+(`1600 + 36 pi`; R14 finds it as parts first, and `mixed` alone also finds it as two prisms), each in a
+plain frame and one tilted about (1, 2, 3): proven within the fit, volume within a millionth, face
+kinds and counts as made, every triangle in one face, partition equal to the tessellator's `face_of`
+both ways, and a second run equal to the bit (body, faces, proof). A plate with a cone boss and a
+dimple is two cuts deep. A cone boss with a vertex pushed 0.4 falls to faceted with `mixed` typed; a
+box is `NoHole`; a fit below the resolution is refused. No test removed or weakened.
+
+**Bugs.** None found in existing code.
+
+**Open.**
+- Direct B-rep assembly for meets that are not a planar hole rim: fillets and blends between curved
+  faces, features on curved walls, a through hole whose rim is shared by two planes.
+- Per-region kind fitting (RANSAC or ring lemma per region) for scans and noisy meshes.
+- Per-piece proofs to localise an `Exceeds` (as ME6's rerun, still unreached).
+- The radial-damage case's 174k units: a cheaper early decline when no piece can be a form.

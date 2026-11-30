@@ -647,7 +647,10 @@ type Building = (Vec<Point3>, Vec<[VertexId; 3]>, BTreeMap<u32, u32>);
 
 /// `triangles` (into `positions`) split into their edge-connected pieces, each with its
 /// own vertices in order of first use, checked closed and manifold.
-fn pieces(positions: &[Point3], triangles: &[[u32; 3]]) -> Result<Vec<TriMesh>, MeshError> {
+pub(crate) fn pieces(
+    positions: &[Point3],
+    triangles: &[[u32; 3]],
+) -> Result<Vec<TriMesh>, MeshError> {
     // Union-find over the triangles, joined across each edge.
     let mut parent: Vec<u32> = (0..u32::try_from(triangles.len()).unwrap_or(u32::MAX)).collect();
     let mut uses: Vec<(u32, u32, u32)> = Vec::with_capacity(triangles.len() * 3);
