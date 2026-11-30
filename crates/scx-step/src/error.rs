@@ -9,25 +9,6 @@ use scx_p21::P21Error;
 
 use crate::units::MissingUnits;
 
-/// Work a read option asks for that a later task builds.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Pending {
-    /// [`ReadOptions::closing_gaps`](crate::ReadOptions::closing_gaps): gap closing through
-    /// `scx-stitch` (SP4).
-    CloseGaps,
-}
-
-impl Pending {
-    /// The cause's stable name.
-    #[must_use]
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::CloseGaps => "close_gaps_pending",
-        }
-    }
-}
-
 /// Why a file cannot be read.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -52,8 +33,6 @@ pub enum StepError {
     BadAssumedUnits,
     /// The file's product structure cannot be read.
     Structure(Box<P21Error>),
-    /// An option asks for work a later task builds.
-    Pending(Pending),
 }
 
 impl StepError {
@@ -65,7 +44,6 @@ impl StepError {
                 ErrorKind::Refused
             }
             Self::Structure(e) => e.kind(),
-            Self::Pending(_) => ErrorKind::Unsupported,
         }
     }
 
@@ -77,7 +55,6 @@ impl StepError {
             Self::ConflictingUnits { .. } => "conflicting_units",
             Self::BadAssumedUnits => "bad_assumed_units",
             Self::Structure(e) => e.name(),
-            Self::Pending(p) => p.name(),
         }
     }
 
@@ -106,9 +83,6 @@ impl fmt::Display for StepError {
             ),
             Self::BadAssumedUnits => f.write_str("the assumed units are not finite and positive"),
             Self::Structure(_) => f.write_str("the product structure cannot be read"),
-            Self::Pending(Pending::CloseGaps) => {
-                f.write_str("closing gaps through stitching is not built yet")
-            }
         }
     }
 }

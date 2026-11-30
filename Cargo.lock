@@ -1000,6 +1000,7 @@ dependencies = [
  "scx-nurbs-surface",
  "scx-p21",
  "scx-planar",
+ "scx-stitch",
  "scx-surface",
 ]
 

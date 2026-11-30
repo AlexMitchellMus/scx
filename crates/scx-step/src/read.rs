@@ -7,7 +7,7 @@ use scx_p21::product::{self, BodyKind, ItemKind};
 use scx_p21::units::Units;
 use scx_p21::{Exchange, protocol};
 
-use crate::error::{Pending, StepError};
+use crate::error::StepError;
 use crate::products::{self, Lengths, ProductTree};
 use crate::report::{AssumedUnits, ImportReport, ImportWarning, SkipReason, Skipped};
 use crate::skeleton::{self, ShellPlan};
@@ -22,8 +22,11 @@ pub struct ReadOptions {
     /// The units to use for a representation context that names none (or only one of the two).
     /// With `None`, such a context is [`StepError::NoUnits`]. The file's own units always win.
     pub assume_units: Option<Units>,
-    /// Join open edges through `scx-stitch` (SP4). Until then, `true` is
-    /// [`StepError::Pending`].
+    /// Close a body the file's own topology leaves open through `scx-stitch` (SP4): each
+    /// face is built a sheet of its own and the sheets are sewn within the file's
+    /// allowance (its stated uncertainty, never below the document's zone). Only
+    /// [`import`](crate::import) and [`build_closing_gaps`](crate::build_closing_gaps) act on
+    /// it; a body that closes as written is built as written.
     pub close_gaps: bool,
 }
 
@@ -92,9 +95,6 @@ pub struct Imported {
 /// [`ImportedBody::context`], and an assumption is in [`ImportReport::assumed`]. A body whose
 /// entities are not what its kind needs is skipped with its reason; the rest are read.
 pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
-    if opts.close_gaps {
-        return Err(StepError::Pending(Pending::CloseGaps));
-    }
     if opts.assume_units.is_some_and(|u| !units::assumable(u)) {
         return Err(StepError::BadAssumedUnits);
     }
