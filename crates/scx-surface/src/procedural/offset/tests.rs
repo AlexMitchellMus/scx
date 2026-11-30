@@ -582,3 +582,78 @@ fn box_jets_meet_the_dual_reading() {
         }
     }
 }
+
+/// A net's offset read by its centred form (research 80, the PK2 fix): [`biquadratic`] raised to degrees 3 and
+/// 7 (the same points, the degrees of a G2 round's net), over a box at its `v = 0` side the
+/// size the fit reads. The offset's partials over the box hold the closed form's at points
+/// of it, to third order, and stay narrow; flipped, they meet the dual reading at points.
+/// Read by de Boor's recurrence on intervals over such a box, a G2 round's net gave first
+/// partials wider than the surface (research 80, the PK2 fix).
+#[test]
+fn a_nets_offset_is_read_by_its_centred_form() {
+    let Surface::Nurbs(n) = biquadratic() else {
+        panic!()
+    };
+    let raised = n.elevate(ParamAxis::U, 1).unwrap();
+    let raised = raised.elevate(ParamAxis::V, 5).unwrap();
+    let base = Surface::Nurbs(Arc::new(raised));
+    let d = 0.125;
+    let (u, v) = (Ivl::new(0.04, 0.043), Ivl::new(0.0, 0.01));
+    let def = Def {
+        base: &base,
+        distance: d,
+        place: &Affine::IDENTITY,
+        flip: [false, false],
+    };
+    let over = BoxJet::partials::<3, 3>(&def.jet::<5, 4>(u, v));
+    let holds = |i: Ivl, x: f64| i.lo - 1e-12 <= x && x <= i.hi + 1e-12;
+    for (a, b) in [(0.0, 0.0), (0.3, 0.8), (1.0, 0.5), (1.0, 1.0)] {
+        let (pu, pv) = (u.lo + (u.hi - u.lo) * a, v.lo + (v.hi - v.lo) * b);
+        let want = closed_form(pu, pv, d);
+        for i in 0..=3 {
+            for j in 0..=3 - i {
+                let (w, o) = (want.get(i, j).unwrap(), over.get(i, j).unwrap());
+                for (k, x) in [w.x, w.y, w.z].into_iter().enumerate() {
+                    assert!(holds(o[k], x), "({i}, {j}) {k}: {x} not in {:?}", o[k]);
+                    if i + j == 1 {
+                        assert!(o[k].hi - o[k].lo < 0.1, "({i}, {j}) {k}: {:?}", o[k]);
+                    }
+                }
+            }
+        }
+    }
+    let meets = |a: Ivl, b: Ivl| a.lo <= b.hi && b.lo <= a.hi;
+    for flip in [[true, false], [false, true], [true, true]] {
+        let sign = |f: bool, t: Ivl| if f { -t } else { t };
+        let (u, v) = (sign(flip[0], u), sign(flip[1], v));
+        let def = Def {
+            base: &base,
+            distance: d,
+            place: &Affine::IDENTITY,
+            flip,
+        };
+        let over = BoxJet::partials::<3, 3>(&def.jet::<5, 4>(u, v));
+        for (a, b) in [(0.0, 0.0), (0.3, 0.8), (1.0, 1.0)] {
+            let (pu, pv) = (u.lo + (u.hi - u.lo) * a, v.lo + (v.hi - v.lo) * b);
+            let p = def.eval::<BoxJet<4>, Below>(
+                BoxJet::variable(Ivl::from(pu), 0),
+                BoxJet::variable(Ivl::from(pv), 1),
+                ABOVE,
+            );
+            let dual = BoxJet::partials::<3, 3>(&[p.x, p.y, p.z]);
+            for i in 0..=3 {
+                for j in 0..=3 - i {
+                    let (w, o) = (dual.get(i, j).unwrap(), over.get(i, j).unwrap());
+                    for k in 0..3 {
+                        assert!(
+                            meets(w[k], o[k]),
+                            "{flip:?} ({i}, {j}) {k}: {:?} {:?}",
+                            w[k],
+                            o[k]
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
