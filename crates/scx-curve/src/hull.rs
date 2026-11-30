@@ -153,8 +153,9 @@ fn hodograph<const D: usize>(
     s: usize,
     a: f64,
     b: f64,
+    about: Option<[f64; D]>,
 ) -> Option<Vec<Homog<D>>> {
-    blossoms(curve, s, a, b, None, true)
+    blossoms(curve, s, a, b, about, true)
 }
 
 /// [`controls`], or with `derivative` [`hodograph`].
@@ -297,9 +298,18 @@ fn spans<const D: usize>(curve: &NurbsCurve<D>, s0: usize, s1: usize) -> Option<
 }
 
 /// The hull boxes of span `s`'s piece over `[a, b]`, `a < b`.
+///
+/// The piece is taken about its span's first control point `o` (exact), its homogeneous
+/// points `w (P - o)`: a rational piece's derivative `(A' - w' C) / w` multiplies the box
+/// of `w'` by the box of the point, so a point summed about the coordinate origin makes
+/// the derivative's box grow with the curve's distance from it (research 74 §89: a
+/// fillet rim 1e6 mm out had a tangent box of ±7e5 over half its edge for a speed of
+/// 1.4, and the radial-order certificate ran out of pieces). About `o` the factors are the
+/// size of the piece, at any placement; the point's box is moved back by `o` at the end.
 fn piece<const D: usize>(curve: &NurbsCurve<D>, s: usize, a: f64, b: f64) -> Option<Hull<D>> {
     let p = curve.degree();
-    let q = controls(curve, s, a, b, None)?;
+    let o = *curve.points().get(s.checked_sub(p)?)?;
+    let q = controls(curve, s, a, b, Some(o))?;
     let q = q.as_slice();
     let w = q.iter().map(|h| h.w).reduce(Ivl::hull)?;
     if w.lo <= 0.0 {
@@ -321,7 +331,7 @@ fn piece<const D: usize>(curve: &NurbsCurve<D>, s: usize, a: f64, b: f64) -> Opt
     let width = knots.get(s + 1)? - knots.get(s)?;
     let steps: Vec<Homog<D>> = if (b - a) * NARROW < width {
         let scale = Ivl::from(p as f64);
-        hodograph(curve, s, a, b)?
+        hodograph(curve, s, a, b, Some(o))?
             .into_iter()
             .map(|h| Homog {
                 p: h.p.map(|y| y * scale),
@@ -362,13 +372,16 @@ fn piece<const D: usize>(curve: &NurbsCurve<D>, s: usize, a: f64, b: f64) -> Opt
     }
     let d = if rational {
         let mut out = dp;
-        for (o, &c) in out.iter_mut().zip(&point) {
-            *o = (*o - dw * c) / w;
+        for (x, &c) in out.iter_mut().zip(&point) {
+            *x = (*x - dw * c) / w;
         }
         out
     } else {
         dp
     };
+    for (x, &c) in point.iter_mut().zip(&o) {
+        *x = *x + Ivl::from(c);
+    }
     Some(Hull { point, d })
 }
 
@@ -583,6 +596,44 @@ mod tests {
                         "{a} {k}"
                     );
                     assert!(h.d[k].hi - h.d[k].lo < 1e-6, "{a} {k} {:?}", h.d[k]);
+                }
+            }
+        }
+    }
+
+    /// The derivative does not depend on where the curve sits: a rational quarter circle of
+    /// radius 1 moved 1e6 out keeps a derivative box as tight as at the origin (to its
+    /// rounding there) and holds the true derivative, sampled. Taken about the world
+    /// origin, the box grew with the distance (research 74 §89: about ±7e5 for a speed of
+    /// 1.4).
+    #[test]
+    fn a_far_rational_arc_keeps_a_tight_derivative() {
+        let s = core::f64::consts::FRAC_1_SQRT_2;
+        let arc = |o: f64| {
+            let kv = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+            NurbsCurve::<3>::new(
+                kv,
+                vec![[o + 1.0, o, o], [o + 1.0, o + 1.0, o], [o, o + 1.0, o]],
+                Some(vec![1.0, s, 1.0]),
+            )
+            .unwrap()
+        };
+        let (near, far) = (arc(0.0), arc(1e6));
+        for (a, b) in [(0.1, 0.7), (0.35, 0.45), (0.6, 0.6 + 1e-6)] {
+            let (hn, hf) = (hull(&near, a, b).unwrap(), hull(&far, a, b).unwrap());
+            for k in 0..3 {
+                let (wn, wf) = (hn.d[k].hi - hn.d[k].lo, hf.d[k].hi - hf.d[k].lo);
+                assert!(wf <= wn + 1e-9, "{a} {b} {k}: far {wf:e} near {wn:e}");
+            }
+            for i in 0..=16 {
+                let t = a + (b - a) * f64::from(i) / 16.0;
+                let (_, [dv]) = far.jet::<1>(t, Approach::Above).unwrap();
+                for k in 0..3 {
+                    let tol = 1e-9 * (1.0 + dv[k].abs());
+                    assert!(
+                        hf.d[k].lo - tol <= dv[k] && dv[k] <= hf.d[k].hi + tol,
+                        "{a} {b} {t} {k}"
+                    );
                 }
             }
         }
