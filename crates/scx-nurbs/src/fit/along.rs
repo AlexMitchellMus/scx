@@ -246,9 +246,10 @@ fn reach(y: f64, d: f64) -> Result<f64, FitError> {
 
 /// `v / |v|`, or [`FitError::Direction`] for a `v` not finite or of no length.
 pub(super) fn unit<const N: usize>(v: [f64; N]) -> Result<[f64; N], FitError> {
-    // Scaled by the largest coordinate first, so no square overflows or underflows.
+    // Scaled by the largest coordinate first, so no square overflows or underflows. `f64::max`
+    // skips a NaN, so finiteness is asked of every coordinate, not of the largest.
     let big = v.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
-    if !(big.is_finite() && big > 0.0) {
+    if !(v.iter().all(|x| x.is_finite()) && big > 0.0) {
         return Err(FitError::Direction);
     }
     let w = v.map(|x| x / big);
