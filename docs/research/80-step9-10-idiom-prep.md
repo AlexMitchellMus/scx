@@ -5986,3 +5986,46 @@ Single-pass calls do no added work. t_fillets ran in 104.7 s before and 107.3 s 
   - `law:Law`: variable-radius-to-a-point.
 
   Proposed: one row, **BL34, bbench singletons by cause.**
+
+## OF8 and OF11 as built (11-30)
+
+**Built.**
+
+- **Thin pins (OF8, `scx-offset::thin`, new).** When an inward shell refuses because a face's inset collapses, and the CO13 plane reading has no answer, `shell_without_pins` looks for pins the wall collapses. A pin is certified when: its side is one cylinder face whose inset collapses by `offset_surfaces`' own test (`r <= |t|`); its other faces are planes bounded only by the side (the caps); every other edge of the side lies on one plane (the base) whose normal is the axis (sine below 1e-9); and no pin face is open. Under that certificate every point of the pin lies within the wall of the boundary, so the cavity loses nothing. Every such pin comes off together (`scx_local::delete_faces`, which drops the footprint loop from the base). The rest is offset once with `Join::Extend`, and the shell is the body less that cavity (`shell::by_boolean`, now `pub(crate)`). A step that refuses leaves the original `WallTooThin`; a stop or an exhausted budget is returned.
+- **Rounds ending on the opening (OF8, `regions.rs`).** The CO13/CO17 plane reading used to exclude a convex round with an end on an open face. It now reads such a round when the wall collapses it (`r + t <= tol`). The end line on the opening is the opening's own side and drops with it; the other end line moves with the wall (`opened_rounds`). With both ends open, the side is open.
+- **Poles on a flat (OF11, `scx-local::replace`).** Cause: on the x=0 half ball, the sphere's poles (z = ±10) lie on the boundary of the flat. Each pole vertex carries two collapsed pole edges and the circle edges, so placement fell to `Placing::Hit`, which refused `Replace.Collapsed`. On z=0 no pole lies on the flat, so the shell built. New `pole_on_faces` places such a vertex at the new sphere's or cone's pole (`lone_point`). This is certified by the point lying on every other face round the vertex within `res.approx()`. The pcurve writer (`scx-brep::pcurve`) used to refuse two collapsed uses in a row (`CollapsedRun`). It now shares the pole's turn evenly across the run.
+
+**Decisions.**
+
+1. *Take the pins off and subtract, rather than extend the offset with a "vanishing face" event.* For: exact by the certificate; reuses the delete, offset and Boolean that are already proven; follows the pin's lesson (`thin_features.rs`, solidcore#3353: every collapsing pin is taken off together, never one shell per pin). Against: it costs a delete, an offset and a Boolean on that path; cylinders on a plane base only. Adversarial: a pin whose material reaches beyond the wall (a tilted base, a curved base, a cap that is not bounded by the side alone) fails the certificate and keeps the refusal. Tested on a pin on a ball.
+2. *Pole placement certified by distance to the other faces' surfaces, not by topology alone.* For: a wrong pole is caught by the same tolerance the replace already uses. Against: it adds one foot-point per face round such a vertex. That runs only where the refusal used to occur.
+3. *Spread the turn evenly across a collapsed run.* For: any split is a valid pcurve of a degenerate edge; an even split is deterministic and symmetric. Against: none found. The old refusal had no case it protected beyond the run itself.
+
+Sources: the pin's `thin_features.rs` and its `shell` (reference and lessons); offset and shell definitions as Minkowski erosion (Rossignac and Requicha, "Offsetting operations in solid modelling", CAGD 1986); the CO13/CO17 reading (74 §95).
+
+**Counts.** Offset replay (t_offset_replay, re-blessed): scx truth 48 → 55, refused 11 → 4. The seven are pin-on-cylinder, three-pins-on-block, pin-on-cut-ball-cap, wr567 disc open at z-5 (t 1.6, 2), and issue1502 poles cap at ±1. No landing worsened. bbench (`--no-pin`, built/refused/wrong): offset 42/20/0, shell 48/3/0, thicken 16/8/0, unchanged from main (no bbench case is a thin pin, a round on the opening, or a pole on a flat).
+
+**Work on existing paths.** No success path changes. `thin_pins` runs only where the shell would refuse `WallTooThin`: one `offset_surfaces` call per cylinder face, no box read. `pole_on_faces` runs only where placement used to end in `Hit` (a `Collapsed` refusal). The pcurve change runs only where `CollapsedRun` used to be returned. The regions change only widens which bodies attempt 1 accepts. Every bbench offset, shell and thicken case lands as on main, so nothing that built before reaches the new code.
+
+**Tests.**
+
+- `crates/scx-offset/tests/offset_thin.rs` (new): each case checks the closed-form volume to 1e-9 relative, the checker's Solid, and deterministic record bytes.
+  - a pin on a cylinder;
+  - three pins on a block;
+  - a pin on a cut ball's cap;
+  - a pin on a curved face keeps `WallTooThin`;
+  - the rounded disc opened at its rounded end, three configurations × wall 1.6 and 2;
+  - the half ball opened at a flat through its poles (x=0) and through its equator (z=0), ±1.
+- **Changed on purpose** (both asserted refusals that are now built correctly):
+  - `offset_shell::a_pin_thinner_than_the_wall_is_wall_too_thin` became `a_pin_thinner_than_the_wall_stays_solid`, with the closed form `π·1.5²·1 + π·0.15²·2 − π·1.32²·0.82`.
+  - `offset_shell::a_round_ending_on_the_opening_keeps_the_refusal` became `a_round_ending_on_the_opening_drops_out_past_the_wall`: the puck at wall 1.5, cavity r 4.5 from z 1.5 through the opening. The no-cavity refusal still holds.
+- `scx-brep` `pcurve::refusals_by_cause`: the `CollapsedRun` assertion became a check that two pole uses in a row share the turn evenly and meet end to end.
+
+**Bugs found.** None outside the rows.
+
+**Checks.** fmt clean; `clippy -p scx-brep -p scx-local -p scx-offset --all-targets -D warnings` clean; `nextest -p scx-offset -p scx-local -p scx-brep`: "456 tests run: 456 passed, 1 skipped"; `xtask lint`: "lint: passed"; `difftest t_offset` (with the replay): "2 passed; 0 failed". After the merge of main: clippy clean, nextest "456 tests run: 456 passed (1 slow), 1 skipped".
+
+**Open.**
+
+- Thin bosses that are not cylinders (prisms, cones), and pins on curved or tilted bases or on an open face. These keep `WallTooThin`. Proposed row **OF13**.
+- The rounded disc at wall 1 in configuration (-5, -5) is refused `TopologyChanges`, as it was before this work. The round is not collapsed, so the cavity keeps a rounded corner. It is not in the replay; it goes under OF13.
