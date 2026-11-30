@@ -4164,3 +4164,111 @@ not in it), `faces_tangent_along_an_edge...` (plane and cylinder only), `a_spher
 body, not one face's flux), `square_corner_station_is_the_closed_form` (the series half is `ser.rs`, cited),
 `a_loop_whose_uses_meet_at_a_pole_a_radian_apart...` (P by the lune test; the pin's window rule for given pcurves is
 its own), and `a_hole_beside_the_seam...` (the pin's hole is a spline, the port's four exact edges).
+
+## 35. TP-brep-c as built (11-30)
+
+Third sub-slice of TP-brep, cut short by the 11-30 priority change (new functionality before
+test porting): the pin's numbered `brep/p1.rs` to `brep/p10.rs` test modules only. Branch
+`tp-brep-c`, 11-30.
+
+**Slice.** 134 G rows under `solidcore/crates/solidcore/src/topology/brep/p1.rs` .. `p10.rs`
+(p1 15, p2 11, p3 28, p4 5, p5 20, p6 7, p7 15, p8 5, p9 18, p10 10). Every row was sorted by
+its pin test body (read in full, or for the uniform pointer and context rows, far enough to see
+what it asserts) and the scx test or doc cited; rows touched end their citation with
+`(TP-brep-c 81 §35)`. Owning crates: `scx-brep` (transform, boxes, boundary), `scx-check`,
+`scx-local`. Sources consulted: 01 §2.1-§2.6, §3, §4, §5, §6.1, §11.1;
+02-body-lazy-writes:146; 74 §3.1; 75 §2.1 and §6; research 56 (file I/O) and 80 (step 9).
+The truth for the new tests is the geometry of a similarity (a bound on a distance is fixed by
+an isometry and scales by `k` under a similarity of ratio `k`) and the containment a box must
+give; no pin output number is used. No permissive kernel was needed: both are invariants.
+
+**Counts (134 rows, MEASURED).**
+
+| | P | C-truth | D | N | G |
+|---|---:|---:|---:|---:|---:|
+| before | 0 | 0 | 0 | 0 | 134 |
+| after | 2 | 1 | 106 | 7 | 18 |
+
+**Where the rows went.**
+
+- *P (2, new tests in `crates/scx-brep/tests/brep_pin.rs`).*
+  `transform_scales_each_tolerance_wr507` becomes
+  `recorded_bounds_ride_isometries_and_scale_with_similarities`: a block records a wide bound on
+  one edge and one vertex and a narrow one (three times the resolution) on another edge. A mirror
+  and a rotation keep every bound; a scaling by 2 doubles each and gives every other entity twice
+  the resolution; a scaling by 1/4 quarters the wide bounds and drops the narrow one, now inside
+  the resolution; each face using the wide edge reports it. The existing
+  `transform.rs::bounds_scale_with_the_map` covered only bounds born from the resolution.
+  `a_cone_side_face_gets_the_box_of_its_frustum` becomes `a_curved_face_s_box_holds_it_closely`:
+  for every face of the testkit cylinder, cone, sphere and torus (sizes 1 and 3), the box holds a
+  25 x 25 grid of the face's points and stands off their hull by under a quarter of its diagonal.
+- *C-truth (1).* `a_cylinder_side_face_gets_the_box_of_its_drum`: pin test read;
+  `bodies.rs::a_cylinder_s_boxes_hold_it` checks that behaviour.
+- *D (106).* Use pointers, shell and region list heads, merged-shell deletes and four-use seam
+  passes (01 §2.1, §2.2: 28); kernel context, keys, identities, mark locks, notify records and
+  seeding (01 §6.1, §11.1: 22); SM statuses and native lifecycle (01 §5: 15); the editing flag
+  (01 §2.3: 6); attributes and caller records (01 §2.6: 4); trim covers and raises written on read
+  and the lazy plane NURBS (01 §3, 02:146: 5); joins by gap or budget (75 §2.1: 3); a tolerance
+  grown to twice an end gap (01 §4); the pin's lifted-loop face-box helper (7 band, strip, helix and
+  half-period rows: scx boxes from the loops the exact writer closed, and a loop winding without
+  its seam is refused by name, `loops_tp.rs`); and single rows cited in the TSV (ObjectMap, size
+  estimates, type queries, check-and-fix, the Solution walk, the orient pass, the face builder's
+  input shape, the outside region, wr508's body tolerance).
+- *N (7).* File read and deferral (scx-record), IGES implied regions (scx-iges), the three wr598
+  procedural blend and sweep iso-curve rows (step 9), the SMB plane-sphere fixture, and a
+  whole-body turn-to-NURBS that scx does not have.
+- *G (18), all in Open.*
+
+**Bugs.** None: both new tests pass.
+
+**Decisions.**
+
+- *The seven lifted-loop box rows are D, not C-truth or P.* For: they test a pin helper that
+  decides, from a loop's winding in uv, whether a lazily computed face box may be trusted; scx has
+  no such helper, because a loop that winds without its seam never reaches a finished body (the
+  exact writer refuses it by name) and the box is the certified enclosure of the loops.
+  Against: the behaviour they protect (no wrong box for a band) is real. Answer: it is held by
+  the writer's refusal, `loops_tp.rs::a_loop_that_winds_round_a_cylinder_without_its_seam_is_refused_by_name`,
+  and by `a_curved_face_s_box_holds_it_closely` for every face that does reach a body.
+- *The box closeness bound is a quarter of the hull's diagonal.* For: the same allowance as
+  `a_cylinder_s_boxes_hold_it` (a quarter of the radius), loose enough for a certified enclosure
+  over a patch, tight enough to catch a box of a whole period or a whole surface. Against: a
+  tighter bound would catch a looser enclosure. Answer: closeness is a performance property; the
+  correctness half (containment) is exact.
+- *wr508 is D.* For: it checks a body tolerance sized from a torus with no vertices; scx has no
+  per-body tolerance (01 §4). Against: a "scale grows the bounds of a vertexless body" test could
+  exist. Answer: `bounds_scale_with_the_map` and the new test cover scaling for every entity
+  that records a bound.
+- *The side-of-curve rows stay G.* For: they test a 3D side-of-curve vote with projection
+  failures that the pin's split uses; scx has no such helper yet, and its home is the split or
+  imprint operation in scx-local. Against: `Face::contains_uv` answers a related question in uv.
+  Answer: related is not the same (83 §5); left for the op that needs it.
+
+**Spot-check (15 re-read after writing: `transform_scales_each_tolerance_wr507`,
+`transform_sizes_a_body_without_vertices_wr508`, `a_cone_side_face_gets_the_box_of_its_frustum`,
+`a_cylinder_side_face_gets_the_box_of_its_drum`, `a_band_winding_once_gets_no_box`,
+`gaps_of_half_a_period_get_no_box`, `new_edge_grows_its_vertices_tolerance_to_twice_the_end_gap`,
+`a_closed_face_splits_off_and_releases_only_its_own_lock`, `a_null_surface_or_region_fails_before_allocation`,
+`a_shell_vertex_becomes_a_vertex_loop_and_its_shell_is_deleted`, `edgeless_face_gets_a_new_shell_and_its_primary_faceuse`,
+`extreme_loop_counts_fail_before_allocation_from_the_count`, `emptied_region_resets_the_infinite_region_to_the_list_head`,
+`face_copy_provenance_omits_the_source_that_the_merge_skips`, `face_with_curves_input_errors`).** Looser than the
+rest: `constructor_makes_a_void_infinite_region` (D by the entity table, not by a test of
+`Draft::new`), the two orient rows (D because scx has no orient pass; an orient-by-geometry op,
+if one is built, would need its own tests), and `face_copy_provenance...` (D by 01 §2.6, though
+scx's `derive` provenance could take a port).
+
+**Open.**
+
+- 18 G rows left in p1-p10: side of curve (5, scx-local split/imprint), stitch and unstitch (4,
+  scx-stitch), paraboloid/plane intersection (2, scx-ssi), and 7 not sorted
+  (`a_uv_piece_crossing_the_seam_between_samples_is_not_moved_a_period`,
+  `shrinking_past_an_interior_knot_leaves_no_sliver_span`,
+  `wr598_only_an_exactly_constant_uv_line_is_an_iso_curve`,
+  `horn_faces_keep_the_internal_pole_on_the_boundary`, `open_or_empty_curve_sets_make_no_plane`,
+  `healing_runs_and_manifold_is_computed`, `square_sheet_builds_a_closed_loop`).
+- The rest of TP-brep-b's Open list (81 §30), not started: `brep/local_operation` (37), `face/*`
+  (about 50), `edgeuse/*` (31), `edge.rs` (11), `topology.rs`, `shell`, `stamped`,
+  `proto_topology`, `topology_traverser`, the small `brep/*` files (planar_section, sheet,
+  primitive_outward, outer_shells, ...), and `query/poly.rs` and `query/poly/copy.rs` (scx-brep).
+- `database_io`, `part_file`, `api_files` and `brep_data*` are scx-record's (research 56), not
+  this slice's crates; they need their own TP task.

@@ -1,0 +1,189 @@
+// Written for solidcorex. Apache-2.0.
+//! Truth ports of the pin's B-rep editing tests (research 81 §35, TP-brep-c): what a map
+//! does to the accuracies a body records, and how closely a curved face's box holds it.
+//! Each is checked against what has to hold, never against numbers the pin wrote:
+//!
+//! - a bound on a distance is unchanged by an isometry and scales by `k` under a
+//!   similarity of ratio `k` (a bound that falls inside the resolution is no longer kept);
+//! - a face's box holds every point of the face, and stands off its sampled hull by a
+//!   small part of the face's size.
+
+#![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
+
+use std::sync::Arc;
+
+use scx_brep::{Brep, Document, EdgeId, UvSide, VertexId};
+use scx_num::cert::{Basis, Recorded};
+use scx_num::extent3d::Extent3d;
+use scx_num::math::Affine;
+use scx_num::units::{Accuracy, Length};
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_testkit::bodies::{Kind, generate};
+
+fn doc() -> Document {
+    Document::default()
+}
+
+fn body(kind: Kind, seed: u64, size: usize) -> Brep {
+    generate(kind, seed, size)
+        .unwrap()
+        .draft
+        .finish(&doc())
+        .unwrap()
+        .0
+}
+
+fn moved(b: &Brep, a: &Affine) -> Brep {
+    let mut d = b.edit();
+    d.transform(a, &doc()).unwrap();
+    d.finish(&doc())
+        .unwrap_or_else(|u| panic!("finish after the map: {}", u.cause))
+        .0
+}
+
+fn measured(mm: f64) -> Option<Arc<Recorded>> {
+    Some(Arc::new(Recorded {
+        acc: Accuracy::new(Length::from_mm(mm)).unwrap(),
+        basis: Basis::Measured,
+    }))
+}
+
+fn edge_acc(b: &Brep, e: EdgeId) -> Option<f64> {
+    b.edge(e).unwrap().accuracy().map(|r| r.acc.length().mm())
+}
+
+fn vertex_acc(b: &Brep, v: VertexId) -> Option<f64> {
+    b.vertex(v).unwrap().accuracy().map(|r| r.acc.length().mm())
+}
+
+fn close(got: Option<f64>, want: f64) -> bool {
+    got.is_some_and(|g| (g - want).abs() <= 1e-12 * want)
+}
+
+/// The pin's `transform_scales_each_tolerance_wr507`. A block records a wide bound on one
+/// edge and one vertex and a narrow one (three times the resolution) on another edge. A
+/// mirror and a rotation keep every bound; a scaling by 2 doubles each, and gives every
+/// other entity twice the resolution; a scaling by 1/4 quarters the wide bounds and drops
+/// the narrow one, now inside the resolution. A face's accuracy is the largest bound of its
+/// edges and vertices, so each face using the wide edge reports the wide bound.
+#[test]
+fn recorded_bounds_ride_isometries_and_scale_with_similarities() {
+    let zone = doc().resolution().zone().mm();
+    let block = body(Kind::Block, 1, 1);
+    let edges: Vec<EdgeId> = block.edges().map(|e| e.id()).collect();
+    let (wide_edge, narrow_edge) = (edges[0], edges[edges.len() - 1]);
+    let v = block.edge(wide_edge).unwrap().ends()[0];
+    assert!(!block.edge(narrow_edge).unwrap().ends().contains(&v));
+    let wide = 1e-3;
+    let narrow = 3.0 * zone;
+    let mut d = block.edit();
+    d.edge_mut(wide_edge).unwrap().accuracy = measured(wide);
+    d.edge_mut(narrow_edge).unwrap().accuracy = measured(narrow);
+    d.vertex_mut(v).unwrap().accuracy = measured(wide);
+    let (b, _) = d.finish(&doc()).unwrap();
+
+    let turn = Affine::rotation(Point3::new(0.0, 0.0, 0.0), Vec3::Z, std::f64::consts::FRAC_PI_4).unwrap();
+    let mirror = Affine::reflection(Point3::new(0.0, 0.0, 0.0), Vec3::X).unwrap();
+    let k2 = Affine::uniform_scaling(Point3::new(0.5, 0.5, 0.5), 2.0).unwrap();
+    let k4 = Affine::uniform_scaling(Point3::new(0.5, 0.5, 0.5), 0.25).unwrap();
+    // (name, map, ratio, the narrow edge's bound after, every other entity's bound after)
+    let cases: [(&str, Affine, f64, Option<f64>, Option<f64>); 4] = [
+        ("mirror", mirror, 1.0, Some(narrow), None),
+        ("rotate", turn, 1.0, Some(narrow), None),
+        ("scale 2", k2, 2.0, Some(2.0 * narrow), Some(2.0 * zone)),
+        ("scale 1/4", k4, 0.25, None, None),
+    ];
+    for (name, map, k, narrow_after, rest) in cases {
+        let m = moved(&b, &map);
+        assert!(close(edge_acc(&m, wide_edge), k * wide), "{name}: wide edge");
+        assert!(close(vertex_acc(&m, v), k * wide), "{name}: vertex");
+        match narrow_after {
+            Some(n) => assert!(close(edge_acc(&m, narrow_edge), n), "{name}: narrow edge"),
+            None => assert_eq!(edge_acc(&m, narrow_edge), None, "{name}: narrow edge"),
+        }
+        for e in m.edges().filter(|e| e.id() != wide_edge && e.id() != narrow_edge) {
+            match rest {
+                Some(r) => assert!(close(edge_acc(&m, e.id()), r), "{name}: {}", e.id()),
+                None => assert_eq!(edge_acc(&m, e.id()), None, "{name}: {}", e.id()),
+            }
+        }
+        let mut using = 0;
+        for f in m.faces() {
+            if f.uses().any(|u| u.edge().id() == wide_edge) {
+                using += 1;
+                let acc = f.accuracy().map(|a| a.length().mm());
+                assert!(close(acc, k * wide), "{name}: face {} {acc:?}", f.id());
+            }
+        }
+        assert_eq!(using, 2, "{name}: an edge of a block bounds two faces");
+    }
+}
+
+fn holds(b: Extent3d, p: Point3) -> bool {
+    let (lo, hi) = (b.min(), b.max());
+    (lo.x..=hi.x).contains(&p.x) && (lo.y..=hi.y).contains(&p.y) && (lo.z..=hi.z).contains(&p.z)
+}
+
+/// The pin's `a_cone_side_face_gets_the_box_of_its_frustum` (and its cylinder, sphere and
+/// torus kin): every face of each curved kind gets a box, the box holds a grid of the
+/// face's points (its boundary circles among them), and on each side it stands off the
+/// sampled hull by under a quarter of the hull's diagonal. A box that misses a point is
+/// wrong; one much larger than the face would make every box query near it slow.
+#[test]
+fn a_curved_face_s_box_holds_it_closely() {
+    const N: u32 = 24;
+    for kind in [Kind::Cylinder, Kind::Cone, Kind::Sphere, Kind::Torus] {
+        for size in [1, 3] {
+            let b = body(kind, 7, size);
+            for face in b.faces() {
+                let bx = face
+                    .bounding_box()
+                    .unwrap_or_else(|| panic!("{kind:?}: {} has no box", face.id()));
+                let uv = face.uv_box().unwrap();
+                let (lo, hi) = (uv.min(), uv.max());
+                let mut hull: Option<(Point3, Point3)> = None;
+                for i in 0..=N {
+                    for j in 0..=N {
+                        let p = Point2::new(
+                            lo.x + (hi.x - lo.x) * f64::from(i) / f64::from(N),
+                            lo.y + (hi.y - lo.y) * f64::from(j) / f64::from(N),
+                        );
+                        match face.contains_uv(p) {
+                            Some(UvSide::Inside | UvSide::Near) => {}
+                            Some(UvSide::Outside) => continue,
+                            None => panic!("{kind:?}: {} cannot tell {p:?}", face.id()),
+                        }
+                        let q = face.surface().point(p);
+                        assert!(holds(bx, q), "{kind:?}: {q:?} of {} outside", face.id());
+                        hull = Some(match hull {
+                            None => (q, q),
+                            Some((a, c)) => (
+                                Point3::new(a.x.min(q.x), a.y.min(q.y), a.z.min(q.z)),
+                                Point3::new(c.x.max(q.x), c.y.max(q.y), c.z.max(q.z)),
+                            ),
+                        });
+                    }
+                }
+                let (a, c) = hull.unwrap_or_else(|| panic!("{kind:?}: {} empty", face.id()));
+                let diag = (c - a).length();
+                let slack = 0.25 * diag;
+                let (blo, bhi) = (bx.min(), bx.max());
+                for off in [
+                    a.x - blo.x,
+                    a.y - blo.y,
+                    a.z - blo.z,
+                    bhi.x - c.x,
+                    bhi.y - c.y,
+                    bhi.z - c.z,
+                ] {
+                    assert!(
+                        off <= slack,
+                        "{kind:?} size {size}: {} stands off {off} against {diag}",
+                        face.id()
+                    );
+                }
+            }
+        }
+    }
+}
