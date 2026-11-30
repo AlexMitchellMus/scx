@@ -28,7 +28,7 @@
 //! cut by an end face ([`crate::insert`]): nothing new is written there.
 
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
-use scx_curve::CurveError;
+use scx_curve::{CurveError, Inversion};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::vector3d::Vec3;
 use scx_nurbs::Approach;
@@ -187,10 +187,25 @@ pub(crate) fn crossing(
         }
     }
     let t = 0.5 * (a + b);
-    // on the edge itself, not its extension past the vertex
+    // on the edge itself or its extension past the vertex (where the end face runs on over
+    // the round's run-out), never past the edge's far end: there the cut is no part of the
+    // end face (research 80 `BL35` Open). An inversion's foot outside the interval is the
+    // curve's, not moved to the interval's end, so a foot past the far end is measured from
+    // that end (never less than the true distance: a refusal, not a wrong end).
     let p = s.surface().point(s.rail().point(t));
+    let (near, far) = if ek.start().id() == v {
+        (interval.min(), interval.max())
+    } else {
+        (interval.max(), interval.min())
+    };
     let on = match curve.invert_within(p, Some(interval), budget, stop) {
-        Ok(i) => i.foot().distance,
+        Ok(Inversion::Inside(f)) => f.distance,
+        // past the end nearer the point (by distance: a periodic curve's parameter wraps)
+        Ok(Inversion::Outside(f)) => {
+            let to = |x: f64| (p - curve.point(x)).length();
+            let (dn, df) = (to(near), to(far));
+            if df < dn { df } else { f.distance }
+        }
         Err(CurveError::Exhausted(x)) => return Err(Missed::Exhausted(x)),
         Err(CurveError::Stopped) => return Err(Missed::Stopped),
         Err(_) => return Err(Missed::NoCrossing),
