@@ -801,6 +801,8 @@ dependencies = [
  "scx-brep",
  "scx-make",
  "scx-num",
+ "scx-planar",
+ "scx-record",
 ]
 
 [[package]]

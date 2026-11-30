@@ -68,4 +68,4 @@ pub use error::{ReadCause, ReadError, WriteCause, WriteError};
 pub use geom::Record;
 pub use tag::Tag;
 pub use text::{TextReader, TextWriter};
-pub use wire::{FORMAT_VERSION, Magic, Sink, Source};
+pub use wire::{FORMAT_VERSION, HISTORY, Magic, Sink, Source};
