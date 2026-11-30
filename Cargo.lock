@@ -700,6 +700,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "scx-cadir"
+version = "0.1.0"
+dependencies = [
+ "scx-brep",
+ "scx-step",
+ "scx-stitch",
+]
+
+[[package]]
 name = "scx-check"
 version = "0.1.0"
 dependencies = [
@@ -1111,6 +1120,22 @@ dependencies = [
  "scx-num",
  "scx-nurbs",
  "scx-planar",
+ "scx-surface",
+]
+
+[[package]]
+name = "scx-weld"
+version = "0.1.0"
+dependencies = [
+ "scx-boolean",
+ "scx-brep",
+ "scx-check",
+ "scx-curve",
+ "scx-make",
+ "scx-mass",
+ "scx-num",
+ "scx-planar",
+ "scx-record",
  "scx-surface",
 ]
 

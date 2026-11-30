@@ -62,7 +62,8 @@ pub(crate) fn round(
     asks: &[(FaceId, Length)],
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
-    let ext = extend(body, asks, cx)?;
+    let mut budget = cx.budget();
+    let ext = extend(body, asks, &mut budget, cx)?;
     let tubes = gaps(body, asks)?;
     if tubes.is_empty() {
         gate(&ext.body, cx)?;

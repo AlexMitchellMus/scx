@@ -21,6 +21,7 @@ mod faces;
 mod join;
 mod net;
 mod outline;
+mod planar;
 mod reach;
 mod round;
 mod sheets;
