@@ -16,7 +16,8 @@ use crate::{Approach, KnotVector, MAX_DEGREE};
 /// end conditions; the others solve the banded least-squares problem by rotations, with no
 /// normal equations. Exact data on the curve's own knots give the curve back. Errors when the
 /// system has no unique solution ([`FitError::Singular`]: fewer interior data than unknowns,
-/// or a span without data), and as [`interpolate_on`](super::interpolate_on).
+/// or a span without data), [`FitError::Overflow`] when a solved control point is not finite, and
+/// as [`interpolate_on`](super::interpolate_on).
 pub fn least_squares<const N: usize>(
     knots: &KnotVector,
     data: &[[f64; N]],
@@ -142,5 +143,5 @@ fn fit<const N: usize>(
     let mut points = first_pins;
     points.extend(band.solve()?);
     points.extend(last_pins);
-    Ok(Spline::new(knots.clone(), points))
+    Spline::solved(knots.clone(), points)
 }
