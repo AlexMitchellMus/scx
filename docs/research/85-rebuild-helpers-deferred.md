@@ -78,3 +78,11 @@ Prerequisites: RB2–RB4 and RB9 merged; RB6 at least designed.
 Geometric equivalence ("the same shape built differently") is not covered. RB5 is exact content
 identity only. A geometric comparison would let a rebuild with one-ulp drift, or a renumbered body,
 still hit. It was offered 11-30 and is not scheduled.
+
+## 7. Parallel span certificates (deferred 11-30)
+
+The 11-30 gist review found no task for running span and gap certificates in parallel. 66 §15 sets the rule:
+compute in parallel, commit serially, reduce in a fixed order so results are bit-equal at any thread count.
+The `&Brep` and draft types are already `Send + Sync`. When revisited, measure which certificate batches
+(the finish, the check, blend station proofs) are large enough to gain, then write rows. Deferred so the
+existing scx work completes first.
