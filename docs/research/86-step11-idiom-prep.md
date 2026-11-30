@@ -3446,3 +3446,128 @@ Branch `fe4` (seed `9b85c52d`). `scx-features` gains `shaft_spline` and `spline_
 **Checks.** `cargo fmt`; `cargo clippy -p scx-features -p scx-teeth --all-targets -- -D warnings` clean; `cargo nextest run -p scx-features -p scx-teeth`: 158 passed; `cargo run -q -p xtask -- lint`: passed. scx-num/algo/nurbs untouched (no wasm check); difftest not touched (scx-teeth's compared planning is unchanged).
 
 **Open.** Involute walls (above); master spline (needs a pair's replaced period as a loop, not only `Body`); cutter-ended spaces (`cutter_section` swept about the cutter axis); the spline's own chamfers (`chamfer_section` tools); turning the shaft to size; runs through an end chamfer or round the part already has; the UI's pick and measure helpers; a difftest entry.
+## FE6b as built (11-30)
+
+### Built
+
+- `scx_features::pattern(body, &Pattern, cx) -> Result<Featured<Skip>, FeatureError<PatternCause>>`.
+  A `Pattern` is a `Seed` and a `Layout`. All the instances' tools go into ONE `boolean_all`:
+  - a cut subtracts their balanced union from the body;
+  - a boss (`Op::Join`) unites the tools in one `boolean_all` Union, then makes one union with the body, so the changes stay against the input body.
+- Seeds:
+  - `Seed::Hole`, `Seed::Pocket` and `Seed::ExtrudeCut` reuse FE6a's tool builders. The frame or plane is mapped per instance.
+  - `Seed::Tool { body, op }` takes any tool body, copied by `Draft::transform`.
+- Layouts:
+  - `Linear { step, count }`.
+  - `Grid { steps, counts }`, indexed `i + counts[0]·j`.
+  - `Circular { origin, axis, count, spacing }`. `Spacing::Fill` is a full turn; `Step(angle)` is a fixed angle.
+  - `Path { start, legs, count, spacing, orient }` over `Leg::Line` and `Leg::Arc`, placed by arc length.
+    - `Fill` on a closed path gives L/n; on an open path it gives L/(n−1).
+    - `Orient::Fixed` only translates.
+    - `Orient::Follow` turns by the rotation-minimising frame. It is exact on lines (no turn) and arcs (about the arc axis). At a corner it takes the least turn between the two tangents, and a corner instance takes the leg after it.
+- `Layout::maps` returns the placements (instance 0 is the identity) so a caller can show them.
+- FE6a's `hole`, `pocket` and `extrude_cut` are each split into a crate-private `tool` builder plus the same single `subtract`. There is no behaviour change; FE6a's cut and up-to tests pass unchanged.
+- Typed causes:
+  - `PatternCause { Count, Step, Axis, Spacing, Leg{leg, fault: LegFault}, PastEnd, Map, Coincident{first, second}, Instance{instance, cause: CutCause}, Transform, Unbounded, Boolean, Misses }`, where `LegFault` is `Short`, `Axis`, `Angle`, `OffPlane` or `Reverses`.
+  - The report's skipped items are `Skip::Clear`.
+  - Layout and coincidence faults are refused at `Stage::Params`, an instance tool at `Stage::Tool`, and a Boolean at `Stage::Boolean`.
+
+### Decision: instances are a set (proposed ruling)
+
+The result is the body less (or united with) the union of the instances.
+- **Overlap.** Overlapping or touching instances are united first. That is no error.
+- **Misses.** An instance that misses the body changes nothing, which is no error.
+  - A cut instance whose box is clear of the body's box is left out of the Boolean. It is reported as `Skipped { item: index, round: 0, cause: Skip::Clear }`.
+  - Boss instances are never left out: a floating boss is its own solid, visible as a region.
+  - A pattern that changes nothing at all is refused as `Misses`, which extends FE6a's ruling that an empty cut is `Misses`.
+- **Coincident placements** (two maps that agree on three probes within the zone) are refused at Params with the first such pair. A repeated circle such as `Step(2π/3)` with count 4 is a layout error, not a silent double cut.
+- **Contacts:** `Contacts::Refused`, as for FE6a.
+
+For:
+- It is what a user means by a pattern. The result is independent of instance order and of the grouping inside `boolean_all`.
+- Overlap costs nothing extra.
+- A miss never fails a pattern that cuts elsewhere, so a row running off an edge just works (4.5 holes; test).
+- The skip by box is exact as far as it goes (clear boxes cannot touch) and is free.
+- Refusing coincident maps catches the one layout mistake whose result would look right but whose changes would name a face twice.
+
+Against:
+- Misses whose box overlaps the body's box (a hole in the gap of a U) are not named; they change nothing and are not reported.
+  - Naming them exactly needs either `scx_boolean::merge`'s cell membership (1.4-2.3× the work, per its docs) or one interference test per instance.
+- Refusing at Contacts refuses instances that touch one another only along an edge (two holes tangent along a line).
+- The coincidence sweep is O(n log n + pairs within the zone along x). It is not a hash, so a pathological column of instances costs O(n²) probe comparisons. Each comparison is cheap next to a Boolean.
+
+Adversarial check:
+- *"Skipping clear instances changes the result."* It does not: a tool clear of the body's box cannot remove material, and the test with one instance off the edge matches the closed form.
+- *"Bosses should be skipped too."* No. A boss that floats is real material the user asked for. Dropping it would silently change the volume. The test with 5 bosses keeps the fifth as a third region.
+- *"One Boolean hides which instance failed."* Partly true. A tool that cannot be made is named by its index (`Instance`, `Transform`, `Map`). A Boolean failure is the Boolean's, as for any one-shot n-ary Boolean.
+  - Retrying instance by instance would be a second decision on the same entities (against R22).
+  - Doing so would also forfeit the cost win below.
+
+Sources:
+- 86 §3.4-3.5 and the FE1/FE6a rulings.
+- The docs of `scx-boolean` `nary.rs` (balanced tree) and `merge.rs` (cell membership, its cost).
+- The public documentation of commercial CAD patterns. Linear, circular and curve-driven patterns are common, and some systems skip failed instances rather than failing the whole feature. Multi-tool Boolean entry points are a kernel norm. This was general knowledge only; no text was copied.
+- Rotation-minimising frames (Wang, Jüttler, Zheng and Liu 2008). They are exact for lines and circular arcs, so no double reflection is needed here.
+- The pin has no pattern feature, so there is no difftest row.
+
+### Work: one `boolean_all` against N sequential Booleans
+
+Throwaway harness (not committed), debug build on the build box. The body is a 100×100×20 block.
+- Holes: a grid of N through holes, ⌀4 at a 10 mm pitch.
+- Bosses: a grid of 4×4×3 blocks.
+
+The sequential runs apply `hole` N times, or a one-instance join N times, to the growing body. Work is the Boolean's budget units (`report.work`). Both results have the same volume and face count.
+
+| case | pattern work | sequential work | ratio | pattern time | sequential time |
+|---|---|---|---|---|---|
+| 4 holes | 146 | 176 | 0.83 | 2.8 ms | 4.7 ms |
+| 16 holes | 602 | 896 | 0.67 | 8.2 ms | 38 ms |
+| 64 holes | 2 570 | 6 656 | 0.39 | 40 ms | 638 ms |
+| 4 bosses | 449 | 464 | 0.97 | 2.2 ms | 4.1 ms |
+| 16 bosses | 1 877 | 2 240 | 0.84 | 8.9 ms | 38 ms |
+
+- The pattern's work is about 40 units per hole, roughly linear in N. The sequential work per step grows with the body (104 per hole at N = 64).
+- Time follows the same shape, from 1.7× faster at N = 4 to 16× faster at N = 64.
+- Making the tools is not in `report.work`; it is the same N tool builds on both sides.
+- Work added to existing paths: none. FE6a's three functions call the same tool and the same single subtraction as before.
+
+### Tests
+
+`crates/scx-features/tests/pattern.rs` has 15 tests. Every one runs the pattern twice and asserts the same body, changes and report, and that the input is unchanged.
+
+Closed forms:
+- 4 holes in a row remove 4πr²·20, with 6 + 4·(faces per hole) faces.
+- A 4×3 grid of pockets.
+- A Fill circle of 6 holes.
+- Two overlapping holes remove two discs less the lens.
+- A row off the edge removes 4.5 holes and gives `skipped == [(5, Clear)]`.
+- A pattern that misses everywhere is `Misses`.
+- `Step(2π/3)` with count 4 is `Coincident{0, 3}`.
+- 4 and 5 bosses: V + n·48, with 2 and then 3 regions.
+- A tool slot copied round an axis.
+
+Layout geometry:
+- Line plus arc: points and tangents by arc length, `Fixed` and `Follow`, maps rigid.
+- A corner takes the least turn.
+- Holes along a path cut 4 cylinders.
+
+Refusals and causes:
+- Every layout refusal gives its own cause.
+- Cause kinds and names.
+- A pattern of one equals `hole` (same content, same changes).
+
+### Checks
+
+- fmt clean.
+- `cargo clippy -p scx-features --all-targets -- -D warnings` clean.
+- nextest of `scx-features` binaries pattern, cuts and up_to: 37 passed.
+- `xtask lint`: passed.
+- Difftest and wasm not run (no pin equivalent; scx-num, algo and nurbs untouched).
+
+### Open
+
+- Name misses inside the body's box. Options are a face-box prefilter plus `scx_bodyq::classify_point` on one interior point per tool, or `merge` cells when exact naming is wanted.
+- A `Params` record for `Pattern`. It needs a `Region` record for pocket and extrude-cut seeds.
+- Explicit placement lists (`Layout::Maps`) and per-instance skips chosen by the user.
+- Charge tool making to the budget.
+- `Contacts::Radial` for instances that touch along an edge.
