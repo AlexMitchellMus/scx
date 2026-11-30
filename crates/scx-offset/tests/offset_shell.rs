@@ -852,33 +852,37 @@ fn a_ball_whose_wall_seals_its_opening() {
 #[test]
 fn a_half_torus_open_at_its_ends() {
     // Tube radius 2 about the circle of radius 6, half a turn, both ends open, wall 1/2:
-    // half of 2 pi 6 times pi (4 - 9/4). (The tube profiled as two arcs reaches the same
-    // cavity, but the Boolean that subtracts it refuses that body as a defect; research 74
-    // §94 Open.)
-    let region = Region::new(
-        vec![Segment::circle(p(6.0, 0.0), 2.0, Sense::Forward)],
-        vec![],
-        doc().resolution(),
-    )
-    .unwrap();
-    let b = scx_make::revolve(
-        &region,
-        &plain(),
-        Turn::Partial { from: 0.0, to: PI },
-        &doc(),
-    )
-    .unwrap()
-    .body;
-    let ends: Vec<FaceId> = b
-        .faces()
-        .filter(|f| matches!(f.surface(), scx_surface::Surface::Plane(_)))
-        .map(scx_brep::Face::id)
-        .collect();
-    assert_eq!(ends.len(), 2);
-    held(
-        || shelled(&b, &ends, -0.5).unwrap().body,
-        6.0 * PI * PI * 1.75,
-    );
+    // half of 2 pi 6 times pi (4 - 9/4). The tube profiled as one circle or as two arcs
+    // (each arc's own seam and start: research 74 MR1r) gives the same body.
+    let one = vec![Segment::circle(p(6.0, 0.0), 2.0, Sense::Forward)];
+    let two = vec![
+        Segment::arc(p(6.0, 0.0), p(8.0, 0.0), p(4.0, 0.0), Sense::Forward),
+        Segment::arc(p(6.0, 0.0), p(4.0, 0.0), p(8.0, 0.0), Sense::Forward),
+    ];
+    let mut shapes = Vec::new();
+    for profile in [one, two] {
+        let region = Region::new(profile, vec![], doc().resolution()).unwrap();
+        let b = scx_make::revolve(
+            &region,
+            &plain(),
+            Turn::Partial { from: 0.0, to: PI },
+            &doc(),
+        )
+        .unwrap()
+        .body;
+        let ends: Vec<FaceId> = b
+            .faces()
+            .filter(|f| matches!(f.surface(), scx_surface::Surface::Plane(_)))
+            .map(scx_brep::Face::id)
+            .collect();
+        assert_eq!(ends.len(), 2);
+        let r = held(
+            || shelled(&b, &ends, -0.5).unwrap().body,
+            6.0 * PI * PI * 1.75,
+        );
+        shapes.push([r.faces().len(), r.edges().len(), r.vertices().count()]);
+    }
+    assert_eq!(shapes[0], shapes[1]);
 }
 
 #[test]

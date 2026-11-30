@@ -767,8 +767,6 @@ fn a_ball_with_its_poles_on_a_cylinders_seam_is_cut() {
         &[
             "roll's end edge, turned 0 Subtract: ssi_pair",
             "roll's end edge, turned 1.5707963267948966 Subtract: ssi_pair",
-            "turned 0 Subtract: ssi_pair",
-            "turned 1.5707963267948966 Subtract: ssi_pair",
         ],
         true,
     );
