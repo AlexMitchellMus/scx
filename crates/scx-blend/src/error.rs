@@ -80,6 +80,31 @@ pub enum TraceError {
         /// The face.
         face: FaceId,
     },
+    /// A face curves tighter than the centre's offset off it at the first station: the
+    /// offset surface the centre rides on folds there (`1 - r k < 0`, `k` the face's largest
+    /// principal curvature toward the centre, as the pin's `BallIsRegular` reads it), so no
+    /// blend of the asked size fits the face. `fits` is the largest offset that does.
+    TooTight {
+        /// The edge.
+        edge: EdgeId,
+        /// The face.
+        face: FaceId,
+        /// The centre's offset off the face, millimetres.
+        offset: f64,
+        /// The largest offset the face takes there (`1 / k`), millimetres.
+        fits: f64,
+    },
+    /// A leg of the march reached its most spans (65,536) at `t`: the rails' system turns
+    /// ill-conditioned there faster than the march can follow (a step rule that shrinks
+    /// toward a point it never reaches), so the trace stops with this instead of spinning.
+    Stalled {
+        /// The edge.
+        edge: EdgeId,
+        /// The spine parameter the march had reached.
+        t: f64,
+        /// The step the rule asked for there.
+        step: f64,
+    },
     /// A face's region is not proved, so a rail cannot be told against it.
     RegionUnproved {
         /// The face.
@@ -169,6 +194,7 @@ impl TraceError {
             | Self::NotTwoFaces { .. }
             | Self::Smooth { .. }
             | Self::StartsOutside { .. }
+            | Self::TooTight { .. }
             | Self::Blend { .. }
             | Self::Size { .. } => ErrorKind::Refused,
             Self::Osculating { .. }
@@ -180,6 +206,7 @@ impl TraceError {
             | Self::Procedural { .. }
             | Self::NoCrossing { .. }
             | Self::Grazing { .. }
+            | Self::Stalled { .. }
             | Self::Undecided { .. } => ErrorKind::Unsupported,
             Self::Exhausted(_) => ErrorKind::Exhausted,
             Self::Stopped => ErrorKind::Cancelled,
@@ -202,6 +229,8 @@ impl TraceError {
             Self::KnifeEdge { .. } => "trace_knife_edge",
             Self::NoFoot { .. } => "trace_no_foot",
             Self::StartsOutside { .. } => "trace_starts_outside",
+            Self::TooTight { .. } => "trace_too_tight",
+            Self::Stalled { .. } => "trace_stalled",
             Self::RegionUnproved { .. } => "trace_region_unproved",
             Self::Station { .. } => "trace_station",
             Self::Rail { .. } => "trace_rail",
@@ -246,6 +275,21 @@ impl fmt::Display for TraceError {
                     "the first foot on face {face:?} at edge {edge:?} is outside it"
                 )
             }
+            Self::TooTight {
+                edge,
+                face,
+                offset,
+                fits,
+            } => write!(
+                f,
+                "face {face:?} curves tighter than the offset {offset} off it at edge {edge:?}: \
+                 an offset below {fits} fits"
+            ),
+            Self::Stalled { edge, t, step } => write!(
+                f,
+                "along edge {edge:?} the march stalls at t = {t}: its step has shrunk to {step} \
+                 and the leg takes too many spans"
+            ),
             Self::RegionUnproved { face } => write!(f, "face {face:?}'s region is not proved"),
             Self::Station { edge, cause } => write!(f, "along edge {edge:?}: {cause}"),
             Self::Rail { edge, cause } => write!(f, "along edge {edge:?}: {cause}"),

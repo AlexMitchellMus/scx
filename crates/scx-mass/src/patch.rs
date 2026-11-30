@@ -368,18 +368,37 @@ pub(crate) fn coeffs2(c: &Curve2, t: Ivl, n: usize) -> Vec<[Ivl; 2]> {
     }
 }
 
-/// A 3-D curve's Taylor coefficients at `t`, as [`coeffs2`].
+/// A 3-D curve's Taylor coefficients at `t`, as [`coeffs2`]. A NURBS curve over a box
+/// across its knots whose jet does not enclose (a traced edge's knot per step, each of full
+/// multiplicity) takes its point and first derivative from the control hull
+/// ([`Curve::enclose_jet_over`], which holds both sides at every knot inside); the higher
+/// coefficients stay as they were.
 pub(crate) fn coeffs3(c: &Curve, t: Ivl, n: usize) -> Vec<[Ivl; 3]> {
     if let Curve::Nurbs(nc) = c
         && let Some(out) = curve_centred(nc, t, n)
     {
         return out;
     }
-    if n <= JET {
+    let mut out = if n <= JET {
         take3::<JET>(c, t, n)
     } else {
         take3::<9>(c, t, n)
+    };
+    let open = |x: &[Ivl; 3]| !x.iter().all(|v| v.is_finite());
+    if matches!(c, Curve::Nurbs(_))
+        && t.lo < t.hi
+        && out.iter().take(2).any(open)
+    {
+        let h = c.enclose_jet_over(t.lo, t.hi);
+        let [d] = h.d;
+        let hull = [[h.point.x, h.point.y, h.point.z], [d.x, d.y, d.z]];
+        for (o, x) in out.iter_mut().zip(hull) {
+            if open(o) && !open(&x) {
+                *o = x;
+            }
+        }
     }
+    out
 }
 
 #[cfg(test)]

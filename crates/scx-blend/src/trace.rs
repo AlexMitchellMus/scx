@@ -34,6 +34,11 @@ const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
 /// not proved inside: a search for the first point outside, not a retry (the span stands).
 const CELL_DEPTH: u32 = 3;
 
+/// How far below zero `1 - r k` may read before a face is taken as curving tighter than the
+/// offset `r` ([`TraceError::TooTight`]): the pin's focal margin, so a face exactly as wide as
+/// the offset (a chamfer across a whole top, to a cone's apex) is not refused.
+const FOCAL: f64 = 1e-6;
+
 /// The share of the tolerance the step rule aims the Hermite remainder at.
 const AIM: f64 = 0.5;
 
@@ -43,6 +48,14 @@ const TURN: f64 = 0.125;
 
 /// The contraction a step aims its span's box test at: [`RailKnot::rate`] times the step.
 const CONTRACTION: f64 = 0.15;
+
+/// The most spans one leg of the march takes: a leg that needs more stops with
+/// [`TraceError::Stalled`]. Where the rails' system turns ill-conditioned the step rule's
+/// contraction limit shrinks the step toward a point the march may never pass (the fillets
+/// corpus has two such legs, still shrinking after 36,000 spans), and the budget only meters
+/// that spin at about a millisecond a span. The longest leg the corpus completes takes about
+/// 29,500 spans (research 80, BL18b as built), under half of this.
+const MAX_SPANS: usize = 65_536;
 
 /// How a rail ends at one end of its run.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -185,7 +198,9 @@ impl Trace {
 /// The [`TraceError`] causes: the knife-edge rule's ([`TraceError::Smooth`],
 /// [`TraceError::Osculating`], [`TraceError::KnifeEdge`]), a first foot outside its face or
 /// on another root, a station or span along an edge not certified (never retried with a
-/// smaller step), the size's at the edge ([`TraceError::Size`]), the blend definition's, the budget's and the stop's.
+/// smaller step), the size's at the edge ([`TraceError::Size`]), a ball too big for a
+/// face's curvature ([`TraceError::TooTight`]), a leg past its most spans
+/// ([`TraceError::Stalled`]), the blend definition's, the budget's and the stop's.
 pub fn trace(
     body: &Brep,
     chain: &Chain,
@@ -465,6 +480,21 @@ fn run(
         .blend
         .station_from(tm, seeds)
         .map_err(|cause| TraceError::Station { edge: e, cause })?;
+    for (k, face) in reading.faces.iter().enumerate() {
+        let surface = tracer.face(k)?.surface();
+        let uv = first.uv().get(k).copied().unwrap_or(Point2::ORIGIN);
+        let foot = first.feet().get(k).copied().unwrap_or(reading.p);
+        let offset = first.offsets().get(k).copied().unwrap_or(0.0);
+        let kk = curvature_toward(surface, uv, first.centre() - foot);
+        if 1.0 - offset * kk < -FOCAL {
+            return Err(TraceError::TooTight {
+                edge: e,
+                face: *face,
+                offset,
+                fits: 1.0 / kk,
+            });
+        }
+    }
     for (k, (foot, face)) in first.feet().iter().zip(reading.faces).enumerate() {
         if !((*foot - reading.p).length() <= reach) {
             return Err(TraceError::StartsOutside { edge: e, face });
@@ -593,6 +623,39 @@ fn grow(aim: f64, bound: f64) -> f64 {
 fn worst(span: &RailSpan) -> f64 {
     let [a, b] = span.bound();
     a.max(b)
+}
+
+/// The largest principal curvature of `surface` at `uv` toward `to` (positive where the
+/// surface bends towards that side): the largest root `k` of `det(II - k I) = 0` with the
+/// normal turned to `to` (the pin's `sm_LargestCurvatureTowardBall`). Zero where the surface
+/// has no normal or degenerate partials there: nothing is refused on a reading that fails.
+fn curvature_toward(surface: &scx_surface::Surface, uv: Point2, to: Vec3) -> f64 {
+    let Some(n) = surface.normal(uv, ABOVE) else {
+        return 0.0;
+    };
+    let n = n.as_vec();
+    let n = if n.dot(to) < 0.0 { -n } else { n };
+    let jet = surface.jet::<2>(uv, ABOVE);
+    let (Some(su), Some(sv), Some(suu), Some(suv), Some(svv)) = (
+        jet.get(1, 0),
+        jet.get(0, 1),
+        jet.get(2, 0),
+        jet.get(1, 1),
+        jet.get(0, 2),
+    ) else {
+        return 0.0;
+    };
+    let (e, f, g) = (su.dot(su), su.dot(sv), sv.dot(sv));
+    let (l, m, nn) = (suu.dot(n), suv.dot(n), svv.dot(n));
+    let c = e * g - f * f;
+    if !(c > 0.0) {
+        return 0.0;
+    }
+    let a = l * nn - m * m;
+    let b = e * nn + g * l - 2.0 * f * m;
+    let disc = b * b - 4.0 * a * c;
+    let k = 0.5 * (b + disc.max(0.0).sqrt()) / c;
+    if k.is_finite() { k } else { 0.0 }
 }
 
 /// How fast the spine's unit tangent turns at `t`, per unit of `t`: `|C' x C''| / |C'|^2`
@@ -775,6 +838,13 @@ impl Tracer<'_> {
             let mut h = self.step(&cur);
             if let Some((p, b)) = h_prev {
                 h = h.min(p * grow(AIM * self.tol, b));
+            }
+            if leg.spans.len() >= MAX_SPANS {
+                return Err(TraceError::Stalled {
+                    edge: self.edge,
+                    t: cur.t(),
+                    step: h,
+                });
             }
             let t1 = if h >= rem { limit } else { cur.t() + dir * h };
             let next = self.knot_at(&cur, t1, budget);

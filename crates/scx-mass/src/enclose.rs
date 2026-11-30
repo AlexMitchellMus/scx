@@ -785,6 +785,16 @@ fn target_at(t: Target<'_>, at: Ivl, n: usize) -> Vec<[Ivl; 3]> {
     }
 }
 
+/// Whether `target` is a NURBS curve with a knot strictly inside `(t0, t1)`.
+fn knot_inside(target: Target<'_>, t0: f64, t1: f64) -> bool {
+    let Target::Curve(Curve::Nurbs(n)) = target else {
+        return false;
+    };
+    let ks = n.knots();
+    ks.get(ks.partition_point(|&k| k <= t0))
+        .is_some_and(|&k| k < t1)
+}
+
 /// An upper bound of `|x|` as an interval.
 fn norm(x: [Ivl; 3]) -> Ivl {
     let s = x.iter().fold(Ivl::from(0.0), |a, &c| {
@@ -1301,8 +1311,8 @@ impl<'a> Engine<'a, '_> {
         Self::strip_value(&self.set, &mut self.memo, cell, (face, strip), coarse)
     }
 
-    /// [`Engine::strip`] without the charge; `coarse` when the pcurve has a join inside the
-    /// cell, where `D` is only continuous and its bound is the Lipschitz one.
+    /// [`Engine::strip`] without the charge; `coarse` when the pcurve or the edge has a join
+    /// inside the cell, where `D` is only continuous and its bound is the Lipschitz one.
     fn strip_value(
         set: &Set<'a>,
         memo: &mut Memo<'a>,
@@ -1319,6 +1329,17 @@ impl<'a> Engine<'a, '_> {
         let (fc, w) = (f.face, f.weight);
         let (pc, target, reach) = (st.pcurve, st.edge, st.reach);
         let (t0, t1) = (cell.t0, cell.t1);
+        // An edge whose series over the cell does not enclose (a traced edge's knots inside,
+        // each of full multiplicity) is only continuous there: the cell takes the Lipschitz
+        // bound, as across a join of the pcurve. The series is the one the Taylor bound
+        // reads, kept in the memo.
+        let coarse = coarse
+            || (knot_inside(target, t0, t1)
+                && !memo
+                    .target(target, Ivl::new(t0, t1), STRIP_ORDER)
+                    .iter()
+                    .flatten()
+                    .all(|x| x.is_finite()));
         let tm = t0 + (t1 - t0) / 2.0;
         let n = STRIP_ORDER;
         cell.rem = 0.0;
