@@ -3817,3 +3817,132 @@ Open: the Boolean branch for closures through other faces (Q3, BO12); the materi
 four runs meeting at one point; five or more runs (a slot end), two runs (a ring groove),
 repeated neighbours and mixed cycles; spheres and tori as collapsing neighbours; NURBS
 neighbours in a collapse (`LO3n`); §7.2's merge-branch count waits for that branch.
+
+## LO11 as built (11-30)
+
+`scx_local::draft_faces(body, faces, neutral, pull, angle, cx) -> Result<Done<Drafted>,
+LocalError>`: each face's surface is turned by `angle` toward the pull about its line or circle
+on the neutral plane. The result is rebuilt through LO3's `replace_faces` with the new
+surfaces, then checked for break-through. Angle 0 returns the body unchanged with work 0. The
+types already rule out a non-unit, NaN or zero pull (`UnitVec3`). Angles that are not finite,
+or reach a quarter turn, are `AngleOutOfRange`.
+
+- **Plane.** The pin's interval hinge proof is ported in `Ivl`.
+  - `n . p` beyond `PLANE_ACROSS_PULL` is `PlaneAcrossPull`, and `p . N` under
+    `PULL_ACROSS_PLANE` is `PullInNeutralPlane`.
+  - `m = N - n (n . N)` must have `m . N` proved positive and conditioned (width within
+    `2^-20` of its value). Otherwise the result is `PlaneParallelToNeutral`, or
+    `HingeAlongPull` when the lean's sign is unproved.
+  - The hinge is the face plane's trace on the neutral plane. The new outward normal is
+    `n cos phi + l sin phi`, with `sin phi = sin theta / sin alpha`, so it meets the pull at
+    exactly `sin theta`.
+  - `sin theta > sin alpha` is `AngleTooSteep { face, clear }`. Here `clear` is `asin(sin alpha)`
+    rounded down, a certified lower bound (Q12). The test checks that the bound itself is
+    not refused.
+- **Cylinder and cone.**
+  - The axis must lie along the pull (`AXIS_ALONG_PULL`, else `AxisNotAlongPull`) and cross
+    the neutral plane (else `AxisInNeutralPlane`).
+  - The new half-angle is `half - s_p s theta`. Here `s_p` is the sign of the effective axis
+    (frame z times sense) along the pull, and `s` is +1 for a pin and -1 for a hole. The
+    surface turns about the circle where the old one meets the neutral plane.
+  - The frame's axes and sense are kept to the bit. A half-angle of exactly 0 is a
+    `Cylinder`, and a quarter turn is `ConeCloses`.
+  - A neutral plane at the apex, within the resolution, or past it is
+    `NeutralPlanePastApex`. The apex's height `-r/k` differs from the stored slope by a
+    rounding, so the exact apex plane computed a 1.8e-15 circle until the resolution was
+    used.
+- **Break-through.** `replace_faces` judges every face sharing a vertex with a drafted face.
+  Each other face `g` is then checked against each drafted `D'` on the result in two ways:
+  - where the boxes meet, by the closed-form `analytic::intersect` of the two surfaces over
+    their uv boxes. Each section is cut where it crosses an edge, found by a curve-surface
+    hit against the edge's other face and kept when it lies on the edge's interval
+    (period-aware). Each piece's middle, each cut and each isolated point is then tested
+    with `contains_uv` on both faces.
+  - by a vertex band test: one of `g`'s vertices lies strictly between `D`'s old and new
+    surfaces, with its foot on `D'`.
+  - Either one is `BreaksThrough { face, hole, clear }`, which names both faces. `clear` is
+    a certified lower bound on the angle at which `D'` first reaches `g`'s box: corner
+    ratios in `Ivl` with directed rounding for planes, and the `(h, rho)` rectangle for
+    cones.
+
+Decisions:
+
+- **Break-through by exact section, not points.**
+  - For: no sample count to tune, and a thin face between samples cannot hide.
+  - Against: it needs both surfaces analytic. Non-analytic `g` is
+    `Unsupported(NotAnalytic)`, and non-coaxial pairs with no closed form are
+    `Unsupported(NoClosedForm)`, where the pin would silently skip.
+  - Adversarial check: the pocket case. The section of the side and the floor runs only
+    through the pocket's opening, so no `contains_uv` midpoint is on the side, and it is not
+    refused (the pin's own test 19).
+- **`contains_uv` returning `None` counts as on.**
+  - For: an unknown is refused, never passed silently.
+  - Against: it may over-refuse at tangencies. Counts belong to LO10's corpus.
+- **`clear` also on `BreaksThrough`.** This is an addition to the plan row. The caller can
+  retry at an angle proved clear of that face's box.
+- **`LocalRefusal` lost `Eq`**, because `DraftRefusal` carries `Option<f64>`. No crate
+  outside scx-local matches on it.
+- **Material side from topology** (`out_sign`: which side's shell is solid), not from
+  proving the evaluated normals. The pin's `the_proved_sense_is_the_evaluated_normals` and
+  `a_sign_within_its_rounding_is_not_proved` have nothing to test, and were dropped on
+  purpose.
+
+Cost (work = SSI calls + curve-surface hits, from throwaway counters; the pin counts point
+evaluations, each followed by a face classification):
+
+| case | replace work | break-through work | pin's `drafted_through` |
+|---|---|---|---|
+| cube side, 5 degrees | 8 | 0 (boxes miss) | 17 x 4 = 68 points |
+| oblique hinge | 8 | 0 | 68 |
+| pin or hole wall, 5 degrees | 4 | 0 | skipped (not two planes) |
+| side near a hole, 5 degrees | 8 | 0 (side box to 38.25, hole to 38) | 17 x 7 = 119 |
+| side near a hole, 30 degrees (refused) | 8 | 7 | 119 |
+| pocketed side, 5 degrees | 16 | 0 | 17 x 8 = 136 |
+
+LO3's existing paths are unchanged. Its helpers were already crate-visible (LO5), and none was
+duplicated.
+
+Tests (`crates/scx-local/tests/draft.rs`, 14). Every success is held to its closed-form
+volume, `Class::Solid` and equal record bytes on a second run.
+
+- Truth cases:
+  - the cube side becomes the wedge plane through (10, 0, 0) with normal (cos 5, 0, sin 5),
+    V = 1000 - 500 tan 5, with work equal to `replace_faces`';
+  - an oblique hinge, V = 1000 - 700 tan phi;
+  - a pin narrows to the frustum (5, 5 - 10 tan 5) and a hole widens;
+  - a pin pulled against its axis;
+  - a drafted cylinder keeps its source axis;
+  - a cone's generators turn, cancelling to a cylinder at theta = half.
+- Refusals:
+  - cone neutral planes past or at the apex are refused, and the 15 frustum is not;
+  - a cylinder off the pull;
+  - steeper than the hinge, with `clear` within 1e-12 below `asin(sin alpha)`;
+  - an ill-conditioned hinge;
+  - a face that is no side (four plane causes plus the sphere);
+  - bad calls (angles, no faces, a repeated face, angle 0).
+- Break-through:
+  - a side 3 from a hole at 30 degrees is refused, naming the side and the hole wall, with
+    `clear` in `(atan 0.1 - 1e-6, atan 0.1]`; at 5 degrees V = 32000 - 20 pi - 8000 tan 5;
+  - the pocket: 5 degrees gives 31500 - 7000 tan 5, and 30 degrees is no break-through.
+- 13 of the pin's 19 `draft.rs` tests are ported. Dropped on purpose:
+  - `hostile_directions_are_refused`, which the types prevent; its angle cases live in
+    `bad_calls_are_refused`;
+  - `a_moved_input_is_refused_and_a_moved_draft_certifies`,
+    `a_drafted_face_refuses_a_scale_that_is_not_uniform` and
+    `a_draft_goes_through_its_record_and_certifies_again`, because `DraftDefinition` is not
+    ported (R4: a drafted plane is a plane);
+  - the two proved-sense tests above.
+  - The cone-apex test is new.
+
+Open:
+
+- NURBS hole faces (LO11n, waiting on FT5).
+- Non-coaxial cone or cylinder pairs in break-through (`NoClosedForm`).
+- Over-refusal counts at tangent sections (LO10 corpus).
+- The pin's `drafted_through` point (`at`, `depth`) is not reported. The refusal names the
+  faces and the bound instead.
+
+Sources: the pin (`crates/solidcore/src/offset/draft.rs`, as reference: the interval hinge
+proof, `THROUGH_POINTS = 17`, and its tests); standard draft-angle geometry (a plane turned
+about its parting-line trace, and a cone's half-angle shifted by the draft); LO3 and LO5 as
+built. No kernel source beyond the pin was read.
