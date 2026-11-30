@@ -257,6 +257,26 @@ fn a_knot_line_along_the_rail_is_not_crossed() {
     }
 }
 
+/// A knot line just off the first station, inside its rate probe's span but not its proved
+/// box: the march has no step there, and the refusal names the knot line, not the empty
+/// span it would otherwise ask for (`rail_order`, research 80 `BL45`).
+#[test]
+fn a_knot_line_in_the_first_knots_probe_is_named() {
+    for share in [0.5 - 3e-5, 0.5 + 3e-5] {
+        let body = top_with_knot(ParamAxis::U, share);
+        let e = edge_at(&body, p(5.0, 0.0, 10.0));
+        let err = run(&body, e, 1.0).unwrap_err();
+        let InsertError::Plan(PlanError::Trace {
+            cause: TraceError::Rail { cause, .. },
+            ..
+        }) = err
+        else {
+            panic!("{err}");
+        };
+        assert_eq!(cause.name(), "rail_knot_line", "{share}: {cause}");
+    }
+}
+
 #[test]
 fn a_rail_crossing_a_knot_line_is_refused_by_name() {
     for share in [0.3, 0.5, 0.95] {
