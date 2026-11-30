@@ -36,6 +36,7 @@
 mod arc_conversion;
 mod boolean;
 mod bounds;
+pub mod cell_grid;
 mod cert;
 mod contact;
 mod cross;
@@ -45,6 +46,7 @@ mod fit;
 mod general;
 mod join;
 mod offset;
+pub mod point_identity;
 mod polyline;
 mod profile;
 mod profiles;

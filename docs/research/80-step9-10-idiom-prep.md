@@ -1107,6 +1107,20 @@ gap heal.
 | BL31 | blend | Rim blends on circular and elliptic edges refused at `plan_trace` (all 14 such brep-bench fillet cases, 74 §79): find why the plan refuses, then build them (closed-form torus rims first) | CO10 | — | Opus |
 | BL31b | blend | rims with no station at the edge middle (9 bbench cases): sphere-class rims (major radius 0: dome, pocket floors) in closed form, apex chamfers, distance-angle chamfers on cones and spheres (80 BL31 as built) | BL31 | — | Opus |
 | BL31c | blend | the march stalls on dense traced spines (a cubic of 8838 control points; step capped by a contraction rate near 4e-5): an exact iso-line cut in ssi/boolean or a span-sized contraction test (3 bbench cases) | BL31 | — | Opus |
+| BL32 | blend | bbench fillet: the 1 wrong case first (find the cause, fix or refuse by name), then the 11 refusals by cause | BL31c | — | Opus |
+| BL33 | blend | Consumed support faces (the `blend_trim` refusals: 4 bbench fillet, 1 chamfer): rails coincide or land on the far edge; remove the consumed face and merge the coincident edges in `Insert` | BL32 | — | Opus |
+| BL34 | blend | bbench blend singletons by cause: `finish`, `nurbs`, the BL14g setback case, `corner_solve`, Law (fillet), and the chamfer `finish` case | BL32 | — | Opus |
+| BL35 | blend | Pin parity, largest cause: the 41 `t_fillets` calls the pin builds and scx refuses as `BL10: blend_corner End(RunsOut)` (a round running out on a smooth face) | BL10 | — | Opus |
+| BL35s | blend | Spoke ends: a run-out rail crossing off its support's edge (6 calls refused `geom_run_out`); grow the end face with a spoke edge on the support, through Insert (80 BL35 as built) | BL35, BL33 | — | Opus |
+| BL35j | blend | The tangent Mixed corner refused `Unsupported{row:"BL35j"}` (peg front and concave chamfers, d2): define the corner's treatment and its truth before building (80 BL35 as built) | BL35, BL11 | — | Opus |
+| BL36 | blend | Pin parity: the 30 `t_fillets` calls refused as `BL16: blend_unrolled` (Chain 9, Partway 7, Section 6, NotLine 3, NotStrip 3, Blocked 2) | BL16 | — | Opus |
+| BL37 | blend | Pin parity: the 27 `t_fillets` calls failing in `plan_trace` (trace_rail 13, trace_undecided 7, trace_knife_edge 4, stalled, station, procedural) | BL18 | — | Opus |
+| BL38 | blend | Pin parity, the rest: Setback Crowded (22 routed, not built), BL9 Turn (7), BL7n rib traces (12), BL12 cliff join (6), blend_finish (4), record build (4) | BL14d, BL9, BL7n, BL12 | — | Opus |
+| BL39 | blend | Round corners at near-straight kinks (1e-5 to 1.15e-3 degrees, convex and concave) fail in `blend_trim` and `blend_corner_solve`; the pin builds them (14 PR3 rows, 81 §60) | PR3 | — | Opus |
+| BL40 | blend | Room check for thin walls: a round or chamfer that would open the cavity behind a thin wall is refused by name, not built (6 PR3 rows in `blend_hollow` scx builds where the pin refuses) | PR3 | — | Opus |
+| BL41 | blend | Run-on end against cap at an earlier round's end arc: the closed forms are the rolling ball's run-on, scx and the pin both cap (#2364); 12 PR3 rows, 7e-7 to 1e-4 off | PR3, BL32 | — | Opus |
+| BL42 | blend | Too-large and below-tolerance sizes fail as `Failed` (trim, finish, rib) where they should be `Refused` naming the size that fits | PR3 | — | Sonnet |
+| BL43 | blend | A chamfer-corner mitre point outside the corner (`BL9 Meet`, 4 rows) refuses naming the fit | PR3 | — | Sonnet |
 | OF2a | surface | Analytic surface offsets in closed form: plane, cylinder, cone, sphere, torus, with `Collapses` named. One function, called by 78's LO4 and by OF2 (ruling C). No blend dependency | — | — | Sonnet |
 | OF1 | surface | `Blend::offset(d)`, exact only for `Section::Circle` with constant size on non-B-spline supports, and for BL4's exact classes: the blend of the offset supports (by OF2a), radius r ± d. `Collapses` when r − d ≤ 0. Any other blend answers `NoIdentity` (pin `procedural_blend/offset.rs` header) | BL1, BL4, OF2a | — | Opus |
 | OF2 | offset | Offset faces by kind, with a distance per face (new): OF2a for analytic kinds, OF1 where its identity holds, `Definition::Offset` (PK2) for everything else, including other blends. `Collapses` named. The fixed paths of `offset_extension_as_itself` and `offset_extension_from_base` are the only paths | LY4, OF2a; PK2 and OF1 for the rest | offset → surface, brep | Opus |
@@ -1117,6 +1131,12 @@ gap heal.
 | OF5 | offset | `shell`, `thicken(Thicken)`, `offset_sheet`, thin features and wall room, with typed `WallTooThin`. Ports the `O/offset/tests.rs` tests that assert volumes and areas | OF3a | — | Sonnet |
 | OF6 | offset | Offset with blends (§6g): the route is chosen by case (exact offset, `Definition::Offset` of the blend, or remove and reblend with the recorded `Size` and `Section`). Faces not identified are offset as ordinary faces. **The step-10 gate**, measured on both routes | OF3a, OF1, BL19, BL8c, BL17; PK2 | offset → blend, local | Opus |
 | OF7 | offset | `offset_surface` and `certified_offset_net` fronts on PK2 | PK2 | — | Sonnet |
+| OF8 | offset | A feature thinner than twice the wall (a pin on a cylinder, three pins on a block, a pin on a cut-ball cap) is refused `WallTooThin` where a closed form exists and the pin builds it; and a rounded disc shelled open at its rounded end, refused at wall 1.6 to 2 (PR2, 81 §61) | PR2 | — | Opus |
+| OF9 | offset | `TopologyChanges` refusals the pin builds: a boss on a block, a ledge frustum, a slotted frustum at t=1, a holed plate's whole offset (PR2) | PR2 | — | Opus |
+| OF10 | offset | `Faces.Face` on a countersink cone moved 2.9 to 3.18 (the pin builds it) and on a whole ball offset to its centre (PR2) | PR2 | — | Opus |
+| OF11 | offset | A half ball with its flat on x=0, shelled either way, refused `Local.Unsupported.Replace.Collapsed`; the same on z=0 builds (PR2) | PR2 | — | Opus |
+| OF12 | offset | Argument rulings for hostile offsets: a zero distance (scx builds the no-op body, the pin says Argument) and a 2e6 mm offset (scx builds, the pin caps it); decide and record, no wrong geometry either way (PR2) | PR2 | — | Sonnet |
+| OF13 | offset | Shell thin bosses that are not cylinders (prisms, cones) and pins on curved, tilted or open bases, as OF8 does for cylinder pins on planes; the rounded disc at wall 1 in configuration (-5, -5), still `TopologyChanges` (80 OF8 as built) | OF8 | — | Opus |
 
 ### 7.1 Graph and critical path
 
@@ -5820,3 +5840,369 @@ The 4 changes:
 1. Remedy (a), the exact iso-line cut, is still worth doing for exact geometry: it would make `elliptic-hole-rim`'s edge an ellipse. It belongs to scx-ssi/scx-boolean.
 2. Rational NURBS spines keep the evaluator's higher derivatives. A dense rational trace would need the quotient rule over the homogeneous hodographs. None is in the corpus.
 3. `cov-fillet-exact-cone-cylinder-sharing-a-ball-r1` now refuses at `blend_trim`, which is a separate cause.
+
+## BL14h as built (11-30): a round ending on two end faces, and traced end cuts
+
+BL14h takes the biggest setback refusal BL14g left, `Crowded` ends, where the geometry allows it, and lets an end face no closed form cuts be traced. `NotPlanar` springs and G2 rail trims were not reached; they are Open below. This is a partial landing, as the brief allows.
+
+**Corpus first.** At the seed (c43a23fd) t_fillets had 307 calls: 118 built (105 truth met, 11 with no truth, 2 missed), 20 failed, 5 input, 2 refused, 24 setback (`Crowded` 12, `NotPlanar` 10, `Section` 2), 138 unsupported. Every `Crowded` call is an `End(OnEndFace)` whose vertex has three other edges: `e_AF` (support A to face F), `x` (F to G) and `e_GB` (G to support B). Rail 0 leaves A onto F and rail 1 leaves B onto G, so the round's end meets two faces, not one.
+
+**Built.**
+- `corner.rs`: `two_end_faces(body, others, supports)` recognises that end. There must be exactly three other edges, each with two distinct faces. Exactly one other edge must bound each support, giving F across support 0 and G across support 1. F and G must differ, neither may be a support, and the third edge must have faces {F, G}. `classify` routes such a corner (one blended edge) to `Built(End(OnEndFace))`, as it routes a one-face end.
+- `geom.rs`: `FaceEnd::Cuts { vertex, edge, cuts: [(FaceId, Rib); 2] }`. The shared edge `x` goes through `scx_surface::intersect_curve` against the round over the rails' padded uv box. It must cross at points, and an overlap is `GeomError::Crossing`. The point P nearest the midpoint of the rails' ends is kept. The two ribs are the round cut by F from rail 0's end to P and by G from P to rail 1's end (`cut_between`). `round_cut` (the one-face end) now uses the same `cut_between`.
+- `geom.rs`: `cut_pieces` takes the closed forms (`analytic::intersect`) where they answer in pieces. Where they do not, it traces with `scx_ssi::general::intersect` over the face's own uv box. Each branch must be certified on its intersection and on both surfaces to `res.approx()`, the bar the Boolean and the local operations hold traced edges to. A branch outside that bar is kept but marked loose, and a rib on it is `GeomError::RibTrace { cause: Uncertified }`. A tracer refusal is also `RibTrace` (row `BL7n`). A closed form that answers other than in pieces is still `RibNeedsGeneral`. A traced piece's feet are found by `Curve::invert_within`, the certified NURBS inversion.
+- `insert.rs`:
+  - each Cuts rib makes or reuses its vertex (P is registered on both F and G), so `reend` puts `x` at P and `e_AF`/`e_GB` at the rails' vertices;
+  - both ribs go to `cuts`, so both faces' gaps are closed;
+  - the chain is walked as a mitre's is;
+  - `refuse_ends` checks the three edges;
+  - `reend` now finds an old NURBS edge's foot with `invert_within` (charged to the budget, polled against the stop) where `invert` refused NURBS.
+- `insert.rs` `once`: a pass with a two-face end that cannot finish with an `Unsupported` answer (a crossing that is not one point, an untraceable cut, an overflow) answers that corner's old refusal, `ViaSetback { End(OnEndFace), Crowded }`. A corner the cuts cannot prove is refused by the same name as before. A defect, a spent budget or a stop is answered as it is.
+- New `GeomError` variants `RibTrace { edge, face, cause: SsiError }` (`geom_rib_trace`, row `BL7n`) and `Crossing { edge, other }` (`geom_crossing`).
+
+**Decisions (proposed rulings).**
+1. *Two ribs meeting at P = x ∩ round, with x re-ended at P, rather than sending the end to the vertex blend.*
+   - For: the true body of a convex round ending on two faces is exactly this. The round is clipped by F and by G, and the two cuts meet on their common edge. No fill surface is needed, so the result is exact wherever the cuts are.
+   - Against: it holds only where x crosses the round once near the end. Beside a concave round (15768: the line x stays outside the round, and the cuts would meet on x's extension, which lengthens x), it does not.
+   - Adversarial check: could a wrong P be picked when x crosses the round twice? P is the crossing nearest the rails' ends, and each rib must then pass within `4·tol + bound` of both its points on one certified piece, or the end is refused. Could a concave end build wrongly? No: `intersect_curve` finds no crossing, and the end is `Crossing`, then `Crowded` as before (15768 ×2, 10876, drafted-peg-front-and-concave).
+2. *Fall back to the old refusal, not the new cause, when a two-face pass cannot finish.*
+   - For: classify cannot know before geometry whether the cuts exist. Without this, 12 calls moved from `setback` to `unsupported` or `BL16` (the gate ranks that worse), and their cause would hide that the vertex blend would also take them once it handles crowded holes.
+   - Against: the precise cause (`geom_crossing`, `RibNeedsGeneral`) is not reported for those calls.
+   - Adversarial check: is a body that used to build now refused? No. Before BL14h every such corner was refused in `refuse_corners`, so any failure of the pass maps to exactly the earlier answer. The table shows no call worse.
+3. *Trace a cut no closed form gives, with the Boolean's certificate bar, rather than refusing it (BL7n).*
+   - For: it is what gains 851 and 926 (the latter against truth) and the second rib of 4141.
+   - Against: 9 BL7n calls now refuse inside the tracer (`geom_rib_trace`: e.g. 1207 "a region of size 0 ... is neither proved apart nor loop-free") after spending its work, where before they refused at once.
+   - Adversarial check: could an uncertified branch make a rib? No. A loose branch refuses by name, and the traced pcurves are the tracer's certified ones.
+4. *Certified inversion for NURBS edges in `reend`.* Before, a NURBS edge at a corner could not be re-ended (`invert` refuses NURBS), which failed `4332-two-distance-chamfer-of-spline-rim` with `blend_trim` (a defect). Analytic edges answer as before and charge nothing.
+
+**Sources consulted.**
+- Closed-form geometry of a cylinder clipped by two planes (the test's truths).
+- Várady, Rockwood et al. on vertex blends and setbacks, for when an end needs a fill and when the cut faces close it.
+- Patrikalakis and Maekawa on curve-surface intersection and point inversion (the certified foot).
+- The Boolean's and local operations' use of `general::intersect` in this repo, for the certificate bar.
+- The pin's end-face cut, named in `geom.rs`'s table, as reference only. It was not followed. No pin numbers were copied: every expectation is a closed form or the corpus truth.
+
+**Tests** (new `crates/scx-blend/tests/two_end_faces.rs`). The bar is x ≥ c·max(y, z), x ≤ 10, y and z in [−4, 0]. The round is along the top-back edge, ending on the two slanted faces.
+- `the_corner_of_two_end_faces_routes_to_the_built_end`: classify gives `Built(End(OnEndFace))`, and `faces()` gives a `Cuts` end on the diagonal edge whose ribs meet the rails' ends and P = (−c·s, −s, −s), with s = r(1 − 1/√2).
+- `a_round_ending_on_two_end_faces_removes_the_clipped_corner`: (c, r) ∈ {(0.5, 1), (0.25, 2), (1, 0.5)}. Volume = LW² + cW³/3 − [L(1−π/4)r² + c(r³(1+√2)/3 − πr³/4)]. Each case is sound, a bit-equal repeat, 8 faces, a vertex at P and none at the old corner.
+- No test removed or weakened.
+
+**t_fillets** (307 calls), before → after (blessed):
+
+| outcome | seed | BL14h |
+|---|---|---|
+| built, truth met | 105 | 106 (`926-fillet-top-edge-ending-on-boss-wall-above-it`) |
+| built, no truth | 11 | 14 (4141 two-face end; 4332 NURBS reend; 851-top-front-and-front-left-upright traced cut) |
+| built, missed | 2 | 2 |
+| failed | 20 | 19 (4332) |
+| setback | 24 (Crowded 12) | 23 (Crowded 11) |
+| unsupported | 138 | 136 |
+
+The three new no-truth builds match the pin's volume to within 2e-6 relative. That is corroboration only, not truth. Nine BL7n calls change cause from `geom_rib_needs_general` to `geom_rib_trace`, with the same category and row.
+
+**bbench** (`--no-pin fillet chamfer`, built/refused/wrong): chamfer 25/2/0 and fillet 26/11/1, unchanged from BL31c (no brep-bench case has a crowded end or an end face only the tracer cuts).
+
+**Work.** Every call built at the seed has the same `w=` before and after (the t_fillets work column is unchanged on all 118). That includes every existing corner path: mitre, ball, facet, apex, setback, cap, and the one-face cut. No unit is added on any path that built before. `reend` charges only for a NURBS edge, which failed before. The new paths cost: 4141 2853, 926 2646, 4332 7044, 851 7706 units. The traced cuts are the bulk of that.
+
+**Checks** (after the merge of main): `cargo fmt --all --check`: clean; `cargo clippy -p scx-blend --all-targets -- -D warnings`: `Finished`; `cargo nextest run -p scx-blend`: `194 tests run: 194 passed (4 slow), 1 skipped`; `cargo test --release -p scx-difftest --test diff t_fillets`: `test result: ok. 1 passed` (blessed, no call worse); `cargo run -q -p xtask -- lint`: `lint: passed`.
+
+**Open.**
+1. Concave rounds ending on two faces (15768 ×2, 10876, drafted-peg-front-and-concave): the cuts meet on x's extension past the vertex, so x must be lengthened, not trimmed. They are `Crowded` as before.
+2. The other `Crowded` ends: 14755, 15505 ×2 (the end face is a whole cylinder with no uv box), report-drafted-peg-front-round (cone), 3369, 4365, 4369 (the overflow, `BL16`, after routing). They are `Crowded` as before.
+3. `NotPlanar` springs (10) and G2 rail trims on procedural rails (2): not reached; unchanged from BL14g's Open.
+4. The tracer's refusals on the 9 `geom_rib_trace` calls (degenerate regions at tangent end faces) belong to scx-ssi.
+
+## BL32 as built (11-30): a convex round wraps round the concave round at a mixed corner
+
+**Task.** The task had two parts. First, find the cause of bbench fillet's one wrong body, `l-block-end-mixed-corner`, and fix it or refuse it by name. Second, group the 11 refusals by cause. Following the coordinator's 11-30 instruction, the refusals are proposed as rows and not built on this branch.
+
+**The wrong case.** The recipe rounds three edges of an L-block in one call. Two are convex edges, and the third is the concave edge between them. All three have the same radius.
+
+BL11's two-pass mixed corner builds the concave round first. The convex pass then ends each convex round `End(AtSmooth)` on the concave round's tangent arc and closes it with a plane cap (BL10), leaving the arc sharp. The manifest's body is the sequential build: concave first, then the three edges the convex rounds now meet. In that body the convex round runs across the arc as a torus about the concave round's axis. The result was off by dV = 1.6e-3.
+
+**Fix.** The fix is in `blend_with` (`insert.rs`). In each pass after the plan, `wraps` finds the corners `End(AtSmooth { edge })` that meet these conditions:
+- the corner has one blended edge;
+- `edge` is not in the input body, so an earlier pass made it;
+- two such corners of asks of one size and section (the plan's `same_ask`) end on that edge.
+
+That arc joins the ask, and the pass re-plans. The chain then runs through the arc, and the existing chain machinery builds the torus (major radius 2r, minor radius r).
+
+An arc reached from only one asked end keeps its BL11 cap. The made face of the arc names the arc itself as `MadeFace::edge` (the doc says the input body lacks it), and the ask is the asked edge's. BL11's Open "the smooth wrap fails with UseEndOffVertex" is now closed: the wrap builds.
+
+**Decision (proposed ruling; the coordinator accepted it 11-30): wrap in one call; do not change the recipe.**
+- For:
+  - The one-shot body now equals the manifest and the sequential build, to 2e-16 relative in volume.
+  - The wrap is G1 everywhere, while the cap leaves a sharp arc.
+  - It reuses the chain machinery, and adds no new geometry.
+- Against:
+  - It changes BL11's ruled result for two convex edges and one concave edge from caps to a wrap. `tests/corner.rs` was updated; see below.
+  - A two-call sequence that asks only the two convex edges second still gives caps. That is consistent with what was asked, because the arc was not asked, but it differs from the one-call result.
+  - It costs one extra plan in a pass where a wrap is found.
+- Adversarial check:
+  - *Could the bridge join rounds the user meant to stop?* Both convex chains already meet the arc tangentially, and the arc was made by the same call's own concave round. Any cap closes a body whose sharp arc no sequential build of the same asks produces, so the wrap is the only body consistent with the asks' order.
+  - *Asks of different sizes* do not link, as in the plan, and keep their caps.
+  - *Truth* is checked by a closed form that is independent of the code (below), not by the pin.
+
+**Sources.** Consulted: the brep-bench manifest and recipe (truth); BL11 and BL10 as built (this doc); the rolling-ball blend construction as treated in Várady et al.'s blend surveys, for the torus wrap's shape. The pin's sequential behaviour served as reference only. No pin numbers were copied.
+
+**Truth.** `crates/scx-blend/tests/mixed_wrap.rs` is new and has 4 tests. The L-block is extruded from an xz profile over y ∈ [-10, 0], and the closed form is computed with Pappus's theorem:
+`V(r) = 2040 + 10A − 2(14−r)A − (π/2)(r+d)A`, where A = (1−π/4)r² and d = r(10−3π)/(12−3π).
+- `the_manifest_value_is_the_closed_form_at_r_2`: V(2) = 2024.683159826111, the manifest's value.
+- `the_convex_round_wraps_around_the_concave_one`, for r ∈ {1, 2, 3}:
+  - the volume equals the closed form;
+  - the body is a sound solid;
+  - it has one torus, centred at (6+r, r, 6+r), with major radius 2r and minor radius r;
+  - a repeated call gives a bit-equal body;
+  - it has 4 made faces, all of ask 0, one of them naming the arc.
+- `one_call_builds_what_two_calls_one_after_another_build`.
+- `convex_rounds_of_two_asks_of_one_size_wrap_too`.
+
+`tests/corner.rs` `a_concave_edge_between_two_asked_convex_edges_is_built_concave_first` now expects the wrap. Its closed form gains the torus term `(π/2)(r+d)·section(r)`, and its made asks become [0,1,1,1]. The test's truth changed; it was not weakened. The coordinator accepted the change 11-30. No test was removed.
+
+**Counts.**
+
+| | before (seed cf307609) | after |
+|---|---|---|
+| bbench fillet (built/refused/wrong) | 26/11/1 | 27/11/0 |
+| bbench chamfer | 25/2/0 | 25/2/0 |
+| t_fillets (307 calls) | built truth 106, built 14, missed 2, failed 19, setback 23, unsupported 136 | unchanged (count file has no diff) |
+
+**Work on existing paths.** The counts come from throwaway counters, which were not committed. `wraps` runs once per pass of a mixed (two-pass) call, as one scan over the plan's corners.
+- Over t_fillets: 11 calls, 23 corners scanned, 0 wraps found, so 0 extra plans.
+- Over bbench fillet and chamfer: 2 calls, with 1 wrap found (the fixed case), so 1 extra plan.
+
+Single-pass calls do no added work. t_fillets ran in 104.7 s before and 107.3 s after; that difference is within run-to-run noise.
+
+**Refusals, grouped by cause. Open; proposed rows, not built here.**
+- `blend_trim`: 4 fillet cases (slab-half-round, hole-waist, boss-s-curve, l-block-inside-consumed) and 1 chamfer case (l-block-inside-consumed). In every case a support face is consumed:
+  - In some, two rounds meet tangent, so their rails coincide and the face between them vanishes.
+  - In others, a rail lands exactly on the face's far edge.
+  - `Insert::crossings` and `reend` raise `Trim` there.
+
+  Building this needs the support face removed and the coincident rails, or a rail and an edge, merged into one edge between the two round faces. Proposed row: **BL33, consumed support faces.**
+- BL16 `blend_unrolled`, 2 cases (l-prism-convex-edges, round-swallowing-a-tiny-face). These belong under the existing BL16 row.
+- Singletons, 1 case each:
+  - `blend_finish`: rib-end-rounded-a-hair-under-half-its-width; the chamfer block-ridge case has the same cause;
+  - `nurbs`: elliptic-boss-root;
+  - BL14g `blend_via_setback`: half-cylinder-every-edge-rounded;
+  - `blend_corner_solve`: plate-full-round;
+  - `law:Law`: variable-radius-to-a-point.
+
+  Proposed: one row, **BL34, bbench singletons by cause.**
+
+## BL35 as built (11-30)
+
+**Task.** Pin parity for the 41 `t_fillets` calls that the pin builds and scx refused as `BL10: blend_corner End(RunsOut)`: a round whose trace runs past its end vertex on a smooth face without leaving it.
+
+**What a run-out end is.** A probe over the 41 calls (throwaway, side channel) showed one shape in most of them. The vertex `v` has two other edges, `e_j` on support `S_j` and the end face `F`, and `e_k` on `S_k` and `F`. One rail leaves onto `F` as usual. The other rail's support edge `e_k` meets the rail exactly at `v`'s own parameter, so the leave search, which skips the vertex's own crossing, finds nothing and the trace runs out. There are two cases:
+
+- **A, on the edge.** Rail `k` crosses `e_k` itself, at (or within tolerance of) `v`. The end is just `OnEndFace`'s cut by `F`.
+- **B, a spoke.** Rail `k` crosses only the extension of `e_k` past `v`, for example a pocket-corner rim. Here `F` must grow, and a new edge on `S_k` from the rail's end back to `v` along `F ∩ S_k` closes it. The pin's "degenerate corner" does this.
+
+**Built (case A).**
+
+- `crate::runout` (new):
+  - `end_face` checks, from topology only, that `v` has exactly two other edges, both on one non-support face `F`, each on a different support, and that each rail either leaves onto `F` or runs out.
+  - `crossing` finds rail `k`'s end as the root of the signed side `g(t) = (x_k(t) − q)·(n_k × τ(q))`, where `q` is the foot of the rail point on `e_k`'s curve. It scans 32 samples, from as far before the vertex as the trace ran past it out to where the trace stopped, then bisects 64 times. An exact zero is taken as is.
+  - The root is kept only if its point lies on `e_k` within its interval, to the trace's reach `4·tol + bound`. Otherwise the call is refused as the typed `GeomError::RunOut { edge, face }` (`geom_run_out`). That covers case B and a tangent end face with no sign change.
+- `geom::face`: at a `RunsOut` end with an end face, each run-out rail's range ends at its crossing, and the end becomes `EndAt::Cut(v, F)`. From there the existing end-face cut (`cut_between`) and Insert's Cut path (re-end the two other edges, close `F`) build it unchanged.
+- `corner::classify` routes `End(RunsOut)` to `Built` only when there is one blended edge and `end_face` holds. Otherwise it stays `BL10`.
+- Insert, the trim code and other shared files are untouched.
+
+**Sources.**
+
+- The pin's `fillet_corner`, its degenerate-corner topology and `trace_reach` (WR-609 lesson: a trace ending exactly at the vertex is not a leave). Read as reference.
+- Várady, Martin and Vida's blend survey for ends on a third face: the end is the blend's cut by the end face, bounded by the rail crossings.
+- Piegl and Tiller for the inversion and bisection.
+
+The pin builds case B by growing the end face. We build case A the same way the pin does: the end face's cut. Case B is left to a follow-up because it needs Insert arms, which BL33 owns now.
+
+**Decision: find the crossing by a side-function root, not by re-running the leave search with the vertex included.**
+
+- For: the root is found and certified directly against `e_k`'s own curve, including its extension, so case B is detected, not mistaken. The work is bounded (at most about 100 inversions per run-out end) and deterministic. Nothing on existing paths changes.
+- Against: it is a second crossing finder beside the leave search. A rail that touches `e_k` tangentially (no sign change) is refused rather than solved.
+- Adversarial check: could the root land on a wrong branch, for example a closed `e_k` crossed twice? The scan starts inside the run, no further before `v` than the trace ran past it, and takes the first sign change. The interval check then rejects any crossing off the edge.
+
+**Results.**
+
+t_fillets (re-blessed; no call worse, by rank):
+
+| scx outcome | before | after |
+|---|---|---|
+| built truth | 106 | 112 |
+
+bbench (`--no-pin fillet chamfer`): fillet 27/11/0 and chamfer 25/2/0, unchanged (no brep-bench case has a run-out end).
+
+On main after BL33 and BL40 (90c5b4c2), re-blessed: built truth 119 → 125 (the same 6 calls), one call (1080 r4 two edges) unsupported → setback, none worse.
+
+Of the 41:
+
+- 6 build and match truth: 1262 boss-bottom-arc, 4702 slot-wall chamfer, 556 edge on the curved boss, 5129 concave edge at the cylinder, 12342 wall-and-ledge r2.5, and peg concave chamfer d2.
+- 1 is refused as `BL35j` (`Mixed`): peg front-and-concave chamfers together. Built, it gave V = 9393.03 against the pin's 9383.37. The concave chamfer's run-out end is the one that meets truth in peg concave chamfer d2, but at the front vertex (40, 0, 10) it also joins the convex front chamfer (a `Mixed` corner, built in two passes, row BL11), and pass 1 ends there by running out. No exact volume fixes that corner: the concave chamfer is a cone, not a plane, so the result is no polytope, and where the cone's run-out end is cut against the front chamfer is the corner's choice, not a fact of the inputs. The independent sum of the two single-chamfer truths (6400 + 960π − 74.1306 + 41.6568 = 9383.455) is no truth either, since the two overlap at that corner. So `classify` refuses a `Mixed` corner where two blended edges touch (tangent at the vertex; here the front edge and the concave arc turn back on each other) and a blended edge's rail runs out unled (`runout::runs_out_into_mixed`), the outcome the call had before BL35. The guard changes no other t_fillets call; a broader one (any run-out rail at a `Mixed` corner) also caught two BL11 unit tests and 10876, so the touch test is what names this corner.
+- 1 moves to setback NotPlanar.
+- The other 33 are now refused under the cause they really meet:
+  - 14 `BL7n` rib-needs-general: the end face's cut has no closed form, and the traced piece misses the second rail end, for example on the every-block crease;
+  - 10 `BL16` Chain;
+  - 6 `geom_run_out`, case B;
+  - 1 `BL9` Turn;
+  - 2 still `BL10`: one with two blended edges, one AtSmooth.
+
+**Work on existing paths.** The budget work (`w`) of every call that built both before and after is identical: 122 calls, 165620 before and after. The new code runs only at `RunsOut` corners, which were refused before. Its cost is a topology check in `classify`, and in `geom` at most `32 + 64 + 2` side evaluations, each one curve inversion, per run-out rail. t_fillets wall time is not changed by BL35. Timed in one lane, back to back, with BL35's route switched off and on (per-call time of `blend_with`, summed over calls): wall 184.9 s off, 174.2 s on. The 123.5 → 159 s seen before was machine load. Split of the summed call time: the 7 newly built calls 1.56 → 0.98 s; the 39 calls still refused but now under a later cause 13.74 → 17.31 s (+3.6 s, of which 14 `BL7n` calls +3.7 s, three of them +2.4, +1.9 and +1.4 s; the 7 `geom_run_out` −0.8 s); the 254 unchanged calls 708.5 → 570.1 s (load noise). The `BL7n` refusals come from the general-rib check in `geom`, after the trace; telling them apart earlier would need that check's geometry, so they stay where they are.
+
+**Tests.** `tests/run_out.rs`, `a_round_on_a_boss_s_bottom_half_circle_runs_out_onto_the_box_side`:
+
+- Box 40 × 40 × 20 ∪ cylinder R12 on its side.
+- The bottom half circle is rounded at r = 0.5, 0.8 and 2. The removed volume must equal Pappus `(1 − π/4) r² π (R − x̄)` to 1e-7 relative.
+- Each result passes as a solid, a repeat run gives the same record bytes, and every run-out corner routes `Built`.
+
+The peg concave chamfer was not added as a test: the testkit union of the stacked bar and disc fails (`Defect(Loops)`, a boolean issue, not blend code).
+
+**Open.**
+
+- **Case B (spoke):** 6 calls. Grow `F` with a spoke edge on `S_k` from the rail end to `v`. This needs a new `FaceEnd` variant and Insert arms. Proposed row **BL35s**, after BL33 lands.
+- **The rib-needs-general family:** 14 calls. These are the end-face cuts with no closed form (`BL7n`).
+- **The 10 `BL16` Chain calls on 18823:** `BL16`.
+- **The peg front-and-concave join (`BL35j`):** refused. It needs a defined treatment of a run-out end that meets a round of the other convexity, and a truth for it (quadrature of the cone part, once the corner is defined).
+
+## OF8 and OF11 as built (11-30)
+
+**Built.**
+
+- **Thin pins (OF8, `scx-offset::thin`, new).** When an inward shell refuses because a face's inset collapses, and the CO13 plane reading has no answer, `shell_without_pins` looks for pins the wall collapses. A pin is certified when: its side is one cylinder face whose inset collapses by `offset_surfaces`' own test (`r <= |t|`); its other faces are planes bounded only by the side (the caps); every other edge of the side lies on one plane (the base) whose normal is the axis (sine below 1e-9); and no pin face is open. Under that certificate every point of the pin lies within the wall of the boundary, so the cavity loses nothing. Every such pin comes off together (`scx_local::delete_faces`, which drops the footprint loop from the base). The rest is offset once with `Join::Extend`, and the shell is the body less that cavity (`shell::by_boolean`, now `pub(crate)`). A step that refuses leaves the original `WallTooThin`; a stop or an exhausted budget is returned.
+- **Rounds ending on the opening (OF8, `regions.rs`).** The CO13/CO17 plane reading used to exclude a convex round with an end on an open face. It now reads such a round when the wall collapses it (`r + t <= tol`). The end line on the opening is the opening's own side and drops with it; the other end line moves with the wall (`opened_rounds`). With both ends open, the side is open.
+- **Poles on a flat (OF11, `scx-local::replace`).** Cause: on the x=0 half ball, the sphere's poles (z = ±10) lie on the boundary of the flat. Each pole vertex carries two collapsed pole edges and the circle edges, so placement fell to `Placing::Hit`, which refused `Replace.Collapsed`. On z=0 no pole lies on the flat, so the shell built. New `pole_on_faces` places such a vertex at the new sphere's or cone's pole (`lone_point`). This is certified by the point lying on every other face round the vertex within `res.approx()`. The pcurve writer (`scx-brep::pcurve`) used to refuse two collapsed uses in a row (`CollapsedRun`). It now shares the pole's turn evenly across the run.
+
+**Decisions.**
+
+1. *Take the pins off and subtract, rather than extend the offset with a "vanishing face" event.* For: exact by the certificate; reuses the delete, offset and Boolean that are already proven; follows the pin's lesson (`thin_features.rs`, solidcore#3353: every collapsing pin is taken off together, never one shell per pin). Against: it costs a delete, an offset and a Boolean on that path; cylinders on a plane base only. Adversarial: a pin whose material reaches beyond the wall (a tilted base, a curved base, a cap that is not bounded by the side alone) fails the certificate and keeps the refusal. Tested on a pin on a ball.
+2. *Pole placement certified by distance to the other faces' surfaces, not by topology alone.* For: a wrong pole is caught by the same tolerance the replace already uses. Against: it adds one foot-point per face round such a vertex. That runs only where the refusal used to occur.
+3. *Spread the turn evenly across a collapsed run.* For: any split is a valid pcurve of a degenerate edge; an even split is deterministic and symmetric. Against: none found. The old refusal had no case it protected beyond the run itself.
+
+Sources: the pin's `thin_features.rs` and its `shell` (reference and lessons); offset and shell definitions as Minkowski erosion (Rossignac and Requicha, "Offsetting operations in solid modelling", CAGD 1986); the CO13/CO17 reading (74 §95).
+
+**Counts.** Offset replay (t_offset_replay, re-blessed): scx truth 48 → 55, refused 11 → 4. The seven are pin-on-cylinder, three-pins-on-block, pin-on-cut-ball-cap, wr567 disc open at z-5 (t 1.6, 2), and issue1502 poles cap at ±1. No landing worsened. bbench (`--no-pin`, built/refused/wrong): offset 42/20/0, shell 48/3/0, thicken 16/8/0, unchanged from main (no bbench case is a thin pin, a round on the opening, or a pole on a flat).
+
+**Work on existing paths.** No success path changes. `thin_pins` runs only where the shell would refuse `WallTooThin`: one `offset_surfaces` call per cylinder face, no box read. `pole_on_faces` runs only where placement used to end in `Hit` (a `Collapsed` refusal). The pcurve change runs only where `CollapsedRun` used to be returned. The regions change only widens which bodies attempt 1 accepts. Every bbench offset, shell and thicken case lands as on main, so nothing that built before reaches the new code.
+
+**Tests.**
+
+- `crates/scx-offset/tests/offset_thin.rs` (new): each case checks the closed-form volume to 1e-9 relative, the checker's Solid, and deterministic record bytes.
+  - a pin on a cylinder;
+  - three pins on a block;
+  - a pin on a cut ball's cap;
+  - a pin on a curved face keeps `WallTooThin`;
+  - the rounded disc opened at its rounded end, three configurations × wall 1.6 and 2;
+  - the half ball opened at a flat through its poles (x=0) and through its equator (z=0), ±1.
+- **Changed on purpose** (both asserted refusals that are now built correctly):
+  - `offset_shell::a_pin_thinner_than_the_wall_is_wall_too_thin` became `a_pin_thinner_than_the_wall_stays_solid`, with the closed form `π·1.5²·1 + π·0.15²·2 − π·1.32²·0.82`.
+  - `offset_shell::a_round_ending_on_the_opening_keeps_the_refusal` became `a_round_ending_on_the_opening_drops_out_past_the_wall`: the puck at wall 1.5, cavity r 4.5 from z 1.5 through the opening. The no-cavity refusal still holds.
+- `scx-brep` `pcurve::refusals_by_cause`: the `CollapsedRun` assertion became a check that two pole uses in a row share the turn evenly and meet end to end.
+
+**Bugs found.** None outside the rows.
+
+**Checks.** fmt clean; `clippy -p scx-brep -p scx-local -p scx-offset --all-targets -D warnings` clean; `nextest -p scx-offset -p scx-local -p scx-brep`: "456 tests run: 456 passed, 1 skipped"; `xtask lint`: "lint: passed"; `difftest t_offset` (with the replay): "2 passed; 0 failed". After the merge of main: clippy clean, nextest "456 tests run: 456 passed (1 slow), 1 skipped".
+
+**Open.**
+
+- Thin bosses that are not cylinders (prisms, cones), and pins on curved or tilted bases or on an open face. These keep `WallTooThin`. Proposed row **OF13**.
+- The rounded disc at wall 1 in configuration (-5, -5) is refused `TopologyChanges`, as it was before this work. The round is not collapsed, so the cavity keeps a rounded corner. It is not in the replay; it goes under OF13.
+## BL33 as built (11-30): a blend consumes a support strip
+
+**Task.** Build the blends that `blend_trim` refused because a support face is consumed: two rounds meet tangent so their rails coincide, or a rail lands on the face's far edge. bbench had 4 fillet cases (slab-half-round, hole-waist, boss-s-curve, l-block-inside-consumed) and 1 chamfer case (l-block-inside-consumed). By the coordinator's 11-30 additions the task also covers t_fillets' `blend_trim` calls that the pin builds and the PR3 replay's exact-fit rows (81 §60).
+
+**Built (`crates/scx-blend/src/insert.rs`).**
+- `reend`: when an edge's re-ended end lands within the reach of its other end, the edge collapses to that point. It is re-ended there and noted (`Insert::collapsed`), not refused as `Trim`.
+- `consume`, run in `Insert::all` before the touched faces are fitted, does nothing when no edge collapsed. Otherwise:
+  - each collapsed edge leaves its faces' loops and is removed;
+  - its two ends become one vertex: an input vertex outlives a new one, and a new one outlives a corner (`merge_vertex`, with lineage through `Draft::merge_vertex`);
+  - a face left with one loop of two uses on coincident edges is the consumed strip. "Coincident" means the same end vertices, with the second edge's quarter, half and three-quarter points within the reach of the first. That face is removed and its two edges merged into one (`merge_edge`): the input edge outlives a new rail, else the lower id. Each use of the dropped edge in the faces beside it becomes a use of the kept edge, with its sense found by comparing the two tangents, and its pcurve that of the kept edge on that face, shifted by whole periods so that it starts where the old use started. Those faces join `touched`, so their pcurves are fitted.
+  - A face that is a strip of two coincident edges but has other loops is refused as the new `InsertError::Consumed { face, loops }` (`blend_consumed`, Unsupported): the rounds would swallow what those loops bound. A face with other uses left keeps its width and is not touched, so lens and disk faces still build.
+- Per case: on the slab, the two top end edges collapse and the top face becomes rail A plus rail B, so B merges into A and the two half rounds meet tangent along one ridge edge. On the hole and the boss, the cylinder's seam collapses and the cylinder becomes two closed rails, merged into one circle. On the L-block, the edges across the consumed faces collapse onto the block's far edge, which survives.
+
+**Decision (proposed ruling): consume the strip inside `Insert`; refuse only a strip with more loops.**
+- For:
+  - The body is the one a rolling ball defines. At the exact fit the support has no width left, and the two blend faces (or a blend face and the face across) meet tangent along one edge.
+  - The work is topological only: no new geometry, and the kept edge's curve is already exact.
+  - It runs only after a collapse, so calls that built before do the same work (below).
+- Against:
+  - The coincidence test uses the reach (4·tol plus the bound). A support a hair wider than the reach is still refused as `blend_trim`, not built as a sliver. That is correct, but the boundary sits at the tolerance.
+  - The merged edge's pcurves are refitted on the faces beside it, which a near-coincident pair would not need.
+- Alternatives: cadrs builds a fillet as a tool body subtracted by a Boolean (60 §cadrs). That handles consumption generally, but at the exact fit the Boolean meets a tangent coincidence, its hardest case. The pin refuses blends that take a whole face at an angle (`refuse_face_consuming_blends`, `FacesOutlastTheirBlends`, WR-320) and builds the tangent full round where rails meet (`fillet_geom/p1.rs`). We keep the pin's split between the angled case (still refused, by BL14g, BL16 and the corner paths) and the tangent case, but build the tangent case as a topological merge after the insert, not inside the trace.
+- Adversarial check:
+  - *Could `consume` remove a face that should stay?* Only a face whose last loop is exactly two coincident edges, each between the same two vertices, is removed. Every closed-form test checks the face count and that the body is a sound solid. No call in t_fillets or bbench that built before changed its body (work units bit-equal, below).
+  - *Could a strip with holes be built wrong?* It is refused by name (`blend_consumed`).
+  - *Is truth checked independently of the pin?* Yes, by closed forms of volume and area (below); no pin number is copied.
+
+**Sources.** The brep-bench manifest and recipes (truth). The pin as reference: `blend/fillet_executive/p3.rs` (`refuse_face_consuming_blends`, the angled case), `blend/fillet_tangent_rollover.rs` (a consumed strip beside a tangent far rim) and the full round of `blend/fillet_geom/p1.rs`. 60-other-kernels for cadrs's Boolean fallback. BL32 as built for the cause grouping.
+
+**Truth.** `crates/scx-blend/tests/consumed.rs` is new and has 6 tests. Each blend test checks a sound solid, the volume and area in closed form to 1e-9, the face count, and a bit-equal repeat. With d = (10−3π)/(12−3π), the centroid offset of a quarter round's spandrel (Pappus):
+- `the_closed_forms_are_the_manifest_values`: all 10 manifest values.
+- `a_slab_top_rounded_from_both_sides_is_a_half_cylinder`: block 10×4×6, both top long edges r 2. V = 160+20π, A = 152+24π, 7 faces, no plane left at z = 6, one ridge edge at y = 2.
+- `a_hole_rounded_from_both_rims_to_its_waist`: plate 20×20×2 with a hole of r 3, both rims r 1. V = 800−18π−4π(3+d)(1−π/4), A = 960−36π+8π², 8 faces.
+- `a_boss_rounded_at_rim_and_root_is_an_s`: plate 40×40×4, boss r 5 high 4, rim and root r 2. V = 6400+100π+(8π/3)(10−3π), A = 3840−40π+20π², 9 faces.
+- `an_l_block_inside_corner_rounded_to_its_faces_full_width`: r 7 on the inside corner of a 3-thick L. V = 10(100−49π/4), A = 460+21π/2, 7 faces.
+- `an_l_block_inside_corner_chamfered_to_its_faces_full_width`: equal 7. V = 755, A = 411+70√2, 7 faces.
+
+**Counts.**
+
+| | before (seed b00b8ba1) | after |
+|---|---|---|
+| bbench fillet (built/refused/wrong) | 27/11/0 | 32/6/0 |
+| bbench chamfer | 25/2/0 | 27/0/0 |
+| t_fillets (307 calls) | built truth 106, built 14, missed 2, failed 19 | built truth 119, built 14, missed 2, failed 6 |
+| PR3 blend replay (240 rows; built/differs/refused/unsupported) | 135/39/4/61 | 137/37/4/61 |
+
+**The PR3 replay's exact-fit rows (81 §60, coordinator's 11-30 addition).**
+- To built truth (2): `tangent_rollover.rs::controls_build_exactly#3_2_1` (the foot round r = the flat) and `wr697_end_and_join.rs::a_square_bar_rounded_on_its_four_long_edges_is_a_rod` (80π).
+- `blend.rs::a_chamfer_too_large_is_refused_with_the_distance_that_builds#fit`, a chamfer 1−1e-6 on both edges of a 2 mm wall: before, `failed blend_finish`; after, built with volume 2.6e-7 off the closed form. The strip left is 2e-6 wide, inside the reach, so it is consumed as if the chamfer were 1.0. That is the tolerant reading of a face narrower than the tolerance. The row stays `differs`.
+- `blend_hollow.rs::a_round_past_an_inside_round_is_refused_as_breaking_through#r30`: before, `failed blend_trim`; after, `differs built_where_the_pin_refuses`. The outer R30 rounds now consume the U's top, and their arcs pass inside the inner R15 rounds (the break-through at R 25.24). This is the room check of row BL40, which scx lacks for every hollow (the 6 rows of 81 §60 class 3). The `blend_trim` that refused it before was an accident of the trim, not a room check. Flagged; BL40 now covers 7 rows.
+- Still `failed blend_trim` (2): `#asked` (chamfer 1.5) and `a_round_larger_than_its_faces_is_refused_with_the_size_that_fits`. Both ask more than fits; they are BL42's refusals that name the fit.
+
+bbench gains one more case than the 5 asked in each group: fillet rib-end-rounded-a-hair-under-half-its-width and chamfer block-ridge, both `blend_finish` before, also consume a strip. All 13 t_fillets calls that moved are failed (`blend_trim`) → built truth; no other call changed. The count files are re-blessed.
+
+**Work on existing paths.** Over t_fillets, the 122 calls that built before and after charge bit-equal budget work (sum 165620 units both). The added code on a call without a collapse is one distance between two vertex points per `reend` that passed the reach check; `consume` returns at once. t_fillets, timed on one machine, ran 104.9 s before and 88.1 s after: the 13 calls that used to fail are now built, and the rest is noise.
+
+**Open.**
+- t_fillets still fails 4 `blend_trim` calls the pin builds: 2893-chamfer-two-distances-elliptical-rim, cov-fillet-exact-cone-cylinder-sharing-a-ball-r1, cov-fillet-exact-oblique-plane-cylinder-rim-r2 and cov-junction-tee-offset-round. These are not a strip consumed (the trimmed edge does not collapse); their cause is a separate row.
+- A consumed face whose remaining loop is more than two edges (three rounds meeting at one ridge point) is left as is; no case in the corpora has it.
+- `blend_consumed` has no test: no case in the corpora or the replay reaches a consumed strip with a hole in it.
+- BL40 (room check for hollows) now also owns the U shell's R30, which this change moves from an accidental `blend_trim` to a built body with an opening.
+
+## BL40 as built (11-30): the room check for thin walls
+
+**Truth of the six PR3 rows** (`blend_hollow.rs`; bodies rebuilt in `crates/scx-blend/tests/hollow.rs`; each built body checked with `scx_check::faces_cross` and judged by closed forms, never by the pin's numbers):
+
+| row | scx before | truth | now |
+|---|---|---|---|
+| `thin_wall#r7` (R7 top round, 2 mm wall) | built | the round face crosses the hollow's ceiling, side wall and both end walls (depth up to 0.10): not a body. Fit `4 + 2 sqrt 2` | refused `blend_breaks_through`, fit 6.828427 |
+| `concave_round_too_small#r8_r1` (R8 outside, R1 inside) | built | the R8 face crosses the R1 round and both end walls: not a body. Fit `5 + sqrt 8` (the arc reaching the R1 ball) | refused, fit 7.828427 |
+| `an_inside_round_meeting_another_round_is_no_fill` (R7 top + inside + end-roof edge) | built | a valid body: no crossing, contract clean, volume `39552 + A (160 - 14 x - 104)`, `A = (1 - pi/4) 49`, `x = (10 - 3 pi)/(3 (4 - pi))` (two concave rounds mitred at the hollow's corner plus the top round) = 40107.98391, matched to 1e-9 | built truth (kept; the replay now judges it by this volume instead of the pin's refusal) |
+| `hollow_running_on#alone` (stepped hollow, R7 alone) | built | 6 crossings: not a body. Fit `3.5 + sqrt 6` (the step's 1.5 mm wall) | refused, fit 5.949490 |
+| `curved_face_clear#stepped` (R6.5) | built | 4 crossings: not a body | refused, fit 5.949490 |
+| `curved_face_clear#blind_hole` (R6.5, blind hole in the ceiling) | built | 4 crossings: not a body | refused, fit 5.949490 |
+| (BL33's row) `a_round_past_an_inside_round#r30` (U shell, R30 outer rounds over R15 inside rounds) | refused by `blend_trim` by accident; built with an opening once BL33 lands | the R30 arc dips inside the R15 rounds: not a body | refused `blend_breaks_through` (checked with BL33 merged) |
+
+The pin refuses the meeting row by policy (an inside round counts as fill only where it ends alone, `fillet_executive/p3.rs` `NoRoomReason::BreaksThrough`); the body is well defined, so truth over pin keeps it built.
+
+**Built.** `crates/scx-blend/src/room.rs` (new): after each pass's draft, inside `insert::once` (the one call site), each new face (blend faces and setback fill faces) is boxed against the body's box tree; faces sharing a vertex with it are skipped (supports, end faces, neighbouring blends, fill sides: they meet it by construction; a section cutting a neighbour is BL28's); the pairs left go to `scx_check::faces_cross_pairs` (new, `scx-check/src/findings.rs`, a pair-restricted entry to the certified `CF3/CF4` crossing test; `cross::run` now calls `run_pairs`). A proved crossing is `InsertError::BreaksThrough(Box<BreaksThrough>)`, kind Refused, name `blend_breaks_through`, carrying `by()` (`Breaker::Round { edge, ask }` or `Breaker::Fill { vertex }`), `at()` (witness), `depth()` and `fit()`. The fit is closed form for a constant circular round between planes on a cylinder face: obstacles parallel to the spine are points (line edges of crossed planes) or discs (cylinders with the cavity inside, e.g. a concave round), each a quadratic in `r` (module docs); any other crossed face gives `None`. Chamfers get the same check with fit `None`. Shared-file edits: `insert.rs` (one variant with its kind/name/Display arms; `once` calls `room` on its Ok result), `lib.rs` (`mod room`, `pub use room::{Breaker, BreaksThrough}`), `scx-blend/Cargo.toml` (scx-check moved from dev-deps to deps; layers allow it), `scx-check` (`faces_cross_pairs`), and the replay's meeting row.
+
+**Decision: check the result, not the section (proposed ruling).**
+- For: the criterion is the definition of failure (a self-crossing body), certified by the existing crossing test; it judges rounds of one pass together for free (the R7 pair and the meeting row build, R8/R1 is refused) with no fill-policy rules; it covers chamfers, fills and any surface kinds; it costs only box queries where nothing is near.
+- Against: it runs after the draft is built (wasted work on a refusal); a crossing the test leaves undecided builds as before; a void wholly inside the region a round takes (no face crossed) is not seen; the fit is closed form only for planar circular rounds.
+- Alternatives: the pin's section test (centre-to-obstacle distance against the radius, plus policy about which neighbouring rounds count as fill) gives a fit everywhere it applies but refuses the valid meeting row and needs a rule per neighbour kind; a full `scx_check::check` after every blend costs every pair of the body. Sources: the pin's `blend_hollow.rs` and `p3.rs` (reference), Hoschek-Lasser ch. 14 and Várady et al. on rolling-ball blends (the ball's global interference with the rest of the boundary is a separate test from the local construction), Parasolid's public blending docs (blend faults reported by kind, not built).
+- Adversarial check: could the check refuse a valid blend? Only if a new face truly crosses a non-adjacent face, which no valid body has. Could it pass an invalid one? Yes, the undecided and enclosed-void cases above (Open). Could it slow the common path? Counts below.
+
+**Counts.**
+
+| | before (6cd3f5d1) | after |
+|---|---|---|
+| PR3 replay (239) | built 135, refused 4, differs 39, unsupported 61 | built 136, refused 9, differs 33, unsupported 61 (exactly the six lines move; none falls) |
+| t_fillets (307 calls) | built truth 106, failed 19 | unchanged (count file has no diff) |
+| bbench fillet / chamfer | 27/11/0, 25/2/0 | 27/11/0, 25/2/0 |
+| with BL33 merged (`a0749901`) | U shell R30 built with an opening; t_fillets built truth 119, failed 6 | U shell R30 refused `blend_breaks_through`; t_fillets built truth 119, failed 6; replay as above plus R30 |
+
+**Work on existing paths.** Throwaway prints, not committed. Over t_fillets: 123 room checks (one per pass), 86 face pairs sent to the crossing test in all, no refusal; every other check is box queries only. Over the PR3 replay: 221 checks, 104 pairs. t_fillets ran 157.3 s before and 146.8 s after on the main box (noise; 196 s after the BL33 merge, which builds 13 more calls).
+
+**Tests.** `crates/scx-blend/tests/hollow.rs` (7 tests): the walls' controls build with closed-form volumes (R5, R6.8, chamfer 2.5, R7+R7 inside); R7 and R8/R1 refused with fits to 1e-9 of the closed forms; the meeting row built at its closed-form volume; the stepped hollow and blind hole refused at R7 and R6.5 with fit `3.5 + sqrt 6`, built at R5.9; a chamfer of 7 refused with no fit. No test removed.
+
+**Open.** Undecided crossings build as before; a void swallowed whole is not seen; fits for non-planar supports, variable sizes and chamfers; refusing before building the draft (a section pre-test) as a speed-up where refusals are common.

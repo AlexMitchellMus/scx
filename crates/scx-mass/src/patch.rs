@@ -177,6 +177,14 @@ fn nurbs(n: &NurbsSurface<3>, u: &Ser, v: &Ser, near: Point2) -> Result<P3, Patc
     let points = n.weighted_points().unwrap_or_else(|| n.points());
     let weights = n.weights();
     let comps = if weights.is_some() { 4 } else { 3 };
+    // A rational patch is taken about its first control point `o`: `S = o + Σ N w (P - o) /
+    // Σ N w`. About the world origin the quotient's enclosure grows with `|P|` (a net a
+    // million units out spreads its derivative enclosures a millionfold); about `o` it
+    // grows with the patch's size (research 74 §89). A polynomial patch has no quotient.
+    let o = match weights {
+        Some(_) => *n.points().get(i0, j0).ok_or(PatchFail::Table)?,
+        None => [0.0; 3],
+    };
     // c[comp][k][l], the homogeneous point's power coefficients.
     let mut c = vec![vec![vec![zero; q + 1]; p + 1]; comps];
     let mut local_w = Vec::new();
@@ -194,10 +202,16 @@ fn nurbs(n: &NurbsSurface<3>, u: &Ser, v: &Ser, near: Point2) -> Result<P3, Patc
             for (k, &x) in bu.iter().enumerate() {
                 for (l, &y) in bv.iter().enumerate() {
                     let xy = x * y;
-                    let vals = pt.iter().copied().chain(wt);
+                    // `w (P - o)` from the homogeneous point `w P`, then `w`.
+                    let w = Ivl::from(wt.unwrap_or(1.0));
+                    let vals = pt
+                        .iter()
+                        .zip(o)
+                        .map(|(&x, oc)| Ivl::from(x) - w * Ivl::from(oc))
+                        .chain(wt.map(Ivl::from));
                     for (cc, val) in c.iter_mut().zip(vals) {
                         if let Some(slot) = cc.get_mut(k).and_then(|r| r.get_mut(l)) {
-                            *slot = *slot + xy * Ivl::from(val);
+                            *slot = *slot + xy * val;
                         }
                     }
                 }
@@ -250,7 +264,12 @@ fn nurbs(n: &NurbsSurface<3>, u: &Ser, v: &Ser, near: Point2) -> Result<P3, Patc
         }
     }
     let r = Ser::lift(1.0) / w;
-    Ok(out.map(|s| s * r))
+    let mut k = 0;
+    Ok(out.map(|s| {
+        let oc = o.get(k).copied().unwrap_or(0.0);
+        k += 1;
+        s * r + Ser::lift(oc)
+    }))
 }
 
 /// Whether a knot of the nondecreasing `knots` lies strictly between `lo` and `hi` (a
@@ -546,6 +565,48 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// A rational patch a million units out keeps its partials' enclosures as narrow as in
+    /// place (the series are taken about the patch's own control point, research 74 §89),
+    /// and its point still holds the moved surface's.
+    #[test]
+    fn a_far_rational_patch_keeps_tight_partials() {
+        let ku = KnotVector::new(2, vec![0.0, 0.0, 0.0, 0.4, 1.0, 1.0, 1.0]).unwrap();
+        let kv = KnotVector::new(1, vec![0.0, 0.0, 0.5, 1.0, 1.0]).unwrap();
+        let patch = |off: f64| {
+            let mut pts = Vec::new();
+            let mut ws = Vec::new();
+            for i in 0..4 {
+                for j in 0..3 {
+                    let (x, y) = (f64::from(i), f64::from(j));
+                    pts.push([x + off, y + off, 0.3 * x * y - 0.1 * x * x + off]);
+                    ws.push(1.0 + 0.25 * f64::from((i + j) % 2));
+                }
+            }
+            let net = Net::new(4, 3, pts).unwrap();
+            let wnet = Net::new(4, 3, ws).unwrap();
+            Surface::Nurbs(Arc::new(
+                NurbsSurface::new(ku.clone(), kv.clone(), net, Some(wnet)).unwrap(),
+            ))
+        };
+        let (u, v) = (
+            Ser::var_t(Ivl::new(0.4, 1.0), 3),
+            Ser::var_s(Ivl::new(0.5, 1.0), 3),
+        );
+        let near_uv = Point2::new(0.7, 0.75);
+        let near = eval(&patch(0.0), &u, &v, near_uv).unwrap();
+        let far_s = patch(1e6);
+        let far = eval(&far_s, &u, &v, near_uv).unwrap();
+        let q = far_s.jet::<0>(near_uv, [Approach::Above; 2]).point();
+        for ((n, f), w) in near.iter().zip(&far).zip([q.x, q.y, q.z]) {
+            for (a, b) in [(1, 0), (0, 1), (1, 1)] {
+                let wd = |x: Ivl| x.hi - x.lo;
+                let (wn, wf) = (wd(n.at(a, b)), wd(f.at(a, b)));
+                assert!(wf <= wn + 1e-6, "({a}, {b}): far {wf} near {wn}");
+            }
+            assert!(holds(f.at(0, 0), w, 1e-9 * w.abs()));
         }
     }
 

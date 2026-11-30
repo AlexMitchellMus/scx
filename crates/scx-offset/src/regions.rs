@@ -205,7 +205,7 @@ pub(crate) fn by_regions(
             Err(e) => return planar(e).map_or(Ok(None), Err),
         }
     } else {
-        let Some(sides) = proved_sides(&reading, &p, res, &mut budget, cx)? else {
+        let Some(sides) = proved_sides(&reading, &p, t, res, &mut budget, cx)? else {
             return Ok(None);
         };
         // The cavity: the closed faces' sides moved by the wall.
@@ -376,26 +376,22 @@ pub(crate) fn by_section(
     }
     let made = match join {
         Join::Round => {
-            let Some(near) = near(&p, d.abs(), res) else {
-                return Ok(None);
-            };
-            let (pr, nr): (Vec<&Region>, Vec<&Region>) =
-                (p.iter().collect(), near.iter().collect());
-            let op = if d > 0.0 {
-                RegionOp::Union
-            } else {
-                RegionOp::Subtract
-            };
-            let moved = scx_planar::boolean(&pr, &nr, op, res, &mut budget, cx.stop)
-                .map(|v| v.into_iter().map(|p| p.region).collect::<Vec<_>>())
-                .and_then(|m| clipped(&m, &right_box, &mut budget));
+            // Outward, the nearest point of the body to a point of the half-plane lies in
+            // the half-plane, so the right half dilated is the offset as well as the whole:
+            // tried when the whole is not decided (two halves grown to touch at the axis,
+            // research 74 §99).
+            let mut moved = round(&p, d, &right_box, res, &mut budget, cx);
+            if d > 0.0 && matches!(moved, Err(e) if planar_err(e).is_none()) {
+                moved = round(&right, d, &right_box, res, &mut budget, cx);
+            }
             match moved {
-                Ok(m) => m,
+                Ok(Some(m)) => m,
+                Ok(None) => return Ok(None),
                 Err(e) => return planar_err(e).map_or(Ok(None), Err),
             }
         }
         Join::Extend => {
-            let Some(sides) = proved_sides(&reading, &right, res, &mut budget, cx)? else {
+            let Some(sides) = proved_sides(&reading, &right, d, res, &mut budget, cx)? else {
                 return Ok(None);
             };
             match intersect(&sides, half, Some(d), res, &mut budget, cx) {
@@ -696,6 +692,63 @@ fn section_regions(
 
 /// A planar Boolean's refusal as the route's: a stop or the budget stands, any other is no
 /// answer (`None`).
+/// `p` dilated (`d > 0`) or eroded by `|d|` in the plane, clipped to the right half-plane
+/// `right_box` unless it lies there already (by [`right_of_axis`], so a section grown just
+/// to touch the axis needs no tangent clip); `None` for a segment [`near`] has no band for.
+fn round(
+    p: &[Region],
+    d: f64,
+    right_box: &Region,
+    res: scx_num::units::Resolution,
+    budget: &mut scx_num::budget::Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<Vec<Region>>, RegionBooleanError> {
+    let Some(near) = near(p, d.abs(), res) else {
+        return Ok(None);
+    };
+    let (pr, nr): (Vec<&Region>, Vec<&Region>) = (p.iter().collect(), near.iter().collect());
+    let op = if d > 0.0 {
+        RegionOp::Union
+    } else {
+        RegionOp::Subtract
+    };
+    let m: Vec<Region> = scx_planar::boolean(&pr, &nr, op, res, budget, cx.stop)?
+        .into_iter()
+        .map(|p| p.region)
+        .collect();
+    let tol = res.zone().mm();
+    if m.iter().all(|r| right_of_axis(r, tol)) {
+        return Ok(Some(m));
+    }
+    let refs: Vec<&Region> = m.iter().collect();
+    Ok(Some(
+        scx_planar::boolean(
+            &refs,
+            &[right_box],
+            RegionOp::Intersect,
+            res,
+            budget,
+            cx.stop,
+        )?
+        .into_iter()
+        .map(|p| p.region)
+        .collect(),
+    ))
+}
+
+/// Whether `r` lies at `x >= -tol`, by a lower bound of each outer segment's `x` (an arc's
+/// whole circle); `false` for an ellipse or cubic.
+fn right_of_axis(r: &Region, tol: f64) -> bool {
+    r.outer().segments().iter().all(|s| match *s {
+        Segment::Line { start, end } => start.x.min(end.x) >= -tol,
+        Segment::Arc {
+            centre, start, end, ..
+        } => centre.x - 0.5 * (centre.distance(start) + centre.distance(end)) >= -tol,
+        Segment::Circle { centre, radius, .. } => centre.x - radius >= -tol,
+        _ => false,
+    })
+}
+
 fn planar_err(e: RegionBooleanError) -> Option<OffsetError> {
     match e {
         RegionBooleanError::Stopped => Some(OffsetError::Stopped),
@@ -707,9 +760,16 @@ fn planar_err(e: RegionBooleanError) -> Option<OffsetError> {
 /// The reading's sides when their intersection is proved to be the section `p`: with the
 /// circles as read, else with the convex rounds by their support lines (module docs);
 /// `None` when neither is.
+///
+/// A round ending on an open face is read so only where the wall `t` collapses it
+/// (`r + t <= 0`): its end line on the open face is then the open face's side, dropped from
+/// the cavity as that face's is, and its other end line moves with the wall (research 80
+/// `OF8`). A round the wall leaves standing there would close the cavity across the
+/// opening, and gives `None`.
 fn proved_sides(
     reading: &Reading,
     p: &[Region],
+    t: f64,
     res: scx_num::units::Resolution,
     budget: &mut scx_num::budget::Budget,
     cx: &Cx<'_>,
@@ -718,13 +778,13 @@ fn proved_sides(
     let mut sides = reading.sides.clone();
     for attempt in 0..2 {
         if attempt == 1 {
-            // A round's support lines hold only beside it: one ending on an open face
-            // would close the cavity across the opening.
             if reading.rounds.is_empty()
-                || reading
-                    .rounds
-                    .iter()
-                    .any(|&(_, round)| ends_on_open(round, &reading.sides, tol))
+                || reading.rounds.iter().any(|&(_, round)| {
+                    let Side::Round { r, .. } = round else {
+                        return false;
+                    };
+                    !open_ends(round, &reading.sides, tol).is_empty() && r + t > tol
+                })
             {
                 break;
             }
@@ -742,6 +802,7 @@ fn proved_sides(
             },
         };
         match certified(p, &q, res, budget, cx) {
+            Ok(Some(true)) if attempt == 1 => return Ok(Some(opened_rounds(sides, tol))),
             Ok(Some(true)) => return Ok(Some(sides)),
             Ok(_) => {}
             Err(e) => return planar_err(e).map_or(Ok(None), Err),
@@ -750,20 +811,50 @@ fn proved_sides(
     Ok(None)
 }
 
-/// Whether an end of the round `round` lies on an open face's side.
-fn ends_on_open(round: Side, sides: &[(Side, bool)], tol: f64) -> bool {
+/// The ends of the round `round` (indices into its `u`) that lie on an open face's side.
+fn open_ends(round: Side, sides: &[(Side, bool)], tol: f64) -> Vec<usize> {
     let Side::Round { c, r, u } = round else {
-        return false;
+        return Vec::new();
     };
-    u.iter().any(|e| {
-        let q = [c[0] + r * e[0], c[1] + r * e[1]];
-        sides.iter().filter(|s| s.1).any(|&(side, _)| match side {
-            Side::Line { p, n } => ((q[0] - p[0]) * n[0] + (q[1] - p[1]) * n[1]).abs() <= tol,
-            Side::Circle { c, r, .. } | Side::Round { c, r, .. } => {
-                (hypot(q[0] - c[0], q[1] - c[1]) - r).abs() <= tol
+    (0..2)
+        .filter(|&k| {
+            let e = if k == 0 { u[0] } else { u[1] };
+            let q = [c[0] + r * e[0], c[1] + r * e[1]];
+            sides.iter().filter(|s| s.1).any(|&(side, _)| match side {
+                Side::Line { p, n } => ((q[0] - p[0]) * n[0] + (q[1] - p[1]) * n[1]).abs() <= tol,
+                Side::Circle { c, r, .. } | Side::Round { c, r, .. } => {
+                    (hypot(q[0] - c[0], q[1] - c[1]) - r).abs() <= tol
+                }
+            })
+        })
+        .collect()
+}
+
+/// The proved sides with each round that ends on an open face (one the wall collapses,
+/// [`proved_sides`]) read as its other end line, or as open where both ends are: the cavity
+/// drops an open face's side, and the round's line there with it.
+fn opened_rounds(sides: Vec<(Side, bool)>, tol: f64) -> Vec<(Side, bool)> {
+    let all = sides.clone();
+    sides
+        .into_iter()
+        .map(|(side, open)| {
+            let Side::Round { c, r, u } = side else {
+                return (side, open);
+            };
+            match open_ends(side, &all, tol).as_slice() {
+                [] => (side, open),
+                [k] => {
+                    let e = if *k == 0 { u[1] } else { u[0] };
+                    let line = Side::Line {
+                        p: [c[0] + r * e[0], c[1] + r * e[1]],
+                        n: e,
+                    };
+                    (line, open)
+                }
+                _ => (side, true),
             }
         })
-    })
+        .collect()
 }
 
 /// Whether the regions `p` and `q` are one: both differences empty to the area `tol²`.

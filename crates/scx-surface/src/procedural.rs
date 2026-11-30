@@ -96,6 +96,7 @@ mod dual;
 mod in_volume;
 mod offset;
 mod path;
+mod revolved;
 mod screw;
 mod series;
 
@@ -105,6 +106,10 @@ pub use draft::{DraftWall, MAX_DRAFT_PIECES};
 pub use in_volume::InVolume;
 pub use offset::{Fold, MAX_FOLD_PIECES, Offset, OffsetProof};
 pub use path::PathMotion;
+pub use revolved::{
+    MAX_PIECES as MAX_REVOLVED_PIECES, PLANE as REVOLVED_PLANE, RECOGNISED as REVOLVED_RECOGNISED,
+    RevolvedError, RevolvedOffset, offset_revolved, revolution_axis,
+};
 pub use screw::{RadialLaw, Screw};
 
 /// The turn about a revolution's axis, and a conic generator's angle: four quarter arcs over
@@ -1357,10 +1362,36 @@ impl Procedural {
 
     /// The net and its bound, for a query over `uv` that reads control points: `Some` where
     /// `uv` lies in the net's knots' box (the bound holds there), `None` past it, where the
-    /// query reads the definition.
+    /// query reads the definition. The bound is 0 for a surface that is exactly its net
+    /// ([`Procedural::exact_net`]): its points are the net's, and [`Procedural::bound`] (a
+    /// blend's gap to the rolling-ball surface it stands for, infinite where unproven) says
+    /// nothing of where they lie (research 74 §89).
     #[must_use]
     pub fn net_over(&self, uv: &Extent2d) -> Option<(&NurbsSurface<3>, f64)> {
-        contains(&self.net.domain(), uv).then_some((&self.net, self.bound))
+        let bound = if self.exact_net().is_some() {
+            0.0
+        } else {
+            self.bound
+        };
+        contains(&self.net.domain(), uv).then_some((&self.net, bound))
+    }
+
+    /// The NURBS surface whose points this surface's are exactly, where its definition
+    /// evaluates as one: a blend's placed net ([`Procedural::eval`] reads it). `None` for
+    /// every other definition, whose net is a fit within [`Procedural::bound`]. A query
+    /// that needs the surface's own points or partials (a gap, a normal box) reads it as a
+    /// NURBS surface.
+    #[must_use]
+    pub fn exact_net(&self) -> Option<&NurbsSurface<3>> {
+        match &self.def {
+            Definition::Blend(b) => Some(b.net()),
+            Definition::Revolution(_)
+            | Definition::Extrusion(_)
+            | Definition::Sweep(_)
+            | Definition::InVolume(_)
+            | Definition::Offset(_)
+            | Definition::DraftWall(_) => None,
+        }
     }
 
     /// The closed form of a revolution or extrusion of a line or conic; `None` for a NURBS
@@ -2323,6 +2354,32 @@ mod tests {
                     assert!((fd - got).length() <= 1e-6 * sc * 10.0, "{uv:?} {i}{d}");
                 }
             }
+        }
+    }
+
+    /// A revolution's `u` range past the seam by a rounding (a face's seam pcurve at
+    /// `-1e-16`) is one turn: its box is the net's over the turn, not the definition's
+    /// interval form over a NURBS generator's spans. A range across the seam is the two
+    /// pieces' boxes, each the net's (research 74 §99).
+    #[test]
+    fn a_revolution_box_past_its_seam_is_the_turns() {
+        let s = rev(&bezier(), ext(0.0, 1.0));
+        let surf = Surface::from(s.clone());
+        let turn = surf.box_over(Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap());
+        let past = Extent2d::from_bounds(-2.2e-16, 0.0, 1.0 + 4.4e-16, 1.0).unwrap();
+        assert!(turn.is_some());
+        assert_eq!(surf.box_over(past), turn);
+        let across = Extent2d::from_bounds(-0.25, 0.0, 0.25, 1.0).unwrap();
+        let (b, halves) = (
+            surf.box_over(across).unwrap(),
+            [(0.75, 1.0), (0.0, 0.25)].map(|(a, c)| {
+                surf.box_over(Extent2d::from_bounds(a, 0.0, c, 1.0).unwrap())
+                    .unwrap()
+            }),
+        );
+        let joined = halves[0].union(halves[1]);
+        for (m, n) in [(b.min(), joined.min()), (b.max(), joined.max())] {
+            assert!((m - n).length() <= 1e-12, "{b:?} {joined:?}");
         }
     }
 

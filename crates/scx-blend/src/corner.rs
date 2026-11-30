@@ -300,7 +300,18 @@ pub fn classify(
     match corner.kind() {
         CornerKind::End(EndKind::OnEndFace) => {
             let event = CornerEvent::End(EndKind::OnEndFace);
-            if corner.others().len() == 2 {
+            let supports = |e: &EdgeId| -> Option<[FaceId; 2]> {
+                let faces: Vec<FaceId> = body.edge(*e)?.fins().map(|f| f.face).collect();
+                faces.try_into().ok()
+            };
+            // two end faces (row BL14h): the round is cut by each, the geometry step's
+            let two = match blended {
+                [e] => supports(e)
+                    .and_then(|s| two_end_faces(body, corner.others(), s))
+                    .is_some(),
+                _ => false,
+            };
+            if corner.others().len() == 2 || two {
                 CornerRoute::Built(event)
             } else {
                 via(event, SetbackWhy::Crowded)
@@ -318,10 +329,16 @@ pub fn classify(
                 _ => CornerRoute::Unsupported { event, row: "BL10" },
             }
         }
-        CornerKind::End(kind @ EndKind::RunsOut) => CornerRoute::Unsupported {
-            event: CornerEvent::End(kind),
-            row: "BL10",
-        },
+        // a run-out end at one end face (row BL35, crate::runout): that face's cut
+        CornerKind::End(kind @ EndKind::RunsOut) => {
+            let event = CornerEvent::End(kind);
+            match blended {
+                [e] if crate::runout::end_face(body, plan, v, *e).is_some() => {
+                    CornerRoute::Built(event)
+                }
+                _ => CornerRoute::Unsupported { event, row: "BL10" },
+            }
+        }
         CornerKind::Join(JoinKind::Plain) => CornerRoute::Built(CornerEvent::Join(JoinKind::Plain)),
         CornerKind::Join(JoinKind::Unequal) => via(
             CornerEvent::Join(JoinKind::Unequal),
@@ -354,6 +371,15 @@ pub fn classify(
             CornerRoute::Unsupported {
                 event: CornerEvent::Mixed,
                 row: "BL22b",
+            }
+        }
+        // rounds of both convexities that continue each other, one running out (row BL35j)
+        CornerKind::Mixed | CornerKind::Meet { bend: None }
+            if crate::runout::runs_out_into_mixed(body, plan, v, blended) =>
+        {
+            CornerRoute::Unsupported {
+                event: CornerEvent::Mixed,
+                row: "BL35j",
             }
         }
         // concave rounds first, then the convex ones on that body (row BL11)
@@ -1073,6 +1099,48 @@ fn plane_cliff(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
     line.direction()
         .normalized()
         .is_some_and(|d| Vec3::from(d).dot(n).abs() <= APEX)
+}
+
+/// At an end vertex whose other edges are `others`, for the round on `supports`: the two
+/// end faces the rails leave onto, where the corner is a path of three edges (support 0 to
+/// its end face `F`, `F` to `G`, `G` to support 1), with the edge `F` and `G` share (row
+/// `BL14h`). `[F, G]` is in the supports' order. `None` for any other corner: one end face,
+/// more edges, or an end face that is a support.
+pub(crate) fn two_end_faces(
+    body: &Brep,
+    others: &[EdgeId],
+    supports: [FaceId; 2],
+) -> Option<(EdgeId, [FaceId; 2])> {
+    let faces = |e: EdgeId| -> Option<[FaceId; 2]> {
+        let fs: Vec<FaceId> = body.edge(e)?.fins().map(|f| f.face).collect();
+        let pair: [FaceId; 2] = fs.try_into().ok()?;
+        (pair[0] != pair[1]).then_some(pair)
+    };
+    let [a, b, c] = others else { return None };
+    let pairs = [faces(*a)?, faces(*b)?, faces(*c)?];
+    let [s0, s1] = supports;
+    // the face across support `s` on the edge that bounds it, one such edge
+    let across = |s: FaceId| -> Option<(usize, FaceId)> {
+        let mut found = None;
+        for (i, p) in pairs.iter().enumerate() {
+            if let Some(k) = p.iter().position(|&f| f == s) {
+                if found.is_some() {
+                    return None;
+                }
+                found = Some((i, *p.get(1 - k)?));
+            }
+        }
+        found
+    };
+    let (i0, f) = across(s0)?;
+    let (i1, g) = across(s1)?;
+    if i0 == i1 || f == g || [f, g].iter().any(|x| supports.contains(x)) {
+        return None;
+    }
+    let ix = (0..3).find(|i| *i != i0 && *i != i1)?;
+    let px = *pairs.get(ix)?;
+    let x = *others.get(ix)?;
+    (px == [f, g] || px == [g, f]).then_some((x, [f, g]))
 }
 
 /// Whether `e` is a line between two plane faces (its round a cylinder).

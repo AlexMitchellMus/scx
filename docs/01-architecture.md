@@ -94,7 +94,7 @@ column says; "—" means the crate takes no kernel code. The figures move as cra
 | 5 | `scx-tess` | faceting with chord, angle and edge-length bounds, watertight along edges, and the dense grid mesher for NURBS faces | brep | 1,158 (+ the `solidcore-tess` and `nurbs-grid-mesh` crates) |
 | 5 | `scx-record` | the exact stored form of bodies and documents: versioned, keeping ids, with its own binary and text encodings and exact procedural records. Its reader decodes and does not heal | brep | 8,155 (+ `solidcore-record`) |
 | 5 | `scx-mass` | mass properties: area, volume, centroid, moments, the signed volume, the volume of a faceted body, face and loop measures, the area of a section sheet | brep | 4,792 |
-| 5 | `scx-bodyq` | reads on finished bodies: point, curve and ray classification, the topology solver, ray firing, `ShellRayWorld`, `VertexSector`, the tangent-contact witness, the tight face and body boxes (certified, not kept), distance by certified critical points with a stated tie-break and a `unique` flag, contact, ray hits naming the most specific entity, Betti numbers, the sliver and thin-place finder, pick, continuity, tangent chains, face measures, vertex corners, projection of a curve onto a body, recognition of planar profiles | brep, planar, ssi | 73,693 |
+| 5 | `scx-bodyq` | reads on finished bodies: point, curve and ray classification, ray firing, the sides at a meeting (`sides_along`, `side_at_touch`; the pin's `ShellRayWorld` and `VertexSector` as reads), the tangent-contact witness, the tight face and body boxes (certified, not kept), distance by certified critical points with a stated tie-break and a `unique` flag, contact, ray hits naming the most specific entity, Betti numbers, the sliver and thin-place finder, pick, continuity, tangent chains, face measures, recognition of planar profiles | brep, planar, ssi | 73,693 |
 | 6 | `scx-check` | the full validity check: integrity, the body validation, the geometric validity checks that intersect surfaces (with no two faces crossing away from their shared edges), the clearance reports (with two vertices within coincidence), and the outward test (the check, then a signed volume); the result contract (2.3) | bodyq, ssi, mass | 8,653 |
 | 6 | `scx-stitch` | sewing sheets along coincident edges and vertices, gap closing, orientation, shell nesting, and `rebase` to a new resolution | bodyq | 12,766 |
 | 6 | `scx-hlr` | hidden lines, silhouettes, projected outlines and view projection | bodyq, ssi | 10,948 |
@@ -198,21 +198,21 @@ at the pin, tests included (READ).
 |---|---:|---|
 | `math`, `limits` | | `scx-num` |
 | `geom` | 50,540 | vectors, extents, transforms, intervals, `certified`, `tol`, `expansion`, `pseudo_box`, `axis2_placement` and the zero interval of `nurbs_enclosure` to `scx-num`; solvers, `polynomial`, `global_solver`, `krawczyk`, `hash_table`, `tree`, `point_set` to `scx-algo`; `nurbs_enclosure` to `scx-nurbs-surface`, its Bézier helpers to `scx-nurbs`; `grid`, `plane_height`, `facing_trough`, `axial_section` to `scx-surface`; `paper_gaps` to `scx-planar`; `tools` to `scx-brep`; `attribute` to `carry` and app tables (2.6); `context`, `object`, `a_object`, `check_memo`, `content` not ported (ambient state and object identity, section 11) |
-| `nurbs` | 93,661 | NLib curves to `scx-nurbs`, NLib surfaces to `scx-nurbs-surface`; the kernel B-spline curve to `scx-curve` and B-spline surface to `scx-surface`; `gordon`, `n_sided` to `scx-surface`; `certificate` to `scx-surface` (`scx_surface::certificate`, shared by the loft in `scx-make`, SU7's recognition and RP7; 75 §13.18); `iges` split by entity, 126 to `scx-nurbs` and 128 to `scx-nurbs-surface` |
+| `nurbs` | 93,661 | NLib curves to `scx-nurbs`, NLib surfaces to `scx-nurbs-surface`; the kernel B-spline curve to `scx-curve` and B-spline surface to `scx-surface`; `gordon`, `n_sided` to `scx-make` (`scx_make::patch`, with `coons`; corrected 11-30, IN7); `certificate` to `scx-surface` (`scx_surface::certificate`, shared by the loft in `scx-make`, SU7's recognition and RP7; 75 §13.18); `iges` split by entity, 126 to `scx-nurbs` and 128 to `scx-nurbs-surface` |
 | `eval` | 22,111 | no counterpart as one unit, because each plain-data kind evaluates itself (7.1): the curve half to `scx-curve`; the surface half (`spline`, `collapse`, `uv`, `surface`, `sphere`, `pole`, `ruling`, `query`) and the intersection curve to `scx-surface`; the `Nurbs` record of `spline` to `scx-nurbs-surface`; `constraint` to `scx-sketch`; `outline` to `scx-hlr`; `pcurve` to `scx-brep`; `hole_stacks` to `scx-bodyq`; `label` to `scx-record` |
 | `curve` | 77,316 | `scx-curve`; the curves defined on surfaces or in volumes (`crv_on_surf`, `iso_curve`, `tangent_field`, `geodesic_offset`, `projected_curve`, `crv_in_volume`) and `contact` to `scx-surface`; `conic_projection`, `spline_projection`, `fit_projection` to `scx-planar` |
 | `surface` | 177,539 | `scx-surface`, with the volume kinds (`b_spline_volume`, `bend_volume`, `twist_volume`, `unbend_volume`, `srf_in_volume`), `recognise`, `surface_point_solve` and `implicit` (its quadric helpers to `scx-curve`); `face_*`, `mid_sheet`, `mid_joint`, `cylinder_wall`, `side` to `scx-bodyq`; `surface_cache` and `trim_srf_cache` not ported (cells instead) |
-| `intersect` | 83,659 | `surface_intersector`, `adv_surface_intersector` to `scx-ssi`; `surface_tracer`, the drop code and curve-surface intersection to `scx-surface`; `point_class`, `curve_class`, `topology_solver`, `ray_tracer` to `scx-bodyq`; `api_intersectors` split (curve-curve to `scx-curve`, surface-surface to `scx-ssi`, the rest to `scx-bodyq`); `surface_silhouette` to `scx-hlr`; `views` to `scx-make` |
-| `topology` | 152,233 | data, constructor, traverser and `trimming_tools` to `scx-brep`; `integrity`, `brep/validation` to `scx-check`; `ShellRayWorld`, `VertexSector`, `vertex/corner` and projection onto a body to `scx-bodyq`; the plane section of a surface to `scx-ssi`; `proto_topology`, cutting, body-body and face-face intersection to `scx-boolean`; the edits that classify to the operations that make the structure (2.3); `side_extend` to `scx-local`; `api_projection` to `scx-hlr`; `api_files`, `part_file`, `database_io` to `scx-record`; `brep_cache` not ported (cells); the use records replaced (2.1) |
+| `intersect` | 83,659 | `surface_intersector`, `adv_surface_intersector` to `scx-ssi`; `surface_tracer`, the drop code and curve-surface intersection to `scx-surface`; `point_class`, `curve_class`, `ray_tracer` to `scx-bodyq`; `topology_solver` not ported as a unit (the pin's engine for the Boolean, offsets and shell rays; its work is `scx-ssi`, `scx-boolean` and `scx_bodyq::rays`; corrected 11-30, IN4); `api_intersectors` split (curve-curve to `scx-curve`, surface-surface to `scx-ssi`, the rest to `scx-bodyq`); `surface_silhouette` to `scx-hlr`; `views` (the curve from two views) not built, no app caller (IN4) |
+| `topology` | 152,233 | data, constructor, traverser and `trimming_tools` to `scx-brep`; `integrity`, `brep/validation` to `scx-check`; `ShellRayWorld` and `VertexSector` as reads to `scx-bodyq` (`rays`, `sides_along`, `side_at_touch`); `vertex/corner` (the vertex-against-faces test of `AssertValid`) replaced by `scx-check` gaps and `Draft::finish`; projection of a curve onto a body not built (row IN10, no app caller); the plane section of a surface to `scx-ssi`; `proto_topology`, cutting, body-body and face-face intersection to `scx-boolean`; the edits that classify to the operations that make the structure (2.3); `side_extend` to `scx-local`; `api_projection` to `scx-hlr`; `api_files`, `part_file`, `database_io` to `scx-record`; `brep_cache` not ported (cells); the use records replaced (2.1) |
 | `query` | 55,518 | `scx-bodyq`, with the tight boxes; the plain boxes, `LazyBrep` and `poly` to `scx-brep`; `tess` to `scx-tess`; `curve_surface_gap`, `distance_bound`, `deviation`, `seam_bound` to `scx-surface` |
 | `mass` | 9,583 | `scx-mass`; `mass/integrator.rs`, the ODE core, to `scx-algo` |
 | `boolean` | 33,444 | `scx-boolean`; `operand_tolerances` not ported (no body tolerances) |
 | `blend` | 232,788 | `scx-blend`; `fillet_section`'s intervals, series and Taylor models to `scx-num`, and its station, section and certificate to `scx-surface` (they define the blend surface); exact-blend recognition to `scx-surface`; `fillet_removal`, `identify_fillet`, `feature_executive` to `scx-local`; `hcr` to `scx-hlr`; `weld_bead` to `scx-weld` |
 | `offset` | 53,744 | `scx-offset`; `draft` (the face draft) to `scx-local`; the Bernstein construction to `scx-algo` |
 | `sweep`, `primitive` | 26,328 + 20,712 | `scx-make`; the planar Boolean of the primitive builder to `scx-boolean` |
-| `heal` | 23,674 | `stitch` to `scx-stitch`; `gap` to `scx-brep`; `face_props` to `scx-bodyq`; `tolerance_defects` to `scx-repair` |
+| `heal` | 23,674 | `stitch` to `scx-stitch`; `gap` to `scx-brep`; `face_props` not ported (the healer's cache, 75 R3; corrected 11-30, IN5); `tolerance_defects` to `scx-repair` |
 | `prism` | 19,647 | the planar core (profiles, regions, fill, fit, arc conversion, loop circles and ellipses) to `scx-planar`; extrusion, sheets and placement to `scx-make`; recognition and measure to `scx-bodyq`; members and gussets to `scx-frames` |
-| `cell_grid` | 6,998 | `scx-planar` |
+| `cell_grid` | 6,998 | `scx-planar` (not yet built, a lattice planner that `find_profiles` does not replace; row IN11) |
 | `develop` | 10,457 | `scx-sheetmetal` |
 | `hlr` | 13,775 | `scx-hlr` |
 | `teeth` | 24,715 | `scx-teeth` |
@@ -229,19 +229,20 @@ because the app holds `Brep`s directly.
 |---|---|
 | `scx-num` | `affine` |
 | `scx-nurbs` | `bspline`, `curve`, `curve_fit`, `curve_knots` |
-| `scx-nurbs-surface` | `surface_cvs`, `network` |
+| `scx-nurbs-surface` | `surface_cvs` (`network`, the Gordon surface, is `scx_make::patch::gordon`) |
 | `scx-surface` | `curve_plane`, `curve_gap`, `axial_section`, `facing_trough`, `vertex_meet` |
 | `scx-planar` | `profile`, `cell_grid`, `paper_gaps`, `conic_projection`, `spline_projection`, `fit_projection`, the 2-D half of `prism` |
 | `scx-sketch` | `constraint`, `sketch_arc` |
-| `scx-brep` | `body` (copy, transform, counts), `provenance` and `history` as `Changes` and `carry`, `point_identity`, `pcurve` |
+| `scx-brep` | `body` (copy, transform, counts), `provenance` and `history` as `Changes` and `carry`, `pcurve` (`point_identity` takes 2-D points: `scx-planar`, not built, row IN9) |
 | `scx-mass` | the mass properties of `measure` |
 | `scx-bodyq` | the rest of `measure`, `contact`, `continuity`, `pick`, `query`, `tangent`, `face_pair`, `face_surface`, `round_face`, `cap`, `mid_sheet`, `mid_joint`, `cylinder_wall`, `joint_turn`, `hole_stacks`, the recognition half of `prism` |
 | `scx-check` | `check`; the result contract of `body` (`finish_proved`, 2.3) |
-| `scx-record` | `file`, `blend_definition` (exact blend records), `label`, `record_check`, `order` (gone: ids are kept, so a record index is the id) |
+| `scx-record` | `file`, `blend_definition` (exact blend records), `order` (gone: ids are kept, so a record index is the id) |
+| `scx-import-sc` | `label` (a label is the kind `build` makes, its natural ranges checked in `record::validate`) and `record_check` (`validate`, then `build` and `Draft::finish`) |
 | `scx-stitch` | `stitch` |
 | `scx-repair` | `heal` |
 | `scx-boolean` | `boolean` (with the planar-sheet Booleans), `split`, `trim` |
-| `scx-make` | `sweep`, `surface` (Coons and bounded patches), `blend_surface`, the extrusion half of `prism` |
+| `scx-make` | `sweep`, `surface` (Coons, Gordon, N-sided and bounded patches: `patch`), `blend_surface`, the extrusion half of `prism` |
 | `scx-blend` | `blend` |
 | `scx-local` | `untrim`, `extend`, `dome` |
 | `scx-offset` | `offset` |

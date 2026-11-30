@@ -21,7 +21,7 @@ use core::f64::consts::{PI, TAU};
 
 use scx_brep::op::Scratch;
 use scx_brep::{Brep, Document, EdgeShape, FaceId, FaceSide};
-use scx_make::{MakeError, Refusal, RevolveFaces, Turn, Unsupported, Wall, revolve, revolve_sheet};
+use scx_make::{MakeError, Refusal, RevolveFaces, Turn, Wall, revolve, revolve_sheet};
 use scx_mass::{Mass, MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
@@ -580,21 +580,62 @@ fn a_profile_across_the_axis_is_refused() {
 }
 
 #[test]
-fn an_arc_whose_circle_crosses_the_axis_outside_it_is_unsupported() {
+fn an_arc_whose_circle_crosses_the_axis_outside_it_sweeps_its_revolution() {
     // The right part of a circle of centre (1, 0) radius 2: the circle crosses x = 0 at
-    // y = +-sqrt 3, outside the arc, so its surface is a spindle torus.
+    // y = +-sqrt 3, outside the arc, so its surface is a spindle torus's outer part, made
+    // as the arc's exact revolution. Pappus: the half disc has area 2 pi and centroid
+    // 1 + 8 / (3 pi); the arc is 2 pi long at centroid 1 + 4 / pi, the line 4 at 1.
     let p = vec![
         arc([1.0, 0.0], [1.0, -2.0], [1.0, 2.0], true),
         ln([1.0, 2.0], [1.0, -2.0]),
     ];
-    let r = revolve(&region(&[p]), &plain(), Turn::Full, &Document::default());
-    assert!(
-        matches!(
-            r,
-            Err(MakeError::Unsupported(Unsupported::SpindleTorus { .. }))
-        ),
-        "{r:?}"
-    );
+    for frame in [plain(), tilted()] {
+        for t in turns() {
+            let (body, faces) = make(core::slice::from_ref(&p), &frame, t);
+            let f = fraction(t);
+            let a = TAU;
+            let caps = if f < 1.0 { 2.0 * a } else { 0.0 };
+            let want = [
+                TAU * (1.0 + 8.0 / (3.0 * PI)) * a * f,
+                TAU * (TAU * (1.0 + 4.0 / PI) + 4.0) * f + caps,
+            ];
+            assert_mass(&body, &frame, want, &format!("spindle {t:?}"));
+            assert_eq!(wall_kinds(&body, &faces.walls[0]), ["other", "cylinder"]);
+            assert_closed_solid(&body, i64::from(t == Turn::Full));
+        }
+    }
+}
+
+#[test]
+fn a_disc_over_the_axis_clipped_to_it_sweeps_a_spindle_apple() {
+    // The disc of radius 5 about (4, 0) kept where x >= 0: the arc from (0, -3) round
+    // through (9, 0) to (0, 3), closed along the axis. Its revolve is the outer part of a
+    // spindle torus with poles at h = -+3 (research 74 §99). By Pappus over the segment,
+    // V = 2 pi int x dA: the disc's 2 pi 4 25 pi less the cut segment's
+    // 2 pi int_{-5}^{-4} (4 + s) 2 sqrt(25 - s^2) ds, done in closed form below.
+    let (c, r) = (4.0_f64, 5.0_f64);
+    let p = vec![
+        arc([c, 0.0], [0.0, -3.0], [0.0, 3.0], true),
+        ln([0.0, 3.0], [0.0, -3.0]),
+    ];
+    // Over the cut (s from -r to -c about the centre): int 2 sqrt(r^2 - s^2) (c + s) ds.
+    let w = |s: f64| {
+        let q = (r * r - s * s).sqrt();
+        // c * (s q + r^2 asin(s / r)) - (2/3) q^3
+        c * (s * q + r * r * fmath::asin(s / r)) - 2.0 / 3.0 * q * q * q
+    };
+    let cut = w(-c) - w(-r);
+    let volume = TAU * (c * PI * r * r - cut);
+    // Area: the arc from angle -a to a about the centre, a = pi - acos(c / r), at radius
+    // c + r cos(t): 2 pi r int (c + r cos t) dt.
+    let a = PI - fmath::acos(c / r);
+    let area = TAU * r * (2.0 * c * a + 2.0 * r * fmath::sin(a));
+    for frame in [plain(), tilted()] {
+        let (body, faces) = make(core::slice::from_ref(&p), &frame, Turn::Full);
+        assert_mass(&body, &frame, [volume, area], "spindle apple");
+        assert_eq!(wall_kinds(&body, &faces.walls[0]), ["other", "axis"]);
+        assert_closed_solid(&body, 0);
+    }
 }
 
 #[test]

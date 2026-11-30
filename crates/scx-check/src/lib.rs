@@ -78,7 +78,8 @@
 //! geometry against finish's allowances: each edge against its faces, its uses and its
 //! vertices, a degenerate edge, and under [`Scope::Full`] a vertex or edge too wide for the
 //! resolution. Each answer is proved or listed as [`Undecided`]; NURBS faces take
-//! the same certified gaps (77 FT4); procedural faces are [`Undecided::Procedural`].
+//! the same certified gaps (77 FT4), as do blend faces, which are exactly their NURBS nets
+//! (research 74 §89); other procedural faces are [`Undecided::Procedural`].
 //!
 //! **Not tested** here: the self-intersection and coincidence of faces, which [`check`]
 //! owns.
@@ -114,7 +115,9 @@ use scx_num::vector3d::Vec3;
 use scx_nurbs::Approach;
 
 pub use error::{Breach, CheckError, ContractError};
-pub use findings::{Finding, Findings, Scope, Spent, Undecided, Why, check, faces_cross};
+pub use findings::{
+    Finding, Findings, Scope, Spent, Undecided, Why, check, faces_cross, faces_cross_pairs,
+};
 /// What [`contract`] does with an edge of more than two fins (see the crate doc); defined
 /// in scx-brep beside the proof a contract keeps on a body ([`ContractProof`]).
 pub use scx_brep::Contacts;

@@ -66,12 +66,14 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
+use scx_planar::{PlanarError, Region};
 use scx_ssi::SsiError;
 use scx_ssi::analytic::{self, Intersection, IntersectionCurve};
 use scx_ssi::general::{self, OnSurface};
 use scx_surface::{Closed, CurveSurfaceHit, Surface, SurfaceError, extend, intersect_curve};
 
 use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
+use crate::loops::{loops_apart, plane_loops};
 
 /// Nothing is skipped by a replacement: the type of the cause of its skipped items.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,6 +109,14 @@ pub enum ReplaceRefusal {
     GapDoesNotClose {
         /// The faces around the gap.
         faces: Vec<FaceId>,
+    },
+    /// A plane face's loops, each met again on its own, cross or touch in the result: two
+    /// holes widened until they overlap, say (task `CO29`). The faces' walls would need
+    /// trimming against each other, which a replacement does not do. Refused by the face
+    /// move and draft; [`replace_faces`] leaves such loops for its caller to judge.
+    LoopsCross {
+        /// The plane face.
+        face: FaceId,
     },
 }
 
@@ -193,7 +203,9 @@ pub fn replace_faces(
     with: &[(FaceId, Surface)],
     cx: &mut Cx<'_>,
 ) -> Result<Done<Replaced>, LocalError> {
-    replace_carrying(body, with, None, cx)
+    // No loop check here: a caller such as offset meets faces through crossing loops and
+    // judges the result itself; the edit stages check ([`replace_carrying`], draft).
+    replace_open(body, with, None, cx).map(|(done, _)| done)
 }
 
 /// Faces of a body that one rigid map moves together (research 78 LO3s): every edge between
@@ -208,13 +220,28 @@ pub(crate) struct Carry {
     pub(crate) faces: BTreeSet<FaceId>,
 }
 
-/// [`replace_faces`], with the faces of `carry` moved by its map.
+/// [`replace_faces`], with the faces of `carry` moved by its map, and each touched plane
+/// face's loops checked ([`loops_hold`]): the face move's own replacement.
 pub(crate) fn replace_carrying(
     body: &Brep,
     with: &[(FaceId, Surface)],
     carry: Option<Carry>,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Replaced>, LocalError> {
+    let (done, touched) = replace_open(body, with, carry, cx)?;
+    loops_hold(&done.body, &touched)?;
+    Ok(done)
+}
+
+/// [`replace_carrying`] before the plane faces' loops are checked ([`loops_hold`]), with
+/// the faces whose loops were met again: for a caller with its own, more precise check of
+/// the same faces to run first.
+pub(crate) fn replace_open(
+    body: &Brep,
+    with: &[(FaceId, Surface)],
+    carry: Option<Carry>,
+    cx: &mut Cx<'_>,
+) -> Result<(Done<Replaced>, BTreeSet<FaceId>), LocalError> {
     let res = cx.doc.resolution();
     if body.resolution() != res {
         return Err(LocalRefusal::OtherDocument.into());
@@ -247,7 +274,7 @@ pub(crate) fn replace_carrying(
             .edit()
             .finish(cx.doc)
             .map_err(|u| LocalDefect::Finish(u.cause))?;
-        return Ok(Done::new(same, changes, Report::empty(0)));
+        return Ok((Done::new(same, changes, Report::empty(0)), BTreeSet::new()));
     }
     let plan = match work.plan() {
         // A continued surface far from its patch can be too loose to certify a trace there (a
@@ -331,11 +358,45 @@ pub(crate) fn replace_carrying(
     let (made, changes) = draft
         .finish(cx.doc)
         .map_err(|u| LocalDefect::Finish(u.cause))?;
-    Ok(Done::new(
-        made,
-        changes,
-        Report::new(Vec::new(), Vec::new(), raised, calls),
+    Ok((
+        Done::new(
+            made,
+            changes,
+            Report::new(Vec::new(), Vec::new(), raised, calls),
+        ),
+        plan.faces,
     ))
+}
+
+/// The resolutions by which [`loops_hold`] grows loop boxes before it lets them clear a face.
+const LOOP_BOX_PAD: f64 = 8.0;
+
+/// Each plane face among `faces` still bounds a region in `made`: no two of its loops'
+/// segments cross or touch, and no hole lies outside the outer loop or inside another hole.
+/// A face with one loop, one whose loops hold an edge other than a line or circle, or one
+/// whose region the planar check leaves undecided, is not checked here. Faces whose loop
+/// boxes stand apart ([`loops_apart`]) are cleared without the exact check.
+pub(crate) fn loops_hold(made: &Brep, faces: &BTreeSet<FaceId>) -> Result<(), LocalError> {
+    for &f in faces {
+        let Some(mut loops) = made.face(f).and_then(plane_loops) else {
+            continue;
+        };
+        // One loop meets no other; boxes clear most faces of several before the exact check.
+        if loops.len() < 2 || loops_apart(&loops, LOOP_BOX_PAD * made.resolution().zone().mm()) {
+            continue;
+        }
+        let outer = loops.remove(0);
+        if let Err(
+            PlanarError::Crossing { .. }
+            | PlanarError::Touching { .. }
+            | PlanarError::HoleOutside { .. }
+            | PlanarError::HoleInHole { .. },
+        ) = Region::new(outer, loops, made.resolution())
+        {
+            return Err(ReplaceRefusal::LoopsCross { face: f }.into());
+        }
+    }
+    Ok(())
 }
 
 /// Whether face `f`'s pcurves need the fitting writer: its surface is not analytic, or one
@@ -627,6 +688,8 @@ impl Work<'_, '_> {
                 Placing::Carried
             } else if let Some(g) = self.lone_face(v)? {
                 Placing::Lone(g)
+            } else if let Some(g) = self.pole_on_faces(v, &touched)? {
+                Placing::Lone(g)
             } else {
                 Placing::Hit
             };
@@ -754,6 +817,61 @@ impl Work<'_, '_> {
             }
         }
         Ok(one.filter(|g| self.new.contains_key(g)))
+    }
+
+    /// The face whose pole `v` is, when `v` ends a collapsed edge of a replaced sphere or
+    /// cone face `g` (a pole on the face's boundary, as where a half ball's flat runs through
+    /// both poles), and the new surface's pole lies on every other face's surface round `v`
+    /// (within the resolution's approximation): the vertex is then placed there, as a lone
+    /// pole is (research 80 `OF11`). `None` otherwise, and the vertex is placed by a hit.
+    fn pole_on_faces(
+        &mut self,
+        v: VertexId,
+        touched: &BTreeSet<EdgeId>,
+    ) -> Result<Option<FaceId>, LocalError> {
+        let vx = self.body.vertex(v).ok_or_else(|| absent(v.into()))?;
+        let mut pole: Option<FaceId> = None;
+        let mut round: BTreeSet<FaceId> = BTreeSet::new();
+        let edges: Vec<EdgeId> = vx.edges().map(scx_brep::Edge::id).collect();
+        for e in edges {
+            let faces = self.around(e)?;
+            let edge = self.body.edge(e).ok_or_else(|| absent(e.into()))?;
+            if touched.contains(&e) && matches!(edge.geometry().shape, EdgeShape::Collapsed) {
+                match faces.as_slice() {
+                    [g, ..] if faces.iter().all(|f| f == g) && pole.is_none_or(|p| p == *g) => {
+                        pole = Some(*g);
+                    }
+                    _ => return Ok(None),
+                }
+            }
+            round.extend(faces);
+        }
+        let Some(g) = pole.filter(|g| self.new.contains_key(g)) else {
+            return Ok(None);
+        };
+        let kinds = (
+            self.body.face(g).map(scx_brep::Face::surface),
+            self.new.get(&g),
+        );
+        if !matches!(
+            kinds,
+            (Some(Surface::Sphere(_)), Some(Surface::Sphere(_)))
+                | (Some(Surface::Cone(_)), Some(Surface::Cone(_)))
+        ) {
+            return Ok(None);
+        }
+        let p = self.lone_point(v, g)?;
+        let within = self.res.approx().mm();
+        for f in round {
+            if f == g {
+                continue;
+            }
+            let s = self.surface_of(f)?.clone();
+            if self.foot(&s, p)?.1 > within {
+                return Ok(None);
+            }
+        }
+        Ok(Some(g))
     }
 
     /// Where the lone vertex `v` of face `g` goes on its new surface: the sphere's pole on

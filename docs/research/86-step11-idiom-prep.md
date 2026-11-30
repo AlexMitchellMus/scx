@@ -555,6 +555,14 @@ dependency; each crate's first row creates the crate and appends its `layers.txt
 | IS3 | import-sc | `open` with `Trust`, `RecordIndex`, heal through stitch with raises and `Changes`; opening work per body against the pin's `to_kernel`; 10 corpus rows | M | IS2 | import-sc → stitch | Opus |
 | IS4 | difftest | Re-base the difftest's pin-record converter on scx-import-sc's decoder (its pin side stays) | S | IS3 | — | Sonnet |
 | ST11 | all | Step gate, two halves. scx: every 01 §1.3 row listed with home and test status (not-ported rows with reasons, the 2 tess rows included); every corpus body opened by IS3 with structure checks passing and opening work recorded. Application: its own rebuild of the design corpus on solidcorex, reported back | M | all above | — | Sonnet |
+| ST11a | all | First pass of the scx half of ST11, started early: every 01 §1.3 row with its home crate, public entry point and the test that covers it, or the reason it is not ported; gaps become plan rows. Re-run at the step gate | M | — | — | — | Sonnet |
+| IN1 | planar | The `geom` leftovers (SmGrid, paper_gaps, SmTools, SmRelation, plane_departures): per item, needed by an app-corpus caller (build it; paper_gaps in scx-planar per 01) or replaced (record by what) | S | ST11a | — | — | Sonnet |
+| IN2 | record | Confirm `scx_import_sc::record::validate` covers the pin's `record_check` and that labels are carried; a row in scx-record if not | S | ST11a | — | — | Sonnet |
+| IN3 | planar | Curve-on-surface and projection family (tangent_field, geodesic_offset, curve_plane, iso and projected `AnyCurve` arms, conic/spline projection): list app-corpus callers, build those, record the rest as replaced | M | ST11a | — | — | Sonnet |
+| IN4 | bodyq | Body-query reads (topology_solver, ShellRayWorld, VertexSector, vertex corner, curve onto body, views, point_identity): each covered by rays, near, on or `scx_hlr::project`, or built | S | ST11a | — | — | Sonnet |
+| IN5 | bodyq | `face_props`: replaced by `scx_bodyq::reads` or cell reads, or built | S | ST11a | — | — | Sonnet |
+| IN6 | sketch | Decision only: `find_profiles` on the Boolean arrangement (79 SK3d) replaces `cell_grid`, or name what cell_grid still does | S | ST11a | — | — | — |
+| IN7 | docs | Correct 01 §1.3 homes ST11a found wrong (gordon, n_sided, network live in `scx-make::patch`) | S | ST11a | — | — | Sonnet |
 
 RB6 (84) is not repeated here; it needs FE1 only.
 
@@ -3928,3 +3936,417 @@ pin's writer refuses (a float over 1e12) never reaches scx; none of the corpus d
 row in the hand-back.
 
 **Open.** None.
+
+## ST11a inventory (11-30)
+
+First pass of the scx half of ST11 (row ST11a). Method: for each row of 01 §1.3 (pin crates, kernel
+areas, `solidcore-ops` modules), the home crate was read from `crates/` at the seed (d9177b39), the
+public entry point from the crate's `lib.rs` exports, and the covering tests from `crates/<home>/tests`
+and the difftest groups in `crates/scx-difftest/tests/diff`. Nothing was built or run: "tested" means a
+test file or difftest group for the row exists, not that it passed on this pass (ST11 re-runs them).
+Names that the port changed on purpose (idiom, 04) were searched under both names; a sub-part marked
+"not found" had no hit under either. Status: **PT** ported+tested, **PU** ported, untested, **PA**
+partial, **NP** not ported. A row that is NP by an accepted design choice (cells, no Kernel, no
+tolerances) says "by design" and is not a gap.
+
+Plan rows named below are in docs/research/72-86. "none" means `grep -rlw` over docs found no row
+(proposed rows IN1-IN7 follow the tables; IN1-IN8 were unused in docs when named).
+
+### Pin crates
+
+| Row | Home | Entry point | Tests / benches | St | Reason, plan row |
+|---|---|---|---|---|---|
+| `solidcore` | split by area | see area table | see area table | PA | gaps listed in the area table |
+| `solidcore-ops` | split by module | see module table | see module table | PA | gaps listed in the module table |
+| `solidcore-record` | `scx-record`, `scx-fates`, `scx-import-sc` | `scx_record::{body::encode,decode,read_text,write_text}`, `scx_fates::History`, `scx_import_sc::open` | scx-record tests (roundtrip, corrupt, body, geometry, blend); scx-fates (history, record, roles); scx-import-sc (open, record, build, native, fuzz); difftest `pin_record`, `t_open_corpus` | PT | metadata is the application's (86 §1.2) |
+| `solidcore-convert` | none | none | none | NP | by design: the stored form is the `Brep` (01 §1.3) |
+| `solidcore-step`, `step-export` | `scx-step` over `scx-p21` | `scx_step::{read,import,build,write}` (`ProductTree`, `assemble`) | scx-step (analytic, nurbs, assemble, write, products, tp_step); scx-p21 (grammar, round_trip, part42_*); difftest `t_p21` | PT | |
+| `solidcore-cadir` | `scx-cadir` | `scx_cadir::{read,write}` | scx-cadir tests (model, read, write) | PT | application half of ST11 covers the converter (86 §8) |
+| `solidcore-tess`, `nurbs-grid-mesh` | `scx-tess` | `scx_tess::{tessellate,tessellate_faces,wireframe}`, `TessSpec` | scx-tess (face, curved, wire, truth, tp_src_e) | PT | the 2 tess `weld_symbol` rows are application (86 §1.2); `nurbs-grid-mesh`'s grid mesher is `cdt` + `curved`, no separate crate |
+| `ssi`, `solidcore-ssi` | `scx-ssi` | `scx_ssi::analytic::*`, `scx_ssi::general::intersect` | scx-ssi (quadrics, coaxial, tangent, march, plane_sections, pole_trace, survey, corpus); difftest `t_ssi`, `t_ssi_coaxial` | PT | |
+| `goldens` | `scx-difftest`, `scx-testkit` corpus | cases only | difftest 56 modules | PT | golden files not carried, by design |
+| `diagnostics` | `Cx`, `Budget`/`Stop` | `scx_brep::op::Cx`, `scx_num::budget` | scx-num budget tests; scx-brep op tests | PT | by design replaced by the trace sink (6.3); trace-sink consumers are not inventoried here |
+| `xtask` | `xtask/` | `cargo xtask fast`, `lint` | the gate itself | PT | |
+
+### Kernel areas
+
+| Row | Home | Entry point | Tests / benches | St | Reason, plan row |
+|---|---|---|---|---|---|
+| `math`, `limits` | `scx-num` | `scx_num::{fmath,math,limits,consts}` | scx-num fmath*, properties; difftest `t_math`, `t_vector`; bench `num`, `num_ic` | PT | |
+| `geom` | `scx-num`, `scx-algo`, `scx-surface`, `scx-brep` | `scx_num::{tol,expansion,transform,extent*}`, `scx_algo::{polynomial,global_solve,krawczyk,hash_table,point_set,pseudo_box}`, `scx_surface::{trough,axial}` | scx-num, scx-algo truth tests; difftest `t_tol`, `t_gsolve`, `t_kraw`, `t_hash`, `t_pset`, `t_pbox`; scx-surface `facing_trough`, `axial_section` | PA | `grid`/`SmGrid`, `paper_gaps`, `SmTools`, `SmRelation`, `plane_departures` not built; no task row (04 11-30 TP-geom-d). IN1 |
+| `nurbs` | `scx-nurbs`, `scx-nurbs-surface`, `scx-curve`, `scx-surface` | `NurbsCurve`, `NurbsSurface`, `scx_nurbs_surface::iges`, `scx_surface::certificate`, `gordon`/`n_sided` in `scx_make::patch` | scx-nurbs, scx-nurbs-surface tests; difftest `t_nurbs`, `t_nurbs_surface*` (incl. iges) | PT | `gordon`/`n_sided` homed in scx-make `patch` (not scx-surface as 01 says): 01 §1.3 to correct |
+| `eval` | per kind | `Curve::point/jet`, `Surface::eval`, `scx_hlr::outline`, `scx_brep::pcurve`, `scx_bodyq::recognize::stacks` | scx-curve, scx-surface `eval_tp`; scx-hlr `outline`; scx-bodyq `recognize` | PA | `label` (to scx-record): no label module found. IN2: replaced, labels are kinds in `scx_import_sc::build` |
+| `curve` | `scx-curve`, `scx-surface`, `scx-planar` | `scx_curve::{Line,Circle,Ellipse,Parabola,Hyperbola,Curve}`, `scx_surface::{AnyCurve,CurveOnSurface,project_curve,drop_curve}`, `scx_nurbs_surface::iso` | scx-curve (kinds_tp, closest_tp, arcs_tp); scx-surface (curves_on_surfaces, project, any_curve); difftest `t_curve`, `t_curve_query`, `t_open_conic` | PA | `tangent_field`, `geodesic_offset`, an `AnyCurve` arm for `iso_curve`/`projected_curve` not found (any_curve.rs says they "join as arms when built"); `conic_projection`, `spline_projection` not found, `fit_projection` only as a curve-fit test; PL6 is crossings only. IN3 |
+| `surface` | `scx-surface`, `scx-bodyq` | `Surface`, `Procedural`, `VolumeMap` (bend, unbend, twist), `InVolume`, `scx_surface::recognize`, `scx_bodyq::{face_surface,mid_sheet,mid_joint,cylinder_wall,side}` | scx-surface (volume_exact, drop_truth, recognize, validity_truth, tp_src_e_volume); scx-bodyq (face_surface, joint, wall); difftest `t_surface`, `t_pcurve` | PT | `surface_point_solve` has no module of its own; its job is `Surface::closest`/`invert` (tests `invert`, `nurbs_invert`); `surface_cache`, `trim_srf_cache` by design (cells) |
+| `intersect` | `scx-ssi`, `scx-surface`, `scx-bodyq`, `scx-curve`, `scx-hlr`, `scx-make` | `scx_ssi::general`, `scx_surface::{intersect_curve,drop_curve}`, `scx_bodyq::{classify_point,rays}`, `scx_hlr::silhouette` | scx-ssi; scx-surface `intersect`, `intersect_nurbs`; scx-bodyq `classify`, `ray_hits`, `ray_edges`; scx-hlr `silhouettes`; difftest `t_curve_surface` | PA | `topology_solver` not found; `views` (to scx-make) not found. IN4: `topology_solver` is the pin's internal solver (replaced by scx-ssi and the Boolean), `views` has no app caller |
+| `topology` | `scx-brep`, `scx-check`, `scx-bodyq`, `scx-boolean`, `scx-local`, `scx-hlr`, `scx-record` | `Brep`, `Draft`, `Changes`, `scx_check::check`, `scx_boolean::*`, `scx_local::extend_sheet` | scx-brep (bodies, finish, heal, transform, pcurve); scx-check (contract, structure, pin_validation); difftest `t_bodies`, `t_pcurve`, `t_pcurve_write` | PA | `ShellRayWorld`, `VertexSector`, `vertex/corner` not found as such (ray and corner reads are in `rays`, `near`, `on`); projection onto a body not found; `LazyBrep` and `brep_cache` by design. IN4: the named reads are covered or replaced; curve onto a body (IN10) is missing |
+| `query` | `scx-bodyq`, `scx-brep`, `scx-tess`, `scx-surface` | `scx_bodyq::{tight,pick,classify_point,contact,continuity}`, `scx_surface::gap`, `scx_brep` cells | scx-bodyq (tight_box, pick, classify, contact, continuity, curvature); scx-surface `gap_truth`, `gap_curves_tp` | PT | `poly` has no counterpart (`scx_bodyq::geom` polylines); `LazyBrep` by design |
+| `mass` | `scx-mass`, `scx-algo` | `scx_mass::{mass,area,volume,face_area,edge_length,faceted_volume}`, `scx_algo::ode` | scx-mass (truth, enclosure, memo, faces, far, rounding); difftest `t_mass`, `t_ode`, `odes` | PT | |
+| `boolean` | `scx-boolean` | `boolean`, `boolean_all`, `combine`, `section`, `split`, `trim`, `imprint`, `interference` | scx-boolean 37 test files (algebra, ops_cases, tp_kernel_*, crossed_cylinders); difftest `t_bodies` | PT | `operand_tolerances` by design; algebra tests are slow (10-40 min) |
+| `blend` | `scx-blend`, `scx-make`, `scx-local`, `scx-surface`, `scx-weld` | `scx_blend::blend`/`blend_with`, `trace`, `plan_overflow`, `scx_make::sheet_blend`, `scx_surface::blend`, `scx_local::remove_faces` | scx-blend 28 test files; scx-surface `blend_exact`, `blend_tp`; difftest `t_fillets` | PA | analytic blends built; NURBS-support blend cases and BL rows beyond the built set are the 80 plan's later waves (80 BL1-BL27); `hcr`/SmHCR not ported by design (74 Q3) |
+| `offset` | `scx-offset`, `scx-algo` | `offset_faces`, `offset_surface`, `shell`, `thicken`, `certified_offset_net`, `outline_touch` | scx-offset 12 test files; difftest `t_offset` | PT | |
+| `sweep`, `primitive` | `scx-make`, `scx-boolean`, `scx-taper` | `extrude`, `revolve`, `loft`, `sweep`, `block`, `cylinder`, `cone`, `sphere`, `torus`, `polyhedron`, `screw`, `scx_taper::extrude` | scx-make 40 test files; scx-taper (extrude, general); difftest `t_taper`, `t_bodies` | PT | |
+| `heal` | `scx-stitch`, `scx-brep`, `scx-bodyq`, `scx-repair` | `stitch`, `sew`, `rebase`, `scx_repair::{heal,repair,patch_holes,rebuild_analytic}` | scx-stitch 8, scx-repair 10 test files | PA | `face_props` (to scx-bodyq) not found; the SMLib healer is deliberately not ported (75 R3), `tolerance_defects` is `scx_repair::heal`/`Sliver` (RP1-RP4). IN5: `face_props` is the healer's cache, not ported with it |
+| `prism` | `scx-planar`, `scx-make`, `scx-bodyq`, `scx-frames` | `Region`, `profiles`, `loop_circle`, `loop_ellipse`, `scx_make::prism`, `scx_bodyq::recognize::prism`, `scx_frames::{member,gusset}` | scx-planar (profiles, recognition, arc_conversion, fit); scx-make `prism`; scx-bodyq `recognize`; scx-frames | PT | |
+| `cell_grid` | `scx-planar` | none | none | NP | no module. NOT replaced by `find_profiles` (79 SK3d finds regions; the pin's grid is a lattice planner); a gap, IN6 corrected: row IN11 |
+| `develop` | `scx-sheetmetal` | `Sheet`, `develop`, `fold`, `BendRule`, `offset_contour` | scx-sheetmetal (develop, fold, chart, contour, slit, bead); difftest `t_sheet` | PT | |
+| `hlr` | `scx-hlr` | `prepare`, `trace_silhouettes`, `Visibility`, `outline`, `View` | scx-hlr (visibility, drawings, silhouettes, freeform, outline, pin_cases) | PT | |
+| `teeth` | `scx-teeth` | `gear`, `pair`, `outline::{external,hub}`, `shaft_spline`, `involute`, `seat` | scx-teeth (gear, involute, outline, pair, seat, series, straight, views) | PT | |
+| `weld_symbol` | `scx-weld` | `contour_mark`, `v_groove_height`, `WeldContour` | scx-weld `symbol` | PT | |
+| `mesh_reconstruction`, `mesh_reduce` | `scx-mesh` | `reconstruct`, `reduce`, `faceted`, `extrusion`, `revolution`, `parts`, `mixed`, STL | scx-mesh 11 test files; difftest `t_mesh` | PT | |
+| `kernel` (`fixes`) | none | none | none | NP | by design: no switches (6.3) |
+| `error` | each crate's `*Error` | per crate | per crate | PT | |
+| `profile.rs` | trace sink | `Cx` | none | NP | by design: the trace sink (6.3) |
+
+### `solidcore-ops` modules
+
+| Row | Home | Entry point | Tests / benches | St | Reason, plan row |
+|---|---|---|---|---|---|
+| `affine` | `scx-num` | `scx_num::transform` | scx-num `frame_map_truth`; difftest `t_transform` | PT | |
+| `bspline`, `curve`, `curve_fit`, `curve_knots` | `scx-nurbs` | `NurbsCurve`, `fit::*`, `KnotVector`, `KnotRemoval` | scx-nurbs (curve_tp, edit_tp, fit_tp, eval_tp); difftest `t_nurbs` | PT | |
+| `surface_cvs`, `network` | `scx-nurbs-surface`, `scx-make` | `Net`, `NurbsSurface::edit`, `scx_make::patch::gordon` | scx-nurbs-surface `truth_tb2`; scx-make `gordon`, `gordon_truth`; difftest `t_nurbs_surface_edit` | PT | `network` lands in scx-make `patch`, not scx-nurbs-surface (01 to correct, with the nurbs row above) |
+| `curve_plane`, `curve_gap`, `axial_section`, `facing_trough`, `vertex_meet` | `scx-surface` | `axial_section`, `facing_trough`, `points_meet`, `scx_surface::gap` | scx-surface `axial_section`, `facing_trough`, `vertex_meet`, `gap_truth`, `gap_curves_tp` | PA | `curve_plane` not found. IN3 |
+| `profile`, `cell_grid`, `paper_gaps`, `conic_projection`, `spline_projection`, `fit_projection`, 2-D `prism` | `scx-planar` | `Region`, `profiles`, `fit_path`, `boolean`, `crossings`, `offset`, `find_profiles` | scx-planar (profiles, fit, region_boolean, crossings, offset, recognition) | PA | `cell_grid` (IN6, row IN11), `paper_gaps` (IN1), `conic_projection`, `spline_projection` (IN3) not found; `fit_projection` is `fit_path`? unconfirmed |
+| `constraint`, `sketch_arc` | `scx-sketch` | `System`, `Constraint`, `solve`, `motion`, `arc` | scx-sketch 7 test files | PT | |
+| `body`, `provenance`, `history`, `point_identity`, `pcurve` | `scx-brep` | `Brep` (copy, transform), `Changes`, `carry`, `pcurve::*` | scx-brep (bodies, transform, pcurve, touched); difftest `t_pcurve`, `t_pcurve_write` | PA | `point_identity` not found (no hit under either name); it is `ordered_nearby_points`, which the app's sketch calls: IN4, row IN9 |
+| `measure` (mass part) | `scx-mass` | `mass`, `area`, `volume` | scx-mass | PT | |
+| `measure`, `contact`, `continuity`, `pick`, `query`, `tangent`, `face_pair`, `face_surface`, `round_face`, `cap`, `mid_sheet`, `mid_joint`, `cylinder_wall`, `joint_turn`, `hole_stacks`, recognition half of `prism` | `scx-bodyq` | modules of the same names (`contact`, `continuity`, `pick`, `pick_at`, `tangent`, `face_pair`, `face_surface`, `round_face`, `cap`, `mid_sheet`, `mid_joint`, `cylinder_wall`, `joint`, `recognize::stacks`) | scx-bodyq 39 test files, one per module | PT | |
+| `check`, `finish_proved` | `scx-check`, `scx-brep` | `scx_check::check`, `faces_cross`, `Brep::finish`, `ContractProof` | scx-check (contract, structure, gaps, never_writes); scx-brep `finish` | PT | |
+| `file`, `blend_definition`, `label`, `record_check`, `order` | `scx-record`, `scx-import-sc` | `scx_record::body::{encode,decode}`, `scx_import_sc::{open,read}`, `validate` | scx-record (blend, body, roundtrip); scx-import-sc (record, validate, record_fuzz) | PA | `label` and `record_check` have no module under those names: the checks live in `scx_import_sc::record::validate`; labels become kinds in `build` (IN2: covered). `order` gone by design |
+| `stitch` | `scx-stitch` | `stitch`, `sew`, `rebase` | scx-stitch | PT | |
+| `heal` | `scx-repair` | `heal`, `repair`, `patch_holes` | scx-repair | PT | |
+| `boolean`, `split`, `trim` | `scx-boolean` | `boolean`, `split`, `trim`, planar sheet Booleans in `planar` | scx-boolean `ops_cases`, `split`, `trim`, `tp_kernel_*` | PT | |
+| `sweep`, `surface`, `blend_surface`, extrusion half of `prism` | `scx-make` | `sweep`, `patch::{coons,n_sided}`, `section_blend`, `extrude` | scx-make `sweep*`, `patch*`, `extrude`, `prism` | PT | |
+| `blend` | `scx-blend` | `blend`, `blend_with`, `trace`, `Chain` | scx-blend 28 test files | PA | see `blend` area row: NURBS-support later waves |
+| `untrim`, `extend`, `dome` | `scx-local` | `untrim`, `extend_sheet`, `dome` | scx-local (untrim, extend, dome, tp_kernel_untrim) | PT | |
+| `offset` | `scx-offset` | `offset_faces`, `shell`, `thicken` | scx-offset | PT | |
+| `develop` | `scx-sheetmetal` | `develop`, `fold` | scx-sheetmetal | PT | |
+| faceting calls of `measure` and `hlr` | `scx-tess` | `tessellate`, `wireframe` | scx-tess | PT | |
+| `hlr`, `outline` | `scx-hlr` | `trace_silhouettes`, `Visibility`, `outline` | scx-hlr | PT | |
+| `mesh`, `faceted` | `scx-mesh` | `reconstruct`, `reduce`, `faceted` | scx-mesh | PT | |
+| `step_assembly` | `scx-step` | `ProductTree`, `PlacedBody`, `assemble` | scx-step `assemble`, `products` | PT | |
+| `dxf` | `scx-dxf` | `read`, `write`, `FileModel` | scx-dxf (corpus, entities, tokens, write) | PT | |
+| `stop` (extrude to next), `shaft_spline` | `scx-features` | `extrude_to_next`, `to_next`, `shaft_spline` | scx-features (to_next, up_to, shaft_spline) | PT | |
+| `frame_member`, `frame_gusset`, `frame_trim`, `tube_cope`, `section_corners` | `scx-frames` | `member`, `gusset`, `trim`, `cope`, `corners` | scx-frames 5 test files (one per module) | PT | |
+| `bead` | `scx-weld` | `bead`, `beads` | scx-weld `bead`, `beads` | PT | |
+| `test_corpus` | `scx-testkit` | `corpus` | scx-testkit `corpus.rs`, `pin_layout.rs` | PT | |
+| `session`, `cancel`, `fuel`, `error` | `Cx`, `Settings`, `Budget`/`Stop`, each crate's error | `scx_brep::op::{Cx,Settings}`, `scx_num::budget` | scx-brep op; every crate's `Stop` and budget tests | PT | `session` gone by design |
+
+Extra crates present but not in 01 §1.3: `scx-deform` (tests jacobian, truth, wrap) and `scx-taper`
+(counted above), `scx-bench`, `scx-features`, `scx-fates`, `scx-import-sc`. None is a gap.
+
+### Counts
+
+Counted from the three tables with the St column (a row of `solidcore` and `solidcore-ops` counts as
+PA; rows that are NP by design are included in NP and listed).
+
+65 rows: ported+tested (PT) 47, ported untested (PU) 0, partial (PA) 14, not ported (NP) 4 (all by design except `cell_grid`, which IN6 found is a real gap: `solidcore-convert`, `cell_grid`, `kernel` (`fixes`), `profile.rs`).
+
+### Gaps and proposed rows
+
+Gaps with an existing plan row: blend NURBS-support waves (80 BL rows); SMLib healer and `tolerance_defects`
+(75 RP1-RP4, the healer not ported on purpose); SmHCR (74 Q3, each caller has a row); conic and spline
+crossings (74 PL6) for drawings only.
+
+Gaps with no plan row (all found by name search over the crates and `grep -rlw` over docs; the first
+needs only a decision):
+
+- IN1: `geom` leftovers: `SmGrid`/`grid`, `paper_gaps`, `SmTools`, `SmRelation`, `plane_departures`, the
+  contact-tolerance helpers (04 11-30 TP-geom-d: "wait on two modules with no task row"). Row: decide per
+  item whether it is needed (callers: `paper_gaps` is `scx-planar` per 01 §1.3) or recorded as replaced; build the needed ones.
+- IN2: `label` (pin `eval/label`, to `scx-record`) and `record_check`: confirm whether `scx_import_sc::record::validate`
+  covers `record_check` and whether labels are carried; if not, a row in `scx-record`.
+  **Result 11-30: covered, no row** (`validate` is the structure half, `build` plus `Draft::finish` the
+  geometry and agreement half; labels become kinds; 86 "IN2-IN7 as built").
+- IN3: curve-on-surface and projection family: `tangent_field`, `geodesic_offset`, `AnyCurve` arms for iso
+  and projected curves, `curve_plane`, `conic_projection`, `spline_projection` (planar), `fit_projection`. Row: list the
+  callers in the app corpus (ST11 application half) and build only those, else mark replaced.
+- IN4: body-query leftovers: `topology_solver`, `ShellRayWorld`/`VertexSector`/`vertex/corner` as named
+  reads, projection of a curve onto a body, `views` (to `scx-make`), `point_identity`. Row: confirm each is covered
+  by `rays`/`near`/`on`/`scx_hlr::project` or build it.
+  **Result 11-30: five replaced (topology_solver, ShellRayWorld, VertexSector, vertex corner, views as no
+  caller), two missing: `point_identity` (app caller: the sketch's link rebuild; row IN9) and the face-trimmed
+  projection of a curve onto a body (no app caller found; row IN10, deferred).**
+- IN5: `face_props` (to `scx-bodyq`): confirm it is replaced by `scx_bodyq::reads`/`scx_brep` cell reads, or build.
+  **Result 11-30: not a read; it is the SMLib healer's per-face cache, not ported on purpose (75 R3, RP0). Its
+  one read half (loop containment, point in face) is `scx_brep` boundary tree and `scx_bodyq::reads`. No row.**
+- IN6: `cell_grid` (to `scx-planar`): record that `find_profiles` over the Boolean arrangement replaces it (a decision row, no code).
+  **Result 11-30: the premise is wrong. `cell_grid` is a lattice planner (hexagon, square, triangle, circle,
+  polygon cells over a field, three clip modes), not a profile finder; `find_profiles` replaces none of it.
+  Build row IN11 (scx-planar).**
+- IN7: 01 §1.3 corrections: `gordon`, `n_sided` and `network` are in `scx-make::patch`, not
+  `scx-surface`/`scx-nurbs-surface`; the `diagnostics` and `profile.rs` rows name `Cx`/`Budget`.
+  **Result 11-30: done in 01 (seven corrections, listed in 86 "IN2-IN7 as built").**
+
+**Caveat.** "Not found" was a name search, not a read of every module: IN2 to IN5 are most likely
+renamed or folded into other reads, and ST11 (the step gate) should settle each by a one-line pointer
+or a row. No library code was changed and nothing was built.
+
+## IN2-IN7 as built (11-30)
+
+Confirmation pass, read only (no library code, nothing built or run). Sources: the pin's
+`solidcore-ops/src/{record_check,label,point_identity,cell_grid}.rs`, `solidcore/src/{eval/label,
+heal/face_props,query/point_identity,cell_grid,intersect/{views,topology_solver},topology/{shell,
+api_projection,vertex/corner}}`, and the app side (`kernel-api`, `kernel`, `smlib`, `sketch`, `engine`)
+for callers; the scx crates named below. New row ids IN9-IN11 were unused in docs (`grep -rlw`). IN8 stays
+reserved. The ST11a "not found" claims for IN2 to IN5 were name searches; each is now read.
+
+**IN2: covered, no row.** The pin's `record_check` is four things: `Brep::validate` (structure), the
+geometric records of every edge and face (`eval::check`: frames unit and perpendicular to 1e-8, planes that
+span two directions, placed revolutions), `agreement` (curves meet their vertices, pcurves lift onto edges and
+continue, loops enclose area and turn the right way) and `faces_facing_apart`. `scx_import_sc::record::validate`
+is the first (counts, geometry numbers, intervals against natural ranges, references, loops, regions, shells,
+use lists, canonical order, blends: typed causes, in the pin's order). The second is the checked
+constructors of `scx_import_sc::build` (`Frame::from_axes`, `plane`, each kind's `new`: `B::Frame`,
+`DegeneratePlane`, `Surface`). The third is `Draft::finish` (pcurve against edge, edge ends against vertices,
+loops) and `scx_check::contract` plus `gaps` (edge on its faces, use follows edge; the pin's `AREA_SAMPLES`
+sampling is a certified bound here). The fourth is the radial order of fins in `scx_check::radial`/`structure`
+(a face's two uses in two shells facing opposite ways is also a `StructureCause`). Labels: a record's surface and
+curve labels are not kept as a table; each becomes the kernel kind it names (`Kept::Exact`, its NURBS form
+proved by sampling and dropped), or the form is the geometry with a reason (`Kept::Form(Why)`), and a ball patch,
+placed revolution or blend keeps its record in `Built::stored`. `label`'s three reads are: natural ranges
+(`validate/geometry.rs`: `curve_natural`, `parameter_natural`, `OutsideDomain`, `PastATurn`), the edge interval on
+its circle (the kernel curve's own parameter), and `form_turns` (the `natural(f, make)` sense choice in
+`build/geom.rs`). 01 had both under `scx-record`; they live in `scx-import-sc` (01 corrected).
+
+**IN3** is not in this task (a separate row).
+
+**IN4: five of seven replaced, two missing.**
+- `topology_solver` (8,000 lines): the pin's engine, used by the Boolean's topology intersector, offsets and
+  `ShellRayWorld`; not a body read. Replaced by `scx-ssi` (surface pairs), `scx-boolean` (the intersector) and
+  `scx_bodyq::rays` (shell rays); its silhouette-accuracy tests are `scx-hlr` truths (81 sorted them). 01 corrected.
+- `ShellRayWorld`: the trait through which `shell_ray_sector` reaches geometry: covered by
+  `classify_point` step 2 (`rays`) and `sides_along`/`side_at_touch` (72 §3.5 BQ2).
+- `VertexSector` (`SmFace::FindVertexSector`, a Boolean helper): covered by `side_at_touch`/`sides_along` and the
+  Boolean's own seeds; no public read wanted.
+- `vertex/corner`: not a query but `SmVertex::AssertValid` test 1 (vertex against the corner its faces define).
+  Replaced by `scx_check::gaps` (edge ends against vertices, edges on faces) and `Draft::finish`; a vertex that
+  both passes is within the stated allowances of the faces through the edges. The three-surface corner solve is
+  not ported (the vertex is a ball, 09 §3). No row.
+- `views` (`curves_from_views`, the pin's `curve::two_view`): extrude two curves along two directions and
+  intersect. Not built; `scx_ssi::general::intersect` of two extrusions would do it. No caller in the app (not in
+  `kernel-api`, `smlib`, `kernel`): no row; 01 now says "not built, no caller".
+- `point_identity` (`ordered_nearby_points`): MISSING, and the app calls it: `sketch/src/link.rs:1511` and
+  `link_rebuild.rs:246` decide which of two point lists is the same point set moved a little (sketch link rebuild).
+  Row **IN9**. It takes 2-D points, so 01's home `scx-brep` is wrong; home `scx-planar`.
+- Projection of a curve onto a body (`project_curve_onto_brep`, ops `sweep::project_curves`: a curve projected
+  along a direction onto one face, cut by the face's trims): MISSING. `scx_surface::project_curve` is the
+  surface-level closed form (75 SF1) and says the trim cut "is where `scx-bodyq` projects a curve onto a body",
+  which is not built. The only app route is `smlib::sweeps::project_curves`, which nothing in `kernel` or the
+  engine calls, so no caller needs it now. Row **IN10**, deferred until a caller appears (decision: build vs wait,
+  recommendation: wait; it is a closed-form cut by `Brep` boundary trees plus `intersect_curve`, so it is cheap
+  when wanted). `scx_hlr::project` is the plane image of a curve for views, not this.
+
+**IN5: replaced.** `face_props` is `SmFaceProps`/`SmLoopProps`: the SMLib healer's cached per-face and per-loop
+values (stages 1 to 3, seam problems, loop containment tree, classification record), read only by `heal_data`
+and `topology::face::p4`. The healer is not ported on purpose (75 R3: it widens tolerances; RP0), so its cache is
+not either; its reads exist as `scx_brep` boundary trees (point in face, loop winding) and `scx_bodyq::reads`
+(`face_uv`, `face_contains`, `faces_at`). 01's `face_props` to `scx-bodyq` was wrong (corrected).
+
+**IN6: the premise is wrong; `cell_grid` is not replaced.** ST11a recorded that `find_profiles` replaces it. It
+does not. The pin's `cell_grid` (929 lines plus `exact`, `free`, `lattice`, `region`, `snap`: 6,069 lines with
+2,873 of tests) fills a sketch field (outer loops, keep-outs nested by depth) with cells of one shape (hexagon,
+square, triangle, circle, polygon on a dot grid) at a size and web, anchored and rotated, with three clip modes:
+`Whole` (only cells inside), `Free` (cell cap field exactly) and `Snap` (field edges move onto lattice lines,
+partial cells cut along their own chords); it returns each cell's closed loops, the whole and partial counts and
+the open area. `find_profiles` (79 SK3d) turns a set of curves into regions; it computes no lattice, no cells and
+no clip. The app uses it (`engine/src/cmd/cell_grid.rs`, `kernel-api::CellGrid`: `plan_cell_grid`, `cell_regions`,
+`default_cell_grid`). What `find_profiles` does give is the reading of the field (the nested `Region`s) and the
+Boolean for `Free` clipping. Options: (a) record it as replaced (wrong, loses a shipped feature); (b) build
+`scx_planar::cell_grid` on `Region` and `boolean`; (c) leave it to the app. Recommendation: **(b), row IN11**,
+because the pin itself defines it as geometry any client uses, and the Boolean it needs is already ours. The
+design: the lattice by integer indices (centre = anchor + R(angle)(i h, i p/2 + j p), no accumulation), the cell
+counts by field box with a budget (not a `MAX_CELLS` constant), `Whole` by `Region::classify`/boolean, `Free` by
+`boolean(cell, field, Intersect)`, `Snap` only for the three tilings, the pin's `exact` flatten-to-1e-4 replaced
+by exact conic distance where `scx_planar` has it. Truth tests: cell areas against closed forms (hexagon
+`(3 sqrt 3 / 2) r^2`), the open area equal to the field area minus the web strips, every cell inside the field and
+clear of every keep-out, determinism of the lattice under translation by a lattice vector.
+
+**IN7: 01 §1.3 corrections made** (this branch, `docs/01-architecture.md`): (1) `gordon`, `n_sided` live in
+`scx_make::patch` (with `coons`), not `scx-surface`; (2) `network` (the Gordon surface) is `scx_make::patch::gordon`,
+`scx-nurbs-surface` keeps `surface_cvs`; (3) `topology_solver` is not a `scx-bodyq` unit; (4) `views` is not built
+and has no caller; (5) `face_props` is not ported; (6) `label` and `record_check` are in `scx-import-sc`, not
+`scx-record`; (7) `point_identity` is 2-D (`scx-planar`, row IN9), not `scx-brep`. The `scx-bodyq` crate-table row
+and the topology row no longer list the topology solver, vertex corners or projection onto a body, and the
+`cell_grid` row says not yet built. The `diagnostics` and `profile.rs` rows already say `Cx` and the trace sink
+(`scx_brep::op::{Cx, Settings, Trace}` exist); no change. Not confirmed here and left as 01 has them: the
+`curve` row's `tangent_field`, `geodesic_offset`, `conic_projection` homes (IN3) and `paper_gaps` (IN1).
+
+**Proposed build rows** (ids unused in docs):
+
+| ID | Home | Task | Size | Needs | Model |
+|---|---|---|---|---|---|
+| IN9 | planar | `ordered_nearby_points` as `scx_planar::point_identity`: ordered 2-D points that moved a little are the same set (each new point uniquely nearest its old one within `within * (1 + max |p|)`), sorted-axis candidate search, work from `Budget`, typed errors; truth: permutations are not identity, ambiguous matches refused, translation-invariant | S | — | Sonnet |
+| IN10 | bodyq | Curve projected along a direction onto one face of a body, cut by the face's trims (`scx_surface::project_curve`, `intersect_curve`, the boundary tree). DEFERRED: no app caller | M | a caller | Sonnet |
+| IN11 | planar | `scx_planar::cell_grid`: lattice cell planner (shapes, dot grids, `Whole`/`Free`/`Snap`), on `Region` and `boolean` (IN6) | M | — | Opus |
+| IN12 | planar | `cell_grid` Free and Snap speed: 1.4-2x the pin on the 30k-cell case (one general Boolean per boundary cell, about 50 µs); a convex-cell clip for line-only fields, the Boolean only where a boundary is curved; Snap refit of arcs | IN11 | — | Sonnet |
+
+Open: the pin's `cell_grid` tests (2,873 lines) are sorted N by 04 TP-small-b "because scx-planar has no task
+row"; IN11 gives them one. IN3 and IN1 are separate rows.
+
+## IN11 and IN9 as built (11-30)
+
+**Built.** `scx_planar::cell_grid` (IN11) and `scx_planar::point_identity` (IN9), new modules; one
+crate-internal constructor `Region::proved` (below); a difftest `t_cell_grid` against the pin. No existing
+path changed: no work is added to any caller of `Region`, `boolean` or `contact`.
+
+API (IN11):
+- `Lattice::new(shape: CellShape, size: f64, web: f64, angle: f64, anchor: Point2) -> Result<Lattice, CellGridError>`,
+  with `CellShape::{Hexagon, Square, Triangle, Circle { grid }, Polygon { sides, grid }}` and
+  `DotGrid::{Square, Hexagonal}`; getters `pitch`, `is_tiling`, `cell_area` (closed forms `n a^2 tan(pi/n)`,
+  `pi a^2`), `centre(i, j)`, `polygon(i, j) -> Option<Vec<Point2>>`, `cell(i, j) -> Vec<Segment>`.
+- `plan(field: &[Region], lattice: &Lattice, clips: Clips, res: Resolution, budget: &mut Budget, stop: &Stop)
+  -> Result<Plan, CellGridError>`. `Clips { field: Clip, keepout: Clip }`, `Clip::{Whole { margin }, Free,
+  Snap { inset }}`. `Plan { cells: Vec<Cell>, notes: Vec<Note> }` with `whole()`, `partial()` (Exact + Free),
+  `fallback()`, `count(kind)`, `open_area()`. `Cell { i, j, kind: CellKind::{Whole, Exact, Fallback, Free},
+  centre, regions: Vec<Region>, area }`. `Note::{NotSnapped { region, in_loop, why: SnapRefusal::{Curved,
+  Collapses, Flips, NotRegion} }, SnapActsAsWhole}`.
+- `CellGridError::{Size, Web, Sides, Angle, Anchor, Margin, Inset, SizeUnderResolution, Resolution, Cell,
+  Classify, Boolean, Exhausted, Stopped}`, each with `kind()` and `name()`.
+
+API (IN9): `ordered_nearby_points(old: &[Point2], new: &[Point2], within: f64, budget: &mut Budget) ->
+Result<Identity, PointIdentityError>`, `Identity::{Same, Moved { index }, Ambiguous { index, rival }}`,
+`PointIdentityError::{Lengths, Within, NotFinite, Exhausted}`.
+
+**Decisions** (each with an adversarial check).
+1. *The field is `&[Region]`, not loose loops.* The pin takes `&[Loop2]` and sorts outer loops from holes by
+   orientation. For: `Region` already proves closure, simplicity and nesting, so the planner never meets an
+   open or crossing loop and the holes are the keep-outs by construction. Against: a caller with loops must
+   build regions first. Check: the app's sketch already finds regions (`find_profiles`), so it holds them.
+2. *Lattice cells are closed forms of `(i, j)`; the budget replaces `MAX_CELLS`.* The index range is
+   estimated from the field's box and charged up front, so an oversized field is refused before any work.
+   For: deterministic, no fixed cap. Against: the estimate over-counts a thin diagonal field. Check: the
+   charge is the box's cell count, at most a constant times the cells a dense field gets.
+3. *Boundary contact is certified (`contact` at the resolution), not flattened.* The pin flattens curves to
+   1e-4 mm. For: arcs, ellipses and cubics are tested on their own curves, and a margin is exact (the
+   contact tolerance is the margin). Against: `contact` costs more than a polygon test. Check: a box-tree
+   pre-test skips every cell whose box no boundary box comes near (below), so only boundary cells pay.
+4. *Circle cells are true circles.* The pin uses 64-gons internally. Both agree on every circle case of the
+   difftest to 1e-6 (the pin reports the exact circle area).
+5. *Polygon pitch is exact.* The pitch is the least lattice spacing at which the nearest neighbours are one web
+   apart: the convex hull of the cell's difference body, bisected along each grid vector. **The pin looks
+   wrong** for an odd number of sides: it spaces by `width + web`, which leaves the nearest neighbours more than
+   a web apart. Truth test `polygon_cells_keep_exactly_the_web_to_their_nearest_neighbours_on_both_grids`
+   (n = 3..12, both grids) proves the gap is the web; squares on the square grid and hexagons on the
+   hexagonal grid come out at `size + web`, as the tilings do. The pin is conservative (fewer cells), never
+   unsafe.
+6. *Snap: exact cells come from one Boolean with the snapped field.* That equals the union of the cell's
+   tiles the pin builds. *Fallback* is the largest single-line piece clear of the boundary.
+7. *Snap does not refit arcs.* A loop with any curve stays as drawn (`Note::NotSnapped { why: Curved }`) and
+   cells it reaches fall back. The pin refits arc ends onto lattice lines. Open below. On the difftest's round
+   keep-out both sides still agree on every count and area.
+8. *A whole cell's region is built without re-checking every cell.* The first cell of each outline (up and down
+   triangles; one for the other shapes) goes through `Region::new`; the rest use `Region::proved`
+   (`pub(crate)`), since each is that outline moved by a lattice vector. For: `Region::new` cost ~15 us a
+   cell, more than the rest of planning a whole cell (Whole on 30k hexagons fell from 360-860 ms to 11-16
+   ms). Against: an unchecked constructor in `region.rs`. Check: translation keeps closure exact (shared
+   endpoints are moved by the same operation), keeps orientation, and changes lengths by rounding only;
+   the checked cell lies in the same field box as the others, so its rounding is of the same order; a test
+   asserts every whole cell's region equals the fully checked one.
+9. *IN9 truth over pin.* (a) A rival whose distance overflows is farther than any finite move: not a rival
+   (the pin answers "not the same"). (b) An allowance that overflows (a point near `f64::MAX`) allows every
+   finite move, so an unmoved point there is `Same` (the pin refuses it). (c) No 20,000-point cap: the sort
+   is `O(n log n)` and the budget bounds the rival search (one unit per rival examined, the pin's own charge,
+   so its 20,000 / 19,999 budget boundary holds unchanged).
+
+**Work counts.** Existing paths: none added (`Region::proved` is new and used only by `cell_grid`).
+Timing, 1000 x 1000 mm field, hexagons size 5 web 1.2 (about 30k cells; scx / pin, throwaway timers, test
+profile, one run): Whole 0: 10.9 / 18.0 ms; Whole 0.37 rad: 16.0 / 26.8 ms; Free 0: 40.3 / 19.8 ms; Free
+0.37: 51.2 / 29.3 ms; Snap 0: 48.3 / 34.4 ms; Snap 0.37: 43.2 / 32.3 ms. Counts and areas equal in all six.
+Before the box-tree pre-test and `Region::proved` the same runs took 360-1640 ms. Free and Snap cost about
+50 us per boundary cell (one `boolean` each), 1.4-2x the pin; see Open.
+
+**Pin agreement** (`t_cell_grid`, 240 inputs: rectangle, the pin's ALIGNED field, a square hole, a round
+hole, a triangle; hexagon, square, triangle, circles on both grids, 6-, 8- and 5-gons; Whole, Free, Snap;
+angle 0 and 0.37): 218 equal counts with areas within 1e-6, 22 pin defects (all the 5-gon cases: decision 5),
+0 mismatches. The pin's `partial` includes fallback cells; ours does not, so it is compared with
+`partial() + fallback()`.
+
+**Tests.** `crates/scx-planar/tests/cell_grid.rs`, 25: closed-form cell areas; the web gap for the tilings
+and for polygons n = 3..12 on both grids; the pin's ALIGNED field (11 whole, 12 partial, area
+`A (11 + 6*5/6 + 4*5/12 + 2/2)`, and the same from a slightly larger field); Whole equals brute force over
+corners for four shapes (and every whole region equals the checked one); a field on square-cell sides keeps
+every cell under all clips; inset 1 drops one ring, `(n-2)(m-2)`; the diagonal `x + y = k p` gives
+`k(k+1)/2` whole and `k+1` halves; Free area equals an independent Sutherland-Hodgman clip, cell by cell; a
+circle cell under a half-plane has the closed-form segment area; a keep-out inside a cell leaves a hole of
+exact area; a round keep-out drops exactly the cells within its radius under Whole and falls back to 5/6,
+1/2 or 1/6 pieces under Snap; a margin drops exactly the cells nearer than it; a one-cell triangle field;
+a stepped edge snaps away; a sliver collapses; circles under Snap act as Whole with a note; lattice-vector
+translation and rotation with the field; empty and tiny fields; budget refusal and Stop; parameter errors;
+a cubic edge under Whole and the Boolean's `GeneralCurve` refusal under Free; determinism.
+`crates/scx-planar/tests/point_identity.rs`, 7: the pin's three tests ported (20k points, swaps,
+coincident points, the 1e3 and 1e5 offsets at budget 20,000 / 19,999, overflow cases with the truth-over-pin
+answers of decision 9), the exact 4/3 threshold, the first moved point named, translation invariance, and
+each error cause. No tests removed.
+
+**Bugs found.** None in existing code. In the pin: the odd-polygon pitch (decision 5) and the two IN9
+overflow answers (decision 9).
+
+**Checks.** fmt clean; `cargo clippy -p scx-planar --all-targets -- -D warnings` clean; nextest
+`binary(cell_grid)|binary(point_identity)`: 32 passed; difftest `t_cell_grid`: 240 inputs, 218 exact, 22 pin
+defects, 0 mismatches; `xtask lint` (tail in the hand-back).
+
+**Open.** (1) Snap of loops with arcs: refit arc ends onto lattice lines as the pin does, or keep them as
+drawn (now). (2) Free and Snap boundary cells cost one general `boolean` each (about 50 us); a convex-cell
+clip for line-only fields would bring them under the pin. (3) Free over an ellipse or cubic edge is refused
+by the Boolean (`GeneralCurve`); Whole and the fallback handle them.
+
+**Sources.** The pin's `solidcore/src/cell_grid/{lattice,snap,exact,free,region}.rs` and its tests, and
+`query/point_identity.rs` (read only). Red Blob Games, "Hexagonal Grids" (lattice and axial coordinates);
+Sutherland and Hodgman, "Reentrant polygon clipping" (CACM 1974), for the independent clip in the tests;
+Ericson, *Real-Time Collision Detection* (2005), ch. 5 and 9, for the distance between convex polygons
+and the Minkowski difference behind the exact polygon pitch. The pin's lattice formulas are kept for the
+tilings (they are the closed forms); its pitch is replaced for polygons (decision 5).
+
+## IN12 as built (11-30)
+
+**Built.** `cell_grid` Free and Snap (`Exact`) cells no longer run a general `boolean` when one straight
+field edge is the only thing reaching a polygon cell. API unchanged; no new public items.
+
+- `Planner::one_line` finds the boundary edges within 8 resolutions of the cell. It applies only when exactly
+  one reaches the cell, it is a line, both its ends lie beyond that distance from the cell (so it runs
+  past the cell), and every corner is either within half a resolution of its line or more than 8 resolutions
+  from it. `trim_by_line` then answers All (the cell is on the field's side: kept whole), Nothing, or the
+  cell cut by the line (Sutherland-Hodgman on a convex polygon, counter-clockwise kept, so the piece is
+  convex and its corners are at least 8 resolutions apart or are original corners). The piece is built with
+  `Region::proved`. Anything else (a circle cell, a curved edge near, two or more edges, a field corner, a
+  corner in the band between 0.5 and 8 resolutions from the line) takes the Boolean as before.
+- `hits` (the boundary test, also used by Snap's fallback) skips a line edge whose gap to a convex polygon
+  probe exceeds twice the tolerance, and counts it reached when the gap is within half the tolerance; only
+  the band between goes to `contact`. This took Snap on a rotated field (every boundary cell falls back and tries
+  about 20 pieces) from 31.8 to 19.4 ms.
+
+**Decisions** (each with an adversarial check).
+1. *One line, not a general convex clip of several edges.* For: it is the case of every straight boundary
+   cell; a corner of the field has two edges and a reflex corner is not convex. Against: the four corner
+   cells (and cells with a second edge) still pay a Boolean. Check: counted below, 2-4 per plan; two-edge
+   convex corners would add ~100 lines for 4 cells.
+2. *The 0.5 / 8 resolution bands.* Inside half a resolution the Boolean also treats a corner as on the
+   line, outside 8 the side is not in doubt; between them the Boolean's tolerance decides, so it is asked.
+   Against: a rare cell pays a Boolean. Check: test `an_edge_a_few_resolutions_from_a_cell_corner_is_still_cut_to_the_exact_area`
+   sweeps the edge from -3e-6 to 3e-5 mm around a corner.
+3. *`Region::proved` for the piece.* The piece is a convex polygon cut from a valid convex cell by one line;
+   closure is exact (shared points) and orientation is kept. Check: a test rebuilds every trimmed region with
+   `Region::new` and compares areas.
+
+**Work counts** (throwaway timers and a counter in a scratch copy, 1000 x 1000 mm field, hexagons 5 / 1.2,
+about 30k cells; min of 7 runs; same host, test profile; before then after; Booleans per plan):
+Free 0: 29.9 to 8.4 ms (601 to 4); Free 0.37: 38.0 to 12.1 (669 to 2); Snap 0: 24.8 to 8.1 (508 to 4);
+Snap 0.37: 31.3 to 19.4 (0 Booleans, 420 fallbacks; the gain is in `hits`); Whole 0: 8.3 to 7.8 and
+0.37: 11.8 to 11.4 (unchanged, host noise). The pin (86's figures, other session): Free 19.8 / 29.3,
+Snap 34.4 / 32.3. So Free is 2.4-3.5x and Snap 4x faster than the pin, Whole stays ahead too. The
+cost added to a cell that is not a boundary cell is none. A boundary cell's tests add one gap per near
+edge (about 6 segment-point distances).
+Results: every non-whole cell's kind, area (1e-9) and vertices (2e-7, after rotating the start vertex)
+match the pre-change plan for all six cases (2198 cells).
+
+**Tests.** Two added to `tests/cell_grid.rs` (27 in all): a slanted triangular field under Free and Snap on
+three shapes (areas against an independent convex clip; every trimmed region re-accepted by `Region::new`)
+and the corner band sweep above. None removed. Difftest `t_cell_grid`: result in the hand-back.
+
+**Open.** Convex corners (two edges meeting inside a cell) and Snap's refit of arcs. A circle cell under
+Free still takes the Boolean (its trim is a circular segment, not a polygon).
+
+**Sources.** The pin's `free.rs`/`exact.rs` (read only) for what the Boolean path does; Sutherland and
+Hodgman 1974; Ericson, *Real-Time Collision Detection* (2005), ch. 5 (segment-polygon distance).
+
