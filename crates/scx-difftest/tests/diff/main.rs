@@ -40,6 +40,7 @@ mod t_gutil;
 mod t_hash;
 mod t_interval;
 mod t_kraw;
+mod t_local;
 mod t_mass;
 mod t_math;
 mod t_nurbs;
