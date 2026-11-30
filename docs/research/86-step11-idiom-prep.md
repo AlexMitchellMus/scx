@@ -639,6 +639,344 @@ record, check, make, boolean, planar).
 - It did not read the application beyond the files 01 and the inventory name.
 - It moves the two offset-ribbon inventory rows to 80's OF rows without editing 81-data.
 
+## 13. FA1 as built (11-30)
+
+### 13.1 What it builds
+
+New crate `scx-fates` (layers.txt after `scx-step`; edges fates → brep and fates → num, the
+latter for `ErrorKind` only; dev-dependencies scx-make and scx-boolean for the tests).
+
+- `Fate<I> { Kept, Modified(Touch), Split(Vec<I>), Merged { into }, Deleted }`, derived from a
+  step's `Changes` when asked and never stored. A split lists its pieces in the order the edit's
+  `Split` gives them; a kept or modified entity reads its `Touch` from the `Changes`.
+- `Step`: one edit's `Changes`, plus each entity's heirs of its own kind found once when the step
+  is made (the pieces of its split, the survivor that absorbed it, the new entities made from a
+  part of it). `Step::new`, `changes`, `into_changes`; its queries are crate-private.
+- `History`: the start body's live face, edge and vertex ids (a bit per id) and the steps. Bodies
+  are numbered `0..=len`.
+  - `push(&mut self, Step) -> Result<(), FateError>` checks that the step fits the last body:
+    everything it changes, removes, merges, splits or names as an origin is held, and everything
+    it creates has an id never used before. It checks before it writes anything, so a refused
+    step leaves the history unchanged.
+  - `check_head(&Brep)` certifies that a body holds exactly the last body's ids.
+  - `holds(id, at)`, `fate(id, at)`, `fates::<I>(at)`.
+  - `follow(id, from, to) -> Vec<I>` walks a name forward step by step.
+  - `origins(id, at, back_to) -> Vec<Source>` walks it back, across kinds as `then` does. A kept
+    entity stands for itself, the entities it absorbed and what it took in.
+  - `shared_split(id, at, since) -> Option<Vec<I>>` asks the pin's `mark_shared_split` question.
+    When `id` comes from one entity of its kind that lives on in two or more, it returns those
+    entities. It is a query, not a stored flag.
+  - `fold(from, results, operand) -> History` composes steps by `Changes::then` into a one-step
+    history starting at body `from`, so the same queries read the fold.
+- `Source { Face, Edge, Vertex, Offset(Entity), Operand { step, operand, entity }, Made { step } }`.
+  `Made` is listed only when nothing else is, as in `Origins`.
+- `FateError { UnknownEntity { entity, at }, StepOutOfRange { step, len }, Reversed { from, to },
+  Conflict { step, entity, cause: Conflict { NotAlive, Reused } }, Head { entity, in_body } }`.
+  Every variant has kind `Refused`, a stable name and Display.
+
+Lines: src 1,021 in six files, tests 398 in one.
+
+### 13.2 Finding: the fold is not the walk across a merge then a split
+
+86 §2.4's chain truth says following through `History` equals following through the `then` fold.
+It does not hold where a step splits the survivor of an earlier step's merge. MEASURED on the test
+chain:
+
+- Step 1's slot cuts face 7 off the top (face 1).
+- Step 2's fill merges 7 back into 1.
+- Step 4's slot splits 1 into {1, 27}, across both former halves.
+
+The walk gives `follow(7, 1, 4) = {1, 27}`. The fold over steps 1..4 gives `{1}`. The cause is in
+`then` (`First::own`): a later origin naming a merge survivor resolves to the survivor plus its
+`taken` origins, not its `absorbed` entities. That is the documented rule for one edit, "splits
+before merges". Geometrically the walk is right: face 27 holds area that was face 7.
+
+The test `a_fold_agrees_with_the_walk_but_across_a_merge_then_split` checks every range and all
+three kinds. Fold and walk are equal everywhere, except on ranges that hold both that merge and
+that split. There the fold's answers are a subset of the walk's, and the difference includes
+face 7. The fold's docs say so. Whether `then` should resolve a survivor to include what it
+absorbed is a brep question (Open).
+
+### 13.3 Decisions (proposed for ruling)
+
+1. **`push(&mut self, Step) -> Result<(), FateError>`, not 86 §2.6's `push(self, Step) -> Self`.**
+   - For:
+     - A step that does not fit is a typed refusal, not a silently wrong history.
+     - A by-value push that fails would drop the history unless it returned it inside the error.
+     - Checking before writing gives the same all-or-nothing guarantee as the by-value form.
+   - Against: the shape differs from the plan's, and a builder chain reads as statements, not one
+     expression.
+   - Adversarial check: `Result<Self, (Self, FateError)>` would keep the by-value form, but it
+     makes every caller destructure a pair to recover.
+     `a_step_that_does_not_fit_is_refused_and_changes_nothing` checks that the history is equal
+     before and after a refused push, for both causes.
+2. **The history keeps the start body's live ids, not only `Changes`.**
+   - For:
+     - Without them a stale or never-made id cannot be told from an untouched one. 86 §2.6 asks
+       for `UnknownEntity`, and a silent `Kept` for a wrong id is the failing default 86 §2.3
+       hunts.
+     - The ids also give `push` its fit check and `check_head` its certificate.
+     - The cost is one bit per id at the start.
+   - Against:
+     - `History::new` takes a body, where the plan's `History { steps }` took none.
+     - `fates` asks for a body index, not `(changes, before, after)`.
+   - Adversarial check: passing `before`/`after` to every query (the plan's `fates` signature)
+     moves the same knowledge to every caller and checks nothing at `push`. Only `Changes` and the
+     start ids are stored. Heirs are derived once per step and never serialised (FA3 stores
+     `Changes`).
+3. **Step queries are crate-private; `fold` returns a `History`.**
+   - For: every public question goes through a check that the entity exists at that body. The fold
+     is read through the same API, so no second query surface exists.
+   - Against: a caller holding one bare `Changes` must wrap it as `History::new(before)` plus one
+     `push` to ask a fate.
+4. **`follow` stays within a kind; `origins` crosses kinds.**
+   - For:
+     - Heirs of one kind are what fates and shared splits need.
+     - Origins read the declared `Origin`s, which name other kinds (a face made along an edge),
+       as `then` does.
+     - `origins` includes absorbed entities, so the inverse truth holds: forward then back gives
+       the start. It is tested over every pair of bodies, all three kinds.
+   - Against: `follow` and `origins` are not exact mirrors. A face made along an edge is in that
+     edge's `origins` walk, but not in its `follow`.
+5. **`LineageError` is not wrapped.**
+   - For: no path in FA1 calls `carry` or produces it, and a variant no code returns is dead
+     surface.
+   - Against: 86 §2.6 listed it. FA2 or FA3 adds it when a path produces it (`#[non_exhaustive]`).
+6. **scx-num as a normal dependency, for `ErrorKind`.**
+   - For: every crate's errors report `kind() -> scx_num::error::ErrorKind`, and scx-brep does not
+     re-export it.
+   - Against: 86 §8 names only fates → brep. num sits below brep, so the edge adds no layer
+     cycle (`xtask lint` layers pass).
+7. **No difftest.**
+   - For: the pin's history names faces by canonical position (`FaceProv` vectors), which ids do
+     not map to, and BR7 already ported its behaviours onto `Changes` (86 §2.4).
+   - Against: nothing in FA1 is compared against the pin. Every truth is a law of the walks over
+     real edits.
+
+### 13.4 Tests
+
+`crates/scx-fates/tests/history.rs` runs a real chain of edits on a 10 mm block:
+
+1. A slot cut through the top: a split.
+2. The slot filled again: the boolean merges the top's pieces.
+3. `Draft::merge_faces`: a heal that finds nothing, an empty edit.
+4. A slot across the merged top: a split of the survivor.
+
+The tests:
+
+- `every_entity_is_accounted_for_once_a_step` (partition, all kinds). One fate per entity, each
+  agreeing with `follow`. Everything followed to is in the next body. Every entity of the next
+  body is followed to or new. `check_head` passes after each push.
+- `forward_then_back_gives_the_start` (inverse, every body pair, all kinds).
+- `a_merged_face_follows_its_survivor_into_a_later_split`.
+- `a_fold_agrees_with_the_walk_but_across_a_merge_then_split` (§13.2). Every range and kind, for
+  `follow` and for the body sources of `origins`.
+- `a_one_step_fold_is_the_step`: a fold of one step with the identity numbering equals that
+  step's `Changes`.
+- `the_pieces_of_a_split_are_a_shared_split`. This includes step 4's pieces asked since body 2,
+  across the empty heal.
+- `stale_unknown_and_out_of_range_names_are_refused`: `UnknownEntity` for a face already merged
+  away and for one not yet made, `StepOutOfRange`, `Reversed` both ways, and a fold past the end.
+  It also checks the kind, name and Display.
+- `a_step_that_does_not_fit_is_refused_and_changes_nothing`: `Conflict::Reused` and
+  `Conflict::NotAlive`, then `Head`.
+- `the_same_edits_give_the_same_history`: determinism.
+
+No expectation is a number from the pin. Bugs found: the fold difference (§13.2, in brep's
+`then`, not fixed here).
+
+### 13.5 Work and cost
+
+Existing paths: none changed, so no work is added to them. The crate is new, and nothing calls it
+yet. Throwaway timers, not committed, ran on the test chain on a loaded box (optimised test
+profile, mean of 2,000 runs). The final body has 10 faces, 24 edges and 16 vertices.
+
+| What | Mean time |
+|---|---|
+| `Step::new` + `push` + `check_head`, all four steps | 12.2 µs |
+| `follow`, one face, 0 → 4 | 150 ns |
+| `origins`, one face, 4 → 0 | 295 ns |
+| `fold` of the four steps | 22.3 µs |
+| One of the chain's booleans | 384 µs |
+
+The history costs about 3% of one boolean per step. A query is linear in the steps walked, and
+logarithmic per step through the heirs map. Validating a step in `push` and holding the start ids
+in bits is linear in the step's `Changes`.
+
+### 13.6 Checks
+
+- `cargo fmt --all`: clean.
+- `cargo clippy -p scx-fates --all-targets -- -D warnings`: clean.
+- `cargo nextest run -p scx-fates`: 9 passed.
+- `cargo run -q -p xtask -- lint`: "layers: 36 crates in order", "headers: 1185 files", "lint:
+  passed".
+
+### 13.7 Sources
+
+- The pin's `R/brep/history.rs` (read with grep and sed): `FaceProv`, `Change`, `substitute`,
+  `mark_shared_split`. The shared-split rule is taken from `mark_shared_split`: a face whose single
+  origin is the origin of several faces is a split piece.
+- scx-brep's `Changes`, `EntityChanges`, `Origin`, `Origins` and `Changes::then`
+  (`changes/then.rs`, BR7), read in full. Reading them found §13.2.
+- No other kernel's naming or history code was read for FA1. The shape follows from `Changes`
+  and 86 §2.
+
+### 13.8 Open
+
+- **brep:** should `Changes::then` resolve a merge survivor to include the entities it absorbed,
+  so that the fold equals the walk (§13.2)? It changes `then`'s output and its tests, so it is a
+  brep task, not FA1's.
+- FA2: `Roles` per step, an `Option<Roles>` field on `Step`.
+- FA3: the record. It stores the start ids and each step's `Changes`; heirs are rebuilt by
+  `Step::new`.
+- Compaction (`IdMap` renumbering) as a step kind. It is not in `Changes` today, so a history
+  across a compaction must start again.
+- `LineageError` once a path produces it (§13.3 decision 5).
+
+## 14. BR-then as built (11-30)
+
+### 14.1 What changed
+
+`Changes::then` (`scx-brep/src/changes/then.rs`) now resolves a later origin that names the
+survivor of an earlier merge to the survivor and **all it took in**: the entities it absorbed,
+then what the new entities it took in came from. Before, `First::own` returned the survivor
+plus `Merge::taken` only, so the absorbed entities were dropped (§13.2). The change is three
+lines in `First::of`: each survivor's holdings are `absorbed` (as origins) followed by
+`taken`, kept even when `taken` is empty. No public API changes.
+
+On FA1's chain the fold now gives `follow(7, 1, 4) = {1, 27}`, as the walk does.
+
+### 14.2 Decision (proposed for ruling)
+
+**A survivor stands for itself, what it absorbed and what it took in, across edits as within
+one.**
+- For:
+  - It is what one edit already does. `Log::resolve` reads a started-with survivor as itself
+    plus `held`, and `held` includes the absorbed entity (`Log::absorbed` pushes
+    `Origin::of(absorbed)`). The port test `a_merge_then_a_cut_is_carried_edit_by_edit`
+    already checks this within one edit: `g`'s origins are `[f0, f1]`. `then` was the only
+    place that disagreed.
+  - It is what the geometry says. Face 27 holds area that was face 7.
+  - It makes 86 §2.4's chain truth hold: fold equals walk, forward and back, for every kind.
+  - `then`'s own doc promised "as within one edit".
+- Against:
+  - The composed origins of a piece cut from a survivor get longer, by the survivor's
+    absorbed count.
+  - §13.2 read the old output as the rule "splits before merges". That rule is about what
+    `carry` does within one edit. It is not a lineage rule: `Log` itself resolves a survivor
+    with its absorbed entities.
+- Adversarial check: could a caller depend on the old, smaller answer? The pin's attributes
+  copy on split (`Join`), so more origins means more marks carried. That is the one-edit
+  answer the port test already accepts. A quantity rule (`Halve`) still differs between
+  "carry edit by edit" and "carry the fold". That is 63 §6.13's known limit of any
+  composition, and it is unchanged. No caller's tests changed (§14.4).
+
+### 14.3 A second finding: one ambiguity of the `Changes` form (not a bug, not changed)
+
+The random chains (§14.5) found that `then` is associative on lineage but not always on the
+bytes. Two events give the same `Changes`:
+- an old entity merged into a new one;
+- an old entity removed, with a new one derived from it.
+
+Both read as "removed, and an origin of the new one". When a later edit merges that new entity
+into a kept survivor, the old entity comes out in one of two forms:
+- the left fold lists it removed and in the survivor's `taken`;
+- the right fold, or one edit (which remembers the merge), lists it absorbed by the survivor.
+
+`follow`, `back` and the fates agree in both forms. Only the record differs.
+
+**Left as is (proposed).**
+- For: callers fold left (fates, boolean `merge`, repair), so the output is deterministic per
+  caller. Picking one form would also mean changing `Log` for the "removed and derived" case,
+  which is outside this task.
+- Against: a recorded fold's bytes depend on how it was associated.
+- Open: a canonical form for `Changes`, if a record ever compares folds byte for byte. The
+  test's `canonical` shows the rewrite: move such an entity from `removed` into the
+  survivor's `absorbed`, and take the survivor out of its split.
+
+### 14.4 Callers and work counts
+
+The callers of `then` on this tree and on main are boolean `merge` (the n-ary fold),
+boolean `trim`, the repair pipeline (`repair.rs`), repair `patch`, and `History::fold` in
+scx-fates. Offset and blend do not call it, on this branch or on main.
+
+Counted with throwaway instrumentation, not committed. Each `then` ran both the old and the
+new resolution, compared the results, and appended one line per call. The run covered
+scx-boolean's `merge`, `trim` and `tp_kernel_trim` tests, all of scx-repair, and scx-fates.
+
+| Caller | Calls | Holdings entries old → new | Resolved origins old → new | Results changed |
+|---|---|---|---|---|
+| boolean `merge` | 241 | 0 → 0 | 12,320 → 12,320 | 0 |
+| boolean `trim` | 14 | 0 → 0 | 0 → 0 | 0 |
+| repair pipeline | 45 | 48 → 63 | 326 → 326 | 0 |
+| repair `patch` | 28 | 0 → 0 | 0 → 0 | 0 |
+| repair tests' own folds | 39 | 52 → 64 | 247 → 247 | 0 |
+| fates `fold` (its tests) | 2,703 | 4,475 → 6,056 | 47,259 → 47,817 | 186 |
+
+Added work is one small vector per merge survivor of the first edit, holding its absorbed ids.
+The extra origins appear only where a later edit names such a survivor. Every changed result
+is a scx-fates fold over a range holding the fill's merge and the second slot's split. Those
+folds were wrong before. In general, results change for `merge` and repair only when an earlier
+step merges entities and a later step derives from, or merges new entities into, the survivor.
+Their tests have no such case.
+
+### 14.5 Tests
+
+- `changes::tests::a_cut_from_an_earlier_merges_survivor_comes_from_what_it_absorbed`. One
+  edit merges `f0` into `f1`, the next cuts `g` from `f1`. `g` comes from `[f0, f1]`, and the
+  fold equals the same events made as one edit. It failed before the fix (`[f1]`).
+- `changes::tests::chains::a_fold_follows_as_the_walk_does`, a proptest with a fixed seed, no
+  persisted failures, and 1,024 chains of 2–5 edits with 1–4 events each. The events are
+  faces merged, cut from a face or an edge, removed or made free, and loose edges and
+  vertices merged, cut and removed. For every run of edits it checks:
+  - follow through the fold equals the walk;
+  - back through the fold equals the walk, across kinds;
+  - associativity (up to §14.3's canonical form);
+  - the whole chain folded equals the chain made as one edit (up to the same form).
+
+  Without the fix it fails on follow and on back. A cross-kind case it found: a face made
+  from an edge that a later edit merged. 24,576 more chains under three other seeds passed;
+  that run was exploration only and is not committed.
+- `chains::a_merge_an_empty_edit_and_a_cut_of_the_survivor_fold_as_walked`: FA1's chain in
+  small.
+- scx-fates (`tests/history.rs`) now asks its questions across steps through both the walk and
+  the fold (`By::{Walk, Fold}`). `forward_then_back_gives_the_start` and
+  `a_merged_face_follows_its_survivor_into_a_later_split` run both ways.
+  `a_fold_agrees_with_the_walk_but_across_a_merge_then_split` became
+  `a_fold_agrees_with_the_walk`, which asserts equality on every range, kind and direction.
+  The exception it allowed is gone. That is a strengthening, not a removal. `History::fold`'s
+  docs drop the subset caveat.
+- No test removed or weakened. No difftest: `Changes` has no pin counterpart (§13.3
+  decision 7).
+
+### 14.6 Checks
+
+- `cargo fmt --all -- --check`: clean.
+- `cargo clippy -p scx-brep -p scx-fates --all-targets -- -D warnings`: clean.
+- `cargo nextest run -p scx-brep -p scx-fates`: 181 passed.
+- `cargo run -q -p xtask -- lint`: passed.
+- The callers' tests (`scx-boolean` merge/trim/tp_kernel_trim, all `scx-repair`): 134 passed and
+  2 failed. The failures are `ends::an_empty_piece_is_cut` and
+  `truths::a_piece_wider_than_its_edge_reach_is_no_item`, both `check(..).is_clean()`. They fail
+  the same way with the old `then`, so they are not caused by this change.
+
+### 14.7 Sources
+
+- `scx-brep/src/changes.rs`: `Log::absorbed`, `Log::resolve`, and how `Log::changes` derives
+  `taken`. These are the one-edit rule that `then` now matches.
+- The port test `a_merge_then_a_cut_is_carried_edit_by_edit` (63 §6.13) and
+  `scx-fates/src/step.rs`'s `back` (FA1), which already read survivors this way.
+- No other kernel was consulted. The question was internal consistency between `then`, `Log`
+  and the walk, and truth here is the walk over real edits.
+
+### 14.8 Open
+
+- §14.3: a canonical form of `Changes` for the merged-into-new versus removed-and-derived
+  ambiguity, if byte-equal folds are ever needed.
+- The random chains do not cover operands, coincidences or touches. Those parts of `then`
+  are unchanged and covered by the existing tests.
+- The two scx-repair `is_clean` failures (§14.6) predate this branch. They need an owner if
+  main also has them.
 ## IS1a as built (11-30)
 
 **What was built.** A new crate, `crates/scx-import-sc`, std-only (R20). Its library depends on
@@ -914,200 +1252,6 @@ choices above are judged on the real file and the truths.
   with serde, so a comparison needs a pin build (as IS1a's optional `t_native`).
 - `FaceSource::BoxFace::axis` is kept as written (0 to 2 expected); the pin's checks do not
   range it, so neither does the mapping.
-
-## 13. FA1 as built (11-30)
-
-### 13.1 What it builds
-
-New crate `scx-fates` (layers.txt after `scx-step`; edges fates → brep and fates → num, the
-latter for `ErrorKind` only; dev-dependencies scx-make and scx-boolean for the tests).
-
-- `Fate<I> { Kept, Modified(Touch), Split(Vec<I>), Merged { into }, Deleted }`, derived from a
-  step's `Changes` when asked and never stored. A split lists its pieces in the order the edit's
-  `Split` gives them; a kept or modified entity reads its `Touch` from the `Changes`.
-- `Step`: one edit's `Changes`, plus each entity's heirs of its own kind found once when the step
-  is made (the pieces of its split, the survivor that absorbed it, the new entities made from a
-  part of it). `Step::new`, `changes`, `into_changes`; its queries are crate-private.
-- `History`: the start body's live face, edge and vertex ids (a bit per id) and the steps. Bodies
-  are numbered `0..=len`.
-  - `push(&mut self, Step) -> Result<(), FateError>` checks that the step fits the last body:
-    everything it changes, removes, merges, splits or names as an origin is held, and everything
-    it creates has an id never used before. It checks before it writes anything, so a refused
-    step leaves the history unchanged.
-  - `check_head(&Brep)` certifies that a body holds exactly the last body's ids.
-  - `holds(id, at)`, `fate(id, at)`, `fates::<I>(at)`.
-  - `follow(id, from, to) -> Vec<I>` walks a name forward step by step.
-  - `origins(id, at, back_to) -> Vec<Source>` walks it back, across kinds as `then` does. A kept
-    entity stands for itself, the entities it absorbed and what it took in.
-  - `shared_split(id, at, since) -> Option<Vec<I>>` asks the pin's `mark_shared_split` question.
-    When `id` comes from one entity of its kind that lives on in two or more, it returns those
-    entities. It is a query, not a stored flag.
-  - `fold(from, results, operand) -> History` composes steps by `Changes::then` into a one-step
-    history starting at body `from`, so the same queries read the fold.
-- `Source { Face, Edge, Vertex, Offset(Entity), Operand { step, operand, entity }, Made { step } }`.
-  `Made` is listed only when nothing else is, as in `Origins`.
-- `FateError { UnknownEntity { entity, at }, StepOutOfRange { step, len }, Reversed { from, to },
-  Conflict { step, entity, cause: Conflict { NotAlive, Reused } }, Head { entity, in_body } }`.
-  Every variant has kind `Refused`, a stable name and Display.
-
-Lines: src 1,021 in six files, tests 398 in one.
-
-### 13.2 Finding: the fold is not the walk across a merge then a split
-
-86 §2.4's chain truth says following through `History` equals following through the `then` fold.
-It does not hold where a step splits the survivor of an earlier step's merge. MEASURED on the test
-chain:
-
-- Step 1's slot cuts face 7 off the top (face 1).
-- Step 2's fill merges 7 back into 1.
-- Step 4's slot splits 1 into {1, 27}, across both former halves.
-
-The walk gives `follow(7, 1, 4) = {1, 27}`. The fold over steps 1..4 gives `{1}`. The cause is in
-`then` (`First::own`): a later origin naming a merge survivor resolves to the survivor plus its
-`taken` origins, not its `absorbed` entities. That is the documented rule for one edit, "splits
-before merges". Geometrically the walk is right: face 27 holds area that was face 7.
-
-The test `a_fold_agrees_with_the_walk_but_across_a_merge_then_split` checks every range and all
-three kinds. Fold and walk are equal everywhere, except on ranges that hold both that merge and
-that split. There the fold's answers are a subset of the walk's, and the difference includes
-face 7. The fold's docs say so. Whether `then` should resolve a survivor to include what it
-absorbed is a brep question (Open).
-
-### 13.3 Decisions (proposed for ruling)
-
-1. **`push(&mut self, Step) -> Result<(), FateError>`, not 86 §2.6's `push(self, Step) -> Self`.**
-   - For:
-     - A step that does not fit is a typed refusal, not a silently wrong history.
-     - A by-value push that fails would drop the history unless it returned it inside the error.
-     - Checking before writing gives the same all-or-nothing guarantee as the by-value form.
-   - Against: the shape differs from the plan's, and a builder chain reads as statements, not one
-     expression.
-   - Adversarial check: `Result<Self, (Self, FateError)>` would keep the by-value form, but it
-     makes every caller destructure a pair to recover.
-     `a_step_that_does_not_fit_is_refused_and_changes_nothing` checks that the history is equal
-     before and after a refused push, for both causes.
-2. **The history keeps the start body's live ids, not only `Changes`.**
-   - For:
-     - Without them a stale or never-made id cannot be told from an untouched one. 86 §2.6 asks
-       for `UnknownEntity`, and a silent `Kept` for a wrong id is the failing default 86 §2.3
-       hunts.
-     - The ids also give `push` its fit check and `check_head` its certificate.
-     - The cost is one bit per id at the start.
-   - Against:
-     - `History::new` takes a body, where the plan's `History { steps }` took none.
-     - `fates` asks for a body index, not `(changes, before, after)`.
-   - Adversarial check: passing `before`/`after` to every query (the plan's `fates` signature)
-     moves the same knowledge to every caller and checks nothing at `push`. Only `Changes` and the
-     start ids are stored. Heirs are derived once per step and never serialised (FA3 stores
-     `Changes`).
-3. **Step queries are crate-private; `fold` returns a `History`.**
-   - For: every public question goes through a check that the entity exists at that body. The fold
-     is read through the same API, so no second query surface exists.
-   - Against: a caller holding one bare `Changes` must wrap it as `History::new(before)` plus one
-     `push` to ask a fate.
-4. **`follow` stays within a kind; `origins` crosses kinds.**
-   - For:
-     - Heirs of one kind are what fates and shared splits need.
-     - Origins read the declared `Origin`s, which name other kinds (a face made along an edge),
-       as `then` does.
-     - `origins` includes absorbed entities, so the inverse truth holds: forward then back gives
-       the start. It is tested over every pair of bodies, all three kinds.
-   - Against: `follow` and `origins` are not exact mirrors. A face made along an edge is in that
-     edge's `origins` walk, but not in its `follow`.
-5. **`LineageError` is not wrapped.**
-   - For: no path in FA1 calls `carry` or produces it, and a variant no code returns is dead
-     surface.
-   - Against: 86 §2.6 listed it. FA2 or FA3 adds it when a path produces it (`#[non_exhaustive]`).
-6. **scx-num as a normal dependency, for `ErrorKind`.**
-   - For: every crate's errors report `kind() -> scx_num::error::ErrorKind`, and scx-brep does not
-     re-export it.
-   - Against: 86 §8 names only fates → brep. num sits below brep, so the edge adds no layer
-     cycle (`xtask lint` layers pass).
-7. **No difftest.**
-   - For: the pin's history names faces by canonical position (`FaceProv` vectors), which ids do
-     not map to, and BR7 already ported its behaviours onto `Changes` (86 §2.4).
-   - Against: nothing in FA1 is compared against the pin. Every truth is a law of the walks over
-     real edits.
-
-### 13.4 Tests
-
-`crates/scx-fates/tests/history.rs` runs a real chain of edits on a 10 mm block:
-
-1. A slot cut through the top: a split.
-2. The slot filled again: the boolean merges the top's pieces.
-3. `Draft::merge_faces`: a heal that finds nothing, an empty edit.
-4. A slot across the merged top: a split of the survivor.
-
-The tests:
-
-- `every_entity_is_accounted_for_once_a_step` (partition, all kinds). One fate per entity, each
-  agreeing with `follow`. Everything followed to is in the next body. Every entity of the next
-  body is followed to or new. `check_head` passes after each push.
-- `forward_then_back_gives_the_start` (inverse, every body pair, all kinds).
-- `a_merged_face_follows_its_survivor_into_a_later_split`.
-- `a_fold_agrees_with_the_walk_but_across_a_merge_then_split` (§13.2). Every range and kind, for
-  `follow` and for the body sources of `origins`.
-- `a_one_step_fold_is_the_step`: a fold of one step with the identity numbering equals that
-  step's `Changes`.
-- `the_pieces_of_a_split_are_a_shared_split`. This includes step 4's pieces asked since body 2,
-  across the empty heal.
-- `stale_unknown_and_out_of_range_names_are_refused`: `UnknownEntity` for a face already merged
-  away and for one not yet made, `StepOutOfRange`, `Reversed` both ways, and a fold past the end.
-  It also checks the kind, name and Display.
-- `a_step_that_does_not_fit_is_refused_and_changes_nothing`: `Conflict::Reused` and
-  `Conflict::NotAlive`, then `Head`.
-- `the_same_edits_give_the_same_history`: determinism.
-
-No expectation is a number from the pin. Bugs found: the fold difference (§13.2, in brep's
-`then`, not fixed here).
-
-### 13.5 Work and cost
-
-Existing paths: none changed, so no work is added to them. The crate is new, and nothing calls it
-yet. Throwaway timers, not committed, ran on the test chain on a loaded box (optimised test
-profile, mean of 2,000 runs). The final body has 10 faces, 24 edges and 16 vertices.
-
-| What | Mean time |
-|---|---|
-| `Step::new` + `push` + `check_head`, all four steps | 12.2 µs |
-| `follow`, one face, 0 → 4 | 150 ns |
-| `origins`, one face, 4 → 0 | 295 ns |
-| `fold` of the four steps | 22.3 µs |
-| One of the chain's booleans | 384 µs |
-
-The history costs about 3% of one boolean per step. A query is linear in the steps walked, and
-logarithmic per step through the heirs map. Validating a step in `push` and holding the start ids
-in bits is linear in the step's `Changes`.
-
-### 13.6 Checks
-
-- `cargo fmt --all`: clean.
-- `cargo clippy -p scx-fates --all-targets -- -D warnings`: clean.
-- `cargo nextest run -p scx-fates`: 9 passed.
-- `cargo run -q -p xtask -- lint`: "layers: 36 crates in order", "headers: 1185 files", "lint:
-  passed".
-
-### 13.7 Sources
-
-- The pin's `R/brep/history.rs` (read with grep and sed): `FaceProv`, `Change`, `substitute`,
-  `mark_shared_split`. The shared-split rule is taken from `mark_shared_split`: a face whose single
-  origin is the origin of several faces is a split piece.
-- scx-brep's `Changes`, `EntityChanges`, `Origin`, `Origins` and `Changes::then`
-  (`changes/then.rs`, BR7), read in full. Reading them found §13.2.
-- No other kernel's naming or history code was read for FA1. The shape follows from `Changes`
-  and 86 §2.
-
-### 13.8 Open
-
-- **brep:** should `Changes::then` resolve a merge survivor to include the entities it absorbed,
-  so that the fold equals the walk (§13.2)? It changes `then`'s output and its tests, so it is a
-  brep task, not FA1's.
-- FA2: `Roles` per step, an `Option<Roles>` field on `Step`.
-- FA3: the record. It stores the start ids and each step's `Changes`; heirs are rebuilt by
-  `Step::new`.
-- Compaction (`IdMap` renumbering) as a step kind. It is not in `Changes` today, so a history
-  across a compaction must start again.
-- `LineageError` once a path produces it (§13.3 decision 5).
 
 ## 14. FA2 as built (11-30)
 

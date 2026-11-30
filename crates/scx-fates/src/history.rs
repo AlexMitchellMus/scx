@@ -298,14 +298,10 @@ impl History {
     /// in order (`then` orders composed splits by them); `operand(i, k)` numbers step `i`'s
     /// operand `k` in the fold.
     ///
-    /// The fold answers many queries at the cost of one composition, but it can lose a
-    /// lineage the walk keeps. `then` reads a later origin naming the survivor of an earlier
-    /// merge as the survivor and what it took in, not the entities it absorbed (one edit's
-    /// rule: splits before merges). So where a step splits the survivor of an earlier
-    /// step's merge, the fold takes the absorbed entity to the survivor alone, while
-    /// [`follow`](Self::follow) also reaches the new pieces cut from it, and their
-    /// [`origins`](Self::origins) name it. The fold's answers are then a subset of the
-    /// walk's; elsewhere they are equal (the crate's tests check both).
+    /// The fold answers many queries at the cost of one composition, and answers them as
+    /// the walk does: [`follow`](Self::follow) and the body sources of
+    /// [`origins`](Self::origins) agree (86 §2.4; the crate's tests check every run of
+    /// steps, and scx-brep's random chains check `then` itself).
     ///
     /// # Errors
     ///

@@ -4,7 +4,8 @@
 //! across the merged top (the survivor of the merge split). Every expectation is a law of
 //! the walks (each entity accounted for once, forward then back gives the start, a fold
 //! agrees with the walk), read from the edits' own `Changes`; no number is taken from the
-//! pin.
+//! pin. The walk and the fold answer alike (86 §2.4's chain truth), so the laws across
+//! several steps are checked through both.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -83,6 +84,53 @@ fn history(bodies: &[Brep], changes: &[Changes]) -> History {
     h
 }
 
+/// How a question across several steps is answered: by walking the history step by step,
+/// or by reading the fold of those steps by `Changes::then`.
+#[derive(Debug, Clone, Copy)]
+enum By {
+    Walk,
+    Fold,
+}
+
+const BOTH: [By; 2] = [By::Walk, By::Fold];
+
+/// A fold's numbering of step `i`'s operand `k`.
+fn operand(i: usize, k: Operand) -> Operand {
+    Operand::from_raw(k.raw() + u32::try_from(i).unwrap() * 10)
+}
+
+/// Steps `i..j` folded, as a one-step history.
+fn fold(h: &History, bodies: &[Brep], i: usize, j: usize) -> History {
+    let results: Vec<&Brep> = bodies[i + 1..=j].iter().collect();
+    let fold = h.fold(i, &results, operand).unwrap();
+    assert_eq!(fold.len(), 1);
+    fold.check_head(&bodies[j]).unwrap();
+    fold
+}
+
+/// `h.follow(x, i, j)`, answered `by` the walk or the fold.
+fn follow<I: Tracked>(h: &History, bodies: &[Brep], by: By, x: I, i: usize, j: usize) -> Vec<I> {
+    match by {
+        By::Walk => h.follow(x, i, j).unwrap(),
+        By::Fold => fold(h, bodies, i, j).follow(x, 0, 1).unwrap(),
+    }
+}
+
+/// `h.origins(y, j, i)`, answered `by` the walk or the fold.
+fn origins<I: Tracked>(
+    h: &History,
+    bodies: &[Brep],
+    by: By,
+    y: I,
+    j: usize,
+    i: usize,
+) -> Vec<Source> {
+    match by {
+        By::Walk => h.origins(y, j, i).unwrap(),
+        By::Fold => fold(h, bodies, i, j).origins(y, 1, 0).unwrap(),
+    }
+}
+
 fn faces(b: &Brep) -> Vec<FaceId> {
     b.faces().map(scx_brep::Face::id).collect()
 }
@@ -136,14 +184,22 @@ fn partition<I: Tracked + Debug>(h: &History, bodies: &[Brep], ids: impl Fn(&Bre
 
 /// Following forward and back gives the start again: every entity `x` is followed to
 /// names `x` among its origins.
-fn inverse<I: Tracked + Debug>(h: &History, bodies: &[Brep], ids: impl Fn(&Brep) -> Vec<I>) {
+fn inverse<I: Tracked + Debug>(
+    h: &History,
+    bodies: &[Brep],
+    by: By,
+    ids: impl Fn(&Brep) -> Vec<I>,
+) {
     for i in 0..=h.len() {
         for j in i..=h.len() {
             for x in ids(&bodies[i]) {
                 let me = Source::of(x.into()).unwrap();
-                for y in h.follow(x, i, j).unwrap() {
-                    let back = h.origins(y, j, i).unwrap();
-                    assert!(back.contains(&me), "{x:?}@{i} -> {y:?}@{j} back {back:?}");
+                for y in follow(h, bodies, by, x, i, j) {
+                    let back = origins(h, bodies, by, y, j, i);
+                    assert!(
+                        back.contains(&me),
+                        "{by:?} {x:?}@{i} -> {y:?}@{j} back {back:?}"
+                    );
                 }
             }
         }
@@ -163,14 +219,16 @@ fn every_entity_is_accounted_for_once_a_step() {
 fn forward_then_back_gives_the_start() {
     let (bodies, changes) = chain();
     let h = history(&bodies, &changes);
-    inverse(&h, &bodies, faces);
-    inverse(&h, &bodies, edges);
-    inverse(&h, &bodies, vertices);
+    for by in BOTH {
+        inverse(&h, &bodies, by, faces);
+        inverse(&h, &bodies, by, edges);
+        inverse(&h, &bodies, by, vertices);
+    }
 }
 
 /// The chain's case: a face cut off the top by the first slot, merged back into the top by
 /// the fill, and the top then split by the second slot. The walk takes the cut-off face to
-/// every piece of the top.
+/// every piece of the top, and so does the fold of the steps between.
 #[test]
 fn a_merged_face_follows_its_survivor_into_a_later_split() {
     let (bodies, changes) = chain();
@@ -187,86 +245,55 @@ fn a_merged_face_follows_its_survivor_into_a_later_split() {
     };
     let mut pieces = pieces;
     pieces.sort_unstable();
-    assert_eq!(h.follow(cut, 1, 4).unwrap(), pieces);
-    assert_eq!(h.follow(top, 0, 4).unwrap(), pieces);
-    for &p in &pieces {
-        assert!(h.origins(p, 4, 1).unwrap().contains(&Source::Face(cut)));
+    for by in BOTH {
+        assert_eq!(follow(&h, &bodies, by, cut, 1, 4), pieces, "{by:?}");
+        assert_eq!(follow(&h, &bodies, by, top, 0, 4), pieces, "{by:?}");
+        for &p in &pieces {
+            let back = origins(&h, &bodies, by, p, 4, 1);
+            assert!(back.contains(&Source::Face(cut)), "{by:?} {p:?} {back:?}");
+        }
     }
 }
 
-/// A fold of steps by `Changes::then` agrees with the walk through them, except across a
-/// merge and a later split of its survivor: `then` reads one edit as splitting before it
-/// merges, so in the fold the second slot's new face comes from the top alone and not from
-/// the face merged into it, while the walk follows the merged face into it. There the fold
-/// reaches a subset of the walk.
+/// A fold of steps by `Changes::then` agrees with the walk through them on every run of
+/// steps, for every kind, forward and back (86 §2.4's chain truth). This includes the runs
+/// holding both the fill's merge and the second slot's split of its survivor, where the
+/// fold once lost the face the merge absorbed (86 §13.2).
 #[test]
-fn a_fold_agrees_with_the_walk_but_across_a_merge_then_split() {
+fn a_fold_agrees_with_the_walk() {
     let (bodies, changes) = chain();
     let h = history(&bodies, &changes);
-    let top = changes[0].faces.split[0].from;
-    let cut = *changes[0].faces.split[0]
-        .pieces
-        .iter()
-        .find(|&&p| p != top)
-        .unwrap();
-    let operand =
-        |i: usize, k: Operand| Operand::from_raw(k.raw() + u32::try_from(i).unwrap() * 10);
-    let mut differ = Vec::new();
+    agree(&h, &bodies, faces);
+    agree(&h, &bodies, edges);
+    agree(&h, &bodies, vertices);
+}
+
+/// The body entities among `s`.
+fn in_body(s: Vec<Source>) -> Vec<Entity> {
+    s.into_iter().filter_map(Source::entity).collect()
+}
+
+/// Over every run of steps, the fold and the walk follow each entity of kind `I` to the
+/// same entities, and trace each back to the same body entities.
+fn agree<I: Tracked + Debug>(h: &History, bodies: &[Brep], ids: impl Fn(&Brep) -> Vec<I>) {
     for from in 0..h.len() {
         for to in from + 1..=h.len() {
-            // Steps 1 (the merge) and 3 (the split of its survivor) both folded.
-            let across = from <= 1 && to == 4;
-            let results: Vec<&Brep> = bodies[from + 1..=to].iter().collect();
-            let fold = h.fold(from, &results, operand).unwrap();
-            assert_eq!(fold.len(), 1);
-            fold.check_head(&bodies[to]).unwrap();
-            let mut agree = |f: Vec<Entity>, w: Vec<Entity>, what: Entity| {
-                if f != w {
-                    assert!(across, "{what} {from}..{to}: fold {f:?} walk {w:?}");
-                    assert!(f.iter().all(|x| w.contains(x)));
-                    differ.push((from, what));
-                }
-            };
-            let ents = |v: Vec<FaceId>| v.into_iter().map(Entity::from).collect::<Vec<_>>();
-            for x in faces(&bodies[from]) {
-                agree(
-                    ents(fold.follow(x, 0, 1).unwrap()),
-                    ents(h.follow(x, from, to).unwrap()),
-                    x.into(),
+            for x in ids(&bodies[from]) {
+                assert_eq!(
+                    follow(h, bodies, By::Fold, x, from, to),
+                    follow(h, bodies, By::Walk, x, from, to),
+                    "follow {x:?} {from}..{to}"
                 );
             }
-            for x in edges(&bodies[from]) {
-                let f = fold.follow(x, 0, 1).unwrap();
-                let w = h.follow(x, from, to).unwrap();
-                agree(
-                    f.into_iter().map(Entity::from).collect(),
-                    w.into_iter().map(Entity::from).collect(),
-                    x.into(),
-                );
-            }
-            for x in vertices(&bodies[from]) {
-                let f = fold.follow(x, 0, 1).unwrap();
-                let w = h.follow(x, from, to).unwrap();
-                agree(
-                    f.into_iter().map(Entity::from).collect(),
-                    w.into_iter().map(Entity::from).collect(),
-                    x.into(),
-                );
-            }
-            let body = |s: Vec<Source>| -> Vec<Entity> {
-                s.into_iter().filter_map(Source::entity).collect()
-            };
-            for y in faces(&bodies[to]) {
-                agree(
-                    body(fold.origins(y, 1, 0).unwrap()),
-                    body(h.origins(y, to, from).unwrap()),
-                    y.into(),
+            for y in ids(&bodies[to]) {
+                assert_eq!(
+                    in_body(origins(h, bodies, By::Fold, y, to, from)),
+                    in_body(origins(h, bodies, By::Walk, y, to, from)),
+                    "origins {y:?} {to}..{from}"
                 );
             }
         }
     }
-    // The difference is the merged face, followed from body 1 (where it was cut off).
-    assert!(differ.contains(&(1, cut.into())), "{differ:?}");
 }
 
 #[test]
