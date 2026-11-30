@@ -2409,3 +2409,150 @@ does not refuse one). The other 11 stood.
   zero-length segment, a half circle and its reverse).
 - The skin end-condition API (rows 201 to 208) for TP-nurbs; procedural sweep definitions
   (rows 271 to 277, 280, 345, 347, 348) for TP-surface.
+
+## 16. TP-tess-mass as built (11-30)
+
+Branch `tp-tess-mass`. The tess and mass half of the port tasks (§8): the mesher, the display plan
+and the measure.
+
+**Slice.** 251 rows, all G, sorted by reading the pin test and the scx test it was set against:
+- every G row of the `tess` area (142: `solidcore-tess` and `nurbs-grid-mesh`);
+- the 24 rows the TV12 and TV14 passes routed to TP-tess-mass, TP-scx-tess or TP-scx-mass, plus
+  the rest of the pin's display and mesh-memo tests in the kernel (display plan, display mesh,
+  mesh memo, preview, the import and thread display tests): 49 kernel rows in all;
+- the mass-owned rows of the `solidcore` source and tests: `mass/integrator`, `mass/integrator/properties`
+  and `mass/loop_area` (22), `prism/measure`, `query/poly_properties`, `query/tess` (11), and the
+  tests `issue_1435`, `issue_2091`, `issue_2972` and the two `issue_16735` files (25).
+
+Left to other tasks, and said so in the rows: the ops and kernel measure queries (`ops/measure.rs`,
+`ops/tests/measure.rs`, `kernel/measure.rs` points, rays, closest, adjacency: TP-bodyq, 57 rows),
+the smlib measure tests, the STEP writer's signed volume (SP3), and the five `loop_area` and two
+`prism/measure` rows (planar and prism certificates: TP-small, TP-make), which stay G with the owner
+named. Every row touched carries `TP-tess-mass 11-30:` at the start of its citation.
+
+**Counts (251 rows, MEASURED).**
+
+| | P | C-truth | D | N | G |
+|---|---:|---:|---:|---:|---:|
+| before | 0 | 0 | 0 | 0 | 251 |
+| after | 29 | 43 | 77 | 88 | 14 |
+
+By area after: `tess` 142 rows: P 12, C-truth 19, D 39, N 72, G 0. `kernel` 49: P 11, C-truth 8, D 15,
+N 11, G 5. `sc-src` 34: P 2, C-truth 7, D 13, N 3, G 9. `sc-tests` 25: P 4, C-truth 9, D 10, N 2, G 0.
+The six `tess` rows already P are untouched.
+
+Why so many N in `tess`: scx-tess meshes planes, cylinders, cones, spheres and tori; a NURBS face
+is `Unsupported(FaceKind)` until the step-5 grid mesher (72 §6.2 item 2, §6.5 TS3), and 72 of the
+pin's 142 tess tests are on that mechanism, on mesh-quality options, isoparm lines or simplification. Nothing
+there is lost silently: each row says which of step 5, the mesh-quality options or "no task row"
+holds it.
+
+**Ports.** 26 new tests (about 1.3 s of test time), each against truth: closed forms, the
+oracle's invariants, round trips, work counts. No pin number is copied.
+
+`scx-tess/tests/truth.rs` (15):
+- the Euler characteristic of the mesh of every body kind is the body's: 2 a ball, 0 a torus or a
+  slab with a hole, `2 - 2k` a plate with `k` holes, 4 a block with a sealed void;
+- the mesh area closes on the closed form in proportion to the chord (gap under chord times area,
+  and a ten times finer chord leaves under a third of the gap);
+- the turning bound holds at every curved triangle's corners against the closed-form surface
+  normal (and binds: the unbounded mesh turns more);
+- an L whose reflex corner is over a collinear vertex of the bottom edge, given both ways round: each
+  cap holds the polygon's area, the prism its volume;
+- a hole of 0.0005 mm in a 990 mm plate keeps a rim polygon with area at chords 2 and 0.05, and the
+  cap is the plate less that polygon to 1e-9;
+- two holes touching at a vertex are refused by the region (`Touching`), a hair apart they mesh;
+- a placed or tilted copy meshes to the same triangles per face and the same area and volume; a mirrored body
+  meshes outward with the original's Euler characteristic, volume and area;
+- a thin lune between two arcs (0.03 and 1e-4 wide) and a lens between two radius-1000 arcs each keep an
+  area: the two-sided loop of no area the pin had to split does not arise;
+- a ball with a round hole cut in it meshes closed along its seam, within chord times area of the
+  closed-form volume; a cylinder shorter than the chord keeps both rims;
+- bodies with loose pcurves (off their edges by 1e-4 to 0.05) mesh closed on the edges' own samples;
+- a turning bound the chord already meets changes nothing; the exact box holds the mesh.
+
+`scx-tess/src/edge.rs` (2): a closed spline holds the chord across its seam and never samples below a
+polygon's three segments; a straight spline's count does not grow as the chord shrinks. `scx-tess/src/cdt.rs`
+(1): coordinates down to 1e-300 triangulate exactly, with no snap to zero.
+
+`scx-mass/tests/faces.rs` (3): each face of the step-4 primitives (cylinder wall and cap, cone wall,
+sphere, torus, a sphere with a round hole and its closing disc) holds its closed-form area at 1e-6, 1e-9 and 1e-12, with the stated error
+covering the miss; the same cut sphere at the origin and far away agrees; the whole primitives hold their volume and
+area. `scx-mass/tests/spans.rs` (2): a block whose top is a degree-2 NURBS face of `n` spans holds the closed-form
+volume at 4, 16 and 64 spans, and the work charged is 2,443, 7,651 and 28,483: 434 per span on both
+intervals, so linear; a 250-face and a 1000-face prism hold their closed forms at 353 and 357
+work units a face. `scx-algo/src/ode.rs` (2): every non-finite or negative rate is refused before the
+integrand runs; zero, negative and NaN accuracies, a partway failure and a non-finite value are errors, never a
+zero. `scx-mesh/tests/weld.rs` (1): the six-vertex projective plane, every edge used twice and no winding
+possible, is refused for its winding.
+
+**Library code.** None changed. Added work: none (tests, and one dev-dependency, `scx-planar`, on
+`scx-mass`). Measured by the new tests: scx-mass work per knot span 434 (flat from 4 to 64 spans), per face
+353 to 357 (250 to 1000 faces). scx-tess minimum triangle angle at chord 0.01: cylinder wall 2.5 degrees,
+sphere 1.9, torus 21 (0.1: 7.8, 5.8, 23.5). The pin's display path measured 0.08, 1.1 and 0.06 degrees on the
+same shapes and its mesh path shapes to 20 to 25 (pin test comments); scx is far better than the first and
+below the second, and has no option for the second (N, below).
+
+**Bugs found.** None in library code. Observations:
+1. The turning bound is a length bound (`longest <= a rho`), so a chord of that length turns the normal by
+   `2 asin(a / 2)`, a hair past `a` (0.17% at 0.2). The test allows 1%; the doc of `TessSpec::with_angle`
+   could say "within a rounding".
+2. A straight spline samples two segments where a line takes one (a floor of two, not a sag).
+3. `MassUnsupported::NoSeries` and `SignUndecided` have no test that reaches them (a face with no series
+   form needs a procedural face; a gap as large as the volume needs a body the generators do not make).
+
+**Where rows went, with citations.**
+- D 77. The pin's own mechanisms that a ruling removed. The groups: object-identity cache classes of
+  `query/tess` and memos per record (11 rows, 01 §1.3; 81 §2 rule 1); spline pole caps and the pole memo
+  (8, 04 11-27 TS3); lenient fill, refused-face lists, an unsampleable edge, a pcurve off its edge and a
+  refinement that reaches its bound (12, 72 §6.2 item 2; 04 11-27 TS2/TS3); uv chord untangling and crossing
+  refinement (5, 72 §6.2 item 1); the display angle policy and the batch and prepared APIs of the measure
+  (6, scx-mass lib.rs: reads only); `TessPlan`, its evaluation and the kernel's evaluator copy (4, 72 §6.1);
+  a trim past its surface's domain (3, `finish` refuses it, `OutsideDomain`); face-area enclosures (2,
+  enclosure.rs header: volumes only); and single rows (a hash, a thread pool, `catch_unwind`, a viewer dump,
+  attributes, Runge-Kutta against Gauss-Kronrod, timing runs, an ignored corpus test).
+- N 88. 47 on step 5: the NURBS-face grid mesher and its mechanisms (72 §6.2 item 2, §6.5 TS3; 01 §1.2),
+  10 on mesh-quality options (min angle, size function), 8 isoparm lines, 5 simplification, 4 mesh bodies (no mass
+  API, no turn-over), 4 tessellated STEP or import accuracy, 4 threads and coils, 2 weld symbols, 4 others.
+- C-truth 43. Each named with the scx test, after reading both bodies. TV12 and TV14 held 4 of 119 and 38
+  of 807 of their guesses; the ones here are by test body: for example `issue_2972` is ported in
+  `scx-mass/tests/enclosure.rs` (its header says so), which the name match missed in 5 rows.
+- P 29, to the 26 tests above and 6 pre-existing ones (`scx-tess/tests/curved.rs`).
+- G 14. The planar and prism certificates (7, owners TP-small and TP-make), curve length propagation (TP-curve),
+  boolean-built bodies the extrusion builder cannot make (touching holes, ring through a vertex twice, the cross
+  hole, the revolved and cut shaft: 5, owner TP-boolean), the large-radius cap's centre of mass (needs a custom
+  body), and one semantic question: scx counts no fin whose two sides are the same solid (area is every face not
+  between two solids), the pin counts it once (22.25 for the box with a 0.5 x 0.5 fin).
+
+**Decisions (JUDGED, for review).**
+- *Mesh-quality shaping is N, not D.* For: the pin has the option and its callers (SolidCraft's export) set it;
+  72 §6.3 gave `TessSpec` chord, angle and edge length only; scx has none, and its angles at chord 0.01 are poor on
+  long thin cylinder and sphere triangles (2.5 and 1.9 degrees). Against: the planar cdt ruling (04 11-27 TS2:
+  no Steiner points) was reasoned on closed meshes, not on shape. Change if: a consumer asks for a minimum angle.
+- *Touching loops stay refused at the region.* For: `PlanarError::Touching` names the pair, and a hair apart
+  both meshes are fine. Against: a boolean can make one loop that passes a vertex twice, and then the mesher
+  would face it with no test (two rows stay G, owner TP-boolean).
+- *Work counts as the performance test.* The pin's time tests (13 s to under 1 s, 1.5 s limit) become counts
+  that do not depend on the machine: per span and per face, with a bound of 1.25 and 1.1 times the first reading.
+- *The fin question* is not decided here (above).
+
+**Spot-check of 15 decisions (re-read, MEASURED).** Seed 1130 over the 149 P, C-truth and D rows:
+`terminal_touch_keeps_a_strictly_interior_near_end_node` D, `crossing_loops_are_refused_unless_lenient` C-truth,
+`the_budget_is_taken_before_meshing_and_charged_after` D, `a_face_filled_leniently_is_named_in_the_stats` D,
+`solids_touching_along_an_edge_pair_their_sides` C-truth, `cuts_a_hole_and_turns_every_triangle_over_when_reversed`
+C-truth, `a_pole_ring_is_moved_only_off_a_boundary_it_meets` D, `chords_moved_by_the_shaping_rounds_are_untangled`
+D, `planar_region_triangulation_clips_crossing_and_overlapping_holes` D, `a_drill_point_apex_leaves_no_zero_area_triangles`
+C-truth, `refuses_bad_input_by_name` C-truth, `a_pole_ring_is_even_round_the_pole_in_3d` D, `vector_attribute_subclasses_supply_mass_values`
+D, `a_nurb_trimmed_past_its_knots_with_out_of_bounds_on_is_integrated_unclamped` D, `a_solid_has_no_sheet_faces` D.
+All 15 hold. Two are weak: `cuts_a_hole_and_turns_every_triangle_over_when_reversed` (the check is the oracle's outward
+winding of both caps, not a reversed flag) and `refuses_bad_input_by_name` (the options half; the other two are
+scx-nurbs-surface's and finish's). While checking, two other citations (`a_gap_as_large_as_the_volume_leaves_the_sign_undecided`
+and `a_face_without_a_nurbs_form_is_an_error_not_a_sign`) were sharpened to say the refusal exists and is untested.
+
+**Open.**
+- The 14 G rows above, and the question about fins.
+- TP-bodyq: the ops and kernel measure queries (57 rows).
+- Step 5: the NURBS-face grid mesher and its 47 rows.
+- A ruling on mesh-quality options, and on whether `TessSpec::with_angle` should say "within a rounding".
+- Tests for `NoSeries` and `SignUndecided`.
+- A boolean-built meshing case (touching holes, a loop through a vertex twice) belongs in `scx-boolean`.

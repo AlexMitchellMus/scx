@@ -384,3 +384,36 @@ fn a_corner_not_finite_or_a_distance_below_the_resolution_is_refused() {
     // At the resolution itself, accepted.
     assert!(within(&s, Resolution::DEFAULT.zone().mm()).is_ok());
 }
+
+/// The six-vertex projective plane (the pin's `mesh_winding_cannot_close_a_nonorientable_surface`):
+/// every edge belongs to two triangles, yet no winding makes every pair of uses opposite, so
+/// the soup is refused by name for its winding and no closed mesh is made of it. A closed
+/// surface that is not orientable bounds no volume.
+#[test]
+fn a_nonorientable_closed_surface_is_refused_for_its_winding() {
+    let tris = [
+        [0, 1, 2],
+        [0, 1, 3],
+        [0, 2, 4],
+        [0, 3, 5],
+        [0, 4, 5],
+        [1, 2, 5],
+        [1, 3, 4],
+        [1, 4, 5],
+        [2, 3, 4],
+        [2, 3, 5],
+    ];
+    let points = [
+        p(1.0, 0.0, 0.0),
+        p(0.0, 1.0, 0.0),
+        p(0.0, 0.0, 1.0),
+        p(-1.0, 0.0, 0.0),
+        p(0.0, -1.0, 0.0),
+        p(0.0, 0.0, -1.0),
+    ];
+    let e = exact(&soup(&points, &tris)).unwrap_err();
+    assert!(
+        matches!(e, MeshError::Refused(MeshRefusal::Winding { .. })),
+        "{e:?}"
+    );
+}
