@@ -702,3 +702,90 @@ Checks: clippy `-D warnings`, nextest 15/15, fmt, `xtask layers` (36 crates), `x
 rustdoc `-D warnings`.
 
 Open: lift `ObtuseToe`; throat; WE2 bead lists and `BeadsMeetAtVertex`.
+
+## WE2 as built (11-30)
+
+`scx_weld::beads(&Brep, &[Joint], Crown, &Cx) -> Result<Vec<Bead>, BeadsError>`, in
+`crates/scx-weld/src/beads.rs`. The 15 inventory rows (81-data, `step 11 helper scx-weld`, ops
+`bead.rs` unit test and 14 of `tests/bead.rs`) are covered as outcomes in `tests/beads.rs`
+(its header maps each pin test to ours); 17 tests in all.
+
+- API. One body, one crown for the call (a weld has one profile), the beads in the order of the
+  picks. Each bead is exactly `bead(body, joint, crown, cx)`: its record bytes do not depend on the
+  order or on the other picks (tested by encoding). `BeadsError::{NoJoints, TwiceListed,
+  Joints(Vec<JointFailure>), MeetAtVertex, Stopped}`. The helpers `BeadRefusal::largest_leg` and
+  `largest_sagitta(floor)` return the retry size only when it is finite and above the zone;
+  `BeadsError::largest_sagitta` is the smallest fit over all failures, so one retry clears them.
+- Order. Failures are sorted by edge id and all reported, not the first met; a duplicate or
+  a vertex is named by its smallest id. Only `Stopped` depends on timing.
+- Not carried over from the pin: a list of bodies (the signature takes one `&Brep`, the caller
+  loops), a body listed twice, an `Argument` catch-all (each cause is typed on its joint), the
+  halving that found the fit (the room and the bound are closed forms).
+
+### Decisions (proposed coordinator rulings)
+
+1. **Joints sharing a vertex: refuse, typed `MeetAtVertex { vertex, edges }`.**
+   Options: (A) refuse; (B) build each prism with square ends; (C) mitre the ends in the bisector
+   plane; (D) union the beads.
+   For (A): the straight prisms on two inside edges at a foot corner leave a void of
+   about `leg1 · leg2` at the corner (or overlap where three planes meet), so (B) returns
+   bodies that are wrong for a weld; (D) changes the contract of one body per joint, adds a
+   weld → boolean edge, and still has the void. (A) is what the pin does and loses nothing a
+   caller can have now, since each joint alone still builds.
+   Against (A): the block-foot corner, the common real case, is refused. (C) is right for
+   equal legs on a shared face but is a new construction (a mitre between two sections, then
+   non-planar ends when legs or crowns differ), not an S task.
+   Adversarial: could a pair be wrongly refused? Edges that continue each other in a line on
+   the same faces (an edge split by a vertex) share a vertex and their beads would meet end to
+   end with no corner. I tried to make such a body (a union merges the seam; `scx-brep` has no
+   edge split call) and could not, so a carve-out would be untested code. Not built: they are
+   refused too, and the case is Open. Could a pair be wrongly accepted? Yes: two parallel
+   joints closer than the legs (a narrow groove) overlap with no shared vertex. Beads are
+   separate bodies, so that is a union the caller can take; Open.
+2. **Build every joint, then look at corners.** For: a joint that cannot have a bead alone
+   (outside edge, leg past the face) is reported as that, not hidden behind a corner. Against:
+   a refused corner call wastes up to n bead builds (about 20 µs each, WE1). Accepted: it is
+   the refused path.
+3. **All failures as a set, not the first.** For: the answer cannot depend on the pick order,
+   and one report shows every joint to fix. Against: one more type (`JointFailure`). The pin
+   returned the first error, and found "the smallest fit over several joints" by a special
+   case for sagitta only.
+4. **A shared `Crown` per call.** For: the pin's one weld one profile; the fit across joints
+   is then one number. Against: no mixed crowns in one call; a caller makes two calls. Per-joint
+   crowns are the same call shape with a field added if a caller asks.
+5. **A fit is a size only above the zone.** The pin's `fit = 0` is "no room". Here the fit is
+   `Option<Length>`, absent for 0, NaN, infinity or a size not above the zone, since a retry at
+   it would be a different refusal. Truth over pin: a face 5e-5 wide with zone 1e-5 gets a
+   bead of leg 5e-5 (a valid solid, tested); the pin's eight-times floor refused every leg
+   there. The pin's floor is a tolerance rule, not geometry.
+
+Sources: the pin's `solidcore-ops/src/bead.rs` and its 15 tests (shape and refusals read, not
+ported: its call took a list of bodies, one `f64` sagitta, a status-number refusal); WE1's
+`bead` (the only bead builder here); no other kernel has an equivalent list (checked
+docs/research/60 and 66's index: none lays weld beads).
+
+### Cost
+
+No work is added to an existing path. `beads` is n calls of `bead` (WE1: 8 work units and
+about 18-21 µs each) plus an id sort and a map of 2n entries (nanoseconds; not timed). The pin
+did one kernel call per body and one halving search per refusal; here none.
+
+### Tests (17 in `tests/beads.rs`)
+
+Flat bead (triangle area × length), convex and concave (circular segment), pick order and
+order independence by record bytes (also across a second body), `along` for each joint, the
+leg past a face (room exactly 45, retry at it builds), a 1e6 leg past a 0.05 face, a 5e-5
+face, the fit helper's bounds, sagitta bounds (`(c/2) tan 67.5` and `(c/2) tan 22.5`) with a
+retry at the fit, the smallest fit across two joints in both orders (equal errors), vertex
+refusal (same corner named for any order and any extra pick; each bead alone builds; opposite
+feet build), bad arguments, the input's refusals as a sorted set, and `Stopped`. Every body
+passes `scx_check` at import scope. None removed or weakened.
+
+Checks: clippy `-D warnings` on `scx-weld --all-targets`, nextest 31/31, rustdoc
+`-D warnings`, `xtask lint`, `layers`, `headers`, fmt. The wasm check and difftest are not
+needed (no scx-num/algo/nurbs or compared code touched).
+
+Open: edges that continue each other in a line (a mitre-free meeting); overlapping beads on
+close parallel joints; the corner itself (mitre, #17916); per-joint crowns; `ObtuseToe`, throat
+(WE1).
+

@@ -131,6 +131,43 @@ pub enum BeadDefect {
     Frame,
 }
 
+/// A joint of a [`crate::beads`] call that has no bead, and why.
+#[derive(Debug, Clone, PartialEq)]
+pub struct JointFailure {
+    /// The joint's edge.
+    pub edge: EdgeId,
+    /// Why [`crate::bead`] made none.
+    pub error: BeadError,
+}
+
+impl BeadRefusal {
+    /// The largest leg that builds on the face the refusal names ([`Self::LegPastFace`]), or
+    /// `None` for another cause or when that room is not above `floor` (the resolution's
+    /// zone): no leg builds on a face with no room, and a retry at a leg of 0 or NaN would
+    /// be a different refusal.
+    #[must_use]
+    pub fn largest_leg(&self, floor: Length) -> Option<Length> {
+        match *self {
+            Self::LegPastFace { room, .. } if room.mm().is_finite() && room.mm() > floor.mm() => {
+                Some(room)
+            }
+            _ => None,
+        }
+    }
+
+    /// The largest crown sagitta that builds ([`Self::BeadCutsFace`]), or `None` for another
+    /// cause or when it is not above `floor`: no crown fits, only the flat one.
+    #[must_use]
+    pub fn largest_sagitta(&self, floor: Length) -> Option<Length> {
+        match *self {
+            Self::BeadCutsFace { fit, .. } if fit.mm().is_finite() && fit.mm() > floor.mm() => {
+                Some(fit)
+            }
+            _ => None,
+        }
+    }
+}
+
 impl BeadError {
     /// The kind.
     #[must_use]

@@ -16,17 +16,19 @@
 //!
 //! | solidcore at the pin | here |
 //! |---|---|
-//! | `beads_apart(k, target: &mut Brep, edges, sizes, sagitta: f64, along)`, one bead per edge | [`bead`]`(&Brep, `[`Joint`]`, `[`Crown`]`, &Cx)`, one joint (the list is WE2) |
+//! | `beads_apart(k, target: &mut Brep, edges, sizes, sagitta: f64, along)`, one bead per edge | [`bead`]`(&Brep, `[`Joint`]`, `[`Crown`]`, &Cx)`, one joint; [`beads`] lists them |
 //! | a signed `sagitta: f64`, 0 the flat bead | [`Crown`]`::{Flat, Convex, Concave}` with a length |
 //! | the toe checked at 33 stations, the boundary at 32 points as a fallback, the fit by 64 halvings | the room on each face in closed form ([`BeadRefusal::LegPastFace`] names it) |
 //! | the bead face defined as a blend over a ball | a cylinder made by `extrude` from an arc segment |
 //! | `ObtuseToe` refused because the ball folds | still refused, as unsupported: a toe angle at or past 90° is a bead this build does not make yet (research 86, WE1 as built) |
 
 mod bead;
+mod beads;
 mod error;
 mod room;
 mod section;
 
 pub use bead::{Bead, BeadFaces, Joint, NoItems, bead};
-pub use error::{BeadDefect, BeadError, BeadRefusal, BeadUnsupported};
+pub use beads::{BeadsError, beads};
+pub use error::{BeadDefect, BeadError, BeadRefusal, BeadUnsupported, JointFailure};
 pub use section::{Crown, Legs, Section};
