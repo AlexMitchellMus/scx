@@ -933,7 +933,10 @@ fn run() -> Result<(), String> {
             pin_tag,
             pin_detail
         );
-        for m in &maps {
+        // Variants of the recipe cases (the blend cases are Open, research 74 §80).
+        let recipe_cases = recipe(&row.id).map_or(&[][..], |_| &maps[..]);
+        for m in recipe_cases {
+            let Some(r) = recipe(&row.id) else { break };
             let s = m.scale;
             let got = scx_build_under(&r, Some(m)).and_then(|b| scx_measure(&b));
             let v = grade(got, vol * s * s * s, area * s * s);

@@ -12252,7 +12252,7 @@ equivariance), run in parallel by nextest; the wide sweeps add about 60 s, the f
 
 - `cargo fmt`; `cargo clippy -p scx-testkit -p scx-blend -p scx-offset -p scx-make -p
   scx-stitch -p scx-step -p scx-bench -p scx-difftest --all-targets --features scx-testkit/relations -- -D
-  warnings`: clean (after the merge of main: CLIPPYMERGE).
+  warnings`: clean (after the merge of coord-main: clean; the merge met the new blend-case path in `bbench`, so variants run on the recipe cases only and the blend cases stay Open).
 - nextest, the five `relations` test binaries with `--run-ignored all`: 20 passed.
 - `xtask lint`: passed; `xtask layers`: 42 crates in order (testkit now depends on mass and
   check, under the `relations` feature).
