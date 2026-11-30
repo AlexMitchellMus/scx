@@ -400,6 +400,18 @@ struct Root {
     uv: Point2,
 }
 
+/// A foot piece the patch search found, left for [`Search::feet`] until every patch is
+/// searched (BO-tilt, 81 §34): `roots` and `stretches` are how many of each the search had
+/// when it found the piece, so its findings go back in that order.
+#[derive(Debug, Clone, Copy)]
+struct Pending {
+    job: Job,
+    y: [Ivl; 2],
+    t: Ivl,
+    roots: usize,
+    stretches: usize,
+}
+
 /// A stretch of `t` over which the curve is within `tol` of the surface (or may be).
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Stretch {
@@ -444,6 +456,7 @@ struct Search<'a> {
     curve_box: Option<Extent3d>,
     roots: Vec<Root>,
     stretches: Vec<Stretch>,
+    pending: Vec<Pending>,
 }
 
 impl<'a> Search<'a> {
@@ -511,6 +524,7 @@ impl<'a> Search<'a> {
             curve_box,
             roots: Vec::new(),
             stretches: Vec::new(),
+            pending: Vec::new(),
         })
     }
 
@@ -532,7 +546,7 @@ impl<'a> Search<'a> {
         );
         self.tree = tree;
         match out {
-            Ok(_) => Ok(()),
+            Ok(_) => self.all_feet(budget),
             Err(Unfinished { error, .. }) => Err(match error {
                 SolveError::Eval(h) => h,
                 SolveError::Failed {
@@ -546,6 +560,34 @@ impl<'a> Search<'a> {
                 _ => Halt::Defect("the patch search failed"),
             }),
         }
+    }
+
+    /// Runs [`Self::feet`] on every piece the patch search left, once every patch is searched,
+    /// so a box no proof decides halts the call before any piece is cut down (a curve lying
+    /// along the surface within `tol` cuts to the floor along its whole length). The roots
+    /// and stretches go back in the order an inline call would have left them.
+    fn all_feet(&mut self, budget: &mut Budget) -> Result<(), Halt> {
+        let pending = core::mem::take(&mut self.pending);
+        if pending.is_empty() {
+            return Ok(());
+        }
+        let roots = core::mem::take(&mut self.roots);
+        let stretches = core::mem::take(&mut self.stretches);
+        let (mut all_roots, mut all_stretches) = (Vec::new(), Vec::new());
+        let (mut r, mut s) = (0, 0);
+        for p in pending {
+            all_roots.extend_from_slice(roots.get(r..p.roots).unwrap_or_default());
+            all_stretches.extend_from_slice(stretches.get(s..p.stretches).unwrap_or_default());
+            (r, s) = (p.roots, p.stretches);
+            self.feet(&p.job, p.y, p.t, budget)?;
+            all_roots.append(&mut self.roots);
+            all_stretches.append(&mut self.stretches);
+        }
+        all_roots.extend_from_slice(roots.get(r..).unwrap_or_default());
+        all_stretches.extend_from_slice(stretches.get(s..).unwrap_or_default());
+        self.roots = all_roots;
+        self.stretches = all_stretches;
+        Ok(())
     }
 
     /// Whether the curve may come within `tol` of `b` (grown by `tol` already).
@@ -861,7 +903,13 @@ impl<'a> Search<'a> {
                     .find_map(|y| self.foot_tight(job, y, t).map(|k| (y, k)));
                 if let Some((y, k)) = found {
                     if meets(&k, &[u, v]) {
-                        self.feet(job, y, t, budget)?;
+                        self.pending.push(Pending {
+                            job: *job,
+                            y,
+                            t,
+                            roots: self.roots.len(),
+                            stretches: self.stretches.len(),
+                        });
                     }
                     // Every root with `(u, v)` in `y` and `t` in `T` is a foot it analysed.
                     let [yu, yv] = y;
