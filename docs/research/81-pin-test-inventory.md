@@ -8260,7 +8260,7 @@ slanted face), loose_span (3011), loose_section (17167 r2.5), build (4058), and 
 (ladder 02-booleans/023 and 06-threads/023 classify_point; 02-booleans/025 and crashes/2357#270
 build; fillets/20421 classify_seeds).
 
-## 67. PR9 as built (11-30)
+## 68. PR9 as built (11-30)
 
 PR9 replays the pin's CADIR tests (`solidcore-cadir/src/tests.rs`, 34, the reader; `src/write/tests.rs`, 27, the writer: 61 tests) through
 `scx_cadir` as `crates/scx-difftest/tests/diff/t_cadir_replay.rs` (one `mod` line, `scx-cadir` added to the difftest's dependencies; no
