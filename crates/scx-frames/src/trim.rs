@@ -341,7 +341,7 @@ pub fn trim(
 ) -> Result<Ends<End>, FramesError> {
     let l = line(m, None)?;
     let a = axis(m)?;
-    let mut out = *m.ends();
+    let mut out = m.ends().clone();
     let mut by: Ends<Option<usize>> = Ends {
         start: None,
         end: None,
