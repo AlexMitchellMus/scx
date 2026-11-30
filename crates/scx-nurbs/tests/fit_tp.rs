@@ -340,7 +340,7 @@ fn huge_samples_never_give_a_curve_of_numbers_that_are_not_finite() {
                 let mut d = data.clone();
                 d[at] = [big, big, 0.0];
                 if let Ok(fit) = least_squares_along(&knots, &d, &t, s, e) {
-                    assert!(finite(&fit), "{s:?} {e:?} {big}");
+                    assert!(finite(&fit), "{s:?} {e:?} {big} at {at}: {:?} {:?} {:?}", fit.spline.points(), fit.start_reach, fit.end_reach);
                 }
             }
         }
