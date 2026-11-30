@@ -144,7 +144,7 @@ impl MadeFace {
 pub enum InsertError {
     /// The body was finished under another resolution than the context's document.
     OtherDocument,
-    /// An ask's section is not the circle: row `BL17`.
+    /// An ask's section is neither the circle nor the chord (Smooth, Conic): row `BL17`.
     Section {
         /// The ask.
         ask: usize,
@@ -318,7 +318,10 @@ impl fmt::Display for InsertError {
         match self {
             Self::OtherDocument => write!(f, "the body is under another document's resolution"),
             Self::Section { ask } => {
-                write!(f, "ask {ask}'s section is not the circle (row BL17)")
+                write!(
+                    f,
+                    "ask {ask}'s section is neither the circle nor the chord (row BL17)"
+                )
             }
             Self::Plan(cause) => write!(f, "{cause}"),
             Self::Overflow(o) => write!(f, "a rail leaves its face early, {o:?} (row BL16)"),
@@ -421,7 +424,10 @@ pub fn blend_with(
     if body.resolution() != cx.doc.resolution() {
         return Err(InsertError::OtherDocument);
     }
-    if let Some(ask) = asks.iter().position(|a| a.section != Section::Circle) {
+    if let Some(ask) = asks
+        .iter()
+        .position(|a| !matches!(a.section, Section::Circle | Section::Chord))
+    {
         return Err(InsertError::Section { ask });
     }
     let tolerance = cx.doc.resolution().approx();

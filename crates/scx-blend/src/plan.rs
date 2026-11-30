@@ -51,17 +51,17 @@ use scx_num::units::Length;
 use scx_surface::blend::{Section, Side};
 
 use crate::chain::runs_on;
-use crate::{Chain, Leave, Trace, TraceEnd, TraceError, leaves, sides, trace};
+use crate::{Chain, Leave, Size, Trace, TraceEnd, TraceError, leaves, sides, trace};
 
 use crate::error::PlanError;
 
-/// Edges to blend with one constant-size round.
+/// Edges to blend with one size and section.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BlendAsk {
     /// The edges, in any order.
     pub edges: Vec<EdgeId>,
-    /// The ball's radius.
-    pub radius: Length,
+    /// The size: a ball's radius, a chord's width or a chamfer's distances (row BL17).
+    pub size: Size,
     /// The cross-section.
     pub section: Section,
 }
@@ -317,7 +317,7 @@ pub fn plan(
     for &e in &order {
         stop.check()?;
         let ask = ask_of.get(&e).copied().unwrap_or(0);
-        let radius = asks.get(ask).map_or(0.0, |a| a.radius.mm());
+        let radius = asks.get(ask).map_or(0.0, |a| a.size.scale().mm());
         let Character::Sharp(bend) = character(body, e, radius, budget, stop)? else {
             return Err(PlanError::Read {
                 edge: e,
@@ -345,7 +345,7 @@ pub fn plan(
             return false;
         };
         match (asks.get(i), asks.get(j)) {
-            (Some(x), Some(y)) => x.radius == y.radius && x.section == y.section,
+            (Some(x), Some(y)) => x.size == y.size && x.section == y.section,
             _ => false,
         }
     };
@@ -426,8 +426,7 @@ pub fn plan(
         let Some(a) = asks.get(ask) else {
             return Err(PlanError::NoEdges { ask });
         };
-        let (traced, left) = match trace(body, &chain, a.radius, a.section, tolerance, budget, stop)
-        {
+        let (traced, left) = match trace(body, &chain, a.size, a.section, tolerance, budget, stop) {
             Ok(t) => {
                 let mut left = Vec::with_capacity(t.runs().len());
                 for (k, run) in t.runs().iter().enumerate() {
@@ -547,7 +546,7 @@ fn corner_at(
         .first()
         .and_then(|e| ctx.ask_of.get(e))
         .and_then(|&i| ctx.asks.get(i))
-        .map_or(0.0, |a| a.radius.mm());
+        .map_or(0.0, |a| a.size.scale().mm());
     let bend = |e: &EdgeId| ctx.bend_of.get(e).copied();
     let join = |budget: &mut Budget| -> Result<CornerKind, PlanError> {
         for &o in &others {

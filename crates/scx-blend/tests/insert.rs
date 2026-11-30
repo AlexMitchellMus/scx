@@ -18,7 +18,7 @@
 use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 
 use scx_blend::{
-    BlendAsk, Blended, CornerEvent, GeomError, InsertError, JoinKind, SetbackWhy, blend,
+    BlendAsk, Blended, CornerEvent, GeomError, InsertError, JoinKind, SetbackWhy, Size, blend,
 };
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
@@ -31,7 +31,7 @@ use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
-use scx_surface::blend::Section;
+use scx_surface::blend::{Rho, Section};
 use scx_testkit::bodies::made::{self, Region, Segment, Span};
 
 fn mm(x: f64) -> Length {
@@ -102,7 +102,7 @@ fn edge_at(body: &Brep, q: Point3) -> EdgeId {
 fn ask(edges: Vec<EdgeId>, r: f64) -> BlendAsk {
     BlendAsk {
         edges,
-        radius: mm(r),
+        size: Size::Radius(mm(r)),
         section: Section::Circle,
     }
 }
@@ -317,7 +317,7 @@ fn other_sections_are_row_bl17() {
     let body = block();
     let e = edge_at(&body, p(5.0, 0.0, 10.0));
     let mut a = ask(vec![e], 1.0);
-    a.section = Section::Chord;
+    a.section = Section::Conic(Rho::new(0.5).unwrap());
     let err = run(&body, &[ask(vec![e], 1.0), a]).unwrap_err();
     assert_eq!(err, InsertError::Section { ask: 1 });
     assert_eq!(err.kind(), ErrorKind::Unsupported);

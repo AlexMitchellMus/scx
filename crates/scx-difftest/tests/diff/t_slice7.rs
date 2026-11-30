@@ -2163,7 +2163,7 @@ fn cases_sheet_blend() -> Vec<Case7> {
                 };
                 let asks = [scx_blend::BlendAsk {
                     edges: vec![e],
-                    radius: mm(2.0),
+                    size: scx_blend::Size::Radius(mm(2.0)),
                     section: scx_surface::blend::Section::Circle,
                 }];
                 blended(
@@ -2228,7 +2228,7 @@ fn cases_sheet_blend() -> Vec<Case7> {
                 };
                 let asks = [scx_blend::BlendAsk {
                     edges: vec![e],
-                    radius: mm(1.0),
+                    size: scx_blend::Size::Radius(mm(1.0)),
                     section: scx_surface::blend::Section::Circle,
                 }];
                 blended(

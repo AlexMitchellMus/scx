@@ -19,11 +19,12 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::blend::{
-    Blend, ExactRound, RailKnot, RailSpan, Section, Side, Size, Station, Support, rail_curve,
+    Blend, ExactRound, RailKnot, RailSpan, Section, Side, Station, Support, rail_curve,
 };
 
 use crate::TraceError;
 use crate::chain::{Chain, ROUNDING, curve_of, decide_sides, read};
+use crate::size::{Size, SizeError};
 
 const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
 
@@ -155,7 +156,7 @@ impl Trace {
     }
 }
 
-/// The constant-size round of `radius` and `section` along `chain` of `body`, its rails
+/// The round or chamfer of `size` and `section` along `chain` of `body`, its rails
 /// within about `tolerance` of the exact feet (the crate docs). Each work unit is one
 /// station, one rail knot, one span (two) or one cell.
 ///
@@ -164,11 +165,11 @@ impl Trace {
 /// The [`TraceError`] causes: the knife-edge rule's ([`TraceError::Smooth`],
 /// [`TraceError::Osculating`], [`TraceError::KnifeEdge`]), a first foot outside its face or
 /// on another root, a station or span along an edge not certified (never retried with a
-/// smaller step), the blend definition's, the budget's and the stop's.
+/// smaller step), the size's at the edge ([`TraceError::Size`]), the blend definition's, the budget's and the stop's.
 pub fn trace(
     body: &Brep,
     chain: &Chain,
-    radius: Length,
+    size: Size,
     section: Section,
     tolerance: Length,
     budget: &mut Budget,
@@ -196,7 +197,7 @@ pub fn trace(
             body,
             link.edge(),
             joins,
-            radius,
+            size,
             section,
             tolerance.mm(),
             budget,
@@ -229,7 +230,7 @@ fn run(
     body: &Brep,
     e: EdgeId,
     joins: [Option<VertexId>; 2],
-    radius: Length,
+    asked: Size,
     section: Section,
     tol: f64,
     budget: &mut Budget,
@@ -237,21 +238,27 @@ fn run(
 ) -> Result<Run, TraceError> {
     let (curve, [ta, tb]) = curve_of(body, e)?;
     let tm = 0.5 * (ta + tb);
-    let r = radius.mm();
     let reading = read(body, e, tm, budget, stop)?;
-    let (sides, cusp) = decide_sides(body, e, &reading, r)?;
+    let (sides, cusp) = decide_sides(body, e, &reading, asked.scale().mm())?;
     if cusp {
         return Err(TraceError::KnifeEdge { edge: e });
     }
-    // the wedge the ball sits in: its feet `r / tan(theta / 2)` from the edge
+    // the wedge the ball sits in, read at the edge's middle; the size there (crate::size):
+    // the centre's offsets off each face and its feet's setbacks back from the edge
     let [b0, b1] = reading.into;
     let theta = fmath::acos(b0.dot(b1).clamp(-1.0, 1.0));
-    let d = r / fmath::tan(0.5 * theta);
-    if !(d.is_finite() && d >= 0.0) {
+    let at = asked
+        .at_wedge(e, reading.faces, theta, section)
+        .map_err(|cause| match cause {
+            SizeError::NoWedge { .. } => TraceError::KnifeEdge { edge: e },
+            cause => TraceError::Size { edge: e, cause },
+        })?;
+    let [r_hi, d_hi] = [at.offsets, at.setbacks].map(|x| x[0].max(x[1]));
+    if !(d_hi.is_finite() && at.setbacks.iter().all(|d| *d >= 0.0)) {
         return Err(TraceError::KnifeEdge { edge: e });
     }
     // WR-609: the trace reaches twice the feet's distance plus the radius past an open end
-    let reach = 2.0 * d + r;
+    let reach = 2.0 * d_hi + r_hi;
 
     let mut seeds = [Point2::ORIGIN; 2];
     let mut supports = Vec::with_capacity(2);
@@ -263,11 +270,12 @@ fn run(
             return Err(TraceError::RegionUnproved { face: *face_id });
         }
         let s = face.surface();
-        let at = reading.uv.get(k).copied().unwrap_or(Point2::ORIGIN);
+        let uv = reading.uv.get(k).copied().unwrap_or(Point2::ORIGIN);
         let w = reading.into.get(k).copied().unwrap_or(b0);
+        let d = at.setbacks.get(k).copied().unwrap_or(d_hi);
         budget.charge(1)?;
         let seed = s
-            .invert(reading.p + w * d, Some(at), None, budget, stop)
+            .invert(reading.p + w * d, Some(uv), None, budget, stop)
             .map_err(|_| TraceError::NoFoot {
                 edge: e,
                 face: *face_id,
@@ -282,8 +290,7 @@ fn run(
     }
     let [s0, s1] =
         <[Support; 2]>::try_from(supports).map_err(|_| TraceError::NotTwoFaces { edge: e })?;
-    let size = Size::Constant(radius);
-    let seed_blend = Blend::new([s0.clone(), s1.clone()], curve.clone(), size, section)
+    let seed_blend = Blend::new([s0.clone(), s1.clone()], curve.clone(), at.size, section)
         .map_err(|cause| TraceError::Blend { cause })?;
     let tracer = Tracer {
         body,
@@ -372,7 +379,7 @@ fn run(
             Support::new(s1.shared().clone(), s1.side(), c1),
         ],
         curve.clone(),
-        size,
+        at.size,
         section,
     )
     .map_err(|cause| TraceError::Blend { cause })?;

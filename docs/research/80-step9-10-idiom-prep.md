@@ -2597,3 +2597,41 @@ The closed form's conditions are checked in this order, and the first that fails
 2. Unequal mitres (a turn of two radii) and turns or balls on curved supports.
 3. BL21's holes have 9 edges at three-edge corners; `EdgeSetback` gives the N sections and their 2N ends on the faces. BL14d must say whether the other 3 are the trimmed sharp edges' pieces or rail stubs.
 4. `fillet_executive_p3`'s N x N corners re-bless when BL14d's runner path lands (BL21).
+
+## BL17 as built (11-30)
+
+A clean first sub-step of row BL17: chords and chamfers, and the chord width. `Size::Law`, Smooth and Conic sections in `blend` are Open below.
+
+**Built.**
+- `scx_blend::Size` (`Radius`, `ChordWidth`, `Chamfer`) and `scx_blend::Chamfer` (`Equal`, `Distances { first, second, along }`, `DistanceAngle { distance, angle, along }`). These are the ask's sizes, and `BlendAsk.size` is now this type (API change; the callers' literals become `Size::Radius(..)`). `Size::at_wedge` turns an ask's size into the definition's size at an edge, with typed `SizeError` causes (`size_not_positive`, `size_angle_out_of_range`, `size_no_wedge`, `size_angle_too_large`, `size_folds`, `size_not_along`, `size_chamfer_needs_chord`), surfaced as `TraceError::Size`.
+- `scx_surface::blend::Size::Offsets([Length; 2])` is a chord whose centre stands off support 1 by `r1` and support 2 by `r2`. The station solves it, `exact()` gives the plane between planes, `to_nurbs` nets it, and the record writes it under `SizeTag::Offsets = 2` (round-trip test). Any other section is refused (`BlendError::OffsetsNeedChord`), and so is `offset` (`NoIdentity`).
+- The formulas, with the wedge angle `a` between the supports: setbacks `d1 = (r2 + r1 cos a)/sin a` and `d2 = (r1 + r2 cos a)/sin a`, inverted to give the offsets. A distance and angle give `d2 = d sin θ / sin(a+θ)`, and need `a + θ < π`. An equal chamfer is a ball's chord of radius `d tan(a/2)`. A chord width `w` gives `d = w / (2 sin(a/2))`.
+- `blend` inserts `Section::Chord` with every size above. Corners whose edges are not all circular ball rounds route to `Unsupported { row: "BL17" }`. Conic and Smooth are still refused by name.
+
+**Decisions** (proposed rulings).
+1. *The definition keeps offsets, not setbacks.* For: the station's system stays the ball's with two radii; between planes this is exact and the setbacks hold all along; it adds one tag and needs no new solver. Against: on curved supports the setbacks drift as the wedge changes, whereas a chamfer of held setbacks is a different surface. Adversarial check: a user asks for a 2 mm chamfer on a cylinder rim and gets 2 mm at the middle only. This is acceptable for analytic supports at this step, because every blended edge's wedge is constant between planes and the cylinder rim's wedge is constant too. Edges with a varying wedge are Open (held setbacks).
+2. *The wedge is read once, at the edge's middle.* This matches the pin's `chamfer_side::wedge_at_middle`. For: it is cheap and exact wherever the wedge is constant. Against: a varying wedge would need the pin's certified `widest_wedge_bound` to prove the chamfer never folds. Open, together with decision 1.
+3. *Corners of chords and chamfers are `Unsupported` by row BL17.* For: no ball or mitre closed form exists for unequal offsets, and the refusal is honest. Against: an equal chord's mitre is the plane cut of the equal round's mitre, which could be built now. Left to BL15 (chamfer corners), which owns Mitre and Facet.
+4. *A rail's span is judged inside the Krawczyk uniqueness region, not the tight root* (bug fix, `scx-surface` rail and station). Unequal-offset chords on a 60° prism failed with a spurious `RailError::Branch`. The tight root K∩Y in a component that does not move can be narrower than a station's own proved box. Containment in Y, where the root is proved unique, is what soundness needs. For: it is sound and removes false branch refusals. Against: Y is wider, so a true branch switch inside Y would be missed. Adversarial check: Y holds exactly one root by the Krawczyk test, so two stations inside Y are on the same branch.
+
+**Work counts** (throwaway `eprintln!` counters, not committed; the scx-blend, scx-surface and scx-make blend, rail, fillet and sheet tests, 170 tests):
+
+| change | rail_span calls | Branch refusals | tests |
+|---|---|---|---|
+| root test (before) | 8016 | 1 | 169 pass, 1 fail |
+| region test (after) | 8017 | 0 | 170 pass |
+
+The one extra span is the prism test, which now finishes. Existing traces do the same work. `at_wedge` costs one call per traced edge: a handful of trigonometric calls, which cannot be measured against the trace.
+
+**Tests.** `crates/scx-blend/tests/size.rs` (7 tests): a ball's chord equals the equal chamfer of `r cot(a/2)`; two distances land on their faces and swap with the face named; a distance and an angle land where the triangle puts them, with the angle read back from the feet; a chord width gives equal setbacks; the fold, too-wide angle, off-edge face, non-chord and non-positive cases are refused by name; corners of chords are row BL17 and a conic is refused; the wedge conversion inverts the setbacks. `scx-surface` has 2 more blend tests (two offsets chamfer a wedge at the trigonometric setbacks; offsets refuse a round section). `scx-record` has 1 more (an offsets chamfer round-trips). No tests were removed or weakened.
+
+**Sources.** The pin: `blend/chamfer_side.rs` (wedge at the middle, the certified widest-wedge bound) and `fillet_custom_solver.rs` (the law trace, read for the Open part). The formulas are plane trigonometry (the two right triangles, and the law of sines). Hoschek-Lasser's blending chapter covers chords across a rolling ball's feet. The public chamfer definitions of Parasolid, ACIS and OCCT (two distances, or a distance and an angle, measured from a named face) set the ask's shape, from their docs only. The permissive kernels (truck, Fornjot) have no chamfer of this kind to compare against.
+
+**Difftest.** The pin's comparable function is `wedge_at_middle`, which reads a `&mut Brep` the difftest facade does not build here. Our wedge is internal to `trace`, so no entry was added. The `t_slice7` and `t_kraw` groups were rerun because the rail and station code changed.
+
+**Open.**
+1. `Size::Law` traced as in `fillet_custom_solver`, with a certified room bound.
+2. Smooth and Conic sections in `blend` on straight runs (BL2 and BL5 have the sections), and the test that a Smooth round on a straight run has contact order n+1.
+3. Held setbacks on edges whose wedge varies, using a certified widest-wedge bound for the fold check.
+4. Mitre and ball corners of chords and chamfers (BL15).
+5. `scx_blend::setbacks` still returns `SetbackError::NoSize` for an edge whose size is not a ball's radius.
