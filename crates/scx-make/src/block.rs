@@ -86,6 +86,23 @@ pub fn block(
     size: [Length; 3],
     doc: &Document,
 ) -> Result<Made<BlockFaces>, MakeError> {
+    let mut asm = Assembly::new(doc)?;
+    let faces = block_into(&mut asm, frame, size, *doc)?;
+    Ok(Made {
+        body: asm.finish()?,
+        faces,
+    })
+}
+
+/// The six faces of the block written into `asm`, with the solid and outside shells it is
+/// at (the faces' sides are `asm`'s current ones): what [`block`] makes, and what a body with
+/// a hollow ([`block_with_cavity`](crate::block_with_cavity)) starts from.
+pub(crate) fn block_into(
+    asm: &mut Assembly<'_>,
+    frame: &Frame,
+    size: [Length; 3],
+    doc: Document,
+) -> Result<BlockFaces, MakeError> {
     let floor = doc.resolution().zone();
     let [dx, dy, dz] = [
         error::size(Dimension::X, size[0], floor)?,
@@ -98,7 +115,6 @@ pub fn block(
         let bit = |b: u8| f64::from(bits >> b & 1);
         frame.origin() + (ax * (bit(2) * dx) + ay * (bit(1) * dy) + az * (bit(0) * dz))
     };
-    let mut asm = Assembly::new(doc)?;
     let mut vertices: BTreeMap<u8, VertexId> = BTreeMap::new();
     let mut faces = [None; 6];
     for (slot, role) in faces.iter_mut().zip(&ROLES) {
@@ -137,12 +153,9 @@ pub fn block(
     else {
         return Err(MakeError::Defect(Defect::PlaneFrame));
     };
-    Ok(Made {
-        body: asm.finish()?,
-        faces: BlockFaces {
-            bottom,
-            top,
-            sides: [s0, s1, s2, s3],
-        },
+    Ok(BlockFaces {
+        bottom,
+        top,
+        sides: [s0, s1, s2, s3],
     })
 }

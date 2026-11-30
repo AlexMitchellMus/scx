@@ -11,8 +11,11 @@ use scx_num::units::{Length, Resolution};
 use scx_planar::{PlanarError, SegmentRef};
 use scx_surface::SurfaceError;
 
+use crate::cavity::CavityFault;
 use crate::frames::FrameError;
 use crate::loft::LoftError;
+use crate::nurbs_solid::NurbsSolidFault;
+use crate::polyhedron::PolyhedronFault;
 use crate::screw::ScrewFault;
 use crate::sweep::{LawFault, Needed};
 
@@ -127,6 +130,12 @@ pub enum Refusal {
         /// The minor radius (mm).
         minor: f64,
     },
+    /// A polyhedron's corners or rings are not a closed outward solid of flat faces.
+    Polyhedron(PolyhedronFault),
+    /// A surface is not the whole boundary of a closed NURBS solid.
+    NurbsSolid(NurbsSolidFault),
+    /// A cavity is refused: it has holes, or is not inside the block.
+    Cavity(CavityFault),
     /// A sweep's laws or rails are out of range, or do not place the profile.
     Law(LawFault),
     /// A screw's motion is refused.
@@ -319,6 +328,9 @@ impl MakeError {
             Self::Refused(Refusal::SelfIntersecting { .. }) => "self_intersecting",
             Self::Refused(Refusal::UvBox { .. }) => "uv_box",
             Self::Unsupported(Unsupported::NurbsFace) => "nurbs_face",
+            Self::Refused(Refusal::Polyhedron(_)) => "polyhedron",
+            Self::Refused(Refusal::NurbsSolid(_)) => "nurbs_solid",
+            Self::Refused(Refusal::Cavity(_)) => "cavity",
             Self::Refused(Refusal::Law(_)) => "sweep_law",
             Self::Refused(Refusal::Screw(_)) => "screw",
             Self::Unsupported(Unsupported::NeedsKind { .. }) => "needs_kind",
@@ -405,6 +417,9 @@ impl fmt::Display for MakeError {
                     "a face on a NURBS surface whose boundary meets itself is not made yet"
                 )
             }
+            Self::Refused(Refusal::Polyhedron(e)) => write!(f, "the polyhedron: {e}"),
+            Self::Refused(Refusal::NurbsSolid(e)) => write!(f, "the NURBS solid: {e}"),
+            Self::Refused(Refusal::Cavity(e)) => write!(f, "the cavity: {e}"),
             Self::Refused(Refusal::Law(e)) => write!(f, "the sweep's laws: {e}"),
             Self::Refused(Refusal::Screw(e)) => write!(f, "the screw: {e}"),
             Self::Unsupported(Unsupported::NeedsKind { kind }) => {
