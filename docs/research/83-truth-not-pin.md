@@ -139,6 +139,24 @@ Total: 400 C-pin rows across TV2 to TV11. TV2 to TV8 and TV13 can start now and 
 files. TV9 and TV11 start with an audit, since most of their behaviour may already be checked
 under generic names. TV12 is the large one and goes with each crate's TP task (81 §8).
 
+### 4a. Re-plan after TV12 (11-30, coordinator, for review)
+
+The rows of §4 were sized from the inventory's similarity guesses. Reading the tests showed those
+guesses rarely hold: TV2 kept 4 of 119, TV3 1 of 65, TV4 0 of 29, TV12 38 of 807. Most of what
+§4 counted as C-pin or C-truth was a gap (G): a pin behaviour no scx test checks yet. After
+TV2-TV4, TV6, TV12 and TV13 the inventory reads C-truth 166, C-pin 185, G 5,256, P 1,511.
+
+- **TV5, TV7-TV11 are withdrawn as sized.** Their C-pin rows were mostly reclassed G; the families
+  they named (tolerances, solvers, Bernstein, NURBS and conic curves, surfaces, the audits) are
+  now work for each crate's TP task, which ports the pin test as a truth test.
+- **TV14 (new, M):** read each of the 185 remaining C-pin rows (146 in the kernel source). Where
+  the difftest entry is the only check, write the truth test if it is small, or reclass G with
+  the TP task named. Same standard as TV12: "pin test read; <test> checks that behaviour".
+- **G rows go to the TP tasks.** A TP builder that ports a pin test writes it as a truth test
+  (02 §8.5), and moves the row to P; a G row found already ported under another name moves to P
+  with the citation.
+- **The difftest keeps running** as the edge-case net (owner, 11-30; 02 §8.5 rule 1).
+
 ## 5. The rule (draft for 02 section 8.5)
 
 See `docs/02-testing.md` 8.5. In short:
@@ -202,7 +220,158 @@ The difftest's truth oracles, judged one by one:
   `a_scaled_body_is_measured_at_its_own_zone_tolerance` (a heal run) share a name with an oracle, not
   its behaviour. Open: these three need their own truth test (TV2 and TV7's families).
 
-## 8. TV3b built 11-30
+## 8. TV12 as built (11-30)
+
+**Scope.** The 807 C-truth rows whose citation read "nearest scx test; behaviour overlap unverified"
+(the 127 rows that name their counterpart, the 19 Stop/Budget rows citing 01 §6.3 and the 4 rows
+already marked "pin test read" were left alone). No row's counterpart is in `truth_interval_tv4.rs`,
+`truth_svd_tv4.rs` or a TV3 file, so none were skipped for TV3/TV4. Rule applied: a row stays C-truth
+only if the scx test checks what the pin test checks and is a truth test (8.5: runs without the pin,
+outside `scx-difftest`, no pin-copied numbers).
+
+**Method.**
+1. *Mechanical pass.* The pin test and the cited scx test were extracted by name (807 of 807 found).
+   Each body was reduced to its identifiers (stop words and short names removed); an identifier is
+   rare if it occurs in 40 or fewer of the 1614 bodies. A row is plausible if the two tests share at
+   least one rare identifier or at least two distinctive name words (words like body, face, plane,
+   same left out). 430 rows had neither, and went to G without a hand read (the pin and scx APIs
+   differ, so this pass can only be conservative: it cannot prove a match).
+2. *Read pass.* The other 377 rows were read in 7 batches of 53 or 54 by reviewers who saw both bodies
+   (truncated at 70 lines, files opened when needed) and gave K (kept), G, CP or P. Several reviewers
+   judged G from the names and the head of a body without a grep for another scx test, so the G calls
+   mean "the cited test does not check it", not "no scx test does".
+3. *Own check.* I re-read the 30-row sample below and every K and P row's citation line.
+
+**Outcome (807 rows).**
+
+| Area (inventory) | rows | kept C-truth | G | C-pin | P |
+|---|---:|---:|---:|---:|---:|
+| sc-src | 412 | 17 | 391 | 1 | 3 |
+| ops | 123 | 9 | 113 | 0 | 1 |
+| sc-tests | 94 | 2 | 91 | 1 | 0 |
+| kernel (app) | 89 | 2 | 87 | 0 | 0 |
+| step | 33 | 3 | 30 | 0 | 0 |
+| smlib | 26 | 2 | 24 | 0 | 0 |
+| tess | 23 | 0 | 23 | 0 | 0 |
+| ssi | 4 | 0 | 4 | 0 | 0 |
+| record | 3 | 3 | 0 | 0 | 0 |
+| **all** | **807** | **38** | **763** | **2** | **4** |
+
+So 38 of 807 guesses (4.7%) held, in line with TV2's 4 of 119 (3%). The inventory now has 166
+C-truth rows (128 named, 38 sorted), 185 C-pin (after TV3 and TV4), 5256 G and 1511 P. The 763 new G rows each carry a
+note naming the likely TP/TV task (the cited scx test's crate where the reviewer gave none). The two
+C-pin rows (`a_quadrature_step_is_not_accepted_on_a_blind_embedded_estimate`,
+`the_same_feet_solve_to_the_end_when_the_interval_ends_on_the_...`) have only a `t_ode` truth entry in
+the difftest. The four P rows cite their port: `scx-mass/tests/truth.rs::every_kind_holds_its_closed_form`
+(sphere mass and area), `scx-surface/src/gap/tests.rs::a_line_over_a_bilinear_plane_patch_is_its_height`,
+`scx-planar/tests/recognition.rs::what_is_not_a_circle_is_not_recognised` and
+`...::four_quarters_on_conjugate_diameters_are_their_ellipse`. The 16 rows whose guess was a difftest
+file (for example `pin_geom_truths.rs::pin_revolved_pairs_against_t5`) went to G, not C-pin: the pin
+test was not shown to be checked there either.
+
+**Spot-check (30 random decisions, seed 1130, re-read by me: 8 K, 11 reviewer G, 11 mechanical G).**
+All 30 verdicts stood.
+- K: 386 (capped fit past the aim), 298 (global-solver leaf pairs), 152 (sweep twist and scale),
+  180 (torus area), 732 (split refusals), 273 (rip along an arc), 423 (non-ellipse quarters), 214
+  (p21 parse). Two are looser than the rest: 180 relies on the torus being among `Kind::ALL`, and
+  732 covers the refusals, not the pin's "a sheet that does not cross gives none" assertion.
+- Reviewer G: 166, 381, 158, 59, 324, 642, 67, 738, 293, 147, 123 (each cited test checks another
+  thing: a refusal, a different curve family, a different blend).
+- Mechanical G: 401, 120, 48, 194, 182, 684, 803, 16, 146, 580, 658. Row 182 is the nearest miss: the
+  scx test `a_chord_across_the_seam_drops_to_an_arc_at_its_height` ports the drop of a chord over a
+  cylinder seam, which is half of the pin test (the pin also splits the face), so it is right as G
+  with that scx test as a partial counterpart (TP-surface should cite it when it ports the split).
+Zero reversals in 30 gives an upper 95% bound of about 10% on the error of the G calls, which is
+consistent with the sort being conservative: a wrong G costs a port test that already exists.
+
+**Open.** 763 new G rows are the work list for the TP tasks; a TP builder who finds a port under
+another name moves the row to P. The reviewers' shallow G calls (names plus the head of a body) are the
+main risk, and are the reason the notes say "cited test does not check it".
+
+## 9. TV14 as built (11-30)
+
+**Scope.** The 185 C-pin rows left after TV12: 146 kernel source (`sc-src`), 16 ops, 15 kernel
+tests, 3 smlib, 3 ssi, 1 kernel and 1 record. Each row's only check was a difftest entry (a
+similarity guess or a named entry). Same standard as TV12: a row is C-truth only if a truth test
+(closed form, invariant, exact reference; runs without the pin, outside `scx-difftest`, no
+pin-copied number) checks what the pin test checks. The difftest entries are untouched.
+
+**Method.**
+1. *Read.* I read every pin test body (up to 45 lines, longer where the head did not settle it)
+   next to its cited difftest entry. In every case the entry was a name-nearest guess that does not
+   test the pin test's behaviour (case c, which is why none of the 185 is closed by its difftest
+   entry); the rows went to the outcomes below by what scx can check.
+2. *Find the scx surface.* For each behaviour I looked for the scx function and for an existing
+   native test (scx-nurbs has 12 modules of unit tests, scx-nurbs-surface exact-reference edit
+   and jet tests, scx-algo `pbox_truth.rs`, scx-ssi `coaxial.rs`).
+3. *Write or cite.* Where an scx API held the behaviour I wrote the test from a closed form
+   (Bernstein and hat functions, the circle `x^2 + y^2 = r^2`, `S = (u, v, u v)`, a cell of
+   `floor(n x)`, the integral `1/6 + a/5`); where a native test already held it I read that test
+   and cited it (case d).
+4. *Rows that stayed open* went to G naming the TP task (the pin function has no scx counterpart,
+   or the counterpart tests another thing), to N (blend, offset, CV editing, polar boxes: the
+   task is already a later step) or to D (type-code and kind queries, cell and cache ownership,
+   allocation budgets that const-generic orders make unrepresentable).
+
+**Outcome (185 rows).**
+
+| Area | rows | C-truth, new test | C-truth, existing test | G | N | D |
+|---|---:|---:|---:|---:|---:|---:|
+| sc-src (kernel source) | 146 | 14 | 4 | 102 | 15 | 11 |
+| ops | 16 | 8 | 0 | 8 | 0 | 0 |
+| sc-tests (kernel tests) | 15 | 0 | 1 | 14 | 0 | 0 |
+| kernel (measure) | 1 | 1 | 0 | 0 | 0 | 0 |
+| smlib | 3 | 0 | 0 | 3 | 0 | 0 |
+| ssi | 3 | 0 | 0 | 3 | 0 | 0 |
+| record | 1 | 0 | 0 | 1 | 0 | 0 |
+| **all** | **185** | **23** | **5** | **131** | **15** | **11** |
+
+The 5 existing tests are `scx-nurbs` `deviation/tests.rs` and `bezier.rs`, `scx-algo`
+`pbox_truth.rs` (twice), `scx-nurbs-surface` `edit.rs` and `scx-ssi` `coaxial.rs`. The inventory now
+reads C-pin 0, C-truth 194, G 5,387, N 4,398, D 2,595, P 1,511. No row went to P: a P row needs a
+test that ports the pin test, and here each C-truth citation checks the behaviour without being
+the pin test's port.
+
+**Tests added (22: 21 run, 1 ignored).**
+- `scx-nurbs/tests/truth_tv14.rs` (12): partition of unity and derivative sums over three knot
+  vectors both sides, the degree-one hat, the cubic Bezier basis against Bernstein, the quadratic
+  end derivatives, knot insertion merging in order, a rational arc staying on its circle
+  through a split, the split pieces being the curve, refusals, Pascal's rule, a cubic and a
+  quartic interpolating their data with end derivatives.
+- `scx-nurbs-surface/tests/truth_tv14.rs` (3): the bilinear saddle's point and partials, a plane,
+  a split and a sub-patch against the surface.
+- `scx-algo/tests/truth_tv14.rs` (5): the voxel of a point and its box, the contact merge table,
+  the sorted-insertion duplicate, a quadrature step on a blind embedded estimate (closed-form
+  integral). One is ignored (below).
+- `scx-mass/tests/truth_tv14.rs` (1): cylinder and cone volumes at three distances from the origin.
+- `scx-curve/tests/truth_tv14.rs` (1): points of a very short ellipse arc invert to themselves.
+
+**Bug found (1, ignored, not fixed).** `ObjsInVoxels::map_point_to_voxel` puts a point before the
+near side of the box in the last voxel of that axis, not the first (`(-5, 2, 0.5)` in a 4-cell unit
+grid is `(3, 3, 2)`, the closed form and the doc say `(0, 3, 2)`). `ulong_from_f64` reproduces the C++
+cast of a negative double to `unsigned long` (undefined behaviour, wrapped to a huge index and then
+clamped by the caller). `a_point_before_the_box_is_in_the_first_voxel`, ignored with the reason.
+
+**Divergence noted, not tested as a bug.** Row 173: the pin (#396) types a sphere-sphere meeting as
+a touch only when the circle's radius is within the tolerance (a circle of radius 1e-3 to 1e-5 stays
+a circle, `sphere_plane_loop_above_tolerance_is_a_circle`); scx's `depth_rule` (63 SS4) types it by
+the gap `r^2 / 2` against the tolerance, so a circle of radius 1e-3 at a tolerance of 1e-6 has a gap of
+5e-7 and is a touch. Both agree below a radius of 1e-5; whether a small loop above the tolerance is a
+touch is a ruling for TP-ssi-local, not a result here.
+
+**Spot-check (20 random decisions, seed 1130, re-read by me).** Rows 4, 31, 41, 47, 48, 57, 76, 79,
+81, 91, 94, 100, 101, 110, 122, 138, 142, 144, 166, 176: 5 C-truth or D (4, 100, 101, 110, 138),
+15 G. All 20 verdicts stood. Looser than the rest: row 4 (the pin
+helper's degree-0 side convention is not ported), row 28 (the scx deviation bound is the rounding
+floor, not exactly 0, where the pin returns 0.0), rows 13 and 15 (the line and closed-curve variants
+are ops-level; scx splits at `u` as given where the pin snaps within 1e-8 of an end).
+
+**Open.** 131 G rows are for the TP tasks (TP-nurbs 39, TP-curve 30, TP-surface 21, TP-ssi-local 21,
+TP-nurbs-surface 11, TP-step 5, others 4). The largest families with no scx counterpart are the pin's curve-curve
+intersections (rows 22, 49, 176, 177), curve length (164-167) and the Hermite curve kind (42-44),
+which scx does not have. D and N rows need the owner's glance (cells, blends, offsets).
+
+## 10. TV3b built 11-30
 
 TV3's four ignored truth tests are now fixed in scx and run. None of the four functions has a
 production caller: the only users are the difftest, the bench (`algo_geom.rs`, with its API

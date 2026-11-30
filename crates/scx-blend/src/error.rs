@@ -257,3 +257,108 @@ impl From<Stopped> for TraceError {
         Self::Stopped
     }
 }
+
+/// Why [`crate::plan`] gives no plan.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum PlanError {
+    /// Ask `ask` names no edge.
+    NoEdges {
+        /// The ask's index.
+        ask: usize,
+    },
+    /// An edge is asked twice.
+    Twice {
+        /// The edge.
+        edge: EdgeId,
+    },
+    /// A vertex id is not in the body.
+    NoVertex {
+        /// The vertex.
+        vertex: VertexId,
+    },
+    /// An asked edge's ball lies in the material on one of its faces and outside it on the
+    /// other: the edge has no convexity (a face bounds material on neither or both sides).
+    NoBend {
+        /// The edge.
+        edge: EdgeId,
+    },
+    /// An edge (asked, or at a corner) is not read: its sides or its run into another edge.
+    Read {
+        /// The edge.
+        edge: EdgeId,
+        /// Why.
+        cause: TraceError,
+    },
+    /// Ask `ask`'s chain is not formed, traced, or left.
+    Trace {
+        /// The ask's index.
+        ask: usize,
+        /// Why.
+        cause: TraceError,
+    },
+    /// The budget ran out.
+    Exhausted(Exhausted),
+    /// The caller stopped the plan.
+    Stopped,
+}
+
+impl PlanError {
+    /// Ask `ask`'s trace error, the budget's and the stop's as the plan's own.
+    pub(crate) const fn trace(ask: usize, cause: TraceError) -> Self {
+        match cause {
+            TraceError::Exhausted(e) => Self::Exhausted(e),
+            TraceError::Stopped => Self::Stopped,
+            cause => Self::Trace { ask, cause },
+        }
+    }
+
+    /// What kind of failure.
+    #[must_use]
+    pub const fn kind(&self) -> ErrorKind {
+        match self {
+            Self::NoEdges { .. }
+            | Self::Twice { .. }
+            | Self::NoVertex { .. }
+            | Self::NoBend { .. } => ErrorKind::Refused,
+            Self::Read { cause, .. } | Self::Trace { cause, .. } => cause.kind(),
+            Self::Exhausted(_) => ErrorKind::Exhausted,
+            Self::Stopped => ErrorKind::Cancelled,
+        }
+    }
+
+    /// A stable name.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::NoEdges { .. } => "plan_no_edges",
+            Self::Twice { .. } => "plan_twice",
+            Self::NoVertex { .. } => "plan_no_vertex",
+            Self::NoBend { .. } => "plan_no_bend",
+            Self::Read { .. } => "plan_read",
+            Self::Trace { .. } => "plan_trace",
+            Self::Exhausted(_) => "plan_exhausted",
+            Self::Stopped => "plan_stopped",
+        }
+    }
+}
+
+impl fmt::Display for PlanError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoEdges { ask } => write!(f, "ask {ask} names no edge"),
+            Self::Twice { edge } => write!(f, "edge {edge:?} is asked twice"),
+            Self::NoVertex { vertex } => write!(f, "vertex {vertex:?} is not in the body"),
+            Self::NoBend { edge } => write!(
+                f,
+                "edge {edge:?} is neither convex nor concave: a face bounds no material"
+            ),
+            Self::Read { edge, cause } => write!(f, "reading edge {edge:?}: {cause}"),
+            Self::Trace { ask, cause } => write!(f, "a chain of ask {ask}: {cause}"),
+            Self::Exhausted(e) => write!(f, "{e}"),
+            Self::Stopped => write!(f, "the plan was stopped"),
+        }
+    }
+}
+
+impl std::error::Error for PlanError {}
