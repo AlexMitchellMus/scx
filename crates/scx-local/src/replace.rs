@@ -218,17 +218,17 @@ pub fn replace_faces(
 }
 
 /// What the replacement reads while it plans.
-struct Work<'a, 'b> {
-    body: &'a Brep,
+pub(crate) struct Work<'a, 'b> {
+    pub(crate) body: &'a Brep,
     /// The replaced faces' new surfaces, oriented once planned.
-    new: BTreeMap<FaceId, Surface>,
-    res: Resolution,
+    pub(crate) new: BTreeMap<FaceId, Surface>,
+    pub(crate) res: Resolution,
     /// How far a computed point may stand from each surface it lies on.
-    tol: f64,
-    budget: &'b mut Budget,
-    stop: &'b Stop,
+    pub(crate) tol: f64,
+    pub(crate) budget: &'b mut Budget,
+    pub(crate) stop: &'b Stop,
     /// The intersections made.
-    calls: u64,
+    pub(crate) calls: u64,
 }
 
 /// The geometry the draft is given.
@@ -240,7 +240,7 @@ struct Plan {
 }
 
 /// An edge's curve after the replacement, before its piece is chosen.
-enum NewCurve {
+pub(crate) enum NewCurve {
     /// The pieces of its faces' new surfaces' intersection, and whether it gave points only.
     Pieces(Vec<IntersectionCurve>, bool),
     /// A seam's new ruling.
@@ -249,7 +249,7 @@ enum NewCurve {
     Coincident,
 }
 
-const fn is_analytic(s: &Surface) -> bool {
+pub(crate) const fn is_analytic(s: &Surface) -> bool {
     matches!(
         s,
         Surface::Plane(_)
@@ -270,18 +270,18 @@ impl Work<'_, '_> {
             .or_else(|| self.body.face(f).map(scx_brep::Face::surface))
     }
 
-    fn surface_of(&self, f: FaceId) -> Result<&Surface, LocalError> {
+    pub(crate) fn surface_of(&self, f: FaceId) -> Result<&Surface, LocalError> {
         self.surface(f).ok_or_else(|| absent(f.into()))
     }
 
-    fn foot(&mut self, s: &Surface, p: Point3) -> Result<(Point2, f64), LocalError> {
+    pub(crate) fn foot(&mut self, s: &Surface, p: Point3) -> Result<(Point2, f64), LocalError> {
         let inv = s.invert(p, None, None, self.budget, self.stop)?;
         let f = inv.foot();
         Ok((f.at, f.distance))
     }
 
     /// The edge's two faces, the same face twice for a seam.
-    fn fins(&self, e: EdgeId) -> Result<[FaceId; 2], LocalError> {
+    pub(crate) fn fins(&self, e: EdgeId) -> Result<[FaceId; 2], LocalError> {
         let edge = self.body.edge(e).ok_or_else(|| absent(e.into()))?;
         let fins: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
         match fins[..] {
@@ -412,7 +412,7 @@ impl Work<'_, '_> {
 
     /// Eight corners of the work box: the body's box grown by its diagonal and twice the
     /// farthest a moving vertex stands from a new surface of its faces.
-    fn work_box(&mut self, moved: &BTreeSet<VertexId>) -> Result<[Point3; 8], LocalError> {
+    pub(crate) fn work_box(&mut self, moved: &BTreeSet<VertexId>) -> Result<[Point3; 8], LocalError> {
         let b = self.body.bounding_box().ok_or(LocalDefect::NoBox)?;
         let (lo, hi) = (b.min(), b.max());
         let mut far = 0.0_f64;
@@ -443,7 +443,7 @@ impl Work<'_, '_> {
     /// The part of `s`'s uv over the work box: a closed direction's whole turn, a bounded
     /// direction's range, and otherwise the corners' feet grown by the box's size, clipped
     /// to the domain (a cone's to its nappe).
-    fn extent(&mut self, s: &Surface, corners: &[Point3; 8]) -> Result<Extent2d, LocalError> {
+    pub(crate) fn extent(&mut self, s: &Surface, corners: &[Point3; 8]) -> Result<Extent2d, LocalError> {
         let mut lo = Point2::new(f64::INFINITY, f64::INFINITY);
         let mut hi = Point2::new(f64::NEG_INFINITY, f64::NEG_INFINITY);
         for &c in corners {
@@ -462,7 +462,7 @@ impl Work<'_, '_> {
     }
 
     /// Where the new surfaces of `a` and `b` meet over the work box.
-    fn section(
+    pub(crate) fn section(
         &mut self,
         e: EdgeId,
         a: FaceId,
@@ -588,7 +588,7 @@ impl Work<'_, '_> {
     }
 
     /// Where `c` crosses `s` nearest `old`, over the work box.
-    fn hit(
+    pub(crate) fn hit(
         &mut self,
         c: &Curve,
         s: &Surface,
@@ -619,7 +619,7 @@ impl Work<'_, '_> {
     }
 
     /// The new curve and interval of edge `e`.
-    fn edge(
+    pub(crate) fn edge(
         &mut self,
         e: EdgeId,
         new: Option<&NewCurve>,
@@ -710,7 +710,7 @@ impl Work<'_, '_> {
 /// Below this cosine the old and new normals are taken as square to each other.
 const SQUARE: f64 = 1.0e-3;
 
-fn absent(entity: scx_brep::Entity) -> LocalError {
+pub(crate) fn absent(entity: scx_brep::Entity) -> LocalError {
     LocalDefect::Absent(Absent { entity }).into()
 }
 
