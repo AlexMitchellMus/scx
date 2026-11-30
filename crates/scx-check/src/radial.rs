@@ -576,7 +576,7 @@ fn kinks(curve: &Curve, lo: f64, hi: f64) -> Vec<f64> {
 /// and the answer does not depend on where the curve sits. Evaluating the jet instead sums
 /// `w P` about the origin: a body taken 1e6 out reads a smooth knot's derivative with a
 /// relative error near 1e-7, past [`TIED`], and the fillets' far rails had 7,411 false
-/// kinks on two edges (74 §104). Any other run (a degree-0 curve, a run past the degree,
+/// kinks on two edges (74 §105). Any other run (a degree-0 curve, a run past the degree,
 /// legs off the ends) reads the jet as before.
 fn jumps(n: &scx_nurbs::NurbsCurve<3>, k: f64, first: usize) -> bool {
     let legs = legs(n, k, first).or_else(|| {
