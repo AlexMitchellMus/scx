@@ -193,12 +193,12 @@ fn the_ends_hold_their_directions_and_the_residual_is_orthogonal() {
                         cols[j][c] += v * r[c];
                     }
                     size[j] += (v * len(r)).abs();
-                    if s.is_some() && j == 1 {
-                        cols_start += v * dot(unit(s.unwrap()), r);
+                    if let (Some(d), 1) = (s, j) {
+                        cols_start += v * dot(unit(d), r);
                         size_s += (v * len(r)).abs();
                     }
-                    if e.is_some() && j == count - 2 {
-                        cols_end += v * dot(unit(e.unwrap()), r);
+                    if let (Some(d), true) = (e, j == count - 2) {
+                        cols_end += v * dot(unit(d), r);
                         size_e += (v * len(r)).abs();
                     }
                 }
@@ -424,8 +424,20 @@ fn two_points_with_end_tangents_are_the_cubic_hermite_curve() {
         })
     ));
     // a zero tangent is a held condition like any other: the end is stationary
-    let flat = interpolate(&data, &t, 3, &End::Tangent { d1: [0.0; 3] }, &End::Point);
-    assert!(flat.is_ok());
+    let flat = interpolate(
+        &data,
+        &t,
+        3,
+        &End::Tangent { d1: [0.0; 3] },
+        &End::Tangent { d1 },
+    )
+    .unwrap()
+    .into_curve()
+    .unwrap();
+    let at = flat.point(0.0, Approach::Above).unwrap();
+    assert_eq!(at, p0);
+    // the derivative at the start is zero: the second control point is the first
+    assert_eq!(flat.points()[1], p0);
 }
 
 /// A degree or a count no memory could hold, in any argument of the knot, interpolation and
