@@ -289,6 +289,13 @@ pub enum InsertError {
         /// Its loops.
         loops: usize,
     },
+    /// A support left as a ring of no width (row `BL57`): a whole-circle rail lands on the
+    /// support's other closed edge, but the two edges' vertices are apart, so they are not
+    /// merged into one edge. Never a body with a zero-width face.
+    Ring {
+        /// The support.
+        face: FaceId,
+    },
     /// A rib's end is at no rail's end.
     Rib {
         /// The corner's vertex.
@@ -365,6 +372,7 @@ impl InsertError {
             | Self::Crowded { .. }
             | Self::ViaSetback { .. }
             | Self::Consumed { .. }
+            | Self::Ring { .. }
             | Self::Unbounded { .. } => ErrorKind::Unsupported,
             Self::Plan(cause) => cause.kind(),
             Self::Fill { cause, .. } => cause.kind(),
@@ -399,6 +407,7 @@ impl InsertError {
             Self::Unbounded { .. } => "blend_unbounded",
             Self::Trim { .. } => "blend_trim",
             Self::Consumed { .. } => "blend_consumed",
+            Self::Ring { .. } => "blend_ring",
             Self::Rib { .. } => "blend_rib",
             Self::Loop { .. } => "blend_loop",
             Self::Side { .. } => "blend_side",
@@ -482,6 +491,10 @@ impl fmt::Display for InsertError {
             Self::Consumed { face, loops } => write!(
                 f,
                 "support {face:?} is consumed to a strip but has {loops} loops"
+            ),
+            Self::Ring { face } => write!(
+                f,
+                "support {face:?} is left a ring of no width between two closed edges"
             ),
             Self::Rib { vertex } => write!(f, "a rib at {vertex:?} ends at no rail's end"),
             Self::Loop { face } => write!(f, "a loop of face {face:?} does not close"),
@@ -1092,6 +1105,7 @@ fn once_routed(
         splits: Vec::new(),
         gone: Vec::new(),
         collapsed: Vec::new(),
+        rings: Vec::new(),
         stop: cx.stop,
     };
     ins.all(&all, &extra, &setbacks, tol, budget, &mut made, &mut filled)?;
@@ -1267,6 +1281,9 @@ struct Insert<'a> {
     /// Each edge whose two ends re-ended at one point (row `BL33`): the face between a rail
     /// and the edge across is consumed.
     collapsed: Vec<EdgeId>,
+    /// Each support of a whole-circle rail, one piece (row `BL57`): it may be left a ring
+    /// of no width, between the rail and its other closed edge.
+    rings: Vec<FaceId>,
     stop: &'a Stop,
 }
 
@@ -1509,6 +1526,7 @@ impl Insert<'_> {
         new_edges.extend(contact_edges);
         new_edges.extend(fill_edges);
         self.consume(&corners, &mut touched, &mut new_edges, budget)?;
+        self.rings(budget)?;
         touched.retain(|f| !self.gone.contains(f));
         for face in touched {
             self.fit_face(face, &new_edges)?;
@@ -1606,6 +1624,8 @@ impl Insert<'_> {
                 if news.len() > 1 {
                     self.splits
                         .push((r.face(), slot.iter().map(|p| p.0).collect()));
+                } else if ends[0] == ends[1] {
+                    self.rings.push(r.face());
                 }
                 let (old, against) = self.rolls.replaced(r.face(), f.edge());
                 self.replace_use(r.face(), old, &news, against)?;
@@ -2976,6 +2996,48 @@ impl Insert<'_> {
         Ok(())
     }
 
+    /// The supports a whole-circle rail leaves a ring of no width (row `BL57`): two loops,
+    /// each one closed edge, the two on one curve ([`Insert::on_one_curve`]). Nothing runs
+    /// where no rail is a whole circle.
+    fn rings(&mut self, budget: &mut Budget) -> Result<(), InsertError> {
+        if self.rings.is_empty() {
+            return Ok(());
+        }
+        let mut rings = core::mem::take(&mut self.rings);
+        rings.sort_unstable();
+        rings.dedup();
+        for face in rings {
+            budget.charge(1)?;
+            if self.gone.contains(&face) {
+                continue;
+            }
+            let Some(pair) = self.ring_pair(face) else {
+                continue;
+            };
+            if self.on_one_curve(pair) {
+                return Err(InsertError::Ring { face });
+            }
+        }
+        Ok(())
+    }
+
+    /// The two closed edges of `face` where it has exactly two loops of one use each.
+    fn ring_pair(&self, face: FaceId) -> Option<[EdgeId; 2]> {
+        let rec = self.draft.face(face)?.record();
+        let [l, m] = rec.loops.as_slice() else {
+            return None;
+        };
+        let ([u], [w]) = (l.uses.as_slice(), m.uses.as_slice()) else {
+            return None;
+        };
+        let closed = |e: EdgeId| {
+            self.draft
+                .edge(e)
+                .is_some_and(|x| matches!(x.ends(), [a, b] if a == b))
+        };
+        (u.edge != w.edge && closed(u.edge) && closed(w.edge)).then_some([u.edge, w.edge])
+    }
+
     /// Whether edges `p` and `q` have the same ends and lie on one curve: `q`'s middle on
     /// `p` within the reach.
     fn coincident(&self, [p, q]: [EdgeId; 2]) -> bool {
@@ -2989,6 +3051,15 @@ impl Insert<'_> {
         if ea != eb {
             return false;
         }
+        self.on_one_curve([p, q])
+    }
+
+    /// Whether edge `q` lies on edge `p`'s curve: its quarter, half and three-quarter points
+    /// on `p` within the reach.
+    fn on_one_curve(&self, [p, q]: [EdgeId; 2]) -> bool {
+        let (Some(a), Some(b)) = (self.draft.edge(p), self.draft.edge(q)) else {
+            return false;
+        };
         let (
             EdgeShape::Curve {
                 curve: ca,
