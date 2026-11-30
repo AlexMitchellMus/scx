@@ -289,13 +289,16 @@ traced faces (8.3) or points judged in parallel inside a case.
 Reserving each part's eight threads keeps the runner from oversubscribing cores, but a part's few
 uneven cases leave most of those threads idle, and the binary's wall time rose to 1454 s. It is not set.
 
-### 8.5 Verified means a truth test, not the pin (proposed, TV1, 11-30)
+### 8.5 Verified means a truth test, not the pin (ruled 11-30, TV1)
 
-Proposed for ruling; the measurements and task rows are in research 83.
+Ruled by the owner 11-30; the measurements and task rows are in research 83.
 
-1. **The difftest is a smoke detector until the switch.** It keeps running, and a new
-   disagreement with the pin is a reason to look. Agreement with the pin is not evidence that scx
-   is right, and a difftest entry alone never closes a behaviour.
+1. **The difftest stays as the edge-case net.** It keeps running alongside the truth tests,
+   because it reaches edge-case behaviours that are hard to capture or set up as explicit tests.
+   Every disagreement with the pin is investigated: the truth decides which side is right, and an
+   edge case it turns up becomes a truth test. Agreement with the pin is not evidence that scx is
+   right, and a difftest entry alone never closes a behaviour. Retiring it is a later decision,
+   not part of this rule.
 2. **A behaviour counts as verified only when a truth test checks it.** A truth test checks a
    closed form, a higher-precision or exact reference, an invariant, a metamorphic relation or a
    census. It builds and runs without the pin, in the scx crate or `scx-testkit`, never in
