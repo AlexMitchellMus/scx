@@ -1123,6 +1123,9 @@ gap heal.
 | BL43 | blend | A chamfer-corner mitre point outside the corner (`BL9 Meet`, 4 rows) refuses naming the fit | PR3 | — | Sonnet |
 | BL44 | blend | Rolling-ball stations fold near high spine curvature: on the slant-cut cylinder (R 5, 45°) grown by d ≥ 1.5, face 12's u-parametrization reverses within about ±0.58 rad of the ellipse's major end, so area counts the fold (+25.7 at d=2) while volume cancels it. Find whether the spine or Newton's root branch causes it and build the face injective. Truth at d=2: face area 97.1418 (Steiner total less the other faces). Check fillets of radius ≈2 on the same edge | OF14 | — | Opus |
 | BL36b | blend | Chamfer rim past its wall (t_fillets 2893): the chamfer's cone band onto a plane square to the axis, as BL36 rolls a round rim; refused as Section until then | BL36 | — | Sonnet |
+| BL45 | blend | Rails across NURBS knot lines (7 t_fillets calls): a zero-length rail step (an infinite RailKnot rate where the probe meets a knot line) is refused as `rail_order`, 5 calls misnamed; name it, then trace across the knot | BL37 | — | Opus |
+| BL46 | blend | Tangent fade-out ends (6 t_fillets calls): a round whose edge fades to tangent at an end, refused today | BL37 | — | Opus |
+| BL47 | blend | Roll-on across a G1 seam onto a round (7 t_fillets calls), with BL36's rim work | BL37, BL36 | — | Opus |
 | OF2a | surface | Analytic surface offsets in closed form: plane, cylinder, cone, sphere, torus, with `Collapses` named. One function, called by 78's LO4 and by OF2 (ruling C). No blend dependency | — | — | Sonnet |
 | OF1 | surface | `Blend::offset(d)`, exact only for `Section::Circle` with constant size on non-B-spline supports, and for BL4's exact classes: the blend of the offset supports (by OF2a), radius r ± d. `Collapses` when r − d ≤ 0. Any other blend answers `NoIdentity` (pin `procedural_blend/offset.rs` header) | BL1, BL4, OF2a | — | Opus |
 | OF2 | offset | Offset faces by kind, with a distance per face (new): OF2a for analytic kinds, OF1 where its identity holds, `Definition::Offset` (PK2) for everything else, including other blends. `Collapses` named. The fixed paths of `offset_extension_as_itself` and `offset_extension_from_base` are the only paths | LY4, OF2a; PK2 and OF1 for the rest | offset → surface, brep | Opus |
@@ -6416,6 +6419,41 @@ fillets may fold the same way.
 **Tests.** `crates/scx-blend/tests/near_straight.rs` (new, 2 tests): `rounds_and_chamfers_mitre_at_near_straight_turns` (above) and `a_turn_too_near_straight_to_place_is_refused_by_name` (the corner moved 1e5 mm out: a 1e-5° turn is refused `blend_near_straight`, Refused, with its sine and a drift above the reach; a 1e-3° turn there builds).
 
 **Open.** `ball` keeps the normal-equation `meet`; it would want the same treatment if a near-straight three-way corner shows up.
+
+## BL37 as built (11-30): pin parity in `plan_trace`
+
+**Task.** The 27 `t_fillets` calls the pin builds and scx refused in `plan_trace` (13 `trace_rail`, 7 `trace_undecided`, 4 `trace_knife_edge`, one each `trace_stalled`, `trace_station`, `trace_procedural`), grouped by cause, each group either built to its truth or refused by name.
+
+**Groups, by cause** (from the harness, which now prints each trace cause's text beside its name):
+
+| Group | Calls | Cause found | Outcome |
+|---|---|---|---|
+| Rail across a knot line | 7 (`trace_rail`) | Rim rounds of lofts and a bent tube (`15858-*` ×6, `1213-round-end-circle-of-bent-tube`): the rail has to cross interior knot lines of its NURBS support, and the march refuses every crossing by design (BL8n decision 3). Five show as `rail_order` over `[t, t]`: the first knot's contraction probe (`PROBE` about `t`) meets a knot line, so `RailKnot::rate` is infinite, the step rule gives 0 and the zero-length span is refused as out of order. Two show as `rail_knot_line` at the first knot. | Open (BL45). Refused, but five under a misleading name (see Bugs). |
+| Faces turning tangent at an end | 6 (`trace_rail`) | `16654-*` ×2, `cov-junction-tee-equal-round`, `report-fillet-edge-tangent-at-one-end-into-cylinder`, `report-peg-front-round*-then-concave-round*` ×2: the edge's faces turn tangent at one end vertex, so the round fades to zero width there and the rails' system turns singular; the march fails (`rail_no_box`, `rail_no_series`) within 1e-7 to 5e-5 of the end. | Open (BL46): needs a certified fade-out end. Refused by name. |
+| Rail meets a smooth seam onto a NURBS round | 7 (`trace_undecided`) | `11991-*` ×2, `1207-fillet-bar-top-edge-after-boss-arc-round*` ×3 (one the pin refuses), `every-block-cylinder-crease-top-edge-after-arc-round-r1`, `report-peg-concave-round*-then-front-round*` ×2: the rail reaches a G1 boundary edge between its face and an earlier round. Every one fails at the proof step of `leave::patch::root` (Krawczyk over `x_j(t) - S(a, b)`): the rail's tangent lies in the round's tangent plane there, so the three columns are coplanar (a double root). The ball does not leave there; it rolls on onto the round. | Open (BL47): a roll-on across the seam, the overflow's ground (BL36), not an exit. Refused by name. |
+| Knife edge | 4 (`trace_knife_edge`) | A cusp (faces folding back tangent) was refused before any station. | **Built**, all 4 meet their closed-form truth. |
+| Stalled, station, procedural | 3 | `14283-chamfer-tangent-bore-edges` stalls at `t = 52.47` (step 5e-5); `851-fillet-top-front-then-upright` has no Newton root at `t = 1.5702`; `cov-fillet-g2-mixed-corner` meets a procedural face. | Not investigated (token budget). Refused by name. |
+
+**What was built.** `chain::decide_sides` now returns, at a cusp, the faces' curvature gap across the edge (the lesser of the two second-order parts it already computed) in place of a bare flag. `trace::run` seats the ball in the cusp from it (`trace::in_cusp`): the faces part by `gap s^2 / 2` at a distance `s` back from the edge, so a ball of radius `r` touches both where `s = sqrt(4 r / gap)`; that is the seed, and the station is solved from it as at any other edge. The sizes a cusp defines are a circular round of radius `r` and an equal chamfer `d`, cut along the chord of the ball of radius `d` that fits there. Every other size or section (distances, distance and angle, chord width, a law, conic and smooth sections) is still refused as `trace_knife_edge`. A cusp chamfer skips the held-setback path (`Size::held`), since there is no wedge to measure setbacks along.
+
+**Decision (proposed ruling): what an equal chamfer means in a cusp.**
+- *For* the chord of the ball of radius `d`: it is the only reading the corpus's closed forms state (all three `851-chamfer-knife-edge-tip-*` truths derive their volume this way). It is continuous with the wedge rule (`r = d tan(theta/2)`) only in the sense that both cut where a ball fits. It needs no new machinery.
+- *Against*: in a wedge, `d` is a setback along the faces. Read that way in a cusp, the feet would sit `d` back and the chord would be nearly zero width (the faces part by `gap d^2 / 2`), which is useless as a chamfer.
+- *Adversarial check*: could a caller expect setbacks? Equal setbacks `d` in a cusp would cut almost nothing, and no source defines them. Distances and distance-and-angle chamfers stay refused, so a wrong body is never built.
+
+The seed is a second-order estimate, exact for a plane tangent to a circle (`sqrt((R + r)^2 - (R - r)^2) = sqrt(4 R r)`). Elsewhere Newton corrects it. A seed that fails to converge is refused as `trace_station`, never built.
+
+**Sources.** The corpus's closed forms (truth); the pin as reference only (it builds these cases; its seed was not read or copied). The seat is derived here from the faces' second-order separation and checked against the plane-tangent-to-circle closed form. The seam group's diagnosis is the known behaviour of Krawczyk's test at a double root (singular Jacobian).
+
+**Counts.** t_fillets, re-blessed: built truth 125 → 129, unsupported 129 → 125, every other category unchanged. The only calls that moved are the four knife edges (unsupported → built truth); no call got worse. The work units for the new calls are 187 (each chamfer) and 47 (the fillet).
+
+**Work on existing paths.** None added. A non-cusp edge takes the same path as before: `decide_sides` returns `None` where it returned `false`, and the trace adds one `Option` match and one `is_none` test. A cusp computes one `min` and one `sqrt`. t_fillets wall time, base (69f55052's scx-blend) and new binaries alternated back to back in one lane: base 100.9 / 84.4 s, new 97.4 / 101.6 s; the spread within one binary (16 s) is wider than any difference, and the only new cost is the four knife-edge calls now built. Checks: scx-blend + scx-offset nextest 348 passed (incl. `blend_breaks_through`); t_offset_replay passes; t_blend_replay fails only the five known `round_end_past_side_edge` rows (BL39); brep-bench fillet 32/6/0, chamfer 27/0/0.
+
+**Tests.** New: `trace::tests::a_cusp_seats_its_ball_where_the_faces_part_by_its_diameter` (the `sqrt(4 R r)` seat, the equal chamfer's ball, and refusal of a chord width, a chord round, a circular chamfer and a zero gap). Truth: the four 851 knife-edge calls in t_fillets against their analytic volumes. Changed: the t_fillets harness prints a trace cause's text after its name in its outcome detail (the count file's categories are unchanged by it). None removed or weakened.
+
+**Bugs found.** A zero-length step is refused as `rail_order` ("ends not increasing"). When `RailKnot::rate` is infinite because its probe met a knot line, `Tracer::step` returns 0 and the march asks for a span over `[t, t]`; the true cause is the knot line. Not fixed here, because the right fix is BL45's one-sided knot. Main's `Cargo.lock` is stale: a build adds `scx-step` to a dependency list. Not committed here.
+
+**Open.** BL45: certified knot-line crossing for the rails (spans end on knot lines, knots taken one-sided, the rate probe kept inside the knot's piece); 7 calls. BL46: a certified fade-out where an edge's faces turn tangent at an end; 6 calls. BL47: rolling on across a G1 seam onto a NURBS round, with the overflow (BL36); 7 calls. The stalled, station and procedural calls (3) were not investigated.
 
 ## BL42+BL43 as built (11-30)
 
