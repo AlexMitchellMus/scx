@@ -643,6 +643,93 @@ record, check, make, boolean, planar).
 - It did not read the application beyond the files 01 and the inventory name.
 - It moves the two offset-ribbon inventory rows to 80's OF rows without editing 81-data.
 
+## 13. FE1 as built (11-30)
+
+Branch `fe1`. New crate `scx-features` (layers.txt after `scx-step`; edges to scx-brep, scx-check,
+scx-record and scx-num; scx-testkit as a dev-dependency). It holds the frame every feature shares
+and no feature yet (FE2 onward add them). It computes no geometry (R18).
+
+**Built.**
+
+- `Featured<C = Cause> { body: Proved, changes: Changes, report: Report<C> }`, non-exhaustive.
+  `exit(feature, Done<C>, &Cx, Contacts) -> Result<Featured<C>, FeatureError<E>>` is the only
+  way to build one: it runs `scx_check::contract` and fails as `FeatureError::Contract` at the
+  feature's `Stage::Contract`. `contacts` is a parameter, not a default: the feature says
+  whether a body meeting itself along an edge may pass. `roles: Option<Roles>` from 86 §3.6 is
+  not there: `Roles` belongs to scx-fates (FA1, built at the same time), and the struct is
+  non-exhaustive so the field is added when FA2 lands.
+- `FeatureError<C = Cause>`: `Op { step, cause: C }`, `Contract { step, cause: ContractError }`,
+  `Params { step, cause: ParamError }`; every variant names its `StepName { feature: Feature,
+  stage: Stage }`. `kind()`, `name()` and `Display` read from the cause, never stored. `Caused`
+  (kind + name) is the one-method trait a feature's own cause enum implements; `Cause { kind,
+  name }` is the plain-data default for a feature with no enum.
+- `Feature` (nine variants, a `scx_record::Tag`, stable codes 0-8) and `Stage` (params, make,
+  imprint, select, boolean, contract), both non-exhaustive.
+- Parameters as canonical records (R24): `trait Params: Record { const FEATURE: Feature }` and
+  `Canonical`: `Canonical::of(&p)` writes `SCXF` header, the feature's tag, then the record
+  through the binary `Writer`; `Canonical::decode::<P>(bytes)` reads exactly one record of `P`
+  and refuses trailing bytes, another feature's record, a bad header or tag; `Canonical` is
+  `Eq + Ord + Hash`, so RB6's memo can key on it. No memo and no hash is built here (84 RB6
+  adds `Memo` and `memoized` in this crate; no feature signature changes).
+
+**Decisions (proposed coordinator rulings).**
+
+1. *Generic cause `FeatureError<C>` over a plain `Cause` struct only.* For: each feature maps the
+   operations it calls (boolean, make, imprint) to its own typed enum, so callers match on
+   causes (typed-errors goal); no crate here needs the union of every op's error. Against: a
+   result type per feature; a boxed `dyn Error` or the plain `Cause` would give one type.
+   Adversarial check: the plain `Cause` is kept as the default `C`, so a feature that wants
+   one type loses nothing, and `Contract` and `Params` are uniform. Accepted.
+2. *The step on every variant, including `Contract`.* For: "errors as data carrying the step"
+   (86 §8) with one accessor `step()`; the plan's sketch had it on `Op` only. Against: the
+   contract's stage is implied. It costs 2 words and lets a caller log one shape. Accepted.
+3. *Stage as an enum beside the feature, not a free `&'static str`.* For: comparable, orderable,
+   matchable, no stringly typing. Against: a new stage is a crate change (the enum is
+   non-exhaustive, so not a breaking one). Accepted.
+4. *The parameters' one spelling is the record's own.* For: the format is already canonical and
+   bit-exact (63 §7). Against: `0.0` and `-0.0` are two keys, and `put` of a NaN is refused.
+   The first is a missed reuse and never a wrong one; the second is the right refusal (63 D1).
+   Accepted; a feature that wants the zeros joined normalises in its own `put`.
+5. *`contacts` is passed to `exit`.* For: no hidden default for an edge of more than two fins
+   (a pattern of touching instances needs `Radial`). Against: one more argument. Accepted.
+6. *Magic `SCXF`, a new top-level record in this crate* (the header is scx-record's `header`,
+   version 1). Decoding uses the shared version rule, so a later layout is a new arm.
+
+**Sources.** 86 §1.2 (R18-R24), §3.6; 84 RB1 ruling 4 (the key); the pin's `O/stop.rs` and
+`O/shaft_spline.rs` for what the features return (a body, never a record of why); scx-check's
+`contract` and scx-record's wire primitives. No other kernel's feature API was read: this
+step is the calling frame, and OCCT/Parasolid feature trees are history-document designs (R23
+puts them in the application).
+
+**Truths and tests** (`crates/scx-features/tests/frame.rs`, 12 tests). Equal parameters give
+equal bytes and each changed field (one ulp included), another feature or `-0.0` gives other bytes;
+the bytes are exactly header, tag, fields; decode then encode returns the same bytes; every
+prefix of a record and a one-byte extension are refused (kind `Refused`); a wrong feature, a bad
+magic byte and an unknown tag are refused; NaN and both infinities are refused on write; the
+`Feature` tag maps agree both ways with nine distinct words. `exit` passes five testkit bodies
+(block, prism, holed block, cavity, cylinder) through with `same_content`, the changes and the
+report's work unchanged and twice-equal; a quad sheet is refused as `Breach::FaceNotBounding`
+at `pattern (contract)`; two blocks sharing a corner pass `Contacts::Refused` and are refused
+by `Contacts::Manifold` as `VertexNotManifold { pieces: 2 }`; error kind, name and `Display`
+come from each variant's cause, and a custom cause enum plugs in through `Caused`.
+
+**Work.** No existing code path changes (a new crate and two manifest lines): added work to
+existing paths is none. New cost: `exit` is one `contract` call, whose cost is scx-check's
+(72 §7); the feature owns the `Done` it hands over and nothing is cloned beyond the contract's
+own `Brep` clone, which shares every table. `Canonical::of` is one pass over the fields into
+a `Vec`: 28 bytes for a four-field record, so a memo's miss costs one small allocation before
+RB6's hash.
+
+**Checks.** `cargo fmt --check -p scx-features` clean; `cargo clippy -p scx-features
+--all-targets -- -D warnings` clean; `cargo nextest run -p scx-features`: 12 passed;
+`cargo run -q -p xtask -- lint`: passed; `layers`: 36 crates in order; `headers`: 1183 files.
+No scx-num, scx-algo or scx-nurbs change, so no wasm run; no compared code, so no difftest.
+
+**Open.** `Featured.roles` (waits for FA1/FA2's `Roles`). `Report<C>` carries the operation's
+`Skipped` items with the feature's own cause; whether a feature's report should also name its
+steps' work separately is for FE2's first real use. A numbers-as-text spelling of `Canonical`
+(for logs) is not built: the `TextWriter` is there if a caller asks.
+
 ## FE5a as built (11-30)
 
 **Ruling (proposed).** The wrap/emboss geometry core lives in `scx-surface`'s volume map, which
