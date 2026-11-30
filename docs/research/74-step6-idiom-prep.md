@@ -14255,7 +14255,7 @@ in the bench's grade, and one class left for a ruling.
 resolution joined to solid is kept, and no operation refuses it. bbench grades such a
 variant apart, `within`: off the 1e-6 grade, but its volume within the zone times the
 faces' area (the larger of truth's and the result's, times `s²`) of truth, plus the input
-rounding, where the untransformed case is graded built. The summary line counts it on its
+rounding. The summary line counts it on its
 own (`built / refused / within / wrong`), neither correct nor wrong, and it is still listed
 as a variant finding, so nothing is hidden. A real error that small would land there too;
 it stays visible in the findings.
@@ -14298,10 +14298,17 @@ it stays visible in the findings.
 After the MR1w grade and the merge of main 51a1f9f4, Boolean groups only (`bbench --no-pin
 --variants boolean tangent`; built/refused/within/wrong): far 41/16/0/0, x0.3 39/13/4/1,
 x3 51/6/0/0, turned and mirrored 46/11/0/0. The 4 within are the small cube and cylinder
-common and united. The 1 wrong is `boxes-a-hair-apart-united` x0.3 (dV 2.6e-6): its
-untransformed case now refuses `near_without_boundary`, so by the ruling it cannot be
-graded within; it is a body inside the resolution of a case that refuses in place, left
-for the coordinator.
+common and united. The 1 wrong was `boxes-a-hair-apart-united` x0.3 (dV 2.6e-6), whose
+untransformed case refuses `near_without_boundary`.
+
+**MR1w extended, ruled 11-30 (coordinator), for review.** Within applies whatever the
+untransformed case did, by the same bound against the case's truth. For: a body within the
+resolution of truth is correct to the resolution, whatever the base did. Against: the base
+refusing while the variant builds is inconsistent, so such a variant stays a finding with
+the base's refusal named. Rerun (boolean, tangent): far 41/16/0/0, x0.3 39/13/5/0, x3
+51/6/0/0, turned and mirrored 46/11/0/0. The boxes case meets the bound (dV 2.6e-6
+relative of its volume is far under the zone times its area) and is listed as `within ...
+(untransformed: refused near_without_boundary)`.
 | turned | 57/14/0 | 57/14/0 |
 | mirrored | 57/14/0 | 57/14/0 |
 

@@ -751,7 +751,7 @@ enum Outcome {
     Refused(String),
     Wrong(String),
     /// A variant off the grade but whose volume is within the resolution times the faces'
-    /// area of the truth, where the case itself builds (`MR1w`, ruled 11-30): a sliver
+    /// area of the truth (`MR1w`, ruled 11-30), whether or not the case itself builds: a sliver
     /// thinner than the resolution joined to solid, kept as `CO8` rules. Counted on its own,
     /// neither built nor wrong.
     Within(String),
@@ -1051,9 +1051,8 @@ fn run() -> Result<(), String> {
                     let (want_v, want_a) = (vol * s * s * s, area * s * s);
                     match grade_within(Ok((gv, ga)), want_v, want_a, slack) {
                         Outcome::Wrong(d)
-                            if scx == Outcome::Built
-                                && (gv - want_v).abs()
-                                    <= Resolution::DEFAULT.zone().mm() * want_a.max(ga) + slack =>
+                            if (gv - want_v).abs()
+                                <= Resolution::DEFAULT.zone().mm() * want_a.max(ga) + slack =>
                         {
                             Outcome::Within(d)
                         }
@@ -1078,6 +1077,16 @@ fn run() -> Result<(), String> {
             );
             if scx == Outcome::Built && v != Outcome::Built {
                 findings.push(format!("{} {}: {} {}", row.id, m.name, v.tag(), v.detail()));
+            } else if scx != Outcome::Built && matches!(v, Outcome::Within(_)) {
+                findings.push(format!(
+                    "{} {}: {} {} (untransformed: {} {})",
+                    row.id,
+                    m.name,
+                    v.tag(),
+                    v.detail(),
+                    scx.tag(),
+                    scx.detail()
+                ));
             }
         }
         if scx != Outcome::Built {
