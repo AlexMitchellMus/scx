@@ -843,3 +843,98 @@ or wasm run.
   mitre) is the same bisector; a mitre with unequal sections leaves a step. Both are the
   caller's, not detected here.
 - A trim of a *bent* member by targets: only plane ends exist.
+
+## FR4 as built (11-30)
+
+**Built.** `scx_frames::gusset` (one new module; `lib.rs` gains `pub mod gusset;`, the shared
+error enum is untouched: `GussetError` lives in the module). Inventory: the one gusset row.
+
+- `Support::new(Frame, Vec<Region>)`: a face's plane (frame `z` is the normal) and its material in
+  the frame's own `x, y`. Regions of one support may overlap or touch, and the planar Boolean
+  treats an operand as their union, so split coplanar faces need no merge. `Support::pick` is the
+  pin's `support_pick`; `coplanar(first, other, size, res)` is `same_plane`/`support_plane`.
+- `plan([&Support; 2], Dimensions, Placement) -> Plan` from numbers alone: the outline (a
+  `Region`), the two levels, the two contact strips (each in its support's own frame).
+- `Plan::prove(self, [&Support; 2], &mut Cx) -> Gusset` runs `strip \ material` per support and
+  returns a `Gusset` only if both are covered. `prepare` is `plan` then `prove`. `Gusset::body`
+  extrudes the plate through scx-make and returns `Plated { done: Done, faces }` (R19: the caller
+  runs the contract).
+- `GussetError` (typed, `kind()`/`name()`): `NoMaterial`, `Resolution`, `NotFinite`,
+  `Dimension{which, value}`, `Consumed{leg, left}`, `ClipTooLong`, `Parallel{sine}`, `JointFar`,
+  `NoCommonSpan{shared}`, `NotCoplanar{deviation}`, `Uncovered{support, area}`, and the causes of
+  scx-planar, the planar Boolean and scx-make.
+
+**Decisions** (proposed coordinator rulings; For / Against, with the adversarial check):
+
+1. *Typestate instead of `prepare` plus a caller's check.* Only `prove` makes a `Gusset`.
+   - For: the pin's `plan` returned strips that "ops checks"; skipping the check was possible.
+   - Against: two steps for the caller. Answered: `prepare` is both, and `plan`'s `Plan` is useful
+     alone (outline for a drawing, strips for a weld map).
+2. *The cover rule is `remainder area <= zone x strip's half-perimeter x 2`*, in place of the
+   pin's `area x 1e-6 + 1e-8` (a relative number with no geometric reading). A remainder no larger
+   than a sliver the resolution wide all round the strip is "covered to the resolution".
+   - Against: a long thin real gap narrower than the zone passes. Answered: that gap is below the
+     resolution, which is the document's own definition of "the same place".
+3. *A support is its frame plus regions; no source/author frame pair.* The pin kept
+   `to_source`/`to_author` because a face lived in a source body placed elsewhere. Placing is the
+   application's (R23); the crate's inputs are already in one frame.
+   - Against: callers must move regions into the face's frame. Answered: that is `Region` data they
+     already have from the face's own loops.
+4. *No Béziers, no extent recursion.* scx-planar regions are lines and arcs; extents are closed
+   form (a line's ends, an arc's ends plus `centre +- r e/|e|` when on the arc, a circle's
+   `centre +- r |e|`). The pin's 24-halving positive-weight recursion and its
+   `EXTENT_TOLERANCE` go.
+5. *Parallel and nearly parallel supports.* Exactly parallel is `Parallel{sine: 0}`. The pin refused
+   `sin^2 < 1e-8` as a tolerance; here the joint point is solved by
+   `(h1 (n2 x d) + h2 (d x n1)) / |d|^2` (no `1 - dot^2` cancellation), and a joint farther than
+   `MAX_SIZE` from the first frame is `JointFar`. Anything nearer is a real gusset or fails the
+   cover proof. Against: a sine of 1e-5 is accepted if the joint is near. Answered: it is then
+   computed to full precision and proved against the material.
+6. *Dimension limits.* Legs and thickness must exceed the resolution (the pin's 0.01 mm was a
+   literal); `MAX_SIZE` 1e6 stays as a public constant (as `MAX_REACH`). Relief and clip are
+   `>= 0`; a leg left no longer than the resolution is `Consumed`; the pin's separate
+   `r + c >= leg` and "contact consumed" checks are one.
+7. *The pin's profile "area < 1e-6" check is dropped*: `Region::new` already refuses a degenerate
+   or touching outline.
+
+**Work** (throwaway timer in a deleted test file, optimized build, mean of 200; right-angle corner of two
+100 x 100 faces, legs 60 and 40, thickness 10). `plan` 22 µs (28 µs with relief and clip);
+`prepare` (plan plus two covering Booleans) 102 µs, work 22 units (98 µs, 16 with relief and
+clip); `body` 39 µs (69 µs). No existing code path changed, so nothing added work elsewhere.
+
+**Tests** (`tests/gusset.rs`, 15, all closed forms):
+
+- The pin's one row, as `a_support_without_material_or_with_a_bad_frame_is_refused` (no material,
+  mixed resolutions, a NaN frame is not even made) and `a_support_is_its_frame_and_material`
+  (rebuilding from the parts gives the same plan; the record twins are not ported, R23).
+- Right-angle outline area `l1 l2 / 2`; plate volume `area x thickness` through
+  `scx_check::contract` for all three placements and their levels; the joint at the middle of the
+  shared span; strips at the exact places on both supports.
+- Area at 60, 90, 120 degrees and 1.1 rad with relief and clip: `1/2 sin(phi) (l1 l2 - r^2 -
+  c^2 (l1 + l2) / L)`; with no relief or clip the three corners lie on the planes and the legs
+  have their lengths.
+- Offset and a narrower shared span move the plate; an arc's interior extreme (half disc, both
+  senses) and a whole circle fix the span; the same gusset after a translation.
+- Refusals: `Uncovered` with the exact overhang area (20 x 10, 3 x 60), under a hole (`16 pi`)
+  but not beside it; a seam between split faces is covered, a 4 mm gap is `4 x 10` uncovered; a
+  strip flush with the edge is covered; `Parallel` (both ways up), `NoCommonSpan{-100}`,
+  `JointFar`, every `Dimension`, `Consumed`, `ClipTooLong`, `Resolution`, `NotCoplanar`.
+
+**Sources.** The pin's `frame_gusset` and `prism::gusset` (reference and lessons: the strips, the
+levels, the polygon order; `AXIS_SNAP`-style snaps are not needed); the planar Boolean's own
+union semantics (scx-planar docs); elementary plane-plane intersection (`x0 = (h1 n2 x d + h2 d x
+n1) / |d|^2`, Mäntylä-style regularised difference for the cover test: the part of the strip not in
+the material is empty). Public documentation of commercial "gusset plate" features agrees on the
+two-support, two-contact-strip shape. Nothing was copied.
+
+**Checks.** `cargo fmt`; `cargo clippy -p scx-frames --all-targets -- -D warnings` clean;
+`cargo nextest run -p scx-frames`: "32 tests run: 32 passed" (17 before, 15 new); `xtask lint`:
+"lint: passed". No compared crate or scx-num/algo/nurbs change, so no difftest or wasm run.
+
+**Open.**
+
+- A support from a body's face: a `Support::from_face(&Brep, FaceId)` that reads the face's plane and
+  planar loops belongs with the face queries (needs a core loop-to-`Region` reader).
+- Support faces curved or conic-bounded beyond arcs (ellipses) are not representable in `Region`.
+- The plate's faces carry no lineage to the supports; a weld (scx-weld) would take the strips.
+- `coplanar`'s disc bound is conservative for a tilt about an axis through the origin.
