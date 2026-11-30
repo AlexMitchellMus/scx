@@ -259,16 +259,17 @@ fn a_directed_fit_refuses_what_it_cannot_hold() {
         least_squares_along(&line, &data, &t, Some(d0), None).map(|_| ()),
         Err(FitError::Directions { degree: 1 })
     );
-    // two control points free of both ends (cubic on four): the one inner point cannot lie on
-    // both lines
-    let few = kv(&t, 3, 4);
-    assert!(matches!(
-        least_squares_along(&few, &data, &t, Some(d0), Some(d1)),
+    // three control points (a quadratic) cannot hold both directions: the one inner point
+    // cannot lie on both lines; with one direction it is the leg's alone, and fits
+    let few = kv(&t, 2, 3);
+    assert_eq!(
+        least_squares_along(&few, &data, &t, Some(d0), Some(d1)).map(|_| ()),
         Err(FitError::TooFewControlPoints {
-            count: 4,
+            count: 3,
             needed: 4
-        }) | Err(FitError::Reaches)
-    ));
+        })
+    );
+    assert!(least_squares_along(&few, &data, &t, Some(d0), None).is_ok());
     // data that are not finite, at the ends and inside
     for at in [0, 6, 29] {
         let mut bad = data.clone();
