@@ -1,0 +1,312 @@
+# 11. The public API
+
+How to call the kernel from Rust: which crate does which job, the types every crate shares, and the
+rules every operation follows. Each library crate has its own reference in [api/](api/), one file
+per crate, listing every public item with its signature, source line and doc summary. The
+[crate index](#crate-index) at the end links them all.
+
+This document describes the code. The design behind it is in
+[01-architecture.md](01-architecture.md), and the units, angles, orientation and determinism rules
+are in [07-conventions.md](07-conventions.md). Tolerances are described in
+[09-tolerances.md](09-tolerances.md). This page links to those documents and does not repeat them.
+
+## How the reference is made
+
+The item tables in `docs/api/*.md` and the crate index below are generated from the sources by
+`cargo xtask api`. The generator parses each library crate from its `lib.rs` down its module tree
+and lists what a caller can name:
+
+- an item is listed when a path of `pub` modules and `pub use` re-exports reaches it from the crate
+  root;
+- `pub(crate)`, `pub(super)` and `pub(in ...)` items are left out, as are `#[doc(hidden)]` and
+  `#[cfg(test)]` items, and `pub` items in a private module that nothing re-exports;
+- each item is listed once, at its shortest public path, with its public inherent methods and
+  associated constants under it (or, for a trait, its items).
+
+Text between `<!-- api:begin -->` and `<!-- api:end -->` is regenerated on every run. Anything
+outside those markers is written by hand and kept. The generator has three modes:
+
+- `cargo xtask api` rewrites the generated blocks;
+- `cargo xtask api --check` writes nothing, and fails when a block is stale or a relative link in
+  these files points at nothing;
+- `cargo xtask api --snippets` compiles and runs every `rust` code block in these files as a
+  program of its own.
+
+Source links name lines at the commit the docs were generated from. They move when the code does,
+so rerun the generator after a change.
+
+## Depending on the kernel
+
+The crates are not on crates.io (`publish = false`). Depend on them from the repository by name,
+for example `scx-brep = { git = "https://github.com/brett19/scx" }`. Take only the crates you
+need: a crate pulls in only the crates below it ([01 §1.4](01-architecture.md#14-choosing-a-subset)).
+
+| To do this | Depend on |
+|---|---|
+| Vectors, points, frames, transforms, units, tolerance types, budgets, error kinds | [`scx-num`](api/scx-num.md) |
+| Polynomial roots, solvers, deterministic sorting, box trees | [`scx-algo`](api/scx-algo.md) |
+| NURBS curves and surfaces as plain data | [`scx-nurbs`](api/scx-nurbs.md), [`scx-nurbs-surface`](api/scx-nurbs-surface.md) |
+| Curves; surfaces and the geometry queries on them | [`scx-curve`](api/scx-curve.md), [`scx-surface`](api/scx-surface.md) |
+| Surface-surface intersection | [`scx-ssi`](api/scx-ssi.md) |
+| 2-D regions, profiles and their Booleans and offsets; sketch constraints | [`scx-planar`](api/scx-planar.md), [`scx-sketch`](api/scx-sketch.md) |
+| Spline and gear teeth; sheet-metal flat patterns; DXF | [`scx-teeth`](api/scx-teeth.md), [`scx-sheetmetal`](api/scx-sheetmetal.md), [`scx-dxf`](api/scx-dxf.md) |
+| The body: `Brep`, `Draft`, ids, `Document`, the operation context | [`scx-brep`](api/scx-brep.md) |
+| Make bodies: primitives, extrude, revolve, sweep, loft, patches | [`scx-make`](api/scx-make.md) |
+| Booleans, sections, imprint, split, interference | [`scx-boolean`](api/scx-boolean.md) |
+| Fillets and chamfers; offset, shell, thicken; tapered extrusion | [`scx-blend`](api/scx-blend.md), [`scx-offset`](api/scx-offset.md), [`scx-taper`](api/scx-taper.md) |
+| Move, replace and delete faces; face draft | [`scx-local`](api/scx-local.md) |
+| Sew sheets; repair; bend and twist | [`scx-stitch`](api/scx-stitch.md), [`scx-repair`](api/scx-repair.md), [`scx-deform`](api/scx-deform.md) |
+| Ask a body questions: classification, distance, ray hits, continuity | [`scx-bodyq`](api/scx-bodyq.md) |
+| Area, volume, centroid, moments | [`scx-mass`](api/scx-mass.md) |
+| Check validity; prove a result | [`scx-check`](api/scx-check.md) |
+| Facets for display or export; hidden lines | [`scx-tess`](api/scx-tess.md), [`scx-hlr`](api/scx-hlr.md) |
+| Meshes into bodies, STL | [`scx-mesh`](api/scx-mesh.md) |
+| STEP read and write (Part 21 text in [`scx-p21`](api/scx-p21.md)) | [`scx-step`](api/scx-step.md) |
+| Save and load bodies exactly | [`scx-record`](api/scx-record.md) |
+| Open designs saved by solidcore; the CADIR neutral model | [`scx-import-sc`](api/scx-import-sc.md), [`scx-cadir`](api/scx-cadir.md) |
+| Features (hole, pocket, pattern, gear); frames; welds; naming across edits | [`scx-features`](api/scx-features.md), [`scx-frames`](api/scx-frames.md), [`scx-weld`](api/scx-weld.md), [`scx-fates`](api/scx-fates.md) |
+
+The workspace also holds four crates that are not libraries and have no reference file:
+
+- `scx-testkit`: fixtures, generators and oracles for tests, a dev-dependency only;
+- `scx-difftest`: differential tests against the pinned solidcore, never published;
+- `scx-bench`: benchmarks against the pin, never published;
+- `xtask`: the repository checks (`cargo xtask lint`, `layers`, `headers`, `api`, ...).
+
+## The typical flow
+
+1. **Make or import a body.** The constructors in `scx-make` take a `Frame`, sizes as `Length` and
+   a `Document`. They return `Made { body, faces }`, where `faces` names each face by its role.
+   STEP comes in through `scx-step::read`, saved bodies through `scx-record::decode`, and a body
+   built face by face goes through a `Draft` (below).
+2. **Run operations.** Each operation takes the bodies it reads by `&Brep`, its options, and a
+   `Cx`. It returns `Done { body, changes, report }`: the new finished body, what became of each
+   entity, and the warnings, skipped items and work used.
+3. **Query.** `scx-bodyq`, `scx-mass` and `scx-tess` read a `&Brep` and return plain data.
+4. **Check.** `scx_check::check` reports what is wrong with a body. `scx_check::contract` proves an
+   operation result before an app keeps it ([01 §2.3](01-architecture.md#23-finished-and-editable-bodies),
+   "The result contract").
+5. **Export.** `scx_step::write::write_bodies` writes STEP text. `scx_record::encode` writes the
+   exact stored form, and `scx_tess::tessellate` writes facets.
+
+The example below makes a plate, drills it, checks the result, measures it, saves it and writes it
+as STEP. `cargo xtask api --snippets` compiles and runs it.
+
+```rust
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::Document;
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_check::{Scope, check};
+use scx_make::{block, cylinder};
+use scx_mass::{RelAccuracy, volume};
+use scx_num::budget::{Budget, Stop};
+use scx_num::frame::Frame;
+use scx_num::units::Length;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_record::{Limits, decode, encode};
+use scx_step::write::{Body, WriteOptions, write_bodies};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // The document holds the resolution every body here is finished under.
+    let doc = Document::default();
+    let mm = Length::from_mm;
+
+    // 1. Make: a 40 x 30 x 10 plate and a pin through it.
+    let plate = block(&Frame::WORLD, [mm(40.0), mm(30.0), mm(10.0)], &doc)?.body;
+    let axis = Frame::new(Point3::new(20.0, 15.0, -1.0), Vec3::Z, Vec3::X).ok_or("frame")?;
+    let pin = cylinder(&axis, mm(5.0), mm(12.0), &doc)?.body;
+
+    // 2. Operate: the context bundles the document, settings, memo, stop flag and trace.
+    let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let drilled = boolean(&plate, &pin, BooleanOp::Subtract, &mut cx)?.body;
+
+    // 4. Check (before measuring, while the context is borrowed).
+    let findings = check(&drilled, &mut cx, Scope::default())?;
+    assert!(findings.is_clean());
+
+    // 3. Query: the volume, to a relative accuracy, under a work budget.
+    let v = volume(&drilled, RelAccuracy::new(1e-9)?, &mut Scratch::new(), &mut Budget::unlimited(), &stop)?;
+    let exact = 40.0 * 30.0 * 10.0 - std::f64::consts::PI * 25.0 * 10.0;
+    assert!((v.value - exact).abs() < 1e-6 * exact);
+
+    // 5. Export: the exact stored form round-trips; STEP is text.
+    let back = decode(&encode(&drilled)?, &doc, Limits::DEFAULT)?;
+    assert_eq!(back.faces().len(), drilled.faces().len());
+    let step = write_bodies("plate", &[Body { name: "plate", body: &drilled }], &WriteOptions::default(), &mut cx)?;
+    assert!(step.text.starts_with("ISO-10303-21;"));
+    Ok(())
+}
+```
+
+## The core types
+
+**`Brep` and `Draft`** ([`scx-brep`](api/scx-brep.md)). A `Brep` is a finished body and never
+changes. Cloning it is cheap, because its tables are shared. Every write goes through a `Draft`:
+`Brep::edit` gives a draft that shares every table until it writes one, and `Draft::finish` checks
+the draft, stamps the document's resolution and returns a new `Brep` with the `Changes`. A failed
+`finish` returns the draft and the cause (`Unfinished`). The views (`Face`, `Edge`, `Vertex`,
+`Loop`, `Shell`, `Region`) borrow one entity of a body. See [01 §2](01-architecture.md#2-body-model).
+
+**Ids.** `RegionId`, `ShellId`, `FaceId`, `EdgeId` and `VertexId` are typed `u32` newtypes. They are
+dense within one body's line of descent and never reused. Saving keeps them, and only
+`Brep::compact` renumbers, returning an `IdMap`. An id is not a name across edits: follow
+`Changes`, or use `scx-fates` ([01 §2.2](01-architecture.md#22-ids),
+[07 §8](07-conventions.md#8-ids-and-identity)).
+
+**`Document`** ([`scx-brep`](api/scx-brep.md)) holds the settings bodies are finished under,
+chiefly the `Resolution`. `Document::default()` is the standard one.
+
+**Tolerances** ([`scx-num`](api/scx-num.md)) are typed lengths in millimetres:
+
+- `Length` is any length;
+- `Resolution` (above 0) is how close two things must be to count as one;
+- `Accuracy` (at least 0) is a proved bound on how far a stored entity lies from the exact one;
+- `Recorded` pairs an accuracy with its `Basis` (`Measured`, `Certified(Cert)`, `Unproven(Cert)`,
+  or `Stated`).
+
+An edge or vertex with no record is within the body's resolution. See
+[01 §4](01-architecture.md#4-tolerances-as-data) and [09](09-tolerances.md).
+
+**The operation context `Cx`** (`scx_brep::op`) bundles what an operation reads besides its bodies:
+
+- the `Document`;
+- the `Settings` (seed and budget, with `with_*` builders);
+- a `Scratch` memo that outlives one call;
+- a `Stop` flag for cancellation;
+- a `Trace` sink (`NoTrace` drops everything).
+
+Geometry crates and the lower body reads take only what they use, for example `&mut Budget` and
+`&Stop` ([01 §6.3](01-architecture.md#63-the-calling-convention)).
+
+**`Budget`** (`scx_num::budget`) is a work limit in deterministic units, never time, so the same
+budget stops at the same place on every machine. `Budget::unlimited()` sets no limit. Running out
+is an `Exhausted` error, never a partial result.
+
+**Results.** Operations return `Done<C>` (`scx_brep::op`): `body`, `changes` and a `Report<C>`
+holding warnings, `Skipped<C>` items, raised accuracies and the work used. Constructors in
+`scx-make` return `Made<R>`. An operation with no items to skip says so with its crate's `NoItems`
+type ([01 §5.2](01-architecture.md#52-partial-success)).
+
+## Errors
+
+Each crate has one error type named after it (`MakeError`, `BooleanError`, `MassError`, ...),
+with typed `#[non_exhaustive]` causes. Every error has `kind()`, which returns
+`scx_num::error::ErrorKind`, and `name()`, a stable string for the cause. Both are computed from
+the cause and never stored. The kind tells the caller what to do next:
+
+| Kind | Meaning | The caller |
+|---|---|---|
+| `Refused` | The input is invalid or cannot hold as asked: a bad id, a false stated fact, a size that does not fit | changes the input |
+| `Unsupported` | Valid input that this method does not build | tries another way; this is a gap in the kernel |
+| `Exhausted` | A limit ran out: the work budget, allocation, depth or count | gives more, or stops |
+| `Cancelled` | The caller's `Stop` was set | — |
+| `Defect` | The kernel's own fault: an invariant broke | reports it |
+
+`Refused` is the only kind that blames the input. The other four are failures on input that was
+valid. A lower crate's error is held whole in a typed field of the upper cause, and
+`scx_num::error::chain` prints the whole chain on one line. Library code never panics. See
+[01 §5](01-architecture.md#5-errors).
+
+## Conventions every operation follows
+
+- **Reads take `&Brep`, and so do operations.** An operation reads its operands and returns a new
+  finished body in `Done::body` (or `Made::body`). It never changes its input. A body you keep
+  stays valid however many operations read it.
+- **One finished result.** What comes back has passed `Draft::finish`. A failure returns an error
+  and no body, except in an explicit skip mode, where each dropped item is reported with its cause.
+- **No setters, no out-parameters.** Options are values: a `#[non_exhaustive]` struct built by a
+  constructor and `with_*` methods (`Settings::new().with_seed(7)`), passed by reference. Results
+  come back as return values, never through `&mut` arguments. The only `&mut` arguments are
+  `Budget`, `Scratch` and the `Cx` that carries it, and none of them changes an answer.
+- **No ambient state.** Nothing global or thread-local affects a result. The seed, budget and
+  resolution are all passed in ([01 §6.1](01-architecture.md#61-no-ambient-state)).
+- **Deterministic.** The same inputs give the same bits on every platform and with any number of
+  workers. Iteration follows id order, and the budget counts work, not time
+  ([01 §8](01-architecture.md#8-determinism-and-parallelism),
+  [07 §7](07-conventions.md#7-determinism)).
+- **Units.** Lengths are millimetres and angles are radians. Parameter domains and orientation
+  follow [07](07-conventions.md).
+
+## Crate index
+
+Layer is the longest path of dependencies from `scx-num`, as in
+[01 §1.1](01-architecture.md#11-the-core-crates). Public items counts methods and associated items.
+
+<!-- api-index:begin -->
+<!-- Generated by `cargo xtask api`; edit outside the markers. -->
+
+| Crate | Layer | Purpose | Public items |
+|---|---:|---|---:|
+| [`scx-num`](api/scx-num.md) | 0 | Layer 0 of solidcorex: plain numbers. | 846 |
+| [`scx-algo`](api/scx-algo.md) | 1 | solidcorex layer 1: generic numerical algorithms over `scx-num` (Bernstein polynomials and their roots, closed-form polynomial roots, the local 1-D and N-D solvers, the adaptive ODE integrator and quadrature, the box tree, the executor). | 423 |
+| [`scx-nurbs`](api/scx-nurbs.md) | 1 | solidcorex layer 1: NURBS as plain data over `scx-num`. | 141 |
+| [`scx-p21`](api/scx-p21.md) | 1 | solidcorex layer 1: STEP's exchange structure (ISO 10303-21, "Part 21") read and written, the geometry entities of ISO 10303-42 as plain data, units (ISO 10303-41) and product structure. | 178 |
+| [`scx-sketch`](api/scx-sketch.md) | 1 | The sketch constraint residuals, written once over a scalar ring and evaluated in `f64`, in intervals (`Ivl`) and in the gradient dual `Grad`. | 90 |
+| [`scx-curve`](api/scx-curve.md) | 2 | solidcorex layer 2: the analytic curves as plain data (research 63 §3). | 230 |
+| [`scx-nurbs-surface`](api/scx-nurbs-surface.md) | 2 | solidcorex layer 2: NURBS surfaces as plain data over `scx-nurbs`. | 103 |
+| [`scx-planar`](api/scx-planar.md) | 3 | solidcorex layer 2: planar profiles of lines, circular arcs, ellipse arcs and cubics (research 72 §4, 78 `TA3b`). | 257 |
+| [`scx-surface`](api/scx-surface.md) | 3 | solidcorex layer 3: the analytic surface kinds, in closed form (research 63 §4). | 616 |
+| [`scx-brep`](api/scx-brep.md) | 4 | The boundary representation (01 §2): typed ids, records with their geometry by value, the immutable `Brep` and the editable `Draft`, and the views and iterators over both. | 346 |
+| [`scx-dxf`](api/scx-dxf.md) | 4 | solidcorex layer 4: reading DXF to planar geometry (research 79 §4, DX1 and DX2). | 98 |
+| [`scx-sheetmetal`](api/scx-sheetmetal.md) | 4 | solidcorex layer 4: flat pattern and fold of sheet metal parts, from a stated `Sheet` (research 78 §4, tasks SH1-SH7). | 241 |
+| [`scx-ssi`](api/scx-ssi.md) | 4 | solidcorex layer 4: surface-surface intersection (research 63 §5, research 73). | 71 |
+| [`scx-teeth`](api/scx-teeth.md) | 4 | solidcorex layer 4: involute spline teeth. | 262 |
+| [`scx-bodyq`](api/scx-bodyq.md) | 5 | Queries of a finished body: which region a point lies in, or which face, edge or vertex it lies on (research 72 §3, as ruled in §12.4 row 2). | 210 |
+| [`scx-deform`](api/scx-deform.md) | 5 | Deformations of bodies by closed-form maps (research 75 §5.5, 77 §5.1-§5.2): `deform` moves a whole body by a `VolumeMap` (a bend, twist, unbend or a chain of them) where every face and edge has an exact image by rule, and refuses by name where one has not. | 8 |
+| [`scx-record`](api/scx-record.md) | 5 | solidcorex layer 6: the record format (research 63 §7), bytes and text, no files. | 80 |
+| [`scx-tess`](api/scx-tess.md) | 5 | Tessellation of a body (research 72 §6): a mesh whose shared edges are sampled once, as a pure function of the edge, so a closed body gives a closed mesh, with a proved chord bound rather than a target. | 28 |
+| [`scx-fates`](api/scx-fates.md) | 6 | What became of each face, edge and vertex across a body's edits (research 86 §2, FA1). | 57 |
+| [`scx-hlr`](api/scx-hlr.md) | 6 | Hidden-line removal on scx's own evaluators (research 74 §5, task HL1): views, scenes of placed bodies, and every face's silhouette in closed form. | 83 |
+| [`scx-mass`](api/scx-mass.md) | 6 | Mass properties of a body by boundary integrals over its faces (research 72 §2): the volume, the boundary's area, the first and second moments, one face's area and one edge's length. | 47 |
+| [`scx-boolean`](api/scx-boolean.md) | 7 | The Boolean of two finished bodies: union, subtraction and intersection (research 72 §5, as ruled in §12.4 rows 3 and 4). | 73 |
+| [`scx-check`](api/scx-check.md) | 7 | The body contract (research 72 §7, task CK1): `contract` proves a finished body is a manifold, closed, outward solid and returns it as `Proved`, the only way to build one. | 26 |
+| [`scx-stitch`](api/scx-stitch.md) | 7 | Stitching sheets into one body (74 §4.3, ST1 to ST3). | 41 |
+| [`scx-import-sc`](api/scx-import-sc.md) | 8 | solidcorex step-11 helper: opening the bodies solidcore saved (research 86 §7), without the pin. | 172 |
+| [`scx-make`](api/scx-make.md) | 8 | Constructors of bodies (research 72 §4, tasks MK1 and MK3; 75 MK4): each takes a `Frame` and sizes, or a planar region (`extrude`, `revolve`), and returns a `Made`, the finished body with a typed record of its faces by role. | 219 |
+| [`scx-step`](api/scx-step.md) | 8 | STEP import and export of solids and sheets, on `scx_p21`. | 100 |
+| [`scx-blend`](api/scx-blend.md) | 9 | solidcorex layer 10: fillet and chamfer (research 80, tasks BL1-BL27). | 200 |
+| [`scx-cadir`](api/scx-cadir.md) | 9 | The neutral CAD model, and (from CD2) its reader into bodies and (from CD3) its writer back (research 86 §6, CD0 study). | 53 |
+| [`scx-features`](api/scx-features.md) | 9 | Features: the common frame of every feature function (research 86 §3, task FE1). | 84 |
+| [`scx-frames`](api/scx-frames.md) | 9 | Structural frames (01 §1.2, research 86 §4): members and their end trims and mitres (FR2); tube copes (FR3); gussets (FR4, `gusset`); section corners (FR5, `corners`). | 139 |
+| [`scx-local`](api/scx-local.md) | 9 | solidcorex layer 9: local operations on bodies (research 78, tasks LO1-LO11): move, replace and delete faces with the gap healed, fillet identification and removal, untrim, extend, dome and the face draft. | 65 |
+| [`scx-mesh`](api/scx-mesh.md) | 9 | Triangle meshes (research 78 §3, task ME1). | 72 |
+| [`scx-repair`](api/scx-repair.md) | 9 | Certified repair of bodies (research 75, tasks RP1-RP8): `heal` with items per defect, `sew` within a gap, `patch_holes`, `rebuild_analytic`, and `repair`'s list of steps; none needing Booleans. | 42 |
+| [`scx-taper`](api/scx-taper.md) | 9 | solidcorex layer 9: tapered extrusion (research 78 §5, tasks TA1-TA5). | 10 |
+| [`scx-weld`](api/scx-weld.md) | 9 | solidcorex layer 9: weld beads and weld symbol marks (research 86 §5, tasks WE1 to WE3). | 44 |
+| [`scx-offset`](api/scx-offset.md) | 10 | solidcorex layer 11: offset faces, shell and thicken (research 80, tasks OF1-OF7). | 46 |
+<!-- api-index:end -->
+
+## API1 as built (11-30)
+
+Built: this overview, one reference file per library crate in [api/](api/) (37 crates, 5792 public
+items counting methods and associated items), and `cargo xtask api` (`xtask/src/api.rs`), which
+writes the tables and the index, checks them (`--check`) and runs the examples (`--snippets`). No
+library code changed.
+
+Decisions, proposed for coordinator review:
+
+- **Parse with `syn` in xtask.** xtask had no dependencies. `syn`, `quote` and `proc-macro2` now
+  sit in a new `[tool-external]` section of `layers.txt`, which only tool crates may use, so no
+  library can start depending on them. For: a real parser handles nested modules, `#[path]`,
+  `cfg(test)`, `pub use` groups and globs exactly, where a line scan would not. Against: a cold
+  build of xtask now compiles `syn` (seconds, shared through the build cache), and the tool is no
+  longer dependency-free. Rejected: rustdoc JSON (needs nightly, which is not installed); a separate
+  tool crate (one more crate for one command). Adversarial check: the item lists were compared, by name,
+  with the `all.html` lists rustdoc writes for every crate. The first run missed the
+  macro-made id types and `scx_record::tags`; after the fix the only difference is the
+  `scx-step` module that `scx-cadir` re-exports, which its reference lists as a re-export.
+- **Reachability is computed, not assumed.** An item counts only when a chain of `pub` modules and
+  `pub use` reaches it from the crate root; restricted visibility, `doc(hidden)` and test-only items
+  are left out, and re-exports from other workspace crates name the defining file. Each item is
+  listed once, at its shortest public path; other paths appear in the re-export table.
+- **Items made by a crate's own `macro_rules!`** (the id types of `scx-brep` and
+  `scx-sheetmetal`) are listed with their doc and line, and `#[macro_export]` macros at the crate
+  root. Methods such a macro writes are not listed; nor are trait impls in general.
+- **Generated text sits between markers**, so prose and examples written by hand survive a rerun.
+- **Line links.** Every row links its source line. For: one click from the docs to the code.
+  Against: any edit above an item moves its line, so the docs go stale with most commits.
+
+Open: whether `cargo xtask api --check` should run in CI or `xtask lint`. It is not wired in.
+With line links it would fail on most code changes until the generator is rerun; options are to
+regenerate in CI and compare without line numbers, or to drop line anchors and link files only.
