@@ -124,6 +124,7 @@ use scx_nurbs_surface::{About, ParamAxis};
 use scx_surface::{Pole, Surface};
 
 use super::implicit::Implicit;
+use super::lens::{Around, shallow};
 use super::net::{Net, up};
 use super::pieces::{Candidates, boxes_apart};
 use super::traced::{
@@ -179,18 +180,18 @@ fn unresolved_at(p: Point3, size: f64) -> SsiError {
 // The constants of one net piece against the form.
 
 /// The bounds the proofs of one piece use (module docs).
-struct Bounds {
+pub(super) struct Bounds {
     /// `c` of the apart proof: `L (tol + shift + delta)`.
     drop: f64,
     /// `m (tol - shift - delta)`, or 0 when the coincidence is no larger than the shifts.
-    coincident: f64,
+    pub(super) coincident: f64,
     /// `L (shift + delta)`: how far `g` of the exact surfaces may be from the computed one's
     /// zero, in units of `W^k`.
     exact: f64,
 }
 
 /// The bounds over a piece with box `bbox` of a net with distance `delta` (module docs).
-fn bounds(form: &Implicit, bbox: &Extent3d, delta: f64, tol: f64) -> Option<Bounds> {
+pub(super) fn bounds(form: &Implicit, bbox: &Extent3d, delta: f64, tol: f64) -> Option<Bounds> {
     let pre = up(tol + delta);
     let wide = grow(bbox, 4.0 * pre)?;
     let shift = form.shift(form.reach(&wide));
@@ -1637,6 +1638,7 @@ pub(crate) fn trace(
             0.0
         }
     });
+    let pieces: Vec<(Extent2d, Extent3d)> = order.iter().map(|(uv, b, _)| (*uv, *b)).collect();
     let mut arcs = Vec::new();
     let mut ports = BTreeMap::new();
     let mut overlaps = Vec::new();
@@ -1693,15 +1695,40 @@ pub(crate) fn trace(
         let runs = rim_runs(ns, ne, &spans, tol, bar);
         join_rim_runs(&mut chains, runs);
     }
+    // A closed loop no deeper than the coincidence is a touch (04 11-30, SS4 thin lens).
+    let lenses = if chains.iter().any(|c| c.ends.is_none()) {
+        let around = Around {
+            ns,
+            ne,
+            form: &form,
+            pieces: &pieces,
+            near: &near,
+            overlaps: !overlaps.is_empty(),
+            tol,
+        };
+        shallow(&chains, &around, budget, stop)?
+    } else {
+        Vec::new()
+    };
     let out = Out { ns, fs, fe, nside };
     let mut traced = Traced {
         touches: touches(&out, &near, &arcs, tol, budget, stop)?,
         ..Traced::default()
     };
     let mut crossings = BTreeMap::new();
-    for chain in &chains {
+    for (k, chain) in chains.iter().enumerate() {
         if chain.verts.len() < 2 {
             continue;
+        }
+        if let Some(uv) = lenses.get(k).copied().flatten() {
+            let p = out.place(uv, 0.0, budget, stop)?;
+            if p.inside && p.residual <= tol {
+                traced.touches.push(Touch {
+                    point: p.p,
+                    uv: if nside == 0 { [p.uv, p.q] } else { [p.q, p.uv] },
+                });
+                continue;
+            }
         }
         for (run, cuts, closed) in
             runs(&out, chain, &mut traced.nodes, &mut crossings, budget, stop)?

@@ -39,7 +39,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use scx_algo::box_tree::BoxTree;
-use scx_brep::{EdgeId, Face, FaceId, UvSide, VertexId};
+use scx_brep::{EdgeId, EdgeShape, Face, FaceId, UvSide, VertexId};
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::domain::ParamDomain;
@@ -1549,7 +1549,16 @@ fn pairs(
         }
     }
     for span in &found.spans {
-        lying(ops, touched, &ix, span, budget, stop, &mut out.lying)?;
+        lying(
+            ops,
+            touched,
+            &ix,
+            &found.points,
+            span,
+            budget,
+            stop,
+            &mut out.lying,
+        )?;
     }
     out.lying.sort_by(|p, q| {
         (p.side, p.edge, p.face)
@@ -1702,6 +1711,14 @@ fn sections(
                 let ends = match ends {
                     [Some(i), Some(j)] => Some([i, j]),
                     [None, None] if closed => None,
+                    _ if spread_end(
+                        ops, points, near, of, &curve, t, ends, reach, budget, stop,
+                    )? =>
+                    {
+                        return Err(BooleanError::Unsupported(BooleanUnsupported::TouchSpread {
+                            faces,
+                        }));
+                    }
                     _ => {
                         return Err(BooleanError::Defect(BooleanDefect::LooseSection { faces }));
                     }
@@ -1720,11 +1737,97 @@ fn sections(
     Ok(())
 }
 
+/// Whether a kept piece of a section ends open on an edge that dips across the other side's
+/// face by less than the coincidence, beside the dip's tangent merged point.
+///
+/// Stage 3 collapses such a dip to one tangent point, but a third surface (another face of
+/// the edge's body) meets the face in a curve that crosses the edge inside the dip, a chord
+/// up to `sqrt(2 r reach)` from the point. The piece's open end is that crossing: within
+/// `reach` of an edge through the point, farther than `reach` plus the point's gap from the
+/// point (nearer, the cut was missed, a different failure), and with the edge between the two
+/// (its point halfway along, in parameter) still within `reach` plus the gap of the other
+/// side's surface, so the dip runs unbroken from the point to the end. Building it needs a
+/// merged point that records the spread (60 §3.1); until then the answer is
+/// [`BooleanUnsupported::TouchSpread`], not a defect.
+#[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
+fn spread_end(
+    ops: Operands<'_>,
+    points: [&[Point]; 2],
+    near: &[usize],
+    of: &[Of<'_>; 2],
+    curve: &Curve,
+    t: Extent1d,
+    ends: [Option<usize>; 2],
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let at = match ends {
+        [Some(_), None] => t.max(),
+        [None, Some(_)] => t.min(),
+        _ => return Ok(false),
+    };
+    let p = curve.point(at);
+    for &i in near {
+        let Some(q) = merged(points, i).filter(|q| q.tangent) else {
+            continue;
+        };
+        let within = reach + q.gap;
+        if (p - q.at).length() <= within {
+            continue;
+        }
+        for (side, on) in [Side::A, Side::B].into_iter().zip(&q.on) {
+            let [oa, ob] = *of;
+            let other = if side == Side::A { ob } else { oa };
+            for on in on {
+                let On::Edge { edge, t: tq } = *on else {
+                    continue;
+                };
+                let Some(ed) = ops.of(side).edge(edge) else {
+                    continue;
+                };
+                let EdgeShape::Curve { curve: e, .. } = ed.shape() else {
+                    continue;
+                };
+                let Some((tp, _, d)) = edge_foot(ed, side, p, budget)? else {
+                    continue;
+                };
+                if d > reach {
+                    continue;
+                }
+                let mid = e.point(0.5 * (tq + tp));
+                if face_foot(other.face, other.side, mid, budget, stop)?.distance <= within {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// Whether one end of a piece is open and the other is a merged point where an edge touches
+/// a surface without crossing it (stage 3's tangent point).
+///
+/// A piece of an edge along a boundary edge of the other side's face (every sample within
+/// coincidence of that edge) that ends open on one side and at such a point on the other is
+/// the lens of a crossing no deeper than the coincidence: the span's end is where the edge
+/// dips, by less than the coincidence, across the face's boundary. By the depth rule (04
+/// 11-30, SS4 thin lens) that lens is a touch, and the tangent point stands for it, so the
+/// piece adds nothing. Its length is `sqrt(2 r depth)`, which grows with the size, so judging
+/// it by its length (the stub rule of [`pieces`]) made the answer change with the scale.
+fn touch_end(points: &[Point], ends: [Option<usize>; 2]) -> bool {
+    match ends {
+        [Some(i), None] | [None, Some(i)] => points.get(i).is_some_and(|p| p.tangent),
+        _ => false,
+    }
+}
+
 /// The kept pieces of one stage-2 span, into `out`.
 fn lying(
     ops: Operands<'_>,
     touched: &Touched,
     ix: &Index,
+    points: &[Point],
     span: &Span,
     budget: &mut Budget,
     stop: &Stop,
@@ -1740,7 +1843,7 @@ fn lying(
     ) else {
         return Ok(());
     };
-    let scx_brep::EdgeShape::Curve { curve, interval } = ed.shape() else {
+    let EdgeShape::Curve { curve, interval } = ed.shape() else {
         return Ok(());
     };
     let acc = recorded(ed.accuracy());
@@ -1821,6 +1924,9 @@ fn lying(
             Verdict::Along(_, e) => Some(e),
         };
         let [Some(i), Some(j)] = ends else {
+            if along.is_some() && touch_end(points, ends) {
+                continue;
+            }
             return Err(BooleanError::Defect(BooleanDefect::LooseSpan {
                 operand: side.operand(),
                 edge: span.edge,

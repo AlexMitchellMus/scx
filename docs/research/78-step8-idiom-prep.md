@@ -3726,3 +3726,94 @@ No existing code path changes, so there is no before/after work to count.
 - ASCII read allocates a facet at a time with no up-front reservation; a pre-count of `facet`
   words would save the growth reallocations if the 0.6 s matters.
 - A caller-set cap on facets read (the pin had 20M) is not built: the bound is the bytes.
+
+## LO5 as built (11-30)
+
+`scx_local::delete_faces(body, faces, cx) -> Result<Done<Deleted>, LocalError>`: the faces
+`G` are taken out and the gap is closed by the neighbours `N`, in the input's one `Draft`,
+without the result contract (R11). The neighbours' uses of edges on `G` are chained end to
+start into gap cycles, grouped by connected piece of `G`, and each piece closes in one of two
+exact ways or is refused by name.
+
+- **Loop drop.** Every cycle of the piece is a whole loop of one neighbour and that loop is a
+  hole (the single-loop record's `is_bounded_region()` is `Some(false)`): the loop is taken
+  off and the neighbour's own surface covers the gap. Nothing is computed, so the neighbour
+  may be any surface, NURBS included. A boss, a blind pocket and a through hole close so.
+  A whole loop that is an outer loop is `GapDoesNotClose { why: OuterBoundary }`; a loop
+  whose sense does not show is `Unsupported(LoopSense)`.
+- **Collapse.** One cycle over three or four distinct plane, cylinder or cone neighbours,
+  with exactly one spoke edge (off `G`, fins on the two runs it joins) at each junction and
+  no other edge inside a run. Three runs: the first spoke's hit with the third surface is the
+  apex, checked on all three; the junctions merge there. Four runs: for each opposite pair
+  `(n_t, n_t+2)` the junction pairs move to where spoke `t` meets `n_t+2` and spoke `t+2`
+  meets `n_t` (each point checked on the pair's other spoke), and the new edge is the
+  closed-form section of the pair through both points, from B to A, forward in `n_t` and
+  reversed in `n_t+2`; a periodic section takes the arc whose middle is nearer the old
+  junctions' centroid. Every spoke takes its new interval from LO3's `edge` (refused when it
+  would run backwards or shrink to a point). Exactly one candidate must close: two is
+  `Unsupported(Ambiguous)`, none `GapDoesNotClose { why: NoMeet }`. A chamfer and a frustum's
+  top close so; a box top (opposite walls parallel) and a prism top (three walls parallel to
+  each other's spokes) are refused.
+- **The §2.6 predicate** is kept conservative: a face outside `G ∪ N` whose box meets the
+  hull of the deleted faces' boxes and the closing patch (the neighbour's surface over the
+  dropped loop's pcurve box, or the new points, the spokes' added parts and the new edge) is
+  `Unsupported(MeetsOtherFaces)`. The Boolean branch (Q3, BO12) is not built.
+- LO3's engine is reused, not copied: `Work`, `NewCurve`, `section`, `hit`, `foot`, `fins`,
+  `work_box`, `extent`, `edge`, `absent` and `is_analytic` became `pub(crate)` (visibility
+  only). LO3's tangent, no-closed-form and non-manifold causes are said as the deletion's own.
+
+Decision (proposed coordinator ruling): **heal by exact closure of the neighbours (loop drop
+or collapse to their closed-form meet), refuse with a typed cause otherwise; no cap.**
+- For: every result is exact geometry already on the neighbours' surfaces or their
+  closed-form meets, so truth tests are closed forms; the loop drop covers the commonest
+  features (bosses, pockets, holes) with no computation at all; refusals name why (`NoMeet`,
+  `OuterBoundary`) or what is not built yet, never a string; deterministic (BTree orders,
+  candidates in fixed order, lowest id survives).
+- Against: narrower than the pin's cascade (ring grooves, round junctions, crossing patches
+  through FeatureExecutive, the planar three-plane rebuild over any count) and than the
+  Boolean-backed defeaturing that OCCT documents; a cap (a new face over the hole) would heal
+  more cases, but it changes the body's face set rather than restoring the shape without the
+  feature, which is not what deletion means for LO6's blend removal.
+- Adversarial check: (1) a candidate that closes but on the wrong side: the spoke-interval
+  check refuses a spoke that would reverse, and points A and B must differ, but no
+  material-side test is made yet, so a four-run case where only the wrong pair meets would be
+  built; it is still a valid closed solid, and the result is held to scx-check by the tests.
+  Open: the material-side test (`MeetsBehind`). (2) a loop drop with something else inside
+  the hole: any face there meets the patch box and is refused. (3) two pieces sharing a
+  junction or loop: refused as `Interacting`. (4) box conservatism over-refuses near other
+  features; counts belong to LO10's corpus (the §2.6 change-if).
+
+Sources: the pin (`kernel/src/delete_face.rs` and the ops cascade in `solidcore-ops`, as
+reference: its planar rebuild drops loops that run wholly along deleted faces, which is our
+loop drop, and moves corners to three-plane meets, which our collapse generalises to analytic
+pairs with typed refusals instead of strings); Venkataraman and Sohoni on blend recognition
+and suppression (a feature's gap closed by extending the adjacent faces to their mutual
+intersection, the cell bounded by them); OCCT's `BRepAlgoAPI_Defeaturing` documentation
+(docs only: adjacent faces extended and re-intersected, built on the general fuse; removal
+that cannot be healed reported); Parasolid's and ACIS's public descriptions of delete-face
+with heal (grow or shrink the neighbours, or cap). springrep (MIT/Apache-2.0) has no face
+deletion to read.
+
+Cost (opt build, one call; work = SSI calls + curve-surface hits):
+
+| case | work | time |
+|---|---|---|
+| boss (block ∪ box), 5 faces | 0 | 67 µs |
+| blind pocket, 5 faces | 0 | 47 µs |
+| through hole wall | 0 | 47 µs |
+| chamfer, one face (4 runs) | 4 (2 hits + 1 section for the walls, 1 missed hit for the caps) | 212 µs |
+| frustum top (3 runs) | 1 | 66 µs |
+
+No existing path changes work: LO3's items changed visibility only, and its tests' exact work
+counts (box top 4 + 4, cylinder 2 + 2) still hold.
+
+Tests (`crates/scx-local/tests/delete.rs`, 8): boss, pocket and through hole back to the
+block's 1000; chamfer back to 1000 with the new edge on x = y = 10 from z = 0 to 10; frustum
+top to the tetrahedron's 100 with the apex at (2, 2, 6); each result `Class::Solid` and its
+record bytes equal over two runs; box top refused `GapDoesNotClose { NoMeet }`; triangular
+prism top refused; empty and every-face input refused.
+
+Open: the Boolean branch for closures through other faces (Q3, BO12); the material-side test;
+four runs meeting at one point; five or more runs (a slot end), two runs (a ring groove),
+repeated neighbours and mixed cycles; spheres and tori as collapsing neighbours; NURBS
+neighbours in a collapse (`LO3n`); §7.2's merge-branch count waits for that branch.
