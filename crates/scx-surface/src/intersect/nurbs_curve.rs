@@ -48,7 +48,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::units::Resolution;
 use scx_nurbs::{Approach, NurbsCurve};
 
-use super::{Contact, CurveSurfaceHit, Event, Kind, OnSurface, Shape, Target, classify};
+use super::{Contact, CurveSurfaceHit, Event, Kind, OnSurface, Shape, SidePlane, Target, classify};
 use crate::certificate::curve_spans;
 use crate::error::SurfaceError;
 use crate::gap::{Aim, GapError, Short, curve_surface_gap};
@@ -204,8 +204,8 @@ pub(super) fn isolate(
             &spans,
             target,
             se,
-            ce.min(),
-            ce.max(),
+            (ce.min(), ce.max()),
+            tol,
         )));
     }
     let flats: Vec<(f64, f64)> = spans
@@ -220,12 +220,12 @@ pub(super) fn isolate(
             continue;
         };
         if flats.iter().any(|&(a, b)| first.t <= a && b <= last.t) {
-            for t in clip(c, &spans, target, se, first.t, last.t) {
+            for t in clip(c, &spans, target, se, (first.t, last.t), tol) {
                 hits.push(CurveSurfaceHit::Overlap { t });
             }
         } else if let Some((t, contact)) = classify(run) {
             let point = c.point(t);
-            if let Some(uv) = target.uv_in(point, se) {
+            if let Some(uv) = target.uv_near(point, se, tol) {
                 hits.push(CurveSurfaceHit::Point {
                     t,
                     uv,
@@ -290,14 +290,15 @@ pub(super) fn clip_whole(
     ce: &Extent1d,
     target: &Target,
     se: &Extent2d,
+    tol: f64,
 ) -> Vec<Extent1d> {
     clip(
         c,
         &spans_over(n, ce, target),
         target,
         se,
-        ce.min(),
-        ce.max(),
+        (ce.min(), ce.max()),
+        tol,
     )
 }
 
@@ -616,26 +617,39 @@ fn merge_ends(hits: &mut Vec<CurveSurfaceHit>, ce: &Extent1d) {
 
 /// The pieces of `[a, b]` whose uv lies in `se`, sorted by `t` (as the analytic clip): cut
 /// where the curve meets the planes that hold `se`'s sides, each piece kept when its
-/// middle's uv is in `se`, neighbours inside merged, a piece of no length dropped.
+/// middle's uv is in `se`, neighbours inside merged, a piece of no length dropped. A side
+/// whose plane the curve's spans over `[a, b]` stay within `tol` of (every control point's
+/// height, which bounds the span's) is not a cut, as in the analytic clip: the curve runs
+/// along it, and is in `se` across it ([`Target::in_along`]).
 fn clip(
     c: &Curve,
     spans: &[Span],
     target: &Target,
     se: &Extent2d,
-    a: f64,
-    b: f64,
+    (a, b): (f64, f64),
+    tol: f64,
 ) -> Vec<Extent1d> {
     let mut cuts = vec![a, b];
-    let sides = target.sides(se);
-    for span in spans.iter().filter(|s| s.hi > a && s.lo < b) {
-        for &(normal, offset) in &sides {
-            let k: Vec<f64> = span
-                .net
-                .iter()
-                .map(|(h, _)| {
-                    normal[0] * h[0] + normal[1] * h[1] + normal[2] * h[2] - offset * h[3]
-                })
-                .collect();
+    let over: Vec<&Span> = spans.iter().filter(|s| s.hi > a && s.lo < b).collect();
+    let height = |h: &[f64; 4], side: &SidePlane| {
+        let n = side.normal;
+        n[0] * h[0] + n[1] * h[1] + n[2] * h[2] - side.offset * h[3]
+    };
+    let mut along: Vec<SidePlane> = Vec::new();
+    for side in target.sides(se) {
+        let runs_along = side.inward.is_some()
+            && !over.is_empty()
+            && over.iter().all(|span| {
+                span.net
+                    .iter()
+                    .all(|(h, _)| h[3] > 0.0 && (height(h, &side) / h[3]).abs() <= tol)
+            });
+        if runs_along {
+            along.push(side);
+            continue;
+        }
+        for span in &over {
+            let k: Vec<f64> = span.net.iter().map(|(h, _)| height(h, &side)).collect();
             for u in bernstein_roots(&k, 0.0, 1.0, RootLimits::DEFAULT).places {
                 let t = span.t(u);
                 if t > a && t < b {
@@ -649,7 +663,13 @@ fn clip(
     let mut pieces: Vec<(f64, f64)> = Vec::new();
     for w in cuts.windows(2) {
         let &[x, y] = w else { continue };
-        if target.uv_in(c.point(0.5 * (x + y)), se).is_none() {
+        let mid = c.point(0.5 * (x + y));
+        let inside = if along.is_empty() {
+            target.uv_in(mid, se).is_some()
+        } else {
+            target.in_along(mid, se, &along, tol)
+        };
+        if !inside {
             continue;
         }
         match pieces.last_mut() {

@@ -293,12 +293,11 @@ pub fn sweep_solid(
             });
         }
         let leads = match lean.lean {
-            // Only a plane holding the motion or a cylinder along it slides along itself;
-            // HL5 judges a face with no silhouette inside it at one rim point, which can
-            // say `Along` for a curved face it splits (75 "MK8 as built", Open).
-            Lean::Along if slides(face.surface(), dir.as_vec()) => continue,
+            // A face the motion slides along itself (HL5 judges the lean over the whole rim,
+            // BO-tilt 81 §34) adds nothing to the sum.
+            Lean::Along => continue,
             Lean::Leading => true,
-            Lean::Along | Lean::Trailing | Lean::Split => false,
+            Lean::Trailing | Lean::Split => false,
             Lean::Sheet | Lean::Inside => {
                 return Err(SweepSolidError::Refused(SweepSolidRefusal::NotSolid {
                     face: id,
@@ -390,16 +389,6 @@ fn circle_edge(face: Face<'_>) -> Option<EdgeId> {
         )
         .then(|| edge.id())
     })
-}
-
-/// Whether the motion along the unit `d` slides `s` along itself: a plane holding `d` or a
-/// cylinder whose axis is `d`.
-fn slides(s: &Surface, d: Vec3) -> bool {
-    match s {
-        Surface::Plane(p) => p.frame().z().as_vec().dot(d).abs() <= PARALLEL,
-        Surface::Cylinder(c) => c.frame().z().as_vec().cross(d).length() <= PARALLEL,
-        _ => false,
-    }
 }
 
 /// `body` mapped by `a`.
