@@ -9,6 +9,8 @@ use scx_brep::{EdgeId, FaceId, ShellId, VertexId};
 use scx_mass::MassError;
 use scx_num::error::ErrorKind;
 
+use crate::findings::Why;
+
 /// Why [`contract`](crate::contract) did not prove a body.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
@@ -23,6 +25,16 @@ pub enum ContractError {
     },
     /// The certified volume sign did not finish (its kind says why).
     Mass(MassError),
+    /// A radial edge in order at its middle whose order along the whole edge the
+    /// certificate could not close (`CF2c`): a piece it cannot cut finer
+    /// ([`Why::Precision`]), the budget ([`Why::Exhausted`]) or a geometry it cannot enclose
+    /// ([`Why::Enclosure`]).
+    EdgeUndecided {
+        /// The edge.
+        edge: EdgeId,
+        /// Why.
+        why: Why,
+    },
 }
 
 /// The test a body fails.
@@ -85,7 +97,11 @@ impl ContractError {
     pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::Broken(_) => ErrorKind::Refused,
-            Self::Undecided { .. } => ErrorKind::Unsupported,
+            Self::EdgeUndecided {
+                why: Why::Exhausted,
+                ..
+            } => ErrorKind::Exhausted,
+            Self::Undecided { .. } | Self::EdgeUndecided { .. } => ErrorKind::Unsupported,
             Self::Mass(e) => e.kind(),
         }
     }
@@ -97,6 +113,7 @@ impl ContractError {
             Self::Broken(b) => b.name(),
             Self::Undecided { .. } => "region_undecided",
             Self::Mass(e) => e.name(),
+            Self::EdgeUndecided { .. } => "edge_order_undecided",
         }
     }
 }
@@ -156,6 +173,12 @@ impl fmt::Display for ContractError {
                 )
             }
             Self::Mass(e) => e.fmt(f),
+            Self::EdgeUndecided { edge, why } => {
+                write!(
+                    f,
+                    "{edge}: its radial order along the edge is undecided ({why:?})"
+                )
+            }
         }
     }
 }
@@ -164,7 +187,7 @@ impl std::error::Error for ContractError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Mass(e) => Some(e),
-            Self::Broken(_) | Self::Undecided { .. } => None,
+            Self::Broken(_) | Self::Undecided { .. } | Self::EdgeUndecided { .. } => None,
         }
     }
 }

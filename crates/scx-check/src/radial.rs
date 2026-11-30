@@ -1,0 +1,586 @@
+// Written for solidcorex. Apache-2.0.
+//! Radial order along the whole edge (research 74 §3.3, task `CF2c`).
+//!
+//! `Draft::finish` reads the order of an edge's fins at one parameter (the middle, then a
+//! quarter either side while undecided), and the pin reads it at `0.456` of every edge
+//! (74 §3.4). Both pass a body whose faces leave an edge in the right order at the middle
+//! and swap past each other further along. This pass certifies the order over the whole
+//! interval.
+//!
+//! **The leaving directions.** At a parameter `s` each fin's face leaves the edge in
+//! `p = sense (N x T)`, with `N = S_u x S_v` the face's normal at its use's pcurve and `T`
+//! the curve's derivative. Consecutive fins in the edge's order (every pair round the edge
+//! when it has three or more fins, the one pair when it has two) part by the angle `theta`
+//! from `p_a` to `p_b` counter-clockwise about `T`, with `S = (p_a x p_b) . T` its sine and
+//! `C = p_a . p_b` its cosine, each times `|p_a| |p_b| |T|`.
+//!
+//! **The certificate.** Over a piece `[a, b]` of the interval the pass encloses `T`
+//! ([`Curve::enclose_jet_over`]), each use's uv ([`Curve2::enclose_over`]) and the normal
+//! over that box ([`Surface::normal_over`]), and so `S` and `C`. A pair keeps its order over
+//! the piece when its angle stays out of `[-w, w]` (mod a turn), `w` the pair's spread:
+//! `C < 0` (the angle is past a quarter turn either way), or `S > m`, or `S < -m`, with
+//! `m = w |p_a| |p_b| |T|` (`sin w <= w`). A piece that does not pass is halved. With every
+//! pair's angle continuous and never crossing zero, the gaps keep the sum they have at the
+//! middle, so the fins turn once about the edge everywhere and each sector keeps its side.
+//!
+//! **The spread** `w` of a pair is the sum of its fins': `2 k rho + TIED / 2`, with `k`
+//! the surface's largest curvature at the middle and `rho` the edge's reach (a lift within
+//! `rho` of the edge turns its normal by about `k rho`; finish's radial check spreads by
+//! `k rho` and rounding). The curvature is read at the middle, as finish reads it: a
+//! surface whose curvature grows along the edge is bounded there only.
+//!
+//! **A swap is proved, not guessed.** A failing piece over which `C > 0` (the angle within
+//! a quarter turn of zero) and whose ends have `S` past `m` with opposite signs has the
+//! pair's angle cross zero inside it: the faces pass through each other there. The bracket
+//! is then narrowed by halving between the two signs.
+//!
+//! **Excused and undecided.** A piece at an end of the interval that cannot be halved
+//! further, where some fin's normal box at the end holds the zero vector (a cone's apex, a
+//! sphere's pole: the surface is degenerate there and the order is the limit's), is
+//! excused. Any other piece that cannot be halved is [`Why::Precision`]; a share of the
+//! budget or [`MAX_PIECES`] spent is [`Why::Exhausted`]; a use without a pcurve, a curve
+//! with no tangent at the middle or a normal that cannot be enclosed is [`Why::Enclosure`].
+//! Two fins whose faces leave in one direction at the middle (within their spread) are
+//! [`Why::Tangent`] when the edge has three or more fins; a two-fin edge folded that way is
+//! the contact classifier's (`CF3`, [`Undecided::FacesTangent`]), not this pass's.
+
+use core::cell::OnceCell;
+use core::f64::consts::TAU;
+
+use scx_brep::{Brep, Edge, EdgeShape, Fin, UseGeom};
+use scx_curve::{Curve, Curve2};
+use scx_num::budget::{Budget, Stop};
+use scx_num::extent2d::Extent2d;
+use scx_num::fmath;
+use scx_num::interval::Ivl;
+use scx_num::vector3d::Vec3;
+use scx_nurbs::Approach;
+use scx_surface::Surface;
+
+use crate::TIED;
+use crate::error::CheckError;
+use crate::findings::{Finding, Undecided, Why};
+use crate::gaps::Found;
+
+/// The most pieces one edge's certificate is cut into; past it the edge is
+/// [`Why::Exhausted`].
+pub(crate) const MAX_PIECES: usize = 4096;
+
+/// The narrowest piece, relative to the interval: past it a piece is not halved.
+const FLOOR: f64 = 1.0 / (1u64 << 40) as f64;
+
+/// How small, relative to the normal at the middle, a fin's normal over a piece may be
+/// and still count as degenerate there (a pole or apex the edge passes or stops beside).
+const SMALL: f64 = 1.0 / (1u64 << 16) as f64;
+
+/// The most halvings a proved swap's bracket is narrowed by.
+const NARROW: usize = 48;
+
+/// One fin's geometry along the edge.
+struct Leg<'a> {
+    fin: Fin,
+    surface: &'a Surface,
+    pc: &'a Curve2,
+    sense: Ivl,
+    /// The fin's spread (see the module doc).
+    spread: f64,
+    /// The lower bound of the normal's length at the middle, found when first asked.
+    middle: OnceCell<f64>,
+}
+
+/// An edge set up for the certificate: its curve, interval, fins and their middle angles.
+pub(crate) struct Edgewise<'a> {
+    curve: &'a Curve,
+    lo: f64,
+    hi: f64,
+    legs: Vec<Leg<'a>>,
+    /// The consecutive pairs, each with its angle at the middle and its spread.
+    pairs: Vec<Pair>,
+}
+
+/// Two consecutive fins and how they part at the middle.
+#[derive(Clone, Copy)]
+pub(crate) struct Pair {
+    a: usize,
+    b: usize,
+    /// The angle from `a`'s leaving direction to `b`'s at the middle, in `(-pi, pi]`.
+    pub(crate) theta: f64,
+    /// The pair's spread.
+    pub(crate) spread: f64,
+}
+
+impl Pair {
+    /// Whether the faces leave in one direction at the middle, within the spread.
+    pub(crate) fn tied(self) -> bool {
+        self.theta.abs() <= self.spread
+    }
+}
+
+/// What the certificate says of an edge.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Verdict {
+    /// Every pair asked keeps its order over the whole interval (excused ends aside).
+    Kept,
+    /// The pair's angle crosses zero inside `at`.
+    Swapped {
+        /// The pair's fins.
+        fins: [Fin; 2],
+        /// The bracket on the parameter.
+        at: Ivl,
+    },
+    /// Not decided over `at`.
+    Open {
+        /// The piece left.
+        at: Ivl,
+        /// Why.
+        why: Why,
+    },
+}
+
+impl<'a> Edgewise<'a> {
+    /// Sets up `edge` (a curve edge with at least two fins); `zone` is the body's
+    /// resolution. `None` when a use has no pcurve or the middle has no tangent or normal.
+    pub(crate) fn new(edge: Edge<'a>, zone: f64) -> Option<Self> {
+        let EdgeShape::Curve { curve, interval } = edge.shape() else {
+            return None;
+        };
+        let (lo, hi) = (interval.min(), interval.max());
+        let s = 0.5 * (lo + hi);
+        let tan = curve.tangent_dir(s, Approach::Above)?.as_vec();
+        let rho = edge
+            .accuracy()
+            .map_or(zone, |r| r.acc.length().mm().max(zone));
+        let mut legs = Vec::with_capacity(edge.fins().len());
+        let mut dirs = Vec::with_capacity(edge.fins().len());
+        for (fin, u) in edge.fins().zip(edge.uses()) {
+            let UseGeom::Pcurve { curve: pc, .. } = u.geom() else {
+                return None;
+            };
+            let surface = u.face().surface();
+            let uv = pc.point(s);
+            let n = surface.normal(uv, [Approach::Above; 2])?;
+            let sense = u.sense().sign();
+            let d = (n.as_vec().cross(tan) * sense).normalized()?.as_vec();
+            let k = surface
+                .normal_curvature(uv, [Approach::Above; 2], d)?
+                .largest;
+            dirs.push(d);
+            legs.push(Leg {
+                fin,
+                surface,
+                pc,
+                sense: Ivl::from(sense),
+                spread: 2.0 * k * rho + 0.5 * TIED,
+                middle: OnceCell::new(),
+            });
+        }
+        let n = legs.len();
+        let count = if n == 2 { 1 } else { n };
+        let mut pairs = Vec::with_capacity(count);
+        for a in 0..count {
+            let b = (a + 1) % n;
+            let (da, db) = (*dirs.get(a)?, *dirs.get(b)?);
+            pairs.push(Pair {
+                a,
+                b,
+                theta: fmath::atan2(da.cross(db).dot(tan), da.dot(db)),
+                spread: legs.get(a)?.spread + legs.get(b)?.spread,
+            });
+        }
+        Some(Self {
+            curve,
+            lo,
+            hi,
+            legs,
+            pairs,
+        })
+    }
+
+    /// The consecutive pairs with their middle angles.
+    pub(crate) fn pairs(&self) -> &[Pair] {
+        &self.pairs
+    }
+
+    /// The whole interval.
+    pub(crate) fn interval(&self) -> Ivl {
+        Ivl::new(self.lo, self.hi)
+    }
+
+    /// Whether the gaps at the middle, none tied, turn once about the edge (always so with
+    /// two fins, whose two gaps are one pair's).
+    pub(crate) fn turns_once(&self) -> bool {
+        if self.pairs.len() < 2 {
+            return true;
+        }
+        let turn: f64 = self
+            .pairs
+            .iter()
+            .map(|p| {
+                if p.theta > 0.0 {
+                    p.theta
+                } else {
+                    p.theta + TAU
+                }
+            })
+            .sum();
+        (0.5 * TAU..1.5 * TAU).contains(&turn)
+    }
+
+    /// The certificate over the whole interval for the pairs `ask` (indices into
+    /// [`Edgewise::pairs`]), one unit of `budget` per fin enclosure; pieces in order from
+    /// the start, so the answer is the same on every run.
+    pub(crate) fn certify(&self, ask: &[usize], budget: &mut Budget) -> Verdict {
+        if ask.is_empty() {
+            return Verdict::Kept;
+        }
+        let ask: Vec<usize> = ask.iter().copied().filter(|&k| !self.opposed(k)).collect();
+        if ask.is_empty() {
+            return Verdict::Kept;
+        }
+        let floor = (self.hi - self.lo) * FLOOR;
+        // Pieces still to prove, the last first: halves are pushed right then left.
+        let mut stack: Vec<(f64, f64, Vec<usize>)> = vec![(self.lo, self.hi, ask)];
+        let mut pieces = 0usize;
+        while let Some((a, b, todo)) = stack.pop() {
+            pieces += 1;
+            if pieces > MAX_PIECES {
+                return open(a, b, Why::Exhausted);
+            }
+            let at = match self.enclose(a, b, &todo, budget) {
+                Ok(at) => at,
+                Err(Miss::Budget) => return open(a, b, Why::Exhausted),
+                Err(Miss::Enclosure) => return open(a, b, Why::Enclosure),
+            };
+            let mut left = Vec::new();
+            for &k in &todo {
+                let Some(&p) = self.pairs.get(k) else {
+                    continue;
+                };
+                match at.test(p) {
+                    Test::Clear => {}
+                    Test::Near { cos_positive } => {
+                        if cos_positive && let Some(v) = self.swap(p, a, b, budget) {
+                            return v;
+                        }
+                        left.push(k);
+                    }
+                }
+            }
+            if left.is_empty() {
+                continue;
+            }
+            let mid = 0.5 * (a + b);
+            let halves = a < mid && mid < b && b - a > floor;
+            if self.excused(&at, &left, !halves) {
+                continue;
+            }
+            if halves {
+                stack.push((mid, b, left.clone()));
+                stack.push((a, mid, left));
+                continue;
+            }
+            return open(a, b, Why::Precision);
+        }
+        Verdict::Kept
+    }
+
+    /// `T` and each fin's leaving over `[a, b]` for the pairs `todo`.
+    fn enclose(&self, a: f64, b: f64, todo: &[usize], budget: &mut Budget) -> Result<Leaves, Miss> {
+        let mut need = vec![false; self.legs.len()];
+        for p in todo.iter().filter_map(|&k| self.pairs.get(k)) {
+            for i in [p.a, p.b] {
+                if let Some(x) = need.get_mut(i) {
+                    *x = true;
+                }
+            }
+        }
+        let used = need.iter().filter(|&&x| x).count() as u64;
+        budget.charge(used).map_err(|_| Miss::Budget)?;
+        let t = self.curve.enclose_jet_over(a, b).d[0];
+        let zero = Ivl::from(0.0);
+        let mut p = vec![Vec3::new(zero, zero, zero); self.legs.len()];
+        let mut normals = vec![None; self.legs.len()];
+        for (((leg, &want), slot), normal) in self
+            .legs
+            .iter()
+            .zip(&need)
+            .zip(p.iter_mut())
+            .zip(normals.iter_mut())
+        {
+            if !want {
+                continue;
+            }
+            let n = leg_normal(leg, a, b).ok_or(Miss::Enclosure)?;
+            *slot = n.cross(t) * leg.sense;
+            *normal = Some(n);
+        }
+        Ok(Leaves { t, p, normals })
+    }
+
+    /// Tries to prove `p`'s angle crosses zero inside `[a, b]` (over which `C > 0`): `S` past
+    /// its margin with opposite signs at the two ends; the bracket is narrowed by halving.
+    fn swap(&self, p: Pair, a: f64, b: f64, budget: &mut Budget) -> Option<Verdict> {
+        let sa = self.side(p, a, budget)?;
+        let sb = self.side(p, b, budget)?;
+        if sa == sb {
+            return None;
+        }
+        let (mut lo, mut hi) = (a, b);
+        for _ in 0..NARROW {
+            let mid = 0.5 * (lo + hi);
+            if !(lo < mid && mid < hi) {
+                break;
+            }
+            match self.side(p, mid, budget) {
+                Some(x) if x == sa => lo = mid,
+                Some(_) => hi = mid,
+                None => break,
+            }
+        }
+        let fins = [self.legs.get(p.a)?.fin, self.legs.get(p.b)?.fin];
+        Some(Verdict::Swapped {
+            fins,
+            at: Ivl::new(lo, hi),
+        })
+    }
+
+    /// The sign of `p`'s `S` at `s` where it is past the margin; `None` where it is not, a
+    /// normal cannot be enclosed or the budget runs out.
+    fn side(&self, p: Pair, s: f64, budget: &mut Budget) -> Option<bool> {
+        let k = self.pairs.iter().position(|q| q.a == p.a && q.b == p.b)?;
+        let at = self.enclose(s, s, &[k], budget).ok()?;
+        let (pa, pb) = (*at.p.get(p.a)?, *at.p.get(p.b)?);
+        let (sine, _, m) = at.parts(pa, pb, p.spread);
+        if sine.lo > m {
+            Some(true)
+        } else if sine.hi < -m {
+            Some(false)
+        } else {
+            None
+        }
+    }
+
+    /// Whether a piece whose test failed is excused: a fin of one of the pairs `left` has a
+    /// degenerate normal over the piece, its box no longer than [`SMALL`] of the normal at
+    /// the middle, or (only for a piece that cannot be halved, `floor`) holding zero. The
+    /// piece then lies within about [`SMALL`] of the edge's scale from a pole or apex of
+    /// that face's parameterization, where the normal orders nothing; the pieces either
+    /// side still carry the certificate. A wide piece's box may hold zero by
+    /// overestimation alone, so above the floor only the length counts.
+    fn excused(&self, at: &Leaves, left: &[usize], floor: bool) -> bool {
+        let mid = 0.5 * (self.lo + self.hi);
+        left.iter()
+            .filter_map(|&k| self.pairs.get(k))
+            .flat_map(|p| [p.a, p.b])
+            .any(|i| {
+                let (Some(leg), Some(Some(n))) = (self.legs.get(i), at.normals.get(i)) else {
+                    return false;
+                };
+                if floor && holds_zero(*n) {
+                    return true;
+                }
+                let m = *leg
+                    .middle
+                    .get_or_init(|| leg_normal(leg, mid, mid).map_or(0.0, length_lo));
+                length_hi(*n) <= SMALL * m
+            })
+    }
+
+    /// Whether pair `k` keeps its order along the whole edge in closed form: both fins lie
+    /// on one analytic surface that meets itself nowhere (a seam, or a face split along
+    /// the edge) and run opposite ways. Both uvs then name the same point up to a period,
+    /// so the normals agree and the leaving directions are exact opposites everywhere
+    /// (`C = -|p|^2`, angle pi), save where the normal vanishes (a pole or apex), which
+    /// orders nothing.
+    fn opposed(&self, k: usize) -> bool {
+        let Some(p) = self.pairs.get(k) else {
+            return false;
+        };
+        let (Some(a), Some(b)) = (self.legs.get(p.a), self.legs.get(p.b)) else {
+            return false;
+        };
+        let simple = match a.surface {
+            Surface::Plane(_) | Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_) => {
+                true
+            }
+            Surface::Torus(t) => t.minor().mm() <= t.major().mm(),
+            _ => false,
+        };
+        simple && a.surface == b.surface && a.sense.lo * b.sense.lo < 0.0
+    }
+}
+
+/// [`Verdict::Open`] over `[a, b]`.
+const fn open(a: f64, b: f64, why: Why) -> Verdict {
+    Verdict::Open {
+        at: Ivl::new(a, b),
+        why,
+    }
+}
+
+/// The normal box of `leg`'s face over its use's uv over `[a, b]`.
+fn leg_normal(leg: &Leg<'_>, a: f64, b: f64) -> Option<Vec3<Ivl>> {
+    let uv = leg.pc.enclose_over(a, b);
+    let bx = Extent2d::from_bounds(uv.x.lo, uv.y.lo, uv.x.hi, uv.y.hi)?;
+    leg.surface.normal_over(bx)
+}
+
+/// Whether every component's interval holds zero.
+fn holds_zero(n: Vec3<Ivl>) -> bool {
+    [n.x, n.y, n.z].iter().all(|c| c.lo <= 0.0 && 0.0 <= c.hi)
+}
+
+/// The lower bound of a vector's length.
+fn length_lo(v: Vec3<Ivl>) -> f64 {
+    let low = |c: Ivl| {
+        if c.lo > 0.0 {
+            c.lo
+        } else if c.hi < 0.0 {
+            -c.hi
+        } else {
+            0.0
+        }
+    };
+    let (x, y, z) = (low(v.x), low(v.y), low(v.z));
+    (x * x + y * y + z * z).sqrt()
+}
+
+/// The upper bound of a vector's length.
+fn length_hi(v: Vec3<Ivl>) -> f64 {
+    (v.x * v.x + v.y * v.y + v.z * v.z).sqrt().hi
+}
+
+/// Why a piece's leavings were not enclosed.
+enum Miss {
+    /// The budget ran out.
+    Budget,
+    /// A normal could not be enclosed.
+    Enclosure,
+}
+
+/// The tangent and each fin's leaving over a piece (zero for fins not asked).
+struct Leaves {
+    t: Vec3<Ivl>,
+    p: Vec<Vec3<Ivl>>,
+    /// Each enclosed fin's normal box over the piece.
+    normals: Vec<Option<Vec3<Ivl>>>,
+}
+
+/// How a pair stands over a piece.
+enum Test {
+    /// Its angle stays out of `[-w, w]`.
+    Clear,
+    /// Not shown; `cos_positive` when `C > 0` over the piece (the angle is within a quarter
+    /// turn of zero, so a sign change of `S` is a crossing of zero).
+    Near { cos_positive: bool },
+}
+
+impl Leaves {
+    /// `S`, `C` and the margin `m` of the leavings `pa`, `pb` with spread `w`.
+    fn parts(&self, pa: Vec3<Ivl>, pb: Vec3<Ivl>, w: f64) -> (Ivl, Ivl, f64) {
+        let sine = pa.cross(pb).dot(self.t);
+        let cosine = pa.dot(pb);
+        let m = (Ivl::from(w)
+            * Ivl::from(length_hi(pa))
+            * Ivl::from(length_hi(pb))
+            * Ivl::from(length_hi(self.t)))
+        .hi;
+        (sine, cosine, m)
+    }
+
+    fn test(&self, p: Pair) -> Test {
+        let (Some(&pa), Some(&pb)) = (self.p.get(p.a), self.p.get(p.b)) else {
+            return Test::Near {
+                cos_positive: false,
+            };
+        };
+        let (sine, cosine, m) = self.parts(pa, pb, p.spread);
+        if !(sine.is_finite() && cosine.is_finite() && m.is_finite()) {
+            return Test::Near {
+                cos_positive: false,
+            };
+        }
+        if cosine.hi < 0.0 || sine.lo > m || sine.hi < -m {
+            Test::Clear
+        } else {
+            Test::Near {
+                cos_positive: cosine.lo > 0.0,
+            }
+        }
+    }
+}
+
+/// The radial order of every curve edge of `body` with two fins or more, the edges sharing
+/// what is left of `budget` as the gaps do (74 R6).
+pub(crate) fn run(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Found, CheckError> {
+    let zone = body.resolution().zone().mm();
+    let mut out = Found {
+        list: Vec::new(),
+        undecided: Vec::new(),
+    };
+    let edges: Vec<Edge<'_>> = body
+        .edges()
+        .filter(|e| e.fins().len() >= 2 && matches!(e.shape(), EdgeShape::Curve { .. }))
+        .collect();
+    let n = edges.len();
+    for (i, edge) in edges.into_iter().enumerate() {
+        stop.check().map_err(|_| CheckError::Cancelled)?;
+        let share = budget.remaining() / (n - i) as u64;
+        let mut sub = Budget::new(share);
+        one(edge, zone, &mut sub, &mut out);
+        // A share is at most what is left, so this charge fits.
+        let _ = budget.charge(sub.used().min(share));
+    }
+    Ok(out)
+}
+
+/// One edge's order into `out`.
+fn one(edge: Edge<'_>, zone: f64, budget: &mut Budget, out: &mut Found) {
+    let id = edge.id();
+    let Some(w) = Edgewise::new(edge, zone) else {
+        let at = match edge.shape() {
+            EdgeShape::Curve { interval, .. } => Ivl::new(interval.min(), interval.max()),
+            EdgeShape::Collapsed => Ivl::from(0.0),
+        };
+        out.undecided.push(Undecided::RadialOrder {
+            edge: id,
+            at,
+            why: Why::Enclosure,
+        });
+        return;
+    };
+    let two = w.pairs().len() == 1;
+    if w.pairs().iter().any(|p| p.tied()) {
+        // A two-fin fold is the contact classifier's; a tie among more fins is not decided.
+        if !two {
+            out.undecided.push(Undecided::RadialOrder {
+                edge: id,
+                at: w.interval(),
+                why: Why::Tangent,
+            });
+        }
+        return;
+    }
+    if !w.turns_once() {
+        let s = 0.5 * (w.lo + w.hi);
+        out.list.push(Finding::RadialOrder {
+            edge: id,
+            fins: None,
+            at: Ivl::from(s),
+        });
+        return;
+    }
+    let ask: Vec<usize> = (0..w.pairs().len()).collect();
+    match w.certify(&ask, budget) {
+        Verdict::Kept => {}
+        Verdict::Swapped { fins, at } => out.list.push(Finding::RadialOrder {
+            edge: id,
+            fins: Some(fins),
+            at,
+        }),
+        Verdict::Open { at, why } => {
+            out.undecided
+                .push(Undecided::RadialOrder { edge: id, at, why });
+        }
+    }
+}

@@ -17,7 +17,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
 use scx_surface::{Plane, Surface, SurfaceKind};
 
-use crate::cdt::{Fault, triangulate};
+use crate::cdt::{CdtError, triangulate};
 use crate::curved::{Lines, Points, Rules, curved_face};
 use crate::error::{TessDefect, TessError, TessRefusal, TessUnsupported};
 use crate::mesh::Mesh;
@@ -195,10 +195,16 @@ fn plane_face(
     }
 
     let tris = triangulate(&s.uv, &s.segments, budget).map_err(|f| match f {
-        Fault::Duplicate => defect(TessDefect::Duplicate { face: id }),
-        Fault::Crossing => defect(TessDefect::Crossing { face: id }),
-        Fault::Lost | Fault::Parity => defect(TessDefect::Triangulation { face: id }),
-        Fault::Exhausted(e) => e.into(),
+        CdtError::Duplicate { .. } => defect(TessDefect::Duplicate { face: id }),
+        CdtError::Crossing => defect(TessDefect::Crossing { face: id }),
+        // The mesher's own points and segments are finite and in range: as before the
+        // entry was public, any of these is the triangulation's fault.
+        CdtError::Lost
+        | CdtError::Parity
+        | CdtError::NotFinite { .. }
+        | CdtError::TooLarge { .. }
+        | CdtError::NoSuchPoint { .. } => defect(TessDefect::Triangulation { face: id }),
+        CdtError::Exhausted(e) => e.into(),
     })?;
 
     let solid = |side| face.shell(side).region().is_solid();
