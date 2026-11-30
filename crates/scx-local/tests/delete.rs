@@ -367,3 +367,110 @@ fn a_ring_groove_deleted_fuses_the_shaft_into_one_face() {
     let done = healed(&m.body, &groove, pi * 25.0 * 12.0);
     assert_eq!(done.body.faces().len(), 3);
 }
+
+/// A shaft of radius 5 and length 12 with a groove to radius 3 between z = 4 and 8, and its
+/// groove's three faces.
+fn grooved_shaft() -> (Brep, Vec<FaceId>) {
+    let p = |x: f64, y: f64| Point2::new(x, y);
+    let pts = [
+        p(0.0, 0.0),
+        p(5.0, 0.0),
+        p(5.0, 4.0),
+        p(3.0, 4.0),
+        p(3.0, 8.0),
+        p(5.0, 8.0),
+        p(5.0, 12.0),
+        p(0.0, 12.0),
+    ];
+    let segs = (0..pts.len())
+        .map(|i| Segment::line(pts[i], pts[(i + 1) % pts.len()]))
+        .collect();
+    let region = Region::new(segs, vec![], doc().resolution()).unwrap();
+    let up = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let m = scx_make::revolve(&region, &up, scx_make::Turn::Full, &doc()).unwrap();
+    let groove = faces_in(&m.body, ext([-5.0, -5.0, 4.0], [5.0, 5.0, 8.0]));
+    assert_eq!(groove.len(), 3);
+    (m.body, groove)
+}
+
+/// `body` with a ball of radius `r` about `at` as a second shell, its poles on the x axis,
+/// and the ball's face.
+fn with_ball(body: &Brep, at: [f64; 3], r: f64) -> (Brep, FaceId) {
+    let f = Frame::new(
+        Point3::new(at[0], at[1], at[2]),
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+    )
+    .unwrap();
+    let ball = scx_make::sphere(&f, mm(r), &doc()).unwrap().body;
+    let b = combine(body, &ball, BooleanOp::Union);
+    let at = Point3::new(at[0], at[1], at[2]);
+    let face = b
+        .faces()
+        .find(|f| {
+            f.bounding_box().unwrap().is_contained_by(
+                &ext(
+                    [at.x - r, at.y - r, at.z - r],
+                    [at.x + r, at.y + r, at.z + r],
+                ),
+                1e-3,
+            )
+        })
+        .map(scx_brep::Face::id)
+        .unwrap();
+    (b, face)
+}
+
+fn refusal(b: &Brep, faces: &[FaceId]) -> DeleteRefusal {
+    match delete(b, faces).unwrap_err() {
+        LocalError::Refused(LocalRefusal::Delete(r)) => r,
+        e => panic!("expected a named refusal, got {e:?}"),
+    }
+}
+
+#[test]
+fn a_ball_touching_the_healing_cylinder_at_one_point_is_refused_by_name() {
+    // The ball (radius 0.5, pole on the x axis) reaches r = 5 at one point of the cylinder
+    // the groove would heal to: the healed body would pinch there, so no solid is built.
+    let (body, groove) = grooved_shaft();
+    let (b, ball) = with_ball(&body, [4.5, 0.0, 6.0], 0.5);
+    assert_eq!(
+        refusal(&b, &groove),
+        DeleteRefusal::PatchIntersectsFace { face: ball }
+    );
+}
+
+#[test]
+fn a_ball_through_the_healing_cylinder_is_refused_by_name() {
+    let (body, groove) = grooved_shaft();
+    let (b, ball) = with_ball(&body, [5.0, 0.0, 6.0], 0.5);
+    assert_eq!(
+        refusal(&b, &groove),
+        DeleteRefusal::PatchIntersectsFace { face: ball }
+    );
+}
+
+#[test]
+fn a_ball_wholly_inside_the_missing_material_is_refused_as_swallowed() {
+    let (body, groove) = grooved_shaft();
+    let (b, ball) = with_ball(&body, [4.0, 0.0, 6.0], 0.5);
+    assert_eq!(
+        refusal(&b, &groove),
+        DeleteRefusal::PatchEnclosesFace { face: ball }
+    );
+}
+
+#[test]
+fn a_ball_clear_of_the_healing_cylinder_does_not_stop_the_heal() {
+    // Beyond the shaft's end: not near the patch.
+    let (body, groove) = grooved_shaft();
+    let (b, _) = with_ball(&body, [4.0, 0.0, 20.0], 0.5);
+    let pi = core::f64::consts::PI;
+    let done = delete(&b, &groove).unwrap();
+    close(vol(&done.body), pi * 25.0 * 12.0 + 4.0 / 3.0 * pi * 0.125);
+}

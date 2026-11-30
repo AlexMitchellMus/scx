@@ -34,6 +34,7 @@ mod t_blend_replay;
 mod t_bodies;
 mod t_booleans;
 mod t_btree;
+mod t_cadir_replay;
 mod t_cell_grid;
 mod t_curve;
 mod t_curve_query;
