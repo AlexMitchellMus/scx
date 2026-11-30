@@ -139,6 +139,10 @@ pub enum Quantity {
     MinorClearance,
     /// The distance between the axes of a pair of gears: above 0 (open).
     CentreDistance,
+    /// The length of a round face along its axis: above 0.
+    FaceLength,
+    /// A coordinate of a point or a position along an axis.
+    Coordinate,
 }
 
 /// Which member of a pair of gears a refusal concerns.
@@ -262,6 +266,8 @@ pub enum TeethRefusal {
     },
     /// An internal pair's tips meet as the pinion's tooth leaves the wheel's space.
     TrochoidInterference,
+    /// An axis has no direction: it is the zero vector, or a coordinate is not finite.
+    NoAxis,
 }
 
 impl fmt::Display for Quantity {
@@ -297,6 +303,8 @@ impl fmt::Display for Quantity {
             Self::MajorClearance => "major clearance",
             Self::MinorClearance => "minor clearance",
             Self::CentreDistance => "centre distance",
+            Self::FaceLength => "face length",
+            Self::Coordinate => "coordinate",
         })
     }
 }
@@ -379,6 +387,7 @@ impl fmt::Display for TeethRefusal {
             Self::TrochoidInterference => {
                 f.write_str("the tips meet as the pinion's tooth leaves the internal gear")
             }
+            Self::NoAxis => f.write_str("the axis has no direction"),
         }
     }
 }

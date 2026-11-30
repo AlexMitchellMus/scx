@@ -46,8 +46,10 @@ fn unit_cube() -> Model {
         tolerance: Some(1e-6),
         bodies: vec![Body {
             id: "b".into(),
+            name: None,
             kind: BodyKind::Solid,
             regions: vec!["r".into()],
+            placement: None,
         }],
         regions: vec![Region {
             id: "r".into(),

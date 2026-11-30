@@ -614,5 +614,9 @@ fn unbend_flat_circle(
     done(image, over, CurveParam::Same)
 }
 
+mod helix;
+
+pub use helix::HelixImage;
+
 #[cfg(test)]
 mod tests;

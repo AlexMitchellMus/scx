@@ -2553,3 +2553,301 @@ The owner's SK-arch ruling (04, 11-30) keeps interactive speed-ups open without 
    - Removing or changing a constraint is not an operation yet. When one arrives, it must keep the ids (tombstones, not renumbering) for this point to keep holding.
 
 No point fails. The open item is the one 04 names: SK5, which re-solves only the edited part with work counts per drag step.
+
+## 36. TE8 as built (11-30)
+
+TE8 ports `seat.rs` and the planning half of `shaft_spline.rs` into `scx-teeth`. New modules `seat` and `shaft_spline` (both `pub`); `scx-bodyq` imports the one `SeatFrame`. Sources: the pin's two files and their tests, read for reference and lessons; ISO 4156-1 (30 degree fillet root basic rack; the proportions were read from a secondary table, RoyMech's reproduction of it, whose columns are garbled, and cross-checked against ANSI B92.1's diameters `(N+1)/P` and `(N-1.8)/P` for a fillet root external spline); no other kernel's code.
+
+### 36.1 API
+
+Seat (`scx_teeth::seat`).
+- `RoundFace::new(axis_point, axis, radius, start, end) -> Result<RoundFace, TeethError>` checks the numbers once: an axis with a direction (stored as a `UnitVec3`), a radius above 0, finite positions, `end` above `start`. Fields are private with getters. No later call has a size or a direction to refuse.
+- `SeatFrame { plane: Frame, inward: Inward, room, at }` and `Inward { Along, Against }` (with `sign`, `flipped`) are the types `scx-bodyq` had, moved here. `scx_bodyq::{SeatFrame, Inward}` are re-exports, so there is one type; `far_end` now uses `Inward::flipped`.
+- `seat_frame(&face, pick, start) -> Result<SeatFrame, TeethError>`; `angle_zero(UnitVec3) -> Result<(x, axis)>` (infallible by a stated proof: the axis is at least `1/sqrt 3` along the world axis it matched; the `Err` is unreachable for a unit axis); `start_candidates(&face, pick, Cutting::{Shaft, Bore}) -> Result<[Point3; 4]>` (the pin's `bool` and `Option`); `off_cylinder`, `nearer_start`, `moved_out`.
+- Measures: `axis_gap`, `chord_gap`, `centre_angle`, `copy_turn(from, to, Sense)`, `turned_sense(plane, min, max, from, to) -> Option<Sense>` (the pin's `turn_tells_sense` and `lies_turned_back` as one answer; `None` where the turn does not tell), `quarter_turn_in(Inward, Sense)`, `lies_inward -> Result<bool>`.
+- Not ported: `into_frame` (it is `scx-bodyq`'s `into_seat`, same map), `points_apart` (a `Point2` distance), and the `Transform`/`line_point_distance`/`Extent3d` wrappers (plain sums here).
+
+Plan (`scx_teeth::shaft_spline`).
+- `plan(&SplineNumbers, &mut Budget, &Stop) -> Result<SplinePlan, PlanError>`.
+- `SplineNumbers { form: SplineForm, teeth, length, make: SplineMake, master: SplineMaster, cutter_diameter, end_chamfer, entry_chamfer }`. `SplineForm::{Involute(InvoluteNumbers), Straight(StraightNumbers), Serration(SerrationNumbers)}` carries only its own numbers. `SplineMake::{Shaft, Hub { diameter }, Both { hub_diameter }}`, `SplineMaster::{None, ToothOut { angle }, WideTooth { angle }}`, `Chamfer { size, shape: ChamferShape::{Equal, Across(d), Angle(deg)} }`. Straight forms reuse `StraightFit` and `TipCorner`. Lengths are in the caller's unit; angles in degrees; angles of a result in radians.
+- Defaults, written once: `InvoluteRack::standard(module, teeth)` (with `STANDARD_*` constants), `HubFit::standard(side, tip)` (`STANDARD_HUB_ADDENDUM`), `Serration::DEFAULT_FLANK_ANGLE`. `InvoluteNumbers`' `None` means the standard's.
+- `SplinePlan { pair, made, master: Option<MasterPlaced>, tooth_pitch, tooth_at, hub_arc_on_shaft, end_chamfer, entry_chamfer, shaft_seam, hub_seam, spaced_teeth }`; `SplineMade` as the pin's, plus `module`, with `turning_play: Option<f64>` (involute only, radians).
+- `PlanError::{Refused(PlanRefusal), Teeth { change: Option<SplineQuantity>, cause: TeethError }}`, `.change()` and `.kind()`. `SplineQuantity` names the number to change; the pin's string tables are `match`es on the typed causes (`blame`).
+- Helpers: `module_for_major_radius(teeth: u32, addendum, shift, radius)`, `fit_to_shaft_within(&SplineNumbers, radius)`, `same_size`, `tool_margin`, `cutter_radius`. Also new in the teeth modules: `hub::spline_pair(&RackCut, &HubFit)` and `Pair::shaft_and_hub` (the pin's involute `spline_pair`; TE5 had left it).
+- New `TeethRefusal::NoAxis`; `Quantity::{FaceLength, Coordinate}`.
+
+### 36.2 Decisions
+
+1. **The standard is ISO 4156-1's 30 degree fillet root rack: addendum 0.5, dedendum 0.9, tip round 0.4. The pin's dedendum was 0.85, which no standard has.** For: the three values agree with the table and with ANSI B92.1's major and minor diameters (the test checks `2 ra = (z+1) m` and `2 rf = (z-1.8) m` from the built tooth); naming them once makes the next change one line. Against: a spline planned with an omitted dedendum is 0.05 m shallower in the root than the pin's (documents saved with the default move); the 0.9 and 0.4 were read from a secondary reproduction with an ambiguous column layout. Adversarial check: ANSI's fillet root minor diameter `(N-1.8)/P` is independent of that table and gives 0.9 too; but its fillet radius is not 0.4 in every edition, so 0.4 rests on ISO alone. Proposed ruling: accept; confirm the table against the ISO text when it is at hand; FE4 decides whether a saved record with an omitted dedendum keeps 0.85 by writing it in.
+2. **A tagged `SplineNumbers` in place of the flat record of options.** For: a number cannot be given without what it belongs to, so `HubDiameterWithoutHub`, `MasterAngleWithoutMaster`, `ChamferShapeWithout`, `ChamferBothShapes`, every `Required` but module and major diameter, and `NotANumber` for most numbers are gone by construction; the standard's defaults are not scattered. Against: FE4 converts its record (with options) into this shape, and a record number that does not apply to its kind is dropped in that conversion rather than ignored here. Alternative kept out: a flat struct with `Option`s and a private `resolve()`; it would keep the pin's refusals and need tests for each.
+3. **The count is charged to the budget before anything is built** (2 per tooth: the pair's bodies and the spaced-teeth list). Found by the hostile sweep: `u32::MAX` teeth asked for 3.3 TB (`Body::of_outline` expands every tooth). Against: an unlimited budget still allocates what it asks for; that is the caller's choice.
+4. **`MOST_MM`, the least length of 1e-3 and the "up to the next hundredth" rounding of the rim are gone.** A length is finite and above 0; a thin hub is told the exact diameter it must exceed (`NoRim { above }`).
+5. **The plan keeps the exact pair; the pin's `fit.rs` fits and `flank_tolerance` are TE6's views.** The straight kinds' turning play is not in the plan: it needs an aim, and `straight::turning_play` takes one. For: no literal tolerance enters the plan. Against: `SplineMade.turning_play` is `None` for them; FE4 asks `straight::turning_play` itself where it reports it.
+6. **Kept as named constants, to be judged by the owner (Open):** `SAME_SIZE_SHARE` (1e-3), `LEAST_SAME_SIZE` (1e-3), `TOOL_MARGIN_SHARE` (0.1), `LEAST_TOOL_MARGIN` (1e-3), `LEAST_RIM` (0.5), `TELLING_TURN` (1e-3). Each is a modelling choice of the caller's (what counts as the shaft's size, how far a tool overreaches, how thick a hub's rim is, when a turn tells its sense), not a geometric decision; the pin wrote them as literals.
+7. **`angle_zero` and `start_candidates` cannot fail; `RoundFace` is validated at construction.** The pin's `LEAST_LENGTH` of 1e-9 (a shorter axis had no direction) is gone: a direction exists or it does not.
+
+### 36.3 Tests (`tests/seat.rs` 8, `tests/shaft_spline.rs` 12)
+
+Truths, not pin output:
+- Seat: the origin lies on the face's axis at the end the start (or pick) is nearer, within `1e-13` of the scale, for 300 askew faces with and without a start; the plane is square to the axis; the face runs on from the free end for its whole length the way `inward` says (the far end of the face is reached); the pick lands on the cylinder at its own height; closed-form start candidates at `1/2, 3/4, 9/10` of the radius (shaft) and `3/2, 5/4, 11/10` (bore); `angle_zero` is a unit vector square to the turned axis on the positive side of the matched world axis (2,000 random axes); `centre_angle` of a box about angle `a` is `a`; refusals are typed (zero, NaN, infinite axis; radius, length, coordinates); hostile magnitudes never panic.
+- Plan: the standard's defaults equal ISO 4156-1's values, written out in the test on their own, with ANSI's diameters from the built tooth; a given number replaces only its own default; the plan's module from a major radius inverts `module_for_major_radius` (4 cases: the module equals the inverse and the tips lie on the radius to `1e-12`); `same_size` fits; the reported diameters and gaps are the geometry's (tip gap equals the tip clearance, root radius `r - dedendum m`, turning play `side/(2r)`); a serration's sharp tip diameter equals the closed form `D_mean (cos q + sin q)`; the master spline's tooth, turn, opposite tooth, spaced teeth and seams follow from the count of teeth; chamfers (`tan 60 = sqrt 3`); the hub rim and cutter boundaries are exact; every refusal names its number; the budget and stop are the caller's; 300 random involute numbers give a plan or a refusal (over 50 accepted); hostile numbers never panic.
+- Ported by cause from the pin's `tests/seat.rs` (its 8 tests) and `hostile.rs`'s planner sweep. Not ported: the word lists of `hostile.rs` (not truths), `into_frame` tests (that map is `scx-bodyq`'s `into_seat`, whose tests stand), `points_apart` (removed), and the refusals for numbers that cannot be given any more (decision 2). No test was removed or weakened; `scx-bodyq`'s 18 `round_face` tests pass unchanged.
+
+### 36.4 Work
+
+No existing path does more work: the additions to `rack.rs`, `hub.rs`, `pair.rs` and `straight.rs` are new functions or constants; `scx-bodyq`'s `SeatFrame` is the same struct moved (the only change in its code is `Inward::flipped` in `far_end`, the same branch). New code, throwaway timer (`#[ignore]` test, not committed), optimized dev profile, 200 plans each, unlimited budget:
+
+| case | per plan | budget units |
+|---|---|---|
+| involute, 20 teeth | 121 us | 74 (40 for the teeth, the rest the separation proof) |
+| involute, 20 teeth, master spline | 277 us | 74 |
+| straight-sided, 8 teeth | 29 us | 16 |
+
+Seat functions are a few dozen flops each (no timing taken).
+
+### 36.5 Open
+
+- The ISO 4156-1 table should be read from the standard itself; the flat root rack (0.5, 0.75, root radius 0.2) is a second preset FE4 may want (`InvoluteRack::standard` names only the fillet root).
+- The straight kinds' turning play is not in `SplineMade` (decision 5).
+- The six constants of decision 6.
+- Memory per tooth of `Body::of_outline` (about 780 bytes per tooth at `u32::MAX`) is charged by count here; a body that stores the tooth once and the count would remove the proportionality.
+- FE4 maps its record onto `SplineNumbers`; `PlanError::change()` is the number it highlights.
+
+## 37. TE7 as built (11-30)
+
+TE7 amends `docs/01-architecture.md`'s crate table; no code. Each number was checked against the tree at 819e2333.
+- `scx-teeth`: description now "spline (and later gear) tooth outlines, their planning and seats", with the `InvoluteRack::standard` numbers named (§36: ISO 4156-1 30 degree fillet root, addendum 0.5, dedendum 0.9, tip round 0.4, no shift, no thinning). Line count 7,512 (`wc -l crates/scx-teeth/src/*.rs`; tests not counted, as for the other rows); the plan's "about 7,200" was written before TE8's `seat` and `shaft_spline` landed. `round_face` is not in the crate (it is `scx-bodyq`'s). Dependencies column: planar, algo, num, nurbs (the Cargo.toml's four; the row said planar only).
+- `scx-planar`: the row's instruction was to drop `curve`, but `crates/scx-planar/Cargo.toml` depends on `scx-algo`, `scx-curve` and `scx-num`, and `ellipse_arc.rs` (DX6) uses `scx_curve::Ellipse2`. The row now reads "curve, algo, num" (it had only `curve`): the plan's claim that `curve` is not a dependency is out of date. Its line count (14,915) is the pin's figure and was left alone; the crate's source is 13,949 lines.
+- No ruling is involved.
+
+## 38. TE6 as built (11-30)
+
+Branch `te6` (seed `ae7ba642`). `scx-teeth` gains the views of an exact outline: `points` (certified chords), `nurbs` (FT3 spans with their bounds), and `section` (profile segments for the tools). New files `chords.rs`, `spline.rs`, `section.rs`, `view.rs` and `tests/views.rs`; `lib.rs` gains four `mod` lines and three `pub use` lines. No existing function changed, so no existing path gained work.
+
+### 38.1 What exists
+
+- **`Piece::sampled(aim, budget, stop) -> Chain`** and **`Outline::points(aim, ..) -> Sampled`** (`outline::sampled` kept as this view). A `Chain` is points plus a `bound`: every point of every chord is within `bound <= aim` of the exact piece.
+  - A line is its two ends.
+  - An arc is `n` chords, each at most a quarter turn, with `n` the least count such that `r (w/2n)^2 / 2` (an upper bound of the sagitta `r (1 - cos(w/2n))`) plus a rounding margin (`16 eps` of the coordinate scale plus the two ends' radius difference) is within the aim. `n` is charged on the budget before any point is made.
+  - A curve is halved in its parameter (an explicit stack, left to right, also cut at its `breaks`). An interval is accepted when `h^2/8 sup |C''|` (the second derivative from `Jet2` over the interval) plus the worse vertex's distance from its interval enclosure is within the aim. The vertices are `f64` points of the curve, so neighbouring pieces share ends.
+  - The outline's chain joins the pieces, drops each tooth's last point (it is the next tooth's first to within `Outline::gap`, which the bound counts), and turns tooth `k` by the exact `Outline::turn(k)`; the rotation adds `16 eps` of the largest radius to the bound.
+- **`Piece::nurbs(within, degree, ..) -> Option<Fitted<2>>`**: FT3's `fit_within` on the piece as the outline runs it. A private `Run` adapter is a `CurveFn<2>`: `Lower` is the curve mirrored (same parameter), `Upper` is the curve at `-t`. So every span's `SpanBound` is the same-parameter distance from the exact piece, and no mirroring or reversing of a fitted spline is needed. `None` for a segment. `Piece::Spline` is gone (it was removed in TE3); this is its view.
+- **`Piece::draw(within, ..) -> Drawn`**: a segment as itself (bound 0), a curve as the cubic spans of its degree-3 fit (every interior knot raised to multiplicity 3, controls cut in fours), each a `Segment::Cubic`. A span whose legs are not in one open half-plane (the condition `Segment::Cubic` states) or has a zero leg is `ViewError::SpanTurns`; a fit that ends short of the aim is `NotWithin { ended, bound }`. `Drawn` has `segments`, `bound`, `joints` (where two spans of one curve meet), `reversed`, `from_segments`.
+- **`section`**: `outline_loop(&Outline, turn, within, ..) -> OutlineLoop` (segments, joints, `LoopPiece { kind, top, middle, corner, first, segments }`, and a `bound`); `cutter_section(floor, root, cutter_radius, out_to)`; `space_region(floor, out_to)`; `chamfer_section(&EndChamfer, margin, outside)`; `chamfer_plane(&Frame, Sense, seam) -> Result<Frame, FrameError>`; `tooth_at -> Option<u32>`; `MOST_SPACE`. `floor` is `&[Drawn]`, from the corner of the tooth after the space down round to the corner before it.
+- **`ViewError`** and **`SectionRefusal`** (`view.rs`), `ChamferRefusal` (`section.rs`): every cause named; budget and stop pass through.
+
+### 38.2 Decisions (proposed coordinator rulings)
+
+1. **Chords by our own jets search, not FT3 at degree 1.** For: a degree-1 least-squares fit has vertices off the curve, so neighbouring pieces would not share ends; the search gives points on the curve with the proof `h^2/8 sup |C''|`; no LSQ solve. Against: a second certificate to keep. Adversarial: is the vertex enclosure term needed? Yes: a chord of rounded vertices is within the vertices' error of the true chord, and `Ivl` gives it. Measured against the pin (38.4): at a fine aim ours takes up to about 1.4 times the pin's points, because `sup |C''|` over an interval is an enclosure, not the true supremum; at coarse aims ours takes fewer. Kept: the bound is proved, and the count is a property of the aim, not of a sample.
+2. **A `Run` adapter instead of mirroring and reversing fitted splines.** For: the bound is against the piece as run, by construction; `Ivl` and `Jet2` pass through unchanged. Against: the two flanks of a tooth are fitted twice (the pin fitted one and mirrored it). Open 1.
+3. **Cubic spans from a degree-3 fit, not Bezier pieces of any degree.** For: `Segment` has lines, arcs and cubics, and the 79 §3 row says `scx-planar` segments; no degree lowering (`profile_pieces`) is needed. Against: a higher-degree fit would need fewer spans. `nurbs` takes any degree for callers that want it.
+4. **Floors are `&[Drawn]` and the corners are the floor's ends.** For: the pin passed `after`, `before` and a floor that could disagree; one source of truth. Against: a caller builds the floor from loop segments (`Drawn::from_segments`).
+5. **A space too wide for a cutter is `SectionRefusal::TooWide`**, not `Ok(None)`; `tooth_at` is `None` for no teeth. For: a cause, not a flag. Against: a caller that always falls back to `space_region` writes one `match`.
+6. **`Role` is `Kind`** (line, arc, flank, fillet, hub flank), plus `LoopPiece::top` for an arc about the axis within `16 eps` of the largest such radius. For: the outline knows geometry; "tip" and "root" are the caller's words, and a hub's arcs swap them. Against: `shaft_spline` will map kinds to its roles itself.
+7. **No floors on short pieces.** The pin dropped lines under `1e-12 (1 + |p|)` and arcs under radius `1e-9` or sweep `1e-12`; here a piece is never dropped, and a zero-length one is the caller's to see.
+
+### 38.3 Tests (`tests/views.rs`, 16, all pass)
+
+- Chords: every piece of five outlines (shaft 20, undercut shaft 7, shifted shaft 10, sharp tool, hub 20) at three aims, 3,000 exact points per piece within the chain's `bound`, `bound <= aim`, first point is the piece's start; a finer aim never gives fewer points; an arc takes the chords its closed-form sagitta needs (quarter circle, four aims; vertices on the circle to `1e-13`; a clockwise half turn takes at least two chords).
+- Outline points: tooth `k` is tooth 0 turned by `turn(k)` vertex for vertex (bit equal), every exact point of every tooth within the bound of the closed chain, counter-clockwise.
+- Spline: for the same five outlines at degrees 2, 3 and 5, `Ended::Within`, bound at most the aim, the fit starts and ends on the piece's ends, and every span's bound holds against the exact piece at 401 parameters inside it (dense). A looser aim never needs more spans.
+- Draw: pieces are joined cubics sharing ends bit for bit, every exact point is within the bound of the dense chain of the cubics, `reversed().reversed()` is the piece.
+- Sections: `tooth_at` closed forms; the loop is closed within its bound, counter-clockwise, the turned loop is the rotated one with the same area, tops are at `2 pi k / z`, a shaft of 20 has 40 flanks; the disc of radius `out_to` equals the outline's area plus `z` space regions plus `z` top rings (to `2e-6`), on four shafts; the cutter section's middle is `pi/z`, its corners are mirrors, its walls reach `out_to` on the middle line, its axis is square to it; refusals by cause (too wide at 170.5 degrees but fine at 169, no width, circle inside, not finite, empty floor), and a region's area against sector minus triangle; the chamfer section against its closed form (triangle of area 1, 4 with margin, the bore, the step), five refusals; the chamfer plane's axes.
+- Determinism: every view twice is equal, budget use included.
+
+**Pin tests not ported (removed on purpose).** `teeth/tests/fit.rs` has 20 tests; the representation they assert (a fitted `Piece::Spline` in the outline, the pin's own B-spline evaluator, solver and certificate) is gone, so:
+- `fitted_splines_stay_within_the_tolerance_of_the_true_curve_and_keep_its_joins` (bound against the true curve: now the span-bound test; joins kept smooth: Open 2), `an_external_fitted_tooth_is_what_the_rack_leaves` and `the_claim_holds_against_dense_points` (same bound, now against the exact piece), `the_certificate_bounds_every_spline_on_its_parameters_and_refuses_the_others` (FT3's own tests), `a_coarser_tolerance_never_fails_where_a_finer_one_succeeds` (now `a_looser_aim_never_needs_more_spans`), `the_degree_is_a_parameter_and_every_spline_is_its_bezier_segments` (degrees 2, 3, 5), `the_bezier_segments_of_a_turned_flank_share_their_ends_bit_for_bit` (`drawn_pieces_are_joined_cubics`), `the_fit_is_the_same_on_every_run` (determinism test) are replaced by the tests named.
+- Removed with the pin's machinery, none proving something the exact outline lacks: `the_least_squares_solver_solves_and_refuses_what_cannot_be_solved` (FT2's tests), `a_failed_solve_refuses_and_nothing_is_solved_again` (the `FAILED_SOLVES` work counter), `the_proved_fit_is_never_looser_than_the_old_one` (against the pin's earlier fit), `profile_pieces_lower_a_high_degree_within_the_tolerance` and `profile_pieces_refuse_what_they_cannot_hold_in_typed_words` (no degree lowering), `a_fitted_shaft_and_hub_keep_their_gap_within_twice_the_tolerance` (gaps are measured on exact pieces, TE5).
+- Not ported, Open 2: `the_source_decides_which_joins_are_smooth`, `smooth_joins_stay_smooth_whether_or_not_a_piece_is_a_mirror_image`, `the_two_flanks_of_a_tooth_are_mirror_images`; `what_cannot_be_fitted_is_refused` and `hostile_numbers_never_panic` and `a_sweep_of_plausible_teeth_gives_sound_splines_or_a_refusal` are covered in part by the refusal and five-outline cases above, not by a proptest sweep.
+- `teeth/tests/section.rs` has 9: `an_angle_belongs_to_the_tooth_whose_top_is_nearest`, `an_outline_is_one_loop_with_its_pieces_in_order`, `a_cutter_section_follows_the_space_and_keeps_its_arcs`, `a_space_too_wide_for_one_cutter_ends_square`, `an_involute_space_region_closes`, `a_chamfer_section_takes_off_the_corner` and `a_chamfer_plane_runs_through_the_axis` are ported as truths above; `a_spline_of_a_high_degree_becomes_pieces_a_profile_holds` is removed (no degree lowering); `an_outline_that_is_no_profile_is_refused_as_data` cannot be built (an `Outline` holds only pieces it can draw; `NotDrawable` is for a future segment kind).
+
+### 38.4 Measured
+
+Throwaway timers on the second build machine (release), the pin's `External::outline(tol/50)` then `fit::fit(tol, degree 3)` against our `Piece::nurbs(tol, 3)`, one tooth, spans per curve piece in tooth order (fillet, flank, flank, fillet), bound reached by ours in brackets; the pin's own fit time includes its source outline.
+
+| shaft, tol | pin spans | ours (bound) | pin fit | ours | budget units |
+|---|---|---|---|---|---|
+| 20 teeth m2, 1e-2 | 1 3 3 1 | 2 1 1 2 (9.7e-3) | 1.9 ms | 0.6 ms | 286 |
+| 20 m2, 1e-3 | 3 5 5 3 | 4 2 2 4 (9.0e-4) | 8.8 ms | 4.9 ms | 958 |
+| 20 m2, 1e-4 | 5 6 6 5 | 9 4 4 9 (8.9e-5) | 39 ms | 10 ms | 3,692 |
+| 7 m3 undercut, 1e-4 | 8 5 5 8 | 7 4 4 7 (9.9e-5) | 35 ms | 5.8 ms | 2,896 |
+| spline 20 m1.5 30 deg, 1e-4 | 3 4 4 3 | 6 1 1 6 (9.8e-5) | 8.9 ms | 2.8 ms | 1,478 |
+| 120 m0.5, 1e-4 | 3 4 4 3 | 6 1 1 6 (9.7e-5) | 5.2 ms | 2.4 ms | 1,310 |
+
+Flanks take fewer spans (a flank is nearly a quarter-wave of one involute), fillets up to twice as many: the pin's fit holds the end directions to the neighbours (so fits the fillet's smooth join with fewer controls), ours holds only the ends. The pin's bound is against its own polyline plus the source share of the aim; ours is against the exact piece, so the aims are not the same aim (ours is the stricter statement). Total time is 2 to 6 times lower.
+
+Points on the whole outline (`Outline::points` against the pin's `outline(tol).points().len()`), points and budget units for ours: shaft 20 m2 at 1e-2: 1,200 (1,432 units) against 820; at 1e-3: 2,600 against 2,200; at 1e-4: 8,980 against 6,580; 120 teeth m0.5 at 1e-2: 3,240 against 4,080; at 1e-4: 18,600 against 12,720. Time: 0.06 to 1.3 ms against 0.15 to 1.2 ms. So the counts are within a factor of 1.45 either way; the pin's chords are not an interval proof.
+
+Work added on existing paths: none (new methods and modules only). A chain's work is its budget units (one per interval tested, two per vertex, `n` per arc), counted before any allocation for an arc.
+
+### 38.5 Sources
+
+Hoschek and Lasser (distance of a curve from its chord, `h^2/8 sup |C''|`); Piegl and Tiller (Bezier extraction by knot insertion to multiplicity `p`, A5.1); the `Jet2` chord bound already in `scx-num` (SU6, FT3); the pin's `outline.rs`, `section.rs` and `fit.rs` for reference and lessons (the tooth template turned per tooth, the middle-line construction of the cutter section, the chamfer's closed form). No other kernel's code was read.
+
+### 38.6 Open
+
+1. **Fit one flank and mirror it**, halving the fit work (the `Run` adapter fits the lower and the upper flank separately; their spans are symmetric but not bit mirrors).
+2. **G1 at joins.** The pin held a fit's end directions to the neighbour where the source ran smoothly (fillet into flank). `FitAim::start` and `end` can take the tangent of the neighbour (the curves' own derivatives are exact); until then the fits meet within the aim, not tangentially, and the fillet takes more spans than the pin's.
+3. **Not ported here:** `Outline::radii`, `space_section` (and `space_section_of`), `outline_crossings` and the crossing tree (`Ring`); `radii` and `space_section` read the outline's pieces and belong with the seat work (TE8) or `scx-features`; the crossing tree has no caller until the pin's `outline_crossings` tests are ported.
+4. A tighter chord bound (a second-order box in the normal direction of the chord) would cut the points at fine aims to about the pin's count; not done, the proof is the point.
+5. A sweep (proptest) of plausible teeth through all three views.
+
+## 39. SK3c as built (11-30)
+
+Least motion as an objective of the solve in `scx-sketch`: a private `motion` module, `Objective`, and `solve_for` / `solve_part_for`. The crate still depends on `scx-num` only. Rulings asked: the SK3c rows of §5 and §6, and §35.6's "least motion" Open item.
+
+### 39.1 What exists
+
+- **`Objective::{Feasible, LeastMotion}`** (default `Feasible`). `solve`, `solve_with` and `solve_part` are `Feasible`, bit for bit as before. `solve_for(system, start, resolution, prepare, objective, budget, stop)` and `solve_part_for` take the objective.
+- **`Solved::motion: Vec<Refinement>`**, in part order and empty for `Feasible`. `Refinement { first, vars, rows, iterations, trials, moved, end: MotionEnd::{Converged, Stalled, TooLarge} }` reports what each part's refinement cost and ended as. `moved` is `|x - x0|` over the part's free variables.
+- **What least motion means.** Among the solutions of a part, the one nearest the start `x0`, with every free variable weighted 1 (every variable is a length):
+
+  ```text
+  minimise ½|x - x0|²   subject to   c(x) = 0
+  ```
+
+  Fixed variables are constants. The first-order condition is `x - x0 = -Jᵀλ`: the displacement is a combination of the constraints' gradients.
+- **The method** (`LeastMotion` runs it after the normal solve, per part, on the part's whole problem):
+  1. The normal solve (construction, elimination, LM) gives a solution within the zone. A part left outside the zone is not refined; the verdict reports it as before.
+  2. Every free variable of the part becomes an unknown again. What construction and elimination bound or merged is released, and fixed variables stay constants. This is what the pin's "`pinned` elimination" feeds: exact elimination is SK3b's, and refinement is the numerical step that follows it.
+  3. Each step linearises at `x`, with SK1's exact `Grad` rows, and factors `JJᵀ` (the constraints' Gram matrix) once by a pivoted Cholesky that drops dependent rows. It then takes two moves:
+     - the **normal step** `-J⁺c`, the shortest move that satisfies the linearised constraints;
+     - the **tangent step** `-(I - J⁺J)(x - x0)`, the move along the linearised constraints that shortens the distance to `x0` most. Its length is the reduced gradient's.
+  4. The tangent step is scaled by `t = 1, ½, ¼, ...` (up to 30 halvings) until the trial keeps the residuals no larger than they were or half the step, and the reduced gradient shrinks. One budget unit is charged per linearisation.
+  5. The iteration ends when a whole step is below rounding (`Converged`), or when no `t` is accepted or a derivative does not exist (`Stalled`). The returned point is the last accepted iterate within the zone and no more than the zone farther from `x0` than the normal solve's own point.
+- **A fixed point of the iteration has `c = 0` and a zero reduced gradient**, so it satisfies the first-order condition exactly, whatever the constraints' curvature. The curvature changes only how fast it converges.
+- **A part with more than 1,000 rows** keeps the normal solve's solution, with `end: TooLarge` and zero trials. The Gram matrix is dense.
+- **Budget, Stop and parts.** Each part's refinement runs on its own budget of what was left after the LM components and is then charged in part order, as the LM components are. A halt in refinement leaves the part at its last accepted iterate within the zone, so `Exhausted.best` is always a solution. `solve_part_for` refines one part and the parts merge to the whole solve bit for bit (test).
+
+### 39.2 Decisions
+
+1. **Refinement after the feasible solve, not an objective inside LM.**
+   - For:
+     - LM's damping already prefers short steps, but it does not minimise them. On a nonlinear constraint it ends within the zone at a point that is not the nearest.
+     - SK3b's construction and elimination break least motion on purpose (a class takes the root's start, 35.2.3; a binding keeps its source's start). A refinement over the unreduced problem repairs all of them in one place and cannot be defeated by a future elimination.
+     - `Feasible` is untouched: no added work and no changed bits.
+     - It starts from a solution, so the start is in the basin and the verdict is already known.
+   - Against: two phases cost more than one. A part is linearised about 7 to 19 times on top of LM's 6 to 8 (39.4).
+   - Adversarial check: an objective term inside LM (a weak pull `ε|x - x0|²`) would be one phase, but it biases the solution off the constraints by `O(ε)` and needs `ε → 0` continuation to reach the zone. The exact conditions above do not.
+   - Proposed ruling: accept.
+2. **Tangent and normal steps with a reduced-gradient line search, not Newton on the Lagrangian and not an ℓ1-merit SQP.**
+   - For:
+     - It needs only first derivatives, which `Grad` gives exactly. No Hessian of a constraint is needed.
+     - Accuracy is set by the reduced gradient (tested to `1e-13` on a nearest-point-on-circle case), not by a function value.
+   - Against:
+     - The tangent step ignores curvature, so convergence is linear, at the ratio of the move to the radius of curvature, and a long move needs halvings. The nearest point on a circle of radius 2 from 5 away takes steps of `t = ½`.
+     - It finds a stationary point of the distance on the solution set, not necessarily the global nearest one (a local minimum, a saddle or a maximum all have a zero reduced gradient). The caller's start is in the right basin in practice, since the normal solve began there.
+   - Adversarial check:
+     - The first version used the full step and accepted by residual only. On `|x0 - A| = 5`, `R = 2` it overshot the tangent correction by `5/2` and diverged at rounding, ending `5e-13` off.
+     - An ℓ1 merit `½|e|² + w‖c‖₁` with an Armijo test (Nocedal and Wright §18.3) cannot see the last digits: the objective is quadratic at the optimum, so a position error of `1e-13` changes it by `1e-25`, below `ε` times the value. A step test in gradient space can.
+     - Newton on the KKT system would converge quadratically but needs `Σ λ_i ∇²c_i`, and `I + H` can be indefinite where the reduced Hessian is not.
+   - Proposed ruling: accept. A second-order step is Open (39.6).
+3. **A pivoted Cholesky of `JJᵀ` that drops dependent rows, not `JᵀJ` with a damping or a QR.**
+   - For: a consistent redundant constraint (three `Horizontal`s on one pair, tested) gives a zero pivot and its row is dropped without error. Damping `JJᵀ + μI` would bias the solution toward `x0` by `μ λ` and the iteration's fixed point would no longer be the optimum.
+   - Against: a dense `m × m` matrix (`m³/3` multiply-adds a step), hence the 1,000-row limit. A near-dependent row with a pivot just above the floor (`1e-12` of the largest diagonal) is kept and its multiplier is large.
+   - Adversarial check: CG on `JJᵀ λ = b` would handle rank deficiency and sparsity, but its accuracy follows the square of `J`'s condition number, which a lattice makes large. Sparse refinement is Open.
+   - Proposed ruling: accept.
+4. **Unit weights; no per-variable weights.**
+   - For: every variable is a length, so unit weights are the natural metric and `μI` in SK3a made the same choice. The pin's weights (`SLIDE_WEIGHT`, `MIRROR_AXIS_WEIGHT`) were replaced by exact elimination in SK3b, and least motion covers what they expressed: a free mirror axis moves only as far as the mirror needs, not by a stiffness constant.
+   - Against: a drag wants the dragged point to stay and the rest to give way (a weight), and a mirror axis wants more stiffness than its image.
+   - Adversarial check: weights are a diagonal `W` in `½(x - x0)ᵀW(x - x0)`, so the change is local to the Gram matrix `J W⁻¹ Jᵀ` and the step. It is not built because no caller has asked for one.
+   - Proposed ruling: accept; weights Open.
+5. **The returned point is the last accepted iterate within the zone, not the nearest to `x0` within the zone.**
+   - For: the nearest within the zone favours points just off the constraints, which are nearer. The first version did this and ended `6e-13` off.
+   - Against: an iterate that ends slightly farther than a worse one is kept.
+   - Adversarial check: a guard rejects an iterate more than the zone farther from `x0` than the normal solve's point.
+   - Proposed ruling: accept.
+6. **Refinement is charged to the budget, one unit per linearisation, and not before the LM components.**
+   - For: the unit is the dominant cost. The budget API is unchanged.
+   - Against: `Budget` counts linearisations, which cost `m³/3` and so are not one unit of time.
+   - Proposed ruling: accept.
+
+### 39.3 Tests
+
+`tests/motion.rs` (12). No pin comparison: the pin has no least-motion result to compare, and its outputs are not truths here.
+- **The row's truth, one point and one line.** A point held on the line `y = 3x/4` from `(3, 1)` goes to the foot `(2.4, 1.8)` within `1e-13`, under both preparations, converged, certified, `moved = 1`.
+- **A point and a circle.** `|P - A| = 5` to a distance of 2 goes to `A + 2(3, 4)/5` within `1e-13`, under both preparations.
+- **A distance between two free points.** Each takes half of the correction: `(1.2, 1.6)` and `(1.8, 2.4)`; `|x - x0| = √8`, and it is no more than the plain solve's.
+- **A midpoint of three free points.** `A, B += r/3` and `M -= 2r/3` for the residual `r`, within `1e-13`.
+- **A class.** Two free points held `Horizontal` go to the mean y (the plain `Construct` solve keeps the root's start, tested), within `1e-14`.
+- **Dependent rows.** Three identical `Horizontal`s give the class mean.
+- **Optimality on a nonlinear case.** A chain `|AB| = 5`, `|BC| = 3`, `A` fixed: `x - x0` lies in the span of the two constraint gradients within `1e-10`, and is no farther than the plain solve's.
+- **Rigid-motion invariance, the same bits twice, fixed points never moving.**
+- **Parts.** Two parts refined alone and merged equal the whole solve bit for bit.
+- **Budget and Stop.** The exact charge completes; one unit less is `Exhausted` with a best that meets its constraint; a set stop is `Cancelled`.
+- **A conflict** (distances 1, 1, 3) is still `Inconsistent`; refinement is not reached.
+- **A part of 1,001 rows** is `TooLarge`, with the normal solve's values.
+
+The existing 57 `scx-sketch` tests are unchanged and pass.
+
+### 39.4 Cost
+
+Throwaway timers on a 24-core build box, optimised test build, best of 5, never committed. Lattices as in 33.4 (offsets up to 0.8 on a spacing of 10, one point fixed); "flex" has no diagonals. `Construct` preparation. Linearisations are LM's trials against refinement's.
+
+| system | rows | LM trials | refinement linearisations | `Feasible` | `LeastMotion` | distance moved, plain → least |
+|---|---|---|---|---|---|---|
+| flex 3 × 3 | 12 | 6 | 14 | 0.016 ms | 0.064 ms | 2.6535 → 2.6446 |
+| flex 5 × 5 | 40 | 7 | 16 | 0.084 ms | 0.49 ms | 4.3264 → 4.3188 |
+| flex 8 × 8 | 112 | 7 | 19 | 0.38 ms | 7.5 ms | 6.7253 → 6.7221 |
+| rigid 3 × 3 | 20 | 6 | 8 | 0.019 ms | 0.069 ms | equal |
+| rigid 5 × 5 | 72 | 7 | 7 | 0.10 ms | 0.75 ms | equal |
+
+- **Added work on existing paths: none.** `Feasible` runs the code it ran before (one branch on `objective`, an empty `Vec`). The existing tests' values are unchanged.
+- **New work:** a flex part pays 7 to 19 extra linearisations, and the 112-row lattice about 20 times `Feasible` (the dense Gram factor, `m³/3` a step). A rigid system, whose solution set is isolated, is refined to the same point in 7 to 8 steps.
+- Least motion is shorter than the plain solve on every flexible case, and equal on rigid ones, as it must be (a rigid part has one local solution).
+
+### 39.5 Sources
+
+- Nocedal and Wright, "Numerical Optimization" (2nd ed.): ch. 12 (first-order conditions and the Lagrange multipliers), ch. 18 (sequential quadratic programming: the linearised-constraint step with `B = I`, and why a merit function cannot see an optimum's last digits), and ch. 10 (the LM background of §33).
+- Golub and Van Loan, "Matrix Computations": the pivoted Cholesky for semidefinite matrices.
+- Hoffmann, "Constraint-based computer-aided design" (2005), on solution selection ("closest to the sketch") among a constraint system's solutions.
+- The pin's `crates/sketch/src/solver.rs` module doc ("Small steps from the current positions are preferred") and its weights, as reference and lessons. Its mechanism (damping by per-variable weights inside LM) was not kept: it prefers short steps without minimising them.
+- No other kernel's code was read.
+
+### 39.6 Open
+
+- **Sparse refinement** for parts of more than 1,000 rows (the dense Gram matrix). A sparse `JJᵀ` or a primal sparse KKT solve would lift the limit.
+- **A second-order tangent step** (the Lagrangian's curvature by finite differences of `Grad` rows) for linear rather than geometric convergence on long moves.
+- **Per-variable weights** (a dragged point stays, a mirror axis resists), as a diagonal `W` (39.2.4).
+- **A global choice among local optima.** The refinement finds the nearest solution on the branch the normal solve chose; it does not compare branches.
+- **Drag use.** SK5 may pass the previous solution as `start` and the dragged target as a fixed variable; least motion then keeps the rest near the previous sketch. Not built here.
+
+## 40. SK3d as built (11-30)
+
+`scx_planar::{find_profiles, Profile, Profiles, ProfilesError}` (module `profiles.rs`): the closed regions a drawing's lines, arcs and circles bound, on `scx_planar::Region`, built on DX9's `join` and on the Boolean's arrangement. Nothing in `scx-sketch` is touched (SK3c is working there); the sketch calls this with its non-construction curves converted to `Segment`.
+
+### 40.1 What exists
+
+- `find_profiles(pieces: &[Segment], res, budget, stop) -> Result<Profiles, ProfilesError>`. `Profiles { profiles, joins }`; `Profile { region, outer_pieces, hole_pieces }` (the input pieces on the outer loop and on each hole, least first, where any part of a piece counts, as the pin's `outer_curves` and `hole_curves`). `joins` is DX9's report of every join made, with its gap. Profiles are ordered by least outer piece, then area.
+- `ProfilesError::{Join(JoinError), Arrangement(RegionBooleanError)}`: a non-finite piece, an undecided meet, the budget or stop, an ellipse arc or a cubic (`GeneralCurve`), or a clockwise loop that touches itself.
+- Steps: `join` (DX9) -> atoms and certified cuts (`boolean::cut`) -> pieces on one curve between the same two vertices grouped into one edge (`boolean::pieces`) -> bridges dropped -> each edge walked both ways with the Boolean's `trace` -> `boolean::regions` places each clockwise loop as a hole of the innermost counter-clockwise loop containing it, or drops it as the outside.
+- **Reuse, not a copy.** `boolean.rs`'s private `regions` (line 1110) is now `pub(crate)` and takes (a) the set of vertices where two pieces of one curve merge into one segment, which the Boolean computes as "one kept piece leaves" (`single_exits`) and profiles as "two leave", and (b) `Unplaced::{Refuse, Drop}`: the Boolean refuses a clockwise loop in no outer loop (`Undecided`), profiles drop it as the outside. `arrange`'s cut-and-group half became `pieces()`, called by `arrange` unchanged. `Built` also returns the faces on the outer loop and on each hole separately. Visibility of `Pair`, `Geo`, `Vtx`, `Sub`, `Kept`, `Ring`, `atoms`/`cut`/`trace`/`ring`/`merge_faces` raised to `pub(crate)`. No behaviour of `boolean` changed.
+- **DX9 was built** (§17) and is reused as is: `join` first, so ends within the resolution become exact joints and the report names each gap; the arrangement's own vertex clustering (the same resolution) then makes any remaining near miss one vertex.
+
+### 40.2 Decisions, for and against (proposed coordinator rulings)
+
+1. **Faces from the Boolean's arrangement, not the pin's own graph walk.** For: one mechanism for cutting, vertices, tracing and hole placement, so a fix to one is a fix to both; crossings are certified (the pin's `profiles.rs` is 3,704 lines of tolerance merging, polyline crossings refined afterwards and an island cache); a hole may lie in a loop of another connected piece with no special case. Against: the arrangement is quadratic in pieces for the cut stage (pairs of boxes tested; the pin's grid and islands avoid that), and it takes only lines, arcs and circles: splines, ellipse arcs and cubics, which the pin's profiles take, are refused by name until the arrangement takes them (Open).
+2. **Bridges are dropped, not only dangling ends.** A bridge (an edge with the same face on both sides: a spur, or a line joining two loops) bounds no area; dropping it is what the pin's "prune dangling" does for the commonest case and makes the other case right: two squares joined by a line are two profiles, and a square tied to the one around it is the outer with a hole and the inner. For: the answer is the point set's faces, exactly; no loop walks an edge twice, which `Region::new` could not take. Against: a drawing that means a slit (a bridge from a hole to its outer loop) gets a hole, not a slit; a slit is not a region of `Region`'s model.
+3. **The resolution is the one length, no default and no clamp.** As §17: the caller passes the resolution it builds the regions at; the pin's `1e-4` application default stays in the application.
+4. **Duplicate and reversed copies are one edge naming every copy.** For: a lens drawn twice, either way, is one region with `outer_pieces` holding both copies, which is what the pin's cubic-duplicate tests assert (#15408). Against: an outline overlapping another by part of its length shares those stretches, so a piece can appear on several regions; that is the truth of the drawing.
+5. **Not ported: the pin's text counters (`without_text_counters`), `enclosed_gaps`, `merge_regions`, `profile_by_curves`, `profile_at_point` and the island cache.** Text counters and curve picks are sketch semantics (they belong to the caller, over `Profile`'s piece lists); `Region::classify` already answers a point; the island cache is a performance device of the pin's tolerance graph.
+
+### 40.3 Tests (`scx-planar/tests/find_profiles.rs`, 18)
+
+Truth tests: a closed set of segments (two rectangles, a triangle, a D of a line and a half circle) equals the four hand-built `Region`s (same loops, any start) and the closed-form areas; a circle in a rectangle is the rectangle with a hole (400 - 16 pi) and the disc, with the pieces named; concentric circles are an annulus (75 pi) and a disc, and a line through them cuts four regions tiling 100 pi; a chord through a circle gives the two segments of closed form `r^2 (t - sin t) / 2`; a lens drawn twice and reversed is one region naming all four pieces; two triangles meeting at a vertex are two regions; a line ending on a side cuts it 40/60; bridges (two squares joined, a nested square tied to its outer); the order and direction of the pieces change nothing (20 seeded shuffles); the same drawing twice gives the same bits; typed refusals (non-finite, cubic, tangent circles).
+
+Ported from the pin's profiles tests that assert geometry: the circle in a plate, the annulus and the cut annulus (`whole_boundary_records_holes`), the 3,000-segment outline is one profile naming every piece (`an_imported_outline_of_short_segments_is_one_profile`), the 30 rectangles (`profile_limit_holds_per_island`, without the pin's edge limit: the Budget is the limit), the islands drawing (a triangle whose corners miss by 5e-5 joined at 1e-4; a rectangle cut by a line next to a stray end 5e-4 away; arc-and-line D), the plate with 40 circles and three lines (`profile_at_point_...`: 68 regions whose areas sum to 110 x 90 exactly), the spline crossing a circle and the shallow line (as a chord through a circle: the two regions are the disc). Not ported, with the reason: the cubic and spline, ellipse, text, island-cache and edge-limit tests (they test machinery or curves this module does not have).
+
+### 40.4 Added work
+
+Existing paths: `boolean` calls `pieces` (the same code, moved) and `regions` (one `BTreeSet` of vertices built from the degree map it already built, and two clones of face lists per region). No crossing, cut or trace work is added; the `scx-planar` suite (198 tests, the Boolean's included) passes unchanged, and `t_slice` of the difftest (which builds on it) is below.
+
+New code: release build, throwaway timer in an uncommitted test, one call each. A ring of `n` short line pieces (radius 100, one profile): 500 pieces 3.6 ms, 1,000 9.4 ms, 2,000 28 ms, 4,000 95 ms (quadratic, from the cut stage's box pairs). The 110 x 90 plate with 40 circles and three lines (68 regions): 8.6 ms. The pin's 3,000-segment outline test passes in 72 ms in the test profile.
+
+### 40.5 Open
+
+1. **Tangent circles are refused (`Undecided`)**, as the Boolean refuses them: the certified crossings cannot settle a touch within the resolution. A drawing of a circle inside another, touching it, has no answer until the touch is decided (the pin's tangent-circle-and-ellipse test is the case).
+2. **Splines, ellipse arcs and cubics** are refused by name. The arrangement takes lines, arcs and circles; the pin's sketch fits splines to chords and carries exact pieces. The way in is the arrangement taking `Segment::Cubic` and `Ellipse` atoms (or the caller fitting with `fit_path` first, within a stated distance).
+3. **The cut stage is quadratic in pieces** (every pair of boxes). A drawing of 4,000 pieces takes the time in 40.4; a box tree (`scx-algo`) would make the common case linear. The hole in a loop that touches itself (a clockwise outline with a pinch) is refused (`Undecided`).
+4. **A slit is a hole**: see decision 2.
+5. **Sources consulted:** the pin's `AS/profiles.rs` (header, tests, `drawn_loops`), scx-planar's `boolean.rs` (the arrangement), de Berg et al. (the DCEL face walk, which the "first clockwise turn" rule is), and Hopcroft-Tarjan's bridge finding (the low-link search used for the bridges).

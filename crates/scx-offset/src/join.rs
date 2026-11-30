@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
 //! The offset executive (research 80 §6d, row `OF3a`): [`offset_faces`] offsets a body's
-//! faces, a distance per face, and joins them by [`Join::Extend`].
+//! faces, a distance per face, and joins them by [`Join::Extend`] or [`Join::Round`].
 //!
 //! **Steps.**
 //!
@@ -21,22 +21,29 @@
 //!    body is checked for faces passing through each other (`scx_check`, `CF3`). A crossing is
 //!    [`OffsetUnsupported::TopologyChanges`]: never a self-crossing body.
 //!
-//! 5. **Topology changes** (row `OF3b`). Where the replacement refuses a change of topology
-//!    or the gate finds a crossing, a body of planes is offset again by winding number
-//!    (`planar`): the raw offset's faces, with step faces where coplanar sides part, are
-//!    resolved to where they wind at least once, and the result is gated as in step 4. A
-//!    body of planes that is not convex and winds round nothing is
+//! 5. **Topology changes** (row `OF3b`, [`Join::Extend`]). Where the replacement refuses a
+//!    change of topology or the gate finds a crossing, a body of planes is offset again by
+//!    winding number (`planar`): the raw offset's faces, with step faces where coplanar sides
+//!    part, are resolved to where they wind at least once, and the result is gated as in
+//!    step 4. A body of planes that is not convex and winds round nothing is
 //!    [`OffsetError::NoSolid`].
 //!
+//! **Round** (row `OF4`). [`Join::Round`] is the extended offset with each edge where the
+//! offsets part (convex outward, concave inward) rounded by a ball of the distance, whose
+//! centre runs along the old edge: the edge tube, and a vertex ball where three tubes meet.
+//! The rounding is `scx_blend`'s rolling ball on the extended offset (steps 1-3, ungated and
+//! not resolved by step 5, since the tubes are named by the old edges), then the same gate.
+//! A change of topology under [`Join::Round`] stays [`OffsetUnsupported::TopologyChanges`].
+//!
 //! **Not built**: topology changes on curved faces (the pin's curved step gaps and cut
-//! ball); tangent meets; [`Join::Round`] (`OF4`). Each is a typed [`OffsetUnsupported`], and
-//! there is no pipe.
+//! ball) and under [`Join::Round`]; tangent meets. Each is a typed [`OffsetUnsupported`],
+//! and there is no pipe.
 
 use std::collections::BTreeSet;
 
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, EdgeShape, FaceId};
-use scx_check::{Finding, Scope, Undecided};
+use scx_check::{Finding, Undecided};
 use scx_curve::Curve;
 use scx_local::{LocalCause, LocalError, LocalRefusal, ReplaceRefusal, ReplaceUnsupported};
 use scx_num::frame::Sense;
@@ -57,7 +64,9 @@ use crate::reach::{Reach, convex_reach};
 pub enum Join {
     /// Each face's offset is extended until it meets its neighbour's.
     Extend,
-    /// Slabs, edge tubes and vertex balls (research 80 §6f, row `OF4`): not built.
+    /// The offset faces (the slabs' outer sides), with an edge tube where two offsets part
+    /// and a vertex ball where tubes meet (research 80 §6f, row `OF4`):
+    /// outward the body grown by a ball, inward the body eroded by one.
     Round,
 }
 
@@ -77,8 +86,10 @@ pub enum Offset {}
 ///   sides, or whose surface collapses;
 /// - [`OffsetError::Collapses`] when the offset leaves no solid, [`OffsetError::NoSolid`]
 ///   when it leaves none of a body that is not convex;
-/// - [`OffsetError::Unsupported`]: [`Join::Round`], a tangent or non-closed-form meet, a
-///   face of another kind, a change of topology;
+/// - [`OffsetError::Unsupported`]: a tangent or non-closed-form meet, a face of another
+///   kind, a change of topology; for [`Join::Round`], unequal distances or an undecided
+///   convexity across an edge to round;
+/// - [`OffsetError::Round`]: [`Join::Round`]'s tubes and balls refused by the blend;
 /// - [`OffsetError::Exhausted`], [`OffsetError::Stopped`];
 /// - [`OffsetError::Local`] for the replacement's other refusals and defects.
 pub fn offset_faces(
@@ -93,32 +104,65 @@ pub fn offset_faces(
     if asks.is_empty() {
         return Err(OffsetError::NoFaces);
     }
-    if join == Join::Round {
-        return Err(OffsetError::Unsupported(OffsetUnsupported::Join {
-            edge: None,
-            why: JoinWhy::Round,
-        }));
+    match join {
+        Join::Extend => match crate::blends::with_blends(body, asks, cx)? {
+            Some(done) => Ok(done),
+            None => extend_resolved(body, asks, cx),
+        },
+        Join::Round => crate::round::round(body, asks, cx),
     }
+}
+
+/// [`Join::Extend`] on faces that touch no blend: the extended join, gated, with a refusal or
+/// a crossing that a change of topology may cause offset again by winding number (module
+/// docs, step 5). The work is the
+/// replacement's plus the budget's, or the budget's alone when step 5 builds the body.
+pub(crate) fn extend_resolved(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    cx: &mut Cx<'_>,
+) -> Result<Done<Offset>, OffsetError> {
     kinds(body, asks)?;
     let mut budget = cx.budget();
-    // Analytic faces read no aim and no budget (OF2's closed forms).
-    let aim = body.resolution().xsect().mm();
-    let offsets =
-        offset_surfaces(body, asks, aim, &mut budget, cx.stop).map_err(OffsetError::Faces)?;
-    let with: Vec<(FaceId, Surface)> = offsets
-        .iter()
-        .map(|o| (o.face, o.offset.surface.clone()))
-        .collect();
-    let done = match scx_local::replace_faces(body, &with, cx) {
+    let done = match extended(body, asks, &mut budget, cx) {
         Ok(done) => done,
-        Err(e) => {
-            let refused = replaced(body, asks, e, &mut budget);
-            return resolve(body, asks, refused, &mut budget, cx);
-        }
+        Err(refused) => return resolve(body, asks, refused, &mut budget, cx),
     };
     if let Err(e) = gate(&done.body, cx) {
         return resolve(body, asks, e, &mut budget, cx);
     }
+    Ok(done)
+}
+
+/// The faces of `asks` offset and joined by [`Join::Extend`], not yet gated and never
+/// resolved by winding number (the topology is kept or refused): the work in the report is
+/// the replacement's plus the budget's.
+pub(crate) fn extend(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    cx: &mut Cx<'_>,
+) -> Result<Done<Offset>, OffsetError> {
+    kinds(body, asks)?;
+    let mut budget = cx.budget();
+    extended(body, asks, &mut budget, cx)
+}
+
+/// Steps 1-3 on a budget the caller keeps (so step 5 charges the same one).
+fn extended(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    budget: &mut scx_num::budget::Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Offset>, OffsetError> {
+    // Analytic faces read no aim and no budget (OF2's closed forms).
+    let aim = body.resolution().xsect().mm();
+    let offsets = offset_surfaces(body, asks, aim, budget, cx.stop).map_err(OffsetError::Faces)?;
+    let with: Vec<(FaceId, Surface)> = offsets
+        .iter()
+        .map(|o| (o.face, o.offset.surface.clone()))
+        .collect();
+    let done =
+        scx_local::replace_faces(body, &with, cx).map_err(|e| replaced(body, asks, e, budget))?;
     Ok(Done::new(
         done.body,
         done.changes,
@@ -226,7 +270,7 @@ fn replaced(
                 edge: Some(edge),
                 why: JoinWhy::NoClosedForm,
             }),
-            ReplaceUnsupported::NotAnalytic { face } => {
+            ReplaceUnsupported::Procedural { face } => {
                 unsupported(OffsetUnsupported::Kind { face })
             }
             other => OffsetError::Local(LocalError::Unsupported(LocalCause::Replace(other))),
@@ -246,7 +290,7 @@ pub(crate) fn gate(body: &Brep, cx: &mut Cx<'_>) -> Result<(), OffsetError> {
             return Err(changes(vec![face.id()]));
         }
     }
-    let found = scx_check::check(body, cx, Scope::Full).map_err(|e| match e {
+    let found = scx_check::faces_cross(body, cx).map_err(|e| match e {
         scx_check::CheckError::Cancelled => OffsetError::Stopped,
         _ => OffsetError::Exhausted,
     })?;

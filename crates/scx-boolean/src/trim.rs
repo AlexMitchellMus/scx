@@ -28,6 +28,7 @@ use scx_bodyq::{BodyqError, BodyqUnsupported, pick_at};
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, EdgeId, Entity, EntityKind, FaceId, Operand, Origin, RegionId, ShellRecord};
 use scx_brep::{Changes, VertexId};
+use scx_num::budget::Budget;
 use scx_num::units::{Length, coincident};
 use scx_num::vector3d::Point3;
 
@@ -59,7 +60,7 @@ const fn refused(cause: TrimRefusal) -> BooleanError {
     BooleanError::Refused(BooleanRefusal::Trim(cause))
 }
 
-const fn defect() -> BooleanError {
+pub(crate) const fn defect() -> BooleanError {
     BooleanError::Defect(BooleanDefect::Build)
 }
 
@@ -141,7 +142,37 @@ pub fn trim(
     if !separates {
         return Err(refused(TrimRefusal::DoesNotCut));
     }
-    // 3. Picks: an aperture that reaches every face from each point.
+    // 3. Picks.
+    let kept = picked_regions(body, &region, keep, &mut budget, cx)?;
+    // 4. Kept.
+    let removed: BTreeSet<FaceId> = region
+        .iter()
+        .filter(|(_, r)| !kept.contains(r))
+        .map(|(&f, _)| f)
+        .collect();
+    cx.stop.check()?;
+    if removed.is_empty() {
+        return Ok(Done::new(
+            cut.body,
+            cut.changes,
+            Report::empty(budget.used()),
+        ));
+    }
+    let (out, changes) = without(body, &removed, cx)?;
+    let changes = cut.changes.then(changes, &out, |o| o);
+    Ok(Done::new(out, changes, Report::empty(budget.used())))
+}
+
+/// The regions (by number) the points in `keep` pick: each point the region of the face nearest
+/// it, as the face is trimmed; a point as near a second region as its own, within coincidence,
+/// is [`TrimRefusal::AmbiguousPick`]. An aperture that reaches every face from each point.
+pub(crate) fn picked_regions(
+    body: &Brep,
+    region: &BTreeMap<FaceId, usize>,
+    keep: &[Point3],
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<BTreeSet<usize>, BooleanError> {
     let bounds = body.bounding_box().ok_or_else(defect)?;
     let reach = keep
         .iter()
@@ -152,7 +183,7 @@ pub fn trim(
         keep,
         EntityKind::Face,
         Length::from_mm(reach),
-        &mut budget,
+        budget,
         cx.stop,
     )
     .map_err(query)?;
@@ -181,23 +212,7 @@ pub fn trim(
         }
         kept.insert(r);
     }
-    // 4. Kept.
-    let removed: BTreeSet<FaceId> = region
-        .iter()
-        .filter(|(_, r)| !kept.contains(r))
-        .map(|(&f, _)| f)
-        .collect();
-    cx.stop.check()?;
-    if removed.is_empty() {
-        return Ok(Done::new(
-            cut.body,
-            cut.changes,
-            Report::empty(budget.used()),
-        ));
-    }
-    let (out, changes) = without(body, &removed, cx)?;
-    let changes = cut.changes.then(changes, &out, |o| o);
-    Ok(Done::new(out, changes, Report::empty(budget.used())))
+    Ok(kept)
 }
 
 /// A body query's error as the trim's.
@@ -230,7 +245,7 @@ fn cut_lines(body: &Brep, changes: &Changes) -> BTreeSet<EdgeId> {
 
 /// Each face's region: faces that share an edge which is not a cut line are one, numbered
 /// by the lowest face's place in id order.
-fn regions(body: &Brep, lines: &BTreeSet<EdgeId>) -> BTreeMap<FaceId, usize> {
+pub(crate) fn regions(body: &Brep, lines: &BTreeSet<EdgeId>) -> BTreeMap<FaceId, usize> {
     let ids: Vec<FaceId> = body.faces().map(scx_brep::Face::id).collect();
     let at: BTreeMap<FaceId, usize> = ids.iter().enumerate().map(|(i, &f)| (f, i)).collect();
     let mut root: Vec<usize> = (0..ids.len()).collect();
@@ -269,7 +284,7 @@ fn find(root: &mut [usize], mut i: usize) -> usize {
 
 /// `body` (a sheet) less `removed`, with the edges and vertices only they used, the faces left
 /// in one shell of the outside per piece (faces that share a vertex).
-fn without(
+pub(crate) fn without(
     body: &Brep,
     removed: &BTreeSet<FaceId>,
     cx: &Cx<'_>,
@@ -352,6 +367,12 @@ fn without(
     for s in body.shells() {
         if s.wires().next().is_none() && s.lone_vertices().next().is_none() {
             draft.remove_shell(s.id());
+        }
+    }
+    // A solid cut open is a sheet: the solid and void regions go (none, for a sheet).
+    for r in body.regions().map(scx_brep::Region::id) {
+        if r != RegionId::OUTSIDE {
+            draft.remove_region(r);
         }
     }
     draft.finish(cx.doc).map_err(|_| defect())

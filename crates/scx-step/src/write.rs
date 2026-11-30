@@ -20,7 +20,7 @@
 //! for is a typed [`WriteError`].
 
 mod error;
-mod geometry;
+pub(crate) mod geometry;
 mod topology;
 mod validation;
 

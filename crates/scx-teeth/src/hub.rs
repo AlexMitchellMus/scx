@@ -19,6 +19,7 @@ use scx_num::fmath;
 use crate::error::{Quantity, TeethError, TeethRefusal, above, refused, within};
 use crate::involute::roll_angle;
 use crate::outline::{HubTooth, Outline};
+use crate::pair::Pair;
 use crate::piece::HubFlank;
 use crate::rack::{Base, RackCut, base, extent, finite};
 
@@ -225,6 +226,35 @@ pub struct HubFit {
     /// The least gap kept between the hub's tips and the radius where the shaft's flanks
     /// begin ([`RackCut::form_radius`]). At least 0.
     pub form_clearance: f64,
+}
+
+impl HubFit {
+    /// The hub addendum of [`HubFit::standard`], in modules: the shaft's own addendum.
+    pub const STANDARD_HUB_ADDENDUM: f64 = 0.5;
+
+    /// The fit with the standard's proportions for the two clearances a caller must choose:
+    /// the hub's teeth reach [`HubFit::STANDARD_HUB_ADDENDUM`] modules inside the pitch
+    /// circle, its root corners are sharp and no form clearance is kept.
+    #[must_use]
+    pub const fn standard(side_clearance: f64, tip_clearance: f64) -> Self {
+        Self {
+            side_clearance,
+            hub_addendum: Self::STANDARD_HUB_ADDENDUM,
+            tip_clearance,
+            hub_fillet_radius: 0.0,
+            form_clearance: 0.0,
+        }
+    }
+}
+
+/// A shaft and the hub that fits it ([`hub_for`]) as a pair on one axis, turning as one;
+/// adding to [`Pair::second_start`](crate::pair::Pair) turns the hub on the shaft.
+///
+/// # Errors
+/// As [`hub_for`], [`HubSpaces::form`] and [`RackCut::outline`].
+pub fn spline_pair(shaft: &RackCut, fit: &HubFit) -> Result<Pair, TeethError> {
+    let hub = hub_for(shaft, fit)?.form()?.outline()?;
+    Ok(Pair::shaft_and_hub(&shaft.outline()?, &hub))
 }
 
 /// The hub that fits `shaft` as `fit` says: the shaft's flanks moved apart by the side

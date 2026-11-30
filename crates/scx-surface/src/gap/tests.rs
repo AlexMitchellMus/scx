@@ -764,6 +764,25 @@ fn curves_against_curves() {
     );
     // Coincident curves: the plateau at zero is cheap.
     holds(ccgap(&a, full, &a, full), 0.0);
+    // The same curve over a part of the other's range is exactly zero with no search (no
+    // budget); past that range it is searched, and the overhang's end is off the arc.
+    let none = |ao: Extent1d, bo: Extent1d| {
+        curve_curve_gap(
+            &a,
+            &ao,
+            &a,
+            &bo,
+            Aim::Width(1e-12),
+            &mut Budget::new(0),
+            &Stop::new(),
+        )
+    };
+    let zero = Bracket::new(0.0, 0.0);
+    assert_eq!(none(full, full).ok(), zero);
+    assert_eq!(none(over(1.0, 2.0), over(0.5, 2.0)).ok(), zero);
+    assert!(none(over(0.0, 2.0), over(1.0, 2.0)).is_err());
+    let chord = 2.0 * 2.0 * fmath::sin(0.5);
+    holds(ccgap(&a, over(0.0, 2.0), &a, over(1.0, 2.0)), chord);
     // A segment against a longer parallel one, then a shorter one (its ends overhang).
     let s = line(at(&f, 0.0, 0.0, 0.0), *f.x());
     let t = line(at(&f, 0.0, 0.1, 0.0), *f.x());

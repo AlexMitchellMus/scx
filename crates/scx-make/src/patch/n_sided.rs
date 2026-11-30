@@ -17,11 +17,13 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::NurbsCurve;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
+use super::curvature::{inner_jump, outer_jump};
 use super::hermite::{Hermite, add, bezier, end_derivatives, hermite, hermite_net, scale, sub};
-use super::join::tangency;
+use super::join::{Edge, facing_against, outer_tangency, tangency};
 use super::{
-    H, InnerJoin, MAX_SIDES, MIN_SIDES, NSidedFaces, PatchError, PatchRefusal, PatchSide,
-    PatchUnsupported, defect, held, lift, looped, project, side_bound, target, unit, worse,
+    CurvatureJump, CurvedFaces, H, InnerJoin, MAX_SIDES, MIN_SIDES, NSidedFaces, Neighbour,
+    OuterJoin, PatchError, PatchRefusal, PatchSide, PatchUnsupported, Tangency, TangentFaces,
+    defect, held, lift, looped, project, side_bound, target, unit, worse,
 };
 use crate::Made;
 use crate::error::{Defect, MakeError};
@@ -54,6 +56,199 @@ pub fn n_sided(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Made<NSidedFaces>, PatchError> {
+    Ok(build(sides, None, *doc, budget, stop)?.made)
+}
+
+/// The n-sided patch of [`n_sided`] made tangent along each side to the surface it lies on,
+/// `neighbours[k]` for side `k` (module docs of the `patch` module): the inner curve's lead
+/// from each side's middle and the twist there are projected onto the neighbour's tangent
+/// directions, the rest as [`n_sided`]. Each outer side's tangency to its neighbour is bounded
+/// ([`OuterJoin`]); the side's derivatives at its corners are the next sides', so the sides
+/// must meet where the neighbours meet tangent to both (a corner of a blend's hole: a
+/// cylinder's section and a plane's spring meet at the cylinder's rail).
+///
+/// # Errors
+///
+/// As [`n_sided`], and [`PatchRefusal::Neighbours`] where the neighbours do not match the
+/// sides one for one, [`PatchRefusal::Neighbour`] for a zero or not finite normal, axis or
+/// origin, [`PatchUnsupported::Lead`] where a middle's projected lead is shorter than the zone.
+pub fn n_sided_tangent(
+    sides: &[PatchSide],
+    neighbours: &[Neighbour],
+    doc: &Document,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Made<TangentFaces>, PatchError> {
+    Ok(tangent(sides, neighbours, *doc, budget, stop)?.0)
+}
+
+/// The tangent patch of [`n_sided_tangent`] with the curvature jump across every side, outer
+/// and inner, bounded (research 80 `BL14c`): along each outer side the patch's normal
+/// curvature in the direction across the side, square to it in the tangent plane, against
+/// the neighbour's ([`Neighbour::cross_curvature`]); along each inner side the two patches'
+/// against each other. Each side is cut at the knots and each piece's curvature enclosed by
+/// interval partials, halved where the bound is far past the jumps measured at the pieces'
+/// middles; each piece is one unit of `budget`. The construction makes the patch tangent
+/// only, so the jumps are what it has, bounded, never assumed zero
+/// ([`CurvatureJump::Unbounded`] where a piece has no finite enclosure).
+///
+/// # Errors
+///
+/// As [`n_sided_tangent`].
+pub fn n_sided_curvature(
+    sides: &[PatchSide],
+    neighbours: &[Neighbour],
+    doc: &Document,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Made<CurvedFaces>, PatchError> {
+    let (made, patches) = tangent(sides, neighbours, *doc, budget, stop)?;
+    let n = patches.len();
+    let mut outer = Vec::with_capacity(n);
+    for (k, nb) in neighbours.iter().enumerate() {
+        let (Some(before), Some(this)) = (patches.get((k + n - 1) % n), patches.get(k)) else {
+            return Err(defect("a side's patches"));
+        };
+        let a = outer_jump(before, Edge::Right, nb, budget, stop)?;
+        let b = outer_jump(this, Edge::Bottom, nb, budget, stop)?;
+        outer.push(worse_jump(a, b));
+    }
+    let mut inner = Vec::with_capacity(n);
+    for k in 0..n {
+        let (Some(this), Some(before)) = (patches.get(k), patches.get((k + n - 1) % n)) else {
+            return Err(defect("an inner side's patches"));
+        };
+        inner.push(inner_jump(this, before, budget, stop)?);
+    }
+    Ok(Made {
+        body: made.body,
+        faces: CurvedFaces {
+            tangent: made.faces,
+            outer,
+            inner,
+        },
+    })
+}
+
+/// The larger of two jumps: unbounded if either is (the larger measurement), else the larger
+/// bound.
+fn worse_jump(a: CurvatureJump, b: CurvatureJump) -> CurvatureJump {
+    let sampled = a.sampled().max(b.sampled());
+    match (a.bound(), b.bound()) {
+        (Some(x), Some(y)) => CurvatureJump::Within {
+            jump: x.max(y),
+            sampled,
+        },
+        _ => CurvatureJump::Unbounded { sampled },
+    }
+}
+
+/// [`n_sided_tangent`], with the patches it made (for [`n_sided_curvature`]).
+fn tangent(
+    sides: &[PatchSide],
+    neighbours: &[Neighbour],
+    doc: Document,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Made<TangentFaces>, Vec<NurbsSurface<3>>), PatchError> {
+    if neighbours.len() != sides.len() {
+        return Err(PatchError::Refused(PatchRefusal::Neighbours {
+            sides: sides.len(),
+            given: neighbours.len(),
+        }));
+    }
+    for (k, nb) in neighbours.iter().enumerate() {
+        let ok = |v: Vec3| v.x.is_finite() && v.y.is_finite() && v.z.is_finite();
+        let valid = match *nb {
+            Neighbour::Plane { normal } => ok(normal) && normal.length() > 0.0,
+            Neighbour::Cylinder { origin, axis } => {
+                ok(Vec3::new(origin.x, origin.y, origin.z)) && ok(axis) && axis.length() > 0.0
+            }
+            Neighbour::Sweep { axis } => ok(axis) && axis.length() > 0.0,
+        };
+        if !valid {
+            return Err(PatchError::Refused(PatchRefusal::Neighbour(k)));
+        }
+    }
+    let Built {
+        made,
+        patches,
+        half_a,
+        half_b,
+    } = build(sides, Some(neighbours), doc, budget, stop)?;
+    let n = sides.len();
+    let mut outer = Vec::with_capacity(n);
+    for (k, nb) in neighbours.iter().enumerate() {
+        let (Some(before), Some(this)) = (patches.get((k + n - 1) % n), patches.get(k)) else {
+            return Err(defect("a side's patches"));
+        };
+        let (Some(&ea), Some(&eb)) = (half_a.get(k), half_b.get(k)) else {
+            return Err(defect("a side's edges"));
+        };
+        let (Some(&fa), Some(&fb)) = (
+            made.faces.faces.get((k + n - 1) % n),
+            made.faces.faces.get(k),
+        ) else {
+            return Err(defect("a side's faces"));
+        };
+        let flipped = facing_against(this, [0.0, 0.0], Edge::Bottom, nb)?;
+        let a = outer_tangency(before, Edge::Right, nb, flipped, budget, stop)?;
+        let b = outer_tangency(this, Edge::Bottom, nb, flipped, budget, stop)?;
+        outer.push(OuterJoin {
+            edges: [ea, eb],
+            faces: [fa, fb],
+            tangency: worse_tangency(a, b),
+            flipped,
+        });
+    }
+    Ok((
+        Made {
+            body: made.body,
+            faces: TangentFaces {
+                fill: made.faces,
+                outer,
+            },
+        },
+        patches,
+    ))
+}
+
+/// The less proved of two tangencies: unproven if either is (the larger measurement), else
+/// the larger bound.
+fn worse_tangency(a: Tangency, b: Tangency) -> Tangency {
+    match (a, b) {
+        (Tangency::Within { angle: x }, Tangency::Within { angle: y }) => {
+            Tangency::Within { angle: x.max(y) }
+        }
+        (Tangency::Unproven { sampled: x }, Tangency::Unproven { sampled: y }) => {
+            Tangency::Unproven { sampled: x.max(y) }
+        }
+        (Tangency::Unproven { sampled }, Tangency::Within { .. })
+        | (Tangency::Within { .. }, Tangency::Unproven { sampled }) => {
+            Tangency::Unproven { sampled }
+        }
+    }
+}
+
+/// What [`build`] makes: the patch, and for the outer certificates the patches and the
+/// halves' edges (side `k`'s half A on patch `k - 1`'s `u = 1`, its half B on patch `k`'s
+/// `v = 0`).
+struct Built {
+    made: Made<NSidedFaces>,
+    patches: Vec<NurbsSurface<3>>,
+    half_a: Vec<EdgeId>,
+    half_b: Vec<EdgeId>,
+}
+
+/// The working of [`n_sided`] and [`n_sided_tangent`]: with `neighbours`, each middle's lead
+/// and twist projected onto its neighbour's tangent directions ([`tangent_to`]).
+fn build(
+    sides: &[PatchSide],
+    neighbours: Option<&[Neighbour]>,
+    doc: Document,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Built, PatchError> {
     let n = sides.len();
     if !(MIN_SIDES..=MAX_SIDES).contains(&n) {
         return Err(PatchError::Refused(PatchRefusal::Count { given: n }));
@@ -91,12 +286,34 @@ pub fn n_sided(
     let cos = scx_num::fmath::cos(2.0 * core::f64::consts::PI / k);
     let beta1 = -2.0 * cos;
     let lambda = cos / (1.0 + cos);
+    // Projected onto side j's neighbour's tangent directions at its middle, where given.
+    let onto = |j: usize, d: H| -> Result<H, PatchError> {
+        let Some(nbs) = neighbours else {
+            return Ok(d);
+        };
+        let (Some(nb), Some((_, m, _))) = (nbs.get(j), halves.get(j)) else {
+            return Err(defect("a side's neighbour"));
+        };
+        Ok(tangent_to(nb, project(*m), d))
+    };
     let mut inner_curves = Vec::with_capacity(n);
     for (j, (_, m, _)) in halves.iter().enumerate() {
         let e = spoke(j)?;
+        let lead = onto(j, sub(c, *m))?;
+        if neighbours.is_some() {
+            let p = project(*m);
+            let along = Vec3::new(
+                lead[0] - lead[3] * p.x,
+                lead[1] - lead[3] * p.y,
+                lead[2] - lead[3] * p.z,
+            );
+            if along.length() <= zone {
+                return Err(PatchError::Unsupported(PatchUnsupported::Lead(j)));
+            }
+        }
         inner_curves.push(bezier(vec![
             *m,
-            add(*m, scale(0.25, sub(c, *m))),
+            add(*m, scale(0.25, lead)),
             add(c, scale(0.5, e)),
             add(c, scale(0.25, e)),
             c,
@@ -109,7 +326,12 @@ pub fn n_sided(
         let [b0, _] = end_derivatives(b)?;
         let [_, a1] = end_derivatives(a)?;
         let (e, next) = (spoke(j)?, spoke(j + 1)?);
-        let d = hermite(b0, sub(next, b0), next, scale(lambda, add(e, next)))?;
+        let d = hermite(
+            b0,
+            onto(j, sub(next, b0))?,
+            next,
+            scale(lambda, add(e, next)),
+        )?;
         minus.push(across_before(l, &d, beta1, sub(b0, a1))?);
         plus.push(d);
     }
@@ -128,9 +350,15 @@ pub fn n_sided(
         };
         patches.push(patch(b, a, li, lj, dl, mj)?);
     }
-    let (body, faces, inner) = sheet(&patches, &halves, centre, *doc)?;
+    let Sheet {
+        body,
+        faces,
+        inner,
+        half_a,
+        half_b,
+    } = sheet(&patches, &halves, centre, doc)?;
     // The certificates: side k's half A on patch k - 1, its half B on patch k.
-    let accuracy = target(*doc)?;
+    let accuracy = target(doc)?;
     let mut bounds = Vec::with_capacity(n);
     for (k, side) in work.iter().enumerate() {
         let (Some(before), Some(this)) = (patches.get((k + n - 1) % n), patches.get(k)) else {
@@ -170,14 +398,44 @@ pub fn n_sided(
             tangency: tangency(this, before, budget, stop)?,
         });
     }
-    Ok(Made {
-        body,
-        faces: NSidedFaces {
-            faces,
-            sides: bounds,
-            joins,
+    Ok(Built {
+        made: Made {
+            body,
+            faces: NSidedFaces {
+                faces,
+                sides: bounds,
+                joins,
+            },
         },
+        patches,
+        half_a,
+        half_b,
     })
+}
+
+/// The homogeneous derivative `d` at the point `p` of a side, projected onto `neighbour`'s
+/// tangent directions there: its point part `E = d_xyz - d_w p` is what the derivative of
+/// the projected curve is a positive multiple of. On a plane of normal `n`, `E` less its part
+/// along `n` (`d_xyz` moved by that, `d_w` kept): `(d_xyz - d_w P) . n = 0` then holds at
+/// every point `P` of the plane, as `P . n` is the same. On a cylinder or a sweep of axis
+/// `a`, `E`'s part along `a` with weight 0: a ruling, tangent at every point of the side.
+fn tangent_to(neighbour: &Neighbour, p: Point3, d: H) -> H {
+    let e = Vec3::new(d[0] - d[3] * p.x, d[1] - d[3] * p.y, d[2] - d[3] * p.z);
+    match *neighbour {
+        Neighbour::Plane { normal } => {
+            let k = e.dot(normal) / normal.dot(normal);
+            [
+                d[0] - k * normal.x,
+                d[1] - k * normal.y,
+                d[2] - k * normal.z,
+                d[3],
+            ]
+        }
+        Neighbour::Cylinder { axis, .. } | Neighbour::Sweep { axis } => {
+            let k = e.dot(axis) / axis.dot(axis);
+            [k * axis.x, k * axis.y, k * axis.z, 0.0]
+        }
+    }
 }
 
 /// `c` with its first (`start`) or last control point `h`.
@@ -354,14 +612,25 @@ fn edge_use(
     ))
 }
 
-/// The sheet of the patches: its body, the faces, and the inner edges (`L_k` from side
-/// `k`'s middle to the centre).
+/// What [`sheet`] makes.
+struct Sheet {
+    body: scx_brep::Brep,
+    faces: Vec<FaceId>,
+    /// `L_k`, from side `k`'s middle to the centre.
+    inner: Vec<EdgeId>,
+    /// Side `k`'s half A, from its start to its middle.
+    half_a: Vec<EdgeId>,
+    /// Side `k`'s half B, from its middle to its end.
+    half_b: Vec<EdgeId>,
+}
+
+/// The sheet of the patches: its body, the faces, the inner edges and the sides' halves.
 fn sheet(
     patches: &[NurbsSurface<3>],
     halves: &[(NurbsCurve<4>, H, NurbsCurve<4>)],
     centre: Point3,
     doc: Document,
-) -> Result<(scx_brep::Brep, Vec<FaceId>, Vec<EdgeId>), PatchError> {
+) -> Result<Sheet, PatchError> {
     let n = patches.len();
     let mut draft = Draft::new();
     let shell = draft
@@ -414,5 +683,11 @@ fn sheet(
         Ok((body, _)) => body,
         Err(un) => return Err(MakeError::Defect(Defect::Finish(un.cause)).into()),
     };
-    Ok((body, faces, inner))
+    Ok(Sheet {
+        body,
+        faces,
+        inner,
+        half_a,
+        half_b,
+    })
 }

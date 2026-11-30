@@ -1,0 +1,877 @@
+// Written for solidcorex. Apache-2.0.
+//! The reader: a [`Model`] into bodies, one region at a time, each entity decided once (R22).
+//!
+//! Each region is read in one pass of two phases.
+//!
+//! 1. **Decide.** Every face the region's shells list is accepted or refused with a typed
+//!    [`Cause`]: its id, its owner (the face must name the shell listing it, its loops the face,
+//!    their coedges the loop, and each is listed once), its numbers (finite, tolerances not
+//!    negative), its surface and its edges' curves made (by the STEP build's own conversion,
+//!    [`scx_step::carriers`], within the region's allowance), and its edges of no curve
+//!    (collapsed). Nothing is retried: a refused face stays refused, and the region is built from
+//!    the faces accepted.
+//! 2. **Build.** The accepted faces go to the shared finishing step ([`scx_step::assemble`]),
+//!    which shares the model's vertices and edges, encloses the gaps, writes the pcurves and
+//!    orients the shells. A region with a face refused is built as a sheet: its faces close no
+//!    volume. With [`Gaps::Closing`], a region whose topology does not close is built again a
+//!    sheet per face from the same decisions and sewn within the allowance, as the STEP build's
+//!    `build_closing_gaps` does.
+//!
+//! Nothing is snapped. A collapsed edge (no curve, or a degenerate one) is left out of its loop,
+//! as a pole's is in STEP; its two vertices, where distinct, are joined only within the region's
+//! allowance, and the join is recorded ([`Joined`]); farther apart, the faces through it are
+//! refused ([`Cause::Collapsed`]). A loop of collapsed edges only is the point bound at its
+//! vertex. An edge is bounded by its vertices (the edge's stated interval is not read, as the
+//! STEP build does not read a file's trims).
+//!
+//! The work is linear in the model: each id kind is indexed once, each face, loop, coedge, shell
+//! and region is read at most once (the owner and once-only checks), and each vertex, edge and
+//! carrier is made once and shared.
+
+use std::collections::HashMap;
+
+use scx_brep::op::Cx;
+use scx_brep::{Brep, EdgeId, FaceId, VertexId};
+use scx_check::{Findings, Scope};
+use scx_curve::Curve as MadeCurve;
+use scx_num::budget::{Budget, Stop};
+use scx_num::frame::Sense as Way;
+use scx_num::units::{Accuracy, Length};
+use scx_num::vector3d::Point3;
+use scx_step::assemble::{
+    Assembled, Assembler, BoundSpec, Corner, EdgeSpec, FaceSpec, ShellSpec, allowance, sew,
+};
+use scx_step::carriers::{self, Recognize};
+use scx_step::{BuildError, Note, Raise, Recognition, ShellRole, SolidOrSheet, Uncertainty, Waits};
+use scx_stitch::{StitchReport, open_edges};
+use scx_surface::Surface as MadeSurface;
+
+use crate::carrier::{Carriers, Made, rigid};
+use crate::cause::{Cause, ModelError};
+use crate::index::Index;
+use crate::key::{Kind, key};
+use crate::{BodyKind, Boundary, EdgeCarrier, FaceLoops, Model, Sense};
+
+/// What to do with a region whose topology does not close.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gaps {
+    /// Build it as written: loops that do not close or edges that do not pair refuse the region
+    /// ([`scx_step::build`]'s rule).
+    AsWritten,
+    /// Build it again a sheet per face and sew within the allowance
+    /// ([`scx_step::build_closing_gaps`]'s rule).
+    Closing,
+}
+
+/// A model read: each body, in the model's order.
+#[derive(Debug)]
+pub struct Read {
+    /// The bodies.
+    pub bodies: Vec<BodyRead>,
+}
+
+/// One body read.
+#[derive(Debug)]
+pub struct BodyRead {
+    /// The body's id.
+    pub id: String,
+    /// Its regions, or why the body is refused as a whole (a wire body, or a placement that is
+    /// not rigid).
+    pub outcome: Result<ReadBody, Cause>,
+}
+
+/// A body's regions, and its placement.
+#[derive(Debug)]
+pub struct ReadBody {
+    /// The placement the model gives the body, checked rigid, its translation in millimetres:
+    /// the rows of `[R | t]`. The bodies are built where their carriers are; placing them is the
+    /// caller's.
+    pub placement: Option<[[f64; 4]; 3]>,
+    /// Its regions, in the body's order.
+    pub regions: Vec<RegionRead>,
+}
+
+/// One region read.
+#[derive(Debug)]
+pub struct RegionRead {
+    /// The region's id as the body lists it.
+    pub id: String,
+    /// The faces refused, each with its cause, in the shells' order.
+    pub refused: Vec<Refusal>,
+    /// The vertices joined across collapsed edges while deciding the region.
+    pub joined: Vec<Joined>,
+    /// The region built, or why it is not.
+    pub outcome: Result<Loaded, Cause>,
+}
+
+/// A face refused.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Refusal {
+    /// The face's id as its shell lists it.
+    pub face: String,
+    /// Why.
+    pub cause: Cause,
+}
+
+/// Two vertices of a collapsed edge made one, within the region's allowance.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Joined {
+    /// The edge's key.
+    pub edge: u64,
+    /// The vertex joined (its key).
+    pub vertex: u64,
+    /// The vertex it is joined into (its key), which the body keeps.
+    pub into: u64,
+    /// How far apart they were, in millimetres.
+    pub distance: f64,
+}
+
+/// A region built. Entities are named by key ([`crate::key::entity`], [`Model::id_of`]).
+#[derive(Debug)]
+pub struct Loaded {
+    /// What it is built as: a solid where every face is accepted and the body is one (or a
+    /// general body whose edges all pair), a sheet otherwise.
+    pub kind: SolidOrSheet,
+    /// The body, where the model's carriers are, in millimetres.
+    pub body: Brep,
+    /// The faces built on a quadric written as another kind (keys: face, surface).
+    pub recognized: Vec<Recognition>,
+    /// The accuracies raised to certified gaps, in key order.
+    pub raised: Vec<Raise>,
+    /// What the finishing step changed, in order.
+    pub notes: Vec<Note>,
+    /// The import check's findings.
+    pub findings: Findings,
+    /// Each face key and the face it is.
+    pub faces: Vec<(u64, FaceId)>,
+    /// Each edge key and the edges standing for it.
+    pub edges: Vec<(u64, EdgeId)>,
+    /// Each vertex key and the vertices standing for it.
+    pub vertices: Vec<(u64, VertexId)>,
+    /// The shells' wire edges and free vertices, which are not read.
+    pub unread: Vec<(Kind, String)>,
+    /// The stitch's report where the region was sewn ([`Gaps::Closing`]).
+    pub stitch: Option<StitchReport>,
+}
+
+/// Reads every body of `model`, each region once.
+///
+/// # Errors
+///
+/// [`ModelError`] where the unit or the model's tolerance is hostile. Every other fault refuses
+/// only the body, region or face it is in, with its [`Cause`].
+pub fn read(model: &Model, gaps: Gaps, cx: &mut Cx<'_>) -> Result<Read, ModelError> {
+    let mm = model.units.millimetres();
+    if !(mm.is_finite() && mm > 0.0) {
+        return Err(ModelError::Unit { millimetres: mm });
+    }
+    if let Some(t) = model.tolerance
+        && !(t.is_finite() && t >= 0.0)
+    {
+        return Err(ModelError::Tolerance(t));
+    }
+    let mut r = Reader::new(model, mm);
+    let bodies = model
+        .bodies
+        .iter()
+        .map(|b| BodyRead {
+            id: b.id.clone(),
+            outcome: r.body(b, gaps, cx),
+        })
+        .collect();
+    Ok(Read { bodies })
+}
+
+/// An edge decided: on a curve, or collapsed (no curve, or a point).
+#[derive(Clone, Debug)]
+enum EdgeIs {
+    Curve {
+        curve: usize,
+        made: MadeCurve,
+        start: usize,
+        end: usize,
+    },
+    Collapsed {
+        start: usize,
+        end: usize,
+    },
+}
+
+/// A face accepted, with what the build needs.
+struct Plan {
+    face: usize,
+    shell: usize,
+    surface: usize,
+    made: MadeSurface,
+    deviation: Option<Length>,
+    natural: bool,
+    bounds: Vec<(Vec<(usize, Sense)>, bool)>,
+    points: Vec<usize>,
+}
+
+/// Whether each face, loop, coedge, shell and region has been listed.
+struct Listed {
+    regions: Vec<bool>,
+    shells: Vec<bool>,
+    faces: Vec<bool>,
+    loops: Vec<bool>,
+    coedges: Vec<bool>,
+}
+
+/// Marks `i` listed; `false` where it already was.
+fn first(flags: &mut [bool], i: usize) -> bool {
+    match flags.get_mut(i) {
+        Some(f) if !*f => {
+            *f = true;
+            true
+        }
+        _ => false,
+    }
+}
+
+fn twice(kind: Kind, id: &str) -> Cause {
+    Cause::Twice {
+        kind,
+        id: id.to_owned(),
+    }
+}
+
+fn owner(kind: Kind, id: &str, of: &str) -> Cause {
+    Cause::Owner {
+        kind,
+        id: id.to_owned(),
+        owner: of.to_owned(),
+    }
+}
+
+/// An index the model's own index gave that names nothing: not reached, since the index is
+/// built from the lists it indexes.
+fn gone(kind: Kind) -> Cause {
+    Cause::Missing {
+        kind,
+        id: String::new(),
+    }
+}
+
+fn not_finite(kind: Kind, id: &str) -> Cause {
+    Cause::NotFinite {
+        kind,
+        id: id.to_owned(),
+    }
+}
+
+fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
+    let d = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+}
+
+struct Reader<'m> {
+    m: &'m Model,
+    ids: Index<'m>,
+    mm: f64,
+    carriers: Carriers<'m>,
+    listed: Listed,
+    vertices: Vec<Option<Result<[f64; 3], Cause>>>,
+    edges: Vec<Option<Result<EdgeIs, Cause>>>,
+    curves: Vec<Option<Result<MadeCurve, Cause>>>,
+    /// The union-find of vertices joined across collapsed edges.
+    parent: Vec<usize>,
+}
+
+impl<'m> Reader<'m> {
+    fn new(m: &'m Model, mm: f64) -> Self {
+        Self {
+            m,
+            ids: Index::new(m),
+            mm,
+            carriers: Carriers::new(m, mm),
+            listed: Listed {
+                regions: vec![false; m.regions.len()],
+                shells: vec![false; m.shells.len()],
+                faces: vec![false; m.faces.len()],
+                loops: vec![false; m.loops.len()],
+                coedges: vec![false; m.coedges.len()],
+            },
+            vertices: vec![None; m.vertices.len()],
+            edges: vec![None; m.edges.len()],
+            curves: vec![None; m.curves.len()],
+            parent: (0..m.vertices.len()).collect(),
+        }
+    }
+
+    fn body(&mut self, b: &'m crate::Body, gaps: Gaps, cx: &mut Cx<'_>) -> Result<ReadBody, Cause> {
+        let kind = match b.kind {
+            BodyKind::Solid => Some(SolidOrSheet::Solid),
+            BodyKind::Sheet => Some(SolidOrSheet::Sheet),
+            BodyKind::General => None,
+            BodyKind::Wire => return Err(Cause::Wire),
+        };
+        let placement = match &b.placement {
+            None => None,
+            Some(p) => Some(
+                rigid(p, self.mm)
+                    .map_err(|fault| Cause::Placement {
+                        kind: Kind::Body,
+                        id: b.id.clone(),
+                        fault,
+                    })?
+                    .rows(),
+            ),
+        };
+        let regions = b
+            .regions
+            .iter()
+            .map(|rid| {
+                let mut joined = Vec::new();
+                let mut refused = Vec::new();
+                let outcome = self.region(b, rid, kind, gaps, &mut refused, &mut joined, cx);
+                RegionRead {
+                    id: rid.clone(),
+                    refused,
+                    joined,
+                    outcome,
+                }
+            })
+            .collect();
+        Ok(ReadBody { placement, regions })
+    }
+
+    fn root(&mut self, v: usize) -> usize {
+        let mut r = v;
+        while let Some(&p) = self.parent.get(r) {
+            if p == r {
+                break;
+            }
+            r = p;
+        }
+        // Path compression: every vertex on the way points at the root.
+        let mut at = v;
+        while let Some(p) = self.parent.get_mut(at) {
+            if *p == r {
+                break;
+            }
+            let next = *p;
+            *p = r;
+            at = next;
+        }
+        r
+    }
+
+    fn vertex(&mut self, i: usize) -> Result<[f64; 3], Cause> {
+        if let Some(Some(r)) = self.vertices.get(i) {
+            return r.clone();
+        }
+        let v = self.m.vertices.get(i).ok_or_else(|| gone(Kind::Vertex))?;
+        let r = if v.point.iter().all(|x| x.is_finite()) {
+            Ok(v.point.map(|x| x * self.mm))
+        } else {
+            Err(not_finite(Kind::Vertex, &v.id))
+        };
+        if let Some(s) = self.vertices.get_mut(i) {
+            *s = Some(r.clone());
+        }
+        r
+    }
+
+    fn made_curve(&mut self, i: usize) -> Result<Option<MadeCurve>, Cause> {
+        if let Some(Some(r)) = self.curves.get(i) {
+            return r.clone().map(Some);
+        }
+        let r = match self.carriers.curve(&self.ids, i)? {
+            Made::Point(_) => return Ok(None),
+            Made::Curve(g) => carriers::curve(key(Kind::Curve, i), &g).map_err(Cause::Build),
+        };
+        if let Some(s) = self.curves.get_mut(i) {
+            *s = Some(r.clone());
+        }
+        r.map(Some)
+    }
+
+    fn edge(&mut self, i: usize) -> Result<EdgeIs, Cause> {
+        if let Some(Some(r)) = self.edges.get(i) {
+            return r.clone();
+        }
+        let r = self.decide_edge(i);
+        if let Some(s) = self.edges.get_mut(i) {
+            *s = Some(r.clone());
+        }
+        r
+    }
+
+    fn decide_edge(&mut self, i: usize) -> Result<EdgeIs, Cause> {
+        let m = self.m;
+        let e = m.edges.get(i).ok_or_else(|| gone(Kind::Edge))?;
+        let start = self.ids.get(Kind::Vertex, &e.start)?;
+        let end = self.ids.get(Kind::Vertex, &e.end)?;
+        self.vertex(start)?;
+        self.vertex(end)?;
+        let curve = match &e.carrier {
+            EdgeCarrier::Free | EdgeCarrier::Endpoints(_) => None,
+            EdgeCarrier::Curve(c) | EdgeCarrier::Bounded { curve: c, .. } => {
+                Some(self.ids.get(Kind::Curve, c)?)
+            }
+        };
+        let Some(curve) = curve else {
+            return Ok(EdgeIs::Collapsed { start, end });
+        };
+        Ok(match self.made_curve(curve)? {
+            Some(made) => EdgeIs::Curve {
+                curve,
+                made,
+                start,
+                end,
+            },
+            None => EdgeIs::Collapsed { start, end },
+        })
+    }
+
+    /// The face listed as `fid` in the shell at position `shell` of the region, decided.
+    fn plan(
+        &mut self,
+        fi: usize,
+        shell: usize,
+        allowance: f64,
+        surfaces: &mut HashMap<usize, Result<(MadeSurface, Option<Length>), Cause>>,
+        rec: &mut Recognize<'_>,
+        joined: &mut Vec<Joined>,
+    ) -> Result<Plan, Cause> {
+        let m = self.m;
+        let f = m.faces.get(fi).ok_or_else(|| gone(Kind::Face))?;
+        let si = self.ids.get(Kind::Surface, &f.surface)?;
+        let (made, deviation) = if let Some(r) = surfaces.get(&si) {
+            r.clone()?
+        } else {
+            let r = self.carriers.surface(&self.ids, si).and_then(|g| {
+                carriers::surface(key(Kind::Surface, si), &g, rec).map_err(Cause::Build)
+            });
+            surfaces.insert(si, r.clone());
+            r?
+        };
+        let loops: Vec<(&String, bool)> = match &f.loops {
+            FaceLoops::Unspecified(v) => v.iter().map(|l| (l, false)).collect(),
+            FaceLoops::Classified { outer, inner } => core::iter::once((outer, true))
+                .chain(inner.iter().map(|l| (l, false)))
+                .collect(),
+        };
+        let mut bounds = Vec::with_capacity(loops.len());
+        let mut points = Vec::new();
+        for (lid, outer) in loops {
+            let li = self.ids.get(Kind::Loop, lid)?;
+            let l = m.loops.get(li).ok_or_else(|| gone(Kind::Loop))?;
+            if l.face != f.id {
+                return Err(owner(Kind::Loop, lid, &l.face));
+            }
+            if !first(&mut self.listed.loops, li) {
+                return Err(twice(Kind::Loop, lid));
+            }
+            let ring = match &l.boundary {
+                Boundary::Vertex(v) => {
+                    let vi = self.ids.get(Kind::Vertex, v)?;
+                    self.vertex(vi)?;
+                    points.push(vi);
+                    continue;
+                }
+                Boundary::Ring(r) => r,
+            };
+            if ring.is_empty() {
+                return Err(Cause::EmptyLoop { id: lid.clone() });
+            }
+            let mut uses = Vec::with_capacity(ring.len());
+            let mut pole = None;
+            for cid in ring {
+                let ci = self.ids.get(Kind::Coedge, cid)?;
+                let c = m.coedges.get(ci).ok_or_else(|| gone(Kind::Coedge))?;
+                if c.owner_loop != l.id {
+                    return Err(owner(Kind::Coedge, cid, &c.owner_loop));
+                }
+                if !first(&mut self.listed.coedges, ci) {
+                    return Err(twice(Kind::Coedge, cid));
+                }
+                let ei = self.ids.get(Kind::Edge, &c.edge)?;
+                match self.edge(ei)? {
+                    EdgeIs::Curve { .. } => uses.push((ei, c.sense)),
+                    EdgeIs::Collapsed { start, end } => {
+                        self.collapse(ei, start, end, allowance, joined)?;
+                        pole.get_or_insert(start);
+                    }
+                }
+            }
+            if uses.is_empty() {
+                // Collapsed edges only: the point bound at their vertex.
+                points.extend(pole);
+            } else {
+                bounds.push((uses, outer));
+            }
+        }
+        Ok(Plan {
+            face: fi,
+            shell,
+            surface: si,
+            made,
+            deviation,
+            natural: f.sense == Sense::Forward,
+            bounds,
+            points,
+        })
+    }
+
+    /// A collapsed edge's vertices made one, within `allowance`.
+    fn collapse(
+        &mut self,
+        edge: usize,
+        start: usize,
+        end: usize,
+        allowance: f64,
+        joined: &mut Vec<Joined>,
+    ) -> Result<(), Cause> {
+        let (a, b) = (self.root(start), self.root(end));
+        if a == b {
+            return Ok(());
+        }
+        let d = distance(self.vertex(a)?, self.vertex(b)?);
+        if d > allowance {
+            return Err(Cause::Collapsed {
+                edge: self
+                    .m
+                    .edges
+                    .get(edge)
+                    .map_or_else(String::new, |e| e.id.clone()),
+                distance: d,
+                allowance,
+            });
+        }
+        // The lower index is kept, so the join does not depend on which face meets it first.
+        let (keep, gone) = if a < b { (a, b) } else { (b, a) };
+        if let Some(p) = self.parent.get_mut(gone) {
+            *p = keep;
+        }
+        joined.push(Joined {
+            edge: key(Kind::Edge, edge),
+            vertex: key(Kind::Vertex, gone),
+            into: key(Kind::Vertex, keep),
+            distance: d,
+        });
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn region(
+        &mut self,
+        b: &'m crate::Body,
+        rid: &str,
+        kind: Option<SolidOrSheet>,
+        gaps: Gaps,
+        refused: &mut Vec<Refusal>,
+        joined: &mut Vec<Joined>,
+        cx: &mut Cx<'_>,
+    ) -> Result<Loaded, Cause> {
+        let m = self.m;
+        let ri = self.ids.get(Kind::Region, rid)?;
+        let region = m.regions.get(ri).ok_or_else(|| gone(Kind::Region))?;
+        if region.body != b.id {
+            return Err(owner(Kind::Region, rid, &region.body));
+        }
+        if !first(&mut self.listed.regions, ri) {
+            return Err(twice(Kind::Region, rid));
+        }
+        // The shells, and the faces each lists, checked for id and owner.
+        let mut shells = Vec::with_capacity(region.shells.len());
+        let mut listed = Vec::new();
+        let mut unread = Vec::new();
+        for (k, sid) in region.shells.iter().enumerate() {
+            let si = self.ids.get(Kind::Shell, sid)?;
+            let s = m.shells.get(si).ok_or_else(|| gone(Kind::Shell))?;
+            if s.region != region.id {
+                return Err(owner(Kind::Shell, sid, &s.region));
+            }
+            if !first(&mut self.listed.shells, si) {
+                return Err(twice(Kind::Shell, sid));
+            }
+            shells.push(si);
+            unread.extend(s.wire_edges.iter().map(|e| (Kind::Edge, e.clone())));
+            unread.extend(s.free_vertices.iter().map(|v| (Kind::Vertex, v.clone())));
+            for fid in &s.faces {
+                let fi = self.ids.get(Kind::Face, fid).and_then(|fi| {
+                    let f = m.faces.get(fi).ok_or_else(|| gone(Kind::Face))?;
+                    if f.shell != s.id {
+                        return Err(owner(Kind::Face, fid, &f.shell));
+                    }
+                    if !first(&mut self.listed.faces, fi) {
+                        return Err(twice(Kind::Face, fid));
+                    }
+                    if f.tolerance.is_some_and(|t| !(t.is_finite() && t >= 0.0)) {
+                        return Err(not_finite(Kind::Face, fid));
+                    }
+                    Ok(fi)
+                });
+                listed.push((fid, k, fi));
+            }
+        }
+        // The region's stated accuracy: its largest face tolerance, else the model's.
+        let stated = listed
+            .iter()
+            .filter_map(|(_, _, fi)| m.faces.get(*fi.as_ref().ok()?)?.tolerance)
+            .reduce(f64::max)
+            .or(m.tolerance)
+            .map(|t| t * self.mm)
+            .filter(|&t| t > 0.0);
+        let uncertainty = stated.map_or(Uncertainty::Absent, Uncertainty::Stated);
+        let allowance = allowance(*cx.doc, uncertainty);
+        let accuracy = Accuracy::new(Length::from_mm(allowance)).ok_or_else(|| {
+            Cause::Build(BuildError::Pending {
+                entity: key(Kind::Region, ri),
+                waits: Waits::OtherSurface,
+            })
+        })?;
+        // Phase 1: every face decided.
+        let mut budget = cx.budget();
+        let mut surfaces = HashMap::new();
+        let mut plans = Vec::with_capacity(listed.len());
+        for (fid, k, fi) in listed {
+            let mut rec = Recognize {
+                accuracy,
+                budget: &mut budget,
+                stop: cx.stop,
+            };
+            match fi.and_then(|fi| self.plan(fi, k, allowance, &mut surfaces, &mut rec, joined)) {
+                Ok(p) => plans.push(p),
+                Err(cause) => refused.push(Refusal {
+                    face: fid.clone(),
+                    cause,
+                }),
+            }
+        }
+        if plans.is_empty() {
+            return Err(Cause::NoFaces);
+        }
+        let kind = if !refused.is_empty() {
+            SolidOrSheet::Sheet
+        } else if let Some(k) = kind {
+            k
+        } else if Self::pairs(&plans) {
+            SolidOrSheet::Solid
+        } else {
+            SolidOrSheet::Sheet
+        };
+        let role = |k: usize| match kind {
+            SolidOrSheet::Solid if k == 0 => ShellRole::Outer,
+            SolidOrSheet::Solid => ShellRole::Void,
+            SolidOrSheet::Sheet => ShellRole::Sheet,
+        };
+        let specs: Vec<ShellSpec> = shells
+            .iter()
+            .enumerate()
+            .map(|(k, &si)| ShellSpec {
+                entity: key(Kind::Shell, si),
+                role: role(k),
+                reversed: false,
+            })
+            .collect();
+        // Phase 2: the accepted faces built.
+        let built = self.build(
+            &plans,
+            specs.clone(),
+            kind,
+            uncertainty,
+            None,
+            &mut budget,
+            cx,
+        );
+        let close = gaps == Gaps::Closing
+            && match &built {
+                Err(
+                    BuildError::Unfinished(_)
+                    | BuildError::NotOrientable { .. }
+                    | BuildError::Pending {
+                        waits: Waits::PcurveFit,
+                        ..
+                    },
+                ) => true,
+                Ok((body, _)) => kind == SolidOrSheet::Sheet && !open_edges(body).is_empty(),
+                Err(_) => false,
+            };
+        let (body, mut parts, stitch) = if close {
+            // A shell of its own for each face, as the STEP build's `close`.
+            let own: Vec<ShellSpec> = plans
+                .iter()
+                .map(|p| {
+                    specs.get(p.shell).copied().unwrap_or_else(|| ShellSpec {
+                        entity: key(Kind::Region, ri),
+                        role: ShellRole::Sheet,
+                        reversed: false,
+                    })
+                })
+                .collect();
+            let alone: Vec<usize> = (0..plans.len()).collect();
+            let (exploded, parts) = self
+                .build_with(
+                    &plans,
+                    &alone,
+                    own,
+                    SolidOrSheet::Sheet,
+                    uncertainty,
+                    Some(allowance),
+                    &mut budget,
+                    cx,
+                )
+                .map_err(Cause::Build)?;
+            let (sewn, parts, report) =
+                sew(&exploded, parts, kind, allowance, cx).map_err(Cause::Build)?;
+            (sewn, parts, Some(report))
+        } else {
+            let (body, parts) = built.map_err(Cause::Build)?;
+            (body, parts, None)
+        };
+        let findings = scx_check::check(&body, cx, Scope::Import)
+            .map_err(|e| Cause::Build(BuildError::Check(e)))?;
+        parts.raised.sort_by_key(|r| r.entity);
+        Ok(Loaded {
+            kind,
+            body,
+            recognized: parts.recognized,
+            raised: parts.raised,
+            notes: parts.notes,
+            findings,
+            faces: parts.faces,
+            edges: parts.edges,
+            vertices: parts.vertices,
+            unread,
+            stitch,
+        })
+    }
+
+    /// Whether every edge of the accepted faces is used exactly twice (a general body is a
+    /// solid where it is).
+    fn pairs(plans: &[Plan]) -> bool {
+        let mut uses: HashMap<usize, u32> = HashMap::new();
+        for p in plans {
+            for (ring, _) in &p.bounds {
+                for &(e, _) in ring {
+                    *uses.entry(e).or_insert(0) += 1;
+                }
+            }
+        }
+        !uses.is_empty() && uses.values().all(|&n| n == 2)
+    }
+
+    fn build(
+        &mut self,
+        plans: &[Plan],
+        shells: Vec<ShellSpec>,
+        kind: SolidOrSheet,
+        uncertainty: Uncertainty,
+        join: Option<f64>,
+        budget: &mut Budget,
+        cx: &mut Cx<'_>,
+    ) -> Result<(Brep, Assembled), BuildError> {
+        let at: Vec<usize> = plans.iter().map(|p| p.shell).collect();
+        self.build_with(plans, &at, shells, kind, uncertainty, join, budget, cx)
+    }
+
+    /// The plans given to the finishing step, plan `i` in shell `at[i]`.
+    fn build_with(
+        &mut self,
+        plans: &[Plan],
+        at: &[usize],
+        shells: Vec<ShellSpec>,
+        kind: SolidOrSheet,
+        uncertainty: Uncertainty,
+        join: Option<f64>,
+        budget: &mut Budget,
+        cx: &mut Cx<'_>,
+    ) -> Result<(Brep, Assembled), BuildError> {
+        let mut asm = Assembler::new(cx.doc, kind, uncertainty, shells, join);
+        let stop = cx.stop;
+        for (p, &shell) in plans.iter().zip(at) {
+            let face = key(Kind::Face, p.face);
+            if let Some(deviation) = p.deviation {
+                asm.note(Note::Recognized {
+                    face,
+                    deviation: deviation.mm(),
+                });
+                asm.recognized(Recognition::new(
+                    face,
+                    key(Kind::Surface, p.surface),
+                    p.made.clone(),
+                    deviation,
+                ));
+            }
+            let mut bounds = Vec::with_capacity(p.bounds.len());
+            for (ring, outer) in &p.bounds {
+                let mut uses = Vec::with_capacity(ring.len());
+                for &(e, sense) in ring {
+                    let (eid, way) = self.commit_edge(&mut asm, e, budget, stop)?;
+                    let forward = (sense == Sense::Forward) == (way == Way::Forward);
+                    uses.push((eid, if forward { Way::Forward } else { Way::Reversed }));
+                }
+                bounds.push(BoundSpec {
+                    uses,
+                    outer: *outer,
+                });
+            }
+            let mut points = Vec::with_capacity(p.points.len());
+            for &v in &p.points {
+                points.push(self.commit_vertex(&mut asm, v)?.id());
+            }
+            asm.add_face(FaceSpec {
+                entity: face,
+                shell,
+                surface: p.made.clone(),
+                natural: p.natural,
+                bounds,
+                points,
+            });
+        }
+        asm.finish(cx)
+    }
+
+    fn commit_vertex(&mut self, asm: &mut Assembler<'_>, v: usize) -> Result<Corner, BuildError> {
+        let r = self.root(v);
+        let k = key(Kind::Vertex, r);
+        if let Some(c) = asm.vertex_of(k) {
+            return Ok(c);
+        }
+        // Decided in phase 1: the point is finite.
+        let p = self.vertex(r).unwrap_or([0.0; 3]);
+        asm.add_vertex(k, Point3::new(p[0], p[1], p[2]))
+    }
+
+    fn commit_edge(
+        &mut self,
+        asm: &mut Assembler<'_>,
+        e: usize,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(EdgeId, Way), BuildError> {
+        let k = key(Kind::Edge, e);
+        if let Some(found) = asm.edge_of(k) {
+            return Ok(found);
+        }
+        // Decided in phase 1: an edge on a curve (collapsed ones are not in a plan's bounds).
+        let Ok(EdgeIs::Curve {
+            curve,
+            made,
+            start,
+            end,
+        }) = self.edge(e)
+        else {
+            return Err(BuildError::Degenerate { edge: k });
+        };
+        let (start, end) = (
+            self.commit_vertex(asm, start)?,
+            self.commit_vertex(asm, end)?,
+        );
+        asm.add_edge(
+            EdgeSpec {
+                entity: k,
+                curve_entity: key(Kind::Curve, curve),
+                curve: made,
+                start,
+                end,
+                same_sense: true,
+            },
+            budget,
+            stop,
+        )
+    }
+}

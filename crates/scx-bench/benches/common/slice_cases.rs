@@ -21,6 +21,16 @@
 //! - `slice/tess/<recipe>`: scx's `tessellate` (faces and edges, chord 1% of the cube root of
 //!   the volume) against the pin's `tessellate_boundaries` (edges only; the pin has no
 //!   face mesher), and `slice/wire/<recipe>` scx's `wireframe` (edges only) against the same.
+//! - `slice/check/<recipe>` and `slice/check_full/<recipe>` (research 74 CO3): scx's `check` at
+//!   `Scope::Import` and `Scope::Full` of the built body against the pin's `check_brep` at
+//!   `Level2` (every test; the pin has no cheaper level that asks the same questions), the
+//!   pin's B-rep clone counted;
+//! - `slice/stitch/<recipe>`: the built body taken apart to one sheet per face and stitched
+//!   to a solid again, `scx_stitch::stitch` against the pin's `unstitch` (setup) and
+//!   `api_stitch_into_solid` (the pin's clone counted);
+//! - `slice/draw/<recipe>`: one hidden-line drawing of the built body from a fixed oblique
+//!   view, scx's `prepare` and `Scene::hidden_lines` against the pin's `hlr::prepare` and
+//!   `hlr::hidden_lines`.
 //!
 //! The setup that builds a case's bodies is not counted. A case whose scx side refuses
 //! (a recipe scx does not build yet) is left out.
@@ -31,16 +41,19 @@ use scx_bench::Case;
 use scx_bodyq::classify_point;
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document};
+use scx_brep::{Brep, Document, Draft, EdgeId, RegionId, ShellRecord, VertexId};
+use scx_check::{Scope, check};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath::{atan2, hypot};
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2 as XP2;
 use scx_num::vector3d::{Point3 as XP3, Vec3 as XV3};
+use scx_stitch::{Want, stitch};
 use scx_testkit::csg::box_points;
 use scx_testkit::profile::Seg;
 use scx_testkit::recipe::{self, Op, Part, Recipe, Shape};
+use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use solidcore::boolean::api_brep::{boolean_difference, boolean_intersection, boolean_union};
@@ -479,8 +492,194 @@ fn tess_case(wire_only: bool, r: &Recipe, sb: &Brep, pb: PinBrep) -> Option<Case
     })
 }
 
+fn pin_check_level() -> solidcore::topology::brep::validation::CheckLevel {
+    solidcore::topology::brep::validation::CheckLevel::Level2
+}
+
+fn check_case(full: bool, r: &Recipe, sb: &Brep, pb: PinBrep) -> Option<Case> {
+    let scope = if full { Scope::Full } else { Scope::Import };
+    let scx = move |b: &Brep| {
+        let doc = Document::default();
+        let mut scratch = Scratch::new();
+        let settings = Settings::new();
+        let stop = Stop::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        check(b, &mut cx, scope).map_or(u64::MAX, |f| count(f.list.len()) + 1)
+    };
+    let pin = |b: &Mutex<PinBrep>| {
+        use solidcore::topology::brep::validation::{ValidityScope, check_brep_scoped};
+        let mut k = Kernel::default();
+        let Ok(mut b) = b.lock() else { return u64::MAX };
+        check_brep_scoped(&mut k, &mut b, pin_check_level(), ValidityScope::Body)
+            .map_or(u64::MAX, |c| count(c.lines().len()) + 1)
+    };
+    // A side that cannot run the check is not a case.
+    let pb = Mutex::new(pb);
+    if scx(sb) == u64::MAX || pin(&pb) == u64::MAX {
+        return None;
+    }
+    let phase = if full { "check_full" } else { "check" };
+    Some(fold(
+        &format!("slice/{phase}/{}", r.name),
+        sb.clone(),
+        pb,
+        scx,
+        pin,
+    ))
+}
+
+/// `body`'s faces, each its own sheet (one shell in the outside on both sides), in face order.
+fn explode(body: &Brep) -> Option<Vec<Brep>> {
+    let doc = Document::default();
+    body.faces()
+        .map(|f| {
+            let mut d = Draft::new();
+            let shell = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).ok()?;
+            let mut vs: BTreeMap<VertexId, VertexId> = BTreeMap::new();
+            let mut es: BTreeMap<EdgeId, EdgeId> = BTreeMap::new();
+            let mut rec = f.record().clone();
+            for u in rec.loops.iter_mut().flat_map(|l| l.uses.iter_mut()) {
+                let e = u.edge;
+                if let Some(&x) = es.get(&e) {
+                    u.edge = x;
+                    continue;
+                }
+                let mut g = body.edge(e)?.geometry().clone();
+                for end in &mut g.ends {
+                    let v = *end;
+                    if let Some(&x) = vs.get(&v) {
+                        *end = x;
+                    } else {
+                        let x = d.add_vertex(body.vertex(v)?.record().clone()).ok()?;
+                        vs.insert(v, x);
+                        *end = x;
+                    }
+                }
+                let x = d.add_edge(g).ok()?;
+                es.insert(e, x);
+                u.edge = x;
+            }
+            rec.sides = [shell, shell];
+            let x = d.add_face(rec).ok()?;
+            d.write_pcurves(x, &doc).ok()?;
+            d.finish(&doc).ok().map(|(b, _)| b)
+        })
+        .collect()
+}
+
+fn stitch_case(r: &Recipe, sb: &Brep) -> Option<Case> {
+    let sheets = explode(sb)?;
+    let scx = |s: &Vec<Brep>| {
+        let doc = Document::default();
+        let mut scratch = Scratch::new();
+        let settings = Settings::new();
+        let stop = Stop::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let refs: Vec<&Brep> = s.iter().collect();
+        stitch(&refs, Want::Solid, &mut cx).map_or(u64::MAX, |s| count(s.done.body.faces().count()))
+    };
+    if scx(&sheets) == u64::MAX {
+        return None;
+    }
+    // The pin has no B-rep clone and stitching consumes its input, so each run builds the
+    // recipe and takes it apart first; that part is `slice/build` plus `unstitch`, and the
+    // stitch's own cost is this row less those (reported so in the write-up).
+    let pin = |r: &Recipe| {
+        let Some((mut k, mut b)) = pin_build(r) else {
+            return u64::MAX;
+        };
+        if solidcore::topology::brep::p7::unstitch(&mut k, &mut b, None).is_err() {
+            return u64::MAX;
+        }
+        solidcore::heal::stitch::p1::api_stitch_into_solid(&mut k, Some(&mut b))
+            .map_or(u64::MAX, |_| count(b.face_list().len()))
+    };
+    if pin(r) == u64::MAX {
+        return None;
+    }
+    Some(fold(
+        &format!("slice/stitch/{}", r.name),
+        sheets,
+        r.clone(),
+        scx,
+        pin,
+    ))
+}
+
+/// The view of the draw cases: oblique, so no face is edge-on and every edge image crosses
+/// others.
+const DRAW_DIRECTION: [f64; 3] = [-0.3, -0.5, -0.8];
+
+fn draw_case(r: &Recipe, sb: &Brep, mut pb: PinBrep) -> Option<Case> {
+    let scx = |b: &Brep| {
+        let doc = Document::default();
+        let mut scratch = Scratch::new();
+        let settings = Settings::new();
+        let stop = Stop::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let d = DRAW_DIRECTION;
+        let Ok(view) = scx_hlr::View::new(XV3::new(d[0], d[1], d[2]), XV3::new(0.0, 0.0, 1.0))
+        else {
+            return u64::MAX;
+        };
+        let bodies = [(b, Frame::WORLD)];
+        let Ok(scene) = scx_hlr::prepare(&bodies, &mut cx) else {
+            return u64::MAX;
+        };
+        scene.hidden_lines(&view, &mut cx).map_or(u64::MAX, |d| {
+            count(d.lines.iter().map(|l| l.spans.len()).sum::<usize>())
+        })
+    };
+    // The pin draws from its record body (`solidcore-ops`), converted once in the setup.
+    let record = solidcore_convert::brep::to_record(&mut Kernel::default(), &mut pb)
+        .ok()?
+        .0;
+    let pin = |b: &solidcore_record::brep::Brep| {
+        use solidcore_ops::hlr;
+        use solidcore_record::Vec3 as RV;
+        let d = DRAW_DIRECTION;
+        let opts = hlr::Options::default();
+        let Ok(view) = hlr::View::new(
+            RV {
+                x: d[0],
+                y: d[1],
+                z: d[2],
+            },
+            RV {
+                x: 0.0,
+                y: 0.0,
+                z: 1.0,
+            },
+        ) else {
+            return u64::MAX;
+        };
+        let Ok(prepared) = hlr::prepare(b, &opts) else {
+            return u64::MAX;
+        };
+        let rv = |x, y, z| RV { x, y, z };
+        let place = hlr::Placement {
+            body: 0,
+            rotation: [rv(1.0, 0.0, 0.0), rv(0.0, 1.0, 0.0), rv(0.0, 0.0, 1.0)],
+            translation: rv(0.0, 0.0, 0.0),
+        };
+        hlr::hidden_lines(&[prepared], &[place], &view, &opts, &|| false).map_or(u64::MAX, |d| {
+            count(d.lines.iter().map(|l| l.pieces.len()).sum::<usize>())
+        })
+    };
+    if scx(sb) == u64::MAX || pin(&record) == u64::MAX {
+        return None;
+    }
+    Some(fold(
+        &format!("slice/draw/{}", r.name),
+        sb.clone(),
+        record,
+        scx,
+        pin,
+    ))
+}
+
 /// The phases a Boolean recipe has a case for.
-const PHASES: [&str; 7] = [
+const PHASES: [&str; 11] = [
     "build",
     "parts",
     "mass",
@@ -488,6 +687,10 @@ const PHASES: [&str; 7] = [
     "classify",
     "tess",
     "wire",
+    "check",
+    "check_full",
+    "stitch",
+    "draw",
 ];
 
 /// The case `name` (`slice/<phase>/<recipe>`), its bodies built; `None` for a name that is
@@ -509,6 +712,10 @@ pub fn case(name: &str) -> Option<Case> {
                 "classify" => classify_case(&r, &sb, pb),
                 "tess" => tess_case(false, &r, &sb, pb),
                 "wire" => tess_case(true, &r, &sb, pb),
+                "check" => check_case(false, &r, &sb, pb),
+                "check_full" => check_case(true, &r, &sb, pb),
+                "stitch" => stitch_case(&r, &sb),
+                "draw" => draw_case(&r, &sb, pb),
                 _ => None,
             }
         }

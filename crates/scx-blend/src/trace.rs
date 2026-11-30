@@ -18,13 +18,16 @@ use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
+use scx_nurbs_surface::ParamAxis;
+use scx_surface::Surface;
 use scx_surface::blend::{
-    Blend, ExactRound, Law, Measure, RailKnot, RailSpan, Section, Side, Size as DefSize, Station,
-    Support, rail_curve,
+    Blend, ExactRound, Law, Measure, RailError, RailKnot, RailSpan, Section, Side, Size as DefSize,
+    Station, Support, rail_curve,
 };
 
 use crate::TraceError;
 use crate::chain::{Chain, ROUNDING, curve_of, decide_sides, read};
+use crate::closed::{self, Closed};
 use crate::size::{Size, SizeError};
 
 const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
@@ -79,6 +82,7 @@ pub struct Run {
     rails: [[f64; 2]; 2],
     ends: [[TraceEnd; 2]; 2],
     exact: Option<ExactRound>,
+    closed: Option<Closed>,
 }
 
 impl Run {
@@ -100,7 +104,8 @@ impl Run {
         &self.blend
     }
 
-    /// The certified spans, in increasing spine parameter, covering both rails' runs.
+    /// The certified spans, in increasing spine parameter, covering both rails' runs; none
+    /// where the run is closed-form ([`Run::closed_form`]).
     #[must_use]
     pub fn spans(&self) -> &[RailSpan] {
         &self.spans
@@ -125,10 +130,26 @@ impl Run {
         self.exact
     }
 
-    /// A certified upper bound on the distance from a stored rail's point to the exact foot,
-    /// over both rails' runs.
+    /// Whether the run is closed-form (research 80, OF4f): a ball of one radius along a line
+    /// or about a circle's axis, its rails the spine's rigid copies through the feet and
+    /// nothing marched, so it has no spans.
+    #[must_use]
+    pub const fn closed_form(&self) -> bool {
+        self.closed.is_some()
+    }
+
+    pub(crate) const fn closed(&self) -> Option<&Closed> {
+        self.closed.as_ref()
+    }
+
+    /// An upper bound on the distance from a stored rail's point to the exact foot, over
+    /// both rails' runs: certified by the spans, or a closed-form run's rounding-level bound
+    /// ([`Run::closed_form`]).
     #[must_use]
     pub fn bound(&self) -> f64 {
+        if let Some(c) = &self.closed {
+            return c.bound;
+        }
         let mut b = 0.0_f64;
         for s in &self.spans {
             let [a, z] = s.t();
@@ -393,28 +414,6 @@ fn run(
         tol,
     };
 
-    // the first station, on the seeded root, inside both faces
-    budget.charge(1)?;
-    let first = tracer
-        .blend
-        .station_from(tm, seeds)
-        .map_err(|cause| TraceError::Station { edge: e, cause })?;
-    for (k, (foot, face)) in first.feet().iter().zip(reading.faces).enumerate() {
-        if !((*foot - reading.p).length() <= reach) {
-            return Err(TraceError::StartsOutside { edge: e, face });
-        }
-        let uv = first.uv().get(k).copied().unwrap_or(Point2::ORIGIN);
-        match tracer.point_side(k, uv)? {
-            UvSide::Inside | UvSide::Near => {}
-            UvSide::Outside => return Err(TraceError::StartsOutside { edge: e, face }),
-        }
-    }
-    budget.charge(1)?;
-    let k0 = tracer
-        .blend
-        .rail_knot(&first)
-        .map_err(|cause| TraceError::Rail { edge: e, cause })?;
-
     let speed = |t: f64| curve.jet::<1>(t, Approach::Above).d[0].length();
     // an open spine that turns back on itself (an arc past half a turn) is continued no
     // further than where its ends' tangent lines meet: past that it holds points twice
@@ -437,6 +436,53 @@ fn run(
             law_held(l, tb, lims[1], 0.5 * low),
         ];
     }
+    if law.is_none() {
+        let ask = closed::Ask {
+            body,
+            edge: e,
+            faces: reading.faces,
+            lims,
+            tm,
+            joins,
+            seeds,
+            blend: &tracer.blend,
+            tol,
+        };
+        if let Some(m) = closed::run(&ask, |j, uv| tracer.point_side(j, uv), budget, stop)? {
+            return Ok(Run {
+                edge: e,
+                faces: reading.faces,
+                blend: m.blend,
+                spans: Vec::new(),
+                rails: m.rails,
+                ends: m.ends,
+                exact: Some(m.exact),
+                closed: Some(m.closed),
+            });
+        }
+    }
+    // the first station, on the seeded root, inside both faces
+    budget.charge(1)?;
+    let first = tracer
+        .blend
+        .station_from(tm, seeds)
+        .map_err(|cause| TraceError::Station { edge: e, cause })?;
+    for (k, (foot, face)) in first.feet().iter().zip(reading.faces).enumerate() {
+        if !((*foot - reading.p).length() <= reach) {
+            return Err(TraceError::StartsOutside { edge: e, face });
+        }
+        let uv = first.uv().get(k).copied().unwrap_or(Point2::ORIGIN);
+        match tracer.point_side(k, uv)? {
+            UvSide::Inside | UvSide::Near => {}
+            UvSide::Outside => return Err(TraceError::StartsOutside { edge: e, face }),
+        }
+    }
+    budget.charge(1)?;
+    let k0 = tracer
+        .blend
+        .rail_knot(&first)
+        .map_err(|cause| TraceError::Rail { edge: e, cause })?;
+
     let fwd = tracer.march(&k0, 1.0, lims[1], budget, stop)?;
     let bwd = tracer.march(&k0, -1.0, lims[0], budget, stop)?;
 
@@ -495,6 +541,7 @@ fn run(
         rails,
         ends,
         exact,
+        closed: None,
     })
 }
 
@@ -577,6 +624,29 @@ fn normal_turn(jet: &SurfaceJet<Vec3, 2>, duv: [f64; 2]) -> f64 {
     if w.is_nan() { f64::INFINITY } else { w }
 }
 
+/// Whether a rail on `s` from `from` to `to` crosses an interior knot line of a NURBS
+/// support: `to` lies past an end of the knot span holding `from` (taken from above, as the
+/// station's patch is) that is not the domain's end. Past the domain's end the end span's
+/// polynomial continues the surface, as the station reads it.
+fn crosses_knot(s: &Surface, from: Point2, to: Point2) -> bool {
+    let Surface::Nurbs(n) = s else {
+        return false;
+    };
+    [(ParamAxis::U, from.x, to.x), (ParamAxis::V, from.y, to.y)]
+        .into_iter()
+        .any(|(axis, a, b)| {
+            let kv = n.knot_vector(axis);
+            let (d, k) = (kv.domain(), kv.knots());
+            let Ok(span) = kv.span(a, Approach::Above) else {
+                return true;
+            };
+            match (k.get(span), k.get(span + 1)) {
+                (Some(&lo), Some(&hi)) => (b < lo && lo > d.min()) || (b > hi && hi < d.max()),
+                _ => true,
+            }
+        })
+}
+
 /// A rail standing in before the trace has built one: the line through the seed.
 fn placeholder(seed: Point2) -> Result<Curve2, TraceError> {
     Line2::new(seed, Vec2::new(1.0, 0.0))
@@ -636,7 +706,7 @@ impl Tracer<'_> {
     }
 
     /// The span between two knots, in increasing parameter.
-    fn span(&self, a: &RailKnot, b: &RailKnot) -> Result<RailSpan, scx_surface::blend::RailError> {
+    fn span(&self, a: &RailKnot, b: &RailKnot) -> Result<RailSpan, RailError> {
         if a.t() < b.t() {
             self.blend.rail_span(a, b)
         } else {
@@ -732,9 +802,14 @@ impl Tracer<'_> {
                 h = h.min(p * grow(AIM * self.tol, b));
             }
             let t1 = if h >= rem { limit } else { cur.t() + dir * h };
+            self.knot_free(&cur, t1)?;
             let next = self.knot_at(&cur, t1, budget);
             let (knot, span) = match next {
                 Ok(x) => x,
+                Err(TraceError::Rail {
+                    cause: cause @ RailError::KnotLine { .. },
+                    edge,
+                }) => return Err(TraceError::Rail { edge, cause }),
                 Err(err) if !self.inside_edge(t1) => {
                     // past the edge's end the trace runs out where it cannot continue
                     let _ = err;
@@ -800,6 +875,29 @@ impl Tracer<'_> {
             leg.reached = cur.t();
         }
         Ok(leg)
+    }
+
+    /// `Ok` unless the step from `cur` to `t1`, predicted along the rails' stored
+    /// derivatives, crosses an interior knot line of a NURBS support: one span's series is
+    /// read on one polynomial piece, so a crossing is refused by name before any proof, and
+    /// never read as the trace running out (research 80, `BL8n` decision 3).
+    fn knot_free(&self, cur: &RailKnot, t1: f64) -> Result<(), TraceError> {
+        let ahead = cur.ahead(t1 - cur.t());
+        let from = cur.station().uv();
+        let crossed = self
+            .blend
+            .supports()
+            .iter()
+            .zip(from.iter().zip(&ahead))
+            .any(|(s, (a, b))| crosses_knot(s.surface(), *a, *b));
+        if crossed {
+            let t = [cur.t().min(t1), cur.t().max(t1)];
+            return Err(TraceError::Rail {
+                edge: self.edge,
+                cause: RailError::KnotLine { t },
+            });
+        }
+        Ok(())
     }
 
     /// The certified knot at `t1` seeded from `cur`, and the span to it.

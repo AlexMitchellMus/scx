@@ -306,20 +306,19 @@ fn a_side_far_from_the_round_moves_freely() {
 }
 
 #[test]
-fn a_blend_moved_with_its_tangent_sides_waits_on_the_tangent_meet() {
-    // Moving the round and both its sides together keeps the tangency, so none is torn; the
-    // new edges are tangent meets, which the core does not make yet (SM6b).
+fn a_blend_offset_with_its_tangent_sides_is_the_offset_section() {
+    // Offsetting the round and both its sides together keeps the tangency, so none is torn;
+    // the new edges are tangent meets (LO3n). The section becomes the 21 x 21 square less
+    // its corner square of side 6, plus the quarter disc of radius 6.
     let m = rounded();
     let [_, east, round, north, _] = m.faces.walls[0][..] else {
         panic!()
     };
-    let e = mv(&m.body, &[east, round, north], Motion::Offset(mm(1.0))).unwrap_err();
-    assert!(
-        matches!(
-            e,
-            LocalError::Unsupported(LocalCause::Replace(ReplaceUnsupported::TangentMeet { .. }))
-        ),
-        "{e:?}"
+    moved(
+        &m.body,
+        &[east, round, north],
+        Motion::Offset(mm(1.0)),
+        20.0 * (441.0 - 36.0 + 9.0 * PI),
     );
 }
 
@@ -482,21 +481,121 @@ fn bad_calls_are_refused() {
     }
 }
 
-#[test]
-fn a_nurbs_offset_is_unsupported_by_name() {
+/// `body` with face `f`'s surface (a plane, cylinder or other kind with a NURBS image) given
+/// as that image over exactly the box its edges' ends span, its pcurves fitted.
+fn with_nurbs_image(body: &Brep, f: FaceId) -> Brep {
     use scx_num::extent1d::Extent1d;
     use scx_num::extent2d::Extent2d;
-    let m = cube();
-    let Surface::Plane(p) = m.body.face(m.faces.top).unwrap().surface().clone() else {
-        panic!()
-    };
+    let face = body.face(f).unwrap();
+    let s = face.surface().clone();
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let uvs: Vec<_> = face
+        .uses()
+        .map(|u| {
+            s.invert(u.start().point(), None, None, &mut budget, &stop)
+                .unwrap()
+                .foot()
+                .at
+        })
+        .collect();
     let over = Extent2d::from_intervals(
-        Extent1d::new(-20.0, 20.0).unwrap(),
-        Extent1d::new(-20.0, 20.0).unwrap(),
+        Extent1d::hull(uvs.iter().map(|q| q.x)).unwrap(),
+        Extent1d::hull(uvs.iter().map(|q| q.y)).unwrap(),
     );
-    let n = Surface::Nurbs(std::sync::Arc::new(p.to_nurbs(&over).unwrap()));
+    let n = Surface::Nurbs(std::sync::Arc::new(s.to_nurbs(&over).unwrap()));
+    let doc = doc();
+    let mut d = body.edit();
+    d.face_mut(f).unwrap().surface = n;
+    d.write_pcurves_fitting(f, &doc, &mut budget, &stop)
+        .unwrap();
+    d.finish(&doc).map_err(|u| u.cause).unwrap().0
+}
+
+#[test]
+fn a_nurbs_plane_offset_is_the_parallel_block() {
+    // The cube's top and east side as NURBS images of their planes: an offset by d is the
+    // plane's parallel copy, so the block grows by 100 d (ruling LO4n: PK2's certified net).
+    let m = cube();
+    let b = with_nurbs_image(&m.body, m.faces.top);
+    assert!(matches!(
+        b.face(m.faces.top).unwrap().surface(),
+        Surface::Nurbs(_)
+    ));
+    for d in [2.0, -3.0] {
+        moved(
+            &b,
+            &[m.faces.top],
+            Motion::Offset(mm(d)),
+            100.0 * (10.0 + d),
+        );
+    }
+    let b = with_nurbs_image(&m.body, east(&m));
+    moved(&b, &[east(&m)], Motion::Offset(mm(1.5)), 1150.0);
+}
+
+/// A half disc of radius 1 about the origin (the flat side on y = 0, the round above it)
+/// extruded 2: its faces by segment `[flat, round]`.
+fn half_cylinder() -> scx_make::Made<scx_make::ExtrudeFaces> {
+    let p = Point2::new;
+    let outer = vec![
+        Segment::line(p(-1.0, 0.0), p(1.0, 0.0)),
+        Segment::arc(p(0.0, 0.0), p(1.0, 0.0), p(-1.0, 0.0), Sense::Forward),
+    ];
+    let region = Region::new(outer, vec![], doc().resolution()).unwrap();
+    scx_make::extrude(&region, &plain(), Span::new(mm(0.0), mm(2.0)), &doc()).unwrap()
+}
+
+#[test]
+fn a_nurbs_cylinder_wall_offset_is_the_cylinder_of_the_larger_radius() {
+    // The round of a half cylinder as the NURBS image of its cylinder. Offset by d it is the
+    // radius 1 + d: the volume is pi (1 + d)^2 / 2 times the height 2, the flat side and the
+    // caps meeting it where they cross.
+    let m = half_cylinder();
+    let round = m.faces.walls[0][1];
+    let b = with_nurbs_image(&m.body, round);
+    assert!(matches!(
+        b.face(round).unwrap().surface(),
+        Surface::Nurbs(_)
+    ));
+    let d = 0.5;
+    let done = mv(&b, &[round], Motion::Offset(mm(d))).unwrap();
+    let (v, want) = (vol(&done.body), PI * (1.0 + d) * (1.0 + d));
+    assert!((v - want).abs() <= 1e-5 * want, "{v} != {want}");
+    assert_eq!(class(&done.body), Class::Solid);
+}
+
+#[test]
+fn a_nurbs_offset_past_the_radius_of_curvature_is_refused_by_name() {
+    let m = half_cylinder();
+    let round = m.faces.walls[0][1];
+    let b = with_nurbs_image(&m.body, round);
+    // Inward past the radius 1: the cylinder's offset folds (a closed-form one collapses).
+    let e = mv(&b, &[round], Motion::Offset(mm(-1.2))).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            LocalError::Refused(LocalRefusal::Move(MoveRefusal::OffsetFolds { face, .. })) if face == round
+        ),
+        "{e:?}"
+    );
+}
+
+#[test]
+fn a_procedural_offset_is_unsupported_by_name() {
+    let m = cube();
+    let line = scx_curve::Line::new(Point3::new(0.0, 0.0, 10.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+    let ex = scx_surface::Extrusion::new(
+        &scx_curve::Curve::Line(line),
+        scx_num::extent1d::Extent1d::new(0.0, 10.0).unwrap(),
+        Vec3::new(0.0, 1.0, 0.0),
+        scx_num::extent1d::Extent1d::new(0.0, 10.0).unwrap(),
+    )
+    .unwrap();
+    let p = Surface::Procedural(std::sync::Arc::new(
+        scx_surface::Procedural::new(ex).unwrap(),
+    ));
     let mut draft = m.body.edit();
-    draft.face_mut(m.faces.top).unwrap().surface = n;
+    draft.face_mut(m.faces.top).unwrap().surface = p;
     let (body, _) = draft.finish(&doc()).unwrap();
     assert_eq!(
         mv(&body, &[m.faces.top], Motion::Offset(mm(1.0))).unwrap_err(),

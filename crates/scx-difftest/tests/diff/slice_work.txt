@@ -65,3 +65,10 @@ s7-planar-rects-union 54
 s7-section-cube-by-plane 88
 s7-section-cylinder-oblique 55
 s7-section-sphere-by-plane 29
+lo-delete-boss 0
+lo-dome-box-top 28
+lo-move-top-in 8
+lo-move-top-out 8
+lo-move-wall-out 8
+lo-remove-top 0
+lo-untrim-top-hole 0
