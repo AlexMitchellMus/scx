@@ -27,6 +27,7 @@ mod index;
 pub mod key;
 pub mod model;
 pub mod read;
+pub mod write;
 
 pub use cause::{Cause, ModelError, PlacementFault};
 pub use geometry::{
@@ -40,3 +41,4 @@ pub use model::{
 pub use read::{BodyRead, Gaps, Joined, Loaded, Read, ReadBody, Refusal, RegionRead, read};
 /// The finishing step this crate's reader shares with the STEP build.
 pub use scx_step::assemble;
+pub use write::{Approximation, Source, WriteError, Written, write};

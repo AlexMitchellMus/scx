@@ -1,0 +1,231 @@
+// Written for solidcorex. Apache-2.0.
+//! The writer (86 CD3) against closed forms and round trips: a body written to the model and
+//! read back (read, write, read) keeps its topology counts and its volume (a box's 24, a
+//! cylinder's pi r^2 h, a sphere's 4/3 pi r^3, a cone frustum's closed form); a body with a
+//! cavity is two shells; a screw's procedural walls are written as nets whose certified bound is
+//! recorded and is within the document's resolution; every model written reads with no face
+//! refused.
+
+#![allow(
+    clippy::pedantic,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::float_cmp
+)]
+
+use std::f64::consts::PI;
+
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document};
+use scx_cadir::{BodyKind, Gaps, Loaded, Model, Read, SurfaceCarrier, Written, read, write};
+use scx_make::{LawPoint, Screw, Walls};
+use scx_mass::{MassSpec, RelAccuracy, mass};
+use scx_num::budget::Stop;
+use scx_num::frame::Frame;
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_planar::{Region, Segment};
+
+fn run<R>(f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
+    let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
+    let mut scratch = Scratch::default();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    f(&mut cx)
+}
+
+fn volume(b: &Brep) -> f64 {
+    run(|cx| {
+        let spec = MassSpec::new(RelAccuracy::new(1e-9).unwrap()).with_about(Point3::ORIGIN);
+        mass(b, &spec, cx.scratch, &mut cx.budget(), cx.stop)
+            .unwrap()
+            .volume
+    })
+}
+
+fn mm(x: f64) -> Length {
+    Length::from_mm(x)
+}
+
+fn plain() -> Frame {
+    Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap()
+}
+
+fn at(o: [f64; 3]) -> Frame {
+    Frame::new(
+        Point3::new(o[0], o[1], o[2]),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap()
+}
+
+fn written(b: &Brep) -> Written {
+    run(|cx| write(b, cx)).unwrap()
+}
+
+fn read_model(m: &Model) -> Read {
+    run(|cx| read(m, Gaps::AsWritten, cx)).unwrap()
+}
+
+/// Every region of every body of `r`, with no face refused.
+fn loaded(r: &Read) -> Vec<&Loaded> {
+    r.bodies
+        .iter()
+        .flat_map(|b| &b.outcome.as_ref().unwrap().regions)
+        .map(|g| {
+            assert!(g.refused.is_empty(), "{:?}", g.refused);
+            g.outcome.as_ref().unwrap()
+        })
+        .collect()
+}
+
+fn counts(b: &Brep) -> (usize, usize, usize) {
+    (b.vertices().count(), b.edges().count(), b.faces().len())
+}
+
+/// Writes `b`, reads it, writes that, reads again: the counts and volume agree each time.
+fn round_trip(b: &Brep, want_volume: f64, rel: f64) -> Written {
+    let w1 = written(b);
+    let r1 = read_model(&w1.model);
+    let l1 = loaded(&r1);
+    assert_eq!(l1.len(), 1);
+    assert_eq!(counts(&l1[0].body), counts(b));
+    let v1 = volume(&l1[0].body);
+    assert!(
+        (v1 - want_volume).abs() <= rel * want_volume,
+        "{v1} vs {want_volume}"
+    );
+    let w2 = written(&l1[0].body);
+    let r2 = read_model(&w2.model);
+    let l2 = loaded(&r2);
+    assert_eq!(counts(&l2[0].body), counts(b));
+    let v2 = volume(&l2[0].body);
+    assert!((v2 - v1).abs() <= 1e-9 * v1, "{v2} vs {v1}");
+    w1
+}
+
+#[test]
+fn a_box_is_a_solid_body_of_its_closed_form_volume() {
+    let b = scx_make::block(
+        &at([1.0, 2.0, 3.0]),
+        [mm(2.0), mm(3.0), mm(4.0)],
+        &Document::default(),
+    )
+    .unwrap()
+    .body;
+    let w = round_trip(&b, 24.0, 1e-9);
+    assert_eq!(w.model.bodies.len(), 1);
+    assert_eq!(w.model.bodies[0].kind, BodyKind::Solid);
+    assert_eq!(
+        (
+            w.model.vertices.len(),
+            w.model.edges.len(),
+            w.model.faces.len()
+        ),
+        (8, 12, 6)
+    );
+    assert!(w.approximations.is_empty());
+}
+
+#[test]
+fn a_cylinder_a_sphere_and_a_cone_are_written_as_their_kinds() {
+    let doc = Document::default();
+    let cyl = scx_make::cylinder(&plain(), mm(2.0), mm(5.0), &doc)
+        .unwrap()
+        .body;
+    let w = round_trip(&cyl, PI * 4.0 * 5.0, 1e-9);
+    assert!(
+        w.model
+            .surfaces
+            .iter()
+            .any(|s| matches!(s.carrier, SurfaceCarrier::Cylinder { .. }))
+    );
+
+    let sph = scx_make::sphere(&plain(), mm(3.0), &doc).unwrap().body;
+    let w = round_trip(&sph, 4.0 / 3.0 * PI * 27.0, 1e-9);
+    assert!(
+        w.model
+            .surfaces
+            .iter()
+            .any(|s| matches!(s.carrier, SurfaceCarrier::Sphere { .. }))
+    );
+
+    let cone = scx_make::cone(&plain(), [mm(3.0), mm(1.0)], mm(4.0), &doc)
+        .unwrap()
+        .body;
+    let frustum = PI * 4.0 / 3.0 * (9.0 + 3.0 + 1.0);
+    let w = round_trip(&cone, frustum, 1e-9);
+    assert!(
+        w.model
+            .surfaces
+            .iter()
+            .any(|s| matches!(s.carrier, SurfaceCarrier::Cone { .. }))
+    );
+}
+
+#[test]
+fn a_cavity_is_a_second_shell_of_the_one_region() {
+    let doc = Document::default();
+    let outer = scx_make::block(&at([0.0; 3]), [mm(6.0); 3], &doc)
+        .unwrap()
+        .body;
+    let inner = scx_make::block(&at([2.0; 3]), [mm(2.0); 3], &doc)
+        .unwrap()
+        .body;
+    let b = run(|cx| boolean(&outer, &inner, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    let w = written(&b);
+    assert_eq!(w.model.regions.len(), 1);
+    assert_eq!(w.model.regions[0].shells.len(), 2);
+    let r = read_model(&w.model);
+    let l = loaded(&r);
+    assert!((volume(&l[0].body) - (216.0 - 8.0)).abs() < 1e-8);
+}
+
+fn segs(p: &[[f64; 2]]) -> Vec<Segment> {
+    p.iter()
+        .zip(p.iter().cycle().skip(1))
+        .map(|(a, b)| Segment::line(Point2::new(a[0], a[1]), Point2::new(b[0], b[1])))
+        .collect()
+}
+
+#[test]
+fn a_screws_procedural_walls_are_nets_with_a_certified_bound() {
+    let doc = Document::default();
+    let region = Region::new(
+        segs(&[[5.0, 0.0], [6.0, 0.0], [6.0, 1.0], [5.0, 1.0]]),
+        vec![],
+        doc.resolution(),
+    )
+    .unwrap();
+    let m = Screw {
+        pitch: 2.0,
+        turns: 2.0,
+        law: vec![LawPoint {
+            turn: 0.0,
+            offset: 0.0,
+        }],
+        walls: Walls::Pieces,
+    };
+    let b = scx_make::screw(&region, &plain(), &m, &doc).unwrap().body;
+    let w = written(&b);
+    assert!(!w.approximations.is_empty());
+    assert!(w.largest_bound().is_finite());
+    assert!(w.largest_bound() <= doc.resolution().zone().mm());
+    // Every net is a NURBS carrier, and each face on one carries at least the bound.
+    let r = read_model(&w.model);
+    let l = loaded(&r);
+    assert_eq!(l[0].body.faces().len(), b.faces().len());
+    let (v0, v1) = (volume(&b), volume(&l[0].body));
+    assert!((v0 - v1).abs() <= 1e-6 * v0, "{v0} vs {v1}");
+}

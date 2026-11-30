@@ -657,6 +657,52 @@ impl Profile {
 
 // ---------------------------------------------------------------- definitions
 
+/// A generator's own curve, in the form the definition holds it (research 86 CD3): what a
+/// writer needs to state a revolution or an extrusion by its definition. The range the
+/// definition uses is [`Revolution::range`] or [`Extrusion::range`]; the curve is the whole
+/// line, conic or NURBS curve it is part of.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum Generator {
+    /// The line `origin + direction t`.
+    Line {
+        /// A point of it.
+        origin: Point3,
+        /// Its direction, the size of one unit of `t`.
+        direction: Vec3,
+    },
+    /// The conic `origin + a cos t + b sin t` for the angle `t` in radians, `a` and `b`
+    /// conjugate semi-diameters (square for a circle or for an ellipse in its own axes,
+    /// but not required to be).
+    Conic {
+        /// Its centre.
+        origin: Point3,
+        /// The semi-diameter at `t = 0`.
+        a: Vec3,
+        /// The semi-diameter at `t = pi/2`.
+        b: Vec3,
+    },
+    /// A NURBS curve over its domain.
+    Nurbs(Arc<NurbsCurve<3>>),
+}
+
+impl Profile {
+    fn generator(&self) -> Generator {
+        match &self.shape {
+            Shape::Closed(Closed::Line { o, d }) => Generator::Line {
+                origin: *o,
+                direction: *d,
+            },
+            Shape::Closed(Closed::Conic { o, a, b }) => Generator::Conic {
+                origin: *o,
+                a: *a,
+                b: *b,
+            },
+            Shape::Nurbs(n) => Generator::Nurbs(Arc::clone(n)),
+        }
+    }
+}
+
 /// A generator revolved a whole turn about an axis.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Revolution {
@@ -771,6 +817,12 @@ impl Revolution {
         self.profile.range
     }
 
+    /// The generator's curve.
+    #[must_use]
+    pub fn generator(&self) -> Generator {
+        self.profile.generator()
+    }
+
     /// The part of `w` square to the axis.
     fn radial<T: Ring>(&self, w: Vec3<T>) -> Vec3<T> {
         let z = self.axis.as_vec().map(T::lift);
@@ -841,6 +893,12 @@ impl Extrusion {
     #[must_use]
     pub const fn range(&self) -> Extent1d {
         self.profile.range
+    }
+
+    /// The generator's curve.
+    #[must_use]
+    pub fn generator(&self) -> Generator {
+        self.profile.generator()
     }
 
     /// The range of `v`.
