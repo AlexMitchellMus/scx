@@ -620,13 +620,25 @@ fn law_chord_width_and_conic_corners_go_to_the_vertex_blend_by_name() {
             vec![linear(x, v, 1.0, 6.0), ask(vec![y, z], 1.0)],
             SetbackWhy::SizeNotRadius,
         ),
-        (vec![width(vec![x, y, z])], SetbackWhy::SizeNotRadius),
         (vec![conic(vec![x, y, z])], SetbackWhy::Section),
         (
             vec![conic(vec![x]), linear(y, v, 1.0, 2.0), ask(vec![z], 1.0)],
             SetbackWhy::SizeNotRadius,
         ),
     ];
+    // a chord width's corner still goes to the vertex blend by name, whose fill takes it
+    // since row BL14g (setback_insert.rs bounds it)
+    let asks = [width(vec![x, y, z])];
+    let plan = planned(&body, &asks);
+    assert_eq!(
+        classify(&body, &plan, &asks, three(&plan), &BlendOptions::default()),
+        CornerRoute::ViaSetback {
+            event: CornerEvent::Ball,
+            why: SetbackWhy::SizeNotRadius,
+            fallback: None,
+        }
+    );
+    assert_eq!(run(&body, &asks).unwrap().fills.len(), 1);
     for (asks, why) in cases {
         let plan = planned(&body, &asks);
         let corner = three(&plan);

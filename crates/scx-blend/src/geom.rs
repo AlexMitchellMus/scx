@@ -283,6 +283,16 @@ pub enum FaceEnd {
         /// The rib.
         rib: Rib,
     },
+    /// A chamfer mitred at a corner of three or more chamfers (row `BL22`): the face ends
+    /// on a chain of straight ribs, from its rail 0's end to its rail 1's end, each shared
+    /// with the chamfer across it (by `slot`, as for [`FaceEnd::Rounded`]); the chain's
+    /// inner vertices lie on no support.
+    Mitred {
+        /// The vertex.
+        vertex: VertexId,
+        /// The ribs, from rail 0's end to rail 1's, each with its slot.
+        ribs: Vec<(usize, Rib)>,
+    },
 }
 
 /// Why [`faces`] gives no geometry.

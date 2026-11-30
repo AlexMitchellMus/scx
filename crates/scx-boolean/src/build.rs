@@ -179,6 +179,13 @@ pub(crate) fn build(
             }
         }
     }
+    let solid_cell = |m: Membership| {
+        kept.values().any(|k| {
+            let [front, back] = k.solid();
+            (front && k.cells[0] == m) || (back && k.cells[1] == m)
+        })
+    };
+    crate::guard::thin_at_contacts(ops, ff, rule, labels, &solid_cell, budget, stop)?;
     let keeps = |faces: [FaceId; 2]| {
         [Side::A, Side::B]
             .into_iter()
@@ -248,12 +255,21 @@ pub(crate) fn build(
     } else {
         shells(ops, &mut m, &kept, &absorbed, doc, budget, stop)?;
     }
+    // The result's faces from an operand face with no contact stage 4 found (CO8's guard
+    // passes a region with one); the draft's face ids are the body's.
+    let near = crate::guard::near_faces(ff);
+    let far: BTreeSet<FaceId> = kept
+        .iter()
+        .filter(|(_, k)| !near.contains(&(k.side, k.of)))
+        .map(|(&f, _)| f)
+        .collect();
     let (body, changes) = m.draft.finish(&doc).map_err(|_| defect())?;
     // A result that cannot be enclosed (a face or an edge with no box) is one its own
     // queries (classification, mass, the contract) cannot answer for: not a result.
     if body.bounding_box().is_none() && body.faces().next().is_some() {
         return Err(defect());
     }
+    crate::guard::encloses_volume(&body, |f| !far.contains(&f), budget, stop)?;
     let cells = cells
         .then(|| region_cells(&body, &kept, rule))
         .transpose()?;

@@ -104,9 +104,9 @@ pub use plan::{
 };
 pub use query::edge_faces_along;
 pub use setback::{
-    HoleError, Monotone, ScaleClaim, ScaleFound, ScaleGrid, ScaleProof, ScaleSearch, ScaleWhy,
-    SectionArc, SetbackHole, Spring, SpringForm, open_scale, scaled_options, search_scale,
-    setback_hole,
+    HoleError, HoleSection, Monotone, ScaleClaim, ScaleFound, ScaleGrid, ScaleProof, ScaleSearch,
+    ScaleWhy, SectionForm, SetbackHole, Spring, SpringForm, open_scale, scaled_options,
+    search_scale, setback_hole,
 };
 pub use size::{AtWedge, Chamfer, EdgeLaw, Size, SizeError, law_at_wedge};
 pub use trace::{Run, Trace, TraceEnd, trace};

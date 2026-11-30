@@ -22,8 +22,8 @@
 use core::f64::consts::FRAC_PI_4;
 
 use scx_blend::{
-    BlendAsk, BlendOptions, Blended, CornerEvent, FillError, InsertError, SetBack, SetbackWhy,
-    Size, blend_with,
+    BlendAsk, BlendOptions, Blended, Chamfer, CornerEvent, FillError, InsertError, SetBack,
+    SetbackWhy, Size, blend_with, plan, setback_hole,
 };
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -237,4 +237,107 @@ fn what_the_fill_does_not_take_stays_refused_by_name() {
     );
     assert_eq!(err.kind(), ErrorKind::Refused);
     assert_eq!(err.row(), None);
+}
+
+/// Blends the block corner with `asks` (each of one edge, x, y and z in that order) under
+/// the default options, and checks it against the bounds above with each edge's section
+/// area `area` in place of `r² (1 − π/4)` and the hole's setbacks ([`setback_hole`]); every
+/// side's gap proved; twice, bit equal.
+fn corner_filled(asks: &[BlendAsk], area: [f64; 3]) {
+    let body = block();
+    let edges = corner_edges(&body);
+    let opts = BlendOptions::default();
+    let doc = Document::default();
+    let planned = plan(
+        &body,
+        asks,
+        doc.resolution().approx(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    let corner = planned
+        .corners()
+        .iter()
+        .find(|c| c.blended().len() == 3)
+        .unwrap();
+    let hole = setback_hole(&body, &planned, asks, corner, &opts).unwrap();
+    let s = edges.map(|e| {
+        hole.setbacks
+            .iter()
+            .find(|s| s.edge == e)
+            .unwrap()
+            .chosen
+            .mm()
+    });
+    let a = run(&body, asks, &opts).unwrap();
+    let out = &a.done.body;
+    sound(out);
+    assert_eq!(out.faces().len(), 15, "{area:?}");
+    assert_eq!(a.made.len(), 3);
+    let [fill] = a.fills.as_slice() else {
+        panic!("{:?}", a.fills);
+    };
+    assert_eq!(fill.faces().len(), 6);
+    assert_eq!(fill.sides().len(), 6);
+    for b in fill.sides() {
+        match b {
+            SpanBound::Bounded(l) => assert!(l.mm() < 1e-9, "{area:?}: {b:?}"),
+            SpanBound::Unbounded => panic!("{area:?}: unbounded"),
+        }
+    }
+    let straight: f64 = area.iter().zip(s).map(|(a, s)| a * (10.0 - s)).sum();
+    let upper = 1000.0 - straight;
+    let lower = upper - s[0] * s[1] * s[2];
+    let v = vol(out);
+    assert!(lower < v && v < upper, "{area:?}: {lower} < {v} < {upper}");
+    let b = run(&body, asks, &opts).unwrap();
+    assert_eq!(
+        scx_record::encode(out).unwrap(),
+        scx_record::encode(&b.done.body).unwrap()
+    );
+    assert_eq!(a.fills, b.fills);
+}
+
+/// Row `BL14g`'s chord: a chamfer of distances `d₁` (on the top face) and `d₂` along x
+/// meeting rounds of radius 1 along y and z takes the triangle `d₁ d₂ / 2` off its run.
+#[test]
+fn a_chamfer_meeting_rounds_at_a_block_corner_is_filled() {
+    let body = block();
+    let [x, y, z] = corner_edges(&body);
+    let faces = |e: EdgeId| -> Vec<_> { body.edge(e).unwrap().fins().map(|f| f.face).collect() };
+    let top = faces(x).into_iter().find(|f| faces(y).contains(f)).unwrap();
+    let round = 1.0 - FRAC_PI_4;
+    for d in [[1.0, 1.0], [1.0, 2.0]] {
+        let asks = [
+            BlendAsk {
+                edges: vec![x],
+                size: Size::Chamfer(Chamfer::Distances {
+                    first: mm(d[0]),
+                    second: mm(d[1]),
+                    along: top,
+                }),
+                section: Section::Chord,
+            },
+            ask(vec![y], 1.0),
+            ask(vec![z], 1.0),
+        ];
+        corner_filled(&asks, [0.5 * d[0] * d[1], round, round]);
+    }
+}
+
+/// Row `BL14g`'s chord width: on the block's square wedges a chord width `w` is the round of
+/// radius `w / √2`, so each takes `(w² / 2)(1 − π/4)` off its run.
+#[test]
+fn chord_width_rounds_at_a_block_corner_are_filled() {
+    let body = block();
+    let [x, y, z] = corner_edges(&body);
+    let width = |e: EdgeId, w: f64| BlendAsk {
+        edges: vec![e],
+        size: Size::ChordWidth(mm(w)),
+        section: Section::Circle,
+    };
+    let area = |w: f64| 0.5 * w * w * (1.0 - FRAC_PI_4);
+    let asks = [width(x, 2.0), width(y, 3.0), width(z, 4.0)];
+    corner_filled(&asks, [area(2.0), area(3.0), area(4.0)]);
 }

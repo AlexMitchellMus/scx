@@ -21,7 +21,8 @@
 //! filled (row `BL14d`, [`crate::setback_fill`]), and so is a join of two unequal ball
 //! rounds between planes along one line (row `BL14e`), its spring crossing any seam of a
 //! split side at its middle, and a turn of two ball rounds with one sharp edge, the spring
-//! creased across it (row `BL14f`): the fill's faces are `Unproven`, with only their sides'
+//! creased across it (row `BL14f`), and a meeting where chamfers (or rounds of a chord width)
+//! meet rounds, each chamfer's side of the hole its chord (row `BL14g`): the fill's faces are `Unproven`, with only their sides'
 //! G0 bounds proved ([`MadeFill`]). Everything else is refused by name before the draft is
 //! written, with the row that builds it ([`InsertError::row`]): a hole the fill does not
 //! take yet, or an end of unequal rounds (`BL14g`), an end that runs out or a smooth end with no
@@ -697,6 +698,10 @@ fn once(
                 budget.charge(1)?;
                 extra.push(corner::facet(body, &mut all, *v, reach, res).map_err(solve)?);
             }
+            CornerRoute::Built(CornerEvent::Apex) => {
+                budget.charge(1)?;
+                corner::apex(body, &mut all, *v, reach, res).map_err(solve)?;
+            }
             _ => {}
         }
     }
@@ -812,7 +817,10 @@ fn refuse_ends(
                     }
                     match route(*vertex) {
                         Some(CornerRoute::Built(
-                            CornerEvent::Turn(_) | CornerEvent::Ball | CornerEvent::Facet,
+                            CornerEvent::Turn(_)
+                            | CornerEvent::Ball
+                            | CornerEvent::Facet
+                            | CornerEvent::Apex,
                         )) => {}
                         Some(CornerRoute::ViaSetback { .. })
                             if fills.iter().any(|(v, _)| v == vertex) => {}
@@ -844,7 +852,10 @@ fn refuse_ends(
                         return Err(InsertError::Crowded { vertex: *vertex });
                     }
                 }
-                FaceEnd::Join { .. } | FaceEnd::Rounded { .. } | FaceEnd::Capped { .. } => {}
+                FaceEnd::Join { .. }
+                | FaceEnd::Rounded { .. }
+                | FaceEnd::Capped { .. }
+                | FaceEnd::Mitred { .. } => {}
             }
         }
     }
@@ -929,13 +940,15 @@ impl Insert<'_> {
         // ribs: a join's is shared by its two faces (or twice by a closed edge's), a solved
         // corner's by the faces naming its slot
         let mut ribs = Vec::with_capacity(all.len());
+        // a mitred end's chain of ribs (row BL22), by chain, face and end; empty elsewhere
+        let mut mitred: Vec<(usize, usize, usize, Vec<EdgeId>)> = Vec::new();
         let mut cuts = Vec::new();
         let mut capped = Vec::new();
-        for got in all {
+        for (c, got) in all.iter().enumerate() {
             let mut chain_ribs = Vec::with_capacity(got.len());
-            for f in got {
+            for (r, f) in got.iter().enumerate() {
                 let mut pair = [None, None];
-                for (slot, end) in pair.iter_mut().zip(f.ends()) {
+                for (k, (slot, end)) in pair.iter_mut().zip(f.ends()).enumerate() {
                     *slot = Some(match end {
                         FaceEnd::Join { vertex, rib } => self.shared(*vertex, None, rib)?,
                         FaceEnd::Rounded { vertex, slot, rib } => {
@@ -958,6 +971,15 @@ impl Insert<'_> {
                             let id = self.rib(*vertex, rib.curve(), rib.over())?;
                             capped.push((*vertex, id, rib.over()));
                             id
+                        }
+                        FaceEnd::Mitred { vertex, ribs } => {
+                            let mut chain = Vec::with_capacity(ribs.len());
+                            for (s, rib) in ribs {
+                                chain.push(self.shared_free(*vertex, *s, rib)?);
+                            }
+                            let first = chain.first().copied();
+                            mitred.push((c, r, k, chain));
+                            first.ok_or(InsertError::Rib { vertex: *vertex })?
                         }
                         FaceEnd::Corner { vertex } => {
                             return Err(InsertError::Corner {
@@ -1033,9 +1055,17 @@ impl Insert<'_> {
                 }
             };
             let mut chain_ids = Vec::with_capacity(got.len());
-            for ((f, blend), (rail, rib)) in got.iter().zip(blends).zip(rail.iter().zip(rib)) {
+            for (run, ((f, blend), (rail, rib))) in
+                got.iter().zip(blends).zip(rail.iter().zip(rib)).enumerate()
+            {
                 budget.charge(1)?;
-                let face = self.add_face(f, rail, *rib)?;
+                let chains = [0, 1].map(|k| {
+                    mitred
+                        .iter()
+                        .find(|m| (m.0, m.1, m.2) == (chain, run, k))
+                        .map_or(&[][..], |m| m.3.as_slice())
+                });
+                let face = self.add_face(f, rail, *rib, chains)?;
                 chain_ids.push(face);
                 made.push(MadeFace {
                     face,
@@ -1077,6 +1107,7 @@ impl Insert<'_> {
             .map(|p| p.0)
             .collect();
         new_edges.extend(ribs.iter().flatten().flatten());
+        new_edges.extend(mitred.iter().flat_map(|m| m.3.iter().skip(1)));
         new_edges.extend(cap_edges);
         new_edges.extend(contact_edges);
         new_edges.extend(fill_edges);
@@ -1234,6 +1265,52 @@ impl Insert<'_> {
             return Ok(id);
         }
         let id = self.rib(vertex, rib.curve(), rib.over())?;
+        self.ribs.push((key, id));
+        Ok(id)
+    }
+
+    /// A mitred corner's ridge `slot` at `vertex` (row `BL22`), shared as [`Insert::shared`]
+    /// but free to make its end vertices off every support (a chain's inner points).
+    fn shared_free(
+        &mut self,
+        vertex: VertexId,
+        slot: usize,
+        rib: &Rib,
+    ) -> Result<EdgeId, InsertError> {
+        let key = (vertex, Some(slot));
+        if let Some(&(_, id)) = self.ribs.iter().find(|(k, _)| *k == key) {
+            return Ok(id);
+        }
+        let (curve, over) = (rib.curve(), rib.over());
+        let mut ends = [vertex; 2];
+        for (end, t) in ends.iter_mut().zip([over.min(), over.max()]) {
+            let p = curve.point(t);
+            *end = if let Ok(id) = self.vertex_at(vertex, p, None) {
+                id
+            } else {
+                let id = self.draft.add_vertex(VertexRecord::new(p))?;
+                self.draft.derive(id, Origin::Vertex(vertex))?;
+                self.verts.push(NewVertex {
+                    at: vertex,
+                    id,
+                    point: p,
+                    faces: Vec::new(),
+                });
+                id
+            };
+        }
+        let [a, b] = ends;
+        if a == b {
+            return Err(InsertError::Rib { vertex });
+        }
+        let id = self.draft.add_edge(EdgeGeom::new(
+            EdgeShape::Curve {
+                curve: curve.clone(),
+                interval: over,
+            },
+            [a, b],
+        ))?;
+        self.draft.derive(id, Origin::Vertex(vertex))?;
         self.ribs.push((key, id));
         Ok(id)
     }
@@ -2087,12 +2164,14 @@ impl Insert<'_> {
     }
 
     /// Adds `f`'s face on its rails and ribs: rail 0, the end rib, rail 1 back, the start
-    /// rib back, counter-clockwise in its uv, on support 0's sides.
+    /// rib back, counter-clockwise in its uv, on support 0's sides. A mitred end (row `BL22`)
+    /// takes its chain of ribs, `chains` at that end, in place of the one rib.
     fn add_face(
         &mut self,
         f: &BlendFace,
         rails: &[Vec<Piece>; 2],
         ribs: [EdgeId; 2],
+        chains: [&[EdgeId]; 2],
     ) -> Result<FaceId, InsertError> {
         let e = f.edge();
         let ends = |pieces: &[Piece]| match (pieces.first(), pieces.last()) {
@@ -2102,46 +2181,79 @@ impl Insert<'_> {
         let (Some([s0, e0]), Some([s1, e1])) = (ends(&rails[0]), ends(&rails[1])) else {
             return Err(InsertError::Side { edge: e });
         };
-        let rib_ends = |id: EdgeId| self.draft.edge(id).map(scx_brep::Edge::ends);
-        let (Some(a), Some(b)) = (rib_ends(ribs[0]), rib_ends(ribs[1])) else {
-            return Err(InsertError::Rib { vertex: s0 });
-        };
-        let sense = |ends: [VertexId; 2], from: VertexId, to: VertexId, at: VertexId| {
-            if ends == [from, to] {
-                Ok(Sense::Forward)
-            } else if ends == [to, from] {
-                Ok(Sense::Reversed)
-            } else {
-                Err(InsertError::Rib { vertex: at })
-            }
-        };
-        let end_sense = sense(b, e0, e1, e0)?;
-        let start_sense = sense(a, s1, s0, s0)?;
-        let rib_curve = |end: usize| match f.ends().get(end) {
-            Some(
-                FaceEnd::Join { rib, .. }
-                | FaceEnd::Cut { rib, .. }
-                | FaceEnd::Rounded { rib, .. }
-                | FaceEnd::Capped { rib, .. },
-            ) => Some(rib),
-            _ => None,
-        };
-        let (Some(rib0), Some(rib1)) = (rib_curve(0), rib_curve(1)) else {
-            return Err(InsertError::Rib { vertex: s0 });
+        let pc = |curve: &Curve2, interval: Extent1d| UseGeom::Pcurve {
+            curve: curve.clone(),
+            interval,
         };
         let interval = |id: EdgeId| match self.draft.edge(id).map(|x| x.geometry().shape.clone()) {
             Some(EdgeShape::Curve { interval, .. }) => Some(interval),
             _ => None,
         };
-        let (Some(i0), Some(i1)) = (interval(ribs[0]), interval(ribs[1])) else {
-            return Err(InsertError::Rib { vertex: s0 });
-        };
+        // end `k`'s uses, from `from` to `to`: its one rib, or its mitred chain walked
+        let end_uses =
+            |k: usize, from: VertexId, to: VertexId| -> Result<Vec<EdgeUse>, InsertError> {
+                let bad = InsertError::Rib { vertex: from };
+                let edge_ends = |id: EdgeId| self.draft.edge(id).map(scx_brep::Edge::ends);
+                match f.ends().get(k) {
+                    Some(FaceEnd::Mitred {
+                        ribs: chain_ribs, ..
+                    }) => {
+                        let ids = chains.get(k).copied().unwrap_or(&[]);
+                        if ids.len() != chain_ribs.len() {
+                            return Err(bad);
+                        }
+                        // the chain runs from rail 0's end to rail 1's: the start walks it back
+                        let mut steps: Vec<(EdgeId, &Rib)> = ids
+                            .iter()
+                            .copied()
+                            .zip(chain_ribs.iter().map(|(_, r)| r))
+                            .collect();
+                        if k == 0 {
+                            steps.reverse();
+                        }
+                        let mut out = Vec::with_capacity(steps.len());
+                        let mut at = from;
+                        for (id, rib) in steps {
+                            let [a, b] = edge_ends(id).ok_or_else(|| bad.clone())?;
+                            let (sense, next) = if a == at {
+                                (Sense::Forward, b)
+                            } else if b == at {
+                                (Sense::Reversed, a)
+                            } else {
+                                return Err(bad);
+                            };
+                            let over = interval(id).ok_or_else(|| bad.clone())?;
+                            out.push(EdgeUse::new(id, sense, pc(rib.on_blend(), over)));
+                            at = next;
+                        }
+                        if at == to { Ok(out) } else { Err(bad) }
+                    }
+                    Some(
+                        FaceEnd::Join { rib, .. }
+                        | FaceEnd::Cut { rib, .. }
+                        | FaceEnd::Rounded { rib, .. }
+                        | FaceEnd::Capped { rib, .. },
+                    ) => {
+                        let id = ribs.get(k).copied().ok_or_else(|| bad.clone())?;
+                        let ends = edge_ends(id).ok_or_else(|| bad.clone())?;
+                        let sense = if ends == [from, to] {
+                            Sense::Forward
+                        } else if ends == [to, from] {
+                            Sense::Reversed
+                        } else {
+                            return Err(bad);
+                        };
+                        let over = interval(id).ok_or(bad)?;
+                        Ok(vec![EdgeUse::new(id, sense, pc(rib.on_blend(), over))])
+                    }
+                    _ => Err(bad),
+                }
+            };
+        let end_rib = end_uses(1, e0, e1).map_err(|_| InsertError::Rib { vertex: e0 })?;
+        let start_rib = end_uses(0, s1, s0).map_err(|_| InsertError::Rib { vertex: s0 })?;
         let [rail0, rail1] = f.rails();
-        let pc = |curve: &Curve2, interval: Extent1d| UseGeom::Pcurve {
-            curve: curve.clone(),
-            interval,
-        };
-        let mut uses = Vec::with_capacity(rails[0].len() + rails[1].len() + 2);
+        let mut uses =
+            Vec::with_capacity(rails[0].len() + rails[1].len() + end_rib.len() + start_rib.len());
         for (id, _, over) in &rails[0] {
             uses.push(EdgeUse::new(
                 *id,
@@ -2149,7 +2261,7 @@ impl Insert<'_> {
                 pc(rail0.on_blend(), *over),
             ));
         }
-        uses.push(EdgeUse::new(ribs[1], end_sense, pc(rib1.on_blend(), i1)));
+        uses.extend(end_rib);
         for (id, _, over) in rails[1].iter().rev() {
             uses.push(EdgeUse::new(
                 *id,
@@ -2157,7 +2269,7 @@ impl Insert<'_> {
                 pc(rail1.on_blend(), *over),
             ));
         }
-        uses.push(EdgeUse::new(ribs[0], start_sense, pc(rib0.on_blend(), i0)));
+        uses.extend(start_rib);
         let surface = f.surface();
         if !fit_loop(&mut uses, 0, &surface.domain()) {
             return Err(InsertError::Loop { face: rail0.face() });

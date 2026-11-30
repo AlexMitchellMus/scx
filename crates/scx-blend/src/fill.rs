@@ -12,6 +12,13 @@
 //! the round's rail (the section's tangent lies in the face, the spring's along the rail),
 //! so each patch's corner derivatives are tangent to both neighbours there.
 //!
+//! **A chord (row `BL14g`).** A chamfer's section is its chord, with the chamfer's plane as
+//! its neighbour. At the chord's ends the chamfer and the face meet at an angle, so no
+//! tangent plane is tangent to both: the patch takes the chamfer's there (its corner
+//! derivatives run along the chord and the rail), and each spring beside the chord turns
+//! from it to its face. The fill is G0 at those corners, as across a turn's sharp edge
+//! (row `BL14f`), and [`SetbackFill::is_g1`] says no.
+//!
 //! **The certificate.** Each side's tangency is the bound of the angle between the patch's
 //! normal and the neighbour's closed-form normal at the patch's own point, from Bernstein
 //! coefficients over whole spans, halved where needed ([`OuterJoin`]); the inner sides' as
@@ -48,8 +55,9 @@ use scx_make::{
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
+use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
-use scx_num::vector3d::Vec3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_surface::Surface;
 use scx_surface::blend::{
@@ -58,8 +66,8 @@ use scx_surface::blend::{
 
 use crate::corner::{BlendOptions, ContinuityDemand, ask_of};
 use crate::setback::{
-    HoleError, Monotone, ScaleGrid, ScaleSearch, SectionArc, SetbackHole, Spring, SpringForm, hole,
-    scaled_options, search_scale, setback_hole,
+    HoleError, HoleSection, Monotone, ScaleGrid, ScaleSearch, SectionForm, SetbackHole, Spring,
+    SpringForm, hole, scaled_options, search_scale, setback_hole,
 };
 use crate::{BlendAsk, Corner, Plan};
 
@@ -204,14 +212,8 @@ pub fn setback_fill(
     let mut sides = Vec::with_capacity(2 * n);
     let mut neighbours = Vec::with_capacity(2 * n);
     for (section, spring) in hole.sections.iter().zip(&hole.springs) {
-        let Curve::Circle(circle) = &section.curve else {
-            return Err(FillError::Hole(HoleError::NotCircle { edge: section.edge }));
-        };
         sides.push(PatchSide::new(section.curve.clone(), section.over));
-        neighbours.push(Neighbour::Cylinder {
-            origin: section.centre,
-            axis: circle.frame().z().as_vec(),
-        });
+        neighbours.push(section_neighbour(section)?);
         let (side, neighbour) = spring_side(body, spring)?;
         sides.push(side);
         neighbours.push(neighbour);
@@ -360,21 +362,21 @@ fn fill_of(
     let mut neighbours = Vec::with_capacity(2 * n);
     let mut memo = SectionMemo::new();
     for (section, spring) in hole.sections.iter_mut().zip(&hole.springs) {
-        let Curve::Circle(circle) = &section.curve else {
-            return Err(FillError::Hole(HoleError::NotCircle { edge: section.edge }));
-        };
-        let axis = circle.frame().z().as_vec();
         match ask_of(plan, asks, section.edge).map(|a| a.section) {
             Some(smooth @ Section::Smooth { .. }) => {
-                let curve = smooth_section(body, section, axis, smooth, &mut memo)?;
+                let (Curve::Circle(circle), SectionForm::Arc { centre, radius }) =
+                    (&section.curve, section.form)
+                else {
+                    return Err(FillError::Hole(HoleError::NotCircle { edge: section.edge }));
+                };
+                let axis = circle.frame().z().as_vec();
+                let curve =
+                    smooth_section(body, section, (centre, radius), axis, smooth, &mut memo)?;
                 section.curve = Curve::Nurbs(Arc::new(curve));
                 section.over = Extent1d::new(0.0, 1.0).ok_or(defect("the unit interval"))?;
                 neighbours.push(Neighbour::Sweep { axis });
             }
-            _ => neighbours.push(Neighbour::Cylinder {
-                origin: section.centre,
-                axis,
-            }),
+            _ => neighbours.push(section_neighbour(section)?),
         }
         sides.push(PatchSide::new(section.curve.clone(), section.over));
         let (side, neighbour) = spring_side(body, spring)?;
@@ -403,7 +405,8 @@ fn fill_of(
 /// to `ends[1]` as the arc runs.
 fn smooth_section(
     body: &Brep,
-    section: &SectionArc,
+    section: &HoleSection,
+    (centre, radius): (Point3, Length),
     axis: Vec3,
     smooth: Section,
     memo: &mut SectionMemo,
@@ -420,7 +423,7 @@ fn smooth_section(
         let uv = Point2::new((end - o).dot(x), (end - o).dot(y));
         let rail = Line2::new(uv, Vec2::new(axis.dot(x), axis.dot(y)))
             .map_err(|_| defect("a rail along the edge"))?;
-        let side = if (section.centre - end).dot(z) > 0.0 {
+        let side = if (centre - end).dot(z) > 0.0 {
             Side::Front
         } else {
             Side::Back
@@ -443,7 +446,7 @@ fn smooth_section(
     let blend = Blend::new(
         [s0, s1],
         Curve::Line(spine),
-        BallSize::Constant(section.radius),
+        BallSize::Constant(radius),
         smooth,
     )
     .map_err(|_| defect("the round's blend"))?;
@@ -454,6 +457,19 @@ fn smooth_section(
         .section_at(&station, memo)
         .map_err(|e| net(NetError::Section(e)))?;
     Ok(curve.curve().clone())
+}
+
+/// What lies across a section's side of the fill: an arc's round, the cylinder about the
+/// ball's centre along the edge; a chord's chamfer, its plane (row `BL14g`).
+fn section_neighbour(section: &HoleSection) -> Result<Neighbour, FillError> {
+    match (section.form, &section.curve) {
+        (SectionForm::Arc { centre, .. }, Curve::Circle(circle)) => Ok(Neighbour::Cylinder {
+            origin: centre,
+            axis: circle.frame().z().as_vec(),
+        }),
+        (SectionForm::Chord { normal, .. }, Curve::Line(_)) => Ok(Neighbour::Plane { normal }),
+        _ => Err(FillError::Hole(HoleError::NotCircle { edge: section.edge })),
+    }
 }
 
 /// A defect of the fill's own construction.

@@ -211,6 +211,16 @@ impl Labels<'_> {
         }
     }
 
+    /// The cells either side of `a`'s face `of` (front, back), before the tool is added.
+    pub(crate) fn face_cells(&self, a: &Brep, of: FaceId) -> Result<[Membership; 2], BooleanError> {
+        let face = a.face(of).ok_or_else(defect)?;
+        let cell = |fs| self.region(a, face.shell(fs).region().id());
+        Ok([
+            cell(scx_brep::FaceSide::Front)?,
+            cell(scx_brep::FaceSide::Back)?,
+        ])
+    }
+
     /// The cells either side of a piece of `side`'s face `of`, of class `c` (front, back,
     /// as its operand face faces), given that face's material is behind it where `back`;
     /// `None` for `b`'s piece of a coincident pair, which `a`'s stands for.

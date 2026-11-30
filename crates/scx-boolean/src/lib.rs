@@ -52,6 +52,7 @@ mod error;
 mod faceface;
 mod geom;
 mod given;
+mod guard;
 mod imprint;
 mod imprint_curves;
 mod imprint_op;

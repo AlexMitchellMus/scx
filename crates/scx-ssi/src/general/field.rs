@@ -786,7 +786,9 @@ struct Placed {
     p: Point3,
     q: Point2,
     inside: bool,
-    /// The distance bound to the intersection (3D).
+    /// The distance bound to the intersection (3D); at a seam cut, which lies on a chord,
+    /// that chord's ends' bound (the vertex itself within it plus the chain's sag, which
+    /// every span adds).
     err: f64,
     /// The foot's distance from the point on the field side.
     residual: f64,
@@ -1142,8 +1144,12 @@ fn seam_cut(
     if pu.is_some_and(|p| step > 0.125 * p) || pv.is_some_and(|p| step > 0.125 * p) {
         return Err(unresolved_at(a.p, (b.p - a.p).length()));
     }
-    let p = out.ns.point(uv);
-    let err = up(a.err.max(b.err) + sag);
+    // The cut is the point of the chord in space at the seam's parameter, and keeps the
+    // chord's ends' bound: the spans either side of it lie on the chord, so they are
+    // within that bound plus the sag, as the chord was. Placed on the surface instead, it
+    // would be within the sag of the chord, and its spans would count the sag twice.
+    let p = a.p + (b.p - a.p) * t;
+    let err = a.err.max(b.err);
     let residual = a.residual.max(b.residual);
     let end = Placed {
         uv,
