@@ -646,3 +646,103 @@ and the count file keeps them `unsupported`. No test was removed or weakened.
 (the pin builds `14283...#3` to truth). The march would stop at a certified angle off tangency and
 close the end with the faces' common tangent plane. This needs its own row, its own truth tests, and
 a design that is not a march through the singularity.
+
+## 13. XT9 as built (11-30)
+
+**Cause.** The time in the far rigid-motion torus/box cases was not `Torus::eval` as such but how loose
+the box jets of traced curves were. The volume enclosure (`scx-mass` `enclose`) takes a curve's jet over a
+box of parameter from the interval evaluator. On a traced edge (a non-rational cubic with 8 to 18 knots
+inside a cell), and on its NURBS pcurve or chart curve, that jet's first derivative was many times its
+true variation, for example `x'` in `[-4.6, 2.7]` where the control hull gives a few tenths. Every strip
+cell over such an edge took the coarse Lipschitz bound `|D| <= |D(tm)| + d1 |t - tm|`. There `d1` came
+to 16 to 84, while the true `|D'|` is about 1e-9, so the bound shrank only linearly as cells split.
+Strips were 33 of the total width of 36 in each sign run. The truth was about 1e-9 per cell (sampled gap
+2.6e-10 to 5.7e-10).
+
+**Fix.** Box jets of NURBS curves are now met with the control hulls of each order, which are
+certified and never wider. This covers the 3-D edge and a chart's curve (`Curve::enclose_derivs_over`,
+already used by the blend march) and NURBS pcurves (new `Curve2::enclose_derivs_over`, its 2-D twin).
+Only `scx-mass` `patch` (`take2`, `take3`) changes how it reads them. Each order's hull is the same
+whatever the jet order, so the memo's lower-order coefficients stay bit-for-bit truncations; its
+existing test still passes.
+
+Sources: Piegl and Tiller, *The NURBS Book* §3.3 (the derivative of a B-spline is a B-spline on its
+hodograph control points, so the convex hull property bounds every order); Makino and Berz on Taylor
+models (enclosures from the range bound of the highest term); and this crate's own `hull`, TR-cubic §10.
+The pin's `boundary_properties` is an estimate, not an enclosure, so it has no counterpart here.
+
+**Rejected.** I also tried reading a rational span about one of its own control points (a centring
+of the rational quotient). It made no difference, because these edges are polynomial, so it was dropped.
+
+**Work counts** (a 20-core build host, one light slot, alone, before and after back to back; the timers were
+throwaway and none are committed):
+
+| Measure | Before (1bdbef31) | After |
+|---|---|---|
+| `difference torus/boxA`, case wall time | 114-130 s | 81-97 s |
+| the same, sign runs in the far op (4 per op) | 52-57k cells, 10-23 s each | 20.6-24.7k cells, 5.8-8.0 s each |
+| the same, certified runs in `contract` (4) | 78-82k cells, 13-15 s each | 21.5-25.3k cells, 8.6-10.4 s each |
+| the same, strip share of the sign-run width | 33 of 36 | 0.004 of 36 |
+| algebra `rigid_motion::part_1` | 90.6 s | 70.0 s |
+| algebra `partition...::part_7` | 117.4 s | 82.2 s |
+| algebra `associativity_of_union::part_1` | 134.0 s | 89.2 s |
+| algebra `associativity_of_union::part_0` | 120.1 s | 110.4 s |
+| algebra `associativity_of_union::part_2` | 84.0 s | 55.1 s |
+| algebra `commutativity_of_union::part_3` | 72.5 s | 67.9 s |
+| algebra `de_morgan_in_a_box::part_2` | 0.19 s | 0.19 s |
+| algebra `commutativity_of_intersection::part_2` | 0.13 s | 0.12 s |
+| `scx-mass` lib tests (small bodies), 34 tests | 0.11 s | 0.11 s |
+
+- **Verdicts.** Every part has the same verdicts: asserted, unsupported (with the same reasons) and
+  failed counts are identical.
+- **Certified enclosures.** These stay certified. The far torus shell's volume interval moves from
+  `[-20.18, -16.15]` to `[-20.25, -16.20]`: a different cell split, the same width class.
+- **Added work on non-NURBS curves:** none (one comparison).
+- **Added work on NURBS curves:** one hull walk over the spans a box meets. That is under 1% of a cell
+  and was lost in noise on the small-body tests.
+- **Already fast at the seed.** de_morgan part_2 (350 s in §11) and commutativity_of_intersection
+  part_2 were already fast at the seed: their torus cases are decided earlier on main since 8d759810.
+- The blend rows of the slowest ten (hole_rim, tilt_area, t_fillets) do not use this path, so they were
+  not re-timed.
+- The full gate test stage was not run, because there was no quiet slot.
+
+**Who asks.** The far op's keep-sign (`volume_sign` through `sign_memo`) runs four sign enclosures, and
+`scx_check::contract` (`outward`) runs four certified ones.
+- Each is bounded by `CELL_BUDGET` (131072 cells) and charged to `Budget` per cell.
+- Nothing is unbounded or uncharged, and nothing was changed there.
+- The same shells are recomputed between the op and the contract, but at different stopping rules
+  (sign against 4x certified width). A per-face cache would share only the setup, about 2 s of the
+  8 to 10 s of each run.
+
+**Refusing earlier.** In these cases the plain op refuses at once (0.007 s, `ssi_pair`). The far op
+succeeds and its contract passes, and the case skips because of the plain op. Refusing the far op
+earlier would drop a check that passes, so there is no earlier refusal that is honest. The test still
+builds both bodies.
+
+**Decision (proposed ruling).** Meet box jets with control hulls rather than split strip cells at
+every knot.
+- For: certified, never wider, local to `patch`, no new knobs, and it also tightens span cells.
+- Against: one hull walk per box jet on NURBS curves.
+- Adversarial check: a hull over a box that crosses knots of lower continuity still holds every order
+  up to the degree, because the hodograph is taken span by span. Past the degree, `derivatives`
+  returns none and the evaluator's value is kept. The new truth test samples a traced pcurve of
+  40 spans over boxes across many knots.
+
+**Tests.** Added `scx-curve` `curve::tests::a_traced_pcurve_box_jet_meets_the_hulls`. It holds every
+sampled point and derivative, is never wider than `jet_over` at any order, stays the same at each order
+whatever `K`, and is at least 2x narrower in the first derivative over wide boxes. No test was changed
+or removed.
+
+**Checks** (after merging main): fmt clean; `clippy -p scx-curve -p scx-mass --all-targets -D warnings`
+clean; `xtask lint` clean; nextest `scx-curve` and `scx-mass`, all passed (238 in scx-mass); difftest
+`t_mass t_curve t_pcurve t_booleans`, 30 passed. scx-num, scx-algo and scx-nurbs are untouched, so wasm
+was not needed.
+
+**Open.**
+- Span cells now carry the whole width: 13-17k cells with a sum of 36, the widest 0.048 at `dt` from
+  8e-4 to 5e-3, not shrinking with `dt`.
+- The likely cause is the order-`n+1` remainder over boxes across the pcurve's knots. Past the degree,
+  no hull applies, and the evaluator's interval is kept.
+- Splitting span cells at the pcurve's knots, or a remainder in the spline's own degree there, is the
+  next step.
+- The far case's `volume` and `area` estimates (Kronrod, about 7-8 s each) are a separate path.
