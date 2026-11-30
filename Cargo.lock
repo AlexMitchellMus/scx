@@ -952,6 +952,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "scx-sketch"
+version = "0.1.0"
+dependencies = [
+ "scx-num",
+]
+
+[[package]]
 name = "scx-ssi"
 version = "0.1.0"
 dependencies = [
@@ -968,10 +975,12 @@ dependencies = [
 name = "scx-step"
 version = "0.1.0"
 dependencies = [
+ "scx-boolean",
  "scx-brep",
  "scx-check",
  "scx-curve",
  "scx-hlr",
+ "scx-make",
  "scx-mass",
  "scx-num",
  "scx-nurbs",

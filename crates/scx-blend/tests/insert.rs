@@ -17,7 +17,9 @@
 
 use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 
-use scx_blend::{BlendAsk, Blended, CornerKind, GeomError, InsertError, JoinKind, blend};
+use scx_blend::{
+    BlendAsk, Blended, CornerEvent, GeomError, InsertError, JoinKind, SetbackWhy, blend,
+};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::{Class, Contacts, Scope};
@@ -225,7 +227,7 @@ fn two_parallel_block_edges_round_in_one_draft() {
 }
 
 #[test]
-fn the_four_top_edges_of_a_block_turn_at_corners_row_bl9() {
+fn the_four_top_edges_of_a_block_turn_in_four_mitres() {
     let body = block();
     let top = [
         p(5.0, 0.0, 10.0),
@@ -234,20 +236,16 @@ fn the_four_top_edges_of_a_block_turn_at_corners_row_bl9() {
         p(0.0, 5.0, 10.0),
     ]
     .map(|q| edge_at(&body, q));
-    let err = run(&body, &[ask(top.to_vec(), 1.0)]).unwrap_err();
-    assert!(
-        matches!(
-            err,
-            InsertError::Corner {
-                kind: CornerKind::Turn,
-                ..
-            }
-        ),
-        "{err:?}"
-    );
-    assert_eq!(err.kind(), ErrorKind::Unsupported);
-    assert_eq!(err.row(), Some("BL9"));
-    assert_eq!(err.name(), "blend_corner");
+    let r = 1.0;
+    let got = run(&body, &[ask(top.to_vec(), r)]).unwrap();
+    let out = &got.done.body;
+    sound(out);
+    // each round stops on the bisector planes at both ends: short by the section's first
+    // moment r^3 (5/6 - pi/4) at each
+    let moment = r * r * r * (5.0 / 6.0 - FRAC_PI_4);
+    close(vol(out), 1000.0 - 4.0 * (section(r) * 10.0 - 2.0 * moment));
+    assert_eq!(out.faces().len(), 10);
+    assert_eq!(got.made.len(), 4);
 }
 
 #[test]
@@ -293,7 +291,7 @@ fn a_tangent_line_and_arc_round_as_one_chain_of_two_faces() {
 }
 
 #[test]
-fn unequal_sizes_at_a_join_are_row_bl9() {
+fn unequal_sizes_at_a_join_go_to_the_vertex_blend() {
     let body = line_and_arc(4.0);
     let line = edge_at(&body, p(5.0, 0.0, 4.0));
     let c = 5.0 * core::f64::consts::FRAC_1_SQRT_2;
@@ -302,14 +300,16 @@ fn unequal_sizes_at_a_join_are_row_bl9() {
     assert!(
         matches!(
             err,
-            InsertError::Corner {
-                kind: CornerKind::Join(JoinKind::Unequal),
+            InsertError::ViaSetback {
+                event: CornerEvent::Join(JoinKind::Unequal),
+                why: SetbackWhy::UnequalSizes,
                 ..
             }
         ),
         "{err:?}"
     );
-    assert_eq!(err.row(), Some("BL9"));
+    assert_eq!(err.row(), Some("BL14d"));
+    assert_eq!(err.name(), "blend_via_setback");
 }
 
 #[test]
