@@ -57,6 +57,12 @@
 //! closed form for plane rounds, honouring the setbacks asked in [`BlendOptions`].
 //! [`blend_with`] solves each built corner after every chain's rails, from all its rounds,
 //! and inserts every face, the balls' included, in the one draft.
+//!
+//! `BL14a`, the Setback's geometry: [`setback_hole`] gives the hole a setback corner of
+//! plane rounds leaves, each round's section arc and each face's spring parabola in one
+//! loop, and [`search_scale`] finds the least scale of the setbacks on a grid at which a
+//! predicate holds, claiming the least only where the predicate is proved monotone
+//! ([`ScaleClaim`]).
 
 mod chain;
 mod closed;
@@ -67,6 +73,7 @@ mod insert;
 mod leave;
 mod overflow;
 mod plan;
+mod setback;
 mod size;
 mod trace;
 
@@ -82,6 +89,10 @@ pub use leave::{Leave, leaves};
 pub use overflow::{OverflowPlan, Roll, RollWhy, plan_overflow};
 pub use plan::{
     Bend, BlendAsk, Corner, CornerKind, EndKind, JoinKind, Overflow, Plan, Planned, plan,
+};
+pub use setback::{
+    HoleError, Monotone, ScaleClaim, ScaleFound, ScaleGrid, ScaleProof, ScaleSearch, ScaleWhy,
+    SectionArc, SetbackHole, Spring, open_scale, scaled_options, search_scale, setback_hole,
 };
 pub use size::{AtWedge, Chamfer, EdgeLaw, Size, SizeError, law_at_wedge};
 pub use trace::{Run, Trace, TraceEnd, trace};
