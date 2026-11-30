@@ -367,9 +367,11 @@ fn crossing_rulings_are_a_nurbs_patch() {
     assert!(near(at(&m, 0.25, 1.0), p(3.0, 2.0, 0.0), 1e-12));
 }
 
-/// An ellipse has no exact NURBS form here and is not a line or arc.
+/// An ellipse side takes its exact rational quadratic form (81 §34c): the ruled patch is a
+/// NURBS face whose ellipse side lies on `(x / 3)^2 + (y / 2)^2 = 1` and whose other side is the
+/// line. (It replaces a test that pinned the old `Form` refusal for an ellipse.)
 #[test]
-fn an_ellipse_side_is_unsupported() {
+fn an_ellipse_side_rules_exactly() {
     let frame = Frame::new(
         p(0.0, 0.0, 0.0),
         Vec3::new(0.0, 0.0, 1.0),
@@ -385,10 +387,20 @@ fn an_ellipse_side_is_unsupported() {
     .unwrap();
     let side = RuledSide::new(Curve::Ellipse(e), Extent1d::new(0.0, 1.0).unwrap());
     let l = line(p(0.0, 0.0, 5.0), p(1.0, 0.0, 5.0));
-    assert_eq!(
-        ruled(&side, &l, Join::Same, &doc()).unwrap_err(),
-        RuledError::Unsupported(RuledUnsupported::Form(Which::First))
-    );
+    let m = ruled(&side, &l, Join::Same, &doc()).unwrap();
+    assert!(matches!(surface_of(&m), Surface::Nurbs(_)));
+    for k in 0..=8 {
+        let s = f64::from(k) / 8.0;
+        let (a, b) = (at(&m, s, 0.0), at(&m, s, 1.0));
+        let (low, high) = if a.z < b.z { (a, b) } else { (b, a) };
+        let (x, y) = (low.x / 3.0, low.y / 2.0);
+        let on = x * x + y * y;
+        assert!(low.z.abs() < 1e-12 && (on - 1.0).abs() < 1e-12, "{low:?}");
+        assert!(
+            (high.z - 5.0).abs() < 1e-12 && high.y.abs() < 1e-12,
+            "{high:?}"
+        );
+    }
 }
 
 /// A face on a cylinder turned over: the same points, the other normal, back again.
