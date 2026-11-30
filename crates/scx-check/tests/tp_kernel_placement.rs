@@ -67,8 +67,8 @@ fn moved(b: &Brep, a: &Affine) -> Brep {
 fn proved(b: &Brep) -> bool {
     let d = Document::with_resolution(b.resolution());
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::default(), Stop::new());
-    let cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
-    contract(b, &cx, Contacts::Refused).is_ok()
+    let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    contract(b, &mut cx, Contacts::Refused).is_ok()
 }
 
 fn counts(b: &Brep) -> (usize, usize, usize) {

@@ -639,6 +639,282 @@ record, check, make, boolean, planar).
 - It did not read the application beyond the files 01 and the inventory name.
 - It moves the two offset-ribbon inventory rows to 80's OF rows without editing 81-data.
 
+## IS1a as built (11-30)
+
+**What was built.** A new crate, `crates/scx-import-sc`, std-only (R20). Its library depends on
+`scx-num` only (for `ErrorKind`). Its one dev-dependency is `proptest`, already in `[external]`.
+`layers.txt` lists it after `scx-step`, so its later edge to `scx-record` is allowed. The crate's
+one entry point is `native::decode_value(bytes, &Limits) -> Result<Value, DecodeError>`. It reads
+`SCBREP05`: an 8-byte magic, one tagged value (0 null, 1/2 bool, 3 i64, 4 u64, 5 f64 bits,
+6 text, 7 array, 8 object), and nothing after it. The output is a plain `Value` tree, with
+`Object` as a sorted `Vec<(String, Value)>` looked up by binary search. Mapping the tree to a
+record (body, metadata) is IS1b's job. There is no encoder in the library: the library opens
+files and does not write the pin's format (R23). The tests carry their own writer.
+
+**Caps, checked before allocation.** `Limits::FORMAT` repeats the pin's caps: 256 MiB file,
+2e7 values, 1e6 items per collection, depth 48 (root at 0), 1 MiB texts. The file size is
+checked before anything is read. A text's length is checked against its cap and the bytes left
+before any copy. A collection's count is checked against three things before `with_capacity`:
+the item cap, the values left after those owed to collections still open, and the bytes left
+after those owed (1 byte per array item, 5 per object entry). The owed accounting makes nested
+claims share one budget. So the slots allocated are never more than `limits.values`, plus text
+no longer than the input. The pin's reader instead checks `n <= remaining` per level, which lets
+nested collections claim the same bytes again.
+
+**Errors.** They follow scx-record's shape: a `DecodeError { at, cause }` frame, where `at` is
+the byte offset of the field that failed (the magic, a tag, a count, a length or a key), and a
+`#[non_exhaustive]` `DecodeCause` with 16 variants. Each variant has a computed `kind()` and a
+stable `name()`. Seven are Refused (malformed). Five are Exhausted (`TooLarge`, `TooDeep`,
+`TooManyItems`, `TextTooLong`, `TooManyValues`). `Version` is Unsupported (`SCBREP` with another
+two bytes).
+
+**Decisions.**
+
+- *Canonical reading.*
+  - The reader refuses keys out of ascending order (`KeyOrder`), a key repeated (`DuplicateKey`)
+    and a non-negative integer under tag 3 (`NonCanonical`). So a file that reads is its tree's
+    one spelling, and writing the tree back gives the same bytes.
+  - For: the pin's writer always sorts keys (serde_json `Map` without `preserve_order`; the pin's
+    `Cargo.toml` does not enable it) and writes non-negative integers under tag 4. Dedup
+    and replay can compare bytes.
+  - Against: the pin's reader accepts both spellings, so a hand-made file the pin opens is refused
+    here.
+  - Adversarial check: re-encoding the pin's real saved body (`tests/data`, 88,108 bytes) gives
+    it back byte for byte, and the proptest `any_bytes_are_total_and_canonical` checks the
+    claim on random and mutated input.
+- *Owed-bytes accounting, stricter than the pin.*
+  - For: allocation is bounded by the caps, whatever the nesting.
+  - Against: one more pair of counters per read.
+  - Adversarial check: could it refuse a valid file? The proptest
+    `the_caps_refuse_exactly_the_trees_past_them` draws random caps and trees. A tree reads
+    exactly when it is within every cap, and any refusal is Exhausted, never Truncated.
+- *Floats.*
+  - Non-finite (`NonFinite`) and |x| > 1e12 (`FloatTooLarge`) are refused anywhere in the tree,
+    at value level. This is the pin's `check_value` rule.
+  - For: one rule for every field.
+  - Against: a record-level field with a wider range would need a looser reader. None exists in
+    the pin.
+- *No `scx-record` Cargo dependency yet.*
+  - `scx-record`'s `Source` has no byte-slice read for texts, and its frame is shaped for scx's
+    own format.
+  - The `layers.txt` edge is in place for IS3, when the re-saved truth goes through `scx-record`.
+
+**Inventory rows (81-data, `native.rs`, 10 rows).** Each row's value-level half is a test in
+`tests/native.rs`. The record-level half (runtime size, face sources, colour, paint, counts) is
+IS1b's, and each test's docs say which. The mapping:
+
+| inventory row | test |
+|---|---|
+| `a_file_is_its_record_number_for_number` | `a_file_is_its_tree_number_for_number` |
+| `existing_errors_precede_nonfinite_metadata` | `the_first_fault_in_byte_order_is_reported` |
+| `finite_writer_limits_and_empty_metadata` | `writer_limits_and_empty_collections` |
+| `malformed_files_are_refused_and_never_panic` | the same name, plus the fuzz tests |
+| `metadata_that_disagrees_with_its_record_is_refused` | `a_float_past_the_cap_is_refused_anywhere` |
+| `nonfinite_boundary_is_refused` | the same name |
+| `nonfinite_metadata_fields_are_refused` | `nonfinite_floats_are_refused_in_every_field` |
+| `runtime_size_negative_file_refused` | `a_negative_float_reads_at_the_value_level` |
+| `runtime_size_valid_bits_and_bytes_roundtrip` | `float_bits_round_trip` |
+| `source_variants_and_finite_bytes` | `tiny_floats_keep_their_bits_nested` |
+
+**Tests.** 21 in all:
+
+- 17 in `tests/native.rs`: the 10 row tests, 6 cause and offset tests, and 1 fixture test.
+  - The cause and offset tests cover each refusal at its exact offset; caps at their field;
+    nested claims refused before allocation; the size cap first; names, kinds and messages.
+  - The fixture test reads the pin's saved body `issue_17016_six_section_loft_boss.brep`, copied
+    with its origin in `tests/data/README.md`, and writes it back byte for byte.
+- 4 proptests at 1024 cases each in `tests/fuzz.rs`: every tree round-trips to the bit; arbitrary
+  bytes are total and canonical; mutated real trees are total and canonical; the caps refuse
+  exactly the trees past them.
+
+**Work counts.**
+
+- On the fixture, release-optimised test profile, measured with a throwaway timer that is not in
+  the repo: 88,108 bytes and 9,343 values take 238 µs per decode (about 370 MB/s, ~26 ns per
+  value).
+- One pass, no backtracking. Per value, the added work is one depth compare and one budget
+  decrement; per collection, three compares and two adds. No pin code runs.
+
+**Bugs found.** None in the pin. The pin's per-level `n <= remaining` check allows nested
+over-claims (bounded by its caps). This is a hardening note, not a correctness bug.
+
+**Checks.** Results of the final runs:
+
+- `cargo clippy -p scx-import-sc --all-targets -- -D warnings`: clean.
+- `cargo nextest run -p scx-import-sc`: 21 passed.
+- `xtask lint`: passed (headers 1186 files).
+- `xtask layers`: 36 crates in order.
+- Difftest: not run. No compared code changed.
+
+**Sources.** The pin's `solidcore-record` `native.rs` and `native/binary.rs`: the format, caps
+and `check_value`. scx-record's `binary.rs`, `error.rs` and `wire.rs`: frame and cause
+conventions. scx-p21's `Limits` style.
+
+**Open.**
+
+- IS1b maps the tree to the record and carries the record-level halves of the 10 rows.
+- The `scx-record` Cargo edge waits for IS3.
+- An optional difftest `t_native` against the pin's `read_value` + `check_value`, with
+  `KeyOrder`/`NonCanonical` as declared differences, was not built: it costs a pin build for a
+  reader the fixture already pins.
+- Q12: JSON records appear only as pin test fixtures. `SCBREP05` is the cache format, so IS1a
+  has no JSON reader.
+
+## IS1b as built (11-30)
+
+**What was built.** `scx_import_sc::record`, std-only, no serde: the schema-4 body record mapped
+by hand from IS1a's value tree to plain data. Entry points are `open(bytes, &Limits) ->
+Result<Saved, OpenError>` and `Saved::from_value(&Value)`; every record type also has a
+`from_value`. The files:
+
+| file | holds |
+|---|---|
+| `record.rs` | `Saved { solid, metadata, runtime }`, `open`, `Saved::check`, `MAX_NEST`, `MAX_OPERANDS` |
+| `record/topology.rs` | `Brep`, `Region`, `Shell`, `OrientedFace`, `Face`, `Loop`, `OrientedEdge`, `Edge`, `EdgeUseRef`, `Vertex` |
+| `record/geom.rs` | `Frame`, `Curve` (7 variants), `Surface` (11), `Curve2` (2) |
+| `record/blend.rs` | the 18 blend types (`BlendDefinition`, supports, radius, chamfer, exact rounds) |
+| `record/meta.rs` | `Metadata`, `Runtime`, `Paint`, `FaceSource` (8), `Segment` (5), `History` and its origins |
+| `record/part.rs` | `Part`, `Contact`, `RegionContact` |
+| `record/error.rs` | `RecordError { path, cause }`, `RecordCause` (11 variants), `OpenError` |
+
+The mapping is one reader per record over three helpers: `Fields` (an object whose keys are all
+known, read by name), `tagged` (`{"kind": ...}` enums) and `external` (serde's external tags, used
+by the blend records: bare text for a unit variant, a one-entry object otherwise). It computes
+nothing and builds no geometry (IS2).
+
+**Errors.** `RecordError` holds the path of the failing field (`solid.faces[3].loops[0].kind`;
+`path_text()` prints it; a decoded tree has no byte offsets left, so the offset stays with
+`DecodeError.at`), and a `#[non_exhaustive]` `RecordCause`: `WrongType`, `Missing`, `Unknown`,
+`UnknownVariant`, `VariantShape`, `Length`, `OutOfRange` (u32, u8, f32), `NonFinite`,
+`Inconsistent`, `Version` (Unsupported) and `TooDeep` (Exhausted). Everything else is Refused.
+A missing or unknown field is reported at its object; nothing is defaulted.
+
+**Decisions** (proposed coordinator rulings; each with an adversarial check).
+
+- *Hand-written readers, no serde.*
+  - For: R20 (std-only libraries), a path in every error, one place that says what each field
+    is, and the schema closed by construction (serde's `deny_unknown_fields` is missing from the
+    pin's blend records, which therefore ignore extra fields).
+  - Against: about 2,900 lines (docs included) of mapping against the pin's derives, and a new field must be
+    added in the reader, the type and the test writer.
+  - Check: the real body writes back to its tree bit for bit, and the `every_field_removed`
+    sweep removes each of the 3 sample trees' and the real file's object fields (over 1,000) and
+    sees each refused unless the schema marks it optional.
+- *Stricter than the pin, on purpose.* An unknown field in a blend record is refused (the pin
+  ignores it). An integer in a float field is refused (the pin's serde takes it). An `f32` field
+  must be exactly an `f32` (serde `as f32` rounds). All three are spellings solidcore's writer
+  never produces.
+  - Against: a hand-made file the pin opens is refused here, as with IS1a's canonical reading.
+    Adversarial check: the real body and every sample round-trip, so nothing the writer
+    produces is refused.
+- *Optional means absent or null.* The pin's `Option` fields read as absent when missing or
+  null (the writer writes null, or skips: `nurbs`, `revolution`, blend `chamfer`, and
+  `tube_start` of 0). Two fields have a documented default: `tube_start` (0) and a chamfer's
+  `kind` (offsets), as in the pin's `serde(default)`. Required fields the pin writes as null
+  (`preserve_boundaries` is a bool, so required) stay required.
+- *Metadata rules live in `Saved::check`, topology rules in IS2.* `check` reads counts and
+  ranges only (the pin's `native::check` minus `Brep::validate`): one face source per face,
+  one history entry per face and per edge, history and paint faces among the body's, operands
+  at most 1,000,000, colour and opacity channels in 0 to 1, size not negative. `from_value`
+  runs it, so a record that maps already agrees with its body's counts.
+  - For: the 10 `native.rs` rows (runtime size, face sources, colour, paint, counts) carry
+    record-level halves that need these rules, and they need no geometry.
+  - Against: `Brep::validate` (index and topology checks, knot and degree checks, canonical
+    order) and `BlendDefinition::validate` are not here. They check meaning; IS2 builds with
+    checked constructors that must refuse the same cases, and the pin's `brep/tests.rs` cases
+    (structural refusals) are IS2's truths.
+- *Reading order.* Fields are read in schema order (solid, metadata, runtime) and the first
+  unreadable field is reported; the rules of `check` run after all of them read. So an
+  unreadable field is reported before a broken rule (`existing_errors_precede_nonfinite_metadata`).
+- *`Part` has no tree.* `Part` is a result the kernel computes (`Brep::part`, `canonical`); a
+  body file does not store one, so there is nothing to map. The record carries the plain
+  `Part` struct and the one part type with a wire form, `RegionContact`/`Contact`. Cutting a
+  part is IS2 or later.
+- *`Plane` and `Frame` are one type.* The metadata's sketch plane and the geometry's frame have
+  the same three fields; one `Frame`.
+- *Floats.* The reader refuses NaN, infinity and |x| > 1e12 again at record level, so a tree
+  built by hand obeys what a decoded one does.
+- *Nesting.* `MAX_NEST` (64) bounds the mapping's recursion (a curve's surfaces, a
+  revolution's profile, a blend's supports, a shell's source), above the file's own cap of 48,
+  so a decoded file never meets it and a hand-built tree cannot overflow the stack. The pin's
+  own limits (geometry depth 16, blends nested 3) are structural checks left to IS2.
+- *`Brep.version` is not a field.* It is checked equal to 4 (`Version`, Unsupported) and
+  dropped, as is `metadata.version` (1).
+
+**The ten `native.rs` rows, record level** (value level is in IS1a's table):
+
+| inventory row | test (`tests/record.rs`) |
+|---|---|
+| `a_file_is_its_record_number_for_number` | `a_record_is_itself_number_for_number`, `the_real_body_maps_and_writes_back_to_its_tree` |
+| `existing_errors_precede_nonfinite_metadata` | `the_body_is_refused_before_the_metadata` |
+| `finite_writer_limits_and_empty_metadata` | `empty_metadata_and_empty_lists_map` |
+| `malformed_files_are_refused_and_never_panic` | `record_fuzz.rs` (below) |
+| `metadata_that_disagrees_with_its_record_is_refused` | `metadata_that_disagrees_with_its_body_is_refused` |
+| `nonfinite_boundary_is_refused`, `nonfinite_metadata_fields_are_refused` | `nonfinite_metadata_is_refused_at_its_field` |
+| `runtime_size_negative_file_refused` | `a_negative_size_is_refused` |
+| `runtime_size_valid_bits_and_bytes_roundtrip` | `a_size_keeps_its_bits_through_a_file` |
+| `source_variants_and_finite_bytes` | `every_face_source_round_trips_and_refuses_a_nan` |
+
+**Tests.** 28 new (49 in the crate):
+
+- 21 in `tests/record.rs`:
+  - the real body maps and writes back to its tree bit for bit (16 faces, history of 16 faces
+    and every edge, face sources one per face);
+  - a sample body with every variant of every enum (13 surfaces, 7 curves, both pcurves, 3 shell
+    kinds, both loops, 11 face sources including a nested planar shell, 5 segments, every
+    history origin, a procedural blend nested one deep and an exact round) round-trips through
+    the tree and through file bytes;
+  - each part maps alone;
+  - missing, unknown, wrong-type, wrong-length, out-of-range, unknown-variant, version, nesting
+    and non-finite refusals, each at the exact path;
+  - optional fields and the two defaults;
+  - the 10 rows.
+- 7 in `tests/record_fuzz.rs` (proptests of 256 to 2,048 cases each):
+  - one and two edits of a valid tree (remove, replace by another kind, add an unknown field,
+    cut an array, double an item) and arbitrary trees in the schema's vocabulary: never a
+    panic, and a refusal's path always leads to a field in the tree;
+  - a mapped tree is the one tree of its record (write it back and it maps equal);
+  - the file's bytes and the tree it holds are refused alike;
+  - the real file's bytes with flips and cuts;
+  - the every-field-removed sweep (over 1,000 removals, over half refused, the rest optional
+    fields or array items).
+
+The tests carry their own writer (`tests/common/record_writer.rs`, a record to a tree, spelled as
+the pin's writer spells it); the library has none (R23).
+
+**Work counts.** No existing code path changed (IS1a's reader untouched; `lib.rs` re-exports
+only). New: mapping the real body (88,108 bytes, 9,343 values) takes about 116 µs, against 254 µs
+to decode it, in this repo's optimised test profile with a throwaway timer that is not
+committed: about 12 ns per value. One pass, no backtracking; each field is a binary search in an
+object of at most 10 keys and the unknown-key scan is a linear check against the known list.
+Nothing on the error path costs the success path anything.
+
+**Bugs found.** None in the pin. Noted: the pin's blend records do not deny unknown fields and
+its serde reader takes integers for floats and rounds `f32` (departures above).
+
+**Checks.** `cargo fmt` clean; `cargo clippy -p scx-import-sc --all-targets -- -D warnings`
+clean; `cargo nextest run -p scx-import-sc`: 49 passed; `xtask layers`: 36 crates in order;
+`xtask lint`: passed (headers 1198 files). Difftest not run (no compared code changed); wasm check not
+run (scx-num, scx-algo and scx-nurbs untouched).
+
+**Sources.** The pin's `solidcore-record` (`brep.rs`, `brep/topology.rs`, `brep/curve2.rs`,
+`brep/blend.rs`, `brep/envelope.rs`, `brep/history.rs`, `brep/part.rs`, `native.rs`) for the
+schema, the optional fields and the checks; serde's published enum representations (external
+and internal tagging) for the two spellings; scx-record's and IS1a's error shapes. No other
+kernel stores this record, so no alternative reader design was available to compare; the
+choices above are judged on the real file and the truths.
+
+**Open.**
+
+- IS2: `Brep::validate`'s structural checks (indices, loops, canonical order, knots, degrees,
+  pcurve intervals) and the blend records' `validate` (degrees, counts, nesting to 3) as checked
+  constructors; the pin's `brep/tests.rs` refusals are their truths.
+- IS3: the `scx-record` edge, the re-saved truth.
+- `Saved::check` has no difftest against the pin's `native::check`; the pin builds a `Saved`
+  with serde, so a comparison needs a pin build (as IS1a's optional `t_native`).
+- `FaceSource::BoxFace::axis` is kept as written (0 to 2 expected); the pin's checks do not
+  range it, so neither does the mapping.
+
 ## 13. FA1 as built (11-30)
 
 ### 13.1 What it builds

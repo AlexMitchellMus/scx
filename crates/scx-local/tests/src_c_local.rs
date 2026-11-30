@@ -171,7 +171,6 @@ fn a_surface_given_its_own_changes_nothing_for_every_analytic_kind() {
 }
 
 #[test]
-#[ignore = "replace_faces refuses a face that meets itself across both seams (Unsupported Replace Seam); the pin grows a whole torus to the wider one with the same topology"]
 fn a_torus_given_a_wider_coaxial_torus_grows_to_it_with_the_same_topology() {
     let doc = Document::default();
     let id = frame_at(0.0);

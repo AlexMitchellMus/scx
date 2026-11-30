@@ -7420,3 +7420,110 @@ weights by their largest before the enclosure; not made here (library code stays
 
 **Sources.** Piegl and Tiller, *The NURBS Book* (rational end derivatives, ch. 4; knot insertion, ch. 5); the circle as a rational quadratic (ibid. §7.3);
 the cubic's derivative root by the quadratic formula. The pin's tests as the record of cases. No other kernel's code was read.
+
+## 56. TP-src-e as built (11-30)
+
+Branch `tp-src-e`, seeded from main `1859c81b` (TP-src-d included). Every row touched cites `TP-src-e 11-30 (81 §56):`.
+
+**Slice.** The 186 G rows with no 11-30 TP citation under `sc-src` `surface/` (93), `query/` (22), `heal/` (15), `nurbs/` (13), `develop/` (13),
+`prism/` (2), the singles (`math.rs`, `mesh_reduce/topology.rs`, `boolean/api_brep.rs`, `curve/step_edge.rs`), `solidcore-ops/src/split` (7) and `query` (5),
+and the 12 `smlib/src` rows. Rows other tasks hold (`sc-tests`, `kernel`, the rest of `ops`, `step`) were left alone. Library code did not change; the one
+src edit is a test added to `scx-sheetmetal/src/cross.rs`'s `mod tests`.
+
+**Counts (MEASURED from the TSV after the edit).**
+
+| file group | rows | P | C-truth | D | N | G |
+|---|---:|---:|---:|---:|---:|---:|
+| `boolean/api_brep.rs` | 1 | 1 | 0 | 0 | 0 | 0 |
+| `curve/step_edge.rs` | 1 | 0 | 0 | 0 | 0 | 1 |
+| `develop/*` | 13 | 2 | 3 | 3 | 0 | 5 |
+| `heal/gap.rs`, `heal/tolerance_defects.rs` | 4 | 0 | 0 | 4 | 0 | 0 |
+| `heal/stitch/*` | 11 | 0 | 0 | 10 | 0 | 1 |
+| `math.rs`, `mesh_reduce/topology.rs` | 2 | 0 | 0 | 2 | 0 | 0 |
+| `nurbs/*` | 13 | 1 | 0 | 4 | 0 | 8 |
+| `ops/query/tests.rs` | 5 | 1 | 4 | 0 | 0 | 0 |
+| `ops/split/tests.rs` | 7 | 2 | 1 | 0 | 0 | 4 |
+| `prism/fit.rs` | 2 | 1 | 0 | 0 | 0 | 1 |
+| `query/*` (`poly*`, `distance_bound`) | 22 | 0 | 0 | 22 | 0 | 0 |
+| `smlib/*` | 12 | 0 | 0 | 0 | 12 | 0 |
+| `surface/b_spline_volume*` | 12 | 0 | 0 | 0 | 12 | 0 |
+| `surface/{bend,twist,unbend}_volume.rs` | 16 | 3 | 4 | 6 | 3 | 0 |
+| `surface/volume/*` | 16 | 0 | 1 | 14 | 1 | 0 |
+| `surface/face_pair*.rs` | 2 | 0 | 2 | 0 | 0 | 0 |
+| `surface/{from_parameters,implicit,procedural_blend*,srf_in_volume}` | 15 | 0 | 0 | 10 | 5 | 0 |
+| `surface/{step_seam,step_window,side,plane/p2,normal_cone,exact_pieces,torus}` | 32 | 0 | 0 | 1 | 0 | 31 |
+| all | 186 | 11 | 15 | 76 | 33 | 51 |
+
+G went 186 to 51 (the rows that stay G are named gaps, below). 135 of 186 were not gaps.
+
+**Where rows went.**
+- P 11 and C-truth 15, with the ports below. C-truth by reading both bodies: `face_pair` and `face_pair_cylinder` (`scx-bodyq/tests/wall.rs`, the tilt rule, the
+  rounded bend's 2 mm sheet on radius 3), `develop/contour.rs` (`scx-sheetmetal/tests/contour.rs`), two `develop/tests.rs` rows (notched end; free end square),
+  the five `ops/query` rows (reads, outline, edge distance; medium), `ops/split` `bad_asks_are_refused` (`split_faces.rs::refusals`), and the
+  bend/twist/unbend solver rows and the chain-rule row (`volume_map/tests.rs`, `volume_exact.rs`).
+- D 76: the pin's `SmPolyBrep` graph (21 `query/poly*` rows: aux-data records, back pointers, destructors; a poly B-rep is a mesh body, 81 §16), its linked-list
+  `Volume` (orient and next maps, refresh, copy, nesting bound, base sampler; 14), the stitch plumbing (typed causes, no callbacks, the radial glue scx refuses as
+  a third fin, `scx-stitch/src/error.rs`; 10), the gamma-model rounding bounds (`implicit`, `distance_bound`; replaced by interval enclosures, 53), the
+  parameter-box trim and domain tests of the volume maps, `procedural_blend` serials, scopes and flips, and a distance-and-angle chamfer's arithmetic.
+- N 33: no B-spline volume (12); record conversion `from_parameters` (5, 01 §1.3); the app's smlib bridge (12); type tags and helpers of the volume
+  maps, the pin's text part reader (`read_from_db`).
+- G 51: named below.
+
+**Ports (11 P rows, 13 tests in 8 files; 1 ignored for a gap, 1 for a bug; 0.01 s).** Expected values are closed forms.
+- `scx-bodyq/tests/tp_src_e.rs` (1): on a block 1000 long and 1 wide, a point 0.3 coincidences past an end, a long edge or the near end is on the body, and 3
+  coincidences past is outside (`a_faces_boundary_is_measured_in_space`; the pin took a caller's tolerance).
+- `scx-boolean/tests/tp_src_e_split.rs` (2, 1 ignored): the faces of a cube asked in id order, reversed and rotated are split alike by x = 5 (ten faces, four
+  halves of 50, volume 1000); a cylinder tool of radius 3 splits the top and bottom into a disc 9 pi and the rest 100 - 9 pi (`#[ignore]`: `split_faces` takes
+  planes only, `SplitUnsupported::Surface(Cylinder)`).
+- `scx-surface/tests/tp_src_e_volume.rs` (3): a bend's quarter shell has the box `[0, 2]^2 x [0, 1]`, an unbend's block `[1, 2]^2 x [0, 1]` the box radius
+  `sqrt 2` to `sqrt 8` and angle `atan(1/2)` to `atan 2`, a twist's flat box is itself and its 1.25-turn box is `[-sqrt 2, sqrt 2]^2`; each box holds the
+  closed form and lies within 1e-9 of it (the existing `pin_*_box` tests check the upper bound only; the lower bound passes too).
+- `scx-surface/tests/tp_src_e_nurbs.rs` (1): a bilinear net whose rows coincide has no normal (`None`); a flat one has the z normal.
+- `scx-sheetmetal/tests/tp_src_e.rs` (1): a hole (circle radius 0.5 at (50, 0.75)) in a roll of radius 40 (neutral 41) develops to four conics on the
+  ellipse `((x - 50) / 0.5)^2 + ((y - 0.75 rn) / (0.5 rn))^2 = 1` to 1e-12, and the panel's area is the rectangle's less `pi rho (rho rn)`.
+- `scx-sheetmetal/src/cross.rs` test (1): two unit circles a unit apart cross at (1/2, +-sqrt 3 / 2), twice, found on both.
+- `scx-tess/tests/tp_src_e.rs` (1): a box's wireframe is 12 polylines of their two end vertices, 8 positions, chord error 0, at chords 5 and 0.01.
+- `scx-planar/tests/tp_src_e.rs` (3, 1 ignored): a square of five nodes a side started at a corner simplifies to its four corners; a node 1e-3 off its side stays a
+  corner and every node stays within 1e-6 of the result; started at any node it is its four corners (`#[ignore]`, bug below).
+
+**Bugs and gaps found (reported, not fixed).**
+- `scx_planar::simplify` of a closed loop keeps the loop's first vertex as a run end, so a seam inside a straight run stays a collinear vertex: a square of
+  five nodes a side started at node 1 gives 5 segments, not 4 (the pin's `straight_runs_joined` gives 4 for any start). The doc says "the fewest lines" for
+  a run; the closed-loop note says it thins from the first and the farthest vertex. Test: `scx-planar/tests/tp_src_e.rs::a_square_of_nodes_is_its_four_corners_whichever_node_it_starts_at` (`#[ignore]`). The fix is a seam pass that drops the first
+  vertex when its two lines are collinear within `dist`.
+- `split_faces` has no cylinder (or other quadric) tool; the three pin corpus rows that use one stay G.
+
+**Gaps (G 51, Open).**
+- STEP face window and seam: `face_window` (11 rows), `seam_into_widest_gap` (8) and the leftover `step_edge` row.
+- the certified side queries `side_diameter`, `length_across_side` (6), the analytic normal cone in a ball (1), exact pieces of a circle across a seam (1), the horn
+  torus iso circle (1).
+- the SSI slice rows (`surface/plane/p2`, 3, 81 §9); the 4 `split_sharp_ends` rows and 3 `assert_valid` and curve-on-plane rows of `b_spline_curve/p3`; Coons tie reuse (1).
+- bead placement against an outline and a segment against a holed region (2); a band's extent of a bulging curve (2); a mitered rip (1).
+- split by a spline sheet (1) and by a cylinder (3); a stitch past touching curves (1); a closed polyline fitted to a circle (1).
+
+**Decisions (JUDGED, for review; sources: the pin's tests as the record, Piegl-Tiller and Patrikalakis-Maekawa for the NURBS and enclosure rows, the
+scx records 01, 53, 78, 80, 81 §16/§20/§52/§55; no other kernel's code was read).**
+- The `SmPolyBrep` rows (21) are D, not N.
+  - For: scx has no poly B-rep object by design (a poly B-rep is a mesh body; 01 §3, §11.1); the rows test aux-data record lifetimes, back pointers and destructors,
+    which a Vec and ownership remove.
+  - Against: point-in-polygon, face normals and transform scaling are truths a mesh API should hold; scx-mesh exposes none, so nothing tests them. Low confidence.
+- The volume-map `trim`, `wr60` and boundary/line rows are D, not G.
+  - For: scx's `VolumeMap::bound` takes any box and `inverse` refuses no preimage; the pin's parameter-box trim is its own domain plumbing, and the WR-60 hazard
+    (an inverted box across the period) is held by `pin_wr59_boxes` and `boxes_hold_sampled_images`.
+  - Against: a line crossing the unbend's cut or axis is a real hazard that scx never asks; a caller mapping a segment gets a wrong image silently. Medium.
+- The free-end layout refusal ("too far to carry within its tolerance") is D: scx reports each fit's proven bound (`Fit`, `FitBound`) and the caller compares.
+  - For: owner rule 13564 style (the kernel returns the enclosure, the caller decides). Against: no scx test pins the 1e12 anchor case, so far-anchored layouts are unchecked. Low.
+- The seam bug (above) is reported, not fixed: the fix is local but changes `simplify`'s output for closed loops, which the caller `prism` path has not asked for.
+- The cylinder split test is ignored as a gap, not a bug: the code states the limit as a typed `Unsupported`.
+
+**Spot-check (15 decisions re-read).** Bodies re-read after sorting: `lines_meet_on_the_bisector_and_bad_profiles_are_refused` (C-truth held),
+`a_relieved_end_stops_the_base_at_its_tangent_line` (held), `a_square_free_end_follows_its_outlines_straight_across` (held, medium), `glue_or_squeeze_defaults_to_glue` (D held),
+`the_multiplicity_table_reads_as_the_scan` (D held), `sort_by_param_matches_insertion_order` (D held), `the_stitch_argument_checks_are_named_causes` (D held),
+`a_plane_a_hair_off_square_reads_square` (N held, low), `map_inverts_the_orientation_first` (D held), `nested_reads_are_bounded` (D held), `equality` of `volume/p1` (D held),
+the five `ops/query` bodies (4 C-truth held; the first moved from C-truth to P when the scx coincidence rule made the pin's tolerance a rule), `bad_asks_are_refused` (held),
+`faces_by_a_cylinder` (moved from P to P-ignored when the tool proved unsupported), `a_free_end_laid_out_too_far...` (D held, low), `straight_runs_join_into_the_corners`
+(moved from C-truth to P, then found the seam bug). 15 re-read, 13 held, 2 changed.
+
+**Checks.** fmt clean; `cargo clippy -p scx-bodyq -p scx-boolean -p scx-surface -p scx-sheetmetal -p scx-tess -p scx-planar --all-targets -- -D warnings` clean;
+`cargo run -q -p xtask -- lint`: passed; nextest of the new tests: 11 run, 11 passed, 2 ignored (the cylinder gap and the seam bug, which fail when run, as intended; the
+cylinder failure is `Unsupported(Split(Surface(Cylinder)))`). wasm and difftest not run: no library code changed (one `#[cfg(test)]` test added).

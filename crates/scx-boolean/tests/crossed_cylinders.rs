@@ -75,7 +75,7 @@ fn try_run(a: &Brep, b: &Brep, op: BooleanOp) -> Result<Brep, BooleanError> {
     let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let body = boolean(a, b, op, &mut cx)?.body;
-    scx_check::contract(&body, &cx, Contacts::Refused)
+    scx_check::contract(&body, &mut cx, Contacts::Refused)
         .unwrap_or_else(|e| panic!("{op:?}: contract {e:?}"));
     Ok(body)
 }

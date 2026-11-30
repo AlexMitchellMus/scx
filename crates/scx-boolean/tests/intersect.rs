@@ -75,7 +75,6 @@ fn lengths(body: &Brep) -> Vec<f64> {
             scx_mass::edge_length(
                 e,
                 RelAccuracy::new(1e-10).unwrap(),
-                &mut Scratch::new(),
                 &mut Budget::unlimited(),
                 &Stop::new(),
             )

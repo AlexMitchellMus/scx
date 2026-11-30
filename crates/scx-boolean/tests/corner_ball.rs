@@ -77,7 +77,8 @@ fn try_run(a: &Brep, b: &Brep, op: BooleanOp, doc: Document) -> Result<Brep, Str
     let body = boolean(a, b, op, &mut cx)
         .map_err(|e| format!("{e:?}"))?
         .body;
-    scx_check::contract(&body, &cx, Contacts::Refused).map_err(|e| format!("contract {e:?}"))?;
+    scx_check::contract(&body, &mut cx, Contacts::Refused)
+        .map_err(|e| format!("contract {e:?}"))?;
     Ok(body)
 }
 
