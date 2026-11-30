@@ -44,6 +44,7 @@ tags! {
         ChordWidth = 1, "chord_width";
         Offsets = 2, "offsets";
         Law = 3, "law";
+        Setbacks = 4, "setbacks";
     }
 }
 
@@ -107,7 +108,8 @@ impl Record for Support {
     }
 }
 
-/// The size's tag and its length in millimetres (two for [`Size::Offsets`]; for a
+/// The size's tag and its length in millimetres (two for [`Size::Offsets`] and
+/// [`Size::Setbacks`]; for a
 /// [`Size::Law`] its measure, origin, scale and values).
 impl Record for Size {
     fn put<S: Sink>(&self, w: &mut S) -> Result<(), WriteError> {
@@ -122,6 +124,11 @@ impl Record for Size {
             }
             Self::Offsets([a, b]) => {
                 w.tag(SizeTag::Offsets);
+                w.f64(a.mm())?;
+                w.f64(b.mm())
+            }
+            Self::Setbacks([a, b]) => {
+                w.tag(SizeTag::Setbacks);
                 w.f64(a.mm())?;
                 w.f64(b.mm())
             }
@@ -153,6 +160,10 @@ impl Record for Size {
             SizeTag::Offsets => {
                 let a = mm(r.f64()?);
                 Self::Offsets([a, mm(r.f64()?)])
+            }
+            SizeTag::Setbacks => {
+                let a = mm(r.f64()?);
+                Self::Setbacks([a, mm(r.f64()?)])
             }
             SizeTag::Law => Self::Law(take_law(r)?),
         })

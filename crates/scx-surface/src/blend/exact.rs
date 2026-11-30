@@ -523,8 +523,9 @@ fn radii(size: Size, traces: [Trace; 2], sides: [Side; 2]) -> Option<[f64; 2]> {
     match size {
         Size::Constant(r) => Some([r.mm(); 2]),
         Size::Offsets([a, b]) => Some([a.mm(), b.mm()]),
-        // a law's round is no analytic surface: the net's
-        Size::Law(_) => None,
+        // a law's round is no analytic surface: the net's; held setbacks are asked only
+        // where the wedge varies (research 80 BL17c), where no class holds
+        Size::Law(_) | Size::Setbacks(_) => None,
         Size::ChordWidth(w) => {
             let [Trace::Line { n, .. }, Trace::Line { n: m, .. }] = traces else {
                 return None;

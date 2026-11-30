@@ -19,8 +19,8 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::blend::{
-    Blend, ExactRound, Law, Measure, RailKnot, RailSpan, Section, Side, Station, Support,
-    rail_curve,
+    Blend, ExactRound, Law, Measure, RailKnot, RailSpan, Section, Side, Size as DefSize, Station,
+    Support, rail_curve,
 };
 
 use crate::TraceError;
@@ -371,8 +371,19 @@ fn run(
     }
     let [s0, s1] =
         <[Support; 2]>::try_from(supports).map_err(|_| TraceError::NotTwoFaces { edge: e })?;
-    let seed_blend = Blend::new([s0.clone(), s1.clone()], curve.clone(), at.size, section)
+    let mut size = at.size;
+    let mut seed_blend = Blend::new([s0.clone(), s1.clone()], curve.clone(), size, section)
         .map_err(|cause| TraceError::Blend { cause })?;
+    // a chamfer's setbacks are held at every station where no analytic class keeps the
+    // wedge fixed (research 80 BL17c); where one does, the middle's offsets are the same
+    // chamfer and keep the round's closed form
+    if let Some(held) = asked.held(e, reading.faces).map_err(size_err)?
+        && seed_blend.exact().is_none()
+    {
+        size = DefSize::Setbacks(held);
+        seed_blend = Blend::new([s0.clone(), s1.clone()], curve.clone(), size, section)
+            .map_err(|cause| TraceError::Blend { cause })?;
+    }
     let tracer = Tracer {
         body,
         edge: e,
@@ -471,7 +482,7 @@ fn run(
             Support::new(s1.shared().clone(), s1.side(), c1),
         ],
         curve.clone(),
-        at.size,
+        size,
         section,
     )
     .map_err(|cause| TraceError::Blend { cause })?;
