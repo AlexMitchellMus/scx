@@ -995,6 +995,7 @@ crate, Q2).
 | CO5 | bench | brep-bench as a corpus: check its licence against the permissive-only corpus bar; if it passes, import its cases with truths into the bench and report built/refused/wrong per case beside the pin (from the 11-30 gist review) | CO1 | — | Sonnet |
 | CO6 | ssi | Analytic surface pairs brep-bench refuses in `ssi_pair` (74 §75.3): a ball against a cylinder whose wall passes through its centre (Viviani, also at 1000x scale), the tangent tee, and equal cylinders crossed a hair or a fixed offset apart; built through their tangency nodes (73 §4.6) or refused only where no certified answer exists | CO5 | — | Opus |
 | CO6b | ssi | Viviani (1x and 1000x) and the tangent tee: the nodal-quadric closed form (projection from the node gives an exact rational quartic), since field noise at the node defeats the sign proofs (74 §81); also cuts the 33k-100k vertices per branch the global sag bound forces | CO6 | — | Opus |
+| CO6c | boolean | the tangent tee's Booleans pass SSI (CO6b) but refuse `non_manifold`: the node pinches a face; split the face at the node so each side is a manifold loop, or state the result's non-manifold vertex as a typed refusal with the point (74 §82) | CO6b | — | Opus |
 | CO7 | boolean | Thin bored walls (1e-3 to 3e-5) that `classify_point` and `imprint_trace` refuse in brep-bench (74 §75.3): build them where the wall is above tolerance, else refuse with a typed thin-wall cause | CO5 | — | Opus |
 | CO8 | boolean | `thin-lens` (two balls overlapping by 1e-6) builds a body of zero volume and area (74 §75.3): a wrong answer; build the true lens or refuse, and add the guard that keeps any Boolean from returning a degenerate body as a success | CO5 | — | Opus |
 | CO9 | boolean | Boxes a hair apart united: `near_without_boundary` refuses (74 §75.3); decide the gap rule (separate lumps, or merged within tolerance) and build it | CO5 | — | Opus |
@@ -12370,6 +12371,113 @@ No other kernel's code was read.
   - This belongs in `scx-ssi`'s analytic module next to the Miller–Goldman forms. It needs a certified node test, a `NodeKind::Crossing` output and trimming of the quartic to the faces' extents.
 - **Seams through a node** (Viviani 1x, bench layout). `AlongRim` arises before the node is reached. The closed form above avoids it. The field path would need the node handled before the rim.
 - **Vertex counts.** 33k–100k vertices per branch at the Boolean's bar, from the global second-derivative sag bound. A per-span bound would cut this substantially. That is a separate performance row.
+
+## 82. CO6b as built (11-30)
+
+CO6b (row above) builds the nodal-quadric closed form §81.7 proposed. Viviani at 1x and 1000x, which CO6 left refused with `Unresolved` in `ssi_pair`, now builds and matches its truth. The tangent tee's pair is now solved exactly too. Its Boolean still refuses, but later and with a different typed cause (§82.6).
+
+### 82.1 What landed
+
+- **`crates/scx-ssi/src/analytic/nodal.rs`** (new).
+  - `nodal(ra, rb, clip, tol)` is tried first in `quadric::pair`, before the touch test. It answers two pair classes:
+    - a sphere (radius `R`) and a cylinder (radius `r < R`) whose axis stands exactly `R − r` from the centre, which includes Viviani's curve at `R = 2r`;
+    - two cylinders with exactly square axes `R − r` apart (`r < R`), the tangent tee.
+  - Each class gives two lobes. Each lobe is an exact rational quartic `Curve::Nurbs` (degree 4, knots `[−1×5, 0×4, 1×5]`, 9 control points, positive weights), running from the node back to it. The node is one `Tangent` answer point.
+  - Any other pair returns `None` and falls through to the existing paths unchanged.
+- **The closed form.** Projection from the node (module docs; 73 §4.6, §81.7). `K = Q_a − kQ_b` is singular at the node `p`. A point of the curve is `p + λv`, with `v` on the cone `K₂ = 0` and `λ` read from `Q_b`. Written in the cone's angle `φ`:
+  - sphere–cylinder: `x(φ) = p − 2r cosφ (cosφ u + sinφ y + √(d/r) z)`, weight 1, with `d = R − r`;
+  - square cylinders: `x(φ) = N(φ)/D(φ)`, with `D = e sin²φ + R cos²φ` and `e = R − r`.
+
+  The node is at `φ = ±π/2`. Lobe 2 is lobe 1 shifted by `π`. With `t = tan(ψ/2)` on `[−1, 1]`, each lobe is two Bézier quartics. Over the whole of `[−1, 1]` the weights vanish at interior control points, but on the two halves they are positive. Both of a lobe's end control points and end weights are one copied value, so a whole lobe is closed to the bit.
+- **Certified detection.** The class tests are exact on the input doubles, using `scx_num::expansion::Expansion`, which is now `pub`: the squared distance equals `(R − r)²`, and `a·b = 0`. An input off the class by a rounding falls through to the general path, as before. The control points are computed in `Ivl` interval arithmetic. The curve's distance from the exact one is bounded by `(δ + 3η·diam)(1 + 1e-6)`, from the positive-weight convex hull. A bound above `tol/16`, or a weight not certainly positive, gives `General`.
+- **Clipping and orientation.** The lobes are cut at the extents' sides. Each side is a linear function of the point (`Clip::sides`, new), so a crossing is a root of a quartic in Bernstein form per piece (`scx_algo::bernstein::bernstein_roots`). A root that is not isolated gives `General`. Spans whose middles lie in both extents are kept and merged. A lobe's direction is set by `n_a × n_b` at its middle (`Clip::backwards`, shared with `clip()`), because that product vanishes only at the node.
+- **`crates/scx-boolean/src/faceface.rs`, `Found::closed`.** A NURBS answer curve over its whole domain whose two ends are the same point to the bit is a closed loop, as a full circle or ellipse already was. The node, a merged point, then cuts the loop once, and `sections` turns the loop to start there. Without this, a lobe's single node cut left a piece with a loose end (`LooseSection`, measured in the first run).
+- **Module docs.** `analytic/mod.rs` (pair list, curve kinds) and `quadric.rs` were updated.
+
+### 82.2 Tests
+
+- **`scx-ssi` `analytic::nodal::tests`** (5 tests), against `scx_testkit::ssi_truth::{viviani, cylinders_perpendicular}`, at 1x and 1000x:
+  - Each answer curve lies on both exact surfaces, within `1e-12·scale` residual.
+  - Each sample lies on the truth's curve within `1e-9·scale`, and the truth is covered.
+  - Each curve runs along `n_a × n_b`.
+  - The node is the one answer point. Every lobe starts and ends at it, and a whole lobe is closed to the bit.
+  - Viviani is checked in both orders.
+  - An input off the class by one rounding is `General`.
+  - Clipped to a short cylinder, each lobe gives two pieces, each from the node to the rim.
+- **`scx-boolean` `tests/nodal_mass.rs`** (new). The ball `R` and the post `R/2` through its centre are combined by intersect, subtract and union at `R = 2` and `2000`. Each body passes the contract, and its volume is judged to `1e-7` against hand-derived truth:
+  - common `V = (2/3)R³(π − 4/3)`;
+  - cut = ball − V;
+  - union = ball + post − V.
+
+### 82.3 Decision: closed form in the analytic path, detected exactly (proposed ruling)
+
+- **For.**
+  - The curve is exact (a rational quartic), so no tracing error remains and the node is exact. §81.3 showed that the field path cannot certify these nodes: noise at the saddle exceeds half the bar.
+  - It replaces 33k–100k marched vertices per branch with 9 control points per lobe.
+  - Exact class tests make the answer deterministic and keep this a closed form, not a tolerance band. The bound check means a rounded curve is never claimed past `tol/16`.
+- **Against.**
+  - Only the exact classes are covered. A Viviani pair rotated so the class test's rounding fails, or a tee whose axes are square only to within a rounding, still goes to the general path and is refused there, as before.
+  - Cones, and cylinder pairs at other angles that are still tangent (the general nodal quartic of Dupont et al.), are not covered.
+- **Adversarial check.**
+  - *Could an exact class test accept a pair whose real tangency is lost to rounding in `p` or `k`?* No. `p` and the coefficients are intervals, and their width is in the certified bound. Exactness is needed only for the claim that the pair is nodal. Off the class, the pair is not nodal, and the general path decides it.
+  - *Could a near-nodal pair (two loops that almost touch) be answered as one figure eight?* No, because detection is exact. That pair falls through.
+  - *Could a consumer misread a NURBS from the analytic path?* The consumers were read. `scx-blend` (geom, overflow) inverts each curve and handles any kind. `scx-local` replace/draft and `scx-check` cross take curves generically. `Found::closed` was the one place that classified curve kinds (fixed above). bbench builds all six Viviani cases correctly.
+- **Alternatives rejected.**
+  - *Tolerance-band detection* (a "nearly nodal" pair snapped to the form): this changes topology within a tolerance and is not certified.
+  - *The pin's box-and-segments crossing* (§81.3): uncertified.
+  - *A general pencil-based solver for all quadric pairs* (Levin with the Wang–Goldman–Tu or Dupont et al. classification): this is the eventual shape, but much larger. The two classes built here are the ones the corpus and bench contain. Open below.
+
+### 82.4 Counts
+
+bbench `--no-pin tangent scale`, main box, release build, before (seed's `scx-ssi`/`scx-num`) and after:
+
+| group | scx before | scx after |
+|---|---|---|
+| tangent (51 cases, 37 recipes) | 26 built / 11 refused / 0 wrong | 29 / 8 / 0 |
+| scale (15 cases, 8 recipes) | 5 / 3 / 0 | 8 / 0 / 0 |
+
+- **Built now:** `viviani-common`, `-cut` and `-union`, and the three `…-a-thousand-times-larger`. All six were refused `ssi_pair` before.
+- **Tee:** `tangent-tee-common` and `-union` moved from `ssi_pair` to `non_manifold` (§82.6).
+- No case went wrong. (§81.5's "1 wrong" in tangent is 0 in this cache's run before and after.)
+
+Work on the existing SSI paths, from side-channel `eprintln` counters (never committed) at `general::intersect` in `faceface` and at `nodal()`, over the same run:
+
+| | before | after |
+|---|---|---|
+| `general::intersect` calls | 11: 8 refused (Viviani 1000x ×3 at 248 budget, tee ×2 at 240, Viviani 1x ×3 at 220; 9.7 ms in all) and 3 built (213, 66,787, 10,195; unchanged) | 3 (the same three, same budget) |
+| closed-form answers (`Found::closed`) | 240 | 248 |
+| `nodal()` hits | — | 10, mean 4.6 µs (2.0–7.8 µs) |
+| `nodal()` misses (sphere/cylinder pairs off the class) | — | 8, mean 0.56 µs (max 3.7 µs) |
+
+- **Added work:** one exact class test per sphere–cylinder and cylinder–cylinder pair on the analytic path, about 0.5 µs each.
+- **Hits:** 8 of the 10 replace a refused general trace. The other 2 replace an earlier closed answer for the same face pairs (the pair now goes to `nodal` before `touch`), with all bodies correct.
+
+### 82.5 Sources
+
+- Levin, "A parametric algorithm for drawing pictures of solid objects composed of quadric surfaces" (CACM 1976): the pencil method.
+- Wang, Goldman and Tu, "Enhancing Levin's method for computing quadric-surface intersections" (CAGD 2002): projection from a singular point of the pencil.
+- Dupont, Lazard, Lazard and Petitjean, "Near-optimal parameterization of the intersection of quadrics" (J. Symbolic Comp. 2008): the nodal-quartic classes and their rational parameterisation.
+- Piegl and Tiller, *The NURBS Book*: rational Bézier pieces and the convex-hull bound.
+- Shewchuk's adaptive-precision expansions, via `scx_num::expansion`, for the exact class tests.
+- The pin's `crates/ssi/src/trace2d.rs`, read as reference only (§81.3; not ported).
+- No other kernel's code was read.
+
+### 82.6 Open
+
+- **The tangent tee's Boolean** now gets its exact section, then refuses `non_manifold` (`BooleanUnsupported::NonManifold`) in a later stage. The figure eight's two lobes pinch a face's kept region at the node: one face meets itself at a vertex. That is a topology-building task (pinched loops at an interior vertex) for a later row, not SSI.
+- **Wider nodal classes.** Cones, cylinders tangent at other angles, and the general nodal quartic through Dupont et al.'s classification.
+- **Near-class inputs** (rotated frames whose doubles miss the exact test) still go to the general path, which refuses them at the node as in §81.3. A certified "nodal within rounding" test (an interval proof that the pencil has a singular point in a box) would cover these.
+- **The global sag bound's vertex counts** (§81.7) are unchanged for pairs still traced.
+- **A crossing exactly at an extent's corner and at the node at once** (an abutting lone-point span) is dropped as no longer than the tolerance. That is right for the curve, but the point is left to the caller's own corner handling.
+
+### 82.7 Checks
+
+- `cargo fmt --all --check`: clean.
+- `cargo clippy -p scx-num -p scx-ssi -p scx-boolean --all-targets -- -D warnings`: clean.
+- nextest (scx-ssi analytic, scx-num expansion, scx-boolean `nodal_mass` and `face_face`): 28 run, 28 passed.
+- difftest `t_ssi`: 2 passed.
+- wasm32-wasip1 (scx-num, scx-algo, scx-nurbs `--lib`): rc 0, with 162, 243 and 93 passed.
+- `xtask lint`: passed.
 
 ## 83. MR1c/MR1g as built (11-30)
 

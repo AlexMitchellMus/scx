@@ -1016,8 +1016,20 @@ impl Found {
                 curves
                     .into_iter()
                     .map(|c| {
-                        let closed = matches!(c.curve, Curve::Circle(_) | Curve::Ellipse(_))
-                            && c.span.length() >= FULL_TURN;
+                        let closed = match &c.curve {
+                            Curve::Circle(_) | Curve::Ellipse(_) => c.span.length() >= FULL_TURN,
+                            // A loop through a node (a nodal pair's lobe): over its whole
+                            // domain, its ends the same point to the bit.
+                            Curve::Nurbs(n) => {
+                                let d = n.domain();
+                                c.span == d
+                                    && matches!(
+                                        (n.point(d.min(), Approach::Above), n.point(d.max(), Approach::Below)),
+                                        (Ok(p), Ok(q)) if p == q
+                                    )
+                            }
+                            _ => false,
+                        };
                         (c, closed)
                     })
                     .collect(),
