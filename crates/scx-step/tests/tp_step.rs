@@ -2,9 +2,10 @@
 //! The analytic build on cases the pin's topology and assembly tests pose, judged against
 //! closed forms (research 81 §27, TP-step-a): a cylinder under an uncertainty wider than its
 //! radius, a line whose parameter scale is huge, two nested loops of nearly one size, a dome
-//! and a rod's cap on spheres of every frame, the kinds and shapes the build waits on or
-//! refuses instead of changing the file's topology, and a file hostile at each reference. The
-//! files are written here entity by entity.
+//! and a rod's cap on spheres of every frame, faces the read seams (bands, caps, poles and
+//! apexes reached by a `VERTEX_LOOP`), `ORIENTED_FACE`s in a shell, the kinds and shapes the
+//! build still waits on or refuses, and a file hostile at each reference. The files are written
+//! here entity by entity.
 
 #![allow(
     clippy::pedantic,
@@ -60,6 +61,15 @@ struct W {
 }
 
 impl W {
+    /// The body of entity `id` as written (after `#id=`, without the `;`).
+    fn text(&self, id: u64) -> String {
+        let tag = format!("#{id}=");
+        self.s
+            .lines()
+            .find_map(|l| l.strip_prefix(tag.as_str()))
+            .map(|b| b.trim_end_matches(';').to_string())
+            .unwrap_or_default()
+    }
     fn add(&mut self, body: impl AsRef<str>) -> u64 {
         self.n += 1;
         let _ = writeln!(self.s, "#{}={};", self.n, body.as_ref());
@@ -644,6 +654,12 @@ fn nested_loops_of_nearly_one_size_are_told_apart_without_a_mark() {
 /// the rim's plane. Whatever the sphere's axis and reference direction, the solid is the rod
 /// plus half a ball: `pi r^2 h + 2/3 pi r^3` in volume and `2 pi r h + 3 pi r^2` in area.
 fn capped_rod(r: f64, h: f64, cap_axis: V, cap_ref: V) -> Exchange {
+    capped_rod_with(r, h, cap_axis, cap_ref, false)
+}
+
+/// [`capped_rod`], the cap also bounded by a `VERTEX_LOOP` at its sphere's pole on the dome's
+/// side (`pole_loop`; the sphere's axis then runs along the rod).
+fn capped_rod_with(r: f64, h: f64, cap_axis: V, cap_ref: V, pole_loop: bool) -> Exchange {
     let x = [1.0, 0.0, 0.0];
     let mut w = W::default();
     let (vb, vt) = (w.vertex([0.0, 0.0, r]), w.vertex([h, 0.0, r]));
@@ -670,19 +686,32 @@ fn capped_rod(r: f64, h: f64, cap_axis: V, cap_ref: V) -> Exchange {
     let sphere = w.add(format!("SPHERICAL_SURFACE('',#{a},{})", real(r)));
     let o = w.oe(top, true);
     let bx = w.bound(&[o], true, true);
-    let cap = w.face(&[bx], sphere, true);
+    let cap = if pole_loop {
+        let at = [h + r, 0.0, 0.0];
+        let pole = w.vertex(at);
+        let vl = w.add(format!("VERTEX_LOOP('',#{pole})"));
+        let point = w.add(format!("FACE_BOUND('',#{vl},.T.)"));
+        w.face(&[bx, point], sphere, true)
+    } else {
+        w.face(&[bx], sphere, true)
+    };
     let shell = closed_shell(&mut w, &[wall, base, cap]);
     let solid = w.add(format!("MANIFOLD_SOLID_BREP('rod',#{shell})"));
     w.file(&[solid])
 }
 
 fn check_cap(axis: V, reference: V) -> Result<(), String> {
+    check_rod(&capped_rod(1.0, 25.0, axis, reference), axis, reference)
+}
+
+fn check_rod(ex: &Exchange, axis: V, reference: V) -> Result<(), String> {
     let (r, h) = (1.0, 25.0);
     let want_v = PI * r * r * h + 2.0 / 3.0 * PI * r * r * r;
     let want_a = 2.0 * PI * r * h + 3.0 * PI * r * r;
-    let s = try_built(&capped_rod(r, h, axis, reference))
-        .map_err(|e| format!("{axis:?} {reference:?}: {e} ({})", e.name()))?;
+    let s = try_built(ex).map_err(|e| format!("{axis:?} {reference:?}: {e} ({})", e.name()))?;
     assert_eq!(s.kind, SolidOrSheet::Solid);
+    assert!(s.findings.list.is_empty(), "{:?}", s.findings.list);
+    assert!(s.raised.is_empty(), "{:?}", s.raised);
     assert!(
         (vol(&s) - want_v).abs() < 1e-6 * want_v,
         "{axis:?} {reference:?}: {} against {want_v}",
@@ -696,59 +725,88 @@ fn check_cap(axis: V, reference: V) -> Result<(), String> {
     Ok(())
 }
 
-/// The sphere's axis along the rod: the rim is the sphere's equator and clears both poles, but
-/// the cap's one loop winds round the sphere's axis with no seam edge in the file, so the build
-/// waits by name (adding the seam is a change to the file's topology; 74 section 29.8 leaves
-/// open whose it is).
+/// The sphere's axis along the rod: the rim is the sphere's equator and clears both poles, and
+/// the cap's one loop winds round the sphere's axis with no seam edge in the file (ISO
+/// 10303-42 asks for none). The read adds a meridian from the rim's vertex to the pole on the
+/// dome's side, and the solid is the rod plus half a ball in each frame, the dome north or
+/// south of the sphere's equator.
 #[test]
-fn a_half_sphere_cap_whose_rim_clears_the_poles_waits_for_a_seam() {
+fn a_half_sphere_cap_whose_rim_clears_the_poles_is_half_a_ball() {
     let (x, z, y) = ([1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]);
-    for (axis, reference) in [(x, z), (x, y), ([-1.0, 0.0, 0.0], z), ([-1.0, 0.0, 0.0], y)] {
-        let e = try_built(&capped_rod(1.0, 25.0, axis, reference)).unwrap_err();
-        assert!(
-            matches!(
-                e,
-                BuildError::Pending {
-                    waits: Waits::Seamless,
-                    ..
-                }
-            ),
-            "{axis:?} {reference:?}: {e:?}"
-        );
-    }
-}
-
-/// The sphere's axis across the rod: the rim is a great circle through both poles, and the
-/// build refuses the cap (`BuildError::Pcurve`, "crosses a pole: split it there"), though the
-/// file is a valid hemisphere on a rod (the pin splits the two edges at the poles). The truth
-/// is the volume and area of the rod plus half a ball in each frame.
-#[test]
-#[ignore = "BuildError::Pcurve: an edge through a sphere's pole is refused, not split (TP-step-a finding)"]
-fn a_half_sphere_cap_is_half_a_ball_when_its_rim_runs_through_both_poles() {
-    let (x, z, y) = ([1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]);
-    for (axis, reference) in [(z, x), (y, x), (z, y)] {
+    let mx = [-1.0, 0.0, 0.0];
+    for (axis, reference) in [(x, z), (x, y), (mx, z), (mx, y), (x, [0.0, -0.6, 0.8])] {
         check_cap(axis, reference).unwrap();
     }
 }
 
-/// A sphere bounded by two `VERTEX_LOOP`s at its poles: the build needs an edge at each pole
-/// and a seam between them, the pin adds both, and adding them is a change to the file's
-/// topology, so the face waits by name (the cone's apex waits the same way).
+/// The cap bounded by its rim and a `VERTEX_LOOP` at its sphere's pole (an exporter's way of
+/// saying the face reaches the pole): the seam runs from the rim to the loop's vertex, and the
+/// solid is the rod plus half a ball.
 #[test]
-fn a_ball_bounded_by_vertex_loops_at_its_poles_waits() {
+fn a_half_sphere_cap_with_a_vertex_loop_at_its_pole_is_half_a_ball() {
+    let (x, z, y) = ([1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]);
+    for (axis, reference) in [(x, z), (x, y)] {
+        check_rod(
+            &capped_rod_with(1.0, 25.0, axis, reference, true),
+            axis,
+            reference,
+        )
+        .unwrap();
+    }
+}
+
+/// The sphere's axis across the rod: the rim is a great circle through both poles. The read
+/// splits the rim at the poles it crosses (in the wall too, which shares it), and the solid
+/// is the rod plus half a ball in each frame.
+#[test]
+fn a_half_sphere_cap_is_half_a_ball_when_its_rim_runs_through_both_poles() {
+    let (x, z, y) = ([1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]);
+    for (axis, reference) in [(z, x), (y, x), (z, y), ([0.0, -0.6, 0.8], x)] {
+        check_cap(axis, reference).unwrap();
+    }
+}
+
+/// A sphere bounded by two `VERTEX_LOOP`s at its poles: the read gives it a meridian from
+/// pole to pole through the loops' vertices, and the ball is `4/3 pi r^3` in volume and
+/// `4 pi r^2` in area, in either sense of the face.
+#[test]
+fn a_ball_bounded_by_vertex_loops_at_its_poles_is_a_ball() {
+    for same_sense in [true, false] {
+        let mut w = W::default();
+        let a = w.axis([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let sphere = w.add(format!("SPHERICAL_SURFACE('',#{a},5.)"));
+        let (n, s_) = (w.vertex([0.0, 0.0, 5.0]), w.vertex([0.0, 0.0, -5.0]));
+        let (ln, ls) = (
+            w.add(format!("VERTEX_LOOP('',#{n})")),
+            w.add(format!("VERTEX_LOOP('',#{s_})")),
+        );
+        let (bn, bs) = (
+            w.add(format!("FACE_OUTER_BOUND('',#{ln},.T.)")),
+            w.add(format!("FACE_BOUND('',#{ls},.T.)")),
+        );
+        let face = w.face(&[bn, bs], sphere, same_sense);
+        let shell = closed_shell(&mut w, &[face]);
+        let solid = w.add(format!("MANIFOLD_SOLID_BREP('ball',#{shell})"));
+        let s = built(&w.file(&[solid]));
+        let [regions, shells, faces, _, vertices] = counts(&s);
+        assert_eq!([regions, shells, faces, vertices], [2, 2, 1, 2]);
+        assert!(s.edges.is_empty(), "{:?}", s.edges);
+        near(vol(&s), 4.0 / 3.0 * PI * 125.0);
+        near(sheet_area(&s), 4.0 * PI * 25.0);
+    }
+}
+
+/// A `VERTEX_LOOP` at a point of a sphere that is not a pole: no seam the read adds reaches
+/// it, so the face waits by name.
+#[test]
+fn a_vertex_loop_off_the_poles_waits() {
     let mut w = W::default();
     let a = w.axis([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
     let sphere = w.add(format!("SPHERICAL_SURFACE('',#{a},5.)"));
-    let (n, s_) = (w.vertex([0.0, 0.0, 5.0]), w.vertex([0.0, 0.0, -5.0]));
-    let (ln, ls) = (
-        w.add(format!("VERTEX_LOOP('',#{n})")),
-        w.add(format!("VERTEX_LOOP('',#{s_})")),
-    );
-    let (bn, bs) = (
-        w.add(format!("FACE_OUTER_BOUND('',#{ln},.T.)")),
-        w.add(format!("FACE_BOUND('',#{ls},.T.)")),
-    );
-    let face = w.face(&[bn, bs], sphere, true);
+    let p = w.vertex([5.0, 0.0, 0.0]);
+    let lp = w.add(format!("VERTEX_LOOP('',#{p})"));
+    let bp = w.add(format!("FACE_OUTER_BOUND('',#{lp},.T.)"));
+    let face = w.face(&[bp], sphere, true);
     let shell = closed_shell(&mut w, &[face]);
     let solid = w.add(format!("MANIFOLD_SOLID_BREP('ball',#{shell})"));
     let e = try_built(&w.file(&[solid])).unwrap_err();
@@ -764,37 +822,178 @@ fn a_ball_bounded_by_vertex_loops_at_its_poles_waits() {
     );
 }
 
-/// A band round an axis whose two rims are circles and which has no seam edge: the build
-/// does not add the seam (the file's topology is the file's), so the face waits by name.
-#[test]
-fn a_band_round_its_axis_with_no_seam_edge_waits() {
-    let mut w = W::default();
-    let c = cylinder(&mut w, [0.0, 0.0], 3.0, [0.0, 5.0]);
-    // The side face bounded by the two circles alone.
-    let (b, t) = (w.oe(c.circles[0], true), w.oe(c.circles[1], false));
+/// A cylinder radius 3, height 5, about `z`, whose side is bounded by its two rim circles and
+/// no seam: the bottom rim's vertex at angle 0, the top's at `top_angle`. The seam runs from
+/// the bottom vertex up the ruling; where the top has no vertex there, the top circle is split
+/// where the ruling meets it.
+fn band(w: &mut W, top_angle: f64, outward: bool) -> u64 {
+    let (r, h) = (3.0, 5.0);
+    let (c, s) = (fmath::cos(top_angle), fmath::sin(top_angle));
+    let (vb, vt) = (w.vertex([r, 0.0, 0.0]), w.vertex([r * c, r * s, h]));
+    let z = [0.0, 0.0, 1.0];
+    let kb = w.circle([0.0; 3], z, [1.0, 0.0, 0.0], r);
+    let kt = w.circle([0.0, 0.0, h], z, [c, s, 0.0], r);
+    let eb = w.add(format!("EDGE_CURVE('',#{vb},#{vb},#{kb},.T.)"));
+    let et = w.add(format!("EDGE_CURVE('',#{vt},#{vt},#{kt},.T.)"));
+    let a = w.axis([0.0; 3], z, [1.0, 0.0, 0.0]);
+    let surface = w.add(format!("CYLINDRICAL_SURFACE('',#{a},{})", real(r)));
+    let (b, t) = (w.oe(eb, outward), w.oe(et, !outward));
     let (bound_b, bound_t) = (w.bound(&[b], true, true), w.bound(&[t], false, true));
-    let wall = w.face(&[bound_b, bound_t], c.surface, true);
-    let ob = w.oe(c.circles[0], false);
+    let wall = w.face(&[bound_b, bound_t], surface, outward);
+    let ob = w.oe(eb, false);
     let bottom_bound = w.bound(&[ob], true, true);
-    let bottom_plane = w.plane([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let bottom_plane = w.plane([0.0; 3], z, [1.0, 0.0, 0.0]);
     let bottom = w.face(&[bottom_bound], bottom_plane, false);
-    let ot = w.oe(c.circles[1], true);
+    let ot = w.oe(et, true);
     let top_bound = w.bound(&[ot], true, true);
-    let top_plane = w.plane([0.0, 0.0, 5.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let top_plane = w.plane([0.0, 0.0, h], z, [1.0, 0.0, 0.0]);
     let top = w.face(&[top_bound], top_plane, true);
-    let shell = closed_shell(&mut w, &[bottom, wall, top]);
-    let solid = w.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
-    let e = try_built(&w.file(&[solid])).unwrap_err();
-    assert!(
-        matches!(
-            e,
-            BuildError::Pending {
-                waits: Waits::Seamless,
-                ..
-            }
-        ),
-        "{e:?}"
+    let shell = closed_shell(w, &[bottom, wall, top]);
+    w.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"))
+}
+
+/// A band round its axis with no seam edge: the read joins its two rims by a ruling, and
+/// the cylinder is `pi r^2 h` in volume and `2 pi r (r + h)` in area, with its rims' vertices
+/// on one ruling or apart (the top rim then split where the seam meets it), and with the
+/// side's normal written either way.
+#[test]
+fn a_band_round_its_axis_with_no_seam_edge_is_its_cylinder() {
+    for (top_angle, outward) in [(0.0, true), (0.0, false), (PI / 2.0, true), (2.0, false)] {
+        let mut w = W::default();
+        let solid = band(&mut w, top_angle, outward);
+        let s = built(&w.file(&[solid]));
+        assert!(s.raised.is_empty(), "{:?}", s.raised);
+        // The file's three faces and two edges (a split rim lists both pieces).
+        assert_eq!(s.faces.len(), 3);
+        let pieces = if top_angle == 0.0 { 2 } else { 3 };
+        assert_eq!(s.edges.len(), pieces, "{top_angle}");
+        near(vol(&s), PI * 9.0 * 5.0);
+        near(sheet_area(&s), 2.0 * PI * 3.0 * 8.0);
+    }
+}
+
+/// A full circle on one vertex, as an edge.
+fn ring_edge(w: &mut W, c: V, n: V, x: V, r: f64) -> u64 {
+    let v = w.vertex([c[0] + r * x[0], c[1] + r * x[1], c[2] + r * x[2]]);
+    let k = w.circle(c, n, x, r);
+    w.add(format!("EDGE_CURVE('',#{v},#{v},#{k},.T.)"))
+}
+
+/// The upper half of a torus (major 20, minor 5) between its rims at radius 15 and 25, closed
+/// by the annulus between them, with no seam edge: the read adds one round the tube, and the
+/// solid is half the torus, `pi^2 R r^2` in volume and `2 pi^2 R r + pi (25^2 - 15^2)` in
+/// area.
+#[test]
+fn a_half_torus_between_its_rims_with_no_seam_edge_is_half_the_torus() {
+    let mut w = W::default();
+    let (z, x) = ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let (inner, outer) = (
+        ring_edge(&mut w, [0.0; 3], z, x, 15.0),
+        ring_edge(&mut w, [0.0; 3], z, x, 25.0),
     );
+    let a = w.axis([0.0; 3], z, x);
+    let torus = w.add(format!("TOROIDAL_SURFACE('',#{a},20.,5.)"));
+    let (ox, iy) = (w.oe(outer, true), w.oe(inner, false));
+    let (bx, by) = (w.bound(&[ox], true, true), w.bound(&[iy], false, true));
+    let tube = w.face(&[bx, by], torus, true);
+    let plane = w.plane([0.0; 3], z, x);
+    let (ox, iy) = (w.oe(outer, false), w.oe(inner, true));
+    let (bx, by) = (w.bound(&[ox], true, true), w.bound(&[iy], false, true));
+    let annulus = w.face(&[bx, by], plane, false);
+    let shell = closed_shell(&mut w, &[tube, annulus]);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('ring',#{shell})"));
+    let s = built(&w.file(&[solid]));
+    assert!(s.raised.is_empty(), "{:?}", s.raised);
+    // The two rims and the added seam.
+    assert_eq!(counts(&s), [2, 2, 2, 3, 2]);
+    assert_eq!(s.edges.len(), 2);
+    near(vol(&s), PI * PI * 20.0 * 25.0);
+    near(
+        sheet_area(&s),
+        2.0 * PI * PI * 20.0 * 5.0 + PI * (625.0 - 225.0),
+    );
+}
+
+/// A quarter elbow: a torus face (major 20, minor 5) between its tube circles at a quarter
+/// turn apart, closed by the two disks they bound, with no seam edge: the read adds one round
+/// the axis, and the solid is `pi r^2 (pi R / 2)` in volume and `pi^2 R r + 2 pi r^2` in
+/// area.
+#[test]
+fn a_quarter_elbow_with_no_seam_edge_is_its_quarter_torus() {
+    let mut w = W::default();
+    // Each tube circle runs about the tube's backward direction there.
+    let start = ring_edge(
+        &mut w,
+        [20.0, 0.0, 0.0],
+        [0.0, -1.0, 0.0],
+        [1.0, 0.0, 0.0],
+        5.0,
+    );
+    let end = ring_edge(
+        &mut w,
+        [0.0, 20.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        5.0,
+    );
+    let a = w.axis([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let torus = w.add(format!("TOROIDAL_SURFACE('',#{a},20.,5.)"));
+    let (x, y) = (w.oe(start, false), w.oe(end, true));
+    let (bx, by) = (w.bound(&[x], true, true), w.bound(&[y], false, true));
+    let tube = w.face(&[bx, by], torus, true);
+    let p0 = w.plane([20.0, 0.0, 0.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+    let x = w.oe(start, true);
+    let bx = w.bound(&[x], true, true);
+    let d0 = w.face(&[bx], p0, true);
+    let p1 = w.plane([0.0, 20.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+    let x = w.oe(end, false);
+    let bx = w.bound(&[x], true, true);
+    let d1 = w.face(&[bx], p1, true);
+    let shell = closed_shell(&mut w, &[tube, d0, d1]);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('elbow',#{shell})"));
+    let s = built(&w.file(&[solid]));
+    assert!(s.raised.is_empty(), "{:?}", s.raised);
+    assert_eq!(counts(&s), [2, 2, 3, 3, 2]);
+    assert_eq!(s.edges.len(), 2);
+    near(vol(&s), PI * 25.0 * PI * 10.0);
+    near(sheet_area(&s), PI * PI * 100.0 + 50.0 * PI);
+}
+
+/// A cone (rim radius 3 at z = 0, apex at z = -6) reaching its apex through a `VERTEX_LOOP`
+/// whose vertex is up to 1e-6 off the apex, in a file of uncertainty 1e-5, closed by its rim's
+/// disk: the vertex is the apex within the file's tolerance, the read seams the face to it,
+/// and the solid is `pi r^2 h / 3`.
+#[test]
+fn a_cone_whose_apex_vertex_is_a_little_off_its_apex_is_its_cone() {
+    for off in [[6e-7, 8e-7, 0.0], [0.0, 0.0, 1e-6], [0.0, 0.0, -1e-6]] {
+        let mut w = W::default();
+        let (z, x) = ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let rim = ring_edge(&mut w, [0.0; 3], z, x, 3.0);
+        let apex = w.vertex([off[0], off[1], -6.0 + off[2]]);
+        let point = w.add(format!("VERTEX_LOOP('',#{apex})"));
+        let point = w.add(format!("FACE_BOUND('',#{point},.T.)"));
+        let a = w.axis([0.0; 3], z, x);
+        let cone = w.add(format!(
+            "CONICAL_SURFACE('',#{a},3.,{})",
+            real(fmath::atan(0.5))
+        ));
+        // The cone's normal points out and down: the face lies below its rim, which runs -u.
+        let rx = w.oe(rim, false);
+        let bx = w.bound(&[rx], false, true);
+        let side = w.face(&[point, bx], cone, true);
+        let plane = w.plane([0.0; 3], z, x);
+        let rx = w.oe(rim, true);
+        let bx = w.bound(&[rx], false, true);
+        let disk = w.face(&[bx], plane, true);
+        let shell = closed_shell(&mut w, &[side, disk]);
+        let solid = w.add(format!("MANIFOLD_SOLID_BREP('point',#{shell})"));
+        let s = try_built(&w.file_in(&[solid], 1e-5, false))
+            .unwrap_or_else(|e| panic!("{off:?}: {e} ({})", e.name()));
+        let [regions, shells, faces, _, vertices] = counts(&s);
+        assert_eq!([regions, shells, faces, vertices], [2, 2, 2, 2], "{off:?}");
+        let v = vol(&s);
+        assert!((v - PI * 9.0 * 6.0 / 3.0).abs() < 1e-4, "{off:?}: {v}");
+    }
 }
 
 /// A circle written between two vertices at one point is not closed on one vertex: the
@@ -1096,9 +1295,9 @@ fn a_file_spoilt_at_random_is_a_typed_answer_never_a_panic() {
 
 /// An `ORIENTED_FACE` in a shell wraps a face and may reverse it: a sheet of one face of the
 /// unit cube, listed as the face and as an oriented face of either orientation, is the same
-/// sheet of area 1 (a closed form), whichever way the wrapper turns the face.
+/// sheet of area 1 (a closed form), whichever way the wrapper turns the face, and the built
+/// face maps to the wrapped face's entity.
 #[test]
-#[ignore = "ORIENTED_FACE in a shell is a skipped body (Malformed, WrongType): not read (TP-step-a finding)"]
 fn a_shell_listing_an_oriented_face_reads_the_face_it_wraps() {
     for wrapper in [None, Some(".T."), Some(".F.")] {
         let mut w = W::default();
@@ -1113,12 +1312,86 @@ fn a_shell_listing_an_oriented_face_reads_the_face_it_wraps() {
         let s = try_built(&w.file(&[model]))
             .unwrap_or_else(|e| panic!("{wrapper:?}: {e} ({})", e.name()));
         assert_eq!(s.kind, SolidOrSheet::Sheet);
+        assert_eq!(s.faces.len(), 1);
+        assert_eq!(s.faces[0].0, faces[0]);
         assert!(
             (sheet_area(&s) - 1.0).abs() < 1e-9,
             "{wrapper:?}: {}",
             sheet_area(&s)
         );
     }
+}
+
+/// The unit cube with each face listed through an `ORIENTED_FACE` of either orientation, a
+/// `.F.` one wrapping the face written inside out (its surface sense and bounds turned): the
+/// solid is the cube, volume 1 and area 6, its shell oriented by the wrappers (no face is
+/// turned by parity or by the volume sign).
+#[test]
+fn a_closed_shell_of_oriented_faces_of_both_senses_is_the_cube() {
+    for turned in [false, true] {
+        let mut w = W::default();
+        let none = &mut |_: &mut W, _: f64| Vec::new();
+        let faces = box_faces(&mut w, [0.0; 3], [1.0; 3], BoxStyle::default(), none);
+        let listed: Vec<u64> = faces
+            .iter()
+            .enumerate()
+            .map(|(i, &f)| {
+                if turned && i % 2 == 0 {
+                    let inner = inside_out(&mut w, f);
+                    w.add(format!("ORIENTED_FACE('',*,#{inner},.F.)"))
+                } else {
+                    w.add(format!("ORIENTED_FACE('',*,#{f},.T.)"))
+                }
+            })
+            .collect();
+        let shell = closed_shell(&mut w, &listed);
+        let solid = w.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
+        let s = built(&w.file(&[solid]));
+        assert_eq!(s.faces.len(), 6);
+        assert!(
+            !s.notes
+                .iter()
+                .any(|n| matches!(n, Note::TurnedFace { .. } | Note::TurnedShell { .. })),
+            "{turned}: {:?}",
+            s.notes
+        );
+        near(vol(&s), 1.0);
+        near(sheet_area(&s), 6.0);
+    }
+}
+
+/// A copy of the `ADVANCED_FACE` `face` written inside out: its `same_sense` and each bound's
+/// orientation flipped (an `ORIENTED_FACE` of `.F.` round it is the face again).
+fn inside_out(w: &mut W, face: u64) -> u64 {
+    let text = w.text(face);
+    let flip = |t: &str| {
+        t.replace(",.T.)", ",.X.)")
+            .replace(",.F.)", ",.T.)")
+            .replace(",.X.)", ",.F.)")
+    };
+    let ids = ids_in(&text);
+    let (&surface, bounds) = ids.split_last().unwrap();
+    let bounds: Vec<u64> = bounds
+        .iter()
+        .map(|&b| {
+            let t = flip(&w.text(b));
+            w.add(t)
+        })
+        .collect();
+    let same = text.contains(",.T.)");
+    w.add(format!(
+        "ADVANCED_FACE('',({}),#{surface},{})",
+        list(&bounds),
+        b(!same)
+    ))
+}
+
+/// The entity references in `text`, in order.
+fn ids_in(text: &str) -> Vec<u64> {
+    text.split('#')
+        .skip(1)
+        .filter_map(|p| p.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok())
+        .collect()
 }
 
 /// A wedge of a cylinder 10 mm in radius and 5 mm high, from -120 to 180 degrees, whose one top
