@@ -54,7 +54,7 @@ pub fn averaging(
     if r < degree {
         return Err(FitError::TooFewControlPoints {
             count: r + 1,
-            needed: degree + 1,
+            needed: degree.saturating_add(1),
         });
     }
     let site = |i: usize| -> f64 {
@@ -89,7 +89,7 @@ pub fn approximation(t: &[f64], degree: usize, points: usize) -> Result<KnotVect
     if points <= degree || points >= t.len() {
         return Err(FitError::TooFewControlPoints {
             count: points,
-            needed: degree + 1,
+            needed: degree.saturating_add(1),
         });
     }
     let spans = points - degree;
