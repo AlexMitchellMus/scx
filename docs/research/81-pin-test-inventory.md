@@ -3240,3 +3240,102 @@ memo, not the face tree: citation changed to say so).
 (50), `curve_class` (about 80), `ray_tracer` and `api_intersectors` (21), thin walls and contact
 (39 less the ports above), the app's `kernel` `continuity` and `smooth_edges` rows, and
 `ops/tests` (curvature_deviation, tangent_chain, continuity_report, curve_closest_point).
+## 28. TP-small-a as built (11-30)
+
+First part of TP-small: the `record` area and the `teeth` tests. Branch `tp-small-a`, 11-30.
+
+**Slice.** 59 G rows: the 20 G rows of area `record` (`solidcore-record` accuracy, brep, curve_query, frame,
+projection, step/p21 and vec) and the 39 G rows of `solidcore/src/teeth/tests/` (`basics.rs` 19, `hostile.rs` 4,
+`involute.rs` 2, `straight.rs` 1, `round_face.rs` 13). The three record rows that were already C-truth
+(`every_structure_validates_and_round_trips`, `a_raised_size_limit_*`, `parses_simple_and_complex`) are left as TV14
+set them. The other teeth rows (`master_spline`, `section`, `outline_crossings`, the rest of `straight`) already
+carried a task tag. Left for -b and later, with their size: area `smlib` (69 G/C rows), `heal/*` (~45), `develop/*`
+(~25), `prism/*` (`prism/tests.rs` 30 and `line_family/*` 6, home `scx-planar`, which §15 left for this task),
+`mass/*` (~17), `cell_grid/*` (8), `primitive/*` (~15) and the sweep and loft rows §15 did not tag. Every pin
+body was read to its closing brace and every scx counterpart named was read before its verdict.
+
+**Counts (MEASURED from the TSV).**
+
+| | G | P | C-truth | D | N |
+|---|---:|---:|---:|---:|---:|
+| record, 20 rows, before | 20 | 0 | 0 | 0 | 0 |
+| record, 20 rows, after | 0 | 4 | 5 | 7 | 4 |
+| teeth, 39 rows, before | 39 | 0 | 0 | 0 | 0 |
+| teeth, 39 rows, after | 0 | 19 | 0 | 13 | 7 |
+| whole inventory G, before and after (before merging main) | 3,909 | | | | 3,850 |
+
+**Where the rows went.**
+- *Record, D (7).* The serde wire forms (`CurveAccuracy`, curve-query, frame and projection data, a point's display)
+  and two tests of the pin's JSON schema (an older reader's `deny_unknown_fields`; per-edge use lists with loop
+  positions). `scx-record` has its own format and a serde feature is only a later option (01 §7.4; 04 11-27 D11).
+- *Record, N (4).* A chamfer of setbacks (the pin's chamfer records; BL, 80), procedural curve records (scx writes
+  `NoRecord` for them) and the two `common_face_name` tests (58 §1 moves the helper to `scx-step`, which has none).
+- *Record, C-truth (5).* `one_defect_fixtures_are_refused` (30 fixtures: the edge, fin, use, interval, version and
+  non-finite ones are `corrupt.rs` cause tests; the canonical-order ones are one-spelling tests; the region and
+  shell ones have `StructureCause` variants whose scx-brep test was not read), `spline_domains_weights_and_nesting_are_bounded`,
+  `the_item_budget_bounds_input_records_and_not_the_kernels_own` (the input half is `counts_past_the_input_are_refused_cheaply`;
+  the built-in-memory half holds by construction, since `encode` has no budget), `a_text_s_counts_follow_its_own_length`
+  (`scx-p21` `limits`, the same two texts) and `run_terminators_are_searched_once` (the unterminated half only).
+- *Record, P (4).* Three by new tests (below); the fourth is `operators_are_component_wise_*` (new `scx-num` test).
+- *Teeth, P (19).* 13 `round_face.rs` rows are in `scx-bodyq/tests/round_face.rs` under the same names: 8 are
+  line for line identical after comments are dropped (diffed), 5 differ only in the typed API (read side by side).
+  `internal_teeth_that_cannot_be_made_are_refused` is `hub_spaces_that_cannot_be_made_are_refused_by_their_cause`
+  (same eight cases, by cause) and the TV12 row `the_refusal_of_hub_rounds_*` is the scx test of the same name
+  (both read: the same halving, the same 0.05 clearance at the limit and below it beyond). Four by new tests.
+- *Teeth, D (13).* The pin's `bspline` and `fit` (79 §3: not ported; a spline is the nurbs view by FT3 `fit_within`):
+  seven rows; the reach and step caps (79 §29 decision 6: the aim is the caller's, the work is a `Budget`): two;
+  `bound.rs`'s series enclosures (79 §15: `Trig` over `Ivl` is proved, and `scx-num/tests/trig_enclosure.rs` checks it
+  against correctly rounded truth); two planner pin-regression and source-census tests (79 §26 ledger: not truths);
+  and the fillet conditioning test (the pin's own `off` bound has no scx counterpart; `Fillet::new` is crate-private).
+- *Teeth, N (7).* The points view: chord counts, a curve cut to chords, `chord_bound`, the crossing refusals of a
+  free-form outline (TE6, 79 §26 ledger and open question 1) and `plan` (TE8). None is built.
+
+**Tests added (7, none ignored).**
+- `scx-record/tests/geometry.rs` (3): `a_cone_that_is_a_cylinder_or_a_plane_is_refused` (half-angle 0, -0, plus and
+  minus pi/2 and 3 refused on read in both encodings with `SurfaceError::Degenerate`; plus and minus 1e-13 is a cone
+  and round-trips: scx differs from the pin here, where 1e-13 is refused as a label), `a_torus_that_crosses_itself_is_refused`
+  (minor 4.5, 5 and 1000 against major 4.5: `SelfIntersecting`) and `a_rational_plane_curve_refuses_a_bad_weight_or_coordinate`
+  (weight 0 and -w at index 1, a NaN coordinate in both encodings).
+- `scx-teeth/tests/pair.rs` (3): `a_hair_of_gap_is_found_whatever_its_size_and_crossing_and_touching_are_named`
+  (crossing bars meet, nested bars overlap, side-on-side bars meet, a hair from 1e-9 to 0.5 apart is that hair to
+  twice its aim/16), `parts_not_at_a_finite_place_are_refused_by_the_measurement` (six placements, both orders) and
+  `turning_a_pair_refuses_what_has_no_number_and_a_far_hub_overlaps_its_shaft`.
+- `scx-teeth/tests/straight.rs` (1): `a_serration_with_all_but_parallel_flanks_has_no_sharp_tip_to_give`.
+- `scx-num/tests/vector_ops.rs` (1): component-wise `Vec3` operators and `is_finite`.
+
+**Bug found, and fixed (tiny, one function).** `scx_teeth::mesh::segments_meet` answered "meet" for two collinear
+segments that do not overlap (all four orientations are zero, so `o1 o2 <= 0` and `o3 o4 <= 0` both hold). So
+`gap` of two parts with collinear disjoint edges, such as bars side by side in one row, returned `Meeting` where the
+true gap is the distance between them (3 mm apart read as meeting). The truth test above found it from the pin's
+own geometry (its "a hair apart" case). Fix: when all four are zero the segments meet only where their ranges along
+the line overlap. Work added: none on any non-collinear pair (one extra compare of four floats with zero, already
+computed); the collinear case now costs two compares. No difftest compares `scx-teeth` (it is not a dependency of
+`scx-difftest`); the other 63 `scx-teeth` tests still pass. The `Meeting` answer was conservative (never a false
+clearance), so no accepted tooth was made wrong; some collinear-edge pairs were refused or reported touching that
+are now apart.
+
+**Decisions and cases (for review).**
+1. *A far hub is an overlap, not "nothing found".* The pin returned no gap beyond its reach; scx has no reach, so a
+   hub moved 500 mm off its shaft leaves the shaft in the hub's material: `Overlapping`. The new test says so.
+   For: it is the geometry. Against: a caller that wanted "far apart" must compare the part sizes itself.
+2. *`1e-13` half-angle is a cone.* The pin refuses it (a label for a cylinder); scx accepts every nonzero half-angle
+   below pi/2 (`Cone::new`). For: the value is a valid thin cone and reads back to the bit. Against: its `tan` is
+   1e-13, so downstream code near it is ill-conditioned; that is the constructor's call, not the record's.
+3. *Not C-truth where one half is missing.* `run_terminators_are_searched_once` and the item-budget row are C-truth
+   with the missing half said in the citation; the alternative, G, would have kept a row open for a property that
+   holds by construction or is a pure timing check.
+
+**Spot-check of 15 decisions, re-read.** Re-read after the TSV was written: the three `P` record rows (cone,
+torus and plane-curve tests run and pass); `one_defect_fixtures` (the fixture list against `StructureCause`); the
+eight identical `round_face` rows (diff output zero); `hostile_numbers_are_refused_or_answered_plainly` (same
+function set, 18 against 16 assert lines, the difference being typed errors); `the_far_end_*`,
+`the_map_into_a_seat_*` and `what_stands_over_*` (side-by-side diffs); the TV12 straight row (the whole of both bodies);
+`internal_teeth_*` (the eight cases against the eight); `a_tiny_reach_is_measured_*` (D against 79 §29 decision 6,
+read); `a_curve_keeps_room_*` (N: it builds `Piece::Curve{points}`, which scx has no piece for); `bound_enclosures_*` (D:
+`trig_enclosure.rs` exists with 7 tests); `a_serration_with_all_but_parallel_flanks_*` (the new test passes for
+`MIN_POSITIVE`); `a_text_s_counts_*` (the same two texts). The weakest are the two C-truth rows named above and
+`one_defect_fixtures_are_refused`, whose region and shell fixtures I did not trace into `scx-brep`.
+
+**Open.** Area `smlib` (69 rows), `heal`, `develop`, `prism/tests.rs` (home `scx-planar`) and `line_family`,
+`mass`, `cell_grid`, `primitive` and the untagged sweep rows: TP-small-b. The region and shell fixtures of
+`one_defect_fixtures_are_refused` need a read of `scx-brep`'s `finish` tests (TP-brep).
