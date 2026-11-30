@@ -14211,3 +14211,46 @@ difftest's pin comparisons), so no difftest group; the corpus probe above replac
 1. `4332 far` keeps 24 kinks (0 in place), 180 units: knots whose stored far data jumps
    past `TIED` (the far build's rounding, not the reading). Cheap; left.
 2. The far gaps pass (2-100x in place) is MR1t's, untouched here.
+## 107. AC1 as built (11-30)
+
+Task AC1 (69 B6): the CAD acid tests (https://github.com/theironchef/cad-acid-tests, commit 240eec6d, Apache-2.0 per the owner's ruling of 11-30) as `scx-bench` recipes. No library source changed.
+
+**Built.** `crates/scx-bench/benches/common/acid_cases.rs` holds the 11 tests' 72 stages, re-built from the prose and dimensions of the repository's `TESTS.md`, with their checks: body count, validity (`relations::measure`: scx_check plus the contract), probe points inside or outside (a point counts as inside only in a solid region), and the volume where the test states one (exact to 1e-5 relative, a change from the previous stage, or a window). `crates/scx-bench/examples/acid.rs` runs them stage by stage with a 300 s watchdog `Stop` and scores each test as the site does: the stages passed before the first failure. `--pin-input DIR` writes the input of the repository's own solidcore harness (probes, acid-2's outline, acid-9's edge picks); `--pin-score DIR` grades that harness's output lines with the same checks. Assembly stages scx has no operation for (acid-11 s4-s6: gear, driven motion, interference) fail as the named refusal `lacks:assembly-*`, never a skip.
+
+**Truths.** Our own closed forms or exact quadratures: the half torus (π²·R·r²), the tricylinder (3πr²L − 16r³ + 8(2−√2)r³), the lens and cap volumes, the needle frustum, the drafted cone with its holes (Gauss-Legendre of the cubic section area, less the circle overlaps), the twisted loft (its section area is quadratic in z, so 16-node Gauss is exact) and its sphere intersection (polygon-disc area), acid-2's periodic C2 chord-length spline (its area by Green's theorem, exact for the degree-5 integrand). `expected/values.py` was read as the cross-check only; no pin number is an expectation. Truth tests: `spline_joins_smoothly`, `quadratures_exact`, `tower_edge_points`, `suite_shape`.
+
+**Scores** (stages passed before the first failure; pin = the repository's harness built against our pin rev, its lines graded by our checks; site = the site's published solidcore column at 70b183bf6, stage-faithful run):
+
+| test | scx | pin | site | scx first failure |
+|---|---|---|---|---|
+| acid-1 Seamstress | 2/8 | 8/8 | 4/8 | s3 notch: boolean `Unsupported:SsiPair` torus × cylinder uncertified |
+| acid-2 Spline bracelet | 1/8 | 3/8 | 3/8 | s2 round on the spline top: check undecided (88 procedural edge/face pairs), probes refused `Unsupported:Nurbs` |
+| acid-3 Hollow clockwork | 2/7 | 5/7 | 5/7 | s3 thread cut (screw sweep): boolean `Unsupported:Nurbs:Operand:Face` (after the merge of main; `Defect:Classify:Operand` before) |
+| acid-4 Crossfire | 2/6 | 3/6 | 3/6 | s3 y holes through the tricylinder bore: boolean `Unsupported:Nurbs:Operand:Edge` |
+| acid-5 Corner cascade | 2/6 | 3/6 | 3/6 | s3 top-loop round after the vertical rounds: blend `Finish:Geometry:UseEndOffVertex` |
+| acid-6 Needle and planet | 6/6 | 6/6 | 6/6 | - |
+| acid-7 Volcano | 2/6 | 3/6 | 2/6 | s3 draft of the cone face: `Unsupported:Draft:NoClosedForm` |
+| acid-8 Lattice drum | 2/7 | 7/7 | 4/7 | s3 timeout in measuring: `scx_check::check` on the drum (AC10); past it, s5 shell refuses `WallTooThin` |
+| acid-9 Twisted tower | 1/6 | 6/6 | 3/6 | s2 bore through the ruled loft: boolean `Unsupported:Nurbs:Operand:Edge` |
+| acid-10 Near misses | 1/6 | 2/6 | 2/6 | s2 cylinder tangent-near the box top (1e-5 gap): boolean `Defect:Classify:Operand` |
+| acid-11 Orrery | 1/6 | 3/6 | 3/6 | s2 the ring (acid-1 s3) inherits acid-1's notch refusal; s4-s6 `lacks:assembly-*` |
+| total | 22/72 | 49/72 | 38/72 | |
+
+The pin's first failures: acid-2 s4 draft of a spline face; acid-3 s6 shell (offset edge closes to nothing); acid-4 s4 kernel check fails, 3 bodies not 2; acid-5 s4 chamfer 0.00002 below eight times tolerance; acid-7 s4 the harness's edge pick is ambiguous; acid-10 s3 union deletes a face; acid-11 s4 not run (gear). The pin rev is newer than the site's 70b183bf6, which is why acid-1, -8 and -9 pass there in full.
+
+No wrong body was found: every scx failure is a named refusal or an undecided check. One harness bug was found and fixed before the scores above: a probe in the void of a closed shell counted as inside (acid-6 s4); probes now need a solid region.
+
+**The acid-8 slow-down (AC10).** Measuring now runs under the same 300 s watchdog as the build, on its own thread, and a stage past it is reported as `timeout in measuring: <call>`. The drum (a cylinder R50 x 120 less radial holes R3, 24 per ring) is built fast (s2 1.1 s, s3 9.4 s) but checked slowly: on s2 (one ring of 24 holes), `scx_check::check(Scope::Import)` takes 89 s and `scx_check::contract(Contacts::Radial)` 28 s, both returning valid; on s3 (five rings, 120 holes) the check passes 300 s. The first run scored s2 and s3 in 1.06 s and 9.75 s with the same recipes; three later runs did not reproduce that, and the cause of the difference is not found (main between the base and the merge changed scx-check only in c2569bf5, the radial contract). The time is in the checker, not the grader: proposed row AC10.
+
+**Decisions** (proposed coordinator rulings).
+1. Recipes re-built from TESTS.md, not translated from the harness. For: the test is the prose; the harness is one reading of it. Against: two readings can differ on picks (edge points, faces). Adversarial check: the picks follow the harness's points where TESTS.md names no point, and the pin column runs the harness itself, so a disagreement shows up as a column difference, not a silent one.
+2. Splits as a Boolean pair with a large half-space block; mirror and pattern as transform plus union. For: these are what scx has; the check is on the resulting solids. Against: a split op would be one call. Check: the volume deltas (0) and body counts guard the pair.
+3. acid-7's draft angle is 18° less the cone's own taper, because scx's cone draft adds to the existing taper (the same reading as the harness). Against: a reader of TESTS.md may expect 18° from vertical; the volume truth uses R(z) = 100 − z·tan18°, so the shape is fixed either way.
+
+**Work.** New code only (a bench example); nothing added to existing paths. Run cost: acid-6 147 s (the R500 sphere and 0.06 mm shell), acid-5 47 s, acid-2 18 s, the rest under 11 s each; the pin harness ran all 11 in about 6 min.
+
+**Checks.** fmt clean; `cargo clippy -p scx-bench --all-targets -- -D warnings` clean; `cargo nextest run -p scx-bench --example acid`: 4 passed; `cargo run -q -p xtask -- lint`: passed.
+
+**Open.** The fix rows AC2-AC9 (below, proposed). Stages past each first failure are not exercised: a fix shows the next one. The site's ±0.5% spline tolerance applies only at acid-2 s1, as values.py has it.
+
+Proposed rows: AC2 torus × cylinder SSI certification (acid-1 s3, acid-11 s2); AC3 check and classification on rounds of NURBS (procedural) faces (acid-2 s2); AC4 Boolean classify defect on screw-sweep operands (acid-3 s3) and on near-tangent cylinder × plane (acid-10 s2); AC5 Boolean with NURBS operand edges from cylinder × cylinder intersections and lofts (acid-4 s3, acid-9 s2); AC6 blend end at a rounded vertex (`UseEndOffVertex`, acid-5 s3); AC7 draft of a cone face with holes (`NoClosedForm`, acid-7 s3); AC8 shell of a body whose walls holes pierce (`WallTooThin` at 2 mm, acid-8 s5); AC9 assembly operations (gear, motion, interference; acid-11 s4-s6), deferred to a layer that owns assemblies; AC10 `scx_check::check` (Scope::Import) 89 s and `contract` (Radial) 28 s on acid-8 s2 (cylinder R50 h120 at the origin less 24 cylinders R3 h20 from (50cos a, 50sin a, 20) along the inward radius, a = 15k degrees), over 300 s on s3 (rings at z = 20..100): find the loop that grows with the hole count and bound or charge it.
