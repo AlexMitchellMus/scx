@@ -1125,6 +1125,8 @@ gap heal.
 | BL36b | blend | Chamfer rim past its wall (t_fillets 2893): the chamfer's cone band onto a plane square to the axis, as BL36 rolls a round rim; refused as Section until then | BL36 | — | Sonnet |
 | BL45 | blend | Rails across NURBS knot lines (7 t_fillets calls): a zero-length rail step (an infinite RailKnot rate where the probe meets a knot line) is refused as `rail_order`, 5 calls misnamed; name it, then trace across the knot | BL37 | — | Opus |
 | BL45b | blend | Rails across NURBS knot lines, sub-step 2: trace across the knot (80 "BL45 as built" Decision 2) — a one-sided rate probe, a station pinned on the knot line, one-sided pieces either side, a certified bound for the few-ulp sliver, and C0 joints accepted in rail_curve and the faces' consumers; the 7 t_fillets calls (1213 bent tube, 15858 lofts) build to truth or keep a named refusal | BL45 | — | Opus |
+| BL45c | blend | Knot-line crossing, rail: first refuse by name any rail crossing a C0 knot line uncertified (sound), then build the hulled-jet pinned Krawczyk box P (componentwise hull of the two pieces' jets, t unknown) and the margin σ added to both spans (80 "BL45b as built"); prove P contracts on the 7 `rail_knot_line` calls | BL45b | — | Opus |
+| BL45d | blend | Knot-line crossing, face net: carry BL45c's hulled box and margin σ into the face net's spans so the 7 `rail_knot_line` calls build with certified faces across C0 knots | BL45c | — | Opus |
 | BL46 | blend | Tangent fade-out ends (6 t_fillets calls): a round whose edge fades to tangent at an end, refused today | BL37 | — | Opus |
 | BL47 | blend | Roll-on across a G1 seam onto a round (7 t_fillets calls), with BL36's rim work | BL37, BL36 | — | Opus |
 | BL52 | blend | Tangent-end run-out (9 t_fillets calls now `trace_tangent_end`, XT10; the pin builds `14283-chamfer-tangent-bore-edges#3` to truth): a round or chamfer whose edge ends where its faces meet tangentially. Stop the march at a certified angle off tangency and close the end on the faces' common tangent plane, not by marching into the singularity (rate grows as the angle off tangency to the -4). Overlaps BL46 (rounds that fade out at a tangent end); do them as one task | XT10 | — | Opus |
@@ -6946,6 +6948,56 @@ Newton continuation of the signed-s feet form, from the middle towards V (scratc
 - **Held-setback fold check:** BL17c decision 3 is wrong on curved supports. A held chamfer can leave the wedge (here from z ≈ 13). Add a check that refuses when a foot leaves its face's wedge side, or when s falls below a tolerance-scaled bound. Until then, a held chamfer on curved tangent-ending supports may build a wrong body instead of refusing. In 14283 the tangent_end refusal fires first, so nothing wrong is built today.
 - **Optional:** the feet form as a division-free held-setback station away from the ends (a design row of its own).
 
+## BL45b as built (11-30)
+
+**Scope landed: none in code; stopped by the brief's rule.** The crossing as Decision 2 designs it cannot be made sound for any of the 7 target calls, because none of them crosses the kind of knot line Decision 2 assumes. This section records the evidence, why the certificate fails, a sound design that replaces it, and the split into sub-steps. No body, outcome or count changes.
+
+**Evidence: every target crosses a full-multiplicity (C0-parametric) knot.** The support surfaces' knot vectors and control nets (corpus `.bodies.json.gz`, read with a throwaway script):
+
+| call | support crossed | knot crossed | multiplicity / degree | angle between the two sides' cross-boundary control legs, worst over the net |
+|---|---|---|---|---|
+| `1213-round-end-circle-of-bent-tube#3` | rational loft (circle sections) | v = 0.5 | 2 / 2 | 7.8e-16 rad |
+| `15858-round-circle-loft-larger-end-rim#4` | rational loft | v = 0.5 | 2 / 2 | 1.8e-16 |
+| `15858-chamfer-spline-loft-larger-end-rim#4` | cubic loft, 12 Bézier segments | v = 6 | 3 / 3 | 1.2e-15 |
+| `15858-round-spline-loft-equal-sections-rim#4` | same | v = 6 | 3 / 3 | 1.2e-15 |
+| `15858-round-spline-loft-larger-end-rim#4` | same | v = 6 | 3 / 3 | 1.2e-15 |
+| `15858-round-loft-circle-to-ellipse-rim-normal-jump-7e-11#4` | same | v = 6 | 3 / 3 | 1.3e-15 |
+| `15858-round-loft-circle-to-ellipse-rim-normal-jump-7e-9#4` | same | v = 6 | 3 / 3 | 3.2e-16 |
+
+These 7 are the only `knot line` refusals in the t_fillets baseline (c4e8c5b5). Every crossed line is `C0` in parameter: the surface's `S_v` jumps in length and, by rounding, in direction. The supports are G1 only to rounding, with a crease of about 1e-15 rad. The named 7e-11 and 7e-9 normal jumps of two cases are elsewhere on the rim, not on these lines.
+
+**Why Decision 2's certificate is unsound here.**
+- Decision 2 step 3 says position is shared and `x'` is shared for `p >= 3`. That holds across a knot of multiplicity `k < p`, where the surface is `C^(p-k)` with `p-k >= 1`, so the normal is continuous and the station systems of the two pieces agree on the line.
+- At `k = p` the normal is two-valued on the line (`n_lo` and `n_hi`, a crease of angle `δ`). The near piece's root meets the line at `τ_lo`. The far piece's root meets it at `τ_hi`, which differs from `τ_lo` by about `r δ / |x'|`.
+- Between those times, the ball's true contacts on support `j` are configurations that pivot on the line. In each, the foot is on the line and the ball's normal lies in the arc from `n_lo` to `n_hi`. If the crease is concave, both roots are tangent configurations over the overlap.
+- Neither one-sided system has these configurations as zeros. The sliver bound of Decision 2 step 4 (`|c| δ^p` from the truncated power) is the gap between two polynomials that agree to order `p-1` at a simple knot. At a full-multiplicity knot they agree only to order 0, so the bound does not apply.
+- Shipping Decision 2 here would assert a certificate that does not cover the true contact set. The crease is ~1e-15, so the body would almost certainly be fine. The claim would still be unproved, and the brief says to stop rather than ship that.
+
+**Proposed sound design (replaces Decision 2 for `C0` knots; for review).**
+1. **Family.** Let `S_θ = (1-θ) S_lo + θ S_hi`, `θ ∈ [0, 1]`, with the two pieces' polynomials continued over the crossing box. On the line `S_θ = c(v)` for every `θ`. Its normal `((1-θ) S_lo,u + θ S_hi,u) × c'` sweeps the whole arc from `n_lo` to `n_hi`. So every true configuration (near root, far root, or pivot) is a zero of the station system `F_θ` for some `θ`. The values and Jacobians of every `F_θ` over a box are enclosed by evaluating the station system with support `j`'s jet replaced by the componentwise hull of the two pieces' jets over that box. That needs no new tolerance and no `θ` unknown. Krawczyk's mean-value inclusion holds for each `F_θ` (smooth on the box), so `K(X) ⊂ X` on the hulled jets encloses every true configuration in `X` for every `t` of `T`.
+2. **Pinned hull box `P`.** Krawczyk on the pinned system: `u_j = u_k` fixed; unknowns `t` and the other three feet; hulled jets; `t`-column from `system_slope` evaluated on boxes. It encloses every pivot configuration and both line-crossings `(τ_lo, x_lo(τ_lo))` and `(τ_hi, x_hi(τ_hi))`. A strict sign of `u_j'` over each span (`feet_coefficients` order 1 for the near and far roots) and over the hulled box proof (each `F_θ`'s root is unique in the box) makes each `x_θ` cross the line once. Then pivots happen only at times in `P.t`.
+3. **Spans.** Near span `[cur, t*]` proved on `F_lo` continued, and far span `[t*, next]` on `F_hi` continued, with `t*` the f64 mid of `P.t`. Both spans' proved `t`-ranges, which have margins, must cover `P.t`; otherwise refuse `rail_knot_line` as now. Add the same `σ_i = width(P.x_i) + (L_lo,i + L_hi,i) · width(P.t ∪ {t*})` to both spans' deviation, with `L` the spans' `|x'|` bounds. The proof is the triangle inequality through `P`: the rail is within its own deviation of `x_lo`/`x_hi`, those are within `L · width` of their crossing points in `P`, and every pivot is in `P`.
+4. **Consumers.**
+   - `rail_curve` already makes triple interior knots, so it is `C0`-capable. Each span keeps its own end tangent, and the doc's C1 claim needs fixing.
+   - The face net (`net.rs`) runs its own station solves and series per span. It would need the same split at `t*`: near and far series and the same `σ` lifted to the surface through the hulled patch partials. Until then its crossing span stays `SpanProof::Unproven`, so `geom` has no bound for that face.
+   - `leave.rs` and `Run::bound` need two knots at one `t` (or one ulp apart).
+- For: the bound covers the true contact set at any crease, not only G1 lines. It reuses `system_over`, Krawczyk and `feet_coefficients` unchanged. Cost falls only at crossings: one pinned 4x4 hull proof, one extra `rail_knot` and one extra span proof. It adds no tolerance, and with `δ ≈ 1e-15` the hull widths are rounding-sized.
+- Against: three new pieces (hull jets in `system_over`, a pinned Krawczyk with `t` unknown, net splitting) and a second certificate shape to review. The pinned proof needs its Jacobian spread over `P` to contract, which a long step could break; refusing then is safe.
+- Adversarial check: does the hull overstate so much that `P` never contracts? The hull of two jets that agree on the line to rounding (position) and to `δ` (normal direction, but not `|S_v|`) has width about `|S_v,hi - S_v,lo|` in the cross-boundary partial. That partial enters the Jacobian column of the crossing unknown, which the pinned system does not have (`u_j` is fixed), and enters `F` only through the normal direction, which is `δ`-close. So `P` should be as tight as an ordinary station proof. This is untested; measuring it is the first step of the next sub-step.
+- Alternatives rejected: (a) Decision 2 as written (unsound at `k = p`, above). (b) Requiring `k < p` and refusing `C0` lines: sound, but it builds none of the 7 calls, and corpus lofts of Bézier sections are `C0` everywhere. Worth doing only as the first half of (c). (c) Making the support's knot `G1` by reparametrization (BL-style knot removal with a proved crease bound): it changes the support and still needs a crease bound. (d) Treating the crease as a vertex blend (rolling over a sharp edge): right for real creases, far too heavy for 1e-15.
+- Pin: builds all 7 without a certificate. Read as a lesson only.
+
+**Proposed split.**
+- BL45c (Opus): the rail crossing. This covers hull jets in `station::system_over` (`Patch` homed per axis with `Approach::Below`/`Above`), the one-sided probe, the pinned hull proof `P`, near and far spans with `σ`, `rail_curve` C0 joints, and `leave.rs` seeds. The face net refuses the crossing span by name until BL45d.
+- BL45d (Opus): the net's split at `t*`, with `σ` lifted to the face bound. Both sub-steps are needed before any of the 7 calls builds.
+
+**Counts.** No code changed, so no outcome moved and no work was added. Baseline recorded for the next sub-step: t_fillets and t_blend_replay pass at c4e8c5b5 (debug, 134.9 s together), and the 7 calls are `unsupported` with `rail_knot_line`.
+
+**Checks.** Doc-only change. No cargo check was needed beyond the baseline difftest run above. bbench and the full nextest were not run, since no code changed.
+
+**Sources.** Piegl and Tiller, *The NURBS Book* §2.2 and §5.2 (`C^(p-k)` across a knot of multiplicity `k`); de Boor, *A Practical Guide to Splines* (truncated powers, which explain why the sliver bound needs `k < p`); Neumaier, *Interval Methods for Systems of Equations* §5 (Krawczyk with interval parameters; mean-value inclusion per member of a family); Clarke, *Optimization and Nonsmooth Analysis* §2 (generalized gradients, the hulled Jacobian of a piecewise map); Patrikalakis and Maekawa §5.8 (marching with a pinned parameter); the corpus's support nets (measured above); the pin as reference only.
+
+**Open.** BL45c and BL45d above. The 7 calls keep the named refusal `rail_knot_line`.
 ## FG1 as built (11-30)
 
 Analysis only: no library or test code changed. The runs used the existing `t_fillets` outcome table (`fillets_outcomes.txt`, scx and pin side by side) and the blessed `blend_replay_count.txt` lines; the full typed error chain (`{InsertError:?}`) was printed once through a throwaway `eprintln!` in `t_fillets.rs::scx_run` behind an env var, and removed before hand-back (not kept). Run at main 571d01d9.
