@@ -20,6 +20,7 @@
 #![allow(
     clippy::print_stdout,
     clippy::print_stderr,
+    clippy::disallowed_macros,
     clippy::disallowed_types,
     clippy::disallowed_methods,
     clippy::indexing_slicing,
@@ -33,8 +34,10 @@
     missing_docs
 )]
 
+use std::cell::RefCell;
 use std::fmt::Write as _;
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use core::f64::consts::PI;
 
@@ -56,6 +59,28 @@ use scx_tess::{Mesh, TessSpec, tessellate};
 
 type R<T> = Result<T, String>;
 
+/// One logged modelling op: its label and how long the kernel call took.
+type OpLog = Vec<(&'static str, Duration)>;
+
+thread_local! {
+    /// The modelling ops run on this thread since the last `take_ops`.
+    static OPS: RefCell<OpLog> = const { RefCell::new(Vec::new()) };
+}
+
+/// Runs one modelling op `f` and logs its label and time. Only the kernel call is timed:
+/// finding edges, placing cutters and the checks are outside it.
+fn timed<T>(label: &'static str, f: impl FnOnce() -> T) -> T {
+    let t0 = Instant::now();
+    let out = f();
+    let dt = t0.elapsed();
+    OPS.with(|o| o.borrow_mut().push((label, dt)));
+    out
+}
+
+fn take_ops() -> OpLog {
+    OPS.with(|o| std::mem::take(&mut *o.borrow_mut()))
+}
+
 fn mm(v: f64) -> Length {
     Length::from_mm(v)
 }
@@ -74,13 +99,13 @@ fn at(o: [f64; 3]) -> Frame {
 }
 
 fn bx(o: [f64; 3], size: [f64; 3], doc: Document) -> R<Brep> {
-    block(&at(o), size.map(mm), &doc)
+    timed("block", || block(&at(o), size.map(mm), &doc))
         .map(|m| m.body)
         .map_err(|e| format!("block: {e:?}"))
 }
 
 fn cyl(f: &Frame, r: f64, h: f64, doc: Document) -> R<Brep> {
-    cylinder(f, mm(r), mm(h), &doc)
+    timed("cylinder", || cylinder(f, mm(r), mm(h), &doc))
         .map(|m| m.body)
         .map_err(|e| format!("cylinder: {e:?}"))
 }
@@ -95,7 +120,7 @@ fn with_cx<T>(doc: Document, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
 }
 
 fn op(a: &Brep, b: &Brep, o: BooleanOp, doc: Document) -> R<Brep> {
-    with_cx(doc, |cx| boolean(a, b, o, cx))
+    with_cx(doc, |cx| timed("boolean", || boolean(a, b, o, cx)))
         .map(|d| d.body)
         .map_err(|e| format!("boolean {o:?}: {e:?}"))
 }
@@ -125,7 +150,7 @@ fn rounds(edges: Vec<scx_brep::EdgeId>, r: f64) -> BlendAsk {
 
 /// One `scx_blend::blend` call over every ask.
 fn blend_all(body: &Brep, asks: &[BlendAsk], doc: Document) -> R<Brep> {
-    with_cx(doc, |cx| blend(body, asks, cx))
+    with_cx(doc, |cx| timed("blend", || blend(body, asks, cx)))
         .map(|d| d.done.body)
         .map_err(|e| format!("blend: {e:?}"))
 }
@@ -201,9 +226,13 @@ fn tray(doc: Document) -> R<Brep> {
         .collect();
     let rounded = round(&b, upright, 8.0, doc)?;
     let top = face_at(&rounded, [30.0, 20.0, 30.0])?;
-    with_cx(doc, |cx| shell(&rounded, &[top], mm(-2.5), Join::Round, cx))
-        .map(|d| d.body)
-        .map_err(|e| format!("shell: {e:?}"))
+    with_cx(doc, |cx| {
+        timed("shell", || {
+            shell(&rounded, &[top], mm(-2.5), Join::Round, cx)
+        })
+    })
+    .map(|d| d.body)
+    .map_err(|e| format!("shell: {e:?}"))
 }
 
 /// The area and the distance of the centroid from the corner (along each leg) of the
@@ -260,7 +289,7 @@ fn pulley(doc: Document) -> R<Brep> {
     let region =
         Region::new(segs, Vec::new(), doc.resolution()).map_err(|e| format!("region: {e:?}"))?;
     let axis = frame([0.0; 3], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
-    let turned = revolve(&region, &axis, Turn::Full, &doc)
+    let turned = timed("revolve", || revolve(&region, &axis, Turn::Full, &doc))
         .map(|m| m.body)
         .map_err(|e| format!("revolve: {e:?}"))?;
     let web = edges_where(&turned, |p, q| {
@@ -332,9 +361,13 @@ fn enclosure(doc: Document) -> R<Brep> {
     let upright = edges_where(&b, |p, q| near(p[0], q[0]) && near(p[1], q[1]));
     let rounded = round(&b, upright, 8.0, doc)?;
     let top = face_at(&rounded, [35.0, 25.0, 30.0])?;
-    let mut body = with_cx(doc, |cx| shell(&rounded, &[top], mm(-2.5), Join::Round, cx))
-        .map(|d| d.body)
-        .map_err(|e| format!("shell: {e:?}"))?;
+    let mut body = with_cx(doc, |cx| {
+        timed("shell", || {
+            shell(&rounded, &[top], mm(-2.5), Join::Round, cx)
+        })
+    })
+    .map(|d| d.body)
+    .map_err(|e| format!("shell: {e:?}"))?;
     for (x, y) in BOSSES {
         let boss = cyl(&at([x, y, 1.0]), 4.0, 23.0, doc)?;
         body = op(&body, &boss, BooleanOp::Union, doc)?;
@@ -637,6 +670,83 @@ fn verify(body: &Brep, closed: Option<f64>, doc: Document) -> R<String> {
     Ok(line)
 }
 
+/// How long a scene's modelling ops took to build it.
+struct Timing {
+    /// Median over the runs of the summed op times.
+    total: Duration,
+    /// Number of timed runs.
+    runs: usize,
+    /// Number of modelling ops in one build.
+    ops: usize,
+    /// The op with the largest median time: its position, label and median.
+    slowest: (usize, &'static str, Duration),
+}
+
+/// Median of `v` (sorted in place).
+fn median(v: &mut [Duration]) -> Duration {
+    v.sort();
+    v[v.len() / 2]
+}
+
+/// Builds the scene again and again (the warm-up run, whose ops are `first`, is not
+/// counted) and takes the median of the summed op times, and of each op's time. The runs
+/// are at least `MIN_RUNS` and fill about `BUDGET`, so a fast scene gets many runs.
+fn time_build(build: fn(Document) -> R<Brep>, doc: Document, first: &OpLog) -> Timing {
+    const MIN_RUNS: usize = 5;
+    const MAX_RUNS: usize = 501;
+    const BUDGET: Duration = Duration::from_secs(2);
+    let one: Duration = first.iter().map(|o| o.1).sum();
+    let runs = (BUDGET.as_secs_f64() / one.as_secs_f64().max(1e-6)).ceil() as usize;
+    let runs = (runs.clamp(MIN_RUNS, MAX_RUNS)) | 1;
+    let mut totals = Vec::with_capacity(runs);
+    let mut per_op: Vec<Vec<Duration>> = vec![Vec::new(); first.len()];
+    for _ in 0..runs {
+        let _ = take_ops();
+        build(doc).expect("the warm-up build succeeded");
+        let ops = take_ops();
+        assert_eq!(ops.len(), first.len(), "every build runs the same ops");
+        totals.push(ops.iter().map(|o| o.1).sum());
+        for (slot, o) in per_op.iter_mut().zip(&ops) {
+            slot.push(o.1);
+        }
+    }
+    let mut slowest = (0, first[0].0, Duration::ZERO);
+    for (i, v) in per_op.iter_mut().enumerate() {
+        let m = median(v);
+        if m > slowest.2 {
+            slowest = (i, first[i].0, m);
+        }
+    }
+    Timing {
+        total: median(&mut totals),
+        runs,
+        ops: first.len(),
+        slowest,
+    }
+}
+
+/// Prints the per-scene table of build times.
+fn print_timings(timings: &[(&str, Timing)]) {
+    println!("\nbuild time (release, one thread, median of the runs after a warm-up, ops only):");
+    println!(
+        "{:<22} {:>10} {:>5} {:>5}  slowest op",
+        "scene", "build", "ops", "runs"
+    );
+    for (name, t) in timings {
+        let ms = |d: Duration| d.as_secs_f64() * 1e3;
+        println!(
+            "{name:<22} {:>7.2} ms {:>5} {:>5}  #{} {} {:.2} ms ({:.0}%)",
+            ms(t.total),
+            t.ops,
+            t.runs,
+            t.slowest.0 + 1,
+            t.slowest.1,
+            ms(t.slowest.2),
+            100.0 * t.slowest.2.as_secs_f64() / t.total.as_secs_f64()
+        );
+    }
+}
+
 fn main() {
     let dir = std::env::args()
         .nth(1)
@@ -681,8 +791,9 @@ fn main() {
             Some(enclosure_volume),
         ),
     ];
+    let mut timings = Vec::new();
     for (name, build, eye, [chord, angle], closed) in scenes {
-        let t0 = std::time::Instant::now();
+        // The warm-up build is the body that is checked and drawn.
         let body = match build(doc) {
             Ok(b) => b,
             Err(e) => {
@@ -690,7 +801,9 @@ fn main() {
                 continue;
             }
         };
-        let built = t0.elapsed().as_secs_f64();
+        let timing = time_build(build, doc, &take_ops());
+        let built = timing.total.as_secs_f64();
+        timings.push((name, timing));
         match verify(&body, closed.map(|f| f()), doc) {
             Ok(line) => println!("{name}: {line}"),
             Err(e) => {
@@ -712,11 +825,13 @@ fn main() {
         let path = dir.join(format!("{name}.svg"));
         std::fs::write(&path, &text).unwrap();
         println!(
-            "{name}: {} faces, {} edges, {} triangles, built in {built:.2} s, {} bytes",
+            "{name}: {} faces, {} edges, {} triangles, built in {:.1} ms, {} bytes",
             body.faces().count(),
             body.edges().count(),
             mesh.triangles.len(),
+            built * 1e3,
             text.len()
         );
     }
+    print_timings(&timings);
 }
