@@ -310,7 +310,7 @@ fn identity(
         }
         Err(_) => return Ok(None),
     };
-    let made = match moved.to_nurbs(net.along(), net.tolerance(), budget, stop) {
+    let made = match moved.to_nurbs(net.along(), net.tolerance(), net.fit(), budget, stop) {
         Ok(m) => m,
         Err(NetError::Stopped) => return Err(OffsetSurfaceError::Stopped),
         Err(_) => return Ok(None),

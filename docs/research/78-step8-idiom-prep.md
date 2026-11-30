@@ -4579,3 +4579,126 @@ Open:
 - LO6's recognition may narrow `TouchesBlend`'s predicate.
 - Sources: the pin (`local_operation.rs:4017, :4042`, `offset_faces.rs` for the tangent-blend
   notion), 78 §2.6, 80 OF2a as built. No other kernel source was read.
+
+## LO8 as built (11-30)
+
+**Built.** `scx_local::extend_sheet(sheet, edges, by, how, cx) -> Result<Done<Extended>, LocalError>`
+in its own module (`crates/scx-local/src/extend.rs`; LO11 shares the crate). It grows a sheet
+past the picked boundary edges (picked by `EdgeId`) by the distance `by`, for line and arc
+edges on plane and cylinder faces.
+
+- `Continuation { Natural, Tangent, Curvature }`. Every analytic surface continues as itself,
+  so all three give the same result today (a test checks this). The surfaces go through LO1:
+  `scx_surface::extend` over the work box returns them unchanged and with no joints, and the
+  code checks that.
+- `Extended {}` carries nothing. The result is `Done`'s new body and its report.
+- Typed errors:
+  - `LocalRefusal::Extend(ExtendRefusal)`: `NoEdges`, `NoEdge`, `Repeated`, `NotBoundary`,
+    `NotPositive`, `BelowResolution`, `PastCentre`, `NeverMeets`, `WallsDisagree`, `Flips`,
+    `Crosses`.
+  - `LocalCause::Extend(ExtendUnsupported)`: `Surface`, `Curve`, `Neighbour`, `Vertex`,
+    `Unchecked`.
+- Each picked edge gets a closed-form *wall*, which is the surface its moved copy lies on. With
+  `o = t × N` (t is the loop direction, N the face normal):
+  - plane + line: the line moves by `d·o`, and the wall is the plane through it with normal `o`;
+  - plane + circle: the radius becomes `r ± d`, and the wall is the cylinder of that radius
+    (`PastCentre` if the new radius is under tolerance);
+  - cylinder + cross-section circle: the circle moves along the axis, and the wall is the plane
+    normal to the axis.
+- Vertices:
+  - two picked edges: the new curve meets the other edge's wall;
+  - one straight neighbour: the reach runs along its line (side extension through the
+    neighbour, LO3's case);
+  - one curved neighbour on a plane: a tangent line is inserted from the old vertex (LO3's
+    tangent continuation);
+  - a seam end: every 1-fin edge at that vertex is picked automatically (closure), and the point
+    must lie on every picked wall (`WallsDisagree` otherwise);
+  - anything else is `Unsupported(Vertex)`.
+- Plane faces' new loops are checked as an `scx_planar::Region`, which gives `Crosses` on a
+  self-crossing. scx-planar moved from dev-dependencies to dependencies (layer order holds;
+  `xtask lint` passes).
+
+**Decisions (proposed rulings).**
+1. *Walls in closed form, not the pin's general REACH/offset.* For: on lines and circles the
+   moved edge and its wall are exact, so plane trims are grown exactly (the brief asks for
+   this) and the only numerical step left is one curve–surface intersection per vertex.
+   Against: every new surface kind needs its own wall rule. Adversarial check: a sheared
+   neighbour (the trapezoid) and an arc meeting a line (the arch) both land on the closed-form
+   points `2 + 5/3`, `4.5` and `√(50+50√2)`. NURBS edges are refused as `Unsupported(Curve)`,
+   never approximated, so an unsupported kind cannot give a wrong answer.
+2. *Reach only forward, nearest hit.* The intersection runs over `[t, t ± L]`, with L the
+   work-box diagonal over the speed (or one period). A hit counts only if it lies outward of the
+   old point by more than the tolerance. For: a backward hit would shrink the sheet, and taking
+   the nearest hit is deterministic. Against: a neighbour that would meet the wall only past
+   the box is refused. Adversarial check: the half arch's side meets nothing forward and is
+   refused with `NeverMeets(neighbour)`; it is refused, not reported Unsupported, because the
+   geometry has no answer.
+3. *Seam closure.* Picking one edge at a seam vertex picks the other 1-fin edges there. For: on
+   an extruded arch, growing only one leg's top would tear the seam. Against: the caller gets
+   more than they named. The automatic picks show in the report's counts, and a vertex with two
+   or more seams is `Unsupported(Vertex)`.
+4. *No heal.* The pcurves of every touched face are rewritten, then `finish` runs. For: the
+   change is local and exact, so healing has nothing to fix, and running it would hide bugs.
+   Against: none found. The input is unchanged (tested).
+5. *Crossing check only on planes.* For: the region check on planes is exact and cheap.
+   Against: a curved face could self-cross unseen. Such faces are reported as
+   `Unsupported(Unchecked)`, never passed silently, and this is an open item.
+6. *A leg's outer edge may be grown.* The pin refuses this case. Here it gives the closed-form
+   box `[-5,-10,0, 5,0,10]` with area `+50`. Truth over pin: the result is a valid sheet.
+
+**Work counts** (throwaway timers, removed before commit; debug build). Work is one
+curve–surface intersection per vertex. Nothing is added to existing operations.
+
+| case | intersections | time per call |
+|---|---|---|
+| rectangle side | 2 | 19 µs |
+| quarter disc, bottom line | 2 | 23 µs |
+| quarter disc, arc | 2 | 20 µs |
+| arch top (with closure) | 4 | 52 µs |
+
+**Tests** (`crates/scx-local/tests/extend.rs`, 14 tests, every truth re-derived in closed form):
+- rectangle side: area `72 + 5L`, counts (1,4,4), input unchanged;
+- two picked sides: 14×13;
+- trapezoid: meets `2 + 5/3` and `4.5` (the pin's `trim_extend.rs:847-848`), with its area and
+  boxes;
+- sides crossing at +7: `Flips`;
+- arched sheet: top `√(50+50√2)`, area `5√(R²−25) + R²·asin(5/R)`, bottom `+50`;
+- half arch: top `5 + 5√3`; the side is refused with `NeverMeets`;
+- quarter disc tangent edge: `25π + 50`;
+- disc 5 → 8: `64π`; a radius-2 hole shrunk by 1: `400 − π`; shrunk by 3: `PastCentre`;
+- the three continuations are equal;
+- quarter cylinder: `125π`;
+- arch on legs: counts (3,10,8); z ∈ {0,15}; area `1.5·(100+50π)`; the outer leg side gives
+  `+50`;
+- J tip: 58 → 62 at +2, `Crosses` at +4;
+- bad distances and edges; a ruling is `Unsupported(Curve)`.
+
+No tests were removed.
+
+**Bugs found.** One test bug: the arc's top is not a vertex, so the box's y1 is 0, not 5.
+
+**Checks.**
+- `cargo fmt --check`: ok;
+- `cargo clippy -p scx-local --all-targets -- -D warnings`: clean;
+- `cargo nextest run -p scx-local -E 'binary(extend)'`: 14 passed;
+- `xtask lint`: passed.
+
+No difftest or wasm run was needed: no compared crate changed.
+
+**Sources consulted.**
+- The pin as a record of cases: `trim_extend.rs` (the 847-848 meets), `side_extend.rs`,
+  `extend_plane.rs` and the ops-layer extend.
+- Background, from standard texts and not re-read for this task: Hoschek–Lasser (*Fundamentals
+  of CAGD*) and Patrikalakis–Maekawa (*Shape Interrogation*). An offset of a line or a circle in
+  its plane is again a line or a circle, and an analytic surface is extended by itself.
+- No other kernel's code or documentation was read for this task.
+
+The pin's general offset-and-reach is replaced by closed-form walls (decision 1). It is kept
+only as the list of cases to cover.
+
+**Open.**
+- Cylinder rulings, and cone, sphere, torus and NURBS faces (LO8n). Tangent and Curvature
+  continuations matter only on NURBS (through LO1's joints).
+- A crossing check for curved faces.
+- A vertex with two or more seams.
+- Neighbours that would meet only past the work box.

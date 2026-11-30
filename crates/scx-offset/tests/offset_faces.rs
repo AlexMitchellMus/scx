@@ -464,6 +464,7 @@ fn boss_net() -> scx_surface::blend::BlendNet {
         .to_nurbs(
             Extent1d::new(0.2, 1.2).unwrap(),
             1e-9,
+            scx_surface::blend::NetFit::Exact,
             &mut Budget::unlimited(),
             &Stop::new(),
         )
