@@ -991,7 +991,7 @@ pub(crate) mod tests {
         let pts: Vec<[f64; 2]> = (0..spans + 3)
             .map(|i| {
                 let a = 1.5 * f64::from(i) / f64::from(spans + 2);
-                [2.0 * a.cos(), 2.0 * a.sin()]
+                [2.0 * scx_num::fmath::cos(a), 2.0 * scx_num::fmath::sin(a)]
             })
             .collect();
         let kv = KnotVector::new(3, knots).unwrap();
