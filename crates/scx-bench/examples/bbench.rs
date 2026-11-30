@@ -20,6 +20,12 @@
 //! [`scx_testkit::relations::wide_maps`]: every operand built, then moved, mirrored or scaled
 //! by the map, then combined, and graded against the truths times `s³` and `s²`. A variant
 //! that refuses or is wrong where the case builds untransformed is listed as a finding.
+//!
+//! The map rounds every point it moves by up to `4 ε` of the largest coordinate it writes, so
+//! the moved input's own volume differs from `s³ V` by up to that times its area (`MR1q`,
+//! research 74 §103). The volume grade adds that bound; the area grade is unchanged. The
+//! cases it decides are tiny parts far out, whose rounding is a larger share of their volume
+//! than the grade.
 
 // A command-line tool over fixed inputs: printing is its output, and the counts are statistics.
 #![allow(
@@ -769,11 +775,28 @@ fn rel(got: f64, want: f64) -> f64 {
 
 /// Built within the grade, else wrong with both errors; a refusal keeps its name.
 fn grade(got: Result<(f64, f64), String>, vol: f64, area: f64) -> Outcome {
+    grade_within(got, vol, area, 0.0)
+}
+
+/// How far the map may have moved a point of `b` by rounding: `4 ε` of the largest
+/// coordinate of its box (as [`Map::rounding`]); 0 for an empty body.
+fn input_rounding(b: &Brep) -> f64 {
+    b.bounding_box().map_or(0.0, |x| {
+        let (lo, hi) = (x.min(), x.max());
+        let m = [lo.x, lo.y, lo.z, hi.x, hi.y, hi.z]
+            .into_iter()
+            .fold(0.0_f64, |m, c| m.max(c.abs()));
+        4.0 * f64::EPSILON * m
+    })
+}
+
+/// [`grade`] with `slack` added to the volume's allowed error (absolute, mm³).
+fn grade_within(got: Result<(f64, f64), String>, vol: f64, area: f64, slack: f64) -> Outcome {
     match got {
         Err(name) => Outcome::Refused(name),
         Ok((v, a)) => {
             let (ev, ea) = (rel(v, vol), rel(a, area));
-            if ev <= TOL && ea <= TOL {
+            if (v - vol).abs() <= TOL * vol.abs() + slack && ea <= TOL {
                 Outcome::Built
             } else {
                 Outcome::Wrong(format!("dV={ev:.1e} dA={ea:.1e}"))
@@ -1014,8 +1037,15 @@ fn run() -> Result<(), String> {
         for m in recipe_cases {
             let Some(r) = recipe(&row.id) else { break };
             let s = m.scale;
-            let got = scx_build_under(&r, Some(m)).and_then(|b| scx_measure(&b));
-            let v = grade(got, vol * s * s * s, area * s * s);
+            let got = scx_build_under(&r, Some(m))
+                .and_then(|b| scx_measure(&b).map(|va| (va, input_rounding(&b))));
+            let v = match got {
+                Ok(((gv, ga), d)) => {
+                    let slack = d * area * s * s;
+                    grade_within(Ok((gv, ga)), vol * s * s * s, area * s * s, slack)
+                }
+                Err(e) => grade(Err(e), vol, area),
+            };
             *by_map
                 .entry(m.name)
                 .or_default()

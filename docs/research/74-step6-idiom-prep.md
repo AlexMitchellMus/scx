@@ -13876,3 +13876,110 @@ Newly built:
 - `oblate-spheroid-grown` (and the shell spheroids), `Unsupported/Kind`: the section route has no band about an ellipse (its parallel curve is not a conic). A procedural `Offset` of the revolution has no normal at its poles. A later route could be a certified parallel-curve generator.
 - CO19b remainder, 8 `Collapses`: `blind-bored-block`, `drilled-plate` ×2, `wide-hole-plate`, `pocketed-block`, `recessed-plate`, `windowed-plate` and `l-block-rounded-inside`, each grown past a hole, pocket or round. Their truths carry dimples about the hole axes, or rounds that are not one turned section, so they need a 3D route (moved faces with edge tubes and vertex balls as a Boolean, or a local section about each hole's axis). They are not settled here.
 - `dumbbell-split`: it would leave two bodies, which the single-piece rule refuses.
+
+## 103. MR1q as built (11-30)
+
+Row MR1q (§85, §89): the brep-bench variants (`bbench --variants`, recipes rebuilt under a
+map and graded against truth times `s³` and `s²` at 1e-6) found 4 wrong `far` bodies and 7
+wrong `x0.3` bodies on 80c08b6c. Each was traced; three causes, two fixed in the kernel, one
+in the bench's grade, and one class left for a ruling.
+
+**Causes.**
+1. `tangent/thin-lens` far (an empty body; in place it refuses `thinner_than_resolution`).
+   The CO8 guard (`guard::lost_sliver`) read the feet's offset `s` as rounding when
+   `|s| <= 1e-12 × max|coord|`. A million out that floor is 1.7e-6, above the lens's 1e-6:
+   the sliver was dismissed and the intersection came back empty. A zero relative to the
+   distance from the origin is frame-dependent (the MR1f family). Fix: the floor is now
+   `1e-12 × the faces' own size + 16 ε × max|coord|`, the feet's rounding at the
+   coordinates they are written in. Far out the lens refuses by name, as in place.
+2. `small-cube-raised-a-hundredth-cut` and `small-cylinder-raised-a-hundredth-cut` at x0.3
+   (empty bodies). The raised copy's bottom stands 4.5e-6 over the cube's, inside the
+   1e-5 resolution, so stage 4 reads the faces coincident; the cut keeps only the slab
+   between them, which the selection drops. The guard asked only touches and tangent
+   sections. Fix: each coincident pair is also asked, at the vertex centroid of its first
+   overlap piece on `a`'s surface (`faceface::centroid`, now `pub(crate)`). Both refuse
+   `thinner_than_resolution`; exactly coincident faces (`s` = 0) still give the empty answer.
+3. Far tiny parts: `pole-cap-a-ten-thousandth-high`, `small-cube-raised-a-hundredth-cut`
+   and `small-cylinder-slid-a-fiftieth-cut` far (dV 1.4e-6 to 3.3e-6). The bodies are
+   right: the cube cut moved back to the origin measures within 1.5e-7. The map writes
+   every point a million out, rounding it by up to `4 ε × 1.7e6` ≈ 1.5e-9; on a slab
+   1.5e-5 thick that moves the *input's own* volume by up to 1e-4 relative, above the
+   1e-6 grade. Fix in the bench, not the kernel: the volume grade of a variant adds the
+   map's rounding bound, `4 ε × max|coord of the result's box| × area` (as
+   `scx_testkit::relations::Map::rounding`); the area grade is unchanged.
+4. Left for a ruling: `small-cube` / `small-cylinder-raised-a-hundredth-common` and
+   `-united`, and `boxes-a-hair-apart-united`, at x0.3 (dV 1e-2 on the small parts,
+   2.6e-6 on the boxes). At 0.3 scale the hair gap (4.5e-6, 1.5e-5 × 0.3) is inside the
+   default resolution, so the inputs *are* coincident at that resolution, and the sliver
+   joins solid on one side: CO8 ruled that within the resolution of the result, kept. The
+   bodies differ from truth by the gap times the face (common: `s³` against `s²(s − t)`),
+   that is by less than the zone times the area. These are not kernel bugs; the bench's
+   1e-6 grade does not know the resolution.
+
+**Decisions.**
+- Guard floor relative to the faces' size plus coordinate roundings. For: a sliver's
+  thickness is a length in the model, so its zero must not grow with the distance from the
+  origin; 16 ε × |coord| bounds two feet each computed in a few roundings at that
+  magnitude (Higham, *Accuracy and Stability*, ch. 2, model `fl(x op y) = (x op y)(1+δ)`),
+  and the size term keeps the old floor for parts near the origin. Against: a feet offset
+  of genuine rounding larger than 16 ulp (a badly conditioned foot) would now refuse a
+  build that passed. Adversarial check: the normal groups did not change (below), and the
+  difftest is unchanged; a far lens 9.95e-7 thick is still 6e2 times the new floor.
+- Coincident pairs asked at the overlap's vertex centroid. For: the slab is lost wherever
+  the patch is, and one point reads the cells, which are the same across the patch;
+  stage 4 already holds the patch. Against: a non-convex first overlap piece can put its
+  centroid outside the piece; the point still lies on `a`'s surface and the feet are taken
+  on both faces, so a wrong point gives a farther foot, not a missed sliver of the cells.
+  Adversarial check: `a + copy` and `a − copy` (exactly coincident) still build
+  (`empty_answers_stay_answers`).
+- Bench grade with the input's rounding. For: a variant is the same model in other
+  coordinates, and the map cannot write it more exactly than `4 ε` of its coordinates; the
+  kernel cannot be graded below the input's own error. Against: the slack grows with the
+  distance, so far out a small real error could hide; it is at most 1e-4 relative on the
+  thinnest far part and nil near the origin. Adversarial check: the slack decided only the
+  three far tiny parts; every other far variant was already inside 1e-6.
+- Tried and dropped: building a scaled variant in a document whose resolution is scaled by
+  `s` (a change of units). It turned the 5 x0.3 cases of cause 4 to built, but made the
+  same 5 wrong at x3 (resolution 3e-5 against a 4.5e-5 gap gave the same merges and other
+  refusals), because tolerances elsewhere do not all scale with the document. Not kept.
+
+**Counts** (`bbench --no-pin --variants`, release; built/refused/wrong):
+
+| variant | before (80c08b6c) | after |
+|---|---|---|
+| far | 49/18/4 | 52/19/0 |
+| x0.3 | 50/14/7 | 50/16/5 |
+| x3 | 65/6/0 | 65/6/0 |
+| turned | 57/14/0 | 57/14/0 |
+| mirrored | 57/14/0 | 57/14/0 |
+
+All normal groups unchanged (boolean 20/0/0, tangent 31/6/0, edit 27/22/1, loft 1/3/3,
+offset 42/18/2; the rest as before).
+
+**Added work** (throwaway counters, not committed): over the whole bench
+(`bbench --no-pin`, 596 cases) the guard now asks 113 coincident pairs; each is one
+centroid, one surface point and the cell reads, and only 1 went on to take feet (two foot
+points). With `--variants`, 306 asked, 9 with feet. Touches and tangent sections are as
+before. Bench wall time 409 s (no variants) and 492 s (variants), within run-to-run noise of
+the seed; the cell reads are a few label lookups per pair.
+
+**Tests** (`crates/scx-boolean/tests/thin_lens.rs`): `a_lens_a_million_out_is_refused_as_in_place`
+(far lens refuses; far union within 1e-6 of the closed form);
+`a_cube_less_itself_raised_within_the_resolution_is_refused` (cut refuses; common and union
+within zone × area of the truth; at resolution 3e-6 the slab builds `s²t`, area
+`2s² + 4st`, to 1e-9; zero gap gives the empty answer).
+
+**Sources.** CO8 ruling and §89 (the guard); Higham, *Accuracy and Stability of Numerical
+Algorithms* (2nd ed.), ch. 2 (rounding model, for the floor); Sterbenz's lemma (exact
+difference of close floats, why the feet's offset carries only their own rounding); the
+pin's guard has no such check (pin reference only for the lens case).
+
+**Open.**
+- Cause 4 needs a ruling: grade variants with a resolution band (report "within
+  resolution" apart from wrong), or refuse coincident sub-resolution slivers in every
+  operation (against CO8's "joins solid, kept"). Proposed row MR1w.
+- Far mass precision: integrating about the body's centre rather than the origin would
+  shrink the far slack (§83.7). Proposed row MR1x.
+- Other variant findings, all refusals (not wrong), outside this row: viviani `ssi_pair`
+  (all maps), tangent-tee `ssi_pair` (turned, mirrored, far), torus-slab far (MR1p),
+  cube-turned-a-hair far `loose_span` (MR1o), small-cylinder-raised far `build`.

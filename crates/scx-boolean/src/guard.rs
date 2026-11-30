@@ -9,7 +9,9 @@
 //!   result would drop a whole solid as if it were not there: refused with
 //!   [`BooleanRefusal::ThinnerThanResolution`]. A sliver that joins solid on one side (a union's
 //!   neck, a subtraction's dimple) is within the resolution of the result and passes; so does
-//!   a void sliver (a gap closed within the resolution).
+//!   a void sliver (a gap closed within the resolution). Faces stage 4 found coincident over a
+//!   patch are asked the same at a point of the patch (`MR1q`, 74 §103): a cube less a copy of
+//!   itself raised by less than the resolution would otherwise lose the slab between them.
 //! - **A body enclosing no volume** ([`encloses_volume`]). Every solid region of a built
 //!   result must enclose a certified volume above the resolution's cube; a region whose
 //!   enclosure cannot leave zero, or stays below it, is
@@ -31,9 +33,16 @@ use crate::faceface::FaceFace;
 use crate::geom::{Operands, Side, face_foot};
 use scx_ssi::analytic::Contact;
 
+/// Units in the last place of a foot's coordinates that the offset between two feet may
+/// carry: each foot is a closed form of a few roundings at the coordinates' magnitude, and
+/// the offset is their difference read along a normal.
+const COORD_ROUNDINGS: f64 = 16.0;
+
 /// Refuses a selection that would drop a solid sliver thinner than the resolution at a
 /// tangent contact of stage 4 (a touch point, or a tangent section's middle), where the exact
-/// surfaces cross.
+/// surfaces cross, or between two faces it found coincident over a patch (at the vertex
+/// centroid of the patch's first piece, on `a`'s surface), where the exact surfaces stand
+/// apart.
 ///
 /// Along `a`'s face normal at the contact, `a`'s surface is at 0 and `b`'s at `s` (each
 /// surface's foot of the contact point). Where `|s|` is above rounding the cells below, between
@@ -42,8 +51,9 @@ use scx_ssi::analytic::Contact;
 /// loses. A component of the same kind kept elsewhere hides a lost one (two separate
 /// overlaps, one thin at a touch): not caught.
 ///
-/// Its work is two foot points per tangent contact where the operation could lose a solid
-/// there (an intersection's); none elsewhere.
+/// Its work is two foot points per tangent contact or coincident pair where the operation
+/// could lose a solid there (an intersection's, or a subtraction's across a coincident pair);
+/// none elsewhere.
 ///
 /// # Errors
 ///
@@ -63,7 +73,11 @@ pub(crate) fn thin_at_contacts(
         .iter()
         .filter(|s| s.contact == Contact::Tangent)
         .map(|s| (s.faces, s.curve.point(s.t.mid())));
-    for (faces, at) in touches.chain(tangents) {
+    let coincident = ff.coincident.iter().filter_map(|c| {
+        let uv = crate::faceface::centroid(&c.overlaps.first()?.on_a)?;
+        Some((c.faces, ops.a.face(c.faces[0])?.surface().point(uv)))
+    });
+    for (faces, at) in touches.chain(tangents).chain(coincident) {
         stop.check()?;
         if lost_sliver(ops, faces, at, rule, labels, kept, budget, stop)? {
             return Err(BooleanError::Refused(
@@ -135,10 +149,22 @@ fn lost_sliver(
         return Ok(false);
     };
     let s = (foot_b.point - foot_a.point).dot(na);
-    let scale = [at.x, at.y, at.z]
+    // Below this `s` is the feet's rounding: relative to the faces' own size, plus a few
+    // units in the last place of the coordinates the feet are written in. Not relative to
+    // the distance from the origin, which read a lens 1e-6 thick a million out as rounding
+    // and lost it (`MR1q`, 74 §103).
+    let size = [face_a.bounding_box(), face_b.bounding_box()]
         .into_iter()
-        .fold(1.0_f64, |m, c| m.max(c.abs()));
-    if s.abs() <= EPS_REL * scale {
+        .flatten()
+        .map(|b| {
+            let d = b.size();
+            d.x.max(d.y).max(d.z)
+        })
+        .fold(1.0_f64, f64::max);
+    let coords = [at.x, at.y, at.z]
+        .into_iter()
+        .fold(0.0_f64, |m, c| m.max(c.abs()));
+    if s.abs() <= EPS_REL * size + COORD_ROUNDINGS * f64::EPSILON * coords {
         return Ok(false);
     }
     Ok(lost(s, na.dot(nb) > 0.0))
