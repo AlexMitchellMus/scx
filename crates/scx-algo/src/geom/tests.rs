@@ -1,3 +1,4 @@
+// Written for solidcorex. Apache-2.0.
 //! Truth tests for the geometric helpers. Every expected value is a closed form, an
 //! invariant or a round trip, worked from the definition of the quantity (a plane, a line,
 //! an area), never read back from the pin.
