@@ -201,3 +201,18 @@ fn a_steeply_cut_cylinder_rounds_to_its_steiner_volume() {
 fn a_cut_cone_rounds_to_its_steiner_volume() {
     rounds_to_steiner(6.0, 0.15, 0.4, 1.0);
 }
+
+/// A cylinder of radius 5 cut at 45 degrees grown by 2 makes a blend face whose `u`
+/// reverses near the ellipse's major end (research 80 `OF14`): its area counts the fold
+/// while the volume cancels it, so the body is refused by name. By 1 the same body is
+/// sound and builds, and the refusal names the blend face.
+#[test]
+fn a_blend_face_that_folds_is_refused_by_name() {
+    let body = cut_frustum(5.0, 0.0, PI / 4.0);
+    let Err(OffsetError::Fold { face, at }) = round(&body, 2.0) else {
+        panic!("the grown cylinder must refuse as a fold");
+    };
+    assert!(at.x.is_finite() && at.y.is_finite(), "{face:?} {at:?}");
+    assert_eq!(OffsetError::Fold { face, at }.name(), "offset_blend_fold");
+    rounds_to_steiner(5.0, 0.0, PI / 4.0, 1.0);
+}
