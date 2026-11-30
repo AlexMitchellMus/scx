@@ -324,6 +324,100 @@ fn a_blend_moved_with_its_tangent_sides_waits_on_the_tangent_meet() {
 }
 
 #[test]
+fn a_round_moved_with_its_tangent_sides_by_a_translation_is_carried() {
+    // One rigid map moves the round and both its sides: the edges between them are carried
+    // by the map, not met again, so their tangency is no meet at all (research 78 LO3s).
+    let m = rounded();
+    let [_, east, round, north, _] = m.faces.walls[0][..] else {
+        panic!()
+    };
+    let shift = Vec3::new(1.0, 1.0, 0.0);
+    let map = Affine::translation(shift);
+    let d = moved(
+        &m.body,
+        &[east, round, north],
+        Motion::Translate(shift),
+        20.0 * (441.0 - 25.0 + 25.0 * PI / 4.0),
+    );
+    // The round is the old one moved, and so are the curves of its two tangent edges.
+    let old_round = m.body.face(round).unwrap().surface().clone();
+    let (want, _) = old_round.transformed(&map).unwrap();
+    assert_eq!(d.body.face(round).unwrap().surface(), &want);
+    let mut tangent = 0;
+    for e in m.body.edges() {
+        let fins: Vec<FaceId> = e.fins().map(|f| f.face).collect();
+        if !(fins.contains(&round) && (fins.contains(&east) || fins.contains(&north))) {
+            continue;
+        }
+        let scx_brep::EdgeShape::Curve { curve, .. } = &e.geometry().shape else {
+            panic!()
+        };
+        let (image, _) = curve.transformed(&map).unwrap();
+        let scx_brep::EdgeShape::Curve { curve: got, .. } =
+            &d.body.edge(e.id()).unwrap().geometry().shape
+        else {
+            panic!()
+        };
+        assert_eq!(got, &image);
+        tangent += 1;
+    }
+    assert_eq!(tangent, 2);
+}
+
+/// The body's geometry, record by record: each vertex's point, each edge's shape and each
+/// face's surface.
+fn geometry(b: &Brep) -> (Vec<Point3>, Vec<scx_brep::EdgeShape>, Vec<Surface>) {
+    (
+        b.vertices().map(scx_brep::Vertex::point).collect(),
+        b.edges().map(|e| e.geometry().shape.clone()).collect(),
+        b.faces().map(|f| f.surface().clone()).collect(),
+    )
+}
+
+#[test]
+fn every_face_moved_rigidly_is_the_moved_body() {
+    // Every face of the rounded block under one map: every edge and vertex is carried, no
+    // intersection is made, and the result is `Draft::transform`'s to the bit.
+    let m = rounded();
+    let mut all = vec![m.faces.start, m.faces.end];
+    all.extend(m.faces.walls[0].iter().copied());
+    let shift = Vec3::new(3.0, -2.0, 1.5);
+    let (point, axis, angle) = (Point3::new(1.0, 2.0, 0.0), unit(1.0, 1.0, 2.0), 0.4);
+    let want = vol(&m.body);
+    for (by, map) in [
+        (Motion::Translate(shift), Affine::translation(shift)),
+        (
+            Motion::Rotate { point, axis, angle },
+            Affine::rotation(point, axis.as_vec(), angle).unwrap(),
+        ),
+    ] {
+        let d = moved(&m.body, &all, by, want);
+        assert_eq!(d.report.work, 0);
+        let mut draft = m.body.edit();
+        draft.transform(&map, &doc()).unwrap();
+        let (moved_body, _) = draft.finish(&doc()).unwrap();
+        assert_eq!(geometry(&d.body), geometry(&moved_body));
+    }
+}
+
+#[test]
+fn a_box_top_and_side_translated_together_carry_their_edge() {
+    // The top and the east side moved by one map: their shared edge goes by the map; the
+    // block grows by the shift in x and z.
+    let m = cube();
+    moved(
+        &m.body,
+        &[m.faces.top, east(&m)],
+        t(2.0, 0.0, 3.0),
+        12.0 * 10.0 * 13.0,
+    );
+    let mut all = vec![m.faces.top, m.faces.bottom];
+    all.extend(m.faces.sides);
+    let d = moved(&m.body, &all, t(2.0, -1.0, 3.0), 1000.0);
+    assert_eq!(d.report.work, 0);
+}
+
+#[test]
 fn nothing_moved_is_no_change() {
     let m = cube();
     let before = scx_record::encode(&m.body).unwrap();

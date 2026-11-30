@@ -4702,3 +4702,112 @@ Open:
 - LO6's recognition may narrow `TouchesBlend`'s predicate.
 - Sources: the pin (`local_operation.rs:4017, :4042`, `offset_faces.rs` for the tangent-blend
   notion), 78 §2.6, 80 OF2a as built. No other kernel source was read.
+
+## LO3s as built (11-30)
+
+From LO4's Open: `replace_faces` (and so `move_faces`, `draft_faces`) takes sphere and torus
+walls, with their seams and poles, and `move_faces` carries the edges between faces moved by one
+rigid map instead of meeting them again.
+
+Built (`crates/scx-local/src/replace.rs`, `motion.rs`; no public signature changed):
+
+- **Seams of a sphere or torus.** A seam of a replaced face becomes the new surface's iso line
+  at its `u` start, in closed form: a sphere's meridian circle; a ring torus's meridian circle,
+  or for the seam that runs along `u` (found by the old edge's `u` at its start and middle) its
+  parallel at the `v` start. A cylinder's or cone's ruling as before. A horn torus, or a seam on
+  another kind, is `ReplaceUnsupported::Seam`; a new surface open in `u` is
+  `ReplaceRefusal::SeamOpens`.
+- **Poles and lone vertices.** A vertex whose every edge is a seam or pole of one replaced face
+  is that face's own point: the sphere's pole on the old one's side, the cone's apex, the ring
+  torus's seam crossing; it must lie within the tolerance of its foot or the gap does not close.
+  Its collapsed edges stay collapsed. A pole at a vertex that must be met by a curve stays
+  `Collapsed`. Edges with one fin (a pole's) no longer read as `NonManifold` in the vertex
+  walks.
+- **Sections** of a sphere or torus with its neighbours are SSI's closed forms (a plane's
+  circle on a sphere; circles of a plane across or along a torus's axis; coaxial pairs; a
+  Villarceau plane's circles); a spiric section is `NoClosedForm`.
+- **Orientation of a sphere or torus** is by its sense, not by sampling: its normal points away
+  from its centre (or its tube's) for one sense. Sampling a vertex was wrong for a ring moved
+  farther than its tube radius (the old vertex foots on the new ring's inner side, and the
+  surface was flipped: found by `a_ring_given_a_new_torus`). Planes, cylinders and cones keep
+  the sampled rule.
+- **Rigid carry.** `replace_carrying(body, with, Option<Carry>, cx)` (crate-private;
+  `replace_faces` passes `None`). `Carry { map: Affine, faces }`: an edge whose fins are all
+  carried is the old curve under `Curve::transformed` with its interval shifted; a vertex whose
+  faces are all carried is `map.apply` of its point; a carried face is not reoriented; a carried
+  seam or pole needs no seam rule. An edge carried with an end that is not is the carried curve
+  cut at the end met, never turned. The work box is built only when something is still met.
+  `move_faces` passes the map for `Translate` and `Rotate`; `Offset` has none.
+
+Decision (proposed ruling): **carry lives in the replace planner, fed by `move_faces`.**
+
+- For: only the caller knows the map; recovering one from surfaces is ambiguous (a plane's
+  image is any motion in its plane, a sphere's any rotation about its centre). In the planner
+  it reuses vertex placing, edge cutting, pcurves and healing; in `move_faces` it would copy
+  them. The public `replace_faces` signature is unchanged.
+- Against: another caller replacing faces with rigidly moved surfaces (a pattern, a mate)
+  gets no carry until the input is public; a crate-private parameter is a second entry.
+- Adversarial check: could carry give a wrong body where meeting again was right? Only if an
+  edge's faces are all carried but its image is not on both images. A rigid map maps the
+  intersection of two surfaces onto the intersection of their images, so it is exact; every
+  vertex with an uncarried face is met as before. A carried edge whose end is met keeps the
+  carried line, which lies on both carried faces by the same argument.
+
+Decision: **sphere and torus orientation by sense**, above. For: exact and independent of where
+the new surface stands. Against: a caller wanting a hollow (inward) sphere must give the
+reversed sense, as `Sphere::new` takes it; that is the surface's own definition.
+
+Work counts (intersections per call, `ssi` sections + `cs` curve-surface hits, throwaway
+`eprintln`, removed). Every existing LO3, LO4 and LO11 test (replace, move_faces, draft,
+extend binaries) gives the same counts before and after, call for call: no added work.
+Carry, measured on the new tests with the map withheld:
+
+| case | without carry | with carry |
+|---|---|---|
+| box top + east translated | 7 + 6 | 6 + 6 |
+| all six box faces translated | 12 + 8 | 0 |
+| round + both tangent sides translated | `TangentMeet` | 8 + 8 |
+| every face of the rounded block, translated or rotated | `TangentMeet` | 0 |
+| whole sphere or ring, translated or rotated | met again, not the moved body | 0 |
+
+New cases' own cost: a whole sphere or ring given a new surface 0 (lone vertices, seam
+circles); a hemisphere cut by a new plane 1 + 1; a hemisphere given a new sphere 1 + 1; a half
+ring cut by a plane or given a new torus 2 + 2; a dome turned about its centre 1 + 1.
+
+Tests (every success held to its closed form, `Class::Solid` and equal record bytes on a second
+run):
+
+- `tests/round_walls.rs` (new, 11): a ball r 5 to r 7 and to r 4 elsewhere (4/3 pi r^3); a ring
+  (10, 2) to (12, 3) and moved (Pappus 2 pi^2 R r^2); a hemisphere cut at h = 2, -2, 4.5 (cap
+  pi (r - h)^2 (2r + h) / 3, 2 intersections); a hemisphere given r 6, a raised centre, and both
+  faces at once; a half ring cut at h = 1, -1, 1.9 (2 pi R (r^2 acos(h/r) - h sqrt(r^2 - h^2)));
+  a half ring to minor 3 and lowered; a tilted plane on the torus is `NoClosedForm`; sphere,
+  dome, ring and half-ring offsets; a dome turned about its centre; a whole ball and ring
+  translated and rotated equal `Draft::transform`'s body record by record with 0
+  intersections; a new sphere on a turned frame.
+- `tests/move_faces.rs` (+3, 19): the round moved with both tangent sides by (1, 1, 0) is
+  20 (441 - 25 + 25 pi / 4), its surface and tangent edges the old ones under the map; every
+  face of the rounded block translated and rotated equals `Draft::transform`'s body with 0
+  intersections; box top + east translated (1560) and all six (1000, 0 intersections).
+- `a_blend_moved_with_its_tangent_sides_waits_on_the_tangent_meet` (Offset) is unchanged: an
+  offset has no map. No test removed or weakened.
+
+Checks: `cargo fmt --all -- --check` clean; `cargo clippy -p scx-local --all-targets -- -D
+warnings` clean; nextest on replace, move_faces, draft, extend, round_walls: 73 passed;
+`cargo run -q -p xtask -- lint`: "lint: passed". No difftest (scx-local is not compared).
+
+Sources: the pin's `local_operation.rs` (it rebuilds every moved face by an extended offset that
+intersects again, orients by the old normal, and its `keeps_seams`/`SeamOpened` lesson that a
+seam's two lines must lift to one curve, kept here as `SeamOpens`); public kernel documentation
+on transforming faces (Parasolid's face transform and OCCT's `BRepBuilderAPI_Transform`, as
+recalled, not re-read this session): edges shared only by transformed faces go with the map,
+others are recomputed; Pappus's theorem and the cap formula for the truths. Carry departs from
+the pin: fewer intersections, and exact where meeting again would be a tangent meet.
+
+Open:
+
+- A Villarceau section on a body: SSI makes the circles, but no test body has a face meeting a
+  torus on a Villarceau plane.
+- A public carry input on `replace_faces` (or a rigid-map replacement entry) for other callers.
+- Horn torus seams and poles; NURBS walls (LO3n); offsets of a blend with its sides still wait
+  on SM6b.
