@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
 //! The offset executive (research 80 §6d, row `OF3a`): [`offset_faces`] offsets a body's
-//! faces, a distance per face, and joins them by [`Join::Extend`].
+//! faces, a distance per face, and joins them by [`Join::Extend`] or [`Join::Round`].
 //!
 //! **Steps.**
 //!
@@ -22,8 +22,13 @@
 //!    [`OffsetUnsupported::TopologyChanges`]: never a self-crossing body.
 //!
 //! **Not built** (research 80 `OF3a`'s open half): resolving crossing loops and closing gaps
-//! where the topology changes, with the cells selected in BO12's merge; tangent meets;
-//! [`Join::Round`] (`OF4`). Each is a typed [`OffsetUnsupported`], and there is no pipe.
+//! where the topology changes, with the cells selected in BO12's merge; tangent meets. Each
+//! is a typed [`OffsetUnsupported`], and there is no pipe.
+//!
+//! **Round** (row `OF4`). [`Join::Round`] is the extended offset with each edge where the
+//! offsets part (convex outward, concave inward) rounded by a ball of the distance, whose
+//! centre runs along the old edge: the edge tube, and a vertex ball where three tubes meet.
+//! The rounding is `scx_blend`'s rolling ball on the extended offset, then the same gate.
 
 use std::collections::BTreeSet;
 
@@ -49,7 +54,9 @@ use crate::reach::{Reach, convex_reach};
 pub enum Join {
     /// Each face's offset is extended until it meets its neighbour's.
     Extend,
-    /// Slabs, edge tubes and vertex balls (research 80 §6f, row `OF4`): not built.
+    /// The offset faces (the slabs' outer sides), with an edge tube where two offsets part
+    /// and a vertex ball where tubes meet (research 80 §6f, row `OF4`):
+    /// outward the body grown by a ball, inward the body eroded by one.
     Round,
 }
 
@@ -68,8 +75,10 @@ pub enum Offset {}
 /// - [`OffsetError::Faces`] for a face not in the body, asked twice, with solid on both
 ///   sides, or whose surface collapses;
 /// - [`OffsetError::Collapses`] when the offset leaves no solid;
-/// - [`OffsetError::Unsupported`]: [`Join::Round`], a tangent or non-closed-form meet, a
-///   face of another kind, a change of topology;
+/// - [`OffsetError::Unsupported`]: a tangent or non-closed-form meet, a face of another
+///   kind, a change of topology; for [`Join::Round`], unequal distances or an undecided
+///   convexity across an edge to round;
+/// - [`OffsetError::Round`]: [`Join::Round`]'s tubes and balls refused by the blend;
 /// - [`OffsetError::Exhausted`], [`OffsetError::Stopped`];
 /// - [`OffsetError::Local`] for the replacement's other refusals and defects.
 pub fn offset_faces(
@@ -84,12 +93,23 @@ pub fn offset_faces(
     if asks.is_empty() {
         return Err(OffsetError::NoFaces);
     }
-    if join == Join::Round {
-        return Err(OffsetError::Unsupported(OffsetUnsupported::Join {
-            edge: None,
-            why: JoinWhy::Round,
-        }));
+    match join {
+        Join::Extend => {
+            let done = extend(body, asks, cx)?;
+            gate(&done.body, cx)?;
+            Ok(done)
+        }
+        Join::Round => crate::round::round(body, asks, cx),
     }
+}
+
+/// The faces of `asks` offset and joined by [`Join::Extend`], not yet gated: the work in the
+/// report is the replacement's plus the budget's.
+pub(crate) fn extend(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    cx: &mut Cx<'_>,
+) -> Result<Done<Offset>, OffsetError> {
     kinds(body, asks)?;
     let mut budget = cx.budget();
     // Analytic faces read no aim and no budget (OF2's closed forms).
@@ -104,7 +124,6 @@ pub fn offset_faces(
         Ok(done) => done,
         Err(e) => return Err(replaced(body, asks, e, &mut budget)),
     };
-    gate(&done.body, cx)?;
     Ok(Done::new(
         done.body,
         done.changes,

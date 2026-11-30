@@ -7,7 +7,8 @@
 //! procedural [`Definition::Offset`](scx_surface::Definition::Offset) (77 `PK2`) for every
 //! other surface, other blends included. A collapse is a typed refusal
 //! ([`OffsetSurfaceError::Collapses`], naming the [`Part`]). The executive that joins the
-//! offset faces (`OF3a`'s `offset_faces` with its `Join`) builds on this step, and `OF5` builds
+//! offset faces (`OF3a`'s `offset_faces` with its `Join`; `OF4`'s [`Join::Round`], the extended
+//! join rounded by `scx_blend` where the offsets part) builds on this step, and `OF5` builds
 //! the shell, the thicken and the sheet offset on the executive ([`shell`], [`thicken`],
 //! [`offset_sheet`]), a wall that does not fit being [`OffsetError::WallTooThin`].
 //!
@@ -21,6 +22,7 @@ mod join;
 mod net;
 mod outline;
 mod reach;
+mod round;
 mod sheets;
 mod shell;
 mod surface;

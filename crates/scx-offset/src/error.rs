@@ -4,6 +4,7 @@
 
 use core::fmt;
 
+use scx_blend::InsertError;
 use scx_brep::{
     EdgeId, FaceId, FinishCause, LineageError, PcurveWriteError, TableFull, TransformError,
 };
@@ -216,8 +217,15 @@ impl std::error::Error for OffsetFacesError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum JoinWhy {
-    /// [`Join::Round`](crate::Join::Round) is not built (research 80 `OF4`).
+    /// [`Join::Round`](crate::Join::Round) is not built for this operation (a shell or a
+    /// thicken; `offset_faces` builds it, research 80 `OF4`).
     Round,
+    /// [`Join::Round`](crate::Join::Round): the offsets part across the edge, but its two
+    /// faces move by different distances, so no one ball rounds it.
+    Unequal,
+    /// [`Join::Round`](crate::Join::Round): whether the edge is convex or concave is not
+    /// proved, or not the same along it, so whether its offsets part is not known.
+    Convexity,
     /// The two faces' offsets meet tangent along the edge (a blend on its support): the meet
     /// is the old edge carried along the common normal, not built (research 75 `SM6b`).
     Tangent,
@@ -373,6 +381,11 @@ pub enum OffsetError {
     AllOpen,
     /// The operation's own defect ([`OffsetDefect`]).
     Defect(OffsetDefect),
+    /// [`Join::Round`](crate::Join::Round)'s tubes and balls on the extended offset are
+    /// refused by the rolling ball (`scx_blend`, the row that builds it in
+    /// [`InsertError::row`]). A context frame: the cause through
+    /// [`std::error::Error::source`].
+    Round(InsertError),
 }
 
 impl OffsetError {
@@ -393,6 +406,7 @@ impl OffsetError {
             Self::Unsupported(_) => ErrorKind::Unsupported,
             Self::Exhausted => ErrorKind::Exhausted,
             Self::Local(e) => e.kind(),
+            Self::Round(e) => e.kind(),
             Self::Stopped => ErrorKind::Cancelled,
         }
     }
@@ -420,6 +434,7 @@ impl OffsetError {
             Self::Defect(_) => "offset_defect",
             Self::Exhausted => "offset_exhausted",
             Self::Local(_) => "offset_local",
+            Self::Round(_) => "offset_round",
             Self::Stopped => "offset_stopped",
         }
     }
@@ -449,6 +464,7 @@ impl fmt::Display for OffsetError {
             Self::NotSheet => f.write_str("the body is not a sheet"),
             Self::AllOpen => f.write_str("every face is asked open"),
             Self::Defect(d) => write!(f, "the result could not be built: {d:?}"),
+            Self::Round(_) => f.write_str("the round join's tubes and balls could not be built"),
         }
     }
 }
@@ -458,6 +474,7 @@ impl std::error::Error for OffsetError {
         match self {
             Self::Faces(e) => Some(e),
             Self::Local(e) => Some(e),
+            Self::Round(e) => Some(e),
             _ => None,
         }
     }
