@@ -291,8 +291,9 @@ which the call still succeeds, found by bisection). No counter was added to a li
   the whole pass. The order reads no result.
 - **RB4, contract proof memo** (`scx-mass` `sign_memo.rs`): `contract(body, &mut Cx, ..)`
   takes the context mutably and passes `cx.scratch` to `outward` and `volume_sign`, which
-  memoize each shell's certified sign. The input is the record bits of the shell's weighted
-  faces in face-id order: per face the weight and surface; per use the sense, the pcurve and
+  memoize each shell's certified sign (`net_volume_sign`, which `contract` uses since main
+  added it, shares the memo). The input is whether procedural faces are read as nets, then the
+  record bits of the shell's weighted faces in face-id order: per face the weight and surface; per use the sense, the pcurve and
   interval (or point), the edge's slot by first appearance, the edge's box as the body grows
   it, the edge's shape, and the end vertices' points. Ids are left out, so a shell that a
   Boolean keeps or renumbers still hits. Work is the budget's `used` across the certificate,
