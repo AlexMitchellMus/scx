@@ -938,9 +938,8 @@ fn a_cone_that_is_a_cylinder_or_a_plane_is_refused() {
     }
 }
 
-/// A torus whose tube is as wide as its ring or wider crosses itself: the record is refused
-/// with the constructor's cause (the horn torus is its own constructor, so no record spells
-/// it as a ring).
+/// A torus whose tube is wider than its ring crosses itself: the record is refused with the
+/// constructor's cause. A tube exactly as wide as the ring is a horn torus, which reads back.
 #[test]
 fn a_torus_that_crosses_itself_is_refused() {
     let t = Surface::Torus(
@@ -953,7 +952,10 @@ fn a_torus_that_crosses_itself_is_refused() {
         .unwrap(),
     );
     round_trip(&t);
-    for minor in [4.5, 5.0, 1000.0] {
+    round_trip(&Surface::Torus(
+        Torus::horn(plain_frame(), Length::from_mm(4.5), Sense::Forward).unwrap(),
+    ));
+    for minor in [5.0, 1000.0] {
         for e in surface_refusal(&t, 1.375, minor) {
             assert!(
                 matches!(e, SurfaceError::SelfIntersecting { .. }),

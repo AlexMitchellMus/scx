@@ -942,24 +942,14 @@ fn scaled(c: &Call, s: f64) -> Call {
 /// MR1).
 const VARIANTS_KNOWN: &[relations::Known] = &[
     relations::Known {
-        case: "1986-chamfer-arc-edge-of-joined-sectors#3 *",
-        cause: "the untransformed result fails `contract` with radial contacts (`FaceUnbounded`), which the progress gate's refused-contacts contract passes",
-        row: "MR1h",
+        case: "2903-original-rim-chamfer#0 far",
+        cause: "far from the origin the checker's radial-order test on edge 6 exhausts its budget (an interval 5e-8 wide at t = 4.9e-4), leaving 4 faces undecided where the untransformed result is decided; MR1c's pole and chart fixes did not change it",
+        row: "MR1n",
     },
     relations::Known {
-        case: "219-pattern-of-filleted-pockets#3 *",
-        cause: "the untransformed result fails `contract` with radial contacts (`FaceUnbounded`), which the progress gate's refused-contacts contract passes",
-        row: "MR1h",
-    },
-    relations::Known {
-        case: "2852-fillet-outer-round-concentric-with-inner#3 *",
-        cause: "the untransformed result fails `contract` with radial contacts (`FaceUnbounded`), which the progress gate's refused-contacts contract passes",
-        row: "MR1h",
-    },
-    relations::Known {
-        case: "every-l-bracket-both-bends-r3-r8-concentric#3 *",
-        cause: "the untransformed result fails `contract` with radial contacts (`FaceUnbounded`), which the progress gate's refused-contacts contract passes",
-        row: "MR1h",
+        case: "2903-original-rim-round#0 far",
+        cause: "far from the origin the checker's radial-order test on edge 6 exhausts its budget (an interval 5e-8 wide at t = 4.9e-4), leaving 4 faces undecided where the untransformed result is decided; MR1c's pole and chart fixes did not change it",
+        row: "MR1n",
     },
     relations::Known {
         case: "2893-chamfer-two-distances-past-the-top-refused#3 *",

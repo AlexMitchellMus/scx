@@ -15,7 +15,6 @@
 //! edit left alone and computes the rest (research 63 §6.14). The tree over them is one
 //! function of the faces' boxes, so a seeded build and a fresh one are the same.
 
-use core::any::Any;
 use core::fmt;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -23,6 +22,7 @@ use scx_num::extent3d::Extent3d;
 use scx_num::units::Resolution;
 
 use crate::id::{EdgeId, FaceId, ShellId};
+use crate::proof::ContractProof;
 use crate::record::FaceSide;
 use crate::table::Id;
 use crate::tables::Tables;
@@ -37,8 +37,9 @@ pub(crate) struct BodyCells {
     /// What the first box read may take from the body this one was edited from; taken by
     /// that read.
     seed: Mutex<Option<Seed>>,
-    /// A proof a checker kept about this body ([`Brep::proof`](crate::Brep::proof)).
-    proof: OnceLock<Box<dyn Any + Send + Sync>>,
+    /// What a body contract proved of this body
+    /// ([`Brep::contract_proof`](crate::Brep::contract_proof)).
+    proof: OnceLock<ContractProof>,
 }
 
 /// A base body's boxes, and the faces (sorted) whose box may differ in the new body: every
@@ -101,7 +102,7 @@ impl BodyCells {
     }
 
     /// The proof's cell.
-    pub(crate) const fn proof(&self) -> &OnceLock<Box<dyn Any + Send + Sync>> {
+    pub(crate) const fn proof(&self) -> &OnceLock<ContractProof> {
         &self.proof
     }
 

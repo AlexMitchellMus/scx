@@ -268,7 +268,7 @@ pub(crate) fn read(
 }
 
 /// The normal curvature vector `kappa n` of `s` at `uv` in the unit tangent direction `b`.
-fn curvature_vector(s: &Surface, uv: Point2, b: Vec3) -> Option<Vec3> {
+pub(crate) fn curvature_vector(s: &Surface, uv: Point2, b: Vec3) -> Option<Vec3> {
     let j = s.jet::<2>(uv, ABOVE);
     let (su, sv) = (j.get(1, 0)?, j.get(0, 1)?);
     let (suu, suv, svv) = (j.get(2, 0)?, j.get(1, 1)?, j.get(0, 2)?);

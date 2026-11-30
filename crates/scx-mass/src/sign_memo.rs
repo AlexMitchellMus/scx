@@ -8,7 +8,8 @@
 //! writers ([`scx_record::Record`]), so every bit counts:
 //!
 //! - whether a procedural face is refused or read as its net (`volume_sign` against
-//!   `net_volume_sign`);
+//!   `net_volume_sign`), and whether the run stops at the sign or goes on to a firm
+//!   certificate (`net_volume_certified`, research 74 `CF7b`);
 //! - the number of faces; per face in id order, its weight (`+1`, `-1`, `+2`, ...) and its
 //!   surface, sense included (the walk's patches, domain and break lines);
 //! - each loop's uses in order: the use's sense, its pcurve and interval (or its point);
@@ -48,18 +49,21 @@ impl Weigh for SignedVolume {
     }
 }
 
-/// The sign of the weighted `faces` of `shell` read under `nets`, from `scratch` when the
-/// same bits were certified before, else by `certify` and kept.
+/// The sign of the weighted `faces` of `shell` read under `nets` (`firm`: refined to a firm
+/// certificate), from `scratch` when the same bits were certified before, else by `certify`
+/// and kept.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn sign(
     faces: &[(Face<'_>, f64)],
     shell: ShellId,
     nets: Nets,
+    firm: bool,
     scratch: &mut Scratch,
     budget: &mut Budget,
     stop: &Stop,
     certify: impl FnOnce(&mut Budget) -> Result<SignedVolume, MassError>,
 ) -> Result<SignedVolume, MassError> {
-    let Some(bits) = bits(faces, nets) else {
+    let Some(bits) = bits(faces, nets, firm) else {
         return certify(budget);
     };
     let key = crate::memo::key(&bits);
@@ -79,12 +83,12 @@ pub(crate) fn sign(
 }
 
 /// The bits the enclosure of `faces` reads; `None` when they cannot be written.
-fn bits(faces: &[(Face<'_>, f64)], nets: Nets) -> Option<Vec<u8>> {
+fn bits(faces: &[(Face<'_>, f64)], nets: Nets, firm: bool) -> Option<Vec<u8>> {
     let mut w = Writer::new();
     w.u8(match nets {
         Nets::Refused => 0,
         Nets::Read => 1,
-    });
+    } | (u8::from(firm) << 1));
     write(&mut w, faces).ok()?;
     Some(w.finish())
 }
