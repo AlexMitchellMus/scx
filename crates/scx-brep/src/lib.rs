@@ -34,6 +34,7 @@ pub mod finish;
 pub mod id;
 pub mod op;
 pub mod pcurve;
+mod proof;
 mod query;
 pub mod record;
 mod since;
@@ -57,6 +58,7 @@ pub use error::{Absent, TableFull};
 pub use finish::{FinishCause, GeometryCause, StructureCause, Unfinished};
 pub use id::{EdgeId, Entity, EntityKind, FaceId, IdMap, RegionId, ShellId, VertexId};
 pub use pcurve::{ExactLoop, FitCause, FittedUse, Given, PcurveWriteError, Projected};
+pub use proof::{Contacts, ContractProof};
 pub use record::{
     EdgeAdj, EdgeGeom, EdgeShape, EdgeUse, FaceRecord, FaceSide, Fin, LoopRecord, RegionRecord,
     ShellRecord, UseGeom, VertexRecord,

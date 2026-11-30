@@ -13,7 +13,8 @@
 //!   differ; a face shared with the base (the same `Arc`) is the same at once;
 //! - an edge differs when it is new, or its shape, accuracy, ends or fins differ;
 //! - a vertex differs when it is new, or its point or accuracy differ;
-//! - the shells and regions tables are compared whole.
+//! - the shells and regions tables are compared whole, live record by live record (a slot
+//!   an edit filled and freed again is not a difference).
 //!
 //! The cost is one pass over the records with a pointer test per shared face, and a word
 //! compare per edge and vertex (their tables are copied whole on a write).
@@ -68,11 +69,13 @@ fn differ<I: Id, T>(
         .collect()
 }
 
-/// Whether two tables hold the same live ids with records `same` calls equal.
+/// Whether two tables hold the same live ids with records `same` calls equal. Freed slots
+/// are not compared: an edit that adds a record and removes it again (the Boolean adds a
+/// shell and a region for each of its second operand's, then drops those the result does
+/// not use) leaves a freed slot that no reader sees.
 fn same_whole<I: Id, T>(a: &Table<I, T>, b: &Table<I, T>, same: impl Fn(&T, &T) -> bool) -> bool {
     a.ptr_eq(b)
-        || (a.slots() == b.slots()
-            && a.live() == b.live()
+        || (a.live() == b.live()
             && a.iter()
                 .zip(b.iter())
                 .all(|((i, x), (j, y))| i.slot() == j.slot() && same(x, y)))

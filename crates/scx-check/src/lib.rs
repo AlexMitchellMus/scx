@@ -85,7 +85,8 @@
 //!
 //! **Reads only.** The body is `&Brep`; the [`Proved`] holds a clone, which shares every
 //! table and cell. The work goes to a fresh budget of `cx`'s settings and polls `cx.stop`.
-//! Each shell's certified sign is kept in `cx.scratch` (`scx_mass::volume_sign`), so proving
+//! Each shell's certified volume is kept in `cx.scratch` (`scx_mass::net_volume_certified`:
+//! refined past the sign until firm, so a later [`contract_since`] can start from it), so proving
 //! a body whose shells were proved before, in a rebuild that left them as they were, charges
 //! their recorded work and skips the enclosure; the verdict is the same warm or cold.
 
@@ -101,34 +102,24 @@ use std::collections::BTreeMap;
 
 use core::f64::consts::TAU;
 use scx_brep::op::{Cx, Scratch};
-use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, FaceId, FaceSide, ShellId, Since, UseGeom};
+use scx_brep::{
+    Brep, ContractProof, Edge, EdgeId, EdgeShape, Face, FaceId, FaceSide, ShellId, Since, UseGeom,
+};
 use scx_mass::{MassError, MassRefusal, Sign, SignedVolume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::frame::Sense;
+use scx_num::interval::Ivl;
 use scx_num::vector3d::Vec3;
 use scx_nurbs::Approach;
 
 pub use error::{Breach, CheckError, ContractError};
 pub use findings::{Finding, Findings, Scope, Spent, Undecided, Why, check, faces_cross};
+/// What [`contract`] does with an edge of more than two fins (see the crate doc); defined
+/// in scx-brep beside the proof a contract keeps on a body ([`ContractProof`]).
+pub use scx_brep::Contacts;
 pub use scx_surface::Bracket;
 pub use structure::{Class, Pinch};
-
-/// What [`contract`] does with an edge of more than two fins (a body meeting itself along
-/// a line, D5).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-#[non_exhaustive]
-pub enum Contacts {
-    /// Refuse it ([`Breach::NonManifoldEdge`]).
-    #[default]
-    Refused,
-    /// Admit an edge whose fins are in strict radial order with solid and void sectors by
-    /// turns (see the crate doc); refuse any other.
-    Radial,
-    /// As [`Contacts::Refused`], and refuse a vertex whose faces are in more than one piece
-    /// (two solids touching at a corner): the body is a manifold at every vertex too.
-    Manifold,
-}
 
 /// A body that [`contract`] proved: manifold, closed and outward. Only `contract` builds it.
 #[derive(Debug, Clone)]
@@ -170,7 +161,7 @@ pub fn contract(body: &Brep, cx: &mut Cx<'_>, contacts: Contacts) -> Result<Prov
     structure(body, &Reach::ALL, contacts, &mut budget)?;
     bounded(body, None)?;
     let known = outward(body, None, cx.scratch, &mut budget, cx.stop).map_err(contract_mass)?;
-    keep(body, contacts, known);
+    keep(body, contacts, &known);
     Ok(Proved(body.clone()))
 }
 
@@ -180,22 +171,23 @@ pub fn contract(body: &Brep, cx: &mut Cx<'_>, contacts: Contacts) -> Result<Prov
 /// (`scx_mass::net_volume_since`). Used by a feature on its result, `base` its input.
 ///
 /// **When it scopes.** Only when `base` carries the certificate an earlier contract under
-/// the same `contacts` kept on it ([`Brep::proof`]): a body that was proved. Otherwise
+/// the same `contacts` kept on it ([`Brep::contract_proof`]): a body that was proved. Otherwise
 /// (an import, a body never proved, another resolution) it is [`contract`] itself.
 ///
 /// **What it reads.** With `C` the records that differ:
 ///
 /// - test 2 on `C`'s faces (every face when the regions' table changed);
-/// - test 3 on the touched edges: `C`'s edges, the edges of `C`'s faces, and the edges at
-///   `C`'s vertices; lone vertices only when the shells' table changed; the vertex test
-///   ([`Contacts::Manifold`]) on the whole body;
-/// - test 4 on `C`'s faces and the faces of the touched edges' fins;
+/// - test 3 on `C`'s edges (with the edges of `C`'s faces under [`Contacts::Radial`], whose
+///   order reads the faces); lone vertices only when the shells' table changed; the vertex
+///   test ([`Contacts::Manifold`]) on the whole body;
+/// - test 4 on `C`'s faces and the faces at `C`'s edges and at the edges of `C`'s vertices
+///   (a face's box reads its edges' and their ends' accuracy);
 /// - test 5 by each shell's change: the sum `base`'s certificate plus the change, refined
 ///   until it excludes zero. A shell `base` has no certificate for, whose certificate is not
-///   firm ([`SignedVolume::is_firm`]: [`contract`] stops at the sign, so the first scoped
-///   check after it lands here), whose sum cannot decide, or whose change the enclosure
-///   refuses, is certified whole and firm (`scx_mass::net_volume_certified`), so the next
-///   change can start from it. Every other record is `base`'s, bit for bit, and passed
+///   firm ([`SignedVolume::is_firm`]; both contracts certify firm, so only where the cell
+///   cap or the floor stopped the refinement), whose sum cannot decide, or whose change the
+///   enclosure refuses, is certified whole and firm (`scx_mass::net_volume_certified`), so
+///   the next change can start from it. Every other record is `base`'s, bit for bit, and passed
 ///   there.
 ///
 /// So its verdict is [`contract`]'s on any body `base` proved, the first failure named the
@@ -212,37 +204,31 @@ pub fn contract_since(
     cx: &mut Cx<'_>,
     contacts: Contacts,
 ) -> Result<Proved, ContractError> {
-    let Some(cert) = base
-        .proof::<Certificate>()
-        .filter(|c| c.contacts == contacts)
-    else {
+    let Some(cert) = base.contract_proof().filter(|c| c.contacts == contacts) else {
         return contract(body, cx, contacts);
     };
     let Some(since) = body.changed_since(base) else {
         return contract(body, cx, contacts);
     };
-    let reach = Reach::of(body, &since);
+    let reach = Reach::of(body, &since, contacts);
     let mut budget = cx.budget();
     structure(body, &reach, contacts, &mut budget)?;
     bounded(body, Some(&reach.bounded))?;
     let known = outward(body, Some((base, cert)), cx.scratch, &mut budget, cx.stop)
         .map_err(contract_mass)?;
-    keep(body, contacts, known);
+    keep(body, contacts, &known);
     Ok(Proved(body.clone()))
 }
 
-/// What [`contract`] proved of a body's orientation, kept on the body ([`Brep::keep_proof`])
-/// for [`contract_since`]: each shell's certified volume and the contacts it was proved
-/// under. Private, so only this crate builds one.
-#[derive(Debug)]
-struct Certificate {
-    contacts: Contacts,
-    shells: BTreeMap<ShellId, SignedVolume>,
-}
-
-/// Keeps the certificate on a body just proved (a body proved before keeps its first).
-fn keep(body: &Brep, contacts: Contacts, shells: BTreeMap<ShellId, SignedVolume>) {
-    let _already = body.keep_proof(Certificate { contacts, shells });
+/// Keeps what was just proved of `body` ([`ContractProof`]: `contacts` and each shell's
+/// certified volume) on it for [`contract_since`]; a body proved before keeps its first.
+#[allow(clippy::disallowed_methods)] // The contract has just proved `body` (scx-brep's `proof`).
+fn keep(body: &Brep, contacts: Contacts, shells: &BTreeMap<ShellId, SignedVolume>) {
+    let shells = shells
+        .iter()
+        .map(|(&s, v)| (s, Ivl::new(v.lo, v.hi)))
+        .collect();
+    let _already = body.keep_contract_proof(ContractProof::new(contacts, shells));
 }
 
 fn contract_mass(e: MassError) -> ContractError {
@@ -275,28 +261,41 @@ impl Reach {
     };
 
     /// The records an edit touched (see [`contract_since`]).
-    fn of(body: &Brep, since: &Since) -> Self {
-        let mut edges: Vec<EdgeId> = since.edges.clone();
-        for &f in &since.faces {
-            if let Some(f) = body.face(f) {
-                edges.extend(f.uses().map(|u| u.edge().id()));
-            }
-        }
+    ///
+    /// - Test 3 reads an edge's record and fins only (its shape, its fin count), so it
+    ///   needs `C`'s edges, which already list every edge whose record or fins differ. Under
+    ///   [`Contacts::Radial`] an edge of more than two fins also reads its faces' normals,
+    ///   so the edges of `C`'s faces are added.
+    /// - Test 4 reads a face's record (its loops' area) and its box, which reads its uses'
+    ///   edges' accuracy and their ends' accuracy: `C`'s faces, and the faces at `C`'s edges
+    ///   and at the edges of `C`'s vertices.
+    fn of(body: &Brep, since: &Since, contacts: Contacts) -> Self {
+        let mut near: Vec<EdgeId> = since.edges.clone();
         for &v in &since.vertices {
             if let Some(v) = body.vertex(v) {
-                edges.extend(v.edges().map(Edge::id));
+                near.extend(v.edges().map(Edge::id));
             }
         }
-        edges.sort_unstable();
-        edges.dedup();
+        near.sort_unstable();
+        near.dedup();
         let mut bounded: Vec<FaceId> = since.faces.clone();
-        for &e in &edges {
+        for &e in &near {
             if let Some(e) = body.edge(e) {
                 bounded.extend(e.fins().map(|fin| fin.face));
             }
         }
         bounded.sort_unstable();
         bounded.dedup();
+        let mut edges: Vec<EdgeId> = since.edges.clone();
+        if contacts == Contacts::Radial {
+            for &f in &since.faces {
+                if let Some(f) = body.face(f) {
+                    edges.extend(f.uses().map(|u| u.edge().id()));
+                }
+            }
+            edges.sort_unstable();
+            edges.dedup();
+        }
         Self {
             sides: since.regions_same.then(|| since.faces.clone()),
             edges: Some(edges),
@@ -345,7 +344,7 @@ fn edges_in<'a>(body: &'a Brep, ids: Option<&'a [EdgeId]>) -> impl Iterator<Item
 /// signed, with their certified volumes.
 fn outward(
     body: &Brep,
-    prior: Option<(&Brep, &Certificate)>,
+    prior: Option<(&Brep, &ContractProof)>,
     scratch: &mut Scratch,
     budget: &mut Budget,
     stop: &Stop,
@@ -382,14 +381,14 @@ type Weights = BTreeMap<FaceId, i32>;
 /// The certified signs asked so far, and each shell's mirror.
 struct Signs<'a> {
     body: &'a Brep,
-    prior: Option<(&'a Brep, &'a Certificate)>,
+    prior: Option<(&'a Brep, &'a ContractProof)>,
     mirror: BTreeMap<ShellId, ShellId>,
     known: BTreeMap<ShellId, SignedVolume>,
 }
 
 impl<'a> Signs<'a> {
     /// Pairs each shell with the shell whose weights are its own negated, if there is one.
-    fn new(body: &'a Brep, prior: Option<(&'a Brep, &'a Certificate)>) -> Self {
+    fn new(body: &'a Brep, prior: Option<(&'a Brep, &'a ContractProof)>) -> Self {
         let weights: BTreeMap<ShellId, Weights> = body
             .shells()
             .map(|s| {
@@ -431,8 +430,8 @@ impl<'a> Signs<'a> {
     }
 
     /// The shell's certified volume: its mirror's negated when that is known, else by its
-    /// change from the prior certificate when that decides, else certified whole (firm,
-    /// when scoped, so that the next change can start from it).
+    /// change from the prior certificate when that decides, else certified whole and firm,
+    /// so that the next change can start from it.
     fn of(
         &mut self,
         shell: ShellId,
@@ -450,9 +449,8 @@ impl<'a> Signs<'a> {
         }
         let s = match (self.since(shell, budget, stop)?, self.prior) {
             (Some(s), _) => s,
-            // Scoped: a certificate firm enough for the next change to start from.
-            (None, Some(_)) => scx_mass::net_volume_certified(self.body, shell, budget, stop)?,
-            (None, None) => scx_mass::net_volume_signed(self.body, shell, scratch, budget, stop)?,
+            // Firm, so that the next change can start from it (74 CF7b: at import too).
+            (None, _) => scx_mass::net_volume_certified(self.body, shell, scratch, budget, stop)?,
         };
         self.known.insert(shell, s);
         Ok(s)
@@ -472,7 +470,12 @@ impl<'a> Signs<'a> {
         let Some((base, cert)) = self.prior else {
             return Ok(None);
         };
-        let Some(&prior) = cert.shells.get(&shell).filter(|p| p.is_firm()) else {
+        let Some(prior) = cert
+            .shells
+            .get(&shell)
+            .and_then(|v| SignedVolume::of(v.lo, v.hi))
+            .filter(|p| p.is_firm())
+        else {
             return Ok(None);
         };
         match scx_mass::net_volume_since(base, self.body, shell, prior, budget, stop) {
@@ -802,7 +805,7 @@ mod tests {
                     .collect::<Vec<_>>()
             })
             .collect();
-        keep(&broken, Contacts::Refused, shells);
+        keep(&broken, Contacts::Refused, &shells);
         let same = fin(broken.edit()).unwrap();
         let settings = Settings::new();
         let stop = Stop::new();
