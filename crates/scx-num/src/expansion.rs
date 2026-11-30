@@ -67,22 +67,25 @@ fn two_prod(a: Term, b: Term) -> (Option<Term>, Option<Term>) {
 
 /// An exact value: the sum of its terms, nonoverlapping, in increasing magnitude.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct Expansion(Vec<Term>);
+pub struct Expansion(Vec<Term>);
 
 impl Expansion {
     /// The finite double `x`, exactly.
-    pub(crate) fn of(x: f64) -> Self {
+    #[must_use]
+    pub fn of(x: f64) -> Self {
         Expansion(term(x, 0).into_iter().collect())
     }
 
     /// `x - y` for finite doubles, exactly.
-    pub(crate) fn difference(x: f64, y: f64) -> Self {
+    #[must_use]
+    pub fn difference(x: f64, y: f64) -> Self {
         let (s, e) = two_sum(term(x, 0), term(-y, 0));
         Expansion(e.into_iter().chain(s).collect())
     }
 
     /// `self + other`, exactly (Shewchuk's linear expansion sum, with zeros dropped).
-    pub(crate) fn add(&self, other: &Expansion) -> Expansion {
+    #[must_use]
+    pub fn add(&self, other: &Expansion) -> Expansion {
         // Both lists merged by magnitude, smallest first.
         let mut g = Vec::with_capacity(self.0.len() + other.0.len());
         let (mut i, mut j) = (self.0.iter().peekable(), other.0.iter().peekable());
@@ -114,12 +117,14 @@ impl Expansion {
     }
 
     /// `-self`, exactly.
-    pub(crate) fn neg(&self) -> Expansion {
+    #[must_use]
+    pub fn neg(&self) -> Expansion {
         Expansion(self.0.iter().map(|t| Term { m: -t.m, e: t.e }).collect())
     }
 
     /// `self - other`, exactly.
-    pub(crate) fn sub(&self, other: &Expansion) -> Expansion {
+    #[must_use]
+    pub fn sub(&self, other: &Expansion) -> Expansion {
         self.add(&other.neg())
     }
 
@@ -159,7 +164,8 @@ impl Expansion {
     }
 
     /// `self * other`, exactly.
-    pub(crate) fn mul(&self, other: &Expansion) -> Expansion {
+    #[must_use]
+    pub fn mul(&self, other: &Expansion) -> Expansion {
         other
             .0
             .iter()
@@ -168,7 +174,8 @@ impl Expansion {
 
     /// The sign: `-1`, `0` or `1` (the largest term's, the others being smaller than its
     /// last bit).
-    pub(crate) fn sign(&self) -> i32 {
+    #[must_use]
+    pub fn sign(&self) -> i32 {
         self.0.last().map_or(0, |t| if t.m < 0.0 { -1 } else { 1 })
     }
 
@@ -214,7 +221,8 @@ impl Approx {
         }
     }
 
-    pub(crate) fn mul(self, o: Approx) -> Approx {
+    #[must_use]
+    pub fn mul(self, o: Approx) -> Approx {
         Approx::new(dd::mul((self.hi, self.lo), (o.hi, o.lo)), self.e + o.e)
     }
 
