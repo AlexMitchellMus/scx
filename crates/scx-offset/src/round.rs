@@ -37,6 +37,10 @@
 //! its end face). A ball comes only where three rounded edges meet, so only where every face
 //! is asked.
 //!
+//! **A cone's apex** where the offsets part there (a convex tip grown) is rounded by a ball
+//! about the apex, which no edge carries: [`OffsetUnsupported::Apex`], built for a solid of
+//! revolution from its meridian section by the executive (research 74 §97, `CO18`).
+//!
 //! **Not built** (typed): faces moved by different distances across an edge whose offsets
 //! part ([`JoinWhy::Unequal`]: no one ball rounds it); an edge whose convexity is not proved
 //! or not the same along it ([`JoinWhy::Convexity`]); every shape the extended join refuses,
@@ -48,8 +52,10 @@ use std::collections::BTreeMap;
 use scx_blend::{BlendAsk, Size};
 use scx_bodyq::{BodyqError, ConvexAlong, convex_along};
 use scx_brep::op::{Cx, Done, Report};
-use scx_brep::{Brep, EdgeId, FaceId};
+use scx_brep::{Brep, EdgeId, FaceId, FaceSide};
+use scx_num::fmath::tan;
 use scx_num::units::Length;
+use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 use crate::error::{JoinWhy, OffsetError, OffsetUnsupported};
@@ -67,6 +73,9 @@ pub(crate) fn round(
     asks: &[(FaceId, Length)],
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
+    if let Some(face) = apex(body, asks) {
+        return Err(OffsetError::Unsupported(OffsetUnsupported::Apex { face }));
+    }
     let ext = extend(body, asks, cx)?;
     let tubes = gaps(body, asks, cx)?;
     if tubes.is_empty() {
@@ -101,6 +110,36 @@ pub(crate) fn round(
     let work = ext.report.work.saturating_add(done.report.work);
     let changes = ext.changes.then(done.changes, &done.body, |o| o);
     Ok(Done::new(done.body, changes, Report::empty(work)))
+}
+
+/// The first asked cone face, in ask order, that reaches its apex where the offsets part
+/// there: its radius grows with the offset (a convex tip grown, a concave tip shrunk), so
+/// the rounded join is a ball about the apex (research 74 §97, `CO18`). The extended join
+/// moves the apex along the axis to a sharp tip, and the ball would need an edge to roll
+/// on, so the face is refused by name. A face whose radii are not known is taken to reach
+/// the apex, as the offset itself takes it.
+fn apex(body: &Brep, asks: &[(FaceId, Length)]) -> Option<FaceId> {
+    let tol = body.resolution().zone().mm();
+    asks.iter().find_map(|&(id, d)| {
+        let face = body.face(id)?;
+        let Surface::Cone(c) = face.surface() else {
+            return None;
+        };
+        let along = if face.shell(FaceSide::Front).region().is_solid() {
+            -d.mm()
+        } else {
+            d.mm()
+        };
+        if c.sense().sign() * along <= 0.0 {
+            return None;
+        }
+        let (k, r) = (tan(c.half_angle()), c.radius().mm());
+        let rho = |v: f64| (r + k * v).max(0.0);
+        let least = face
+            .uv_extent()
+            .map_or(0.0, |b| rho(b.y_min()).min(rho(b.y_max())));
+        (least <= tol).then_some(id)
+    })
 }
 
 /// The two faces of `e`, when it has two fins.

@@ -40,6 +40,8 @@
 
 #[path = "../benches/common/blend_cases.rs"]
 mod blend_cases;
+#[path = "../benches/common/offset_cases.rs"]
+mod offset_cases;
 #[path = "../benches/common/shell_cases.rs"]
 mod shell_cases;
 #[path = "../benches/common/slice_cases.rs"]
@@ -893,6 +895,27 @@ fn run() -> Result<(), String> {
             let scx = grade(scx_build(&r).and_then(|b| scx_measure(&b)), vol, area);
             let pin = (!args.no_pin).then(|| grade(pin_run(&r), vol, area));
             (scx, pin)
+        } else if let Some(look) = offset_cases::lookup(&row.id) {
+            match look {
+                offset_cases::Lookup::Case(case) => {
+                    eprintln!("running {}", row.id);
+                    let case = std::sync::Arc::new(case);
+                    let c1 = case.clone();
+                    let got =
+                        timed(move || offset_cases::scx_run(&c1).and_then(|b| scx_measure(&b)));
+                    let scx = grade(got, vol, area);
+                    let pin = (!args.no_pin).then(|| {
+                        let c2 = case.clone();
+                        grade(timed(move || offset_cases::pin_run(&c2)), vol, area)
+                    });
+                    (scx, pin)
+                }
+                offset_cases::Lookup::No(why) => {
+                    t.no_recipe += 1;
+                    t.why.entry(why).or_default().push(row.id.clone());
+                    continue;
+                }
+            }
         } else if let Some(look) = shell_cases::lookup(&row.id) {
             match look {
                 shell_cases::Lookup::Case(case) => {
@@ -1100,6 +1123,27 @@ mod tests {
             n += 1;
         }
         assert_eq!(n, 75);
+    }
+
+    #[test]
+    fn every_offset_case_has_a_recipe_or_a_reason() {
+        let rows = parse_manifest(MANIFEST).unwrap();
+        let mut n = 0;
+        for row in rows.iter().filter(|r| group(&r.id) == "offset") {
+            // the one unsettled row has no truth and is counted, not graded
+            assert!(
+                (row.volume.is_some() && row.area.is_some()) || !row.settled,
+                "{}",
+                row.id
+            );
+            match offset_cases::lookup(&row.id) {
+                Some(offset_cases::Lookup::No(why)) => assert_ne!(why, "no recipe", "{}", row.id),
+                Some(offset_cases::Lookup::Case(_)) => {}
+                None => panic!("{}", row.id),
+            }
+            n += 1;
+        }
+        assert_eq!(n, 63);
     }
 
     #[test]
