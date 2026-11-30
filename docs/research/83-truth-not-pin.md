@@ -332,7 +332,7 @@ reads C-pin 0, C-truth 194, G 5,387, N 4,398, D 2,595, P 1,511. No row went to P
 test that ports the pin test, and here each C-truth citation checks the behaviour without being
 the pin test's port.
 
-**Tests added (21, one ignored).**
+**Tests added (22: 21 run, 1 ignored).**
 - `scx-nurbs/tests/truth_tv14.rs` (12): partition of unity and derivative sums over three knot
   vectors both sides, the degree-one hat, the cubic Bezier basis against Bernstein, the quadratic
   end derivatives, knot insertion merging in order, a rational arc staying on its circle
@@ -340,7 +340,7 @@ the pin test's port.
   quartic interpolating their data with end derivatives.
 - `scx-nurbs-surface/tests/truth_tv14.rs` (3): the bilinear saddle's point and partials, a plane,
   a split and a sub-patch against the surface.
-- `scx-algo/tests/truth_tv14.rs` (4): the voxel of a point and its box, the contact merge table,
+- `scx-algo/tests/truth_tv14.rs` (5): the voxel of a point and its box, the contact merge table,
   the sorted-insertion duplicate, a quadrature step on a blind embedded estimate (closed-form
   integral). One is ignored (below).
 - `scx-mass/tests/truth_tv14.rs` (1): cylinder and cone volumes at three distances from the origin.
