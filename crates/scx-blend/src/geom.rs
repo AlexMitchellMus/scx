@@ -927,26 +927,7 @@ fn analytic_rail(run: &Run, s: &Support, over: Extent1d, tol: f64) -> Option<Cur
     let at = |t: f64| s.surface().point(s.rail().point(t));
     let t0 = over.mid();
     let foot = at(t0);
-    let curve = match run.blend().spine() {
-        Curve::Line(l) => {
-            let offset = foot - l.origin() - l.direction() * t0;
-            Curve::Line(Line::new(l.origin() + offset, l.direction()).ok()?)
-        }
-        Curve::Circle(c) => {
-            let f = c.frame();
-            let (o, z) = (f.origin(), f.z().as_vec());
-            let h = (foot - o).dot(z);
-            let w = foot - o - z * h;
-            let rho = w.length();
-            let u = w.normalized()?.as_vec();
-            let v = z.cross(u);
-            let sg = c.sense().sign();
-            let x = u * fmath::cos(t0) - v * (sg * fmath::sin(t0));
-            let frame = Frame::new(o + z * h, z, x)?;
-            Curve::Circle(Circle::new(frame, Length::from_mm(rho), c.sense()).ok()?)
-        }
-        _ => return None,
-    };
+    let curve = crate::closed::rigid(run.blend().spine(), foot, t0)?;
     let reach = run.bound() + tol;
     (0..CHECKS)
         .all(|k| {

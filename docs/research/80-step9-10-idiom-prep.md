@@ -3416,3 +3416,110 @@ Round's cost is almost all `scx_blend::blend` (plan, trace, leaves, faces, corne
 - Corners the blend does not build: non-plane balls (for example a cone apex rim), mixed corners, and the vertex blend.
 - Tubes on curved edges other than lines and circles (OF4n, by PK3b).
 - Faces OF2 offsets as `Definition::Offset` rounded by the blend on NURBS supports (BL8n).
+
+## OF4f as built (11-30)
+
+OF4f makes `Join::Round` fast. OF4 built the round as the extended join plus `scx_blend`'s general rolling ball on the parting edges. Every piece that ball makes is closed form, yet the blend marched and certified each rail span by span. OF4f adds a closed-form path inside `scx_blend`'s trace and gives the offset gate a crossing-only check.
+
+**Decision: a closed-form path inside the blend (A), not a direct tube-and-ball builder in `scx-offset` (B).**
+
+- For A:
+  - Every blend caller gains, not only the offset. A ball along a block edge or a cylinder rim is the commonest fillet there is.
+  - The blend's corners, overflow plan, insertion and end cuts are reused unchanged, so the topology the round makes is the topology the truth tests already hold.
+  - Falling back is natural: the general trace runs wherever the class does not hold.
+- Against A: it touches a shared crate, and it must keep the trace's contract (`Run`, `TraceEnd`, `Leave`) exact for downstream code that was written for marched runs.
+- For B: no shared code is touched.
+- Against B:
+  - It would duplicate the blend's insertion, end cuts, ball corners and overflow handling: about 3000 lines of code that is already tested.
+  - Two builders of the same surfaces would have to agree on every corner case.
+- Adversarial check on A:
+  - "The rails are no longer certified." True. The claim is closed form at the rounding level. The rail is the spine's rigid copy through one foot. Its distance to the exact foot curve is affine in the parameter along a line, and constant about a coaxial circle. So the largest residual at the reach's ends and middle bounds it everywhere. Each residual is the distance to the centre's foot plus how far that foot is off the radius. The bound is twice that plus 1e-12 of the model's scale.
+  - The bound is checked against a thousandth of the tolerance. On every case here it is about 1e-12. A larger bound falls back.
+  - `Run::bound`, `analytic_rail` and the insert's `use_bound` read this bound as they read a certified one. It is far tighter than the marched bound it replaces, which was at the tolerance.
+  - The test `a_ball_along_a_line_or_about_an_axis_is_closed_form_and_a_chord_is_marched` holds the rails to it against the closed-form truth.
+- Verdict: A.
+
+**What landed.**
+
+- `scx_blend::closed` (new): `trace::run` asks it after the seed blend and before the first station, for any run without a radius law.
+  - **Class.** The seed blend's `Blend::exact` is a cylinder along a line spine, or a torus coaxial with a circle spine. The size is a constant radius (or a constant chord width, whose radius is the round's). The section is a circle.
+  - **Feet.** The centre (the cylinder's axis point, or the torus's centre-circle point, at the middle) is inverted on each support in closed form. The foot must be the radius off the centre, to 1e-9, and strictly inside its face; a foot only near its face falls back.
+  - **Ends.** Each boundary edge of the rail's face, taken as `leaves` takes them, is cut by the rail with `scx_surface::intersect_curve` (line or circle against an analytic surface, closed form).
+    - A crossing counts where its point is on the edge, judged as `leave` judges it (`invert_within`, gap within the bound plus the edge's accuracy, or near an end).
+    - The first crossing each way from the middle ends the rail there as `TraceEnd::Boundary`. Its `Leave` is made at once: the window is `t ± 2 bound / (speed sin a)` plus 4 ulps, and the vertex is judged as `leave` judges it.
+    - A tangent contact or an overlap falls back, unless it lies at a joined end, within the tolerance. There the chain runs on, and a smooth seam into the next face is met tangentially.
+    - With no crossing, the rail joins the next edge or runs out at the march's own limit.
+  - **Pcurves.** `pcurve_of` closed forms; `Blend::new` with them must keep `exact()`.
+  - Work is charged one unit per inversion, curve-surface cut and pcurve.
+- `Run::closed_form()` is new public API. A closed run has no spans, and `Run::bound` returns its closed bound. `leaves` returns the leaves a closed run made, with no stations.
+- `geom::analytic_rail` uses the same `closed::rigid` copy; the copy was a duplicate before.
+- `scx_check::faces_cross(body, cx)` is new public API. It runs only `check`'s faces-crossing part, and returns `Findings` with the class.
+  - `scx_offset::join::gate` read nothing but `FacesCross` from `check(Scope::Full)`. It now calls `faces_cross`. The structure, gap, clearance and radial parts, whose results it threw away, are no longer run.
+  - The gate's verdict is the same. It now fails only on a crossing (or an undecided one), and no longer when the budget runs out in the parts it ignored.
+
+**Fallback count** (temporary prints, not committed), over every scx-blend and scx-offset test:
+
+- 713 runs were closed form.
+- 78 runs were not of the class: chords, conics, smooth sections, offsets and setbacks. Radius laws never ask.
+- 14 runs had the class but fell back:
+  - 6 had a foot off or only near its face: the too-wide and overflow cases, which the general trace and the overflow plan exist for.
+  - 5 had a tangent contact at a smooth vertex that is not a join (a line asked alone into a tangent arc).
+  - 2 did not hold the class: a spindle torus and a NURBS support.
+  - 1 had a NURBS face across.
+- The offset timing cases below had none.
+
+**Times.** Release build, best of 20, on the same server as OF4's table. The base is the of4 tip `e42f0d58`, rerun alongside.
+
+| case | Extend before | Extend after | Round before | Round after | Round work before → after | faces |
+|---|---|---|---|---|---|---|
+| block 30x20x10, all +2 | 0.269 ms | 0.086 ms | 108.9 ms | 1.66 ms | 2256 → 576 | 26 = 26 |
+| block, all −2 | 0.262 ms | 0.085 ms | 0.286 ms | 0.108 ms | 20 → 20 | 6 = 6 |
+| cylinder r5 h10, all +2 | 0.306 ms | 0.044 ms | 385.6 ms | 0.461 ms | 4158 → 64 | 5 = 5 |
+| L prism walls +2 | 0.425 ms | 0.136 ms | 34.2 ms | 0.626 ms | 945 → 265 | 13 = 13 |
+| L prism walls −2 | 0.424 ms | 0.139 ms | 7.27 ms | 0.261 ms | 213 → 77 | 9 = 9 |
+| 32-gon prism, all +1 | 2.35 ms | 0.923 ms | 761.7 ms | 19.9 ms | 14952 → 9856 | 194 = 194 |
+
+- Extend's reported work is unchanged (20, 20, 4, 30, 30, 160). It is 2.5x to 7x faster, because its gate no longer runs the checks it ignored.
+- Round is now 10x to 22x Extend, down from 30x to 1300x.
+- What is left (32-gon, from temporary phase timers):
+
+| phase | 32-gon | block |
+|---|---|---|
+| faces-crossing gate | 13.4 ms | 1.0 ms |
+| ball corners | 3.1 ms | 0.31 ms |
+| plan | 1.3 ms | 0.10 ms |
+| insert, faces and finish | 1.5 ms | — |
+
+- The gate is `scx_check`'s general crossing search over the box-meeting pairs of 194 faces. That is the next cost to cut (Open).
+
+**Changed test, on purpose.** `scx-blend` `tests/plan.rs` `a_tangent_line_and_arc_are_one_chain_in_path_order_whatever_the_ask_order`:
+
+- It asserted that the arc's wall rail, starting on the smooth seam to the wall, was `Overflow::Unsettled` (`NoCrossing`). The comment there called this the marched trace's limitation: it read a boundary at the seam, where the faces are tangent and no clean crossing exists.
+- The closed-form run reads the join there, which is the truth: the rail runs on into the line's rail at the joint.
+- The test now asserts more:
+  - no overflows;
+  - both runs closed form;
+  - every rail of both runs joins at the joint;
+  - two leaves per run.
+- No test was removed or weakened. One test was added: `tests/trace.rs` `a_ball_along_a_line_or_about_an_axis_is_closed_form_and_a_chord_is_marched`.
+
+**Sources.**
+
+- Rossignac and Requicha, "Constant-radius blending in solid modelling" (1984), and Hoschek-Lasser on rolling-ball blends: a ball of one radius between planes is a cylinder, and between coaxial surfaces of revolution about a circle spine it is a torus. Its contact curves are the spine's parallels. That is the class taken here.
+- Várady et al. on blends: the march is for the general case only.
+- Research 60 §3.7 for the permissive kernels' fillets (cadrs's tool-body fallback). No permissive kernel there has a closed-form rolling-ball path to borrow.
+- The pin was not used for numbers. Every expectation is a closed form (OF4's truth tests, unchanged and passing).
+
+**Check tails.**
+
+- fmt clean; clippy `-p scx-blend -p scx-check -p scx-offset --all-targets -D warnings` clean.
+- nextest scx-blend, scx-offset and scx-check: 231 passed.
+- `xtask lint` passed.
+- Difftest `t_slice7` (the compared blend cases): 2 passed.
+- The wasm check does not apply.
+
+**Open.**
+
+- The faces-crossing gate is now most of Round's time. A gate that skips pairs whose contact the build made in closed form (a tube on its supports, a ball on its tubes) would cut it.
+- The ball corners at 0.05 ms each.
+- The fast path does not take chords between planes (plane and cone classes), unequal radii, or a ball whose foot starts only near its face.

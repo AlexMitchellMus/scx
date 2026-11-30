@@ -34,7 +34,7 @@ use std::collections::BTreeSet;
 
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, EdgeShape, FaceId};
-use scx_check::{Finding, Scope, Undecided};
+use scx_check::{Finding, Undecided};
 use scx_curve::Curve;
 use scx_local::{LocalCause, LocalError, LocalRefusal, ReplaceRefusal, ReplaceUnsupported};
 use scx_num::frame::Sense;
@@ -207,7 +207,7 @@ pub(crate) fn gate(body: &Brep, cx: &mut Cx<'_>) -> Result<(), OffsetError> {
             return Err(changes(vec![face.id()]));
         }
     }
-    let found = scx_check::check(body, cx, Scope::Full).map_err(|e| match e {
+    let found = scx_check::faces_cross(body, cx).map_err(|e| match e {
         scx_check::CheckError::Cancelled => OffsetError::Stopped,
         _ => OffsetError::Exhausted,
     })?;

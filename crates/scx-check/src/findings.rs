@@ -413,6 +413,37 @@ impl Findings {
     }
 }
 
+/// Only the faces-crossing part of [`check`] at [`Scope::Full`]: the pairs of faces that pass
+/// through each other ([`Finding::FacesCross`], [`Undecided::FacesCross`]), with the body's
+/// class. For a caller that reads nothing else (an offset's gate, whose result's gaps are its
+/// own closed forms): the structure, gap, clearance and radial parts are not run. Reads only.
+///
+/// The work is charged to a fresh budget of `cx`'s settings as [`check`] charges the
+/// crossing part.
+///
+/// # Errors
+///
+/// [`CheckError::Exhausted`] when the budget runs out, [`CheckError::Cancelled`] when
+/// `cx.stop` is set. Neither says anything about the body.
+pub fn faces_cross(body: &Brep, cx: &mut Cx<'_>) -> Result<Findings, CheckError> {
+    cx.stop.check().map_err(|_| CheckError::Cancelled)?;
+    let mut budget = cx.budget();
+    let (class, _) = classify(body);
+    let crossed = cross::run(body, &mut budget, cx.stop)?;
+    let mut list = crossed.list;
+    let mut undecided = crossed.undecided;
+    list.sort_by_key(gaps::finding_key);
+    undecided.sort_by_key(gaps::undecided_key);
+    Ok(Findings {
+        list,
+        undecided,
+        class,
+        spent: Spent {
+            work: budget.used(),
+        },
+    })
+}
+
 /// Checks `body` over `scope`. Reads only: the body, the document and `cx.scratch` are as
 /// they were.
 ///
