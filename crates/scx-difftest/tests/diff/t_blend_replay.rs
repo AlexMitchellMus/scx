@@ -1,0 +1,2681 @@
+// Written for solidcorex. Apache-2.0.
+//! The pin's own blend tests (research 81 §58, row `PR3`) replayed through `scx_blend::blend_with`:
+//! the files `solidcore-ops/tests/blend.rs`, `tangent_rollover.rs`, and `solidcore/tests/`
+//! `wr697_ball_corner.rs`, `blend_bead_section.rs` and the like, beyond what `t_fillets` runs.
+//!
+//! **What a case is.** One pin test (or one row of a loop in a test), named
+//! `<file>::<test>[#<row>]`. Its input is built in scx with the constructors scx has
+//! (`scx_make` and `scx_boolean`), its edges and vertices are found by position as the pin's
+//! `edge_at` does, the blend is asked, and the result is judged against the test's closed form
+//! (a volume or a section area times a length): the closed form is the truth, never the pin's
+//! number. Each case writes one line of `blend_replay_count.txt`:
+//!
+//! - `built truth`: built, the contract holds, the volume meets the closed form;
+//! - `refused <name>`: refused by a stable error name (a pass where the pin's test asks for a
+//!   refusal);
+//! - `unsupported <what>`: an input constructor or an option scx does not have, or a blend scx
+//!   names unsupported;
+//! - `differs <what> <relative error>`: built, but off the closed form (or the contract).
+//!
+//! **The gate.** The test fails when a case lands lower than the file records (built, refused,
+//! unsupported, differs, in that order), when a recorded case is missing, or when a built case
+//! fails its truth. `SCX_BLESS_BLEND_REPLAY=1` rewrites the file. `SCX_BLEND_REPLAY_ONLY=text`
+//! runs the cases whose ids hold `text`.
+//!
+//! This is the first slice of the pin's blend tests: the rest are listed in research 81 §60.
+
+// The closed-form oracles use the standard trigonometry: they are the test's own arithmetic,
+// not scx geometry.
+#![allow(clippy::disallowed_methods)]
+
+use std::collections::BTreeMap;
+use std::f64::consts::PI;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use scx_blend::{
+    BlendAsk, BlendOptions, Chamfer, EdgeLaw, InsertError, SetBack, Size, edge_faces_along,
+};
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, VertexId};
+use scx_make::Span;
+use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
+use scx_num::frame::{Frame, Sense};
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_planar::{Region, Segment};
+use scx_surface::blend::{Fullness, Measure, Section, SmoothOrder};
+
+const BLESS: &str = "SCX_BLESS_BLEND_REPLAY";
+const COUNT: &str = include_str!("blend_replay_count.txt");
+const COUNT_FILE: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/diff/blend_replay_count.txt"
+);
+/// The work one scx blend may spend: deterministic and far above what a built case spends.
+const BUDGET: u64 = 1_000_000_000;
+/// The relative accuracy the volumes are asked for.
+const ACCURACY: f64 = 1e-10;
+
+// ---------------------------------------------------------------------------------------
+// Outcomes
+
+#[derive(Clone, Debug, PartialEq)]
+enum Out {
+    BuiltTruth,
+    Refused(String),
+    Unsupported(String),
+    Differs(String),
+}
+
+impl Out {
+    fn rank(&self) -> u8 {
+        match self {
+            Self::BuiltTruth => 3,
+            Self::Refused(_) => 2,
+            Self::Unsupported(_) => 1,
+            Self::Differs(_) => 0,
+        }
+    }
+
+    fn line(&self) -> String {
+        match self {
+            Self::BuiltTruth => "built truth -".to_owned(),
+            Self::Refused(w) => format!("refused {w}"),
+            Self::Unsupported(w) => format!("unsupported {w}"),
+            Self::Differs(w) => format!("differs {w}"),
+        }
+    }
+}
+
+/// What a case builds and what the pin's test expects of it.
+enum Want {
+    /// A volume and its relative tolerance.
+    Volume(f64, f64),
+    /// The test expects a refusal.
+    Refusal,
+}
+
+/// A case: its id and how it runs.
+struct Case {
+    id: String,
+    run: Box<dyn Fn() -> Out + Send + Sync>,
+}
+
+// ---------------------------------------------------------------------------------------
+// Building
+
+fn mm(x: f64) -> Length {
+    Length::from_mm(x)
+}
+
+fn frame(x: f64, y: f64, z: f64) -> Frame {
+    Frame::new(
+        Point3::new(x, y, z),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap()
+}
+
+/// The box from `lo` of size `d`.
+fn bx(lo: [f64; 3], d: [f64; 3]) -> Brep {
+    scx_make::block(
+        &frame(lo[0], lo[1], lo[2]),
+        [mm(d[0]), mm(d[1]), mm(d[2])],
+        &Document::default(),
+    )
+    .unwrap()
+    .body
+}
+
+fn cyl(base: [f64; 3], r: f64, h: f64) -> Brep {
+    scx_make::cylinder(
+        &frame(base[0], base[1], base[2]),
+        mm(r),
+        mm(h),
+        &Document::default(),
+    )
+    .unwrap()
+    .body
+}
+
+/// The prism of a polygon in the plane `z = z0`, `h` tall.
+fn prism(pts: &[(f64, f64)], z0: f64, h: f64) -> Brep {
+    let doc = Document::default();
+    let p = |q: (f64, f64)| Point2::new(q.0, q.1);
+    let segs: Vec<Segment> = (0..pts.len())
+        .map(|i| Segment::line(p(pts[i]), p(pts[(i + 1) % pts.len()])))
+        .collect();
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    scx_make::extrude(
+        &region,
+        &frame(0.0, 0.0, z0),
+        Span::new(mm(0.0), mm(h)),
+        &doc,
+    )
+    .unwrap()
+    .body
+}
+
+fn op(a: &Brep, b: &Brep, o: BooleanOp) -> Brep {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    boolean(a, b, o, &mut cx).unwrap().body
+}
+
+fn union(a: &Brep, b: &Brep) -> Brep {
+    op(a, b, BooleanOp::Union)
+}
+
+fn minus(a: &Brep, b: &Brep) -> Brep {
+    op(a, b, BooleanOp::Subtract)
+}
+
+/// The distance from `p` to the edge's curve.
+fn edge_distance(body: &Brep, e: EdgeId, p: Point3) -> f64 {
+    let Some(edge) = body.edge(e) else {
+        return f64::INFINITY;
+    };
+    let EdgeShape::Curve { curve, interval } = edge.shape() else {
+        return f64::INFINITY;
+    };
+    let (a, b) = (interval.min(), interval.max());
+    let d = |t: f64| (curve.point(t) - p).length();
+    let n = 256;
+    let mut best = (f64::INFINITY, 0);
+    for k in 0..=n {
+        let v = d(a + (b - a) * f64::from(k) / f64::from(n));
+        if v < best.0 {
+            best = (v, k);
+        }
+    }
+    let w = (b - a) / f64::from(n);
+    let (mut lo, mut hi) = (
+        (a + w * f64::from(best.1 - 1)).max(a),
+        (a + w * f64::from(best.1 + 1)).min(b),
+    );
+    for _ in 0..100 {
+        let (m1, m2) = (lo + (hi - lo) / 3.0, hi - (hi - lo) / 3.0);
+        if d(m1) < d(m2) {
+            hi = m2;
+        } else {
+            lo = m1;
+        }
+    }
+    d((lo + hi) / 2.0)
+}
+
+/// The edge through `p`, as the pin's `edge_at`.
+fn edge_at(body: &Brep, p: [f64; 3]) -> Result<EdgeId, Out> {
+    let q = Point3::new(p[0], p[1], p[2]);
+    body.edges()
+        .map(|e| e.id())
+        .find(|e| edge_distance(body, *e, q) < 1e-9)
+        .ok_or_else(|| Out::Unsupported(format!("no edge at {p:?}")))
+}
+
+fn vertex_at(body: &Brep, p: [f64; 3]) -> Result<VertexId, Out> {
+    let q = Point3::new(p[0], p[1], p[2]);
+    body.vertices()
+        .find(|v| (v.point() - q).length() < 1e-9)
+        .map(|v| v.id())
+        .ok_or_else(|| Out::Unsupported(format!("no vertex at {p:?}")))
+}
+
+fn edges_at(body: &Brep, ps: &[[f64; 3]]) -> Result<Vec<EdgeId>, Out> {
+    ps.iter().map(|p| edge_at(body, *p)).collect()
+}
+
+// ---------------------------------------------------------------------------------------
+// Asking
+
+fn round(edges: &[EdgeId], r: f64) -> BlendAsk {
+    BlendAsk {
+        edges: edges.to_vec(),
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    }
+}
+
+fn chamfer(edges: &[EdgeId], d: f64) -> BlendAsk {
+    BlendAsk {
+        edges: edges.to_vec(),
+        size: Size::Chamfer(Chamfer::Equal(mm(d))),
+        section: Section::Chord,
+    }
+}
+
+fn chord(edges: &[EdgeId], w: f64) -> BlendAsk {
+    BlendAsk {
+        edges: edges.to_vec(),
+        size: Size::ChordWidth(mm(w)),
+        section: Section::Circle,
+    }
+}
+
+fn curvature(edges: &[EdgeId], r: f64) -> BlendAsk {
+    BlendAsk {
+        edges: edges.to_vec(),
+        size: Size::Radius(mm(r)),
+        section: Section::Smooth {
+            order: SmoothOrder::G2,
+            fullness: Fullness::EqualArea,
+        },
+    }
+}
+
+/// A chamfer of two distances (or a distance and an angle) whose first leg runs along the face
+/// `edge_faces_along` takes for `dir`.
+fn chamfer_facing(
+    body: &Brep,
+    e: EdgeId,
+    d: f64,
+    second: Second,
+    dir: [f64; 3],
+) -> Result<BlendAsk, Out> {
+    let pair = edge_faces_along(
+        body,
+        e,
+        Vec3::new(dir[0], dir[1], dir[2]),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .map_err(|w| Out::Refused(format!("edge_faces_along {}", w.name())))?;
+    let along = if pair[0].1 >= pair[1].1 {
+        pair[0].0
+    } else {
+        pair[1].0
+    };
+    let chamfer = match second {
+        Second::Distance(s) => Chamfer::Distances {
+            first: mm(d),
+            second: mm(s),
+            along,
+        },
+        Second::Angle(a) => Chamfer::DistanceAngle {
+            distance: mm(d),
+            angle: a,
+            along,
+        },
+    };
+    Ok(BlendAsk {
+        edges: vec![e],
+        size: Size::Chamfer(chamfer),
+        section: Section::Chord,
+    })
+}
+
+#[derive(Clone, Copy)]
+enum Second {
+    Distance(f64),
+    Angle(f64),
+}
+
+fn set_back(body: &Brep, edges: &[EdgeId], v: VertexId, d: f64) -> Vec<SetBack> {
+    edges
+        .iter()
+        .filter(|e| body.edge(**e).is_some_and(|x| x.ends().contains(&v)))
+        .map(|e| SetBack {
+            edge: *e,
+            vertex: Some(v),
+            distance: mm(d),
+        })
+        .collect()
+}
+
+/// A radius law from the end nearest `from`, as `fillet_variable` takes it.
+fn law(radii: &[f64], from: VertexId) -> Result<Size, Out> {
+    let values: Vec<Length> = radii.iter().map(|&r| mm(r)).collect();
+    EdgeLaw::new(Measure::Radius, &values, from)
+        .map(Size::Law)
+        .map_err(|w| Out::Refused(format!("law {w}")))
+}
+
+// ---------------------------------------------------------------------------------------
+// Running
+
+fn landed(e: &InsertError) -> Out {
+    use scx_blend::PlanError;
+    let detail = match e {
+        InsertError::Plan(PlanError::Trace { cause, .. } | PlanError::Read { cause, .. }) => {
+            format!(" {}", cause.name())
+        }
+        InsertError::Corner { kind, .. } => format!(" {kind:?}"),
+        InsertError::Unrolled { why, .. } => format!(
+            " {}",
+            format!("{why:?}")
+                .split([' ', '{', '('])
+                .next()
+                .unwrap_or("")
+        ),
+        _ => String::new(),
+    };
+    let named = match e.row() {
+        Some(r) => format!("{r}: {}{detail}", e.name()),
+        None => format!("{}{detail}", e.name()),
+    };
+    let named = named.replace(' ', "_");
+    match e {
+        InsertError::ViaSetback { why, .. } => Out::Unsupported(format!("setback_{why:?}")),
+        _ => match e.kind() {
+            ErrorKind::Unsupported => Out::Unsupported(named),
+            ErrorKind::Refused => Out::Refused(named),
+            _ => Out::Differs(format!("failed {named}")),
+        },
+    }
+}
+
+fn scx_volume(b: &Brep) -> Result<f64, String> {
+    let acc = scx_mass::RelAccuracy::new(ACCURACY).map_err(|e| e.to_string())?;
+    match scx_mass::volume(
+        b,
+        acc,
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    ) {
+        Ok(e) => Ok(e.value),
+        Err(_) => {
+            let enc = scx_mass::enclose_net_volume(b, 1e-3, &mut Budget::unlimited(), &Stop::new())
+                .map_err(|e| e.to_string())?;
+            Ok(0.5 * (enc.lo + enc.hi))
+        }
+    }
+}
+
+/// The blend of `body`, judged against `want`.
+fn blend(body: &Brep, asks: &[BlendAsk], opts: &BlendOptions, want: &Want) -> Out {
+    match blend_body(body, asks, opts) {
+        Ok(b) => judge(&b, want),
+        Err(Err(o)) => match (want, o) {
+            (Want::Refusal, Out::Refused(w)) => Out::Refused(w),
+            (_, o) => o,
+        },
+        Err(Ok(e)) => match (want, landed(&e)) {
+            (_, o @ (Out::Refused(_) | Out::Unsupported(_))) => o,
+            (_, o) => o,
+        },
+    }
+}
+
+/// The blended body, or why not (`Err(Ok(_))`: the blend's own error; `Err(Err(_))`: scx's
+/// harness).
+fn blend_body(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+) -> Result<Brep, Result<InsertError, Out>> {
+    let doc = Document::default();
+    let settings = Settings::new().with_budget(BUDGET);
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    scx_blend::blend_with(body, asks, opts, &mut cx)
+        .map(|b| b.done.body)
+        .map_err(Ok)
+}
+
+/// A built body against the case's truth and the contract.
+fn judge(b: &Brep, want: &Want) -> Out {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    if let Err(e) = scx_check::contract(b, &mut cx, scx_check::Contacts::Refused) {
+        return Out::Differs(format!("contract {e:?}").replace(' ', "_"));
+    }
+    match want {
+        Want::Refusal => Out::Differs("built_where_the_pin_refuses".to_owned()),
+        Want::Volume(v, tol) => match scx_volume(b) {
+            Ok(got) => {
+                let rel = (got - v).abs() / v.abs().max(1.0);
+                if rel <= *tol {
+                    Out::BuiltTruth
+                } else {
+                    Out::Differs(format!("volume {rel:.1e}"))
+                }
+            }
+            Err(e) => Out::Differs(format!("volume? {e}").replace(' ', "_")),
+        },
+    }
+}
+
+/// `f`'s outcome, a panic landing as a defect.
+fn guarded(f: impl FnOnce() -> Out) -> Out {
+    match catch_unwind(AssertUnwindSafe(f)) {
+        Ok(o) => o,
+        Err(_) => Out::Differs("panic".to_owned()),
+    }
+}
+
+/// `Ok` runs, `Err` is the case's outcome.
+fn go(f: impl FnOnce() -> Result<Out, Out>) -> Out {
+    f().unwrap_or_else(|o| o)
+}
+
+fn case(cs: &mut Vec<Case>, id: impl Into<String>, f: impl Fn() -> Out + Send + Sync + 'static) {
+    cs.push(Case {
+        id: id.into(),
+        run: Box::new(f),
+    });
+}
+
+// ---------------------------------------------------------------------------------------
+// The cases
+
+const ABC: f64 = 6000.0;
+
+/// The 30 x 20 x 10 block at the origin.
+fn block() -> Brep {
+    bx([0.0; 3], [30.0, 20.0, 10.0])
+}
+
+/// A block's rounded edge removes `(1 - pi/4) r^2` per unit length.
+fn spandrel(r: f64) -> f64 {
+    (1.0 - PI / 4.0) * r * r
+}
+
+fn blend_rs(cs: &mut Vec<Case>) {
+    let f = "blend.rs";
+    // rounds_and_chamfers_take_their_closed_forms
+    let top_front = [15.0, 0.0, 10.0];
+    for (row, tol) in [
+        ("round", 1e-9),
+        ("chamfer", 1e-9),
+        ("chord", 1e-8),
+        ("curvature", 1e-6),
+    ] {
+        case(
+            cs,
+            format!("{f}::rounds_and_chamfers_take_their_closed_forms#{row}"),
+            move || {
+                go(|| {
+                    let b = block();
+                    let e = edge_at(&b, top_front)?;
+                    let (ask, truth) = match row {
+                        "round" => (round(&[e], 2.0), ABC - spandrel(2.0) * 30.0),
+                        "chamfer" => (chamfer(&[e], 2.0), ABC - 2.0 * 30.0),
+                        "chord" => (
+                            chord(&[e], 2.0 * 2.0_f64.sqrt()),
+                            ABC - spandrel(2.0) * 30.0,
+                        ),
+                        _ => (curvature(&[e], 2.0), ABC - spandrel(2.0) * 30.0),
+                    };
+                    Ok(blend(
+                        &b,
+                        &[ask],
+                        &BlendOptions::default(),
+                        &Want::Volume(truth, tol),
+                    ))
+                })
+            },
+        );
+    }
+
+    // a_block_s_rounds_between_planes_take_their_closed_forms
+    let r = 2.0;
+    let corner = 1.0 - PI / 6.0;
+    let id = format!("{f}::a_block_s_rounds_between_planes_take_their_closed_forms");
+    case(cs, format!("{id}#one_edge"), move || {
+        go(|| {
+            let b = block();
+            let e = edge_at(&b, top_front)?;
+            Ok(blend(
+                &b,
+                &[round(&[e], r)],
+                &BlendOptions::default(),
+                &Want::Volume(ABC - spandrel(r) * 30.0, 1e-9),
+            ))
+        })
+    });
+    case(cs, format!("{id}#every_edge"), move || {
+        go(|| {
+            let (a, bb, c) = (30.0, 20.0, 10.0);
+            let b = block();
+            let mut picks = Vec::new();
+            for y in [0.0, bb] {
+                for z in [0.0, c] {
+                    picks.push([a / 2.0, y, z]);
+                }
+            }
+            for x in [0.0, a] {
+                for z in [0.0, c] {
+                    picks.push([x, bb / 2.0, z]);
+                }
+                for y in [0.0, bb] {
+                    picks.push([x, y, c / 2.0]);
+                }
+            }
+            let es = edges_at(&b, &picks)?;
+            let lengths = 4.0 * (a + bb + c - 6.0 * r);
+            let want = ABC - spandrel(r) * lengths - 8.0 * corner * r * r * r;
+            Ok(blend(
+                &b,
+                &[round(&es, r)],
+                &BlendOptions::default(),
+                &Want::Volume(want, 1e-9),
+            ))
+        })
+    });
+    case(cs, format!("{id}#concave_edge_of_an_l"), move || {
+        go(|| {
+            let ell = minus(
+                &bx([0.0; 3], [40.0, 30.0, 20.0]),
+                &bx([20.0, 15.0, -1.0], [21.0, 16.0, 22.0]),
+            );
+            let e = edge_at(&ell, [20.0, 15.0, 10.0])?;
+            Ok(blend(
+                &ell,
+                &[round(&[e], r)],
+                &BlendOptions::default(),
+                &Want::Volume(18000.0 + spandrel(r) * 20.0, 1e-9),
+            ))
+        })
+    });
+
+    // three_rounds_meet_at_a_corner_filled_set_back_or_open (the ball corner)
+    let id = format!("{f}::three_rounds_meet_at_a_corner_filled_set_back_or_open");
+    let corner_edges = [[15.0, 20.0, 10.0], [30.0, 10.0, 10.0], [30.0, 20.0, 5.0]];
+    let ball_vol =
+        ABC - spandrel(2.0) * ((30.0 - 2.0) + (20.0 - 2.0) + (10.0 - 2.0)) - corner * 8.0;
+    case(cs, format!("{id}#filled"), move || {
+        go(|| {
+            let b = block();
+            let es = edges_at(&b, &corner_edges)?;
+            Ok(blend(
+                &b,
+                &[round(&es, 2.0)],
+                &BlendOptions::default(),
+                &Want::Volume(ball_vol, 1e-9),
+            ))
+        })
+    });
+    case(cs, format!("{id}#set_back"), move || {
+        go(|| {
+            let b = block();
+            let es = edges_at(&b, &corner_edges)?;
+            let v = vertex_at(&b, [30.0, 20.0, 10.0])?;
+            let opts = BlendOptions {
+                setbacks: set_back(&b, &es, v, 3.0),
+                ..BlendOptions::default()
+            };
+            Ok(blend(
+                &b,
+                &[round(&es, 2.0)],
+                &opts,
+                &Want::Volume(ball_vol, 1e-3),
+            ))
+        })
+    });
+
+    // neighbouring_unequal_chamfers_build_in_either_history_order
+    let id = format!("{f}::neighbouring_unequal_chamfers_build_in_either_history_order");
+    for scale in [1.0, 0.5, 2.0] {
+        for flip_angle in [true, false] {
+            for flip_distances in [false, true] {
+                for reverse in [false, true] {
+                    let name = format!(
+                        "{id}#s{scale}_fa{}_fd{}_rev{}",
+                        u8::from(flip_angle),
+                        u8::from(flip_distances),
+                        u8::from(reverse)
+                    );
+                    case(cs, name, move || {
+                        go(|| neighbouring(scale, flip_angle, flip_distances, reverse))
+                    });
+                }
+            }
+        }
+    }
+}
+
+type Ask<'a> = &'a dyn Fn(&Brep) -> Result<BlendAsk, Out>;
+type Row = (&'static str, fn() -> Brep, [f64; 3], f64);
+
+/// The pin's `neighbouring_chamfer_measures` volume: two chamfers on neighbouring edges of a
+/// cube of side `l`, the overlap of the two removed prisms integrated over depth.
+fn neighbouring_volume(l: f64, a: f64, b: f64, c: f64, d: f64) -> f64 {
+    let m = b.min(d);
+    let overlap = a * c * (m - m * m * (1.0 / b + 1.0 / d) / 2.0 + m * m * m / (3.0 * b * d));
+    l * l * l - l * a * b / 2.0 - l * c * d / 2.0 + overlap
+}
+
+fn neighbouring(
+    scale: f64,
+    flip_angle: bool,
+    flip_distances: bool,
+    reverse: bool,
+) -> Result<Out, Out> {
+    let b0 = bx([0.0; 3], [10.0 * scale; 3]);
+    let angle_edge = [5.0 * scale, 0.0, 10.0 * scale];
+    let dist_edge = [10.0 * scale, 5.0 * scale, 10.0 * scale];
+    let angle_ask = |b: &Brep| {
+        let e = edge_at(b, angle_edge)?;
+        chamfer_facing(
+            b,
+            e,
+            scale,
+            Second::Angle(PI / 6.0),
+            [0.0, 0.0, if flip_angle { -1.0 } else { 1.0 }],
+        )
+    };
+    let dist_ask = |b: &Brep| {
+        let e = edge_at(b, dist_edge)?;
+        chamfer_facing(
+            b,
+            e,
+            scale,
+            Second::Distance(3.0 * scale),
+            [0.0, 0.0, if flip_distances { -1.0 } else { 1.0 }],
+        )
+    };
+    // the second chamfer is asked of the body the first built, its edge found again by position
+    let (first, second): (Ask, Ask) = if reverse {
+        (&dist_ask, &angle_ask)
+    } else {
+        (&angle_ask, &dist_ask)
+    };
+    let ask1 = first(&b0)?;
+    let b1 = match blend_body(&b0, &[ask1], &BlendOptions::default()) {
+        Ok(b) => b,
+        Err(Ok(e)) => return Ok(landed(&e)),
+        Err(Err(o)) => return Err(o),
+    };
+    let ask2 = second(&b1)?;
+    let depth = scale * (PI / 6.0).tan();
+    let (a, front) = if flip_angle {
+        (depth, scale)
+    } else {
+        (scale, depth)
+    };
+    let (c, right) = if flip_distances {
+        (3.0 * scale, scale)
+    } else {
+        (scale, 3.0 * scale)
+    };
+    let want = neighbouring_volume(10.0 * scale, a, front, c, right);
+    Ok(blend(
+        &b1,
+        &[ask2],
+        &BlendOptions::default(),
+        &Want::Volume(want, 1e-9),
+    ))
+}
+
+/// The ball-corner and chamfer-corner cases of `wr697_ball_corner.rs`.
+fn ball_corner(cs: &mut Vec<Case>) {
+    use scx_blend::ChamferCorner;
+    let f = "wr697_ball_corner.rs";
+    let box_edges = [[20.0, 30.0, 20.0], [40.0, 15.0, 20.0], [40.0, 30.0, 10.0]];
+    case(
+        cs,
+        format!("{f}::box_corner_is_the_balls_octant"),
+        move || {
+            go(|| {
+                let b = bx([0.0; 3], [40.0, 30.0, 20.0]);
+                let es = edges_at(&b, &box_edges)?;
+                let r: f64 = 3.0;
+                let want = 24000.0 - spandrel(r) * (90.0 - 3.0 * r) - r * r * r * (1.0 - PI / 6.0);
+                Ok(blend(
+                    &b,
+                    &[round(&es, r)],
+                    &BlendOptions::default(),
+                    &Want::Volume(want, 1e-9),
+                ))
+            })
+        },
+    );
+    let pocket = || {
+        minus(
+            &bx([0.0; 3], [40.0, 30.0, 20.0]),
+            &bx([10.0, 10.0, 10.0], [20.0, 10.0, 11.0]),
+        )
+    };
+    let pocket_edges = [[20.0, 10.0, 10.0], [10.0, 15.0, 10.0], [10.0, 10.0, 15.0]];
+    case(
+        cs,
+        format!("{f}::pocket_corner_is_the_balls_octant"),
+        move || {
+            go(|| {
+                let b = pocket();
+                let es = edges_at(&b, &pocket_edges)?;
+                let r: f64 = 2.0;
+                let want = 22000.0 + spandrel(r) * (40.0 - 3.0 * r) + r * r * r * (1.0 - PI / 6.0);
+                Ok(blend(
+                    &b,
+                    &[round(&es, r)],
+                    &BlendOptions::default(),
+                    &Want::Volume(want, 1e-9),
+                ))
+            })
+        },
+    );
+    // chamfers of distance d[i] on edges at the given points, the corner as asked
+    fn chamfers(
+        b: &Brep,
+        at: &[[f64; 3]],
+        d: &[f64],
+        corner: ChamferCorner,
+        want: f64,
+    ) -> Result<Out, Out> {
+        let es = edges_at(b, at)?;
+        let asks: Vec<BlendAsk> = es.iter().zip(d).map(|(e, d)| chamfer(&[*e], *d)).collect();
+        let opts = BlendOptions {
+            chamfer_corner: corner,
+            ..BlendOptions::default()
+        };
+        Ok(blend(b, &asks, &opts, &Want::Volume(want, 1e-9)))
+    }
+    let dd = std::f64::consts::FRAC_1_SQRT_2;
+    for (name, corner, want) in [
+        (
+            "cube_corners_are_exact_mitres",
+            ChamferCorner::Mitre,
+            7940.0 + 1.5 * 2.0_f64.sqrt(),
+        ),
+        (
+            "cube_corners_are_exact_facets",
+            ChamferCorner::Facet,
+            7940.0 + 4.0 / 3.0 * 2.0_f64.sqrt(),
+        ),
+    ] {
+        case(cs, format!("{f}::{name}"), move || {
+            go(|| {
+                let b = bx([0.0; 3], [20.0, 20.0, 20.0]);
+                let es: Vec<EdgeId> = b.edges().map(|e| e.id()).collect();
+                let opts = BlendOptions {
+                    chamfer_corner: corner,
+                    ..BlendOptions::default()
+                };
+                Ok(blend(
+                    &b,
+                    &[chamfer(&es, dd)],
+                    &opts,
+                    &Want::Volume(want, 1e-9),
+                ))
+            })
+        });
+    }
+    for (name, corner, want) in [
+        (
+            "unequal_chamfers_at_a_corner_mitre",
+            ChamferCorner::Mitre,
+            24000.0 - 354.75,
+        ),
+        (
+            "unequal_chamfers_at_a_corner_facet",
+            ChamferCorner::Facet,
+            24000.0 - 354.75 - 1.25,
+        ),
+        (
+            "per_edge_linear_chamfers_at_a_corner_are_the_mitre",
+            ChamferCorner::Mitre,
+            24000.0 - 354.75,
+        ),
+    ] {
+        case(cs, format!("{f}::{name}"), move || {
+            go(|| {
+                let b = bx([0.0; 3], [40.0, 30.0, 20.0]);
+                chamfers(&b, &box_edges, &[2.0, 3.0, 4.0], corner, want)
+            })
+        });
+    }
+    for (name, corner, want) in [
+        (
+            "pocket_floor_corner_concave_mitre",
+            ChamferCorner::Mitre,
+            22000.0 + 1447.0 / 12.0,
+        ),
+        (
+            "pocket_floor_corner_concave_facet",
+            ChamferCorner::Facet,
+            22000.0 + 364.0 / 3.0,
+        ),
+    ] {
+        case(cs, format!("{f}::{name}"), move || {
+            go(|| chamfers(&pocket(), &pocket_edges, &[3.0, 2.0, 2.0], corner, want))
+        });
+    }
+    // a mitre point outside the corner: refused (the pin names the size that fits)
+    for (name, corner) in [
+        ("mitre", ChamferCorner::Mitre),
+        ("facet", ChamferCorner::Facet),
+    ] {
+        case(
+            cs,
+            format!("{f}::a_mitre_point_outside_the_corner_is_refused_with_its_fit#{name}"),
+            move || {
+                go(|| {
+                    let b = bx([0.0; 3], [40.0, 30.0, 20.0]);
+                    let es = edges_at(&b, &box_edges)?;
+                    let asks: Vec<BlendAsk> = es
+                        .iter()
+                        .zip([1.0, 1.0, 3.0])
+                        .map(|(e, d)| chamfer(&[*e], d))
+                        .collect();
+                    let opts = BlendOptions {
+                        chamfer_corner: corner,
+                        ..BlendOptions::default()
+                    };
+                    Ok(blend(&b, &asks, &opts, &Want::Refusal))
+                })
+            },
+        );
+    }
+}
+
+/// The chord in an inside corner of `blend_bead_section.rs`: an equal chamfer of 5 along the
+/// corner edge adds the triangle `d^2 sin(alpha) / 2` per unit length.
+fn bead_chords(cs: &mut Vec<Case>) {
+    let f = "blend_bead_section.rs";
+    for (name, alpha) in [
+        (
+            "the_chord_in_a_square_inside_corner_adds_its_triangle",
+            PI / 2.0,
+        ),
+        (
+            "the_chord_in_a_sixty_degree_inside_corner_adds_its_triangle",
+            PI / 3.0,
+        ),
+    ] {
+        case(cs, format!("{f}::{name}"), move || {
+            go(|| {
+                let (arm, reach, length) = (10.0, 40.0, 100.0);
+                let (s, c) = alpha.sin_cos();
+                let u = (c, s);
+                let n = (-s, c);
+                let t = (-arm - arm * n.1) / u.1;
+                let outer = (arm * n.0 + t * u.0, -arm);
+                let pts = [
+                    (0.0, 0.0),
+                    (reach, 0.0),
+                    (reach, -arm),
+                    outer,
+                    (reach * u.0 + arm * n.0, reach * u.1 + arm * n.1),
+                    (reach * u.0, reach * u.1),
+                ];
+                let area: f64 = (0..pts.len())
+                    .map(|i| {
+                        let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
+                        a.0 * b.1 - b.0 * a.1
+                    })
+                    .sum::<f64>()
+                    .abs()
+                    / 2.0;
+                let body = prism(&pts, 0.0, length);
+                let e = edge_at(&body, [0.0, 0.0, length / 2.0])?;
+                let want = area * length + 25.0 * alpha.sin() / 2.0 * length;
+                Ok(blend(
+                    &body,
+                    &[chamfer(&[e], 5.0)],
+                    &BlendOptions::default(),
+                    &Want::Volume(want, 1e-6),
+                ))
+            })
+        });
+    }
+}
+
+/// Rounds one after another, each edge found again by position on what the last built.
+fn sequence(body: &Brep, steps: &[([f64; 3], f64)], want: &Want) -> Out {
+    let mut b = body.clone();
+    for (k, (at, r)) in steps.iter().enumerate() {
+        let e = match edge_at(&b, *at) {
+            Ok(e) => e,
+            Err(o) => return o,
+        };
+        let ask = [round(&[e], *r)];
+        if k + 1 == steps.len() {
+            return blend(&b, &ask, &BlendOptions::default(), want);
+        }
+        match blend_body(&b, &ask, &BlendOptions::default()) {
+            Ok(n) => b = n,
+            Err(Ok(e)) => return landed(&e),
+            Err(Err(o)) => return o,
+        }
+    }
+    Out::Unsupported("no steps".to_owned())
+}
+
+/// The cases of `tangent_rollover.rs` on an L step or a block whose rim is rounded first.
+fn rollover(cs: &mut Vec<Case>) {
+    let f = "tangent_rollover.rs";
+    let length = 10.0;
+    // the concave round r at the wall's foot of the step w wide, after a rim round r1
+    let added = move |a: f64, r1: f64, r: f64| -> f64 {
+        if r <= a {
+            return r * r * (1.0 - PI / 4.0);
+        }
+        let c = ((r + r1).powi(2) - (r - a).powi(2)).sqrt() - r1;
+        let t1 = (c + r1).atan2(r - a);
+        let s0 = t1 - PI;
+        let arc = |cx: f64, cy: f64, rad: f64, from: f64, to: f64| {
+            0.5 * (rad * rad * (to - from) + cx * rad * (to.sin() - from.sin())
+                - cy * rad * (to.cos() - from.cos()))
+        };
+        (arc(a, -r1, r1, PI / 2.0, t1) + arc(r, c, r, s0, -PI)).abs()
+    };
+    let removed = move |a: f64, r1: f64, r: f64| -> f64 {
+        if r <= a {
+            return r * r * (1.0 - PI / 4.0);
+        }
+        let c = ((r1 - r).powi(2) - (r - a).powi(2)).sqrt() - r1;
+        let t = (c + r1).atan2(r - a);
+        let arc = |cx: f64, cy: f64, rad: f64, from: f64, to: f64| {
+            0.5 * (rad * rad * (to - from) + cx * rad * (to.sin() - from.sin())
+                - cy * rad * (to.cos() - from.cos()))
+        };
+        (arc(a, -r1, r1, PI / 2.0, t) + arc(r, c, r, t, PI)).abs()
+    };
+    let step = move |w: f64| {
+        union(
+            &bx([-10.0, -5.0, 0.0], [10.0 + w, 5.0, length]),
+            &bx([-10.0, 0.0, 0.0], [10.0, 10.0, length]),
+        )
+    };
+    let mut rows: Vec<(String, f64, f64, f64, bool)> = Vec::new();
+    for (w, r1, r) in [(3.0, 2.0, 1.0), (3.0, 2.0, 0.5), (3.0, 0.0, 2.0)] {
+        rows.push((
+            format!("controls_build_exactly#{w}_{r1}_{r}"),
+            w,
+            r1,
+            r,
+            false,
+        ));
+    }
+    for (w, r1, r) in [
+        (3.0, 2.0, 1.1),
+        (3.0, 2.0, 1.5),
+        (3.0, 2.0, 2.0),
+        (3.0, 2.0, 3.0),
+        (2.0, 1.0, 2.0),
+    ] {
+        rows.push((
+            format!("full_length_rollover_builds#{w}_{r1}_{r}"),
+            w,
+            r1,
+            r,
+            false,
+        ));
+    }
+    for (name, w, r1, r, _) in rows {
+        case(cs, format!("{f}::{name}"), move || {
+            let mut steps = Vec::new();
+            if r1 > 0.0 {
+                steps.push(([w, 0.0, length / 2.0], r1));
+            }
+            steps.push(([0.0, 0.0, length / 2.0], r));
+            let base = (10.0 + w) * 5.0 * length + 10.0 * 10.0 * length;
+            let want = base - length * r1 * r1 * (1.0 - PI / 4.0) + length * added(w - r1, r1, r);
+            sequence(&step(w), &steps, &Want::Volume(want, 1e-6 / want))
+        });
+    }
+    for (w, r1, r) in [
+        (3.0, 2.0, 1.1),
+        (3.0, 2.0, 1.3),
+        (3.0, 2.0, 1.4),
+        (4.0, 3.0, 1.5),
+        (4.0, 3.0, 1.8),
+        (3.0, 2.0, 0.8),
+    ] {
+        case(
+            cs,
+            format!("{f}::full_length_convex_rollover_builds#{w}_{r1}_{r}"),
+            move || {
+                let b = bx([0.0, -10.0, 0.0], [w, 10.0, length]);
+                let want = w * 10.0 * length
+                    - length * r1 * r1 * (1.0 - PI / 4.0)
+                    - length * removed(w - r1, r1, r);
+                sequence(
+                    &b,
+                    &[([w, 0.0, length / 2.0], r1), ([0.0, 0.0, length / 2.0], r)],
+                    &Want::Volume(want, 3e-3 / want),
+                )
+            },
+        );
+    }
+    for (w, r1, r) in [(3.0, 1.0, 2.5), (3.0, 2.0, 2.4)] {
+        case(
+            cs,
+            format!(
+                "{f}::a_convex_round_larger_than_the_round_beyond_is_not_rolled_over#{w}_{r1}_{r}"
+            ),
+            move || {
+                let b = bx([0.0, -10.0, 0.0], [w, 10.0, length]);
+                sequence(
+                    &b,
+                    &[([w, 0.0, length / 2.0], r1), ([0.0, 0.0, length / 2.0], r)],
+                    &Want::Refusal,
+                )
+            },
+        );
+    }
+}
+
+/// The plate of `blends_turn_round_a_shallow_sharp_corner`: 2 thick, its top outline 50 along
+/// x and then 40 turning `kink` degrees (towards the plate for `convex`), with the two top
+/// edges' midpoints and the plate's volume.
+fn shallow_corner_plate(kink: f64, convex: bool) -> (Brep, [[f64; 3]; 2], f64) {
+    let t = if convex { -kink } else { kink }.to_radians();
+    let (u, n) = ([t.cos(), t.sin()], [t.sin(), -t.cos()]);
+    let p = [
+        (0.0, 0.0),
+        (50.0, 0.0),
+        (50.0 + 40.0 * u[0], 40.0 * u[1]),
+        (50.0 + 40.0 * u[0] + 30.0 * n[0], 40.0 * u[1] + 30.0 * n[1]),
+        (0.0, -30.0),
+    ];
+    let area: f64 = (0..p.len())
+        .map(|i| {
+            let (a, b) = (p[i], p[(i + 1) % p.len()]);
+            a.0 * b.1 - b.0 * a.1
+        })
+        .sum::<f64>()
+        .abs()
+        / 2.0;
+    let edges = [[25.0, 0.0, 2.0], [50.0 + 20.0 * u[0], 20.0 * u[1], 2.0]];
+    (prism(&p, 0.0, 2.0), edges, area * 2.0)
+}
+
+fn shallow(cs: &mut Vec<Case>) {
+    let sets: [(&str, &[f64]); 3] = [
+        (
+            "blends_turn_round_a_shallow_sharp_corner",
+            &[0.5, 1.5, 3.0, 6.0],
+        ),
+        (
+            "blends_turn_round_a_corner_a_ten_thousandth_of_a_degree_off_straight",
+            &[1e-5, 5e-5, 1e-4, 2e-4, 3e-4],
+        ),
+        (
+            "blends_join_at_a_near_straight_corner_only_within_the_vertex_check",
+            &[1e-3, 1.14e-3, 1.15e-3, 1.5e-3, 2e-3, 3e-3, 5e-3, 1e-2],
+        ),
+    ];
+    for (name, kinks) in sets {
+        for &kink in kinks {
+            for convex in [true, false] {
+                for kind in ["round", "chamfer"] {
+                    let id = format!(
+                        "blend.rs::{name}#k{kink}_{}_{kind}",
+                        if convex { "convex" } else { "concave" }
+                    );
+                    case(cs, id, move || {
+                        go(|| {
+                            let (b, at, before) = shallow_corner_plate(kink, convex);
+                            let es = edges_at(&b, &at)?;
+                            let (a, m, ask) = if kind == "round" {
+                                (1.0 - PI / 4.0, 5.0 / 6.0 - PI / 4.0, round(&es, 1.0))
+                            } else {
+                                (0.5, 1.0 / 6.0, chamfer(&es, 1.0))
+                            };
+                            let corner = 2.0 * m * (kink.to_radians() / 2.0).tan();
+                            let off = 90.0 * a + if convex { -corner } else { corner };
+                            Ok(blend(
+                                &b,
+                                &[ask],
+                                &BlendOptions::default(),
+                                &Want::Volume(before - off, 1e-6 * off.max(1.0) / (before - off)),
+                            ))
+                        })
+                    });
+                }
+            }
+        }
+    }
+    // a_rim_round_runs_through_a_near_tangent_corner
+    for r in [1.5, 3.0] {
+        case(
+            cs,
+            format!("blend.rs::a_rim_round_runs_through_a_near_tangent_corner#r{r}"),
+            move || {
+                go(|| {
+                    let t = (-3.8_f64).to_radians();
+                    let p = [
+                        (0.0, 0.0),
+                        (40.0, 0.0),
+                        (40.0 + 40.0 * t.cos(), 40.0 * t.sin()),
+                        (0.0, -30.0),
+                    ];
+                    let side = |i: usize| {
+                        let (a, b) = (p[i], p[(i + 1) % 4]);
+                        (b.0 - a.0, b.1 - a.1)
+                    };
+                    let len = |v: (f64, f64)| (v.0 * v.0 + v.1 * v.1).sqrt();
+                    let perimeter: f64 = (0..4).map(|i| len(side(i))).sum();
+                    let half_turns: f64 = (0..4)
+                        .map(|i| {
+                            let (a, b) = (side((i + 3) % 4), side(i));
+                            let cos = (a.0 * b.0 + a.1 * b.1) / (len(a) * len(b));
+                            (cos.acos() / 2.0).tan()
+                        })
+                        .sum();
+                    let area = 0.5
+                        * (0..4)
+                            .map(|i| {
+                                let (a, b) = (p[i], p[(i + 1) % 4]);
+                                a.0 * b.1 - b.0 * a.1
+                            })
+                            .sum::<f64>()
+                            .abs();
+                    let b = prism(&p, 0.0, 5.0);
+                    let at: Vec<[f64; 3]> = (0..4)
+                        .map(|i| {
+                            let (a, c) = (p[i], p[(i + 1) % 4]);
+                            [(a.0 + c.0) / 2.0, (a.1 + c.1) / 2.0, 5.0]
+                        })
+                        .collect();
+                    let es = edges_at(&b, &at)?;
+                    let off = (1.0 - PI / 4.0) * r * r * perimeter
+                        - 2.0 * (5.0 / 6.0 - PI / 4.0) * r.powi(3) * half_turns;
+                    let before = 5.0 * area;
+                    Ok(blend(
+                        &b,
+                        &[round(&es, r)],
+                        &BlendOptions::default(),
+                        &Want::Volume(before - off, 1e-9 * off / (before - off)),
+                    ))
+                })
+            },
+        );
+    }
+}
+
+/// The face `edge_faces_along` lists first for `dir`, a chamfer's leg measured along it.
+fn first_listed(body: &Brep, e: EdgeId, dir: [f64; 3]) -> Result<scx_brep::FaceId, Out> {
+    edge_faces_along(
+        body,
+        e,
+        Vec3::new(dir[0], dir[1], dir[2]),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .map(|p| p[0].0)
+    .map_err(|w| Out::Refused(format!("edge_faces_along {}", w.name())))
+}
+
+fn tolerances_and_refusals(cs: &mut Vec<Case>) {
+    let f = "blend.rs";
+    let top_front = [15.0, 0.0, 10.0];
+    let id = format!("{f}::a_chamfer_angle_past_the_other_face_is_refused_naming_its_bound");
+    let rows: Vec<Row> = vec![
+        (
+            "cylinder_rim",
+            || cyl([0.0; 3], 10.0, 20.0),
+            [0.0, 10.0, 20.0],
+            1.580_797_063_408_824,
+        ),
+        ("block_at_the_bound", block, top_front, PI / 2.0),
+        ("block_past_the_bound", block, top_front, 0.75 * PI),
+        (
+            "frustum_base",
+            || {
+                scx_make::cone(
+                    &frame(0.0, 0.0, 0.0),
+                    [mm(10.0), mm(5.0)],
+                    mm(5.0),
+                    &Document::default(),
+                )
+                .unwrap()
+                .body
+            },
+            [0.0, 10.0, 0.0],
+            2.5,
+        ),
+    ];
+    for (name, body, at, angle) in rows {
+        case(cs, format!("{id}#{name}"), move || {
+            go(|| {
+                let b = body();
+                let e = edge_at(&b, at)?;
+                let along = first_listed(&b, e, [0.0, 0.0, -1.0])?;
+                let ask = BlendAsk {
+                    edges: vec![e],
+                    size: Size::Chamfer(Chamfer::DistanceAngle {
+                        distance: mm(2.0),
+                        angle,
+                        along,
+                    }),
+                    section: Section::Chord,
+                };
+                Ok(blend(&b, &[ask], &BlendOptions::default(), &Want::Refusal))
+            })
+        });
+    }
+
+    // chamfers_by_sides_take_the_face_facing_a_direction and _the_face_asked: 1 and 3 legs
+    for (name, dir) in [
+        ("up", [0.0, 0.0, 1.0]),
+        ("toward_the_front", [0.0, -1.0, 0.0]),
+    ] {
+        case(
+            cs,
+            format!("{f}::chamfers_by_sides_take_the_face_facing_a_direction#{name}"),
+            move || {
+                go(|| {
+                    let b = block();
+                    let e = edge_at(&b, top_front)?;
+                    let ask = chamfer_facing(&b, e, 1.0, Second::Distance(3.0), dir)?;
+                    Ok(blend(
+                        &b,
+                        &[ask],
+                        &BlendOptions::default(),
+                        &Want::Volume(ABC - 45.0, 1e-9),
+                    ))
+                })
+            },
+        );
+    }
+    case(
+        cs,
+        format!("{f}::chamfers_by_sides_take_the_face_asked#angle_45"),
+        move || {
+            go(|| {
+                let b = block();
+                let e = edge_at(&b, top_front)?;
+                let ask = chamfer_facing(&b, e, 2.0, Second::Angle(PI / 4.0), [0.0, 0.0, 1.0])?;
+                Ok(blend(
+                    &b,
+                    &[ask],
+                    &BlendOptions::default(),
+                    &Want::Volume(ABC - 60.0, 1e-9),
+                ))
+            })
+        },
+    );
+
+    // a wall 2 thick, both top edges rounded or chamfered 1.5: refused naming the fit
+    let wall = || bx([0.0; 3], [30.0, 2.0, 10.0]);
+    let wall_edges = [[15.0, 0.0, 10.0], [15.0, 2.0, 10.0]];
+    case(
+        cs,
+        format!("{f}::a_round_larger_than_its_faces_is_refused_with_the_size_that_fits"),
+        move || {
+            go(|| {
+                let b = wall();
+                let es = edges_at(&b, &wall_edges)?;
+                Ok(blend(
+                    &b,
+                    &[round(&es, 1.5)],
+                    &BlendOptions::default(),
+                    &Want::Refusal,
+                ))
+            })
+        },
+    );
+    let id = format!("{f}::a_chamfer_too_large_is_refused_with_the_distance_that_builds");
+    case(cs, format!("{id}#asked"), move || {
+        go(|| {
+            let b = wall();
+            let es = edges_at(&b, &wall_edges)?;
+            Ok(blend(
+                &b,
+                &[chamfer(&es, 1.5)],
+                &BlendOptions::default(),
+                &Want::Refusal,
+            ))
+        })
+    });
+    case(cs, format!("{id}#fit"), move || {
+        go(|| {
+            let b = wall();
+            let es = edges_at(&b, &wall_edges)?;
+            Ok(blend(
+                &b,
+                &[chamfer(&es, 1.0 - 1e-6)],
+                &BlendOptions::default(),
+                &Want::Volume(600.0 - 30.0 * (1.0 - 1e-6) * (1.0 - 1e-6), 1e-9),
+            ))
+        })
+    });
+
+    // a_round_too_small_to_change_the_part_is_refused: a crease of atan(0.0875)
+    let crease = || {
+        prism(
+            &[
+                (0.0, 0.0),
+                (10.0, 0.0),
+                (20.0, 0.875),
+                (20.0, 10.0),
+                (0.0, 10.0),
+            ],
+            0.0,
+            5.0,
+        )
+    };
+    let id = format!("{f}::a_round_too_small_to_change_the_part_is_refused");
+    case(cs, format!("{id}#1e-4"), move || {
+        go(|| {
+            let b = crease();
+            let e = edge_at(&b, [10.0, 0.0, 2.5])?;
+            Ok(blend(
+                &b,
+                &[round(&[e], 1e-4)],
+                &BlendOptions::default(),
+                &Want::Refusal,
+            ))
+        })
+    });
+    case(cs, format!("{id}#0.5"), move || {
+        go(|| {
+            let b = crease();
+            let e = edge_at(&b, [10.0, 0.0, 2.5])?;
+            let theta = 0.0875_f64.atan();
+            let area: f64 = 200.0 - 0.5 * 10.0 * 0.875;
+            let want = 5.0 * (area - 0.25 * ((theta / 2.0).tan() - theta / 2.0));
+            Ok(blend(
+                &b,
+                &[round(&[e], 0.5)],
+                &BlendOptions::default(),
+                &Want::Volume(want, 1e-7),
+            ))
+        })
+    });
+}
+
+/// A post on a plate, with the aperture cut that starts at the shared end of the foot edges.
+fn post_foot(cutout: bool) -> Brep {
+    let plate = bx([0.0; 3], [50.0, 50.0, 4.0]);
+    let post = bx([0.0, 0.0, 4.0], [10.0, 10.0, 30.0]);
+    let joined = union(&plate, &post);
+    if cutout {
+        minus(&joined, &bx([10.0, 10.0, -1.0], [5.0, 5.0, 6.0]))
+    } else {
+        joined
+    }
+}
+
+fn post_feet(cs: &mut Vec<Case>) {
+    let f = "blend.rs";
+    let feet = [[10.0, 5.0, 4.0], [5.0, 10.0, 4.0]];
+    let id = format!("{f}::post_foot_blends_stop_at_a_through_cut_corner");
+    for kind in ["chamfer", "round"] {
+        for reverse in [false, true] {
+            case(
+                cs,
+                format!("{id}#{kind}_rev{}", u8::from(reverse)),
+                move || {
+                    go(|| {
+                        let b = post_foot(true);
+                        let mut es = edges_at(&b, &feet)?;
+                        if reverse {
+                            es.reverse();
+                        }
+                        let (ask, section) = if kind == "chamfer" {
+                            (chamfer(&es, 5.0), 12.5)
+                        } else {
+                            (round(&es, 2.0), spandrel(2.0))
+                        };
+                        let want = 50.0 * 50.0 * 4.0 + 3000.0 - 100.0 + 20.0 * section;
+                        Ok(blend(
+                            &b,
+                            &[ask],
+                            &BlendOptions::default(),
+                            &Want::Volume(want, 1e-9),
+                        ))
+                    })
+                },
+            );
+        }
+    }
+    let id = format!("{f}::post_foot_blends_leave_the_body_intact_when_the_opening_is_too_short");
+    for kind in ["chamfer", "round"] {
+        case(cs, format!("{id}#{kind}_asked_6"), move || {
+            go(|| {
+                let b = post_foot(true);
+                let es = edges_at(&b, &feet)?;
+                let ask = if kind == "chamfer" {
+                    chamfer(&es, 6.0)
+                } else {
+                    round(&es, 6.0)
+                };
+                Ok(blend(&b, &[ask], &BlendOptions::default(), &Want::Refusal))
+            })
+        });
+        case(cs, format!("{id}#{kind}_fit_5"), move || {
+            go(|| {
+                let b = post_foot(true);
+                let es = edges_at(&b, &feet)?;
+                let (ask, section) = if kind == "chamfer" {
+                    (chamfer(&es, 5.0), 12.5)
+                } else {
+                    (round(&es, 5.0), 25.0 * (1.0 - PI / 4.0))
+                };
+                Ok(blend(
+                    &b,
+                    &[ask],
+                    &BlendOptions::default(),
+                    &Want::Volume(12_900.0 + 20.0 * section, 1e-9),
+                ))
+            })
+        });
+    }
+}
+
+/// The volume of the tetrahedron `v` with every edge rounded `r` and a ball at every corner:
+/// Steiner's formula on the inner tetrahedron, `V k^3 + S k^2 r + M k r^2 + 4 pi r^3 / 3`.
+fn tetrahedron_rounded_all_over(v: &[Vec3; 4], r: f64) -> f64 {
+    let centre = (v[0] + v[1] + v[2] + v[3]) * 0.25;
+    let volume = (v[1] - v[0]).cross(v[2] - v[0]).dot(v[3] - v[0]).abs() / 6.0;
+    let faces = [[0, 1, 2], [0, 1, 3], [1, 2, 3], [2, 0, 3]];
+    let mut normals = Vec::new();
+    let mut area = 0.0;
+    for f in faces {
+        let n = (v[f[1]] - v[f[0]]).cross(v[f[2]] - v[f[0]]);
+        area += 0.5 * n.length();
+        let n = n * (1.0 / n.length());
+        normals.push(if n.dot(v[f[0]] - centre) < 0.0 { -n } else { n });
+    }
+    let mut mean = 0.0;
+    for i in 0..4 {
+        for j in i + 1..4 {
+            let shared: Vec<usize> = faces[i]
+                .iter()
+                .copied()
+                .filter(|a| faces[j].contains(a))
+                .collect();
+            let turn = normals[i].dot(normals[j]).clamp(-1.0, 1.0).acos();
+            mean += 0.5 * (v[shared[0]] - v[shared[1]]).length() * turn;
+        }
+    }
+    let rho = 3.0 * volume / area;
+    let k = (rho - r) / rho;
+    volume * k.powi(3) + area * k * k * r + mean * k * r * r + 4.0 * PI * r.powi(3) / 3.0
+}
+
+fn solids(cs: &mut Vec<Case>) {
+    let f = "blend.rs";
+    let id = format!("{f}::every_edge_of_a_tetrahedron_rounds_to_its_closed_form");
+    for (hname, regular) in [("h16.33", false), ("regular", true)] {
+        for r in [0.1, 2.0] {
+            case(cs, format!("{id}#{hname}_r{r}"), move || {
+                go(|| {
+                    let base: [[f64; 2]; 3] = [-30.0_f64, 90.0, 210.0].map(|a| {
+                        let a = a.to_radians();
+                        [16.3 * a.cos(), 16.3 * a.sin()]
+                    });
+                    let height = if regular {
+                        16.3 * 2.0_f64.sqrt()
+                    } else {
+                        16.33
+                    };
+                    let v = [
+                        Vec3::new(base[0][0], base[0][1], 0.0),
+                        Vec3::new(base[1][0], base[1][1], 0.0),
+                        Vec3::new(base[2][0], base[2][1], 0.0),
+                        Vec3::new(0.0, 0.0, height),
+                    ];
+                    let corners: Vec<Point3> =
+                        v.iter().map(|p| Point3::new(p.x, p.y, p.z)).collect();
+                    let rings: [[usize; 3]; 4] = [[0, 2, 1], [0, 1, 3], [1, 2, 3], [2, 0, 3]];
+                    let b = scx_make::polyhedron(&corners, &rings, &Document::default())
+                        .map_err(|e| {
+                            Out::Unsupported(format!("polyhedron {e:?}").replace(' ', "_"))
+                        })?
+                        .body;
+                    let mut picks = Vec::new();
+                    for (i, j) in [(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)] {
+                        let m = (v[i] + v[j]) * 0.5;
+                        picks.push([m.x, m.y, m.z]);
+                    }
+                    let es = edges_at(&b, &picks)?;
+                    let want = tetrahedron_rounded_all_over(&v, r);
+                    Ok(blend(
+                        &b,
+                        &[round(&es, r)],
+                        &BlendOptions::default(),
+                        &Want::Volume(want, 1e-9),
+                    ))
+                })
+            });
+        }
+    }
+
+    // rounds_turn_round_a_boss_edge_mitred_or_swept (the mitred turn), and the chamfer's
+    let id = format!("{f}::rounds_turn_round_a_boss_edge_mitred_or_swept");
+    let (a, m) = (1.0 - PI / 4.0, 5.0 / 6.0 - PI / 4.0);
+    let boss = || {
+        union(
+            &bx([0.0; 3], [40.0, 30.0, 10.0]),
+            &bx([15.0, 10.0, 10.0], [10.0, 10.0, 5.0]),
+        )
+    };
+    let pocket = || {
+        minus(
+            &bx([0.0; 3], [40.0, 30.0, 10.0]),
+            &bx([10.0, 10.0, 5.0], [20.0, 10.0, 6.0]),
+        )
+    };
+    let base_loop = [
+        [20.0, 10.0, 10.0],
+        [25.0, 15.0, 10.0],
+        [20.0, 20.0, 10.0],
+        [15.0, 15.0, 10.0],
+    ];
+    let floor_loop = [
+        [20.0, 10.0, 5.0],
+        [30.0, 15.0, 5.0],
+        [20.0, 20.0, 5.0],
+        [10.0, 15.0, 5.0],
+    ];
+    case(cs, format!("{id}#boss_mitre"), move || {
+        go(|| {
+            let b = boss();
+            let es = edges_at(&b, &base_loop)?;
+            Ok(blend(
+                &b,
+                &[round(&es, 1.0)],
+                &BlendOptions::default(),
+                &Want::Volume(12500.0 + 40.0 * a + 8.0 * m, 1e-9),
+            ))
+        })
+    });
+    case(cs, format!("{id}#pocket_mitre"), move || {
+        go(|| {
+            let b = pocket();
+            let es = edges_at(&b, &floor_loop)?;
+            Ok(blend(
+                &b,
+                &[round(&es, 1.0)],
+                &BlendOptions::default(),
+                &Want::Volume(11000.0 + 60.0 * a - 8.0 * m, 1e-9),
+            ))
+        })
+    });
+    case(
+        cs,
+        format!("{f}::auto_turns_are_swept_where_built_and_mitred_where_not#boss_chamfer"),
+        move || {
+            go(|| {
+                let b = boss();
+                let es = edges_at(&b, &base_loop)?;
+                Ok(blend(
+                    &b,
+                    &[chamfer(&es, 1.0)],
+                    &BlendOptions::default(),
+                    &Want::Volume(12500.0 + 40.0 * 0.5 + 8.0 / 6.0, 1e-9),
+                ))
+            })
+        },
+    );
+    // the swept turn: scx has no turn option, its corner is the mitre (BL15)
+    case(
+        cs,
+        format!("{f}::auto_turns_are_swept_where_built_and_mitred_where_not#boss_swept"),
+        || Out::Unsupported("BL15:_turn_option_missing_the_corner_is_the_mitre".to_owned()),
+    );
+}
+
+/// One step of a sequence of blends on one body, each edge found again by position.
+enum Step {
+    Round(Vec<[f64; 3]>, f64),
+    /// A linear radius law from `r0` at the end nearest `start` to `r1`.
+    Variable([f64; 3], [f64; 3], f64, f64),
+}
+
+fn steps(body: &Brep, list: &[Step], want: &Want) -> Out {
+    let mut b = body.clone();
+    for (k, st) in list.iter().enumerate() {
+        let ask = match st {
+            Step::Round(at, r) => match edges_at(&b, at) {
+                Ok(es) => round(&es, *r),
+                Err(o) => return o,
+            },
+            Step::Variable(at, start, r0, r1) => {
+                let e = match edge_at(&b, *at) {
+                    Ok(e) => e,
+                    Err(o) => return o,
+                };
+                let Some(ends) = b.edge(e).map(|x| x.ends()) else {
+                    return Out::Unsupported("no_edge".to_owned());
+                };
+                let s = Point3::new(start[0], start[1], start[2]);
+                let dist = |v: VertexId| {
+                    b.vertex(v)
+                        .map_or(f64::INFINITY, |x| (x.point() - s).length())
+                };
+                let from = if dist(ends[0]) <= dist(ends[1]) {
+                    ends[0]
+                } else {
+                    ends[1]
+                };
+                let size = match law(&[*r0, *r1], from) {
+                    Ok(z) => z,
+                    Err(o) => return o,
+                };
+                BlendAsk {
+                    edges: vec![e],
+                    size,
+                    section: Section::Circle,
+                }
+            }
+        };
+        if k + 1 == list.len() {
+            return blend(&b, &[ask], &BlendOptions::default(), want);
+        }
+        match blend_body(&b, &[ask], &BlendOptions::default()) {
+            Ok(n) => b = n,
+            Err(Ok(e)) => return landed(&e),
+            Err(Err(o)) => return o,
+        }
+    }
+    Out::Unsupported("no_steps".to_owned())
+}
+
+/// Files whose bodies are a box, a plate or a stepped block with rounds one after another.
+fn ladders(cs: &mut Vec<Case>) {
+    // issue_2656_blend_regressions.rs: SolidCraft's closed forms for rounds that run on
+    let f = "issue_2656_blend_regressions.rs";
+    case(
+        cs,
+        format!("{f}::ladder_012_variable_round_runs_on_into_the_upright_round"),
+        || {
+            steps(
+                &bx([0.0; 3], [60.0, 40.0, 20.0]),
+                &[
+                    Step::Round(vec![[60.0, 40.0, 10.0]], 5.0),
+                    Step::Variable([27.5, 40.0, 20.0], [0.0, 40.0, 20.0], 1.0, 5.0),
+                ],
+                &Want::Volume(47_755.125_926, 1e-8),
+            )
+        },
+    );
+    case(
+        cs,
+        format!("{f}::ladder_021_round_runs_on_into_the_earlier_round"),
+        || {
+            steps(
+                &bx([0.0; 3], [60.0, 40.0, 20.0]),
+                &[
+                    Step::Round(vec![[30.0, 40.0, 20.0]], 5.0),
+                    Step::Round(vec![[60.0, 20.0, 20.0]], 3.0),
+                    Step::Round(
+                        vec![
+                            [60.0, 40.0, 7.5],
+                            [60.0, 39.791_287_847_477_925, 16.0],
+                            [
+                                58.931_891_825_700_944,
+                                37.559_849_485_548_405,
+                                19.294_016_994_391_79,
+                            ],
+                        ],
+                        2.0,
+                    ),
+                ],
+                &Want::Volume(47_589.771_046, 1e-8),
+            )
+        },
+    );
+    case(
+        cs,
+        format!("{f}::rig_1207_round_runs_on_past_the_end_arc"),
+        || {
+            steps(
+                &bx([0.0; 3], [20.0, 20.0, 20.0]),
+                &[
+                    Step::Round(vec![[10.0, 20.0, 20.0]], 3.0),
+                    Step::Round(vec![[0.0, 8.5, 20.0]], 1.0),
+                ],
+                &Want::Volume(7_957.505_202, 1e-8),
+            )
+        },
+    );
+    for r in [2.0, 3.0] {
+        case(
+            cs,
+            format!("{f}::upright_runs_on_into_the_earlier_round#r{r}"),
+            move || {
+                let want = 36000.0 - (1.0 - PI / 4.0) * (4.0 * 60.0 + r * r * 15.0);
+                steps(
+                    &bx([0.0; 3], [60.0, 40.0, 15.0]),
+                    &[
+                        Step::Round(vec![[30.0, 0.0, 15.0]], 2.0),
+                        Step::Round(vec![[60.0, 0.0, 7.0]], r),
+                    ],
+                    &Want::Volume(want, 2.0 / want),
+                )
+            },
+        );
+    }
+
+    // round_end_past_side_edge.rs: a stepped block (the pin's x, z as x, y here)
+    let f = "round_end_past_side_edge.rs";
+    let profile = [
+        (0.0, 0.0),
+        (40.0, 0.0),
+        (40.0, 10.0),
+        (20.0, 10.0),
+        (20.0, 12.0),
+        (0.0, 12.0),
+    ];
+    let sheared = [
+        (12.0, 0.0),
+        (52.0, 0.0),
+        (42.0, 10.0),
+        (22.0, 10.0),
+        (20.0, 12.0),
+        (0.0, 12.0),
+    ];
+    for r in [1.5, 2.5, 3.0, 4.0, 6.0] {
+        case(
+            cs,
+            format!("{f}::a_round_past_its_side_edge_end_is_cut_by_the_end_face#r{r}"),
+            move || {
+                go(|| {
+                    let b = prism(&profile, 0.0, 20.0);
+                    let e = edge_at(&b, [10.0, 12.0, 0.0])?;
+                    let want = 8800.0 - spandrel(r) * 20.0;
+                    Ok(blend(
+                        &b,
+                        &[round(&[e], r)],
+                        &BlendOptions::default(),
+                        &Want::Volume(want, 1e-6 * 8800.0 / want),
+                    ))
+                })
+            },
+        );
+    }
+    for r in [1.5, 3.0] {
+        case(
+            cs,
+            format!("{f}::a_round_past_an_oblique_end_face_is_cut_by_its_plane#r{r}"),
+            move || {
+                go(|| {
+                    let b = prism(&sheared, 0.0, 20.0);
+                    let e = edge_at(&b, [10.0, 12.0, 0.0])?;
+                    let block = (40.0 * 10.0 + 20.0 * 2.0) * 20.0;
+                    let want = block - spandrel(r) * 20.0;
+                    Ok(blend(
+                        &b,
+                        &[round(&[e], r)],
+                        &BlendOptions::default(),
+                        &Want::Volume(want, 1e-6 * block / want),
+                    ))
+                })
+            },
+        );
+    }
+
+    // round_past_its_wall_on_the_continued_wall.rs
+    let f = "round_past_its_wall_on_the_continued_wall.rs";
+    let quarter = |u: f64, r: f64| (u * (r * r - u * u).sqrt() + r * r * (u / r).asin()) / 2.0;
+    for r in [20.0, 50.0, 90.0] {
+        case(
+            cs,
+            format!("{f}::the_plate_round_is_on_the_continued_wall#r{r}"),
+            move || {
+                go(|| {
+                    let t = 10.0;
+                    let b = bx([0.0; 3], [100.0, 100.0, t]);
+                    let e = edge_at(&b, [0.0, 50.0, t])?;
+                    let xm = r - (r * r - (r - t) * (r - t)).sqrt();
+                    let lost = t * xm + r * (r - xm) - quarter(r - xm, r);
+                    let want = 100.0 * t * 100.0 - 100.0 * lost;
+                    Ok(blend(
+                        &b,
+                        &[round(&[e], r)],
+                        &BlendOptions::default(),
+                        &Want::Volume(want, 1e-9),
+                    ))
+                })
+            },
+        );
+    }
+    case(
+        cs,
+        format!("{f}::the_disc_round_is_on_the_continued_wall"),
+        || {
+            go(|| {
+                let (big, t, r) = (13.0_f64, 2.0_f64, 2.5_f64);
+                let s = 3.125 * PI / 2.0 - (0.5 * 6.0_f64.sqrt() / 2.0 + 3.125 * 0.2_f64.asin());
+                let removed = PI * (58.75 * 2.0 - 21.0 * s - (12.5 - (15.625 - 0.125) / 3.0));
+                let want = 338.0 * PI - removed;
+                let b = cyl([0.0; 3], big, t);
+                let e = edge_at(&b, [0.0, big, t])?;
+                Ok(blend(
+                    &b,
+                    &[round(&[e], r)],
+                    &BlendOptions::default(),
+                    &Want::Volume(want, 1e-9),
+                ))
+            })
+        },
+    );
+    case(
+        cs,
+        format!("{f}::a_round_taking_a_whole_end_face_is_a_hemisphere"),
+        || {
+            go(|| {
+                let b = cyl([0.0; 3], 10.0, 30.0);
+                let e = edge_at(&b, [0.0, 10.0, 30.0])?;
+                let want = PI * 100.0 * 20.0 + 2.0 / 3.0 * PI * 1000.0;
+                Ok(blend(
+                    &b,
+                    &[round(&[e], 10.0)],
+                    &BlendOptions::default(),
+                    &Want::Volume(want, 1e-9),
+                ))
+            })
+        },
+    );
+}
+
+/// The cases of `blend_chamfer_corner.rs` (the ops tests of the chamfer corner) on the box's
+/// corner `(40, 30, 20)`.
+fn chamfer_corner(cs: &mut Vec<Case>) {
+    use scx_blend::ChamferCorner;
+    let f = "blend_chamfer_corner.rs";
+    let corner_edges = [[20.0, 30.0, 20.0], [40.0, 15.0, 20.0], [40.0, 30.0, 10.0]];
+    let d: f64 = 2.0;
+    let mitre = 45.0 * d * d - 3.0 * d * d * d / 4.0;
+    let facet = mitre + d * d * d / 12.0;
+    for (name, corner, removed) in [
+        (
+            "a_box_corner_s_three_chamfers_mitre_or_take_the_facet#default",
+            ChamferCorner::default(),
+            mitre,
+        ),
+        (
+            "a_box_corner_s_three_chamfers_mitre_or_take_the_facet#mitre",
+            ChamferCorner::Mitre,
+            mitre,
+        ),
+        (
+            "a_box_corner_s_three_chamfers_mitre_or_take_the_facet#facet",
+            ChamferCorner::Facet,
+            facet,
+        ),
+    ] {
+        case(cs, format!("{f}::{name}"), move || {
+            go(|| {
+                let b = bx([0.0; 3], [40.0, 30.0, 20.0]);
+                let es = edges_at(&b, &corner_edges)?;
+                let opts = BlendOptions {
+                    chamfer_corner: corner,
+                    ..BlendOptions::default()
+                };
+                Ok(blend(
+                    &b,
+                    &[chamfer(&es, d)],
+                    &opts,
+                    &Want::Volume(24000.0 - removed, 1e-9),
+                ))
+            })
+        });
+    }
+    for (name, corner, removed) in [
+        ("mitre", ChamferCorner::Mitre, 354.75),
+        ("facet", ChamferCorner::Facet, 356.0),
+    ] {
+        case(
+            cs,
+            format!("{f}::a_box_corner_s_unequal_chamfers_mitre_or_take_the_facet#{name}"),
+            move || {
+                go(|| {
+                    let b = bx([0.0; 3], [40.0, 30.0, 20.0]);
+                    let es = edges_at(&b, &corner_edges)?;
+                    let asks: Vec<BlendAsk> = es
+                        .iter()
+                        .zip([2.0, 3.0, 4.0])
+                        .map(|(e, d)| chamfer(&[*e], d))
+                        .collect();
+                    let opts = BlendOptions {
+                        chamfer_corner: corner,
+                        ..BlendOptions::default()
+                    };
+                    Ok(blend(
+                        &b,
+                        &asks,
+                        &opts,
+                        &Want::Volume(24000.0 - removed, 1e-9),
+                    ))
+                })
+            },
+        );
+    }
+    case(
+        cs,
+        format!("{f}::a_box_corner_s_two_distance_chamfers_mitre"),
+        move || {
+            go(|| {
+                let b = bx([0.0; 3], [40.0, 30.0, 20.0]);
+                let es = edges_at(&b, &corner_edges)?;
+                let mut asks = Vec::new();
+                for e in es {
+                    asks.push(chamfer_facing(
+                        &b,
+                        e,
+                        2.0,
+                        Second::Distance(3.0),
+                        [0.0, 0.0, 1.0],
+                    )?);
+                }
+                Ok(blend(
+                    &b,
+                    &asks,
+                    &BlendOptions::default(),
+                    &Want::Volume(24000.0 - 258.8, 1e-9),
+                ))
+            })
+        },
+    );
+    for (name, corner) in [
+        ("mitre", ChamferCorner::Mitre),
+        ("facet", ChamferCorner::Facet),
+    ] {
+        case(
+            cs,
+            format!(
+                "{f}::a_chamfer_as_wide_as_the_other_two_together_is_refused_with_its_fit#{name}"
+            ),
+            move || {
+                go(|| {
+                    let b = bx([0.0; 3], [40.0, 30.0, 20.0]);
+                    let es = edges_at(&b, &corner_edges)?;
+                    let asks: Vec<BlendAsk> = es
+                        .iter()
+                        .zip([1.0, 2.0, 3.0])
+                        .map(|(e, d)| chamfer(&[*e], d))
+                        .collect();
+                    let opts = BlendOptions {
+                        chamfer_corner: corner,
+                        ..BlendOptions::default()
+                    };
+                    Ok(blend(&b, &asks, &opts, &Want::Refusal))
+                })
+            },
+        );
+    }
+}
+
+/// `issue_2845_stepped_wall.rs` and `round_runs_out_past_its_side_edge.rs`.
+fn walls(cs: &mut Vec<Case>) {
+    let f = "issue_2845_stepped_wall.rs";
+    let stepped = || {
+        union(
+            &bx([16.0, -20.0, -40.0], [4.0, 40.0, 42.0]),
+            &bx([16.0, -20.0, -50.0], [7.0, 40.0, 10.0]),
+        )
+    };
+    let (wall, ledge) = ([20.0, 20.0, -19.0], [23.0, 20.0, -45.0]);
+    for r in [2.5, 3.0] {
+        case(
+            cs,
+            format!("{f}::both_rounds_that_fit_build_their_closed_form#r{r}"),
+            move || {
+                go(|| {
+                    let b = stepped();
+                    let es = edges_at(&b, &[wall, ledge])?;
+                    let want = 9520.0 - spandrel(r) * 52.0;
+                    Ok(blend(
+                        &b,
+                        &[round(&es, r)],
+                        &BlendOptions::default(),
+                        &Want::Volume(want, 1e-9),
+                    ))
+                })
+            },
+        );
+    }
+    for r in [4.5, 5.0, 6.0] {
+        case(
+            cs,
+            format!("{f}::the_wall_alone_past_its_width_is_trimmed_at_its_crease#r{r}"),
+            move || {
+                go(|| {
+                    let b = stepped();
+                    let e = edge_at(&b, wall)?;
+                    let under = |u: f64| {
+                        u / 2.0 * (r * r - u * u).max(0.0).sqrt() + r * r / 2.0 * (u / r).asin()
+                    };
+                    let want = 9520.0 - 42.0 * (4.0 * r - (under(r) - under(r - 4.0)));
+                    Ok(blend(
+                        &b,
+                        &[round(&[e], r)],
+                        &BlendOptions::default(),
+                        &Want::Volume(want, 1e-9),
+                    ))
+                })
+            },
+        );
+    }
+
+    // round_runs_out_past_its_side_edge.rs: the upright runs on until it leaves the material
+    let f = "round_runs_out_past_its_side_edge.rs";
+    for r in [2.0, 1.0, 0.7, 0.65, 0.6, 0.55, 0.5, 0.48, 0.45, 0.42] {
+        case(
+            cs,
+            format!("{f}::the_upright_round_runs_on_until_it_leaves_the_material#r{r}"),
+            move || {
+                go(|| {
+                    let b0 = bx([0.0; 3], [60.0, 40.0, 20.0]);
+                    let mut b = b0;
+                    for (at, rr) in [([30.0, 40.0, 20.0], 5.0), ([60.0, 20.0, 20.0], 3.0)] {
+                        let e = edge_at(&b, at)?;
+                        b = match blend_body(&b, &[round(&[e], rr)], &BlendOptions::default()) {
+                            Ok(n) => n,
+                            Err(Ok(e)) => return Ok(landed(&e)),
+                            Err(Err(o)) => return Err(o),
+                        };
+                    }
+                    let v0 = scx_volume(&b)
+                        .map_err(|e| Out::Differs(format!("volume? {e}").replace(' ', "_")))?;
+                    let layer = |z: f64| {
+                        let s = |h: f64, c: f64| (h * h - c * c).max(0.0).sqrt();
+                        let x = if z <= 17.0 {
+                            60.0
+                        } else {
+                            57.0 + s(3.0, z - 17.0)
+                        };
+                        let y = if z <= 15.0 {
+                            40.0
+                        } else {
+                            35.0 + s(5.0, z - 15.0)
+                        };
+                        let (a, bb) = (x - (60.0 - r), y - (40.0 - r));
+                        if a <= 0.0 || bb <= 0.0 || a * a + bb * bb <= r * r {
+                            return 0.0;
+                        }
+                        let under = |t: f64| 0.5 * (t * s(r, t) + r * r * (t / r).min(1.0).asin());
+                        let x0 = s(r, bb);
+                        a * bb - (bb * x0.min(a) + (under(a) - under(x0)).max(0.0))
+                    };
+                    let n = 20_000;
+                    let mut sum = 15.0 * layer(7.5);
+                    for (lo, hi) in [(15.0, 17.0), (17.0, 20.0)] {
+                        let h = (hi - lo) / f64::from(n);
+                        let mut t = layer(lo) + layer(hi);
+                        for i in 1..n {
+                            t += f64::from(if i % 2 == 1 { 4 } else { 2 })
+                                * layer(lo + f64::from(i) * h);
+                        }
+                        sum += t * h / 3.0;
+                    }
+                    let e = edge_at(&b, [60.0, 40.0, 8.0])?;
+                    Ok(blend(
+                        &b,
+                        &[round(&[e], r)],
+                        &BlendOptions::default(),
+                        &Want::Volume(v0 - sum, 1e-8),
+                    ))
+                })
+            },
+        );
+    }
+}
+
+/// `blend_hollow.rs`: rounds that would open into the hollow behind a thin wall.
+fn hollow(cs: &mut Vec<Case>) {
+    let f = "blend_hollow.rs";
+    let quarter = 1.0 - PI / 4.0;
+    let thin = || {
+        minus(
+            &bx([-52.0, -32.0, 0.0], [104.0, 64.0, 42.0]),
+            &bx([-50.0, -30.0, -1.0], [100.0, 60.0, 41.0]),
+        )
+    };
+    let stepped = || {
+        let part = minus(
+            &bx([-52.0, -32.0, 0.0], [104.0, 64.0, 42.0]),
+            &bx([-50.0, -30.0, -1.0], [98.6, 60.0, 41.0]),
+        );
+        minus(&part, &bx([48.6, -30.0, -1.0], [1.4, 60.5, 41.0]))
+    };
+    let blind = move || minus(&stepped(), &cyl([0.0, 20.0, 39.0], 1.0, 1.5));
+    let u_shell = || {
+        let b = minus(
+            &bx([0.0; 3], [60.0, 20.0, 50.0]),
+            &bx([3.0, -1.0, -1.0], [54.0, 22.0, 48.0]),
+        );
+        let es = edges_at(&b, &[[3.0, 10.0, 47.0], [57.0, 10.0, 47.0]])?;
+        blend_body(&b, &[round(&es, 15.0)], &BlendOptions::default()).map_err(|e| match e {
+            Ok(e) => landed(&e),
+            Err(o) => o,
+        })
+    };
+    let top = [0.0, 32.0, 42.0];
+    let inside = [0.0, 30.0, 40.0];
+    let id = format!("{f}::a_round_through_a_thin_wall_is_refused_as_breaking_through");
+    case(cs, format!("{id}#r7"), move || {
+        go(|| {
+            let b = thin();
+            let e = edge_at(&b, top)?;
+            Ok(blend(
+                &b,
+                &[round(&[e], 7.0)],
+                &BlendOptions::default(),
+                &Want::Refusal,
+            ))
+        })
+    });
+    for r in [5.0, 6.8] {
+        case(cs, format!("{id}#r{r}"), move || {
+            go(|| {
+                let b = thin();
+                let e = edge_at(&b, top)?;
+                Ok(blend(
+                    &b,
+                    &[round(&[e], r)],
+                    &BlendOptions::default(),
+                    &Want::Volume(39552.0 - quarter * r * r * 104.0, 1e-7),
+                ))
+            })
+        });
+    }
+    case(cs, format!("{id}#top_and_inside_r5"), move || {
+        go(|| {
+            let b = thin();
+            let es = edges_at(&b, &[top, inside])?;
+            Ok(blend(
+                &b,
+                &[round(&es, 5.0)],
+                &BlendOptions::default(),
+                &Want::Volume(39552.0 - quarter * 25.0 * 4.0, 1e-7),
+            ))
+        })
+    });
+    let id = format!("{f}::a_round_past_an_inside_round_is_refused_as_breaking_through");
+    let outer = [[0.0, 10.0, 50.0], [60.0, 10.0, 50.0]];
+    case(cs, format!("{id}#r30"), move || {
+        go(|| {
+            let b = u_shell()?;
+            let es = edges_at(&b, &outer)?;
+            Ok(blend(
+                &b,
+                &[round(&es, 30.0)],
+                &BlendOptions::default(),
+                &Want::Refusal,
+            ))
+        })
+    });
+    for r in [18.0, 25.0] {
+        case(cs, format!("{id}#r{r}"), move || {
+            go(|| {
+                let b = u_shell()?;
+                let es = edges_at(&b, &outer)?;
+                let base = 60.0 * 20.0 * 50.0 - 54.0 * 20.0 * 47.0 + 2.0 * quarter * 225.0 * 20.0;
+                Ok(blend(
+                    &b,
+                    &[round(&es, r)],
+                    &BlendOptions::default(),
+                    &Want::Volume(base - 2.0 * quarter * r * r * 20.0, 1e-7),
+                ))
+            })
+        });
+    }
+    let id = format!("{f}::an_inside_round_holds_the_wall_an_outer_round_runs_over");
+    for (name, sizes, want) in [
+        ("r7_r7", [7.0, 7.0], 39_509.938_040_025_9),
+        ("r13.8_r7", [13.8, 7.0], 36_353.196_528_043),
+    ] {
+        case(cs, format!("{id}#{name}"), move || {
+            go(|| {
+                let b = thin();
+                let t = edge_at(&b, top)?;
+                let i = edge_at(&b, inside)?;
+                Ok(blend(
+                    &b,
+                    &[round(&[t], sizes[0]), round(&[i], sizes[1])],
+                    &BlendOptions::default(),
+                    &Want::Volume(want, 1e-7),
+                ))
+            })
+        });
+    }
+    case(
+        cs,
+        format!("{f}::a_concave_round_too_small_to_fill_is_no_fill#r8_r1"),
+        move || {
+            go(|| {
+                let b = thin();
+                let t = edge_at(&b, top)?;
+                let i = edge_at(&b, inside)?;
+                Ok(blend(
+                    &b,
+                    &[round(&[t], 8.0), round(&[i], 1.0)],
+                    &BlendOptions::default(),
+                    &Want::Refusal,
+                ))
+            })
+        },
+    );
+    case(
+        cs,
+        format!("{f}::an_inside_round_meeting_another_round_is_no_fill"),
+        move || {
+            go(|| {
+                let b = thin();
+                let es = edges_at(&b, &[top, inside, [50.0, 0.0, 40.0]])?;
+                Ok(blend(
+                    &b,
+                    &[round(&es, 7.0)],
+                    &BlendOptions::default(),
+                    &Want::Refusal,
+                ))
+            })
+        },
+    );
+    for (name, two) in [("with_the_inside_round", true), ("alone", false)] {
+        case(
+            cs,
+            format!("{f}::a_hollow_running_on_past_the_inside_round_is_refused#{name}"),
+            move || {
+                go(|| {
+                    let b = stepped();
+                    let mut es = vec![edge_at(&b, top)?];
+                    if two {
+                        es.push(edge_at(&b, inside)?);
+                    }
+                    Ok(blend(
+                        &b,
+                        &[round(&es, 7.0)],
+                        &BlendOptions::default(),
+                        &Want::Refusal,
+                    ))
+                })
+            },
+        );
+    }
+    for (name, make) in [
+        (
+            "stepped",
+            Box::new(stepped) as Box<dyn Fn() -> Brep + Send + Sync>,
+        ),
+        ("blind_hole", Box::new(blind)),
+    ] {
+        case(
+            cs,
+            format!("{f}::a_curved_face_clear_of_the_band_leaves_its_stretches_judged#{name}"),
+            move || {
+                go(|| {
+                    let b = make();
+                    let e = edge_at(&b, top)?;
+                    Ok(blend(
+                        &b,
+                        &[round(&[e], 6.5)],
+                        &BlendOptions::default(),
+                        &Want::Refusal,
+                    ))
+                })
+            },
+        );
+    }
+}
+
+/// The arm and boss of `tangent_rollover.rs`: a rectangle with a half disc on one side, swept 5.
+fn arm_and_boss() -> Brep {
+    let doc = Document::default();
+    let p = |x: f64, y: f64| Point2::new(x, y);
+    let segs = vec![
+        Segment::line(p(0.0, -65.0), p(0.0, -40.0)),
+        Segment::line(p(0.0, -40.0), p(-72.0, -40.0)),
+        Segment::line(p(-72.0, -40.0), p(-72.0, -90.0)),
+        Segment::arc(
+            p(-54.0, -90.0),
+            p(-72.0, -90.0),
+            p(-36.0, -90.0),
+            Sense::Forward,
+        ),
+        Segment::line(p(-36.0, -90.0), p(-36.0, -65.0)),
+        Segment::line(p(-36.0, -65.0), p(0.0, -65.0)),
+    ];
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    scx_make::extrude(&region, &Frame::WORLD, Span::new(mm(0.0), mm(5.0)), &doc)
+        .unwrap()
+        .body
+}
+
+fn boss_round_area(r: f64) -> f64 {
+    let (bx, by, rb) = (-54.0, -90.0, 18.0);
+    let cy = -65.0 - r;
+    let cx = bx + ((rb + r).powi(2) - (cy - by).powi(2)).sqrt();
+    let line = |a: (f64, f64), b: (f64, f64)| 0.5 * (a.0 * b.1 - b.0 * a.1);
+    let arc = |ox: f64, oy: f64, rad: f64, from: f64, to: f64| {
+        0.5 * (rad * rad * (to - from) + ox * rad * (to.sin() - from.sin())
+            - oy * rad * (to.cos() - from.cos()))
+    };
+    let toward_b = (by - cy).atan2(bx - cx);
+    let from_b = toward_b - PI;
+    let total = line((-36.0, -65.0), (cx, -65.0))
+        + arc(cx, cy, r, PI / 2.0, toward_b)
+        + arc(bx, by, rb, from_b, 0.0)
+        + line((-36.0, -90.0), (-36.0, -65.0));
+    total.abs()
+}
+
+fn boss_rounds(cs: &mut Vec<Case>) {
+    let f = "tangent_rollover.rs::a_round_past_a_side_running_into_a_boss_rolls_onto_the_boss";
+    for r in [26.0, 28.0, 30.0] {
+        case(cs, format!("{f}#r{r}"), move || {
+            go(|| {
+                let b = arm_and_boss();
+                let e = edge_at(&b, [-36.0, -65.0, 2.5])?;
+                let profile = 72.0 * 25.0 + 36.0 * 25.0 + PI * 18.0 * 18.0 / 2.0;
+                let want = 5.0 * (profile + boss_round_area(r));
+                Ok(blend(
+                    &b,
+                    &[round(&[e], r)],
+                    &BlendOptions::default(),
+                    &Want::Volume(want, 1e-6 / want),
+                ))
+            })
+        });
+    }
+    for r in [38.0, 40.0] {
+        case(cs, format!("{f}#r{r}_refused"), move || {
+            go(|| {
+                let b = arm_and_boss();
+                let e = edge_at(&b, [-36.0, -65.0, 2.5])?;
+                Ok(blend(
+                    &b,
+                    &[round(&[e], r)],
+                    &BlendOptions::default(),
+                    &Want::Refusal,
+                ))
+            })
+        });
+    }
+}
+
+/// `wr697_end_and_join.rs`: closed forms of ends and joins.
+fn ends_and_joins(cs: &mut Vec<Case>) {
+    let f = "wr697_end_and_join.rs";
+    case(
+        cs,
+        format!("{f}::a_square_bar_rounded_on_its_four_long_edges_is_a_rod"),
+        || {
+            go(|| {
+                let b = bx([0.0; 3], [20.0, 4.0, 4.0]);
+                let es = edges_at(
+                    &b,
+                    &[
+                        [10.0, 0.0, 0.0],
+                        [10.0, 4.0, 0.0],
+                        [10.0, 0.0, 4.0],
+                        [10.0, 4.0, 4.0],
+                    ],
+                )?;
+                Ok(blend(
+                    &b,
+                    &[round(&es, 2.0)],
+                    &BlendOptions::default(),
+                    &Want::Volume(80.0 * PI, 1e-9),
+                ))
+            })
+        },
+    );
+    case(
+        cs,
+        format!("{f}::a_mixed_convexity_end_on_a_sloped_wall_has_its_closed_form"),
+        || {
+            go(|| {
+                // the upper block's profile in (x, z), swept along y: local y is -z
+                let doc = Document::default();
+                let pts = [(0.0, 10.0), (20.0, 10.0), (17.0, 20.0), (0.0, 20.0)];
+                let p = |q: (f64, f64)| Point2::new(q.0, -q.1);
+                let segs: Vec<Segment> = (0..4)
+                    .map(|i| Segment::line(p(pts[i]), p(pts[(i + 1) % 4])))
+                    .collect();
+                let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+                let fr = Frame::new(
+                    Point3::new(0.0, 0.0, 0.0),
+                    Vec3::new(0.0, 1.0, 0.0),
+                    Vec3::new(1.0, 0.0, 0.0),
+                )
+                .unwrap();
+                let upper = scx_make::extrude(&region, &fr, Span::new(mm(0.0), mm(30.0)), &doc)
+                    .map_err(|e| Out::Unsupported(format!("extrude {e:?}").replace(' ', "_")))?
+                    .body;
+                let b = union(&bx([0.0; 3], [40.0, 30.0, 10.0]), &upper);
+                let e = edge_at(&b, [30.0, 0.0, 10.0])?;
+                let want = 17550.0 - 78.0 + 19.4 * PI;
+                Ok(blend(
+                    &b,
+                    &[round(&[e], 2.0)],
+                    &BlendOptions::default(),
+                    &Want::Volume(want, 1e-9),
+                ))
+            })
+        },
+    );
+    case(
+        cs,
+        format!("{f}::a_cut_ball_s_rim_joins_on_its_shared_sections"),
+        || {
+            go(|| {
+                let ball = scx_make::sphere(&Frame::WORLD, mm(10.0), &Document::default())
+                    .map_err(|e| Out::Unsupported(format!("sphere {e:?}").replace(' ', "_")))?
+                    .body;
+                let b = minus(&ball, &bx([-20.0, -20.0, 4.0], [40.0, 40.0, 20.0]));
+                let q = 42.0_f64.sqrt();
+                let mut es = edges_at(&b, &[[q, q, 4.0], [-q, -q, 4.0]])?;
+                es.dedup();
+                Ok(blend(
+                    &b,
+                    &[round(&es, 2.0)],
+                    &BlendOptions::default(),
+                    &Want::Volume(3_261.518_762_521_006, 1e-9),
+                ))
+            })
+        },
+    );
+    case(
+        cs,
+        format!("{f}::a_tee_s_closed_saddle_is_a_closed_join"),
+        || {
+            go(|| {
+                let doc = Document::default();
+                let fr = Frame::new(
+                    Point3::new(-50.0, 0.0, 0.0),
+                    Vec3::new(1.0, 0.0, 0.0),
+                    Vec3::new(0.0, 0.0, 1.0),
+                )
+                .unwrap();
+                let pipe = scx_make::cylinder(&fr, mm(20.0), mm(100.0), &doc)
+                    .map_err(|e| Out::Unsupported(format!("cylinder {e:?}").replace(' ', "_")))?
+                    .body;
+                let b = union(&pipe, &cyl([0.0; 3], 8.0, 40.0));
+                let h = 0.5_f64.sqrt() * 8.0;
+                let e = edge_at(&b, [h, h, 368.0_f64.sqrt()])?;
+                let want = 129_829.952_905_668_95;
+                Ok(blend(
+                    &b,
+                    &[round(&[e], 3.0)],
+                    &BlendOptions::default(),
+                    &Want::Volume(want, 5e-3 / want),
+                ))
+            })
+        },
+    );
+}
+
+/// `issue_3045_round_at_plate_arc_end.rs`: a round on the edge where a plate's straight side
+/// meets its arc end, removing the area between the corner, the side, the arc and the round.
+fn plate_arc_end(cs: &mut Vec<Case>) {
+    let f = "issue_3045_round_at_plate_arc_end.rs";
+    case(
+        cs,
+        format!("{f}::the_round_builds_for_every_radius#straight_end"),
+        || {
+            go(|| {
+                let b = bx([0.0; 3], [100.0, 30.0, 8.0]);
+                let e = edge_at(&b, [100.0, 0.0, 4.0])?;
+                let want = 8.0 * (3000.0 - spandrel(10.0));
+                Ok(blend(
+                    &b,
+                    &[round(&[e], 10.0)],
+                    &BlendOptions::default(),
+                    &Want::Volume(want, 1e-9),
+                ))
+            })
+        },
+    );
+    let rows: Vec<(f64, f64)> = [3.0, 6.0, 6.25, 6.3, 6.5, 7.0, 10.0, 11.8, 11.9, 12.0]
+        .iter()
+        .map(|&r| (1.0, r))
+        .chain([6.0, 12.5, 13.0, 20.0].iter().map(|&r| (2.0, r)))
+        .collect();
+    for (sc, r) in rows {
+        case(
+            cs,
+            format!("{f}::the_round_builds_for_every_radius#scale{sc}_r{r}"),
+            move || {
+                go(|| {
+                    let (cx, cy, rc, t) = (93.75 * sc, 15.0 * sc, 16.25 * sc, 8.0 * sc);
+                    let doc = Document::default();
+                    let p = |x: f64, y: f64| Point2::new(x, y);
+                    let segs = vec![
+                        Segment::line(p(0.0, 0.0), p(100.0 * sc, 0.0)),
+                        Segment::arc(
+                            p(cx, cy),
+                            p(100.0 * sc, 0.0),
+                            p(100.0 * sc, 30.0 * sc),
+                            Sense::Forward,
+                        ),
+                        Segment::line(p(100.0 * sc, 30.0 * sc), p(0.0, 30.0 * sc)),
+                        Segment::line(p(0.0, 30.0 * sc), p(0.0, 0.0)),
+                    ];
+                    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+                    let b =
+                        scx_make::extrude(&region, &Frame::WORLD, Span::new(mm(0.0), mm(t)), &doc)
+                            .map_err(|e| {
+                                Out::Unsupported(format!("extrude {e:?}").replace(' ', "_"))
+                            })?
+                            .body;
+                    let e = edge_at(&b, [100.0 * sc, 0.0, t / 2.0])?;
+                    let turn = 2.0 * (cy / rc).asin();
+                    let volume = t * (3000.0 * sc * sc + rc * rc / 2.0 * (turn - turn.sin()));
+                    let fx = cx + ((rc - r).powi(2) - (cy - r).powi(2)).sqrt();
+                    let contact = (r - cy).atan2(fx - cx);
+                    let corner = (-cy).atan2(100.0 * sc - cx);
+                    let arc = |(ox, oy): (f64, f64), rad: f64, a: f64, b: f64| {
+                        0.5 * (rad * rad * (b - a)
+                            + ox * rad * (b.sin() - a.sin())
+                            + oy * rad * (a.cos() - b.cos()))
+                    };
+                    let removed = (arc((fx, r), r, -PI / 2.0, contact)
+                        + arc((cx, cy), rc, contact, corner))
+                    .abs();
+                    let want = volume - t * removed;
+                    Ok(blend(
+                        &b,
+                        &[round(&[e], r)],
+                        &BlendOptions::default(),
+                        &Want::Volume(want, 1e-6 / want),
+                    ))
+                })
+            },
+        );
+    }
+}
+
+fn all_cases() -> Vec<Case> {
+    let mut cs = Vec::new();
+    blend_rs(&mut cs);
+    ball_corner(&mut cs);
+    bead_chords(&mut cs);
+    rollover(&mut cs);
+    shallow(&mut cs);
+    tolerances_and_refusals(&mut cs);
+    post_feet(&mut cs);
+    solids(&mut cs);
+    ladders(&mut cs);
+    chamfer_corner(&mut cs);
+    walls(&mut cs);
+    hollow(&mut cs);
+    boss_rounds(&mut cs);
+    ends_and_joins(&mut cs);
+    plate_arc_end(&mut cs);
+    cs.sort_by(|a, b| a.id.cmp(&b.id));
+    cs
+}
+
+// ---------------------------------------------------------------------------------------
+// The count
+
+fn run_all(cs: &[Case]) -> Vec<(String, Out)> {
+    let next = AtomicUsize::new(0);
+    let done: Mutex<Vec<(usize, Out)>> = Mutex::new(Vec::new());
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get().min(16));
+    std::thread::scope(|s| {
+        for _ in 0..threads {
+            std::thread::Builder::new()
+                .stack_size(64 << 20)
+                .spawn_scoped(s, || {
+                    loop {
+                        let i = next.fetch_add(1, Ordering::SeqCst);
+                        let Some(c) = cs.get(i) else { break };
+                        let o = guarded(|| (c.run)());
+                        done.lock().unwrap().push((i, o));
+                    }
+                })
+                .unwrap();
+        }
+    });
+    let mut done = done.into_inner().unwrap();
+    done.sort_by_key(|(i, _)| *i);
+    done.into_iter()
+        .map(|(i, o)| (cs[i].id.clone(), o))
+        .collect()
+}
+
+fn parse_rank(line: &str) -> Option<(String, u8)> {
+    let mut it = line.split(' ');
+    let id = it.next()?.to_owned();
+    let rank = match (it.next()?, it.next()) {
+        ("built", _) => 3,
+        ("refused", _) => 2,
+        ("unsupported", _) => 1,
+        ("differs", _) => 0,
+        _ => return None,
+    };
+    Some((id, rank))
+}
+
+#[test]
+fn blend_replay_progress() {
+    let only = std::env::var("SCX_BLEND_REPLAY_ONLY").ok();
+    let cs: Vec<Case> = all_cases()
+        .into_iter()
+        .filter(|c| only.as_deref().is_none_or(|f| c.id.contains(f)))
+        .collect();
+    let rows = run_all(&cs);
+    let text: String = rows
+        .iter()
+        .map(|(id, o)| format!("{id} {}\n", o.line()))
+        .collect();
+    let mut tally: BTreeMap<String, usize> = BTreeMap::new();
+    for (_, o) in &rows {
+        let kind = o.line().split(' ').next().unwrap_or("").to_owned();
+        *tally.entry(kind).or_default() += 1;
+    }
+    println!("blend replay: {} cases {tally:?}", rows.len());
+    if only.is_some() {
+        print!("{text}");
+        return;
+    }
+    if std::env::var(BLESS).is_ok() {
+        std::fs::write(COUNT_FILE, &text).unwrap();
+        return;
+    }
+    let was: BTreeMap<String, u8> = COUNT.lines().filter_map(parse_rank).collect();
+    let mut bad = Vec::new();
+    for (id, o) in &rows {
+        match was.get(id) {
+            None => bad.push(format!("{id}: not in the count file ({})", o.line())),
+            Some(r) if o.rank() < *r => bad.push(format!("{id}: fell to {}", o.line())),
+            _ => {}
+        }
+    }
+    for id in was.keys() {
+        if !rows.iter().any(|(i, _)| i == id) {
+            bad.push(format!("{id}: recorded but not run"));
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}

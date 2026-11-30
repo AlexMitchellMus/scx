@@ -7538,6 +7538,14 @@ chamfers (`t_fillets`, 307 calls). These rows turn the pin's own tests into pari
 |---|---|---|---|---|
 | TP-resort | difftest | Triage the N rows whose area is now built (BL1, OF1, SK1, SP3, TA2, LO5 and the rest) by pin file, not by row: per file, D (internals the plan removes) or replayable (the test builds a body from stated inputs and checks its outcome or measures); list the replayable files with case counts, ranked by count, as input to PR rows | — | Sonnet |
 | PR1 | difftest | Replay the pin's Boolean op tests in scx the way `t_fillets` replays fillets: each case's operands and op, scx outcome (built and matching the pin's volume and area at 1e-6, refused by name, or differing) in a committed count file; differences triaged against truth where one exists (truth over pin) | — | Sonnet |
+| PR2 | difftest | Replay the pin's offset and shell tests (about 150 rows, 81 §58; `offset/tests.rs` first) like PR1 | TP-resort | Sonnet |
+| PR3 | difftest | Replay the pin's blend tests beyond `t_fillets` (about 800 rows, 81 §58; `tests/blend.rs`, `kernel/blend.rs`, `tangent_rollover`, `blend_bead_section`, `wr697_ball_corner` first) like PR1 | TP-resort | Sonnet |
+| PR4 | difftest | Replay the pin's sketch tests (about 330 rows): an adapter from the pin's constraint kinds to `scx_sketch::Constraint`, then solve, degrees of freedom and conflicts compared | TP-resort | Sonnet |
+| PR5 | difftest | Taper cases `t_taper` lacks (about 46 rows) | TP-resort | Sonnet |
+| PR6 | difftest | Defeature and fillet removal (about 57 rows) | TP-resort | Sonnet |
+| PR7 | difftest | STEP write and read round trips (about 100 rows) | TP-resort | Sonnet |
+| PR8 | difftest | `scx-planar` closed forms (cell_grid, line_family, prism_fill; about 264 rows); waits on IN6 and a planar task row | TP-resort, IN6 | Sonnet |
+| PR9 | difftest | `scx-cadir` record round trips (about 61 rows; the not-built citation is stale) | TP-resort | Sonnet |
 
 ## 59. PR1 as built (11-30)
 
@@ -7620,3 +7628,341 @@ dev-profile figure is in the check tails. Without `HANGS` it takes 549 s: the on
 
 **Open.** The contract check of each built body (`scx_check::contract`), as `t_fillets` does; the calls with a
 chained operand; the other areas (PR1d); the transformed-variant sweep of `t_fillets` for Booleans.
+
+## 58. TP-resort as built (11-30)
+
+Reading only; no library code and no inventory row rewritten (no pin file is D as a whole where its rows
+were listed N for a different reason). The N rows were grouped by pin file (1,315 file and citation pairs;
+683 pairs, 3,800 rows, cite BL1 to BL27, OF1 to OF7, SK1 to SK4, SP3, TA2 and LO5; the other 1,945 cite
+unbuilt crates and stay as sorted). For each of the 40 largest files and for 12 sampled files of the tail,
+the test names and a few bodies were read; the tail (497 files, 1,580 rows) is split by where the file
+lives, as a stated estimate. "Replayable" means the test builds a body (or a sketch) from stated inputs and
+checks an outcome or a measure (volume, area, a closed form, a refusal by name), so an scx case can run the
+same inputs; "D" means it tests an internal the plan removes.
+
+**Totals (rows, 3,800 in all).** Replayable about 1,600, of which about 1,000 are read (the 40 largest
+files) and about 600 estimated (tests directories and the kernel crate files of the tail, taken at 65% and
+60%); mixed 561 (about 340 replayable); D about 1,600 (1,115 read, 511 tail estimate); Boolean 4 (listed
+only); the rest unread. The ranked table is by rows (the N-class tests of each file; the file may hold more
+tests).
+
+### 58.1 Replayable pin files, ranked by case count
+
+| Rank | File (pin) | Family | Rows | What it checks | Proposed scx home |
+|---|---|---|---|---|---|
+| 1 | `solidcore-ops/tests/blend.rs` | blend | 104 | fillets and chamfers on blocks, posts, cones, bores against closed-form volume and area (unequal rounds, post-foot blends, three-round corners, turns round a sharp corner) | PR3: `scx-difftest` over `scx_blend::blend_with` (BL18) |
+| 2 | `crates/sketch/src/tests.rs` | sketch | 107 (about 70 replayable) | sketch from points, lines and constraints; solve ok or conflict named, degrees of freedom, edit through zero | PR4: `scx-sketch` replay (SK3a, SK4) |
+| 3 | `solidcore-ops/src/offset/tests.rs` | offset | 73 | shells of a block, cylinder, half torus, post in a recess, lens whose offset is empty, to closed forms | PR2: `scx-offset` shell cases (OF3a, OF4) |
+| 4 | `crates/kernel/src/blend.rs` | blend | 61 (about 50) | round and chamfer running on past a face, boss on a rounded plate; volume gained as a closed section area | PR3 |
+| 5 | `solidcore-ops/tests/tangent_rollover.rs` | blend | 59 | full-length and partial rollovers of a round onto a neighbour round; removed area against a polygon oracle (1e-6) | PR3 (BL25) |
+| 6 | `crates/sketch/src/wire_solve_tests.rs` | sketch | 50 | 3-D wire sketch: along-axis, held point, joined lines, conflicts named and nothing moved, spline over control points | PR4 |
+| 7 | `solidcore/tests/blend_bead_section.rs` | blend | 35 | weld bead section area and toe bounds of a chord or arc in an inside corner (closed forms) | PR3 or `scx-weld` tests (BL2 section closed forms) |
+| 8 | `crates/sketch/src/construct_tests.rs` | sketch | 35 (about 20) | constructive linkages solved exactly, grids, edits keep the apex side; the seed-statistics tests are D | PR4 (SK3b) |
+| 9 | `solidcore/tests/wr697_ball_corner.rs` | blend | 29 | three rounds at a corner are the ball octant; a set-back vertex is no ball; cube corners mitre exactly | PR3 (BL13) |
+| 10 | `crates/sketch/src/decompose_tests.rs` | sketch | 26 (about 14) | bracket and fan families solved exactly and keep every triangle under large edits; placement internals are D | PR4 (SK3b) |
+| 11 | `crates/sketch/src/profiles.rs` | sketch | 23 (about 15) | regions found from curves; whole-boundary coverage; an imported outline of short segments is one profile | PR4 (SK3d) |
+| 12 | `solidcore/tests/issue_2343_curved_setback.rs` | blend | 22 | an unequal corner beside a cylinder or sphere is a setback; room measured along its edges | PR3 (BL14) |
+| 13 | `solidcore/tests/issue_3218_defeature_limits.rs` | local | 18 | fillet removal: refusals by cause, removal to the rolling-ball body, frustum left | PR6 (`scx-local` `delete_faces`, LO5) |
+| 14 | `solidcore/tests/issue_2656_blend_regressions.rs` | blend | 18 | rounds that run on into an upright or earlier round; ladders and rigs by volume | PR3 (BL16) |
+| 15 | `crates/sketch/src/profiles3d_tests.rs` | sketch | 17 | loops of 3-D wires that are planar profiles, with holes and splines | PR4 (SK3d) |
+| 16 | `crates/kernel/src/delete_face.rs` | local | 16 | deleting a round between curved supports restores the sharp rim; ring grooves; volumes | PR6 |
+| 17 | `wr697_swept_turn.rs`, `wr697_end_and_join.rs` | blend | 15 each | horn-torus turns, refusals naming the radius, closed joins, mixed-convexity ends, closed forms | PR3 (BL15, BL9n) |
+| 18 | `fork_870c970_blend_setback.rs` | blend | 15 | box corner G1 and G2 setbacks, distances | PR3 (BL14b, BL14c) |
+| 19 | `crates/sketch/src/continuation_tests.rs`, `construct_rounds_tests.rs` | sketch | 14 each | edits solved by continuation or refused with a reason; rounds and tangents keep their sides | PR4 |
+| 20 | `wr_657_offset_splits_corner_vertices.rs` | offset | 13 | chamfered boxes shelled in, out and open at a wall; fully chamfered box | PR2 |
+| 21 | `issue_2360_mixed_corner.rs` | blend | 13 | mixed-convexity corners | PR3 (BL11) |
+| 22 | taper files (12: `issue_1449_taper_corner_rules`, `hang_taper_extrude_past_centre`, `fork_3ae7bfa_drafted_cone_wall`, `taper_profile_line_keeps_its_nurb`, ...) | taper | 46 | tapered extrusions: ridge, apex, frusta, drafted cone walls, refusals; `t_taper` already judges many by closed form (TA5) | PR5: only the cases `t_taper` lacks |
+| 23 | `write_signed_volume.rs` and `smlib/export/tests.rs` | step | 14 and 19 (about 12) | write a body as STEP, read it back, keep volume and sign; every primitive | PR7 (`scx-step` write, SP3) |
+| 24 | small `crates/sketch` files (`circle_edge`, `coincident_tangent`, `line_circle`, `virtual_corner`, `redundancy`, `least_motion`, `degenerate_line`, `periodic`) | sketch | 52 | one constraint family each: solve result, rank, redundant row named | PR4 |
+| 25 | `solidcore/tests/*.rs` tail (347 files) | blend, offset | about 700 (estimate) | public-API round, chamfer, shell and thicken cases, mostly closed forms or named refusals (e.g. `blend_chamfer_corner.rs` 13, `blend_hollow.rs` 11, `issue_880_half_arc_rim_chamfer.rs` 10, `wr567_revolution_round_offset_collapses.rs` 12, `issue_1502_thicken_rim_halves.rs` 12, `issue_865_whole_offset_of_holed_plate.rs` 10) | PR3, PR2 by name |
+
+Mixed files (rows; replayable share in brackets): `crates/kernel/src/tests.rs` 79 (about 50: blend, shell and
+thicken cases; the box and extrude rows are other areas), `crates/kernel/src/step_in/tests.rs` 74 (about 40:
+an imported body keeps its volume and shells), `smlib/src/core/blend_tests.rs` 29 (about 18: refusals that name
+a largest size replay, the wrapper's error nesting is D), `modify_history_tests.rs` 29 (about 10: the fillet
+cases yes, the history tags D), `wr685_law_corners.rs` 15 (about 8: the corner-ball zone yes, "the fork's patch
+bit for bit" is D), `wr698_procedural_blend_definition.rs` 16 (about 8: the definition evaluates on the ball
+is a BL1 truth, the record bytes are BL20), `offset_faces.rs` 14 (about 8: the followed rounds),
+`smlib/src/core/offset_tests.rs` 20 (about 10), `offset/draft.rs` 19 (about 10: the drafted surface's kind and
+position, TA2 and LO6), `solidcore-step/src/topology_tests.rs` 43 and `assembly_tests.rs` 19 (about 30: read
+counts and volumes, overlapping §27).
+
+### 58.2 D files, with the plan that removes the internal
+
+| File (pin) | Rows | What it tests | Cite |
+|---|---|---|---|
+| `offset/offset_executive/p1.rs`, `p2.rs` | 64, 63 | settings and their setters, region and void flags, edgeuse ordering, branch order of extended surfaces, boolean context restore | 80 §6d.3 (hazards), §6d.5 (shape); no setters (04 §1 idiom rule) |
+| `offset/offset_executive/reach.rs` | 55 | `extended_by_margin` and signed reach (about 12 closed forms inside are truths for OF3a edge meets: scx tests, not replays) | 80 §6d (the margin extension is replaced by OF3a's edge meets) |
+| `offset/offset_geometry_creation.rs`, `curve_on_surfaces.rs`, `construction/sheets.rs` | 30, 16, 19 | knot dropping across three curves, piece certification inside, proofs that a curve lies on a surface, certified sheet offsets | 80 §6c.2, §6c.4 (certificates replace the proofs); the parabola and cylinder sheet truths exist in `scx-offset/tests/offset_sheets.rs` |
+| `blend/fillet_executive/{p1,p3_tests,api,session,session/finish}.rs` | 18, 32, 16, 15, 15 | session state, status remapping, five stitch retries with doubled tolerance, bad-merge flags, law continuation internals | 80 §4.3, §4.5 (BL8a: a `&Brep` read with no session state; BL8c: `Made<BlendFace>` replaces the face log), §1.2 |
+| `blend/fillet_solver/{p2,p3,p4,p5}.rs`, `p5/tests.rs` | 15, 15, 50, 30 | solver setup statuses, rail-end ordering, partial mutation kept on error | 80 §3.3 (hazards), §3.6 (BL6, BL7a: no halving on failure, typed) |
+| `blend/fillet_geom/{p1,p3,p6,tangent_end_rib}.rs`, `fillet_intersector.rs` | 21, 15, 19, 16, 22 | trim-geometry error propagation, control-point moves, rib refinement by station count, intersector flags and steps | 80 §4.3, §4.5 (BL8b), §3.3 (BL7a) |
+| `blend/blend_setback/convexity.rs`, `blend/blend_corner/end.rs`, `fillet_session.rs` | 13, 9, 15 | piece arrays, roll-over error handling, retained pseudo-objects | 80 §5.3 (hazards), §4.5 |
+| `crates/sketch/src/{solver,sparse,linalg,union_find}.rs` | 14, 5, 3, 1 | angle stepping, restore on failure, sparse solve and union-find internals | 79 §2.2 (hazards), SK3a (own dense and sparse paths) |
+| `solidcore-ops/tests/kernel_cases.rs` | 62 | the traced SolidCraft operands: application data outside the corpus licence bar; the fillets are already `t_fillets` | 81 §26, §51; 02 corpus rule |
+| `step-export/src/{map,validate,geom,brep_to_model,import_tests}.rs`, `step-export/tests/` | 29 | the pin's older exporter's diagnostics and dangling-reference reports | 81 §27 (TP-step-a), 74 SP3 (one writer) |
+| `solidcore/src/{blend,offset}/**` unit tests in the tail (51 files) | about 173 | the same shapes (setback arithmetic, wall room by float neighbours, roll-over geometry) | as the nearest file above; estimate by directory |
+
+Not D, but outside the families (no BL, OF or SK row cited): `cell_grid/tests.rs` (96), `line_family/{generate,clip,phase}_tests.rs`
+(51, 40, 20), `prism_fill.rs` (30), `prism/tests.rs` (27), `cadir` tests (34, 27). They are closed-form or
+record round trips and replayable; `scx-planar` and `scx-cadir` exist, but 01 §1.3 gives them no task row
+(planning gap), so they are in PR8 and PR9.
+
+### 58.3 Boolean files (PR1, listed only)
+
+`solidcore-ops/tests/boolean.rs` (78 tests, 21 rows), `boolean_api.rs` (2), `boolean_no_dangling_vertex_refs.rs`
+(1), and the Boolean calls inside `kernel/src/tests.rs`. `loft_rails_tests.rs` (24 rows) is a loft with no
+Boolean and belongs to `scx-make`, not PR1.
+
+### 58.4 Proposed PR rows (for review)
+
+IDs checked absent with `grep -rlw`: PR2 to PR12 are free.
+
+| ID | Crate | What | Needs | Model |
+|---|---|---|---|---|
+| PR2 | difftest, offset | Replay the pin's shell, offset and thicken cases (`offset/tests.rs` 73, `wr_657` 13, `offset_tests` 10, and the tail's `tests/` offset files, about 150 in all): each case's body, distance and open faces, scx outcome (built and equal to the closed-form volume at 1e-6, refused by name, or differing) in a committed count file, as `t_fillets` does; the 12 reach truths go in as `scx-offset` tests | OF3a, OF4 | Sonnet |
+| PR3 | difftest, blend | Replay the pin's fillet and chamfer cases beyond `t_fillets` (the 326-case corpus): `blend.rs` 104, `kernel/blend.rs` 50, `tangent_rollover.rs` 59, bead section 35, ball corner 29, setback and corner files about 120, rollover and run-on about 40, and the tail's `tests/` blend files (about 450); closed-form volume or area as the truth, a refusal by name as a pass; differences triaged against truth | BL18 | Sonnet |
+| PR4 | difftest, sketch | Replay the pin's sketch cases in `scx-sketch`: points, curves and constraints in; solved positions (rigid-motion canonical form), degrees of freedom, rank, redundant row named, conflicts named, 3-D wire sketches, profiles found (about 330 cases). Needs an adapter from the pin's `ConstraintKind` to `scx_sketch::Constraint`; seed-statistics tests excluded | SK3a, SK3b, SK3d, SK4 | Sonnet |
+| PR5 | difftest, taper | The taper files' cases `t_taper` does not already run (about 46 rows; list the gap first), same truths | TA5 | Sonnet |
+| PR6 | difftest, local | Replay defeature and fillet-removal cases: `delete_face.rs` 16, `issue_3218` 18, `fillet_removal_check` 12, `issue_3093` 5 and small files, about 57: delete the named faces of a body built from stated inputs; volume and refusal name as the check | LO5 | Sonnet |
+| PR7 | difftest, step | Write-read round trips: `write_signed_volume` 14, `smlib/export` 19, `topology_tests` and `assembly_tests` about 30, `kernel/step_in` about 40: volume, sign, shell and face counts after `scx_step` write then read | SP3, TP-step-a | Sonnet |
+| PR8 | planar | A task row first, then replay (planning gap): `cell_grid` 96, `line_family` 111, `prism_fill` 30, `prism/tests` 27: lattice dimensions, chord counts and piece areas, dash and phase clip, channel fill areas as closed-form tests in `scx-planar` | 01 §1.3 row (new) | Sonnet |
+| PR9 | difftest, cadir | Record write and read-back of the pin's primitives and records through `scx-cadir`, the example cube's volume (about 61 rows; the "not built" citation is stale and is to be corrected) | — | Sonnet |
+
+**Decisions (JUDGED, for review).**
+- Triage by file with names and a few bodies, and the tail by directory (tests directories replayable,
+  `src` unit tests D), not row by row.
+  - For: 3,800 rows sit in 683 pairs; a file's tests share a shape (public API against closed forms, or an
+    internal against its arguments); about 90 files were enough to place 70% of the rows.
+  - Against: the tail estimate (about 600 replayable and 511 D rows) can be 10 to 15 points wrong either
+    way; the first PR's runner will measure it (a file that does not map is reported as `input`).
+- Closed-form cases are replayable though the pin's own check is a volume: the scx case is judged against
+  the closed form (truth over pin); the pin run is a second opinion only.
+- `kernel_cases.rs` is D for the licence bar; its fillets are already `t_fillets`, so PR3 must not
+  re-add them.
+
+**Open.** PR4 needs the adapter; the 12 reach truths and the parabola sheet truths want an owner; the
+planar and cadir rows need task rows before PR8 and PR9 start; the 1,945 rows citing unbuilt crates are
+not re-sorted here.
+
+## 60. PR3 as built (11-30)
+
+PR3 replays the pin's blend tests beyond `t_fillets` through `scx_blend::blend_with`, as the new
+difftest file `crates/scx-difftest/tests/diff/t_blend_replay.rs` (one `mod` line in `main.rs`; no
+other shared file touched; `scx-blend` unchanged). It writes one line per case to the committed
+`blend_replay_count.txt`: `<file>::<test>[#<row>] <outcome> <detail>`.
+
+**How a case runs.** The pin's input is built in scx with `scx_make` (block, cylinder, cone,
+sphere, extrude of a planar region with lines and arcs, polyhedron) and `scx_boolean`; edges and
+vertices are found by position as the pin's `edge_at` does (the edge's curve within 1e-9 of the
+point); the blend is asked with `blend_with` (rounds, chamfers, chord and curvature sections,
+two-distance and distance-angle chamfers, setbacks, radius laws, `ChamferCorner`); a sequence of
+blends re-finds each edge on the body the last one built. The result must pass
+`scx_check::contract` and its volume must meet the test's own closed form (the section area times
+the length, a Pappus or Green integral, Steiner's formula for the rounded tetrahedron) to the test's
+tolerance. The closed form is the truth; the pin was not run (its numbers are never an
+expectation), so no case is "built pin". A test that expects a refusal passes when scx refuses
+(kind `Refused`).
+
+**Outcomes** (239 cases, 0.7 s in the gate, deterministic: two blessed runs are byte-identical):
+
+| Outcome | Count |
+|---|---|
+| built truth | 135 |
+| refused (the test asks for a refusal) | 4 |
+| unsupported | 61 |
+| differs | 39 |
+
+Cases by file (rows; a loop in a test is several rows): `blend.rs` 131 rows from about 24 of its 104 tests, `wr697_ball_corner.rs` 11 of 29,
+`tangent_rollover.rs` 21 of 59, `blend_bead_section.rs` 2 of 35, `blend_chamfer_corner.rs` 8 of 13,
+`blend_hollow.rs` 15 rows from 8 of 11, `issue_2656_blend_regressions.rs` 5 of 20, `issue_3045` 15 rows from 1,
+`round_runs_out_past_its_side_edge` 10, `issue_2845_stepped_wall` 5, `round_end_past_side_edge` 7,
+`round_past_its_wall_on_the_continued_wall` 5, `wr697_end_and_join` 4 of 15.
+
+**Unsupported (61), by name.** `BL16 unrolled NotPlane` 17 (a round rolling over onto a round or
+cylinder: the BL25 rollover), `BL16 unrolled Partway` 13 (the second of two chamfers or a round
+that rolls over part of its edge), `BL10 corner End` 13 (`RunsOut` and `AtSmooth`: a round that
+runs on past the end of its side edge or ends at a smooth vertex), `setback Crowded` 4 and `BL9
+corner Turn` 4 (post-foot blends beside a through cut), `BL9 corner Meet` 4 (the chamfer corner's
+mitre point outside the corner: the pin names a fit, scx answers unsupported), `BL16 NotStrip` 3,
+`BL16 Chain` 1, the swept-turn option (`BL15`, no option in `BlendOptions`) 1, and one pick the
+pin's text gives that is off scx's edges (`no edge at`).
+
+**Refused (4).** All `plan_trace_trace_size`: the distance-angle chamfer asked past its bound on a
+block, a cylinder rim and a frustum (the pin names the bound as `ChamferAngleTooLarge`).
+
+**Differs (39), triaged against truth.**
+
+1. Rounds that consume a face exactly or a refusal that scx fails instead (7): `controls_build_exactly`
+   `(3, 2, 1)` (the foot round r = the flat left, a = 1), a 4 x 4 bar with its four long edges
+   rounded r 2 (the rod, 80 pi), the 2 mm wall's chamfer 1.0 (`#fit`, faces meeting exactly) and 1.5
+   (`#asked`), the round 1.5 on both edges of the wall, the round 1e-4 on a 5 degree crease and the
+   R30 outside round of the U shell. The truth for the exact-fit ones is a built solid (the rod, the
+   wall with its top face gone to a line: the pin builds both); for the three that ask too much,
+   the pin names a size that fits and scx's answer is `failed` (`blend_trim`, `blend_finish`,
+   `blend_rib`), not a refusal. Two bugs: the exact-fit boundary, and refusals typed `Failed`.
+2. Rounds at near-straight corners (14 `failed`): a plate whose two top edges meet at a kink of
+   1e-5 to 3e-4 degrees (10 rows: 8 `blend_trim`, 2 `blend_corner_solve`) and at 1.0e-3, 1.14e-3,
+   1.15e-3 degrees (4 rows); the pin builds them all to the 1e-6 closed form and scx does at 1.5e-3
+   and above (the convex round at 1.14e-3 and the chamfers at every kink build).
+3. A round that breaks into the hollow (6 `built_where_the_pin_refuses`): the pin refuses a round
+   whose arc uncovers the corner of the cavity behind a 2 mm wall (`BreaksThrough`); scx builds a
+   solid with an opening there. Policy, not geometry: scx has no room check for the hollow.
+4. A round that runs on past the end of its edge into an earlier round's end arc (12, `volume`
+   2.7e-5 to 1.1e-4): the pin's closed forms are the rolling ball's run-on; scx's volume is the
+   capped one (`rig_1207`: 7957.7234 against 7957.5052, the difference the pin's own "capped (#2364)"
+   value in its test header, 0.2182) and the `round_runs_out` radii 0.42 to 2 differ from the run-on
+   closed form by 6.9e-7 to 3.2e-5, growing with r. Truth is the run-on (the ball leaves the
+   material where the closed form says); the cap is the legacy end. `upright_runs_on_r3` is the same
+   in a test whose closed form holds only within 2 mm; scx is 3.9 mm off it.
+
+**Decisions (proposed coordinator rulings, JUDGED).**
+
+- Judge on the test's own closed form, never on the pin's numbers; do not run the pin.
+  For: truth over pin; the pin's own volumes in these tests are asserted against the same forms.
+  Against: a closed form in a test can itself be wrong (a pin test whose form holds to 2 mm only),
+  and a case where both are off then reads as a scx fault. Check: each differ above was re-read
+  against its test's derivation; case 4 is the only one with a competing truth (the cap) and it is
+  listed apart.
+- One count file, rank-gated (built > refused > unsupported > differs), improvement allowed.
+  For: matches `t_fillets`; a fix to scx moves a line up without editing the gate. Against: a case
+  can move from `unsupported` to `differs` unnoticed if the gate only forbids falling below; here a
+  case moving up to `differs` from nothing is a fall and fails.
+- A test's loop rows are separate cases (`#row`), so the counts here are rows, not tests.
+  For: each row has its own outcome. Against: inflates the count against the inventory's test
+  count (`blend.rs` 131 rows of about 24 tests).
+- Skipped: swept turns (no option), open corners (`Corners::Open`), cases that need the pin's
+  internal fill and section APIs (`fork_870c970`, `blend_bead_section` beads: those are `scx-weld`
+  section tests, BL2), cases that read a record file from the pin's data directory.
+
+**Proposed new rows** (for review; none needs an scx-blend change in PR3):
+
+1. BL33 trim of an exactly consumed face: a round or chamfer whose size equals the face's width
+   (the rod from a 4 x 4 bar at r 2, the foot round at r = the flat, a chamfer 1.0 on both sides of
+   a 2 mm wall) fails in `blend_trim`/`blend_finish`; the pin builds them.
+2. BL34 refusals that are `Failed`: a round or chamfer too large for its wall, a round below the
+   crease's tolerance, an outside round past an inside round, end `blend_trim`/`blend_rib` and not
+   `Refused` with a size that fits.
+3. BL35 near-tangent corners: two top edges at a kink of 1e-5 to 1.15e-3 degrees fail (`blend_trim`,
+   `blend_corner_solve`); the pin builds to 1e-6.
+4. BL36 hollow room check: refuse (or report) a round that opens the cavity behind a thin wall.
+5. BL37 run-on end: a round running on into an earlier round's end arc takes the cap; the run-on
+   (the rolling ball's) is the closed form of 12 pin cases.
+6. BL38 post-foot corner: `BL9 Turn` and `Crowded` for a post's foot blends beside a through cut
+   (8 cases).
+7. BL39 chamfer corner outside the corner (`BL9 Meet`): name the size that fits as a refusal.
+
+Pin-vs-truth: no case where the pin is wrong and scx right; one where the pin's own test form holds
+only to 2 mm (`upright_runs_on_r3`). The first PR3 slice has run 239 of about 800 rows; the rest
+(`blend.rs` about 30 tests that need the record order, offsets or sweeps; `tangent_rollover.rs` 38
+more, the boss and foot-round bodies; the bead section 33 (weld bead definitions);
+`wr697_ball_corner.rs` 19 (pyramids, polyhedra, `FilletSession` corners), `kernel/blend.rs`
+about 61, the tail's `tests/` blend files about 450) remain.
+
+## 62. PR4 as built (11-30)
+
+**Built (first slice).** `tests/diff/t_sketch_replay.rs` replays the pin's sketch tests against `scx-sketch`
+and writes one line per case to `tests/diff/sketch_replay_count.txt` (committed; the test fails when a line
+changes, `SCX_BLESS_SKETCH_REPLAY=1` rewrites it). 357 lines: 341 pin tests of the 17 sketch files named in
+81 §58 plus variants of the replayed ones. The pin's sketch crate is the application's and is not in the public
+mirror CI builds, so it is not linked: each constraint-solving test is re-expressed as a scene (points, lines,
+constraints, edit and drag steps) with the outcome the pin's own assertions state, and an adapter maps the pin's
+kinds to `scx_sketch::Constraint`. Not-replayed tests are listed by name with a reason in
+`sketch_replay_unsupported.txt`, made from the pin test sources by the kinds each body uses. Run: 0.5 s release.
+
+**Totals.** match-truth 29, match-pin 9, refused-by-name 5, differs 12, unsupported 247, skipped-D 55. The
+transcribed cases are all of the supported-kind tests of `tests.rs`, `construct_tests.rs`, `decompose_tests.rs`,
+`continuation_tests.rs`, `construct_rounds_tests.rs` and `least_motion_tests.rs`; the skipped-D rows include
+tests whose scene could still be replayed for the solve outcome (remaining slice).
+
+**Differs (12, grouped).**
+- No orientation memory (scx keeps no side of a triangle across a drag): `dragging_a_base_across_and_back`,
+  `short_reference...#extra=0`, `triangle_turn_comes_from_the_constrained_point`,
+  `hinge_side_comes_from_the_constrained_pivot` (lands on the mirrored branch),
+  `the_far_corner_stays_when_the_side_a_point_is_held_on_turns` (drag ends 2 mm off), and
+  `a_cluster_pinned_at_one_point_turns_about_it` (200 jumps: dof 1 in all, turn kept in 115, the triangle moved
+  with its held vertex, not turned, in 0; the feasible solve turns it about the held point).
+- Zero distance (unsigned): `an_aligned_point_distance_edited_through_zero_keeps_its_side` (both variants:
+  edited 0 then back to 5 from the coincident state is a conflict named, the pin solves) and
+  `zero_distance_matches_coincident` with value 1e-12 (rank analysis refuses: the residual is not finite; the pin
+  treats a distance within its tolerance of zero as coincident).
+- Rank at a tangency: `touching_loci_are_left_to_lm` and `touching_cluster_merges...#dx=32` report dof 1 where
+  the pin counts 0 (two circles that touch: a double root, the Jacobian rank drops).
+
+**Missing constraint kinds / features (proposed rows).** Constraint kinds: Parallel, Perpendicular, Angle,
+LineAngle, Tangent, Equal, Concentric, Radius, Diameter, PointLineDistance, Line/Point/CircleCircleDistance,
+PointAlong, ArcSweep, SlotOverallLength, Pierce, pattern kinds. Curve kinds: circle and arc with a radius
+variable, ellipse, conic, spline. Features: profile detection (SK3d), 3-D wire sketches (50 pin tests), links,
+text, offsets, sketch fillets. Semantics: an orientation-keeping solve (the side of a triangle, an elbow, an
+apex) across edits and drags; a distance within tolerance of zero as coincident, with rank; `DistanceX/Y` as the
+magnitude of an offset (the adapter signs it by the start side and keeps the sign). Proposed rows (filed as SK8, SK9, SK10, since SK5 is taken): SK8 orientation
+memory for drags and edits; SK9 distance near zero as coincident (including the rank analysis); SK10 the kinds
+above, in the order of tests unblocked (circle/arc kinds and Tangent/Radius/Equal first: about 90 tests).
+
+**Adapter rules** are in the file header. **Sources.** The pin's tests only (reference and lessons); truth for
+the expected values is the closed form each test states (rectangle corners, triangle apexes, distances met to
+1e-6, degrees of freedom by counting).
+
+**Decisions (proposed).** Replay by scene rather than by linking the pin's sketch crate (CI has no such crate;
+for: public repo builds, against: the scenes are hand-transcribed and can drift from the pin's tests, covered
+by the count file naming each case). The count file is the regression record, blessed explicitly.
+
+**Open.** The remaining slices: the 55 skipped-D tests with a replayable solve, the unsupported ones as the
+kinds land, the wire and profile families.
+
+## 61. PR2 as built (11-30)
+
+**What landed (first slice, stopped on the coordinator's token note).** `crates/scx-difftest/tests/diff/t_offset_replay.rs`
+(registered by one `mod` line in `main.rs` and one dev-dependency, `scx-offset`) and the committed count
+`offset_replay_count.txt`. 98 cases, each a body described once (primitives, Booleans, a polygon prism, a plate,
+a blend of chosen edges), built by scx (`scx_make`, `scx_boolean`, `scx_blend`) and by the pin (`make_box` and the
+rest, `boolean`, `blend`), then shelled, moved, thickened or offset whole by both. Faces are named by what they are
+(a plane `n . x = d`, the one cone) so both sides pick the same face. The truth is a closed form derived in the test
+from each pin test's comment (Pappus, frusta, lens areas, Gauss-Legendre of a closed-form section, and a half-space
+polytope volume for the chamfered boxes), never a result of either side. A line reads
+`name truth=<vol|refuse> scx=<o> pin=<o>`; outcomes `truth`, `refused:<Name>`, `unsupported:<Name>`,
+`differs:<rel>`, `failed:`, `input:`. The gate fails when a case's scx landing ranks below the recorded one;
+`SCX_BLESS_OFFSET=1` rewrites the file. Release run: 48 s (under the pin's slow boolean builds).
+
+**Sources.** The pin's tests (reference and lessons), Pappus and prismatoid formulas, half-space polytope volume by
+the divergence theorem. No other kernel's code.
+
+**Totals (98 cases).** scx: 48 truth, 14 refusals where a refusal is the truth, 11 refused where a body is the truth,
+15 unsupported, 5 input (scx's Boolean could not build the operand), 5 differ (hostile arguments, below), 0 failed.
+Pin: 63 truth, 23 refusals as truth, 9 differ, 3 input.
+
+**Scx differs (all on hostile arguments, a design question, not a defect).** `hostile-offset-faces-0` and
+`hostile-offset-sheet-0` (a zero distance is a no-op body where the pin says Argument); `hostile-shell-2e6`,
+`hostile-offset-faces-2e6`, `hostile-offset-sheet-2e6` (2 km offsets build where the pin caps at an Argument limit).
+Truth over pin: neither is wrong geometry.
+
+**Pin differs (truth over pin).** `cone-side-broken-by-a-hole-shell-in-2-open-bottom` 1.6e-4 (scx could not build the
+operand); the two-chamfer and three-chamfer cases `wr657-*` 3e-3 to 3.6e-2: the pin's `blend` chamfer bevels the corner
+where chamfers meet, the test's `fillet_edges` mitres it, so the input differs, not the shell (scx mitres and meets the
+polytope truth on all three-chamfer offsets and shells).
+
+**Top refusal names (scx).** `Unsupported.TopologyChanges` 10 (boss on a block, slotted frustum t=1, ledge frustum x3,
+two-chamfer shells x4, holed plate x2, cut-ball cap past the sphere), `WallTooThin` 6 (thin pins and disc rounded at the
+open end), `Faces.Face` 7, `Local.Unsupported.Replace.Collapsed` 2, `Unsupported.Blend` 1.
+
+**Proposed new rows (scx bugs, none fixed here; scx-offset untouched).**
+- OF-a: a feature thinner than twice the wall (pin on a cylinder, three pins on a block, pin on a cut ball cap) is
+  `WallTooThin` where the closed form (feature left solid) exists; the pin builds all three.
+- OF-b: `TopologyChanges` on a boss on a block, a ledge frustum, a slotted frustum at t=1 and a holed plate whole offset
+  where the closed form exists and the pin builds them.
+- OF-c: `Faces.Face` for a countersink cone moved 2.9 to 3.18 (closed form exists, pin builds), and for a sheet
+  offset of a ball at its centre (refusal is right; the name is not).
+- OF-d: half-ball with its flat on x = 0 shelled either way is `Local.Unsupported.Replace.Collapsed`; the same on z = 0 builds.
+- OF-e: a disc rounded at the end it is shelled open at is `WallTooThin` (round and wall 1.6 to 2); the pin builds it.
+- BO-x: `scx_boolean` refuses the cone minus an off-axis cylinder through its top and the ringed countersink blocks
+  (base 3.99), five cases.
+- Cases with an unsupported scx blend (`issue460` rounded box shelled, `Unsupported.Blend`) belong to OF6.
+
+**Remaining (not run).** From `offset/tests.rs`: the split-face move cases (about 12, need `split_faces`), the half torus,
+the post in a conical recess, the basin and the lofted tunnel and flare (need lofts), the rounds-inset case, drafts
+(another family), typed-status unit tests (D). The tail's other offset files (`issue_398`, `1795`, `1818`, `460` open top,
+`offset_tests` 10) and the 12 reach truths as `scx-offset` tests.
+
+**Cost.** Test only, no library change; no work added to any existing path.
+
+Proposed 04 row: `| 11-30 | Ruled 11-30 (coordinator), for review | PR2: offset and shell replay as a count file, 98 cases against closed forms, scx and pin side by side, gate on scx never ranking lower. Accepted. | For: truth is derived per case; the count shows scx's gaps by name. Against: a polytope truth needs scx and the pin to build the same body (the pin bevels chamfer corners). Open: the remaining files, the OF-a to OF-e rows. | 81 §61 |`

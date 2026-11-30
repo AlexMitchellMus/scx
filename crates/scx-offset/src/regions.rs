@@ -376,21 +376,17 @@ pub(crate) fn by_section(
     }
     let made = match join {
         Join::Round => {
-            let Some(near) = near(&p, d.abs(), res) else {
-                return Ok(None);
-            };
-            let (pr, nr): (Vec<&Region>, Vec<&Region>) =
-                (p.iter().collect(), near.iter().collect());
-            let op = if d > 0.0 {
-                RegionOp::Union
-            } else {
-                RegionOp::Subtract
-            };
-            let moved = scx_planar::boolean(&pr, &nr, op, res, &mut budget, cx.stop)
-                .map(|v| v.into_iter().map(|p| p.region).collect::<Vec<_>>())
-                .and_then(|m| clipped(&m, &right_box, &mut budget));
+            // Outward, the nearest point of the body to a point of the half-plane lies in
+            // the half-plane, so the right half dilated is the offset as well as the whole:
+            // tried when the whole is not decided (two halves grown to touch at the axis,
+            // research 74 §99).
+            let mut moved = round(&p, d, &right_box, res, &mut budget, cx);
+            if d > 0.0 && matches!(moved, Err(e) if planar_err(e).is_none()) {
+                moved = round(&right, d, &right_box, res, &mut budget, cx);
+            }
             match moved {
-                Ok(m) => m,
+                Ok(Some(m)) => m,
+                Ok(None) => return Ok(None),
                 Err(e) => return planar_err(e).map_or(Ok(None), Err),
             }
         }
@@ -696,6 +692,63 @@ fn section_regions(
 
 /// A planar Boolean's refusal as the route's: a stop or the budget stands, any other is no
 /// answer (`None`).
+/// `p` dilated (`d > 0`) or eroded by `|d|` in the plane, clipped to the right half-plane
+/// `right_box` unless it lies there already (by [`right_of_axis`], so a section grown just
+/// to touch the axis needs no tangent clip); `None` for a segment [`near`] has no band for.
+fn round(
+    p: &[Region],
+    d: f64,
+    right_box: &Region,
+    res: scx_num::units::Resolution,
+    budget: &mut scx_num::budget::Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<Vec<Region>>, RegionBooleanError> {
+    let Some(near) = near(p, d.abs(), res) else {
+        return Ok(None);
+    };
+    let (pr, nr): (Vec<&Region>, Vec<&Region>) = (p.iter().collect(), near.iter().collect());
+    let op = if d > 0.0 {
+        RegionOp::Union
+    } else {
+        RegionOp::Subtract
+    };
+    let m: Vec<Region> = scx_planar::boolean(&pr, &nr, op, res, budget, cx.stop)?
+        .into_iter()
+        .map(|p| p.region)
+        .collect();
+    let tol = res.zone().mm();
+    if m.iter().all(|r| right_of_axis(r, tol)) {
+        return Ok(Some(m));
+    }
+    let refs: Vec<&Region> = m.iter().collect();
+    Ok(Some(
+        scx_planar::boolean(
+            &refs,
+            &[right_box],
+            RegionOp::Intersect,
+            res,
+            budget,
+            cx.stop,
+        )?
+        .into_iter()
+        .map(|p| p.region)
+        .collect(),
+    ))
+}
+
+/// Whether `r` lies at `x >= -tol`, by a lower bound of each outer segment's `x` (an arc's
+/// whole circle); `false` for an ellipse or cubic.
+fn right_of_axis(r: &Region, tol: f64) -> bool {
+    r.outer().segments().iter().all(|s| match *s {
+        Segment::Line { start, end } => start.x.min(end.x) >= -tol,
+        Segment::Arc {
+            centre, start, end, ..
+        } => centre.x - 0.5 * (centre.distance(start) + centre.distance(end)) >= -tol,
+        Segment::Circle { centre, radius, .. } => centre.x - radius >= -tol,
+        _ => false,
+    })
+}
+
 fn planar_err(e: RegionBooleanError) -> Option<OffsetError> {
     match e {
         RegionBooleanError::Stopped => Some(OffsetError::Stopped),
