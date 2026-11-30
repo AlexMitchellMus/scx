@@ -13905,7 +13905,7 @@ The default `loft` pairs vertex with vertex at least cost (MK9 `align`). Each ev
 - the −3 offset refuses with `LoopsCross` on a cap;
 - a −1.9 offset (r 4.9 bores, still apart) builds with the closed-form volume `9600 − 2π·4.9²·8`, passes the check, and gives the same bytes on a second run.
 
-The scx-local move, extend, replace, draft and delete tests pass (90).
+The scx-local move, extend, replace, draft and delete tests pass (90). The difftest group `t_local` (which runs `move_faces` against the pin) passes, 2 of 2.
 
 **Added work on existing paths.** One `Region::new` per touched plane face, after every replacement (move, replace, draft). Medians of 40 release runs of `move_faces` on the main box, with and without the guard:
 - two hole walls of one plate: 68.9 → 78.3 µs;
