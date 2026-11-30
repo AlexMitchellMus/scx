@@ -4604,6 +4604,10 @@ its twin asserts the whole answer.
 7. `Defect(LooseSpan)` for an arc grazing a coplanar box face. The tangent and bowing arcs are exact
    (`arcs_tangent_to_bowing_past_or_grazing_a_coplanar_box_face_join_whole`).
 
+*BO-defects (11-30, 75 §13.88) took 1 and 6 (same cause as 81 §26's bugs).* Bug 1's four placements are edges that
+dip less than the coincidence, and they now refuse `touch_spread`. Bug 6's unions are built, except r 1 d 5e-6,
+which refuses `no_exact_pcurve`. Both twins run. Bugs 2, 3, 4, 5 and 7 are open.
+
 **Work counts.** No library change, so none is added. Test time (MEASURED, nextest, the dev profile on a 24-core
 machine): 14 tests in 0.50 s wall.
 
