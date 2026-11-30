@@ -27,9 +27,10 @@ use scx_surface::blend::{
 };
 
 use crate::TraceError;
+use crate::angle;
 use crate::chain::{Chain, ROUNDING, curve_of, decide_sides, read};
 use crate::closed::{self, Closed};
-use crate::size::{Size, SizeError};
+use crate::size::{Chamfer, Size, SizeError};
 
 const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
 
@@ -362,9 +363,21 @@ fn run(
         }
         _ => None,
     };
-    let at = match law {
-        Some(l) => crate::size::law_at_wedge(l, e, tm, theta).map_err(size_err)?,
-        None => asked
+    // a distance and angle beside a curved face ends on that face (row BL30)
+    let true_feet = match asked {
+        Size::Chamfer(Chamfer::DistanceAngle {
+            distance,
+            angle,
+            along,
+        }) if section == Section::Chord => {
+            angle::true_feet(body, e, &reading, sides, distance, angle, along)?
+        }
+        _ => None,
+    };
+    let at = match (law, true_feet) {
+        (Some(l), _) => crate::size::law_at_wedge(l, e, tm, theta).map_err(size_err)?,
+        (None, Some(t)) => t.at,
+        (None, None) => asked
             .at_wedge(e, reading.faces, theta, section)
             .map_err(size_err)?,
     };
@@ -393,9 +406,13 @@ fn run(
         let uv = reading.uv.get(k).copied().unwrap_or(Point2::ORIGIN);
         let w = reading.into.get(k).copied().unwrap_or(b0);
         let d = at.setbacks.get(k).copied().unwrap_or(d_hi);
+        let near = match true_feet {
+            Some(t) => t.feet.get(k).copied().unwrap_or(reading.p),
+            None => reading.p + w * d,
+        };
         budget.charge(1)?;
         let seed = s
-            .invert(reading.p + w * d, Some(uv), None, budget, stop)
+            .invert(near, Some(uv), None, budget, stop)
             .map_err(|_| TraceError::NoFoot {
                 edge: e,
                 face: *face_id,
@@ -413,6 +430,11 @@ fn run(
     let mut size = at.size;
     let mut seed_blend = Blend::new([s0.clone(), s1.clone()], curve.clone(), size, section)
         .map_err(|cause| TraceError::Blend { cause })?;
+    // the true chamfer's offsets hold along the edge only in a class that keeps the section
+    // rigid (crate::angle)
+    if true_feet.is_some() && seed_blend.exact().is_none() {
+        return Err(size_err(SizeError::AngleNotHeld { edge: e }));
+    }
     // a chamfer's setbacks are held at every station where no analytic class keeps the
     // wedge fixed (research 80 BL17c); where one does, the middle's offsets are the same
     // chamfer and keep the round's closed form
