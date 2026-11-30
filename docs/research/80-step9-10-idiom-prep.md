@@ -4687,6 +4687,57 @@ The analytic faces across keep BL7a's window loop, run only over the analytic ca
 5. A proof region straddling an interior knot is refused (`Undecided`). Splitting the box at the knot, or a two-span patch, would prove it.
 6. Proof cost: the Krawczyk widenings each take fresh stations and knots at `T`'s ends. Caching them per end would roughly halve the proof.
 
+## OF4n as built (11-30)
+
+OF4n asked for tubes on curved edges other than lines and circles, built with PK3b's pipe. `Join::Round` already builds them: OF4's round is the extended join plus `scx_blend`'s rolling ball of radius `|d|` on each parting edge, and the ball's centre runs on the old edge `E` for any edge curve, since both offset supports are `d` from it. OF4 refuses no edge by curve kind. Probing found one defect on the way, in the curve hull (below), and no new refusal to add. OF4n fixes that defect and adds closed-form truth tests on ellipse rims.
+
+**Decision: the rolling ball is the tube (A); no PK3b pipe (B).**
+
+- For A:
+  - It is exact by construction. The envelope of a ball of radius `|d|` whose centre runs on `E` is the tube, and the blend's stations are certified (Krawczyk) with the net's bound recorded. The ellipse-rim rounds below match Steiner's volume to 1e-9 relative (1e-12 in probes) and pass the check.
+  - It reuses the blend's ends, leaves, corner balls and insertion, so the tube meets the analytic tubes (OF4f) and vertex balls with the topology OF4's tests already hold.
+  - It covers every edge kind the blend's trace covers: ellipse, parabola, hyperbola and NURBS edges between analytic supports.
+- Against A: it marches and certifies. A cut-cylinder round costs about 1.2-2.9 s and a cut-cone round about 7 s, against milliseconds for OF4f's closed forms. Each rail is a NURBS fit with thousands of spans (the cone's top rail has 11 386 control points).
+- Against B:
+  - PK3b's `Path` has only lines, arcs and helices (`frames.rs` `Piece`). An ellipse or NURBS edge is not a path, so B would first need a new piece kind for every edge curve.
+  - PK3b certifies slowly (04 row: a quarter torus takes 31 s, and a straights-and-rounds wire stops `Unproven` after 149 s).
+  - The pipe would still need the blend's rails, ends and corners to sit in the body.
+  - The pin's pipe fallback (`offset_executive/p1.rs`, `create_pipe_sweep` along the edge's trimmed NURBS) is a sweep followed by a union. The plan forbids that union for Round (§6f; 04 row OF4).
+- Adversarial check: is the blend's tube the same surface as the pipe? Both are the set of points `|d|` from `E` on the parting side, bounded by the two contact rails. At each spine station the ball touches both offset supports, so its centre is `d` from both and lies on `E`. Every rim test below checks this through the volume, since Steiner's formula holds only for the exact Minkowski sum. The cases were also run inward: an elliptic boss probed inward (concave edges) builds too.
+
+**Defect fixed: a derivative box over a range a few ulps wide** (`scx-curve` `hull.rs`). A cut frustum of radii 6 and 3, cut at 0.4 rad, round `d = 1`: `Exhausted`, though the blend built. The offset top plane's single loop is one closed rail pcurve (degree 3, rational, 11 390 knots). `Boundary::made` could not sign its area, so the face had no `uv_box` and the gate's `faces_cross` stayed undecided (`Why::Enclosure`). The cause: an eighth-cut of the area's mean-value form landed 8.9e-16 below a knot. The hull's derivative over that sliver was the difference of its Bezier points over `b - a`, so rounding over ulps gave ±1447 for a derivative of size 5. Below a 1024th of its span, a range's derivative now comes from the blossoms with the unit direction as one argument (`p f(δ, a^(p-1-j), b^j)`). These divide by the recurrence's knot intervals, each at least the span's width, never by `b - a`. Wider ranges keep the old differences bit for bit.
+  - For: exact (the same Bezier hodograph, computed stably), local to the narrow case, and every hull caller gains: area signs, enclosures, `nurbs_invert` reads.
+  - Against: two code paths. One path everywhere would cost 1.55x per hull call (measured 240 against 370 ms for 200 000 calls, release build); the threshold keeps the common range at the old cost (225 against 228 ms, noise).
+  - Alternative weighed: snap area cuts to knots in `boundary.rs`. That fixes one caller and leaves `enclose_jet_over` wrong for the others.
+
+**Work counts** (side-channel prints, not committed; `report.work` of `offset_faces`).
+
+| Case | Before | After |
+|---|---|---|
+| cut cylinder r 5, α 0.35, d 1 | 3653 | 3653 |
+| cut cylinder r 5, α 0.8, d 0.5 | 3933 | 3933 |
+| cut cone 6→3, α 0.4, d 1 | `Exhausted` (blend built, gate undecided) | 39 479, about 7 s debug |
+| `enclose_jet_over`, range ≥ span/1024 | same code | same code, same bits |
+| hull call, range < span/1024 | differences | p more blossom passes |
+
+OF4's own code and the existing `Join::Round` and `Join::Extend` calls are unchanged. Their hull ranges are untouched unless a cut lands within a 1024th of a span from a knot.
+
+**Tests.**
+
+- `crates/scx-offset/tests/offset_round_curved.rs` (new). Two cut cylinders and a cut cone, each rounded with every face asked. The tests check that the rim is an `Ellipse` edge, the input volume, Steiner's volume `V + S d + M d² + (4/3)π d³`, `Class::Solid`, one procedural tube face, and equal bytes and work on a second run. `V`, `S` and `M` are closed-form integrands in the angle about the axis, summed by the midpoint rule (periodic, so 4096 points reach rounding). `M` is the side's mean curvature (`cos β / (2ρ)`) plus each rim's length times exterior angle over 2. The cone test fails before the hull fix (`Exhausted`) and passes after.
+- `hull::tests::an_ulp_range_keeps_a_tight_derivative` (new): a polynomial and a rational cubic over 4-ulp ranges either side of a knot hold the derivative with a box under 1e-6 wide.
+
+No test removed or weakened.
+
+**Sources.** The rolling-ball envelope definition of a constant-radius blend, and the canal surface (envelope of spheres on a spine curve) in Hoschek-Lasser and Patrikalakis-Maekawa: the tube about `E` is the canal surface of constant radius. Steiner's formula for convex bodies, with the mean-curvature integral for a smooth face plus the edge term. Piegl-Tiller on the derivative of a B-spline as a B-spline of degree `p - 1` on differences over knot intervals, and the blossom with a direction argument (Ramshaw's blossoming). PK3b as built and its 04 row. The pin's offset executive pipe fallback (reference only, not taken). No permissive kernel's code was read for this row.
+
+**Refusals kept.** Faces OF2 cannot offset (procedural screw faces: `Unsupported(Kind { face })`), NURBS supports in the blend (BL8n), unequal distances (`JoinWhy::Unequal`) and topology changes (OF3b) stay typed as before.
+
+**Open.**
+
+1. Speed. A closed-form tube for any edge between analytic supports whose offsets share the old uv: rail pcurves equal to the old edge's pcurves, no march. This would take Round on ellipse rims from seconds to milliseconds, and needs a blend face whose rails are given rather than fitted.
+2. The rail fits are large (11 386 control points on one cone rim). A coarser certified fit would cut both the blend's and the gate's cost.
+
 ## BL14c as built (11-30)
 
 Corner step 6d (row BL14c): the Setback's fill for G2 rounds.
