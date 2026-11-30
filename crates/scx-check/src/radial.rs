@@ -38,8 +38,15 @@
 //! further, where some fin's normal box at the end holds the zero vector (a cone's apex, a
 //! sphere's pole: the surface is degenerate there and the order is the limit's), is
 //! excused. Any other piece that cannot be halved is [`Why::Precision`]; a share of the
-//! budget or [`MAX_PIECES`] spent is [`Why::Exhausted`]; a use without a pcurve, a curve
-//! with no tangent at the middle or a normal that cannot be enclosed is [`Why::Enclosure`].
+//! budget or [`MAX_PIECES`] spent is [`Why::Exhausted`]; a use without a pcurve or a curve
+//! with no tangent at the middle is [`Why::Enclosure`].
+//!
+//! **A piece whose normal cannot be enclosed** is halved too (CF2h): an exact pcurve on a
+//! chart has no finite uv box where the piece's 3-D box holds the chart's axis, as a whole
+//! turn of a circle on a cylinder does, and the halves (or their halves) do not. The halving
+//! on such a failure goes at most [`MAX_MISSES`] levels deep along any one line of pieces,
+//! so a normal that is never enclosable (a curve through the surface's pole, say) is still
+//! [`Why::Enclosure`] after about `2 * MAX_MISSES` more enclosures, not a search to the floor.
 //! Two fins whose faces leave in one direction at the middle (within their spread) are
 //! [`Why::Tangent`] when the edge has three or more fins; a two-fin edge folded that way is
 //! the contact classifier's (`CF3`, [`Undecided::FacesTangent`]), not this pass's.
@@ -72,6 +79,11 @@ const FLOOR: f64 = 1.0 / (1u64 << 40) as f64;
 /// How small, relative to the normal at the middle, a fin's normal over a piece may be
 /// and still count as degenerate there (a pole or apex the edge passes or stops beside).
 const SMALL: f64 = 1.0 / (1u64 << 16) as f64;
+
+/// The most halvings, along one line of pieces, made because a piece's normal could not be
+/// enclosed (its interval is then `1 / 2^MAX_MISSES` of the edge's); past it the edge is
+/// [`Why::Enclosure`].
+const MAX_MISSES: u8 = 6;
 
 /// The most halvings a proved swap's bracket is narrowed by.
 const NARROW: usize = 48;
@@ -239,9 +251,10 @@ impl<'a> Edgewise<'a> {
         }
         let floor = (self.hi - self.lo) * FLOOR;
         // Pieces still to prove, the last first: halves are pushed right then left.
-        let mut stack: Vec<(f64, f64, Vec<usize>)> = vec![(self.lo, self.hi, ask)];
+        // Each piece carries how many of its ancestors were halved for an enclosure that failed.
+        let mut stack: Vec<(f64, f64, Vec<usize>, u8)> = vec![(self.lo, self.hi, ask, 0)];
         let mut pieces = 0usize;
-        while let Some((a, b, todo)) = stack.pop() {
+        while let Some((a, b, todo, misses)) = stack.pop() {
             pieces += 1;
             if pieces > MAX_PIECES {
                 return open(a, b, Why::Exhausted);
@@ -249,7 +262,15 @@ impl<'a> Edgewise<'a> {
             let at = match self.enclose(a, b, &todo, budget) {
                 Ok(at) => at,
                 Err(Miss::Budget) => return open(a, b, Why::Exhausted),
-                Err(Miss::Enclosure) => return open(a, b, Why::Enclosure),
+                Err(Miss::Enclosure) => {
+                    let mid = 0.5 * (a + b);
+                    if misses < MAX_MISSES && a < mid && mid < b && b - a > floor {
+                        stack.push((mid, b, todo.clone(), misses + 1));
+                        stack.push((a, mid, todo, misses + 1));
+                        continue;
+                    }
+                    return open(a, b, Why::Enclosure);
+                }
             };
             let mut left = Vec::new();
             for &k in &todo {
@@ -275,8 +296,8 @@ impl<'a> Edgewise<'a> {
                 continue;
             }
             if halves {
-                stack.push((mid, b, left.clone()));
-                stack.push((a, mid, left));
+                stack.push((mid, b, left.clone(), misses));
+                stack.push((a, mid, left, misses));
                 continue;
             }
             return open(a, b, Why::Precision);

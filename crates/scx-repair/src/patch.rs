@@ -19,8 +19,9 @@
 //! circle).
 //!
 //! **MK11's patch.** Any other loop is filled by MK11's: four sides by [`scx_make::coons`]
-//! ([`Fill::Coons`]), three or five to 64 by [`scx_make::n_sided`] ([`Fill::NSided`]); its
-//! refusals (one or two sides, an ellipse) are [`PatchCause::Patch`]. Neighbours are not
+//! ([`Fill::Coons`]) when their corners are convex, other four-sided loops and three or five
+//! to 64 by [`scx_make::n_sided`] ([`Fill::NSided`]); its refusals (one or two sides, a
+//! parabola or a hyperbola) are [`PatchCause::Patch`]. Neighbours are not
 //! extended, as in the pin. The patch is joined in place, not stitched: its corners are the
 //! hole's vertices (each within the zone, the constructor's corner moves included); each
 //! hole edge takes the patch's side curve, its iso-curve to one rounding, so the patch's
@@ -505,7 +506,10 @@ fn place(
         .iter()
         .map(|(c, i, _)| PatchSide::new((*c).clone(), *i))
         .collect();
-    let made = if let Ok(four) = <&[PatchSide; 4]>::try_from(patch.as_slice()) {
+    let four = <&[PatchSide; 4]>::try_from(patch.as_slice())
+        .ok()
+        .filter(|_| convex_corners(&sides));
+    let made = if let Some(four) = four {
         coons(four, &doc, budget, stop).map(|m| (m.body, Fill::Coons, Vec::new()))
     } else {
         n_sided(&patch, &doc, budget, stop).map(|m| (m.body, Fill::NSided, m.faces.joins))
@@ -820,6 +824,35 @@ fn join_in(
 /// The plane the loop is certified within `zone` (mm) of, if there is one: a conic's in it,
 /// otherwise its Newell plane through the middle of its points; its normal is the loop's
 /// turning, so the loop runs counter-clockwise about it.
+/// Whether the loop's corners (each side's start, run in its sense) turn one way about their
+/// Newell normal: a convex polygon. A Coons patch blends its corners bilinearly, and the
+/// bilinear map of a quadrilateral is one to one only when it is convex; on a reflex corner
+/// it folds across the rim (81 §34c), so such a four-sided loop takes the n-sided patch.
+fn convex_corners(sides: &[(&Curve, Extent1d, Sense)]) -> bool {
+    let corners: Vec<Point3> = sides
+        .iter()
+        .map(|(c, i, sense)| match sense {
+            Sense::Forward => c.point(i.min()),
+            Sense::Reversed => c.point(i.max()),
+        })
+        .collect();
+    let n = corners.len();
+    let at = |k: usize| corners.get(k % n).copied();
+    let mut normal = Vec3::new(0.0, 0.0, 0.0);
+    for k in 0..n {
+        let (Some(a), Some(b)) = (at(k), at(k + 1)) else {
+            return false;
+        };
+        normal += Vec3::from(a.to_array()).cross(Vec3::from(b.to_array()));
+    }
+    (0..n).all(|k| {
+        let (Some(a), Some(b), Some(c)) = (at(k), at(k + 1), at(k + 2)) else {
+            return false;
+        };
+        (b - a).cross(c - b).dot(normal) > 0.0
+    })
+}
+
 fn plane_of(sides: &[(&Curve, Extent1d, Sense)], zone: f64) -> Option<Frame> {
     // Points along the loop in the patch's order: each side at eight stations.
     const STATIONS: usize = 8;

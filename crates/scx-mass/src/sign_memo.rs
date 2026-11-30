@@ -7,6 +7,8 @@
 //! body (the `enclose` module). The input is their bits, written by the record format's own
 //! writers ([`scx_record::Record`]), so every bit counts:
 //!
+//! - whether a procedural face is refused or read as its net (`volume_sign` against
+//!   `net_volume_sign`);
 //! - the number of faces; per face in id order, its weight (`+1`, `-1`, `+2`, ...) and its
 //!   surface, sense included (the walk's patches, domain and break lines);
 //! - each loop's uses in order: the use's sense, its pcurve and interval (or its point);
@@ -34,7 +36,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Sense;
 use scx_record::{Record, Sink, WriteError, Writer};
 
-use crate::enclose::Sign;
+use crate::enclose::{Nets, Sign};
 use crate::error::MassError;
 use crate::face::fail;
 use crate::kronrod::Meter;
@@ -45,17 +47,18 @@ impl Weigh for Sign {
     }
 }
 
-/// The sign of the weighted `faces` of `shell`, from `scratch` when the same bits were
-/// certified before, else by `certify` and kept.
+/// The sign of the weighted `faces` of `shell` read under `nets`, from `scratch` when the
+/// same bits were certified before, else by `certify` and kept.
 pub(crate) fn sign(
     faces: &[(Face<'_>, f64)],
     shell: ShellId,
+    nets: Nets,
     scratch: &mut Scratch,
     budget: &mut Budget,
     stop: &Stop,
     certify: impl FnOnce(&mut Budget) -> Result<Sign, MassError>,
 ) -> Result<Sign, MassError> {
-    let Some(bits) = bits(faces) else {
+    let Some(bits) = bits(faces, nets) else {
         return certify(budget);
     };
     let key = crate::memo::key(&bits);
@@ -75,8 +78,12 @@ pub(crate) fn sign(
 }
 
 /// The bits the enclosure of `faces` reads; `None` when they cannot be written.
-fn bits(faces: &[(Face<'_>, f64)]) -> Option<Vec<u8>> {
+fn bits(faces: &[(Face<'_>, f64)], nets: Nets) -> Option<Vec<u8>> {
     let mut w = Writer::new();
+    w.u8(match nets {
+        Nets::Refused => 0,
+        Nets::Read => 1,
+    });
     write(&mut w, faces).ok()?;
     Some(w.finish())
 }

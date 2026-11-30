@@ -564,6 +564,11 @@ fn system_series(
             let r = w / g.dot(g).sqrt();
             (r, r)
         }
+        SizeAt::Setbacks(d1, d2) => {
+            let q = m1.dot(m2);
+            let s = (Ser::lift(1.0) - q * q).sqrt();
+            ((d2 + d1 * q) / s, (d1 + d2 * q) / s)
+        }
     };
     let (o1, o2) = (p1 + m1 * r, p2 + m2 * r2);
     let g = o1 - o2;

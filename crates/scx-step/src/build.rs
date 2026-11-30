@@ -10,15 +10,21 @@
 //!    joined (two vertices at one point stay two). An edge runs its curve's way, from the
 //!    vertex its `same_sense` puts first, over the parameters of the vertices' feet on the
 //!    curve; on a closed curve the end is taken past the start, a whole turn when the
-//!    vertices are one. On an open curve whose feet run against `same_sense`, the vertices
-//!    are believed: the edge is turned and [`Note::TurnedEdge`] says so.
+//!    vertices are one. A closed B-spline (no period, its ends within the allowance) is
+//!    whole from one vertex, and a piece of it through its closing point runs forward to
+//!    the domain's end or from its start. On an open curve whose feet run against
+//!    `same_sense`, the vertices are believed: the edge is turned and [`Note::TurnedEdge`]
+//!    says so.
 //! 2. **Gaps** (09 §6, R3). Each edge's curve against each face's surface that uses it,
 //!    and each vertex against each edge end, is enclosed: within the zone it is `None`;
 //!    beyond, the entity records the certified upper bound, and where that is past the
 //!    file's stated uncertainty (or the zone when it states none) a [`Raise`] is recorded.
 //!    A gap the budget leaves straddling is [`BuildError::Undecided`]: never a guess.
 //! 3. **Faces.** Loops are given relative to the surface's natural normal and written by
-//!    the exact pcurve writer, with a collapsed edge where a loop passes a pole. A face
+//!    the exact pcurve writer, with a collapsed edge where a loop passes a pole. A use the
+//!    closed forms do not give is the certified uv line of a B-spline face's net where its
+//!    curve lies along one, else fitted by the step-5 fitter ([`Note::Fitted`]); one whose
+//!    edge is off the face past the zone waits ([`Waits::PcurveFit`], 74 §67). A face
 //!    with an outer bound, or on a plane, whose loops prove to bound the region from inside
 //!    is turned ([`Note::TurnedFace`]). Where no bound is marked outer, the loop that alone
 //!    bounds a region is put first.
@@ -37,22 +43,29 @@ use scx_brep::op::Scratch;
 
 use scx_brep::op::Cx;
 use scx_brep::{
-    Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, FaceId, FaceRecord, FaceSide, LoopRecord,
-    PcurveWriteError, RegionId, ShellId, ShellRecord, VertexId, VertexRecord,
+    Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, Entity, FaceId, FaceRecord, FaceSide,
+    FittedUse, Given, LoopRecord, Origin, PcurveWriteError, RegionId, ShellId, ShellRecord,
+    VertexId, VertexRecord,
 };
 use scx_check::Scope;
-use scx_curve::Curve;
+use scx_curve::{Curve, Curve2, Line2};
 use scx_mass::{Sign, volume_sign};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Cert, Claim, EdgeEnd, Method, Reads, Recorded};
 use scx_num::consts::MAX_ACCURACY_RATIO;
+use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
 use scx_num::units::{Accuracy, Length};
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Point3;
 use scx_p21::Exchange;
 use scx_p21::part42::read::Reader;
-use scx_surface::{Aim, Bracket, GapError, Surface, curve_surface_gap, vertex_curve_gap};
+use scx_stitch::{Want, open_edges, sew_within};
+use scx_surface::{
+    Aim, Bracket, GapError, PcurveError, Surface, curve_surface_gap, pcurve_edge_gap, pcurve_of,
+    vertex_curve_gap,
+};
 
 use crate::geom::{self, NotMade};
 use crate::import::{BuildError, Built, GeomCause, Import, Note, Recognition, Unbuilt, Waits};
@@ -60,8 +73,8 @@ use crate::skeleton::{boolean, get, reference, refs, wrong};
 mod seam;
 
 use crate::{
-    GapKind, ImportedBody, Raise, ReadOptions, ShellRole, SolidOrSheet, StepError, Uncertainty,
-    read,
+    GapKind, ImportedBody, Raise, ReadOptions, ShellPlan, ShellRole, SolidOrSheet, StepError,
+    Uncertainty, read,
 };
 
 type Result<T> = core::result::Result<T, BuildError>;
@@ -132,6 +145,20 @@ struct Builder<'a> {
     recognized: Vec<Recognition>,
     notes: Vec<Note>,
     raised: Vec<Raise>,
+    /// Closing gaps (74 §68): the distance within which a face's own vertices are one, and
+    /// the vertices made for the face being read.
+    join: Option<f64>,
+    local: Vec<(VertexId, Point3)>,
+}
+
+/// What a built draft says besides its body.
+struct Parts {
+    recognized: Vec<Recognition>,
+    raised: Vec<Raise>,
+    notes: Vec<Note>,
+    faces: Vec<(u64, FaceId)>,
+    edges: Vec<(u64, EdgeId)>,
+    vertices: Vec<(u64, VertexId)>,
 }
 
 /// Builds `body` from `ex` in `cx`'s document. The body is built once; the product tree
@@ -143,6 +170,141 @@ struct Builder<'a> {
 /// geometry the body cannot be made of, a gap the budget leaves undecided, a shell that
 /// cannot be oriented, or records that do not finish.
 pub fn build(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>) -> Result<Built> {
+    let (body_out, parts) = run(ex, body, cx, None)?;
+    finished(body, body_out, parts, None, cx)
+}
+
+/// [`build`], and where the file's own topology leaves the body open, closes it through
+/// `scx-stitch` (SP4, [`ReadOptions::closing_gaps`], 74 §68).
+///
+/// The file is built as [`build`] builds it first: a body that closes is exactly that body,
+/// and the stitch is not run. Where that build is refused for loops that do not close or
+/// edges that do not pair ([`BuildError::Unfinished`], [`BuildError::NotOrientable`], or an
+/// edge off the face its vertex was meant to join ([`Waits::PcurveFit`])), and for a sheet
+/// that has open edges, each face is built as a sheet of its own, on edges and vertices of
+/// its own, with the vertices of one face within the body's allowance (the file's stated
+/// uncertainty, never below the document's zone) made one. The sheets are then sewn by
+/// [`sew_within`] at that allowance: vertices and edges of different faces within it are one,
+/// each join certified, and a solid's result is oriented by the certified volume sign. What
+/// stays open past the allowance is [`BuildError::Stitch`] for a solid, and stays open (named
+/// in [`Built::stitch`]) for a sheet.
+///
+/// # Errors
+///
+/// As [`build`]; [`BuildError::Stitch`] where the stitch refuses or cannot close a solid.
+pub fn build_closing_gaps(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>) -> Result<Built> {
+    match build(ex, body, cx) {
+        Err(
+            BuildError::Unfinished(_)
+            | BuildError::NotOrientable { .. }
+            | BuildError::Pending {
+                waits: Waits::PcurveFit,
+                ..
+            },
+        ) => close(ex, body, cx),
+        Ok(built) if body.kind == SolidOrSheet::Sheet && !open_edges(&built.body).is_empty() => {
+            close(ex, body, cx)
+        }
+        r => r,
+    }
+}
+
+/// The body as one sheet per face, sewn at its allowance.
+fn close(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>) -> Result<Built> {
+    let join = allowance_of(*cx.doc, body);
+    // A shell of its own for each face: the faces do not meet yet, and a shell is connected.
+    let sheets = ImportedBody {
+        kind: SolidOrSheet::Sheet,
+        shells: body
+            .shells
+            .iter()
+            .flat_map(|s| {
+                s.faces.iter().map(|f| ShellPlan {
+                    entity: s.entity,
+                    role: s.role,
+                    closed: s.closed,
+                    reversed: s.reversed,
+                    faces: vec![f.clone()],
+                })
+            })
+            .collect(),
+        ..body.clone()
+    };
+    let (exploded, mut parts) = run(ex, &sheets, cx, Some(join))?;
+    let want = match body.kind {
+        SolidOrSheet::Solid => Want::Solid,
+        SolidOrSheet::Sheet => Want::Sheets,
+    };
+    let sewn =
+        sew_within(&exploded, Length::from_mm(join), want, cx).map_err(BuildError::Stitch)?;
+    // The sewn body's faces are the sheets' faces: kept under their ids or derived from them.
+    let sheet_face: BTreeMap<FaceId, u64> = parts.faces.iter().map(|&(e, f)| (f, e)).collect();
+    parts.faces = sewn
+        .done
+        .body
+        .faces()
+        .filter_map(|f| {
+            let id = f.id();
+            let from = sewn.done.changes.faces.origins(id).map_or(Some(id), |o| {
+                o.iter().find_map(|o| match o {
+                    Origin::Operand(_, Entity::Face(f)) => Some(*f),
+                    _ => None,
+                })
+            })?;
+            sheet_face.get(&from).map(|&e| (e, id))
+        })
+        .collect();
+    // Each face made its own edges and vertices, which the stitch joined: none of them is the
+    // file's one.
+    parts.edges.clear();
+    parts.vertices.clear();
+    finished(body, sewn.done.body, parts, Some(sewn.report), cx)
+}
+
+/// The built body of `parts`, after the import check.
+fn finished(
+    body: &ImportedBody,
+    body_out: Brep,
+    mut parts: Parts,
+    stitch: Option<scx_stitch::StitchReport>,
+    cx: &mut Cx<'_>,
+) -> Result<Built> {
+    let findings = scx_check::check(&body_out, cx, Scope::Import).map_err(BuildError::Check)?;
+    parts.raised.sort_by_key(|r| r.entity);
+    Ok(Built {
+        entity: body.entity,
+        name: body.name.clone(),
+        kind: body.kind,
+        body: body_out,
+        recognized: parts.recognized,
+        raised: parts.raised,
+        notes: parts.notes,
+        findings,
+        faces: parts.faces,
+        edges: parts.edges,
+        vertices: parts.vertices,
+        stitch,
+    })
+}
+
+/// The body's allowance as [`Builder::allowance`].
+fn allowance_of(doc: Document, body: &ImportedBody) -> f64 {
+    let zone = doc.resolution().zone().mm();
+    match body.context.uncertainty {
+        Uncertainty::Stated(u) => u.max(zone),
+        Uncertainty::Absent => zone,
+    }
+}
+
+/// Everything of the build but the check: the finished body and what it says. With `join`,
+/// every face is made on edges and vertices of its own, its vertices within `join` of each
+/// other one vertex (a sheet per face, for [`close`]).
+fn run(
+    ex: &Exchange,
+    body: &ImportedBody,
+    cx: &mut Cx<'_>,
+    join: Option<f64>,
+) -> Result<(Brep, Parts)> {
     let mut b = Builder {
         ex,
         body,
@@ -157,6 +319,8 @@ pub fn build(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>) -> Result<Buil
         recognized: Vec::new(),
         notes: Vec::new(),
         raised: Vec::new(),
+        join,
+        local: Vec::new(),
     };
     // A surface may be stated as a quadric within the body's allowance (SP2b).
     let accuracy = Accuracy::new(Length::from_mm(b.allowance())).ok_or(BuildError::Pending {
@@ -166,6 +330,12 @@ pub fn build(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>) -> Result<Buil
     let mut recognition_budget = cx.budget();
     for (k, shell) in body.shells.iter().enumerate() {
         for plan in &shell.faces {
+            if join.is_some() {
+                // A face of its own: nothing of the others' edges and vertices is shared.
+                b.vertex_at.clear();
+                b.edge_at.clear();
+                b.local.clear();
+            }
             let mut rec = geom::Recognize {
                 accuracy,
                 budget: &mut recognition_budget,
@@ -180,20 +350,19 @@ pub fn build(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>) -> Result<Buil
     let mut budget = cx.budget();
     b.gaps(&mut budget, cx.stop)?;
     let shells = b.shells()?;
-    b.write_faces(&shells)?;
+    b.write_faces(
+        &shells,
+        Fit {
+            budget: &mut budget,
+            stop: cx.stop,
+        },
+    )?;
     b.orient(&shells)?;
     let body_out = b.finish(&shells, &mut budget, cx.stop)?;
-    let findings = scx_check::check(&body_out, cx, Scope::Import).map_err(BuildError::Check)?;
-    b.raised.sort_by_key(|r| r.entity);
-    Ok(Built {
-        entity: body.entity,
-        name: body.name.clone(),
-        kind: body.kind,
-        body: body_out,
+    let parts = Parts {
         recognized: b.recognized,
         raised: b.raised,
         notes: b.notes,
-        findings,
         faces: b
             .faces
             .iter()
@@ -206,7 +375,8 @@ pub fn build(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>) -> Result<Buil
             .map(|e| (e.entity, e.id))
             .collect(),
         vertices: b.vertices.iter().map(|&(s, v, _)| (s, v)).collect(),
-    })
+    };
+    Ok((body_out, parts))
 }
 
 /// Reads `ex` and builds each body it lists, once. A body that cannot be built is
@@ -225,7 +395,12 @@ pub fn import(
     let mut built = Vec::new();
     let mut unbuilt = Vec::new();
     for body in &read.bodies {
-        match build(ex, body, cx) {
+        let made = if opts.close_gaps {
+            build_closing_gaps(ex, body, cx)
+        } else {
+            build(ex, body, cx)
+        };
+        match made {
             Ok(b) => {
                 read.report.raised.extend(b.raised.iter().copied());
                 built.push(b);
@@ -242,6 +417,12 @@ pub fn import(
         built,
         unbuilt,
     })
+}
+
+/// What the fitting writer spends: the build's budget and the caller's stop.
+struct Fit<'a> {
+    budget: &'a mut Budget,
+    stop: &'a Stop,
 }
 
 /// The shells of each plan shell: the shell on the side its faces point out to, and the one
@@ -265,15 +446,28 @@ impl Builder<'_> {
         let at = reference(id, p, 1)?;
         let q = self.reader.point(at).map_err(|x| x.within(id))?;
         let point = Point3::new(q[0], q[1], q[2]);
+        if let Some(join) = self.join
+            && let Some(&near) = self
+                .local
+                .iter()
+                .find(|(_, p)| (*p - point).length() <= join)
+        {
+            // Closing gaps: this face's other vertex within the allowance stands for it.
+            self.vertex_at.insert(id, near);
+            return Ok(near);
+        }
         let v = self.draft.add_vertex(VertexRecord::new(point))?;
         self.vertices.push((id, v, point));
         self.vertex_at.insert(id, (v, point));
+        self.local.push((v, point));
         Ok((v, point))
     }
 
-    fn foot(curve: &Curve, p: Point3, entity: u64) -> Result<f64> {
+    /// The vertex's foot on its edge's curve: the analytic kinds' closed forms, a NURBS curve's
+    /// certified search (charged to the build's budget).
+    fn foot(curve: &Curve, p: Point3, entity: u64, rec: &mut geom::Recognize<'_>) -> Result<f64> {
         curve
-            .invert(p, None)
+            .invert_within(p, None, rec.budget, rec.stop)
             .map(|i| i.foot().at)
             .map_err(|e| BuildError::Geometry {
                 entity,
@@ -281,7 +475,7 @@ impl Builder<'_> {
             })
     }
 
-    fn edge(&mut self, id: u64) -> Result<(EdgeId, bool)> {
+    fn edge(&mut self, id: u64, rec: &mut geom::Recognize<'_>) -> Result<(EdgeId, bool)> {
         if let Some(&e) = self.edge_at.get(&id) {
             return Ok(e);
         }
@@ -300,14 +494,46 @@ impl Builder<'_> {
         let curve = geom::curve(&read).map_err(|n| made(g, n))?;
         let (mut s, mut t) = if same { (a, b) } else { (b, a) };
         let mut flipped = !same;
-        let mut t0 = Self::foot(&curve, s.1, g)?;
-        let mut t1 = Self::foot(&curve, t.1, g)?;
+        let mut t0 = Self::foot(&curve, s.1, g, rec)?;
+        let mut t1 = Self::foot(&curve, t.1, g, rec)?;
         if let Some(period) = curve.domain().period() {
             t1 = if s.0 == t.0 {
                 t0 + period
             } else {
                 t0 + (t1 - t0).rem_euclid(period)
             };
+        } else if s.0 == t.0 {
+            // One vertex on a curve with no period: the edge is the whole of a curve whose
+            // ends meet within the allowance (a closed B-spline), from its start to its end;
+            // the vertex's gap to both ends is enclosed with the others. Any other curve
+            // gives an edge of no length.
+            let ParamDomain::Bounded(whole) = curve.domain() else {
+                return Err(BuildError::Degenerate { edge: id });
+            };
+            let closes =
+                (curve.point(whole.max()) - curve.point(whole.min())).length() <= self.allowance();
+            if !closes {
+                return Err(BuildError::Degenerate { edge: id });
+            }
+            (t0, t1) = (whole.min(), whole.max());
+        } else if let ParamDomain::Bounded(whole) = curve.domain()
+            && t1 < t0
+            && (curve.point(whole.max()) - curve.point(whole.min())).length() <= self.allowance()
+        {
+            // A piece of a closed curve with no period (a loft's section spline) through
+            // its closing point: a vertex there stands at both ends of the domain, and the
+            // piece runs forward from `t0` to the end or from the start to `t1`.
+            let at_close = |p: Point3| (p - curve.point(whole.min())).length() <= self.allowance();
+            if at_close(t.1) {
+                t1 = whole.max();
+            } else if at_close(s.1) {
+                t0 = whole.min();
+            } else {
+                core::mem::swap(&mut s, &mut t);
+                core::mem::swap(&mut t0, &mut t1);
+                flipped = !flipped;
+                self.notes.push(Note::TurnedEdge { edge: id });
+            }
         } else if t1 < t0 {
             core::mem::swap(&mut s, &mut t);
             core::mem::swap(&mut t0, &mut t1);
@@ -404,7 +630,7 @@ impl Builder<'_> {
                 let along = boolean(oid, op, 4)?;
                 // The edge runs from the `EDGE_CURVE`'s second vertex to its first when
                 // `flipped`.
-                let (edge, flipped) = self.edge(ec)?;
+                let (edge, flipped) = self.edge(ec, rec)?;
                 uses.push((edge, sense(along != flipped)));
             }
             if orientation == plan.reversed {
@@ -438,11 +664,7 @@ impl Builder<'_> {
     /// The accuracy a gap, or a surface written as another kind, is allowed without a raise:
     /// the file's stated uncertainty, never below the document's zone.
     fn allowance(&self) -> f64 {
-        let zone = self.doc.resolution().zone().mm();
-        match self.body.context.uncertainty {
-            Uncertainty::Stated(u) => u.max(zone),
-            Uncertainty::Absent => zone,
-        }
+        allowance_of(*self.doc, self.body)
     }
 
     /// The gap's upper bound, or `None` within the zone.
@@ -640,12 +862,20 @@ impl Builder<'_> {
     /// The loop records of `loops` (about the face's normal) about the surface's natural
     /// normal, adding a collapsed edge at each joint at a pole (and where the writer finds
     /// one the distance test missed).
+    ///
+    /// A use with no exact pcurve (a B-spline edge or face, or an analytic pair with no
+    /// closed form) is fitted by the step-5 fitter ([`Draft::fitted_loops`]) to D10's aim;
+    /// the edges it fitted are returned. A face whose uses are all exact does no fitting
+    /// work: the exact writer runs first, and the fitter only where it refuses with
+    /// `NeedsFit`.
     fn records(
         draft: &mut Draft,
         doc: Document,
         ends: &BTreeMap<EdgeId, [VertexId; 2]>,
         face: &mut FaceIn,
-    ) -> Result<Vec<LoopRecord>> {
+        entity: &BTreeMap<EdgeId, u64>,
+        fit: &mut Fit<'_>,
+    ) -> Result<(Vec<LoopRecord>, Vec<FittedUse>)> {
         // A collapsed edge at every joint at a pole: the pole's segment in uv is where the
         // loop meets the pole's line, a whole turn when the uses either side leave it at
         // the same `u` (a face bounded by its seam alone), which no gap would show.
@@ -657,14 +887,24 @@ impl Builder<'_> {
                 }
             }
         }
+        let mut fitting = false;
         loop {
             let about: Vec<Vec<(EdgeId, Sense)>> = if face.natural {
                 face.loops.clone()
             } else {
                 face.loops.iter().map(|l| reversed(l)).collect()
             };
-            match draft.exact_loops(&face.surface, &about, &doc) {
+            let written = if fitting {
+                let given = Self::givens(draft, doc, &face.surface, &about, entity, fit)?;
+                draft.fitted_loops(&face.surface, &about, &given, &doc, fit.budget, fit.stop)
+            } else {
+                draft
+                    .exact_loops(&face.surface, &about, &doc)
+                    .map(|r| (r, Vec::new()))
+            };
+            match written {
                 Ok(r) => return Ok(r),
+                Err(PcurveWriteError::NeedsFit { .. }) if !fitting => fitting = true,
                 Err(PcurveWriteError::PoleNeedsEdge { lp, at }) => {
                     // The vertex between use `at - 1` and use `at` of the loop as written,
                     // which is the same joint of the file's loop.
@@ -716,6 +956,67 @@ impl Builder<'_> {
         }
     }
 
+    /// What the fitter is handed for `about`'s uses with no exact pcurve: on a B-spline
+    /// face, the uv line a use's curve lies along where one is certified within the zone
+    /// (an iso line of a loft's or a skin's net, whose edge shares the surface's parameter);
+    /// the rest are fitted.
+    ///
+    /// # Errors
+    ///
+    /// [`BuildError::Pending`] ([`Waits::PcurveFit`]) for a use left to the fitter whose edge
+    /// is off the face past the zone (its accuracy recorded by the gaps): the fitter's
+    /// certificate aims at the zone plus that accuracy, which no fit of an off-surface edge
+    /// has been seen to reach (74 §67), so it is not run.
+    fn givens(
+        draft: &Draft,
+        doc: Document,
+        surface: &Surface,
+        about: &[Vec<(EdgeId, Sense)>],
+        entity: &BTreeMap<EdgeId, u64>,
+        fit: &mut Fit<'_>,
+    ) -> Result<Vec<Given>> {
+        let res = doc.resolution();
+        let zone = res.zone().mm();
+        let mut out: Vec<Given> = Vec::new();
+        for &(e, sense) in about.iter().flatten() {
+            let Some(view) = draft.edge(e) else { continue };
+            let Some(EdgeShape::Curve { curve, interval }) = view.shape() else {
+                continue;
+            };
+            if out.iter().any(|g| g.edge == e && g.sense == sense) {
+                continue;
+            }
+            // Only what the writer would fit; its other refusals stay its own.
+            match pcurve_of(curve, surface, *interval, res) {
+                Err(
+                    PcurveError::NoClosedForm { .. }
+                    | PcurveError::Inexact { .. }
+                    | PcurveError::NotOnSurface { .. },
+                ) => {}
+                _ => continue,
+            }
+            if let Surface::Nurbs(_) = surface
+                && let Some(pcurve) = uv_line(surface, curve, *interval, sense, zone, fit)
+            {
+                out.push(Given {
+                    edge: e,
+                    sense,
+                    pcurve,
+                    interval: *interval,
+                    bound: None,
+                });
+                continue;
+            }
+            if view.accuracy().is_some() {
+                return Err(BuildError::Pending {
+                    entity: entity.get(&e).copied().unwrap_or(0),
+                    waits: Waits::PcurveFit,
+                });
+            }
+        }
+        Ok(out)
+    }
+
     /// The first joint of loop `lp` (index of the use after it, and its vertex) at a pole of
     /// the face's surface with no collapsed edge on either side.
     fn pole_joint(
@@ -752,22 +1053,45 @@ impl Builder<'_> {
     }
 
     /// Writes every face, turning one whose loops prove it inside out.
-    fn write_faces(&mut self, shells: &[ShellPair]) -> Result<()> {
+    fn write_faces(&mut self, shells: &[ShellPair], mut fit: Fit<'_>) -> Result<()> {
         let ends: BTreeMap<EdgeId, [VertexId; 2]> =
             self.edges.iter().map(|e| (e.id, e.ends)).collect();
+        let entity: BTreeMap<EdgeId, u64> = self.edges.iter().map(|e| (e.id, e.entity)).collect();
+        let allowance = self.allowance();
         for f in &mut self.faces {
             let pair = shells
                 .get(f.shell)
                 .ok_or(BuildError::NotOrientable { shell: 0 })?;
             let sides = [pair.out, pair.inside];
-            let mut records = Self::records(&mut self.draft, *self.doc, &ends, f)?;
+            let (mut records, mut fitted) =
+                Self::records(&mut self.draft, *self.doc, &ends, f, &entity, &mut fit)?;
             if f.bounded
                 && FaceRecord::new(f.surface.clone(), sides, records.clone()).is_bounded_region()
                     == Some(false)
             {
                 f.natural = !f.natural;
-                records = Self::records(&mut self.draft, *self.doc, &ends, f)?;
+                (records, fitted) =
+                    Self::records(&mut self.draft, *self.doc, &ends, f, &entity, &mut fit)?;
                 self.notes.push(Note::TurnedFace { face: f.entity });
+            }
+            for u in fitted {
+                let edge = entity.get(&u.edge).copied().unwrap_or(0);
+                self.notes.push(Note::Fitted {
+                    face: f.entity,
+                    edge,
+                    bound: u.bound,
+                    proved: u.proved,
+                });
+                // The step report's raise is past the file's allowance (as for the gaps);
+                // the fitter's own (past D10's sum) is finer than that.
+                if u.bound > allowance {
+                    self.raised.push(Raise {
+                        entity: edge,
+                        gap: GapKind::PcurveToEdge,
+                        before: allowance,
+                        after: u.bound,
+                    });
+                }
             }
             if !f.marked && records.len() > 1 {
                 // No bound is marked outer: on a plane the outer loop is the one that alone
@@ -913,4 +1237,128 @@ impl Builder<'_> {
             .map_err(|u| BuildError::Unfinished(u.cause))?;
         Ok(body)
     }
+}
+
+/// The uv line `curve` over `over` lies along on `surface`, certified within `zone` by
+/// [`pcurve_edge_gap`], or `None`: the line through the feet of the curve's ends, affine in
+/// the curve's parameter. An end on a side of a closed direction (where the opposite side
+/// meets it within the zone) is tried on both sides; a line along such a side, used by a
+/// seam, keeps the side the use's direction runs along in the natural, counter-clockwise
+/// sense (up the `u` end, down the `u` start; along the `v` start, back along the `v` end).
+/// The feet and three screening points cost a few evaluations; only lines that pass the
+/// screen are certified.
+fn uv_line(
+    surface: &Surface,
+    curve: &Curve,
+    over: Extent1d,
+    sense: Sense,
+    zone: f64,
+    fit: &mut Fit<'_>,
+) -> Option<Curve2> {
+    let (t0, t1) = (over.min(), over.max());
+    let mut foot = |t: f64| {
+        surface
+            .invert(curve.point(t), None, None, fit.budget, fit.stop)
+            .ok()
+            .map(|i| i.into_foot().at)
+    };
+    let (a, b) = (foot(t0)?, foot(t1)?);
+    let domain = surface.domain();
+    let bounded = |d: ParamDomain| match d {
+        ParamDomain::Bounded(x) => Some(x),
+        _ => None,
+    };
+    let (du, dv) = (bounded(domain.u), bounded(domain.v));
+    // The sides an end may stand on in each direction: its own coordinate, and each side
+    // of a bounded direction the surface meets the end's point on within the zone.
+    let sides = |p: Point2| -> Vec<Point2> {
+        let at = surface.point(p);
+        let near = |q: Point2| (surface.point(q) - at).length() <= zone;
+        let mut us = vec![p.x];
+        if let Some(x) = du {
+            us.extend(
+                [x.min(), x.max()]
+                    .into_iter()
+                    .filter(|&u| near(Point2::new(u, p.y))),
+            );
+        }
+        let mut vs = vec![p.y];
+        if let Some(x) = dv {
+            vs.extend(
+                [x.min(), x.max()]
+                    .into_iter()
+                    .filter(|&v| near(Point2::new(p.x, v))),
+            );
+        }
+        us.iter()
+            .flat_map(|&u| vs.iter().map(move |&v| Point2::new(u, v)))
+            .collect()
+    };
+    let screen = |pc: &Curve2| {
+        [0.25, 0.5, 0.75].iter().all(|&s| {
+            let t = t0 + (t1 - t0) * s;
+            (surface.point(pc.point(t)) - curve.point(t)).length() <= zone
+        })
+    };
+    let mut lines: Vec<(Curve2, Vec2)> = Vec::new();
+    for pa in sides(a) {
+        for pb in sides(b) {
+            let d = (pb - pa) / (t1 - t0);
+            let Ok(line) = Line2::new(pa - d * t0, d) else {
+                continue;
+            };
+            let pc = Curve2::Line(line);
+            // An end already on a side is listed twice: the same line once.
+            let again = lines.iter().any(|(q, e)| *e == d && q.point(t0) == pa);
+            if !again && screen(&pc) {
+                lines.push((pc, d));
+            }
+        }
+    }
+    if lines.len() > 1 {
+        // A seam's side: the use runs up the `u` end and along the `v` start.
+        let along = |pc: &Curve2, d: Vec2| {
+            let p = pc.point(t0);
+            let d = if sense == Sense::Forward { d } else { -d };
+            let u_ok = du.is_none_or(|x| {
+                if d.x == 0.0 && p.x == x.max() {
+                    d.y > 0.0
+                } else if d.x == 0.0 && p.x == x.min() {
+                    d.y < 0.0
+                } else {
+                    true
+                }
+            });
+            let v_ok = dv.is_none_or(|x| {
+                if d.y == 0.0 && p.y == x.min() {
+                    d.x > 0.0
+                } else if d.y == 0.0 && p.y == x.max() {
+                    d.x < 0.0
+                } else {
+                    true
+                }
+            });
+            u_ok && v_ok
+        };
+        let kept: Vec<_> = lines
+            .iter()
+            .filter(|(pc, d)| along(pc, *d))
+            .cloned()
+            .collect();
+        if !kept.is_empty() {
+            lines = kept;
+        }
+    }
+    lines.into_iter().map(|(pc, _)| pc).find(|pc| {
+        pcurve_edge_gap(
+            surface,
+            pc,
+            curve,
+            &over,
+            Aim::Against(zone),
+            fit.budget,
+            fit.stop,
+        )
+        .is_ok_and(|g| g.exceeds(zone) == Some(false))
+    })
 }

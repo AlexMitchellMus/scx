@@ -24,22 +24,25 @@
 use core::f64::consts::{FRAC_PI_2, FRAC_PI_3, PI};
 
 use scx_blend::{
-    BlendAsk, BlendOptions, Blended, Chamfer, CornerRoute, InsertError, PlanError, Size, SizeError,
-    TraceError, blend, classify, plan,
+    BlendAsk, BlendOptions, Blended, Chain, Chamfer, CornerRoute, InsertError, PlanError, Size,
+    SizeError, TraceError, blend, classify, plan, trace,
 };
+use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::{Class, Contacts, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
+use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
 use scx_surface::Surface;
-use scx_surface::blend::Section;
+use scx_surface::blend::{Blend, NetFit, Section, Size as DefSize};
 use scx_testkit::bodies::made::{self, Region, Segment, Span};
 
 fn mm(x: f64) -> Length {
@@ -396,7 +399,7 @@ fn a_fold_a_wide_angle_and_a_face_off_the_edge_are_refused_by_name() {
 }
 
 #[test]
-fn a_corner_of_chords_is_row_bl17() {
+fn a_corner_of_chords_is_row_bl15() {
     let body = block();
     let corner =
         [p(5.0, 10.0, 10.0), p(10.0, 5.0, 10.0), p(10.0, 10.0, 5.0)].map(|q| edge_at(&body, q));
@@ -425,7 +428,7 @@ fn a_corner_of_chords_is_row_bl17() {
                     },
                 )
                 .collect();
-            assert!(rows.contains(&"BL17"), "{kind}: {rows:?}");
+            assert!(rows.contains(&"BL15"), "{kind}: {rows:?}");
             assert!(matches!(
                 run(&body, &asks).unwrap_err(),
                 InsertError::Corner { .. }
@@ -458,6 +461,219 @@ fn the_wedge_conversion_inverts_the_setbacks() {
             close((r2 + r1 * c) / s, b);
             close((r1 + r2 * c) / s, a);
             assert_eq!(at.setbacks, [b, a]);
+        }
+    }
+}
+
+/// A round bar of radius 5 about the z axis cut by a plane through (0, 0, 5) tilted 20°
+/// about x: the rim is an ellipse along which the wedge between the plane and the bar runs
+/// from 70° to 110°.
+fn tilted_bar() -> (Brep, EdgeId, FaceId) {
+    let doc = Document::default();
+    let (s, c) = fmath::sin_cos(20f64.to_radians());
+    let (x, z) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, -s, c));
+    let y = z.cross(x);
+    let o = p(0.0, 0.0, 5.0) - x * 10.0 - y * 10.0 - z * 25.0;
+    let slab = made::block(
+        &Frame::new(o, z, x).unwrap(),
+        [mm(20.0), mm(20.0), mm(25.0)],
+        &doc,
+    )
+    .unwrap()
+    .body;
+    let bar = made::cylinder(
+        &Frame::new(p(0.0, 0.0, -1.0), Vec3::new(0.0, 0.0, 1.0), x).unwrap(),
+        mm(5.0),
+        mm(20.0),
+        &doc,
+    )
+    .unwrap()
+    .body;
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let body = boolean(&bar, &slab, BooleanOp::Intersect, &mut cx)
+        .unwrap()
+        .body;
+    // the rim on the tilted plane, above the bar's flat end
+    let rim = body
+        .edges()
+        .find(|e| {
+            let high = match e.shape() {
+                EdgeShape::Curve { curve, interval } => curve.point(interval.mid()).z > 2.0,
+                EdgeShape::Collapsed => false,
+            };
+            let plane = e
+                .fins()
+                .any(|f| matches!(body.face(f.face).unwrap().surface(), Surface::Plane(_)));
+            high && plane
+        })
+        .unwrap()
+        .id();
+    let top = body
+        .edge(rim)
+        .unwrap()
+        .fins()
+        .map(|f| f.face)
+        .find(|f| matches!(body.face(*f).unwrap().surface(), Surface::Plane(_)))
+        .unwrap();
+    (body, rim, top)
+}
+
+/// Each foot's setback at `station`: its distance from where the supports' tangent planes
+/// at the feet meet, in the plane of the feet's normals.
+fn held_setbacks(blend: &Blend, st: &scx_surface::blend::Station) -> [f64; 2] {
+    let [f1, f2] = st.feet();
+    let [n1, n2] = [0, 1].map(|k| {
+        let s = blend.supports()[k].surface();
+        Vec3::from(s.normal(st.uv()[k], [Approach::Above; 2]).unwrap())
+    });
+    // X = F1 + a n1 + b n2 on both tangent planes
+    let q = n1.dot(n2);
+    let g = (f1 - f2).dot(n2);
+    let b = -g / (1.0 - q * q);
+    let x = f1 + n1 * (-b * q) + n2 * b;
+    [(x - f1).length(), (x - f2).length()]
+}
+
+#[test]
+fn a_chamfer_holds_its_setbacks_where_the_wedge_varies() {
+    let (body, rim, top) = tilted_bar();
+    let size = Size::Chamfer(Chamfer::Distances {
+        first: mm(1.0),
+        second: mm(0.6),
+        along: top,
+    });
+    let traced = || {
+        let chain = Chain::new(&body, &[rim]).unwrap();
+        trace(
+            &body,
+            &chain,
+            size,
+            Section::Chord,
+            mm(1e-4),
+            &mut Budget::new(1_000_000),
+            &Stop::new(),
+        )
+        .unwrap()
+    };
+    let got = traced();
+    let run = &got.runs()[0];
+    let blend = run.blend();
+    assert!(run.exact().is_none());
+    let k = usize::from(run.faces()[1] == top);
+    let want = if k == 0 { [1.0, 0.6] } else { [0.6, 1.0] };
+    assert!(matches!(
+        blend.size(),
+        DefSize::Setbacks([a, b]) if a.mm() == want[0] && b.mm() == want[1]
+    ));
+    // the same chamfer with the middle's offsets held instead: its setbacks drift
+    let mid = run.spans()[run.spans().len() / 2];
+    let offsets = {
+        let st = blend
+            .station_from(mid.t()[0], mid.controls().map(|c| c[0]))
+            .unwrap();
+        Blend::new(
+            blend.supports().clone(),
+            blend.spine().clone(),
+            DefSize::Offsets(st.offsets().map(mm)),
+            Section::Chord,
+        )
+        .unwrap()
+    };
+    let (mut worst, mut drift) = (0.0_f64, 0.0_f64);
+    for span in run.spans() {
+        let seed = span.controls().map(|c| c[0]);
+        let st = blend.station_from(span.t()[0], seed).unwrap();
+        let got = held_setbacks(blend, &st);
+        for (g, w) in got.iter().zip(want) {
+            worst = worst.max((g - w).abs());
+        }
+        let off = offsets.station_from(span.t()[0], seed).unwrap();
+        for (g, w) in held_setbacks(&offsets, &off).iter().zip(want) {
+            drift = drift.max((g - w).abs());
+        }
+    }
+    assert!(worst < 1e-9, "held setbacks off by {worst}");
+    assert!(
+        drift > 1e-2,
+        "the wedge varies: offsets' setbacks drift {drift}"
+    );
+    // a second trace gives the same spans, bit for bit
+    assert_eq!(traced().runs()[0].spans(), run.spans());
+    // the net over the middle span is certified, its rows' ends on the held feet
+    let along = Extent1d::new(mid.t()[0], mid.t()[1]).unwrap();
+    let net = blend
+        .to_nurbs(
+            along,
+            1e-6,
+            NetFit::Exact,
+            &mut Budget::new(10_000),
+            &Stop::new(),
+        )
+        .unwrap();
+    let bound = net.bound().unwrap();
+    assert!(bound <= 1e-6, "{bound}");
+    let st = blend
+        .station_from(mid.t()[0], mid.controls().map(|c| c[0]))
+        .unwrap();
+    for (v, foot) in [0.0, 1.0].into_iter().zip(st.feet()) {
+        let [x, y, z] = net
+            .net()
+            .point([mid.t()[0], v], [Approach::Above; 2])
+            .unwrap();
+        let gap = (p(x, y, z) - foot).length();
+        assert!(
+            gap <= bound + st.bound() + 1e-9,
+            "row end {v} is {gap} off its foot"
+        );
+    }
+}
+
+#[test]
+fn between_planes_held_setbacks_are_the_offsets_chamfer() {
+    // the wedge is the same all along: the trace keeps the offsets (and the closed form),
+    // and held setbacks give the same feet to rounding
+    let body = prism();
+    let e = edge_at(&body, p(7.5, 2.5 * 3.0_f64.sqrt(), 10.0));
+    let faces: Vec<FaceId> = body.edge(e).unwrap().fins().map(|f| f.face).collect();
+    let size = Size::Chamfer(Chamfer::Distances {
+        first: mm(1.0),
+        second: mm(1.5),
+        along: faces[0],
+    });
+    let chain = Chain::new(&body, &[e]).unwrap();
+    let got = trace(
+        &body,
+        &chain,
+        size,
+        Section::Chord,
+        mm(1e-4),
+        &mut Budget::new(1_000_000),
+        &Stop::new(),
+    )
+    .unwrap();
+    let run = &got.runs()[0];
+    let blend = run.blend();
+    assert!(run.exact().is_some());
+    assert!(matches!(blend.size(), DefSize::Offsets(_)));
+    let k = usize::from(run.faces()[1] == faces[0]);
+    let held = Blend::new(
+        blend.supports().clone(),
+        blend.spine().clone(),
+        DefSize::Setbacks(if k == 0 {
+            [mm(1.0), mm(1.5)]
+        } else {
+            [mm(1.5), mm(1.0)]
+        }),
+        Section::Chord,
+    )
+    .unwrap();
+    for span in run.spans() {
+        let seed = span.controls().map(|c| c[0]);
+        let a = blend.station_from(span.t()[0], seed).unwrap();
+        let b = held.station_from(span.t()[0], seed).unwrap();
+        for (x, y) in a.feet().iter().zip(b.feet()) {
+            assert!((*x - y).length() < 1e-12, "{x:?} {y:?}");
         }
     }
 }

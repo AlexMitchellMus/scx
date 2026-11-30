@@ -8,8 +8,8 @@
 //! round one loop in the order given, each running either way: it is turned to run on from
 //! the one before (the pin's rule). Every join must be within the document's zone, otherwise
 //! [`PatchRefusal::Gap`] names it with its distance. Each side takes its exact NURBS form (a
-//! line's degree 1, a circle's rational quadratic arcs, a NURBS curve restricted); other
-//! kinds are [`PatchUnsupported::Form`].
+//! line's degree 1, a circle's or an ellipse's rational quadratic arcs, a NURBS curve
+//! restricted); other kinds are [`PatchUnsupported::Form`].
 //!
 //! **Made compatible exactly.** The forms are worked in homogeneous coordinates `(w P, w)` as
 //! polynomial curves in four dimensions, so a rational side is blended as its numerator and
@@ -223,7 +223,7 @@ pub enum PatchRefusal {
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub enum PatchUnsupported {
-    /// A side with no exact NURBS form here (an ellipse, a parabola, a hyperbola).
+    /// A side with no exact NURBS form here (a parabola, a hyperbola).
     Form(usize),
     /// The blended weights of a rational patch are not all positive.
     Weights,

@@ -6,17 +6,28 @@
 //! faces and `S'(f)` each face's surface after the replacement (the new one on `G`, the old
 //! one elsewhere):
 //!
-//! 1. Each new surface is oriented by the old face: where its normal at the face's first
-//!    vertex points against the old surface's, the new one is reversed (the pin's WR-777
-//!    took the old face's middle; a vertex is on both closed forms here).
+//! 1. Each new surface is oriented by the old face: a sphere or torus keeps the old one's
+//!    sense (its side is its own, away from its centre or its tube's); any other is reversed
+//!    where its normal at the face's first vertex points against the old surface's (the pin's
+//!    WR-777 took the old face's middle; a vertex is on both closed forms here).
 //! 2. Every edge with a fin on `G` gets its curve from the closed-form intersection of its
 //!    two faces' new surfaces ([`scx_ssi::analytic::intersect`]) over a work box (the body's
-//!    box grown by its diagonal and by how far the faces move). A seam of a cylinder or
-//!    cone becomes the new surface's `u` start ruling.
+//!    box grown by its diagonal and by how far the faces move). A seam becomes the new
+//!    surface's iso line at its `u` start: a cylinder's or cone's ruling, a sphere's
+//!    meridian, a ring torus's meridian or, for the seam that runs along `u`, its parallel
+//!    at the `v` start. A pole (a collapsed edge) stays collapsed at its vertex.
 //! 3. Every vertex of an edge so changed is put where one of its edges' curves meets a
 //!    surface of one of its faces that the curve is not on ([`intersect_curve`]): an
 //!    unchanged edge first, then a seam, then a new edge; the hit nearest the old point. It
-//!    must then lie on every one of its faces' surfaces.
+//!    must then lie on every one of its faces' surfaces. A vertex whose every edge is a seam
+//!    or pole of one replaced face is that face's own point: a sphere's pole on the old
+//!    one's side, a cone's apex, the crossing of a ring torus's seams.
+//!
+//! **Rigid carry (LO3s).** [`move_faces`](crate::move_faces) passes its rigid map with the
+//! faces it moves: an edge between two of them is the old edge under the map, and a vertex
+//! all of whose faces it moves is the old point under the map, with no intersection. A body
+//! moved whole is the moved body to the bit, and a blend moved with its tangent sides keeps
+//! its tangent edges without meeting them again.
 //! 4. Every edge of a moved vertex gets its interval between its new ends, its curve turned
 //!    to run as the old one did; a closed edge takes a full turn.
 //! 5. The touched faces get exact pcurves ([`Draft::write_pcurves`]), the edges touched are
@@ -31,14 +42,16 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Absent, Brep, EdgeGeom, EdgeId, EdgeShape, FaceId, VertexId};
-use scx_curve::{Curve, Line};
+use scx_curve::{Circle, Curve, CurveError, Line, Part};
 use scx_num::budget::{Budget, Stop};
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
-use scx_num::units::{Accuracy, Resolution};
+use scx_num::frame::{Frame, Sense};
+use scx_num::math::Affine;
+use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
 use scx_ssi::analytic::{self, Contact, Intersection, IntersectionCurve};
@@ -103,7 +116,8 @@ pub enum ReplaceUnsupported {
         /// The edge.
         edge: EdgeId,
     },
-    /// A collapsed edge (a pole) on a face that moves.
+    /// A collapsed edge (a pole) at a vertex that must be met by a curve: one whose faces
+    /// are not all the pole's own face, nor all carried by one map.
     Collapsed {
         /// The edge.
         edge: EdgeId,
@@ -113,7 +127,8 @@ pub enum ReplaceUnsupported {
         /// The edge.
         edge: EdgeId,
     },
-    /// A seam on a new sphere or torus.
+    /// A seam or lone vertex on a new surface with no iso-line rule for it: a horn torus,
+    /// or a kind other than the old one's.
     Seam {
         /// The face.
         face: FaceId,
@@ -146,6 +161,28 @@ pub fn replace_faces(
     with: &[(FaceId, Surface)],
     cx: &mut Cx<'_>,
 ) -> Result<Done<Replaced>, LocalError> {
+    replace_carrying(body, with, None, cx)
+}
+
+/// Faces of a body that one rigid map moves together (research 78 LO3s): every edge between
+/// two of them, and every vertex all of whose faces are among them, is carried by the map
+/// instead of being met again. Built by [`move_faces`](crate::move_faces), which knows the
+/// map; each face's new surface must be its old one's image under it (or the old one, where
+/// the map leaves it in place).
+pub(crate) struct Carry {
+    /// The rigid map.
+    pub(crate) map: Affine,
+    /// The faces it moves.
+    pub(crate) faces: BTreeSet<FaceId>,
+}
+
+/// [`replace_faces`], with the faces of `carry` moved by its map.
+pub(crate) fn replace_carrying(
+    body: &Brep,
+    with: &[(FaceId, Surface)],
+    carry: Option<Carry>,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Replaced>, LocalError> {
     let res = cx.doc.resolution();
     if body.resolution() != res {
         return Err(LocalRefusal::OtherDocument.into());
@@ -160,6 +197,7 @@ pub fn replace_faces(
         budget: &mut budget,
         stop: cx.stop,
         calls: 0,
+        carry,
     };
     for (face, surface) in with {
         let old = body.face(*face).ok_or(LocalRefusal::NoFace(*face))?;
@@ -229,6 +267,8 @@ pub(crate) struct Work<'a, 'b> {
     pub(crate) stop: &'b Stop,
     /// The intersections made.
     pub(crate) calls: u64,
+    /// The faces moved by one rigid map, if any.
+    pub(crate) carry: Option<Carry>,
 }
 
 /// The geometry the draft is given.
@@ -239,12 +279,25 @@ struct Plan {
     faces: BTreeSet<FaceId>,
 }
 
+/// How a moved vertex is placed.
+enum Placing {
+    /// By the carry's map: every face round it moves with it.
+    Carried,
+    /// At a pole or seam crossing of its one face.
+    Lone(FaceId),
+    /// Where one of its edges' curves meets a surface of one of its faces.
+    Hit,
+}
+
 /// An edge's curve after the replacement, before its piece is chosen.
 pub(crate) enum NewCurve {
     /// The pieces of its faces' new surfaces' intersection, and whether it gave points only.
     Pieces(Vec<IntersectionCurve>, bool),
-    /// A seam's new ruling.
+    /// A seam's new iso line: a cylinder's or cone's ruling, a sphere's meridian, a torus's
+    /// meridian or parallel.
     Seam(Curve),
+    /// The old curve under the carry's map, and its interval moved onto the image.
+    Carried(Curve, Extent1d),
     /// The surfaces are one.
     Coincident,
 }
@@ -263,6 +316,50 @@ pub(crate) const fn is_analytic(s: &Surface) -> bool {
 const SIDES: [Approach; 2] = [Approach::Above, Approach::Above];
 
 impl Work<'_, '_> {
+    /// Whether the carry moves face `f`.
+    fn carries_face(&self, f: FaceId) -> bool {
+        self.carry.as_ref().is_some_and(|c| c.faces.contains(&f))
+    }
+
+    /// Whether the carry moves both faces of edge `e`.
+    fn carries_edge(&self, e: EdgeId) -> Result<bool, LocalError> {
+        if self.carry.is_none() {
+            return Ok(false);
+        }
+        let [a, b] = self.fins(e)?;
+        Ok(self.carries_face(a) && self.carries_face(b))
+    }
+
+    /// Whether the carry moves every face round vertex `v`.
+    fn carries_vertex(&self, v: VertexId) -> Result<bool, LocalError> {
+        if self.carry.is_none() {
+            return Ok(false);
+        }
+        let vx = self.body.vertex(v).ok_or_else(|| absent(v.into()))?;
+        for e in vx.edges() {
+            if !self.around(e.id())?.iter().all(|&f| self.carries_face(f)) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// The old geometry of edge `e` under the carry's map.
+    fn carried(&self, e: EdgeId) -> Result<Option<NewCurve>, LocalError> {
+        let Some(carry) = &self.carry else {
+            return Ok(None);
+        };
+        let edge = self.body.edge(e).ok_or_else(|| absent(e.into()))?;
+        let EdgeShape::Curve { curve, interval } = &edge.geometry().shape else {
+            return Ok(None);
+        };
+        let (image, shift) = curve.transformed(&carry.map)?;
+        let ivl = shift
+            .extent(*interval)
+            .ok_or(LocalDefect::Curve(CurveError::NotFinite(Part::Map)))?;
+        Ok(Some(NewCurve::Carried(image, ivl)))
+    }
+
     /// The face's surface after the replacement.
     fn surface(&self, f: FaceId) -> Option<&Surface> {
         self.new
@@ -290,6 +387,16 @@ impl Work<'_, '_> {
         }
     }
 
+    /// The faces of the edge's fins: one for a collapsed edge (a pole), else as [`Self::fins`].
+    fn around(&self, e: EdgeId) -> Result<Vec<FaceId>, LocalError> {
+        let edge = self.body.edge(e).ok_or_else(|| absent(e.into()))?;
+        let fins: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
+        match fins.len() {
+            1 | 2 => Ok(fins),
+            _ => Err(ReplaceUnsupported::NonManifold { edge: e }.into()),
+        }
+    }
+
     fn plan(&mut self) -> Result<Plan, LocalError> {
         let body = self.body;
         // The replaced faces' edges, the neighbours and the supported kinds.
@@ -306,25 +413,27 @@ impl Work<'_, '_> {
             }
         }
         for &e in &changed {
+            if is_collapsed(body, e)? {
+                continue;
+            }
             let [a, b] = self.fins(e)?;
             for f in [a, b] {
                 if !self.surface(f).is_some_and(is_analytic) {
                     return Err(ReplaceUnsupported::NotAnalytic { face: f }.into());
                 }
             }
-            if a == b {
+            if a == b && !self.carries_face(a) {
                 seams.insert(e);
-                let s = self.surface_of(a)?;
-                if s.domain().u.period().is_none() {
+                if self.surface_of(a)?.domain().u.period().is_none() {
                     return Err(ReplaceRefusal::SeamOpens { face: a }.into());
-                }
-                if !matches!(s, Surface::Cylinder(_) | Surface::Cone(_)) {
-                    return Err(ReplaceUnsupported::Seam { face: a }.into());
                 }
             }
         }
+        // A carried face keeps its side: the map is a proper rigid motion.
         for &g in &replaced {
-            self.orient(g)?;
+            if !self.carries_face(g) {
+                self.orient(g)?;
+            }
         }
         // The vertices that move and every edge they end.
         let mut moved: BTreeSet<VertexId> = BTreeSet::new();
@@ -337,39 +446,90 @@ impl Work<'_, '_> {
             let vx = body.vertex(v).ok_or_else(|| absent(v.into()))?;
             touched.extend(vx.edges().map(scx_brep::Edge::id));
         }
+        // How each moved vertex is placed: by the map, at a pole or seam crossing of its one
+        // face, or by a curve meeting a surface.
+        let mut placing: BTreeMap<VertexId, Placing> = BTreeMap::new();
+        for &v in &moved {
+            let how = if self.carries_vertex(v)? {
+                Placing::Carried
+            } else if let Some(g) = self.lone_face(v)? {
+                Placing::Lone(g)
+            } else {
+                Placing::Hit
+            };
+            placing.insert(v, how);
+        }
+        let mut collapsed: BTreeSet<EdgeId> = BTreeSet::new();
         for &e in &touched {
             let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
             if matches!(edge.geometry().shape, EdgeShape::Collapsed) {
-                return Err(ReplaceUnsupported::Collapsed { edge: e }.into());
+                let at = edge.geometry().ends[0];
+                if matches!(placing.get(&at), Some(Placing::Hit) | None) {
+                    return Err(ReplaceUnsupported::Collapsed { edge: e }.into());
+                }
+                collapsed.insert(e);
             }
         }
-        let corners = self.work_box(&moved)?;
-        // The new curves of the replaced faces' edges.
+        // The new curves: carried by the map, a seam's iso line, or a section.
         let mut curves: BTreeMap<EdgeId, NewCurve> = BTreeMap::new();
+        for &e in &touched {
+            if collapsed.contains(&e) || !self.carries_edge(e)? {
+                continue;
+            }
+            if let Some(c) = self.carried(e)? {
+                curves.insert(e, c);
+            }
+        }
+        let needs_box = changed
+            .iter()
+            .any(|e| !curves.contains_key(e) && !seams.contains(e) && !collapsed.contains(e))
+            || placing.values().any(|p| matches!(p, Placing::Hit));
+        let corners = if needs_box {
+            Some(self.work_box(&moved)?)
+        } else {
+            None
+        };
+        let boxed = |c: &Option<[Point3; 8]>| c.ok_or(LocalError::from(LocalDefect::NoBox));
         for &e in &changed {
+            if curves.contains_key(&e) || collapsed.contains(&e) {
+                continue;
+            }
             let [a, b] = self.fins(e)?;
             let c = if seams.contains(&e) {
-                NewCurve::Seam(self.seam(a)?)
+                NewCurve::Seam(self.seam(a, e)?)
             } else {
-                self.section(e, a, b, &corners)?
+                self.section(e, a, b, &boxed(&corners)?)?
             };
             curves.insert(e, c);
         }
         // The vertices.
         let mut vertices: BTreeMap<VertexId, Point3> = BTreeMap::new();
         let mut at_apex: Vec<FaceId> = Vec::new();
-        for &v in &moved {
-            let (p, apex) = self.vertex(v, &changed, &curves, &corners)?;
+        for (&v, how) in &placing {
+            let p = match how {
+                Placing::Carried => {
+                    let old = body.vertex(v).ok_or_else(|| absent(v.into()))?.point();
+                    self.carry.as_ref().map_or(old, |c| c.map.apply(old))
+                }
+                Placing::Lone(g) => self.lone_point(v, *g)?,
+                Placing::Hit => {
+                    let (p, apex) = self.vertex(v, &changed, &curves, &boxed(&corners)?)?;
+                    at_apex.extend(apex);
+                    p
+                }
+            };
             vertices.insert(v, p);
-            at_apex.extend(apex);
         }
         // The edges.
         let mut edges: BTreeMap<EdgeId, (Curve, Extent1d)> = BTreeMap::new();
         let mut faces: BTreeSet<FaceId> = self.new.keys().copied().collect();
         for &e in &touched {
+            faces.extend(self.around(e)?);
+            if collapsed.contains(&e) {
+                continue;
+            }
             let new = self.edge(e, curves.get(&e), &vertices)?;
             edges.insert(e, new);
-            faces.extend(self.fins(e)?);
         }
         if let Some(&face) = at_apex.first() {
             return Err(ReplaceRefusal::ConePastApex { face }.into());
@@ -381,6 +541,61 @@ impl Work<'_, '_> {
         })
     }
 
+    /// The one face round `v` when every edge there is a seam or a pole of it and it is
+    /// replaced: a sphere's or cone's pole, or the crossing of a torus's two seams.
+    fn lone_face(&self, v: VertexId) -> Result<Option<FaceId>, LocalError> {
+        let vx = self.body.vertex(v).ok_or_else(|| absent(v.into()))?;
+        let mut one: Option<FaceId> = None;
+        for e in vx.edges() {
+            for f in self.around(e.id())? {
+                match one {
+                    None => one = Some(f),
+                    Some(g) if g == f => {}
+                    Some(_) => return Ok(None),
+                }
+            }
+        }
+        Ok(one.filter(|g| self.new.contains_key(g)))
+    }
+
+    /// Where the lone vertex `v` of face `g` goes on its new surface: the sphere's pole on
+    /// the old one's side (south at `v = 0`, north at `v = 1`), the cone's apex, or the ring
+    /// torus's point at its `u` and `v` starts, where its seams cross.
+    fn lone_point(&mut self, v: VertexId, g: FaceId) -> Result<Point3, LocalError> {
+        let old_p = self.body.vertex(v).ok_or_else(|| absent(v.into()))?.point();
+        let old = self
+            .body
+            .face(g)
+            .ok_or_else(|| absent(g.into()))?
+            .surface()
+            .clone();
+        let new = self.surface_of(g)?.clone();
+        let p = match (&old, &new) {
+            (Surface::Sphere(_), Surface::Sphere(s)) => {
+                let (uv, _) = self.foot(&old, old_p)?;
+                let [south, north] = s.poles();
+                if uv.y < 0.5 { south.point } else { north.point }
+            }
+            (Surface::Cone(_), Surface::Cone(c)) => c.pole().point,
+            (Surface::Torus(_), Surface::Torus(t)) if t.pole().is_none() => {
+                let d = new.domain();
+                match (d.u, d.v) {
+                    (
+                        ParamDomain::Periodic { base: u0, .. },
+                        ParamDomain::Periodic { base: v0, .. },
+                    ) => new.point(Point2::new(u0, v0)),
+                    _ => return Err(ReplaceUnsupported::Seam { face: g }.into()),
+                }
+            }
+            _ => return Err(ReplaceUnsupported::Seam { face: g }.into()),
+        };
+        let (_, d) = self.foot(&new, p)?;
+        if d > self.tol {
+            return Err(gap(vec![g]).into());
+        }
+        Ok(p)
+    }
+
     /// Turns the new surface of `g` to face the way the old one does at the face's first
     /// vertex where both have a normal.
     fn orient(&mut self, g: FaceId) -> Result<(), LocalError> {
@@ -389,6 +604,21 @@ impl Work<'_, '_> {
         let Some(new) = self.new.get(&g).cloned() else {
             return Ok(());
         };
+        // A sphere's or torus's side is its own: its normal points away from its centre or
+        // its tube's for one sense and toward it for the other, wherever the new one stands.
+        // Sampling a vertex would not do: one far from a moved ring foots on its inner side.
+        let same = match (&old, &new) {
+            (Surface::Sphere(a), Surface::Sphere(b)) => Some(a.sense() == b.sense()),
+            (Surface::Torus(a), Surface::Torus(b)) => Some(a.sense() == b.sense()),
+            _ => None,
+        };
+        if let Some(same) = same {
+            if !same {
+                let (r, _) = new.reversed(ParamAxis::U);
+                self.new.insert(g, r);
+            }
+            return Ok(());
+        }
         let points: Vec<Point3> = face.uses().map(|u| u.start().point()).collect();
         for p in points {
             let (uo, _) = self.foot(&old, p)?;
@@ -490,26 +720,87 @@ impl Work<'_, '_> {
         }
     }
 
-    /// The new surface's `u` start ruling: the seam of a cylinder or cone on face `f`.
-    fn seam(&self, f: FaceId) -> Result<Curve, LocalError> {
-        let s = self.surface_of(f)?;
-        let ParamDomain::Periodic { base: u0, .. } = s.domain().u else {
+    /// The new iso line of seam `e` of face `f`, at the new surface's period start: a
+    /// cylinder's or cone's `u` start ruling, a sphere's `u` start meridian, and a torus's
+    /// meridian at its `u` start or parallel at its `v` start, as the old seam ran along `v`
+    /// or `u`.
+    fn seam(&mut self, f: FaceId, e: EdgeId) -> Result<Curve, LocalError> {
+        let s = self.surface_of(f)?.clone();
+        let d = s.domain();
+        let ParamDomain::Periodic { base: u0, .. } = d.u else {
             return Err(ReplaceRefusal::SeamOpens { face: f }.into());
         };
-        let (a, b) = match s {
-            Surface::Cylinder(_) => (s.point(Point2::new(u0, 0.0)), s.point(Point2::new(u0, 1.0))),
+        let circle = |origin: Point3, z: Vec3, x: Vec3, r: f64| -> Result<Curve, LocalError> {
+            let frame = Frame::new(origin, z, x)
+                .ok_or(LocalDefect::Curve(CurveError::NotFinite(Part::Origin)))?;
+            Ok(Circle::new(frame, Length::from_mm(r), Sense::Forward)?.into())
+        };
+        match &s {
+            Surface::Cylinder(_) => Ok(Line::through(
+                s.point(Point2::new(u0, 0.0)),
+                s.point(Point2::new(u0, 1.0)),
+            )?
+            .into()),
             Surface::Cone(c) => {
                 let apex = c.pole();
-                let along = match s.domain().v {
+                let along = match d.v {
                     ParamDomain::AtLeast { from, .. } => from + 1.0,
                     ParamDomain::AtMost { to, .. } => to - 1.0,
                     _ => apex.v + 1.0,
                 };
-                (apex.point, s.point(Point2::new(u0, along)))
+                Ok(Line::through(apex.point, s.point(Point2::new(u0, along)))?.into())
             }
-            _ => return Err(ReplaceUnsupported::Seam { face: f }.into()),
+            Surface::Sphere(sp) => {
+                let o = sp.frame().origin();
+                let z = sp.frame().z().as_vec();
+                let x = s.point(Point2::new(u0, 0.5)) - o;
+                circle(o, x.cross(z), x, sp.radius().mm())
+            }
+            Surface::Torus(t) if t.pole().is_none() => {
+                let o = t.frame().origin();
+                let z = t.frame().z().as_vec();
+                let (big, small) = (t.major().mm(), t.minor().mm());
+                if self.runs_along_v(e, f)? {
+                    // The meridian: the tube's circle about its centre at `u0`.
+                    let out = s.point(Point2::new(u0, 0.0)) - o;
+                    let radial = out - z * out.dot(z);
+                    let c = o + radial * (big / radial.length());
+                    circle(c, radial.cross(z), radial, small)
+                } else {
+                    let ParamDomain::Periodic { base: v0, .. } = d.v else {
+                        return Err(ReplaceRefusal::SeamOpens { face: f }.into());
+                    };
+                    // The parallel at `v0`, about the axis.
+                    let at = s.point(Point2::new(u0, v0)) - o;
+                    let h = at.dot(z);
+                    let radial = at - z * h;
+                    circle(o + z * h, z, radial, radial.length())
+                }
+            }
+            _ => Err(ReplaceUnsupported::Seam { face: f }.into()),
+        }
+    }
+
+    /// Whether old edge `e` runs along `v` on face `f`'s old surface (its `u` the same at its
+    /// start and middle, within a millionth of the period): a meridian of a torus.
+    fn runs_along_v(&mut self, e: EdgeId, f: FaceId) -> Result<bool, LocalError> {
+        let edge = self.body.edge(e).ok_or_else(|| absent(e.into()))?;
+        let EdgeShape::Curve { curve, interval } = &edge.geometry().shape else {
+            return Err(ReplaceUnsupported::Collapsed { edge: e }.into());
         };
-        Ok(Line::through(a, b)?.into())
+        let (a, m) = (curve.point(interval.min()), curve.point(interval.mid()));
+        let old = self
+            .body
+            .face(f)
+            .ok_or_else(|| absent(f.into()))?
+            .surface()
+            .clone();
+        let Some(period) = old.domain().u.period() else {
+            return Ok(false);
+        };
+        let ((ua, _), (um, _)) = (self.foot(&old, a)?, self.foot(&old, m)?);
+        let du = (ua.x - um.x).rem_euclid(period);
+        Ok(du.min(period - du) <= 1.0e-6 * period)
     }
 
     /// The new place of `v`, and the cone faces whose apex it lands on.
@@ -524,12 +815,16 @@ impl Work<'_, '_> {
         let vx = body.vertex(v).ok_or_else(|| absent(v.into()))?;
         let old = vx.point();
         let mut faces: BTreeSet<FaceId> = BTreeSet::new();
-        // Candidates in order: unchanged edges, seams, new sections.
+        // Candidates in order: unchanged edges, carried edges, seams, new sections.
         let mut cands: Vec<(u8, Curve, [FaceId; 2])> = Vec::new();
         for e in vx.edges() {
             let id = e.id();
             let fins = self.fins(id)?;
             faces.extend(fins);
+            if let Some(NewCurve::Carried(c, _)) = curves.get(&id) {
+                cands.push((1, c.clone(), fins));
+                continue;
+            }
             if !changed.contains(&id) {
                 if let EdgeShape::Curve { curve, .. } = &e.geometry().shape {
                     cands.push((0, curve.clone(), fins));
@@ -537,10 +832,10 @@ impl Work<'_, '_> {
                 continue;
             }
             match curves.get(&id) {
-                Some(NewCurve::Seam(c)) => cands.push((1, c.clone(), fins)),
+                Some(NewCurve::Seam(c)) => cands.push((2, c.clone(), fins)),
                 Some(NewCurve::Pieces(ps, _)) => {
                     if let Some(c) = nearest_piece(ps, old) {
-                        cands.push((2, c, fins));
+                        cands.push((3, c, fins));
                     }
                 }
                 _ => {}
@@ -549,6 +844,10 @@ impl Work<'_, '_> {
         cands.sort_by_key(|c| c.0);
         let mut targets: Vec<FaceId> = faces.iter().copied().collect();
         targets.sort_by_key(|f| !self.new.contains_key(f));
+        // Two hits as far from the old point as each other (a line cutting a circle either
+        // side of its old tangent point) go to the round's side: the one nearer the vertices
+        // of the curved faces around the vertex.
+        let prefer = self.centroid(&faces);
         let mut found: Option<Point3> = None;
         'cands: for (_, c, fins) in &cands {
             for &t in &targets {
@@ -556,7 +855,7 @@ impl Work<'_, '_> {
                     continue;
                 }
                 let s = self.surface_of(t)?.clone();
-                if let Some(p) = self.hit(c, &s, old, corners)? {
+                if let Some(p) = self.hit_toward(c, &s, old, prefer, corners)? {
                     found = Some(p);
                     break 'cands;
                 }
@@ -594,12 +893,47 @@ impl Work<'_, '_> {
         Ok((p, apex))
     }
 
+    /// Where a tie between hits is broken toward: the mean of the old corners of the curved
+    /// analytic faces among `faces` (a round's side of a tangent point), else of the
+    /// replaced ones.
+    fn centroid(&self, faces: &BTreeSet<FaceId>) -> Option<Point3> {
+        let mean = |keep: &dyn Fn(&FaceId) -> bool| -> Option<Point3> {
+            let (mut sum, mut n) = (Vec3::ZERO, 0.0_f64);
+            for f in faces.iter().filter(|f| keep(f)) {
+                for u in self.body.face(*f)?.uses() {
+                    sum += u.start().point().to_vec();
+                    n += 1.0;
+                }
+            }
+            (n > 0.0).then(|| (sum / n).to_point())
+        };
+        let curved = |f: &FaceId| {
+            self.body.face(*f).is_some_and(|face| {
+                is_analytic(face.surface()) && !matches!(face.surface(), Surface::Plane(_))
+            })
+        };
+        mean(&curved).or_else(|| mean(&|f| self.new.contains_key(f)))
+    }
+
     /// Where `c` crosses `s` nearest `old`, over the work box.
     pub(crate) fn hit(
         &mut self,
         c: &Curve,
         s: &Surface,
         old: Point3,
+        corners: &[Point3; 8],
+    ) -> Result<Option<Point3>, LocalError> {
+        self.hit_toward(c, s, old, None, corners)
+    }
+
+    /// [`hit`](Self::hit), with hits as near `old` as the nearest one (within the tolerance)
+    /// told apart by their distance to `prefer`, when given.
+    pub(crate) fn hit_toward(
+        &mut self,
+        c: &Curve,
+        s: &Surface,
+        old: Point3,
+        prefer: Option<Point3>,
         corners: &[Point3; 8],
     ) -> Result<Option<Point3>, LocalError> {
         let se = self.extent(s, corners)?;
@@ -616,13 +950,30 @@ impl Work<'_, '_> {
         };
         self.calls += 1;
         let hits = intersect_curve(c, &ce, s, &se, self.res, self.budget, self.stop)?;
-        Ok(hits
+        let points: Vec<Point3> = hits
             .iter()
             .filter_map(|h| match h {
                 CurveSurfaceHit::Point { point, .. } => Some(*point),
                 CurveSurfaceHit::Overlap { .. } => None,
             })
-            .min_by(|a, b| a.distance(old).total_cmp(&b.distance(old))))
+            .collect();
+        let near = points
+            .iter()
+            .map(|p| p.distance(old))
+            .min_by(f64::total_cmp);
+        let Some(near) = near else {
+            return Ok(None);
+        };
+        let tied = points.iter().filter(|p| p.distance(old) <= near + self.tol);
+        Ok(match prefer {
+            Some(q) => tied
+                .min_by(|a, b| a.distance(q).total_cmp(&b.distance(q)))
+                .copied(),
+            None => points
+                .iter()
+                .min_by(|a, b| a.distance(old).total_cmp(&b.distance(old)))
+                .copied(),
+        })
     }
 
     /// The new curve and interval of edge `e`.
@@ -655,6 +1006,17 @@ impl Work<'_, '_> {
         let (mut curve, may_turn) = match new {
             None => (old.clone(), false),
             Some(NewCurve::Seam(c)) => (c.clone(), true),
+            // Both ends carried: the image as it is. Otherwise its run is kept (the map's
+            // shift is increasing) and its interval met at the new ends.
+            Some(NewCurve::Carried(c, ivl)) => {
+                let by_map = |w: &Self, v: VertexId| -> Result<bool, LocalError> {
+                    Ok(vertices.contains_key(&v) && w.carries_vertex(v)?)
+                };
+                if by_map(self, v0)? && by_map(self, v1)? {
+                    return Ok((c.clone(), *ivl));
+                }
+                (c.clone(), false)
+            }
             Some(NewCurve::Coincident) => return Err(gap(faces).into()),
             Some(NewCurve::Pieces(ps, only_points)) => {
                 let through: Vec<&IntersectionCurve> = ps
@@ -745,4 +1107,10 @@ fn range(d: ParamDomain, lo: f64, hi: f64, m: f64) -> Option<Extent1d> {
         ParamDomain::AtMost { to, .. } => Extent1d::new((lo - m).min(to - m), to),
         ParamDomain::Unbounded => Extent1d::new(lo - m, hi + m),
     }
+}
+
+/// Whether edge `e` of `body` is collapsed to a point (a pole).
+fn is_collapsed(body: &Brep, e: EdgeId) -> Result<bool, LocalError> {
+    let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
+    Ok(matches!(edge.geometry().shape, EdgeShape::Collapsed))
 }

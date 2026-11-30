@@ -4608,3 +4608,394 @@ only as the list of cases to cover.
 - A crossing check for curved faces.
 - A vertex with two or more seams.
 - Neighbours that would meet only past the work box.
+
+## LO4 as built (11-30)
+
+`scx_local::move_faces(body, faces, by: Motion, cx) -> Result<Done<Moved>, LocalError>`: each
+named face's surface is mapped, then LO3's `replace_faces` closes the body around the new
+surfaces. Nothing is rebuilt here: the operation is the surfaces, one refusal and the mapping of
+three causes.
+
+- **`Motion`.** `Translate(Vec3)`, `Rotate { point, axis: UnitVec3, angle: f64 }` and
+  `Offset(Length)`. The plan wrote `Rotate { axis: Line3, by: Angle }`; there is no `Angle` type
+  and `draft_faces` takes radians, so the point, a unit axis and radians are used (`Line3` would
+  also have pulled `scx-bodyq`'s type into the signature).
+- **Rigid motions** are `Surface::transformed(&Affine)` (`Affine::translation`, `Affine::rotation`):
+  an exact image for every analytic kind. A motion that leaves a surface equal returns the body
+  as it was with work 0 (LO3's own rule); a slide of a plane within itself or of a cylinder along
+  its axis is rebuilt without changing the volume.
+- **`Offset`** is `Surface::offset` (80 OF2a) by `out * d`, with `out` the face's material side
+  from topology (`out_side`, the one LO11 uses; its `out_sign` now wraps it). Positive grows the
+  solid at that face. A sheet's face has no side: `MoveRefusal::NoMaterialSide`. A collapse is
+  `OffsetCollapses { face, at }` (the cylinder's `at` is -5 for r 5), overflow
+  `OffsetOverflow`, a spindle torus `Unsupported(SpindleOffset)`, a NURBS or procedural face
+  `Unsupported(NurbsOffset)` before anything is fitted (LO4n, PK2).
+- **`TouchesBlend { faces }` (ruling F).** There is no blend record in step 8 (80's BL1), so a
+  blend is read from the body: an edge with exactly one of its two faces moved, a curved analytic
+  face on one side, and normals within `TANGENT_ANGLE = 1e-8` rad all along it (the proof
+  `scx_bodyq::tangent_all_along`; `Undecided` counts as tangent, as LO11's `contains_uv = None`
+  counts as on). The refusal names the curved faces. Planes alone never cost a proof. The remedy
+  is in the doc and in `Display`: remove the fillets first (LO6) or move with reblend (80's entry
+  in `scx-offset`). `scx-local` gets its `scx-bodyq` edge from 01's table (already listed).
+- **Fix in LO3 found by the port.** The pin's round moved out (`:4017`) meets the side
+  `x = 20` at `y = 15 +- w`, and the side moved in (`:4042`) meets the round at the same
+  `+- 0.995`: the old vertex is the tangent point, so the two hits are equidistant and
+  `min_by` took whichever came first. In the first case it took 13.995 and returned a body that
+  checks as `Solid` with its round sticking out past its side (V 7908.56 against 7905.88); the
+  second case passed only because the first came first. `hit_toward` now breaks a tie within the
+  resolution toward the mean of the old corners of the curved faces around the vertex ("the
+  round's side"), else of the replaced faces; with no tie it is the old nearest hit. No extra
+  intersection is made.
+
+Decisions:
+
+- **Blend by tangent edge, not by recognition.**
+  - For: it needs only the proof that exists; it covers cylinder, cone, torus and sphere rounds
+    alike; moving a blend with its tangent neighbours together is not wrongly refused.
+  - Against: a curved face tangent across one edge only (no fillet) is refused too, and LO6's
+    `identify` will say more precisely what a fillet is. LO6 can narrow the predicate.
+  - Adversarial check: the plan's "faces next to a blend" would refuse the pin's two cases; they
+    are the volume truths of the row. Here `move_faces` refuses both (`TouchesBlend`, naming the
+    round) and the same volumes are proved by putting the surface the motion gives on the face
+    through `replace_faces`, so the closed forms are still the test of the core.
+- **A blend moved with its tangent sides** (round and both sides offset together) is not torn,
+  and is refused by LO3 as `TangentMeet` (the new edges are tangent meets, SM6b). Tested by name;
+  not supported yet. An edge whose two faces move by one rigid map could be carried over without
+  a section; that is a possible LO3 improvement.
+- **Offset sign.** Along the outward normal, not the surface's natural normal, so the one rule
+  holds for both senses of a hole or a pin.
+
+Cost (throwaway `eprintln` per proof, removed): tangency proofs per `move_faces`, none for
+planes alone (all box cases), 2 for a cylinder or cone wall (the two rims; the seam has one face
+on both sides and is skipped), 1 for the side next to the round, 4 for the round itself (two
+tangent lines, two rims). `replace_faces`'s work is unchanged (its existing assertions, e.g.
+`cylinder_to_a_larger_radius` at 4, pass); the tie-break adds a mean of corner points per
+vertex.
+
+Tests (`crates/scx-local/tests/move_faces.rs`, 16; every success is held to its closed-form
+volume, `Class::Solid` and equal record bytes on a second run):
+
+- box top translated (1200, 700), side translated, slid in its own plane (1000);
+- the wedge: x = 10 turned about its bottom edge by 5, -5, 20 degrees, V = 1000 + 500 tan a;
+- the top turned about its mid line, V = 1000;
+- offsets: top, bottom with east, every face (12^3, 2^3);
+- cylinder wall offset +1, -1, 2.5 (pi r^2 h), a cap, a sideways translation, a slide along the
+  axis, collapse at -5, and the wall turned 20 degrees (pi r^2 h / cos a, an ellipse rim);
+- frustum wall offset by d is radius + d sqrt(1.04);
+- the pin's `:4017` (V = 20 (375 + A), tangent edges at (20, 15 + w) and (15 + w, 20)) and
+  `:4042` (V = 20 (19.9 * 20 - 4.9 * 5 + Q), edge at (19.9, 15 + sqrt(0.99))), each with the
+  `TouchesBlend` refusal naming the round and the volume through `replace_faces`;
+- a side far from the round moves freely; a blend with its sides waits on `TangentMeet`; zero
+  motions are no change with identical bytes; a sheet has no offset side and its rigid move is
+  LO3's `NonManifold`; bad calls; NURBS offset by name; the error text names the remedy.
+
+The pin's `:4017` and `:4042` ran under two "fix sets" (`UpstreamFixes::default` and `all`);
+there are no fix sets here, so each runs once. The pin's other `tangent_edges` and
+`a_refusal_leaves_the_input...` tests are not ported (the second is no longer a property:
+the input is `&Brep`).
+
+Open:
+
+- Offsets and rotations of a sphere or torus wall: LO3 refuses their seams and poles.
+- NURBS offsets (LO4n, PK2); tangent-meet outputs (SM6b); a rigid carry of edges between two
+  faces moved by one map.
+- LO6's recognition may narrow `TouchesBlend`'s predicate.
+- Sources: the pin (`local_operation.rs:4017, :4042`, `offset_faces.rs` for the tangent-blend
+  notion), 78 §2.6, 80 OF2a as built. No other kernel source was read.
+
+## LO3s as built (11-30)
+
+From LO4's Open: `replace_faces` (and so `move_faces`, `draft_faces`) takes sphere and torus
+walls, with their seams and poles, and `move_faces` carries the edges between faces moved by one
+rigid map instead of meeting them again.
+
+Built (`crates/scx-local/src/replace.rs`, `motion.rs`; no public signature changed):
+
+- **Seams of a sphere or torus.** A seam of a replaced face becomes the new surface's iso line
+  at its `u` start, in closed form: a sphere's meridian circle; a ring torus's meridian circle,
+  or for the seam that runs along `u` (found by the old edge's `u` at its start and middle) its
+  parallel at the `v` start. A cylinder's or cone's ruling as before. A horn torus, or a seam on
+  another kind, is `ReplaceUnsupported::Seam`; a new surface open in `u` is
+  `ReplaceRefusal::SeamOpens`.
+- **Poles and lone vertices.** A vertex whose every edge is a seam or pole of one replaced face
+  is that face's own point: the sphere's pole on the old one's side, the cone's apex, the ring
+  torus's seam crossing; it must lie within the tolerance of its foot or the gap does not close.
+  Its collapsed edges stay collapsed. A pole at a vertex that must be met by a curve stays
+  `Collapsed`. Edges with one fin (a pole's) no longer read as `NonManifold` in the vertex
+  walks.
+- **Sections** of a sphere or torus with its neighbours are SSI's closed forms (a plane's
+  circle on a sphere; circles of a plane across or along a torus's axis; coaxial pairs; a
+  Villarceau plane's circles); a spiric section is `NoClosedForm`.
+- **Orientation of a sphere or torus** is by its sense, not by sampling: its normal points away
+  from its centre (or its tube's) for one sense. Sampling a vertex was wrong for a ring moved
+  farther than its tube radius (the old vertex foots on the new ring's inner side, and the
+  surface was flipped: found by `a_ring_given_a_new_torus`). Planes, cylinders and cones keep
+  the sampled rule.
+- **Rigid carry.** `replace_carrying(body, with, Option<Carry>, cx)` (crate-private;
+  `replace_faces` passes `None`). `Carry { map: Affine, faces }`: an edge whose fins are all
+  carried is the old curve under `Curve::transformed` with its interval shifted; a vertex whose
+  faces are all carried is `map.apply` of its point; a carried face is not reoriented; a carried
+  seam or pole needs no seam rule. An edge carried with an end that is not is the carried curve
+  cut at the end met, never turned. The work box is built only when something is still met.
+  `move_faces` passes the map for `Translate` and `Rotate`; `Offset` has none.
+
+Decision (proposed ruling): **carry lives in the replace planner, fed by `move_faces`.**
+
+- For: only the caller knows the map; recovering one from surfaces is ambiguous (a plane's
+  image is any motion in its plane, a sphere's any rotation about its centre). In the planner
+  it reuses vertex placing, edge cutting, pcurves and healing; in `move_faces` it would copy
+  them. The public `replace_faces` signature is unchanged.
+- Against: another caller replacing faces with rigidly moved surfaces (a pattern, a mate)
+  gets no carry until the input is public; a crate-private parameter is a second entry.
+- Adversarial check: could carry give a wrong body where meeting again was right? Only if an
+  edge's faces are all carried but its image is not on both images. A rigid map maps the
+  intersection of two surfaces onto the intersection of their images, so it is exact; every
+  vertex with an uncarried face is met as before. A carried edge whose end is met keeps the
+  carried line, which lies on both carried faces by the same argument.
+
+Decision: **sphere and torus orientation by sense**, above. For: exact and independent of where
+the new surface stands. Against: a caller wanting a hollow (inward) sphere must give the
+reversed sense, as `Sphere::new` takes it; that is the surface's own definition.
+
+Work counts (intersections per call, `ssi` sections + `cs` curve-surface hits, throwaway
+`eprintln`, removed). Every existing LO3, LO4 and LO11 test (replace, move_faces, draft,
+extend binaries) gives the same counts before and after, call for call: no added work.
+Carry, measured on the new tests with the map withheld:
+
+| case | without carry | with carry |
+|---|---|---|
+| box top + east translated | 7 + 6 | 6 + 6 |
+| all six box faces translated | 12 + 8 | 0 |
+| round + both tangent sides translated | `TangentMeet` | 8 + 8 |
+| every face of the rounded block, translated or rotated | `TangentMeet` | 0 |
+| whole sphere or ring, translated or rotated | met again, not the moved body | 0 |
+
+New cases' own cost: a whole sphere or ring given a new surface 0 (lone vertices, seam
+circles); a hemisphere cut by a new plane 1 + 1; a hemisphere given a new sphere 1 + 1; a half
+ring cut by a plane or given a new torus 2 + 2; a dome turned about its centre 1 + 1.
+
+Tests (every success held to its closed form, `Class::Solid` and equal record bytes on a second
+run):
+
+- `tests/round_walls.rs` (new, 11): a ball r 5 to r 7 and to r 4 elsewhere (4/3 pi r^3); a ring
+  (10, 2) to (12, 3) and moved (Pappus 2 pi^2 R r^2); a hemisphere cut at h = 2, -2, 4.5 (cap
+  pi (r - h)^2 (2r + h) / 3, 2 intersections); a hemisphere given r 6, a raised centre, and both
+  faces at once; a half ring cut at h = 1, -1, 1.9 (2 pi R (r^2 acos(h/r) - h sqrt(r^2 - h^2)));
+  a half ring to minor 3 and lowered; a tilted plane on the torus is `NoClosedForm`; sphere,
+  dome, ring and half-ring offsets; a dome turned about its centre; a whole ball and ring
+  translated and rotated equal `Draft::transform`'s body record by record with 0
+  intersections; a new sphere on a turned frame.
+- `tests/move_faces.rs` (+3, 19): the round moved with both tangent sides by (1, 1, 0) is
+  20 (441 - 25 + 25 pi / 4), its surface and tangent edges the old ones under the map; every
+  face of the rounded block translated and rotated equals `Draft::transform`'s body with 0
+  intersections; box top + east translated (1560) and all six (1000, 0 intersections).
+- `a_blend_moved_with_its_tangent_sides_waits_on_the_tangent_meet` (Offset) is unchanged: an
+  offset has no map. No test removed or weakened.
+
+Checks: `cargo fmt --all -- --check` clean; `cargo clippy -p scx-local --all-targets -- -D
+warnings` clean; nextest on replace, move_faces, draft, extend, round_walls: 73 passed;
+`cargo run -q -p xtask -- lint`: "lint: passed". No difftest (scx-local is not compared).
+
+Sources: the pin's `local_operation.rs` (it rebuilds every moved face by an extended offset that
+intersects again, orients by the old normal, and its `keeps_seams`/`SeamOpened` lesson that a
+seam's two lines must lift to one curve, kept here as `SeamOpens`); public kernel documentation
+on transforming faces (Parasolid's face transform and OCCT's `BRepBuilderAPI_Transform`, as
+recalled, not re-read this session): edges shared only by transformed faces go with the map,
+others are recomputed; Pappus's theorem and the cap formula for the truths. Carry departs from
+the pin: fewer intersections, and exact where meeting again would be a tangent meet.
+
+Open:
+
+- A Villarceau section on a body: SSI makes the circles, but no test body has a face meeting a
+  torus on a Villarceau plane.
+- A public carry input on `replace_faces` (or a rigid-map replacement entry) for other callers.
+- Horn torus seams and poles; NURBS walls (LO3n); offsets of a blend with its sides still wait
+  on SM6b.
+## ME6q as built (11-30)
+
+**Built.** The quadric half of reconstruction ME6 left Open (04 Q6): bodies with cones, spheres and
+tori, accepted by `prove_fit` as before.
+
+- `scx_mesh::revolution(mesh, fit, cx) -> Recognised<Revolved, NotRevolution>`: a closed mesh as one
+  solid of revolution, rebuilt by MK4's `revolve` from a fitted profile of lines and arcs (planes,
+  cylinders, cones, spheres, tori). `reconstruct` tries it after parts and before faceted (R14's
+  order: extrusion, parts, revolution, faceted).
+  - `Revolved { made, frame, proof }`; `Form::Revolution { frame, extrusion, parts }` carries the
+    declined reasons as the others do; `Form::Faceted` gains `revolution: NotRevolution` (API
+    change). `NotRevolution`: `NoVolume`, `TooManyRings`, `NoProfile`, `Branches`, `OpenProfile`,
+    `Profile(PlanarError)`, `Refused(Refusal)`, `Unsupported(Unsupported)`, `Exceeds { at_least }`.
+    `MAX_RINGS` (2048) is the one fixed limit.
+- The distance proof takes cone, sphere and torus faces (`revolved.rs`, crate-private), in all three
+  of its sides (`vertex_distances`, `face_to_mesh`, `mesh_to_body`); nothing else in `prove_fit`
+  changed. A collapsed edge (pole, apex) is a point rim.
+- Triangle sources (`sources.rs`) for the three kinds, by the ME6 rule: normal line within 60
+  degrees, foot side, distance, face id. Every triangle is in one face.
+
+**Recognition** (`revolution.rs`; the plan had no row for it, since 78 §3.6 knew planes and cylinders).
+1. *Axis.* The volume centroid and second moments of the mesh (exact tetrahedra sums; `Matrix`'s
+   Jacobi): a solid of revolution has its axis through the centroid along the one eigenvector whose
+   eigenvalue differs from the pair of the others. The three are tried most distinct first. A
+   near-isotropic tensor (a ball, a cube) tries the ball first: the 3D least-squares sphere (Kåsa)
+   through the vertices, accepted within a twentieth of the fit, its profile one arc pole to pole.
+   The moments' axis is a chord's worth off for a tessellation (asymmetric lattices), so it is made
+   exact when the mesh has a circle: vertices in coarse rings about it (a fifth of the fit) give the
+   largest ring of at least eight points that lie on one 3D circle within a twentieth of the fit; that
+   circle's centre and plane normal are the axis (rounding exact for a tessellation).
+2. *Rings and profile.* Vertices within a hundredth of the fit (at least the resolution) of one
+   another in `(radius, height)` are one ring (grid cells joined by neighbours). Every vertex lies on
+   the surface, so every ring lies on the profile. The rings are chained by their minimum spanning
+   tree (Prim, deterministic); a ring with three neighbours is `Branches`. The ends are a pole (on the
+   axis), a cap (a triangle all of whose corners are in the end ring: a flat face square to the axis)
+   or free; pole and cap ends close along the axis, two free ends close on each other (a torus's tube),
+   one free `OpenProfile`.
+3. *Fit and body.* ME4's `fit_loop` (whole circle, collinear runs merged, circular runs as arcs) at
+   the resolution when the axis is exact, at a twentieth of the fit when it is the moments'; then
+   `Region::new` and `revolve(.., Turn::Full)`; `prove_fit` accepts (`Exceeds` is `NotRevolution`).
+   Poles and the axis segment are MK4's.
+
+**The proof on the new kinds** (the module `revolved`).
+- *Vertex side.* The surface's own `closest` is the distance, and says when the foot is not one point
+  (axis, a sphere's centre, a torus's core circle: then only rims, as the cylinder's axis case did).
+  A foot outside a face puts the face's nearest point on its boundary because a surface of revolution
+  has one interior minimum of distance from a point: the squared distance to the point at angle
+  theta and meridian point m is `|x|² + |m|² - 2 h_x h_m - 2 rho_x rho_m cos(theta - theta_x)`, which
+  grows with the angle off the point's own meridian plane, so interior minima lie in that plane, where
+  the distance to a line or circle has one. A foot `Near` the boundary is taken as inside: a seam is a
+  boundary in uv but not in space (found: before, a vertex on a seam got the distance to the nearest
+  rim, or infinity with no rim).
+- *Face side.* A cell's corners are a planar trapezoid (the two circles of equal `v` have parallel
+  chords); the surface lies within `rho_max c_u² / (2 rho)²` (the arc over its chord) plus, on a sphere
+  and torus, the meridian arc's `c_v² / 4 r`. First cells are cut at the quarter turns of `u` (and `v`
+  where it is an angle), so both sagittas are of at most a quarter turn. Halving goes across the larger
+  sagitta, else the physically longer side; cylinders and planes keep ME11b's rules.
+- *Mesh side.* For a convex polygon with corners `v_k` and any unit direction `u` in the plane
+  square to the axis, a point `x = sum l_k v_k` has `u . x_ab <= rho(x) <= sum l_k rho(v_k)` and linear
+  height, so its meridian image lies in the hull `H` of `(u . v_k,ab, h_k)` and `(rho_k, h_k)`: a sliver
+  of width `O(e²/rho)`. Over `H` the distance to the meridian is bounded by its corners (a line: affine;
+  a circle: largest at a corner, smallest at the hull's nearest point), and so are the foot's `u` (the
+  corners' angles) and `v` (affine on a cone, an angle about a point outside `H` on a sphere and torus).
+  The foot box is proved inside the face by `side_of_cell`; a box that may meet a rim, the seam or a
+  pole gets no bound and the piece is split (so no spill bound for these kinds yet; see Open).
+
+**Decisions (proposed rulings).**
+1. *Quadrics enter as a revolution form, not as new surface kinds in extrusion or parts.*
+   - For: a cone, sphere or torus appears in reconstruction only on a solid of revolution that MK4
+     already builds exactly, so no new construction is needed; the form's decline is typed like the
+     others; the proof is the only judge, so every heuristic below can only decline.
+   - Against: a part with a cone boss on a plate is not a revolution and stays faceted. Reaching it
+     needs segmentation, per-face quadric fits and a B-rep assembly (Open).
+   - Adversarial check: an octahedron, a chamfered cube, the radial damage and the cavity pair are
+     all declined by the proof or earlier (`Exceeds`, `Branches`); no existing test changed form.
+2. *Axis by moments plus a ring circle, ball by sphere least squares; not by normals.*
+   - Sources weighed: Schnabel, Wahl and Klein (2007) detect cylinders, cones and tori from minimal
+     normal sets with RANSAC (recalled, not re-read); Pottmann and Randrup (1998, rotational surface
+     approximation by the null space of the normal lines' Plücker coordinates, recalled). Normal lines
+     need vertex normals that carry the chord's error, and their null space is degenerate for exactly
+     the shapes here (a sphere: every line through the centre; a cylinder: the lines at infinity).
+   - For: moments are exact sums, deterministic, and need no normals; a tessellation's circles are
+     exact, so the refined axis makes the arcs exact (a torus's volume is within a millionth of
+     `2 pi² R r²` after one false start at 1.5e-6 with the moments' axis alone).
+   - Against: the moments' axis is a chord off, and a ball (isotropic) needs its own case; a mesh with
+     no circle of eight (a scan) falls back to a fit at a twentieth of the fit.
+   - Adversarial check: the first version used the moments' axis alone and fitted rings noisily
+     (1,733 rings for a sphere about a wrong axis, fitted arcs and lines in hundreds of faces); the
+     ring-circle axis and the ball case replaced it.
+3. *The profile by minimum spanning tree over rings, not by the mesh's edges.*
+   - For: scx-tess lattices join non-adjacent rows (seam samples, edge samples and interior rows
+     interleave on one meridian), so the edges give chords and branches; the tree is the curve's order
+     for points sampling it, whatever the triangulation joins.
+   - Against: a profile that comes back near itself (a thin wall between two rings closer than the
+     rings along the curve) may be chained across; the proof then declines it, it never accepts it.
+   - Adversarial check: the first version took the mesh's adjacency and a closure by a joining edge;
+     a frustum closed on itself (`Profile(Undecided)`). Ends are now decided by caps and poles.
+4. *The proof's new bound has no spill.* The plane's and cylinder's cover bounds are `h + spill`, spill
+   from the rims inside the shadow. For revolved faces the foot box is checked by `side_of_cell`
+   instead, which has no spill but needs no new rim algebra for circles about other axes.
+   - For: one lemma serves all three kinds and the proof's rigour is the existing `side_of_cell`
+     certificate; the closed form `closest` is the vertex side.
+   - Against: a triangle that touches a rim (every boundary triangle) has no surface bound and is split
+     until its Lipschitz bound holds, so boundary pieces dominate the counts below.
+5. *A seam foot (`Near`) is inside.* Applies to planes and cylinders too; only seams of other kinds ever
+   reach it today (sound before, loose).
+6. *Existing tests touched, none removed or weakened.* `distance.rs`'s `a_face_with_no_closed_form_is_unsupported_by_name` used a
+   sphere as its unsupported kind; it now uses a NURBS patch of a sphere's uv box, the test's own point
+   (an unsupported kind is `FaceKind` by name) unchanged. `reconstruct.rs`'s faceted case matches
+   `Form::Faceted { extrusion, parts, .. }` for the new field.
+
+**Work counts** (optimized test profile, tests serial, throwaway `Instant` timers in `reconstruct`, not
+committed; the machine ran at load 50, so timings move by tens of percent between runs). ME6's existing
+cases on the merged tree, before (main) and after, microseconds:
+
+| Case | Triangles | Form | Before: recognise + prove / sources | After |
+|---|---|---|---|---|
+| tessellated box | 12 | extrusion | 533-943 / 160-645 | 331-486 / 102-337 |
+| disc | 216 | extrusion | 112,265-135,979 / 1,120-4,403 | 105,978-136,980 / 1,083-4,115 |
+| plate with hole | 196 | extrusion | 101,012-101,720 / 1,046-5,612 | 89,224-93,855 / 914-5,331 |
+| field of 4 regions | 480 | extrusion | 210,367-220,098 / 2,552-13,348 | 202,509-210,032 / 2,456-12,588 |
+| stepped 896π | 768 | parts | 266,523-310,992 / 3,863-20,960 | 246,803-293,328 / 3,714-20,523 |
+| stepped 1068π | 1152 | parts | 421,228-484,502 / 6,846-34,820 | 413,777-425,006 / 6,872-32,807 |
+| radial damage | 768 | faceted | parts 1,188, faceted 98,487 | parts 1,035, revolution 928, faceted 85,494 |
+| octahedron | 8 | faceted | faceted 667 | revolution 601, faceted 321 |
+| chamfered cube | 16 | faceted | faceted 1,229 | revolution 3,439, faceted 456 |
+| cavity + disjoint shell | 24 | faceted | parts 1,168, faceted 1,288 | parts 1,181, revolution 47, faceted 1,960 |
+
+- No work was added on the extrusion and parts paths (found before revolution is tried) or on plane
+  and cylinder proofs (the `Near` arm only tightens a seam's bound; ME11p's counts are unchanged).
+- Added work: the revolution attempt on a mesh that reaches it, 0.05-3.4 ms on these (0.9 ms on 768
+  triangles); it ends at its first decline (ring count, branch, open profile) or at one proof against a
+  wrong body (`Exceeds` found early).
+- The new forms (made bodies tessellated at chord 0.01, fit 0.05; pieces are `Budget` units of one side):
+
+| Body | Triangles | Faces | mesh to body pieces | face to mesh pieces | reconstruct |
+|---|---|---|---|---|---|
+| frustum 6, 3, 8 | 562 | 3 | 13,890 | 808 | 0.51 s |
+| cone to apex 5, 9 | 98 | 2 | 11,094 | 477 | 0.27 s |
+| sphere 7 | 6,950 | 1 | 14,646 | 3,884 | 1.17 s |
+| ring torus 8, 2 | 19,346 | 1 | 40,876 | 7,286 | 4.85 s |
+| turned part (6 faces) | 6,014 | 6 | 36,184 | 2,957 | 7.90 s |
+
+  The proof dominates (the recognition is milliseconds). Boundary pieces dominate the mesh side (the
+  98-triangle cone has 113 pieces per triangle, its fan triangles touching the apex and rim).
+
+**Tests** (`tests/quadrics.rs`, 11, all by closed form derived here; every previous scx-mesh test passes,
+125 in all before these 11 and the parts file unchanged).
+- Round trips, each in a plain frame and one tilted about (1, 2, 3): a frustum (`pi h (R² + R r + r²)/3`),
+  a cone to its apex, a sphere (`4/3 pi r³`), a ring torus (`2 pi² R r²`) and a turned part of every
+  kind (a plane, a torus fillet, two cylinders, a cone and a sphere dome, `pi ∫ rho² dh` integrated in
+  the test). Each is `Form::Revolution`, proven within the fit, the volume within a millionth of the
+  closed form (the quadrics are exact), the face kinds and counts as made, every triangle in one face,
+  and the partition equal to the tessellator's `face_of` in both directions.
+- The proof: vertices of made bodies zero from them and the body proven against its own tessellation;
+  bodies offset by 0.2 (sphere, torus, frustum) exceed the fit with a lower bound between 0.1 and the
+  offset plus the chord, `mesh_to_body` and `face_to_mesh` each within `Aim::Within` of that offset
+  (lower at least the wall's offset, upper at most offset plus chord); the mesh against the exact body
+  within the chord to a tenth of a micron.
+- Declines: a torus with a vertex pushed 0.4 is `Branches` or `Exceeds` (typed) and `reconstruct`
+  falls to faceted; a box is not a revolution.
+
+**Bugs.** One in ME11b's seam handling (decision 5), sound but loose. Otherwise none.
+
+**Checks.** `cargo clippy -p scx-mesh --all-targets -- -D warnings`, `cargo fmt --check`, `xtask lint`,
+nextest of the whole of scx-mesh (see the hand-back for tails). Difftest not run: scx-mesh is not
+compared; wasm check not needed (scx-num, scx-algo and scx-nurbs untouched).
+
+**Sources.** The pin's `mesh_reconstruction` (planes and cylinders only; its forms and tolerances as
+lessons); `scx_num::Matrix` (the Jacobi and LU solvers, ports of SMLib's); Kåsa's circle fit (the
+extrusion's own); Schnabel, Wahl and Klein (2007) and Pottmann and Randrup (1998), recalled, as weighed
+in decision 2. No other kernel's code was read.
+
+**Open.**
+- Mixed bodies (a cone boss on a plate, a fillet on a prism): not revolutions, so faceted. They need
+  segmentation of the mesh into regions, per-region quadric fits (RANSAC of Schnabel et al., or the
+  rings' lemma per face) and a B-rep assembly with exact edges.
+- Profiles with several loops (a revolved cavity, a washer inside a washer) and spindle tori
+  (`Unsupported` by MK4).
+- A rim-touching spill bound for revolved faces: boundary pieces are most of the mesh side's count.
+- A mesh whose rings are noisy (a scan): fitted at a twentieth of the fit, so arcs may become lines;
+  per-face refit would restore them. One vertex off the profile is `Branches`: an outlier-tolerant chain.
+- Partial faces of the new kinds (a sector, a trimmed sphere) are covered by the cell and `side_of_cell`
+  logic but tested only on whole-turn faces; a horn torus has no test.
+- The parts rerun path (ME6 Open) is still not reached. A mesh was tried that the predicate accepts with
+  a lean of 0.045 per wall: ME4's wall test (a triangle's height over its longest side) already sees
+  the lean plus the chord's sagitta, which is what the proof sees, so the two agree; a case needs a
+  piece the predicate takes for a reason the proof does not (a different height or nesting error).

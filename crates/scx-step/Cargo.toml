@@ -8,6 +8,7 @@ version.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+# SP4 adds stitch (closing gaps, 74 §68).
 # SP1 adds only the edge to scx-p21 (research 74 §8), and scx-num for the five error kinds
 # `scx-p21`'s own errors already use. SP2 adds check, mass and surface (its row), and brep
 # and curve, which the build cannot do without: the draft it fills and the edge curves it
@@ -22,6 +23,7 @@ scx-num = { path = "../scx-num" }
 scx-nurbs = { path = "../scx-nurbs" }
 scx-nurbs-surface = { path = "../scx-nurbs-surface" }
 scx-p21 = { path = "../scx-p21" }
+scx-stitch = { path = "../scx-stitch" }
 scx-surface = { path = "../scx-surface" }
 
 # HL6 (74 §55) draws the MFCAD gate sample's imported bodies with hlr (layers.txt: step is above
@@ -31,6 +33,8 @@ scx-hlr = { path = "../scx-hlr" }
 # SP3 (74 §64): the writer's tests make bodies with the constructors and read the file back.
 scx-make = { path = "../scx-make" }
 scx-boolean = { path = "../scx-boolean" }
+# SP5 (74 §67): lofts give the freeform bodies the B-spline tests write and read back.
+scx-planar = { path = "../scx-planar" }
 
 [lints]
 workspace = true

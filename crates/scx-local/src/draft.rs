@@ -319,15 +319,23 @@ enum Move {
 
 /// +1 when the face's natural normal points out of the material, -1 when into it.
 fn out_sign(body: &Brep, face: FaceId) -> Result<f64, LocalError> {
+    out_side(body, face)?.ok_or_else(|| DraftRefusal::NoMaterialSide { face }.into())
+}
+
+/// +1 when the face's natural normal points out of the material, -1 when into it, and `None`
+/// for a face with solid on both sides or neither (a sheet's).
+pub(crate) fn out_side(body: &Brep, face: FaceId) -> Result<Option<f64>, LocalError> {
     let f = body.face(face).ok_or(LocalRefusal::NoFace(face))?;
-    match (
-        f.shell(FaceSide::Front).region().is_solid(),
-        f.shell(FaceSide::Back).region().is_solid(),
-    ) {
-        (false, true) => Ok(1.0),
-        (true, false) => Ok(-1.0),
-        _ => Err(DraftRefusal::NoMaterialSide { face }.into()),
-    }
+    Ok(
+        match (
+            f.shell(FaceSide::Front).region().is_solid(),
+            f.shell(FaceSide::Back).region().is_solid(),
+        ) {
+            (false, true) => Some(1.0),
+            (true, false) => Some(-1.0),
+            _ => None,
+        },
+    )
 }
 
 /// `Some(1)` or `Some(-1)` when every number in `x` has that sign.
@@ -472,6 +480,7 @@ fn break_through(
         budget: &mut budget,
         stop: cx.stop,
         calls: 0,
+        carry: None,
     };
     let drafted: BTreeSet<FaceId> = moves.iter().map(|(f, _)| *f).collect();
     for &(d, mv) in moves {
