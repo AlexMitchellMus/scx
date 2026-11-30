@@ -104,13 +104,6 @@ fn scx_only(what: &'static str, value: f64) -> Want {
     }
 }
 
-fn pin_only(what: &'static str, value: f64) -> Want {
-    Want {
-        who: Who::Pin,
-        ..both(what, value)
-    }
-}
-
 /// A count: exact.
 fn count(what: &'static str, value: usize, who: Who) -> Want {
     Want {
@@ -269,6 +262,11 @@ const VA: M = M {
     solids: false,
 };
 const VAF: M = M { faces: true, ..VA };
+const VF: M = M {
+    faces: true,
+    area: false,
+    ..VA
+};
 const AREA: M = M {
     volume: false,
     area: true,
@@ -2150,17 +2148,29 @@ fn cases_sheet_blend() -> Vec<Case7> {
         Case7 {
             name: "blend-box-edge-solid",
             entry: "blend",
-            // the pin's solid fillet of one box edge (radius 2 along an edge 10 long) loses
-            // (1 - pi/4) r^2 L of volume; its entry is `blend`, with no scx twin yet
-            wants: vec![pin_only(
-                "volume",
-                10.0 * 6.0 * 8.0 - (1.0 - PI / 4.0) * 4.0 * 10.0,
-            )],
-            solid: false,
+            // a solid fillet of one box edge (radius 2 along an edge 10 long) loses
+            // (1 - pi/4) r^2 L of volume and adds one face
+            wants: vec![
+                both("volume", 10.0 * 6.0 * 8.0 - (1.0 - PI / 4.0) * 4.0 * 10.0),
+                count("faces", 7, Who::Scx),
+            ],
+            solid: true,
             scx: || {
-                let mut run = Run7::new();
-                run.unreadable = Some("scx has no solid fillet yet (step 7's blend tasks)");
-                run
+                let b = cube([0.0; 3], [10.0, 6.0, 8.0]);
+                // the edge along x at y = 0, z = 0
+                let Some(e) = edge_through(&b, Point3::new(5.0, 0.0, 0.0)) else {
+                    return Run7::failed("no edge picked");
+                };
+                let asks = [scx_blend::BlendAsk {
+                    edges: vec![e],
+                    radius: mm(2.0),
+                    section: scx_surface::blend::Section::Circle,
+                }];
+                blended(
+                    "blend-box-edge",
+                    with_cx(|cx| scx_blend::blend(&b, &asks, cx)),
+                    VF,
+                )
             },
             pin: Ok(|| {
                 fixes();
@@ -2197,7 +2207,65 @@ fn cases_sheet_blend() -> Vec<Case7> {
                 }
             }),
         },
+        Case7 {
+            name: "blend-cylinder-rim-solid",
+            entry: "blend",
+            // a round of radius 1 on the top rim of a cylinder of radius 5, height 4: a torus
+            // face, losing the corner section (1 - pi/4) r^2 swept about the axis (Pappus,
+            // its centroid at R - r + r / (6 (1 - pi/4)))
+            wants: vec![
+                both(
+                    "volume",
+                    PI * 25.0 * 4.0 - TAU * (4.0 * (1.0 - PI / 4.0) + 1.0 / 6.0),
+                ),
+                count("faces", 4, Who::Scx),
+            ],
+            solid: true,
+            scx: || {
+                let b = can([0.0; 3], [0.0, 0.0, 1.0], 5.0, 4.0);
+                let Some(e) = edge_through(&b, Point3::new(-5.0, 0.0, 4.0)) else {
+                    return Run7::failed("no edge picked");
+                };
+                let asks = [scx_blend::BlendAsk {
+                    edges: vec![e],
+                    radius: mm(1.0),
+                    section: scx_surface::blend::Section::Circle,
+                }];
+                blended(
+                    "blend-cylinder-rim",
+                    with_cx(|cx| scx_blend::blend(&b, &asks, cx)),
+                    VF,
+                )
+            },
+            pin: Err(
+                "the pin's rim round is not set up here (its entry wants an ordered record pick); BL8c's own tests hold the closed form",
+            ),
+        },
     ]
+}
+
+/// The edge whose curve's middle is at `q`.
+fn edge_through(b: &Brep, q: Point3) -> Option<scx_brep::EdgeId> {
+    b.edges().find_map(|e| match e.shape() {
+        scx_brep::EdgeShape::Curve { curve, interval } => {
+            ((curve.point(interval.mid()) - q).length() < 1e-9).then(|| e.id())
+        }
+        _ => None,
+    })
+}
+
+/// A blend's run: its body read as `m`, and the work charged.
+fn blended(name: &str, r: Result<scx_blend::Blended, scx_blend::InsertError>, m: M) -> Run7 {
+    match r {
+        Ok(d) => {
+            let got = read(&d.done.body, m);
+            let mut run = Run7::new().with(got);
+            run.work.push((format!("s7-{name}"), d.done.report.work));
+            run.body = Some(d.done.body);
+            run
+        }
+        Err(e) => Run7::failed(format!("{e:?}")),
+    }
 }
 
 // ---------------------------------------------------------------------------------------
