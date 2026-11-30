@@ -422,6 +422,59 @@ fn a_nurbs_gap_is_the_same_each_call() {
     assert_eq!(run(), run());
 }
 
+/// A pcurve along a clamped end of a net, its edge's curve that end's row (a blend's rail):
+/// the control points bound the gap with no search. A row moved off by `h` is bounded by
+/// `h` the same way, which decides an allowance above it at once; a width below it is the
+/// search's, and holds `h`.
+#[test]
+fn a_row_of_its_net_is_bounded_by_its_control_points() {
+    use scx_curve::Line2;
+    use scx_num::vector2d::Vec2;
+    use scx_nurbs::NurbsCurve;
+    use scx_nurbs_surface::ParamAxis;
+    let f = tilted();
+    let s = nurbs_of(&sphere(f, 2.0), (0.0, 0.0, 1.0, 1.0));
+    let Surface::Nurbs(n) = &s else {
+        unreachable!()
+    };
+    assert!(n.is_rational());
+    let (u, v) = (n.domain().x_interval(), n.domain().y_interval());
+    assert_eq!(u.min(), 0.0);
+    let o = over(0.0, u.max());
+    let row = n.iso(ParamAxis::V, v.min()).unwrap();
+    let p = Curve2::Line(Line2::new(Point2::new(0.0, v.min()), Vec2::new(1.0, 0.0)).unwrap());
+    let run = |c: &Curve, aim: Aim| {
+        let mut budget = Budget::new(1_000_000);
+        let b = pcurve_edge_gap(&s, &p, c, &o, aim, &mut budget, &Stop::new()).unwrap();
+        (b, budget.used())
+    };
+    let (b, used) = run(&Curve::Nurbs(Arc::new(row.clone())), Aim::Width(W));
+    // Zero up to the outward rounding of the norm.
+    assert_eq!((b.lower(), used), (0.0, 0));
+    assert!(b.upper() < 1e-100);
+    let h = 1e-4;
+    let e = *f.z() * h;
+    let (Some(wp), Some(w)) = (row.weighted_points(), row.weights()) else {
+        unreachable!()
+    };
+    let moved: Vec<[f64; 3]> = wp
+        .iter()
+        .zip(w)
+        .map(|(q, &w)| [q[0] + w * e.x, q[1] + w * e.y, q[2] + w * e.z])
+        .collect();
+    let off = Curve::Nurbs(Arc::new(
+        NurbsCurve::from_homogeneous(row.knot_vector().clone(), moved, w.to_vec()).unwrap(),
+    ));
+    let (b, used) = run(&off, Aim::Against(2.0 * h));
+    // The bound is not a bracket of width `W`, only an upper end that meets the aim:
+    // `h` up to the rounding of the moved points.
+    assert_eq!((b.lower(), used), (0.0, 0));
+    assert!((b.upper() - h).abs() <= h * 1e-9);
+    let (b, used) = run(&off, Aim::Width(W));
+    assert!(used > 0);
+    holds(b, h);
+}
+
 /// A procedural surface is refused by name in both gaps, before any work.
 #[test]
 fn a_procedural_surface_is_refused_by_name() {

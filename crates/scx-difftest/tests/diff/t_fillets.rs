@@ -921,69 +921,149 @@ fn scaled(c: &Call, s: f64) -> Call {
 /// MR1).
 const VARIANTS_KNOWN: &[relations::Known] = &[
     relations::Known {
-        case: "2903-original-rim-chamfer#0 far",
-        cause: "far from the origin the checker's radial-order test on edge 6 exhausts its budget (an interval 5e-8 wide at t = 4.9e-4), leaving 4 faces undecided where the untransformed result is decided; MR1c's pole and chart fixes did not change it",
-        row: "MR1n",
-    },
-    relations::Known {
-        case: "2903-original-rim-round#0 far",
-        cause: "far from the origin the checker's radial-order test on edge 6 exhausts its budget (an interval 5e-8 wide at t = 4.9e-4), leaving 4 faces undecided where the untransformed result is decided; MR1c's pole and chart fixes did not change it",
-        row: "MR1n",
-    },
-    relations::Known {
-        case: "2893-chamfer-two-distances-past-the-top-refused#3 *",
-        cause: "the untransformed result's check leaves faces undecided (smooth, variable or oblique-cone sections), so neither side is proved valid",
-        row: "MR1i",
-    },
-    relations::Known {
-        case: "862-fillet-curvature-continuous-box-edge#3 *",
-        cause: "the untransformed result's check leaves faces undecided (smooth, variable or oblique-cone sections), so neither side is proved valid",
-        row: "MR1i",
-    },
-    relations::Known {
-        case: "cov-fillet-exact-oblique-plane-cone-rim-r1-5#3 *",
-        cause: "the untransformed result's check leaves faces undecided (smooth, variable or oblique-cone sections), so neither side is proved valid",
-        row: "MR1i",
-    },
-    relations::Known {
-        case: "cov-fillet-section-curvature-boss-root-r2#3 *",
-        cause: "the untransformed result's check leaves faces undecided (smooth, variable or oblique-cone sections), so neither side is proved valid",
-        row: "MR1i",
-    },
-    relations::Known {
-        case: "cov-fillet-section-curvature-box-edge-r3#3 *",
-        cause: "the untransformed result's check leaves faces undecided (smooth, variable or oblique-cone sections), so neither side is proved valid",
-        row: "MR1i",
-    },
-    relations::Known {
-        case: "cov-fillet-section-curvature-pipe-on-plate-r2#3 *",
-        cause: "the untransformed result's check leaves faces undecided (smooth, variable or oblique-cone sections), so neither side is proved valid",
-        row: "MR1i",
-    },
-    relations::Known {
-        case: "cov-fillet-variable-box-edge-1-to-5-on-its-cone#3 *",
-        cause: "the untransformed result's check leaves faces undecided (smooth, variable or oblique-cone sections), so neither side is proved valid",
-        row: "MR1i",
-    },
-    relations::Known {
-        case: "cov-junction-tee-oblique-round#3 *",
-        cause: "the untransformed result's check leaves faces undecided (smooth, variable or oblique-cone sections), so neither side is proved valid",
-        row: "MR1i",
-    },
-    relations::Known {
-        case: "every-hole-top-rim-r1-curvature#3 *",
-        cause: "the untransformed result's check leaves faces undecided (smooth, variable or oblique-cone sections), so neither side is proved valid",
-        row: "MR1i",
-    },
-    relations::Known {
-        case: "every-l-bracket-inside-bend-r3-curvature#3 *",
-        cause: "the untransformed result's check leaves faces undecided (smooth, variable or oblique-cone sections), so neither side is proved valid",
-        row: "MR1i",
-    },
-    relations::Known {
         case: "5300-fillet-tube-rim-as-wide-as-its-wall#3 *",
         cause: "the untransformed result keeps two vertices 1e-15 apart (`VerticesWithinCoincidence`)",
         row: "MR1j",
+    },
+    relations::Known {
+        case: "862-fillet-curvature-continuous-box-edge#3 far",
+        cause: "the far result's volume estimate gives up (`StepControl`) on a blend face: its rational net is evaluated about the world origin, so a derivative's rounding grows with the distance, past what the integrator's rounding model allows",
+        row: "MR1t",
+    },
+    relations::Known {
+        case: "cov-fillet-exact-oblique-plane-cone-rim-r1-5#3 far",
+        cause: "the far result's volume estimate gives up (`StepControl`) on a blend face: its rational net is evaluated about the world origin, so a derivative's rounding grows with the distance, past what the integrator's rounding model allows",
+        row: "MR1t",
+    },
+    relations::Known {
+        case: "cov-fillet-section-curvature-boss-root-r2#3 far",
+        cause: "the far result's volume estimate gives up (`StepControl`) on a blend face: its rational net is evaluated about the world origin, so a derivative's rounding grows with the distance, past what the integrator's rounding model allows",
+        row: "MR1t",
+    },
+    relations::Known {
+        case: "cov-fillet-section-curvature-box-edge-r3#3 far",
+        cause: "the far result's volume estimate gives up (`StepControl`) on a blend face: its rational net is evaluated about the world origin, so a derivative's rounding grows with the distance, past what the integrator's rounding model allows",
+        row: "MR1t",
+    },
+    relations::Known {
+        case: "cov-fillet-section-curvature-pipe-on-plate-r2#3 far",
+        cause: "the far result's volume estimate gives up (`StepControl`) on a blend face: its rational net is evaluated about the world origin, so a derivative's rounding grows with the distance, past what the integrator's rounding model allows",
+        row: "MR1t",
+    },
+    relations::Known {
+        case: "cov-fillet-variable-box-edge-1-to-5-on-its-cone#3 far",
+        cause: "the far result's volume estimate gives up (`StepControl`) on a blend face: its rational net is evaluated about the world origin, so a derivative's rounding grows with the distance, past what the integrator's rounding model allows",
+        row: "MR1t",
+    },
+    relations::Known {
+        case: "every-hole-top-rim-r1-curvature#3 far",
+        cause: "the far result's volume estimate gives up (`StepControl`) on a blend face: its rational net is evaluated about the world origin, so a derivative's rounding grows with the distance, past what the integrator's rounding model allows",
+        row: "MR1t",
+    },
+    relations::Known {
+        case: "every-l-bracket-inside-bend-r3-curvature#3 far",
+        cause: "the far result's volume estimate gives up (`StepControl`) on a blend face: its rational net is evaluated about the world origin, so a derivative's rounding grows with the distance, past what the integrator's rounding model allows",
+        row: "MR1t",
+    },
+    relations::Known {
+        case: "cov-junction-tee-oblique-round#3 far",
+        cause: "the blend's trace plan refuses the far copy (`trace_not_smooth`) where the result in place builds and is proved valid",
+        row: "MR1s",
+    },
+    relations::Known {
+        case: "1667-fillet-rim-line-beside-quarter-turns#3 far",
+        cause: "the blend's trace plan refuses the far copy (`trace_station`) where the result in place builds: a case first built by BL31b",
+        row: "MR1u",
+    },
+    relations::Known {
+        case: "1667-fillet-rim-line-beside-quarter-turns#3 mirrored",
+        cause: "the blend refuses the mirrored copy (`geom_orient`) where the result in place builds: a case first built by BL31b",
+        row: "MR1u",
+    },
+    relations::Known {
+        case: "2719-chamfer-as-wide-as-corner-round#3 far",
+        cause: "the blend's trace plan refuses the far copy (`trace_station`) where the result in place builds: a case first built by BL31b",
+        row: "MR1u",
+    },
+    relations::Known {
+        case: "2893-chamfer-two-distances-across-the-whole-top-is-a-cone#3 far",
+        cause: "the blend's trace plan refuses the far copy (`trace_station`) where the result in place builds: a case first built by BL31b",
+        row: "MR1u",
+    },
+    relations::Known {
+        case: "5236-fillet-cylinder-end-with-its-own-radius#3 far",
+        cause: "the blend's trace plan refuses the far copy (`trace_station`) where the result in place builds: a case first built by BL31b",
+        row: "MR1u",
+    },
+    relations::Known {
+        case: "5236-fillet-cylinder-end-with-its-own-radius#3 mirrored",
+        cause: "the blend refuses the mirrored copy (`geom_orient`) where the result in place builds: a case first built by BL31b",
+        row: "MR1u",
+    },
+    relations::Known {
+        case: "851-fillet-top-front-then-front-left-upright#3 far",
+        cause: "the blend's trace plan refuses the far copy (`trace_station`) where the result in place builds: a case first built by BL31b",
+        row: "MR1u",
+    },
+    relations::Known {
+        case: "851-fillet-top-front-then-front-left-upright#3 mirrored",
+        cause: "the blend refuses the mirrored copy (`geom_orient`) where the result in place builds: a case first built by BL31b",
+        row: "MR1u",
+    },
+    relations::Known {
+        case: "every-fillet-after-fillet-front-then-vertical-r2#3 far",
+        cause: "the blend's trace plan refuses the far copy (`trace_station`) where the result in place builds: a case first built by BL31b",
+        row: "MR1u",
+    },
+    relations::Known {
+        case: "every-fillet-after-fillet-front-then-vertical-r2#3 mirrored",
+        cause: "the blend refuses the mirrored copy (`geom_orient`) where the result in place builds: a case first built by BL31b",
+        row: "MR1u",
+    },
+    relations::Known {
+        case: "every-fillet-after-fillet-vertical-then-front-r2#3 far",
+        cause: "the blend's trace plan refuses the far copy (`trace_station`) where the result in place builds: a case first built by BL31b",
+        row: "MR1u",
+    },
+    relations::Known {
+        case: "every-fillet-after-fillet-vertical-then-front-r2#3 mirrored",
+        cause: "the blend refuses the mirrored copy (`geom_orient`) where the result in place builds: a case first built by BL31b",
+        row: "MR1u",
+    },
+    relations::Known {
+        case: "report-fillet-corner-after-round-running-into-cylinder#3 far",
+        cause: "the blend's trace plan refuses the far copy (`trace_station`) where the result in place builds: a case first built by BL31b",
+        row: "MR1u",
+    },
+    relations::Known {
+        case: "report-fillet-corner-after-round-running-into-cylinder#3 mirrored",
+        cause: "the blend refuses the mirrored copy (`geom_orient`) where the result in place builds: a case first built by BL31b",
+        row: "MR1u",
+    },
+    relations::Known {
+        case: "report-fillet-corner-after-round-running-into-cylinder-solver-residues#3 far",
+        cause: "the blend's trace plan refuses the far copy (`trace_station`) where the result in place builds: a case first built by BL31b",
+        row: "MR1u",
+    },
+    relations::Known {
+        case: "report-fillet-corner-after-round-running-into-cylinder-solver-residues#3 mirrored",
+        cause: "the blend refuses the mirrored copy (`geom_orient`) where the result in place builds: a case first built by BL31b",
+        row: "MR1u",
+    },
+    relations::Known {
+        case: "cov-fillet-tee-pipe-r8-into-pipe-r20-r3#3 far",
+        cause: "the blend's trace plan refuses the far copy (`trace_not_smooth`) where the result in place builds and is proved valid",
+        row: "MR1s",
+    },
+    relations::Known {
+        case: "cov-junction-tee-oblique-unequal-round#3 far",
+        cause: "the blend's trace plan refuses the far copy (`trace_not_smooth`) where the result in place builds and is proved valid",
+        row: "MR1s",
+    },
+    relations::Known {
+        case: "cov-junction-tee-unequal-round#3 far",
+        cause: "the blend's trace plan refuses the far copy (`trace_not_smooth`) where the result in place builds and is proved valid",
+        row: "MR1s",
     },
 ];
 

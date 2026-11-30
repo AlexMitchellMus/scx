@@ -1129,6 +1129,11 @@ gap heal.
 | OF5 | offset | `shell`, `thicken(Thicken)`, `offset_sheet`, thin features and wall room, with typed `WallTooThin`. Ports the `O/offset/tests.rs` tests that assert volumes and areas | OF3a | — | Sonnet |
 | OF6 | offset | Offset with blends (§6g): the route is chosen by case (exact offset, `Definition::Offset` of the blend, or remove and reblend with the recorded `Size` and `Section`). Faces not identified are offset as ordinary faces. **The step-10 gate**, measured on both routes | OF3a, OF1, BL19, BL8c, BL17; PK2 | offset → blend, local | Opus |
 | OF7 | offset | `offset_surface` and `certified_offset_net` fronts on PK2 | PK2 | — | Sonnet |
+| OF8 | offset | A feature thinner than twice the wall (a pin on a cylinder, three pins on a block, a pin on a cut-ball cap) is refused `WallTooThin` where a closed form exists and the pin builds it; and a rounded disc shelled open at its rounded end, refused at wall 1.6 to 2 (PR2, 81 §61) | PR2 | — | Opus |
+| OF9 | offset | `TopologyChanges` refusals the pin builds: a boss on a block, a ledge frustum, a slotted frustum at t=1, a holed plate's whole offset (PR2) | PR2 | — | Opus |
+| OF10 | offset | `Faces.Face` on a countersink cone moved 2.9 to 3.18 (the pin builds it) and on a whole ball offset to its centre (PR2) | PR2 | — | Opus |
+| OF11 | offset | A half ball with its flat on x=0, shelled either way, refused `Local.Unsupported.Replace.Collapsed`; the same on z=0 builds (PR2) | PR2 | — | Opus |
+| OF12 | offset | Argument rulings for hostile offsets: a zero distance (scx builds the no-op body, the pin says Argument) and a 2e6 mm offset (scx builds, the pin caps it); decide and record, no wrong geometry either way (PR2) | PR2 | — | Sonnet |
 
 ### 7.1 Graph and critical path
 
