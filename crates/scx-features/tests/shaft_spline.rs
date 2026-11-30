@@ -201,22 +201,56 @@ fn what_is_not_built_is_named() {
             ..
         }
     ));
-    let inv = SplineNumbers {
+}
+
+fn involute(teeth: u32, make: SplineMake) -> SplineNumbers {
+    SplineNumbers {
         form: SplineForm::Involute(InvoluteNumbers {
             module: Some(1.0),
+            side_clearance: 0.06,
+            tip_clearance: 0.2,
             ..Default::default()
         }),
-        ..numbers(None, 5.0)
-    };
-    let e = run(|cx| {
-        shaft_spline(
-            &shaft(),
-            &Spline { numbers: inv },
-            Place::Shaft(seat(R)),
-            cx,
-        )
-    })
-    .unwrap_err();
+        teeth,
+        make,
+        ..numbers(None, 12.0)
+    }
+}
+
+/// Involute teeth (research 72 MK18's exact NURBS walls): the bodies are the outlines
+/// extruded, the same twice; a cut into a part is refused by name until the subtraction
+/// certifies the flank walls against the round face.
+#[test]
+fn involute_bodies_are_the_outlines_extruded_and_a_cut_is_named() {
+    let n = involute(19, SplineMake::Both { hub_diameter: 40.0 });
+    let b = run(|cx| spline_body(&Spline { numbers: n }, cx)).unwrap();
+    let again = run(|cx| spline_body(&Spline { numbers: n }, cx)).unwrap();
+    let (shaft_body, hub_body) = (b.shaft.unwrap(), b.hub.unwrap());
+    near(
+        volume(shaft_body.body.body()),
+        12.0 * area(&n, false),
+        "shaft",
+    );
+    near(
+        volume(hub_body.body.body()),
+        12.0 * (PI * 400.0 - area(&n, true)),
+        "hub",
+    );
+    assert!(
+        shaft_body
+            .body
+            .body()
+            .same_content(again.shaft.unwrap().body.body())
+    );
+    assert!(
+        hub_body
+            .body
+            .body()
+            .same_content(again.hub.unwrap().body.body())
+    );
+    let n = involute(19, SplineMake::Shaft);
+    let e = run(|cx| shaft_spline(&shaft(), &Spline { numbers: n }, Place::Shaft(seat(R)), cx))
+        .unwrap_err();
     assert_eq!(e.name(), "involute_walls");
 }
 

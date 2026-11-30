@@ -973,6 +973,7 @@ dependencies = [
  "scx-planar",
  "scx-record",
  "scx-surface",
+ "scx-teeth",
  "scx-testkit",
 ]
 
