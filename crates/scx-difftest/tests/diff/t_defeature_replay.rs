@@ -1144,12 +1144,18 @@ fn deleted_cases(cs: &mut Vec<Case>) {
                 42.0,
             )?;
             let b = minus(&minus(&block, &g1)?, &g2)?;
-            let walls = faces_where(&b, |lo, hi| {
-                hi[0] - lo[0] > 39.0
-                    && lo[2] >= 6.0 - SLACK
-                    && hi[2] - lo[2] > 1e-6
-                    && hi[2] <= 10.0 + SLACK
-            });
+            // The four walls, each 4 high: a face box carries the zone, so a top piece's box
+            // has a small height too and must not pass for a wall.
+            let walls = picked(
+                faces_where(&b, |lo, hi| {
+                    hi[0] - lo[0] > 39.0
+                        && lo[2] >= 6.0 - SLACK
+                        && hi[2] - lo[2] > 1.0
+                        && hi[2] <= 10.0 + SLACK
+                }),
+                4,
+                "walls",
+            )?;
             Ok((b, walls))
         },
     );
