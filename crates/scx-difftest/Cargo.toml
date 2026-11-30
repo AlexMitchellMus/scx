@@ -34,6 +34,8 @@ scx-brep = { path = "../scx-brep" }
 # The step-4 outcome difftest (`t_slice`): the constructors scx has, the planar regions its
 # extrusions take, the encoding its run-twice check compares, and the point classifier.
 scx-make = { path = "../scx-make" }
+# The solid blend beside the pin's (`t_slice7`'s blend cases).
+scx-blend = { path = "../scx-blend" }
 scx-planar = { path = "../scx-planar" }
 scx-record = { path = "../scx-record" }
 scx-bodyq = { path = "../scx-bodyq" }
