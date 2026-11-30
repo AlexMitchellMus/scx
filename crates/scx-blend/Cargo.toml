@@ -30,6 +30,8 @@ scx-mass = { path = "../scx-mass" }
 # Rounds made here, found and taken off again (research 78 LO6's round trips).
 scx-local = { path = "../scx-local" }
 scx-planar = { path = "../scx-planar" }
+# Determinism: a repeat run gives the same record bytes (BL10's truth).
+scx-record = { path = "../scx-record" }
 scx-testkit = { path = "../scx-testkit", features = ["bodies"] }
 
 [lints]
