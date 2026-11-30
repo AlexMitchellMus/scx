@@ -13630,6 +13630,8 @@ Sources: Serra 1982 (morphology: dilation, erosion and their restriction to a ha
 | shell | 48 / 3 / 0 | 48 / 3 / 0 |
 | thicken | 16 / 8 / 0 | 16 / 8 / 0 |
 
+After merging main (CO21's two new offset recipes): offset 42 / 20 / 0, shell 48 / 3 / 0, thicken 16 / 8 / 0, with no wrong bodies.
+
 Newly built:
 - CO20: `flanged-drum-shrunk`, `grooved-drum-grown`, `torus-grown-to-its-hole` (horn torus).
 - CO19b: `torus-grown-past-its-hole`, `filleted-cone-boss-grown-past-its-fillet`, `-twice-its-fillet` (spindle revolve, with the right-half retry for the second).
