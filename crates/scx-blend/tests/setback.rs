@@ -382,19 +382,20 @@ fn a_search_on_an_unproven_predicate_says_the_scale_is_not_proved() {
 fn corners_the_hole_does_not_take_are_named() {
     let body = block();
     let [x, y, z] = corner_edges(&body);
-    // a turn of two rounds meets the corner's sharp edge
-    let asks = [ask(vec![x, y], 1.0)];
+    // a round ending at the corner leaves two sharp edges there (a turn's one is crossed
+    // since row BL14f)
+    let asks = [ask(vec![x], 1.0)];
     let plan = planned(&body, &asks);
     let err = setback_hole(
         &body,
         &plan,
         &asks,
-        corner_of(&plan, 2),
+        corner_of(&plan, 1),
         &BlendOptions::default(),
     )
     .unwrap_err();
-    assert_eq!(err, HoleError::SharpEdge { edge: z });
-    assert_eq!(err.row(), Some("BL14f"));
+    assert!(matches!(err, HoleError::SharpEdge { .. }), "{err:?}");
+    assert_eq!(err.row(), Some("BL14g"));
     // a chamfer's section is no arc
     let faces = |e: EdgeId| -> Vec<_> { body.edge(e).unwrap().fins().map(|f| f.face).collect() };
     let top = faces(x).into_iter().find(|f| faces(y).contains(f)).unwrap();

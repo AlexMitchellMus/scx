@@ -2,8 +2,9 @@
 //! A join of unequal rounds set back and filled (row `BL14e`'s truth). The prism over the
 //! square `[0, 10]²` with a vertex at `(5, 0)` has its top front edge split at `(5, 0, 10)`
 //! into `a` (x below 5) and `b`, its front face split there by a vertical seam. Rounds `r_a`
-//! and `r_b` along them both stop at `s = 1.5 max(r_a, r_b)` from the joint, and the hole
-//! between their sections is filled. Between planes meeting square, each round takes
+//! and `r_b` along them both stop at `s = 1.5 max(r_a, r_b)` from the joint (or at asked
+//! setbacks `s_a`, `s_b` within a ratio of 3, row `BL14f`, the box below then
+//! `[5 − s_a, 5 + s_b]` along x), and the hole between their sections is filled. Between planes meeting square, each round takes
 //! `r² (1 − π/4)` off its straight run `5 − s`; inside the box `[5 − s, 5 + s] × [0, R] ×
 //! [10 − R, 10]` (`R` the larger radius) the fill takes some of the edge and leaves some, so
 //!
@@ -121,14 +122,20 @@ fn sound(b: &Brep) {
     scx_check::contract(b, &mut cx, Contacts::Refused).unwrap();
 }
 
-/// Joins rounds `ra` and `rb` and checks the result against the bounds above; twice, bit
-/// equal.
+/// Joins rounds `ra` and `rb` at their default setbacks and checks the result against the
+/// bounds above; twice, bit equal.
 fn joined(ra: f64, rb: f64) {
+    let s = 1.5 * ra.max(rb);
+    joined_at([ra, rb], [s, s], &BlendOptions::default());
+}
+
+/// Joins rounds `r` set back `s` under `opts` and checks the result against the bounds
+/// above, with the box `[5 − s_a, 5 + s_b] × [0, R] × [10 − R, 10]`; twice, bit equal.
+fn joined_at([ra, rb]: [f64; 2], [sa, sb]: [f64; 2], opts: &BlendOptions) {
     let body = split_prism();
     let [a, b] = halves(&body);
     let asks = [ask(vec![a], ra), ask(vec![b], rb)];
-    let opts = BlendOptions::default();
-    let got = run(&body, &asks, &opts).unwrap();
+    let got = run(&body, &asks, opts).unwrap();
     let out = &got.done.body;
     sound(out);
     // the prism's seven faces, the two rounds and the fill's four faces
@@ -148,13 +155,12 @@ fn joined(ra: f64, rb: f64) {
     // the seam now runs up to the front spring's middle
     let mid = 10.0 - 0.5 * (ra + rb);
     edge_at(out, p(5.0, 0.0, 0.5 * mid));
-    let s = 1.5 * ra.max(rb);
     let big = ra.max(rb);
-    let upper = 1000.0 - (1.0 - FRAC_PI_4) * (ra * ra + rb * rb) * (5.0 - s);
-    let lower = upper - 2.0 * s * big * big;
+    let upper = 1000.0 - (1.0 - FRAC_PI_4) * (ra * ra * (5.0 - sa) + rb * rb * (5.0 - sb));
+    let lower = upper - (sa + sb) * big * big;
     let v = vol(out);
     assert!(lower < v && v < upper, "{ra} {rb}: {lower} < {v} < {upper}");
-    let again = run(&body, &asks, &opts).unwrap();
+    let again = run(&body, &asks, opts).unwrap();
     assert_eq!(
         scx_record::encode(out).unwrap(),
         scx_record::encode(&again.done.body).unwrap()
@@ -169,15 +175,32 @@ fn unequal_rounds_at_a_join_are_set_back_and_filled() {
 }
 
 #[test]
+fn unequal_asked_setbacks_at_a_seam_are_filled() {
+    // the front spring's inner points move along the edge so its middle is on the seam
+    let body = split_prism();
+    let [a, b] = halves(&body);
+    let asked = |edge, d| BlendOptions {
+        setbacks: vec![SetBack {
+            edge,
+            vertex: None,
+            distance: mm(d),
+        }],
+        ..BlendOptions::default()
+    };
+    joined_at([1.0, 2.0], [2.0, 3.0], &asked(a, 2.0));
+    joined_at([1.5, 0.5], [2.25, 4.0], &asked(b, 4.0));
+}
+
+#[test]
 fn a_seam_off_the_springs_middle_stays_refused_by_name() {
-    // unequal asked setbacks put the front spring's middle off the seam
+    // setbacks 3 apart or more: no shifted cubic keeps its middle on the seam
     let body = split_prism();
     let [a, b] = halves(&body);
     let opts = BlendOptions {
         setbacks: vec![SetBack {
             edge: a,
             vertex: None,
-            distance: mm(2.0),
+            distance: mm(1.0),
         }],
         ..BlendOptions::default()
     };
@@ -193,6 +216,6 @@ fn a_seam_off_the_springs_middle_stays_refused_by_name() {
         ),
         "{err:?}"
     );
-    assert_eq!(err.row(), Some("BL14f"));
+    assert_eq!(err.row(), Some("BL14g"));
     assert_eq!(err.kind(), ErrorKind::Unsupported);
 }
