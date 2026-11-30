@@ -2732,3 +2732,97 @@ No pin numbers are used as expectations.
 6. Overflow of BL17's chords, chamfers and chord widths (`RollWhy::Section`). The crossing is a plane, not a cylinder, so the construction carries over.
 4. The cliff-edge roll along E2 (a pipe about the far edge), as a user option. It needs a new definition and a row.
 5. Overflow at a corner (an `Off` chain meeting another round) is refused as `Interacts`. BL12 and BL15 take it.
+## OF2 brep half as built (11-30)
+
+Row OF2's face step, crate `scx-offset` (the surface half, `Surface::offset`, merged earlier). Each asked face's surface is offset by its own distance, by kind; edges, neighbours and joins are left to OF3a.
+
+**API.**
+- `offset_surfaces(body: &Brep, asks: &[(FaceId, Length)], aim, &mut Budget, &Stop) -> Result<Vec<FaceOffset>, OffsetFacesError>`: one `FaceOffset { face, distance, along, offset }` per ask, in order.
+- `offset_surface(&Surface, Length, over: Option<Extent2d>, aim, &mut Budget, &Stop) -> Result<SurfaceOffset, OffsetSurfaceError>`: the same step for one surface, `over` its box in uv.
+- `SurfaceOffset { surface, map: UvMap, route: Route }`: `map` takes the source's uv to the offset's, so a source pcurve is an offset pcurve under it. `Route` is `Unmoved | Closed | Identity | Defined`.
+- `OffsetSurfaceError { NotFinite, Collapses { part: Part, radius, at }, Spindle, NoBox, Stopped, Surface(OffsetError) }`. `Part` is `Radius | Tube | Apex | Round | Fold { at }`. `radius` is the size the offset would have and `at` the signed distance where it reaches zero.
+- `OffsetFacesError { NoFace, Repeated, Interior, Face { face, cause }, Stopped }`. Every error has `kind()` and `name()`.
+- `scx_surface::UvMap::shifting(du, dv)`: a new public constructor, used for a re-placed cone.
+
+**Routes.**
+
+| surface | offset | route |
+|---|---|---|
+| any, by zero | itself, no budget | `Unmoved` |
+| plane, cylinder, sphere, torus | OF2a's closed form | `Closed` |
+| cone | OF2a's closed form, the face's least radius checked against the new apex; re-placed at the face's wide end when the kind cannot hold its frame | `Closed` |
+| circle or chord round, analytic supports, rigid placement | OF1's round of the offset supports, its net built again | `Identity` |
+| NURBS, other procedurals, other blends; a spindle torus offset | `Definition::Offset` (PK2) over the face's box | `Defined` |
+
+**Decisions.**
+1. **The step is `offset_surfaces`, not `offset_faces`.** §6c.4's `offset_faces(b, faces, Join, ..) -> Done` makes a body, and joins belong to OF3a. This step makes surfaces only, so it takes another name and leaves `offset_faces` to OF3a.
+   - For: OF3a keeps the plan's name and shape, and this step's return type does not pretend to be a body.
+   - Against: it departs from the task's wording ("`offset_faces`"). Any caller wanting one body-level call waits for OF3a.
+2. **A distance is measured away from the material.** A face with solid in front of its normal is offset by `-distance` along the normal (`along` records it). A sheet's face takes its natural normal. A face with solid on both sides is refused as `Interior`. Every face is checked before any surface is offset.
+   - For: one sign means "grow" on every face of a solid, whichever way its surface was made. OF3a and shell/thicken (OF5, OF4) read a solid's sides, not surface normals.
+   - Against: the caller cannot ask a solid's face to move "along its normal" directly; it negates the distance when the material is in front. `along` gives that back.
+3. **A cone face is judged on its own radii.** OF2a refuses a cone whose radius at `v = 0` would go negative, even where the face (its `v` box) stays clear of the new apex. Here the least radius over the face's `v` box decides: below zero is `Collapses { Apex }` with `at` where the face's narrow end reaches the apex. Otherwise, when OF2a refuses, the cone is re-placed at the face's wide end and offset there, its map `UvMap::shifting(0, -v0)`.
+   - For: a frustum face far from its kind's apex offsets inward as far as its own geometry allows. That is the truth, which the kind's frame placement does not change.
+   - Against: the face's box is an enclosure of its pcurves, so a loose box can refuse a little early near the limit. It needs a new public constructor in `scx-surface` (additive; no compared code changes).
+4. **A spindle torus is offset by its definition.** When OF2a refuses a torus as a spindle and the face has a box, `Offset::new` on the torus itself decides. A face clear of the inner equator builds (`Defined`); a face reaching it folds (`Collapses { Fold }`).
+   - For: an outer band of a torus has a true offset, and the fold check is the right judge of whether the face reaches the fold.
+   - Against: a spindle face pays a fit (0.37 s at aim 1e-2, release) where a refusal was free. A face with no box still gets `Spindle`.
+5. **OF1 is tried only for rigidly placed rounds on analytic supports.** The face's normal is compared with the way to the ball's centre at the middle station: `|cos| > 0.5` decides the sign between the face's and the round's normals. OF1's `Collapses` is a refusal (`Part::Round`). Every other OF1 or net failure falls to `Defined`.
+   - For: §6c.4 limits the identity to non-B-spline supports. A rigid placement keeps distances, so the face's distance is the round's. Falling back keeps every face offsettable.
+   - Against: a NURBS-supported circular round loses its blend record and pays a fit. The middle-station sign test assumes the face's normal does not turn against the round within the face, which holds for a round's single-signed curvature.
+6. **PK2's fold is a collapse.** `ProceduralError::SelfIntersecting { at, radius }` becomes `Collapses { part: Fold { at }, radius: radius - |d|, at: radius·sign(d) }`, in the same shape as the closed forms' collapses.
+   - For: callers handle one refusal shape. `at` is where it folds at that point.
+   - Against: `at` is the local radius at the point found, not the least radius over the face, so it is an upper bound on where the face first folds.
+7. **The extension flags hold by construction.** The pin's `offset_extension_as_itself` and `offset_extension_from_base` each have one path. A closed form is the whole surface of its kind. `Definition::Offset` evaluates `base + d n` at any uv of its base. No flag exists. A test evaluates a NURBS offset made over a part of its domain across the whole domain.
+8. **Closed forms read nothing else.** The face's box is passed lazily and read only by the cone, a spindle torus and `Defined`. Plane, cylinder, sphere and torus offsets cost no budget and no box.
+   - For: an analytic face costs about 50 ns.
+   - Against: none found.
+
+**Sources.**
+- The pin (read-only): `offset_geometry_creation.rs` `faceuse_offset`, which checks a collapse with the signed distance before making the offset; and its offset surface's two extension flags.
+- Research 77 (PK2) and this document's §6c.
+- The offset regularity condition `1 - k d > 0` as in Patrikalakis and Maekawa, *Shape Interrogation for Computer Aided Design and Manufacturing*, ch. 11, from the standard result rather than a re-reading. PK2 already applies it, and here it only names the fold.
+- No other kernel's code was read. The choices above are geometry argued from closed forms.
+
+**Tests** (`scx-offset/tests/offset_faces.rs`, 15; every expectation from closed forms):
+- `a_blocks_faces_move_outward_each_by_its_own_distance`: six faces, six distances. Each point moves by its distance away from the block's centre; zero budget used.
+- `a_cylinders_wall_grows_by_the_distance_and_collapses_at_its_radius`: radius 7 at +2. -4.99 builds; -5 is `Collapses { Radius, 0, -5 }`.
+- `a_sphere_grows_and_collapses_at_its_centre`: radius 5 at +1, points moved; -6 is `{ Radius, -2, -4 }`.
+- `a_frustums_wall_refuses_only_past_its_narrow_rims_apex`: radii 2 and 6 over 8. 0.99 of `-2 / cos h` builds with points moved; 1.01 of it is `Apex` with `at = -2 / cos h`.
+- `a_cone_to_its_apex_refuses_any_inward_offset`: `Apex` at 0.
+- `a_cone_face_clear_of_its_apex_is_placed_again_at_its_wide_end`: a face over `v` in [4, 8] of an apex-at-origin cone. -1 builds with `v = 8` mapped to 0 and points moved; past its own limit is `Apex`.
+- `a_torus_tube_collapses_and_a_spindle_folds_over_the_whole_torus`: minor 4 at +1; `Tube` at -3; the whole torus at +8 is a `Fold`.
+- `a_spindle_offset_of_a_torus_face_clear_of_the_axis_is_defined`: an outer band at +8 is `Defined`, points moved to 1e-9.
+- `a_nurbs_face_offsets_to_its_definition_and_extends_past_its_box`: the exact NURBS cylinder at +1 lies on radius 6. An offset made over the middle box agrees with `B + d N` over the whole domain.
+- `a_g2_round_has_no_identity_and_offsets_to_its_definition`: `Defined` over a part of the face, with points moved. The whole face runs out of a small budget in the fit (Open 1).
+- `a_circular_round_offsets_as_the_round_of_the_offset_supports`: a boss round as placed, flipped, and rotated and flipped. Of ±2 one is `Collapses { Round, 0, at }` and the other is `Identity` of radius 4 with points moved; ±0.5 are `Identity`.
+- `a_round_scaled_by_its_placement_takes_its_definition`: within 3000 budget units the rigid round is `Identity`; the scaled one runs out in its definition's fit (Open 1).
+- `zero_moves_nothing_and_charges_nothing`, `a_nurbs_surface_without_a_box_is_refused`, `faces_not_in_the_body_asked_twice_or_not_finite_are_refused` (`NoFace`, `Repeated`, `NotFinite` inside `Face`, `Stopped`).
+
+**Added work.** No existing caller changes: `scx-offset` was a stub and nothing calls it. `UvMap::shifting` is new. Costs of the new call were measured with a throwaway timer (not committed), in release, on one face per call:
+
+| face | time | budget |
+|---|---|---|
+| plane, cylinder, torus (closed) | 0.05 µs | 0 |
+| cone frustum (closed, radii checked) | 0.15 µs | 0 |
+| cone re-placed | 0.21 µs | 0 |
+| boss round, identity (net rebuilt at 1e-9) | 0.43 s | 1023 |
+| torus outer band at +8, defined, aim 1e-2 / 1e-4 | 0.37 s / 8.4 s | 18 600 / 454 107 |
+| NURBS cylinder quarter turn, defined, aim 1e-2 / 1e-4 | 1.5 s / 4.5 s | 45 639 / 126 192 |
+| G2 round, defined, part [0, 0.05] × [0.4, 0.6] | 2.2 s | 11 834 |
+| G2 round, defined, whole face | not finished: 2 000 000 units in 233 s on [0, 0.05] × [0, 1] | — |
+
+The `Defined` costs are PK2's own (77), not this step's.
+
+**Pin tests.** None ported. The pin's offset tests drive whole-body offsets (OF3a and later).
+
+**Difftest.** Not run: no compared code changed. `UvMap::shifting` is a new constructor that nothing compared calls.
+
+**Open.**
+1. **PK2 does not finish on some blend nets.** A G2 round's net, as a procedural or as a plain NURBS copy, exhausts 2 000 000 units (about 4 min in release) on a strip that reaches its rails, but fits its middle in 2 s. A uniformly scaled circular round's net does not finish in debug even on a 0.02 × 0.1 part. This is for PK2 (`scx-surface` `procedural::offset`) and blocks the truth row's "a non-identity blend's offset is within its PK2 bound" over whole faces.
+2. OF1 for rounds on NURBS or procedural supports is not routed (decision 5).
+3. A cone face's limit uses the face's uv box, an enclosure; a loose box refuses early (decision 3).
+4. `Interior` is not tested: `scx-make` has no body with a face between two solid regions.
+5. OF3a wraps this step as `offset_faces` with `Join` (decision 1).
+
+Checks: fmt; clippy on `scx-offset` and `scx-surface` (all targets, `-D warnings`), before and after the merge; `scx-offset` tests (15/15); `xtask lint`; `xtask layers`.

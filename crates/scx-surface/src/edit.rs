@@ -59,6 +59,16 @@ impl UvMap {
         }
     }
 
+    /// `(u + du, v + dv)`: the parameters moved, as re-placing a cone's frame along its axis
+    /// moves `v` (`scx-offset`'s cone face).
+    #[must_use]
+    pub const fn shifting(du: f64, dv: f64) -> Self {
+        Self {
+            m: [[1.0, 0.0], [0.0, 1.0]],
+            c: [du, dv],
+        }
+    }
+
     /// The parameter of `axis` negated.
     pub(crate) const fn negating(axis: ParamAxis) -> Self {
         match axis {
