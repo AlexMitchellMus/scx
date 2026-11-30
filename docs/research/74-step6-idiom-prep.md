@@ -1019,6 +1019,10 @@ crate, Q2).
 | CO23 | brep | `Draft::finish` accepts an inside-out closed NURBS solid: check orientation of closed shells by a certified inward test (74 §98) | CO21 | — | Sonnet |
 | CO10d | bench | brep-bench recipes, slice 4: edit (53), draft (15), sweep (15), loft (7); a case whose operation scx lacks is refused by name, never skipped silently (74 §101) | CO10c | — | Sonnet |
 | CO10e | bench | brep-bench recipes, slice 5: swept (96) (74 §102) | CO10c | — | Sonnet |
+| CO24 | make | A screw motion in `sweep_solid` (21 bbench swept cases refused `Unsupported/Screw`, 74 §102) | CO10e | — | Opus |
+| CO25 | make | Turning spheres, cones and tori in `sweep_solid` (18 cases `Unsupported/Turned`) and the torus slide (7 `Unsupported/Surface`) | CO10e | — | Opus |
+| CO26 | make | A general-motion sweep: curve carry, composed turn and slide, envelope, tumble, oblique arc (12 cases) | CO24 | — | Opus |
+| CO27 | bench | Recipe constructors the swept group lacks: triaxial ellipsoid, rounded block, drafted bar as a polyhedron (3 cases) | CO10e | — | Sonnet |
 | MR1 | test | Result-relation checks wherever they add value (Brett, 11-30): a shared harness in `scx-testkit` for the relations in 02 §5 and 69 §6 P5 (rigid move, mirror and uniform scale give the moved result with volume x s^3 and area x s^2; inclusion-exclusion, idempotence and cut-then-join; offset volume growing by area to first order; save and load, import and export round trips; a split then a stitch restoring the body; a 1e-9 jitter changing volume continuously), applied beyond BO10's Boolean algebra to blend, offset, sweep, stitch and import, and to every truthed brep-bench and fillets-corpus case as transformed variants; a failure is a KNOWN entry with its cause and a row, never a weakened tolerance | BO10, CO5 | — | Opus |
 | MR1a | offset | thicken is equivariant under a mirror: a sheet records its side (or thicken names it by a point) (74 §80.5) | MR1 | — | Sonnet |
 | MR1b | offset | convexity along an edge whose faces are tangent at its ends decided from its interior (rounded L, Join::Round Convexity) (74 §80.5) | MR1 | — | Opus |
