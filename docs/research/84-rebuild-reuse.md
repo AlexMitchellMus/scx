@@ -253,3 +253,159 @@ C9 stands: no session object. What the app keeps between passes is plain values 
 
 No row here adds work to an existing path. RB5 and RB6 will (the hash on a miss), and each must
 carry its own before/after counts when built.
+
+## RB5 as built (11-30)
+
+Content identity for faces, edges and bodies, in `scx-brep` (`src/content.rs`). It answers two
+questions for an app timeline: "did the edited feature produce the same body?" (early cutoff) and
+"is this face one we had before?" (a reuse candidate).
+
+**API.** All of it is read-only on finished bodies:
+- `Brep::content_hash(&self) -> u64` and `Brep::same_content(&self, &Brep) -> bool`;
+- `Face::content_hash(self)` and `Face::same_content(self, Face)` on `Face<'_, Finished>`;
+- the same pair on `Edge<'_, Finished>`.
+
+The hash only finds candidates. `same_content` decides, and it compares every word, so a 64-bit
+collision can never make two different values "the same".
+
+**What counts as content.**
+- **Face:** the surface, and per loop each use's sense, its pcurve and interval (or point), and
+  its recorded bound. The face id, its sides and its edge ids are not content, so equal geometry
+  in another body hashes equal; that is what a per-face candidate needs.
+- **Edge:** its shape (curve and interval, or collapsed) and its recorded accuracy. Its ends are
+  not content.
+- **Body:** the resolution zone, then every table. Each table gives its slot count, its live
+  count, and each live record's slot and data:
+  - faces: hash, sides and edge ids;
+  - edges: hash and ends;
+  - adjacency fins;
+  - vertices: point bits and accuracy;
+  - regions: solid flag;
+  - shells: region, wires and lone vertices.
+
+  Ids and deleted slots therefore count in a body. That is right for early cutoff: a body with the
+  same faces under other ids is a different value to every caller that holds an id.
+
+**Encoding.** Every value is written as a stream of `u64` words in one prefix code: an enum's tag
+comes first and a list's length before its items. Equal streams therefore mean equal values. The
+fields are the record format's (`scx-record`'s `Record::put` order), plus weighted NURBS control
+points. Floats are written by `to_bits`, so one ulp, `0.0` against `-0.0`, or a NaN payload are all
+changes. The hash folds the words with the SplitMix64 finaliser from `scx_num::hash`. The compare
+streams the second value against the first value's word list and stops at the first difference.
+`scx-brep` cannot depend on `scx-record` (layer 6 sits above it), so it walks the fields again
+through the public accessors.
+
+**Opaque payloads.** A procedural surface and any `#[non_exhaustive]` variant this module does not
+know (curve, pcurve, surface, chart kind) cannot be walked. Each writes only its tag into the hash.
+In a compare it also writes its address, so two such values are equal only when they share the same
+`Arc`. The hash never holds an address, so it stays deterministic. This rule is conservative: a
+rebuilt procedural face is a miss until RB7's interner hands back the earlier `Arc`.
+
+**Cells.**
+- Each face, edge and body has a `OnceLock<u64>` beside the existing cells (01 §3.2). It is filled
+  on the first `content_hash` and nowhere else.
+- A draft `face_mut`/`edge_mut`/`add_*` resets it. A clone keeps it, and so does a face `Arc`
+  shared by a Boolean result, so a kept face is hashed once across steps.
+- `same_content` takes the pointer fast paths first: the same record, or `Table::ptr_eq` for a
+  shared table. Next, two filled hash cells that differ reject at once. Otherwise it runs the full
+  compare. It never fills a cell, and it never trusts a cell to accept.
+
+### Decisions
+
+1. **Exact words, not an epsilon.**
+   - **For:** early cutoff must return the same bits, or a downstream feature sees a different
+     input (RB1 §2 (1)). An epsilon rule is not transitive, so it cannot key a memo.
+   - **Against:** a rebuild that drifts by one ulp misses.
+   - **Adversarial check:** could a miss ever be wrong? No. A miss only costs a recompute.
+   - **Ruling:** exact.
+2. **Ids count in the body hash but not in the face or edge hash.**
+   - **For:** a face candidate must match across bodies and across renumbering, while a body's ids
+     are its public surface.
+   - **Against:** two bodies equal up to renumbering miss at the body level.
+   - **Adversarial check:** the test `ids_count_in_a_body_not_in_a_face` moves a vertex by one ulp.
+     The body changes and no face does, which is the intended split.
+3. **A full compare instead of trusting a 128-bit hash.**
+   - **For:** RB1's ruling (3) says candidates are never accepted on the hash. The compare costs
+     about the same as hashing (table below).
+   - **Against:** a 128-bit hash would make the compare redundant in practice.
+   - **Adversarial check:** "in practice" is not a guarantee, and the compare is cheap.
+   - **Ruling:** keep the compare.
+4. **Opaque payloads by address in compares only.**
+   - **For:** sound, and the hash stays deterministic.
+   - **Against:** procedural faces miss across rebuilds.
+   - **Adversarial check:** the only alternative is walking closures, which is impossible. RB7
+     closes the gap.
+5. **A 16-byte cell on each face and edge record, not an 8-byte `AtomicU64` with a sentinel.**
+   - **For:** it matches the existing cells and needs no hand-written `Clone` and no sentinel
+     remap.
+   - **Against:** 8 more bytes per record than an atomic would take.
+   - **Ruling:** keep `OnceLock`. `record_sizes_stay_small` now allows the 16 bytes, with a
+     comment; see Flags.
+
+**Sources.**
+- `scx-record`'s record format, which gives the field set and order.
+- `scx-mass` `memo.rs`, the full-input compare pattern.
+- The schemes doc 84 §1 cites: rustc's stable hasher and red-green fingerprints, Salsa's early
+  cutoff, and Build Systems à la Carte (verifying traces), all read as papers and docs.
+- The pin has no content hash, so there was no reference to port.
+
+### Cost (RB1 probe model, release, server-class x86-64, min of 200)
+
+Each step is a body from the probe's 7-Boolean history. "Cold" hashes a copy whose cells were
+reset. "A~B" compares two independent rebuilds of that step, with no shared `Arc`s and empty cells.
+
+| step | faces | edges | cold hash µs | µs/face | warm µs | same_content A~B µs | faces whose hash was in the previous step |
+|---|---|---|---|---|---|---|---|
+| 0 | 6 | 12 | 2.27 | 0.378 | 0.001 | 2.41 | 0/6 |
+| 1 | 7 | 15 | 2.98 | 0.426 | 0.001 | 3.09 | 4/7 |
+| 2 | 8 | 18 | 3.65 | 0.456 | 0.001 | 3.65 | 5/8 |
+| 3 | 9 | 21 | 4.29 | 0.476 | 0.001 | 3.33 | 6/9 |
+| 4 | 10 | 24 | 3.76 | 0.376 | 0.001 | 3.77 | 7/10 |
+| 5 | 12 | 27 | 4.30 | 0.358 | 0.001 | 4.32 | 9/12 |
+| 6 | 17 | 39 | 5.89 | 0.346 | 0.001 | 6.01 | 11/17 |
+| 7 | 18 | 42 | 5.78 | 0.321 | 0.001 | 6.49 | 15/18 |
+
+- The whole history costs 32.9 µs cold over 87 faces, 0.378 µs per face. RB1 estimated 0.43 µs.
+  Against the probe's Boolean (milliseconds per step) this is under 0.1%.
+- With the bore changed from 6 to 7 (the last step), steps 0-6 are `same_content` with equal hashes
+  and step 7 differs. Early cutoff would skip nothing before the edit and catch the edit.
+- Two separate process runs printed the same final hash (`2aba6b76e982d083`).
+
+**Work added to existing paths: none.** No existing code reads or fills the new cells. The only
+change to existing paths is the record size: 16 bytes more per face and edge record, and per body
+cell. The cell-discipline tests still pass, and the `is_empty` checks include the new cells.
+
+### Tests
+
+- Integration tests (`tests/content.rs`, testkit bodies):
+  - `equal_content_gives_an_equal_hash_and_same_content`, over every generated kind;
+  - `rebuilding_the_same_history_gives_the_same_hashes`;
+  - `a_one_ulp_surface_change_is_another_face`;
+  - `a_one_ulp_pcurve_change_is_another_face`;
+  - `a_one_ulp_tolerance_change_is_another_face_and_edge`;
+  - `ids_count_in_a_body_not_in_a_face`;
+  - `the_hash_is_the_same_on_every_target`, a golden value: any platform that disagrees fails.
+- Unit tests (`src/content.rs`):
+  - `a_stale_cell_on_a_written_clone_cannot_make_a_compare_say_same`;
+  - `an_orientation_change_is_another_face_and_ids_are_not`, which covers sense flip, plane normal
+    flip, cylinder sense, `0.0` against `-0.0`, and sides and edge ids;
+  - `cells_fill_on_first_read_only_and_survive_sharing`.
+- No tests were removed or weakened. `record_sizes_stay_small` was widened by the cell's 16 bytes,
+  on purpose.
+
+**Check tails.**
+- `cargo fmt --all --check` was clean.
+- `cargo clippy -p scx-brep --all-targets -- -D warnings`: `Finished`.
+- `cargo nextest run -p scx-brep`: `169 tests run: 169 passed`.
+- `xtask lint` passed.
+
+### Open
+
+- **Procedural payloads match only by `Arc` until RB7's interner.** Moving the cells to `Arc` is
+  RB7.
+- **The golden is checked on x86-64 only.** CI's other targets and wasm will confirm it, since the
+  encoding has no float arithmetic.
+- **RB6 (operation memo) is the first caller.** It should key on `content_hash` and verify with
+  `same_content`.
+- **Face candidates across a Boolean are content matches, not identities.** Two coincident equal
+  faces in one body hash equal, and the app's naming decides between them.

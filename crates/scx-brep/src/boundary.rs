@@ -274,6 +274,7 @@ impl Boundary {
             Some(_) => (window, true),
             None => (tree.hull.zip(window).map(|(h, w)| h.union(w)), false),
         };
+        let uv_box = uv_box.map(|b| within_domain(&rec.surface, b));
         Self {
             uv_box,
             tree: Some(tree),
@@ -1047,6 +1048,24 @@ fn window(s: &scx_surface::Surface) -> Option<Extent2d> {
     };
     let (u, v) = (w(d.u)?, w(d.v)?);
     Extent2d::from_bounds(u.0, v.0, u.1, v.1)
+}
+
+/// `bx` cut to the ends of each bounded direction of the surface's domain: a face lies on its
+/// surface's domain, so the loops' enclosures, rounded outward past an end the loops run
+/// along (a blend's net ends at exactly `0` and `1`), keep only the part the face can
+/// reach. A box that does not meet the domain, and a periodic or open direction, are left
+/// as they are.
+fn within_domain(s: &scx_surface::Surface, bx: Extent2d) -> Extent2d {
+    let d = s.domain();
+    let cut = |d: ParamDomain, lo: f64, hi: f64| match d {
+        ParamDomain::Bounded(e) if e.min() <= hi && lo <= e.max() => {
+            (lo.max(e.min()), hi.min(e.max()))
+        }
+        _ => (lo, hi),
+    };
+    let (u0, u1) = cut(d.u, bx.min().x, bx.max().x);
+    let (v0, v1) = cut(d.v, bx.min().y, bx.max().y);
+    Extent2d::from_bounds(u0, v0, u1, v1).unwrap_or(bx)
 }
 
 /// Whether `x` is within a direction's ends: outside one, on one, or within.

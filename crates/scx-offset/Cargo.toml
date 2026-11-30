@@ -21,12 +21,14 @@ scx-num = { path = "../scx-num" }
 scx-nurbs = { path = "../scx-nurbs" }
 # A result plane face's loops read as a region (no crossing; OF3a).
 scx-planar = { path = "../scx-planar" }
+# offset_sheets' stitch of the offset faces (OF7).
+scx-stitch = { path = "../scx-stitch" }
 scx-surface = { path = "../scx-surface" }
 
 [dev-dependencies]
+scx-make = { path = "../scx-make" }
 scx-mass = { path = "../scx-mass" }
 scx-record = { path = "../scx-record" }
-scx-make = { path = "../scx-make" }
 
 [lints]
 workspace = true

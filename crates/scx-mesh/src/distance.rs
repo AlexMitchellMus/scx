@@ -3,7 +3,8 @@
 //! body, and from another mesh, as certified bounds.
 //!
 //! - **Vertex to body** ([`vertex_distances`]): each mesh vertex's distance to the body,
-//!   in closed form per kind: to a plane or a cylinder where the foot lies inside the face,
+//!   in closed form per kind: to a plane, a cylinder, a cone, a sphere or a torus where the
+//!   foot lies inside the face,
 //!   else to the face's boundary edges, lines and circular arcs. Each is a [`Distance`], a
 //!   certified lower and upper bound.
 //! - **Face to mesh** ([`face_to_mesh`]): the one-sided Hausdorff distance from the body's
@@ -80,6 +81,13 @@
 //! another kind, or a rim the closed forms do not take, has no surface bound. A triangle flat on a face and inside it is bounded by
 //! the rounding; a facet's chord across a cylinder, by its sagitta.
 //!
+//! **Cones, spheres and tori** (research 78 `ME6q`, the `revolved` module) are surfaces of
+//! revolution: the distance is `closest`, a cell's offset from its corner polygon is the sum of
+//! two sagittas, and the mesh side's bound is the distance to the meridian curve over the hull
+//! of the polygon's meridian image, with the feet's `(u, v)` box proved inside the face by
+//! `side_of_cell` (no spill: a box that may meet a rim or the seam is split instead). A pole
+//! or apex (a collapsed edge) is a point rim.
+//!
 //! **Seams.** An edge a face uses twice is a seam inside it, not a boundary, and is left out
 //! of its rims.
 //!
@@ -134,6 +142,7 @@ use scx_surface::Surface;
 use crate::closed::{Reach, to_arc, to_cylinder, to_plane, to_segment, to_triangle};
 use crate::error::{MeshCause, MeshError, MeshRefusal};
 use crate::mesh::TriMesh;
+use crate::revolved::{Dir, Rev};
 
 /// The most pieces one branch and bound evaluates: a fixed limit (01 §5.2) under the
 /// budget, which ends the search as [`Short::PieceLimit`].
@@ -441,6 +450,8 @@ fn corners(positions: &[Point3], t: &[crate::VertexId; 3]) -> [Point3; 3] {
 
 /// A piece of a face's boundary the closed forms take.
 enum Rim {
+    /// A collapsed edge's vertex: a pole, an apex.
+    Point(Point3),
     Segment(Point3, Point3),
     Arc(Circle, f64, f64),
 }
@@ -448,6 +459,10 @@ enum Rim {
 impl Rim {
     fn reach(&self, p: Point3, pad: f64) -> Reach {
         match self {
+            Self::Point(a) => {
+                let d = p.distance(*a);
+                Reach { lo: d, hi: d }.padded(pad)
+            }
             Self::Segment(a, b) => to_segment(p, *a, *b).padded(pad),
             Self::Arc(c, t0, t1) => to_arc(p, c, *t0, *t1, pad),
         }
@@ -456,6 +471,7 @@ impl Rim {
     /// A box holding the rim: a segment's ends', an arc's whole circle's.
     fn bounds(&self) -> Option<Extent3d> {
         match self {
+            Self::Point(a) => Extent3d::from_point(*a),
             Self::Segment(a, b) => Extent3d::hull([*a, *b]),
             Self::Arc(c, _, _) => {
                 Extent3d::from_point(c.frame().origin()).and_then(|b| b.expanded(c.radius().mm()))
@@ -494,13 +510,22 @@ impl FaceGeom<'_> {
                 let (r, rho) = to_cylinder(p, f.origin(), *f.z(), c.radius().mm());
                 (r, c.invert(p, Some(&self.uv)).foot().at, rho.lo <= pad)
             }
+            Surface::Cone(_) | Surface::Sphere(_) | Surface::Torus(_) => {
+                let Some(rev) = Rev::of(self.face.surface()) else {
+                    return Reach::NONE;
+                };
+                let (d, ambiguous, foot) = rev.nearest(p, pad, &self.uv);
+                (Reach::new(d, d), foot, ambiguous)
+            }
             // Refused when the face was taken.
             _ => return Reach::NONE,
         };
         let r = match (on_axis, self.face.contains_uv(foot)) {
             // The foot is a point of the face: the surface's distance is the face's, and
-            // no rim (a part of the face) is nearer.
-            (false, Some(UvSide::Inside)) => surface,
+            // no rim (a part of the face) is nearer. Near the boundary (on a seam, which is a
+            // boundary in uv but not in space) it is a point of the face's closure, or within
+            // a few roundings of one, which the pad holds.
+            (false, Some(UvSide::Inside | UvSide::Near)) => surface,
             // The surface's only interior minimum is the foot (a plane has no other
             // critical point; a cylinder's other is a saddle), so the face's nearest point
             // is on its boundary.
@@ -585,6 +610,8 @@ impl FaceGeom<'_> {
             .collect();
         for rim in &self.rims {
             match rim {
+                // A pole's point is no run of the boundary: the plane has none.
+                Rim::Point(_) => {}
                 Rim::Segment(a, b) => {
                     points.extend(clip_segment(to_uv(*a), to_uv(*b), [x0, x1, y0, y1]));
                 }
@@ -659,6 +686,9 @@ impl FaceGeom<'_> {
         let surface = match self.face.surface() {
             Surface::Plane(s) => self.cover_plane(s, polygon),
             Surface::Cylinder(c) => self.cover_cylinder(c, polygon),
+            Surface::Cone(_) | Surface::Sphere(_) | Surface::Torus(_) => {
+                Rev::of(self.face.surface()).and_then(|rev| rev.covered(self.face, polygon))
+            }
             _ => None,
         }
         .unwrap_or(f64::INFINITY);
@@ -676,7 +706,7 @@ impl FaceGeom<'_> {
                         .map(|&v| to_segment(v, *a, *b).hi)
                         .fold(0.0, f64::max),
                 ),
-                Rim::Arc(..) => None,
+                Rim::Point(_) | Rim::Arc(..) => None,
             })
             .fold(f64::INFINITY, f64::min);
         round_up(surface.min(rims) + pad + self.acc)
@@ -704,6 +734,7 @@ impl FaceGeom<'_> {
         let mut rims = Vec::with_capacity(near.len());
         for rim in near {
             rims.push(match rim {
+                Rim::Point(_) => return None,
                 Rim::Segment(a, b) => UvRim::Segment(to_uv(*a), to_uv(*b)),
                 Rim::Arc(c, _, _) => {
                     let cf = c.frame();
@@ -774,6 +805,7 @@ impl FaceGeom<'_> {
         let mut rims = Vec::with_capacity(5 * self.rims.len());
         for rim in &self.rims {
             let (a, b) = match rim {
+                Rim::Point(_) => return None,
                 Rim::Segment(p, q) => {
                     let ((pa, pb, pz), (qa, qb, qz)) = (local(*p), local(*q));
                     // Only a line along the axis lies on the cylinder.
@@ -822,6 +854,9 @@ impl FaceGeom<'_> {
     /// The cells the branch and bound starts from: the uv box, a cylinder's cut at its
     /// quarter turns so that each cell's arc is at most a quarter.
     fn first_cells(&self) -> Vec<Extent2d> {
+        if let Some(rev) = Rev::of(self.face.surface()) {
+            return rev.first_cells(self.uv);
+        }
         let Surface::Cylinder(c) = self.face.surface() else {
             return vec![self.uv];
         };
@@ -856,7 +891,14 @@ impl<'b> Faces<'b> {
         let mut place = Vec::new();
         for face in body.faces() {
             let id = face.id();
-            if !matches!(face.surface(), Surface::Plane(_) | Surface::Cylinder(_)) {
+            if !matches!(
+                face.surface(),
+                Surface::Plane(_)
+                    | Surface::Cylinder(_)
+                    | Surface::Cone(_)
+                    | Surface::Sphere(_)
+                    | Surface::Torus(_)
+            ) {
                 return Err(MeshError::Unsupported(MeshCause::FaceKind { face: id }));
             }
             let uv = face
@@ -870,7 +912,9 @@ impl<'b> Faces<'b> {
                     continue;
                 }
                 match edge.shape() {
-                    EdgeShape::Collapsed => {}
+                    EdgeShape::Collapsed => {
+                        rims.push(Rim::Point(edge.start().point()));
+                    }
                     EdgeShape::Curve {
                         curve: Curve::Line(l),
                         interval,
@@ -1423,9 +1467,10 @@ struct Piece {
     shape: Shape,
     probe: Point3,
     near: f64,
-    /// Whether the curvature offset is most of the piece's gap, so that halving across the
-    /// curved direction (`u` on a cylinder) shrinks the bound most.
-    across: bool,
+    /// The direction to halve a cell in, when the curvature offset is most of the piece's
+    /// gap (the curved direction, `u` on a cylinder) or a kind that sizes its sides itself
+    /// has a longer one; else the cell's longer side in uv.
+    dir: Option<Dir>,
 }
 
 impl PartialEq for Piece {
@@ -1459,6 +1504,10 @@ struct Geometry {
     /// Whether the probe is a point of what is measured (inside the face, on the triangle).
     genuine: bool,
     acc: f64,
+    /// The direction a cell's curvature offset is largest in, and its longer side's, for
+    /// the kinds that size their cells themselves.
+    curved: Option<Dir>,
+    long: Option<Dir>,
 }
 
 /// What a search measures distances to.
@@ -1548,7 +1597,7 @@ impl<'f, 'b> Search<'f, 'b> {
                     lower,
                 });
             }
-            let Some(children) = Self::split(&top.shape, top.across) else {
+            let Some(children) = Self::split(&top.shape, top.dir) else {
                 return Ok(Proof::Unproven {
                     why: Short::Precision,
                 });
@@ -1564,13 +1613,13 @@ impl<'f, 'b> Search<'f, 'b> {
         }
     }
 
-    /// A piece's two halves, a cell halved across `u` when `across` and along its longer
+    /// A piece's two halves, a cell halved in `dir` when given and along its longer
     /// side otherwise; `None` when it cannot be split in floating point.
-    fn split(shape: &Shape, across: bool) -> Option<[Shape; 2]> {
+    fn split(shape: &Shape, dir: Option<Dir>) -> Option<[Shape; 2]> {
         match *shape {
             Shape::Cell { face, uv } => {
                 let (x0, x1, y0, y1) = (uv.x_min(), uv.x_max(), uv.y_min(), uv.y_max());
-                let halves = if across || x1 - x0 >= y1 - y0 {
+                let halves = if dir == Some(Dir::U) || (dir.is_none() && x1 - x0 >= y1 - y0) {
                     let m = 0.5 * (x0 + x1);
                     (m > x0 && m < x1).then(|| {
                         [
@@ -1623,6 +1672,8 @@ impl<'f, 'b> Search<'f, 'b> {
                 ]),
                 genuine: true,
                 acc: 0.0,
+                curved: None,
+                long: None,
             }),
             Shape::Cell { face, uv } => {
                 let g = self.faces?.list.get(*face)?;
@@ -1637,20 +1688,35 @@ impl<'f, 'b> Search<'f, 'b> {
                     Some(UvSide::Inside) => None,
                     _ => g.trimmed(*uv),
                 };
-                let polygon = match trimmed {
+                let mut polygon: Vec<Point3> = match trimmed {
                     Some(t) if t.is_empty() => return None,
                     Some(t) => t.into_iter().map(|q| s.point(q)).collect(),
                     None => vec![at(x0, y0), at(x1, y0), at(x1, y1), at(x0, y1)],
                 };
-                let sigma = match s {
-                    Surface::Cylinder(c) => {
-                        let chord = polygon
-                            .first()
-                            .zip(polygon.get(1))
-                            .map_or(f64::INFINITY, |(a, b)| a.distance(*b));
-                        round_up(chord * chord / (4.0 * c.radius().mm()) * (1.0 + 1e-12))
+                let rev = Rev::of(s);
+                let (mut curved, mut long) = (None, None);
+                let sigma = if let Some(r) = &rev {
+                    // The corners of a pole's cell repeat; the polygon keeps each once.
+                    polygon.dedup();
+                    if polygon.len() > 1 && polygon.first() == polygon.last() {
+                        polygon.pop();
                     }
-                    _ => 0.0,
+                    let o = r.offset(uv);
+                    curved = Some(o.curved);
+                    long = Some(o.long);
+                    o.sigma
+                } else {
+                    match s {
+                        Surface::Cylinder(c) => {
+                            let chord = polygon
+                                .first()
+                                .zip(polygon.get(1))
+                                .map_or(f64::INFINITY, |(a, b)| a.distance(*b));
+                            curved = Some(Dir::U);
+                            round_up(chord * chord / (4.0 * c.radius().mm()) * (1.0 + 1e-12))
+                        }
+                        _ => 0.0,
+                    }
                 };
                 let mid = uv.mid();
                 Some(Geometry {
@@ -1659,6 +1725,8 @@ impl<'f, 'b> Search<'f, 'b> {
                     probe: s.point(mid),
                     genuine: g.face.contains_uv(mid) == Some(UvSide::Inside),
                     acc: g.acc,
+                    curved,
+                    long,
                 })
             }
         }
@@ -1676,7 +1744,7 @@ impl<'f, 'b> Search<'f, 'b> {
             .map(|v| v.distance(g.probe))
             .fold(0.0, f64::max)
             * (1.0 + 4.0 * f64::EPSILON);
-        let (near, upper, across) = match &mut self.to {
+        let (near, upper, dir) = match &mut self.to {
             To::Mesh(target) => {
                 let hint = match from {
                     Some((q, d)) => d + g.probe.distance(q),
@@ -1703,7 +1771,8 @@ impl<'f, 'b> Search<'f, 'b> {
                 // corners, so the offset is what halving along the flat direction cannot
                 // remove.
                 let across = bound < lipschitz && g.sigma > 0.0 && 2.0 * g.sigma >= bound - near.lo;
-                (near, lipschitz.min(bound), across)
+                let dir = if across { g.curved } else { g.long };
+                (near, lipschitz.min(bound), dir)
             }
             To::Body(faces) => {
                 let hint = match from {
@@ -1719,7 +1788,7 @@ impl<'f, 'b> Search<'f, 'b> {
                 let acc = g.acc;
                 let enough = |b: f64| round_up(b + pad + acc) <= goal;
                 let cover = faces.cover(&g.polygon, first, lipschitz, enough, pad);
-                (near, lipschitz.min(cover), false)
+                (near, lipschitz.min(cover), None)
             }
         };
         let upper = round_up(upper + pad + g.acc);
@@ -1733,7 +1802,7 @@ impl<'f, 'b> Search<'f, 'b> {
             shape,
             probe: g.probe,
             near: near.hi,
-            across,
+            dir,
         })
     }
 }
@@ -1936,7 +2005,7 @@ fn spill(
 }
 
 /// The distance from `p` to the hull of `points` (zero inside).
-fn distance_to_hull(p: Point2, points: &[Point2]) -> f64 {
+pub(crate) fn distance_to_hull(p: Point2, points: &[Point2]) -> f64 {
     let corners = hull(points.to_vec());
     let seg = |a: Point2, b: Point2| {
         let (dx, dy) = (b.x - a.x, b.y - a.y);

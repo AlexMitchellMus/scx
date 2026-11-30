@@ -457,7 +457,8 @@ fn add_fins(draft: &mut Draft, f: FaceId, l: &LoopRecord) {
 
 /// Every face of `body` moved by `distance`: for a solid, away from the material on every
 /// face ([`offset_faces`] of all of them, joined by `join`); for a sheet of one plane face,
-/// along its natural normal, its edges and vertices with it.
+/// along its natural normal, its edges and vertices with it. (Not [`offset_sheets`](crate::offset_sheets),
+/// which copies a body's faces out as a stitched sheet.)
 ///
 /// # Errors
 ///
