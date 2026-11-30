@@ -7776,3 +7776,54 @@ only to 2 mm (`upright_runs_on_r3`). The first PR3 slice has run 239 of about 80
 more, the boss and foot-round bodies; the bead section 33 (weld bead definitions);
 `wr697_ball_corner.rs` 19 (pyramids, polyhedra, `FilletSession` corners), `kernel/blend.rs`
 about 61, the tail's `tests/` blend files about 450) remain.
+
+## 62. PR4 as built (11-30)
+
+**Built (first slice).** `tests/diff/t_sketch_replay.rs` replays the pin's sketch tests against `scx-sketch`
+and writes one line per case to `tests/diff/sketch_replay_count.txt` (committed; the test fails when a line
+changes, `SCX_BLESS_SKETCH_REPLAY=1` rewrites it). 357 lines: 341 pin tests of the 17 sketch files named in
+81 §58 plus variants of the replayed ones. The pin's sketch crate is the application's and is not in the public
+mirror CI builds, so it is not linked: each constraint-solving test is re-expressed as a scene (points, lines,
+constraints, edit and drag steps) with the outcome the pin's own assertions state, and an adapter maps the pin's
+kinds to `scx_sketch::Constraint`. Not-replayed tests are listed by name with a reason in
+`sketch_replay_unsupported.txt`, made from the pin test sources by the kinds each body uses. Run: 0.5 s release.
+
+**Totals.** match-truth 29, match-pin 9, refused-by-name 5, differs 12, unsupported 247, skipped-D 55. The
+transcribed cases are all of the supported-kind tests of `tests.rs`, `construct_tests.rs`, `decompose_tests.rs`,
+`continuation_tests.rs`, `construct_rounds_tests.rs` and `least_motion_tests.rs`; the skipped-D rows include
+tests whose scene could still be replayed for the solve outcome (remaining slice).
+
+**Differs (12, grouped).**
+- No orientation memory (scx keeps no side of a triangle across a drag): `dragging_a_base_across_and_back`,
+  `short_reference...#extra=0`, `triangle_turn_comes_from_the_constrained_point`,
+  `hinge_side_comes_from_the_constrained_pivot` (lands on the mirrored branch),
+  `the_far_corner_stays_when_the_side_a_point_is_held_on_turns` (drag ends 2 mm off), and
+  `a_cluster_pinned_at_one_point_turns_about_it` (200 jumps: dof 1 in all, turn kept in 115, the triangle moved
+  with its held vertex, not turned, in 0; the feasible solve turns it about the held point).
+- Zero distance (unsigned): `an_aligned_point_distance_edited_through_zero_keeps_its_side` (both variants:
+  edited 0 then back to 5 from the coincident state is a conflict named, the pin solves) and
+  `zero_distance_matches_coincident` with value 1e-12 (rank analysis refuses: the residual is not finite; the pin
+  treats a distance within its tolerance of zero as coincident).
+- Rank at a tangency: `touching_loci_are_left_to_lm` and `touching_cluster_merges...#dx=32` report dof 1 where
+  the pin counts 0 (two circles that touch: a double root, the Jacobian rank drops).
+
+**Missing constraint kinds / features (proposed rows).** Constraint kinds: Parallel, Perpendicular, Angle,
+LineAngle, Tangent, Equal, Concentric, Radius, Diameter, PointLineDistance, Line/Point/CircleCircleDistance,
+PointAlong, ArcSweep, SlotOverallLength, Pierce, pattern kinds. Curve kinds: circle and arc with a radius
+variable, ellipse, conic, spline. Features: profile detection (SK3d), 3-D wire sketches (50 pin tests), links,
+text, offsets, sketch fillets. Semantics: an orientation-keeping solve (the side of a triangle, an elbow, an
+apex) across edits and drags; a distance within tolerance of zero as coincident, with rank; `DistanceX/Y` as the
+magnitude of an offset (the adapter signs it by the start side and keeps the sign). Proposed rows: SK5 orientation
+memory for drags and edits; SK6 distance near zero as coincident (including the rank analysis); SK7 the kinds
+above, in the order of tests unblocked (circle/arc kinds and Tangent/Radius/Equal first: about 90 tests).
+
+**Adapter rules** are in the file header. **Sources.** The pin's tests only (reference and lessons); truth for
+the expected values is the closed form each test states (rectangle corners, triangle apexes, distances met to
+1e-6, degrees of freedom by counting).
+
+**Decisions (proposed).** Replay by scene rather than by linking the pin's sketch crate (CI has no such crate;
+for: public repo builds, against: the scenes are hand-transcribed and can drift from the pin's tests, covered
+by the count file naming each case). The count file is the regression record, blessed explicitly.
+
+**Open.** The remaining slices: the 55 skipped-D tests with a replayable solve, the unsupported ones as the
+kinds land, the wire and profile families.

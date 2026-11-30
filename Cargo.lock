@@ -845,6 +845,7 @@ dependencies = [
  "scx-planar",
  "scx-record",
  "scx-sheetmetal",
+ "scx-sketch",
  "scx-ssi",
  "scx-surface",
  "scx-taper",
