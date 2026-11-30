@@ -12,7 +12,8 @@
 //!   (the plane snap rule, Q10), to a cylinder when their radii are, and otherwise to a
 //!   cone however low; an arc revolves to a sphere when its centre is on the axis, a ring
 //!   torus when its circle stays off the axis, and a horn torus when its circle touches the
-//!   axis. A spindle torus (the circle crosses the axis outside the arc) is not made yet.
+//!   axis. An arc whose circle crosses the axis outside the arc (a spindle torus's outer
+//!   part) revolves to the exact procedural revolution of the arc, as an ellipse arc does.
 //!   An ellipse arc revolves to the exact procedural revolution of the ellipse itself: a
 //!   spheroid when the ellipse is about an axis of its own (its centre on the axis and a
 //!   semi-axis along it), otherwise a general surface of revolution; every edge is a line
@@ -124,8 +125,9 @@ pub struct RevolveSheetFaces {
 /// - [`Refusal::CrossesAxis`] when the region reaches more than the resolution across the
 ///   axis, at the first segment that does.
 /// - [`Unsupported::Segment`] for a segment kind other than a line, an arc, a circle or an
-///   ellipse arc, [`Unsupported::EllipseTouch`] for an ellipse that touches the axis, and
-///   [`Unsupported::SpindleTorus`] for an arc whose circle crosses the axis outside it.
+///   ellipse arc, [`Unsupported::EllipseTouch`] for an ellipse, or an arc whose circle
+///   crosses the axis outside it, that touches the axis, and [`Unsupported::SpindleTorus`]
+///   for a whole circle that crosses it.
 /// - A [`Defect`] when the body does not finish, or [`MakeError::Full`].
 pub fn revolve(
     region: &Region,
@@ -745,7 +747,42 @@ fn pieces_of(
             let ccw = ccw_of(sense);
             let c = rh(centre);
             let radius = 0.5 * (a.distance(c) + b.distance(c));
-            let (c, radius, kind) = arc_kind(c, radius, zone, at)?;
+            let (c, radius, kind) = match arc_kind(c, radius, zone, at) {
+                // A spindle torus's outer arc: the exact revolution of the arc itself, as
+                // an ellipse arc's (both semi-axes its radius), when it meets the axis only
+                // by crossing it at an end.
+                Err(MakeError::Unsupported(Unsupported::SpindleTorus { .. })) => {
+                    let (sr, sh) = (a.r - c.r, a.h - c.h);
+                    let (er, eh) = (b.r - c.r, b.h - c.h);
+                    let (first, last) = if ccw {
+                        ((sr, sh), (er, eh))
+                    } else {
+                        ((er, eh), (sr, sh))
+                    };
+                    let sweep = ccw_sweep(first, last);
+                    let from = fmath::atan2(sh, sr);
+                    let phi = [from, if ccw { from + sweep } else { from - sweep }];
+                    let (ax, bx) = ((radius, 0.0), (0.0, radius));
+                    if touches_axis(c, ax, bx, phi, [a, b], zone) {
+                        return Err(MakeError::Unsupported(Unsupported::EllipseTouch { at }));
+                    }
+                    out.push(Piece {
+                        at,
+                        part: Part::Whole,
+                        a,
+                        b,
+                        shape: Shape::Ellipse {
+                            c,
+                            a: ax,
+                            b: bx,
+                            phi,
+                        },
+                        kind: Kind::Ellipse,
+                    });
+                    return Ok(());
+                }
+                made => made?,
+            };
             let sweep_of = |p: Rh, q: Rh| {
                 let (first, last) = if ccw { (p, q) } else { (q, p) };
                 ccw_sweep(first.minus(c), last.minus(c))
