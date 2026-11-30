@@ -69,7 +69,7 @@ use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
-use scx_num::vector3d::Vec3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
 use scx_ssi::analytic::{self, Intersection};
@@ -80,6 +80,7 @@ use scx_surface::{
     SurfaceError, pcurve_of,
 };
 
+use crate::closed::{Pole, constant2, constant3};
 use crate::{CornerKind, EndKind, JoinKind, Leave, Plan, Run, TraceEnd};
 
 /// The stations an analytic rail is checked at against the traced one.
@@ -150,9 +151,18 @@ pub struct FaceRail {
     pub(crate) on_support: Curve2,
     pub(crate) closed_form: bool,
     pub(crate) bound: Option<f64>,
+    /// The rail stands at one point (row `BL31b`): its curve and pcurves are constant.
+    pub(crate) pole: bool,
 }
 
 impl FaceRail {
+    /// Whether the rail stands at one point, a pole of the round (row `BL31b`): its curve
+    /// and pcurves are constant there.
+    #[must_use]
+    pub const fn is_pole(&self) -> bool {
+        self.pole
+    }
+
     /// The support face, trimmed on this rail.
     #[must_use]
     pub const fn face(&self) -> FaceId {
@@ -331,6 +341,14 @@ pub enum GeomError {
         /// The rail's face.
         face: FaceId,
     },
+    /// A round whose rail stands at a pole (row `BL31b`) ends other than at a join or a
+    /// corner: that end has no closed form here.
+    PoleEnd {
+        /// The traced edge.
+        edge: EdgeId,
+        /// The end's vertex.
+        vertex: VertexId,
+    },
     /// The tolerance is not finite and above zero.
     Tolerance,
     /// The rails' runs leave no width.
@@ -388,6 +406,7 @@ impl GeomError {
             Self::NeedsFitter { .. }
             | Self::RibNeedsGeneral { .. }
             | Self::CapShort { .. }
+            | Self::PoleEnd { .. }
             | Self::Net { .. }
             | Self::Surface { .. }
             | Self::Orient { .. }
@@ -407,6 +426,7 @@ impl GeomError {
             Self::NeedsFitter { .. } => "geom_needs_fitter",
             Self::RibNeedsGeneral { .. } => "geom_rib_needs_general",
             Self::CapShort { .. } => "geom_cap_short",
+            Self::PoleEnd { .. } => "geom_pole_end",
             Self::Tolerance => "geom_tolerance",
             Self::Empty { .. } => "geom_empty",
             Self::Net { .. } => "geom_net",
@@ -438,6 +458,11 @@ impl fmt::Display for GeomError {
                 f,
                 "the rail along edge {edge:?} leaves face {face:?} before the cap at the \
                  smooth vertex: row BL16's overflow"
+            ),
+            Self::PoleEnd { edge, vertex } => write!(
+                f,
+                "the round along edge {edge:?} stands at a pole and ends at vertex {vertex:?} \
+                 other than at a join or a corner"
             ),
             Self::Tolerance => write!(f, "the tolerance is not finite and above zero"),
             Self::Empty { edge } => write!(f, "the rails along edge {edge:?} span nothing"),
@@ -657,6 +682,9 @@ fn face(
         fit,
         res,
     };
+    if let (Some(pole), Some(round)) = (run.closed().and_then(|c| c.pole), run.exact()) {
+        return ctx.on_pole(round, pole, overs, ends, budget);
+    }
     match exact {
         Some((round, curves)) => ctx.on_round(round, curves, overs, ends, budget),
         None => ctx.on_net(along, overs, ends, budget, stop),
@@ -730,6 +758,7 @@ impl Ctx<'_> {
                 on_support,
                 closed_form,
                 bound,
+                pole: false,
             });
         }
         let rails: [FaceRail; 2] = rails
@@ -767,6 +796,105 @@ impl Ctx<'_> {
         })
     }
 
+    /// A round whose rail `pole.rail` stands at one point (row `BL31b`): a sphere about the
+    /// ball's fixed centre with its pole there, or the cone of a chamfer to its apex. The
+    /// other rail is the spine's rigid copy; the pole's rail is that point as a constant
+    /// curve, its pcurve on the round the pole's point (the loop's segment along the pole
+    /// line is written where the face is made, [`crate::insert`]). Each joined end's section
+    /// runs from the other rail's point to the pole: an arc about the centre, or the chord.
+    fn on_pole(
+        &self,
+        round: ExactRound,
+        pole: Pole,
+        overs: [Extent1d; 2],
+        ends: [EndAt; 2],
+        budget: &mut Budget,
+    ) -> Result<BlendFace, GeomError> {
+        let e = self.edge();
+        let orient = GeomError::Orient { edge: e };
+        let surface = round.surface();
+        let (centre, radius, at_pole) = match &round {
+            ExactRound::Sphere(k) => (k.frame().origin(), k.radius().mm(), k.poles()[1]),
+            ExactRound::Cone(k) => (pole.point, 0.0, k.pole()),
+            _ => return Err(orient),
+        };
+        if !((at_pole.point - pole.point).length() <= self.tol) {
+            return Err(orient);
+        }
+        let mut rails = Vec::with_capacity(2);
+        let sides = self
+            .blend
+            .supports()
+            .iter()
+            .zip(self.run.faces())
+            .zip(overs);
+        for (j, ((s, face), over)) in sides.enumerate() {
+            budget.charge(1)?;
+            if j == pole.rail {
+                let (Some(curve), Some(on_support), Some(on_blend)) = (
+                    constant3(pole.point),
+                    constant2(pole.uv),
+                    constant2(Point2::new(0.0, at_pole.v)),
+                ) else {
+                    return Err(orient);
+                };
+                rails.push(FaceRail {
+                    face,
+                    curve,
+                    over,
+                    on_blend,
+                    on_support,
+                    closed_form: true,
+                    bound: Some(0.0),
+                    pole: true,
+                });
+                continue;
+            }
+            let curve = analytic_rail(self.run, s, over, self.tol).ok_or(orient)?;
+            let on_blend = self.pcurve(&curve, &surface, over)?;
+            let (on_support, closed_form, bound) =
+                self.on_support(s, &curve, over, Some(self.run.bound()), budget)?;
+            rails.push(FaceRail {
+                face,
+                curve,
+                over,
+                on_blend,
+                on_support,
+                closed_form,
+                bound,
+                pole: false,
+            });
+        }
+        let rails: [FaceRail; 2] = rails.try_into().map_err(|_| orient)?;
+        let section = |t: f64| {
+            let p = rails.each_ref().map(|r| r.curve().point(t));
+            self.rib_between(&surface, p, centre, radius)
+        };
+        let mut out = Vec::with_capacity(2);
+        for at in ends {
+            budget.charge(1)?;
+            out.push(match at {
+                EndAt::Join(vertex, t) => FaceEnd::Join {
+                    vertex,
+                    rib: section(t)?,
+                },
+                EndAt::Corner(vertex) => FaceEnd::Corner { vertex },
+                EndAt::Cut(vertex, _) | EndAt::Capped(vertex, _) => {
+                    return Err(GeomError::PoleEnd { edge: e, vertex });
+                }
+            });
+        }
+        let ends: [FaceEnd; 2] = out.try_into().map_err(|_| orient)?;
+        Ok(BlendFace {
+            edge: e,
+            surface,
+            exact: Some(round),
+            proof: None,
+            rails,
+            ends,
+        })
+    }
+
     /// The section of a round at `t`: the ball's arc (or the chord) between the feet.
     fn round_section(
         &self,
@@ -782,18 +910,25 @@ impl Ctx<'_> {
             .station_from(t, [s0.rail().point(t), s1.rail().point(t)])
             .map_err(|cause| GeomError::Station { edge: e, cause })?;
         let [f0, f1] = st.feet();
+        self.rib_between(surface, [f0, f1], st.centre(), st.radius())
+    }
+
+    /// The section from `f0` to `f1`: the ball's arc about `c` of radius `r`, or the chord.
+    fn rib_between(
+        &self,
+        surface: &Surface,
+        [f0, f1]: [Point3; 2],
+        c: Point3,
+        r: f64,
+    ) -> Result<Rib, GeomError> {
+        let e = self.edge();
         let (curve, over) = match self.blend.section() {
             Section::Circle => {
-                let c = st.centre();
                 let (a, b) = (f0 - c, f1 - c);
                 let angle = fmath::atan2(a.cross(b).length(), a.dot(b));
                 let frame = Frame::new(c, a.cross(b), a).ok_or(GeomError::Orient { edge: e })?;
-                let circle = Circle::new(
-                    frame,
-                    Length::from_mm(st.radius()),
-                    scx_num::frame::Sense::Forward,
-                )
-                .map_err(|_| GeomError::Orient { edge: e })?;
+                let circle = Circle::new(frame, Length::from_mm(r), scx_num::frame::Sense::Forward)
+                    .map_err(|_| GeomError::Orient { edge: e })?;
                 (Curve::Circle(circle), Extent1d::new(0.0, angle))
             }
             _ => (
@@ -959,6 +1094,7 @@ impl Ctx<'_> {
                 on_support,
                 closed_form,
                 bound,
+                pole: false,
             });
         }
         let rails: [FaceRail; 2] = rails.try_into().map_err(|_| orient)?;

@@ -232,10 +232,24 @@ pub fn trace(
             start_join.then(|| edge.start().id()),
             end_join.then(|| edge.end().id()),
         ];
+        // the links across the joins, the run's start side first
+        let prev = k
+            .checked_sub(1)
+            .or_else(|| chain.is_closed().then(|| n - 1));
+        let next = (k + 1 < n)
+            .then_some(k + 1)
+            .or_else(|| chain.is_closed().then_some(0));
+        let edge_of = |i: Option<usize>| i.and_then(|i| links.get(i)).map(crate::chain::Link::edge);
+        let beside = if link.is_forward() {
+            [edge_of(prev), edge_of(next)]
+        } else {
+            [edge_of(next), edge_of(prev)]
+        };
         runs.push(run(
             body,
             link.edge(),
             joins,
+            beside,
             size,
             section,
             tolerance.mm(),
@@ -333,6 +347,7 @@ fn run(
     body: &Brep,
     e: EdgeId,
     joins: [Option<VertexId>; 2],
+    beside: [Option<EdgeId>; 2],
     asked: Size,
     section: Section,
     tol: f64,
@@ -485,6 +500,7 @@ fn run(
             lims,
             tm,
             joins,
+            beside,
             seeds,
             blend: &tracer.blend,
             tol,
