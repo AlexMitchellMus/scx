@@ -59,14 +59,14 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_nurbs_surface::{NurbsSurface, ParamAxis};
+use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
 
-use super::ProceduralError;
 use super::base::{
     Depth, Top, base_eval, breaks, check_nesting, flipped, mapped_net, negated, placed,
 };
 use super::dual::D1;
 use super::series::{MAX, Ser};
+use super::{Definition, ProceduralError};
 use crate::Surface;
 use crate::approximate::{ApproximateError, BoxJet, Ended, SurfaceAim, SurfaceFn, approximate};
 use crate::error::SurfaceError;
@@ -424,10 +424,19 @@ impl Def<'_> {
     /// three.
     fn jet<const W: usize, const V: usize>(&self, u: Ivl, v: Ivl) -> [BoxJet<V>; 3] {
         let [fu, fv] = self.flip;
-        let (bu, su) = flipped(BoxJet::<W>::variable(u, 0), Approach::Above, fu);
-        let (bv, sv) = flipped(BoxJet::<W>::variable(v, 1), Approach::Above, fv);
-        let b = base_eval::<BoxJet<W>, Below>(self.base, bu, bv, [su, sv]);
-        let b = [b.x, b.y, b.z];
+        let b = if let Some(j) = net_partials::<4>(self.base, u, v, self.flip) {
+            let at = |i, k, c: usize| {
+                j.get(i, k)
+                    .and_then(|x| x.get(c).copied())
+                    .unwrap_or_else(Ivl::whole)
+            };
+            [0, 1, 2].map(|c| BoxJet::<W>::from_partials(|i, k| at(i, k, c)))
+        } else {
+            let (bu, su) = flipped(BoxJet::<W>::variable(u, 0), Approach::Above, fu);
+            let (bv, sv) = flipped(BoxJet::<W>::variable(v, 1), Approach::Above, fv);
+            let b = base_eval::<BoxJet<W>, Below>(self.base, bu, bv, [su, sv]);
+            [b.x, b.y, b.z]
+        };
         let m = cross(b.map(|x| x.partial::<V>(0)), b.map(|x| x.partial::<V>(1)));
         // The partials are in the offset's (u, v): a flip turns its axis's slope, and with
         // it the cross product, which [`eval`](Self::eval) reads in the base's.
@@ -499,7 +508,74 @@ struct Shape<T> {
 }
 
 fn shape<T: Trig>(base: &Surface, d: f64, u: T, v: T) -> Shape<T> {
-    let [bu, bv, buu, buv, bvv] = second(base, u, v);
+    shape_of(second(base, u, v), d)
+}
+
+/// [`shape`] over the box `u x v` with its slopes, the base's partials from its net's
+/// centred form where it is a net ([`net_partials`]), else read in a dual of a dual of a
+/// dual.
+fn shape_over(base: &Surface, d: f64, u: Ivl, v: Ivl) -> Shape<D1<Ivl>> {
+    let Some(j) = net_partials::<3>(base, u, v, [false, false]) else {
+        return shape(base, d, D1::u(u), D1::v(v));
+    };
+    let at = |i, k, c: usize| {
+        j.get(i, k)
+            .and_then(|x| x.get(c).copied())
+            .unwrap_or_else(Ivl::whole)
+    };
+    let p = |i, k| {
+        [0, 1, 2].map(|c| D1 {
+            v: at(i, k, c),
+            du: at(i + 1, k, c),
+            dv: at(i, k + 1, c),
+        })
+    };
+    shape_of([p(1, 0), p(0, 1), p(2, 0), p(1, 1), p(0, 2)], d)
+}
+
+/// The NURBS net a base's points are exactly: a NURBS base, or a blend's placed net.
+fn net_of(base: &Surface) -> Option<&NurbsSurface<3>> {
+    match base {
+        Surface::Nurbs(n) => Some(n),
+        Surface::Procedural(p) => match p.definition() {
+            Definition::Blend(b) => Some(b.net()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The base's partials to total order `N` over the box `u x v` of the offset's uv (each
+/// flipped direction negated, and its odd partials with it), where the base is a net: the
+/// net's centred Taylor form about the box's middle, cut at its knots
+/// ([`NurbsSurface::partials_over`]). Its width shrinks with the box's; the net's formulas
+/// run on intervals (de Boor's recurrence, the rational quotient) widen by the degree at
+/// every step, past any use over a box a hundredth of the domain wide (research 80, the PK2
+/// fix). `None` for
+/// any other base, a box outside the net's domain, or a weight not proved positive: the
+/// caller reads the base by its formulas.
+fn net_partials<const N: usize>(
+    base: &Surface,
+    u: Ivl,
+    v: Ivl,
+    [fu, fv]: [bool; 2],
+) -> Option<SurfaceJet<[Ivl; 3], N>> {
+    let net = net_of(base)?;
+    let bu = if fu { -u } else { u };
+    let bv = if fv { -v } else { v };
+    let j = net.partials_over::<N>([bu, bv], 0, About::Middle).ok()?;
+    Some(SurfaceJet::from_fn(|i, k| {
+        let x = j.get(i, k).unwrap_or([Ivl::whole(); 3]);
+        if (fu && i % 2 == 1) ^ (fv && k % 2 == 1) {
+            x.map(|c| -c)
+        } else {
+            x
+        }
+    }))
+}
+
+/// The fold check's quantities from the base's partials `[B_u, B_v, B_uu, B_uv, B_vv]`.
+fn shape_of<T: Trig>([bu, bv, buu, buv, bvv]: [[T; 3]; 5], d: f64) -> Shape<T> {
     let m = cross(bu, bv);
     let w2 = m[0].sqr() + m[1].sqr() + m[2].sqr();
     let w = w2.sqrt();
@@ -580,7 +656,7 @@ fn fold(
         pieces += 1;
         let (um, vm) = (u0 + (u1 - u0) / 2.0, v0 + (v1 - v0) / 2.0);
         let at = shape(base, d, Ivl::from(um), Ivl::from(vm));
-        let s = shape(base, d, D1::u(Ivl::new(u0, u1)), D1::v(Ivl::new(v0, v1)));
+        let s = shape_over(base, d, Ivl::new(u0, u1), Ivl::new(v0, v1));
         let (hu, hv) = (Ivl::new(u0 - um, u1 - um), Ivl::new(v0 - vm, v1 - vm));
         if above(s.phi, at.phi, hu, hv) && above(s.psi, at.psi, hu, hv) {
             continue;

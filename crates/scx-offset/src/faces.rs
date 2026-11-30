@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 use scx_brep::{Brep, FaceId, FaceSide};
 use scx_num::budget::{Budget, Stop};
 use scx_num::units::Length;
+use scx_surface::Surface;
 
 use crate::error::OffsetFacesError;
 use crate::surface::{SurfaceOffset, offset_over};
@@ -31,7 +32,8 @@ pub struct FaceOffset {
 /// A distance is measured away from the material: a positive one moves a solid's face
 /// outward, growing the solid, and a negative one inward. A face with solid on one side only
 /// has that direction; a sheet's face (no solid on either side) takes its natural normal,
-/// `S_u x S_v`. Each surface is offset by kind over the face's box in uv
+/// `S_u x S_v`. Each surface is offset by kind over the face's box in uv (a cone's limit
+/// over the face's extent, the radii it reaches)
 /// ([`offset_surface`](crate::offset_surface)); the faces' edges and their neighbours are not touched.
 ///
 /// # Errors
@@ -68,7 +70,13 @@ pub fn offset_surfaces(
     for (face, distance, along) in faces {
         stop.check().map_err(|_| OffsetFacesError::Stopped)?;
         let id = face.id();
-        let offset = offset_over(face.surface(), along, || face.uv_box(), aim, budget, stop)
+        // A cone's limit is judged on the radii the face reaches, so it reads the face's
+        // extent (research 81 §45); a fit covers the enclosure, which holds every pcurve.
+        let reach = || match face.surface() {
+            Surface::Cone(_) => face.uv_extent(),
+            _ => face.uv_box(),
+        };
+        let offset = offset_over(face.surface(), along, reach, aim, budget, stop)
             .map_err(|cause| OffsetFacesError::Face { face: id, cause })?;
         made.push(FaceOffset {
             face: id,
