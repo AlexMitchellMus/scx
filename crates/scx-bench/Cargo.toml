@@ -84,5 +84,11 @@ name = "corpus"
 path = "examples/corpus/main.rs"
 test = true
 
+# The brep-bench case runner (`examples/bbench.rs`, research 74 CO5).
+[[example]]
+name = "bbench"
+path = "examples/bbench.rs"
+test = true
+
 [lints]
 workspace = true

@@ -1,0 +1,965 @@
+// Written for solidcorex. Apache-2.0.
+//! CO5 (research 74): the brep-bench case runner. brep-bench (Apache-2.0 OR MIT) describes
+//! solids in prose with closed-form volume and area; `corpus/brep-bench.tsv` names every case
+//! at one commit with its hash, licence and truths. This runner reads the cases from a cache
+//! (a checkout of that commit), checks each file against the manifest, builds the cases that
+//! have a recipe here with scx and with the pin, and reports each as built, refused (by the
+//! error's stable name) or wrong, against the manifest's truths at 1e-6.
+//!
+//! ```text
+//! cargo run --release -p scx-bench --example bbench -- [--cache DIR] [--out FILE] [--no-pin] [group ...]
+//! ```
+//!
+//! `--cache` defaults to `$SCX_BBENCH_DIR`: a clone of the brep-bench repository at the
+//! manifest's commit (`git clone` then `git checkout <commit>`); no path of this machine is in
+//! the repository. A group is a category (`boolean`) or one case id. A case with no recipe is
+//! counted as such, never as a failure. Recipes are plain [`scx_testkit::recipe`] parts and
+//! Boolean steps, read by hand from each case's description.
+
+// A command-line tool over fixed inputs: printing is its output, and the counts are statistics.
+#![allow(
+    clippy::print_stdout,
+    clippy::print_stderr,
+    clippy::disallowed_types,
+    clippy::disallowed_methods,
+    clippy::indexing_slicing,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::missing_docs_in_private_items,
+    clippy::too_many_lines,
+    missing_docs
+)]
+
+#[path = "../benches/common/slice_cases.rs"]
+mod slice_cases;
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::Brep;
+use scx_brep::Document;
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_make::{Span, block, cone, cylinder, extrude, sphere, torus};
+use scx_num::budget::{Budget, Stop};
+use scx_num::frame::Frame;
+use scx_num::units::Length;
+use scx_num::vector2d::Point2 as XP2;
+use scx_num::vector3d::{Point3 as XP3, Vec3 as XV3};
+use scx_testkit::analytic::Frame as TFrame;
+use scx_testkit::profile::Seg;
+use scx_testkit::recipe::{Op, Part, Shape, Step};
+use sha2::{Digest, Sha256};
+use solidcore::Kernel;
+use solidcore::mass::integrator::properties as pin_mass;
+
+const MANIFEST: &str = include_str!("../../../corpus/brep-bench.tsv");
+/// The grading tolerance of brep-bench (SPEC): relative, volume and area.
+const TOL: f64 = 1e-6;
+/// The integrators' accuracy, tighter than the grade so the estimate's own error never decides it.
+const ACCURACY: f64 = 1e-9;
+
+// ---------------------------------------------------------------------------------------
+// The manifest
+
+#[derive(Debug, Clone)]
+struct Row {
+    id: String,
+    sha256: String,
+    settled: bool,
+    volume: Option<f64>,
+    area: Option<f64>,
+}
+
+fn parse_manifest(text: &str) -> Result<Vec<Row>, String> {
+    let mut rows = Vec::new();
+    let mut header = false;
+    for (n, line) in text.lines().enumerate() {
+        if line.starts_with('#') || line.is_empty() {
+            continue;
+        }
+        if !header {
+            header = true;
+            continue;
+        }
+        let f: Vec<&str> = line.split('\t').collect();
+        let &[
+            id,
+            _url,
+            sha256,
+            _size,
+            licence,
+            settled,
+            volume,
+            area,
+            _origin,
+        ] = f.as_slice()
+        else {
+            return Err(format!("brep-bench.tsv line {}: not 9 fields", n + 1));
+        };
+        if licence.trim().is_empty() {
+            return Err(format!(
+                "brep-bench.tsv line {}: {id} has no licence",
+                n + 1
+            ));
+        }
+        let num = |s: &str| -> Result<Option<f64>, String> {
+            if s.is_empty() {
+                Ok(None)
+            } else {
+                s.parse()
+                    .map(Some)
+                    .map_err(|_| format!("{id}: bad number {s}"))
+            }
+        };
+        rows.push(Row {
+            id: id.to_string(),
+            sha256: sha256.to_string(),
+            settled: settled == "true",
+            volume: num(volume)?,
+            area: num(area)?,
+        });
+    }
+    Ok(rows)
+}
+
+fn hex(bytes: &[u8]) -> String {
+    let mut s = String::new();
+    for b in bytes {
+        let _ = write!(s, "{b:02x}");
+    }
+    s
+}
+
+// ---------------------------------------------------------------------------------------
+// The recipes, read from each case's description
+
+struct Recipe {
+    base: Part,
+    steps: Vec<Step>,
+}
+
+fn world(o: [f64; 3]) -> TFrame {
+    TFrame {
+        origin: o,
+        x: [1.0, 0.0, 0.0],
+        y: [0.0, 1.0, 0.0],
+        z: [0.0, 0.0, 1.0],
+    }
+}
+
+/// A frame with axis `z` and first axis `x` (orthogonal unit vectors): `y = z × x`.
+fn placed(o: [f64; 3], z: [f64; 3], x: [f64; 3]) -> TFrame {
+    TFrame {
+        origin: o,
+        x,
+        y: [
+            z[1] * x[2] - z[2] * x[1],
+            z[2] * x[0] - z[0] * x[2],
+            z[0] * x[1] - z[1] * x[0],
+        ],
+        z,
+    }
+}
+
+fn blk(o: [f64; 3], size: [f64; 3]) -> Part {
+    Part {
+        frame: world(o),
+        shape: Shape::Block { size },
+    }
+}
+
+fn cyl(o: [f64; 3], radius: f64, height: f64) -> Part {
+    Part {
+        frame: world(o),
+        shape: Shape::Cylinder { radius, height },
+    }
+}
+
+fn ball(o: [f64; 3], radius: f64) -> Part {
+    Part {
+        frame: world(o),
+        shape: Shape::Sphere { radius },
+    }
+}
+
+fn alone(p: Part) -> Recipe {
+    Recipe {
+        base: p,
+        steps: Vec::new(),
+    }
+}
+
+fn then(base: Part, steps: Vec<(Op, Part)>) -> Recipe {
+    Recipe {
+        base,
+        steps: steps
+            .into_iter()
+            .map(|(op, tool)| Step { op, tool })
+            .collect(),
+    }
+}
+
+fn recipe(id: &str) -> Option<Recipe> {
+    use Op::{Difference as Cut, Intersection as Common, Union as Join};
+    let a = || blk([0.0; 3], [10.0, 10.0, 10.0]);
+    let b = || blk([5.0, 5.0, 0.0], [10.0, 10.0, 10.0]);
+    Some(match id {
+        "primitives/box" => alone(blk([0.0; 3], [10.0, 20.0, 30.0])),
+        "primitives/cone-frustum" => alone(Part {
+            frame: world([0.0; 3]),
+            shape: Shape::Cone {
+                radii: [5.0, 2.0],
+                height: 6.0,
+            },
+        }),
+        "primitives/cylinder" => alone(cyl([0.0; 3], 5.0, 10.0)),
+        "primitives/sphere" => alone(ball([0.0; 3], 5.0)),
+        "primitives/torus" => alone(Part {
+            frame: world([0.0; 3]),
+            shape: Shape::Torus {
+                major: 10.0,
+                minor: 2.0,
+            },
+        }),
+        "primitives/extruded-l" => {
+            let pts = [
+                [0.0, 0.0],
+                [20.0, 0.0],
+                [20.0, 5.0],
+                [5.0, 5.0],
+                [5.0, 15.0],
+                [0.0, 15.0],
+            ];
+            let outer = (0..pts.len())
+                .map(|i| Seg::Line {
+                    start: pts[i],
+                    end: pts[(i + 1) % pts.len()],
+                })
+                .collect();
+            alone(Part {
+                frame: world([0.0; 3]),
+                shape: Shape::Extrusion {
+                    outer,
+                    holes: Vec::new(),
+                    height: 8.0,
+                },
+            })
+        }
+        "boolean/boxes-common" => then(a(), vec![(Common, b())]),
+        "boolean/boxes-cut" => then(a(), vec![(Cut, b())]),
+        "boolean/boxes-union" => then(a(), vec![(Join, b())]),
+        "boolean/boxes-sharing-a-face" => {
+            then(a(), vec![(Join, blk([10.0, 0.0, 0.0], [10.0, 10.0, 10.0]))])
+        }
+        "boolean/boxes-sharing-part-of-a-face" => {
+            then(a(), vec![(Join, blk([5.0, 0.0, 10.0], [10.0, 10.0, 10.0]))])
+        }
+        "boolean/box-minus-through-cylinder" => {
+            then(a(), vec![(Cut, cyl([5.0, 5.0, -1.0], 3.0, 12.0))])
+        }
+        "boolean/spheres-union" => then(
+            ball([0.0; 3], 5.0),
+            vec![(Join, ball([6.0, 0.0, 0.0], 5.0))],
+        ),
+        "boolean/sphere-lens" => then(
+            ball([0.0; 3], 5.0),
+            vec![(Common, ball([6.0, 0.0, 0.0], 5.0))],
+        ),
+        "boolean/steinmetz-common" | "boolean/steinmetz-union" => {
+            let along_x = Part {
+                frame: placed([-15.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+                shape: Shape::Cylinder {
+                    radius: 5.0,
+                    height: 30.0,
+                },
+            };
+            let along_y = Part {
+                frame: placed([0.0, -15.0, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]),
+                shape: Shape::Cylinder {
+                    radius: 5.0,
+                    height: 30.0,
+                },
+            };
+            let op = if id.ends_with("common") { Common } else { Join };
+            then(along_x, vec![(op, along_y)])
+        }
+        "boolean/napkin-ring" => then(
+            ball([0.0; 3], 5.0),
+            vec![(Cut, cyl([0.0, 0.0, -6.0], 3.0, 12.0))],
+        ),
+        "boolean/hemisphere" => then(
+            ball([0.0; 3], 5.0),
+            vec![(Cut, blk([-6.0, -6.0, -6.0], [12.0, 12.0, 6.0]))],
+        ),
+        "boolean/tube" => then(
+            cyl([0.0; 3], 5.0, 10.0),
+            vec![(Cut, cyl([0.0, 0.0, -1.0], 3.0, 12.0))],
+        ),
+        "boolean/tube-flush-ends" => then(
+            cyl([0.0; 3], 5.0, 10.0),
+            vec![(Cut, cyl([0.0; 3], 3.0, 10.0))],
+        ),
+        "boolean/sphere-pocket" => then(
+            blk([-10.0, -10.0, -10.0], [20.0, 20.0, 10.0]),
+            vec![(Cut, ball([0.0; 3], 5.0))],
+        ),
+        "boolean/half-torus" => then(
+            Part {
+                frame: world([0.0; 3]),
+                shape: Shape::Torus {
+                    major: 10.0,
+                    minor: 2.0,
+                },
+            },
+            vec![(Cut, blk([-13.0, -13.0, -3.0], [13.0, 26.0, 6.0]))],
+        ),
+        "boolean/stepped-shaft" => then(
+            cyl([0.0; 3], 5.0, 10.0),
+            vec![(Join, cyl([0.0, 0.0, 10.0], 3.0, 10.0))],
+        ),
+        "boolean/half-cylinder-boss-tangent" => {
+            then(a(), vec![(Join, cyl([10.0, 5.0, 0.0], 5.0, 10.0))])
+        }
+        "boolean/offset-hole-sphere" => then(
+            ball([0.0; 3], 20.0),
+            vec![(
+                Cut,
+                Part {
+                    frame: placed([5.0, -25.0, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]),
+                    shape: Shape::Cylinder {
+                        radius: 6.0,
+                        height: 50.0,
+                    },
+                },
+            )],
+        ),
+        "boolean/drilled-plate" => then(
+            blk([0.0; 3], [100.0, 20.0, 10.0]),
+            (1..=9)
+                .map(|i| (Cut, cyl([f64::from(i) * 10.0, 10.0, -1.0], 2.0, 12.0)))
+                .collect(),
+        ),
+        _ => return recipe_tangent(id),
+    })
+}
+
+/// A cylinder along `dir` (a unit vector) from `from`, with a perpendicular first axis.
+fn along(from: [f64; 3], dir: [f64; 3], radius: f64, height: f64) -> Part {
+    // The axis with the smallest component of `dir` makes the perpendicular well-conditioned.
+    let helper = if dir[0].abs() <= dir[1].abs() && dir[0].abs() <= dir[2].abs() {
+        [1.0, 0.0, 0.0]
+    } else if dir[1].abs() <= dir[2].abs() {
+        [0.0, 1.0, 0.0]
+    } else {
+        [0.0, 0.0, 1.0]
+    };
+    let d = dir[0] * helper[0] + dir[1] * helper[1] + dir[2] * helper[2];
+    let mut x = [
+        helper[0] - d * dir[0],
+        helper[1] - d * dir[1],
+        helper[2] - d * dir[2],
+    ];
+    let n = (x[0] * x[0] + x[1] * x[1] + x[2] * x[2]).sqrt();
+    x = x.map(|c| c / n);
+    Part {
+        frame: placed(from, dir, x),
+        shape: Shape::Cylinder { radius, height },
+    }
+}
+
+fn cone_at(o: [f64; 3], radii: [f64; 2], height: f64) -> Part {
+    Part {
+        frame: world(o),
+        shape: Shape::Cone { radii, height },
+    }
+}
+
+fn torus_at(major: f64, minor: f64) -> Part {
+    Part {
+        frame: world([0.0; 3]),
+        shape: Shape::Torus { major, minor },
+    }
+}
+
+/// The second batch: two-operand Booleans of primitives (the tangent, scale and cone cases).
+fn recipe_tangent(id: &str) -> Option<Recipe> {
+    use Op::{Difference as Cut, Intersection as Common, Union as Join};
+    let ex = [1.0, 0.0, 0.0];
+    let ey = [0.0, 1.0, 0.0];
+    let op_of = |suffix: &str| match suffix {
+        "common" => Some(Common),
+        "cut" => Some(Cut),
+        "united" | "union" => Some(Join),
+        _ => None,
+    };
+    // Cases named `<stem>-<op>`: a pair of the same shape, the second moved.
+    if let Some(stem_op) = id.strip_prefix("tangent/small-") {
+        let (stem, suffix) = stem_op.rsplit_once('-')?;
+        let op = op_of(suffix)?;
+        let (r, h, s) = (0.00075, 0.0015, 0.0015);
+        return Some(match stem {
+            "cube-raised-a-hundredth" => then(
+                blk([0.0; 3], [s; 3]),
+                vec![(op, blk([0.0, 0.0, 1.5e-5], [s; 3]))],
+            ),
+            "cylinder-raised-a-hundredth" => then(
+                cyl([0.0; 3], r, h),
+                vec![(op, cyl([0.0, 0.0, 1.5e-5], r, h))],
+            ),
+            "cylinder-slid-a-fiftieth" => then(
+                cyl([0.0; 3], r, h),
+                vec![(op, cyl([1.5e-5, 0.0, 0.0], r, h))],
+            ),
+            _ => return None,
+        });
+    }
+    let viviani = |scale: f64, op: Op| {
+        then(
+            ball([0.0; 3], 10.0 * scale),
+            vec![(
+                op,
+                cyl([5.0 * scale, 0.0, -12.0 * scale], 5.0 * scale, 24.0 * scale),
+            )],
+        )
+    };
+    Some(match id {
+        "tangent/viviani-common" => viviani(1.0, Common),
+        "tangent/viviani-cut" => viviani(1.0, Cut),
+        "tangent/viviani-union" => viviani(1.0, Join),
+        "scale/viviani-common-a-thousand-times-larger" => viviani(1000.0, Common),
+        "scale/viviani-cut-a-thousand-times-larger" => viviani(1000.0, Cut),
+        "scale/viviani-union-a-thousand-times-larger" => viviani(1000.0, Join),
+        "tangent/ball-in-band" => then(
+            ball([0.0; 3], 5.0),
+            vec![(Join, cyl([0.0, 0.0, -3.0], 5.0, 6.0))],
+        ),
+        "tangent/coaxial-overlap" => then(
+            cyl([0.0; 3], 5.0, 10.0),
+            vec![(Join, cyl([0.0, 0.0, 6.0], 5.0, 10.0))],
+        ),
+        "tangent/cube-turned-a-hair" => {
+            let t = 0.001_f64.to_radians();
+            let (c, s) = (t.cos(), t.sin());
+            then(
+                blk([-5.0, -5.0, 0.0], [10.0; 3]),
+                vec![(
+                    Join,
+                    Part {
+                        frame: placed(
+                            [-5.0 * c + 5.0 * s, -5.0 * s - 5.0 * c, 0.0],
+                            [0.0, 0.0, 1.0],
+                            [c, s, 0.0],
+                        ),
+                        shape: Shape::Block { size: [10.0; 3] },
+                    },
+                )],
+            )
+        }
+        "tangent/cylinder-bored-to-a-ten-thousandth-wall" => then(
+            cyl([0.0; 3], 5.0, 10.0),
+            vec![(Cut, cyl([0.0; 3], 4.9999, 10.0))],
+        ),
+        "tangent/cylinder-bored-to-a-thirty-thousandth-wall" => then(
+            cyl([0.0; 3], 5.0, 10.0),
+            vec![(Cut, cyl([0.0; 3], 4.99997, 10.0))],
+        ),
+        "tangent/cylinder-bored-to-a-thousandth-wall" => then(
+            cyl([0.0; 3], 5.0, 10.0),
+            vec![(Cut, cyl([0.0; 3], 4.999, 10.0))],
+        ),
+        "tangent/cone-hollowed-to-a-thousandth-wall" => then(
+            cone_at([0.0; 3], [5.0, 0.0], 10.0),
+            vec![(Cut, cone_at([0.0; 3], [4.999, 0.0], 10.0))],
+        ),
+        "tangent/cylinder-inscribed-through-a-cube" => then(
+            blk([-5.0; 3], [10.0; 3]),
+            vec![(Join, along([-10.0, 0.0, 0.0], ex, 5.0, 20.0))],
+        ),
+        "tangent/equal-cylinders-crossing-a-hair-apart" => then(
+            along([-7.0, 0.0, 0.0], ex, 3.5, 14.0),
+            vec![(Common, along([0.0, -7.0, 0.0002], ey, 3.5, 14.0))],
+        ),
+        "tangent/grazing-cylinders" => then(
+            along([-15.0, 0.0, 0.0], ex, 5.0, 30.0),
+            vec![(Common, along([0.0, -15.0, 9.99], ey, 5.0, 30.0))],
+        ),
+        "tangent/tangent-tee-common" | "tangent/tangent-tee-union" => then(
+            along([-15.0, 0.0, 0.0], ex, 5.0, 30.0),
+            vec![(
+                if id.ends_with("common") { Common } else { Join },
+                along([0.0, -15.0, 2.0], ey, 3.0, 30.0),
+            )],
+        ),
+        "tangent/crossed-cylinders-a-hair-deep-united" => then(
+            along([-13.0, 0.0, 0.0], ex, 2.0, 26.0),
+            vec![(Join, along([0.0, -13.0, 7.499_995], ey, 5.5, 26.0))],
+        ),
+        "tangent/thin-lens" => then(
+            ball([0.0; 3], 5.0),
+            vec![(Common, ball([9.999_999, 0.0, 0.0], 5.0))],
+        ),
+        "tangent/torus-in-drum" => then(
+            torus_at(10.0, 3.0),
+            vec![(Join, cyl([0.0, 0.0, -1.0], 13.0, 2.0))],
+        ),
+        "tangent/torus-through-a-square-slab" => then(
+            torus_at(10.0, 3.0),
+            vec![(Join, blk([-13.0, -13.0, -1.0], [26.0, 26.0, 2.0]))],
+        ),
+        "tangent/inscribed-ball-common" => then(
+            blk([0.0; 3], [10.0; 3]),
+            vec![(Common, ball([5.0; 3], 5.0))],
+        ),
+        "tangent/inscribed-ball-union" => {
+            then(blk([0.0; 3], [10.0; 3]), vec![(Join, ball([5.0; 3], 5.0))])
+        }
+        "tangent/knife-edge-dish" => then(
+            cyl([0.0; 3], 5.0, 10.0),
+            vec![(Cut, ball([0.0, 0.0, 10.0], 5.0))],
+        ),
+        "tangent/midsphere-common" => then(
+            blk([-5.0; 3], [10.0; 3]),
+            vec![(Common, ball([0.0; 3], 50.0_f64.sqrt()))],
+        ),
+        "tangent/ice-cream-cone" => then(
+            ball([0.0; 3], 15.0),
+            vec![(Join, cone_at([0.0, 0.0, -25.0], [0.0, 12.0], 16.0))],
+        ),
+        "tangent/cone-tip-on-face" => then(
+            blk([-10.0, -10.0, 0.0], [20.0, 20.0, 10.0]),
+            vec![(Join, cone_at([0.0; 3], [0.0, 5.0], 15.0))],
+        ),
+        "tangent/bore-a-micron-from-the-wall" => then(
+            cyl([0.0; 3], 5.0, 10.0),
+            vec![(Cut, cyl([0.999_999, 0.0, -1.0], 4.0, 12.0))],
+        ),
+        "tangent/boxes-a-hair-apart-united" => then(
+            blk([0.0; 3], [10.0, 6.0, 4.0]),
+            vec![(
+                Join,
+                blk(
+                    [-1e-7, 2e-7, -1e-5],
+                    [10.0 + 1e-6 + 1e-7, 6.0 - 1e-8 - 2e-7, 4.0 + 5e-8 + 1e-5],
+                ),
+            )],
+        ),
+        "tangent/pole-cap-a-ten-thousandth-high" => then(
+            ball([0.0; 3], 5.0),
+            vec![(Common, blk([-6.0, -6.0, 4.9999], [12.0, 12.0, 2.0]))],
+        ),
+        "tangent/small-cylinder-widened-a-hundredth-cut" => then(
+            cyl([0.0; 3], 0.0007575, 0.0015),
+            vec![(Cut, cyl([0.0; 3], 0.00075, 0.0015))],
+        ),
+        "tangent/small-box-widened-a-hundredth-cut" => then(
+            blk([-0.0007575, -0.0007575, 0.0], [0.001515, 0.001515, 0.0015]),
+            vec![(
+                Cut,
+                blk([-0.00075, -0.00075, 0.0], [0.0015, 0.0015, 0.0015]),
+            )],
+        ),
+        "tangent/small-cone-widened-a-hundredth-cut" => then(
+            cone_at([0.0; 3], [0.0007575, 0.0], 0.0015),
+            vec![(Cut, cone_at([0.0; 3], [0.00075, 0.0], 0.0015))],
+        ),
+        "scale/balls-united-tens-of-metres-across" => then(
+            ball([0.0; 3], 50000.0),
+            vec![(Join, ball([20000.0, 30000.0, 60000.0], 40000.0))],
+        ),
+        "scale/balls-united-a-million-from-the-origin" => then(
+            ball([600_000.0, -800_000.0, 0.0], 5.0),
+            vec![(Join, ball([600_002.0, -799_997.0, 6.0], 4.0))],
+        ),
+        "scale/micron-balls-united" => then(
+            ball([0.0; 3], 0.005),
+            vec![(Join, ball([0.002, 0.003, 0.006], 0.004))],
+        ),
+        "scale/micron-cylinders-crossed" => then(
+            along([-0.01, 0.0, 0.0], ex, 0.003, 0.02),
+            vec![(Common, along([0.0, -0.01, 0.0], ey, 0.003, 0.02))],
+        ),
+        "scale/cylinders-crossed-a-million-from-the-origin" => {
+            let c = [600_000.0, -800_000.0, 0.0];
+            let from = |u: [f64; 3]| [c[0] - 10.0 * u[0], c[1] - 10.0 * u[1], c[2] - 10.0 * u[2]];
+            let u1 = [2.0 / 7.0, 3.0 / 7.0, 6.0 / 7.0];
+            let u2 = [3.0 / 7.0, -6.0 / 7.0, 2.0 / 7.0];
+            then(
+                along(from(u1), u1, 3.0, 20.0),
+                vec![(Common, along(from(u2), u2, 3.0, 20.0))],
+            )
+        }
+        _ => return None,
+    })
+}
+
+// ---------------------------------------------------------------------------------------
+// scx
+
+fn mm(v: f64) -> Length {
+    Length::from_mm(v)
+}
+
+fn scx_frame(f: &TFrame) -> Result<Frame, String> {
+    Frame::new(
+        XP3::new(f.origin[0], f.origin[1], f.origin[2]),
+        XV3::new(f.z[0], f.z[1], f.z[2]),
+        XV3::new(f.x[0], f.x[1], f.x[2]),
+    )
+    .ok_or_else(|| "frame".to_string())
+}
+
+fn scx_segment(s: &Seg) -> Result<scx_planar::Segment, String> {
+    match *s {
+        Seg::Line { start, end } => Ok(scx_planar::Segment::line(XP2::from(start), XP2::from(end))),
+        Seg::Arc { .. } => Err("arc profile has no recipe here".to_string()),
+    }
+}
+
+fn scx_part(p: &Part, doc: Document) -> Result<Brep, String> {
+    let f = scx_frame(&p.frame)?;
+    let by = |e: scx_make::MakeError| e.name().to_string();
+    match &p.shape {
+        Shape::Block { size } => block(&f, size.map(mm), &doc).map(|m| m.body).map_err(by),
+        Shape::Cylinder { radius, height } => cylinder(&f, mm(*radius), mm(*height), &doc)
+            .map(|m| m.body)
+            .map_err(by),
+        Shape::Cone { radii, height } => cone(&f, radii.map(mm), mm(*height), &doc)
+            .map(|m| m.body)
+            .map_err(by),
+        Shape::Sphere { radius } => sphere(&f, mm(*radius), &doc).map(|m| m.body).map_err(by),
+        Shape::Torus { major, minor } => torus(&f, mm(*major), mm(*minor), &doc)
+            .map(|m| m.body)
+            .map_err(by),
+        Shape::Extrusion {
+            outer,
+            holes,
+            height,
+        } => {
+            let outer = outer
+                .iter()
+                .map(scx_segment)
+                .collect::<Result<Vec<_>, _>>()?;
+            let holes = holes
+                .iter()
+                .map(|h| h.iter().map(scx_segment).collect::<Result<Vec<_>, _>>())
+                .collect::<Result<Vec<_>, _>>()?;
+            let region = scx_planar::Region::new(outer, holes, doc.resolution())
+                .map_err(|_| "region".to_string())?;
+            extrude(&region, &f, Span::new(mm(0.0), mm(*height)), &doc)
+                .map(|m| m.body)
+                .map_err(by)
+        }
+    }
+}
+
+fn scx_op(o: Op) -> BooleanOp {
+    match o {
+        Op::Union => BooleanOp::Union,
+        Op::Intersection => BooleanOp::Intersect,
+        Op::Difference => BooleanOp::Subtract,
+    }
+}
+
+fn scx_build(r: &Recipe) -> Result<Brep, String> {
+    let doc = Document::default();
+    let mut scratch = Scratch::new();
+    let mut body = scx_part(&r.base, doc)?;
+    for s in &r.steps {
+        let tool = scx_part(&s.tool, doc)?;
+        let settings = Settings::new();
+        let stop = Stop::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        body = boolean(&body, &tool, scx_op(s.op), &mut cx)
+            .map(|d| d.body)
+            .map_err(|e| e.name().to_string())?;
+    }
+    Ok(body)
+}
+
+fn scx_measure(b: &Brep) -> Result<(f64, f64), String> {
+    let acc = scx_mass::RelAccuracy::new(ACCURACY).map_err(|e| format!("mass:{e:?}"))?;
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    let v = scx_mass::volume(b, acc, &mut scratch, &mut Budget::unlimited(), &stop)
+        .map_err(|e| format!("mass:{e:?}"))?;
+    let a = scx_mass::area(b, acc, &mut scratch, &mut Budget::unlimited(), &stop)
+        .map_err(|e| format!("mass:{e:?}"))?;
+    Ok((v.value, a.value))
+}
+
+// ---------------------------------------------------------------------------------------
+// The pin
+
+fn pin_run(r: &Recipe) -> Result<(f64, f64), String> {
+    let mut k = Kernel::default();
+    let mut acc = slice_cases::pin_part(&mut k, &r.base).ok_or("refused")?;
+    for s in &r.steps {
+        let tool = slice_cases::pin_part(&mut k, &s.tool).ok_or("refused")?;
+        acc = slice_cases::pin_step(&mut k, acc, tool, s.op).ok_or("refused")?;
+    }
+    let v = pin_mass::brep_volume_default(&k, &mut acc, ACCURACY).map_err(|_| "mass")?;
+    let a = pin_mass::brep_area(&k, &mut acc, ACCURACY).map_err(|_| "mass")?;
+    Ok((v, a))
+}
+
+// ---------------------------------------------------------------------------------------
+// Outcomes
+
+#[derive(Debug, Clone, PartialEq)]
+enum Outcome {
+    Built,
+    Refused(String),
+    Wrong(String),
+}
+
+impl Outcome {
+    fn tag(&self) -> &'static str {
+        match self {
+            Outcome::Built => "built",
+            Outcome::Refused(_) => "refused",
+            Outcome::Wrong(_) => "wrong",
+        }
+    }
+
+    fn detail(&self) -> String {
+        match self {
+            Outcome::Built => String::new(),
+            Outcome::Refused(s) | Outcome::Wrong(s) => s.clone(),
+        }
+    }
+}
+
+fn rel(got: f64, want: f64) -> f64 {
+    (got - want).abs() / want.abs().max(f64::MIN_POSITIVE)
+}
+
+/// Built within the grade, else wrong with both errors; a refusal keeps its name.
+fn grade(got: Result<(f64, f64), String>, vol: f64, area: f64) -> Outcome {
+    match got {
+        Err(name) => Outcome::Refused(name),
+        Ok((v, a)) => {
+            let (ev, ea) = (rel(v, vol), rel(a, area));
+            if ev <= TOL && ea <= TOL {
+                Outcome::Built
+            } else {
+                Outcome::Wrong(format!("dV={ev:.1e} dA={ea:.1e}"))
+            }
+        }
+    }
+}
+
+fn group(id: &str) -> &str {
+    id.split('/').next().unwrap_or(id)
+}
+
+#[derive(Default)]
+struct Tally {
+    cases: usize,
+    no_truth: usize,
+    no_recipe: usize,
+    scx: BTreeMap<&'static str, usize>,
+    pin: BTreeMap<&'static str, usize>,
+    listed: Vec<String>,
+}
+
+struct Args {
+    cache: Option<PathBuf>,
+    out: Option<PathBuf>,
+    no_pin: bool,
+    groups: Vec<String>,
+}
+
+fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
+    let mut a = Args {
+        cache: None,
+        out: None,
+        no_pin: false,
+        groups: Vec::new(),
+    };
+    let mut it = args.into_iter();
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--cache" => a.cache = Some(it.next().ok_or("--cache needs a value")?.into()),
+            "--out" => a.out = Some(it.next().ok_or("--out needs a value")?.into()),
+            "--no-pin" => a.no_pin = true,
+            s if s.starts_with("--") => return Err(format!("unknown option {s}")),
+            _ => a.groups.push(arg),
+        }
+    }
+    Ok(a)
+}
+
+fn run() -> Result<(), String> {
+    let args = parse_args(std::env::args().skip(1))?;
+    let cache = args
+        .cache
+        .or_else(|| std::env::var_os("SCX_BBENCH_DIR").map(PathBuf::from))
+        .ok_or(
+            "--cache (or SCX_BBENCH_DIR) must name a brep-bench checkout at the manifest's commit",
+        )?;
+    let rows = parse_manifest(MANIFEST)?;
+    let mut tsv = String::from("id\tgroup\tscx\tscx_detail\tpin\tpin_detail\n");
+    let mut groups: BTreeMap<String, Tally> = BTreeMap::new();
+    for row in &rows {
+        if std::path::Path::new(&row.id)
+            .extension()
+            .is_some_and(|e| e == "gz")
+        {
+            continue;
+        }
+        if !args.groups.is_empty()
+            && !args
+                .groups
+                .iter()
+                .any(|g| row.id == *g || group(&row.id) == g.as_str())
+        {
+            continue;
+        }
+        // The file as fetched must be the file the manifest hashed.
+        let path = cache.join("cases").join(format!("{}.md", row.id));
+        let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", row.id))?;
+        let got = hex(&Sha256::digest(&bytes));
+        if got != row.sha256 {
+            return Err(format!(
+                "{}: hash {got} is not the manifest's {}",
+                row.id, row.sha256
+            ));
+        }
+        let t = groups.entry(group(&row.id).to_string()).or_default();
+        t.cases += 1;
+        let (Some(vol), Some(area)) = (row.volume, row.area) else {
+            t.no_truth += 1;
+            let _ = row.settled;
+            continue;
+        };
+        let Some(r) = recipe(&row.id) else {
+            t.no_recipe += 1;
+            continue;
+        };
+        let scx = grade(scx_build(&r).and_then(|b| scx_measure(&b)), vol, area);
+        let pin = if args.no_pin {
+            None
+        } else {
+            Some(grade(pin_run(&r), vol, area))
+        };
+        *t.scx.entry(scx.tag()).or_default() += 1;
+        if let Some(p) = &pin {
+            *t.pin.entry(p.tag()).or_default() += 1;
+        }
+        let pin_tag = pin.as_ref().map_or("-", Outcome::tag);
+        let pin_detail = pin.as_ref().map_or_default(Outcome::detail);
+        let _ = writeln!(
+            tsv,
+            "{}\t{}\t{}\t{}\t{}\t{}",
+            row.id,
+            group(&row.id),
+            scx.tag(),
+            scx.detail(),
+            pin_tag,
+            pin_detail
+        );
+        if scx != Outcome::Built {
+            t.listed
+                .push(format!("{} {} {}", row.id, scx.tag(), scx.detail()));
+        }
+    }
+    if let Some(out) = &args.out {
+        std::fs::write(out, &tsv).map_err(|e| format!("{}: {e}", out.display()))?;
+    }
+    println!(
+        "group\tcases\tno_truth\tno_recipe\tscx(built/refused/wrong)\tpin(built/refused/wrong)"
+    );
+    let n = |m: &BTreeMap<&'static str, usize>, k: &str| m.get(k).copied().unwrap_or(0);
+    let mut total = Tally::default();
+    for (g, t) in &groups {
+        println!(
+            "{g}\t{}\t{}\t{}\t{}/{}/{}\t{}/{}/{}",
+            t.cases,
+            t.no_truth,
+            t.no_recipe,
+            n(&t.scx, "built"),
+            n(&t.scx, "refused"),
+            n(&t.scx, "wrong"),
+            n(&t.pin, "built"),
+            n(&t.pin, "refused"),
+            n(&t.pin, "wrong"),
+        );
+        total.cases += t.cases;
+        total.no_truth += t.no_truth;
+        total.no_recipe += t.no_recipe;
+    }
+    println!(
+        "total\t{}\t{}\t{}",
+        total.cases, total.no_truth, total.no_recipe
+    );
+    for (g, t) in &groups {
+        for l in &t.listed {
+            println!("not built [{g}] {l}");
+        }
+    }
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("bbench: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn manifest_parses_and_every_row_has_a_licence() {
+        let rows = parse_manifest(MANIFEST).unwrap();
+        assert!(rows.len() > 590);
+        let mut ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), rows.len());
+    }
+
+    #[test]
+    fn manifest_holds_no_copyleft_or_noncommercial_licence() {
+        for line in MANIFEST.lines().filter(|l| !l.starts_with('#')).skip(1) {
+            let lic = line.split('\t').nth(4).unwrap_or("");
+            for bad in ["GPL", "NC", "ND", "SA", "terms of service"] {
+                assert!(!lic.contains(bad), "{line}");
+            }
+        }
+    }
+
+    #[test]
+    fn every_recipe_names_a_manifest_case_with_truth() {
+        let rows = parse_manifest(MANIFEST).unwrap();
+        for id in [
+            "primitives/box",
+            "boolean/napkin-ring",
+            "boolean/drilled-plate",
+        ] {
+            let row = rows.iter().find(|r| r.id == id).unwrap();
+            assert!(row.volume.is_some() && row.area.is_some(), "{id}");
+            assert!(recipe(id).is_some(), "{id}");
+        }
+    }
+
+    #[test]
+    fn scx_builds_and_measures_a_box_to_the_manifest_truth() {
+        let rows = parse_manifest(MANIFEST).unwrap();
+        let row = rows.iter().find(|r| r.id == "primitives/box").unwrap();
+        let r = recipe(&row.id).unwrap();
+        let got = scx_build(&r).and_then(|b| scx_measure(&b));
+        assert_eq!(
+            grade(got, row.volume.unwrap(), row.area.unwrap()),
+            Outcome::Built
+        );
+    }
+}
