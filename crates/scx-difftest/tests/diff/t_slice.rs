@@ -2339,11 +2339,12 @@ fn t_slice() {
                 let _ = writeln!(text, "{} {w}", r.name);
             }
         }
-        // the step-7 rows (`s7-`, `t_slice7`) are that test's: kept as they are
+        // the step-7 rows (`s7-`, `t_slice7`) and the local rows (`lo-`, `t_local`) are those
+        // tests': kept as they are
         for l in std::fs::read_to_string(WORK_FILE)
             .unwrap_or_default()
             .lines()
-            .filter(|l| l.starts_with("s7-"))
+            .filter(|l| l.starts_with("s7-") || l.starts_with("lo-"))
         {
             let _ = writeln!(text, "{l}");
         }

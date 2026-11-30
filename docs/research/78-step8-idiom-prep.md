@@ -5547,6 +5547,19 @@ Checks:
 - BL19 adds stored definitions (`Identified` grows) and BL4's certificate. `remove` could
   then check its chains.
 
+## LO10 as built (11-30)
+
+A clean first sub-step: `t_local` in scx-difftest (`tests/diff/t_local.rs`), the local family by outcome.
+
+**Built.** Seven cases on a 30 x 20 x 10 block (and a 20 x 20 x 10 block with a round hole r 4; a 10 cube with a boss): `move_faces` (top out, top in, wall out), `remove_faces` (top), `untrim` (top hole), `dome` (box top), `delete_faces` (boss). Each states closed-form truths: volume `ab(c+d)`, area of the box, the box less a face, the untrimmed square 400, the dome `abc + (2/3)ab h`. Kept faces are read from `changes.faces.removed` (input faces less removed) and checked as counts. The result contract is applied by the test: `scx_check::contract` for solids, class `Sheet` for sheets. Each scx run is made twice and compared by bits (measures, `scx_record::encode`, `Report::work`). Work rows `lo-<case>` live in `slice_work.txt` (10% rise fails; `SCX_BLESS_WORK=1` rewrites them; `t_slice`'s own bless keeps `lo-` rows). The pin side runs `offset_faces`, `remove_faces`, `untrim_face` and `dome` of `solidcore-ops` on the same parts. `delete-boss` is scx alone (the pin's delete is the app's `A/delete_face.rs`, not in `solidcore-ops`). `pin_defects::local()` is empty: the pin agrees with truth on all six.
+
+**Result.** scx passes 7 of 7; the pin agrees with truth on 6 of 6. Work: moves 8, dome 28, remove, untrim and delete 0. No existing difftest entry changed; existing code paths are untouched (no added work).
+
+**Classification of the unclassified tests (§2.3).** Not done in this step.
+
+**Decision (proposed ruling).** Work rows share `slice_work.txt` under the `lo-` prefix (For: one baseline file, one bless idiom. Against: three tests rewrite one file; mitigated by prefix filters).
+
+**Open.** Classify `A/delete_face.rs`, `surface_extend.rs`, `surface_untrim.rs`, `offset_faces.rs`, `O/extend.rs`, `side_extend.rs`, `ring.rs`, `chain.rs` tests; `extend_sheet`, blend, replace and `draft_faces` cases; the ops draft cases (`O/offset/tests.rs:2606-3181`) wait for LO11; LO5's refusal count against the pin's heals; more delete cases (grooves, round junctions).
 ## TA5 as built (11-30)
 
 TA5 adds the tapered-extrusion family to `scx-difftest` as `tests/diff/t_taper.rs` (`scx-taper`
