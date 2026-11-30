@@ -91,6 +91,7 @@ use crate::invert::{self, Closest, Inversion, Periods};
 
 mod base;
 mod blend;
+mod draft;
 mod dual;
 mod in_volume;
 mod offset;
@@ -100,6 +101,7 @@ mod series;
 
 use base::{Depth, Top};
 pub use blend::BlendSurface;
+pub use draft::{DraftWall, MAX_DRAFT_PIECES};
 pub use in_volume::InVolume;
 pub use offset::{Fold, MAX_FOLD_PIECES, Offset, OffsetProof};
 pub use path::PathMotion;
@@ -553,9 +555,14 @@ impl Profile {
     }
 
     fn point<T: Ranged>(&self, t: T, near: f64) -> Point3<T> {
+        self.point_on(t, near, Approach::Above)
+    }
+
+    /// [`Profile::point`] with a NURBS generator's span at a knot picked by `side`.
+    fn point_on<T: Ranged>(&self, t: T, near: f64, side: Approach) -> Point3<T> {
         match &self.shape {
             Shape::Closed(c) => c.point(t, near),
-            Shape::Nurbs(n) => Point3::from_array(n.point_over(t, Approach::Above)),
+            Shape::Nurbs(n) => Point3::from_array(n.point_over(t, side)),
         }
     }
 
@@ -702,6 +709,9 @@ pub enum Definition {
     Blend(BlendSurface),
     /// A surface moved along its normal by a distance.
     Offset(Offset),
+    /// A generator raised along a direction with each point leaning to its left in
+    /// proportion to the height: a drafted extrusion's wall.
+    DraftWall(DraftWall),
 }
 
 impl Revolution {
@@ -927,6 +937,12 @@ impl From<Offset> for Definition {
     }
 }
 
+impl From<DraftWall> for Definition {
+    fn from(w: DraftWall) -> Self {
+        Self::DraftWall(w)
+    }
+}
+
 impl From<PathMotion> for Motion {
     fn from(m: PathMotion) -> Self {
         Self::Path(m)
@@ -1040,6 +1056,7 @@ fn net_data<T: Trig>(
         Definition::InVolume(_)
         | Definition::Blend(_)
         | Definition::Offset(_)
+        | Definition::DraftWall(_)
         | Definition::Sweep(Sweep {
             motion: Motion::Path(_),
             ..
@@ -1217,6 +1234,15 @@ impl Procedural {
                 ended,
             });
         }
+        if let Definition::DraftWall(w) = &def {
+            let (net, bound, ended) = draft::fit(w)?;
+            return Ok(Self {
+                def,
+                net,
+                bound,
+                ended,
+            });
+        }
         let (net, bound) = build(&def, None, None)?;
         // A blend's unproven span has no `Ended` of its own: its cause is
         // `BlendNet::undecided`, and the bound is infinite.
@@ -1292,7 +1318,8 @@ impl Procedural {
             Definition::Sweep(_)
             | Definition::InVolume(_)
             | Definition::Blend(_)
-            | Definition::Offset(_) => None,
+            | Definition::Offset(_)
+            | Definition::DraftWall(_) => None,
         }
     }
 
@@ -1302,6 +1329,7 @@ impl Procedural {
             Definition::Revolution(r) => Some(&r.profile),
             Definition::Extrusion(e) => Some(&e.profile),
             Definition::Sweep(s) => Some(&s.profile),
+            Definition::DraftWall(w) => Some(&w.profile),
             Definition::InVolume(_) | Definition::Blend(_) | Definition::Offset(_) => None,
         }
     }
@@ -1312,7 +1340,7 @@ impl Procedural {
         let g = self.profile().and_then(Profile::arcs);
         match &self.def {
             Definition::Revolution(_) => ((Some(TURN), per), (g, per)),
-            Definition::Extrusion(_) => ((g, per), (None, 1)),
+            Definition::Extrusion(_) | Definition::DraftWall(_) => ((g, per), (None, 1)),
             Definition::Sweep(_) => ((None, per), (g, per)),
             Definition::InVolume(_) | Definition::Blend(_) | Definition::Offset(_) => {
                 ((None, per), (None, per))
@@ -1353,6 +1381,7 @@ impl Procedural {
             Definition::InVolume(iv) => iv.eval_at::<T, N>(u, v),
             Definition::Blend(b) => b.eval(u, v),
             Definition::Offset(o) => N::offset(o, u, v),
+            Definition::DraftWall(w) => w.eval(u, v, near.x, Approach::Above),
         }
     }
 
@@ -1428,6 +1457,23 @@ impl Procedural {
             Definition::InVolume(iv) => iv.jet::<D>(uv, side),
             Definition::Blend(b) => b.jet::<D>(uv, side),
             Definition::Offset(o) => o.jet::<D>(uv, side),
+            Definition::DraftWall(w) => {
+                let order = D.min(series::MAX);
+                let u = series::Ser::<f64>::variable(uv.x, 1.0, 0, order);
+                let v = series::Ser::<f64>::variable(uv.y, 1.0, 1, order);
+                let near = if side[0] == Approach::Below {
+                    uv.x.next_down()
+                } else {
+                    uv.x
+                };
+                let p = w.eval(u, v, near, side[0]);
+                SurfaceJet::from_fn(|i, j| {
+                    if i + j > series::MAX {
+                        return Vec3::splat(f64::NAN);
+                    }
+                    Vec3::new(p.x.partial(i, j), p.y.partial(i, j), p.z.partial(i, j))
+                })
+            }
         }
     }
 
@@ -1462,6 +1508,9 @@ impl Procedural {
             Definition::InVolume(iv) => iv.domain(),
             Definition::Blend(b) => b.domain(),
             Definition::Offset(o) => o.domain(),
+            Definition::DraftWall(w) => {
+                UvDomain::new(w.profile.domain(), ParamDomain::Bounded(w.heights()))
+            }
         }
     }
 
@@ -1478,7 +1527,10 @@ impl Procedural {
     pub fn to_nurbs(&self, over: &Extent2d) -> Result<NurbsSurface<3>, SurfaceError> {
         if matches!(
             self.def,
-            Definition::Sweep(_) | Definition::InVolume(_) | Definition::Offset(_)
+            Definition::Sweep(_)
+                | Definition::InVolume(_)
+                | Definition::Offset(_)
+                | Definition::DraftWall(_)
         ) {
             return Err(SurfaceError::Procedural(ProceduralError::Inexact {
                 bound: self.bound,
@@ -1530,7 +1582,10 @@ impl Procedural {
         let inv = crate::nurbs_invert::invert(&self.net, p, near, domain, budget, stop)?;
         if !matches!(
             self.def,
-            Definition::Sweep(_) | Definition::InVolume(_) | Definition::Offset(_)
+            Definition::Sweep(_)
+                | Definition::InVolume(_)
+                | Definition::Offset(_)
+                | Definition::DraftWall(_)
         ) {
             return Ok(inv);
         }
@@ -1619,6 +1674,7 @@ impl Procedural {
             (Definition::InVolume(iv), axis) => Definition::InVolume(iv.reversed(axis)),
             (Definition::Blend(b), axis) => Definition::Blend(b.reversed(axis)),
             (Definition::Offset(o), axis) => Definition::Offset(o.reversed(axis)),
+            (Definition::DraftWall(w), axis) => Definition::DraftWall(w.reversed(axis)),
         };
         let s = Self {
             def,
@@ -1710,6 +1766,16 @@ impl Procedural {
             Definition::InVolume(iv) => Definition::InVolume(iv.transformed(a)?),
             Definition::Blend(b) => Definition::Blend(b.transformed(a)?),
             Definition::Offset(o) => Definition::Offset(o.transformed(a)?),
+            Definition::DraftWall(w) => {
+                let (net, bound) = base::mapped_net(&self.net, self.bound, a)?;
+                let s = Self {
+                    def: Definition::DraftWall(w.transformed(a)),
+                    net,
+                    bound,
+                    ended: self.ended,
+                };
+                return Ok((s, UvMap::IDENTITY));
+            }
         };
         let s = Self::new(def).map_err(SurfaceError::Procedural)?;
         Ok((s, UvMap::IDENTITY))
@@ -1885,6 +1951,10 @@ impl Procedural {
                 None
             }
             Definition::Blend(b) => b.extended(to)?.map(Definition::Blend),
+            Definition::DraftWall(w) => w.extended(to)?.map(|(w, at)| {
+                note(ParamAxis::U, at);
+                Definition::DraftWall(w)
+            }),
         };
         match def {
             None => Ok(None),
