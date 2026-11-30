@@ -802,3 +802,25 @@ fn arcs_tangent_to_bowing_past_or_grazing_a_coplanar_box_face_join() {
 fn arcs_tangent_to_bowing_past_or_grazing_a_coplanar_box_face_join_whole() {
     arcs_tangent_to_bowing_past_or_grazing_a_coplanar_box_face_join_cases(true);
 }
+
+// ---------------------------------------------------------------------------------------
+// A union that seals a void.
+
+/// WR-265's cup and lid: a cube of 100 hollowed to an open cup (walls and floor 10), joined in
+/// either order with a lid over its top 10, closes the cavity 80 x 80 x 80: one solid region
+/// bounded by two shells, the outer one and the cavity's, of volume `100^3 - 80^3`.
+#[test]
+fn a_lid_on_a_cup_seals_its_cavity() {
+    let cube = blk([0.0; 3], [100.0; 3]);
+    let hollow = blk([10.0; 3], [80.0, 80.0, 100.0]);
+    let cup = run(&cube, &hollow, BooleanOp::Subtract).unwrap();
+    holds(&cup, 1e6 - 80.0 * 80.0 * 90.0, 1e-12, 0.0, "cup");
+    let lid = blk([0.0, 0.0, 90.0], [100.0, 100.0, 10.0]);
+    for (first, a, b) in [("cup", &cup, &lid), ("lid", &lid, &cup)] {
+        let u = run(a, b, BooleanOp::Union).unwrap();
+        holds(&u, 1e6 - 80.0 * 80.0 * 80.0, 1e-12, 0.0, first);
+        let solid: Vec<_> = u.regions().filter(|r| r.is_solid()).collect();
+        assert_eq!(solid.len(), 1, "{first} first: solids");
+        assert_eq!(solid[0].shells().count(), 2, "{first} first: shells");
+    }
+}
