@@ -138,7 +138,7 @@ fn one(
             let net = Net::of(around.ns, uv)?;
             let g = around.form.field(&net)?;
             let wk = net.weight_power(around.form.degree())?;
-            let c = bounds(around.form, bbox, net.delta, around.tol)?.coincident;
+            let c = bounds(around.form, bbox, &net, around.tol)?.coincident;
             (c > 0.0).then_some(Field { uv: *uv, g, wk, c })
         };
         let Some(f) = built() else {

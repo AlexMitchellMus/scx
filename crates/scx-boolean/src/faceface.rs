@@ -1641,10 +1641,14 @@ fn merged([found, added]: [&[Point]; 2], i: usize) -> Option<&Point> {
 }
 
 /// The branch points of a pair's answer (the closed forms' tangent points, the general
-/// intersector's crossings) that end an open curve, lie inside both faces and at no merged
+/// intersector's crossings) that end a curve, lie inside both faces and at no merged
 /// point `near` lists: each a new merged point (no anchor, on both faces), pushed to
 /// `added` and to `near`. A branch point is where the curves cross, the surfaces tangent:
-/// four pieces end there and the faces get a vertex inside. One on a face's boundary is a
+/// four pieces end there and the faces get a vertex inside. A closed curve counts too: a
+/// nodal pair's lobes (the tangent tee, Viviani's figure eight) each start and end at the
+/// node, and without the point there the two lobes met at no vertex, so the cells read the
+/// node as a contact of two pieces and refused it `non_manifold` (research 74 §85.1); with
+/// it the sections cut each lobe at the node like any other. One on a face's boundary is a
 /// stage-3 point already (an edge touching the other face there); one outside a face ends
 /// no kept piece.
 fn branches(
@@ -1657,11 +1661,10 @@ fn branches(
     stop: &Stop,
 ) -> Result<(), BooleanError> {
     for &p in points {
-        let ends = |(c, closed): &(IntersectionCurve, bool)| {
-            !closed
-                && [c.span.min(), c.span.max()]
-                    .into_iter()
-                    .any(|t| c.curve.point(t).distance(p) <= reach)
+        let ends = |(c, _): &(IntersectionCurve, bool)| {
+            [c.span.min(), c.span.max()]
+                .into_iter()
+                .any(|t| c.curve.point(t).distance(p) <= reach)
         };
         if !curves.iter().any(ends) {
             continue;

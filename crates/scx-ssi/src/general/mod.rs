@@ -43,6 +43,7 @@
 mod field;
 mod implicit;
 mod lens;
+mod local;
 mod loops;
 mod march;
 mod net;
@@ -99,7 +100,33 @@ use crate::error::{SingularKind, SsiError};
 /// ([`Survey::valleys`]) refuses the pair before any plan: `Singular` at the least flat one,
 /// else `Untraced` at the least one. A singular contact is `Singular` at the least such
 /// point (by x, then y, then z), whatever the operands' order.
+///
+/// The pair is worked in its own frame (74 §85.2): moved exactly near the origin when it
+/// sits far from it, and the answer moved back with the rounding of that move added to its
+/// bounds, so a pair certifies alike wherever it is placed.
 pub fn intersect(
+    a: &Surface,
+    ae: &Extent2d,
+    b: &Surface,
+    be: &Extent2d,
+    acc: [Accuracy; 2],
+    res: Resolution,
+    within: Length,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Traced, SsiError> {
+    let moved =
+        local::Local::of(a, ae, b, be).and_then(|l| Some((l, l.surface(a)?, l.surface(b)?)));
+    match moved {
+        Some((l, la, lb)) => intersect_here(&la, ae, &lb, be, acc, res, within, budget, stop)
+            .map_err(|e| l.error(e))
+            .and_then(|t| l.traced(t)),
+        None => intersect_here(a, ae, b, be, acc, res, within, budget, stop),
+    }
+}
+
+/// [`intersect`] in the frame the surfaces are given in.
+fn intersect_here(
     a: &Surface,
     ae: &Extent2d,
     b: &Surface,
