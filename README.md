@@ -78,18 +78,19 @@ These are the standing rules in [docs/04-decisions.md §1](docs/04-decisions.md)
 
 ## Status
 
-All figures are at commit `fafc7caa` (2026-11-30). Each row links to the file it comes
+All figures are at commit `3924c3e4` (2026-11-30). Each row links to the file it comes
 from. **Built right** means the result matched its closed-form truth, or refused where the
 truth is a refusal. **Wrong** means scx built a body that is off from its truth.
 
 | Check | Cases | scx built right | scx refused or unsupported | scx wrong | Source |
 |---|---:|---:|---:|---:|---|
-| Fillet and chamfer corpus (the pin's `kernel_cases`) | 307 calls | 129 truth · 14 built, no truth on that call | 24 setback · 127 unsupported · 5 input | **2** (known) · 6 failed | [fillets_count.txt][fillets] |
+| Fillet and chamfer corpus (the pin's `kernel_cases`) | 307 calls | 131 truth · 14 built, no truth on that call | 2 refused, as the truth does · 24 setback · 123 unsupported · 5 input | **2** missed (known) · 6 failed | [fillets_count.txt][fillets] |
 | Boolean corpus | 363 calls | 176 truth (175 with the pin) · 40 pin agrees, no closed form · 17 built, nothing to judge by | 111 unsupported · 2 input | 0 differ · 17 failed | [booleans_count.txt][booleans] |
-| Replay of the pin's blend tests | 239 | 144 | 10 refused by name · 55 unsupported | 30 differ | [blend_replay_count.txt][blend] |
-| Replay of the pin's offset tests | 98 | 72 (pin: 86) | 4 refused · 12 unsupported · 5 input | **5** (pin: 9) | [offset_replay_count.txt][offset] |
-| Replay of the pin's defeature tests | 82 | 32 truth · 1 pin | 7 refused by name · 40 unsupported | 2 differ | [defeature_replay_count.txt][defeature] |
+| Replay of the pin's blend tests | 239 | 159 | 10 refused by name · 54 unsupported | 16 differ | [blend_replay_count.txt][blend] |
+| Replay of the pin's offset tests | 98 | 72 (pin: 86) | 4 refused · 12 unsupported · 5 input | 5 differ (open argument ruling, OF12) | [offset_replay_count.txt][offset] |
+| Replay of the pin's defeature tests | 82 | 32 truth · 1 pin | 11 refused by name · 37 unsupported | 1 differs | [defeature_replay_count.txt][defeature] |
 | Replay of the pin's STEP tests | 154 | 60 | 94 not replayed | 0 | [step_replay_count.txt][step] |
+| Replay of the pin's cadir tests | 61 | 13 truth · 9 covered by an scx test of the same hazard | 39 not replayed | 0 differ | [cadir_replay_count.txt][cadir] |
 | Replay of the pin's sketch tests | 381 | 62 truth · 18 pin | 6 refused by name · 234 unsupported · 55 skipped (they test the pin's internals) | 6 differ | [sketch_replay_count.txt][sketch] |
 | CAD acid tests (11 multi-stage parts) | 72 stages | **22** (pin: 49) | every first failure is a named refusal or a timeout | 0 | [05-status.md][status], AC1 |
 
@@ -114,6 +115,7 @@ replays above cover the families ported so far.
 [offset]: crates/scx-difftest/tests/diff/offset_replay_count.txt
 [defeature]: crates/scx-difftest/tests/diff/defeature_replay_count.txt
 [step]: crates/scx-difftest/tests/diff/step_replay_count.txt
+[cadir]: crates/scx-difftest/tests/diff/cadir_replay_count.txt
 [sketch]: crates/scx-difftest/tests/diff/sketch_replay_count.txt
 [status]: docs/05-status.md
 [bbench]: corpus/brep-bench.tsv
@@ -122,13 +124,18 @@ replays above cover the families ported so far.
 
 What scx cannot do yet, or does wrong, as of 2026-11-30:
 
-- **Wrong bodies.** These are open defects, each recorded:
-  - **Hostile offset inputs.** For five inputs whose truth is a refusal (zero or
-    2 × 10⁶-scale offsets of faces, sheets and shells), scx builds a body where it should
-    refuse; the pin refuses them.
-  - **Fillets that miss their truth.** A variable-radius law round on a box edge is off by
-    4.8 × 10⁻⁵ in volume. A G2-section round of a pipe on a plate is off by 1.3 × 10⁻⁴.
-    Both are listed as known in [t_fillets.rs](crates/scx-difftest/tests/diff/t_fillets.rs).
+- **Fillets listed as known.** [t_fillets.rs](crates/scx-difftest/tests/diff/t_fillets.rs)
+  lists three cases, each with its count-file outcome:
+  - a variable-radius law round on a box edge, `built MISSED`: an accuracy miss, off by
+    4.8 × 10⁻⁵ in volume;
+  - a G2-section round of a pipe on a plate, `built MISSED`: an accuracy miss, off by
+    1.3 × 10⁻⁴ in volume;
+  - a round on a tube rim as wide as its wall, `built truth`: the contract is undecided,
+    as a zero-width rim face is left.
+- **Offset argument rulings.** Five offset replays differ: zero-distance offsets that
+  scx builds as unchanged bodies, and 2 km offsets. They are judged against a refusal
+  only until the argument rulings are made (row OF12); this is a design question, not a
+  wrong body.
 - **Slant-cut cylinder offset.** Growing a slant-cut cylinder by 1.5 or 2 makes a blend
   face fold: its u-parametrisation reverses near the major end of the ellipse. scx now
   refuses these two by name (`OffsetError::Fold`, row OF14a in
@@ -138,9 +145,9 @@ What scx cannot do yet, or does wrong, as of 2026-11-30:
   face. `scx-tess` also refuses NURBS faces for now, so scx cannot yet draw them.
 - **Blend coverage.** In the blend replay, the largest unsupported groups are unrolled
   blends of shapes the unroller does not take yet (33 cases) and blend corners where
-  rounds meet or turn (8). Of the 30 cases that differ, 17 fail in the blend trim, rib
-  or corner solve, and 13 build a body whose volume is off by 2.6 × 10⁻⁷ to 1.1 × 10⁻⁴
-  relative.
+  rounds meet or turn (8). Of the 16 cases that differ, 3 fail in the blend trim or rib,
+  and 13 build a body whose volume is off by 2.6 × 10⁻⁷ to 1.1 × 10⁻⁴ relative; 12 of
+  those are a run-on end against an earlier round's end arc (row BL41).
 - **Sketch.** 3-D wire sketches, profile detection, spline and arc curve kinds, and links
   to outside geometry are not built yet.
 - **CAD acid tests.** scx completes 22 of 72 stages, against the pin's 49. Every scx stop
