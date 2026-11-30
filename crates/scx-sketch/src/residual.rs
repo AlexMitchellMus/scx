@@ -14,7 +14,7 @@
 //!
 //! | Residual | pin `eval/constraint.rs` |
 //! |---|---|
-//! | [`unit`] | `unit`, without its `1e-12` floor |
+//! | [`unit()`] | `unit`, without its `1e-12` floor |
 //! | [`circumcenter`], [`circumradius`] | `circumcenter`, `circumradius` |
 //! | [`point_on_line`] | `point_on_line`, without its `1e-12` floor |
 //! | [`point_on_circle`] | `point_on_circle` |
@@ -344,6 +344,9 @@ pub fn plane_reversed<T: Scalar>(
 /// - at exactly `pi/2`, `(unit(run) - n) w`, the direction itself, smooth where the angle's
 ///   own derivative is not;
 /// - below, `[(angle - value) w, 0, 0]`.
+///
+/// The switch is on the bits of `value`: a right angle must be passed as
+/// [`FRAC_PI_2`] (`90f64.to_radians()` is), or it takes the first form one ulp below.
 ///
 /// # Errors
 /// [`ResidualError::AngleOutOfRange`] for `value` outside `0..=pi/2`;
