@@ -157,15 +157,36 @@ fn chain_tangent(body: &Brep, link: Link, at_exit: bool) -> Result<Vec3, TraceEr
     Ok(d / d.length())
 }
 
-fn smooth_join(body: &Brep, prev: Link, next: Link, vertex: VertexId) -> Result<(), TraceError> {
+/// Whether `next` runs on from `prev` at their joint without turning, to rounding.
+fn continues(body: &Brep, prev: Link, next: Link) -> Result<bool, TraceError> {
     let a = chain_tangent(body, prev, true)?;
     let b = chain_tangent(body, next, false)?;
-    let ok = a.cross(b).length() <= ROUNDING && a.dot(b) > 0.0;
-    if ok {
+    Ok(a.cross(b).length() <= ROUNDING && a.dot(b) > 0.0)
+}
+
+fn smooth_join(body: &Brep, prev: Link, next: Link, vertex: VertexId) -> Result<(), TraceError> {
+    if continues(body, prev, next)? {
         Ok(())
     } else {
         Err(TraceError::NotSmooth { vertex })
     }
+}
+
+/// Whether edge `b` runs on from edge `a` at their shared vertex `v` without turning, by
+/// the test [`Chain::new`] holds its joints to: a chain may pass through `v` from `a` to `b`.
+/// `a` and `b` may be one closed edge.
+pub(crate) fn runs_on(body: &Brep, a: EdgeId, b: EdgeId, v: VertexId) -> Result<bool, TraceError> {
+    let ea = body.edge(a).ok_or(TraceError::NoEdge { edge: a })?;
+    let eb = body.edge(b).ok_or(TraceError::NoEdge { edge: b })?;
+    let prev = Link {
+        edge: a,
+        forward: ea.end().id() == v,
+    };
+    let next = Link {
+        edge: b,
+        forward: eb.start().id() == v,
+    };
+    continues(body, prev, next)
 }
 
 /// The edge read at one of its points: the faces in fin order, each one's foot of the
