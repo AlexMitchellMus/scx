@@ -5271,3 +5271,82 @@ Moves against the seed:
 **Sources.** The pin, as reference and lessons (`BallIsRegular`, the focal margin, `sm_LargestCurvatureTowardBall`). Krawczyk/interval-Newton contraction for the step rule. Piegl-Tiller, *The NURBS Book* (the convex-hull property of a B-spline and its derivative). Hoschek-Lasser and Várady et al. on the envelope of a variable-radius sphere family. Research 63 D14 (the reversed sense). Each case's `method` text for its truth.
 
 **Open.** The law-round characteristic section and the G2 `EqualArea` definition (both stay in `KNOWN`). `5300`'s zero-width rim face. Groups A-C of the trim and finish failures. The step rule's convergence near ill-conditioned rails, which could let the two stalled legs finish.
+## BL22 as built (11-30)
+
+BL22 builds the chamfer corners the closed forms reach: the mitre (apex) of three or more chamfers, the facet of four or more where their crossings are coplanar, and the inside (concave) apex. BL29 (every edge of a convex polyhedron chamfered) is folded in: the octahedron builds under both corner options with no setback search. What stays off the closed forms is refused by name under the new row BL22b.
+
+**Built.**
+- `ChamferCorner::Mitre` (the default) at three or more chamfers, all-convex or all-concave, is now `CornerRoute::Built(CornerEvent::Apex)` (was `Unsupported{Apex, "BL15"}`). `corner::apex` solves it in closed form from the chamfer planes alone:
+  - Each chamfer's strip is the quad between its two rails in its own plane, run long along the edge. Every other chamfer plane clips it (Sutherland-Hodgman), keeping the side away from the vertex, and each cut side is labelled with the plane that cut it.
+  - The face's end at the corner is the chain of cut sides from rail 0's end to rail 1's end. Points within reach are merged, and zero-length ridges are dropped.
+  - Checks, each a refusal by name when it fails:
+    - each rail is first cut by the chamfer that shares its support;
+    - every inner point lies strictly inside the vertex's cone (the support planes oriented inwards);
+    - every ridge appears in exactly two chains.
+  - Every point is the crossing of three planes, so the corner's faces lie on the chamfer planes exactly. Nothing new is added under the mitre.
+- `ChamferCorner::Facet` takes any number of chamfers ≥ 3. `facet_crossings` gathers the n rail crossings, and `plane_through` fits a plane through them. The facet is refused unless every crossing is within the body resolution of that plane and all edges lie on one side of it. Three crossings are always coplanar, so BL15's facet is unchanged.
+- Topology: a new `FaceEnd::Mitred { vertex, ribs }` holds a face's chain of ribs. `Insert::all` shares each ridge between its two faces, keyed by (vertex, slot) with slot `n + n·min(i,j) + max(i,j)`, and makes the inner vertices free, on no support, through `Insert::shared_free`. `add_face` walks a mitred chain in place of the single end rib.
+- Mixed corners: a corner of three or more chords where both convexities meet is refused as `Unsupported{Mixed, "BL22b"}`. So are law chamfers, curved supports, crowded vertices (a chamfered vertex with an unchamfered edge), a two-chamfer turn whose side rails miss each other (the generalised chamfer), a skew facet and a cone failure.
+
+**Decisions (proposed rulings).**
+1. *The mitre as the polytope of the chamfer planes, by clipping each strip, rather than a pairwise ridge construction or the pin's per-count cases.*
+   - For: it is one routine for any n and any convexity. Every vertex is three planes' crossing, and the chain is read off the clip labels, with no case table.
+   - Against: a clip in floating point can produce near-duplicate points. These are clustered within reach. A degenerate corner (four planes through one point, as on the regular octahedron) relies on that clustering.
+   - Adversarial check: can clustering join two real points? Only if they lie within the body resolution, and then they are one vertex to the body anyway. The ridge-pairing check catches any chain that does not close. The octahedron (four planes through one point) and the skew unequal octahedron both build, and their volumes match an independent polytope sum.
+2. *The leftovers refused by name under BL22b, rather than routed to the setback fill as the row says.*
+   - For: the fill refuses chord sections today (BL14g, `NotCircle`), and a curved support would leave unnamed `Fill` errors. A named refusal is truthful, and BL22b's cases can move to the fill once it takes chords.
+   - Against: the row asked for a route through the fill. Callers get a refusal where a fill might in time build.
+   - Adversarial check: is any case BL15 built now refused? No. Every BL15 test passes, with only the row name changed from BL22 to BL22b on its two refusals.
+3. *A three-chamfer corner of both convexities refused (`Mixed`, BL22b), rather than built.* This is a deviation from the truth line ("a both-convexity triple is built, not refused").
+   - For: in the two-pass Mixed path the concave chamfer is built first. The convex chamfers then run out on the concave chamfer's face (`End RunsOut`, the BL10 code), and their strips do not form one closed chain. The convex chamfer planes bound only local half-spaces there, so the polytope closed form is ill-defined. Probed on the L block's inside top corner.
+   - Against: the plan's truth line asks for it built. The F14 plan row itself says "three of both convexities refused", so the two lines disagree.
+   - Adversarial check: is it simply unsolved here? Yes. It needs either a combined pass, with the convex strips clipped by the concave chamfer's plane, or a fill. Recorded as BL22b, needing a coordinator ruling.
+4. *A free vertex (on no support) for the mitre's inner points*, rather than a vertex placed on a support.
+   - For: the apex lies on chamfer faces only, and placing it on a support would be false.
+   - Adversarial check: the check passes (`Class::Solid`, the contract with contacts refused) on every built case.
+
+**Sources consulted.** The pin's `blend_corner/chamfer.rs` (`classify_chamfer`), as reference: it has per-count cases and sends the rest to old patches (F4, F14). Sutherland and Hodgman, "Reentrant polygon clipping" (1974), for clipping a convex polygon by half-planes. Standard half-space intersection of a convex polytope (for example de Berg et al., *Computational Geometry*, ch. 8 and 11), used for the independent volume sum in the tests. No pin numbers were copied.
+
+**Tests.**
+- New `tests/chamfer_apex.rs`:
+  - `the_polytope_volume_is_right_on_known_solids`: the test's independent polytope volume, sum of pyramids over the faces of the half-space intersection, checked on a cube (1000) and an octahedron (4/3 r³).
+  - `three_equal_chamfers_mitre_at_their_apex`: d = 0.5, 1 and 2.5 on the 10-block corner. Checks the route `Built(Apex)`, volume `1000 − 15d² + 3d³/4` by hand and by the polytope sum, faces on the planes, 9 faces, and the apex at `10 − d/2` and the rail ends.
+  - `three_concave_chamfers_mitre_at_an_inside_corner`: a plate plus an L wall (boolean union), with the inside corner (4, 4, 5). Checks volume added `7.5d² − 3d³/4`, and the apex `(4 + d/2, 4 − d/2, 5 + d/2)`.
+  - `every_edge_of_an_octahedron_chamfered_mitres_at_each_vertex` (BL29): r 10, d 0.5 and 1.5. Four planes meet at each vertex. Checks 20 faces, all on the planes, and the volume equal to the polytope sum.
+  - `every_edge_of_an_octahedron_chamfered_meets_on_square_facets` (BL29 under Facet): checks 26 faces, each facet normal to its axis through the three-plane crossing, and the volume against the polytope sum.
+  - `unequal_chamfers_at_four_edges_mitre_where_the_facet_is_skew` (F14): two edges at +z deeper (1.75 against 1). The facet is refused as `Unsupported{Facet, "BL22b"}` because the four crossings are skew. The mitre builds, with faces on the planes and the volume equal to the polytope sum.
+  - `chamfer_corners_off_the_closed_forms_stay_refused_by_name`: the mixed L triple gives `Unsupported{Mixed, "BL22b"}` and `InsertError::Corner`; three of an octahedron vertex's four edges give `Unsupported{Apex, "BL22b"}`.
+  - Every built case checks `Class::Solid`, the contract with contacts refused, and a bit-equal repeat (`scx_record::encode`).
+- Changed on purpose:
+  - `chamfer_corner.rs`: the turn whose rails miss, and the 1/2/3 facet, now expect row BL22b (was BL22). The three-chamfer default now asserts `Built(Apex)` (was `Unsupported{Apex, "BL15"}`).
+  - `size.rs`: `a_corner_of_chords_is_row_bl15_s` is renamed `a_corner_of_chords_mitres_at_a_turn_and_at_an_apex`. It now asserts that three chords (radius and chamfer) build with no refusal; it used to assert BL15's refusal.
+- No test removed.
+
+**Work** (budget units per `blend` call on the 10 block, `Blended.done.report.work`, throwaway release test, not committed):
+
+| path | before (seed) | after |
+|---|---|---|
+| ball corner, 3 rounds r 1 | 140 | 140 |
+| setback corner 1/2/3 | 175 | 175 |
+| mitre corner r 1 | 93 | 93 |
+| chamfer turn d 1 | 405 | 405 |
+| chamfer facet, 3 at d 1 | 592 | 592 |
+| chamfer apex, 3 at d 1 | refused (BL15) | 591 |
+
+- No unit is added on any existing path. The apex charges 1 unit, like the facet.
+- `add_face` now builds each end's rib uses as a small `Vec` (one element unless mitred). That is one allocation per face end, with no change in units.
+- `classify` adds one `all_chords` scan, and only at a Mixed or unbent Meet corner of three or more edges.
+- Wall time was within noise on the loaded machine.
+
+**Checks.** `cargo fmt` clean; `cargo clippy -p scx-blend --all-targets -- -D warnings` clean (`Finished`); `cargo nextest run -p scx-blend`: all passed (see the hand-back for the final count); `cargo run -q -p xtask -- lint`: `lint: passed`.
+
+**Row BL22b (refused by name, built later).**
+1. Three or more chords where both convexities meet (`Mixed`). This needs a combined pass or a fill; it is the truth line's both-convexity triple.
+2. Law chamfers, chamfers on curved supports, and chords of non-constant section at a corner.
+3. Crowded vertices (a chamfered corner with an unchamfered edge).
+4. The generalised chamfer: a two-chamfer turn whose side rails miss each other (#2345, #2348).
+5. A skew facet (four or more crossings off one plane), and the 1/2/3 facet whose crossings span a chamfer's own plane.
+6. Corners whose clip leaves the cone or does not close.
+
+**Open.**
+- BL22b, most common first: the mixed triple (needs a ruling: combined pass or fill), then the generalised chamfer, then curved supports once the fill takes chord sections (BL14g).
