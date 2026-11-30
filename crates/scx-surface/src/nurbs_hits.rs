@@ -1167,7 +1167,11 @@ impl<'a> Search<'a> {
                 _ => runs.push(vec![s]),
             }
         }
-        let (lo_end, hi_end) = (self.range.lo, self.range.hi);
+        let (lo_end, hi_end) = if self.closed {
+            (self.range.lo, self.range.hi)
+        } else {
+            (self.ce.min(), self.ce.max())
+        };
         let reaches = |run: &[Stretch], lo: bool| {
             let touch = TOUCH_REL * (lo_end.abs().max(hi_end.abs()) + 1.0);
             if lo {
