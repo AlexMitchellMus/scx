@@ -305,7 +305,15 @@ fn sphere_box_edges_cases(strict: bool) {
         let bx = blk([-4e-4, -4e-4, zmin], size);
         let common = ball_cut(r, zmin, -delta);
         let label = format!("cap delta {delta:e} cap {cap:e}");
-        three(&mut log, &label, &s, &bx, [vs, size.iter().product()], common, 1e-6);
+        three(
+            &mut log,
+            &label,
+            &s,
+            &bx,
+            [vs, size.iter().product()],
+            common,
+            1e-6,
+        );
     }
     for (delta, cap) in [
         (6e-5, 1.6e-5),
@@ -320,7 +328,15 @@ fn sphere_box_edges_cases(strict: bool) {
         // {z <= -delta} mirrored to {z >= delta}
         let common = ball_cut(r, delta, r - cap);
         let label = format!("twice delta {delta:e} cap {cap:e}");
-        three(&mut log, &label, &s, &bx, [vs, size.iter().product()], common, 1e-6);
+        three(
+            &mut log,
+            &label,
+            &s,
+            &bx,
+            [vs, size.iter().product()],
+            common,
+            1e-6,
+        );
     }
     log.expect(&[], strict);
 }
@@ -568,9 +584,14 @@ fn lying_cone(big: f64, small: f64, h: f64, turn: f64) -> Brep {
     let u = [-sb, 0.0, -cb];
     let b = [big * sb, 0.0, big * cb];
     let x = turned(u, a, turn.to_radians());
-    cone(&frame(b, a, x), [mm(big), mm(small)], mm(h), &Document::default())
-        .unwrap()
-        .body
+    cone(
+        &frame(b, a, x),
+        [mm(big), mm(small)],
+        mm(h),
+        &Document::default(),
+    )
+    .unwrap()
+    .body
 }
 
 /// A cone or frustum lying on a box's top face along a generator: the box less the cone is the
@@ -644,7 +665,11 @@ fn a_cylinder_sunk_the_resolution_on_its_seam_unites() {
     let mut log = Log::default();
     let bk = blk([0.0; 3], [40.0, 30.0, 10.0]);
     let c = cyl_on(
-        &frame([-5.0, 15.0, 10.0 + r - d], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]),
+        &frame(
+            [-5.0, 15.0, 10.0 + r - d],
+            [1.0, 0.0, 0.0],
+            [0.0, 0.0, -1.0],
+        ),
         r,
         50.0,
     );
@@ -682,14 +707,9 @@ fn arc_union(log: &mut Log, label: &str, c: [f64; 2], r: f64, deg: f64) {
         Segment::line(p2(0.0, end.y), p2(0.0, 0.0)),
     ];
     let region = Region::new(outer, vec![], doc.resolution()).unwrap();
-    let prism = extrude(
-        &region,
-        &Frame::WORLD,
-        Span::new(mm(0.0), mm(10.0)),
-        &doc,
-    )
-    .unwrap()
-    .body;
+    let prism = extrude(&region, &Frame::WORLD, Span::new(mm(0.0), mm(10.0)), &doc)
+        .unwrap()
+        .body;
     let bx = blk([5.0, -5.0, 0.0], [5.0, 25.0, 10.0]);
     let beyond = if c[0] + r > 10.0 {
         let alpha = ((10.0 - c[0]) / r).acos();
@@ -710,8 +730,8 @@ fn arc_union(log: &mut Log, label: &str, c: [f64; 2], r: f64, deg: f64) {
 fn arcs_tangent_to_bowing_past_or_grazing_a_coplanar_box_face_join() {
     let mut log = Log::default();
     arc_union(&mut log, "tangent", [5.0, 10.0], 5.0, 36.0);
-    for b in [4e-5, 1e-3] {
-        let r = 5.0;
+    for b in [4e-5_f64, 1e-3] {
+        let r: f64 = 5.0;
         let alpha = (1.0 - b / r).acos();
         arc_union(
             &mut log,
