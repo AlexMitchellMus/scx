@@ -1,3 +1,4 @@
+// Written for solidcorex. Apache-2.0.
 //! The depth of a traced closed loop on the field path (04 11-30, SS4 thin lens; research
 //! 73, "SS-align as built").
 //!
