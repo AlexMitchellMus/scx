@@ -5657,3 +5657,187 @@ finishes in about 4 s on 17 recipes.
   single prism or revolution, and a faceted reconstruction of a curved body is refused by
   design. A planar-only subset could be added.
 - A pin finding, should one appear, needs a `pin_defects` entry.
+
+## LO3n as built (11-30)
+
+Row LO3n (ruling I's NURBS-later half of LO3): `replace_faces`, and so `move_faces` and
+`draft_faces`, takes NURBS faces and NURBS neighbours, and tangent meets. Procedural surfaces
+stay refused by name.
+
+Built (`crates/scx-local/src/replace.rs`; `error.rs` maps `CurveError::Stopped` to
+`LocalError::Stopped`; the public `replace_faces` signature is unchanged):
+
+- **`ReplaceUnsupported`.** `NotAnalytic` is gone. In its place:
+  - `Procedural { face }`, for a procedural old surface, new surface or neighbour;
+  - `Section { edge, cause: SsiError }`, for a traced section the general method could not
+    finish, or one whose certificate is looser than the bar;
+  - `Undecided { vertex }`, for a vertex whose only hits were NURBS-on-NURBS or undecided;
+  - `ClosedTraced { edge }`, for a closed edge whose traced curve is not periodic.
+
+  `TangentMeet` and `NoClosedForm` stay: the first for a tangent meet that no crossing places,
+  the second for analytic pairs with no closed form (spiric sections). The enum is now
+  `Clone, Copy, PartialEq`, since `SsiError` is not `Eq`. scx-offset's join maps `Procedural`
+  where it mapped `NotAnalytic`.
+- **Sections.**
+  - Two analytic surfaces: the closed form, as before.
+  - A pair with a NURBS side: `scx_ssi::general::intersect` over the same work box. It is
+    asked for a quarter of `Resolution::approx` (`TRACE_ASK`). Every branch must certify
+    within `approx`, the boolean's bar (`faceface.rs` `traced`), or the edge is refused
+    `Section { cause: Uncertified }`.
+  - Each branch becomes a `Curve::Nurbs` piece with its contact.
+  - A traced curve is inverted by `Curve::invert_within` (the certified Bezier search, under
+    the call's budget and stop). The plain `invert` refuses NURBS curves.
+- **Extension.**
+  - A bounded NURBS surface on a replaced face, or on a face around a touched edge, is
+    extended by its own width on each side (`scx_surface::extend`, LO1; the same surface,
+    bit for bit, on its old domain). Sections and hits may then leave the old patch, as a
+    neighbour must when the replaced face moves out.
+  - An extension refused (a rational one) leaves the surface as it is.
+  - After the pcurves are written, a face whose pcurves all stay inside its own domain keeps
+    its own surface. The test encloses each pcurve over eighths of its interval, with a slack
+    of 1e-9 of the domain's width. Otherwise the face keeps the extended surface.
+- **Vertices.**
+  - Among the candidates (unchanged edge, carried, seam, new section), the first crossing
+    hit wins. The first tangent hit is kept as a fallback.
+  - A NURBS-on-NURBS hit (`SurfaceError::NurbsIntersection`) or an undecided one is passed
+    over. It becomes `Undecided { vertex }` only when nothing else places the vertex.
+  - A traced curve's hit range is clipped to its own domain.
+  - On a fillet's end, the round's tangent side meets the round's edge tangentially, but the
+    end face crosses it cleanly. So the vertex is placed by a crossing, and the tangent meet
+    needs no refusal.
+- **Turning an edge.**
+  - Where the new curve's direction at the start is within a thousandth of square to the old
+    run (`|cos| <= SQUARE`), the dot product does not tell the run. This is a tangent meet's
+    circle leaving its vertex across where the old line ran.
+  - A periodic curve then takes the arc whose middle is nearer the old edge's middle.
+  - A bounded curve runs on from its start (`t1 > t0`).
+- **Pcurves.**
+  - A NURBS face, or a face with a NURBS edge curve, gets `Draft::write_pcurves_fitting`
+    (FT5/FT6). Its degree raises go into `Report::raised`.
+  - Other faces keep `write_pcurves`.
+- **Domain-corner feet.** The work extent skips them when both directions are bounded or
+  periodic. The whole domain is the extent, and a corner foot on a NURBS patch is
+  `Unsupported`.
+
+### Decisions
+
+**Analytic pairs stay closed form only; a NURBS side is traced.**
+- For: the closed forms are exact and cost no march. The general method is what the boolean
+  already trusts for NURBS pairs, held to the same certificate bar.
+- Against: a spiric section (torus with a plane off its axis) is still `NoClosedForm`, though
+  the general method could trace it.
+- Adversarial check: could a traced edge be wrong but accepted? Only if a branch's
+  certificate lied. The bar is the boolean's, and the certificate states what was proved,
+  never sampled. A loose branch is refused, not used.
+- Open: route `NoClosedForm` pairs to the tracer.
+
+**The trace is asked for a quarter of the bar.**
+- For: asked the whole `approx` (5e-6 at the default resolution), the field path's bound on
+  the NURBS side of the Bezier top came to 1e-5 (twice the ask), and the edge was refused.
+  Asked a quarter, every traced case certifies.
+- Against: more chords (about twice as many vertices on a curved section) on every traced
+  edge.
+- Adversarial check: a retry ladder (ask `approx`, then a quarter only if loose) costs a
+  wasted trace on exactly the cases that need it, and is two code paths. The quarter is
+  deterministic and is a constant.
+
+**NURBS surfaces near the change are extended by their width.**
+- For: a neighbour must reach the moved face. One width each way covers any move smaller than
+  the patch. LO1's continuation is exact on the old domain, so nothing already built moves.
+- Against: a wider patch means a longer traced curve (30 mm for a 10 mm edge on the Bezier
+  top) and more march.
+- Adversarial check: a face that did not need the extension keeps its own surface, so the
+  body grows no wider surfaces than it needs. A face that needs more than a width is
+  refused (`GapDoesNotClose`), not silently clipped.
+- Open: extend to the face's work box instead of a whole width.
+- Pin lesson (`local_operation.rs`, `continued_planes`): the pin replaces a B-spline it cannot
+  extend (a pole) by its plane. We refuse instead, by name. That is truth over pin: a plane is
+  not the face's surface.
+
+**Tangent meets: a crossing places the vertex.**
+- For: on a tangent meet, the old edge's curve along the meet touches the tangent face, so a
+  hit on it is ill-conditioned. The other edge at the vertex crosses its face cleanly.
+- Against: a vertex whose every candidate is tangent still takes a tangent hit. It is exact
+  for closed forms, but less well conditioned.
+- Adversarial check: the half-cylinder end, and a round offset with its tangent sides (the
+  former `TangentMeet` cases), close to their closed-form volumes, and check `Solid`.
+
+**The ambiguous-turn rule.**
+- For: at a square turn, the arc nearer the old edge's middle is the one on the old edge's
+  side of the vertex. This holds whenever the move is smaller than the edge.
+- Against: a move larger than half the edge could pick the other arc.
+- Adversarial check: the resulting body is checked by its volume in the tests. A wrong arc
+  folds the face, and the check's `Solid` class fails.
+
+**Procedural surfaces stay refused.**
+- For: `general::intersect` refuses them at once (`SsiError::Procedural`). A NURBS stand-in
+  would not be the face's surface.
+- Against: drafted walls (TA3) and offsets are procedural, so moving such a face waits.
+
+**Sources.**
+- The pin: `local_operation.rs` (`continued_planes`, `is_own_surface`, the pyramid-side
+  case), its lesson on unextendable B-splines.
+- Piegl and Tiller, *The NURBS Book*: knot insertion (ch. 5), behind LO1's continuation,
+  and the convex-hull property behind the pcurve domain check.
+- Patrikalakis and Maekawa, *Shape Interrogation for CAD/CAM*, surface intersection (ch. 5)
+  and its tangential cases: why a crossing curve conditions the vertex better than a
+  tangent one.
+- The boolean's own traced-section rule (`scx-boolean` `faceface.rs`), for the certificate
+  bar.
+
+### Counts and tests
+
+Work counts per test, from a serial run of the scx-local and scx-offset tests. They were
+taken with a throwaway counter, since removed. `ssi` is sections (closed form or traced),
+`trace` is traced sections (a subset of `ssi`), and `cs` is curve-surface hits.
+
+| | before | after |
+|---|---|---|
+| all tests, `ssi` | 2030 | 2068 |
+| all tests, `cs` | 1594 | 1650 |
+| all tests, `trace` | 0 | 22 |
+
+The difference is all in the new and changed tests below. Every other test gives the same
+counts, call for call, so no work is added on any existing path.
+
+| test | ssi | trace | cs |
+|---|---|---|---|
+| `a_nurbs_top_raised_is_the_taller_block` | 4 | 4 | 4 |
+| `a_bezier_top_adds_its_closed_form_volume` | 4 | 4 | 4 |
+| `a_bspline_face_replaced_by_its_parallel_copy_...` (2 cases) | 12 | 12 | 12 |
+| `a_nurbs_side_is_extended_to_meet_a_raised_top` (2 cases) | 8 | 2 | 8 |
+| `a_tangent_meet_at_a_half_cylinder_end_...` | 4 | 0 | 8 |
+| `a_blend_offset_with_its_tangent_sides_...` (was refused at 10 ssi, 8 cs) | 20 | 0 | 32 |
+
+Tests added:
+- `replace`:
+  - `a_nurbs_top_raised_is_the_taller_block`: the NURBS image of z = 12 gives V = 1200.
+  - `a_bezier_top_adds_its_closed_form_volume`: V = 100 (10 + c/9).
+  - `a_bspline_face_replaced_by_its_parallel_copy_moves_the_volume_by_its_area`: the truth
+    row's B-spline case, ΔV = 100 d for d = 2 and -1.5.
+  - `a_nurbs_side_is_extended_to_meet_a_raised_top`: V = 1300. At V = 700, the side keeps
+    its own surface.
+  - `a_tangent_meet_at_a_half_cylinder_end_has_its_closed_form_volume`: the truth row's
+    fillet end, V = 500 + 125π, vertices at (5, 0, 10) and (5, 10, 0).
+  - `a_procedural_top_is_unsupported_by_name`.
+  - All are checked `Solid` where they build.
+
+Tests removed or changed on purpose:
+- `replace::nurbs_surface_is_unsupported_by_name`: removed. It proved a NURBS top was refused
+  `NotAnalytic`. A NURBS top is now answered (the first two tests above).
+- `replace::tangent_meet_is_unsupported`: removed. It proved the half-cylinder side was
+  refused `TangentMeet`. That case is now built to its closed-form volume.
+- `move_faces::a_blend_moved_with_its_tangent_sides_waits_on_the_tangent_meet`: replaced by
+  `a_blend_offset_with_its_tangent_sides_is_the_offset_section`. It proved an offset of a
+  round and its tangent sides was refused. It now gives 20 (405 + 9π), with the rerun
+  bit-equal.
+- `replace::errors_are_the_crates_one_type_with_computed_kinds`: its `Unsupported` kind is
+  now shown by a procedural top instead of a NURBS one.
+
+### Open
+
+- Spiric and other `NoClosedForm` pairs through the tracer.
+- Extension to the work box instead of a whole width; rational NURBS that `extend` refuses.
+- NURBS-on-NURBS curve-surface hits (`SurfaceError::NurbsIntersection`), today passed over:
+  a vertex met only by two NURBS faces and a traced curve is `Undecided`.
+- Procedural faces (drafted walls, offsets): wait on a general method for them.

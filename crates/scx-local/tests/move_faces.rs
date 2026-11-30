@@ -306,20 +306,19 @@ fn a_side_far_from_the_round_moves_freely() {
 }
 
 #[test]
-fn a_blend_moved_with_its_tangent_sides_waits_on_the_tangent_meet() {
-    // Moving the round and both its sides together keeps the tangency, so none is torn; the
-    // new edges are tangent meets, which the core does not make yet (SM6b).
+fn a_blend_offset_with_its_tangent_sides_is_the_offset_section() {
+    // Offsetting the round and both its sides together keeps the tangency, so none is torn;
+    // the new edges are tangent meets (LO3n). The section becomes the 21 x 21 square less
+    // its corner square of side 6, plus the quarter disc of radius 6.
     let m = rounded();
     let [_, east, round, north, _] = m.faces.walls[0][..] else {
         panic!()
     };
-    let e = mv(&m.body, &[east, round, north], Motion::Offset(mm(1.0))).unwrap_err();
-    assert!(
-        matches!(
-            e,
-            LocalError::Unsupported(LocalCause::Replace(ReplaceUnsupported::TangentMeet { .. }))
-        ),
-        "{e:?}"
+    moved(
+        &m.body,
+        &[east, round, north],
+        Motion::Offset(mm(1.0)),
+        20.0 * (441.0 - 36.0 + 9.0 * PI),
     );
 }
 

@@ -270,7 +270,7 @@ fn replaced(
                 edge: Some(edge),
                 why: JoinWhy::NoClosedForm,
             }),
-            ReplaceUnsupported::NotAnalytic { face } => {
+            ReplaceUnsupported::Procedural { face } => {
                 unsupported(OffsetUnsupported::Kind { face })
             }
             other => OffsetError::Local(LocalError::Unsupported(LocalCause::Replace(other))),
