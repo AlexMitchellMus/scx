@@ -30,7 +30,7 @@ use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
-use scx_testkit::bodies::made::{Span, block, cylinder, extrude, sphere};
+use scx_testkit::bodies::made::{Span, block, cylinder, extrude};
 
 const fn p(x: f64, y: f64, z: f64) -> Point3 {
     Point3 { x, y, z }
@@ -860,7 +860,13 @@ fn a_deviation_below_the_resolution_is_refused() {
 
 #[test]
 fn a_face_with_no_closed_form_is_unsupported_by_name() {
-    let made = sphere(&Frame::WORLD, mm(5.0), &doc()).unwrap();
+    // A sphere was this test's example until the cone, sphere and torus got closed forms
+    // (ME6q); a NURBS patch (of a sphere's `uv` box) still has none.
+    let sphere =
+        scx_surface::Sphere::new(Frame::WORLD, mm(5.0), scx_num::frame::Sense::Forward).unwrap();
+    let uv = scx_num::extent2d::Extent2d::from_bounds(0.1, 0.55, 0.4, 0.8).unwrap();
+    let patch = scx_surface::Surface::Nurbs(std::sync::Arc::new(sphere.to_nurbs(&uv).unwrap()));
+    let made = scx_make::face(&patch, &scx_make::Bound::Box(uv), &doc()).unwrap();
     let m = mesh(&quads(&cube_quads(10.0, 0.0)));
     let r = vertex_distances(&m, &made.body, &Stop::new());
     match r {
