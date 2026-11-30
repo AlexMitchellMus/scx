@@ -557,3 +557,10 @@ commits), so only growth far past that is attributed:
 | `t_fillets::fillets_corpus_progress` | 114 | `14283...#3` 75 s, blend trace march |
 
 Not changed: no test's cases, verdicts or expectations.
+
+### Follow-up rows (11-30)
+
+| ID | Area | Task | From | Model |
+|---|---|---|---|---|
+| XT9 | mass, ssi | Rigid-motion torus/box algebra cases went 0.03 → ~200 s CPU at mr1f (20fb0cac) and still end `skip:ssi_pair`; the cause is its Local frame move, and ~70% of the time is scx-mass `enclose` on the torus (`Torus::eval` over tseries, `cos_sin_at`). The same enclosure dominates de_morgan part_2 (sphere/torus, 657 CPU s). Make the torus enclosure fast and exact (closed-form bounds), or refuse earlier where the later step refuses anyway; no answer may change for the worse | XT8 | Opus |
+| XT10 | blend | t_fillets wall time is one case, 14283-chamfer-tangent-bore-edges#3: 75 s to answer unsupported, in the trace march (plan → trace::run → march → knot_at; blend/net.rs system_series, rail.rs rail_span). Refuse it early by a named cause or bound the march | XT8 | Opus |
