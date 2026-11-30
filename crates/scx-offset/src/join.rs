@@ -1,0 +1,266 @@
+// Written for solidcorex. Apache-2.0.
+//! The offset executive (research 80 §6d, row `OF3a`): [`offset_faces`] offsets a body's
+//! faces, a distance per face, and joins them by [`Join::Extend`].
+//!
+//! **Steps.**
+//!
+//! 1. Each asked face's surface is offset by kind ([`offset_surfaces`], row `OF2`): a
+//!    collapse of a surface is that face's refusal.
+//! 2. **Edge meets.** Every edge of an asked face gets the closed-form intersection of its
+//!    two faces' new surfaces (`scx_ssi::analytic`'s built pairs), and every vertex of such an
+//!    edge the meet of its edges' curves with its faces' surfaces. Unasked neighbours keep
+//!    their surfaces and are extended to the moved faces: `scx_local::replace_faces` (78
+//!    `LO3`) does exactly this with the topology kept, so it is called, not repeated.
+//! 3. **Reach.** Where the meets cannot follow the old edges (an edge's ends meet or cross,
+//!    a pair never meets), the offset changes the topology. A convex body of planes then has
+//!    an exact answer: its offset is the intersection of its faces' moved half-spaces, and
+//!    one small linear programme decides whether that holds a solid
+//!    ([`OffsetError::Collapses`] with the overshoot when it does not). The programme is
+//!    charged to the budget, one unit per constraint read; there is no cap.
+//! 4. **Gate.** The result's plane faces' loops are read as regions (no crossing), and the
+//!    body is checked for faces passing through each other (`scx_check`, `CF3`). A crossing is
+//!    [`OffsetUnsupported::TopologyChanges`]: never a self-crossing body.
+//!
+//! **Not built** (research 80 `OF3a`'s open half): resolving crossing loops and closing gaps
+//! where the topology changes, with the cells selected in BO12's merge; tangent meets;
+//! [`Join::Round`] (`OF4`). Each is a typed [`OffsetUnsupported`], and there is no pipe.
+
+use std::collections::BTreeSet;
+
+use scx_brep::op::{Cx, Done, Report};
+use scx_brep::{Brep, EdgeShape, FaceId};
+use scx_check::{Finding, Scope, Undecided};
+use scx_curve::Curve;
+use scx_local::{LocalCause, LocalError, LocalRefusal, ReplaceRefusal, ReplaceUnsupported};
+use scx_num::frame::Sense;
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::Point3;
+use scx_planar::{Region, Segment};
+use scx_surface::Surface;
+
+use crate::error::{JoinWhy, OffsetError, OffsetUnsupported};
+use crate::faces::offset_surfaces;
+use crate::reach::{Reach, convex_reach};
+
+/// How the offsets of two faces across an edge are joined.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Join {
+    /// Each face's offset is extended until it meets its neighbour's.
+    Extend,
+    /// Slabs, edge tubes and vertex balls (research 80 §6f, row `OF4`): not built.
+    Round,
+}
+
+/// The result kind of [`offset_faces`]: nothing is skipped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Offset {}
+
+/// `body` with each face of `asks` offset by its distance away from the material (positive
+/// grows a solid there), joined by `join` (module docs).
+///
+/// The work in the report is the replacement's intersections plus the reach's units.
+///
+/// # Errors
+///
+/// - [`OffsetError::NoFaces`], [`OffsetError::OtherDocument`];
+/// - [`OffsetError::Faces`] for a face not in the body, asked twice, with solid on both
+///   sides, or whose surface collapses;
+/// - [`OffsetError::Collapses`] when the offset leaves no solid;
+/// - [`OffsetError::Unsupported`]: [`Join::Round`], a tangent or non-closed-form meet, a
+///   face of another kind, a change of topology;
+/// - [`OffsetError::Exhausted`], [`OffsetError::Stopped`];
+/// - [`OffsetError::Local`] for the replacement's other refusals and defects.
+pub fn offset_faces(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    join: Join,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Offset>, OffsetError> {
+    if body.resolution() != cx.doc.resolution() {
+        return Err(OffsetError::OtherDocument);
+    }
+    if asks.is_empty() {
+        return Err(OffsetError::NoFaces);
+    }
+    if join == Join::Round {
+        return Err(OffsetError::Unsupported(OffsetUnsupported::Join {
+            edge: None,
+            why: JoinWhy::Round,
+        }));
+    }
+    kinds(body, asks)?;
+    let mut budget = cx.budget();
+    // Analytic faces read no aim and no budget (OF2's closed forms).
+    let aim = body.resolution().xsect().mm();
+    let offsets =
+        offset_surfaces(body, asks, aim, &mut budget, cx.stop).map_err(OffsetError::Faces)?;
+    let with: Vec<(FaceId, Surface)> = offsets
+        .iter()
+        .map(|o| (o.face, o.offset.surface.clone()))
+        .collect();
+    let done = match scx_local::replace_faces(body, &with, cx) {
+        Ok(done) => done,
+        Err(e) => return Err(replaced(body, asks, e, &mut budget)),
+    };
+    gate(&done.body, cx)?;
+    Ok(Done::new(
+        done.body,
+        done.changes,
+        Report::empty(done.report.work.saturating_add(budget.used())),
+    ))
+}
+
+/// Every asked face and every neighbour across its edges is analytic.
+fn kinds(body: &Brep, asks: &[(FaceId, Length)]) -> Result<(), OffsetError> {
+    let analytic = |s: &Surface| {
+        matches!(
+            s,
+            Surface::Plane(_)
+                | Surface::Cylinder(_)
+                | Surface::Cone(_)
+                | Surface::Sphere(_)
+                | Surface::Torus(_)
+        )
+    };
+    for &(id, _) in asks {
+        // A face not in the body is the face step's refusal.
+        let Some(face) = body.face(id) else { continue };
+        let mut near: BTreeSet<FaceId> = BTreeSet::from([id]);
+        for u in face.uses() {
+            near.extend(u.edge().fins().map(|f| f.face));
+        }
+        for f in near {
+            if body.face(f).is_some_and(|n| !analytic(n.surface())) {
+                return Err(OffsetError::Unsupported(OffsetUnsupported::Kind {
+                    face: f,
+                }));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The replacement's refusal as the offset's: a change of topology is first asked of the
+/// reach.
+fn replaced(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    e: LocalError,
+    budget: &mut scx_num::budget::Budget,
+) -> OffsetError {
+    let unsupported = |u| OffsetError::Unsupported(u);
+    match e {
+        LocalError::Refused(LocalRefusal::Replace(ReplaceRefusal::GapDoesNotClose { faces })) => {
+            match convex_reach(body, asks, budget) {
+                Ok(Some(Reach::Empty { short })) => OffsetError::Collapses { short },
+                Ok(_) => unsupported(OffsetUnsupported::TopologyChanges { faces }),
+                Err(_) => OffsetError::Exhausted,
+            }
+        }
+        LocalError::Unsupported(LocalCause::Replace(u)) => match u {
+            ReplaceUnsupported::TangentMeet { edge } => unsupported(OffsetUnsupported::Join {
+                edge: Some(edge),
+                why: JoinWhy::Tangent,
+            }),
+            ReplaceUnsupported::NoClosedForm { edge } => unsupported(OffsetUnsupported::Join {
+                edge: Some(edge),
+                why: JoinWhy::NoClosedForm,
+            }),
+            ReplaceUnsupported::NotAnalytic { face } => {
+                unsupported(OffsetUnsupported::Kind { face })
+            }
+            other => OffsetError::Local(LocalError::Unsupported(LocalCause::Replace(other))),
+        },
+        LocalError::Stopped => OffsetError::Stopped,
+        other => OffsetError::Local(other),
+    }
+}
+
+/// The result's plane faces have loops that do not cross, and no two faces of the body pass
+/// through each other.
+fn gate(body: &Brep, cx: &mut Cx<'_>) -> Result<(), OffsetError> {
+    let changes =
+        |faces: Vec<FaceId>| OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { faces });
+    for face in body.faces() {
+        if !plane_loops_hold(body, face.id()) {
+            return Err(changes(vec![face.id()]));
+        }
+    }
+    let found = scx_check::check(body, cx, Scope::Full).map_err(|e| match e {
+        scx_check::CheckError::Cancelled => OffsetError::Stopped,
+        _ => OffsetError::Exhausted,
+    })?;
+    for finding in &found.list {
+        if let Finding::FacesCross { a, b, .. } = finding {
+            return Err(changes(vec![*a, *b]));
+        }
+    }
+    if found
+        .undecided
+        .iter()
+        .any(|u| matches!(u, Undecided::FacesCross { .. }))
+    {
+        return Err(OffsetError::Exhausted);
+    }
+    Ok(())
+}
+
+/// Whether the loops of face `f`, if it lies on a plane, make a region in the plane's own
+/// coordinates (lines, arcs and circles; a face with another edge is left to the full
+/// check). A region the planar read cannot decide is not taken as one.
+fn plane_loops_hold(body: &Brep, f: FaceId) -> bool {
+    let Some(face) = body.face(f) else {
+        return true;
+    };
+    let Surface::Plane(pl) = face.surface() else {
+        return true;
+    };
+    let fr = pl.frame();
+    let (o, x, y, z) = (
+        fr.origin(),
+        fr.x().as_vec(),
+        fr.y().as_vec(),
+        fr.z().as_vec(),
+    );
+    let at = |p: Point3| Point2::new((p - o).dot(x), (p - o).dot(y));
+    let mut loops: Vec<Vec<Segment>> = Vec::new();
+    for lp in face.loops() {
+        let mut segs = Vec::new();
+        for u in lp.uses() {
+            let (s, e) = (u.start().point(), u.end().point());
+            let seg = match u.edge().shape() {
+                EdgeShape::Curve {
+                    curve: Curve::Line(_),
+                    ..
+                } => Segment::line(at(s), at(e)),
+                EdgeShape::Curve {
+                    curve: Curve::Circle(c),
+                    ..
+                } => {
+                    let turn = c.frame().z().as_vec().dot(z) * c.sense().sign() * u.sense().sign();
+                    let sense = if turn > 0.0 {
+                        Sense::Forward
+                    } else {
+                        Sense::Reversed
+                    };
+                    let centre = at(c.frame().origin());
+                    if u.start().id() == u.end().id() {
+                        Segment::circle(centre, c.radius().mm(), sense)
+                    } else {
+                        Segment::arc(centre, at(s), at(e), sense)
+                    }
+                }
+                _ => return true,
+            };
+            segs.push(seg);
+        }
+        loops.push(segs);
+    }
+    if loops.is_empty() {
+        return true;
+    }
+    let outer = loops.remove(0);
+    Region::new(outer, loops, body.resolution()).is_ok()
+}

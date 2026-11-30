@@ -1,7 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! Faces moved by a rigid motion or an offset (research 78 LO4, R12): [`move_faces`] computes
-//! each face's moved surface and gives them to [`replace_faces`], which closes the body around
-//! them.
+//! each face's moved surface and gives them to [`replace_faces`](crate::replace_faces),
+//! which closes the body around them.
 //!
 //! - **[`Motion::Translate`] and [`Motion::Rotate`]** map each face's surface by the rigid map
 //!   ([`Surface::transformed`]): an exact image of a plane, cylinder, cone, sphere or torus.
@@ -23,9 +23,15 @@
 //! (research 80's entry in `scx-offset`, translate and rotate), which composes remove, move and
 //! reblend; this crate does neither.
 //!
-//! Nothing is added to `replace_faces`: the cost is the tangency proofs of the edges between a
-//! moved and an unmoved face when one of the two is curved (none for planes alone), plus the
-//! replacement's own work.
+//! **Rigid carry (LO3s).** A translation or rotation is passed on with the moved faces: an
+//! edge between two of them, and a vertex all of whose faces move, is carried by the map
+//! instead of met again. So a blend moved with its tangent sides keeps its tangent edges
+//! without a tangent meet, and every face moved is `Draft::transform`'s body to the bit with
+//! no intersection. An offset has no map and is met as before.
+//!
+//! The cost is the tangency proofs of the edges between a moved and an unmoved face when one
+//! of the two is curved (none for planes alone), plus the replacement's own work, which
+//! carry lowers.
 
 use std::collections::BTreeSet;
 
@@ -41,7 +47,7 @@ use scx_surface::{OffsetError, Surface};
 
 use crate::draft::out_side;
 use crate::error::{LocalDefect, LocalError, LocalRefusal};
-use crate::replace::{ReplaceRefusal, absent, is_analytic, replace_faces};
+use crate::replace::{Carry, ReplaceRefusal, absent, is_analytic, replace_carrying};
 
 /// The most the normals of two faces across an edge may differ, radians, for the edge to be
 /// taken as a tangent joint of a blend.
@@ -127,14 +133,14 @@ pub enum MoveUnsupported {
 /// `body` with each of `faces` moved by `by` and the body closed around them (module docs). A
 /// motion that leaves every surface as it was returns the body as it was.
 ///
-/// The work in the report is [`replace_faces`]'.
+/// The work in the report is [`replace_faces`](crate::replace_faces)'.
 ///
 /// # Errors
 ///
 /// [`LocalRefusal::OtherDocument`], [`LocalRefusal::NoFaces`], [`LocalRefusal::NoFace`],
 /// [`ReplaceRefusal::Repeated`] and [`LocalRefusal::Move`] ([`MoveRefusal`]);
 /// [`LocalCause::Move`](crate::LocalCause::Move) ([`MoveUnsupported`]); every error of
-/// [`replace_faces`]; [`LocalError::Stopped`].
+/// [`replace_faces`](crate::replace_faces); [`LocalError::Stopped`].
 pub fn move_faces(
     body: &Brep,
     faces: &[FaceId],
@@ -209,7 +215,9 @@ pub fn move_faces(
     if !torn.is_empty() {
         return Err(MoveRefusal::TouchesBlend { faces: torn }.into());
     }
-    let done = replace_faces(body, &with, cx)?;
+    // A rigid motion carries the edges and vertices between the faces it moves (LO3s).
+    let carry = map.map(|map| Carry { map, faces: moved });
+    let done = replace_carrying(body, &with, carry, cx)?;
     Ok(Done::new(
         done.body,
         done.changes,

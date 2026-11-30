@@ -6,11 +6,15 @@
 //!
 //! The truth held is what any membrane across the rim must satisfy:
 //!
-//! - one hole, one patch face on exactly the rim's edges, of the kind the side count names
-//!   (three or five and more are n-sided, four is Coons);
+//! - one hole, patched on exactly the rim's edges, of the kind the rim names (four convex
+//!   corners are Coons, one face; any other rim is n-sided, a sheet of one four-sided face
+//!   per side round a centre, MK11's design);
 //! - the patched body is one closed solid that passes `scx-check`;
 //! - its volume is at least the cut prism's (the bowl is convex, so a membrane over the rim
-//!   lies on or above it) and at most the polygon over the highest rim point.
+//!   lies on or above it) and at most the polygon over the highest rim point. A Coons patch
+//!   is not such a membrane (it adds its two ruled blends and takes away the bilinear one,
+//!   so no maximum principle holds): on the square it dips below the bowl by 4.5e-6 of the
+//!   volume, and its lower bound is taken 1e-5 slack (81 §34c).
 //!
 //! (The pin integrates its own fill's height as the check; a fill is not unique, so only these
 //! bounds are truth.)
@@ -171,11 +175,27 @@ fn check_fill(name: &str, corners: &[[f64; 2]]) {
     assert_eq!(open_edges(&open).len(), n, "{name}: the rim's edges");
     let patched = with_cx(&d, |cx| patch_holes(&open, OnItemFailure::Stop, cx))
         .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+    let again = with_cx(&d, |cx| patch_holes(&open, OnItemFailure::Stop, cx)).unwrap();
+    assert_eq!(
+        format!("{:?}", patched.done.body),
+        format!("{:?}", again.done.body),
+        "{name}: the same bytes run again"
+    );
     let s = &patched.done.body;
     assert_eq!(patched.holes.len(), 1, "{name}");
     let h = &patched.holes[0];
-    assert_eq!((h.edges.len(), h.faces.len()), (n, 1), "{name}");
-    assert_ne!(h.fill, Fill::Plane, "{name}: the rim is not flat");
+    let turns = (0..n).map(|k| {
+        let [a, b, c] = [k, k + 1, k + 2].map(|j| corners[j % n]);
+        (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0])
+    });
+    let convex = turns.clone().all(|t| t > 0.0) || turns.clone().all(|t| t < 0.0);
+    let (fill, faces) = if n == 4 && convex {
+        (Fill::Coons, 1)
+    } else {
+        (Fill::NSided, n)
+    };
+    assert_eq!((h.edges.len(), h.faces.len()), (n, faces), "{name}");
+    assert_eq!(h.fill, fill, "{name}: the rim is not flat");
     assert!(open_edges(s).is_empty(), "{name}");
     assert_eq!(s.regions().filter(|r| r.is_solid()).count(), 1, "{name}");
     let findings = with_cx(&d, |cx| scx_check::check(s, cx, Scope::Import)).unwrap();
@@ -187,23 +207,22 @@ fn check_fill(name: &str, corners: &[[f64; 2]]) {
         .fold(f64::MIN, f64::max)
         .max(15.4);
     let high = low + polygon_area(corners) * (top - 10.0);
+    let slack = if fill == Fill::Coons { 1e-5 } else { 1e-6 };
     assert!(
-        got >= low - 1e-6 * low && got <= high,
+        got >= low - slack * low && got <= high,
         "{name}: {got} not within [{low}, {high}]"
     );
 }
 
 #[test]
-#[ignore = "N: a patch side takes no exact NURBS form of an ellipse yet (PatchUnsupported::Form); the rim here is plane-cylinder ellipse arcs (81 §46)"]
-fn regular_rims_of_three_to_eight_sides_fill_with_one_face_and_close_the_cup() {
+fn regular_rims_of_three_to_eight_sides_fill_and_close_the_cup() {
     for n in 3..=8 {
         check_fill(&format!("{n} sides"), &regular(n, 0.3));
     }
 }
 
 #[test]
-#[ignore = "N: a patch side takes no exact NURBS form of an ellipse yet (PatchUnsupported::Form); the rim here is plane-cylinder ellipse arcs (81 §46)"]
-fn concave_rims_fill_with_one_face_and_close_the_cup() {
+fn concave_rims_fill_and_close_the_cup() {
     let dart = vec![[-10.0, 0.0], [15.0, -12.0], [3.0, 0.0], [15.0, 12.0]];
     let arrow = vec![
         [-12.0, 0.0],
@@ -228,22 +247,6 @@ fn concave_rims_fill_with_one_face_and_close_the_cup() {
     ];
     for (name, c) in [("dart", dart), ("arrow", arrow), ("plus", plus)] {
         check_fill(name, &c);
-    }
-}
-
-#[test]
-fn an_elliptic_rim_is_a_typed_refusal_not_a_wrong_patch() {
-    // The rim's sides are plane-cylinder sections, ellipse arcs, which have no exact NURBS
-    // form here: the patch answers `Unsupported(Form)` naming the edges, and builds nothing.
-    for n in 3..=8 {
-        let d = doc();
-        let (_, open) = cup(&regular(n, 0.3), &d);
-        let got = with_cx(&d, |cx| patch_holes(&open, OnItemFailure::Stop, cx));
-        let text = format!("{got:?}");
-        assert!(
-            got.is_err() && text.contains("Unsupported(Form("),
-            "{n} sides: {text}"
-        );
     }
 }
 

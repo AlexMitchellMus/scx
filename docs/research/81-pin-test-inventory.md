@@ -7080,6 +7080,148 @@ and `reversing_a_nonplanar_revolution_is_consistent_or_fails_unchanged` (N, §50
 - Rows left for others: coincidence (4, TP-boolean), knots and tessellation splits (2, scx-nurbs-surface/scx-tess),
   `side.rs` (7, no scx API), `plane/p2.rs` (4, SSI slice).
 - The seed of this task predated §50: the next slice brief should name the merge base's §50 rows to avoid the overlap.
+## 34c. BO-contact as built (11-30)
+
+Bug fixes for TP-kernel-c's (§46) contact and fill findings and TP-sctests-b's (§48) loft findings. Truth: closed-form
+volumes (or the bounds §46 states), check-clean bodies, the same `Debug` bytes on a second run.
+
+**1. Stacked discs with a tangent inner rim (`Defect(Trace)`).** Root cause: at the tangent point the imprint trace
+(`imprint::next`) chooses the next half-edge by its clockwise angle about the face normal. The two rims leave along one
+tangent, so the angles tie (within `TIE`), and the tie was broken by chords over 1/64 of each interval. The two arcs sweep
+the same angle over that fraction, so the chords tie too, and the order came down to rounding: the loop closed the wrong
+way. Fix: ties are decided at second order. A curve leaving along `t` with geodesic curvature `k = (c' x c'') . n / |c'|^3`
+(its signed turn about `n`) has clockwise angle `tan + (k_back - k_out) s / 2` near the vertex. So among tied candidates the
+one that turns more counter-clockwise wins. Along the way back (angle near 0 or 2 pi), the sign of `k_back - k_out` puts the
+candidate on one side. The chord is kept only where the curvatures tie as well (relative `1e-9`) or are not defined. `Half`
+carries each end's 2-jet (`jet::<2>` at both ends, once per half).
+`a_disc_standing_on_a_larger_one_tangent_inside_joins` is un-ignored: one region, `pi (100 + 144) 10` to 1e-6, the same
+bytes twice. The stepped-boss test is split. Every unturned and mirrored case, and the turned case with the hole through
+both discs, run strictly (`a_hole_tangent_to_a_stepped_boss_and_its_base_cuts_exactly`, volume to 1e-6). The turned
+partial holes (z 6..20 and z -1..4 at 30 degrees) move to a new ignored test,
+`a_hole_tangent_to_a_turned_stepped_boss_cuts_part_way_exactly`. There the tangent contact line dangles inside the other
+disc's flat face: the trace prunes it, and `build::loses` refuses `NonManifold(Face)` (BO22's dangling-contact limit).
+Unturned, the line lies on the cylinders' seam, so it is not dangling. This is a known limit, not this bug.
+
+**2. A lens touching a ball on a great circle (`Defect(Trace)`; the pin's #2750 as reference only).** Root cause: the
+traced (NURBS) intersection curves end on a grazing (double-root) contact. Such an end converges only to about
+`sqrt(zone)`, so the polyline's end direction is off by more than `TIE`, and two directions that are really one did not
+tie. Fix: a NURBS end direction carries slack `p zone / L1`, where `p` is the degree and `L1` the length of the first
+knot span toward the other end, which bounds the end tangent's error from a point error of `zone`. Ties widen by both
+slacks, and a direction with slack has no trusted curvature, so it falls back to the chord. Exact kinds have zero slack,
+so they are unchanged. `a_lens_cut_from_a_dome_leaves_the_integrated_volume` is un-ignored: one region, the same bytes
+twice, `scx_mass::volume` (rel 1e-6) within 1e-4 of the integral (8810.0897). The volume is now the mass estimate: the
+shell enclosure at 1e-4 took 33 s on this body against 0.8 s for the whole test now.
+
+**3. `patch_holes` refusing ellipse sides (`PatchUnsupported::Form`).** Root cause: `nurbs_form::exact_form` had no
+ellipse branch. Fix: an ellipse is the affine image of a circle on the same angle, and NURBS forms are affine invariant.
+So it takes the circle's quarter-turn rational quadratic arcs, with the same knots and weights `cos(half sweep)`. Each
+middle control point is `c + (E(m) - c) / w`, where `m` is the middle angle (where the end tangents meet). The circle and
+ellipse share one `arcs` loop, and the circle's middle point is computed as before (bit for bit). Un-ignoring the two
+fill tests then exposed two more faults:
+- The tests' expectation "one face" was wrong for the n-sided patch. MK11 makes a sheet of `n` four-sided faces round a
+  centre. The tests now expect Coons (one face) for four convex corners, and n-sided (`n` faces) otherwise.
+- Bug: the dart (a concave four-sided rim) took a Coons patch that folded across the rim. It came back `Ok` with an
+  unclean body (`RadialOrder` on two rim edges, volume 5% under the bowl). Root cause: Coons blends its corners
+  bilinearly, and the bilinear map of a quadrilateral is one to one only when it is convex (Farin, *Curves and Surfaces
+  for CAGD*, Coons patches). Fix: `scx-repair` gives a four-sided loop the Coons patch only when its corners turn one way
+  about their Newell normal; other four-sided loops take `n_sided`. The dart is now n-sided: check clean, 0.28% over the
+  bowl.
+
+Results: `regular_rims_of_three_to_eight_sides_fill_and_close_the_cup` and `concave_rims_fill_and_close_the_cup` are
+un-ignored. Both are renamed from `..._fill_with_one_face_...`, and both check the same bytes on a second patch.
+
+One bound is relaxed, on purpose. The tests' lower bound ("a membrane over a convex bowl lies above it") is a maximum
+principle. A Coons patch does not obey it: it adds two ruled blends and takes away the bilinear one. On the square rim the
+patch dips below the bowl by 4.5e-6 of the volume, check clean. The Coons lower bound takes 1e-5 slack. The n-sided
+fills keep 1e-6.
+
+Removed on purpose: `an_elliptic_rim_is_a_typed_refusal_not_a_wrong_patch` (scx-repair tp_kernel_fill). It proved that an
+ellipse rim was refused as `Unsupported(Form)` and built nothing. That refusal is gone. The fill tests cover the same
+rims, which now succeed.
+
+Replaced on purpose: `ruled::tests::an_ellipse_side_is_unsupported` (scx-make) became `an_ellipse_side_rules_exactly`.
+The ruled patch of an ellipse arc and a line is NURBS, and its two sides lie on `(x/3)^2 + (y/2)^2 = 1` and on the line
+to 1e-12.
+
+**4. The loft-slab tests (§48). The two causes, separated.**
+- (a) Wall overshoot, the root cause. The skin across the sections was at chord-length parameters. Every section's
+  points share its plane's height, so the skin's height is the spline interpolant of `(v_k, h_k)`. Chord length gives
+  the carved top's wide sideways steps long `v` steps for small rises, so that data is not linear and the interpolant
+  overshoots the first plane (3.7e-3).
+  - Fix: sections on parallel planes (normals within a sine of 1e-12) that rise in order are skinned at their heights
+    over the whole rise (`loft::build::heights`). The data is then linear, the interpolant reproduces it exactly, and
+    each wall's height is linear in `v` between the end planes. Other lofts keep chord length.
+  - `a_loft_through_parallel_sections_stays_between_its_end_planes` is un-ignored, with the same bytes twice. All 55
+    loft, pair, rails and tp_kernel_d tests of scx-make pass.
+- (b) The union's `Unsupported(SsiPair Plane/Nurbs Unresolved)` was (a): the slab's top plane cut the dipping wall
+  below the first section.
+  - With (a) fixed, the union reaches the next limit: `Unsupported(Nurbs)` at the skin's edge 0. The slab's top is
+    coplanar with the loft's first cap, whose edges are the sections' lines in the skin's NURBS form, and the coplanar
+    contact does not place them yet (step 5).
+  - The test stays ignored with that reason.
+
+**Decisions (proposed coordinator rulings).**
+- D1, curvature (second order) before chords for tangent ties.
+  - For: the angle ordering is exact to second order. It is one 2-jet per half end, with no tolerance beyond the tie's,
+    and it is deterministic. It decides 419 of the 498 ties in the suite measured (below), which chords had decided.
+  - Against: two curves with equal geodesic curvature still fall back to chords (third order is not built), and the jet
+    of a NURBS end with slack is not trusted.
+  - Adversarial check: osculating circles of equal radius on opposite sides (a cusp-free S) give opposite signs, and the
+    sign rule orders them. Equal radius on the same side is a true contact of order 2, and chords decide it as before.
+  - Sources: do Carmo (geodesic curvature), the pin's #2750 case (reference only), §46's cases. No other kernel's code
+    was read for this.
+- D2, NURBS end slack `p zone / L1`.
+  - For: it bounds the end tangent's error from the end point's error, by the B-spline derivative at the end
+    (`p / L1` times the first control leg; Piegl and Tiller, ch. 2). Exact kinds keep zero slack, so analytic contacts
+    are unchanged.
+  - Against: it widens ties for every traced edge end. Two truly distinct directions within the slack (about 1e-5 rad
+    on long spans) would tie and go to the chord, the old rule, so nothing regresses.
+- D3, ellipse arcs as the circle's affine image.
+  - For: exact and the standard construction (Piegl and Tiller, ch. 7, conics as rational quadratics). There is no new
+    tolerance, and the circle's path is unchanged.
+  - Against: parabolas and hyperbolas stay refused. They need their own weights and are not met in the tests.
+- D4, a convex-corner gate for Coons.
+  - For: the bilinear injectivity theorem. It costs four point evaluations per four-sided hole, and the n-sided patch
+    already handles concave rims (the arrow and the plus pass).
+  - Against: a convex rim far from planar can still fold, and a concave one near a straight corner switches patch kind
+    discontinuously. A certified fold test (the sign of the Jacobian's Bernstein coefficients) would be exact. It is
+    left Open.
+- D5, plane-height parameters for parallel lofts.
+  - For: the walls provably stay between the end planes. It is standard for parallel sections (Hoschek and Lasser
+    on skinning), and it costs less than chord length (one dot
+    per section against chords over every column).
+  - Against: it changes the shape of every parallel-section loft from the pin's chord-length skin. Square ends add a
+    normal derivative that the linear data does not match, so a square-ended loft is not covered by the proof.
+
+**Work counts** (throwaway print counters, not committed; scx-boolean `ops_cases`, `tp_kernel_contact` and the `tangent`,
+`nonmanifold` and `contact` unit tests; before = this branch's tests on the old trace):
+
+| count | before | after |
+|---|---|---|
+| tests passing | 80 of 83 | 83 of 83 |
+| `half` built (each now with 2 `jet::<2>`) | 18,798 | 18,998 |
+| `next` calls | 18,790 | 18,988 |
+| ties decided by chord (way back, among candidates) | 245, 125 | 52, 27 |
+| ties decided by curvature (way back, among candidates) | 0, 0 | 270, 149 |
+| ties widened by NURBS slack (way back, among candidates) | 0, 0 | 46, 25 |
+
+The extra halves and `next` calls are the three tests that now finish. Added work on existing paths:
+- 2 second-order jet evaluations per half (about 38k on this suite), plus one knot scan per NURBS half end.
+- `exact_form` of an ellipse: 2 point evaluations per quarter piece plus one at the start, where it used to be a
+  refusal.
+- The Coons gate: 4 point evaluations per four-sided hole.
+- `heights`: one cross and one dot product per section, in place of `grid_parameters`' chords. That is less work.
+
+The difftest `t_slice` (the scx-boolean compared group) passes 4 of 4.
+
+**Open.**
+- BO22 dangling contact lines: keep them as slits in the trace (pruned cuts measured in `tests::tangent`, `ops_cases` and
+  the turned boss). This changes BO22 behaviour broadly and needs a ruling.
+- `enclose_shell` takes 33 s on the lens result.
+- A certified Coons fold test.
+- Coplanar contact along NURBS edges (the loft-slab union).
+- Parabola and hyperbola forms.
+- Third-order ties.
 
 ## 55. TP-src-d as built (11-30)
 

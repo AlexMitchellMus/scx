@@ -480,6 +480,7 @@ fn break_through(
         budget: &mut budget,
         stop: cx.stop,
         calls: 0,
+        carry: None,
     };
     let drafted: BTreeSet<FaceId> = moves.iter().map(|(f, _)| *f).collect();
     for &(d, mv) in moves {
