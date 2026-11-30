@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
 //! `boolean_all`: closed-form volumes, operand order, work summed step by step, the budget
-//! and the refusals.
+//! and the refusals; box-disjoint tools composed into one cut (BO28).
 //!
 //! Ported (judged by outcome, against closed forms): solidcore's `union_all` tests of two
 //! disjoint boxes, two overlapping boxes, a five-box chain and a single body.
@@ -8,13 +8,14 @@
 use std::f64::consts::PI;
 
 use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, Operand};
+use scx_brep::{Brep, Document, Operand, ShellId};
 use scx_num::budget::Stop;
 use scx_num::units::{Length, Resolution};
 
 use super::cuboid;
 use super::face_face::{X, Z, cyl};
 use super::whole::{INTERSECT, SUBTRACT, UNION, checked, near, op, volume};
+use crate::nary::{Split, folded};
 use crate::{BooleanError, BooleanOp, BooleanRefusal, NoItems, boolean_all};
 
 fn all(
@@ -217,9 +218,17 @@ fn work_is_the_steps_summed_in_the_folds_order() {
     let plate = cuboid([-2.0, -2.0, 0.0], [6.0, 2.0, 1.0], doc);
     let b0 = cyl([0.0, 0.0, -1.0], Z, X, 1.0, 3.0, doc);
     let b1 = cyl([4.0, 0.0, -1.0], Z, X, 1.0, 3.0, doc);
+    // The two bores' boxes are apart (BO28): they are composed, one unit per face copied
+    // (b1's three), and cut in one step.
     let tools = op(&b0, &b1, UNION, doc).unwrap();
     let cut = op(&plate, &tools.body, SUBTRACT, doc).unwrap();
     let done = all(&plate, &[&b0, &b1], SUBTRACT, doc, &Settings::new()).unwrap();
+    assert_eq!(done.report.work, 3 + cut.report.work);
+    // Overlapping bores take the fold: their union, then the cut.
+    let b2 = cyl([1.0, 0.0, -1.0], Z, X, 1.0, 3.0, doc);
+    let tools = op(&b0, &b2, UNION, doc).unwrap();
+    let cut = op(&plate, &tools.body, SUBTRACT, doc).unwrap();
+    let done = all(&plate, &[&b0, &b2], SUBTRACT, doc, &Settings::new()).unwrap();
     assert_eq!(done.report.work, tools.report.work + cut.report.work);
 }
 
@@ -266,4 +275,218 @@ fn an_operand_of_another_document_is_refused_by_its_place_in_the_call() {
             operand: Operand::from_raw(2)
         })
     );
+}
+
+// BO28: box-disjoint tools composed into one cut.
+
+/// A plate `4n` square and 1 thick, and an `n` x `n` grid of through bores of radius 1 at
+/// the centres of its 4 x 4 cells, in rows.
+fn grid(n: u32, doc: Document) -> (Brep, Vec<Brep>) {
+    let side = 4.0 * f64::from(n);
+    let plate = cuboid([0.0; 3], [side, side, 1.0], doc);
+    let bores = (0..n * n)
+        .map(|k| {
+            let (i, j) = (f64::from(k % n), f64::from(k / n));
+            cyl([4.0 * i + 2.0, 4.0 * j + 2.0, -1.0], Z, X, 1.0, 3.0, doc)
+        })
+        .collect();
+    (plate, bores)
+}
+
+/// The fold (BO11) of `first` and `rest`, whatever the boxes.
+fn by_fold(first: &Brep, rest: &[&Brep], which: BooleanOp, doc: Document) -> Done<NoItems> {
+    let settings = Settings::new();
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    folded(first, rest, which, settings.budget, &mut cx).unwrap()
+}
+
+/// Two bodies equal to the bit: every vertex's point, every edge's ends, shape and fins,
+/// every face's surface, sides and loops, by id, and the volume. A side's shell is named by
+/// its region's solidity and its least face, not its id (a union numbers shells its own way).
+fn assert_same_bits(a: &Brep, b: &Brep) {
+    let vs = |x: &Brep| -> Vec<_> {
+        x.vertices()
+            .map(|v| {
+                let p = v.point();
+                (v.id(), [p.x.to_bits(), p.y.to_bits(), p.z.to_bits()])
+            })
+            .collect()
+    };
+    assert_eq!(vs(a), vs(b));
+    let es = |x: &Brep| -> Vec<_> {
+        x.edges()
+            .map(|e| {
+                let fins: Vec<_> = e.fins().collect();
+                (e.id(), e.ends(), format!("{:?}", e.geometry().shape), fins)
+            })
+            .collect()
+    };
+    assert_eq!(es(a), es(b));
+    let fs = |x: &Brep| -> Vec<_> {
+        let side = |s: ShellId| {
+            let sh = x.shells().find(|t| t.id() == s).unwrap();
+            (
+                sh.region().is_solid(),
+                sh.faces().map(|(f, _)| f.id()).min(),
+            )
+        };
+        x.faces()
+            .map(|f| {
+                let r = f.record();
+                (
+                    f.id(),
+                    format!("{:?}", r.surface),
+                    r.sides.map(side),
+                    r.loops.clone(),
+                )
+            })
+            .collect()
+    };
+    let (fa, fb) = (fs(a), fs(b));
+    assert_eq!(fa.len(), fb.len());
+    for (p, q) in fa.iter().zip(&fb) {
+        assert_eq!(p, q);
+    }
+    assert_eq!(a.regions().count(), b.regions().count());
+    assert_eq!(a.shells().count(), b.shells().count());
+    assert_eq!(volume(a).to_bits(), volume(b).to_bits());
+}
+
+#[test]
+fn hole_grids_have_their_closed_form_volumes() {
+    let doc = Document::default();
+    for n in [2u32, 10, 32] {
+        let (plate, bores) = grid(n, doc);
+        let r = refs(&bores);
+        let done = if n <= 10 {
+            all_checked(&plate, &r, SUBTRACT, doc)
+        } else {
+            all(&plate, &r, SUBTRACT, doc, &Settings::new()).unwrap()
+        };
+        let (side, k) = (4.0 * f64::from(n), f64::from(n * n));
+        near(volume(&done.body), side * side - k * PI, 1e-9);
+        // The plate's six faces and each bore's wall.
+        assert_eq!(done.body.faces().count(), 6 + (n * n) as usize, "{n}");
+    }
+}
+
+#[test]
+fn composed_cuts_are_the_folds_to_the_bit() {
+    // The fold's union of box-disjoint tools copies them in, in order (its shells are
+    // numbered otherwise): given in the order of their boxes, the cut of `first` by it is
+    // the cut by the composed body, to the bit.
+    let doc = Document::default();
+    for n in [2u32, 5] {
+        let (plate, bores) = grid(n, doc);
+        let r = refs(&bores);
+        let split = Split::of(&r).unwrap();
+        assert!(split.overlapping.is_empty());
+        let fold = by_fold(&plate, &split.apart, SUBTRACT, doc);
+        let new = all(&plate, &r, SUBTRACT, doc, &Settings::new()).unwrap();
+        assert_same_bits(&new.body, &fold.body);
+        assert_eq!(new.changes, fold.changes);
+    }
+    // A union of disjoint cylinders.
+    let v: Vec<Brep> = (0..3)
+        .map(|i| cyl([4.0 * f64::from(i), 0.0, 0.0], Z, X, 1.0, 2.0, doc))
+        .collect();
+    let r = refs(&v);
+    let new = all(r[0], &r[1..], UNION, doc, &Settings::new()).unwrap();
+    assert_same_bits(&new.body, &by_fold(r[0], &r[1..], UNION, doc).body);
+}
+
+#[test]
+fn any_order_of_the_tools_gives_the_same_body() {
+    let doc = Document::default();
+    let (plate, bores) = grid(3, doc);
+    let base = all(&plate, &refs(&bores), SUBTRACT, doc, &Settings::new()).unwrap();
+    let mut r = refs(&bores);
+    for turn in 0..r.len() {
+        r.rotate_left(1);
+        if turn % 2 == 0 {
+            r.reverse();
+        }
+        let done = all(&plate, &r, SUBTRACT, doc, &Settings::new()).unwrap();
+        assert_same_bits(&done.body, &base.body);
+        assert_eq!(done.changes, base.changes);
+        assert_eq!(done.report.work, base.report.work);
+    }
+}
+
+#[test]
+fn separated_and_overlapping_tools_mix() {
+    // Four bores apart, and two overlapping by half a radius each way: the two are unioned
+    // by the fold, then composed with the four. Their union's section is two unit discs
+    // less the lens between centres 1 apart.
+    let doc = Document::default();
+    let plate = cuboid([0.0; 3], [16.0, 8.0, 1.0], doc);
+    let mut v: Vec<Brep> = (0..4)
+        .map(|i| cyl([2.0 + 4.0 * f64::from(i), 2.0, -1.0], Z, X, 1.0, 3.0, doc))
+        .collect();
+    v.push(cyl([5.5, 6.0, -1.0], Z, X, 1.0, 3.0, doc));
+    v.push(cyl([6.5, 6.0, -1.0], Z, X, 1.0, 3.0, doc));
+    let r = refs(&v);
+    let split = Split::of(&r).unwrap();
+    assert_eq!((split.apart.len(), split.overlapping.len()), (4, 2));
+    let lens = 2.0 * core::f64::consts::FRAC_PI_3 - 0.5 * 3.0f64.sqrt();
+    let want = 128.0 - 4.0 * PI - (2.0 * PI - lens);
+    let done = all_checked(&plate, &r, SUBTRACT, doc);
+    near(volume(&done.body), want, 1e-9);
+    // The fold of the same tools agrees with the closed form too.
+    near(volume(&by_fold(&plate, &r, SUBTRACT, doc).body), want, 1e-9);
+    // Bosses: the same tools standing on the plate, from half its depth to 2.
+    let bosses: Vec<Brep> = v
+        .iter()
+        .map(|b| {
+            let x = b.bounding_box().unwrap();
+            let c = [
+                (x.min().x + x.max().x) / 2.0,
+                (x.min().y + x.max().y) / 2.0,
+                0.5,
+            ];
+            cyl(c, Z, X, 1.0, 1.5, doc)
+        })
+        .collect();
+    let r = refs(&bosses);
+    let done = all_checked(&plate, &r, UNION, doc);
+    near(
+        volume(&done.body),
+        128.0 + 4.0 * PI + (2.0 * PI - lens),
+        1e-9,
+    );
+}
+
+#[test]
+fn a_tool_touching_anothers_box_but_not_its_solid_takes_the_fold() {
+    // Bores at (2, 2) and (4, 4): their boxes share the line x = y = 3 (grown, they
+    // overlap), their solids are 2 sqrt 2 - 2 apart. Both go to the fold, the third is
+    // composed.
+    let doc = Document::default();
+    let plate = cuboid([0.0; 3], [12.0, 8.0, 1.0], doc);
+    let v = [
+        cyl([2.0, 2.0, -1.0], Z, X, 1.0, 3.0, doc),
+        cyl([4.0, 4.0, -1.0], Z, X, 1.0, 3.0, doc),
+        cyl([9.0, 4.0, -1.0], Z, X, 1.0, 3.0, doc),
+    ];
+    let r: Vec<&Brep> = v.iter().collect();
+    let split = Split::of(&r).unwrap();
+    assert_eq!((split.apart.len(), split.overlapping.len()), (1, 2));
+    let done = all_checked(&plate, &r, SUBTRACT, doc);
+    near(volume(&done.body), 96.0 - 3.0 * PI, 1e-9);
+    assert_eq!(done.body.faces().count(), 9);
+}
+
+#[test]
+fn tools_whose_boxes_all_meet_take_the_fold_unchanged() {
+    let doc = Document::default();
+    let v = chain(4, 0.4, doc);
+    let r = refs(&v);
+    assert!(Split::of(&r[1..]).is_none());
+    let plate = cuboid([-1.0, -1.0, 0.25], [4.0, 2.0, 0.75], doc);
+    let new = all(&plate, &r, SUBTRACT, doc, &Settings::new()).unwrap();
+    let fold = by_fold(&plate, &r, SUBTRACT, doc);
+    assert_same_bits(&new.body, &fold.body);
+    assert_eq!(new.report.work, fold.report.work);
 }

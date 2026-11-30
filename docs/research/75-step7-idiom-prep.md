@@ -9247,3 +9247,106 @@ tests and the `tp_kernel_trim` tests pass with the same work.
 - Two chains flattened onto one stretch of a face seen edge-on are refused as `Overlap`.
 - Ellipse images (a tilted circle dropped onto a plane) are `Unsupported(Cut(Curve))` from BO13b.
 - An `Unbounded` line could take the face's reach as its interval, as `Cut::whole` does for an imprint.
+
+### 13.93 BO28 box-disjoint tools as built (11-30)
+
+The BO28 row of §7 (the many-tools task, filed 11-30 as BO26, which §13.52's corner-ball BO26 already used). `boolean_all` with
+`Subtract` or `Union` and two or more tools now sets aside the tools whose boxes miss every other tool's
+box, joins them into one multi-lump body with no Boolean between them, and applies that body to `first`
+in one two-operand pass: one face-pair search, each tool's faces imprinted only on the body faces its box
+meets, one classification flood and one build. The tools whose boxes meet another's still go through the
+BO11 fold (their union, made first and joined last). `Intersect` and fewer than two tools are unchanged.
+
+**What was built** (`scx-boolean/src/nary.rs`, `imprint.rs`).
+- `Split::of(tools)`: an x-sweep over the tools' boxes (already grown by accuracy and resolution), sorted
+  by their corner (min x, y, z then max x, y, z, by `total_cmp`). Two boxes meet unless
+  `are_disjoint(.., 0.0)`, so touching boxes meet. A tool with no box meets every other tool. `None` when
+  no tool is apart, and the call takes the fold exactly as before.
+- `composed`: the apart tools in corner order, then the overlapping tools' fold union last; `compose`
+  copies each part's regions, vertices, edges (with their radial fin order), shells and faces into the
+  first part's draft by id maps and finishes it once. The copy charges one work unit per face copied
+  against the budget, before the copy.
+- `folded`: the old fold body, unchanged.
+- `imprint::trace`: a clockwise cycle (a hole) is placed in the smallest counter-clockwise cycle around a
+  point beside it; that test was every hole against every piece's crossings, so a face receiving k holes
+  cost k^2 polygon tests (415 + 461 ms on the plate's two faces at k = 2304). Each piece's uv span is now
+  taken once and a point outside it (below, above or right of every point, with a 1e-9 relative margin
+  for the crossing's rounding, each period shift tried) skips the crossings. The span rules a point out
+  only where the crossings do, so the pieces and every result are unchanged.
+
+**Decisions.**
+- *Order by box corner, not input order.* For: the composed body, and so the result, is the same for any
+  order of the tools (tested under rotations and reversals). Against: the result is bit-equal to the fold
+  only when the fold is given the same order; the fold itself is order-dependent in ids, so no order of
+  input could match both. Adversarial: two tools with equal corners keep their input order (stable sort);
+  equal corners mean coincident boxes, which meet, so they are never both apart.
+- *Union and Subtract only.* For: both are "first op (union of tools)", which is what the composition
+  builds. Against: Intersect of disjoint tools is empty, a shortcut not taken here (the fold already
+  ends quickly on an empty body). Open.
+- *The overlapping tools' union joined last, as one part.* For: one cut instead of two passes; their
+  union's box may meet apart tools' boxes, which is harmless since the solids are disjoint. Against: that
+  union can meet an apart tool's box after all (a tool apart from each overlapping tool's box can still lie
+  inside the union's hull box); the joined body is still valid (the lumps are disjoint solids), only the
+  face-pair search sees more candidates.
+- *Charge per copied face.* For: the composition is visible in `report.work` and stops on the budget like
+  every other stage. Against: it changes the work number of `boolean_all` on box-disjoint tools (the
+  changed test below).
+- *x-sweep rather than a box tree.* For: about 30 lines, deterministic, no allocation per query. Against:
+  on a square grid it tests about N^1.5 pairs (each x-slab holds a column); at 2304 tools that is about
+  0.1 M box tests, under 1 ms. A tree is the follow-up if a pattern makes the sweep show.
+- *Span rejection in `trace` rather than an index.* For: a couple of compares per test, same answer by
+  construction, no ordering change. Against: still k^2 compares (5 M at k = 2304, a few ms); an index
+  over the spans would make it k log k. Open, not needed at these sizes.
+
+**Sources.** Manifold's batch boolean (Apache-2.0; as summarised in 66 §11.2: operands whose boxes do not
+overlap are concatenated, not intersected). The pin was not used for this step: the BO11 fold it
+informed is kept for overlapping tools. Even-odd point-in-polygon with a bounding-box
+precheck is the standard textbook form (O'Rourke, *Computational Geometry in C*).
+
+**Work and time** (plate `[0,4n]^2 x [0,1]` minus n^2 bores r = 1; `report.work`; optimized profile on a
+loaded 24-core machine, best of three, throwaway timers not committed):
+
+| n | holes | work before | work after | ms before | ms after |
+|---|---|---|---|---|---|
+| 2 | 4 | 146 | 143 | 1.5 | 1.4 |
+| 8 | 64 | 2570 | 2183 | 16.2 | 15.5 |
+| 16 | 256 | 11018 | 8711 | 75.3 | 48.4 |
+| 32 | 1024 | 47114 | 34823 | 390.7 | 201.5 |
+| 48 | 2304 | 109066 | 78343 | 1100.5 | 494.3 |
+
+Work after is 34 units per hole from n = 16 on (linear in n^2; before it was the fold's n^2 log n^2 tool
+union plus about 31 per hole for the cut). Time after grows 4.2x from n = 16 to 32 and 2.45x from 32 to 48
+for 4x and 2.25x the holes: about (n^2)^1.04. Before the `trace` change the composed cut alone spent
+339 ms of imprint at n = 48 against 9.6 ms at n = 16 (35x for 9x holes). The remaining superlinear part is
+build (about 70 ms at n = 48).
+
+Added to existing paths: two-operand booleans gain one span per counter-clockwise cycle on a face cut by
+`trace` (one pass over points `shoelace` already walks); no work units. `boolean_all` with tools whose
+boxes all meet pays the x-sweep only (tested bit- and work-equal to the fold).
+
+**Tests** (`scx-boolean/src/tests/nary.rs`, `tests/imprint.rs`).
+- Changed: `work_is_the_steps_summed_in_the_folds_order`. Its two bores were box-disjoint, so they are
+  now composed: the work is 3 (b1's faces copied) plus the cut, not the fold's union plus the cut. An
+  overlapping pair was added that keeps the old assertion. Changed on purpose.
+- New: `hole_grids_have_their_closed_form_volumes` (n = 2, 10, 32; `(4n)^2 - n^2 pi` at 1e-9 relative,
+  6 + n^2 faces); `composed_cuts_are_the_folds_to_the_bit` (grids n = 2 and 5, and a union of three
+  disjoint cylinders, against the fold in the same order: points, edges, fins, faces, sides, volume and
+  changes, with shells named by their least face); `any_order_of_the_tools_gives_the_same_body`;
+  `separated_and_overlapping_tools_mix` (4 apart and 2 overlapping bores, holes and bosses, volume with
+  the lens closed form); `a_tool_touching_anothers_box_but_not_its_solid_takes_the_fold`;
+  `tools_whose_boxes_all_meet_take_the_fold_unchanged`; `a_span_rules_out_only_what_the_crossings_do`.
+- Removed: none.
+
+**Checks.**
+- `cargo fmt --all -- --check`: clean.
+- `cargo clippy -p scx-boolean --all-targets -- -D warnings`: clean.
+- `cargo nextest run -p scx-boolean -E 'test(/^tests::(nary|imprint)::/)'`: 31 passed.
+- `cargo xtask lint`: passed.
+- `cargo test -p scx-difftest --test diff t_slice` (t_slice, t_slice7): `test result: ok. 4 passed`; `t_local`: `test result: ok. 2 passed`.
+
+**Open.**
+- Intersect of box-disjoint tools (empty) is not short-cut.
+- `trace`'s hole placement is still k^2 span compares; an index over spans if a face ever takes tens of
+  thousands of holes.
+- Build is the next superlinear stage on hole grids (about 70 ms at n = 48).
+- Lineage over the composed tools is the fold's (BO11); BO12 `merge` callers do not compose.

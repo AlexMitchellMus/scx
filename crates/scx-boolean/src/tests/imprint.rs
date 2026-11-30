@@ -19,7 +19,7 @@ use super::{cuboid, run, unit};
 use crate::BooleanError;
 use crate::faceface::face_face;
 use crate::geom::{Operands, Side};
-use crate::imprint::{Imprint, imprint};
+use crate::imprint::{Imprint, contains, imprint, may_contain, span};
 
 fn imp(a: &Brep, b: &Brep) -> Result<(Imprint, u64), BooleanError> {
     let doc = Document::default();
@@ -376,4 +376,52 @@ fn swapped_operands_cut_the_same_faces() {
             );
         }
     }
+}
+
+/// A ring's span rules a point out only where the crossings do (BO28): over a square, a
+/// circle's polygon and a ring across a period, at points inside, outside and on the
+/// span's edges, unshifted and with periods.
+#[test]
+fn a_span_rules_out_only_what_the_crossings_do() {
+    use scx_num::vector2d::Point2;
+    let square = vec![
+        Point2::new(0.0, 0.0),
+        Point2::new(2.0, 0.0),
+        Point2::new(2.0, 2.0),
+        Point2::new(0.0, 2.0),
+    ];
+    let circle: Vec<Point2> = (0..64)
+        .map(|k| {
+            let t = core::f64::consts::TAU * f64::from(k) / 64.0;
+            Point2::new(5.0 + scx_num::fmath::cos(t), 3.0 + scx_num::fmath::sin(t))
+        })
+        .collect();
+    let across = vec![
+        Point2::new(5.5, -1.0),
+        Point2::new(6.5, -1.0),
+        Point2::new(6.5, 1.0),
+        Point2::new(5.5, 1.0),
+    ];
+    let mut ruled_out = 0;
+    for ring in [&square, &circle, &across] {
+        let b = span(ring);
+        for periods in [
+            [None, None],
+            [Some(6.0), None],
+            [None, Some(4.0)],
+            [Some(6.0), Some(4.0)],
+        ] {
+            for i in -40..=100 {
+                for j in -40..=60 {
+                    let q = Point2::new(f64::from(i) * 0.1, f64::from(j) * 0.1);
+                    let inside = contains(ring, q, periods);
+                    if !may_contain(b, q, periods) {
+                        assert!(!inside, "{q:?} {periods:?}");
+                        ruled_out += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert!(ruled_out > 10_000, "{ruled_out}");
 }
