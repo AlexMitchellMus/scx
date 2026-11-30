@@ -806,6 +806,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "scx-frames"
+version = "0.1.0"
+dependencies = [
+ "scx-boolean",
+ "scx-brep",
+ "scx-check",
+ "scx-make",
+ "scx-mass",
+ "scx-num",
+ "scx-planar",
+ "scx-surface",
+]
+
+[[package]]
 name = "scx-hlr"
 version = "0.1.0"
 dependencies = [
