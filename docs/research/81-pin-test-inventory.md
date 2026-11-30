@@ -7080,3 +7080,101 @@ and `reversing_a_nonplanar_revolution_is_consistent_or_fails_unchanged` (N, §50
 - Rows left for others: coincidence (4, TP-boolean), knots and tessellation splits (2, scx-nurbs-surface/scx-tess),
   `side.rs` (7, no scx API), `plane/p2.rs` (4, SSI slice).
 - The seed of this task predated §50: the next slice brief should name the merge base's §50 rows to avoid the overlap.
+
+## 54. TP-src-c as built (11-30)
+
+Third `sc-src` slice, on the pin's `topology/*` files. Branch `tp-src-c`, seeded from main `cf75344c`. Every row
+touched cites `TP-src-c 11-30 (81 §54):` or the new test's path.
+
+### 54.1 Slice
+
+The 241 G rows of `solidcore/crates/solidcore/src/topology` (the root `topology.rs` and its children) that had no 11-30 TP
+citation, taken whole by file. All were taken: the three other candidates in the brief did not apply (no coincidence
+rows, no NURBS curve rows in this directory). Rows that belong to others and were not touched: the seven `solidcore-step/src/topology_tests.rs`
+rows (the STEP slice's, a different crate).
+
+| Class | Rows | Where |
+|---|---:|---|
+| P | 12 | `scx-local/tests/src_c_local.rs` (9 rows on 6 tests, one ignored), `scx-bodyq/tests/src_c_curve_on.rs` (3 rows on 3 tests) |
+| C-truth | 6 | read both bodies: `scx-local/tests/replace.rs::box_top_to_a_parallel_plane`, `scx-local/tests/move_faces.rs` (2), `replace.rs::seam_on_a_plane_opens`, `scx-mass/tests/enclosure.rs::the_curved_kinds_hold_their_closed_forms`, `scx-stitch/tests/stitch.rs::no_sheets_give_an_empty_body_and_one_gives_itself` |
+| D | 151 | pointer lists, owners, caches, tracker and stamps, status codes, FFI null inputs, the call-order constructor, tolerance settle rounds, uv trim repair, Boolean passes, seam machinery |
+| N | 57 | the pin's part-file formats (35 rows), no scx function for the side of a point against a curve (5), planar section (4), the modelling-layer sheet plumbing (4), NURBS and offset seams (3), rounded plane predicates (4), imported trim periods and analytic iso curves (2) |
+| G | 15 | below |
+
+G went 241 to 15 (6.2% left). Of the 241, 18 were behaviour gaps or covered (P 12, C-truth 6); 208 were not gaps (86%),
+the rate §50 saw for the same kind of file: the `topology` directory is the pin's pointer-and-status layer.
+
+### 54.2 Where rows went, with citations
+
+- D 151: `01 §2.1, §2.2` (use pointers, region and shell list heads: shell 5, topology_traverser 3, face 22, edge 11, edgeuse p1 11,
+  brep_constructor 3); `01 §3, §11.1` and `§5` (owners, caches, memos, status; `stamped`, `topology` tracker 14, `vertexuse`, `integrity`);
+  `research 75 §2.1` (the Boolean passes of `proto_topology`, 7 rows, the sibling rows' citation); `78 R11` (the operation's own soundness
+  gate, 5 `local_operation` rows: scx operations do not run the result contract); `Surface::invert` (63 §4.2, 73 §2.2: the pin's solution plumbing);
+  uv trims derived by `pcurve_of` and proved at finish (trimming_tools 5, edgeuse p1 gaps, face p2 end moves 7); recorded accuracies proved once at finish in place of raise,
+  lower and settle rounds (edgeuse p3, 14 rows, low confidence: sorted from names); the template certificate of `primitive_outward` replaced by `scx-mass`'s enclosure (4).
+- N 57: the part-file reader and writer (`brep_data`, `brep_data_write`, `database_io`, `part_file`: 35 rows; scx's file IO is STEP and `scx-record`).
+  `find_side_of_curve` and the curve cut of a face (`p1`, `p10`, 5 rows) have no scx function: an API row first. `planar_section` (4) has no scx operation.
+  `sheet.rs` (4) is the pin's own modelling-layer plumbing ("not upstream" in its header).
+- P and C-truth: below.
+
+### 54.3 Ports (9 tests in 2 files; 0.05 s together optimized)
+
+Each truth is a closed form or an invariant; no pin number is an expectation.
+- `crates/scx-local/tests/src_c_local.rs` (5 run, 1 `#[ignore]`d):
+  - a cube's top given the plane `z = 25 - 0.1 x - 0.2 y`: the four kept corners unmoved bit for bit, the four new corners on the side
+    edges at the plane's height to 1e-12, 6/12/8 faces, edges and vertices, volume 8800 (`400 (25 - 1 - 2)`), a solid;
+  - the top moved to 80 and to 1000 (further than the cube's size): a box of base 400, volume `400 h`;
+  - a cylinder's top raised by 0.5: the same topology counts and volume `pi r^2 (h + 0.5)`;
+  - the analytic kinds (cylinder wall, frustum wall, sphere, torus) given their own surface: same counts, closed-form volume, a solid;
+  - a cylinder wall one ulp wider: the volume is `pi r^2 h` for the radius given and within 1e-12 relative of the input's, a solid.
+  - `#[ignore]`d: a torus given the coaxial torus 1.5 wide. See 54.4.
+- `crates/scx-bodyq/tests/src_c_curve_on.rs` (3): on a 10 by 20 by 30 box, a segment across the top lies on that face only and one
+  across the `x = 0` side on that side only; a segment inside, above, tilted off the top, or running past its edge lies on none
+  (`OffSurface` with a lower bound of the gap, `OutsideTrim` for the stretch past the edge); a negative or non-finite tolerance is refused.
+
+### 54.4 Bugs and gaps found
+
+- **Gap (not a defect):** `replace_faces` refuses a face that meets itself across both seams: a whole torus given a wider coaxial torus is
+  `Unsupported(Replace(Seam))`. The pin grows it to `2 pi^2 R r^2` with the same topology (its test says the old code refused it by
+  asking the torus class for a reach). The test is written and `#[ignore]`d with the reason; it needs a replace stage for a face with no
+  neighbour (no reach to bound). Not fixed here: more than a one-function change.
+- **Deviation noted, not a bug:** `curve_lies_on_face` answers a zero tolerance as an exact question (the pin refuses 0); the port tests
+  negative and non-finite only.
+
+### 54.5 Library changes and work counts
+
+None. Tests only: no work added on any path.
+
+### 54.6 Decisions (JUDGED, for review)
+
+1. **File-IO rows are N, not D.** For: scx has a different format set (STEP, record) and no part-file reader is planned. Against: a gap
+   in scx's own record format would not show here. The rows are the pin's own stream rules (libstdc++ extraction, byte swaps).
+2. **Face assertion rows are D to scx-check; `loops_crossing_in_uv_fail` stays G.** For: `scx-check` has typed findings for coincident vertices
+   and edges-off-face; the loop-crossing case has no test I could find. Against: the coincident-pair rows were read at one body each, not matched test for test.
+3. **The edgeuse p3 settle-round rows (14) are D from names.** For: accuracies are recorded and proved at finish, and a rigid move scales them
+   (`transform.rs::bounds_scale_with_the_map`). Against: the pin's tests protect cases (a sphere's edges lowered to their bound, a joined trim raise that
+   would reach) that scx's finish proof may or may not handle; none is tested. Low confidence.
+4. **The ray along a cavity floor is D, not G** (changed after a re-read): scx's ray directions are in general position so none runs along a face.
+5. **The own-surface tests are one scx test for four pin rows.** For: same property (a surface given its own changes nothing), four kinds in one loop. Against: a failure names the kind only by the message.
+6. **Seam-refusal rows with NURBS and offset surfaces are N**: `replace_faces` is analytic-only (`nurbs_surface_is_unsupported_by_name`).
+
+### 54.7 Spot-check (15 decisions re-read)
+
+Re-read the pin bodies of: `ray_along_a_cavity_floor_classifies_its_overlap` (D held in kind, cite changed: a behaviour, now `rays.rs`),
+`face_edges_deduplicates_within_each_loop...` (D held: pointer lists), `cube_counts_and_closure` (D held), `issue_2009_side_in_surface_without_sample_points_is_true`
+(D held: an empty curve is unrepresentable), `dist_and_dev_on_a_plane`, `step_off_equations`, `gaps_of_loop_edge_uses`, `start_point_uv_loop_gap_uses_trim_curves`,
+`seam_curves` (D held; the last is a predicate on trims, low), `a_point_beyond_the_end_of_a_curve_has_no_side` and `the_side_of_a_closed_curve_does_not_depend_on_its_seam`
+(N held: no scx function), `box_edges_are_on_their_face_edge_form` (D held), `coincident_vertices_and_edges_fail` and `loops_crossing_in_uv_fail` (first D, second G),
+`parallel_plane_origin_uses_determinants_...` (N held: the pin's own helper), `stitch_of_an_empty_brep_stitches_nothing` (C-truth held). One changed (the ray row), 14 held.
+
+### 54.8 Sources
+
+Closed forms from the geometry (a tilted plane's height over a square, volumes of prisms, cylinders and tori, Pappus for the torus) and the pin's tests as
+the record of cases. No other kernel's code was read.
+
+### 54.9 Open
+
+- 15 G rows: `local_operation` 10 (the pyramid side rows 3, a coplanar neighbour raised, a cylinder given a swapped cylinder, a torus given a cylinder, a cylinder given a coaxial one of another radius, a narrower round at its
+  loop gap, a side moved off its round and its step wall, bit-for-bit kept bottom edges after a raised top); `brep/p1` 2 (`brep_intersect_mut_*`); `face/p2` 2 (`points_in_*`); `face/assert_tests` 1 (`loops_crossing_in_uv_fail`).
+- The ignored torus test (54.4).
+- The 14 `edgeuse/p3` D rows and the 7 `edgeuse/p1` and 7 `face/p2` trim rows were sorted from names; confidence low.
