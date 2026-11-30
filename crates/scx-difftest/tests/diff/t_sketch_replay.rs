@@ -42,7 +42,8 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::units::Resolution;
 use scx_sketch::rank::analyze;
 use scx_sketch::{
-    Constraint, ConstraintId, Objective, PointVar, Prepare, SolveError, System, solve_for,
+    CircleVar, Constraint, ConstraintId, Contact, Objective, PointVar, Prepare, Side, SolveError,
+    System, solve_for,
 };
 
 const COUNT: &str = include_str!("sketch_replay_count.txt");
@@ -73,6 +74,17 @@ enum C {
     DX(usize, usize, f64),
     DY(usize, usize, f64),
     Len(usize, f64),
+    /// A point on a circle (or an arc's circle), by circle index.
+    OnCirc(usize, usize),
+    Rad(usize, f64),
+    EqR(usize, usize),
+    EqLen(usize, usize),
+    /// A line and a circle tangent.
+    TanLineCirc(usize, usize),
+    /// Two circles tangent.
+    TanCircles(usize, usize),
+    /// Two circles with one centre.
+    Conc(usize, usize),
 }
 
 impl C {
@@ -82,16 +94,20 @@ impl C {
             Self::DX(p, q, _) => Self::DX(p, q, v),
             Self::DY(p, q, _) => Self::DY(p, q, v),
             Self::Len(l, _) => Self::Len(l, v),
+            Self::Rad(k, _) => Self::Rad(k, v),
             c => c,
         }
     }
 }
 
-/// Points (index 0 is the sketch origin, fixed), lines over points, constraints in order.
+/// Points (index 0 is the sketch origin, fixed), lines over points, circles (a centre point
+/// and a start radius; the radii's values follow the points' in the value vector),
+/// constraints in order. An arc is a circle and its two ends held on it (`OnCirc`).
 #[derive(Clone)]
 struct Scene {
     pts: Vec<(f64, f64)>,
     lines: Vec<(usize, usize)>,
+    circles: Vec<(usize, f64)>,
     cons: Vec<C>,
 }
 
@@ -100,8 +116,22 @@ impl Scene {
         Self {
             pts: vec![(0.0, 0.0)],
             lines: Vec::new(),
+            circles: Vec::new(),
             cons: Vec::new(),
         }
+    }
+    fn circle(&mut self, centre: usize, r: f64) -> usize {
+        self.circles.push((centre, r));
+        self.circles.len() - 1
+    }
+    /// An arc: a circle about `c` through `a` (its radius at the start), with `a` and `b` on
+    /// it. Returns the circle.
+    fn arc(&mut self, c: usize, a: usize, b: usize) -> usize {
+        let (pc, pa) = (self.pts[c], self.pts[a]);
+        let k = self.circle(c, (pa.0 - pc.0).hypot(pa.1 - pc.1));
+        self.add(C::OnCirc(a, k));
+        self.add(C::OnCirc(b, k));
+        k
     }
     fn pt(&mut self, x: f64, y: f64) -> usize {
         self.pts.push((x, y));
@@ -153,6 +183,8 @@ struct Want {
     keep: Vec<(usize, usize, usize)>,
     /// Triples whose orientation is the reverse of what it was before the step.
     flip: Vec<(usize, usize, usize)>,
+    /// A tighter "every constraint is met" bound than `MET`, where the test states one.
+    met: Option<f64>,
 }
 
 fn want_ok(dof: usize) -> Want {
@@ -236,6 +268,7 @@ fn residuals(s: &Scene, c: C, v: &[f64]) -> Vec<f64> {
         let (a, b) = s.lines[l];
         (p(a), p(b))
     };
+    let circ = |k: usize| (p(s.circles[k].0), v[2 * s.pts.len() + k]);
     match c {
         C::Coin(a, b) => vec![p(b).0 - p(a).0, p(b).1 - p(a).1],
         C::OnLine(q, l) => {
@@ -282,6 +315,30 @@ fn residuals(s: &Scene, c: C, v: &[f64]) -> Vec<f64> {
         }
         C::DX(a, b, d) => vec![(p(b).0 - p(a).0).abs() - d],
         C::DY(a, b, d) => vec![(p(b).1 - p(a).1).abs() - d],
+        C::OnCirc(q, k) => {
+            let (c, r) = circ(k);
+            vec![(p(q).0 - c.0).hypot(p(q).1 - c.1) - r]
+        }
+        C::Rad(k, d) => vec![circ(k).1 - d],
+        C::EqR(a, b) => vec![circ(b).1 - circ(a).1],
+        C::EqLen(a, b) => {
+            let ((a0, a1), (b0, b1)) = (ln(a), ln(b));
+            vec![(b1.0 - b0.0).hypot(b1.1 - b0.1) - (a1.0 - a0.0).hypot(a1.1 - a0.1)]
+        }
+        C::TanLineCirc(l, k) => {
+            let (a, b) = ln(l);
+            let (c, r) = circ(k);
+            vec![line_dist(c, a, b).abs() - r]
+        }
+        C::TanCircles(a, b) => {
+            let ((ca, ra), (cb, rb)) = (circ(a), circ(b));
+            let d = (cb.0 - ca.0).hypot(cb.1 - ca.1);
+            vec![(d - (ra + rb)).abs().min((d - (ra - rb).abs()).abs())]
+        }
+        C::Conc(a, b) => {
+            let (ca, cb) = (circ(a).0, circ(b).0);
+            vec![cb.0 - ca.0, cb.1 - ca.1]
+        }
     }
 }
 
@@ -326,6 +383,16 @@ fn build(
         .iter()
         .map(|&f| if f { sys.fixed_point() } else { sys.point() })
         .collect();
+    let cv: Vec<CircleVar> = s
+        .circles
+        .iter()
+        .map(|&(c, _)| CircleVar {
+            centre: pv[c],
+            radius: sys.var(),
+        })
+        .collect();
+    // Only a scene with circles has tangents to place; the others skip the bookkeeping.
+    let touch = (!s.circles.is_empty()).then(|| Touch::new(s));
     signs.resize(s.cons.len(), None);
     let mut owner = Vec::new();
     for (ci, c) in s.cons.iter().enumerate() {
@@ -407,6 +474,78 @@ fn build(
                     distance: sg * d,
                 }]
             }
+            C::OnCirc(p, k) => vec![Constraint::OnCircle {
+                p: pv[p],
+                circle: cv[k],
+            }],
+            C::Rad(k, d) => vec![Constraint::Radius {
+                circle: cv[k],
+                radius: d,
+            }],
+            C::EqR(a, b) => vec![Constraint::EqualRadius { a: cv[a], b: cv[b] }],
+            C::EqLen(a, b) => {
+                let ((a0, b0), (a1, b1)) = (ln(a), ln(b));
+                vec![Constraint::EqualLength { a0, b0, a1, b1 }]
+            }
+            C::TanLineCirc(l, k) => {
+                let (a, b) = ln(l);
+                let circle = cv[k];
+                if let Some(p) = touch.as_ref().and_then(|t| t.line_circle(l, k)) {
+                    vec![Constraint::TangentLineAt {
+                        circle,
+                        a,
+                        b,
+                        p: pv[p],
+                    }]
+                } else {
+                    // The side the centre is on when first solved, kept (as the DX sign).
+                    let sg = *signs[ci].get_or_insert_with(|| {
+                        let (la, lb) = s.lines[l];
+                        let at = |i: usize| (vals[2 * i], vals[2 * i + 1]);
+                        if line_dist(at(s.circles[k].0), at(la), at(lb)) < 0.0 {
+                            -1.0
+                        } else {
+                            1.0
+                        }
+                    });
+                    let side = if sg > 0.0 { Side::Left } else { Side::Right };
+                    vec![Constraint::TangentLine { circle, a, b, side }]
+                }
+            }
+            C::TanCircles(ka, kb) => {
+                let (a, b) = (cv[ka], cv[kb]);
+                if let Some(p) = touch.as_ref().and_then(|t| t.circles(ka, kb)) {
+                    vec![Constraint::TangentCirclesAt { a, b, p: pv[p] }]
+                } else {
+                    // The contact nearest to holding at the start, kept.
+                    let code = *signs[ci].get_or_insert_with(|| {
+                        let n = 2 * s.pts.len();
+                        let at = |i: usize| (vals[2 * i], vals[2 * i + 1]);
+                        let (ca, cb) = (at(s.circles[ka].0), at(s.circles[kb].0));
+                        let (ra, rb) = (vals[n + ka], vals[n + kb]);
+                        let d = (cb.0 - ca.0).hypot(cb.1 - ca.1);
+                        let gaps = [
+                            (d - (ra + rb)).abs(),
+                            (d - (ra - rb)).abs(),
+                            (d - (rb - ra)).abs(),
+                        ];
+                        let best = (0..3)
+                            .min_by(|&i, &j| gaps[i].total_cmp(&gaps[j]))
+                            .unwrap_or(0);
+                        best as f64
+                    });
+                    let contact = match code as usize {
+                        0 => Contact::Outside,
+                        1 => Contact::BInsideA,
+                        _ => Contact::AInsideB,
+                    };
+                    vec![Constraint::TangentCircles { a, b, contact }]
+                }
+            }
+            C::Conc(a, b) => vec![Constraint::Coincident {
+                a: cv[a].centre,
+                b: cv[b].centre,
+            }],
         };
         for m in made {
             sys.add(m).map_err(|e| format!("refused when added: {e}"))?;
@@ -414,6 +553,60 @@ fn build(
         }
     }
     Ok(Built { sys, owner })
+}
+
+/// Where a tangency touches, as the pin finds it: a point lying on the round curve (an arc's
+/// end, a point held on it) tied by `Coincident` constraints (possibly none) to a point lying
+/// on the other curve (a line's end, a point held on it, its midpoint). With one, the tangency
+/// is read at that point; without, the touch-free form, whose touch point is a double root.
+struct Touch {
+    class: Vec<usize>,
+    on_line: Vec<Vec<usize>>,
+    on_circle: Vec<Vec<usize>>,
+}
+
+impl Touch {
+    fn new(s: &Scene) -> Self {
+        fn root(parent: &mut [usize], mut i: usize) -> usize {
+            while parent[i] != i {
+                parent[i] = parent[parent[i]];
+                i = parent[i];
+            }
+            i
+        }
+        let mut parent: Vec<usize> = (0..s.pts.len()).collect();
+        let mut on_line: Vec<Vec<usize>> = s.lines.iter().map(|&(a, b)| vec![a, b]).collect();
+        let mut on_circle: Vec<Vec<usize>> = vec![Vec::new(); s.circles.len()];
+        for c in &s.cons {
+            match *c {
+                C::Coin(a, b) => {
+                    let (ra, rb) = (root(&mut parent, a), root(&mut parent, b));
+                    parent[ra.max(rb)] = ra.min(rb);
+                }
+                C::OnLine(p, l) | C::Mid(p, l) => on_line[l].push(p),
+                C::OnCirc(p, k) => on_circle[k].push(p),
+                _ => {}
+            }
+        }
+        let class = (0..s.pts.len()).map(|i| root(&mut parent, i)).collect();
+        Self {
+            class,
+            on_line,
+            on_circle,
+        }
+    }
+    fn meet(&self, round: &[usize], other: &[usize]) -> Option<usize> {
+        round
+            .iter()
+            .copied()
+            .find(|&p| other.iter().any(|&q| self.class[q] == self.class[p]))
+    }
+    fn line_circle(&self, l: usize, k: usize) -> Option<usize> {
+        self.meet(&self.on_circle[k], &self.on_line[l])
+    }
+    fn circles(&self, a: usize, b: usize) -> Option<usize> {
+        self.meet(&self.on_circle[b], &self.on_circle[a])
+    }
 }
 
 fn scx_solve(b: &Built, start: &[f64], least: bool, stop: &Stop) -> Got {
@@ -482,6 +675,7 @@ fn _unused(_: ConstraintId) {}
 fn run_case(c: &Case) -> Row {
     let mut scene = c.scene.clone();
     let mut vals: Vec<f64> = scene.pts.iter().flat_map(|&(x, y)| [x, y]).collect();
+    vals.extend(scene.circles.iter().map(|&(_, r)| r));
     let mut signs: Vec<Option<f64>> = Vec::new();
     let mut diffs: Vec<String> = Vec::new();
     let mut refused_named: Option<Vec<usize>> = None;
@@ -587,7 +781,7 @@ fn run_case(c: &Case) -> Row {
                             worst = worst.max(r.abs());
                         }
                     }
-                    if worst > MET || !worst.is_finite() {
+                    if worst > w.met.unwrap_or(MET) || !worst.is_finite() {
                         diffs.push(tag(format!("a constraint is off by {worst:.2e}")));
                     }
                     vals = values;
@@ -1749,7 +1943,390 @@ fn cases() -> Vec<Case> {
         cs.least = true;
         out.push(cs);
     }
+    round_cases(&mut out);
     out
+}
+
+/// Circumcentre of three points.
+fn circumcentre(a: (f64, f64), t: (f64, f64), b: (f64, f64)) -> (f64, f64) {
+    let d = 2.0 * (a.0 * (t.1 - b.1) + t.0 * (b.1 - a.1) + b.0 * (a.1 - t.1));
+    let sq = |p: (f64, f64)| p.0 * p.0 + p.1 * p.1;
+    let (a2, t2, b2) = (sq(a), sq(t), sq(b));
+    (
+        (a2 * (t.1 - b.1) + t2 * (b.1 - a.1) + b2 * (a.1 - t.1)) / d,
+        (a2 * (b.0 - t.0) + t2 * (a.0 - b.0) + b2 * (t.0 - a.0)) / d,
+    )
+}
+
+/// `coincident_tangent_tests.rs`'s joint: the line (0,0)-(10,0) and the arc through (10,0),
+/// (15,5), (10,10), each coordinate moved by `j`, the line's end tied to the arc's start
+/// (unless `tie` is off) and the two tangent. Returns the scene, the line, the circle, the
+/// line's end, the arc's start and the arc's centre.
+fn joint(j: [f64; 10], tie: bool) -> (Scene, usize, usize, usize, usize, usize) {
+    let mut s = Scene::new();
+    let (l0, l1) = (s.pt(j[0], j[1]), s.pt(10.0 + j[2], j[3]));
+    let line = s.line(l0, l1);
+    let (a, t, b) = (
+        (10.0 + j[4], j[5]),
+        (15.0 + j[6], 5.0 + j[7]),
+        (10.0 + j[8], 10.0 + j[9]),
+    );
+    let cc = circumcentre(a, t, b);
+    let c = s.pt(cc.0, cc.1);
+    let (pa, pb) = (s.pt(a.0, a.1), s.pt(b.0, b.1));
+    let k = s.arc(c, pa, pb);
+    if tie {
+        s.add(C::Coin(l1, pa));
+    }
+    s.add(C::TanLineCirc(line, k));
+    (s, line, k, l1, pa, c)
+}
+
+/// The sketch-circle tests (SK10 slice 1, research 79 §41): circles and arcs with a radius,
+/// tangency, radius, equal and concentric.
+#[allow(clippy::too_many_lines)]
+fn round_cases(out: &mut Vec<Case>) {
+    use Basis::{Pin, Truth};
+    const F: &str = "coincident_tangent_tests.rs::";
+    let tight = |dof: usize| Want {
+        dof: Some(dof),
+        redundant: Some(0),
+        met: Some(1e-8),
+        ..Want::default()
+    };
+    // The pin states a tangency error under 1e-8 mm and 6 degrees of freedom from every start.
+    let mut rng = Lcg(12345);
+    for (i, amp) in [
+        0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 0.05, 0.1, 0.25, 0.5, 1.0, 2.0,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let j: [f64; 10] = std::array::from_fn(|_| rng.range(-amp, amp));
+        let (s, ..) = joint(j, true);
+        out.push(case(
+            &format!("{F}coincident_tangent_holds_in_the_stored_points#{i}"),
+            Truth,
+            s,
+            vec![step(tight(6))],
+        ));
+    }
+    let rough = [
+        0.03, -0.04, 0.02, 0.05, -0.05, 0.04, 0.04, -0.03, -0.02, 0.05,
+    ];
+    for (name, j) in [("exact", [0.0; 10]), ("rough", rough)] {
+        let (s, ..) = joint(j, true);
+        out.push(case(
+            &format!("{F}coincident_tangent_dof_does_not_depend_on_the_start#{name}"),
+            Truth,
+            s,
+            vec![step(tight(6))],
+        ));
+    }
+    {
+        let (mut s, _, _, end, start, _) = joint(rough, false);
+        let mid = s.pt(10.0, 0.0);
+        s.add(C::Coin(end, mid));
+        s.add(C::Coin(mid, start));
+        out.push(case(
+            &format!("{F}a_coincident_chain_still_finds_the_touch_point"),
+            Truth,
+            s,
+            vec![step(Want {
+                met: Some(1e-8),
+                ..Want::default()
+            })],
+        ));
+    }
+    {
+        let (mut s, line, ..) = joint([0.0; 10], true);
+        s.add(C::Len(line, 10.0));
+        s.add(C::Len(line, 10.0));
+        out.push(case(
+            &format!("{F}a_duplicate_dimension_beside_the_tangent_joint_is_still_redundant"),
+            Pin,
+            s,
+            vec![step(Want {
+                dof: Some(5),
+                redundant: Some(1),
+                ..Want::default()
+            })],
+        ));
+    }
+    {
+        let (mut s, line, ..) = joint([0.0; 10], true);
+        s.add(C::Len(line, 10.0));
+        s.add(C::Len(line, 12.0));
+        out.push(case(
+            &format!("{F}conflicting_dimensions_beside_the_tangent_joint_still_fail"),
+            Truth,
+            s,
+            vec![step(Want {
+                fails: true,
+                ..Want::default()
+            })],
+        ));
+    }
+    {
+        // The line through the centre while tangent: only a radius of 0 holds.
+        let (mut s, line, _, _, _, c) = joint(rough, true);
+        s.add(C::OnLine(c, line));
+        out.push(case(
+            &format!("{F}a_tangent_to_a_collapsed_round_curve_fails"),
+            Truth,
+            s,
+            vec![step(Want {
+                fails: true,
+                ..Want::default()
+            })],
+        ));
+    }
+    // A line at y = 5 and a circle of radius 5 at the origin; the contact a free point tied to
+    // the line's end (4 freedoms) or held on the line (5).
+    let mut rng = Lcg(2024);
+    for tied in [true, false] {
+        for amp in [0.0, 0.01, 0.05, 0.5, 1.0] {
+            let j: [f64; 8] = std::array::from_fn(|_| {
+                if amp == 0.0 {
+                    0.0
+                } else {
+                    rng.range(-amp, amp)
+                }
+            });
+            let mut s = Scene::new();
+            let a = s.pt(-8.0 + j[0], 5.0 + j[1]);
+            let b = s.pt(if tied { 0.0 } else { 8.0 } + j[2], 5.0 + j[3]);
+            let line = s.line(a, b);
+            let c = s.pt(j[4], j[5]);
+            let k = s.circle(c, 5.0);
+            let p = s.pt(j[6], 5.0 + j[7]);
+            s.add(if tied {
+                C::Coin(p, b)
+            } else {
+                C::OnLine(p, line)
+            });
+            s.add(C::OnCirc(p, k));
+            s.add(C::TanLineCirc(line, k));
+            s.add(C::Rad(k, 5.0));
+            out.push(case(
+                &format!(
+                    "{F}a_free_point_contact_is_tangent_and_counted_the_same_from_every_start#tied={tied},amp={amp}"
+                ),
+                Truth,
+                s,
+                vec![step(tight(if tied { 4 } else { 5 }))],
+            ));
+        }
+    }
+    let mut rng = Lcg(5);
+    for amp in [0.0, 0.05, 0.5] {
+        let j: [f64; 6] = std::array::from_fn(|_| {
+            if amp == 0.0 {
+                0.0
+            } else {
+                rng.range(-amp, amp)
+            }
+        });
+        let mut s = Scene::new();
+        let (a, b) = (s.pt(-8.0 + j[0], 5.0 + j[1]), s.pt(8.0 + j[2], 5.0 + j[3]));
+        let l = s.line(a, b);
+        let c = s.pt(j[4], j[5]);
+        let k = s.circle(c, 5.0);
+        let m = s.pt(0.0, 5.0);
+        s.add(C::Mid(m, l));
+        s.add(C::OnCirc(m, k));
+        s.add(C::TanLineCirc(l, k));
+        out.push(case(
+            &format!(
+                "{F}a_midpoint_contact_is_tangent_and_counted_the_same_from_every_start#amp={amp}"
+            ),
+            Truth,
+            s,
+            vec![step(tight(5))],
+        ));
+    }
+
+    // construct_rounds_tests.rs: P, Q, R from distances to fixed O1, O2, a fourth point (the
+    // midpoint of P R, or the centre of a radius-6 circle tangent to P R on Q's side, 25 from Q)
+    // tied to O2; every point at its truth.
+    for tangent in [false, true] {
+        let truth = [
+            (0.0, 0.0),
+            (60.0, 0.0),
+            (10.0, 30.0),
+            (45.0, 35.0),
+            (25.0, 55.0),
+        ];
+        let dist = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).hypot(a.1 - b.1);
+        let mut s = Scene::new();
+        let ids: Vec<usize> = truth
+            .iter()
+            .enumerate()
+            .map(|(i, t)| {
+                let o = if i < 2 { 0.0 } else { i as f64 };
+                s.pt(t.0 + 0.7 * o, t.1 - 0.4 * o)
+            })
+            .collect();
+        let [o1, o2, p, q, r] = [ids[0], ids[1], ids[2], ids[3], ids[4]];
+        s.add(C::Fix(o1));
+        s.add(C::Fix(o2));
+        let pr = s.line(p, r);
+        for (a, b, ta, tb) in [(p, q, 2, 3), (q, r, 3, 4), (o1, p, 0, 2), (o1, r, 0, 4)] {
+            s.add(C::Dist(a, b, dist(truth[ta], truth[tb])));
+        }
+        s.add(C::Dist(p, r, dist(truth[2], truth[4])));
+        if tangent {
+            let (a, b) = (truth[2], truth[4]);
+            let len = dist(a, b);
+            let d = ((b.0 - a.0) / len, (b.1 - a.1) / len);
+            let side = (d.0 * (truth[3].1 - a.1) - d.1 * (truth[3].0 - a.0)).signum();
+            let n = (-d.1 * side, d.0 * side);
+            let foot = (a.0 + 6.0 * (d.0 + n.0), a.1 + 6.0 * (d.1 + n.1));
+            let rel = (foot.0 - truth[3].0, foot.1 - truth[3].1);
+            let cross = rel.0 * d.1 - rel.1 * d.0;
+            let t = -(rel.0 * d.0 + rel.1 * d.1) + (625.0 - cross * cross).sqrt();
+            let k_at = (foot.0 + d.0 * t, foot.1 + d.1 * t);
+            let c = s.pt(k_at.0 + 0.5, k_at.1 + 0.3);
+            let k = s.circle(c, 6.0);
+            s.add(C::Rad(k, 6.0));
+            s.add(C::TanLineCirc(pr, k));
+            s.add(C::Dist(q, c, 25.0));
+            s.add(C::Dist(o2, c, dist(truth[1], k_at)));
+        } else {
+            let m = s.pt(17.5 + 0.4, 42.5 + 0.2);
+            s.add(C::Mid(m, pr));
+            s.add(C::Dist(o2, m, dist(truth[1], (17.5, 42.5))));
+        }
+        let want = Want {
+            dof: Some(0),
+            at: [(p, 2), (q, 3), (r, 4)]
+                .into_iter()
+                .map(|(i, t)| at_tol(i, truth[t].0, truth[t].1, 1e-9))
+                .collect(),
+            ..Want::default()
+        };
+        out.push(case(
+            &format!(
+                "construct_rounds_tests.rs::decomposition_grows_clusters_through_lines_and_tangency#tangent={tangent}"
+            ),
+            Truth,
+            s,
+            vec![step(want)],
+        ));
+    }
+
+    // construct_tests.rs: the pin carries an arc's free ends with its constructed centre.
+    {
+        let mut s = Scene::new();
+        let c = s.pt(1.0, 1.0);
+        let (a, b) = (s.pt(1.0, 7.0), s.pt(1.0, -5.0));
+        s.arc(c, a, b);
+        s.add(C::Coin(c, 0));
+        out.push(case(
+            "construct_tests.rs::an_arc_follows_its_constructed_centre",
+            Pin,
+            s,
+            vec![step(Want {
+                at: vec![
+                    at_tol(c, 0.0, 0.0, 1e-9),
+                    at_tol(a, 0.0, 6.0, 1e-9),
+                    at_tol(b, 0.0, -6.0, 1e-9),
+                ],
+                ..Want::default()
+            })],
+        ));
+    }
+
+    // line_circle_tests.rs: a circle tangent inside an angle stays inside it when an edit moves
+    // the angle's far end.
+    {
+        let mut s = Scene::new();
+        let bl = s.pt(0.0, 0.0);
+        let tl = s.pt(0.0, 200.0);
+        let tm = s.pt(35.0, 200.0);
+        let br = s.pt(71.24, 0.0);
+        s.line(bl, tl);
+        s.line(tl, tm);
+        let diagonal = s.line(tm, br);
+        let bottom = s.line(bl, br);
+        s.add(C::Fix(bl));
+        s.add(C::VPts(bl, tl));
+        s.add(C::HPts(tl, tm));
+        s.add(C::HPts(bl, br));
+        s.add(C::Dist(bl, tl, 200.0));
+        let centre = s.pt(59.27, 10.0);
+        let k = s.circle(centre, 10.0);
+        s.add(C::Rad(k, 10.0));
+        s.add(C::TanLineCirc(bottom, k));
+        s.add(C::TanLineCirc(diagonal, k));
+        let keep = Want {
+            keep: vec![(tm, br, centre)],
+            ..Want::default()
+        };
+        let mut cs = case(
+            "line_circle_tests.rs::adding_a_length_dimension_keeps_a_tangent_circle_inside_the_angle",
+            Pin,
+            s,
+            vec![
+                step(keep.clone()),
+                Step {
+                    add: vec![C::Dist(bl, br, 60.0)],
+                    want: keep,
+                    ..Step::default()
+                },
+            ],
+        );
+        cs.least = true;
+        out.push(cs);
+    }
+
+    // tests.rs ----------------------------------------------------------------------------
+    {
+        let mut s = Scene::new();
+        let c1 = s.circle(0, 5.0);
+        let p2 = s.pt(12.0, 1.0);
+        let c2 = s.circle(p2, 3.0);
+        let p3 = s.pt(3.0, 3.0);
+        let c3 = s.circle(p3, 2.0);
+        s.add(C::Rad(c1, 10.0));
+        s.add(C::EqR(c1, c2));
+        s.add(C::TanCircles(c1, c2));
+        out.push(case(
+            "tests.rs::circles_tangent_equal_concentric",
+            Truth,
+            s,
+            vec![
+                step(Want::default()),
+                Step {
+                    add: vec![C::Conc(c3, c2)],
+                    ..Step::default()
+                },
+            ],
+        ));
+    }
+    {
+        let mut s = Scene::new();
+        let (la, lb) = (s.pt(-5.0, 0.0), s.pt(5.0, 0.0));
+        let l = s.line(la, lb);
+        let p = s.pt(1.0, 1.0);
+        s.add(C::Mid(p, l));
+        let (c, a, b) = (s.pt(0.0, 0.0), s.pt(4.0, 0.0), s.pt(0.0, 4.0));
+        let k = s.arc(c, a, b);
+        s.add(C::Rad(k, 6.0));
+        let q = s.pt(3.0, 3.0);
+        s.add(C::OnCirc(q, k));
+        let (s1, s2) = (s.pt(-2.0, 1.0), s.pt(3.0, -1.5));
+        let (xa, xb) = (s.pt(0.0, -10.0), s.pt(0.0, 10.0));
+        let axis = s.line(xa, xb);
+        s.add(C::Ver(axis));
+        s.add(C::Sym(s1, s2, axis));
+        out.push(case(
+            "tests.rs::midpoint_symmetry_point_on_curve_arc",
+            Truth,
+            s,
+            vec![step(Want::default())],
+        ));
+    }
 }
 
 /// `a_cluster_pinned_at_one_point_turns_about_it`: a rigid triangle with its first vertex

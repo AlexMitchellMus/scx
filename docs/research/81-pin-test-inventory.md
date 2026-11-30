@@ -7542,6 +7542,8 @@ chamfers (`t_fillets`, 307 calls). These rows turn the pin's own tests into pari
 | PR1b | boolean | The 11 `Defect` failures the pin builds: imprint_loops (114, 1865, 4286), classify_point (1984 near-coaxial pin, 3012 both orders), classify_seeds (20390), imprint_trace (pocket grazing a slanted face), loose_span (3011 dome 1e-8 off a cylinder), loose_section (17167 torus seam r2.5), build (4058) (81 §59) | PR1 | Opus |
 | PR1c | import-sc | Records 4431 and 5413 do not build (`Face(0)`, `Face(1)`), so their Booleans are never asked (81 §59) | PR1 | Sonnet |
 | PR1d | difftest | Replay the other areas of the pin's Boolean cases: 240 more Boolean and 5 more union_all steps (ladder 82, sweeps 66, fillets 26, threads 23, the rest); `AREAS` is a one-line change; some operands need `scx-make` constructors (81 §59) | PR1 | Sonnet |
+| PR1e | boolean | Charge the uncharged loop behind `sweeps/4305-sweep-cut-groove-round-rounded-pocket-wall#6` (234 s, then `nurbs`) to `Budget`; fold into PR1a (81 §63) | PR1a | Opus |
+| PR1f | difftest, make | Thread an earlier Boolean's result as the next operand (11 calls) and add a `sweep`-along-path constructor to scx-make (10 calls) (81 §63) | PR1d | Opus |
 | PR2 | difftest | Replay the pin's offset and shell tests (about 150 rows, 81 §58; `offset/tests.rs` first) like PR1 | TP-resort | Sonnet |
 | PR3 | difftest | Replay the pin's blend tests beyond `t_fillets` (about 800 rows, 81 §58; `tests/blend.rs`, `kernel/blend.rs`, `tangent_rollover`, `blend_bead_section`, `wr697_ball_corner` first) like PR1 | TP-resort | Sonnet |
 | PR4 | difftest | Replay the pin's sketch tests (about 330 rows): an adapter from the pin's constraint kinds to `scx_sketch::Constraint`, then solve, degrees of freedom and conflicts compared | TP-resort | Sonnet |
@@ -8112,3 +8114,74 @@ closed shells in two bodies and reads back as two.
 
 **Open.** A reader replay over the 28 hand-written fragments (needs a P21 text fixture per test); `scx-step` writing sheets; the tangent
 hole's non-manifold truth.
+
+## 63. PR1d as built (11-30)
+
+`AREAS` of `t_booleans` now lists every corpus area (the ladder's steps sit in subfolders, so the case walk
+descends into them). The count file grew from 117 to 363 calls: 246 more (the task's 240 Boolean and 5
+`union_all` steps, and one more that the walk found). Test only; no library change, no work added to any
+existing path. The 117 lines of `kernel_cases/booleans` are unchanged.
+
+**One test fix.** A case whose last step is a fillet or shell expects *that* step refused. The test took the
+refusal for the last Boolean's and called a built pocket `differs truth built-not-refused`
+(`fillets/cov-fillet-turn-swept-pocket-sharp-corner-refused-r1`). The refusal now belongs to the last Boolean only
+where nothing but `copy` and `tagged` follows it.
+
+**Totals by area (scx's outcome).**
+
+| area | calls | built truth+pin | built pin | unsupported | failed | input |
+|---|---|---|---|---|---|---|
+| booleans (PR1) | 117 | 70 | 10 | 23 | 12 | 2 |
+| ladder | 82 | 48 | 0 | 31 (nurbs 30, ssi_pair 1) | 3 (classify_point 2, build 1) | 0 |
+| sweeps | 70 | 22 | 2 | 45 (nurbs 23, operand made by sweep 10, by boolean 11, ssi_pair 1) | 1 (hang) | 0 |
+| threads | 24 | 5 | 0 | 19 (nurbs) | 0 | 0 |
+| fillets | 26 | 0 | 22 | 3 (ssi_pair) | 1 (classify_seeds) | 0 |
+| tessellation | 10 | 7 | 1 | 2 (nurbs 1, ssi_pair 1) | 0 | 0 |
+| crashes | 9 | 5 | 0 | 3 (nurbs 2, ssi_pair 1) | 1 (build) | 0 |
+| plastic | 9 | 5 | 0 | 4 (nurbs) | 0 | 0 |
+| history | 7 | 7 | 0 | 0 | 0 | 0 |
+| import | 3 | 1 | 2 | 0 | 0 | 0 |
+| shell | 3 | 1 | 1 | 1 (nurbs) | 0 | 0 |
+| frames | 2 | 0 | 2 | 0 | 0 | 0 |
+| sheet-metal | 1 | 1 | 0 | 0 | 0 | 0 |
+| all | 363 | 172 | 40 | 131 | 18 | 2 |
+
+`differs`: none. No built call misses its closed form or the pin. The fillets' 22 `built pin` have no closed form
+for the Boolean step (the case's truth is the fillet's), so the pin is their judge.
+
+**Failure causes (the 246 new calls).**
+- `unsupported nurbs` 98 in all (80 new): the operand has a spline face (lofts, sweeps, helical threads, text).
+  This is the largest block and is scx-boolean's spline path, not the test.
+- `unsupported operand made by ...` 21 (new): the second operand is a step output with no recorded body: `sweep`
+  10 and a chained `boolean` 11 (all in `sweeps`). The constructors scx-make lacks: a sweep along a path (named
+  `sweep` in each line), and the chained Boolean needs the earlier call's result as an operand (needs no
+  constructor, only a replay that threads the result: open). None built here.
+- `unsupported ssi_pair` 7 (all new; fillets 3, ladder 1, sweeps 1, tessellation 1, crashes 1).
+- `failed` (new): `classify_point` ladder 02-booleans/023 (lips 1e-4 off the walls) and 06-threads/023 (external
+  NPT); `build` ladder 02-booleans/025 (flush chord layers) and crashes/2357 (ring of 90 cylinder segments, the
+  270th call); `classify_seeds` fillets/20421 (a round ending a hair inside its cylinders' tangent plane).
+  Each is a typed `Defect` where the pin builds; same families as PR1b's list (classify_point, build,
+  classify_seeds), so they join PR1b's scope.
+
+**Hangs (`HANGS`).** One more call joins 4829: `sweeps/4305-sweep-cut-groove-round-rounded-pocket-wall#6`,
+234 s in release before scx refuses `nurbs`, none charged to the budget (same family as PR1a: an uncharged
+loop). It is listed and lands `failed hang`. Without it the run is 4 min. Slow but finishing calls kept in the
+run: crashes/2357 #270 about 30 s, crashes/2992 #111 20 s, ladder 06-threads/018 15 s, threads/3368 14 s (release,
+one lane, timed once with a throwaway timer).
+
+**Time.** 31.7 s to 33.4 s in release on 20 shared cores (build excluded; the PR1 run was 7.5 s). The critical
+path is the 30 s call.
+
+**Decisions (JUDGED, for review).**
+- *All areas listed, not only those with Boolean steps.* For: a new area's Booleans appear without an edit;
+  cases without a Boolean contribute nothing. Against: every case file is parsed (about 4,000 files, under 1 s).
+- *The refusal applies only to a trailing Boolean.* For: removes a false `differs`; Against: a Boolean refused
+  earlier in a chain that goes on after `copy`/`tagged` only still counts, as before.
+
+**Proposed rows (IDs checked free in docs and crates).**
+- PR1e, scx-boolean: charge the loop of `sweeps/4305#6` (234 s then `nurbs`) to `Budget`; fold into PR1a.
+- PR1f, difftest: thread an earlier Boolean's result as the next call's operand (11 `operand made by boolean`
+  calls), and add a `sweep` constructor to scx-make for the 10 `operand made by sweep` calls.
+- Add the five new `failed` lines to PR1b's scope.
+
+Proposed 04 row: `| 11-30 | Ruled 11-30 (coordinator), for review | PR1d: t_booleans replays every corpus area (246 more calls, 363 in all); gate unchanged; the pin's 234 s sweep cut listed as a hang. Accepted. | For: no scx call misses truth or the pin (differs 0); the gaps are named by cause. Against: 98 nurbs and 21 missing-operand lines say little until the spline path and chained operands land. Open: PR1e hang, PR1f operands, five new defects into PR1b. | 81 §63 |`

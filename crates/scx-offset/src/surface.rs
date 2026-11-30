@@ -8,6 +8,7 @@
 //! | cone | the closed form, the face's radii checked against the new apex; re-placed at the face's wide end where the kind cannot hold `v = 0` | [`Route::Closed`] |
 //! | a circular round of constant size, or a chord across a wedge, on analytic supports, rigidly placed | the round of the offset supports, its net built again (80 `OF1`) | [`Route::Identity`] |
 //! | NURBS, every other procedural surface and every other blend; a torus whose offset is a spindle | [`Definition::Offset`](scx_surface::Definition::Offset) over the face's box (77 `PK2`) | [`Route::Defined`] |
+//! | a revolution (procedural or a NURBS net read as one) where the definition finds no normal at a pole | the revolution of the offset meridian, fitted within the aim (74 `CO22`) | [`Route::Revolved`] |
 //!
 //! The extension flags of the pin's offset surface (`offset_extension_as_itself`,
 //! `offset_extension_from_base`) have one fixed path each, and here they hold by construction:
@@ -31,7 +32,7 @@ use scx_nurbs::Approach;
 use scx_surface::blend::{NetError, OffsetBlendError, StationCache};
 use scx_surface::{
     BlendSurface, Collapse, Cone, Definition, Offset, OffsetError, Procedural, ProceduralError,
-    Surface, UvMap,
+    RevolvedError, Surface, UvMap, offset_revolved,
 };
 
 use crate::error::{OffsetSurfaceError, Part};
@@ -58,6 +59,10 @@ pub enum Route {
     /// The procedural [`Definition::Offset`](scx_surface::Definition::Offset) over the face's
     /// box (77 `PK2`): the exact definition, its net within the aim, folds checked.
     Defined,
+    /// A revolution (procedural, or a NURBS net read as one) whose base has no normal at a
+    /// pole: the revolution of its offset meridian (research 74 §104, `CO22`), on the same
+    /// uv, the meridian's fold checked.
+    Revolved,
 }
 
 /// A surface's offset: the surface, the map from the source's uv to its own, and how it was
@@ -356,10 +361,30 @@ fn defined(
     let over = over
         .and_then(|b| clamped(b, &surface.domain()))
         .ok_or(OffsetSurfaceError::NoBox)?;
-    let (made, map) = surface
-        .offset(d, over, aim, budget, stop)
-        .map_err(|e| from_surface(e, d.mm()))?;
-    Ok(SurfaceOffset::new(made, map, Route::Defined))
+    match surface.offset(d, over, aim, budget, stop) {
+        Ok((made, map)) => Ok(SurfaceOffset::new(made, map, Route::Defined)),
+        // No normal at a pole: a revolution's offset is its offset meridian's revolution,
+        // whose normal at the pole is the meridian's (research 74 §104, `CO22`).
+        Err(e @ OffsetError::Definition(ProceduralError::NoNormal { .. })) => {
+            match offset_revolved(surface, d.mm(), aim, budget, stop) {
+                Ok(Some(o)) => Ok(SurfaceOffset::new(
+                    o.surface,
+                    UvMap::IDENTITY,
+                    Route::Revolved,
+                )),
+                Err(RevolvedError::Fold { at, radius }) => Err(OffsetSurfaceError::Collapses {
+                    part: Part::Fold {
+                        at: Point2::new(0.0, at),
+                    },
+                    radius: radius - d.mm().abs(),
+                    at: radius.copysign(d.mm()),
+                }),
+                Err(RevolvedError::Stopped) => Err(OffsetSurfaceError::Stopped),
+                Ok(None) | Err(_) => Err(from_surface(e, d.mm())),
+            }
+        }
+        Err(e) => Err(from_surface(e, d.mm())),
+    }
 }
 
 /// A torus whose offset is a spindle: [`Offset`] of the torus itself over the face's box

@@ -112,7 +112,8 @@ pub enum ReplaceRefusal {
     },
     /// A plane face's loops, each met again on its own, cross or touch in the result: two
     /// holes widened until they overlap, say (task `CO29`). The faces' walls would need
-    /// trimming against each other, which a replacement does not do.
+    /// trimming against each other, which a replacement does not do. Refused by the face
+    /// move and draft; [`replace_faces`] leaves such loops for its caller to judge.
     LoopsCross {
         /// The plane face.
         face: FaceId,
@@ -202,7 +203,9 @@ pub fn replace_faces(
     with: &[(FaceId, Surface)],
     cx: &mut Cx<'_>,
 ) -> Result<Done<Replaced>, LocalError> {
-    replace_carrying(body, with, None, cx)
+    // No loop check here: a caller such as offset meets faces through crossing loops and
+    // judges the result itself; the edit stages check ([`replace_carrying`], draft).
+    replace_open(body, with, None, cx).map(|(done, _)| done)
 }
 
 /// Faces of a body that one rigid map moves together (research 78 LO3s): every edge between
@@ -217,7 +220,8 @@ pub(crate) struct Carry {
     pub(crate) faces: BTreeSet<FaceId>,
 }
 
-/// [`replace_faces`], with the faces of `carry` moved by its map.
+/// [`replace_faces`], with the faces of `carry` moved by its map, and each touched plane
+/// face's loops checked ([`loops_hold`]): the face move's own replacement.
 pub(crate) fn replace_carrying(
     body: &Brep,
     with: &[(FaceId, Surface)],

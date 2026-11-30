@@ -32,6 +32,8 @@ scx-stitch = { path = "../scx-stitch" }
 scx-surface = { path = "../scx-surface" }
 
 [dev-dependencies]
+# The NURBS ball of the pole truth tests (research 74 §104, CO22).
+scx-nurbs-surface = { path = "../scx-nurbs-surface" }
 scx-mass = { path = "../scx-mass" }
 scx-record = { path = "../scx-record" }
 # The result relations (research 74 MR1).
