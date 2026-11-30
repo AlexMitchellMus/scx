@@ -1,0 +1,145 @@
+// Written for solidcorex. Apache-2.0.
+//! A body from a closed mesh (research 78 §3.6, task ME6): the recognised forms in order
+//! (R14), each accepted by the two-sided proof against a stated [`Fit`] (R13).
+//!
+//! 1. [`crate::extrusion`]: the mesh as one prism of lines and arcs.
+//! 2. [`crate::parts`]: the mesh cut at its planar shoulders into prisms, joined.
+//! 3. [`crate::faceted`]: planar faces through the mesh's own vertices.
+//!
+//! A form that is not recognised (a typed reason) passes to the next, and its reason
+//! rides on the form that was; any error stops the whole. The fit is a request for the
+//! proof, at least the resolution (04 Q5): it never widens a coincidence test, and the
+//! faceted body's own tests stay at the resolution. One budget from `cx` is charged for
+//! every form, the proofs and the triangle sources.
+//!
+//! The result names each face's mesh triangles ([`FaceSource`]): the faceted body's are
+//! the triangles it was built from; a fitted body's are each triangle's best face by
+//! normal and distance (see `sources`).
+
+use scx_brep::Brep;
+use scx_brep::op::Cx;
+use scx_make::Span;
+use scx_num::frame::Frame;
+
+use crate::distance::{Fit, Proof};
+use crate::error::{MeshError, MeshRefusal};
+use crate::extrusion::{NotExtrusion, Recognised, extrusion_on};
+use crate::faceted::{FaceSource, faceted_on};
+use crate::mesh::TriMesh;
+use crate::parts::{Cut, MAX_TRIANGLES, NotParts, Piece, parts_on};
+use crate::sources::sources;
+
+/// A body reconstructed from a mesh.
+#[derive(Debug, Clone)]
+pub struct Reconstructed {
+    /// The body.
+    pub body: Brep,
+    /// The form recognised, with why each earlier form was not.
+    pub form: Form,
+    /// Each face of `body`, in face id order, with the mesh triangles it stands for; every
+    /// triangle is in exactly one face's list.
+    pub faces: Vec<FaceSource>,
+    /// The two-sided proof against the mesh: [`Proof::Proven`] within the fit, or
+    /// [`Proof::Unproven`], stating no deviation.
+    pub proof: Proof,
+}
+
+/// The form a mesh was recognised as (R14's order), with the reasons the earlier forms
+/// were not.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub enum Form {
+    /// One prism of lines and arcs.
+    Extrusion {
+        /// The profile's plane: the regions lie in its `x, y` plane, the prism along z.
+        frame: Frame,
+        /// The cap heights along the frame's z axis.
+        span: Span,
+    },
+    /// Prisms cut at planar shoulders and joined.
+    Parts {
+        /// The pieces, in the order cut.
+        pieces: Vec<Piece>,
+        /// The cuts, depth first.
+        cuts: Vec<Cut>,
+        /// Why the whole was not one prism.
+        extrusion: NotExtrusion,
+    },
+    /// Planar faces through the mesh's own vertices.
+    Faceted {
+        /// Why the whole was not one prism.
+        extrusion: NotExtrusion,
+        /// Why it was not shoulder parts.
+        parts: NotParts,
+    },
+}
+
+/// The body of a closed `mesh` within `fit`: the first of extrusion, shoulder parts and
+/// the faceted body that is recognised and proven (see the module).
+///
+/// # Errors
+///
+/// - [`MeshRefusal::DeviationBelowResolution`]: the fit's deviation is not finite or is
+///   below the document's resolution (R13).
+/// - [`MeshRefusal::Empty`]: no triangles; the mesh's own refusals when it is not closed.
+/// - [`MeshRefusal::TooManyTriangles`]: more than [`MAX_TRIANGLES`] (the shoulder search's
+///   bound, refused rather than skipped so the order of forms holds for every mesh).
+/// - [`crate::MeshDefect::FitExceeded`]: no form, the faceted body last, is within the fit.
+/// - [`MeshError::Exhausted`], [`MeshError::Stopped`], and the errors of the forms' own
+///   construction and union.
+pub fn reconstruct(mesh: &TriMesh, fit: Fit, cx: &mut Cx<'_>) -> Result<Reconstructed, MeshError> {
+    let zone = cx.doc.resolution().zone().mm();
+    let deviation = fit.deviation.mm();
+    if !(deviation.is_finite() && deviation >= zone) {
+        return Err(MeshError::Refused(MeshRefusal::DeviationBelowResolution));
+    }
+    mesh.check_closed()?;
+    let triangles = mesh.triangles().len();
+    if triangles == 0 {
+        return Err(MeshError::Refused(MeshRefusal::Empty));
+    }
+    if triangles > MAX_TRIANGLES {
+        return Err(MeshError::Refused(MeshRefusal::TooManyTriangles {
+            triangles,
+        }));
+    }
+    let mut budget = cx.budget();
+    let extrusion = match extrusion_on(mesh, fit, cx, &mut budget)? {
+        Recognised::Found(e) => {
+            let faces = sources(mesh, &e.made.body, deviation, &mut budget, cx.stop)?;
+            return Ok(Reconstructed {
+                body: e.made.body,
+                form: Form::Extrusion {
+                    frame: e.frame,
+                    span: e.span,
+                },
+                faces,
+                proof: e.proof,
+            });
+        }
+        Recognised::NotRecognised { why } => why,
+    };
+    let parts = match parts_on(mesh, fit, cx, &mut budget)? {
+        Recognised::Found(p) => {
+            let faces = sources(mesh, &p.body, deviation, &mut budget, cx.stop)?;
+            return Ok(Reconstructed {
+                body: p.body,
+                form: Form::Parts {
+                    pieces: p.pieces,
+                    cuts: p.cuts,
+                    extrusion,
+                },
+                faces,
+                proof: p.proof,
+            });
+        }
+        Recognised::NotRecognised { why } => why,
+    };
+    let f = faceted_on(mesh, fit, cx, &mut budget)?;
+    Ok(Reconstructed {
+        body: f.made.body,
+        form: Form::Faceted { extrusion, parts },
+        faces: f.made.faces.faces,
+        proof: f.proof,
+    })
+}
