@@ -202,17 +202,14 @@ fn a_cut_cone_rounds_to_its_steiner_volume() {
     rounds_to_steiner(6.0, 0.15, 0.4, 1.0);
 }
 
-/// A cylinder of radius 3 cut at 45 degrees grown by 2 makes a blend face whose `u`
-/// reverses near the ellipse's major end (research 80 `OF14`): its area counts the fold
-/// while the volume cancels it, so the body is refused by name. By 1 the same body is
-/// sound and builds, and the refusal names the blend face.
+/// A cylinder of radius 3 cut at 45 degrees grown by 1.5 and 2: the extended edge's normal
+/// planes fold near the ellipse's major end (research 80 `OF14`), so the round is traced
+/// along the ball's centres instead (row `BL44`) and the face no longer folds: the body
+/// builds to its Steiner volume, sound, and passes the fold gate. By 1 it never folded.
+/// Each face's area against its closed form is `slant_cut_round.rs`.
 #[test]
-fn a_blend_face_that_folds_is_refused_by_name() {
-    let body = cut_frustum(3.0, 0.0, PI / 4.0);
-    let Err(OffsetError::Fold { face, at }) = round(&body, 2.0) else {
-        panic!("the grown cylinder must refuse as a fold");
-    };
-    assert!(at.x.is_finite() && at.y.is_finite(), "{face:?} {at:?}");
-    assert_eq!(OffsetError::Fold { face, at }.name(), "offset_blend_fold");
-    rounds_to_steiner(3.0, 0.0, PI / 4.0, 1.0);
+fn a_blend_face_past_the_rims_fold_builds_unfolded() {
+    for d in [1.0, 1.5, 2.0] {
+        rounds_to_steiner(3.0, 0.0, PI / 4.0, d);
+    }
 }

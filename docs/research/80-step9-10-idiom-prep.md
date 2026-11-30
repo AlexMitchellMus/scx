@@ -1126,6 +1126,7 @@ gap heal.
 | BL45 | blend | Rails across NURBS knot lines (7 t_fillets calls): a zero-length rail step (an infinite RailKnot rate where the probe meets a knot line) is refused as `rail_order`, 5 calls misnamed; name it, then trace across the knot | BL37 | — | Opus |
 | BL46 | blend | Tangent fade-out ends (6 t_fillets calls): a round whose edge fades to tangent at an end, refused today | BL37 | — | Opus |
 | BL47 | blend | Roll-on across a G1 seam onto a round (7 t_fillets calls), with BL36's rim work | BL37, BL36 | — | Opus |
+| BL52 | blend | Tangent-end run-out (9 t_fillets calls now `trace_tangent_end`, XT10; the pin builds `14283-chamfer-tangent-bore-edges#3` to truth): a round or chamfer whose edge ends where its faces meet tangentially. Stop the march at a certified angle off tangency and close the end on the faces' common tangent plane, not by marching into the singularity (rate grows as the angle off tangency to the -4). Overlaps BL46 (rounds that fade out at a tangent end); do them as one task | XT10 | — | Opus |
 | OF2a | surface | Analytic surface offsets in closed form: plane, cylinder, cone, sphere, torus, with `Collapses` named. One function, called by 78's LO4 and by OF2 (ruling C). No blend dependency | — | — | Sonnet |
 | OF1 | surface | `Blend::offset(d)`, exact only for `Section::Circle` with constant size on non-B-spline supports, and for BL4's exact classes: the blend of the offset supports (by OF2a), radius r ± d. `Collapses` when r − d ≤ 0. Any other blend answers `NoIdentity` (pin `procedural_blend/offset.rs` header) | BL1, BL4, OF2a | — | Opus |
 | OF2 | offset | Offset faces by kind, with a distance per face (new): OF2a for analytic kinds, OF1 where its identity holds, `Definition::Offset` (PK2) for everything else, including other blends. `Collapses` named. The fixed paths of `offset_extension_as_itself` and `offset_extension_from_base` are the only paths | LY4, OF2a; PK2 and OF1 for the rest | offset → surface, brep | Opus |
@@ -6454,3 +6455,80 @@ The seed is a second-order estimate, exact for a plane tangent to a circle (`sqr
 **Bugs found.** A zero-length step is refused as `rail_order` ("ends not increasing"). When `RailKnot::rate` is infinite because its probe met a knot line, `Tracer::step` returns 0 and the march asks for a span over `[t, t]`; the true cause is the knot line. Not fixed here, because the right fix is BL45's one-sided knot. Main's `Cargo.lock` is stale: a build adds `scx-step` to a dependency list. Not committed here.
 
 **Open.** BL45: certified knot-line crossing for the rails (spans end on knot lines, knots taken one-sided, the rate probe kept inside the knot's piece); 7 calls. BL46: a certified fade-out where an edge's faces turn tangent at an end; 6 calls. BL47: rolling on across a G1 seam onto a NURBS round, with the overflow (BL36); 7 calls. The stalled, station and procedural calls (3) were not investigated.
+
+
+## BL44 as built (11-30)
+
+**Cause.** The spine, not Newton's branch. Every station on the folded `offset/slant-cut-cylinder`
+round was a correct root (centre on the radius-3 cylinder to rounding, on the offset cut plane
+to 1e-15). The spine was the extended edge, the ellipse on the radius-`R + d` cylinder; its
+normal planes meet between it and the ball's centre near the major ends, so the centre runs
+back as the spine runs on. Differentiating the plane `(P - C(t)) . C'(t) = 0`, the centre's
+rate along its path has the sign of `g = |C'|² - (P - C) . C''`. At the major end of the
+bench body (R 3, 45 degrees) `P - C = (0, -d, -d (1 + sqrt 2))` and `C'' = (0, -(R + d), -(R + d))`:
+`g < 0` for d = 1.5 (23.05 > 20.25) and d = 2 (34.14 > 25), not for d = 1 (13.66 < 16).
+(The OF14 note that the closed form predicts no fold left out the spine's z curvature.)
+The same holds for fillets: R 5 at 45 degrees with the ball inside folds once
+`r (2 + sqrt 2) 5 > 25`, r > 1.46; a concave rim (ball outside) never does.
+
+**Built.** `scx-blend` only (round.rs, runout.rs, trim and rail.rs untouched).
+- `Tracer::folds` checks `g > 0` at every rail knot the march makes (its first knot, each
+  step's knot and each exit knot): one spine `jet::<2>` and two dot products. Not above
+  zero refuses `TraceError::Folds { edge, t }` (`trace_folds`, Unsupported).
+- On `Folds`, or a `Stalled` march (where the fold begins the planes turn tangent to the
+  centre's path and the step collapses before a knot shows the sign; d = 2.5 and r = 2.5
+  stalled this way), a ring edge (a closed chain of one edge) is traced again along
+  `centre_spine`: the centre curve, where the supports' offsets by the centre's offsets
+  meet, marched once round from the vertex's centre (predictor along `m0 x m1`, corrector
+  `centre_on`: feet, offset tangent planes and the plane normal to the step, a 3x3 solve,
+  Patrikalakis-Maekawa §5.8.2), parametrized by arc length scaled to the edge's period and
+  closed on its first point and tangent (a cubic interpolant, 256 steps a lap). Its normal
+  planes are the centre curve's own, so each meets the centre once. Stations are still the
+  exact ball in their plane, certified as before, and the fold is checked again along the
+  new spine. If the second march fails, the first error stands.
+- Open runs (not a ring) that fold keep the `Folds` refusal: the arc-length map would not
+  meet the edge's ends at its joins' setbacks. Open.
+
+**Decision (proposed ruling).** Retrace along the centre curve, only after a detected fold.
+For: the section is spine-independent, so the spine only orders stations; the centre curve
+is the one spine whose planes can never fold against the centre (its own normal planes); the
+rolling-ball literature parametrizes by the centre (spine) curve (Choi and Ju 1989; Várady
+et al., blends survey), and the pin's edge-spine shape is what failed. Gating on the fold
+keeps every non-folding blend on its old path, bit for bit. Against: a second march and a lap
+of SSI steps on folding rings (about 2x the trace cost there); the param no longer equals the
+edge's, so an open run cannot use it yet. Considered and rejected: the tangent-plane corner
+spine (exact for planes, 0.83 off on the cylinder and itself folded at d = 2); refining
+stations on the first spine (non-monotone in the fold zone, so the samples are out of order).
+Adversary: every grown and filleted case past the fold matches each face's closed form to
+1e-7; non-folding t_fillets made no retry (instrumented, side channel: 0 retries).
+
+**Truth (per-face area, closed forms).** Offset of the cut cylinder R 3 (side `2 pi (R+d) H`,
+base, cut `pi R² sqrt 2`, base torus Pappus, total Steiner `S + 2Md + 4 pi d²`, round = rest):
+slanted round d = 1/1.5/2/2.5 is 42.287701/68.143941/97.141773/129.281198; before,
+d = 2 gave 122.879355 (+25.74, the fold) and d = 2.5 refused `Stalled`. Fillets on R 5 at 45
+degrees (both rims, truth = the opening: K_r is the cut cylinder of radius 5 - r and mean
+height 10 - r (1 + sqrt 2), Steiner again): r = 1 matched before and after; r = 1.5, 2 folded
+before (the past-fold test fails at the slanted round's area on 0ffc40ee) and r = 2.5
+stalled; all match after. Concave rims r 1 to 2.5 build sound before and after.
+
+**Counts.** t_fillets and t_blend_replay pass before and after. Wall time is load noise on
+the shared host (load 45 on 24 cores): t_fillets back to back main / bl44 / main / bl44 read
+97 / 142 / 117 / 65 s; t_blend_replay 0.5-1.0 s. The side-channel count is the measure: an
+instrumented t_fillets made 0 retries, so the only added work on every non-folding blend is
+`Tracer::folds`, one spine `jet::<2>` and two dot products per rail knot, against a
+Krawczyk-certified station solve per knot. bbench (brep-bench fd392175, `--no-pin`), after:
+offset 50/12/0 and fillet 32/6/0 (built/refused/wrong); all six `slant-cut-cylinder` cases
+build, where at 0ffc40ee by-1.5 and by-2 were wrong (dA 5.9e-3, 4.6e-2), by-4 and
+past-its-ellipse-curvature refused at Trace, and on main (OF14a) by-1.5 and by-2 refused
+`Fold`. The refusals left are the same names as before.
+
+**Tests.** Added `crates/scx-blend/tests/slant_rim.rs` (three tests: convex short of and past
+the fold, per-face areas; concave builds) and `crates/scx-offset/tests/slant_cut_round.rs`
+(two tests, d = 1 and d = 1.5/2/2.5, per-face areas). Changed on purpose: OF14a's
+`a_blend_face_that_folds_is_refused_by_name` became `a_blend_face_past_the_rims_fold_builds_unfolded`
+(d = 1, 1.5, 2 round to their Steiner volume, sound, deterministic, through OF14a's gate):
+it proved the fold was refused by name; the body no longer folds, so the gate passes. The
+gate itself is unchanged and still guards open runs and other blends.
+
+**Open.** Open-run folds (refused `trace_folds`); a non-ring chain of several edges that
+folds; whether OF14a's gate can be relaxed once open runs are covered.
