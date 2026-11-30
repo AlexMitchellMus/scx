@@ -781,6 +781,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "scx-fates"
+version = "0.1.0"
+dependencies = [
+ "scx-boolean",
+ "scx-brep",
+ "scx-make",
+ "scx-num",
+]
+
+[[package]]
 name = "scx-hlr"
 version = "0.1.0"
 dependencies = [

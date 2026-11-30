@@ -1,0 +1,20 @@
+# Written for solidcorex.
+[package]
+name = "scx-fates"
+description = "solidcorex helper: what became of each face, edge and vertex, derived from Changes, and history across a chain of edits (research 86 §2)"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+scx-brep = { path = "../scx-brep" }
+scx-num = { path = "../scx-num" }
+
+[dev-dependencies]
+scx-boolean = { path = "../scx-boolean" }
+scx-make = { path = "../scx-make" }
+
+[lints]
+workspace = true
