@@ -8362,7 +8362,7 @@ closed form; no test was weakened.
   For: no double counting. Against: the nine are matched by subject, not run against the same input.
 
 Added work on existing paths: none (tests only). New rows: none.
-## 69. PR1g as built (11-30)
+## 70. PR1g as built (11-30)
 
 Both PR1f defects are fixed exactly; neither needed a refusal.
 
