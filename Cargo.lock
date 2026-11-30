@@ -929,6 +929,7 @@ dependencies = [
 name = "scx-repair"
 version = "0.1.0"
 dependencies = [
+ "scx-boolean",
  "scx-brep",
  "scx-check",
  "scx-curve",
@@ -999,6 +1000,7 @@ dependencies = [
  "scx-brep",
  "scx-check",
  "scx-curve",
+ "scx-make",
  "scx-mass",
  "scx-num",
  "scx-nurbs",
