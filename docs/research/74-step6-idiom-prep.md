@@ -11525,8 +11525,8 @@ pair's 6.4e-14 mm. Equal or more correct.
 ### 72.4 Checks
 
 fmt, clippy (`scx-surface`, `scx-stitch`, all targets, -D warnings), nextest of `scx-surface`,
-`scx-stitch` (ST4's truth tests), `scx-check` and `scx-repair`, `xtask lint`, and difftest
-`t_slice`, `t_sheet`, `pin_geom` (no difftest calls `curve_curve_gap` or the stitch directly).
+`scx-stitch` (ST4's truth tests), `scx-check` and `scx-repair` (824 passed), `xtask lint`, and the
+whole difftest after merging main (555 passed; none calls `curve_curve_gap` or the stitch directly).
 No test removed or weakened.
 
 ### 72.5 Open
