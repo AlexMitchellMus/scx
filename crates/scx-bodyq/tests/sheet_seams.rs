@@ -455,3 +455,31 @@ fn refusals_budget_stop_and_determinism() {
         Err(BodyqError::Cancelled)
     );
 }
+
+/// A sheet tilted by `theta` about the shared edge meets the flat one in a seam proved G0 and
+/// refuted at G1 by the angle between their normals, `theta` (research 81 §51: the ops-level
+/// bent sheet, against its closed form).
+#[test]
+fn a_sheet_tilted_about_the_shared_edge_meets_it_at_the_tilt() {
+    let a = rectangle(&Frame::WORLD, [0.0, 2.0], [0.0, 1.0]);
+    for theta in [0.1_f64, 0.5, 1.2] {
+        let (s, c) = fmath::sin_cos(theta);
+        // x runs up away from the edge x = 2, z is its normal: x cross y = z
+        let tilted = frame([2.0, 0.0, 0.0], [-s, 0.0, c], [c, 0.0, s]);
+        let b = rectangle(&tilted, [0.0, 2.0], [0.0, 1.0]);
+        let got = seams(&[&a, &b], 1e-6);
+        assert_eq!(got.seams.len(), 1, "{theta}: {got:?}");
+        let m = got.seams[0].continuity;
+        assert_eq!(m.proved, Some(Order::G0), "{theta}: {m:?}");
+        let Some(Limit::Refuted { order, .. }) = m.limit else {
+            panic!("{m:?}")
+        };
+        assert_eq!(order, Order::G1);
+        near(m.measured[0].bracket.hi, 0.0, 1e-9);
+        let angle = m.measured[1].bracket;
+        assert!(
+            angle.lo <= theta + 1e-9 && theta - 1e-9 <= angle.hi && angle.hi - angle.lo < 1e-6,
+            "{theta}: {angle:?}"
+        );
+    }
+}

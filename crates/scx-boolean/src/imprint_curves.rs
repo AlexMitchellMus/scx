@@ -684,8 +684,9 @@ fn merged(
         }
         let mut on = Vec::new();
         for e in &edges {
-            if let Some((t, _, d)) = edge_foot(*e, Side::A, at, budget)?
-                && d <= ops.coincidence(recorded(e.accuracy()), None)
+            let reach = ops.coincidence(recorded(e.accuracy()), None);
+            if let Some((t, _, d)) = edge_foot(*e, Side::A, at, reach, budget)?
+                && d <= reach
             {
                 on.push(On::Edge { edge: e.id(), t });
             }

@@ -1,0 +1,425 @@
+// Written for solidcorex. Apache-2.0.
+//! `move_faces` (research 78 LO4): box faces translated, offset and turned about an edge or a
+//! mid line, a cylinder's and a frustum's wall offset, each held to its closed-form volume, to
+//! the check and to equal record bytes on a second run; the pin's two tangent-edge volumes
+//! (a round moved out, a side moved into its round) proved through the moved surfaces; a move
+//! that would tear a blend refused by name; and the refusals of the call.
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+
+mod common;
+
+use core::f64::consts::PI;
+
+use common::{class, doc, mm, plain, with_cx};
+use scx_brep::op::Done;
+use scx_brep::{Brep, FaceId};
+use scx_check::Class;
+use scx_local::{
+    LocalCause, LocalError, LocalRefusal, Motion, MoveRefusal, MoveUnsupported, Moved,
+    ReplaceUnsupported, move_faces, remove_faces, replace_faces,
+};
+use scx_make::Span;
+use scx_mass::{RelAccuracy, volume};
+use scx_num::budget::{Budget, Stop};
+use scx_num::frame::Sense;
+use scx_num::math::Affine;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
+use scx_planar::{Region, Segment};
+use scx_surface::Surface;
+
+const DEG: f64 = PI / 180.0;
+
+fn vol(b: &Brep) -> f64 {
+    volume(
+        b,
+        RelAccuracy::new(1e-12).unwrap(),
+        &mut scx_brep::op::Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+fn close(a: f64, b: f64) {
+    assert!((a - b).abs() <= 1e-9 * b.abs().max(1.0), "{a} != {b}");
+}
+
+fn mv(b: &Brep, faces: &[FaceId], by: Motion) -> Result<Done<Moved>, LocalError> {
+    with_cx(|cx| move_faces(b, faces, by, cx))
+}
+
+/// Moves, then holds the result to the check, its volume and a second run's bytes.
+fn moved(b: &Brep, faces: &[FaceId], by: Motion, want: f64) -> Done<Moved> {
+    let done = mv(b, faces, by).unwrap();
+    close(vol(&done.body), want);
+    assert_eq!(class(&done.body), Class::Solid);
+    let again = mv(b, faces, by).unwrap();
+    assert_eq!(
+        scx_record::encode(&done.body).unwrap(),
+        scx_record::encode(&again.body).unwrap()
+    );
+    done
+}
+
+fn refused(r: Result<Done<Moved>, LocalError>) -> MoveRefusal {
+    match r {
+        Err(LocalError::Refused(LocalRefusal::Move(m))) => m,
+        other => panic!("not a move refusal: {:?}", other.map(|d| d.report.work)),
+    }
+}
+
+fn unit(x: f64, y: f64, z: f64) -> UnitVec3 {
+    Vec3::new(x, y, z).normalized().unwrap()
+}
+
+fn t(x: f64, y: f64, z: f64) -> Motion {
+    Motion::Translate(Vec3::new(x, y, z))
+}
+
+fn cube() -> scx_make::Made<scx_make::BlockFaces> {
+    scx_make::block(&plain(), [mm(10.0); 3], &doc()).unwrap()
+}
+
+fn cylinder() -> scx_make::Made<scx_make::CylinderFaces> {
+    scx_make::cylinder(&plain(), mm(5.0), mm(10.0), &doc()).unwrap()
+}
+
+/// The cube's x = 10 side, at index 1 of its sides.
+fn east(m: &scx_make::Made<scx_make::BlockFaces>) -> FaceId {
+    m.faces.sides[1]
+}
+
+#[test]
+fn a_box_face_translated() {
+    let m = cube();
+    moved(&m.body, &[m.faces.top], t(0.0, 0.0, 2.0), 1200.0);
+    moved(&m.body, &[m.faces.top], t(0.0, 0.0, -3.0), 700.0);
+    moved(&m.body, &[east(&m)], t(2.0, 0.0, 0.0), 1200.0);
+    // The face's own plane: sliding it within itself changes nothing.
+    moved(&m.body, &[east(&m)], t(0.0, 3.0, 4.0), 1000.0);
+}
+
+#[test]
+fn a_box_face_turned_about_its_edge_is_the_wedge() {
+    // x = 10 about the y axis through (10, 0, 0): the plane x = 10 + z tan(a).
+    let m = cube();
+    for a in [5.0_f64, -5.0, 20.0] {
+        let by = Motion::Rotate {
+            point: Point3::new(10.0, 0.0, 0.0),
+            axis: unit(0.0, 1.0, 0.0),
+            angle: a * DEG,
+        };
+        moved(
+            &m.body,
+            &[east(&m)],
+            by,
+            1000.0 + 500.0 * scx_num::fmath::tan(a * DEG),
+        );
+    }
+}
+
+#[test]
+fn a_top_turned_about_its_mid_line_gains_what_it_loses() {
+    let m = cube();
+    let by = Motion::Rotate {
+        point: Point3::new(5.0, 5.0, 10.0),
+        axis: unit(0.0, 1.0, 0.0),
+        angle: 7.0 * DEG,
+    };
+    moved(&m.body, &[m.faces.top], by, 1000.0);
+}
+
+#[test]
+fn offsets_go_along_the_outward_normal() {
+    let m = cube();
+    moved(&m.body, &[m.faces.top], Motion::Offset(mm(2.0)), 1200.0);
+    moved(&m.body, &[m.faces.top], Motion::Offset(mm(-3.0)), 700.0);
+    // Bottom and east together.
+    moved(
+        &m.body,
+        &[m.faces.bottom, east(&m)],
+        Motion::Offset(mm(2.0)),
+        12.0 * 10.0 * 12.0,
+    );
+    // Every face: a cube of 12 and one of 2.
+    let all: Vec<FaceId> = m.body.faces().map(scx_brep::Face::id).collect();
+    moved(&m.body, &all, Motion::Offset(mm(1.0)), 1728.0);
+    moved(&m.body, &all, Motion::Offset(mm(-4.0)), 8.0);
+}
+
+#[test]
+fn a_cylinder_wall_offset_and_moved() {
+    let m = cylinder();
+    let wall = m.faces.wall;
+    for d in [1.0, -1.0, 2.5] {
+        let r = 5.0 + d;
+        moved(&m.body, &[wall], Motion::Offset(mm(d)), PI * r * r * 10.0);
+    }
+    moved(
+        &m.body,
+        &[m.faces.top],
+        Motion::Offset(mm(3.0)),
+        PI * 25.0 * 13.0,
+    );
+    // Sideways: the caps' rims follow, the volume does not change.
+    moved(&m.body, &[wall], t(1.0, 0.0, 0.0), PI * 25.0 * 10.0);
+    // Along its axis the wall is the same surface.
+    moved(&m.body, &[wall], t(0.0, 0.0, 3.0), PI * 25.0 * 10.0);
+    // The wall collapses at the radius.
+    let MoveRefusal::OffsetCollapses { face, at } =
+        refused(mv(&m.body, &[wall], Motion::Offset(mm(-5.0))))
+    else {
+        panic!()
+    };
+    assert_eq!(face, wall);
+    assert!((at + 5.0).abs() < 1e-12, "{at}");
+}
+
+#[test]
+fn a_cylinder_wall_turned_is_a_slanted_cylinder() {
+    // About the y axis through the origin by a: the section by a horizontal plane is an
+    // ellipse of area pi r^2 / cos a, so the slice is pi r^2 h / cos a.
+    let m = cylinder();
+    let a = 20.0 * DEG;
+    let by = Motion::Rotate {
+        point: Point3::ORIGIN,
+        axis: unit(0.0, 1.0, 0.0),
+        angle: a,
+    };
+    moved(
+        &m.body,
+        &[m.faces.wall],
+        by,
+        PI * 25.0 * 10.0 / scx_num::fmath::cos(a),
+    );
+}
+
+#[test]
+fn a_frustum_wall_offset_is_a_radial_shift_of_d_over_cosine() {
+    // radius 5 at z = 0 to 3 at z = 10: half angle atan(-0.2), 1 / cos = sqrt(1.04).
+    let m = scx_make::cone(&plain(), [mm(5.0), mm(3.0)], mm(10.0), &doc()).unwrap();
+    let k = 1.04_f64.sqrt();
+    for d in [1.0, -0.5] {
+        let (r0, r1) = (5.0 + d * k, 3.0 + d * k);
+        let want = PI * 10.0 / 3.0 * (r0 * r0 + r0 * r1 + r1 * r1);
+        moved(&m.body, &[m.faces.wall], Motion::Offset(mm(d)), want);
+    }
+}
+
+/// `F(u) = integral of sqrt(r^2 - x^2) from 0 to u`.
+fn quarter_disc(r: f64, u: f64) -> f64 {
+    0.5 * (u * (r * r - u * u).sqrt() + r * r * scx_num::fmath::asin(u / r))
+}
+
+/// A 20 x 20 x 20 block whose edge at (20, 20) is rounded by a radius 5 about (15, 15): its
+/// faces `[bottom wall y=0, east x=20, round, north y=20, west x=0]` by segment, and its
+/// caps.
+fn rounded() -> scx_make::Made<scx_make::ExtrudeFaces> {
+    let p = Point2::new;
+    let outer = vec![
+        Segment::line(p(0.0, 0.0), p(20.0, 0.0)),
+        Segment::line(p(20.0, 0.0), p(20.0, 15.0)),
+        Segment::arc(p(15.0, 15.0), p(20.0, 15.0), p(15.0, 20.0), Sense::Forward),
+        Segment::line(p(15.0, 20.0), p(0.0, 20.0)),
+        Segment::line(p(0.0, 20.0), p(0.0, 0.0)),
+    ];
+    let region = Region::new(outer, vec![], doc().resolution()).unwrap();
+    scx_make::extrude(&region, &plain(), Span::new(mm(0.0), mm(20.0)), &doc()).unwrap()
+}
+
+fn replace(b: &Brep, with: &[(FaceId, Surface)]) -> Done<scx_local::Replaced> {
+    let done = with_cx(|cx| replace_faces(b, with, cx)).unwrap();
+    assert_eq!(class(&done.body), Class::Solid);
+    done
+}
+
+#[test]
+fn a_round_moved_out_has_its_closed_form_volume() {
+    // The pin's `local_operation.rs:4017`: the round on r 5.1 about the same axis; the sides,
+    // tangent to the round before, cut it at 15 + w, w = sqrt(5.1^2 - 25).
+    let m = rounded();
+    let round = m.faces.walls[0][2];
+    // `move_faces` does not reblend: the round, and the same move of its side, are refused.
+    let torn = refused(mv(&m.body, &[round], Motion::Offset(mm(0.1))));
+    assert_eq!(torn, MoveRefusal::TouchesBlend { faces: vec![round] });
+    // The surface the offset gives, put on the face by the core.
+    let Surface::Cylinder(c) = m.body.face(round).unwrap().surface() else {
+        panic!()
+    };
+    let (wider, _) = c.offset(mm(0.1)).unwrap();
+    let r = 5.1_f64;
+    let w = (r * r - 25.0).sqrt();
+    let done = replace(&m.body, &[(round, Surface::Cylinder(wider))]);
+    let inside = 5.0 * w + quarter_disc(r, 5.0) - quarter_disc(r, w);
+    close(vol(&done.body), 20.0 * (375.0 + inside));
+    // The tangent edges are met on the sides, at (20, 15 + w) and (15 + w, 20).
+    let at = |x: f64, y: f64| {
+        done.body
+            .vertices()
+            .any(|v| v.point().distance(Point3::new(x, y, 0.0)) <= 1e-9)
+    };
+    assert!(at(20.0, 15.0 + w) && at(15.0 + w, 20.0));
+}
+
+#[test]
+fn a_side_moved_into_its_round_has_its_closed_form_volume() {
+    // The pin's `local_operation.rs:4042`: x = 20 moved to 19.9 cuts the round at
+    // y = 15 + sqrt(0.99).
+    let m = rounded();
+    let side = m.faces.walls[0][1];
+    let round = m.faces.walls[0][2];
+    let torn = refused(mv(&m.body, &[side], t(-0.1, 0.0, 0.0)));
+    assert_eq!(torn, MoveRefusal::TouchesBlend { faces: vec![round] });
+    let by = Affine::translation(Vec3::new(-0.1, 0.0, 0.0));
+    let (plane, _) = m
+        .body
+        .face(side)
+        .unwrap()
+        .surface()
+        .transformed(&by)
+        .unwrap();
+    let done = replace(&m.body, &[(side, plane)]);
+    let want = 20.0 * (19.9 * 20.0 - 4.9 * 5.0 + quarter_disc(5.0, 4.9));
+    close(vol(&done.body), want);
+    let y = 15.0 + 0.99_f64.sqrt();
+    assert!(
+        done.body
+            .vertices()
+            .any(|v| v.point().distance(Point3::new(19.9, y, 0.0)) <= 1e-9)
+    );
+}
+
+#[test]
+fn a_side_far_from_the_round_moves_freely() {
+    // The west side meets nothing tangent: only the round's tangent edges count.
+    let m = rounded();
+    let west = m.faces.walls[0][4];
+    let done = moved(
+        &m.body,
+        &[west],
+        t(2.0, 0.0, 0.0),
+        20.0 * (18.0 * 20.0 - 25.0 + 25.0 * PI / 4.0),
+    );
+    assert!(done.report.work > 0);
+}
+
+#[test]
+fn a_blend_moved_with_its_tangent_sides_waits_on_the_tangent_meet() {
+    // Moving the round and both its sides together keeps the tangency, so none is torn; the
+    // new edges are tangent meets, which the core does not make yet (SM6b).
+    let m = rounded();
+    let [_, east, round, north, _] = m.faces.walls[0][..] else {
+        panic!()
+    };
+    let e = mv(&m.body, &[east, round, north], Motion::Offset(mm(1.0))).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            LocalError::Unsupported(LocalCause::Replace(ReplaceUnsupported::TangentMeet { .. }))
+        ),
+        "{e:?}"
+    );
+}
+
+#[test]
+fn nothing_moved_is_no_change() {
+    let m = cube();
+    let before = scx_record::encode(&m.body).unwrap();
+    for by in [
+        t(0.0, 0.0, 0.0),
+        Motion::Offset(mm(0.0)),
+        Motion::Rotate {
+            point: Point3::ORIGIN,
+            axis: UnitVec3::Z,
+            angle: 0.0,
+        },
+    ] {
+        let done = mv(&m.body, &[m.faces.top], by).unwrap();
+        assert_eq!(done.report.work, 0);
+        assert_eq!(scx_record::encode(&done.body).unwrap(), before);
+    }
+}
+
+#[test]
+fn a_sheet_has_no_outward_normal_to_offset_along() {
+    let m = cube();
+    let sheet = with_cx(|cx| remove_faces(&m.body, &[m.faces.top], cx)).unwrap();
+    let side = m.faces.sides[0];
+    assert_eq!(
+        refused(mv(&sheet.done.body, &[side], Motion::Offset(mm(1.0)))),
+        MoveRefusal::NoMaterialSide { face: side }
+    );
+    // A rigid move needs no side; the open edge is the core's (LO3) to refuse.
+    assert!(matches!(
+        mv(&sheet.done.body, &[side], t(0.0, -1.0, 0.0)).unwrap_err(),
+        LocalError::Unsupported(LocalCause::Replace(ReplaceUnsupported::NonManifold { .. }))
+    ));
+}
+
+#[test]
+fn bad_calls_are_refused() {
+    let m = cube();
+    let top = m.faces.top;
+    assert_eq!(
+        mv(&m.body, &[], t(0.0, 0.0, 1.0)).unwrap_err(),
+        LocalError::Refused(LocalRefusal::NoFaces)
+    );
+    let none = FaceId::from_raw(999);
+    assert_eq!(
+        mv(&m.body, &[none], t(0.0, 0.0, 1.0)).unwrap_err(),
+        LocalError::Refused(LocalRefusal::NoFace(none))
+    );
+    assert!(matches!(
+        mv(&m.body, &[top, top], t(0.0, 0.0, 1.0)).unwrap_err(),
+        LocalError::Refused(LocalRefusal::Replace(_))
+    ));
+    for by in [
+        t(f64::NAN, 0.0, 0.0),
+        Motion::Offset(mm(f64::INFINITY)),
+        Motion::Rotate {
+            point: Point3::ORIGIN,
+            axis: UnitVec3::Z,
+            angle: f64::NAN,
+        },
+    ] {
+        assert_eq!(refused(mv(&m.body, &[top], by)), MoveRefusal::NotFinite);
+    }
+}
+
+#[test]
+fn a_nurbs_offset_is_unsupported_by_name() {
+    use scx_num::extent1d::Extent1d;
+    use scx_num::extent2d::Extent2d;
+    let m = cube();
+    let Surface::Plane(p) = m.body.face(m.faces.top).unwrap().surface().clone() else {
+        panic!()
+    };
+    let over = Extent2d::from_intervals(
+        Extent1d::new(-20.0, 20.0).unwrap(),
+        Extent1d::new(-20.0, 20.0).unwrap(),
+    );
+    let n = Surface::Nurbs(std::sync::Arc::new(p.to_nurbs(&over).unwrap()));
+    let mut draft = m.body.edit();
+    draft.face_mut(m.faces.top).unwrap().surface = n;
+    let (body, _) = draft.finish(&doc()).unwrap();
+    assert_eq!(
+        mv(&body, &[m.faces.top], Motion::Offset(mm(1.0))).unwrap_err(),
+        LocalError::Unsupported(LocalCause::Move(MoveUnsupported::NurbsOffset {
+            face: m.faces.top
+        }))
+    );
+}
+
+#[test]
+fn errors_name_the_remedy() {
+    let m = rounded();
+    let round = m.faces.walls[0][2];
+    let e = mv(&m.body, &[round], Motion::Offset(mm(0.1))).unwrap_err();
+    let text = e.to_string();
+    assert!(
+        text.contains("fillets") && text.contains("reblend"),
+        "{text}"
+    );
+}

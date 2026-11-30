@@ -8,9 +8,13 @@
 //! - [`remove_faces`] (LO2): faces taken away with the gap left open; a solid becomes a sheet.
 //! - [`replace_faces`] (LO3): analytic faces put on new analytic surfaces, the body closed
 //!   around them with its topology kept.
+//! - [`move_faces`] (LO4): analytic faces moved by a rigid motion or offset along their
+//!   outward normal, over [`replace_faces`]; faces tangent to a blend are refused.
 //! - [`delete_faces`] (LO5): faces taken away and the gap closed by the neighbours: a
 //!   hole loop dropped, or the neighbours extended to their closed-form meet.
 //! - [`dome`] (LO9): a planar face raised into an exact rational cap on its own edges.
+//! - [`extend_sheet`] (LO8): a sheet grown past line and arc boundary edges on planes and
+//!   cylinders, the neighbours carried along.
 //! - [`draft_faces`] (LO11): planar, cylindrical and conical faces drafted about their trace
 //!   on a neutral plane in closed form, with break-through into other faces refused.
 //! - [`untrim`] (LO7): a face's holes taken away and its outer loop put back on the natural
@@ -23,6 +27,8 @@ mod delete;
 pub mod dome;
 mod draft;
 mod error;
+mod extend;
+mod motion;
 mod remove;
 mod replace;
 mod untrim;
@@ -34,6 +40,8 @@ pub use draft::{
     PULL_ACROSS_PLANE, draft_faces,
 };
 pub use error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
+pub use extend::{Continuation, ExtendRefusal, ExtendUnsupported, Extended, extend_sheet};
+pub use motion::{Motion, MoveRefusal, MoveUnsupported, Moved, TANGENT_ANGLE, move_faces};
 pub use remove::{NoItems, Removal, remove_faces};
 pub use replace::{ReplaceRefusal, ReplaceUnsupported, Replaced, replace_faces};
 pub use untrim::{Holes, LoopId, Untrim, Untrimmed, untrim};

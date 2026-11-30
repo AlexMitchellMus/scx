@@ -32,7 +32,7 @@ use scx_planar::{Which, crossings};
 use scx_surface::{Contact, CurveSurfaceHit, Plane, Surface, intersect_curve};
 
 use crate::error::{BadView, HlrError};
-use crate::outline::{self, FACING, FaceState, Faces, Outline, Outward};
+use crate::outline::{self, FaceState, Faces, Outline, Outward, RimLean, rim_lean};
 use crate::project::{Lens, NoImage, Piece, meet, pieces};
 use crate::silhouette::{self, OnFace, Silhouettes, Undecided, Why};
 use crate::tolerance::{PARALLEL, ROUNDING};
@@ -549,8 +549,10 @@ pub fn sweep_rim(tool: &Brep, along: UnitVec3, cx: &mut Cx<'_>) -> Result<SweepR
     })
 }
 
-/// How one face leans: split where a silhouette passes inside it, otherwise the sign of
-/// `n · d` at one point (constant on the face, which no silhouette crosses).
+/// How one face leans: split where a silhouette passes inside it or the lean takes both
+/// signs along its rim, otherwise the sign of `n · d` along the rim (constant on the face,
+/// which no silhouette crosses); along only where it is within [`crate::FACING`] of zero
+/// along the whole rim.
 fn lean_of(
     state: &FaceState<'_>,
     silhouettes: &Silhouettes,
@@ -586,16 +588,26 @@ fn lean_of(
             }
         }
     }
-    let Some(rim) = state.rims.first() else {
+    if state.rims.is_empty() {
         return Ok(Lean::Unknown(LeanUnknown::NoEdge));
+    }
+    // The whole rim, not one point of it: a silhouette that crosses the face meets its rim
+    // where the lean changes sign, wherever its middle lies (BO-tilt, 81 §34).
+    let rim = match rim_lean(state, view, budget, stop)? {
+        Ok(r) => r,
+        Err(why) => return Ok(Lean::Unknown(LeanUnknown::Silhouette(why))),
     };
-    let mid = 0.5 * (rim.interval.min() + rim.interval.max());
-    Ok(match state.lean_near(rim.curve, mid, view, budget, stop)? {
-        None => Lean::Unknown(LeanUnknown::Unplaced),
-        // Toward the viewer is against the motion.
-        Some(s) if s > FACING => Lean::Trailing,
-        Some(s) if s < -FACING => Lean::Leading,
-        Some(_) => Lean::Along,
+    // Toward the viewer is against the motion.
+    Ok(match rim {
+        RimLean {
+            away: true,
+            toward: true,
+            ..
+        } => Lean::Split,
+        RimLean { unplaced: true, .. } => Lean::Unknown(LeanUnknown::Unplaced),
+        RimLean { toward: true, .. } => Lean::Trailing,
+        RimLean { away: true, .. } => Lean::Leading,
+        RimLean { .. } => Lean::Along,
     })
 }
 

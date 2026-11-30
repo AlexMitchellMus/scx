@@ -4485,3 +4485,220 @@ Open:
 - An edge-based bound for faceted records (see above).
 - Sphere cost is now mostly the mesh side: 200k triangle pieces, each against its nearest
   faces.
+
+## LO8 as built (11-30)
+
+**Built.** `scx_local::extend_sheet(sheet, edges, by, how, cx) -> Result<Done<Extended>, LocalError>`
+in its own module (`crates/scx-local/src/extend.rs`; LO11 shares the crate). It grows a sheet
+past the picked boundary edges (picked by `EdgeId`) by the distance `by`, for line and arc
+edges on plane and cylinder faces.
+
+- `Continuation { Natural, Tangent, Curvature }`. Every analytic surface continues as itself,
+  so all three give the same result today (a test checks this). The surfaces go through LO1:
+  `scx_surface::extend` over the work box returns them unchanged and with no joints, and the
+  code checks that.
+- `Extended {}` carries nothing. The result is `Done`'s new body and its report.
+- Typed errors:
+  - `LocalRefusal::Extend(ExtendRefusal)`: `NoEdges`, `NoEdge`, `Repeated`, `NotBoundary`,
+    `NotPositive`, `BelowResolution`, `PastCentre`, `NeverMeets`, `WallsDisagree`, `Flips`,
+    `Crosses`.
+  - `LocalCause::Extend(ExtendUnsupported)`: `Surface`, `Curve`, `Neighbour`, `Vertex`,
+    `Unchecked`.
+- Each picked edge gets a closed-form *wall*, which is the surface its moved copy lies on. With
+  `o = t × N` (t is the loop direction, N the face normal):
+  - plane + line: the line moves by `d·o`, and the wall is the plane through it with normal `o`;
+  - plane + circle: the radius becomes `r ± d`, and the wall is the cylinder of that radius
+    (`PastCentre` if the new radius is under tolerance);
+  - cylinder + cross-section circle: the circle moves along the axis, and the wall is the plane
+    normal to the axis.
+- Vertices:
+  - two picked edges: the new curve meets the other edge's wall;
+  - one straight neighbour: the reach runs along its line (side extension through the
+    neighbour, LO3's case);
+  - one curved neighbour on a plane: a tangent line is inserted from the old vertex (LO3's
+    tangent continuation);
+  - a seam end: every 1-fin edge at that vertex is picked automatically (closure), and the point
+    must lie on every picked wall (`WallsDisagree` otherwise);
+  - anything else is `Unsupported(Vertex)`.
+- Plane faces' new loops are checked as an `scx_planar::Region`, which gives `Crosses` on a
+  self-crossing. scx-planar moved from dev-dependencies to dependencies (layer order holds;
+  `xtask lint` passes).
+
+**Decisions (proposed rulings).**
+1. *Walls in closed form, not the pin's general REACH/offset.* For: on lines and circles the
+   moved edge and its wall are exact, so plane trims are grown exactly (the brief asks for
+   this) and the only numerical step left is one curve–surface intersection per vertex.
+   Against: every new surface kind needs its own wall rule. Adversarial check: a sheared
+   neighbour (the trapezoid) and an arc meeting a line (the arch) both land on the closed-form
+   points `2 + 5/3`, `4.5` and `√(50+50√2)`. NURBS edges are refused as `Unsupported(Curve)`,
+   never approximated, so an unsupported kind cannot give a wrong answer.
+2. *Reach only forward, nearest hit.* The intersection runs over `[t, t ± L]`, with L the
+   work-box diagonal over the speed (or one period). A hit counts only if it lies outward of the
+   old point by more than the tolerance. For: a backward hit would shrink the sheet, and taking
+   the nearest hit is deterministic. Against: a neighbour that would meet the wall only past
+   the box is refused. Adversarial check: the half arch's side meets nothing forward and is
+   refused with `NeverMeets(neighbour)`; it is refused, not reported Unsupported, because the
+   geometry has no answer.
+3. *Seam closure.* Picking one edge at a seam vertex picks the other 1-fin edges there. For: on
+   an extruded arch, growing only one leg's top would tear the seam. Against: the caller gets
+   more than they named. The automatic picks show in the report's counts, and a vertex with two
+   or more seams is `Unsupported(Vertex)`.
+4. *No heal.* The pcurves of every touched face are rewritten, then `finish` runs. For: the
+   change is local and exact, so healing has nothing to fix, and running it would hide bugs.
+   Against: none found. The input is unchanged (tested).
+5. *Crossing check only on planes.* For: the region check on planes is exact and cheap.
+   Against: a curved face could self-cross unseen. Such faces are reported as
+   `Unsupported(Unchecked)`, never passed silently, and this is an open item.
+6. *A leg's outer edge may be grown.* The pin refuses this case. Here it gives the closed-form
+   box `[-5,-10,0, 5,0,10]` with area `+50`. Truth over pin: the result is a valid sheet.
+
+**Work counts** (throwaway timers, removed before commit; debug build). Work is one
+curve–surface intersection per vertex. Nothing is added to existing operations.
+
+| case | intersections | time per call |
+|---|---|---|
+| rectangle side | 2 | 19 µs |
+| quarter disc, bottom line | 2 | 23 µs |
+| quarter disc, arc | 2 | 20 µs |
+| arch top (with closure) | 4 | 52 µs |
+
+**Tests** (`crates/scx-local/tests/extend.rs`, 14 tests, every truth re-derived in closed form):
+- rectangle side: area `72 + 5L`, counts (1,4,4), input unchanged;
+- two picked sides: 14×13;
+- trapezoid: meets `2 + 5/3` and `4.5` (the pin's `trim_extend.rs:847-848`), with its area and
+  boxes;
+- sides crossing at +7: `Flips`;
+- arched sheet: top `√(50+50√2)`, area `5√(R²−25) + R²·asin(5/R)`, bottom `+50`;
+- half arch: top `5 + 5√3`; the side is refused with `NeverMeets`;
+- quarter disc tangent edge: `25π + 50`;
+- disc 5 → 8: `64π`; a radius-2 hole shrunk by 1: `400 − π`; shrunk by 3: `PastCentre`;
+- the three continuations are equal;
+- quarter cylinder: `125π`;
+- arch on legs: counts (3,10,8); z ∈ {0,15}; area `1.5·(100+50π)`; the outer leg side gives
+  `+50`;
+- J tip: 58 → 62 at +2, `Crosses` at +4;
+- bad distances and edges; a ruling is `Unsupported(Curve)`.
+
+No tests were removed.
+
+**Bugs found.** One test bug: the arc's top is not a vertex, so the box's y1 is 0, not 5.
+
+**Checks.**
+- `cargo fmt --check`: ok;
+- `cargo clippy -p scx-local --all-targets -- -D warnings`: clean;
+- `cargo nextest run -p scx-local -E 'binary(extend)'`: 14 passed;
+- `xtask lint`: passed.
+
+No difftest or wasm run was needed: no compared crate changed.
+
+**Sources consulted.**
+- The pin as a record of cases: `trim_extend.rs` (the 847-848 meets), `side_extend.rs`,
+  `extend_plane.rs` and the ops-layer extend.
+- Background, from standard texts and not re-read for this task: Hoschek–Lasser (*Fundamentals
+  of CAGD*) and Patrikalakis–Maekawa (*Shape Interrogation*). An offset of a line or a circle in
+  its plane is again a line or a circle, and an analytic surface is extended by itself.
+- No other kernel's code or documentation was read for this task.
+
+The pin's general offset-and-reach is replaced by closed-form walls (decision 1). It is kept
+only as the list of cases to cover.
+
+**Open.**
+- Cylinder rulings, and cone, sphere, torus and NURBS faces (LO8n). Tangent and Curvature
+  continuations matter only on NURBS (through LO1's joints).
+- A crossing check for curved faces.
+- A vertex with two or more seams.
+- Neighbours that would meet only past the work box.
+
+## LO4 as built (11-30)
+
+`scx_local::move_faces(body, faces, by: Motion, cx) -> Result<Done<Moved>, LocalError>`: each
+named face's surface is mapped, then LO3's `replace_faces` closes the body around the new
+surfaces. Nothing is rebuilt here: the operation is the surfaces, one refusal and the mapping of
+three causes.
+
+- **`Motion`.** `Translate(Vec3)`, `Rotate { point, axis: UnitVec3, angle: f64 }` and
+  `Offset(Length)`. The plan wrote `Rotate { axis: Line3, by: Angle }`; there is no `Angle` type
+  and `draft_faces` takes radians, so the point, a unit axis and radians are used (`Line3` would
+  also have pulled `scx-bodyq`'s type into the signature).
+- **Rigid motions** are `Surface::transformed(&Affine)` (`Affine::translation`, `Affine::rotation`):
+  an exact image for every analytic kind. A motion that leaves a surface equal returns the body
+  as it was with work 0 (LO3's own rule); a slide of a plane within itself or of a cylinder along
+  its axis is rebuilt without changing the volume.
+- **`Offset`** is `Surface::offset` (80 OF2a) by `out * d`, with `out` the face's material side
+  from topology (`out_side`, the one LO11 uses; its `out_sign` now wraps it). Positive grows the
+  solid at that face. A sheet's face has no side: `MoveRefusal::NoMaterialSide`. A collapse is
+  `OffsetCollapses { face, at }` (the cylinder's `at` is -5 for r 5), overflow
+  `OffsetOverflow`, a spindle torus `Unsupported(SpindleOffset)`, a NURBS or procedural face
+  `Unsupported(NurbsOffset)` before anything is fitted (LO4n, PK2).
+- **`TouchesBlend { faces }` (ruling F).** There is no blend record in step 8 (80's BL1), so a
+  blend is read from the body: an edge with exactly one of its two faces moved, a curved analytic
+  face on one side, and normals within `TANGENT_ANGLE = 1e-8` rad all along it (the proof
+  `scx_bodyq::tangent_all_along`; `Undecided` counts as tangent, as LO11's `contains_uv = None`
+  counts as on). The refusal names the curved faces. Planes alone never cost a proof. The remedy
+  is in the doc and in `Display`: remove the fillets first (LO6) or move with reblend (80's entry
+  in `scx-offset`). `scx-local` gets its `scx-bodyq` edge from 01's table (already listed).
+- **Fix in LO3 found by the port.** The pin's round moved out (`:4017`) meets the side
+  `x = 20` at `y = 15 +- w`, and the side moved in (`:4042`) meets the round at the same
+  `+- 0.995`: the old vertex is the tangent point, so the two hits are equidistant and
+  `min_by` took whichever came first. In the first case it took 13.995 and returned a body that
+  checks as `Solid` with its round sticking out past its side (V 7908.56 against 7905.88); the
+  second case passed only because the first came first. `hit_toward` now breaks a tie within the
+  resolution toward the mean of the old corners of the curved faces around the vertex ("the
+  round's side"), else of the replaced faces; with no tie it is the old nearest hit. No extra
+  intersection is made.
+
+Decisions:
+
+- **Blend by tangent edge, not by recognition.**
+  - For: it needs only the proof that exists; it covers cylinder, cone, torus and sphere rounds
+    alike; moving a blend with its tangent neighbours together is not wrongly refused.
+  - Against: a curved face tangent across one edge only (no fillet) is refused too, and LO6's
+    `identify` will say more precisely what a fillet is. LO6 can narrow the predicate.
+  - Adversarial check: the plan's "faces next to a blend" would refuse the pin's two cases; they
+    are the volume truths of the row. Here `move_faces` refuses both (`TouchesBlend`, naming the
+    round) and the same volumes are proved by putting the surface the motion gives on the face
+    through `replace_faces`, so the closed forms are still the test of the core.
+- **A blend moved with its tangent sides** (round and both sides offset together) is not torn,
+  and is refused by LO3 as `TangentMeet` (the new edges are tangent meets, SM6b). Tested by name;
+  not supported yet. An edge whose two faces move by one rigid map could be carried over without
+  a section; that is a possible LO3 improvement.
+- **Offset sign.** Along the outward normal, not the surface's natural normal, so the one rule
+  holds for both senses of a hole or a pin.
+
+Cost (throwaway `eprintln` per proof, removed): tangency proofs per `move_faces`, none for
+planes alone (all box cases), 2 for a cylinder or cone wall (the two rims; the seam has one face
+on both sides and is skipped), 1 for the side next to the round, 4 for the round itself (two
+tangent lines, two rims). `replace_faces`'s work is unchanged (its existing assertions, e.g.
+`cylinder_to_a_larger_radius` at 4, pass); the tie-break adds a mean of corner points per
+vertex.
+
+Tests (`crates/scx-local/tests/move_faces.rs`, 16; every success is held to its closed-form
+volume, `Class::Solid` and equal record bytes on a second run):
+
+- box top translated (1200, 700), side translated, slid in its own plane (1000);
+- the wedge: x = 10 turned about its bottom edge by 5, -5, 20 degrees, V = 1000 + 500 tan a;
+- the top turned about its mid line, V = 1000;
+- offsets: top, bottom with east, every face (12^3, 2^3);
+- cylinder wall offset +1, -1, 2.5 (pi r^2 h), a cap, a sideways translation, a slide along the
+  axis, collapse at -5, and the wall turned 20 degrees (pi r^2 h / cos a, an ellipse rim);
+- frustum wall offset by d is radius + d sqrt(1.04);
+- the pin's `:4017` (V = 20 (375 + A), tangent edges at (20, 15 + w) and (15 + w, 20)) and
+  `:4042` (V = 20 (19.9 * 20 - 4.9 * 5 + Q), edge at (19.9, 15 + sqrt(0.99))), each with the
+  `TouchesBlend` refusal naming the round and the volume through `replace_faces`;
+- a side far from the round moves freely; a blend with its sides waits on `TangentMeet`; zero
+  motions are no change with identical bytes; a sheet has no offset side and its rigid move is
+  LO3's `NonManifold`; bad calls; NURBS offset by name; the error text names the remedy.
+
+The pin's `:4017` and `:4042` ran under two "fix sets" (`UpstreamFixes::default` and `all`);
+there are no fix sets here, so each runs once. The pin's other `tangent_edges` and
+`a_refusal_leaves_the_input...` tests are not ported (the second is no longer a property:
+the input is `&Brep`).
+
+Open:
+
+- Offsets and rotations of a sphere or torus wall: LO3 refuses their seams and poles.
+- NURBS offsets (LO4n, PK2); tangent-meet outputs (SM6b); a rigid carry of edges between two
+  faces moved by one map.
+- LO6's recognition may narrow `TouchesBlend`'s predicate.
+- Sources: the pin (`local_operation.rs:4017, :4042`, `offset_faces.rs` for the tangent-blend
+  notion), 78 §2.6, 80 OF2a as built. No other kernel source was read.

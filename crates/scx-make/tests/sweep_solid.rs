@@ -15,7 +15,7 @@
 
 use core::f64::consts::PI;
 
-use scx_boolean::{BooleanError, BooleanOp, boolean_all};
+use scx_boolean::{BooleanOp, boolean_all};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::{Class, Scope};
@@ -118,30 +118,11 @@ fn box_along_lines_is_the_minkowski_box() {
     }
 }
 
-/// In a tilted frame the union trips a Boolean `Defect(LooseSpan)` on faces the prisms share
-/// with the box (75 "MK8 as built", Bugs): the same defect as two tilted blocks sharing a
-/// face, with no sweep. Each answer is the Minkowski box or that defect;
-/// `box_along_lines_in_a_tilted_frame_whole` asserts the whole answer.
+/// The same boxes in a tilted frame: the prisms share faces with the box there, which the
+/// Boolean once answered `Defect(LooseSpan)` for (75 "MK8 as built", Bugs; fixed by BO-tilt,
+/// 81 §34).
 #[test]
 fn box_along_lines_in_a_tilted_frame() {
-    let mut built = 0;
-    for local in MOTIONS {
-        match box_case(&tilted(), local) {
-            (Ok(s), want) => {
-                is_solid(&s.body);
-                close(volume(&s.body), want);
-                built += 1;
-            }
-            (Err(SweepSolidError::Boolean(BooleanError::Defect(_))), _) => {}
-            (Err(e), _) => panic!("{e:?}"),
-        }
-    }
-    assert!(built >= 2, "{built} of {} built", MOTIONS.len());
-}
-
-#[test]
-#[ignore = "Boolean Defect(LooseSpan) on a face shared in a tilted frame (75 MK8 as built, Bugs)"]
-fn box_along_lines_in_a_tilted_frame_whole() {
     for local in MOTIONS {
         let (s, want) = box_case(&tilted(), local);
         let s = s.unwrap();
@@ -150,23 +131,25 @@ fn box_along_lines_in_a_tilted_frame_whole() {
     }
 }
 
+/// A block and thinner ones against its face, all in the tilted frame, with no sweep: each
+/// union is the joined block. The shared face's edges lie along the face's uv box, where
+/// the clip once cut the overlap at a parameter of the rounding's choosing (BO-tilt).
 #[test]
 fn two_tilted_blocks_sharing_a_face() {
-    // The Boolean defect above, with no sweep: a block and a thinner one against its face,
-    // both in the tilted frame. Kept as the record; it is not fixed here.
     let (a, b, c) = BOX;
     let t = tilted();
     let doc = doc();
     let one = block(&t, [mm(a), mm(b), mm(c)], &doc).unwrap().body;
-    for (dx, defect) in [(1.5, false), (1.0, true)] {
+    for dx in [1.5, 1.0, 0.5, 0.25, 2.0, 3.0] {
         let at = Frame::new(t.origin() - *t.x() * dx, t.z().as_vec(), t.x().as_vec()).unwrap();
         let two = block(&at, [mm(dx), mm(b), mm(c)], &doc).unwrap().body;
-        let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
-        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-        match boolean_all(&one, &[&two], BooleanOp::Union, &mut cx) {
-            Ok(d) => close(volume(&d.body), (a + dx) * b * c),
-            Err(BooleanError::Defect(_)) if defect => {}
-            Err(e) => panic!("dx {dx}: {e:?}"),
+        for (p, q) in [(&one, &two), (&two, &one)] {
+            let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let d = boolean_all(p, &[q], BooleanOp::Union, &mut cx)
+                .unwrap_or_else(|e| panic!("dx {dx}: {e:?}"));
+            is_solid(&d.body);
+            close(volume(&d.body), (a + dx) * b * c);
         }
     }
 }
@@ -235,8 +218,7 @@ fn frustum_along_and_across_its_axis() {
     let (big, small, h) = (2.0, 1.0, 3.0);
     let own = PI * h / 3.0 * (big * big + big * small + small * small);
     // Along the axis the shadow is the big cap; across it, the trapezoid through the axis.
-    // In the tilted frame the union may trip the shared-face Boolean defect (as for the box).
-    for (frame, strict) in [(Frame::WORLD, true), (tilted(), false)] {
+    for frame in [Frame::WORLD, tilted()] {
         let body = cone(&frame, [mm(big), mm(small)], mm(h), &doc())
             .unwrap()
             .body;
@@ -245,15 +227,10 @@ fn frustum_along_and_across_its_axis() {
             (*frame.z() * -2.5, PI * big * big),
             (*frame.x() * -1.75, (big + small) * h),
         ] {
-            match sweep(&body, v) {
-                Ok(s) => {
-                    assert_eq!(s.route, Route::Quadric);
-                    is_solid(&s.body);
-                    close(volume(&s.body), own + v.length() * shadow);
-                }
-                Err(SweepSolidError::Boolean(BooleanError::Defect(_))) if !strict => {}
-                Err(e) => panic!("{e:?}"),
-            }
+            let s = sweep(&body, v).unwrap();
+            assert_eq!(s.route, Route::Quadric);
+            is_solid(&s.body);
+            close(volume(&s.body), own + v.length() * shadow);
         }
     }
 }

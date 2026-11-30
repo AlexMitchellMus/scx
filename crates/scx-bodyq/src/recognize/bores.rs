@@ -205,10 +205,11 @@ fn material_outside(face: Face<'_>, sense: scx_num::frame::Sense) -> bool {
     face.shell(away).region().is_solid() && !face.shell(away.other()).region().is_solid()
 }
 
-/// The face's extent along its surface's axis: the `v` span of its uv box.
+/// The face's extent along its surface's axis: the `v` span its region reaches
+/// ([`Face::uv_extent`]), not the span of its pcurves' enclosure, which may pass it.
 fn extent(face: Face<'_>) -> Result<[f64; 2], BodyqError> {
     let b = face
-        .uv_box()
+        .uv_extent()
         .ok_or_else(|| BodyqError::Defect(BodyqDefect::NoUvBox { face: face.id() }))?;
     let v = b.y_interval();
     Ok([v.min(), v.max()])

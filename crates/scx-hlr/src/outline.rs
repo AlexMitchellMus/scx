@@ -310,8 +310,6 @@ fn edge_stretches(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Placed<Vec<Extent1d>>, HlrError> {
-    let (lo, hi) = (interval.min(), interval.max());
-    let eps = ROUNDING * lo.abs().max(hi.abs()).max(hi - lo);
     let mut cuts: Vec<f64> = Vec::new();
     for s in states {
         match cuts_of(edge, s, view, budget, stop)? {
@@ -319,20 +317,7 @@ fn edge_stretches(
             Err(u) => return Ok(Err(OutlineUndecided::Cuts(u))),
         }
     }
-    cuts.retain(|&c| lo + eps < c && c < hi - eps);
-    cuts.sort_by(f64::total_cmp);
-    let mut bounds = vec![lo];
-    for c in cuts {
-        if bounds.last().is_some_and(|&l| c > l + eps) {
-            bounds.push(c);
-        }
-    }
-    if bounds.last().is_some_and(|&l| hi > l + eps) {
-        bounds.push(hi);
-    } else if let Some(l) = bounds.last_mut() {
-        // A last cut within rounding of the end is the end.
-        *l = hi;
-    }
+    let bounds = bounds(interval, cuts);
     let mut ranges: Vec<Extent1d> = Vec::new();
     for (&a, &b) in bounds.iter().zip(bounds.iter().skip(1)) {
         budget.charge(1)?;
@@ -364,6 +349,71 @@ fn edge_stretches(
         }
     }
     Ok(Ok(ranges))
+}
+
+/// `interval` cut at `cuts`, in order, with the cuts within rounding of each other or of
+/// an end merged.
+fn bounds(interval: Extent1d, mut cuts: Vec<f64>) -> Vec<f64> {
+    let (lo, hi) = (interval.min(), interval.max());
+    let eps = ROUNDING * lo.abs().max(hi.abs()).max(hi - lo);
+    cuts.retain(|&c| lo + eps < c && c < hi - eps);
+    cuts.sort_by(f64::total_cmp);
+    let mut bounds = vec![lo];
+    for c in cuts {
+        if bounds.last().is_some_and(|&l| c > l + eps) {
+            bounds.push(c);
+        }
+    }
+    if bounds.last().is_some_and(|&l| hi > l + eps) {
+        bounds.push(hi);
+    } else if let Some(l) = bounds.last_mut() {
+        // A last cut within rounding of the end is the end.
+        *l = hi;
+    }
+    bounds
+}
+
+/// How a face leans along its whole rim ([`rim_lean`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct RimLean {
+    /// Some stretch leans against the viewer by more than [`FACING`].
+    pub(crate) away: bool,
+    /// Some stretch leans toward the viewer by more than [`FACING`].
+    pub(crate) toward: bool,
+    /// Some stretch could not be placed.
+    pub(crate) unplaced: bool,
+}
+
+/// How `s` leans along every edge of its rim. The lean `n . v` is zero on the face's
+/// surface only on its silhouette set, which meets an edge at the edge's crossings with
+/// the splitting planes ([`cuts_of`], closed forms); between two of them its sign holds,
+/// so one sample (taken a hair inside where the face is edge-on there) decides each
+/// stretch, and the stretches together cover the whole rim (BO-tilt, 81 §34).
+pub(crate) fn rim_lean(
+    s: &FaceState<'_>,
+    view: &View,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Result<RimLean, Undecided>, HlrError> {
+    let mut out = RimLean::default();
+    for rim in &s.rims {
+        let cuts = match cuts_of(rim.edge, s, view, budget, stop)? {
+            Ok(c) => c,
+            Err(u) => return Ok(Err(u)),
+        };
+        let bounds = bounds(rim.interval, cuts);
+        for (&a, &b) in bounds.iter().zip(bounds.iter().skip(1)) {
+            stop.check()?;
+            budget.charge(1)?;
+            match s.lean_near(rim.curve, 0.5 * (a + b), view, budget, stop)? {
+                None => out.unplaced = true,
+                Some(l) if l > FACING => out.toward = true,
+                Some(l) if l < -FACING => out.away = true,
+                Some(_) => {}
+            }
+        }
+    }
+    Ok(Ok(out))
 }
 
 /// The parameters on `edge` where `s`'s facing may change.
