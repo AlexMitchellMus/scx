@@ -8,9 +8,10 @@
 use std::sync::Arc;
 
 use scx_brep::{Brep, EdgeId, FaceId, UvSide, VertexId};
-use scx_curve::{Curve, Curve2, Line2};
+use scx_curve::{Curve, Curve2, CurveError, Inversion, Line2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::domain::ParamDomain;
+use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::jet::SurfaceJet;
@@ -26,9 +27,10 @@ use scx_surface::blend::{
 };
 
 use crate::TraceError;
+use crate::angle;
 use crate::chain::{Chain, ROUNDING, curve_of, decide_sides, read};
 use crate::closed::{self, Closed};
-use crate::size::{Size, SizeError};
+use crate::size::{Chamfer, Size, SizeError};
 
 const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
 
@@ -322,6 +324,8 @@ struct Tracer<'a> {
     blend: Blend,
     edge_t: [f64; 2],
     tol: f64,
+    /// The asked size's scale, for the knife-edge rule on a boundary edge at a join.
+    scale: f64,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -359,9 +363,21 @@ fn run(
         }
         _ => None,
     };
-    let at = match law {
-        Some(l) => crate::size::law_at_wedge(l, e, tm, theta).map_err(size_err)?,
-        None => asked
+    // a distance and angle beside a curved face ends on that face (row BL30)
+    let true_feet = match asked {
+        Size::Chamfer(Chamfer::DistanceAngle {
+            distance,
+            angle,
+            along,
+        }) if section == Section::Chord => {
+            angle::true_feet(body, e, &reading, sides, distance, angle, along)?
+        }
+        _ => None,
+    };
+    let at = match (law, true_feet) {
+        (Some(l), _) => crate::size::law_at_wedge(l, e, tm, theta).map_err(size_err)?,
+        (None, Some(t)) => t.at,
+        (None, None) => asked
             .at_wedge(e, reading.faces, theta, section)
             .map_err(size_err)?,
     };
@@ -390,9 +406,13 @@ fn run(
         let uv = reading.uv.get(k).copied().unwrap_or(Point2::ORIGIN);
         let w = reading.into.get(k).copied().unwrap_or(b0);
         let d = at.setbacks.get(k).copied().unwrap_or(d_hi);
+        let near = match true_feet {
+            Some(t) => t.feet.get(k).copied().unwrap_or(reading.p),
+            None => reading.p + w * d,
+        };
         budget.charge(1)?;
         let seed = s
-            .invert(reading.p + w * d, Some(uv), None, budget, stop)
+            .invert(near, Some(uv), None, budget, stop)
             .map_err(|_| TraceError::NoFoot {
                 edge: e,
                 face: *face_id,
@@ -410,6 +430,11 @@ fn run(
     let mut size = at.size;
     let mut seed_blend = Blend::new([s0.clone(), s1.clone()], curve.clone(), size, section)
         .map_err(|cause| TraceError::Blend { cause })?;
+    // the true chamfer's offsets hold along the edge only in a class that keeps the section
+    // rigid (crate::angle)
+    if true_feet.is_some() && seed_blend.exact().is_none() {
+        return Err(size_err(SizeError::AngleNotHeld { edge: e }));
+    }
     // a chamfer's setbacks are held at every station where no analytic class keeps the
     // wedge fixed (research 80 BL17c); where one does, the middle's offsets are the same
     // chamfer and keep the round's closed form
@@ -427,6 +452,7 @@ fn run(
         blend: seed_blend,
         edge_t: [ta, tb],
         tol,
+        scale: asked.scale().mm(),
     };
 
     let speed = |t: f64| curve.jet::<1>(t, Approach::Above).d[0].length();
@@ -513,8 +539,8 @@ fn run(
         .rail_knot(&first)
         .map_err(|cause| TraceError::Rail { edge: e, cause })?;
 
-    let fwd = tracer.march(&k0, 1.0, lims[1], budget, stop)?;
-    let bwd = tracer.march(&k0, -1.0, lims[0], budget, stop)?;
+    let fwd = tracer.march(&k0, 1.0, lims[1], end_join, budget, stop)?;
+    let bwd = tracer.march(&k0, -1.0, lims[0], start_join, budget, stop)?;
 
     let mut spans: Vec<RailSpan> = bwd.spans.iter().rev().copied().collect();
     spans.extend(fwd.spans.iter().copied());
@@ -833,6 +859,47 @@ impl Tracer<'_> {
             })
     }
 
+    /// Whether rail `j`'s foot at `end`, the station at a join `v`, lies on a boundary edge
+    /// of its face that ends at `v` and across which the face runs on smoothly (BL31): the
+    /// rail continues onto the face across, which holds the join, so it does not leave
+    /// there. Its crossing is a tangent contact with the surface across (a double root), so
+    /// [`crate::leaves`] could never certify it; this is the plan's join, not an exit.
+    fn on_seam_at_join(
+        &self,
+        j: usize,
+        v: VertexId,
+        end: &Station,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, TraceError> {
+        let (Some(&face), Some(&foot)) = (self.faces.get(j), end.feet().get(j)) else {
+            return Ok(false);
+        };
+        let Ok(cands) = crate::leave::candidates(self.body, self.edge, face) else {
+            return Ok(false);
+        };
+        for c in cands.iter().filter(|c| c.ends.iter().any(|(w, _)| *w == v)) {
+            budget.charge(1)?;
+            let domain = Extent1d::new(c.interval[0], c.interval[1]);
+            let near = match c.curve.invert_within(foot, domain.as_ref(), budget, stop) {
+                Ok(Inversion::Inside(f)) => f.distance <= self.tol + c.accuracy,
+                Err(CurveError::Exhausted(x)) => return Err(TraceError::Exhausted(x)),
+                Err(CurveError::Stopped) => return Err(TraceError::Stopped),
+                // off the edge's span, or no answer: not on the seam, the exit stands
+                Ok(Inversion::Outside(_)) | Err(_) => false,
+            };
+            if !near {
+                continue;
+            }
+            match crate::sides(self.body, c.edge, self.scale, budget, stop) {
+                Err(TraceError::Smooth { .. }) => return Ok(true),
+                Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
+                _ => {}
+            }
+        }
+        Ok(false)
+    }
+
     fn inside_edge(&self, t: f64) -> bool {
         let [a, b] = self.edge_t;
         a <= t && t <= b
@@ -845,6 +912,7 @@ impl Tracer<'_> {
         k0: &RailKnot,
         dir: f64,
         limit: f64,
+        join: Option<VertexId>,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Leg, TraceError> {
@@ -894,6 +962,20 @@ impl Tracer<'_> {
             for (j, slot) in found.iter_mut().enumerate() {
                 if open.get(j).copied().unwrap_or(false) {
                     *slot = self.exit(j, &cur, &knot, &span, dir, budget)?;
+                }
+            }
+            // a rail that reaches a join on the smooth edge its face continues across is
+            // not leaving: it runs on onto the next link's face (BL31)
+            if let Some(v) = join
+                && t1 == limit
+            {
+                for (j, slot) in found.iter_mut().enumerate() {
+                    if let Some((bracket, _)) = slot
+                        && bracket[1] == limit
+                        && self.on_seam_at_join(j, v, knot.station(), budget, stop)?
+                    {
+                        *slot = None;
+                    }
                 }
             }
             let mut first: Option<(usize, [f64; 2], Station)> = None;

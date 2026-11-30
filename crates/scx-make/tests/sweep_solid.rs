@@ -185,6 +185,39 @@ fn cylinder_along_its_axis_extends_it() {
     close(volume(&s.body), PI * r * r * (h + d));
 }
 
+/// A block swept along its own axis is a block: 6 faces, 12 edges, 8 vertices, whether or
+/// not the union met the sides at the leading face's prism (the edges are joined after it).
+#[test]
+fn block_along_its_axis_is_a_block_by_count() {
+    let body = block(&tilted(), [mm(2.0), mm(3.0), mm(4.0)], &doc())
+        .unwrap()
+        .body;
+    for k in [1.0, 3.0] {
+        let s = sweep(&body, *tilted().z() * (1.5 * k)).unwrap();
+        is_solid(&s.body);
+        let counts = (
+            s.body.faces().len(),
+            s.body.edges().len(),
+            s.body.vertices().len(),
+        );
+        assert_eq!(counts, (6, 12, 8));
+    }
+}
+
+/// A cylinder swept along its axis keeps its seam one edge: 3 faces, 3 edges, 2 vertices.
+#[test]
+fn cylinder_along_its_axis_is_a_cylinder_by_count() {
+    let body = cylinder(&tilted(), mm(1.5), mm(2.0), &doc()).unwrap().body;
+    let s = sweep(&body, *tilted().z() * 3.25).unwrap();
+    is_solid(&s.body);
+    let counts = (
+        s.body.faces().len(),
+        s.body.edges().len(),
+        s.body.vertices().len(),
+    );
+    assert_eq!(counts, (3, 3, 2));
+}
+
 #[test]
 fn cylinder_across_its_axis_adds_its_shadow() {
     let (r, h) = (1.5, 2.0);

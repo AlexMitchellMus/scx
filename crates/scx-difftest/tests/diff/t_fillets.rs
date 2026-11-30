@@ -38,12 +38,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::Value as Json;
 
+use super::pin_record::tree;
 use scx_blend::{
     BlendAsk, BlendOptions, Chamfer, EdgeLaw, InsertError, SetBack, Size, edge_faces_along,
 };
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, VertexId};
-use scx_import_sc::{Object, Value};
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::units::Length;
@@ -324,27 +324,6 @@ fn point(v: &Json) -> Option<[f64; 3]> {
 // ---------------------------------------------------------------------------------------
 // scx
 
-/// serde's tree as the record reader's.
-fn value(j: &Json) -> Value {
-    match j {
-        Json::Null => Value::Null,
-        Json::Bool(b) => Value::Bool(*b),
-        Json::Number(n) => match (n.as_u64(), n.as_i64(), n.as_f64()) {
-            (Some(u), _, _) => Value::Unsigned(u),
-            (None, Some(i), _) => Value::Negative(i),
-            (_, _, f) => Value::Float(f.unwrap_or(f64::NAN)),
-        },
-        Json::String(s) => Value::Text(s.clone()),
-        Json::Array(a) => Value::Array(a.iter().map(value).collect()),
-        Json::Object(o) => {
-            let mut e: Vec<(String, Value)> =
-                o.iter().map(|(k, v)| (k.clone(), value(v))).collect();
-            e.sort_by(|a, b| a.0.cmp(&b.0));
-            Value::Object(Object::new(e).unwrap())
-        }
-    }
-}
-
 struct Opened {
     body: Brep,
     edges: Vec<EdgeId>,
@@ -352,7 +331,7 @@ struct Opened {
 }
 
 fn open(record: &Json) -> Result<Opened, String> {
-    let r = scx_import_sc::record::Brep::from_value(&value(record))
+    let r = scx_import_sc::record::Brep::from_value(&tree(record)?)
         .map_err(|e| format!("record: {e}"))?;
     let doc = Document::default();
     let built = scx_import_sc::build::build(&r, &doc, &mut Budget::unlimited(), &Stop::new())
@@ -942,24 +921,14 @@ fn scaled(c: &Call, s: f64) -> Call {
 /// MR1).
 const VARIANTS_KNOWN: &[relations::Known] = &[
     relations::Known {
-        case: "1986-chamfer-arc-edge-of-joined-sectors#3 *",
-        cause: "the untransformed result fails `contract` with radial contacts (`FaceUnbounded`), which the progress gate's refused-contacts contract passes",
-        row: "MR1h",
+        case: "2903-original-rim-chamfer#0 far",
+        cause: "far from the origin the checker's radial-order test on edge 6 exhausts its budget (an interval 5e-8 wide at t = 4.9e-4), leaving 4 faces undecided where the untransformed result is decided; MR1c's pole and chart fixes did not change it",
+        row: "MR1n",
     },
     relations::Known {
-        case: "219-pattern-of-filleted-pockets#3 *",
-        cause: "the untransformed result fails `contract` with radial contacts (`FaceUnbounded`), which the progress gate's refused-contacts contract passes",
-        row: "MR1h",
-    },
-    relations::Known {
-        case: "2852-fillet-outer-round-concentric-with-inner#3 *",
-        cause: "the untransformed result fails `contract` with radial contacts (`FaceUnbounded`), which the progress gate's refused-contacts contract passes",
-        row: "MR1h",
-    },
-    relations::Known {
-        case: "every-l-bracket-both-bends-r3-r8-concentric#3 *",
-        cause: "the untransformed result fails `contract` with radial contacts (`FaceUnbounded`), which the progress gate's refused-contacts contract passes",
-        row: "MR1h",
+        case: "2903-original-rim-round#0 far",
+        cause: "far from the origin the checker's radial-order test on edge 6 exhausts its budget (an interval 5e-8 wide at t = 4.9e-4), leaving 4 faces undecided where the untransformed result is decided; MR1c's pole and chart fixes did not change it",
+        row: "MR1n",
     },
     relations::Known {
         case: "2893-chamfer-two-distances-past-the-top-refused#3 *",
@@ -1015,11 +984,6 @@ const VARIANTS_KNOWN: &[relations::Known] = &[
         case: "5300-fillet-tube-rim-as-wide-as-its-wall#3 *",
         cause: "the untransformed result keeps two vertices 1e-15 apart (`VerticesWithinCoincidence`)",
         row: "MR1j",
-    },
-    relations::Known {
-        case: "2752-fillet-rim-of-flat-cut-on-sphere#3 *",
-        cause: "the transform refuses the body's horn torus (major radius equal to minor) as `SelfIntersecting`, a face the record holds",
-        row: "MR1k",
     },
 ];
 

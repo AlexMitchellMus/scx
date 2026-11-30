@@ -147,6 +147,18 @@ impl Circle {
         jet3(&self.frame, r, r * self.sense.sign(), t)
     }
 
+    /// [`Self::jet_over`] with the point moved by `-about`, the frame's origin taken less
+    /// `about` before the radius terms are added ([`Curve::jet_about_over`]).
+    pub(crate) fn jet_about_over<T: Trig, const D: usize>(
+        &self,
+        t: T,
+        about: Point3,
+    ) -> CurveJet<D, T> {
+        let r = self.radius.mm();
+        let o = less(self.frame.origin(), about);
+        jet3_from(o, &self.frame, r, r * self.sense.sign(), t)
+    }
+
     /// The same circle run the other way, `C'(t) = C(-t)`: the sense reversed, the frame
     /// and radius kept. Exact: `C'(t)` has `C(-t)`'s bits (the sine is odd and the cosine
     /// even to the bit).
@@ -282,6 +294,17 @@ impl Ellipse {
             self.semi_y.mm() * self.sense.sign(),
             t,
         )
+    }
+
+    /// [`Self::jet_over`] with the point moved by `-about`, as [`Circle::jet_about_over`].
+    pub(crate) fn jet_about_over<T: Trig, const D: usize>(
+        &self,
+        t: T,
+        about: Point3,
+    ) -> CurveJet<D, T> {
+        let o = less(self.frame.origin(), about);
+        let (a, b) = (self.semi_x.mm(), self.semi_y.mm() * self.sense.sign());
+        jet3_from(o, &self.frame, a, b, t)
     }
 
     /// The same ellipse run the other way, `C'(t) = C(-t)`: the sense reversed, the frame
@@ -527,12 +550,24 @@ fn point3<T: Trig>(f: &Frame, a: f64, b: f64, t: T) -> Point3<T> {
 }
 
 fn jet3<T: Trig, const D: usize>(f: &Frame, a: f64, b: f64, t: T) -> CurveJet<D, T> {
+    jet3_from(f.origin().map(T::lift), f, a, b, t)
+}
+
+/// [`jet3`] with the frame's origin given as `o` in `T`: the frame's origin less a point
+/// near the curve (see [`Curve::jet_about_over`]).
+fn jet3_from<T: Trig, const D: usize>(
+    o: Point3<T>,
+    f: &Frame,
+    a: f64,
+    b: f64,
+    t: T,
+) -> CurveJet<D, T> {
     let (s, c) = t.sin_cos();
     let (a, b) = (T::lift(a), T::lift(b));
     let (x, y) = (lift3::<T>(f.x().as_vec()), lift3::<T>(f.y().as_vec()));
     let (cx, cy) = coeffs(0, a, b, s, c);
     CurveJet {
-        point: f.origin().map(T::lift) + x * cx + y * cy,
+        point: o + x * cx + y * cy,
         d: core::array::from_fn(|k| {
             let (cx, cy) = coeffs(k + 1, a, b, s, c);
             x * cx + y * cy
@@ -579,6 +614,17 @@ fn points2(f: &Frame2, a: f64, b: f64, ts: &[f64], out: &mut [Point2]) {
         let (s, c) = Trig::sin_cos(t);
         *p = o + x * (a * c) + y * (b * s);
     }
+}
+
+/// `o - about` per coordinate in `T`: one rounding of a difference (an enclosure in
+/// [`Ivl`](scx_num::interval::Ivl)), of the two points' distance, not their size.
+pub(crate) fn less<T: Trig>(o: Point3, about: Point3) -> Point3<T> {
+    let l = T::lift;
+    Point3::new(
+        l(o.x) - l(about.x),
+        l(o.y) - l(about.y),
+        l(o.z) - l(about.z),
+    )
 }
 
 fn lift3<T: Trig>(v: Vec3) -> Vec3<T> {

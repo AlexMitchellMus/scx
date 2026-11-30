@@ -217,11 +217,12 @@ fn cases(d: f64) -> Vec<Case> {
             label: "plate thicken",
             body: plate(),
             op: Box::new(move |b, m| {
-                // a negative distance thickens the other side
-                let how = if d < 0.0 {
-                    Thicken::In(mm(m.length(-d)))
-                } else {
-                    Thicken::Out(mm(m.length(d)))
+                // the side is named by a point, which the map carries: above the plate for
+                // a positive distance, below it for a negative one
+                let above = Point3::new(6.0, 4.0, d.signum() * 5.0);
+                let how = Thicken::Toward {
+                    point: m.point(above),
+                    thickness: mm(m.length(d.abs())),
                 };
                 with_cx(|cx| thicken(b, how, Join::Extend, cx))
                     .map(|d| d.body)
@@ -232,30 +233,9 @@ fn cases(d: f64) -> Vec<Case> {
 }
 
 /// Known failures of the relations, each with its cause and the row proposed to fix it
-/// (research 74 MR1).
-const KNOWN: &[Known] = &[
-    Known {
-        case: "plate thicken*mirrored",
-        cause: "a mirror turns a surface's natural normal to the image of the old back side \
-                (scx-brep's transform, by design), and a sheet records no side of its own, so \
-                `Thicken::Out` on the mirrored sheet is `In` of the mirrored result",
-        row: "MR1a",
-    },
-    Known {
-        case: "ell 1 + 2",
-        cause: "the L rounded by 1 has a concave crease where its two rim tubes cross (a \
-                Steinmetz ellipse, the tubes tangent at its ends); `Join::Round` reads that \
-                edge's convexity as undecided and refuses, though the offset by 3 builds",
-        row: "MR1b",
-    },
-    Known {
-        case: "sphere d* far",
-        cause: "a sphere a million millimetres out: its offset's pcurve check finds the \
-                seam crossing a pole (`Pcurves(CrossesPole)`), a defect the same sphere at \
-                the origin does not have",
-        row: "MR1c",
-    },
-];
+/// (research 74 MR1). None now: `ell 1 + 2` holds since research 74 §87 proves a crease's
+/// convexity along all of it.
+const KNOWN: &[Known] = &[];
 
 fn equivariance(cases: &[Case], maps: &[Map], sweep: &mut Sweep, tag: &str) {
     for c in cases {

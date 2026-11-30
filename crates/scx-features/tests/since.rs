@@ -206,7 +206,14 @@ fn the_change_holds_the_closed_form_volume() {
     let before = slab();
     let shell = solid_shell(&before);
     let stop = Stop::new();
-    let prior = net_volume_certified(&before, shell, &mut Budget::unlimited(), &stop).unwrap();
+    let prior = net_volume_certified(
+        &before,
+        shell,
+        &mut Scratch::default(),
+        &mut Budget::unlimited(),
+        &stop,
+    )
+    .unwrap();
     assert!(prior.is_firm());
     assert!(prior.lo <= SLAB && SLAB <= prior.hi);
 

@@ -37,6 +37,7 @@ use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, RegionBooleanError, Segment};
+use scx_stitch::{StitchError, join_lines};
 use scx_surface::{Plane, Surface};
 
 use crate::MakeError;
@@ -206,6 +207,8 @@ pub enum SweepSolidError {
     Make(MakeError),
     /// The union (or the section) refused.
     Boolean(BooleanError),
+    /// The join of the union's split side edges refused.
+    Join(StitchError),
     /// The plane union of a turn's swept regions refused.
     Planar(RegionBooleanError),
     /// A prism or the moved body was not mapped.
@@ -231,6 +234,7 @@ impl SweepSolidError {
             Self::Rim(e) => e.kind(),
             Self::Make(e) => e.kind(),
             Self::Boolean(e) => e.kind(),
+            Self::Join(e) => e.kind(),
             Self::Planar(RegionBooleanError::Exhausted(_)) => ErrorKind::Exhausted,
             Self::Planar(RegionBooleanError::Stopped) => ErrorKind::Cancelled,
             Self::Planar(_) | Self::Transform(_) | Self::Finish(_) | Self::Defect { .. } => {
@@ -260,6 +264,7 @@ impl SweepSolidError {
             Self::Rim(e) => e.name(),
             Self::Make(e) => e.name(),
             Self::Boolean(e) => e.name(),
+            Self::Join(e) => e.name(),
             Self::Transform(_) => "sweep_solid_transform",
             Self::Finish(_) => "sweep_solid_finish",
             Self::Defect { .. } => "sweep_solid_defect",
@@ -320,6 +325,7 @@ impl fmt::Display for SweepSolidError {
             Self::Rim(e) => write!(f, "sweep_solid: the rim: {e}"),
             Self::Make(e) => write!(f, "sweep_solid: a prism: {e}"),
             Self::Boolean(e) => write!(f, "sweep_solid: the union: {e}"),
+            Self::Join(e) => write!(f, "sweep_solid: the join of side edges: {e}"),
             Self::Transform(e) => write!(f, "sweep_solid: a map: {e:?}"),
             Self::Finish(e) => write!(f, "sweep_solid: a mapped body: {e:?}"),
             Self::Defect { why } => write!(f, "sweep_solid: internal defect: {why}"),
@@ -476,11 +482,24 @@ fn translate(body: &Brep, v: Vec3, cx: &mut Cx<'_>) -> Result<Swept, SweepSolidE
     };
     let rest: Vec<&Brep> = pieces.iter().collect();
     let done = boolean_all(body, &rest, BooleanOp::Union, cx)?;
+    let body = joined(done.body, cx)?;
     Ok(Swept {
-        body: done.body,
+        body,
         route,
         pieces: pieces.len(),
     })
+}
+
+/// `body` with each run of line edges that meet at vertices of degree 2, on one line within
+/// the resolution, made one edge ([`join_lines`]): the union keeps a long side split where
+/// the body met its leading face's prism, and the count of edges must not depend on where
+/// the pieces happened to meet. A body with no such run is returned as it is.
+fn joined(body: Brep, cx: &mut Cx<'_>) -> Result<Brep, SweepSolidError> {
+    let merged = join_lines(&body, cx).map_err(SweepSolidError::Join)?;
+    if merged.report.edges.is_empty() {
+        return Ok(body);
+    }
+    Ok(merged.done.body)
 }
 
 /// A circular edge of `face`, if it has one.

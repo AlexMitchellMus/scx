@@ -69,7 +69,8 @@
 //! chain of planes that drifts is not grown through.
 //!
 //! **Vertex joints and wall geometry** (research 74 §34, BW11). [`leaving`], [`turn_at`],
-//! [`convex_at`] and [`joint_turn`] read a joint of edges at a vertex. [`facing_planes`],
+//! [`convex_at`] and [`joint_turn`] read a joint of edges at a vertex; [`convex_along`] proves
+//! an edge's side over all of it (research 74 §87). [`facing_planes`],
 //! [`facing_cylinders`], [`wall_holds`], [`planes_meeting`], [`move_edge_onto_line`],
 //! [`wall_frame`] and the cap tests are the closed forms of a thin wall's mid-sheet, each
 //! comparing against the [`Near`] it is given (a coincidence held over a reach) instead of a
@@ -93,6 +94,7 @@ mod classify;
 mod comb;
 mod contact;
 mod continuity;
+mod convex_along;
 mod curvature;
 mod cylinder_wall;
 mod error;
@@ -132,6 +134,7 @@ pub use contact::{
     BoundaryGap, Contact, ContactError, Foot, Interiors, Witness, contact, faces_contact,
 };
 pub use continuity::{Continuity, ContinuityTolerances, Limit, Measured, Order, continuity};
+pub use convex_along::{ConvexAlong, convex_along};
 pub use curvature::{Principal, principal_curvatures};
 pub use cylinder_wall::{WallFrame, Wrap, wall_frame};
 pub use error::{BodyqDefect, BodyqError, BodyqRefusal, BodyqUnsupported};

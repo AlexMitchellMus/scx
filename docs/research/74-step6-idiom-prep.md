@@ -967,6 +967,7 @@ crate, Q2).
 | CF4 | check | Gaps and `FacesCross` on NURBS pairs | CF2a, CF3, SM5-SM8 | — | Opus |
 | CF6 | check | Port the truth tests of §3.4; "check never writes" bit compare over the testkit recipes | CF2a | — | Sonnet |
 | CF7 | check | `Scope::Changes`: the contract checks only the records a feature touched plus their neighbours (from `touched.rs`), with the outward test done by the change's signed volume; features call it instead of the whole-body check, and a full check stays available (from the 11-30 gist review) | CF2a, FE1 | — | Opus |
+| CF7b | check | CF7 follow-ups (74 §74 Open): a typed proof field on `Brep` in place of the `dyn Any` slot; decide and, if it pays, build the proof at import so the first feature is scoped; find why every Boolean rewrites unchanged shell and region tables; use-level matching in a changed loop if cheap | CF7 | — | Opus |
 | ST1 | stitch | Crate; `stitch` signature and `Done<StitchReport>` with n-operand lineage; vertex identification by rows 108/186 over a spatial index | — | stitch → bodyq | Opus |
 | ST2 | stitch | Edge pairing by certified Hausdorff (port `bounds.rs`), heap acceptance, budget share per edge, ambiguity left open; splits | ST1, SU6 | — | Opus |
 | ST3 | stitch | Orientation: parity; outward by MA4 `volume_sign`; nesting by `classify_point` (analytic now; NURBS after step 5's ray against NURBS); `Want::Solid` refusal | ST2 | stitch → mass (§11 row 2) | Opus |
@@ -1012,6 +1013,9 @@ crate, Q2).
 | MR1i | check | check undecided on fillet variants (74 §80.5) | MR1 | — | Opus |
 | MR1j | boolean | duplicate vertices 1e-15 apart (74 §80.5) | MR1 | — | Opus |
 | MR1k | make | a transform refuses a horn torus as SelfIntersecting (74 §80.5) | MR1 | — | Sonnet |
+| MR1l | record | `scx-record` writes a horn torus (equal radii) its reader refuses, so a horn-torus body does not round-trip; read it as `Torus::horn` (74 §84) | MR1k | — | Sonnet |
+| MR1m | testkit | `wide_fillets_corpus_transformed` on main: 20 stale MR1h KNOWN entries (now held) and 2 broken `2903-original-rim-*#0 far`; prune the stale entries, root-cause the far pair (74 §84) | MR1 | — | Sonnet |
+| MR1n | check | `2903-original-rim-*#0 far`: the fillet result moved far out leaves 4 faces undecided (`RadialOrder { edge 6, t in [4.8685e-4, 4.8733e-4], Exhausted }`) where the result in place is decided; the radial-order test should be frame-invariant (pairs with MR1i) (74 §86) | MR1m | — | Opus |
 
 ### 8.1 Graph and critical path
 
@@ -12478,6 +12482,519 @@ Work on the existing SSI paths, from side-channel `eprintln` counters (never com
 - difftest `t_ssi`: 2 passed.
 - wasm32-wasip1 (scx-num, scx-algo, scx-nurbs `--lib`): rc 0, with 162, 243 and 93 passed.
 - `xtask lint`: passed.
+## 84. MR1a, MR1d and MR1k as built (11-30)
+
+Three of MR1's findings (74 §80.5) fixed; their KNOWN entries are removed (a held case that stays listed fails as stale, so the lists are now shorter by one in offset, three in make and one in the fillets variants).
+
+### 84.1 MR1a: thicken names its side by a point
+
+A sheet's face has the same shell on both sides, so a mirror (which swaps the face's sides and turns the plane's natural normal to the image of the old back side) leaves nothing on the sheet that says which side was "out". Two ways to make thicken equivariant:
+
+| | For | Against |
+|---|---|---|
+| Sheet records its side (a flag on the face record, kept by every edit) | `Out` and `In` keep their meaning; no caller change | A new field in the core record, in `scx-record`'s format, in the transform, in every sheet maker and reader, for one operation; a mirror would have to flip it, and a face merge or split would have to agree on it. Two sheets stitched with opposite sides need a rule |
+| Thicken names the side by a point | Local to `scx-offset`; a point is a place, so every map carries it (the equivariance test passes the mapped point); no state to keep in step; a caller who holds a side already (a solid the sheet is to join) has the point | A caller with only the normal must make a point (`origin + n * d`); a point on the plane names no side and must be refused |
+
+Adversarial check: the record flag also fixes `offset_faces` of a sheet and any later sheet operation, and a point does not. But no other sheet operation reads a side today (offset of a sheet moves it along the normal and the relation holds for it), and a flag is added to the core model on one use. Taking the point. Proposed ruling: a side that no body records is named by a point at the call; add the flag only if a second operation needs it.
+
+Built: `Thicken::Toward { point, thickness }` (the solid on the plane's side that `point` is on), resolved to `Out` or `In` after the sheet's plane is read; `OffsetError::SideOnPlane { distance }` (Refused) when the point is within the resolution of the plane. `Out`, `In` and `Both` keep their meaning (the natural normal, documented as following the surface). The relations case `plate thicken` now passes the mapped point, and `plate thicken*mirrored` holds (KNOWN entry removed). Test `a_thicken_toward_a_point_takes_that_side`: both sides, each by its extent in z, and the on-plane refusal.
+
+### 84.2 MR1d: collinear edges joined after the sweep's union
+
+Cause, as measured: the union leaves a side edge as two pieces on two `Line`s that are the same line to rounding but not `==`, so `Draft::join_edges` (exact curves) saw no pair. The x3 copy happened to give equal lines. The fix reuses `scx-stitch`'s step 5, which proves collinearity within `approx`, rewrites the two edges onto one line and hands them to the draft's join; it is now public as `scx_stitch::join_lines(body, cx)` (no face merged, no edge protected). `sweep_solid`'s translation route calls it on the union's result (`SweepSolidError::Join` for its refusals); a result with no join is returned as it is. `scx-make` gains a dependency on `scx-stitch` (layers: 42 crates, in order).
+
+Two further changes were needed, both in what the join refused:
+- A seam (the two fins on one face in opposite senses) was never a run's edge (`seg` required two faces). It now is when the fins' senses differ. A cylinder's seam was left split (4 edges, 3 vertices for 3, 2).
+- The draft's `joined_geom` compared the two seam pcurves with `==`; the two fins' lines were written separately and differ in the last bit of the origin (56.54866776461629 against 56.5486677646163). `same_pcurve` takes two lines of one direction whose origins differ by at most `1e-12 (1 + |coordinate|)` (the draft's own run-on tolerance). Every pair it newly accepts was refused before.
+
+Tests: the three KNOWN entries (`block|cylinder|slot along scaled x3`) are removed and hold; `block_along_its_axis_is_a_block_by_count` and `cylinder_along_its_axis_is_a_cylinder_by_count` assert 6/12/8 and 3/3/2.
+
+Work added to the existing path: one `join_lines` pass over each translated sweep's result: an edge scan and a star map, one edge-pair check per degree-2 vertex. Timed (release, throwaway test, per call): 1.4 us on a block's swept result, 0.7 us on a cylinder's, 2.1 us on an oblique block's, against 0.4 to 0.7 ms for the whole `sweep_solid` (0.2 to 0.4 percent) when nothing is left to join; where edges are joined (the oblique block, slot, cylinder cases) the join adds one `Draft` rebuild, in the tens of microseconds. No other path changes: `join_lines` is new, `merge_faces` is unchanged (the seam rule applies to its step 5 too, where two lines of one seam joined that were not before), and the draft's `same_pcurve` runs only after `==` fails.
+
+### 84.3 MR1k: the transform's check was wrong, a horn torus needs no special handling
+
+`Torus::transformed` rebuilt the image with `Torus::new(frame, k * major, k * minor, ...)`, which refuses `minor >= major`; a horn torus has them equal, so every transform (even the identity scale) answered `SelfIntersecting`. The check is right for `new`, wrong for the transform of a surface already held. A horn torus now maps to `Torus::horn(frame, k * major, sense)`; a ring torus still goes through `new`, so a scale that collapses a ring's radii to equal ones stays an error rather than turning into a horn silently. Test `a_horn_torus_transforms_to_a_horn_torus`: translation, scale 0.3 (major 0.39) and a mirror. The fillets variants entry `2752-fillet-rim-of-flat-cut-on-sphere#3 *` is removed.
+
+Found, not fixed: `scx-record` writes a horn torus as a torus with equal radii and its reader refuses that (`a_torus_that_crosses_itself_is_refused` states that "no record spells it as a ring"), so a body with a horn torus does not round-trip through a record. The writer should refuse or the reader should build `Torus::horn`; one of the two needs a ruling. Not done here: the test asserts the refusal on purpose.
+
+### 84.4 Checks
+
+Sources: 74 §80.5 (the findings), this repo's `scx-stitch` merge and `scx-brep` heal modules (read for the join), the transform's own notes on orientation. The pin and other kernels' documents were not consulted: the side-by-point choice is argued from the data model, and no reference was found to rest it on.
+
+Open: the record's horn torus (above); `Thicken::Both` with unequal parts still follows the normal (symmetric parts are equivariant; an unequal pair needs `Toward`-style naming if a caller wants it under a mirror); `sweep_turn`'s result is not joined (the relations hold for it; no count case fails).
+
+## 83. MR1c/MR1g as built (11-30)
+
+MR1c and MR1g (§8 rows; MR1's findings in §80.5) are parts that build at the origin but fail a
+million millimetres out: a sphere whose offset refuses with `CrossesPole` and whose STEP round
+trip leaves its face unbuilt (MR1c), and balls whose volume refuses with `StepControl` (MR1g).
+Both had the cause the brief expected: a value carried the rounding of a far coordinate and was
+then held to a bar set at the origin.
+
+### 83.1 What landed
+
+- **MR1c: the meridian's pole test takes its points' rounding**
+  (`crates/scx-surface/src/pcurve.rs`, `sphere_meridian`, new `pole_rounding`).
+  - Root cause: a meridian's end parameters are inverses of stored points (a vertex, a cut's
+    end). A point stored to `eps` of coordinates near 1e6 subtends `eps (|o| + r) / r` radians
+    of the circle, about 1e-11 to 1e-10 rad on a 4 mm sphere 1e6 out. The test compared that
+    against `POLE_SLACK` = 1e-14, an absolute angle sized for `atan2` at the origin, so a
+    pole-to-pole seam ended "past the pole" and was refused (`CrossesPole`, offset) or left
+    unbuilt (STEP read).
+  - Fix: `pole_rounding(c) = POLE_SLACK + 4 eps (|o| + r) / r`, and the slack is the larger of
+    the caller's and that. A half within the rounding past both poles (a hair longer than a
+    half, the far STEP seam) is centred: each end passes its pole by half the excess. At the
+    origin the slack is `POLE_SLACK` plus a few ulps, as before.
+  - Test: `a_far_meridian_ends_on_its_poles_within_its_points_rounding` (passes of 5e-11 and
+    1.5e-10 build far out with each end on its pole and the curve on the circle; 1e-8 far out
+    and 5e-11 at the origin still refuse).
+  - Relations: `scx-step/tests/relations.rs` KNOWN is now empty (`sphere far` holds);
+    `scx-offset/tests/relations.rs` drops the five `sphere d* far` entries (MR1a, MR1b stay).
+- **MR1g: a curve seen through a chart is evaluated about the chart's origin**
+  (`crates/scx-curve/src/chart.rs`, `OnChart`; `jet_about_over` on `Curve`, `Line`, `Circle`,
+  `Ellipse`).
+  - Root cause, found by instrumenting the Kronrod driver (throwaway, reverted): the sphere's
+    section circle was evaluated as a world point, `frame origin + r cos x + r sin y`, summed
+    about the world origin, and only then had the chart origin subtracted. The point carried
+    `eps * 1e6` of rounding, about 4e-11 rad of `uv` noise on a 5 mm sphere. The outer
+    integral of the divergence-theorem volume (`-G(u(t), v(t)) u'(t)`) then saw relative noise
+    of 1.4e-10 to 3.1e-10 on pieces held to 1e-10: failing pieces 1.8e-15 wide at depth 47
+    near `t` = 4.87, until `MAX_PIECES` stopped it with `StepControl` after ~64M evaluations.
+    The noise was in the integrand's input, not the integrator.
+  - Fix: `chart_jet` takes the curve's jet about the chart origin. For a line, circle or ellipse
+    the origins are subtracted first (`o - about`, one rounding of a small difference) and the
+    local terms added after, the same move as TR-cubic-fix (82 §10) made for NURBS derivatives.
+    `Chart::inverse` splits into the subtraction and a private `inverse_of(d)`; the public
+    `jet_through` keeps its signature. Other curve kinds (parabola, hyperbola, NURBS) still
+    subtract after evaluating (Open).
+  - Tests: `a_far_section_has_the_near_uv` (scx-curve: a sphere at a dyadic origin and the same
+    shifted by 2^20 on each axis, 64 parameters; near and far `uv` jets agree within 64 eps;
+    before, they differed by 4.1e-11). `far_oblique_balls_unite_to_their_closed_form_volume`
+    (new `scx-boolean/tests/far_balls_mass.rs`: two oblique balls, r 5 and 4, centres 7 apart,
+    at the origin and three far placements; the volume matches 5120π/21 within its stated error
+    plus 1e-9 relative and the error is within 1e-9 relative; before, the first far placement
+    refused with `StepControl`).
+  - `the_value_is_the_chart_inverse` now compares against `inverse_of` on the jet taken about
+    the origin, so its to-the-bit claim is unchanged in strength: it still checks that the
+    value is exactly the chart's inverse of the curve's point, on the same input.
+
+### 83.2 Decision: a slack from the points' rounding, not a looser absolute one (proposed ruling)
+
+- **For.** The far end parameter cannot be better than the angle one rounding of its point
+  subtends. Scaling the slack by `(|o| + r) / r` says exactly that, leaves the origin's bar where
+  it was, and grows only with what the data cannot resolve.
+- **Against.** It admits a far meridian that truly misses its pole by up to ~4e-10 rad; a fit
+  that far off is moved onto the pole. And it is a second scale rule next to the caller's
+  `slack`.
+- **Adversarial check.** Could a real error be hidden? The admitted pass is at most four
+  roundings of the circle's own points, below any distance the model can store at that
+  placement; the test shows 1e-8 far out still refused. Could this be fixed upstream instead
+  (store end parameters exactly)? The ends are read from points in STEP and in the offset's
+  cuts, so their rounding is in the data, not in our arithmetic. A looser absolute slack
+  (say 1e-9) was rejected: it would admit 1e-9 rad at the origin, where `atan2` resolves ulps.
+
+### 83.3 Decision: evaluate about the chart's origin, not translate the body (proposed ruling)
+
+- **For.** §80.5 proposed integrating about the body's own centre. The noise is born earlier,
+  in the curve's point before the chart sees it, so translating the body would move it, not
+  remove it: the chart origin is already near. Evaluating about the chart origin removes it at
+  the source for every caller of `OnChart` (mass, pcurve checks, SSI enclosures), with the same
+  flop count.
+- **Against.** Every pcurve evaluation through a chart changes in its last bits. Results that
+  compared bit-exactly may move.
+- **Adversarial check.** The new values are closer to truth (the near/far test, and the far
+  volumes now land on the closed form). Difftest groups over the touched code all pass (83.5),
+  so no comparison with the pin depended on the old bits. Parabola, hyperbola and NURBS keep the
+  old path, so a far one of those can still show the noise; no failing case uses them (Open).
+
+### 83.4 Work counts
+
+Evaluations (`scx_mass::volume`, accuracy 1e-9, two balls r 5 and r 4 united; throwaway probe,
+not committed):
+
+| placement | before | after |
+|---|---|---|
+| base | 260,645 (V = 765.9502088737422) | 244,853 (V = 765.9502088743457 ± 5.3e-8) |
+| turned | `StepControl` after 63,955,271 | 268,488 (V = 765.9502088752002 ± 1.17e-7) |
+| far | `StepControl` after 63,949,619 | 268,061 (V = 765.950208876435 ± 1.35e-7) |
+
+Truth 5120π/21 = 765.95020887...
+
+Relations (wall time, server lanes):
+
+| run | before | after |
+|---|---|---|
+| offset `wide_offsets_of_moved_bodies` | 215 held, 10 known, 11.3 s | all held, 12.1 to 14.8 s (the five far spheres now build instead of refusing) |
+| step `wide_a_far_body_written_and_read_is_itself` | 7 held, 1 known, 0.13 s | all held, 0.2 s |
+
+Added work: MR1c, one `pole_rounding` (a length and five flops) per `sphere_meridian` call,
+no loop. MR1g, none: the same subtractions, moved before the local terms.
+
+`bbench --variants` (no pin), after: `balls-united-a-million-from-the-origin` turned and far are
+no longer findings (both built and right; before, §80.5, both refused `StepControl`). The tiny
+far parts are unchanged: `pole-cap-a-ten-thousandth-high` far dV 1.4e-6,
+`small-cube-raised-a-hundredth-cut` far dV 3.0e-6, `small-cylinder-slid-a-fiftieth-cut` far
+dV 3.3e-6. Their cause is not the chart's rounding (Open). Totals: far 47 built, 20 refused,
+4 wrong; turned 56 / 15 / 0; mirrored 56 / 15 / 0; x3 57 / 14 / 0; x0.3 48 / 16 / 7.
+
+### 83.5 Checks
+
+- fmt clean; clippy `--all-targets -D warnings` on scx-curve, scx-surface, scx-step,
+  scx-offset, scx-boolean, scx-mass: clean.
+- nextest scx-curve, scx-surface, scx-mass: 793 run, 793 passed, 3 skipped; meridian and pole
+  filter 17 passed; `far_balls_mass` 1 passed; relations (scx-step, scx-offset, ignored
+  included) 8 passed.
+- difftest `t_pcurve t_curve t_curve_query t_curve_surface t_mass t_offset t_surface t_local
+  t_slice t_slice7 t_bodies t_taper t_mesh solvers odes`: 45 run, 45 passed.
+- `xtask lint`: passed (layers 42 crates in order; headers 1387 files).
+- No wasm check (scx-num, scx-algo, scx-nurbs untouched).
+
+### 83.6 Sources
+
+- TR-cubic-fix (82 §10): derivatives about a near origin, the same class of fix.
+- Higham, *Accuracy and Stability of Numerical Algorithms* (2nd ed., §2 and §4): the rounding
+  of a sum is relative to its largest term, so a point summed about a far origin keeps
+  `eps |o|` absolute error whatever is subtracted after.
+- 09-tolerances §3: a stored coordinate is good to its own rounding, which sets 83.2's bar.
+- The pin, as reference only: its sphere code was located (`crates/ssi/src/shapes.rs`) but
+  neither fix follows it; no pin code was ported. No other kernel's code was read.
+
+### 83.7 Open
+
+- Parabola, hyperbola and NURBS curves through a chart still subtract the chart origin after
+  evaluating; a far one keeps `eps |o|` of `uv` noise. A NURBS form about a near origin would
+  reuse TR-cubic-fix's shifted control points.
+- scx-mass noise floors (`far_noise`, `COORD_ROUNDINGS`) are unchanged; with the input noise
+  gone they may now be larger than needed.
+- The tiny far parts of §80.5 MR1g (`pole-cap-a-ten-thousandth-high`,
+  `small-cube-raised-a-hundredth-cut`, `small-cylinder-slid-a-fiftieth-cut`, far: dV 1.4e-6 to
+  3.3e-6 relative, over the bench's 1e-6) are not fixed here. Part volumes of 1e-2 to 1 mm³ at
+  1e6 mm carry `eps |o| / size` of relative rounding in their boundary points themselves, so
+  §80.5's proposal (integrate about the body's centre) may still be the fix; needs a row.
+- Other absolute angle tolerances in `pcurve.rs` (seam wraps on cylinders, cones, tori) were not
+  audited for far placements; none fails in the relations.
+
+## 86. MR1l and MR1m as built (11-30)
+
+### 86.1 MR1l: the record reads equal radii as a horn torus
+
+The writer already wrote a horn torus as a torus with equal radii; only the reader refused it (`Torus::new` rejects minor >= major). Two ways to settle the §84.3 finding:
+
+| | For | Against |
+|---|---|---|
+| Writer refuses a horn torus | Nothing in the format changes | A valid body cannot be saved; the format would exclude a surface the kernel builds |
+| Reader builds `Torus::horn` when the two radii are bit-equal | Every body round-trips; no format change; old records never held equal radii that were wrong | An equal-radius record that was refused before now reads (it is exactly a horn torus) |
+
+Adversarial check: a radius pair that is equal only to rounding stays a self-crossing ring and is refused, as it must be (a horn is exact). Taken: the reader. Proposed ruling: a record spells a horn torus as equal radii and reads back as `Torus::horn`; wider tubes stay refused.
+
+`a_torus_that_crosses_itself_is_refused` now also round-trips a horn torus (4.5 / 4.5) and refuses minors 5.0 and 1000.0. No work added (one comparison per torus read). Also `cargo fmt` of `scx-offset/tests/relations.rs` (main was unformatted).
+
+### 86.2 MR1m: fillets variants upkeep
+
+The 20 stale MR1h entries (4 cases x 5 variants) are removed; the run reports 0 stale. After merging coord-main (MR1c, 0c677421) the two `2903-original-rim-{chamfer,round}#0 far` cases still break, so they are not the MR1c class (pole slack and chart origin). `relations::valid` now names the first undecided finding. Cause as measured: `RadialOrder { edge: 6, at: [4.8685e-4, 4.8733e-4], why: Exhausted }`, so the checker's radial-order test spends its budget on an interval 5e-8 wide when the body sits far out (untransformed it decides). Listed as KNOWN under a new row MR1n (check: radial-order budget far from the origin); not fixed here. Result: 453 held, 2 known-listed, 0 stale, 0 broken.
+
+Sources: 74 §84.3, the format's own writer. Pin not consulted.
+
+## 88. CF7b as built (11-30)
+
+CF7b takes four items off CF7's Open list (§74): the proof slot, the shells' and regions'
+tables a Boolean rewrites, the firm certificate at import, and use-level matching (judged
+not cheap; still Open). Branch `cf7b`, from 7d1bdc37.
+
+### 88.1 Built
+
+- **Typed proof slot.** `scx_brep::ContractProof { contacts: Contacts, shells: BTreeMap<ShellId, Ivl> }`
+  (new `scx-brep/src/proof.rs`) replaces the `OnceLock<Box<dyn Any + Send + Sync>>` on the
+  body cells. Read with `Brep::contract_proof() -> Option<&ContractProof>`, kept with
+  `Brep::keep_contract_proof(proof) -> Result<(), ContractProof>` (first kept stays; the
+  rejected proof comes back). `Contacts` moved to scx-brep with it; scx-check re-exports it,
+  so no caller changes. The workspace `clippy.toml` lists `keep_contract_proof` under
+  `disallowed-methods`: only scx-check's private `keep` (after `contract` or `contract_since`
+  has proved the body) and one test that shows the first proof stays allow it.
+- **Boolean tables.** Cause: imprint adds a draft shell for each of the second body's
+  shells and a region for each of its solid regions; build reuses the first body's and
+  `unused()` removes the rest. The removals leave freed slots, so the tables are copies
+  with more slots than the base's, and `same_whole` (scx-brep `since.rs`) compared slot
+  counts, so `shells_same` and `regions_same` were false on every Boolean result and the
+  scoped contract ran test 2 on every face and the lone-vertex test on every shell. Fix:
+  `same_whole` compares the live records (count, then slot and content of each in order)
+  and ignores freed slots, which no reader sees. The Boolean itself is unchanged (it could
+  drop the unused drafts before pushing, but the tables would still be copies; the compare
+  is the right place).
+- **Reach per test.** `Reach::of` now gives each test the records it reads: test 3 reads an
+  edge's record and fins, so it takes `C`'s edges only (they already list every edge whose
+  record or fins differ), adding the edges of `C`'s faces only under `Contacts::Radial`
+  (whose order reads the faces' normals); test 4 reads a face's loops and box (its edges'
+  and their ends' accuracy), so it takes `C`'s faces and the faces at `C`'s edges and at the
+  edges of `C`'s vertices.
+- **Firm at import.** `contract` (the import path, and any base never proved) now certifies
+  each shell firm (`scx_mass::net_volume_certified`, four widths from zero) instead of
+  stopping at the sign, so the first scoped check after it starts from the change. The firm
+  certificate is now memoised in the caller's `Scratch` through the shell sign memo (its
+  key carries a firm bit beside the nets bit), so a rebuild still charges the recorded work
+  and skips the enclosure (RB4). `net_volume_certified` takes `scratch` (signature change).
+
+### 88.2 Decisions (proposed rulings)
+
+**Home of the proof type: scx-brep.** The body holds the cell, and scx-brep is below
+scx-check (`xtask layers`), so the type must live in scx-brep or below.
+For: typed (no downcast, no `Box`), `Debug` and `PartialEq` show and compare it, plain data
+(contacts and one interval per shell), and the cell keeps its life cycle (empty after
+`finish`/`compact`/`shed_cells`, shared by clones, never in content or files).
+Against: scx-brep now names a contract concept, and the constructor is public, so a proof
+could be forged in principle. Adversarial check: a forged proof would make
+`contract_since` skip records; the clippy `disallowed-methods` entry makes every call
+outside scx-check's `keep` a compile-time error under `-D warnings` (checked by removing the
+allow: clippy fails), which is the same strength as the other workspace bans. Alternatives:
+carrying the proof inside `Proved` (every feature would take and return `&Proved`: a large
+API change for one cell); keeping `dyn Any` (the task); moving `SignedVolume` down instead of
+storing `Ivl` (churn in scx-mass for no reader; the sign is recomputed from the interval, and
+a proved body's shells all exclude zero).
+
+**Freed slots in `same_whole`.** For: the scoped contract only needs "the same live
+records"; a freed slot is invisible to every reader. Against: `same_content` (content hash,
+RB5) still counts slots, so two bodies can be "shells same" for `changed_since` and differ
+in content. Adversarial check: `changed_since` only scopes the contract; a later push into
+a freed slot cannot happen (tables never reuse slots), so ids stay unique either way.
+
+**Firm at import: built.** For: measured below, the first scoped step after an import no
+longer certifies the whole result firm; on the bbench Booleans the scoped work falls 31%
+and its time by more than half, for 41k units more at import. Against: a body that is
+imported or made and never edited pays the firm refinement for nothing (1.55x the sign on
+the bbench bases and gear-60's first body, 1.81x on CK2's torus), and `contract` on a tight
+budget can now run out where it passed. Adversarial check: the verdict cannot change
+(`net_volume_certified` returns the reached enclosure whenever it decides the sign; only
+budget exhaustion differs), and the RB4 memo is kept by memoising the firm run. CK2's test
+said the contract spends half of `scx_mass::outward`'s work on a torus; it now spends 2,088
+units against 2,304, and the test asserts less than outward (renamed
+`the_contract_spends_less_than_outward`; weakened on purpose, see 88.4).
+
+**Use-level matching: not built.** `net_volume_since` matches whole loops; matching uses
+would need its strips, piece joins and corner caps split between matched and unmatched uses
+of one loop (a cap is bounded over a corner whose two uses may fall on different sides).
+Not cheap; stays Open.
+
+### 88.3 Work counts (release bbench harness on a 20-core build host, side-channel counters, not committed)
+
+Reads = test-2 faces + test-3 edges + lone-vertex shells + test-4 faces read by the scoped
+contract. Work in budget units. Times are wall, one run on a shared host (noise of 5-30% per
+row; the work columns are exact).
+
+| case | before (7d1bdc37) | steps 1-2 | + firm at import |
+|---|---|---|---|
+| gear-60, 60 steps: scoped reads | 29,998 | 1,794 | 1,794 |
+| gear-60 last step: scoped reads | 972 | 30 | 30 |
+| gear-60: scoped work / time | 2,615,594 / 423 ms | 2,615,594 / 410 ms | 2,623,526 / 438 ms |
+| gear-60 first import (contract) work | 2,810 | 2,810 | 4,362 |
+| gear-60 whole firm fallbacks | 2 | 2 | 1 |
+| bbench boolean, 28 checked steps (20 cases built): scoped reads | 792 | 353 | 353 |
+| bbench: scoped work / time | 14,553,524 / 15.6 s | 14,553,524 / 15.6 s | 9,967,859 / 7.0 s |
+| bbench: import contracts work | 74,674 | 74,674 | 115,546 |
+| bbench whole firm fallbacks | 11 | 11 | 0 |
+| shells_same / regions_same true | 0 of 88 | 88 of 88 | 88 of 88 |
+
+The whole `contract` on every result (the harness's comparison column, not a path a
+feature takes) rises with the firm certificate: bbench 9.60M to 14.63M units, gear-60
+2.88M to 2.92M. All verdicts agreed (scoped, whole, base) in every run. Test 5 dominates
+the scoped contract's time, so the read counts change little of it.
+
+Seen on the way: gear-60's first step, with every record changed (6/12/8), costs more by
+`net_volume_since` (14,772) than certifying the result whole (5,362); see Open.
+
+### 88.4 Tests
+
+- `scx-check/tests/since.rs`: `changes_and_the_proof_slot` moved to the typed API (no proof
+  before, the kept proof's contacts and one excluding-zero interval per shell, a second keep
+  refused and returned, clones share it, a finished edit has none); new
+  `freed_shell_and_region_slots_keep_the_tables_the_same` (a region and shell added and
+  removed again: `shells_same` and `regions_same` hold, the scoped contract passes).
+- `scx-check/tests/contract.rs`: `the_contract_spends_half_the_work` renamed
+  `the_contract_spends_less_than_outward` and its budget raised from 1/2 to 19/20 of
+  outward's work. It proved the CK2 mirror-pair saving at half; the firm certificate costs
+  more than the sign, so half no longer holds. Weakened on purpose; the mirror pairs are
+  still certified once.
+- Unit test `an_untouched_broken_record_is_not_read` keeps its proof through `keep`.
+
+### 88.5 Sources
+
+CF7 (§74) and its Open list; the pin as reference (it keeps no proof on a body; its
+check re-runs whole); interval refinement to a margin (Moore, Kearfott and Cloud,
+*Introduction to Interval Analysis*, ch. 5) for the firm certificate. No other kernel's
+code was read: the choices are data-shape and cost ones inside our own contract.
+
+### 88.6 Checks
+
+fmt clean; `cargo clippy -p scx-mass -p scx-brep -p scx-check -p scx-features --all-targets
+-- -D warnings` clean; nextest scx-brep 175/175, scx-check since+contract+lib 33/33,
+scx-features since+cuts+pattern 30/30, scx-mass memo+enclosure+lib 51/51; `xtask lint`
+passed; difftest `t_mass` 1 passed (scx-mass's memo key changed).
+
+### 88.7 Open
+
+1. Use-level matching in `net_volume_since` (88.2; not cheap).
+2. When the change set is most of the shell, `net_volume_since` costs more than the whole
+   firm certificate (gear-60 step 1: 14,772 against 5,362); a size test that certifies whole
+   when the change holds most of the shell's faces would avoid it.
+3. Scoped findings check (CF7 Open 2), unchanged.
+4. A body made or imported and never edited pays the firm refinement (1.55-1.81x of test 5);
+   an option to stop at the sign for one-shot checks could be added if a caller needs it.
+
+## 87. MR1b as built (11-30)
+
+The L block rounded by 1 then by 2 refused (`Unsupported(Join { why: Convexity })`, §80.5)
+while rounding by 3 built. The rounded L has two concave creases (edges 65, 67) where the rim
+tubes cross, each a Steinmetz ellipse; the tubes are tangent where they leave the cap, so
+`convex_at` reads `Tangent` at one end, `Concave` at the other and in the middle, and the
+three-sample rule in `round.rs` would not decide.
+
+### 87.1 Built
+
+- `scx_bodyq::convex_along(body, edge, smooth, budget, stop) -> Result<ConvexAlong, _>`
+  (new `convex_along.rs`): `Convex`, `Concave`, `Tangent`, `Mixed { convex, concave }`,
+  `Undecided { at }`, `NoMaterial { face }`. The edge is cut at its curve's knots and bisected
+  (to depth 40); on each piece the curve is a Taylor model (along.rs, §25) and each face's
+  closed-form normal field gives `m_a`, `m_b` (normals into the material) and `w_a`, `w_b`
+  (directions from the edge into each face). A piece is tangent where every coordinate of
+  `m_a - m_b` is enclosed below `2 sin(smooth / 2) / sqrt 3`; convex or concave where
+  `w_b . m_a` or `w_a . m_b` is enclosed away from 0 and the other is not of the other sign.
+  Every point of the closed edge lies in a decided piece, so every answer but `Undecided` is a
+  proof over the whole edge, ends included. One budget unit per piece.
+- `round.rs`: the gap pass reads `convex_along` once per edge in place of
+  `convex_mid` + `convex_at` at both ends; `Convex`/`Concave`/`Tangent` map to the bend as
+  before; `Mixed`, `Undecided` and refusals stay `Join { why: Convexity }`; budget exhaustion
+  and cancellation pass through as `Exhausted`/`Stopped`.
+- The KNOWN entry `ell 1 + 2` is removed from `relations.rs` (the list is empty); the case
+  now counts as held.
+
+### 87.2 Decisions (proposed rulings)
+
+1. **Certify over the whole edge, not three samples.** For: the samples were what failed here
+   and can miss a side change between them on any non-line/circle edge; the certificate covers
+   ends included; it reuses along.rs's machinery (no new numerics). Against: costs more than
+   three point readings (87.3). Adversarial: a crease whose side flips without tangency gives
+   `Undecided` at depth 40 (refused, as before) rather than a wrong answer; a crease tangent at
+   an end decides only once its end piece is short enough that the normals stay within
+   `smooth`, about `log2(rate / smooth)` levels (31 pieces on the L's crease); the pin's
+   `is_convex_radial_sector` samples interior points and skips the ends, which is the same
+   lesson (decide from the interior) without the proof.
+2. **Concave with tangent ends gets no tube.** For: concave along all of it, the outward
+   offset's surfaces of the two tubes meet on their own (the Minkowski sum of a concave crease
+   adds no material); the volume then equals truth exactly. Against: an inward offset across a
+   concave crease with tangent ends would ask a tube that ends where the tubes are tangent; the
+   blend may refuse it typed (not met here). Adversarial: checked by volume against the hand
+   truth and by face/edge counts equal to the single offset by 3.
+3. **Tangent test on the coordinates, not the squared length.** The squared length is
+   quadratic in the enclosure's width and needs shorter pieces to reach the same angle; the
+   per-coordinate bound is linear. Measured: the same piece counts here (the sign readings,
+   not the angle, set the depth), so it is kept as the sound and no-worse form.
+
+### 87.3 Work counts (release, server, side-channel probe, not committed)
+
+Convexity reading per body (all edges), old = `convex_mid` + two `convex_at`, new =
+`convex_along` pieces:
+
+| body | edges | old readings | new pieces (worst edge) | old time | new time |
+|---|---|---|---|---|---|
+| block | 12 | 36 | 12 (1) | 56 µs | 52 µs |
+| L prism | 18 | 54 | 18 (1) | 82 µs | 72 µs |
+| cylinder | 2 | 2 | 14 (7) | 2 µs | 102 µs |
+| block rounded by 1 | 48 | 144 | 192 (7) | 115 µs | 3.7 ms |
+| L rounded by 1 | 67 | 201 | 307 (31, crease 65) | 157 µs | 5.2 ms |
+| cylinder rounded by 1 | 4 | 4 | 124 (31) | 4 µs | 2.4 ms |
+
+Whole offsets (Round): L by 1 2.50 ms, L-by-1 by 2 7.86 ms (refused before), L by 3 2.51 ms.
+Planar bodies cost the same; on a body with tubes the reading is now most of the offset's time
+(5.2 of 7.9 ms on the L-by-1 by 2). Most pieces go to proving tangent edges (tube to cap, tube
+to ball) within 1e-4 rad. Added work on an existing path: flagged.
+
+### 87.4 Tests
+
+- `scx-bodyq/tests/convex_along.rs`: an L prism's reflex edge concave and 17 others convex,
+  one piece each, agreeing with `convex_at` at both ends; a stadium's walls tangent along
+  their lines and its rims convex (≤ 8 pieces); a cylinder's rims convex and its seam
+  tangent; a sheet gives `NoMaterial`; angles 0, -1, π/2, π, NaN refused.
+- `scx-offset/tests/offset_round.rs`
+  `an_ell_prism_rounded_by_one_then_two_is_rounded_by_three`: hand truth
+  `V(d) = 2 S(20,10,h,d) - S(10,10,h,d) - (1 - π/4)(h d² + (4/3) d³)` (Steiner box volumes;
+  the notch term is the square-less-quarter-disc along the reflex edge plus the Steinmetz
+  corners past each end); `V(3) = 7074 + 517.5 π` for h = 10. The L rounded by 1 and then by 2
+  has `V(3)` within 1e-9, the two creases (tangent at one end, concave at the other) read
+  `Concave` along, and its face and edge counts equal the once-by-3 offset's.
+- `relations.rs`: `ell 1 + 2` moves from known to held.
+
+No test removed or weakened.
+
+### 87.5 Bugs
+
+None beyond the finding. The Extend route of the same case still refuses
+`Unsupported(Blend { face, why: Chain })`: that is the Join::Extend carry of blends, a separate
+path, not a convexity read.
+
+### 87.6 Checks
+
+See the hand-back's tails (fmt, clippy on scx-bodyq and scx-offset, nextest on the touched
+test binaries, `xtask lint`). No difftest: scx-difftest uses scx-bodyq only for
+`classify_point`, which is unchanged. No wasm check (scx-num, scx-algo, scx-nurbs untouched).
+
+### 87.7 Open
+
+- The crease tangent at its ends still costs about 31 pieces (87.9); proving tangency there
+  from the blend's construction (records) rather than by enclosure would cut it.
+- `Join::Extend` on a rounded body: `Blend { why: Chain }` (blends.rs carry).
+- Inward offsets across a concave crease tangent at its ends (a tube ending where tubes are
+  tangent) and `Mixed` edges are still refused, typed.
+- `convex_mid` is no longer used by scx-offset; it stays public in scx-bodyq.
+
+### 87.8 Sources
+
+- The pin's `is_convex_radial_sector` (reference and lesson only: interior samples, ends
+  skipped); no pin code ported.
+- along.rs's Taylor-model proof over pieces (§25) and its normal fields.
+- The Steinmetz solid's geometry (two perpendicular cylinders: the crease is a pair of
+  ellipses, the solids tangent where the cylinders' rims meet) for the hand truth; Steiner's
+  formula for a box grown by a ball.
+- No other kernel's code was read.
+
+### 87.9 Cheap first pass (coordinator review, 11-30)
+
+Review: 87.3's cost was too high on an ordinary path. `convex_along` now decides **by form**
+first: where the edge and both faces share a symmetry carrying the edge onto itself, the
+faces' angle is the same at every point, so one reading (`convex_mid`) is the answer for the
+whole edge, exactly. The cases: a line whose faces' normals are constant along it (a plane; a
+cylinder with the line along its axis; a cone with the line through its apex); a circle whose
+faces are surfaces of revolution about its axis (a plane square to it; a cylinder, cone or
+torus on that axis; a sphere centred on it); a seam (the same surface on both sides).
+Parallel and on-axis are judged to 1e-9 (relative), far below what moves the angle by the
+smooth angle. A middle reading that is not decided falls through to the proof. The proof's
+own first pass is one enclosure per knot piece, which decides an edge whose faces are not
+tangent anywhere; only an undecided piece is split, so bisection is spent only on edges tangent
+somewhere.
+
+For: exact on the symmetric classes (constant angle is a theorem, not a sample); every edge of
+a rounded block or cylinder is one reading. Against: the symmetry tests carry a tolerance; an
+edge just off coaxial (by more than 1e-9) is proved instead, which is slower but still right.
+Adversarial: a near-coaxial edge within 1e-9 has its angle vary by about 1e-9 rad along it,
+four orders below the 1e-4 smooth angle, so the one reading cannot be wrong by more than a
+knife edge, the same as `convex_at`'s.
+
+Counts after (release, same probe; old = `convex_mid` + two `convex_at`, all edges; times
+from one run, the machine shared):
+
+| body | edges | old readings | new units (worst edge) | old | new |
+|---|---|---|---|---|---|
+| block 30x20x10 | 12 | 36 | 12 (1) | 32 µs | 12 µs |
+| L prism | 18 | 54 | 18 (1) | 46 µs | 18 µs |
+| cylinder | 3 | 9 | 3 (1) | 6 µs | 4 µs |
+| block rounded by 1 | 48 | 144 | 48 (1) | 158 µs | 56 µs |
+| L rounded by 1 | 67 | 201 | 127 (31) | 212 µs | 857 µs |
+| cylinder rounded by 1 | 7 | 21 | 7 (1) | 16 µs | 9 µs |
+
+Before this pass (87.3): block rounded 192 units, 3.7 ms; L rounded 307, 5.2 ms; cylinder
+rounded 124, 2.4 ms. On the L rounded by 1 the 65 symmetric edges cost one unit each and the
+two creases tangent at one end 31 each (the only edges the old reading refused on). Whole
+offsets now: the L by 1 then by 2 3.3 ms (was 7.9 ms at 87.3; 4.4 ms on a loaded run), L by 1
+2.5 ms, block by 1 1.6 ms, cylinder by 1 0.5 ms. `offset_round`'s L test asserts every edge
+but the two creases costs one unit.
 
 ## 85. MR1f and CO6c as built (11-30)
 

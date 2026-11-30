@@ -470,6 +470,29 @@ fn a_plate_thickens_each_way() {
 }
 
 #[test]
+fn a_thicken_toward_a_point_takes_that_side() {
+    let s = plate(30.0, 20.0);
+    for (z, span) in [(4.0, [0.0, 2.0]), (-4.0, [-2.0, 0.0])] {
+        let how = Thicken::Toward {
+            point: Point3::new(1.0, 1.0, z),
+            thickness: mm(2.0),
+        };
+        let b = held(|| thick(&s, how).unwrap().body, 600.0 * 2.0);
+        let [lo, hi] = heights(&b);
+        close(lo, span[0]);
+        close(hi, span[1]);
+    }
+    let on = Thicken::Toward {
+        point: Point3::new(1.0, 1.0, 0.0),
+        thickness: mm(2.0),
+    };
+    assert!(matches!(
+        thick(&s, on),
+        Err(OffsetError::SideOnPlane { .. })
+    ));
+}
+
+#[test]
 fn a_rounded_plate_thickens_to_its_prism() {
     let (l, h) = (30.0, 40.0);
     for r in [2.0, 6.0, 14.0] {

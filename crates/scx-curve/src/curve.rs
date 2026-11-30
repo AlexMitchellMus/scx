@@ -195,6 +195,33 @@ impl Curve {
         dispatch!(self, c => c.jet_over(t), n => jet3(n.jet_over::<T, D>(t, side)))
     }
 
+    /// [`Curve::jet_over`] with the point moved by `-about` (the derivatives as they are).
+    ///
+    /// A line or a circle or ellipse sums its point from its origin and local terms; here
+    /// the origin is taken less `about` first, so for `about` near the curve the point
+    /// carries the roundings of its distance from `about`, not of its distance from the
+    /// coordinate origin (research 74 §83: a pcurve seen through a chart 1e6 mm out). The other
+    /// kinds subtract `about` from the point.
+    pub(crate) fn jet_about_over<T: Trig, const D: usize>(
+        &self,
+        t: T,
+        side: Approach,
+        about: Point3,
+    ) -> CurveJet<D, T> {
+        match self {
+            Self::Line(c) => c.jet_about_over(t, about),
+            Self::Circle(c) => c.jet_about_over(t, about),
+            Self::Ellipse(c) => c.jet_about_over(t, about),
+            _ => {
+                let mut j = self.jet_over::<T, D>(t, side);
+                let l = T::lift;
+                let p = j.point;
+                j.point = Point3::new(p.x - l(about.x), p.y - l(about.y), p.z - l(about.z));
+                j
+            }
+        }
+    }
+
     /// An enclosure of the points over `[a, b]`, `a < b`: a NURBS curve's control hull over
     /// the range where its weights there are positive (crate `hull`), else
     /// [`Curve::point_over`]'s.

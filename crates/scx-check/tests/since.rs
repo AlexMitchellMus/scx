@@ -3,7 +3,7 @@
 //! what the whole contract refuses when the edit touched the broken records, names the same
 //! breach (every face of a primitive, or only a cavity's lining, set inside out), and
 //! scopes only from a base the contract proved; `Brep::changed_since` lists the
-//! records an edit wrote, and the proof slot is per body value.
+//! records an edit wrote, and the proof a contract keeps is per body value.
 //!
 //! A defect in a record the edit left alone is not looked for by design: the unit test
 //! `an_untouched_broken_record_is_not_read` in the crate shows it.
@@ -17,7 +17,9 @@
 )]
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, Draft, FaceId};
+use std::collections::BTreeMap;
+
+use scx_brep::{Brep, ContractProof, Document, Draft, FaceId, ShellRecord};
 use scx_check::{Breach, Contacts, ContractError, contract, contract_since};
 use scx_num::budget::Stop;
 use scx_testkit::bodies::{Kind, generate};
@@ -114,7 +116,7 @@ fn an_unchanged_edit_passes_and_an_unproved_base_is_checked_whole() {
 }
 
 /// `changed_since` lists exactly the faces an edit wrote, and nothing for an edit that
-/// wrote nothing; the proof slot is kept once per body value, shared by its clones, and a
+/// wrote nothing; the contract's proof is kept once per body value, shared by its clones, and a
 /// finished edit starts without one.
 #[test]
 fn changes_and_the_proof_slot() {
@@ -130,10 +132,43 @@ fn changes_and_the_proof_slot() {
         assert!(since.edges.is_empty() && since.vertices.is_empty());
     }
 
-    assert_eq!(base.proof::<u32>(), None);
-    assert_eq!(base.keep_proof(7_u32), Ok(()));
-    assert_eq!(base.keep_proof(8_u32), Err(8));
-    assert_eq!(base.clone().proof::<u32>(), Some(&7));
-    assert_eq!(base.proof::<u64>(), None, "another type is not read");
-    assert_eq!(same.proof::<u32>(), None);
+    assert_eq!(base.contract_proof(), None);
+    full(&base).unwrap();
+    let kept = base.contract_proof().cloned().unwrap();
+    assert_eq!(kept.contacts, Contacts::Refused);
+    assert_eq!(kept.shells.len(), base.shells().count());
+    assert!(kept.shells.values().all(|v| v.lo > 0.0 || v.hi < 0.0));
+    let again = ContractProof::new(Contacts::Radial, BTreeMap::new());
+    #[allow(clippy::disallowed_methods)] // The first proof stays: shown by keeping a second.
+    let refused = base.keep_contract_proof(again.clone());
+    assert_eq!(refused, Err(again));
+    assert_eq!(
+        base.clone().contract_proof(),
+        Some(&kept),
+        "clones share it"
+    );
+    assert_eq!(
+        same.contract_proof(),
+        None,
+        "a finished edit starts without one"
+    );
+}
+
+/// A shell and a region added and dropped again leave freed slots behind (as a Boolean does
+/// with the second body's shells and regions), and `changed_since` still finds the shells and
+/// regions the same, so the scoped contract reads no shell table (74 CF7b).
+#[test]
+fn freed_shell_and_region_slots_keep_the_tables_the_same() {
+    let doc = Document::default();
+    let base = kind(Kind::Cavity);
+    full(&base).unwrap();
+    let mut d = base.edit();
+    let region = d.add_region(false).unwrap();
+    let shell = d.add_shell(ShellRecord::new(region)).unwrap();
+    d.remove_shell(shell).unwrap();
+    d.remove_region(region).unwrap();
+    let after = finish_in(d, &doc).unwrap();
+    let since = after.changed_since(&base).unwrap();
+    assert!(since.shells_same && since.regions_same, "{since:?}");
+    scoped(&after, &base).unwrap();
 }

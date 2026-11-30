@@ -10,7 +10,9 @@ use std::collections::BTreeSet;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
-use scx_import_sc::{Object, Value, record};
+use scx_import_sc::record;
+
+use super::pin_record::tree;
 use solidcore_record::brep::Brep as Record;
 
 fn corpus_dir() -> PathBuf {
@@ -31,34 +33,6 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
             out.push(p);
         }
     }
-}
-
-/// A JSON value as the body file's tree: integers as integers, every other number a float,
-/// object keys in byte order.
-fn tree(j: &serde_json::Value) -> Option<Value> {
-    Some(match j {
-        serde_json::Value::Null => Value::Null,
-        serde_json::Value::Bool(b) => Value::Bool(*b),
-        serde_json::Value::Number(n) => {
-            if let Some(u) = n.as_u64() {
-                Value::Unsigned(u)
-            } else if let Some(i) = n.as_i64() {
-                Value::Negative(i)
-            } else {
-                Value::Float(n.as_f64()?)
-            }
-        }
-        serde_json::Value::String(s) => Value::Text(s.clone()),
-        serde_json::Value::Array(a) => Value::Array(a.iter().map(tree).collect::<Option<_>>()?),
-        serde_json::Value::Object(o) => {
-            let mut e: Vec<(String, Value)> = o
-                .iter()
-                .map(|(k, v)| Some((k.clone(), tree(v)?)))
-                .collect::<Option<_>>()?;
-            e.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
-            Value::Object(Object::new(e)?)
-        }
-    })
 }
 
 #[test]
@@ -83,7 +57,7 @@ fn every_corpus_record_the_pin_validates_scx_maps_and_validates() {
             let pin: Record = serde_json::from_value(j.clone()).unwrap();
             pin.validate_built().unwrap();
             let verdict = || {
-                let v = tree(&j).ok_or_else(|| "not a tree".to_owned())?;
+                let v = tree(&j)?;
                 let r = record::Brep::from_value(&v).map_err(|e| format!("{e}"))?;
                 r.validate().map_err(|e| format!("{e:?}"))
             };

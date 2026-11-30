@@ -123,6 +123,27 @@ impl Line {
         }
     }
 
+    /// [`Self::jet_over`] with the point moved by `-about`, the origin taken less `about`
+    /// before the direction's term is added ([`Curve::jet_about_over`](crate::Curve::jet_about_over)).
+    pub(crate) fn jet_about_over<T: Ring, const D: usize>(
+        &self,
+        t: T,
+        about: Point3,
+    ) -> CurveJet<D, T> {
+        let l = T::lift;
+        let o = Point3::new(
+            l(self.origin.x) - l(about.x),
+            l(self.origin.y) - l(about.y),
+            l(self.origin.z) - l(about.z),
+        );
+        let d1 = self.direction.map(T::lift);
+        let zero = Vec3::splat(T::lift(0.0));
+        CurveJet {
+            point: o + d1 * t,
+            d: core::array::from_fn(|k| if k == 0 { d1 } else { zero }),
+        }
+    }
+
     /// The same line run the other way, `L'(t) = L(-t)`: the direction negated. Exact:
     /// `L'(t)` has `L(-t)`'s bits.
     #[must_use]
