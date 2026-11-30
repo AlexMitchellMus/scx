@@ -34,6 +34,8 @@ use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
+// One `SeatFrame` and `Inward` for the teeth planning and for this crate (research 79, TE8).
+pub use scx_teeth::seat::{Inward, SeatFrame};
 
 use crate::error::{BodyqDefect, BodyqError, BodyqRefusal, BodyqUnsupported};
 use crate::reach::{Near, finite, finite_point};
@@ -47,37 +49,6 @@ pub const RIDGE: f64 = 10.0;
 pub const BESIDE: f64 = 1e3;
 /// Two slopes along a chamfer tie when within this fraction of its length.
 pub const SLOPE_TIE: f64 = 1e-3;
-
-/// The side the face runs on to from its free end.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Inward {
-    /// Along the plane's normal.
-    Along,
-    /// Against it.
-    Against,
-}
-
-impl Inward {
-    const fn sign(self) -> f64 {
-        match self {
-            Self::Along => 1.0,
-            Self::Against => -1.0,
-        }
-    }
-}
-
-/// A round face's seat.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct SeatFrame {
-    /// The plane square to the axis at the free end: its x is angle 0, its z the axis.
-    pub plane: Frame,
-    /// The side the face runs on to from the free end.
-    pub inward: Inward,
-    /// The length of the face along its axis.
-    pub room: f64,
-    /// The pick, brought onto the face's cylinder along its radius.
-    pub at: Point3,
-}
 
 /// How far a body reaches in a seat's frame.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -323,10 +294,7 @@ pub fn far_end(seat: &SeatFrame) -> Result<SeatFrame, BodyqError> {
         .map_err(|_| BodyqError::Refused(BodyqRefusal::Seat))?;
     Ok(SeatFrame {
         plane,
-        inward: match seat.inward {
-            Inward::Along => Inward::Against,
-            Inward::Against => Inward::Along,
-        },
+        inward: seat.inward.flipped(),
         room: seat.room,
         at: seat.at,
     })
