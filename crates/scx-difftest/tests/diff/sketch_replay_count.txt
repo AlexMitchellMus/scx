@@ -1,0 +1,358 @@
+circle_edge_tests.rs::a_point_inside_the_circle_measures_how_far_within_the_edge_it_lies unsupported constraint kind missing: PointCircleDistance
+circle_edge_tests.rs::a_point_to_circle_distance_places_the_point_its_gap_from_the_edge unsupported constraint kind missing: PointCircleDistance
+circle_edge_tests.rs::arcs_are_measured_to_their_circles unsupported constraint kind missing: PointCircleDistance, CircleCircleDistance ; curve kind: Arc, Circle
+circle_edge_tests.rs::crossing_circles_measure_how_far_they_overlap unsupported constraint kind missing: CircleCircleDistance
+circle_edge_tests.rs::how_two_circles_lie_and_their_gap unsupported feature missing: no constraint solve in the test (helper, id, saved form or geometry query)
+circle_edge_tests.rs::nested_circles_keep_their_radius_order_after_diameter_edits unsupported constraint kind missing: Diameter, CircleCircleDistance ; curve kind: Circle
+circle_edge_tests.rs::nested_circles_measure_the_narrowest_gap_between_them unsupported constraint kind missing: CircleCircleDistance
+circle_edge_tests.rs::the_dimensions_are_drawn_between_the_facing_edge_points unsupported constraint kind missing: PointCircleDistance, CircleCircleDistance
+circle_edge_tests.rs::the_dimensions_need_circles_or_arcs unsupported constraint kind missing: PointCircleDistance, CircleCircleDistance ; curve kind: Circle, Ellipse
+circle_edge_tests.rs::the_dimensions_survive_a_round_trip_and_a_renumbering unsupported constraint kind missing: PointCircleDistance, CircleCircleDistance
+circle_edge_tests.rs::the_seed_places_them_by_construction unsupported constraint kind missing: PointCircleDistance, CircleCircleDistance
+circle_edge_tests.rs::two_circles_apart_are_placed_their_gap_from_each_other unsupported constraint kind missing: Tangent, CircleCircleDistance
+coincident_tangent_tests.rs::a_coincident_chain_still_finds_the_touch_point unsupported curve kind missing: Arc (the joint helper draws a line and a tangent arc)
+coincident_tangent_tests.rs::a_duplicate_dimension_beside_the_tangent_joint_is_still_redundant unsupported curve kind missing: Arc (the joint helper draws a line and a tangent arc)
+coincident_tangent_tests.rs::a_free_point_contact_is_tangent_and_counted_the_same_from_every_start unsupported feature missing: no constraint solve in the test (helper, id, saved form or geometry query)
+coincident_tangent_tests.rs::a_midpoint_contact_is_tangent_and_counted_the_same_from_every_start unsupported constraint kind missing: Tangent ; curve kind: Circle
+coincident_tangent_tests.rs::a_tangent_is_never_failing_while_the_sketch_is_solved unsupported feature missing: no constraint solve in the test (helper, id, saved form or geometry query)
+coincident_tangent_tests.rs::a_tangent_to_a_collapsed_round_curve_fails unsupported curve kind missing: Arc
+coincident_tangent_tests.rs::an_infeasible_tangent_joint_names_the_tangent_too unsupported constraint kind missing: Radius, PointLineDistance ; curve kind: Arc
+coincident_tangent_tests.rs::coincident_tangent_dof_does_not_depend_on_the_start unsupported feature missing: no constraint solve in the test (helper, id, saved form or geometry query)
+coincident_tangent_tests.rs::coincident_tangent_holds_in_the_stored_points unsupported feature missing: no constraint solve in the test (helper, id, saved form or geometry query)
+coincident_tangent_tests.rs::conflicting_dimensions_beside_the_tangent_joint_still_fail unsupported curve kind missing: Arc (the joint helper draws a line and a tangent arc)
+coincident_tangent_tests.rs::constraint_residual_still_shows_a_violated_tying_constraint unsupported constraint kind missing: Tangent ; curve kind: Circle
+construct_rounds_tests.rs::a_dimensioned_radius_is_seeded unsupported constraint kind missing: Diameter
+construct_rounds_tests.rs::a_dimensioned_radius_is_seeded_with_nothing_given unsupported constraint kind missing: Diameter ; curve kind: Circle
+construct_rounds_tests.rs::an_axis_aligned_line_angle_turned_half_a_turn_is_built_along_it skipped-D pin internals (seed_of) or seed statistics
+construct_rounds_tests.rs::contradictory_levels_still_read_each_line_on_its_own unsupported constraint kind missing: Parallel, Perpendicular
+construct_rounds_tests.rs::decomposition_grows_clusters_through_lines_and_tangency unsupported constraint kind missing: Tangent, Radius ; curve kind: Circle
+construct_rounds_tests.rs::every_point_of_every_family_is_constructed skipped-D pin internals (seed_of) or seed statistics
+construct_rounds_tests.rs::hostile_lines_and_rounds_neither_panic_nor_change_the_report unsupported constraint kind missing: Parallel, Perpendicular, Tangent, Equal, Concentric, Radius, Diameter, Angle, LineAngle, PointLineDistance, SlotOverallLength
+construct_rounds_tests.rs::long_growth_chains_are_not_starved match-truth dof 0
+construct_rounds_tests.rs::rounds_and_tangents_keep_their_sides_on_dimension_edits unsupported feature missing: no constraint solve in the test (helper, id, saved form or geometry query)
+construct_rounds_tests.rs::rounds_and_tangents_without_the_seed unsupported feature missing: no constraint solve in the test (helper, id, saved form or geometry query)
+construct_rounds_tests.rs::seed_differential_on_every_family unsupported feature missing: no constraint solve in the test (helper, id, saved form or geometry query)
+construct_rounds_tests.rs::seed_on_lines_and_rounds_is_independent_of_constraint_order skipped-D pin internals (seed_of) or seed statistics
+construct_rounds_tests.rs::solved_members_stay_put unsupported feature missing: no constraint solve in the test (helper, id, saved form or geometry query)
+construct_rounds_tests.rs::the_touch_point_comes_from_the_point_on_curve_index unsupported constraint kind missing: Tangent, Radius, LineAngle ; curve kind: Circle
+construct_tests.rs::a_drag_builds_no_graph_for_a_floating_part_it_does_not_reach skipped-D pin internals (crate::) or seed statistics
+construct_tests.rs::a_failed_pinned_solve_is_retried_once refused-by-name named [49, 50]
+construct_tests.rs::a_floated_pose_anchors_nothing skipped-D pin internals (seed_of) or seed statistics
+construct_tests.rs::a_tie_that_misses_floats_its_cluster unsupported constraint kind missing: PointLineDistance
+construct_tests.rs::an_arc_follows_its_constructed_centre unsupported curve kind missing: Arc
+construct_tests.rs::an_unseeded_failing_component_is_not_solved_twice refused-by-name named [4, 5]
+construct_tests.rs::conflicting_readings_of_one_pair_do_not_depend_on_order skipped-D pin internals (bracket_chain) or seed statistics
+construct_tests.rs::constructed_grid_leaves_nothing_to_lm skipped-D pin internals (crate::) or seed statistics
+construct_tests.rs::dragging_a_base_across_and_back_returns_to_the_start differs step 0: the turn 1-2-3 flipped; the pin keeps it
+construct_tests.rs::edited_linkage_the_seeded_start_alone_cannot_solve unsupported feature missing: links to outside geometry
+construct_tests.rs::edited_linkages_never_fail_where_the_plain_start_solves skipped-D pin internals (seeded() or seed statistics
+construct_tests.rs::fan_polygons_keep_every_triangle_on_dimension_edits unsupported feature missing: no constraint solve in the test (helper, id, saved form or geometry query)
+construct_tests.rs::fan_polygons_mirror_without_the_seed unsupported feature missing: no constraint solve in the test (helper, id, saved form or geometry query)
+construct_tests.rs::far_from_the_origin_a_flat_triangle_still_has_two_branches#flat match-truth dof 0
+construct_tests.rs::far_from_the_origin_a_flat_triangle_still_has_two_branches#near-concentric match-truth dof 0
+construct_tests.rs::floating_rectangles_are_placed_by_their_reference_pose match-truth dof 100
+construct_tests.rs::floats_are_pinned_only_at_accepted_points skipped-D pin internals (seed_of) or seed statistics
+construct_tests.rs::given_points_are_never_placed skipped-D pin internals (placed_by) or seed statistics
+construct_tests.rs::grid_from_a_perturbed_start_is_constructed_whole skipped-D pin internals (seed_of) or seed statistics
+construct_tests.rs::hostile_input_neither_panics_nor_changes_the_report skipped-D hostile saved input and the pin's report shape
+construct_tests.rs::inconsistent_offsets_are_not_placed refused-by-name named [3]
+construct_tests.rs::lm_iterates_on_what_the_construction_leaves match-truth dof 1
+construct_tests.rs::no_graph_is_built_where_the_decomposition_can_place_nothing match-truth dof 299
+construct_tests.rs::one_jump_drag_keeps_an_equal_linked_elbow unsupported feature missing: links to outside geometry
+construct_tests.rs::one_jump_drag_keeps_the_elbow_with_the_reference unsupported feature missing: links to outside geometry
+construct_tests.rs::points_out_of_dependency_order_are_seeded match-truth dof 0
+construct_tests.rs::propagation_and_decomposition_interleave skipped-D pin internals (propagation) or seed statistics
+construct_tests.rs::seed_is_independent_of_constraint_order skipped-D pin internals (bracket_chain) or seed statistics
+construct_tests.rs::short_reference_covers_its_points_and_long_one_is_ignored#extra=0 differs step 0: the turn 1-3-2 flipped; the pin keeps it
+construct_tests.rs::short_reference_covers_its_points_and_long_one_is_ignored#extra=5 match-pin dof 0
+construct_tests.rs::solved_fillet_stays_put_and_stays_in_its_corner_while_dragged skipped-D pin internals (drag() or seed statistics
+construct_tests.rs::solved_floating_parts_are_not_floated skipped-D pin internals (propagation) or seed statistics
+construct_tests.rs::the_decomposition_graph_is_reused_across_rounds skipped-D pin internals (crate::) or seed statistics
+construct_tests.rs::touching_cluster_merges_are_left_to_lm#dx=31 match-truth dof 0
+construct_tests.rs::touching_cluster_merges_are_left_to_lm#dx=32 differs step 0: dof 1, wanted 0
+construct_tests.rs::touching_loci_are_left_to_lm differs step 0: dof 1, wanted 0
+construct_tests.rs::triangle_edits_keep_the_apex_side_far_from_the_origin unsupported feature missing: offset curves
+construct_tests.rs::triconnected_linkage_still_solves_exactly match-truth dof 0
+continuation_tests.rs::a_large_edit_moves_hexagons_on_a_lines_ends_instead_of_squeezing_their_sides unsupported constraint kind missing: Equal, Radius ; curve kind: Circle
+continuation_tests.rs::a_small_edit_on_a_large_sketch_still_solves skipped-D pin internals (switch::) or seed statistics
+continuation_tests.rs::a_value_edit_on_a_large_sketch_spends_a_bounded_amount_of_solver_work skipped-D pin internals (switch::) or seed statistics
+continuation_tests.rs::an_aligned_point_distance_edited_through_zero_keeps_its_side#vertical=false differs step 2: scx found a conflict, named [2], where the pin solves
+continuation_tests.rs::an_aligned_point_distance_edited_through_zero_keeps_its_side#vertical=true differs step 2: scx found a conflict, named [2], where the pin solves
+continuation_tests.rs::an_axis_distance_edited_through_zero_keeps_its_side match-pin dof 0
+continuation_tests.rs::an_edit_continuation_cannot_reach_is_solved_in_steps skipped-D pin internals (switch::) or seed statistics
+continuation_tests.rs::an_edit_solved_in_steps_is_the_same_with_repeated_runs_taken_again skipped-D pin internals (switch::) or seed statistics
+continuation_tests.rs::edits_from_an_unsolved_state_are_not_continued unsupported feature missing: links to outside geometry
+continuation_tests.rs::feasibility_check_agrees_with_the_layout skipped-D pin internals (layout() or seed statistics
+continuation_tests.rs::hostile_old_values_never_panic unsupported feature missing: links to outside geometry
+continuation_tests.rs::linkage_edits_are_solved_by_continuation_or_refused_with_reason unsupported feature missing: links to outside geometry
+continuation_tests.rs::linkage_family_counter unsupported feature missing: links to outside geometry
+continuation_tests.rs::small_value_edits_solve_as_before unsupported feature missing: no constraint solve in the test (helper, id, saved form or geometry query)
+continuation_tests.rs::unchanged_values_solve_as_without_old_values unsupported feature missing: links to outside geometry
+decompose_tests.rs::a_busy_ground_point_does_not_exhaust_the_budget skipped-D pin internals (decompose_from) or seed statistics
+decompose_tests.rs::a_cluster_pinned_at_one_point_turns_about_it differs of 200 jumps: dof 1 in 200, turn kept in 115, moved with the pin (not turned) in 0
+decompose_tests.rs::a_drag_frame_decomposes_within_its_budget skipped-D pin internals (crate::) or seed statistics
+decompose_tests.rs::a_floated_pose_that_breaks_a_relation_is_left_to_the_solver skipped-D pin internals (crate::) or seed statistics
+decompose_tests.rs::bracket_family_is_solved_exactly_by_solve unsupported feature missing: no constraint solve in the test (helper, id, saved form or geometry query)
+decompose_tests.rs::bracket_family_keeps_every_triangle_under_large_edits skipped-D pin internals (propagation) or seed statistics
+decompose_tests.rs::branch_follows_the_reference_not_the_current_geometry#start=current match-truth dof 0
+decompose_tests.rs::branch_follows_the_reference_not_the_current_geometry#start=reference match-truth dof 0
+decompose_tests.rs::canonical_bracket_is_placed_exactly#shift=0 match-truth dof 0
+decompose_tests.rs::canonical_bracket_is_placed_exactly#shift=6 match-truth dof 0
+decompose_tests.rs::coincident_points_and_unreachable_triangles refused-by-name named [3, 4]
+decompose_tests.rs::fan_family_is_solved_exactly_by_solve skipped-D pin internals (fan() or seed statistics
+decompose_tests.rs::fan_family_keeps_every_triangle skipped-D pin internals (fan() or seed statistics
+decompose_tests.rs::floating_fan_family_keeps_every_triangle skipped-D pin internals (fan() or seed statistics
+decompose_tests.rs::gap_counter skipped-D pin internals (fan() or seed statistics
+decompose_tests.rs::growth_stops_at_the_budget skipped-D pin internals (crate::) or seed statistics
+decompose_tests.rs::hinge_side_comes_from_the_constrained_pivot differs step 0: point 5 at (-20.2237, 0.0000), wanted (20.2237, 0.0000) within 1e-9
+decompose_tests.rs::hostile_input_never_panics skipped-D pin internals (decompose_from) or seed statistics
+decompose_tests.rs::large_inputs_are_capped skipped-D pin internals (decompose_from) or seed statistics
+decompose_tests.rs::orient_tries_every_bond match-truth dof 0
+decompose_tests.rs::oversized_dimensions_are_read_by_neither skipped-D pin internals (crate::) or seed statistics
+decompose_tests.rs::rigid_cluster_with_a_horizontal_edge_is_oriented match-truth dof 0
+decompose_tests.rs::signs_come_from_the_constrained_point_not_its_coincident_group match-pin dof 0
+decompose_tests.rs::the_ground_has_no_nodes_to_grow skipped-D pin internals (crate::) or seed statistics
+decompose_tests.rs::triangle_turn_comes_from_the_constrained_point differs step 0: point 3 at (20.0000, -15.0000), wanted (20.0000, 15.0000) within 1e-9; step 0: point 4 at (20.0000, -15.0000), wanted (20.0000, 15.0000) within 1e-9
+decompose_tests.rs::triconnected_linkage_is_left_to_the_solver skipped-D pin internals (decompose_from) or seed statistics
+decompose_tests.rs::work_is_bounded_on_a_star_of_oriented_pairs match-truth dof 0
+decompose_tests.rs::zero_distance_joins_points match-truth dof 0
+degenerate_line_tests.rs::an_angle_keeps_a_short_infinite_reference_horizontal_or_vertical unsupported constraint kind missing: Angle
+degenerate_line_tests.rs::dragging_the_midpoint_line_end_keeps_the_sketch_solved unsupported feature missing: no constraint solve in the test (helper, id, saved form or geometry query)
+degenerate_line_tests.rs::the_saved_pose_solves unsupported feature missing: saved form, hostile input and ids
+least_motion_tests.rs::a_point_held_on_a_line_slides_instead_of_swinging_the_line match-pin dof 8
+least_motion_tests.rs::an_existing_short_angular_reference_still_solves unsupported constraint kind missing: Angle
+least_motion_tests.rs::dragging_an_angular_constrained_line_keeps_its_construction_reference unsupported constraint kind missing: Angle
+least_motion_tests.rs::the_far_corner_stays_when_the_side_a_point_is_held_on_turns differs step 9: point 4 at (0.3139, 31.9306), wanted (0.0000, 30.0000) within 1e-1
+line_circle_tests.rs::a_circle_below_the_line_stays_below_it unsupported constraint kind missing: LineCircleDistance
+line_circle_tests.rs::a_line_that_cuts_the_circle_measures_how_far_its_edge_reaches_past_it unsupported constraint kind missing: LineCircleDistance
+line_circle_tests.rs::a_line_to_circle_distance_places_the_circle_its_gap_from_the_line unsupported constraint kind missing: Tangent, LineCircleDistance
+line_circle_tests.rs::adding_a_length_dimension_keeps_a_tangent_circle_inside_the_angle unsupported constraint kind missing: Tangent, Radius ; curve kind: Circle
+line_circle_tests.rs::an_arc_is_measured_to_its_circle unsupported constraint kind missing: LineCircleDistance ; curve kind: Arc
+line_circle_tests.rs::the_dimension_needs_a_line_and_a_circle_or_arc unsupported constraint kind missing: LineCircleDistance ; curve kind: Circle
+line_circle_tests.rs::the_dimension_survives_a_round_trip_and_a_renumbering unsupported constraint kind missing: LineCircleDistance
+line_circle_tests.rs::the_seed_places_the_centre_by_construction unsupported constraint kind missing: LineCircleDistance
+periodic.rs::closed_control_spline_is_c2_across_its_closing_point unsupported feature missing: profile detection (SK3d)
+periodic.rs::closed_control_spline_needs_degree_plus_one_points unsupported curve kind missing: Spline
+periodic.rs::closed_control_spline_traces_the_closed_cubic_b_spline_of_its_control_points skipped-D pin internals (crate::) or seed statistics
+periodic.rs::periodic_c2_unequal_chords_and_legacy_natural_are_distinct skipped-D pin internals (crate::) or seed statistics
+periodic.rs::periodic_link_projection_keeps_mode_and_break_geometry unsupported curve kind missing: Spline
+periodic.rs::periodic_rejects_two_samples_and_hostile_geometry unsupported feature missing: spline curves
+periodic.rs::periodic_solver_closes_shared_roles_and_refuses_immutable_or_collapsed_nodes unsupported curve kind missing: Spline
+profiles.rs::a_line_crossing_a_spline_at_a_shallow_angle_keeps_the_exact_curve unsupported profile detection (SK3d, not built in scx-sketch)
+profiles.rs::a_lobe_of_no_area_is_left_out_and_a_loop_with_no_revisited_node_keeps_all unsupported profile detection (SK3d, not built in scx-sketch)
+profiles.rs::a_loop_between_crossings_in_a_splines_end_pieces_takes_only_the_part_between_them unsupported profile detection (SK3d, not built in scx-sketch)
+profiles.rs::a_loops_weight_counts_the_alternates_of_its_pieces unsupported profile detection (SK3d, not built in scx-sketch)
+profiles.rs::a_region_ending_on_two_near_copies_of_a_spline_is_a_closed_loop unsupported profile detection (SK3d, not built in scx-sketch)
+profiles.rs::a_spline_crossing_a_circle_keeps_its_exact_curve_to_the_crossings unsupported profile detection (SK3d, not built in scx-sketch)
+profiles.rs::a_spline_ending_on_a_spline_between_its_samples_closes_a_region unsupported profile detection (SK3d, not built in scx-sketch)
+profiles.rs::an_ellipse_hugged_by_its_top_curvature_circle_keeps_its_exact_curve unsupported profile detection (SK3d, not built in scx-sketch)
+profiles.rs::an_imported_outline_of_short_segments_is_one_profile unsupported profile detection (SK3d, not built in scx-sketch)
+profiles.rs::cubic_boundaries_with_the_same_ends_keep_their_distinct_regions unsupported profile detection (SK3d, not built in scx-sketch)
+profiles.rs::duplicate_cubic_outlines_keep_the_profile_and_source_curves unsupported profile detection (SK3d, not built in scx-sketch)
+profiles.rs::exact_between_ends_a_conic_part_at_its_given_point unsupported profile detection (SK3d, not built in scx-sketch)
+profiles.rs::grid_cells_refuse_infinite_and_huge_boxes unsupported profile detection (SK3d, not built in scx-sketch)
+profiles.rs::moving_a_duplicate_cubic_outline_updates_cached_profiles unsupported profile detection (SK3d, not built in scx-sketch)
+profiles.rs::outline_and_hull_box_answer_as_the_polylines unsupported profile detection (SK3d, not built in scx-sketch)
+profiles.rs::profile_at_point_from_the_sampled_loops_matches_the_regions unsupported profile detection (SK3d, not built in scx-sketch)
+profiles.rs::profile_limit_holds_per_island_and_says_when_it_cuts_the_search_short unsupported profile detection (SK3d, not built in scx-sketch)
+profiles.rs::profiles_found_island_by_island_match_one_whole_search unsupported profile detection (SK3d, not built in scx-sketch)
+profiles.rs::profiles_from_the_island_cache_follow_a_moved_point unsupported profile detection (SK3d, not built in scx-sketch)
+profiles.rs::tangent_touches_of_a_chorded_curve_leave_no_slivers unsupported profile detection (SK3d, not built in scx-sketch)
+profiles.rs::whole_boundary_coverage_requires_every_piece_once_in_one_direction unsupported profile detection (SK3d, not built in scx-sketch)
+profiles.rs::whole_boundary_records_holes_but_refuses_intersection_fragments unsupported profile detection (SK3d, not built in scx-sketch)
+profiles.rs::whole_boundary_refuses_globally_truncated_graph_context unsupported profile detection (SK3d, not built in scx-sketch)
+profiles3d_tests.rs::a_bent_leg_breaks_the_two_sides_that_use_it unsupported profile detection (SK3d, not built in scx-sketch)
+profiles3d_tests.rs::a_closed_wire_whose_quarter_points_line_up_is_a_profile unsupported profile detection (SK3d, not built in scx-sketch)
+profiles3d_tests.rs::a_half_disc_closed_by_a_drawn_arc_is_a_profile unsupported profile detection (SK3d, not built in scx-sketch)
+profiles3d_tests.rs::a_loop_after_a_long_open_wire_still_spans_its_plane unsupported profile detection (SK3d, not built in scx-sketch)
+profiles3d_tests.rs::a_loop_closed_by_a_drawn_spline_is_a_profile unsupported profile detection (SK3d, not built in scx-sketch)
+profiles3d_tests.rs::a_skew_quadrilateral_is_not_a_profile_but_a_planar_one_is unsupported profile detection (SK3d, not built in scx-sketch)
+profiles3d_tests.rs::a_tilted_loop_with_a_hole_nests unsupported profile detection (SK3d, not built in scx-sketch)
+profiles3d_tests.rs::closed_triangle_survives_many_short_wires_elsewhere unsupported profile detection (SK3d, not built in scx-sketch)
+profiles3d_tests.rs::closed_triangle_survives_many_wires_joined_to_it unsupported profile detection (SK3d, not built in scx-sketch)
+profiles3d_tests.rs::every_tooth_of_a_zigzag_wire_is_a_profile unsupported profile detection (SK3d, not built in scx-sketch)
+profiles3d_tests.rs::flat_wire_loops_on_the_sketch_plane_are_listed_once unsupported profile detection (SK3d, not built in scx-sketch)
+profiles3d_tests.rs::many_curves_in_a_planar_3d_loop_finds_profile unsupported profile detection (SK3d, not built in scx-sketch)
+profiles3d_tests.rs::nothing_without_3d_wires unsupported profile detection (SK3d, not built in scx-sketch)
+profiles3d_tests.rs::planar_loop_of_over_two_thousand_segments_is_a_profile unsupported profile detection (SK3d, not built in scx-sketch)
+profiles3d_tests.rs::pyramid_sides_are_four_planar_profiles_in_their_own_planes unsupported profile detection (SK3d, not built in scx-sketch)
+profiles3d_tests.rs::the_issue_repro_lists_the_triangle unsupported profile detection (SK3d, not built in scx-sketch)
+profiles3d_tests.rs::tilted_non_circular_loop_with_many_curves_is_a_profile unsupported profile detection (SK3d, not built in scx-sketch)
+redundancy_tests.rs::exact_zero_projection_preserves_every_nonzero_result_bit unsupported feature missing: links to outside geometry
+redundancy_tests.rs::ordered_ids_and_explanations_match_dense_mgs_at_the_threshold unsupported feature missing: no constraint solve in the test (helper, id, saved form or geometry query)
+redundancy_tests.rs::real_sketch_jacobians_keep_redundant_blocks_and_support skipped-D pin internals (crate::) or seed statistics
+redundancy_tests.rs::sparse_and_dense_rows_match_over_seeded_mixed_rank_matrices unsupported feature missing: no constraint solve in the test (helper, id, saved form or geometry query)
+tests.rs::a_batch_adds_points_and_curves_without_searching_for_ids unsupported feature missing: no constraint solve in the test (helper, id, saved form or geometry query)
+tests.rs::a_boundary_segment_becomes_the_same_link_curve unsupported feature missing: links to outside geometry
+tests.rs::a_cap_whose_arcs_leave_a_ring_along_its_sides_closes_a_profile unsupported curve kind missing: Arc
+tests.rs::a_circle_drawn_twice_is_one_hole unsupported curve kind missing: Circle
+tests.rs::a_clamped_spline_with_non_uniform_knots_evaluates_as_the_cox_de_boor_sum unsupported curve kind missing: Spline
+tests.rs::a_closed_contour_drops_its_closing_repeat_and_fits skipped-D pin internals (crate::) or seed statistics
+tests.rs::a_closed_contour_repeating_an_end_position_far_in_still_fits skipped-D pin internals (crate::) or seed statistics
+tests.rs::a_curve_meeting_a_side_on_a_projected_line_meets_both_at_once unsupported curve kind missing: Circle
+tests.rs::a_degree_nine_control_spline_stays_exact_and_closes_a_profile_exactly unsupported curve kind missing: Spline
+tests.rs::a_distance_at_its_longest_leaves_what_hangs_off_it_free unsupported constraint kind missing: PointLineDistance
+tests.rs::a_fillet_folded_through_flat_is_refused_like_a_fold unsupported feature missing: sketch fillets and patterns (curves rebuilt from their corners)
+tests.rs::a_fillet_follows_its_corner_when_the_corner_mirrors unsupported feature missing: sketch fillets and patterns (curves rebuilt from their corners)
+tests.rs::a_fillet_the_solve_leaves_in_place_keeps_its_short_arc_against_a_mirrored_reference unsupported constraint kind missing: Tangent, Radius ; curve kind: Arc
+tests.rs::a_fit_point_inserted_into_a_closed_spline_keeps_it_closed unsupported curve kind missing: Spline
+tests.rs::a_fit_point_inserted_into_a_spline_keeps_the_curve_through_its_points unsupported curve kind missing: Spline
+tests.rs::a_held_solve_that_cannot_succeed_stops_once_it_stalls unsupported constraint kind missing: Perpendicular
+tests.rs::a_letter_merged_with_its_counter_is_the_filled_letter unsupported feature missing: profile detection (SK3d)
+tests.rs::a_loose_spline_tangent_to_an_arc_at_a_corner_leaves_the_loop_whole unsupported curve kind missing: Arc, Spline
+tests.rs::a_midpoint_on_a_fillet_stays_satisfied_when_the_corner_mirrors unsupported feature missing: sketch fillets and patterns (curves rebuilt from their corners)
+tests.rs::a_midpoint_on_a_fillet_stays_satisfied_when_the_solve_swaps_its_ends unsupported constraint kind missing: Tangent, Radius ; curve kind: Arc
+tests.rs::a_mirrored_fillet_over_three_quarters_of_a_turn_stays_the_arc_its_lines_leave unsupported constraint kind missing: Tangent, Radius ; curve kind: Arc
+tests.rs::a_pierce_constraint_holds_its_point_where_the_other_sketches_curve_crosses_this_plane unsupported constraint kind missing: Pierce
+tests.rs::a_pierce_constraint_remaps_its_point unsupported constraint kind missing: Pierce
+tests.rs::a_pierce_constraint_whose_curve_never_crosses_the_plane_is_refused unsupported constraint kind missing: Pierce
+tests.rs::a_pierced_point_follows_the_curve_of_the_other_sketch unsupported constraint kind missing: Pierce
+tests.rs::a_point_removed_from_a_spline_goes_and_the_curve_keeps_the_others unsupported curve kind missing: Spline
+tests.rs::a_point_the_duplicate_fold_could_hide_is_kept skipped-D pin internals (crate::) or seed statistics
+tests.rs::a_side_on_a_projected_line_still_closes_its_rectangle unsupported feature missing: links to outside geometry
+tests.rs::a_smooth_contour_fits_within_the_tolerance_through_few_points skipped-D pin internals (crate::) or seed statistics
+tests.rs::a_source_without_a_body_name_names_its_kind_alone unsupported feature missing: links to outside geometry
+tests.rs::a_spline_ending_where_two_lines_cross_a_circle_does_not_stop_the_cut unsupported curve kind missing: Circle, Spline
+tests.rs::a_spline_extends_to_a_new_end_unless_the_end_is_joined unsupported curve kind missing: Spline
+tests.rs::a_spline_keeps_its_joined_ends_and_closing_point unsupported curve kind missing: Spline
+tests.rs::a_spline_with_its_own_knots_is_its_spans_exactly unsupported curve kind missing: Spline
+tests.rs::a_straight_contour_fits_through_its_two_ends_alone skipped-D pin internals (crate::) or seed statistics
+tests.rs::a_tangent_to_an_ellipse_or_a_conic_touches_and_never_crosses unsupported constraint kind missing: Tangent, Radius ; curve kind: Circle, Conic, Ellipse
+tests.rs::a_v_contour_fits_within_the_tolerance_around_its_corner skipped-D pin internals (crate::) or seed statistics
+tests.rs::a_view_edge_saves_as_the_drawings_edge_reference unsupported feature missing: links to outside geometry
+tests.rs::bezier_distance_measures_a_point_off_a_straight_piece skipped-D pin internals (crate::) or seed statistics
+tests.rs::bezier_distance_measures_the_curve_not_the_chord skipped-D pin internals (crate::) or seed statistics
+tests.rs::bounds_reach_the_extremes_of_circles_and_arcs unsupported curve kind missing: Arc, Circle
+tests.rs::cancel_stops_a_solve_part_way skipped-D pin internals (seeded() or seed statistics
+tests.rs::cancelled_solve_stops_and_restores match-pin dof 2
+tests.rs::circle_crossing_hexagon_sides_near_the_corners_finds_every_region unsupported curve kind missing: Circle
+tests.rs::circle_just_inside_hexagon_corners_keeps_the_regions unsupported curve kind missing: Circle
+tests.rs::circle_touching_two_caps_corner_closes_the_regions_there unsupported curve kind missing: Arc, Circle
+tests.rs::circles_tangent_equal_concentric unsupported constraint kind missing: Tangent, Equal, Concentric, Radius ; curve kind: Circle
+tests.rs::closed_control_polygon_shares_points_including_the_closing_side unsupported curve kind missing: Spline
+tests.rs::collinear_nurbs_ranges_ignore_uniform_weight_scale unsupported feature missing: spline curves
+tests.rs::component_distance_edited_from_zero_opens_again#vertical=false match-truth dof 0
+tests.rs::component_distance_edited_from_zero_opens_again#vertical=true match-truth dof 0
+tests.rs::conflicting_constraints_fail_and_restore refused-by-name named [2]
+tests.rs::control_polygon_ownership_round_trips_from_the_original_field unsupported curve kind missing: Spline
+tests.rs::curves_lying_on_one_another_do_not_chain_past_the_tolerance unsupported curve kind missing: Arc, Circle
+tests.rs::curves_solved_onto_each_other_keep_the_regions_on_both_sides unsupported curve kind missing: Arc
+tests.rs::curves_stop_at_the_cap_and_circle_radii_are_checked unsupported curve kind missing: Circle
+tests.rs::deleting_a_fit_point_takes_the_splines_tangent_lines unsupported curve kind missing: Spline
+tests.rs::enclosed_gaps_are_regions_crossing_closed_loops_shut_off unsupported feature missing: profile detection (SK3d)
+tests.rs::exact_profiles_for_high_degree_and_cut_free_form_curves unsupported curve kind missing: Spline
+tests.rs::fit_splines_keep_their_spans_in_compact_control_form skipped-D pin internals (crate::) or seed statistics
+tests.rs::fully_constrained_rectangle match-truth dof 0
+tests.rs::hostile_values_rejected unsupported constraint kind missing: Radius ; curve kind: Circle
+tests.rs::large_sketch_solves_fast match-truth dof 300
+tests.rs::line_tangent_to_circle_and_angles unsupported constraint kind missing: Parallel, Perpendicular, Tangent, Radius, Angle ; curve kind: Circle
+tests.rs::links_update_in_place_rebuild_and_break skipped-D pin internals (crate::) or seed statistics
+tests.rs::long_connected_chain_solves match-truth dof 0
+tests.rs::merging_adjacent_regions unsupported feature missing: profile detection (SK3d)
+tests.rs::midpoint_symmetry_point_on_curve_arc unsupported constraint kind missing: Radius ; curve kind: Arc
+tests.rs::mirror_axis_does_not_drift_when_dimensioning_mirrored_geometry unsupported constraint kind missing: PointLineDistance
+tests.rs::near_overlaps_that_are_not_one_path_keep_their_regions unsupported curve kind missing: Arc, Circle, Spline
+tests.rs::pattern_checks_do_not_search_ids_per_reference unsupported constraint kind missing: PatternRadius ; curve kind: Circle
+tests.rs::pattern_upkeep_does_not_search_ids_per_copy unsupported curve kind missing: Arc
+tests.rs::profile_with_arcs_and_construction_ignored unsupported curve kind missing: Arc
+tests.rs::profiles_crossing_next_to_a_corner_keeps_the_corner unsupported feature missing: profile detection (SK3d)
+tests.rs::profiles_crossing_next_to_a_stray_end_still_splits unsupported feature missing: profile detection (SK3d)
+tests.rs::profiles_crossing_next_to_an_overshooting_end_keeps_the_corner_beside_it unsupported feature missing: profile detection (SK3d)
+tests.rs::profiles_ignore_near_zero_arcs_left_by_a_split_at_a_touching_line unsupported curve kind missing: Arc
+tests.rs::profiles_join_line_and_arc_ends_that_lie_on_each_other_at_a_tangent_joint unsupported feature missing: profile detection (SK3d)
+tests.rs::profiles_join_unconstrained_nearby_line_arc_endpoints unsupported curve kind missing: Arc
+tests.rs::profiles_keep_a_lone_short_piece_open unsupported feature missing: profile detection (SK3d)
+tests.rs::profiles_line_passing_next_to_a_junction_splits_the_loop unsupported curve kind missing: Arc
+tests.rs::profiles_rectangle_with_hole_and_split unsupported curve kind missing: Circle
+tests.rs::profiles_split_at_crossings_and_touch_points unsupported constraint kind missing: Tangent, Radius ; curve kind: Circle
+tests.rs::projected_boundary_keeps_its_pieces_when_only_stations_go skipped-D pin internals (crate::) or seed statistics
+tests.rs::pruning_drops_exactly_the_patterns_that_lost_a_curve unsupported feature missing: sketch fillets and patterns (curves rebuilt from their corners)
+tests.rs::rebuilt_projection_keeps_the_lines_drawn_on_it skipped-D pin internals (crate::) or seed statistics
+tests.rs::regions_sharing_an_arc_whose_tangent_end_is_split_merge_without_a_slit unsupported feature missing: profile detection (SK3d)
+tests.rs::removal_and_references unsupported feature missing: curve removal, named references and the saved form
+tests.rs::removing_a_point_from_a_spline_with_its_own_knots_is_refused unsupported curve kind missing: Spline
+tests.rs::reversing_a_spline_preserves_a_narrow_end_knot unsupported curve kind missing: Spline
+tests.rs::reversing_a_spline_with_large_finite_knots_keeps_valid_geometry unsupported feature missing: spline curves
+tests.rs::rounded_rectangles_sharing_their_sides_leave_every_profile_closed unsupported curve kind missing: Circle, Spline
+tests.rs::scaling_a_spline_with_handles_scales_its_curve skipped-D pin internals (crate::) or seed statistics
+tests.rs::solver_tangencies_split_profiles unsupported constraint kind missing: Tangent, Radius ; curve kind: Circle
+tests.rs::spline_handle_preview_matches_the_stored_handles unsupported curve kind missing: Spline
+tests.rs::spline_link_refresh_keeps_small_control_and_knot_edits_at_large_coordinates unsupported curve kind missing: Spline
+tests.rs::spline_link_refresh_updates_degree_together_with_knots unsupported curve kind missing: Spline
+tests.rs::tangent_corner_arcs_keep_their_shared_corner unsupported curve kind missing: Arc
+tests.rs::text_beside_other_curves_is_drawn_geometry unsupported feature missing: text
+tests.rs::text_counters_are_holes_of_their_letters_not_profiles_of_their_own unsupported feature missing: profile detection (SK3d)
+tests.rs::the_duplicate_fold_is_reserved_in_the_tolerance_budget skipped-D pin internals (crate::) or seed statistics
+tests.rs::two_caps_leaving_one_line_along_its_direction_each_close_a_profile unsupported curve kind missing: Arc
+tests.rs::under_constrained_reports_dof#feasible match-pin dof 3
+tests.rs::under_constrained_reports_dof#least-motion match-pin dof 3
+tests.rs::zero_component_dimensions_keep_independent_rank#vertical=false,value=0 match-truth dof 0
+tests.rs::zero_component_dimensions_keep_independent_rank#vertical=false,value=0.5 match-truth dof 0
+tests.rs::zero_component_dimensions_keep_independent_rank#vertical=false,value=1 match-truth dof 0
+tests.rs::zero_component_dimensions_keep_independent_rank#vertical=true,value=0 match-truth dof 0
+tests.rs::zero_component_dimensions_keep_independent_rank#vertical=true,value=0.5 match-truth dof 0
+tests.rs::zero_component_dimensions_keep_independent_rank#vertical=true,value=1 match-truth dof 0
+tests.rs::zero_distance_edits_preserve_dimension_rank unsupported constraint kind missing: PointLineDistance
+tests.rs::zero_distance_matches_coincident#fixed=false,value=0 match-pin dof 2
+tests.rs::zero_distance_matches_coincident#fixed=false,value=1e-12 differs step 0: scx refused: rank analysis refused: constraint 0: the residual is not a finite double
+tests.rs::zero_distance_matches_coincident#fixed=true,value=0 match-pin dof 0
+tests.rs::zero_distance_matches_coincident#fixed=true,value=1e-12 differs step 0: scx refused: rank analysis refused: constraint 0: the residual is not a finite double
+tests.rs::zero_distance_to_line_matches_point_on_line unsupported constraint kind missing: PointLineDistance
+tests.rs::zero_length_keeps_the_line_constrained match-truth dof 0
+tests.rs::zigzag_points_beyond_the_tolerance_refuse skipped-D pin internals (crate::) or seed statistics
+virtual_corner_tests.rs::curve_centres_and_spline_interior_points_are_used_and_invalid_incidence_is_safe unsupported curve kind missing: Arc, Spline
+virtual_corner_tests.rs::many_virtual_corners_are_indexed_in_point_order unsupported feature missing: no constraint solve in the test (helper, id, saved form or geometry query)
+virtual_corner_tests.rs::oversized_reference_input_is_refused_without_scanning_or_mutating_it unsupported curve kind missing: Spline
+virtual_corner_tests.rs::virtual_corner_extensions_keep_constraint_order_and_distinct_curves unsupported feature missing: no constraint solve in the test (helper, id, saved form or geometry query)
+virtual_corner_tests.rs::virtual_corner_inside_lines_stays_visible_without_extensions_and_origin_is_excluded unsupported feature missing: no constraint solve in the test (helper, id, saved form or geometry query)
+wire_solve_tests.rs::a_curve_that_cannot_be_rebuilt_holds_back_only_its_own_group unsupported 3-D wire sketch (scx-sketch is 2-D)
+wire_solve_tests.rs::a_drawn_point_is_held_on_a_model_plane_once_it_is_resolved unsupported 3-D wire sketch (scx-sketch is 2-D)
+wire_solve_tests.rs::a_drawn_point_is_held_to_an_included_model_edge_its_end_line_and_circle unsupported 3-D wire sketch (scx-sketch is 2-D)
+wire_solve_tests.rs::a_drawn_point_is_held_to_the_sketchs_own_2d_point_line_and_circle unsupported 3-D wire sketch (scx-sketch is 2-D)
+wire_solve_tests.rs::a_driven_dimension_measures_without_constraining_and_a_second_one_is_refused unsupported 3-D wire sketch (scx-sketch is 2-D)
+wire_solve_tests.rs::a_driven_dimension_takes_any_number_it_measures_and_opens_again unsupported 3-D wire sketch (scx-sketch is 2-D)
+wire_solve_tests.rs::a_failing_group_leaves_the_others_to_solve unsupported 3-D wire sketch (scx-sketch is 2-D)
+wire_solve_tests.rs::a_fixed_corner_holds_and_joined_lines_stay_joined unsupported 3-D wire sketch (scx-sketch is 2-D)
+wire_solve_tests.rs::a_group_too_large_to_solve_fails_saying_so_and_moves_nothing unsupported 3-D wire sketch (scx-sketch is 2-D)
+wire_solve_tests.rs::a_held_point_stays_where_it_was_put_and_the_rest_follows unsupported 3-D wire sketch (scx-sketch is 2-D)
+wire_solve_tests.rs::a_length_dimension_stretches_a_line_along_itself unsupported 3-D wire sketch (scx-sketch is 2-D)
+wire_solve_tests.rs::a_line_cannot_be_joined_to_itself unsupported 3-D wire sketch (scx-sketch is 2-D)
+wire_solve_tests.rs::a_line_turns_tangent_to_the_arc_it_leaves unsupported 3-D wire sketch (scx-sketch is 2-D)
+wire_solve_tests.rs::a_new_id_never_takes_a_3d_constraint_s_id unsupported 3-D wire sketch (scx-sketch is 2-D)
+wire_solve_tests.rs::a_point_on_a_line_slides_onto_it unsupported 3-D wire sketch (scx-sketch is 2-D)
+wire_solve_tests.rs::a_radius_dimension_resizes_an_arc_through_fixed_ends unsupported 3-D wire sketch (scx-sketch is 2-D)
+wire_solve_tests.rs::a_rejected_anchor_keeps_its_dependent_group_but_valid_groups_still_commit unsupported 3-D wire sketch (scx-sketch is 2-D)
+wire_solve_tests.rs::a_saved_constraint_cannot_take_another_entity_s_id unsupported 3-D wire sketch (scx-sketch is 2-D)
+wire_solve_tests.rs::a_sketch_without_3d_constraints_moves_nothing_and_counts_three_freedoms_per_point unsupported 3-D wire sketch (scx-sketch is 2-D)
+wire_solve_tests.rs::a_solved_control_spline_stays_the_spline_over_its_control_points unsupported 3-D wire sketch (scx-sketch is 2-D)
+wire_solve_tests.rs::a_tangent_at_the_arc_s_start_from_the_line_s_end_runs_back_before_it unsupported 3-D wire sketch (scx-sketch is 2-D)
+wire_solve_tests.rs::a_tangent_line_leaves_the_arc_the_way_it_runs_and_never_folds_back unsupported 3-D wire sketch (scx-sketch is 2-D)
+wire_solve_tests.rs::along_axis_turns_a_line_onto_the_axis_and_keeps_its_length_along_it unsupported 3-D wire sketch (scx-sketch is 2-D)
+wire_solve_tests.rs::an_angle_at_a_joint_is_the_corner_and_turns_parallel_lines_apart unsupported 3-D wire sketch (scx-sketch is 2-D)
+wire_solve_tests.rs::an_angle_beside_a_length_solves_at_building_scale unsupported 3-D wire sketch (scx-sketch is 2-D)
+wire_solve_tests.rs::an_angle_dimension_turns_the_free_line unsupported 3-D wire sketch (scx-sketch is 2-D)
+wire_solve_tests.rs::an_angle_stalled_beside_a_solved_distance_is_still_turned unsupported 3-D wire sketch (scx-sketch is 2-D)
+wire_solve_tests.rs::an_arc_squeezed_into_a_line_fails_instead_of_breaking_the_curve unsupported 3-D wire sketch (scx-sketch is 2-D)
+wire_solve_tests.rs::an_axis_distance_keeps_its_side unsupported 3-D wire sketch (scx-sketch is 2-D)
+wire_solve_tests.rs::angles_of_0_and_180_degrees_hold_lines_parallel_either_way unsupported 3-D wire sketch (scx-sketch is 2-D)
+wire_solve_tests.rs::angles_to_a_plane_drive_from_lying_in_it_to_standing_square unsupported 3-D wire sketch (scx-sketch is 2-D)
+wire_solve_tests.rs::collinear_puts_the_second_line_on_the_first unsupported 3-D wire sketch (scx-sketch is 2-D)
+wire_solve_tests.rs::conflicting_constraints_fail_name_the_conflict_and_move_nothing unsupported 3-D wire sketch (scx-sketch is 2-D)
+wire_solve_tests.rs::constraints_are_checked_deduplicated_and_pruned_with_their_curves unsupported 3-D wire sketch (scx-sketch is 2-D)
+wire_solve_tests.rs::constraints_on_a_rebuilt_curve_can_be_dropped unsupported 3-D wire sketch (scx-sketch is 2-D)
+wire_solve_tests.rs::constraints_that_move_nothing_or_fix_fixed_geometry_are_refused unsupported 3-D wire sketch (scx-sketch is 2-D)
+wire_solve_tests.rs::curves_drawn_one_at_a_time_join_the_ends_they_meet_once unsupported 3-D wire sketch (scx-sketch is 2-D)
+wire_solve_tests.rs::equal_arcs_from_a_semicircle_follow_a_radius unsupported 3-D wire sketch (scx-sketch is 2-D)
+wire_solve_tests.rs::equal_arcs_hold_one_radius_survive_a_save_and_go_with_an_arc unsupported 3-D wire sketch (scx-sketch is 2-D)
+wire_solve_tests.rs::face_dimension_identity_keeps_pick_coordinates_without_accepting_duplicate_picks unsupported 3-D wire sketch (scx-sketch is 2-D)
+wire_solve_tests.rs::freedoms_are_counted_exactly_far_from_the_origin unsupported 3-D wire sketch (scx-sketch is 2-D)
+wire_solve_tests.rs::hostile_saved_constraints_are_refused unsupported 3-D wire sketch (scx-sketch is 2-D)
+wire_solve_tests.rs::joined_points_fixed_in_two_places_conflict unsupported 3-D wire sketch (scx-sketch is 2-D)
+wire_solve_tests.rs::model_plane_constraints_never_mix_component_planes_with_world_fixed_points unsupported 3-D wire sketch (scx-sketch is 2-D)
+wire_solve_tests.rs::no_constraint_reads_more_points_than_its_jacobian_holds unsupported 3-D wire sketch (scx-sketch is 2-D)
+wire_solve_tests.rs::parallel_perpendicular_and_equal_hold_between_free_lines unsupported 3-D wire sketch (scx-sketch is 2-D)
+wire_solve_tests.rs::perpendicular_turns_lines_a_hair_off_parallel_beside_a_length unsupported 3-D wire sketch (scx-sketch is 2-D)
+wire_solve_tests.rs::perpendicular_turns_lines_that_start_parallel unsupported 3-D wire sketch (scx-sketch is 2-D)
+wire_solve_tests.rs::plane_relations_and_dimensions_use_the_origin_planes unsupported 3-D wire sketch (scx-sketch is 2-D)
+wire_solve_tests.rs::references_name_ends_through_points_and_fit_indices unsupported 3-D wire sketch (scx-sketch is 2-D)
+# totals 357, differs 12, match-pin 9, match-truth 29, refused-by-name 5, skipped-D 55, unsupported 247
