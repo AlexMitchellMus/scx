@@ -12,6 +12,7 @@
 //! are.
 
 mod geometry;
+mod orient;
 mod radial;
 
 pub(crate) use geometry::wraps;
@@ -65,6 +66,7 @@ pub(crate) fn run(
     t: &Tables,
     pending: &BTreeSet<EdgeId>,
     res: Resolution,
+    oriented: bool,
 ) -> Result<(), FinishCause> {
     if let Some(&edge) = pending.first() {
         return Err(FinishCause::MissingCurve { edge });
@@ -72,7 +74,11 @@ pub(crate) fn run(
     references(t).map_err(FinishCause::Structure)?;
     structure(t).map_err(FinishCause::Structure)?;
     geometry::check(t, res, Sel::All, Sel::All).map_err(FinishCause::Geometry)?;
-    radial::check(t, res, Sel::All).map_err(FinishCause::Geometry)
+    radial::check(t, res, Sel::All).map_err(FinishCause::Geometry)?;
+    if oriented {
+        orient::check(t, Sel::All).map_err(FinishCause::Orientation)?;
+    }
+    Ok(())
 }
 
 /// Every check over the instances `touched` names, in the order [`run`] takes them, with
@@ -148,7 +154,55 @@ pub(crate) fn run_touched(
     // The radial order reads an edge's curve and fins and its faces' surfaces and uses:
     // a write to any of them marks the edge (research 63 §6.15).
     radial::check(t, res, Sel::Only(&plan.edges)).map_err(FinishCause::Geometry)?;
+    // The orientation of a shell reads its faces' surfaces and uses and which shells they
+    // name: a changed face marks both its shells.
+    match plan.shells.as_deref() {
+        None => orient::check(t, Sel::All),
+        Some(named) => {
+            let mut some: Vec<ShellId> = named.to_vec();
+            for &f in &plan.faces {
+                if let Some(face) = t.faces.get(f) {
+                    some.extend(face.sides);
+                }
+            }
+            some.sort_unstable();
+            some.dedup();
+            orient::check(t, Sel::Only(&some))
+        }
+    }
+    .map_err(FinishCause::Orientation)?;
     Ok(faces)
+}
+
+/// The face sides of each shell, in face then side order: found by one pass over the faces.
+fn shell_faces(t: &Tables) -> ShellFaces {
+    let mut all: Vec<(ShellId, FaceId, FaceSide)> = Vec::new();
+    for (id, face) in t.faces.iter() {
+        for side in FaceSide::BOTH {
+            all.push((face.side(side), id, side));
+        }
+    }
+    // Stable: each shell's faces stay in the tables' order.
+    all.sort_by_key(|e| e.0);
+    ShellFaces {
+        keys: all.iter().map(|e| e.0).collect(),
+        parts: all.into_iter().map(|e| (e.1, e.2)).collect(),
+    }
+}
+
+/// Each shell's face sides, in the tables' order: [`shell_faces`].
+pub(crate) struct ShellFaces {
+    keys: Vec<ShellId>,
+    parts: Vec<(FaceId, FaceSide)>,
+}
+
+impl ShellFaces {
+    /// The face sides of `shell`, `None` for a shell no face bounds.
+    pub(crate) fn get(&self, shell: ShellId) -> Option<&[(FaceId, FaceSide)]> {
+        let a = self.keys.partition_point(|&k| k < shell);
+        let b = self.keys.partition_point(|&k| k <= shell);
+        self.parts.get(a..b).filter(|p| !p.is_empty())
+    }
 }
 
 /// The outside region is there and void.

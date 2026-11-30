@@ -27,14 +27,18 @@ pub struct Brep {
     t: Tables,
     resolution: Resolution,
     cells: Arc<BodyCells>,
+    /// Whether `finish` checked the orientation of its closed shells
+    /// ([`Draft::finish_unoriented`] does not).
+    oriented: bool,
 }
 
 impl Brep {
-    pub(crate) fn from_tables(t: Tables, resolution: Resolution) -> Self {
+    pub(crate) fn from_tables(t: Tables, resolution: Resolution, oriented: bool) -> Self {
         Self {
             t,
             resolution,
             cells: Arc::default(),
+            oriented,
         }
     }
 
@@ -48,6 +52,7 @@ impl Brep {
             t,
             resolution,
             cells: Arc::new(BodyCells::seeded(seed)),
+            oriented: true,
         }
     }
 
@@ -70,13 +75,18 @@ impl Brep {
     /// A draft sharing every table with this body until it writes one.
     #[must_use]
     pub fn edit(&self) -> Draft {
-        Draft::from_body(self.t.clone(), self.resolution, Arc::clone(&self.cells))
+        Draft::from_body(
+            self.t.clone(),
+            self.resolution,
+            Arc::clone(&self.cells),
+            self.oriented,
+        )
     }
 
     /// A draft of this body that writes in place wherever the body held the only reference.
     #[must_use]
     pub fn into_draft(self) -> Draft {
-        Draft::from_body(self.t, self.resolution, self.cells)
+        Draft::from_body(self.t, self.resolution, self.cells, self.oriented)
     }
 
     /// The same body with its ids renumbered densely, keeping their order, and how. A body
@@ -127,7 +137,7 @@ impl Brep {
             }),
             vertices: rebuilt(&self.t.vertices, Clone::clone),
         };
-        (Self::from_tables(t, self.resolution), map)
+        (Self::from_tables(t, self.resolution, self.oriented), map)
     }
 
     /// The region `id`.
