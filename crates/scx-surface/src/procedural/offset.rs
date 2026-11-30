@@ -61,12 +61,12 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
 
+use super::ProceduralError;
 use super::base::{
     Depth, Top, base_eval, breaks, check_nesting, flipped, mapped_net, negated, placed,
 };
 use super::dual::D1;
 use super::series::{MAX, Ser};
-use super::{Definition, ProceduralError};
 use crate::Surface;
 use crate::approximate::{ApproximateError, BoxJet, Ended, SurfaceAim, SurfaceFn, approximate};
 use crate::error::SurfaceError;
@@ -537,10 +537,7 @@ fn shape_over(base: &Surface, d: f64, u: Ivl, v: Ivl) -> Shape<D1<Ivl>> {
 fn net_of(base: &Surface) -> Option<&NurbsSurface<3>> {
     match base {
         Surface::Nurbs(n) => Some(n),
-        Surface::Procedural(p) => match p.definition() {
-            Definition::Blend(b) => Some(b.net()),
-            _ => None,
-        },
+        Surface::Procedural(p) => p.exact_net(),
         _ => None,
     }
 }
