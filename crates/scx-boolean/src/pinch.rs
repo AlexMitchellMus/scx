@@ -379,7 +379,11 @@ pub(crate) fn nest(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(), BooleanError> {
-    let (body, _) = draft.clone().finish(&doc).map_err(|_| defect())?;
+    // A trial body whose shells the signs below decide: it may be inside out meanwhile.
+    let (body, _) = draft
+        .clone()
+        .finish_unoriented(&doc)
+        .map_err(|_| defect())?;
     let mirror: BTreeMap<ShellId, ShellId> = mirrored.iter().map(|&(m, v)| (v, m)).collect();
     let mut sign: BTreeMap<ShellId, Sign> = BTreeMap::new();
     let mut pending: Vec<ShellId> = Vec::new();

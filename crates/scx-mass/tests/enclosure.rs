@@ -38,7 +38,7 @@ fn v3(a: [f64; 3]) -> Vec3 {
 }
 
 fn finish(d: Draft) -> Brep {
-    d.finish(&Document::default())
+    d.finish_unoriented(&Document::default())
         .map_err(|u| u.cause)
         .unwrap()
         .0
