@@ -3,6 +3,9 @@
 // Upstream record (none at the pin; its first module-doc paragraph, verbatim): A spline on a
 // shaft and in its hub from plain numbers: the checks of the numbers, the pair of outlines the
 // tooth modules make of them, the numbers the pair comes to, and a master spline.
+// Not upstream: SolidCraft's shaft spline planner, a kernel primitive because it computes
+// geometry any client could use (docs/layers.md §1). No recursion. Inputs are hostile: every
+// number is checked before it is used.
 // Changes: the flat `SplineNumbers` of options is a tagged one: the kind of teeth carries only
 // its own numbers ([`SplineForm`]), a hub's diameter belongs to the [`SplineMake`] that makes
 // a hub, a master spline's angle to the [`SplineMaster`] that has one, a chamfer's shape to its

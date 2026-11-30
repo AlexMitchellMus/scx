@@ -3,6 +3,10 @@
 // Upstream record (none at the pin; its first module-doc paragraph, verbatim): Where a spline
 // sits on a round face of a part, and the measures a caller that cuts it takes of the face and
 // of what it cuts.
+// Not upstream: SolidCraft's shaft spline, a kernel primitive because it computes geometry
+// any client could use (docs/layers.md §1). No recursion. Inputs are hostile: a direction that
+// has no length, a face of no size, numbers that are not finite give a refusal or a plain
+// answer, never a panic.
 // Changes: a [`RoundFace`] is made by [`RoundFace::new`], which checks its numbers once (a unit
 // axis, a radius above 0, a start below the end, every number finite), so no later call has a
 // size or a direction to refuse and none takes a hostile axis; [`angle_zero`] and
