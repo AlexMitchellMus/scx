@@ -422,10 +422,7 @@ pub(crate) fn coeffs3(c: &Curve, t: Ivl, n: usize) -> Vec<[Ivl; 3]> {
         take3::<9>(c, t, n)
     };
     let open = |x: &[Ivl; 3]| !x.iter().all(|v| v.is_finite());
-    if matches!(c, Curve::Nurbs(_))
-        && t.lo < t.hi
-        && out.iter().take(2).any(open)
-    {
+    if matches!(c, Curve::Nurbs(_)) && t.lo < t.hi && out.iter().take(2).any(open) {
         let h = c.enclose_jet_over(t.lo, t.hi);
         let [d] = h.d;
         let hull = [[h.point.x, h.point.y, h.point.z], [d.x, d.y, d.z]];

@@ -396,7 +396,8 @@ pub(crate) fn surface(f: &record::Face, allowance: f64) -> Result<(Surface, Kept
         )?),
         S::Cylinder { frame: fr, radius } => {
             let fr = frame(fr)?;
-            let make = |sense| Cylinder::new(on(fr, sense), mm(*radius), sense).map(Surface::Cylinder);
+            let make =
+                |sense| Cylinder::new(on(fr, sense), mm(*radius), sense).map(Surface::Cylinder);
             exact(natural(f, make).map_err(B::Surface)?)
         }
         S::Cone {
@@ -456,9 +457,7 @@ pub(crate) fn surface(f: &record::Face, allowance: f64) -> Result<(Surface, Kept
 fn on(fr: Frame, sense: Sense) -> Frame {
     match sense {
         Sense::Forward => fr,
-        Sense::Reversed => {
-            Frame::new(fr.origin(), -fr.z().as_vec(), fr.x().as_vec()).unwrap_or(fr)
-        }
+        Sense::Reversed => Frame::new(fr.origin(), -fr.z().as_vec(), fr.x().as_vec()).unwrap_or(fr),
     }
 }
 
@@ -485,10 +484,7 @@ fn form_normal_opposes(f: &record::Face, exact: &Surface) -> bool {
         return false;
     };
     let d = n.domain();
-    let uv = Point2::new(
-        0.5 * (d.x_min() + d.x_max()),
-        0.5 * (d.y_min() + d.y_max()),
-    );
+    let uv = Point2::new(0.5 * (d.x_min() + d.x_max()), 0.5 * (d.y_min() + d.y_max()));
     let form = Surface::Nurbs(std::sync::Arc::new(n));
     let p = form.point(uv);
     let Some(nf) = form.normal(uv, [Approach::Above; 2]) else {
