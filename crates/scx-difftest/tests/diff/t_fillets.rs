@@ -942,6 +942,16 @@ fn scaled(c: &Call, s: f64) -> Call {
 /// MR1).
 const VARIANTS_KNOWN: &[relations::Known] = &[
     relations::Known {
+        case: "2903-original-rim-chamfer#0 far",
+        cause: "far from the origin the checker's radial-order test on edge 6 exhausts its budget (an interval 5e-8 wide at t = 4.9e-4), leaving 4 faces undecided where the untransformed result is decided; MR1c's pole and chart fixes did not change it",
+        row: "MR1n",
+    },
+    relations::Known {
+        case: "2903-original-rim-round#0 far",
+        cause: "far from the origin the checker's radial-order test on edge 6 exhausts its budget (an interval 5e-8 wide at t = 4.9e-4), leaving 4 faces undecided where the untransformed result is decided; MR1c's pole and chart fixes did not change it",
+        row: "MR1n",
+    },
+    relations::Known {
         case: "2893-chamfer-two-distances-past-the-top-refused#3 *",
         cause: "the untransformed result's check leaves faces undecided (smooth, variable or oblique-cone sections), so neither side is proved valid",
         row: "MR1i",

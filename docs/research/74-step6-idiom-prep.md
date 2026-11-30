@@ -12671,3 +12671,24 @@ dV 3.3e-6. Their cause is not the chart's rounding (Open). Totals: far 47 built,
   §80.5's proposal (integrate about the body's centre) may still be the fix; needs a row.
 - Other absolute angle tolerances in `pcurve.rs` (seam wraps on cylinders, cones, tori) were not
   audited for far placements; none fails in the relations.
+
+## 86. MR1l and MR1m as built (11-30)
+
+### 86.1 MR1l: the record reads equal radii as a horn torus
+
+The writer already wrote a horn torus as a torus with equal radii; only the reader refused it (`Torus::new` rejects minor >= major). Two ways to settle the §84.3 finding:
+
+| | For | Against |
+|---|---|---|
+| Writer refuses a horn torus | Nothing in the format changes | A valid body cannot be saved; the format would exclude a surface the kernel builds |
+| Reader builds `Torus::horn` when the two radii are bit-equal | Every body round-trips; no format change; old records never held equal radii that were wrong | An equal-radius record that was refused before now reads (it is exactly a horn torus) |
+
+Adversarial check: a radius pair that is equal only to rounding stays a self-crossing ring and is refused, as it must be (a horn is exact). Taken: the reader. Proposed ruling: a record spells a horn torus as equal radii and reads back as `Torus::horn`; wider tubes stay refused.
+
+`a_torus_that_crosses_itself_is_refused` now also round-trips a horn torus (4.5 / 4.5) and refuses minors 5.0 and 1000.0. No work added (one comparison per torus read). Also `cargo fmt` of `scx-offset/tests/relations.rs` (main was unformatted).
+
+### 86.2 MR1m: fillets variants upkeep
+
+The 20 stale MR1h entries (4 cases x 5 variants) are removed; the run reports 0 stale. After merging coord-main (MR1c, 0c677421) the two `2903-original-rim-{chamfer,round}#0 far` cases still break, so they are not the MR1c class (pole slack and chart origin). `relations::valid` now names the first undecided finding. Cause as measured: `RadialOrder { edge: 6, at: [4.8685e-4, 4.8733e-4], why: Exhausted }`, so the checker's radial-order test spends its budget on an interval 5e-8 wide when the body sits far out (untransformed it decides). Listed as KNOWN under a new row MR1n (check: radial-order budget far from the origin); not fixed here. Result: 453 held, 2 known-listed, 0 stale, 0 broken.
+
+Sources: 74 §84.3, the format's own writer. Pin not consulted.
