@@ -53,7 +53,7 @@
 //! takes it ([`CornerRoute`]): built here in closed form (an end cut by its end face, a plain
 //! join, a mitre where two equal plane rounds turn on a sharp edge, a ball where three equal
 //! plane rounds of one convexity meet, and, in two passes with the concave rounds first, a
-//! corner of both convexities, row `BL11`), the vertex blend's from the setbacks (row `BL14d`),
+//! corner of both convexities, row `BL11`), the vertex blend's from the setbacks, filled (row `BL14d`),
 //! or another row's. [`setbacks`] gives each round's least, default and chosen setback in
 //! closed form for plane rounds, honouring the setbacks asked in [`BlendOptions`].
 //! [`blend_with`] solves each built corner after every chain's rails, from all its rounds,
@@ -94,7 +94,7 @@ pub use fill::{
     FillContinuity, FillError, SetbackFill, SmoothFill, g1_scale, setback_fill, setback_fill_g2,
 };
 pub use geom::{BlendFace, FaceEnd, FaceRail, GeomError, Rib, faces};
-pub use insert::{Blended, InsertError, MadeFace, NoItems, blend, blend_with};
+pub use insert::{Blended, InsertError, MadeFace, MadeFill, NoItems, blend, blend_with};
 pub use leave::{Leave, leaves};
 pub use overflow::{OverflowPlan, Roll, RollWhy, plan_overflow};
 pub use plan::{

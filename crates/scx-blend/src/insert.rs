@@ -16,9 +16,12 @@
 //! and the closed-form plane corners of row `BL9` ([`crate::classify`]): a
 //! turn of two equal line rounds between planes meets in a mitre on their bisector plane, and
 //! three equal line rounds between planes meet on a ball. A corner of both convexities
-//! (`BL11`) is two such blends, the concave rounds first ([`blend_with`]). Everything else is refused by name
-//! before the draft is written, with the row that builds it ([`InsertError::row`]): a corner
-//! routed to the vertex blend (`BL14d`), an end that runs out or a smooth end with no
+//! (`BL11`) is two such blends, the concave rounds first ([`blend_with`]). Three or more
+//! rounds meeting, or two turning, where no closed form takes them are set back and the hole
+//! filled (row `BL14d`, [`crate::setback_fill`]): the fill's faces are `Unproven`, with only
+//! their sides' G0 bounds proved ([`MadeFill`]). Everything else is refused by name
+//! before the draft is written, with the row that builds it ([`InsertError::row`]): a hole
+//! the fill does not take yet, or a join or end of unequal rounds (`BL14e`), an end that runs out or a smooth end with no
 //! plane cap (`BL10`), any other cliff (`BL12`), an overflow (`BL16`), a corner of another section or size (`BL17`), a NURBS
 //! support (`BL8n`, from [`crate::faces`]).
 //!
@@ -44,6 +47,11 @@
 //!   run counter-clockwise in its uv; its sides are support 0's, swapped where its normal
 //!   is against support 0's at the rail;
 //! - a ball's loop is its ribs end to start, its sides those of a round it meets;
+//! - a setback corner's rounds end at their sections, each a rib as a ball's; the fill's
+//!   sheet is copied in, its vertices at the rails' ends where they meet them, each section's
+//!   two sheet edges taking the place of the round's rib and each spring's two the gap its
+//!   face's trimmed edges leave; each fill face takes the sides of the face across its outer
+//!   side, swapped where their normals disagree;
 //! - a pcurve that starts a period away from the end of the use before it on a closed
 //!   surface is moved by that period;
 //! - the old edges and vertices are removed.
@@ -75,9 +83,11 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::blend::Blend;
+use scx_surface::certificate::SpanBound;
 use scx_surface::pcurve_of;
 
-use crate::corner::{self, Cap, CornerFace};
+use crate::corner::{self, At, Cap, CornerFace};
+use crate::fill::{FillError, SetbackFill, setback_fill};
 use crate::overflow::{OverflowPlan, RollWhy, plan_overflow};
 use crate::{
     Bend, BlendAsk, BlendFace, BlendOptions, CornerError, CornerEvent, CornerKind, CornerRoute,
@@ -101,6 +111,41 @@ pub struct Blended {
     pub done: Done<NoItems>,
     /// The faces made, in plan order: chain by chain, run by run.
     pub made: Vec<MadeFace>,
+    /// The setback corners filled (row `BL14d`), in plan order.
+    pub fills: Vec<MadeFill>,
+}
+
+/// A setback corner the blend filled (row `BL14d`): the faces of its N-sided fill and the
+/// proved bound of each side's distance from the hole's curve it stands for. The fill has no
+/// exact surface to be measured against, so its accuracy is `Unproven` and no bound is
+/// claimed for it but its sides' (research 80 R16).
+#[derive(Debug, Clone, PartialEq)]
+pub struct MadeFill {
+    vertex: VertexId,
+    faces: Vec<FaceId>,
+    sides: Vec<SpanBound>,
+}
+
+impl MadeFill {
+    /// The corner's vertex in the body the pass read (gone from the blended body).
+    #[must_use]
+    pub const fn vertex(&self) -> VertexId {
+        self.vertex
+    }
+
+    /// The fill's faces, in the blended body: face `i` from side `i`'s middle to side
+    /// `i + 1`'s.
+    #[must_use]
+    pub fn faces(&self) -> &[FaceId] {
+        &self.faces
+    }
+
+    /// For each side of the hole (side `2i` section `i`, side `2i + 1` spring `i`), the
+    /// proved bound of the distance between its curve and the fill's two edges along it.
+    #[must_use]
+    pub fn sides(&self) -> &[SpanBound] {
+        &self.sides
+    }
 }
 
 /// One face the blend made: the record that names it, in place of a face log.
@@ -173,12 +218,15 @@ pub enum InsertError {
         /// What the plan named it.
         kind: CornerKind,
     },
-    /// The chain ends on a face at a vertex of more than three edges: row `BL14d`.
+    /// The chain ends on a face at a vertex of more than three edges: row `BL14e`.
     Crowded {
         /// The vertex.
         vertex: VertexId,
     },
-    /// A corner the vertex blend fills ([`CornerRoute::ViaSetback`]): row `BL14d`.
+    /// A corner routed to the vertex blend ([`CornerRoute::ViaSetback`]) whose hole the
+    /// Setback's fill does not take yet: a join or an end of unequal rounds, a sharp edge at
+    /// the vertex, a round that is not a ball's circular round, or setbacks with no closed
+    /// form ([`crate::HoleError::row`]): row `BL14e`.
     ViaSetback {
         /// The vertex.
         vertex: VertexId,
@@ -186,6 +234,15 @@ pub enum InsertError {
         event: CornerEvent,
         /// Why no closed form takes it.
         why: SetbackWhy,
+    },
+    /// A setback corner's hole or fill is refused ([`setback_fill`]) other than as a
+    /// [`InsertError::ViaSetback`]: a setback asked under the least, a spring with no room,
+    /// or a patch not made.
+    Fill {
+        /// The vertex.
+        vertex: VertexId,
+        /// The cause.
+        cause: FillError,
     },
     /// A corner routed to a closed form ([`CornerRoute::Built`]) whose geometry does not
     /// close.
@@ -258,6 +315,7 @@ impl InsertError {
             | Self::ViaSetback { .. }
             | Self::Unbounded { .. } => ErrorKind::Unsupported,
             Self::Plan(cause) => cause.kind(),
+            Self::Fill { cause, .. } => cause.kind(),
             Self::Geom { cause, .. } => cause.kind(),
             Self::Trim { .. }
             | Self::CornerSolve { .. }
@@ -283,6 +341,7 @@ impl InsertError {
             Self::Corner { .. } => "blend_corner",
             Self::Crowded { .. } => "blend_crowded",
             Self::ViaSetback { .. } => "blend_via_setback",
+            Self::Fill { .. } => "blend_setback_fill",
             Self::CornerSolve { .. } => "blend_corner_solve",
             Self::Geom { cause, .. } => cause.name(),
             Self::Unbounded { .. } => "blend_unbounded",
@@ -309,7 +368,7 @@ impl InsertError {
                 CornerKind::End(EndKind::RunsOut | EndKind::AtSmooth { .. }) => "BL10",
                 _ => "BL9",
             }),
-            Self::Crowded { .. } | Self::ViaSetback { .. } => Some("BL14d"),
+            Self::Crowded { .. } | Self::ViaSetback { .. } => Some("BL14e"),
             Self::Geom {
                 cause: GeomError::NeedsFitter { .. },
                 ..
@@ -342,12 +401,15 @@ impl fmt::Display for InsertError {
             ),
             Self::Crowded { vertex } => write!(
                 f,
-                "the chain ends on a face at {vertex:?}, a vertex of more than three edges (row BL14d)"
+                "the chain ends on a face at {vertex:?}, a vertex of more than three edges (row BL14e)"
             ),
             Self::ViaSetback { vertex, event, why } => write!(
                 f,
-                "the corner at {vertex:?} is {event:?}, for the vertex blend: {why:?} (row BL14d)"
+                "the corner at {vertex:?} is {event:?}, for the vertex blend: {why:?}, a hole the fill does not take yet (row BL14e)"
             ),
+            Self::Fill { vertex, cause } => {
+                write!(f, "the setback corner at {vertex:?} is not filled: {cause}")
+            }
             Self::CornerSolve { vertex, cause } => {
                 write!(f, "the corner at {vertex:?} does not close: {cause}")
             }
@@ -410,7 +472,8 @@ pub fn blend(body: &Brep, asks: &[BlendAsk], cx: &mut Cx<'_>) -> Result<Blended,
 
 /// `body` with `asks` blended under `opts` (the module docs), within `cx.doc`'s resolution.
 /// Every refusal is decided before the draft is written. The work is the plan's and the
-/// faces', plus one unit per face inserted.
+/// faces', plus one unit per face inserted, and each setback corner's fill's
+/// ([`crate::setback_fill`]) plus one unit for its corner and one per fill face.
 ///
 /// Where rounds of both convexities meet ([`CornerEvent::Mixed`], row `BL11`) the blend is
 /// two passes: the concave edges of `asks` on `body`, then the convex ones on that body, each
@@ -427,6 +490,7 @@ pub fn blend(body: &Brep, asks: &[BlendAsk], cx: &mut Cx<'_>) -> Result<Blended,
 ///   [`InsertError::Crowded`], and a [`InsertError::Geom`] of [`GeomError::NeedsFitter`] or
 ///   [`GeomError::RibNeedsGeneral`].
 /// - [`InsertError::Plan`] and [`InsertError::Geom`] for the plan's and the faces' causes;
+///   [`InsertError::Fill`] for a setback corner's hole or fill refused other than by name;
 ///   [`InsertError::Unbounded`] for a rail with no certified bound.
 /// - A defect ([`InsertError::CornerSolve`], [`InsertError::Trim`], [`InsertError::Rib`],
 ///   [`InsertError::Loop`], [`InsertError::Side`], [`InsertError::Finish`],
@@ -449,10 +513,11 @@ pub fn blend_with(
         .iter()
         .any(|(_, r)| *r == CornerRoute::Built(CornerEvent::Mixed))
     {
-        let (out, changes, made) = once(body, &plan, asks, &routes, opts, &mut budget, cx)?;
+        let (out, changes, made, fills) = once(body, &plan, asks, &routes, opts, &mut budget, cx)?;
         return Ok(Blended {
             done: Done::new(out, changes, Report::empty(budget.used())),
             made,
+            fills,
         });
     }
     // a mixed corner (row BL11): the concave rounds first, then the convex ones on that
@@ -477,18 +542,20 @@ pub fn blend_with(
                 why: SetbackWhy::MixedConvexity,
             });
         }
-        let (out, changes, made) = once(&at, &p, &part, &r, opts, &mut budget, cx)?;
+        let (out, changes, made, fills) = once(&at, &p, &part, &r, opts, &mut budget, cx)?;
         at = out;
-        passes.push((changes, made));
+        passes.push((changes, made, fills));
     }
     let mut made = Vec::new();
+    let mut fills = Vec::new();
     let mut changes: Option<Changes> = None;
-    for (c, m) in passes {
+    for (c, m, f) in passes {
         changes = Some(match changes {
             None => c,
             Some(first) => first.then(c, &at, |o| o),
         });
         made.extend(m);
+        fills.extend(f);
     }
     let changes = changes.ok_or(InsertError::Full)?;
     // name each face by the chain and the ask of the one plan the caller asked
@@ -507,6 +574,7 @@ pub fn blend_with(
     Ok(Blended {
         done: Done::new(at, changes, Report::empty(budget.used())),
         made,
+        fills,
     })
 }
 
@@ -559,9 +627,34 @@ fn once(
     opts: &BlendOptions,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
-) -> Result<(Brep, Changes, Vec<MadeFace>), InsertError> {
+) -> Result<(Brep, Changes, Vec<MadeFace>, Vec<MadeFill>), InsertError> {
     let tolerance = cx.doc.resolution().approx();
     refuse_corners(plan, routes)?;
+    // each setback corner's fill (row BL14d), or its refusal, before any face is read
+    let mut fills = Vec::new();
+    for (c, (vertex, route)) in plan.corners().iter().zip(routes) {
+        if let CornerRoute::ViaSetback { event, why, .. } = route {
+            let fill =
+                setback_fill(body, plan, asks, c, opts, budget, cx.stop).map_err(|cause| {
+                    match cause {
+                        FillError::Hole(h)
+                            if h.row() == Some("BL14e") && h.kind() == ErrorKind::Unsupported =>
+                        {
+                            InsertError::ViaSetback {
+                                vertex: *vertex,
+                                event: *event,
+                                why: *why,
+                            }
+                        }
+                        cause => InsertError::Fill {
+                            vertex: *vertex,
+                            cause,
+                        },
+                    }
+                })?;
+            fills.push((*vertex, fill));
+        }
+    }
     let res = Resolution::new(tolerance * 2.0).ok_or(InsertError::Full)?;
     let rolls = plan_overflow(body, plan, asks, tolerance.mm(), res, budget, cx.stop)?;
     let mut all = Vec::with_capacity(plan.chains().len());
@@ -571,7 +664,7 @@ fn once(
             None => faces(body, plan, chain, tolerance, opts.fit, budget, cx.stop)
                 .map_err(|cause| InsertError::Geom { chain, cause })?,
         };
-        refuse_ends(plan, routes, chain, &got)?;
+        refuse_ends(plan, routes, &fills, chain, &got)?;
         all.push(got);
     }
     // corners after every chain's rails (04, BL8c Q3): each solved from all its rounds
@@ -604,6 +697,17 @@ fn once(
             _ => {}
         }
     }
+    let mut setbacks = Vec::with_capacity(fills.len());
+    for (v, fill) in fills {
+        budget.charge(1)?;
+        let ends = corner::setback(body, &mut all, v, &fill.hole, reach, res)
+            .map_err(|cause| InsertError::CornerSolve { vertex: v, cause })?;
+        setbacks.push(SetbackCorner {
+            vertex: v,
+            fill,
+            ends,
+        });
+    }
     // each smooth vertex's cap (row BL10), read off the body
     let mut caps = Vec::new();
     for (c, (v, route)) in plan.corners().iter().zip(routes) {
@@ -621,6 +725,7 @@ fn once(
     }
     let mut draft = body.edit();
     let mut made = Vec::new();
+    let mut filled = Vec::with_capacity(setbacks.len());
     let mut ins = Insert {
         draft: &mut draft,
         plan,
@@ -632,20 +737,32 @@ fn once(
         ribs: Vec::new(),
         splits: Vec::new(),
     };
-    ins.all(&all, &extra, tol, budget, &mut made)?;
+    ins.all(&all, &extra, &setbacks, tol, budget, &mut made, &mut filled)?;
     cx.stop.check()?;
     let (out, changes) = draft
         .finish(cx.doc)
         .map_err(|u| InsertError::Finish(Box::new(u.cause)))?;
-    Ok((out, changes, made))
+    Ok((out, changes, made, filled))
+}
+
+/// A setback corner's fill and the face ends the corner solve put on its sections, in the
+/// hole's loop order.
+struct SetbackCorner {
+    vertex: VertexId,
+    fill: SetbackFill,
+    ends: Vec<At>,
 }
 
 /// Refuses each corner not routed to a builder here ([`classify`]); the overflows are
-/// [`plan_overflow`]'s.
+/// [`plan_overflow`]'s. A corner routed to the vertex blend is left to the fill
+/// ([`setback_fill`]) where it is a meeting or a turn of rounds; a join or an end of unequal
+/// rounds leaves no hole of its own and is refused.
 fn refuse_corners(plan: &Plan, routes: &[(VertexId, CornerRoute)]) -> Result<(), InsertError> {
     for (c, (vertex, route)) in plan.corners().iter().zip(routes) {
         match route {
             CornerRoute::Built(_) => {}
+            CornerRoute::ViaSetback { .. }
+                if matches!(c.kind(), CornerKind::Meet { .. } | CornerKind::Turn) => {}
             CornerRoute::ViaSetback { event, why, .. } => {
                 return Err(InsertError::ViaSetback {
                     vertex: *vertex,
@@ -670,6 +787,7 @@ fn refuse_corners(plan: &Plan, routes: &[(VertexId, CornerRoute)]) -> Result<(),
 fn refuse_ends(
     plan: &Plan,
     routes: &[(VertexId, CornerRoute)],
+    fills: &[(VertexId, SetbackFill)],
     chain: usize,
     got: &[BlendFace],
 ) -> Result<(), InsertError> {
@@ -688,6 +806,8 @@ fn refuse_ends(
                         Some(CornerRoute::Built(
                             CornerEvent::Turn(_) | CornerEvent::Ball | CornerEvent::Facet,
                         )) => {}
+                        Some(CornerRoute::ViaSetback { .. })
+                            if fills.iter().any(|(v, _)| v == vertex) => {}
                         Some(CornerRoute::Built(event @ CornerEvent::End(_))) => {
                             return Err(InsertError::ViaSetback {
                                 vertex: *vertex,
@@ -761,13 +881,16 @@ type Rails = Vec<[Vec<Piece>; 2]>;
 impl Insert<'_> {
     /// Inserts every chain's faces in plan order, then the corners' faces: all rails first,
     /// then the ribs, then each corner's other edges re-ended once, then the faces.
+    #[allow(clippy::too_many_arguments)]
     fn all(
         &mut self,
         all: &[Vec<BlendFace>],
         extra: &[CornerFace],
+        setbacks: &[SetbackCorner],
         tol: f64,
         budget: &mut Budget,
         made: &mut Vec<MadeFace>,
+        filled: &mut Vec<MadeFill>,
     ) -> Result<(), InsertError> {
         // the old edges' ends, before anything is written but the faces rolls consume
         self.rolls.clear(self.draft)?;
@@ -923,6 +1046,11 @@ impl Insert<'_> {
             contact_edges.extend(contacts.iter().map(|c| c.0));
             self.add_corner_face(cf, &contacts, all, &ids)?;
         }
+        // each setback corner's fill, its sides put in the rounds' and faces' gaps
+        let mut fill_edges = Vec::new();
+        for sc in setbacks {
+            filled.push(self.add_fill(sc, &ids, budget, &mut touched, &mut fill_edges)?);
+        }
         touched.extend(cap_faces);
         touched.sort_unstable();
         touched.dedup();
@@ -936,6 +1064,7 @@ impl Insert<'_> {
         new_edges.extend(ribs.iter().flatten().flatten());
         new_edges.extend(cap_edges);
         new_edges.extend(contact_edges);
+        new_edges.extend(fill_edges);
         for face in touched {
             self.fit_face(face, &new_edges)?;
         }
@@ -1616,6 +1745,17 @@ impl Insert<'_> {
         on_face: Curve2,
         over: Extent1d,
     ) -> Result<(), InsertError> {
+        self.close_gap_with(face, &[(id, on_face, over)])
+    }
+
+    /// Puts `pieces` (edges with their pcurves on `face`) into `face`'s loop where one use
+    /// ends at a vertex and the next starts at another that the pieces chain between, in
+    /// either direction.
+    fn close_gap_with(
+        &mut self,
+        face: FaceId,
+        pieces: &[(EdgeId, Curve2, Extent1d)],
+    ) -> Result<(), InsertError> {
         let bad = InsertError::Loop { face };
         let rec = self
             .draft
@@ -1624,7 +1764,10 @@ impl Insert<'_> {
             .record()
             .clone();
         let ends = self.use_ends(&rec);
-        let rib = self.draft.edge(id).ok_or_else(|| bad.clone())?.ends();
+        let mut with = Vec::with_capacity(pieces.len());
+        for (id, _, _) in pieces {
+            with.push((*id, self.draft.edge(*id).ok_or_else(|| bad.clone())?.ends()));
+        }
         let mut at = None;
         for (li, l) in ends.iter().enumerate() {
             let n = l.len();
@@ -1635,32 +1778,239 @@ impl Insert<'_> {
                 if a[1] == b[0] {
                     continue;
                 }
-                let sense = if rib == [a[1], b[0]] {
-                    Sense::Forward
-                } else if rib == [b[0], a[1]] {
-                    Sense::Reversed
-                } else {
+                let Some(run) = chain_between(&with, a[1], b[0]) else {
                     continue;
                 };
                 if at.is_some() {
                     return Err(bad);
                 }
-                at = Some((li, k + 1, sense));
+                at = Some((li, k + 1, run));
             }
         }
-        let (li, k, sense) = at.ok_or_else(|| bad.clone())?;
-        let new = EdgeUse::new(
-            id,
-            sense,
-            UseGeom::Pcurve {
-                curve: on_face,
-                interval: over,
-            },
-        );
+        let (li, k, run) = at.ok_or_else(|| bad.clone())?;
+        let mut news = Vec::with_capacity(run.len());
+        for (i, sense) in run {
+            let (id, on_face, over) = pieces.get(i).ok_or_else(|| bad.clone())?;
+            news.push(EdgeUse::new(
+                *id,
+                sense,
+                UseGeom::Pcurve {
+                    curve: on_face.clone(),
+                    interval: *over,
+                },
+            ));
+        }
         self.draft
             .edit_face(face, |rec| {
                 if let Some(l) = rec.loops.get_mut(li) {
-                    l.uses.insert(k, new);
+                    l.uses.splice(k..k, news);
+                }
+            })
+            .ok_or(bad)
+    }
+
+    /// Adds a setback corner's fill (row `BL14d`): the sheet's vertices (its corners at the
+    /// rails' ends), its edges and faces copied into the draft, each section's two edges in
+    /// place of its round's rib and each spring's in its face's gap. A fill face takes the
+    /// sides of the face across its outer side, where their normals agree.
+    fn add_fill(
+        &mut self,
+        sc: &SetbackCorner,
+        ids: &[Vec<FaceId>],
+        budget: &mut Budget,
+        touched: &mut Vec<FaceId>,
+        new_edges: &mut Vec<EdgeId>,
+    ) -> Result<MadeFill, InsertError> {
+        let v = sc.vertex;
+        let sheet = &sc.fill.sheet;
+        let faces = &sc.fill.faces;
+        let hole = &sc.fill.hole;
+        let bad_rib = InsertError::Rib { vertex: v };
+        // the sheet's vertices: its corners are the rails' ends
+        let mut vmap = Vec::with_capacity(sheet.vertices().len());
+        for x in sheet.vertices() {
+            let p = x.point();
+            let near = self
+                .verts
+                .iter()
+                .filter(|n| n.at == v)
+                .map(|n| ((n.point - p).length(), n.id))
+                .filter(|(d, _)| *d <= self.reach)
+                .min_by(|a, b| a.0.total_cmp(&b.0));
+            let id = if let Some((_, id)) = near {
+                id
+            } else {
+                let mut rec = VertexRecord::new(p);
+                rec.accuracy.clone_from(&x.record().accuracy);
+                let id = self.draft.add_vertex(rec)?;
+                self.draft.derive(id, Origin::Vertex(v))?;
+                id
+            };
+            vmap.push((x.id(), id));
+        }
+        let vertex = |id: VertexId| vmap.iter().find(|m| m.0 == id).map(|m| m.1);
+        // its edges
+        let mut emap = Vec::with_capacity(sheet.edges().len());
+        for e in sheet.edges() {
+            let g = e.geometry();
+            let (Some(a), Some(b)) = (vertex(g.ends[0]), vertex(g.ends[1])) else {
+                return Err(bad_rib);
+            };
+            let mut geom = EdgeGeom::new(g.shape.clone(), [a, b]);
+            geom.accuracy.clone_from(&g.accuracy);
+            let id = self.draft.add_edge(geom)?;
+            self.draft.derive(id, Origin::Vertex(v))?;
+            emap.push((e.id(), id));
+            new_edges.push(id);
+        }
+        let edge = |id: EdgeId| emap.iter().find(|m| m.0 == id).map(|m| m.1);
+        // each side's two edges, with their pcurves on the face across
+        let mut across: Vec<(EdgeId, FaceId, Curve2)> = Vec::with_capacity(2 * faces.outer.len());
+        for (k, join) in faces.outer.iter().enumerate() {
+            let (Some(h0), Some(h1)) = (edge(join.edges[0]), edge(join.edges[1])) else {
+                return Err(bad_rib);
+            };
+            let i = k / 2;
+            let face = if k % 2 == 0 {
+                let &(chain, run, _) = sc.ends.get(i).ok_or_else(|| bad_rib.clone())?;
+                *ids.get(chain)
+                    .and_then(|c| c.get(run))
+                    .ok_or_else(|| bad_rib.clone())?
+            } else {
+                hole.springs.get(i).ok_or_else(|| bad_rib.clone())?.face
+            };
+            let bad = InsertError::Loop { face };
+            let surface = self
+                .draft
+                .face(face)
+                .ok_or_else(|| bad.clone())?
+                .record()
+                .surface
+                .clone();
+            let mut pieces = Vec::with_capacity(2);
+            for h in [h0, h1] {
+                let shape = self.draft.edge(h).map(|x| x.geometry().shape.clone());
+                let Some(EdgeShape::Curve { curve, interval }) = shape else {
+                    return Err(bad);
+                };
+                let pc =
+                    pcurve_of(&curve, &surface, interval, self.res).map_err(|_| bad.clone())?;
+                across.push((h, face, pc.clone()));
+                pieces.push((h, pc, interval));
+            }
+            if k % 2 == 0 {
+                let rib = self
+                    .ribs
+                    .iter()
+                    .find(|(key, _)| *key == (v, Some(i)))
+                    .map(|r| r.1)
+                    .ok_or_else(|| bad_rib.clone())?;
+                self.splice_rib(face, rib, &pieces)?;
+                self.draft.remove_edge(rib);
+                self.fit_face(face, &[h0, h1])?;
+            } else {
+                self.close_gap_with(face, &pieces)?;
+                touched.push(face);
+            }
+        }
+        // its faces, on the sides of the face across where the normals agree
+        let mut made = Vec::with_capacity(faces.fill.faces.len());
+        for &f in &faces.fill.faces {
+            budget.charge(1)?;
+            let bad = InsertError::Loop { face: f };
+            let rec = sheet.face(f).ok_or_else(|| bad.clone())?.record();
+            let mut loops = Vec::with_capacity(rec.loops.len());
+            for l in &rec.loops {
+                let mut uses = Vec::with_capacity(l.uses.len());
+                for u in &l.uses {
+                    let mut nu = u.clone();
+                    nu.edge = edge(u.edge).ok_or_else(|| bad.clone())?;
+                    uses.push(nu);
+                }
+                loops.push(LoopRecord::new(uses));
+            }
+            let mut sides = None;
+            for u in loops.iter().flat_map(|l| &l.uses) {
+                let Some((_, nb, pc)) = across.iter().find(|a| a.0 == u.edge) else {
+                    continue;
+                };
+                let UseGeom::Pcurve { curve, interval } = &u.geom else {
+                    continue;
+                };
+                let t = interval.mid();
+                let nrec = self.draft.face(*nb).ok_or_else(|| bad.clone())?.record();
+                let here = rec.surface.normal(curve.point(t), ABOVE);
+                let there = nrec.surface.normal(pc.point(t), ABOVE);
+                let (Some(here), Some(there)) = (here, there) else {
+                    continue;
+                };
+                let [front, back] = nrec.sides;
+                sides = Some(if Vec3::from(here).dot(Vec3::from(there)) >= 0.0 {
+                    [front, back]
+                } else {
+                    [back, front]
+                });
+                break;
+            }
+            let sides = sides.ok_or(bad)?;
+            let id = self
+                .draft
+                .add_face(FaceRecord::new(rec.surface.clone(), sides, loops))?;
+            self.draft.derive(id, Origin::Vertex(v))?;
+            made.push(id);
+        }
+        Ok(MadeFill {
+            vertex: v,
+            faces: made,
+            sides: faces.fill.sides.clone(),
+        })
+    }
+
+    /// Puts `pieces` (edges with their pcurves on `face`) in place of `face`'s one use of
+    /// rib `old`, chained from that use's start to its end.
+    fn splice_rib(
+        &mut self,
+        face: FaceId,
+        old: EdgeId,
+        pieces: &[(EdgeId, Curve2, Extent1d)],
+    ) -> Result<(), InsertError> {
+        let bad = InsertError::Loop { face };
+        let rec = self.draft.face(face).ok_or_else(|| bad.clone())?.record();
+        let ends = self.use_ends(rec);
+        let mut at = None;
+        for (li, l) in rec.loops.iter().enumerate() {
+            for (k, u) in l.uses.iter().enumerate() {
+                if u.edge == old {
+                    if at.is_some() {
+                        return Err(bad);
+                    }
+                    let se = ends.get(li).and_then(|e| e.get(k)).copied().flatten();
+                    at = Some((li, k, se.ok_or_else(|| bad.clone())?));
+                }
+            }
+        }
+        let (li, k, [from, to]) = at.ok_or_else(|| bad.clone())?;
+        let mut with = Vec::with_capacity(pieces.len());
+        for (id, _, _) in pieces {
+            with.push((*id, self.draft.edge(*id).ok_or_else(|| bad.clone())?.ends()));
+        }
+        let run = chain_between(&with, from, to).ok_or_else(|| bad.clone())?;
+        let mut news = Vec::with_capacity(run.len());
+        for (i, sense) in run {
+            let (id, on_face, over) = pieces.get(i).ok_or_else(|| bad.clone())?;
+            news.push(EdgeUse::new(
+                *id,
+                sense,
+                UseGeom::Pcurve {
+                    curve: on_face.clone(),
+                    interval: *over,
+                },
+            ));
+        }
+        self.draft
+            .edit_face(face, |rec| {
+                if let Some(l) = rec.loops.get_mut(li) {
+                    l.uses.splice(k..=k, news);
                 }
             })
             .ok_or(bad)
@@ -1806,6 +2156,33 @@ impl Insert<'_> {
             })
             .ok_or(bad)
     }
+}
+
+/// The order and senses in which `pieces` (edges by their ends) run from `from` to `to`,
+/// each once; `None` where they do not.
+fn chain_between(
+    pieces: &[(EdgeId, [VertexId; 2])],
+    from: VertexId,
+    to: VertexId,
+) -> Option<Vec<(usize, Sense)>> {
+    let mut run = Vec::with_capacity(pieces.len());
+    let mut at = from;
+    while run.len() < pieces.len() {
+        let next = pieces.iter().enumerate().find_map(|(i, (_, [a, b]))| {
+            if run.iter().any(|(j, _)| *j == i) {
+                None
+            } else if *a == at {
+                Some((i, Sense::Forward, *b))
+            } else if *b == at {
+                Some((i, Sense::Reversed, *a))
+            } else {
+                None
+            }
+        })?;
+        run.push((next.0, next.1));
+        at = next.2;
+    }
+    (at == to).then_some(run)
 }
 
 /// The recorded bound of a use within `bound`, `None` inside the tolerance; refused where
