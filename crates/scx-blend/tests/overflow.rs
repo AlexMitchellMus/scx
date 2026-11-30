@@ -232,3 +232,109 @@ fn a_rail_leaving_partway_is_refused_as_partway() {
     );
     assert_eq!(*why, RollWhy::Partway);
 }
+
+/// The closed circle edge at height `z` of radius `rho` about the z axis through `(cx, cy)`.
+fn rim_at(body: &Brep, cx: f64, cy: f64, z: f64, rho: f64) -> EdgeId {
+    body.edges()
+        .find(|e| match e.shape() {
+            EdgeShape::Curve {
+                curve: scx_curve::Curve::Circle(c),
+                ..
+            } => {
+                let o = c.frame().origin();
+                (o.x - cx).abs() < 1e-9
+                    && (o.y - cy).abs() < 1e-9
+                    && (o.z - z).abs() < 1e-9
+                    && (c.radius().mm() - rho).abs() < 1e-9
+            }
+            _ => false,
+        })
+        .unwrap()
+        .id()
+}
+
+/// Row `BL36`: a disc R13 x 2 with its top rim rounded r2.5. The ball's circle in
+/// `(rho, z)` is about `(10.5, -0.5)`, tangent to the top and to the wall continued below
+/// the bottom, so the round takes the whole wall and meets the bottom at
+/// `rho = 10.5 + sqrt(6)`. With `z + 1/2 = 2.5 sin t`, `rho = 10.5 + 2.5 cos t` for `t` from
+/// `asin(1/5)` to `π/2`, the material taken is `π ∫ (169 - rho²) dz`, whose integrand is
+/// `146.875 c - 131.25 c² - 15.625 c³` in `c = cos t`.
+#[test]
+fn a_disc_rim_round_past_its_wall_rolls_onto_the_bottom() {
+    let body = made::cylinder(&Frame::WORLD, mm(13.0), mm(2.0), &Document::default())
+        .unwrap()
+        .body;
+    let e = rim_at(&body, 0.0, 0.0, 2.0, 13.0);
+    let got = run(&body, e, 2.5).unwrap();
+    let out = &got.done.body;
+    sound(out);
+    let anti = |t: f64| {
+        let (s, c) = (fmath::sin(t), fmath::cos(t));
+        146.875 * s - 131.25 * (t / 2.0 + s * c / 2.0) - 15.625 * (s - s * s * s / 3.0)
+    };
+    let taken = PI * (anti(PI / 2.0) - anti(fmath::asin(0.2)));
+    close(vol(out), PI * 338.0 - taken);
+    // the wall is used up: the top, the round and the bottom
+    assert_eq!(out.faces().len(), 3);
+    let m = &got.made[0];
+    let Some(scx_surface::blend::ExactRound::Torus(t)) = m.blend().exact() else {
+        panic!("{:?}", m.blend().exact());
+    };
+    close(t.major().mm(), 10.5);
+    close(t.minor().mm(), 2.5);
+    // the bottom is a disc of radius 10.5 + sqrt(6)
+    let bottom = rim_at(out, 0.0, 0.0, 0.0, 10.5 + 6.0_f64.sqrt());
+    assert!(out.edge(bottom).is_some());
+}
+
+/// Row `BL36`: a plate 40 x 40 x 10 with a through hole R5 at `(20, 20)`, its top rim
+/// rounded r12. The ball's circle is about `(rho, z) = (17, -2)`, so the round takes the whole
+/// wall and trims the bottom's hole back to `rho = 17 - sqrt(140)`. With `u = z + 2`, the
+/// material taken is `π ∫_2^12 ((17 - sqrt(144 - u²))² - 25) du`
+/// `= π (4080 - 1720/3 - 34 S)`, `S = ∫_2^12 sqrt(144 - u²) du = 36π - sqrt(140) - 72 asin(1/6)`.
+#[test]
+fn a_hole_rim_round_past_the_plate_trims_the_bottom() {
+    let doc = Document::default();
+    let hole = made::Hole {
+        centre: [20.0, 20.0],
+        radius: 5.0,
+    };
+    let body = made::plate(&Frame::WORLD, [40.0, 40.0], mm(10.0), &[hole], &doc)
+        .unwrap()
+        .body;
+    let e = rim_at(&body, 20.0, 20.0, 10.0, 5.0);
+    let got = run(&body, e, 12.0).unwrap();
+    let out = &got.done.body;
+    sound(out);
+    let s140 = 140.0_f64.sqrt();
+    let big_s = 36.0 * PI - s140 - 72.0 * fmath::asin(1.0 / 6.0);
+    let taken = PI * (4080.0 - 1720.0 / 3.0 - 34.0 * big_s);
+    close(vol(out), 16000.0 - 250.0 * PI - taken);
+    // the four sides, the top, the bottom and the round
+    assert_eq!(out.faces().len(), 7);
+    let bottom = rim_at(out, 20.0, 20.0, 0.0, 17.0 - s140);
+    assert!(out.edge(bottom).is_some());
+}
+
+/// Row `BL36`: a disc whose bottom carries a second rim close inside the crossing (a boss
+/// under it) is refused by name: the crossing would cut the boss's rim.
+#[test]
+fn a_rim_roll_blocked_by_another_edge_is_refused_by_name() {
+    let doc = Document::default();
+    let hole = made::Hole {
+        centre: [20.0, 20.0],
+        radius: 5.0,
+    };
+    // a second hole whose wall stands inside the region the r12 roll takes
+    let near = made::Hole {
+        centre: [20.0, 31.0],
+        radius: 2.0,
+    };
+    let body = made::plate(&Frame::WORLD, [40.0, 40.0], mm(10.0), &[hole, near], &doc)
+        .unwrap()
+        .body;
+    let e = rim_at(&body, 20.0, 20.0, 10.0, 5.0);
+    let err = run(&body, e, 12.0).unwrap_err();
+    assert_eq!(err.name(), "blend_unrolled", "{err:?}");
+    assert_eq!(err.kind(), ErrorKind::Unsupported);
+}

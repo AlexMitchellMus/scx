@@ -50,11 +50,12 @@ fn with(p: Point2, k: usize, c: f64) -> Point2 {
     }
 }
 
-/// The surface's poles (a sphere's two, a cone's apex).
+/// The surface's poles (a sphere's two, a cone's apex, a horn torus's one).
 fn poles(surface: &Surface) -> Vec<Pole> {
     match surface {
         Surface::Sphere(s) => s.poles().to_vec(),
         Surface::Cone(c) => vec![c.pole()],
+        Surface::Torus(t) => t.pole().into_iter().collect(),
         _ => Vec::new(),
     }
 }

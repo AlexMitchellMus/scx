@@ -356,9 +356,22 @@ enum RootMap {
     Bound(Affine),
 }
 
+/// Where a locus is anchored in the reference pose, for the branch rule (research 79 SK8).
+#[derive(Debug, Clone, Copy)]
+enum Frame {
+    /// A circle about this point.
+    About(PointVar),
+    /// A line along this direction in the reference.
+    Along(P),
+    /// No anchor the reference holds (a point, a circumcircle).
+    None,
+}
+
 struct Work<'a> {
     system: &'a System,
     start: &'a [f64],
+    /// The pose whose turns and sides a construction keeps (the previous solution).
+    reference: &'a [f64],
     zone: f64,
     root: Vec<usize>,
     off: Vec<f64>,
@@ -389,6 +402,51 @@ impl Work<'_> {
     fn at(&self, p: PointVar) -> P {
         let g = |v: usize| self.x.get(v).copied().unwrap_or(f64::NAN);
         (g(p.x.index()), g(p.y.index()))
+    }
+
+    /// `p`'s own position in the reference pose (not its class's).
+    fn at_ref(&self, p: PointVar) -> P {
+        let g = |v: usize| self.reference.get(v).copied().unwrap_or(f64::NAN);
+        (g(p.x.index()), g(p.y.index()))
+    }
+
+    /// The frame of a line from `a` to `b`: its direction in the reference.
+    fn along(&self, a: PointVar, b: PointVar) -> Frame {
+        unit(sub(self.at_ref(b), self.at_ref(a))).map_or(Frame::None, Frame::Along)
+    }
+
+    /// The reference's choice between the mirrored candidates `c1` and `c2` of loci `a` and
+    /// `b` for point `p` (research 79 SK8): the one whose turn about two circles' centres,
+    /// or whose side along a line from a circle's centre, is the reference's. `None` when
+    /// the reference does not decide (no anchors, or `p` on the anchors' line there).
+    fn by_reference(
+        &self,
+        p: PointVar,
+        a: (Locus, Frame),
+        b: (Locus, Frame),
+        c1: P,
+    ) -> Option<bool> {
+        let pr = self.at_ref(p);
+        let sign = |v: f64| i8::from(v > 0.0) - i8::from(v < 0.0);
+        let (now, was) = match (a, b) {
+            (
+                (Locus::Circle(ca, _), Frame::About(oa)),
+                (Locus::Circle(cb, _), Frame::About(ob)),
+            ) => {
+                let (ra, rb) = (self.at_ref(oa), self.at_ref(ob));
+                (
+                    cross(sub(cb, ca), sub(c1, ca)),
+                    cross(sub(rb, ra), sub(pr, ra)),
+                )
+            }
+            ((Locus::Line(_, u), Frame::Along(ur)), (Locus::Circle(c, _), Frame::About(o)))
+            | ((Locus::Circle(c, _), Frame::About(o)), (Locus::Line(_, u), Frame::Along(ur))) => {
+                (dot(u, sub(c1, c)), dot(ur, sub(pr, self.at_ref(o))))
+            }
+            _ => return None,
+        };
+        let (now, was) = (sign(now), sign(was));
+        (now != 0 && was != 0).then_some(now == was)
     }
 
     fn root_of(&self, v: usize) -> usize {
@@ -449,16 +507,16 @@ impl Work<'_> {
     }
 
     /// The loci of the unknown point `p` on the known points, in constraint order.
-    fn loci(&self, p: PointVar, cons: &[usize]) -> Vec<Locus> {
+    fn loci(&self, p: PointVar, cons: &[usize]) -> Vec<(Locus, Frame)> {
         let mut out = Vec::new();
         let (px, py) = (p.x.index(), p.y.index());
         if self.known_var(px) {
             let x = self.x.get(px).copied().unwrap_or(f64::NAN);
-            out.push(Locus::Line((x, 0.0), (0.0, 1.0)));
+            out.push((Locus::Line((x, 0.0), (0.0, 1.0)), Frame::Along((0.0, 1.0))));
         }
         if self.known_var(py) {
             let y = self.x.get(py).copied().unwrap_or(f64::NAN);
-            out.push(Locus::Line((0.0, y), (1.0, 0.0)));
+            out.push((Locus::Line((0.0, y), (1.0, 0.0)), Frame::Along((1.0, 0.0))));
         }
         for &ci in cons {
             if out.len() >= MAX_LOCI {
@@ -480,7 +538,7 @@ impl Work<'_> {
                 Constraint::Distance { a, b, distance } if distance > 0.0 => {
                     let o = if a == p { b } else { a };
                     if self.known(o) {
-                        out.push(Locus::Circle(self.at(o), distance));
+                        out.push((Locus::Circle(self.at(o), distance), Frame::About(o)));
                     }
                 }
                 Constraint::PointOnLine { .. } if others_known => {
@@ -488,14 +546,18 @@ impl Work<'_> {
                     if let (Some(o1), Some(o2)) = (it.next(), it.next())
                         && let Some(u) = unit(sub(self.at(*o2), self.at(*o1)))
                     {
-                        out.push(Locus::Line(self.at(*o1), u));
+                        let frame = self.along(*o1, *o2);
+                        out.push((Locus::Line(self.at(*o1), u), frame));
                     }
                 }
                 Constraint::PointOnCircle { p: q, a, b, c } if q == p && others_known => {
                     let p3 = |v: P| Point3::new(v.0, v.1, 0.0);
                     if let Ok(o) = circumcenter(p3(self.at(a)), p3(self.at(b)), p3(self.at(c))) {
                         let centre = (o.x, o.y);
-                        out.push(Locus::Circle(centre, len(sub(self.at(a), centre))));
+                        out.push((
+                            Locus::Circle(centre, len(sub(self.at(a), centre))),
+                            Frame::None,
+                        ));
                     }
                 }
                 Constraint::OnCircle { p: q, circle } if self.known_var(circle.radius.index()) => {
@@ -506,7 +568,7 @@ impl Work<'_> {
                         .unwrap_or(f64::NAN);
                     let o = if q == p { circle.centre } else { q };
                     if self.known(o) && r > 0.0 {
-                        out.push(Locus::Circle(self.at(o), r));
+                        out.push((Locus::Circle(self.at(o), r), Frame::About(o)));
                     }
                 }
                 Constraint::TangentLine { circle, a, b, side }
@@ -525,7 +587,10 @@ impl Work<'_> {
                             Side::Left => (-u.1, u.0),
                             Side::Right => (u.1, -u.0),
                         };
-                        out.push(Locus::Line(add(self.at(a), scale(n, r)), u));
+                        out.push((
+                            Locus::Line(add(self.at(a), scale(n, r)), u),
+                            self.along(a, b),
+                        ));
                     }
                 }
                 Constraint::TangentCircles { a, b, contact }
@@ -543,7 +608,7 @@ impl Work<'_> {
                     };
                     let o = if a.centre == p { b.centre } else { a.centre };
                     if gap > 0.0 {
-                        out.push(Locus::Circle(self.at(o), gap));
+                        out.push((Locus::Circle(self.at(o), gap), Frame::About(o)));
                     }
                 }
                 Constraint::Midpoint { m, a, b } if others_known => {
@@ -555,12 +620,15 @@ impl Work<'_> {
                     } else {
                         sub(scale(vm, 2.0), va)
                     };
-                    out.push(Locus::Point(pt));
+                    out.push((Locus::Point(pt), Frame::None));
                 }
                 Constraint::Symmetric { p: s, q, a, b } if others_known && (s == p || q == p) => {
                     if let Some(u) = unit(sub(self.at(b), self.at(a))) {
                         let o = if s == p { q } else { s };
-                        out.push(Locus::Point(reflect(self.at(o), self.at(a), u)));
+                        out.push((
+                            Locus::Point(reflect(self.at(o), self.at(a), u)),
+                            Frame::None,
+                        ));
                     }
                 }
                 _ => {}
@@ -576,15 +644,18 @@ impl Work<'_> {
         if rx == ry {
             return false;
         }
-        let loci = self.loci(p, cons);
+        let framed = self.loci(p, cons);
+        let loci: Vec<Locus> = framed.iter().map(|l| l.0).collect();
         let mut cands = None;
+        let mut pair = None;
         if let Some(Locus::Point(q)) = loci.iter().find(|l| matches!(l, Locus::Point(_))) {
             cands = Some(([*q, *q], 1));
         } else {
-            'pairs: for (i, a) in loci.iter().enumerate() {
-                for b in loci.iter().skip(i + 1) {
-                    if let Some(c) = intersect(*a, *b) {
+            'pairs: for (i, a) in framed.iter().enumerate() {
+                for b in framed.iter().skip(i + 1) {
+                    if let Some(c) = intersect(a.0, b.0) {
                         cands = Some(c);
+                        pair = Some((*a, *b));
                         break 'pairs;
                     }
                 }
@@ -605,18 +676,25 @@ impl Work<'_> {
             [c] => *c,
             [c1, c2] if c1 == c2 => *c1,
             [c1, c2] => {
-                // Owen's branch rule: the candidate on the start's side of the two's bisector.
-                let s = self.at(p);
-                let mid = scale(add(*c1, *c2), 0.5);
-                let d = sub(*c1, *c2);
-                match dot_sign(
-                    Point3::new(mid.0, mid.1, 0.0),
-                    Point3::new(s.0, s.1, 0.0),
-                    Vec3::new(d.0, d.1, 0.0),
-                ) {
-                    Ordering::Greater => *c1,
-                    Ordering::Less => *c2,
-                    Ordering::Equal => return false,
+                // Owen's branch rule, on the reference pose: the candidate whose turn (or side)
+                // about the loci's anchors is the reference's (research 79 SK8).
+                if let Some(keep) = pair.and_then(|(a, b)| self.by_reference(p, a, b, *c1)) {
+                    if keep { *c1 } else { *c2 }
+                } else {
+                    // Else the candidate on the start's side of the two's bisector; a start on it
+                    // is not guessed (left to LM).
+                    let s = self.at(p);
+                    let mid = scale(add(*c1, *c2), 0.5);
+                    let d = sub(*c1, *c2);
+                    match dot_sign(
+                        Point3::new(mid.0, mid.1, 0.0),
+                        Point3::new(s.0, s.1, 0.0),
+                        Vec3::new(d.0, d.1, 0.0),
+                    ) {
+                        Ordering::Greater => *c1,
+                        Ordering::Less => *c2,
+                        Ordering::Equal => return false,
+                    }
                 }
             }
             _ => return false,
@@ -714,10 +792,17 @@ impl Work<'_> {
 }
 
 /// Classes, construction and affine elimination (the module doc) over the selected
-/// constraints `sel`, from `start` (checked by the caller), judging placements against
+/// constraints `sel`, from `start` (checked by the caller), keeping the turns `reference`
+/// has (research 79 SK8; `start` itself when the caller has no other), judging placements against
 /// `zone` (mm). Variables the selection does not read keep their start values, and nothing
 /// outside it is read but fixed values.
-pub(crate) fn reduce(system: &System, start: &[f64], zone: f64, sel: &[bool]) -> Reduction {
+pub(crate) fn reduce(
+    system: &System,
+    start: &[f64],
+    reference: &[f64],
+    zone: f64,
+    sel: &[bool],
+) -> Reduction {
     let n = system.len_vars();
     let cons = system.constraints();
     let touched = touched(system, sel);
@@ -782,6 +867,7 @@ pub(crate) fn reduce(system: &System, start: &[f64], zone: f64, sel: &[bool]) ->
     let mut work = Work {
         system,
         start,
+        reference,
         zone,
         root,
         off,

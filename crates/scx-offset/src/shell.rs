@@ -214,7 +214,9 @@ pub fn shell(
                 cx,
             )? {
                 Some(done) => Ok(done),
-                None => Err(wall(e, thickness)),
+                // A boss the wall reaches through holds no cavity (research 80 `OF9`, `thin`).
+                None => shell_without_pins(body, &opened, thickness, cx)?
+                    .ok_or_else(|| wall(e, thickness)),
             };
         }
         // A face's surface collapses (a round turned inside out): a body that is the
