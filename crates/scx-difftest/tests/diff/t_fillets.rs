@@ -38,12 +38,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::Value as Json;
 
+use super::pin_record::tree;
 use scx_blend::{
     BlendAsk, BlendOptions, Chamfer, EdgeLaw, InsertError, SetBack, Size, edge_faces_along,
 };
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, VertexId};
-use scx_import_sc::{Object, Value};
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::units::Length;
@@ -324,27 +324,6 @@ fn point(v: &Json) -> Option<[f64; 3]> {
 // ---------------------------------------------------------------------------------------
 // scx
 
-/// serde's tree as the record reader's.
-fn value(j: &Json) -> Value {
-    match j {
-        Json::Null => Value::Null,
-        Json::Bool(b) => Value::Bool(*b),
-        Json::Number(n) => match (n.as_u64(), n.as_i64(), n.as_f64()) {
-            (Some(u), _, _) => Value::Unsigned(u),
-            (None, Some(i), _) => Value::Negative(i),
-            (_, _, f) => Value::Float(f.unwrap_or(f64::NAN)),
-        },
-        Json::String(s) => Value::Text(s.clone()),
-        Json::Array(a) => Value::Array(a.iter().map(value).collect()),
-        Json::Object(o) => {
-            let mut e: Vec<(String, Value)> =
-                o.iter().map(|(k, v)| (k.clone(), value(v))).collect();
-            e.sort_by(|a, b| a.0.cmp(&b.0));
-            Value::Object(Object::new(e).unwrap())
-        }
-    }
-}
-
 struct Opened {
     body: Brep,
     edges: Vec<EdgeId>,
@@ -352,7 +331,7 @@ struct Opened {
 }
 
 fn open(record: &Json) -> Result<Opened, String> {
-    let r = scx_import_sc::record::Brep::from_value(&value(record))
+    let r = scx_import_sc::record::Brep::from_value(&tree(record)?)
         .map_err(|e| format!("record: {e}"))?;
     let doc = Document::default();
     let built = scx_import_sc::build::build(&r, &doc, &mut Budget::unlimited(), &Stop::new())

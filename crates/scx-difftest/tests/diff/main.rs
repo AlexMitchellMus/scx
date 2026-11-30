@@ -25,6 +25,7 @@ mod pin_extent;
 mod pin_geom_truths;
 mod pin_project;
 mod pin_quadric;
+mod pin_record;
 mod pin_truths;
 mod solvers;
 mod t_algo;
