@@ -225,7 +225,7 @@ pub enum ContinuityDemand {
 }
 
 impl BlendOptions {
-    fn asked(&self, edge: EdgeId, v: VertexId) -> Option<Length> {
+    pub(crate) fn asked(&self, edge: EdgeId, v: VertexId) -> Option<Length> {
         self.setbacks
             .iter()
             .find(|s| s.edge == edge && s.vertex.is_none_or(|x| x == v))

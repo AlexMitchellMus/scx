@@ -5016,3 +5016,57 @@ Row `BL8n`: rounds on **NURBS supports** trace, leave and insert end to end. Thi
 2. Closed NURBS supports (a periodic image with a seam) are untested. BL-ins splits analytic seams only.
 3. Procedural supports stay `GeomError::NeedsFitter` (PF-proc's open item: a derivative bound on the net's gap).
 4. The difference-form evaluator could replace `NurbsSurface::point_over` for every ring caller. That is compared code and needs its own difftest pass.
+
+## BL14e as built (11-30)
+
+A sub-step. A join of unequal rounds is now set back and filled. The other BL14e groups stay refused by name, now as row BL14f.
+
+**Built.** A `Join(Unequal)` corner: two asked edges that run on through a vertex with different radii. Each edge must be a line between two planes, with a circular round of `Size::Radius`, and the vertex's other edges must be seams. A seam splits one support into two coplanar faces and runs from the vertex square to the line.
+1. **The hole.** It has four sides: the two rounds' sections at their setbacks, and two springs, one on each support. A spring joins the rails `P` (on a) and `Q` (on b). The rails are parallel and offset by `r_b/tan(φ/2) − r_a/tan(φ/2)`, so no parabola PXQ fits between them. The spring is a cubic S-curve `P, P + (L/3) d, Q − (L/3) d, Q` along the line's direction `d`. It is tangent to both rails, lies in the plane, and its middle is the midpoint of PQ. `SpringForm::{Parabola, Cubic}` says which form a spring has. `Spring::faces` names the face on each half, so a spring split by a seam closes each half in its own face.
+2. **Setbacks.** The default is `1.5 max(r_a, r_b)` on both edges. An asked setback is honoured. When a seam is present the two setbacks must be equal, so that the spring's middle lies on the seam. Unequal setbacks with a seam are `HoleError::Seam` (row BL14f).
+3. **The fill.** This is BL14b's `n_sided_tangent`, unchanged, with section cylinders and spring planes as neighbours. `bezier()` now builds a spring of any degree from its control points.
+4. **Insertion.** BL14d's `add_fill` adds the fill. Each seam edge is re-ended at the sheet's vertex at the spring's middle, and the split spring's halves close the two faces' gaps.
+5. **Trace.** A rail in a split support runs in the plane of the face across the seam. The closed-form run read that as an overlap and gave the run to the general trace, which found no crossing. `seam_at_end` now skips an overlap with a coplanar plane across a straight seam from the edge's own vertex, where the rail meets the seam on its segment. A seam from elsewhere, or a rail meeting the seam's line off the segment, is still not crossed. The other rail runs past the vertex over the unsplit face. Overflow's `past_cap` now treats a leave past a `Join(Unequal)` vertex as it treats one past a smooth vertex's cap: the setback cuts the round there.
+
+**Decisions.**
+1. **A cubic S-curve spring, not two parabolas or a conic.**
+   - For: it is tangent to both parallel rails with one segment, and it lies in the plane. It is symmetric about its middle, so the seam meets it at a known point. The fill takes any degree with no change.
+   - Against: it is not a conic, so it has no implicit form for a later closed-form check. Its lead of `L/3` is a choice; a longer lead bulges the spring.
+   - Adversarial check: could the S-curve leave its face? It stays inside the strip between the rails, which is in the face when both setbacks fit within their edges. A face shorter than that is untested (BL14f).
+2. **Equal setbacks when seamed, not a spring bent to the seam.**
+   - For: it keeps the seam straight and unchanged, and the default case meets it exactly.
+   - Against: an asked unequal setback at a seamed join is refused (BL14f).
+3. **Skip the coplanar overlap in the closed-form run, not in the general trace.**
+   - For: the closed form already knows both lines, and the skip is decided exactly from the seam's segment. The general trace has no exact reading of an overlap.
+   - Against: closed.rs is shared trace code. The skip is reached only where the run was given up before, so no existing run changes.
+   - Adversarial check: could a rail cross a seam mid-run and be skipped? Only if the seam leaves from the asked edge's own end vertex and the rail meets it on the segment. That is the corner the setback cuts back from.
+
+**Sources.**
+- Várady and Rockwood, "Vertex blending based on the setback split" (1995): the hole as sections plus springs at setbacks. A join is the two-sided case they do not treat; the springs here follow their rule (tangent to the rails, in the face).
+- Hoschek and Lasser, *Fundamentals of CAGD*: the cubic Bézier with tangent end conditions, and degree elevation for the fill's sides.
+- The pin, as reference: its `classify_setback` refuses two edges tangent at the vertex (61 F11), so a join of unequal rounds falls to the old NxN patch there. This departs from the pin: the join is built through the Setback and certified as BL14d's fills are. The truth is closed-form bounds, never the pin's output.
+
+**Tests.**
+- New `tests/join_setback.rs`:
+  - `unequal_rounds_at_a_join_are_set_back_and_filled`: a split prism over `[0, 10]²` with a vertex at `(5, 0)`, rounds 1/2 and 1.5/0.5. It is a sound solid with 13 faces, two made rounds and one fill of four faces, every side G0 within 1e-9. The seam ends at the spring's middle. `V₀ − 2 s R² < V < V₀` with `V₀ = 1000 − (1 − π/4)(r_a² + r_b²)(5 − s)`. Bit-equal repeat.
+  - `a_seam_off_the_springs_middle_stays_refused_by_name`: an asked setback of 2 on a gives `ViaSetback { Join(Unequal), UnequalSizes }`, row BL14f.
+- Row names changed on purpose, BL14e → BL14f, with the same assertions: `corner.rs` `law_chord_width_and_conic_corners_go_to_the_vertex_blend_by_name`; `setback_insert.rs` (two asserts); `setback.rs` (the sharp-edge hole); `insert.rs` `unequal_sizes_at_a_join_go_to_the_vertex_blend`. That last one is a line-and-arc join, still refused, now from the hole (`NotLine`).
+- `setback.rs` and `setback_fill.rs` read `Spring::faces` and `SpringForm::Parabola` in place of `face` and `crossing`. They assert the same.
+
+**Work** (budget units per `blend` call, `Blended.done.report.work`, throwaway release test, not committed):
+
+| path | before (seed) | after |
+|---|---|---|
+| ball corner, 3 rounds r 1 | 140 | 140 |
+| setback corner 1/2/3 | 175 | 175 |
+| join 1/2 | refused after 15 ms | 120, 0.86 ms |
+| join 1.5/0.5 | refused after 24 ms | 119, 0.84 ms |
+
+- No unit is added on the ball or setback path. Each corner vertex adds one scan of the setback list. `add_fill` adds one check that the corner has other edges. `past_cap` adds one pattern arm. `seam_at_end` runs only on an overlap hit, which before ended the closed-form run.
+
+**Row BL14f (refused by name, built later).**
+1. A join whose seam would not meet the spring's middle (unequal asked setbacks), or with no seam (a two-edge vertex), or whose other edges are not seams. The last two are untested.
+2. A join where an edge is not a line between planes (a curved neighbour, the line-and-arc join).
+3. Ends of unequal rounds, and turns of unequal rounds with sharp edges at the vertex (`SharpEdge`).
+4. Law, chord, conic and G2 rounds at a setback (`NotCircle`), and setbacks with no closed form.
+5. `Crowded` corners.

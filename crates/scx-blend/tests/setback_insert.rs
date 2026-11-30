@@ -210,13 +210,13 @@ fn what_the_fill_does_not_take_stays_refused_by_name() {
         ),
         "{err:?}"
     );
-    assert_eq!(err.row(), Some("BL14e"));
+    assert_eq!(err.row(), Some("BL14f"));
     assert_eq!(err.kind(), ErrorKind::Unsupported);
     // two unequal rounds turning at a sharp edge: the hole has a side no round makes
     let turn = [ask(vec![x], 1.0), ask(vec![y], 2.0)];
     let err = run(&body, &turn, &BlendOptions::default()).unwrap_err();
     assert!(matches!(err, InsertError::ViaSetback { .. }), "{err:?}");
-    assert_eq!(err.row(), Some("BL14e"));
+    assert_eq!(err.row(), Some("BL14f"));
     // a setback asked under the least is the caller's to fix
     let short = BlendOptions {
         setbacks: vec![SetBack {

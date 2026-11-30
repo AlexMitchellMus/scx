@@ -214,7 +214,7 @@ pub fn setback_fill(
         });
         sides.push(bezier(spring)?);
         neighbours.push(Neighbour::Plane {
-            normal: plane_normal(body, spring.face)?,
+            normal: plane_normal(body, spring.faces[0])?,
         });
     }
     let doc = Document::with_resolution(body.resolution());
@@ -380,7 +380,7 @@ fn fill_of(
         sides.push(PatchSide::new(section.curve.clone(), section.over));
         sides.push(bezier(spring)?);
         neighbours.push(Neighbour::Plane {
-            normal: plane_normal(body, spring.face)?,
+            normal: plane_normal(body, spring.faces[0])?,
         });
     }
     let doc = Document::with_resolution(body.resolution());
@@ -463,17 +463,17 @@ const fn defect(why: &'static str) -> FillError {
     FillError::Patch(PatchError::Defect { why })
 }
 
-/// The spring as the quadratic Bezier `P, X, Q` over `[0, 1]`: the parabola itself.
+/// The spring as its Bezier over `[0, 1]` ([`Spring::controls`]): the parabola `P, X, Q`
+/// itself, or a join's cubic.
 fn bezier(spring: &Spring) -> Result<PatchSide, FillError> {
-    let [p, q] = spring.ends;
-    let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0])
+    let controls: Vec<[f64; 3]> = spring.controls().iter().map(|p| p.to_array()).collect();
+    let degree = controls.len().saturating_sub(1);
+    let mut knots = vec![0.0; degree + 1];
+    knots.resize(2 * (degree + 1), 1.0);
+    let knots =
+        KnotVector::new(degree, knots).map_err(|e| FillError::Patch(PatchError::Compatible(e)))?;
+    let curve = NurbsCurve::new(knots, controls, None)
         .map_err(|e| FillError::Patch(PatchError::Compatible(e)))?;
-    let curve = NurbsCurve::new(
-        knots,
-        vec![p.to_array(), spring.crossing.to_array(), q.to_array()],
-        None,
-    )
-    .map_err(|e| FillError::Patch(PatchError::Compatible(e)))?;
     let unit = Extent1d::new(0.0, 1.0).ok_or(FillError::Patch(PatchError::Defect {
         why: "the unit interval",
     }))?;
