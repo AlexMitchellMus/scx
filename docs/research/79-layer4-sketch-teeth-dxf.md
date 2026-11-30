@@ -2985,3 +2985,129 @@ Concentric as a kind, the curve distances, ellipse, conic and spline are later s
 
    The pin's touch-point rule is kept because it fixes a real rank defect. Its `abs` and
    min-switching are replaced by signed branches the caller chooses (decision 2).
+
+## 42. SK8 and SK9 as built (11-30)
+
+SK8 is orientation memory: a solve keeps the turn and side each construction had in a reference
+pose. SK9 covers a distance inside the zone, which is now a coincidence, and the rank drop at
+tangency. All of it is in `scx-sketch`.
+
+### 42.1 What was built
+
+- **`solve_from(system, start, reference, ...)`** is a new public entry. The reference is the
+  previous solution, or any pose whose turns the caller wants kept. It must have the system's
+  length and be finite, else `SolveError::Reference(StartError)`. `solve_for` and the other
+  entries pass the start as its own reference, so they behave as before.
+- **The branch rule reads the reference** (`reduce.rs`, `place`). Each locus now carries its
+  frame: a circle's centre, or a line's direction taken from the reference. A point at the
+  crossing of two loci takes the candidate whose turn about the two anchors matches the
+  reference: the sign of `cross(b - a, p - a)` for two circles, and the side along the line for
+  a line and a circle. If either sign is 0, the old rule decides: the candidate on the start's
+  side of the bisector. A start on the bisector is still not guessed. It is left to LM, as the
+  SK3b tests require.
+- **A dragged free cluster moves rigidly** (`solve.rs`, `dragged`). Take a part whose points are
+  each fixed or free in both coordinates, and whose fixed points all moved from the reference by
+  one nonzero offset t. Its free points are seeded at reference + t before construction and LM.
+  A translation keeps every distance and every turn, so a pinned cluster follows its pin. This
+  runs only for `Objective::Feasible` with a separate reference. Least motion still measures
+  from the start.
+- **A distance inside the zone is a coincidence** (`system.rs`, `snapped`). A `Distance` with
+  0 < d ≤ zone (1e-5 mm by default) is solved and ranked as d = 0, which the classes merge as a
+  coincidence. The scan is one pass, and the system is cloned only when such a distance exists.
+- **The rank drop at tangency** (`rank.rs`, `blocked`). A component can have one null direction
+  more than its rank, with the extra row dependent and met. Two loci that touch give exactly
+  this. The analysis then takes the second-order term `h = vᵀ H_i v` along the null vector `v`,
+  as a central difference of the exact gradients. It projects `h` off range(J). If the remainder
+  is above roundoff, and the motion it allows within the zone, `sqrt(2 zone / |h⊥|)`, is smaller
+  than the sketch, the point is fixed. The rank then goes up by one, and the component is a
+  `Block` with no dependent rows. Crossing loci never reach this check.
+
+### 42.2 Decisions (proposed rulings)
+
+1. **An explicit reference, not hidden state.** For: the pin keeps orientation through a
+   reference pose passed to `solve_with`, and that is pure input. A caller can drag, edit or undo
+   by passing whichever pose it wants kept. Against: callers that want memory must keep the last
+   solution themselves. Adversarial check: is a stored previous solution in the system simpler?
+   It would make `solve` depend on call history, which breaks determinism per input (04 §1).
+   Rejected.
+2. **The turn is read from the reference's anchors, not the start's.** For: Owen 1991 and Fudos
+   and Hoffmann 1997 both pick a construction's root by the sign of an orientation determinant.
+   That sign is the property a continuous drag keeps; the nearest candidate to the start is not.
+   The pin's `construct.rs` `seed` does the same with its reference. Against: a reference far
+   from the start can pick a branch the start was not near. Adversarial check: a caller who wants
+   the start's side passes the start as reference, and `solve_for` does exactly that.
+3. **The snap uses the zone, not the pin's 1e-9.** For: scx's resolution says two points closer
+   than the zone are the same point. A distance below it cannot be a meaningful size, and treated
+   as a size it gives a residual with no finite derivative at the coincidence. Against: a
+   deliberate 5e-6 mm distance becomes a coincidence. That is below what the kernel resolves
+   anyway. Rows at 1e-12 match the pin; nothing between 1e-9 and 1e-5 is tested by the pin.
+4. **The second-order test, not a list of tangent shapes.** For: one test covers every pair of
+   touching loci (circle-circle, line-circle, offset loci). It costs nothing unless a component
+   has exactly one surplus null direction with a met dependent row. Against: it decides only when
+   the null space is one-dimensional, and a zero second-order term is inconclusive (decision 5).
+5. **Inconclusive cases keep the first-order count.** For: claiming a point is fixed without the
+   certificate would be wrong for a real curve of solutions. Against: `touching_cluster_merges`
+   with dx=32 still counts dof 1 (Open 2).
+
+### 42.3 Work and results
+
+- **Replay.** Before: match-truth 61, match-pin 11, refused 6, differs 14, unsupported 234,
+  skipped-D 55 (381 rows). After: match-truth 62, match-pin 18, refused 6, differs 6,
+  unsupported 234, skipped-D 55. Rows by verdict:
+  - Now match the pin, with the pin's answer the true one:
+    - `dragging_a_base_across_and_back_returns_to_the_start`: a continuous drag keeps chirality.
+    - `short_reference_covers_its_points_and_long_one_is_ignored#extra=0`. A reference longer
+      than the sketch is refused as `Reference(Length)`; the pin ignores it. A caller that
+      means "no reference" passes the start. The extra=5 row is unchanged.
+    - `triangle_turn_comes_from_the_constrained_point`
+    - `hinge_side_comes_from_the_constrained_pivot`
+    - `a_cluster_pinned_at_one_point_turns_about_it`: 200 of 200 jumps solved, turn kept and
+      moved with the pin. Before: turn kept in 115, moved with the pin in 0.
+    - `zero_distance_matches_coincident` at value 1e-12, fixed=false and fixed=true.
+  - Now match truth: `touching_loci_are_left_to_lm`, dof 0, as the double root requires.
+  - Still differ:
+    - `touching_cluster_merges_are_left_to_lm#dx=32` (Open 2).
+    - `an_aligned_point_distance_edited_through_zero_keeps_its_side`, both variants. A
+      distance is unsigned, so both sides are true solutions. At the step where the start sits
+      on the anchor, no branch rule has a side to keep. scx refuses to guess and names the
+      singular constraint [2]. The pin keeps a signed continuation. A behaviour choice: the
+      SK3b rule (no guess on the bisector) is kept. A caller who wants the side passes the pose
+      before the zero crossing as reference (Open 3).
+    - `the_far_corner_stays_when_the_side_a_point_is_held_on_turns` (least motion), not
+      addressed: Open 1.
+- **Added work on existing solves.** Measured with callgrind, release build, same host, two runs
+  of the 54 rows that predate SK10, and never committed. Instructions went from 7.897G to
+  7.903G, +0.07%.
+  - A first cut cost +1.28%: the drag seed recomputed `System::parts` on every solve that had a
+    separate reference. It now returns after one pass over the values when no held variable
+    moved.
+  - `solve_for` and the other entries pass the start as its own reference, and so skip the
+    seed entirely.
+  - What remains: the snap scan, one pass over the constraints per solve and per analysis; the
+    frame carried by each locus; and the second-order rank check. That check runs only on a
+    component with one surplus null direction and a met dependent row.
+- **Tests.** `tests/memory.rs` adds 5 tests, so scx-sketch now has 86, all passing:
+  - the reference turn beats the start's side at C = (3.6, 4.8), and the start's own side is
+    kept when the start is its own reference;
+  - a dragged free cluster lands exactly at reference + t;
+  - a 1e-12 distance solves as a coincidence with dof 0, for free and fixed points;
+  - circles touching at (5, 0) give rank 2 and dof 0, and crossing circles keep their count;
+  - a short or non-finite reference is refused.
+
+### 42.4 Open
+
+1. **`the_far_corner_stays...` (least motion).** The refinement minimises motion from the start
+   and finds a nearby minimum with c[3] at (0.31, 31.93). The pin's answer keeps the corner. This
+   needs the reference in the least-motion refinement too (a metric or a seed), and is not done.
+2. **Tangencies the second-order test cannot decide.** At `touching_cluster_merges#dx=32`,
+   `h` lies in range(J) (|h⊥| ~ 5e-34). That takes a third-order or exact certificate. Null
+   spaces of dimension above 1 are also not checked.
+3. **A reference for `solve_part` and `solve_part_for`.** Only the whole-system `solve_from`
+   takes one. An edit through zero with the previous pose as reference is not yet a replay row.
+4. **Sources consulted:**
+   - Owen, "Algebraic solution for geometry from dimensional constraints" (1991): root
+     selection by orientation;
+   - Fudos and Hoffmann, "A graph-constructive approach to solving systems of geometric
+     constraints" (ACM TOG 1997): root selection by orientation;
+   - the pin's `construct.rs` `seed` with its reference pose, and its `TOL` coincidence. These
+     are reference and lessons only; no code was copied.

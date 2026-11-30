@@ -224,6 +224,8 @@ pub enum StartError {
 pub enum SolveError {
     /// The start values are not usable.
     Start(StartError),
+    /// The reference pose ([`solve_from`]) is not usable.
+    Reference(StartError),
     /// A constraint's residual has no value at the start (SK1's typed cause).
     Degenerate {
         /// The constraint.
@@ -268,6 +270,19 @@ impl fmt::Display for SolveError {
                 write!(
                     f,
                     "the start value of variable {} is not finite",
+                    var.index()
+                )
+            }
+            Self::Reference(StartError::Length { expected, given }) => {
+                write!(
+                    f,
+                    "the reference has {given} values for {expected} variables"
+                )
+            }
+            Self::Reference(StartError::NotFinite { var }) => {
+                write!(
+                    f,
+                    "the reference value of variable {} is not finite",
                     var.index()
                 )
             }
@@ -888,8 +903,104 @@ pub fn solve_for(
 ) -> Result<Solved, SolveError> {
     let sel = vec![true; system.constraints().len()];
     solve_selected(
-        system, &sel, start, resolution, prepare, objective, budget, stop,
+        system, &sel, start, start, resolution, prepare, objective, budget, stop,
     )
+}
+
+/// [`solve_for`] keeping the orientation of `reference`, the previous solution (research 79
+/// SK8), where `start` is that solution with the caller's changes (a dragged point's new
+/// place, say). Construction picks, of two mirrored places for a point, the one whose turn
+/// about its loci's anchors (or side along a line from one) `reference` has, read at each
+/// point's own values. A part whose fixed points all moved by one offset from `reference`
+/// (a cluster dragged by its only held points) starts LM from `reference` moved by that
+/// offset, which keeps every distance and turn, for [`Objective::Feasible`]; least motion
+/// measures from `start` as given. [`solve_for`] is this with `reference` = `start`.
+///
+/// # Errors
+/// As [`solve`]; [`SolveError::Reference`] for a reference of the wrong length or with a
+/// value that is not finite.
+#[allow(clippy::too_many_arguments)]
+pub fn solve_from(
+    system: &System,
+    start: &[f64],
+    reference: &[f64],
+    resolution: Resolution,
+    prepare: Prepare,
+    objective: Objective,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Solved, SolveError> {
+    if reference.len() != system.len_vars() {
+        return Err(SolveError::Reference(StartError::Length {
+            expected: system.len_vars(),
+            given: reference.len(),
+        }));
+    }
+    if let Some(i) = reference.iter().position(|v| !v.is_finite()) {
+        return Err(SolveError::Reference(StartError::NotFinite {
+            var: Var::new(u32::try_from(i).unwrap_or(u32::MAX)),
+        }));
+    }
+    let sel = vec![true; system.constraints().len()];
+    solve_selected(
+        system, &sel, start, reference, resolution, prepare, objective, budget, stop,
+    )
+}
+
+/// The start with each part dragged whole (see [`solve_from`]): for every part whose points
+/// are each fixed or free in both coordinates, and whose fixed points all moved by one
+/// nonzero offset `t` from `reference`, the free points at `reference + t`. `None` when no
+/// part is.
+fn dragged(system: &System, start: &[f64], reference: &[f64]) -> Option<Vec<f64>> {
+    // Nothing was dragged unless a held variable moved: one pass, no parts.
+    let held_moved = start.iter().zip(reference).enumerate().any(|(i, (s, r))| {
+        s.to_bits() != r.to_bits()
+            && system.is_fixed(Var::new(u32::try_from(i).unwrap_or(u32::MAX)))
+    });
+    if !held_moved {
+        return None;
+    }
+    let at = |x: &[f64], v: Var| x.get(v.index()).copied().unwrap_or(f64::NAN);
+    let mut out: Option<Vec<f64>> = None;
+    for part in system.parts() {
+        let mut shift: Option<(f64, f64)> = None;
+        let mut free = Vec::new();
+        let mut whole = true;
+        for id in part.constraints() {
+            let Some(c) = system.constraints().get(id.index()) else {
+                continue;
+            };
+            let (pts, k) = c.point_list();
+            for p in pts.iter().take(k).flatten() {
+                match (system.is_fixed(p.x), system.is_fixed(p.y)) {
+                    (true, true) => {
+                        let t = (
+                            at(start, p.x) - at(reference, p.x),
+                            at(start, p.y) - at(reference, p.y),
+                        );
+                        if shift.is_some_and(|s| s != t) {
+                            whole = false;
+                        }
+                        shift = Some(t);
+                    }
+                    (false, false) => free.push(*p),
+                    _ => whole = false,
+                }
+            }
+        }
+        let Some(t) = shift.filter(|t| whole && *t != (0.0, 0.0)) else {
+            continue;
+        };
+        let x = out.get_or_insert_with(|| start.to_vec());
+        for p in free {
+            for (v, d) in [(p.x, t.0), (p.y, t.1)] {
+                if let Some(e) = x.get_mut(v.index()) {
+                    *e = at(reference, v) + d;
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Solves one [`Part`] of `system` alone: only its constraints are read and judged, only its
@@ -942,15 +1053,17 @@ pub fn solve_part_for(
         }
     }
     solve_selected(
-        system, &sel, start, resolution, prepare, objective, budget, stop,
+        system, &sel, start, start, resolution, prepare, objective, budget, stop,
     )
 }
 
-/// The solve over the constraints selected by `sel`.
+/// The solve over the constraints selected by `sel`, keeping `reference`'s turns.
+#[allow(clippy::too_many_arguments)]
 fn solve_selected(
     system: &System,
     sel: &[bool],
     start: &[f64],
+    reference: &[f64],
     resolution: Resolution,
     prepare: Prepare,
     objective: Objective,
@@ -968,6 +1081,10 @@ fn solve_selected(
             var: Var::new(u32::try_from(i).unwrap_or(u32::MAX)),
         }));
     }
+    let zone = resolution.zone().mm();
+    // A distance the zone cannot tell from zero is coincidence (research 79 SK9).
+    let snapped = system.snapped(zone);
+    let system = snapped.as_ref().unwrap_or(system);
     let selected = |ci: usize| sel.get(ci).copied().unwrap_or(false);
     for (ci, c) in system.constraints().iter().enumerate() {
         if !selected(ci) {
@@ -983,11 +1100,17 @@ fn solve_selected(
     // Construction is bounded (research 79 §35.2) and not charged to the budget; a stop set
     // before the solve still cancels it.
     stop.check().map_err(|_| SolveError::Cancelled)?;
-    let zone = resolution.zone().mm();
+    // A cluster dragged whole by its held points starts where the drag puts it (SK8).
+    let moved = if objective == Objective::Feasible && !core::ptr::eq(start, reference) {
+        dragged(system, start, reference)
+    } else {
+        None
+    };
+    let seed = moved.as_deref().unwrap_or(start);
     let red = match prepare {
-        Prepare::AsGiven => reduce::as_given(system, start, sel),
+        Prepare::AsGiven => reduce::as_given(system, seed, sel),
         Prepare::Construct => {
-            let red = reduce::reduce(system, start, zone, sel);
+            let red = reduce::reduce(system, seed, reference, zone, sel);
             // A reduced start at which an LM residual refuses (a slide's foot on another
             // point, say) is not used: the system is solved as given.
             let refuses = system
@@ -996,7 +1119,7 @@ fn solve_selected(
                 .zip(&red.active)
                 .any(|(c, a)| *a && c.value(local(c, &red.x)).is_err());
             if refuses {
-                reduce::as_given(system, start, sel)
+                reduce::as_given(system, seed, sel)
             } else {
                 red
             }
