@@ -6023,7 +6023,7 @@ Sources: the pin's `thin_features.rs` and its `shell` (reference and lessons); o
 
 **Bugs found.** None outside the rows.
 
-**Checks.** fmt clean; `clippy -p scx-brep -p scx-local -p scx-offset --all-targets -D warnings` clean; `nextest -p scx-offset -p scx-local -p scx-brep`: "456 tests run: 456 passed, 1 skipped"; `xtask lint`: "lint: passed"; `difftest t_offset` (with the replay): "2 passed; 0 failed". CLIPPY_AFTER_MERGE.
+**Checks.** fmt clean; `clippy -p scx-brep -p scx-local -p scx-offset --all-targets -D warnings` clean; `nextest -p scx-offset -p scx-local -p scx-brep`: "456 tests run: 456 passed, 1 skipped"; `xtask lint`: "lint: passed"; `difftest t_offset` (with the replay): "2 passed; 0 failed". After the merge of main: clippy clean, nextest "456 tests run: 456 passed (1 slow), 1 skipped".
 
 **Open.**
 
