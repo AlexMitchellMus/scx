@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! solidcorex layer 9: weld beads (research 86 §5, task WE1).
+//! solidcorex layer 9: weld beads and weld symbol marks (research 86 §5, tasks WE1 to WE3).
 //!
 //! [`bead`] fills the inside corner along a straight edge between two planes with a bead body
 //! of its own: the section of the edge's point, the two toes at the legs along each face, and
@@ -14,6 +14,9 @@
 //! the room, the leg at which it reaches the trim. A crown that would cut a face is refused
 //! with the largest sagitta that fits.
 //!
+//! Weld symbol marks ([`contour_mark`], [`v_groove_height`], WE3) are plane constructions on
+//! `scx_planar::Seg2`, with their own pin-to-here table in the source of `symbol.rs`.
+//!
 //! | solidcore at the pin | here |
 //! |---|---|
 //! | `beads_apart(k, target: &mut Brep, edges, sizes, sagitta: f64, along)`, one bead per edge | [`bead`]`(&Brep, `[`Joint`]`, `[`Crown`]`, &Cx)`, one joint; [`beads`] lists them |
@@ -27,8 +30,10 @@ mod beads;
 mod error;
 mod room;
 mod section;
+mod symbol;
 
 pub use bead::{Bead, BeadFaces, Joint, NoItems, bead};
 pub use beads::{BeadsError, beads};
 pub use error::{BeadDefect, BeadError, BeadRefusal, BeadUnsupported, JointFailure};
 pub use section::{Crown, Legs, Section};
+pub use symbol::{Facing, Input, Side, SymbolError, WeldContour, contour_mark, v_groove_height};

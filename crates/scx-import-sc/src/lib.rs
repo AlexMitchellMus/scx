@@ -15,6 +15,7 @@
 //!
 //! The standard library only (86 R20): no serde, no JSON crate.
 
+pub mod build;
 pub mod native;
 pub mod record;
 

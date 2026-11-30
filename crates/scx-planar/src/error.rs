@@ -52,8 +52,12 @@ pub enum Degenerate {
     Short,
     /// An arc whose radius is not proved more than the resolution.
     Radius,
-    /// An arc whose ends are proved to lie on circles more than the resolution apart.
+    /// An arc whose ends are proved to lie on circles more than the resolution apart, or an
+    /// ellipse arc whose ends are not proved within the resolution of its ellipse.
     EndOffCircle,
+    /// A cubic whose tangent is not proved to turn less than a half turn (or whose end
+    /// legs vanish), so it is not known to be simple.
+    Turns,
 }
 
 /// Why a region cannot be built, or a point cannot be placed in it.
@@ -165,6 +169,7 @@ impl PlanarError {
                 Degenerate::Short => "Degenerate.Short",
                 Degenerate::Radius => "Degenerate.Radius",
                 Degenerate::EndOffCircle => "Degenerate.EndOffCircle",
+                Degenerate::Turns => "Degenerate.Turns",
             },
             Self::Crossing { .. } => "Crossing",
             Self::Touching { .. } => "Touching",
@@ -212,6 +217,7 @@ impl fmt::Display for PlanarError {
                     Degenerate::Short => "is not longer than the resolution",
                     Degenerate::Radius => "has a radius not above the resolution",
                     Degenerate::EndOffCircle => "has its ends on different circles",
+                    Degenerate::Turns => "is not proved to turn less than a half turn",
                 };
                 write!(f, "{at} {why}")
             }

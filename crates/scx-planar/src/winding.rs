@@ -45,6 +45,13 @@ pub(crate) fn winding(segments: &[Segment], p: Point2) -> Option<i64> {
             }
             continue;
         }
+        if seg.is_general() {
+            let term = crate::general::swept(seg, p)?;
+            let (s, e) = two_sum(sum, term);
+            sum = s;
+            comp += e;
+            continue;
+        }
         let a = seg.start() - p;
         let b = seg.end() - p;
         let cross = a.x * b.y - a.y * b.x;
@@ -103,6 +110,14 @@ pub(crate) fn signed_area(segments: &[Segment]) -> (f64, f64) {
             sum = s;
             comp += e;
             mag += disc;
+            continue;
+        }
+        if seg.is_general() {
+            let (term, m) = crate::general::area_term(seg, o);
+            let (s, e) = two_sum(sum, term);
+            sum = s;
+            comp += e;
+            mag += m;
             continue;
         }
         let a = seg.start() - o;

@@ -36,6 +36,10 @@
 //!   corner's other edges share one face besides the supports): the round
 //!   cut by that face's surface is the rib, in closed form ([`scx_ssi::analytic::intersect`],
 //!   or a net's section where the face is the section's plane), a [`FaceEnd::Cut`];
+//! - the vertex is a [`JoinKind::Cliff`] join, the rail on the shared face runs on into the
+//!   next edge and the other leaves onto (or runs on to) the cliff across its pinched face
+//!   (row `BL12`): the cliff's cut of the round is the rib, a [`FaceEnd::Cut`] as above,
+//!   reaching the running rail where the cliff crosses it;
 //! - the vertex is an [`EndKind::AtSmooth`] end the corner step builds (a plane round along a
 //!   line, row `BL10`): both rails stop at the vertex's spine parameter, and the section
 //!   there, on the plane through the vertex square to the edge, is the rib, a
@@ -584,6 +588,17 @@ fn face(
         if let Some(CornerKind::End(EndKind::AtSmooth { .. })) = kind {
             return EndAt::Capped(v, if end == 0 { ta.min(tb) } else { ta.max(tb) });
         }
+        // a plane cliff (row BL12): the rail on the shared face runs on, the rail on the
+        // pinched face leaves onto its cliff (or runs on to it, a cliff square to the edge),
+        // and the cliff cuts the round
+        if kind == Some(CornerKind::Join(JoinKind::Cliff)) {
+            let runs_on = matches!(a, TraceEnd::Join { .. }) || matches!(b, TraceEnd::Join { .. });
+            let onto = [leave(0, end), leave(1, end)].map(|l| l.map(Leave::onto));
+            return match cliff_face(body, plan, v, run.faces()) {
+                Some(f) if runs_on && onto.iter().flatten().all(|&o| o == f) => EndAt::Cut(v, f),
+                _ => EndAt::Corner(v),
+            };
+        }
         match (a, b) {
             (TraceEnd::Join { vertex }, TraceEnd::Join { .. }) => return EndAt::Join(vertex, ta),
             (TraceEnd::Join { .. }, _) if plain => return EndAt::Join(v, ta),
@@ -1052,6 +1067,28 @@ fn end_face(body: &Brep, plan: &Plan, v: VertexId, supports: [FaceId; 2]) -> Opt
         [f] => Some(*f),
         _ => None,
     }
+}
+
+/// The cliff at a [`JoinKind::Cliff`] vertex `v` for the round on `supports`: the face across
+/// the one edge of the corner not blended that bounds exactly one support (its pinched face).
+fn cliff_face(body: &Brep, plan: &Plan, v: VertexId, supports: [FaceId; 2]) -> Option<FaceId> {
+    let mut found = None;
+    for e in plan.corner(v)?.others() {
+        let faces: Vec<FaceId> = body.edge(*e)?.fins().map(|f| f.face).collect();
+        let [f0, f1] = faces[..] else {
+            continue;
+        };
+        let cliff = match (supports.contains(&f0), supports.contains(&f1)) {
+            (true, false) => f1,
+            (false, true) => f0,
+            _ => continue,
+        };
+        if found.is_some() {
+            return None;
+        }
+        found = Some(cliff);
+    }
+    found
 }
 
 /// The box of `points`.
