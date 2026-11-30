@@ -36,7 +36,9 @@ pub use error::{
     EdgePending, NestingPending, SignPending, SolidFault, StitchDefect, StitchError, StitchRefusal,
     StitchUnsupported,
 };
-pub use merge::{MergeLeft, MergeReport, Merged, NotOneLine, NotOneSurface, merge_faces};
+pub use merge::{
+    MergeLeft, MergeReport, Merged, NotOneLine, NotOneSurface, join_lines, merge_faces,
+};
 pub use rebase::{PastResolution, RebaseReport, Rebased, rebase};
 pub use report::{Identified, Joined, Left, NoItems, Split, StitchReport, Stitched, Want};
 pub use single::{Sewn, gather, open_edges, sew, sew_within};

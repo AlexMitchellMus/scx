@@ -308,6 +308,39 @@ pub fn merge_faces(body: &Brep, faces: &[FaceId], cx: &mut Cx<'_>) -> Result<Mer
     })
 }
 
+/// The edges of `body` joined where they meet at a vertex nothing else ends at: step 5 of
+/// [`merge_faces`] alone, on every edge, with no face merged. For a body built from pieces
+/// (a union of prisms) that leaves a side edge split in two, where the count of edges should
+/// not depend on where the pieces met.
+///
+/// # Errors
+///
+/// As [`merge_faces`].
+pub fn join_lines(body: &Brep, cx: &mut Cx<'_>) -> Result<Merged, StitchError> {
+    same_document(&[body], cx)?;
+    let mut budget = cx.budget();
+    let doc = *cx.doc;
+    let approx = doc.resolution().approx().mm();
+    let mut report = MergeReport::default();
+    let mut draft = body.edit();
+    join_edges(
+        &mut draft,
+        &BTreeSet::new(),
+        approx,
+        doc,
+        &mut budget,
+        cx.stop,
+        &mut report,
+    )?;
+    let (body, changes) = draft
+        .finish(cx.doc)
+        .map_err(|u| StitchError::Defect(StitchDefect::Finish(Box::new(u.cause))))?;
+    Ok(Merged {
+        done: Done::new(body, changes, Report::empty(budget.used())),
+        report,
+    })
+}
+
 fn root(parent: &mut BTreeMap<FaceId, FaceId>, f: FaceId) -> FaceId {
     let mut r = f;
     while let Some(&p) = parent.get(&r) {
@@ -408,7 +441,8 @@ fn seg(draft: &Draft, e: EdgeId, protected: &BTreeSet<EdgeId>) -> Option<Seg> {
     let [f0, f1] = fins.as_slice() else {
         return None;
     };
-    if f0.face == f1.face || g.ends[0] == g.ends[1] {
+    // A seam (both fins on one face, in opposite senses) is a run's edge like any other.
+    if (f0.face == f1.face && f0.sense == f1.sense) || g.ends[0] == g.ends[1] {
         return None;
     }
     let mut faces = [f0.face, f1.face];

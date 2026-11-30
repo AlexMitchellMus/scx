@@ -38,6 +38,16 @@ pub enum Thicken {
     Out(Length),
     /// The solid on the other side, this thick.
     In(Length),
+    /// The solid on the side of the sheet's plane that `point` is on, this thick. The side
+    /// is named by a place, not by the surface's natural normal, so the result moves with the
+    /// sheet: a mirror turns the natural normal to the image of the old back side (a sheet
+    /// records no side of its own), but the image of `point` is on the image of the side.
+    Toward {
+        /// A point off the sheet's plane, by more than the resolution.
+        point: Point3,
+        /// The thickness.
+        thickness: Length,
+    },
     /// The solid on both sides: `out` along the natural normal, `inside` against it.
     Both {
         /// The part along the natural normal.
@@ -53,14 +63,32 @@ impl Thicken {
         match self {
             Self::Out(t) => [0.0, t.mm()],
             Self::In(t) => [-t.mm(), 0.0],
+            // The side is read at the plane; the span is the thickness on the natural side.
+            Self::Toward { thickness, .. } => [0.0, thickness.mm()],
             Self::Both { out, inside } => [-inside.mm(), out.mm()],
+        }
+    }
+
+    /// `Out` or `In` for a `Toward`, by which side of the plane (through `origin`, normal
+    /// `n`) the point is on; any other kind as it is.
+    fn along(self, origin: Point3, n: Vec3, zone: f64) -> Result<Self, OffsetError> {
+        let Self::Toward { point, thickness } = self else {
+            return Ok(self);
+        };
+        let distance = (point - origin).dot(n);
+        if !distance.is_finite() || distance.abs() <= zone {
+            Err(OffsetError::SideOnPlane { distance })
+        } else if distance > 0.0 {
+            Ok(Self::Out(thickness))
+        } else {
+            Ok(Self::In(thickness))
         }
     }
 
     /// The parts as given, each of which must be finite and not negative.
     fn parts(self) -> [f64; 2] {
         match self {
-            Self::Out(t) | Self::In(t) => [t.mm(), t.mm()],
+            Self::Out(t) | Self::In(t) | Self::Toward { thickness: t, .. } => [t.mm(), t.mm()],
             Self::Both { out, inside } => [out.mm(), inside.mm()],
         }
     }
@@ -145,6 +173,12 @@ pub fn thicken(
         }));
     }
     let (f, n) = one_plane(sheet_body)?;
+    let origin = match sheet_body.face(f).map(scx_brep::Face::surface) {
+        Some(Surface::Plane(pl)) => pl.frame().origin(),
+        _ => return Err(defect()),
+    };
+    let how = how.along(origin, n, sheet_body.resolution().zone().mm())?;
+    let [low, high] = how.span();
     // The face stays where it is unless both sides grow: then it moves back first, in the
     // same draft, so the face is modified and every id kept.
     let (shift, up) = if low < 0.0 && high > 0.0 {

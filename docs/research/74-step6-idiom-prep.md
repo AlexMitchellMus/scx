@@ -12478,3 +12478,43 @@ Work on the existing SSI paths, from side-channel `eprintln` counters (never com
 - difftest `t_ssi`: 2 passed.
 - wasm32-wasip1 (scx-num, scx-algo, scx-nurbs `--lib`): rc 0, with 162, 243 and 93 passed.
 - `xtask lint`: passed.
+## 84. MR1a, MR1d and MR1k as built (11-30)
+
+Three of MR1's findings (74 §80.5) fixed; their KNOWN entries are removed (a held case that stays listed fails as stale, so the lists are now shorter by one in offset, three in make and one in the fillets variants).
+
+### 84.1 MR1a: thicken names its side by a point
+
+A sheet's face has the same shell on both sides, so a mirror (which swaps the face's sides and turns the plane's natural normal to the image of the old back side) leaves nothing on the sheet that says which side was "out". Two ways to make thicken equivariant:
+
+| | For | Against |
+|---|---|---|
+| Sheet records its side (a flag on the face record, kept by every edit) | `Out` and `In` keep their meaning; no caller change | A new field in the core record, in `scx-record`'s format, in the transform, in every sheet maker and reader, for one operation; a mirror would have to flip it, and a face merge or split would have to agree on it. Two sheets stitched with opposite sides need a rule |
+| Thicken names the side by a point | Local to `scx-offset`; a point is a place, so every map carries it (the equivariance test passes the mapped point); no state to keep in step; a caller who holds a side already (a solid the sheet is to join) has the point | A caller with only the normal must make a point (`origin + n * d`); a point on the plane names no side and must be refused |
+
+Adversarial check: the record flag also fixes `offset_faces` of a sheet and any later sheet operation, and a point does not. But no other sheet operation reads a side today (offset of a sheet moves it along the normal and the relation holds for it), and a flag is added to the core model on one use. Taking the point. Proposed ruling: a side that no body records is named by a point at the call; add the flag only if a second operation needs it.
+
+Built: `Thicken::Toward { point, thickness }` (the solid on the plane's side that `point` is on), resolved to `Out` or `In` after the sheet's plane is read; `OffsetError::SideOnPlane { distance }` (Refused) when the point is within the resolution of the plane. `Out`, `In` and `Both` keep their meaning (the natural normal, documented as following the surface). The relations case `plate thicken` now passes the mapped point, and `plate thicken*mirrored` holds (KNOWN entry removed). Test `a_thicken_toward_a_point_takes_that_side`: both sides, each by its extent in z, and the on-plane refusal.
+
+### 84.2 MR1d: collinear edges joined after the sweep's union
+
+Cause, as measured: the union leaves a side edge as two pieces on two `Line`s that are the same line to rounding but not `==`, so `Draft::join_edges` (exact curves) saw no pair. The x3 copy happened to give equal lines. The fix reuses `scx-stitch`'s step 5, which proves collinearity within `approx`, rewrites the two edges onto one line and hands them to the draft's join; it is now public as `scx_stitch::join_lines(body, cx)` (no face merged, no edge protected). `sweep_solid`'s translation route calls it on the union's result (`SweepSolidError::Join` for its refusals); a result with no join is returned as it is. `scx-make` gains a dependency on `scx-stitch` (layers: 42 crates, in order).
+
+Two further changes were needed, both in what the join refused:
+- A seam (the two fins on one face in opposite senses) was never a run's edge (`seg` required two faces). It now is when the fins' senses differ. A cylinder's seam was left split (4 edges, 3 vertices for 3, 2).
+- The draft's `joined_geom` compared the two seam pcurves with `==`; the two fins' lines were written separately and differ in the last bit of the origin (56.54866776461629 against 56.5486677646163). `same_pcurve` takes two lines of one direction whose origins differ by at most `1e-12 (1 + |coordinate|)` (the draft's own run-on tolerance). Every pair it newly accepts was refused before.
+
+Tests: the three KNOWN entries (`block|cylinder|slot along scaled x3`) are removed and hold; `block_along_its_axis_is_a_block_by_count` and `cylinder_along_its_axis_is_a_cylinder_by_count` assert 6/12/8 and 3/3/2.
+
+Work added to the existing path: one `join_lines` pass over each translated sweep's result: an edge scan and a star map, one edge-pair check per degree-2 vertex. Timed (release, throwaway test, per call): 1.4 us on a block's swept result, 0.7 us on a cylinder's, 2.1 us on an oblique block's, against 0.4 to 0.7 ms for the whole `sweep_solid` (0.2 to 0.4 percent) when nothing is left to join; where edges are joined (the oblique block, slot, cylinder cases) the join adds one `Draft` rebuild, in the tens of microseconds. No other path changes: `join_lines` is new, `merge_faces` is unchanged (the seam rule applies to its step 5 too, where two lines of one seam joined that were not before), and the draft's `same_pcurve` runs only after `==` fails.
+
+### 84.3 MR1k: the transform's check was wrong, a horn torus needs no special handling
+
+`Torus::transformed` rebuilt the image with `Torus::new(frame, k * major, k * minor, ...)`, which refuses `minor >= major`; a horn torus has them equal, so every transform (even the identity scale) answered `SelfIntersecting`. The check is right for `new`, wrong for the transform of a surface already held. A horn torus now maps to `Torus::horn(frame, k * major, sense)`; a ring torus still goes through `new`, so a scale that collapses a ring's radii to equal ones stays an error rather than turning into a horn silently. Test `a_horn_torus_transforms_to_a_horn_torus`: translation, scale 0.3 (major 0.39) and a mirror. The fillets variants entry `2752-fillet-rim-of-flat-cut-on-sphere#3 *` is removed.
+
+Found, not fixed: `scx-record` writes a horn torus as a torus with equal radii and its reader refuses that (`a_torus_that_crosses_itself_is_refused` states that "no record spells it as a ring"), so a body with a horn torus does not round-trip through a record. The writer should refuse or the reader should build `Torus::horn`; one of the two needs a ruling. Not done here: the test asserts the refusal on purpose.
+
+### 84.4 Checks
+
+Sources: 74 §80.5 (the findings), this repo's `scx-stitch` merge and `scx-brep` heal modules (read for the join), the transform's own notes on orientation. The pin and other kernels' documents were not consulted: the side-by-point choice is argued from the data model, and no reference was found to rest it on.
+
+Open: the record's horn torus (above); `Thicken::Both` with unequal parts still follows the normal (symmetric parts are equivariant; an unequal pair needs `Toward`-style naming if a caller wants it under a mirror); `sweep_turn`'s result is not joined (the relations hold for it; no count case fails).
