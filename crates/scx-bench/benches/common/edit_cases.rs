@@ -23,7 +23,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use scx_brep::{Entity, EntityKind, FaceId};
 use scx_local::{Motion, delete_faces, draft_faces, move_faces};
-use scx_make::loft::{Loft, Section, loft, loft_rails};
+use scx_make::loft::{Loft, Section, loft, loft_hull, loft_rails};
 use scx_make::{Path, PathFrame, Piece, RailFit, Screw, Walls, screw, sweep};
 use scx_num::frame::{Frame as NFrame, Sense};
 use scx_num::units::{Accuracy, Length};
@@ -1219,6 +1219,14 @@ fn loft_two(a: Section, b: Section, doc: Document) -> Result<Brep, String> {
     .map_err(|e| deep_name(&e))
 }
 
+/// The convex hull of two convex sections on parallel planes: a sheet-metal transition
+/// piece, flat triangles and trapezoids joined by cones (CO32).
+fn hull_two(a: Section, b: Section, doc: Document) -> Result<Brep, String> {
+    loft_hull(&[a, b], &doc)
+        .map(|m| m.body)
+        .map_err(|e| deep_name(&e))
+}
+
 fn level_y(y: f64) -> Result<NFrame, String> {
     frm([0.0, y, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0])
 }
@@ -1337,7 +1345,7 @@ fn square_to_octagon(doc: Document) -> Result<Brep, String> {
         [-14.0, -6.0],
         [-6.0, -14.0],
     ];
-    loft_two(
+    hull_two(
         Section::new(level_z(0.0)?, segs(&square_at(20.0))),
         Section::new(level_z(30.0)?, segs(&oct)),
         doc,
@@ -1345,7 +1353,7 @@ fn square_to_octagon(doc: Document) -> Result<Brep, String> {
 }
 
 fn square_to_round_with(s: f64, doc: Document) -> Result<Brep, String> {
-    loft_two(
+    hull_two(
         Section::new(level_z(0.0)?, segs(&square_at(20.0 * s))),
         Section::new(level_z(30.0 * s)?, disk([0.0, 0.0], 15.0 * s)),
         doc,
