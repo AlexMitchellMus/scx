@@ -1028,6 +1028,7 @@ crate, Q2).
 | MR1o | boolean | the contact stage in the pair's local frame, as MR1f did for SSI (`cube-turned-a-hair` far: LooseSpan from 1e6 rounding amplified by 1/θ) (74 §85) | MR1f | — | Opus |
 | MR1p | boolean | the lens proof joins seam-cut arcs into a closed chain, so a touch loop split by periodic seams is recognised (`torus-through-a-square-slab` far) (74 §85.6) | MR1f | — | Opus |
 | MR1q | boolean | wrong results on bbench variants: 4 `far` and 7 `x0.3` cases build bodies that miss truth; find each cause, fix or refuse by name (74 §85) | MR1f | — | Opus |
+| MR1r | boolean | a half torus whose tube is profiled as two arcs reports `Defect/Loops` against any torus cavity; the same body profiled as one circle builds (bbench shell half-torus-open-ends) (74 §94) | CO13 | — | Opus |
 
 ### 8.1 Graph and critical path
 
