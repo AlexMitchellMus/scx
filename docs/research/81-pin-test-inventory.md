@@ -3795,3 +3795,113 @@ run in under 0.1 s each (the slowest, the bicubic, 0.06 s).
 `a_cones_seam_is_its_ruling...`, `wr726_every_row_checked_refuses...`, `create_offset_surface_dispatches_to_plane`,
 `degeneracy_and_periodicity` and `continuities_are_a_function_of_the_surface` were re-read; the last went from
 N to D (a memo test). The other 14 stood.
+## 27. TP-step-a as built (11-30)
+
+The `step` area of the inventory: `solidcore-step` (topology, assembly and geometry tests, `write`, `panic_fuzz`,
+`write_signed_volume`) and the legacy `step-export`. Branch `tp-step-a`, 11-30. Owning crate `scx-step` (the Part 42
+reader is `scx-p21`, whose `part42_read.rs` already ports much of `geom_tests.rs`). Per 81 §8 this is read-side
+work: the writer (SP3) is not built.
+
+**Slice.** Every G row of area `step`: 166 rows (the brief's 154 and 12 counted by pin crate; the 12 `step-export`
+rows are in it). The 20 P, 3 C-truth and 1 D rows were left, apart from the spot-check below. Every pin body was
+read to its head and assertions (the long ones to the lines that fix the case); the scx counterpart named for
+each verdict was read before the verdict, and every cited test name was checked to exist by script.
+
+**Counts (MEASURED).**
+
+| | G | P | C-truth | D | N |
+|---|---:|---:|---:|---:|---:|
+| the 166 G rows, before | 166 | 0 | 0 | 0 | 0 |
+| the 166 G rows, after | 5 | 18 | 6 | 58 | 79 |
+| area `step` (280), before | 166 | 20 | 3 | 1 | 90 |
+| area `step` (280), after | 5 | 38 | 9 | 59 | 169 |
+| whole inventory G, at the branch point (`ee3308cb`) | 3,909 | | | | 3,748 after |
+
+**Where the rows went.**
+- *D (58).* What the design removes, each with its doc: no vertex joining (6: 74 §29.3); no healing, so no loop
+  surgery on touching loops (5), no sliver or wall removal (2), no unfolding of control polygons (5); the file's
+  PCURVEs and trims are not read, so the pin's pcurve and trim post-processing has no case (7: 74 §29.2); the NURBS
+  "form" of a face (4: 63 X4); the pin's seam-search helpers (4); replicas, which are not kinds here (7); horn and
+  spindle tori, which are refused (4: `SelfIntersecting`, the recognition is only for a major radius within the
+  accuracy); message text and `named_face` parsing (3, 74 §6.2); the legacy `step-export` (4+1: 74 §6.1). One row
+  each: a cone a hair under a right angle is the cone it says (the pin turned it into a plane); a vertex far off its
+  edge is raised and recorded, not refused; the finer read and its retry; the pin's edge tolerance model; the real
+  text buffer (the writer has a fallback past 32 bytes); the fuzz mutator's own test.
+- *N (79).* B-spline curves, surfaces and their pcurve fits, SP5 (49; the 3 wound strips and the spline closure,
+  seam and pole rows); revolution and extrusion, SP6 (6); the writer, SP3 (7: the signed-volume and `brep_to_model`
+  tests, the open-shell refusal, the ellipse normaliser); faces whose loop winds with no seam edge (7) and
+  `VERTEX_LOOP` poles (3): both are `Waits` with no task row, 74 §29.8 leaves open whose the added seam is. Also
+  one edge of more than two faces (`NonManifold`), one `POLY_LOOP` faceted B-rep, one line edge skew to its
+  cylinder's rulings (`PcurveFit`), the corpus sweeps (2: NIST PMI is fetched by `xtask corpus fetch` and only the
+  MFCAD sample is imported), the 17 CC0 conformance parts (not in this repository) and the tapered-hole fixture
+  (the application's own file; no licence for the corpus).
+- *P (18) and C-truth (6)* are named in the TSV row by row; the new tests below carry 11 of the P rows.
+- *G (5), the Open list.* Two rows are one finding (below). Three need a truth test on `Built` edge intervals or on a
+  sheet whose end vertex is off its sides: `an_edge_on_a_flat_ellipse_takes_its_vertices_nearest_points`,
+  `vertex_parameters_on_lines_conics_and_splines`, `a_strip_whose_end_is_one_vertex_within_its_tolerance_reads`.
+
+**Tests added (20; 18 pass, 2 `#[ignore]`d with findings; about 0.3 s together).**
+- `crates/scx-step/src/geom_truth.rs` (6, unit tests on `geom::curve` and `geom::surface`, points against
+  ISO 10303-42's definitions with the frame worked out by hand): a placement is made orthonormal (axis normalised,
+  reference direction made square; a reference along the axis has no frame); circle, ellipse, hyperbola, parabola and
+  line equal their closed forms in two placed frames, a line at unit speed whatever its vector's magnitude; plane,
+  cylinder, cone, sphere and torus equal their definitions at STEP's `(u, v)`, five parameter pairs each and the
+  sphere's poles; a file in inches and degrees scales length by 25.4 and angle by pi/180 (cone radius, semi-angle,
+  torus, line); a cone a hair under a right angle is a cone with the closed-form radius and a right angle is refused;
+  a horn, a hairs-over-horn and a spindle torus are refused and only a major radius within the accuracy is the
+  sphere, with the deviation recorded; 17 hostile curve and surface entities (negative, zero or absurd sizes, zero
+  directions, missing references, self-reference) each give a typed refusal at the read or the build.
+- `crates/scx-step/tests/tp_step.rs` (14): a cylinder 0.05 mm in radius under uncertainties of 0.01, 0.005 and 1e-7
+  keeps the volume `pi r^2 h`; a quarter-cylinder sheet under an uncertainty twice its radius keeps its area; one
+  cube with every `VECTOR` of magnitude 1, 1e8 and 1e-8 is one body, and 1e13 is refused (the reader's bound on a
+  number, 1e9); two nested circles 0.05 mm apart at 1550 mm, both `FACE_BOUND`, hole first, build a tube of volume
+  `pi (R^2 - r^2) h`; a half-sphere cap waits for a seam when its rim clears the poles (4 frames), and refuses with
+  `Pcurve` when its rim runs through both (ignored, below); a sphere bounded by two `VERTEX_LOOP`s waits
+  (`VertexLoop`); a cylinder band with no seam edge waits (`Seamless`); a circle between two vertices at one point is
+  refused, not joined; 13 spoilt references or kinds of a cube file are each a typed refusal; a seeded sweep of 750
+  spoilt files (a digit, an awkward number, a line deleted or doubled, a reference moved) over a cube, a cylinder
+  and a cube with a void never panics, and each unspoilt base builds with no finding; a vertex 5 mm off its edges is
+  raised (to at least 5 mm) and noted past the accuracy ratio; a line skew to its cylinder's ruling by 8 um waits
+  for the pcurve fitter (`PcurveFit`); an `ORIENTED_FACE` in a shell is read as the face it wraps (ignored, below).
+
+**Bugs found (2; library code is unchanged, so no work is added).**
+1. *An edge through a pole of its face's sphere is refused* (`BuildError::Pcurve`, "edge crosses a pole at 0: split
+   it there"). A rod capped by a half sphere whose axis lies across the rod is a plain valid file (the pin's #19570);
+   the pin splits the two edges at the poles. The truth test `a_half_sphere_cap_is_half_a_ball_when_its_rim_runs_through_both_poles`
+   (volume `pi r^2 h + 2/3 pi r^3`, area `2 pi r h + 3 pi r^2`) is `#[ignore]`d. Rows: `a_dome_whose_rim_runs_through_both_poles_of_its_sphere`,
+   `a_half_sphere_cap_centred_on_its_spheres_seam_keeps_its_sense`. The same file with the sphere's axis along the rod
+   waits for a seam instead (`Seamless`), so no hemispherical cap builds today in any frame.
+2. *`ORIENTED_FACE` in a shell is not read.* The body is skipped with `Malformed(... WrongType { expected: "a face with
+   a surface", found: "ORIENTED_FACE" })`. The pin reads it, with the wrapper's orientation. `a_shell_listing_an_oriented_face_reads_the_face_it_wraps`
+   is `#[ignore]`d (area 1 for a one-face sheet, wrapper absent, `.T.` and `.F.`). Rows: the two `oriented_face_*` rows of `step-export`.
+Observation, not a defect: a `LINE`'s parameter speed is the length of the `DIRECTION` as written (a direction of
+(0, 3, 0) with magnitude 5 has speed 3, neither 1 nor 5); an edge is bounded by its vertices, so nothing depends on it.
+
+**Decisions (JUDGED, for review).**
+- *Seam and pole waits are N, not D.* For: 74 §29.8 leaves the seam open ("SP4's, or the writer's?"), so the pin
+  behaviour may be wanted later, and 7 + 3 rows would be lost silently as D. Against: nothing in the plan builds
+  them; the owner should file a task, because hemispherical caps and cone tips are common in exporter output.
+- *Pin heals are D even for spline kinds that SP5 will read* (unfolding a turned-back control polygon, snapping a
+  pcurve onto a knot range). For: `scx-step` never heals (lib.rs). Against: SP5 will meet the same files; if it
+  decides a bounded repair is wanted, these rows become N and the design changes.
+- *A pin refusal that scx answers by raising and recording is D* (the far vertex, 74 §29.2 R3), as 81 §13.
+- *A pin case with a typed wait in scx is N with the wait's test cited* (vertex loops, non-manifold, seamless), so
+  the row names a test that fails the day the wait is built.
+
+**Spot-check (15 re-read after writing: `a_hole_touching_the_outer_loop_is_walked_at_the_vertex`,
+`a_followed_trim_a_period_off_moves_the_seam_use_after_it`, `a_cone_of_nearly_a_right_angle_is_its_plane_and_a_steeper_one_a_cone`,
+`a_vertex_far_off_its_edge_refuses_the_edge`, `a_box_assembled_from_its_parts_is_a_closed_solid_record`,
+`a_loop_whose_ends_are_apart_is_still_refused`, `a_small_cylinder_imported_with_coarse_distance_accuracy_keeps_its_cylinder`,
+`a_round_thinner_than_the_tolerance_reads`, `nested_loops_of_nearly_one_size_are_told_apart_whatever_their_parameterisation`,
+`hostile_topology_is_an_error_never_a_panic`, `hostile_geometry_is_an_error_never_a_panic`, `panic_fuzz_step_import`,
+`a_curve_that_refers_to_itself_is_an_error_never_a_crash`, `a_finite_reals_text_fits_the_stack_buffer`,
+`diagnostics_report_missing_and_multiple_unit_contexts`).** One was wrong and was changed: the far vertex had been
+sorted D from the message text alone, with the 0.05 mm raise test cited; a probe at 0.5 and 5 mm showed it is raised
+at any size, and the new test `a_vertex_far_off_its_edges_is_raised_and_noted_not_refused` is the citation now.
+Looser than the rest: the two ported "never a panic" rows (13 of the pin's 15 topology cases and 10 of its 13
+geometry cases; the B-spline, polyline and `MAX_LOOP` cases wait for SP5 or are p21's), the fuzz row (a seeded sweep
+of 750 files in place of the pin's fuzz family), the nested-loops row (the pin integrates loop areas of rational
+circles; scx tells the loops apart by the proved region sign, so the case tested is circles of 1550 and 1549.95 mm
+with no mark), `a_line_edges_length_does_not_depend_on_its_parameter_scale` (the pin's line ran to 1e13 in the kernel
+record; the file form is a vector magnitude, bounded at 1e9 by the reader), and `a_curve_that_refers_to_itself`
+(the self-basis curve and surface are tested in p21; the pin's two-curve cycle reaches the same depth bound).
