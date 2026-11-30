@@ -72,6 +72,7 @@ use scx_nurbs::Approach;
 use scx_surface::blend::{Blend, Section};
 
 use crate::corner::{self, CornerFace};
+use crate::overflow::{OverflowPlan, RollWhy, plan_overflow};
 use crate::{
     BlendAsk, BlendFace, BlendOptions, CornerError, CornerEvent, CornerKind, CornerRoute, EndKind,
     FaceEnd, GeomError, JoinKind, Overflow, Plan, PlanError, Rib, SetbackWhy, classify, faces,
@@ -151,8 +152,16 @@ pub enum InsertError {
     },
     /// The plan is refused.
     Plan(PlanError),
-    /// A rail leaves its face before its corner: row `BL16`.
+    /// A rail leaves its face before its corner, and the faces' step cannot settle where:
+    /// row `BL16`.
     Overflow(Box<Overflow>),
+    /// An overflow not built across yet ([`plan_overflow`]): row `BL16`.
+    Unrolled {
+        /// The overflow.
+        overflow: Box<Overflow>,
+        /// Why the roll is refused.
+        why: RollWhy,
+    },
     /// A corner no builder here takes: a join onto a cliff (`BL12`), an end that runs out or
     /// meets a smooth edge (`BL10`), or an end the geometry left to the corner step at a
     /// corner [`classify`] did not route to it (`BL9`).
@@ -242,6 +251,7 @@ impl InsertError {
             Self::OtherDocument => ErrorKind::Refused,
             Self::Section { .. }
             | Self::Overflow(_)
+            | Self::Unrolled { .. }
             | Self::Corner { .. }
             | Self::Crowded { .. }
             | Self::ViaSetback { .. }
@@ -269,6 +279,7 @@ impl InsertError {
             Self::Section { .. } => "blend_section",
             Self::Plan(cause) => cause.name(),
             Self::Overflow(_) => "blend_overflow",
+            Self::Unrolled { .. } => "blend_unrolled",
             Self::Corner { .. } => "blend_corner",
             Self::Crowded { .. } => "blend_crowded",
             Self::ViaSetback { .. } => "blend_via_setback",
@@ -293,7 +304,7 @@ impl InsertError {
     pub const fn row(&self) -> Option<&'static str> {
         match self {
             Self::Section { .. } => Some("BL17"),
-            Self::Overflow(_) => Some("BL16"),
+            Self::Overflow(_) | Self::Unrolled { .. } => Some("BL16"),
             Self::Corner { kind, .. } => Some(match kind {
                 CornerKind::Join(JoinKind::Cliff) => "BL12",
                 CornerKind::End(EndKind::RunsOut | EndKind::AtSmooth { .. }) => "BL10",
@@ -325,6 +336,12 @@ impl fmt::Display for InsertError {
             }
             Self::Plan(cause) => write!(f, "{cause}"),
             Self::Overflow(o) => write!(f, "a rail leaves its face early, {o:?} (row BL16)"),
+            Self::Unrolled { overflow, why } => {
+                write!(
+                    f,
+                    "the overflow {overflow:?} is not built: {why} (row BL16)"
+                )
+            }
             Self::Corner { vertex, kind } => write!(
                 f,
                 "the corner at {vertex:?} is {kind:?} (row {})",
@@ -406,7 +423,7 @@ pub fn blend(body: &Brep, asks: &[BlendAsk], cx: &mut Cx<'_>) -> Result<Blended,
 ///
 /// - [`InsertError::OtherDocument`] for a body under another resolution than `cx.doc`'s.
 /// - By name, with its row ([`InsertError::row`]): [`InsertError::Section`],
-///   [`InsertError::Overflow`], [`InsertError::Corner`], [`InsertError::ViaSetback`],
+///   [`InsertError::Overflow`], [`InsertError::Unrolled`], [`InsertError::Corner`], [`InsertError::ViaSetback`],
 ///   [`InsertError::Crowded`], and a [`InsertError::Geom`] of [`GeomError::NeedsFitter`] or
 ///   [`GeomError::RibNeedsGeneral`].
 /// - [`InsertError::Plan`] and [`InsertError::Geom`] for the plan's and the faces' causes;
@@ -439,10 +456,15 @@ pub fn blend_with(
         .map(|c| (c.vertex(), classify(body, &plan, asks, c, opts)))
         .collect();
     refuse_corners(&plan, &routes)?;
+    let res = Resolution::new(tolerance * 2.0).ok_or(InsertError::Full)?;
+    let rolls = plan_overflow(body, &plan, asks, tolerance.mm(), res, &mut budget, cx.stop)?;
     let mut all = Vec::with_capacity(plan.chains().len());
     for chain in 0..plan.chains().len() {
-        let got = faces(body, &plan, chain, tolerance, &mut budget, cx.stop)
-            .map_err(|cause| InsertError::Geom { chain, cause })?;
+        let got = match rolls.roll(chain) {
+            Some(roll) => vec![roll.face().clone()],
+            None => faces(body, &plan, chain, tolerance, &mut budget, cx.stop)
+                .map_err(|cause| InsertError::Geom { chain, cause })?,
+        };
         refuse_ends(&plan, &routes, chain, &got)?;
         all.push(got);
     }
@@ -457,7 +479,6 @@ pub fn blend_with(
         }
     }
     let reach = 4.0 * tol + bound;
-    let res = Resolution::new(tolerance * 2.0).ok_or(InsertError::Full)?;
     let mut extra = Vec::new();
     for (v, route) in &routes {
         let solve = |cause| InsertError::CornerSolve { vertex: *v, cause };
@@ -478,6 +499,7 @@ pub fn blend_with(
     let mut ins = Insert {
         draft: &mut draft,
         plan: &plan,
+        rolls: &rolls,
         reach,
         verts: Vec::new(),
         ribs: Vec::new(),
@@ -493,8 +515,8 @@ pub fn blend_with(
     })
 }
 
-/// Refuses each corner not routed to a builder here ([`classify`]), and each overflow but
-/// one the face geometry settles (an end face read off the corner).
+/// Refuses each corner not routed to a builder here ([`classify`]); the overflows are
+/// [`plan_overflow`]'s.
 fn refuse_corners(plan: &Plan, routes: &[(VertexId, CornerRoute)]) -> Result<(), InsertError> {
     for (c, (vertex, route)) in plan.corners().iter().zip(routes) {
         match route {
@@ -514,14 +536,7 @@ fn refuse_corners(plan: &Plan, routes: &[(VertexId, CornerRoute)]) -> Result<(),
             }
         }
     }
-    match plan
-        .overflows()
-        .iter()
-        .find(|o| !matches!(o, Overflow::Unsettled { .. }))
-    {
-        Some(&o) => Err(InsertError::Overflow(Box::new(o))),
-        None => Ok(()),
-    }
+    Ok(())
 }
 
 /// Refuses a face end left to the corner step where no corner solve takes it (an unsettled
@@ -592,6 +607,7 @@ type RibKey = (VertexId, Option<usize>);
 struct Insert<'a> {
     draft: &'a mut Draft,
     plan: &'a Plan,
+    rolls: &'a OverflowPlan,
     /// How far apart two ends may be and still be one vertex.
     reach: f64,
     verts: Vec<NewVertex>,
@@ -612,7 +628,8 @@ impl Insert<'_> {
         budget: &mut Budget,
         made: &mut Vec<MadeFace>,
     ) -> Result<(), InsertError> {
-        // the old edges' ends, before anything is written
+        // the old edges' ends, before anything is written but the faces rolls consume
+        self.rolls.clear(self.draft)?;
         let mut corners = Vec::new();
         let mut rails: Vec<Rails> = Vec::with_capacity(all.len());
         for (chain, got) in all.iter().enumerate() {
@@ -673,8 +690,13 @@ impl Insert<'_> {
         for &v in &corners {
             let others = self.plan.corner(v).map(|c| c.others().to_vec());
             for x in others.unwrap_or_default() {
-                self.reend(x, v)?;
+                if !self.rolls.removes(x) {
+                    self.reend(x, v, v)?;
+                }
             }
+        }
+        for (x, w, v) in self.rolls.reends() {
+            self.reend(x, w, v)?;
         }
         // each end face takes its rib in the gap its trimmed edges leave
         for (face, id, on_face, over) in cuts {
@@ -688,15 +710,18 @@ impl Insert<'_> {
                 chain,
                 cause: GeomError::NoChain { chain },
             })?;
-            let runs = planned
-                .trace()
-                .map(crate::Trace::runs)
-                .ok_or(InsertError::Geom {
-                    chain,
-                    cause: GeomError::NoTrace { chain },
-                })?;
+            let blends: Vec<&Blend> = match (self.rolls.roll(chain), planned.trace()) {
+                (Some(roll), _) => vec![roll.blend()],
+                (None, Some(trace)) => trace.runs().iter().map(crate::Run::blend).collect(),
+                (None, None) => {
+                    return Err(InsertError::Geom {
+                        chain,
+                        cause: GeomError::NoTrace { chain },
+                    });
+                }
+            };
             let mut chain_ids = Vec::with_capacity(got.len());
-            for ((f, run), (rail, rib)) in got.iter().zip(runs).zip(rail.iter().zip(rib)) {
+            for ((f, blend), (rail, rib)) in got.iter().zip(blends).zip(rail.iter().zip(rib)) {
                 budget.charge(1)?;
                 let face = self.add_face(f, *rail, *rib)?;
                 chain_ids.push(face);
@@ -705,7 +730,7 @@ impl Insert<'_> {
                     edge: f.edge(),
                     chain,
                     ask: planned.ask(),
-                    blend: run.blend().clone(),
+                    blend: blend.clone(),
                 });
                 touched.extend(f.rails().iter().map(crate::FaceRail::face));
                 for end in f.ends() {
@@ -733,6 +758,7 @@ impl Insert<'_> {
         for v in corners {
             self.draft.remove_vertex(v);
         }
+        self.rolls.sweep(self.draft);
         Ok(())
     }
 
@@ -774,7 +800,8 @@ impl Insert<'_> {
                     },
                 );
                 new.bound = bound;
-                self.replace_use(r.face(), f.edge(), new)?;
+                let (old, against) = self.rolls.replaced(r.face(), f.edge());
+                self.replace_use(r.face(), old, new, against)?;
                 *slot = Some((id, [v0, v1]));
             }
             let [Some(a), Some(b)] = pair else {
@@ -976,18 +1003,20 @@ impl Insert<'_> {
         Ok(id)
     }
 
-    /// Puts `new` in place of `face`'s one use of `old`, keeping that use's sense.
+    /// Puts `new` in place of `face`'s one use of `old`, keeping that use's sense (turned
+    /// where `new` runs `against` it).
     fn replace_use(
         &mut self,
         face: FaceId,
         old: EdgeId,
         mut new: EdgeUse,
+        against: bool,
     ) -> Result<(), InsertError> {
         let n = self.draft.edit_face(face, |rec| {
             let mut n = 0;
             for u in rec.loops.iter_mut().flat_map(|l| &mut l.uses) {
                 if u.edge == old {
-                    new.sense = u.sense;
+                    new.sense = if against { u.sense.reversed() } else { u.sense };
                     *u = new.clone();
                     n += 1;
                 }
@@ -1001,9 +1030,11 @@ impl Insert<'_> {
         }
     }
 
-    /// Re-ends edge `x` at old vertex `v` at the new vertex of a rail on one of its faces,
-    /// nearest its curve, and trims its interval (and its uses') there.
-    fn reend(&mut self, x: EdgeId, v: VertexId) -> Result<(), InsertError> {
+    /// Re-ends edge `x` at its vertex `v` at the new vertex made at old vertex `key` of a
+    /// rail on one of its faces, nearest its curve, and trims its interval (and its uses')
+    /// there (a roll re-ends the face across's edges at its far vertices, `key` the rounded
+    /// edge's).
+    fn reend(&mut self, x: EdgeId, v: VertexId, key: VertexId) -> Result<(), InsertError> {
         let trim = InsertError::Trim { edge: x, vertex: v };
         let edge = self.draft.edge(x).ok_or_else(|| trim.clone())?;
         let geom = edge.geometry().clone();
@@ -1020,7 +1051,7 @@ impl Insert<'_> {
             _ => return Err(trim),
         };
         let mut best: Option<(f64, f64, VertexId)> = None;
-        for n in self.verts.iter().filter(|n| n.at == v) {
+        for n in self.verts.iter().filter(|n| n.at == key) {
             if !n.faces.iter().any(|f| on.contains(f)) {
                 continue;
             }

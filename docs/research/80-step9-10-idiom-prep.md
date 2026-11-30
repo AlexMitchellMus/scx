@@ -2635,3 +2635,100 @@ The one extra span is the prism test, which now finishes. Existing traces do the
 3. Held setbacks on edges whose wedge varies, using a certified widest-wedge bound for the fold check.
 4. Mitre and ball corners of chords and chamfers (BL15).
 5. `scx_blend::setbacks` still returns `SetbackError::NoSize` for an edge whose size is not a ball's radius.
+
+## BL16 as built (11-30)
+
+BL16 builds the blend overflow in its own module, `scx-blend/src/overflow.rs`. `blend_with` calls `plan_overflow` once after the corners are routed, and builds what it returns in the same `Draft` as every other round. There is no copy, no second pass, no `overflow_first` and no flag. Where a rail runs off its face, the round is built across. Shapes not built yet are refused by name before the draft is written; nothing is refused merely for overflowing.
+
+**API.**
+- `plan_overflow(body: &Brep, plan: &Plan, asks: &[BlendAsk], tol: f64, res: Resolution, budget, stop) -> Result<OverflowPlan, InsertError>`.
+  - It is a `&Brep` read and charges 1 per `Overflow::Off`.
+  - An overflow it cannot build is `InsertError::Unrolled { overflow: Box<Overflow>, why: RollWhy }`, with kind `Unsupported`, name `blend_unrolled` and row `BL16`.
+- `OverflowPlan::{rolls, roll(chain)}`. Each `Roll` exposes `chain`, `edge`, `off` (the face consumed), `onto` (the face across), `blend` (the definition kept) and `face` (the `BlendFace` built).
+- `RollWhy` is `#[non_exhaustive]`. Its variants are `Partway`, `Chain`, `NotPlane`, `NotLine`, `NotStrip`, `Crowded`, `NoCrossing`, `Blocked`, `Interacts`, `NotExact` and `Section`. `Section` covers BL17's chords, chamfers and chord widths, which do not roll yet.
+- The edits to `insert.rs` are small:
+  - `refuse_corners` stops refusing overflows.
+  - A rolled chain's faces come from its `Roll`.
+  - `Insert` clears the consumed strip first and sweeps its edges last.
+  - `replace_use` takes the sense of the face across.
+  - `reend` keys on the vertex it re-ends.
+  - `InsertError::Overflow` stays for `Unsettled` ends, which `refuse_ends` still refuses.
+
+**Construction.** The round keeps its definition: the same supports, size and circular section, continued past their edges. The face F_off that the rail leaves is consumed, and the face across F3 is trimmed (convex edge) or run on (concave edge) to where the round's cylinder crosses it.
+- The cylinder's axis is the ball's centre line: the lift `αn0 + βn1`, with `α = r(σ0 − gσ1)/(1−g²)`, `β = r(σ1 − gσ0)/(1−g²)` and `g = n0·n1`.
+- The crossing with plane 3 is the closed form `B ± w √(r² − h²)`, where `h = (A − q3)·n3`, `B = A − h n3` and `w = du × n3`. The root kept lies on the ball's arc between its feet, which means both arc coefficients are ≥ 0.
+- The rail ends are line ∩ end plane. The ribs are `analytic::intersect` of the cylinder with each end plane, as in `geom.rs`'s round cut.
+- `blend.exact()` must give a cylinder whose axis and radius match the construction, so `MadeFace::blend` is the definition the face is.
+- Built scope:
+  - an `Overflow::Off` chain of one line edge between planes;
+  - F_off is a four-edge strip `[E, s0, E2, s1]` with E2 along E;
+  - E's ends meet plane end faces at three-edge vertices.
+
+**Decisions** (proposed coordinator rulings):
+1. **One overflow behaviour: keep the section and trim the face across (the pin's cliff overflow, with its flag retired).**
+   - For:
+     - The round stays analytic and its definition stays the face's.
+     - Convex and concave are one topology.
+     - The crossing is a closed form with no marching.
+     - Vida, Martin and Várady's blending survey and Hoschek and Lasser's blending chapter treat the constant-section round continued across a neighbour as the base case. Parasolid's documentation describes overflow options that keep the cross-section as distinct from the roll along a cliff edge.
+   - Against: where the user wants the ball rolled along E2 (a smooth cliff-edge roll), the result has a sharp edge at the crossing instead. That needs a new definition (a pipe about E2) and is Open.
+2. **`plan_overflow(&Brep, &Plan, …)`, not 80 §6's `(&Trace, &Brep)`.**
+   - For: an `Off` chain has no trace (the rail starts outside), so a trace argument cannot carry it. The plan already holds both the `Leave` records and the `Off` overflows.
+   - Against: the signature differs from the plan text, and a caller could pass a plan from another body. The plan is built from the same `&Brep` inside `blend_with`, and every face id is re-read from the body and refused if absent.
+   - Adversarial check: could a `Leaves` overflow need the trace runs themselves? Yes, for `Partway`. Its runs are reachable through `plan.chains()` without changing the signature.
+3. **Refuse by named shape before writing, not by trying and rolling back.**
+   - For: the draft is never half-written. Each refusal says which face or edge blocks it.
+   - Against: the checks are conservative:
+     - a convex-quad clearance test (Cyrus-Beck clipping of every other line edge against the changed quads on F1, F3 and each end face);
+     - lies-on checks for each new end;
+     - `Interacts` when another chain touches the strip.
+
+     Some bodies a general trimmer would build are refused.
+   - Adversarial check: a refusal is never a wrong body. The 12 mm round on the 10 mm block, which overflows both faces, is refused as `Blocked`, not built wrongly.
+4. **A 12 mm round on a 10 mm cube is now `Unrolled { why: Blocked }`, not `Overflow`.**
+   - For: the round is planned and only the both-sides case is refused.
+   - Against: the error name changes, from `blend_overflow` to `blend_unrolled`. The row (BL16) and the kind (Unsupported) are unchanged.
+
+**Tests** (`tests/overflow.rs`, 4; every built body passes `scx_check::check` as a `Solid` and its contract, and volumes and areas match closed forms to 1e-9):
+- `a_round_wider_than_the_front_face_rolls_onto_the_bottom`: a 10×10×3 block with its top front edge rounded at r 4.
+  - Volume `300 − 10A`, where `A = 12 − (4π − √15/2 − 8 asin(1/4))`.
+  - Area `60 + 30 + 10(6 + √15) + 2(30 − A) + 40 acos(1/4)`.
+  - 6 faces and one cylinder face, whose definition is the cylinder of radius 4 about `(y, z) = (4, −1)`.
+  - The crossing vertices are at `y = 4 − √15` on the bottom.
+- `a_concave_round_taller_than_its_wall_runs_the_top_on`: a step whose 2 mm wall is under an r 4 round.
+  - Volume `340 + 4(8 − 8π/3 + 2√3)`.
+  - 8 faces.
+  - The top runs on to `x = 4 − √12`.
+- `a_round_too_wide_for_both_its_faces_is_refused_by_name`: `Unrolled { Off, Blocked }`, `blend_unrolled`, row BL16.
+- `a_rail_leaving_partway_is_refused_as_partway`: `Unrolled { Leaves, Partway }`.
+
+**Deliberately changed test** (`tests/insert.rs`): `a_round_too_wide_for_its_faces_overflows_row_bl16` proved that the 12 mm round was refused as `Overflow`. It is now `a_round_too_wide_for_both_its_faces_is_unrolled_row_bl16`, which asserts `Unrolled`, `blend_unrolled`, row BL16 and kind Unsupported. Nothing is weakened: the refusal now names its reason.
+
+**Added work.** I timed this with a throwaway timer that is not committed. Each case ran 5 × 300 times in the test profile on server-class hardware at load 15-29, and the table gives the best of the 5. Each run times `blend` against `plan` + `faces` (chain 0) in the same process, on the branch base (BL9) and on BL16:
+
+| case | base: plan + faces | base: blend | BL16: plan + faces | BL16: blend |
+|---|---|---|---|---|
+| 10 mm block, r 2 (no overflow) | 7.25 ms | 7.45 ms | 7.09 ms | 7.13 ms |
+| 10×10×3 block, r 2.9 (no overflow) | 7.24 ms | 9.31 ms* | 6.87 ms | 6.90 ms |
+| 10×10×3 block, r 4 (overflow) | 30 µs | refused, 30 µs | 29 µs | built, 67 µs |
+
+\* This run hit a load spike (load 29). Its own control is 7.24 ms.
+
+- **For existing callers:** none measurable. With no overflow, the added work is a scan of `plan.overflows()` (empty), plus the `removes`/`replaced` lookups and `clear`/`sweep` over an empty roll list. The gap between `blend` and its control stays within 0.05-0.2 ms on both sides.
+- **The overflow itself:** the roll costs about 38 µs over the plan: the closed forms, the clearance checks, two end-plane cuts and the draft edits. A rolled `Off` chain has no trace, so its whole blend takes 67 µs, against about 7 ms for an ordinary round.
+
+**Sources.**
+- Vida, Martin and Várady, "A survey of blending methods that use parametric surfaces" (Computer-Aided Design 26(5), 1994).
+- Hoschek and Lasser, *Fundamentals of Computer Aided Geometric Design*, the blending chapter.
+- Parasolid's public documentation on blend overflow.
+- The pin's `overflow` and `cliff_overflow` modules, as reference and as the record of lessons.
+
+No pin numbers are used as expectations.
+
+**Open.**
+1. `Overflow::Leaves`, where a rail leaves partway (`RollWhy::Partway`). The face across must be cut at the leave point, and the round split into a kept piece and a rolled piece.
+2. `Unsettled` ends still refused by `refuse_ends` (`InsertError::Overflow`).
+3. Both rails off (`Blocked`), chains of several edges (`Chain`), curved strips and curved supports. The NURBS cases follow BL7n.
+6. Overflow of BL17's chords, chamfers and chord widths (`RollWhy::Section`). The crossing is a plane, not a cylinder, so the construction carries over.
+4. The cliff-edge roll along E2 (a pipe about the far edge), as a user option. It needs a new definition and a row.
+5. Overflow at a corner (an `Off` chain meeting another round) is refused as `Interacts`. BL12 and BL15 take it.
