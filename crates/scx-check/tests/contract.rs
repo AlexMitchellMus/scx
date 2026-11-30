@@ -45,8 +45,8 @@ fn mm(v: f64) -> Length {
 fn check_with(b: &Brep, settings: &Settings, stop: &Stop) -> Result<Proved, ContractError> {
     let doc = Document::with_resolution(b.resolution());
     let mut scratch = Scratch::default();
-    let cx = Cx::new(&doc, settings, &mut scratch, stop, &NoTrace);
-    contract(b, &cx, Contacts::Refused)
+    let mut cx = Cx::new(&doc, settings, &mut scratch, stop, &NoTrace);
+    contract(b, &mut cx, Contacts::Refused)
 }
 
 fn check(b: &Brep) -> Result<Proved, ContractError> {
@@ -515,7 +515,12 @@ fn outward_agrees_with_scx_mass_on_every_case() {
     let cases = outward_cases();
     let mut refused = 0;
     for (what, b) in &cases {
-        let want = outward(b, &mut Budget::unlimited(), &Stop::new());
+        let want = outward(
+            b,
+            &mut Scratch::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        );
         match (check(b), want) {
             (Ok(_), Ok(())) => {}
             (
@@ -529,6 +534,52 @@ fn outward_agrees_with_scx_mass_on_every_case() {
         }
     }
     assert!(3 * refused >= cases.len(), "{refused} of {}", cases.len());
+}
+
+/// RB4: shell signs kept in the scratch change speed only. On one scratch kept over every
+/// outward case, run twice each, the contract's verdict is the cold one, and
+/// `scx_mass::outward` charges the cold work to the unit and runs out of a smaller budget
+/// as the cold call does.
+#[test]
+fn kept_signs_give_the_cold_verdict_and_work() {
+    let (settings, stop) = (Settings::new(), Stop::new());
+    let mut kept = Scratch::new();
+    let warm = |b: &Brep, kept: &mut Scratch| {
+        let doc = Document::with_resolution(b.resolution());
+        let mut cx = Cx::new(&doc, &settings, kept, &stop, &NoTrace);
+        format!("{:?}", contract(b, &mut cx, Contacts::Refused).map(|_| ()))
+    };
+    let mut hits = 0;
+    for (what, b) in &outward_cases() {
+        let cold = format!("{:?}", check(b).map(|_| ()));
+        let mut cold_budget = Budget::unlimited();
+        let cold_out = outward(b, &mut Scratch::new(), &mut cold_budget, &stop);
+        for round in 0..2 {
+            let n0 = kept.len();
+            assert_eq!(warm(b, &mut kept), cold, "{what}, round {round}");
+            let mut budget = Budget::unlimited();
+            assert_eq!(
+                outward(b, &mut kept, &mut budget, &stop),
+                cold_out,
+                "{what}"
+            );
+            assert_eq!(budget.used(), cold_budget.used(), "{what}, round {round}");
+            if round == 1 {
+                assert_eq!(kept.len(), n0, "{what}: the second round hits");
+                hits += 1;
+            }
+            if cold_budget.used() > 1 {
+                let limit = cold_budget.used() - 1;
+                let mut short = Budget::new(limit);
+                let got = outward(b, &mut kept, &mut short, &stop);
+                assert!(
+                    matches!(got, Err(MassError::Exhausted { .. })),
+                    "{what}: {got:?}"
+                );
+            }
+        }
+    }
+    assert!(hits > 30, "{hits}");
 }
 
 /// The shell's faces with their weights: +1 for a back side, -1 for a front side, both
@@ -562,8 +613,22 @@ fn mirror_shells_have_opposite_signs() {
             if m < a {
                 continue;
             }
-            let sa = volume_sign(&b, a, &mut Budget::unlimited(), &Stop::new()).unwrap();
-            let sm = volume_sign(&b, m, &mut Budget::unlimited(), &Stop::new()).unwrap();
+            let sa = volume_sign(
+                &b,
+                a,
+                &mut Scratch::new(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+            let sm = volume_sign(
+                &b,
+                m,
+                &mut Scratch::new(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
             assert_ne!(sa, Sign::Zero, "{what}: shell {a}");
             let flipped = if sa == Sign::Positive {
                 Sign::Negative
@@ -585,12 +650,12 @@ fn the_contract_spends_half_the_work() {
         .unwrap()
         .body;
     let mut full = Budget::unlimited();
-    outward(&b, &mut full, &Stop::new()).unwrap();
+    outward(&b, &mut Scratch::new(), &mut full, &Stop::new()).unwrap();
     let half = full.used().div_ceil(2);
     let got = check_with(&b, &Settings::new().with_budget(half), &Stop::new());
     assert!(got.is_ok(), "{got:?}");
     let mut budget = Budget::new(half);
-    let old = outward(&b, &mut budget, &Stop::new());
+    let old = outward(&b, &mut Scratch::new(), &mut budget, &Stop::new());
     assert!(matches!(old, Err(MassError::Exhausted { .. })), "{old:?}");
 }
 
@@ -611,8 +676,8 @@ fn check_radial(b: &Brep) -> Result<Proved, ContractError> {
     let settings = Settings::new();
     let stop = Stop::new();
     let mut scratch = Scratch::default();
-    let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    contract(b, &cx, Contacts::Radial)
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    contract(b, &mut cx, Contacts::Radial)
 }
 
 /// CK3 (72 §14.37): a body of blocks touching along edges (four fins, solid and void by

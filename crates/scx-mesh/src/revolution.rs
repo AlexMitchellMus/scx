@@ -136,6 +136,57 @@ pub(crate) fn revolution_on(
     cx: &Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Recognised<Revolved, NotRevolution>, MeshError> {
+    revolution_with(
+        mesh,
+        fit,
+        cx,
+        budget,
+        &mut |turned: Turned, budget: &mut Budget| {
+            let proof = prove_fit(mesh, &turned.made.body, fit, cx.doc, budget, cx.stop)?;
+            if let Proof::Exceeds { at_least } = proof {
+                return Ok(Err(NotRevolution::Exceeds { at_least }));
+            }
+            Ok(Ok(Revolved {
+                made: turned.made,
+                frame: turned.frame,
+                proof,
+            }))
+        },
+    )
+}
+
+/// The revolve of the first axis whose rings fit a profile MK4 turns, with no proof: for
+/// the pieces of a mixed body, whose joined whole is proven against the mesh instead
+/// (research 78 ME-mix).
+pub(crate) fn revolution_unproven(
+    mesh: &TriMesh,
+    fit: Fit,
+    cx: &Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Recognised<Turned, NotRevolution>, MeshError> {
+    revolution_with(mesh, fit, cx, budget, &mut |turned, _| Ok(Ok(turned)))
+}
+
+/// A solid of revolution recognised about one axis, before any proof.
+#[derive(Debug, Clone)]
+pub(crate) struct Turned {
+    pub(crate) made: Made<RevolveFaces>,
+    pub(crate) frame: Frame,
+}
+
+/// What a revolve found is handed to: accepted as a `T`, or declined with a reason.
+type Accept<'a, T> =
+    dyn FnMut(Turned, &mut Budget) -> Result<Result<T, NotRevolution>, MeshError> + 'a;
+
+/// The ball, then the principal axes, each revolve found handed to `accept`; the first it
+/// accepts is returned, else the cause for the first tried.
+fn revolution_with<T>(
+    mesh: &TriMesh,
+    fit: Fit,
+    cx: &Cx<'_>,
+    budget: &mut Budget,
+    accept: &mut Accept<'_, T>,
+) -> Result<Recognised<T, NotRevolution>, MeshError> {
     poll(cx.stop)?;
     let Some((centre, axes, isotropic)) = principal_axes(mesh, budget)? else {
         return Ok(Recognised::NotRecognised {
@@ -144,7 +195,7 @@ pub(crate) fn revolution_on(
     };
     let mut first = None;
     if isotropic {
-        match ball(mesh, fit, cx, budget)? {
+        match ball(mesh, fit, cx, budget, accept)? {
             Recognised::Found(r) => return Ok(Recognised::Found(r)),
             Recognised::NotRecognised { why } => {
                 first.get_or_insert(why);
@@ -152,7 +203,7 @@ pub(crate) fn revolution_on(
         }
     }
     for axis in axes {
-        match about(mesh, centre, axis, fit, cx, budget)? {
+        match about(mesh, centre, axis, fit, cx, budget, accept)? {
             Recognised::Found(r) => return Ok(Recognised::Found(r)),
             Recognised::NotRecognised { why } => {
                 first.get_or_insert(why);
@@ -257,14 +308,15 @@ struct Ring {
 }
 
 /// The mesh as a revolution about the axis through `centre` along `axis`.
-fn about(
+fn about<T>(
     mesh: &TriMesh,
     centre: Point3,
     axis: Vec3,
     fit: Fit,
     cx: &Cx<'_>,
     budget: &mut Budget,
-) -> Result<Recognised<Revolved, NotRevolution>, MeshError> {
+    accept: &mut Accept<'_, T>,
+) -> Result<Recognised<T, NotRevolution>, MeshError> {
     let not = |why| Ok(Recognised::NotRecognised { why });
     poll(cx.stop)?;
     let zone = cx.doc.resolution().zone().mm();
@@ -330,7 +382,7 @@ fn about(
         zone.max(0.05 * deviation)
     };
     let segments = fit_loop(&points, deviation, eps, budget)?;
-    build(mesh, segments, &frame, fit, cx, budget)
+    build(segments, &frame, cx, budget, accept)
 }
 
 /// The profile frame at `origin` with its y axis `axis`: the profile's x is a radial
@@ -340,15 +392,14 @@ fn frame_of(origin: Point3, axis: Vec3) -> Option<Frame> {
     Frame::from_axes(origin, *flat.x(), -*flat.y()).ok()
 }
 
-/// The revolve of `segments` in `frame` and its proof against the mesh.
-fn build(
-    mesh: &TriMesh,
+/// The revolve of `segments` in `frame`, handed to `accept`.
+fn build<T>(
     segments: Vec<Segment>,
     frame: &Frame,
-    fit: Fit,
     cx: &Cx<'_>,
     budget: &mut Budget,
-) -> Result<Recognised<Revolved, NotRevolution>, MeshError> {
+    accept: &mut Accept<'_, T>,
+) -> Result<Recognised<T, NotRevolution>, MeshError> {
     let not = |why| Ok(Recognised::NotRecognised { why });
     poll(cx.stop)?;
     let region = match Region::new(segments, Vec::new(), cx.doc.resolution()) {
@@ -361,15 +412,18 @@ fn build(
         Err(MakeError::Unsupported(u)) => return not(NotRevolution::Unsupported(u)),
         Err(e) => return Err(MeshError::Make(Box::new(e))),
     };
-    let proof = prove_fit(mesh, &made.body, fit, cx.doc, budget, cx.stop)?;
-    if let Proof::Exceeds { at_least } = proof {
-        return not(NotRevolution::Exceeds { at_least });
-    }
-    Ok(Recognised::Found(Revolved {
-        made,
-        frame: *frame,
-        proof,
-    }))
+    Ok(
+        match accept(
+            Turned {
+                made,
+                frame: *frame,
+            },
+            budget,
+        )? {
+            Ok(found) => Recognised::Found(found),
+            Err(why) => Recognised::NotRecognised { why },
+        },
+    )
 }
 
 /// The solution of the symmetric `n x n` normal equations `ata x = atb` (row major), or
@@ -395,12 +449,13 @@ fn accumulate(ata: &mut [f64], atb: &mut [f64], row: &[f64], b: f64) {
 /// The mesh as a ball: the sphere through its vertices by least squares (Kåsa's, in 3D),
 /// when every vertex lies within a twentieth of the fit of it, the profile one arc from pole
 /// to pole. A ball is a revolution about every axis, so the moments pick none.
-fn ball(
+fn ball<T>(
     mesh: &TriMesh,
     fit: Fit,
     cx: &Cx<'_>,
     budget: &mut Budget,
-) -> Result<Recognised<Revolved, NotRevolution>, MeshError> {
+    accept: &mut Accept<'_, T>,
+) -> Result<Recognised<T, NotRevolution>, MeshError> {
     let not = |why| Ok(Recognised::NotRecognised { why });
     let positions = mesh.positions();
     charge(budget, positions.len())?;
@@ -453,7 +508,7 @@ fn ball(
         ),
         Segment::line(Point2::new(0.0, radius), Point2::new(0.0, -radius)),
     ];
-    build(mesh, segments, &frame, fit, cx, budget)
+    build(segments, &frame, cx, budget, accept)
 }
 
 /// The axis made exact from the mesh's own rings, when it has one: the moments' axis is
