@@ -9,6 +9,8 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+# The tangency of the faces across an edge: a move that would break it touches a blend (LO4).
+scx-bodyq = { path = "../scx-bodyq" }
 # The Draft every operation writes, and the bodies it reads.
 scx-brep = { path = "../scx-brep" }
 scx-curve = { path = "../scx-curve" }
