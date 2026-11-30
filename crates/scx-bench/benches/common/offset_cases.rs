@@ -19,9 +19,7 @@ use scx_brep::Brep;
 use scx_offset::{Join, OffsetError, OffsetFacesError, offset_faces};
 use solidcore_ops as ops;
 
-use super::blend_cases::{
-    Pc, arc, blk, cyl, ellipse, ln, perr, poly, prism, rounded, xz_prism,
-};
+use super::blend_cases::{Pc, arc, blk, cyl, ellipse, ln, perr, poly, prism, rounded, xz_prism};
 use super::shell_cases::{
     Base, ball_tipped_cone, deep_name, pin_base, pin_fixes, pin_measure, rev, scx_base, solid,
     spheroid,
@@ -140,7 +138,12 @@ fn rounded_rect(hx: f64, hy: f64, r: f64) -> Vec<Pc> {
 fn slant_cylinder(deg: f64) -> Base {
     let t = deg.to_radians().tan();
     let cut = xz_prism(
-        &[[-4.0, -11.0], [4.0, -11.0], [4.0, 4.0 * t], [-4.0, -4.0 * t]],
+        &[
+            [-4.0, -11.0],
+            [4.0, -11.0],
+            [4.0, 4.0 * t],
+            [-4.0, -4.0 * t],
+        ],
         -4.0,
         8.0,
     );
@@ -359,10 +362,8 @@ fn offset_lookup(id: &str) -> Lookup {
         "nurbs-ball-grown" => Lookup::No(NURBS_BALL),
         "oblate-spheroid-grown" => round(spheroid(6.0, 3.0), 1.0),
         "plate-with-a-square-hole-grown" => round(
-            solid(blk([0.0; 3], [10.0, 10.0, 2.0])).with_cut(
-                Op::Difference,
-                blk([3.0, 3.0, -1.0], [4.0, 4.0, 4.0]),
-            ),
+            solid(blk([0.0; 3], [10.0, 10.0, 2.0]))
+                .with_cut(Op::Difference, blk([3.0, 3.0, -1.0], [4.0, 4.0, 4.0])),
             1.0,
         ),
         "plus-shaped-plate-grown" => round(prism_base(plus_outline(), 2.0), 1.0),
@@ -391,10 +392,8 @@ fn offset_lookup(id: &str) -> Lookup {
         "slant-cut-cylinder-grown-by-two" => round(slant_cylinder(45.0), 2.0),
         "slant-cut-cylinder-grown-past-its-ellipse-curvature" => round(slant_cylinder(45.0), 2.5),
         "square-pocketed-block-grown" => round(
-            solid(blk([0.0; 3], [20.0, 20.0, 6.0])).with_cut(
-                Op::Difference,
-                blk([6.0, 6.0, 3.0], [8.0, 8.0, 4.0]),
-            ),
+            solid(blk([0.0; 3], [20.0, 20.0, 6.0]))
+                .with_cut(Op::Difference, blk([6.0, 6.0, 3.0], [8.0, 8.0, 4.0])),
             1.0,
         ),
         "star-prism-grown" => round(prism_base(star_outline(), 2.0), 0.5),
@@ -468,4 +467,3 @@ pub fn scx_run(c: &Offset) -> Result<Brep, String> {
 pub fn pin_run(c: &Offset) -> Result<(f64, f64), String> {
     catch_unwind(AssertUnwindSafe(|| pin_offset(c))).unwrap_or_else(|_| Err("panic".to_string()))
 }
-
