@@ -4068,3 +4068,88 @@ Difftest was not run, because scx-blend is not compared.
 4. A pinched ledge that is one face, with the vertex twice in its loop: the face splits in two. `plane_cliff` refuses it, because one rim edge per pinched face fails.
 5. Net rounds (Smooth, Conic, laws, chords) at a cliff: `round_cut` covers plane cuts of nets, but routing is limited to ball rounds for now.
 6. Overflow at a corner (BL16 Open 5), still `Interacts`.
+
+## BL14a as built (11-30)
+
+Corner step 6a, a sub-step: the Setback's hole on planes and the scale search with an honest claim (F15). It answers BL9 Open 3. The hole BL21 counted as 9 edges is 3 sections plus 3 springs, each spring split at its base point. The fill (qp, saddle, certify) is not built. This step gives the boundary it will fill and the search it will drive.
+
+**What landed** (all in `scx-blend`, a new module `setback.rs`; `lib.rs` gains the module, the re-exports and a crate-doc paragraph; `corner.rs` and `insert.rs` are untouched because BL13 is in them):
+
+- `setback_hole(body, plan, asks, corner, opts) -> Result<SetbackHole, HoleError>`, a `&Brep` read. For a corner where every edge is a round with a circular section and a radius size, it takes BL9's `setbacks` and gives, in loop order around the vertex:
+  - `SectionArc` per round: the short arc (under π) at the setback, about the centre where the lines through the two rail ends normal to their faces meet in the plane normal to the edge. Each face normal is `a × (end − foot)`, so convex and concave rounds take the same path. It is a `Curve::Circle` with its range and ends.
+  - `Spring` per face between two rounds: the quadratic Bézier on the rail ends `P`, `Q` and the rails' crossing `X`, written exactly as a `scx_curve::Parabola`. With `D = X − P` and `A = P − 2X + Q`, the vertex is at `u0 = −D·A/|A|²`, `g = |D + u0 A|`, the focal factor is `F = g²/|A|`, and `t = (u − u0)|A|/g`. The spring also carries its crossing, its base point `(P + 2X + Q)/4` and its parameter there.
+  - The loop closes: spring k runs from section k's second end to section k+1's first end, on the face they share.
+- `HoleError` (non-exhaustive, `kind()`, `row()`): `Setback(SetbackError)`, `SharpEdge`, `NotCircle` (both name BL14e), `NoLoop`, `NoCentre`, and `Pinched { face }`, which means a spring has no room because a setback is at or short of the rails' crossing.
+- The scale search:
+  - `ScaleGrid` with `new(lo, hi, per)`, `THOUSANDTHS` = [1, 2] by 0.001 (the pin's grid), `scale(i)` and `ends()`.
+  - `search_scale(grid, Monotone, holds)` is generic over the predicate and its error. It tests the grid start, then the end, then bisects, so at most 12 tests on thousandths. It returns `ScaleSearch { found: At { index, scale, claim } | Nowhere { claim }, attempts }`.
+  - `ScaleClaim` is either `Proved(GridStart | Monotone(argument))` or `Unproven(NotMonotone)`.
+  - `Monotone::unproven()` is public. `Monotone::proved(argument)` is crate-private, so no caller outside the crate can claim a proof. An unproven predicate still finds a scale where `holds` is true and the one below is false, but the claim says it may not be the least (F15).
+- `scaled_options(.., k)` gives `BlendOptions` with every round's setback at `k` times its chosen one, asked per vertex and put ahead of the caller's asks, because `asked` takes the first match.
+- `open_scale(.., grid)` is the in-crate predicate with a proof: the least scale at which no spring is pinched. The argument is that at scale k a spring's room along a rail is `k d` minus the crossing's distance, which k does not move, so the room grows with k. The search reports `Proved(Monotone(..))`.
+
+**Decisions** (proposed rulings):
+
+1. *The spring on a plane is the parabola PXQ*, not a circle or a general conic.
+   - For: the parabola is G1 to both rails for any angle and any pair of setbacks, lies in the triangle PXQ (so it stays on the face near the corner), and is exact as a `Parabola`. A circular arc is G1 to both rails only when the two setbacks reach the crossing at equal distances. A conic with a free shape factor needs a rule to pick that factor, which belongs with the fill (BL14c).
+   - Against: the parabola's curvature at the ends is not zero, so it is not G2 to straight rails. A G2 fill will need a quartic or another conic there.
+   - Adversarial check: is the base point well defined? Várady–Rockwood split each spring at a base point on it; here it is the Bézier middle `u = 1/2`, the point `(P + 2X + Q)/4`; the tests check it against the evaluated curve at `base_at`. Tangency at both ends is checked by central differences, which are exact for a quadratic.
+2. *The proof token is crate-private.*
+   - For: a claim of "least" can be made only by code in this crate, whose argument is written down (`OPEN_MONOTONE`) and reviewed with it. Outside callers get the search and an honest `Unproven`.
+   - Against: a downstream crate with its own proved predicate has to add it here.
+   - Adversarial check: can a caller forge it? `Monotone`'s field is private and `proved` is `pub(crate)`, so it cannot.
+3. *The search is generic, with the pin's grid and bracketing order* (start, end, bisect).
+   - For: BL14b's G1-fill predicate drops in unchanged, and the cost is bounded (12 tests).
+   - Against: for a predicate that is not monotone, bisection finds a scale where it switches from false to true, not the least one. That is why the claim says so.
+   - Adversarial check: the non-monotone test (true on [1.1, 1.2) and from 1.7) gets a scale that holds, whose neighbour below fails, with `Unproven(NotMonotone)`.
+4. *`open_scale` is the proved predicate shipped now.*
+   - For: it is the first condition any fill needs (no spring without room), and its monotonicity has a two-line argument.
+   - Against: it is not the pin's predicate (a certified G1 fill), so the scale it finds is necessary, not sufficient.
+   - Adversarial check: k does not move the rails or their crossing on a plane. So the room on each rail is linear in k with slope d > 0, and a crossing passed at k stays passed at every larger k. A face beyond which a larger k runs off is not caught, because the `most` cap is Open.
+5. *Only corners whose edges are all circular rounds.*
+   - For: sections are exact circles there, and the plane springs are exact.
+   - Against: sharp edges, chamfers and law rounds at a setback corner are refused (BL14e).
+   - Adversarial check: the refusals are tested by name.
+
+**Sources:**
+
+- T. Várady and A. Rockwood, "Geometric construction for setback vertex blending", CAD 29(6), 1997: the hole of sections and springs, and the base point.
+- J. Hoschek and D. Lasser, *Fundamentals of CAGD*: the quadratic Bézier as a parabola, and its vertex and focal form.
+- J. Hoschek 1992 and R. Dietz, J. Hoschek and B. Jüttler 1993, on quadric parameter planes, for the curved-face springs (not built).
+- The pin's `blend_setback/spring.rs` and `scale.rs` and its finding `blend_setback--scale-search-degree-order`, as reference: the grid, the bracketing order and the "checked, not proved" lesson. No pin numbers are used as expectations.
+
+**Tests** (`crates/scx-blend/tests/setback.rs`, 6 new; the block corner at (10, 10, 10) with rounds of 1, 2, 3 along x, y, z; every number derived by hand):
+
+- Sections at setbacks 3.25, 3.5 and 4.5, centred at (6.75, 9, 9), (8, 6.5, 8) and (7, 7, 5.5), each a quarter arc whose middle faces the corner.
+- Springs with crossings (8, 9, 10), (7, 10, 9) and (10, 7, 8), and base points from `(P + 2X + Q)/4`. Each is evaluated at its ends and its base, its end tangents lie along the rails, and it lies in its plane.
+- The loop closes, and the result is the same bytes on a rerun.
+- An asked x setback of 3 (its least) is `Pinched`. `open_scale` then gives index 1001, `Proved(Monotone)`, within 12 tests, and the hole at that scale has every setback 1.001 times its own. At the defaults the result is `GridStart` after 1 test.
+- `search_scale` with unproven, non-monotone, nowhere and error predicates, plus grid validation.
+- A turn corner gives `SharpEdge`, and a chamfer gives `NotCircle`.
+
+**Work:**
+
+- No existing path changed, so no added work there.
+- New code, from a throwaway timer on the block corner (optimised test profile, 2000 runs each):
+
+  | Call | Time |
+  |---|---|
+  | `setbacks` | 4.3 µs |
+  | `setback_hole` | 4.5 µs (0.2 µs over the setbacks it reads) |
+  | `open_scale`, opening at the grid start | 8.1 µs |
+  | `open_scale`, opening at 1.001 (12 tests) | 91 µs |
+
+**Checks:**
+
+- fmt clean.
+- `cargo clippy -p scx-blend --all-targets -- -D warnings` clean.
+- `cargo nextest run -p scx-blend -E 'binary(setback)|binary(corner)'`: 19 passed.
+- `xtask lint` stops at "layers.txt lists scx-features twice". That fault is already on the seed and is not from this change.
+
+**Open:**
+
+- Springs on curved faces: the parameter-plane conics on cylinders, cones and spheres, as in the pin's `spring.rs` (BL14b/c).
+- The fill and its certificate: qp, saddle and certify (BL14b/c/d), and its G1 predicate for the search, which stays `Unproven` until proved.
+- A G2 spring.
+- The `most` cap on scaled setbacks, and a check that a spring's triangle stays inside its face.
+- Sharp edges, chamfers and law rounds at a setback corner (BL14e).
