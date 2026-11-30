@@ -4179,6 +4179,7 @@ and the topology row no longer list the topology solver, vertex corners or proje
 | IN9 | planar | `ordered_nearby_points` as `scx_planar::point_identity`: ordered 2-D points that moved a little are the same set (each new point uniquely nearest its old one within `within * (1 + max |p|)`), sorted-axis candidate search, work from `Budget`, typed errors; truth: permutations are not identity, ambiguous matches refused, translation-invariant | S | — | Sonnet |
 | IN10 | bodyq | Curve projected along a direction onto one face of a body, cut by the face's trims (`scx_surface::project_curve`, `intersect_curve`, the boundary tree). DEFERRED: no app caller | M | a caller | Sonnet |
 | IN11 | planar | `scx_planar::cell_grid`: lattice cell planner (shapes, dot grids, `Whole`/`Free`/`Snap`), on `Region` and `boolean` (IN6) | M | — | Opus |
+| IN12 | planar | `cell_grid` Free and Snap speed: 1.4-2x the pin on the 30k-cell case (one general Boolean per boundary cell, about 50 µs); a convex-cell clip for line-only fields, the Boolean only where a boundary is curved; Snap refit of arcs | IN11 | — | Sonnet |
 
 Open: the pin's `cell_grid` tests (2,873 lines) are sorted N by 04 TP-small-b "because scx-planar has no task
 row"; IN11 gives them one. IN3 and IN1 are separate rows.
