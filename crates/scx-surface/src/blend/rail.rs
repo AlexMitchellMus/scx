@@ -182,6 +182,29 @@ impl RailSpan {
     }
 }
 
+/// One rail's motion over part of a span ([`Blend::rail_sweep`]): boxes holding the exact
+/// foot's parameters and their derivatives along the spine parameter, at every `t` of it.
+/// An interval Newton step on a function of the foot reads both (row `BL7a`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RailSweep {
+    uv: [Ivl; 2],
+    slope: [Ivl; 2],
+}
+
+impl RailSweep {
+    /// The foot's parameters `u, v`, enclosed.
+    #[must_use]
+    pub const fn uv(&self) -> [Ivl; 2] {
+        self.uv
+    }
+
+    /// Their derivatives `du/dt, dv/dt`, enclosed.
+    #[must_use]
+    pub const fn slope(&self) -> [Ivl; 2] {
+        self.slope
+    }
+}
+
 /// Why a rail knot or span is not certified.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
@@ -447,6 +470,52 @@ impl Blend {
             Extent2d::from_bounds(u1.lo, v1.lo, u1.hi, v1.hi)?,
             Extent2d::from_bounds(u2.lo, v2.lo, u2.hi, v2.hi)?,
         ])
+    }
+
+    /// Per rail, the foot's parameters and their derivatives along `t` enclosed at every `t`
+    /// of `sub` (inside the span `a..b`): the box [`Blend::rail_cells`] proves, met with the
+    /// series' first two coefficients over `sub` (the rail certificate's series, module docs
+    /// step 2). `None` where the box or the series is not proved.
+    #[must_use]
+    pub fn rail_sweep(&self, a: &RailKnot, b: &RailKnot, sub: [f64; 2]) -> Option<[RailSweep; 2]> {
+        let [lo, hi] = sub;
+        if !(lo <= hi) {
+            return None;
+        }
+        let mid = hermite(a, b, 0.5 * (lo + hi));
+        let (xl, xh) = (hermite(a, b, lo), hermite(a, b, hi));
+        let radius: [f64; 4] = core::array::from_fn(|i| {
+            let m = at4(mid, i);
+            sweep((at4(xl, i) - m).abs().max((at4(xh, i) - m).abs()), m)
+        });
+        let ts = Ivl::new(lo, hi);
+        let ov = station::over_box(self, ts, mid, radius)?;
+        let c = feet_coefficients(self, ts, mid, &ov)?;
+        let part = |i: usize, k: usize| {
+            c.get(i)
+                .and_then(|r| r.get(k))
+                .copied()
+                .unwrap_or_else(Ivl::whole)
+        };
+        let meet = |p: Ivl, q: Ivl| Ivl::new(p.lo.max(q.lo), p.hi.min(q.hi));
+        let one = |j: usize| {
+            let (iu, iv) = (2 * j, 2 * j + 1);
+            RailSweep {
+                uv: [
+                    meet(at4i(ov.root, iu), part(iu, 0)),
+                    meet(at4i(ov.root, iv), part(iv, 0)),
+                ],
+                slope: [part(iu, 1), part(iv, 1)],
+            }
+        };
+        let out = [one(0), one(1)];
+        out.iter()
+            .all(|r| {
+                r.uv.iter()
+                    .chain(&r.slope)
+                    .all(|x| x.lo <= x.hi && x.is_finite())
+            })
+            .then_some(out)
     }
 
     /// Whether the hull of the feet's parameters at `xa`, `xb` and `mid` leaves a NURBS
