@@ -1,0 +1,1379 @@
+// Written for solidcorex. Apache-2.0.
+//! The offset of a body of planes whose topology changes (research 80 `OF3b`): the raw
+//! offset's faces are resolved by winding number.
+//!
+//! **The raw offset.** Each face moves to its offset plane and each loop corner goes to the
+//! meet of the moved face with the two planes across its edges: the neighbour's moved plane,
+//! or, where the neighbour lies on the same plane (a face split in two, a step whose
+//! distances differ), the *step plane* through the edge square to the face. Each such edge
+//! whose two sides move apart gets a step face in its step plane, from one side's corners to
+//! the other's. Every corner is the meet of three planes named by key, solved once, so two
+//! faces sharing a corner share its bits. The polygons close up edge for edge (checked), but
+//! they may pass through each other, turn inside out or overlap: the raw offset is a closed,
+//! self-crossing surface.
+//!
+//! **The result** is where that surface winds at least once (the positive fill rule):
+//! outside it the winding is zero, and a part turned inside out winds below one. Each face
+//! of the result lies on a plane of the raw offset, so each such plane is solved in its own
+//! coordinates: the winding just above it is the projected winding of the raw polygons'
+//! parts above it, and just below it that plus the winding of the polygons lying in it.
+//! The segments where any polygon meets the plane are cut where they cross; each piece
+//! samples both sides, and a piece where "solid below and not above" (or the reverse)
+//! changes is an edge of a result face. The pieces chain into loops, outer loops and holes
+//! by signed area, and the faces of all planes join at shared vertices into shells, a solid
+//! region for each shell of positive volume.
+//!
+//! **Sources.** The fill rule for raw offsets: Chen and `McMains`, *Polygon Offsetting by
+//! Computing Winding Numbers* (ASME IDETC 2005); the same reading for solids: Zhou,
+//! Grinspun, Zorin and Jacobson, *Mesh Arrangements for Solid Geometry* (SIGGRAPH 2016),
+//! and Campen and Kobbelt, *Exact and Robust (Self-)Intersections for Polygonal Meshes*
+//! (Eurographics 2010). The point-in-polygon winding is Sunday's crossing rule
+//! (*Inclusion of a Point in a Polygon*, 2001). The pin builds each face as a sheet,
+//! resolves crossing loops face by face by signed area and merges the sheets; it served as
+//! the record of cases, not as the method (research 80, "`OF3b` as built").
+//!
+//! **Bounds of this build.** Planes only; each face with solid on one side, each edge a line
+//! between two faces; a vertex where a face's two neighbours are parallel has three edges.
+//! Anything else is `None` (not this path's input) or a typed refusal.
+
+use std::collections::BTreeMap;
+
+use scx_brep::op::Cx;
+use scx_brep::{
+    Brep, Changes, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, FaceSide, LoopRecord,
+    Origin, RegionId, ShellId, ShellRecord, UseGeom, VertexId, VertexRecord,
+};
+use scx_curve::{Curve, Curve2, Line, Line2};
+use scx_num::budget::Budget;
+use scx_num::extent1d::Extent1d;
+use scx_num::frame::{Frame, Sense};
+use scx_num::units::Length;
+use scx_num::vector2d::{Point2, Vec2};
+use scx_num::vector3d::Vec3;
+use scx_surface::{Plane, Surface};
+
+use crate::error::{OffsetError, OffsetUnsupported};
+
+/// What the winding path built.
+#[derive(Debug)]
+pub(crate) enum Planar {
+    /// The offset body and its lineage.
+    Solid(Box<(Brep, Changes)>),
+    /// The raw offset winds nowhere: no solid is left.
+    Empty,
+}
+
+/// Where a raw polygon came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Src {
+    /// The moved face.
+    Face(FaceId),
+    /// The step face along the edge.
+    Step(EdgeId),
+}
+
+/// A plane `n . x = c`, `n` unit.
+#[derive(Debug, Clone, Copy)]
+struct Pl {
+    n: Vec3,
+    c: f64,
+}
+
+/// A raw polygon: its corners (indices into the points) and source.
+#[derive(Debug, Clone)]
+struct Poly {
+    pts: Vec<usize>,
+    src: Src,
+}
+
+/// A face of the input: outward normal, plane constant, distance.
+#[derive(Debug, Clone, Copy)]
+struct In {
+    id: FaceId,
+    n: Vec3,
+    h: f64,
+    d: f64,
+}
+
+/// A face of the result: outward plane, loops (outer first) and sources.
+#[derive(Debug, Clone)]
+struct Out {
+    n: Vec3,
+    c: f64,
+    loops: Vec<Vec<Vec3>>,
+    srcs: Vec<Src>,
+    /// A point inside the face.
+    inside: Vec3,
+}
+
+const ZERO: Vec3 = Vec3::new(0.0, 0.0, 0.0);
+/// Two unit normals within this of each other (componentwise) are one direction.
+const SAME_DIR: f64 = 1e-12;
+/// A normal this far from square to a plane is taken as square to it (its polygon adds
+/// nothing to a winding seen along the plane's normal).
+const SQUARE: f64 = 1e-9;
+
+fn get<T: Copy>(v: &[T], i: usize, or: T) -> T {
+    v.get(i).copied().unwrap_or(or)
+}
+
+fn topology(asks: &[(FaceId, Length)]) -> OffsetError {
+    OffsetError::Unsupported(OffsetUnsupported::TopologyChanges {
+        faces: asks.iter().map(|a| a.0).collect(),
+    })
+}
+
+fn exhausted<E>(_: E) -> OffsetError {
+    OffsetError::Exhausted
+}
+
+/// The offset of `asks` on `body` by the winding rule, or `None` when `body` is not this
+/// path's input (module docs).
+///
+/// # Errors
+///
+/// [`OffsetUnsupported::TopologyChanges`] where the raw offset cannot be built or its
+/// result is not a manifold body; [`OffsetError::Exhausted`]; [`OffsetError::Stopped`].
+pub(crate) fn planar_offset(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Planar>, OffsetError> {
+    let tol = body.resolution().xsect().mm();
+    let Some(ins) = inputs(body, asks) else {
+        return Ok(None);
+    };
+    let Some(soup) = Soup::raw(body, &ins, tol, asks, budget)? else {
+        return Ok(None);
+    };
+    let mut outs = Vec::new();
+    for g in soup.groups(tol) {
+        cx.stop.check().map_err(|_| OffsetError::Stopped)?;
+        outs.extend(soup.faces_on(&g, tol, asks, budget)?);
+    }
+    if outs.is_empty() {
+        return Ok(Some(Planar::Empty));
+    }
+    let slabs = Slabs::of(body, &ins, asks);
+    assemble(body, &outs, tol, asks, slabs.as_ref(), cx).map(Some)
+}
+
+/// The inward faces' removal slabs, for an offset with no outward distance: the points over
+/// a face, within its distance of it on the material's side. No point of the offset lies
+/// in one, so a shell of the winding's result inside one is a cell turned inside out twice
+/// (winding one again), not solid.
+struct Slabs {
+    faces: Vec<Slab>,
+    tol: f64,
+}
+
+/// A face's plane (outward `n . x = h`), depth, frame and loops in its frame.
+struct Slab {
+    n: Vec3,
+    h: f64,
+    depth: f64,
+    o: Vec3,
+    x: Vec3,
+    y: Vec3,
+    loops: Vec<Vec<Point2>>,
+}
+
+impl Slabs {
+    /// `None` when some distance is outward or none inward.
+    fn of(body: &Brep, ins: &[In], asks: &[(FaceId, Length)]) -> Option<Self> {
+        if asks.iter().any(|a| a.1.mm() > 0.0) || asks.iter().all(|a| a.1.mm() == 0.0) {
+            return None;
+        }
+        let mut faces = Vec::new();
+        for face in body.faces() {
+            let Some(me) = ins.iter().find(|i| i.id == face.id()) else {
+                continue;
+            };
+            if me.d >= 0.0 {
+                continue;
+            }
+            let o = me.n * me.h;
+            let hint = if me.n.x.abs() < 0.6 {
+                Vec3::new(1.0, 0.0, 0.0)
+            } else {
+                Vec3::new(0.0, 1.0, 0.0)
+            };
+            let frame = Frame::new(o.to_point(), me.n, hint)?;
+            let (x, y) = (frame.x().as_vec(), frame.y().as_vec());
+            let loops = face
+                .loops()
+                .map(|l| {
+                    l.uses()
+                        .map(|u| {
+                            let p = u.start().point().to_vec() - o;
+                            Point2::new(p.dot(x), p.dot(y))
+                        })
+                        .collect()
+                })
+                .collect();
+            faces.push(Slab {
+                n: me.n,
+                h: me.h,
+                depth: -me.d,
+                o,
+                x,
+                y,
+                loops,
+            });
+        }
+        Some(Self {
+            faces,
+            tol: body.resolution().xsect().mm(),
+        })
+    }
+
+    /// Whether `q` lies inside some face's removal slab, clear of its bounds.
+    fn holds(&self, q: Vec3) -> bool {
+        let pad = 10.0 * self.tol;
+        self.faces.iter().any(|f| {
+            let depth = f.h - f.n.dot(q);
+            if depth <= pad || depth >= f.depth - pad {
+                return false;
+            }
+            let p = q - f.o;
+            let at = Point2::new(p.dot(f.x), p.dot(f.y));
+            f.loops.iter().map(|l| wind(l, at)).sum::<i32>() != 0
+        })
+    }
+}
+
+/// Each face's outward plane and distance, or `None` when a face is not a plane with solid
+/// on one side, or an edge is not a line between two faces.
+fn inputs(body: &Brep, asks: &[(FaceId, Length)]) -> Option<Vec<In>> {
+    let mut ins = Vec::with_capacity(body.faces().len());
+    for face in body.faces() {
+        let Surface::Plane(pl) = face.surface() else {
+            return None;
+        };
+        let solid = |side| face.shell(side).region().is_solid();
+        let z = pl.frame().z().as_vec();
+        let n = match (solid(FaceSide::Front), solid(FaceSide::Back)) {
+            (false, true) => z,
+            (true, false) => -z,
+            _ => return None,
+        };
+        let d = asks
+            .iter()
+            .find(|(f, _)| *f == face.id())
+            .map_or(0.0, |(_, d)| d.mm());
+        ins.push(In {
+            id: face.id(),
+            n,
+            h: n.dot(pl.frame().origin().to_vec()),
+            d,
+        });
+    }
+    for edge in body.edges() {
+        let line = matches!(
+            edge.shape(),
+            EdgeShape::Curve {
+                curve: Curve::Line(_),
+                ..
+            }
+        );
+        let fins: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
+        if !line || fins.len() != 2 || fins.first() == fins.get(1) {
+            return None;
+        }
+    }
+    Some(ins)
+}
+
+/// A plane's key: a moved face's plane or an edge's step plane, deduplicated by geometry.
+type Key = usize;
+
+/// The raw offset: planes by key, corners by the keys they meet at, polygons.
+struct Soup {
+    planes: Vec<Pl>,
+    points: Vec<Vec3>,
+    polys: Vec<Poly>,
+    /// The key of each polygon's plane.
+    on: Vec<Key>,
+}
+
+impl Soup {
+    /// The raw offset of `ins` on `body`, `None` when a vertex is outside this build.
+    fn raw(
+        body: &Brep,
+        ins: &[In],
+        tol: f64,
+        asks: &[(FaceId, Length)],
+        budget: &mut Budget,
+    ) -> Result<Option<Self>, OffsetError> {
+        let mut b = Builder {
+            planes: Vec::new(),
+            points: Vec::new(),
+            corners: BTreeMap::new(),
+            tol,
+        };
+        let face_in = |f: FaceId| ins.iter().find(|i| i.id == f).copied();
+        let coplanar =
+            |a: &In, g: &In| (a.n - g.n).max_dimension() <= SAME_DIR && (a.h - g.h).abs() <= tol;
+        let mut polys = Vec::new();
+        let mut on = Vec::new();
+        // Each use's corners at its start and end, by (edge, face).
+        let mut ends: BTreeMap<(EdgeId, FaceId), (usize, usize)> = BTreeMap::new();
+        for face in body.faces() {
+            let Some(me) = face_in(face.id()) else {
+                return Ok(None);
+            };
+            let fk = b.plane(Pl {
+                n: me.n,
+                c: me.h + me.d,
+            });
+            for lp in face.loops() {
+                let uses: Vec<_> = lp.uses().collect();
+                let k = uses.len();
+                // The plane across each use.
+                let mut across = Vec::with_capacity(k);
+                for u in &uses {
+                    let e = u.edge();
+                    let Some(other) = e
+                        .fins()
+                        .map(|f| f.face)
+                        .find(|&f| f != face.id())
+                        .and_then(face_in)
+                    else {
+                        return Ok(None);
+                    };
+                    if (me.n + other.n).max_dimension() <= SAME_DIR && (me.h + other.h).abs() <= tol
+                    {
+                        return Ok(None);
+                    }
+                    let key = if coplanar(&me, &other) {
+                        let Some(s) = b.step(&e, me.n) else {
+                            return Ok(None);
+                        };
+                        s
+                    } else {
+                        b.plane(Pl {
+                            n: other.n,
+                            c: other.h + other.d,
+                        })
+                    };
+                    across.push(key);
+                }
+                // Corners at each use's start: one, or two where the neighbours are parallel.
+                let mut at_start: Vec<(usize, usize)> = Vec::with_capacity(k);
+                for (i, u) in uses.iter().enumerate() {
+                    budget.charge(1).map_err(exhausted)?;
+                    let a = get(&across, (i + k - 1) % k, 0);
+                    let bk = get(&across, i, 0);
+                    let pair = if b.parallel(a, bk) {
+                        let prev = uses.get((i + k - 1) % k).map(|p| p.edge().id());
+                        let v = u.start();
+                        let third: Vec<_> = v
+                            .edges()
+                            .filter(|e| Some(e.id()) != prev && e.id() != u.edge().id())
+                            .collect();
+                        let [e3] = third.as_slice() else {
+                            return Err(topology(asks));
+                        };
+                        let fins: Vec<In> = e3.fins().filter_map(|f| face_in(f.face)).collect();
+                        let [g, h] = fins.as_slice() else {
+                            return Ok(None);
+                        };
+                        let Some(s) = b.step(e3, g.n) else {
+                            return Ok(None);
+                        };
+                        if !coplanar(g, h) {
+                            return Err(topology(asks));
+                        }
+                        let first = b.corner(fk, a, s).ok_or_else(|| topology(asks))?;
+                        let second = b.corner(fk, s, bk).ok_or_else(|| topology(asks))?;
+                        (first, second)
+                    } else {
+                        let c = b.corner(fk, a, bk).ok_or_else(|| topology(asks))?;
+                        (c, c)
+                    };
+                    at_start.push(pair);
+                }
+                let mut pts = Vec::with_capacity(2 * k);
+                for (i, u) in uses.iter().enumerate() {
+                    let (first, second) = get(&at_start, i, (0, 0));
+                    pts.push(first);
+                    pts.push(second);
+                    let end = get(&at_start, (i + 1) % k, (0, 0)).0;
+                    ends.insert((u.edge().id(), face.id()), (second, end));
+                }
+                polys.push(Poly {
+                    pts,
+                    src: Src::Face(face.id()),
+                });
+                on.push(fk);
+            }
+        }
+        // Step faces where two coplanar sides move apart.
+        for edge in body.edges() {
+            let mut fins = edge.fins();
+            let (Some(fa), Some(fb)) = (fins.next(), fins.next()) else {
+                continue;
+            };
+            let (Some(a), Some(g)) = (face_in(fa.face), face_in(fb.face)) else {
+                continue;
+            };
+            if !coplanar(&a, &g) || (a.d - g.d).abs() <= tol {
+                continue;
+            }
+            let (Some(&(a_s, a_e)), Some(&(b_s, b_e)), Some(s)) = (
+                ends.get(&(edge.id(), a.id)),
+                ends.get(&(edge.id(), g.id)),
+                b.step(&edge, a.n),
+            ) else {
+                return Ok(None);
+            };
+            // a runs v_s to v_e, g runs v_e to v_s: g's start is at v_e, its end at v_s.
+            polys.push(Poly {
+                pts: vec![a_e, a_s, b_e, b_s],
+                src: Src::Step(edge.id()),
+            });
+            on.push(s);
+        }
+        let mut soup = Self {
+            planes: b.planes,
+            points: b.points,
+            polys,
+            on,
+        };
+        soup.weld(tol);
+        if !soup.closed() {
+            return Err(topology(asks));
+        }
+        Ok(Some(soup))
+    }
+
+    /// Joins corners within `tol` (the first stands for the rest) and drops repeated
+    /// corners and polygons left with no area.
+    fn weld(&mut self, tol: f64) {
+        let mut rep: Vec<usize> = Vec::with_capacity(self.points.len());
+        for (i, &p) in self.points.iter().enumerate() {
+            let r = (0..i)
+                .find(|&j| get(&rep, j, j) == j && (get(&self.points, j, ZERO) - p).length() <= tol)
+                .unwrap_or(i);
+            rep.push(r);
+        }
+        let mut keep_polys = Vec::new();
+        let mut keep_on = Vec::new();
+        for (poly, &key) in self.polys.iter().zip(&self.on) {
+            let mut pts: Vec<usize> = Vec::with_capacity(poly.pts.len());
+            for &p in &poly.pts {
+                let r = get(&rep, p, p);
+                if pts.last() != Some(&r) {
+                    pts.push(r);
+                }
+            }
+            while pts.len() > 1 && pts.first() == pts.last() {
+                pts.pop();
+            }
+            if pts.len() >= 3 {
+                keep_polys.push(Poly { pts, src: poly.src });
+                keep_on.push(key);
+            }
+        }
+        self.polys = keep_polys;
+        self.on = keep_on;
+    }
+
+    /// Every edge of the polygons is matched by one running the other way.
+    fn closed(&self) -> bool {
+        let mut count: BTreeMap<(usize, usize), i64> = BTreeMap::new();
+        for poly in &self.polys {
+            let k = poly.pts.len();
+            for i in 0..k {
+                let (a, b) = (get(&poly.pts, i, 0), get(&poly.pts, (i + 1) % k, 0));
+                if a < b {
+                    *count.entry((a, b)).or_insert(0) += 1;
+                } else {
+                    *count.entry((b, a)).or_insert(0) -= 1;
+                }
+            }
+        }
+        count.values().all(|&c| c == 0)
+    }
+
+    fn point(&self, i: usize) -> Vec3 {
+        get(&self.points, i, ZERO)
+    }
+
+    /// The polygon's area vector (twice its area along its normal).
+    fn area(&self, poly: &Poly) -> Vec3 {
+        let k = poly.pts.len();
+        let mut s = ZERO;
+        let o = self.point(get(&poly.pts, 0, 0));
+        for i in 1..k.saturating_sub(1) {
+            let (a, b) = (
+                self.point(get(&poly.pts, i, 0)),
+                self.point(get(&poly.pts, i + 1, 0)),
+            );
+            s += (a - o).cross(b - o);
+        }
+        s
+    }
+
+    /// The distinct planes the polygons lie on, each with its polygons, in key order.
+    fn groups(&self, tol: f64) -> Vec<Group> {
+        let mut groups: Vec<Group> = Vec::new();
+        for (p, &key) in self.on.iter().enumerate() {
+            let pl = get(&self.planes, key, Pl { n: ZERO, c: 0.0 });
+            let (m, c) = canonical(pl);
+            if let Some(g) = groups
+                .iter_mut()
+                .find(|g| (g.m - m).max_dimension() <= SAME_DIR && (g.c - c).abs() <= tol)
+            {
+                g.polys.push(p);
+            } else {
+                groups.push(Group {
+                    m,
+                    c,
+                    polys: vec![p],
+                });
+            }
+        }
+        groups
+    }
+
+    /// The result's faces on the plane of `g`.
+    fn faces_on(
+        &self,
+        g: &Group,
+        tol: f64,
+        asks: &[(FaceId, Length)],
+        budget: &mut Budget,
+    ) -> Result<Vec<Out>, OffsetError> {
+        let o = g.m * g.c;
+        let hint = if g.m.x.abs() < 0.6 {
+            Vec3::new(1.0, 0.0, 0.0)
+        } else {
+            Vec3::new(0.0, 1.0, 0.0)
+        };
+        let Some(frame) = Frame::new(o.to_point(), g.m, hint) else {
+            return Err(topology(asks));
+        };
+        let (x, y) = (frame.x().as_vec(), frame.y().as_vec());
+        let flat = |p: Vec3| Point2::new((p - o).dot(x), (p - o).dot(y));
+        let lift = |q: Point2| o + x * q.x + y * q.y;
+        let mut cop: Vec<(Vec<Point2>, bool, Src)> = Vec::new();
+        let mut above: Vec<Vec<Point2>> = Vec::new();
+        let mut segs: Vec<[Point2; 2]> = Vec::new();
+        for (i, poly) in self.polys.iter().enumerate() {
+            budget.charge(poly.pts.len() as u64).map_err(exhausted)?;
+            let pts: Vec<Vec3> = poly.pts.iter().map(|&p| self.point(p)).collect();
+            if g.polys.contains(&i) {
+                let flat_pts: Vec<Point2> = pts.iter().map(|&p| flat(p)).collect();
+                let k = flat_pts.len();
+                for j in 0..k {
+                    segs.push([
+                        get(&flat_pts, j, Point2::new(0.0, 0.0)),
+                        get(&flat_pts, (j + 1) % k, Point2::new(0.0, 0.0)),
+                    ]);
+                }
+                let up = self.area(poly).dot(g.m) > 0.0;
+                cop.push((flat_pts, up, poly.src));
+                continue;
+            }
+            let side: Vec<f64> = pts
+                .iter()
+                .map(|&p| {
+                    let s = g.m.dot(p) - g.c;
+                    if s.abs() <= tol { 0.0 } else { s }
+                })
+                .collect();
+            if side.iter().all(|&s| s < 0.0) {
+                continue;
+            }
+            let square = self
+                .area(poly)
+                .normalized()
+                .is_none_or(|n| n.as_vec().dot(g.m).abs() < SQUARE);
+            for keep_above in [true, false] {
+                let (clipped, on_plane) = clip(&poly.pts, &pts, &side, keep_above);
+                for [a, b] in on_plane {
+                    segs.push([flat(a), flat(b)]);
+                }
+                if keep_above && !square && clipped.len() >= 3 {
+                    above.push(clipped.iter().map(|&p| flat(p)).collect());
+                }
+            }
+        }
+        let pieces = arrange(&segs, tol);
+        budget
+            .charge((pieces.len() * (segs.len() + 1)) as u64)
+            .map_err(exhausted)?;
+        let w_plus = |q: Point2| above.iter().map(|p| wind(p, q)).sum::<i32>();
+        let w_minus = |q: Point2| w_plus(q) + cop.iter().map(|p| wind(&p.0, q)).sum::<i32>();
+        let solid_below = |q: Point2| w_minus(q) >= 1 && w_plus(q) <= 0;
+        let solid_above = |q: Point2| w_plus(q) >= 1 && w_minus(q) <= 0;
+        let mut faces = Vec::new();
+        for (up, sel) in [
+            (true, &solid_below as &dyn Fn(Point2) -> bool),
+            (false, &solid_above as &dyn Fn(Point2) -> bool),
+        ] {
+            // Directed pieces with the selection on their left, and an inside sample.
+            let mut kept: Vec<(Point2, Point2, Point2)> = Vec::new();
+            for (k, &[a, b]) in pieces.iter().enumerate() {
+                let len = (b - a).length();
+                let mid = Point2::new((a.x + b.x) * 0.5, (a.y + b.y) * 0.5);
+                let near = pieces
+                    .iter()
+                    .enumerate()
+                    .filter(|&(j, _)| j != k)
+                    .map(|(_, s)| seg_distance(mid, s[0], s[1]))
+                    .fold(len, f64::min);
+                let delta = 0.25 * near;
+                let left = Vec2::new(-(b.y - a.y), b.x - a.x) * (1.0 / len);
+                let (l, r) = (mid + left * delta, mid - left * delta);
+                match (sel(l), sel(r)) {
+                    (true, false) => kept.push((a, b, l)),
+                    (false, true) => kept.push((b, a, r)),
+                    _ => {}
+                }
+            }
+            for (outer, holes, inside) in chain(&kept, tol).ok_or_else(|| topology(asks))? {
+                let mut loops = vec![outer];
+                loops.extend(holes);
+                let mut srcs: Vec<Src> = cop
+                    .iter()
+                    .filter(|p| p.1 == up && inside.iter().any(|&q| wind(&p.0, q) != 0))
+                    .map(|p| p.2)
+                    .collect();
+                srcs.sort_unstable();
+                srcs.dedup();
+                let loops3: Vec<Vec<Vec3>> = loops
+                    .into_iter()
+                    .map(|l| {
+                        let mut l: Vec<Vec3> = l.into_iter().map(lift).collect();
+                        if !up {
+                            l.reverse();
+                        }
+                        l
+                    })
+                    .collect();
+                faces.push(Out {
+                    n: if up { g.m } else { -g.m },
+                    c: if up { g.c } else { -g.c },
+                    loops: loops3,
+                    srcs,
+                    inside: lift(get(&inside, 0, Point2::new(0.0, 0.0))),
+                });
+            }
+        }
+        Ok(faces)
+    }
+}
+
+/// A plane of the raw offset and the polygons on it.
+struct Group {
+    m: Vec3,
+    c: f64,
+    polys: Vec<usize>,
+}
+
+/// The plane with its normal turned so its largest component is positive (ties to the
+/// first axis).
+fn canonical(pl: Pl) -> (Vec3, f64) {
+    let a = [pl.n.x, pl.n.y, pl.n.z];
+    let mut big = 0.0_f64;
+    let mut sign = 1.0;
+    for v in a {
+        if v.abs() > big + 1e-12 {
+            big = v.abs();
+            sign = v.signum();
+        }
+    }
+    (pl.n * sign, pl.c * sign)
+}
+
+/// Planes and corners by key, for the raw offset.
+struct Builder {
+    planes: Vec<Pl>,
+    points: Vec<Vec3>,
+    corners: BTreeMap<[Key; 3], Option<usize>>,
+    tol: f64,
+}
+
+impl Builder {
+    /// The key of `pl`, the same for one plane however it was reached (either sense).
+    fn plane(&mut self, pl: Pl) -> Key {
+        let (m, c) = canonical(pl);
+        if let Some(k) = self.planes.iter().position(|q| {
+            let (qm, qc) = canonical(*q);
+            (qm - m).max_dimension() <= SAME_DIR && (qc - c).abs() <= self.tol
+        }) {
+            return k;
+        }
+        self.planes.push(Pl { n: m, c });
+        self.planes.len() - 1
+    }
+
+    /// The step plane of a line edge on faces of normal `n`: through it, square to them.
+    fn step(&mut self, e: &scx_brep::Edge<'_>, n: Vec3) -> Option<Key> {
+        let (a, b) = (e.start().point(), e.end().point());
+        let s = n.cross(b - a).normalized()?.as_vec();
+        Some(self.plane(Pl {
+            n: s,
+            c: s.dot(a.to_vec()),
+        }))
+    }
+
+    fn parallel(&self, a: Key, b: Key) -> bool {
+        let (pa, pb) = (
+            get(&self.planes, a, Pl { n: ZERO, c: 0.0 }),
+            get(&self.planes, b, Pl { n: ZERO, c: 0.0 }),
+        );
+        pa.n.cross(pb.n).max_dimension() <= 1e-9
+    }
+
+    /// The meet of three planes, solved once per set of keys; `None` when they do not meet
+    /// in a point.
+    fn corner(&mut self, a: Key, b: Key, c: Key) -> Option<usize> {
+        let mut keys = [a, b, c];
+        keys.sort_unstable();
+        if let Some(&p) = self.corners.get(&keys) {
+            return p;
+        }
+        let [p1, p2, p3] = keys.map(|k| get(&self.planes, k, Pl { n: ZERO, c: 0.0 }));
+        let (c23, c31, c12) = (p2.n.cross(p3.n), p3.n.cross(p1.n), p1.n.cross(p2.n));
+        let det = p1.n.dot(c23);
+        let at = if det.abs() < 1e-9 {
+            None
+        } else {
+            let p = (c23 * p1.c + c31 * p2.c + c12 * p3.c) / det;
+            self.points.push(p);
+            Some(self.points.len() - 1)
+        };
+        self.corners.insert(keys, at);
+        at
+    }
+}
+
+/// The part of a polygon (`ids`, `pts`, `side`: signed distances, zero on the plane) on one
+/// side of the plane, and its edges lying in the plane (Sutherland and Hodgman). A crossing
+/// is computed from its edge's ends in id order, so two polygons sharing the edge share it.
+fn clip(
+    ids: &[usize],
+    pts: &[Vec3],
+    side: &[f64],
+    keep_above: bool,
+) -> (Vec<Vec3>, Vec<[Vec3; 2]>) {
+    let k = pts.len();
+    let keep = |s: f64| if keep_above { s >= 0.0 } else { s <= 0.0 };
+    let mut out: Vec<(Vec3, bool)> = Vec::with_capacity(k + 2);
+    for i in 0..k {
+        let j = (i + 1) % k;
+        let (a, b) = (get(pts, i, ZERO), get(pts, j, ZERO));
+        let (sa, sb) = (get(side, i, 0.0), get(side, j, 0.0));
+        if keep(sa) {
+            out.push((a, sa == 0.0));
+        }
+        if (sa > 0.0 && sb < 0.0) || (sa < 0.0 && sb > 0.0) {
+            let (p, q, sp, sq) = if get(ids, i, 0) < get(ids, j, 0) {
+                (a, b, sa, sb)
+            } else {
+                (b, a, sb, sa)
+            };
+            out.push((p + (q - p) * (sp / (sp - sq)), true));
+        }
+    }
+    let n = out.len();
+    let mut on = Vec::new();
+    for i in 0..n {
+        let (a, b) = (
+            out.get(i).copied().unwrap_or((ZERO, false)),
+            out.get((i + 1) % n).copied().unwrap_or((ZERO, false)),
+        );
+        if a.1 && b.1 && n >= 2 {
+            on.push([a.0, b.0]);
+        }
+    }
+    (out.into_iter().map(|p| p.0).collect(), on)
+}
+
+fn cross2(a: Vec2, b: Vec2) -> f64 {
+    a.x * b.y - a.y * b.x
+}
+
+/// The segments cut where they cross or overlap, joined at ends within `tol`, each piece
+/// once.
+fn arrange(segs: &[[Point2; 2]], tol: f64) -> Vec<[Point2; 2]> {
+    let segs: Vec<[Point2; 2]> = segs
+        .iter()
+        .copied()
+        .filter(|s| (s[1] - s[0]).length() > tol)
+        .collect();
+    let mut verts: Vec<Point2> = Vec::new();
+    let mut vid = |p: Point2| -> usize {
+        if let Some(i) = verts.iter().position(|&q| (q - p).length() <= tol) {
+            return i;
+        }
+        verts.push(p);
+        verts.len() - 1
+    };
+    let mut pairs: Vec<(usize, usize)> = Vec::new();
+    for (i, &[a, b]) in segs.iter().enumerate() {
+        let r = b - a;
+        let rl = r.length();
+        let mut ts = vec![0.0, 1.0];
+        for (j, &[c, d]) in segs.iter().enumerate() {
+            if i == j {
+                continue;
+            }
+            let s = d - c;
+            let sl = s.length();
+            let den = cross2(r, s);
+            if den.abs() > 1e-12 * rl * sl {
+                let t = cross2(c - a, s) / den;
+                let u = cross2(c - a, r) / den;
+                let (et, eu) = (tol / rl, tol / sl);
+                if t > -et && t < 1.0 + et && u > -eu && u < 1.0 + eu {
+                    ts.push(t.clamp(0.0, 1.0));
+                }
+            } else if (cross2(r, c - a) / rl).abs() <= tol {
+                for p in [c, d] {
+                    let t = (p - a).dot(r) / (rl * rl);
+                    if t > 0.0 && t < 1.0 {
+                        ts.push(t);
+                    }
+                }
+            }
+        }
+        ts.sort_by(f64::total_cmp);
+        let mut last = 0.0;
+        for &t in ts.iter().skip(1) {
+            if (t - last) * rl > tol || t == 1.0 {
+                let (p, q) = (a + r * last, a + r * t);
+                if (q - p).length() > tol {
+                    let (vp, vq) = (vid(p), vid(q));
+                    if vp != vq {
+                        pairs.push((vp.min(vq), vp.max(vq)));
+                    }
+                }
+                last = t;
+            }
+        }
+    }
+    pairs.sort_unstable();
+    pairs.dedup();
+    pairs
+        .into_iter()
+        .map(|(p, q)| {
+            [
+                get(&verts, p, Point2::new(0.0, 0.0)),
+                get(&verts, q, Point2::new(0.0, 0.0)),
+            ]
+        })
+        .collect()
+}
+
+/// The distance from `q` to the segment `a b`.
+fn seg_distance(q: Point2, a: Point2, b: Point2) -> f64 {
+    let r = b - a;
+    let l2 = r.dot(r);
+    let t = if l2 > 0.0 {
+        ((q - a).dot(r) / l2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (q - (a + r * t)).length()
+}
+
+/// The winding number of the polygon about `q` (Sunday's crossing rule; edges half-open).
+fn wind(poly: &[Point2], q: Point2) -> i32 {
+    let k = poly.len();
+    let mut w = 0;
+    for i in 0..k {
+        let (a, b) = (
+            get(poly, i, Point2::new(0.0, 0.0)),
+            get(poly, (i + 1) % k, Point2::new(0.0, 0.0)),
+        );
+        let side = cross2(b - a, q - a);
+        if a.y <= q.y {
+            if b.y > q.y && side > 0.0 {
+                w += 1;
+            }
+        } else if b.y <= q.y && side < 0.0 {
+            w -= 1;
+        }
+    }
+    w
+}
+
+fn signed_area(l: &[Point2]) -> f64 {
+    let k = l.len();
+    (0..k)
+        .map(|i| {
+            let (a, b) = (
+                get(l, i, Point2::new(0.0, 0.0)),
+                get(l, (i + 1) % k, Point2::new(0.0, 0.0)),
+            );
+            a.x * b.y - a.y * b.x
+        })
+        .sum::<f64>()
+        * 0.5
+}
+
+/// A face's loops in the plane: the outer, its holes, and inside samples.
+type Loops2 = (Vec<Point2>, Vec<Vec<Point2>>, Vec<Point2>);
+
+/// The directed pieces (selection on the left, with an inside sample) chained into loops,
+/// turning at each vertex to the first piece clockwise from the way back; outer loops
+/// (positive area) with the holes each lies in. `None` when the pieces do not close or a
+/// hole lies in no outer loop.
+fn chain(kept: &[(Point2, Point2, Point2)], tol: f64) -> Option<Vec<Loops2>> {
+    let mut verts: Vec<Point2> = Vec::new();
+    let mut vid = |p: Point2| -> usize {
+        if let Some(i) = verts.iter().position(|&q| (q - p).length() <= tol) {
+            return i;
+        }
+        verts.push(p);
+        verts.len() - 1
+    };
+    let edges: Vec<(usize, usize, Point2)> =
+        kept.iter().map(|&(a, b, s)| (vid(a), vid(b), s)).collect();
+    let v = |i: usize| get(&verts, i, Point2::new(0.0, 0.0));
+    let mut from: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for (i, e) in edges.iter().enumerate() {
+        from.entry(e.0).or_default().push(i);
+    }
+    let mut used = vec![false; edges.len()];
+    let mut loops: Vec<(Vec<Point2>, Vec<Point2>)> = Vec::new();
+    for e0 in 0..edges.len() {
+        if get(&used, e0, true) {
+            continue;
+        }
+        let (start, _, s0) = get(&edges, e0, (0, 0, Point2::new(0.0, 0.0)));
+        if let Some(u) = used.get_mut(e0) {
+            *u = true;
+        }
+        let mut pts = vec![v(start)];
+        let mut samples = vec![s0];
+        let mut cur = e0;
+        for _ in 0..=edges.len() {
+            let (a, t, _) = get(&edges, cur, (0, 0, Point2::new(0.0, 0.0)));
+            let r = v(a) - v(t);
+            let next = from
+                .get(&t)?
+                .iter()
+                .copied()
+                .filter(|&c| !get(&used, c, true) || (c == e0 && t == start))
+                .map(|c| {
+                    let e = v(get(&edges, c, (0, 0, Point2::new(0.0, 0.0))).1) - v(t);
+                    let mut ccw = scx_num::fmath::atan2(cross2(r, e), r.dot(e));
+                    if ccw < 0.0 {
+                        ccw += std::f64::consts::TAU;
+                    }
+                    (ccw, c)
+                })
+                .max_by(|x, y| x.0.total_cmp(&y.0))?
+                .1;
+            if next == e0 {
+                break;
+            }
+            if let Some(u) = used.get_mut(next) {
+                *u = true;
+            }
+            pts.push(v(t));
+            samples.push(get(&edges, next, (0, 0, Point2::new(0.0, 0.0))).2);
+            cur = next;
+        }
+        if signed_area(&pts).abs() > tol * tol {
+            loops.push((pts, samples));
+        }
+    }
+    let (outers, holes): (Vec<_>, Vec<_>) =
+        loops.into_iter().partition(|l| signed_area(&l.0) > 0.0);
+    let mut faces: Vec<Loops2> = outers
+        .into_iter()
+        .map(|(pts, samples)| (pts, Vec::new(), samples))
+        .collect();
+    for (hole, samples) in holes {
+        let q = Point2::new(
+            (get(&hole, 0, Point2::new(0.0, 0.0)).x + get(&hole, 1, Point2::new(0.0, 0.0)).x) * 0.5,
+            (get(&hole, 0, Point2::new(0.0, 0.0)).y + get(&hole, 1, Point2::new(0.0, 0.0)).y) * 0.5,
+        );
+        let best = faces
+            .iter_mut()
+            .filter(|f| wind(&f.0, q) != 0)
+            .min_by(|a, b| signed_area(&a.0).total_cmp(&signed_area(&b.0)))?;
+        best.1.push(hole);
+        best.2.extend(samples);
+    }
+    Some(faces)
+}
+
+/// The solid angle of triangle `a b c` seen from the origin (Van Oosterom and Strackee).
+fn solid_angle(a: Vec3, b: Vec3, c: Vec3) -> f64 {
+    let (la, lb, lc) = (a.length(), b.length(), c.length());
+    let num = a.dot(b.cross(c));
+    let den = la * lb * lc + a.dot(b) * lc + a.dot(c) * lb + b.dot(c) * la;
+    2.0 * scx_num::fmath::atan2(num, den)
+}
+
+/// The result's faces joined at shared vertices into a body.
+fn assemble(
+    body: &Brep,
+    outs: &[Out],
+    tol: f64,
+    asks: &[(FaceId, Length)],
+    slabs: Option<&Slabs>,
+    cx: &mut Cx<'_>,
+) -> Result<Planar, OffsetError> {
+    let refuse = || topology(asks);
+    // Vertices within `tol` are one.
+    let mut verts: Vec<Vec3> = Vec::new();
+    let mut faces: Vec<Vec<Vec<usize>>> = Vec::with_capacity(outs.len());
+    for out in outs {
+        let mut loops = Vec::with_capacity(out.loops.len());
+        for l in &out.loops {
+            let mut ids: Vec<usize> = Vec::with_capacity(l.len());
+            for &p in l {
+                let i = if let Some(i) = verts.iter().position(|&q| (q - p).length() <= tol) {
+                    i
+                } else {
+                    verts.push(p);
+                    verts.len() - 1
+                };
+                if ids.last() != Some(&i) {
+                    ids.push(i);
+                }
+            }
+            while ids.len() > 1 && ids.first() == ids.last() {
+                ids.pop();
+            }
+            loops.push(ids);
+        }
+        faces.push(loops);
+    }
+    let vp = |i: usize| get(&verts, i, ZERO);
+    let off_line = |w: Vec3, a: Vec3, b: Vec3| {
+        let r = b - a;
+        let l2 = r.dot(r);
+        let t = (w - a).dot(r) / l2;
+        (t, (w - (a + r * t)).length())
+    };
+    // A vertex inside another face's edge splits it.
+    for loops in &mut faces {
+        for l in loops.iter_mut() {
+            let k = l.len();
+            let mut split = Vec::with_capacity(k);
+            for i in 0..k {
+                let (a, b) = (get(l, i, 0), get(l, (i + 1) % k, 0));
+                split.push(a);
+                let len = (vp(b) - vp(a)).length();
+                let mut inner: Vec<(f64, usize)> = (0..verts.len())
+                    .filter(|&w| w != a && w != b)
+                    .filter_map(|w| {
+                        let (t, dist) = off_line(vp(w), vp(a), vp(b));
+                        (t * len > tol && (1.0 - t) * len > tol && dist <= tol).then_some((t, w))
+                    })
+                    .collect();
+                inner.sort_by(|x, y| x.0.total_cmp(&y.0));
+                split.extend(inner.into_iter().map(|x| x.1));
+            }
+            *l = split;
+        }
+    }
+    // A vertex with two neighbours in line is no vertex.
+    loop {
+        let mut near: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for l in faces.iter().flatten() {
+            let k = l.len();
+            for i in 0..k {
+                let (a, b) = (get(l, i, 0), get(l, (i + 1) % k, 0));
+                near.entry(a).or_default().push(b);
+                near.entry(b).or_default().push(a);
+            }
+        }
+        let gone = near.iter_mut().find_map(|(&w, ns)| {
+            ns.sort_unstable();
+            ns.dedup();
+            match ns.as_slice() {
+                [p, q] => (off_line(vp(w), vp(*p), vp(*q)).1 <= tol).then_some(w),
+                _ => None,
+            }
+        });
+        let Some(w) = gone else { break };
+        for l in faces.iter_mut().flatten() {
+            l.retain(|&x| x != w);
+        }
+    }
+    // Each edge is used once each way.
+    let mut uses: BTreeMap<(usize, usize), (u32, u32, Vec<usize>)> = BTreeMap::new();
+    for (f, loops) in faces.iter().enumerate() {
+        for l in loops {
+            if l.len() < 3 {
+                return Err(refuse());
+            }
+            let k = l.len();
+            for i in 0..k {
+                let (a, b) = (get(l, i, 0), get(l, (i + 1) % k, 0));
+                let e = uses
+                    .entry((a.min(b), a.max(b)))
+                    .or_insert((0, 0, Vec::new()));
+                if a < b {
+                    e.0 += 1;
+                } else {
+                    e.1 += 1;
+                }
+                e.2.push(f);
+            }
+        }
+    }
+    if uses.values().any(|e| e.0 != 1 || e.1 != 1) {
+        return Err(refuse());
+    }
+    // Shells: faces joined by edges.
+    let mut root: Vec<usize> = (0..faces.len()).collect();
+    let find = |root: &Vec<usize>, mut x: usize| {
+        while get(root, x, x) != x {
+            x = get(root, x, x);
+        }
+        x
+    };
+    for e in uses.values() {
+        if let [a, b] = e.2.as_slice() {
+            let (ra, rb) = (find(&root, *a), find(&root, *b));
+            if let Some(r) = root.get_mut(ra.max(rb)) {
+                *r = ra.min(rb);
+            }
+        }
+    }
+    let comp: Vec<usize> = (0..faces.len()).map(|f| find(&root, f)).collect();
+    let mut shells: Vec<usize> = comp.clone();
+    shells.sort_unstable();
+    shells.dedup();
+    let volume = |s: usize| -> f64 {
+        faces
+            .iter()
+            .zip(&comp)
+            .filter(|&(_, &c)| c == s)
+            .flat_map(|(loops, _)| loops)
+            .map(|l| {
+                let o = vp(get(l, 0, 0));
+                (1..l.len().saturating_sub(1))
+                    .map(|i| o.dot(vp(get(l, i, 0)).cross(vp(get(l, i + 1, 0)))))
+                    .sum::<f64>()
+            })
+            .sum::<f64>()
+            / 6.0
+    };
+    // A shell whose faces' inner sides all lie in removal slabs is a cell turned inside out
+    // twice: dropped. One with some faces so and some not is refused.
+    if let Some(slabs) = slabs {
+        let eps = 100.0 * tol;
+        let mut drop = vec![false; outs.len()];
+        for &s in &shells {
+            let inner: Vec<bool> = outs
+                .iter()
+                .zip(&comp)
+                .filter(|&(_, &c)| c == s)
+                .map(|(o, _)| slabs.holds(o.inside - o.n * eps))
+                .collect();
+            if inner.iter().all(|&b| b) {
+                for (d, &c) in drop.iter_mut().zip(&comp) {
+                    *d |= c == s;
+                }
+            } else if inner.iter().any(|&b| b) {
+                return Err(refuse());
+            }
+        }
+        if drop.iter().any(|&d| d) {
+            let kept: Vec<Out> = outs
+                .iter()
+                .zip(&drop)
+                .filter(|&(_, &d)| !d)
+                .map(|(o, _)| o.clone())
+                .collect();
+            if kept.is_empty() {
+                return Ok(Planar::Empty);
+            }
+            return assemble(body, &kept, tol, asks, None, cx);
+        }
+    }
+    let vols: Vec<f64> = shells.iter().map(|&s| volume(s)).collect();
+    let winding = |s: usize, q: Vec3| -> f64 {
+        faces
+            .iter()
+            .zip(&comp)
+            .filter(|&(_, &c)| c == s)
+            .flat_map(|(loops, _)| loops)
+            .map(|l| {
+                let o = vp(get(l, 0, 0)) - q;
+                (1..l.len().saturating_sub(1))
+                    .map(|i| solid_angle(o, vp(get(l, i, 0)) - q, vp(get(l, i + 1, 0)) - q))
+                    .sum::<f64>()
+            })
+            .sum::<f64>()
+            / (4.0 * std::f64::consts::PI)
+    };
+    // Each void shell lies in the smallest solid shell around it.
+    let mut parent: Vec<Option<usize>> = vec![None; shells.len()];
+    for (i, &s) in shells.iter().enumerate() {
+        if get(&vols, i, 0.0) >= 0.0 {
+            continue;
+        }
+        let Some(q) = faces
+            .iter()
+            .zip(&comp)
+            .find(|&(_, &c)| c == s)
+            .and_then(|(l, _)| l.first())
+            .and_then(|l| l.first())
+            .map(|&w| vp(w))
+        else {
+            return Err(refuse());
+        };
+        let around = shells
+            .iter()
+            .enumerate()
+            .filter(|&(j, &t)| get(&vols, j, 0.0) > 0.0 && winding(t, q).abs() > 0.5)
+            .min_by(|a, b| get(&vols, a.0, 0.0).total_cmp(&get(&vols, b.0, 0.0)))
+            .map(|(j, _)| j);
+        if around.is_none() {
+            return Err(refuse());
+        }
+        if let Some(p) = parent.get_mut(i) {
+            *p = around;
+        }
+    }
+    // The body: every old entity goes, the result's come in.
+    let mut draft = body.edit();
+    let old_faces: Vec<FaceId> = body.faces().map(scx_brep::Face::id).collect();
+    let old_edges: Vec<EdgeId> = body.edges().map(scx_brep::Edge::id).collect();
+    let old_vertices: Vec<VertexId> = body.vertices().map(scx_brep::Vertex::id).collect();
+    let old_shells: Vec<ShellId> = body.shells().map(scx_brep::Shell::id).collect();
+    let old_regions: Vec<RegionId> = body.regions().map(scx_brep::Region::id).collect();
+    for f in old_faces {
+        draft.remove_face(f);
+    }
+    for e in old_edges {
+        draft.remove_edge(e);
+    }
+    for v in old_vertices {
+        draft.remove_vertex(v);
+    }
+    for s in old_shells {
+        draft.remove_shell(s);
+    }
+    for r in old_regions {
+        draft.remove_region(r);
+    }
+    let full = |_| refuse();
+    let mut regions: Vec<RegionId> = Vec::with_capacity(shells.len());
+    for &v in &vols {
+        regions.push(draft.add_region(v > 0.0).map_err(full)?);
+    }
+    let mut sides: Vec<[ShellId; 2]> = Vec::with_capacity(shells.len());
+    for (i, &v) in vols.iter().enumerate() {
+        let own = get(&regions, i, RegionId::OUTSIDE);
+        let around = get(&parent, i, None)
+            .map_or(RegionId::OUTSIDE, |p| get(&regions, p, RegionId::OUTSIDE));
+        let (front, back) = if v > 0.0 {
+            (around, own)
+        } else {
+            (own, around)
+        };
+        let front = draft.add_shell(ShellRecord::new(front)).map_err(full)?;
+        let back = draft.add_shell(ShellRecord::new(back)).map_err(full)?;
+        sides.push([front, back]);
+    }
+    let mut vids: BTreeMap<usize, VertexId> = BTreeMap::new();
+    let mut eids: BTreeMap<(usize, usize), EdgeId> = BTreeMap::new();
+    let interval = Extent1d::new(0.0, 1.0).ok_or_else(refuse)?;
+    for (f, (loops, out)) in faces.iter().zip(outs).enumerate() {
+        let Some(frame) = Frame::new(
+            (out.n * out.c).to_point(),
+            out.n,
+            if out.n.x.abs() < 0.6 {
+                Vec3::new(1.0, 0.0, 0.0)
+            } else {
+                Vec3::new(0.0, 1.0, 0.0)
+            },
+        ) else {
+            return Err(refuse());
+        };
+        let (o, x, y) = (frame.origin(), frame.x().as_vec(), frame.y().as_vec());
+        let uv = |p: Vec3| Point2::new((p.to_point() - o).dot(x), (p.to_point() - o).dot(y));
+        let mut records = Vec::with_capacity(loops.len());
+        for l in loops {
+            let k = l.len();
+            let mut us = Vec::with_capacity(k);
+            for i in 0..k {
+                let (a, b) = (get(l, i, 0), get(l, (i + 1) % k, 0));
+                let (lo, hi) = (a.min(b), a.max(b));
+                for w in [lo, hi] {
+                    if let std::collections::btree_map::Entry::Vacant(slot) = vids.entry(w) {
+                        slot.insert(
+                            draft
+                                .add_vertex(VertexRecord::new(vp(w).to_point()))
+                                .map_err(full)?,
+                        );
+                    }
+                }
+                let (vl, vh) = (
+                    vids.get(&lo).copied().ok_or_else(refuse)?,
+                    vids.get(&hi).copied().ok_or_else(refuse)?,
+                );
+                let (pl, ph) = (vp(lo).to_point(), vp(hi).to_point());
+                let edge = if let Some(&e) = eids.get(&(lo, hi)) {
+                    e
+                } else {
+                    let line = Line::new(pl, ph - pl).map_err(|_| refuse())?;
+                    let geom = EdgeGeom::new(
+                        EdgeShape::Curve {
+                            curve: Curve::Line(line),
+                            interval,
+                        },
+                        [vl, vh],
+                    );
+                    let e = draft.add_edge(geom).map_err(full)?;
+                    eids.insert((lo, hi), e);
+                    e
+                };
+                let (ul, uh) = (uv(vp(lo)), uv(vp(hi)));
+                let line = Line2::new(ul, uh - ul).map_err(|_| refuse())?;
+                us.push(EdgeUse::new(
+                    edge,
+                    if a == lo {
+                        Sense::Forward
+                    } else {
+                        Sense::Reversed
+                    },
+                    UseGeom::Pcurve {
+                        curve: Curve2::Line(line),
+                        interval,
+                    },
+                ));
+            }
+            records.push(LoopRecord::new(us));
+        }
+        let s = get(&comp, f, 0);
+        let side = shells
+            .iter()
+            .position(|&t| t == s)
+            .and_then(|i| sides.get(i).copied())
+            .ok_or_else(refuse)?;
+        let id = draft
+            .add_face(FaceRecord::new(
+                Surface::Plane(Plane::new(frame)),
+                side,
+                records,
+            ))
+            .map_err(full)?;
+        for &src in &out.srcs {
+            let origin = match src {
+                Src::Face(g) => Origin::Face(g),
+                Src::Step(e) => Origin::Edge(e),
+            };
+            draft.derive(id, origin).map_err(|_| refuse())?;
+        }
+    }
+    match draft.finish(cx.doc) {
+        Ok((brep, changes)) => Ok(Planar::Solid(Box::new((brep, changes)))),
+        Err(_) => Err(refuse()),
+    }
+}

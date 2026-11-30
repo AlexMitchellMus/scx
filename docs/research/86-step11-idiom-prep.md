@@ -542,11 +542,11 @@ dependency; each crate's first row creates the crate and appends its `layers.txt
 | WE1 | weld | Create the crate. The bead body: crown cylinder or flat, exact toe and room checks, `&Brep`, typed refusals kept | M | — | weld → make | Opus |
 | WE2 | weld | `beads` for picked joints; 15 inventory rows | S | WE1 | — | Sonnet |
 | WE3 | weld | Weld symbols on scx-planar types; 8 inventory rows | S | WE1 | weld → planar | Sonnet |
-| CD0 | cadir | The dependency study: neutral model in scx, converter outside (§9 Q2); owner ruling | S | — | — | Opus |
-| CD1 | cadir + step | The shared finishing step for neutral models (§9 Q7) | M | CD0 | per Q7 | Opus |
-| CD2 | cadir | The reader, one pass per region (R22), no snapping; hostile-input caps | L | CD1 | cadir → brep, stitch | Opus |
-| CD3 | cadir | The writer with certified NURBS bounds (§9 Q5) | M | CD2 | — | Sonnet |
-| CD4 | cadir | Port the 61 tests as truths (one ~100-row slice) | M | CD2, CD3 | — | Sonnet |
+| CD0 | cadir | The dependency study (§9 Q2). Studied 11-30: neutral std-only `Model` in scx, converter in the application, no new group ("CD0 study"); owner ruling | S | — | — | Opus |
+| CD1 | cadir + step | Create the crate with the `Model` types (plain data, string ids, carriers by kind, `Other`); the shared finishing step (§9 Q7) | M | CD0 | cadir → brep, stitch; per Q7 | Opus |
+| CD2 | cadir | The reader from `Model`, one pass per region (R22), no snapping; hostile-input caps; the converter copy counted against the pin's `read_bodies` | L | CD1 | — | Opus |
+| CD3 | cadir | The writer into `Model` with certified NURBS bounds (§9 Q5) | M | CD2 | — | Sonnet |
+| CD4 | cadir | Port the 61 tests as truths over hand-built `Model`s (one ~100-row slice); cadmpeg-behaviour tests named and moved to the application | M | CD2, CD3 | — | Sonnet |
 | IS1a | import-sc | Create the crate. Pin-free decoder of `SCBREP05`'s bounded tagged value tree, caps before allocation, typed errors, proptest fuzzing; 10 `native.rs` rows | S | — | import-sc → record | Opus |
 | IS1b | import-sc | The schema-4 body record (regions, topology, curves, pcurves, blend and part) mapped by hand from the value tree to plain data; metadata as data | M | IS1a | — | Sonnet |
 | IS2 | import-sc | Records to scx geometry by checked constructors, curves (TP-curve-c rows) and stored definitions where present (§9 Q13) | M | IS1b | import-sc → brep, surface, curve | Sonnet |
@@ -630,7 +630,7 @@ record, check, make, boolean, planar).
 |---|---|---|---|---|
 | 11-30 | Proposed 11-30, for review (amended after review-86) | **Step 11 plan.** Helpers compose and compute no new geometry (R18); features run the contract at exit, frames and weld return `Done` (R19); libraries stay std-only (R20); names are ids (R21); loading decides once per entity (R22); no application policy (R23); features are memo-ready (R24). To Next keeps pieces by a proved side per cut edge; import-sc heals through stitch only; ST11 has an scx half and an application half | 01 §1.2, §11.2; 04 11-27. Against: FE2's proof may cost more than sampling on curved walls | 86 §1.2, §8 |
 | 11-30 | Proposed 11-30, for review | **`scx-fates` derives fates from `Changes`, stores only `Changes` and makers' `Role`s, and composes by `Changes::then`** | One source of truth. Against: thin crate | 86 §2 |
-| 11-30 | Proposed 11-30, for owner review | **CADIR through a neutral model in scx**, the converter from `cadmpeg-ir` outside the library layer (a new external group in `layers.txt`) | R20. Against: duplicated types | 86 §6 |
+| 11-30 | Proposed 11-30, for owner review (settled by CD0) | **CADIR through a neutral model in scx**, the converter from `cadmpeg-ir` in the application; no new `layers.txt` group (CD0 study) | R20. Against: duplicated types | 86 §6, CD0 study |
 
 ## 12. What this note did not do
 
@@ -639,6 +639,592 @@ record, check, make, boolean, planar).
 - It did not read the application beyond the files 01 and the inventory name.
 - It moves the two offset-ribbon inventory rows to 80's OF rows without editing 81-data.
 
+## CD0 study (11-30)
+
+The dependency study for `scx-cadir` (§6.4, §9 Q2). It is a study only: no crate, no code, so there
+are no check tails and no work counts. Sources: the `cadmpeg-ir` 0.6.3, 0.6.7 and 0.6.12 packages
+and their manifests, the cadmpeg repository's licence files, the pin's `D/` (manifest, `lib.rs`,
+`geometry.rs`, `write.rs`, both test files), the pin's callers (`A/kernel` exchange route and
+backend, `A/kernel` `step_in/records.rs`, `A/io` `native_cad`), scx's `layers.txt` and scx-step's
+`build` and `skeleton`. Labels as in the header.
+
+### What `cadmpeg-ir` is (READ)
+
+- **Licence.** The code is Apache-2.0. The package manifest says so, and the repository holds
+  `LICENSE` (Apache-2.0) and `LICENSE-docs` (CC BY 4.0, for the documentation only). The package
+  ships no licence file of its own. It meets the licence bar, so it may be read and used.
+- **What it is.** cadmpeg's neutral CAD document (`CadIr`): the topology `body → region → shell →
+  face → loop → coedge → edge → vertex` over arenas with typed string ids, surface and curve
+  carriers (analytic, NURBS, procedural, placed, polygonal, unknown), plus annotations, PMI,
+  appearance, drawings, sketches, features, tessellation, provenance, a codec API, validation and
+  diffing. About 188,000 lines in 0.6.12 (MEASURED, `wc`). Its README says constructors leave
+  document invariants unchecked and `validate_neutral` must be called. The wire form is JSON, and
+  it refuses any `ir_version` other than its own (`IR_VERSION = "10"` in 0.6.12).
+- **What it pulls in.** Normal dependencies: serde with derive, serde_json (`unbounded_depth`,
+  `raw_value`), serde-value, sha2, base64, thiserror, libm and `cadmpeg-core`. `cadmpeg-core`
+  adds flate2, memchr, roxmltree and ruzstd. The pin's lock graph reachable from it has 74 crates.
+  That is an upper bound, because optional features such as schemars are counted.
+- **How fast it changes.** The pin pins it exactly (`=0.6.12`), and its root manifest says the
+  "IR and codec APIs change between minor versions". In the three cached releases `topology.rs` is
+  unchanged, but the geometry modules change by about 400 diff lines between 0.6.7 and 0.6.12, and
+  `document.rs` by about 30 (MEASURED, `diff`). Geometry is the part a reader depends on most.
+
+### What the pin's CADIR code does, and what the application needs from it (READ)
+
+- `D/` reads a `CadIr` into pin records region by region (`read_bodies(ir, trims) -> Bodies`, with
+  `Failure`s naming refused regions, and `tolerance(ir)`). It writes a record back as one body
+  (`write_body(model, record, prefix, name) -> Result<Written, WriteError>`). The finishing step is
+  solidcore-step's `Assembly` (pcurves, seams, tolerances, canonical order), so a file read through
+  CADIR and the same file read as STEP give the same record. Its cadmpeg surface is narrow:
+  topology (`Shell`, `Face`, `Loop`, `Coedge`, `Edge`, `Vertex`, `Region`, senses), the carrier
+  enums (`SolvedSurfaceGeometry`, `SolvedCurveGeometry`, `ProceduralSurfaceDefinition`, placed
+  forms, analytic and NURBS payloads), `Transform`, ids and checked scalars. It uses no
+  annotation, PMI, appearance, codec or diff type.
+- Of the 61 tests, 34 are reader tests and 27 writer tests. Two start from cadmpeg's `unit_cube`
+  example. Four go through serde_json to set a field (a position, or a face's or edge's tolerance)
+  to a value cadmpeg's constructors would not accept: hostile input is built by going round the
+  type.
+- **The application** (`A/io` `native_cad`) already depends on `cadmpeg-core`, `cadmpeg-ir` and
+  `cadmpeg-registry` itself. It decodes FreeCAD, Rhino and USD files into `CadIr`, calls
+  `read_cadir` (the kernel route to `read_bodies`) and keeps the records in the design
+  (`A/kernel` `step_in/records.rs`). Going the other way, it calls `write_cadir` per body
+  (`cadir_out.rs`) and lets cadmpeg's STEP and IGES codecs write the file. So what it needs from
+  the kernel is a pair of conversions: a neutral B-rep to bodies, with a named refusal per region,
+  and a body to a neutral B-rep. It does not need cadmpeg's types to cross the kernel boundary.
+  The application pins cadmpeg itself, and its version is the application's choice.
+
+### Options (JUDGED)
+
+**A. A neutral model in scx, with the converter in the application.** `scx-cadir` defines plain
+data with public fields: a `Model` of bodies, regions, shells, faces, loops, coedges, edges and
+vertices, referenced by the source's string ids, and carriers by kind (line, circle, ellipse,
+parabola, hyperbola, NURBS curve, polyline; plane, cylinder, cone, sphere, torus, NURBS surface,
+extrusion, revolution, placed; and `Other { kind }` for what scx does not read). Senses follow
+STEP, units are declared, and the tolerance is a field. The application maps `CadIr` to this model
+and back, one field at a time.
+- For: libraries stay std-only (R20, `layers.txt` `[external]`), so scx's CI, its wasm check and
+  its lock never see cadmpeg. A cadmpeg release never forces an scx release, and scx's public API
+  never exposes another crate's types. Public fields make hostile values directly constructible, so
+  the pin's four serde round trips become plain assignments and the hostile-input truths (§6.3) are
+  ordinary tests. Every judgement stays in scx and is tested there: id lookup, caps, a rigid
+  placement, degenerate edges, the cone kept a cone, rounding of near values. Whoever already pins
+  cadmpeg, the application, owns the code that changes when cadmpeg changes. The topology is
+  STEP's, so the same model can carry scx-step's plans if CD1 shares the finishing step (Q7).
+- Against: the types are duplicated (§10), so adding a carrier needs two edits. The converter is
+  not tested in scx's CI. An import makes one extra linear copy of the model.
+
+**B. `scx-cadir` depends on `cadmpeg-ir`.**
+- For: no duplicated types and no copy. The pin's reader would port more literally, and
+  cadmpeg's `validate_neutral` would come for free.
+- Against: it is the first non-std library dependency, and it breaks R20 and the `[external]`
+  rule that 04 accepted (S11). It brings serde, serde_json, sha2, base64, cadmpeg-core and its
+  decompressors into every scx build, including wasm. The pin has to be exact (`=`), and the
+  geometry modules change in patch releases, so scx would release in lockstep with cadmpeg and
+  with whatever the application pins. Two `=` pins in one semver range cannot both resolve, so a
+  mismatch breaks the application's build. cadmpeg's constructors leave invariants unchecked, so
+  scx would still validate everything itself, and "free validation" gains little. Hostile-input
+  tests would still need serde detours.
+
+**C. A as the model, plus an adapter crate in the scx workspace under a new group** (for example
+`[adapter]`, which may use crates listed in `[adapter-external]`; nothing depends on it).
+- For: the converter is tested in scx's CI against cadmpeg's own examples. A STEP-parity test
+  through cadmpeg's STEP codec could run in scx.
+- Against: scx's CI and lock carry cadmpeg's dependency tree all the same, just outside the
+  libraries. The adapter must use exactly the application's cadmpeg pin or the application cannot
+  use it. That makes it application code in scx's repository, bumped in two places. The parity it
+  would test is cadmpeg's reading of STEP against scx-p21's, which is cadmpeg's property, not
+  scx's. scx's own parity truth is better made structural: scx-step and `scx-cadir` share one
+  finishing step over the same model (CD1).
+
+### Adversarial check (JUDGED)
+
+- *"A just moves the risk into an untested converter."* The model is shaped so that the converter
+  makes no judgement: every reference stays a string id, every carrier keeps its source form
+  (placed stays placed, cone stays cone, unknown kinds become `Other`), and every check is in scx.
+  What is left is a rename. The application's own tests will have to cover it: today
+  `A/kernel` `route/exchange.rs` only checks that the routed and direct `write_cadir` agree
+  and that the refusal text matches, so the converter needs its own round-trip tests there. ST11's application half
+  re-runs the application's CADIR imports on solidcorex, so the converter is tested end to end
+  before step 11 closes.
+- *"The copy costs time on large imports."* It is one allocation pass, linear in the model, next to
+  surface building and the finishing step. CD2 counts it: copy time against `read_bodies`' total on
+  the same models. If it is not small, a borrowed-view variant (`Model<'a>` over `&str`) removes
+  the string copies without changing the decision.
+- *"Duplication drifts from cadmpeg."* The model mirrors STEP's topology, which cadmpeg's does too
+  and which has not changed in the three releases. Carrier kinds scx cannot read arrive as `Other`
+  and are refused with their name, never silently.
+- *"C costs little and catches drift early."* The deciding cost is the lockstep pin, not the
+  compile time: an adapter that does not match the application's exact cadmpeg version is useless
+  to the application. C stays open if the application asks for it later. Adding the group then
+  is a `layers.txt` change and a ruling, and it needs nothing from A's types.
+
+**Decision (proposed): A.** `scx-cadir` owns a std-only neutral `Model` and reads it and writes it.
+The `CadIr` ↔ `Model` converter lives in the application, which already pins cadmpeg. There is no
+cadmpeg-ir dependency and no new `layers.txt` group now. This replaces §11's third row, which
+proposed the new group.
+
+### CD1-CD4 settled to match (JUDGED)
+
+- **CD1** creates `scx-cadir` with the `Model` types (plain data, public fields, string ids,
+  carriers by kind, `Other { kind }`, declared units and tolerance). It also decides Q7, the home
+  of the finishing step shared with scx-step. If that home is scx-step, the edge is cadir → step.
+  If the model should also carry scx-step's plans, the model moves to wherever the finishing step
+  lands. Edges: cadir → brep, stitch, plus Q7's edge.
+- **CD2** reads `Model` into bodies: one pass per region (R22), each id looked up, caps checked
+  before any work, rigid placement checked, no snapping. It counts the cost of the application's
+  copy against the pin's `read_bodies` on the same models, built in Rust because scx has no
+  cadmpeg.
+- **CD3** writes a body into `Model`: exact definitions where the model has them, and NURBS with a
+  certified distance bound otherwise (Q5). The application converts the `Model` to `CadIr`.
+- **CD4** ports the 61 tests as truths over `Model` values built in Rust. The two `unit_cube` tests
+  start from a hand-built cube, and the four serde-detour tests become direct field values. Any
+  test of cadmpeg's own behaviour goes to the application's converter tests, and CD4 names each one
+  it moves.
+- **ST11's application half** covers the converter: the application's CADIR imports and exports
+  run on solidcorex through it.
+
+**Proposed 04 row:** `| 11-30 | Ruled 11-30 (coordinator), for review | CD0: scx-cadir owns a
+std-only neutral Model (plain data, string ids, carriers by kind, Other for unread kinds) and reads
+and writes it; the CadIr ↔ Model converter lives in the application, which already pins cadmpeg;
+no cadmpeg-ir dependency and no new layers.txt group. Accepted. | For: R20 and [external] kept;
+cadmpeg releases never force scx releases; hostile values directly constructible; every judgement
+tested in scx; cadmpeg-ir is Apache-2.0 but brings serde, serde_json, sha2, cadmpeg-core and an
+exact pin whose geometry changes in patch releases. Against: duplicated types; converter tested
+only by the application and ST11; one linear copy per import (CD2 counts it). Open: an in-repo
+adapter group (option C) if the application asks; Q7 decides where Model and the finishing step
+live. | 86 CD0 study |`
+
+## CD1 as built (11-30)
+
+CD1 creates `scx-cadir` with the neutral `Model` and settles §9 Q7: the finishing step is now
+`scx_step::assemble`, a public module with no file reading in it, and scx-step's build is a front
+end that feeds it from the file's entities.
+
+### Q7: where the shared finishing step lives (decided)
+
+**Decision: in scx-step, as the public module `assemble`, free of `scx_p21`; the edge is cadir →
+step.** The builder's second half (gaps, pole joints, seams, pcurves, orientation, the draft's
+finish) reads only the shells' entity, role and reversal, the body's kind and its uncertainty, so
+it splits cleanly from the half that reads entities. `Assembler` takes vertices, edges and faces
+pushed by the caller under the caller's `u64` keys, then `finish`es; `sew` is the closing-gaps
+tail (exploded sheets sewn by `sew_within`).
+
+- For: the smallest move that shares the step. The code moves as it was, the STEP build makes the
+  same calls in the same order (the push API keeps step's lazy traversal, so the same error
+  surfaces first), and the module keeps scx-step's own result types (`BuildError`, `Raise`,
+  `Note`, `Recognition`) that the CADIR reader must also give. scx-p21 is std-only, so the edge
+  costs compile time and nothing else. The module imports nothing of p21, so a later move to
+  cadir or a crate of its own is a file move plus re-exports.
+- Against: a neutral reader depends on a crate named for a format and pulls scx-p21 in
+  transitively. The result types are named for STEP's build (`BuildError`), which a CADIR caller
+  will read as odd.
+- Alternatives rejected: **scx-stitch** (stitch heals within a distance; the assembler builds
+  exactly what the source says and only records raises, so putting it there blurs R22's line
+  between building and healing). **cadir below step** (cadir would own the types step returns:
+  `BuildError`, `Note`, `Raise` and the shell roles move, a public-API churn on every step
+  caller for a placement question). **A new crate `scx-assemble`** (cleanest name, but not in
+  01's crate table and it needs a ruling; it stays the move to make if a third reader appears).
+- Adversarial check. *"The model should carry step's plans too, so the model moves with the
+  step"* (CD0's conditional): step does not need `Model` as an intermediate; making the STEP build
+  copy its entities into string-keyed `Model` values would add a linear copy and string keys to
+  every STEP import for no correctness gain. Both readers share the step at the `Assembler` API
+  instead, which is where parity is decided. *"The `u64` keys leak STEP's entity numbers into a
+  neutral API"*: they are the caller's keys, never read for meaning; CD2 maps each string id to
+  its index. *"Opaque `Corner` is ceremony"*: it makes an edge whose vertex the assembly never
+  made unrepresentable, which matters once a hostile `Model` drives the API.
+
+### What landed
+
+- `crates/scx-step/src/assemble.rs` (+ `assemble/seam.rs`, moved from `build/seam.rs`):
+  `Assembler::{new, allowance, vertex_of, add_vertex, edge_of, add_edge, add_face, note,
+  recognized, finish}`, the specs `ShellSpec`, `EdgeSpec`, `BoundSpec`, `FaceSpec`, the opaque
+  vertex handle `Corner`, the result `Assembled`, and `allowance(doc, uncertainty)` and `sew`.
+  An edge's sense comes back as `Sense`, not a bool.
+  Main's 11-30 stitch lineage (`through`: a stitched body's edge and vertex maps follow the
+  stitch) and the scratch-taking `volume_sign` came in with the merge and live in `sew` and
+  the orientation step.
+- `crates/scx-step/src/build.rs`: the p21 front end (`Reading`: exchange, reader, assembler),
+  `build`, `build_closing_gaps`, `import` unchanged in signature and behaviour.
+- `crates/scx-cadir`: `Model` (units, `tolerance: Option<f64>`, and per-kind tables of bodies,
+  regions, shells, faces, loops, coedges, edges, vertices, curves, surfaces), all plain data
+  with public fields and `String` ids. Topology after STEP: `FaceLoops::{Unspecified,
+  Classified}`, `Boundary::{Vertex, Ring}`, `EdgeCarrier::{Free, Endpoints, Curve, Bounded}`,
+  a crate-local `Sense` and `BodyKind`. Carriers: `CurveCarrier::{Line, Circle, Ellipse,
+  Parabola, Hyperbola, Nurbs, Polyline, Degenerate, Placed, Other { kind }}` and
+  `SurfaceCarrier::{Plane, Cylinder, Cone, Sphere, Torus, Nurbs, Extrusion, Revolution, Placed,
+  Other { kind }}`; placements are a 3×4 matrix the reader checks for rigidity; `LengthUnit`
+  with `Other { name, millimetres }`. Nothing is validated on construction (CD2 does it).
+  `scx_cadir::assemble` re-exports the step. Edges: brep, step, stitch (brep and stitch for
+  CD2). The crate's own `Sense` is used rather than `scx_num::frame::Sense`, whose meaning is
+  about frame axes and which has a `Default`.
+- `layers.txt`: `scx-cadir` after `scx-step`. Workspace members and default-members.
+
+### Sources
+
+The pin's `solidcore-cadir` (`lib.rs`, `geometry.rs`) for what the reader needs from the model
+and the lesson that its records are finished as STEP's are; cadmpeg-ir 0.6.12's `topology.rs`
+(Apache-2.0, read for shape only: face loops, loop boundary, edge carrier, shell members); ISO
+10303-42's topology for the senses and `VERTEX_LOOP`. The decision to keep the pin's "finish as
+STEP does" is kept because it makes STEP parity structural, which beats a parity test.
+
+### Tests and work counts
+
+- `scx-step/tests/assemble.rs` (3, new): a box `[0,2]×[0,3]×[0,4]` fed straight to the
+  assembler: 8/12/6 entities, volume 24 (closed form), no notes, import check clean; fed with
+  every normal inward, one `TurnedShell` and volume +24; face keys back in order.
+- `scx-cadir/tests/model.rs` (4, new): a hand-built unit cube (counts; each edge used twice in
+  opposite senses; every loop closes) and a hostile model as a plain value.
+- The 138 existing scx-step tests pass unchanged (none edited or removed).
+- Work added to the STEP path: one `BTreeMap` lookup per vertex made and per edge made (the
+  assembler's own guard against a repeated key, which the front end already checked). Nothing
+  else: the same entity reads, inversions, gap enclosures and pcurve writes in the same order.
+- Difftest: not run; scx-difftest does not compare scx-step.
+
+### Open
+
+- CD2 maps string ids to `u64` keys and reads carriers through scx-step's `geom` equivalents;
+  any shared carrier-to-`Curve`/`Surface` conversion it needs is its call.
+- The result types keep STEP's names (`BuildError`, `Built`); a neutral rename is a later
+  cleanup if a third reader appears (with the move to `scx-assemble`).
+- Angular tolerance is not in `Model` (scx reads none); add it when a reader needs it.
+## 13. FA1 as built (11-30)
+
+### 13.1 What it builds
+
+New crate `scx-fates` (layers.txt after `scx-step`; edges fates → brep and fates → num, the
+latter for `ErrorKind` only; dev-dependencies scx-make and scx-boolean for the tests).
+
+- `Fate<I> { Kept, Modified(Touch), Split(Vec<I>), Merged { into }, Deleted }`, derived from a
+  step's `Changes` when asked and never stored. A split lists its pieces in the order the edit's
+  `Split` gives them; a kept or modified entity reads its `Touch` from the `Changes`.
+- `Step`: one edit's `Changes`, plus each entity's heirs of its own kind found once when the step
+  is made (the pieces of its split, the survivor that absorbed it, the new entities made from a
+  part of it). `Step::new`, `changes`, `into_changes`; its queries are crate-private.
+- `History`: the start body's live face, edge and vertex ids (a bit per id) and the steps. Bodies
+  are numbered `0..=len`.
+  - `push(&mut self, Step) -> Result<(), FateError>` checks that the step fits the last body:
+    everything it changes, removes, merges, splits or names as an origin is held, and everything
+    it creates has an id never used before. It checks before it writes anything, so a refused
+    step leaves the history unchanged.
+  - `check_head(&Brep)` certifies that a body holds exactly the last body's ids.
+  - `holds(id, at)`, `fate(id, at)`, `fates::<I>(at)`.
+  - `follow(id, from, to) -> Vec<I>` walks a name forward step by step.
+  - `origins(id, at, back_to) -> Vec<Source>` walks it back, across kinds as `then` does. A kept
+    entity stands for itself, the entities it absorbed and what it took in.
+  - `shared_split(id, at, since) -> Option<Vec<I>>` asks the pin's `mark_shared_split` question.
+    When `id` comes from one entity of its kind that lives on in two or more, it returns those
+    entities. It is a query, not a stored flag.
+  - `fold(from, results, operand) -> History` composes steps by `Changes::then` into a one-step
+    history starting at body `from`, so the same queries read the fold.
+- `Source { Face, Edge, Vertex, Offset(Entity), Operand { step, operand, entity }, Made { step } }`.
+  `Made` is listed only when nothing else is, as in `Origins`.
+- `FateError { UnknownEntity { entity, at }, StepOutOfRange { step, len }, Reversed { from, to },
+  Conflict { step, entity, cause: Conflict { NotAlive, Reused } }, Head { entity, in_body } }`.
+  Every variant has kind `Refused`, a stable name and Display.
+
+Lines: src 1,021 in six files, tests 398 in one.
+
+### 13.2 Finding: the fold is not the walk across a merge then a split
+
+86 §2.4's chain truth says following through `History` equals following through the `then` fold.
+It does not hold where a step splits the survivor of an earlier step's merge. MEASURED on the test
+chain:
+
+- Step 1's slot cuts face 7 off the top (face 1).
+- Step 2's fill merges 7 back into 1.
+- Step 4's slot splits 1 into {1, 27}, across both former halves.
+
+The walk gives `follow(7, 1, 4) = {1, 27}`. The fold over steps 1..4 gives `{1}`. The cause is in
+`then` (`First::own`): a later origin naming a merge survivor resolves to the survivor plus its
+`taken` origins, not its `absorbed` entities. That is the documented rule for one edit, "splits
+before merges". Geometrically the walk is right: face 27 holds area that was face 7.
+
+The test `a_fold_agrees_with_the_walk_but_across_a_merge_then_split` checks every range and all
+three kinds. Fold and walk are equal everywhere, except on ranges that hold both that merge and
+that split. There the fold's answers are a subset of the walk's, and the difference includes
+face 7. The fold's docs say so. Whether `then` should resolve a survivor to include what it
+absorbed is a brep question (Open).
+
+### 13.3 Decisions (proposed for ruling)
+
+1. **`push(&mut self, Step) -> Result<(), FateError>`, not 86 §2.6's `push(self, Step) -> Self`.**
+   - For:
+     - A step that does not fit is a typed refusal, not a silently wrong history.
+     - A by-value push that fails would drop the history unless it returned it inside the error.
+     - Checking before writing gives the same all-or-nothing guarantee as the by-value form.
+   - Against: the shape differs from the plan's, and a builder chain reads as statements, not one
+     expression.
+   - Adversarial check: `Result<Self, (Self, FateError)>` would keep the by-value form, but it
+     makes every caller destructure a pair to recover.
+     `a_step_that_does_not_fit_is_refused_and_changes_nothing` checks that the history is equal
+     before and after a refused push, for both causes.
+2. **The history keeps the start body's live ids, not only `Changes`.**
+   - For:
+     - Without them a stale or never-made id cannot be told from an untouched one. 86 §2.6 asks
+       for `UnknownEntity`, and a silent `Kept` for a wrong id is the failing default 86 §2.3
+       hunts.
+     - The ids also give `push` its fit check and `check_head` its certificate.
+     - The cost is one bit per id at the start.
+   - Against:
+     - `History::new` takes a body, where the plan's `History { steps }` took none.
+     - `fates` asks for a body index, not `(changes, before, after)`.
+   - Adversarial check: passing `before`/`after` to every query (the plan's `fates` signature)
+     moves the same knowledge to every caller and checks nothing at `push`. Only `Changes` and the
+     start ids are stored. Heirs are derived once per step and never serialised (FA3 stores
+     `Changes`).
+3. **Step queries are crate-private; `fold` returns a `History`.**
+   - For: every public question goes through a check that the entity exists at that body. The fold
+     is read through the same API, so no second query surface exists.
+   - Against: a caller holding one bare `Changes` must wrap it as `History::new(before)` plus one
+     `push` to ask a fate.
+4. **`follow` stays within a kind; `origins` crosses kinds.**
+   - For:
+     - Heirs of one kind are what fates and shared splits need.
+     - Origins read the declared `Origin`s, which name other kinds (a face made along an edge),
+       as `then` does.
+     - `origins` includes absorbed entities, so the inverse truth holds: forward then back gives
+       the start. It is tested over every pair of bodies, all three kinds.
+   - Against: `follow` and `origins` are not exact mirrors. A face made along an edge is in that
+     edge's `origins` walk, but not in its `follow`.
+5. **`LineageError` is not wrapped.**
+   - For: no path in FA1 calls `carry` or produces it, and a variant no code returns is dead
+     surface.
+   - Against: 86 §2.6 listed it. FA2 or FA3 adds it when a path produces it (`#[non_exhaustive]`).
+6. **scx-num as a normal dependency, for `ErrorKind`.**
+   - For: every crate's errors report `kind() -> scx_num::error::ErrorKind`, and scx-brep does not
+     re-export it.
+   - Against: 86 §8 names only fates → brep. num sits below brep, so the edge adds no layer
+     cycle (`xtask lint` layers pass).
+7. **No difftest.**
+   - For: the pin's history names faces by canonical position (`FaceProv` vectors), which ids do
+     not map to, and BR7 already ported its behaviours onto `Changes` (86 §2.4).
+   - Against: nothing in FA1 is compared against the pin. Every truth is a law of the walks over
+     real edits.
+
+### 13.4 Tests
+
+`crates/scx-fates/tests/history.rs` runs a real chain of edits on a 10 mm block:
+
+1. A slot cut through the top: a split.
+2. The slot filled again: the boolean merges the top's pieces.
+3. `Draft::merge_faces`: a heal that finds nothing, an empty edit.
+4. A slot across the merged top: a split of the survivor.
+
+The tests:
+
+- `every_entity_is_accounted_for_once_a_step` (partition, all kinds). One fate per entity, each
+  agreeing with `follow`. Everything followed to is in the next body. Every entity of the next
+  body is followed to or new. `check_head` passes after each push.
+- `forward_then_back_gives_the_start` (inverse, every body pair, all kinds).
+- `a_merged_face_follows_its_survivor_into_a_later_split`.
+- `a_fold_agrees_with_the_walk_but_across_a_merge_then_split` (§13.2). Every range and kind, for
+  `follow` and for the body sources of `origins`.
+- `a_one_step_fold_is_the_step`: a fold of one step with the identity numbering equals that
+  step's `Changes`.
+- `the_pieces_of_a_split_are_a_shared_split`. This includes step 4's pieces asked since body 2,
+  across the empty heal.
+- `stale_unknown_and_out_of_range_names_are_refused`: `UnknownEntity` for a face already merged
+  away and for one not yet made, `StepOutOfRange`, `Reversed` both ways, and a fold past the end.
+  It also checks the kind, name and Display.
+- `a_step_that_does_not_fit_is_refused_and_changes_nothing`: `Conflict::Reused` and
+  `Conflict::NotAlive`, then `Head`.
+- `the_same_edits_give_the_same_history`: determinism.
+
+No expectation is a number from the pin. Bugs found: the fold difference (§13.2, in brep's
+`then`, not fixed here).
+
+### 13.5 Work and cost
+
+Existing paths: none changed, so no work is added to them. The crate is new, and nothing calls it
+yet. Throwaway timers, not committed, ran on the test chain on a loaded box (optimised test
+profile, mean of 2,000 runs). The final body has 10 faces, 24 edges and 16 vertices.
+
+| What | Mean time |
+|---|---|
+| `Step::new` + `push` + `check_head`, all four steps | 12.2 µs |
+| `follow`, one face, 0 → 4 | 150 ns |
+| `origins`, one face, 4 → 0 | 295 ns |
+| `fold` of the four steps | 22.3 µs |
+| One of the chain's booleans | 384 µs |
+
+The history costs about 3% of one boolean per step. A query is linear in the steps walked, and
+logarithmic per step through the heirs map. Validating a step in `push` and holding the start ids
+in bits is linear in the step's `Changes`.
+
+### 13.6 Checks
+
+- `cargo fmt --all`: clean.
+- `cargo clippy -p scx-fates --all-targets -- -D warnings`: clean.
+- `cargo nextest run -p scx-fates`: 9 passed.
+- `cargo run -q -p xtask -- lint`: "layers: 36 crates in order", "headers: 1185 files", "lint:
+  passed".
+
+### 13.7 Sources
+
+- The pin's `R/brep/history.rs` (read with grep and sed): `FaceProv`, `Change`, `substitute`,
+  `mark_shared_split`. The shared-split rule is taken from `mark_shared_split`: a face whose single
+  origin is the origin of several faces is a split piece.
+- scx-brep's `Changes`, `EntityChanges`, `Origin`, `Origins` and `Changes::then`
+  (`changes/then.rs`, BR7), read in full. Reading them found §13.2.
+- No other kernel's naming or history code was read for FA1. The shape follows from `Changes`
+  and 86 §2.
+
+### 13.8 Open
+
+- **brep:** should `Changes::then` resolve a merge survivor to include the entities it absorbed,
+  so that the fold equals the walk (§13.2)? It changes `then`'s output and its tests, so it is a
+  brep task, not FA1's.
+- FA2: `Roles` per step, an `Option<Roles>` field on `Step`.
+- FA3: the record. It stores the start ids and each step's `Changes`; heirs are rebuilt by
+  `Step::new`.
+- Compaction (`IdMap` renumbering) as a step kind. It is not in `Changes` today, so a history
+  across a compaction must start again.
+- `LineageError` once a path produces it (§13.3 decision 5).
+
+## 14. BR-then as built (11-30)
+
+### 14.1 What changed
+
+`Changes::then` (`scx-brep/src/changes/then.rs`) now resolves a later origin that names the
+survivor of an earlier merge to the survivor and **all it took in**: the entities it absorbed,
+then what the new entities it took in came from. Before, `First::own` returned the survivor
+plus `Merge::taken` only, so the absorbed entities were dropped (§13.2). The change is three
+lines in `First::of`: each survivor's holdings are `absorbed` (as origins) followed by
+`taken`, kept even when `taken` is empty. No public API changes.
+
+On FA1's chain the fold now gives `follow(7, 1, 4) = {1, 27}`, as the walk does.
+
+### 14.2 Decision (proposed for ruling)
+
+**A survivor stands for itself, what it absorbed and what it took in, across edits as within
+one.**
+- For:
+  - It is what one edit already does. `Log::resolve` reads a started-with survivor as itself
+    plus `held`, and `held` includes the absorbed entity (`Log::absorbed` pushes
+    `Origin::of(absorbed)`). The port test `a_merge_then_a_cut_is_carried_edit_by_edit`
+    already checks this within one edit: `g`'s origins are `[f0, f1]`. `then` was the only
+    place that disagreed.
+  - It is what the geometry says. Face 27 holds area that was face 7.
+  - It makes 86 §2.4's chain truth hold: fold equals walk, forward and back, for every kind.
+  - `then`'s own doc promised "as within one edit".
+- Against:
+  - The composed origins of a piece cut from a survivor get longer, by the survivor's
+    absorbed count.
+  - §13.2 read the old output as the rule "splits before merges". That rule is about what
+    `carry` does within one edit. It is not a lineage rule: `Log` itself resolves a survivor
+    with its absorbed entities.
+- Adversarial check: could a caller depend on the old, smaller answer? The pin's attributes
+  copy on split (`Join`), so more origins means more marks carried. That is the one-edit
+  answer the port test already accepts. A quantity rule (`Halve`) still differs between
+  "carry edit by edit" and "carry the fold". That is 63 §6.13's known limit of any
+  composition, and it is unchanged. No caller's tests changed (§14.4).
+
+### 14.3 A second finding: one ambiguity of the `Changes` form (not a bug, not changed)
+
+The random chains (§14.5) found that `then` is associative on lineage but not always on the
+bytes. Two events give the same `Changes`:
+- an old entity merged into a new one;
+- an old entity removed, with a new one derived from it.
+
+Both read as "removed, and an origin of the new one". When a later edit merges that new entity
+into a kept survivor, the old entity comes out in one of two forms:
+- the left fold lists it removed and in the survivor's `taken`;
+- the right fold, or one edit (which remembers the merge), lists it absorbed by the survivor.
+
+`follow`, `back` and the fates agree in both forms. Only the record differs.
+
+**Left as is (proposed).**
+- For: callers fold left (fates, boolean `merge`, repair), so the output is deterministic per
+  caller. Picking one form would also mean changing `Log` for the "removed and derived" case,
+  which is outside this task.
+- Against: a recorded fold's bytes depend on how it was associated.
+- Open: a canonical form for `Changes`, if a record ever compares folds byte for byte. The
+  test's `canonical` shows the rewrite: move such an entity from `removed` into the
+  survivor's `absorbed`, and take the survivor out of its split.
+
+### 14.4 Callers and work counts
+
+The callers of `then` on this tree and on main are boolean `merge` (the n-ary fold),
+boolean `trim`, the repair pipeline (`repair.rs`), repair `patch`, and `History::fold` in
+scx-fates. Offset and blend do not call it, on this branch or on main.
+
+Counted with throwaway instrumentation, not committed. Each `then` ran both the old and the
+new resolution, compared the results, and appended one line per call. The run covered
+scx-boolean's `merge`, `trim` and `tp_kernel_trim` tests, all of scx-repair, and scx-fates.
+
+| Caller | Calls | Holdings entries old → new | Resolved origins old → new | Results changed |
+|---|---|---|---|---|
+| boolean `merge` | 241 | 0 → 0 | 12,320 → 12,320 | 0 |
+| boolean `trim` | 14 | 0 → 0 | 0 → 0 | 0 |
+| repair pipeline | 45 | 48 → 63 | 326 → 326 | 0 |
+| repair `patch` | 28 | 0 → 0 | 0 → 0 | 0 |
+| repair tests' own folds | 39 | 52 → 64 | 247 → 247 | 0 |
+| fates `fold` (its tests) | 2,703 | 4,475 → 6,056 | 47,259 → 47,817 | 186 |
+
+Added work is one small vector per merge survivor of the first edit, holding its absorbed ids.
+The extra origins appear only where a later edit names such a survivor. Every changed result
+is a scx-fates fold over a range holding the fill's merge and the second slot's split. Those
+folds were wrong before. In general, results change for `merge` and repair only when an earlier
+step merges entities and a later step derives from, or merges new entities into, the survivor.
+Their tests have no such case.
+
+### 14.5 Tests
+
+- `changes::tests::a_cut_from_an_earlier_merges_survivor_comes_from_what_it_absorbed`. One
+  edit merges `f0` into `f1`, the next cuts `g` from `f1`. `g` comes from `[f0, f1]`, and the
+  fold equals the same events made as one edit. It failed before the fix (`[f1]`).
+- `changes::tests::chains::a_fold_follows_as_the_walk_does`, a proptest with a fixed seed, no
+  persisted failures, and 1,024 chains of 2–5 edits with 1–4 events each. The events are
+  faces merged, cut from a face or an edge, removed or made free, and loose edges and
+  vertices merged, cut and removed. For every run of edits it checks:
+  - follow through the fold equals the walk;
+  - back through the fold equals the walk, across kinds;
+  - associativity (up to §14.3's canonical form);
+  - the whole chain folded equals the chain made as one edit (up to the same form).
+
+  Without the fix it fails on follow and on back. A cross-kind case it found: a face made
+  from an edge that a later edit merged. 24,576 more chains under three other seeds passed;
+  that run was exploration only and is not committed.
+- `chains::a_merge_an_empty_edit_and_a_cut_of_the_survivor_fold_as_walked`: FA1's chain in
+  small.
+- scx-fates (`tests/history.rs`) now asks its questions across steps through both the walk and
+  the fold (`By::{Walk, Fold}`). `forward_then_back_gives_the_start` and
+  `a_merged_face_follows_its_survivor_into_a_later_split` run both ways.
+  `a_fold_agrees_with_the_walk_but_across_a_merge_then_split` became
+  `a_fold_agrees_with_the_walk`, which asserts equality on every range, kind and direction.
+  The exception it allowed is gone. That is a strengthening, not a removal. `History::fold`'s
+  docs drop the subset caveat.
+- No test removed or weakened. No difftest: `Changes` has no pin counterpart (§13.3
+  decision 7).
+
+### 14.6 Checks
+
+- `cargo fmt --all -- --check`: clean.
+- `cargo clippy -p scx-brep -p scx-fates --all-targets -- -D warnings`: clean.
+- `cargo nextest run -p scx-brep -p scx-fates`: 181 passed.
+- `cargo run -q -p xtask -- lint`: passed.
+- The callers' tests (`scx-boolean` merge/trim/tp_kernel_trim, all `scx-repair`): 134 passed and
+  2 failed. The failures are `ends::an_empty_piece_is_cut` and
+  `truths::a_piece_wider_than_its_edge_reach_is_no_item`, both `check(..).is_clean()`. They fail
+  the same way with the old `then`, so they are not caused by this change.
+
+### 14.7 Sources
+
+- `scx-brep/src/changes.rs`: `Log::absorbed`, `Log::resolve`, and how `Log::changes` derives
+  `taken`. These are the one-edit rule that `then` now matches.
+- The port test `a_merge_then_a_cut_is_carried_edit_by_edit` (63 §6.13) and
+  `scx-fates/src/step.rs`'s `back` (FA1), which already read survivors this way.
+- No other kernel was consulted. The question was internal consistency between `then`, `Log`
+  and the walk, and truth here is the walk over real edits.
+
+### 14.8 Open
+
+- §14.3: a canonical form of `Changes` for the merged-into-new versus removed-and-derived
+  ambiguity, if byte-equal folds are ever needed.
+- The random chains do not cover operands, coincidences or touches. Those parts of `then`
+  are unchanged and covered by the existing tests.
+- The two scx-repair `is_clean` failures (§14.6) predate this branch. They need an owner if
+  main also has them.
 ## IS1a as built (11-30)
 
 **What was built.** A new crate, `crates/scx-import-sc`, std-only (R20). Its library depends on
