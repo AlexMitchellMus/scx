@@ -6700,3 +6700,109 @@ The 11 G rows above; the edge integral's box-only noise (49.1); `boolean_history
 (TP-boolean); the remaining small `kernel` files not in this slice (about 85 G rows: `boundary_network`,
 `display_plan_tests`, `drawing_centre_mark_tests` and others of §46's neighbours, the `issue_*` tests,
 `smlib_sweeps_tests`, `iges_in`).
+
+## 52. TP-src-b as built (11-30)
+
+Second `sc-src` slice (after §50's TP-src-a). Branch `tp-src-b`, seeded from main `d2c3ecaa`. Every row touched
+cites `TP-src-b 81 §52:` or the new test's path.
+
+### 52.1 Slice
+
+The whole `surface/surface/` pin files whose owner crate (scx-surface) exists and is built: `p2` (39 G rows),
+`p3` (17), `p5` (12), `p7` (23), `p8` (16) and `p9` (2): 109 rows. Left out as the brief says or as owned by
+others: the NURBS curve operation files (NC1), fillet and Boolean groove files, `surface/side.rs` (7 G rows:
+`side_diameter` and `length_across_side` enclosures have no scx API; the stitch gap code in scx-repair
+is the nearest and not this slice's owner), `surface/plane/p2.rs` (its 4 rows are already routed to the SSI
+and TP-surface-b slices), and the coincidence-gate rows inside these files (TP-boolean). The slice is
+smaller than the brief's 120 because `side.rs`, `step_window.rs` and `step_seam.rs` have no scx owner API
+and the remaining big files (`curve_class/p3`, `topology/*`) belong to other crates not yet ported.
+
+### 52.2 Before and after (109 rows, all G before)
+
+| Class | Before | After | Where they went |
+|---|---|---|---|
+| P | 0 | 7 | `crates/scx-surface/tests/src_b_truth.rs` (7 tests; two rows share one test) |
+| C-truth | 0 | 4 | `truth.rs::normal_curvature_is_the_closed_forms` (1), `truth.rs::normals_are_the_jets_cross_and_none_at_poles` (3) |
+| N | 0 | 72 | pin evaluation-copy/depth machinery, mutation with rollback, status residue, solver predicates and bookkeeping |
+| G | 109 | 26 | fold verdict of a continuation (13), plane from ellipse boundaries (2), `drop_vectors` (1), plate loops (2, owner make/planar), coincidence gate (6, TP-boolean), knots/tessellation splits (2, owner scx-nurbs-surface/scx-tess) |
+
+### 52.3 New tests (all closed forms or invariants, 7 tests, 0.02 s together optimized)
+
+- `a_straight_uv_line_on_a_surface_has_the_binomial_chain_rule_jet`: the jet of a straight uv line to order 3
+  equals the binomial chain rule of the surface's own partials, on cylinder, sphere and torus (pin
+  `lift_matches_chain_rule_for_linear_curve`).
+- `a_torus_normal_curvature_is_eulers_formula_in_its_two_orthogonal_principal_directions`: tube curvature
+  `1/r`, ring curvature the normal's horizontal part over the ring's radius, Euler's formula over a 72-direction
+  sweep, extremes at the orthogonal ring and tube directions, `largest` the larger magnitude (pin
+  `principal_direction_pairing`; scx has no principal-direction API, by design).
+- `a_vertical_line_meets_a_bilinear_patch_at_its_closed_form_height_and_uv`: planar, tilted and twisted
+  (`z = u v`) bilinear patches, hits at the closed-form height and uv, none outside (pin
+  `local_line_intersect_hits_a_plane_like_patch`). **Found a bug**, see 52.4.
+- `a_flat_patchs_foot_is_at_the_gap_and_on_only_within_the_tolerance`: interior and boundary feet at gap 0.5 and
+  1.5 tolerance, with and without a guess; `is_on(tol)` iff `gap <= tol` (pin
+  `intersect_drop_respects_its_tolerance_with_or_without_a_guess`).
+- `a_nurbs_foot_is_never_farther_than_its_guess_and_is_perpendicular`: random guesses on a gentle patch; the foot
+  is no farther than the guess's point, equals the guess-free distance, and leaves the query perpendicular to
+  both partials where interior (pin `wr56_a_result_at_its_guess_is_not_farther_than_it`,
+  `wr56_intersect_drop_from_a_guess_answers_as_without_one`).
+- `an_analytic_foot_does_not_depend_on_the_guess`: cylinder, sphere, torus, 30 queries each, 4 guesses each: the
+  inversion is identical.
+- `a_query_on_a_spheres_axis_takes_the_pole_at_the_domains_start`: three domains (pin
+  `wr57_sphere_pole_seam_tiebreak_...`; the rule differs on purpose from the pin's nearest-seam-side).
+
+### 52.4 Bug found and fixed: a transversal crossing of a flat NURBS patch was an Overlap
+
+**Symptom.** `intersect_curve` of a line through a flat (coplanar, bilinear) NURBS patch, at any angle and any
+tolerance, answered `Overlap { t: [t0 - tol, t0 + tol] }`; the same line through a twisted patch, or through an
+analytic plane, answered a `Point` with `Contact::Crossing`.
+
+**Cause.** `Search::answer` called a run an overlap when it reached both ends of `self.range` and took `range`
+for the curve's ends. For a line `range` is `ce` clipped to the slab of the surface's whole box (`range()`), which
+for a flat patch is the tolerance-grown slab only, `[t0 - tol, t0 + tol]`. The one stretch within tolerance of
+a transversal crossing fills exactly that range, so it "reached both ends".
+
+**Fix** (`crates/scx-surface/src/nurbs_hits.rs`, `answer`, 5 lines): for an open curve the ends a run must reach
+are `ce`'s (`self.ce`), not the box-clipped range; a closed conic keeps its turn's range. A curve lying along the
+surface still ends its overlap where it leaves the surface through the `edge` mark or `ce`.
+The fix is behavioural on the NURBS arm only: a flat patch's transversal crossing is now a `Point`. Work counts:
+none added, `answer` runs once per call on stretches already found (one comparison of two values replaced two).
+`cargo nextest run -p scx-surface`: 523 run, all pass (the earlier tests, including the line-along-a-generator
+overlap rows of `line_nurbs_truth.rs`, are unchanged). `cargo nextest run -p scx-hlr -p scx-local` (callers of `intersect_curve`): 204 pass. Not run here: scx-boolean and scx-difftest
+`t_curve_surface`, which also call it (the coordinator's gate).
+
+### 52.5 Decisions (For / Against)
+
+1. **Fold-verdict rows left G (13), not ported as `normal_over` tests.** For: `extend` continues by the end piece
+   and gives no verdict; a test that infers "folds" from a certified normal box would test a feature that does
+   not exist. Against: a fold on a continuation is a real defect class (pin issue 434, WR-407). Open: add a
+   fold verdict to `extend` (`Extended.fold: Option<...>`), then port the 13.
+2. **Pin solver-predicate rows N, not G** (`good_drop_result`, `invert_near_singularity`, `wr57_*` maxima).
+   For: scx inverts by closed form or certified search and returns the nearest foot; the property the predicates
+   protect (never farther than the guess, perpendicular, guess-independent) is now a test. Against: the
+   NURBS arm's own acceptance of a local solve is untested beyond nurbs_invert. Accepted.
+3. **Coincidence rows left G** for TP-boolean, as the brief says (6 rows).
+4. **Principal directions by Euler sweep** rather than adding an API: the pin pairs principal vectors; scx's
+   `normal_curvature` gives value along a direction and the largest magnitude, and the sweep proves the pair.
+5. **Pole tie-break not matched to the pin**: scx takes the domain's start by design (63 D7); the pin's
+   nearest-seam rule depends on the input's `u`, which an analytic closed form does not read.
+
+### 52.6 Spot-check of 15 decisions re-read
+
+Re-read after sorting: `geometric_properties_of_cylinder_point` (C-truth stands: radius 2, 1/2 and 0, truth.rs
+sweeps the same closed values); `principal_direction_pairing` (P: values 1 and 0 at an oblique tangent, the pin
+pairs vectors; scx test is the Euler form of the same); `lift_matches_chain_rule` (P); `plane_has_no_singularity`
+and `normal_off_a_singularity_is_the_surface_normal` (C-truth: truth.rs covers plane normals and the only
+`None` is a cone apex); `base_normal_of_plane_part` (C-truth, same); `wr57_sphere_pole_seam_tiebreak` (P with the
+stated rule change); `intersect_drop_respects_its_tolerance...` (P, read in full); `wr56_intersect_drop_from_a_guess`
+(P for guess-independence only, the apex refusal is the predicate); `issue_434_the_inversion_answer...` (moved from
+a first N guess to G, because its subject is the continuation's fold); `side.rs` (kept out of the slice);
+`a_swap_keeps_an_inside_out_torus_inside_out`, `reversing_a_nonplanar_revolution...` (N: the claim is in-place
+mutation, cited tests are not claimed as C-truth); `drop_vectors_basis` (G: no API); `zero_line_vector_is_rejected`
+(N: `Line::new` refuses).
+
+### 52.7 Open
+
+- Fold verdict for `extend` (13 rows), `drop_vectors` (1), plane of ellipse boundaries (2): three small features.
+- Rows left for others: coincidence (6, TP-boolean), plate loops (2, make/planar), knots and tessellation splits
+  (2, scx-nurbs-surface/scx-tess), `side.rs` (7, no scx API), `plane/p2.rs` (4, SSI slice).
+- 808 `sc-src` G rows remain (891 at the seed before the 109 here, 26 of which stay G).
