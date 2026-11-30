@@ -24,6 +24,8 @@
 //! - [`join`] and [`simplify`]: loose pieces chained where their ends lie within the
 //!   resolution, each join reported with its gap, and runs of lines thinned within a stated
 //!   distance (research 79 DX9);
+//! - [`find_profiles`]: the closed regions a drawing's lines and arcs bound, built on the
+//!   Boolean's arrangement and [`join`] (research 79 `SK3d`);
 //! - [`walls_apart`] and [`smooth_joint`]: the certificate a taper of general segments
 //!   needs that no two moved segments meet (research 78 `TA3b`).
 //!
@@ -45,6 +47,7 @@ mod join;
 mod offset;
 mod polyline;
 mod profile;
+mod profiles;
 mod recognition;
 mod region;
 mod segment;
@@ -79,6 +82,7 @@ pub use polyline::{
     polyline_closest, polyline_crossings, tangent_circles, tangent_segment_circle,
 };
 pub use profile::{Bezier, Loop2, MAX_BEZIER_CTRL, MAX_BEZIER_DEGREE, ProfileError, Seg2};
+pub use profiles::{Profile, Profiles, ProfilesError, find_profiles};
 pub use recognition::{
     DirectedEllipseArc, LoopCircle, LoopEllipse, conic_ellipse, loop_circle, loop_ellipse,
 };

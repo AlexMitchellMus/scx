@@ -5546,3 +5546,114 @@ Checks:
   round". It was left as is.
 - BL19 adds stored definitions (`Identified` grows) and BL4's certificate. `remove` could
   then check its chains.
+
+## LO10 as built (11-30)
+
+A clean first sub-step: `t_local` in scx-difftest (`tests/diff/t_local.rs`), the local family by outcome.
+
+**Built.** Seven cases on a 30 x 20 x 10 block (and a 20 x 20 x 10 block with a round hole r 4; a 10 cube with a boss): `move_faces` (top out, top in, wall out), `remove_faces` (top), `untrim` (top hole), `dome` (box top), `delete_faces` (boss). Each states closed-form truths: volume `ab(c+d)`, area of the box, the box less a face, the untrimmed square 400, the dome `abc + (2/3)ab h`. Kept faces are read from `changes.faces.removed` (input faces less removed) and checked as counts. The result contract is applied by the test: `scx_check::contract` for solids, class `Sheet` for sheets. Each scx run is made twice and compared by bits (measures, `scx_record::encode`, `Report::work`). Work rows `lo-<case>` live in `slice_work.txt` (10% rise fails; `SCX_BLESS_WORK=1` rewrites them; `t_slice`'s own bless keeps `lo-` rows). The pin side runs `offset_faces`, `remove_faces`, `untrim_face` and `dome` of `solidcore-ops` on the same parts. `delete-boss` is scx alone (the pin's delete is the app's `A/delete_face.rs`, not in `solidcore-ops`). `pin_defects::local()` is empty: the pin agrees with truth on all six.
+
+**Result.** scx passes 7 of 7; the pin agrees with truth on 6 of 6. Work: moves 8, dome 28, remove, untrim and delete 0. No existing difftest entry changed; existing code paths are untouched (no added work).
+
+**Classification of the unclassified tests (§2.3).** Not done in this step.
+
+**Decision (proposed ruling).** Work rows share `slice_work.txt` under the `lo-` prefix (For: one baseline file, one bless idiom. Against: three tests rewrite one file; mitigated by prefix filters).
+
+**Open.** Classify `A/delete_face.rs`, `surface_extend.rs`, `surface_untrim.rs`, `offset_faces.rs`, `O/extend.rs`, `side_extend.rs`, `ring.rs`, `chain.rs` tests; `extend_sheet`, blend, replace and `draft_faces` cases; the ops draft cases (`O/offset/tests.rs:2606-3181`) wait for LO11; LO5's refusal count against the pin's heals; more delete cases (grooves, round junctions).
+## TA5 as built (11-30)
+
+TA5 adds the tapered-extrusion family to `scx-difftest` as `tests/diff/t_taper.rs` (`scx-taper`
+joins the dev-dependencies; `pin_defects::taper` is the empty record list). It changes no library.
+
+**Cases (16).** Each states closed-form truths, never output of either side:
+- square frusta at 10, -10 and 30 degrees, a 6 x 3 rectangle, and circular frusta both ways, by the
+  prismatoid formula `h/6 (A0 + 4 Am + A1)` (exact for a section area quadratic in height);
+- a circle's cone (`pi r^2 h/3`, no end cap), the 3-4-5 triangle's pyramid (volume 2, inradius 1),
+  a 3 x 2 strip's ridge (7/3);
+- rounded outward corners by Steiner's formula `A h + P t h^2/2 + pi t^2 h^3/3` (rectangle, half disc);
+- the half disc under `Tangent` (integral of `pi r^2/2 + 2 r k z`, the pin's 6555.9139, derived)
+  and `Extend` (integral of the offset region's area);
+- the dumbbell just below its neck's closing height, `A0 H - P H^2/2 + 4 H^3/3`;
+- a square with a round hole and a descending span (scx alone: the pin's drafted extrude takes one
+  loop and has a direction, not a span).
+
+**Judged by the test.** Volume at 1e-6 on both sides; face counts (6, 10, 3, 2, 4, 5, 6, 7) against
+construction, and the faces `TaperFaces` names (walls, corners, caps) must equal the body's; the
+result contract, `scx_check::contract(.., Contacts::Refused)`, applied by the test since operations do
+not run it (04, 27 Nov); two builds equal in answer bits and in `scx_record::encode`. `t_taper_refusals`
+checks `WallsMeet` at height 0.5 with its point, and `AngleOutOfRange` at +-90 degrees, 2 rad, NaN.
+`t_taper_controls` checks that a wrong volume, a wrong face count and a pin volume off truth are caught.
+
+**Result.** 16 scx pass; the pin agrees with truth on 14 and on the 2 others has no entry; no pin
+findings, so `pin_defects::taper` stays empty (a stale entry would fail). Run time about 4 to 7 s.
+
+**Decisions.** (1) Truth by the prismatoid formula rather than the integral where the section area is
+quadratic, an independent form from `scx-taper`'s own tests' `rectangle_volume`. For: a different
+derivation; Against: two forms to keep. (2) No work rows: `extrude` keeps no counter and none is added.
+(3) Pin cases use `solidcore_ops::sweep::extrude` with `end cap` true and the pin's corner kinds
+(Curvature = Extend, Tangent, Round).
+
+**Work counts.** No library code touched: none added.
+
+**Open.** General-profile (TA3b) cases are not in the difftest: the pin has no general drafted
+extrude, and the ellipse build takes seconds at 1e-5. Multi-event tapers stay open as in TA2.
+## ME10 as built (11-30)
+
+**Built.** The mesh family judged by outcome, in two places. Nothing in `src/` changed, and
+no existing test or difftest entry was touched.
+
+- `crates/scx-mesh/tests/outcome.rs` (6 tests). A body made by `scx_make` (a block, a
+  cylinder, a cone frustum, a sphere, a ring torus, each in a plain and a tilted frame) is
+  tessellated at a 0.01 chord, written as STL, read back, welded and reconstructed at a 0.05
+  fit. The volume is judged against `scx_testkit::solid`'s closed form within
+  `2 A (deviation + chord)`, `A` the closed-form area, the deviation the proof's own
+  certificate. Each body is checked through:
+  - ASCII STL: the soup read back equals the soup written bit for bit, its weld equals the
+    original weld (positions and triangles by bits), and the reconstruction of the file has
+    the same fingerprint (form, every face's triangle list, the proof's bounds, the volume)
+    as the mesh's own;
+  - binary STL: each coordinate moves by at most half an `f32` ulp, the narrowed points are
+    a fixed point of write-then-read, and their reconstruction meets the same volume bound;
+  - run twice: the second reconstruction of the same mesh and the second ASCII write are
+    equal by bits.
+  An octahedron of integer coordinates (exact in both formats) is faceted with 8 faces and
+  volume `4/3 r³` to 1e-9, in both formats.
+- `crates/scx-difftest/tests/diff/t_mesh.rs` (`t_mesh`). Every constructor recipe of T12 that
+  builds and states an area (17: blocks, cylinders, cones, a sphere, tori, extrusions) is
+  made by scx, tessellated at 1% of `cbrt(V)`, and welded. scx reconstructs it, and the pin's
+  `reconstruct_mesh` takes the same triangles. Each side is judged against the closed
+  form (the pin at the requested fit), never against the other. scx's checks must all pass:
+  the volume bound, two runs equal by bits, and the ASCII file reproducing the soup and the
+  reconstruction. The pin's misses would be printed, not failed; it has none (17 of 17 within
+  truth). The horn torus (major radius not over the minor) welds to a pinched vertex: scx's
+  typed `NonManifoldVertex` refusal is the accepted outcome there (the pin welds it
+  anyway and its volume is within truth).
+- `t_slice.rs`: `scx_build`, `scx_frame` and `mm` became `pub(crate)` for `t_mesh`; `scx-mesh`
+  is a new difftest dependency (layers allow it).
+
+**Decisions (proposed coordinator rulings).**
+1. The fit for the difftest is `1.5 x chord`, not a fixed 0.05. For: the tessellator
+   states vertices within the chord of the body, so the proof's pass is not luck on small
+   and large recipes alike. Against: a recipe with a tiny chord is limited by the
+   resolution floor (taken as `max(fit, 1e-3)`). Adversarial check: all 16 that weld pass with
+   the certified deviation below the fit.
+2. The pin is printed against truth, not defect-registered. For: its volume test is the
+   thing R13 replaces; none of the 17 contradicts truth, so there is nothing to record.
+   Against: a future pin finding would not fail the run. A `pin_defects` entry is the route if
+   one appears.
+3. A horn torus's weld refusal is accepted by name, restricted to a torus whose major radius
+   is no more than its minor. A refusal on any other recipe fails.
+
+**Work counts.** No existing code path changed: none added. New cost: `outcome.rs` takes
+about 21 s optimized (the torus is 15 s of it: three reconstructions per frame); `t_mesh`
+finishes in about 4 s on 17 recipes.
+
+**Checks.** See the hand-back; fmt, clippy on `scx-mesh` and `scx-difftest`, nextest of
+`outcome`, `t_mesh` and `xtask lint`.
+
+### Open
+
+- Prism recipes through `Boolean` steps (non-constructor recipes) are not run: most are not a
+  single prism or revolution, and a faceted reconstruction of a curved body is refused by
+  design. A planar-only subset could be added.
+- A pin finding, should one appear, needs a `pin_defects` entry.

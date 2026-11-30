@@ -5335,6 +5335,11 @@ pub fn slice7() -> Vec<PinDefect7> {
     ]
 }
 
+/// The pin's contradictions of truth, found by `t_local` (research 78 LO10).
+pub fn local() -> Vec<PinDefect7> {
+    vec![]
+}
+
 /// What differs by design.
 pub fn slice7_by_design() -> Vec<ByDesign7> {
     vec![]
@@ -5382,6 +5387,12 @@ pub fn r_wide() -> PinDefect<(f64, f64), scx_num::interval::Ivl> {
 /// The pin's contradictions of truth, found by `t_sheet`: the case and the quantity, as
 /// `PinDefect7`. An entry that covers no finding fails the run.
 pub fn sheet() -> Vec<PinDefect7> {
+    vec![]
+}
+
+/// The pin's contradictions of truth, found by `t_taper`: the case and the quantity, as
+/// `PinDefect7`. An entry that covers no finding fails the run.
+pub fn taper() -> Vec<PinDefect7> {
     vec![]
 }
 

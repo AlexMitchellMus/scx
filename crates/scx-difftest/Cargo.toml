@@ -44,8 +44,16 @@ scx-mass = { path = "../scx-mass" }
 # The contract and the mesh, judged on the constructors (`t_slice`).
 scx-check = { path = "../scx-check" }
 scx-tess = { path = "../scx-tess" }
+# The mesh family by outcome (`t_mesh`): the weld, the STL and the reconstruction.
+scx-mesh = { path = "../scx-mesh" }
 # The Boolean, run on the Boolean recipes (`t_slice`).
 scx-boolean = { path = "../scx-boolean" }
+
+# The local-operation outcome difftest (`t_local`): move, remove, delete, untrim and dome beside the pin's.
+scx-local = { path = "../scx-local" }
+# The tapered-extrusion outcome difftest (`t_taper`): `scx_taper::extrude` beside the pin's drafted
+# `extrude`.
+scx-taper = { path = "../scx-taper" }
 
 # The sheet-metal outcome difftest (`t_sheet`): `develop` and `fold` beside the pin's.
 scx-sheetmetal = { path = "../scx-sheetmetal" }

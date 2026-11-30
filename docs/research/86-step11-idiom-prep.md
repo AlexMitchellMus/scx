@@ -3300,3 +3300,274 @@ vertex merge within tolerance; Tarjan's union-find with path compression.
 - A failed finishing step refuses the whole region; a per-face fallback would be a second
   decision on the same entities, against R22.
 - Angular tolerance is still absent from `Model`.
+
+## FE6c as built (11-30)
+
+Branch `fe6c`, in `scx-features` (own module `toothed`; new edge to scx-teeth, below it in layers.txt).
+
+**Built.** `gear(&Gear { teeth: Teeth::{External(&RackCut), Internal(&InternalGear)}, fill, frame, width, within }, cx)`
+returning `ToothedBody { body: Featured<NoItems>, bound, teeth, segments }`. **Unified with FE4 (after merging
+FE4):** FE4 also landed a public `spline_body(&Spline, cx)` over TE8's numbers; FE6c's own outline-level
+`spline_body`/`SplineBody` were removed, so there is one public spline-body name and signature (FE4's). The
+shared piece is the crate-private `toothed::solid(outline, Fill, frame, [width, within], cx)`: FE4's
+`spline_body` builds its shaft (`Fill::Within`) and hub (`Fill::Around`) through it and `gear` through
+`toothed`, which adds the size checks, the `CurvedPieces` refusal and the contract. FE4's cut path keeps its
+own `loop_of`/`region`/`tool` (its tool is a ring, not a body). One construction: `scx_teeth::section::outline_loop`
+(every tooth turned by the exact turn), a `Region` with the `Fill` (`Within { bore }`: the loop, a bore as a hole;
+`Around { outer }`: a circle with the loop as its hole), `scx_make::extrude` from 0 to `width`, then `exit` with
+`Contacts::Refused`. Typed `ToothedCause`: `Size { what: Measure, value }` (Params), `CurvedPieces { count }`
+(Unsupported, Params), `Teeth`, `View`, `Make`. `gear` has no pin source.
+
+**Decisions (proposed rulings).**
+1. *Fill is independent of the outline.* For: the outline says which way the teeth point, not which side is
+   material (a hub's outline filled `Within` is the broach plug; an external outline `Around` is a shaft-shaped
+   hole). Against: a caller can pass a mismatched pair; the planar layer refuses a bore or rim that meets the
+   outline (`Make`). Accepted.
+2. *Involute outlines are refused, not approximated.* `scx_make::extrude` makes lines, arcs and circles only; the
+   involute flank and root fillet are cubic spans of `Piece::draw`. On the coordinator's note (MK18 is adding
+   curved walls) the body is refused as `CurvedPieces` before anything is drawn. For: no tapers or chord
+   approximations. Against: gears are not buildable until MK18. A working cubic-wall extrusion was built and
+   measured here (a Bezier rim edge per span, a wall on `Surface::Procedural` extrusion, line pcurves in the unit
+   square; closed-form areas by Green's integral matched) and then removed, so MK18 owns the one implementation.
+3. *No `Params` record.* The outline is not a plain record; as for FE6a's profile features, a record needs the
+   outline's own record first.
+
+**Sources.** 79 §5 (TE3, TE4, TE9) and the `scx_teeth` API; 86 FE4/FE6a as built; no other kernel read.
+
+**Truths and tests** (4 unit tests in `src/toothed.rs` through `toothed`, which FE4's body shares via `solid`, and 1 integration test in `tests/toothed.rs`; FE4's own tests pass unchanged). Straight spline with root rounds and round tips, plain and
+tilted frames, with and without a bore: volume = (exact Green area - bore) x width to the mass error; faces =
+`2 + teeth x segments (+1)`, so the teeth are read back from the faces, planes and cylinders counted by the
+outline's lines and arcs. A serration filled `Within`, and a straight hub filled `Around` a rim (`pi R^2` less the
+opening). Refusals by cause and stage (width, aim, bore, rim sizes; a bore or rim meeting the outline). Involute
+external and internal gears refused as `CurvedPieces` with the tooth's curve count. Every result the same twice.
+
+**Work.** No existing path changes. New: a 6-tooth straight spline body 0.15 s in the test run (debug-optimised).
+
+**Open.** Involute gear and spline bodies **wait on MK18**: when `extrude` takes cubic spans, remove the
+`CurvedPieces` check and add the involute truth (volume against a polygon of `Outline::points` within the two
+bounds; tooth count from faces; internal gear around a rim); a first try showed two runs of the same involute body
+not `same_content`, to be checked with MK18's walls. Helical gears (a sweep of the outline) and a `Params`
+record.
+
+## CD3 as built (11-30)
+
+`scx_cadir::write(&Brep, cx) -> Result<Written, WriteError>`: a body into the neutral `Model`, in
+millimetres, the inverse of `read`. `Written` carries the model, the faces, edges and vertices
+written with their ids, and `approximations`.
+
+### What landed
+
+- `scx-cadir/src/write.rs` (+ `write/carrier.rs`, `write/error.rs`). Topology follows STEP's
+  writer: a solid region is a `Solid` body (outer shell first, voids after, told apart by
+  `scx_mass::volume_sign`); sheets are one `Sheet` body; faces are written with normals out of
+  the material and loops counter-clockwise about them; a pole's collapsed edge is left out and a
+  loop of nothing else is a `Boundary::Vertex`. Edges are `EdgeCarrier::Bounded` (the interval
+  the edge runs, which the reader does not yet read). Edge, vertex and face accuracies become the
+  model's per-entity tolerances; the model tolerance is the body's resolution.
+- `scx_step::carriers::{to_part42_curve, to_part42_surface}`: the STEP writer's own conversion
+  made public (reversed conics, a cone that narrows, and whether the face's normal agrees with
+  the carrier's), so the model's carriers are written exactly as a STEP file's are.
+- `scx_surface::Generator` and `Revolution::generator`, `Extrusion::generator`: read access to
+  a procedural surface's generator curve. Additive.
+- `WriteError` (6 typed causes, kind and name): `Curve`, `Surface`, `Unbounded`, `NoOuterShell`,
+  `Sign`, `Dangling`.
+
+### Decisions (JUDGED)
+
+- **Exact where the model has the definition (Q5).** A revolution or extrusion whose generator
+  is a line, a circle, an ellipse with square semi-diameters or a NURBS curve is written as
+  `Revolution` / `Extrusion` with its profile curve: zero deviation. For: no approximation to
+  certify, the reader gets a procedural kind back. Against: a reader that lacks them gets nothing
+  usable; the reader here converts both through STEP's `geom` so the same recognitions apply.
+  Adversarial: "write every procedural surface as a net, one rule": loses exactness for the
+  common case and adds a bound that is then nonzero for no reason.
+- **Every other procedural surface as its net, bound recorded, not 16 samples.** A sweep, blend,
+  offset, in-volume, draft wall, or a conic generator not in square axes is
+  `Procedural::net()`, which `Procedural::bound()` certifies against the definition at the same
+  parameters (rounding included). It is recorded per surface in `Approximation { face, of, bound,
+  within_aim }` and added to the tolerance of each face on it when above the model's tolerance, so
+  a reader that sews with tolerances sees it. An infinite bound (unproven blend) is
+  `WriteError::Unbounded`, not written. For: a certified number the application can display and
+  a reader can honour. Against: the net's uv is the definition's, but a reader that re-fits
+  pcurves does so on the net; the bound is on the surface, not on pcurves.
+- **Bounded intervals always written.** For: a reader that reads them (not ours yet) gets exact
+  trims. Against: redundant with vertices for ours.
+- **Ids are counters** (`b0`, `f3`, ...), deterministic in the body's order.
+
+### Sources
+
+STEP writer (`scx-step/src/write`) for orientation and edge conventions; cadmpeg-ir 0.6.12 shapes
+(Apache-2.0) for the shell/region layout; ISO 10303-42 for the carriers. The pin's `write_body`
+(`D/write.rs`) for lessons only (it samples procedural surfaces; here the net is certified).
+
+### Tests and work counts
+
+`scx-cadir/tests/write.rs` (4): box (8/12/6, volume 24), cylinder pi r^2 h, sphere 4/3 pi r^3 and
+frustum closed forms (each read, write, read with equal counts and volume to 1e-9); cavity (one
+region, two shells, volume 216 - 8); screw (procedural walls as nets, finite bound within the
+resolution recorded, read-back volume within 1e-6). Existing 19 cadir tests and 42 step tests
+pass. Work added to existing paths: none (a re-exported function, additive accessors). New code
+cost: linear in the body's entities; the screw case (net clones) dominates its 9 s test, which is
+the screw build itself.
+
+### Open
+
+- No test builds a revolution or extrusion face by the exact path (no constructor in scx-make
+  yields one outside screw); the arm is exercised only by `Generator` mapping, not a round trip.
+- Pcurves are not written (the model has none); the reader refits.
+- A conic generator with non-square conjugate diameters is written as its net, not normalised
+  to principal axes.
+- Wire bodies are written as a `Wire` body but not round-tripped (the reader refuses them).
+## FE4 as built (11-30)
+
+Branch `fe4` (seed `9b85c52d`). `scx-features` gains `shaft_spline` and `spline_body` (`shaft_spline.rs`) and the parameter record `Spline` (`spline_record.rs`); `scx-teeth` gains two public additions (`SplinePlan::{shaft, hub}`, `asked_major_radius`). Sources: the pin's `O/shaft_spline.rs`, `cmd/shaft_spline.rs` and `eval_shaft_spline.rs` (reference and lessons), TE6/TE8 as built (79 §37-38), FE6a's cut shape (one tool body, one subtraction, then `exit`); no other kernel's code, no new paper.
+
+**This is a clean sub-step, not the whole row.** The straight-sided and serrated kinds are built end to end; involute teeth are refused with the named cause `Unbuilt::InvoluteWalls`; master spline, cutter and the spline's own chamfers are refused as `Unbuilt::{Master, Cutter, Chamfer}`.
+
+**API.**
+- `shaft_spline(body, &Spline, Place, cx) -> Result<(Featured<NoItems>, Fit), FeatureError<SplineCause>>`; `Place::{Shaft(Seat), Bore(Seat)}` (replaces `bore`/`outside`/`back`/`at_end`: the seat's `SeatFrame` carries the end and `Inward`); `Seat { face: RoundFace, frame: SeatFrame }` from TE8's `seat_frame`. On a shaft the tool is a ring (outer circle just past the shaft) with the shaft's outline as its hole, so it removes exactly the tooth spaces; in a bore it is the hub's opening as a plug. One `extrude`, one subtraction. The tool starts `tool_margin(depth)` before the free end and ends at the length (no margin at the far end: the teeth never run past the face).
+- `Fit::{Exact, Adjusted { asked: Option<f64>, used }}`: where the numbers leave the size out or give the shaft's own to a few places (`same_size`), the shaft's radius is used and the feature says so. Another size is `SizeMismatch` (the pin turned the shaft down or built it up first; that is a separate feature step, not a hidden one).
+- `spline_body(&Spline, cx) -> SplineBody { shaft, hub }`: the outline extruded along +z from 0 to the length; the hub is its outside circle with the opening as a hole. `Changes::made`, then `exit`.
+- `Spline { numbers: SplineNumbers }` is the canonical record (R24): TE8's tagged numbers written as tags and `f64`s, an absent number written as absent. `pin_record(numbers)` writes `PIN_DEDENDUM = 0.85` into an involute record that omits the dedendum, the coordinator's note on TE8's 0.9; a record of this crate is never run through it.
+- `SplineCause::{Plan(PlanError), Outline(ViewError), Unbuilt(..), TooLong, SizeMismatch, BoreTooWide, NoPart, Frame, Cut(CutCause)}`; `PlanError::change()` still names the number.
+
+**Finding (the reason involute is not built).** An involute outline is cubic spans plus arcs and lines. `scx_make::extrude` refuses cubics (`Unsupported::Segment`); `scx_taper::extrude`'s general path takes cubics but refuses the corner between a flank and a tip arc (`Seam`). Trying the straight case there (a draft of 0 moves no joint, so a seam is the vertical through the corner) removes the `Seam` and then gives `Undecided` from `walls_apart`, which has no proof for walls that meet only along that vertical. I reverted the experiment. The fix belongs in `scx-taper` (a zero-draft seam and its apart certificate) or in `scx-make` (NURBS walls for cubic spans); it is the one item that unblocks involute here.
+
+**Decisions (proposed for ruling).**
+1. *Reuse the plan's exact outlines in the feature (`SplinePlan::{shaft, hub}`).* For: no second construction of an outline, so the cut and the plan cannot disagree. Against: the plan struct grows by two `Outline`s (clone of one tooth's pieces). Alternative: rebuild from numbers in the feature (a second planning call, doubling cost).
+2. *Refuse another size than the shaft's own (`SizeMismatch`) instead of turning the shaft.* For: a feature that changes the part's diameter silently is the pin's surprise; the caller can make that cut first. Against: the pin's one-step workflow needs two features.
+3. *Defaults live in TE8; the pin's 0.85 is written only at the record boundary (`pin_record`).* For: one place for the standard (0.9), old designs keep their root. Against: a caller who forgets `pin_record` gets 0.9 for an old record.
+4. *Unbuilt parts are named refusals, not ignored.* For: no silent drop of master spline, cutter or chamfers. Against: the feature is partial.
+
+**Tests** (`tests/shaft_spline.rs`, 10): cut volume `length (pi r^2 - outline area)` on a shaft and in a bore (the area is the planar layer's, independent of the Boolean); the size left out gives `Adjusted` and the same volume; `SizeMismatch`, `TooLong`, `BoreTooWide`, the named `Unbuilt` causes, the plan's refusal naming a number; bodies are `length x area` (shaft) and `length (pi od^2/4 - hub opening area)` (hub); same twice; `pin_record`; record round trip and canonical bytes for a straight and an involute record with a master spline, cutter and chamfer. The pin's 13 inventory rows (all planning helpers or numbers: `plan`, `fit_to_shaft_within`, `module_for_major_radius`, seat, chamfer and section helpers) are TE6/TE8's tests already; the feature rows are the cut and body truths above. No test removed or weakened.
+
+**Work.** No existing path does more work: `SplinePlan` moves two outlines it already built into the struct, and `asked_major_radius` was private. New code: the cut of a 6-tooth straight spline on a 30 mm shaft runs in about 10 ms in the test (tool extrude plus one subtraction, optimized dev profile; throwaway timing from the test run, not committed).
+
+**Checks.** `cargo fmt`; `cargo clippy -p scx-features -p scx-teeth --all-targets -- -D warnings` clean; `cargo nextest run -p scx-features -p scx-teeth`: 158 passed; `cargo run -q -p xtask -- lint`: passed. scx-num/algo/nurbs untouched (no wasm check); difftest not touched (scx-teeth's compared planning is unchanged).
+
+**Open.** Involute walls (above); master spline (needs a pair's replaced period as a loop, not only `Body`); cutter-ended spaces (`cutter_section` swept about the cutter axis); the spline's own chamfers (`chamfer_section` tools); turning the shaft to size; runs through an end chamfer or round the part already has; the UI's pick and measure helpers; a difftest entry.
+## FE6b as built (11-30)
+
+### Built
+
+- `scx_features::pattern(body, &Pattern, cx) -> Result<Featured<Skip>, FeatureError<PatternCause>>`.
+  A `Pattern` is a `Seed` and a `Layout`. All the instances' tools go into ONE `boolean_all`:
+  - a cut subtracts their balanced union from the body;
+  - a boss (`Op::Join`) unites the tools in one `boolean_all` Union, then makes one union with the body, so the changes stay against the input body.
+- Seeds:
+  - `Seed::Hole`, `Seed::Pocket` and `Seed::ExtrudeCut` reuse FE6a's tool builders. The frame or plane is mapped per instance.
+  - `Seed::Tool { body, op }` takes any tool body, copied by `Draft::transform`.
+- Layouts:
+  - `Linear { step, count }`.
+  - `Grid { steps, counts }`, indexed `i + counts[0]·j`.
+  - `Circular { origin, axis, count, spacing }`. `Spacing::Fill` is a full turn; `Step(angle)` is a fixed angle.
+  - `Path { start, legs, count, spacing, orient }` over `Leg::Line` and `Leg::Arc`, placed by arc length.
+    - `Fill` on a closed path gives L/n; on an open path it gives L/(n−1).
+    - `Orient::Fixed` only translates.
+    - `Orient::Follow` turns by the rotation-minimising frame. It is exact on lines (no turn) and arcs (about the arc axis). At a corner it takes the least turn between the two tangents, and a corner instance takes the leg after it.
+- `Layout::maps` returns the placements (instance 0 is the identity) so a caller can show them.
+- FE6a's `hole`, `pocket` and `extrude_cut` are each split into a crate-private `tool` builder plus the same single `subtract`. There is no behaviour change; FE6a's cut and up-to tests pass unchanged.
+- Typed causes:
+  - `PatternCause { Count, Step, Axis, Spacing, Leg{leg, fault: LegFault}, PastEnd, Map, Coincident{first, second}, Instance{instance, cause: CutCause}, Transform, Unbounded, Boolean, Misses }`, where `LegFault` is `Short`, `Axis`, `Angle`, `OffPlane` or `Reverses`.
+  - The report's skipped items are `Skip::Clear`.
+  - Layout and coincidence faults are refused at `Stage::Params`, an instance tool at `Stage::Tool`, and a Boolean at `Stage::Boolean`.
+
+### Decision: instances are a set (proposed ruling)
+
+The result is the body less (or united with) the union of the instances.
+- **Overlap.** Overlapping or touching instances are united first. That is no error.
+- **Misses.** An instance that misses the body changes nothing, which is no error.
+  - A cut instance whose box is clear of the body's box is left out of the Boolean. It is reported as `Skipped { item: index, round: 0, cause: Skip::Clear }`.
+  - Boss instances are never left out: a floating boss is its own solid, visible as a region.
+  - A pattern that changes nothing at all is refused as `Misses`, which extends FE6a's ruling that an empty cut is `Misses`.
+- **Coincident placements** (two maps that agree on three probes within the zone) are refused at Params with the first such pair. A repeated circle such as `Step(2π/3)` with count 4 is a layout error, not a silent double cut.
+- **Contacts:** `Contacts::Refused`, as for FE6a.
+
+For:
+- It is what a user means by a pattern. The result is independent of instance order and of the grouping inside `boolean_all`.
+- Overlap costs nothing extra.
+- A miss never fails a pattern that cuts elsewhere, so a row running off an edge just works (4.5 holes; test).
+- The skip by box is exact as far as it goes (clear boxes cannot touch) and is free.
+- Refusing coincident maps catches the one layout mistake whose result would look right but whose changes would name a face twice.
+
+Against:
+- Misses whose box overlaps the body's box (a hole in the gap of a U) are not named; they change nothing and are not reported.
+  - Naming them exactly needs either `scx_boolean::merge`'s cell membership (1.4-2.3× the work, per its docs) or one interference test per instance.
+- Refusing at Contacts refuses instances that touch one another only along an edge (two holes tangent along a line).
+- The coincidence sweep is O(n log n + pairs within the zone along x). It is not a hash, so a pathological column of instances costs O(n²) probe comparisons. Each comparison is cheap next to a Boolean.
+
+Adversarial check:
+- *"Skipping clear instances changes the result."* It does not: a tool clear of the body's box cannot remove material, and the test with one instance off the edge matches the closed form.
+- *"Bosses should be skipped too."* No. A boss that floats is real material the user asked for. Dropping it would silently change the volume. The test with 5 bosses keeps the fifth as a third region.
+- *"One Boolean hides which instance failed."* Partly true. A tool that cannot be made is named by its index (`Instance`, `Transform`, `Map`). A Boolean failure is the Boolean's, as for any one-shot n-ary Boolean.
+  - Retrying instance by instance would be a second decision on the same entities (against R22).
+  - Doing so would also forfeit the cost win below.
+
+Sources:
+- 86 §3.4-3.5 and the FE1/FE6a rulings.
+- The docs of `scx-boolean` `nary.rs` (balanced tree) and `merge.rs` (cell membership, its cost).
+- The public documentation of commercial CAD patterns. Linear, circular and curve-driven patterns are common, and some systems skip failed instances rather than failing the whole feature. Multi-tool Boolean entry points are a kernel norm. This was general knowledge only; no text was copied.
+- Rotation-minimising frames (Wang, Jüttler, Zheng and Liu 2008). They are exact for lines and circular arcs, so no double reflection is needed here.
+- The pin has no pattern feature, so there is no difftest row.
+
+### Work: one `boolean_all` against N sequential Booleans
+
+Throwaway harness (not committed), debug build on the build box. The body is a 100×100×20 block.
+- Holes: a grid of N through holes, ⌀4 at a 10 mm pitch.
+- Bosses: a grid of 4×4×3 blocks.
+
+The sequential runs apply `hole` N times, or a one-instance join N times, to the growing body. Work is the Boolean's budget units (`report.work`). Both results have the same volume and face count.
+
+| case | pattern work | sequential work | ratio | pattern time | sequential time |
+|---|---|---|---|---|---|
+| 4 holes | 146 | 176 | 0.83 | 2.8 ms | 4.7 ms |
+| 16 holes | 602 | 896 | 0.67 | 8.2 ms | 38 ms |
+| 64 holes | 2 570 | 6 656 | 0.39 | 40 ms | 638 ms |
+| 4 bosses | 449 | 464 | 0.97 | 2.2 ms | 4.1 ms |
+| 16 bosses | 1 877 | 2 240 | 0.84 | 8.9 ms | 38 ms |
+
+- The pattern's work is about 40 units per hole, roughly linear in N. The sequential work per step grows with the body (104 per hole at N = 64).
+- Time follows the same shape, from 1.7× faster at N = 4 to 16× faster at N = 64.
+- Making the tools is not in `report.work`; it is the same N tool builds on both sides.
+- Work added to existing paths: none. FE6a's three functions call the same tool and the same single subtraction as before.
+
+### Tests
+
+`crates/scx-features/tests/pattern.rs` has 15 tests. Every one runs the pattern twice and asserts the same body, changes and report, and that the input is unchanged.
+
+Closed forms:
+- 4 holes in a row remove 4πr²·20, with 6 + 4·(faces per hole) faces.
+- A 4×3 grid of pockets.
+- A Fill circle of 6 holes.
+- Two overlapping holes remove two discs less the lens.
+- A row off the edge removes 4.5 holes and gives `skipped == [(5, Clear)]`.
+- A pattern that misses everywhere is `Misses`.
+- `Step(2π/3)` with count 4 is `Coincident{0, 3}`.
+- 4 and 5 bosses: V + n·48, with 2 and then 3 regions.
+- A tool slot copied round an axis.
+
+Layout geometry:
+- Line plus arc: points and tangents by arc length, `Fixed` and `Follow`, maps rigid.
+- A corner takes the least turn.
+- Holes along a path cut 4 cylinders.
+
+Refusals and causes:
+- Every layout refusal gives its own cause.
+- Cause kinds and names.
+- A pattern of one equals `hole` (same content, same changes).
+
+### Checks
+
+- fmt clean.
+- `cargo clippy -p scx-features --all-targets -- -D warnings` clean.
+- nextest of `scx-features` binaries pattern, cuts and up_to: 37 passed.
+- `xtask lint`: passed.
+- Difftest and wasm not run (no pin equivalent; scx-num, algo and nurbs untouched).
+
+### Open
+
+- Name misses inside the body's box. Options are a face-box prefilter plus `scx_bodyq::classify_point` on one interior point per tool, or `merge` cells when exact naming is wanted.
+- A `Params` record for `Pattern`. It needs a `Region` record for pocket and extrude-cut seeds.
+- Explicit placement lists (`Layout::Maps`) and per-instance skips chosen by the user.
+- Charge tool making to the budget.
+- `Contacts::Radial` for instances that touch along an edge.
