@@ -2661,3 +2661,130 @@ kernel stores this record. Piegl-Tiller for the rational circle's form.
 - Rebuilding blend, revolution and ball-patch kinds from `stored` (Q13).
 - `Saved::check` against the pin's `native::check` and this validate against the pin's
   `Brep::validate` have no difftest (a pin build); the one-defect fixtures are the net.
+
+## FR3 as built (11-30)
+
+**Built.** `scx-frames` gains round-tube copes: a closed-form query (`cope` module) and the
+coped body, built on FR2's single subtraction. No new crate edges (scx-make, scx-planar,
+scx-num were already there).
+
+- The cut. At a tube end `O` with unit axis `a` into the stock and section axes `x`, `y`, a mate
+  of radius `R ≥ r` whose axis `m` passes through `O` removes the stock inside its cylinder.
+  With `c = a·m`, `σ = |a × m|`, a section point `p` (`|p| = ρ`) and `w = p·m`, the stock
+  leaves the mate at the larger root of `|p + s a - ((p + s a)·m) m|² = R²`:
+  `s(p) = (c w + √(w² + σ²(R² - ρ²))) / σ²`. Several mates: the stock survives past the
+  largest `s`. Bounds used: depth `(R + |c| r) / σ`; the span of the joint along the mate
+  `along + min(0, c d) - rσ .. along + max(0, c d) + rσ`; the slope of the outside station in
+  `θ`, `L = r (1 + |c|) / σ` (it holds through the cusp at `R = r` and where one mate takes over
+  from another, because `|w'| ≤ rσ` and `√D ≥ |w|`).
+- API (`cope.rs`): `Terminal::{new, of(&Member, Which)}` (the end frame into the stock and the
+  straight length there), `round(&Region)`, `Tube::{new, of}` (terminal, radius, and the other
+  pieces' boxes padded by the radius), `Mate::{new, of}` (origin, unit axis, radius, length,
+  how far its own ends are coped), `fit(&Tube, &Mate, index) -> Fit` (cosine, sine, depth,
+  the tool cylinder), `cope(&Tube, &[Mate]) -> Cope` with `station`, `point`, `depth`,
+  `slope`, `template(seam) -> Template` (exact `station(u)`, `segments(tol)`,
+  `polyline(tol, &mut Budget, &Stop)`, circumference, diameter, seam direction), and
+  `ends_cross(depths, length, clear)`. One typed `CopeError`: `Range{what: Quantity, value}`,
+  `NotRound`, `NotStraight`, `NoMates`, `OffAxis`, `Smaller`, `Parallel{sine}`,
+  `PastTerminal`, `MateEnd`, `MateCope`, `MeetsOther`, `Exhausted`, `Stopped`.
+- The body: `End::Cope(Vec<Mate>)`. `Member::new` fits each cope end (refusing as
+  `FramesError::Cope{end, cause}`) and keeps the `Cope` (`Member::cope(which)`). `member` adds
+  one outside cylinder per mate (`scx_make::cylinder`, the mate's length) to FR2's tools, so a
+  member with copes and plane or mitre ends is still **one** `boolean_all(Subtract)`. The
+  straight member's `EndsCross` check counts each cope's depth. `Framed.ends` lists, for a
+  coped end, the result's faces on the mates' cylinders.
+
+**Decisions** (proposed coordinator rulings; each For / Against with the adversarial check):
+
+1. *The resolution zone replaces the pin's `AXIS_SNAP` (1e-7) and `CLEAR` (1e-5).* An axis
+   off the end by more than one zone is `OffAxis`; ends cross when their depths leave less than
+   one zone.
+   - For: one document-scaled tolerance instead of two constants; the default zone is the
+     pin's `CLEAR`.
+   - Against: the pin's `AXIS_SNAP` was 100× tighter, so an axis 1e-6 off now fits.
+     Adversarial check: the cut of an axis `e` off is within `e` of the exact cut, which is
+     under a zone, the precision every other placement in the document has.
+2. *`MIN_SINE` (1e-3) removed; σ from the cross product.* A near-parallel mate is refused only
+   when its depth passes `MAX_REACH` (`Parallel{sine}`) or the straight (`PastTerminal`).
+   - For: the pin's own seventh test (sine 0.0014, depth 7.14) needed it lowered; the cross
+     product keeps σ accurate where `√(1 - c²)` loses half its digits.
+   - Against: very oblique joints are thin slivers. Answered: the depth check refuses those that
+     do not fit; those that fit are exact.
+3. *Template interpolation bound without the sag term.* The step is `2 tol / L`, at least 16
+   segments: 1257 segments for the pin's equal-tube case at 0.05, where the pin drew 2514.
+   - For: an unwrapped straight segment wraps back to a helix on the tube, so the only error is
+     the interpolation of the station, bounded by `L h / 2`; the test checks every segment
+     against the exact station.
+   - Against: the pin added the chord sag `r h² / 8`, which is the error of a *flat* drawing
+     wrapped. Adversarial check: a template is printed flat and wrapped; the flat segment
+     becomes the helix, not a chord, so no sag arises.
+4. *The budget replaces `max_segments`, `Stop` replaces the cancel flag.* `polyline` charges
+   its segment count before drawing and checks `Stop` every 1024 points.
+5. *`OutsideDepth` is not ported.* It refused a record whose stored depth disagreed with its
+   mates; a `Cope` is built from its fits, so the state cannot occur.
+6. *`End` is no longer `Copy`* (it carries `Vec<Mate>`).
+   - For: a cope end is data of its own, like a plane; one `End` type keeps `Ends<End>` and
+     `trim` unchanged.
+   - Against: an API change; two FR2 test lines now borrow or clone (`tests/trim.rs`, not
+     weakened). An index into a side table was considered; it splits an end from its data.
+7. *Coped end faces found by geometry* (cylinder faces on a mate's axis and radius, within the
+   zone), as FR2 does for planes, for the same lineage reason.
+8. *The tool cylinder's seam faces into the stock.* scx-ssi cannot yet certify a
+   cylinder/cylinder curve where it crosses a seam (below). Putting the mate's seam on the
+   stock side made every perpendicular case (both ends, either mate direction) and every
+   in-plane oblique solid case work: 9 of 18 probed oblique cases, against 6 with the mate's
+   seam on a fixed world axis.
+   - Against: it works around another crate's limit. Answered: the seam's place is free (the
+     cylinder is a tool, removed by the Boolean), so choosing it costs nothing.
+9. *The cut is not a NURBS curve.* A `CurveFn` would need breaks where one mate takes over
+   from another and a frames → nurbs edge; the closed form and the template serve the
+   current callers. Open below.
+
+**Work** (throwaway timer, optimized build; tube r 20, wall 2, 200 long, one mate R 30
+square to it). `Tube::of` + `cope`: 0.33 µs. Template polyline: tolerance 0.1, 630 points,
+61 µs; 0.01, 6285 points, 0.56 ms. `Member::new` square 0.97 µs, coped 0.97 µs. `member`:
+square 23-27 µs, work 4; coped 0.65-0.73 s, work 102138 (the Boolean of the cylinder pair).
+Existing paths: square, moved and plane ends charge what they did (the cope tools are added
+only for cope ends; FR2's work test passes unchanged).
+
+**Tests** (`tests/cope.rs`, 12; FR1's and FR2's stay):
+
+- The seven inventory rows, ported (the module docs map them): end frame into the stock and
+  refused lengths; a square mate's depth `R` and its coped-end refusal (`MateCope` at 130,
+  fits at 129); every refusal carrying what failed (incl. `MeetsOther` from a member with a
+  bend, `NotRound`, `PastTerminal`, `MateEnd`, `NoMates`); equal tubes unwrapping to
+  `r |cos θ|` with every segment within tolerance; tolerance and cancel refusals; the
+  near-parallel depth `r (1 + c) / σ`; ends crossing within the clearance, NaN and infinite
+  lengths.
+- Cut truths: perpendicular equal tubes cut in the planes `x = ±y` on both cylinders; two
+  slanted mates: every point on the deepest mate and outside the other, slope within `L`
+  and within 5× of it.
+- Bodies against `A L - ∫∫ s dA` (quadrature, Simpson across the wall, trapezoid round it;
+  independent of the kernel): hollow perpendicular, solid at 0.5 rad, hollow at 0.3 rad
+  with R 25, equal radii (1e-9; 1e-6 for equal radii, where the integrand has square-root
+  corners); both ends coped; a cope with a plane end in the same Boolean; coped faces on the
+  mates' cylinders; `scx_check::contract` on each; `EndsCross` for a 50 mm tube coped 30 deep
+  at both ends; `NotStraight` for an arc end.
+
+**Sources.** The pin's `query::tube_cope` (kernel) and `solidcore-ops` `tube_cope` (record)
+as reference and for the seven test cases (cases kept, expectations recomputed from the closed
+form). The cut is elementary cylinder geometry (a line meets a cylinder: the quadratic in `s`);
+the template follows public fabrication documentation for tube notching and saddle templates
+(unwrap the station against the circumference); the body follows FR2's half-space design
+(Mäntylä's regularised difference). Nothing was copied.
+
+**Checks.** `fmt`; `clippy -p scx-frames --all-targets -D warnings` (after the merge of main);
+`nextest run -p scx-frames` (29 tests); `xtask lint`. scx-boolean and scx-ssi are called, not
+changed, so no difftest or wasm run.
+
+**Open.**
+
+- scx-ssi refuses cylinder/cylinder pairs whose curve crosses a cylinder's seam
+  ("a span ... could not be certified", "neither proved apart nor loop-free"). It meets a coped
+  body: a mate tilted out of the tube's seam plane (any tilt toward the section's `y`), a hollow
+  tube's bore at most obliques (seam at radius `r - wall`). The cope query, template and refusals are unaffected. Fix in scx-ssi
+  (needs its difftest), or rotate the swept section's seam away from the cut.
+- The cut as a `CurveFn` / NURBS (for drawings and exports), with breaks where mates take over.
+- `trim::extent` ignores a cope's depth (it reports the square plane).
+- Mates whose axis does not pass through the end (offset copes) are refused as `OffAxis`.
+- FR2's open lineage question for `Framed.faces` holds for copes too.
