@@ -6,15 +6,18 @@
 //! 1. **Linear elimination by classes.** The constraints that say one variable equals another
 //!    plus a constant ([`Constraint::Coincident`], a zero [`Constraint::Distance`],
 //!    [`Constraint::Horizontal`], [`Constraint::Vertical`], [`Constraint::HorizontalDistance`],
-//!    [`Constraint::VerticalDistance`]) join variables into classes, a union-find with
-//!    offsets: `x_v = x_root + off_v`. A class holding a fixed variable is known; the others
-//!    keep one unknown (the root's). The rows hold exactly, so they leave the solve; the
+//!    [`Constraint::VerticalDistance`], [`Constraint::EqualRadius`]) join variables into
+//!    classes, a union-find with offsets: `x_v = x_root + off_v`. A class holding a fixed
+//!    variable, or a radius a [`Constraint::Radius`] sets, is known; the others keep one
+//!    unknown (the root's). The rows hold exactly, so they leave the solve; the
 //!    verdict still checks them (two fixed members that disagree are unmet).
 //! 2. **Construction** (Owen 1991 §2-3; Fudos and Hoffmann 1997, point-by-point
 //!    propagation). A point with two loci anchored on known points goes to their
 //!    intersection: circles (a distance to a known point, a point on a circle through three
-//!    known points), lines (a known coordinate of its class, collinearity with two known
-//!    points) and points (a midpoint or a mirror image of known points). Of two mirrored
+//!    known points or on a known circle, a circle's centre at a known radius from a known
+//!    point on it, a tangent circle's centre at the radii's sum or difference from a known
+//!    centre), lines (a known coordinate of its class, collinearity with two known points, a
+//!    tangent circle's centre on the parallel at its radius) and points (a midpoint or a mirror image of known points). Of two mirrored
 //!    intersections the one on the start's side of their bisector is kept (Owen's branch rule:
 //!    each constructed triangle keeps its start orientation); a start exactly on it leaves the
 //!    point to LM. Extra loci pick between the two candidates; a placement whose constraints
@@ -36,7 +39,7 @@ use scx_num::predicates::dot_sign;
 use scx_num::vector3d::{Point3, Vec3};
 
 use crate::residual::circumcenter;
-use crate::system::{Constraint, MAX_LOCAL, PointVar, System};
+use crate::system::{Constraint, Contact, MAX_LOCAL, PointVar, Side, System};
 
 /// The most unknowns one bound variable depends on.
 pub(crate) const MAX_TERMS: usize = 4;
@@ -495,6 +498,54 @@ impl Work<'_> {
                         out.push(Locus::Circle(centre, len(sub(self.at(a), centre))));
                     }
                 }
+                Constraint::OnCircle { p: q, circle } if self.known_var(circle.radius.index()) => {
+                    let r = self
+                        .x
+                        .get(circle.radius.index())
+                        .copied()
+                        .unwrap_or(f64::NAN);
+                    let o = if q == p { circle.centre } else { q };
+                    if self.known(o) && r > 0.0 {
+                        out.push(Locus::Circle(self.at(o), r));
+                    }
+                }
+                Constraint::TangentLine { circle, a, b, side }
+                    if circle.centre == p
+                        && others_known
+                        && self.known_var(circle.radius.index()) =>
+                {
+                    let r = self
+                        .x
+                        .get(circle.radius.index())
+                        .copied()
+                        .unwrap_or(f64::NAN);
+                    if let Some(u) = unit(sub(self.at(b), self.at(a))) {
+                        // The parallel at the radius, on the centre's side.
+                        let n = match side {
+                            Side::Left => (-u.1, u.0),
+                            Side::Right => (u.1, -u.0),
+                        };
+                        out.push(Locus::Line(add(self.at(a), scale(n, r)), u));
+                    }
+                }
+                Constraint::TangentCircles { a, b, contact }
+                    if others_known
+                        && self.known_var(a.radius.index())
+                        && self.known_var(b.radius.index()) =>
+                {
+                    let rad = |c: crate::system::CircleVar| {
+                        self.x.get(c.radius.index()).copied().unwrap_or(f64::NAN)
+                    };
+                    let gap = match contact {
+                        Contact::Outside => rad(a) + rad(b),
+                        Contact::BInsideA => rad(a) - rad(b),
+                        Contact::AInsideB => rad(b) - rad(a),
+                    };
+                    let o = if a.centre == p { b.centre } else { a.centre };
+                    if gap > 0.0 {
+                        out.push(Locus::Circle(self.at(o), gap));
+                    }
+                }
                 Constraint::Midpoint { m, a, b } if others_known => {
                     let (vm, va, vb) = (self.at(m), self.at(a), self.at(b));
                     let pt = if m == p {
@@ -578,7 +629,7 @@ impl Work<'_> {
         if !ky {
             self.set_known(ry, pick.1 - self.off_of(py));
         }
-        // Every constraint on `p` whose points are now all known must hold.
+        // Every constraint on `p` whose variables are now all known must hold.
         let holds = cons.iter().all(|&ci| {
             if self.eliminated.get(ci).copied().unwrap_or(true) {
                 return true;
@@ -586,8 +637,8 @@ impl Work<'_> {
             let Some(c) = self.system.constraints().get(ci) else {
                 return true;
             };
-            let (pts, k) = c.point_list();
-            if !pts.iter().take(k).flatten().all(|q| self.known(*q)) {
+            let (vars, k) = c.vars();
+            if !vars.iter().take(k).all(|v| self.known_var(v.index())) {
                 return true;
             }
             self.worst(ci) <= zone
@@ -698,6 +749,9 @@ pub(crate) fn reduce(system: &System, start: &[f64], zone: f64, sel: &[bool]) ->
             Constraint::VerticalDistance { a, b, distance } => {
                 [(a.y.index(), b.y.index(), distance)].to_vec()
             }
+            Constraint::EqualRadius { a, b } => {
+                [(a.radius.index(), b.radius.index(), 0.0)].to_vec()
+            }
             _ => Vec::new(),
         };
         if pairs.is_empty() {
@@ -742,6 +796,20 @@ pub(crate) fn reduce(system: &System, start: &[f64], zone: f64, sel: &[bool]) ->
         if work.fixed(v) && !matches!(work.roots.get(r), Some(RootMap::Known(_))) {
             let val = start.get(v).copied().unwrap_or(f64::NAN) - work.off_of(v);
             work.set_known(r, val);
+        }
+    }
+    // A radius dimension makes its class known, unless the class already is (then the
+    // dimension stays a row: the verdict checks it, and LM carries it if it reads a free one).
+    for (ci, c) in cons.iter().enumerate().filter(|(ci, _)| selected(*ci)) {
+        if let Constraint::Radius { circle, radius } = *c {
+            let v = circle.radius.index();
+            if !work.known_var(v) {
+                let r = work.root_of(v);
+                work.set_known(r, radius - work.off_of(v));
+                if let Some(e) = work.eliminated.get_mut(ci) {
+                    *e = true;
+                }
+            }
         }
     }
     for r in 0..n {
