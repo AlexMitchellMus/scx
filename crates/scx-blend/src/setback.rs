@@ -115,7 +115,8 @@ pub enum SpringForm {
     /// Between parallel rails (a join of unequal rounds, row `BL14e`): the cubic
     /// `P, P + (L/3) d, Q - (L/3) d, Q`, `d` the edges' direction from `P`'s round to `Q`'s
     /// and `L` the distance along it, tangent to each rail at its end; its middle is the
-    /// middle of `P Q`.
+    /// middle of `P Q`. Across a seam with unequal setbacks (row `BL14f`) both inner points
+    /// move along `d` by one amount so the middle is on the seam.
     Cubic {
         /// The two inner control points.
         inner: [Point3; 2],
@@ -202,7 +203,7 @@ pub enum HoleError {
     },
     /// At a join of unequal rounds, an edge not asked is no seam the spring crosses at its
     /// middle: a line from the vertex between two coplanar faces, square to the rounds, with
-    /// the rounds' setbacks equal (row `BL14g`).
+    /// the rounds' setbacks within a ratio of 3 (row `BL14g`).
     Seam {
         /// The edge.
         edge: EdgeId,
@@ -526,8 +527,9 @@ fn join_round(
 /// `BL14e`): each round stops at its setback, `1.5` times the larger radius unless asked, and
 /// the hole is the two sections and, on each side, the cubic spring between the rails' ends
 /// ([`SpringForm::Cubic`]). A side may be two coplanar faces split by a seam from the
-/// vertex, square to the line: the spring's middle is then on the seam, so the setbacks
-/// must be equal.
+/// vertex, square to the line: the spring's middle is then on the seam, with unequal
+/// setbacks by shifting its inner points along the line (row `BL14f`), which needs the
+/// setbacks within a ratio of 3.
 fn join_hole(
     body: &Brep,
     plan: &Plan,
@@ -567,6 +569,7 @@ fn join_hole(
     };
     // every edge not asked is a seam between a side's two faces
     let mut seam = None;
+    let mut split_side = [false; 2];
     for &x in corner.others() {
         let no = HoleError::Seam { edge: x };
         let dir = away(body, x, v).ok_or(no)?;
@@ -581,8 +584,12 @@ fn join_hole(
                 && on.contains(&fb)
                 && dir.dot(*ik) >= 1.0 - 1e-9
         };
-        if !(split(0) || split(1)) {
+        let sides = [split(0), split(1)];
+        if !(sides[0] || sides[1]) {
             return Err(no);
+        }
+        for (slot, on) in split_side.iter_mut().zip(sides) {
+            *slot |= on;
         }
         seam.get_or_insert(x);
     }
@@ -598,11 +605,16 @@ fn join_hole(
         }
     };
     let (sa, sb) = (chosen(&ra)?, chosen(&rb)?);
+    // unequal setbacks with a seam (row BL14f): the seam's side's cubic is shifted so its
+    // middle is on the seam, which needs the setbacks within a ratio of 3 (`cubic_spring`)
+    let unequal = !((sa - sb).abs() <= 1e-9 * sa.max(sb));
     if let Some(edge) = seam
-        && !((sa - sb).abs() <= 1e-9 * sa.max(sb))
+        && unequal
+        && !(3.0 * sa.min(sb) > sa.max(sb) * (1.0 + 1e-9))
     {
         return Err(HoleError::Seam { edge });
     }
+    let shifted = |k: usize| unequal && split_side.get(k).copied().unwrap_or(false);
     let set = |r: &JoinRound, s: f64| {
         let foot = at + r.away * s;
         EdgeSetback {
@@ -635,12 +647,14 @@ fn join_hole(
             [ea, eb],
             [xa.section[1], end_b(b1)?],
             along,
+            shifted(1).then_some(at),
         )?,
         cubic_spring(
             [fb0, ra.faces[0]],
             [eb, ea],
             [end_b(b0)?, xa.section[0]],
             along * -1.0,
+            shifted(0).then_some(at),
         )?,
     ];
     Ok(SetbackHole {
@@ -823,11 +837,20 @@ fn turn_hole(
 /// The spring between parallel rails ([`SpringForm::Cubic`]): from `ends[0]` (round
 /// `edges[0]`, on `faces[0]`) to `ends[1]`, `d` the rails' direction from the first to the
 /// second.
+///
+/// With a `seam` point (row `BL14f`, a seam square to `d` through it), the inner points move
+/// along `d` by `δ = −2 (x_P + x_Q) / 3`, `x` the distance along `d` from the seam: the
+/// curve's coordinate along `d` is the cubic Bernstein form of `x_P, x_P + L/3 + δ,
+/// x_Q − L/3 + δ, x_Q`, which is `(4 (x_P + x_Q) + 6 δ) / 8 = 0` at `½`, so the middle is
+/// on the seam; its derivative's coefficients `L/3 + δ, L/3, L/3 − δ` stay positive while
+/// `|δ| < L/3` (the setbacks within a ratio of 3), so it crosses the seam once and each
+/// end still leaves along its rail. Across `d` nothing moves: the middle is as before.
 fn cubic_spring(
     faces: [FaceId; 2],
     edges: [EdgeId; 2],
     ends: [Point3; 2],
     d: Vec3,
+    seam: Option<Point3>,
 ) -> Result<Spring, HoleError> {
     let pinched = HoleError::Pinched { face: faces[0] };
     let [p, q] = ends;
@@ -835,7 +858,11 @@ fn cubic_spring(
     if !(l > 0.0) {
         return Err(pinched);
     }
-    let inner = [p + d * (l / 3.0), q - d * (l / 3.0)];
+    let shift = seam.map_or(0.0, |o| -2.0 * ((p - o).dot(d) + (q - o).dot(d)) / 3.0);
+    if !(shift.abs() < l / 3.0) {
+        return Err(pinched);
+    }
+    let inner = [p + d * (l / 3.0 + shift), q - d * (l / 3.0 - shift)];
     let knots =
         KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).map_err(|_| pinched)?;
     let curve = NurbsCurve::new(
@@ -858,7 +885,12 @@ fn cubic_spring(
         over,
         ends,
         form: SpringForm::Cubic { inner },
-        base: p + (q - p) * 0.5,
+        base: if seam.is_some() {
+            // the cubic's middle, (P + 3 A + 3 B + Q) / 8
+            p + ((inner[0] - p) * 3.0 + (inner[1] - p) * 3.0 + (q - p)) * 0.125
+        } else {
+            p + (q - p) * 0.5
+        },
         base_at: 0.5,
     })
 }
