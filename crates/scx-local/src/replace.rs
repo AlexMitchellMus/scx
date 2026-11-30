@@ -412,7 +412,10 @@ impl Work<'_, '_> {
 
     /// Eight corners of the work box: the body's box grown by its diagonal and twice the
     /// farthest a moving vertex stands from a new surface of its faces.
-    pub(crate) fn work_box(&mut self, moved: &BTreeSet<VertexId>) -> Result<[Point3; 8], LocalError> {
+    pub(crate) fn work_box(
+        &mut self,
+        moved: &BTreeSet<VertexId>,
+    ) -> Result<[Point3; 8], LocalError> {
         let b = self.body.bounding_box().ok_or(LocalDefect::NoBox)?;
         let (lo, hi) = (b.min(), b.max());
         let mut far = 0.0_f64;
@@ -443,7 +446,11 @@ impl Work<'_, '_> {
     /// The part of `s`'s uv over the work box: a closed direction's whole turn, a bounded
     /// direction's range, and otherwise the corners' feet grown by the box's size, clipped
     /// to the domain (a cone's to its nappe).
-    pub(crate) fn extent(&mut self, s: &Surface, corners: &[Point3; 8]) -> Result<Extent2d, LocalError> {
+    pub(crate) fn extent(
+        &mut self,
+        s: &Surface,
+        corners: &[Point3; 8],
+    ) -> Result<Extent2d, LocalError> {
         let mut lo = Point2::new(f64::INFINITY, f64::INFINITY);
         let mut hi = Point2::new(f64::NEG_INFINITY, f64::NEG_INFINITY);
         for &c in corners {
