@@ -4069,6 +4069,237 @@ Difftest was not run, because scx-blend is not compared.
 5. Net rounds (Smooth, Conic, laws, chords) at a cliff: `round_cut` covers plane cuts of nets, but routing is limited to ball rounds for now.
 6. Overflow at a corner (BL16 Open 5), still `Interacts`.
 
+## BL13 as built (11-30)
+
+**Built.** Corner step 5, the ball, as one builder. BL9 had already built the equal-radius
+three-edge ball (`CornerEvent::Ball`, the sphere about the point the three axes meet), so BL13
+adds the missing piece: unequal radii in the one case where a closed form exists, the
+**suitcase corner**. Here two equal plane rounds `r` meet a larger plane round `R` that is
+square to both, with all three convex and `R >= 2 r`. The surface they all meet is the torus
+the small ball sweeps about the large round's axis:
+
+- major radius `R - r`, minor radius `r`;
+- at `R = 2 r` it is `Torus::horn`;
+- its centre is where the large axis meets the plane of the small axes;
+- the large round ends on the torus's outer equator, each small round on a meridian (its
+  section through its axis's foot from the large axis);
+- the small rounds' shared face meets the torus on its top circle, a new edge put in that face's
+  gap between the two small rails' ends (`CornerFace::contacts`, `Insert::contacts`).
+
+`corner::ball` is the single entry point. It reads the radii: equal radii take the sphere path,
+unchanged; unequal radii take `suitcase_ball`. `classify` names the route once:
+
+- `corner::suitcase` is only consulted when the sizes differ. A pass is `Built(Ball)`.
+- `r < R < 2 r` is `ViaSetback { Ball, SpindleTorus }`. `SetbackWhy::SpindleTorus` is a new
+  variant.
+- Every other unequal corner keeps `UnequalSizes`: no equal pair, the odd round smaller, edges
+  not square, concave rounds, or a round that is not a plane round.
+
+There is no try and no fallback; that is "the session and closed-form builders as one". The
+rib arcs of both builders now share `arc` and `end_on`, which are the sphere path's old inline
+code moved out unchanged.
+
+**Proposed ruling 1: no payload on `Ball`.**
+
+- *Decision.* `CornerEvent::Ball` stays a unit variant. The builder tells sphere from torus by
+  the radii.
+- *For:*
+  - one route needs one builder;
+  - no public enum churn: eight test matches and every caller stay as they are;
+  - the built face's surface says which it is.
+- *Against:*
+  - a caller reading routes cannot tell a sphere from a torus without building.
+- *Adversarial check.* Could the builder mistake a corner? It only sees unequal radii where
+  `classify` passed `suitcase`, because every other unequal corner is routed `ViaSetback` and
+  never reaches it. The suitcase solve then rechecks the geometry in place:
+  - each small axis must lie `R - r` from the large axis in the plane square to it, within the
+    reach, or the solve returns `AxesApart`;
+  - each pair of feet must coincide, or it returns `Apart`.
+
+  A wrong route therefore fails typed; it does not build a wrong shape. A `BallKind` payload
+  can be added later without breaking callers, since the enum is `non_exhaustive`.
+
+**Proposed ruling 2: unequal radii beyond the suitcase stay with the vertex blend.**
+
+- *Decision.* BL13's test row asks that "unequal radii give a certified patch". Only the
+  suitcase has an exact surface. Every other unequal three-edge corner, such as (1, 2, 3), keeps
+  routing to the Setback's N-sided fill (rows BL14d and BL14e), as the plan's routing already
+  says.
+- *For:*
+  - the certified patch for general radii is BL14d/e's job (the n-sided fill with its
+    certificate);
+  - building a second filler here would duplicate it.
+- *Against:*
+  - the row's wording reads as if BL13 should certify a patch for any radii.
+- *Adversarial check.* The pin's session ball (`blend_corner/ball.rs`) also covers only equal
+  radii (closed form or Krawczyk-certified centre). Its unequal cases go to its setback; F12 is
+  that decline-then-Setback try, which we have not ported. So nothing the pin builds as a ball
+  is lost.
+
+**Proposed ruling 3: build convex suitcases only, and refuse spindle tori.**
+
+- *Decision.* Concave suitcases, and the spindle case `r < R < 2 r`, are routed `ViaSetback`.
+- *For:*
+  - the convex case is the one tested against a closed form;
+  - `Torus::new` refuses `minor >= major`, and there is no spindle surface kind.
+- *Against:*
+  - the patch used (outer upper quarter) never reaches the self-intersecting part, so a spindle
+    surface kind would make the case exact.
+- *Status.* Open; it needs that surface kind.
+
+**Sources.**
+
+- The pin's `blend_corner/ball.rs`, read for scope and for the F12 lesson.
+- This plan's routing (§5.6, R11–R17), and BL9's and BL12's as-built notes.
+- `scx_surface::Torus`: its ring and horn kinds, and its uv layout.
+- The standard rolling-ball construction. A constant-radius ball rolling along a round about a
+  fixed axis sweeps a canal surface, here a torus (Hoschek–Lasser, on canal and blending
+  surfaces).
+
+No other kernel's code was read. No new outside source was needed: the geometry is closed form
+and is checked by the volume truth.
+
+**Truth tests** (`tests/corner.rs`):
+
+- `two_equal_rounds_and_a_larger_square_one_meet_on_a_torus`. Five (r, R) pairs: (1, 2) horn,
+  (1, 3), (1, 4), (0.5, 2.5) horn, (2, 4) horn. Each checks:
+  - the route is `Built(Ball)`;
+  - the body is `Class::Solid` and passes its contract;
+  - the volume matches the closed form within 1e-9;
+  - there are 10 faces;
+  - there is one torus, of major `R - r` and minor `r`, centred at `(10 - R, 10 - R, 10 - r)`.
+- How the closed form was derived. Integrate the section over z:
+  - below the top `r`, the section is the square with its corner rounded by `R`;
+  - at depth `s` within the top `r`, with `h = √(r² − s²)`, it is the square `[0, 10 − r + h]²`
+    with its corner rounded by `R − r + h`.
+
+  This gives `removed = k R² c + 100 r − (c² r + c π r²/2 + 2r³/3) + k (m² r + m π r²/2 + 2r³/3)`,
+  where `c = 10 − r`, `k = 1 − π/4` and `m = R − r`.
+- `the_suitcase_volume_at_equal_radii_is_the_ball_s`. At `R = r` the formula reproduces BL9's
+  `r³(1 − π/6) + 3 k r² (10 − r)` (r = 0.5, 1, 2.5).
+- `the_suitcase_corner_is_bit_equal_run_to_run`. Same torus, same volume bits.
+- `unequal_rounds_off_the_suitcase_go_to_the_vertex_blend_by_name`. (1, 1, 1.5) gives
+  `SpindleTorus`; (2, 2, 1) and (1, 2, 3) give `UnequalSizes`, both from `classify` and from
+  `blend`.
+- One expectation changed on purpose. In `every_corner_gets_a_route`, the case x, y = 1 with
+  z = 2 was `ViaSetback { Ball, UnequalSizes }` and is now `Built(Ball)`: it is the horn
+  suitcase. No test was removed.
+
+**Work counts.** Taken with throwaway `eprintln` counters, not committed.
+
+| Path | Before | After |
+|---|---|---|
+| Equal-radius balls: `three_equal…block` (3 runs), `every_edge…` (8 balls), prism | sphere path once per ball | the same; `suitcase` 0 calls; 3 radius compares added per ball |
+| Unequal routes: `every_corner_gets_a_route`, `unequal_rounds_at_a_corner` | equality test only | plus 1 `suitcase` check per unequal three-edge ball corner (1 and 2 calls) |
+| `add_corner_face` with no contacts | as before | the same (an empty loop) |
+
+New code: a whole suitcase blend on the 10 mm block takes about 21 ms per run (mean of 20),
+against about 21 ms for the equal-radius sphere ball, in the test profile. The corner solve
+itself is lost in the blend's cost.
+
+**Checks:**
+
+- `cargo fmt` clean;
+- `cargo clippy -p scx-blend --all-targets -D warnings` clean;
+- nextest scx-blend `binary(corner|insert|cliff|end|geom|plan)`: all passed (see the tail in the
+  hand-back);
+- `xtask lint`: run.
+- Difftest was not run: scx-blend is not compared.
+
+**Open:**
+
+- Concave suitcase.
+- Spindle torus, which needs a surface kind.
+- Suitcases whose large edge is not square to the small ones (no exact torus).
+- Balls of n ≥ 4 planes whose offsets meet in one point.
+- Balls on quadric supports (the pin's session-ball scope).
+- The general unequal corner, which is BL14d/e's n-sided fill.
+
+## BL14a as built (11-30)
+
+Corner step 6a, a sub-step: the Setback's hole on planes and the scale search with an honest claim (F15). It answers BL9 Open 3. The hole BL21 counted as 9 edges is 3 sections plus 3 springs, each spring split at its base point. The fill (qp, saddle, certify) is not built. This step gives the boundary it will fill and the search it will drive.
+
+**What landed** (all in `scx-blend`, a new module `setback.rs`; `lib.rs` gains the module, the re-exports and a crate-doc paragraph; `corner.rs` and `insert.rs` are untouched because BL13 is in them):
+
+- `setback_hole(body, plan, asks, corner, opts) -> Result<SetbackHole, HoleError>`, a `&Brep` read. For a corner where every edge is a round with a circular section and a radius size, it takes BL9's `setbacks` and gives, in loop order around the vertex:
+  - `SectionArc` per round: the short arc (under π) at the setback, about the centre where the lines through the two rail ends normal to their faces meet in the plane normal to the edge. Each face normal is `a × (end − foot)`, so convex and concave rounds take the same path. It is a `Curve::Circle` with its range and ends.
+  - `Spring` per face between two rounds: the quadratic Bézier on the rail ends `P`, `Q` and the rails' crossing `X`, written exactly as a `scx_curve::Parabola`. With `D = X − P` and `A = P − 2X + Q`, the vertex is at `u0 = −D·A/|A|²`, `g = |D + u0 A|`, the focal factor is `F = g²/|A|`, and `t = (u − u0)|A|/g`. The spring also carries its crossing, its base point `(P + 2X + Q)/4` and its parameter there.
+  - The loop closes: spring k runs from section k's second end to section k+1's first end, on the face they share.
+- `HoleError` (non-exhaustive, `kind()`, `row()`): `Setback(SetbackError)`, `SharpEdge`, `NotCircle` (both name BL14e), `NoLoop`, `NoCentre`, and `Pinched { face }`, which means a spring has no room because a setback is at or short of the rails' crossing.
+- The scale search:
+  - `ScaleGrid` with `new(lo, hi, per)`, `THOUSANDTHS` = [1, 2] by 0.001 (the pin's grid), `scale(i)` and `ends()`.
+  - `search_scale(grid, Monotone, holds)` is generic over the predicate and its error. It tests the grid start, then the end, then bisects, so at most 12 tests on thousandths. It returns `ScaleSearch { found: At { index, scale, claim } | Nowhere { claim }, attempts }`.
+  - `ScaleClaim` is either `Proved(GridStart | Monotone(argument))` or `Unproven(NotMonotone)`.
+  - `Monotone::unproven()` is public. `Monotone::proved(argument)` is crate-private, so no caller outside the crate can claim a proof. An unproven predicate still finds a scale where `holds` is true and the one below is false, but the claim says it may not be the least (F15).
+- `scaled_options(.., k)` gives `BlendOptions` with every round's setback at `k` times its chosen one, asked per vertex and put ahead of the caller's asks, because `asked` takes the first match.
+- `open_scale(.., grid)` is the in-crate predicate with a proof: the least scale at which no spring is pinched. The argument is that at scale k a spring's room along a rail is `k d` minus the crossing's distance, which k does not move, so the room grows with k. The search reports `Proved(Monotone(..))`.
+
+**Decisions** (proposed rulings):
+
+1. *The spring on a plane is the parabola PXQ*, not a circle or a general conic.
+   - For: the parabola is G1 to both rails for any angle and any pair of setbacks, lies in the triangle PXQ (so it stays on the face near the corner), and is exact as a `Parabola`. A circular arc is G1 to both rails only when the two setbacks reach the crossing at equal distances. A conic with a free shape factor needs a rule to pick that factor, which belongs with the fill (BL14c).
+   - Against: the parabola's curvature at the ends is not zero, so it is not G2 to straight rails. A G2 fill will need a quartic or another conic there.
+   - Adversarial check: is the base point well defined? Várady–Rockwood split each spring at a base point on it; here it is the Bézier middle `u = 1/2`, the point `(P + 2X + Q)/4`; the tests check it against the evaluated curve at `base_at`. Tangency at both ends is checked by central differences, which are exact for a quadratic.
+2. *The proof token is crate-private.*
+   - For: a claim of "least" can be made only by code in this crate, whose argument is written down (`OPEN_MONOTONE`) and reviewed with it. Outside callers get the search and an honest `Unproven`.
+   - Against: a downstream crate with its own proved predicate has to add it here.
+   - Adversarial check: can a caller forge it? `Monotone`'s field is private and `proved` is `pub(crate)`, so it cannot.
+3. *The search is generic, with the pin's grid and bracketing order* (start, end, bisect).
+   - For: BL14b's G1-fill predicate drops in unchanged, and the cost is bounded (12 tests).
+   - Against: for a predicate that is not monotone, bisection finds a scale where it switches from false to true, not the least one. That is why the claim says so.
+   - Adversarial check: the non-monotone test (true on [1.1, 1.2) and from 1.7) gets a scale that holds, whose neighbour below fails, with `Unproven(NotMonotone)`.
+4. *`open_scale` is the proved predicate shipped now.*
+   - For: it is the first condition any fill needs (no spring without room), and its monotonicity has a two-line argument.
+   - Against: it is not the pin's predicate (a certified G1 fill), so the scale it finds is necessary, not sufficient.
+   - Adversarial check: k does not move the rails or their crossing on a plane. So the room on each rail is linear in k with slope d > 0, and a crossing passed at k stays passed at every larger k. A face beyond which a larger k runs off is not caught, because the `most` cap is Open.
+5. *Only corners whose edges are all circular rounds.*
+   - For: sections are exact circles there, and the plane springs are exact.
+   - Against: sharp edges, chamfers and law rounds at a setback corner are refused (BL14e).
+   - Adversarial check: the refusals are tested by name.
+
+**Sources:**
+
+- T. Várady and A. Rockwood, "Geometric construction for setback vertex blending", CAD 29(6), 1997: the hole of sections and springs, and the base point.
+- J. Hoschek and D. Lasser, *Fundamentals of CAGD*: the quadratic Bézier as a parabola, and its vertex and focal form.
+- J. Hoschek 1992 and R. Dietz, J. Hoschek and B. Jüttler 1993, on quadric parameter planes, for the curved-face springs (not built).
+- The pin's `blend_setback/spring.rs` and `scale.rs` and its finding `blend_setback--scale-search-degree-order`, as reference: the grid, the bracketing order and the "checked, not proved" lesson. No pin numbers are used as expectations.
+
+**Tests** (`crates/scx-blend/tests/setback.rs`, 6 new; the block corner at (10, 10, 10) with rounds of 1, 2, 3 along x, y, z; every number derived by hand):
+
+- Sections at setbacks 3.25, 3.5 and 4.5, centred at (6.75, 9, 9), (8, 6.5, 8) and (7, 7, 5.5), each a quarter arc whose middle faces the corner.
+- Springs with crossings (8, 9, 10), (7, 10, 9) and (10, 7, 8), and base points from `(P + 2X + Q)/4`. Each is evaluated at its ends and its base, its end tangents lie along the rails, and it lies in its plane.
+- The loop closes, and the result is the same bytes on a rerun.
+- An asked x setback of 3 (its least) is `Pinched`. `open_scale` then gives index 1001, `Proved(Monotone)`, within 12 tests, and the hole at that scale has every setback 1.001 times its own. At the defaults the result is `GridStart` after 1 test.
+- `search_scale` with unproven, non-monotone, nowhere and error predicates, plus grid validation.
+- A turn corner gives `SharpEdge`, and a chamfer gives `NotCircle`.
+
+**Work:**
+
+- No existing path changed, so no added work there.
+- New code, from a throwaway timer on the block corner (optimised test profile, 2000 runs each):
+
+  | Call | Time |
+  |---|---|
+  | `setbacks` | 4.3 µs |
+  | `setback_hole` | 4.5 µs (0.2 µs over the setbacks it reads) |
+  | `open_scale`, opening at the grid start | 8.1 µs |
+  | `open_scale`, opening at 1.001 (12 tests) | 91 µs |
+
+**Checks:**
+
+- fmt clean.
+- `cargo clippy -p scx-blend --all-targets -- -D warnings` clean.
+- `cargo nextest run -p scx-blend -E 'binary(setback)|binary(corner)'`: 19 passed.
+- After merging main: clippy clean again, the same filter 23 passed (with BL13's corner tests), and `xtask lint` passed. On the seed, lint stopped at "layers.txt lists scx-features twice", which main has since fixed.
+
+**Open:**
+
+- Springs on curved faces: the parameter-plane conics on cylinders, cones and spheres, as in the pin's `spring.rs` (BL14b/c).
+- The fill and its certificate: qp, saddle and certify (BL14b/c/d), and its G1 predicate for the search, which stays `Unproven` until proved.
+- A G2 spring.
+- The `most` cap on scaled setbacks, and a check that a spring's triangle stays inside its face.
+- Sharp edges, chamfers and law rounds at a setback corner (BL14e).
+
 ## OF6 as built (11-30)
 
 OF6 carries blends through `offset_faces` with `Join::Extend` (§6g; rows OF6 and its truth row). New module `scx-offset/src/blends.rs`; `join.rs` asks it first and falls through to the unchanged extended join when the offset touches no blend.

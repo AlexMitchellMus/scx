@@ -342,7 +342,8 @@ pub fn to_next(
         }
     }
 
-    let (body, last) = without(&cur, &kept, cx)?;
+    let (body, last) =
+        without(&cur, &kept, *cx.doc).ok_or_else(|| fail(Stage::Select, ToNextCause::Build))?;
     let changes = changes.then(last, &body, |op| op);
     let report = Report::empty(budget.used());
     Ok(ToNext::Stopped(Box::new(Done::new(body, changes, report))))
@@ -371,12 +372,13 @@ fn renumber(changes: Changes, body: &Brep, raw: u32) -> Changes {
     })
 }
 
-/// `body` without the faces not in `kept`, and what it held only through them.
-fn without(
+/// `body` without the faces not in `kept`, and what it held only through them; `None` when
+/// what is left does not finish.
+pub(crate) fn without(
     body: &Brep,
     kept: &BTreeSet<FaceId>,
-    cx: &mut Cx<'_>,
-) -> Result<(Brep, Changes), Error> {
+    doc: scx_brep::Document,
+) -> Option<(Brep, Changes)> {
     let mut draft = body.edit();
     let gone: Vec<FaceId> = body
         .faces()
@@ -429,7 +431,5 @@ fn without(
     for r in empty {
         draft.remove_region(r);
     }
-    draft
-        .finish(cx.doc)
-        .map_err(|_| fail(Stage::Select, ToNextCause::Build))
+    draft.finish(&doc).ok()
 }
