@@ -1151,14 +1151,16 @@ type VoxelRec = (usize, Vec<usize>, Vec<f64>, Option<String>);
 ///
 /// A point before the box's near side (TV14b, 83 section 9): the pin casts the negative
 /// position to `unsigned long` (undefined; the reference build wraps it to a huge index) and
-/// puts the point in the last voxel of that axis; the true voxel is the first. The box's near
-/// corner is the origin, and a kind-4 record starts its numbers with the point, so the check
-/// holds scx to index 0 on every axis where the point is negative.
+/// puts the point in the last voxel of that axis; the true voxel is the first. The box runs
+/// between the origin and `scale` on each axis, and a kind-4 record starts its numbers with the point, so the check
+/// holds scx to index 0 on every axis where the point is below the box.
 pub fn ht_voxels() -> PinDefect<(usize, [f64; 3], f64), Vec<VoxelRec>> {
     PinDefect {
         reason: "the pin's voxel boxes at the end of the f64 range have infinite ends, and it maps a point before the box to the last voxel",
         applies: Applies::Disagreeing,
-        check: |_, r| {
+        check: |(_, _, scale), r| {
+            // The box runs between 0 and `scale` on every axis.
+            let near = scale.min(0.0);
             for rec in r {
                 let (kind, ints, nums, err) = rec;
                 // A kind-4 record's first three numbers are the queried point.
@@ -1170,7 +1172,7 @@ pub fn ht_voxels() -> PinDefect<(usize, [f64; 3], f64), Vec<VoxelRec>> {
                     let hit_len = ints.len() - 1 - if err.is_none() { 3 } else { 0 };
                     if hit_len == 4 {
                         for a in 0..3 {
-                            if nums[a] < 0.0 && ints[2 + a] != 0 {
+                            if nums[a] < near && ints[2 + a] != 0 {
                                 return Err(format!(
                                     "scx maps the point {:?} to voxel {} on axis {a}, not 0",
                                     &nums[..3],
