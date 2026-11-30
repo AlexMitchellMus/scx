@@ -38,10 +38,20 @@
 //! bound), and each end as the shared section where the chain runs on, the round cut by the
 //! end face in closed form where it ends on one, or the corner step's. A support that is not
 //! analytic is row `BL8n`'s, refused by name. It builds nothing: insertion is row `BL8c`'s.
+//!
+//! `BL8c`, the operation: [`blend`] plans the asks, reads each chain's faces and inserts them
+//! in one draft: the rails replace each edge in its supports, the other edges at its corners
+//! are trimmed back to the rails, each end face takes its rib, and each face is added on its
+//! rails and ribs. It returns the body with a [`MadeFace`] for each face made (the edge it
+//! rounds, the ask, and the blend definition), the record that replaces the pin's face log.
+//! It builds constant-size circular rounds on analytic supports whose ends join or are cut
+//! by one end face; every other corner, an overflow and another section are refused by name
+//! with the row that builds them ([`InsertError::row`]) before the draft is written.
 
 mod chain;
 mod error;
 mod geom;
+mod insert;
 mod leave;
 mod plan;
 mod trace;
@@ -49,6 +59,7 @@ mod trace;
 pub use chain::{Chain, Link, sides};
 pub use error::{PlanError, TraceError};
 pub use geom::{BlendFace, FaceEnd, FaceRail, GeomError, Rib, faces};
+pub use insert::{Blended, InsertError, MadeFace, NoItems, blend};
 pub use leave::{Leave, leaves};
 pub use plan::{
     Bend, BlendAsk, Corner, CornerKind, EndKind, JoinKind, Overflow, Plan, Planned, plan,

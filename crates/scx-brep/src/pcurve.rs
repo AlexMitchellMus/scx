@@ -1082,7 +1082,7 @@ fn whole(gap: Vec2, periods: [Option<f64>; 2]) -> [f64; 2] {
 /// `pc` moved by `m[i]` whole periods along u and v; `None` for a kind that has no exact
 /// move here (one `pcurve_of` gives only on a plane, which has no period). A NURBS
 /// pcurve (a fitted one) moves its control points, exact up to their rounding.
-pub(crate) fn shifted(pc: &Curve2, m: [f64; 2], periods: [Option<f64>; 2]) -> Option<Curve2> {
+pub fn shifted(pc: &Curve2, m: [f64; 2], periods: [Option<f64>; 2]) -> Option<Curve2> {
     let tau = core::f64::consts::TAU;
     let d = Vec2::new(
         m[0] * periods[0].unwrap_or(0.0),
