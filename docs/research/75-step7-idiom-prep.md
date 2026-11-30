@@ -8842,3 +8842,149 @@ never pin output, and each result is checked as a `Solid`.
 - A difftest entry: the pin's `sweep_whole` is private behind `TopologySweep`, and difftest has no sweep harness
   yet.
 - Bugs 1 to 3 above.
+
+### 13.90 BO16 as built (11-30)
+
+**Built.** `scx_boolean::trim(target, tool, keep, cx) -> Result<Done<NoItems>, BooleanError>`. It trims the sheet
+`target` along the lines where the sheet `tool` crosses it, and keeps every region that one of the points in `keep`
+lies nearest to. The tool's faces are not kept. Refusals are typed as `BooleanRefusal::Trim(TrimRefusal)`:
+- `NotSheet(operand)`: either operand bounds a volume or has no faces;
+- `NoPicks`;
+- `NotFinite(i)`;
+- `DoesNotCut`: there are no cut lines, no cut line separates two regions, or the tool ends inside a face (BO15b's
+  `ToolStopsShort`);
+- `AmbiguousPick(i)`: pick `i` lies as near two regions as the resolution can tell apart, for example on a cut or level
+  with one.
+
+Steps:
+1. `split_faces` (BO15b) cuts every target face by the whole tool sheet in one pass (stages 1-5).
+2. The cut lines are the edges whose lineage names a tool face (`Origin::Operand(1, Face)`).
+3. Regions are the faces joined across non-cut edges, by union-find in face-id order.
+4. Each pick takes its nearest faces through `scx_bodyq::pick_at`: exact distances to the trimmed faces, with an
+   aperture that reaches the whole body. The pick is ambiguous when the second-nearest distinct region is within
+   `coincident(res, acc_f, acc_g)` of the nearest one. There is no id tie-break.
+5. The unpicked regions' faces are removed, along with edges and vertices left unused. The remaining faces are
+   re-shelled with one outside shell per vertex-connected piece, and the draft is finished.
+6. Lineage is the split's composed with the removal's (`Changes::then`). The budget is charged the split's work
+   first, as `Merged::select` does.
+
+Files:
+- new `crates/scx-boolean/src/trim.rs`;
+- `error.rs`, which gets the `Trim` variant, its name `trim_refused` and its Display arms;
+- `lib.rs`, which exports `trim` and `TrimRefusal`;
+- new `tests/trim.rs`.
+
+No existing code path changed.
+
+**Decisions (proposed coordinator rulings, 11-30).**
+1. **Built on `split_faces` and regions, not on BO12's `merge`/`select` (deviation from the row's dependency).**
+   - For:
+     - Two sheets bound no volume, so every cell of a merge is the outside. A cell selection cannot tell the
+       target's pieces from the tool's, nor one side of a cut from the other. The split already drops the tool's
+       faces and names the cut lines in its lineage.
+     - One pass of stages 1-5 is all that is needed.
+     - This matches the shape of the pin's `trim_sheet` (`solidcore-ops/src/trim.rs:276`: imprint, regions by
+       common edges, exact distances, `remove_faces`).
+   - Against:
+     - The row says "build on BO12". If `select` later learns faces-by-operand rules for laminas, trim could become
+       one selection.
+     - It is a second region-forming code path beside the cells.
+   - Adversarial check: could a `Rule { faces: Where(..) }` over the merge do it? It still needs regions across non-cut
+     edges and a nearest-point pick, which cells do not give. The merge would also intersect the tool with itself
+     and keep its pieces only to drop them. Not worth it now.
+2. **Ambiguity is a resolution test, not a tie-break.** A pick within `coincident` of two regions is refused rather
+   than given to the lower id.
+   - For: an id choice depends on build order, and a pick on the cut has no geometric answer. This is what the brief
+     asks for.
+   - Against: a caller with a pick at 1e-9 off the cut gets a refusal rather than the side it leans to.
+   - Adversarial check: is the test too tight? Off-sheet picks nearer one side work (a test keeps 30 from (2, 2, 7)).
+     A pick level with the cut at height 5 is refused, as it should be.
+3. **A tool that only touches does not cut.** This covers:
+   - a wall standing on the sheet with its edge on it;
+   - a tilted square meeting it along one edge or at one point;
+   - a tube's rim resting on it;
+   - a far sheet;
+   - a slit ending inside.
+
+   All of these give `DoesNotCut`. A touching edge produces no edge that separates regions, so no region can be
+   dropped.
+   - Against: the pin's error for a slit is `CurveDoesNotCut` as well, so this agrees. A caller who wants the
+     touching line imprinted uses `imprint`.
+4. **Removal is written here, not borrowed from `scx-local::remove_faces`.** `scx-local` depends on `scx-boolean`, so
+   using it would make a cycle. The removal is about 60 lines: drop faces, orphan edges and vertices, then re-shell
+   by vertex-connected pieces.
+   - Against: two removal paths. If `remove_faces` moves down to `scx-brep`, trim should call it.
+
+C++/SMLib shapes checked:
+- no out-params: the pin's `(Body, bool)`-like returns become `Done` plus typed refusals;
+- no setters or failing defaults;
+- picks are a slice, refused when empty.
+
+**Sources.**
+- The pin: `trim_sheet` and its tests (`tests/trim.rs:147`, `:185`, `:250`, `:371`, `:627`).
+- BO15b's `split_faces` and lineage.
+- `scx-local/src/remove.rs` (the re-shelling pattern).
+- `scx-bodyq::pick_at`.
+- No outside kernel was consulted: the design space is small (cut, group, pick, remove), and the pin's shape held
+  up against the merge alternative in decision 1.
+
+**Truth tests** (`crates/scx-boolean/tests/trim.rs`, 8 tests, areas by `scx_mass::face_area` to 1e-9 relative):
+- **Port of `:627`.** On the square [0, 20]^2, the line y = 10 and a line x = 10 that ends on it are cut by a T-shaped
+  tool of three faces. The kept areas are 200, 100 and 100, and the two quarters together are 200 in 2 faces.
+- **Port of `:371`, adapted.** A half cylinder (r 10, height 40, 400 pi) is cut by a wedge sheet whose half-planes at
+  pi/2 -+ atan(3/20) are the slot sides' rulings, closed by z = 12 and z = 28. The kept areas are:
+  - inside: `32 r atan(a/d)`;
+  - outside: `400 pi` minus that;
+  - both picked: `400 pi` in 2 faces.
+
+  The pin's slot also has round ends, whose term `2 pi r (sqrt(a^2+d^2) - d)` needs dropped curves. That term is
+  BO16b's (Open).
+- **Pin `:147`, the bent cutter.** The kept areas are 35, 65 and 100.
+- **Plane trimmed by a cylinder sheet.** A tube of r 4 through the square [-10, 10]^2 keeps:
+  - `16 pi` (the disk);
+  - `400 - 16 pi` (the rest);
+  - `400` in 2 faces (both, picked off the sheet).
+- **AmbiguousPick.** Refused for:
+  - a pick on the cut (2, 3, 0);
+  - a pick level with the cut at height 5;
+  - a pick 1e-9 off the cut;
+  - the second of two picks (reported as index 1).
+
+  Not refused: a pick off the sheet but nearer one side keeps 30, and two picks in one region keep it once.
+- **DoesNotCut.** Six tools: standing wall, edge contact, point contact, rim, far sheet and slit.
+- **Refusals.** `NoPicks`, `NotFinite(1)`, and `NotSheet` for a solid block as tool (operand 1) and as target
+  (operand 0).
+- **Lineage and repeatability.** A cut line names the tool face (operand 1); the kept face comes from the target's;
+  the same ask gives the same work and faces; the target is unchanged.
+
+**Work counts** (`report.work`; time per call in the optimized test profile on the 24-core build machine, 200 calls
+each, throwaway timer not committed):
+
+| case | trim work | trim time | `split_faces` alone work | `split_faces` time |
+|---|---|---|---|---|
+| square / wall (2 regions) | 22 | 186 us | 16 | 78 us |
+| square / T tool (3 regions) | 44 | 189 us | 32 | 94 us |
+| square / tube (disk) | 19 | 143 us | 12 | 43 us |
+| half cylinder / wedge | 75 | 317 us | 65 | 145 us |
+
+The pick's exact distances and the re-finish add 6-12 units of work and about 100-170 us over the split. Nothing is
+added to any existing Boolean path: no shared code changed, so there is no before/after to give.
+
+**Note from building the tests.** A test polygon wound clockwise about the normal it was given was accepted by
+`Draft::exact_loops`, and `split_faces` then cut nothing on it, silently. That was a helper bug in my first wedge,
+now fixed. Whether `exact_loops` should refuse such a loop is Open.
+
+**Checks.**
+- `cargo fmt`: clean.
+- `cargo clippy -p scx-boolean --all-targets -- -D warnings`: clean.
+- `cargo nextest run -p scx-boolean -E 'binary(trim)'`: 8 passed.
+- `xtask lint`: clean.
+- No difftest entry: the pin's `trim_sheet` takes dropped curves and a different tool shape, and difftest has no
+  trim harness. Compared code is unchanged.
+
+**Open.**
+- BO16b (dropped curves) and the slot's round-end term.
+- Whether `select` should grow lamina rules so that trim becomes a selection (decision 1).
+- `remove_faces` moving below `scx-boolean`.
+- The pick re-finish could skip full validation of unchanged faces.
+- `exact_loops` accepting a reversed outer loop.
