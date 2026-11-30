@@ -1,7 +1,7 @@
 # Written for solidcorex.
 [package]
 name = "scx-sketch"
-description = "solidcorex layer 4: the sketch constraint residuals over f64, intervals and gradient duals; the solver follows"
+description = "solidcorex layer 4: the sketch constraint residuals over f64, intervals and gradient duals, and the Levenberg-Marquardt solve over them"
 edition.workspace = true
 license.workspace = true
 version.workspace = true

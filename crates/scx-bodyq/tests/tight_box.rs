@@ -1160,7 +1160,9 @@ fn shells_regions_and_absent_entities() {
 /// raised to `corner`. A uniform cubic basis function is `2/3` at its middle knot, so the
 /// middle is `9 * (2/3)^2 = 4` high, and the middle function's support is `[-10, 10]` each way,
 /// so the surface is `0` on the square `[-10, 10]^2`'s sides.
-fn crowned_height_field(corner: f64) -> Surface {
+///
+/// The middle control point is at `centre` (9 for the crown, negative for a dip).
+fn crowned_height_field(centre: f64, corner: f64) -> Surface {
     let n = 11;
     let mut knots = vec![-20.0; 4];
     knots.extend((1..8).map(|k| -20.0 + 5.0 * f64::from(k)));
@@ -1172,7 +1174,7 @@ fn crowned_height_field(corner: f64) -> Surface {
     for i in 0..n {
         for j in 0..n {
             let z = match (i, j) {
-                (5, 5) => 9.0,
+                (5, 5) => centre,
                 (0, 0) => corner,
                 _ => 0.0,
             };
@@ -1192,7 +1194,12 @@ fn crowned_height_field(corner: f64) -> Surface {
 
 /// The field trimmed to the square `[-10, 10]^2`, whose sides lie on `z = 0`.
 fn crowned_trimmed_face(corner: f64) -> Brep {
-    let surface = crowned_height_field(corner);
+    crowned_trimmed_face_with(9.0, corner)
+}
+
+/// [`crowned_trimmed_face`] on [`crowned_height_field`].
+fn crowned_trimmed_face_with(centre: f64, corner: f64) -> Brep {
+    let surface = crowned_height_field(centre, corner);
     let c = [[-10.0, -10.0], [10.0, -10.0], [10.0, 10.0], [-10.0, 10.0]];
     let mut b = B::new();
     let v: Vec<VertexId> = c.iter().map(|p| b.vertex([p[0], p[1], 0.0])).collect();
@@ -1227,6 +1234,25 @@ fn a_trimmed_faces_peak_is_found_where_the_surface_peaks_outside() {
             &format!("crowned face, corner {corner}"),
             &got,
             [-10.0, -10.0, 0.0, 10.0, 10.0, 4.0],
+            3.0 * zone(&body),
+        );
+    }
+}
+
+/// The same field with its middle pulled down to `-9 * (2/3)^2 = -4` and its corner out of the
+/// trim pulled down to `-50`: the trimmed face's lowest point is the dip inside it, which a
+/// search that took the surface's own extent or the trims' (all on `z = 0`) would miss (the
+/// pin's #13753 dip beside a side, TP-sctests-a, 81 §47).
+#[test]
+fn a_trimmed_faces_dip_is_found_below_its_trims() {
+    for corner in [0.0, -50.0] {
+        let body = crowned_trimmed_face_with(-9.0, corner);
+        let f = body.faces().next().unwrap();
+        let got = tight(&body, Entity::Face(f.id()));
+        assert_tight(
+            &format!("dipped face, corner {corner}"),
+            &got,
+            [-10.0, -10.0, -4.0, 10.0, 10.0, 0.0],
             3.0 * zone(&body),
         );
     }

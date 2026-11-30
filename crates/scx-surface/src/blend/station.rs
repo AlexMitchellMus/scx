@@ -55,7 +55,7 @@ struct Value<T> {
     f: [T; 4],
     columns: [[T; 4]; 4],
     centres: [Vec3<T>; 2],
-    radius: T,
+    radii: [T; 2],
 }
 
 /// The station's system (the parent module's docs) at the feet `a` and `b`, the spine's
@@ -65,20 +65,22 @@ fn system<T: Trig>(a: &Foot<T>, b: &Foot<T>, size: Size, c: Vec3<T>, d: Vec3<T>)
     let o = Vec3::new(zero, zero, zero);
     // the change of m_1 - m_2 along each unknown
     let dm = [a.mu, a.mv, -b.mu, -b.mv];
-    let (r, dr) = match size {
-        Size::Constant(l) => (T::lift(l.mm()), [zero; 4]),
+    // each support's offset and its change along each unknown
+    let (r1, r2, dr) = match size {
+        Size::Constant(l) => (T::lift(l.mm()), T::lift(l.mm()), [zero; 4]),
         Size::ChordWidth(w) => {
             // r = w / |m_1 - m_2|, r_k = -r (dm . dm_k) / (dm . dm)
             let gap = a.m - b.m;
             let q = gap.dot(gap);
             let r = T::lift(w.mm()) / q.sqrt();
-            (r, dm.map(|k| -(r * gap.dot(k)) / q))
+            (r, r, dm.map(|k| -(r * gap.dot(k)) / q))
         }
+        Size::Offsets([l1, l2]) => (T::lift(l1.mm()), T::lift(l2.mm()), [zero; 4]),
     };
-    let v1 = a.p + a.m * r;
-    let v2 = b.p + b.m * r;
-    let own1 = [a.su + a.mu * r, a.sv + a.mv * r, o, o];
-    let own2 = [o, o, b.su + b.mu * r, b.sv + b.mv * r];
+    let v1 = a.p + a.m * r1;
+    let v2 = b.p + b.m * r2;
+    let own1 = [a.su + a.mu * r1, a.sv + a.mv * r1, o, o];
+    let own2 = [o, o, b.su + b.mu * r2, b.sv + b.mv * r2];
     let columns = core::array::from_fn(|k| {
         let (o1, o2, rk) = (pick(&own1, k, o), pick(&own2, k, o), pick(&dr, k, zero));
         let d1 = o1 + a.m * rk;
@@ -91,7 +93,7 @@ fn system<T: Trig>(a: &Foot<T>, b: &Foot<T>, size: Size, c: Vec3<T>, d: Vec3<T>)
         f: [g.x, g.y, g.z, (v1 - c).dot(d)],
         columns,
         centres: [v1, v2],
-        radius: r,
+        radii: [r1, r2],
     }
 }
 
@@ -239,7 +241,8 @@ pub(super) fn solve_from(blend: &Blend, t: f64, start: [f64; 4]) -> Result<Stati
     ]
     .into_iter()
     .fold(0.0_f64, f64::max);
-    if !(bound.is_finite() && v.radius.is_finite()) {
+    let [r1, r2] = v.radii;
+    if !(bound.is_finite() && r1.is_finite() && r2.is_finite()) {
         return Err(undecided);
     }
     Ok(Station {
@@ -247,7 +250,8 @@ pub(super) fn solve_from(blend: &Blend, t: f64, start: [f64; 4]) -> Result<Stati
         uv: [h1, h2],
         feet,
         centre,
-        radius: v.radius,
+        radius: r1,
+        offsets: [r1, r2],
         proved: proof.root,
         bound,
     })
@@ -289,6 +293,9 @@ fn proved_points(
 /// and the system's Jacobian (columns) enclosed over that box and `ts`.
 pub(super) struct Over {
     pub(super) root: [Ivl; 4],
+    /// The box the test ran on: `root`'s system has no other root in it, for any `t` of the
+    /// run, so a station proved inside it is on the run's branch.
+    pub(super) region: [Ivl; 4],
     pub(super) columns: [[Ivl; 4]; 4],
 }
 
@@ -328,6 +335,7 @@ pub(super) fn over(blend: &Blend, ts: Ivl, x: [f64; 4]) -> Option<Over> {
     let columns = value(proof.root)?.columns;
     Some(Over {
         root: proof.root,
+        region: proof.region,
         columns,
     })
 }
@@ -448,7 +456,11 @@ pub(super) fn over_box(blend: &Blend, ts: Ivl, x: [f64; 4], radius: [f64; 4]) ->
                 _ => Ivl::whole(),
             });
             let columns = value(root)?.columns;
-            return Some(Over { root, columns });
+            return Some(Over {
+                root,
+                region: y,
+                columns,
+            });
         }
         for (i, r) in radius.iter_mut().enumerate() {
             if out.get(i) == Some(&true) {
