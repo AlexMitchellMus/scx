@@ -350,7 +350,26 @@ the pin test's port.
 near side of the box in the last voxel of that axis, not the first (`(-5, 2, 0.5)` in a 4-cell unit
 grid is `(3, 3, 2)`, the closed form and the doc say `(0, 3, 2)`). `ulong_from_f64` reproduces the C++
 cast of a negative double to `unsigned long` (undefined behaviour, wrapped to a huge index and then
-clamped by the caller). `a_point_before_the_box_is_in_the_first_voxel`, ignored with the reason.
+clamped by the caller). `a_point_before_the_box_is_in_the_first_voxel`, ignored with the reason
+(fixed by TV14b, below).
+
+**TV14b as built (11-30).** The cast had one caller, `map_point_to_voxel` (three calls); no other
+float-to-integer cast in `scx-algo` can take a negative or NaN input to a wrong index (the rest are
+bit-field reads, a positive growth rule, `gap_histogram_index` after its `> 1e-6` test, and
+`usize` to `i32`/`isize` conversions of small counts). `ulong_from_f64` and `cvttsd2si` are
+removed; `voxel_along(v, n)` gives `min(v, n - 1)` through Rust's saturating cast, so a negative
+position or `-inf` is voxel 0 and `+inf` the last. NaN (a NaN coordinate, or `0 / 0` on a
+zero-width axis) is voxel 0, written as an explicit branch: first because it is what the saturating
+cast gives, so no case differs from the plain clamp, and a NaN point has no side of the box to be
+nearer to. Work added: none; one `min` per axis replaces the cast's range compares (3 per point), no
+new calls. The ignored test is un-ignored. Test removed: `ulong_conversion_matches_x86_gcc`, which
+proved only that the helper copied the x86 cast (wraps, `2^63` for NaN); replaced by
+`voxel_along_clamps_to_the_axis`. `hash_table::tests::map_point_and_bbox` asserted the defect
+(`ix == 3` at `x = -2`); it now asserts 0, with a point past the far side asserting 3. Difftest:
+`t_hash::ht_voxels` draws points down to `-0.1` times the box, where the pin answers the last
+voxel; its `pin_defect` now covers both the f64-range box and this one (`Applies::Disagreeing`, each
+check held to its truth: finite numbers, and index 0 on every axis where the point is negative);
+the kind-4 record gained the point as its first three numbers, on both sides.
 
 **Divergence noted, not tested as a bug.** Row 173: the pin (#396) types a sphere-sphere meeting as
 a touch only when the circle's radius is within the tolerance (a circle of radius 1e-3 to 1e-5 stays
