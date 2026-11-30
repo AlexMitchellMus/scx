@@ -1019,6 +1019,10 @@ crate, Q2).
 | CO23 | brep | `Draft::finish` accepts an inside-out closed NURBS solid: check orientation of closed shells by a certified inward test (74 §98) | CO21 | — | Sonnet |
 | CO10d | bench | brep-bench recipes, slice 4: edit (53), draft (15), sweep (15), loft (7); a case whose operation scx lacks is refused by name, never skipped silently (74 §101) | CO10c | — | Sonnet |
 | CO10e | bench | brep-bench recipes, slice 5: swept (96) (74 §102) | CO10c | — | Sonnet |
+| CO24 | make | A screw motion in `sweep_solid` (21 bbench swept cases refused `Unsupported/Screw`, 74 §102) | CO10e | — | Opus |
+| CO25 | make | Turning spheres, cones and tori in `sweep_solid` (18 cases `Unsupported/Turned`) and the torus slide (7 `Unsupported/Surface`) | CO10e | — | Opus |
+| CO26 | make | A general-motion sweep: curve carry, composed turn and slide, envelope, tumble, oblique arc (12 cases) | CO24 | — | Opus |
+| CO27 | bench | Recipe constructors the swept group lacks: triaxial ellipsoid, rounded block, drafted bar as a polyhedron (3 cases) | CO10e | — | Sonnet |
 | MR1 | test | Result-relation checks wherever they add value (Brett, 11-30): a shared harness in `scx-testkit` for the relations in 02 §5 and 69 §6 P5 (rigid move, mirror and uniform scale give the moved result with volume x s^3 and area x s^2; inclusion-exclusion, idempotence and cut-then-join; offset volume growing by area to first order; save and load, import and export round trips; a split then a stitch restoring the body; a 1e-9 jitter changing volume continuously), applied beyond BO10's Boolean algebra to blend, offset, sweep, stitch and import, and to every truthed brep-bench and fillets-corpus case as transformed variants; a failure is a KNOWN entry with its cause and a row, never a weakened tolerance | BO10, CO5 | — | Opus |
 | MR1a | offset | thicken is equivariant under a mirror: a sheet records its side (or thicken names it by a point) (74 §80.5) | MR1 | — | Sonnet |
 | MR1b | offset | convexity along an edge whose faces are tangent at its ends decided from its interior (rounded L, Join::Round Convexity) (74 §80.5) | MR1 | — | Opus |
@@ -13545,12 +13549,12 @@ scx built: edit 27 (the plain rounds and bevels of prisms and turned solids, bos
 11. `Lacks:CornerStyleRound` (1): `round-cornered-pipe` (the sweep's corners are mitred only). `Lacks:LoftToPoint` (1): `square-spire-on-four-guides` (a loft closing to a point). `Lacks:SpiralGuides` (2): `twisted-tapering-square`, `twisted-thin-blade` (the guides are spirals, not polynomial rails).
 
 **Proposed new plan rows.**
-- CO22 (local): `delete_faces` where the neighbours on both sides of the gap are one surface (grooves, notches, slots, flats, keyways: 12 + 2 + 4 cases), by running the surface on across the gap; and the ball and torus rounds of a corner or half torus (`NeighbourCount`, `Surface`).
-- CO23 (local): `holes-widened-until-merged` returns a wrong body: trim each wall inside the other hole (or refuse by name); with a guard that a moved wall never leaves the body self-overlapping.
-- CO24 (local): draft that consumes a face (the arms-close and the hip-roof cases): run the planes to their ridge and drop the face.
-- CO25 (make): `sweep` of a helix piece (3 helical pipes) and the screw's Boolean with a rod; `sweep` with a round corner style; `sweep` of a scaled section.
-- CO26 (make): `loft` pairing so a square to an octagon or to a circle gives the truth's flat and conic walls (3 wrong); loft to a point; spiral rails (a certified rational fit of a helix).
-- CO27 (boolean): a Boolean of a lofted or screwed NURBS wall with a plane or a quadric (`coil`, `hollow-reducer`).
+- CO28 (local): `delete_faces` where the neighbours on both sides of the gap are one surface (grooves, notches, slots, flats, keyways: 12 + 2 + 4 cases), by running the surface on across the gap; and the ball and torus rounds of a corner or half torus (`NeighbourCount`, `Surface`).
+- CO29 (local): `holes-widened-until-merged` returns a wrong body: trim each wall inside the other hole (or refuse by name); with a guard that a moved wall never leaves the body self-overlapping.
+- CO30 (local): draft that consumes a face (the arms-close and the hip-roof cases): run the planes to their ridge and drop the face.
+- CO31 (make): `sweep` of a helix piece (3 helical pipes) and the screw's Boolean with a rod; `sweep` with a round corner style; `sweep` of a scaled section.
+- CO32 (make): `loft` pairing so a square to an octagon or to a circle gives the truth's flat and conic walls (3 wrong); loft to a point; spiral rails (a certified rational fit of a helix).
+- CO33 (boolean): a Boolean of a lofted or screwed NURBS wall with a plane or a quadric (`coil`, `hollow-reducer`).
 - Recipe layer: a seamed base (a union of a turned part with a blend) for the three `turned` edit cases.
 
 **Cost and counts.** No existing code path changed (the helpers made `pub` are two lines), so no work counts are added. Pin is not run for sweep and loft (the pin's sweep and loft entry points take curves and stations, not a profile on a path; not cheap).
@@ -13558,3 +13562,34 @@ scx built: edit 27 (the plain rounds and bevels of prisms and turned solids, bos
 **Checks.** `cargo fmt --check`, `clippy -p scx-bench --all-targets -D warnings` clean; `cargo test --release -p scx-bench --example bbench` 7 of 7 (the new test names a recipe or a reason for each of the 90 rows); `xtask lint` passed.
 
 Sources: the brep-bench descriptions (Apache-2.0 OR MIT) and their closed forms; the pin for the pin column and as lesson. No kernel code read.
+
+## 102. CO10e as built (11-30)
+
+Recipes for the swept group (96 cases) in `examples/bbench`, in `benches/common/swept_cases.rs` (the shell and offset slices' pattern: a case becomes a plan, scx runs on a 120 s thread, truth is the manifest's at 1e-6, a refusal keeps its name). `bbench.rs` gains one `mod` line and one dispatch arm. Recipes only: no library source changed.
+
+**Recipes.** A case is a tool body, a motion and a target (or none: the solid is the answer). The tool is a recipe part (block, cylinder, cone, sphere, torus, prism) or a closed (rho, z) profile turned about z, then moved to its place by an `Affine::from_axes` map (leaning drills, a wheel on a y axis, a torus on a tilted axis). The motion is `scx_make::sweep_solid` with `Motion::Translate` or `Motion::Turn`; a turn that starts away from the drawing (the descriptions' "from -140 degrees") first turns the tool to its start, then by `to - from`. The target is the plate, rod or ring sector (a partial turn of a closed profile), and the swept solid is subtracted by `scx_boolean::boolean`. A failure building a tool or a target is named `base:`, a failure of the final cut `cut:`. A motion `sweep_solid` does not have is refused by name without building the tool (`Mot::Needs`): `Unsupported/Screw` is the library's own name for `Motion::Screw` (a unit test calls `sweep_solid` and compares). Test: every swept manifest row has a recipe or a named refusal (96 rows). The pin has no whole-body sweep, so its side is not run (pin counts "-").
+
+**Counts** (release; 96 cases, 20 no truth, 76 graded): **scx 13 built / 63 refused / 0 wrong**. No case is wrong: every body scx builds matches the closed forms at 1e-6.
+
+scx built (13): `bar-plunged-aslant-into-plate`, `bar-swung-partway-into-ring-sector`, `box-slid-along-its-face`, `box-slid-aslant`, `core-drill-pushed-aslant-through-plate`, `drill-pushed-through-plate`, `drum-pushed-through-plate`, `drum-swung-partway-into-ring-sector`, `end-mill-slid-across-block`, `end-mill-turned-about-a-line-through-its-end`, `half-drum-swung-partway-into-ring-sector`, `square-bar-on-its-edge-swung`, `tilted-box-pushed-aslant-through-plate`.
+
+**scx refusals, by cause (as the error names it)**, 63 graded rows:
+1. `Unsupported/Screw` (21 graded): `sweep_solid` has no screw motion (`Motion::Screw`). Every thread, helical groove and screwed rod.
+2. `Unsupported/Turned` (18): a turn sweeps a face that is no plane parallel or normal to the axis and no cylinder parallel to it: spheres, cones, tori, leaning planes and cylinders, the domed and bull-nose mills, the pin (cylinder with axis square to the turn's), `cube-spun-on-its-diagonal` (skew edges, a hyperboloid), the coin and rod crossing the axis.
+3. `Unsupported/Path` (8): a carry along a curve, a composed turn and slide, a variable lead (`ball-along-spline-groove`, `bull-nose-along-line-arc-line`, `bull-nose-carried-along-a-spline`, `key-carried-along-a-spline`, `ball-turned-while-slid`, `square-on-a-planet-carrier`, `square-thread-*`): no general-motion sweep.
+4. `Unsupported/Surface` (7): a slide of a torus (`ring-*`, `torus-slid-through-rod`, `two-beads-*`) or of a leaning bull-nose (its round is a torus).
+5. `Unsupported/Envelope` (2, `plus-cut-wheel`, `rack-cut-tooth-space`) and `Unsupported/Tumble` (1, `tumbling-torus-half-turn`): generating and tumbling motions.
+6. One each: `Unsupported/Quadrics` (`v-wheel-slid-across-block`: its cone and plane faces), `Unsupported/ObliqueArc` (`drum-plunged-aslant-into-plate`: the flat end's rim sweeps an elliptic cylinder, a NURBS face the Boolean does not take), `Boolean/Unsupported/Pcurve` (`v-bit-engraving-stopped`: the cut, not the sweep, refuses).
+7. Recipe gaps, named so they are never read as a kernel result (3): `Unsupported/TriaxialEllipsoid` (`ellipsoid-pushed-aslant-through-plate`: no three-axis ellipsoid constructor), `Unsupported/RoundedBlockTool` (`rounded-block-slid-aslant`: a block rounded on every edge and corner needs a blend of the box first) and `Unsupported/DraftedBarTool` (`creased-bar-turned-through-ring-sector`: the drafted bar is a polyhedron the recipe layer does not build here).
+
+**Proposed new rows** (for the coordinator; none done here):
+- `sweep_solid` for a screw motion (21 cases: the biggest block), carried first as slab regions per pitch interval or as the Boolean union of dense positions certified by the helicoid's closed forms.
+- `sweep_solid` turn of spheres, cones and tori about an axis that crosses or is square to theirs (18 cases): the swept surfaces are tori, spindles and cones of revolution, all quadric or toroidal (the `Turned` list), reading the body in the meridian plane as `regions::by_section` does.
+- `sweep_solid` of a torus slide (7 cases), reading the slide's section instead of the prism covering.
+- A general-motion sweep (curve carry, composed turn and slide, envelope; 11 cases), after the above.
+- Recipe layer: a three-axis ellipsoid and a rounded block (`Unsupported/Kind` and a blend of the base), plus a drafted bar as a polyhedron (3 cases).
+- The pin's side of the swept group (a pin sweep of the tool by positions, if one is wanted).
+
+**Open.** Pin not run on this group (no pin whole-body sweep); the 20 no-truth cases (gear hobbing, tumbling tori, the looping spline) are counted and not graded. Cost: the group runs in about one minute release on one thread; no existing path changed, no work counts.
+
+**Checks.** `cargo fmt`, `clippy -p scx-bench --all-targets -D warnings` clean; `cargo test -p scx-bench --example bbench swept` 2 of 2.

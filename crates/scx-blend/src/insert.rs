@@ -169,7 +169,9 @@ impl MadeFace {
         self.face
     }
 
-    /// The edge of the input body it rounds (gone from the blended body).
+    /// The edge of the input body it rounds (gone from the blended body); for a convex round
+    /// wrapped around a concave one at a mixed corner (row `BL32`), the concave round's
+    /// tangent arc it rounds, which the input body does not have.
     #[must_use]
     pub const fn edge(&self) -> EdgeId {
         self.edge
@@ -483,8 +485,12 @@ pub fn blend(body: &Brep, asks: &[BlendAsk], cx: &mut Cx<'_>) -> Result<Blended,
 /// two passes: the concave edges of `asks` on `body`, then the convex ones on that body, each
 /// pass's corners of one convexity; the changes are the two passes' composed
 /// ([`Changes::then`]), and each [`MadeFace`] names the chain and the ask of the plan of
-/// `asks` on `body`. A pass refuses as one blend does; a second pass that meets a mixed
-/// corner again is [`InsertError::ViaSetback`].
+/// `asks` on `body`. Where the concave round leaves a tangent arc that two convex rounds of
+/// one size and section run on into from both ends, the convex pass rounds that arc too, so
+/// the round wraps around the concave one as the two blends one after another would (row
+/// `BL32`); the arc's face is named by the asked edge at one of its ends. A pass refuses as
+/// one blend does; a second pass that meets a mixed corner again is
+/// [`InsertError::ViaSetback`].
 ///
 /// # Errors
 ///
@@ -530,13 +536,27 @@ pub fn blend_with(
     // body, so each pass's corners are of one convexity; the edges kept their ids
     let (concave, convex) = split_by_bend(&plan, asks);
     let mut passes = Vec::with_capacity(2);
+    let mut bridged: Vec<(EdgeId, EdgeId)> = Vec::new();
     let mut at = body.clone();
     for part in [concave, convex] {
         if part.is_empty() {
             continue;
         }
-        let p =
+        let mut part = part;
+        let mut p =
             crate::plan(&at, &part, tolerance, &mut budget, cx.stop).map_err(InsertError::Plan)?;
+        // the concave rounds' tangent arcs that join two convex chains of one ask (row BL32)
+        let found = wraps(body, &p, &part);
+        if !found.is_empty() {
+            for &(ask, arc, asked) in &found {
+                if let Some(a) = part.get_mut(ask) {
+                    a.edges.push(arc);
+                }
+                bridged.push((arc, asked));
+            }
+            p = crate::plan(&at, &part, tolerance, &mut budget, cx.stop)
+                .map_err(InsertError::Plan)?;
+        }
         let r = route(&at, &p, &part, opts);
         if let Some((vertex, _)) = r
             .iter()
@@ -566,11 +586,16 @@ pub fn blend_with(
     let changes = changes.ok_or(InsertError::Full)?;
     // name each face by the chain and the ask of the one plan the caller asked
     for m in &mut made {
+        // a wrapped arc is named by the asked edge it runs on from
+        let edge = bridged
+            .iter()
+            .find(|(arc, _)| *arc == m.edge)
+            .map_or(m.edge, |&(_, asked)| asked);
         if let Some((chain, c)) = plan
             .chains()
             .iter()
             .enumerate()
-            .find(|(_, c)| c.chain().links().iter().any(|l| l.edge() == m.edge))
+            .find(|(_, c)| c.chain().links().iter().any(|l| l.edge() == edge))
         {
             m.chain = chain;
             m.ask = c.ask();
@@ -582,6 +607,45 @@ pub fn blend_with(
         made,
         fills,
     })
+}
+
+/// The edges the concave pass made (absent from `body`) that the convex pass's `plan` of
+/// `asks` runs on into at both ends ([`EndKind::AtSmooth`]) from chains of one size and
+/// section: the tangent arc a concave round leaves on an end face between two convex rounds
+/// it joins (row `BL32`). Each is `(ask, arc, the asked edge at one of its ends)`, at most
+/// once.
+///
+/// Blending the convex rounds one after another around the concave one wraps the round
+/// around that arc (a torus about the concave round's axis); stopping each at a cap would
+/// leave the arc sharp between them, a corner the asked sequence does not make. An arc
+/// with one end on an asked round keeps the cap (row `BL11`).
+fn wraps(body: &Brep, plan: &Plan, asks: &[BlendAsk]) -> Vec<(usize, EdgeId, EdgeId)> {
+    let ask_of = |e: EdgeId| asks.iter().position(|a| a.edges.contains(&e));
+    let mut ends: Vec<(EdgeId, usize, EdgeId)> = Vec::new();
+    for c in plan.corners() {
+        if let (CornerKind::End(EndKind::AtSmooth { edge }), [asked]) = (c.kind(), c.blended())
+            && body.edge(edge).is_none()
+            && let Some(ask) = ask_of(*asked)
+        {
+            ends.push((edge, ask, *asked));
+        }
+    }
+    // asks of one size and section link, as the plan links them (`plan::same_ask`)
+    let alike = |a: usize, b: usize| match (asks.get(a), asks.get(b)) {
+        (Some(x), Some(y)) => x.size == y.size && x.section == y.section,
+        _ => false,
+    };
+    let mut out: Vec<(usize, EdgeId, EdgeId)> = Vec::new();
+    for (i, &(arc, ask, asked)) in ends.iter().enumerate() {
+        let twice = ends
+            .iter()
+            .skip(i + 1)
+            .any(|&(a, k, _)| a == arc && alike(k, ask));
+        if twice && !out.iter().any(|&(_, a, _)| a == arc) {
+            out.push((ask, arc, asked));
+        }
+    }
+    out
 }
 
 /// Each planned corner's route ([`classify`]).
