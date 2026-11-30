@@ -10,7 +10,9 @@
 //!
 //! - [`Featured`] is what a feature returns: the body as [`scx_check::Proved`], what changed,
 //!   and the report. A feature builds one only through [`exit`], which runs
-//!   [`scx_check::contract`] on the body (R19), so a `Featured` is always a proved body.
+//!   [`scx_check::contract`] on the body (R19), or [`exit_since`] for an edit of a proved
+//!   body, which proves only what the edit touched ([`scx_check::contract_since`], 74 CF7),
+//!   so a `Featured` is always a proved body.
 //! - [`FeatureError`] is the failure as data: which [`StepName`] failed and a typed cause.
 //!   A feature's own cause enum (implementing [`Caused`]) is the `C` of `FeatureError<C>`;
 //!   a feature with no enum of its own uses [`Cause`], an error kind and a stable name.
@@ -41,7 +43,7 @@ mod toothed;
 
 pub use cut::{CutCause, Order, Quantity};
 pub use error::{Cause, Caused, FeatureError, Stage, StepName};
-pub use exit::{Featured, exit};
+pub use exit::{Featured, exit, exit_since};
 pub use extrude_cut::{Extent, ExtrudeCut, extrude_cut};
 pub use extrude_to_next::{UpTo, UpToCause, extrude_to_next};
 pub use hole::{Depth, Hole, Shape, hole};

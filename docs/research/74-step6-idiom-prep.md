@@ -11538,3 +11538,255 @@ No test removed or weakened.
   gap for conic and line pairs would make those exact too.
 - Plate-12 after the fix (90 ms) was not profiled further; it is 26x under the pin.
 
+
+## 73. CF7 as built (11-30)
+
+Task CF7 (§8 row): a scoped contract that checks only the records a feature touched and their
+neighbours, with the outward test done by the change's signed volume. Features call it, and the full
+check stays available.
+
+### What landed
+
+- **`scx_brep`**
+  - `Brep::changed_since(base) -> Option<Since>`: the faces, edges and vertices that are new or
+    differ, record by record, and whether the shells' and regions' tables are the same.
+    - It returns `None` when the two bodies have different resolutions.
+    - A face that is the same `Arc` as the base's face costs one pointer test. Every other record
+      is compared as `same_content` compares it.
+  - `Brep::proof::<T>()` and `Brep::keep_proof(T)`: a once-only slot in the body's cells.
+    - The body's clones share the slot.
+    - `finish` and `compact` start a new body with an empty slot, and `shed_cells` empties it.
+- **`scx_mass`**
+  - `SignedVolume { sign, lo, hi }` with `is_firm`. A volume is firm when it lies at least its own
+    width from zero.
+  - `net_volume_signed`: the certified sign together with its enclosure. It shares the memo
+    entry of `net_volume_sign`, which is unchanged.
+  - `net_volume_certified`: the shell's volume refined until it lies 4 widths from zero. It is
+    not memoised.
+  - `net_volume_since(before, after, shell, prior, ..)`: the change's enclosure added to `prior`.
+- **`scx_check`**
+  - `contract_since(body, base, cx, contacts)`.
+  - `contract` now keeps a private `Certificate` on the body it proves: the contacts and each
+    shell's certified volume. Its tests and their order are unchanged, and so is its work.
+- **`scx_features`**
+  - `exit_since(feature, base, ..)`: `cut::subtract` (hole, pocket and extrude-cut) and `pattern`
+    end in it.
+  - `extrude_to_next`, `shaft_spline` and `toothed` make their bodies from nothing, so they keep
+    `exit`.
+
+What `contract_since` reads (Ch = the records `changed_since` lists):
+
+| test | full `contract` | `contract_since` |
+|---|---|---|
+| 1 not empty | body | body |
+| 2 every face bounds | every face | Ch faces; every face when the regions' table changed |
+| 3 manifold edges | every edge | touched edges: Ch edges, the edges of Ch faces, the edges at Ch vertices |
+| 3 lone vertices | every shell | only when the shells' table changed |
+| vertex test (`Manifold`) | body | body |
+| 4 region proved, box | every face | Ch faces and the faces of the touched edges' fins |
+| 5 outward | each shell's certified sign | each shell: base certificate + the change, refined; certified whole and firm on fallback |
+
+It scopes only when `base` carries a certificate under the same `contacts`, and `changed_since`
+answers. Otherwise it is `contract` itself. This covers an import, a body never proved, a
+different resolution and different contacts.
+
+### Decisions (proposed coordinator rulings)
+
+**D1. The changed records come from a record diff against the base, not from `touched.rs`.**
+
+The row said "from `touched.rs`". The draft's marks:
+
+- are gone after `finish`;
+- cover one draft, while a feature runs several (pattern's n-ary Boolean, extrude-to-next's
+  trims);
+- do not exist for an op built by `Draft::new`.
+
+`Changes` (lineage) leaves out shells and regions. The neighbour rule is `touched.rs`'s: the
+edges of a changed face and the edges at a changed vertex.
+
+- For: it is exact whatever op wrote the body, and it is cheap. It costs 77-124 µs on
+  plate-12 and gear-60, 6 µs on box-cyl-hole. Faces shared by `Arc` short-circuit.
+- Against: it is one more pass over the record tables per feature, where marks would be free.
+- Adversarial check:
+  - **Can a record that differs be missed?** The compare is the one `same_content` uses, plus
+    each use's edge ids, the edges' ends and the fins.
+  - **Can a record that is the same carry a new defect?**
+    - Every test reads only its record and the records named here.
+    - A changed neighbour is caught through the adjacency compare (an edge's fins) or through
+      the vertex's edges.
+    - Test 2 reads the regions' solidity, so a changed regions table widens it to every face.
+
+**D2. The certificate is kept on the body (its cells' proof slot), not in `Scratch`.**
+
+The memo rule says a hit charges the recorded work, so warm and cold runs cost the same. A
+certificate held in scratch would make the scoped check's work depend on what the scratch had
+seen.
+
+On the body, the certificate is a fact about that body value. The type is private, so only
+`contract` and `contract_since` write one, and another crate cannot forge one.
+
+- For: deterministic per body value; nothing to invalidate; clones share the certificate; a
+  finished edit starts without one.
+- Against:
+  - The work of a feature's exit depends on its input's history (proved or not), not only on its
+    content. Two bodies with equal content can cost differently. Their verdicts are the same.
+  - `Brep` gains a generic `Any` slot.
+- Alternative weighed: the pin's incremental check (`geom/check_memo.rs`, T-1208) keeps a
+  kernel-wide set of "clean" content digests and skips the geometric tests of clean
+  neighbourhoods. Its body-wide tests and volume still run every time. Under our rules:
+  - a kernel-wide memo whose hits charge less is the nondeterminism the memo rule forbids;
+  - a digest per neighbourhood costs hashing every record each check.
+
+  We keep its lesson: a check after each step meets the same geometry again. Two things are
+  better here. The outward test is scoped as well, and the work stays deterministic.
+
+**D3. The outward test is the change's signed volume.**
+
+The volume is a sum over faces, and over a face's loops' pieces and strips. Each term is measured
+from one base `v` per face and one `z0` (the divergence theorem, as in Mirtich 1996 for
+polyhedra; `enclose.rs`'s existing walk).
+
+- A face both bodies hold with the same weight and surface contributes the same terms for every
+  loop the two share bit for bit (senses, pcurves, intervals, edge ids and shapes, end points),
+  whatever base and `z0` are used. So those terms cancel.
+- The change set holds:
+  - the faces only one body has;
+  - the faces whose weight or surface changed;
+  - the unmatched loops.
+
+  The before body's terms are negated. The set uses one `z0` and one base per face pair, and
+  the caps are bounded over its own corners.
+- The set's edge uses must balance. An edge whose shape changed counts as one key per body. With
+  the base shell closed, this proves the after shell is closed.
+- The winding (`VWrap`, net winding) of a partly matched after face is read over all its loops.
+
+Refinement stops when one of these holds:
+
+- the sum excludes zero, and the change is at most a 64th of the prior's distance from zero
+  wide, so a chain stays firm for many steps;
+- no refinement could decide, because the prior's own width reaches zero.
+
+When the prior is not firm, or the sum is undecided, or the enclosure refuses the change, the
+shell is certified whole with `net_volume_certified`. That makes it firm again for the next
+feature.
+
+- For: the cost is the change's, not the body's (see the counts below). The verdict is the full
+  contract's.
+- Against:
+  - Matching is per loop. A loop that changes anywhere is enclosed whole in both versions. On
+    gear-60 the outline loop changes every step, so the saving there is small (Open 1).
+  - A first edit after an import pays a firm whole certificate, about 1.6x a sign-only one.
+    `contract` stays sign-only so that imports are not charged.
+- Adversarial check:
+  - **Soundness.**
+    - Every interval is outward-rounded.
+    - Matched terms are bitwise equal in both sums, so they cancel exactly in real arithmetic.
+      The change set's enclosure bounds the difference of the remaining terms, and the caps term
+      bounds the corner sums of the unmatched pieces only. So `prior + Δ` encloses the after
+      shell's volume.
+    - The first implementation tagged the balance keys by the sign of the weight, not by body.
+      It refused every change as `OpenBoundary`. It was caught by the probe and fixed (keys are
+      tagged by body).
+  - **Loose priors.** The first measurement started from `contract`'s sign-only certificate.
+    Plate-12's change could not decide beside it and spent 22.8M work. That is why:
+    - a scoped attempt needs a firm prior;
+    - the fallback certifies firm;
+    - the stop rule has an "impossible" exit.
+
+**D4. A separate function, not a `Scope` variant.**
+
+`Scope` is the findings check's `Copy` enum (`check`). Features never call `check`, only
+`contract`. A `Scope::Changes` variant would need the base body (a lifetime on `Scope`), and it
+would scope the findings rather than the contract.
+
+- For: `contract` is unchanged, and the scoped call names its base.
+- Against: the name differs from the row's. A scoped findings check (gaps, clearance, radial
+  order) is not built (Open 2).
+
+**By design.** A record the edit left alone is not read again. A defect it carried could only
+have been certified by a check that let it through. The crate doc and the unit test
+`an_untouched_broken_record_is_not_read` (a forged certificate on an inside-out block) say so.
+
+### Work counts
+
+These are side-channel counts: the budget's units at the end of `contract` / `contract_since`
+(throwaway `eprintln`, not committed), on a release build. Each step of a bench recipe's chain is
+proved by `contract` (full), and separately by `contract_since` from the previous step, with the
+base proved by `contract`.
+
+| case | last step full | last step scoped | step 1 full / scoped | chain total full | chain total scoped |
+|---|---|---|---|---|---|
+| box-cyl-hole (1 step) | 2,991 | 4,691 | 2,991 / 4,691 | 2,991 | 4,691 |
+| plate-4 (16 steps) | 14,432 | 1,802 | 1,718 / 1,802 | 119,716 | 28,832 |
+| plate-12 (144 steps) | 261,672 | 1,874 | 1,743 / 1,827 | 17,273,518 | 797,174 |
+| gear-60 (60 steps) | 92,712 | 72,902 | 3,954 / 5,362 | 2,879,366 | 2,615,594 |
+
+Wall time, min of 5:
+
+| case | last step full | last step scoped |
+|---|---|---|
+| plate-12 | 59 ms | 1.0 ms |
+| gear-60 | 21 ms | 15 ms |
+
+`changed_since` itself takes 6 µs to 124 µs.
+
+On plate-12, 2 of 144 steps fell back to a whole certificate after the first; on gear-60, 2 of 60.
+
+**Added work on existing paths.**
+
+- `contract` is unchanged. It keeps a certificate, which is a `BTreeMap` of shells.
+- `net_volume_sign` is unchanged. Its memo value is now the enclosure rather than the sign, and
+  it charges the same work.
+- `enclose.rs`'s walk and engine were split into per-loop pieces (`walk_loop`, `prepare` /
+  `build`). The summation order and the charges are the same.
+- A small body's first scoped step costs more than its full check: box-cyl-hole +57%, plate-4
+  step 1 +5%. The cause is the firm certificate, or the change refined to a 64th.
+
+### Tests
+
+- **scx-check, `tests/since.rs`**
+  - `a_broken_touched_record_is_caught`: every face of a block, cylinder, sphere and cavity set
+    inside out, and a cavity's lining alone. The scoped and full contracts give the same error,
+    naming the same shell.
+  - `an_unchanged_edit_passes_and_an_unproved_base_is_checked_whole`.
+  - `changes_and_the_proof_slot`: `changed_since` lists exactly the swapped face; the proof slot
+    is kept once, shared by clones, typed, and empty after an edit.
+- **scx-check, unit test `an_untouched_broken_record_is_not_read`**: the by-design case.
+- **scx-features, `tests/since.rs`**
+  - `scoped_and_full_agree_on_a_chain_of_features`: a through hole, a blind hole, a rectangular
+    pocket, a round pocket, a 4-hole pattern, and a cut into two solids.
+    - Each result is proved scoped and equals the result the same feature gives on a never-proved
+      copy (proved whole).
+    - Each result passes the full contract.
+  - `the_change_holds_the_closed_form_volume`: `net_volume_since` holds 24,000 - 180π for the
+    drilled slab, and the sum is firm. An unchanged body returns the prior at 0 cells.
+
+### Checks
+
+- fmt clean.
+- `cargo clippy -p scx-brep -p scx-mass -p scx-check -p scx-features --all-targets -D warnings`
+  clean.
+- nextest: scx-brep and scx-mass in full, scx-check `since` / `contract` / lib, and scx-features
+  `since` / `cuts` / `pattern` / `up_to` / `to_next` / `shaft_spline` / `toothed`. All pass.
+- `xtask lint` and the `t_mass` difftest group: see the hand-back.
+
+### Sources
+
+- The pin's incremental check, `geom/check_memo.rs` and `tests/check_memo_incremental.rs`
+  (T-1208): its lesson is kept and its kernel-wide memo is not adopted (D2).
+- The divergence-theorem volume sum: Mirtich, "Fast and Accurate Computation of Polyhedral Mass
+  Properties" (1996), and `scx-mass`'s own `enclose.rs` derivation.
+- `touched.rs`'s neighbour rule (D1).
+
+### Open
+
+1. **Use-level matching inside a changed loop.** It would make gear-60's steps cost their notch,
+   not their outline. Pieces are per use, but the joins and caps need care.
+2. **A scoped findings check** (`Scope::Changes` for `check`: gaps, clearance, radial order).
+   Features do not call `check` today.
+3. **Whether `contract` should certify firm at import**, so that the first feature is scoped
+   too. It costs about 1.6x the sign at every import.
+4. **Every Boolean result rewrites the shells' and regions' tables** with the same content,
+   judged unequal, so tests 2 and the lone-vertex test read the whole body each time (cheap, but
+   needless). Find out why.
+5. **The generic proof slot on `Brep`**: for review.

@@ -23,7 +23,8 @@
 //! renumbers hits.
 //!
 //! **A hit is the recompute**, as the face integral memo (`memo`): the entry holds the full
-//! bits and a hit needs them equal; a hit charges the recorded work first, so a budget runs
+//! bits and a hit needs them equal, and keeps the sign with the enclosure that decided it
+//! ([`SignedVolume`]: the run is a function of the bits, so its bounds are too); a hit charges the recorded work first, so a budget runs
 //! out on a hit where the recompute does, as `Exhausted`. Only a decided sign is kept. A set
 //! whose bits cannot be written (a value not finite, a kind with no record) is certified
 //! without the memo.
@@ -31,17 +32,17 @@
 use std::collections::BTreeMap;
 
 use scx_brep::op::{Memo, Scratch, Weigh};
-use scx_brep::{EdgeId, EdgeShape, Entity, Face, ShellId, UseGeom};
+use scx_brep::{EdgeId, EdgeShape, Entity, Face, Loop, ShellId, UseGeom};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Sense;
 use scx_record::{Record, Sink, WriteError, Writer};
 
-use crate::enclose::{Nets, Sign};
+use crate::enclose::{Nets, SignedVolume};
 use crate::error::MassError;
 use crate::face::fail;
 use crate::kronrod::Meter;
 
-impl Weigh for Sign {
+impl Weigh for SignedVolume {
     fn heap_bytes(&self) -> usize {
         0
     }
@@ -56,13 +57,13 @@ pub(crate) fn sign(
     scratch: &mut Scratch,
     budget: &mut Budget,
     stop: &Stop,
-    certify: impl FnOnce(&mut Budget) -> Result<Sign, MassError>,
-) -> Result<Sign, MassError> {
+    certify: impl FnOnce(&mut Budget) -> Result<SignedVolume, MassError>,
+) -> Result<SignedVolume, MassError> {
     let Some(bits) = bits(faces, nets) else {
         return certify(budget);
     };
     let key = crate::memo::key(&bits);
-    let miss = match scratch.memo::<Vec<u8>, Sign>(key, bits) {
+    let miss = match scratch.memo::<Vec<u8>, SignedVolume>(key, bits) {
         Memo::Hit(hit) => {
             return hit
                 .charge(|w| Meter::new(budget, stop).charge(w))
@@ -149,6 +150,73 @@ fn write(w: &mut Writer, faces: &[(Face<'_>, f64)]) -> Result<(), WriteError> {
                 point(w, u.end().point())?;
             }
         }
+    }
+    Ok(())
+}
+
+/// The bits of a surface, for the change set's face match; `None` when they cannot be
+/// written.
+pub(crate) fn surface_bits(f: Face<'_>) -> Option<Vec<u8>> {
+    let mut w = Writer::new();
+    f.surface().put(&mut w).ok()?;
+    Some(w.finish())
+}
+
+/// The bits of an edge's shape, for the change set's edge match; `None` when they cannot be
+/// written.
+pub(crate) fn shape_bits(shape: &EdgeShape) -> Option<Vec<u8>> {
+    let mut w = Writer::new();
+    put_shape(&mut w, shape).ok()?;
+    Some(w.finish())
+}
+
+fn put_shape(w: &mut Writer, shape: &EdgeShape) -> Result<(), WriteError> {
+    match shape {
+        EdgeShape::Curve { curve, interval } => {
+            w.u8(0);
+            curve.put(w)?;
+            w.f64(interval.min())?;
+            w.f64(interval.max())
+        }
+        EdgeShape::Collapsed => {
+            w.u8(1);
+            Ok(())
+        }
+    }
+}
+
+/// The bits of a loop as the change set matches it: per use its sense, its pcurve and
+/// interval (or its point), its edge's id and shape, and its end vertices' points; all the
+/// loop's pieces, strips and corners read, beside boxes (which only bound them). `None`
+/// when they cannot be written.
+pub(crate) fn loop_bits(lp: Loop<'_>) -> Option<Vec<u8>> {
+    let mut w = Writer::new();
+    put_loop(&mut w, lp).ok()?;
+    Some(w.finish())
+}
+
+fn put_loop(w: &mut Writer, lp: Loop<'_>) -> Result<(), WriteError> {
+    w.u64(lp.len() as u64);
+    for u in lp.uses() {
+        sense(w, u.sense());
+        match u.geom() {
+            UseGeom::Pcurve { curve, interval } => {
+                w.u8(0);
+                curve.put(w)?;
+                w.f64(interval.min())?;
+                w.f64(interval.max())?;
+            }
+            UseGeom::Point(p) => {
+                w.u8(1);
+                w.f64(p.x)?;
+                w.f64(p.y)?;
+            }
+        }
+        let e = u.edge();
+        w.u64(u64::from(e.id().raw()));
+        put_shape(w, e.shape())?;
+        point(w, u.start().point())?;
+        point(w, u.end().point())?;
     }
     Ok(())
 }
