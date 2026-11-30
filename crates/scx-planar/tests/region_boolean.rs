@@ -979,3 +979,26 @@ fn leftmost_points_a_rounding_apart_give_the_same_regions() {
         assert!((areas[2] - 100.0).abs() < 1e-9, "{areas:?}");
     }
 }
+
+/// Regions of one operand may overlap: a piece of one region's boundary inside another
+/// region of the same operand is inside that operand, so it is not kept as boundary.
+#[test]
+fn overlapping_regions_of_one_operand_cover_each_other() {
+    let s = rect(p(0.0, 0.0), p(2.0, 2.0));
+    let t = rect(p(1.0, 1.0), p(3.0, 3.0));
+    // The union: 4 + 4 - 1, one region, eight corners.
+    let out = run(&[&s, &t], &[], RegionOp::Union);
+    assert_eq!(out.len(), 1);
+    assert!((out[0].area() - 7.0).abs() < 1e-12, "{}", out[0].area());
+    assert_eq!(out[0].outer().segments().len(), 8);
+    // Less a square straddling only the overlap: 7 - 0.25.
+    let hole = rect(p(1.25, 1.25), p(1.75, 1.75));
+    let out = run(&[&s, &t], &[&hole], RegionOp::Subtract);
+    assert_eq!(out.len(), 1);
+    assert!((out[0].area() - 6.75).abs() < 1e-12, "{}", out[0].area());
+    // A square wholly inside another of its operand adds nothing.
+    let inner = rect(p(0.5, 0.5), p(1.5, 1.5));
+    let out = run(&[&s, &inner], &[], RegionOp::Union);
+    assert_eq!(out.len(), 1);
+    assert!((out[0].area() - 4.0).abs() < 1e-12, "{}", out[0].area());
+}
