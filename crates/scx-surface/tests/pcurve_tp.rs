@@ -30,7 +30,10 @@ use scx_surface::{Plane, Surface, pcurve_of};
 #[test]
 fn a_spline_on_a_plane_whose_even_steps_round_past_its_end_is_mapped() {
     let (t0, t1) = (0.013_209_624_271_103_393_f64, 1.298_584_383_375_228_6_f64);
-    assert!(t0 + (t1 - t0) * 1.0 > t1, "the even step rounds past the end");
+    assert!(
+        t0 + (t1 - t0) * 1.0 > t1,
+        "the even step rounds past the end"
+    );
     let points = vec![
         [1.0, 2.0, 0.0],
         [2.0, 3.5, 0.0],
@@ -58,6 +61,9 @@ fn a_spline_on_a_plane_whose_even_steps_round_past_its_end_is_mapped() {
     // The ends are the end points' own coordinates in the plane.
     for (t, p) in [(t0, points[0]), (t1, points[3])] {
         let uv = pc.point(t);
-        assert!((uv.x - p[0]).abs() < 1e-12 && (uv.y - p[1]).abs() < 1e-12, "{t}: {uv:?}");
+        assert!(
+            (uv.x - p[0]).abs() < 1e-12 && (uv.y - p[1]).abs() < 1e-12,
+            "{t}: {uv:?}"
+        );
     }
 }

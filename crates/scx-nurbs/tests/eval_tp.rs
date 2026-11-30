@@ -19,22 +19,16 @@
     clippy::disallowed_methods
 )]
 
-use scx_nurbs::{Approach, CompatibleCurves, KnotVector, NurbsCurve, NurbsError};
 use scx_num::extent1d::Extent1d;
 use scx_num::interval::Ivl;
+use scx_nurbs::{Approach, CompatibleCurves, KnotVector, NurbsCurve, NurbsError};
 
 const W: f64 = core::f64::consts::FRAC_1_SQRT_2;
 
 fn curve3(p: usize, knots: &[f64]) -> NurbsCurve<3> {
     let n = knots.len() - p - 1;
     let points = (0..n)
-        .map(|i| {
-            [
-                i as f64,
-                0.5 * ((i * i) % 7) as f64,
-                ((3 * i) % 5) as f64,
-            ]
-        })
+        .map(|i| [i as f64, 0.5 * ((i * i) % 7) as f64, ((3 * i) % 5) as f64])
         .collect();
     NurbsCurve::new(KnotVector::new(p, knots.to_vec()).unwrap(), points, None).unwrap()
 }
@@ -56,7 +50,9 @@ fn common_knots_are_the_union_at_the_highest_multiplicity() {
     // 0.2 twice (the third), 0.3 twice (the second), 0.5 twice (the first), 0.7 once.
     assert_eq!(
         cc.knot_vector().knots(),
-        [0.0, 0.0, 0.0, 0.2, 0.2, 0.3, 0.3, 0.5, 0.5, 0.7, 1.0, 1.0, 1.0]
+        [
+            0.0, 0.0, 0.0, 0.2, 0.2, 0.3, 0.3, 0.5, 0.5, 0.7, 1.0, 1.0, 1.0
+        ]
     );
     assert_eq!(cc.degree(), 2);
     for (i, src) in curves.iter().enumerate() {
@@ -65,7 +61,10 @@ fn common_knots_are_the_union_at_the_highest_multiplicity() {
             let u = f64::from(k) / 40.0;
             let want = src.point(u, Approach::Above).unwrap();
             let got = c.point(u, Approach::Above).unwrap();
-            assert!(close3(got, want, 1e-12), "curve {i} at {u}: {got:?} {want:?}");
+            assert!(
+                close3(got, want, 1e-12),
+                "curve {i} at {u}: {got:?} {want:?}"
+            );
         }
     }
 }
@@ -97,7 +96,11 @@ fn a_lower_degree_curve_is_raised_with_its_corner_kept() {
     for k in 0..=40 {
         let u = f64::from(k) / 40.0;
         let want = line.point(u, Approach::Above).unwrap();
-        assert!(close3(raised.point(u, Approach::Above).unwrap(), want, 1e-13));
+        assert!(close3(
+            raised.point(u, Approach::Above).unwrap(),
+            want,
+            1e-13
+        ));
     }
     // The segments' slopes: (1,1,0) over [0, 1/2], (1,-1,0) over [1/2, 1], per unit of u.
     let below = raised.derivs::<2>(0.5, Approach::Below).unwrap();
@@ -195,9 +198,15 @@ fn a_rational_quarter_circle_has_the_circles_ends_and_curvature() {
     let at0 = c.derivs::<3>(0.0, Approach::Above).unwrap();
     let at1 = c.derivs::<3>(1.0, Approach::Below).unwrap();
     assert!((at0[0][0] - 1.0).abs() < 1e-15 && at0[0][1].abs() < 1e-15);
-    assert!(at0[1][0].abs() < 1e-14 && (at0[1][1] - s).abs() < 1e-14, "{at0:?}");
+    assert!(
+        at0[1][0].abs() < 1e-14 && (at0[1][1] - s).abs() < 1e-14,
+        "{at0:?}"
+    );
     assert!(at1[0][0].abs() < 1e-15 && (at1[0][1] - 1.0).abs() < 1e-15);
-    assert!((at1[1][0] + s).abs() < 1e-14 && at1[1][1].abs() < 1e-14, "{at1:?}");
+    assert!(
+        (at1[1][0] + s).abs() < 1e-14 && at1[1][1].abs() < 1e-14,
+        "{at1:?}"
+    );
     for k in 0..=20 {
         let u = f64::from(k) / 20.0;
         let [p, d1, d2] = c.derivs::<3>(u, Approach::Above).unwrap();
@@ -216,7 +225,10 @@ fn a_rational_quarter_circle_has_the_circles_ends_and_curvature() {
 fn the_derivative_rows_above_the_degree_are_zero() {
     for (p, knots) in [
         (3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]),
-        (3, vec![0.0, 0.0, 0.0, 0.0, 0.3, 0.5, 0.5, 0.7, 1.0, 1.0, 1.0, 1.0]),
+        (
+            3,
+            vec![0.0, 0.0, 0.0, 0.0, 0.3, 0.5, 0.5, 0.7, 1.0, 1.0, 1.0, 1.0],
+        ),
         (1, vec![0.0, 0.0, 1.0, 1.0]),
     ] {
         let kv = KnotVector::new(p, knots).unwrap();
@@ -252,8 +264,25 @@ fn knot_vectors_of_no_domain_are_refused_and_clamped_ones_are_accepted() {
         (1, vec![2.0, 2.0, 2.0, 2.0]),
         (2, vec![0.0; 6]),
     ] {
+        // All knots equal: past the multiplicity a clamped end can have, or no domain.
         assert!(
-            matches!(KnotVector::new(p, knots), Err(NurbsError::EmptyDomain { .. })),
+            matches!(
+                KnotVector::new(p, knots),
+                Err(NurbsError::Multiplicity { .. } | NurbsError::EmptyDomain { .. })
+            ),
+            "degree {p}"
+        );
+    }
+    // An interior knot pair at the end of a vector of degree 1 leaves no domain.
+    for (p, knots) in [
+        (1, vec![0.0, 1.0, 1.0, 2.0]),
+        (2, vec![0.0, 1.0, 2.0, 2.0, 3.0, 4.0]),
+    ] {
+        assert!(
+            matches!(
+                KnotVector::new(p, knots),
+                Err(NurbsError::EmptyDomain { .. })
+            ),
             "degree {p}"
         );
     }
@@ -278,7 +307,11 @@ fn knot_vectors_of_no_domain_are_refused_and_clamped_ones_are_accepted() {
     ));
     assert!(KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0]).is_err());
     // Not clamped: allowed as a vector, and said so.
-    assert!(!KnotVector::new(2, (0..6).map(f64::from).collect()).unwrap().is_clamped());
+    assert!(
+        !KnotVector::new(2, (0..6).map(f64::from).collect())
+            .unwrap()
+            .is_clamped()
+    );
     // An interior knot of multiplicity p + 1 is a break: the knot vector, not a curve.
     let broken = vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0];
     let kv = KnotVector::new(2, broken).unwrap();
@@ -336,12 +369,7 @@ fn a_degree_seventeen_bezier_extends_at_either_end_as_its_polynomial() {
 #[test]
 fn homogeneous_control_points_are_the_weighted_points() {
     let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0]).unwrap();
-    let points = vec![
-        [1.0, 0.0],
-        [2.0, 1.5],
-        [-1.0, 2.0],
-        [0.5, -0.25],
-    ];
+    let points = vec![[1.0, 0.0], [2.0, 1.5], [-1.0, 2.0], [0.5, -0.25]];
     let weights = vec![1.0, 0.5, 2.0, 1.25];
     let a = NurbsCurve::new(knots.clone(), points.clone(), Some(weights.clone())).unwrap();
     let weighted = a.weighted_points().unwrap().to_vec();
