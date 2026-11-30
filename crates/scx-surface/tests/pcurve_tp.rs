@@ -1,7 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! Truth tests for exact pcurves (research 81, TP-curve-a; 02 §8.5): a spline in a plane over an
 //! interval whose last even step rounds one place past its end is still mapped, and the pcurve
-//! of a plane curve is its points in the plane's own coordinates. Every expected value is a
+//! of a plane curve is its own knots and its points in the plane's own coordinates. Every expected value is a
 //! closed form or an invariant; none is read from the pin or from an earlier run of scx.
 
 #![allow(
@@ -42,13 +42,29 @@ fn a_spline_on_a_plane_whose_even_steps_round_past_its_end_is_mapped() {
     ];
     let mut knots = vec![t0; 4];
     knots.extend([t1; 4]);
-    let n = NurbsCurve::new(KnotVector::new(3, knots).unwrap(), points.clone(), None).unwrap();
+    let n = NurbsCurve::new(
+        KnotVector::new(3, knots.clone()).unwrap(),
+        points.clone(),
+        None,
+    )
+    .unwrap();
     let curve = Curve::Nurbs(Arc::new(n));
     let plane = Surface::Plane(Plane::new(Frame::WORLD));
     let res = Resolution::new(Length::from_mm(2e-9)).unwrap();
     let over = Extent1d::new(t0, t1).unwrap();
     let pc = pcurve_of(&curve, &plane, over, res).unwrap();
-    assert!(matches!(pc, Curve2::Nurbs(_)), "{pc:?}");
+    let Curve2::Nurbs(own) = &pc else {
+        panic!("{pc:?}");
+    };
+    // The curve's own knots, and its points as the plane's coordinates: nothing is refitted.
+    assert_eq!(own.knots(), knots.as_slice());
+    assert_eq!(own.points().len(), points.len());
+    for (q, p) in own.points().iter().zip(&points) {
+        assert!(
+            (q[0] - p[0]).abs() < 1e-12 && (q[1] - p[1]).abs() < 1e-12,
+            "{q:?} {p:?}"
+        );
+    }
     for i in 0..=64 {
         let t = t0 + (t1 - t0) * (f64::from(i) / 64.0);
         let want = curve.point(t);

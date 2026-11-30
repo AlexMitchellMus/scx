@@ -300,6 +300,14 @@ fn knot_vectors_of_no_domain_are_refused_and_clamped_ones_are_accepted() {
         // Degree 0 is not a degree here (the pin accepts the one-span constant).
     }
     assert!(KnotVector::new(0, vec![0.0, 1.0]).is_err());
+    // A degree past the largest the routines handle is a Degree error, however well clamped.
+    let high = scx_nurbs::MAX_DEGREE + 1;
+    let mut knots = vec![0.0; high + 1];
+    knots.extend(vec![1.0; high + 1]);
+    assert!(matches!(
+        KnotVector::new(high, knots),
+        Err(NurbsError::Degree { .. })
+    ));
     // A decreasing knot, and an interior knot of multiplicity p + 2.
     assert!(matches!(
         KnotVector::new(2, vec![0.0, 0.0, 0.0, 2.0, 1.0, 3.0, 3.0, 3.0]),
