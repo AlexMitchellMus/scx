@@ -434,3 +434,41 @@ fn the_shadow_of_a_tilted_circle_is_the_closed_form_ellipse() {
             .unwrap();
     assert!(c.transformed(&shadow).is_err());
 }
+
+/// A line's enclosure jet holds its point and its first derivative (the pin's
+/// `native_line_jets_follow_stored_mapping`, 81 §33): on dyadic data `o + d t` is exact, so the
+/// point and `d` must lie inside the interval jet; a reversed line's jet at `t` holds the
+/// original's point at `-t` and `-d`; every derivative past the first is zero.
+#[test]
+fn a_lines_interval_jet_holds_its_point_and_direction() {
+    use scx_num::interval::Ivl;
+    let inside = |b: Ivl, v: f64| b.lo <= v && v <= b.hi;
+    let o = Point3::new(1.0, 2.0, 3.0);
+    let d = Vec3::new(4.0, 2.0, 0.0);
+    let l = Line::new(o, d).unwrap();
+    let r = l.reversed();
+    for t in [-3.5, -0.25, 0.0, 0.25, 0.75, 1024.125] {
+        let want = [o.x + d.x * t, o.y + d.y * t, o.z + d.z * t];
+        let j = l.jet_over::<Ivl, 2>(Ivl::from(t));
+        let jr = r.jet_over::<Ivl, 2>(Ivl::from(-t));
+        let (p, pr) = (j.point.to_array(), jr.point.to_array());
+        let (d1, d1r) = (j.d[0].to_array(), jr.d[0].to_array());
+        let dd = d.to_array();
+        for i in 0..3 {
+            assert!(inside(p[i], want[i]), "{t} {i}");
+            assert!(inside(pr[i], want[i]), "reversed {t} {i}");
+            assert!(inside(d1[i], dd[i]));
+            assert!(inside(d1r[i], -dd[i]));
+            assert_eq!(j.d[1].to_array()[i], Ivl::from(0.0));
+        }
+        // A parameter interval holds the line over it.
+        let w = l.point_over(Ivl::new(t, t + 0.5)).to_array();
+        for s in 0..=4 {
+            let ts = t + 0.125 * f64::from(s);
+            let at = [o.x + d.x * ts, o.y + d.y * ts, o.z + d.z * ts];
+            for i in 0..3 {
+                assert!(inside(w[i], at[i]));
+            }
+        }
+    }
+}
