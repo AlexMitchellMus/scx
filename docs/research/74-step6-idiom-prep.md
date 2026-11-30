@@ -12081,3 +12081,90 @@ scx wrong (14): all 13 chamfers by distance and angle on a ball, sector, hemisph
 Where scx builds and the pin does not: `conic-edge`, `parabolic-cylinder-rim` (no pin conic), the semicircular variable rim; where the pin builds and scx refuses: the 18 fillet refusals above except `plate-full-round` and `round-swallowing-a-tiny-face`, and chamfer `cylinder-rim-to-point`, the elliptic rims, `l-block-inside-consumed`, the mitred cube.
 
 Open: a distance-and-angle chamfer on a curved second face (the chamfer ends on the surface, not on its tangent plane; one row); the cause rows for the scx refusals are the coordinator's. Shell, offset and thicken are the next slice. No existing code path changed; no work counts.
+## 81. CO6 as built (11-30)
+
+CO6 (row above; CO5's findings in §75.3) asked for the brep-bench analytic pairs scx refuses in `ssi_pair` to be built through their tangency nodes, checked against closed forms, or refused with a typed cause where no certified answer exists. One of the three families is built; the other two are diagnosed and still refuse with a typed cause, and the closed form that would build them is proposed below as Open.
+
+### 81.1 What landed
+
+- **The seam cut keeps its chord's bound** (`crates/scx-ssi/src/general/field.rs`, `seam_cut`). A branch that crosses a periodic surface's seam is cut there. Before, the cut point was placed on the surface at the seam's parameter, with error `a.err.max(b.err) + sag`. The spans on either side then add the chain's sag again, so the sag was counted twice. Now the cut is the chord's own point at the seam's parameter and keeps the chord ends' bound. The spans either side lie on that chord, so they are within that bound plus one sag, as the uncut chord was. The pole cut and the rim clip are unchanged: they move a point onto the surface and still add the sag.
+- **Effect**: `tangent/equal-cylinders-crossing-a-hair-apart` (equal r 3.5 cylinders, axes 2e-4 apart) went from refused (`Uncertified`, to_intersection 5.018e-6 against the Boolean's bar of 5e-6) to built and correct. Its branches' bound is now 2.518e-6.
+- **Test**: `general::tests::field::a_seam_cut_keeps_its_chords_bound_at_a_booleans_bar`. It runs the bench case at the Boolean's resolution (1e-5) and bar (`res.approx()`) and checks that:
+  - every branch's certificate is within the bar;
+  - seam nodes are present;
+  - every vertex is within its certificate of both exact cylinders (`scx_testkit::ssi_truth::cylinders_perpendicular(3.5, 3.5, 2e-4)`);
+  - every closed-form sample has a vertex within 1e-3.
+
+  With the old `seam_cut` the test fails with `0.0000050183917196309 > 0.000005`.
+
+### 81.2 Decision: where the seam cut sits (proposed ruling)
+
+- **For: the chord point.** It is the honest bound. The certificate's claim is about the chord chain, and the cut point lies on it. It saves one surface evaluation per cut and removes a double-count, not just a margin.
+- **Against.** The cut vertex is no longer on the surface. It is within the sag of it. A pcurve on that side then holds `uv` while the 3D point is off by up to the sag.
+- **Adversarial check.** Does anything rely on the cut vertex lying exactly on the surface? The pcurve's `on_surface` bound for that side is the chain's `Within`, which already covers a chord's sag. The new test holds every vertex within `to_intersection` of both exact surfaces. The bench case builds and matches the reference's volume and area. Nothing found needs the vertex on the surface. If a consumer that does turns up, it should project the vertex, not widen the certificate.
+- **Alternative rejected: widen the bar.** Raising the Boolean's `within` hides the double-count on every pair.
+
+### 81.3 Why Viviani and the tee still refuse
+
+Both refuse with a typed `Unresolved { at, size }`. Neither is a wrong answer.
+
+- **Tangent tee** (`tangent-tee-common` and `-union`; perpendicular cylinders with `e = big − r`, a figure eight with a node).
+  - The field path finds the node squares (Hessian proved indefinite). The node group cannot shrink below 7.15e-6, above the node-square size (0.5·tol = 5e-6), and is refused.
+  - Root cause, measured: the field value's error at the cell is about 9.5e-12. It is constant with depth, because it is inherited from the cell's composition. The gradient's components near a saddle can then be signed only beyond `d* ≈ sqrt(4·err/|H|) ≈ 6e-6` from it. That is above the bar's half, so sign proofs cannot shrink the node box enough to certify it.
+- **Viviani at 1x** (bench layout). The cylinder's seams pass through the node. The pair first refuses at `AlongRim`, then `Unresolved` at 0.0059.
+- **Viviani at 1000x.** `Unresolved` at 0.18. The field error grows as R², so `d*` grows to about 1e-4..1e-3. No subdivision certifies the node there.
+- **The pin** (`crates/ssi/src/trace2d.rs`, `crossing()`) builds these as follows:
+  1. Newton on the critical point.
+  2. A box of half-width `max(2·res/|P_s|, 100·sqrt(clear/curvature))` around it.
+  3. The roots on the box's edges are joined to the critical point by straight segments.
+  4. The rest of the cell is cut in eight.
+
+  This is not certified: the segments inside the box are assumed, not bounded. Ten of the pin's 12 wrong tangent answers are cases where scx builds a correct answer. Copying it would trade typed refusals for possibly wrong bodies, so it was not ported (truth over pin).
+
+### 81.4 Rejected experiments (reverted, not committed)
+
+- **Split saddle squares past the floor.** `viv-away` and `viv-cylseam` did not finish (subdivision without end around the node: the noise limit above).
+- **Smaller node size and a split node group.** The tee looped: the group stayed at 1.6e-5 and doubled its square count each round. Same root cause. A field-only fix cannot certify these nodes.
+
+### 81.5 Counts
+
+bbench, scx (pin from §75.2, unchanged):
+
+| group | scx before | scx after | pin |
+|---|---|---|---|
+| tangent (51 cases, 37 recipes) | 25 built / 11 refused / 1 wrong | 26 / 10 / 1 | 25 / 0 / 12 |
+| scale (15 cases, 8 recipes) | 5 / 3 / 0 | 5 / 3 / 0 | 7 / 0 / 1 |
+
+The only change is `equal-cylinders-crossing-a-hair-apart`: refused, now built.
+
+Work on the existing SSI paths: a probe through `general::intersect`, at resolution 1e-5 and bar `res.approx()`, measuring budget used and curve vertices. It was a throwaway example, not committed.
+
+| case | budget used before → after | vertices before → after |
+|---|---|---|
+| hair (cylinders 2e-4 apart) | 66,783 → 66,783 | 182,559 → 182,559 (bound 5.018e-6 → 2.518e-6) |
+| sphere r10 / cylinder r3 off-axis | 44,287 → 44,287 | 88,358 → 88,356 |
+| skewed tee (z offset 1) | 43,039 → 43,039 | 85,576 → 85,572 |
+| tee, Viviani x1, x1000 | 240, 220, 248 (refused) | unchanged |
+
+No work is added. Each seam cut saves one surface evaluation.
+
+### 81.6 Sources
+
+- the pin's `crates/ssi/src/trace2d.rs` (`crossing`, `critical_on`);
+- Dupont, Lazard, Lazard and Petitjean, "Near-optimal parameterization of the intersection of quadrics" (2008, the nodal-quartic cases);
+- Wang, Goldman and Tu, "Enhancing Levin's method for computing quadric-surface intersections" (2002);
+- Levin's pencil method (1976);
+- scx-testkit `ssi_truth` (`viviani`, `cylinders_perpendicular`) for the closed forms.
+
+No other kernel's code was read.
+
+### 81.7 Open
+
+- **Nodal quadric pairs in closed form.** This would build Viviani and the tee.
+  - Find the node `p`, where `∇Q_A(p) = k·∇Q_B(p)`, and the cone `K2 = A2 − k·B2`.
+  - Project from `p`. For a direction `v(φ) = e1/√μ1 + cos φ·e2/√|μ2| + sin φ·e3/√|μ3|` on the cone, `λ = −(∇Q_B(p)·v)/B2(v)`, and the curve is `p + λv`. This is an exact rational quartic, so `Curve::Nurbs` can hold it with no tracing error. The node is exact.
+  - Tee: `p = (0,0,big)`, `k = big/r`.
+  - Viviani family: `z = −b ± sqrt(2M)·sin((θ−φ)/2)`.
+  - This belongs in `scx-ssi`'s analytic module next to the Miller–Goldman forms. It needs a certified node test, a `NodeKind::Crossing` output and trimming of the quartic to the faces' extents.
+- **Seams through a node** (Viviani 1x, bench layout). `AlongRim` arises before the node is reached. The closed form above avoids it. The field path would need the node handled before the rim.
+- **Vertex counts.** 33k–100k vertices per branch at the Boolean's bar, from the global second-derivative sag bound. A per-span bound would cut this substantially. That is a separate performance row.
