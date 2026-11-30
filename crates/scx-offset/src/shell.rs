@@ -75,6 +75,7 @@ use crate::error::{
 };
 use crate::join::{Join, Offset, gate, offset_faces};
 use crate::regions::{Route, by_regions};
+use crate::thin::shell_without_pins;
 
 /// The result kind of [`shell`]: nothing is skipped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -220,8 +221,10 @@ pub fn shell(
         // intersection of its faces' sides, its rounds read by their support lines, drops
         // the face; a cavity that vanishes keeps the wall's refusal (research 74 §95,
         // `CO12b`).
+        // A pin the wall collapses holds no cavity: the shell leaves it solid (research 80
+        // `OF8`, `thin`).
         Err(e) if collapses(&e) => {
-            return match by_regions(
+            let regions = by_regions(
                 body,
                 &opened,
                 t,
@@ -229,10 +232,12 @@ pub fn shell(
                     empty_refuses: true,
                 },
                 cx,
-            )? {
-                Some(done) => Ok(done),
-                None => Err(wall(e, thickness)),
+            )?;
+            let done = match regions {
+                Some(done) => Some(done),
+                None => shell_without_pins(body, &opened, thickness, cx)?,
             };
+            return done.ok_or_else(|| wall(e, thickness));
         }
         Err(e) => return Err(wall(e, thickness)),
     };
@@ -542,7 +547,7 @@ fn band(outer: (&Brep, FaceId), inner: (&Brep, FaceId)) -> Option<Band> {
 /// The shell as a Boolean of the body and its offset (`other`): the body less the cavity
 /// inward, the grown body less the body outward. Each open face the offset kept lies on its
 /// offset's face (left where it is), stated to the Boolean as a fact.
-fn by_boolean(
+pub(crate) fn by_boolean(
     body: &Brep,
     other: &Done<Offset>,
     opened: &BTreeSet<FaceId>,

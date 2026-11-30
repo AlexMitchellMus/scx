@@ -56,6 +56,7 @@
 
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, FaceId, Fin, ShellId, VertexId};
+use scx_num::budget::{Budget, Stop};
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector3d::Point3;
@@ -301,7 +302,8 @@ pub enum Undecided {
         /// Why.
         why: Why,
     },
-    /// A gap to a procedural surface, whose arm is not built
+    /// A gap to a procedural surface other than a blend's (which is exactly its NURBS net
+    /// and takes the NURBS gaps), whose arm is not built
     /// ([`GapError::Procedural`](scx_surface::GapError::Procedural)).
     Procedural {
         /// The edge.
@@ -442,6 +444,32 @@ pub fn faces_cross(body: &Brep, cx: &mut Cx<'_>) -> Result<Findings, CheckError>
             work: budget.used(),
         },
     })
+}
+
+/// Only the faces-crossing part of [`check`] at [`Scope::Full`], and only for the pairs
+/// given (each asked once, the lower id first, as [`faces_cross`] asks it): for a caller that
+/// knows which faces are new (a blend's room check, research 80 row `BL40`). The findings
+/// are [`Finding::FacesCross`] and the undecided [`Undecided::FacesCross`], in
+/// [`faces_cross`]'s order; a pair naming a face the body lacks is skipped. Reads only.
+///
+/// The work is charged to `budget`, shared over the pairs as [`check`] shares it.
+///
+/// # Errors
+///
+/// [`CheckError::Exhausted`] when the budget runs out, [`CheckError::Cancelled`] when `stop`
+/// is set. Neither says anything about the body.
+pub fn faces_cross_pairs(
+    body: &Brep,
+    pairs: &[(FaceId, FaceId)],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Vec<Finding>, Vec<Undecided>), CheckError> {
+    stop.check().map_err(|_| CheckError::Cancelled)?;
+    let crossed = cross::run_pairs(body, pairs, budget, stop)?;
+    let (mut list, mut undecided) = (crossed.list, crossed.undecided);
+    list.sort_by_key(gaps::finding_key);
+    undecided.sort_by_key(gaps::undecided_key);
+    Ok((list, undecided))
 }
 
 /// Checks `body` over `scope`. Reads only: the body, the document and `cx.scratch` are as

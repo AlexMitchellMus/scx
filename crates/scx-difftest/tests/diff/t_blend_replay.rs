@@ -2251,11 +2251,20 @@ fn hollow(cs: &mut Vec<Case>) {
             go(|| {
                 let b = thin();
                 let es = edges_at(&b, &[top, inside, [50.0, 0.0, 40.0]])?;
+                // Judged by truth, not the pin's refusal (research 80 `BL40`): the top
+                // round's arc lies in the concave rounds' material, which meet in a mitre
+                // at the hollow's corner; the hollow box's 39552 plus the fillet section
+                // `A` over the concave runs (100 + 60 less the mitre's centroid offset
+                // `x r`, twice) less `A` over the top round's 104.
+                let a = (1.0 - PI / 4.0) * 49.0;
+                let pi = PI;
+                let x = (10.0 - 3.0 * pi) / (3.0 * (4.0 - pi));
+                let v = 39552.0 + a * (160.0 - 14.0 * x - 104.0);
                 Ok(blend(
                     &b,
                     &[round(&es, 7.0)],
                     &BlendOptions::default(),
-                    &Want::Refusal,
+                    &Want::Volume(v, 1e-9),
                 ))
             })
         },

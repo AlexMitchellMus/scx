@@ -684,12 +684,28 @@ fn refusals_by_cause() {
         err(&d, &sphere, vec![(c0, FWD)]),
         PcurveWriteError::NoCurveUse { lp: 0 }
     );
-    let got = err(
-        &d,
-        &sphere,
-        vec![(m1, FWD), (c0, FWD), (c1, FWD), (m0, REV)],
-    );
-    assert_eq!(got, PcurveWriteError::CollapsedRun { lp: 0, at: 2 });
+    // Two pole uses in a row (a face whose seam crosses its pole, research 80 `OF11`)
+    // share the turn to the next meridian evenly, end to end.
+    let c2 = d
+        .add_edge(EdgeGeom::new(EdgeShape::Collapsed, [s, s]))
+        .unwrap();
+    let lps = d
+        .exact_loops(
+            &sphere,
+            &[vec![(m1, FWD), (c0, FWD), (c1, FWD), (m0, REV), (c2, FWD)]],
+            &doc,
+        )
+        .unwrap();
+    let ends = |k: usize| match &lps[0].uses[k].geom {
+        UseGeom::Pcurve { curve, interval } => {
+            [curve.point(interval.min()), curve.point(interval.max())]
+        }
+        UseGeom::Point(q) => [*q, *q],
+    };
+    let ([a0, a1], [b0, b1]) = (ends(1), ends(2));
+    assert!((a1 - b0).length() <= 1e-12);
+    assert!(((a1.x - a0.x) - (b1.x - b0.x)).abs() <= 1e-12);
+    assert!((a1.x - a0.x).abs() > 1e-3);
 
     // A pending edge, a missing edge and a missing face.
     let p = d.add_edge_pending([s, n]).unwrap();

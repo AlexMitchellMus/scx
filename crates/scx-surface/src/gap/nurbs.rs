@@ -229,6 +229,84 @@ impl Field for PcurveOnNurbs<'_> {
     }
 }
 
+/// `sup |S(p(t)) - C(t)|` over `[lo, hi]` from the control points alone, where the pcurve
+/// runs along a clamped end of the net and the edge's curve is that end's row on the same
+/// knots and weights (a blend's rails are: the curve is the row, copied): `S(p(t))` and
+/// `C(t)` are then `sum R_i(t) Q_i` and `sum R_i(t) P_i` with one rational basis, which is
+/// not negative and sums to one inside the domain, so their difference is at most
+/// `max |Q_i - P_i|`. Over homogeneous points of equal weight `w_i`, that is
+/// `|w Q_i - w P_i| / w_i`. `None` where the shapes differ: the search decides those.
+pub(super) fn row_gap(
+    n: &NurbsSurface<3>,
+    pcurve: &Curve2,
+    curve: &Curve,
+    (lo, hi): (f64, f64),
+) -> Option<f64> {
+    let (Curve2::Line(line), Curve::Nurbs(c)) = (pcurve, curve) else {
+        return None;
+    };
+    let (o, d) = (line.origin(), line.direction());
+    // `p(t) = o + t d` is `(t, o.y)` or `(o.x, t)` exactly: the held parameter's axis.
+    let (axis, at) = if d.x == 1.0 && d.y == 0.0 && o.x == 0.0 {
+        (ParamAxis::V, o.y)
+    } else if d.x == 0.0 && d.y == 1.0 && o.y == 0.0 {
+        (ParamAxis::U, o.x)
+    } else {
+        return None;
+    };
+    let kv = n.knot_vector(axis);
+    let (a, b) = kv.ends();
+    if !(kv.is_clamped() && (at == a || at == b)) {
+        return None;
+    }
+    let dom = c.domain();
+    if !(dom.min() <= lo && hi <= dom.max()) {
+        return None;
+    }
+    let row = n.iso(axis, at).ok()?;
+    if row.knot_vector() != c.knot_vector() {
+        return None;
+    }
+    let pairs: Vec<([f64; 3], [f64; 3], f64)> = match (
+        row.weighted_points(),
+        row.weights(),
+        c.weighted_points(),
+        c.weights(),
+    ) {
+        (Some(qw), Some(wq), Some(pw), Some(wp)) => {
+            if wq.len() != wp.len() || wq.iter().zip(wp).any(|(x, y)| x != y || *x <= 0.0) {
+                return None;
+            }
+            qw.iter()
+                .zip(pw)
+                .zip(wq)
+                .map(|((q, p), &w)| (*q, *p, w))
+                .collect()
+        }
+        (None, None, None, None) => row
+            .points()
+            .iter()
+            .zip(c.points())
+            .map(|(q, p)| (*q, *p, 1.0))
+            .collect(),
+        _ => return None,
+    };
+    if pairs.len() != c.points().len() {
+        return None;
+    }
+    let mut out = 0.0_f64;
+    for (q, p, w) in pairs {
+        let lift = |x: [f64; 3]| x.map(Ivl::from);
+        let g = norm(sub3(lift(q), lift(p))) / Ivl::from(w);
+        let x = g.hi;
+        if !x.is_finite() {
+            return None;
+        }
+        out = out.max(x);
+    }
+    Some(out)
+}
+
 // ---------------------------------------------------------------------------------------
 // A curve against a NURBS surface.
 

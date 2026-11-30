@@ -591,14 +591,24 @@ impl Draft {
                     let Some((start, _)) = at else {
                         return Err(PcurveWriteError::NoCurveUse { lp });
                     };
-                    let next = (k + 1) % n;
-                    let target = match (items.get(next).map(|i| &i.kind), placed.get(next)) {
-                        (_, Some(Some((_, [s, _])))) => *s,
-                        (Some(Kind::Curve { pc, interval, .. }), _) => {
-                            let nx = items.get(next).map_or(Sense::Forward, |i| i.sense);
-                            use_ends(pc, *interval, nx)[0]
+                    // A run of collapsed uses (a pole met twice, as where a face's seam
+                    // crosses its pole) shares the turn to the next placed or curve use
+                    // evenly: each use of the run its part, the last ending at the target.
+                    let mut run = 1_u32;
+                    let mut next = (k + 1) % n;
+                    let target = loop {
+                        match (items.get(next).map(|i| &i.kind), placed.get(next)) {
+                            (_, Some(Some((_, [s, _])))) => break *s,
+                            (Some(Kind::Curve { pc, interval, .. }), _) => {
+                                let nx = items.get(next).map_or(Sense::Forward, |i| i.sense);
+                                break use_ends(pc, *interval, nx)[0];
+                            }
+                            (Some(Kind::Collapsed { .. }), _) if (run as usize) < n => {
+                                run += 1;
+                                next = (next + 1) % n;
+                            }
+                            _ => return Err(PcurveWriteError::CollapsedRun { lp, at: next }),
                         }
-                        _ => return Err(PcurveWriteError::CollapsedRun { lp, at: next }),
                     };
                     // The loop then stands at this use's end, with its budget, as `finish`
                     // measures the next joint.
@@ -607,7 +617,7 @@ impl Draft {
                         // loop arrives at: the pole's own, or a period from it where `v` is
                         // periodic (a horn torus's).
                         let sign = if side_v < start.y { -1.0 } else { 1.0 };
-                        let du = toward(target.x - start.x, period, sign);
+                        let du = toward(target.x - start.x, period, sign) / f64::from(run);
                         let end = start + Vec2::new(du, 0.0);
                         at = Some((end, item.end_budget));
                         (

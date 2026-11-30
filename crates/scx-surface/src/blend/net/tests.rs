@@ -544,3 +544,55 @@ fn a_tapered_edit_holds_the_moved_allowance() {
     within_stated_bound(&wider, r, tol, fit);
     assert!(wider.recertified() >= 1);
 }
+
+/// A blend's face is exactly its net (research 74 §89): as a procedural surface it takes
+/// the net's box, normal box and gaps, the same answers as the net read as a NURBS
+/// surface, where it had no gap or normal and a box widened by the net's gap to the
+/// rolling-ball surface (none where that gap is unproven). The round's foot line on `z = 0` is on the net within the
+/// net's bound.
+#[test]
+fn a_blend_face_answers_as_its_net() {
+    use crate::gap::{Aim, curve_surface_gap};
+    use crate::procedural::{BlendSurface, Procedural};
+    use scx_num::extent2d::Extent2d;
+    let n = net(
+        &square(1.0, Section::Circle, x_line(1.0)),
+        run(-1.0, 3.0),
+        1e-6,
+    );
+    let bound = n.bound().unwrap();
+    let d = n.net().domain();
+    let (lo, hi) = (d.min(), d.max());
+    let uv = Extent2d::from_bounds(lo.x, lo.y, lo.x + 0.3 * (hi.x - lo.x), hi.y).unwrap();
+    let nurbs = Surface::Nurbs(Arc::new(n.net().clone()));
+    let face = Surface::Procedural(Arc::new(Procedural::new(BlendSurface::from(n)).unwrap()));
+    let want = nurbs.normal_over(uv).unwrap();
+    assert_eq!(face.normal_over(uv), Some(want));
+    // The face's box is the net's, rounded outward (no bound added).
+    let (got, net_box) = (face.box_over(uv).unwrap(), nurbs.box_over(uv).unwrap());
+    for k in scx_num::vector3d::Axis::ALL {
+        let (g0, g1) = (got.min_at(k), got.max_at(k));
+        let (n0, n1) = (net_box.min_at(k), net_box.max_at(k));
+        assert!(g0 <= n0 && n1 <= g1, "{got:?} against {net_box:?}");
+        assert!(
+            n0 - g0 <= 1e-12 && g1 - n1 <= 1e-12,
+            "{got:?} against {net_box:?}"
+        );
+    }
+    let foot =
+        Curve::Line(Line::new(Point3::new(0.0, 1.0, 0.0), Vec3::new(1.0, 0.0, 0.0)).unwrap());
+    let over = run(0.0, 2.0);
+    let gap = |s: &Surface| {
+        curve_surface_gap(
+            &foot,
+            &over,
+            s,
+            Aim::Width(1e-7),
+            &mut Budget::new(1_000_000),
+            &Stop::new(),
+        )
+    };
+    let got = gap(&face).unwrap();
+    assert_eq!(Ok(got), gap(&nurbs));
+    assert!(got.upper() <= bound + 1e-7, "{got:?} against {bound:e}");
+}
