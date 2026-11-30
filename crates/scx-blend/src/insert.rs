@@ -19,7 +19,7 @@
 //! (`BL11`) is two such blends, the concave rounds first ([`blend_with`]). Everything else is refused by name
 //! before the draft is written, with the row that builds it ([`InsertError::row`]): a corner
 //! routed to the vertex blend (`BL14d`), an end that runs out or a smooth end with no
-//! plane cap (`BL10`), any other cliff (`BL12`), an overflow (`BL16`), a corner of another section or size (`BL17`), a NURBS
+//! plane cap (`BL10`), any other cliff (`BL12`), an overflow (`BL16`), a corner of another section or size (`BL17`), a procedural
 //! support (`BL8n`, from [`crate::faces`]).
 //!
 //! **Insertion.** Every chain's faces are read first; each built corner is then solved

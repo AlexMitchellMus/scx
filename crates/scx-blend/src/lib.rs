@@ -37,8 +37,9 @@
 //! procedural blend surface), each rail as a curve by the spine parameter with its pcurves on
 //! the face and on the support (closed forms where they hold, else the traced rail with its
 //! bound), and each end as the shared section where the chain runs on, the round cut by the
-//! end face in closed form where it ends on one, or the corner step's. A support that is not
-//! analytic is row `BL8n`'s, refused by name. It builds nothing: insertion is row `BL8c`'s.
+//! end face in closed form where it ends on one, or the corner step's. A NURBS support takes
+//! the traced rail (`BL8n`); a procedural one is refused by name. It builds nothing:
+//! insertion is row `BL8c`'s.
 //!
 //! `BL8c`, the operation: [`blend`] plans the asks, reads each chain's faces and inserts them
 //! in one draft: the rails replace each edge in its supports, the other edges at its corners
