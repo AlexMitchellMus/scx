@@ -383,6 +383,51 @@ fn huge_samples_in_the_plain_fits_give_a_refusal_or_finite_points() {
     }
 }
 
+/// Two points with a tangent at each end, cubic: the fit is the cubic Hermite curve, `h00 p0 +
+/// h10 d0 + h01 p1 + h11 d1` (the pin refuses two points; the exact answer is a closed form). With
+/// the tangents of a degree-1 fit refused, and a zero tangent held as the stationary end.
+#[test]
+fn two_points_with_end_tangents_are_the_cubic_hermite_curve() {
+    let (p0, p1) = ([1.0, 2.0, 3.0], [4.0, -1.0, 0.5]);
+    let (d0, d1) = ([3.0, 4.0, 0.0], [0.0, -5.0, 2.0]);
+    let data = [p0, p1];
+    let t = [0.0, 1.0];
+    let fit = interpolate(&data, &t, 3, &End::Tangent { d1: d0 }, &End::Tangent { d1 })
+        .unwrap()
+        .into_curve()
+        .unwrap();
+    for i in 0..=40 {
+        let u = f64::from(i) / 40.0;
+        let (u2, u3) = (u * u, u * u * u);
+        let (h00, h10, h01, h11) = (
+            2.0 * u3 - 3.0 * u2 + 1.0,
+            u3 - 2.0 * u2 + u,
+            -2.0 * u3 + 3.0 * u2,
+            u3 - u2,
+        );
+        let got = fit.point(u, Approach::Above).unwrap();
+        for c in 0..3 {
+            let want = h00 * p0[c] + h10 * d0[c] + h01 * p1[c] + h11 * d1[c];
+            assert!(
+                (got[c] - want).abs() < 1e-12,
+                "{u} {c}: {} against {want}",
+                got[c]
+            );
+        }
+    }
+    // a degree that cannot hold a tangent is refused with its cause
+    assert!(matches!(
+        interpolate(&data, &t, 1, &End::Tangent { d1: d0 }, &End::Tangent { d1 }),
+        Err(FitError::DegreeTooLow {
+            degree: 1,
+            order: 1
+        })
+    ));
+    // a zero tangent is a held condition like any other: the end is stationary
+    let flat = interpolate(&data, &t, 3, &End::Tangent { d1: [0.0; 3] }, &End::Point);
+    assert!(flat.is_ok());
+}
+
 /// A degree or a count no memory could hold, in any argument of the knot, interpolation and
 /// least-squares functions, is an error and not an overflow or an allocation.
 #[test]
