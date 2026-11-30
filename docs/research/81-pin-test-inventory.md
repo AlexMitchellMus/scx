@@ -5493,3 +5493,101 @@ the pin read for its placements and lessons (the interior-maximum case), never f
   that need a second look; `grid` and `tree` need the surface and curve trees.
 - `ByValueWithParameter` with equal values: a test that ties settle by the parameters.
 - `SideRecord` and the line solve that uses it, when the curve and surface crates build it.
+
+## §43 TP-geom-c (11-30)
+
+**Slice.** The pin's `src/geom/geom_utility/p1.rs` (16 G rows), `p2.rs` (4) and `tree.rs` (16), 36 of the 74 `src/geom`
+G rows that §41 left open, plus the 5 C-truth rows of `p1` and `p2` re-read (`line_helpers`, `two_planes_parallel_and_invalid`, the three `wr10_*`). Each was sorted with the §6
+procedure by reading the pin test body (for `derivs_*`, `crossings_*`, `a_contact_*` and `lines_overlapping_*` the
+functions the body calls) and for a C-truth row the scx bodies. Owning crates `scx-algo` (`geom`, `box_tree`,
+`split_tree`). No library code changed (added work: none). The other 38 `src/geom` G rows are in Open.
+
+**Counts (MEASURED from the TSV, rows whose test path contains `src/geom/`).**
+
+| class | before | after |
+|---|---:|---:|
+| P | 203 | 206 |
+| C-truth | 16 | 14 |
+| D | 72 | 78 |
+| N | 25 | 54 |
+| G | 74 | 38 |
+
+**Where the rows went.**
+- N 29. The finding of this slice is that most of `geom_utility` is not built in scx. `crates/scx-algo/src/geom` holds
+  planes, lines and segments, polygons and triangles and the best fits (its header table lists what moved). Not built:
+  - the contact-tolerance circle, ellipse and sphere helpers (`line_coplanar_circle_intersect*`,
+    `line_coplanar_ellipse_touch`, `circle_coplanar_circle_intersect*`, `line_intersect_sphere`,
+    `sphere_circle_sphere_circle_intersect`): 6 `p1` rows plus `sphere_circles_parallel`;
+  - `directional_derivs` and `vol_directional_derivs`: 4 `derivs_*` rows;
+  - `circle_find_silhouette_points`: 3 `wr11_*` rows;
+  - `transform_point_to_start_plane`: `start_plane`;
+  - `frenet_from_derivatives`, `evaluate_curve_continuity` and the private `scaled_length`: 3 `p2` rows (the body-edge
+    continuity of `scx-bodyq` is a certified decision from the model, a different design);
+  - `misc` (eight helpers: sorting and `add_sorted` are held in `sort.rs` and `solution.rs`; the cone, dog-leg,
+    add-point, closest-points and silhouette helpers are not built) and `sphere_and_planes` (the plane and projection
+    halves are held by the named `geom/tests.rs` tests; sphere and plane evaluate/drop are not built);
+  - `tree.rs`: the four curve-tree sharing rows (no handle space, no retag, no curve cache in the tree) and the five
+    surface-subdivision rows (neighbour searches, mark and class propagation; the `split_tree.rs` header leaves them to
+    the surface crate).
+  Each N row records the truth to test when the function is built (a closed form or invariant), so the next builder
+  starts from it, not from the pin's numbers.
+- D 6, all `tree.rs`. `cyclic_links_are_errors` and `downward_side_cycles_preserve_error_timing`: a `SplitTree` is built
+  bottom up (`children_must_be_in_the_tree`), so no link is cyclic. `empty_tree_errors_and_point_tree`: an empty tree
+  is an answer, not an error (`BoxTree` over no boxes, `queries_match_brute_force` with n = 0; an empty `SplitTree` has no
+  root). `re_adding_grows_box_and_remove`, `outside_box_rebuilds`, `non_finite_boxes_rebuild_at_most_once`: `BoxTree` is
+  static, has no top box to outgrow, and an `Extent3d` cannot hold NaN or an infinite end; a changed set is a new tree,
+  a moved box is `refit` (`refitted_queries_match_brute_force`).
+- P 3, the `wr10_*` rows, by the new tests below. All three were C-truth by the TV rows and are re-read: the cited
+  scx tests held the direction and gap but not minimality (rectangle), the plane-fit gap, the shifted uneven set (axis
+  rows), or the noisy-set tolerance edge and the tilted-plane recovery (oblique row).
+- C-truth: `spatial_insert_and_query` moves from G (`box_tree.rs::queries_match_brute_force` checks the exact set of
+  overlapping boxes, which is the pin's behaviour; the pin's split at 10 objects is structure). `line_helpers` and
+  `two_planes_parallel_and_invalid` re-read and held: `line_helpers` is six functions, now cited as six scx tests, not
+  the one the TV row named; the pin answers a zero direction with a value or status 1001, scx refuses with `None`.
+
+**Tests added (5 tests in 1 new file).**
+
+| File | Test | Closed form or invariant |
+|---|---|---|
+| `scx-algo/tests/geom_fit_truth.rs` | `no_direction_leaves_a_smaller_squared_residual_than_the_fitted_line` | the 10 x 6 rectangle: residual about the long axis is 4 x 3^2 = 36, about the short axis 4 x 5^2 = 100, no direction of 360 is better; a 40-point cloud against 4000 directions on the sphere |
+| | `a_collinear_set_is_a_line_with_no_gap_wherever_it_sits` | three axes, centred and shifted with uneven spacing: Linear in the line and plane fits, gap under 1e-12, centroid the mean (shift + axis/3) |
+| | `an_oblique_collinear_set_is_a_line_in_the_line_fit_and_the_plane_fit` | direction (2,1,-3), centroid at the mean parameter 0.5 |
+| | `a_noisy_line_is_a_line_exactly_when_the_tolerance_reaches_its_worst_offset` | offsets +e,-e,-e,+e at t = -10,-5,5,10 sum to zero and t x offset sums to zero, so the fitted line is the line and every gap is e; tolerance e(1 +- 1e-6) decides Linear or Scattered |
+| | `a_planar_rectangle_in_a_tilted_plane_gives_back_its_plane` | corners on x + 2y - z = 4: line along the long side with gap 1.5, plane normal the plane's, gap under 1e-12 |
+
+**Bugs.** None found. Every test passed on its first run.
+
+**Looser than the rest.** The cloud test checks the least-squares property against sampled directions, not against the
+exact eigenvector, so a direction a hair off the optimum would pass at 1e-12 relative.
+
+**Decisions (JUDGED, for review).**
+- *A pin test of a function scx does not have is N, with the truth it should test written in the row, not G.*
+  - For: a G row asks for a test of existing code; 29 of the 36 rows have none, and a row naming the closed form is a
+    ready brief. It is the call §40 made for `polar_box`.
+  - Against: 29 N rows hide that the contact-tolerance helpers are a real area to build (the boolean and curve
+    intersectors need them); a reviewer should read the N list as a build list, not as settled.
+- *`cyclic_links_are_errors` is D, not N.* For: the property it guards (no corrupt link walk) is excluded by construction,
+  as §41 ruled for its sibling. Against: a `BoxTree` has no links at all, so the spatial half is N-like.
+- *`spatial_insert_and_query` is C-truth though the pin tested a dynamic tree.* For: it checks the answer set of a box
+  query, which scx checks against brute force with more cases. Against: `intersects_box` has no scx counterpart (a
+  non-empty `overlapping`), so that half is not tested by name.
+
+**Spot-check (15 re-read after writing).** `a_line_touches_an_ellipse_only...` (function unbuilt: grep of every crate,
+not the TV12 guess), `circles_overlapping...`, `derivs_address_overflow`, `derivs_volume_mixed_orders_and_strides`,
+`misc` (each of its eight helpers searched), `sphere_and_planes` (the three scx tests cited re-read), `start_plane`,
+`wr11_perspective_origin_circle_to_eye_sign`, `issue_933_geometric_g2_continuity` (the bodyq continuity tests read:
+different design), `scaled_length_is_exact...` (scx `length` read), `line_helpers` (six scx tests read), `wr10_*` x3
+(both bodies; the old citations held less than the TV rows said), `grid_neighbors` (split_tree.rs header),
+`cyclic_links_are_errors`, `spatial_insert_and_query` (`queries_match_brute_force` read).
+
+**Sources.** Closed forms from the geometry itself: the principal-axis (least-squares) property of the covariance
+matrix, symmetric offsets cancelling in the regression, plane `x + 2y - z = 4`. The pin read for placements and lessons
+only, never for its numbers.
+
+**Open.**
+- The 38 other `src/geom` G rows: `assert_array` 8, `grid` 8, `paper_gaps` 6, `plane_height` 4, `tol` 4, `tools` 8.
+- The N list above is a build list: contact-tolerance line/circle/ellipse/sphere helpers, directional derivatives,
+  circle silhouette points, start-plane transform, Frenet and curve-join continuity, surface neighbour searches. Each
+  row names its truth test.
+- The `src/geom` C-truth rows outside this slice that §40 and §41 did not re-read: `from_to_maps_frames`,
+  `voxel_address_and_box` (`grid`), and `a_translation_inverse_moves_back`.
