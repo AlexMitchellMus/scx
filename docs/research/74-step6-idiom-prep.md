@@ -11942,3 +11942,193 @@ Step 2 ran because step 1 passed. **A clean first sub-step, not the whole import
 Sources: brep-bench's SPEC.md and case files (MIT OR Apache-2.0), the pin's `bench` slice cases for the pin-side reuse, 74 §69 (CO1) for the manifest-and-cache pattern. No other kernel's code was read.
 
 Open: the teapot (held out, licence); Benchy (CC0, listed in the manifest, not fetched or built: it needs a STEP reader scored against the reference's mass, which is CO1's runner, not recipes); the per-group recipes above; the 24 unsettled cases need two agreeing kernels before they have a truth. No existing code path changed, so no before/after work counts.
+
+## 80. MR1 as built (11-30)
+
+MR1 (§8 row; 04 "Brett 11-30"): result relations as a shared harness in `scx-testkit`,
+applied to blend, offset, the sweep and constructors, stitch and STEP, and to every truthed
+brep-bench case and every built fillets-corpus call as transformed variants. Relations stand
+in for truth where no closed form reaches: a moved, mirrored or scaled copy must give the
+moved result; a second ask in another order, a save and load, a write and read, a split and
+stitch, a jitter of 1e-9 must each give the same body.
+
+### 80.1 Audit: what each op crate checked before, and the gaps
+
+| crate | relations already checked (tests) | gap the harness fills | pays? |
+|---|---|---|---|
+| blend | ask order for one tangent chain (`identify`); a moved G2 round read back from its definition; record round trips of blend faces (scx-record) | the round of a moved, mirrored or scaled body against the moved round, on every kind (edge, concave, mitre, ball corner, rim, chain, suitcase); order of the asks over the whole body; save/load of a rounded body; cut-then-join on a blended body; radius jitter | yes, first |
+| offset | first-order growth on blocks (`offset_faces`); some moved supports | equivariance under every map for round, extend, shell, thicken; first order over 5 bodies, two joins, four distances both signs; composition (round 1 then 2 = round 3); ask order; save/load | yes, first |
+| make (sweep, extrude, revolve) | single-case moved checks (`a_loft_moved_keeps_its_volume`, a rotated block's closed form, a negative turn as the mirror turn) | `sweep_solid` by a translation (along and across) and a turn on six stock solids under every map; extrude, revolve and a partial revolve at a moved frame | yes |
+| stitch | order and perturbation independence (`perturbed`, `orient`) at the origin | split-then-stitch on moved, mirrored, scaled and far copies (a mirror reverses every surface normal and radial order) | yes, cheap |
+| step | round trips of bodies at the origin to a fixed 1e-7 (`write.rs`), placement of assembly items | write-and-read of moved, mirrored, scaled and far solids and two Boolean results, judged by the bodies' recorded accuracy | yes, cheap |
+| mass | far, mirrored and scaled truths (`affine_tp`, `enclosure`, `truth`) | none of its own: every relation measures with mass, so a mass defect shows as a relation failure (§80.5 MR1g did) | no own file |
+| check | mirrored and moved validity (`contract`, `radial_order`, `tp_kernel_placement`) | none of its own: every relation checks validity (`Scope::Import`, `contract` on solids) on both sides | no own file |
+
+BO10's algebra suite (`scx-boolean/tests/algebra.rs`) keeps the Boolean identities; MR1 reuses
+its idea (two routes to one body, judged by measure, counts and validity) and does not repeat
+its cases. Cut-then-join is applied once on a blended body (blend's file) as the cross-crate
+case.
+
+### 80.2 Built
+
+- `scx_testkit::relations` (feature `relations`, which brings `scx-mass` and `scx-check` as
+  optional dependencies of the testkit; the op crates take it as a dev-dependency):
+  - `measure` (volume, area, centroid with their stated errors, counts, the faces' worst
+    recorded accuracy, the body's reach) and `valid`;
+  - `bands`/`agree`: the honest bands of §80.3;
+  - maps: `turned` (rotation then translation), `mirrored` (an oblique plane), `scaled` x3 and
+    x0.3, `far` (+1e6 mm after the turn); `maps()` is the fast set, `wide_maps()` adds `far`;
+  - relations: `equivariant`/`placed` (with `NO_IMAGE` for a construction that cannot carry a
+    map, such as a right-handed frame under a mirror: not judged), `all_same` (order),
+    `idempotent`, `cut_then_join`, `offset_first_order`, `round_trip`, `explode` +
+    `split_then_stitch`, `jitter`;
+  - `shapes`: block, cylinder, frustum, sphere, torus and a slot with a hole at an oblique
+    frame;
+  - `Known` (glob case, cause, row) and `Sweep` (held, not judged, broken, known, stale):
+    known cases still run, and a known case that holds is stale and fails, so the list stays
+    current.
+- Tests (`tests/relations.rs`) in scx-blend, scx-offset, scx-make, scx-stitch, scx-step; the
+  wide sweeps are `wide_*`, `#[ignore]` (CI's `--run-ignored only` tier).
+- `bbench --variants`: every truthed case with a recipe, each operand built, moved by each of
+  `wide_maps()`, then combined, graded against V s^3 and A s^2 at the bench's 1e-6; a variant
+  that misses where the untransformed case builds is printed as a `variant finding`.
+- `t_fillets::wide_fillets_corpus_transformed` (difftest, ignored): every call scx builds,
+  again on its body under each of `wide_maps()`, lengths in its parameters scaled with the
+  map and picks read on the untransformed body (a transform keeps every id), judged by
+  `equivariant`.
+
+### 80.3 Decisions (proposed rulings)
+
+1. **Bands from the bodies' recorded accuracy.** δ = acc(a) + acc(b) + the map's rounding
+   (4ε (s (|c| + reach) + |t|)); volume within A δ plus both stated errors, area within
+   2 A δ / ρ (ρ = 3V/A for a solid, √(A/π) for a sheet), centroid within 2 R A δ / V; counts
+   exact. For: no number is chosen to pass; a tighter body gets a tighter test. Against: a
+   body's recorded accuracy can be loose (a coarse face makes every band wide), and a
+   volume/area band misses errors that cancel. Adversarial check: `the_relation_sees_a_radius_left_unscaled`
+   catches a radius left unscaled and a 0.5% (10 µm) radius change on a 10 mm block; a 0.01%
+   change stays inside A δ (about 1.2e-5 relative). That is the harness's floor; a pointwise
+   (sampled distance) relation is Open.
+2. **A testkit feature, closures per op.** The harness knows no op crate: each test passes
+   `|body, map| -> Result<Brep, String>`. For: one place for bands and maps, no dependency
+   from testkit up to op crates (layers hold). Against: the op's own parameters must be
+   carried by hand (a turn's angle negates under a mirror, lengths scale). Adversarial check:
+   the blend sensitivity test proves a missing carry is caught, not hidden.
+3. **KNOWN entries run and go stale.** For: a fixed bug is noticed the day it lands. Against:
+   a flaky case would flap; none is flaky (all deterministic). Globs are kept narrow (the make
+   file's first glob matched holding cases and was split per shape).
+4. **A refusal on a transformed copy is broken, a refusal at the base is not judged.** As the
+   brief says; a base refusal is the op's coverage, not a relation.
+5. **Mass and check get no file of their own.** Every relation measures and checks both sides,
+   and their own transform truths exist (`affine_tp`, mirrored and far tests). For: no
+   duplicate. Against: a mass bug and an op bug look alike in a failure; the KNOWN cause
+   names which (MR1g is mass).
+6. **Fillets variants live in the difftest crate** (deviation from "the rest" in the op
+   crates): the corpus reader and the call mapping are there; scx alone is run, the pin is not
+   asked.
+7. **Variants below resolution are not bugs.** brep-bench's `tangent/small-*` cases move a
+   1.5 µm part by 15 nm; scaled x0.3 that is 4.5 nm, under the default resolution (10 nm), so
+   the kernel rightly treats the parts as touching and the exact truth no longer applies.
+   These 9 are listed, not rowed.
+
+### 80.4 Counts and run times (local, load 10 to 15)
+
+| test | held | known | not judged | time |
+|---|---|---|---|---|
+| blend fast (6 tests) | 28 equivariance + order, record, cut-join, jitter, sensitivity | 0 | 0 | < 2 s |
+| blend `wide_rounds_on_moved_bodies` | 145 | 0 | 0 | 5 to 12 s |
+| offset equivariance | 35 | 1 | 0 | 7.6 s |
+| offset first order | 40 | 0 | 0 | 1.9 s |
+| offset composition, order, record | 2 + order + record | 1 | 0 | 1.1 s, 0.5 s, 1.3 s |
+| offset `wide_offsets_of_moved_bodies` | 215 | 10 | 0 | 13 to 40 s |
+| make sweep equivariance | 35 | 5 | 32 (unsupported at the base: oblique arcs, two quadrics, tori, turns of curved faces) | 5.2 s |
+| make construction equivariance | 9 | 0 | 3 (mirror: no right-handed frame) | 2.0 s |
+| make `wide_sweeps_and_constructions_far_out` | 12 | 1 | 8 | 2.1 s |
+| stitch split then stitch | 30 | 0 | 0 | 1.7 s |
+| stitch `wide_*` far | 6 | 0 | 0 | 0.3 s |
+| step round trip | 40 | 0 | 0 | 2.2 s |
+| step `wide_*` far | 7 | 1 | 0 | 0.4 s |
+| bbench `--variants` (release, no pin) | 71 truthed recipes (56 built untransformed) x 5 maps: built 258, refused 82, wrong 15; 22 findings where the base builds | — | — | 39 s |
+| fillets `wide_fillets_corpus_transformed` (release) | 95 built calls x 5 maps: 395 held | 80 (16 calls) | 0 | 211 s (release, all cores) |
+
+Tier 1 adds about 25 s of test time across five crates (most of it offset and make
+equivariance), run in parallel by nextest; the wide sweeps add about 60 s, the fillets variants 211 s (difftest, release).
+
+### 80.5 Bugs the relations found (each a KNOWN entry or a bench finding, with a proposed row)
+
+- **MR1a** (offset, convention): `Thicken::Out` on a mirrored sheet is `In` of the mirrored
+  result. A mirror reverses the surface's natural normal and a sheet records no side, so
+  "out" follows the surface, not the body. Proposed: a sheet records its side (or thicken
+  names it by a point), so thicken is equivariant. KNOWN `plate thicken*mirrored`.
+- **MR1b** (offset): the L block rounded by 1, then by 2, refuses where rounding by 3 builds.
+  The rounded L has a concave crease where its two rim tubes cross (edge 65, a Steinmetz
+  ellipse, the tubes tangent at its ends); `Join::Round` reads its convexity as undecided
+  (`Unsupported(Join { why: Convexity })`), and a second Extend gives `Unsupported(Blend { why:
+  Chain })`. Proposed: decide convexity along an edge whose faces are tangent at its ends from
+  its interior. KNOWN `ell 1 + 2`.
+- **MR1c** (offset and STEP import): a sphere 1e6 mm out: its offset refuses with a pcurve
+  defect `CrossesPole { at ≈ 3π/2 or 5π/2 }`, and its STEP round trip leaves the face unbuilt
+  (`Pcurve { cause: CrossesPole, at: 2π }`). The same sphere at the origin builds both. The
+  pole test compares a parameter far from the seam's wrap with an absolute tolerance.
+  Proposed: one row on pole and seam tests far out. KNOWN `sphere d* far` (offset),
+  `sphere far` (step).
+- **MR1d** (sweep): `sweep_solid` along the axis of the block, cylinder and slot keeps each long
+  side edge split where the body met its leading face's prism (block: 16 edges, 12 vertices for
+  a prism's 12 and 8; faces, volume, area right); the x3 copy merges them, so the counts depend
+  on scale. Proposed: merge collinear edges at a vertex of degree 2 after the union. KNOWN
+  `block|cylinder|slot along scaled x3`.
+- **MR1e** (sweep / Boolean): `sweep_solid`'s union refuses with the defect `LooseSpan` on the
+  turned and the x0.3 frustum swept along its axis and the far slot, where the base builds.
+  Proposed: one row on `LooseSpan` in `boolean_all` of coaxial prisms. KNOWN.
+- **MR1f** (Boolean, brep-bench variants): near-tangent cases that build at their stated
+  placement refuse moved: `crossed-cylinders-a-hair-deep-united` turned and mirrored
+  (`classify_point`) and far (`ssi_pair`); `grazing-cylinders` far (`ssi_pair`);
+  `cube-turned-a-hair` far (`loose_span`); `small-cylinder-raised-a-hundredth` (3 ops) far
+  (`build`). Proposed: one row; the tangency decisions must not depend on the frame (CO6's
+  family).
+- **MR1g** (mass): `balls-united-a-million-from-the-origin` turned and far: the volume refuses
+  with `Defect(StepControl)`; tiny parts far out are wrong by 1.4e-6 to 3.3e-6 relative
+  (`pole-cap-a-ten-thousandth-high`, `small-cube-raised-a-hundredth-cut`,
+  `small-cylinder-slid-a-fiftieth-cut`, over the bench's 1e-6). Proposed: integrate about the
+  body's own centre (translate first), which also removes the far precision loss.
+- Not rowed: the 9 `tangent/small-*` x0.3 variants below resolution (§80.3 decision 7).
+- **Fillets variants**: every one of the 395 variants that could be judged held (no blend
+  result changed with the placement). The 16 calls that fail do so on the untransformed side,
+  which the harness checks more strictly than the progress gate:
+  - **MR1h** (blend or check): 4 results (`1986-chamfer-arc-edge-of-joined-sectors`,
+    `219-pattern-of-filleted-pockets`, `2852-fillet-outer-round-concentric-with-inner`,
+    `every-l-bracket-both-bends-r3-r8-concentric`, call 3) fail `contract` with radial contacts
+    (`FaceUnbounded`) and pass it with refused contacts, as the gate runs it. Proposed: decide
+    which reading is right; the gate should run the stricter one if it is.
+  - **MR1i** (check): 10 results with smooth (G2), variable or oblique-cone sections leave faces
+    undecided in `check` (no finding, 10 to 12 undecided), so no side is proved valid.
+    Proposed: the check decides faces of those section kinds.
+  - **MR1j** (blend): `5300-fillet-tube-rim-as-wide-as-its-wall` keeps two vertices 1e-15 apart
+    (`VerticesWithinCoincidence`): a duplicate vertex in a built body.
+  - **MR1k** (brep transform): `2752-fillet-rim-of-flat-cut-on-sphere`'s result has a horn
+    torus face (major radius equal to minor); `Draft::transform` refuses it as
+    `SelfIntersecting` under every map, though the body holds it. Proposed: the transform
+    takes a surface the body already holds (a horn torus is a valid surface).
+
+### 80.6 Checks
+
+- `cargo fmt`; `cargo clippy -p scx-testkit -p scx-blend -p scx-offset -p scx-make -p
+  scx-stitch -p scx-step -p scx-bench -p scx-difftest --all-targets --features scx-testkit/relations -- -D
+  warnings`: clean (after the merge of main: CLIPPYMERGE).
+- nextest, the five `relations` test binaries with `--run-ignored all`: 20 passed.
+- `xtask lint`: passed; `xtask layers`: 42 crates in order (testkit now depends on mass and
+  check, under the `relations` feature).
+- No difftest group re-run (no compared code changed); no wasm check (scx-num, scx-algo,
+  scx-nurbs untouched).
+
+### 80.7 Sources and Open
+
+Sources: 02-testing §5 and 69 §6 (P4, P5) for the relation list; 09-tolerances §3.1 for the
+coincidence rule behind the bands and decision 7; BO10's algebra suite for the two-routes
+pattern; brep-bench's SPEC for its grade. The pin's tests were not used: the relations are
+derived from geometry, and no other kernel's code was read.
+
+Open: the 16 fillets calls of MR1h to MR1k are judged only once their untransformed result is proved valid; a pointwise relation (sampled distance between the two results) to go below A δ;
+cut-then-join and idempotence on offset and sweep results; the scaled variants of fillets
+calls whose parameters carry points (chamfer direction, variable-law start: read on the base
+body, so they carry by id, not by value); bbench variants for the pin side; the 32 make cases
+not judged until the sweep takes oblique arcs, quadric pairs and turns of curved faces.

@@ -27,8 +27,9 @@ solidcore = { path = "../../../sc-wt/scx-pin/solidcore/crates/solidcore" }
 solidcore-record = { path = "../../../sc-wt/scx-pin/solidcore/crates/solidcore-record" }
 scx-p21 = { path = "../scx-p21" }
 # The truth references (layers.txt [testkit]), for the exact checks of the pin defects and
-# the seeded curves of `t_nurbs`.
-scx-testkit = { path = "../scx-testkit", features = ["bodies"] }
+# the seeded curves of `t_nurbs`; `relations` for the fillets corpus's transformed variants
+# (research 74 MR1).
+scx-testkit = { path = "../scx-testkit", features = ["bodies", "relations"] }
 # The bodies the testkit generates (`t_bodies`).
 scx-brep = { path = "../scx-brep" }
 # The step-4 outcome difftest (`t_slice`): the constructors scx has, the planar regions its

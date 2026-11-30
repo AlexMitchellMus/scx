@@ -24,7 +24,8 @@ scx-surface = { path = "../scx-surface" }
 [dev-dependencies]
 scx-boolean = { path = "../scx-boolean" }
 scx-check = { path = "../scx-check" }
-scx-testkit = { path = "../scx-testkit", features = ["bodies"] }
+# The result relations (research 74 MR1).
+scx-testkit = { path = "../scx-testkit", features = ["relations"] }
 
 [lints]
 workspace = true

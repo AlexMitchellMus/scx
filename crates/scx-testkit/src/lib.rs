@@ -45,6 +45,10 @@
 //!   each part's closed-form truth file (research 74 §14).
 //! - `bodies` (feature `bodies`): seeded valid and broken B-rep bodies, the one module that
 //!   builds library types (`scx-brep`'s `Draft`), with an independent structure oracle.
+//! - `relations` (feature `relations`): result relations (equivariance under moves, mirrors
+//!   and scalings, order, idempotence, cut then join, offset to first order, round trips,
+//!   split then stitch, jitter), judged by measure and checker within the bodies' recorded
+//!   accuracy (research 74 MR1).
 
 pub mod analytic;
 #[cfg(feature = "bodies")]
@@ -66,6 +70,8 @@ pub mod project;
 pub mod quadric;
 pub mod rat;
 pub mod recipe;
+#[cfg(feature = "relations")]
+pub mod relations;
 pub mod sample;
 pub mod solid;
 pub mod ssi;

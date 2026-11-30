@@ -36,7 +36,8 @@ scx-local = { path = "../scx-local" }
 scx-planar = { path = "../scx-planar" }
 # Determinism: a repeat run gives the same record bytes (BL10's truth).
 scx-record = { path = "../scx-record" }
-scx-testkit = { path = "../scx-testkit", features = ["bodies"] }
+# The result relations (research 74 MR1).
+scx-testkit = { path = "../scx-testkit", features = ["relations"] }
 
 [lints]
 workspace = true

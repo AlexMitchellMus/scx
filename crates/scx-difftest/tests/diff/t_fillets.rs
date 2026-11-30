@@ -21,6 +21,12 @@
 //! no longer met), when a built body breaks the contract, or when a built body misses its
 //! truth. `SCX_BLESS_FILLETS=1` rewrites the file. The whole table, scx and pin side by side,
 //! goes to `fillets_outcomes.txt` in the test's temporary directory.
+//!
+//! **Transformed variants** (research 74 MR1, ignored: the slow tier). Every call scx builds,
+//! again on its body moved, mirrored, scaled and taken far out, its lengths scaled with the
+//! map and its picks read on the untransformed body (a transform keeps every id): the result
+//! must be the moved result within the bodies' recorded accuracy
+//! ([`scx_testkit::relations::equivariant`]). scx alone: the pin is not asked.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -43,6 +49,7 @@ use scx_num::error::ErrorKind;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::{Fullness, Measure, Section, SmoothOrder};
+use scx_testkit::relations;
 
 use solidcore_ops as ops;
 
@@ -920,6 +927,196 @@ fn verdict_name(v: Verdict) -> &'static str {
         Verdict::Missed => "MISSED",
         Verdict::None => "-",
     }
+}
+
+/// The call with every length in its parameters times `s` (directions, angles, knots and
+/// picks unchanged).
+fn scaled(c: &Call, s: f64) -> Call {
+    let mut params = c.params.clone();
+    let times = |v: &mut Json| {
+        if let Some(x) = v.as_f64() {
+            *v = Json::from(x * s);
+        } else if let Some(a) = v.as_array_mut() {
+            for x in a {
+                if let Some(y) = x.as_f64() {
+                    *x = Json::from(y * s);
+                }
+            }
+        }
+    };
+    for key in ["sizes", "setbacks", "distance", "radii"] {
+        if let Some(v) = params.get_mut(key) {
+            times(v);
+        }
+    }
+    if let Some(v) = params.get_mut("second").and_then(|x| x.get_mut("distance")) {
+        times(v);
+    }
+    Call {
+        case: c.case.clone(),
+        index: c.index,
+        op: c.op.clone(),
+        params,
+        record: c.record.clone(),
+        trusted: c.trusted,
+        truth: None,
+        refusal_expected: c.refusal_expected,
+    }
+}
+
+/// Transformed variants that fail today, each with its cause and proposed row (research 74
+/// MR1).
+const VARIANTS_KNOWN: &[relations::Known] = &[
+    relations::Known {
+        case: "1986-chamfer-arc-edge-of-joined-sectors#3 *",
+        cause: "the untransformed result fails `contract` with radial contacts (`FaceUnbounded`), which the progress gate's refused-contacts contract passes",
+        row: "MR1h",
+    },
+    relations::Known {
+        case: "219-pattern-of-filleted-pockets#3 *",
+        cause: "the untransformed result fails `contract` with radial contacts (`FaceUnbounded`), which the progress gate's refused-contacts contract passes",
+        row: "MR1h",
+    },
+    relations::Known {
+        case: "2852-fillet-outer-round-concentric-with-inner#3 *",
+        cause: "the untransformed result fails `contract` with radial contacts (`FaceUnbounded`), which the progress gate's refused-contacts contract passes",
+        row: "MR1h",
+    },
+    relations::Known {
+        case: "every-l-bracket-both-bends-r3-r8-concentric#3 *",
+        cause: "the untransformed result fails `contract` with radial contacts (`FaceUnbounded`), which the progress gate's refused-contacts contract passes",
+        row: "MR1h",
+    },
+    relations::Known {
+        case: "2893-chamfer-two-distances-past-the-top-refused#3 *",
+        cause: "the untransformed result's check leaves faces undecided (smooth, variable or oblique-cone sections), so neither side is proved valid",
+        row: "MR1i",
+    },
+    relations::Known {
+        case: "862-fillet-curvature-continuous-box-edge#3 *",
+        cause: "the untransformed result's check leaves faces undecided (smooth, variable or oblique-cone sections), so neither side is proved valid",
+        row: "MR1i",
+    },
+    relations::Known {
+        case: "cov-fillet-exact-oblique-plane-cone-rim-r1-5#3 *",
+        cause: "the untransformed result's check leaves faces undecided (smooth, variable or oblique-cone sections), so neither side is proved valid",
+        row: "MR1i",
+    },
+    relations::Known {
+        case: "cov-fillet-section-curvature-boss-root-r2#3 *",
+        cause: "the untransformed result's check leaves faces undecided (smooth, variable or oblique-cone sections), so neither side is proved valid",
+        row: "MR1i",
+    },
+    relations::Known {
+        case: "cov-fillet-section-curvature-box-edge-r3#3 *",
+        cause: "the untransformed result's check leaves faces undecided (smooth, variable or oblique-cone sections), so neither side is proved valid",
+        row: "MR1i",
+    },
+    relations::Known {
+        case: "cov-fillet-section-curvature-pipe-on-plate-r2#3 *",
+        cause: "the untransformed result's check leaves faces undecided (smooth, variable or oblique-cone sections), so neither side is proved valid",
+        row: "MR1i",
+    },
+    relations::Known {
+        case: "cov-fillet-variable-box-edge-1-to-5-on-its-cone#3 *",
+        cause: "the untransformed result's check leaves faces undecided (smooth, variable or oblique-cone sections), so neither side is proved valid",
+        row: "MR1i",
+    },
+    relations::Known {
+        case: "cov-junction-tee-oblique-round#3 *",
+        cause: "the untransformed result's check leaves faces undecided (smooth, variable or oblique-cone sections), so neither side is proved valid",
+        row: "MR1i",
+    },
+    relations::Known {
+        case: "every-hole-top-rim-r1-curvature#3 *",
+        cause: "the untransformed result's check leaves faces undecided (smooth, variable or oblique-cone sections), so neither side is proved valid",
+        row: "MR1i",
+    },
+    relations::Known {
+        case: "every-l-bracket-inside-bend-r3-curvature#3 *",
+        cause: "the untransformed result's check leaves faces undecided (smooth, variable or oblique-cone sections), so neither side is proved valid",
+        row: "MR1i",
+    },
+    relations::Known {
+        case: "5300-fillet-tube-rim-as-wide-as-its-wall#3 *",
+        cause: "the untransformed result keeps two vertices 1e-15 apart (`VerticesWithinCoincidence`)",
+        row: "MR1j",
+    },
+    relations::Known {
+        case: "2752-fillet-rim-of-flat-cut-on-sphere#3 *",
+        cause: "the transform refuses the body's horn torus (major radius equal to minor) as `SelfIntersecting`, a face the record holds",
+        row: "MR1k",
+    },
+];
+
+/// One call on the transformed copies of its body.
+fn variants(c: &Call, maps: &[relations::Map]) -> Vec<(String, relations::Outcome)> {
+    let key = format!("{}#{}", c.case, c.index);
+    let Ok(o) = open(&c.record) else {
+        return Vec::new();
+    };
+    let blend = |body: &Brep, m: &relations::Map| -> Result<Brep, String> {
+        let (asks, opts) = asks(&scaled(c, m.scale), &o).map_err(|l| l.why())?;
+        let doc = Document::default();
+        let settings = Settings::new().with_budget(BUDGET);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        scx_blend::blend_with(body, &asks, &opts, &mut cx)
+            .map(|b| b.done.body)
+            .map_err(|e| landed(&e).why())
+    };
+    maps.iter()
+        .map(|m| {
+            let out = catch_unwind(AssertUnwindSafe(|| {
+                relations::equivariant(&o.body, m, blend)
+            }))
+            .unwrap_or_else(|_| relations::Outcome::Broken("panicked".into()));
+            (format!("{key} {}", m.name), out)
+        })
+        .collect()
+}
+
+#[test]
+#[ignore = "wide sweep (research 74 MR1): CI's slow tier"]
+fn wide_fillets_corpus_transformed() {
+    let base = calls();
+    let maps = relations::wide_maps();
+    let next = AtomicUsize::new(0);
+    let built = AtomicUsize::new(0);
+    let found: Mutex<Vec<(String, relations::Outcome)>> = Mutex::new(Vec::new());
+    let workers = std::thread::available_parallelism().map_or(4, |n| n.get());
+    std::thread::scope(|s| {
+        for _ in 0..workers {
+            std::thread::Builder::new()
+                .stack_size(256 << 20)
+                .spawn_scoped(s, || {
+                    while let Some(c) = base.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        let key = format!("{}#{}", c.case, c.index);
+                        if HANGS.iter().any(|(k, _)| *k == key)
+                            || guarded(|| scx_run(c)).category() != "built"
+                        {
+                            continue;
+                        }
+                        built.fetch_add(1, Ordering::Relaxed);
+                        let v = variants(c, &maps);
+                        found.lock().unwrap().extend(v);
+                    }
+                })
+                .unwrap();
+        }
+    });
+    let mut found = found.into_inner().unwrap();
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut sweep = relations::Sweep::default();
+    for (label, out) in found {
+        sweep.case(VARIANTS_KNOWN, &label, || out);
+    }
+    let report = sweep.report(&format!(
+        "fillets corpus, {} built calls transformed",
+        built.into_inner()
+    ));
+    eprintln!("{report}");
+    assert!(sweep.clean(), "{report}");
 }
 
 #[test]

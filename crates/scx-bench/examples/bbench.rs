@@ -15,6 +15,11 @@
 //! the repository. A group is a category (`boolean`) or one case id. A case with no recipe is
 //! counted as such, never as a failure. Recipes are plain [`scx_testkit::recipe`] parts and
 //! Boolean steps, read by hand from each case's description.
+//!
+//! `--variants` (research 74 MR1) also builds every case with recipe and truth under each of
+//! [`scx_testkit::relations::wide_maps`]: every operand built, then moved, mirrored or scaled
+//! by the map, then combined, and graded against the truths times `s³` and `s²`. A variant
+//! that refuses or is wrong where the case builds untransformed is listed as a finding.
 
 // A command-line tool over fixed inputs: printing is its output, and the counts are statistics.
 #![allow(
@@ -51,6 +56,7 @@ use scx_num::vector3d::{Point3 as XP3, Vec3 as XV3};
 use scx_testkit::analytic::Frame as TFrame;
 use scx_testkit::profile::Seg;
 use scx_testkit::recipe::{Op, Part, Shape, Step};
+use scx_testkit::relations::{self, Map};
 use sha2::{Digest, Sha256};
 use solidcore::Kernel;
 use solidcore::mass::integrator::properties as pin_mass;
@@ -664,11 +670,23 @@ fn scx_op(o: Op) -> BooleanOp {
 }
 
 fn scx_build(r: &Recipe) -> Result<Brep, String> {
+    scx_build_under(r, None)
+}
+
+/// The recipe with every operand carried by `map` before the Booleans.
+fn scx_build_under(r: &Recipe, map: Option<&Map>) -> Result<Brep, String> {
     let doc = Document::default();
     let mut scratch = Scratch::new();
-    let mut body = scx_part(&r.base, doc)?;
+    let part = |p: &Part| {
+        let b = scx_part(p, doc)?;
+        match map {
+            Some(m) => relations::moved(&b, m),
+            None => Ok(b),
+        }
+    };
+    let mut body = part(&r.base)?;
     for s in &r.steps {
-        let tool = scx_part(&s.tool, doc)?;
+        let tool = part(&s.tool)?;
         let settings = Settings::new();
         let stop = Stop::new();
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
@@ -769,6 +787,7 @@ struct Args {
     cache: Option<PathBuf>,
     out: Option<PathBuf>,
     no_pin: bool,
+    variants: bool,
     groups: Vec<String>,
 }
 
@@ -777,6 +796,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
         cache: None,
         out: None,
         no_pin: false,
+        variants: false,
         groups: Vec::new(),
     };
     let mut it = args.into_iter();
@@ -785,6 +805,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
             "--cache" => a.cache = Some(it.next().ok_or("--cache needs a value")?.into()),
             "--out" => a.out = Some(it.next().ok_or("--out needs a value")?.into()),
             "--no-pin" => a.no_pin = true,
+            "--variants" => a.variants = true,
             s if s.starts_with("--") => return Err(format!("unknown option {s}")),
             _ => a.groups.push(arg),
         }
@@ -803,6 +824,13 @@ fn run() -> Result<(), String> {
     let rows = parse_manifest(MANIFEST)?;
     let mut tsv = String::from("id\tgroup\tscx\tscx_detail\tpin\tpin_detail\n");
     let mut groups: BTreeMap<String, Tally> = BTreeMap::new();
+    let maps = if args.variants {
+        relations::wide_maps()
+    } else {
+        Vec::new()
+    };
+    let mut by_map: BTreeMap<&'static str, BTreeMap<&'static str, usize>> = BTreeMap::new();
+    let mut findings = Vec::new();
     for row in &rows {
         if std::path::Path::new(&row.id)
             .extension()
@@ -861,6 +889,28 @@ fn run() -> Result<(), String> {
             pin_tag,
             pin_detail
         );
+        for m in &maps {
+            let s = m.scale;
+            let got = scx_build_under(&r, Some(m)).and_then(|b| scx_measure(&b));
+            let v = grade(got, vol * s * s * s, area * s * s);
+            *by_map
+                .entry(m.name)
+                .or_default()
+                .entry(v.tag())
+                .or_default() += 1;
+            let _ = writeln!(
+                tsv,
+                "{} {}\t{}\t{}\t{}\t-\t",
+                row.id,
+                m.name,
+                group(&row.id),
+                v.tag(),
+                v.detail()
+            );
+            if scx == Outcome::Built && v != Outcome::Built {
+                findings.push(format!("{} {}: {} {}", row.id, m.name, v.tag(), v.detail()));
+            }
+        }
         if scx != Outcome::Built {
             t.listed
                 .push(format!("{} {} {}", row.id, scx.tag(), scx.detail()));
@@ -899,6 +949,17 @@ fn run() -> Result<(), String> {
         for l in &t.listed {
             println!("not built [{g}] {l}");
         }
+    }
+    for (m, t) in &by_map {
+        println!(
+            "variant {m}: built {} refused {} wrong {}",
+            n(t, "built"),
+            n(t, "refused"),
+            n(t, "wrong")
+        );
+    }
+    for f in &findings {
+        println!("variant finding {f}");
     }
     Ok(())
 }
