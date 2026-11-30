@@ -121,7 +121,11 @@ fn a_square_closes_and_three_of_its_sides_do_not() {
     let square = Path::new(&sides, d.resolution()).unwrap();
     assert!(square.is_closed(d.resolution()));
     assert_eq!(square.corners().count(), 3);
-    assert!(square.corners().all(|k| (k.angle - FRAC_PI_2).abs() <= 1e-15));
+    assert!(
+        square
+            .corners()
+            .all(|k| (k.angle - FRAC_PI_2).abs() <= 1e-15)
+    );
     assert!((square.length() - 8.0).abs() <= 1e-15);
     let open = Path::new(&sides[..3], d.resolution()).unwrap();
     assert!(!open.is_closed(d.resolution()));
