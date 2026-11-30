@@ -75,7 +75,7 @@ use scx_brep::{
     Brep, Changes, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, FinishCause,
     LineageError, LoopRecord, Origin, TableFull, UseGeom, VertexId, VertexRecord,
 };
-use scx_curve::{Curve, Curve2, Inversion, Line};
+use scx_curve::{Curve, Curve2, Inversion, Line, Line2};
 use scx_num::budget::{Budget, Exhausted, Stopped};
 use scx_num::cert::{Basis, Cert, Claim, Method, Reads, Recorded};
 use scx_num::domain::UvDomain;
@@ -88,7 +88,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::blend::Blend;
 use scx_surface::certificate::SpanBound;
-use scx_surface::pcurve_of;
+use scx_surface::{PcurveError, pcurve_of};
 
 use crate::corner::{self, At, Cap, CornerFace};
 use crate::fill::{FillError, SetbackFill, setback_fill};
@@ -744,6 +744,7 @@ fn once(
         verts: Vec::new(),
         ribs: Vec::new(),
         splits: Vec::new(),
+        gone: Vec::new(),
     };
     ins.all(&all, &extra, &setbacks, tol, budget, &mut made, &mut filled)?;
     cx.stop.check()?;
@@ -891,6 +892,8 @@ struct Insert<'a> {
     ribs: Vec<(RibKey, EdgeId)>,
     /// Each support whose closed rail was split at a seam, with the rail's pieces.
     splits: Vec<(FaceId, Vec<EdgeId>)>,
+    /// Each support a pole's rail took the last edge of (row `BL31b`), removed.
+    gone: Vec<FaceId>,
 }
 
 /// One piece of a rail: its edge, end vertices and run of spine parameters.
@@ -1111,6 +1114,7 @@ impl Insert<'_> {
         new_edges.extend(cap_edges);
         new_edges.extend(contact_edges);
         new_edges.extend(fill_edges);
+        touched.retain(|f| !self.gone.contains(f));
         for face in touched {
             self.fit_face(face, &new_edges)?;
         }
@@ -1136,11 +1140,26 @@ impl Insert<'_> {
         tol: f64,
         budget: &mut Budget,
     ) -> Result<Rails, InsertError> {
+        // a pole's one vertex first, at both its edge's old ends, so the rails beside it
+        // end there
+        let mut poles = Vec::new();
+        for (i, (f, ends)) in got.iter().zip(olds).enumerate() {
+            for (j, r) in f.rails().iter().enumerate() {
+                if r.is_pole() {
+                    budget.charge(1)?;
+                    poles.push((i, j, self.pole(f, r, *ends)?));
+                }
+            }
+        }
         let mut rails = Vec::with_capacity(got.len());
-        for (f, ends) in got.iter().zip(olds) {
+        for (i, (f, ends)) in got.iter().zip(olds).enumerate() {
             budget.charge(1)?;
             let mut pair = [Vec::new(), Vec::new()];
-            for (slot, r) in pair.iter_mut().zip(f.rails()) {
+            for (j, (slot, r)) in pair.iter_mut().zip(f.rails()).enumerate() {
+                if let Some(&(_, _, piece)) = poles.iter().find(|p| (p.0, p.1) == (i, j)) {
+                    slot.push(piece);
+                    continue;
+                }
                 let over = r.over();
                 let bound =
                     use_bound(r.bound(), tol).map_err(|Uncertified| InsertError::Unbounded {
@@ -1200,6 +1219,61 @@ impl Insert<'_> {
             rails.push([a, b]);
         }
         Ok(rails)
+    }
+
+    /// A pole's rail (row `BL31b`): one vertex at its point, made at both old ends of the
+    /// edge, and the collapsed edge the round's face goes round it by. The support lets go
+    /// of the old edge with nothing in its place: the rails beside it on the support end at
+    /// the vertex. A support left with no edge (a face the round takes whole, a dome's top)
+    /// is removed.
+    fn pole(
+        &mut self,
+        f: &BlendFace,
+        r: &FaceRail,
+        ends: [VertexId; 2],
+    ) -> Result<Piece, InsertError> {
+        let over = r.over();
+        let p = r.curve().point(over.mid());
+        let v = self.vertex_at(ends[0], p, Some(r.face()))?;
+        if ends[1] != ends[0] {
+            let there = self
+                .verts
+                .iter()
+                .filter(|n| n.at == ends[1] && (n.point - p).length() <= self.reach)
+                .map(|n| n.id)
+                .next();
+            match there {
+                Some(id) if id != v => return Err(InsertError::Rib { vertex: ends[1] }),
+                Some(_) => {}
+                None => self.verts.push(NewVertex {
+                    at: ends[1],
+                    id: v,
+                    point: p,
+                    faces: vec![r.face()],
+                }),
+            }
+        }
+        let id = self
+            .draft
+            .add_edge(EdgeGeom::new(EdgeShape::Collapsed, [v, v]))?;
+        self.draft.derive(id, Origin::Edge(f.edge()))?;
+        let (old, against) = self.rolls.replaced(r.face(), f.edge());
+        self.replace_use(r.face(), old, &[], against)?;
+        let face = r.face();
+        let empty = self
+            .draft
+            .edit_face(face, |rec| {
+                rec.loops.retain(|l| !l.uses.is_empty());
+                rec.loops.is_empty()
+            })
+            .ok_or(InsertError::Loop { face })?;
+        if empty {
+            self.draft
+                .remove_face(face)
+                .ok_or(InsertError::Loop { face })?;
+            self.gone.push(face);
+        }
+        Ok((id, [v, v], over))
     }
 
     /// The spine parameters, in increasing order, where a closed edge's rail `r` crosses
@@ -2189,6 +2263,11 @@ impl Insert<'_> {
             Some(EdgeShape::Curve { interval, .. }) => Some(interval),
             _ => None,
         };
+        let edge_curve = |id: EdgeId| match self.draft.edge(id).map(|x| &x.geometry().shape) {
+            Some(EdgeShape::Curve { curve, interval }) => Some((curve, *interval)),
+            _ => None,
+        };
+        let res = self.res;
         // end `k`'s uses, from `from` to `to`: its one rib, or its mitred chain walked
         let end_uses =
             |k: usize, from: VertexId, to: VertexId| -> Result<Vec<EdgeUse>, InsertError> {
@@ -2244,6 +2323,9 @@ impl Insert<'_> {
                             return Err(bad);
                         };
                         let over = interval(id).ok_or(bad)?;
+                        if let Some(pc) = against_rib(f, rib, edge_curve(id), res) {
+                            return Ok(vec![EdgeUse::new(id, sense, pc?)]);
+                        }
                         Ok(vec![EdgeUse::new(id, sense, pc(rib.on_blend(), over))])
                     }
                     _ => Err(bad),
@@ -2269,9 +2351,20 @@ impl Insert<'_> {
                 pc(rail1.on_blend(), *over),
             ));
         }
+        let n_start = start_rib.len();
         uses.extend(start_rib);
         let surface = f.surface();
-        if !fit_loop(&mut uses, 0, &surface.domain()) {
+        let pole = f.rails().iter().position(FaceRail::is_pole);
+        let fitted = match pole {
+            // the pole's use joins the uses beside it along the pole line: the loop from
+            // the use after it is fitted round, then the pole's segment closes it
+            Some(k) => {
+                let at = if k == 0 { 0 } else { uses.len() - 1 - n_start };
+                pole_loop(&mut uses, at, &surface.domain())
+            }
+            None => fit_loop(&mut uses, 0, &surface.domain()),
+        };
+        if !fitted {
             return Err(InsertError::Loop { face: rail0.face() });
         }
         if signed_area(&uses) < 0.0 {
@@ -2280,7 +2373,9 @@ impl Insert<'_> {
                 u.sense = u.sense.reversed();
             }
         }
-        // the sides: support 0's, where the normals agree at the rail's middle
+        // the sides: support 0's (or 1's where rail 0 is a pole), where the normals agree at
+        // the rail's middle
+        let rail0 = if rail0.is_pole() { rail1 } else { rail0 };
         let t = rail0.over().mid();
         let support = self
             .draft
@@ -2390,6 +2485,51 @@ fn use_bound(bound: Option<f64>, tol: f64) -> Result<Option<Arc<Recorded>>, Unce
 /// A use whose bound is not certified, or not a length.
 struct Uncertified;
 
+/// A join's rib where the shared edge runs against this face's rib (row `BL31b`): the edge
+/// was made first by the link across the join, whose rails are in the other order (a pole's
+/// run beside a link whose supports swap sides), so the rib's pcurve would run the wrong way
+/// along it. The pcurve is then the edge's own on the round, over the edge's interval. `None`
+/// where the edge runs with the rib, as every join did before.
+fn against_rib(
+    f: &BlendFace,
+    rib: &Rib,
+    edge: Option<(&Curve, Extent1d)>,
+    res: Resolution,
+) -> Option<Result<UseGeom, InsertError>> {
+    let (curve, over) = edge?;
+    let start = curve.point(over.min());
+    let span = rib.over();
+    let [p0, p1] = [rib.curve().point(span.min()), rib.curve().point(span.max())];
+    if (start - p1).length() >= (start - p0).length() {
+        return None;
+    }
+    // the edge's pcurve is taken as the reversed edge's (which runs from this face's rib's
+    // start, as its own pcurve does: from a pole it is the meridian leaving it) run back
+    // the edge's pcurve is taken as the reversed edge's (which runs from this face's rib's
+    // start, as its own pcurve does: from a pole it is the meridian leaving it) run back. An
+    // edge made across the join may overrun the pole by its rounding: the meridian is then
+    // taken from the pole, where the overrun is within the resolution
+    let back = Extent1d::new(-over.max(), -over.min())?;
+    let reversed = curve.reversed();
+    let pc = match pcurve_of(&reversed, f.surface(), back, res) {
+        Err(PcurveError::CrossesPole { at })
+            if (reversed.point(at) - reversed.point(back.min())).length() <= res.approx().mm() =>
+        {
+            Extent1d::new(at, back.max())
+                .ok_or(PcurveError::EmptyInterval { at })
+                .and_then(|from| pcurve_of(&reversed, f.surface(), from, res))
+        }
+        got => got,
+    };
+    Some(
+        pc.map(|pc| UseGeom::Pcurve {
+            curve: pc.reversed(),
+            interval: over,
+        })
+        .map_err(|_| InsertError::Side { edge: f.edge() }),
+    )
+}
+
 /// The uv points a use starts and ends at.
 fn uv_ends(u: &EdgeUse) -> Option<[Point2; 2]> {
     let UseGeom::Pcurve { curve, interval } = &u.geom else {
@@ -2400,6 +2540,43 @@ fn uv_ends(u: &EdgeUse) -> Option<[Point2; 2]> {
         Sense::Forward => [a, b],
         Sense::Reversed => [b, a],
     })
+}
+
+/// Fits the loop round from the use after `at` (a pole's, row `BL31b`), then makes the
+/// pole's use the segment along the pole line from where the loop arrives to where it
+/// leaves, over `[0, 1]`; `false` where the two meet (no width) or a use cannot be moved.
+fn pole_loop(uses: &mut [EdgeUse], at: usize, domain: &UvDomain) -> bool {
+    let n = uses.len();
+    if at >= n {
+        return false;
+    }
+    uses.rotate_left(at + 1);
+    let mut ok = fit_loop_on(uses, domain, |_| true);
+    let arrive = n
+        .checked_sub(2)
+        .and_then(|k| uses.get(k))
+        .and_then(uv_ends)
+        .map(|[_, b]| b);
+    let leave = uses.first().and_then(uv_ends).map(|[a, _]| a);
+    match (arrive, leave, uses.last_mut()) {
+        (Some(a), Some(b), Some(u)) if (b - a).length() > 0.0 => {
+            let line = Line2::new(a, b - a).ok();
+            let unit = Extent1d::new(0.0, 1.0);
+            match (line, unit) {
+                (Some(line), Some(interval)) => {
+                    u.sense = Sense::Forward;
+                    u.geom = UseGeom::Pcurve {
+                        curve: Curve2::Line(line),
+                        interval,
+                    };
+                }
+                _ => ok = false,
+            }
+        }
+        _ => ok = false,
+    }
+    uses.rotate_right(at + 1);
+    ok
 }
 
 /// Fits every use after `anchor` (a loop's first) to the end of the one before it.

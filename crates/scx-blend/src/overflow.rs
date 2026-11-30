@@ -770,6 +770,7 @@ impl At<'_> {
                 over: o_on,
                 closed_form: true,
                 bound: Some(0.0),
+                pole: false,
             },
             FaceRail {
                 face: onto,
@@ -779,6 +780,7 @@ impl At<'_> {
                 over: o_x,
                 closed_form: true,
                 bound: Some(0.0),
+                pole: false,
             },
         ];
         let mut ends = Vec::with_capacity(2);

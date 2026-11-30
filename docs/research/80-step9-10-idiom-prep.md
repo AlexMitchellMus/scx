@@ -5579,3 +5579,137 @@ No test was removed or weakened.
 1. True feet per station for non-rigid supports (now `AngleNotHeld`): the station would solve the angle condition itself, with a new size variant in scx-surface.
 2. A distance measured along a curved section (`AlongCurved`): which reading (arc, chord, tangent plane) to settle.
 3. `corner.rs` still sizes chamfer corners by `at_wedge`. No bench case has a distance-angle chamfer meeting a corner beside a curved face.
+
+## BL31b as built (11-30): rims whose blend closes to a point
+
+**Task.** BL31's Open 1 and 2: the rim cases with no station at the edge's middle. Recount at the seed (BL30 merged): four such cases remain. BL30 had already built the five distance-angle chamfers on cone and sphere rims.
+- fillet `cylinder-rim-to-dome`;
+- fillet `pocket-floor-round-as-tight-as-its-corners`;
+- fillet `l-pocket-floor-round-as-tight-as-its-corners`;
+- chamfer `cylinder-rim-to-point`.
+
+In each, one rail collapses to a point on the spine's axis.
+
+**What the round is.** The round is a closed form in each case. There is no torus of major radius 0 to march.
+- A rolling ball whose centre stays on a circle spine's axis does not move. Its round is the sphere about that centre. `Blend::exact` already returns it (the Circle class, `ExactRound::Sphere`). One foot is the axis point itself (a round as large as a cylinder's top; a floor round as tight as a pocket's corners).
+- A chord whose foot on one support is on the axis is the class's cone (`ExactRound::Cone`), with its apex at that foot (a chamfer as large as the top).
+
+So no case here needs a refusal by name: the true result exists in all of them.
+
+**What landed (`crates/scx-blend`).**
+
+`closed.rs`:
+- The closed-form run takes a third class: a pole. `centre_of` accepts the Sphere class when its centre is on the spine's axis, as `Centre::Fixed`.
+- `dome` builds the rolling-ball case and `apex` builds the chord case:
+  - The feet are the seeds' points. A centre on the axis of a support of revolution has a circle of feet, so it is not inverted.
+  - Each foot must be the radius off the centre, with the support's normal along that radius, and inside its face.
+  - Exactly one foot may be on the axis. That rail is `Rail3::Point`, and its pcurves are the constant curve at its uv.
+  - The other rail is the spine's rigid copy. It is bounded at the reach's ends and middle, as before.
+- The round is the sphere re-framed so that its `v = 1` pole is the pole point (`pole_sphere`), or the class's cone, whose apex is the cone's own pole.
+- `Closed` carries the `Pole { rail, point, uv }`.
+- A pole run is closed form only where the other rail leaves its face nowhere. A crossing with a pole present goes back to the general trace.
+- A pole run is closed form only where the links across both its joins also run on the pole's support (`held_on`, from the new `Ask::beside`, which `trace.rs` fills with the chain's neighbouring links). Otherwise the general trace decides.
+
+`geom.rs`:
+- `on_pole` builds the face. The pole rail is constant: its curve, its pcurve on the support, and its pcurve on the round (the pole line `v`).
+- The ends at chain joins are ribs (`rib_between`, split out of `round_section`).
+- A cut or capped end beside a pole is refused by name, `GeomError::PoleEnd` (`geom_pole_end`). The rims here are closed or smoothly joined chains, so no case needs one.
+- `FaceRail::is_pole` is new.
+
+`insert.rs`:
+- A pole's rail is one vertex, made at both old ends of its edge, plus a collapsed edge (`EdgeShape::Collapsed`).
+- The round's face goes around that edge with the pole segment: a line along the pole's `v`, over `[0, 1]`, from where the loop arrives to where it leaves (`pole_loop`; see scx-brep's `pcurve.rs` pole rules).
+- The support lets go of the old edge with nothing in its place. The rails beside it end at the vertex, so a pocket floor keeps sharp corners at the axis points.
+- A support left with no edge is removed: a dome's top disc, or the cut top of a cone.
+- A join's rib whose shared edge runs against this face's rib now takes its pcurve from the edge itself (`against_rib`). The first face to reach a join makes the shared edge from its own rib. When the link across has its rails in the other order, the second face's rib runs the other way, and its pcurve ran against the edge (a use ending off its vertex). This was latent until pole links built beside links whose supports swap sides. The edge's pcurve is taken by reversing the edge, so from a pole it is the meridian leaving it. An edge overrunning the pole by its rounding is taken from the pole when the overrun is within the resolution.
+
+`closed.rs` `crossings`:
+- A hit that `intersect_curve` reads as a crossing but that grazes (sine under `LEAST_SINE`) at a joined limit is now passed over, as `at_join` already passed tangent and overlapping hits.
+- This is the corner arc's rail meeting the straight wall it continues into, at the join. That wall is the next link's face.
+- Before, such a hit sent the whole link back to the march.
+
+**Decisions.**
+
+1. **Pole as a collapsed edge, or trim the round to a degenerate torus patch and keep the point a vertex only.**
+   - For the collapsed edge: it is the B-rep's own representation of a surface pole (scx-brep has `EdgeShape::Collapsed` and pole pcurve rules; `made::cone` builds its apex this way). The check and the contract accept it. The sphere's and cone's own poles carry it with no new surface type.
+   - Against: insert gains a special case (one vertex at two old ends, a support use removed with nothing in its place).
+   - Adversarial check: can two different poles claim one vertex? `pole` refuses (`InsertError::Rib`) when an old end already holds a different vertex near the point. Can the face be left empty but kept? It is removed, and `fit_face` skips it.
+   - Decided: collapsed edge.
+2. **Feet from seeds, not from inverting the centre.**
+   - For: with the centre on the axis of a support of revolution, every point of a circle is a foot, so the inversion is degenerate and `foot_on` returns an arbitrary one, or none.
+   - Against: a bad seed is trusted.
+   - Answer: the seed is checked three ways (radius off the centre, normal along the radius, inside the face), and the far rail is bounded against its support at three parameters. A wrong seed refuses; it cannot build.
+3. **Grazing crossing at a join passed over.**
+   - For: the chain plan has already decided what happens at a join (the next link carries on). BL31's `on_seam_at_join` and the existing `at_join` take the same view.
+   - Against: a true crossing that is nearly tangent at a join would be skipped in closed form.
+   - Answer: across a G1 join the faces continue each other, and the next link's own run judges its start. On every bbench case where it fires, the outcome is unchanged or newly correct (below).
+4. **A pole only between links on its support (`held_on`), or wherever the run's own feet check passes.**
+   - For: the pole stands for the old edge, so the support's other edges at the old ends must be carried by the neighbouring links' rails. Where a neighbour runs on another pair of faces, the support keeps edges that meet an end the pole does not reach.
+   - Against: an extra check, and a case where the pole would still close (a neighbour's rail on the support by another face id) falls to the general trace.
+   - Adversarial check: is the check too strict for the four bench cases? Each is a closed rim or a pocket floor whose neighbours share the support; all four still build. Is it loose enough to let the t_fillets corner cases through? Yes, and those needed decision 5, not a stricter guard.
+   - Decided: `held_on`.
+5. **Fix the join rib's direction (`against_rib`), or refuse a pole beside a swapped link.**
+   - For the fix: the defect is in the shared-edge path, not the pole. Any link pair with swapped rails would hit it; poles only exposed it. It turns 7 t_fillets corner cases from "unsupported" into correct builds, rather than parking them.
+   - Against: it changes an existing path that every join rib takes (two curve points per join rib use).
+   - Adversarial check: does the reversed pcurve agree with the edge? It is the edge's own pcurve on the round, run back, over the edge's interval, so it does by construction; where `pcurve_of` has no closed form (one procedural round) it refuses as `Side`, as the mismatched rib did before. Does the pole overrun relax a tolerance? Only the part of the interval within the resolution of the pole, which the edge's endpoint already sits within.
+   - Decided: the fix.
+
+Sources:
+- Rossignac and Requicha, *Constant-radius blending in solid modeling* (1984): a rolling ball's round is the envelope of its sweep; a ball that cannot move gives a sphere patch.
+- Várady, Vida and Martin's survey of blending methods (1994), on rolling-ball blends and vertex blends whose round is a sphere.
+- Hoschek-Lasser, ch. 14 (blending surfaces) on rounds of surfaces of revolution as surfaces of revolution.
+- Public Parasolid and ACIS documentation: a blend whose cross-section collapses ends on a degenerate (pole) edge.
+- The permissive kernels in research 60/66 (truck, Fornjot) have no rolling-ball rims to compare against.
+- The pin was not read for this row.
+
+**Truth.** New test file `crates/scx-blend/tests/pole_rim.rs`, 4 tests. Each built body passes the check as a solid and the contract (`Contacts::Refused`), and repeats bit for bit. Volumes match to 1e-6 relative.
+- Dome: a cylinder r 5, h 10, rounded r 5, gives `625 pi / 3`. Its faces are wall, floor and sphere.
+- Apex: the same cylinder chamfered 5 gives `500 pi / 3`. Its faces are wall, floor and cone.
+- Pocket floor: an 80 x 60 x 16 block with a 50 x 30 pocket 10 deep, corner radius 4, floor rounded r 4, gives `64488 - 1952 pi / 3` (derivation in the file), with four sphere faces.
+- Ordinary rim: a round r 2 on the cylinder still gives the Pappus torus volume and 4 faces.
+
+The bbench grading (manifest volume and area, 1e-6) is the second truth.
+
+**Results.**
+
+bbench (`--no-pin`, graded against the manifest):
+
+| group | before scx built/refused/wrong | after |
+|---|---|---|
+| chamfer | 23/4/0 | 24/3/0 |
+| fillet | 20/17/1 | 24/13/1 |
+
+The four `plan_trace` cases (`cylinder-rim-to-point`, `cylinder-rim-to-dome`, both pocket floors) now build and grade correct. `plate-rim-over-a-blended-lug` (before refused at `blend_finish`) also builds and grades correct, from the join-rib fix (decision 5). No other case changes outcome; the one wrong fillet (`l-block-end-mixed-corner`) is unchanged.
+
+t_fillets (`fillets_corpus_progress`, 307 calls), re-blessed on purpose because outcomes improved; nothing lands worse:
+
+| scx outcome | before | after |
+|---|---|---|
+| built truth | 90 | 104 |
+| failed | 24 | 19 |
+| unsupported | 151 | 142 |
+
+The 14 changes, all to `built truth`:
+- from `failed`: `1207-fillet-box-end-edge-into-unblended-round`, `2672-chamfer-one-pick-large-plate`, `334-fillet-top-outline-after-concave-rounds`, `5157-chamfer-bottom-loop-of-box-with-rounded-corners`, `every-l-bracket-front-inner-outline-after-bend-round-r1`;
+- from `unsupported`: `1667-fillet-rim-line-beside-quarter-turns`, `2719-chamfer-as-wide-as-corner-round`, `2893-chamfer-two-distances-across-the-whole-top-is-a-cone`, `5236-fillet-cylinder-end-with-its-own-radius`, `851-fillet-top-front-then-front-left-upright`, `every-fillet-after-fillet-front-then-vertical-r2`, `every-fillet-after-fillet-vertical-then-front-r2`, `report-fillet-corner-after-round-running-into-cylinder` and its `-solver-residues` variant.
+
+Seven of these first went from `unsupported` to `failed blend_finish` once poles built, because of the join-rib direction (decision 5); with the fix they build correct.
+
+**Work on existing paths.** Side-channel prints over every bbench fillet and chamfer case (not committed):
+- A chord run on a line spine pays nothing new (36 runs).
+- A chord run on a circle spine with no apex pays 2 surface points before it refuses (20 runs over 18 cases; the 21st run is `cylinder-rim-to-point`'s apex).
+- A sphere-class circular run without a pole pays 2 surface points (none in the bench; before, it returned `None` at once).
+- Torus and cylinder runs pay nothing new.
+- The grazing skip adds no work: it replaces a refusal. It fired 16 times, on `frame-rim-lobe-into-reverse-arc` (2), `plate-rim-over-a-blended-lug` (2), `rounded-block-top-rim` (4) and `lobed-plate-rims` (8). Each of those links previously fell to the march and now runs in closed form, which is less work. Three keep their correct builds; the lug, still refused at `blend_finish` with the skip alone, builds correct with decision 5.
+- geom and insert: one `is_pole` test per rail.
+- `held_on`: one fin scan of each neighbouring link's edge, only on pole runs (15 such runs over the t_fillets corpus, all held).
+- `against_rib`: two rib curve points and one edge curve point per join rib use, on every join. It took the new branch 30 times over the t_fillets corpus; each time the old path would have given a pcurve running against its edge, and no t_fillets case lands worse.
+
+**Tests.** New file `pole_rim.rs` (4). No test was removed or weakened.
+
+**Checks** (last lines): `cargo fmt --all --check` clean; `cargo clippy -p scx-blend -p scx-difftest --all-targets -- -D warnings` finished clean; `cargo nextest run -p scx-blend`: "189 tests run: 189 passed (3 slow), 1 skipped"; `xtask lint`: "lint: passed"; `t_fillets`: "test result: ok. 1 passed; 0 failed; 1 ignored"; bbench as above.
+
+**Open.**
+1. A pole run where the other rail leaves its face, and a cut or capped end beside a pole (`GeomError::PoleEnd`). No case has one yet.
+2. Two poles on one run (a ball touching both supports on the axis) is refused to the general trace.
+3. BL31 Open 3 and 4 stand: the dense-spine stall and 4332's chain-end trim.
