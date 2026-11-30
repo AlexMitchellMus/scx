@@ -58,6 +58,9 @@ scx-local = { path = "../scx-local" }
 # `extrude`.
 scx-taper = { path = "../scx-taper" }
 
+# The sketch replay (`t_sketch_replay`): the pin's sketch tests as scenes beside `scx_sketch`'s solve.
+scx-sketch = { path = "../scx-sketch" }
+
 # The sheet-metal outcome difftest (`t_sheet`): `develop` and `fold` beside the pin's.
 scx-sheetmetal = { path = "../scx-sheetmetal" }
 
