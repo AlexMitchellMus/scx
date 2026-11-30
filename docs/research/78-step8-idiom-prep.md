@@ -3933,3 +3933,141 @@ side or corner; Jacobson, Kavan and Sorkine-Hornung, "Robust Inside-Outside Segm
 Generalized Winding Numbers" (2013) for the float solid-angle alternative not taken; the public
 Parasolid documentation on tolerant edges and vertices for recording a local accuracy rather
 than widening the global one.
+
+## ME5 as built (11-30)
+
+**Built.** `scx_mesh::parts(mesh, fit, cx) -> Result<Recognised<Parted, NotParts>, MeshError>`:
+a closed mesh is cut at its planar shoulders into pieces. Each piece is an extrusion (ME4).
+The pieces' prisms are joined by `scx_boolean::boolean_all` (BO11, Union), and the union is
+accepted by `prove_fit` (ME11) against the whole mesh.
+
+- `Parted { body, pieces: Vec<Extruded>, cuts: Vec<Cut>, proof }`. `Cut { normal, height }` is the plane `p · n = h`.
+- `NotParts` is `#[non_exhaustive]`, and the search returns the first reason it met:
+  - `NoShoulder`;
+  - `Piece { why: NotExtrusion }`;
+  - `Cap(CdtError)`;
+  - `Half(MeshRefusal)`;
+  - `Depth`;
+  - `Attempts`;
+  - `Exceeds { at_least }`.
+- Constants: `MAX_DEPTH = 8`, `MAX_ATTEMPTS = 24` (counted over the whole search) and `MAX_TRIANGLES = 50,000`.
+- New errors:
+  - `MeshRefusal::TooManyTriangles`;
+  - `MeshError::Boolean(BooleanError)`, raised when the union does not finish;
+  - `MeshDefect::SectionOffPlane`.
+- `extrusion` is split into a checking front and `extrusion_on`. The latter is crate-visible and charges a caller's budget, so the search charges one budget for everything.
+- `scx-tess`: `cdt` is now a public module.
+  - `cdt::triangulate(points, segments, &mut Budget) -> Result<Vec<[u32; 3]>, CdtError>` is documented, with an errors section.
+  - `Fault` became `pub enum CdtError` (`#[non_exhaustive]`, `kind()`, `Display`, `Error`, `From<Exhausted>`). It has three new input refusals, all checked up front: `NotFinite { point }`, `TooLarge { points }` and `NoSuchPoint { segment }`.
+  - `Duplicate { first, second }` now names the two point indices.
+  - `face.rs` and `curved.rs` map the new variants to the same defect as before.
+- Deps: mesh → boolean, tess (01 already rules both).
+
+**Decisions (proposed rulings).**
+1. *Shoulders by axis group, clustered by height; only stepped axes measured.* Triangles are
+   grouped by their normal's hemisphere key (ME4's `AXIS_KEY`). Along the group's axis, flat
+   triangles (corner heights within the zone) are clustered into bands no wider than the zone. A
+   group with two or more clusters measures the mesh's extent along its axis. Each cluster
+   lying strictly inside that extent (by more than the zone at both ends) is a cut, ranked by
+   area.
+   - For: there is one sort and one vertex pass per stepped axis, and cylinder wall strips (one
+     cluster each) cost nothing. Ties are deterministic (key, then height). Nothing is dropped
+     by a cap.
+   - Against: the pin takes only the top 6 axes and 8 cuts per level, with an area floor of 1e-3
+     of the total. Without those limits a mesh with many small ledges can spend its attempts on
+     them.
+   - Adversarial check: `MAX_ATTEMPTS` already bounds the search, and largest-first ordering
+     puts real shoulders first. A floor would make the answer depend on a tuned ratio (R6).
+     Kept.
+2. *Crossings as a function of the edge.* Each edge that crosses the plane is cut once, keyed by
+   (lower id, higher id) and computed from the lower end, then projected onto the plane. Vertices
+   within the zone of the plane are projected onto it.
+   - For: both triangles sharing an edge get the same vertex exactly, so the halves are
+     manifold by construction. The pin welds crossings on an ε grid instead.
+   - Against: projecting a vertex lying in the zone moves it by up to the zone. That is inside
+     every fit, since a fit is at least the resolution.
+3. *One CDT per section, used twice.* The open edges of the lower half are triangulated once in
+   the plane's frame (`Frame::new(plane point, n, hint(n))`, no added points). The triangles go
+   counter-clockwise to the lower half and reversed to the upper half.
+   - For: the two caps match exactly, and the cost is half that of capping each half alone.
+   - Against: the pin clips and fans each polygon and caps with spade. Spade is ruled out
+     (layers allow no external crates), and a fan is wrong for non-convex sections.
+   - Adversarial check: a section whose loops touch at a vertex gives a non-manifold half. That
+     is refused as `NotParts::Half`, not mis-built.
+4. *Depth 0 is not tried as an extrusion.* R14's order (`reconstruct`, ME6) tries the extrusion
+   first, so `parts` would repeat that work. Pieces at depth 1 and below try `extrusion_on`
+   first.
+5. *Union errors stop the operation (R14).* `Exhausted` → `MeshError::Exhausted`, `Cancelled` →
+   `Stopped`, and any other error → `MeshError::Boolean`. The union runs on a step `Cx` whose
+   settings carry the remaining budget, and its `report.work` is charged back.
+6. *Every piece keeps its own ME4 proof; the union is proven again.*
+   - For: the result's proof covers the body that is actually returned, including the merged
+     shoulder faces.
+   - Against: the proof is done twice (see the counts below). This is Open.
+7. *Caps not ported.* The pin's 32 components and 256 faces become budget (R6).
+   `MAX_TRIANGLES` stays a refusal (78 §3.6).
+
+**Sources.**
+- The pin's `MR/parts.rs` (cut candidates, `half`, `components`, the 24/8 limits) and
+  `MR/tests.rs:466-1026`.
+- 78 §3.6, R6, R13 and R14.
+- Shewchuk's predicates, used through `orient2d` in the CDT.
+- No other kernel's code or docs were read for this row: no permissive clone was at hand, and
+  this builder has no sub-agents to fetch one. Decisions 2 and 3 depart from the pin on
+  correctness grounds alone (an exact shared crossing instead of an ε weld; a CDT instead of a
+  fan). Checking them against Manifold's split-by-plane (Apache-2.0) is Open.
+
+**Tests** (`crates/scx-mesh/tests/parts.rs`, 7). Truths are derived in the test, not copied:
+- Two stepped cylinders: 144π·4 + 64π·5 = 896π. Three steps: 576π + 300π + 192π = 1068π.
+- Rings are 96-gons, each with its own angular phase, and x, y rounded to f32.
+- Volume bound: Σ 2π·r·h·5e-5, the first-order effect of a radius error of 5e-5. The f32 rounding is under 2e-6.
+- What each stepped case checks:
+  - the piece and cut count, the cut planes, and that larger shoulders are cut first;
+  - the proof `Proven` within the fit;
+  - every mesh vertex within the fit of the union, by the closed-form distances;
+  - face count 5 or 7, which needs BO11 to merge the coplanar shoulder.
+- Both meshes are also turned by 0.43 about (1, 2, 3), moved, and rounded to f32 again. They
+  still part, and their volumes are within the same bound.
+- Octahedron (8·r³/6 = 4000/3), the cube trimmed by x + y + z ≤ 30 (30³/6 − 3·10³/6 = 4000) and
+  the 20×10×4 box (800):
+  - `NotParts::NoShoulder`;
+  - the faceted body's `faceted_volume` within 1e-9 relative of the truth.
+- Typed refusals and endings: deviation below the resolution, open edge, `TooManyTriangles`
+  (8n triangles with n = 6,251), budget 1,000 → `Exhausted`, stop → `Stopped`.
+- CDT tests updated for `Duplicate { first, second }`, `NotFinite`, `NoSuchPoint` and the
+  kinds.
+
+**Work counts** (throwaway instrumentation, not committed; test profile):
+
+| case | attempts | search units (shoulders, cuts, caps, piece extrusions + proofs) | union units | union time | final proof units | final proof time |
+|---|---|---|---|---|---|---|
+| 896π axis-aligned | 1 | 7,946 | 65 | 0.4-0.6 ms | 2,217 | 0.34-0.36 s |
+| 1068π axis-aligned | 2 | 15,471 | 170 | 0.8-0.9 ms | 2,908 | 0.50-0.83 s |
+| 896π turned | 2 | 29,566 | 104 | 0.3-0.7 ms | 2,191 | 0.30-0.53 s |
+| 1068π turned | 6 | 90,883 | 288 | 1.0 ms | 2,902 | 0.54 s |
+
+The proofs dominate. The union costs about 1 ms. Turned meshes spend some attempts on cuts
+whose pieces fail.
+
+Existing paths:
+- `extrusion` has the same loop and the same charges, only moved into `extrusion_on`. No added work.
+- `triangulate` gains one O(n + s) validation pass (finiteness, segment indices, size). It charges no budget units, and the scx-tess CDT, face and curved tests pass unchanged.
+- No difftest was run: scx-tess is not compared code, and its triangulation output is unchanged.
+
+**Bugs.** None found in BO11. The coplanar shoulder faces merged as hoped (5 and 7 faces).
+
+**Checks:**
+- `cargo fmt --all --check`: clean.
+- `cargo clippy -p scx-mesh -p scx-tess --all-targets -- -D warnings`: Finished.
+- nextest, parts and extrusion binaries: 17 passed. scx-tess cdt, face and curved tests: 47 passed.
+- `xtask lint`: passed.
+
+**Open.**
+- Drop the per-piece proofs, keeping only the union's (about half the proof cost), or keep
+  them as evidence per piece.
+- Shoulder flatness is judged against the zone. The turned f32 meshes pass because their
+  rounding (under 2e-6 at these coordinates) stayed within one cluster. Coarser noise needs a
+  fit-scaled band or the pin's `shoulder_direction` refit. That is a 78 Q5 question (the fit is
+  a request, not a tolerance).
+- Shoulders on non-planar steps (cones, fillets) and NURBS pieces wait on Q6.
+- ME6 wires `parts` into `reconstruct` after `extrusion` (R14).
