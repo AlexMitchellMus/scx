@@ -15,8 +15,8 @@ use scx_p21::protocol::{Ap242Edition, Doubt, Protocol};
 use scx_p21::units::Units;
 use scx_p21::{Exchange, parse};
 use scx_step::{
-    ImportWarning, MissingUnits, Pending, ReadOptions, ShellRole, SkipReason, SolidOrSheet,
-    StepError, Uncertainty, read,
+    ImportWarning, MissingUnits, ReadOptions, ShellRole, SkipReason, SolidOrSheet, StepError,
+    Uncertainty, read,
 };
 
 const AP203: &str = "'CONFIG_CONTROL_DESIGN'";
@@ -468,13 +468,13 @@ fn doubtful_protocols_and_empty_files_warn() {
 }
 
 #[test]
-fn closing_gaps_is_pending_until_stitching_is_wired() {
-    let e = read(&mm_file(AP203), &ReadOptions::default().closing_gaps()).unwrap_err();
-    assert_eq!(e, StepError::Pending(Pending::CloseGaps));
-    assert_eq!(
-        (e.kind(), e.name()),
-        (ErrorKind::Unsupported, "close_gaps_pending")
-    );
+fn closing_gaps_is_an_option_of_the_build_not_of_the_read() {
+    // The read plans bodies and decides nothing about gaps: the same file reads the same
+    // with the option on (the build's SP4 tests are in analytic.rs).
+    let ex = mm_file(AP203);
+    let off = read(&ex, &ReadOptions::default()).unwrap();
+    let on = read(&ex, &ReadOptions::default().closing_gaps()).unwrap();
+    assert_eq!(on, off);
 }
 
 #[test]

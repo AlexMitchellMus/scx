@@ -15,6 +15,9 @@
 //! | `NurbsFailure::Degree`, `InvalidInput` (`p >= MAX_DEGREE`) | [`NurbsError::Degree`] |
 //! | `NurbsFailure::Index`, `ControlPointsShort`, `InvalidInput` (out of bounds) | none: a built curve has the right counts ([`NurbsError::PointCount`] at construction) |
 //! | none: `elevate_degree` returns zero or negative weights, or an answer of any error | [`NurbsError::Unstable`] |
+//! | `BSplineFailure::EndsApart { distance, tolerance }` (`join_with`) | [`NurbsError::EndsApart`] |
+//! | none: a tolerance argument not checked | [`NurbsError::Tolerance`] |
+//! | none: a G1 extension of an end whose derivative vanishes | [`NurbsError::ZeroTangent`] |
 //! | `SolidError::Unsupported` at a domain end (`basis_eval`, `crv_eval`) | none: the ends evaluate |
 //! | none: an index past a slice the built values' counts rule out | [`NurbsError::Defect`] |
 //!
@@ -153,6 +156,24 @@ pub enum NurbsError {
     Unstable,
     /// Compatible curves were asked for from no curves.
     NoCurves,
+    /// Two curves to join end to end are further apart there than the gap allowed.
+    EndsApart {
+        /// The distance between the two ends.
+        distance: f64,
+        /// The gap allowed.
+        gap: f64,
+    },
+    /// A tolerance, gap or angle is negative, infinite or NaN.
+    Tolerance {
+        /// The value given.
+        value: f64,
+    },
+    /// The first derivative at an end is zero, so the curve has no tangent to run on
+    /// along there.
+    ZeroTangent {
+        /// The end's parameter.
+        parameter: f64,
+    },
     /// A step failed through the crate's own fault: an index the built values' invariants
     /// rule out was missing. A bug.
     Defect {
@@ -188,6 +209,9 @@ impl NurbsError {
             | Self::RemovalMultiplicity { .. }
             | Self::Unclamped
             | Self::NoCurves
+            | Self::EndsApart { .. }
+            | Self::Tolerance { .. }
+            | Self::ZeroTangent { .. }
             | Self::Degenerate { .. } => ErrorKind::Refused,
         }
     }
@@ -213,6 +237,9 @@ impl NurbsError {
             Self::DerivativeOrder { .. } => "derivative_order",
             Self::Unclamped => "unclamped",
             Self::NoCurves => "no_curves",
+            Self::EndsApart { .. } => "ends_apart",
+            Self::Tolerance { .. } => "tolerance",
+            Self::ZeroTangent { .. } => "zero_tangent",
             Self::Degenerate { .. } => "degenerate",
             Self::Unstable => "unstable",
             Self::Defect { .. } => "defect",
@@ -284,6 +311,15 @@ impl fmt::Display for NurbsError {
             }
             Self::Unclamped => f.write_str("the end knots are not of multiplicity degree + 1"),
             Self::NoCurves => f.write_str("no curves to make compatible"),
+            Self::EndsApart { distance, gap } => {
+                write!(f, "the ends are {distance} apart, more than the gap {gap}")
+            }
+            Self::Tolerance { value } => {
+                write!(f, "tolerance {value} is not a finite number at least zero")
+            }
+            Self::ZeroTangent { parameter } => {
+                write!(f, "the first derivative at the end {parameter} is zero")
+            }
             Self::Degenerate { parameter } => write!(
                 f,
                 "a knot difference rounded to zero or the result overflowed evaluating at {parameter}"
@@ -371,6 +407,12 @@ mod tests {
             NurbsError::DerivativeOrder { order: 0, max: 0 },
             NurbsError::Unclamped,
             NurbsError::NoCurves,
+            NurbsError::EndsApart {
+                distance: 0.0,
+                gap: 0.0,
+            },
+            NurbsError::Tolerance { value: 0.0 },
+            NurbsError::ZeroTangent { parameter: 0.0 },
             NurbsError::Degenerate { parameter: 0.0 },
             NurbsError::Unstable,
             NurbsError::Defect { why: "" },
