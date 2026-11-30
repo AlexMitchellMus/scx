@@ -1111,6 +1111,8 @@ gap heal.
 | BL33 | blend | Consumed support faces (the `blend_trim` refusals: 4 bbench fillet, 1 chamfer): rails coincide or land on the far edge; remove the consumed face and merge the coincident edges in `Insert` | BL32 | — | Opus |
 | BL34 | blend | bbench blend singletons by cause: `finish`, `nurbs`, the BL14g setback case, `corner_solve`, Law (fillet), and the chamfer `finish` case | BL32 | — | Opus |
 | BL35 | blend | Pin parity, largest cause: the 41 `t_fillets` calls the pin builds and scx refuses as `BL10: blend_corner End(RunsOut)` (a round running out on a smooth face) | BL10 | — | Opus |
+| BL35s | blend | Spoke ends: a run-out rail crossing off its support's edge (6 calls refused `geom_run_out`); grow the end face with a spoke edge on the support, through Insert (80 BL35 as built) | BL35, BL33 | — | Opus |
+| BL35j | blend | The tangent Mixed corner refused `Unsupported{row:"BL35j"}` (peg front and concave chamfers, d2): define the corner's treatment and its truth before building (80 BL35 as built) | BL35, BL11 | — | Opus |
 | BL36 | blend | Pin parity: the 30 `t_fillets` calls refused as `BL16: blend_unrolled` (Chain 9, Partway 7, Section 6, NotLine 3, NotStrip 3, Blocked 2) | BL16 | — | Opus |
 | BL37 | blend | Pin parity: the 27 `t_fillets` calls failing in `plan_trace` (trace_rail 13, trace_undecided 7, trace_knife_edge 4, stalled, station, procedural) | BL18 | — | Opus |
 | BL38 | blend | Pin parity, the rest: Setback Crowded (22 routed, not built), BL9 Turn (7), BL7n rib traces (12), BL12 cliff join (6), blend_finish (4), record build (4) | BL14d, BL9, BL7n, BL12 | — | Opus |
