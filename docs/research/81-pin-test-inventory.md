@@ -2947,3 +2947,110 @@ These were not read in this task.
 `drop_and_solve` (the pin clamps to the end where scx reports an Outside foot; the solver modes are D),
 `bad_definitions_are_refused` (the cited constructors do not cover every case of the pin's list), `natural_shapes`
 (cited to the general points test, not a quarter-turn assertion), and the `wr27_*` and `wr31_*` rows (tails not read).
+
+
+## 20. TP-brep-a as built (11-30)
+
+First sub-slice of TP-brep (with TP-check): the pin's body validation and the trimming
+tools. Branch `tp-brep-a`, 11-30.
+
+**Slice.** Of the 505 G rows under `solidcore/crates/solidcore/src/topology` (the task line says about
+499), this task took the 80 rows of `brep/validation/**`
+(`assert_valid.rs`, `assert_valid/{edge,seams,tangent_sections}.rs`, `pointers.rs`,
+`spatial.rs`, `wide_vertices.rs`) and `trimming_tools.rs` with `trimming_tools/curve_loops.rs`:
+73 G, 4 P, 2 D, 1 C-truth. Every G row was sorted by reading the pin test body, and the scx
+test or the doc cited. Every row touched ends its citation with `(TP-brep-a 81 §20)`. The
+scx homes are `scx-check` (validation) and `scx-brep` (trimming and loops). The other
+~420 topology G rows (the body's local edits `brep/p1`-`p10`, `local_operation`, `mirror`,
+`trim_extend`, `side_extend`, `face/*`, `edgeuse/*`, `vertex*`, `loopuse`, `database_io`,
+`brep_data*`, `part_file`, ...) are left for -b and later.
+
+**Counts (80 rows, MEASURED).**
+
+| | P | C-truth | D | N | G |
+|---|---:|---:|---:|---:|---:|
+| before | 4 | 1 | 2 | 0 | 73 |
+| after | 6 | 1 | 41 | 26 | 6 |
+
+73 G became 3 P (new tests), 39 D and 25 N; 6 stay G. One existing P row became N: the
+pin's `a_wide_vertex_is_centred_on_its_edges_ends` was cited to
+`gaps.rs::a_wide_vertex_is_found_under_full_only`, which checks the validity limit, not the
+centring (found at the spot-check). Only 3 of 73 G rows were real behaviour gaps with an
+scx home (4%), against 38% for G overall in the §6 sample. The reason is the design: the
+pin's validation is a pass pipeline that writes (pointer passes, tolerance growth, wide-vertex
+centring, uv-trim repairs), and scx's check is a read of a finished body with typed findings.
+
+**Where the rows went.**
+
+- *D (41).* A check that writes or repairs (the 10 pointer-pass and write-free
+  tests, `issue_891`, `wr446`, the reversal test: 74 §3.1 and §3.3). Numbered reports and
+  warnings (74 §3.2). The binormal memo (01 §3, §11.1). The edge-edge partial coincidence of
+  tests 32-34 (74 §3.1, which calls them probably wrong). The vertex/face gap (74 §3.3's
+  Finding list has none). The 8 `tangent_sections` step-selection tests (below). An edge use
+  with no vertex (unrepresentable). The uv-trim repair helpers: `is_iso_curve*`,
+  `mirror_curve` (5 rows; its only caller is the removed `fix_backwards_outer_loop_on_seam`),
+  the NURB-less-curve errors, `min_and_type`.
+- *N (26).* `TubeNotClear`, a vertex ball reaching a non-incident edge or face (11 rows:
+  the pin's `curve_clears` and `surface_clears`, its exclusion queries and the ratio-limit rule; findings.rs lists
+  it for a later task, 74's CF2b). The wide-vertex centring pass (9 rows; scx-repair has
+  none and 74 §3.3 gives tolerance repairs to it). Ordering loose 3-D curves into loops
+  (`order_curves_into_loops`, 3 rows) and the `SmCurveLoops` helper (3 rows).
+- *P (3 new).* See the tests.
+
+**Tests added (4, none ignored, no library change).**
+
+- `scx-check/tests/pin_validation.rs` (3):
+  - `a_vertex_accuracy_covers_its_own_ends_and_no_other_vertexs`: ports `issue_476_loop_gap_uses_shared_vertex_tolerance`.
+    A block's corner is moved by `g` zones; the body finishes only where the vertex's accuracy
+    plus the edge's reach cover `g`, and the same accuracy on another corner does not.
+  - `a_far_end_is_refused_naming_the_gap_and_the_bound`: ports `an_edge_end_off_its_vertex_reports_the_gap_and_the_tolerance`.
+    A corner moved 0.25 is refused as `EdgeEndOffVertex` naming that vertex with gap 0.25 and
+    a bound under it.
+  - `a_wide_edge_is_found_at_the_limit_under_full_only`: not a pin row; `WideEdge` had no
+    test (only `WideVertex`). The limit is 1000 zones, found at 1000 and 2050 and not at
+    999, under `Full` only.
+- `scx-algo/tests/box_tree_points.rs` (1): ports `spatial.rs::candidates_preserve_order_and_boundaries`.
+  A point query on a line of 1000 points a unit apart returns exactly the points within `tol`
+  (the closed interval, including those at exactly `tol`), ascending.
+
+All tests are against closed forms (an exact displacement, an exact count of integers in an
+interval); no pin output number is used.
+
+**Decisions (JUDGED).**
+
+- *The `tangent_sections` tests are D, though 74 §3.4 listed them as a port.* The pin
+  chooses a step into the faces at which a plane within the contact tolerance of a cylinder
+  reads as outside it. scx's `is_radial` orders tangent fins by their bends at the middle of
+  the edge, and refuses ties. For: no stepping, no band, closed second-order order.
+  Against: the pin's real case (a box face 5e-6 inside a radius-1 cylinder, #18639) has no
+  scx test on real faces; only `is_radial`'s unit test with made-up bends. Open below.
+- *Loop gap rows.* scx's loop closure (`scx-brep/src/check/geometry.rs::closure`) holds the uv
+  gap to the two ends' budgets over the surface speed, which is the pin's rule of #476 in uv.
+  The row for the unrelated-vertex case is moot: a joint's vertices are shared by
+  construction.
+- *`min_and_type` and `class_type()` (12225)* are SMLib class identity, D with 01 §3, §11.1.
+
+**Spot-check (15 decisions re-read).** Re-read after sorting: `a_check_of_faces_without_trims…`
+(D, `check` takes `&Brep`: confirmed in `scx-check/src/findings.rs:383`),
+`an_edge_use_end_without_vertex…` (D, edge `ends` are `VertexId`s: confirmed by the
+`ends` field of the edge record in `gaps.rs`'s tests), `face34_*` (both D, no edge-pair finding: confirmed by the Finding
+list), `vertex_face_gap…` (D), `wr_668…` (D), `binormal_bodies…` (left G), `ball_*`
+(5 N: `TubeNotClear` absent from `crates/`: confirmed by grep), `wide_vertices` (9 N: no
+`centre` in scx-repair: grep), `mirror_curve` (D: one caller in the pin), `candidates…`
+(P), `a_wide_vertex_is_centred…` (P corrected to N), `issue_476_loop_gap…` (P),
+`an_edge_end_off…` (P) and `retained_original_trim…` (D). Changed by the check: 1 (the P to N
+above). The citations for D rows are doc-level (74 §3.1-§3.3, 01 §3, §11.1), so they carry
+`med` confidence, not a per-test scx proof.
+
+**Open (G left, 6 in this sub-slice).**
+`binormal_bodies_check_as_before` (block and cylinder are covered by
+`gaps.rs::valid_and_loose_*_is_clean`; the box-minus-tangent-cylinder body and the filleted-boss
+file need a Boolean and a STEP/smb reader: a test in `scx-boolean` or `scx-make`, which depend
+on `scx-check`); `nearly_isoparametric_gap_uses_a_containing_strip` and
+`a_blend_gap_reserves_the_certified_distance_from_its_net` (a loop closure bounded in 3D on a
+thin strip and on a blend; the closure is private, a face-level test needs accuracies set on
+uses); `issue_476_loop_junction_uses_previous_end_not_previous_start`,
+`issue_476_and_530_fixes_combine_on_a_mixed_seam_gap` and
+`issue_530_projected_rotational_sweep_loops_cross_periodic_seams` (periodic seams and mixed
+vertex accuracies on a swept cylinder). Not done: the real-face tangent-fin body of #18639
+(see Decisions); and the rest of the topology G rows.
