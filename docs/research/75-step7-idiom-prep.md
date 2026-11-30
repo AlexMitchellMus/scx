@@ -9521,3 +9521,113 @@ building (each of those is now a full Boolean instead of an early refusal).
 - The cone replay case now stops in the offset (`Local.Unsupported.Replace.Section`).
 - The three turned/cone/torus algebra cases wait on BO10b's `Defect(Loops)`.
 - `inner_uv` could construct an inner point exactly instead of sampling denser.
+
+## BO31 as built (11-30)
+
+**Case.** BO30's drum (outer 30, height 20, bore 8, holes of radius 3 at mid-height) with a
+through hole whose flat start lies on the bore's tangent plane, at the hole's phase 0. The end
+disc touches the bore along a ruling 6 long that ends inside the bore's face, and the result keeps
+material on both sides of it (two cusps meeting at the line): a non-manifold edge in exact
+arithmetic, which the Boolean refuses by name off the seam (phases 22.5 and 180 were already
+`NonManifold { at: Face(bore) }`).
+
+**(1a) Why the body left the Boolean.** No net failed against the Boolean's own contract: by D5
+it builds an edge contact as an edge of four fins in radial order, and such a body passes
+`scx_check::contract` with `Contacts::Radial` (the default `Contacts::Refused`, which BO30's drum
+test used, refuses every such edge by design; `tests/contacts.rs` asserts exactly that split). The
+BO31 body passed `Contacts::Radial`, with the closed-form volume (51906.45543965052, rel 1e-16).
+The cause of the difference from the off-seam case: BO22 refuses a tangent line that
+ends inside a kept face, because the trace drops it. At phase 0 the ruling lies on the bore's
+seam, so the contact is not a section. It is an edge of operand A (the seam) lying in operand
+B's disc, checked by the `lying` loop, and the seam's two uses keep it as an edge of four fins
+`[disc, bore, bore, disc]`. So the answer depends on where the bore's seam lies: built on it,
+refused off it.
+
+**(1b) The correct result.** The four-fin body, not a refusal. The point set is a regular solid
+(two cusps of material meeting along the ruling), and the body describes it exactly: the
+volume is the closed form and the radial contract proves the edge's order and sectors. D5
+builds edge contacts this way on purpose. BO22's `NonManifold` for a line that ends inside a
+face is a refusal of what the trace cannot keep (it drops the cut), not a ruling that such
+contacts must be refused. The corpus settles it: `3665-join-extrude-column-on-floor-and-curved-walls#6`
+(solidcraft issues 3665/3666) is the same shape, a column standing on a channel's floor and
+tangent to both curved walls along rulings that end inside the walls (on their seams). Its
+expected result is one body of volume `72000 - 3104 pi`, and scx builds it `truth+pin` as
+four-fin seam edges.
+
+**Fix tried and rejected.** A check in the `lying` loop (`ends_on_seam`) refused a seam contact
+when, at one of its ends, the seam face's only other edges were the seam's own continuation.
+It made every on-seam case `NonManifold`, consistent with off the seam, and the drum and
+contact tests passed. But t_booleans failed: 3665#6 landed worse (`built truth+pin` to
+`unsupported non_manifold`). Refusing a correct body that a user case needs, to match a
+refusal that exists only because of a gap, is the wrong direction. Rejected: no library
+change. Decision, For: keeps a correct, proved, truth-matching result, and the off-seam gap is
+the thing to close. Against: the answer depends on where the face's seam lies (built on it,
+refused off it), so a rotated input can turn a build into a refusal. Adversarial check: could
+the on-seam body be wrong where the volume cannot show it (a slit carries no flux)? The radial
+contract checks the fin order, the solid/void sectors and the order along the whole edge, and
+finish checks that each use lies on the edge. The 3665 body also matches the pin's volume and
+area. Sources: D5 and BO22 (04, `tests/tangent.rs`, `tests/contacts.rs`), scx-check's radial
+contract (72 §14.37), and the rig's case 3665 with its analytic truth. The pin's answer is
+the reference, not the reason.
+
+**What the "contract break" was.** BO30's drum test checks its last cut with
+`Contacts::Refused`, the contract for a manifold result. That is right for the drum, whose
+holes touch nothing. The BO31 cut was a scene outside it, judged by the wrong contract. Every
+Boolean result with an edge of four fins breaks `Contacts::Refused` by design (contacts.rs
+asserts it at exactly that edge).
+
+**(2) The net.** No Boolean returned a body that fails the contract it owes (`Contacts::Radial`
+for a result with radial edges) in this sweep, in t_booleans, or in bbench's boolean group. The
+Boolean does not run `scx_check::contract` on its result. BO30 measured the contract at about
+1 s a cut, against 0.1-0.2 s for the cut itself, by the drum's eighth hole (release). Running
+it on every result would cost several times the cut on cases that already build, so it is not
+imposed. Proposal: an opt-in `Settings` switch (off by default) that runs
+`contract(.., Contacts::Radial)` before `boolean` returns, for test and fuzz harnesses. The
+nets that run already are unchanged: `pinch::radial` orders every edge of more than two fins
+and refuses tied bends by name, and finish checks the topology.
+
+**(3) Sibling sweep** (one cut each, phase 0 on the seam and off it; outcome at the seed, the same after this row, and under the rejected fix):
+
+| case | op | seed (and now) | rejected fix |
+|---|---|---|---|
+| through hole starting on the bore's tangent plane, seams 0/90/37/127 | subtract | built, 4 fins, Refused breaks | `NonManifold` |
+| blind hole ending on the bore's tangent plane, same seams | subtract | built, 4 fins | `NonManifold` |
+| same, phase 22.5 and 180 (line off the bore's seam) | subtract | `NonManifold` | `NonManifold` |
+| next cut on the four-fin body (radial hole at 90°) | subtract | built, 4 fins kept, radial passes | (not reached) |
+| same holes, union / intersect (one side kept) | union, intersect | built, manifold | unchanged |
+| boss whose flat end lies on the drum's tangent plane | union | built, 4 fins | `NonManifold` |
+| same boss | subtract | built, manifold, volume exact | unchanged |
+| blind hole starting on the outer tangent plane, inward | subtract | built, manifold | unchanged |
+| cylinder lying on a flat face, ruling ending inside it | union | `NonManifold` | unchanged |
+| same, subtract either way | subtract | built, manifold | unchanged |
+| block face on a cylinder's tangent plane along its whole seam, rim to rim | union | built, 4 fins, radial passes | unchanged |
+
+Only the seam cases return a body that the default contract breaks. All of them pass
+`Contacts::Radial`, and the volumes are within 3e-16 of the closed forms. No sibling returns a
+body that breaks the radial contract. BO30's note that the next cut refuses was not reproduced:
+a plain radial hole cut next builds and keeps the four-fin edge.
+
+**Counts.** No library change, so no added work. t_booleans at the tip: the blessed count
+file, unchanged (the library is the seed's). bbench `boolean` (release, `--no-pin`): 37 cases, 17
+without a recipe, scx 20/0/0 at the seed, unchanged. The rejected fix, measured for this decision
+by throwaway counters: 2,728 calls of the check over t_booleans, 1 reaching the full vertex test
+(3665#6, which it refused), and 27 calls over bbench's boolean group with 0 reaching it; bbench
+20/0/0 either way.
+
+**Tests** (`crates/scx-boolean/tests/drum.rs`, new):
+`a_hole_whose_flat_end_touches_the_bore_along_a_line_is_four_fins_or_refused` (through and blind,
+seams 0 and 90: phase 0 is one four-fin edge that `Contacts::Radial` proves, with the closed-form
+volume; phases 22.5 and 180 are `NonManifold`),
+`a_boss_whose_flat_end_touches_the_drum_along_a_line_is_four_fins_or_refused` (union: phase 0 four
+fins with volume annulus plus boss, phase 22.5 `NonManifold`; the subtract is manifold with the
+annulus volume), and
+`a_block_touching_a_cylinder_along_its_whole_seam_is_four_fins` (union: one edge of four fins,
+`Contacts::Radial` proves it, volume `64 pi 20 + 800`). Removed or weakened: none.
+
+**Checks.** After merging main: `cargo fmt --all -- --check` clean; `cargo clippy -p scx-boolean --all-targets -- -D warnings` clean; `xtask lint` passed; nextest `scx-boolean --test drum`: 5 run, 5 passed (57 s). No library code changed, so t_booleans was not rerun at the tip. Under the rejected fix it failed on 3665#6 alone, as above. The contact, tangent and nonmanifold unit tests (26) passed under the rejected fix.
+
+**Open.** BO31b: off the seam, a tangent line ending inside a face is refused because the
+trace drops the cut (BO22). It should be kept as a slit edge of four fins, which is what the seam
+case already builds. That gives one answer wherever the seam lies, and builds 3665's shape at
+any rotation. When it lands, the tests above flip their off-seam rows to built. The opt-in
+`Settings` contract switch in (2) is proposed, not built.
