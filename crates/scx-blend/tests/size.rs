@@ -603,7 +603,13 @@ fn a_chamfer_holds_its_setbacks_where_the_wedge_varies() {
     // the net over the middle span is certified, its rows' ends on the held feet
     let along = Extent1d::new(mid.t()[0], mid.t()[1]).unwrap();
     let net = blend
-        .to_nurbs(along, 1e-6, NetFit::Exact, &mut Budget::new(10_000), &Stop::new())
+        .to_nurbs(
+            along,
+            1e-6,
+            NetFit::Exact,
+            &mut Budget::new(10_000),
+            &Stop::new(),
+        )
         .unwrap();
     let bound = net.bound().unwrap();
     assert!(bound <= 1e-6, "{bound}");
