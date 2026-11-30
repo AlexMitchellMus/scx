@@ -564,7 +564,7 @@ fn kinks(curve: &Curve, lo: f64, hi: f64) -> Vec<f64> {
 /// of the way along). Leaving such a knot uncut is sound either way: a piece over it
 /// encloses both sides' derivatives.
 ///
-/// **The derivatives from the control legs** (research 74, MR1v). Where `k` has
+/// **The derivatives from the control legs** (research 74, `MR1v`). Where `k` has
 /// multiplicity exactly the degree `p`, the curve passes through the one control point
 /// `P_j` there (`j = first - 1`), and its one-sided derivatives are its legs (the first
 /// derivative's control points, Piegl-Tiller (3.4), with the quotient rule at `w = w_j`):
@@ -901,7 +901,7 @@ mod tests {
         ))
     }
 
-    /// MR1v: a smooth knot is smooth wherever the curve sits. In place and a million out
+    /// `MR1v`: a smooth knot is smooth wherever the curve sits. In place and a million out
     /// the Hermite junctions are no kinks (the jet, its weighted points summed about the
     /// origin, read the far ones as jumps), and the legs' derivatives are the jet's in place.
     #[test]
