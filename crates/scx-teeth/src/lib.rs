@@ -8,6 +8,8 @@
 //! shaft ([`external`]) or a broached hub ([`hub`], fitted to its shaft by [`hub_for`]). Its
 //! views (points, splines) follow. [`straight`] makes the straight-sided splines and
 //! serrations the same way: exact lines and arcs in an [`Outline`].
+//! [`gear`] reads the same rack as an internal spur gear and works out the mesh of a pinion
+//! with an external or internal wheel in closed form.
 //!
 //! - Each piece is a [`CurveFn<2>`](scx_nurbs::fit::CurveFn): one evaluator, generic over
 //!   [`Trig`](scx_num::trig::Trig), gives the point in `f64` with
@@ -19,6 +21,7 @@
 //! - The result depends only on the numbers.
 
 mod error;
+pub mod gear;
 mod hub;
 mod involute;
 mod join;
@@ -31,7 +34,7 @@ mod rack;
 mod separation;
 pub mod straight;
 
-pub use error::{Proof, Quantity, TeethError, TeethRefusal};
+pub use error::{Member, Proof, Quantity, TeethError, TeethRefusal};
 pub use hub::{HubFit, HubForm, HubSpaces, hub_for};
 pub use involute::{inv, roll_angle};
 pub use join::Join;
