@@ -138,8 +138,13 @@ fn a_square_revolved_a_quarter_turn_from_any_start_faces_outward_with_pappus_vol
             let body = revolve(&region, &level(0.0), turn, &Document::default())
                 .unwrap()
                 .body;
-            outward(&body, &mut Budget::unlimited(), &Stop::new())
-                .unwrap_or_else(|e| panic!("from {from}: {e:?}"));
+            outward(
+                &body,
+                &mut Scratch::new(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap_or_else(|e| panic!("from {from}: {e:?}"));
             let spec = MassSpec::new(RelAccuracy::new(1e-10).unwrap()).with_about(Point3::ORIGIN);
             let m = mass(
                 &body,

@@ -45,7 +45,7 @@ fn judged(body: &Brep, doc: Document) -> (Class, bool) {
     let class = scx_check::check(body, &mut cx, Scope::Import)
         .unwrap()
         .class;
-    let proved = scx_check::contract(body, &cx, Contacts::Radial).is_ok();
+    let proved = scx_check::contract(body, &mut cx, Contacts::Radial).is_ok();
     (class, proved)
 }
 

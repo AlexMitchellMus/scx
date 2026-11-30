@@ -34,7 +34,7 @@ pub struct Featured<C = crate::Cause> {
 pub fn exit<C, E>(
     feature: Feature,
     done: Done<C>,
-    cx: &Cx<'_>,
+    cx: &mut Cx<'_>,
     contacts: Contacts,
 ) -> Result<Featured<C>, FeatureError<E>> {
     let Done {

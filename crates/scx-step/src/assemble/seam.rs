@@ -29,7 +29,7 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Point3;
 use scx_surface::{PcurveError, Pole, Surface, pcurve_of};
 
-use super::{Builder, EdgeIn, Result, reversed};
+use super::{Assembler, EdgeIn, Result, reversed};
 use crate::import::{BuildError, Waits};
 
 /// The most splits at poles one face makes: a curve meets a sphere's axis at most twice a
@@ -135,7 +135,7 @@ fn seam_curve(surface: &Surface, p0: Point2, p1: Point2) -> Option<(Curve, Exten
         .map(|iv| (Curve::Circle(circle), iv))
 }
 
-impl Builder<'_> {
+impl Assembler<'_> {
     fn edge_in(&self, id: EdgeId) -> Option<&EdgeIn> {
         self.edges.iter().find(|e| e.id == id)
     }

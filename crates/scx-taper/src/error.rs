@@ -73,22 +73,44 @@ pub enum TaperRefusal {
         /// The segment ending at the corner, and the one starting there.
         between: [SegmentRef; 2],
     },
+    /// The drafted wall of an ellipse arc or a cubic folds below the span's end: its offset
+    /// passes a radius of curvature on its side ([`scx_surface::DraftWall`]'s fold check).
+    Folds {
+        /// The segment.
+        segment: SegmentRef,
+        /// About the height above the span's start where it folds: the radius over the
+        /// slope.
+        at: Length,
+        /// The radius of curvature where the fold was found.
+        radius: Length,
+    },
 }
 
 /// What this build does not make.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub enum TaperUnsupported {
-    /// A segment other than a line, an arc or a circle: its wall waits on the drafted
-    /// curve kind (research 78 TA3).
+    /// A segment other than a line, an arc or a circle where the line-and-arc build met
+    /// it. Since research 78 `TA3b` a region with an ellipse arc or a cubic takes the
+    /// drafted-wall build instead, so [`extrude`](crate::extrude) does not return it.
     GeneralCurve {
         /// The segment.
         segment: SegmentRef,
     },
     /// The SSI's analytic section has no closed form for a corner's seam (a conic too
-    /// long for its precision).
+    /// long for its precision); or, in a region with an ellipse arc or a cubic, a corner
+    /// other than two lines meeting (or two lines whose corner opens under
+    /// [`Corner::Round`](scx_planar::Corner::Round)).
     Seam {
         /// The segment ending at the corner, and the one starting there.
+        between: [SegmentRef; 2],
+    },
+    /// In a region with an ellipse arc or a cubic, two walls (or two parts of one) not
+    /// proved apart below the span's end ([`scx_planar::walls_apart`]), or a drafted wall
+    /// whose fold check stopped undecided: they may meet, and this build has no event
+    /// search for them.
+    Undecided {
+        /// The two segments (equal for one).
         between: [SegmentRef; 2],
     },
 }
@@ -130,10 +152,12 @@ impl TaperError {
                 TaperRefusal::Span { .. } => "Span",
                 TaperRefusal::WallsMeet { .. } => "WallsMeet",
                 TaperRefusal::CornerParts { .. } => "CornerParts",
+                TaperRefusal::Folds { .. } => "Folds",
             },
             Self::Unsupported(u) => match u {
                 TaperUnsupported::GeneralCurve { .. } => "GeneralCurve",
                 TaperUnsupported::Seam { .. } => "Seam",
+                TaperUnsupported::Undecided { .. } => "Undecided",
             },
             Self::Defect(d) => match d {
                 TaperDefect::Build(_) => "Build",
@@ -161,6 +185,17 @@ impl fmt::Display for TaperError {
                 between[0],
                 between[1],
                 at.mm()
+            ),
+            Self::Refused(TaperRefusal::Folds {
+                segment,
+                at,
+                radius,
+                ..
+            }) => write!(
+                f,
+                "the drafted wall of {segment:?} folds at about height {} mm (radius {} mm)",
+                at.mm(),
+                radius.mm()
             ),
             Self::Refused(TaperRefusal::AngleOutOfRange { angle }) => {
                 write!(f, "taper angle {angle} rad is not within 90 degrees")

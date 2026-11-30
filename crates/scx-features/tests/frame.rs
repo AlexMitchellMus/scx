@@ -215,11 +215,11 @@ fn run(body: Brep, contacts: Contacts) -> Result<scx_features::Featured, Feature
     let settings = Settings::new();
     let mut scratch = Scratch::default();
     let stop = Stop::new();
-    let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     exit(
         Feature::Pattern,
         Done::new(body, Changes::default(), Report::<Cause>::empty(5)),
-        &cx,
+        &mut cx,
         contacts,
     )
 }

@@ -1,0 +1,18 @@
+# Written for solidcorex.
+[package]
+name = "scx-import-sc"
+description = "solidcorex step-11 helper: opening solidcore's saved bodies (`SCBREP05`) without the pin (research 86 §7)"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+scx-num = { path = "../scx-num" }
+
+[dev-dependencies]
+proptest = { version = "1", default-features = false, features = ["std"] }
+
+[lints]
+workspace = true
