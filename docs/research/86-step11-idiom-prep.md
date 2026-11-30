@@ -544,11 +544,11 @@ dependency; each crate's first row creates the crate and appends its `layers.txt
 | WE1 | weld | Create the crate. The bead body: crown cylinder or flat, exact toe and room checks, `&Brep`, typed refusals kept | M | — | weld → make | Opus |
 | WE2 | weld | `beads` for picked joints; 15 inventory rows | S | WE1 | — | Sonnet |
 | WE3 | weld | Weld symbols on scx-planar types; 8 inventory rows | S | WE1 | weld → planar | Sonnet |
-| CD0 | cadir | The dependency study: neutral model in scx, converter outside (§9 Q2); owner ruling | S | — | — | Opus |
-| CD1 | cadir + step | The shared finishing step for neutral models (§9 Q7) | M | CD0 | per Q7 | Opus |
-| CD2 | cadir | The reader, one pass per region (R22), no snapping; hostile-input caps | L | CD1 | cadir → brep, stitch | Opus |
-| CD3 | cadir | The writer with certified NURBS bounds (§9 Q5) | M | CD2 | — | Sonnet |
-| CD4 | cadir | Port the 61 tests as truths (one ~100-row slice) | M | CD2, CD3 | — | Sonnet |
+| CD0 | cadir | The dependency study (§9 Q2). Studied 11-30: neutral std-only `Model` in scx, converter in the application, no new group ("CD0 study"); owner ruling | S | — | — | Opus |
+| CD1 | cadir + step | Create the crate with the `Model` types (plain data, string ids, carriers by kind, `Other`); the shared finishing step (§9 Q7) | M | CD0 | cadir → brep, stitch; per Q7 | Opus |
+| CD2 | cadir | The reader from `Model`, one pass per region (R22), no snapping; hostile-input caps; the converter copy counted against the pin's `read_bodies` | L | CD1 | — | Opus |
+| CD3 | cadir | The writer into `Model` with certified NURBS bounds (§9 Q5) | M | CD2 | — | Sonnet |
+| CD4 | cadir | Port the 61 tests as truths over hand-built `Model`s (one ~100-row slice); cadmpeg-behaviour tests named and moved to the application | M | CD2, CD3 | — | Sonnet |
 | IS1a | import-sc | Create the crate. Pin-free decoder of `SCBREP05`'s bounded tagged value tree, caps before allocation, typed errors, proptest fuzzing; 10 `native.rs` rows | S | — | import-sc → record | Opus |
 | IS1b | import-sc | The schema-4 body record (regions, topology, curves, pcurves, blend and part) mapped by hand from the value tree to plain data; metadata as data | M | IS1a | — | Sonnet |
 | IS2 | import-sc | Records to scx geometry by checked constructors, curves (TP-curve-c rows) and stored definitions where present (§9 Q13) | M | IS1b | import-sc → brep, surface, curve | Sonnet |
@@ -634,7 +634,7 @@ record, check, make, boolean, planar).
 |---|---|---|---|---|
 | 11-30 | Proposed 11-30, for review (amended after review-86) | **Step 11 plan.** Helpers compose and compute no new geometry (R18); features run the contract at exit, frames and weld return `Done` (R19); libraries stay std-only (R20); names are ids (R21); loading decides once per entity (R22); no application policy (R23); features are memo-ready (R24). To Next keeps pieces by a proved side per cut edge; import-sc heals through stitch only; ST11 has an scx half and an application half | 01 §1.2, §11.2; 04 11-27. Against: FE2's proof may cost more than sampling on curved walls | 86 §1.2, §8 |
 | 11-30 | Proposed 11-30, for review | **`scx-fates` derives fates from `Changes`, stores only `Changes` and makers' `Role`s, and composes by `Changes::then`** | One source of truth. Against: thin crate | 86 §2 |
-| 11-30 | Proposed 11-30, for owner review | **CADIR through a neutral model in scx**, the converter from `cadmpeg-ir` outside the library layer (a new external group in `layers.txt`) | R20. Against: duplicated types | 86 §6 |
+| 11-30 | Proposed 11-30, for owner review (settled by CD0) | **CADIR through a neutral model in scx**, the converter from `cadmpeg-ir` in the application; no new `layers.txt` group (CD0 study) | R20. Against: duplicated types | 86 §6, CD0 study |
 
 ## 12. What this note did not do
 
@@ -643,6 +643,458 @@ record, check, make, boolean, planar).
 - It did not read the application beyond the files 01 and the inventory name.
 - It moves the two offset-ribbon inventory rows to 80's OF rows without editing 81-data.
 
+## FR1 as built (11-30)
+
+**Built.** New crate `scx-frames` (layer edge frames → make; `layers.txt` after `scx-step`;
+deps scx-brep, scx-make, scx-num, scx-planar; std only, R20). It has:
+
+- `order(&[Piece], Resolution) -> Result<Path, FramesError>`, the pin's `orient` as a function
+  to scx-make's ordered `Path`. It keeps the order the user picked and reverses pieces by the
+  pin's nearest-end rule. `reversed(&Piece)`: a line swaps its ends; an arc or helix runs from
+  its end about the reversed axis, and a helix keeps its rise.
+- `Axes::square_to(UnitVec3, Turn) -> Axes`: `y` nearest `+Z`, `x = y × t`, then the turn.
+- `Member::new(path, section, Turn, Ends<End>)` is the only constructor. It checks the path
+  once: no corner (`NotTangent{index, angle}`, by scx-make's G1 rule) and not closed.
+- `End { Square, Plane(Cut), Mitre { other } }`. `Member::end_planes()` gives typed end
+  planes, each normal along travel. `Member::end_frames()` gives the start axes and the end
+  frame carried by the path's rotation-minimising frame.
+- `member(&Member, &Cx) -> Result<Framed, FramesError>`, where `Framed { done: Done<NoItems>,
+  faces: SweepFaces }`. It is scx-make's plain sweep with the start end frame, returned as
+  `Done` (R19). The caller runs the contract.
+- `FramesError` is one typed cause, with `kind()` and `name()`.
+
+**Decisions** (each For / Against; the adversarial check is in the Against):
+
+1. *Bend clearance is the sweep's `Refusal::TightArc`*, not a second check.
+   - For: one rule, exact against the section's real extent, so it cannot disagree with the
+     body that gets built.
+   - Against: there is no pre-check without a sweep. Answered: `TightArc` is refused before
+     any geometry is built.
+2. *Axes are total on a `UnitVec3`, and the turn is validated in `Turn::radians`*, instead of
+   §4.5's "Result with Degenerate". A unit tangent always has axes.
+   - For: the only degenerate inputs were a zero tangent or a NaN turn, and both are now
+     unrepresentable.
+   - Against: a fallback branch inside is unreachable. It is documented as such.
+3. *`VERTICAL_SINE = 1e-6` stays as a convention switch*, not a tolerance.
+   - Under the switch, `x` is world X projected square to the tangent. The pin uses raw X,
+     which is not quite square.
+   - Against: "nearest up = +Z" is an application convention (R23?). Answered: it is the
+     member's documented default orientation, and `Turn` overrides it. It goes to Open.
+4. *The anchor offset is not ported.* The section is drawn with the path through its origin,
+   because `Region` has no translate.
+   - Against: callers must offset their own section. That is cheap at the call site.
+5. *`Done` carries `Changes::default()` for a new body*, as for other makers (72 S6).
+   `Changes` cannot be built outside scx-brep.
+6. *Cut and mitre ends are only validated here* (`CutAlong`, `MitreFolds`). `member` returns
+   `Unsupported::CutEnd` until FR2's Boolean.
+   - Against: a half-supported enum. Answered: the planes are FR2's input and are tested now
+     against closed forms.
+7. *`End::Plane` takes a local `Cut`* (point and unit normal), avoiding a frames → surface
+   edge. `Mitre` takes the mate's direction away from the joint. The bisector normal is
+   `unit(t + other)` at the end and `unit(t - other)` at the start.
+8. *`member` returns `Framed` rather than a bare `Done`.* FR2 cuts the caps by role, so it
+   needs the `SweepFaces`.
+
+**Work** (throwaway timer, square section, line + quarter bend + line, mean of 300,
+optimized build): `Path::new` 245 ns; `order` 930 ns (one 1-piece path per pick plus the final
+path); `Member::new` 240-270 ns; `sweep` alone 70.2-72.4 µs; `member` 71.5-75.0 µs, a
+difference of about 1-3 µs (2-4 %). No existing path changed, so nothing added work elsewhere.
+`member` charges `pieces × section segments + 2` units before sweeping.
+
+**Tests** (`crates/scx-frames/tests/member.rs`, 8, all truths in closed form):
+
+- The inventory row's port (the pin's `a_pieces_data_makes_it_again_and_other_data_is_refused`):
+  back-to-front picks are reversed; the path rebuilds from its own pieces and `order` is
+  idempotent; a moved piece is a `Gap`; a turned one is `NotTangent{1, π/2}`.
+- Pick order is kept; closed paths and empty picks are refused.
+- `reversed`, for a line, an arc and a helix: the same points and opposite tangents along it,
+  and twice gives the piece back.
+- Axes are orthonormal with `x × y = t`; `y = Z` for a horizontal tangent; `y` is nearest up
+  for a leaning one; the turn is cos/sin; vertical gives `x = X`; under the switch the axes are
+  still square; a NaN or infinite turn is refused.
+- End frames: straight is a translation; a quarter bend about `+y` is the closed-form rotation;
+  the pin's compound path matches the rotations composed by hand.
+- End planes: square; a caller's plane flipped along travel; a right-angle mitre with normal
+  `(1,1,0)/√2`; a mate running on gives the square plane; `CutAlong`; `MitreFolds` at both ends.
+- Volume: straight and turned is `A·L`; a bent rectangle and a bent tube are `A·(l + rπ/2 + l2)`
+  (Pappus), at 1e-9 relative, each through `scx_check::contract`.
+- Refusals: `TightArc{piece: 1}`, `CutEnd`, `Exhausted` at budget 13 (work exactly 14),
+  `NotTangent`.
+
+**Sources.** The pin's `frame_member`, `sweep::member` (`orient`, `member_axes`,
+`terminal_planes`, `check_bend_clearance`) and `prism::member` (FR2's scope only). Bishop
+1975, "There is more than one way to frame a curve" (parallel transport), and Wang, Jüttler,
+Zheng and Liu 2008, "Computation of rotation minimizing frames" (the basis of scx-make's
+frames, reused here, not reimplemented). Pappus's centroid theorem for the bent volumes; the
+mitre bisector is elementary geometry.
+
+**Checks.** `cargo fmt`; `cargo clippy -p scx-frames --all-targets -- -D warnings` (clean);
+`cargo nextest run -p scx-frames`: "8 tests run: 8 passed, 0 skipped"; `xtask lint`:
+"layers: 36 crates in order … lint: passed"; `xtask layers`: "layers: 36 crates in order". No
+compared crate and no scx-num/algo/nurbs change, so no difftest or wasm run.
+
+**Open.**
+
+- Is "nearest up = +Z" an R23 application policy, so that it should become a caller's `up`
+  argument? FR1 keeps the pin's convention behind `Turn`.
+- Should a new body's `Done` list its entities as created? This affects every maker (72 S6).
+- The anchor offset: add a `Region` translate if callers need it.
+- Helix pieces order and reverse, but the sweep refuses them (`Unsupported::HelixPiece`).
+
+## FR2 as built (11-30)
+
+**Built.** `scx-frames` gains cut ends and the trim workflow (layer edge frames → boolean; the
+crate now depends on scx-boolean and scx-surface, both below it in `layers.txt`).
+
+- `member(&Member, &mut Cx)` (the context is now `&mut`, since the Boolean needs it) builds
+  plane and mitre ends. It returns `Framed { done, faces, ends }`; `ends: Ends<Vec<FaceId>>`
+  are the faces of the *result* lying in each end's plane (the cap, or the cut face).
+  `faces` stays the sweep's own `SweepFaces`, whose ids are the pre-cut body's.
+- How an end is made (`cut.rs`). The reach `rho` of the end's plane beyond the cap is taken at
+  the four corners of the section's box (arcs and circles count as their circles' boxes, which
+  bound them). Equal reaches (a plane square to the path): the cap is *moved* to the plane, no
+  Boolean. A straight member's line is moved either way; a bent member's path is run on for an
+  outward move, and an inward one is a cut. Unequal reaches (every mitre, any slanted plane):
+  the path is run on past the farthest corner by half the box diagonal, and the plane is cut.
+  All cuts of one member are **one** `boolean_all(Subtract)`: one cube tool per cut end,
+  unioned first, then subtracted. The tool is a cube reaching `1.5 × (farthest hull corner) + 1`
+  past the plane, centred on where the path's line meets it, so it is a half-space for the body.
+- `trim` module: `axis`, `extent`, `trim(&Member, Moves, &[Target], gap) -> Ends<End>`, with
+  `Target::{Member{member, side}, Plane(Cut)}`, `Side`, `Moves::{Nearer, Start, End}`. It ports
+  the pin's `axis`, `extent`, `to_plane` and `butt`. The result is typed `End`s (an end no
+  target moves keeps its end), not `[Option<Cut>; 2]`. Cuts keep the pin's convention (normal
+  out of the member); `Member::new` accepts either sign.
+- Errors added to `FramesError` (one typed cause; `Unsupported` and `CutEnd` are gone):
+  `TooFar{end}`, `EndsCross`, `FacesAway{target}`, `SameEnd{first, second, end}`, `MeetsNone`,
+  `NotStraight{target}`, `Boolean(BooleanError)`. `CutAlong` now refuses a plane leaning less
+  than `MIN_CROSSING` (1e-6) from along, as the pin did (it was exactly 0 in FR1).
+- Public constants kept from the pin: `MIN_CROSSING`, `MAX_REACH` (1e6), `MIN_LENGTH` (1e-6),
+  nothing else. The pin's `FRAME_TOLERANCE` and `MIN_SINE`-style snaps are not needed (axes are
+  unit by type); `ALONGSIDE` and the butt contact slack are private, named and documented.
+
+**Decisions** (proposed coordinator rulings; each For / Against with the adversarial check):
+
+1. *One Boolean, not one cut per end.*
+   - For: the brief and 86 §8; `boolean_all` unions the tools, so the work is one fold; order
+     of ends cannot change the result.
+   - Against: two tools can overlap when the ends cross. Answered: a straight member is refused
+     before any geometry (`EndsCross`), a bent one by its empty result, also `EndsCross`.
+2. *Move the cap when the plane is square; cut only when slanted.* The pin extruded to the
+   plane exactly in that case (its `Extent.cut == false`); a Boolean there would add work and
+   a seam for nothing.
+   - Against: two code paths. Answered: both are tested to the same closed forms, and the work
+     test shows a moved end costs the same as a square one (6 units, 33 µs).
+3. *Cut faces found by geometry, not lineage.* After a fold of tools the final `Changes` name
+   the folded tool, not the member's, so the faces in each end's plane are found by plane
+   equality (`n × z` ≤ 1e-9, offset ≤ one resolution zone).
+   - Against: a face on the plane that is not the cut (a wall that happens to lie in it) would
+     be listed. A plane within `MIN_CROSSING` of the walls is refused as `CutAlong`, so no wall
+     can lie in an end's plane.
+4. *Lengthen the last line, never follow it by a collinear one.* A second line on a tube
+   made two walls of one cylinder and the Boolean refused operand 0 (`Defect::Loops`); caught
+   by the bent-tube mitre test.
+5. *Section box from the section's circles, not exact.* The reach only needs a bound; the
+   margin (half the diagonal) keeps the plane off the extended cap's vertices, which would be a
+   degenerate contact for the Boolean.
+   - Against: the body is run on further than needed. Answered: the extension is cut away.
+6. *`trim` takes straight members only* (`NotStraight`): the pin's kernel members are lines.
+   A bent member's end is trimmed by choosing its plane, not by a target search.
+
+**Work** (throwaway timer, optimized build, mean of 200; line 10 long, 4 x 2 section unless
+said). `member` before this task, square ends: 33 µs (work 6) and unchanged by it (the square
+path adds one `Plan::Keep` branch and the reach is not computed). After: moved planes 33 µs,
+work 6 (no Boolean); one mitre 388 µs, work 145; two mitres 1.01 ms, work 505. Tube (R1,
+0.75 wall): square 38 µs (4); one mitre 642 µs (94). Bent tube (line, quarter bend, line):
+square 223 µs (8); mitre at the end 1.22 ms (128). No existing path changed; the FR1 work
+test (`14` units, and `13` exhausted) still passes as written.
+
+**Tests** (`tests/trim.rs`, 9; the FR1 file's 8 stay, one reworded):
+
+- The four inventory rows. Butt and plane trim (the rail and the post, volume `45² × 227.5`,
+  one face of area `45²` per end, axis length 227.5, extent -77.5..150 uncut); two targets on
+  one end and none meeting; the refusal naming its target (`FacesAway{0}`, `CutAlong`,
+  `NotStraight` as member and as target); the data row was FR1's, and a rebuild from parts
+  incl. ends gives the member back.
+- Straight 4 x 2 member between two planes: volume `A × axial distance at the centroid` for
+  square planes moved (extension, trim, both) and for slanted planes (three angles, two tilt
+  axes, with and without a slanted start), and the cut face's area `A / cos`.
+- Mitre pair: both bisector normals equal `(1,1,0)/√2`; each volume 40; the cut faces equal
+  `4√2` and lie on `x + y = 0` (box corners); their union is one solid of volume 80, through
+  `scx_check::contract`.
+- Bent member (rect and tube): a trim of 3 is `A (along - 3)`, mitres at both ends `A × along`,
+  an extension by 2 is `A (along + 2)`; each through `contract`.
+- Refusals: `EndsCross` (also from `extent`), `TooFar`, a normal 1e-7 from square is `CutAlong`.
+- Work: moved ends cost what square ones do; a cut costs more.
+
+**Sources.** The pin's `frame_trim` (ops) and `prism::member` (`axis`, `extent`, `to_plane`,
+`butt`) as reference; its test for the inventory rows. For the design (a half-space tool
+subtracted in one Boolean, run-on past the farthest corner): the solid-modelling texts' trim
+by half-space (Mäntylä, "An Introduction to Solid Modeling", the regularised difference) and
+public documentation of commercial "trim to plane" and mitre-joint features (the mitre is the
+bisector of the two axes' directions; the pin and these agree). Nothing was copied.
+
+**Checks.** See the hand-back; `fmt`, `clippy -p scx-frames --all-targets -D warnings`, `nextest
+run -p scx-frames` (17 tests), `xtask lint`. scx-boolean is called, not changed, so no difftest
+or wasm run.
+
+**Open.**
+
+- `Framed.faces` ids name the pre-cut body for a cut member. Should the result's `Changes`
+  carry the lineage from the sweep's faces through the tools (a composed `Changes`)?
+- A section whose box is far larger than its outline (a thin diagonal bar) runs on further
+  than needed; an exact bound needs the outline's support function.
+- Mitre of a mate that is not in the same plane as the member's section axes (a compound
+  mitre) is the same bisector; a mitre with unequal sections leaves a step. Both are the
+  caller's, not detected here.
+- A trim of a *bent* member by targets: only plane ends exist.
+## CD0 study (11-30)
+
+The dependency study for `scx-cadir` (§6.4, §9 Q2). It is a study only: no crate, no code, so there
+are no check tails and no work counts. Sources: the `cadmpeg-ir` 0.6.3, 0.6.7 and 0.6.12 packages
+and their manifests, the cadmpeg repository's licence files, the pin's `D/` (manifest, `lib.rs`,
+`geometry.rs`, `write.rs`, both test files), the pin's callers (`A/kernel` exchange route and
+backend, `A/kernel` `step_in/records.rs`, `A/io` `native_cad`), scx's `layers.txt` and scx-step's
+`build` and `skeleton`. Labels as in the header.
+
+### What `cadmpeg-ir` is (READ)
+
+- **Licence.** The code is Apache-2.0. The package manifest says so, and the repository holds
+  `LICENSE` (Apache-2.0) and `LICENSE-docs` (CC BY 4.0, for the documentation only). The package
+  ships no licence file of its own. It meets the licence bar, so it may be read and used.
+- **What it is.** cadmpeg's neutral CAD document (`CadIr`): the topology `body → region → shell →
+  face → loop → coedge → edge → vertex` over arenas with typed string ids, surface and curve
+  carriers (analytic, NURBS, procedural, placed, polygonal, unknown), plus annotations, PMI,
+  appearance, drawings, sketches, features, tessellation, provenance, a codec API, validation and
+  diffing. About 188,000 lines in 0.6.12 (MEASURED, `wc`). Its README says constructors leave
+  document invariants unchecked and `validate_neutral` must be called. The wire form is JSON, and
+  it refuses any `ir_version` other than its own (`IR_VERSION = "10"` in 0.6.12).
+- **What it pulls in.** Normal dependencies: serde with derive, serde_json (`unbounded_depth`,
+  `raw_value`), serde-value, sha2, base64, thiserror, libm and `cadmpeg-core`. `cadmpeg-core`
+  adds flate2, memchr, roxmltree and ruzstd. The pin's lock graph reachable from it has 74 crates.
+  That is an upper bound, because optional features such as schemars are counted.
+- **How fast it changes.** The pin pins it exactly (`=0.6.12`), and its root manifest says the
+  "IR and codec APIs change between minor versions". In the three cached releases `topology.rs` is
+  unchanged, but the geometry modules change by about 400 diff lines between 0.6.7 and 0.6.12, and
+  `document.rs` by about 30 (MEASURED, `diff`). Geometry is the part a reader depends on most.
+
+### What the pin's CADIR code does, and what the application needs from it (READ)
+
+- `D/` reads a `CadIr` into pin records region by region (`read_bodies(ir, trims) -> Bodies`, with
+  `Failure`s naming refused regions, and `tolerance(ir)`). It writes a record back as one body
+  (`write_body(model, record, prefix, name) -> Result<Written, WriteError>`). The finishing step is
+  solidcore-step's `Assembly` (pcurves, seams, tolerances, canonical order), so a file read through
+  CADIR and the same file read as STEP give the same record. Its cadmpeg surface is narrow:
+  topology (`Shell`, `Face`, `Loop`, `Coedge`, `Edge`, `Vertex`, `Region`, senses), the carrier
+  enums (`SolvedSurfaceGeometry`, `SolvedCurveGeometry`, `ProceduralSurfaceDefinition`, placed
+  forms, analytic and NURBS payloads), `Transform`, ids and checked scalars. It uses no
+  annotation, PMI, appearance, codec or diff type.
+- Of the 61 tests, 34 are reader tests and 27 writer tests. Two start from cadmpeg's `unit_cube`
+  example. Four go through serde_json to set a field (a position, or a face's or edge's tolerance)
+  to a value cadmpeg's constructors would not accept: hostile input is built by going round the
+  type.
+- **The application** (`A/io` `native_cad`) already depends on `cadmpeg-core`, `cadmpeg-ir` and
+  `cadmpeg-registry` itself. It decodes FreeCAD, Rhino and USD files into `CadIr`, calls
+  `read_cadir` (the kernel route to `read_bodies`) and keeps the records in the design
+  (`A/kernel` `step_in/records.rs`). Going the other way, it calls `write_cadir` per body
+  (`cadir_out.rs`) and lets cadmpeg's STEP and IGES codecs write the file. So what it needs from
+  the kernel is a pair of conversions: a neutral B-rep to bodies, with a named refusal per region,
+  and a body to a neutral B-rep. It does not need cadmpeg's types to cross the kernel boundary.
+  The application pins cadmpeg itself, and its version is the application's choice.
+
+### Options (JUDGED)
+
+**A. A neutral model in scx, with the converter in the application.** `scx-cadir` defines plain
+data with public fields: a `Model` of bodies, regions, shells, faces, loops, coedges, edges and
+vertices, referenced by the source's string ids, and carriers by kind (line, circle, ellipse,
+parabola, hyperbola, NURBS curve, polyline; plane, cylinder, cone, sphere, torus, NURBS surface,
+extrusion, revolution, placed; and `Other { kind }` for what scx does not read). Senses follow
+STEP, units are declared, and the tolerance is a field. The application maps `CadIr` to this model
+and back, one field at a time.
+- For: libraries stay std-only (R20, `layers.txt` `[external]`), so scx's CI, its wasm check and
+  its lock never see cadmpeg. A cadmpeg release never forces an scx release, and scx's public API
+  never exposes another crate's types. Public fields make hostile values directly constructible, so
+  the pin's four serde round trips become plain assignments and the hostile-input truths (§6.3) are
+  ordinary tests. Every judgement stays in scx and is tested there: id lookup, caps, a rigid
+  placement, degenerate edges, the cone kept a cone, rounding of near values. Whoever already pins
+  cadmpeg, the application, owns the code that changes when cadmpeg changes. The topology is
+  STEP's, so the same model can carry scx-step's plans if CD1 shares the finishing step (Q7).
+- Against: the types are duplicated (§10), so adding a carrier needs two edits. The converter is
+  not tested in scx's CI. An import makes one extra linear copy of the model.
+
+**B. `scx-cadir` depends on `cadmpeg-ir`.**
+- For: no duplicated types and no copy. The pin's reader would port more literally, and
+  cadmpeg's `validate_neutral` would come for free.
+- Against: it is the first non-std library dependency, and it breaks R20 and the `[external]`
+  rule that 04 accepted (S11). It brings serde, serde_json, sha2, base64, cadmpeg-core and its
+  decompressors into every scx build, including wasm. The pin has to be exact (`=`), and the
+  geometry modules change in patch releases, so scx would release in lockstep with cadmpeg and
+  with whatever the application pins. Two `=` pins in one semver range cannot both resolve, so a
+  mismatch breaks the application's build. cadmpeg's constructors leave invariants unchecked, so
+  scx would still validate everything itself, and "free validation" gains little. Hostile-input
+  tests would still need serde detours.
+
+**C. A as the model, plus an adapter crate in the scx workspace under a new group** (for example
+`[adapter]`, which may use crates listed in `[adapter-external]`; nothing depends on it).
+- For: the converter is tested in scx's CI against cadmpeg's own examples. A STEP-parity test
+  through cadmpeg's STEP codec could run in scx.
+- Against: scx's CI and lock carry cadmpeg's dependency tree all the same, just outside the
+  libraries. The adapter must use exactly the application's cadmpeg pin or the application cannot
+  use it. That makes it application code in scx's repository, bumped in two places. The parity it
+  would test is cadmpeg's reading of STEP against scx-p21's, which is cadmpeg's property, not
+  scx's. scx's own parity truth is better made structural: scx-step and `scx-cadir` share one
+  finishing step over the same model (CD1).
+
+### Adversarial check (JUDGED)
+
+- *"A just moves the risk into an untested converter."* The model is shaped so that the converter
+  makes no judgement: every reference stays a string id, every carrier keeps its source form
+  (placed stays placed, cone stays cone, unknown kinds become `Other`), and every check is in scx.
+  What is left is a rename. The application's own tests will have to cover it: today
+  `A/kernel` `route/exchange.rs` only checks that the routed and direct `write_cadir` agree
+  and that the refusal text matches, so the converter needs its own round-trip tests there. ST11's application half
+  re-runs the application's CADIR imports on solidcorex, so the converter is tested end to end
+  before step 11 closes.
+- *"The copy costs time on large imports."* It is one allocation pass, linear in the model, next to
+  surface building and the finishing step. CD2 counts it: copy time against `read_bodies`' total on
+  the same models. If it is not small, a borrowed-view variant (`Model<'a>` over `&str`) removes
+  the string copies without changing the decision.
+- *"Duplication drifts from cadmpeg."* The model mirrors STEP's topology, which cadmpeg's does too
+  and which has not changed in the three releases. Carrier kinds scx cannot read arrive as `Other`
+  and are refused with their name, never silently.
+- *"C costs little and catches drift early."* The deciding cost is the lockstep pin, not the
+  compile time: an adapter that does not match the application's exact cadmpeg version is useless
+  to the application. C stays open if the application asks for it later. Adding the group then
+  is a `layers.txt` change and a ruling, and it needs nothing from A's types.
+
+**Decision (proposed): A.** `scx-cadir` owns a std-only neutral `Model` and reads it and writes it.
+The `CadIr` ↔ `Model` converter lives in the application, which already pins cadmpeg. There is no
+cadmpeg-ir dependency and no new `layers.txt` group now. This replaces §11's third row, which
+proposed the new group.
+
+### CD1-CD4 settled to match (JUDGED)
+
+- **CD1** creates `scx-cadir` with the `Model` types (plain data, public fields, string ids,
+  carriers by kind, `Other { kind }`, declared units and tolerance). It also decides Q7, the home
+  of the finishing step shared with scx-step. If that home is scx-step, the edge is cadir → step.
+  If the model should also carry scx-step's plans, the model moves to wherever the finishing step
+  lands. Edges: cadir → brep, stitch, plus Q7's edge.
+- **CD2** reads `Model` into bodies: one pass per region (R22), each id looked up, caps checked
+  before any work, rigid placement checked, no snapping. It counts the cost of the application's
+  copy against the pin's `read_bodies` on the same models, built in Rust because scx has no
+  cadmpeg.
+- **CD3** writes a body into `Model`: exact definitions where the model has them, and NURBS with a
+  certified distance bound otherwise (Q5). The application converts the `Model` to `CadIr`.
+- **CD4** ports the 61 tests as truths over `Model` values built in Rust. The two `unit_cube` tests
+  start from a hand-built cube, and the four serde-detour tests become direct field values. Any
+  test of cadmpeg's own behaviour goes to the application's converter tests, and CD4 names each one
+  it moves.
+- **ST11's application half** covers the converter: the application's CADIR imports and exports
+  run on solidcorex through it.
+
+**Proposed 04 row:** `| 11-30 | Ruled 11-30 (coordinator), for review | CD0: scx-cadir owns a
+std-only neutral Model (plain data, string ids, carriers by kind, Other for unread kinds) and reads
+and writes it; the CadIr ↔ Model converter lives in the application, which already pins cadmpeg;
+no cadmpeg-ir dependency and no new layers.txt group. Accepted. | For: R20 and [external] kept;
+cadmpeg releases never force scx releases; hostile values directly constructible; every judgement
+tested in scx; cadmpeg-ir is Apache-2.0 but brings serde, serde_json, sha2, cadmpeg-core and an
+exact pin whose geometry changes in patch releases. Against: duplicated types; converter tested
+only by the application and ST11; one linear copy per import (CD2 counts it). Open: an in-repo
+adapter group (option C) if the application asks; Q7 decides where Model and the finishing step
+live. | 86 CD0 study |`
+
+## CD1 as built (11-30)
+
+CD1 creates `scx-cadir` with the neutral `Model` and settles §9 Q7: the finishing step is now
+`scx_step::assemble`, a public module with no file reading in it, and scx-step's build is a front
+end that feeds it from the file's entities.
+
+### Q7: where the shared finishing step lives (decided)
+
+**Decision: in scx-step, as the public module `assemble`, free of `scx_p21`; the edge is cadir →
+step.** The builder's second half (gaps, pole joints, seams, pcurves, orientation, the draft's
+finish) reads only the shells' entity, role and reversal, the body's kind and its uncertainty, so
+it splits cleanly from the half that reads entities. `Assembler` takes vertices, edges and faces
+pushed by the caller under the caller's `u64` keys, then `finish`es; `sew` is the closing-gaps
+tail (exploded sheets sewn by `sew_within`).
+
+- For: the smallest move that shares the step. The code moves as it was, the STEP build makes the
+  same calls in the same order (the push API keeps step's lazy traversal, so the same error
+  surfaces first), and the module keeps scx-step's own result types (`BuildError`, `Raise`,
+  `Note`, `Recognition`) that the CADIR reader must also give. scx-p21 is std-only, so the edge
+  costs compile time and nothing else. The module imports nothing of p21, so a later move to
+  cadir or a crate of its own is a file move plus re-exports.
+- Against: a neutral reader depends on a crate named for a format and pulls scx-p21 in
+  transitively. The result types are named for STEP's build (`BuildError`), which a CADIR caller
+  will read as odd.
+- Alternatives rejected: **scx-stitch** (stitch heals within a distance; the assembler builds
+  exactly what the source says and only records raises, so putting it there blurs R22's line
+  between building and healing). **cadir below step** (cadir would own the types step returns:
+  `BuildError`, `Note`, `Raise` and the shell roles move, a public-API churn on every step
+  caller for a placement question). **A new crate `scx-assemble`** (cleanest name, but not in
+  01's crate table and it needs a ruling; it stays the move to make if a third reader appears).
+- Adversarial check. *"The model should carry step's plans too, so the model moves with the
+  step"* (CD0's conditional): step does not need `Model` as an intermediate; making the STEP build
+  copy its entities into string-keyed `Model` values would add a linear copy and string keys to
+  every STEP import for no correctness gain. Both readers share the step at the `Assembler` API
+  instead, which is where parity is decided. *"The `u64` keys leak STEP's entity numbers into a
+  neutral API"*: they are the caller's keys, never read for meaning; CD2 maps each string id to
+  its index. *"Opaque `Corner` is ceremony"*: it makes an edge whose vertex the assembly never
+  made unrepresentable, which matters once a hostile `Model` drives the API.
+
+### What landed
+
+- `crates/scx-step/src/assemble.rs` (+ `assemble/seam.rs`, moved from `build/seam.rs`):
+  `Assembler::{new, allowance, vertex_of, add_vertex, edge_of, add_edge, add_face, note,
+  recognized, finish}`, the specs `ShellSpec`, `EdgeSpec`, `BoundSpec`, `FaceSpec`, the opaque
+  vertex handle `Corner`, the result `Assembled`, and `allowance(doc, uncertainty)` and `sew`.
+  An edge's sense comes back as `Sense`, not a bool.
+  Main's 11-30 stitch lineage (`through`: a stitched body's edge and vertex maps follow the
+  stitch) and the scratch-taking `volume_sign` came in with the merge and live in `sew` and
+  the orientation step.
+- `crates/scx-step/src/build.rs`: the p21 front end (`Reading`: exchange, reader, assembler),
+  `build`, `build_closing_gaps`, `import` unchanged in signature and behaviour.
+- `crates/scx-cadir`: `Model` (units, `tolerance: Option<f64>`, and per-kind tables of bodies,
+  regions, shells, faces, loops, coedges, edges, vertices, curves, surfaces), all plain data
+  with public fields and `String` ids. Topology after STEP: `FaceLoops::{Unspecified,
+  Classified}`, `Boundary::{Vertex, Ring}`, `EdgeCarrier::{Free, Endpoints, Curve, Bounded}`,
+  a crate-local `Sense` and `BodyKind`. Carriers: `CurveCarrier::{Line, Circle, Ellipse,
+  Parabola, Hyperbola, Nurbs, Polyline, Degenerate, Placed, Other { kind }}` and
+  `SurfaceCarrier::{Plane, Cylinder, Cone, Sphere, Torus, Nurbs, Extrusion, Revolution, Placed,
+  Other { kind }}`; placements are a 3×4 matrix the reader checks for rigidity; `LengthUnit`
+  with `Other { name, millimetres }`. Nothing is validated on construction (CD2 does it).
+  `scx_cadir::assemble` re-exports the step. Edges: brep, step, stitch (brep and stitch for
+  CD2). The crate's own `Sense` is used rather than `scx_num::frame::Sense`, whose meaning is
+  about frame axes and which has a `Default`.
+- `layers.txt`: `scx-cadir` after `scx-step`. Workspace members and default-members.
+
+### Sources
+
+The pin's `solidcore-cadir` (`lib.rs`, `geometry.rs`) for what the reader needs from the model
+and the lesson that its records are finished as STEP's are; cadmpeg-ir 0.6.12's `topology.rs`
+(Apache-2.0, read for shape only: face loops, loop boundary, edge carrier, shell members); ISO
+10303-42's topology for the senses and `VERTEX_LOOP`. The decision to keep the pin's "finish as
+STEP does" is kept because it makes STEP parity structural, which beats a parity test.
+
+### Tests and work counts
+
+- `scx-step/tests/assemble.rs` (3, new): a box `[0,2]×[0,3]×[0,4]` fed straight to the
+  assembler: 8/12/6 entities, volume 24 (closed form), no notes, import check clean; fed with
+  every normal inward, one `TurnedShell` and volume +24; face keys back in order.
+- `scx-cadir/tests/model.rs` (4, new): a hand-built unit cube (counts; each edge used twice in
+  opposite senses; every loop closes) and a hostile model as a plain value.
+- The 138 existing scx-step tests pass unchanged (none edited or removed).
+- Work added to the STEP path: one `BTreeMap` lookup per vertex made and per edge made (the
+  assembler's own guard against a repeated key, which the front end already checked). Nothing
+  else: the same entity reads, inversions, gap enclosures and pcurve writes in the same order.
+- Difftest: not run; scx-difftest does not compare scx-step.
+
+### Open
+
+- CD2 maps string ids to `u64` keys and reads carriers through scx-step's `geom` equivalents;
+  any shared carrier-to-`Curve`/`Surface` conversion it needs is its call.
+- The result types keep STEP's names (`BuildError`, `Built`); a neutral rename is a later
+  cleanup if a third reader appears (with the move to `scx-assemble`).
+- Angular tolerance is not in `Model` (scx reads none); add it when a reader needs it.
 ## 13. FA1 as built (11-30)
 
 ### 13.1 What it builds
@@ -1256,6 +1708,724 @@ choices above are judged on the real file and the truths.
   with serde, so a comparison needs a pin build (as IS1a's optional `t_native`).
 - `FaceSource::BoxFace::axis` is kept as written (0 to 2 expected); the pin's checks do not
   range it, so neither does the mapping.
+
+## 15. FA2 as built (11-30)
+
+### 14.1 What it builds
+
+In `scx-fates` (`src/role.rs`, 280 lines; `tests/roles.rs`, 400), on top of FA1:
+
+- `End { Start, Finish }`, `Part { Whole, Before, After }`.
+- `Role`: `Wall { piece, lp, segment, part }` (extrude, revolve, sweep), `Side(j)` (loft wall `j`),
+  `Cap(End)`. `Ord`, so iteration is deterministic. No position in a body appears anywhere (R21).
+- `Roles`: a map from `FaceId` to `Role`, at most one role per face and one face per role.
+  - `insert(face, role)` is the one mutation, checked (`RoleError::{FaceTwice, RoleTwice, TooMany}`,
+    kind `Refused`, stable names, Display). A refused insert adds nothing.
+  - Plain-id constructors, one per maker shape, all returning `Result`:
+    - `walls(&[Vec<FaceId>], start, end)` for extrude;
+    - `swept(&[Vec<Vec<FaceId>>], start, end)` for sweep (`[piece][loop][segment]`);
+    - `revolved(&[Vec<SegmentFaces>], start, end)`, where `SegmentFaces` is `OnAxis`, `Whole(f)` or
+      `Split { before, after }`, the plain-id image of scx-make's `Wall`;
+    - `skinned(&[FaceId], start, end)` for loft.
+    The caps are `Option<FaceId>` because a full turn and a closed path have none.
+  - `role(face)`, `face(role)`, `len`, `iter`.
+- `Step::with_roles(Roles)` and `Step::roles()`. `History::roles(step)` and `History::role(face, step)`:
+  step `i` records the roles of body `i + 1`. `push` refuses (`Conflict::NotAlive`, doc widened) a
+  step whose roles name a face the body it makes does not hold; the history is unchanged.
+- scx-brep: `Changes::made(&Brep)`, the first edit of a history (every live face, edge and vertex
+  created with no origin). `Changes` is `#[non_exhaustive]` and `Origins` has no public
+  constructor, so no outside crate could build a maker's first step without it. It is the only
+  change outside scx-fates (`changes.rs`, not `then.rs`).
+
+scx-fates has no edge to scx-make; the tests (dev-dependency) convert each maker's map. The only
+new dev-dependency is scx-planar, for the profiles.
+
+### 14.2 Tests (truth, not pin numbers)
+
+- Each maker's body: every face has exactly one role, every role names a face of the body, `face`
+  inverts `role` (partition).
+- Where the profile put it, read from the face's bounding box against the profile's own
+  coordinates:
+  - extrude (square with a hole, z 1 to 8): the cap z ranges, each outer segment's wall box equal to
+    its segment's, hole walls inside the hole;
+  - revolve: a quarter turn's caps at z = 0 and x = 0; a full turn has no caps; a segment on the
+    axis has no face and no role; an arc touching the axis is `Before` and `After`, equal to the
+    maker's two faces;
+  - sweep (two line pieces, mitred): cap ranges, piece 0 walls inside the first leg's x range, piece 1
+    walls reaching x = 4;
+  - loft (two squares, 20 apart): four sides spanning z 0 to 20, caps at both.
+- History: an extrusion recorded as step 0 (`Changes::made`, `check_head` passes), a slot cut through
+  its end cap as step 1: roles read back for step 0 only, the cap follows to two or more faces of
+  the cut body, and roles naming an id the step did not make are refused with the history equal
+  before and after.
+- Doubles: `FaceTwice`, `RoleTwice`, a repeated id in a constructor.
+
+### 14.3 Decisions (proposed for ruling)
+
+1. **`Role` is one enum with `piece`, `lp`, `segment`, `part` in `Wall`, and `Side(j)` apart.**
+   - For:
+     - Extrude, revolve and sweep share the `[loop][segment]` shape. Sweep adds a piece and revolve
+       adds a cut part, so one shape names all three.
+     - A loft's wall `j` is between segments of every section, not a profile segment, so it gets its
+       own variant instead of a made-up loop.
+   - Against: an extrude's walls carry an always-zero `piece`.
+   - Adversarial check: one variant per maker (`ExtrudeWall`, `SweepWall`, ...) would stop a
+     feature from asking "the wall of segment 3" across makers. That question is what FE2 and
+     frames need.
+2. **Plain-id constructors per shape, plus `insert`, not one `walls(&[Vec<FaceId>], &[FaceId], &[FaceId])`.**
+   - For:
+     - 86 §2.6's signature takes caps as slices. Caps are zero or one face, so `Option` says that.
+     - It covers sweep pieces, revolve's `OnAxis` and `Split`, and loft sides, which the one signature
+       cannot hold.
+   - Against: four constructors where the plan had one.
+   - Adversarial check: `insert` alone would make every caller write the loops. The constructors
+     keep the maker-to-role mapping in one place, and the tests exercise all of them.
+3. **Roles are checked at `push` against the body the step makes.**
+   - For: a role on a face that is not there is the stale name 86 §2.3 hunts. The check is one bit
+     per role.
+   - Against: a step made by an operation other than a maker may record roles for faces it only
+     kept. That is allowed (alive after the step).
+   - Adversarial check: checking only at read time moves the failure from the writer to every reader.
+4. **`Changes::made` in scx-brep.**
+   - For: the first step of every history is a maker's body from nothing. Without it a history
+     starts at a body the maker never produced.
+   - Against: a new public constructor on `Changes`.
+   - Adversarial check: adding a `Step::made` in scx-fates would need `Origins` public, a larger
+     change to brep than one constructor.
+5. **A maker's roles are not derived from its `Changes`.**
+   - For: a maker returns a map, not `Changes` (§2.2). The map is the information.
+   - Against: two things stored per step (`Changes` and `Roles`), as the plan said.
+   - Adversarial check: nothing in `Changes` says a face was a segment's wall, so no derivation exists.
+
+Sources consulted: 86 §2, §13; scx-make's own maps and their tests; the pin's `FaceOrigin::Profile`
+and `Cap` (reference only, not ported: it names by position and is stored beside the change class).
+
+### 14.4 Work and cost
+
+- Existing path changed: `History::push` now applies a step to a clone of the head's bit sets, then
+  swaps it in, so a refused roles check leaves the history untouched. Added work per push is one
+  clone of three bitsets of `ceil(max_id / 64)` words each (about 1 word each on the test chain)
+  where there was none; the step's own `apply` work is unchanged. Counted by reading the code, not
+  timed; no step is made in a loop of consequence (one push per edit, next to a boolean of hundreds of
+  microseconds, 13.5).
+- New code: `Roles` builds in time linear in the faces (a map insert per face, one `face(role)` scan
+  per insert, so quadratic in faces for the constructors: a maker's wall count, tens). `face(role)`
+  is a scan.
+- No difftest (nothing compared to the pin).
+
+### 14.5 Checks (on the build host, optimised test profile)
+
+- `cargo fmt --all --check`: clean.
+- `cargo clippy -p scx-fates -p scx-brep --all-targets -- -D warnings`: clean.
+- `cargo nextest run -p scx-fates`: 15 tests run: 15 passed (9 FA1, 6 FA2).
+- `cargo run -q -p xtask -- lint`: passed (36 crates in order, 1187 headers).
+
+### 14.6 Open
+
+- FA3's record must store `Roles` beside each step's `Changes` (format version 1 has no slot for them
+  yet).
+- `Roles::face` is a linear scan. A reverse map would cost a second copy to keep equal. A caller
+  asking many roles of a large body should read `iter` once.
+- Screw, cone, cylinder and the other primitives' face maps are not covered (86 §8 names extrude,
+  revolve, sweep and loft).
+- Sheet makers (`revolve_sheet`, `sheet`) fit `walls` and `revolved` with no caps, untested here.
+
+## FA3 as built (11-30)
+
+### What landed
+
+`History::{to_bytes, to_text, from_bytes, from_text}` (`scx-fates/src/record.rs`): the history as a
+record through `scx-record`'s `Sink`/`Source`, magic `SCXH` (`scx_record::HISTORY`), format version
+1, binary and text from one `put`/`take`. `LoadError::{Read(ReadError), Fit(FateError)}`.
+
+Layout: header; the start's faces, edges, vertices as three tables by id (`Sink::slots`, a live
+slot per held id, runs of gaps as counts); then a list of steps. A step is its `Changes` (per kind:
+`replaced`, `created` with each origin list, `merged`, `coincident`, `removed`, `split`, every list
+as the operation returned it, ids as `u32`) and a flag then, if set, its `Roles` as (face, role)
+pairs in ascending face order. Not stored: heirs (`Step::new` rebuilds them), the head (rebuilt by
+`push`), the bodies.
+
+### Decisions (proposed coordinator rulings)
+
+1. **The start is stored as held ids, the next id derived.** For: `Alive::of` gives next = greatest
+   held + 1, so the held set fixes it; a table ending in a gap would be a second spelling, so the
+   reader refuses it (`NonCanonical "start"`). Ids not positions: a face is the number it has in
+   its body, and the test uses a body with gaps in every table. Against: a live slot costs a tag
+   byte per held id, where runs of (first, count) would cost less on a dense start. The primitive
+   gives the cap check (`Limits`, `TooMany`) and the gap rules for free, and a start is read once.
+   Adversarial: a start of 1e6 faces is 1 MB of tags; acceptable beside the body record it
+   accompanies, which is far larger.
+2. **Reading is `take` then `push` per step; a step that does not fit is `LoadError::Fit` with the
+   push cause.** For: a decoded history is one `push` could have built, and the fit check (live,
+   fresh ids, roles on made faces) is the same code, not a second one. Against: `ReadError` has no
+   offset for a fit refusal (it names the step instead); `scx-record` cannot hold the cause (the
+   crate edge would point up). Rejected: a `ReadCause::History` variant in scx-record.
+3. **The reader enforces what `Changes` documents** (lists sorted by id, `merged` by survivor,
+   `coincident` by (operand, entity), `absorbed` ascending, `taken` sorted, new origins in
+   `Origins::normal` form, roles faces ascending and unique) with `NonCanonical`, at the offset of the
+   list. For: consumers binary-search these lists; a record is untrusted input. Against: the writer
+   does not check (hand-built unsorted `Changes`, since the fields are public, are written and then
+   refused). A writer check needs a `WriteCause` scx-record does not have; operations return sorted
+   lists, so only a hand-built value meets it. Tested as such.
+4. **`Option<Roles>` is a flag, so no roles and empty roles are two records** (each reads back to
+   itself). For: `Step::roles()` tells them apart, so the record does too. Against: a maker with
+   no faces cannot make it matter.
+5. **Two small edits outside scx-fates.** `scx_brep::Origins::new` (public form of the private
+   `normal`, which the reader needs to build and to check the normal form) and `scx_record::tags!`
+   exported (`#[macro_export]`; the history's six enums use it, so the tag/word maps stay
+   exhaustive matches) plus `HISTORY` beside the other magics (one place sees every magic). Rejected:
+   a copy of the macro in scx-fates; hand-written `Tag` impls.
+6. **Version dispatch.** One version; `take` reads it and a later one adds a `match` there (01 §7.4).
+7. **Fold results are histories**, so they are records: tested.
+
+### Sources
+
+Only scx-record's own primitives and the body record's conventions (63 §7, `body.rs`). The pin
+stores no history (its `History` lives in `Metadata`, 86 §2.2), so there was nothing to compare; no
+other kernel's history format was read.
+
+### Work and cost
+
+- Existing paths: none changed in work done. `Origins::new` and the macro export add no work;
+  `History`'s three fields became `pub(crate)`.
+- New code, optimised test profile, the 4-step block chain (10 faces at the end): 1711 bytes, 1936
+  bytes of text; write 2.6 us, read (decode plus four `push`es) 12.4 us.
+
+### Tests (`scx-fates/tests/record.rs`, 15)
+
+Truth tests: a chain of real booleans and a face merge round-trips in both encodings, every prefix
+of it too, and text to binary gives the same bytes; every query (fate, origins, `check_head`, a
+fold) on the read history equals the written one; the start of a body with id gaps keeps ids;
+the empty history is exactly `SCXH`, version 1 and zeros; a maker's roles and one of every `Role`
+variant round-trip; every list and every `Origin` kind round-trips; wrong magic (and the body
+record's), newer version (`Unsupported`), version 0, every truncation, trailing byte, a start table
+ending in a gap, a table over `Limits` (`Exhausted`), unsorted `removed`, `Free` beside another
+origin, and a step that names entities the start lacks (`Fit(Conflict)`, then the same bytes on the
+right start fit); every single-bit flip of the chain's bytes either is refused or re-encodes to
+itself; same edits, same bytes.
+
+### Checks
+
+- `cargo fmt`: clean.
+- `cargo clippy -p scx-fates -p scx-record -p scx-brep --all-targets -- -D warnings`: clean.
+- `cargo nextest run -p scx-fates -p scx-record`: 101 passed (with the 15 new and the earlier
+  FA1/FA2 tests; scx-record's 3 skipped are its own ignored ones); `-p scx-brep -E 'test(changes)'`:
+  38 passed.
+- `cargo run -q -p xtask -- lint`: passed (37 crates in order).
+- No difftest (nothing compared to the pin); no wasm check (scx-num/algo/nurbs untouched).
+- Run again after merging main (which carries BR-then's `Changes::then`): same results. Nothing here
+  calls `then` except the fold test, which passes with the fix.
+
+### Open
+
+- `ReadError` has no slot for a fit refusal's step; `LoadError::Fit` carries it. If more records
+  need a checked rebuild, a shared "checked after read" cause in scx-record is the place.
+- Compaction (`IdMap`) is not a step kind (as 13.8): a history across one starts again.
+- The writer does not refuse unsorted hand-built `Changes` (decision 3).
+- A record that wraps a history inside a larger one (a saved design) needs a nested form without
+  header; `put`/`take` are private until that caller exists.
+## WE1 as built (11-30)
+
+`scx-weld` (layer 9, after `scx-step`; edge weld → make, plus brep, curve, num, planar,
+surface). One bead per call; the list is WE2.
+
+- API. `bead(&Brep, Joint { edge, legs, along }, Crown, &Cx) -> Result<Bead, BeadError>`.
+  `Legs::{Distances, DistanceAngle, Chord}`; `Crown::{Flat, Convex(h), Concave(h)}`. `Bead`
+  holds `done: Done<NoItems>` (a new body, empty `Changes`, R19), `faces: BeadFaces { crown,
+  sides, ends }` and the checked `Section` (legs, wedge, chord, toe angles, bound, arc, area in
+  closed form). `BeadError::{Refused, Unsupported, Exhausted, Stopped, Defect}`, each cause typed
+  with the numbers that decided it.
+- Build. The section (edge point, two toes, line or arc crown) goes to `scx_planar::Region` and
+  `scx_make::extrude` along the whole edge: the crown is an exact plane or cylinder through both
+  toe lines.
+- Toe and room check. Each face's trims are read once in closed form in the joint's frame
+  (line: linear; circle and ellipse: `k + a cos t + b sin t`). The slab ends are cut at exact
+  roots and `w`'s least value is taken at piece ends and its turns. `LegPastFace` names the exact
+  room. Other trim kinds are `Unsupported::TrimKind`.
+
+### Decisions
+
+1. **Typed `Crown` instead of a signed sagitta (86 §5.4).** For: the sign stops carrying
+   meaning, and a sagitta at or below the zone is refused as `Crown` instead of quietly becoming
+   flat. Against: one more type than the pin. Adversarial: is a tiny sagitta a valid ask that
+   should round to flat? No. Rounding would return a different face kind than the one asked for.
+2. **`ObtuseToe` kept, typed `Unsupported`, not `Refused`.** For: the pin refuses it because its
+   ball blend folds. That is a limit of the construction, not of the geometry; the extrude build
+   could make this bead. Against: the caller gets no bead where one exists. Open: lift it once
+   a truth for the obtuse crown is agreed.
+3. **Room over the whole strip, stricter than the pin's toe line.** For: a hole or notch between
+   the edge and the toe also leaves the bead off the face, and the pin's 33 toe stations miss it.
+   Against: some beads the pin makes are refused here. Adversarial: those beads hang over a hole,
+   so they are wrong per truth over pin.
+4. **`&Cx`, not `&mut Cx`.** Nothing in `Cx` is mutated; the budget is a local copy.
+5. **Throat and overhang bound left out.** Both are informational, with no refusal depending on
+   them; they go to WE2 or later if a caller asks.
+6. **Tangent and outside edges** are refused by `EFF_ZERO_RAD` on `out1 · into2`.
+
+Sources: the pin's `weld_bead.rs`, `bead.rs` and `chamfer.rs` (refusal set and closed forms
+read, not ported); laws of sines and cosines and circle segment geometry for the section;
+Piegl and Tiller, *The NURBS Book*, ch. 7, for the conic parametrization the room reads.
+
+### Cost (release build, measured outside the repo)
+
+- Square corner, legs 5: 8 work units (2 edge uses, 3 + 3 trim reads).
+- Flat bead built: 18.2 µs. Convex: 21.1 µs. `LegPastFace` refusal: 0.2-0.3 µs.
+- The pin: 2 × 33 point-on-face classifications per bead, plus up to 64 halvings × 33 on a
+  refusal. Here: 6 trim reads, one pass, no halvings.
+
+### Tests (14 in `tests/bead.rs`, 1 unit test in `room`)
+
+Volumes are checked against the closed-form area × length at 1e-9 relative (`scx_mass`), and
+each body passes `scx_check` at import scope. Pin rows covered: square flat bead (right
+triangle), 60° chord bead (equilateral), convex crown (cylinder through both toes), concave
+crown, distance-angle legs (law of sines), unequal legs along the picked face, sagitta past its
+bound (`BeadCutsFace` names the fit), leg past the face (room exactly 40), outside and tangent
+edges, curved joint, obtuse toe, leg below resolution, hostile sizes, `along` off the edge. Unit:
+the room reaches a dipping arc at its turn (`9 - √50`, 3 units).
+
+Checks: clippy `-D warnings`, nextest 15/15, fmt, `xtask layers` (36 crates), `xtask headers`,
+rustdoc `-D warnings`.
+
+Open: lift `ObtuseToe`; throat; WE2 bead lists and `BeadsMeetAtVertex`.
+
+## WE2 as built (11-30)
+
+`scx_weld::beads(&Brep, &[Joint], Crown, &Cx) -> Result<Vec<Bead>, BeadsError>`, in
+`crates/scx-weld/src/beads.rs`. The 15 inventory rows (81-data, `step 11 helper scx-weld`, ops
+`bead.rs` unit test and 14 of `tests/bead.rs`) are covered as outcomes in `tests/beads.rs`
+(its header maps each pin test to ours); 17 tests in all.
+
+- API. One body, one crown for the call (a weld has one profile), the beads in the order of the
+  picks. Each bead is exactly `bead(body, joint, crown, cx)`: its record bytes do not depend on the
+  order or on the other picks (tested by encoding). `BeadsError::{NoJoints, TwiceListed,
+  Joints(Vec<JointFailure>), MeetAtVertex, Stopped}`. The helpers `BeadRefusal::largest_leg` and
+  `largest_sagitta(floor)` return the retry size only when it is finite and above the zone;
+  `BeadsError::largest_sagitta` is the smallest fit over all failures, so one retry clears them.
+- Order. Failures are sorted by edge id and all reported, not the first met; a duplicate or
+  a vertex is named by its smallest id. Only `Stopped` depends on timing.
+- Not carried over from the pin: a list of bodies (the signature takes one `&Brep`, the caller
+  loops), a body listed twice, an `Argument` catch-all (each cause is typed on its joint), the
+  halving that found the fit (the room and the bound are closed forms).
+
+### Decisions (proposed coordinator rulings)
+
+1. **Joints sharing a vertex: refuse, typed `MeetAtVertex { vertex, edges }`.**
+   Options: (A) refuse; (B) build each prism with square ends; (C) mitre the ends in the bisector
+   plane; (D) union the beads.
+   For (A): the straight prisms on two inside edges at a foot corner leave a void of
+   about `leg1 · leg2` at the corner (or overlap where three planes meet), so (B) returns
+   bodies that are wrong for a weld; (D) changes the contract of one body per joint, adds a
+   weld → boolean edge, and still has the void. (A) is what the pin does and loses nothing a
+   caller can have now, since each joint alone still builds.
+   Against (A): the block-foot corner, the common real case, is refused. (C) is right for
+   equal legs on a shared face but is a new construction (a mitre between two sections, then
+   non-planar ends when legs or crowns differ), not an S task.
+   Adversarial: could a pair be wrongly refused? Edges that continue each other in a line on
+   the same faces (an edge split by a vertex) share a vertex and their beads would meet end to
+   end with no corner. I tried to make such a body (a union merges the seam; `scx-brep` has no
+   edge split call) and could not, so a carve-out would be untested code. Not built: they are
+   refused too, and the case is Open. Could a pair be wrongly accepted? Yes: two parallel
+   joints closer than the legs (a narrow groove) overlap with no shared vertex. Beads are
+   separate bodies, so that is a union the caller can take; Open.
+2. **Build every joint, then look at corners.** For: a joint that cannot have a bead alone
+   (outside edge, leg past the face) is reported as that, not hidden behind a corner. Against:
+   a refused corner call wastes up to n bead builds (about 20 µs each, WE1). Accepted: it is
+   the refused path.
+3. **All failures as a set, not the first.** For: the answer cannot depend on the pick order,
+   and one report shows every joint to fix. Against: one more type (`JointFailure`). The pin
+   returned the first error, and found "the smallest fit over several joints" by a special
+   case for sagitta only.
+4. **A shared `Crown` per call.** For: the pin's one weld one profile; the fit across joints
+   is then one number. Against: no mixed crowns in one call; a caller makes two calls. Per-joint
+   crowns are the same call shape with a field added if a caller asks.
+5. **A fit is a size only above the zone.** The pin's `fit = 0` is "no room". Here the fit is
+   `Option<Length>`, absent for 0, NaN, infinity or a size not above the zone, since a retry at
+   it would be a different refusal. Truth over pin: a face 5e-5 wide with zone 1e-5 gets a
+   bead of leg 5e-5 (a valid solid, tested); the pin's eight-times floor refused every leg
+   there. The pin's floor is a tolerance rule, not geometry.
+
+Sources: the pin's `solidcore-ops/src/bead.rs` and its 15 tests (shape and refusals read, not
+ported: its call took a list of bodies, one `f64` sagitta, a status-number refusal); WE1's
+`bead` (the only bead builder here); no other kernel has an equivalent list (checked
+docs/research/60 and 66's index: none lays weld beads).
+
+### Cost
+
+No work is added to an existing path. `beads` is n calls of `bead` (WE1: 8 work units and
+about 18-21 µs each) plus an id sort and a map of 2n entries (nanoseconds; not timed). The pin
+did one kernel call per body and one halving search per refusal; here none.
+
+### Tests (17 in `tests/beads.rs`)
+
+Flat bead (triangle area × length), convex and concave (circular segment), pick order and
+order independence by record bytes (also across a second body), `along` for each joint, the
+leg past a face (room exactly 45, retry at it builds), a 1e6 leg past a 0.05 face, a 5e-5
+face, the fit helper's bounds, sagitta bounds (`(c/2) tan 67.5` and `(c/2) tan 22.5`) with a
+retry at the fit, the smallest fit across two joints in both orders (equal errors), vertex
+refusal (same corner named for any order and any extra pick; each bead alone builds; opposite
+feet build), bad arguments, the input's refusals as a sorted set, and `Stopped`. Every body
+passes `scx_check` at import scope. None removed or weakened.
+
+Checks: clippy `-D warnings` on `scx-weld --all-targets`, nextest 31/31, rustdoc
+`-D warnings`, `xtask lint`, `layers`, `headers`, fmt. The wasm check and difftest are not
+needed (no scx-num/algo/nurbs or compared code touched).
+
+Open: edges that continue each other in a line (a mitre-free meeting); overlapping beads on
+close parallel joints; the corner itself (mitre, #17916); per-joint crowns; `ObtuseToe`, throat
+(WE1).
+
+
+## WE3 as built (11-30)
+
+`scx_weld::{contour_mark, v_groove_height}` with `Facing`, `Side`, `WeldContour`, `SymbolError`,
+in `crates/scx-weld/src/symbol.rs`. Two plane constructions on `scx_planar::Seg2` and
+`scx_num::vector2d` types, no dependency added. The 8 inventory rows (kernel
+`weld_symbol/tests.rs`) are covered as outcomes in `tests/symbol.rs` (its header maps each pin
+test to ours); 9 tests. The tess wrapper (2 rows) is application, as 86 §1.2 says.
+
+- API. `contour_mark(face: Point2, Facing, size: Length, WeldContour) -> Result<Seg2,
+  SymbolError>`: a `Seg2::Line` for `Flush`, a `Seg2::Arc` (radius 1.5 g, sweep 60 degrees,
+  chord equal to the flush line) for `Convex` and `Concave`. `v_groove_height(Length) ->
+  Result<Length, SymbolError>`. `Facing::new(UnitVec2, Side)` is infallible;
+  `Facing::from_directions(tangent, outward)` takes vectors of any length but zero, as the pin
+  did, and refuses non-finite, zero, or more than 1e-9 off a right angle. `SymbolError::{NotFinite,
+  ZeroDirection, NotPerpendicular { dot }, Size { value }}` (all `Refused`).
+- Idiom hunted: the pin's call took two free vectors and then refused them for not being
+  perpendicular, and recovered the side from `signum` of their cross product. Here the
+  outward normal is the tangent's quarter turn to a `Side`, exactly, so the arc's turn needs no
+  recovery and a non-perpendicular pair has no way into `contour_mark`. The pin's `InvalidInput`
+  text becomes typed causes carrying the value that decided them.
+
+### Decisions (proposed coordinator rulings)
+
+1. **`Facing` (unit tangent plus `Side`) instead of tangent and outward vectors.**
+   For: perpendicularity is true by construction, the sign of the turn is a named type, and the
+   check happens once at the boundary where a caller holds raw vectors. Against: a caller with
+   two vectors makes one more call (`from_directions`); one more type than the pin.
+   Adversarial: does the check lose information? A pair within 1e-9 of square is accepted and
+   snapped to exactly square (the pin used the given outward in the offsets, off by at most
+   1e-9 of the size; below any drawing's resolution), and the side is decided by the same
+   handedness. Tested on both sides and at a 1e-10 skew.
+2. **Sizes as `Length`.** For: units say what the number is; matches `Crown`, `Legs`. Against:
+   a wrapper over `f64` for a drawing quantity. Adversarial: symbol sizes are drawing units, not
+   always mm? The type is a unit-free mm number in practice; the value is only scaled, never
+   compared with a tolerance.
+3. **Arc kept as `Seg2::Arc { centre, radius, start, sweep }`, not a conic or a Bezier.** For:
+   the type the planar crate and the drawing both use; the arc is exact, not approximated.
+   Against: angles are floats, so ends are within an ulp or two of the flush line's ends, not
+   bit equal. Adversarial: is that an error? No: the tests bound the ends at 1e-9 for size 4
+   (observed far less); `Seg2::end` computes them, never stored (as `Seg2` already says).
+4. **Own error type, not `PlanarError`.** For: none of the planar causes fit (they name loops
+   and segments), and `weld → planar` is already the edge. Against: another error type in the
+   crate (as `BeadError` is another). Adversarial: could one `WeldError` hold bead and symbol
+   causes? A caller of a drawing mark never meets a bead cause; merging would make every match
+   non-exhaustive for no reason.
+5. **`atan2` through `scx_num::fmath`**, as the workspace lint requires, so the arc's start
+   angle is the same on every platform.
+
+Sources: the pin's `weld_symbol.rs` and its 8 tests (shape and refusals read, not ported); the
+geometry is plane geometry (equilateral triangle, circle through a chord of one radius, sagitta
+`r (1 - cos 30)`); ISO 2553 / AWS A2.4 weld symbol conventions are not read here (the mark's
+size and where it is drawn stay with the caller, as at the pin). No other kernel has the
+construction (60 and 66 checked: none).
+
+### Cost (release build, measured outside the repo)
+
+No existing path changes. `contour_mark`: 6 ns flush, 10 ns arc (1e6 calls); `v_groove_height`:
+a multiply. No allocation.
+
+### Tests (9 in `tests/symbol.rs`, 40 in the crate)
+
+Over 32 facings (16 tilts, both sides): flush ends at exactly +-0.75 g along the tangent and
+`0.5 g + 1.5 g (1 - sqrt 3 / 2)` off the face; arcs start and end at the flush ends; radius
+1.5 g, sweep 60 degrees, chord equal to the radius; convex and concave bulge on the right
+side by `r (1 - cos 30)` with the crown over the chord's middle; the tilt from the tangent
+(`2 pi / 3 - pi / 4` for the fillet diagonal, `2 pi / 3` flat, mirrored for `Right`); any
+length is its own direction (diagonals, scale 2 and 3, 1e200); the groove's equilateral
+triangle; hostile input (each non-finite, zero, size cause typed); perpendicularity checked
+on the way in. None removed or weakened; no inventory row dropped (the two perpendicularity
+asserts of `hostile_input_is_refused` move to `Facing::from_directions`, where the check now is).
+
+Checks: fmt, clippy `-D warnings` on `scx-weld --all-targets`, nextest 40/40, rustdoc,
+`xtask lint`, `layers`, `headers`. Wasm and difftest not needed (no scx-num/algo/nurbs or
+compared code touched; the pin's function has no difftest row).
+
+Open: a caller in the application that holds the record's plane types needs a conversion at the
+edge (IS3, not here); the tess wrapper's 2 rows stay application tests; sizes per standard.
+## FR4 as built (11-30)
+
+**Built.** `scx_frames::gusset` (one new module; `lib.rs` gains `pub mod gusset;`, the shared
+error enum is untouched: `GussetError` lives in the module). Inventory: the one gusset row.
+
+- `Support::new(Frame, Vec<Region>)`: a face's plane (frame `z` is the normal) and its material in
+  the frame's own `x, y`. Regions of one support may overlap or touch, and the planar Boolean
+  treats an operand as their union, so split coplanar faces need no merge. `Support::pick` is the
+  pin's `support_pick`; `coplanar(first, other, size, res)` is `same_plane`/`support_plane`.
+- `plan([&Support; 2], Dimensions, Placement) -> Plan` from numbers alone: the outline (a
+  `Region`), the two levels, the two contact strips (each in its support's own frame).
+- `Plan::prove(self, [&Support; 2], &mut Cx) -> Gusset` runs `strip \ material` per support and
+  returns a `Gusset` only if both are covered. `prepare` is `plan` then `prove`. `Gusset::body`
+  extrudes the plate through scx-make and returns `Plated { done: Done, faces }` (R19: the caller
+  runs the contract).
+- `GussetError` (typed, `kind()`/`name()`): `NoMaterial`, `Resolution`, `NotFinite`,
+  `Dimension{which, value}`, `Consumed{leg, left}`, `ClipTooLong`, `Parallel{sine}`, `JointFar`,
+  `NoCommonSpan{shared}`, `NotCoplanar{deviation}`, `Uncovered{support, area}`, and the causes of
+  scx-planar, the planar Boolean and scx-make.
+
+**Decisions** (proposed coordinator rulings; For / Against, with the adversarial check):
+
+1. *Typestate instead of `prepare` plus a caller's check.* Only `prove` makes a `Gusset`.
+   - For: the pin's `plan` returned strips that "ops checks"; skipping the check was possible.
+   - Against: two steps for the caller. Answered: `prepare` is both, and `plan`'s `Plan` is useful
+     alone (outline for a drawing, strips for a weld map).
+2. *The cover rule is `remainder area <= zone x strip's half-perimeter x 2`*, in place of the
+   pin's `area x 1e-6 + 1e-8` (a relative number with no geometric reading). A remainder no larger
+   than a sliver the resolution wide all round the strip is "covered to the resolution".
+   - Against: a long thin real gap narrower than the zone passes. Answered: that gap is below the
+     resolution, which is the document's own definition of "the same place".
+3. *A support is its frame plus regions; no source/author frame pair.* The pin kept
+   `to_source`/`to_author` because a face lived in a source body placed elsewhere. Placing is the
+   application's (R23); the crate's inputs are already in one frame.
+   - Against: callers must move regions into the face's frame. Answered: that is `Region` data they
+     already have from the face's own loops.
+4. *No Béziers, no extent recursion.* scx-planar regions are lines and arcs; extents are closed
+   form (a line's ends, an arc's ends plus `centre +- r e/|e|` when on the arc, a circle's
+   `centre +- r |e|`). The pin's 24-halving positive-weight recursion and its
+   `EXTENT_TOLERANCE` go.
+5. *Parallel and nearly parallel supports.* Exactly parallel is `Parallel{sine: 0}`. The pin refused
+   `sin^2 < 1e-8` as a tolerance; here the joint point is solved by
+   `(h1 (n2 x d) + h2 (d x n1)) / |d|^2` (no `1 - dot^2` cancellation), and a joint farther than
+   `MAX_SIZE` from the first frame is `JointFar`. Anything nearer is a real gusset or fails the
+   cover proof. Against: a sine of 1e-5 is accepted if the joint is near. Answered: it is then
+   computed to full precision and proved against the material.
+6. *Dimension limits.* Legs and thickness must exceed the resolution (the pin's 0.01 mm was a
+   literal); `MAX_SIZE` 1e6 stays as a public constant (as `MAX_REACH`). Relief and clip are
+   `>= 0`; a leg left no longer than the resolution is `Consumed`; the pin's separate
+   `r + c >= leg` and "contact consumed" checks are one.
+7. *The pin's profile "area < 1e-6" check is dropped*: `Region::new` already refuses a degenerate
+   or touching outline.
+
+**Work** (throwaway timer in a deleted test file, optimized build, mean of 200; right-angle corner of two
+100 x 100 faces, legs 60 and 40, thickness 10). `plan` 22 µs (28 µs with relief and clip);
+`prepare` (plan plus two covering Booleans) 102 µs, work 22 units (98 µs, 16 with relief and
+clip); `body` 39 µs (69 µs). No existing code path changed, so nothing added work elsewhere.
+
+**Tests** (`tests/gusset.rs`, 15, all closed forms):
+
+- The pin's one row, as `a_support_without_material_or_with_a_bad_frame_is_refused` (no material,
+  mixed resolutions, a NaN frame is not even made) and `a_support_is_its_frame_and_material`
+  (rebuilding from the parts gives the same plan; the record twins are not ported, R23).
+- Right-angle outline area `l1 l2 / 2`; plate volume `area x thickness` through
+  `scx_check::contract` for all three placements and their levels; the joint at the middle of the
+  shared span; strips at the exact places on both supports.
+- Area at 60, 90, 120 degrees and 1.1 rad with relief and clip: `1/2 sin(phi) (l1 l2 - r^2 -
+  c^2 (l1 + l2) / L)`; with no relief or clip the three corners lie on the planes and the legs
+  have their lengths.
+- Offset and a narrower shared span move the plate; an arc's interior extreme (half disc, both
+  senses) and a whole circle fix the span; the same gusset after a translation.
+- Refusals: `Uncovered` with the exact overhang area (20 x 10, 3 x 60), under a hole (`16 pi`)
+  but not beside it; a seam between split faces is covered, a 4 mm gap is `4 x 10` uncovered; a
+  strip flush with the edge is covered; `Parallel` (both ways up), `NoCommonSpan{-100}`,
+  `JointFar`, every `Dimension`, `Consumed`, `ClipTooLong`, `Resolution`, `NotCoplanar`.
+
+**Sources.** The pin's `frame_gusset` and `prism::gusset` (reference and lessons: the strips, the
+levels, the polygon order; `AXIS_SNAP`-style snaps are not needed); the planar Boolean's own
+union semantics (scx-planar docs); elementary plane-plane intersection (`x0 = (h1 n2 x d + h2 d x
+n1) / |d|^2`, Mäntylä-style regularised difference for the cover test: the part of the strip not in
+the material is empty). Public documentation of commercial "gusset plate" features agrees on the
+two-support, two-contact-strip shape. Nothing was copied.
+
+**Checks.** `cargo fmt`; `cargo clippy -p scx-frames --all-targets -- -D warnings` clean;
+`cargo nextest run -p scx-frames`: "32 tests run: 32 passed" (17 before, 15 new); `xtask lint`:
+"lint: passed". No compared crate or scx-num/algo/nurbs change, so no difftest or wasm run.
+
+**Open.**
+
+- A support from a body's face: a `Support::from_face(&Brep, FaceId)` that reads the face's plane and
+  planar loops belongs with the face queries (needs a core loop-to-`Region` reader).
+- Support faces curved or conic-bounded beyond arcs (ellipses) are not representable in `Region`.
+- The plate's faces carry no lineage to the supports; a weld (scx-weld) would take the strips.
+- `coplanar`'s disc bound is conservative for a tilt about an axis through the origin.
+## IS2 as built (11-30)
+
+**What was built.** Two things in `scx-import-sc`, with the crate's edges to `scx-brep`,
+`scx-curve`, `scx-surface`, `scx-nurbs`, `scx-nurbs-surface` (Cargo, all below it in
+`layers.txt`) and a dev edge to `scx-mass`.
+
+- *The structure check*, `record::Brep::validate` (and `validate_within(items)`, `Curve::validate`,
+  `Surface::validate`): the pin's `Brep::validate` and every blend definition's `validate`, in
+  the pin's order, so a record with several defects is refused for the same first one. Files
+  `record/validate.rs` (the error), `validate/geometry.rs` (numbers, radii, knots, weights,
+  nesting to 16, forms, intervals, the 4,000,000-item budget), `validate/blend.rs` (curves,
+  surfaces, supports nested to 3, chamfer and exact-round rules), `validate/topology.rs`
+  (references, loops, regions and shells, face uses, closed shells, per-edge use lists, canonical
+  order). `StructureError { site: Site, cause: StructureCause }`: the site is a position in the
+  record (`Edge(3)`, `Use { face, loop, position }`), the cause one of 47 typed variants (blend
+  causes `BlendWhy`, 24 more) with computed `kind()` (`Depth` and `Budget` are Exhausted, the rest
+  Refused) and a stable `name()`.
+- *The builder*, `scx_import_sc::build`: `build(&Brep, &Document, &mut Budget, &Stop) -> Result<Built,
+  BuildError>` and the two constructors it is made of, `build::curve(&Edge, allowance)` and
+  `build::surface(&Face, allowance)`. `Built { draft, index, forms, stored, fitted }`: the
+  `Draft` unfinished (finishing it, the kernel's structure and geometry checks, is IS3's
+  `Trust` decision); `Index` (the id at each record position: vertices, edges, then regions,
+  shells, faces, so a record position is the entity's id); `forms` (faces whose geometry is
+  their form, with the reason); `stored` (definitions kept as data); `fitted` (each use the
+  fitter wrote).
+
+**What a record becomes** (module docs of `build` and `build/geom.rs` say the same).
+
+- Line `start + t (end - start)` is `Line::through`, polyline the degree-1 spline with segment `i` on
+  `[i, i + 1]`, splines their own knots and points (homogeneous points copied through
+  `from_homogeneous`, not divided and multiplied again).
+- A circle or ellipse (and a line that has one) carries its NURBS form: the curve SMLib holds the edge
+  as, with the interval and every pcurve in the form's parameter. The label is built exactly as
+  `Circle` or `Ellipse` on the record's frame, in radians; the form is proved on it by sampling (16
+  samples per knot span, at most 4,096), and the interval is the angle of the form at the start
+  and the turn it makes to the end, refused unless counter-clockwise and at most once round.
+- A plane is the frame with `z` the unit cross of its axes; a cylinder, cone, sphere, torus its exact
+  kind on the record's frame (normals checked against the record's `dS/du x dS/dv`); a form on
+  one is proved on it by sampling and dropped. A cone of no angle or a torus whose tube reaches its
+  axis (the kernel's constructor refuses) keeps its form as the geometry.
+- A ball patch, placed revolution or blend keeps its form as the geometry, and its record
+  surface is returned in `Built::stored`. An intersection curve (a leader only) is refused.
+- A closed shell is two kernel shells, one in the region it encloses and one in the region
+  around it; a face's normal side is the one that is not material (the pin's `to_kernel` rule),
+  turned by `forward`. A vertex loop is a loop of one collapsed edge at the vertex's uv.
+- Pcurves: on a face the kernel holds as an analytic kind, the record's are in a uv the kernel's
+  surface does not use, so each use gets the exact pcurve from its edge (as scx-step does for a
+  file's `PCURVE`s). A use with no exact pcurve is fitted under the caller's budget; on a face whose
+  geometry is a spline, the record's own pcurve is handed to the fitter for each use whose edge
+  has no form (there the record's uv is the kernel's and the edge's parameter the record's).
+
+**Decisions** (proposed coordinator rulings; each with For, Against and an adversarial check).
+
+1. *A label is the geometry; its form is a checked witness.*
+   - For: the label is the exact object (a circle, a cylinder), the kernel's constructors give
+     it exact queries, and `scx-step` and the pin (rule 13564) both make the exact kind where
+     the numbers are one. The form, a rational spline, is only the producer's route to the
+     same numbers.
+   - Against: sampling is not a proof (16 samples per span can miss a form that dips between
+     them); the pin's check is certified (`curve_on_quadrics_with_constants`).
+   - Check: a form 1e-3 off its circle is refused at an allowance of 1e-6; sampling error on the
+     exact rational circle is at rounding (1e-16 of the radius). The certificate is Open.
+2. *Pcurves of analytic faces are written, not read.*
+   - For: the record's pcurve is in the form's uv (here `[0, 4]` over a turn, in the pin's files
+     the SMLib quarter-arc uv), a mapping the kernel's analytic kinds do not have; one source of
+     pcurves (the exact writer) is the one `finish` was built to check.
+   - Against: the stored pcurves carry information (a seam's period choice, a pole's line) that
+     the writer re-derives; a producer that stored something odd is not noticed.
+   - Check: the cylinder with its seam builds and finishes with the volume `pi r^2 h` to 1e-9,
+     and the pin's real body (16 faces: 12 splines, 4 planes) builds and finishes with its
+     record pcurves given to the fitter, no fit needed.
+3. *Q13 (proposed): definitions are kept, not rebuilt.* A ball patch, placed revolution or
+   blend face keeps its form (a certified net of its definition, per the record's own doc) as
+   its geometry and returns its definition in `stored`. Rebuilding a kernel kind from a definition
+   (`Procedural` revolution, a blend) is a later row.
+   - For: nothing is lost and nothing is guessed; the face is as exact as the record made it.
+   - Against: a blend face opens as a plain spline and cannot be re-filleted or offset exactly
+     until the definition is rebuilt.
+   - Check: the cylinder wall relabelled as a placed revolution keeps its net and returns its
+     record.
+4. *The record's redundant lists are checked, not trusted.* The canonical order and each edge's
+   use list follow from the loops; they are checked (the pin does) because a record whose lists
+   disagree with its loops is corrupt, and `scx` ids are positions.
+   - Against: two sources of truth in the record; a stricter reader than a record needs.
+   - Check: the real body and all the pin's valid fixtures pass; the 28 one-defect fixtures
+     each give their own cause.
+5. *The draft is returned unfinished, and `build` takes a budget.* Whether a heal is allowed is
+   IS3's `Trust`; fitting is work (research 74), so it is charged.
+6. *Typed Unsupported refusals, not guesses:* `BackwardSheetFace` (a sheet's face used backward
+   would need its surface turned and its loops reversed), `SharedFace` (a face two shells use),
+   `IntersectionCurve`.
+
+**The pin's rows.**
+
+- `brep/tests.rs` (the structural half): `one_defect_fixtures_are_refused` (29 cases) is
+  `validate::one_defect_fixtures_are_refused_each_for_its_cause`, each with its own `Site` and
+  cause (the `version` case is the reader's: IS1b refuses it at the root);
+  `every_structure_validates_and_round_trips` is `every_valid_shape_is_accepted` (the round trip is
+  IS1b's); `the_item_budget_bounds_input_records_and_not_the_kernels_own`,
+  `spline_domains_weights_and_nesting_are_bounded`,
+  `degenerate_cone_and_torus_labels_are_valid_only_with_their_form` and the
+  blend rows are `validate.rs` tests of the same names or near; `a_reversed_face_is_walked_backwards`
+  is `build::backward_sheet` (a valid record the builder refuses as Unsupported).
+- The 19 TP-curve-c curve-record rows (81 §33): the 11 that go record to curve are
+  `build.rs` tests:
+
+  | pin row | here |
+  |---|---|
+  | `a_circle_is_its_closed_form_in_degrees` | `a_conic_edge_is_its_label_over_the_angles_its_form_turns` (radians) |
+  | `a_circle_on_its_form_keeps_it_and_a_moved_form_is_refused` | `a_form_off_its_label_or_turning_the_wrong_way_is_refused` |
+  | `a_flat_arc_about_a_far_centre_is_proved_on_its_circle_and_no_further` | `a_flat_arc_about_a_far_centre_is_on_its_circle_and_no_further` |
+  | `a_form_past_a_whole_turn_is_refused`, `a_form_that_turns_back_between_samples_is_refused` | `a_form_past_a_whole_turn_or_turning_back_is_refused` |
+  | `a_polyline_has_a_segment_per_unit`, `a_polynomial_spline_and_polyline_are_non_rational`, `a_rational_spline_keeps_its_homogeneous_points` | `polylines_and_splines_are_their_numbers_as_written` |
+  | `a_trim_runs_over_its_edges_kernel_interval` | the interval checks of the conic and line tests |
+  | `an_arc_that_needs_five_quarters_of_its_grid_is_taken_on_its_form`, `an_unevenly_parameterised_closed_form_is_the_whole_turn` | `an_arc_of_three_hundred_and_fifteen_degrees_and_an_uneven_whole_turn` |
+  | `arc_of::bad_circles_and_intervals_are_refused` | `validate::bad_circles_and_intervals_are_refused` |
+  | `a_skew_frame_or_no_radius_is_refused` (P) | `a_frame_that_is_not_right_handed_or_not_square_is_refused` |
+
+  The 8 that go the other way or are solver details have no counterpart, on purpose: this library
+  writes no record (R23): `a_circle_goes_back_as_its_label_on_its_form`,
+  `a_line_goes_back_as_the_kernel_holds_it`, `a_reversed_line_goes_back_with_its_vector_turned`,
+  `a_trim_goes_back_onto_its_edges_record_interval`, `arc_of::a_circle_is_the_arc_about_x_cross_y_from_x`,
+  `the_record_parameter_inverts_the_kernel_parameter` (the record's parameter of a kernel
+  parameter is only needed to write); `a_parameter_rounded_past_an_end_is_on_it` (the kernel's
+  solves classify against intervals themselves); `an_arc_past_a_turn_moves_back_by_whole_turns`
+  (scx intervals are radians over any range; the structure check refuses more than a turn).
+  `a_line_runs_through_its_two_points` stays P (`t_curve`'s `curve_line_through`).
+
+**Tests.** 31 new (80 in the crate): `tests/validate.rs` 9, `tests/build.rs` 21 (closed forms: a
+tetrahedron's volume `1/6` and area `3/2 + sqrt(3)/2`, a body with a tetrahedral void
+`(1 - 1e-3)/6`, a sheet's area, a cylinder with its seam `pi r^2 h` and `2 pi r (r + h)`; each
+surface's normal against the record's `dS/du x dS/dv`, on the identity and a turned frame, for
+cylinder, cones of both signs, sphere, torus, plane and plane through three points; conic
+intervals, form off label, direction; labels the kernel refuses; kept definitions; positions are
+ids; the real body), and `tests/build_fuzz.rs` 1 proptest of 400 cases (about one in ten
+edits leaves a record that validates, one in twelve builds, one in twenty finishes: no panic).
+
+**Work counts.** No existing code path changed: `record.rs` gained two lines (the module and its
+re-exports). New code on the pin's real body (88,108 bytes, 16 faces, 39 edges), optimised test
+profile, throwaway timer not committed: `validate` 23 us; `validate` + `build` 1.44 ms (0 fitted
+uses: each spline face's record pcurves were given); finishing the draft adds about 18 us;
+decoding and mapping the file is 0.52 ms. So opening a body costs about 2 ms of which the build is
+3/4, mostly the sampled form checks (16 samples per span over every spline face and conic
+form). Against the pin's `to_kernel` for the same body: IS3's row.
+
+**Bugs found.** None in the pin. Differences from the kernel's constructors worth a line:
+`Cone::new` accepts a half angle of 1e-13 (the pin refuses under 1e-12 without a form) and
+`Frame::from_axes` allows 8 epsilon of non-unit axes where the pin's kernel check is looser, so
+a hand-made record with a rounded frame is refused as `Frame` where the pin would take it.
+Neither affects what solidcore writes (the real body passes).
+
+**Checks.** `cargo fmt` clean; `cargo clippy -p scx-import-sc --all-targets -- -D warnings`
+clean; `cargo nextest run -p scx-import-sc`: 80 passed; `xtask lint`: passed (headers 1223
+files); `xtask layers`: 36 crates in order. Difftest not run (no compared code changed); wasm
+check not run (`scx-num`, `scx-algo`, `scx-nurbs` untouched).
+
+**Sources.** The pin's `solidcore-record` (`brep.rs`, `brep/topology.rs`, `brep/blend.rs`,
+`brep/tests.rs`) for the checks and the fixtures; `solidcore-convert/src/brep.rs` (`to_kernel`)
+for the region, shell and side rules; `curve/from_parameters.rs` for the conic, spline and form
+rules; `scx-step`'s `geom.rs` and `build.rs` for the kernel's own way of building a face
+(frames, exact pcurves, the fitter's `Given`, collapsed edges); `docs/native-brep.md`. No other
+kernel stores this record. Piegl-Tiller for the rational circle's form.
+
+**Open.**
+
+- The form-on-label proof is sampled; a certificate (the pin's `curve_on_quadrics`, or
+  `scx_surface::recognize` with a bound) would make it a proof.
+- Vertex loops at poles: the record puts a pole as an inner vertex loop; the kernel wants a
+  collapsed edge in the outer loop (`scx-step` inserts it by a distance test). IS3 decides
+  (heal or refuse). A vertex loop inside a plane is built (a collapsed use at its uv).
+- Sheet faces used backward and faces two shells use (Unsupported above); intersection curves
+  (no scx traced-curve kind).
+- Edge, vertex and body tolerances are not carried; the draft is checked at the `Document`'s
+  resolution, so a body with a tolerance past it needs a resolution chosen from the record
+  (IS3's `Trust`).
+- The record's pcurves on analytic faces are not used even as a check; comparing them to the
+  writer's (in the form's uv) would need the form-to-kernel uv map per kind.
+- Rebuilding blend, revolution and ball-patch kinds from `stored` (Q13).
+- `Saved::check` against the pin's `native::check` and this validate against the pin's
+  `Brep::validate` have no difftest (a pin build); the one-defect fixtures are the net.
 
 ## 13. FE1 as built (11-30)
 

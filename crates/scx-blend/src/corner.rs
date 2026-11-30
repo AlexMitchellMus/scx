@@ -17,7 +17,9 @@
 //! fills (row `BL14d`) is [`CornerRoute::ViaSetback`], with why it cannot take a closed form
 //! ([`SetbackWhy`]). A corner another row builds without a setback is
 //! [`CornerRoute::Unsupported`] with that row (`BL10`: ends that run out, and smooth ends
-//! other than the plane round along a line, whose plane cap is built here; `BL12`: a cliff;
+//! other than the plane round along a line, whose plane cap is built here; `BL12`: a cliff
+//! other than two concave rounds run on onto plane cliffs meeting on a
+//! line in their shared support, which is built here;
 //! `BL15`: a chord's or a chamfer's mitre or facet). A corner where a
 //! round sized by a law or a chord width ([`SetbackWhy::SizeNotRadius`]) or a Smooth or Conic
 //! round ([`SetbackWhy::Section`]) meets is the vertex blend's: a law's rail tilts by its
@@ -260,10 +262,19 @@ pub fn classify(
             CornerEvent::Join(JoinKind::Unequal),
             SetbackWhy::UnequalSizes,
         ),
-        CornerKind::Join(JoinKind::Cliff) => CornerRoute::Unsupported {
-            event: CornerEvent::Join(JoinKind::Cliff),
-            row: "BL12",
-        },
+        CornerKind::Join(JoinKind::Cliff) => {
+            let event = CornerEvent::Join(JoinKind::Cliff);
+            // two equal ball rounds between planes along lines, else the row's (no setback:
+            // a cliff is no corner of rounds)
+            let rounds = blended
+                .iter()
+                .all(|&e| ball_round(plan, asks, e) && plane_round(body, e));
+            if rounds && equal_sizes(plan, asks, blended) && plane_cliff(body, plan, corner) {
+                CornerRoute::Built(event)
+            } else {
+                CornerRoute::Unsupported { event, row: "BL12" }
+            }
+        }
         CornerKind::Turn => closed(CornerEvent::Turn(TurnKind::Mitre), 1),
         CornerKind::Meet { bend: Some(_) } if blended.len() == 3 => closed(CornerEvent::Ball, 0),
         CornerKind::Meet { bend: Some(_) } => via(CornerEvent::Setback, SetbackWhy::Crowded),
@@ -331,6 +342,10 @@ pub(crate) struct Spoke {
 /// edge that leans away from the round there (a next edge square to it lies in the cap
 /// plane, and is a spoke or crosses the round).
 const LEAN: f64 = 1e-9;
+
+/// The largest cosine between a plane cliff's apex line and its shared support's normal
+/// (the line lies in the support).
+const APEX: f64 = 1e-9;
 
 /// The cap where the round of `e` ends at the smooth vertex `v` (row `BL10`), read off the
 /// body before anything is written.
@@ -449,6 +464,96 @@ pub(crate) fn cap(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId) -> Option<Ca
         plane: Surface::Plane(Plane::new(frame)),
         sides,
     })
+}
+
+/// The faces on `e`, sorted, each once.
+fn faces_on(body: &Brep, e: EdgeId) -> Option<Vec<FaceId>> {
+    let mut f: Vec<FaceId> = body.edge(e)?.fins().map(|f| f.face).collect();
+    f.sort_unstable();
+    f.dedup();
+    Some(f)
+}
+
+/// Whether a cliff join is the plane cliff this row builds (row `BL12`): two concave rounds
+/// sharing one support `S`, each other support `L_i` pinched at the vertex by one plane cliff
+/// face `W_i` (the corner's edge between `L_i` and `W_i`), the two cliffs meeting on the
+/// corner's third edge, a line in `S`'s plane. Each round runs on onto its cliff and is cut
+/// by it; the cuts meet on `S`'s rail where the line, run on, crosses it. The rounds' own
+/// conditions (equal ball radii, planes along lines) are checked by [`classify`].
+fn plane_cliff(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
+    let ([a, b], others @ [_, _, _]) = (corner.blended(), corner.others()) else {
+        return false;
+    };
+    if a == b
+        || [a, b]
+            .iter()
+            .any(|&&e| bend_of(plan, e) != Some(Bend::Concave))
+    {
+        return false;
+    }
+    let (Some(fa), Some(fb)) = (faces_on(body, *a), faces_on(body, *b)) else {
+        return false;
+    };
+    let ([a0, a1], [b0, b1]) = (fa.as_slice(), fb.as_slice()) else {
+        return false;
+    };
+    let shared: Vec<FaceId> = fa.iter().filter(|f| fb.contains(f)).copied().collect();
+    let [s] = shared[..] else {
+        return false;
+    };
+    let la = if *a0 == s { *a1 } else { *a0 };
+    let lb = if *b0 == s { *b1 } else { *b0 };
+    // the one other edge on `l`, and the cliff face across it
+    let rim = |l: FaceId| -> Option<(EdgeId, FaceId)> {
+        let mut hit = None;
+        for &o in others {
+            let f = faces_on(body, o)?;
+            if let [f0, f1] = f[..]
+                && (f0 == l || f1 == l)
+            {
+                if hit.is_some() {
+                    return None;
+                }
+                hit = Some((o, if f0 == l { f1 } else { f0 }));
+            }
+        }
+        hit
+    };
+    let (Some((ea, wa)), Some((eb, wb))) = (rim(la), rim(lb)) else {
+        return false;
+    };
+    if ea == eb || wa == wb || [wa, wb].iter().any(|w| [s, la, lb].contains(w)) {
+        return false;
+    }
+    let Some(&apex) = others.iter().find(|&&o| o != ea && o != eb) else {
+        return false;
+    };
+    let mut cliffs = vec![wa, wb];
+    cliffs.sort_unstable();
+    if faces_on(body, apex) != Some(cliffs) {
+        return false;
+    }
+    let plane = |f: FaceId| {
+        body.face(f).and_then(|x| match x.surface() {
+            Surface::Plane(p) => Some(Vec3::from(
+                p.normal(scx_num::vector2d::Point2::new(0.0, 0.0)),
+            )),
+            _ => None,
+        })
+    };
+    let (Some(n), Some(_), Some(_)) = (plane(s), plane(wa), plane(wb)) else {
+        return false;
+    };
+    let Some(EdgeShape::Curve {
+        curve: Curve::Line(line),
+        ..
+    }) = body.edge(apex).map(|e| e.shape().clone())
+    else {
+        return false;
+    };
+    line.direction()
+        .normalized()
+        .is_some_and(|d| Vec3::from(d).dot(n).abs() <= APEX)
 }
 
 /// Whether `e` is a line between two plane faces (its round a cylinder).

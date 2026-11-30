@@ -10,8 +10,11 @@
 //! 1. **Each tool's sections.** Stages 1 to 4 of the body against the tool, over the face
 //!    pairs whose body face is asked: the curves where the tool crosses each asked face,
 //!    cut where they meet the face's boundary or the tool's. A plane is section's block
-//!    ([`section`](crate::section)), so only its face on the plane meets the body; a sheet
-//!    is itself.
+//!    ([`section`](crate::section)), so only its face on the plane meets the body; a
+//!    cylinder, cone or sphere is one face of its own surface cut down to reach past the
+//!    body (the `quadric` module); a sheet is itself. A surface tool's own seam can fall in a plane of
+//!    the body, where stage 4 keeps it as an edge lying in the face and not as a crossing: it is
+//!    a cut there too.
 //! 2. **Where tools cross.** Two tools' sections on one face are cut where they cross.
 //!    Where one section came from a plane, the crossings are closed forms: the other's
 //!    signed distance from that plane is affine along a line and `c + p cos s + q sin s`
@@ -44,7 +47,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::{Cx, Done, Report};
-use scx_brep::{Brep, Draft, Entity, FaceId, Operand, Origin};
+use scx_brep::{Brep, Draft, EdgeShape, Entity, FaceId, Operand, Origin};
 use scx_curve::Curve;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Frame;
@@ -64,6 +67,7 @@ use crate::imprint_curves::{place, segment, touch};
 use crate::imprint_op::finish_target;
 use crate::pairs::face_pairs;
 use crate::points::Point;
+use crate::quadric;
 use crate::section;
 use crate::split::{SplitRefusal, SplitUnsupported, Tool};
 
@@ -82,7 +86,8 @@ const fn defect() -> BooleanError {
     BooleanError::Defect(BooleanDefect::Build)
 }
 
-/// A tool as a body to meet: section's block for a plane, the sheet itself.
+/// A tool as a body to meet: section's block for a plane, a cylinder's, cone's or sphere's
+/// sheet (the `quadric` module), the sheet itself.
 enum Held<'a> {
     Made(Brep),
     Sheet(&'a Brep),
@@ -141,7 +146,7 @@ struct Cut {
 ///   split but a tool ends inside a face (the first such tool, then face). Two tools whose
 ///   cuts are the same stretch are not refused: they make one edge.
 /// - [`SplitUnsupported`] (as [`BooleanUnsupported::Split`]): a surface that is not a
-///   plane, or two tools' cuts that may cross on a face where crossings are not computed
+///   plane, cylinder, cone or sphere (a torus or a NURBS surface), or two tools' cuts that may cross on a face where crossings are not computed
 ///   yet (a curved face, or curves other than lines and circles), or two tools' circles
 ///   touching on a planar face ([`SplitUnsupported::Touching`]).
 /// - [`BooleanRefusal::OtherDocument`]: the body (operand 0) or tool `i`'s sheet (operand
@@ -226,6 +231,48 @@ pub fn split_faces(
                 ends,
             });
         }
+        // A surface tool's own edge lying in an asked face is a cut there too: a seam
+        // ruling that falls in a plane of the body (a plane through the axis, or tangent to
+        // it) is not a crossing of the two surfaces, so stage 4 keeps it as a lying edge.
+        if matches!(tools.get(i), Some(Tool::Surface(_))) {
+            let tool_face = h
+                .get()
+                .faces()
+                .next()
+                .map(scx_brep::Face::id)
+                .ok_or_else(defect)?;
+            for l in &ff.lying {
+                if l.side != Side::B || l.along.is_some() || !asked.contains(&l.face) {
+                    continue;
+                }
+                let EdgeShape::Curve { curve, .. } =
+                    h.get().edge(l.edge).ok_or_else(defect)?.shape()
+                else {
+                    continue;
+                };
+                let mut ends = [0; 2];
+                for (o, e) in ends.iter_mut().zip(l.ends) {
+                    *o = if let Some(&k) = mapped.get(&e) {
+                        k
+                    } else {
+                        let p = found.points.get(e).ok_or_else(defect)?;
+                        let k = merged(&mut points, p, coin);
+                        mapped.insert(e, k);
+                        k
+                    };
+                }
+                cuts.push(Cut {
+                    tool: i,
+                    face: l.face,
+                    tool_face,
+                    also: Vec::new(),
+                    curve: curve.clone(),
+                    t: l.t,
+                    contact: Contact::Transversal,
+                    ends: Some(ends),
+                });
+            }
+        }
     }
     // 2. Where two tools' sections cross on a face.
     let cuts = crossed(body, &held, cuts, &mut points, coin, &mut budget, cx)?;
@@ -307,6 +354,9 @@ fn held<'a>(
             Tool::Surface(Surface::Plane(plane)) => {
                 section::tool(body, plane, *cx.doc)?.map(Held::Made)
             }
+            Tool::Surface(
+                quadric @ (Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_)),
+            ) => quadric::sheet(body, quadric, *cx.doc)?.map(Held::Made),
             Tool::Surface(other) => {
                 return Err(unsupported(SplitUnsupported::Surface(SurfaceKind::of(
                     other,

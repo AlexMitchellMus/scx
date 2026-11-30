@@ -26,7 +26,7 @@ use scx_surface::{BlendSurface, Procedural, ProceduralError, Surface, SurfaceErr
 
 use crate::error::{ReadCause, ReadError, WriteError};
 use crate::geom::{Record, surface_at};
-use crate::tag::tags;
+use crate::tags;
 use crate::wire::{Sink, Source};
 
 tags! {

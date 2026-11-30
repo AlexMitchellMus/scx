@@ -51,6 +51,7 @@ mod pieces;
 mod shared;
 mod solve;
 mod traced;
+mod valley;
 mod zeros;
 
 pub use implicit::Implicit;
