@@ -3893,3 +3893,38 @@ used only for the corpus timing comparison. It has no comparable split.
 - `gap::nurbs::PcurveOnNurbs::over` is uncharged. It was not hot here.
 - The vase record (`shell/4567` b2) takes 2.6 s with no work charged, so its time is spent
   outside every budgeted search.
+
+## IS4 as built (11-30)
+
+**What was built.** The difftest read the pin's records into `scx-import-sc`'s value tree with
+three hand-written converters (`t_open_corpus`, `t_fillets`, the `open_count` example), each its own
+walk over serde's JSON. They are replaced by one, `tests/diff/pin_record.rs::tree`: the pin's own
+`SCBREP05` value writer (`solidcore_record::native::write_value`) writes the record, and
+`scx_import_sc::decode_value` with `Limits::FORMAT` reads it. The pin side (serde, `validate_built`,
+`to_kernel`, the pin runs of `t_fillets`) is untouched. `tree` now returns `Result<Value, String>`,
+so a refusal names its cause (the old `Option` said only "not a tree"). The example includes the
+module by `#[path]`.
+
+**Lines.** 86 deleted, 34 added: 52 net removed (the three converters, about 28 lines each, against
+the 17-line shared one and its `mod` and `use` lines).
+
+**Verdicts.** Full `cargo test -p scx-difftest --test diff -- --nocapture` on the branch's seed and on
+the change: 556 passed, 1 ignored both times; the 553 `test ... ok/ignored` lines and the 522
+`difftest <group>: N inputs, ... mismatches, ... nondeterministic` summary lines are identical
+(sorted and diffed). `open_corpus`: 1248 inputs, 1248 exact, 0 mismatches both times. Besides, a
+throwaway timer checked the old and new trees equal on all 1248 distinct corpus records.
+
+**Decode time** (1248 records, release, throwaway timer, three rounds, shared host):
+old walk 0.53, 0.57, 0.53 s; new write-then-decode 0.40, 0.49, 0.46 s. It is not slower, even
+though it writes bytes first. No work is added to a library path (difftest only).
+
+**Checks.** `cargo fmt --check` and `cargo clippy -p scx-difftest --all-targets -- -D warnings`
+clean.
+
+**Decisions.** Writing through the pin's writer (rather than a scx serialiser of JSON) keeps the
+pin side as the producer of the bytes, so scx's decoder reads what the pin would save. For: the
+decoder's caps and canonical-form checks now apply to the corpus as well. Against: a record the
+pin's writer refuses (a float over 1e12) never reaches scx; none of the corpus does. Proposed 04
+row in the hand-back.
+
+**Open.** None.

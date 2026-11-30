@@ -43,6 +43,29 @@ const fn meets_itself() -> MakeError {
     MakeError::Unsupported(Unsupported::NurbsFace)
 }
 
+/// The sheet of one face on the B-spline `surface`, over its whole domain or inside `trim`.
+///
+/// The front is the side of the surface's normal. Every edge is an exact iso-curve of the
+/// surface and every pcurve a line in uv ([`face`](crate::face) on a
+/// [`Surface::Nurbs`], with the surface's own domain for the box when there is no trim).
+///
+/// # Errors
+///
+/// As [`face`](crate::face) on a NURBS surface: [`Refusal::UvBox`] for a trim past the
+/// domain, [`Unsupported::Segment`] for a trim that is not made of iso-lines, and
+/// [`Unsupported::NurbsFace`] for a boundary that meets itself (the whole domain of a closed
+/// surface) or that no knot insertion reaches.
+pub fn nurbs_sheet(
+    surface: NurbsSurface<3>,
+    trim: Option<&Bound>,
+    doc: &Document,
+) -> Result<Made<FaceId>, MakeError> {
+    let whole = Bound::Box(surface.domain());
+    let bound = trim.unwrap_or(&whole);
+    let nurbs = Arc::new(surface);
+    nurbs_face(&Surface::Nurbs(Arc::clone(&nurbs)), &nurbs, bound, *doc)
+}
+
 /// The face of the NURBS `surface` inside `bound`, as a sheet.
 pub(crate) fn nurbs_face(
     surface: &Surface,

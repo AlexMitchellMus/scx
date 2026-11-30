@@ -19,6 +19,7 @@ use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
+use scx_num::math::Affine;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -1195,5 +1196,134 @@ fn a_touch_on_a_seam_rim_is_certified() {
                 }
             }
         }
+    }
+}
+
+/// `MR1f` (74 §85.2): a near-tangent pair moved a million away certifies as tightly as in
+/// place, its curves moved by the same offset. Before the local frame the grazing pair's
+/// bound grew from 3.2e-6 to 3.2e-5 and the equal pair's from 2.5e-6 to 3.4e-4, past
+/// `Resolution::approx` (5e-6), and both were refused `Uncertified` far out.
+#[test]
+fn a_far_pair_certifies_as_in_place() {
+    let res = Resolution::new(mm(1e-5)).unwrap();
+    let off = 1.0e6;
+    for (ra, rb, zc) in [(5.0, 5.0, 9.99), (3.5, 3.5, 2e-4)] {
+        let run = |o: f64| {
+            let a = Surface::Cylinder(
+                Cylinder::new(
+                    frame([o - 15.0, -o, o], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+                    mm(ra),
+                    Sense::Forward,
+                )
+                .unwrap(),
+            );
+            let b = Surface::Cylinder(
+                Cylinder::new(
+                    frame([o, -o - 15.0, o + zc], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]),
+                    mm(rb),
+                    Sense::Forward,
+                )
+                .unwrap(),
+            );
+            let (ea, eb) = (
+                rect(0.0, 0.0, TAU * ra, 30.0),
+                rect(0.0, 0.0, TAU * rb, 30.0),
+            );
+            let mut budget = Budget::unlimited();
+            intersect(
+                &a,
+                &ea,
+                &b,
+                &eb,
+                [Accuracy::ZERO; 2],
+                res,
+                res.approx(),
+                &mut budget,
+                &Stop::new(),
+            )
+            .unwrap()
+        };
+        let (here, far) = (run(0.0), run(off));
+        assert!(!here.branches.is_empty());
+        assert_eq!(here.branches.len(), far.branches.len());
+        for (h, f) in here.branches.iter().zip(&far.branches) {
+            let (bh, bf) = (
+                h.certificate.to_intersection.mm(),
+                f.certificate.to_intersection.mm(),
+            );
+            assert!(bf <= res.approx().mm(), "far bound {bf:e}");
+            assert!(bf <= 1.05 * bh, "far bound {bf:e} against {bh:e} in place");
+            let d = h.curve.domain();
+            for k in 0..=8 {
+                let t = d.min() + d.length() * f64::from(k) / 8.0;
+                let ph = Point3::from(h.curve.point(t, Approach::Above).unwrap());
+                let pf = Point3::from(f.curve.point(t, Approach::Above).unwrap());
+                let moved = Point3::new(pf.x - off, pf.y + off, pf.z - off);
+                assert!(moved.distance(ph) <= bh + bf, "{moved:?} against {ph:?}");
+            }
+        }
+    }
+}
+
+/// `MR1f` (74 §85.3): two crossed cylinders overlapping by `5e-6`, under the coincidence, meet
+/// in one touch at the lens's deepest point wherever they are turned or placed. Turned, the
+/// pieces' world boxes took in the narrow cylinder's axis, where its gradient vanishes, so
+/// the lens's depth proof had no coincidence bound and the loop stayed traced (bench
+/// `crossed-cylinders-a-hair-deep-united`, turned, mirrored and far).
+#[test]
+fn a_turned_hair_deep_crossing_is_one_touch() {
+    let res = Resolution::new(mm(1e-5)).unwrap();
+    let a = Surface::Cylinder(
+        Cylinder::new(
+            frame([-13.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+            mm(2.0),
+            Sense::Forward,
+        )
+        .unwrap(),
+    );
+    let b = Surface::Cylinder(
+        Cylinder::new(
+            frame([0.0, -13.0, 7.499_995], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]),
+            mm(5.5),
+            Sense::Forward,
+        )
+        .unwrap(),
+    );
+    let (ea, eb) = (
+        rect(0.0, 0.0, TAU * 2.0, 26.0),
+        rect(0.0, 0.0, TAU * 5.5, 26.0),
+    );
+    let turn =
+        Affine::rotation(Point3::new(1.0, -2.0, 3.0), Vec3::new(1.0, 2.0, 3.0), 0.7).unwrap();
+    let away = Affine::translation(Vec3::new(1.0e6, -1.0e6, 1.0e6));
+    for maps in [vec![], vec![turn], vec![turn, away]] {
+        let place = |s: &Surface| {
+            maps.iter()
+                .fold(s.clone(), |s, m| s.transformed(m).unwrap().0)
+        };
+        let (sa, sb) = (place(&a), place(&b));
+        let mut budget = Budget::unlimited();
+        let t = intersect(
+            &sa,
+            &ea,
+            &sb,
+            &eb,
+            [Accuracy::ZERO; 2],
+            res,
+            res.approx(),
+            &mut budget,
+            &Stop::new(),
+        )
+        .unwrap();
+        assert!(t.branches.is_empty(), "{} branches", t.branches.len());
+        assert_eq!(t.touches.len(), 1);
+        let want = maps
+            .iter()
+            .fold(Point3::new(0.0, 0.0, 2.0 - 2.5e-6), |p, m| m.apply(p));
+        let got = t.touches.first().unwrap().point;
+        assert!(
+            got.distance(want) <= res.zone().mm(),
+            "{got:?} against {want:?}"
+        );
     }
 }

@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 use scx_brep::Document;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_import_sc::build::BuildCause;
-use scx_import_sc::{OpenCause, OpenError, Opened, Trust, Value, open, record};
+use scx_import_sc::{OpenCause, OpenError, Opened, Trust, open, record};
 use scx_num::budget::Stop;
 use solidcore::kernel::{Kernel, KernelOptions, UpstreamFixes};
 use solidcore_convert::brep::to_kernel;
@@ -38,32 +38,9 @@ fn kernel() -> Kernel {
     k
 }
 
-/// A JSON value as the body file's tree: integers as integers, every other number a float.
-fn tree(j: &serde_json::Value) -> Option<Value> {
-    Some(match j {
-        serde_json::Value::Null => Value::Null,
-        serde_json::Value::Bool(b) => Value::Bool(*b),
-        serde_json::Value::Number(n) => {
-            if let Some(u) = n.as_u64() {
-                Value::Unsigned(u)
-            } else if let Some(i) = n.as_i64() {
-                Value::Negative(i)
-            } else {
-                Value::Float(n.as_f64()?)
-            }
-        }
-        serde_json::Value::String(s) => Value::Text(s.clone()),
-        serde_json::Value::Array(a) => Value::Array(a.iter().map(tree).collect::<Option<_>>()?),
-        serde_json::Value::Object(o) => {
-            let mut e: Vec<(String, Value)> = o
-                .iter()
-                .map(|(k, v)| Some((k.clone(), tree(v)?)))
-                .collect::<Option<_>>()?;
-            e.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
-            Value::Object(scx_import_sc::Object::new(e)?)
-        }
-    })
-}
+#[path = "../tests/diff/pin_record.rs"]
+mod pin_record;
+use pin_record::tree;
 
 fn corpus() -> Vec<(String, serde_json::Value)> {
     let dir = pin().join("crates/solidcore/tests/kernel_cases");
@@ -148,12 +125,12 @@ fn main() {
     let (mut t_scx, mut t_pin, mut both) = (Duration::ZERO, Duration::ZERO, 0usize);
     let (mut work, mut raised) = (0u64, 0usize);
     for (name, j) in &records {
-        let Some(v) = tree(j) else {
-            outcomes
-                .entry("json: not a tree".into())
-                .or_default()
-                .push(name.clone());
-            continue;
+        let v = match tree(j) {
+            Ok(v) => v,
+            Err(e) => {
+                outcomes.entry(e).or_default().push(name.clone());
+                continue;
+            }
         };
         let rec = match record::Brep::from_value(&v) {
             Ok(r) => r,

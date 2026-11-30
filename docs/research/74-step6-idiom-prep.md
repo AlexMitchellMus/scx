@@ -1001,6 +1001,12 @@ crate, Q2).
 | CO8 | boolean | `thin-lens` (two balls overlapping by 1e-6) builds a body of zero volume and area (74 §75.3): a wrong answer; build the true lens or refuse, and add the guard that keeps any Boolean from returning a degenerate body as a success | CO5 | — | Opus |
 | CO9 | boolean | Boxes a hair apart united: `near_without_boundary` refuses (74 §75.3); decide the gap rule (separate lumps, or merged within tolerance) and build it | CO5 | — | Opus |
 | CO10 | bench | brep-bench recipes for the other groups (chamfer, fillet, shell, offset, thicken, draft, edit, sweep, loft, nurbs, spline and the rest, 485 truthed cases), 60 to 100 cases per slice, blend groups first | CO5 | — | Sonnet |
+| CO11 | offset | thicken of multi-face and non-planar sheets: 19 bbench refusals `Sheet/Faces` (10) and `Sheet/NotPlane` (9); the pin builds 16 of 24 (74 §90) | CO10b | — | Opus |
+| CO12 | offset | shell `WallTooThin` (10 bbench refusals): check each against truth; cone-open-base looks a wrong refusal (74 §90) | CO10b | — | Opus |
+| CO13 | offset | shell `TopologyChanges` (7) and `ConePastApex` (3): build the offset where the true result's topology differs from the input (faces vanish, cone collapses to its apex) (74 §90) | CO10b | — | Opus |
+| CO14 | offset | shell `Delete/Junction` (3, incl. the plain rounded-tray), finish defects `LoopNotConnected` (3) and `ShellNotConnected` (1), `OpenFacesMeet` (2), `RimSplits` (1) (74 §90) | CO10b | — | Opus |
+| CO15 | make | `scx_make::revolve` of an ellipse (2 bbench spheroid cases fail in the base build) | CO10b | — | Sonnet |
+| CO16 | make | a B-spline sheet constructor (parabolic-trough has no recipe) | CO10b | — | Sonnet |
 | MR1 | test | Result-relation checks wherever they add value (Brett, 11-30): a shared harness in `scx-testkit` for the relations in 02 §5 and 69 §6 P5 (rigid move, mirror and uniform scale give the moved result with volume x s^3 and area x s^2; inclusion-exclusion, idempotence and cut-then-join; offset volume growing by area to first order; save and load, import and export round trips; a split then a stitch restoring the body; a 1e-9 jitter changing volume continuously), applied beyond BO10's Boolean algebra to blend, offset, sweep, stitch and import, and to every truthed brep-bench and fillets-corpus case as transformed variants; a failure is a KNOWN entry with its cause and a row, never a weakened tolerance | BO10, CO5 | — | Opus |
 | MR1a | offset | thicken is equivariant under a mirror: a sheet records its side (or thicken names it by a point) (74 §80.5) | MR1 | — | Sonnet |
 | MR1b | offset | convexity along an edge whose faces are tangent at its ends decided from its interior (rounded L, Join::Round Convexity) (74 §80.5) | MR1 | — | Opus |
@@ -1016,6 +1022,9 @@ crate, Q2).
 | MR1l | record | `scx-record` writes a horn torus (equal radii) its reader refuses, so a horn-torus body does not round-trip; read it as `Torus::horn` (74 §84) | MR1k | — | Sonnet |
 | MR1m | testkit | `wide_fillets_corpus_transformed` on main: 20 stale MR1h KNOWN entries (now held) and 2 broken `2903-original-rim-*#0 far`; prune the stale entries, root-cause the far pair (74 §84) | MR1 | — | Sonnet |
 | MR1n | check | `2903-original-rim-*#0 far`: the fillet result moved far out leaves 4 faces undecided (`RadialOrder { edge 6, t in [4.8685e-4, 4.8733e-4], Exhausted }`) where the result in place is decided; the radial-order test should be frame-invariant (pairs with MR1i) (74 §86) | MR1m | — | Opus |
+| MR1o | boolean | the contact stage in the pair's local frame, as MR1f did for SSI (`cube-turned-a-hair` far: LooseSpan from 1e6 rounding amplified by 1/θ) (74 §85) | MR1f | — | Opus |
+| MR1p | boolean | the lens proof joins seam-cut arcs into a closed chain, so a touch loop split by periodic seams is recognised (`torus-through-a-square-slab` far) (74 §85.6) | MR1f | — | Opus |
+| MR1q | boolean | wrong results on bbench variants: 4 `far` and 7 `x0.3` cases build bodies that miss truth; find each cause, fix or refuse by name (74 §85) | MR1f | — | Opus |
 
 ### 8.1 Graph and critical path
 
@@ -12838,3 +12847,444 @@ passed; difftest `t_mass` 1 passed (scx-mass's memo key changed).
 3. Scoped findings check (CF7 Open 2), unchanged.
 4. A body made or imported and never edited pays the firm refinement (1.55-1.81x of test 5);
    an option to stop at the sign for one-shot checks could be added if a caller needs it.
+
+## 87. MR1b as built (11-30)
+
+The L block rounded by 1 then by 2 refused (`Unsupported(Join { why: Convexity })`, §80.5)
+while rounding by 3 built. The rounded L has two concave creases (edges 65, 67) where the rim
+tubes cross, each a Steinmetz ellipse; the tubes are tangent where they leave the cap, so
+`convex_at` reads `Tangent` at one end, `Concave` at the other and in the middle, and the
+three-sample rule in `round.rs` would not decide.
+
+### 87.1 Built
+
+- `scx_bodyq::convex_along(body, edge, smooth, budget, stop) -> Result<ConvexAlong, _>`
+  (new `convex_along.rs`): `Convex`, `Concave`, `Tangent`, `Mixed { convex, concave }`,
+  `Undecided { at }`, `NoMaterial { face }`. The edge is cut at its curve's knots and bisected
+  (to depth 40); on each piece the curve is a Taylor model (along.rs, §25) and each face's
+  closed-form normal field gives `m_a`, `m_b` (normals into the material) and `w_a`, `w_b`
+  (directions from the edge into each face). A piece is tangent where every coordinate of
+  `m_a - m_b` is enclosed below `2 sin(smooth / 2) / sqrt 3`; convex or concave where
+  `w_b . m_a` or `w_a . m_b` is enclosed away from 0 and the other is not of the other sign.
+  Every point of the closed edge lies in a decided piece, so every answer but `Undecided` is a
+  proof over the whole edge, ends included. One budget unit per piece.
+- `round.rs`: the gap pass reads `convex_along` once per edge in place of
+  `convex_mid` + `convex_at` at both ends; `Convex`/`Concave`/`Tangent` map to the bend as
+  before; `Mixed`, `Undecided` and refusals stay `Join { why: Convexity }`; budget exhaustion
+  and cancellation pass through as `Exhausted`/`Stopped`.
+- The KNOWN entry `ell 1 + 2` is removed from `relations.rs` (the list is empty); the case
+  now counts as held.
+
+### 87.2 Decisions (proposed rulings)
+
+1. **Certify over the whole edge, not three samples.** For: the samples were what failed here
+   and can miss a side change between them on any non-line/circle edge; the certificate covers
+   ends included; it reuses along.rs's machinery (no new numerics). Against: costs more than
+   three point readings (87.3). Adversarial: a crease whose side flips without tangency gives
+   `Undecided` at depth 40 (refused, as before) rather than a wrong answer; a crease tangent at
+   an end decides only once its end piece is short enough that the normals stay within
+   `smooth`, about `log2(rate / smooth)` levels (31 pieces on the L's crease); the pin's
+   `is_convex_radial_sector` samples interior points and skips the ends, which is the same
+   lesson (decide from the interior) without the proof.
+2. **Concave with tangent ends gets no tube.** For: concave along all of it, the outward
+   offset's surfaces of the two tubes meet on their own (the Minkowski sum of a concave crease
+   adds no material); the volume then equals truth exactly. Against: an inward offset across a
+   concave crease with tangent ends would ask a tube that ends where the tubes are tangent; the
+   blend may refuse it typed (not met here). Adversarial: checked by volume against the hand
+   truth and by face/edge counts equal to the single offset by 3.
+3. **Tangent test on the coordinates, not the squared length.** The squared length is
+   quadratic in the enclosure's width and needs shorter pieces to reach the same angle; the
+   per-coordinate bound is linear. Measured: the same piece counts here (the sign readings,
+   not the angle, set the depth), so it is kept as the sound and no-worse form.
+
+### 87.3 Work counts (release, server, side-channel probe, not committed)
+
+Convexity reading per body (all edges), old = `convex_mid` + two `convex_at`, new =
+`convex_along` pieces:
+
+| body | edges | old readings | new pieces (worst edge) | old time | new time |
+|---|---|---|---|---|---|
+| block | 12 | 36 | 12 (1) | 56 µs | 52 µs |
+| L prism | 18 | 54 | 18 (1) | 82 µs | 72 µs |
+| cylinder | 2 | 2 | 14 (7) | 2 µs | 102 µs |
+| block rounded by 1 | 48 | 144 | 192 (7) | 115 µs | 3.7 ms |
+| L rounded by 1 | 67 | 201 | 307 (31, crease 65) | 157 µs | 5.2 ms |
+| cylinder rounded by 1 | 4 | 4 | 124 (31) | 4 µs | 2.4 ms |
+
+Whole offsets (Round): L by 1 2.50 ms, L-by-1 by 2 7.86 ms (refused before), L by 3 2.51 ms.
+Planar bodies cost the same; on a body with tubes the reading is now most of the offset's time
+(5.2 of 7.9 ms on the L-by-1 by 2). Most pieces go to proving tangent edges (tube to cap, tube
+to ball) within 1e-4 rad. Added work on an existing path: flagged.
+
+### 87.4 Tests
+
+- `scx-bodyq/tests/convex_along.rs`: an L prism's reflex edge concave and 17 others convex,
+  one piece each, agreeing with `convex_at` at both ends; a stadium's walls tangent along
+  their lines and its rims convex (≤ 8 pieces); a cylinder's rims convex and its seam
+  tangent; a sheet gives `NoMaterial`; angles 0, -1, π/2, π, NaN refused.
+- `scx-offset/tests/offset_round.rs`
+  `an_ell_prism_rounded_by_one_then_two_is_rounded_by_three`: hand truth
+  `V(d) = 2 S(20,10,h,d) - S(10,10,h,d) - (1 - π/4)(h d² + (4/3) d³)` (Steiner box volumes;
+  the notch term is the square-less-quarter-disc along the reflex edge plus the Steinmetz
+  corners past each end); `V(3) = 7074 + 517.5 π` for h = 10. The L rounded by 1 and then by 2
+  has `V(3)` within 1e-9, the two creases (tangent at one end, concave at the other) read
+  `Concave` along, and its face and edge counts equal the once-by-3 offset's.
+- `relations.rs`: `ell 1 + 2` moves from known to held.
+
+No test removed or weakened.
+
+### 87.5 Bugs
+
+None beyond the finding. The Extend route of the same case still refuses
+`Unsupported(Blend { face, why: Chain })`: that is the Join::Extend carry of blends, a separate
+path, not a convexity read.
+
+### 87.6 Checks
+
+See the hand-back's tails (fmt, clippy on scx-bodyq and scx-offset, nextest on the touched
+test binaries, `xtask lint`). No difftest: scx-difftest uses scx-bodyq only for
+`classify_point`, which is unchanged. No wasm check (scx-num, scx-algo, scx-nurbs untouched).
+
+### 87.7 Open
+
+- The crease tangent at its ends still costs about 31 pieces (87.9); proving tangency there
+  from the blend's construction (records) rather than by enclosure would cut it.
+- `Join::Extend` on a rounded body: `Blend { why: Chain }` (blends.rs carry).
+- Inward offsets across a concave crease tangent at its ends (a tube ending where tubes are
+  tangent) and `Mixed` edges are still refused, typed.
+- `convex_mid` is no longer used by scx-offset; it stays public in scx-bodyq.
+
+### 87.8 Sources
+
+- The pin's `is_convex_radial_sector` (reference and lesson only: interior samples, ends
+  skipped); no pin code ported.
+- along.rs's Taylor-model proof over pieces (§25) and its normal fields.
+- The Steinmetz solid's geometry (two perpendicular cylinders: the crease is a pair of
+  ellipses, the solids tangent where the cylinders' rims meet) for the hand truth; Steiner's
+  formula for a box grown by a ball.
+- No other kernel's code was read.
+
+### 87.9 Cheap first pass (coordinator review, 11-30)
+
+Review: 87.3's cost was too high on an ordinary path. `convex_along` now decides **by form**
+first: where the edge and both faces share a symmetry carrying the edge onto itself, the
+faces' angle is the same at every point, so one reading (`convex_mid`) is the answer for the
+whole edge, exactly. The cases: a line whose faces' normals are constant along it (a plane; a
+cylinder with the line along its axis; a cone with the line through its apex); a circle whose
+faces are surfaces of revolution about its axis (a plane square to it; a cylinder, cone or
+torus on that axis; a sphere centred on it); a seam (the same surface on both sides).
+Parallel and on-axis are judged to 1e-9 (relative), far below what moves the angle by the
+smooth angle. A middle reading that is not decided falls through to the proof. The proof's
+own first pass is one enclosure per knot piece, which decides an edge whose faces are not
+tangent anywhere; only an undecided piece is split, so bisection is spent only on edges tangent
+somewhere.
+
+For: exact on the symmetric classes (constant angle is a theorem, not a sample); every edge of
+a rounded block or cylinder is one reading. Against: the symmetry tests carry a tolerance; an
+edge just off coaxial (by more than 1e-9) is proved instead, which is slower but still right.
+Adversarial: a near-coaxial edge within 1e-9 has its angle vary by about 1e-9 rad along it,
+four orders below the 1e-4 smooth angle, so the one reading cannot be wrong by more than a
+knife edge, the same as `convex_at`'s.
+
+Counts after (release, same probe; old = `convex_mid` + two `convex_at`, all edges; times
+from one run, the machine shared):
+
+| body | edges | old readings | new units (worst edge) | old | new |
+|---|---|---|---|---|---|
+| block 30x20x10 | 12 | 36 | 12 (1) | 32 µs | 12 µs |
+| L prism | 18 | 54 | 18 (1) | 46 µs | 18 µs |
+| cylinder | 3 | 9 | 3 (1) | 6 µs | 4 µs |
+| block rounded by 1 | 48 | 144 | 48 (1) | 158 µs | 56 µs |
+| L rounded by 1 | 67 | 201 | 127 (31) | 212 µs | 857 µs |
+| cylinder rounded by 1 | 7 | 21 | 7 (1) | 16 µs | 9 µs |
+
+Before this pass (87.3): block rounded 192 units, 3.7 ms; L rounded 307, 5.2 ms; cylinder
+rounded 124, 2.4 ms. On the L rounded by 1 the 65 symmetric edges cost one unit each and the
+two creases tangent at one end 31 each (the only edges the old reading refused on). Whole
+offsets now: the L by 1 then by 2 3.3 ms (was 7.9 ms at 87.3; 4.4 ms on a loaded run), L by 1
+2.5 ms, block by 1 1.6 ms, cylinder by 1 0.5 ms. `offset_round`'s L test asserts every edge
+but the two creases costs one unit.
+## 90. CO10 as built, second slice: shell and thicken (11-30)
+
+Recipes for the shell (51) and thicken (24) groups in `examples/bbench`, in `benches/common/shell_cases.rs` (the first slice's pattern: a case becomes a plan, both sides run on a 120 s thread, truth is the manifest's, a refusal keeps its name). Recipes only: no `scx-offset` source changed (MR1b is in `round.rs`); `scx-bench` gains the `scx-offset` dependency and `blend_cases.rs` makes a dozen of its builders `pub` for reuse.
+
+**Recipes.** Each case's solid or sheet from its description, the faces it opens by a point on each, and its thickness (negative inward) through `scx_offset::shell` (`Join::Extend`, or `Join::Round` where the case's rounded corner is the point: outward box, L-plate concave edge) and the pin's `ops::shell`. Solids of revolution are a closed (rho, z) profile (lines, arcs, quarter ellipses) turned about z, with `rounded()` for the tangent rounds, spheroids as two ellipse quarters and the half torus as a half turn; the drilled blocks are a Boolean difference. Thicken sheets: scx builds each as faces on analytic surfaces (`scx_make::sheet` and `face`, joined by `scx_stitch`); the pin sweeps or turns an open profile with no caps (`sweep::extrude`/`revolve` with `cap` false, `planar_faces` for the holed plate). Errors from building a base or sheet are prefixed `base:` or `sheet:` so they never read as the operation's. The pin does not say which side of a sheet its normal is on, so the pin's side is the sign of the thickness whose result holds the point the description puts inside the thickened solid (a result on the wrong side is never graded: if the other sign refuses, the case is a refusal). The side is not chosen from any volume. Tests: every shell and thicken manifest row has a recipe or a stated reason (75 rows).
+
+No recipe (1): `thicken/parabolic-trough` (a B-spline surface sheet; the recipe layer has no constructor). The pin has no way to join planar faces into one sheet, so its three open-box thickens are refusals named `nosheet`, not pin answers.
+
+Counts (release; scx built / refused / wrong; pin the same):
+
+| group | cases | no recipe | recipes | scx | pin |
+|---|---|---|---|---|---|
+| shell | 51 | 0 | 51 | 17 / 34 / 0 | 38 / 10 / 3 |
+| thicken | 24 | 1 | 23 | 2 / 21 / 0 | 16 / 6 / 1 |
+
+scx built: shell 17 (box hollowed, open top, top and bottom, hairline, paper-thin, outward sharp; cylinder open top; capsule open base; hemisphere open; the three hemispheres shelled outward; sphere hollowed, open at a cap and with a pinhole; torus hollowed; L-plate sharp) and thicken 2 (rectangle, plate with holes). scx is never wrong: every miss is a named refusal.
+
+**scx refusals, by cause (as the error names it), for the coordinator's rows, not fixed here.**
+
+Shell (34):
+1. `WallTooThin` (10): a surface that collapses at the wall is taken as no room, where the truth drops it and runs its neighbours on: `ball-tipped-cone-hollowed-past-its-tip`, `ball-tipped-cone-shelled-open-past-its-tip` (the ball's face), `frustum-bottom-rounded-shelled-open-past-its-round`, `puck-bottom-rounded-shelled-open-past-its-round`, `rounded-frustum-hollowed-past-its-rounds`, `rounded-hemisphere-hollowed-past-its-round`, `rounded-puck-hollowed-past-its-rounds` (each a round turned inside out); `box-walls-meeting` (walls meeting in one plane, the truth is the box itself); `tall-frustum-sealed-below-its-opening`; and `cone-open-base`, whose 1 mm wall fits (the truth is the cone less its shrunk cone), so the cone's apex is the likely miss.
+2. `Unsupported/TopologyChanges` (7): a cavity that never reaches the opening or reaches it differently: `bored-frustum-sealed-below-its-opening` (and at 3.1 times the size), `sphere-opening-sealed`, `half-torus-open-ends`, `hole-skin-merging-wall` (the bore's offset runs into the inside wall), `l-block-open-at-its-step-sharp` and its outward form (the tall leg beyond the opening's plane).
+3. `Local/Refused/Replace/ConePastApex` (3): `frustum-sealed-below-its-opening`, `frustum-open-at-both-ends-closing-below-its-top`, `frustum-too-thick-to-hollow` (the moved cone closes past its apex; the truth is a closed cone cavity, or no cavity).
+4. `Local/Unsupported/Delete/Junction` (3): the rounded-corner prism, `rounded-tray` (the plain case: wall 1, rounds of radius 2), `round-consumed`, `round-shrunk-to-an-edge`.
+5. `Defect/Finish/Structure/LoopNotConnected` (3): `capsule-open-at-its-dome`, `cylinder-side-open`, `drilled-block-open-at-its-bore`; and `ShellNotConnected` (1): `dumbbell-neck-filled`. These are bodies scx writes that do not finish, not refusals of the input.
+6. `Unsupported/Shell/OpenFacesMeet` (2): `box-five-faces-open`, `box-open-top-and-front`.
+7. `Unsupported/Join` (2), `Join::Round` not built for a shell: `box-open-top-outward` (rounded outside), `l-block-open-top` (rounded concave edge).
+8. `Unsupported/Shell/RimSplits` (1): `drilled-block-open-top` (the opening has a hole).
+9. `base:segment_kind` (2), not the shell's: `oblate-spheroid-hollowed`, `prolate-spheroid-hollowed`, since `scx_make::revolve` takes lines, arcs and circles only (the spheroid is an ellipse turned).
+
+Thicken (21): `Unsupported/Sheet/Faces` (10: every sheet of two or more faces: the angle bracket inward and sharp, the v-bracket, both bent flanges, the three cups and the open box inward and outward sharp); `Unsupported/Sheet/NotPlane` (9: every curved single face: cone frustum, both half pipes, tube, the three hemispheres and skins, spherical cap, torus half); `Unsupported/Join` (2: `angle-bracket-rounded`, `open-box-outward-rounded`). The sheets built and stitched without a `sheet:` error, so these are the thicken's own limits (a one-plane-face sheet only).
+
+Where each builds alone: shell, both build 13, the pin alone 25, scx alone 4 (the three hemispheres shelled outward and `sphere-pinhole-opening`, which the pin refuses `OffsetRefused`); thicken, both build 2 (rectangle, plate with holes), the pin alone 14, scx none. The pin's wrong answers are all about rounding: it has no round join, so `box-open-top-outward` (dV 4.3e-2), `l-block-open-top` (2.5e-3) and `angle-bracket-rounded` (1.0e-2) come back sharp, and `capsule-open-at-its-dome` is 1.5e-1 off. Its refusals: `NoRoom` (`box-walls-meeting`, `frustum-too-thick-to-hollow`), `OffsetRefused` (the dumbbell, the two sealed frusta, the three outward hemispheres, `sphere-opening-sealed`, `sphere-pinhole-opening`), and for thicken `bent-flange-past-its-bend` (`OffsetRefused`), `hemisphere-to-its-center` (`NotSolidBecause`), `sphere-skin` (`Argument`).
+
+Open: the cause rows for the scx refusals are the coordinator's; the `parabolic-trough` sheet needs a B-spline surface constructor in the recipe layer; the pin's open-box thickens need a way to join planar faces on the pin side (an end-to-end sheet constructor there). No existing code path changed; no work counts.
+
+## 85. MR1f and CO6c as built (11-30)
+
+MR1f (rows above, §80.5) asked why near-tangent bench cases that build in place refuse once moved. Two of the causes were world-frame quantities in the general intersector's certificates, and both are fixed at their source (§85.2, §85.3). CO6c (§82.6) asked for the tangent tee's Boolean; it builds, matching hand-derived volumes (§85.1). The cases that still refuse moved are diagnosed in §85.6.
+
+### 85.1 CO6c as built (11-30): the tee's lobes are cut at the node
+
+- **Cause.** `faceface::branches` adds, for each node of an answer (a merged point), the curves it cuts. It took a curve only when one of its open ends lay within reach of the node. The tee's two lobes (§82) are closed curves that start and end at the node, and `Found::closed` reads them as loops, so the test skipped them. Each lobe was never cut at the node, each face's kept region kept the node as an interior pinch, and the build refused `non_manifold` there.
+- **Fix.** The test now asks whether either end of a curve's span lies within reach of the node, closed or not. A closed lobe through the node is cut there once, and `sections` turns the loop to start at the node (§82.1). The node becomes a vertex where the lobes' pieces end, like any crossing, and each body passes the contract.
+- **Truth.** Main cylinder radius 5 along `x`, branch radius 3 along `y` with its axis at `z = 2`, both 30 long. At height `z` the common part is a rectangle `2√(9 − (z − 2)²)` by `2√(25 − z²)`, so `V₀ = ∫₋₁⁵ 4√(9 − (z − 2)²)√(25 − z²) dz = 96√15 − 128·asinh(√6/2) ≈ 239.746428826596` (elementary with `z = 2 − 3cos t`; checked by quadrature to `1e-13`). The cut is `750π − V₀`, the union `1020π − V₀`.
+- **Test.** `scx-boolean` `tests/tangent_tee.rs`: intersect, subtract and union each pass `scx_check::contract` and match the truth to `1e-7` relative.
+- **Added work.** One extra endpoint test per (node, closed curve) pair in `branches`, the same as for open curves. See §85.4 for the counts.
+
+### 85.2 MR1f as built (11-30): the general intersector works in the pair's local frame
+
+- **Cause** (`grazing-cylinders` far, and the far pair in the new test). The intersector's interval sums (the field's coefficients, the march's residuals, Krawczyk's `f`) round at the size of the coordinates they read. Near a tangency the certificate multiplies that rounding by the inverse of a near-singular Jacobian. A pair one unit across placed `1e6` out rounds at `ulp(1e6) ≈ 1.2e-10` instead of `ulp(1) ≈ 2.2e-16`, and the same pair certified at the origin was refused `Uncertified` far out. The test depends on where the pair sits, which a certificate about the pair should not.
+- **Fix: `crates/scx-ssi/src/general/local.rs` (new).** `general::intersect` moves both surfaces by `−c` and the answer back by `+c`.
+  - `c` is the middle of the pair's boxes truncated to a multiple of `4s`, where `s` is the least power of two at least the pair's size. Near the origin, `c = 0` and nothing moves.
+  - The move in is exact, because each coordinate is within a few `s` of a multiple of `s` no smaller than its own last place, so `x − c` is representable (Sterbenz where `c` is near `x`). A translation maps each kind to the same kind on the same uv (`UvMap::IDENTITY` is checked; otherwise there is no move).
+  - The move out rounds once per coordinate. That error is measured exactly (Knuth's two-sum), and its norm, rounded up, is added to each branch's `to_intersection` and `on_surface` bounds. A rational curve lies in its control hull, so it moves by no more than its worst control point.
+  - Errors' points are moved back, so a refusal still names a world point.
+- **Not loosened.** No tolerance changed. Inside the frame every coordinate is within `5s` of the origin, so the rounding is relative to the pair's size wherever it sits.
+
+### 85.3 MR1f as built (11-30): gradient bounds from the net's control hull
+
+- **Cause** (`crossed-cylinders-a-hair-deep-united` turned and mirrored, `classify_point` after a missed touch). Two crossed cylinders overlap by `5e-6`, below the coincidence, and the lens/touch rule (`field.rs`, `lens.rs`) reads a closed zero loop that lies wholly within the coincidence as one touch. That needs a lower bound `m` on `|∇f|` over the loop's region, so the zone `c = m·(tol − shift − δ)` is proved. `field::bounds` bounded `∇f` over the patch's world box mapped to the form's local frame. When the pair is turned, the world box of a small square of one cylinder, mapped into the other's frame, is a rotated box whose local hull takes in that cylinder's axis, where `|∇f| = 0`. So `m = 0`, the touch was unproved, the pieces were never cut, and point classification later met an unresolved face. In place, the boxes line up with the frame and `m > 0`.
+- **Fix** (`Implicit::local_hull`, `field::bounds`). The patch's own surface lies in the convex hull of its net's control points `h/w` (positive weights). The form's local map `M` is affine, so `M(hull) ⊇ M(patch)`. `local_hull` maps each control point through `M` in intervals and takes their hull, grown by the net's `δ` and the tolerance padding (`r(1 + 2η)`, rounded up). `gradient` meets each local component of the old box with this hull, so the bound is never looser than before. If they are disjoint (rounding), it falls back to the old box. Under a rotation the hull turns with the patch, so the bound no longer depends on how the pair sits.
+- `valley` and `lens` pass their per-square `Net` to `bounds` (valley built one more `Net::of` per square, §85.4). `Margins.delta` is gone, because the net carries it.
+- **Test.** `scx-ssi` `general::tests::field::a_turned_hair_deep_crossing_is_one_touch`: the crossed pair in place, turned (`rotation((1,−2,3),(1,2,3),0.7)`), and turned and moved `(1e6, −1e6, 1e6)` gives no branches and one touch within the zone of the mapped `(0, 0, 2 − 2.5e-6)`. `a_far_pair_certifies_as_in_place` covers §85.2.
+
+### 85.4 Counts
+
+bbench `--no-pin --variants`, release build. Before = seed `8f1df59c`, after = this branch (built / refused / wrong):
+
+| group or variant | before | after |
+|---|---|---|
+| tangent (51 cases) | 29 / 8 / 0 | 31 / 6 / 0 |
+| variant far | 46 / 21 / 4 | 48 / 19 / 4 |
+| variant mirrored | 56 / 15 / 0 | 57 / 14 / 0 |
+| variant scaled x0.3 | 48 / 16 / 7 | 50 / 14 / 7 |
+| variant scaled x3 | 63 / 8 / 0 | 65 / 6 / 0 |
+| variant turned | 55 / 16 / 0 | 56 / 15 / 0 |
+
+- Every other group is unchanged (boolean 20/0/0, scale 8/0/0, fillet 19/18/1, chamfer 4/10/13, primitives 6/0/0).
+- **Built now:** `tangent-tee-common` and `-union` in place (CO6c). Moved variants that now build: `crossed-cylinders-a-hair-deep-united` turned, mirrored and far; `grazing-cylinders` far; `equal-cylinders-crossing-a-hair-apart` far.
+- **Newly judged:** the tee's variants (scaled x0.3 and x3 build; turned, mirrored and far refuse `ssi_pair`, §85.6). Before, they were not judged because the tee itself refused.
+- **Lost:** `torus-through-a-square-slab` far (§85.6).
+- No case went wrong.
+
+Work on the changed paths, from side-channel `eprintln` counters (never committed), over bbench `--no-pin --variants tangent`:
+
+| path | added work |
+|---|---|
+| `general::intersect` (37 calls) | 2 `box_over` per call for `Local::of`; 9 calls moved (2 exact surface transforms in, one control-point move per branch out) |
+| `field::bounds` (1,677 calls) | one control hull: 1,324 nets of 6 points, 345 of 9, 8 of 4, so 11,081 interval point maps in all (3 divisions and a 3×3 affine map each) |
+| `valley` | 297 extra `Net::of` (one per square, now passed to `bounds`) |
+| `faceface::branches` | 12 node points added for closed lobes (the tee's cases); one span-end test per (node, closed curve), as for open curves |
+
+- The count of `general::intersect` calls does not change with the fix: the same pairs reach the field path.
+- The hull replaces no work: it is met with the old box, which is still computed.
+
+**KNOWN entries.** No relation KNOWN entry names MR1f or CO6c: these cases came from bbench only, which has no KNOWN list. The relation suites were rerun with their ignored tests:
+- `scx-make` relations, including the wide sweep: no stale entry, so MR1d and MR1e stay known.
+- `scx-boolean` algebra `known_*`: `known_piece` (`partition boxA/cone`, `Defect(Piece)`) passes, and it passes at the seed as well, so it was already stale and not this change's doing. Its entry and its ignored test are removed, and the case is held in the partition sweep. The other four causes still fail as listed.
+
+### 85.5 Decision (proposed ruling)
+
+- **For.**
+  - Both MR1f causes are world-frame quantities removed at their source. The local frame is exact in and measured out, and the hull bound is met with the old one, so neither is looser than before.
+  - The control hull is the standard enclosure of a positive-weight rational patch. It costs `(p+1)(q+1)` interval point maps per `bounds` call, against the box it replaces.
+  - CO6c treats a closed curve through a node like an open one, with no special case.
+- **Against.**
+  - The local frame covers the general intersector only. The boolean's own contact stage (edge-on-face spans, merged points) still works in world coordinates, and `cube-turned-a-hair` far still refuses (§85.6).
+  - One far case is lost: `torus-through-a-square-slab` far now refuses. The local frame resolves a real sub-coincidence crossing that world rounding hid, and the lens proof cannot yet prove a loop cut by a periodic net side's seams (§85.6).
+  - The hull meets the old box per component, not as an oriented box. A thin patch at an angle still bounds from an axis-aligned local hull.
+- **Adversarial check.**
+  - *Could the move change the answer's topology?* No. The move in is exact, so the solver sees the same surfaces up to a translation by a double. Only the move out rounds, and that rounding is in every bound.
+  - *Could `c` be non-representable or the move inexact for a huge or tiny pair?* `pow2_at_least` is a bit mask on a positive normal size. A non-finite or zero size gives no move. A kind whose transform re-parametrizes gives no move.
+  - *Could the hull be wrong for a net with non-positive weights?* `local_hull` returns `None` for any weight that is not finite and positive, and for any non-finite image, and `gradient` then uses the old box alone.
+  - *Could CO6c cut a closed curve that merely passes near a node?* Only its span ends are tested, at the same reach as open curves. A loop passing near a node without ending there is not cut there.
+- **Alternatives rejected.**
+  - *Raising the tolerance or the zone far from the origin*: a loosening, against the brief and §80.3.
+  - *Moving the whole Boolean into a local frame at once*: larger; the contact stage's own move is the follow-up below.
+  - *An oriented bounding box for the gradient*: tighter in some cases, but the control hull is already exact for the analytic forms here and needs no new enclosure.
+
+### 85.6 Open
+
+- **`cube-turned-a-hair` far: `LooseSpan`.** A span's end lies `1.35e-5` from the nearest merged point, beyond the `1e-5` reach. The span (an edge on a face, from `contact.rs` `CurveSurfaceHit::Overlap`) and the merged crossing are computed separately in world coordinates. Each rounds at `ulp(1e6) ≈ 1.2e-10`, amplified by `1/θ` (`θ = 0.001° ≈ 1.7e-5` rad) to about `6.7e-6`. Two independent errors of that size exceed the reach. The fix is the same local-frame move for the Boolean's contact stage (a follow-up row), not a larger reach.
+- **`torus-through-a-square-slab` far: newly refused `ssi_pair` `Uncertified` (one case lost).** The bench's far map (turn, then move a million) leaves the slab's side plane `4.3e-11` inside the torus's outer equator (`13 − 4.3e-11` from the centre, checked in exact rationals from the doubles). So the true section is a real loop about `3e-5` across, though below the coincidence. In world coordinates the rounding (`~1e-10`) hid it and the field read a touch. In the local frame the loop is resolved. The plane is the field side, so the loop lies in the torus's uv, and the contact sits at the torus's `u = v = 0` corner, so both seams cut the loop into four arcs. The lens proof (`lens.rs`) proves only closed chains a touch, so the four arcs stay traced, their march certificate (`1.2e-4`) is above `approx`, and the Boolean refuses. Before, this answer was right by luck of the rounding. The fix belongs in the lens proof: join arcs that meet across a periodic net side's seam into one chain in unwrapped uv, and prove it as any loop. It is a follow-up row, not a reason to keep world-frame rounding.
+- **`small-cylinder-raised-a-hundredth` far** (3 ops): still `Defect(Build)`. This is outside the SSI paths changed here, and likely MR1c's (far pole and seam tests in the surface and pcurves).
+- **Tangent tee turned, mirrored and far: `ssi_pair` `Unresolved`.** The nodal closed form detects its class exactly on the input doubles (§82.3), so a moved tee misses it and goes to the general path, which cannot certify the node (§81.3). This is §82.6's near-class item: a certified "nodal within rounding" test.
+- **`small-cylinder-*` x0.3**: below resolution, not rowed (§80.3 decision 7).
+
+### 85.7 Sources
+
+- Sterbenz, "Floating-Point Computation" (1974): exact subtraction of nearby doubles.
+- Knuth, *TAOCP* vol. 2, §4.2.2: the two-sum error-free transformation.
+- Piegl and Tiller, *The NURBS Book*: the convex-hull property of positive-weight rational patches.
+- Moore, Kearfott and Cloud, *Introduction to Interval Analysis*: interval enclosures of affine maps.
+- No other kernel's code was read.
+
+### 85.8 Checks
+
+- `cargo fmt --all --check`: clean.
+- `cargo clippy -p scx-ssi -p scx-boolean -p scx-bench --all-targets -- -D warnings`: clean.
+- nextest: `scx-ssi` `general` (53 passed, including the two new field tests), `scx-boolean` `tangent_tee` and `nodal_mass` (2 passed), face-face filters (11 passed), algebra `partition` (13 passed), algebra `known_*` (4 still fail, as listed).
+- `scx-make` relations with the wide sweep: 3 passed, no stale entry.
+- difftest `t_ssi` 2 passed, `t_bodies` 1 passed, `t_local` 2 passed.
+- `xtask lint`: passed.
+- wasm: not run, because `scx-num`, `scx-algo` and `scx-nurbs` are unchanged.
+## 92. CO15 and CO16 as built (11-30)
+
+**CO15: `scx_make::revolve` of an ellipse arc.** `Segment::Ellipse` is now a segment of a revolved profile (`revolve` and `revolve_sheet`, full or partial turn, either side of the axis, with holes). Sources: the pin's `sweep::revolve` (a rational NURBS of the arc turned), the procedural revolution already in `scx-surface` (86 CD3), and the rational circle parametrisation in `scx_curve::arcs` that decides the pcurves.
+
+- **Surface.** The wall is `Surface::Procedural` of a `Revolution` whose generator is the arc as an exact rational quadratic NURBS (pieces of at most a quarter of the ellipse's parameter, middle weight `cos` of half a piece). That is exact for a spheroid (the ellipse about an axis of its own: centre on the axis, a semi-axis along it) and for any other ellipse (a surface of revolution, a torus-like ring when the ellipse stays off the axis). `scx-surface` has no spheroid surface kind, so the two cases are one surface and one code path; the spheroid is only the case whose ends are poles. The generator runs along or against the piece's travel so that the surface's normal (right of the generator's travel in `(rho, h)`) is the wall's front on either side of the axis.
+- **Edges and pcurves.** The meridian is the same NURBS curve placed at the start and end angles, so its edge and the generator share a parameter and its pcurve is a line in uv. A parallel is a circle; on a procedural revolution `u` is the rational arc parameter of the turn, not the angle, so its pcurve is an `AngleLine2` in the angle (a line in `u`'s own parameter, no fit), and a partial turn's end meridian is at `u = Arcs::parameter(sweep)`. A pole is a collapsed edge with a line pcurve over `[0, 1]`. The pcurves are written out (`Assembly::face_records_between`), since `exact_loops` has none on a procedural face.
+- **Refusals (typed).** `Unsupported::EllipseTouch` for an ellipse that touches the axis inside the arc or meets it at an end tangent to it (a cusp or pinch); an ellipse reaching across stays `Refusal::CrossesAxis` (`reach_x` now reads an ellipse arc's extent in `x` exactly).
+- **Truth tests** (`tests/revolve_ellipse.rs`, 5): spheroid (`a, c` = 6, 3 / 3, 6 / 2, 5; either side; one half arc or two quarters; plain and tilted frames; full, quarter and two other partial turns) against `4/3 pi a^2 c f` and the closed-form oblate and prolate areas plus the planar caps; an ellipse off the axis (four placements incl. tilted semi-axes and the mirrored side) against Pappus's volume `2 pi |R| pi a b f` and a 200k-step Simpson of `2 pi rho ds` for the area, all at 1e-8 of the value and of the mass error bound; the BR8 oracle silent on every body; the sheet; the crossing and touching refusals; determinism.
+- **Cost (new code, throwaway timer, optimised test profile).** One revolve of a spheroid from two quarters 50 us, an off-axis ellipse ring 60 us, a circle torus (unchanged path) 17 us. No existing path does more work: the new arms are reached only for `Segment::Ellipse`, which was `Unsupported::Segment` before.
+- **bbench.** `shell/oblate-spheroid-hollowed` and `prolate-spheroid-hollowed` no longer fail in the base (`base:segment_kind`); both now reach the shell and are refused by `scx-offset` as `Unsupported/Kind` (it has no procedural revolution; CO11's source, not touched). Shell counts are unchanged, 17 / 34 / 0 for scx and 38 / 10 / 3 for the pin.
+
+**CO16: B-spline sheet.** `scx_make::nurbs_sheet(surface, trim: Option<&Bound>, doc)`: the one-face sheet of a `NurbsSurface<3>` over its whole domain, or inside a trim (a uv box or a region of iso-lines, `Bound`), every edge an exact iso-curve and every pcurve a line in uv (it is `face` on `Surface::Nurbs` with the domain as the default box, taking the surface by value). Trims that are not iso-lines stay `Unsupported::Segment`, a boundary that meets itself (a closed surface's whole domain) `Unsupported::NurbsFace`: general trims are Open. Test: the parabolic trough (degree 2 by 1, control points as the case) has area `10 L` with `L = 4 sqrt 2 + 4 asinh 1`, a half-by-fifth box trim a tenth of it (`L / 2 * 2`), and a trim past the domain is `Refusal::UvBox`.
+`thicken/parabolic-trough` has a recipe in `shell_cases.rs` (`scx-bench` gains `scx-nurbs` and `scx-nurbs-surface` as dependencies): scx makes the sheet with `nurbs_sheet`, the pin extrudes its parabola (the quadratic Bezier as a NURBS curve) along y with no caps; the side is `Toward` the concave side, the point inside `(0, 5, -1.5)`, thickness 1.
+
+| bbench (release, scx built / refused / wrong; pin the same) | before | after |
+|---|---|---|
+| shell, 51 cases | 17 / 34 / 0; pin 38 / 10 / 3 | 17 / 34 / 0; pin 38 / 10 / 3 |
+| thicken, 24 cases | 2 / 21 / 0, 1 no recipe; pin 16 / 6 / 1 | 2 / 22 / 0, 0 no recipe; pin 17 / 6 / 1 |
+
+scx refuses the trough as `Unsupported/Sheet/NotPlane` (thicken takes a one-plane-face sheet only: the same cause as the nine curved sheets in §90); the pin builds it. The two spheroid shells move from `base:segment_kind` to `Unsupported/Kind` (see above).
+
+**Proposed rulings.** (1) A revolved ellipse is the procedural revolution of its exact NURBS arc, not a new spheroid surface kind. For: no new kind to teach every consumer (offset, mass, STEP, tessellation already read procedural revolutions); exact; one path for spheroid and general. Against: a quadric spheroid would let offset and intersection use closed forms. Adversarial check: the closed-form volume and area tests pass at 1e-8, so exactness is not lost; a spheroid kind can be added later behind the same `revolve` entry without changing callers. (2) Parallels' pcurves are `AngleLine2`, not lines: `u` of a procedural revolution is the rational arc parameter, so a straight line in `u` over the edge's angle parameter is off the edge between the quarter points (the first attempt, a line `u = theta / 2 pi`, passed whole turns by luck of sampling at quarters and failed from a partial turn).
+
+Open: `scx-offset` shell of a procedural revolution (CO11); thicken of a curved or multi-face sheet; general (non iso-line) trims for `nurbs_sheet`; `revolve` of a spindle torus; no quadric spheroid kind.
+
+## 91. CO11 as built (11-30)
+
+`scx_offset::thicken` now builds sheets of any number of plane and analytic curved faces (plane, cylinder, cone, sphere, torus), joined along their interior edges, and closes the rim with side faces. Before, it took one plane face only (`Sheet/Faces`, `Sheet/NotPlane`). `one_plane` stays for `shell`.
+
+**How it works** (`crates/scx-offset/src/thicken.rs`).
+1. *Up side.* Each face gets a sign σ so that the up side U = σ·n agrees across every two-fin edge. A breadth-first walk over the edges turns a face whenever its fin has the same sense as its neighbour's. A contradiction is `SheetWhy::NotOrientable`; more than one connected piece is `SheetWhy::Pieces`. `Out` is the natural normal of the lowest face (by id), with the others turned to agree with it; `Toward(p)` picks whichever up side faces p.
+2. *Edges.* Each edge is one of four kinds:
+   - collapsed;
+   - rim (one fin; line or circle);
+   - smooth (a seam, or the two normals agree at three samples within 1e-8);
+   - crease (they disagree at all three samples).
+   An edge whose samples disagree with each other is `SheetWhy::Crease`.
+3. *Layers.*
+   - Each face is offset by `offset_over(S, h·σ)`. A face that collapses (a radius passes zero) is `Faces/Face`.
+   - Smooth vertices move to v + hU.
+   - Rim and smooth edges take `certified_image`, the same certified offset image the sheets path uses.
+   - A crease between two plane faces is the line where the two offset planes meet. Its end vertex is that line met with the wall plane at a rim corner, or with a third face's offset plane, and it is checked on every face around it.
+   - The parameter intervals of re-fitted edges come from `closest`. An interval that does not increase is `TopologyChanges`.
+4. *Walls.*
+   - Rim edges are travelled in loops and cut into runs wherever the wall surface changes. Consecutive coplanar walls merge into one face across a crease.
+   - A line edge sweeps a plane.
+   - A circle edge sweeps:
+     - a plane, when U is radial;
+     - a cylinder, when U is axial;
+     - otherwise a cone with half-angle atan(β/α), both signs tried, since a reversed cone also runs its height the other way. The first candidate that holds the edge and p + U, with its normal outward, is kept.
+   - A whole loop on one plane closes with two loops (`Ends::Ring`). A periodic wall takes one up edge (`Ends::Seam`). Any other run takes up edges at both ends.
+5. *Both.* Builds as the two half-thickness layers. The `lo` layer is written over the sheet's own records (pcurves included).
+6. *Closed sheet* (no rim; a whole sphere skin). Gives a material shell plus a cavity, with the inner layer facing the void.
+7. The solid offset's `gate()` runs on the result unless the sheet was a single plane face (that path is unchanged).
+
+**Error variants.** New `SheetWhy` variants:
+- `Pieces{count}`, which replaces `Faces{count}` for disjoint sheets;
+- `NotOrientable{edge}`;
+- `Crease{edge}`;
+- `Corner{vertex}`;
+- `Wall{edge}`.
+
+**Sources.**
+- The pin's thicken: SMLib `shell_brep_full` of the open sheet, with ruled side walls along the open edges and the symmetric case moved back by half via `offset_brep_full`. The pin's bench tries both signs and picks the side by the inside point. Used as a reference and for lessons.
+- Public Parasolid and ACIS documentation on sheet thickening: side faces swept along the surface normal at the boundary, and the thicken direction given per sheet. Described here in general terms; nothing copied.
+- Patrikalakis-Maekawa (offsets of analytic surfaces stay in their own class; normal sweeps of lines and circles).
+- This crate's own `join` (`gate`) and `sheets::certified_image`.
+
+**Proposed rulings.**
+1. **Side walls are normal sweeps in closed form (plane, cylinder, cone), not ruled surfaces between the two layers' boundary edges.**
+   - For: for a line or circle rim edge on an analytic face, the normal sweep is exactly the ruled surface between the edge and its offset image, so nothing is lost. It is exact, cheap, and closed form for every downstream consumer (mass, intersection, tessellation).
+   - Against: a NURBS rim edge (the parabolic trough) has no closed-form wall, and a ruled surface would cover it.
+   - Adversarial check: the half-pipe, tube, frustum and cap volumes match closed forms at 1e-9 relative. The trough refuses as `Sheet/Edge` rather than building something wrong.
+2. **A crease between two plane faces is joined in closed form (the meeting line of the two offset planes), not through scx-local's replace machinery.**
+   - For: replace needs a two-fin solid and a pre-image, neither of which a sheet has. The plane-plane meet is exact, and its vertices are checked against every face around them.
+   - Against: it duplicates part of the solid join, and curved creases are not covered.
+   - Adversarial check: the angle bracket, V bracket and open box (with corners where three faces meet) match closed-form volumes. A crease between curved faces refuses with a typed cause and is never approximated.
+3. **`Out` on a multi-face sheet is the lowest face's natural normal, with the other faces turned to agree.**
+   - For: deterministic and typed. A single face keeps its old meaning.
+   - Against: the result depends on face numbering, so users of multi-face sheets should use `Toward`.
+   - Adversarial check: the bench recipes for bent-flange, bent-flange-past-its-bend and the three cups used `Out`/`In`, which picked a side by accident (bent-flange was 6.6% off by volume). They now use `Toward` their manifest inside points. The pin side reads the side only for `Both`, so the pin is unaffected.
+4. **Disjoint sheets are refused as `Pieces`, not thickened piece by piece.**
+   - For: one thicken gives one body with one up side.
+   - Against: a caller could expect each piece to be done.
+   - Check: the test with two plates now asserts `Pieces{count: 2}` (it asserted `Faces{count: 2}`, which the new path no longer means).
+5. **A collapsing face is refused, not trimmed.**
+   - For: correct topology after a collapse needs a different face set, which is out of scope here.
+   - Against: the pin builds some of these.
+   - Check: the five past-the-bend and too-small cases refuse with `Faces/Face`, and no wrong volume comes out.
+6. **Walls on one plane merge across a crease**, so an open box's rim is four faces, not eight.
+
+**Tests.** `crates/scx-offset/tests/offset_thicken.rs` (new, 10 tests, all against closed forms):
+- half-pipe In 2, Out 1 and Both 1/1 (80π, 55π, 100π);
+- tube (110π);
+- cone frustum;
+- sphere skin (4/3π·91, with cavity);
+- hemisphere Both (2/3π·152), and In 5 refused as `Faces`;
+- spherical cap;
+- half torus (Pappus);
+- angle bracket (152 and 168);
+- V bracket (160 + 8√3);
+- bent flange Toward the inside of the bend (160 + 10π), and past its bend refused as `Faces`;
+- open box (424 and 584).
+
+One test changed on purpose: `offset_shell.rs`, two disjoint plates, now `SheetWhy::Pieces { count: 2 }` (was `Faces`); it still proves the refusal. No test was removed.
+
+**Work on existing paths.** Measured with a throwaway release timer, 2000 runs, then deleted. Counted work is one per record written.
+
+| case | work before | work after | time before | time after |
+|---|---|---|---|---|
+| rectangle (single plane) | 19 | 19 | 20.2 µs | 21.7 µs |
+| plate with holes (single plane) | 35 | 35 | 72.3 µs | 67.2 µs |
+
+The times are within noise. The new path adds analytic queries only:
+- one inverse and normal per (vertex, face);
+- four normals per rim line edge;
+- for circle edges, five normals plus up to about eight inverses per wall candidate.
+
+**bbench** (release; scx built / refused / wrong; the before column is at 6e0bc6b4, the after column includes main b17a4050):
+
+| group | before | after | pin after |
+|---|---|---|---|
+| thicken, 24 cases | 2 / 21 / 0, 1 no recipe | 16 / 8 / 0 | 17 / 6 / 1 |
+| shell, 51 cases | 17 / 34 / 0 | 17 / 34 / 0 | 38 / 10 / 3 |
+
+Remaining thicken refusals:
+- angle-bracket-rounded and open-box-outward-rounded: `Join` (round joins);
+- bent-flange-past-its-bend, cup-past-its-bend, narrow-cup, pan and hemisphere-to-its-center: `Faces/Face` collapse;
+- parabolic-trough: `Sheet/Edge`, a NURBS rim edge (was `Sheet/NotPlane`).
+
+The two spheroid shell cases stay refused as `Unsupported/Kind`. That is the solid shell path; CO11 does not touch it.
+
+**Open:**
+- creases between curved faces (needs a surface-surface intersection join);
+- `Join::Round` on sheets;
+- collapses that change topology;
+- NURBS rim edges (ruled walls);
+- more than one rim loop through one vertex;
+- shell of a procedural revolution.

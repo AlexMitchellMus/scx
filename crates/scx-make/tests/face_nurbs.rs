@@ -27,7 +27,7 @@ use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeShape, FaceSide, UseGeom};
 use scx_check::{Class, Scope};
 use scx_curve::Curve;
-use scx_make::{Bound, MakeError, Refusal, Unsupported, face};
+use scx_make::{Bound, MakeError, Refusal, Unsupported, face, nurbs_sheet};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
@@ -492,4 +492,74 @@ fn a_side_collapsed_to_a_point_is_a_pole_edge() {
     assert_eq!((m.body.vertices().len(), m.body.edges().len()), (3, 4));
     assert!(rel(area_of(&m.body), 0.0625) < 1e-10);
     is_sheet(&m.body);
+}
+
+/// The parabolic trough `z = x^2 / 8` over `x` in `[-4, 4]`, `y` in `[0, 10]`: degree 2 in `u`
+/// with control points `(-4, 2)`, `(0, -2)`, `(4, 2)` (its quadratic Bezier is the parabola
+/// exactly, `x` even in `u`), degree 1 in `v`.
+fn trough() -> NurbsSurface<3> {
+    let net = Net::new(
+        3,
+        2,
+        vec![
+            [-4.0, 0.0, 2.0],
+            [-4.0, 10.0, 2.0],
+            [0.0, 0.0, -2.0],
+            [0.0, 10.0, -2.0],
+            [4.0, 0.0, 2.0],
+            [4.0, 10.0, 2.0],
+        ],
+    )
+    .unwrap();
+    let ku = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    NurbsSurface::new(ku, kv, net, None).unwrap()
+}
+
+/// The length of the parabola `z = x^2 / 8` from `x = -x1` to `x = x1`.
+fn parabola_length(x1: f64) -> f64 {
+    // The arc length of z = k x^2 is x sqrt(1 + 4 k^2 x^2) / 1 + asinh(2 k x) / (2 k), halved:
+    // with k = 1/8.
+    let k = 0.125;
+    let l = |x: f64| {
+        0.5 * (x * (1.0 + 4.0 * k * k * x * x).sqrt() + {
+            let y = 2.0 * k * x;
+            scx_num::fmath::ln(y + (y * y + 1.0).sqrt())
+        } / (2.0 * k))
+    };
+    2.0 * l(x1)
+}
+
+#[test]
+fn a_bspline_sheet_is_the_whole_surface_or_its_trim() {
+    // No trim: the whole domain, whose area is the parabola's length times 10.
+    let whole = nurbs_sheet(trough(), None, &doc()).unwrap();
+    is_sheet(&whole.body);
+    assert_eq!(whole.body.faces().len(), 1);
+    let want = parabola_length(4.0) * 10.0;
+    assert!(
+        rel(area_of(&whole.body), want) < 1e-9,
+        "{} vs {want}",
+        area_of(&whole.body)
+    );
+    // The same sheet as the `face` of the same surface over the domain's box.
+    let by_face = face(
+        &Surface::Nurbs(Arc::new(trough())),
+        &bx(0.0, 1.0, 0.0, 1.0),
+        &doc(),
+    )
+    .unwrap();
+    assert!(rel(area_of(&by_face.body), want) < 1e-9);
+    // A box trim: the half of `u` is `x` in `[-4, 0]`, half the length by symmetry; a
+    // fifth of `v` is 2 of the 10.
+    let half = nurbs_sheet(trough(), Some(&bx(0.0, 0.5, 0.0, 0.2)), &doc()).unwrap();
+    is_sheet(&half.body);
+    let want = 0.5 * parabola_length(4.0) * 2.0;
+    assert!(rel(area_of(&half.body), want) < 1e-9);
+    // A trim past the domain is refused.
+    let r = nurbs_sheet(trough(), Some(&bx(0.0, 1.5, 0.0, 1.0)), &doc());
+    assert!(
+        matches!(r, Err(MakeError::Refused(Refusal::UvBox { .. }))),
+        "{r:?}"
+    );
 }

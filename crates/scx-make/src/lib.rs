@@ -60,6 +60,7 @@ pub use cylinder::{CylinderFaces, cylinder};
 pub use error::{Defect, Dimension, MakeError, Refusal, Unsupported};
 pub use extrude::{ExtrudeFaces, Span, extrude};
 pub use face::{Bound, face};
+pub use face_nurbs::nurbs_sheet;
 pub use frames::{
     Corner, FrameError, G1_TANGENTS, MAX_PIECES, MAX_TURNS, Path, Piece, PieceFault, Rotation,
     Station, Stop, frames,

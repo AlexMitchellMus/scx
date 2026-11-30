@@ -7,6 +7,7 @@ use core::fmt;
 use scx_blend::InsertError;
 use scx_brep::{
     EdgeId, FaceId, FinishCause, LineageError, PcurveWriteError, TableFull, TransformError,
+    VertexId,
 };
 use scx_local::LocalError;
 use scx_num::error::ErrorKind;
@@ -345,8 +346,41 @@ pub enum SheetWhy {
         /// The face.
         face: FaceId,
     },
-    /// The edge is not a line or a circle, or the face uses it twice.
+    /// The edge is not a line or a circle, or the face uses it twice ([`crate::offset_sheet`]);
+    /// for [`crate::thicken`], an edge with no faces or more than two, or a rim or smooth
+    /// edge whose image on the offset is not a line or circle in closed form.
     Edge {
+        /// The edge.
+        edge: EdgeId,
+    },
+    /// The sheet falls into this many pieces (faces joined through edges): [`crate::thicken`]
+    /// builds one piece, whose faces' natural normals give one side.
+    Pieces {
+        /// The count.
+        count: usize,
+    },
+    /// The sheet has no consistent side across this edge (a Moebius band): the two faces'
+    /// uses of it name opposite sides.
+    NotOrientable {
+        /// The edge.
+        edge: EdgeId,
+    },
+    /// The faces meet at a sharp edge whose offsets do not meet in a line (two planes are
+    /// built), or the edge is sharp in part of its length only.
+    Crease {
+        /// The edge.
+        edge: EdgeId,
+    },
+    /// A vertex whose offset is not placed: where sharp edges end and the walls or offsets
+    /// round it are not planes meeting in one point, or a rim vertex shared by more than
+    /// one rim loop.
+    Corner {
+        /// The vertex.
+        vertex: VertexId,
+    },
+    /// The rim edge's wall (the surface swept by the face's normal along it) is not a plane,
+    /// cylinder or cone: the normal turns along the edge other than about a circle's axis.
+    Wall {
         /// The edge.
         edge: EdgeId,
     },
