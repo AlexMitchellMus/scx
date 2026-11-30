@@ -2265,3 +2265,213 @@ These are throwaway timers on the main build box, release build, best of 20, nev
 - The slow final convergence on inconsistent systems (33.2.4). An inconsistent `best` is the least-squares point to about `1e-10` relative.
 - Rescaling of very large or small sketches for the circle's `1e±70` range (§31.6). The solve does not rescale yet.
 - More constraint kinds (angle, tangency, the plane residuals) arrive with SK3b and the features that need them.
+
+## 34. SK3b as built (11-30)
+
+Construction and elimination ahead of LM in `scx-sketch`: a private `reduce` module, the solve rewritten over the unknowns it leaves, and four constraint kinds. The crate still depends on `scx-num` only. Rulings asked: the SK3b rows of §5 and §6. `rank` and redundancy stay with SK4.
+
+### 34.1 What exists
+
+- **`solve` constructs first.** `solve` is now `solve_with(.., Prepare::Construct, ..)`. `Prepare::AsGiven` is SK3a's solve, bit for bit: on every system in 33.4 it gives the same values and the same component reports as the SK3a commit (hashed and compared in a throwaway harness).
+- **`Solved::construction`** (`Construction { placed, eliminated, unknowns }`) reports what construction and elimination did. `Solved::components` lists only what LM still solved, so a fully constructive system has none: zero LM iterations.
+- **Three steps** in `reduce`, in this order:
+  1. **Classes.** `Coincident`, a zero `Distance`, `Horizontal`, `Vertical`, `HorizontalDistance` and `VerticalDistance` each say "one coordinate equals another plus a constant". A union-find with offsets (`x_v = x_root + off_v`, the lower root wins) joins them.
+     - A class with a fixed member is known, from its lowest-index fixed member. Any other class keeps a single unknown, its root's.
+     - These rows leave LM. The verdict still checks them, so two fixed members that disagree are `Inconsistent`, with the exact residual.
+  2. **Construction**, point by point (Owen 1991; Fudos and Hoffmann 1997). An unknown point is placed at the intersection of two loci anchored on known points. The loci are:
+     - a known coordinate of the point's class: a vertical or horizontal line;
+     - `Distance` to a known point: a circle;
+     - `PointOnLine` with the other two points known: a line (the point may hold any role);
+     - `PointOnCircle` with the circle's three points known: their circumcircle;
+     - `Midpoint`, or `Symmetric` across a known axis: a single point.
+
+     How a placement is made:
+     - A point locus decides at once. Otherwise the first intersecting pair of loci gives at most two candidates (circle-circle, line-circle, line-line), computed in forms that do not square the radii.
+     - Every locus filters the candidates within the zone, so a third locus picks the branch.
+     - When two candidates survive, the one on the start's side of their bisector is kept (`dot_sign`, exact). A start exactly on the bisector leaves the point unplaced.
+     - The placement is kept only if every constraint on the point whose points are now all known holds within the zone; otherwise it is undone. Placing a point wakes the points that share a constraint or a class with it (a FIFO worklist), so the pass runs to a fixed point.
+  3. **Affine elimination**, where a constraint is linear in one unknown point once its other operands are known:
+     - a point on a known line slides on it, so its two coordinates become one unknown: its signed distance from the start's foot along the line;
+     - a midpoint follows its ends (or an end follows the midpoint and the other end);
+     - a mirror image across a known axis follows its source: `q = Rp + t`, `R = 2uuᵀ - I`.
+
+     Each bound coordinate is an affine function of at most four unknowns. The constraint leaves LM, and the verdict still checks it.
+- **The LM over unknowns.** Each variable is a constant or `c + Σ w_k z_k`. The Jacobian goes to the columns by the chain rule: per constraint, a list of `(local variable, column, weight)` entries. Components are found by union-find over the columns, and a variable bound to several columns joins them.
+  - An identity map evaluates to `z_k` itself and its weight is `1.0`, so `AsGiven` reproduces SK3a's arithmetic exactly.
+  - A trial updates only the component's unknowns and variables. SK3a copied the whole value vector per trial.
+- **The constraint kinds**, one generic body each as in SK3a:
+  - `HorizontalDistance { a, b, distance }`: `x_b - x_a - d`, a signed offset;
+  - `VerticalDistance`: the same in `y`;
+  - `Midpoint { m, a, b }`: two rows, `m - (a + b)/2`;
+  - `Symmetric { p, q, a, b }`: two rows. One is the signed distance of `(p + q)/2` from line `ab` (SK1's `point_on_line`). The other is `(q - p)·u`, with `u` the unit along `ab`.
+
+  A non-finite offset is `SystemError::BadDistance` when the constraint is added.
+
+### 34.2 Decisions
+
+1. **Point-by-point propagation (Owen's triangle step, Fudos-Hoffmann's cluster rule restricted to one known cluster), not the full cluster-merging decomposition.**
+   - For:
+     - It needs no virtual bonds and no floating-cluster bookkeeping, and every placement is verified against all its constraints, so a wrong placement cannot get through.
+     - It makes every rigid lattice of 33.4 and the mixed sketch of 34.3 fully constructive.
+     - Its cost is linear in constraints times the number of times a point is woken.
+   - Against:
+     - A rigid sketch with no fixed point, or one whose construction needs a three-cluster merge (Owen's case where no point has two known loci) gets nothing from this pass and falls to LM.
+     - So does a cluster built in its own frame and then placed.
+   - Adversarial check:
+     - A pass that places one point at a time can place it on the wrong branch where the full decomposition would see the whole triangle. The branch rule takes the start's side of the bisector of the two candidates. For a triangle on a known base that is exactly Owen's "keep the start's orientation" rule, and a third locus overrides it when one exists.
+     - An undecidable start (on the bisector) is left unplaced rather than guessed.
+   - Proposed ruling: accept. Cluster merging is Open (34.6).
+2. **Exact elimination in place of penalty weights; the pin's `SLIDE_WEIGHT` and `MIRROR_AXIS_WEIGHT` have no counterpart.**
+   - SK3a never had the pin's per-variable damping weights. The constraints they softened are linear once their operands are known, so they are eliminated outright:
+     - a slide is one unknown along the line;
+     - a mirror image is an affine function of its source.
+   - For:
+     - The lines and mirrors hold exactly, not to the zone: `y = 0` and `q_x = -p_x` bit for bit in 34.3.
+     - LM gets fewer unknowns and rows (6 → 2 unknowns, 5 → 1 row in the slide-and-mirror test).
+     - Nothing remains to tune.
+   - Against:
+     - A mirror across a *free* axis is not linear and stays an LM row.
+     - The pin's heavy `MIRROR_AXIS_WEIGHT` also expressed "the axis should not drift", which is a least-motion preference. That belongs with SK3c's motion policy, not with SK3b.
+   - Adversarial check:
+     - A slide's unknown starts at 0 at the start's foot, so least motion along the line is kept.
+     - Coordinates a slide along an axis leaves fixed become constants (the zero weight is dropped), not unknowns with zero columns.
+   - Proposed ruling: accept. The free-axis "no drift" preference goes to SK3c.
+3. **A class takes its root's start (the lowest-index member's), not the least-motion mean of its members.**
+   - For: it is exact and cheap, and a class of free coordinates has one obvious representative.
+   - Against: SK3a's LM moved both ends of a free `Horizontal` toward each other. SK3b keeps the first point and moves the second all the way.
+   - Adversarial check: a user dragging the second point would expect the second to move, which this does. Dragging the first moves the second too, an ordering choice. A drag-aware choice of representative is SK3c's least-motion policy.
+   - Proposed ruling: accept for now; revisit in SK3c.
+4. **Construction is not charged to `Budget`; `Stop` is polled once before it.**
+   - For:
+     - The pass is polynomial (each point is woken at most once per placement of a neighbour, and each wake is a bounded loci scan).
+     - On the 40 × 40 lattice it takes under 3 ms where LM took 214 ms.
+     - `Budget` stays "one unit per LM trial".
+   - Against: a caller with a tiny budget cannot interrupt construction itself.
+   - Adversarial check: the SK3a budget test now needs `AsGiven`, since `Construct` leaves the triangle no trials. A zero budget no longer fails a fully constructive system. That is correct: no work it counts is done.
+   - Proposed ruling: accept.
+5. **A reduced start at which an LM residual refuses falls back to `AsGiven`.**
+   - For: a slide's foot or a placed point can land on another point and make a residual undefined where the given start was fine, so the fallback never turns a solvable system into a `Degenerate`.
+   - Against: there is one more residual pass over the active rows (`O(constraints)`).
+   - Proposed ruling: accept.
+6. **Binding eligibility is conservative.** A target is bound only if:
+   - both of its coordinates are free unknowns of their own, in distinct classes, that nothing references yet;
+   - its map does not read itself;
+   - the map has at most four terms.
+
+   So a chain of midpoints binds, but a cycle does not.
+   - For: no fixed-point iteration over bindings, and each one is decided once in constraint order.
+   - Against: some linear systems (two midpoints sharing ends both ways) keep an unknown LM could have dropped.
+   - Proposed ruling: accept.
+
+### 34.3 Tests
+
+`tests/construct.rs` (10) and one added to `tests/solve.rs`:
+- **The truth.** A sketch with every SK3b kind is fully constructive:
+  - A fixed at the origin;
+  - B by offset 6 and horizontal;
+  - C at distance 5 from both;
+  - M the midpoint of AC;
+  - D on BC under M's vertical;
+  - E the mirror of C across AB;
+  - F on the circle ABC, 7/8 above A.
+
+  It solves with no LM component (zero iterations), placed 5 and eliminated 4. The values match the closed forms: `B = (6, 0)` and `C = (3, 4)` exactly; `M = (1.5, 2)`, `D = (1.5, 6)`, `E = (3, -4)` and `F = (6.125, 0.875)` (centre `(3, 7/8)`, radius `25/8`) within `1e-12`. It is certified.
+- **Branches.**
+  - Two starts on one branch give the same bits.
+  - A start across the bisector gives the mirrored branch, including `F = (3 + √429/8, 7/8)` on the mirrored circle.
+  - A start exactly on the bisector is not guessed. LM stays on the mirror line and reports it. A start `1e-300` off it is constructed.
+  - A third locus overrides a start on the wrong side.
+- **Elimination.**
+  - Slides on two axes plus a mirror leave 2 unknowns and 1 row (6 and 5 as given). The lines and the mirror hold exactly.
+  - A fixed class that disagrees is unmet by exactly 1, on the right constraint.
+  - A one-locus point is left to LM.
+- **The new kinds.** Their residuals on fixed points are `1, 1, 0.5, 0.125`. Non-finite offsets are refused.
+- **The lattice.** The 12 × 12 rigid lattice is constructed point by point: 143 placed, no LM.
+- **Tests changed** (on purpose, assertions kept): five SK3a tests that assert LM's structure or work now call `solve_with(.., Prepare::AsGiven, ..)`, because construction leaves those systems no LM work:
+  - the triangle's components;
+  - the budget;
+  - the coincident-start drop;
+  - the sparse-path lattice;
+  - the components' order.
+
+  The triangle's mirrored case, the free-triangle invariance, 1-1-3, fixed `Horizontal` and the degeneracy tests run under `Construct`. No test was removed.
+
+### 34.4 Cost
+
+These are throwaway timers on the main build box (loaded, load average 13-17), in a release build, best of 20 (5 for the largest), never committed. They cover the 33.4 systems, comparing `AsGiven` (identical to SK3a, same hashes) with `Construct`. Steps and trials are LM's.
+
+| system | unknowns given → left | steps | trials | time given | time construct |
+|---|---|---|---|---|---|
+| 3-4-5 triangle | 4 → 0 | 5 → 0 | 6 → 0 | 4.6 µs | 2.4 µs |
+| 1-1-3 inconsistent | 6 → 6 | same | same | 14.3 µs | 15.6 µs |
+| rigid 3 × 3 | 16 → 0 | 7 → 0 | 8 → 0 | 35 µs | 13 µs |
+| rigid 5 × 5 | 48 → 0 | 9 → 0 | 10 → 0 | 131 µs | 25 µs |
+| rigid 8 × 8 | 126 → 0 | 10 → 0 | 11 → 0 | 948 µs | 82 µs |
+| rigid 12 × 12 | 286 → 0 | 12 → 0 | 13 → 0 | 3.57 ms | 0.22 ms |
+| rigid 16 × 16 | 510 → 0 | 13 → 0 | 14 → 0 | 9.5 ms | 0.42 ms |
+| rigid 40 × 40 | 3,198 → 0 | 16 → 0 | 17 → 0 | 214 ms | 2.96 ms |
+| flex 16 × 16 | 510 → 508 | 7 | 8 | 3.35 ms | 3.59-3.86 ms |
+| flex 30 × 30 | 1,798 → 1,796 | 8 | 9 | 24.3 ms | 25.1 ms |
+
+- **Added work** on systems construction cannot reduce:
+  - Flex lattices pay the pass (each point is tried once and fails) plus a sparse fill that the changed column set moves from 7,949 to 8,466 (16 × 16): +7 to +15 % at 16 × 16, +3 % at 30 × 30.
+  - 1-1-3 (no fixed point) pays about 1 µs.
+- **The SK3a path itself** (`AsGiven`) does the same arithmetic. A trial now copies only the component's values, not the whole vector. Its times match the SK3a commit's within noise: 4.9, 37, 151, 1008 µs, 3.9, 10.1, 226, 3.5 and 26.9 ms measured on the same run.
+
+### 34.5 Sources
+
+- J. C. Owen, "Algebraic solution for geometry from dimensional constraints", ACM Symposium on Solid Modeling Foundations (1991): triangle decomposition, and branch choice by keeping the sketch's orientation.
+- I. Fudos and C. M. Hoffmann, "A graph-constructive approach to solving systems of geometric constraints", ACM TOG 16(2) (1997): cluster formation and point placement from two known loci.
+- C. M. Hoffmann, A. Lomonosov and M. Sitharam, "Decomposition plans for geometric constraint systems" (2001), and Hoffmann's 2005 survey "Constraint-based computer-aided design": the cluster-merging step left Open, and the root-identification (branch) problem.
+- Bouma, Fudos, Hoffmann, Cai and Paige, "Geometric constraint solver", CAD 27(6) (1995): the line/circle locus intersections and degree-of-freedom counting.
+- The pin's `sketch/src/decompose.rs`, `loci.rs`, `construct.rs` and `solver.rs`, read for reference and lessons:
+  - its weights `SLIDE_WEIGHT = 0.01` and `MIRROR_AXIS_WEIGHT = 1e8` show what had to become exact;
+  - its loci list matches ours.
+
+  Its cluster bookkeeping and weights were not kept.
+- No other kernel's code was read.
+
+### 34.6 Open
+
+- **Cluster merging** (Fudos-Hoffmann's three-cluster rule, Owen's recursive split). It would serve sketches with no fixed point, or whose rigid parts must be built in their own frames and then placed. Today those go to LM whole.
+- **Angle, tangency and the plane residuals as loci** (a ray at a known angle, a circle tangent to known circles), as their constraint kinds arrive.
+- **Least motion** for classes and branch-free choices (34.2.2-3), with SK3c.
+- **The flex-lattice overhead** (34.4): skip the pass when no point has two loci (one scan), and keep the SK3a column order for an unchanged component.
+- **`rank`, redundancy and the naming of redundant class rows** (two fixed members of a class) as redundant rather than unmet: SK4.
+
+### 34.7 The component contract (04, SK-arch)
+
+The owner's SK-arch ruling (04, 11-30) keeps interactive speed-ups open without building them. `SK3b` adds an API shape and tests for it, and no new machinery. Each point holds as follows.
+
+1. **Warm start.** `solve`, `solve_with` and `solve_part` take their start values from the caller and keep nothing between calls. A drag step can start from the last solution.
+2. **Public components.**
+   - `System::parts()` returns the independent `Part`s. A part is the constraints joined through the free variables they read, in first-constraint order, with its constraints and variables ascending. A constraint on fixed variables only is in no part; the whole solve still judges it.
+   - `solve_part(system, part, start, ...)` solves one part alone:
+     - It reads and judges only that part's constraints. The rest of the system is not read, and an error elsewhere in the system does not refuse it.
+     - Only the part's variables move.
+     - Construction, elimination and LM run on that selection (`reduce` takes the per-constraint selection; a variable no selected constraint reads keeps its start value and gets no column).
+   - The whole solve runs the same steps with every constraint selected. Construction and elimination are local (a step reads only constraints and variables of its own part), and an LM component is never larger than a part. So merging each part's `vars()` from its own solve gives the whole solve's values.
+   - Test `parts_solved_alone_in_any_order_merge_to_the_whole_solve_bit_for_bit` checks this on a three-part sketch: one constructed part, two LM parts, and a fixed-only constraint. It runs under both preparations and in three orders, and checks the values bit for bit. It also checks that the parts' components, concatenated in part order, equal the whole's components, and that their `Construction` counts add up to the whole's.
+3. **Budget per component.**
+   - Each LM component runs on its own budget of what the caller's budget had left when the solve started. It is then charged to the caller's budget in component order.
+   - So a component's work, and where it stops, do not depend on which components ran before it.
+   - The caller's verdict is the first component, in component order, whose own run or whose charge passes the limit. `Exhausted.best` holds:
+     - the earlier components solved;
+     - that component at its best iterate;
+     - the later components at their start values.
+   - The SK3a budget tests are unchanged and still pass (an exact limit completes; one less refuses; 0 returns the start).
+   - Test `the_budget_is_charged_per_part_whatever_the_order` checks:
+     - each part's charge is the same in either order;
+     - the whole solve's charge is their sum;
+     - a limit one short fails on the last part, with the earlier parts' values equal to the full solve's.
+   - Construction is not charged (34.2). It is bounded by the system's size.
+4. **No shared mutable state.** scx-sketch has no `static`, `Cell`, `RefCell`, `Mutex` or atomic (checked by grep). The only shared flag is the caller's `Stop`, which is read only to stop. Test `the_solver_types_are_plain_data` asserts that `System`, `Part`, `Solved`, `SolveError` and `Construction` are `Send + Sync`.
+5. **Stable ids.**
+   - `Var` and `ConstraintId` are indices into a system that only appends, so an edit that adds keeps every existing id.
+   - Test `adding_a_part_keeps_ids_and_the_old_parts_solution` adds a new part to the sketch and checks:
+     - the new ids follow the old ones;
+     - the old parts are unchanged in `parts()`;
+     - the old variables solve to the same bits.
+   - Removing or changing a constraint is not an operation yet. When one arrives, it must keep the ids (tombstones, not renumbering) for this point to keep holding.
+
+No point fails. The open item is the one 04 names: SK5, which re-solves only the edited part with work counts per drag step.

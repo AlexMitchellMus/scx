@@ -1,12 +1,20 @@
 // Written for solidcorex. Apache-2.0.
-//! The 2-D solve (research 79 SK3a): Levenberg-Marquardt over a [`System`]'s residuals
+//! The 2-D solve (research 79 `SK3a`, `SK3b`): construction and elimination (the private
+//! `reduce` module, research 79 §34) and then Levenberg-Marquardt over a [`System`]'s residuals
 //! with exact [`Grad`](crate::Grad) Jacobians, split into independent components, each
 //! solved on a dense or a sparse factorisation chosen by the fill of its normal matrix.
 //!
-//! - **Components.** Union-find joins the free variables each constraint reads. A component
+//! - **Preparation.** By default ([`Prepare::Construct`]) classes of equal and offset
+//!   coordinates, points placed at the intersection of their loci, and points bound
+//!   affinely to others (slides, midpoints, mirror images) leave LM; the unknowns are what
+//!   remains, and every variable is an affine function of them. [`Prepare::AsGiven`] makes
+//!   every free variable an unknown (`SK3a`'s problem, bit for bit).
+//! - **Components.** Union-find joins the unknowns each constraint reads. A component
 //!   is a set of constraints and the free variables they share, numbered by its first
 //!   constraint; components are solved in that order, columns in variable order, rows in
 //!   constraint order. A constraint on fixed variables only is checked, not solved.
+//!   [`System::parts`] exposes the independent parts and [`solve_part`] solves one alone;
+//!   the parts merge to the whole solve bit for bit (04, SK-arch; research 79 §34.7).
 //! - **The step.** `(JᵀJ + μI) h = -Jᵀr` (Levenberg's damping by distance moved: of the
 //!   steps that fit the residuals equally well it takes the shortest, so what the
 //!   constraints leave free moves least). `μ` starts at `τ trace(JᵀJ)/n` with `τ = 1e-3`
@@ -20,9 +28,11 @@
 //!   [`SolveError::Inconsistent`] names the constraints left unmet. No tolerance decides
 //!   when to stop, only whether what was reached is a solution.
 //! - **Budget and Stop.** One unit per trial step (a factorisation and a residual
-//!   evaluation), charged before it; [`Stop`] is polled at every trial. Running out is
-//!   [`SolveError::Exhausted`] with the best values reached; a set stop is
-//!   [`SolveError::Cancelled`].
+//!   evaluation), charged before it. Each component runs on its own budget of what the
+//!   caller's had left at the start and is then charged to the caller's in component order,
+//!   so its work does not depend on the order components are solved in. [`Stop`] is polled
+//!   before the solve and at every trial. Running out is [`SolveError::Exhausted`] with the
+//!   best values reached; a set stop is [`SolveError::Cancelled`].
 //! - **Degeneracy.** A residual that refuses in `f64` at the start is
 //!   [`SolveError::Degenerate`]. A trial step at which one refuses is rejected. A residual
 //!   whose value exists but whose derivative does not (SK1's derivative-only refusals: a
@@ -41,7 +51,8 @@ use scx_num::units::{Length, Resolution};
 
 use crate::chol::{Dense, Pattern};
 use crate::error::ResidualError;
-use crate::system::{Constraint, ConstraintId, MAX_LOCAL, System, Var};
+use crate::reduce::{self, Reduction, VarMap};
+use crate::system::{Constraint, ConstraintId, MAX_LOCAL, Part, System, Var};
 
 /// The damping's start, a share of the normal matrix's mean diagonal (MNT's `τ` for a start
 /// believed near a solution).
@@ -114,8 +125,33 @@ pub struct Solved {
     /// A certified bound on every exact residual at `values`, when the interval evaluation
     /// proves it within the zone; `None` when it does not (a wide enclosure is not a proof).
     pub bound: Option<Length>,
-    /// The components, in solve order.
+    /// What construction and elimination did before LM.
+    pub construction: Construction,
+    /// The components LM solved, in solve order (none when construction and elimination
+    /// left no unknown).
     pub components: Vec<Component>,
+}
+
+/// How a solve prepares the system before LM (research 79 `SK3b`, §34).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Prepare {
+    /// Classes, construction and affine elimination first; LM solves what is left.
+    #[default]
+    Construct,
+    /// Every free variable is an unknown and every constraint on one is solved by LM.
+    AsGiven,
+}
+
+/// What construction and elimination did before LM.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct Construction {
+    /// Points placed at the intersection of their loci.
+    pub placed: u32,
+    /// Constraints met by elimination (equal or offset coordinates, slides, midpoints and
+    /// mirror images), which LM does not carry; the verdict still checks them.
+    pub eliminated: u32,
+    /// The unknowns left to LM.
+    pub unknowns: usize,
 }
 
 /// A constraint left unmet.
@@ -243,62 +279,110 @@ fn find(parent: &mut [usize], mut i: usize) -> usize {
     i
 }
 
-/// The components: each a list of constraints (ascending) and its free variables
-/// (ascending), ordered by first constraint.
-fn components(system: &System) -> Vec<(Vec<usize>, Vec<usize>)> {
-    let n = system.len_vars();
-    let mut parent: Vec<usize> = (0..n).collect();
-    for c in system.constraints() {
+/// Joins `a`'s and `b`'s sets; the lower root wins, so the structure does not depend on the
+/// order of the unions' arguments.
+fn join(parent: &mut [usize], a: usize, b: usize) {
+    let (ra, rb) = (find(parent, a), find(parent, b));
+    if ra != rb
+        && let Some(e) = parent.get_mut(ra.max(rb))
+    {
+        *e = ra.min(rb);
+    }
+}
+
+/// One component: its constraints, unknowns (columns) and the variables that follow them,
+/// each ascending.
+struct Block {
+    cons: Vec<usize>,
+    cols: Vec<usize>,
+    vars: Vec<usize>,
+}
+
+/// The unknowns variable `v` reads (none for a constant).
+fn terms(red: &Reduction, v: usize) -> &[(usize, f64)] {
+    match red.maps.get(v) {
+        Some(VarMap::Free(a)) => a.terms(),
+        _ => &[],
+    }
+}
+
+/// The components over the reduction's unknowns, ordered by first constraint. A variable
+/// bound to several unknowns joins them.
+fn components(system: &System, red: &Reduction) -> Vec<Block> {
+    let m = red.z.len();
+    let mut parent: Vec<usize> = (0..m).collect();
+    let active = |ci: usize| red.active.get(ci).copied().unwrap_or(false);
+    for (ci, c) in system.constraints().iter().enumerate() {
+        if !active(ci) {
+            continue;
+        }
         let (vars, k) = c.vars();
         let mut first: Option<usize> = None;
-        for v in vars.iter().take(k).filter(|v| !system.is_fixed(**v)) {
-            let rv = find(&mut parent, v.index());
-            match first {
-                None => first = Some(rv),
-                Some(r0) if r0 != rv => {
-                    // The lower root wins, so the structure does not depend on the order of
-                    // the unions' arguments.
-                    let (lo, hi) = (r0.min(rv), r0.max(rv));
-                    if let Some(e) = parent.get_mut(hi) {
-                        *e = lo;
-                    }
-                    first = Some(lo);
+        for v in vars.iter().take(k) {
+            for &(col, _) in terms(red, v.index()) {
+                match first {
+                    None => first = Some(col),
+                    Some(f) => join(&mut parent, f, col),
                 }
-                Some(_) => {}
             }
         }
     }
-    let mut index_of_root: Vec<Option<usize>> = vec![None; n];
-    let mut out: Vec<(Vec<usize>, Vec<usize>)> = Vec::new();
+    for v in 0..red.maps.len() {
+        if let [(first, _), rest @ ..] = terms(red, v) {
+            for &(col, _) in rest {
+                join(&mut parent, *first, col);
+            }
+        }
+    }
+    let mut index_of_root: Vec<Option<usize>> = vec![None; m];
+    let mut out: Vec<Block> = Vec::new();
     for (ci, c) in system.constraints().iter().enumerate() {
+        if !active(ci) {
+            continue;
+        }
         let (vars, k) = c.vars();
-        let Some(v) = vars.iter().take(k).find(|v| !system.is_fixed(**v)) else {
+        let Some(col) = vars
+            .iter()
+            .take(k)
+            .find_map(|v| terms(red, v.index()).first().map(|t| t.0))
+        else {
             continue;
         };
-        let root = find(&mut parent, v.index());
-        let slot = index_of_root.get_mut(root);
-        let at = match slot {
+        let root = find(&mut parent, col);
+        let at = match index_of_root.get_mut(root) {
             Some(Some(at)) => *at,
             Some(s) => {
                 *s = Some(out.len());
-                out.push((Vec::new(), Vec::new()));
+                out.push(Block {
+                    cons: Vec::new(),
+                    cols: Vec::new(),
+                    vars: Vec::new(),
+                });
                 out.len() - 1
             }
             None => continue,
         };
-        if let Some(comp) = out.get_mut(at) {
-            comp.0.push(ci);
+        if let Some(part) = out.get_mut(at) {
+            part.cons.push(ci);
         }
     }
-    for v in 0..n {
-        if system.is_fixed(Var::new(u32::try_from(v).unwrap_or(u32::MAX))) {
-            continue;
-        }
-        let root = find(&mut parent, v);
+    for col in 0..m {
+        let root = find(&mut parent, col);
         if let Some(Some(at)) = index_of_root.get(root)
-            && let Some(comp) = out.get_mut(*at)
+            && let Some(part) = out.get_mut(*at)
         {
-            comp.1.push(v);
+            part.cols.push(col);
+        }
+    }
+    for v in 0..red.maps.len() {
+        let Some(&(col, _)) = terms(red, v).first() else {
+            continue;
+        };
+        let root = find(&mut parent, col);
+        if let Some(Some(at)) = index_of_root.get(root)
+            && let Some(part) = out.get_mut(*at)
+        {
+            part.vars.push(v);
         }
     }
     out
@@ -313,12 +397,17 @@ enum Normal {
 /// One component's working state.
 struct Lm<'a> {
     system: &'a System,
+    maps: &'a [VarMap],
     cons: &'a [usize],
+    /// The unknowns (global columns).
+    cols: &'a [usize],
+    /// The variables that follow them.
     vars: &'a [usize],
-    /// Per constraint (in `cons` order), the column of each local variable.
-    local_cols: Vec<[Option<usize>; MAX_LOCAL]>,
-    /// Per constraint, the normal matrix's slot of each local pair `(a, b)` with
-    /// `col[a] >= col[b]` (sparse only).
+    /// Per constraint (in `cons` order): `(local variable, column, weight)`, the chain rule
+    /// from its local variables to the component's columns.
+    entries: Vec<Vec<(usize, usize, f64)>>,
+    /// Per constraint, the normal matrix's slot of each entry pair `(i, j)` with
+    /// `col_i >= col_j` (sparse only).
     slots: Vec<Vec<(usize, usize, usize)>>,
     normal: Normal,
     report: Component,
@@ -347,6 +436,7 @@ impl Lm<'_> {
             Normal::Sparse(p) => p.clear(),
         }
         self.report.jacobians += 1;
+        let mut w: Vec<(usize, f64)> = Vec::with_capacity(MAX_LOCAL);
         for (k, &ci) in self.cons.iter().enumerate() {
             let Some(c) = self.system.constraints().get(ci) else {
                 continue;
@@ -358,41 +448,38 @@ impl Lm<'_> {
                 self.report.dropped += c.rows() as u32;
                 continue;
             };
-            let Some(cols) = self.local_cols.get(k) else {
+            let Some(ents) = self.entries.get(k) else {
                 continue;
             };
             for (r, d) in lin.r.iter().zip(&lin.d).take(lin.len) {
-                for (a, ca) in cols.iter().enumerate() {
-                    let (Some(ca), Some(&da)) = (ca, d.get(a)) else {
-                        continue;
-                    };
-                    if let Some(e) = g.get_mut(*ca) {
-                        *e += da * r;
+                // The row's derivative by column: `∂r/∂x_a` times `∂x_a/∂z_col`.
+                w.clear();
+                w.extend(
+                    ents.iter()
+                        .map(|&(a, col, coef)| (col, d.get(a).copied().unwrap_or(0.0) * coef)),
+                );
+                for &(col, wa) in &w {
+                    if let Some(e) = g.get_mut(col) {
+                        *e += wa * r;
                     }
                 }
                 match &mut self.normal {
                     Normal::Dense(m) => {
-                        for (a, ca) in cols.iter().enumerate() {
-                            let (Some(ca), Some(&da)) = (ca, d.get(a)) else {
-                                continue;
-                            };
-                            for (b, cb) in cols.iter().enumerate() {
-                                let (Some(cb), Some(&db)) = (cb, d.get(b)) else {
-                                    continue;
-                                };
+                        for &(ca, wa) in &w {
+                            for &(cb, wb) in &w {
                                 if ca >= cb {
-                                    m.add(*ca, *cb, da * db);
+                                    m.add(ca, cb, wa * wb);
                                 }
                             }
                         }
                     }
                     Normal::Sparse(p) => {
                         if let Some(sl) = self.slots.get(k) {
-                            for &(a, b, s) in sl {
-                                let (Some(&da), Some(&db)) = (d.get(a), d.get(b)) else {
+                            for &(i, j, s) in sl {
+                                let (Some(&(_, wi)), Some(&(_, wj))) = (w.get(i), w.get(j)) else {
                                     continue;
                                 };
-                                p.add(s, da * db);
+                                p.add(s, wi * wj);
                             }
                         }
                     }
@@ -415,9 +502,25 @@ impl Lm<'_> {
         }
     }
 
-    /// Runs LM on the component, moving `x` (the whole value vector) to the best iterate.
-    fn run(&mut self, x: &mut [f64], budget: &mut Budget, stop: &Stop) -> Result<(), Halt> {
-        let n = self.vars.len();
+    /// Writes the component's variables in `x` from the unknowns `z`.
+    fn expand(&self, z: &[f64], x: &mut [f64]) {
+        for &v in self.vars {
+            if let (Some(VarMap::Free(a)), Some(e)) = (self.maps.get(v), x.get_mut(v)) {
+                *e = a.eval(z);
+            }
+        }
+    }
+
+    /// Runs LM on the component, moving the unknowns `z` and the values `x` (both whole
+    /// vectors) to the best iterate.
+    fn run(
+        &mut self,
+        x: &mut [f64],
+        z: &mut [f64],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(), Halt> {
+        let n = self.cols.len();
         let size = self.size(x);
         let mut f = self.cost(x).ok_or(Halt::Internal)?;
         let mut g = vec![0.0; n];
@@ -425,6 +528,7 @@ impl Lm<'_> {
         let mut nu = 2.0;
         let mut first = true;
         let mut trial = x.to_vec();
+        let mut trial_z = z.to_vec();
         'outer: loop {
             if f == 0.0 {
                 self.report.end = End::Zero;
@@ -444,9 +548,9 @@ impl Lm<'_> {
             mu = mu.max(floor);
             let rhs: Vec<f64> = g.iter().map(|e| -e).collect();
             let xnorm = self
-                .vars
+                .cols
                 .iter()
-                .map(|&v| x.get(v).copied().unwrap_or(0.0))
+                .map(|&k| z.get(k).copied().unwrap_or(0.0))
                 .map(|e| e * e)
                 .sum::<f64>()
                 .sqrt();
@@ -456,7 +560,7 @@ impl Lm<'_> {
                     return Ok(());
                 }
                 stop.check().map_err(|_| Halt::Cancelled)?;
-                budget.charge(1).map_err(|e| Halt::Exhausted(e.limit))?;
+                budget.charge(1).map_err(|_| Halt::Exhausted)?;
                 self.report.trials += 1;
                 let Some(h) = self.step(mu, &rhs) else {
                     mu *= nu;
@@ -468,12 +572,14 @@ impl Lm<'_> {
                     self.report.end = End::Stationary;
                     return Ok(());
                 }
-                trial.copy_from_slice(x);
-                for (&v, hv) in self.vars.iter().zip(&h) {
-                    if let Some(t) = trial.get_mut(v) {
-                        *t += hv;
+                // Only the component's unknowns and variables differ between `z`, `x` and
+                // the trial copies.
+                for (&k, hk) in self.cols.iter().zip(&h) {
+                    if let (Some(t), Some(zk)) = (trial_z.get_mut(k), z.get(k)) {
+                        *t = zk + hk;
                     }
                 }
+                self.expand(&trial_z, &mut trial);
                 match self.cost(&trial) {
                     Some(ft) if ft < f => {
                         // The model's predicted decrease, ½ hᵀ(μh - g) (MNT eq. 3.14).
@@ -490,7 +596,16 @@ impl Lm<'_> {
                         let t = 2.0 * rho - 1.0;
                         mu *= (1.0 - t * t * t).max(1.0 / 3.0);
                         nu = 2.0;
-                        x.copy_from_slice(&trial);
+                        for &k in self.cols {
+                            if let (Some(e), Some(t)) = (z.get_mut(k), trial_z.get(k)) {
+                                *e = *t;
+                            }
+                        }
+                        for &v in self.vars {
+                            if let (Some(e), Some(t)) = (x.get_mut(v), trial.get(v)) {
+                                *e = *t;
+                            }
+                        }
                         f = ft;
                         self.report.iterations += 1;
                         continue 'outer;
@@ -527,25 +642,36 @@ impl Lm<'_> {
 
 enum Halt {
     Cancelled,
-    Exhausted(u64),
+    Exhausted,
     /// A residual refused at an accepted iterate (cannot happen: the start was checked and
     /// every accepted trial evaluated).
     Internal,
 }
 
+/// `local_of[col]` is the column's index in the component.
 fn new_lm<'a>(
     system: &'a System,
-    cons: &'a [usize],
-    vars: &'a [usize],
-    col: &'a [Option<usize>],
+    red: &'a Reduction,
+    part: &'a Block,
+    local_of: &[Option<usize>],
 ) -> Lm<'a> {
-    let n = vars.len();
-    let local_cols: Vec<[Option<usize>; MAX_LOCAL]> = cons
+    let (cons, cols, vars) = (&part.cons[..], &part.cols[..], &part.vars[..]);
+    let n = cols.len();
+    let entries: Vec<Vec<(usize, usize, f64)>> = cons
         .iter()
         .map(|&ci| {
-            system.constraints().get(ci).map_or([None; MAX_LOCAL], |c| {
-                c.gather(|v| col.get(v.index()).copied().flatten(), None)
-            })
+            let mut out = Vec::new();
+            if let Some(c) = system.constraints().get(ci) {
+                let (lv, k) = c.vars();
+                for (a, v) in lv.iter().enumerate().take(k) {
+                    for &(col, coef) in terms(red, v.index()) {
+                        if let Some(Some(l)) = local_of.get(col) {
+                            out.push((a, *l, coef));
+                        }
+                    }
+                }
+            }
+            out
         })
         .collect();
     let rows: usize = cons
@@ -559,25 +685,24 @@ fn new_lm<'a>(
     let mut normal = None;
     let mut slots = Vec::new();
     if n >= SPARSE_MIN {
-        let groups: Vec<Vec<usize>> = local_cols
+        let groups: Vec<Vec<usize>> = entries
             .iter()
-            .map(|lc| lc.iter().flatten().copied().collect())
+            .map(|e| e.iter().map(|t| t.1).collect())
             .collect();
         let p = Pattern::new(n, &groups);
         if p.flops().saturating_mul(SPARSE_OVERHEAD) < n * n * n / 6 {
             path = Path::Sparse;
             fill = p.fill();
-            slots = local_cols
+            slots = entries
                 .iter()
-                .map(|lc| {
+                .map(|e| {
                     let mut sl = Vec::new();
-                    for (a, ca) in lc.iter().enumerate() {
-                        for (b, cb) in lc.iter().enumerate() {
-                            if let (Some(ca), Some(cb)) = (ca, cb)
-                                && ca >= cb
-                                && let Some(s) = p.slot(*ca, *cb)
+                    for (i, &(_, ci, _)) in e.iter().enumerate() {
+                        for (j, &(_, cj, _)) in e.iter().enumerate() {
+                            if ci >= cj
+                                && let Some(s) = p.slot(ci, cj)
                             {
-                                sl.push((a, b, s));
+                                sl.push((i, j, s));
                             }
                         }
                     }
@@ -593,9 +718,11 @@ fn new_lm<'a>(
         .unwrap_or(0);
     Lm {
         system,
+        maps: &red.maps,
         cons,
+        cols,
         vars,
-        local_cols,
+        entries,
         slots,
         normal: normal.unwrap_or_else(|| Normal::Dense(Dense::new(n))),
         report: Component {
@@ -616,19 +743,21 @@ fn new_lm<'a>(
 
 /// The largest `|residual|` over the system at `x` (a refusing residual counts as
 /// infinite).
-fn max_residual(system: &System, x: &[f64]) -> f64 {
+fn max_residual(system: &System, sel: &[bool], x: &[f64]) -> f64 {
     system
         .constraints()
         .iter()
-        .map(|c| worst(c, x).unwrap_or(f64::INFINITY))
+        .zip(sel)
+        .filter(|(_, s)| **s)
+        .map(|(c, _)| worst(c, x).unwrap_or(f64::INFINITY))
         .fold(0.0, f64::max)
 }
 
 /// The certified bound on every exact residual at `x`, by interval evaluation at the
 /// points `x`; `None` when an enclosure refuses or its bound exceeds `zone`.
-fn certify(system: &System, x: &[f64], zone: f64) -> Option<Length> {
+fn certify(system: &System, sel: &[bool], x: &[f64], zone: f64) -> Option<Length> {
     let mut bound: f64 = 0.0;
-    for c in system.constraints() {
+    for (c, _) in system.constraints().iter().zip(sel).filter(|(_, s)| **s) {
         let xl = c.gather(
             |v| Ivl::from(x.get(v.index()).copied().unwrap_or(f64::NAN)),
             Ivl::from(0.0),
@@ -644,7 +773,8 @@ fn certify(system: &System, x: &[f64], zone: f64) -> Option<Length> {
     (bound <= zone).then(|| Length::from_mm(bound))
 }
 
-/// Solves `system` from `start` (one value per variable; fixed variables keep theirs).
+/// Solves `system` from `start` (one value per variable; fixed variables keep theirs),
+/// constructing and eliminating what it can before LM ([`Prepare::Construct`]).
 ///
 /// # Errors
 /// [`SolveError::Start`] for an unusable start; [`SolveError::Degenerate`] when a residual
@@ -655,6 +785,62 @@ pub fn solve(
     system: &System,
     start: &[f64],
     resolution: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Solved, SolveError> {
+    solve_with(system, start, resolution, Prepare::Construct, budget, stop)
+}
+
+/// [`solve`] with the preparation chosen: [`Prepare::AsGiven`] hands every free variable
+/// and every constraint on one to LM (`SK3a`'s solve).
+///
+/// # Errors
+/// As [`solve`].
+pub fn solve_with(
+    system: &System,
+    start: &[f64],
+    resolution: Resolution,
+    prepare: Prepare,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Solved, SolveError> {
+    let sel = vec![true; system.constraints().len()];
+    solve_selected(system, &sel, start, resolution, prepare, budget, stop)
+}
+
+/// Solves one [`Part`] of `system` alone: only its constraints are read and judged, only its
+/// variables move, and every other variable keeps its start value. Merging the parts'
+/// values (each part's [`Part::vars`]) in any order gives [`solve_with`]'s values, and
+/// their components in part order give its components, to the bit (04, SK-arch).
+///
+/// # Errors
+/// As [`solve`], for the part's constraints only (a start that refuses elsewhere in the
+/// system is not this part's concern).
+pub fn solve_part(
+    system: &System,
+    part: &Part,
+    start: &[f64],
+    resolution: Resolution,
+    prepare: Prepare,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Solved, SolveError> {
+    let mut sel = vec![false; system.constraints().len()];
+    for id in part.constraints() {
+        if let Some(e) = sel.get_mut(id.index()) {
+            *e = true;
+        }
+    }
+    solve_selected(system, &sel, start, resolution, prepare, budget, stop)
+}
+
+/// The solve over the constraints selected by `sel`.
+fn solve_selected(
+    system: &System,
+    sel: &[bool],
+    start: &[f64],
+    resolution: Resolution,
+    prepare: Prepare,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Solved, SolveError> {
@@ -669,7 +855,11 @@ pub fn solve(
             var: Var::new(u32::try_from(i).unwrap_or(u32::MAX)),
         }));
     }
+    let selected = |ci: usize| sel.get(ci).copied().unwrap_or(false);
     for (ci, c) in system.constraints().iter().enumerate() {
+        if !selected(ci) {
+            continue;
+        }
         if let Err(cause) = c.value(local(c, start)) {
             return Err(SolveError::Degenerate {
                 constraint: ConstraintId::new(u32::try_from(ci).unwrap_or(u32::MAX)),
@@ -677,39 +867,78 @@ pub fn solve(
             });
         }
     }
+    // Construction is bounded (research 79 §34.2) and not charged to the budget; a stop set
+    // before the solve still cancels it.
+    stop.check().map_err(|_| SolveError::Cancelled)?;
     let zone = resolution.zone().mm();
-    let mut x = start.to_vec();
-    let mut col: Vec<Option<usize>> = vec![None; system.len_vars()];
+    let red = match prepare {
+        Prepare::AsGiven => reduce::as_given(system, start, sel),
+        Prepare::Construct => {
+            let red = reduce::reduce(system, start, zone, sel);
+            // A reduced start at which an LM residual refuses (a slide's foot on another
+            // point, say) is not used: the system is solved as given.
+            let refuses = system
+                .constraints()
+                .iter()
+                .zip(&red.active)
+                .any(|(c, a)| *a && c.value(local(c, &red.x)).is_err());
+            if refuses {
+                reduce::as_given(system, start, sel)
+            } else {
+                red
+            }
+        }
+    };
+    let construction = Construction {
+        placed: red.placed,
+        eliminated: red.eliminated,
+        unknowns: red.z.len(),
+    };
+    let mut x = red.x.clone();
+    let mut z = red.z.clone();
+    let mut local_of: Vec<Option<usize>> = vec![None; z.len()];
     let mut reports = Vec::new();
-    for (cons, vars) in components(system) {
-        for (k, &v) in vars.iter().enumerate() {
-            if let Some(e) = col.get_mut(v) {
+    // Each component gets the whole remaining budget on its own and is then charged, in
+    // component order: its work does not depend on which components ran before it, so the
+    // verdict does not depend on the order they are solved in (04, SK-arch (3)).
+    let share = budget.remaining();
+    for part in components(system, &red) {
+        for (k, &col) in part.cols.iter().enumerate() {
+            if let Some(e) = local_of.get_mut(col) {
                 *e = Some(k);
             }
         }
-        let mut lm = new_lm(system, &cons, &vars, &col);
-        match lm.run(&mut x, budget, stop) {
-            Ok(()) => reports.push(lm.report),
+        let mut lm = new_lm(system, &red, &part, &local_of);
+        let mut own = Budget::new(share);
+        let ran = lm.run(&mut x, &mut z, &mut own, stop);
+        let charged = budget.charge(own.used());
+        match ran {
             Err(Halt::Cancelled) => return Err(SolveError::Cancelled),
-            Err(Halt::Exhausted(limit)) => {
-                let residual = max_residual(system, &x);
-                return Err(SolveError::Exhausted {
-                    best: x,
-                    residual,
-                    limit,
-                });
-            }
             Err(Halt::Internal) => {
                 return Err(SolveError::Degenerate {
                     constraint: lm.report.first,
                     cause: ResidualError::Unrepresentable,
                 });
             }
+            Ok(()) if charged.is_ok() => {
+                reports.push(lm.report);
+                continue;
+            }
+            Err(Halt::Exhausted) | Ok(()) => {}
         }
+        let residual = max_residual(system, sel, &x);
+        return Err(SolveError::Exhausted {
+            best: x,
+            residual,
+            limit: budget.limit(),
+        });
     }
     let mut unmet = Vec::new();
     let mut residual: f64 = 0.0;
     for (ci, c) in system.constraints().iter().enumerate() {
+        if !selected(ci) {
+            continue;
+        }
         let w = worst(c, &x).unwrap_or(f64::INFINITY);
         residual = residual.max(w);
         if w.is_nan() || w > zone {
@@ -726,11 +955,12 @@ pub fn solve(
             unmet,
         });
     }
-    let bound = certify(system, &x, zone);
+    let bound = certify(system, sel, &x, zone);
     Ok(Solved {
         values: x,
         residual,
         bound,
+        construction,
         components: reports,
     })
 }
