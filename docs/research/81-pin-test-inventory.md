@@ -67,7 +67,7 @@ counts below predate the split; 83 §1 has the split counts.
 | app smlib | 272 | 18 | 30 | 29 | 111 | 84 | 0 |
 | tess (solidcore-tess, nurbs-grid-mesh) | 148 | 6 | 23 | 0 | 0 | 119 | 0 |
 | solidcore-record | 119 | 66 | 4 | 0 | 29 | 20 | 0 |
-| solidcore-cadir | 61 | 0 | 0 | 0 | 61 | 0 | 0 |
+| solidcore-cadir | 61 | 9 | 13 | 0 | 39 | 0 | 0 |
 | solidcore-convert | 38 | 0 | 0 | 38 | 0 | 0 | 0 |
 | ssi crates | 34 | 3 | 9 | 1 | 2 | 19 | 0 |
 | **all** | **14842** | **1382** | **1411** | **2315** | **4224** | **4777** | **733** |
@@ -7552,7 +7552,7 @@ chamfers (`t_fillets`, 307 calls). These rows turn the pin's own tests into pari
 | PR6 | difftest | Defeature and fillet removal (about 57 rows) | TP-resort | Sonnet |
 | PR7 | difftest | STEP write and read round trips (about 100 rows) | TP-resort | Sonnet |
 | PR8 | difftest | `scx-planar` closed forms (cell_grid, line_family, prism_fill; about 264 rows); waits on IN6 and a planar task row | TP-resort, IN6 | Sonnet |
-| PR9 | difftest | `scx-cadir` record round trips (about 61 rows; the not-built citation is stale) | TP-resort | Sonnet |
+| PR9 | difftest | `scx-cadir` record round trips (61 rows; the not-built citation was stale: corrected in §67) | TP-resort | Sonnet |
 
 ## 59. PR1 as built (11-30)
 
@@ -7734,7 +7734,7 @@ IDs checked absent with `grep -rlw`: PR2 to PR12 are free.
 | PR6 | difftest, local | Replay defeature and fillet-removal cases: `delete_face.rs` 16, `issue_3218` 18, `fillet_removal_check` 12, `issue_3093` 5 and small files, about 57: delete the named faces of a body built from stated inputs; volume and refusal name as the check | LO5 | Sonnet |
 | PR7 | difftest, step | Write-read round trips: `write_signed_volume` 14, `smlib/export` 19, `topology_tests` and `assembly_tests` about 30, `kernel/step_in` about 40: volume, sign, shell and face counts after `scx_step` write then read | SP3, TP-step-a | Sonnet |
 | PR8 | planar | A task row first, then replay (planning gap): `cell_grid` 96, `line_family` 111, `prism_fill` 30, `prism/tests` 27: lattice dimensions, chord counts and piece areas, dash and phase clip, channel fill areas as closed-form tests in `scx-planar` | 01 §1.3 row (new) | Sonnet |
-| PR9 | difftest, cadir | Record write and read-back of the pin's primitives and records through `scx-cadir`, the example cube's volume (about 61 rows; the "not built" citation is stale and is to be corrected) | — | Sonnet |
+| PR9 | difftest, cadir | Record write and read-back of the pin's primitives and records through `scx-cadir`, the example cube's volume (61 rows; built 11-30, §67; the stale "not built" citation is corrected) | — | Sonnet |
 
 **Decisions (JUDGED, for review).**
 - Triage by file with names and a few bodies, and the tail by directory (tests directories replayable,
@@ -8307,3 +8307,58 @@ are unchanged. The replay ran 56.2 s and 47.6 s (two runs, shared host, the seco
   merged path would be cheaper; not needed.
 
 Proposed 04 row: `| 11-30 | Ruled 11-30 (coordinator), for review | PR1f: t_booleans threads scx's own earlier result and builds extrude and straight-path sweep operands with scx_make; 18 of 21 calls build (1 meets closed form), 2 fail typed, 1 unsupported-earlier. Accepted. | For: no scx-make change, no differs, time unchanged. Against: 16 built calls have no closed form for intermediates; two defects surface. Open: loose_span and build into PR1b; revolve operand next. | 81 §67 |`
+
+
+## 68. PR9 as built (11-30)
+
+PR9 replays the pin's CADIR tests (`solidcore-cadir/src/tests.rs`, 34, the reader; `src/write/tests.rs`, 27, the writer: 61 tests) through
+`scx_cadir` as `crates/scx-difftest/tests/diff/t_cadir_replay.rs` (one `mod` line, `scx-cadir` added to the difftest's dependencies; no
+library source changed). One line per case goes to the committed `cadir_replay_count.txt`; the test fails when a line changes or goes
+missing (`SCX_BLESS_CADIR_REPLAY=1` rewrites it, `SCX_CADIR_REPLAY_ONLY=text` prints the cases whose id holds `text`). 67 case lines (a
+test with labelled bodies has one line per body). Added wall time: 0.18 s (the cases run on threads).
+
+**The gap, listed first.** The inventory sorted all 61 as N ("step 11 helper scx-cadir"); the crate was built (CD1-CD3), so the
+citation was stale, and is corrected in the inventory table and in `81-data/inventory.tsv`. The scx side already had 50 tests
+(`scx-cadir/tests/{model,read,write}.rs`: unit cube, hostile references and units, placements, collapsed edges, stitched reads, box,
+cylinder, sphere, cone, cavity, screw nets). What it lacked was the round trip of every primitive with closed boundary area, the carriers
+the writer picks, the cavity and blend cases, and a count file naming what is not replayed. The scx-cadir entry points used:
+`write(&Brep, &mut Cx) -> Written` (its `model`), `read(&Model, Gaps::AsWritten, &mut Cx) -> Read` (bodies, regions, `Loaded.body`,
+`refused`), and `Model`'s `bodies`, `surfaces` (`SurfaceCarrier`), `faces`, `edges`, `vertices`.
+
+**Method.** Each replayed case builds the body from the test's stated inputs with `scx_make` (and `scx_boolean`, `scx_blend`), writes
+it, reads the model, then writes and reads that again, and judges: one body, one region, no face refused, the written body's vertex,
+edge and face counts, volume and boundary area at 1e-6 of the closed form (box, cylinder, sphere, cone, frustum, torus, slot prism,
+cube with a box cavity and with a sphere cavity, a cube with its twelve edges rounded: `a^3 - 12(1-pi/4) r^2 (a-2r) - 8(r^3 - pi r^3/6)`),
+and the second trip equal to the first (volume, area, counts). One case reads the model's carriers: six planes, a cylinder of radius 4,
+a sphere of 6, a torus of 10 and 3, a cone whose `tan(half angle)` is 5/8. The pin is not run and its numbers are not used.
+
+**Result.** 61 tests: 13 replayed and equal to truth (18 case lines), 9 covered by a named existing scx-cadir test, 39 not replayed,
+none differing. In `81-data/inventory.tsv` the 13 are C, the 9 P, the 39 N with the reason; all cite "scx-cadir built". Findings (a
+pin test scx cannot pass): none. One expectation of my own was wrong at first (the slot's closed-form width) and was corrected to the
+closed form; no test was weakened.
+
+**Open (the 39 not replayed, by reason).**
+- 4 `kernel_cases` shares: application data outside the corpus licence bar (§58.2).
+- 8 write tests on cadmpeg's curve and surface parameter images and the arc comparison: scx's carriers hold their own frames, so
+  there is no image to compare. A truth test would compare an edge's end points and middle before and after; wanted for arcs on
+  spline forms.
+- 2 broken-record refusals: a `Brep` cannot be made broken through the API.
+- 2 general bodies with faces left out and 1 sheets-apart test: needs a body with a missing face, or a body of two sheets, built from
+  stated inputs (`scx_make` has no entry for sheets apart in one body; `a_hollow_solid_beside_a_sheet` was replayed as its cavity only,
+  labelled `#cavity-only`).
+- 5 reader tests wanting hand-edited models (reversed edge vertices, caps, a vertex far from its edges, a coedge on its own curve,
+  wire edges and free vertices); 10 on cadmpeg carrier forms (polyline parameters and deflection, fitted procedural caches, a periodic
+  seam, an extruded ellipse, near-right cones, negative radii, reversed NURBS, a procedural revolution, region tolerance); 5 on
+  placement rounding; 2 spindle tori (`scx_make::torus` refuses a minor radius above the major). Each wants a `Model` built by hand in
+  `scx-cadir/tests` with typed expectations; the cheapest next ones are the carriers (negative radius turns the side, reversed NURBS)
+  and placement rounding.
+
+**Decisions (proposed coordinator ruling).**
+- Cases keyed by the pin's test name with a `#body` label, as PR7 does.
+  For: the same gate and tooling as the other replays. Against: a row per test would hide the cases inside one test.
+- A hazard test whose input scx's typed `Model` cannot express is `unsupported` with the reason, not a weakened replay.
+  For: the count file lists exactly what is not proved. Against: the 39 stay N until a hand-built `Model` test is written.
+- `covered` is claimed only where a named scx-cadir test proves the same hazard.
+  For: no double counting. Against: the nine are matched by subject, not run against the same input.
+
+Added work on existing paths: none (tests only). New rows: none.

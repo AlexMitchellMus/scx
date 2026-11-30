@@ -66,6 +66,9 @@ scx-sketch = { path = "../scx-sketch" }
 # The STEP write-then-read replay (`t_step_replay`): `scx_step::write_bodies`, then `import`.
 scx-step = { path = "../scx-step" }
 
+# The CADIR write-then-read replay (`t_cadir_replay`): `scx_cadir::write`, then `read`.
+scx-cadir = { path = "../scx-cadir" }
+
 # The sheet-metal outcome difftest (`t_sheet`): `develop` and `fold` beside the pin's.
 scx-sheetmetal = { path = "../scx-sheetmetal" }
 

@@ -832,6 +832,7 @@ dependencies = [
  "scx-bodyq",
  "scx-boolean",
  "scx-brep",
+ "scx-cadir",
  "scx-check",
  "scx-curve",
  "scx-import-sc",
