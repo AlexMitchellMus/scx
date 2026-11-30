@@ -1,0 +1,617 @@
+// Written for solidcorex. Apache-2.0.
+//! Where a traced rail leaves its face (row `BL7a`): the boundary edge it crosses, the face
+//! across it, and the crossing certified on both the rail and the boundary.
+//!
+//! A rail that ends at [`TraceEnd::Boundary`] has a bracket from the trace: its foot is on
+//! the face at one end (or near it) and proved off it at the other. The crossing is a root
+//! of `g(t) = f_N(x_j(t))`, `f_N` the implicit form of the surface across a boundary edge
+//! ([`scx_ssi::general::Implicit`]) and `x_j(t)` the rail's exact foot:
+//!
+//! 1. **Candidates.** Each edge of the face's loops other than the traced edge, with a
+//!    face across it other than the face itself (a seam is not a boundary). A support or a
+//!    face across that is not analytic is row `BL7n`'s ([`TraceError::NeedsGeneral`]).
+//! 2. **Window.** The bracket, widened back towards the face by its own width and then
+//!    doubled (at most [`WIDEN`] times) until some candidate's `g` has a proved sign at
+//!    both ends that differs: the inside end of the trace's bracket may be only near the
+//!    face, so the crossing can lie just before it. The outside end is widened outwards
+//!    too while a sign there is unproved: a face across square to the spine's end is met
+//!    at the spine's end itself, where the trace's outside foot is off the face only
+//!    within its bound.
+//! 3. **Root.** Over the window `T`, [`scx_surface::blend::Blend::rail_sweep`] encloses
+//!    the foot's parameters and their derivatives, so the derivative
+//!    `g'(T) = grad f_N(S(U, V)) . (S_u u' + S_v v')` is enclosed. With `0` not in `g'(T)` the root is unique, and the interval
+//!    Newton step `N(T) = m - g(m) / g'(T)` (each `g(m)` from a certified station at `m`,
+//!    widened by the form's [`Implicit::shift`] so the exact surface's root is held too)
+//!    narrows `T` to it. Where `0` is in `g'(T)` the window is halved by the sign at its
+//!    middle until it is not, or the rail grazes ([`TraceError::Grazing`]).
+//! 4. **Boundary.** The rail's point at the root is inverted on the edge's curve inside its
+//!    interval; the crossing lies on both surfaces, so it is on the edge to the edge's
+//!    accuracy. A foot farther than the rail point's bound plus that accuracy is a crossing
+//!    of the neighbour's surface off this edge, and the candidate is passed over.
+//! 5. **First.** Of the certified candidates, the first along the march; an edge end
+//!    within the bound is the vertex the rail leaves through.
+
+// `!(x < bound)` is the test that refutes a NaN too.
+#![allow(clippy::neg_cmp_op_on_partial_ord)]
+
+use scx_brep::{Brep, EdgeId, FaceId, VertexId};
+use scx_curve::Inversion;
+use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
+use scx_num::extent3d::Extent3d;
+use scx_num::interval::Ivl;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_ssi::general::Implicit;
+use scx_surface::Surface;
+use scx_surface::blend::{Blend, RailKnot, RailSpan, RailSweep, Station};
+use scx_surface::patch::Patch;
+
+use crate::chain::curve_of;
+use crate::{Run, TraceEnd, TraceError};
+
+/// The most times the window is widened back towards the face.
+const WIDEN: u32 = 6;
+
+/// The most halvings of a window whose derivative is not proved away from zero.
+const HALVINGS: u32 = 24;
+
+/// The most interval Newton steps; each at least halves a window that is still wider than
+/// a few ulps, so this is far past what any root takes.
+const NEWTON: u32 = 40;
+
+/// Where one rail of a run leaves its face.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Leave {
+    rail: usize,
+    end: usize,
+    t: [f64; 2],
+    point: Point3,
+    bound: f64,
+    edge: EdgeId,
+    at: f64,
+    on_edge: Point3,
+    gap: f64,
+    onto: FaceId,
+    vertex: Option<VertexId>,
+}
+
+impl Leave {
+    /// The rail (the support's index in the run's faces).
+    #[must_use]
+    pub const fn rail(&self) -> usize {
+        self.rail
+    }
+
+    /// The end of the rail's run, 0 its start and 1 its end.
+    #[must_use]
+    pub const fn end(&self) -> usize {
+        self.end
+    }
+
+    /// The spine parameters holding the crossing, low and high: the exact rail meets the
+    /// exact surface across the edge at one `t` between, and only there in the window.
+    #[must_use]
+    pub const fn t(&self) -> [f64; 2] {
+        self.t
+    }
+
+    /// The rail's point: the certified station's foot at the middle of [`Leave::t`].
+    #[must_use]
+    pub const fn point(&self) -> Point3 {
+        self.point
+    }
+
+    /// A certified upper bound on the distance from [`Leave::point`] to the exact crossing.
+    #[must_use]
+    pub const fn bound(&self) -> f64 {
+        self.bound
+    }
+
+    /// The boundary edge crossed.
+    #[must_use]
+    pub const fn edge(&self) -> EdgeId {
+        self.edge
+    }
+
+    /// The edge curve's parameter of the crossing: its nearest point to [`Leave::point`].
+    #[must_use]
+    pub const fn at(&self) -> f64 {
+        self.at
+    }
+
+    /// The edge curve's point at [`Leave::at`].
+    #[must_use]
+    pub const fn on_edge(&self) -> Point3 {
+        self.on_edge
+    }
+
+    /// The distance from [`Leave::point`] to [`Leave::on_edge`], rounded up: within
+    /// [`Leave::bound`] plus the edge's accuracy.
+    #[must_use]
+    pub const fn gap(&self) -> f64 {
+        self.gap
+    }
+
+    /// The face across the edge: the one the section meets at the rail's end, and the one
+    /// an overflow rolls onto.
+    #[must_use]
+    pub const fn onto(&self) -> FaceId {
+        self.onto
+    }
+
+    /// The edge's end vertex the rail leaves through, where the crossing is within the
+    /// bound (plus the edge's accuracy) of it.
+    #[must_use]
+    pub const fn vertex(&self) -> Option<VertexId> {
+        self.vertex
+    }
+}
+
+/// Where each rail of `run` (traced on `body`) that ends on its face's boundary leaves the
+/// face (the module docs), in rail order and then start before end. A rail that joins the
+/// next edge or runs out has none. Each work unit is one station, one knot, one sweep (two)
+/// or one inversion.
+///
+/// # Errors
+///
+/// [`TraceError::NeedsGeneral`] for a NURBS or procedural support or face across,
+/// [`TraceError::NoCrossing`] where no boundary edge is certified, [`TraceError::Grazing`]
+/// where the crossing is tangent, a station or knot not certified, the budget's and the
+/// stop's.
+pub fn leaves(
+    body: &Brep,
+    run: &Run,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Leave>, TraceError> {
+    let mut out = Vec::new();
+    for (j, ends) in run.ends().iter().enumerate() {
+        for (end, e) in ends.iter().enumerate() {
+            if let TraceEnd::Boundary { bracket } = e {
+                stop.check()?;
+                out.push(leave(body, run, j, end, *bracket, budget, stop)?);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// A boundary edge of the rail's face and the form of the surface across it.
+struct Candidate<'a> {
+    edge: EdgeId,
+    onto: FaceId,
+    form: Implicit,
+    curve: &'a scx_curve::Curve,
+    interval: [f64; 2],
+    accuracy: f64,
+    ends: [(VertexId, Point3); 2],
+}
+
+/// One candidate's certified crossing: its window, the station at the window's middle, and
+/// the rail's sweep over the window the derivative was proved on (which holds it).
+struct Root {
+    t: Ivl,
+    station: Station,
+    sweep: RailSweep,
+}
+
+struct Leaver<'a> {
+    run: &'a Run,
+    j: usize,
+    face: FaceId,
+    surface: &'a Surface,
+}
+
+fn leave(
+    body: &Brep,
+    run: &Run,
+    j: usize,
+    end: usize,
+    bracket: [f64; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Leave, TraceError> {
+    let e = run.edge();
+    let face_id = run
+        .faces()
+        .get(j)
+        .copied()
+        .ok_or(TraceError::NotTwoFaces { edge: e })?;
+    let support = run
+        .blend()
+        .supports()
+        .get(j)
+        .ok_or(TraceError::NotTwoFaces { edge: e })?;
+    if Implicit::of(support.surface()).is_none() {
+        return Err(TraceError::NeedsGeneral { face: face_id });
+    }
+    let candidates = candidates(body, e, face_id)?;
+    let lv = Leaver {
+        run,
+        j,
+        face: face_id,
+        surface: support.surface(),
+    };
+
+    // the window: from the inside end back towards the face, out to the outside end
+    let [t_in, t_out] = bracket;
+    let back = if t_out >= t_in { -1.0 } else { 1.0 };
+    let width = (t_out - t_in).abs().max(f64::EPSILON * (1.0 + t_in.abs()));
+    let mut s_out = lv.station(t_out, budget)?;
+    let mut g_out = lv.signs(&candidates, &s_out);
+    let mut reach = width;
+    let mut s_in = lv.station(t_in, budget)?;
+    let mut crossing: Vec<usize> = Vec::new();
+    for round in 0..=WIDEN {
+        let g_in = lv.signs(&candidates, &s_in);
+        crossing = (0..candidates.len())
+            .filter(|&k| matches!((g_in.get(k), g_out.get(k)), (Some(Some(a)), Some(Some(b))) if a != b))
+            .collect();
+        if !crossing.is_empty() || round == WIDEN {
+            break;
+        }
+        s_in = lv.station(t_in + back * reach, budget)?;
+        // the outside end too, while a sign there is unproved: where the rail meets the
+        // surface across at the spine's own end (an end face square to the edge), the
+        // trace's outside parameter holds the crossing within its bound
+        if g_out.iter().any(Option::is_none) {
+            s_out = lv.station(t_out - back * reach, budget)?;
+            g_out = lv.signs(&candidates, &s_out);
+        }
+        reach *= 2.0;
+    }
+    let (sa, sb) = if s_in.t() <= s_out.t() {
+        (s_in, s_out)
+    } else {
+        (s_out, s_in)
+    };
+
+    let mut best: Option<(usize, Root, Point3, f64, f64, Point3, f64)> = None;
+    for k in crossing {
+        let Some(c) = candidates.get(k) else { continue };
+        let root = lv.root(c, sa, sb, budget)?;
+        let (point, bound) = lv.reach(&root)?;
+        budget.charge(1)?;
+        let domain = Extent1d::new(c.interval[0], c.interval[1]);
+        let inv = c
+            .curve
+            .invert_within(point, domain.as_ref(), budget, stop)
+            .map_err(|err| match err {
+                scx_curve::CurveError::Exhausted(x) => TraceError::Exhausted(x),
+                scx_curve::CurveError::Stopped => TraceError::Stopped,
+                _ => TraceError::NeedsGeneral { face: c.onto },
+            })?;
+        let foot = *inv.foot();
+        let gap = up(foot.distance);
+        let near_end = c
+            .ends
+            .iter()
+            .any(|(_, p)| up((*p - point).length()) <= bound + c.accuracy);
+        let on = match inv {
+            Inversion::Inside(_) => gap <= bound + c.accuracy,
+            Inversion::Outside(_) => near_end,
+        };
+        if !on {
+            continue;
+        }
+        let first = best.as_ref().is_none_or(|(_, r, ..)| {
+            if end == 1 {
+                root.t.lo < r.t.lo
+            } else {
+                root.t.hi > r.t.hi
+            }
+        });
+        if first {
+            best = Some((k, root, point, bound, foot.at, foot.point, gap));
+        }
+    }
+    let Some((k, root, point, bound, at, on_edge, gap)) = best else {
+        return Err(TraceError::NoCrossing {
+            edge: e,
+            face: face_id,
+        });
+    };
+    let c = candidates.get(k).ok_or(TraceError::NoCrossing {
+        edge: e,
+        face: face_id,
+    })?;
+    let vertex = c
+        .ends
+        .iter()
+        .find(|(_, p)| up((*p - point).length()) <= bound + c.accuracy)
+        .map(|(v, _)| *v);
+    Ok(Leave {
+        rail: j,
+        end,
+        t: [root.t.lo, root.t.hi],
+        point,
+        bound,
+        edge: c.edge,
+        at,
+        on_edge,
+        gap,
+        onto: c.onto,
+        vertex,
+    })
+}
+
+/// The boundary edges of face `face` other than `own`, with the analytic form across each.
+fn candidates(body: &Brep, own: EdgeId, face: FaceId) -> Result<Vec<Candidate<'_>>, TraceError> {
+    let f = body.face(face).ok_or(TraceError::RegionUnproved { face })?;
+    let zone = body.resolution().zone().mm();
+    let mut out: Vec<Candidate<'_>> = Vec::new();
+    for lp in f.loops() {
+        for u in lp.uses() {
+            let edge = u.edge();
+            let id = edge.id();
+            if id == own || out.iter().any(|c| c.edge == id) {
+                continue;
+            }
+            let Some(onto) = edge.fins().map(|fin| fin.face).find(|g| *g != face) else {
+                // a seam (both fins on the face) or a laminar edge: not a crossing
+                continue;
+            };
+            let Ok((curve, interval)) = curve_of(body, id) else {
+                // a collapsed edge (a pole) bounds no side of the face
+                continue;
+            };
+            let across = body
+                .face(onto)
+                .ok_or(TraceError::RegionUnproved { face: onto })?;
+            let form =
+                Implicit::of(across.surface()).ok_or(TraceError::NeedsGeneral { face: onto })?;
+            let accuracy = edge
+                .accuracy()
+                .map_or(zone, |r| r.acc.length().mm().max(zone));
+            out.push(Candidate {
+                edge: id,
+                onto,
+                form,
+                curve,
+                interval,
+                accuracy,
+                ends: [
+                    (edge.start().id(), edge.start().point()),
+                    (edge.end().id(), edge.end().point()),
+                ],
+            });
+        }
+    }
+    Ok(out)
+}
+
+impl Leaver<'_> {
+    fn blend(&self) -> &Blend {
+        self.run.blend()
+    }
+
+    fn unproved(&self) -> TraceError {
+        TraceError::NoCrossing {
+            edge: self.run.edge(),
+            face: self.face,
+        }
+    }
+
+    /// The certified station at `t`, seeded from the run's spans.
+    fn station(&self, t: f64, budget: &mut Budget) -> Result<Station, TraceError> {
+        budget.charge(1)?;
+        self.blend()
+            .station_from(t, seed(self.run.spans(), t))
+            .map_err(|cause| TraceError::Station {
+                edge: self.run.edge(),
+                cause,
+            })
+    }
+
+    fn knot(&self, s: &Station, budget: &mut Budget) -> Result<RailKnot, TraceError> {
+        budget.charge(1)?;
+        self.blend().rail_knot(s).map_err(|cause| TraceError::Rail {
+            edge: self.run.edge(),
+            cause,
+        })
+    }
+
+    /// The rail's foot over the parameters `u x v`, enclosed.
+    fn foot_over(&self, u: Ivl, v: Ivl) -> Option<Vec3<Ivl>> {
+        let jet = Patch::at(self.surface, Point2::new(u.mid(), v.mid()))?.jet1(u, v)?;
+        Some(jet.p)
+    }
+
+    /// The rail's parameters in the station's proved box.
+    fn proved(&self, s: &Station) -> Option<(Ivl, Ivl)> {
+        let p = s.proved();
+        Some((p.get(2 * self.j).copied()?, p.get(2 * self.j + 1).copied()?))
+    }
+
+    /// `g = f_N` at the station's exact foot, enclosed and widened by `|grad f_N|` times the
+    /// form's shift over the foot's box: the exact surface's side is decided where this
+    /// interval's sign is.
+    fn value(&self, form: &Implicit, s: &Station) -> Option<Ivl> {
+        let (u, v) = self.proved(s)?;
+        let x = self.foot_over(u, v)?;
+        let g = form.value(x);
+        let b = Extent3d::from_corners(
+            Point3::new(x.x.lo, x.y.lo, x.z.lo),
+            Point3::new(x.x.hi, x.y.hi, x.z.hi),
+        )?;
+        let d = up(form.grad(x).norm().hi * form.shift(form.reach(&b)));
+        let w = g + Ivl::new(-d, d);
+        w.is_finite().then_some(w)
+    }
+
+    fn sign(&self, form: &Implicit, s: &Station) -> Option<bool> {
+        match self.value(form, s) {
+            Some(g) if g.lo > 0.0 => Some(true),
+            Some(g) if g.hi < 0.0 => Some(false),
+            _ => None,
+        }
+    }
+
+    /// The proved sign of each candidate's `g` at the station; `None` where undecided.
+    fn signs(&self, candidates: &[Candidate<'_>], s: &Station) -> Vec<Option<bool>> {
+        candidates.iter().map(|c| self.sign(&c.form, s)).collect()
+    }
+
+    /// `g'` over `sub` (inside the knots' span), enclosed, with the rail's sweep there;
+    /// `None` where the sweep is not proved.
+    fn slope(
+        &self,
+        c: &Candidate<'_>,
+        ka: &RailKnot,
+        kb: &RailKnot,
+        sub: [f64; 2],
+        budget: &mut Budget,
+    ) -> Result<Option<(Ivl, RailSweep)>, TraceError> {
+        budget.charge(2)?;
+        let Some(r) = self
+            .blend()
+            .rail_sweep(ka, kb, sub)
+            .and_then(|s| s.get(self.j).copied())
+        else {
+            return Ok(None);
+        };
+        let ([u, v], [du, dv]) = (r.uv(), r.slope());
+        let Some(jet) =
+            Patch::at(self.surface, Point2::new(u.mid(), v.mid())).and_then(|p| p.jet1(u, v))
+        else {
+            return Ok(None);
+        };
+        let dp = Vec3::new(
+            jet.su.x * du + jet.sv.x * dv,
+            jet.su.y * du + jet.sv.y * dv,
+            jet.su.z * du + jet.sv.z * dv,
+        );
+        let g = c.form.grad(jet.p);
+        let d = g.x * dp.x + g.y * dp.y + g.z * dp.z;
+        Ok(d.is_finite().then_some((d, r)))
+    }
+
+    /// The candidate's crossing in `[a, b]`, where its `g` has proved opposite signs at the
+    /// ends: halved by the middle's sign until `g'` is proved away from zero (the root is
+    /// then unique), then narrowed by interval Newton.
+    fn root(
+        &self,
+        c: &Candidate<'_>,
+        a: Station,
+        b: Station,
+        budget: &mut Budget,
+    ) -> Result<Root, TraceError> {
+        let grazing = TraceError::Grazing {
+            edge: self.run.edge(),
+            boundary: c.edge,
+        };
+        let (mut lo, mut hi) = (a, b);
+        let lo_sign = self.sign(&c.form, &lo).ok_or(grazing)?;
+        let mut halvings = 0;
+        let (slope, sweep) = loop {
+            let ka = self.knot(&lo, budget)?;
+            let kb = self.knot(&hi, budget)?;
+            if let Some((d, r)) = self.slope(c, &ka, &kb, [lo.t(), hi.t()], budget)?
+                && (d.lo > 0.0 || d.hi < 0.0)
+            {
+                break (d, r);
+            }
+            if halvings == HALVINGS {
+                return Err(grazing);
+            }
+            halvings += 1;
+            let sm = self.station(0.5 * (lo.t() + hi.t()), budget)?;
+            match self.sign(&c.form, &sm) {
+                Some(s) if s == lo_sign => lo = sm,
+                Some(_) => hi = sm,
+                None => return Err(grazing),
+            }
+        };
+        // interval Newton, g' enclosed once over the window (it holds on every part of it)
+        let mut t = Ivl::new(lo.t(), hi.t());
+        for _ in 0..NEWTON {
+            let m = t.mid();
+            if !(t.lo < m && m < t.hi) {
+                break;
+            }
+            let sm = self.station(m, budget)?;
+            let Some(g) = self.value(&c.form, &sm) else {
+                break;
+            };
+            let n = Ivl::from(m) - g / slope;
+            let next = Ivl::new(n.lo.max(t.lo), n.hi.min(t.hi));
+            if !(next.lo <= next.hi) {
+                // the step leaves the window: the signs at its ends prove a root in it, so
+                // only rounding disagrees; keep the window
+                break;
+            }
+            let shrunk = next.hi - next.lo < 0.5 * (t.hi - t.lo);
+            t = next;
+            if !shrunk {
+                break;
+            }
+        }
+        let station = self.station(t.mid(), budget)?;
+        Ok(Root { t, station, sweep })
+    }
+
+    /// The rail's point at the root (its station's foot) and a certified bound on its
+    /// distance to the exact foot at every `t` of the root's window: there the foot's
+    /// parameters lie in the station's proved box widened by the sweep's slope times the
+    /// window's reach from the station, met with the sweep's box.
+    fn reach(&self, root: &Root) -> Result<(Point3, f64), TraceError> {
+        let s = &root.station;
+        let point = s
+            .feet()
+            .get(self.j)
+            .copied()
+            .ok_or_else(|| self.unproved())?;
+        let (u, v) = self.proved(s).ok_or_else(|| self.unproved())?;
+        let dt = root.t - Ivl::from(s.t());
+        let [su, sv] = root.sweep.uv();
+        let [du, dv] = root.sweep.slope();
+        let meet = |p: Ivl, q: Ivl| Ivl::new(p.lo.max(q.lo), p.hi.min(q.hi));
+        let (uu, vv) = (meet(u + du * dt, su), meet(v + dv * dt, sv));
+        if !(uu.lo <= uu.hi && vv.lo <= vv.hi) {
+            return Err(self.unproved());
+        }
+        let x = self.foot_over(uu, vv).ok_or_else(|| self.unproved())?;
+        let d = Vec3::new(
+            x.x - Ivl::from(point.x),
+            x.y - Ivl::from(point.y),
+            x.z - Ivl::from(point.z),
+        );
+        let b = d.norm().hi;
+        if !b.is_finite() {
+            return Err(self.unproved());
+        }
+        Ok((point, up(b)))
+    }
+}
+
+/// Both feet's parameters at `t` from the run's spans: the cubic of the span holding `t`
+/// (or of the nearest span), the seed of a station's Newton.
+fn seed(spans: &[RailSpan], t: f64) -> [Point2; 2] {
+    let span = spans
+        .iter()
+        .find(|s| s.t()[0] <= t && t <= s.t()[1])
+        .or_else(|| {
+            spans.iter().min_by(|p, q| {
+                let d = |s: &RailSpan| (s.t()[0] - t).abs().min((s.t()[1] - t).abs());
+                d(p).total_cmp(&d(q))
+            })
+        });
+    let Some(span) = span else {
+        return [Point2::ORIGIN; 2];
+    };
+    let [a, b] = span.t();
+    let s = if b > a { (t - a) / (b - a) } else { 0.0 };
+    let r = 1.0 - s;
+    span.controls().map(|[p0, p1, p2, p3]| {
+        let w = [r * r * r, 3.0 * r * r * s, 3.0 * r * s * s, s * s * s];
+        Point2::new(
+            w[0] * p0.x + w[1] * p1.x + w[2] * p2.x + w[3] * p3.x,
+            w[0] * p0.y + w[1] * p1.y + w[2] * p2.y + w[3] * p3.y,
+        )
+    })
+}
+
+fn up(x: f64) -> f64 {
+    scx_num::interval::round_up(x)
+}

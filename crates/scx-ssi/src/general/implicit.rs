@@ -43,9 +43,11 @@ enum Shape {
     Torus { big: f64, small: f64 },
 }
 
-/// The implicit form of an analytic surface: a canonical shape in the kind's frame.
+/// The implicit form of an analytic surface: a canonical shape in the kind's frame (module
+/// docs). [`Implicit::value`] and [`Implicit::grad`] enclose `f_used` and its gradient over a
+/// box in space; its zero set lies within [`Implicit::shift`] of the kind's surface.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Implicit {
+pub struct Implicit {
     origin: [f64; 3],
     /// The rows `X`, `Y`, `Z` of `M`.
     rows: [[f64; 3]; 3],
@@ -58,7 +60,8 @@ impl Implicit {
     /// The form of an analytic kind; `None` for a NURBS surface (no form is proved for one)
     /// or a frame too far from orthonormal for [`Self::shift`]'s bound (`eta` above
     /// `1e-6`, which no frame the kinds build reaches).
-    pub(crate) fn of(s: &Surface) -> Option<Self> {
+    #[must_use]
+    pub fn of(s: &Surface) -> Option<Self> {
         let (frame, sign, shape) = match s {
             Surface::Plane(p) => (p.frame(), 1.0, Shape::Plane),
             Surface::Cylinder(c) => (
@@ -182,12 +185,14 @@ impl Implicit {
     /// and `x' - x = M^T ((I + E)^-1 - I) y_c`, of length at most `|M| 3 eta / (1 - 3 eta)
     /// |y_c|`, and `|y_c|` is at most `|M^-1| rho`; both norms are below `1 + 2 eta`, so for
     /// `eta <= 1e-6` the length is below `4 eta rho` (the other way is the same argument).
-    pub(crate) fn shift(&self, rho: f64) -> f64 {
+    #[must_use]
+    pub fn shift(&self, rho: f64) -> f64 {
         up(4.0 * self.eta * rho) * 3.0
     }
 
     /// The largest distance from the origin to a point of `b`, an upper bound.
-    pub(crate) fn reach(&self, b: &Extent3d) -> f64 {
+    #[must_use]
+    pub fn reach(&self, b: &Extent3d) -> f64 {
         let [ox, oy, oz] = self.origin;
         let far = |lo: f64, hi: f64, o: f64| {
             (Ivl::from(lo) - Ivl::from(o))
@@ -202,29 +207,27 @@ impl Implicit {
         v.norm().hi
     }
 
-    /// Bounds of `|grad f_used|` over the box `b` (a world box), as `(sup, inf)`: the
-    /// gradient of `f0` in interval arithmetic over the box's local coordinates, widened by
-    /// [`Self::shift`], times `1 + 2 eta` (the norm of `M^T`) for the upper bound and
-    /// divided by it for the lower. `None` when not finite.
-    pub(crate) fn gradient(&self, b: &Extent3d) -> Option<(f64, f64)> {
+    /// `y = M (x - O)` over the box `x`, each component widened by `widen`.
+    fn local(&self, x: Vec3<Ivl>, widen: f64) -> [Ivl; 3] {
         let [ox, oy, oz] = self.origin;
         let d = [
-            Ivl::new(b.x_min(), b.x_max()) - Ivl::from(ox),
-            Ivl::new(b.y_min(), b.y_max()) - Ivl::from(oy),
-            Ivl::new(b.z_min(), b.z_max()) - Ivl::from(oz),
+            x.x - Ivl::from(ox),
+            x.y - Ivl::from(oy),
+            x.z - Ivl::from(oz),
         ];
-        let widen = self.shift(self.reach(b));
-        let loc = |m: &[f64; 3]| {
+        self.rows.map(|m| {
             let s = d
                 .iter()
                 .zip(m)
-                .fold(Ivl::from(0.0), |s, (x, c)| s + *x * Ivl::from(*c));
+                .fold(Ivl::from(0.0), |s, (x, c)| s + *x * Ivl::from(c));
             s + Ivl::new(-widen, widen)
-        };
-        let [mx, my, mz] = &self.rows;
-        let (y1, y2, y3) = (loc(mx), loc(my), loc(mz));
+        })
+    }
+
+    /// The gradient of `f0` at the local `y`, enclosed.
+    fn local_gradient(&self, [y1, y2, y3]: [Ivl; 3]) -> Vec3<Ivl> {
         let two = Ivl::from(2.0);
-        let grad = match self.shape {
+        match self.shape {
             Shape::Plane => Vec3::new(Ivl::from(0.0), Ivl::from(0.0), Ivl::from(1.0)),
             Shape::Cylinder { .. } => Vec3::new(two * y1, two * y2, Ivl::from(0.0)),
             Shape::Cone { r, k } => {
@@ -248,7 +251,60 @@ impl Implicit {
                     four * s * y3,
                 )
             }
+        }
+    }
+
+    /// `f_used(x) = f0(M (x - O))` over the box `x` in space, enclosed: its sign tells the
+    /// side of the zero set, which lies within [`Self::shift`] of the kind's surface.
+    #[must_use]
+    pub fn value(&self, x: Vec3<Ivl>) -> Ivl {
+        let [y1, y2, y3] = self.local(x, 0.0);
+        let sq = |a: Ivl| {
+            let m = a.mig();
+            let p = a * a;
+            Ivl::new(p.lo.max(m * m * (1.0 - gamma(2))), p.hi)
         };
+        let radial = sq(y1) + sq(y2);
+        match self.shape {
+            Shape::Plane => y3,
+            Shape::Cylinder { r } => radial - Ivl::from(r) * Ivl::from(r),
+            Shape::Cone { r, k } => {
+                let rho = Ivl::from(r) + Ivl::from(k) * y3;
+                radial - rho * rho
+            }
+            Shape::Sphere { r } => radial + sq(y3) - Ivl::from(r) * Ivl::from(r),
+            Shape::Torus { big, small } => {
+                let (bi, si) = (Ivl::from(big), Ivl::from(small));
+                let s = radial + sq(y3) + bi * bi - si * si;
+                s * s - Ivl::from(4.0) * bi * bi * radial
+            }
+        }
+    }
+
+    /// The gradient of `f_used` over the box `x` in space, `M^T grad f0`, enclosed.
+    #[must_use]
+    pub fn grad(&self, x: Vec3<Ivl>) -> Vec3<Ivl> {
+        let g = self.local_gradient(self.local(x, 0.0));
+        let [mx, my, mz] = self.rows;
+        let col = |i: usize| {
+            let c = |m: [f64; 3]| Ivl::from(m.get(i).copied().unwrap_or(0.0));
+            g.x * c(mx) + g.y * c(my) + g.z * c(mz)
+        };
+        Vec3::new(col(0), col(1), col(2))
+    }
+
+    /// Bounds of `|grad f_used|` over the box `b` (a world box), as `(sup, inf)`: the
+    /// gradient of `f0` in interval arithmetic over the box's local coordinates, widened by
+    /// [`Self::shift`], times `1 + 2 eta` (the norm of `M^T`) for the upper bound and
+    /// divided by it for the lower. `None` when not finite.
+    pub(crate) fn gradient(&self, b: &Extent3d) -> Option<(f64, f64)> {
+        let x = Vec3::new(
+            Ivl::new(b.x_min(), b.x_max()),
+            Ivl::new(b.y_min(), b.y_max()),
+            Ivl::new(b.z_min(), b.z_max()),
+        );
+        let widen = self.shift(self.reach(b));
+        let grad = self.local_gradient(self.local(x, widen));
         let n = grad.norm();
         if !n.is_finite() {
             return None;
