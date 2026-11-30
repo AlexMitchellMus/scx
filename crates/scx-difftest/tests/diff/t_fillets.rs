@@ -1,0 +1,1013 @@
+// Written for solidcorex. Apache-2.0.
+//! The rig's fillets corpus (326 cases, the pin's `kernel_cases/fillets`) through
+//! `scx_blend::blend_with` beside the pin's `blend_ordered` (research 80 row `BL18`).
+//!
+//! **What runs.** Every blend call of every case (`blend_dropping`, `chamfer_sides`,
+//! `blend_setback`, `blend_setback_open`, `fillet_variable`), each on the recorded body it
+//! starts from (through the case's `copy` and `tagged` steps). scx reads the record with
+//! `scx_import_sc` (the record, then `build` and `finish`) and the picks through the build's
+//! index; the pin reads it with `Body::from_record` under every upstream fix, as the rig does.
+//!
+//! **How a call lands.** scx's outcome is one of: `built` (with the contract and the volume),
+//! `setback` (routed through the Setback, row `BL14d`), `unsupported` (with its row or
+//! name), `refused` (with its name), `failed` (a defect, the budget, or a panic), or `input`
+//! (the record does not open, or the call does not map). The truth is the case's hand-derived
+//! `expected.volume_mm3` within its `tolerance` (the rig's rule), judged on a case's one blend
+//! call when that call is its last step; a case whose expected outcome is a refusal takes a
+//! refusal as correct.
+//!
+//! **The gate.** This is the progress count, not the step-9 gate: the test fails when a call
+//! lands worse than `fillets_count.txt` records (a built call no longer built, a truth met
+//! no longer met), when a built body breaks the contract, or when a built body misses its
+//! truth. `SCX_BLESS_FILLETS=1` rewrites the file. The whole table, scx and pin side by side,
+//! goes to `fillets_outcomes.txt` in the test's temporary directory.
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::io::Read as _;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use serde_json::Value as Json;
+
+use scx_blend::{
+    BlendAsk, BlendOptions, Chamfer, EdgeLaw, InsertError, SetBack, Size, edge_faces_along,
+};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeId, VertexId};
+use scx_import_sc::{Object, Value};
+use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
+use scx_num::units::Length;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::blend::{Fullness, Measure, Section, SmoothOrder};
+
+use solidcore_ops as ops;
+
+const BLESS: &str = "SCX_BLESS_FILLETS";
+const COUNT: &str = include_str!("fillets_count.txt");
+const COUNT_FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/diff/fillets_count.txt");
+/// The rig's relative volume tolerance where a case names none.
+const DEFAULT_REL: f64 = 1e-3;
+/// The relative accuracy both sides' volumes are asked for.
+const ACCURACY: f64 = 1e-8;
+/// The work one scx blend may spend: deterministic, and far above what the built calls
+/// spend.
+const BUDGET: u64 = 1_000_000_000;
+/// Calls scx does not finish: they spin in work the budget does not reach, so the run
+/// lands them as `failed` with this reason instead of running them (research 80, BL18
+/// as built, bugs 5 and 6). Each is a defect to fix, then to take off this list.
+const HANGS: [(&str, &str); 2] = [
+    (
+        "14283-chamfer-tangent-bore-edges#3",
+        "hang: trace march, boundary side_cell halving (unbudgeted)",
+    ),
+    (
+        "cov-fillet-exact-cone-cylinder-sharing-a-ball-r1#3",
+        "hang: trace march, rail_knot feet series (unbudgeted)",
+    ),
+];
+/// Built calls that break the contract or miss their truth today, each a named defect
+/// (research 80, BL18 as built, bugs 1 to 4). They are listed in the outcome table and
+/// do not fail the gate; a listed call that stops failing does, so the list stays current.
+const KNOWN: [(&str, &str); 9] = [
+    (
+        "1986-chamfer-arc-edge-of-joined-sectors#3",
+        "face_unbounded",
+    ),
+    ("219-pattern-of-filleted-pockets#3", "face_unbounded"),
+    (
+        "2852-fillet-outer-round-concentric-with-inner#3",
+        "face_unbounded",
+    ),
+    (
+        "5300-fillet-tube-rim-as-wide-as-its-wall#3",
+        "face_unbounded",
+    ),
+    (
+        "every-l-bracket-both-bends-r3-r8-concentric#3",
+        "face_unbounded",
+    ),
+    ("cov-junction-tee-oblique-round#3", "mass sign undecided"),
+    (
+        "2893-chamfer-two-distances-past-the-top-refused#3",
+        "builds where a refusal is due",
+    ),
+    (
+        "cov-fillet-variable-box-edge-1-to-5-on-its-cone#3",
+        "law round volume off by 4.8e-5",
+    ),
+    (
+        "cov-fillet-section-curvature-pipe-on-plate-r2#3",
+        "G2 section volume off by 1.3e-4",
+    ),
+];
+const OPS: [&str; 5] = [
+    "blend_dropping",
+    "chamfer_sides",
+    "blend_setback",
+    "blend_setback_open",
+    "fillet_variable",
+];
+
+fn corpus() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../sc-wt/scx-pin/solidcore/crates/solidcore/tests/kernel_cases/fillets")
+}
+
+/// One blend call of a case.
+struct Call {
+    case: String,
+    index: usize,
+    op: String,
+    params: Json,
+    /// The record the call's body starts from.
+    record: Json,
+    trusted: bool,
+    /// The hand-derived volume and its tolerance, where the call is the case's one blend and
+    /// its last step.
+    truth: Option<(f64, Json)>,
+    /// The case expects a refusal.
+    refusal_expected: bool,
+}
+
+/// How one side lands.
+#[derive(Clone, Debug, PartialEq)]
+enum Land {
+    Built {
+        volume: Result<f64, String>,
+        contract: Result<(), String>,
+        /// scx's work units (none for the pin).
+        work: u64,
+    },
+    Setback(String),
+    Unsupported(String),
+    Refused(String),
+    Failed(String),
+    Input(String),
+}
+
+impl Land {
+    fn category(&self) -> &'static str {
+        match self {
+            Self::Built { .. } => "built",
+            Self::Setback(_) => "setback",
+            Self::Unsupported(_) => "unsupported",
+            Self::Refused(_) => "refused",
+            Self::Failed(_) => "failed",
+            Self::Input(_) => "input",
+        }
+    }
+
+    fn why(&self) -> String {
+        match self {
+            Self::Built {
+                volume,
+                contract,
+                work,
+            } => format!(
+                "w={work} {}{}",
+                match volume {
+                    Ok(v) => format!("V={v:.6}"),
+                    Err(e) => format!("V? {e}"),
+                },
+                match contract {
+                    Ok(()) => String::new(),
+                    Err(e) => format!(" contract: {e}"),
+                }
+            ),
+            Self::Setback(w)
+            | Self::Unsupported(w)
+            | Self::Refused(w)
+            | Self::Failed(w)
+            | Self::Input(w) => w.clone(),
+        }
+    }
+}
+
+/// The truth's verdict on a landing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Verdict {
+    Missed,
+    None,
+    Met,
+}
+
+fn within(got: f64, want: f64, tol: &Json) -> bool {
+    let d = (got - want).abs();
+    if let Some(a) = tol["abs_mm"].as_f64() {
+        return d <= a;
+    }
+    d <= tol["rel"].as_f64().unwrap_or(DEFAULT_REL) * want.abs()
+}
+
+fn verdict(c: &Call, l: &Land) -> Verdict {
+    match l {
+        Land::Built { volume, .. } => match (&c.truth, volume) {
+            _ if c.refusal_expected => Verdict::Missed,
+            (Some((want, tol)), Ok(v)) if within(*v, *want, tol) => Verdict::Met,
+            (Some(_), _) => Verdict::Missed,
+            (None, _) => Verdict::None,
+        },
+        Land::Refused(_) if c.refusal_expected => Verdict::Met,
+        _ => Verdict::None,
+    }
+}
+
+/// The rank a landing holds in the count (higher is further on).
+fn rank(cat: &str, v: Verdict) -> u8 {
+    match (cat, v) {
+        (_, Verdict::Met) => 6,
+        ("built", Verdict::None) => 5,
+        ("setback", _) => 4,
+        ("unsupported", _) => 3,
+        ("built", Verdict::Missed) => 2,
+        ("refused", _) => 2,
+        ("failed", _) => 1,
+        _ => 0,
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// The corpus
+
+fn records(case: &Json) -> serde_json::Map<String, Json> {
+    let Some(name) = case["records"].as_str() else {
+        return serde_json::Map::new();
+    };
+    let gz = std::fs::File::open(corpus().join(name)).unwrap();
+    let mut text = String::new();
+    flate2::read::GzDecoder::new(gz)
+        .read_to_string(&mut text)
+        .unwrap();
+    serde_json::from_str(&text).unwrap()
+}
+
+/// The calls of the cases whose names hold `SCX_FILLETS_ONLY`, where it is set.
+fn chosen(name: &str) -> bool {
+    std::env::var("SCX_FILLETS_ONLY")
+        .ok()
+        .is_none_or(|f| name.contains(f.as_str()))
+}
+
+fn calls() -> Vec<Call> {
+    let mut paths: Vec<PathBuf> = std::fs::read_dir(corpus())
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|x| x == "json"))
+        .collect();
+    paths.sort();
+    let mut out = Vec::new();
+    for p in paths {
+        let case: Json = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+        let name = case["case"].as_str().unwrap().to_owned();
+        if !chosen(&name) {
+            continue;
+        }
+        let recs = records(&case);
+        let mut source: BTreeMap<String, String> =
+            recs.keys().map(|k| (k.clone(), k.clone())).collect();
+        let steps = case["calls"].as_array().cloned().unwrap_or_default();
+        let blends: Vec<usize> = (0..steps.len())
+            .filter(|&i| OPS.contains(&steps[i]["op"].as_str().unwrap_or("")))
+            .collect();
+        let e = &case["expected"];
+        let refusal_expected = e["outcome"].as_str() == Some("refused");
+        for (i, s) in steps.iter().enumerate() {
+            let op = s["op"].as_str().unwrap_or("").to_owned();
+            let input = s["inputs"][0].as_str().unwrap_or("").to_owned();
+            if op == "copy" || op == "tagged" {
+                if let Some(r) = source.get(&input).cloned() {
+                    for o in s["outputs"].as_array().into_iter().flatten() {
+                        source.insert(o.as_str().unwrap().to_owned(), r.clone());
+                    }
+                }
+                continue;
+            }
+            if !OPS.contains(&op.as_str()) {
+                continue;
+            }
+            let Some(rec) = source.get(&input) else {
+                continue;
+            };
+            let truth = match (blends.as_slice(), e["volume_mm3"].as_f64()) {
+                ([only], Some(v)) if *only == i && i + 1 == steps.len() => {
+                    Some((v, e["tolerance"].clone()))
+                }
+                _ => None,
+            };
+            out.push(Call {
+                case: name.clone(),
+                index: i,
+                op,
+                params: s["params"].clone(),
+                record: recs[rec].clone(),
+                trusted: case["bodies"][rec]["trusted"].as_bool().unwrap_or(true),
+                truth,
+                refusal_expected,
+            });
+        }
+    }
+    out
+}
+
+/// The picks' record indices, or why not: a traced miss has none.
+fn picks(sel: &Json) -> Result<Vec<usize>, String> {
+    sel["picked"]
+        .as_array()
+        .ok_or("no picks")?
+        .iter()
+        .map(|p| {
+            p["index"]
+                .as_u64()
+                .map(|i| i as usize)
+                .ok_or_else(|| "a traced miss".to_owned())
+        })
+        .collect()
+}
+
+fn numbers(v: &Json) -> Option<Vec<f64>> {
+    v.as_array()?.iter().map(Json::as_f64).collect()
+}
+
+fn point(v: &Json) -> Option<[f64; 3]> {
+    let n = numbers(v)?;
+    match n.as_slice() {
+        [x, y, z] => Some([*x, *y, *z]),
+        _ => None,
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// scx
+
+/// serde's tree as the record reader's.
+fn value(j: &Json) -> Value {
+    match j {
+        Json::Null => Value::Null,
+        Json::Bool(b) => Value::Bool(*b),
+        Json::Number(n) => match (n.as_u64(), n.as_i64(), n.as_f64()) {
+            (Some(u), _, _) => Value::Unsigned(u),
+            (None, Some(i), _) => Value::Negative(i),
+            (_, _, f) => Value::Float(f.unwrap_or(f64::NAN)),
+        },
+        Json::String(s) => Value::Text(s.clone()),
+        Json::Array(a) => Value::Array(a.iter().map(value).collect()),
+        Json::Object(o) => {
+            let mut e: Vec<(String, Value)> =
+                o.iter().map(|(k, v)| (k.clone(), value(v))).collect();
+            e.sort_by(|a, b| a.0.cmp(&b.0));
+            Value::Object(Object::new(e).unwrap())
+        }
+    }
+}
+
+struct Opened {
+    body: Brep,
+    edges: Vec<EdgeId>,
+    vertices: Vec<VertexId>,
+}
+
+fn open(record: &Json) -> Result<Opened, String> {
+    let r = scx_import_sc::record::Brep::from_value(&value(record))
+        .map_err(|e| format!("record: {e}"))?;
+    let doc = Document::default();
+    let built = scx_import_sc::build::build(&r, &doc, &mut Budget::unlimited(), &Stop::new())
+        .map_err(|e| format!("build: {e}"))?;
+    let (edges, vertices) = (built.index.edges.clone(), built.index.vertices.clone());
+    let body = built
+        .draft
+        .finish(&doc)
+        .map_err(|e| format!("finish: {e:?}"))?
+        .0;
+    Ok(Opened {
+        body,
+        edges,
+        vertices,
+    })
+}
+
+fn mm(x: f64) -> Length {
+    Length::from_mm(x)
+}
+
+/// The asks and options of `c` on `o`, or how the call does not map.
+fn asks(c: &Call, o: &Opened) -> Result<(Vec<BlendAsk>, BlendOptions), Land> {
+    let p = &c.params;
+    let input = |w: &str| Land::Input(format!("{}: {w}", c.op));
+    let edge = |i: usize| {
+        o.edges
+            .get(i)
+            .copied()
+            .ok_or_else(|| input("edge out of range"))
+    };
+    let sel = if c.op == "fillet_variable" {
+        &p["edge"]
+    } else {
+        &p["edges"]
+    };
+    let picked = picks(sel).map_err(|w| input(&w))?;
+    let mut edges = Vec::new();
+    for i in &picked {
+        edges.push(edge(*i)?);
+    }
+    let section = |kind: &str| match kind {
+        "round" | "chord" => Ok(Section::Circle),
+        "chamfer" => Ok(Section::Chord),
+        "curvature" => Ok(Section::Smooth {
+            order: SmoothOrder::G2,
+            fullness: Fullness::EqualArea,
+        }),
+        k => Err(input(&format!("kind {k}"))),
+    };
+    let size = |kind: &str, x: f64| match kind {
+        "chord" => Size::ChordWidth(mm(x)),
+        "chamfer" => Size::Chamfer(Chamfer::Equal(mm(x))),
+        _ => Size::Radius(mm(x)),
+    };
+    // edges grouped by size, first appearance first; a repeated edge keeps its first size
+    let grouped = |kind: &str, sizes: &[f64]| -> Result<Vec<BlendAsk>, Land> {
+        let sec = section(kind)?;
+        let one = sizes.len() == 1;
+        if !(one || sizes.len() == edges.len()) {
+            return Err(input("sizes"));
+        }
+        let mut seen = Vec::new();
+        let mut out: Vec<(f64, Vec<EdgeId>)> = Vec::new();
+        for (k, e) in edges.iter().enumerate() {
+            if seen.contains(e) {
+                continue;
+            }
+            seen.push(*e);
+            let x = sizes[if one { 0 } else { k }];
+            match out.iter_mut().find(|g| g.0 == x) {
+                Some(g) => g.1.push(*e),
+                None => out.push((x, vec![*e])),
+            }
+        }
+        Ok(out
+            .into_iter()
+            .map(|(x, edges)| BlendAsk {
+                edges,
+                size: size(kind, x),
+                section: sec,
+            })
+            .collect())
+    };
+    let kind = p["kind"].as_str().unwrap_or("");
+    match c.op.as_str() {
+        "blend_dropping" => {
+            match p["turn"].as_str() {
+                None | Some("mitre" | "auto") => {}
+                Some(t) => return Err(Land::Unsupported(format!("BL15: turn {t}"))),
+            }
+            let sizes = numbers(&p["sizes"]).ok_or_else(|| input("sizes"))?;
+            Ok((grouped(kind, &sizes)?, BlendOptions::default()))
+        }
+        "blend_setback" | "blend_setback_open" => {
+            let sizes = numbers(&p["sizes"]).ok_or_else(|| input("sizes"))?;
+            let distances = numbers(&p["setbacks"]).ok_or_else(|| input("setbacks"))?;
+            let corners = picks(&p["corners"]).map_err(|w| input(&w))?;
+            if corners.len() != distances.len() {
+                return Err(input("setbacks"));
+            }
+            let mut setbacks = Vec::new();
+            for (vi, d) in corners.iter().zip(&distances) {
+                let v = *o
+                    .vertices
+                    .get(*vi)
+                    .ok_or_else(|| input("vertex out of range"))?;
+                for e in &edges {
+                    let at = o.body.edge(*e).is_some_and(|x| x.ends().contains(&v));
+                    if at
+                        && !setbacks
+                            .iter()
+                            .any(|s: &SetBack| s.edge == *e && s.vertex == Some(v))
+                    {
+                        setbacks.push(SetBack {
+                            edge: *e,
+                            vertex: Some(v),
+                            distance: mm(*d),
+                        });
+                    }
+                }
+            }
+            Ok((
+                grouped(kind, &sizes)?,
+                BlendOptions {
+                    setbacks,
+                    ..BlendOptions::default()
+                },
+            ))
+        }
+        "chamfer_sides" => {
+            let d = p["distance"].as_f64().ok_or_else(|| input("distance"))?;
+            let dir = point(&p["first"]).ok_or_else(|| input("first"))?;
+            let mut out = Vec::new();
+            for e in &edges {
+                let pair = edge_faces_along(
+                    &o.body,
+                    *e,
+                    Vec3::new(dir[0], dir[1], dir[2]),
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .map_err(|w| Land::Failed(format!("edge_faces_along: {}", w.name())))?;
+                let along = if pair[0].1 >= pair[1].1 {
+                    pair[0].0
+                } else {
+                    pair[1].0
+                };
+                let chamfer = match (
+                    p["second"]["distance"].as_f64(),
+                    p["second"]["angle"].as_f64(),
+                ) {
+                    (Some(s), None) => Chamfer::Distances {
+                        first: mm(d),
+                        second: mm(s),
+                        along,
+                    },
+                    (None, Some(a)) => Chamfer::DistanceAngle {
+                        distance: mm(d),
+                        angle: a,
+                        along,
+                    },
+                    _ => return Err(input("second")),
+                };
+                out.push(BlendAsk {
+                    edges: vec![*e],
+                    size: Size::Chamfer(chamfer),
+                    section: Section::Chord,
+                });
+            }
+            Ok((out, BlendOptions::default()))
+        }
+        "fillet_variable" => {
+            let [e] = edges.as_slice() else {
+                return Err(input("one edge"));
+            };
+            let degree = p["degree"].as_u64().ok_or_else(|| input("degree"))? as usize;
+            let knots = numbers(&p["knots"]).ok_or_else(|| input("knots"))?;
+            let radii = numbers(&p["radii"]).ok_or_else(|| input("radii"))?;
+            let bezier = knots.len() == 2 * (degree + 1)
+                && knots[..=degree].iter().all(|&k| k == knots[0])
+                && knots[degree + 1..]
+                    .iter()
+                    .all(|&k| k == knots[knots.len() - 1])
+                && radii.len() == degree + 1;
+            if !bezier {
+                return Err(Land::Unsupported("a knotted radius law".into()));
+            }
+            let start = point(&p["start"]).ok_or_else(|| input("start"))?;
+            let s = Point3::new(start[0], start[1], start[2]);
+            let ends = o.body.edge(*e).ok_or_else(|| input("edge"))?.ends();
+            let dist = |v: VertexId| {
+                o.body
+                    .vertex(v)
+                    .map_or(f64::INFINITY, |x| (x.point() - s).length())
+            };
+            let from = if dist(ends[0]) <= dist(ends[1]) {
+                ends[0]
+            } else {
+                ends[1]
+            };
+            let values: Vec<Length> = radii.iter().map(|&r| mm(r)).collect();
+            let law = EdgeLaw::new(Measure::Radius, &values, from)
+                .map_err(|w| Land::Refused(format!("law: {w}")))?;
+            Ok((
+                vec![BlendAsk {
+                    edges: vec![*e],
+                    size: Size::Law(law),
+                    section: Section::Circle,
+                }],
+                BlendOptions::default(),
+            ))
+        }
+        op => Err(input(&format!("op {op}"))),
+    }
+}
+
+fn scx_volume(b: &Brep) -> Result<f64, String> {
+    let acc = scx_mass::RelAccuracy::new(ACCURACY).map_err(|e| e.to_string())?;
+    match scx_mass::volume(
+        b,
+        acc,
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    ) {
+        Ok(e) => Ok(e.value),
+        Err(_) => {
+            let enc = scx_mass::enclose_net_volume(b, 1e-3, &mut Budget::unlimited(), &Stop::new())
+                .map_err(|e| e.to_string())?;
+            Ok(0.5 * (enc.lo + enc.hi))
+        }
+    }
+}
+
+fn landed(e: &InsertError) -> Land {
+    use scx_blend::PlanError;
+    let detail = match e {
+        InsertError::Plan(PlanError::Trace { cause, .. } | PlanError::Read { cause, .. }) => {
+            format!(" {}", cause.name())
+        }
+        InsertError::Corner { kind, .. } => format!(" {kind:?}"),
+        InsertError::Unrolled { why, .. } => {
+            format!(
+                " {}",
+                format!("{why:?}")
+                    .split([' ', '{', '('])
+                    .next()
+                    .unwrap_or("")
+            )
+        }
+        _ => String::new(),
+    };
+    let named = |e: &InsertError| match e.row() {
+        Some(r) => format!("{r}: {}{detail}", e.name()),
+        None => format!("{}{detail}", e.name()),
+    };
+    match e {
+        InsertError::ViaSetback { why, .. } => Land::Setback(format!("{why:?}")),
+        InsertError::Crowded { .. } => Land::Setback(named(e)),
+        _ => match e.kind() {
+            ErrorKind::Unsupported => Land::Unsupported(named(e)),
+            ErrorKind::Refused => Land::Refused(named(e)),
+            _ => Land::Failed(named(e)),
+        },
+    }
+}
+
+fn scx_run(c: &Call) -> Land {
+    let o = match open(&c.record) {
+        Ok(o) => o,
+        Err(w) => return Land::Input(w),
+    };
+    let (asks, opts) = match asks(c, &o) {
+        Ok(x) => x,
+        Err(l) => return l,
+    };
+    let doc = Document::default();
+    let settings = Settings::new().with_budget(BUDGET);
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    match scx_blend::blend_with(&o.body, &asks, &opts, &mut cx) {
+        Ok(b) => {
+            let work = b.done.report.work;
+            let body = b.done.body;
+            let contract = scx_check::contract(&body, &mut cx, scx_check::Contacts::Refused)
+                .map(|_| ())
+                .map_err(|e| format!("{e:?}"));
+            Land::Built {
+                volume: scx_volume(&body),
+                contract,
+                work,
+            }
+        }
+        Err(e) => landed(&e),
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// The pin
+
+fn pin_run(c: &Call) -> Land {
+    use ops::blend::{
+        Blend, BlendOptions as PinOptions, ChamferSecond, Corners, SetBack as PinSetBack, Turn,
+    };
+    let record: solidcore_record::brep::Brep = match serde_json::from_value(c.record.clone()) {
+        Ok(r) => r,
+        Err(e) => return Land::Input(format!("record: {e}")),
+    };
+    let (body, order) = match ops::Body::from_record(&record, c.trusted) {
+        Ok(x) => x,
+        Err(e) => return Land::Input(format!("from_record: {e}")),
+    };
+    let p = &c.params;
+    let sel = if c.op == "fillet_variable" {
+        &p["edge"]
+    } else {
+        &p["edges"]
+    };
+    let edges = match picks(sel) {
+        Ok(e) => e,
+        Err(w) => return Land::Input(w),
+    };
+    let kind = match p["kind"].as_str() {
+        Some("round") => Blend::Round,
+        Some("curvature") => Blend::Curvature,
+        Some("chord") => Blend::Chord,
+        _ => Blend::Chamfer,
+    };
+    let dedup = |sizes: &[f64]| {
+        let one = sizes.len() == 1;
+        let (mut u, mut each) = (Vec::new(), Vec::new());
+        for (i, e) in edges.iter().enumerate() {
+            if !u.contains(e) {
+                u.push(*e);
+                each.push(sizes[if one { 0 } else { i.min(sizes.len() - 1) }]);
+            }
+        }
+        (u, each)
+    };
+    let r: Result<(), String> = match c.op.as_str() {
+        "blend_dropping" => {
+            let turn = match p["turn"].as_str() {
+                Some("swept") => Turn::Swept,
+                Some("auto") => Turn::Auto,
+                _ => Turn::Mitre,
+            };
+            let sizes = numbers(&p["sizes"]).unwrap_or_default();
+            if sizes.is_empty()
+                || sizes
+                    .iter()
+                    .any(|&x| !x.is_finite() || x <= 0.0 || x > ops::blend::MAX_SIZE)
+            {
+                Err(ops::Error::Argument.to_string())
+            } else {
+                let (u, each) = dedup(&sizes);
+                ops::blend::blend_ordered(
+                    &body,
+                    &order,
+                    kind,
+                    &u,
+                    &each,
+                    &[],
+                    Corners::Filled,
+                    PinOptions {
+                        turn,
+                        ..PinOptions::default()
+                    },
+                )
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+            }
+        }
+        "blend_setback" | "blend_setback_open" => {
+            let sizes = numbers(&p["sizes"]).unwrap_or_default();
+            let distances = numbers(&p["setbacks"]).unwrap_or_default();
+            let corners = picks(&p["corners"]).unwrap_or_default();
+            let (u, each) = dedup(&sizes);
+            let mut setbacks: Vec<PinSetBack> = Vec::new();
+            for (vertex, distance) in corners.into_iter().zip(distances) {
+                if !setbacks.iter().any(|s| s.vertex == vertex) {
+                    setbacks.push(PinSetBack { vertex, distance });
+                }
+            }
+            ops::blend::blend_ordered(
+                &body,
+                &order,
+                kind,
+                &u,
+                &each,
+                &setbacks,
+                Corners::Filled,
+                PinOptions {
+                    turn: Turn::Mitre,
+                    ..PinOptions::default()
+                },
+            )
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+        }
+        "chamfer_sides" => {
+            let d = p["distance"].as_f64().unwrap_or(f64::NAN);
+            let dir = point(&p["first"]).unwrap_or([0.0; 3]);
+            let second = match p["second"]["distance"].as_f64() {
+                Some(s) => ChamferSecond::Distance(s),
+                None => ChamferSecond::Angle(p["second"]["angle"].as_f64().unwrap_or(f64::NAN)),
+            };
+            let mut along = Vec::new();
+            let mut bad = None;
+            for &e in &edges {
+                match ops::blend::edge_faces_along_ordered(&body, &order, e, dir) {
+                    Ok([(a, da), (b, db)]) => along.push(if da >= db { a } else { b }),
+                    Err(x) => bad = Some(format!("chamfer face query: {x}")),
+                }
+            }
+            match bad {
+                Some(b) => Err(b),
+                None => ops::blend::chamfer_sides_ordered(&body, &order, &edges, &along, d, second)
+                    .map_err(|e| e.to_string()),
+            }
+        }
+        "fillet_variable" => {
+            let start = point(&p["start"]).unwrap_or([0.0; 3]);
+            let degree = p["degree"].as_u64().unwrap_or(1) as usize;
+            let knots = numbers(&p["knots"]).unwrap_or_default();
+            let radii = numbers(&p["radii"]).unwrap_or_default();
+            ops::blend::fillet_variable_ordered(
+                &body, &order, edges[0], start, degree, &knots, &radii,
+            )
+            .map_err(|e| e.to_string())
+        }
+        op => return Land::Input(format!("op {op}")),
+    };
+    match r {
+        Ok(()) => Land::Built {
+            volume: body.volume(ACCURACY).map_err(|e| e.to_string()),
+            contract: Ok(()),
+            work: 0,
+        },
+        Err(e) if e.contains("nsupported") || e.contains("not ported") => Land::Unsupported(e),
+        Err(e) => Land::Refused(e),
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// The run
+
+struct Row {
+    key: String,
+    scx: Land,
+    pin: Land,
+    verdict: Verdict,
+    pin_verdict: Verdict,
+}
+
+fn guarded(f: impl FnOnce() -> Land) -> Land {
+    match catch_unwind(AssertUnwindSafe(f)) {
+        Ok(l) => l,
+        Err(p) => Land::Failed(format!(
+            "panicked: {}",
+            p.downcast_ref::<String>()
+                .cloned()
+                .or_else(|| p.downcast_ref::<&str>().map(|s| (*s).to_owned()))
+                .unwrap_or_default()
+        )),
+    }
+}
+
+/// A line of the run's progress, written as it happens, so a run stopped short still shows
+/// how far it got.
+fn live(line: &str) {
+    use std::io::Write as _;
+    static FILE: Mutex<Option<std::fs::File>> = Mutex::new(None);
+    let mut f = FILE.lock().unwrap();
+    if f.is_none() {
+        *f = std::fs::File::create(Path::new(env!("CARGO_TARGET_TMPDIR")).join("fillets_live.txt"))
+            .ok();
+    }
+    if let Some(f) = f.as_mut() {
+        let _ = writeln!(f, "{line}");
+    }
+}
+
+fn run_all(cs: &[Call]) -> Vec<Row> {
+    let next = AtomicUsize::new(0);
+    let rows: Mutex<Vec<Option<Row>>> = Mutex::new((0..cs.len()).map(|_| None).collect());
+    let workers = std::thread::available_parallelism().map_or(4, |n| n.get());
+    std::thread::scope(|s| {
+        for _ in 0..workers {
+            std::thread::Builder::new()
+                .stack_size(256 << 20)
+                .spawn_scoped(s, || {
+                    ops::session::set_thread_fixes(
+                        solidcore::kernel::UpstreamFixes::NAMES.iter().copied(),
+                    )
+                    .unwrap();
+                    loop {
+                        let i = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(c) = cs.get(i) else { break };
+                        let key = format!("{}#{}", c.case, c.index);
+                        live(&format!("start {key}"));
+                        let scx = match HANGS.iter().find(|(k, _)| *k == key) {
+                            Some((_, why)) => Land::Failed((*why).to_owned()),
+                            None => guarded(|| scx_run(c)),
+                        };
+                        live(&format!("scx {key} {}", scx.category()));
+                        let pin = guarded(|| pin_run(c));
+                        let row = Row {
+                            key,
+                            verdict: verdict(c, &scx),
+                            pin_verdict: verdict(c, &pin),
+                            scx,
+                            pin,
+                        };
+                        live(&row_line(&row));
+                        rows.lock().unwrap()[i] = Some(row);
+                    }
+                })
+                .unwrap();
+        }
+    });
+    rows.into_inner()
+        .unwrap()
+        .into_iter()
+        .map(Option::unwrap)
+        .collect()
+}
+
+fn row_line(r: &Row) -> String {
+    format!(
+        "{}\tscx {} [{}] {}\tpin {} [{}] {}",
+        r.key,
+        r.scx.category(),
+        verdict_name(r.verdict),
+        r.scx.why(),
+        r.pin.category(),
+        verdict_name(r.pin_verdict),
+        r.pin.why()
+    )
+}
+
+fn verdict_name(v: Verdict) -> &'static str {
+    match v {
+        Verdict::Met => "truth",
+        Verdict::Missed => "MISSED",
+        Verdict::None => "-",
+    }
+}
+
+#[test]
+fn fillets_corpus_progress() {
+    let cs = calls();
+    let rows = run_all(&cs);
+    let mut table = String::new();
+    let mut count = String::new();
+    let mut by: BTreeMap<String, usize> = BTreeMap::new();
+    let mut pin_by: BTreeMap<String, usize> = BTreeMap::new();
+    let mut fails = Vec::new();
+    for r in &rows {
+        let _ = writeln!(table, "{}", row_line(r));
+        let _ = writeln!(
+            count,
+            "{} {} {}",
+            r.key,
+            r.scx.category(),
+            verdict_name(r.verdict)
+        );
+        *by.entry(format!("{} {}", r.scx.category(), verdict_name(r.verdict)))
+            .or_default() += 1;
+        *pin_by
+            .entry(format!(
+                "{} {}",
+                r.pin.category(),
+                verdict_name(r.pin_verdict)
+            ))
+            .or_default() += 1;
+        let broken = matches!(
+            &r.scx,
+            Land::Built {
+                contract: Err(_),
+                ..
+            }
+        ) || (r.verdict == Verdict::Missed && r.scx.category() == "built");
+        let known = KNOWN.iter().any(|(k, _)| *k == r.key);
+        if broken && !known {
+            fails.push(format!(
+                "{}: built, breaks the contract or misses its truth: {}",
+                r.key,
+                r.scx.why()
+            ));
+        }
+        if known && !broken {
+            fails.push(format!(
+                "{}: listed in KNOWN but lands {} {}: take it off the list",
+                r.key,
+                r.scx.category(),
+                verdict_name(r.verdict)
+            ));
+        }
+    }
+    let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join("fillets_outcomes.txt");
+    std::fs::write(&out, &table).unwrap();
+    eprintln!("fillets: {} calls; scx {by:?}; pin {pin_by:?}", rows.len());
+    if std::env::var_os(BLESS).is_some() {
+        std::fs::write(COUNT_FILE, &count).unwrap();
+        assert!(fails.is_empty(), "{}", fails.join("\n"));
+        return;
+    }
+    let blessed: BTreeMap<&str, (&str, &str)> = COUNT
+        .lines()
+        .filter_map(|l| {
+            let mut w = l.split(' ');
+            Some((w.next()?, (w.next()?, w.next()?)))
+        })
+        .collect();
+    for r in &rows {
+        let now = rank(r.scx.category(), r.verdict);
+        let was = blessed.get(r.key.as_str()).map(|(c, v)| {
+            let v = match *v {
+                "truth" => Verdict::Met,
+                "MISSED" => Verdict::Missed,
+                _ => Verdict::None,
+            };
+            rank(c, v)
+        });
+        if let Some(was) = was
+            && now < was
+        {
+            fails.push(format!(
+                "{}: lands worse than {COUNT_FILE:?} records: {} {}",
+                r.key,
+                r.scx.category(),
+                r.scx.why()
+            ));
+        }
+    }
+    assert!(fails.is_empty(), "{}", fails.join("\n"));
+}
