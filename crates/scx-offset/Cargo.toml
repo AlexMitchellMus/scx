@@ -9,6 +9,8 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+# Join::Round's edge tubes and vertex balls: the rolling ball on the extended offset (OF4).
+scx-blend = { path = "../scx-blend" }
 # outline_touch's exact distances from a vertex to an edge (OF3a).
 scx-bodyq = { path = "../scx-bodyq" }
 scx-brep = { path = "../scx-brep" }
@@ -26,6 +28,7 @@ scx-stitch = { path = "../scx-stitch" }
 scx-surface = { path = "../scx-surface" }
 
 [dev-dependencies]
+scx-boolean = { path = "../scx-boolean" }
 scx-make = { path = "../scx-make" }
 scx-mass = { path = "../scx-mass" }
 scx-record = { path = "../scx-record" }

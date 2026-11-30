@@ -18,6 +18,7 @@ use scx_surface::{Plane, Surface};
 
 use crate::*;
 
+mod chains;
 mod ports;
 
 fn unit() -> Extent1d {
@@ -746,4 +747,37 @@ fn what_one_edit_makes_and_the_next_removes_is_in_neither() {
     let split = both.faces.split_of(f).unwrap();
     assert_eq!(split.pieces.len(), 2);
     assert!(split.pieces.contains(&f) && split.pieces.contains(&g));
+}
+
+/// One edit merges `f0` into `f1`; the next cuts `g` from `f1`. Walking the edits takes `f0`
+/// to `f1` and then to both of `f1`'s pieces, so the composed `g` comes from `f0` as well as
+/// `f1`, as it does when one edit merges and then cuts (`Log::resolve` reads a survivor as
+/// itself and all it took in, the entities it absorbed among them).
+#[test]
+fn a_cut_from_an_earlier_merges_survivor_comes_from_what_it_absorbed() {
+    let (mut s, _) = edit_of(2);
+    let [f0, f1] = [s.faces[0], s.faces[1]];
+    let shell = s.shell;
+    assert!(s.draft.merge_face(f0, f1).is_some());
+    let mut once = s.draft.clone();
+    let (body, first) = done(s.draft);
+    let cut = |d: &mut Draft| {
+        let g = d
+            .add_face(FaceRecord::new(plane(0.0), [shell, shell], Vec::new()))
+            .unwrap();
+        d.derive(g, Origin::Face(f1)).unwrap();
+        g
+    };
+    let mut d = body.edit();
+    let g = cut(&mut d);
+    let (after, next) = done(d);
+    let both = first.then(next, &after, |o| o);
+    assert_eq!(
+        both.faces.origins(g).unwrap().as_slice(),
+        [Origin::Face(f0), Origin::Face(f1)]
+    );
+    // The same two edits made as one give the same changes.
+    assert_eq!(cut(&mut once), g);
+    let (_, once) = done(once);
+    assert_eq!(both, once);
 }

@@ -4,6 +4,7 @@
 
 use core::fmt;
 
+use scx_blend::InsertError;
 use scx_brep::{
     EdgeId, FaceId, FinishCause, LineageError, PcurveWriteError, TableFull, TransformError,
 };
@@ -216,8 +217,15 @@ impl std::error::Error for OffsetFacesError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum JoinWhy {
-    /// [`Join::Round`](crate::Join::Round) is not built (research 80 `OF4`).
+    /// [`Join::Round`](crate::Join::Round) is not built for this operation (a shell or a
+    /// thicken; `offset_faces` builds it, research 80 `OF4`).
     Round,
+    /// [`Join::Round`](crate::Join::Round): the offsets part across the edge, but its two
+    /// faces move by different distances, so no one ball rounds it.
+    Unequal,
+    /// [`Join::Round`](crate::Join::Round): whether the edge is convex or concave is not
+    /// proved, or not the same along it, so whether its offsets part is not known.
+    Convexity,
     /// The two faces' offsets meet tangent along the edge (a blend on its support): the meet
     /// is the old edge carried along the common normal, not built (research 75 `SM6b`).
     Tangent,
@@ -255,6 +263,34 @@ pub enum OffsetUnsupported {
     /// The sheet cannot be thickened or offset this way yet ([`crate::thicken`],
     /// [`crate::offset_sheet`]).
     Sheet(SheetWhy),
+    /// A blend the offset touches cannot be carried this way (research 80 `OF6`).
+    Blend {
+        /// The blend face.
+        face: FaceId,
+        /// Why.
+        why: BlendWhy,
+    },
+}
+
+/// Why a blend is not carried through an offset ([`OffsetUnsupported::Blend`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum BlendWhy {
+    /// The blend face is asked with a distance other than both its supports': its offset
+    /// alone is no blend of its supports.
+    Distance,
+    /// Every support moves by one distance and the section is not a constant circle: its
+    /// offset is the blend's [`Definition::Offset`](scx_surface::Definition::Offset), not
+    /// built here yet.
+    NotExact,
+    /// The blend meets another blend (a chain or a corner): carried one face at a time only.
+    Chain,
+    /// The blend's supports are not one face on each side.
+    Supports,
+    /// The blend's size is a law, offsets or setbacks: reblending those is not built.
+    Size,
+    /// The supports no longer meet in one edge after the offset.
+    NoEdge,
 }
 
 /// Why a shell is not built ([`OffsetUnsupported::Shell`]).
@@ -338,6 +374,9 @@ pub enum OffsetError {
         /// The overshoot, millimetres, zero or more.
         short: f64,
     },
+    /// The offset of a body that is not convex leaves no solid: its moved faces wind round
+    /// nothing (research 80 `OF3b`). How far short is not measured.
+    NoSolid,
     /// Valid input this build cannot offset.
     Unsupported(OffsetUnsupported),
     /// The budget ran out before the offset's reach was decided.
@@ -373,6 +412,15 @@ pub enum OffsetError {
     AllOpen,
     /// The operation's own defect ([`OffsetDefect`]).
     Defect(OffsetDefect),
+    /// [`Join::Round`](crate::Join::Round)'s tubes and balls on the extended offset are
+    /// refused by the rolling ball (`scx_blend`, the row that builds it in
+    /// [`InsertError::row`]). A context frame: the cause through
+    /// [`std::error::Error::source`].
+    Round(InsertError),
+    /// A blend removed for the offset is refused when made again on the moved supports at
+    /// its recorded size and section (research 80 `OF6`). A context frame: the cause through
+    /// [`std::error::Error::source`].
+    Reblend(InsertError),
 }
 
 impl OffsetError {
@@ -387,12 +435,14 @@ impl OffsetError {
             | Self::Thickness { .. }
             | Self::NotSolid
             | Self::NotSheet
-            | Self::AllOpen => ErrorKind::Refused,
+            | Self::AllOpen
+            | Self::NoSolid => ErrorKind::Refused,
             Self::Defect(_) => ErrorKind::Defect,
             Self::Faces(e) => e.kind(),
             Self::Unsupported(_) => ErrorKind::Unsupported,
             Self::Exhausted => ErrorKind::Exhausted,
             Self::Local(e) => e.kind(),
+            Self::Round(e) | Self::Reblend(e) => e.kind(),
             Self::Stopped => ErrorKind::Cancelled,
         }
     }
@@ -405,6 +455,7 @@ impl OffsetError {
             Self::OtherDocument => "offset_other_document",
             Self::Faces(_) => "offset_face",
             Self::Collapses { .. } => "offset_collapses",
+            Self::NoSolid => "offset_no_solid",
             Self::Unsupported(OffsetUnsupported::Join { .. }) => "offset_unsupported_join",
             Self::Unsupported(OffsetUnsupported::Kind { .. }) => "offset_unsupported_kind",
             Self::Unsupported(OffsetUnsupported::TopologyChanges { .. }) => {
@@ -412,6 +463,7 @@ impl OffsetError {
             }
             Self::Unsupported(OffsetUnsupported::Shell(_)) => "offset_unsupported_shell",
             Self::Unsupported(OffsetUnsupported::Sheet(_)) => "offset_unsupported_sheet",
+            Self::Unsupported(OffsetUnsupported::Blend { .. }) => "offset_unsupported_blend",
             Self::WallTooThin { .. } => "offset_wall_too_thin",
             Self::Thickness { .. } => "offset_thickness",
             Self::NotSolid => "offset_not_solid",
@@ -420,6 +472,8 @@ impl OffsetError {
             Self::Defect(_) => "offset_defect",
             Self::Exhausted => "offset_exhausted",
             Self::Local(_) => "offset_local",
+            Self::Round(_) => "offset_round",
+            Self::Reblend(_) => "offset_reblend",
             Self::Stopped => "offset_stopped",
         }
     }
@@ -434,6 +488,7 @@ impl fmt::Display for OffsetError {
             Self::Collapses { short } => {
                 write!(f, "the offset leaves no solid: it overshoots by {short}")
             }
+            Self::NoSolid => f.write_str("the offset leaves no solid"),
             Self::Unsupported(u) => write!(f, "offset not supported: {u:?}"),
             Self::Exhausted => f.write_str("the budget ran out deciding the offset's reach"),
             Self::Local(_) => f.write_str("the faces could not be put on their offsets"),
@@ -449,6 +504,8 @@ impl fmt::Display for OffsetError {
             Self::NotSheet => f.write_str("the body is not a sheet"),
             Self::AllOpen => f.write_str("every face is asked open"),
             Self::Defect(d) => write!(f, "the result could not be built: {d:?}"),
+            Self::Round(_) => f.write_str("the round join's tubes and balls could not be built"),
+            Self::Reblend(_) => f.write_str("a blend could not be made again on the offset"),
         }
     }
 }
@@ -458,6 +515,7 @@ impl std::error::Error for OffsetError {
         match self {
             Self::Faces(e) => Some(e),
             Self::Local(e) => Some(e),
+            Self::Round(e) | Self::Reblend(e) => Some(e),
             _ => None,
         }
     }

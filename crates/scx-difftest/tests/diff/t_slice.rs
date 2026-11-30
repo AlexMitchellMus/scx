@@ -1258,11 +1258,11 @@ fn scx_gaps() -> Vec<ScxGap> {
     Vec::new()
 }
 
-fn mm(v: f64) -> scx_num::units::Length {
+pub(crate) fn mm(v: f64) -> scx_num::units::Length {
     scx_num::units::Length::from_mm(v)
 }
 
-fn scx_frame(f: &TFrame) -> Option<scx_num::frame::Frame> {
+pub(crate) fn scx_frame(f: &TFrame) -> Option<scx_num::frame::Frame> {
     use scx_num::vector3d::{Point3 as P, Vec3 as V};
     scx_num::frame::Frame::new(
         P::new(f.origin[0], f.origin[1], f.origin[2]),
@@ -1332,7 +1332,7 @@ fn scx_segment(s: &Seg) -> scx_planar::Segment {
 
 /// A part as scx builds it: the body, and a block's faces by role (the lineage maps them to
 /// truth's `BoxFace`).
-fn scx_build(
+pub(crate) fn scx_build(
     frame: &scx_num::frame::Frame,
     p: &Part,
 ) -> Result<(scx_brep::Brep, Option<scx_make::BlockFaces>), scx_make::MakeError> {
@@ -2339,11 +2339,12 @@ fn t_slice() {
                 let _ = writeln!(text, "{} {w}", r.name);
             }
         }
-        // the step-7 rows (`s7-`, `t_slice7`) are that test's: kept as they are
+        // the step-7 rows (`s7-`, `t_slice7`) and the local rows (`lo-`, `t_local`) are those
+        // tests': kept as they are
         for l in std::fs::read_to_string(WORK_FILE)
             .unwrap_or_default()
             .lines()
-            .filter(|l| l.starts_with("s7-"))
+            .filter(|l| l.starts_with("s7-") || l.starts_with("lo-"))
         {
             let _ = writeln!(text, "{l}");
         }

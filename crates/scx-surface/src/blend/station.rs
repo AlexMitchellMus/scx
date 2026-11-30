@@ -348,35 +348,36 @@ pub(super) struct Over {
 /// NURBS support's knot line meets the box (the home piece's polynomial would be read past
 /// its end).
 pub(super) fn over(blend: &Blend, ts: Ivl, x: [f64; 4]) -> Option<Over> {
-    let [s1, s2] = blend.supports();
-    let surfaces = [s1.surface(), s2.surface()];
-    let signs = [s1.side().sign(), s2.side().sign()];
-    let size = blend.size();
-    let si = blend.spine().jet_over::<Ivl, 1>(ts, Approach::Above);
-    let ci = Vec3::new(si.point.x, si.point.y, si.point.z);
-    let di = pick1(&si.d);
-    let [h1, h2] = uvs(x);
-    let (p1, p2) = (Patch::at(surfaces[0], h1)?, Patch::at(surfaces[1], h2)?);
-    let value = |y: [Ivl; 4]| -> Option<Value<Ivl>> {
-        let [u1, v1, u2, v2] = y;
-        if !(in_piece(surfaces[0], h1, u1, v1) && in_piece(surfaces[1], h2, u2, v2)) {
-            return None;
-        }
-        let a = foot(&p1.jet(u1, v1)?, signs[0]);
-        let b = foot(&p2.jet(u2, v2)?, signs[1]);
-        let v = system(&a, &b, size_at(size, ts), ci, di);
-        value_finite(&v).then_some(v)
-    };
-    let c_inv = point_columns(value(x.map(Ivl::from)).as_ref())?.inverse_of_columns()?;
-    let Ok(proof) = krawczyk_region(
+    over_met(blend, ts, x).ok()
+}
+
+/// Why [`over_met`] or [`over_box_met`] found no box: the cause a refusal names (research
+/// 80, `BL8n` decision 5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Miss {
+    /// A box the test tried met a NURBS support's interior knot line.
+    KnotLine,
+    /// The test failed for another reason.
+    NoBox,
+}
+
+/// [`over`], naming why it failed: [`Miss::KnotLine`] where a box the test tried met a
+/// NURBS support's interior knot line (the test ends there, as on any box its system has
+/// no enclosure for).
+pub(super) fn over_met(blend: &Blend, ts: Ivl, x: [f64; 4]) -> Result<Over, Miss> {
+    let value = system_over(blend, ts, x).ok_or(Miss::NoBox)?;
+    let c_inv = point_columns(value(x.map(Ivl::from))?.as_ref())
+        .and_then(|c| c.inverse_of_columns())
+        .ok_or(Miss::NoBox)?;
+    let proof = krawczyk_region(
         x,
         c_inv,
-        |y| Ok::<_, Infallible>(value(y).map(|v| v.f)),
-        |y| Ok(value(y).map(|v| v.columns)),
-    );
-    let proof = proof?;
-    let columns = value(proof.root)?.columns;
-    Some(Over {
+        |y| Ok(value(y)?.map(|v| v.f)),
+        |y| Ok(value(y)?.map(|v| v.columns)),
+    )?
+    .ok_or(Miss::NoBox)?;
+    let columns = value(proof.root)?.ok_or(Miss::NoBox)?.columns;
+    Ok(Over {
         root: proof.root,
         region: proof.region,
         columns,
@@ -385,7 +386,11 @@ pub(super) fn over(blend: &Blend, ts: Ivl, x: [f64; 4]) -> Option<Over> {
 
 /// Whether the box `u x v` lies in the piece of `s` that holds `home`: always for an
 /// analytic kind (its home formula is a parametrisation of the whole surface, and the
-/// station's system is geometric), within the home knot span for a NURBS surface.
+/// station's system is geometric), within the home knot span for a NURBS surface. Past the
+/// domain's end the end span's polynomial is the surface (research 80, `BL8n` decision 1, as
+/// `BL7n`'s decision 2 reads a face across): a support continues there as an analytic
+/// formula does, so a rail can be traced past a face that fills its patch and be seen to
+/// leave it. Only an interior knot bounds a piece.
 pub(super) fn in_piece(s: &Surface, home: Point2, u: Ivl, v: Ivl) -> bool {
     let Surface::Nurbs(n) = s else {
         return true;
@@ -396,8 +401,11 @@ pub(super) fn in_piece(s: &Surface, home: Point2, u: Ivl, v: Ivl) -> bool {
             return false;
         };
         let k = kv.knots();
+        let d = kv.domain();
         match (k.get(span), k.get(span + 1)) {
-            (Some(&lo), Some(&hi)) => lo <= x.lo && x.hi <= hi,
+            (Some(&lo), Some(&hi)) => {
+                (lo <= x.lo || lo <= d.min()) && (x.hi <= hi || hi >= d.max())
+            }
             _ => false,
         }
     };
@@ -414,13 +422,13 @@ fn reach(b: Vec3<Ivl>, p: Point3) -> f64 {
     Vec3::new(e(b.x, p.x), e(b.y, p.y), e(b.z, p.z)).norm().hi
 }
 
+/// The system's value on a box: `Ok(None)` where it has no enclosure there, `Err` where the
+/// box left a support's home piece.
+type Tried = Result<Option<Value<Ivl>>, Miss>;
+
 /// The station's system over `ts` about `x`, each support's patch homed at `x`: the
 /// function [`over`] proves on, for [`over_box`] and [`contraction_over`].
-fn system_over(
-    blend: &Blend,
-    ts: Ivl,
-    x: [f64; 4],
-) -> Option<impl Fn([Ivl; 4]) -> Option<Value<Ivl>> + '_> {
+fn system_over(blend: &Blend, ts: Ivl, x: [f64; 4]) -> Option<impl Fn([Ivl; 4]) -> Tried + '_> {
     let [s1, s2] = blend.supports();
     let surfaces = [s1.surface(), s2.surface()];
     let signs = [s1.side().sign(), s2.side().sign()];
@@ -430,15 +438,22 @@ fn system_over(
     let di = pick1(&si.d);
     let [h1, h2] = uvs(x);
     let (p1, p2) = (Patch::at(surfaces[0], h1)?, Patch::at(surfaces[1], h2)?);
-    Some(move |y: [Ivl; 4]| -> Option<Value<Ivl>> {
+    Some(move |y: [Ivl; 4]| -> Tried {
         let [u1, v1, u2, v2] = y;
         if !(in_piece(surfaces[0], h1, u1, v1) && in_piece(surfaces[1], h2, u2, v2)) {
-            return None;
+            return Err(Miss::KnotLine);
         }
-        let a = foot(&p1.jet(u1, v1)?, signs[0]);
-        let b = foot(&p2.jet(u2, v2)?, signs[1]);
-        let v = system(&a, &b, size_at(size, ts), ci, di);
-        value_finite(&v).then_some(v)
+        let (Some(a), Some(b)) = (p1.jet(u1, v1), p2.jet(u2, v2)) else {
+            return Ok(None);
+        };
+        let v = system(
+            &foot(&a, signs[0]),
+            &foot(&b, signs[1]),
+            size_at(size, ts),
+            ci,
+            di,
+        );
+        Ok(value_finite(&v).then_some(v))
     })
 }
 
@@ -474,16 +489,29 @@ fn rows_of(columns: &[[Ivl; 4]; 4]) -> [[Ivl; 4]; 4] {
 /// does not: the step there is the Hermite middle's error, far smaller than the sweep, and
 /// a search grown from it by 1.5 a step does not reach the sweep in its steps.
 pub(super) fn over_box(blend: &Blend, ts: Ivl, x: [f64; 4], radius: [f64; 4]) -> Option<Over> {
-    let value = system_over(blend, ts, x)?;
-    let c_inv = point_columns(value(x.map(Ivl::from)).as_ref())?.inverse_of_columns()?;
-    let start = centred_start(blend, ts, x, &c_inv, value(x.map(Ivl::from))?.f)?;
+    over_box_met(blend, ts, x, radius).ok()
+}
+
+/// [`over_box`], naming why it failed as [`over_met`] does.
+pub(super) fn over_box_met(
+    blend: &Blend,
+    ts: Ivl,
+    x: [f64; 4],
+    radius: [f64; 4],
+) -> Result<Over, Miss> {
+    let value = system_over(blend, ts, x).ok_or(Miss::NoBox)?;
+    let at_x = value(x.map(Ivl::from))?.ok_or(Miss::NoBox)?;
+    let c_inv = point_columns(Some(&at_x))
+        .and_then(|c| c.inverse_of_columns())
+        .ok_or(Miss::NoBox)?;
+    let start = centred_start(blend, ts, x, &c_inv, at_x.f).ok_or(Miss::NoBox)?;
     let mut radius = radius;
     for _ in 0..BOX_STEPS {
         if !radius.iter().all(|r| r.is_finite()) {
-            return None;
+            return Err(Miss::NoBox);
         }
         let y = boxed(x, radius);
-        let rows = rows_of(&value(y)?.columns);
+        let rows = rows_of(&value(y)?.ok_or(Miss::NoBox)?.columns);
         let (cm, _) = contraction(&c_inv, &rows);
         let delta: [Ivl; 4] = core::array::from_fn(|i| {
             y.get(i).copied().unwrap_or_else(Ivl::whole) - Ivl::from(at(x, i))
@@ -498,8 +526,8 @@ pub(super) fn over_box(blend: &Blend, ts: Ivl, x: [f64; 4], radius: [f64; 4]) ->
                 (Some(a), Some(b)) => Ivl::new(a.lo.max(b.lo), a.hi.min(b.hi)),
                 _ => Ivl::whole(),
             });
-            let columns = value(root)?.columns;
-            return Some(Over {
+            let columns = value(root)?.ok_or(Miss::NoBox)?.columns;
+            return Ok(Over {
                 root,
                 region: y,
                 columns,
@@ -513,7 +541,7 @@ pub(super) fn over_box(blend: &Blend, ts: Ivl, x: [f64; 4], radius: [f64; 4]) ->
             }
         }
     }
-    None
+    Err(Miss::NoBox)
 }
 
 /// Krawczyk's first sum `x - C F(x, ts)` over the run `ts`, the tighter of two enclosures:
@@ -533,7 +561,7 @@ fn centred_start(
     let mid = x.map(Ivl::from);
     let wide = start_minus_y(mid, c_inv, &wide);
     let tm = ts.mid();
-    let at_mid = system_over(blend, Ivl::from(tm), x)?(mid)?.f;
+    let at_mid = system_over(blend, Ivl::from(tm), x)?(mid).ok()??.f;
     let slope = super::net::system_slope(blend, ts, x)?;
     let dt = ts - Ivl::from(tm);
     let rate = start_minus_y([Ivl::from(0.0); 4], c_inv, &slope);
@@ -557,8 +585,8 @@ pub(super) fn contraction_over(
     radius: [f64; 4],
 ) -> Option<f64> {
     let value = system_over(blend, ts, x)?;
-    let c_inv = point_columns(value(x.map(Ivl::from)).as_ref())?.inverse_of_columns()?;
-    let rows = rows_of(&value(boxed(x, radius))?.columns);
+    let c_inv = point_columns(value(x.map(Ivl::from)).ok()?.as_ref())?.inverse_of_columns()?;
+    let rows = rows_of(&value(boxed(x, radius)).ok()??.columns);
     let (_, q) = contraction(&c_inv, &rows);
     q.is_finite().then_some(q)
 }

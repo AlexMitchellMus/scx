@@ -31,8 +31,13 @@ scx-taper
 scx-blend
 scx-offset
 scx-step
+scx-frames
 # Step 11 helpers (research 86 §8), in the plan's order.
+scx-fates
 scx-import-sc
+scx-features
+scx-weld
+scx-cadir
 
 # Crates outside the order. `difftest` may depend on any library (and on the pinned
 # solidcore's `solidcore` and `solidcore-record`); `tool` crates depend on no workspace
@@ -64,6 +69,8 @@ proptest
 [bench-external]
 criterion
 gungraun
+# The SHA-256 of the cached corpus files (`examples/corpus`).
+sha2
 
 # Crates outside the workspace that a [difftest] crate alone may use, as dev-dependencies
 # only: the readers of the corpus record files (`examples/heal_count`).

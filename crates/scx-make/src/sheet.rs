@@ -36,7 +36,7 @@ pub struct SheetFaces {
 /// - [`Unsupported::RegionsMeet`](crate::Unsupported::RegionsMeet) when two regions overlap,
 ///   touch or cross.
 /// - [`Unsupported::Segment`](crate::Unsupported::Segment) for a segment other than a line,
-///   an arc or a circle.
+///   an arc, a circle, an ellipse arc or a cubic.
 /// - A [`Defect`] when the body does not finish, or [`MakeError::Full`].
 pub fn sheet(
     regions: &[Region],

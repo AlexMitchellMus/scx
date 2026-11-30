@@ -21,8 +21,9 @@
 //! its face's boundary crosses it, as a [`Leave`]: the boundary edge, the face across it (the
 //! one the section meets at the rail's end), the crossing's spine parameter certified as the
 //! unique root of the neighbour's implicit form along the rail by interval Newton, and the
-//! crossing's point on both the rail and the edge within a certified bound. A NURBS or
-//! procedural support or neighbour is row `BL7n`'s, refused by name.
+//! crossing's point on both the rail and the edge within a certified bound. A NURBS
+//! neighbour (row `BL7n`) is crossed where Krawczyk's test proves the rail's foot on its
+//! surface; a procedural support or neighbour is refused by name.
 //!
 //! `BL8a`, the plan: [`plan`] reads the asked edges ([`BlendAsk`]) of a `&Brep` into chains
 //! (asked edges linked where exactly two meet tangentially, of one convexity and one size and
@@ -36,8 +37,9 @@
 //! procedural blend surface), each rail as a curve by the spine parameter with its pcurves on
 //! the face and on the support (closed forms where they hold, else the traced rail with its
 //! bound), and each end as the shared section where the chain runs on, the round cut by the
-//! end face in closed form where it ends on one, or the corner step's. A support that is not
-//! analytic is row `BL8n`'s, refused by name. It builds nothing: insertion is row `BL8c`'s.
+//! end face in closed form where it ends on one, or the corner step's. A NURBS support takes
+//! the traced rail (`BL8n`); a procedural one is refused by name. It builds nothing:
+//! insertion is row `BL8c`'s.
 //!
 //! `BL8c`, the operation: [`blend`] plans the asks, reads each chain's faces and inserts them
 //! in one draft: the rails replace each edge in its supports, the other edges at its corners
@@ -57,30 +59,53 @@
 //! closed form for plane rounds, honouring the setbacks asked in [`BlendOptions`].
 //! [`blend_with`] solves each built corner after every chain's rails, from all its rounds,
 //! and inserts every face, the balls' included, in the one draft.
+//!
+//! `BL14a`, the Setback's geometry: [`setback_hole`] gives the hole a setback corner of
+//! plane rounds leaves, each round's section arc and each face's spring parabola in one
+//! loop, and [`search_scale`] finds the least scale of the setbacks on a grid at which a
+//! predicate holds, claiming the least only where the predicate is proved monotone
+//! ([`ScaleClaim`]).
+//!
+//! `BL14b`, the Setback's G1 fill: [`setback_fill`] fills that hole with scx-make's n-sided
+//! patch made tangent to each round's cylinder and each face's plane, with the certificate
+//! of the normals' angle along every side and inside ([`SetbackFill::is_g1`]), and
+//! [`g1_scale`] is the scale search with that as its predicate, not proved monotone.
 
 mod chain;
+mod closed;
 mod corner;
 mod error;
+mod fill;
 mod geom;
 mod insert;
 mod leave;
 mod overflow;
 mod plan;
+mod query;
+mod setback;
 mod size;
 mod trace;
 
 pub use chain::{Chain, Link, sides};
 pub use corner::{
-    BlendOptions, CornerError, CornerEvent, CornerRoute, EdgeSetback, Fallback, SetBack,
-    SetbackError, SetbackWhy, TurnKind, classify, setbacks,
+    BlendOptions, ChamferCorner, ContinuityDemand, CornerError, CornerEvent, CornerRoute,
+    EdgeSetback, Fallback, SetBack, SetbackError, SetbackWhy, TurnKind, classify, setbacks,
 };
 pub use error::{PlanError, TraceError};
+pub use fill::{
+    FillContinuity, FillError, SetbackFill, SmoothFill, g1_scale, setback_fill, setback_fill_g2,
+};
 pub use geom::{BlendFace, FaceEnd, FaceRail, GeomError, Rib, faces};
 pub use insert::{Blended, InsertError, MadeFace, NoItems, blend, blend_with};
 pub use leave::{Leave, leaves};
 pub use overflow::{OverflowPlan, Roll, RollWhy, plan_overflow};
 pub use plan::{
     Bend, BlendAsk, Corner, CornerKind, EndKind, JoinKind, Overflow, Plan, Planned, plan,
+};
+pub use query::edge_faces_along;
+pub use setback::{
+    HoleError, Monotone, ScaleClaim, ScaleFound, ScaleGrid, ScaleProof, ScaleSearch, ScaleWhy,
+    SectionArc, SetbackHole, Spring, open_scale, scaled_options, search_scale, setback_hole,
 };
 pub use size::{AtWedge, Chamfer, EdgeLaw, Size, SizeError, law_at_wedge};
 pub use trace::{Run, Trace, TraceEnd, trace};

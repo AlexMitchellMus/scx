@@ -37,6 +37,17 @@ scx-tess = { path = "../scx-tess" }
 # (`examples/step7_work.rs`): its unions (`union_copies`), `union_all` and loft pairing.
 solidcore-ops = { path = "../../../sc-wt/scx-pin/solidcore/crates/solidcore-ops" }
 solidcore-record = { path = "../../../sc-wt/scx-pin/solidcore/crates/solidcore-record" }
+# The STEP corpus runner (`examples/corpus`, research 74 CO1): the importer and writer, the
+# checks and the mass integrals it scores with, the pin's reader for the smoke column, and
+# the SHA-256 of each cached file (a [bench-external] crate).
+scx-step = { path = "../scx-step" }
+scx-p21 = { path = "../scx-p21" }
+solidcore-step = { path = "../../../sc-wt/scx-pin/solidcore/crates/solidcore-step" }
+solidcore-convert = { path = "../../../sc-wt/scx-pin/solidcore/crates/solidcore-convert" }
+sha2 = { version = "0.10.9", default-features = false }
+# The stitch and drawing of the CO3 perf rows (`slice/stitch`, `slice/draw`).
+scx-stitch = { path = "../scx-stitch" }
+scx-hlr = { path = "../scx-hlr" }
 # The recipes of the step-4 slice (T12): the parts and Boolean steps both sides build.
 scx-testkit = { path = "../scx-testkit" }
 
@@ -66,6 +77,12 @@ harness = false
 [[bench]]
 name = "slice_ic"
 harness = false
+
+# The corpus runner has its own tests (`cargo nextest run -p scx-bench --example corpus`).
+[[example]]
+name = "corpus"
+path = "examples/corpus/main.rs"
+test = true
 
 [lints]
 workspace = true

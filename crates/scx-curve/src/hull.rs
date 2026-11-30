@@ -9,8 +9,12 @@
 //! The recurrence runs in [`Ivl`], so the box holds the exact hull, not a rounded one.
 //!
 //! The derivative over `[a, b]` comes the same way. A polynomial piece's derivative is the
-//! Bezier piece of `p (Q[j+1] - Q[j]) / (b - a)`; a rational one's is `(A' - w' C) / w`,
-//! each factor enclosed by its own hull (`A` the homogeneous point, `w` the weight).
+//! Bezier piece of `p (Q[j+1] - Q[j]) / (b - a)`, which is the blossom `p f(δ, a.., b..)`
+//! with the unit direction `δ` as one argument: taken that way, by the recurrence's knot
+//! intervals rather than over `b - a`, a range of a few ulps keeps a tight box (`OF4n`: a
+//! difference over `b - a = 9e-16` gave a box of ±1447 for a derivative of size 5). A
+//! rational piece's is `(A' - w' C) / w`, each factor enclosed by its own hull (`A` the
+//! homogeneous point, `w` the weight).
 //!
 //! The pieces shrink to the curve quadratically as the range does, where the interval
 //! evaluator ([`NurbsCurve::point_over`]) shrinks linearly from a width set by the basis
@@ -21,6 +25,10 @@
 
 use scx_num::interval::Ivl;
 use scx_nurbs::{Approach, MAX_DEGREE, NurbsCurve};
+
+/// How much narrower than its span a range is before its derivative comes from the
+/// direction's blossoms ([`hodograph`]) rather than the differences of its points.
+const NARROW: f64 = 1024.0;
 
 /// A homogeneous point: the weighted coordinates and the weight.
 #[derive(Clone, Copy)]
@@ -131,6 +139,33 @@ pub(crate) fn controls<const D: usize>(
     b: f64,
     about: Option<[f64; D]>,
 ) -> Option<Vec<Homog<D>>> {
+    blossoms(curve, s, a, b, about, false)
+}
+
+/// The homogeneous Bezier points of span `s`'s piece's derivative over `[a, b]`, `a < b`
+/// inside the span: the `p` blossoms `p f(δ, a^(p-1-j), b^j)` with the unit direction `δ`
+/// as the first argument, each enclosed. The direction's level divides by the knot
+/// intervals, each at least the span's width, never by `b - a`: a range of a few ulps at
+/// a span's end (where a cut lands next to a knot) keeps a derivative box as tight as the
+/// span's, where the difference of its points over `b - a` would be rounding over ulps.
+fn hodograph<const D: usize>(
+    curve: &NurbsCurve<D>,
+    s: usize,
+    a: f64,
+    b: f64,
+) -> Option<Vec<Homog<D>>> {
+    blossoms(curve, s, a, b, None, true)
+}
+
+/// [`controls`], or with `derivative` [`hodograph`].
+fn blossoms<const D: usize>(
+    curve: &NurbsCurve<D>,
+    s: usize,
+    a: f64,
+    b: f64,
+    about: Option<[f64; D]>,
+    derivative: bool,
+) -> Option<Vec<Homog<D>>> {
     let p = curve.degree();
     if p > MAX_DEGREE {
         return None;
@@ -173,25 +208,32 @@ pub(crate) fn controls<const D: usize>(
     };
     let mut q = [Homog::<D>::ZERO; MAX_DEGREE + 1];
     let mut d = [Homog::<D>::ZERO; MAX_DEGREE + 1];
-    for j in 0..=p {
+    let (count, lead) = if derivative { (p, 1) } else { (p + 1, 0) };
+    for j in 0..count {
         for i in 0..=p {
             *d.get_mut(i)? = control(i)?;
         }
-        // Blossom f(a^(p-j), b^j): level r takes b for its last j arguments.
+        // Blossom f(a^(p-j), b^j), or f(δ, a^(p-1-j), b^j): level r takes b for its last j
+        // arguments, and with `derivative` level 1 takes the direction, whose blossom is
+        // the difference over the knot interval (`alpha = 1 / span`, `beta = -1 / span`).
         for r in 1..=p {
             let u = Ivl::from(if r > p - j { b } else { a });
             for i in (r..=p).rev() {
                 let lo = *knots.get(first + i)?;
                 let hi = *knots.get(s + 1 + i - r)?;
                 let span = Ivl::from(hi) - Ivl::from(lo);
-                let alpha = (u - Ivl::from(lo)) / span;
-                let beta = (Ivl::from(hi) - u) / span;
+                let (alpha, beta) = if r <= lead {
+                    let inv = Ivl::from(1.0) / span;
+                    (inv, -inv)
+                } else {
+                    ((u - Ivl::from(lo)) / span, (Ivl::from(hi) - u) / span)
+                };
                 *d.get_mut(i)? = d.get(i - 1)?.lerp(*d.get(i)?, alpha, beta);
             }
         }
         *q.get_mut(j)? = *d.get(p)?;
     }
-    Some(q.get(..=p)?.to_vec())
+    Some(q.get(..count)?.to_vec())
 }
 
 /// The power of two that brings the largest of `ws` into `[1, 2)`, or 1 where that is not
@@ -271,16 +313,43 @@ fn piece<const D: usize>(curve: &NurbsCurve<D>, s: usize, a: f64, b: f64) -> Opt
         }
     }
     let rational = curve.is_rational();
-    let scale = Ivl::from(p as f64) / (Ivl::from(b) - Ivl::from(a));
+    // The derivative's Bezier points: the differences of the points over `b - a`, whose
+    // rounding grows as the range shrinks against its span; below a 1024th of the span
+    // (a cut next to a knot) the direction's blossoms instead, at about half again the
+    // cost of the points (module docs).
+    let knots = curve.knots();
+    let width = knots.get(s + 1)? - knots.get(s)?;
+    let steps: Vec<Homog<D>> = if (b - a) * NARROW < width {
+        let scale = Ivl::from(p as f64);
+        hodograph(curve, s, a, b)?
+            .into_iter()
+            .map(|h| Homog {
+                p: h.p.map(|y| y * scale),
+                w: h.w * scale,
+            })
+            .collect()
+    } else {
+        let scale = Ivl::from(p as f64) / (Ivl::from(b) - Ivl::from(a));
+        q.windows(2)
+            .map(|pair| match pair {
+                [h0, h1] => {
+                    let mut p = h1.p;
+                    for (x, &y0) in p.iter_mut().zip(&h0.p) {
+                        *x = (*x - y0) * scale;
+                    }
+                    Some(Homog {
+                        p,
+                        w: (h1.w - h0.w) * scale,
+                    })
+                }
+                _ => None,
+            })
+            .collect::<Option<_>>()?
+    };
     let mut dp = [Ivl::new(0.0, 0.0); D];
     let mut dw = Ivl::new(0.0, 0.0);
-    for (k, pair) in q.windows(2).enumerate() {
-        let [h0, h1] = pair else { return None };
-        let mut step = [Ivl::new(0.0, 0.0); D];
-        for ((s, &y0), &y1) in step.iter_mut().zip(&h0.p).zip(&h1.p) {
-            *s = (y1 - y0) * scale;
-        }
-        let sw = (h1.w - h0.w) * scale;
+    for (k, h) in steps.into_iter().enumerate() {
+        let (step, sw) = (h.p, h.w);
         if k == 0 {
             dp = step;
             dw = sw;
@@ -383,6 +452,34 @@ mod tests {
             [2.0, -1.0, 2.0],
             [4.0, 2.0, 5.0],
         ]);
+    }
+
+    /// A range of a few ulps against a knot (where a cut lands next to one) keeps a
+    /// derivative box as tight as the curve's derivative there, holding it: by the
+    /// direction's blossom, not a difference of points over the range's width.
+    #[test]
+    fn an_ulp_range_keeps_a_tight_derivative() {
+        let kv = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 0.4, 1.0, 1.0, 1.0, 1.0]).unwrap();
+        let pts = vec![[0.0, 0.0], [1.0, 3.0], [2.0, -1.0], [4.0, 2.0], [5.0, 0.0]];
+        let cubic = NurbsCurve::<2>::new(kv.clone(), pts.clone(), None).unwrap();
+        let rational = NurbsCurve::<2>::new(kv, pts, Some(vec![1.0, 2.0, 0.5, 1.5, 1.0])).unwrap();
+        for c in [&cubic, &rational] {
+            for (a, b) in [
+                (0.4 - 4.0 * f64::EPSILON, 0.4),
+                (0.4, 0.4 + 4.0 * f64::EPSILON),
+            ] {
+                let h = hull(c, a, b).unwrap();
+                let (_, [dv]) = c.jet::<1>(0.4, Approach::Above).unwrap();
+                for k in 0..2 {
+                    let tol = 1e-9 * (1.0 + dv[k].abs());
+                    assert!(
+                        h.d[k].lo - tol <= dv[k] && dv[k] <= h.d[k].hi + tol,
+                        "{a} {k}"
+                    );
+                    assert!(h.d[k].hi - h.d[k].lo < 1e-6, "{a} {k} {:?}", h.d[k]);
+                }
+            }
+        }
     }
 
     /// A weight at zero has no hull; an empty or reversed range has none either.

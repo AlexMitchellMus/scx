@@ -6,7 +6,8 @@
 //! of one quadratic: a plane (a block's end and a slanted prism's), a cylinder (an arc in an
 //! extruded profile, and a block cut by a round bar), a cone, a sphere and a torus (a block
 //! cut by each). A cylinder support (the rim of a round bar through a block) leaves on its
-//! planes. A NURBS face across is row `BL7n`'s, a named refusal; a closed rim leaves nowhere.
+//! planes. A NURBS face across (row `BL7n`: a block's end, a round bar's wall, each as its
+//! NURBS image) is left at the same closed forms; a closed rim leaves nowhere.
 
 #![allow(
     clippy::unwrap_used,
@@ -414,21 +415,82 @@ fn as_nurbs(body: &Brep, f: FaceId) -> Brep {
         .0
 }
 
-#[test]
-fn a_nurbs_face_across_is_row_bl7n() {
+/// The block's leaves, its faces across picked by `pick` (from the analytic block's
+/// leaves) rewritten as NURBS: the same truths as the analytic block's.
+fn nurbs_block(pick: impl Fn(usize) -> bool) -> (Brep, Vec<FaceId>, Vec<Leave>) {
     let body = block();
     let e = edge_at(&body, Point3::new(5.0, 0.0, 10.0));
     let run = run_of(&body, e, 1.0);
-    let got = leaves_of(&body, &run).unwrap();
-    let end = got[0].onto();
-    let body = as_nurbs(&body, end);
-    let run = run_of(&body, e, 1.0);
-    let err = leaves_of(&body, &run).unwrap_err();
-    assert!(
-        matches!(err, TraceError::NeedsGeneral { face } if face == end),
-        "{err:?}"
-    );
-    assert!(err.to_string().contains("BL7n"), "{err}");
+    let mut ends: Vec<FaceId> = Vec::new();
+    for lv in leaves_of(&body, &run).unwrap() {
+        if !ends.contains(&lv.onto()) {
+            ends.push(lv.onto());
+        }
+    }
+    assert_eq!(ends.len(), 2, "{ends:?}");
+    let mut body = body;
+    let mut nurbs = Vec::new();
+    for (i, f) in ends.iter().enumerate() {
+        if pick(i) {
+            body = as_nurbs(&body, *f);
+            nurbs.push(*f);
+        }
+    }
+    let (_, got) = check(&body, Point3::new(5.0, 0.0, 10.0), 1.0, |cap| {
+        if cap {
+            pair(5.0, 5.0, 1.0, 10.0)
+        } else {
+            pair(5.0, 5.0, 0.0, 9.0)
+        }
+    });
+    (body, nurbs, got)
+}
+
+#[test]
+fn a_nurbs_end_face_is_left_where_its_plane_is() {
+    let (body, nurbs, got) = nurbs_block(|i| i == 0);
+    let on_nurbs = got.iter().filter(|l| nurbs.contains(&l.onto())).count();
+    assert_eq!(on_nurbs, 2, "{got:?}");
+    for lv in &got {
+        let s = surface_of(&body, lv.onto());
+        assert_eq!(nurbs.contains(&lv.onto()), matches!(s, Surface::Nurbs(_)));
+        assert!(lv.vertex().is_none(), "{lv:?}");
+    }
+}
+
+#[test]
+fn both_nurbs_end_faces_are_left() {
+    let (body, _, got) = nurbs_block(|_| true);
+    onto_all(&body, &got, |s| matches!(s, Surface::Nurbs(_)));
+}
+
+#[test]
+fn a_nurbs_round_bar_is_left_on_its_circle() {
+    // the bar's cylinder as its rational image: the same quadratics' roots
+    let bar = made::cylinder(
+        &frame([5.0, 5.0, -1.0]),
+        mm(6.0),
+        mm(12.0),
+        &Document::default(),
+    )
+    .unwrap()
+    .body;
+    let body = common(&cuboid([-5.0, 0.0, 0.0], [15.0, 10.0, 10.0]), &bar);
+    let walls: Vec<FaceId> = body
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Cylinder(_)))
+        .map(scx_brep::Face::id)
+        .collect();
+    assert!(!walls.is_empty());
+    let body = walls.iter().fold(body, |b, f| as_nurbs(&b, *f));
+    let (_, got) = check(&body, Point3::new(5.0, 0.0, 10.0), 1.0, |cap| {
+        if cap {
+            pair(5.0, 20f64.sqrt(), 1.0, 10.0)
+        } else {
+            pair(5.0, 11f64.sqrt(), 0.0, 9.0)
+        }
+    });
+    onto_all(&body, &got, |s| matches!(s, Surface::Nurbs(_)));
 }
 
 fn sq(x: f64) -> f64 {

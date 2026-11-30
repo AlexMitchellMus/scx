@@ -11268,3 +11268,191 @@ SP4 + CF2h: `close_gaps` builds a body the file leaves open one face per sheet a
 - Gaps between faces on NURBS surfaces: sewing a face whose edges lie off a net waits on the stitch's `EdgePending::Fit` and the fitter, as `PcurveFit` does on the plain build.
 - `tp_step::a_full_circle_between_two_vertices_at_one_point_is_refused_not_joined` pins the plain build; the closing path on that cylinder (a twin vertex on a one-vertex circle) was not run.
 - An enclosure that needs more than 6 halvings stays `Why::Enclosure` (a long spline whose hull holds a chart's axis).
+
+## 69. CO1 as built (11-30)
+
+### 69.1 What it is
+
+The corpus runner of §7.3, as `cargo run --release -p scx-bench --example corpus -- [options] [prefix ...]` (`crates/scx-bench/examples/corpus/`: `main.rs` the command line, manifest, cache check, summary and gate; `classify.rs` the categories; `run.rs` one file's measures and its TSV row; `pin.rs` the smoke column; `tests.rs`). It is an example of `scx-bench`, with `[[example]] test = true`, so `cargo nextest run -p scx-bench --example corpus` runs its 18 tests.
+
+- **Manifest and cache.** It reads `corpus/manifest.tsv` through `scx_testkit::corpus::parse_manifest` and the volumes of `corpus/references.tsv` by file hash. The cache directory is `--cache DIR` or `$SCX_CORPUS_CACHE`; nothing of any machine is in the repository. A prefix selects rows (`mfcad`, `nist-pmi`, ...); archives and non-STEP rows (licences, the conformance set's `.truth.json`) are not scored. Every file is hashed (SHA-256, `sha2`) and sized against its row before it is read: a missing file names itself and `cargo xtask corpus fetch`, a drifted one is an error, never a score. `--fetch` runs that xtask command for the same prefixes first (no second downloader).
+- **Categories (§7.3).** A body's outcome comes from the typed error that ended it, never a message: a built body is Imported, or Imported with raises; `BuildError::Pending` is Skipped, pending kind, except the catch-alls `Waits::OtherCurve` and `OtherSurface` (a kind not on the finite list: Failed); `Undecided` is Skipped, undecided; `Unfinished`, `Check`, `Mass` and `TableFull` are Failed; any other error is Refused when its `ErrorKind` is `Refused`, else Failed. A read refusal or a Part 21 parse refusal goes by its kind the same way. A faceted brep is a skipped pending kind. A file takes its worst body (`Category` is ordered), so the six totals add up to the files. A file that lists no body is Refused (`step_no_bodies`), not dropped. A panic or the wall limit (the stop flag, set by a watchdog after `--timeout`, default 120 s) is Failed (`panic`, `timeout`), and a stopped run claims no determinism or round trip.
+- **Per imported body.** *Check* passes when `findings.list` is empty and the only undecided are `Undecided::SsiRefused` (the finite named `NeedsSsi` list; raises are made by the build before the check, so none is left to excuse); `--full` adds `Scope::Full`. *Contract*: `contract(.., Contacts::Refused)` for each solid. *Volume*: `scx_mass::volume` at 1e-9, summed over the file's solids weighted by their placements in the product tree (the part's placements' `|det|`, so a part used twice counts twice and a unit ratio cubes), against the reference within `max(error, 1e-12 t)`. *Determinism*: a second import with a fresh scratch, compared by `Brep::same_content` (every number by its bits), raises, notes, findings and refusals. *Round trip*: `write_bodies`, parse, import: no refusal, the same body count, each body's shells/faces/edges/vertices equal, the check clean, no raise the first read did not make, each solid's volume within the two certified errors. *Time*: import wall ms including the parse, recorded, not gated.
+- **TSV**: one row per file, the columns of `Row::HEADER` (file, source, sha256, category, cause, bodies, built, raises, max_ratio, findings, undecided, check, contract, full, volume, volume_error, truth, volume_vs_truth, deterministic, round_trip, import_ms, timeout, then the pin's status, solids, failures, volume, ms and the smoke word). The pin run.py's counts (opened, refused, timeouts, closed, volume within tolerance, time) are the category, `timeout`, `contract`, `volume_vs_truth` and `import_ms` columns. The summary prints totals by source and category, each measure's failures, every cause, the smoke list and the time percentiles.
+- **Pin smoke.** `solidcore_step::topology::read_solids` on the same text (a panic is a refusal), the solids and failures counted, each solid built with `to_kernel_body` and its volume summed where all convert. `smoke` is `both`, `ours_only`, `pin_only` (the ones to look at) or `neither`. The pin's volume is printed, never compared.
+- **Gate.** `--gate` exits 1 unless "step 6 done" (§7.3) holds on the rows run: every MFCAD file imported; elsewhere no Failed, Refused or undecided skip (a pending skip is allowed); every imported body passing the measures. It prints each lack.
+
+### 69.2 Decisions (proposed for ruling)
+
+1. **An example of `scx-bench`, not a library module.** For: `layers.txt` lets a bench crate use any library and the pin; the one new external crate (`sha2`, added to `[bench-external]`) stays a dev-dependency; the runner is a tool, never called by a library. Against: it is not reusable as a crate. Adversarial: the logic (categories, measures, gate) is in plain functions with tests, so a later move to a `src` module is mechanical; no other crate wants it.
+2. **Fetch by the vetted xtask, hashing by `sha2`.** For: one downloader (CO2's) with the licence column and the archive member rule; the runner's own hash is the check that the cache is the manifest. Against: a third SHA-256 would be a copy of xtask's hand-rolled one. Adversarial: a hand-rolled copy in a bench crate needs its own vectors; `sha2` is a standard dependency and its vectors are in a test here.
+3. **A file's volume counts placements.** For: the reference of `dan335 cylinder_twice` is two cylinders (18,849.6), and a part used twice is two bodies of volume in the world; the first run scored it Off because each body is built once. Against: the volume of an unplaced or unplaceable body is guessed to count once. Adversarial: an `Unplaced` entry counts once and the row says so by volume only; no truth file in the manifest is an assembly with an unplaced body.
+4. **Pass is "list empty and undecided only `SsiRefused`".** For: it is the finite named list of §7.3, and `Scope::Import` makes no other undecided a pass. Against: an `AtAllowance` gap is also a clean answer in spirit. Adversarial: it stays a failure here, so a body whose gap sits at its allowance is looked at, not hidden; the TSV carries both counts.
+5. **Round trip compares topology counts, volume and check, not bit equality.** For: the writer writes the context's resolution as the uncertainty and the reader rebuilds, so ids and raises may differ legitimately; counts, certified volume and a clean check are the §7.3 definition. Against: a changed face split would pass with equal counts. Adversarial: the counts are per body and in order, the volume is certified, and the check is rerun; a stronger comparison needs the lineage (Open).
+
+### 69.3 Sources
+
+Research 74 §7 and the pin's `bench/step/run.py` (columns and manifest shape, reference volumes within 0.1%); `scx-testkit::corpus` and `xtask corpus` (CO2's manifest and fetch); `Brep::same_content` (RB5) for the bit comparison; the pin's `solidcore-step` reader for the smoke column. No other kernel's code was read; the choices are ours.
+
+### 69.4 Results on the manifest (30 s per file; one run on one machine, optimised dev profile)
+
+| Source | Files | Imported | Skipped (pending) | Refused | Failed |
+|---|---:|---:|---:|---:|---:|
+| MFCAD | 480 | 480 | 0 | 0 | 0 |
+| NIST PMI | 33 | 10 | 16 | 4 | 3 |
+| dan335 conformance | 20 | 19 | 0 | 0 | 1 |
+| Pin fixtures | 4 | 2 | 1 | 0 | 1 |
+| Total | 537 | 511 | 17 | 4 | 5 |
+
+On the MFCAD sample every file is Imported, with check, contract, determinism and the round trip passing and no raise (median import 5 ms, slowest 21 ms); the gate sample of step 6 is met (the manifest lists 480 STEP files, which is CO4's count to verify). Of 520 files with an imported body, 519 pass every measure; 0 volumes off their truth (the 19 conformance volumes and the fixtures' are closed forms); 0 non-deterministic; 1 round trip failed. The pin reads 10 files we do not (NIST AP203 and AP242 bodies with B-spline surfaces: 17 skipped on `step_waits_pcurve_fit`, plus the refusals and failures below) and we read one it does not.
+
+Findings for the owners of those rows (none fixed here):
+
+- `nist_ctc_04_asme1_ap203` imports and checks clean, but its round trip changes a body's topology counts (write then read). Needs a look at SP3 or the first build.
+- `fit_pcurve_off_surface` (2 files) and `pcurve_crosses_pole` (1) are typed refusals from the step-5 fitter; `loop_orientation` (`nist_stc_06`) and `sign_undecided` (`closed-spline-cylinder`) are Failed by §7.3 and block "zero Failed" off the sample.
+- Three files hit the 30 s wall (`nist_ctc_02_ap242-e2`, `nist_stc_07`, `freeform_panel`, which took 111 s under a 120 s limit before): the B-spline build is slow, which CO3 measures.
+- `step_no_bodies`: `nist_ftc_08_ap242-e1-tg` lists no solid or sheet body.
+
+### 69.5 Tests and costs
+
+18 tests (`cargo nextest run -p scx-bench --example corpus`): the category mapping and worst-of rule, a box (30), a cylinder (pi r^2 h) and an assembly of one box used twice (60) through every measure and the pin column, a wrong truth failing, a non-STEP text and a bodiless file refused, the TSV's column count, the gate on good, refused, skipped and failing rows, the summary adding up, SHA-256 vectors, the cache check (selection, a missing file, a drifted file), the bundled manifest (parses, selects only STEP rows, every reference hash is a row), and the arguments. Truths are closed forms and the manifest's hashes, never a pin number.
+
+Work: no existing code path is touched (new example, one `Cargo.toml` section, one `layers.txt` line, `Cargo.lock` gains `sha2` and its dependencies). The run's own cost is two imports per file (determinism) plus one write and import (round trip): about three imports of time per file, which `--no-determinism` and `--no-round-trip` remove; the MFCAD sample runs in a few minutes (the wall-limit files dominate the full run).
+
+Checks: `cargo fmt -p scx-bench --check` clean; `cargo clippy -p scx-bench --example corpus --all-targets -- -D warnings` clean; nextest 18 of 18; `cargo xtask lint` and `layers` run before hand-back.
+
+### 69.6 Proposed 04 row
+
+CO1: the corpus runner is an example of `scx-bench`: it scores each manifest STEP file into one of the six categories of §7.3 from typed errors (a file takes its worst body), measures check, contract, certified volume against the closed form (placements counted), determinism by `same_content`, the round trip and import time, and writes the TSV with the pin smoke column; `--gate` evaluates "step 6 done". `sha2` joins `[bench-external]`.
+
+### 69.7 Open
+
+- `Scope::Full` over the MFCAD sample (`--full` exists; not run: CO3 decides whether it is affordable).
+- Sheets carry no area truth; the measures skip their volume.
+- A round trip that compares faces by lineage rather than counts.
+- Unit pairs and revision pairs are not scored (§7.3); the smoke column is the only cross-reader signal.
+- `--jobs` (the run is sequential so that times are comparable); the gate's wall limit is a flag, not a ruling.
+- The `AtAllowance` undecided kind is counted but fails check (decision 4).
+
+## 70. CF6 as built (11-30)
+
+Sources: 74 §3.4; the TP-brep-a sort of the pin's validation tests (81, §3.4 notes); `scx_brep::content`
+(`same_content`, `content_hash`). No pin code read: this is a property of our own `check`.
+
+### 70.1 What was left
+
+Most of §3.4's port list was already in: `a_repeated_check_leaves_the_body_as_it_was`
+(`tests/structure.rs`), the `offset_edge_curve_fails_test_13` case and the wide vertex (`tests/gaps.rs`),
+the one-defect δ rows (gaps, faces_cross, radial_order, structure), and the pin rows TP-brep-a sorted
+(`tangent_sections` and `face34_*` are D there, the horn torus `issue_1515` is not portable). The one
+item missing was the bit compare over the testkit recipes. CF6 adds it. The pin has no test that this
+replaces and none is removed or weakened.
+
+### 70.2 `crates/scx-check/tests/never_writes.rs` (5 tests)
+
+Each body is built twice by the same constructor. One twin is checked twice under each of `Import`,
+`Stitched` and `Full`; the other is never touched. Then the two are compared by `Brep::same_content`
+(every record by its bits, ids included), by `content_hash`, and the findings of the two runs are equal.
+A clone would share records with the original (`same_content` shortcuts shared records), so the twin is
+rebuilt rather than cloned. Bodies:
+
+- every valid generator (`Kind::ALL`, 13) at seeds 0 and 1, sizes 1 and 3 (52 bodies);
+- every generator's loose variant at offsets 1e-9 and 1e-6 (26);
+- `corner_touch` (a pinched vertex), both forms;
+- a block with one edge moved off its face by 1e-3, 1e-6 and 1e-9, so the checked body has a finding (the
+  test also asserts the 1e-3 case has one);
+- every part of every step-4 recipe that the constructors build (`made::part` over `recipe::all`, more
+  than 20 parts, refused or unsupported shapes skipped).
+
+### 70.3 Decision: what "bit for bit" means
+
+For: `same_content` is the library's own decision of sameness, to the bit. Against: it ignores lazy
+caches. The debug form lists those too, and it does change under `Full`: `Full` reads a face's boundary
+and fills its `OnceLock` boundary cache (uv box and tree), a derived memo, not content. Adversarial: is
+that a write? It is a deterministic memo of a pure function of the records, filled on first read like the
+hash cells, and the records, the hash and every answer are unchanged; `Import` and `Stitched` fill
+nothing, and the test asserts the debug form is identical across those two. Proposed ruling: the "never
+writes" contract is content-equal, with memo cells allowed.
+
+### 70.4 Work and checks
+
+No library code touched; nothing added to any path. Test run: 5 of 5 pass in 0.5 s. `cargo fmt -p scx-check`
+clean; `cargo clippy -p scx-check --all-targets -- -D warnings` clean; `cargo xtask lint` passed.
+
+### 70.5 Open
+
+- Booleans' multi-part results are not built here (scx-check does not depend on scx-boolean); the Boolean
+  crate's own recipe tests cover `check` on results.
+- The pin's `tangent_sections` real-face case (a box face 5e-6 inside a radius-1 cylinder, #18639) still has no
+  scx test on real faces (81 open item).
+
+## 71. CO3 as built (11-30)
+
+### 71.1 What was built
+
+Perf rows reuse CO1's runner and the existing `slice` bench; nothing is duplicated. New criterion and callgrind cases in `crates/scx-bench/benches/common/slice_cases.rs` (names `slice/<phase>/<recipe>`, filter with `SLICE_FILTER`; entries in `slice_ic.rs`):
+
+- `check`, `check_full`: scx `check` at `Scope::Import` and `Scope::Full` of the built body against the pin's `check_brep_scoped(Level2, Body)` (every test; the pin has no cheaper level asking the same questions). The pin's run reuses one body under a lock, so its geometry memos may help later iterations.
+- `stitch`: each built body exploded to one sheet per face, `scx_stitch::stitch(Want::Solid)`. The pin has no B-rep clone and stitching consumes its input, so each pin run builds the recipe, `unstitch`es and runs `api_stitch_into_solid`: the pin row includes `slice/build` and the unstitch.
+- `draw`: one hidden-line drawing from direction (-0.3,-0.5,-0.8), up z: scx `prepare` + `Scene::hidden_lines` against `solidcore_ops::hlr` (record body converted once in setup, `prepare` and `hidden_lines` timed).
+- Corpus runner: `--perf` adds `check_ms` (Scope::Import alone), `--full` now times `full_ms`, and `parse_ms` is always written (TSV and summary percentiles).
+
+### 71.2 Results (a 24-core build host, release, criterion median of 10 samples; wall time)
+
+| Case | scx | pin | pin / scx |
+|---|---:|---:|---:|
+| check box-cyl-hole (Import) | 0.51 ms | 2.32 ms | 4.6 |
+| check plate-4 | 8.9 ms | 37.7 ms | 4.2 |
+| check plate-12 | 140 ms | 458 ms | 3.3 |
+| check gear-60 | 24.8 ms | 188 ms | 7.6 |
+| check Full box-cyl-hole | 0.52 ms | 4.46 ms | 8.6 |
+| check Full plate-4 | 5.8 ms | 26.1 ms | 4.5 |
+| check Full plate-12 | 102 ms | 288 ms | 2.8 |
+| check Full gear-60 | 89 ms | 198 ms | 2.2 |
+| Boolean build box-cyl-hole (for scale) | 0.28 ms | 14.0 ms | 50 |
+| Boolean build plate-4 | 5.8 ms | 211 ms | 36 |
+| Boolean build plate-12 | 224 ms | 2183 ms | 9.7 |
+| Boolean build gear-60 | 110 ms | 393 ms | 3.6 |
+| stitch box-cyl-hole | 949 ms | 17 ms | 0.018 |
+| stitch plate-4 | 19.5 s | 222 ms | 0.011 |
+| stitch plate-12 | 160 s | 1.62 s | 0.010 |
+| stitch gear-60 | 1.01 s | 1.44 s | 1.4 |
+| draw box-cyl-hole | 0.63 ms | 29.4 ms | 46 |
+| draw plate-4 | 5.3 ms | 156 ms | 29 |
+| draw plate-12 | 51.6 ms | 1100 ms | 21 |
+| draw gear-60 | 18.2 ms | 135 ms | 7.5 |
+
+Check against the Boolean on the slice cases: Import check is 0.5 to 63% of the scx Boolean's own cost (box-cyl-hole 1.8x the build, plate-4 1.5x, plate-12 0.6x, gear-60 0.23x): not "well under" the Boolean on the small recipes, where the check costs more than the build. `Full` is cheaper than `Import` on three of four (Import's radial-order and clearance work is not in the Full run's way; timings are of separate calls on fresh scratch, so this is real, not caching, but is worth a look). The 3.3x to 8x edge over the pin's Level 2 holds throughout.
+
+Corpus (`corpus --perf --full`, 533 files, one run, release, no determinism or round trip; all 518 imported files pass every measure):
+
+| Source (files with a body) | parse ms median / max | import ms median / max | check Import ms median / max | check Full ms median / max |
+|---|---:|---:|---:|---:|
+| MFCAD (480) | 0.39 / 1.3 | 2.8 / 9.6 | 0.82 / 2.5 | 1.08 / 3.5 |
+| NIST PMI (19) | 6.2 / 24.9 | 104 / 20,166 | 12 / 557 | 17.9 / 567 |
+| dan335 (19) | 0.04 / 6.9 | 2.0 / 899 | 0.27 / 231 | 0.31 / 563 |
+
+Totals over the gate sample: `Full` 3.3 s against import 115 s, so `Full` at import is affordable (decision below). The import time is dominated by files that end skipped: `freeform_panel` 40.5 s, `nist_stc_07` 20 s, `nist_ctc_02_ap242-e2` 19.6 s (the parse is under 25 ms in all cases, so reading the STEP is not the cost; the B-spline build is). The pin reads 9 NIST files we skip (pending pcurve fit); pin read times are in the TSV (`pin_ms`).
+
+### 71.3 Findings
+
+1. **Stitch on exploded recipes is 50 to 100x slower than the pin on three of four recipes** (plate-12: 160 s). The pin's number even includes its Boolean build. This is the one real perf regression found; ST3's owner should profile it (the O(F^2) candidate pairing on one-face sheets is the first suspect). Not fixed here.
+2. Drawing is 7 to 46x faster; check is 2 to 9x faster.
+3. The check costs more than the Boolean on box-cyl-hole and plate-4, so the 74 §3.5 "well under the Boolean" aim is not met on small recipes; it is met on gear-60.
+
+### 71.4 Decisions (proposed for ruling)
+
+1. `Scope::Full` is run at import for the gate sample: For: 3.3 s of 115 s total, max 567 ms per body. Against: the 2 to 400x ratio of CK1 on tori could return on a heavy assembly. Adversarial: the measure covers analytic MFCAD and the NIST bodies; revisit with the freeform bodies once they import. Keep `Import` the default, make `Full` the corpus gate's setting.
+2. Pin's `Level2` is the comparison for both scopes (no cheaper pin level asks the same questions).
+
+### 71.5 Work counts, tests, checks
+
+No existing code path changes (bench cases, corpus columns, two dev-dependencies `scx-stitch` and `scx-hlr`). Cases return `None` (left out) where a side refuses. Instruction counts (callgrind) were not run: the criterion intervals are tight except stitch, whose gap is two orders of magnitude. Checks: see hand-back.
+
+### 71.6 Open
+
+- Callgrind counts for the new `slice_ic` entries (listed, not run).
+- Profile and fix ST3's stitch on exploded bodies.
+- STEP read on the freeform NIST files (40 s) belongs to the B-spline build.
+- `Full` over the full corpus once the pending files import.
+

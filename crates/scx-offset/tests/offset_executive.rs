@@ -22,8 +22,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_offset::{
-    Join, JoinWhy, Offset, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported,
-    offset_faces, outline_touch,
+    Join, Offset, OffsetError, OffsetFacesError, OffsetSurfaceError, offset_faces, outline_touch,
 };
 use scx_planar::{Region, Segment};
 
@@ -228,14 +227,10 @@ fn a_sphere_past_its_radius_collapses_and_grows_past_its_seam() {
 fn the_unbuilt_joins_and_asks_are_typed() {
     let m = block(10.0, 10.0, 10.0);
     let asks = [(m.faces.top, mm(1.0))];
-    let round = with_cx(|cx| offset_faces(&m.body, &asks, Join::Round, cx));
-    assert!(matches!(
-        round,
-        Err(OffsetError::Unsupported(OffsetUnsupported::Join {
-            edge: None,
-            why: JoinWhy::Round
-        }))
-    ));
+    // Round is built since OF4: with one face asked no edge lies between two asked faces,
+    // so there is no tube and the result is the extended join's (offset_round.rs).
+    let round = with_cx(|cx| offset_faces(&m.body, &asks, Join::Round, cx)).unwrap();
+    close(vol(&round.body), 1100.0);
     let none = with_cx(|cx| offset_faces(&m.body, &[], Join::Extend, cx));
     assert!(matches!(none, Err(OffsetError::NoFaces)));
     let twice = off(&m.body, &[(m.faces.top, 1.0), (m.faces.top, 2.0)]);

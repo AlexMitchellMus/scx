@@ -51,10 +51,22 @@
 //! proved within [`G1_ANGLE`] or reported
 //! [`Tangency::Unproven`], never assumed.
 //!
+//! **G1 to the neighbours too** ([`n_sided_tangent`], research 80 `BL14b`). Given the surface each side
+//! lies on ([`Neighbour`]: a plane or a cylinder), the derivative across each outer side is
+//! made tangent to it: the bicubic blend takes the side's derivative at its corners (the
+//! next side's, tangent there where the sides meet at the neighbours' common edge) and the
+//! middle's lead (the inner curve's first derivative) and twist, which are projected onto the
+//! neighbour's tangent directions: for a plane, `(D - D_w P) . n = 0`, linear and the same
+//! at every point of it, so the cubic between valid ends stays valid; for a cylinder, the
+//! axis with weight 0, tangent at every point of it. The inner sides stay G1 for any lead
+//! and twist. The angle between each outer side's normals and the neighbour's closed-form
+//! normal is bounded from Bernstein coefficients ([`OuterJoin`]), every piece a whole span.
+//!
 //! The face is bounded by `face` (MK15b): the Coons patch's face is `face` over the surface's
 //! whole domain, and the n-sided sheet writes the same iso-curve edges and line pcurves.
 
 mod coons;
+mod curvature;
 mod gordon;
 mod hermite;
 mod join;
@@ -73,7 +85,7 @@ use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve, NurbsError};
 use scx_nurbs_surface::fit::SurfaceFitError;
 use scx_nurbs_surface::{Net, NurbsSurface, NurbsSurfaceError};
@@ -84,6 +96,146 @@ use crate::error::MakeError;
 use crate::nurbs_form::{FormFault, exact_form};
 
 pub use join::G1_ANGLE;
+
+/// The surface an n-sided patch's side lies on, for [`n_sided_tangent`]: the patch is made
+/// tangent to it along the side.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum Neighbour {
+    /// The plane with this normal (any length but zero; the sign is not used).
+    Plane {
+        /// The normal.
+        normal: Vec3,
+    },
+    /// The cylinder of this axis (the line through `origin` along `axis`, any length but
+    /// zero); its radius is the side's distance from it.
+    Cylinder {
+        /// A point of the axis.
+        origin: Point3,
+        /// The axis direction.
+        axis: Vec3,
+    },
+    /// The surface swept by moving the side along `axis` (any length but zero): the side is
+    /// its profile and lies in a plane square to `axis`, as a round's section between two
+    /// planes does along a straight edge (research 80 `BL14c`). Its normal at a point of the
+    /// side is `axis x T`, `T` the side's tangent there; a [`Neighbour::Cylinder`] is the
+    /// sweep of a circle.
+    Sweep {
+        /// The direction of the sweep.
+        axis: Vec3,
+    },
+}
+
+impl Neighbour {
+    /// The neighbour's normal curvature (1/mm) in the direction across the side, square to
+    /// it in the tangent plane, at every point of the side: zero for each kind here. A
+    /// plane has none; a cylinder's and a sweep's direction across their side is the axis
+    /// (the side lies square to it), a ruling, along which the normal does not turn.
+    #[must_use]
+    pub const fn cross_curvature(&self) -> f64 {
+        match self {
+            Self::Plane { .. } | Self::Cylinder { .. } | Self::Sweep { .. } => 0.0,
+        }
+    }
+}
+
+/// An outer side of an n-sided patch made tangent to its [`Neighbour`]: the two edges it is
+/// and their faces.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OuterJoin {
+    /// The edges, from the side's start to its middle and from its middle on (as the side
+    /// runs in the patch's loop).
+    pub edges: [EdgeId; 2],
+    /// The faces of those edges.
+    pub faces: [FaceId; 2],
+    /// The angle between the faces' normals and the neighbour's along both edges.
+    pub tangency: Tangency,
+    /// Whether the faces' normals face against the neighbour's outward normal (a cylinder's
+    /// away from its axis; a plane's as given), measured at the side's middle.
+    pub flipped: bool,
+}
+
+/// An n-sided patch made tangent to its neighbours ([`n_sided_tangent`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct TangentFaces {
+    /// The patch, its certificates and inner joins, as [`n_sided`] gives.
+    pub fill: NSidedFaces,
+    /// For each side in the order given, its tangency to its neighbour.
+    pub outer: Vec<OuterJoin>,
+}
+
+impl TangentFaces {
+    /// Whether every side, inner and outer, is proved within [`G1_ANGLE`].
+    #[must_use]
+    pub fn is_g1(&self) -> bool {
+        let within = |t: &Tangency| matches!(t, Tangency::Within { .. });
+        self.fill.joins.iter().all(|j| within(&j.tangency))
+            && self.outer.iter().all(|j| within(&j.tangency))
+    }
+}
+
+/// How far the normal curvatures on the two sides of an edge differ in the direction across
+/// it ([`n_sided_curvature`]): the curvature jump that G2 would make zero.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum CurvatureJump {
+    /// Bounded: at every point of the edge the two normal curvatures across it differ by at
+    /// most `jump` (1/mm), every rounding counted.
+    Within {
+        /// The bound (1/mm).
+        jump: f64,
+        /// The largest jump measured at the pieces' middles (1/mm), a measurement.
+        sampled: f64,
+    },
+    /// No bound: a piece's enclosure stayed unbounded (a normal or a weight not proved away
+    /// from zero) within its limit of halving.
+    Unbounded {
+        /// The largest jump measured at the pieces' middles (1/mm), a measurement.
+        sampled: f64,
+    },
+}
+
+impl CurvatureJump {
+    /// The bound, where there is one.
+    #[must_use]
+    pub const fn bound(&self) -> Option<f64> {
+        match self {
+            Self::Within { jump, .. } => Some(*jump),
+            Self::Unbounded { .. } => None,
+        }
+    }
+
+    /// The largest jump measured.
+    #[must_use]
+    pub const fn sampled(&self) -> f64 {
+        match self {
+            Self::Within { sampled, .. } | Self::Unbounded { sampled } => *sampled,
+        }
+    }
+}
+
+/// An n-sided patch made tangent to its neighbours with the curvature jump across every
+/// side bounded ([`n_sided_curvature`]). Nothing here makes it G2: the jumps are measured
+/// and bounded, never assumed zero.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CurvedFaces {
+    /// The patch and its tangency certificates, as [`n_sided_tangent`] gives.
+    pub tangent: TangentFaces,
+    /// For each side in the order given, the jump to its neighbour's normal curvature.
+    pub outer: Vec<CurvatureJump>,
+    /// For each inner side (as [`NSidedFaces::joins`]), the jump between its two faces.
+    pub inner: Vec<CurvatureJump>,
+}
+
+impl CurvedFaces {
+    /// The largest bound over every side, outer and inner; `None` where any side has none.
+    #[must_use]
+    pub fn jump(&self) -> Option<f64> {
+        self.outer
+            .iter()
+            .chain(&self.inner)
+            .try_fold(0.0_f64, |m, j| j.bound().map(|b| m.max(b)))
+    }
+}
 
 /// The fewest sides of an n-sided patch.
 pub const MIN_SIDES: usize = 3;
@@ -208,6 +360,15 @@ pub enum PatchRefusal {
     /// A Gordon curve's crossings are not in the order of the other family, either way (the
     /// u-curves counted first, then the v-curves).
     Order(usize),
+    /// [`n_sided_tangent`] given a different number of neighbours than sides.
+    Neighbours {
+        /// The sides.
+        sides: usize,
+        /// The neighbours.
+        given: usize,
+    },
+    /// A neighbour's normal or axis is zero or not finite, or its origin not finite.
+    Neighbour(usize),
     /// A Gordon curve runs past an outer curve of the other family: its first or last crossing
     /// is further than the zone from its end (the u-curves counted first, then the v-curves).
     Overhang(usize),
@@ -234,6 +395,10 @@ pub enum PatchUnsupported {
     /// middles about it spans less than a plane (the middles on a line through it, within the
     /// zone).
     CentrePlane,
+    /// A side's middle lead, projected onto its neighbour's tangent directions, is within
+    /// the zone's share of nothing: the line from the middle to the centre runs along the
+    /// neighbour's normal (a cylinder's, square to its axis).
+    Lead(usize),
 }
 
 /// Why no patch was made.
@@ -294,11 +459,14 @@ impl PatchError {
             Self::Refused(PatchRefusal::Touching { .. }) => "patch_touching",
             Self::Refused(PatchRefusal::Order(_)) => "patch_order",
             Self::Refused(PatchRefusal::Overhang(_)) => "patch_overhang",
+            Self::Refused(PatchRefusal::Neighbours { .. }) => "patch_neighbour_count",
+            Self::Refused(PatchRefusal::Neighbour(_)) => "patch_neighbour",
             Self::Refused(PatchRefusal::PastTolerance { .. }) => "patch_past_tolerance",
             Self::Unsupported(PatchUnsupported::Form(_)) => "patch_curve_form",
             Self::Unsupported(PatchUnsupported::Weights) => "patch_weights",
             Self::Unsupported(PatchUnsupported::Centre) => "patch_centre",
             Self::Unsupported(PatchUnsupported::CentrePlane) => "patch_centre_plane",
+            Self::Unsupported(PatchUnsupported::Lead(_)) => "patch_lead",
             Self::Compatible(_) => "patch_not_compatible",
             Self::Surface(_) => "patch_surface",
             Self::Fit(_) => "patch_fit",
@@ -352,7 +520,7 @@ const fn defect(why: &'static str) -> PatchError {
 
 pub use coons::coons;
 pub use gordon::{GordonFaces, GordonFit, MAX_CURVES, MIN_CURVES, gordon};
-pub use n_sided::n_sided;
+pub use n_sided::{n_sided, n_sided_curvature, n_sided_tangent};
 
 /// A homogeneous point `(w x, w y, w z, w)`.
 type H = [f64; 4];

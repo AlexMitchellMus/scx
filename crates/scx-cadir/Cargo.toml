@@ -1,0 +1,38 @@
+# Written for solidcorex.
+[package]
+name = "scx-cadir"
+description = "solidcorex layer 8: the neutral CAD model (plain data, string ids, carriers by kind) and its reader and writer over the shared finishing step"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Standard library only (R20): no cadmpeg. The application converts its CadIr to `Model` and back
+# (86 CD0 study, option A).
+# CD1 (86 §9 Q7): step for the finishing step it shares (`scx_step::assemble`). CD2's reader
+# fills a brep draft through it and closes refused faces' regions through stitch, so those two
+# edges are declared with the crate.
+# CD2: the reader converts the model's carriers to Part 42 data (p21) for step's public carrier
+# conversion, names the made kinds (curve, surface) and numbers (num), and runs the import check
+# (check) as the STEP build does. All are below step in layers.txt.
+# CD3: the writer reads a body with brep, tells a solid's outer shell from its voids with mass's
+# certified volume sign, and reads procedural definitions through surface (all below step).
+[dependencies]
+scx-brep = { path = "../scx-brep" }
+scx-check = { path = "../scx-check" }
+scx-curve = { path = "../scx-curve" }
+scx-mass = { path = "../scx-mass" }
+scx-num = { path = "../scx-num" }
+scx-p21 = { path = "../scx-p21" }
+scx-step = { path = "../scx-step" }
+scx-stitch = { path = "../scx-stitch" }
+scx-surface = { path = "../scx-surface" }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+scx-boolean = { path = "../scx-boolean" }
+scx-make = { path = "../scx-make" }
+scx-planar = { path = "../scx-planar" }

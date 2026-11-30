@@ -11,13 +11,15 @@
 //! **What is built.** A constant-size circular round on analytic supports whose ends are
 //! [`CornerKind::Join`] ([`JoinKind::Plain`]: the chain runs on, or the edge closes on itself)
 //! or [`CornerKind::End`] ([`EndKind::OnEndFace`] at a vertex of three edges: the round is cut
-//! by the end face), and the closed-form plane corners of row `BL9` ([`crate::classify`]): a
+//! by the end face; [`JoinKind::Cliff`] where two concave rounds run on onto plane cliffs
+//! meeting on a line in their shared support, row `BL12`: each round is cut by its cliff),
+//! and the closed-form plane corners of row `BL9` ([`crate::classify`]): a
 //! turn of two equal line rounds between planes meets in a mitre on their bisector plane, and
 //! three equal line rounds between planes meet on a ball. A corner of both convexities
 //! (`BL11`) is two such blends, the concave rounds first ([`blend_with`]). Everything else is refused by name
 //! before the draft is written, with the row that builds it ([`InsertError::row`]): a corner
 //! routed to the vertex blend (`BL14d`), an end that runs out or a smooth end with no
-//! plane cap (`BL10`), a cliff (`BL12`), an overflow (`BL16`), a corner of another section or size (`BL17`), a NURBS
+//! plane cap (`BL10`), any other cliff (`BL12`), an overflow (`BL16`), a corner of another section or size (`BL17`), a procedural
 //! support (`BL8n`, from [`crate::faces`]).
 //!
 //! **Insertion.** Every chain's faces are read first; each built corner is then solved
@@ -35,7 +37,9 @@
 //! - a [`FaceEnd::Join`]'s rib is one edge, shared by the faces on both sides of the join (a
 //!   closed edge's face uses it twice, as its seam); a [`FaceEnd::Rounded`] rib is one edge
 //!   shared by the faces (and the ball) naming its slot; a [`FaceEnd::Cut`]'s rib is an edge
-//!   in the end face's loop, where the two trimmed edges leave a gap;
+//!   in the end face's loop, where the two trimmed edges leave a gap (at a plane cliff the
+//!   rib's ends lie on the cliff too, so the cliffs' shared apex edge re-ends, run on, at the
+//!   cuts' common end on the shared support's rail);
 //! - the face's loop is rail 0, the end rib, rail 1 back and the start rib back, turned to
 //!   run counter-clockwise in its uv; its sides are support 0's, swapped where its normal
 //!   is against support 0's at the rail;
@@ -159,7 +163,8 @@ pub enum InsertError {
         /// Why the roll is refused.
         why: RollWhy,
     },
-    /// A corner no builder here takes: a join onto a cliff (`BL12`), an end that runs out or
+    /// A corner no builder here takes: a join onto a cliff other than a plane cliff
+    /// (`BL12`), an end that runs out or
     /// a smooth end with no plane cap (`BL10`), or an end the geometry left to the corner step at a
     /// corner [`classify`] did not route to it (`BL9`).
     Corner {
@@ -592,6 +597,10 @@ fn once(
                 budget.charge(1)?;
                 extra.push(corner::ball(body, &mut all, *v, reach, res).map_err(solve)?);
             }
+            CornerRoute::Built(CornerEvent::Facet) => {
+                budget.charge(1)?;
+                extra.push(corner::facet(body, &mut all, *v, reach, res).map_err(solve)?);
+            }
             _ => {}
         }
     }
@@ -676,7 +685,9 @@ fn refuse_ends(
                         return Err(InsertError::Overflow(Box::new(o)));
                     }
                     match route(*vertex) {
-                        Some(CornerRoute::Built(CornerEvent::Turn(_) | CornerEvent::Ball)) => {}
+                        Some(CornerRoute::Built(
+                            CornerEvent::Turn(_) | CornerEvent::Ball | CornerEvent::Facet,
+                        )) => {}
                         Some(CornerRoute::Built(event @ CornerEvent::End(_))) => {
                             return Err(InsertError::ViaSetback {
                                 vertex: *vertex,
@@ -696,7 +707,12 @@ fn refuse_ends(
                     }
                 }
                 FaceEnd::Cut { vertex, .. } => {
-                    if plan.corner(*vertex).map_or(0, |c| c.others().len()) != 2 {
+                    // an end face's three edges, or a plane cliff's (row BL12) five
+                    let want = match plan.corner(*vertex).map(crate::Corner::kind) {
+                        Some(CornerKind::Join(JoinKind::Cliff)) => 3,
+                        _ => 2,
+                    };
+                    if plan.corner(*vertex).map_or(0, |c| c.others().len()) != want {
                         return Err(InsertError::Crowded { vertex: *vertex });
                     }
                 }
@@ -793,6 +809,13 @@ impl Insert<'_> {
                         }
                         FaceEnd::Cut { vertex, face, rib } => {
                             let id = self.rib(*vertex, rib.curve(), rib.over())?;
+                            if self.plan.corner(*vertex).map(crate::Corner::kind)
+                                == Some(CornerKind::Join(JoinKind::Cliff))
+                            {
+                                // a plane cliff's cut ends on the cliff too: its apex edge
+                                // re-ends at the cut's end on the running rail (row BL12)
+                                self.on_cliff(id, *face);
+                            }
                             let on_face = rib.on_face().ok_or(InsertError::Loop { face: *face })?;
                             cuts.push((*face, id, on_face.clone(), rib.over()));
                             id
@@ -892,9 +915,13 @@ impl Insert<'_> {
             }
             ids.push(chain_ids);
         }
+        let mut contact_edges = Vec::new();
         for cf in extra {
             budget.charge(1)?;
-            self.add_corner_face(cf, all, &ids)?;
+            let contacts = self.contacts(cf)?;
+            touched.extend(cf.contacts.iter().map(|c| c.face));
+            contact_edges.extend(contacts.iter().map(|c| c.0));
+            self.add_corner_face(cf, &contacts, all, &ids)?;
         }
         touched.extend(cap_faces);
         touched.sort_unstable();
@@ -908,6 +935,7 @@ impl Insert<'_> {
             .collect();
         new_edges.extend(ribs.iter().flatten().flatten());
         new_edges.extend(cap_edges);
+        new_edges.extend(contact_edges);
         for face in touched {
             self.fit_face(face, &new_edges)?;
         }
@@ -1066,17 +1094,37 @@ impl Insert<'_> {
         Ok(id)
     }
 
-    /// Adds a corner's face on its ribs, counter-clockwise in its uv, on the sides of the
-    /// blend face it takes them from where their normals agree across the rib.
+    /// A corner face's contact edges (a suitcase's top circle, row `BL13`), each put in its
+    /// support face's gap between two rails' ends, with its pcurve on the corner face.
+    fn contacts(&mut self, cf: &CornerFace) -> Result<Vec<(EdgeId, Curve2)>, InsertError> {
+        let mut out = Vec::with_capacity(cf.contacts.len());
+        for c in &cf.contacts {
+            let id = self.rib(cf.vertex, &c.curve, c.over)?;
+            self.close_gap(c.face, id, c.on_face.clone(), c.over)?;
+            out.push((id, c.on_corner.clone()));
+        }
+        Ok(out)
+    }
+
+    /// Adds a corner's face on its ribs and `contacts`, counter-clockwise in its uv, on the
+    /// sides of the blend face it takes them from where their normals agree across the rib.
     fn add_corner_face(
         &mut self,
         cf: &CornerFace,
+        contacts: &[(EdgeId, Curve2)],
         all: &[Vec<BlendFace>],
         ids: &[Vec<FaceId>],
     ) -> Result<FaceId, InsertError> {
         let v = cf.vertex;
         let bad = InsertError::Rib { vertex: v };
-        let mut pieces = Vec::with_capacity(cf.ribs.len());
+        let mut pieces = Vec::with_capacity(cf.ribs.len() + contacts.len());
+        for (id, pc) in contacts {
+            let edge = self.draft.edge(*id).ok_or_else(|| bad.clone())?;
+            let EdgeShape::Curve { interval, .. } = edge.geometry().shape else {
+                return Err(bad);
+            };
+            pieces.push((*id, edge.ends(), pc.clone(), interval));
+        }
         for (slot, pc) in &cf.ribs {
             let id = self
                 .ribs
@@ -1338,6 +1386,19 @@ impl Insert<'_> {
             faces: vec![face],
         });
         Ok(id)
+    }
+
+    /// Notes that rib `id`'s new vertices lie on cliff `face` too, so the cliff's edges at
+    /// the old vertex re-end at them ([`Insert::reend`]).
+    fn on_cliff(&mut self, id: EdgeId, face: FaceId) {
+        let Some(ends) = self.draft.edge(id).map(scx_brep::Edge::ends) else {
+            return;
+        };
+        for n in self.verts.iter_mut().filter(|n| ends.contains(&n.id)) {
+            if !n.faces.contains(&face) {
+                n.faces.push(face);
+            }
+        }
     }
 
     /// A rib edge at old vertex `at`, between two rails' ends there.

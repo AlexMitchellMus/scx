@@ -12,8 +12,8 @@
 )]
 
 use scx_blend::{
-    Bend, BlendAsk, CornerKind, EndKind, JoinKind, Overflow, Plan, PlanError, Size, TraceError,
-    plan,
+    Bend, BlendAsk, CornerKind, EndKind, JoinKind, Overflow, Plan, PlanError, Size, TraceEnd,
+    TraceError, plan,
 };
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, VertexId};
 use scx_num::budget::{Budget, Stop};
@@ -243,26 +243,27 @@ fn a_tangent_line_and_arc_are_one_chain_in_path_order_whatever_the_ask_order() {
                 CornerKind::End(EndKind::OnEndFace)
             );
         }
-        // The line's rails join at the joint and leave at the far end. The arc's wall rail
-        // starts on the smooth seam to the wall, where the trace reads a boundary rather
-        // than a join and no clean crossing exists (the faces are tangent): its run is
-        // unsettled, named, not a failure of the plan.
-        assert_eq!(plan.overflows().len(), 1, "{:?}", plan.overflows());
-        let Overflow::Unsettled {
-            chain: 0,
-            run,
-            cause,
-        } = plan.overflows()[0]
-        else {
-            panic!("{:?}", plan.overflows()[0]);
-        };
-        assert!(matches!(cause, TraceError::NoCrossing { edge, .. } if edge == arc));
+        // Each run's rails join at the joint and leave at its far end. The arc's wall rail
+        // meets the smooth seam to the wall only at the joint, where the chain runs on: the
+        // closed-form run (research 80, OF4f) reads the join there. (The marched trace read
+        // a boundary at the seam with no clean crossing, the faces being tangent, and left
+        // the run unsettled.)
+        assert!(plan.overflows().is_empty(), "{:?}", plan.overflows());
         let runs = plan.chains()[0].trace().unwrap().runs();
-        assert_eq!(runs[run].edge(), arc);
-        assert!(plan.chains()[0].leaves()[run].is_empty());
-        let other = 1 - run;
-        assert_eq!(runs[other].edge(), line);
-        assert_eq!(plan.chains()[0].leaves()[other].len(), 2);
+        let mut run_edges: Vec<_> = runs.iter().map(scx_blend::Run::edge).collect();
+        run_edges.sort();
+        assert_eq!(run_edges, want);
+        for (k, r) in runs.iter().enumerate() {
+            assert!(r.closed_form());
+            for ends in r.ends() {
+                assert!(
+                    ends.contains(&TraceEnd::Join { vertex: joint }),
+                    "{:?}",
+                    r.ends()
+                );
+            }
+            assert_eq!(plan.chains()[0].leaves()[k].len(), 2);
+        }
     }
 }
 

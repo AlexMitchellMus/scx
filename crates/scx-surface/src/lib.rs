@@ -158,7 +158,7 @@ pub use pcurve::{
 };
 pub use plane::Plane;
 pub use procedural::{
-    BlendSurface, Definition, DraftWall, Extrusion, Fold, InVolume, MAX_DRAFT_PIECES,
+    BlendSurface, Definition, DraftWall, Extrusion, Fold, Generator, InVolume, MAX_DRAFT_PIECES,
     MAX_FOLD_PIECES, Motion, NetProof, Offset, OffsetProof, PathMotion, Procedural,
     ProceduralError, RadialLaw, Revolution, Screw, Sweep,
 };
@@ -169,8 +169,8 @@ pub use surface::{NormalBend, Surface};
 pub use torus::Torus;
 pub use trough::{Half, MARGIN, Trough, TroughError, facing_trough};
 pub use volume_map::{
-    Bend, CurveImage, CurveNot, CurveParam, Fit, Image, MapError, NotExact, Polar, Twist, Uv,
-    VolumeMap,
+    Bend, CurveImage, CurveNot, CurveParam, Fit, HelixImage, Image, MapError, NotExact, Polar,
+    Twist, Uv, VolumeMap,
 };
 
 use scx_num::vector3d::Point3;

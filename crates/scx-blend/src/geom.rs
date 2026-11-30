@@ -36,6 +36,10 @@
 //!   corner's other edges share one face besides the supports): the round
 //!   cut by that face's surface is the rib, in closed form ([`scx_ssi::analytic::intersect`],
 //!   or a net's section where the face is the section's plane), a [`FaceEnd::Cut`];
+//! - the vertex is a [`JoinKind::Cliff`] join, the rail on the shared face runs on into the
+//!   next edge and the other leaves onto (or runs on to) the cliff across its pinched face
+//!   (row `BL12`): the cliff's cut of the round is the rib, a [`FaceEnd::Cut`] as above,
+//!   reaching the running rail where the cliff crosses it;
 //! - the vertex is an [`EndKind::AtSmooth`] end the corner step builds (a plane round along a
 //!   line, row `BL10`): both rails stop at the vertex's spine parameter, and the section
 //!   there, on the plane through the vertex square to the edge, is the rib, a
@@ -43,8 +47,10 @@
 //! - otherwise the end is the corner step's (row `BL9`) or the overflow's (`BL16`): the rails
 //!   end where they leave, and no rib is built, a [`FaceEnd::Corner`].
 //!
-//! A support that is not analytic is row `BL8n`'s ([`GeomError::NeedsFitter`]); an end face a
-//! closed form does not cut is the general intersector's, row `BL7n`
+//! A NURBS support takes the traced rail as its pcurve, with the trace's certified bound, as
+//! any support `pcurve_of` has no closed form for (row `BL8n`; research 80, `BL8n` as built
+//! decision 4). A procedural support is still refused ([`GeomError::NeedsFitter`]); an end
+//! face a closed form does not cut is the general intersector's, row `BL7n`
 //! ([`GeomError::RibNeedsGeneral`]).
 
 // `!(x <= bound)` is the test that refutes a NaN too.
@@ -293,8 +299,8 @@ pub enum GeomError {
         /// The chain.
         chain: usize,
     },
-    /// A support is a NURBS or procedural surface: its pcurves are the fitter's and its
-    /// face reads general, row `BL8n`.
+    /// A support is a procedural surface: its trace has no certified series yet, so its
+    /// pcurves wait for the fitter (row `BL8n`'s open item; a NURBS support is built).
     NeedsFitter {
         /// The face.
         face: FaceId,
@@ -411,7 +417,7 @@ impl fmt::Display for GeomError {
             Self::NoTrace { chain } => write!(f, "chain {chain} has no trace"),
             Self::NeedsFitter { face } => write!(
                 f,
-                "support face {face:?} is NURBS or procedural: row BL8n's pcurves by the fitter"
+                "support face {face:?} is procedural: row BL8n's pcurves by the fitter"
             ),
             Self::RibNeedsGeneral { edge, face } => write!(
                 f,
@@ -464,7 +470,7 @@ impl From<Stopped> for GeomError {
 /// # Errors
 ///
 /// [`GeomError::NoChain`] and [`GeomError::NoTrace`] for the chain;
-/// [`GeomError::NeedsFitter`] for a support that is not analytic (row `BL8n`);
+/// [`GeomError::NeedsFitter`] for a procedural support (row `BL8n`);
 /// [`GeomError::RibNeedsGeneral`] for an end face no closed form cuts (row `BL7n`);
 /// [`GeomError::Empty`], [`GeomError::Net`], [`GeomError::Surface`], [`GeomError::Orient`],
 /// [`GeomError::Station`] and [`GeomError::Pcurve`] where a piece cannot be built;
@@ -518,7 +524,7 @@ fn face(
     let e = run.edge();
     let blend = run.blend();
     for (s, face) in blend.supports().iter().zip(run.faces()) {
-        if Implicit::of(s.surface()).is_none() {
+        if Implicit::of(s.surface()).is_none() && !matches!(s.surface(), Surface::Nurbs(_)) {
             return Err(GeomError::NeedsFitter { face });
         }
     }
@@ -583,6 +589,17 @@ fn face(
         let plain = kind == Some(CornerKind::Join(JoinKind::Plain));
         if let Some(CornerKind::End(EndKind::AtSmooth { .. })) = kind {
             return EndAt::Capped(v, if end == 0 { ta.min(tb) } else { ta.max(tb) });
+        }
+        // a plane cliff (row BL12): the rail on the shared face runs on, the rail on the
+        // pinched face leaves onto its cliff (or runs on to it, a cliff square to the edge),
+        // and the cliff cuts the round
+        if kind == Some(CornerKind::Join(JoinKind::Cliff)) {
+            let runs_on = matches!(a, TraceEnd::Join { .. }) || matches!(b, TraceEnd::Join { .. });
+            let onto = [leave(0, end), leave(1, end)].map(|l| l.map(Leave::onto));
+            return match cliff_face(body, plan, v, run.faces()) {
+                Some(f) if runs_on && onto.iter().flatten().all(|&o| o == f) => EndAt::Cut(v, f),
+                _ => EndAt::Corner(v),
+            };
         }
         match (a, b) {
             (TraceEnd::Join { vertex }, TraceEnd::Join { .. }) => return EndAt::Join(vertex, ta),
@@ -1000,26 +1017,7 @@ fn analytic_rail(run: &Run, s: &Support, over: Extent1d, tol: f64) -> Option<Cur
     let at = |t: f64| s.surface().point(s.rail().point(t));
     let t0 = over.mid();
     let foot = at(t0);
-    let curve = match run.blend().spine() {
-        Curve::Line(l) => {
-            let offset = foot - l.origin() - l.direction() * t0;
-            Curve::Line(Line::new(l.origin() + offset, l.direction()).ok()?)
-        }
-        Curve::Circle(c) => {
-            let f = c.frame();
-            let (o, z) = (f.origin(), f.z().as_vec());
-            let h = (foot - o).dot(z);
-            let w = foot - o - z * h;
-            let rho = w.length();
-            let u = w.normalized()?.as_vec();
-            let v = z.cross(u);
-            let sg = c.sense().sign();
-            let x = u * fmath::cos(t0) - v * (sg * fmath::sin(t0));
-            let frame = Frame::new(o + z * h, z, x)?;
-            Curve::Circle(Circle::new(frame, Length::from_mm(rho), c.sense()).ok()?)
-        }
-        _ => return None,
-    };
+    let curve = crate::closed::rigid(run.blend().spine(), foot, t0)?;
     let reach = run.bound() + tol;
     (0..CHECKS)
         .all(|k| {
@@ -1052,6 +1050,28 @@ fn end_face(body: &Brep, plan: &Plan, v: VertexId, supports: [FaceId; 2]) -> Opt
         [f] => Some(*f),
         _ => None,
     }
+}
+
+/// The cliff at a [`JoinKind::Cliff`] vertex `v` for the round on `supports`: the face across
+/// the one edge of the corner not blended that bounds exactly one support (its pinched face).
+fn cliff_face(body: &Brep, plan: &Plan, v: VertexId, supports: [FaceId; 2]) -> Option<FaceId> {
+    let mut found = None;
+    for e in plan.corner(v)?.others() {
+        let faces: Vec<FaceId> = body.edge(*e)?.fins().map(|f| f.face).collect();
+        let [f0, f1] = faces[..] else {
+            continue;
+        };
+        let cliff = match (supports.contains(&f0), supports.contains(&f1)) {
+            (true, false) => f1,
+            (false, true) => f0,
+            _ => continue,
+        };
+        if found.is_some() {
+            return None;
+        }
+        found = Some(cliff);
+    }
+    found
 }
 
 /// The box of `points`.

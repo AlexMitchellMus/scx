@@ -1,8 +1,11 @@
 // Written for solidcorex. Apache-2.0.
-//! solidcorex layer 2: planar profiles of lines and circular arcs (research 72 §4).
+//! solidcorex layer 2: planar profiles of lines, circular arcs, ellipse arcs and cubics
+//! (research 72 §4, 78 `TA3b`).
 //!
 //! - [`Segment`]: a line or an arc between two given points, or a whole circle (a loop
-//!   on its own);
+//!   on its own); an ellipse arc or a cubic Bézier, which a region takes (closure,
+//!   contacts and winding by subdivision) and the offset, the Boolean and the join refuse
+//!   by name;
 //! - [`Region::new`]: an outer loop and holes, validated once: closed within the
 //!   resolution, no two segments crossing or touching away from a shared joint, holes
 //!   inside the outer loop and apart; the outer loop is made counter-clockwise and the
@@ -20,7 +23,11 @@
 //!   [`conic_ellipse`], which recognise a circle or ellipse in them (research 79 DX8);
 //! - [`join`] and [`simplify`]: loose pieces chained where their ends lie within the
 //!   resolution, each join reported with its gap, and runs of lines thinned within a stated
-//!   distance (research 79 DX9).
+//!   distance (research 79 DX9);
+//! - [`find_profiles`]: the closed regions a drawing's lines and arcs bound, built on the
+//!   Boolean's arrangement and [`join`] (research 79 `SK3d`);
+//! - [`walls_apart`] and [`smooth_joint`]: the certificate a taper of general segments
+//!   needs that no two moved segments meet (research 78 `TA3b`).
 //!
 //! Every decision is exact or certified: lines by the exact orientation sign, arcs by
 //! intervals rounded outward over the band of radii an arc's two ends allow. There is no
@@ -35,10 +42,12 @@ mod cross;
 mod ellipse_arc;
 pub mod error;
 mod fit;
+mod general;
 mod join;
 mod offset;
 mod polyline;
 mod profile;
+mod profiles;
 mod recognition;
 mod region;
 mod segment;
@@ -60,6 +69,7 @@ pub use cross::{CrossError, Crossings, Curve2, Meet, Overlap, Pending, Which, cr
 pub use ellipse_arc::{EllipseArc2, EllipseArcError};
 pub use error::{Degenerate, LoopId, PlanarError, SegmentRef};
 pub use fit::{FitError, FitOptions, Fitted, FittedPath, fit_path, fit_piece};
+pub use general::{Clearance, smooth_joint, walls_apart};
 pub use join::{
     Chain, EndRef, Join, JoinError, Joined, Member, PieceEnd, Simplified, join, simplify,
 };
@@ -72,6 +82,7 @@ pub use polyline::{
     polyline_closest, polyline_crossings, tangent_circles, tangent_segment_circle,
 };
 pub use profile::{Bezier, Loop2, MAX_BEZIER_CTRL, MAX_BEZIER_DEGREE, ProfileError, Seg2};
+pub use profiles::{Profile, Profiles, ProfilesError, find_profiles};
 pub use recognition::{
     DirectedEllipseArc, LoopCircle, LoopEllipse, conic_ellipse, loop_circle, loop_ellipse,
 };

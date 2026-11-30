@@ -61,6 +61,8 @@ pub enum RegionBooleanError {
     Stopped,
     /// The kept pieces do not close into loops: a defect of the arrangement.
     Defect,
+    /// An operand has an ellipse arc or a cubic, which the arrangement does not take.
+    GeneralCurve,
 }
 
 impl core::fmt::Display for RegionBooleanError {
@@ -70,6 +72,7 @@ impl core::fmt::Display for RegionBooleanError {
             Self::Exhausted(e) => write!(f, "{e}"),
             Self::Stopped => f.write_str("stopped"),
             Self::Defect => f.write_str("the kept pieces do not close into loops"),
+            Self::GeneralCurve => f.write_str("an operand has an ellipse arc or a cubic"),
         }
     }
 }
@@ -100,6 +103,7 @@ pub struct RegionPiece {
 /// - [`RegionBooleanError::Exhausted`] and [`RegionBooleanError::Stopped`] from the
 ///   budget and the stop.
 /// - [`RegionBooleanError::Defect`] where the kept pieces do not close.
+/// - [`RegionBooleanError::GeneralCurve`] where an operand has an ellipse arc or a cubic.
 pub fn boolean(
     a: &[&Region],
     b: &[&Region],
@@ -108,6 +112,14 @@ pub fn boolean(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<RegionPiece>, RegionBooleanError> {
+    let general = a.iter().chain(b).any(|r| {
+        core::iter::once(r.outer())
+            .chain(r.holes())
+            .any(|l| l.segments().iter().any(Segment::is_general))
+    });
+    if general {
+        return Err(RegionBooleanError::GeneralCurve);
+    }
     let sides = Pair {
         a: a.to_vec(),
         b: b.to_vec(),
@@ -117,17 +129,20 @@ pub fn boolean(
     let arrangement = arrange(&atoms, &cuts, &sides, res)?;
     let kept = select(&arrangement, op);
     let loops = trace(&kept)?;
-    Ok(regions(&loops, &kept, res)?
-        .into_iter()
-        .map(|b| RegionPiece {
-            region: b.region,
-            left: [b.faces.a, b.faces.b],
-        })
-        .collect())
+    Ok(
+        regions(&loops, &single_exits(&kept), Unplaced::Refuse, res)?
+            .into_iter()
+            .map(|b| RegionPiece {
+                region: b.region,
+                left: [b.faces.a, b.faces.b],
+            })
+            .collect(),
+    )
 }
 
 impl Atom {
-    /// `seg` as atoms of operand `which`, tagged with `index`.
+    /// `seg` as atoms of operand `which`, tagged with `index`; none for an ellipse arc or a
+    /// cubic, which [`boolean`] refuses.
     #[must_use]
     pub fn split(seg: Segment, which: Which, index: usize) -> Vec<Self> {
         let mut out = Vec::new();
@@ -191,9 +206,9 @@ impl Atom {
 
 /// A value for each operand.
 #[derive(Debug, Clone, Default)]
-struct Pair<T> {
-    a: T,
-    b: T,
+pub(crate) struct Pair<T> {
+    pub(crate) a: T,
+    pub(crate) b: T,
 }
 
 impl<T> Pair<T> {
@@ -213,7 +228,7 @@ impl<T> Pair<T> {
 }
 
 /// Adds the faces of `from` not yet in `into`.
-fn merge_faces(into: &mut Pair<Vec<usize>>, from: &Pair<Vec<usize>>) {
+pub(crate) fn merge_faces(into: &mut Pair<Vec<usize>>, from: &Pair<Vec<usize>>) {
     for side in BOTH {
         for &f in from.get(side) {
             let list = into.get_mut(side);
@@ -225,7 +240,7 @@ fn merge_faces(into: &mut Pair<Vec<usize>>, from: &Pair<Vec<usize>>) {
 }
 
 #[derive(Debug, Clone, Copy)]
-enum Geo {
+pub(crate) enum Geo {
     Line,
     Arc { c: Point2, r: f64, ccw: bool },
 }
@@ -289,7 +304,7 @@ pub struct Atom {
     bbox: Bbox,
 }
 
-fn dist(p: Point2, q: Point2) -> f64 {
+pub(crate) fn dist(p: Point2, q: Point2) -> f64 {
     let (dx, dy) = (p.x - q.x, p.y - q.y);
     (dx * dx + dy * dy).sqrt()
 }
@@ -308,7 +323,7 @@ fn on(c: Point2, r: f64, ang: f64) -> Point2 {
     Point2::new(c.x + r * fmath::cos(ang), c.y + r * fmath::sin(ang))
 }
 
-fn atoms(sides: &Pair<Vec<&Region>>) -> Vec<Atom> {
+pub(crate) fn atoms(sides: &Pair<Vec<&Region>>) -> Vec<Atom> {
     let mut out = Vec::new();
     for side in BOTH {
         for (face, p) in sides.get(side).iter().enumerate() {
@@ -407,6 +422,8 @@ fn split(seg: Segment, side: Which, face: usize, out: &mut Vec<Atom>) {
                 out.push(piece(geo, *from, *to, FRAC_PI_2));
             }
         }
+        // No atoms: [`boolean`] refuses an operand with one (`GeneralCurve`).
+        Segment::Ellipse { .. } | Segment::Cubic { .. } => {}
     }
 }
 
@@ -414,7 +431,7 @@ fn split(seg: Segment, side: Which, face: usize, out: &mut Vec<Atom>) {
 // Cuts.
 
 /// Where each atom is cut, by atom: the points, from meets and shared stretches.
-struct Cuts {
+pub(crate) struct Cuts {
     at: BTreeMap<usize, Vec<Point2>>,
 }
 
@@ -548,7 +565,7 @@ fn line_circle(l: &Atom, c: Point2, r: f64) -> Vec<Point2> {
     ]
 }
 
-fn cut(
+pub(crate) fn cut(
     atoms: &[Atom],
     res: Resolution,
     budget: &mut Budget,
@@ -593,9 +610,9 @@ fn cut(
 
 /// A vertex of the arrangement: its number and where it is.
 #[derive(Debug, Clone, Copy)]
-struct Vtx {
-    id: usize,
-    at: Point2,
+pub(crate) struct Vtx {
+    pub(crate) id: usize,
+    pub(crate) at: Point2,
 }
 
 /// The vertices so far: a point within `tol` of one is that vertex (the earliest), else a
@@ -626,16 +643,16 @@ impl Vertices {
 
 /// A piece of an atom between two vertices.
 #[derive(Debug, Clone, Copy)]
-struct Sub {
-    geo: Geo,
-    side: Which,
-    face: usize,
-    from: Vtx,
-    to: Vtx,
+pub(crate) struct Sub {
+    pub(crate) geo: Geo,
+    pub(crate) side: Which,
+    pub(crate) face: usize,
+    pub(crate) from: Vtx,
+    pub(crate) to: Vtx,
 }
 
 impl Sub {
-    fn mid(&self) -> Point2 {
+    pub(crate) fn mid(&self) -> Point2 {
         mid(self.geo, self.from.at, self.to.at)
     }
 }
@@ -679,13 +696,9 @@ fn mid(geo: Geo, p: Point2, q: Point2) -> Point2 {
     }
 }
 
-fn arrange(
-    atoms: &[Atom],
-    cuts: &Cuts,
-    sides: &Pair<Vec<&Region>>,
-    res: Resolution,
-) -> Result<Arrangement, RegionBooleanError> {
-    let zone = res.zone().mm();
+/// The pieces of the atoms between cuts, grouped where several lie on one curve between the
+/// same two vertices: each group is the pieces that coincide.
+pub(crate) fn pieces(atoms: &[Atom], cuts: &Cuts, zone: f64) -> Vec<Vec<Sub>> {
     let mut verts = Vertices {
         reps: Vec::new(),
         tol: zone,
@@ -694,16 +707,6 @@ fn arrange(
         .iter()
         .map(|a| (verts.of(a.a), verts.of(a.b)))
         .collect();
-    // Each region's box, from its atoms': a point outside it is outside the region.
-    let mut boxes: Pair<Vec<Option<Bbox>>> = Pair {
-        a: vec![None; sides.a.len()],
-        b: vec![None; sides.b.len()],
-    };
-    for a in atoms {
-        if let Some(slot) = boxes.get_mut(a.side).get_mut(a.face) {
-            *slot = Some(slot.map_or(a.bbox, |b| b.join(&a.bbox)));
-        }
-    }
     let mut subs: Vec<Sub> = Vec::new();
     for (k, (a, &(start, end))) in atoms.iter().zip(&ends).enumerate() {
         let cuts_k = cuts.at.get(&k).map_or(&[][..], Vec::as_slice);
@@ -748,8 +751,29 @@ fn arrange(
             None => list.push(vec![sub]),
         }
     }
+    by_ends.into_values().flatten().collect()
+}
+
+fn arrange(
+    atoms: &[Atom],
+    cuts: &Cuts,
+    sides: &Pair<Vec<&Region>>,
+    res: Resolution,
+) -> Result<Arrangement, RegionBooleanError> {
+    let zone = res.zone().mm();
+    // Each region's box, from its atoms': a point outside it is outside the region.
+    let mut boxes: Pair<Vec<Option<Bbox>>> = Pair {
+        a: vec![None; sides.a.len()],
+        b: vec![None; sides.b.len()],
+    };
+    for a in atoms {
+        if let Some(slot) = boxes.get_mut(a.side).get_mut(a.face) {
+            *slot = Some(slot.map_or(a.bbox, |b| b.join(&a.bbox)));
+        }
+    }
+    let groups_of = pieces(atoms, cuts, zone);
     let mut groups = Vec::new();
-    for members in by_ends.into_values().flatten() {
+    for members in groups_of {
         let Some(rep) = members.first().copied() else {
             continue;
         };
@@ -809,12 +833,13 @@ fn arrange(
 // Selection and tracing.
 
 /// A kept piece: from `from` to `to` with the result on its left.
-struct Kept {
-    from: Vtx,
-    to: Vtx,
-    geo: Geo,
+#[derive(Clone)]
+pub(crate) struct Kept {
+    pub(crate) from: Vtx,
+    pub(crate) to: Vtx,
+    pub(crate) geo: Geo,
     /// The faces of each operand on its left.
-    faces: Pair<Vec<usize>>,
+    pub(crate) faces: Pair<Vec<usize>>,
 }
 
 fn keeps(op: RegionOp, a: bool, b: bool) -> bool {
@@ -871,7 +896,7 @@ fn heading(k: &Kept, at_end: bool) -> (f64, f64) {
 }
 
 /// The traced loops: each a list of kept pieces, in order.
-fn trace(kept: &[Kept]) -> Result<Vec<Vec<&Kept>>, RegionBooleanError> {
+pub(crate) fn trace(kept: &[Kept]) -> Result<Vec<Vec<&Kept>>, RegionBooleanError> {
     let defect = || RegionBooleanError::Defect;
     let mut out_of: BTreeMap<usize, Vec<(usize, &Kept)>> = BTreeMap::new();
     for (i, k) in kept.iter().enumerate() {
@@ -927,9 +952,12 @@ fn trace(kept: &[Kept]) -> Result<Vec<Vec<&Kept>>, RegionBooleanError> {
 // Regions.
 
 /// A result region with the faces of each operand on its boundary's left.
-struct Built {
-    region: Region,
-    faces: Pair<Vec<usize>>,
+pub(crate) struct Built {
+    pub(crate) region: Region,
+    pub(crate) faces: Pair<Vec<usize>>,
+    /// The faces on the left of the outer loop, and of each hole (in the region's order).
+    pub(crate) outer_faces: Pair<Vec<usize>>,
+    pub(crate) hole_faces: Vec<Pair<Vec<usize>>>,
 }
 
 fn same_curve(a: Geo, b: Geo, pa: (Point2, Point2), pb: (Point2, Point2), zone: f64) -> bool {
@@ -958,7 +986,7 @@ fn same_curve(a: Geo, b: Geo, pa: (Point2, Point2), pb: (Point2, Point2), zone: 
     }
 }
 
-fn segment_of(geo: Geo, p: Point2, q: Point2) -> Segment {
+pub(crate) fn segment_of(geo: Geo, p: Point2, q: Point2) -> Segment {
     match geo {
         Geo::Line => Segment::line(p, q),
         Geo::Arc { c, ccw, .. } => {
@@ -991,6 +1019,9 @@ fn loop_area(segs: &[Segment]) -> f64 {
             Segment::Circle { radius, sense, .. } => {
                 a += sense.sign() * PI * radius * radius;
             }
+            Segment::Ellipse { .. } | Segment::Cubic { .. } => {
+                a += crate::general::area_term(s, Point2::new(0.0, 0.0)).0;
+            }
         }
     }
     a
@@ -1017,19 +1048,20 @@ fn probe(s: &Segment) -> Point2 {
             on(centre, r, a0 + sense.sign() * 0.5 * phi)
         }
         Segment::Circle { centre, radius, .. } => Point2::new(centre.x + radius, centre.y),
+        Segment::Ellipse { .. } | Segment::Cubic { .. } => crate::general::Param::of(s).at(0.5),
     }
 }
 
 /// A traced loop as segments, with the faces on its left.
-struct Ring {
-    segs: Vec<Segment>,
-    faces: Pair<Vec<usize>>,
-    area: f64,
+pub(crate) struct Ring {
+    pub(crate) segs: Vec<Segment>,
+    pub(crate) faces: Pair<Vec<usize>>,
+    pub(crate) area: f64,
 }
 
-fn ring(
+pub(crate) fn ring(
     lp: &[&Kept],
-    degree: &BTreeMap<usize, usize>,
+    through: &BTreeSet<usize>,
     zone: f64,
 ) -> Result<Ring, RegionBooleanError> {
     let defect = || RegionBooleanError::Defect;
@@ -1039,7 +1071,7 @@ fn ring(
         .iter()
         .zip(lp.iter().cycle().skip(n.saturating_sub(1)))
         .map(|(cur, prev)| {
-            degree.get(&cur.from.id) == Some(&1)
+            through.contains(&cur.from.id)
                 && same_curve(
                     prev.geo,
                     cur.geo,
@@ -1088,20 +1120,40 @@ struct Placed<'a> {
     holes: Vec<&'a Ring>,
 }
 
-fn regions(
-    loops: &[Vec<&Kept>],
-    kept: &[Kept],
-    res: Resolution,
-) -> Result<Vec<Built>, RegionBooleanError> {
-    let undecided = || RegionBooleanError::Undecided;
-    let zone = res.zone().mm();
+/// What becomes of a clockwise loop that lies in no counter-clockwise one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unplaced {
+    /// The loops do not make regions: undecided.
+    Refuse,
+    /// It bounds the outside of the drawing, and is left out.
+    Drop,
+}
+
+/// The vertices where exactly one kept piece leaves: where two pieces of one curve are one
+/// segment.
+pub(crate) fn single_exits(kept: &[Kept]) -> BTreeSet<usize> {
     let mut degree: BTreeMap<usize, usize> = BTreeMap::new();
     for k in kept {
         *degree.entry(k.from.id).or_default() += 1;
     }
+    degree
+        .into_iter()
+        .filter(|&(_, d)| d == 1)
+        .map(|(v, _)| v)
+        .collect()
+}
+
+pub(crate) fn regions(
+    loops: &[Vec<&Kept>],
+    through: &BTreeSet<usize>,
+    unplaced: Unplaced,
+    res: Resolution,
+) -> Result<Vec<Built>, RegionBooleanError> {
+    let undecided = || RegionBooleanError::Undecided;
+    let zone = res.zone().mm();
     let rings = loops
         .iter()
-        .map(|lp| ring(lp, &degree, zone))
+        .map(|lp| ring(lp, through, zone))
         .collect::<Result<Vec<_>, _>>()?;
     let (outers, holes): (Vec<&Ring>, Vec<&Ring>) = rings.iter().partition(|r| r.area > 0.0);
     // Each outer loop alone, to place the holes in.
@@ -1127,8 +1179,11 @@ fn regions(
                 best = Some((i, pl.ring.area));
             }
         }
-        let (i, _) = best.ok_or_else(undecided)?;
-        placed.get_mut(i).ok_or_else(undecided)?.holes.push(h);
+        match (best, unplaced) {
+            (Some((i, _)), _) => placed.get_mut(i).ok_or_else(undecided)?.holes.push(h),
+            (None, Unplaced::Drop) => {}
+            (None, Unplaced::Refuse) => return Err(undecided()),
+        }
     }
     let mut out = Vec::new();
     for pl in placed {
@@ -1136,13 +1191,19 @@ fn regions(
         for h in &pl.holes {
             merge_faces(&mut faces, &h.faces);
         }
+        let hole_faces = pl.holes.iter().map(|h| h.faces.clone()).collect();
         let region = Region::new(
             pl.ring.segs.clone(),
             pl.holes.iter().map(|h| h.segs.clone()).collect(),
             res,
         )
         .map_err(|_| undecided())?;
-        out.push(Built { region, faces });
+        out.push(Built {
+            region,
+            faces,
+            outer_faces: pl.ring.faces.clone(),
+            hole_faces,
+        });
     }
     Ok(out)
 }

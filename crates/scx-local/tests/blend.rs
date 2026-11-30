@@ -114,7 +114,8 @@ fn a_cube_edge_round_is_one_open_chain_and_removing_it_restores_the_cube() {
     assert_eq!(chain.faces(), &[round]);
     assert_eq!(chain.kinds(), &[RoundKind::Cylinder]);
     assert!(!chain.closed());
-    assert_eq!(chain.how(), Identified::ByPredicate);
+    // Two planes: BL4's line class certifies the round (research 80 BL19).
+    assert_eq!(chain.how(), Identified::Certified);
     let cube = removed(&m.body, &[chain], 1000.0);
     assert_eq!(counts(&cube), [6, 12, 8]);
 }
@@ -258,4 +259,147 @@ fn a_boss_base_torus_is_a_closed_ring_and_removing_it_restores_the_sharp_boss() 
     // Removed: the boss stands sharp on the disc.
     let back = removed(&m.body, &[chain], 200.0 * PI + 36.0 * PI);
     assert_eq!(back.faces().len(), 5);
+}
+
+/// The round of radius `r` at the corner `b` of the path `a -> b -> c` (a line each way):
+/// its tangent points, centre and the arc's sense. The tangent points are `r / tan(t / 2)`
+/// from `b`, `t` the angle between the lines at `b`; the centre `r / sin(t / 2)` along the
+/// bisector.
+fn corner(a: Point2, b: Point2, c: Point2, r: f64) -> [Segment; 1] {
+    let u1 = (a - b) * (1.0 / (a - b).length());
+    let u2 = (c - b) * (1.0 / (c - b).length());
+    // Half-angle forms of cos t = u1.u2 and sin t = |u1 x u2|, without libm.
+    let (cos, sin) = (u1.dot(u2), (u1.x * u2.y - u1.y * u2.x).abs());
+    let tan_half = sin / (1.0 + cos);
+    let sin_half = ((1.0 - cos) / 2.0).sqrt();
+    let (t1, t2) = (b + u1 * (r / tan_half), b + u2 * (r / tan_half));
+    let bis = u1 + u2;
+    let centre = b + bis * (r / sin_half / bis.length());
+    let (d1, d2) = (t1 - centre, t2 - centre);
+    let sense = if d1.x * d2.y - d1.y * d2.x > 0.0 {
+        Sense::Forward
+    } else {
+        Sense::Reversed
+    };
+    [Segment::arc(centre, t1, t2, sense)]
+}
+
+/// Revolves the closed profile `segs` (in `(rho, z)`) about the world's z; the face of
+/// segment `ring` is the round. Identifies it as one closed ring of one certified torus and
+/// removes it back to `sharp` (the closed-form volume without the round).
+fn ring_case(segs: Vec<Segment>, ring: usize, sharp: f64) {
+    let region = Region::new(segs, vec![], doc().resolution()).unwrap();
+    let m = scx_make::revolve(&region, &upright(), Turn::Full, &doc()).unwrap();
+    let torus = wall(&m.faces.walls[0][ring]);
+    let chain = found(&m.body, torus);
+    assert_eq!(chain.faces(), &[torus]);
+    assert_eq!(chain.kinds(), &[RoundKind::Torus]);
+    assert!(chain.closed());
+    assert_eq!(chain.how(), Identified::Certified);
+    let def = chain.definitions()[0].as_ref().unwrap();
+    let exact = def.exact().unwrap().surface();
+    let face = m.body.face(torus).unwrap().surface().clone();
+    let (scx_surface::Surface::Torus(x), scx_surface::Surface::Torus(y)) = (&exact, &face) else {
+        panic!("{exact:?}");
+    };
+    close(x.minor().mm(), y.minor().mm());
+    close(x.major().mm(), y.major().mm());
+    let back = removed(&m.body, &[chain], sharp);
+    assert_eq!(back.faces().len(), m.body.faces().len() - 1);
+}
+
+#[test]
+fn a_ring_between_a_post_and_a_frustum_is_removed_back_to_the_sharp_join() {
+    // A post of radius 5 to height 6, a frustum 5 -> 2 over 4; sharp, 25*6 pi + 4/3 (25 +
+    // 10 + 4) pi = 202 pi.
+    for r in [0.5, 1.0] {
+        let (a, b, c) = (p(5.0, 0.0), p(5.0, 6.0), p(2.0, 10.0));
+        let [arc] = corner(a, b, c, r);
+        let (t1, t2) = (arc.start(), arc.end());
+        let segs = vec![
+            Segment::line(p(0.0, 0.0), a),
+            Segment::line(a, t1),
+            arc,
+            Segment::line(t2, c),
+            Segment::line(c, p(0.0, 10.0)),
+            Segment::line(p(0.0, 10.0), p(0.0, 0.0)),
+        ];
+        ring_case(segs, 2, 202.0 * PI);
+    }
+}
+
+#[test]
+fn a_ring_between_two_frustums_is_removed_back_to_the_sharp_join() {
+    // Frustums 3 -> 5 and 5 -> 2, each 4 high: 4/3 (9 + 15 + 25) pi + 4/3 (25 + 10 + 4) pi
+    // = 352 pi / 3.
+    let (a, b, c) = (p(3.0, 0.0), p(5.0, 4.0), p(2.0, 8.0));
+    let [arc] = corner(a, b, c, 1.0);
+    let (t1, t2) = (arc.start(), arc.end());
+    let segs = vec![
+        Segment::line(p(0.0, 0.0), a),
+        Segment::line(a, t1),
+        arc,
+        Segment::line(t2, c),
+        Segment::line(c, p(0.0, 8.0)),
+        Segment::line(p(0.0, 8.0), p(0.0, 0.0)),
+    ];
+    ring_case(segs, 2, 352.0 * PI / 3.0);
+}
+
+#[test]
+fn a_ring_between_a_post_and_its_spherical_cap_is_removed_back_to_the_sharp_join() {
+    // A post of radius 4 to height 6 capped by the sphere of radius 5 about (0, 3), which
+    // meets it at height 6 and tops out at 8: 16*6 pi + pi 2^2 (15 - 2) / 3 = 340 pi / 3.
+    // The round of radius r: its centre r inside the post and 5 - r from the sphere's,
+    // at height 3 + sqrt(9 - 2r).
+    let r = 1.0_f64;
+    let o = p(0.0, 3.0);
+    let centre = p(4.0 - r, 3.0 + (9.0 - 2.0 * r).sqrt());
+    let on_post = p(4.0, centre.y);
+    let d = centre - o;
+    let on_cap = o + d * (5.0 / d.length());
+    let segs = vec![
+        Segment::line(p(0.0, 0.0), p(4.0, 0.0)),
+        Segment::line(p(4.0, 0.0), on_post),
+        Segment::arc(centre, on_post, on_cap, Sense::Forward),
+        Segment::arc(o, on_cap, p(0.0, 8.0), Sense::Forward),
+        Segment::line(p(0.0, 8.0), p(0.0, 0.0)),
+    ];
+    ring_case(segs, 2, 340.0 * PI / 3.0);
+}
+
+#[test]
+fn a_concave_ring_between_a_plate_and_a_ball_is_removed_back_to_the_sharp_join() {
+    // A plate of radius 8 from -2 to 0 and the ball of radius 3 about (0, 1), meeting it at
+    // radius sqrt 8: 64*2 pi + pi 4^2 (9 - 4) / 3 = 464 pi / 3. The round of radius 1: its
+    // centre 1 above the plate and 4 from the ball's, at (4, 1).
+    let o = p(0.0, 1.0);
+    let centre = p(4.0, 1.0);
+    let on_cap = o + (centre - o) * (3.0 / 4.0);
+    let segs = vec![
+        Segment::line(p(0.0, -2.0), p(8.0, -2.0)),
+        Segment::line(p(8.0, -2.0), p(8.0, 0.0)),
+        Segment::line(p(8.0, 0.0), p(4.0, 0.0)),
+        Segment::arc(centre, p(4.0, 0.0), on_cap, Sense::Reversed),
+        Segment::arc(o, on_cap, p(0.0, 4.0), Sense::Forward),
+        Segment::line(p(0.0, 4.0), p(0.0, -2.0)),
+    ];
+    ring_case(segs, 3, 464.0 * PI / 3.0);
+}
+
+#[test]
+fn a_nurbs_face_that_samples_agree_with_a_round_is_not_identified() {
+    // The cube's round, its surface as the exact rational NURBS: a round is read from the
+    // definition or the analytic kind, never by sampling.
+    let m = rounded_cube(2.0);
+    let round = m.faces.walls[0][2];
+    let scx_surface::Surface::Cylinder(c) = m.body.face(round).unwrap().surface() else {
+        panic!()
+    };
+    let over =
+        scx_num::extent2d::Extent2d::from_bounds(0.0, 0.0, core::f64::consts::FRAC_PI_2, 10.0)
+            .unwrap();
+    let net = scx_surface::Surface::Nurbs(std::sync::Arc::new(c.to_nurbs(&over).unwrap()));
+    let sheet = scx_make::face(&net, &scx_make::Bound::Box(over), &doc()).unwrap();
+    assert_eq!(why(&sheet.body, sheet.faces), NotAFillet::Kind);
 }

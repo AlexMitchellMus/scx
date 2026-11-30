@@ -50,6 +50,16 @@ pub(crate) enum NotMade {
     Bad(GeomCause),
 }
 
+impl NotMade {
+    /// The build error naming `entity`, the curve or surface not made.
+    pub(crate) fn at(self, entity: u64) -> crate::BuildError {
+        match self {
+            Self::Waits(waits) => crate::BuildError::Pending { entity, waits },
+            Self::Bad(cause) => crate::BuildError::Geometry { entity, cause },
+        }
+    }
+}
+
 fn vec(v: [f64; 3]) -> Vec3 {
     Vec3::new(v[0], v[1], v[2])
 }
@@ -229,9 +239,12 @@ fn nurbs(b: &geom::BSplineSurface) -> Result<NurbsSurface<3>, NotMade> {
 
 /// What recognition needs: the accuracy a surface may be stated within (the body's allowance),
 /// a budget for the certificate, and the stop.
-pub(crate) struct Recognize<'a> {
+pub struct Recognize<'a> {
+    /// The accuracy a surface may be stated within as another kind.
     pub accuracy: Accuracy,
+    /// The budget the recognition's certificate is charged to.
     pub budget: &'a mut Budget,
+    /// The stop.
     pub stop: &'a Stop,
 }
 

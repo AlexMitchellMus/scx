@@ -22,6 +22,8 @@ pub trait Tag: Copy + Sized {
 }
 
 /// Defines an enum with its [`Tag`]: each variant's byte and word, both maps exhaustive.
+/// Other crates' records (the history record of `scx-fates`) define their enums with it too.
+#[macro_export]
 macro_rules! tags {
     (
         $(#[$meta:meta])*
@@ -66,7 +68,6 @@ macro_rules! tags {
         }
     };
 }
-pub(crate) use tags;
 
 /// `false` is byte 0, word `false`; `true` is byte 1, word `true`. Any other byte is
 /// [`BadTag`](crate::ReadCause::BadTag): a flag is never "nonzero" (63 §7.1, `manifold: i32`).

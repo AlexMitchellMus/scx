@@ -10,8 +10,13 @@
 //!   solid at that face, a negative one cuts into it. A sheet's face has no outward side
 //!   ([`MoveRefusal::NoMaterialSide`]). An offset that collapses its surface (a radius to
 //!   zero) is [`MoveRefusal::OffsetCollapses`], carrying the distance at which it collapses.
-//!   A NURBS or procedural face's offset is a fitted definition and waits on PK2 (`LO4n`):
-//!   [`MoveUnsupported::NurbsOffset`].
+//!   A NURBS face's offset is PK2's certified `Definition::Offset` (`LO4n`), made over the
+//!   face's uv box grown by a quarter each side; the net of its fit,
+//!   proved within the document's approximation tolerance of the exact offset, is the face's
+//!   new surface (the sections are traced against it, as for any NURBS face). An offset past a
+//!   radius of curvature is [`MoveRefusal::OffsetFolds`]; a fit or fold check that did not
+//!   finish is [`MoveUnsupported::OffsetFit`] or [`MoveUnsupported::OffsetUnproven`]. A
+//!   procedural face's offset stays [`MoveUnsupported::NurbsOffset`].
 //!
 //! **No reblend (ruling F).** A face a move would tear from a face it is tangent to is a
 //! blend's: its fillet would have to be rebuilt. Each edge with exactly one face moved, a
@@ -96,6 +101,14 @@ pub enum MoveRefusal {
         /// outward distance is this times the face's side.
         at: f64,
     },
+    /// The offset of a NURBS face folds over the face: the distance is past a radius of
+    /// curvature, so the offset is not a surface (`LO4n`).
+    OffsetFolds {
+        /// The face.
+        face: FaceId,
+        /// The least radius of curvature found on the offset's side.
+        radius: f64,
+    },
     /// The offset's size or origin is past what a number holds.
     OffsetOverflow {
         /// The face.
@@ -113,8 +126,20 @@ pub enum MoveRefusal {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum MoveUnsupported {
-    /// A NURBS or procedural face's offset (`LO4n`, waiting on `PK2`).
+    /// A procedural face's offset, or a NURBS face with no bounded box to offset over.
     NurbsOffset {
+        /// The face.
+        face: FaceId,
+    },
+    /// A NURBS face's offset could not be fitted: the base has no normal at a corner of the
+    /// box, the fit or the fold check met its limits, or the budget ran out (`LO4n`).
+    OffsetFit {
+        /// The face.
+        face: FaceId,
+    },
+    /// A NURBS face's offset was made but not proved within the document's tolerance: its fit
+    /// ended past the aim or its fold check left a piece undecided (`LO4n`).
+    OffsetUnproven {
         /// The face.
         face: FaceId,
     },
@@ -185,10 +210,17 @@ pub fn move_faces(
         let surface = match (&map, by) {
             (Some(a), _) => face.surface().transformed(a)?.0,
             (None, Motion::Offset(d)) => {
-                if !is_analytic(face.surface()) {
+                if matches!(face.surface(), Surface::Procedural(_)) {
                     return Err(MoveUnsupported::NurbsOffset { face: f }.into());
                 }
                 let out = out_side(body, f)?.ok_or(MoveRefusal::NoMaterialSide { face: f })?;
+                if !is_analytic(face.surface()) {
+                    let aim = cx.doc.resolution().approx().mm();
+                    let by = Length::from_mm(out * d.mm());
+                    let s = nurbs_offset(face.surface(), f, by, aim, &mut budget, cx.stop)?;
+                    with.push((f, s));
+                    continue;
+                }
                 let over = unit_box().ok_or_else(|| LocalError::from(LocalDefect::NoBox))?;
                 face.surface()
                     .offset(
@@ -223,6 +255,65 @@ pub fn move_faces(
         done.changes,
         Report::empty(done.report.work),
     ))
+}
+
+/// The share of a NURBS face's uv width its offset is made past each side of the face: the
+/// reach of the neighbours' sections past the face's edges.
+const MARGIN: f64 = 0.25;
+
+/// A NURBS face's offset by `d` along its surface's own normal (`LO4n`): PK2's
+/// `Definition::Offset` over the surface's uv box grown by [`MARGIN`] each side, and the net of that definition as the
+/// face's surface once proved within `aim` of the definition.
+fn nurbs_offset(
+    s: &Surface,
+    face: FaceId,
+    d: Length,
+    aim: f64,
+    budget: &mut scx_num::budget::Budget,
+    stop: &scx_num::budget::Stop,
+) -> Result<Surface, LocalError> {
+    use scx_num::domain::ParamDomain;
+    use scx_surface::{Definition, OffsetProof, extend};
+    let dom = s.domain();
+    let (ParamDomain::Bounded(u), ParamDomain::Bounded(v)) = (dom.u, dom.v) else {
+        return Err(MoveUnsupported::NurbsOffset { face }.into());
+    };
+    // The surface continued by a margin first (LO1, where it continues), and the offset made over
+    // that box: the traced sections of the new surface and its neighbours then lie inside one
+    // smooth piece, not along the knot lines a later continuation would put on the old edges.
+    let (w, h) = (MARGIN * u.length(), MARGIN * v.length());
+    let to = Extent2d::from_bounds(u.min() - w, v.min() - h, u.max() + w, v.max() + h);
+    let (base, over) = match to.and_then(|to| extend(s, to).ok().map(|x| (x.surface, to))) {
+        Some(x) => x,
+        None => (s.clone(), Extent2d::from_intervals(u, v)),
+    };
+    let (made, _) = base
+        .offset(d, over, aim, budget, stop)
+        .map_err(|e| nurbs_offset_cause(e, face))?;
+    let Surface::Procedural(p) = &made else {
+        return Ok(made);
+    };
+    let Definition::Offset(o) = p.definition() else {
+        return Err(MoveUnsupported::OffsetFit { face }.into());
+    };
+    match o.proof() {
+        OffsetProof::Certified if o.bound() <= aim => {}
+        _ => return Err(MoveUnsupported::OffsetUnproven { face }.into()),
+    }
+    Ok(Surface::Nurbs(std::sync::Arc::new(o.net().clone())))
+}
+
+fn nurbs_offset_cause(e: OffsetError, face: FaceId) -> LocalError {
+    use scx_num::error::ErrorKind;
+    match e {
+        OffsetError::NotFinite { .. } => MoveRefusal::NotFinite.into(),
+        OffsetError::Overflow => MoveRefusal::OffsetOverflow { face }.into(),
+        OffsetError::Definition(scx_surface::ProceduralError::SelfIntersecting {
+            radius, ..
+        }) => MoveRefusal::OffsetFolds { face, radius }.into(),
+        OffsetError::Definition(c) if c.kind() == ErrorKind::Cancelled => LocalError::Stopped,
+        _ => MoveUnsupported::OffsetFit { face }.into(),
+    }
 }
 
 /// A box of uv the analytic offsets do not read.
