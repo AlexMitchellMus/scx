@@ -99,6 +99,10 @@ pub enum BuildCause {
     BackwardSheetFace,
     /// A face two shells use. Unsupported.
     SharedFace,
+    /// A vertex loop at a pole of its face's surface that no edge loop of the face passes
+    /// through: the kernel's face would need a seam the record does not have (86 IS3).
+    /// Unsupported.
+    PoleVertexLoop,
     /// A pcurve the exact writer cannot write. See [`PcurveWriteError`].
     Pcurve(PcurveWriteError),
     /// A table ran out of ids.
@@ -118,9 +122,10 @@ impl BuildCause {
             Self::NurbsSurface(e) => e.kind(),
             Self::Pcurve(e) => e.kind(),
             Self::TableFull(e) => e.kind(),
-            Self::IntersectionCurve | Self::BackwardSheetFace | Self::SharedFace => {
-                ErrorKind::Unsupported
-            }
+            Self::IntersectionCurve
+            | Self::BackwardSheetFace
+            | Self::SharedFace
+            | Self::PoleVertexLoop => ErrorKind::Unsupported,
             Self::NotRightHanded
             | Self::DegeneratePlane
             | Self::FormOffLabel { .. }
@@ -147,6 +152,7 @@ impl BuildCause {
             Self::IntersectionCurve => "intersection_curve",
             Self::BackwardSheetFace => "backward_sheet_face",
             Self::SharedFace => "shared_face",
+            Self::PoleVertexLoop => "pole_vertex_loop",
             Self::Pcurve(_) => "pcurve",
             Self::TableFull(_) => "table_full",
         }
@@ -180,6 +186,9 @@ impl fmt::Display for BuildCause {
             }
             Self::BackwardSheetFace => f.write_str("a sheet's face used backward is not built yet"),
             Self::SharedFace => f.write_str("a face used by two shells is not built yet"),
+            Self::PoleVertexLoop => {
+                f.write_str("a vertex loop at a pole no edge loop passes would need a seam")
+            }
             Self::Pcurve(e) => write!(f, "pcurve: {e:?}"),
             Self::TableFull(e) => e.fmt(f),
         }

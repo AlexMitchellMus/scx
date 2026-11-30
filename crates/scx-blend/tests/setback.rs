@@ -16,8 +16,8 @@
 
 use scx_blend::{
     BlendAsk, BlendOptions, Chamfer, Corner, HoleError, Monotone, ScaleClaim, ScaleFound,
-    ScaleGrid, ScaleProof, ScaleWhy, SetBack, SetbackHole, Size, open_scale, plan, scaled_options,
-    search_scale, setback_hole,
+    ScaleGrid, ScaleProof, ScaleWhy, SetBack, SetbackHole, Size, SpringForm, open_scale, plan,
+    scaled_options, search_scale, setback_hole,
 };
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_curve::Curve;
@@ -210,7 +210,10 @@ fn a_block_corner_s_springs_are_parabolas_tangent_to_the_rails() {
         let (pp, qq) = if s.from == a { (pp, qq) } else { (qq, pp) };
         near(s.ends[0], pp);
         near(s.ends[1], qq);
-        near(s.crossing, xx);
+        let SpringForm::Parabola { crossing } = s.form else {
+            panic!("{:?}", s.form);
+        };
+        near(crossing, xx);
         let base = p(
             (pp.x + 2.0 * xx.x + qq.x) / 4.0,
             (pp.y + 2.0 * xx.y + qq.y) / 4.0,
@@ -254,8 +257,8 @@ fn the_hole_closes_in_one_loop_of_sections_and_springs() {
         assert_eq!(spr.to, next.edge);
         near(spr.ends[0], sec.ends[1]);
         near(spr.ends[1], next.ends[0]);
-        assert_eq!(spr.face, sec.faces[1]);
-        assert_eq!(spr.face, next.faces[0]);
+        assert_eq!(spr.faces, [sec.faces[1]; 2]);
+        assert_eq!(spr.faces[1], next.faces[0]);
         assert_eq!(hole.setbacks[k].edge, sec.edge);
     }
     // the same bytes on a rerun
@@ -379,19 +382,20 @@ fn a_search_on_an_unproven_predicate_says_the_scale_is_not_proved() {
 fn corners_the_hole_does_not_take_are_named() {
     let body = block();
     let [x, y, z] = corner_edges(&body);
-    // a turn of two rounds meets the corner's sharp edge
-    let asks = [ask(vec![x, y], 1.0)];
+    // a round ending at the corner leaves two sharp edges there (a turn's one is crossed
+    // since row BL14f)
+    let asks = [ask(vec![x], 1.0)];
     let plan = planned(&body, &asks);
     let err = setback_hole(
         &body,
         &plan,
         &asks,
-        corner_of(&plan, 2),
+        corner_of(&plan, 1),
         &BlendOptions::default(),
     )
     .unwrap_err();
-    assert_eq!(err, HoleError::SharpEdge { edge: z });
-    assert_eq!(err.row(), Some("BL14e"));
+    assert!(matches!(err, HoleError::SharpEdge { .. }), "{err:?}");
+    assert_eq!(err.row(), Some("BL14g"));
     // a chamfer's section is no arc
     let faces = |e: EdgeId| -> Vec<_> { body.edge(e).unwrap().fins().map(|f| f.face).collect() };
     let top = faces(x).into_iter().find(|f| faces(y).contains(f)).unwrap();

@@ -29,7 +29,7 @@ mod read;
 mod topology;
 mod validate;
 
-pub use error::{OpenError, RecordCause, RecordError, Shape, Step, Want};
+pub use error::{ReadError, RecordCause, RecordError, Shape, Step, Want};
 pub use geom::{Curve, Curve2, Frame, Surface};
 pub use meta::{
     Change, EdgeHistory, EdgeOrigin, FaceHistory, FaceOrigin, FacePaint, FaceSource, History,
@@ -198,9 +198,9 @@ impl Saved {
 ///
 /// # Errors
 ///
-/// [`OpenError::Decode`] with the byte offset, or [`OpenError::Record`] with the field path.
+/// [`ReadError::Decode`] with the byte offset, or [`ReadError::Record`] with the field path.
 /// Every input either opens or is refused; none panics.
-pub fn open(bytes: &[u8], limits: &Limits) -> Result<Saved, OpenError> {
+pub fn read(bytes: &[u8], limits: &Limits) -> Result<Saved, ReadError> {
     let tree = decode_value(bytes, limits)?;
     Ok(Saved::from_value(&tree)?)
 }

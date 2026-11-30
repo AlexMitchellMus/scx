@@ -58,7 +58,7 @@ use scx_surface::blend::{
 
 use crate::corner::{BlendOptions, ContinuityDemand, ask_of};
 use crate::setback::{
-    HoleError, Monotone, ScaleGrid, ScaleSearch, SectionArc, SetbackHole, Spring, hole,
+    HoleError, Monotone, ScaleGrid, ScaleSearch, SectionArc, SetbackHole, Spring, SpringForm, hole,
     scaled_options, search_scale, setback_hole,
 };
 use crate::{BlendAsk, Corner, Plan};
@@ -212,10 +212,9 @@ pub fn setback_fill(
             origin: section.centre,
             axis: circle.frame().z().as_vec(),
         });
-        sides.push(bezier(spring)?);
-        neighbours.push(Neighbour::Plane {
-            normal: plane_normal(body, spring.face)?,
-        });
+        let (side, neighbour) = spring_side(body, spring)?;
+        sides.push(side);
+        neighbours.push(neighbour);
     }
     let doc = Document::with_resolution(body.resolution());
     let made = n_sided_tangent(&sides, &neighbours, &doc, budget, stop)?;
@@ -378,10 +377,9 @@ fn fill_of(
             }),
         }
         sides.push(PatchSide::new(section.curve.clone(), section.over));
-        sides.push(bezier(spring)?);
-        neighbours.push(Neighbour::Plane {
-            normal: plane_normal(body, spring.face)?,
-        });
+        let (side, neighbour) = spring_side(body, spring)?;
+        sides.push(side);
+        neighbours.push(neighbour);
     }
     let doc = Document::with_resolution(body.resolution());
     let (sheet, faces, jumps) = match target {
@@ -463,17 +461,35 @@ const fn defect(why: &'static str) -> FillError {
     FillError::Patch(PatchError::Defect { why })
 }
 
-/// The spring as the quadratic Bezier `P, X, Q` over `[0, 1]`: the parabola itself.
+/// A spring's side of the fill and what lies across it: its face's plane; across a turn's
+/// sharp edge ([`SpringForm::Crease`], row `BL14f`) its own creased curve, and the mitre
+/// plane, so the fill's cross direction at the crease lies between the two faces (G0 there).
+fn spring_side(body: &Brep, spring: &Spring) -> Result<(PatchSide, Neighbour), FillError> {
+    match spring.form {
+        SpringForm::Crease { normal, .. } => Ok((
+            PatchSide::new(spring.curve.clone(), spring.over),
+            Neighbour::Plane { normal },
+        )),
+        _ => Ok((
+            bezier(spring)?,
+            Neighbour::Plane {
+                normal: plane_normal(body, spring.faces[0])?,
+            },
+        )),
+    }
+}
+
+/// The spring as its Bezier over `[0, 1]` ([`Spring::controls`]): the parabola `P, X, Q`
+/// itself, or a join's cubic.
 fn bezier(spring: &Spring) -> Result<PatchSide, FillError> {
-    let [p, q] = spring.ends;
-    let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0])
+    let controls: Vec<[f64; 3]> = spring.controls().iter().map(|p| p.to_array()).collect();
+    let degree = controls.len().saturating_sub(1);
+    let mut knots = vec![0.0; degree + 1];
+    knots.resize(2 * (degree + 1), 1.0);
+    let knots =
+        KnotVector::new(degree, knots).map_err(|e| FillError::Patch(PatchError::Compatible(e)))?;
+    let curve = NurbsCurve::new(knots, controls, None)
         .map_err(|e| FillError::Patch(PatchError::Compatible(e)))?;
-    let curve = NurbsCurve::new(
-        knots,
-        vec![p.to_array(), spring.crossing.to_array(), q.to_array()],
-        None,
-    )
-    .map_err(|e| FillError::Patch(PatchError::Compatible(e)))?;
     let unit = Extent1d::new(0.0, 1.0).ok_or(FillError::Patch(PatchError::Defect {
         why: "the unit interval",
     }))?;

@@ -16,7 +16,7 @@ use scx_import_sc::record::{
     Contact, Curve, Curve2, FaceSource, History, MAX_NEST, Metadata, Paint, RegionContact, Saved,
     Segment, Step, Surface,
 };
-use scx_import_sc::{Limits, OpenError, RecordCause, RecordError, Value, decode_value, open};
+use scx_import_sc::{Limits, ReadError, RecordCause, RecordError, Value, decode_value, read};
 use scx_num::error::ErrorKind;
 
 const ISSUE_17016: &[u8] = include_bytes!("data/issue_17016_six_section_loft_boss.brep");
@@ -39,7 +39,7 @@ fn refused(v: &Value) -> (String, RecordCause) {
 #[test]
 fn the_real_body_maps_and_writes_back_to_its_tree() {
     let tree = decode_value(ISSUE_17016, &Limits::FORMAT).unwrap();
-    let saved = open(ISSUE_17016, &Limits::FORMAT).unwrap();
+    let saved = read(ISSUE_17016, &Limits::FORMAT).unwrap();
     assert!(same(&w::saved(&saved), &tree));
     let n = |p: &[&str]| get(&tree, p).as_array().unwrap().len();
     assert_eq!(saved.solid.faces.len(), n(&["solid", "faces"]));
@@ -76,7 +76,7 @@ fn a_record_is_itself_number_for_number() {
         let tree = w::saved(&s);
         assert_eq!(map(&tree).unwrap(), s);
         let bytes = file(&tree);
-        assert_eq!(open(&bytes, &Limits::FORMAT).unwrap(), s);
+        assert_eq!(read(&bytes, &Limits::FORMAT).unwrap(), s);
         // And again: the record's tree is the one tree.
         assert!(same(&w::saved(&map(&tree).unwrap()), &tree));
     }
@@ -713,7 +713,7 @@ fn a_size_keeps_its_bits_through_a_file() {
         let mut s = point();
         s.runtime.size = size;
         s.runtime.coarse_missing = Some((-size, u64::MAX));
-        let back = open(&file(&w::saved(&s)), &Limits::FORMAT).unwrap();
+        let back = read(&file(&w::saved(&s)), &Limits::FORMAT).unwrap();
         assert_eq!(back.runtime.size.to_bits(), size.to_bits());
         assert_eq!(back, s);
     }
@@ -734,7 +734,7 @@ fn every_face_source_round_trips_and_refuses_a_nan() {
             .collect(),
     );
     let tree = w::saved(&s);
-    assert_eq!(open(&file(&tree), &Limits::FORMAT).unwrap(), s);
+    assert_eq!(read(&file(&tree), &Limits::FORMAT).unwrap(), s);
     for (i, src) in all.iter().enumerate() {
         let leaf = |p: &[&str]| {
             let mut path = vec![
@@ -773,11 +773,11 @@ fn every_face_source_round_trips_and_refuses_a_nan() {
 /// whose tree is not a record is a record error with a path.
 #[test]
 fn open_reports_bytes_or_path() {
-    let e = open(b"SCBREP04xxxx", &Limits::FORMAT).unwrap_err();
-    assert!(matches!(e, OpenError::Decode(_)));
+    let e = read(b"SCBREP04xxxx", &Limits::FORMAT).unwrap_err();
+    assert!(matches!(e, ReadError::Decode(_)));
     assert_eq!(e.kind(), ErrorKind::Unsupported);
-    let e = open(&file(&Value::Array(vec![])), &Limits::FORMAT).unwrap_err();
-    let OpenError::Record(r) = &e else { panic!() };
+    let e = read(&file(&Value::Array(vec![])), &Limits::FORMAT).unwrap_err();
+    let ReadError::Record(r) = &e else { panic!() };
     assert_eq!(r.path_text(), "<root>");
     assert_eq!(e.name(), "wrong_type");
     assert_eq!(r.to_string(), "body record refused at <root>");

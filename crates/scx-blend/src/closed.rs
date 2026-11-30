@@ -216,7 +216,7 @@ pub(crate) fn run(
         if cands.iter().any(|c| matches!(c.across, Across::Nurbs(_))) {
             return Ok(None);
         }
-        let Some(hits) = crossings(ask, rail, &reach, &cands, bound, budget, stop)? else {
+        let Some(hits) = crossings(ask, face, rail, &reach, &cands, bound, budget, stop)? else {
             return Ok(None);
         };
         for end in 0..2 {
@@ -395,6 +395,7 @@ pub(crate) fn rigid(spine: &Curve, foot: Point3, t0: f64) -> Option<Curve> {
 #[allow(clippy::too_many_arguments)]
 fn crossings(
     ask: &Ask<'_>,
+    face: FaceId,
     rail: &Curve,
     reach: &Extent1d,
     cands: &[Candidate<'_>],
@@ -419,6 +420,10 @@ fn crossings(
         for h in hits {
             if at_join(ask, rail, &h) {
                 // the chain runs on there: the trace stops at the join before it
+                continue;
+            }
+            if matches!(h, CurveSurfaceHit::Overlap { .. }) && seam_at_end(ask, face, rail, c) {
+                // a seam out of the edge's own corner, splitting the face (row `BL14e`)
                 continue;
             }
             let CurveSurfaceHit::Point {
@@ -494,6 +499,53 @@ fn at_join(ask: &Ask<'_>, rail: &Curve, h: &CurveSurfaceHit) -> bool {
         let speed = rail.jet::<1>(lim, Approach::Above).d[0].length();
         join.is_some() && speed > 0.0 && ts.iter().all(|t| (t - lim).abs() * speed <= ask.tol)
     })
+}
+
+/// Whether the candidate is a straight seam out of the asked edge's own end vertex, between
+/// the rail's plane and a coplanar one: the rail runs in the plane the seam splits, so it
+/// overlaps the face across, and it meets the seam only at the corner the setback cuts back
+/// from (row `BL14e`). A seam elsewhere, or one the rail meets off its segment, is not one.
+fn seam_at_end(ask: &Ask<'_>, face: FaceId, rail: &Curve, c: &Candidate<'_>) -> bool {
+    let (Curve::Line(_), Curve::Line(_)) = (rail, c.curve) else {
+        return false;
+    };
+    let Some(edge) = ask.body.edge(ask.edge) else {
+        return false;
+    };
+    let ends = edge.ends();
+    if !c.ends.iter().any(|(v, _)| ends.contains(v)) {
+        return false;
+    }
+    let normal = |f: FaceId| match ask.body.face(f).map(scx_brep::Face::surface) {
+        Some(Surface::Plane(p)) => Some(p.normal(Point2::new(0.0, 0.0)).as_vec()),
+        _ => None,
+    };
+    let (Some(n0), Some(n1)) = (normal(face), normal(c.onto)) else {
+        return false;
+    };
+    if n0.cross(n1).length() > 1e-12 {
+        return false;
+    }
+    // the rail's line `o + t v` and the seam's `a + s d` meet where the 2 x 2 normal
+    // equations put them
+    let (a, b) = (c.ends[0].1, c.ends[1].1);
+    let d = b - a;
+    let o = rail.point(ask.tm);
+    let v = rail.jet::<1>(ask.tm, Approach::Above).d[0];
+    let w = o - a;
+    let (vv, vd, dd) = (v.dot(v), v.dot(d), d.dot(d));
+    let det = vd * vd - vv * dd;
+    if !(det.abs() > LEAST_SINE * vv * dd) {
+        return false;
+    }
+    let t = (dd * w.dot(v) - vd * w.dot(d)) / det;
+    let s = (vd * w.dot(v) - vv * w.dot(d)) / det;
+    let gap = (o + v * t - (a + d * s)).length();
+    let len = dd.sqrt();
+    let reach = ask.tol / len;
+    let tt = ask.tm + t;
+    let [l0, l1] = ask.lims;
+    gap <= ask.tol && (-reach..=1.0 + reach).contains(&s) && l0.min(l1) <= tt && tt <= l0.max(l1)
 }
 
 /// `b` widened by a quarter of each side (and a little where a side has no width).

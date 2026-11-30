@@ -1004,18 +1004,25 @@ impl Build<'_> {
         let domain = surface.domain();
         let periods = [domain.u.period(), domain.v.period()];
         let mut holes: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        // The pieces' rings with their uv spans: a span a point misses rules the ring out
+        // without its crossings (a face holding many holes tests each against every piece).
+        let outer: Vec<(usize, &[Point2], f64, [f64; 4])> = rings
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, _, a))| *a > 0.0)
+            .map(|(j, (_, r, a))| (j, r.as_slice(), *a, span(r)))
+            .collect();
         for (i, (_, ring, area)) in rings.iter().enumerate() {
             if *area > 0.0 {
                 holes.entry(i).or_default();
                 continue;
             }
             let q = left_of(ring).ok_or_else(trace_err)?;
-            let around = rings
+            let around = outer
                 .iter()
-                .enumerate()
-                .filter(|(_, (_, r, a))| *a > 0.0 && contains(r, q, periods))
-                .min_by(|x, y| x.1.2.total_cmp(&y.1.2))
-                .map(|(j, _)| j)
+                .filter(|(_, r, _, b)| may_contain(*b, q, periods) && contains(r, q, periods))
+                .min_by(|x, y| x.2.total_cmp(&y.2))
+                .map(|(j, ..)| *j)
                 .ok_or_else(trace_err)?;
             holes.entry(around).or_default().push(i);
         }
@@ -1439,6 +1446,34 @@ fn left_of(ring: &[Point2]) -> Option<Point2> {
     }
     let m = a + d * 0.5;
     Some(m + Vec2::new(-d.y, d.x) * 1e-4)
+}
+
+/// The uv span of `ring`'s points, `[u_min, u_max, v_min, v_max]`.
+pub(crate) fn span(ring: &[Point2]) -> [f64; 4] {
+    ring.iter().fold(
+        [
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        ],
+        |[u0, u1, v0, v1], p| [u0.min(p.x), u1.max(p.x), v0.min(p.y), v1.max(p.y)],
+    )
+}
+
+/// Whether [`contains`] can hold `q` for a ring spanning `b` (from [`span`]): no crossing
+/// toggles for a point (or its shift by a period) below or above every point, nor right of
+/// them all (by a margin over the crossing's rounding). False only where `contains` is.
+pub(crate) fn may_contain(b: [f64; 4], q: Point2, periods: [Option<f64>; 2]) -> bool {
+    let [u0, u1, v0, v1] = b;
+    let margin = 1e-9 * (1.0 + u1.abs() + (u1 - u0));
+    let shifts = |p: Option<f64>| p.map_or([0.0; 3], |p| [0.0, -p, p]);
+    shifts(periods[0]).into_iter().any(|du| {
+        q.x + du <= u1 + margin
+            && shifts(periods[1])
+                .into_iter()
+                .any(|dv| (v0..=v1).contains(&(q.y + dv)))
+    })
 }
 
 /// Whether `q`, or `q` moved by a whole period, lies inside the closed polygon `ring`.
