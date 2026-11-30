@@ -91,6 +91,19 @@ const GOLDEN_STEPS: usize = 120;
 /// `atan2`, so a half meridian from pole to pole may reach a few ulps past `pi/2`.
 const POLE_SLACK: f64 = 1e-14;
 
+/// How far, in radians of the circle's angle, a meridian's end parameter may sit from the
+/// pole it was read at: [`POLE_SLACK`] for the `atan2`, and the angle a rounding of the
+/// circle's points subtends. An end parameter is the inverse of a point (a vertex, an end
+/// of a cut) stored to `eps` of its coordinates, so it carries `eps (|o| + r) / r` radians
+/// whatever was done to it (research 74 §83): a sphere a million millimetres out reads its seam's
+/// ends ~1e-11 past its poles, where the same sphere at the origin reads them within ulps.
+/// The factor 4 covers the point's and the centre's rounding on each axis.
+fn pole_rounding(c: &Circle) -> f64 {
+    let r = c.radius().mm();
+    let far = c.frame().origin().to_vec().length() + r;
+    POLE_SLACK + 4.0 * f64::EPSILON * far / r
+}
+
 /// A curve kind, as an error names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -1021,11 +1034,16 @@ struct Half {
 /// parameter, `u` fixed at the azimuth of the half of the circle the interval runs on.
 /// `Ok(None)` when the circle is not within `near` of a meridian;
 /// [`PcurveError::CrossesPole`] when the interval passes a pole by more than `slack`
-/// (radians of latitude). A half that passes a pole by more than `POLE_SLACK` but at most
-/// `slack` (a sphere fitted with its pole a little off the meridian's end) has its
-/// latitude moved back by that much, to end on the pole: it is then not the circle's
-/// pcurve but one within `slack` times the radius of it, which only the projection asks
-/// for; the exact pcurve passes `POLE_SLACK` and is never moved.
+/// (radians of latitude), or by more than the circle's own [`pole_rounding`] where that is
+/// larger. A half that passes a pole by more than `POLE_SLACK` but at most that (a sphere
+/// fitted with its pole a little off the meridian's end, or a far circle whose end
+/// parameters carry its points' rounding) has its latitude moved back by that much, to end
+/// on the pole: it is then not the circle's pcurve but one within `slack` times the radius
+/// of it. Under `slack` = `POLE_SLACK` that is the rounding of the circle's points, so the
+/// curve's own pcurve is moved only by what its ends could not resolve. An interval that
+/// passes both poles is longer than a half: refused, unless it is a half within the
+/// rounding (both excesses together within [`pole_rounding`]), which is then centred so
+/// each end passes its pole by half the excess.
 fn sphere_meridian(
     c: &Circle,
     axes: &Axes,
@@ -1044,6 +1062,8 @@ fn sphere_meridian(
         return Ok(None);
     };
     let (t0, t1) = (over.min(), over.max());
+    let rounding = pole_rounding(c);
+    let slack = slack.max(rounding);
     let half = |d: Vec3| {
         let (alpha, s) = in_plane(c, d, axes.z);
         let sign = s.sign();
@@ -1073,6 +1093,7 @@ fn sphere_meridian(
             (false, false) => h.start,
             (true, false) => h.start + under,
             (false, true) => h.start - over,
+            (true, true) if under + over <= rounding => h.start + 0.5 * (under - over),
             (true, true) => {
                 return Err(PcurveError::CrossesPole {
                     at: (FRAC_PI_2 * h.s.sign() - h.start) * h.s.sign(),
@@ -1085,7 +1106,7 @@ fn sphere_meridian(
     // The interval starts on one half and leaves it through the pole it moves toward.
     let h = halves
         .iter()
-        .find(|h| h.lat0.abs() <= FRAC_PI_2 + POLE_SLACK)
+        .find(|h| h.lat0.abs() <= FRAC_PI_2 + rounding)
         .unwrap_or(&halves[0]);
     let sign = h.s.sign();
     Err(PcurveError::CrossesPole {
@@ -1689,6 +1710,63 @@ mod tests {
                             assert_eq!(l.sense(), Sense::Forward);
                         }
                     }
+                }
+            }
+        }
+    }
+
+    /// Research 74 §83: a meridian's ends read from points a million out carry the points'
+    /// rounding (`eps |o| / r`, about 1e-10 rad here), so a pole-to-pole interval may pass
+    /// a pole, or both, by that much. It is the circle's pcurve, its ends moved onto the
+    /// poles; past a pole by more than the rounding it is still refused, and at the origin
+    /// the slack is the `atan2`'s alone, as before.
+    #[test]
+    fn a_far_meridian_ends_on_its_poles_within_its_points_rounding() {
+        let r = 4.0;
+        for (o, pass, builds) in [
+            // Far out: the rounding is 4 eps (|o| + r) / r ~ 3.8e-10 rad.
+            (Point3::new(1e6, -1e6, 1e6), 5e-11, true),
+            (Point3::new(1e6, -1e6, 1e6), 1.5e-10, true),
+            (Point3::new(1e6, -1e6, 1e6), 1e-8, false),
+            // At the origin the same pass is past the slack.
+            (Point3::new(1.0, -2.0, 0.5), 5e-11, false),
+        ] {
+            let f = Frame::new(o, Vec3::new(0.2, -0.3, 1.0), Vec3::new(1.0, 0.4, 0.1)).unwrap();
+            let a = Axes::new(&f, Sense::Forward);
+            let sph = Sphere::new(f, mm(r), Sense::Forward).unwrap();
+            let s = Surface::Sphere(sph);
+            let fc = Frame::new(a.o, a.x.cross(a.z), a.x).unwrap();
+            let c = Curve::Circle(Circle::new(fc, mm(r), Sense::Forward).unwrap());
+            let size = r + o.to_vec().length();
+            // A half shifted past one pole, then the other, then both (an interval a hair
+            // longer than a half).
+            for (lo, hi) in [
+                (-FRAC_PI_2 - pass, FRAC_PI_2 - pass),
+                (-FRAC_PI_2 + pass, FRAC_PI_2 + pass),
+                (-FRAC_PI_2 - 0.5 * pass, FRAC_PI_2 + 0.5 * pass),
+            ] {
+                let got = pcurve_of(&c, &s, span(lo, hi), res(TOL * size));
+                if !builds {
+                    assert!(
+                        matches!(got, Err(PcurveError::CrossesPole { .. })),
+                        "{o:?} {pass}: {got:?}"
+                    );
+                    continue;
+                }
+                let pc = got.unwrap_or_else(|e| panic!("{o:?} {pass}: {e}"));
+                let Curve2::AngleLine(_) = pc else {
+                    panic!("{pc:?}")
+                };
+                // Each end on (or within the rounding of) its pole, the curve on the circle.
+                let ends =
+                    [pc.point(lo).y, pc.point(hi).y].map(|v| sph.to_step(Point2::new(0.0, v)).y);
+                for (lat, pole) in ends.into_iter().zip([-FRAC_PI_2, FRAC_PI_2]) {
+                    assert!((lat - pole).abs() <= pass, "{lat} {pole}");
+                }
+                for i in 0..=20 {
+                    let t = lo + (hi - lo) * f64::from(i) / 20.0;
+                    let miss = (s.point(pc.point(t)) - c.point(t)).length();
+                    assert!(miss <= r * pass + 1e-9, "{t}: {miss}");
                 }
             }
         }
