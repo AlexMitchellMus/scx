@@ -2113,3 +2113,155 @@ Truths tested (`tests/gear.rs`, 9 tests): base radius `r cos a` for both kinds a
 Work (new code only; throwaway timers, the optimized dev profile on the 24-core build machine, means over 200,000 calls): `mesh` is a closed form of a few trigonometric calls, 165 ns for an external pair and 289 ns for an internal one (the trochoid check); `internal()` 135 ns; `tight_centre_distance` 1.4 µs and `inv_inverse` 1.8 µs (at most 64 halvings on the bit pattern, each an `inv`). For scale, cutting a 40-tooth `RackCut` costs 15.5 µs. Existing paths are unchanged: the only edit outside the new module makes `HubForm::base` crate-visible, which adds no work.
 
 Open. Profile shift for internal pairs is given by the sign convention above; a ring made by a pinion cutter (its own trochoid root and tip) is not modelled. Helical gears are left to `scx-features` sweeps.
+
+## 33. SK3a as built (11-30)
+
+The 2-D solve core in `scx-sketch` (`system`, `solve`, and a private `chol`). It still depends on `scx-num` only: the plan's edge `sketch → algo` is not needed, because nothing in the solve uses `scx-algo`. Rulings asked: the SK3a rows of §5 and §6, and §31.6's last Open item.
+
+### 33.1 What exists
+
+- **`System`** holds variables (`var`, `fixed_var`, `point`, `fixed_point` give `Var` and `PointVar`) and constraints (`add(Constraint) -> Result<ConstraintId, SystemError>`). A fixed variable keeps its start value. `SystemError::{UnknownVar, BadDistance}` refuses a variable from another system and a negative or non-finite distance when the constraint is added, not during the solve.
+- **`Constraint`**: `Coincident`, `Distance`, `Horizontal`, `Vertical`, `PointOnLine` (SK1's `point_on_line`, its in-plane component) and `PointOnCircle` (SK1's `point_on_circle`, the radial error). Each constraint's rows are evaluated by one generic body over `Scalar`: in `f64` for the values, in `Grad<4|6|8>` for the exact Jacobian row (one forward pass per constraint, the width its variables need), and in `Ivl` for the certificate. A distance of 0 has the two rows of `Coincident`, because `|b - a|` has no derivative where the constraint is met.
+- **`solve(&System, start, Resolution, &mut Budget, &Stop) -> Result<Solved, SolveError>`**.
+  - `Solved { values, residual, bound: Option<Length>, components: Vec<Component> }`.
+  - `Component { first, constraints, unknowns, rows, path: Path::{Dense, Sparse}, fill, iterations, jacobians, trials, dropped, end: End::{Zero, Stationary} }` reports what each component cost.
+  - `SolveError`:
+    - `Start(StartError::{Length, NotFinite})`;
+    - `Degenerate { constraint, cause: ResidualError }`;
+    - `Inconsistent { best, residual, unmet: Vec<Unmet { constraint, residual }> }`;
+    - `Exhausted { best, residual, limit }`;
+    - `Cancelled`.
+
+    It implements `Display` and `Error`.
+- **Components.** Union-find runs over the free variables, and a union keeps the lower root. A component is numbered by its first constraint and solved in that order. Its columns follow variable order and its rows follow constraint order. A constraint on fixed variables only is checked but not solved. A free variable with no constraint keeps its start value.
+- **Factorisations** (`chol`).
+  - Dense: lower Cholesky of `JᵀJ + μI`, in place.
+  - Sparse: the structure is found once per component, by greedy minimum degree on the normal matrix's graph. The candidates sit in a `BTreeSet` of `(degree, index)`, so ties go to the lower index (deterministic). Each new `μ` then gets a left-looking numeric factorisation with permuted solves.
+  - A pivot that is not positive or not finite rejects the trial, and `μ` grows.
+
+### 33.2 Decisions
+
+1. **Levenberg's damping `μI`, not Marquardt's `μ diag(JᵀJ)`.**
+   - For:
+     - Every variable is a length and every residual is a length, so `J` has no units and `I` is the natural metric.
+     - Of the steps that fit equally, `μI` takes the shortest, so whatever the constraints leave free moves least. This is the pin's lesson, where a point held on a line slid along it under a scaled damping.
+     - A zero column (a variable whose rows were all dropped) makes no singular system.
+     - `μI` commutes with rotations, which the rigid-motion test needs.
+   - Against: Marquardt's scaling is invariant to per-variable units. Angle or parameter unknowns (SK3b) will need a per-variable scale `D`, and `μDᵀD` is the general form.
+   - Adversarial check: the triangle, lattice and circle cases converge in 5 to 16 steps without it (33.4).
+   - Proposed ruling: accept. Add `D` when a non-length unknown arrives.
+2. **`μ` update by the gain ratio (Madsen, Nielsen and Tingleff 2004 §3.2; Nielsen 1999), not the pin's fixed ÷3 / ×4.**
+   - The rule:
+     - `μ0 = τ trace(JᵀJ)/n`, with `τ = 1e-3`;
+     - `ρ = (F - F_new) / (½ hᵀ(μh - g))`;
+     - on acceptance, `μ ← μ max(⅓, 1 - (2ρ - 1)³)` and `ν ← 2`;
+     - on rejection, `μ ← μν` and `ν ← 2ν`;
+     - `μ` is floored at `ε/2 · trace`.
+   - For:
+     - The update is continuous in `ρ`, so `μ` does not oscillate between accept and reject the way fixed factors do.
+     - The doubling `ν` reaches a usable `μ` in log steps after repeated rejections.
+     - The trace, unlike the pin's or MNT's `max diag`, is invariant under rotation.
+   - Against: there is one more state variable (`ν`), and `ρ` is noise when the predicted decrease is at rounding level; a non-positive predicted decrease is taken as `ρ = 1`.
+   - Adversarial check: Nocedal and Wright (ch. 10.3) give the trust-region form (Moré's) as the alternative. It needs a secular-equation solve per step, about 2 to 3 factorisations, for a gain that matters only when the steps are far from Gauss-Newton. Sketch starts are usually close, so it was not taken.
+   - Proposed ruling: accept.
+3. **Acceptance: a strict decrease of `F = ½|r|²`, finite.** A trial at which a residual refuses (degenerate, or not representable) is rejected like a rise.
+   - For: `F` strictly decreases, so the solve terminates without any iteration cap. The pin's `MAX_ITERS = 500` is gone, and `Budget` owns the limit.
+   - Against: there is no `ρ > 0.25`-style acceptance threshold. The gain-ratio update makes a poor step shrink `μ` little, so a threshold adds nothing here.
+   - Proposed ruling: accept.
+4. **The end: `F == 0`, `g == 0`, or `|h| <= 2^-50 (|x| + s)`; no tolerance.** Here `s` is the component's size (its largest distance and its coordinate spread). The test runs on every computed step, so repeated rejections end too. The caller's `Resolution` then judges the result: every residual within the zone is `Solved`, and anything else is `Inconsistent`, with the unmet constraints in order.
+   - For:
+     - The pin's absolute `TOL = 1e-9` mixed "when to stop" with "is it solved", and it was wrong for a sketch of size `1e4` or `1e-3`.
+     - Here the iteration runs to rounding, and the resolution decides only the verdict.
+   - Against:
+     - An inconsistent system at a stationary point with a weak Hessian converges slowly. On 1-1-3 the stop comes within `1e-10` of the least-squares point, since the steps reach rounding before the point does.
+     - `Inconsistent` cannot tell a conflict from a local minimum. That is SK4's rank work, and the variant's doc says so.
+   - Proposed ruling: accept, Open below.
+5. **Normal equations with Cholesky, not QR.**
+   - For: they keep sparsity, and they cost half of QR's flops on dense tall systems.
+   - Against: they square the condition number. This affects only the step, not the residuals the verdict reads, and the damping bounds it.
+   - Proposed ruling: accept.
+6. **Dense or sparse by predicted work.**
+   - Dense below 96 unknowns.
+   - At 96 or more, the minimum-degree structure is built, and the sparse path is taken when 4 times its multiply-adds `Σ c_j²` is under the dense `n³/6`.
+   - For: the measured crossover on rigid lattices lies between 70 unknowns (dense 293 µs, sparse 339 µs) and 126 (dense 1,341 µs, sparse 837 µs).
+   - Against: one family of systems sets the threshold. A dense, fully coupled sketch of 100 unknowns builds a structure only to throw it away, which costs one symbolic pass, well under one dense factorisation.
+   - Proposed ruling: accept.
+7. **Budget and Stop.** One unit is charged per trial step (a factorisation plus a residual evaluation) before the step, and `Stop` is polled at every trial.
+   - For: the unit is the solve's dominant cost, and an exact count makes "this budget completes, one less does not" testable.
+   - Against: a trial on a 3,000-unknown sparse component costs about 10,000 times a trial on a triangle. `Budget` measures steps, not time.
+   - Proposed ruling: accept.
+8. **Derivative-only refusals drop the row for that iteration.**
+   - SK1's `Grad` refuses where the value exists but the derivative does not: a distance whose two points coincide, or a point on a circle's axis.
+   - Such a row contributes its value to `F` and a zero row to `J`, counted in `dropped`.
+   - An `f64` refusal at the start is `Degenerate { constraint, cause }`, checked for every constraint before any work.
+   - For: the point is not degenerate, only the linearisation is, and the other rows steer away (tested).
+   - Against: if every row of a component drops, `g = 0` and the solve ends `Stationary` where it started. The verdict then reads the residuals honestly.
+   - Proposed ruling: accept.
+9. **The certificate (§31.6's Open).** Each constraint is evaluated over `Ivl` at the returned values.
+   - `bound` is `Some(max |enclosure|)` only when that is within the zone.
+   - A refusing, non-finite or wider enclosure is `None`, "not proved". It is never `Degenerate`, and it never turns a solution into an error.
+   - Proposed ruling: accept.
+
+### 33.3 Tests
+
+`tests/solve.rs` (13) and two `chol` unit tests:
+- The 3-4-5 triangle from three distances and a horizontal: `B = (5, 0)`, `C = (3.2, ±2.4)` within `1e-12`, on the side of the start. It is certified, dense, 4 × 4.
+- A point on the circle through three fixed points, level with a fixed point: `(0.8, 0.6)`.
+- Rigid-motion invariance: rotating by 0.7 and translating the start moves the solution with it, within `1e-9`, and the centroid stays near the start (least motion).
+- The same 12 × 12 lattice solved twice gives the same bits and the same reports.
+- Distances 1, 1, 3:
+  - the result is `Inconsistent`, with all three rows in order and every residual `1/3 ± 1e-9`;
+  - `best` is collinear with `|AB| = |BC| = 4/3` (the closed-form least-squares point).
+- An unmet constraint on fixed points is `Inconsistent`.
+- Budget:
+  - exactly the solve's trial count completes with identical values;
+  - one unit less is `Exhausted` with the limit, the best values and their residual;
+  - zero units return the start.
+- A stop that is set gives `Cancelled`.
+- A point on the line through two coincident points gives `Degenerate { 1, CoincidentLinePoints }`. A wrong start length and a NaN start are typed.
+- A zero distance between coincident points still solves.
+- `SystemError` cases.
+- A 12 × 12 rigid lattice (286 unknowns) solves on the sparse path to the exact square lattice, within `1e-9`, and is certified.
+- Components are numbered and solved in constraint order.
+- `chol`: the sparse and dense solves agree within `1e-12` on a random SPD pattern, and an indefinite matrix is refused while a larger `μ` solves it.
+
+No difftest group was added. The pin's solver has no difftest entry, and its outputs are not truths for these cases.
+
+### 33.4 Cost
+
+These are throwaway timers on the main build box, release build, best of 20, never committed.
+- "Rigid" is an m × m lattice with every edge and both cell diagonals, start offsets up to 0.8 on a spacing of 10.
+- "Flex" is the same lattice without diagonals (underdetermined).
+
+| system | unknowns | rows | path (fill) | steps | Jacobians | trials | time |
+|---|---|---|---|---|---|---|---|
+| 3-4-5 triangle | 4 | 4 | dense (10) | 5 | 6 | 6 | 4.0 µs |
+| 1-1-3 inconsistent | 6 | 3 | dense | | | | 13.7 µs |
+| rigid 3 × 3 | 16 | 21 | dense (136) | 7 | 8 | 8 | 32 µs |
+| rigid 5 × 5 | 48 | 73 | dense (1,176) | 9 | 10 | 10 | 138 µs |
+| rigid 8 × 8 | 126 | 211 | sparse (1,889) | 10 | 11 | 11 | 850 µs (dense 1,341) |
+| rigid 12 × 12 | 286 | 507 | sparse (6,101) | 12 | 13 | 13 | 3.0 ms (dense 15.4) |
+| rigid 16 × 16 | 510 | 931 | sparse (13,737) | 13 | 14 | 14 | 8.0 ms (dense 101) |
+| rigid 40 × 40 | 3,198 | 6,163 | sparse (150,349) | 16 | 17 | 17 | 179 ms |
+| flex 16 × 16 | 510 | 481 | sparse (7,949) | 7 | 8 | 8 | 3.1 ms (dense 58) |
+| flex 30 × 30 | 1,798 | 1,741 | sparse (40,497) | 8 | 9 | 9 | 23.6 ms |
+
+- Steps grow by about one each time the lattice doubles, and every case converges quadratically once close.
+- On these systems no trial was rejected (trials = Jacobians) and no row dropped.
+
+### 33.5 Sources
+
+- Madsen, Nielsen and Tingleff, "Methods for Non-Linear Least Squares Problems" (2004), §3.2 (the damping update, the gain ratio and the stopping tests).
+- Nielsen, "Damping Parameter in Marquardt's Method" (1999).
+- Nocedal and Wright, "Numerical Optimization", ch. 10 (Levenberg-Marquardt as a trust region; normal equations against QR).
+- George and Liu, "Computer Solution of Large Sparse Positive Definite Systems" (minimum degree, left-looking Cholesky).
+- The pin's `sketch/src/solver.rs` and `sparse.rs`, as reference and lessons: the identity damping, union-find components and the minimum-degree tie rule. Its damping schedule, `TOL`, `MAX_ITERS` and dense fallback were not kept.
+- No other kernel's code was read.
+
+### 33.6 Open
+
+- No `rank` in `Solved`. Telling a conflict from a local minimum, and naming redundant rows, is SK4.
+- A per-variable scale `D` for non-length unknowns (33.2.1).
+- The slow final convergence on inconsistent systems (33.2.4). An inconsistent `best` is the least-squares point to about `1e-10` relative.
+- Rescaling of very large or small sketches for the circle's `1e±70` range (§31.6). The solve does not rescale yet.
+- More constraint kinds (angle, tangency, the plane residuals) arrive with SK3b and the features that need them.
