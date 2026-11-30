@@ -994,6 +994,7 @@ crate, Q2).
 | CO4 | bench | The MFCAD gate: verify the model count, fix and hash a sample of up to 1,000 parts, manifest in `crates/scx-bench` | — | — | Sonnet |
 | CO5 | bench | brep-bench as a corpus: check its licence against the permissive-only corpus bar; if it passes, import its cases with truths into the bench and report built/refused/wrong per case beside the pin (from the 11-30 gist review) | CO1 | — | Sonnet |
 | CO6 | ssi | Analytic surface pairs brep-bench refuses in `ssi_pair` (74 §75.3): a ball against a cylinder whose wall passes through its centre (Viviani, also at 1000x scale), the tangent tee, and equal cylinders crossed a hair or a fixed offset apart; built through their tangency nodes (73 §4.6) or refused only where no certified answer exists | CO5 | — | Opus |
+| CO6b | ssi | Viviani (1x and 1000x) and the tangent tee: the nodal-quadric closed form (projection from the node gives an exact rational quartic), since field noise at the node defeats the sign proofs (74 §81); also cuts the 33k-100k vertices per branch the global sag bound forces | CO6 | — | Opus |
 | CO7 | boolean | Thin bored walls (1e-3 to 3e-5) that `classify_point` and `imprint_trace` refuse in brep-bench (74 §75.3): build them where the wall is above tolerance, else refuse with a typed thin-wall cause | CO5 | — | Opus |
 | CO8 | boolean | `thin-lens` (two balls overlapping by 1e-6) builds a body of zero volume and area (74 §75.3): a wrong answer; build the true lens or refuse, and add the guard that keeps any Boolean from returning a degenerate body as a success | CO5 | — | Opus |
 | CO9 | boolean | Boxes a hair apart united: `near_without_boundary` refuses (74 §75.3); decide the gap rule (separate lumps, or merged within tolerance) and build it | CO5 | — | Opus |
@@ -11942,3 +11943,229 @@ Step 2 ran because step 1 passed. **A clean first sub-step, not the whole import
 Sources: brep-bench's SPEC.md and case files (MIT OR Apache-2.0), the pin's `bench` slice cases for the pin-side reuse, 74 §69 (CO1) for the manifest-and-cache pattern. No other kernel's code was read.
 
 Open: the teapot (held out, licence); Benchy (CC0, listed in the manifest, not fetched or built: it needs a STEP reader scored against the reference's mass, which is CO1's runner, not recipes); the per-group recipes above; the 24 unsettled cases need two agreeing kernels before they have a truth. No existing code path changed, so no before/after work counts.
+
+## 77. CO8 as built (11-30)
+
+`tangent/thin-lens` is two balls of radius 5 whose centres are 9.999999 apart, so they overlap by 1e-6. Under the default 1e-5 resolution, stage 4's analytic SSI reads the two spheres as tangent: their meridian circles meet within tolerance. It records one touch point and no section. Selection then finds no cell inside both balls, so the intersection came back as the **empty body**. It was not a body with faces around no volume. An empty answer is correct for `A - A`, for disjoint `A ∩ B` and for a cut that removes everything. Here it is wrong, because the true answer is a lens 1e-6 thick. That lens has volume π(4R + d)(2R − d)²/12 = 7.853981e-12 and area 4πR(R − d/2) = 3.141593e-5.
+
+### 77.1 What landed
+
+- **`BooleanRefusal::ThinnerThanResolution { faces }`** (name `thinner_than_resolution`) comes from `guard::thin_at_contacts`. `build` calls it once the faces are picked.
+  - It looks at each touch point and at the midpoint of each tangent section that stage 4 recorded.
+  - Along `a`'s face normal, `a`'s surface sits at 0 and `b`'s at `s`. Three cells are read: below both surfaces, between them, and above both.
+    - `a`'s part of each cell comes from the cells on the front and back of its face (`Labels::face_cells`, new).
+    - `b`'s part comes from which side of `b`'s face the cell is on (`material_back`).
+  - It refuses only when all three of these hold:
+    - The operation makes the middle cell solid.
+    - Both outer cells are void.
+    - No kept face bounds a solid cell of the middle cell's kind.
+  - That third condition tells apart two cases:
+    - A lost isolated solid, such as the lens of an intersection, is refused.
+    - A wall thinned to the resolution at a touch, such as a ball inside a box that stops 1e-6 short of a face, is the rest of a kept solid and passes.
+  - Two other cases also pass:
+    - A middle cell that is solid on one side as well (a union's neck, a subtraction's dimple).
+    - A void middle cell (a gap closed within the resolution).
+  - Taking the feet: the cells are first read for all four ways the surfaces could lie. If none of them loses a solid, it takes no feet. Otherwise it takes the two feet of the contact and the real `s`. If `|s|` is no more than rounding (`EPS_REL` × scale), the contact is truly tangent and passes.
+- **`BooleanDefect::NoVolume { region }`** (name `no_volume`) comes from `guard::encloses_volume`, which runs after `finish`.
+  - Each solid region's shells are checked with `scx_mass::net_volume_signed`.
+  - It is a defect if any shell's sign is `Zero` or undecided, or if the region's upper bound is no more than the cube of the resolution.
+  - An empty result (no faces) passes.
+  - A shell that scx-mass cannot read is passed unasked.
+  - It asks only about a region whose faces all come from operand faces that stage 4 found coincident over a patch with the other operand (`guard::near_faces`).
+- **A finer resolution builds the true lens.** Under a document resolution of 1e-7 or 1e-8, the SSI finds the crossing circle. The lens then builds with 2 faces, 1 edge and 1 vertex. Its volume and area match the closed forms to within 1.5e-9 relative.
+- **Tests:** `crates/scx-boolean/tests/thin_lens.rs`. These check against closed forms, never against pin output.
+  - At 1e-5 the intersection is refused, in both operand orders.
+  - The union and the subtraction still build. Their volume matches 2V_ball − V_lens and V_ball − V_lens to 1e-9, and the union's area to 1e-6.
+  - At 1e-7 and 1e-8 the true lens is built.
+  - Balls exactly tangent (d = 10) or 1e-6 apart intersect to the empty body, returned as Ok.
+  - `A - A` (the same body, and a copy) gives the empty body as Ok. So do disjoint `A ∩ B` and a cut by a tool that holds the whole part.
+  - `A ∪ copy` gives V = 1000. This is the one case where the volume guard asks.
+  - A ball inside a box, 1e-6 short of a face or 1e-6 past it, subtracted from the box: V_box − V_ball (+ the cap past the face) to 1e-9.
+
+### 77.2 Decisions (proposed coordinator ruling)
+
+**Refuse rather than build the lens at the default resolution.** For refusing: every edge of the lens is within 1e-6 of every other, so no body under a 1e-5 resolution can hold it. Its vertices and edges would be within coincidence, and `finish` refuses that. The caller can build it by choosing a finer document resolution, and the test shows that works. Against: a user who wants "something" gets an error. Adversarial check: could the empty body count as within tolerance? It is not. Every point of the lens is in both operands, and the empty body loses the whole solid. The coordinator's ruling is that only a true empty answer may be empty.
+
+**Check at contacts, not after the build.** For checking at contacts: the wrong result has no faces, so no check on the built body can see it. Only the contacts know that the surfaces cross. Against: it relies on stage 4 recording the touch. A near-tangency that stage 4 reads as clear would still empty silently.
+
+Adversarial checks:
+
+- Two balls 1e-6 apart, intersected: the middle cell is void, and the result is empty Ok.
+- A wall thinned at a touch (the box-and-ball test): the first version refused it, because it read only the three local cells. It now asks whether the middle cell's kind is kept elsewhere.
+- Two separate overlaps of the same kind, one thick and one thin at a touch: the kept thick one hides the lost thin one. This case is Open and named in the doc comment.
+
+**Ask the zero-volume guard only for all-coincident regions.** For this limit: a closed shell encloses no volume only where its faces lie within coincidence of each other over patches. A tangency along a curve or at a point bounds a cell of some volume, or a sliver that the contact check handles. Stage 4 records every such patch as a coincident pair. The cost decided it:
+
+- A first version asked whenever any coincident, touch or tangent contact was present. It cost 109,787 units over 30 of the 58 bench builds, against 87,460 for those Booleans.
+- A second version asked when every face came from any contact. It still cost 22,013 units over 5 builds.
+- The second version also raised difftest `t_slice`'s work baseline 26 to 212 times on the 11 point-contact recipes. Against the gate's 10% limit, that failed.
+- Against: it does not catch a zero-volume region from a stage 4 bug that recorded no coincident pair.
+
+### 77.3 Work counts (side-channel `eprintln`, not committed)
+
+| | before | after |
+|---|---|---|
+| bbench boolean, primitives, scale and tangent (58 `build` calls, release), units | 87,460 | 87,460 (+0) |
+| the same, wall time of the two guards | — | 0.03 ms and 0.3 ms in all (`encloses_volume` walks the solid regions' faces and asks none) |
+| difftest `t_slice` Boolean work baselines | — | pass (no rise over 10%) |
+| `thin_lens.rs` `A ∪ copy` (the one asking case), units | 1,056 | 2,220 (+1,164, 0.7 ms debug) |
+| `thin-lens` intersection at 1e-5 | built empty | refused after 2 foot points |
+
+### 77.4 bbench (scx; before → after)
+
+| group | built/refused/wrong before | after |
+|---|---|---|
+| boolean | 20/0/0 | 20/0/0 |
+| primitives | 6/0/0 | 6/0/0 |
+| scale | 5/3/0 | 5/3/0 |
+| tangent | 25/11/1 | 25/12/0 |
+
+The one change is `thin-lens`: it was wrong (dV = dA = 1.0) and is now refused as `thinner_than_resolution`.
+
+### 77.5 Checks, sources, Open
+
+- **Checks:** fmt, clippy on `scx-boolean` with `--all-targets -D warnings`, nextest `thin_lens` and the crate's lib tests, difftest `t_local` and `t_slice` (including its work gate), and xtask lint. The BO10 algebra laws were run at `SCX_ALGEBRA_SAMPLE=2`: `self_difference_is_empty`, `idempotence_of_union_and_intersection`, `absorption`, `partition_as_a_union` and `collars_in_both_operand_orders`. All five pass, so the "empty body excepted" cases still pass.
+- **Sources:**
+  - scx's stage 4 (`faceface`, the analytic coaxial SSI) and scx-mass's sign enclosure.
+  - Tolerant-modelling papers: Jackson, "Boundary representation modelling with local tolerances" (1995), and Segal, "Using tolerances to guarantee valid polyhedral modeling results" (1990). These were known from prior reading, not re-read; both treat a feature thinner than the tolerance as one a model cannot hold.
+  - The pin gets this case wrong the same way, so it served only as a counter-example.
+  - No other kernel's code was read.
+- **Open:**
+  - A near-tangency that stage 4 reads as clear (no touch) is not caught.
+  - `NoVolume` has no test that triggers it: no known path builds such a body. A unit test needs a hand-made degenerate body.
+  - A union of bodies that coincide face for face pays the sign enclosure (about the Boolean's own work again).
+  - Two overlaps of one kind, one thin at a touch and one kept elsewhere, are not caught.
+  - The name may sit close to CO7's thin-wall cause. The coordinator may want one name for both.
+
+## 78. CO9 as built (11-30): diagnosis and gap rule, not built
+
+`tangent/boxes-a-hair-apart-united`: box A is [0,10]×[0,6]×[0,4]. B matches it within 1e-8 to 1e-5 on every face:
+
+- x faces at −1e-7 and 10 + 1e-6.
+- y faces at 2e-7 and 6 − 1e-8.
+- z faces at −1e-5 and 4 + 5e-8.
+
+So all six face pairs are within coincidence. The bottom pair is exactly at the resolution.
+
+**Gap rule (proposed ruling): merged within tolerance, keeping the outer face of each coincident pair.** For merging: faces within the resolution are one face in our model; separate faces at that distance would put vertices within coincidence, which `finish` refuses. Keeping the outer face gives the box [−1e-7, 10 + 1e-6]×[0, 6]×[−1e-5, 4 + 5e-8]. Its volume is off from the truth (240.0006294) by 1.6e-7 relative and its area by 7e-8, inside the bench's 1e-6 grading. Keeping A's faces would be off by 2.6e-6, and both answers are inside the resolution. Against: "outer" depends on the operation (outer for a union, inner for an intersection) and needs the coincident-pair pick to know it. Adversarial check: separate lumps are impossible here, because the boxes overlap. For a true gap below the resolution, merging matches `thin_at_contacts`, which lets a void sliver close.
+
+**What was found:**
+
+1. **Fixed locally (not landed).** The first refusal (`near_without_boundary`) comes from `contact::ef`. The hit of B's edge 0 on A's face 2 (y = 0) has uv clamped onto the face's corner (`UvSide::Near`). Its 3D point is 1.00025e-5 from that corner, just beyond coincidence, so no boundary entity is near. The `Near` and `Clear` combination is therefore a hit beyond the face, not a defect. A local fix skips the hit when its point is farther than `reach` from `surface(uv)`.
+2. **The next failure, with that fix.** The Boolean then fails in the imprint walk on A's bottom face (`imprint_trace`), where B's bottom face is exactly 1e-5 away. Decisions made right at the resolution, rounded differently in different stages, split the edges that the walk joins.
+
+Neither step changes the outcome on its own, so neither landed, and compared code is untouched.
+
+Open:
+
+- Make each at-resolution coincidence decision once and share it across stages 2 to 5.
+- Add the outer-face pick for coincident pairs.
+- Then land the `ef` fix with the case's truth test.
+
+## 79. CO10 as built, first slice: fillet and chamfer (11-30)
+
+Recipes for the fillet (46) and chamfer (41) groups in `examples/bbench`, in `benches/common/blend_cases.rs`: each case's solid (parts, extruded profiles with lines, arcs and ellipse quarters, Boolean steps, earlier blends), its edges named by geometry (a point on a line, a circle, a test over five samples, or every edge) and its size read from the description, through `scx_blend::blend_with` and the pin's `solidcore-ops` blend entry points (`blend_ordered`, `chamfer_sides`, `fillet_variable`). Truth is the manifest's. Each side runs on its own thread with a 120 s deadline (a hang is a refusal named `timeout`; none hit it). A recipe that has no entry point or whose definition differs from the case's is counted as no recipe, with the reason printed.
+
+Counts (scx built / refused / wrong; pin the same):
+
+| group | cases | no truth | no recipe | recipes | scx | pin |
+|---|---|---|---|---|---|---|
+| fillet | 46 | 2 | 6 | 38 | 19 / 18 / 1 | 29 / 5 / 4 |
+| chamfer | 41 | 0 | 14 | 27 | 3 / 11 / 13 | 9 / 12 / 6 |
+
+No recipe (20): polyhedra with no constructor (octahedron x3, rectangular pyramid); periodic B-spline profile (spline-boss-rim x2); NURBS side; an elliptic round section; the case's quartic G2 section (`g2-edge`, scx's G-n fullness is equal area or a middle radius); chamfer distances that vary along an edge (2); a distance measured as a straight chord on a ball (9: scx measures in the support's tangent plane, so the operation differs).
+
+scx refused (29), by cause, as the error names it: `plan_trace` 14 (every circle or ellipse rim blend: cylinder rim to dome and to point, the elliptic rims and hole rims, the pocket floors, the tee, the sector and frustum chamfers); `blend_trim` 5 (boss s-curve, hole waist, l-block inside corner x2, slab half-round); `blend_finish` 3 (block ridge, lug rim, rib end); `blend_unrolled` (BL16) 2; `blend_corner` (BL9, mitred cube) 1; `blend_via_setback` (BL14g) 1; `blend_corner_solve` 1; `nurbs` 1 (elliptic boss root); `law` 1 (a radius that falls to nothing). The vanishing-face and consumed-face cases are the `blend_trim`, `blend_finish` and `blend_unrolled` group.
+
+scx wrong (14): all 13 chamfers by distance and angle on a ball, sector, hemisphere or frustum except where they refuse (dV 2e-3 to 5e-1), and `l-block-end-mixed-corner` (dV 1.6e-3). The pin is wrong in the same way, to the same digits, on the ball-on-plate, hemisphere and capped-frustum 45 degrees cases. Checked by hand (11-30): the manifest truth of `ball-on-plate-rim-distance-2-angle-45` (1552.99397) and of `hemisphere-rim-distance-1-angle-45` (248.05368) and `-2-` (213.87539) is reproduced to 1e-12 by the case's own reading, the chamfer line starting on the flat face (plate or hemisphere base) at the distance and making the angle with that face, ending on the sphere (at (4, 3), (4.9155, 0.9155), (4.7016, 1.7016)). Reading the angle from the ball's tangent plane gives the same line only at 45 degrees on a square wedge. Reading the distance on the ball's tangent plane (ball-on-plate: second foot 2 up the tangent, volume 1547.76, dV 3.4e-3) or as a chord does not reproduce the truth. So the recipes pass what the case says, and both kernels build a different chamfer from it on a curved second face (their second foot lies on the sphere's tangent plane, not on the sphere); no recipe change, the cases stay counted wrong. The pin's own variable-radius laws are wrong at 2e-5 to 9e-5; scx builds all five it takes.
+
+Where scx builds and the pin does not: `conic-edge`, `parabolic-cylinder-rim` (no pin conic), the semicircular variable rim; where the pin builds and scx refuses: the 18 fillet refusals above except `plate-full-round` and `round-swallowing-a-tiny-face`, and chamfer `cylinder-rim-to-point`, the elliptic rims, `l-block-inside-consumed`, the mitred cube.
+
+Open: a distance-and-angle chamfer on a curved second face (the chamfer ends on the surface, not on its tangent plane; one row); the cause rows for the scx refusals are the coordinator's. Shell, offset and thicken are the next slice. No existing code path changed; no work counts.
+## 81. CO6 as built (11-30)
+
+CO6 (row above; CO5's findings in §75.3) asked for the brep-bench analytic pairs scx refuses in `ssi_pair` to be built through their tangency nodes, checked against closed forms, or refused with a typed cause where no certified answer exists. One of the three families is built; the other two are diagnosed and still refuse with a typed cause, and the closed form that would build them is proposed below as Open.
+
+### 81.1 What landed
+
+- **The seam cut keeps its chord's bound** (`crates/scx-ssi/src/general/field.rs`, `seam_cut`). A branch that crosses a periodic surface's seam is cut there. Before, the cut point was placed on the surface at the seam's parameter, with error `a.err.max(b.err) + sag`. The spans on either side then add the chain's sag again, so the sag was counted twice. Now the cut is the chord's own point at the seam's parameter and keeps the chord ends' bound. The spans either side lie on that chord, so they are within that bound plus one sag, as the uncut chord was. The pole cut and the rim clip are unchanged: they move a point onto the surface and still add the sag.
+- **Effect**: `tangent/equal-cylinders-crossing-a-hair-apart` (equal r 3.5 cylinders, axes 2e-4 apart) went from refused (`Uncertified`, to_intersection 5.018e-6 against the Boolean's bar of 5e-6) to built and correct. Its branches' bound is now 2.518e-6.
+- **Test**: `general::tests::field::a_seam_cut_keeps_its_chords_bound_at_a_booleans_bar`. It runs the bench case at the Boolean's resolution (1e-5) and bar (`res.approx()`) and checks that:
+  - every branch's certificate is within the bar;
+  - seam nodes are present;
+  - every vertex is within its certificate of both exact cylinders (`scx_testkit::ssi_truth::cylinders_perpendicular(3.5, 3.5, 2e-4)`);
+  - every closed-form sample has a vertex within 1e-3.
+
+  With the old `seam_cut` the test fails with `0.0000050183917196309 > 0.000005`.
+
+### 81.2 Decision: where the seam cut sits (proposed ruling)
+
+- **For: the chord point.** It is the honest bound. The certificate's claim is about the chord chain, and the cut point lies on it. It saves one surface evaluation per cut and removes a double-count, not just a margin.
+- **Against.** The cut vertex is no longer on the surface. It is within the sag of it. A pcurve on that side then holds `uv` while the 3D point is off by up to the sag.
+- **Adversarial check.** Does anything rely on the cut vertex lying exactly on the surface? The pcurve's `on_surface` bound for that side is the chain's `Within`, which already covers a chord's sag. The new test holds every vertex within `to_intersection` of both exact surfaces. The bench case builds and matches the reference's volume and area. Nothing found needs the vertex on the surface. If a consumer that does turns up, it should project the vertex, not widen the certificate.
+- **Alternative rejected: widen the bar.** Raising the Boolean's `within` hides the double-count on every pair.
+
+### 81.3 Why Viviani and the tee still refuse
+
+Both refuse with a typed `Unresolved { at, size }`. Neither is a wrong answer.
+
+- **Tangent tee** (`tangent-tee-common` and `-union`; perpendicular cylinders with `e = big − r`, a figure eight with a node).
+  - The field path finds the node squares (Hessian proved indefinite). The node group cannot shrink below 7.15e-6, above the node-square size (0.5·tol = 5e-6), and is refused.
+  - Root cause, measured: the field value's error at the cell is about 9.5e-12. It is constant with depth, because it is inherited from the cell's composition. The gradient's components near a saddle can then be signed only beyond `d* ≈ sqrt(4·err/|H|) ≈ 6e-6` from it. That is above the bar's half, so sign proofs cannot shrink the node box enough to certify it.
+- **Viviani at 1x** (bench layout). The cylinder's seams pass through the node. The pair first refuses at `AlongRim`, then `Unresolved` at 0.0059.
+- **Viviani at 1000x.** `Unresolved` at 0.18. The field error grows as R², so `d*` grows to about 1e-4..1e-3. No subdivision certifies the node there.
+- **The pin** (`crates/ssi/src/trace2d.rs`, `crossing()`) builds these as follows:
+  1. Newton on the critical point.
+  2. A box of half-width `max(2·res/|P_s|, 100·sqrt(clear/curvature))` around it.
+  3. The roots on the box's edges are joined to the critical point by straight segments.
+  4. The rest of the cell is cut in eight.
+
+  This is not certified: the segments inside the box are assumed, not bounded. Ten of the pin's 12 wrong tangent answers are cases where scx builds a correct answer. Copying it would trade typed refusals for possibly wrong bodies, so it was not ported (truth over pin).
+
+### 81.4 Rejected experiments (reverted, not committed)
+
+- **Split saddle squares past the floor.** `viv-away` and `viv-cylseam` did not finish (subdivision without end around the node: the noise limit above).
+- **Smaller node size and a split node group.** The tee looped: the group stayed at 1.6e-5 and doubled its square count each round. Same root cause. A field-only fix cannot certify these nodes.
+
+### 81.5 Counts
+
+bbench, scx (pin from §75.2, unchanged):
+
+| group | scx before | scx after | pin |
+|---|---|---|---|
+| tangent (51 cases, 37 recipes) | 25 built / 11 refused / 1 wrong | 26 / 10 / 1 | 25 / 0 / 12 |
+| scale (15 cases, 8 recipes) | 5 / 3 / 0 | 5 / 3 / 0 | 7 / 0 / 1 |
+
+The only change is `equal-cylinders-crossing-a-hair-apart`: refused, now built.
+
+Work on the existing SSI paths: a probe through `general::intersect`, at resolution 1e-5 and bar `res.approx()`, measuring budget used and curve vertices. It was a throwaway example, not committed.
+
+| case | budget used before → after | vertices before → after |
+|---|---|---|
+| hair (cylinders 2e-4 apart) | 66,783 → 66,783 | 182,559 → 182,559 (bound 5.018e-6 → 2.518e-6) |
+| sphere r10 / cylinder r3 off-axis | 44,287 → 44,287 | 88,358 → 88,356 |
+| skewed tee (z offset 1) | 43,039 → 43,039 | 85,576 → 85,572 |
+| tee, Viviani x1, x1000 | 240, 220, 248 (refused) | unchanged |
+
+No work is added. Each seam cut saves one surface evaluation.
+
+### 81.6 Sources
+
+- the pin's `crates/ssi/src/trace2d.rs` (`crossing`, `critical_on`);
+- Dupont, Lazard, Lazard and Petitjean, "Near-optimal parameterization of the intersection of quadrics" (2008, the nodal-quartic cases);
+- Wang, Goldman and Tu, "Enhancing Levin's method for computing quadric-surface intersections" (2002);
+- Levin's pencil method (1976);
+- scx-testkit `ssi_truth` (`viviani`, `cylinders_perpendicular`) for the closed forms.
+
+No other kernel's code was read.
+
+### 81.7 Open
+
+- **Nodal quadric pairs in closed form.** This would build Viviani and the tee.
+  - Find the node `p`, where `∇Q_A(p) = k·∇Q_B(p)`, and the cone `K2 = A2 − k·B2`.
+  - Project from `p`. For a direction `v(φ) = e1/√μ1 + cos φ·e2/√|μ2| + sin φ·e3/√|μ3|` on the cone, `λ = −(∇Q_B(p)·v)/B2(v)`, and the curve is `p + λv`. This is an exact rational quartic, so `Curve::Nurbs` can hold it with no tracing error. The node is exact.
+  - Tee: `p = (0,0,big)`, `k = big/r`.
+  - Viviani family: `z = −b ± sqrt(2M)·sin((θ−φ)/2)`.
+  - This belongs in `scx-ssi`'s analytic module next to the Miller–Goldman forms. It needs a certified node test, a `NodeKind::Crossing` output and trimming of the quartic to the faces' extents.
+- **Seams through a node** (Viviani 1x, bench layout). `AlongRim` arises before the node is reached. The closed form above avoids it. The field path would need the node handled before the rim.
+- **Vertex counts.** 33k–100k vertices per branch at the Boolean's bar, from the global second-derivative sag bound. A per-span bound would cut this substantially. That is a separate performance row.

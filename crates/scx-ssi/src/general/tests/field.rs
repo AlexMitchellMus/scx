@@ -548,6 +548,83 @@ fn holds(case: &Case, t: &Traced) {
     );
 }
 
+/// Two equal perpendicular cylinders with axes a hair apart (brep-bench's
+/// `equal-cylinders-crossing-a-hair-apart`) at a Boolean's resolution and bar: the loop
+/// crosses the first cylinder's seam twice, and each cut there lies on the chord it cuts,
+/// so its branches keep the chord's bound and pass the bar (the cut placed on the surface
+/// counted the sag twice: 5.018e-6 against 5e-6). The curve holds the exact cylinders
+/// within its certificate, and every closed-form sample has a vertex near.
+#[test]
+fn a_seam_cut_keeps_its_chords_bound_at_a_booleans_bar() {
+    let (r, e) = (3.5, 2e-4);
+    let t = cylinders_perpendicular(r, r, e).unwrap();
+    let a = Surface::Cylinder(
+        Cylinder::new(
+            frame([0.0, 0.0, -7.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+            mm(r),
+            Sense::Forward,
+        )
+        .unwrap(),
+    );
+    let b = Surface::Cylinder(
+        Cylinder::new(
+            frame([-7.0, e, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+            mm(r),
+            Sense::Forward,
+        )
+        .unwrap(),
+    );
+    let ext = rect(0.0, 0.0, TAU * r, 14.0);
+    let res = Resolution::new(mm(1e-5)).unwrap();
+    let bar = res.approx().mm();
+    let traced = intersect(
+        &a,
+        &ext,
+        &b,
+        &ext,
+        [Accuracy::ZERO; 2],
+        res,
+        res.approx(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    assert!(
+        traced.nodes.iter().any(|n| n.kind == NodeKind::Seam),
+        "{traced:?}"
+    );
+    let mut pts = Vec::new();
+    for br in &traced.branches {
+        let bound = br.certificate.to_intersection.mm();
+        assert!(bound <= bar, "{bound} > {bar}");
+        let c = &br.curve;
+        let mut knots: Vec<f64> = c.knots().to_vec();
+        knots.dedup();
+        for &k in &knots {
+            let p = p3(c.point(k, Approach::Above).unwrap());
+            let off =
+                t.a.distance([p.x, p.y, p.z])
+                    .abs()
+                    .max(t.b.distance([p.x, p.y, p.z]).abs());
+            assert!(off <= bound + 1e-12, "{off} > {bound}");
+            pts.push(p);
+        }
+    }
+    // Every closed-form sample has a vertex near: the vertices are dense (each chord's sag
+    // within half the bar keeps them well under 1e-3 apart here), so no piece is missed.
+    let far = t
+        .curves
+        .iter()
+        .flat_map(|cv| cv.samples(100))
+        .map(|q| {
+            pts.iter()
+                .map(|&p| dist(p, p3(q)))
+                .fold(f64::INFINITY, f64::min)
+        })
+        .fold(0.0, f64::max);
+    assert!(far <= 1e-3, "a truth sample {far} from the trace");
+}
+
 // --- coincidence ------------------------------------------------------------------------
 
 fn flat(o: [f64; 3]) -> Surface {
