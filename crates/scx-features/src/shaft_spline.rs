@@ -43,6 +43,7 @@ use crate::error::{Caused, FeatureError, Stage, StepName};
 use crate::exit::{Featured, exit};
 use crate::params::Feature;
 use crate::spline_record::Spline;
+use crate::toothed::{Fill, SolidError, solid};
 
 /// A round face of the part and where the teeth start on it.
 #[derive(Debug, Clone, Copy)]
@@ -355,27 +356,30 @@ pub fn spline_body(spline: &Spline, cx: &mut Cx<'_>) -> Result<SplineBody, Error
         Vec3::new(1.0, 0.0, 0.0),
     )
     .ok_or_else(|| fail(Stage::Params, SplineCause::Frame))?;
-    let span = [0.0, n.length];
-    let finish = |body: Brep, cx: &mut Cx<'_>| {
-        let changes = Changes::made(&body);
-        exit(
-            Feature::ShaftSpline,
-            Done::new(body, changes, Report::empty(0)),
-            cx,
-            Contacts::Refused,
-        )
-    };
+    let within = cx.doc.resolution().approx().mm();
+    // The one toothed-solid builder (`toothed::solid`), shared with `gear`.
+    let part =
+        |outline: &Outline, fill: Fill, cx: &mut Cx<'_>| -> Result<Featured<NoItems>, Error> {
+            let (body, _, _, work) =
+                solid(outline, fill, &plane, [n.length, within], cx).map_err(|e| match e {
+                    SolidError::View(e) => fail(Stage::Make, SplineCause::Outline(e)),
+                    SolidError::Make(e) => cut_fail(Stage::Make, CutCause::Make(e)),
+                })?;
+            let changes = Changes::made(&body);
+            exit(
+                Feature::ShaftSpline,
+                Done::new(body, changes, Report::empty(work)),
+                cx,
+                Contacts::Refused,
+            )
+        };
     let shaft = if matches!(n.make, SplineMake::Shaft | SplineMake::Both { .. }) {
-        let r = region(loop_of(&p.shaft, cx)?, Vec::new(), cx)?;
-        Some(finish(tool(&r, &plane, span, cx)?, cx)?)
+        Some(part(&p.shaft, Fill::Within { bore: None }, cx)?)
     } else {
         None
     };
     let hub = match n.make.hub_diameter() {
-        Some(od) => {
-            let r = region(vec![circle(od / 2.0)], vec![loop_of(&p.hub, cx)?], cx)?;
-            Some(finish(tool(&r, &plane, span, cx)?, cx)?)
-        }
+        Some(od) => Some(part(&p.hub, Fill::Around { outer: od / 2.0 }, cx)?),
         None => None,
     };
     if shaft.is_none() && hub.is_none() {
