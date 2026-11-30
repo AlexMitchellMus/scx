@@ -40,7 +40,7 @@ fn scoped(b: &Brep, base: &Brep) -> Result<(), ContractError> {
 }
 
 fn finish_in(d: Draft, doc: &Document) -> Option<Brep> {
-    d.finish(doc).ok().map(|x| x.0)
+    d.finish_unoriented(doc).ok().map(|x| x.0)
 }
 
 fn kind(k: Kind) -> Brep {

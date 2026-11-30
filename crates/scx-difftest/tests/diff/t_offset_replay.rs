@@ -188,6 +188,14 @@ enum Act {
 #[derive(Clone, Copy, Debug)]
 enum Truth {
     Vol(f64),
+    /// A body with all its closed forms: volume, boundary area and the face, edge and
+    /// vertex counts, volume and area each within `rel` (the zero offset is the input).
+    Exact {
+        vol: f64,
+        area: f64,
+        counts: [usize; 3],
+        rel: f64,
+    },
     Refuse,
 }
 
@@ -273,7 +281,7 @@ fn name_of(debug: &str) -> String {
 fn judge(truth: Truth, got: Result<f64, Land>) -> Land {
     match (truth, got) {
         (_, Err(l)) => l,
-        (Truth::Vol(want), Ok(v)) => {
+        (Truth::Vol(want) | Truth::Exact { vol: want, .. }, Ok(v)) => {
             let e = (v - want).abs() / want.abs().max(1.0);
             if e <= REL {
                 Land::Truth { contract: true }
@@ -483,6 +491,33 @@ fn vol_scx(b: &Brep) -> Result<f64, Land> {
     .map_err(|e| Land::Failed(format!("volume {}", name_of(&format!("{e:?}")))))
 }
 
+/// An exact body: its counts, volume and area each to `rel` (judged on their own, not at the
+/// pin's `REL`).
+fn judge_exact(out: &Brep, vol: f64, area: f64, counts: [usize; 3], rel: f64, solid: bool) -> Land {
+    let got = [out.faces().len(), out.edges().len(), out.vertices().len()];
+    let acc = RelAccuracy::new(1e-12).expect("accuracy");
+    let (mut scratch, mut budget, stop) = (Scratch::new(), Budget::unlimited(), Stop::new());
+    let v = match volume(out, acc, &mut scratch, &mut budget, &stop) {
+        Ok(e) => e.value,
+        Err(e) => return Land::Failed(format!("volume {}", name_of(&format!("{e:?}")))),
+    };
+    let a = match scx_mass::area(out, acc, &mut scratch, &mut budget, &stop) {
+        Ok(e) => e.value,
+        Err(e) => return Land::Failed(format!("area {}", name_of(&format!("{e:?}")))),
+    };
+    let (ev, ea) = ((v - vol).abs() / vol, (a - area).abs() / area);
+    if std::env::var("SCX_OFFSET_ONLY").is_ok() {
+        eprintln!("exact: counts {got:?} vol {v:e} err {ev:e} area {a:e} err {ea:e} solid {solid}");
+    }
+    if got != counts {
+        Land::Failed(format!("counts {got:?} want {counts:?}"))
+    } else if ev <= rel && ea <= rel {
+        Land::Truth { contract: solid }
+    } else {
+        Land::Differs(ev.max(ea))
+    }
+}
+
 fn land_err(e: &OffsetError) -> Land {
     let n = name_of(&format!("{e:?}"));
     match e {
@@ -540,6 +575,15 @@ fn run_scx(c: &Case) -> Land {
     let solid = with_cx(|cx| scx_check::check(&out, cx, Scope::Import))
         .map(|f| f.class == Class::Solid)
         .unwrap_or(false);
+    if let Truth::Exact {
+        vol,
+        area,
+        counts,
+        rel,
+    } = c.truth
+    {
+        return judge_exact(&out, vol, area, counts, rel, solid);
+    }
     match judge(c.truth, vol_scx(&out)) {
         Land::Truth { .. } => Land::Truth { contract: solid },
         l => l,
@@ -1317,15 +1361,48 @@ fn cases_sheets(v: &mut Vec<Case>) {
     ));
 }
 
-/// `hostile_arguments_are_refused`: a thickness of zero, not a number or 2e6 is refused by
-/// each of the four operations, and a solid is not thickened.
+/// `hostile_arguments_are_refused`: not a number is refused by each of the four operations,
+/// a solid is not thickened, and a zero wall (`shell`, `thicken`) has no solid. Two rulings
+/// differ from the pin (04, OF12): a zero distance in `offset_faces` and `offset_sheet` is
+/// the input body, and 2e6 mm builds where it meets its closed form.
 fn cases_hostile(v: &mut Vec<Case>) {
-    for (label, t) in [("0", 0.0), ("nan", f64::NAN), ("2e6", 2e6)] {
+    // The closed forms. A zero distance is the input: the 30 x 20 x 10 block, 6 faces, 12
+    // edges, 8 vertices, area 2 (600 + 300 + 200). At 2e6 the faces move out and meet at
+    // sharp corners (`Join::Extend`): a box of each side + 2 t.
+    let boxed = |t: f64| {
+        let (a, b, c) = (30.0 + 2.0 * t, 20.0 + 2.0 * t, 10.0 + 2.0 * t);
+        (a * b * c, 2.0 * (a * b + b * c + c * a))
+    };
+    let exact = |vol: f64, area: f64, rel: f64| Truth::Exact {
+        vol,
+        area,
+        counts: [6, 12, 8],
+        rel,
+    };
+    let big = 2e6;
+    let (bv, ba) = boxed(big);
+    // The shell of the closed block outward: the outer box with the block as its cavity, two
+    // shells, so 12 faces, 24 edges and 16 vertices.
+    let shell_big = Truth::Exact {
+        vol: bv - 6000.0,
+        area: ba + 2200.0,
+        counts: [12, 24, 16],
+        rel: 1e-9,
+    };
+    // The top face moved out: a prism 30 x 20 x (10 + t).
+    let top_big = exact(600.0 * (10.0 + big), 1200.0 + 100.0 * (10.0 + big), 1e-9);
+    let input = exact(6000.0, 2200.0, 1e-12);
+    for (label, t) in [("0", 0.0), ("nan", f64::NAN), ("2e6", big)] {
+        let (shell_truth, move_truth, sheet_truth) = match label {
+            "0" => (Truth::Refuse, input, input),
+            "2e6" => (shell_big, top_big, exact(bv, ba, 1e-9)),
+            _ => (Truth::Refuse, Truth::Refuse, Truth::Refuse),
+        };
         v.push(case(
             &format!("hostile-shell-{label}"),
             block(),
             shell_of(&[], t),
-            Truth::Refuse,
+            shell_truth,
         ));
         v.push(case(
             &format!("hostile-offset-faces-{label}"),
@@ -1334,7 +1411,7 @@ fn cases_hostile(v: &mut Vec<Case>) {
                 faces: vec![z_at(10.0)],
                 d: t,
             },
-            Truth::Refuse,
+            move_truth,
         ));
         v.push(case(
             &format!("hostile-thicken-{label}"),
@@ -1349,7 +1426,7 @@ fn cases_hostile(v: &mut Vec<Case>) {
             &format!("hostile-offset-sheet-{label}"),
             block(),
             Act::SheetOffset { d: t },
-            Truth::Refuse,
+            sheet_truth,
         ));
     }
     v.push(case(
@@ -1604,6 +1681,7 @@ fn guarded(f: impl FnOnce() -> Land) -> Land {
 fn line(c: &Case, scx: &Land, pin: &Land) -> String {
     let truth = match c.truth {
         Truth::Vol(_) => "vol",
+        Truth::Exact { .. } => "exact",
         Truth::Refuse => "refuse",
     };
     format!(

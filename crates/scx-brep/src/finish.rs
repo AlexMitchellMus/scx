@@ -2,14 +2,16 @@
 //! What `finish` refuses (01 §2.3): the draft comes back whole with the cause, so the
 //! caller can repair it or report it.
 //!
-//! Three groups of checks run in order, and the first failure is the cause:
+//! Four groups of checks run in order, and the first failure is the cause:
 //!
 //! - every curve is attached ([`FinishCause::MissingCurve`]);
 //! - the structure is a body ([`StructureCause`]): references resolve (what the views rely
 //!   on), then radial completeness, loops, sides, shells and regions;
 //! - the cheap geometry check ([`GeometryCause`]): ends within their vertices' balls, pcurves
 //!   on their edges, loops closed and oriented in uv, and the pole and seam rules
-//!   (Edgeuse 7, Edgeuse 20, Face 24).
+//!   (Edgeuse 7, Edgeuse 20, Face 24);
+//! - each closed shell encloses the side of its region it bounds ([`OrientationCause`],
+//!   74 §100).
 //!
 //! Within a group the checks walk records in kind order (regions, shells, faces, edges,
 //! vertices), then id order, so the cause is the same on every run.
@@ -39,6 +41,8 @@ pub enum FinishCause {
     Structure(StructureCause),
     /// The geometry does not fit the structure.
     Geometry(GeometryCause),
+    /// A closed shell encloses the wrong side of its region, or its side cannot be decided.
+    Orientation(OrientationCause),
 }
 
 impl FinishCause {
@@ -49,7 +53,7 @@ impl FinishCause {
     pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::MissingCurve { .. } => ErrorKind::Defect,
-            Self::Structure(_) | Self::Geometry(_) => ErrorKind::Refused,
+            Self::Structure(_) | Self::Geometry(_) | Self::Orientation(_) => ErrorKind::Refused,
         }
     }
 
@@ -60,6 +64,7 @@ impl FinishCause {
             Self::MissingCurve { .. } => "missing_curve",
             Self::Structure(cause) => cause.name(),
             Self::Geometry(cause) => cause.name(),
+            Self::Orientation(cause) => cause.name(),
         }
     }
 }
@@ -70,11 +75,82 @@ impl fmt::Display for FinishCause {
             Self::MissingCurve { edge } => write!(f, "edge {edge} has no curve"),
             Self::Structure(cause) => cause.fmt(f),
             Self::Geometry(cause) => cause.fmt(f),
+            Self::Orientation(cause) => cause.fmt(f),
         }
     }
 }
 
 impl core::error::Error for FinishCause {}
+
+/// How a closed shell fails the orientation check (74 §100). `volume` is the volume the
+/// shell's faces enclose with their normals taken away from the shell's own region: positive
+/// where the region is inside the shell, negative where it is outside. Cubic millimetres.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum OrientationCause {
+    /// The body is inside out: the outside region's closed shell encloses a positive
+    /// volume, or a bounded region's shells all enclose a negative one.
+    Inward {
+        /// The shell.
+        shell: ShellId,
+        /// Its region.
+        region: RegionId,
+        /// The volume.
+        volume: f64,
+    },
+    /// The shell's volume is too near zero for the quadrature's error to decide its sign.
+    Undecided {
+        /// The shell.
+        shell: ShellId,
+        /// The best estimate of its volume.
+        volume: f64,
+        /// The estimated error.
+        error: f64,
+    },
+}
+
+impl OrientationCause {
+    /// The shell the cause names.
+    #[must_use]
+    pub const fn shell(&self) -> ShellId {
+        match self {
+            Self::Inward { shell, .. } | Self::Undecided { shell, .. } => *shell,
+        }
+    }
+
+    /// The stable name.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::Inward { .. } => "inward_shell",
+            Self::Undecided { .. } => "orientation_undecided",
+        }
+    }
+}
+
+impl fmt::Display for OrientationCause {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::Inward {
+                shell,
+                region,
+                volume,
+            } => write!(
+                f,
+                "shell {shell} of region {region} is inside out: it encloses {volume} mm^3 \
+                 on the wrong side"
+            ),
+            Self::Undecided {
+                shell,
+                volume,
+                error,
+            } => write!(
+                f,
+                "the side shell {shell} encloses is undecided: {volume} mm^3 within {error}"
+            ),
+        }
+    }
+}
 
 /// How a draft's structure fails to be a body. The lowest failing id is named, so the
 /// cause is the same on every run.

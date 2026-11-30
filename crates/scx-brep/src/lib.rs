@@ -55,7 +55,7 @@ pub use draft::{
     Draft, EdgeJoin, FaceMerge, Healed, Left, Refusal, ReverseError, TransformError, Why,
 };
 pub use error::{Absent, TableFull};
-pub use finish::{FinishCause, GeometryCause, StructureCause, Unfinished};
+pub use finish::{FinishCause, GeometryCause, OrientationCause, StructureCause, Unfinished};
 pub use id::{EdgeId, Entity, EntityKind, FaceId, IdMap, RegionId, ShellId, VertexId};
 pub use pcurve::{ExactLoop, FitCause, FittedUse, Given, PcurveWriteError, Projected};
 pub use proof::{Contacts, ContractProof};

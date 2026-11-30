@@ -14094,6 +14094,70 @@ Six cases now build, and none got worse:
 - Make the fold's `at` the least radius of curvature.
 - General (non-revolution) NURBS poles.
 - A revolution group that is open, or that touches non-revolution faces, still runs the old route.
+## 100. CO23 as built (11-30)
+
+`Draft::finish` now refuses a closed shell that encloses the wrong side of its region, in `scx-brep` (`check/orient.rs`), and `Draft::finish_unoriented` is the finish for builders that decide orientation afterwards. Nothing in `scx-offset` or `scx-blend` changed.
+
+**Sources.** The pin's `finish` has no such check (the NURBS ball it accepts inside out is what 74 §98 found); CO21's `nurbs_solid` quadrature (a 4-point Gauss rule on every knot span) and the MA4 certified sign in `scx-mass` (`volume_sign`, the pin's `enclosure.rs`) for what a sign certificate is. The divergence theorem and Green's theorem on a trimmed face (Mantyla, solid modelling; Patrikalakis-Maekawa on trimmed-surface integrals), from memory. Gauss-Legendre 2, 4, 6 and 10 point rules from the standard tables. No permissive kernel's source was read.
+
+**What is checked.** For a closed shell `S` (no wire, no lone vertex, no face on both its sides), `V(S) = 1/3 sum (P - c) . n_away dA` over its face sides, `n_away` the natural normal turned away from the shell's own region and `c` the mean of the shell's vertices. `V > 0` when the region is inside the shell. Rules, per region: the outside's closed shells must each have `V < 0`; a bounded region whose shells are all closed must have one with `V > 0`. A body that breaks either is `FinishCause::Orientation(OrientationCause::Inward { shell, region, volume })` (`inward_shell`). A sign the quadrature cannot separate from zero is `OrientationCause::Undecided { shell, volume, error }` (`orientation_undecided`), never a guess. The touched path checks the shells of the written faces and every sibling shell of their regions; a body finished with `finish_unoriented` remembers it and a draft of it is finished whole.
+
+**How the volume is found.** A face's term is `1/3 integral of h = (S - c) . (S_u x S_v)` over its uv domain.
+- A plane has `h` constant: `h` times the area of its loops, `1/2` closed integral of `(p - p0) x p'` along the edges' own curves. A straight edge is exact (closed form); any other by Gauss rules. Planar bodies (the block) cost no evaluation of any surface or curve.
+- Any other face: Green's theorem, `integral of h = closed integral of H dv`, `H(u, v) = integral from u_ref to u of h(s, v) ds`, nested Gauss rules over the trim's pieces and the surface's breaks (an analytic kind's arc joins, a net's corners; the spans between a net's corners are grouped, so a net of thousands of spans costs what a small one does).
+- Each try runs two rules; the second's value is kept and their difference is its error. The shell's sign must clear four times the summed error plus 1e-12 of the summed absolute face terms. Four tries in turn, each only where the one before could not decide: (2, 4) points on coarse pieces, (4, 6), (6, 10) with four times the pieces, (6, 10) with sixteen times. Beyond the last, `Undecided`. A shell whose volume and error are both under 1e-12 of the cube of its largest extent encloses nothing to the arithmetic's precision (the loft that returns to its start plane is two coincident passes) and has no side to be wrong about: it is accepted.
+
+**Decisions (proposed coordinator rulings).**
+1. **A quadrature with a two-rule error bound, not interval arithmetic.** For: cheap (a block costs no evaluation, a cylinder 320), no dependency on `scx-mass` (which depends on `scx-brep`); `finish` already runs on every operation. Against: not a rigorous certificate: a kink the pieces miss can make two rules agree on a wrong value; it does not catch a shell that meets itself. Adversarial check: the closed forms (block 120, cylinder 197.92...) to 1e-8 and the cone-and-cylinder wedge to 1e-6 (the first draft broke the cone by treating its `u` as an angle: it is the rational arc parameter, so pieces are cut at the arc joins, not by width); `scx-mass`'s `volume_sign` remains the certified sign where one is wanted (`scx-stitch`, `scx-step` use it), and `Undecided` names what the estimate could not settle.
+2. **Region rules by sign, not by topology.** For: the outside's shell must enclose negative volume whoever built the body, and a cavity wall (negative volume, solid side) needs no special case. Against: a body with two overlapping positive shells in one region passes. Adversarial check: tests flip every face of a block, cylinder, NURBS ball and two cavity cubes (refused by the outside), and only a cavity's lining (refused by the cavity's own region, volume negative).
+3. **`finish_unoriented`, not a flag on `Document` or on `finish`.** For: the callers that need it are few and each decides orientation by a certified sign right after (`scx-stitch`'s trial body, `scx-step`'s first finish, `scx-boolean`'s `pinch` trial), plus the tests of what reads an inside-out body; a named method says so at the call. Against: a way round the check. Adversarial check: the body remembers it, so `edit().finish()` of it checks whole and cannot launder it (a test).
+
+**Callers moved to `finish_unoriented`** (each decides orientation after, by a certified sign, and finishes again checked): `scx-stitch` (the trial body of `solid`), `scx-step` (`finish_draft`'s first finish), `scx-boolean` (`pinch`'s trial body). Test helpers that build inside-out bodies on purpose: `scx-check` (`contract.rs`, `since.rs` and one unit test) and `scx-mass`'s `enclosure.rs`; none removed or weakened.
+
+**Tests** (`scx-make/tests/inward_finish.rs`, 5): a block, a cylinder, a NURBS ball far from the origin, a cube with a cylindrical and one with a spheroidal cavity, each with every face's two sides swapped is refused `inward_shell` by the outside region with a positive volume, the cavities' linings alone by their own region with a negative one, the bodies as made finish, and an unoriented body is not laundered by an edit. Existing: `scx-brep`, `scx-make`, `scx-check`, `scx-record`, `scx-stitch`, `scx-repair`, `scx-import-sc`, `scx-mass`, `scx-step`, `scx-boolean` (all but `algebra`) pass.
+
+**Work counts** (release, one `finish_checking_all` of a finished body, measured with a throwaway evaluation counter and timer, not committed; pin-free).
+
+| body | before | after: evaluations added | after: time |
+|---|---|---|---|
+| block (6 planes) | 5 us | 0 | 5 us + the shell scan |
+| cylinder (2 planes, 1 wall) | 4 us | 320 | 24 us |
+| fillet corpus body (plate with a rounded elliptic hole rim: 14 faces, 4 procedural walls, 4 NURBS blend faces) | 95 us | 5740 | 1.5 ms |
+
+Planar and straight-edged bodies pay a pass over the face sides; a body of curved faces pays about 20 us per analytic face and 100-300 us per net face. The untouched shells of an edit are not re-measured.
+
+**Open.** Closed forms for the analytic faces bounded by iso lines (cylinder, cone, sphere, torus: no quadrature at all); a rigorous interval version where a certificate is wanted (`scx-mass`'s enclosure, reached from `finish` only if the crate order allowed it); a producer that proves its own orientation could skip the check; a shell that meets itself.
+
+### 100.1 CO23 second pass (11-30): support planes, extreme points, closed forms
+
+**Cause of the three failures on the first draft of this pass.** The support-plane test judged shells of sheet bodies, whose faces have the same shell on both sides. Such a shell encloses nothing, and every test here assumes each face separates the shell's region from another one, so the plane test returned a side for it and the region rules raised a spurious `Inward` (its volume reported `NaN`). Now a shell with any face that has it on both sides is not judged, as the volume path already did (`measure` returned `None` for it). No test changed.
+
+**Order of decision, per closed shell.**
+1. *Support plane*: one of the shell's first three planar faces whose plane has every face of the shell on one side. A plane face's range is the affine range of its frame over its uv box (widened by `2e-12` of its scale); any other face's range comes from its cached `SurfaceBox` (the same enclosure the queries use, kept with the record), with `1e-12` relative slack at the box corners; failing that, the net hull or interval range as before. Sides must clear `1e-9` of the extent, and the far side `1e3` times that, so a flat shell is never decided here. The body lies on the side the shell does; the face's outward normal points the other way.
+2. *Extreme point*, only for shells with a NURBS face: for each axis direction `d`, an interpolated control point `P` of a net (clamped ends or an inner knot of multiplicity exactly the degree in both directions, not on the domain's edge) with `d . P` at least the upper bound of `d . x` over every face (nets by their exact control hull). The ray from `P` along `d` meets no face, so it lies on the unbounded side. If the normal is within 60 degrees of `+d` or `-d` from all four sides of the knots, and `P` is certainly inside the face's region (`Boundary::side`), the sign follows as for a support plane.
+3. *Volume*, as in §100, but in closed form for planes with conic edges and for every turned face (cylinder, cone, sphere, torus) along pcurves on iso lines.
+
+**Closed forms (new `scx-surface::revolution`, `Surface::turned`).** For a surface of revolution `S = O + rho(phi) e(theta) + zeta(phi) Z`, `h = (S - c) . (S_theta x S_phi)` has a potential in `theta`: `P = sigma(rho zeta' a + (rho^2 zeta' - rho rho' (b + zeta)) T)`, with `a`, `b` and `T` from `c` in the surface's frame and `sigma` the sense. Along a meridian (an iso-`theta` pcurve) the integral of `P dphi` is closed. For a line profile (cylinder, cone) it is a quadratic in the profile parameter. For a circle profile (sphere, torus), with `s = sin phi`, it is `I1 = R m s + m^2 (phi/2 + sin 2phi / 4)` and `I2 = m[(R^2 + m^2) s + R m phi - R b cos phi + m R (phi/2 + sin 2phi / 4) + m b s^2 / 2]`. Iso-`phi` pcurves (parallels) add nothing. Any other pcurve keeps the Gauss rules over `P`. A plane's conic edge contributes its segment area in closed form. The test `the_closed_forms_match_quadrature_of_the_volume_integrand` (in `revolution.rs`) checks all four kinds in a tilted frame, in both senses, against Simpson's rule on 2000 panels, to 1e-8.
+
+**Sources.** Divergence and Green's theorems, as §100. The extreme-point argument is the standard one for orienting a closed surface: the point of a surface farthest along a direction has its outward normal along that direction. The interpolation of control points at full-multiplicity knots is from Piegl-Tiller, *The NURBS Book*, ch. 2-3, from memory. The closed forms are derived here and checked by the test above. No permissive kernel's source was read.
+
+**Decisions (proposed coordinator rulings).**
+1. **Support planes first, by enclosures already cached.** For: most bodies have a planar face on their hull (blocks, extrusions, plates), and the test is a few dot products per face against the `SurfaceBox` the queries keep anyway. Against: a box enclosure is loose for curved faces, so a plane is missed when a wall bulges past its box corner; that falls through to the next test, never to a wrong answer. Adversarial check: an enclosure is a bound, so a plane passed has the whole shell on one side for real; the `1e3` far-side margin stops a coplanar sheet, and the sides fix stops sheet shells. All 5 `inward_finish` tests (flipped block, cylinder, NURBS ball and cavities) are still refused.
+2. **Extreme control points for nets, not for exact shells.** For: a NURBS ball or blend has an interpolated control point on its hull in most axis directions, so it decides with one jet and one insideness query instead of a quadrature. Against: an extra pass over the nets when it fails, and an insideness query (`Boundary::side`) that costs about as much as the quadrature for a one-face ball. Adversarial check: the point is on the surface exactly (full multiplicity), at least as far along `d` as any face's bound (so the ray from it leaves the body), and the normal is checked from all four sides of the knots; a point on the domain's edge is skipped (it may be across a seam). The flipped NURBS ball is refused.
+3. **Closed forms, not finer quadrature, for turned faces.** For: exact, and no evaluation of the surface. Against: more code (the `Turned` profile and two meridian forms). Adversarial check: the quadrature test above, plus the cylinder and cavity volumes in `inward_finish`.
+
+**Times** (release, per `finish_checking_all` of a finished body, a throwaway timer on server-class hardware, not committed; base is main before CO23, best of two interleaved long runs, noise about 10%).
+
+| body | base | §100 (quadrature, from its table) | now |
+|---|---|---|---|
+| block (6 planes) | 4.3 us | 5 us | 4.7 us (+9%) |
+| cylinder (2 planes, 1 wall) | 3.1 us | 24 us | 3.4 us (+9%) |
+| NURBS ball (1 net face) | 4.5 us | not timed | 6.7 us (+49%) |
+| fillet corpus body (14 faces) | 69 us | 1.5 ms | 69 us (+1%) |
+
+Difftests (debug, same host, back to back): `t_fillets` 66.0 s base, 67.2 s now; `t_booleans` 38.3 s and 38.7 s; `t_local` 0.15 s and 0.14 s; all pass. Full nextest of `scx-brep`, `scx-stitch`, `scx-features` and `scx-surface` (895 pass) and `scx-make`'s `inward_finish`, `closed_solids` and `closed_form` (24 pass).
+
+**Open.** The one-face NURBS ball pays about 2 us (+49%) for its insideness query; a cheaper test for faces whose loops lie on the domain's edge would remove it. The block and cylinder pay for the shell map and the support test, about 0.5 us. Shells with no support plane and no extreme point still fall to the quadrature (blends without a planar face on their hull).
 
 ## 105. MR1v as built (11-30)
 
