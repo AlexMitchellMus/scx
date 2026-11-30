@@ -21,12 +21,16 @@
 //!   enclosure moves the range most, until its range is within the tolerance. A trim that is
 //!   itself the maximum (a cut of a cylinder at `z = 0.3`) leaves no cell at all: the
 //!   boundary term is the answer.
-//! - **A sphere** needs no interior search (research 74 §55c): a coordinate's only critical
-//!   point on it that can be a largest value is the centre plus the radius along the axis. A
-//!   face that holds that point reaches it; a face that proves it outside has its largest
-//!   value on the boundary. Only where the face's region test cannot tell does the search
-//!   run. The search's cells each ask the region, which is what made a sphere's view cost
-//!   milliseconds.
+//! - **Closed forms first** (BW12, the "sure box"). A line, circle or ellipse edge has its
+//!   largest at an end or at one interior peak (`c + hypot(p, q)` at `atan2(q, p)`), so it
+//!   is boxed from its ends and that peak when `iv` holds it, with no cell. On a face, the
+//!   surface's own interior extreme is closed form too (research 74 §55c for the sphere): a
+//!   plane and a cylinder have none the boundary does not reach, a cone's is its apex, a
+//!   sphere's and a ring torus's one point. A face that holds that point reaches it; one
+//!   that proves it outside has its largest on the boundary. Only a NURBS or procedural
+//!   face, a horn torus, or a region test that cannot tell (the point near the boundary)
+//!   runs the cells. The search's cells each ask the region, which is what made a sphere's
+//!   view cost milliseconds.
 //!
 //! The tolerance is a thousandth of the body's coincidence zone (and never below the rounding
 //! of the entity's coordinates), so the box exceeds the true one by about that and by the
@@ -53,9 +57,11 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
+use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::hash::mix;
 use scx_num::interval::{Ivl, round_down, round_up};
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::Surface;
@@ -444,6 +450,11 @@ impl Run<'_> {
             }
             best = best.max(v.hi);
         }
+        // A line, circle or ellipse: its largest is at an end or at the one interior peak,
+        // which has a closed form. No cell is searched.
+        if let Some(top) = conic_peak(curve, iv, axis, sign) {
+            return Ok(Some(best.max(top)));
+        }
         if let Some((corners, scanned)) = polyline_max(curve, iv, axis, sign) {
             // One unit for the ends and one for every 256 corners read.
             self.charge(1 + scanned / 256)?;
@@ -588,31 +599,50 @@ impl Run<'_> {
                 } else {
                     -pick(edges.min().x, edges.min().y, edges.min().z, axis)
                 };
-                // The loose box (the surface over the uv hull, grown by `margin`) bounds the
-                // side too: where the edges already reach it, the interior has nothing to add.
-                let cap = face.bounding_box().map(|l| {
-                    let side = if sign > 0.0 {
-                        pick(l.max().x, l.max().y, l.max().z, axis)
-                    } else {
-                        -pick(l.min().x, l.min().y, l.min().z, axis)
-                    };
-                    let raw = round_up(side - margin);
-                    raw + 4.0 * f64::EPSILON * raw.abs()
-                });
-                // On a sphere the side has a closed form (`peak`): the surface's own extreme
-                // bounds every face on it, and where the face holds that point or proves it
-                // outside, the search has nothing to add.
-                let peak = peak(face, axis, sign);
-                let cap = match (cap, peak) {
-                    (Some(c), Some((p, _))) => Some(c.min(p)),
-                    (None, Some((p, _))) => Some(p),
-                    (c, None) => c,
+                // The closed forms first (the "sure box": the boundary's closed forms and the
+                // surface's own extreme): a plane or cylinder has no interior extreme to add,
+                // a cone's is its apex, a sphere's and torus's one point. Only where the
+                // face's region cannot tell whether it holds that point does the search run.
+                let interior = interior(face, axis, sign);
+                let sure = match interior {
+                    Interior::Boundary => Some(on_edges),
+                    Interior::Peak { top, at } => {
+                        if top <= on_edges + tol {
+                            Some(on_edges.max(top))
+                        } else {
+                            match at {
+                                Some(UvSide::Inside) => Some(top),
+                                Some(UvSide::Outside) => Some(on_edges),
+                                _ => None,
+                            }
+                        }
+                    }
+                    Interior::Search => None,
                 };
-                let best = match (cap, peak.map(|p| p.1)) {
-                    (Some(c), _) if c <= on_edges + tol => on_edges.max(c),
-                    (Some(c), Some(Some(UvSide::Inside))) => on_edges.max(c),
-                    (_, Some(Some(UvSide::Outside))) => on_edges,
-                    _ => self.interior_max(face, uv, axis, sign, on_edges, tol)?,
+                let best = if let Some(b) = sure {
+                    b
+                } else {
+                    // The loose box (the surface over the uv hull, grown by `margin`) bounds
+                    // the side too: where the edges already reach it, the interior has
+                    // nothing to add.
+                    let cap = face.bounding_box().map(|l| {
+                        let side = if sign > 0.0 {
+                            pick(l.max().x, l.max().y, l.max().z, axis)
+                        } else {
+                            -pick(l.min().x, l.min().y, l.min().z, axis)
+                        };
+                        let raw = round_up(side - margin);
+                        raw + 4.0 * f64::EPSILON * raw.abs()
+                    });
+                    let cap = match (cap, interior) {
+                        (Some(c), Interior::Peak { top, .. }) => Some(c.min(top)),
+                        (None, Interior::Peak { top, .. }) => Some(top),
+                        (c, _) => c,
+                    };
+                    match cap {
+                        Some(c) if c <= on_edges + tol => on_edges.max(c),
+                        _ => self.interior_max(face, uv, axis, sign, on_edges, tol)?,
+                    }
                 };
                 let slot = if sign > 0.0 {
                     hi.get_mut(axis)
@@ -800,35 +830,156 @@ fn polyline_max(curve: &Curve, iv: Extent1d, axis: usize, sign: f64) -> Option<(
     Some((best, (end.saturating_sub(first)) as u64))
 }
 
-/// On a sphere face, the closed form of one side: an upper bound of `sign * coordinate(axis)`
-/// over the whole sphere (the centre's coordinate plus the radius, rounded up), and where the
-/// face lies against the one point that reaches it; `None` on any other surface.
+/// What a face's surface says of the interior of one side (the largest of
+/// `sign * coordinate(axis)` over the face), beyond the face's boundary.
+#[derive(Clone, Copy)]
+enum Interior {
+    /// The boundary decides: the surface has no interior extreme that a face's boundary does
+    /// not reach (a plane's coordinate is linear; a cylinder's largest is a whole generator
+    /// line, which leaves any face across its boundary at the same value; a cone's is its
+    /// apex or such a line).
+    Boundary,
+    /// The surface's one extreme `top`, an upper bound over the whole surface (rounded up),
+    /// and where the face lies against the point that reaches it (`None` when its region
+    /// cannot tell). The face's largest is `top` where it holds the point and the boundary's
+    /// where it proves it outside.
+    Peak { top: f64, at: Option<UvSide> },
+    /// No closed form: the cells decide (a NURBS or procedural surface, a horn torus).
+    Search,
+}
+
+/// The closed form of one side's interior extreme on an analytic surface (research 74, BW12).
 ///
-/// The coordinate's only critical point on a sphere that can be a largest value is that
-/// point (centre plus radius along the axis; the other, opposite, is the least). So over a
-/// face the largest is there when the face holds it, and on the face's boundary when the face
-/// proves it outside. Where `Face::contains_uv` says `Near` or cannot tell, the caller
-/// searches as for any surface.
-fn peak(face: Face<'_>, axis: usize, sign: f64) -> Option<(f64, Option<UvSide>)> {
-    let Surface::Sphere(s) = face.surface() else {
-        return None;
+/// Over a surface the coordinate's critical points are:
+/// - a plane: none (linear, or constant when the normal is along the axis);
+/// - a cylinder: only where its axis is square to the coordinate, and then a whole generator
+///   line at the coordinate's top, which a face holding any of it leaves by its boundary;
+/// - a cone: its apex, and the generator line where the coordinate is flat (same argument);
+/// - a sphere: the centre plus the radius along the axis (§55c);
+/// - a ring torus: the one local largest, at the tube's centre circle's point along the axis's
+///   shadow in the torus plane, plus the minor radius along the axis, which is a whole circle
+///   where the axis is the torus's own (a face holding any point of it reaches the top, and
+///   one that holds none but crosses it leaves by its boundary, so a single test point of the
+///   circle decides as for a point).
+fn interior(face: Face<'_>, axis: usize, sign: f64) -> Interior {
+    let pick3 = |p: Point3| pick(p.x, p.y, p.z, axis);
+    let up = |v: f64| {
+        let v = round_up(v);
+        v + 4.0 * f64::EPSILON * v.abs()
     };
-    let o = s.frame().origin();
-    let r = s.radius().mm();
-    let c = sign * pick(o.x, o.y, o.z, axis);
-    let top = round_up(round_up(c) + r);
-    let top = top + 4.0 * f64::EPSILON * top.abs();
-    let p = o + pick(
-        Vec3::new(sign * r, 0.0, 0.0),
-        Vec3::new(0.0, sign * r, 0.0),
-        Vec3::new(0.0, 0.0, sign * r),
-        axis,
-    );
     let uv = face.uv_box();
-    let foot = match s.invert(p, uv.as_ref()) {
-        scx_surface::Inversion::Inside(f) | scx_surface::Inversion::Outside(f) => f.at,
+    match face.surface() {
+        Surface::Plane(_) | Surface::Cylinder(_) => Interior::Boundary,
+        Surface::Sphere(s) => {
+            let o = s.frame().origin();
+            let r = s.radius().mm();
+            let top = up(round_up(sign * pick3(o)) + r);
+            let p = o + pick(
+                Vec3::new(sign * r, 0.0, 0.0),
+                Vec3::new(0.0, sign * r, 0.0),
+                Vec3::new(0.0, 0.0, sign * r),
+                axis,
+            );
+            let foot = s.invert(p, uv.as_ref()).into_foot().at;
+            Interior::Peak {
+                top,
+                at: face.contains_uv(foot),
+            }
+        }
+        Surface::Cone(c) => {
+            let pole = c.pole();
+            let top = up(sign * pick3(pole.point));
+            let at = uv.and_then(|b| {
+                let u = 0.5 * (b.min().x + b.max().x);
+                face.contains_uv(Point2::new(u, pole.v))
+            });
+            Interior::Peak { top, at }
+        }
+        Surface::Torus(t) => {
+            if t.pole().is_some() {
+                return Interior::Search;
+            }
+            let f = t.frame();
+            let (x, y) = (f.x(), f.y());
+            let (xa, ya) = (pick(x.x, x.y, x.z, axis), pick(y.x, y.y, y.z, axis));
+            let rho = (Ivl::from(xa) * Ivl::from(xa) + Ivl::from(ya) * Ivl::from(ya)).sqrt();
+            let (big, small) = (t.major().mm(), t.minor().mm());
+            let o = f.origin();
+            let top = up((Ivl::from(sign * pick3(o)) + Ivl::from(big) * rho + Ivl::from(small)).hi);
+            // The point: the tube circle's point along the axis's shadow (any point of the
+            // circle where the shadow is a point), then the minor radius along the axis.
+            let r = rho.hi;
+            let (ux, uy) = if r > 1e-9 {
+                (sign * xa / r, sign * ya / r)
+            } else {
+                (1.0, 0.0)
+            };
+            let along = pick(
+                Vec3::new(sign, 0.0, 0.0),
+                Vec3::new(0.0, sign, 0.0),
+                Vec3::new(0.0, 0.0, sign),
+                axis,
+            );
+            let p = o + (*x * ux + *y * uy) * big + along * small;
+            let foot = t.invert(p, uv.as_ref()).into_foot().at;
+            Interior::Peak {
+                top,
+                at: face.contains_uv(foot),
+            }
+        }
+        _ => Interior::Search,
+    }
+}
+
+/// On a line, circle or ellipse, the largest of `sign * coordinate(axis)` over `iv` strictly
+/// inside it, in closed form: `Some(-inf)` where it has none (a line is monotone; a conic's
+/// peak parameter is outside `iv`), the peak's value rounded up where `iv` holds it, and
+/// `None` on any other curve (the caller searches).
+///
+/// A conic is `c + a cos t x + b sin t y` (`y` run by its sense), so a coordinate is
+/// `c + p cos t + q sin t`, largest at `t = atan2(q, p)` where it is `c + hypot(p, q)`. A peak
+/// within `1e-9` of an end of `iv` counts as inside: its value there exceeds the end's by
+/// less than `r * 1e-18`, below the rounding.
+fn conic_peak(curve: &Curve, iv: Extent1d, axis: usize, sign: f64) -> Option<f64> {
+    const SLOP: f64 = 1e-9;
+    let (frame, a, b, turn) = match curve {
+        Curve::Line(_) => return Some(f64::NEG_INFINITY),
+        Curve::Circle(c) => (
+            c.frame(),
+            c.radius().mm(),
+            c.radius().mm(),
+            c.sense().sign(),
+        ),
+        Curve::Ellipse(e) => (
+            e.frame(),
+            e.semi_x().mm(),
+            e.semi_y().mm(),
+            e.sense().sign(),
+        ),
+        _ => return None,
     };
-    Some((top, face.contains_uv(foot)))
+    let (x, y) = (frame.x(), frame.y());
+    let (xa, ya) = (pick(x.x, x.y, x.z, axis), pick(y.x, y.y, y.z, axis));
+    let (p, q) = (sign * a * xa, sign * b * turn * ya);
+    let t = fmath::atan2(q, p);
+    let k = ((iv.min() - SLOP - t) / std::f64::consts::TAU).ceil();
+    let at = t + k * std::f64::consts::TAU;
+    if at.is_nan() {
+        return None;
+    }
+    if at > iv.max() + SLOP {
+        return Some(f64::NEG_INFINITY);
+    }
+    let o = frame.origin();
+    let c = sign * pick(o.x, o.y, o.z, axis);
+    let (pa, qb) = (Ivl::from(a) * Ivl::from(xa), Ivl::from(b) * Ivl::from(ya));
+    let top = (Ivl::from(c) + (pa * pa + qb * qb).sqrt()).hi;
+    if !top.is_finite() {
+        return None;
+    }
+    // The frame's axes and the curve's own evaluation differ in the last places: widen.
+    let top = round_up(top);
+    Some(top + 4.0 * f64::EPSILON * top.abs())
 }
 
 /// `x` of an enclosure triple by axis.
