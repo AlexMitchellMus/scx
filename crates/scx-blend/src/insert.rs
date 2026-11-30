@@ -315,6 +315,8 @@ pub enum InsertError {
     Exhausted(Exhausted),
     /// The caller stopped the blend.
     Stopped,
+    /// A new face runs through the cavity behind a wall (row `BL40`).
+    BreaksThrough(Box<crate::room::BreaksThrough>),
 }
 
 impl InsertError {
@@ -322,7 +324,7 @@ impl InsertError {
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
-            Self::OtherDocument => ErrorKind::Refused,
+            Self::OtherDocument | Self::BreaksThrough(_) => ErrorKind::Refused,
             Self::Overflow(_)
             | Self::Unrolled { .. }
             | Self::Corner { .. }
@@ -371,6 +373,7 @@ impl InsertError {
             Self::Lineage(_) => "blend_lineage",
             Self::Exhausted(_) => "blend_exhausted",
             Self::Stopped => "blend_stopped",
+            Self::BreaksThrough(_) => "blend_breaks_through",
         }
     }
 
@@ -451,6 +454,13 @@ impl fmt::Display for InsertError {
             Self::Lineage(cause) => write!(f, "{cause:?}"),
             Self::Exhausted(e) => write!(f, "{e}"),
             Self::Stopped => write!(f, "the blend was stopped"),
+            Self::BreaksThrough(b) => write!(
+                f,
+                "{:?} breaks through the wall behind it at {:?} (fit {:?})",
+                b.by(),
+                b.at(),
+                b.fit()
+            ),
         }
     }
 }
@@ -724,14 +734,16 @@ fn once(
         let end = CornerEvent::End(EndKind::OnEndFace);
         (*r == CornerRoute::Built(end) && c.others().len() == 3).then_some(*v)
     });
-    once_routed(body, plan, asks, routes, opts, budget, cx).map_err(|e| match two {
+    let made = once_routed(body, plan, asks, routes, opts, budget, cx).map_err(|e| match two {
         Some(vertex) if e.kind() == ErrorKind::Unsupported => InsertError::ViaSetback {
             vertex,
             event: CornerEvent::End(EndKind::OnEndFace),
             why: SetbackWhy::Crowded,
         },
         _ => e,
-    })
+    })?;
+    crate::room::room(&made.0, &made.2, &made.3, budget, cx.stop)?;
+    Ok(made)
 }
 
 /// [`once`] past its corner refusals.
