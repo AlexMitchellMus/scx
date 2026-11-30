@@ -465,7 +465,9 @@ fn radial_damage_past_the_fit_is_faceted() {
     }
     let r = assert_faceted(&soup, soup_volume(&soup), None);
     match r.form {
-        Form::Faceted { extrusion, parts } => {
+        Form::Faceted {
+            extrusion, parts, ..
+        } => {
             assert!(!matches!(extrusion, NotExtrusion::NoCaps), "{extrusion:?}");
             assert!(!matches!(parts, NotParts::NoShoulder), "{parts:?}");
         }

@@ -67,6 +67,9 @@ pub(super) enum SizeAt<T> {
     Radii(T, T),
     /// The distance between the feet.
     Width(T),
+    /// A chamfer's setbacks along each support, the offsets following the feet's normals
+    /// ([`Size::Setbacks`]).
+    Setbacks(T, T),
 }
 
 /// `size` at `t`: a law evaluated in `t`'s ring (a point, an interval of spine parameters,
@@ -76,6 +79,7 @@ pub(super) fn size_at<T: Ring>(size: Size, t: T) -> SizeAt<T> {
         Size::Constant(l) => SizeAt::Radii(T::lift(l.mm()), T::lift(l.mm())),
         Size::ChordWidth(w) => SizeAt::Width(T::lift(w.mm())),
         Size::Offsets([l1, l2]) => SizeAt::Radii(T::lift(l1.mm()), T::lift(l2.mm())),
+        Size::Setbacks([d1, d2]) => SizeAt::Setbacks(T::lift(d1.mm()), T::lift(d2.mm())),
         Size::Law(law) => {
             let v = law.at(t);
             match law.measure() {
@@ -93,15 +97,26 @@ fn system<T: Trig>(a: &Foot<T>, b: &Foot<T>, size: SizeAt<T>, c: Vec3<T>, d: Vec
     let o = Vec3::new(zero, zero, zero);
     // the change of m_1 - m_2 along each unknown
     let dm = [a.mu, a.mv, -b.mu, -b.mv];
-    // each support's offset and its change along each unknown
-    let (r1, r2, dr) = match size {
-        SizeAt::Radii(r1, r2) => (r1, r2, [zero; 4]),
+    // each support's offset and their changes along each unknown
+    let (r1, r2, dr1, dr2) = match size {
+        SizeAt::Radii(r1, r2) => (r1, r2, [zero; 4], [zero; 4]),
         SizeAt::Width(w) => {
             // r = w / |m_1 - m_2|, r_k = -r (dm . dm_k) / (dm . dm)
             let gap = a.m - b.m;
             let q = gap.dot(gap);
             let r = w / q.sqrt();
-            (r, r, dm.map(|k| -(r * gap.dot(k)) / q))
+            let dr = dm.map(|k| -(r * gap.dot(k)) / q);
+            (r, r, dr, dr)
+        }
+        SizeAt::Setbacks(d1, d2) => {
+            // q = m_1 . m_2, s^2 = 1 - q^2: r_1 = (d_2 + d_1 q) / s, r_2 = (d_1 + d_2 q) / s,
+            // and r_1' = q' r_2 / s^2, r_2' = q' r_1 / s^2
+            let q = a.m.dot(b.m);
+            let s2 = T::lift(1.0) - q * q;
+            let s = s2.sqrt();
+            let (r1, r2) = ((d2 + d1 * q) / s, (d1 + d2 * q) / s);
+            let dq = [a.mu.dot(b.m), a.mv.dot(b.m), a.m.dot(b.mu), a.m.dot(b.mv)];
+            (r1, r2, dq.map(|k| k * r2 / s2), dq.map(|k| k * r1 / s2))
         }
     };
     let v1 = a.p + a.m * r1;
@@ -109,9 +124,9 @@ fn system<T: Trig>(a: &Foot<T>, b: &Foot<T>, size: SizeAt<T>, c: Vec3<T>, d: Vec
     let own1 = [a.su + a.mu * r1, a.sv + a.mv * r1, o, o];
     let own2 = [o, o, b.su + b.mu * r2, b.sv + b.mv * r2];
     let columns = core::array::from_fn(|k| {
-        let (o1, o2, rk) = (pick(&own1, k, o), pick(&own2, k, o), pick(&dr, k, zero));
-        let d1 = o1 + a.m * rk;
-        let d2 = o2 + b.m * rk;
+        let (o1, o2) = (pick(&own1, k, o), pick(&own2, k, o));
+        let d1 = o1 + a.m * pick(&dr1, k, zero);
+        let d2 = o2 + b.m * pick(&dr2, k, zero);
         let g = d1 - d2;
         [g.x, g.y, g.z, d1.dot(d)]
     });

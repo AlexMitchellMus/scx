@@ -24,10 +24,15 @@
 //! sines), with `a + θ < π` ([`SizeError::AngleTooLarge`]). Equal setbacks `d` are a ball's
 //! chord: the radius `d tan(a/2)` twice.
 //!
-//! The wedge is read at the edge's middle. Between planes it is the same all along, and so
-//! are the setbacks. Elsewhere the offsets, not the setbacks, hold along the edge (the
-//! station keeps them), so the setbacks drift as the wedge does; holding setbacks at every
-//! station is another definition, not built (the 80 BL17 write-up, Open).
+//! The wedge is read at the edge's middle. Where the supports have an analytic class (two
+//! planes, a plane square to a cylinder's or cone's axis, coaxial pairs: the definition's
+//! `exact()`) it is the same all along, and so are the setbacks: the middle's offsets are the
+//! chamfer, and its closed form stays. Elsewhere the wedge varies, and a chamfer of
+//! distances (equal or two) holds its setbacks at every station instead
+//! ([`DefSize::Setbacks`], the 80 `BL17c` write-up): each foot lies its distance back from
+//! the edge along its support's tangent plane, square to the spine, read in the plane of the
+//! two feet's normals. A distance and angle is still converted at the middle (its second
+//! setback follows the wedge; Open).
 //!
 //! A chamfer is a chord: asked with another section it is refused
 //! ([`SizeError::ChamferNeedsChord`]), never quietly rounded.
@@ -210,6 +215,43 @@ impl Size {
         match self {
             Self::Radius(r) => Some(r),
             _ => None,
+        }
+    }
+
+    /// A chamfer's setbacks in the trace's support order, `faces`, to be held at every
+    /// station ([`DefSize::Setbacks`]; module docs), else `None`: a radius, a chord width,
+    /// a law, or a distance and angle (whose second setback follows the wedge).
+    ///
+    /// # Errors
+    ///
+    /// [`SizeError::NotPositive`] for a setback not finite and above zero,
+    /// [`SizeError::NotAlong`] for `along` not one of `faces`.
+    pub fn held(self, edge: EdgeId, faces: [FaceId; 2]) -> Result<Option<[Length; 2]>, SizeError> {
+        let positive = |l: Length| {
+            if l.mm().is_finite() && l.mm() > 0.0 {
+                Ok(l)
+            } else {
+                Err(SizeError::NotPositive { size: l })
+            }
+        };
+        match self {
+            Self::Chamfer(Chamfer::Equal(d)) => {
+                let d = positive(d)?;
+                Ok(Some([d, d]))
+            }
+            Self::Chamfer(Chamfer::Distances {
+                first,
+                second,
+                along,
+            }) => {
+                let d = [positive(first)?, positive(second)?];
+                match faces {
+                    [f, _] if f == along => Ok(Some(d)),
+                    [_, f] if f == along => Ok(Some([d[1], d[0]])),
+                    _ => Err(SizeError::NotAlong { edge, face: along }),
+                }
+            }
+            _ => Ok(None),
         }
     }
 

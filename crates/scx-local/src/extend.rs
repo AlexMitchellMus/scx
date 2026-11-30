@@ -183,6 +183,7 @@ pub fn extend_sheet(
             budget: &mut budget,
             stop: cx.stop,
             calls: 0,
+            carry: None,
         },
         d,
         corners: [Point3::ORIGIN; 8],

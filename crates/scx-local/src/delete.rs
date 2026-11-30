@@ -207,6 +207,7 @@ pub fn delete_faces(
         budget: &mut budget,
         stop: cx.stop,
         calls: 0,
+        carry: None,
     };
     let plan = plan(&mut work, &gone).map_err(lift)?;
     let calls = work.calls;

@@ -12,7 +12,6 @@
 //! The plane curves have no `transformed`: there is no plane affine map in `scx-num`, and
 //! a body's transform keeps its pcurves (63 D14).
 
-use std::borrow::Cow;
 use std::sync::Arc;
 
 use scx_num::domain::ParamDomain;
@@ -128,7 +127,7 @@ impl ParamShift {
 }
 
 /// The NURBS curve over `e`, split at each end of `e` inside its domain: the same
-/// parameter, the curve's own [`NurbsCurve::split`].
+/// parameter, the curve's own [`NurbsCurve::trimmed`].
 fn restrict_nurbs<const N: usize>(
     c: &Arc<NurbsCurve<N>>,
     e: Extent1d,
@@ -143,17 +142,7 @@ fn restrict_nurbs<const N: usize>(
     if e == domain {
         return Ok(Arc::clone(c));
     }
-    let above: Cow<'_, NurbsCurve<N>> = if e.min() > domain.min() {
-        Cow::Owned(c.split(e.min())?.1)
-    } else {
-        Cow::Borrowed(c)
-    };
-    let piece = if e.max() < domain.max() {
-        above.split(e.max())?.0
-    } else {
-        above.into_owned()
-    };
-    Ok(Arc::new(piece))
+    Ok(Arc::new(c.trimmed(e)?))
 }
 
 /// The NURBS curve mapped by `a`: each control point mapped, the knots and weights kept,
