@@ -342,6 +342,19 @@ pub struct Recognition {
     pub deviation: Length,
 }
 
+impl Recognition {
+    /// The record of `face` built on `built_on` where the source wrote `surface`, within
+    /// `deviation`: for another front end feeding [`crate::assemble`] its own recognitions.
+    pub fn new(face: u64, surface: u64, built_on: Surface, deviation: Length) -> Self {
+        Self {
+            face,
+            surface,
+            built_on,
+            deviation,
+        }
+    }
+}
+
 /// One body built.
 #[derive(Clone, Debug)]
 #[non_exhaustive]

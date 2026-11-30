@@ -2314,6 +2314,7 @@ loop.
 `&mut Cx` too (its one test caller changed with it). After the merge, clippy on scx-features is clean
 and its 18 tests pass.
 
+
 ## WE3 as built (11-30)
 
 `scx_weld::{contour_mark, v_groove_height}` with `Facing`, `Side`, `WeldContour`, `SymbolError`,
@@ -2666,93 +2667,85 @@ kernel stores this record. Piegl-Tiller for the rational circle's form.
 - `Saved::check` against the pin's `native::check` and this validate against the pin's
   `Brep::validate` have no difftest (a pin build); the one-defect fixtures are the net.
 
-## 13. FE1 as built (11-30)
+## FR5 as built (11-30)
 
-Branch `fe1`. New crate `scx-features` (layers.txt after `scx-step`; edges to scx-brep, scx-check,
-scx-record and scx-num; scx-testkit as a dev-dependency). It holds the frame every feature shares
-and no feature yet (FE2 onward add them). It computes no geometry (R18).
+**Built.** `scx_frames::corners` (one new module; `lib.rs` gains `pub mod corners;`; its error enum
+`CornersError` lives in the module). Inventory: `section_corners` (the pin's two measures,
+`measure_corner_turns` and `exit_through_box`). The pin has **no test rows** for either (its
+inventory row count is 0), so the 18 tests in `tests/corners.rs` are all truths, not ports.
 
-**Built.**
+- `corners(&Region) -> Result<Corners, CornersError>` on the region's outer loop. `Corners::turns()`
+  gives a `Turn { joint, at, angle, reach, inside }` per joint; `inward_arcs()` per segment;
+  `inside_joints()`, `sharpest()`, `is_open()`, `total_turning()`.
+- `SectionBox::new([Point3; 4], Resolution)` checks the rectangle once; `SectionBox::passage(end,
+  toward) -> Passage { enter, exit }` is the interval of the line inside both slabs, with `hits()` and
+  `exit() -> Option<f64>` (the pin's number).
+- `CornersError { General{segment}, NotFinite, ZeroDirection, DegenerateBox{side},
+  NotRectangle{deviation} }` with `kind()`/`name()`.
 
-- `Featured<C = Cause> { body: Proved, changes: Changes, report: Report<C> }`, non-exhaustive.
-  `exit(feature, Done<C>, &Cx, Contacts) -> Result<Featured<C>, FeatureError<E>>` is the only
-  way to build one: it runs `scx_check::contract` and fails as `FeatureError::Contract` at the
-  feature's `Stage::Contract`. `contacts` is a parameter, not a default: the feature says
-  whether a body meeting itself along an edge may pass. `roles: Option<Roles>` from 86 §3.6 is
-  not there: `Roles` belongs to scx-fates (FA1, built at the same time), and the struct is
-  non-exhaustive so the field is added when FA2 lands.
-- `FeatureError<C = Cause>`: `Op { step, cause: C }`, `Contract { step, cause: ContractError }`,
-  `Params { step, cause: ParamError }`; every variant names its `StepName { feature: Feature,
-  stage: Stage }`. `kind()`, `name()` and `Display` read from the cause, never stored. `Caused`
-  (kind + name) is the one-method trait a feature's own cause enum implements; `Cause { kind,
-  name }` is the plain-data default for a feature with no enum.
-- `Feature` (nine variants, a `scx_record::Tag`, stable codes 0-8) and `Stage` (params, make,
-  imprint, select, boolean, contract), both non-exhaustive.
-- Parameters as canonical records (R24): `trait Params: Record { const FEATURE: Feature }` and
-  `Canonical`: `Canonical::of(&p)` writes `SCXF` header, the feature's tag, then the record
-  through the binary `Writer`; `Canonical::decode::<P>(bytes)` reads exactly one record of `P`
-  and refuses trailing bytes, another feature's record, a bad header or tag; `Canonical` is
-  `Eq + Ord + Hash`, so RB6's memo can key on it. No memo and no hash is built here (84 RB6
-  adds `Memo` and `memoized` in this crate; no feature signature changes).
+**Decisions** (proposed coordinator rulings; For / Against, with the adversarial check):
 
-**Decisions (proposed coordinator rulings).**
+1. *The outline is a `Region`'s outer loop, not a loose `Loop2`.* It is closed, simple and
+   counter-clockwise already, so the winding sum goes. For: the pin's winding was a shoelace over
+   segment *ends* (chord polygon), which mis-signs an outline made mostly of arcs; the region decides
+   orientation exactly. Against: callers with a bare segment list must build a region first.
+   Answered: a section is a region everywhere else in the crate (members, gussets).
+2. *Turns are angles, `atan2(cross, dot)` of the unit-free tangents*, not `(b-a) x (d-c) * winding`.
+   For: scale-free (a channel scaled tenfold has the same sharpest turn; the pin's grew 100x), works
+   at arc joints through `derivative_at` (the pin only measured line-line joints, so an inside corner
+   between a line and an arc was invisible). Against: `atan2` per joint. Answered: one call, 4-12 joints.
+3. *"Inside corner" is a geometric rule on the region's zone, not `-1e-9`.* A negative turn is inside
+   when `|angle| x min(adjacent chord) > zone`, the sideways deviation the turn makes. For: the pin's
+   constant was scale-dependent (a cross product of side vectors); this one reads "the same place
+   as straight" off the document's own definition. Against: chord underestimates an arc's length, so a
+   long gentle arc joint is judged smooth sooner. Answered: conservative toward "no corner", and arcs
+   joint tangentially in real sections (angle ~ 1e-16).
+4. *Inward arcs are decided by sense* (reversed arc or ellipse arc in the counter-clockwise loop),
+   exact, for lines, arcs, circles, ellipse arcs. Cubic outlines are `General{segment}` (Unsupported):
+   a cubic has no one bend sense and the Boolean and offset refuse them too. Against: a cubic section
+   cannot be asked. Answered: refused by name, never guessed.
+5. *Only the outer loop.* A hole is a bore (concave to the material by construction), so a tube
+   is not "open"; the pin took one outline, so this is the same question.
+6. *`exit_through_box` becomes `SectionBox` plus `passage`.* The rectangle is checked once (a
+   typed `NotRectangle` when `c` is off `b + d - a` or the sides are skew, which the pin ignored: it
+   read only `a, b, d`); `toward` is a normalized direction. The pin's `PARALLEL = 1e-9` snap that
+   made a nearly-along slab "never stop" the line is gone: a line 1e-9 off a slab has a real,
+   far crossing (tested), and a line exactly along a slab it is outside of is a *miss*, not
+   "never leaves" as the pin's skip made it. Against: infinities in `Passage`. Answered: documented
+   (`-inf`/`inf` for along both and inside), `exit()` hides them as `None`.
 
-1. *Generic cause `FeatureError<C>` over a plain `Cause` struct only.* For: each feature maps the
-   operations it calls (boolean, make, imprint) to its own typed enum, so callers match on
-   causes (typed-errors goal); no crate here needs the union of every op's error. Against: a
-   result type per feature; a boxed `dyn Error` or the plain `Cause` would give one type.
-   Adversarial check: the plain `Cause` is kept as the default `C`, so a feature that wants
-   one type loses nothing, and `Contract` and `Params` are uniform. Accepted.
-2. *The step on every variant, including `Contract`.* For: "errors as data carrying the step"
-   (86 §8) with one accessor `step()`; the plan's sketch had it on `Op` only. Against: the
-   contract's stage is implied. It costs 2 words and lets a caller log one shape. Accepted.
-3. *Stage as an enum beside the feature, not a free `&'static str`.* For: comparable, orderable,
-   matchable, no stringly typing. Against: a new stage is a crate change (the enum is
-   non-exhaustive, so not a breaking one). Accepted.
-4. *The parameters' one spelling is the record's own.* For: the format is already canonical and
-   bit-exact (63 §7). Against: `0.0` and `-0.0` are two keys, and `put` of a NaN is refused.
-   The first is a missed reuse and never a wrong one; the second is the right refusal (63 D1).
-   Accepted; a feature that wants the zeros joined normalises in its own `put`.
-5. *`contacts` is passed to `exit`.* For: no hidden default for an edge of more than two fins
-   (a pattern of touching instances needs `Radial`). Against: one more argument. Accepted.
-6. *Magic `SCXF`, a new top-level record in this crate* (the header is scx-record's `header`,
-   version 1). Decoding uses the shared version rule, so a later layout is a new arm.
+**Work.** New code only; no existing path changed. `corners` on a rectangle, an L and a beam are
+tens of nanoseconds per joint (one `atan2` and two `derivative_at` calls); `passage` is two dot
+products and two divisions per slab. No throwaway timers were kept (the cost is a handful of flops).
 
-**Sources.** 86 §1.2 (R18-R24), §3.6; 84 RB1 ruling 4 (the key); the pin's `O/stop.rs` and
-`O/shaft_spline.rs` for what the features return (a body, never a record of why); scx-check's
-`contract` and scx-record's wire primitives. No other kernel's feature API was read: this
-step is the calling frame, and OCCT/Parasolid feature trees are history-document designs (R23
-puts them in the application).
+**Tests** (`tests/corners.rs`, 18, all closed forms). Rectangle: four `pi/2` turns, clockwise and
+counter-clockwise alike; open sections: angle, channel, tee and beam have 1, 2, 2 and 4 inside joints
+and `convex - inside = 4`; the angle's root is at (5, 5) and is segment 3; a filleted root is
+exactly one inward arc with tangent joints (`|angle| < 1e-12`) while the square root has an inside
+joint; a stadium, a tube, a lone circle (either sense) are closed; a crescent-like arcs outline is
+flagged by sense; the total turning (joint turns plus arc sweeps) is `2 pi` for every straight and
+circular outline; a kink of height `h` turns `-2 atan(h/50)` and is inside only above the zone
+(0.1, 0.45, 0.55, 10 zones, and a convex bump); scale-free sharpest turn and a V apex at
+`-2 atan(35/20)`; a cubic is refused by name. Box: exits on a 4 x 2 box from the centre along x, y,
+the diagonal (`sqrt 2`) and backwards; a slanted direction with a z part; along-slab hit and miss;
+a line 1e-12 and 1e-9 off a slab; covariance under rotation and scale; the exit point lies on a side;
+every refusal.
 
-**Truths and tests** (`crates/scx-features/tests/frame.rs`, 12 tests). Equal parameters give
-equal bytes and each changed field (one ulp included), another feature or `-0.0` gives other bytes;
-the bytes are exactly header, tag, fields; decode then encode returns the same bytes; every
-prefix of a record and a one-byte extension are refused (kind `Refused`); a wrong feature, a bad
-magic byte and an unknown tag are refused; NaN and both infinities are refused on write; the
-`Feature` tag maps agree both ways with nine distinct words. `exit` passes five testkit bodies
-(block, prism, holed block, cavity, cylinder) through with `same_content`, the changes and the
-report's work unchanged and twice-equal; a quad sheet is refused as `Breach::FaceNotBounding`
-at `pattern (contract)`; two blocks sharing a corner pass `Contacts::Refused` and are refused
-by `Contacts::Manifold` as `VertexNotManifold { pieces: 2 }`; error kind, name and `Display`
-come from each variant's cause, and a custom cause enum plugs in through `Caused`.
+**Sources.** The pin's `section_corners` (reference and lessons: inward arcs, the open-section test,
+the slab exit); the turning-number theorem for simple closed curves (do Carmo, Differential Geometry
+of Curves and Surfaces, 5-7) and the exterior-angle identity for rectilinear polygons; the slab
+method for ray-box intersection (Kay and Kajiya, 1986, as in standard texts). Nothing was copied.
 
-**Work.** No existing code path changes (a new crate and two manifest lines): added work to
-existing paths is none. New cost: `exit` is one `contract` call, whose cost is scx-check's
-(72 §7); the feature owns the `Done` it hands over and nothing is cloned beyond the contract's
-own `Brep` clone, which shares every table. `Canonical::of` is one pass over the fields into
-a `Vec`: 28 bytes for a four-field record, so a memo's miss costs one small allocation before
-RB6's hash.
+**Checks.** `cargo fmt`; `cargo clippy -p scx-frames --all-targets -- -D warnings` clean;
+`cargo nextest run -p scx-frames`: "50 tests run: 50 passed" (32 before, 18 new); `xtask lint`:
+"lint: passed". No compared crate or scx-num/algo/nurbs change, so no difftest or wasm run.
 
-**Checks.** `cargo fmt --check -p scx-features` clean; `cargo clippy -p scx-features
---all-targets -- -D warnings` clean; `cargo nextest run -p scx-features`: 12 passed;
-`cargo run -q -p xtask -- lint`: passed; `layers`: 36 crates in order; `headers`: 1183 files.
-No scx-num, scx-algo or scx-nurbs change, so no wasm run; no compared code, so no difftest.
+**Open.**
 
-**Open.** `Featured.roles` (waits for FA1/FA2's `Roles`). `Report<C>` carries the operation's
-`Skipped` items with the feature's own cause; whether a feature's report should also name its
-steps' work separately is for FE2's first real use. A numbers-as-text spelling of `Canonical`
-(for logs) is not built: the `TextWriter` is there if a caller asks.
-
+- `Corners::total_turning` does not sum an ellipse arc's turning (a conic's tangent turn is not its
+  centre angle); ellipse arcs are classified by sense but the identity holds only for lines and arcs.
+- Holes' corners (a bore with a keyway) are not reported.
+- A face-based entry (a section read from a body's planar loop) belongs with the face queries.
 ## FE5a as built (11-30)
 
 **Ruling (proposed).** The wrap/emboss geometry core lives in `scx-surface`'s volume map, which
@@ -3116,3 +3109,194 @@ changed, so no difftest or wasm run.
 - `trim::extent` ignores a cope's depth (it reports the square plane).
 - Mates whose axis does not pass through the end (offset copes) are refused as `OffAxis`.
 - FR2's open lineage question for `Framed.faces` holds for copes too.
+## FE6a as built (11-30)
+
+Branch `fe6a`, in `scx-features` (own modules `cut`, `hole`, `pocket`, `extrude_cut`,
+`extrude_to_next`; new edges to scx-make and scx-planar, both below it in layers.txt).
+
+**Built.**
+- `hole(&Brep, &Hole, &mut Cx) -> Result<Featured<NoItems>, FeatureError<CutCause>>`.
+  `Hole { at: Frame, shape: Shape, depth: Depth }`; `Shape::{Simple, Counterbore,
+  Countersink}`, `Depth::{Blind, Through}`. One revolved tool (profile of radius against
+  height, revolved by `scx_make::revolve`) and one `scx_boolean::boolean` subtraction, then
+  `exit` with `Contacts::Refused`. `Hole` is a `Params` record (`Feature::Hole`), with
+  `Canonical` round trip.
+- `pocket(&Brep, &Pocket { profile: &Region, plane: Frame, depth }, cx)`: the profile
+  extruded `0..depth` along the plane's z and subtracted. Profile holes stay as islands.
+- `extrude_cut(&Brep, &ExtrudeCut { profile, plane, extent: Extent }, cx)`;
+  `Extent::{Blind, Symmetric, Both { forward, backward }, Through, ThroughBoth}`. A cut that
+  parts the body gives one result of two solids.
+- `extrude_to_next(&UpTo { profile, plane, reach }, stops: &[&Brep], cx)`: the profile
+  extruded to `reach`, `boolean_all` Subtract of the stops, then the piece reached from the
+  start cap, with every section edge its wall pieces border proved `Behind` or `Along` by
+  FE2's `side`. Returns the extrusion alone as a `Featured` (unite it with what it joins).
+- `CutCause` (shared by the three cuts: `Size { what: Quantity, value }`, `Order`, `Frame`,
+  `Unbounded`, `Make`, `Boolean`, `Misses`) and `UpToCause` (`Reach`, `NoStops`, `Make`,
+  `Boolean`, `NothingWithin`, `StartCovered`, `PartlyClear`, `PartialShadow(EdgeId)`,
+  `SideUndecided(EdgeId)`, `Build`, `Exhausted`); both implement `Caused`, kinds fixed per
+  variant. `to_next.rs`'s private `without` became `pub(crate)` over `Document` and returns
+  `Option` (no behaviour change).
+
+**Decisions (proposed coordinator rulings).**
+1. *Cuts are a tool body and one subtraction; the tool starts where the truth says.* A hole's
+   tool is carried behind its datum plane to start outside the body, continuing its first
+   wall (cylinder or cone), so a tilted or curved entry surface is cut to the surface, not to
+   a flat cap (a first version that started on the datum plane left a wedge on a 30-degree
+   entry and failed its closed form by 6 of 24000). A pocket and an extrude cut start exactly
+   on the sketch plane: a sketch plane inside the body is a real start, and the coplanar case
+   (plane on the entry face) passed the Boolean as a touching face in every test.
+   - Against the lead: the cone grows with the lead (radius `rc + lead tan(half)`), so a very
+     large body gives a large cone. It cuts nothing outside the body, and the lead is the
+     body's box along the axis, not its diagonal.
+2. *A cut that removes nothing is `Misses`, not the body back.* For: a misplaced frame is
+   the commonest error and a silent no-op hides it. Against: a pattern over a region where
+   some instances miss must filter. Open: a buried tool (wholly inside) is a cavity and is
+   not refused.
+3. *`extrude_to_next` does not call `to_next`; it uses `side`.* `to_next` takes a walls
+   sheet and returns a sheet, and scx-make has no extrude-sheet constructor. For the solid
+   the Boolean builds the end from the stop's own surface (a curved stop gives a curved end,
+   closed form checked). The ray-sense decision `to_next` makes is kept: the same `side`
+   proof on the section edges of the result, with the same `PartialShadow` refusal. The
+   far cap reached by the start piece is `PartlyClear`. A Boolean alone is not enough: with a
+   half-width stop and a full stop behind it, the connected result wraps behind the first
+   stop and only the side proof sees it (test `a_stop_that_covers_only_part...`).
+   - Against: one Boolean on an extrusion `reach` long, where `to_next` imprints only the
+     walls. Measured: 164 work units for a slab stop; no `to_next` call is made.
+4. *`reach` is the caller's.* The extrusion's far cap must lie beyond every stop; no default
+   is chosen from the stops. A stop beyond `reach` is `NothingWithin`.
+5. *One cause enum for the three cuts, one for the up-to.* The step names the feature; the
+   causes are the same refusals.
+6. *`pocket` is `extrude_cut` with a blind end* with its own `Feature` tag and the depth as
+   its one end condition. Kept because the plan lists both and a memo key names the feature.
+
+**Sources.** The pin has no hole, pocket or cut feature (86 §3.1); the pin's `O/stop.rs`
+for the up-to semantics and FE2's side proof; `scx_make::{revolve, extrude}` and
+`scx_boolean::{boolean, boolean_all}`. Hole kinds (simple, counterbore, countersink with an
+included angle, blind or through, flat floor) are the standard drilled-hole vocabulary of
+engineering drawing practice (ISO 286 / ASME B18 hole callouts name diameters and depths
+the same way) and of commercial CAD hole features, taken from general knowledge with no
+text copied. The extrusion end conditions (blind, symmetric, both, through) follow the same
+vocabulary. No other kernel's feature code was read.
+
+**Truths and tests.**
+- `tests/cuts.rs`, 13 tests. Volumes of a 40 x 30 x 20 block less: a blind and a through
+  cylinder (`pi r^2 d`); a counterbore, blind and through; a countersink as a frustum over a
+  cylinder (right angle blind, 60 degrees through); an oblique through hole at 30 degrees
+  (`pi r^2 t / cos`); a coaxial through hole in a cylinder body (`pi (R^2 - r^2) h`); a
+  rectangular pocket, a round pocket equal to the blind hole of its size, a pocket with an
+  island; every `Extent` from a slot (blind, symmetric half outside, both, through, through
+  both); a cut across the whole body gives two solids of the right volume. Refusals each by
+  cause: zero, negative, NaN diameter; infinite depth; counterbore not wider or not
+  shallower; angle 0, pi, negative, NaN; cone deeper than the blind depth; a hole and a
+  cut that miss; a pocket facing out; a profile at another resolution. Hole parameters
+  round trip and give distinct keys. Every result is the same twice and leaves its input
+  unchanged.
+- `tests/up_to.rs`, 9 tests. Slab stop (`16 x 20`); nearest of two in either order; a stop
+  behind the profile ignored; the base among the stops; a drum stop (`4 (40 - (a sqrt(64 -
+  a^2) + 64 asin(a/8)))` with `a = 2`); a sloped stop (`16 x 12`); a ring profile (`48 x 20`);
+  the result united with base and lid (`1000 + 4000 + 320`); refusals `PartlyClear`,
+  `NothingWithin` (beside, and beyond reach), `PartialShadow`.
+- No difftest: the pin has no comparable function.
+
+**Work.** Existing paths: none change (`without`'s signature only). New code, 4-case sample
+(optimised dev profile): simple blind hole 24 Boolean work units, 2.4 ms; counterbore 26,
+2.7 ms; countersink through 59, 2.7 ms; `extrude_to_next` slab stop 164 (Boolean plus
+side pieces), 1.9 ms. Measured with a throwaway timer, not committed.
+
+**Open.** A drill-point bottom (conical floor) for blind holes; threads and tapped holes as
+data, not geometry. A `Params` record for the profile-bearing features (needs a `Region`
+record in scx-record). `extrude_to_next` for an extension of a surface is still FE2's
+`to_next` only. A buried tool (a cavity) is not refused. A merge-with-the-stops option for
+`extrude_to_next` (the caller unites today).
+## CD2 as built (11-30)
+
+`scx_cadir::read(model, gaps, cx) -> Result<Read, ModelError>`: each body, each region in one
+pass (R22), into a closed solid or a sheet through the shared finishing step
+(`scx_step::assemble`), checked as the STEP build checks its bodies (`scx_check`, import scope).
+
+### What landed
+
+- `scx-step/src/carriers.rs` (new, public): `curve(entity, &Curve)` and
+  `surface(entity, &Surface, &mut Recognize)`, the STEP build's own Part 42 carrier conversion
+  behind a front-end-neutral facade (errors mapped by `NotMade::at`, which `build.rs` now uses
+  too). `Recognize` became a public struct; `Recognition::new` added (the type is
+  non-exhaustive). The STEP path does the same work in the same order: none added.
+- `scx-cadir`: `key` (`Kind`, `key(kind, index) -> u64`, `entity`, `Model::id_of`), `cause`
+  (`ModelError::{Unit, Tolerance}`, `Cause` with 14 typed variants, `PlacementFault`), `index`
+  (one hash per id per kind; a repeated id resolves to `Ambiguous`, never to the first),
+  `carrier` (placed carriers resolved to rigid copies, memoized, iterative, cycles caught by a
+  busy mark; base carriers scaled to millimetres and checked finite), `read` (the reader).
+  `Body` gained `name` and `placement`; `Region.shells`' doc says first outer, rest voids.
+- Per body: a wire body is refused (`Cause::Wire`); a body placement must be rigid and is given
+  back in millimetres, not applied. Per region: ownership and once-only checks on every region,
+  shell, face, loop and coedge; a fault refuses the face it is in (`Refusal { face, cause }`),
+  and a region with a face refused is a sheet of the rest. Wire edges and free vertices of a
+  shell come back as `unread`. Each face, edge and vertex comes back keyed by its `u64` key.
+- `Gaps::Closing` mirrors STEP's `build_closing_gaps`: when the build is unfinished, not
+  orientable, waiting on a pcurve fit, or a sheet with open edges, the faces are rebuilt one
+  shell per face with the allowance as join distance and sewn (`sew`), reusing phase 1's
+  decisions (no second read).
+
+### Decisions (JUDGED)
+
+- **One carrier conversion, STEP's (G1).** For: STEP parity is structural; ~700 lines not
+  duplicated; one place to fix a carrier. Against: cadir's front end speaks Part 42 vocabulary
+  (it builds `scx_p21::part42::geom` values) and gains edges to p21, curve, surface, num and
+  check. Rejected G2 (a cadir copy of `geom.rs`): two conversions drift. Adversarial: "the
+  facade makes scx-step's internals public API" — only two functions and `Recognize`, whose
+  fields were already the build's inputs; the rest stays crate-private.
+- **Caps become ownership and once-only checks.** The pin's `MAX_*` caps bound work on hostile
+  input; here every entity is visited at most once per owner and refused on a second listing
+  (`Twice`) or a foreign owner (`Owner`), so the work is linear in the model with no number to
+  tune. Placed chains are followed iteratively (100 000 deep in a test). Adversarial: "a model
+  of 10⁹ faces is still read" — yes, linearly; the caller bounds its input size, as for STEP.
+- **Rigid within 64 ε, no snapping.** Columns square and of one length within 64 ε (the pin's
+  `SIMILARITY`), determinant positive, scale 1 within 64 ε; otherwise `NotSimilar`, `Mirrored`
+  or `Scales`. The matrix is used as given; nothing is rounded to an exact rotation.
+- **Uncertainty:** the region's largest face tolerance, else the model's, in mm when > 0, else
+  absent; the allowance is `assemble::allowance` of it, as STEP.
+- **Collapsed edges** (an edge with no curve) join their vertices by union-find (lower index
+  kept, so the result does not depend on face order) when within the allowance, recorded as
+  `Joined`; farther apart the face is refused (`Collapsed`). A loop of only collapsed edges is a
+  point bound. The pin's lesson, kept.
+- **`General` bodies** are solids when every edge is used exactly twice, else sheets.
+- **An assembler failure refuses the region** (`Cause::Build`), with no retry (R22).
+
+### Sources
+
+The pin's `solidcore-cadir` (`lib.rs`: caps, `SIMILARITY`, collapsed-edge join, region
+tolerance, wire bodies skipped) for lessons only; cadmpeg-ir 0.6.12 `topology.rs` (Apache-2.0)
+for CADIR's shell and region conventions; ISO 10303-42 via scx-step's conversion; OCCT's
+`ShapeFix_Wire::FixSmall` documentation for the treatment of degenerate (collapsed) edges as a
+vertex merge within tolerance; Tarjan's union-find with path compression.
+
+### Tests and work counts
+
+- `scx-cadir/tests/read.rs` (15, new): unit cube 8/12/6, volume 1, solid, clean; same cube in
+  inches is 25.4³; `General` cube is a solid; body placement given back in mm and each bad
+  placement its fault; a seamed cylinder πr²h under the identity and a turned, translated
+  placement (all carriers `Placed`); a cone stays a cone (frustum closed form, nothing
+  recognized); a dangling surface refuses one face and leaves a five-face sheet; nine hostile
+  references each their own cause; a face listed twice; bad unit and tolerance refuse the
+  model; wire body and placement cycle; 100 000-deep placed chain; split tetrahedron joined at
+  gaps 0 and 1e-9 (volume 1/6) and refused at 0.5; a cube read here, written to STEP and read
+  back, every face `same_content`; `Closing` leaves a closed cube unchanged and sews an open one.
+- Timing (release, main box, throwaway harness not committed): an n×n-faceted box reads in
+  0.81 ms (6 faces), 64 ms (384), 150 ms (1 536), 517 ms (6 144): ~100 µs per face, linear.
+  STEP import of the same bodies: 0.62, 34, 143, 492 ms; the reader costs what the STEP build
+  costs, the finishing step and check dominating both. The pin's `read_bodies` on cadmpeg's
+  unit cube: 0.22 ms (it does not run the import check). The converter's copy, measured as a
+  deep clone (the `CadIr` cube 7.6 µs, the `Model` cube 7.7 µs; 6.3 ms at 6 144 faces), is 3.5 %
+  of the pin's read and ~1 % of ours.
+- Work added to the STEP path: none (the same mapping through `NotMade::at`).
+- Checks: fmt clean; `clippy -p scx-cadir -p scx-step --all-targets -D warnings` clean;
+  nextest scx-cadir plus scx-step lib, analytic, nurbs, synthetic, assemble, write: 114 passed;
+  `xtask lint`: passed. Difftest and wasm not run (neither covers these crates).
+
+### Open
+
+- Not read: an edge's `Bounded` interval (the curve between its vertices is used), edge and
+  vertex tolerances, NURBS `periodic` flags (the knots are taken as written).
+- A failed finishing step refuses the whole region; a per-face fallback would be a second
+  decision on the same entities, against R22.
+- Angular tolerance is still absent from `Model`.

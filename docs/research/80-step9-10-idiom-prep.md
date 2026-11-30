@@ -4068,3 +4068,149 @@ Difftest was not run, because scx-blend is not compared.
 4. A pinched ledge that is one face, with the vertex twice in its loop: the face splits in two. `plane_cliff` refuses it, because one rim edge per pinched face fails.
 5. Net rounds (Smooth, Conic, laws, chords) at a cliff: `round_cut` covers plane cuts of nets, but routing is limited to ball rounds for now.
 6. Overflow at a corner (BL16 Open 5), still `Interacts`.
+
+## BL13 as built (11-30)
+
+**Built.** Corner step 5, the ball, as one builder. BL9 had already built the equal-radius
+three-edge ball (`CornerEvent::Ball`, the sphere about the point the three axes meet), so BL13
+adds the missing piece: unequal radii in the one case where a closed form exists, the
+**suitcase corner**. Here two equal plane rounds `r` meet a larger plane round `R` that is
+square to both, with all three convex and `R >= 2 r`. The surface they all meet is the torus
+the small ball sweeps about the large round's axis:
+
+- major radius `R - r`, minor radius `r`;
+- at `R = 2 r` it is `Torus::horn`;
+- its centre is where the large axis meets the plane of the small axes;
+- the large round ends on the torus's outer equator, each small round on a meridian (its
+  section through its axis's foot from the large axis);
+- the small rounds' shared face meets the torus on its top circle, a new edge put in that face's
+  gap between the two small rails' ends (`CornerFace::contacts`, `Insert::contacts`).
+
+`corner::ball` is the single entry point. It reads the radii: equal radii take the sphere path,
+unchanged; unequal radii take `suitcase_ball`. `classify` names the route once:
+
+- `corner::suitcase` is only consulted when the sizes differ. A pass is `Built(Ball)`.
+- `r < R < 2 r` is `ViaSetback { Ball, SpindleTorus }`. `SetbackWhy::SpindleTorus` is a new
+  variant.
+- Every other unequal corner keeps `UnequalSizes`: no equal pair, the odd round smaller, edges
+  not square, concave rounds, or a round that is not a plane round.
+
+There is no try and no fallback; that is "the session and closed-form builders as one". The
+rib arcs of both builders now share `arc` and `end_on`, which are the sphere path's old inline
+code moved out unchanged.
+
+**Proposed ruling 1: no payload on `Ball`.**
+
+- *Decision.* `CornerEvent::Ball` stays a unit variant. The builder tells sphere from torus by
+  the radii.
+- *For:*
+  - one route needs one builder;
+  - no public enum churn: eight test matches and every caller stay as they are;
+  - the built face's surface says which it is.
+- *Against:*
+  - a caller reading routes cannot tell a sphere from a torus without building.
+- *Adversarial check.* Could the builder mistake a corner? It only sees unequal radii where
+  `classify` passed `suitcase`, because every other unequal corner is routed `ViaSetback` and
+  never reaches it. The suitcase solve then rechecks the geometry in place:
+  - each small axis must lie `R - r` from the large axis in the plane square to it, within the
+    reach, or the solve returns `AxesApart`;
+  - each pair of feet must coincide, or it returns `Apart`.
+
+  A wrong route therefore fails typed; it does not build a wrong shape. A `BallKind` payload
+  can be added later without breaking callers, since the enum is `non_exhaustive`.
+
+**Proposed ruling 2: unequal radii beyond the suitcase stay with the vertex blend.**
+
+- *Decision.* BL13's test row asks that "unequal radii give a certified patch". Only the
+  suitcase has an exact surface. Every other unequal three-edge corner, such as (1, 2, 3), keeps
+  routing to the Setback's N-sided fill (rows BL14d and BL14e), as the plan's routing already
+  says.
+- *For:*
+  - the certified patch for general radii is BL14d/e's job (the n-sided fill with its
+    certificate);
+  - building a second filler here would duplicate it.
+- *Against:*
+  - the row's wording reads as if BL13 should certify a patch for any radii.
+- *Adversarial check.* The pin's session ball (`blend_corner/ball.rs`) also covers only equal
+  radii (closed form or Krawczyk-certified centre). Its unequal cases go to its setback; F12 is
+  that decline-then-Setback try, which we have not ported. So nothing the pin builds as a ball
+  is lost.
+
+**Proposed ruling 3: build convex suitcases only, and refuse spindle tori.**
+
+- *Decision.* Concave suitcases, and the spindle case `r < R < 2 r`, are routed `ViaSetback`.
+- *For:*
+  - the convex case is the one tested against a closed form;
+  - `Torus::new` refuses `minor >= major`, and there is no spindle surface kind.
+- *Against:*
+  - the patch used (outer upper quarter) never reaches the self-intersecting part, so a spindle
+    surface kind would make the case exact.
+- *Status.* Open; it needs that surface kind.
+
+**Sources.**
+
+- The pin's `blend_corner/ball.rs`, read for scope and for the F12 lesson.
+- This plan's routing (§5.6, R11–R17), and BL9's and BL12's as-built notes.
+- `scx_surface::Torus`: its ring and horn kinds, and its uv layout.
+- The standard rolling-ball construction. A constant-radius ball rolling along a round about a
+  fixed axis sweeps a canal surface, here a torus (Hoschek–Lasser, on canal and blending
+  surfaces).
+
+No other kernel's code was read. No new outside source was needed: the geometry is closed form
+and is checked by the volume truth.
+
+**Truth tests** (`tests/corner.rs`):
+
+- `two_equal_rounds_and_a_larger_square_one_meet_on_a_torus`. Five (r, R) pairs: (1, 2) horn,
+  (1, 3), (1, 4), (0.5, 2.5) horn, (2, 4) horn. Each checks:
+  - the route is `Built(Ball)`;
+  - the body is `Class::Solid` and passes its contract;
+  - the volume matches the closed form within 1e-9;
+  - there are 10 faces;
+  - there is one torus, of major `R - r` and minor `r`, centred at `(10 - R, 10 - R, 10 - r)`.
+- How the closed form was derived. Integrate the section over z:
+  - below the top `r`, the section is the square with its corner rounded by `R`;
+  - at depth `s` within the top `r`, with `h = √(r² − s²)`, it is the square `[0, 10 − r + h]²`
+    with its corner rounded by `R − r + h`.
+
+  This gives `removed = k R² c + 100 r − (c² r + c π r²/2 + 2r³/3) + k (m² r + m π r²/2 + 2r³/3)`,
+  where `c = 10 − r`, `k = 1 − π/4` and `m = R − r`.
+- `the_suitcase_volume_at_equal_radii_is_the_ball_s`. At `R = r` the formula reproduces BL9's
+  `r³(1 − π/6) + 3 k r² (10 − r)` (r = 0.5, 1, 2.5).
+- `the_suitcase_corner_is_bit_equal_run_to_run`. Same torus, same volume bits.
+- `unequal_rounds_off_the_suitcase_go_to_the_vertex_blend_by_name`. (1, 1, 1.5) gives
+  `SpindleTorus`; (2, 2, 1) and (1, 2, 3) give `UnequalSizes`, both from `classify` and from
+  `blend`.
+- One expectation changed on purpose. In `every_corner_gets_a_route`, the case x, y = 1 with
+  z = 2 was `ViaSetback { Ball, UnequalSizes }` and is now `Built(Ball)`: it is the horn
+  suitcase. No test was removed.
+
+**Work counts.** Taken with throwaway `eprintln` counters, not committed.
+
+| Path | Before | After |
+|---|---|---|
+| Equal-radius balls: `three_equal…block` (3 runs), `every_edge…` (8 balls), prism | sphere path once per ball | the same; `suitcase` 0 calls; 3 radius compares added per ball |
+| Unequal routes: `every_corner_gets_a_route`, `unequal_rounds_at_a_corner` | equality test only | plus 1 `suitcase` check per unequal three-edge ball corner (1 and 2 calls) |
+| `add_corner_face` with no contacts | as before | the same (an empty loop) |
+
+New code: a whole suitcase blend on the 10 mm block takes about 21 ms per run (mean of 20),
+against about 21 ms for the equal-radius sphere ball, in the test profile. The corner solve
+itself is lost in the blend's cost.
+
+**Checks:**
+
+- `cargo fmt` clean;
+- `cargo clippy -p scx-blend --all-targets -D warnings` clean;
+- nextest scx-blend `binary(corner|insert|cliff|end|geom|plan)`: all passed (see the tail in the
+  hand-back);
+- `xtask lint`: run.
+- Difftest was not run: scx-blend is not compared.
+
+**Open:**
+
+- Concave suitcase.
+- Spindle torus, which needs a surface kind.
+- Suitcases whose large edge is not square to the small ones (no exact torus).
+- Balls of n ≥ 4 planes whose offsets meet in one point.
+- Balls on quadric supports (the pin's session-ball scope).
+- The general unequal corner, which is BL14d/e's n-sided fill.

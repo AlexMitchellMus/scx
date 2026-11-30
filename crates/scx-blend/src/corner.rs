@@ -10,7 +10,9 @@
 //! rounds meeting on one sharp edge (a mitre: the two cylinders meet on their bisector plane,
 //! in one ellipse), and three equal plane rounds of one convexity meeting at a vertex of
 //! three edges (a ball: the sphere of the same radius about the point the three axes meet,
-//! the zero-setback case), and a corner where rounds of both convexities meet, built in two
+//! the zero-setback case; or, where two equal rounds `r` meet a larger round `R >= 2 r`
+//! square to both, a suitcase corner: the torus the small ball sweeps about the large round's
+//! axis, row `BL13`), and a corner where rounds of both convexities meet, built in two
 //! passes, the concave rounds first and the convex ones on that body (row `BL11`: each
 //! pass's corners are of one convexity, and the convex round ends on the fillet's tangent
 //! line, an end or a smooth end the passes build in closed form). A corner the vertex blend
@@ -82,7 +84,9 @@ pub enum CornerEvent {
     Join(JoinKind),
     /// Two rounds of one convexity turn at a vertex with one sharp edge.
     Turn(TurnKind),
-    /// Three equal rounds of one convexity meet: a ball.
+    /// Three rounds of one convexity meet at a ball: three equal rounds on a sphere, or two
+    /// equal rounds and a larger one square to both on a torus (a suitcase corner, row
+    /// `BL13`). The one builder reads which from the rounds' radii.
     Ball,
     /// Rounds of both convexities meet: built concave first (row `BL11`).
     Mixed,
@@ -113,6 +117,10 @@ pub enum SetbackWhy {
     /// A round's section is not a circle (Smooth or Conic): its surface is the net's, with
     /// no closed form for a sphere or a plane to meet (research 80 `BL17c`).
     Section,
+    /// Two equal rounds `r` meet a larger round `R` square to both, but `R < 2 r`: the torus
+    /// the small ball sweeps about the large round's axis would be a spindle torus, whose
+    /// tube crosses the axis (row `BL13`).
+    SpindleTorus,
 }
 
 /// What the vertex blend falls back on where it refuses a corner.
@@ -203,6 +211,16 @@ pub fn classify(
         why,
         fallback: None,
     };
+    // equal rounds, or a ball's suitcase (only read where the sizes differ)
+    let sizes = |event: CornerEvent| {
+        if equal_sizes(plan, asks, blended) {
+            Ok(())
+        } else if event == CornerEvent::Ball {
+            suitcase(body, plan, asks, corner).map(|_| ())
+        } else {
+            Err(SetbackWhy::UnequalSizes)
+        }
+    };
     // the closed forms' conditions, in the order they are refused
     let closed = |event: CornerEvent, sharp: usize| {
         let ask = |e: EdgeId| ask_of(plan, asks, e);
@@ -222,8 +240,8 @@ pub fn classify(
             via(event, SetbackWhy::Section)
         } else if blended.iter().any(|&e| opts.asked(e, v).is_some()) {
             via(event, SetbackWhy::AskedSetback)
-        } else if !equal_sizes(plan, asks, blended) {
-            via(event, SetbackWhy::UnequalSizes)
+        } else if let Err(why) = sizes(event) {
+            via(event, why)
         } else if !blended.iter().all(|&e| plane_round(body, e)) {
             via(event, SetbackWhy::NotPlanar)
         } else if corner.others().len() != sharp {
@@ -324,6 +342,66 @@ fn equal_sizes(plan: &Plan, asks: &[BlendAsk], blended: &[EdgeId]) -> bool {
             .all(|w| matches!(w, [a, b] if (a - b).abs() <= 1e-12 * a.abs().max(b.abs())))
     })
 }
+
+/// A suitcase corner at `corner` (row `BL13`): three convex plane rounds on line edges, two
+/// of one radius `r` and the third, the returned edge, of radius `R >= 2 r` square to both.
+/// The torus the small ball sweeps about the large round's axis meets all three: its outer
+/// equator is the large round's section, its meridians the small rounds' sections, and its
+/// top circle lies on the small rounds' shared face. `R = 2 r` is the horn torus.
+///
+/// # Errors
+///
+/// [`SetbackWhy::SpindleTorus`] where `r < R < 2 r`; [`SetbackWhy::UnequalSizes`] for any
+/// other unequal corner (no pair of equal radii, the odd one smaller, a round not a plane
+/// round along a line, an edge not square to the others, or concave rounds).
+fn suitcase(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    corner: &Corner,
+) -> Result<EdgeId, SetbackWhy> {
+    let no = SetbackWhy::UnequalSizes;
+    let v = corner.vertex();
+    let [a, b, c] = *corner.blended() else {
+        return Err(no);
+    };
+    if corner.kind()
+        != (CornerKind::Meet {
+            bend: Some(Bend::Convex),
+        })
+    {
+        return Err(no);
+    }
+    let size = |e| size_of(plan, asks, e).map(Length::mm).ok_or(no);
+    let same = |x: f64, y: f64| (x - y).abs() <= 1e-12 * x.abs().max(y.abs());
+    let (sa, sb, sc) = (size(a)?, size(b)?, size(c)?);
+    let (big, small, big_r, r) = if same(sa, sb) {
+        (c, [a, b], sc, sa)
+    } else if same(sa, sc) {
+        (b, [a, c], sb, sa)
+    } else if same(sb, sc) {
+        (a, [b, c], sa, sb)
+    } else {
+        return Err(no);
+    };
+    if !(big_r > r) || ![a, b, c].iter().all(|&e| plane_round(body, e)) {
+        return Err(no);
+    }
+    let dir = |e| away(body, e, v).map(|(d, _)| d).map_err(|_| no);
+    let ub = dir(big)?;
+    for e in small {
+        if !(dir(e)?.dot(ub).abs() <= SQUARE) {
+            return Err(no);
+        }
+    }
+    if !(big_r >= 2.0 * r) && !same(big_r, 2.0 * r) {
+        return Err(SetbackWhy::SpindleTorus);
+    }
+    Ok(big)
+}
+
+/// The cosine below which a suitcase's small edges are square to its large one.
+const SQUARE: f64 = 1e-9;
 
 /// One side of a cap at a smooth vertex ([`cap_spokes`]): the support `face`, the rail's
 /// foot on it at the vertex, and its edge `next` at the vertex besides the round's, which
@@ -1012,6 +1090,19 @@ pub(crate) struct CornerFace {
     pub(crate) ribs: Vec<(usize, Curve2)>,
     /// The blend face (chain, run) whose sides it takes, across its rib `slot`.
     pub(crate) like: (usize, usize, usize),
+    /// New edges it meets a support face on (a suitcase's top circle), in the loop's gap
+    /// there between two rails' ends.
+    pub(crate) contacts: Vec<Contact>,
+}
+
+/// A corner face's new edge on a support face: its curve over `over`, and its pcurves on
+/// the corner face and on the support.
+pub(crate) struct Contact {
+    pub(crate) face: FaceId,
+    pub(crate) curve: Curve,
+    pub(crate) over: Extent1d,
+    pub(crate) on_corner: Curve2,
+    pub(crate) on_face: Curve2,
 }
 
 /// A face end at the corner: chain, run, end.
@@ -1243,6 +1334,8 @@ pub(crate) fn mitre(
 
 /// Solves a ball at `v`: trims each of the three rounds at its section through the point
 /// their axes meet, ends each on that section's arc, and gives the sphere they meet on.
+/// Where the radii differ (a suitcase corner [`classify`] routed here, row `BL13`), the
+/// torus instead ([`suitcase_ball`]): one builder for both, read from the radii.
 pub(crate) fn ball(
     body: &Brep,
     all: &mut [Vec<BlendFace>],
@@ -1259,12 +1352,19 @@ pub(crate) fn ball(
         let (c, u) = axis(face_at(all, x)?, x.2)?;
         axes.push((c, u));
     }
+    let r = axes.first().map_or(0.0, |(c, _)| c.radius().mm());
+    let equal = axes
+        .iter()
+        .all(|(c, _)| (c.radius().mm() - r).abs() <= 1e-12 * r.abs().max(c.radius().mm()));
+    if !equal {
+        // two equal rounds and a larger one: the suitcase corner classify routed here
+        return suitcase_ball(body, all, v, &at, &axes, reach, res);
+    }
     let lines: Vec<(Point3, Vec3)> = axes.iter().map(|(c, u)| (c.frame().origin(), *u)).collect();
     let (centre, gap) = meet(&lines).ok_or(CornerError::AxesApart { gap: f64::INFINITY })?;
     if !(gap <= reach) {
         return Err(CornerError::AxesApart { gap });
     }
-    let r = axes.first().map_or(0.0, |(c, _)| c.radius().mm());
     // trim each round's rails at its section through the centre
     let mut feet: Vec<[(FaceId, Point3); 2]> = Vec::with_capacity(3);
     for (&x, (_, u)) in at.iter().zip(&axes) {
@@ -1306,29 +1406,8 @@ pub(crate) fn ball(
     let mut ribs = Vec::with_capacity(3);
     for (slot, ((&x, (_, u)), pair)) in at.iter().zip(&axes).zip(&feet).enumerate() {
         let [(_, p), (_, q)] = *pair;
-        let (wp, wq) = (p - centre, q - centre);
-        let z = if u.dot(wp.cross(wq)) >= 0.0 { *u } else { -*u };
-        let frame = Frame::new(centre, z, wp).ok_or(CornerError::Shape)?;
-        let circle = Circle::new(frame, Length::from_mm(r), Sense::Forward)
-            .map_err(|_| CornerError::Shape)?;
-        let y = frame.y().as_vec();
-        let x_axis = frame.x().as_vec();
-        let angle = fmath::atan2(wq.dot(y), wq.dot(x_axis));
-        let over = Extent1d::new(0.0, angle)
-            .filter(|o| o.length() > 0.0 && angle < core::f64::consts::PI)
-            .ok_or(CornerError::Shape)?;
-        let curve = Curve::Circle(circle);
-        let on_ball = pcurve_of(&curve, &sphere, over, res).map_err(CornerError::Pcurve)?;
-        ribs.push((slot, on_ball));
-        let f = face_at(all, x)?;
-        let rib = rib_on(f, &curve, over, res)?;
-        if let Some(end) = f.ends.get_mut(x.2) {
-            *end = FaceEnd::Rounded {
-                vertex: v,
-                slot,
-                rib,
-            };
-        }
+        let (curve, over) = arc(centre, *u, r, p, q)?;
+        end_on(all, x, v, slot, &curve, over, &sphere, res, &mut ribs)?;
     }
     let like = at.first().copied().ok_or(CornerError::Faces)?;
     Ok(CornerFace {
@@ -1336,5 +1415,200 @@ pub(crate) fn ball(
         surface: sphere,
         ribs,
         like,
+        contacts: Vec::new(),
+    })
+}
+
+/// The circle about `axis` through `centre` from `p` to `q` (both at `radius`), the short way
+/// round (under a half turn), and its arc.
+fn arc(
+    centre: Point3,
+    axis: Vec3,
+    radius: f64,
+    p: Point3,
+    q: Point3,
+) -> Result<(Curve, Extent1d), CornerError> {
+    let (wp, wq) = (p - centre, q - centre);
+    let z = if axis.dot(wp.cross(wq)) >= 0.0 {
+        axis
+    } else {
+        -axis
+    };
+    let frame = Frame::new(centre, z, wp).ok_or(CornerError::Shape)?;
+    let circle = Circle::new(frame, Length::from_mm(radius), Sense::Forward)
+        .map_err(|_| CornerError::Shape)?;
+    let y = frame.y().as_vec();
+    let x_axis = frame.x().as_vec();
+    let angle = fmath::atan2(wq.dot(y), wq.dot(x_axis));
+    let over = Extent1d::new(0.0, angle)
+        .filter(|o| o.length() > 0.0 && angle < core::f64::consts::PI)
+        .ok_or(CornerError::Shape)?;
+    Ok((Curve::Circle(circle), over))
+}
+
+/// Ends face end `x` on rib `curve` over `over` at `slot`, and adds the rib's pcurve on the
+/// corner's `surface` to `ribs`.
+#[allow(clippy::too_many_arguments)]
+fn end_on(
+    all: &mut [Vec<BlendFace>],
+    x: At,
+    v: VertexId,
+    slot: usize,
+    curve: &Curve,
+    over: Extent1d,
+    surface: &Surface,
+    res: Resolution,
+    ribs: &mut Vec<(usize, Curve2)>,
+) -> Result<(), CornerError> {
+    let on_corner = pcurve_of(curve, surface, over, res).map_err(CornerError::Pcurve)?;
+    ribs.push((slot, on_corner));
+    let f = face_at(all, x)?;
+    let rib = rib_on(f, curve, over, res)?;
+    if let Some(end) = f.ends.get_mut(x.2) {
+        *end = FaceEnd::Rounded {
+            vertex: v,
+            slot,
+            rib,
+        };
+    }
+    Ok(())
+}
+
+/// Solves a suitcase corner at `v` (row `BL13`; [`suitcase`] routed it): the large round `R`
+/// is trimmed at its section through the torus's centre, where its axis meets the plane of
+/// the small axes, and each small round `r` at its section through its axis's foot from the
+/// large axis, `R - r` from the centre. The torus (major `R - r`, minor `r`, a horn torus at
+/// `R = 2 r`) meets the large round on its outer equator, each small round on a meridian,
+/// and the small rounds' shared face on its top circle, a new edge there.
+fn suitcase_ball(
+    body: &Brep,
+    all: &mut [Vec<BlendFace>],
+    v: VertexId,
+    at: &[At],
+    axes: &[(scx_surface::Cylinder, Vec3)],
+    reach: f64,
+    res: Resolution,
+) -> Result<CornerFace, CornerError> {
+    let radius = |k: usize| axes.get(k).map_or(0.0, |(c, _)| c.radius().mm());
+    let same = |x: f64, y: f64| (x - y).abs() <= 1e-12 * x.abs().max(y.abs());
+    let (big, small) = if same(radius(0), radius(1)) {
+        (2, [0, 1])
+    } else if same(radius(0), radius(2)) {
+        (1, [0, 2])
+    } else {
+        (0, [1, 2])
+    };
+    let (big_r, r) = (radius(big), radius(small[0]));
+    let m = big_r - r;
+    let (cb, ub) = axes.get(big).ok_or(CornerError::Faces)?;
+    let ob = cb.frame().origin();
+    // the centre: the large axis meets the plane of the small axes (square to it)
+    let (c0, _) = axes.get(small[0]).ok_or(CornerError::Faces)?;
+    let centre = ob + *ub * ub.dot(c0.frame().origin() - ob);
+    // each small axis's foot from the large axis, R - r out in that plane
+    let mut feet_axis = [centre; 2];
+    for (foot, &k) in feet_axis.iter_mut().zip(&small) {
+        let (c, u) = axes.get(k).ok_or(CornerError::Faces)?;
+        let o = c.frame().origin();
+        let f = o + *u * u.dot(centre - o);
+        let w = f - centre;
+        let gap = w.dot(*ub).abs().max((w.length() - m).abs());
+        if !(gap <= reach) {
+            return Err(CornerError::AxesApart { gap });
+        }
+        *foot = f;
+    }
+    // trim: the large round at the centre's section, each small one at its foot's
+    let mut ends: Vec<[(FaceId, Point3); 2]> = Vec::with_capacity(3);
+    for (k, (&x, (_, u))) in at.iter().zip(axes).enumerate() {
+        let q = match small.iter().position(|&s| s == k) {
+            Some(i) => feet_axis.get(i).copied().ok_or(CornerError::Faces)?,
+            None => centre,
+        };
+        let f = face_at(all, x)?;
+        let (surface, edge) = (f.surface.clone(), f.edge);
+        let [r0, r1] = &mut f.rails;
+        let p0 = trim_rail(body, &surface, r0, x.2, q, *u, res, edge)?;
+        let p1 = trim_rail(body, &surface, r1, x.2, q, *u, res, edge)?;
+        ends.push([(r0.face, p0), (r1.face, p1)]);
+    }
+    let get = |k: usize| ends.get(k).copied().ok_or(CornerError::Faces);
+    let (eb, e0, e1) = (get(big)?, get(small[0])?, get(small[1])?);
+    // the shared face of the small rounds, and each one's foot there
+    let top = e0
+        .iter()
+        .map(|(g, _)| *g)
+        .find(|g| e1.iter().any(|(h, _)| h == g))
+        .ok_or(CornerError::Faces)?;
+    let on = |e: [(FaceId, Point3); 2], g: FaceId| {
+        e.iter()
+            .find(|(h, _)| *h == g)
+            .map(|(_, p)| *p)
+            .ok_or(CornerError::Faces)
+    };
+    let off = |e: [(FaceId, Point3); 2]| {
+        e.iter()
+            .find(|(h, _)| *h != top)
+            .copied()
+            .ok_or(CornerError::Faces)
+    };
+    let (t0, t1) = (on(e0, top)?, on(e1, top)?);
+    // each small round's other foot is the large round's on that face
+    for e in [e0, e1] {
+        let (g, p) = off(e)?;
+        let gap = (p - on(eb, g)?).length();
+        if !(gap <= reach) {
+            return Err(CornerError::Apart { gap });
+        }
+    }
+    // the torus: z along the large axis toward the corner, the seam opposite the patch
+    let mid = (feet_axis[0] - centre) + (feet_axis[1] - centre);
+    let frame = Frame::new(centre, *ub, -mid).ok_or(CornerError::Shape)?;
+    let torus = if same(m, r) {
+        scx_surface::Torus::horn(frame, Length::from_mm(r), Sense::Forward)
+    } else {
+        scx_surface::Torus::new(
+            frame,
+            Length::from_mm(m),
+            Length::from_mm(r),
+            Sense::Forward,
+        )
+    }
+    .map_err(|_| CornerError::Shape)?;
+    let surface = Surface::Torus(torus);
+    let mut ribs = Vec::with_capacity(3);
+    for (k, &x) in at.iter().enumerate() {
+        let (_, u) = axes.get(k).ok_or(CornerError::Faces)?;
+        let [(_, p), (_, q)] = get(k)?;
+        let (curve, over) = match small.iter().position(|&s| s == k) {
+            Some(i) => arc(
+                feet_axis.get(i).copied().ok_or(CornerError::Faces)?,
+                *u,
+                r,
+                p,
+                q,
+            )?,
+            None => arc(centre, *u, big_r, p, q)?,
+        };
+        end_on(all, x, v, k, &curve, over, &surface, res, &mut ribs)?;
+    }
+    // the top circle, R - r about the large axis on the shared face
+    let support = body.face(top).ok_or(CornerError::Faces)?.surface();
+    let lift = t0 - feet_axis[0];
+    let (curve, over) = arc(centre + lift, *ub, m, t0, t1)?;
+    let contact = Contact {
+        face: top,
+        on_corner: pcurve_of(&curve, &surface, over, res).map_err(CornerError::Pcurve)?,
+        on_face: pcurve_of(&curve, support, over, res).map_err(CornerError::Pcurve)?,
+        curve,
+        over,
+    };
+    let like = at.first().copied().ok_or(CornerError::Faces)?;
+    Ok(CornerFace {
+        vertex: v,
+        surface,
+        ribs,
+        like,
+        contacts: vec![contact],
     })
 }
