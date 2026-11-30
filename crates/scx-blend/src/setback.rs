@@ -11,7 +11,10 @@
 //! - A **section** is the circle of the round's radius about its ball's centre in the plane
 //!   normal to the edge at the setback, the short arc between the rail ends (it faces the
 //!   edge). The centre is where the two lines through the rail ends normal to their faces
-//!   meet in that plane, so it is the same for a convex and a concave round.
+//!   meet in that plane, so it is the same for a convex and a concave round. A round of a
+//!   chord width is a ball's round too, its section found the same way. A **chord**
+//!   section (a chamfer's, or any chord section's of a constant size; row `BL14g`) is the
+//!   straight line between its rail ends, in the same plane ([`SectionForm::Chord`]).
 //! - A **spring** is the parabola `B(u) = (1-u)² P + 2u(1-u) X + u² Q` on the face, from
 //!   `P`, round `i`'s rail end, to `Q`, round `j`'s, with `X` where the two rails' lines
 //!   cross. It lies on the face, is tangent to both rails at their ends (G1: its end
@@ -40,7 +43,7 @@ use core::fmt;
 use std::sync::Arc;
 
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
-use scx_curve::{Circle, Curve, Parabola};
+use scx_curve::{Circle, Curve, Line, Parabola};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
@@ -55,24 +58,70 @@ use scx_surface::blend::Section;
 use crate::corner::{BlendOptions, EdgeSetback, SetBack, SetbackError, ask_of, setbacks};
 use crate::{BlendAsk, Corner, CornerKind, JoinKind, Plan, Size};
 
-/// One round's end section at a setback corner: the arc of its ball between its rail ends.
+/// One round's end section at a setback corner: the arc of its ball, or a chamfer's chord,
+/// between its rail ends (row `BL14g` the chord).
 #[derive(Debug, Clone, PartialEq)]
-pub struct SectionArc {
+pub struct HoleSection {
     /// The round's edge.
     pub edge: EdgeId,
-    /// The ball's centre.
-    pub centre: Point3,
-    /// The ball's radius.
-    pub radius: Length,
-    /// The circle (a [`Curve::Circle`]) in the plane normal to the edge at the setback.
+    /// What the section is.
+    pub form: SectionForm,
+    /// The section in the plane normal to the edge at the setback: a [`Curve::Circle`] for
+    /// an arc, a [`Curve::Line`] for a chord.
     pub curve: Curve,
-    /// The arc's parameter interval, from `ends[0]` to `ends[1]`; shorter than `π`.
+    /// The curve's parameter interval, from `ends[0]` to `ends[1]`; an arc's shorter than
+    /// `π`, a chord's its length.
     pub over: Extent1d,
-    /// The arc's ends, the rail ends: on the face shared with the round before in the loop,
-    /// then on the face shared with the round after.
+    /// The section's ends, the rail ends: on the face shared with the round before in the
+    /// loop, then on the face shared with the round after.
     pub ends: [Point3; 2],
     /// The faces of `ends`, in the same order.
     pub faces: [FaceId; 2],
+    /// The unit direction of the edge away from the vertex: the section plane's normal.
+    pub along: Vec3,
+}
+
+/// What a [`HoleSection`] is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum SectionForm {
+    /// A ball's circular arc: the round's section is a circle (of a radius or a chord
+    /// width), the arc's ball found from its rail ends.
+    Arc {
+        /// The ball's centre.
+        centre: Point3,
+        /// The ball's radius.
+        radius: Length,
+    },
+    /// A chamfer's (or any chord section's) straight chord between the rail ends; the
+    /// chamfer's plane holds it and the edge's direction.
+    Chord {
+        /// The unit normal of the chamfer's plane.
+        normal: Vec3,
+    },
+}
+
+impl HoleSection {
+    /// The plane the section lies in, normal to the edge at the setback: a point of it and
+    /// its unit normal.
+    #[must_use]
+    pub fn plane(&self) -> (Point3, Vec3) {
+        match &self.curve {
+            Curve::Circle(c) => (c.frame().origin(), c.frame().z().as_vec()),
+            _ => (self.ends[0], self.along),
+        }
+    }
+
+    /// The ball's radius, or for a chord its half length: the section's size.
+    #[must_use]
+    pub fn size(&self) -> Length {
+        match self.form {
+            SectionForm::Arc { radius, .. } => radius,
+            SectionForm::Chord { .. } => {
+                Length::from_mm(0.5 * (self.ends[1] - self.ends[0]).length())
+            }
+        }
+    }
 }
 
 /// The spring curve on the face (or the two coplanar faces) between two rounds' rail ends
@@ -162,7 +211,7 @@ pub struct SetbackHole {
     /// Each round's setback, in loop order.
     pub setbacks: Vec<EdgeSetback>,
     /// Each round's section, in loop order.
-    pub sections: Vec<SectionArc>,
+    pub sections: Vec<HoleSection>,
     /// The spring after each section, from its round to the next one's.
     pub springs: Vec<Spring>,
 }
@@ -179,7 +228,8 @@ pub enum HoleError {
         /// The edge.
         edge: EdgeId,
     },
-    /// A round is not a ball's circular round: its section is no arc (row `BL14g`).
+    /// A round's section is neither a ball's arc nor a chord: a law size, a conic, or a Gⁿ
+    /// section outside the G2 fill (row `BL14g`).
     NotCircle {
         /// The round's edge.
         edge: EdgeId,
@@ -241,7 +291,7 @@ impl fmt::Display for HoleError {
             Self::NotCircle { edge } => {
                 write!(
                     f,
-                    "the round along edge {edge:?} is not a ball's circular round"
+                    "the section along edge {edge:?} is neither a ball's arc nor a chord"
                 )
             }
             Self::NoLoop { vertex } => {
@@ -348,8 +398,9 @@ fn end_on(s: &EdgeSetback, face: FaceId) -> Option<Point3> {
 ///
 /// [`HoleError::Setback`] where the setbacks have no closed form;
 /// [`HoleError::SharpEdge`] for a vertex with an edge that is not rounded;
-/// [`HoleError::NotCircle`] for a round whose size is not a radius or whose section is not
-/// a circle; [`HoleError::Pinched`] for a setback at the least on a face;
+/// [`HoleError::NotCircle`] for a round whose section is neither an arc of a radius or a
+/// chord width nor a chord of a constant size (at a turn or a join, an arc of a radius);
+/// [`HoleError::Pinched`] for a setback at the least on a face;
 /// [`HoleError::NoLoop`] and [`HoleError::NoCentre`] where the faces or sections do not
 /// close.
 pub fn setback_hole(
@@ -399,7 +450,32 @@ pub(crate) fn hole(
         }
         return Err(HoleError::SharpEdge { edge });
     }
-    circles()?;
+    // each round's section (row BL14g): a chord for a chord section of any constant size, an
+    // arc for a circle of a radius or a chord width (its ball found from its rail ends), or
+    // for a Gⁿ section of a radius where `smooth`; a law or a conic has no closed form here
+    let chords = corner
+        .blended()
+        .iter()
+        .map(|&e| {
+            let a = ask_of(plan, asks, e).ok_or(HoleError::NotCircle { edge: e })?;
+            let constant = !matches!(a.size, Size::Law(_));
+            match a.section {
+                Section::Chord if constant => Ok(true),
+                Section::Circle if matches!(a.size, Size::Radius(_) | Size::ChordWidth(_)) => {
+                    Ok(false)
+                }
+                Section::Smooth { .. } if smooth && matches!(a.size, Size::Radius(_)) => Ok(false),
+                _ => Err(HoleError::NotCircle { edge: e }),
+            }
+        })
+        .collect::<Result<Vec<bool>, HoleError>>()?;
+    let is_chord = |e: EdgeId| {
+        corner
+            .blended()
+            .iter()
+            .zip(&chords)
+            .any(|(&x, &c)| x == e && c)
+    };
     let sets = setbacks(body, plan, asks, corner, opts)?;
     let order = loop_order(v, &sets)?;
     let at = body
@@ -426,13 +502,13 @@ pub(crate) fn hole(
         let p_prev = end_on(si, prev_face).ok_or(bad_loop)?;
         let p_next = end_on(si, next_face).ok_or(bad_loop)?;
         let foot = at + ai * si.chosen.mm();
-        out.sections.push(section(
-            si.edge,
-            ai,
-            foot,
-            [p_prev, p_next],
-            [prev_face, next_face],
-        )?);
+        let ends = [p_prev, p_next];
+        let faces = [prev_face, next_face];
+        out.sections.push(if is_chord(si.edge) {
+            chord(si.edge, ai, ends, faces)?
+        } else {
+            section(si.edge, ai, foot, ends, faces)?
+        });
         let q = end_on(sj, next_face).ok_or(bad_loop)?;
         out.springs.push(spring(
             next_face,
@@ -727,7 +803,7 @@ fn turn_hole(
             [top, fb],
         )?,
     ];
-    let r = sections.iter().fold(0.0_f64, |m, x| m.max(x.radius.mm()));
+    let r = sections.iter().fold(0.0_f64, |m, x| m.max(x.size().mm()));
     let scale = sa.chosen.mm().max(sb.chosen.mm()).max(r);
     let room = 1e-12 * scale.max(1.0);
     // where round R's rail on face f, P + a t, meets C, at + c u: with w = P - at and
@@ -895,15 +971,47 @@ fn cubic_spring(
     })
 }
 
+/// The chord section of chord round `edge` (direction `a` away from the vertex) between its
+/// rail ends `ends` on `faces`: the line from `ends[0]` to `ends[1]` over its length, in the
+/// plane through them normal to `a` (row `BL14g`).
+fn chord(
+    edge: EdgeId,
+    a: Vec3,
+    ends: [Point3; 2],
+    faces: [FaceId; 2],
+) -> Result<HoleSection, HoleError> {
+    let bad = HoleError::NoCentre { edge };
+    let [p, q] = ends;
+    let d = q - p;
+    let length = d.length();
+    // both rail ends in the one plane normal to the edge: the setbacks' stations
+    let off = d.dot(a);
+    if !(length > 0.0) || !(off.abs() <= 1e-9 * length) {
+        return Err(bad);
+    }
+    let normal = a.cross(d).normalized().ok_or(bad)?.as_vec();
+    let line = Line::new(p, d * (1.0 / length)).map_err(|_| bad)?;
+    let over = Extent1d::new(0.0, length).ok_or(bad)?;
+    Ok(HoleSection {
+        edge,
+        form: SectionForm::Chord { normal },
+        curve: Curve::Line(line),
+        over,
+        ends,
+        faces,
+        along: a,
+    })
+}
+
 /// The section of round `edge` (direction `a` away from the vertex) at `foot` on the edge,
-/// between its rail ends `ends` on `faces`.
+/// between its rail ends `ends` on `faces`: its ball's arc.
 fn section(
     edge: EdgeId,
     a: Vec3,
     foot: Point3,
     ends: [Point3; 2],
     faces: [FaceId; 2],
-) -> Result<SectionArc, HoleError> {
+) -> Result<HoleSection, HoleError> {
     let bad = HoleError::NoCentre { edge };
     let [p, q] = ends;
     // each face's normal in the section plane: square to the edge and to the rail's offset
@@ -941,14 +1049,17 @@ fn section(
         .filter(|e| e.length() > 0.0 && e.max() < core::f64::consts::PI)
         .ok_or(bad)?;
     let circle = Circle::new(frame, Length::from_mm(r), sense).map_err(|_| bad)?;
-    Ok(SectionArc {
+    Ok(HoleSection {
         edge,
-        centre,
-        radius: Length::from_mm(r),
+        form: SectionForm::Arc {
+            centre,
+            radius: Length::from_mm(r),
+        },
         curve: Curve::Circle(circle),
         over,
         ends,
         faces,
+        along: a,
     })
 }
 

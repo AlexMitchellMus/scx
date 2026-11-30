@@ -16,8 +16,8 @@
 
 use scx_blend::{
     BlendAsk, BlendOptions, Chamfer, Corner, HoleError, Monotone, ScaleClaim, ScaleFound,
-    ScaleGrid, ScaleProof, ScaleWhy, SetBack, SetbackHole, Size, SpringForm, open_scale, plan,
-    scaled_options, search_scale, setback_hole,
+    ScaleGrid, ScaleProof, ScaleWhy, SectionForm, SetBack, SetbackHole, Size, SpringForm,
+    open_scale, plan, scaled_options, search_scale, setback_hole,
 };
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_curve::Curve;
@@ -26,7 +26,7 @@ use scx_num::error::ErrorKind;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::blend::Section;
+use scx_surface::blend::{Rho, Section};
 use scx_testkit::bodies::made;
 
 fn mm(x: f64) -> Length {
@@ -143,8 +143,11 @@ fn a_block_corner_s_sections_sit_at_their_setbacks_about_their_balls() {
         let s = hole.sections.iter().find(|s| s.edge == e).unwrap();
         let set = hole.setbacks.iter().find(|s| s.edge == e).unwrap();
         assert!((set.chosen.mm() - d).abs() <= 1e-12);
-        assert!((s.radius.mm() - r).abs() <= 1e-12);
-        near(s.centre, centre);
+        let SectionForm::Arc { centre: c0, radius } = s.form else {
+            panic!("{:?}", s.form)
+        };
+        assert!((radius.mm() - r).abs() <= 1e-12);
+        near(c0, centre);
         for q in ends {
             assert!(s.ends.iter().any(|x| (*x - q).length() <= 1e-9), "{q:?}");
         }
@@ -396,7 +399,37 @@ fn corners_the_hole_does_not_take_are_named() {
     .unwrap_err();
     assert!(matches!(err, HoleError::SharpEdge { .. }), "{err:?}");
     assert_eq!(err.row(), Some("BL14g"));
-    // a chamfer's section is no arc
+    // a conic's section is no arc and no chord
+    let asks = [
+        BlendAsk {
+            edges: vec![x],
+            size: Size::Radius(mm(1.0)),
+            section: Section::Conic(Rho::new(0.5).unwrap()),
+        },
+        ask(vec![y], 1.0),
+        ask(vec![z], 1.0),
+    ];
+    let plan = planned(&body, &asks);
+    let err = setback_hole(
+        &body,
+        &plan,
+        &asks,
+        corner_of(&plan, 3),
+        &BlendOptions::default(),
+    )
+    .unwrap_err();
+    assert_eq!(err, HoleError::NotCircle { edge: x });
+    assert_eq!(err.kind(), ErrorKind::Unsupported);
+}
+
+/// Row `BL14g`'s chord: a chamfer of distances 1 (on the top face `z = 10`) and 2 (on the
+/// face `y = 10`) along x meeting two rounds of radius 1 at the corner. Its section is the
+/// chord between its rail ends, `(10 − s, 9, 10)` and `(10 − s, 10, 8)` at its setback
+/// `s`, of length `√5`, in the plane `x = 10 − s`; the chamfer's plane holds it and x.
+#[test]
+fn a_chamfers_section_is_its_chord() {
+    let body = block();
+    let [x, y, z] = corner_edges(&body);
     let faces = |e: EdgeId| -> Vec<_> { body.edge(e).unwrap().fins().map(|f| f.face).collect() };
     let top = faces(x).into_iter().find(|f| faces(y).contains(f)).unwrap();
     let asks = [
@@ -413,14 +446,42 @@ fn corners_the_hole_does_not_take_are_named() {
         ask(vec![z], 1.0),
     ];
     let plan = planned(&body, &asks);
-    let err = setback_hole(
+    let hole = setback_hole(
         &body,
         &plan,
         &asks,
         corner_of(&plan, 3),
         &BlendOptions::default(),
     )
-    .unwrap_err();
-    assert_eq!(err, HoleError::NotCircle { edge: x });
-    assert_eq!(err.kind(), ErrorKind::Unsupported);
+    .unwrap();
+    let s = hole.sections.iter().find(|s| s.edge == x).unwrap();
+    let set = hole.setbacks.iter().find(|s| s.edge == x).unwrap();
+    let d = set.chosen.mm();
+    let SectionForm::Chord { normal } = s.form else {
+        panic!("{:?}", s.form)
+    };
+    near(
+        Point3::new(s.along.x, s.along.y, s.along.z),
+        p(-1.0, 0.0, 0.0),
+    );
+    for q in [p(10.0 - d, 9.0, 10.0), p(10.0 - d, 10.0, 8.0)] {
+        assert!(s.ends.iter().any(|e| (*e - q).length() <= 1e-9), "{q:?}");
+    }
+    let Curve::Line(_) = &s.curve else {
+        panic!("{:?}", s.curve)
+    };
+    near(s.curve.point(s.over.min()), s.ends[0]);
+    near(s.curve.point(s.over.max()), s.ends[1]);
+    assert!((s.over.length() - 5.0_f64.sqrt()).abs() <= 1e-12);
+    assert!((s.size().mm() - 0.5 * 5.0_f64.sqrt()).abs() <= 1e-12);
+    // the chamfer's plane: normal (0, 2, 1)/√5 up to sign
+    assert!((normal.dot(Vec3::new(0.0, 2.0, 1.0)).abs() - 5.0_f64.sqrt()).abs() <= 1e-12);
+    let (o, n) = s.plane();
+    assert!((o.x - (10.0 - d)).abs() <= 1e-12 && (n.x.abs() - 1.0).abs() <= 1e-12);
+    // the rounds' sections are still arcs, and the loop closes
+    assert_eq!(hole.sections.len(), 3);
+    assert_eq!(hole.springs.len(), 3);
+    for s in hole.sections.iter().filter(|s| s.edge != x) {
+        assert!(matches!(s.form, SectionForm::Arc { .. }), "{:?}", s.form);
+    }
 }

@@ -14,8 +14,9 @@
 )]
 
 use scx_blend::{
-    BlendAsk, BlendOptions, Corner, FillError, HoleError, ScaleClaim, ScaleFound, ScaleGrid,
-    ScaleProof, ScaleWhy, SetBack, SetbackFill, Size, g1_scale, plan, scaled_options, setback_fill,
+    BlendAsk, BlendOptions, Chamfer, Corner, FillError, HoleError, ScaleClaim, ScaleFound,
+    ScaleGrid, ScaleProof, ScaleWhy, SectionForm, SetBack, SetbackFill, Size, g1_scale, plan,
+    scaled_options, setback_fill,
 };
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_curve::Curve;
@@ -142,12 +143,15 @@ fn point_normal(s: &NurbsSurface<3>, u: f64, v: f64) -> (Point3, Vec3) {
 fn closed_form(body: &Brep, f: &SetbackFill, k: usize, q: Point3) -> Vec3 {
     if k.is_multiple_of(2) {
         let s = &f.hole.sections[k / 2];
-        let Curve::Circle(c) = &s.curve else {
-            panic!("not a circle")
-        };
-        let a = c.frame().z().as_vec();
-        let y = q - s.centre;
-        y - a * y.dot(a)
+        match (s.form, &s.curve) {
+            (SectionForm::Arc { centre, .. }, Curve::Circle(c)) => {
+                let a = c.frame().z().as_vec();
+                let y = q - centre;
+                y - a * y.dot(a)
+            }
+            (SectionForm::Chord { normal, .. }, Curve::Line(_)) => normal,
+            other => panic!("not a section: {other:?}"),
+        }
     } else {
         let face = f.hole.springs[k / 2].faces[0];
         match body.face(face).unwrap().surface() {
@@ -311,6 +315,102 @@ fn the_g1_scale_search_takes_the_fill_unchanged() {
         }
         ScaleFound::Nowhere { claim } => {
             assert_eq!(claim, ScaleClaim::Unproven(ScaleWhy::NotMonotone));
+        }
+    }
+}
+
+/// Row `BL14g`'s chord: a chamfer (distances 1 on the top face, 2 on `y = 10`) along x
+/// meeting rounds of radius 1. The chord's side has the chamfer's plane across it, the
+/// neighbouring springs their faces' planes; where they meet, at the chord's ends, the two
+/// planes cross at the chamfer's angle, so no tangent plane is tangent to both and the fill
+/// is G0 there (a crease, as across a turn's sharp edge, row `BL14f`). Every side's
+/// certificate bounds the angle sampled along it, the rounds' sides and the springs away
+/// from the chamfer are proved G1, and the gaps are proved.
+#[test]
+fn the_fill_beside_a_chamfer_meets_its_chord() {
+    let body = block();
+    let [x, y, z] = corner_edges(&body);
+    let faces = |e: EdgeId| -> Vec<_> { body.edge(e).unwrap().fins().map(|f| f.face).collect() };
+    let top = faces(x).into_iter().find(|f| faces(y).contains(f)).unwrap();
+    let asks = [
+        BlendAsk {
+            edges: vec![x],
+            size: Size::Chamfer(Chamfer::Distances {
+                first: mm(1.0),
+                second: mm(2.0),
+                along: top,
+            }),
+            section: Section::Chord,
+        },
+        ask(vec![y], 1.0),
+        ask(vec![z], 1.0),
+    ];
+    let plan = planned(&body, &asks);
+    let f = setback_fill(
+        &body,
+        &plan,
+        &asks,
+        corner_of(&plan, 3),
+        &BlendOptions::default(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    let sheet_faces = &f.faces.fill.faces;
+    let n = sheet_faces.len();
+    let chord = f.hole.sections.iter().position(|s| s.edge == x).unwrap();
+    let SectionForm::Chord { normal } = f.hole.sections[chord].form else {
+        panic!("not a chord")
+    };
+    // the sides touching the chord: its own, and the springs before and after it
+    let touching = [2 * chord, (2 * chord + n - 1) % n, 2 * chord + 1];
+    for (k, o) in f.faces.outer.iter().enumerate() {
+        let (before, this) = (
+            nurbs_of(&f.sheet, sheet_faces[(k + n - 1) % n]),
+            nurbs_of(&f.sheet, sheet_faces[k]),
+        );
+        let mut seen: f64 = 0.0;
+        for i in 0..=64 {
+            let t = f64::from(i) / 64.0;
+            for (q, ours) in [point_normal(&before, 1.0, t), point_normal(&this, t, 0.0)] {
+                let mut want = closed_form(&body, &f, k, q);
+                if o.flipped {
+                    want = -want;
+                }
+                seen = seen.max(scx_num::fmath::atan2(
+                    ours.cross(want).length(),
+                    ours.dot(want),
+                ));
+            }
+        }
+        eprintln!("chamfer side {k}: sampled {seen:.3e}, {:?}", o.tangency);
+        if k != 2 * chord && touching.contains(&k) {
+            // a spring at the chord's end turns at most from its face to the chamfer
+            let face = closed_form(&body, &f, k, Point3::new(0.0, 0.0, 0.0));
+            let crease = scx_num::fmath::atan2(face.cross(normal).length(), face.dot(normal).abs());
+            assert!(seen <= crease + 1e-9, "side {k}: {seen} past {crease}");
+        }
+        match o.tangency {
+            Tangency::Within { angle } => {
+                assert!(angle >= seen, "side {k}: {angle} {seen}");
+                if !touching.contains(&k) {
+                    assert!(angle <= G1_ANGLE, "side {k}: {angle}");
+                }
+            }
+            Tangency::Unproven { sampled } => {
+                assert!(touching.contains(&k), "side {k}: unproven {sampled}");
+                assert!(
+                    sampled <= seen * (1.0 + 1e-9) + 1e-12,
+                    "side {k}: {sampled} {seen}"
+                );
+            }
+        }
+    }
+    assert!(!f.is_g1());
+    for b in &f.faces.fill.sides {
+        match b {
+            SpanBound::Bounded(l) => assert!(l.mm() < 1e-9, "{b:?}"),
+            SpanBound::Unbounded => panic!("unbounded"),
         }
     }
 }

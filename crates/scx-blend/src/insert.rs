@@ -21,7 +21,8 @@
 //! filled (row `BL14d`, [`crate::setback_fill`]), and so is a join of two unequal ball
 //! rounds between planes along one line (row `BL14e`), its spring crossing any seam of a
 //! split side at its middle, and a turn of two ball rounds with one sharp edge, the spring
-//! creased across it (row `BL14f`): the fill's faces are `Unproven`, with only their sides'
+//! creased across it (row `BL14f`), and a meeting where chamfers (or rounds of a chord width)
+//! meet rounds, each chamfer's side of the hole its chord (row `BL14g`): the fill's faces are `Unproven`, with only their sides'
 //! G0 bounds proved ([`MadeFill`]). Everything else is refused by name before the draft is
 //! written, with the row that builds it ([`InsertError::row`]): a hole the fill does not
 //! take yet, or an end of unequal rounds (`BL14g`), an end that runs out or a smooth end with no

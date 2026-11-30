@@ -5353,3 +5353,67 @@ BL22 builds the chamfer corners the closed forms reach: the mitre (apex) of thre
 
 **Open.**
 - BL22b, most common first: the mixed triple (needs a ruling: combined pass or fill), then the generalised chamfer, then curved supports once the fill takes chord sections (BL14g).
+
+## BL14g as built (11-30)
+
+BL14g builds the priority case of the row, `NotCircle` for chord sections, so the N-sided fill now takes a chamfer's (or any constant chord's) section and a round of a chord width at a setback meeting. The other BL14g cases stay refused by name and are listed under Open with what each needs. This is a partial landing, as the brief allows.
+
+**Corpus first.** Before building, the t_fillets corpus (307 calls: 101 built, 23 failed, 5 input, 2 refused, 23 setback, 153 unsupported) was split by the setback refusal's cause:
+- `Crowded`: 12. All are ends (`End(OnEndFace)`) whose vertex has three or more other edges, so the hole is refused with `SharpEdge` before any section is taken (e.g. `report-drafted-peg-front-round-r2` on cone faces).
+- `NotPlanar`: 9 (rounds on curved faces; the springs are planar parabolas).
+- `NotCircle`: 2, both G2 corners (`cov-fillet-g2-oblique-three-edge-corner`, `cov-fillet-g2-corner-beside-a-cylinder`).
+- No call is a chord meeting rounds. So the brief's priority (chords for BL22b) was built first, though it does not move the count; the corpus-common cases are recorded as Open with their diagnosis.
+
+**Built.**
+- `setback.rs`: `SectionArc` is replaced by `HoleSection { edge, form, curve, over, ends, faces, along }` with `SectionForm::{Arc { centre, radius }, Chord { normal }}` (`#[non_exhaustive]`). `HoleSection::plane()` is the section's plane (the arc's frame, or the chord's first end with the edge direction), and `size()` is the radius or the half chord.
+- `chord(edge, a, ends, faces)` builds the section as the straight line between the two rail ends at the setback. It checks that both ends lie in the plane normal to the edge direction `a`, and its normal is `a × d` normalised. It is a `Curve::Line` over `[0, |d|]`.
+- `hole()` at a meeting now takes each edge's section by its ask: a chord of a constant size (not a law) is a chord; a circle of a radius or a chord width, or a smooth section of a radius under the G2 fill, is an arc; anything else is `NotCircle` (a law size, a conic, or a Gⁿ section outside the G2 fill). A chord width's arc is found exactly as a radius's, since the setback rail ends fix it. Turns and joins still take arcs only.
+- `fill.rs`: `section_neighbour` gives the fill's neighbour per side: an arc gives its cylinder, a chord gives `Neighbour::Plane` with the chamfer's normal. The fill itself is unchanged.
+- `corner::setback` trims the rails at `section.plane()`, so a chamfer's rails are trimmed at the chord's plane as a round's are.
+- `insert.rs`: module doc names the new case.
+
+**Decisions (proposed rulings).**
+1. *A chord side takes the chamfer's plane as its neighbour, and the fill is G0 at the chord's two ends, rather than blending the chamfer's crease away.*
+   - For: the chamfer meets each face at an angle along its rail, so the body is G0 there already. The fill matches it: G1 along the chord (sampled 3.3e-13 rad, proved `Within`) and G1 on every round's side and every spring away from the chord. Only the two springs touching the chord turn from their face to the chamfer, and each turns no further than the crease between them (atan 2 = 1.107 and 0.464 rad for distances 1/2; the test asserts the bound).
+   - Against: those two springs are `Unproven` (sampled, not certified), and `SetbackFill::is_g1()` is false for such a fill. A caller who wants G1 everywhere cannot have it with a chamfer at the corner.
+   - Adversarial check: could the crease leak into the round's sides? No: each round's side keeps its cylinder neighbour, and the test proves those sides `Within` 2.6e-11. Is the body still sound? Yes: the insert tests check `Class::Solid`, 15 faces, one fill of 6 faces, side gaps under 1e-9, the closed-form volume bounds, and a bit-equal repeat.
+2. *One `HoleSection` with a form enum, rather than a second section type for chords.*
+   - For: the hole, the springs, the trim and the fill all need the same edge, ends, faces and plane; only the neighbour differs. A match on `SectionForm` is the one place that differs.
+   - Against: a public type is renamed (`SectionArc` to `HoleSection`), so callers change. The only callers are in scx-blend and its tests.
+   - Adversarial check: could a chord be taken where its ends are not coplanar with the section plane (a skew chamfer)? `chord` refuses it (`NotCircle`) unless both ends lie in the plane normal to the edge, so the trim plane is exact.
+3. *A G2 corner is still refused (`NotCircle`) at insertion, though the hole takes smooth arcs.* Routing it to `setback_fill_g2` was tried and reverted: the G2 round is a procedural surface with NURBS-row rails, and `trim_rail` needs a closed-form line rail (`CornerSolve Trim`). Building it needs rail trimming on procedural faces, which is outside this row.
+
+**Sources consulted.** The pin's vertex-blend code (setback fill and chamfer corner), as reference only: it does not fill a chamfer at a setback hole. Várady, Rockwood et al. on setback vertex blends (the hole's sides as the blends' cross-sections, springs on the faces). Hoschek and Lasser, ch. on N-sided patches and boundary conditions (a plane cross-boundary neighbour for a straight side). BL14f's crease spring and BL22's chamfer planes in this doc. No numbers were copied from the pin; every expectation is a closed form.
+
+**Tests.**
+- `setback.rs`: new `a_chamfers_section_is_its_chord` (ends (10−s, 9, 10) and (10−s, 10, 8), length √5, size √5/2, normal ∥ (0, 2, 1), along −x, plane x = 10−s; the rounds' sections stay arcs). The radius/centre test matches `SectionForm::Arc`.
+- `setback_fill.rs`: new `the_fill_beside_a_chamfer_meets_its_chord` (every side's certificate bounds its sampled angle against the closed-form neighbour; the chord side and all sides away from it proved G1; the two springs at the chord's ends bounded by the crease; gaps proved). `closed_form` takes the chord's normal.
+- `setback_insert.rs`: new `a_chamfer_meeting_rounds_at_a_block_corner_is_filled` (distances 1/1 and 1/2) and `chord_width_rounds_at_a_block_corner_are_filled` (widths 2, 3, 4). Each checks sound, 15 faces, one 6-face fill, gaps < 1e-9, `1000 − Σ area·(10−s) − Πs < V < 1000 − Σ area·(10−s)` with the closed-form section areas (d₁d₂/2, and (w²/2)(1 − π/4)), and a bit-equal repeat.
+- Changed on purpose:
+  - `setback.rs` `corners_the_hole_does_not_take_are_named`: its `NotCircle` case was a chamfer, which now builds; it is now a conic (ρ 0.5), still `NotCircle`.
+  - `corner.rs` `law_chord_width_and_conic_corners_go_to_the_vertex_blend_by_name`: the chord-width case no longer expects a refusal. It asserts the corner still classifies as `ViaSetback { Ball, SizeNotRadius }` and that the blend builds with one fill. The law and conic cases still expect row BL14g.
+- No test removed.
+
+**Work** (budget units per `blend` call on the 10 block, `Blended.done.report.work`, throwaway release test, not committed):
+
+| path | before (seed) | after |
+|---|---|---|
+| setback corner 1/2/3 | 175 | 175 |
+| setback corner 1/1.5/2 | 175 | 175 |
+| ball corner, 3 rounds r 2 | 140 | 140 |
+| chamfer 1/1 + rounds r 1 | refused (BL14g) | 347, about 16 ms |
+| chamfer 1/2 + rounds r 1 | refused (BL14g) | 315, about 13 ms |
+| chord widths 2/3/4 | refused (BL14g) | 175 |
+
+No unit is added on any existing path: an arc section is built as before, and the per-edge match replaces the old all-circles check. The t_fillets outcome table is identical before and after, work column included (307 calls: 101 built, 23 failed, 5 input, 2 refused, 23 setback, 153 unsupported), so no re-bless.
+
+**Bugs.** None found in existing code. BL18b's trim/finish groups A and C (a face used up exactly by the trim) do not share a cause with the hole's sections, so they are untouched.
+
+**Checks.** `cargo fmt --all --check`: clean; `cargo clippy -p scx-blend --all-targets -- -D warnings`: `Finished`; `cargo nextest run -p scx-blend`: `171 tests run: 171 passed, 0 skipped`; `cargo test --release -p scx-difftest --test diff t_fillets`: `ok`, table unchanged; `cargo run -q -p xtask -- lint`: `lint: passed`.
+
+**Open (BL14g, still refused by name), corpus-common first.**
+1. `Crowded` ends (12 corpus calls): an end whose vertex has three or more other edges. The hole sees the unblended edges as sharp edges (`SharpEdge`). It needs the end's cap to cross the end faces (one spring per end face, creased as BL14f's) rather than a single cap.
+2. `NotPlanar` (9): springs on curved faces. They need springs as face curves (a parabola on the face's parameter plane, or an intersection curve) and the fill's neighbour from the face.
+3. G2 rounds at a setback (2): the hole and the G2 fill take them, but the rails of a procedural round cannot be trimmed yet (`trim_rail` needs a line rail). Needs rail trimming on procedural blend faces.
+4. Chords at turns and joins (arcs only there), law and conic sections, setbacks with no closed form, a seam ratio of 3 or more, `NotLine` joins, and sharp edges beyond a turn's one edge: unchanged from BL14f.
+5. BL22b's curved and generalised chamfer corners can now route through the fill, which takes chords; that routing belongs to BL22b.

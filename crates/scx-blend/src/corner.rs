@@ -2367,10 +2367,7 @@ pub(crate) fn setback(
                     .is_some_and(|f| f.edge == section.edge)
             })
             .ok_or(CornerError::Faces)?;
-        let Curve::Circle(circle) = &section.curve else {
-            return Err(CornerError::Shape);
-        };
-        let (q, n) = (circle.frame().origin(), circle.frame().z().as_vec());
+        let (q, n) = section.plane();
         let f = face_at(all, x)?;
         let (surface, edge) = (f.surface.clone(), f.edge);
         for r in &mut f.rails {
