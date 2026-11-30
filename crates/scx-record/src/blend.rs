@@ -19,7 +19,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::blend::{Blend, Fullness, Rho, Section, Side, Size, SmoothOrder, Support};
+use scx_surface::blend::{Blend, Fullness, NetFit, Rho, Section, Side, Size, SmoothOrder, Support};
 use scx_surface::{BlendSurface, Procedural, ProceduralError, Surface, SurfaceError};
 
 use crate::error::{ReadCause, ReadError, WriteError};
@@ -230,6 +230,14 @@ pub(crate) fn put_face<S: Sink>(w: &mut S, b: &BlendSurface) -> Result<(), Write
     w.f64(along.min())?;
     w.f64(along.max())?;
     w.f64(base.tolerance())?;
+    // the fit: 0 exact, 1 reduce, 2 taper, then its bound (0 for exact)
+    let (code, bound) = match base.fit() {
+        NetFit::Reduce { bound } => (1, bound),
+        NetFit::Taper { bound } => (2, bound),
+        _ => (0, 0.0),
+    };
+    w.u8(code);
+    w.f64(bound)?;
     w.line();
     let a = b.place();
     for v in [a.x_axis(), a.y_axis(), a.z_axis(), a.translation_part()] {
@@ -249,6 +257,8 @@ pub(crate) fn take_face<R: Source>(r: &mut R, at: usize) -> Result<Surface, Read
     let blend = Blend::take(r)?;
     r.line();
     let (t0, t1, tolerance) = (r.f64()?, r.f64()?, r.f64()?);
+    let at_fit = r.at();
+    let (code, bound) = (r.u8()?, r.f64()?);
     r.line();
     let mut v = [Vec3::new(0.0, 0.0, 0.0); 4];
     for slot in &mut v {
@@ -259,8 +269,28 @@ pub(crate) fn take_face<R: Source>(r: &mut R, at: usize) -> Result<Surface, Read
     let place = Affine::from_axes(x, y, z, Point3::ORIGIN + o);
     let refused = |e: ProceduralError| surface_at(at)(SurfaceError::Procedural(e));
     let along = Extent1d::new(t0, t1).ok_or_else(|| refused(ProceduralError::NotFinite))?;
+    let fit = match code {
+        0 => NetFit::Exact,
+        1 => NetFit::Reduce { bound },
+        2 => NetFit::Taper { bound },
+        found => {
+            return Err(ReadError::new(
+                at_fit,
+                ReadCause::BadTag {
+                    record: "blend fit",
+                    found,
+                },
+            ));
+        }
+    };
     let net = blend
-        .to_nurbs(along, tolerance, &mut Budget::unlimited(), &Stop::new())
+        .to_nurbs(
+            along,
+            tolerance,
+            fit,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
         .map_err(|e| refused(ProceduralError::BlendNet(e)))?;
     let face = BlendSurface::placed(net, &place, flip).map_err(surface_at(at))?;
     let p = Procedural::new(face).map_err(refused)?;

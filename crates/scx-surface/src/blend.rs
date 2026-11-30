@@ -54,7 +54,7 @@ use scx_num::vector3d::Point3;
 use crate::Surface;
 
 pub use exact::ExactRound;
-pub use net::{BlendNet, NetError, SpanBound, SpanProof, Undecided};
+pub use net::{BlendNet, NetError, NetFit, SpanBound, SpanProof, Undecided};
 pub use offset::{NoIdentityCause, OffsetBlendError};
 pub use rail::{RailError, RailKnot, RailSpan, RailSweep, rail_curve};
 

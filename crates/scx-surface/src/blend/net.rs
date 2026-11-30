@@ -44,6 +44,23 @@
 //! certificate cannot be reached: a Gⁿ section (its feet's series in two variables is not
 //! yet built), a support's knot line crossed by the feet, the bisection floor, the budget.
 //!
+//! # Fit modes (row BL26)
+//!
+//! [`NetFit`] is the caller's choice of what a span may spend, with no retry:
+//!
+//! - `Exact`: every span is held to the tolerance (the section's exact form down `v`).
+//! - `Reduce { bound }`: every span is held to `bound >= tolerance`, so a smooth run has
+//!   fewer spans.
+//! - `Taper { bound }`: the allowance is the tolerance at the run's two ends, where the net
+//!   meets a neighbour's patch or an end face, and rises linearly to `bound` at its middle.
+//!   A span's allowance is the least of the two at its ends (the allowance is concave).
+//!
+//! A span's certificate is against its allowance, so the net is within `bound` of the
+//! definition by the same certificate as `Exact`'s. A bound is a position claim, and a Gⁿ
+//! section (n >= 2) is a contact claim: reduce and taper give up the tolerance's tight hold
+//! on the supports, so a Gⁿ blend asked with either answers [`NetError::ContactNeedsExact`]
+//! by name (62 F16) instead of building a face that no longer holds its order.
+//!
 //! # Edits
 //!
 //! [`BlendNet::edited`] gives the net over another run of the same blend: every span inside
@@ -164,6 +181,63 @@ impl SpanBound {
     }
 }
 
+/// What a span of the net may spend (module docs, "Fit modes"), the caller's choice.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub enum NetFit {
+    /// Every span within the tolerance.
+    #[default]
+    Exact,
+    /// Every span within `bound`, at least the tolerance.
+    Reduce {
+        /// The allowance of every span.
+        bound: f64,
+    },
+    /// Within the tolerance at the run's ends, rising to `bound` at its middle.
+    Taper {
+        /// The allowance at the middle of the run, at least the tolerance.
+        bound: f64,
+    },
+}
+
+impl NetFit {
+    /// The mode's stable name.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Exact => "exact",
+            Self::Reduce { .. } => "reduce",
+            Self::Taper { .. } => "taper",
+        }
+    }
+
+    /// What a span `a..b` of the run `along` may spend at `tolerance`.
+    #[must_use]
+    pub fn allowance(self, tolerance: f64, along: Extent1d, a: f64, b: f64) -> f64 {
+        match self {
+            Self::Exact => tolerance,
+            Self::Reduce { bound } => bound,
+            Self::Taper { bound } => {
+                let (c, half) = (along.mid(), 0.5 * along.length());
+                let at = |t: f64| {
+                    let s = (1.0 - (t - c).abs() / half).clamp(0.0, 1.0);
+                    tolerance + (bound - tolerance) * s
+                };
+                at(a).min(at(b))
+            }
+        }
+    }
+
+    fn valid(self, tolerance: f64) -> bool {
+        match self {
+            Self::Exact => true,
+            Self::Reduce { bound } | Self::Taper { bound } => {
+                bound.is_finite() && bound >= tolerance
+            }
+        }
+    }
+}
+
 /// Why no net was built.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
@@ -176,6 +250,14 @@ pub enum NetError {
     Section(SectionError),
     /// The net's control data overflow, or a weight is not positive.
     Net(NurbsSurfaceError),
+    /// The blend's section is a Gⁿ one (n >= 2) and the fit is not exact: a bound proves a
+    /// position, not an order of contact with the supports (module docs, 62 F16).
+    ContactNeedsExact {
+        /// The fit asked.
+        fit: NetFit,
+        /// The section's order.
+        order: super::SmoothOrder,
+    },
     /// The caller's stop flag was set.
     Stopped,
 }
@@ -185,7 +267,7 @@ impl NetError {
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
-            Self::Refused => ErrorKind::Refused,
+            Self::Refused | Self::ContactNeedsExact { .. } => ErrorKind::Refused,
             Self::Station(e) => e.kind(),
             Self::Section(e) => e.kind(),
             Self::Net(e) => e.kind(),
@@ -201,6 +283,7 @@ impl NetError {
             Self::Station(_) => "blend_net_station",
             Self::Section(_) => "blend_net_section",
             Self::Net(_) => "blend_net_overflow",
+            Self::ContactNeedsExact { .. } => "blend_net_contact_needs_exact",
             Self::Stopped => "stopped",
         }
     }
@@ -213,6 +296,11 @@ impl fmt::Display for NetError {
             Self::Station(e) => write!(f, "a span end has no station: {e}"),
             Self::Section(e) => write!(f, "a span end has no section: {e}"),
             Self::Net(e) => write!(f, "the blend's net cannot be built: {e}"),
+            Self::ContactNeedsExact { fit, order } => write!(
+                f,
+                "a {order:?} section holds its contact only with fit exact, not {}",
+                fit.name()
+            ),
             Self::Stopped => write!(f, "stopped"),
         }
     }
@@ -736,7 +824,7 @@ fn certify(
     layout: Layout,
     a: &Knot,
     b: &Knot,
-    tolerance: f64,
+    allow: f64,
     memo: &mut SectionMemo,
 ) -> Cert {
     if matches!(layout, Layout::Smooth(_)) && !smooth::has_series(blend) {
@@ -835,7 +923,7 @@ fn certify(
     if !bound.is_finite() {
         return Cert::Over;
     }
-    if bound <= tolerance {
+    if bound <= allow {
         Cert::Within(bound)
     } else {
         Cert::Over
@@ -926,6 +1014,7 @@ pub struct BlendNet {
     blend: Blend,
     along: Extent1d,
     tolerance: f64,
+    fit: NetFit,
     layout: Layout,
     knots: Vec<Knot>,
     spans: Vec<SpanBound>,
@@ -944,22 +1033,30 @@ struct Piece {
 impl Blend {
     /// The blend's surface over `along` (spine parameters) as one rational NURBS surface,
     /// `u` the spine parameter and `v` the section's on `[0, 1]`, each span certified
-    /// within `tolerance` or [`SpanProof::Unproven`] by name (module docs). The budget is
+    /// within its `fit`'s allowance (`tolerance` for [`NetFit::Exact`]) or
+    /// [`SpanProof::Unproven`] by name (module docs). The budget is
     /// charged one unit per span certificate tried; spans past it are unproven.
     ///
     /// # Errors
     ///
-    /// [`NetError::Refused`] for a run not finite or with no width or a tolerance not
-    /// finite and positive; [`NetError::Station`] or [`NetError::Section`] where a span end
+    /// [`NetError::Refused`] for a run not finite or with no width, a tolerance not
+    /// finite and positive, or a fit bound not finite or below the tolerance;
+    /// [`NetError::ContactNeedsExact`] for a Gⁿ section with a fit other than exact; [`NetError::Station`] or [`NetError::Section`] where a span end
     /// has none; [`NetError::Net`] on overflow; [`NetError::Stopped`].
     pub fn to_nurbs(
         &self,
         along: Extent1d,
         tolerance: f64,
+        fit: NetFit,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<BlendNet, NetError> {
-        check(along, tolerance)?;
+        check(along, tolerance, fit)?;
+        if let Section::Smooth { order, .. } = self.section()
+            && fit != NetFit::Exact
+        {
+            return Err(NetError::ContactNeedsExact { fit, order });
+        }
         let mut memo = SectionMemo::new();
         let cuts = cuts(self.spine(), along);
         let mut layout = match self.section() {
@@ -988,13 +1085,14 @@ impl Blend {
             })
             .collect();
         finish(
-            self, along, tolerance, layout, pieces, budget, stop, &mut memo,
+            self, along, tolerance, fit, layout, pieces, budget, stop, &mut memo,
         )
     }
 }
 
-fn check(along: Extent1d, tolerance: f64) -> Result<(), NetError> {
-    let ok = along.min().is_finite()
+fn check(along: Extent1d, tolerance: f64, fit: NetFit) -> Result<(), NetError> {
+    let ok = fit.valid(tolerance)
+        && along.min().is_finite()
         && along.max().is_finite()
         && along.min() < along.max()
         && tolerance.is_finite()
@@ -1040,6 +1138,7 @@ fn finish(
     blend: &Blend,
     along: Extent1d,
     tolerance: f64,
+    fit: NetFit,
     layout: Layout,
     pieces: Vec<Piece>,
     budget: &mut Budget,
@@ -1057,16 +1156,17 @@ fn finish(
             continue;
         }
         recertified += 1;
+        let allow = fit.allowance(tolerance, along, p.lo.t, p.hi.t);
         if !out_of_budget && budget.charge(1).is_err() {
             out_of_budget = true;
         }
         let cert = if out_of_budget {
             Cert::Failed(Undecided::Budget)
         } else {
-            certify(blend, layout, &p.lo, &p.hi, tolerance, memo)
+            certify(blend, layout, &p.lo, &p.hi, allow, memo)
         };
         let split = |why: Undecided, sampled: f64| -> bool {
-            p.depth < MAX_DEPTH && why != Undecided::Budget && !(sampled <= tolerance)
+            p.depth < MAX_DEPTH && why != Undecided::Budget && !(sampled <= allow)
         };
         let proof = match cert {
             Cert::Within(bound) => SpanProof::Certified { bound },
@@ -1124,7 +1224,7 @@ fn finish(
         }
         done.push((p.lo, p.hi, proof));
     }
-    build(blend, along, tolerance, layout, &done, recertified)
+    build(blend, along, tolerance, fit, layout, &done, recertified)
 }
 
 /// The halves of `lo..hi` pushed, the lower on top; where the middle has no station, the
@@ -1173,6 +1273,7 @@ fn build(
     blend: &Blend,
     along: Extent1d,
     tolerance: f64,
+    fit: NetFit,
     layout: Layout,
     done: &[(Knot, Knot, SpanProof)],
     recertified: usize,
@@ -1242,6 +1343,7 @@ fn build(
         blend: blend.clone(),
         along,
         tolerance,
+        fit,
         layout,
         knots,
         spans,
@@ -1267,6 +1369,12 @@ impl BlendNet {
     #[must_use]
     pub const fn tolerance(&self) -> f64 {
         self.tolerance
+    }
+
+    /// The fit the net was built with.
+    #[must_use]
+    pub const fn fit(&self) -> NetFit {
+        self.fit
     }
 
     /// The net.
@@ -1318,7 +1426,7 @@ impl BlendNet {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Self, NetError> {
-        check(along, self.tolerance)?;
+        check(along, self.tolerance, self.fit)?;
         let (t0, t1) = (along.min(), along.max());
         let blend = &self.blend;
         let mut memo = SectionMemo::new();
@@ -1362,7 +1470,15 @@ impl BlendNet {
             } else {
                 b.clone()
             };
-            let kept = (lo.t == a.t && hi.t == b.t).then_some(span.proof);
+            // a tapered allowance moves with the run, so a kept bound must still fit it
+            let kept = (lo.t == a.t && hi.t == b.t)
+                .then_some(span.proof)
+                .filter(|p| match *p {
+                    SpanProof::Certified { bound } => {
+                        bound <= self.fit.allowance(self.tolerance, along, a.t, b.t)
+                    }
+                    SpanProof::Unproven { .. } => true,
+                });
             pieces.push(Piece {
                 lo,
                 hi,
@@ -1377,6 +1493,7 @@ impl BlendNet {
             blend,
             along,
             self.tolerance,
+            self.fit,
             self.layout,
             pieces,
             budget,

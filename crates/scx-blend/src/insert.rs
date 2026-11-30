@@ -462,8 +462,16 @@ pub fn blend_with(
     for chain in 0..plan.chains().len() {
         let got = match rolls.roll(chain) {
             Some(roll) => vec![roll.face().clone()],
-            None => faces(body, &plan, chain, tolerance, &mut budget, cx.stop)
-                .map_err(|cause| InsertError::Geom { chain, cause })?,
+            None => faces(
+                body,
+                &plan,
+                chain,
+                tolerance,
+                opts.fit,
+                &mut budget,
+                cx.stop,
+            )
+            .map_err(|cause| InsertError::Geom { chain, cause })?,
         };
         refuse_ends(&plan, &routes, chain, &got)?;
         all.push(got);

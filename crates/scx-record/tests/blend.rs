@@ -454,9 +454,19 @@ fn a_blend_face_round_trips_as_its_definition() {
 
     let rim = bore_rim();
     let along = Extent1d::new(0.0, 1.2).unwrap();
-    let net = rim
-        .to_nurbs(along, 1e-6, &mut Budget::unlimited(), &Stop::new())
-        .unwrap();
+    use scx_surface::blend::NetFit;
+    // the fit travels with the face (row BL26): a reopened face is the net it was saved as
+    let nets: Vec<_> = [
+        NetFit::Exact,
+        NetFit::Reduce { bound: 1e-3 },
+        NetFit::Taper { bound: 1e-3 },
+    ]
+    .into_iter()
+    .map(|fit| {
+        rim.to_nurbs(along, 1e-6, fit, &mut Budget::unlimited(), &Stop::new())
+            .unwrap()
+    })
+    .collect();
     let turn = Affine::from_axes(
         Vec3::new(0.0, 1.0, 0.0),
         Vec3::new(-1.0, 0.0, 0.0),
@@ -468,15 +478,17 @@ fn a_blend_face_round_trips_as_its_definition() {
         (turn, [true, false]),
         (turn, [false, true]),
     ] {
-        let face = BlendSurface::placed(net.clone(), &place, flip).unwrap();
-        let s = Surface::Procedural(Arc::new(Procedural::new(face).unwrap()));
-        let b = bin(&s);
-        let back: Surface = from_bin(&b).unwrap();
-        assert!(s == back && format!("{s:?}") == format!("{back:?}"));
-        assert_eq!(bin(&back), b);
-        let t = txt(&s);
-        let back: Surface = from_txt(&t).unwrap();
-        assert!(s == back && format!("{s:?}") == format!("{back:?}"));
-        assert_eq!(txt(&back), t);
+        for net in &nets {
+            let face = BlendSurface::placed(net.clone(), &place, flip).unwrap();
+            let s = Surface::Procedural(Arc::new(Procedural::new(face).unwrap()));
+            let b = bin(&s);
+            let back: Surface = from_bin(&b).unwrap();
+            assert!(s == back && format!("{s:?}") == format!("{back:?}"));
+            assert_eq!(bin(&back), b);
+            let t = txt(&s);
+            let back: Surface = from_txt(&t).unwrap();
+            assert!(s == back && format!("{s:?}") == format!("{back:?}"));
+            assert_eq!(txt(&back), t);
+        }
     }
 }
