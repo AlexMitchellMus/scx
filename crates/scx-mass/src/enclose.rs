@@ -52,6 +52,7 @@ use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
 
 use crate::breaks::{Dir, crossings, curve_joins, surface_breaks};
+use crate::closed;
 use crate::error::{MassDefect, MassError, MassRefusal, MassUnsupported};
 use crate::face::{fail, reference};
 use crate::kronrod::Meter;
@@ -1102,6 +1103,19 @@ impl<'a> Engine<'a, '_> {
         };
         let (fc, w, z0) = (f.face, f.weight, self.set.z0);
         let (t0, t1) = (cell.t0, cell.t1);
+        // A cell along a straight iso-`v` trim on a sphere, cylinder, cone or torus is the
+        // integral of the integrand over a rectangle of `(u, v)`: closed form, no remainder.
+        if cuts.is_empty()
+            && let Some(value) = closed_cell(&p, fc.surface(), ends, ((t0, t1), (s0, s1)), z0)
+        {
+            self.charge(face, 1)?;
+            cell.value = value * Ivl::from(p.sign * w);
+            cell.rem = 0.0;
+            cell.split_t = true;
+            // Exact: splitting it would narrow nothing.
+            cell.depth = MAX_DEPTH;
+            return Ok(());
+        }
         // Between two constant ends the integrand is `g(u(t), s) u'(t)`: its integral over
         // `t` is that of `g` over `u` from `u(t0)` to `u(t1)` whatever the trim does between,
         // so a cell across joins follows the chord instead, one smooth run.
@@ -1577,6 +1591,43 @@ impl<'a> Engine<'a, '_> {
             self.refine(e.cell)?;
         }
     }
+}
+
+/// A span cell's integral in closed form (the `closed` module) when its trim is a straight
+/// path at constant `v` (a line or segment along `u`) on a surface that has one: the
+/// rectangle `u(t0)..u(t1)` by `v(s0)..v(s1)` of the span `a + s (b - a)`.
+fn closed_cell(
+    p: &Piece<'_>,
+    surface: &Surface,
+    (a, b): (End, End),
+    ((t0, t1), (s0, s1)): ((f64, f64), (f64, f64)),
+    z0: f64,
+) -> Option<Ivl> {
+    let vc = p.level(1)?;
+    let end = |e: End| match e {
+        End::Const(c) => Ivl::from(c),
+        End::Curve => Ivl::from(vc),
+    };
+    let (va, vb) = (end(a), end(b));
+    let v_at = |s: f64| va + Ivl::from(s) * (vb - va);
+    let v = (v_at(s0), v_at(s1));
+    let value = match p.path {
+        // The angle itself is affine in `t` on an angle line along `u`.
+        Path::Curve(Curve2::AngleLine(l)) if l.axis() == AngleAxis::U => {
+            let at = |t: f64| Ivl::from(l.start()) + Ivl::from(t) * Ivl::from(l.sense().sign());
+            closed::rect_angles(surface, z0, (at(t0), at(t1)), v)?
+        }
+        Path::Segment { a, d } => {
+            let u_at = |t: f64| Ivl::from(a.x) + Ivl::from(t) * Ivl::from(d.x);
+            closed::rect(surface, z0, (u_at(t0), u_at(t1)), v)?
+        }
+        Path::Curve(Curve2::Line(l)) => {
+            let u_at = |t: f64| Ivl::from(l.origin().x) + Ivl::from(t) * Ivl::from(l.direction().x);
+            closed::rect(surface, z0, (u_at(t0), u_at(t1)), v)?
+        }
+        Path::Curve(_) => return None,
+    };
+    value.is_finite().then_some(value)
 }
 
 /// The intersection of two enclosures of the same value (the second when they miss, which
