@@ -1549,7 +1549,16 @@ fn pairs(
         }
     }
     for span in &found.spans {
-        lying(ops, touched, &ix, span, budget, stop, &mut out.lying)?;
+        lying(
+            ops,
+            touched,
+            &ix,
+            &found.points,
+            span,
+            budget,
+            stop,
+            &mut out.lying,
+        )?;
     }
     out.lying.sort_by(|p, q| {
         (p.side, p.edge, p.face)
@@ -1702,6 +1711,11 @@ fn sections(
                 let ends = match ends {
                     [Some(i), Some(j)] => Some([i, j]),
                     [None, None] if closed => None,
+                    _ if spread_end(ops, points, near, &curve, t, ends, reach, budget)? => {
+                        return Err(BooleanError::Unsupported(BooleanUnsupported::TouchSpread {
+                            faces,
+                        }));
+                    }
                     _ => {
                         return Err(BooleanError::Defect(BooleanDefect::LooseSection { faces }));
                     }
@@ -1720,11 +1734,78 @@ fn sections(
     Ok(())
 }
 
+/// Whether a kept piece of a section ends open within `reach` of an edge that passes through
+/// one of the pair's tangent merged points (stage 3's touch of an edge and a surface).
+///
+/// The edge dips across the other face by less than the coincidence, so stage 3 collapsed
+/// the dip to that one point, but a third surface within a few coincidences of the dip
+/// (another face of the edge's body) meets the face in a curve that leaves the dip beside
+/// the point, more than the coincidence from it. The open end is that curve crossing the
+/// edge inside the dip. Building it needs a merged point that records the spread (60 §3.1);
+/// until then the answer is [`BooleanUnsupported::TouchSpread`], not a defect.
+#[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
+fn spread_end(
+    ops: Operands<'_>,
+    points: [&[Point]; 2],
+    near: &[usize],
+    curve: &Curve,
+    t: Extent1d,
+    ends: [Option<usize>; 2],
+    reach: f64,
+    budget: &mut Budget,
+) -> Result<bool, BooleanError> {
+    let at = match ends {
+        [Some(_), None] => t.max(),
+        [None, Some(_)] => t.min(),
+        _ => return Ok(false),
+    };
+    let p = curve.point(at);
+    for &i in near {
+        let Some(q) = merged(points, i).filter(|q| q.tangent) else {
+            continue;
+        };
+        for (side, on) in [Side::A, Side::B].into_iter().zip(&q.on) {
+            for on in on {
+                let On::Edge { edge, .. } = *on else {
+                    continue;
+                };
+                let Some(ed) = ops.of(side).edge(edge) else {
+                    continue;
+                };
+                if let Some((_, _, d)) = edge_foot(ed, side, p, budget)?
+                    && d <= reach
+                {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// Whether one end of a piece is open and the other is a merged point where an edge touches
+/// a surface without crossing it (stage 3's tangent point).
+///
+/// A piece of an edge along a boundary edge of the other side's face (every sample within
+/// coincidence of that edge) that ends open on one side and at such a point on the other is
+/// the lens of a crossing no deeper than the coincidence: the span's end is where the edge
+/// dips, by less than the coincidence, across the face's boundary. By the depth rule (04
+/// 11-30, SS4 thin lens) that lens is a touch, and the tangent point stands for it, so the
+/// piece adds nothing. Its length is `sqrt(2 r depth)`, which grows with the size, so judging
+/// it by its length (the stub rule of [`pieces`]) made the answer change with the scale.
+fn touch_end(points: &[Point], ends: [Option<usize>; 2]) -> bool {
+    match ends {
+        [Some(i), None] | [None, Some(i)] => points.get(i).is_some_and(|p| p.tangent),
+        _ => false,
+    }
+}
+
 /// The kept pieces of one stage-2 span, into `out`.
 fn lying(
     ops: Operands<'_>,
     touched: &Touched,
     ix: &Index,
+    points: &[Point],
     span: &Span,
     budget: &mut Budget,
     stop: &Stop,
@@ -1821,6 +1902,9 @@ fn lying(
             Verdict::Along(_, e) => Some(e),
         };
         let [Some(i), Some(j)] = ends else {
+            if along.is_some() && touch_end(points, ends) {
+                continue;
+            }
             return Err(BooleanError::Defect(BooleanDefect::LooseSpan {
                 operand: side.operand(),
                 edge: span.edge,
