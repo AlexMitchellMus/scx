@@ -6,8 +6,8 @@
 # scx input 5
 # scx refused 4
 # scx refused-as-truth 14
-# scx truth 58
-# scx unsupported 12
+# scx truth 59
+# scx unsupported 11
 block-shell-in-2-open-top truth=vol scx=truth pin=truth
 block-shell-in-2-closed truth=vol scx=truth pin=truth
 block-shell-out-1-open-top truth=vol scx=truth pin=truth
@@ -24,7 +24,7 @@ boss-touching-rim-r70-on-r600-shell-in-72-closed truth=refuse scx=refused:WallTo
 cut-ball-cap-moves-out-10 truth=vol scx=truth pin=truth
 cut-ball-cap-moves-out-25-past-the-sphere truth=refuse scx=unsupported:Unsupported.TopologyChanges pin=refused:OffsetRefused
 cone-side-broken-by-a-hole-shell-in-2-open-bottom truth=vol scx=input:build boolean pin=differs:1.6e-4
-slotted-frustum-lens-shell-in-1-closed truth=vol scx=unsupported:Unsupported.TopologyChanges pin=truth
+slotted-frustum-lens-shell-in-1-closed truth=vol scx=truth pin=truth
 slotted-frustum-lens-shell-in-0.1-closed truth=vol scx=truth pin=truth
 frustum-on-ledge-shell-in-0.5-open-end-and-lid truth=vol scx=unsupported:Unsupported.TopologyChanges pin=truth
 frustum-on-ledge-shell-in-1-open-end-and-lid truth=vol scx=unsupported:Unsupported.TopologyChanges pin=truth
