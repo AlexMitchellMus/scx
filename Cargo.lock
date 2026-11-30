@@ -1041,6 +1041,7 @@ version = "0.1.0"
 dependencies = [
  "scx-blend",
  "scx-bodyq",
+ "scx-boolean",
  "scx-brep",
  "scx-check",
  "scx-curve",
