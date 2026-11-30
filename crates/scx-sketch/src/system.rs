@@ -8,15 +8,19 @@
 //! ([`solve`](crate::solve::solve)'s `start`), so one system serves many starts (a drag).
 //! A fixed variable takes its value from the start and is never moved.
 //!
-//! Every residual is a length (mm), and every variable a coordinate: the Jacobian is
-//! unitless, which the solve's damping relies on (research 79 §33).
+//! Every residual is a length (mm), and every variable a coordinate or a radius (also mm):
+//! the Jacobian is unitless, which the solve's damping relies on (research 79 §33).
+//!
+//! A circle ([`CircleVar`]) is a centre point and a radius variable; an arc is a circle and two
+//! end points held on it ([`Constraint::OnCircle`] each), so the radius, tangency and
+//! equal-radius rows read one variable for circles and arcs alike (research 79 §41).
 
 use core::fmt;
 
 use scx_num::vector3d::{Point3, Vec3};
 
 use crate::Grad;
-use crate::error::ResidualError;
+use crate::error::{Degenerate, ResidualError};
 use crate::residual::{point_on_circle, point_on_line, unit};
 use crate::scalar::Scalar;
 
@@ -43,6 +47,37 @@ pub struct PointVar {
     pub x: Var,
     /// The y coordinate.
     pub y: Var,
+}
+
+/// A circle of a [`System`]: a centre point and a radius variable (an arc is a circle and two
+/// end points on it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct CircleVar {
+    /// The centre.
+    pub centre: PointVar,
+    /// The radius, a length (mm).
+    pub radius: Var,
+}
+
+/// The side of the directed line from `a` to `b` a circle's centre keeps
+/// ([`Constraint::TangentLine`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Side {
+    /// To the left (counter-clockwise of the direction).
+    Left,
+    /// To the right.
+    Right,
+}
+
+/// How two tangent circles touch ([`Constraint::TangentCircles`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Contact {
+    /// Each outside the other: the centres are `r_a + r_b` apart.
+    Outside,
+    /// `b` inside `a`: the centres are `r_a - r_b` apart.
+    BInsideA,
+    /// `a` inside `b`: the centres are `r_b - r_a` apart.
+    AInsideB,
 }
 
 /// A constraint of a [`System`]: its index in the order added.
@@ -159,10 +194,97 @@ pub enum Constraint {
         /// Another point of the axis.
         b: PointVar,
     },
+    /// `p` lies on `circle`: one row, `|p - centre| - radius`. A point at the centre is
+    /// [`Degenerate::PointOnCircleAxis`] (the length has no derivative there).
+    OnCircle {
+        /// The point held.
+        p: PointVar,
+        /// The circle.
+        circle: CircleVar,
+    },
+    /// `circle`'s radius is `radius`: one row, `r - radius`. Linear, so the solve eliminates
+    /// it exactly.
+    Radius {
+        /// The circle.
+        circle: CircleVar,
+        /// The radius, finite and positive (mm).
+        radius: f64,
+    },
+    /// `a` and `b` have one radius: one row, `r_b - r_a`. Linear, so the solve eliminates it
+    /// exactly.
+    EqualRadius {
+        /// The first circle.
+        a: CircleVar,
+        /// The second circle.
+        b: CircleVar,
+    },
+    /// The segments `a0 b0` and `a1 b1` have one length: one row, `|b1 - a1| - |b0 - a0|`.
+    /// A segment of no length is [`Degenerate::CoincidentLinePoints`].
+    EqualLength {
+        /// The first segment's start.
+        a0: PointVar,
+        /// The first segment's end.
+        b0: PointVar,
+        /// The second segment's start.
+        a1: PointVar,
+        /// The second segment's end.
+        b1: PointVar,
+    },
+    /// The line through `a` and `b` touches `circle`, whose centre keeps `side` of it: one
+    /// row, the centre's distance on that side less the radius (SK1's [`point_on_line`],
+    /// signed). Touch-free: no point of contact is named. With the radius known and the
+    /// line known, the centre's locus is the parallel at the radius.
+    TangentLine {
+        /// The circle.
+        circle: CircleVar,
+        /// A point of the line.
+        a: PointVar,
+        /// Another point of the line.
+        b: PointVar,
+        /// The side of `a -> b` the centre keeps.
+        side: Side,
+    },
+    /// Tangency of `circle` and the line through `a` and `b` at the touch point `p` (a point
+    /// the caller's other constraints hold on both, such as a shared end): one row, the
+    /// radius to `p` along the line's direction, `(p - centre) . (b - a) / |b - a|`. Unlike
+    /// [`Constraint::TangentLine`] it fixes where along the line `p` lies to first order, so
+    /// a joint is counted rigid where the touch-free form leaves a double root.
+    TangentLineAt {
+        /// The circle.
+        circle: CircleVar,
+        /// A point of the line.
+        a: PointVar,
+        /// Another point of the line.
+        b: PointVar,
+        /// The touch point.
+        p: PointVar,
+    },
+    /// The circles `a` and `b` touch as `contact` says: one row, the centres' distance less
+    /// the sum (outside) or difference (one inside the other) of the radii. Touch-free.
+    /// Concentric centres are [`Degenerate::ZeroVector`].
+    TangentCircles {
+        /// The first circle.
+        a: CircleVar,
+        /// The second circle.
+        b: CircleVar,
+        /// How they touch.
+        contact: Contact,
+    },
+    /// Tangency of the circles `a` and `b` at the touch point `p` (a point the caller's other
+    /// constraints hold on both): one row, the two centres and `p` collinear,
+    /// `(p - c_a) x (p - c_b) / (|p - c_a| + |p - c_b|)`.
+    TangentCirclesAt {
+        /// The first circle.
+        a: CircleVar,
+        /// The second circle.
+        b: CircleVar,
+        /// The touch point.
+        p: PointVar,
+    },
 }
 
-/// The most variables one constraint reads ([`Constraint::PointOnCircle`]'s and
-/// [`Constraint::Symmetric`]'s four points).
+/// The most variables one constraint reads (four points: [`Constraint::PointOnCircle`],
+/// [`Constraint::Symmetric`], [`Constraint::EqualLength`], [`Constraint::TangentLineAt`]).
 pub(crate) const MAX_LOCAL: usize = 8;
 /// The most rows one constraint gives.
 pub(crate) const MAX_ROWS: usize = 2;
@@ -186,11 +308,13 @@ impl Constraint {
     /// The variables the constraint reads, in the order its residual takes them, and how
     /// many of the `MAX_LOCAL` are used.
     pub(crate) fn vars(&self) -> ([Var; MAX_LOCAL], usize) {
-        let z = Var(0);
-        let flat = |ps: &[PointVar]| {
-            let mut out = [z; MAX_LOCAL];
+        // One match straight to the variables (no point list in between): this runs per
+        // constraint per iteration.
+        let flat = |ps: &[PointVar], rs: &[Var]| {
+            let mut out = [Var(0); MAX_LOCAL];
             let mut k = 0;
-            for (slot, v) in out.iter_mut().zip(ps.iter().flat_map(|p| [p.x, p.y])) {
+            let vs = ps.iter().flat_map(|p| [p.x, p.y]).chain(rs.iter().copied());
+            for (slot, v) in out.iter_mut().zip(vs) {
                 *slot = v;
                 k += 1;
             }
@@ -202,15 +326,30 @@ impl Constraint {
             | Self::Horizontal { a, b }
             | Self::Vertical { a, b }
             | Self::HorizontalDistance { a, b, .. }
-            | Self::VerticalDistance { a, b, .. } => flat(&[a, b]),
-            Self::PointOnLine { p, a, b } | Self::Midpoint { m: p, a, b } => flat(&[p, a, b]),
+            | Self::VerticalDistance { a, b, .. } => flat(&[a, b], &[]),
+            Self::PointOnLine { p, a, b } | Self::Midpoint { m: p, a, b } => flat(&[p, a, b], &[]),
             Self::PointOnCircle { p, a, b, c }
             | Self::Symmetric {
                 p,
                 q: a,
                 a: b,
                 b: c,
-            } => flat(&[p, a, b, c]),
+            }
+            | Self::EqualLength {
+                a0: p,
+                b0: a,
+                a1: b,
+                b1: c,
+            } => flat(&[p, a, b, c], &[]),
+            Self::OnCircle { p, circle } => flat(&[p, circle.centre], &[circle.radius]),
+            Self::Radius { circle, .. } => flat(&[], &[circle.radius]),
+            Self::EqualRadius { a, b } => flat(&[], &[a.radius, b.radius]),
+            Self::TangentLine { circle, a, b, .. } => {
+                flat(&[circle.centre, a, b], &[circle.radius])
+            }
+            Self::TangentLineAt { circle, a, b, p } => flat(&[circle.centre, a, b, p], &[]),
+            Self::TangentCircles { a, b, .. } => flat(&[a.centre, b.centre], &[a.radius, b.radius]),
+            Self::TangentCirclesAt { a, b, p } => flat(&[p, a.centre, b.centre], &[]),
         }
     }
 
@@ -221,14 +360,31 @@ impl Constraint {
             | Self::Distance { distance: 0.0, .. }
             | Self::Midpoint { .. }
             | Self::Symmetric { .. } => 2,
-            _ => 1,
+            Self::Distance { .. }
+            | Self::Horizontal { .. }
+            | Self::Vertical { .. }
+            | Self::PointOnLine { .. }
+            | Self::PointOnCircle { .. }
+            | Self::HorizontalDistance { .. }
+            | Self::VerticalDistance { .. }
+            | Self::OnCircle { .. }
+            | Self::Radius { .. }
+            | Self::EqualRadius { .. }
+            | Self::EqualLength { .. }
+            | Self::TangentLine { .. }
+            | Self::TangentLineAt { .. }
+            | Self::TangentCircles { .. }
+            | Self::TangentCirclesAt { .. } => 1,
         }
     }
 
     /// The target length the constraint carries (a distance), for the solve's scale.
     pub(crate) fn target(&self) -> f64 {
         match *self {
-            Self::Distance { distance, .. } => distance,
+            Self::Distance { distance, .. }
+            | Self::Radius {
+                radius: distance, ..
+            } => distance,
             Self::HorizontalDistance { distance, .. } | Self::VerticalDistance { distance, .. } => {
                 distance.abs()
             }
@@ -290,6 +446,66 @@ impl Constraint {
                     len: 2,
                 }
             }
+            // [p, centre, r]
+            Self::OnCircle { .. } => {
+                let (dx, dy) = (x0 - x1, y0 - y1);
+                if T::DERIVATIVES && is_zero(dx) && is_zero(dy) {
+                    return Err(Degenerate::PointOnCircleAxis.into());
+                }
+                one(T::hypot3(dx, dy, zero) - x2)
+            }
+            // [r]
+            Self::Radius { radius, .. } => one(x0 - T::lift(radius)),
+            // [r_a, r_b]
+            Self::EqualRadius { .. } => one(y0 - x0),
+            // [a0, b0, a1, b1]
+            Self::EqualLength { .. } => {
+                let seg = |ax: T, ay: T, bx: T, by: T| {
+                    let (dx, dy) = (bx - ax, by - ay);
+                    if is_zero(dx) && is_zero(dy) {
+                        Err(ResidualError::from(Degenerate::CoincidentLinePoints))
+                    } else {
+                        Ok(T::hypot3(dx, dy, zero))
+                    }
+                };
+                one(seg(x2, y2, x3, y3)? - seg(x0, y0, x1, y1)?)
+            }
+            // [centre, a, b, r]; `point_on_line`'s height is negative on the left.
+            Self::TangentLine { side, .. } => {
+                let [_, _, z] = point_on_line(p3(x0, y0), p3(x1, y1), p3(x2, y2))?;
+                let d = match side {
+                    Side::Left => -z,
+                    Side::Right => z,
+                };
+                one(d - x3)
+            }
+            // [centre, a, b, p]
+            Self::TangentLineAt { .. } => {
+                let u = unit(Vec3::new(x2 - x1, y2 - y1, zero))?;
+                one((x3 - x0) * u.x + (y3 - y0) * u.y)
+            }
+            // [c_a, c_b, r_a, r_b]
+            Self::TangentCircles { contact, .. } => {
+                let (dx, dy) = (x1 - x0, y1 - y0);
+                if is_zero(dx) && is_zero(dy) {
+                    return Err(Degenerate::ZeroVector.into());
+                }
+                let gap = match contact {
+                    Contact::Outside => x2 + y2,
+                    Contact::BInsideA => x2 - y2,
+                    Contact::AInsideB => y2 - x2,
+                };
+                one(T::hypot3(dx, dy, zero) - gap)
+            }
+            // [p, c_a, c_b]
+            Self::TangentCirclesAt { .. } => {
+                let (ux, uy, vx, vy) = (x0 - x1, y0 - y1, x0 - x2, y0 - y2);
+                let (lu, lv) = (T::hypot3(ux, uy, zero), T::hypot3(vx, vy, zero));
+                if is_zero(lu) || is_zero(lv) {
+                    return Err(Degenerate::ZeroVector.into());
+                }
+                one((ux * vy - uy * vx) / (lu + lv))
+            }
         };
         if rows.r.iter().take(rows.len).all(|t| t.representable()) {
             Ok(rows)
@@ -304,11 +520,12 @@ impl Constraint {
     }
 
     /// The rows and their exact gradients at local values `x`, through [`Grad`] of the
-    /// constraint's own width (2, 4, 6 or 8 variables).
+    /// constraint's own width rounded up to even (2, 4, 6 or 8 variables).
     pub(crate) fn linearize(&self, x: [f64; MAX_LOCAL]) -> Result<Linearized, ResidualError> {
         match self.vars().1 {
-            4 => self.linearize_n::<4>(x),
-            6 => self.linearize_n::<6>(x),
+            0..=2 => self.linearize_n::<2>(x),
+            3 | 4 => self.linearize_n::<4>(x),
+            5 | 6 => self.linearize_n::<6>(x),
             _ => self.linearize_n::<8>(x),
         }
     }
@@ -351,36 +568,53 @@ impl Constraint {
         out
     }
 
-    fn points(&self) -> impl Iterator<Item = PointVar> {
-        let (a, b, c, d) = match *self {
+    /// The points the constraint reads, in its residual's order (its radii follow them in
+    /// [`Constraint::vars`]).
+    pub(crate) fn point_list(&self) -> ([Option<PointVar>; 4], usize) {
+        let n = None;
+        let out = match *self {
             Self::Coincident { a, b }
             | Self::Distance { a, b, .. }
             | Self::Horizontal { a, b }
             | Self::Vertical { a, b }
             | Self::HorizontalDistance { a, b, .. }
-            | Self::VerticalDistance { a, b, .. } => (a, b, None, None),
-            Self::PointOnLine { p, a, b } | Self::Midpoint { m: p, a, b } => (p, a, Some(b), None),
+            | Self::VerticalDistance { a, b, .. }
+            | Self::OnCircle {
+                p: a,
+                circle: CircleVar { centre: b, .. },
+            } => [Some(a), Some(b), n, n],
+            Self::TangentCircles { a, b, .. } => [Some(a.centre), Some(b.centre), n, n],
+            Self::PointOnLine { p, a, b } | Self::Midpoint { m: p, a, b } => {
+                [Some(p), Some(a), Some(b), n]
+            }
+            Self::TangentLine { circle, a, b, .. } => [Some(circle.centre), Some(a), Some(b), n],
+            Self::TangentCirclesAt { a, b, p } => [Some(p), Some(a.centre), Some(b.centre), n],
             Self::PointOnCircle { p, a, b, c }
             | Self::Symmetric {
                 p,
                 q: a,
                 a: b,
                 b: c,
-            } => (p, a, Some(b), Some(c)),
+            }
+            | Self::EqualLength {
+                a0: p,
+                b0: a,
+                a1: b,
+                b1: c,
+            } => [Some(p), Some(a), Some(b), Some(c)],
+            Self::TangentLineAt { circle, a, b, p } => {
+                [Some(circle.centre), Some(a), Some(b), Some(p)]
+            }
+            Self::Radius { .. } | Self::EqualRadius { .. } => [n; 4],
         };
-        [Some(a), Some(b), c, d].into_iter().flatten()
-    }
-
-    /// The points the constraint reads, in its residual's order.
-    pub(crate) fn point_list(&self) -> ([Option<PointVar>; 4], usize) {
-        let mut out = [None; 4];
-        let mut k = 0;
-        for (o, p) in out.iter_mut().zip(self.points()) {
-            *o = Some(p);
-            k += 1;
-        }
+        let k = out.iter().take_while(|p| p.is_some()).count();
         (out, k)
     }
+}
+
+/// Whether a scalar is exactly the point zero.
+fn is_zero<T: Scalar>(t: T) -> bool {
+    t.bounds() == (0.0, 0.0)
 }
 
 /// Why a constraint was not added.
@@ -396,6 +630,11 @@ pub enum SystemError {
         /// The distance given.
         distance: f64,
     },
+    /// A radius that is not positive or not finite.
+    BadRadius {
+        /// The radius given.
+        radius: f64,
+    },
 }
 
 impl fmt::Display for SystemError {
@@ -404,6 +643,9 @@ impl fmt::Display for SystemError {
             Self::UnknownVar { index } => write!(f, "variable {index} is not in the system"),
             Self::BadDistance { distance } => {
                 write!(f, "the distance {distance} is negative or not finite")
+            }
+            Self::BadRadius { radius } => {
+                write!(f, "the radius {radius} is not positive or not finite")
             }
         }
     }
@@ -461,18 +703,25 @@ impl System {
         }
     }
 
+    /// A circle of a free centre and a free radius.
+    pub fn circle(&mut self) -> CircleVar {
+        CircleVar {
+            centre: self.point(),
+            radius: self.var(),
+        }
+    }
+
     /// Adds a constraint.
     ///
     /// # Errors
     /// [`SystemError::UnknownVar`] when it names a variable not in the system;
     /// [`SystemError::BadDistance`] for a negative or non-finite distance, or a non-finite
-    /// signed offset.
+    /// signed offset; [`SystemError::BadRadius`] for a radius not positive and finite.
     pub fn add(&mut self, c: Constraint) -> Result<ConstraintId, SystemError> {
-        for p in c.points() {
-            for v in [p.x, p.y] {
-                if v.index() >= self.fixed.len() {
-                    return Err(SystemError::UnknownVar { index: v.index() });
-                }
+        let (vars, k) = c.vars();
+        for v in vars.iter().take(k) {
+            if v.index() >= self.fixed.len() {
+                return Err(SystemError::UnknownVar { index: v.index() });
             }
         }
         match c {
@@ -484,6 +733,9 @@ impl System {
                 if !distance.is_finite() =>
             {
                 return Err(SystemError::BadDistance { distance });
+            }
+            Constraint::Radius { radius, .. } if !(radius.is_finite() && radius > 0.0) => {
+                return Err(SystemError::BadRadius { radius });
             }
             _ => {}
         }
@@ -609,5 +861,128 @@ impl Part {
     #[must_use]
     pub fn vars(&self) -> &[Var] {
         &self.vars
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::indexing_slicing, clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// The circle-kind constraints over one system: points 0-3, circles 0-1.
+    fn kinds() -> Vec<Constraint> {
+        let mut s = System::new();
+        let p: Vec<PointVar> = (0..4).map(|_| s.point()).collect();
+        let c = [s.circle(), s.circle()];
+        vec![
+            Constraint::OnCircle {
+                p: p[0],
+                circle: c[0],
+            },
+            Constraint::Radius {
+                circle: c[0],
+                radius: 2.5,
+            },
+            Constraint::EqualRadius { a: c[0], b: c[1] },
+            Constraint::EqualLength {
+                a0: p[0],
+                b0: p[1],
+                a1: p[2],
+                b1: p[3],
+            },
+            Constraint::TangentLine {
+                circle: c[0],
+                a: p[1],
+                b: p[2],
+                side: Side::Left,
+            },
+            Constraint::TangentLine {
+                circle: c[1],
+                a: p[1],
+                b: p[2],
+                side: Side::Right,
+            },
+            Constraint::TangentLineAt {
+                circle: c[0],
+                a: p[1],
+                b: p[2],
+                p: p[3],
+            },
+            Constraint::TangentCircles {
+                a: c[0],
+                b: c[1],
+                contact: Contact::Outside,
+            },
+            Constraint::TangentCircles {
+                a: c[0],
+                b: c[1],
+                contact: Contact::BInsideA,
+            },
+            Constraint::TangentCircles {
+                a: c[0],
+                b: c[1],
+                contact: Contact::AInsideB,
+            },
+            Constraint::TangentCirclesAt {
+                a: c[0],
+                b: c[1],
+                p: p[3],
+            },
+        ]
+    }
+
+    /// The exact gradient agrees with a central difference at random general points, and the
+    /// value with the `f64` residual bit for bit.
+    #[test]
+    fn gradients_match_central_differences() {
+        let mut seed = 11u64;
+        let mut rnd = || {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 11) as f64 / (1u64 << 53) as f64 * 10.0 - 5.0
+        };
+        for c in kinds() {
+            let k = c.vars().1;
+            for _ in 0..50 {
+                let x: [f64; MAX_LOCAL] = core::array::from_fn(|_| rnd());
+                let lin = c.linearize(x).unwrap();
+                let val = c.value(x).unwrap();
+                assert_eq!(lin.len, c.rows());
+                for row in 0..lin.len {
+                    assert_eq!(lin.r[row].to_bits(), val.r[row].to_bits(), "{c:?}");
+                    for j in 0..k {
+                        let h = 1e-6;
+                        let (mut up, mut dn) = (x, x);
+                        up[j] += h;
+                        dn[j] -= h;
+                        let fd =
+                            (c.value(up).unwrap().r[row] - c.value(dn).unwrap().r[row]) / (2.0 * h);
+                        assert!(
+                            (fd - lin.d[row][j]).abs() <= 1e-6 * (1.0 + fd.abs()),
+                            "{c:?} d{j}: {} vs {fd}",
+                            lin.d[row][j]
+                        );
+                    }
+                    assert!(lin.d[row][k..].iter().all(|&d| d == 0.0));
+                }
+            }
+        }
+    }
+
+    /// Where a length or direction has no derivative the residual says why, typed.
+    #[test]
+    fn degenerate_operands_are_typed() {
+        let ks = kinds();
+        let z = [0.0; MAX_LOCAL];
+        let cause = |c: &Constraint| c.linearize(z).err();
+        // A point at the centre; a segment of no length; a line of no length; concentric.
+        let deg = |d: Degenerate| Some(ResidualError::Degenerate(d));
+        assert_eq!(cause(&ks[0]), deg(Degenerate::PointOnCircleAxis));
+        assert_eq!(cause(&ks[3]), deg(Degenerate::CoincidentLinePoints));
+        assert_eq!(cause(&ks[4]), deg(Degenerate::CoincidentLinePoints));
+        assert_eq!(cause(&ks[6]), deg(Degenerate::ZeroVector));
+        assert_eq!(cause(&ks[7]), deg(Degenerate::ZeroVector));
+        assert_eq!(cause(&ks[10]), deg(Degenerate::ZeroVector));
     }
 }
