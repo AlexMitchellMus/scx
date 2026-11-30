@@ -1030,6 +1030,10 @@ crate, Q2).
 | CO32 | make | Wrong answers: loft square-to-octagon (dV 3.1e-2) and square-to-round (two cases, 3.6e-2); find whether pairing or skin is at fault; then loft to a point and spiral rails | CO10d | — | Opus |
 | CO33 | boolean | Boolean of a lofted or screwed NURBS wall (`coil`, `hollow-reducer`) | CO10d | — | Opus |
 | CO34 | bench | Recipe layer: the seamed base the three `*-turned-*` edit cases need | CO10d | — | Sonnet |
+| CO32b | make | Loft to a point: the apex as a collapsed section, for the hull and the default loft (from CO32) | CO32 | — | Opus |
+| CO32c | make | Spiral-guide loft (from CO32) | CO32 | — | Opus |
+| CO29b | local | Loop-crossing check on curved faces by uv loops, as `extend::check_uv`, extended to traced pcurves (from CO29) | CO29 | — | Opus |
+| CO32d | local | `loops_apart`: refuse a moved face whose own loop crosses itself, at no cost on common moves (CO29 checks only crossings between loops) | CO29 | — | Sonnet |
 | AC1 | bench | The CAD acid tests (69 B6): the 11 tests' 72 stages as `scx-bench` recipes from TESTS.md, scored as the site scores them (stages passed before the first failure, each stage checked for time, solid count, probe points and volume), with the pin's column from the repository's solidcore harness; every failure named | 69 B6 | — | Opus |
 | MR1 | test | Result-relation checks wherever they add value (Brett, 11-30): a shared harness in `scx-testkit` for the relations in 02 §5 and 69 §6 P5 (rigid move, mirror and uniform scale give the moved result with volume x s^3 and area x s^2; inclusion-exclusion, idempotence and cut-then-join; offset volume growing by area to first order; save and load, import and export round trips; a split then a stitch restoring the body; a 1e-9 jitter changing volume continuously), applied beyond BO10's Boolean algebra to blend, offset, sweep, stitch and import, and to every truthed brep-bench and fillets-corpus case as transformed variants; a failure is a KNOWN entry with its cause and a row, never a weakened tolerance | BO10, CO5 | — | Opus |
 | MR1a | offset | thicken is equivariant under a mirror: a sheet records its side (or thicken names it by a point) (74 §80.5) | MR1 | — | Sonnet |
@@ -13813,120 +13817,6 @@ scx built (13): `bar-plunged-aslant-into-plate`, `bar-swung-partway-into-ring-se
 **Open.** Pin not run on this group (no pin whole-body sweep); the 20 no-truth cases (gear hobbing, tumbling tori, the looping spline) are counted and not graded. Cost: the group runs in about one minute release on one thread; no existing path changed, no work counts.
 
 **Checks.** `cargo fmt`, `clippy -p scx-bench --all-targets -D warnings` clean; `cargo test -p scx-bench --example bbench swept` 2 of 2.
-
-## 103. CO32 and CO29 as built (11-30)
-
-Two kinds of wrong answer on brep-bench (74 §101) are fixed. Three loft cases now build the right solid, and the merged-holes edit now refuses by name.
-
-**Counts** (`examples/bbench`, release, groups loft / edit / draft):
-
-| group | before (built/refused/wrong) | after |
-|---|---|---|
-| loft | 1/3/3 | 4/3/0 |
-| edit | 27/22/1 | 27/23/0 |
-| draft | 12/3/0 | 12/3/0 |
-
-### CO32: the pairing was at fault, not the skin
-
-The three cases (`loft/square-to-octagon`, `square-to-round`, `square-to-round-three-times-larger`) describe the transition piece used in sheet metal. Their prose describes the solid in two ways:
-
-- wall by wall: each square side is a flat triangle to the nearest point or cut side of the other section, and each corner is an oblique cone, or a triangle, to the arc or side between;
-- as a set: the convex hull of the two sections. Its section at height `t` is the Minkowski blend `(1-t)A + tB`.
-
-The closed forms follow from the second description. The volume comes from the prismatoid rule with the mixed area. The octagon's area is `2256 + 624√26 + 160√22`. The round case's area is `1600 + 225π + 400√37` plus four cone integrals.
-
-The default `loft` pairs vertex with vertex at least cost (MK9 `align`). Each event is a pair or a lone vertex that cuts the other section's segment. It has no event in which one vertex is joined to a whole segment of the other section, so it can never make the hull's corner-to-side triangles or corner-to-arc cones. The skin is degree 1 across, so it is exact for the pieces it is given. The error therefore lies entirely in the correspondence:
-- with the octagon, square corners are paired with octagon corners, which twists each wall;
-- with the circle, the circle is cut at the square's corner directions.
-
-**Built.** `scx_make::loft::loft_hull(&[Section; 2], &Document) -> Result<Made<HullFaces>, MakeError>` builds a separate definition, the convex-hull (developable) loft. It does not change the default:
-- `sweep/twisted-duct`'s truth needs the default's corner-to-corner pairing, and a ruled loft between non-convex sections has no hull.
-- Each section is read as features over the outward normal's angle: a side is one angle, an arc is an interval, a corner is the interval between its neighbours' normals. Collinear sides are merged into one.
-- The breaks of both sections are merged within `res / reach`.
-- At each break where either section has a side there is a flat wall: a trapezoid if both have a side, else a triangle. It is built as a `Plane`.
-- Over each open interval where either section has an arc there is a ruled wall. It is a rational quadratic × linear NURBS. The arc is cut into equal spans of at most a quarter turn, with weights `cos(half)` on both rows. A corner's row is its point repeated and is closed by a collapsed edge. Every `u` isoline is the straight ruling, so the wall is the exact oblique cone or circle-to-circle quadric.
-- Corner-to-corner intervals make no face; their ruling is the edge between neighbouring walls.
-- The work is linear in the pieces, plus a binary search per break.
-- New refusals:
-  - `LoftRefusal::NotConvex { section }` (`loft_hull_not_convex`): a right turn, an arc running clockwise after the loop is wound counter-clockwise, or a loop that does not turn exactly once.
-  - `LoftRefusal::NotParallel` (`loft_hull_not_parallel`): the second plane tilts by more than the resolution over its own reach.
-  - The existing `StepInPlane`, `SectionOpen` and `Degenerate` still apply.
-- The three bench recipes call `loft_hull`, because their prose names the hull.
-
-**Sources.**
-- The cases' own prose, which defines the hull and the wall pieces.
-- The NURBS Book §7.5 (Piegl–Tiller) for the rational arc. This is the same construction as `loft/nurbs.rs`.
-- The classical sheet-metal development of transition pieces (triangulation into flat triangles and oblique-cone fans), as in standard pattern-drafting texts.
-- The pin's `loft`, which has the same vertex pairing as our default, as the record that it does not produce the hull. The pin builds no body for these cases (bbench pin column 0/0/0).
-- I did not read another kernel's loft code. Truth is the closed forms.
-
-**Decision (proposed ruling).** Offer the hull as its own named definition and leave the default loft unchanged.
-- For: the prose is exactly the hull. The default's pairing is right for twisted ducts and wrong here, so no single pairing serves both. A separate function has an honest signature, with no mode flag on `Loft`. The cost is linear.
-- Against: a user who wants "a loft" of these sections must pick the definition. The hull covers only two convex sections on parallel planes.
-- Adversarial check:
-  - Could the default pairing gain a vertex-to-segment fan event instead? That changes the MK9 cost model for every case, including `twisted-duct`, whose truth needs corner-to-corner pairing. Two definitions are clearer than a heuristic choosing between them.
-  - Could a non-convex section be accepted with a fan where it is locally convex? No: then the solid is not the hull, and the prose's closed form no longer holds. Refusing by name is right.
-
-**Tests** (`crates/scx-make/tests/loft_hull.rs`, 8):
-- the square to octagon: 8 plane walls, V `33760`, A `2256 + 624√26 + 160√22`, at 1e-9;
-- the square to round at scales 1 and 3: 4 planes and 4 cones, V `(28000 + 2250π)s³`, A the flat part plus four cone areas, integrated by Simpson's rule on the fan integrand `|(C−apex)×C'|/2`;
-- a coaxial frustum (V and A in closed form) and an oblique cylinder (V `πr²h`);
-- clockwise sections with the second plane below the first;
-- collinear sides merged (4 walls; pyramid-frustum volume);
-- refusals: an L section (`NotConvex { section: 1 }`), tilted planes (`NotParallel`), a step within the plane (`StepInPlane`).
-- Every body passes the testkit validity check.
-
-**Cost.** This is new code; the existing loft path is unchanged, so it adds no work there. Medians of 100 release runs on the main box (a timing test kept out of the repo): `loft_hull` takes 48.2 µs for the square to octagon and 43.5 µs for the square to round. The default `loft` of the same sections takes 88.9 and 59.9 µs.
-
-### CO29: each face's loops were met again on their own
-
-`edit/holes-widened-until-merged` offsets both r 3 hole walls of a 40 × 30 × 8 plate by −3, so each becomes an r 6 bore with the centres 10 apart. The bores overlap in a lens.
-
-`move_faces` goes through `replace_carrying`, which meets each changed edge with its new surfaces independently. On the top and bottom planes the two r 6 circles become two hole loops that cross each other, and both full cylinders are kept. The body is the plate minus two full bores, so the lens (area `72α − 10√11`, with α = acos(5/6)) is subtracted twice: dV `9.2e-3`. No check looked at a plane face's loops after replacement. The pin refuses this case (`OffsetRefused`).
-
-**Built.** The case is refused by a precise name:
-- After the body is finished, every plane face whose loops were met again (`plan.faces`) is read back in its plane's coordinates. The reading uses `loops::plane_loops`, factored out of `extend::check_loops`, which now uses it too with unchanged behaviour.
-- The face is then checked as a `scx_planar::Region`. A `Crossing`, `Touching`, `HoleOutside` or `HoleInHole` is `ReplaceRefusal::LoopsCross { face }`. The bench reads this as `Refused/Replace/LoopsCross`.
-- A face with an edge other than a line or a circle, or a region the planar check leaves `Undecided`, is not checked, so no existing result becomes a refusal.
-- `replace_faces` and `move_faces` run the check (it sits in `replace_carrying`).
-- `draft_faces` now calls `replace_open` and runs the check after its own break-through check. `DraftRefusal::BreaksThrough`, which names the face and the hole, stays the answer where it applies. Three draft tests showed that order matters.
-
-**Decision (proposed ruling).** Refuse; don't trim.
-- For: correct trimming means cutting each bore by the other, which is a Boolean (union of the two bores) inside a local operation. The guard is general and cheap, and it catches any replacement whose plane faces' loops cross, not only holes.
-- Against: the brief allowed the trim, and the case stays unbuilt (refused, as the pin does). The guard covers plane faces only: overlapping blind-hole floors, or crossing loops on curved faces, are not caught here.
-- Adversarial check: could the guard refuse a correct body? Only if a correct face's loops cross or touch, and then the face is not a region, so the body is not valid either. Touching is refused too: two holes tangent at a point would be a non-manifold vertex.
-
-**Sources.**
-- The pin's `offset_faces` refusal, as the record that the pin also does not build this case.
-- Our own `extend` loop check (research 78), reused.
-- No other kernel's documentation or code was consulted for CO29; trimming is left Open.
-
-**Test** (`crates/scx-local/tests/move_faces.rs`): `holes_widened_until_they_overlap_are_refused_not_double_cut`:
-- the −3 offset refuses with `LoopsCross` on a cap;
-- a −1.9 offset (r 4.9 bores, still apart) builds with the closed-form volume `9600 − 2π·4.9²·8`, passes the check, and gives the same bytes on a second run.
-
-The scx-local move, extend, replace, draft and delete tests pass (90). The difftest group `t_local` (which runs `move_faces` against the pin) passes, 2 of 2.
-
-**Added work on existing paths.** After every replacement (move, replace, draft), each touched plane face's loops are read in plane coordinates. A face with one loop is passed. For a face with several, loop boxes are tested first: if each hole's box (grown by 8 resolutions) meets no other hole's box and no outer segment's box, and a ray cast puts a point of the hole inside an outer loop of lines, the face is passed. Only otherwise does `Region::new` run, so the refusal is unchanged. A loop crossing itself is not looked for, as on a face of one loop.
-
-The first build ran `Region::new` on every touched plane face, about 10 µs per move (two hole walls of one plate 68.9 → 78.3 µs median, 14 %; 2–4 % on larger bodies). After the box test, timing `loops_hold` in-process on the same four moves (release, median of 40) gives:
-- two hole walls of one plate (4 faces): 0.50 µs of a 71.5 µs move;
-- the top of that plate (7 faces): 0.49 µs of 70.6 µs;
-- 16 hole walls of an 8-pair plate (18 faces): 2.9 µs of 511.8 µs;
-- its top (21 faces): 1.6 µs of 325.8 µs.
-
-That is under 1 % on each; in all four, the exact check does not run. Whole-move A/B medians on the loaded box varied by more than this. It is not reported as work, because no intersections are added.
-
-**Open.**
-- A general face-face guard for crossing loops on curved faces and for overlapping floors.
-- A trimming mode that would build this case (a Boolean of the moved walls).
-- From CO32's row: a loft to a point (`square-spire-on-four-guides`) and spiral rails (`twisted-*`), left for later as the brief says.
-- A hull of more than two sections, or of non-parallel sections, is not defined here.
-
-**Proposed new rows.**
-- `CO32b` (make): a loft to a point, from the apex as a collapsed section for the hull and the default.
-- `CO32c` (make): spiral-guide loft.
-- `CO29b` (local): a loop-crossing check on curved faces by uv loops, as `extend::check_uv`, extended to traced pcurves.
 
 ## 99. CO20 / CO19b as built (11-30)
 

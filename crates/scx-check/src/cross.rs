@@ -160,14 +160,25 @@ pub(crate) const RIM: f64 = NEAR;
 /// Every crossing of two faces of `body` (see the module doc). Never a false finding, and
 /// never an error but the stop.
 pub(crate) fn run(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Found, CheckError> {
+    run_pairs(body, &pairs(body), budget, stop)
+}
+
+/// The crossings of the given pairs of faces of `body`, each asked as [`run`] asks it (the
+/// lower id first), in the order given; a pair naming a face the body lacks is skipped.
+pub(crate) fn run_pairs(
+    body: &Brep,
+    pairs: &[(FaceId, FaceId)],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Found, CheckError> {
     let mut out = Found {
         list: Vec::new(),
         undecided: Vec::new(),
     };
-    let pairs = pairs(body);
     let n = pairs.len();
     for (i, &(a, b)) in pairs.iter().enumerate() {
         stop.check().map_err(|_| CheckError::Cancelled)?;
+        let (a, b) = (a.min(b), a.max(b));
         let (Some(fa), Some(fb)) = (body.face(a), body.face(b)) else {
             continue;
         };

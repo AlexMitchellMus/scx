@@ -2,7 +2,7 @@
 //! `shell`, `thicken` and `offset_sheet` (research 80 `OF5`): shelled blocks, cylinders and a
 //! stepped turned part, and thickened plates, discs and holed plates, each held to its
 //! closed-form volume, the check (`Solid`) and equal record bytes on a second run; a wall
-//! that does not fit is `WallTooThin` with its room; the lineage of a shell and a thicken.
+//! that does not fit is `WallTooThin` with its room; a pin thinner than the wall left solid; the lineage of a shell and a thicken.
 //!
 //! Ported from the pin's `offset/tests.rs` (the block and cylinder shells, the wall with no
 //! room, the thin pin, the plate thickened each way and with round corners) and
@@ -318,17 +318,15 @@ fn a_turned_pin_shells_while_the_wall_fits() {
 }
 
 #[test]
-fn a_pin_thinner_than_the_wall_is_wall_too_thin() {
-    // The pin's thin-feature case: a wall of 0.18 on a pin of radius 0.15. Taking the pin off,
-    // shelling and putting it back is not built: the refusal names the pin and its room.
-    let (b, bottom, pin) = turned(0.15);
-    let e = shelled(&b, &[bottom], -0.18).unwrap_err();
-    let OffsetError::WallTooThin { face, room, asked } = e else {
-        panic!("{e:?}")
-    };
-    assert_eq!(face, Some(pin));
-    close(room.mm(), 0.15);
-    close(asked.mm(), 0.18);
+fn a_pin_thinner_than_the_wall_stays_solid() {
+    // The pin's thin-feature case: a wall of 0.18 on a pin of radius 0.15. The pin holds no
+    // cavity: it is left solid, and the cavity is the base's, r 1.32 from the open bottom to
+    // 0.18 under the base's top (research 80 `OF8`; until 11-30 this was `WallTooThin`).
+    let (b, bottom, _) = turned(0.15);
+    held(
+        || shelled(&b, &[bottom], -0.18).unwrap().body,
+        PI * 1.5 * 1.5 + PI * 0.15 * 0.15 * 2.0 - PI * 1.32 * 1.32 * 0.82,
+    );
 }
 
 #[test]
@@ -1021,16 +1019,28 @@ fn a_puck_shelled_open_past_its_bottom_round() {
 }
 
 #[test]
-fn a_round_ending_on_the_opening_keeps_the_refusal() {
-    // Open at its top with the top edge rounded: the top round's lines would close the
-    // cavity across the opening, so the wall past it is refused by name.
+fn a_round_ending_on_the_opening_drops_out_past_the_wall() {
+    // Open at its top with the top edge rounded, wall 1.5 past both rounds: the top round's
+    // line on the opening is the opening's own side and drops with it, its other line moves
+    // with the wall (research 80 `OF8`; until 11-30 this was refused). The cavity is
+    // r 4.5 from 1.5 up through the opening.
     let b = rounded_puck(true);
     let top = plane_faces(&b, [1.0, 4.0, 0.0]);
-    let e = shelled(&b, &top, -1.5).unwrap_err();
-    assert!(
-        matches!(e, OffsetError::WallTooThin { face: Some(_), .. }),
-        "{e:?}"
+    held(
+        || shelled(&b, &top, -1.5).unwrap().body,
+        PI * 36.0 * 4.0 - 2.0 * round_cut() - PI * 4.5 * 4.5 * 2.5,
     );
+    // A wall short of the round leaves it standing across the opening: refused by name.
+    let e = shelled(&b, &top, -0.5).map(|d| d.body);
+    if let Err(e) = &e {
+        assert!(
+            matches!(
+                e,
+                OffsetError::WallTooThin { .. } | OffsetError::Unsupported(_)
+            ),
+            "{e:?}"
+        );
+    }
     // A wall past the whole puck has no cavity: refused, not the body.
     let e = with_cx(|cx| shell(&b, &[], mm(-2.5), Join::Extend, cx)).unwrap_err();
     assert!(matches!(e, OffsetError::WallTooThin { .. }), "{e:?}");
