@@ -7538,6 +7538,10 @@ chamfers (`t_fillets`, 307 calls). These rows turn the pin's own tests into pari
 |---|---|---|---|---|
 | TP-resort | difftest | Triage the N rows whose area is now built (BL1, OF1, SK1, SP3, TA2, LO5 and the rest) by pin file, not by row: per file, D (internals the plan removes) or replayable (the test builds a body from stated inputs and checks its outcome or measures); list the replayable files with case counts, ranked by count, as input to PR rows | — | Sonnet |
 | PR1 | difftest | Replay the pin's Boolean op tests in scx the way `t_fillets` replays fillets: each case's operands and op, scx outcome (built and matching the pin's volume and area at 1e-6, refused by name, or differing) in a committed count file; differences triaged against truth where one exists (truth over pin) | — | Sonnet |
+| PR1a | boolean | Case 4829 (a cut whose flat top is bounded by a fillet edge) spends 549 s before refusing `ssi_pair`, none charged to the budget: find the uncharged loop, charge it, take the case off `HANGS` (81 §59) | PR1 | Opus |
+| PR1b | boolean | The 11 `Defect` failures the pin builds: imprint_loops (114, 1865, 4286), classify_point (1984 near-coaxial pin, 3012 both orders), classify_seeds (20390), imprint_trace (pocket grazing a slanted face), loose_span (3011 dome 1e-8 off a cylinder), loose_section (17167 torus seam r2.5), build (4058) (81 §59) | PR1 | Opus |
+| PR1c | import-sc | Records 4431 and 5413 do not build (`Face(0)`, `Face(1)`), so their Booleans are never asked (81 §59) | PR1 | Sonnet |
+| PR1d | difftest | Replay the other areas of the pin's Boolean cases: 240 more Boolean and 5 more union_all steps (ladder 82, sweeps 66, fillets 26, threads 23, the rest); `AREAS` is a one-line change; some operands need `scx-make` constructors (81 §59) | PR1 | Sonnet |
 | PR2 | difftest | Replay the pin's offset and shell tests (about 150 rows, 81 §58; `offset/tests.rs` first) like PR1 | TP-resort | Sonnet |
 | PR3 | difftest | Replay the pin's blend tests beyond `t_fillets` (about 800 rows, 81 §58; `tests/blend.rs`, `kernel/blend.rs`, `tangent_rollover`, `blend_bead_section`, `wr697_ball_corner` first) like PR1 | TP-resort | Sonnet |
 | PR4 | difftest | Replay the pin's sketch tests (about 330 rows): an adapter from the pin's constraint kinds to `scx_sketch::Constraint`, then solve, degrees of freedom and conflicts compared | TP-resort | Sonnet |
@@ -7546,6 +7550,88 @@ chamfers (`t_fillets`, 307 calls). These rows turn the pin's own tests into pari
 | PR7 | difftest | STEP write and read round trips (about 100 rows) | TP-resort | Sonnet |
 | PR8 | difftest | `scx-planar` closed forms (cell_grid, line_family, prism_fill; about 264 rows); waits on IN6 and a planar task row | TP-resort, IN6 | Sonnet |
 | PR9 | difftest | `scx-cadir` record round trips (about 61 rows; the not-built citation is stale) | TP-resort | Sonnet |
+
+## 59. PR1 as built (11-30)
+
+**What landed.** `crates/scx-difftest/tests/diff/t_booleans.rs` and `booleans_count.txt` (117 lines), shaped as
+`t_fillets` (§57). Every `boolean` (108) and `union_all` (9) step of the pin's `kernel_cases/booleans` (142 cases)
+runs on the recorded operands (through the case's `copy` and `tagged` steps) in scx (`scx_import_sc` build, then
+`scx_boolean::boolean` / `boolean_all`) and in the pin (`Body::from_record`, `solidcore_ops::boolean` / `union_all`,
+all upstream fixes, as the rig does). One line per call: `key outcome detail`. No library code changed (added
+work: none). `AREAS` names the replayed areas; only `booleans` is set (the other areas hold 240 more `boolean`
+steps, a one-word change, not run: see Open).
+
+**Counts, MEASURED (release build; the file holds no clock or work figure, only names and buckets, so it is deterministic for deterministic scx).**
+
+| outcome | calls |
+|---|---|
+| built truth+pin (scx volume within the case's closed form, and volume and area equal the pin's at 1e-6) | 70 |
+| built truth (closed form met, pin differs or refused) | 0 |
+| built pin (no closed form for the call; volume and area equal the pin's at 1e-6) | 10 |
+| differs (volume off the closed form, or off the pin's) | 0 |
+| refused by name | 0 |
+| unsupported `nurbs` (BO23) | 18 |
+| unsupported `non_manifold` | 4 |
+| unsupported, operand made by `extrude`/`revolve` (no recorded body) | 1 |
+| failed (the method's own `Defect`) | 11 (`imprint_loops` 3, `classify_point` 3, `classify_seeds` 1, `imprint_trace` 1, `loose_span` 1, `loose_section` 1, `build` 1) |
+| failed, hang (listed in `HANGS`, not run) | 1 |
+| input: the record does not build in scx-import-sc | 2 |
+| total | 117 |
+
+Where the cases have a closed form the pin meets it in all 100 calls that have one, so no pin result was
+found wrong (truth over pin: nothing to report; the 100 includes the 30 where scx does not build). Every call
+scx builds equals the pin's volume and area at 1e-6 (80 of 80), and there is no `differs` line.
+
+**The differ cases.** None. The 37 lines that are not built are all scx gaps the pin does not share (the pin
+builds all 117 but the one unconstructible operand):
+- `unsupported nurbs` (18): BO23, the NURBS Boolean. Cases 1140, 1195, 13462 (2 steps), 2003, 21687, 3011 mirror,
+  3456, 3604, 3671, 3968, 4008, 4011, 4347, 4505, 4701, 4825, 4879.
+- `unsupported non_manifold` (4): 1649 (crossing cylinders far from the origin) and 17439 (three cavity-touches-wall
+  placements); the tangent line that ends inside a kept face, as TP-boolean-a recorded (§26).
+- `failed` (11, defects): `imprint_loops` 114, 1865, 4286; `classify_point` 1984 near-coaxial pin, 3012 (both
+  cut orders, filleted boxes 1e-4 apart); `classify_seeds` 20390; `imprint_trace` pocket-grazing-a-slanted-face;
+  `loose_span` 3011 dome 1e-8 off a cylinder; `loose_section` 17167 torus seam r2.5; `build` 4058.
+- 4829 (cut from a flat top bounded by a fillet edge): scx ends in `Unsupported(ssi_pair)` after 549 s (release),
+  none of it charged to the work budget (a budget of 5e7 against 1e9 changed nothing). It is `HANGS` in the test and
+  lands `failed hang`; a fix takes it off the list.
+- `input` 2 (4431, 5413): scx-import-sc does not build the record (`Face(0)`, `Face(1)`), so the Boolean is not
+  asked.
+- `operand made by extrude` 1 (fragmented-hemisphere-cut-at-hex-corners): the operands come from an extrusion and
+  a revolve in the same case, with no recorded body. The pin's replay builds them with its own constructors; ours
+  would need the `scx-make` constructors named in the case (open).
+
+**Time.** The test runs in 7.5 s (release, 20 cores, 20 worker threads; the slowest calls, timed once with a throwaway
+timer, were scx on the torus seam, 5 s, and the hub, 4.6 s, and the pin on the Menger sponge, 4.8 s). It fits the existing difftest gate; the
+dev-profile figure is in the check tails. Without `HANGS` it takes 549 s: the one case dominates.
+
+**Decisions (JUDGED, for review).**
+- *The truth is the case's `expected.volume_mm3`, applied only where the call makes the case's one result body.* For:
+  the call's volume is then the stated one; several results or none say nothing about one call. Against: a chain
+  case's intermediate calls get no truth (they get the pin check).
+- *"built truth" outranks "built pin".* For: the closed form is the better judge (truth over pin); the `+pin`
+  suffix keeps the pin agreement visible. Against: a closed form at 1e-3 is looser than the pin check at 1e-6, so
+  the `+pin` lines are the stronger ones; a line that loses `+pin` while keeping `truth` is a regression the rank
+  test does not see (only the diff of the file shows it).
+- *A listed hang is `failed`, as in `t_fillets`.* For: the gate stays quick, the defect is named in the file, and a
+  fix must take it off. Against: the answer scx would give (unsupported `ssi_pair`) is hidden; recorded in this
+  section.
+- *Rank:* truth+pin 8, truth 7, pin 6, unchecked 5, refused or unsupported 3, differs 2, failed 1, input 0. The test
+  fails on a call that lands lower than the file records, on a built call that misses its closed form and is not
+  in `KNOWN` (empty), and on a call missing from the file.
+
+**Bugs and proposed rows (none fixed here; scx-boolean is MR1i's).**
+- PR1a, scx-boolean: a refusal that costs 549 s and none of it charged to `Budget`: case 4829 (the flat-top cut
+  bounded by a fillet edge). Find the uncharged loop (the SSI pair of the fillet's torus or cone with the plane's cut),
+  charge it, then take `HANGS` off.
+- PR1b, scx-boolean defects: the 11 `failed` lines above (not the hang), each a typed `Defect` where the pin builds: group by
+  cause (imprint loops of coincident-wall joins 3; point classification of near-coaxial and filleted gaps 3;
+  seeds 1; imprint trace 1; loose span and section 2; `build` 1).
+- PR1c, scx-import-sc: records 4431 and 5413 do not build (`Face(0)`, `Face(1)`), so their Booleans are not asked.
+- PR1d, difftest: replay `AREAS` beyond `booleans` (240 more `boolean` and 5 `union_all` steps: ladder 82, sweeps 66,
+  fillets 26, threads 23, and the rest), and chain cases whose operands an earlier Boolean made.
+
+**Open.** The contract check of each built body (`scx_check::contract`), as `t_fillets` does; the calls with a
+chained operand; the other areas (PR1d); the transformed-variant sweep of `t_fillets` for Booleans.
 
 ## 58. TP-resort as built (11-30)
 

@@ -4297,3 +4297,56 @@ Sutherland and Hodgman, "Reentrant polygon clipping" (CACM 1974), for the indepe
 Ericson, *Real-Time Collision Detection* (2005), ch. 5 and 9, for the distance between convex polygons
 and the Minkowski difference behind the exact polygon pitch. The pin's lattice formulas are kept for the
 tilings (they are the closed forms); its pitch is replaced for polygons (decision 5).
+
+## IN12 as built (11-30)
+
+**Built.** `cell_grid` Free and Snap (`Exact`) cells no longer run a general `boolean` when one straight
+field edge is the only thing reaching a polygon cell. API unchanged; no new public items.
+
+- `Planner::one_line` finds the boundary edges within 8 resolutions of the cell. It applies only when exactly
+  one reaches the cell, it is a line, both its ends lie beyond that distance from the cell (so it runs
+  past the cell), and every corner is either within half a resolution of its line or more than 8 resolutions
+  from it. `trim_by_line` then answers All (the cell is on the field's side: kept whole), Nothing, or the
+  cell cut by the line (Sutherland-Hodgman on a convex polygon, counter-clockwise kept, so the piece is
+  convex and its corners are at least 8 resolutions apart or are original corners). The piece is built with
+  `Region::proved`. Anything else (a circle cell, a curved edge near, two or more edges, a field corner, a
+  corner in the band between 0.5 and 8 resolutions from the line) takes the Boolean as before.
+- `hits` (the boundary test, also used by Snap's fallback) skips a line edge whose gap to a convex polygon
+  probe exceeds twice the tolerance, and counts it reached when the gap is within half the tolerance; only
+  the band between goes to `contact`. This took Snap on a rotated field (every boundary cell falls back and tries
+  about 20 pieces) from 31.8 to 19.4 ms.
+
+**Decisions** (each with an adversarial check).
+1. *One line, not a general convex clip of several edges.* For: it is the case of every straight boundary
+   cell; a corner of the field has two edges and a reflex corner is not convex. Against: the four corner
+   cells (and cells with a second edge) still pay a Boolean. Check: counted below, 2-4 per plan; two-edge
+   convex corners would add ~100 lines for 4 cells.
+2. *The 0.5 / 8 resolution bands.* Inside half a resolution the Boolean also treats a corner as on the
+   line, outside 8 the side is not in doubt; between them the Boolean's tolerance decides, so it is asked.
+   Against: a rare cell pays a Boolean. Check: test `an_edge_a_few_resolutions_from_a_cell_corner_is_still_cut_to_the_exact_area`
+   sweeps the edge from -3e-6 to 3e-5 mm around a corner.
+3. *`Region::proved` for the piece.* The piece is a convex polygon cut from a valid convex cell by one line;
+   closure is exact (shared points) and orientation is kept. Check: a test rebuilds every trimmed region with
+   `Region::new` and compares areas.
+
+**Work counts** (throwaway timers and a counter in a scratch copy, 1000 x 1000 mm field, hexagons 5 / 1.2,
+about 30k cells; min of 7 runs; same host, test profile; before then after; Booleans per plan):
+Free 0: 29.9 to 8.4 ms (601 to 4); Free 0.37: 38.0 to 12.1 (669 to 2); Snap 0: 24.8 to 8.1 (508 to 4);
+Snap 0.37: 31.3 to 19.4 (0 Booleans, 420 fallbacks; the gain is in `hits`); Whole 0: 8.3 to 7.8 and
+0.37: 11.8 to 11.4 (unchanged, host noise). The pin (86's figures, other session): Free 19.8 / 29.3,
+Snap 34.4 / 32.3. So Free is 2.4-3.5x and Snap 4x faster than the pin, Whole stays ahead too. The
+cost added to a cell that is not a boundary cell is none. A boundary cell's tests add one gap per near
+edge (about 6 segment-point distances).
+Results: every non-whole cell's kind, area (1e-9) and vertices (2e-7, after rotating the start vertex)
+match the pre-change plan for all six cases (2198 cells).
+
+**Tests.** Two added to `tests/cell_grid.rs` (27 in all): a slanted triangular field under Free and Snap on
+three shapes (areas against an independent convex clip; every trimmed region re-accepted by `Region::new`)
+and the corner band sweep above. None removed. Difftest `t_cell_grid`: result in the hand-back.
+
+**Open.** Convex corners (two edges meeting inside a cell) and Snap's refit of arcs. A circle cell under
+Free still takes the Boolean (its trim is a circular segment, not a polygon).
+
+**Sources.** The pin's `free.rs`/`exact.rs` (read only) for what the Boolean path does; Sutherland and
+Hodgman 1974; Ericson, *Real-Time Collision Detection* (2005), ch. 5 (segment-polygon distance).
+

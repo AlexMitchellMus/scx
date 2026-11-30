@@ -918,6 +918,128 @@ fn drop_near_repeats(poly: Vec<Point2>, tol: f64) -> Vec<Point2> {
     out
 }
 
+/// The distance from `p` to the segment `a`-`b`.
+fn point_segment_gap(p: Point2, a: Point2, b: Point2) -> f64 {
+    let d = (b.x - a.x, b.y - a.y);
+    let w = (p.x - a.x, p.y - a.y);
+    let len2 = d.0 * d.0 + d.1 * d.1;
+    let t = if len2 > 0.0 {
+        ((w.0 * d.0 + w.1 * d.1) / len2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    fmath::hypot(w.0 - t * d.0, w.1 - t * d.1)
+}
+
+/// The distance from `p` to the boundary of the convex counter-clockwise polygon `poly`,
+/// and whether `p` is inside it.
+fn point_polygon_gap(poly: &[Point2], p: Point2) -> (f64, bool) {
+    let n = poly.len();
+    let mut gap = f64::INFINITY;
+    let mut inside = true;
+    for k in 0..n {
+        let (Some(&a), Some(&b)) = (poly.get(k), poly.get((k + 1) % n)) else {
+            continue;
+        };
+        gap = gap.min(point_segment_gap(p, a, b));
+        inside &= cross((b.x - a.x, b.y - a.y), (p.x - a.x, p.y - a.y)) >= 0.0;
+    }
+    (gap, inside)
+}
+
+/// Whether the segments `a`-`b` and `c`-`d` cross or touch.
+fn segments_meet(a: Point2, b: Point2, c: Point2, d: Point2) -> bool {
+    let side =
+        |p: Point2, q: Point2, r: Point2| cross((q.x - p.x, q.y - p.y), (r.x - p.x, r.y - p.y));
+    let (s1, s2) = (side(a, b, c), side(a, b, d));
+    let (s3, s4) = (side(c, d, a), side(c, d, b));
+    s1 * s2 <= 0.0 && s3 * s4 <= 0.0
+}
+
+/// The distance between the segment `a`-`b` and the convex counter-clockwise polygon
+/// `poly`: zero when they meet.
+fn segment_polygon_gap(poly: &[Point2], a: Point2, b: Point2) -> f64 {
+    let n = poly.len();
+    if point_polygon_gap(poly, a).1 {
+        return 0.0;
+    }
+    let mut gap = point_polygon_gap(poly, a)
+        .0
+        .min(point_polygon_gap(poly, b).0);
+    for k in 0..n {
+        let (Some(&c), Some(&d)) = (poly.get(k), poly.get((k + 1) % n)) else {
+            continue;
+        };
+        if segments_meet(a, b, c, d) {
+            return 0.0;
+        }
+        gap = gap.min(point_segment_gap(c, a, b));
+    }
+    gap
+}
+
+/// What one straight boundary edge does to a convex cell.
+enum LineTrim {
+    /// The cell is on the field's side.
+    All,
+    /// The cell is off the field's side.
+    Nothing,
+    /// The part of the cell on the field's side, counter-clockwise.
+    Piece(Vec<Point2>),
+}
+
+/// The convex counter-clockwise polygon `poly` cut by the line `a`-`b`, keeping the left
+/// side (the field's). `None` when a vertex lies in the band between "on the line"
+/// (within half the resolution) and "off it" (beyond `band`), where the general
+/// Boolean decides what the resolution makes of it.
+fn trim_by_line(poly: &[Point2], a: Point2, b: Point2, zone: f64, band: f64) -> Option<LineTrim> {
+    let len = fmath::hypot(b.x - a.x, b.y - a.y);
+    if len <= 0.0 {
+        return None;
+    }
+    let d = ((b.x - a.x) / len, (b.y - a.y) / len);
+    let n = poly.len();
+    let mut dist = Vec::with_capacity(n);
+    let (mut ins, mut outs) = (0usize, 0usize);
+    for q in poly {
+        let s = cross(d, (q.x - a.x, q.y - a.y));
+        if s > band {
+            ins += 1;
+        } else if s < -band {
+            outs += 1;
+        } else if s.abs() > 0.5 * zone {
+            return None;
+        }
+        dist.push(s);
+    }
+    if outs == 0 {
+        return Some(LineTrim::All);
+    }
+    if ins == 0 {
+        return Some(LineTrim::Nothing);
+    }
+    let mut out = Vec::with_capacity(n + 2);
+    for k in 0..n {
+        let (Some(&p), Some(&q), Some(&sp), Some(&sq)) = (
+            poly.get(k),
+            poly.get((k + 1) % n),
+            dist.get(k),
+            dist.get((k + 1) % n),
+        ) else {
+            continue;
+        };
+        if sp >= -band {
+            out.push(p);
+        }
+        if (sp > band && sq < -band) || (sp < -band && sq > band) {
+            let t = sp / (sp - sq);
+            out.push(Point2::new(p.x + t * (q.x - p.x), p.y + t * (q.y - p.y)));
+        }
+    }
+    let len = out.len();
+    (len >= 3 && drop_near_repeats(out.clone(), zone).len() == len).then_some(LineTrim::Piece(out))
+}
+
 fn polygon_segments(poly: &[Point2]) -> Vec<Segment> {
     let n = poly.len();
     (0..n)
@@ -1029,10 +1151,16 @@ impl Plan {
     }
 }
 
+/// Distance, in resolutions, within which a cell corner and a boundary line are decided by the
+/// general Boolean rather than by a plain cut.
+const LINE_BAND_ZONES: f64 = 8.0;
+
 /// One boundary segment of the working field.
 struct Edge {
     shape: Shape,
     start: Point2,
+    /// The end of a line; `None` for a curve.
+    end: Option<Point2>,
     keepout: bool,
     /// A line along a lattice line.
     on_lattice: bool,
@@ -1280,6 +1408,10 @@ fn edges_of(work: &[Region], lattice: &Lattice, zone: f64) -> Vec<Edge> {
                 out.push(Edge {
                     shape: Shape::new(s),
                     start: s.start(),
+                    end: match *s {
+                        Segment::Line { end, .. } => Some(end),
+                        _ => None,
+                    },
                     keepout,
                     on_lattice,
                 });
@@ -1613,6 +1745,29 @@ impl Planner<'_> {
                 continue;
             };
             let which = usize::from(edge.keepout);
+            // A line clearly apart from a convex polygon probe, or clearly meeting it,
+            // needs no contact test (the margins are far wider than rounding).
+            let mut reached = None;
+            if let (Some((Probe::Polygon(poly), tol)), Some(end)) = (probes.get(which), edge.end)
+                && poly.len() >= 3
+            {
+                let gap = segment_polygon_gap(poly, edge.start, end);
+                if gap > 2.0 * *tol {
+                    continue;
+                }
+                if gap <= 0.5 * *tol {
+                    reached = Some(true);
+                }
+            }
+            if reached == Some(true) {
+                if edge.keepout {
+                    hits.keepout = true;
+                } else {
+                    hits.field = true;
+                }
+                hits.off_lattice |= !edge.on_lattice;
+                continue;
+            }
             let shapes = shapes.get_or_insert_with(|| {
                 [
                     probes[0].0.segments().iter().map(Shape::new).collect(),
@@ -1752,20 +1907,43 @@ impl Planner<'_> {
         centre: Point2,
         kind: CellKind,
     ) -> Result<Option<Cell>, CellGridError> {
-        let cell = self.cell_region(i, j)?;
-        let pieces = boolean(
-            &[&cell],
-            self.field,
-            RegionOp::Intersect,
-            self.res,
-            self.budget,
-            self.stop,
-        )?;
-        if pieces.is_empty() {
-            return Ok(None);
-        }
-        let area: f64 = pieces.iter().map(|p| p.region.area()).sum();
         let full = self.lattice.cell_area();
+        let (regions, area) = match self.one_line(i, j) {
+            Some(LineTrim::All) => {
+                return Ok(Some(Cell {
+                    i,
+                    j,
+                    kind: CellKind::Whole,
+                    centre,
+                    regions: vec![self.cell_region(i, j)?],
+                    area: full,
+                }));
+            }
+            Some(LineTrim::Nothing) => return Ok(None),
+            Some(LineTrim::Piece(piece)) => {
+                let area = shoelace(&piece) / 2.0;
+                (
+                    vec![Region::proved(polygon_segments(&piece), self.res)],
+                    area,
+                )
+            }
+            None => {
+                let cell = self.cell_region(i, j)?;
+                let pieces = boolean(
+                    &[&cell],
+                    self.field,
+                    RegionOp::Intersect,
+                    self.res,
+                    self.budget,
+                    self.stop,
+                )?;
+                if pieces.is_empty() {
+                    return Ok(None);
+                }
+                let area: f64 = pieces.iter().map(|p| p.region.area()).sum();
+                (pieces.into_iter().map(|p| p.region).collect(), area)
+            }
+        };
         let kind = if (full - area).abs() <= 1e-9 * full {
             CellKind::Whole
         } else {
@@ -1776,9 +1954,42 @@ impl Planner<'_> {
             j,
             kind,
             centre,
-            regions: pieces.into_iter().map(|p| p.region).collect(),
+            regions,
             area,
         }))
+    }
+
+    /// What the field's one straight edge near polygon cell `(i, j)` makes of it, when the
+    /// cell has exactly one edge reaching it, that edge is a line running past the cell on
+    /// both ends, and the cell's corners are clear of the line (or on it) at the
+    /// resolution: the cell is then cut by one line, with no Boolean. `None` for a circle
+    /// cell, a curved edge, a corner of the field, several edges or a corner the
+    /// resolution would decide.
+    fn one_line(&mut self, i: i64, j: i64) -> Option<LineTrim> {
+        let poly = self.lattice.polygon(i, j)?;
+        let b = Probe::bbox_of(&poly);
+        let q = Extent2d::from_bounds(b[0], b[2], b[1], b[3])?;
+        let band = LINE_BAND_ZONES * self.zone;
+        let edges = self.edges;
+        let mut found: Option<(Point2, Point2)> = None;
+        for &e in self.tree.overlapping_in(&q, band, &mut self.space) {
+            let edge = edges.get(e)?;
+            let end = edge.end?;
+            if segment_polygon_gap(&poly, edge.start, end) > band {
+                continue;
+            }
+            if found.replace((edge.start, end)).is_some() {
+                return None;
+            }
+        }
+        let (a, c) = found?;
+        for p in [a, c] {
+            let (gap, inside) = point_polygon_gap(&poly, p);
+            if inside || gap <= band {
+                return None;
+            }
+        }
+        trim_by_line(&poly, a, c, self.zone, band)
     }
 
     /// The largest single-line piece of the cell clear of the boundary and in the field.
