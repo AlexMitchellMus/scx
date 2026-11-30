@@ -34,7 +34,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::{Plane, Sphere, Surface, SurfaceKind};
+use scx_surface::{Plane, Surface, SurfaceKind, Torus};
 use scx_testkit::bodies::made::{block, cylinder};
 
 fn frame(o: [f64; 3], z: [f64; 3]) -> Frame {
@@ -404,18 +404,21 @@ fn refusals() {
         .unwrap_err(),
         refused(SplitRefusal::NotSheet)
     );
-    let ball = Surface::Sphere(
-        Sphere::new(
+    // A torus is the surface kind a tool still cannot be (cylinder, cone and sphere are
+    // tools since FX4; this case read a sphere).
+    let ring = Surface::Torus(
+        Torus::new(
             frame([0.0; 3], [0.0, 0.0, 1.0]),
-            Length::from_mm(3.0),
+            Length::from_mm(5.0),
+            Length::from_mm(1.0),
             Sense::Forward,
         )
         .unwrap(),
     );
     assert_eq!(
-        cut(&body, &[top], &[Tool::Surface(&ball)]).unwrap_err(),
+        cut(&body, &[top], &[Tool::Surface(&ring)]).unwrap_err(),
         BooleanError::Unsupported(BooleanUnsupported::Split(SplitUnsupported::Surface(
-            SurfaceKind::Sphere
+            SurfaceKind::Torus
         )))
     );
 }

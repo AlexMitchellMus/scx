@@ -1,0 +1,189 @@
+// Written for solidcorex. Apache-2.0.
+//! Why a record did not become geometry or a draft.
+
+use core::fmt;
+
+use scx_brep::{PcurveWriteError, TableFull};
+use scx_curve::CurveError;
+use scx_num::error::ErrorKind;
+use scx_num::frame::FrameError;
+use scx_nurbs::NurbsError;
+use scx_nurbs_surface::NurbsSurfaceError;
+use scx_surface::SurfaceError;
+
+use crate::record::{Site, StructureCause, StructureError};
+
+/// A record that did not build: the entity, and why.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BuildError {
+    /// The entity, by its position in the record.
+    pub site: Site,
+    /// Why.
+    pub cause: BuildCause,
+}
+
+impl BuildError {
+    pub(crate) const fn at(site: Site, cause: BuildCause) -> Self {
+        Self { site, cause }
+    }
+
+    /// What the caller does next: the cause's kind.
+    #[must_use]
+    pub const fn kind(&self) -> ErrorKind {
+        self.cause.kind()
+    }
+
+    /// The cause's stable name.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        self.cause.name()
+    }
+}
+
+impl From<StructureError> for BuildError {
+    fn from(e: StructureError) -> Self {
+        Self::at(e.site, BuildCause::Structure(e.cause))
+    }
+}
+
+impl fmt::Display for BuildError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "body record did not build at {:?}", self.site)
+    }
+}
+
+impl std::error::Error for BuildError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.cause)
+    }
+}
+
+/// Why a record did not build.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum BuildCause {
+    /// The record is not well formed ([`Brep::validate`](crate::record::Brep::validate)).
+    Structure(StructureCause),
+    /// A frame's axes are not unit and square. Refused.
+    Frame(FrameError),
+    /// A frame whose `y` is not `z x x`, `z` being the cross of `x` and `y` the record gives.
+    /// Refused.
+    NotRightHanded,
+    /// A plane whose two axes are parallel or of no length. Refused.
+    DegeneratePlane,
+    /// A curve the kernel's constructor refuses.
+    Curve(CurveError),
+    /// A surface the kernel's constructor refuses.
+    Surface(SurfaceError),
+    /// A spline curve that is not a NURBS curve (knots, weights).
+    Nurbs(NurbsError),
+    /// A spline surface that is not a NURBS surface (knots, net, weights).
+    NurbsSurface(NurbsSurfaceError),
+    /// A form that does not lie on its label: a sampled point is this far from it, past the
+    /// allowance. Refused.
+    FormOffLabel {
+        /// The distance, mm.
+        distance: f64,
+        /// What was allowed, mm.
+        allowance: f64,
+    },
+    /// A circle or ellipse form that does not turn counter-clockwise, at most once round, about
+    /// its frame's z axis. Refused.
+    FormDirection,
+    /// A line form whose ends do not run forward along the line. Refused.
+    FormBackward,
+    /// An intersection curve: a traced curve with only its leader. Unsupported (86 Q13).
+    IntersectionCurve,
+    /// An open (sheet) shell's face used backward: its surface would have to be turned over.
+    /// Unsupported.
+    BackwardSheetFace,
+    /// A face two shells use. Unsupported.
+    SharedFace,
+    /// A pcurve the exact writer cannot write. See [`PcurveWriteError`].
+    Pcurve(PcurveWriteError),
+    /// A table ran out of ids.
+    TableFull(TableFull),
+}
+
+impl BuildCause {
+    /// What the caller does next.
+    #[must_use]
+    pub const fn kind(&self) -> ErrorKind {
+        match self {
+            Self::Structure(c) => c.kind(),
+            Self::Frame(e) => e.kind(),
+            Self::Curve(e) => e.kind(),
+            Self::Surface(e) => e.kind(),
+            Self::Nurbs(e) => e.kind(),
+            Self::NurbsSurface(e) => e.kind(),
+            Self::Pcurve(e) => e.kind(),
+            Self::TableFull(e) => e.kind(),
+            Self::IntersectionCurve | Self::BackwardSheetFace | Self::SharedFace => {
+                ErrorKind::Unsupported
+            }
+            Self::NotRightHanded
+            | Self::DegeneratePlane
+            | Self::FormOffLabel { .. }
+            | Self::FormDirection
+            | Self::FormBackward => ErrorKind::Refused,
+        }
+    }
+
+    /// The cause's stable name.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::Structure(c) => c.name(),
+            Self::Frame(_) => "frame",
+            Self::NotRightHanded => "not_right_handed",
+            Self::DegeneratePlane => "degenerate_plane",
+            Self::Curve(_) => "curve",
+            Self::Surface(_) => "surface",
+            Self::Nurbs(_) => "nurbs",
+            Self::NurbsSurface(_) => "nurbs_surface",
+            Self::FormOffLabel { .. } => "form_off_label",
+            Self::FormDirection => "form_direction",
+            Self::FormBackward => "form_backward",
+            Self::IntersectionCurve => "intersection_curve",
+            Self::BackwardSheetFace => "backward_sheet_face",
+            Self::SharedFace => "shared_face",
+            Self::Pcurve(_) => "pcurve",
+            Self::TableFull(_) => "table_full",
+        }
+    }
+}
+
+impl fmt::Display for BuildCause {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Structure(c) => c.fmt(f),
+            Self::Frame(e) => write!(f, "frame: {e:?}"),
+            Self::NotRightHanded => f.write_str("a frame's y axis is not z cross x"),
+            Self::DegeneratePlane => f.write_str("a plane's axes are parallel or of no length"),
+            Self::Curve(e) => write!(f, "curve: {e:?}"),
+            Self::Surface(e) => write!(f, "surface: {e:?}"),
+            Self::Nurbs(e) => write!(f, "spline curve: {e:?}"),
+            Self::NurbsSurface(e) => write!(f, "spline surface: {e:?}"),
+            Self::FormOffLabel {
+                distance,
+                allowance,
+            } => write!(
+                f,
+                "the form is {distance:e} mm from its label, allowed {allowance:e}"
+            ),
+            Self::FormDirection => {
+                f.write_str("a conic's form turns counter-clockwise, at most once round")
+            }
+            Self::FormBackward => f.write_str("a line's form runs forward along the line"),
+            Self::IntersectionCurve => {
+                f.write_str("an intersection curve has no constructor from its leader")
+            }
+            Self::BackwardSheetFace => f.write_str("a sheet's face used backward is not built yet"),
+            Self::SharedFace => f.write_str("a face used by two shells is not built yet"),
+            Self::Pcurve(e) => write!(f, "pcurve: {e:?}"),
+            Self::TableFull(e) => e.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for BuildCause {}

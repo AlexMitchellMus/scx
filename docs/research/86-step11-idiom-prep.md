@@ -639,6 +639,210 @@ record, check, make, boolean, planar).
 - It did not read the application beyond the files 01 and the inventory name.
 - It moves the two offset-ribbon inventory rows to 80's OF rows without editing 81-data.
 
+## FR1 as built (11-30)
+
+**Built.** New crate `scx-frames` (layer edge frames → make; `layers.txt` after `scx-step`;
+deps scx-brep, scx-make, scx-num, scx-planar; std only, R20). It has:
+
+- `order(&[Piece], Resolution) -> Result<Path, FramesError>`, the pin's `orient` as a function
+  to scx-make's ordered `Path`. It keeps the order the user picked and reverses pieces by the
+  pin's nearest-end rule. `reversed(&Piece)`: a line swaps its ends; an arc or helix runs from
+  its end about the reversed axis, and a helix keeps its rise.
+- `Axes::square_to(UnitVec3, Turn) -> Axes`: `y` nearest `+Z`, `x = y × t`, then the turn.
+- `Member::new(path, section, Turn, Ends<End>)` is the only constructor. It checks the path
+  once: no corner (`NotTangent{index, angle}`, by scx-make's G1 rule) and not closed.
+- `End { Square, Plane(Cut), Mitre { other } }`. `Member::end_planes()` gives typed end
+  planes, each normal along travel. `Member::end_frames()` gives the start axes and the end
+  frame carried by the path's rotation-minimising frame.
+- `member(&Member, &Cx) -> Result<Framed, FramesError>`, where `Framed { done: Done<NoItems>,
+  faces: SweepFaces }`. It is scx-make's plain sweep with the start end frame, returned as
+  `Done` (R19). The caller runs the contract.
+- `FramesError` is one typed cause, with `kind()` and `name()`.
+
+**Decisions** (each For / Against; the adversarial check is in the Against):
+
+1. *Bend clearance is the sweep's `Refusal::TightArc`*, not a second check.
+   - For: one rule, exact against the section's real extent, so it cannot disagree with the
+     body that gets built.
+   - Against: there is no pre-check without a sweep. Answered: `TightArc` is refused before
+     any geometry is built.
+2. *Axes are total on a `UnitVec3`, and the turn is validated in `Turn::radians`*, instead of
+   §4.5's "Result with Degenerate". A unit tangent always has axes.
+   - For: the only degenerate inputs were a zero tangent or a NaN turn, and both are now
+     unrepresentable.
+   - Against: a fallback branch inside is unreachable. It is documented as such.
+3. *`VERTICAL_SINE = 1e-6` stays as a convention switch*, not a tolerance.
+   - Under the switch, `x` is world X projected square to the tangent. The pin uses raw X,
+     which is not quite square.
+   - Against: "nearest up = +Z" is an application convention (R23?). Answered: it is the
+     member's documented default orientation, and `Turn` overrides it. It goes to Open.
+4. *The anchor offset is not ported.* The section is drawn with the path through its origin,
+   because `Region` has no translate.
+   - Against: callers must offset their own section. That is cheap at the call site.
+5. *`Done` carries `Changes::default()` for a new body*, as for other makers (72 S6).
+   `Changes` cannot be built outside scx-brep.
+6. *Cut and mitre ends are only validated here* (`CutAlong`, `MitreFolds`). `member` returns
+   `Unsupported::CutEnd` until FR2's Boolean.
+   - Against: a half-supported enum. Answered: the planes are FR2's input and are tested now
+     against closed forms.
+7. *`End::Plane` takes a local `Cut`* (point and unit normal), avoiding a frames → surface
+   edge. `Mitre` takes the mate's direction away from the joint. The bisector normal is
+   `unit(t + other)` at the end and `unit(t - other)` at the start.
+8. *`member` returns `Framed` rather than a bare `Done`.* FR2 cuts the caps by role, so it
+   needs the `SweepFaces`.
+
+**Work** (throwaway timer, square section, line + quarter bend + line, mean of 300,
+optimized build): `Path::new` 245 ns; `order` 930 ns (one 1-piece path per pick plus the final
+path); `Member::new` 240-270 ns; `sweep` alone 70.2-72.4 µs; `member` 71.5-75.0 µs, a
+difference of about 1-3 µs (2-4 %). No existing path changed, so nothing added work elsewhere.
+`member` charges `pieces × section segments + 2` units before sweeping.
+
+**Tests** (`crates/scx-frames/tests/member.rs`, 8, all truths in closed form):
+
+- The inventory row's port (the pin's `a_pieces_data_makes_it_again_and_other_data_is_refused`):
+  back-to-front picks are reversed; the path rebuilds from its own pieces and `order` is
+  idempotent; a moved piece is a `Gap`; a turned one is `NotTangent{1, π/2}`.
+- Pick order is kept; closed paths and empty picks are refused.
+- `reversed`, for a line, an arc and a helix: the same points and opposite tangents along it,
+  and twice gives the piece back.
+- Axes are orthonormal with `x × y = t`; `y = Z` for a horizontal tangent; `y` is nearest up
+  for a leaning one; the turn is cos/sin; vertical gives `x = X`; under the switch the axes are
+  still square; a NaN or infinite turn is refused.
+- End frames: straight is a translation; a quarter bend about `+y` is the closed-form rotation;
+  the pin's compound path matches the rotations composed by hand.
+- End planes: square; a caller's plane flipped along travel; a right-angle mitre with normal
+  `(1,1,0)/√2`; a mate running on gives the square plane; `CutAlong`; `MitreFolds` at both ends.
+- Volume: straight and turned is `A·L`; a bent rectangle and a bent tube are `A·(l + rπ/2 + l2)`
+  (Pappus), at 1e-9 relative, each through `scx_check::contract`.
+- Refusals: `TightArc{piece: 1}`, `CutEnd`, `Exhausted` at budget 13 (work exactly 14),
+  `NotTangent`.
+
+**Sources.** The pin's `frame_member`, `sweep::member` (`orient`, `member_axes`,
+`terminal_planes`, `check_bend_clearance`) and `prism::member` (FR2's scope only). Bishop
+1975, "There is more than one way to frame a curve" (parallel transport), and Wang, Jüttler,
+Zheng and Liu 2008, "Computation of rotation minimizing frames" (the basis of scx-make's
+frames, reused here, not reimplemented). Pappus's centroid theorem for the bent volumes; the
+mitre bisector is elementary geometry.
+
+**Checks.** `cargo fmt`; `cargo clippy -p scx-frames --all-targets -- -D warnings` (clean);
+`cargo nextest run -p scx-frames`: "8 tests run: 8 passed, 0 skipped"; `xtask lint`:
+"layers: 36 crates in order … lint: passed"; `xtask layers`: "layers: 36 crates in order". No
+compared crate and no scx-num/algo/nurbs change, so no difftest or wasm run.
+
+**Open.**
+
+- Is "nearest up = +Z" an R23 application policy, so that it should become a caller's `up`
+  argument? FR1 keeps the pin's convention behind `Turn`.
+- Should a new body's `Done` list its entities as created? This affects every maker (72 S6).
+- The anchor offset: add a `Region` translate if callers need it.
+- Helix pieces order and reverse, but the sweep refuses them (`Unsupported::HelixPiece`).
+
+## FR2 as built (11-30)
+
+**Built.** `scx-frames` gains cut ends and the trim workflow (layer edge frames → boolean; the
+crate now depends on scx-boolean and scx-surface, both below it in `layers.txt`).
+
+- `member(&Member, &mut Cx)` (the context is now `&mut`, since the Boolean needs it) builds
+  plane and mitre ends. It returns `Framed { done, faces, ends }`; `ends: Ends<Vec<FaceId>>`
+  are the faces of the *result* lying in each end's plane (the cap, or the cut face).
+  `faces` stays the sweep's own `SweepFaces`, whose ids are the pre-cut body's.
+- How an end is made (`cut.rs`). The reach `rho` of the end's plane beyond the cap is taken at
+  the four corners of the section's box (arcs and circles count as their circles' boxes, which
+  bound them). Equal reaches (a plane square to the path): the cap is *moved* to the plane, no
+  Boolean. A straight member's line is moved either way; a bent member's path is run on for an
+  outward move, and an inward one is a cut. Unequal reaches (every mitre, any slanted plane):
+  the path is run on past the farthest corner by half the box diagonal, and the plane is cut.
+  All cuts of one member are **one** `boolean_all(Subtract)`: one cube tool per cut end,
+  unioned first, then subtracted. The tool is a cube reaching `1.5 × (farthest hull corner) + 1`
+  past the plane, centred on where the path's line meets it, so it is a half-space for the body.
+- `trim` module: `axis`, `extent`, `trim(&Member, Moves, &[Target], gap) -> Ends<End>`, with
+  `Target::{Member{member, side}, Plane(Cut)}`, `Side`, `Moves::{Nearer, Start, End}`. It ports
+  the pin's `axis`, `extent`, `to_plane` and `butt`. The result is typed `End`s (an end no
+  target moves keeps its end), not `[Option<Cut>; 2]`. Cuts keep the pin's convention (normal
+  out of the member); `Member::new` accepts either sign.
+- Errors added to `FramesError` (one typed cause; `Unsupported` and `CutEnd` are gone):
+  `TooFar{end}`, `EndsCross`, `FacesAway{target}`, `SameEnd{first, second, end}`, `MeetsNone`,
+  `NotStraight{target}`, `Boolean(BooleanError)`. `CutAlong` now refuses a plane leaning less
+  than `MIN_CROSSING` (1e-6) from along, as the pin did (it was exactly 0 in FR1).
+- Public constants kept from the pin: `MIN_CROSSING`, `MAX_REACH` (1e6), `MIN_LENGTH` (1e-6),
+  nothing else. The pin's `FRAME_TOLERANCE` and `MIN_SINE`-style snaps are not needed (axes are
+  unit by type); `ALONGSIDE` and the butt contact slack are private, named and documented.
+
+**Decisions** (proposed coordinator rulings; each For / Against with the adversarial check):
+
+1. *One Boolean, not one cut per end.*
+   - For: the brief and 86 §8; `boolean_all` unions the tools, so the work is one fold; order
+     of ends cannot change the result.
+   - Against: two tools can overlap when the ends cross. Answered: a straight member is refused
+     before any geometry (`EndsCross`), a bent one by its empty result, also `EndsCross`.
+2. *Move the cap when the plane is square; cut only when slanted.* The pin extruded to the
+   plane exactly in that case (its `Extent.cut == false`); a Boolean there would add work and
+   a seam for nothing.
+   - Against: two code paths. Answered: both are tested to the same closed forms, and the work
+     test shows a moved end costs the same as a square one (6 units, 33 µs).
+3. *Cut faces found by geometry, not lineage.* After a fold of tools the final `Changes` name
+   the folded tool, not the member's, so the faces in each end's plane are found by plane
+   equality (`n × z` ≤ 1e-9, offset ≤ one resolution zone).
+   - Against: a face on the plane that is not the cut (a wall that happens to lie in it) would
+     be listed. A plane within `MIN_CROSSING` of the walls is refused as `CutAlong`, so no wall
+     can lie in an end's plane.
+4. *Lengthen the last line, never follow it by a collinear one.* A second line on a tube
+   made two walls of one cylinder and the Boolean refused operand 0 (`Defect::Loops`); caught
+   by the bent-tube mitre test.
+5. *Section box from the section's circles, not exact.* The reach only needs a bound; the
+   margin (half the diagonal) keeps the plane off the extended cap's vertices, which would be a
+   degenerate contact for the Boolean.
+   - Against: the body is run on further than needed. Answered: the extension is cut away.
+6. *`trim` takes straight members only* (`NotStraight`): the pin's kernel members are lines.
+   A bent member's end is trimmed by choosing its plane, not by a target search.
+
+**Work** (throwaway timer, optimized build, mean of 200; line 10 long, 4 x 2 section unless
+said). `member` before this task, square ends: 33 µs (work 6) and unchanged by it (the square
+path adds one `Plan::Keep` branch and the reach is not computed). After: moved planes 33 µs,
+work 6 (no Boolean); one mitre 388 µs, work 145; two mitres 1.01 ms, work 505. Tube (R1,
+0.75 wall): square 38 µs (4); one mitre 642 µs (94). Bent tube (line, quarter bend, line):
+square 223 µs (8); mitre at the end 1.22 ms (128). No existing path changed; the FR1 work
+test (`14` units, and `13` exhausted) still passes as written.
+
+**Tests** (`tests/trim.rs`, 9; the FR1 file's 8 stay, one reworded):
+
+- The four inventory rows. Butt and plane trim (the rail and the post, volume `45² × 227.5`,
+  one face of area `45²` per end, axis length 227.5, extent -77.5..150 uncut); two targets on
+  one end and none meeting; the refusal naming its target (`FacesAway{0}`, `CutAlong`,
+  `NotStraight` as member and as target); the data row was FR1's, and a rebuild from parts
+  incl. ends gives the member back.
+- Straight 4 x 2 member between two planes: volume `A × axial distance at the centroid` for
+  square planes moved (extension, trim, both) and for slanted planes (three angles, two tilt
+  axes, with and without a slanted start), and the cut face's area `A / cos`.
+- Mitre pair: both bisector normals equal `(1,1,0)/√2`; each volume 40; the cut faces equal
+  `4√2` and lie on `x + y = 0` (box corners); their union is one solid of volume 80, through
+  `scx_check::contract`.
+- Bent member (rect and tube): a trim of 3 is `A (along - 3)`, mitres at both ends `A × along`,
+  an extension by 2 is `A (along + 2)`; each through `contract`.
+- Refusals: `EndsCross` (also from `extent`), `TooFar`, a normal 1e-7 from square is `CutAlong`.
+- Work: moved ends cost what square ones do; a cut costs more.
+
+**Sources.** The pin's `frame_trim` (ops) and `prism::member` (`axis`, `extent`, `to_plane`,
+`butt`) as reference; its test for the inventory rows. For the design (a half-space tool
+subtracted in one Boolean, run-on past the farthest corner): the solid-modelling texts' trim
+by half-space (Mäntylä, "An Introduction to Solid Modeling", the regularised difference) and
+public documentation of commercial "trim to plane" and mitre-joint features (the mitre is the
+bisector of the two axes' directions; the pin and these agree). Nothing was copied.
+
+**Checks.** See the hand-back; `fmt`, `clippy -p scx-frames --all-targets -D warnings`, `nextest
+run -p scx-frames` (17 tests), `xtask lint`. scx-boolean is called, not changed, so no difftest
+or wasm run.
+
+**Open.**
+
+- `Framed.faces` ids name the pre-cut body for a cut member. Should the result's `Changes`
+  carry the lineage from the sweep's faces through the tools (a composed `Changes`)?
+- A section whose box is far larger than its outline (a thin diagonal bar) runs on further
+  than needed; an exact bound needs the outline's support function.
+- Mitre of a mate that is not in the same plane as the member's section axes (a compound
+  mitre) is the same bisector; a mitre with unequal sections leaves a step. Both are the
+  caller's, not detected here.
+- A trim of a *bent* member by targets: only plane ends exist.
 ## CD0 study (11-30)
 
 The dependency study for `scx-cadir` (§6.4, §9 Q2). It is a study only: no crate, no code, so there
@@ -887,6 +1091,1337 @@ STEP does" is kept because it makes STEP parity structural, which beats a parity
 - The result types keep STEP's names (`BuildError`, `Built`); a neutral rename is a later
   cleanup if a third reader appears (with the move to `scx-assemble`).
 - Angular tolerance is not in `Model` (scx reads none); add it when a reader needs it.
+## 13. FA1 as built (11-30)
+
+### 13.1 What it builds
+
+New crate `scx-fates` (layers.txt after `scx-step`; edges fates → brep and fates → num, the
+latter for `ErrorKind` only; dev-dependencies scx-make and scx-boolean for the tests).
+
+- `Fate<I> { Kept, Modified(Touch), Split(Vec<I>), Merged { into }, Deleted }`, derived from a
+  step's `Changes` when asked and never stored. A split lists its pieces in the order the edit's
+  `Split` gives them; a kept or modified entity reads its `Touch` from the `Changes`.
+- `Step`: one edit's `Changes`, plus each entity's heirs of its own kind found once when the step
+  is made (the pieces of its split, the survivor that absorbed it, the new entities made from a
+  part of it). `Step::new`, `changes`, `into_changes`; its queries are crate-private.
+- `History`: the start body's live face, edge and vertex ids (a bit per id) and the steps. Bodies
+  are numbered `0..=len`.
+  - `push(&mut self, Step) -> Result<(), FateError>` checks that the step fits the last body:
+    everything it changes, removes, merges, splits or names as an origin is held, and everything
+    it creates has an id never used before. It checks before it writes anything, so a refused
+    step leaves the history unchanged.
+  - `check_head(&Brep)` certifies that a body holds exactly the last body's ids.
+  - `holds(id, at)`, `fate(id, at)`, `fates::<I>(at)`.
+  - `follow(id, from, to) -> Vec<I>` walks a name forward step by step.
+  - `origins(id, at, back_to) -> Vec<Source>` walks it back, across kinds as `then` does. A kept
+    entity stands for itself, the entities it absorbed and what it took in.
+  - `shared_split(id, at, since) -> Option<Vec<I>>` asks the pin's `mark_shared_split` question.
+    When `id` comes from one entity of its kind that lives on in two or more, it returns those
+    entities. It is a query, not a stored flag.
+  - `fold(from, results, operand) -> History` composes steps by `Changes::then` into a one-step
+    history starting at body `from`, so the same queries read the fold.
+- `Source { Face, Edge, Vertex, Offset(Entity), Operand { step, operand, entity }, Made { step } }`.
+  `Made` is listed only when nothing else is, as in `Origins`.
+- `FateError { UnknownEntity { entity, at }, StepOutOfRange { step, len }, Reversed { from, to },
+  Conflict { step, entity, cause: Conflict { NotAlive, Reused } }, Head { entity, in_body } }`.
+  Every variant has kind `Refused`, a stable name and Display.
+
+Lines: src 1,021 in six files, tests 398 in one.
+
+### 13.2 Finding: the fold is not the walk across a merge then a split
+
+86 §2.4's chain truth says following through `History` equals following through the `then` fold.
+It does not hold where a step splits the survivor of an earlier step's merge. MEASURED on the test
+chain:
+
+- Step 1's slot cuts face 7 off the top (face 1).
+- Step 2's fill merges 7 back into 1.
+- Step 4's slot splits 1 into {1, 27}, across both former halves.
+
+The walk gives `follow(7, 1, 4) = {1, 27}`. The fold over steps 1..4 gives `{1}`. The cause is in
+`then` (`First::own`): a later origin naming a merge survivor resolves to the survivor plus its
+`taken` origins, not its `absorbed` entities. That is the documented rule for one edit, "splits
+before merges". Geometrically the walk is right: face 27 holds area that was face 7.
+
+The test `a_fold_agrees_with_the_walk_but_across_a_merge_then_split` checks every range and all
+three kinds. Fold and walk are equal everywhere, except on ranges that hold both that merge and
+that split. There the fold's answers are a subset of the walk's, and the difference includes
+face 7. The fold's docs say so. Whether `then` should resolve a survivor to include what it
+absorbed is a brep question (Open).
+
+### 13.3 Decisions (proposed for ruling)
+
+1. **`push(&mut self, Step) -> Result<(), FateError>`, not 86 §2.6's `push(self, Step) -> Self`.**
+   - For:
+     - A step that does not fit is a typed refusal, not a silently wrong history.
+     - A by-value push that fails would drop the history unless it returned it inside the error.
+     - Checking before writing gives the same all-or-nothing guarantee as the by-value form.
+   - Against: the shape differs from the plan's, and a builder chain reads as statements, not one
+     expression.
+   - Adversarial check: `Result<Self, (Self, FateError)>` would keep the by-value form, but it
+     makes every caller destructure a pair to recover.
+     `a_step_that_does_not_fit_is_refused_and_changes_nothing` checks that the history is equal
+     before and after a refused push, for both causes.
+2. **The history keeps the start body's live ids, not only `Changes`.**
+   - For:
+     - Without them a stale or never-made id cannot be told from an untouched one. 86 §2.6 asks
+       for `UnknownEntity`, and a silent `Kept` for a wrong id is the failing default 86 §2.3
+       hunts.
+     - The ids also give `push` its fit check and `check_head` its certificate.
+     - The cost is one bit per id at the start.
+   - Against:
+     - `History::new` takes a body, where the plan's `History { steps }` took none.
+     - `fates` asks for a body index, not `(changes, before, after)`.
+   - Adversarial check: passing `before`/`after` to every query (the plan's `fates` signature)
+     moves the same knowledge to every caller and checks nothing at `push`. Only `Changes` and the
+     start ids are stored. Heirs are derived once per step and never serialised (FA3 stores
+     `Changes`).
+3. **Step queries are crate-private; `fold` returns a `History`.**
+   - For: every public question goes through a check that the entity exists at that body. The fold
+     is read through the same API, so no second query surface exists.
+   - Against: a caller holding one bare `Changes` must wrap it as `History::new(before)` plus one
+     `push` to ask a fate.
+4. **`follow` stays within a kind; `origins` crosses kinds.**
+   - For:
+     - Heirs of one kind are what fates and shared splits need.
+     - Origins read the declared `Origin`s, which name other kinds (a face made along an edge),
+       as `then` does.
+     - `origins` includes absorbed entities, so the inverse truth holds: forward then back gives
+       the start. It is tested over every pair of bodies, all three kinds.
+   - Against: `follow` and `origins` are not exact mirrors. A face made along an edge is in that
+     edge's `origins` walk, but not in its `follow`.
+5. **`LineageError` is not wrapped.**
+   - For: no path in FA1 calls `carry` or produces it, and a variant no code returns is dead
+     surface.
+   - Against: 86 §2.6 listed it. FA2 or FA3 adds it when a path produces it (`#[non_exhaustive]`).
+6. **scx-num as a normal dependency, for `ErrorKind`.**
+   - For: every crate's errors report `kind() -> scx_num::error::ErrorKind`, and scx-brep does not
+     re-export it.
+   - Against: 86 §8 names only fates → brep. num sits below brep, so the edge adds no layer
+     cycle (`xtask lint` layers pass).
+7. **No difftest.**
+   - For: the pin's history names faces by canonical position (`FaceProv` vectors), which ids do
+     not map to, and BR7 already ported its behaviours onto `Changes` (86 §2.4).
+   - Against: nothing in FA1 is compared against the pin. Every truth is a law of the walks over
+     real edits.
+
+### 13.4 Tests
+
+`crates/scx-fates/tests/history.rs` runs a real chain of edits on a 10 mm block:
+
+1. A slot cut through the top: a split.
+2. The slot filled again: the boolean merges the top's pieces.
+3. `Draft::merge_faces`: a heal that finds nothing, an empty edit.
+4. A slot across the merged top: a split of the survivor.
+
+The tests:
+
+- `every_entity_is_accounted_for_once_a_step` (partition, all kinds). One fate per entity, each
+  agreeing with `follow`. Everything followed to is in the next body. Every entity of the next
+  body is followed to or new. `check_head` passes after each push.
+- `forward_then_back_gives_the_start` (inverse, every body pair, all kinds).
+- `a_merged_face_follows_its_survivor_into_a_later_split`.
+- `a_fold_agrees_with_the_walk_but_across_a_merge_then_split` (§13.2). Every range and kind, for
+  `follow` and for the body sources of `origins`.
+- `a_one_step_fold_is_the_step`: a fold of one step with the identity numbering equals that
+  step's `Changes`.
+- `the_pieces_of_a_split_are_a_shared_split`. This includes step 4's pieces asked since body 2,
+  across the empty heal.
+- `stale_unknown_and_out_of_range_names_are_refused`: `UnknownEntity` for a face already merged
+  away and for one not yet made, `StepOutOfRange`, `Reversed` both ways, and a fold past the end.
+  It also checks the kind, name and Display.
+- `a_step_that_does_not_fit_is_refused_and_changes_nothing`: `Conflict::Reused` and
+  `Conflict::NotAlive`, then `Head`.
+- `the_same_edits_give_the_same_history`: determinism.
+
+No expectation is a number from the pin. Bugs found: the fold difference (§13.2, in brep's
+`then`, not fixed here).
+
+### 13.5 Work and cost
+
+Existing paths: none changed, so no work is added to them. The crate is new, and nothing calls it
+yet. Throwaway timers, not committed, ran on the test chain on a loaded box (optimised test
+profile, mean of 2,000 runs). The final body has 10 faces, 24 edges and 16 vertices.
+
+| What | Mean time |
+|---|---|
+| `Step::new` + `push` + `check_head`, all four steps | 12.2 µs |
+| `follow`, one face, 0 → 4 | 150 ns |
+| `origins`, one face, 4 → 0 | 295 ns |
+| `fold` of the four steps | 22.3 µs |
+| One of the chain's booleans | 384 µs |
+
+The history costs about 3% of one boolean per step. A query is linear in the steps walked, and
+logarithmic per step through the heirs map. Validating a step in `push` and holding the start ids
+in bits is linear in the step's `Changes`.
+
+### 13.6 Checks
+
+- `cargo fmt --all`: clean.
+- `cargo clippy -p scx-fates --all-targets -- -D warnings`: clean.
+- `cargo nextest run -p scx-fates`: 9 passed.
+- `cargo run -q -p xtask -- lint`: "layers: 36 crates in order", "headers: 1185 files", "lint:
+  passed".
+
+### 13.7 Sources
+
+- The pin's `R/brep/history.rs` (read with grep and sed): `FaceProv`, `Change`, `substitute`,
+  `mark_shared_split`. The shared-split rule is taken from `mark_shared_split`: a face whose single
+  origin is the origin of several faces is a split piece.
+- scx-brep's `Changes`, `EntityChanges`, `Origin`, `Origins` and `Changes::then`
+  (`changes/then.rs`, BR7), read in full. Reading them found §13.2.
+- No other kernel's naming or history code was read for FA1. The shape follows from `Changes`
+  and 86 §2.
+
+### 13.8 Open
+
+- **brep:** should `Changes::then` resolve a merge survivor to include the entities it absorbed,
+  so that the fold equals the walk (§13.2)? It changes `then`'s output and its tests, so it is a
+  brep task, not FA1's.
+- FA2: `Roles` per step, an `Option<Roles>` field on `Step`.
+- FA3: the record. It stores the start ids and each step's `Changes`; heirs are rebuilt by
+  `Step::new`.
+- Compaction (`IdMap` renumbering) as a step kind. It is not in `Changes` today, so a history
+  across a compaction must start again.
+- `LineageError` once a path produces it (§13.3 decision 5).
+
+## 14. BR-then as built (11-30)
+
+### 14.1 What changed
+
+`Changes::then` (`scx-brep/src/changes/then.rs`) now resolves a later origin that names the
+survivor of an earlier merge to the survivor and **all it took in**: the entities it absorbed,
+then what the new entities it took in came from. Before, `First::own` returned the survivor
+plus `Merge::taken` only, so the absorbed entities were dropped (§13.2). The change is three
+lines in `First::of`: each survivor's holdings are `absorbed` (as origins) followed by
+`taken`, kept even when `taken` is empty. No public API changes.
+
+On FA1's chain the fold now gives `follow(7, 1, 4) = {1, 27}`, as the walk does.
+
+### 14.2 Decision (proposed for ruling)
+
+**A survivor stands for itself, what it absorbed and what it took in, across edits as within
+one.**
+- For:
+  - It is what one edit already does. `Log::resolve` reads a started-with survivor as itself
+    plus `held`, and `held` includes the absorbed entity (`Log::absorbed` pushes
+    `Origin::of(absorbed)`). The port test `a_merge_then_a_cut_is_carried_edit_by_edit`
+    already checks this within one edit: `g`'s origins are `[f0, f1]`. `then` was the only
+    place that disagreed.
+  - It is what the geometry says. Face 27 holds area that was face 7.
+  - It makes 86 §2.4's chain truth hold: fold equals walk, forward and back, for every kind.
+  - `then`'s own doc promised "as within one edit".
+- Against:
+  - The composed origins of a piece cut from a survivor get longer, by the survivor's
+    absorbed count.
+  - §13.2 read the old output as the rule "splits before merges". That rule is about what
+    `carry` does within one edit. It is not a lineage rule: `Log` itself resolves a survivor
+    with its absorbed entities.
+- Adversarial check: could a caller depend on the old, smaller answer? The pin's attributes
+  copy on split (`Join`), so more origins means more marks carried. That is the one-edit
+  answer the port test already accepts. A quantity rule (`Halve`) still differs between
+  "carry edit by edit" and "carry the fold". That is 63 §6.13's known limit of any
+  composition, and it is unchanged. No caller's tests changed (§14.4).
+
+### 14.3 A second finding: one ambiguity of the `Changes` form (not a bug, not changed)
+
+The random chains (§14.5) found that `then` is associative on lineage but not always on the
+bytes. Two events give the same `Changes`:
+- an old entity merged into a new one;
+- an old entity removed, with a new one derived from it.
+
+Both read as "removed, and an origin of the new one". When a later edit merges that new entity
+into a kept survivor, the old entity comes out in one of two forms:
+- the left fold lists it removed and in the survivor's `taken`;
+- the right fold, or one edit (which remembers the merge), lists it absorbed by the survivor.
+
+`follow`, `back` and the fates agree in both forms. Only the record differs.
+
+**Left as is (proposed).**
+- For: callers fold left (fates, boolean `merge`, repair), so the output is deterministic per
+  caller. Picking one form would also mean changing `Log` for the "removed and derived" case,
+  which is outside this task.
+- Against: a recorded fold's bytes depend on how it was associated.
+- Open: a canonical form for `Changes`, if a record ever compares folds byte for byte. The
+  test's `canonical` shows the rewrite: move such an entity from `removed` into the
+  survivor's `absorbed`, and take the survivor out of its split.
+
+### 14.4 Callers and work counts
+
+The callers of `then` on this tree and on main are boolean `merge` (the n-ary fold),
+boolean `trim`, the repair pipeline (`repair.rs`), repair `patch`, and `History::fold` in
+scx-fates. Offset and blend do not call it, on this branch or on main.
+
+Counted with throwaway instrumentation, not committed. Each `then` ran both the old and the
+new resolution, compared the results, and appended one line per call. The run covered
+scx-boolean's `merge`, `trim` and `tp_kernel_trim` tests, all of scx-repair, and scx-fates.
+
+| Caller | Calls | Holdings entries old → new | Resolved origins old → new | Results changed |
+|---|---|---|---|---|
+| boolean `merge` | 241 | 0 → 0 | 12,320 → 12,320 | 0 |
+| boolean `trim` | 14 | 0 → 0 | 0 → 0 | 0 |
+| repair pipeline | 45 | 48 → 63 | 326 → 326 | 0 |
+| repair `patch` | 28 | 0 → 0 | 0 → 0 | 0 |
+| repair tests' own folds | 39 | 52 → 64 | 247 → 247 | 0 |
+| fates `fold` (its tests) | 2,703 | 4,475 → 6,056 | 47,259 → 47,817 | 186 |
+
+Added work is one small vector per merge survivor of the first edit, holding its absorbed ids.
+The extra origins appear only where a later edit names such a survivor. Every changed result
+is a scx-fates fold over a range holding the fill's merge and the second slot's split. Those
+folds were wrong before. In general, results change for `merge` and repair only when an earlier
+step merges entities and a later step derives from, or merges new entities into, the survivor.
+Their tests have no such case.
+
+### 14.5 Tests
+
+- `changes::tests::a_cut_from_an_earlier_merges_survivor_comes_from_what_it_absorbed`. One
+  edit merges `f0` into `f1`, the next cuts `g` from `f1`. `g` comes from `[f0, f1]`, and the
+  fold equals the same events made as one edit. It failed before the fix (`[f1]`).
+- `changes::tests::chains::a_fold_follows_as_the_walk_does`, a proptest with a fixed seed, no
+  persisted failures, and 1,024 chains of 2–5 edits with 1–4 events each. The events are
+  faces merged, cut from a face or an edge, removed or made free, and loose edges and
+  vertices merged, cut and removed. For every run of edits it checks:
+  - follow through the fold equals the walk;
+  - back through the fold equals the walk, across kinds;
+  - associativity (up to §14.3's canonical form);
+  - the whole chain folded equals the chain made as one edit (up to the same form).
+
+  Without the fix it fails on follow and on back. A cross-kind case it found: a face made
+  from an edge that a later edit merged. 24,576 more chains under three other seeds passed;
+  that run was exploration only and is not committed.
+- `chains::a_merge_an_empty_edit_and_a_cut_of_the_survivor_fold_as_walked`: FA1's chain in
+  small.
+- scx-fates (`tests/history.rs`) now asks its questions across steps through both the walk and
+  the fold (`By::{Walk, Fold}`). `forward_then_back_gives_the_start` and
+  `a_merged_face_follows_its_survivor_into_a_later_split` run both ways.
+  `a_fold_agrees_with_the_walk_but_across_a_merge_then_split` became
+  `a_fold_agrees_with_the_walk`, which asserts equality on every range, kind and direction.
+  The exception it allowed is gone. That is a strengthening, not a removal. `History::fold`'s
+  docs drop the subset caveat.
+- No test removed or weakened. No difftest: `Changes` has no pin counterpart (§13.3
+  decision 7).
+
+### 14.6 Checks
+
+- `cargo fmt --all -- --check`: clean.
+- `cargo clippy -p scx-brep -p scx-fates --all-targets -- -D warnings`: clean.
+- `cargo nextest run -p scx-brep -p scx-fates`: 181 passed.
+- `cargo run -q -p xtask -- lint`: passed.
+- The callers' tests (`scx-boolean` merge/trim/tp_kernel_trim, all `scx-repair`): 134 passed and
+  2 failed. The failures are `ends::an_empty_piece_is_cut` and
+  `truths::a_piece_wider_than_its_edge_reach_is_no_item`, both `check(..).is_clean()`. They fail
+  the same way with the old `then`, so they are not caused by this change.
+
+### 14.7 Sources
+
+- `scx-brep/src/changes.rs`: `Log::absorbed`, `Log::resolve`, and how `Log::changes` derives
+  `taken`. These are the one-edit rule that `then` now matches.
+- The port test `a_merge_then_a_cut_is_carried_edit_by_edit` (63 §6.13) and
+  `scx-fates/src/step.rs`'s `back` (FA1), which already read survivors this way.
+- No other kernel was consulted. The question was internal consistency between `then`, `Log`
+  and the walk, and truth here is the walk over real edits.
+
+### 14.8 Open
+
+- §14.3: a canonical form of `Changes` for the merged-into-new versus removed-and-derived
+  ambiguity, if byte-equal folds are ever needed.
+- The random chains do not cover operands, coincidences or touches. Those parts of `then`
+  are unchanged and covered by the existing tests.
+- The two scx-repair `is_clean` failures (§14.6) predate this branch. They need an owner if
+  main also has them.
+## IS1a as built (11-30)
+
+**What was built.** A new crate, `crates/scx-import-sc`, std-only (R20). Its library depends on
+`scx-num` only (for `ErrorKind`). Its one dev-dependency is `proptest`, already in `[external]`.
+`layers.txt` lists it after `scx-step`, so its later edge to `scx-record` is allowed. The crate's
+one entry point is `native::decode_value(bytes, &Limits) -> Result<Value, DecodeError>`. It reads
+`SCBREP05`: an 8-byte magic, one tagged value (0 null, 1/2 bool, 3 i64, 4 u64, 5 f64 bits,
+6 text, 7 array, 8 object), and nothing after it. The output is a plain `Value` tree, with
+`Object` as a sorted `Vec<(String, Value)>` looked up by binary search. Mapping the tree to a
+record (body, metadata) is IS1b's job. There is no encoder in the library: the library opens
+files and does not write the pin's format (R23). The tests carry their own writer.
+
+**Caps, checked before allocation.** `Limits::FORMAT` repeats the pin's caps: 256 MiB file,
+2e7 values, 1e6 items per collection, depth 48 (root at 0), 1 MiB texts. The file size is
+checked before anything is read. A text's length is checked against its cap and the bytes left
+before any copy. A collection's count is checked against three things before `with_capacity`:
+the item cap, the values left after those owed to collections still open, and the bytes left
+after those owed (1 byte per array item, 5 per object entry). The owed accounting makes nested
+claims share one budget. So the slots allocated are never more than `limits.values`, plus text
+no longer than the input. The pin's reader instead checks `n <= remaining` per level, which lets
+nested collections claim the same bytes again.
+
+**Errors.** They follow scx-record's shape: a `DecodeError { at, cause }` frame, where `at` is
+the byte offset of the field that failed (the magic, a tag, a count, a length or a key), and a
+`#[non_exhaustive]` `DecodeCause` with 16 variants. Each variant has a computed `kind()` and a
+stable `name()`. Seven are Refused (malformed). Five are Exhausted (`TooLarge`, `TooDeep`,
+`TooManyItems`, `TextTooLong`, `TooManyValues`). `Version` is Unsupported (`SCBREP` with another
+two bytes).
+
+**Decisions.**
+
+- *Canonical reading.*
+  - The reader refuses keys out of ascending order (`KeyOrder`), a key repeated (`DuplicateKey`)
+    and a non-negative integer under tag 3 (`NonCanonical`). So a file that reads is its tree's
+    one spelling, and writing the tree back gives the same bytes.
+  - For: the pin's writer always sorts keys (serde_json `Map` without `preserve_order`; the pin's
+    `Cargo.toml` does not enable it) and writes non-negative integers under tag 4. Dedup
+    and replay can compare bytes.
+  - Against: the pin's reader accepts both spellings, so a hand-made file the pin opens is refused
+    here.
+  - Adversarial check: re-encoding the pin's real saved body (`tests/data`, 88,108 bytes) gives
+    it back byte for byte, and the proptest `any_bytes_are_total_and_canonical` checks the
+    claim on random and mutated input.
+- *Owed-bytes accounting, stricter than the pin.*
+  - For: allocation is bounded by the caps, whatever the nesting.
+  - Against: one more pair of counters per read.
+  - Adversarial check: could it refuse a valid file? The proptest
+    `the_caps_refuse_exactly_the_trees_past_them` draws random caps and trees. A tree reads
+    exactly when it is within every cap, and any refusal is Exhausted, never Truncated.
+- *Floats.*
+  - Non-finite (`NonFinite`) and |x| > 1e12 (`FloatTooLarge`) are refused anywhere in the tree,
+    at value level. This is the pin's `check_value` rule.
+  - For: one rule for every field.
+  - Against: a record-level field with a wider range would need a looser reader. None exists in
+    the pin.
+- *No `scx-record` Cargo dependency yet.*
+  - `scx-record`'s `Source` has no byte-slice read for texts, and its frame is shaped for scx's
+    own format.
+  - The `layers.txt` edge is in place for IS3, when the re-saved truth goes through `scx-record`.
+
+**Inventory rows (81-data, `native.rs`, 10 rows).** Each row's value-level half is a test in
+`tests/native.rs`. The record-level half (runtime size, face sources, colour, paint, counts) is
+IS1b's, and each test's docs say which. The mapping:
+
+| inventory row | test |
+|---|---|
+| `a_file_is_its_record_number_for_number` | `a_file_is_its_tree_number_for_number` |
+| `existing_errors_precede_nonfinite_metadata` | `the_first_fault_in_byte_order_is_reported` |
+| `finite_writer_limits_and_empty_metadata` | `writer_limits_and_empty_collections` |
+| `malformed_files_are_refused_and_never_panic` | the same name, plus the fuzz tests |
+| `metadata_that_disagrees_with_its_record_is_refused` | `a_float_past_the_cap_is_refused_anywhere` |
+| `nonfinite_boundary_is_refused` | the same name |
+| `nonfinite_metadata_fields_are_refused` | `nonfinite_floats_are_refused_in_every_field` |
+| `runtime_size_negative_file_refused` | `a_negative_float_reads_at_the_value_level` |
+| `runtime_size_valid_bits_and_bytes_roundtrip` | `float_bits_round_trip` |
+| `source_variants_and_finite_bytes` | `tiny_floats_keep_their_bits_nested` |
+
+**Tests.** 21 in all:
+
+- 17 in `tests/native.rs`: the 10 row tests, 6 cause and offset tests, and 1 fixture test.
+  - The cause and offset tests cover each refusal at its exact offset; caps at their field;
+    nested claims refused before allocation; the size cap first; names, kinds and messages.
+  - The fixture test reads the pin's saved body `issue_17016_six_section_loft_boss.brep`, copied
+    with its origin in `tests/data/README.md`, and writes it back byte for byte.
+- 4 proptests at 1024 cases each in `tests/fuzz.rs`: every tree round-trips to the bit; arbitrary
+  bytes are total and canonical; mutated real trees are total and canonical; the caps refuse
+  exactly the trees past them.
+
+**Work counts.**
+
+- On the fixture, release-optimised test profile, measured with a throwaway timer that is not in
+  the repo: 88,108 bytes and 9,343 values take 238 µs per decode (about 370 MB/s, ~26 ns per
+  value).
+- One pass, no backtracking. Per value, the added work is one depth compare and one budget
+  decrement; per collection, three compares and two adds. No pin code runs.
+
+**Bugs found.** None in the pin. The pin's per-level `n <= remaining` check allows nested
+over-claims (bounded by its caps). This is a hardening note, not a correctness bug.
+
+**Checks.** Results of the final runs:
+
+- `cargo clippy -p scx-import-sc --all-targets -- -D warnings`: clean.
+- `cargo nextest run -p scx-import-sc`: 21 passed.
+- `xtask lint`: passed (headers 1186 files).
+- `xtask layers`: 36 crates in order.
+- Difftest: not run. No compared code changed.
+
+**Sources.** The pin's `solidcore-record` `native.rs` and `native/binary.rs`: the format, caps
+and `check_value`. scx-record's `binary.rs`, `error.rs` and `wire.rs`: frame and cause
+conventions. scx-p21's `Limits` style.
+
+**Open.**
+
+- IS1b maps the tree to the record and carries the record-level halves of the 10 rows.
+- The `scx-record` Cargo edge waits for IS3.
+- An optional difftest `t_native` against the pin's `read_value` + `check_value`, with
+  `KeyOrder`/`NonCanonical` as declared differences, was not built: it costs a pin build for a
+  reader the fixture already pins.
+- Q12: JSON records appear only as pin test fixtures. `SCBREP05` is the cache format, so IS1a
+  has no JSON reader.
+
+## IS1b as built (11-30)
+
+**What was built.** `scx_import_sc::record`, std-only, no serde: the schema-4 body record mapped
+by hand from IS1a's value tree to plain data. Entry points are `open(bytes, &Limits) ->
+Result<Saved, OpenError>` and `Saved::from_value(&Value)`; every record type also has a
+`from_value`. The files:
+
+| file | holds |
+|---|---|
+| `record.rs` | `Saved { solid, metadata, runtime }`, `open`, `Saved::check`, `MAX_NEST`, `MAX_OPERANDS` |
+| `record/topology.rs` | `Brep`, `Region`, `Shell`, `OrientedFace`, `Face`, `Loop`, `OrientedEdge`, `Edge`, `EdgeUseRef`, `Vertex` |
+| `record/geom.rs` | `Frame`, `Curve` (7 variants), `Surface` (11), `Curve2` (2) |
+| `record/blend.rs` | the 18 blend types (`BlendDefinition`, supports, radius, chamfer, exact rounds) |
+| `record/meta.rs` | `Metadata`, `Runtime`, `Paint`, `FaceSource` (8), `Segment` (5), `History` and its origins |
+| `record/part.rs` | `Part`, `Contact`, `RegionContact` |
+| `record/error.rs` | `RecordError { path, cause }`, `RecordCause` (11 variants), `OpenError` |
+
+The mapping is one reader per record over three helpers: `Fields` (an object whose keys are all
+known, read by name), `tagged` (`{"kind": ...}` enums) and `external` (serde's external tags, used
+by the blend records: bare text for a unit variant, a one-entry object otherwise). It computes
+nothing and builds no geometry (IS2).
+
+**Errors.** `RecordError` holds the path of the failing field (`solid.faces[3].loops[0].kind`;
+`path_text()` prints it; a decoded tree has no byte offsets left, so the offset stays with
+`DecodeError.at`), and a `#[non_exhaustive]` `RecordCause`: `WrongType`, `Missing`, `Unknown`,
+`UnknownVariant`, `VariantShape`, `Length`, `OutOfRange` (u32, u8, f32), `NonFinite`,
+`Inconsistent`, `Version` (Unsupported) and `TooDeep` (Exhausted). Everything else is Refused.
+A missing or unknown field is reported at its object; nothing is defaulted.
+
+**Decisions** (proposed coordinator rulings; each with an adversarial check).
+
+- *Hand-written readers, no serde.*
+  - For: R20 (std-only libraries), a path in every error, one place that says what each field
+    is, and the schema closed by construction (serde's `deny_unknown_fields` is missing from the
+    pin's blend records, which therefore ignore extra fields).
+  - Against: about 2,900 lines (docs included) of mapping against the pin's derives, and a new field must be
+    added in the reader, the type and the test writer.
+  - Check: the real body writes back to its tree bit for bit, and the `every_field_removed`
+    sweep removes each of the 3 sample trees' and the real file's object fields (over 1,000) and
+    sees each refused unless the schema marks it optional.
+- *Stricter than the pin, on purpose.* An unknown field in a blend record is refused (the pin
+  ignores it). An integer in a float field is refused (the pin's serde takes it). An `f32` field
+  must be exactly an `f32` (serde `as f32` rounds). All three are spellings solidcore's writer
+  never produces.
+  - Against: a hand-made file the pin opens is refused here, as with IS1a's canonical reading.
+    Adversarial check: the real body and every sample round-trip, so nothing the writer
+    produces is refused.
+- *Optional means absent or null.* The pin's `Option` fields read as absent when missing or
+  null (the writer writes null, or skips: `nurbs`, `revolution`, blend `chamfer`, and
+  `tube_start` of 0). Two fields have a documented default: `tube_start` (0) and a chamfer's
+  `kind` (offsets), as in the pin's `serde(default)`. Required fields the pin writes as null
+  (`preserve_boundaries` is a bool, so required) stay required.
+- *Metadata rules live in `Saved::check`, topology rules in IS2.* `check` reads counts and
+  ranges only (the pin's `native::check` minus `Brep::validate`): one face source per face,
+  one history entry per face and per edge, history and paint faces among the body's, operands
+  at most 1,000,000, colour and opacity channels in 0 to 1, size not negative. `from_value`
+  runs it, so a record that maps already agrees with its body's counts.
+  - For: the 10 `native.rs` rows (runtime size, face sources, colour, paint, counts) carry
+    record-level halves that need these rules, and they need no geometry.
+  - Against: `Brep::validate` (index and topology checks, knot and degree checks, canonical
+    order) and `BlendDefinition::validate` are not here. They check meaning; IS2 builds with
+    checked constructors that must refuse the same cases, and the pin's `brep/tests.rs` cases
+    (structural refusals) are IS2's truths.
+- *Reading order.* Fields are read in schema order (solid, metadata, runtime) and the first
+  unreadable field is reported; the rules of `check` run after all of them read. So an
+  unreadable field is reported before a broken rule (`existing_errors_precede_nonfinite_metadata`).
+- *`Part` has no tree.* `Part` is a result the kernel computes (`Brep::part`, `canonical`); a
+  body file does not store one, so there is nothing to map. The record carries the plain
+  `Part` struct and the one part type with a wire form, `RegionContact`/`Contact`. Cutting a
+  part is IS2 or later.
+- *`Plane` and `Frame` are one type.* The metadata's sketch plane and the geometry's frame have
+  the same three fields; one `Frame`.
+- *Floats.* The reader refuses NaN, infinity and |x| > 1e12 again at record level, so a tree
+  built by hand obeys what a decoded one does.
+- *Nesting.* `MAX_NEST` (64) bounds the mapping's recursion (a curve's surfaces, a
+  revolution's profile, a blend's supports, a shell's source), above the file's own cap of 48,
+  so a decoded file never meets it and a hand-built tree cannot overflow the stack. The pin's
+  own limits (geometry depth 16, blends nested 3) are structural checks left to IS2.
+- *`Brep.version` is not a field.* It is checked equal to 4 (`Version`, Unsupported) and
+  dropped, as is `metadata.version` (1).
+
+**The ten `native.rs` rows, record level** (value level is in IS1a's table):
+
+| inventory row | test (`tests/record.rs`) |
+|---|---|
+| `a_file_is_its_record_number_for_number` | `a_record_is_itself_number_for_number`, `the_real_body_maps_and_writes_back_to_its_tree` |
+| `existing_errors_precede_nonfinite_metadata` | `the_body_is_refused_before_the_metadata` |
+| `finite_writer_limits_and_empty_metadata` | `empty_metadata_and_empty_lists_map` |
+| `malformed_files_are_refused_and_never_panic` | `record_fuzz.rs` (below) |
+| `metadata_that_disagrees_with_its_record_is_refused` | `metadata_that_disagrees_with_its_body_is_refused` |
+| `nonfinite_boundary_is_refused`, `nonfinite_metadata_fields_are_refused` | `nonfinite_metadata_is_refused_at_its_field` |
+| `runtime_size_negative_file_refused` | `a_negative_size_is_refused` |
+| `runtime_size_valid_bits_and_bytes_roundtrip` | `a_size_keeps_its_bits_through_a_file` |
+| `source_variants_and_finite_bytes` | `every_face_source_round_trips_and_refuses_a_nan` |
+
+**Tests.** 28 new (49 in the crate):
+
+- 21 in `tests/record.rs`:
+  - the real body maps and writes back to its tree bit for bit (16 faces, history of 16 faces
+    and every edge, face sources one per face);
+  - a sample body with every variant of every enum (13 surfaces, 7 curves, both pcurves, 3 shell
+    kinds, both loops, 11 face sources including a nested planar shell, 5 segments, every
+    history origin, a procedural blend nested one deep and an exact round) round-trips through
+    the tree and through file bytes;
+  - each part maps alone;
+  - missing, unknown, wrong-type, wrong-length, out-of-range, unknown-variant, version, nesting
+    and non-finite refusals, each at the exact path;
+  - optional fields and the two defaults;
+  - the 10 rows.
+- 7 in `tests/record_fuzz.rs` (proptests of 256 to 2,048 cases each):
+  - one and two edits of a valid tree (remove, replace by another kind, add an unknown field,
+    cut an array, double an item) and arbitrary trees in the schema's vocabulary: never a
+    panic, and a refusal's path always leads to a field in the tree;
+  - a mapped tree is the one tree of its record (write it back and it maps equal);
+  - the file's bytes and the tree it holds are refused alike;
+  - the real file's bytes with flips and cuts;
+  - the every-field-removed sweep (over 1,000 removals, over half refused, the rest optional
+    fields or array items).
+
+The tests carry their own writer (`tests/common/record_writer.rs`, a record to a tree, spelled as
+the pin's writer spells it); the library has none (R23).
+
+**Work counts.** No existing code path changed (IS1a's reader untouched; `lib.rs` re-exports
+only). New: mapping the real body (88,108 bytes, 9,343 values) takes about 116 µs, against 254 µs
+to decode it, in this repo's optimised test profile with a throwaway timer that is not
+committed: about 12 ns per value. One pass, no backtracking; each field is a binary search in an
+object of at most 10 keys and the unknown-key scan is a linear check against the known list.
+Nothing on the error path costs the success path anything.
+
+**Bugs found.** None in the pin. Noted: the pin's blend records do not deny unknown fields and
+its serde reader takes integers for floats and rounds `f32` (departures above).
+
+**Checks.** `cargo fmt` clean; `cargo clippy -p scx-import-sc --all-targets -- -D warnings`
+clean; `cargo nextest run -p scx-import-sc`: 49 passed; `xtask layers`: 36 crates in order;
+`xtask lint`: passed (headers 1198 files). Difftest not run (no compared code changed); wasm check not
+run (scx-num, scx-algo and scx-nurbs untouched).
+
+**Sources.** The pin's `solidcore-record` (`brep.rs`, `brep/topology.rs`, `brep/curve2.rs`,
+`brep/blend.rs`, `brep/envelope.rs`, `brep/history.rs`, `brep/part.rs`, `native.rs`) for the
+schema, the optional fields and the checks; serde's published enum representations (external
+and internal tagging) for the two spellings; scx-record's and IS1a's error shapes. No other
+kernel stores this record, so no alternative reader design was available to compare; the
+choices above are judged on the real file and the truths.
+
+**Open.**
+
+- IS2: `Brep::validate`'s structural checks (indices, loops, canonical order, knots, degrees,
+  pcurve intervals) and the blend records' `validate` (degrees, counts, nesting to 3) as checked
+  constructors; the pin's `brep/tests.rs` refusals are their truths.
+- IS3: the `scx-record` edge, the re-saved truth.
+- `Saved::check` has no difftest against the pin's `native::check`; the pin builds a `Saved`
+  with serde, so a comparison needs a pin build (as IS1a's optional `t_native`).
+- `FaceSource::BoxFace::axis` is kept as written (0 to 2 expected); the pin's checks do not
+  range it, so neither does the mapping.
+
+## 15. FA2 as built (11-30)
+
+### 14.1 What it builds
+
+In `scx-fates` (`src/role.rs`, 280 lines; `tests/roles.rs`, 400), on top of FA1:
+
+- `End { Start, Finish }`, `Part { Whole, Before, After }`.
+- `Role`: `Wall { piece, lp, segment, part }` (extrude, revolve, sweep), `Side(j)` (loft wall `j`),
+  `Cap(End)`. `Ord`, so iteration is deterministic. No position in a body appears anywhere (R21).
+- `Roles`: a map from `FaceId` to `Role`, at most one role per face and one face per role.
+  - `insert(face, role)` is the one mutation, checked (`RoleError::{FaceTwice, RoleTwice, TooMany}`,
+    kind `Refused`, stable names, Display). A refused insert adds nothing.
+  - Plain-id constructors, one per maker shape, all returning `Result`:
+    - `walls(&[Vec<FaceId>], start, end)` for extrude;
+    - `swept(&[Vec<Vec<FaceId>>], start, end)` for sweep (`[piece][loop][segment]`);
+    - `revolved(&[Vec<SegmentFaces>], start, end)`, where `SegmentFaces` is `OnAxis`, `Whole(f)` or
+      `Split { before, after }`, the plain-id image of scx-make's `Wall`;
+    - `skinned(&[FaceId], start, end)` for loft.
+    The caps are `Option<FaceId>` because a full turn and a closed path have none.
+  - `role(face)`, `face(role)`, `len`, `iter`.
+- `Step::with_roles(Roles)` and `Step::roles()`. `History::roles(step)` and `History::role(face, step)`:
+  step `i` records the roles of body `i + 1`. `push` refuses (`Conflict::NotAlive`, doc widened) a
+  step whose roles name a face the body it makes does not hold; the history is unchanged.
+- scx-brep: `Changes::made(&Brep)`, the first edit of a history (every live face, edge and vertex
+  created with no origin). `Changes` is `#[non_exhaustive]` and `Origins` has no public
+  constructor, so no outside crate could build a maker's first step without it. It is the only
+  change outside scx-fates (`changes.rs`, not `then.rs`).
+
+scx-fates has no edge to scx-make; the tests (dev-dependency) convert each maker's map. The only
+new dev-dependency is scx-planar, for the profiles.
+
+### 14.2 Tests (truth, not pin numbers)
+
+- Each maker's body: every face has exactly one role, every role names a face of the body, `face`
+  inverts `role` (partition).
+- Where the profile put it, read from the face's bounding box against the profile's own
+  coordinates:
+  - extrude (square with a hole, z 1 to 8): the cap z ranges, each outer segment's wall box equal to
+    its segment's, hole walls inside the hole;
+  - revolve: a quarter turn's caps at z = 0 and x = 0; a full turn has no caps; a segment on the
+    axis has no face and no role; an arc touching the axis is `Before` and `After`, equal to the
+    maker's two faces;
+  - sweep (two line pieces, mitred): cap ranges, piece 0 walls inside the first leg's x range, piece 1
+    walls reaching x = 4;
+  - loft (two squares, 20 apart): four sides spanning z 0 to 20, caps at both.
+- History: an extrusion recorded as step 0 (`Changes::made`, `check_head` passes), a slot cut through
+  its end cap as step 1: roles read back for step 0 only, the cap follows to two or more faces of
+  the cut body, and roles naming an id the step did not make are refused with the history equal
+  before and after.
+- Doubles: `FaceTwice`, `RoleTwice`, a repeated id in a constructor.
+
+### 14.3 Decisions (proposed for ruling)
+
+1. **`Role` is one enum with `piece`, `lp`, `segment`, `part` in `Wall`, and `Side(j)` apart.**
+   - For:
+     - Extrude, revolve and sweep share the `[loop][segment]` shape. Sweep adds a piece and revolve
+       adds a cut part, so one shape names all three.
+     - A loft's wall `j` is between segments of every section, not a profile segment, so it gets its
+       own variant instead of a made-up loop.
+   - Against: an extrude's walls carry an always-zero `piece`.
+   - Adversarial check: one variant per maker (`ExtrudeWall`, `SweepWall`, ...) would stop a
+     feature from asking "the wall of segment 3" across makers. That question is what FE2 and
+     frames need.
+2. **Plain-id constructors per shape, plus `insert`, not one `walls(&[Vec<FaceId>], &[FaceId], &[FaceId])`.**
+   - For:
+     - 86 §2.6's signature takes caps as slices. Caps are zero or one face, so `Option` says that.
+     - It covers sweep pieces, revolve's `OnAxis` and `Split`, and loft sides, which the one signature
+       cannot hold.
+   - Against: four constructors where the plan had one.
+   - Adversarial check: `insert` alone would make every caller write the loops. The constructors
+     keep the maker-to-role mapping in one place, and the tests exercise all of them.
+3. **Roles are checked at `push` against the body the step makes.**
+   - For: a role on a face that is not there is the stale name 86 §2.3 hunts. The check is one bit
+     per role.
+   - Against: a step made by an operation other than a maker may record roles for faces it only
+     kept. That is allowed (alive after the step).
+   - Adversarial check: checking only at read time moves the failure from the writer to every reader.
+4. **`Changes::made` in scx-brep.**
+   - For: the first step of every history is a maker's body from nothing. Without it a history
+     starts at a body the maker never produced.
+   - Against: a new public constructor on `Changes`.
+   - Adversarial check: adding a `Step::made` in scx-fates would need `Origins` public, a larger
+     change to brep than one constructor.
+5. **A maker's roles are not derived from its `Changes`.**
+   - For: a maker returns a map, not `Changes` (§2.2). The map is the information.
+   - Against: two things stored per step (`Changes` and `Roles`), as the plan said.
+   - Adversarial check: nothing in `Changes` says a face was a segment's wall, so no derivation exists.
+
+Sources consulted: 86 §2, §13; scx-make's own maps and their tests; the pin's `FaceOrigin::Profile`
+and `Cap` (reference only, not ported: it names by position and is stored beside the change class).
+
+### 14.4 Work and cost
+
+- Existing path changed: `History::push` now applies a step to a clone of the head's bit sets, then
+  swaps it in, so a refused roles check leaves the history untouched. Added work per push is one
+  clone of three bitsets of `ceil(max_id / 64)` words each (about 1 word each on the test chain)
+  where there was none; the step's own `apply` work is unchanged. Counted by reading the code, not
+  timed; no step is made in a loop of consequence (one push per edit, next to a boolean of hundreds of
+  microseconds, 13.5).
+- New code: `Roles` builds in time linear in the faces (a map insert per face, one `face(role)` scan
+  per insert, so quadratic in faces for the constructors: a maker's wall count, tens). `face(role)`
+  is a scan.
+- No difftest (nothing compared to the pin).
+
+### 14.5 Checks (on the build host, optimised test profile)
+
+- `cargo fmt --all --check`: clean.
+- `cargo clippy -p scx-fates -p scx-brep --all-targets -- -D warnings`: clean.
+- `cargo nextest run -p scx-fates`: 15 tests run: 15 passed (9 FA1, 6 FA2).
+- `cargo run -q -p xtask -- lint`: passed (36 crates in order, 1187 headers).
+
+### 14.6 Open
+
+- FA3's record must store `Roles` beside each step's `Changes` (format version 1 has no slot for them
+  yet).
+- `Roles::face` is a linear scan. A reverse map would cost a second copy to keep equal. A caller
+  asking many roles of a large body should read `iter` once.
+- Screw, cone, cylinder and the other primitives' face maps are not covered (86 §8 names extrude,
+  revolve, sweep and loft).
+- Sheet makers (`revolve_sheet`, `sheet`) fit `walls` and `revolved` with no caps, untested here.
+
+## FA3 as built (11-30)
+
+### What landed
+
+`History::{to_bytes, to_text, from_bytes, from_text}` (`scx-fates/src/record.rs`): the history as a
+record through `scx-record`'s `Sink`/`Source`, magic `SCXH` (`scx_record::HISTORY`), format version
+1, binary and text from one `put`/`take`. `LoadError::{Read(ReadError), Fit(FateError)}`.
+
+Layout: header; the start's faces, edges, vertices as three tables by id (`Sink::slots`, a live
+slot per held id, runs of gaps as counts); then a list of steps. A step is its `Changes` (per kind:
+`replaced`, `created` with each origin list, `merged`, `coincident`, `removed`, `split`, every list
+as the operation returned it, ids as `u32`) and a flag then, if set, its `Roles` as (face, role)
+pairs in ascending face order. Not stored: heirs (`Step::new` rebuilds them), the head (rebuilt by
+`push`), the bodies.
+
+### Decisions (proposed coordinator rulings)
+
+1. **The start is stored as held ids, the next id derived.** For: `Alive::of` gives next = greatest
+   held + 1, so the held set fixes it; a table ending in a gap would be a second spelling, so the
+   reader refuses it (`NonCanonical "start"`). Ids not positions: a face is the number it has in
+   its body, and the test uses a body with gaps in every table. Against: a live slot costs a tag
+   byte per held id, where runs of (first, count) would cost less on a dense start. The primitive
+   gives the cap check (`Limits`, `TooMany`) and the gap rules for free, and a start is read once.
+   Adversarial: a start of 1e6 faces is 1 MB of tags; acceptable beside the body record it
+   accompanies, which is far larger.
+2. **Reading is `take` then `push` per step; a step that does not fit is `LoadError::Fit` with the
+   push cause.** For: a decoded history is one `push` could have built, and the fit check (live,
+   fresh ids, roles on made faces) is the same code, not a second one. Against: `ReadError` has no
+   offset for a fit refusal (it names the step instead); `scx-record` cannot hold the cause (the
+   crate edge would point up). Rejected: a `ReadCause::History` variant in scx-record.
+3. **The reader enforces what `Changes` documents** (lists sorted by id, `merged` by survivor,
+   `coincident` by (operand, entity), `absorbed` ascending, `taken` sorted, new origins in
+   `Origins::normal` form, roles faces ascending and unique) with `NonCanonical`, at the offset of the
+   list. For: consumers binary-search these lists; a record is untrusted input. Against: the writer
+   does not check (hand-built unsorted `Changes`, since the fields are public, are written and then
+   refused). A writer check needs a `WriteCause` scx-record does not have; operations return sorted
+   lists, so only a hand-built value meets it. Tested as such.
+4. **`Option<Roles>` is a flag, so no roles and empty roles are two records** (each reads back to
+   itself). For: `Step::roles()` tells them apart, so the record does too. Against: a maker with
+   no faces cannot make it matter.
+5. **Two small edits outside scx-fates.** `scx_brep::Origins::new` (public form of the private
+   `normal`, which the reader needs to build and to check the normal form) and `scx_record::tags!`
+   exported (`#[macro_export]`; the history's six enums use it, so the tag/word maps stay
+   exhaustive matches) plus `HISTORY` beside the other magics (one place sees every magic). Rejected:
+   a copy of the macro in scx-fates; hand-written `Tag` impls.
+6. **Version dispatch.** One version; `take` reads it and a later one adds a `match` there (01 §7.4).
+7. **Fold results are histories**, so they are records: tested.
+
+### Sources
+
+Only scx-record's own primitives and the body record's conventions (63 §7, `body.rs`). The pin
+stores no history (its `History` lives in `Metadata`, 86 §2.2), so there was nothing to compare; no
+other kernel's history format was read.
+
+### Work and cost
+
+- Existing paths: none changed in work done. `Origins::new` and the macro export add no work;
+  `History`'s three fields became `pub(crate)`.
+- New code, optimised test profile, the 4-step block chain (10 faces at the end): 1711 bytes, 1936
+  bytes of text; write 2.6 us, read (decode plus four `push`es) 12.4 us.
+
+### Tests (`scx-fates/tests/record.rs`, 15)
+
+Truth tests: a chain of real booleans and a face merge round-trips in both encodings, every prefix
+of it too, and text to binary gives the same bytes; every query (fate, origins, `check_head`, a
+fold) on the read history equals the written one; the start of a body with id gaps keeps ids;
+the empty history is exactly `SCXH`, version 1 and zeros; a maker's roles and one of every `Role`
+variant round-trip; every list and every `Origin` kind round-trips; wrong magic (and the body
+record's), newer version (`Unsupported`), version 0, every truncation, trailing byte, a start table
+ending in a gap, a table over `Limits` (`Exhausted`), unsorted `removed`, `Free` beside another
+origin, and a step that names entities the start lacks (`Fit(Conflict)`, then the same bytes on the
+right start fit); every single-bit flip of the chain's bytes either is refused or re-encodes to
+itself; same edits, same bytes.
+
+### Checks
+
+- `cargo fmt`: clean.
+- `cargo clippy -p scx-fates -p scx-record -p scx-brep --all-targets -- -D warnings`: clean.
+- `cargo nextest run -p scx-fates -p scx-record`: 101 passed (with the 15 new and the earlier
+  FA1/FA2 tests; scx-record's 3 skipped are its own ignored ones); `-p scx-brep -E 'test(changes)'`:
+  38 passed.
+- `cargo run -q -p xtask -- lint`: passed (37 crates in order).
+- No difftest (nothing compared to the pin); no wasm check (scx-num/algo/nurbs untouched).
+- Run again after merging main (which carries BR-then's `Changes::then`): same results. Nothing here
+  calls `then` except the fold test, which passes with the fix.
+
+### Open
+
+- `ReadError` has no slot for a fit refusal's step; `LoadError::Fit` carries it. If more records
+  need a checked rebuild, a shared "checked after read" cause in scx-record is the place.
+- Compaction (`IdMap`) is not a step kind (as 13.8): a history across one starts again.
+- The writer does not refuse unsorted hand-built `Changes` (decision 3).
+- A record that wraps a history inside a larger one (a saved design) needs a nested form without
+  header; `put`/`take` are private until that caller exists.
+## WE1 as built (11-30)
+
+`scx-weld` (layer 9, after `scx-step`; edge weld → make, plus brep, curve, num, planar,
+surface). One bead per call; the list is WE2.
+
+- API. `bead(&Brep, Joint { edge, legs, along }, Crown, &Cx) -> Result<Bead, BeadError>`.
+  `Legs::{Distances, DistanceAngle, Chord}`; `Crown::{Flat, Convex(h), Concave(h)}`. `Bead`
+  holds `done: Done<NoItems>` (a new body, empty `Changes`, R19), `faces: BeadFaces { crown,
+  sides, ends }` and the checked `Section` (legs, wedge, chord, toe angles, bound, arc, area in
+  closed form). `BeadError::{Refused, Unsupported, Exhausted, Stopped, Defect}`, each cause typed
+  with the numbers that decided it.
+- Build. The section (edge point, two toes, line or arc crown) goes to `scx_planar::Region` and
+  `scx_make::extrude` along the whole edge: the crown is an exact plane or cylinder through both
+  toe lines.
+- Toe and room check. Each face's trims are read once in closed form in the joint's frame
+  (line: linear; circle and ellipse: `k + a cos t + b sin t`). The slab ends are cut at exact
+  roots and `w`'s least value is taken at piece ends and its turns. `LegPastFace` names the exact
+  room. Other trim kinds are `Unsupported::TrimKind`.
+
+### Decisions
+
+1. **Typed `Crown` instead of a signed sagitta (86 §5.4).** For: the sign stops carrying
+   meaning, and a sagitta at or below the zone is refused as `Crown` instead of quietly becoming
+   flat. Against: one more type than the pin. Adversarial: is a tiny sagitta a valid ask that
+   should round to flat? No. Rounding would return a different face kind than the one asked for.
+2. **`ObtuseToe` kept, typed `Unsupported`, not `Refused`.** For: the pin refuses it because its
+   ball blend folds. That is a limit of the construction, not of the geometry; the extrude build
+   could make this bead. Against: the caller gets no bead where one exists. Open: lift it once
+   a truth for the obtuse crown is agreed.
+3. **Room over the whole strip, stricter than the pin's toe line.** For: a hole or notch between
+   the edge and the toe also leaves the bead off the face, and the pin's 33 toe stations miss it.
+   Against: some beads the pin makes are refused here. Adversarial: those beads hang over a hole,
+   so they are wrong per truth over pin.
+4. **`&Cx`, not `&mut Cx`.** Nothing in `Cx` is mutated; the budget is a local copy.
+5. **Throat and overhang bound left out.** Both are informational, with no refusal depending on
+   them; they go to WE2 or later if a caller asks.
+6. **Tangent and outside edges** are refused by `EFF_ZERO_RAD` on `out1 · into2`.
+
+Sources: the pin's `weld_bead.rs`, `bead.rs` and `chamfer.rs` (refusal set and closed forms
+read, not ported); laws of sines and cosines and circle segment geometry for the section;
+Piegl and Tiller, *The NURBS Book*, ch. 7, for the conic parametrization the room reads.
+
+### Cost (release build, measured outside the repo)
+
+- Square corner, legs 5: 8 work units (2 edge uses, 3 + 3 trim reads).
+- Flat bead built: 18.2 µs. Convex: 21.1 µs. `LegPastFace` refusal: 0.2-0.3 µs.
+- The pin: 2 × 33 point-on-face classifications per bead, plus up to 64 halvings × 33 on a
+  refusal. Here: 6 trim reads, one pass, no halvings.
+
+### Tests (14 in `tests/bead.rs`, 1 unit test in `room`)
+
+Volumes are checked against the closed-form area × length at 1e-9 relative (`scx_mass`), and
+each body passes `scx_check` at import scope. Pin rows covered: square flat bead (right
+triangle), 60° chord bead (equilateral), convex crown (cylinder through both toes), concave
+crown, distance-angle legs (law of sines), unequal legs along the picked face, sagitta past its
+bound (`BeadCutsFace` names the fit), leg past the face (room exactly 40), outside and tangent
+edges, curved joint, obtuse toe, leg below resolution, hostile sizes, `along` off the edge. Unit:
+the room reaches a dipping arc at its turn (`9 - √50`, 3 units).
+
+Checks: clippy `-D warnings`, nextest 15/15, fmt, `xtask layers` (36 crates), `xtask headers`,
+rustdoc `-D warnings`.
+
+Open: lift `ObtuseToe`; throat; WE2 bead lists and `BeadsMeetAtVertex`.
+
+## WE2 as built (11-30)
+
+`scx_weld::beads(&Brep, &[Joint], Crown, &Cx) -> Result<Vec<Bead>, BeadsError>`, in
+`crates/scx-weld/src/beads.rs`. The 15 inventory rows (81-data, `step 11 helper scx-weld`, ops
+`bead.rs` unit test and 14 of `tests/bead.rs`) are covered as outcomes in `tests/beads.rs`
+(its header maps each pin test to ours); 17 tests in all.
+
+- API. One body, one crown for the call (a weld has one profile), the beads in the order of the
+  picks. Each bead is exactly `bead(body, joint, crown, cx)`: its record bytes do not depend on the
+  order or on the other picks (tested by encoding). `BeadsError::{NoJoints, TwiceListed,
+  Joints(Vec<JointFailure>), MeetAtVertex, Stopped}`. The helpers `BeadRefusal::largest_leg` and
+  `largest_sagitta(floor)` return the retry size only when it is finite and above the zone;
+  `BeadsError::largest_sagitta` is the smallest fit over all failures, so one retry clears them.
+- Order. Failures are sorted by edge id and all reported, not the first met; a duplicate or
+  a vertex is named by its smallest id. Only `Stopped` depends on timing.
+- Not carried over from the pin: a list of bodies (the signature takes one `&Brep`, the caller
+  loops), a body listed twice, an `Argument` catch-all (each cause is typed on its joint), the
+  halving that found the fit (the room and the bound are closed forms).
+
+### Decisions (proposed coordinator rulings)
+
+1. **Joints sharing a vertex: refuse, typed `MeetAtVertex { vertex, edges }`.**
+   Options: (A) refuse; (B) build each prism with square ends; (C) mitre the ends in the bisector
+   plane; (D) union the beads.
+   For (A): the straight prisms on two inside edges at a foot corner leave a void of
+   about `leg1 · leg2` at the corner (or overlap where three planes meet), so (B) returns
+   bodies that are wrong for a weld; (D) changes the contract of one body per joint, adds a
+   weld → boolean edge, and still has the void. (A) is what the pin does and loses nothing a
+   caller can have now, since each joint alone still builds.
+   Against (A): the block-foot corner, the common real case, is refused. (C) is right for
+   equal legs on a shared face but is a new construction (a mitre between two sections, then
+   non-planar ends when legs or crowns differ), not an S task.
+   Adversarial: could a pair be wrongly refused? Edges that continue each other in a line on
+   the same faces (an edge split by a vertex) share a vertex and their beads would meet end to
+   end with no corner. I tried to make such a body (a union merges the seam; `scx-brep` has no
+   edge split call) and could not, so a carve-out would be untested code. Not built: they are
+   refused too, and the case is Open. Could a pair be wrongly accepted? Yes: two parallel
+   joints closer than the legs (a narrow groove) overlap with no shared vertex. Beads are
+   separate bodies, so that is a union the caller can take; Open.
+2. **Build every joint, then look at corners.** For: a joint that cannot have a bead alone
+   (outside edge, leg past the face) is reported as that, not hidden behind a corner. Against:
+   a refused corner call wastes up to n bead builds (about 20 µs each, WE1). Accepted: it is
+   the refused path.
+3. **All failures as a set, not the first.** For: the answer cannot depend on the pick order,
+   and one report shows every joint to fix. Against: one more type (`JointFailure`). The pin
+   returned the first error, and found "the smallest fit over several joints" by a special
+   case for sagitta only.
+4. **A shared `Crown` per call.** For: the pin's one weld one profile; the fit across joints
+   is then one number. Against: no mixed crowns in one call; a caller makes two calls. Per-joint
+   crowns are the same call shape with a field added if a caller asks.
+5. **A fit is a size only above the zone.** The pin's `fit = 0` is "no room". Here the fit is
+   `Option<Length>`, absent for 0, NaN, infinity or a size not above the zone, since a retry at
+   it would be a different refusal. Truth over pin: a face 5e-5 wide with zone 1e-5 gets a
+   bead of leg 5e-5 (a valid solid, tested); the pin's eight-times floor refused every leg
+   there. The pin's floor is a tolerance rule, not geometry.
+
+Sources: the pin's `solidcore-ops/src/bead.rs` and its 15 tests (shape and refusals read, not
+ported: its call took a list of bodies, one `f64` sagitta, a status-number refusal); WE1's
+`bead` (the only bead builder here); no other kernel has an equivalent list (checked
+docs/research/60 and 66's index: none lays weld beads).
+
+### Cost
+
+No work is added to an existing path. `beads` is n calls of `bead` (WE1: 8 work units and
+about 18-21 µs each) plus an id sort and a map of 2n entries (nanoseconds; not timed). The pin
+did one kernel call per body and one halving search per refusal; here none.
+
+### Tests (17 in `tests/beads.rs`)
+
+Flat bead (triangle area × length), convex and concave (circular segment), pick order and
+order independence by record bytes (also across a second body), `along` for each joint, the
+leg past a face (room exactly 45, retry at it builds), a 1e6 leg past a 0.05 face, a 5e-5
+face, the fit helper's bounds, sagitta bounds (`(c/2) tan 67.5` and `(c/2) tan 22.5`) with a
+retry at the fit, the smallest fit across two joints in both orders (equal errors), vertex
+refusal (same corner named for any order and any extra pick; each bead alone builds; opposite
+feet build), bad arguments, the input's refusals as a sorted set, and `Stopped`. Every body
+passes `scx_check` at import scope. None removed or weakened.
+
+Checks: clippy `-D warnings` on `scx-weld --all-targets`, nextest 31/31, rustdoc
+`-D warnings`, `xtask lint`, `layers`, `headers`, fmt. The wasm check and difftest are not
+needed (no scx-num/algo/nurbs or compared code touched).
+
+Open: edges that continue each other in a line (a mitre-free meeting); overlapping beads on
+close parallel joints; the corner itself (mitre, #17916); per-joint crowns; `ObtuseToe`, throat
+(WE1).
+
+
+## WE3 as built (11-30)
+
+`scx_weld::{contour_mark, v_groove_height}` with `Facing`, `Side`, `WeldContour`, `SymbolError`,
+in `crates/scx-weld/src/symbol.rs`. Two plane constructions on `scx_planar::Seg2` and
+`scx_num::vector2d` types, no dependency added. The 8 inventory rows (kernel
+`weld_symbol/tests.rs`) are covered as outcomes in `tests/symbol.rs` (its header maps each pin
+test to ours); 9 tests. The tess wrapper (2 rows) is application, as 86 §1.2 says.
+
+- API. `contour_mark(face: Point2, Facing, size: Length, WeldContour) -> Result<Seg2,
+  SymbolError>`: a `Seg2::Line` for `Flush`, a `Seg2::Arc` (radius 1.5 g, sweep 60 degrees,
+  chord equal to the flush line) for `Convex` and `Concave`. `v_groove_height(Length) ->
+  Result<Length, SymbolError>`. `Facing::new(UnitVec2, Side)` is infallible;
+  `Facing::from_directions(tangent, outward)` takes vectors of any length but zero, as the pin
+  did, and refuses non-finite, zero, or more than 1e-9 off a right angle. `SymbolError::{NotFinite,
+  ZeroDirection, NotPerpendicular { dot }, Size { value }}` (all `Refused`).
+- Idiom hunted: the pin's call took two free vectors and then refused them for not being
+  perpendicular, and recovered the side from `signum` of their cross product. Here the
+  outward normal is the tangent's quarter turn to a `Side`, exactly, so the arc's turn needs no
+  recovery and a non-perpendicular pair has no way into `contour_mark`. The pin's `InvalidInput`
+  text becomes typed causes carrying the value that decided them.
+
+### Decisions (proposed coordinator rulings)
+
+1. **`Facing` (unit tangent plus `Side`) instead of tangent and outward vectors.**
+   For: perpendicularity is true by construction, the sign of the turn is a named type, and the
+   check happens once at the boundary where a caller holds raw vectors. Against: a caller with
+   two vectors makes one more call (`from_directions`); one more type than the pin.
+   Adversarial: does the check lose information? A pair within 1e-9 of square is accepted and
+   snapped to exactly square (the pin used the given outward in the offsets, off by at most
+   1e-9 of the size; below any drawing's resolution), and the side is decided by the same
+   handedness. Tested on both sides and at a 1e-10 skew.
+2. **Sizes as `Length`.** For: units say what the number is; matches `Crown`, `Legs`. Against:
+   a wrapper over `f64` for a drawing quantity. Adversarial: symbol sizes are drawing units, not
+   always mm? The type is a unit-free mm number in practice; the value is only scaled, never
+   compared with a tolerance.
+3. **Arc kept as `Seg2::Arc { centre, radius, start, sweep }`, not a conic or a Bezier.** For:
+   the type the planar crate and the drawing both use; the arc is exact, not approximated.
+   Against: angles are floats, so ends are within an ulp or two of the flush line's ends, not
+   bit equal. Adversarial: is that an error? No: the tests bound the ends at 1e-9 for size 4
+   (observed far less); `Seg2::end` computes them, never stored (as `Seg2` already says).
+4. **Own error type, not `PlanarError`.** For: none of the planar causes fit (they name loops
+   and segments), and `weld → planar` is already the edge. Against: another error type in the
+   crate (as `BeadError` is another). Adversarial: could one `WeldError` hold bead and symbol
+   causes? A caller of a drawing mark never meets a bead cause; merging would make every match
+   non-exhaustive for no reason.
+5. **`atan2` through `scx_num::fmath`**, as the workspace lint requires, so the arc's start
+   angle is the same on every platform.
+
+Sources: the pin's `weld_symbol.rs` and its 8 tests (shape and refusals read, not ported); the
+geometry is plane geometry (equilateral triangle, circle through a chord of one radius, sagitta
+`r (1 - cos 30)`); ISO 2553 / AWS A2.4 weld symbol conventions are not read here (the mark's
+size and where it is drawn stay with the caller, as at the pin). No other kernel has the
+construction (60 and 66 checked: none).
+
+### Cost (release build, measured outside the repo)
+
+No existing path changes. `contour_mark`: 6 ns flush, 10 ns arc (1e6 calls); `v_groove_height`:
+a multiply. No allocation.
+
+### Tests (9 in `tests/symbol.rs`, 40 in the crate)
+
+Over 32 facings (16 tilts, both sides): flush ends at exactly +-0.75 g along the tangent and
+`0.5 g + 1.5 g (1 - sqrt 3 / 2)` off the face; arcs start and end at the flush ends; radius
+1.5 g, sweep 60 degrees, chord equal to the radius; convex and concave bulge on the right
+side by `r (1 - cos 30)` with the crown over the chord's middle; the tilt from the tangent
+(`2 pi / 3 - pi / 4` for the fillet diagonal, `2 pi / 3` flat, mirrored for `Right`); any
+length is its own direction (diagonals, scale 2 and 3, 1e200); the groove's equilateral
+triangle; hostile input (each non-finite, zero, size cause typed); perpendicularity checked
+on the way in. None removed or weakened; no inventory row dropped (the two perpendicularity
+asserts of `hostile_input_is_refused` move to `Facing::from_directions`, where the check now is).
+
+Checks: fmt, clippy `-D warnings` on `scx-weld --all-targets`, nextest 40/40, rustdoc,
+`xtask lint`, `layers`, `headers`. Wasm and difftest not needed (no scx-num/algo/nurbs or
+compared code touched; the pin's function has no difftest row).
+
+Open: a caller in the application that holds the record's plane types needs a conversion at the
+edge (IS3, not here); the tess wrapper's 2 rows stay application tests; sizes per standard.
+## FR4 as built (11-30)
+
+**Built.** `scx_frames::gusset` (one new module; `lib.rs` gains `pub mod gusset;`, the shared
+error enum is untouched: `GussetError` lives in the module). Inventory: the one gusset row.
+
+- `Support::new(Frame, Vec<Region>)`: a face's plane (frame `z` is the normal) and its material in
+  the frame's own `x, y`. Regions of one support may overlap or touch, and the planar Boolean
+  treats an operand as their union, so split coplanar faces need no merge. `Support::pick` is the
+  pin's `support_pick`; `coplanar(first, other, size, res)` is `same_plane`/`support_plane`.
+- `plan([&Support; 2], Dimensions, Placement) -> Plan` from numbers alone: the outline (a
+  `Region`), the two levels, the two contact strips (each in its support's own frame).
+- `Plan::prove(self, [&Support; 2], &mut Cx) -> Gusset` runs `strip \ material` per support and
+  returns a `Gusset` only if both are covered. `prepare` is `plan` then `prove`. `Gusset::body`
+  extrudes the plate through scx-make and returns `Plated { done: Done, faces }` (R19: the caller
+  runs the contract).
+- `GussetError` (typed, `kind()`/`name()`): `NoMaterial`, `Resolution`, `NotFinite`,
+  `Dimension{which, value}`, `Consumed{leg, left}`, `ClipTooLong`, `Parallel{sine}`, `JointFar`,
+  `NoCommonSpan{shared}`, `NotCoplanar{deviation}`, `Uncovered{support, area}`, and the causes of
+  scx-planar, the planar Boolean and scx-make.
+
+**Decisions** (proposed coordinator rulings; For / Against, with the adversarial check):
+
+1. *Typestate instead of `prepare` plus a caller's check.* Only `prove` makes a `Gusset`.
+   - For: the pin's `plan` returned strips that "ops checks"; skipping the check was possible.
+   - Against: two steps for the caller. Answered: `prepare` is both, and `plan`'s `Plan` is useful
+     alone (outline for a drawing, strips for a weld map).
+2. *The cover rule is `remainder area <= zone x strip's half-perimeter x 2`*, in place of the
+   pin's `area x 1e-6 + 1e-8` (a relative number with no geometric reading). A remainder no larger
+   than a sliver the resolution wide all round the strip is "covered to the resolution".
+   - Against: a long thin real gap narrower than the zone passes. Answered: that gap is below the
+     resolution, which is the document's own definition of "the same place".
+3. *A support is its frame plus regions; no source/author frame pair.* The pin kept
+   `to_source`/`to_author` because a face lived in a source body placed elsewhere. Placing is the
+   application's (R23); the crate's inputs are already in one frame.
+   - Against: callers must move regions into the face's frame. Answered: that is `Region` data they
+     already have from the face's own loops.
+4. *No Béziers, no extent recursion.* scx-planar regions are lines and arcs; extents are closed
+   form (a line's ends, an arc's ends plus `centre +- r e/|e|` when on the arc, a circle's
+   `centre +- r |e|`). The pin's 24-halving positive-weight recursion and its
+   `EXTENT_TOLERANCE` go.
+5. *Parallel and nearly parallel supports.* Exactly parallel is `Parallel{sine: 0}`. The pin refused
+   `sin^2 < 1e-8` as a tolerance; here the joint point is solved by
+   `(h1 (n2 x d) + h2 (d x n1)) / |d|^2` (no `1 - dot^2` cancellation), and a joint farther than
+   `MAX_SIZE` from the first frame is `JointFar`. Anything nearer is a real gusset or fails the
+   cover proof. Against: a sine of 1e-5 is accepted if the joint is near. Answered: it is then
+   computed to full precision and proved against the material.
+6. *Dimension limits.* Legs and thickness must exceed the resolution (the pin's 0.01 mm was a
+   literal); `MAX_SIZE` 1e6 stays as a public constant (as `MAX_REACH`). Relief and clip are
+   `>= 0`; a leg left no longer than the resolution is `Consumed`; the pin's separate
+   `r + c >= leg` and "contact consumed" checks are one.
+7. *The pin's profile "area < 1e-6" check is dropped*: `Region::new` already refuses a degenerate
+   or touching outline.
+
+**Work** (throwaway timer in a deleted test file, optimized build, mean of 200; right-angle corner of two
+100 x 100 faces, legs 60 and 40, thickness 10). `plan` 22 µs (28 µs with relief and clip);
+`prepare` (plan plus two covering Booleans) 102 µs, work 22 units (98 µs, 16 with relief and
+clip); `body` 39 µs (69 µs). No existing code path changed, so nothing added work elsewhere.
+
+**Tests** (`tests/gusset.rs`, 15, all closed forms):
+
+- The pin's one row, as `a_support_without_material_or_with_a_bad_frame_is_refused` (no material,
+  mixed resolutions, a NaN frame is not even made) and `a_support_is_its_frame_and_material`
+  (rebuilding from the parts gives the same plan; the record twins are not ported, R23).
+- Right-angle outline area `l1 l2 / 2`; plate volume `area x thickness` through
+  `scx_check::contract` for all three placements and their levels; the joint at the middle of the
+  shared span; strips at the exact places on both supports.
+- Area at 60, 90, 120 degrees and 1.1 rad with relief and clip: `1/2 sin(phi) (l1 l2 - r^2 -
+  c^2 (l1 + l2) / L)`; with no relief or clip the three corners lie on the planes and the legs
+  have their lengths.
+- Offset and a narrower shared span move the plate; an arc's interior extreme (half disc, both
+  senses) and a whole circle fix the span; the same gusset after a translation.
+- Refusals: `Uncovered` with the exact overhang area (20 x 10, 3 x 60), under a hole (`16 pi`)
+  but not beside it; a seam between split faces is covered, a 4 mm gap is `4 x 10` uncovered; a
+  strip flush with the edge is covered; `Parallel` (both ways up), `NoCommonSpan{-100}`,
+  `JointFar`, every `Dimension`, `Consumed`, `ClipTooLong`, `Resolution`, `NotCoplanar`.
+
+**Sources.** The pin's `frame_gusset` and `prism::gusset` (reference and lessons: the strips, the
+levels, the polygon order; `AXIS_SNAP`-style snaps are not needed); the planar Boolean's own
+union semantics (scx-planar docs); elementary plane-plane intersection (`x0 = (h1 n2 x d + h2 d x
+n1) / |d|^2`, Mäntylä-style regularised difference for the cover test: the part of the strip not in
+the material is empty). Public documentation of commercial "gusset plate" features agrees on the
+two-support, two-contact-strip shape. Nothing was copied.
+
+**Checks.** `cargo fmt`; `cargo clippy -p scx-frames --all-targets -- -D warnings` clean;
+`cargo nextest run -p scx-frames`: "32 tests run: 32 passed" (17 before, 15 new); `xtask lint`:
+"lint: passed". No compared crate or scx-num/algo/nurbs change, so no difftest or wasm run.
+
+**Open.**
+
+- A support from a body's face: a `Support::from_face(&Brep, FaceId)` that reads the face's plane and
+  planar loops belongs with the face queries (needs a core loop-to-`Region` reader).
+- Support faces curved or conic-bounded beyond arcs (ellipses) are not representable in `Region`.
+- The plate's faces carry no lineage to the supports; a weld (scx-weld) would take the strips.
+- `coplanar`'s disc bound is conservative for a tilt about an axis through the origin.
+## IS2 as built (11-30)
+
+**What was built.** Two things in `scx-import-sc`, with the crate's edges to `scx-brep`,
+`scx-curve`, `scx-surface`, `scx-nurbs`, `scx-nurbs-surface` (Cargo, all below it in
+`layers.txt`) and a dev edge to `scx-mass`.
+
+- *The structure check*, `record::Brep::validate` (and `validate_within(items)`, `Curve::validate`,
+  `Surface::validate`): the pin's `Brep::validate` and every blend definition's `validate`, in
+  the pin's order, so a record with several defects is refused for the same first one. Files
+  `record/validate.rs` (the error), `validate/geometry.rs` (numbers, radii, knots, weights,
+  nesting to 16, forms, intervals, the 4,000,000-item budget), `validate/blend.rs` (curves,
+  surfaces, supports nested to 3, chamfer and exact-round rules), `validate/topology.rs`
+  (references, loops, regions and shells, face uses, closed shells, per-edge use lists, canonical
+  order). `StructureError { site: Site, cause: StructureCause }`: the site is a position in the
+  record (`Edge(3)`, `Use { face, loop, position }`), the cause one of 47 typed variants (blend
+  causes `BlendWhy`, 24 more) with computed `kind()` (`Depth` and `Budget` are Exhausted, the rest
+  Refused) and a stable `name()`.
+- *The builder*, `scx_import_sc::build`: `build(&Brep, &Document, &mut Budget, &Stop) -> Result<Built,
+  BuildError>` and the two constructors it is made of, `build::curve(&Edge, allowance)` and
+  `build::surface(&Face, allowance)`. `Built { draft, index, forms, stored, fitted }`: the
+  `Draft` unfinished (finishing it, the kernel's structure and geometry checks, is IS3's
+  `Trust` decision); `Index` (the id at each record position: vertices, edges, then regions,
+  shells, faces, so a record position is the entity's id); `forms` (faces whose geometry is
+  their form, with the reason); `stored` (definitions kept as data); `fitted` (each use the
+  fitter wrote).
+
+**What a record becomes** (module docs of `build` and `build/geom.rs` say the same).
+
+- Line `start + t (end - start)` is `Line::through`, polyline the degree-1 spline with segment `i` on
+  `[i, i + 1]`, splines their own knots and points (homogeneous points copied through
+  `from_homogeneous`, not divided and multiplied again).
+- A circle or ellipse (and a line that has one) carries its NURBS form: the curve SMLib holds the edge
+  as, with the interval and every pcurve in the form's parameter. The label is built exactly as
+  `Circle` or `Ellipse` on the record's frame, in radians; the form is proved on it by sampling (16
+  samples per knot span, at most 4,096), and the interval is the angle of the form at the start
+  and the turn it makes to the end, refused unless counter-clockwise and at most once round.
+- A plane is the frame with `z` the unit cross of its axes; a cylinder, cone, sphere, torus its exact
+  kind on the record's frame (normals checked against the record's `dS/du x dS/dv`); a form on
+  one is proved on it by sampling and dropped. A cone of no angle or a torus whose tube reaches its
+  axis (the kernel's constructor refuses) keeps its form as the geometry.
+- A ball patch, placed revolution or blend keeps its form as the geometry, and its record
+  surface is returned in `Built::stored`. An intersection curve (a leader only) is refused.
+- A closed shell is two kernel shells, one in the region it encloses and one in the region
+  around it; a face's normal side is the one that is not material (the pin's `to_kernel` rule),
+  turned by `forward`. A vertex loop is a loop of one collapsed edge at the vertex's uv.
+- Pcurves: on a face the kernel holds as an analytic kind, the record's are in a uv the kernel's
+  surface does not use, so each use gets the exact pcurve from its edge (as scx-step does for a
+  file's `PCURVE`s). A use with no exact pcurve is fitted under the caller's budget; on a face whose
+  geometry is a spline, the record's own pcurve is handed to the fitter for each use whose edge
+  has no form (there the record's uv is the kernel's and the edge's parameter the record's).
+
+**Decisions** (proposed coordinator rulings; each with For, Against and an adversarial check).
+
+1. *A label is the geometry; its form is a checked witness.*
+   - For: the label is the exact object (a circle, a cylinder), the kernel's constructors give
+     it exact queries, and `scx-step` and the pin (rule 13564) both make the exact kind where
+     the numbers are one. The form, a rational spline, is only the producer's route to the
+     same numbers.
+   - Against: sampling is not a proof (16 samples per span can miss a form that dips between
+     them); the pin's check is certified (`curve_on_quadrics_with_constants`).
+   - Check: a form 1e-3 off its circle is refused at an allowance of 1e-6; sampling error on the
+     exact rational circle is at rounding (1e-16 of the radius). The certificate is Open.
+2. *Pcurves of analytic faces are written, not read.*
+   - For: the record's pcurve is in the form's uv (here `[0, 4]` over a turn, in the pin's files
+     the SMLib quarter-arc uv), a mapping the kernel's analytic kinds do not have; one source of
+     pcurves (the exact writer) is the one `finish` was built to check.
+   - Against: the stored pcurves carry information (a seam's period choice, a pole's line) that
+     the writer re-derives; a producer that stored something odd is not noticed.
+   - Check: the cylinder with its seam builds and finishes with the volume `pi r^2 h` to 1e-9,
+     and the pin's real body (16 faces: 12 splines, 4 planes) builds and finishes with its
+     record pcurves given to the fitter, no fit needed.
+3. *Q13 (proposed): definitions are kept, not rebuilt.* A ball patch, placed revolution or
+   blend face keeps its form (a certified net of its definition, per the record's own doc) as
+   its geometry and returns its definition in `stored`. Rebuilding a kernel kind from a definition
+   (`Procedural` revolution, a blend) is a later row.
+   - For: nothing is lost and nothing is guessed; the face is as exact as the record made it.
+   - Against: a blend face opens as a plain spline and cannot be re-filleted or offset exactly
+     until the definition is rebuilt.
+   - Check: the cylinder wall relabelled as a placed revolution keeps its net and returns its
+     record.
+4. *The record's redundant lists are checked, not trusted.* The canonical order and each edge's
+   use list follow from the loops; they are checked (the pin does) because a record whose lists
+   disagree with its loops is corrupt, and `scx` ids are positions.
+   - Against: two sources of truth in the record; a stricter reader than a record needs.
+   - Check: the real body and all the pin's valid fixtures pass; the 28 one-defect fixtures
+     each give their own cause.
+5. *The draft is returned unfinished, and `build` takes a budget.* Whether a heal is allowed is
+   IS3's `Trust`; fitting is work (research 74), so it is charged.
+6. *Typed Unsupported refusals, not guesses:* `BackwardSheetFace` (a sheet's face used backward
+   would need its surface turned and its loops reversed), `SharedFace` (a face two shells use),
+   `IntersectionCurve`.
+
+**The pin's rows.**
+
+- `brep/tests.rs` (the structural half): `one_defect_fixtures_are_refused` (29 cases) is
+  `validate::one_defect_fixtures_are_refused_each_for_its_cause`, each with its own `Site` and
+  cause (the `version` case is the reader's: IS1b refuses it at the root);
+  `every_structure_validates_and_round_trips` is `every_valid_shape_is_accepted` (the round trip is
+  IS1b's); `the_item_budget_bounds_input_records_and_not_the_kernels_own`,
+  `spline_domains_weights_and_nesting_are_bounded`,
+  `degenerate_cone_and_torus_labels_are_valid_only_with_their_form` and the
+  blend rows are `validate.rs` tests of the same names or near; `a_reversed_face_is_walked_backwards`
+  is `build::backward_sheet` (a valid record the builder refuses as Unsupported).
+- The 19 TP-curve-c curve-record rows (81 §33): the 11 that go record to curve are
+  `build.rs` tests:
+
+  | pin row | here |
+  |---|---|
+  | `a_circle_is_its_closed_form_in_degrees` | `a_conic_edge_is_its_label_over_the_angles_its_form_turns` (radians) |
+  | `a_circle_on_its_form_keeps_it_and_a_moved_form_is_refused` | `a_form_off_its_label_or_turning_the_wrong_way_is_refused` |
+  | `a_flat_arc_about_a_far_centre_is_proved_on_its_circle_and_no_further` | `a_flat_arc_about_a_far_centre_is_on_its_circle_and_no_further` |
+  | `a_form_past_a_whole_turn_is_refused`, `a_form_that_turns_back_between_samples_is_refused` | `a_form_past_a_whole_turn_or_turning_back_is_refused` |
+  | `a_polyline_has_a_segment_per_unit`, `a_polynomial_spline_and_polyline_are_non_rational`, `a_rational_spline_keeps_its_homogeneous_points` | `polylines_and_splines_are_their_numbers_as_written` |
+  | `a_trim_runs_over_its_edges_kernel_interval` | the interval checks of the conic and line tests |
+  | `an_arc_that_needs_five_quarters_of_its_grid_is_taken_on_its_form`, `an_unevenly_parameterised_closed_form_is_the_whole_turn` | `an_arc_of_three_hundred_and_fifteen_degrees_and_an_uneven_whole_turn` |
+  | `arc_of::bad_circles_and_intervals_are_refused` | `validate::bad_circles_and_intervals_are_refused` |
+  | `a_skew_frame_or_no_radius_is_refused` (P) | `a_frame_that_is_not_right_handed_or_not_square_is_refused` |
+
+  The 8 that go the other way or are solver details have no counterpart, on purpose: this library
+  writes no record (R23): `a_circle_goes_back_as_its_label_on_its_form`,
+  `a_line_goes_back_as_the_kernel_holds_it`, `a_reversed_line_goes_back_with_its_vector_turned`,
+  `a_trim_goes_back_onto_its_edges_record_interval`, `arc_of::a_circle_is_the_arc_about_x_cross_y_from_x`,
+  `the_record_parameter_inverts_the_kernel_parameter` (the record's parameter of a kernel
+  parameter is only needed to write); `a_parameter_rounded_past_an_end_is_on_it` (the kernel's
+  solves classify against intervals themselves); `an_arc_past_a_turn_moves_back_by_whole_turns`
+  (scx intervals are radians over any range; the structure check refuses more than a turn).
+  `a_line_runs_through_its_two_points` stays P (`t_curve`'s `curve_line_through`).
+
+**Tests.** 31 new (80 in the crate): `tests/validate.rs` 9, `tests/build.rs` 21 (closed forms: a
+tetrahedron's volume `1/6` and area `3/2 + sqrt(3)/2`, a body with a tetrahedral void
+`(1 - 1e-3)/6`, a sheet's area, a cylinder with its seam `pi r^2 h` and `2 pi r (r + h)`; each
+surface's normal against the record's `dS/du x dS/dv`, on the identity and a turned frame, for
+cylinder, cones of both signs, sphere, torus, plane and plane through three points; conic
+intervals, form off label, direction; labels the kernel refuses; kept definitions; positions are
+ids; the real body), and `tests/build_fuzz.rs` 1 proptest of 400 cases (about one in ten
+edits leaves a record that validates, one in twelve builds, one in twenty finishes: no panic).
+
+**Work counts.** No existing code path changed: `record.rs` gained two lines (the module and its
+re-exports). New code on the pin's real body (88,108 bytes, 16 faces, 39 edges), optimised test
+profile, throwaway timer not committed: `validate` 23 us; `validate` + `build` 1.44 ms (0 fitted
+uses: each spline face's record pcurves were given); finishing the draft adds about 18 us;
+decoding and mapping the file is 0.52 ms. So opening a body costs about 2 ms of which the build is
+3/4, mostly the sampled form checks (16 samples per span over every spline face and conic
+form). Against the pin's `to_kernel` for the same body: IS3's row.
+
+**Bugs found.** None in the pin. Differences from the kernel's constructors worth a line:
+`Cone::new` accepts a half angle of 1e-13 (the pin refuses under 1e-12 without a form) and
+`Frame::from_axes` allows 8 epsilon of non-unit axes where the pin's kernel check is looser, so
+a hand-made record with a rounded frame is refused as `Frame` where the pin would take it.
+Neither affects what solidcore writes (the real body passes).
+
+**Checks.** `cargo fmt` clean; `cargo clippy -p scx-import-sc --all-targets -- -D warnings`
+clean; `cargo nextest run -p scx-import-sc`: 80 passed; `xtask lint`: passed (headers 1223
+files); `xtask layers`: 36 crates in order. Difftest not run (no compared code changed); wasm
+check not run (`scx-num`, `scx-algo`, `scx-nurbs` untouched).
+
+**Sources.** The pin's `solidcore-record` (`brep.rs`, `brep/topology.rs`, `brep/blend.rs`,
+`brep/tests.rs`) for the checks and the fixtures; `solidcore-convert/src/brep.rs` (`to_kernel`)
+for the region, shell and side rules; `curve/from_parameters.rs` for the conic, spline and form
+rules; `scx-step`'s `geom.rs` and `build.rs` for the kernel's own way of building a face
+(frames, exact pcurves, the fitter's `Given`, collapsed edges); `docs/native-brep.md`. No other
+kernel stores this record. Piegl-Tiller for the rational circle's form.
+
+**Open.**
+
+- The form-on-label proof is sampled; a certificate (the pin's `curve_on_quadrics`, or
+  `scx_surface::recognize` with a bound) would make it a proof.
+- Vertex loops at poles: the record puts a pole as an inner vertex loop; the kernel wants a
+  collapsed edge in the outer loop (`scx-step` inserts it by a distance test). IS3 decides
+  (heal or refuse). A vertex loop inside a plane is built (a collapsed use at its uv).
+- Sheet faces used backward and faces two shells use (Unsupported above); intersection curves
+  (no scx traced-curve kind).
+- Edge, vertex and body tolerances are not carried; the draft is checked at the `Document`'s
+  resolution, so a body with a tolerance past it needs a resolution chosen from the record
+  (IS3's `Trust`).
+- The record's pcurves on analytic faces are not used even as a check; comparing them to the
+  writer's (in the form's uv) would need the form-to-kernel uv map per kind.
+- Rebuilding blend, revolution and ball-patch kinds from `stored` (Q13).
+- `Saved::check` against the pin's `native::check` and this validate against the pin's
+  `Brep::validate` have no difftest (a pin build); the one-defect fixtures are the net.
 
 ## CD2 as built (11-30)
 

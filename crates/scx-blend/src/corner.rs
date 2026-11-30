@@ -10,12 +10,17 @@
 //! rounds meeting on one sharp edge (a mitre: the two cylinders meet on their bisector plane,
 //! in one ellipse), and three equal plane rounds of one convexity meeting at a vertex of
 //! three edges (a ball: the sphere of the same radius about the point the three axes meet,
-//! the zero-setback case). A corner the vertex blend fills (row `BL14d`) is
-//! [`CornerRoute::ViaSetback`], with why it cannot take a closed form ([`SetbackWhy`]); a
-//! mixed-convexity corner names the concave-first order the fill falls back on
-//! ([`Fallback::ConcaveFirst`]). A corner another row builds without a setback is
-//! [`CornerRoute::Unsupported`] with that row (`BL10`: ends that run out or meet a smooth
-//! edge; `BL12`: a cliff; `BL15`: a chord's or a chamfer's mitre or facet). A corner where a
+//! the zero-setback case), and a corner where rounds of both convexities meet, built in two
+//! passes, the concave rounds first and the convex ones on that body (row `BL11`: each
+//! pass's corners are of one convexity, and the convex round ends on the fillet's tangent
+//! line, an end or a smooth end the passes build in closed form). A corner the vertex blend
+//! fills (row `BL14d`) is [`CornerRoute::ViaSetback`], with why it cannot take a closed form
+//! ([`SetbackWhy`]). A corner another row builds without a setback is
+//! [`CornerRoute::Unsupported`] with that row (`BL10`: ends that run out, and smooth ends
+//! other than the plane round along a line, whose plane cap is built here; `BL12`: a cliff
+//! other than two concave rounds run on onto plane cliffs meeting on a
+//! line in their shared support, which is built here;
+//! `BL15`: a chord's or a chamfer's mitre or facet). A corner where a
 //! round sized by a law or a chord width ([`SetbackWhy::SizeNotRadius`]) or a Smooth or Conic
 //! round ([`SetbackWhy::Section`]) meets is the vertex blend's: a law's rail tilts by its
 //! slope and its surface is the net's, so no sphere or bisector plane meets it tangentially
@@ -42,7 +47,7 @@
 
 use core::fmt;
 
-use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
+use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, ShellId, VertexId};
 use scx_curve::{Circle, Curve, Curve2, Ellipse};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
@@ -50,8 +55,9 @@ use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
 use scx_surface::blend::{ExactRound, Measure, NetFit, Section};
-use scx_surface::{PcurveError, Sphere, Surface, pcurve_of};
+use scx_surface::{PcurveError, Plane, Sphere, Surface, pcurve_of};
 
 use crate::size::{Size, SizeError};
 use crate::{
@@ -78,7 +84,7 @@ pub enum CornerEvent {
     Turn(TurnKind),
     /// Three equal rounds of one convexity meet: a ball.
     Ball,
-    /// Rounds of both convexities meet.
+    /// Rounds of both convexities meet: built concave first (row `BL11`).
     Mixed,
     /// Rounds meet where no closed form takes them: the vertex blend's.
     Setback,
@@ -235,37 +241,46 @@ pub fn classify(
                 via(event, SetbackWhy::Crowded)
             }
         }
-        CornerKind::End(kind @ (EndKind::RunsOut | EndKind::AtSmooth { .. })) => {
-            CornerRoute::Unsupported {
-                event: CornerEvent::End(kind),
-                row: "BL10",
+        CornerKind::End(kind @ EndKind::AtSmooth { .. }) => {
+            let event = CornerEvent::End(kind);
+            match blended {
+                [e] if ball_round(plan, asks, *e)
+                    && plane_round(body, *e)
+                    && cap(body, plan, v, *e).is_some() =>
+                {
+                    CornerRoute::Built(event)
+                }
+                _ => CornerRoute::Unsupported { event, row: "BL10" },
             }
         }
+        CornerKind::End(kind @ EndKind::RunsOut) => CornerRoute::Unsupported {
+            event: CornerEvent::End(kind),
+            row: "BL10",
+        },
         CornerKind::Join(JoinKind::Plain) => CornerRoute::Built(CornerEvent::Join(JoinKind::Plain)),
         CornerKind::Join(JoinKind::Unequal) => via(
             CornerEvent::Join(JoinKind::Unequal),
             SetbackWhy::UnequalSizes,
         ),
-        CornerKind::Join(JoinKind::Cliff) => CornerRoute::Unsupported {
-            event: CornerEvent::Join(JoinKind::Cliff),
-            row: "BL12",
-        },
+        CornerKind::Join(JoinKind::Cliff) => {
+            let event = CornerEvent::Join(JoinKind::Cliff);
+            // two equal ball rounds between planes along lines, else the row's (no setback:
+            // a cliff is no corner of rounds)
+            let rounds = blended
+                .iter()
+                .all(|&e| ball_round(plan, asks, e) && plane_round(body, e));
+            if rounds && equal_sizes(plan, asks, blended) && plane_cliff(body, plan, corner) {
+                CornerRoute::Built(event)
+            } else {
+                CornerRoute::Unsupported { event, row: "BL12" }
+            }
+        }
         CornerKind::Turn => closed(CornerEvent::Turn(TurnKind::Mitre), 1),
         CornerKind::Meet { bend: Some(_) } if blended.len() == 3 => closed(CornerEvent::Ball, 0),
         CornerKind::Meet { bend: Some(_) } => via(CornerEvent::Setback, SetbackWhy::Crowded),
+        // concave rounds first, then the convex ones on that body (row BL11)
         CornerKind::Mixed | CornerKind::Meet { bend: None } => {
-            let (mut concave, mut convex) = (Vec::new(), Vec::new());
-            for &e in blended {
-                match bend_of(plan, e) {
-                    Some(Bend::Concave) => concave.push(e),
-                    _ => convex.push(e),
-                }
-            }
-            CornerRoute::ViaSetback {
-                event: CornerEvent::Mixed,
-                why: SetbackWhy::MixedConvexity,
-                fallback: Some(Fallback::ConcaveFirst { concave, convex }),
-            }
+            CornerRoute::Built(CornerEvent::Mixed)
         }
     }
 }
@@ -308,6 +323,237 @@ fn equal_sizes(plan: &Plan, asks: &[BlendAsk], blended: &[EdgeId]) -> bool {
         s.windows(2)
             .all(|w| matches!(w, [a, b] if (a - b).abs() <= 1e-12 * a.abs().max(b.abs())))
     })
+}
+
+/// One side of a cap at a smooth vertex ([`cap_spokes`]): the support `face`, the rail's
+/// foot on it at the vertex, and its edge `next` at the vertex besides the round's, which
+/// either leans away from the round (the spoke is a new line on `face` from the foot to the
+/// vertex) or runs from the vertex through the foot (`split`: the edge is split at the foot,
+/// and its piece to the vertex is the spoke, between the cap and its other face).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Spoke {
+    pub(crate) face: FaceId,
+    pub(crate) foot: Point3,
+    pub(crate) next: EdgeId,
+    pub(crate) split: bool,
+}
+
+/// The least cosine between the edge's direction out through a smooth vertex and a next
+/// edge that leans away from the round there (a next edge square to it lies in the cap
+/// plane, and is a spoke or crosses the round).
+const LEAN: f64 = 1e-9;
+
+/// The largest cosine between a plane cliff's apex line and its shared support's normal
+/// (the line lies in the support).
+const APEX: f64 = 1e-9;
+
+/// The cap where the round of `e` ends at the smooth vertex `v` (row `BL10`), read off the
+/// body before anything is written.
+#[derive(Debug, Clone)]
+pub(crate) struct Cap {
+    pub(crate) vertex: VertexId,
+    pub(crate) point: Point3,
+    /// The spokes, in the run's support order.
+    pub(crate) spokes: [Spoke; 2],
+    /// The plane through the vertex square to the edge, its normal out of the solid.
+    pub(crate) plane: Surface,
+    /// Its sides: support 0's, turned where support 0's front is the solid's.
+    pub(crate) sides: [ShellId; 2],
+}
+
+/// The cap where the round of `e` ends at the smooth vertex `v` (row `BL10`), its spokes in
+/// the run's support order; `None` where no plane cap closes it: a support with
+/// no one edge at `v` besides `e`, or one whose edge leans over the round (the cap would cut
+/// it: a held cap, research 80 `BL10` Open), or runs through the foot but is no line or ends
+/// short of it.
+pub(crate) fn cap(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId) -> Option<Cap> {
+    let tol = body.resolution().approx().mm();
+    let run = planned_of(plan, e)?
+        .trace()?
+        .runs()
+        .iter()
+        .find(|r| r.edge() == e)?;
+    let edge = body.edge(e)?;
+    let EdgeShape::Curve { curve, interval } = edge.shape() else {
+        return None;
+    };
+    let at_start = edge.start().id() == v;
+    let (t, side, sign) = if at_start {
+        (interval.min(), Approach::Above, -1.0)
+    } else {
+        (interval.max(), Approach::Below, 1.0)
+    };
+    // the edge's direction out through the vertex
+    let out = Vec3::from(curve.tangent_dir(t, side)?) * sign;
+    let point = body.vertex(v)?.point();
+    let others: Vec<EdgeId> = body
+        .vertex(v)?
+        .edges()
+        .map(scx_brep::Edge::id)
+        .filter(|&x| x != e)
+        .collect();
+    let mut spokes = Vec::with_capacity(2);
+    for (s, face) in run.blend().supports().iter().zip(run.faces()) {
+        let foot = s.surface().point(s.rail().point(t));
+        let w = foot - point;
+        let d = w.length();
+        let on: Vec<EdgeId> = others
+            .iter()
+            .copied()
+            .filter(|&x| {
+                body.edge(x)
+                    .is_some_and(|g| g.fins().any(|f| f.face == face))
+            })
+            .collect();
+        let [next] = on.as_slice() else {
+            return None;
+        };
+        let g = body.edge(*next)?;
+        let EdgeShape::Curve {
+            curve: nc,
+            interval: ni,
+        } = g.shape()
+        else {
+            return None;
+        };
+        let (nt, nside, nsign) = if g.start().id() == v {
+            (ni.min(), Approach::Above, 1.0)
+        } else {
+            (ni.max(), Approach::Below, -1.0)
+        };
+        let tau = Vec3::from(nc.tangent_dir(nt, nside)?) * nsign;
+        let lean = tau.dot(out);
+        // along the spoke: the edge's line holds the foot, and reaches past it
+        let along = matches!(nc, Curve::Line(_))
+            && tau.dot(w) > 0.0
+            && (tau.cross(w)).length() <= tol
+            && (g.start().point() - g.end().point()).length() > d + tol;
+        let split = if along {
+            true
+        } else if lean > LEAN {
+            false
+        } else {
+            return None;
+        };
+        spokes.push(Spoke {
+            face,
+            foot,
+            next: *next,
+            split,
+        });
+    }
+    let spokes: [Spoke; 2] = spokes.try_into().ok()?;
+    // the solid lies beyond the cap where the round cuts material away (convex), before it
+    // where the round fills (concave)
+    let normal = match bend_of(plan, e) {
+        Some(Bend::Concave) => out,
+        _ => -out,
+    };
+    let frame = Frame::new(point, normal, spokes[0].foot - point)?;
+    let f0 = body.face(spokes[0].face)?;
+    let [front, back] = f0.record().sides;
+    let sides = if f0.shell(FaceSide::Front).region().is_solid() {
+        [back, front]
+    } else {
+        [front, back]
+    };
+    Some(Cap {
+        vertex: v,
+        point,
+        spokes,
+        plane: Surface::Plane(Plane::new(frame)),
+        sides,
+    })
+}
+
+/// The faces on `e`, sorted, each once.
+fn faces_on(body: &Brep, e: EdgeId) -> Option<Vec<FaceId>> {
+    let mut f: Vec<FaceId> = body.edge(e)?.fins().map(|f| f.face).collect();
+    f.sort_unstable();
+    f.dedup();
+    Some(f)
+}
+
+/// Whether a cliff join is the plane cliff this row builds (row `BL12`): two concave rounds
+/// sharing one support `S`, each other support `L_i` pinched at the vertex by one plane cliff
+/// face `W_i` (the corner's edge between `L_i` and `W_i`), the two cliffs meeting on the
+/// corner's third edge, a line in `S`'s plane. Each round runs on onto its cliff and is cut
+/// by it; the cuts meet on `S`'s rail where the line, run on, crosses it. The rounds' own
+/// conditions (equal ball radii, planes along lines) are checked by [`classify`].
+fn plane_cliff(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
+    let ([a, b], others @ [_, _, _]) = (corner.blended(), corner.others()) else {
+        return false;
+    };
+    if a == b
+        || [a, b]
+            .iter()
+            .any(|&&e| bend_of(plan, e) != Some(Bend::Concave))
+    {
+        return false;
+    }
+    let (Some(fa), Some(fb)) = (faces_on(body, *a), faces_on(body, *b)) else {
+        return false;
+    };
+    let ([a0, a1], [b0, b1]) = (fa.as_slice(), fb.as_slice()) else {
+        return false;
+    };
+    let shared: Vec<FaceId> = fa.iter().filter(|f| fb.contains(f)).copied().collect();
+    let [s] = shared[..] else {
+        return false;
+    };
+    let la = if *a0 == s { *a1 } else { *a0 };
+    let lb = if *b0 == s { *b1 } else { *b0 };
+    // the one other edge on `l`, and the cliff face across it
+    let rim = |l: FaceId| -> Option<(EdgeId, FaceId)> {
+        let mut hit = None;
+        for &o in others {
+            let f = faces_on(body, o)?;
+            if let [f0, f1] = f[..]
+                && (f0 == l || f1 == l)
+            {
+                if hit.is_some() {
+                    return None;
+                }
+                hit = Some((o, if f0 == l { f1 } else { f0 }));
+            }
+        }
+        hit
+    };
+    let (Some((ea, wa)), Some((eb, wb))) = (rim(la), rim(lb)) else {
+        return false;
+    };
+    if ea == eb || wa == wb || [wa, wb].iter().any(|w| [s, la, lb].contains(w)) {
+        return false;
+    }
+    let Some(&apex) = others.iter().find(|&&o| o != ea && o != eb) else {
+        return false;
+    };
+    let mut cliffs = vec![wa, wb];
+    cliffs.sort_unstable();
+    if faces_on(body, apex) != Some(cliffs) {
+        return false;
+    }
+    let plane = |f: FaceId| {
+        body.face(f).and_then(|x| match x.surface() {
+            Surface::Plane(p) => Some(Vec3::from(
+                p.normal(scx_num::vector2d::Point2::new(0.0, 0.0)),
+            )),
+            _ => None,
+        })
+    };
+    let (Some(n), Some(_), Some(_)) = (plane(s), plane(wa), plane(wb)) else {
+        return false;
+    };
+    let Some(EdgeShape::Curve {
+        curve: Curve::Line(line),
+        ..
+    }) = body.edge(apex).map(|e| e.shape().clone())
+    else {
+        return false;
+    };
+    line.direction()
+        .normalized()
+        .is_some_and(|d| Vec3::from(d).dot(n).abs() <= APEX)
 }
 
 /// Whether `e` is a line between two plane faces (its round a cylinder).

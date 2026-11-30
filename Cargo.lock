@@ -638,11 +638,13 @@ dependencies = [
  "scx-brep",
  "scx-check",
  "scx-curve",
+ "scx-local",
  "scx-mass",
  "scx-num",
  "scx-nurbs",
  "scx-nurbs-surface",
  "scx-planar",
+ "scx-record",
  "scx-ssi",
  "scx-surface",
  "scx-testkit",
@@ -687,6 +689,7 @@ dependencies = [
 name = "scx-brep"
 version = "0.1.0"
 dependencies = [
+ "proptest",
  "scx-curve",
  "scx-num",
  "scx-nurbs",
@@ -797,6 +800,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "scx-fates"
+version = "0.1.0"
+dependencies = [
+ "scx-boolean",
+ "scx-brep",
+ "scx-make",
+ "scx-num",
+ "scx-planar",
+ "scx-record",
+]
+
+[[package]]
+name = "scx-frames"
+version = "0.1.0"
+dependencies = [
+ "scx-boolean",
+ "scx-brep",
+ "scx-check",
+ "scx-make",
+ "scx-mass",
+ "scx-num",
+ "scx-planar",
+ "scx-surface",
+]
+
+[[package]]
 name = "scx-hlr"
 version = "0.1.0"
 dependencies = [
@@ -812,6 +841,20 @@ dependencies = [
  "scx-ssi",
  "scx-surface",
  "scx-testkit",
+]
+
+[[package]]
+name = "scx-import-sc"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "scx-brep",
+ "scx-curve",
+ "scx-mass",
+ "scx-num",
+ "scx-nurbs",
+ "scx-nurbs-surface",
+ "scx-surface",
 ]
 
 [[package]]
@@ -1066,6 +1109,8 @@ dependencies = [
  "scx-make",
  "scx-mass",
  "scx-num",
+ "scx-nurbs",
+ "scx-nurbs-surface",
  "scx-planar",
  "scx-ssi",
  "scx-surface",
@@ -1104,6 +1149,22 @@ dependencies = [
  "scx-num",
  "scx-nurbs",
  "scx-planar",
+ "scx-surface",
+]
+
+[[package]]
+name = "scx-weld"
+version = "0.1.0"
+dependencies = [
+ "scx-boolean",
+ "scx-brep",
+ "scx-check",
+ "scx-curve",
+ "scx-make",
+ "scx-mass",
+ "scx-num",
+ "scx-planar",
+ "scx-record",
  "scx-surface",
 ]
 

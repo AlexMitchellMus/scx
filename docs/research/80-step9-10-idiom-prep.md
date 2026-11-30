@@ -3199,6 +3199,62 @@ The before column was measured on the same loaded machine as the after; PK2fix's
 2. Faces on `Defined` or `Identity` routes need a curve on the offset surface or a certified fit of each edge's image (also the `OF3n` need); a placed or reversed offset's refit in `certified_offset_net`.
 3. The sampled check on edge images could be a certified one (the gap of the edge from the surface by `scx_surface`'s edge-gap bound, which the stitch's own join already computes between neighbours).
 
+## OF3b as built (11-30)
+
+**Landed (the topology-changing half, planar bodies).** `offset_faces` keeps its signature. When LO3 or the gate refuses (`TopologyChanges`, `Join { why: NoClosedForm | Tangent }` or `Local`), the executive now hands the body to a new boundary evaluation, `planar::planar_offset` (crates/scx-offset/src/planar.rs). It returns `None` for a body that is not its input: a curved face, a face with solid on both sides, a curved edge, or an edge without two fins on distinct faces. In that case the original refusal stands. Otherwise:
+
+1. **The raw offset soup.** Each asked face's plane moves by its distance, and the others stay put. Planes are deduped by geometry with a canonical sign. Where an edge's two faces are coplanar but move apart, a step plane goes through the edge, square to the face (normal n × dir). Each corner is the meet of three planes, cached by the sorted key triple so that neighbouring polygons share it bit for bit. A face whose two neighbours at a vertex are parallel takes two corners from the step plane of the third edge. Each moved face becomes its polygon of moved corners. Each step becomes a quad [a_e, a_s, b_e, b_s]. The soup is welded within tolerance and must be closed: every directed edge has a reverse twin.
+2. **Crossing-loop resolution by winding number.** For each distinct plane, W₊ is the projected winding of the soup's parts strictly above the plane: Sutherland–Hodgman clipping, with crossing points computed in canonical id order so they are reproducible. W₋ is W₊ plus the coplanar polygons' winding. The coplanar segments are cut wherever they cross. Each piece samples both sides at ±δ, with δ a quarter of the distance to the nearest other piece. A piece is kept as boundary where the solid indicator (winding ≥ 1) changes across it: solid below gives a face along +n, solid above a face along −n. Kept pieces chain into loops by the smallest clockwise turn. Outer loops and holes are told apart by signed area.
+3. **Gap closes and cell selection.** These come out of step 2 with no separate pass. A slot whose walls cross closes because the two walls' windings add up. A tread pushed past its riser turns the riser over. A step face appears where coplanar halves part. A cell left with no winding drops out.
+4. **Assembly.** Vertices are clustered within tolerance, T-junctions split, and collinear degree-2 vertices removed. Each edge must have exactly one use each way. Shells are union-find components. The sign of a shell's volume makes it a solid or a void. A void goes to the smallest solid around it, found by solid-angle winding (Van Oosterom–Strackee). The result is a fresh `Draft` from `body.edit()`: every old entity is removed, then regions, shells, vertices, line edges and plane faces with `Line2` pcurves are added, as `scx_mesh`'s faceted build does. Lineage is `Origin::Face` for a moved face and `Origin::Edge` for a step. The gate (`Scope::Full`) then runs on the result as before.
+5. **Empty results.** If no cell is solid, `convex_reach` decides. On a convex body it gives `Collapses { short }` as in OF3a. On any other body it gives the new `OffsetError::NoSolid`, a typed "nothing is left" with no measured shortfall.
+
+**Winding rule (decision).** The kept region is winding ≥ 1 of the raw offset (the positive fill rule).
+
+- *For:* this is the standard rule for raw offset curves and surfaces (Chen and McMains; Zhou et al.; Campen and Kobbelt). It resolves every crossing loop, gap close and cell choice in one pass, with no case list. It is exact on planes, and deterministic, because crossings are computed in a canonical order and the welds are by geometry.
+- *Against:* a region inverted twice by a large inward move winds +1 and would be wrongly kept. It is O(n²) in the pieces per plane. It is planar only.
+- *Adversarial check:* the L prism at −5 (past its short arm) did keep a spurious +1 cell. Hence a guard: when no distance is outward, each asked face's removal slab (within |d| of the face, over it, on the material side) is computed. A shell whose faces' inner sample points all lie in slabs is dropped, and assembly reruns. A shell with only some faces in slabs is refused as `TopologyChanges`. It is never returned as a wrong solid. With mixed signs the guard is off, so a double inversion there is listed under Open. The split-top tests with mixed signs pass.
+
+**Why not BO12's merge (deviation).** The plan's row says to select cells in BO12's merge. The merge takes valid operand bodies, at most 64 of them, while the raw offset is one self-crossing soup with no valid operands. Breaking it into operands would first need the very arrangement step 2 already does. So cell selection is the winding classification itself, and `scx-offset` gains no `scx-boolean` dependency.
+
+**The pin.** `offset_resolve_crossing_loops` and the pin's step-gap and cut-ball tests were read as a record of the cases only. No numbers were copied. Every expectation is a closed-form volume.
+
+**Sources:** Chen and McMains, *Polygon Offsetting by Computing Winding Numbers* (2005); Zhou, Grinspun, Zorin and Jacobson, *Mesh Arrangements for Solid Geometry* (2016); Campen and Kobbelt, *Exact and Robust (Self-)Intersections for Polygonal Meshes* (2010); Sunday, *Inclusion of a Point in a Polygon* (2001) for the crossing rule; Van Oosterom and Strackee (1983) for the solid angle; Ziegler, and Boyd and Vandenberghe as in OF3a. No other kernel's source was read.
+
+**Tests** (crates/scx-offset/tests/offset_topology.rs, new; each result is held to the check's `Solid`, a closed-form volume, and equal record bytes on a second run):
+
+- `a_split_top_moves_one_half_out_and_in`: a 30×10×20 block whose top is split in two. +2 on one half gives 6600 and −2 gives 5400. Both halves at +2 give 7200. One half at +2 and the other at −2 gives 6000 with a step face 4 high.
+- `a_tread_moved_past_its_riser_turns_the_riser_over`: tread +3 gives 6300; +2 gives 6000 with 6 faces.
+- `a_slot_narrower_than_twice_the_offset_closes`: all faces +3 close a 4-wide slot, giving 14976 with 6 faces. All faces +1 keep the slot (the LO3 path), giving 8316.
+- `an_l_offset_inward_past_its_short_arm_keeps_the_long_one`: −3 gives 112 with 6 faces, −2.5 gives 225, and −5 gives `NoSolid`.
+
+The 12 tests in `offset_executive` and `offset_topology` pass. No test was removed or changed.
+
+**Costs** (throwaway release timer, removed; median of 21 calls; server load low). Only refusal paths gain work. A body LO3 and the gate accept never reaches `planar_offset`.
+
+| case | before | after |
+|---|---|---|
+| block top +2 (LO3 path) | unchanged | 269 µs, work 8 |
+| slot all +1 (LO3 path) | unchanged | 512 µs, work 40 |
+| split top +2 | refusal `TopologyChanges` | 537 µs, work 1506 |
+| tread +3 | refusal | 496 µs, work 1218 |
+| slot all +3 | refusal | 392 µs, work 2222 |
+| L all −3 | refusal | 328 µs, work 1318 |
+| L all −5 | refusal | 69 µs, `NoSolid` |
+
+Budget is charged per corner, per clipped polygon vertex, and pieces × (segments + 1) per plane, and `Stop` is polled per plane.
+
+**Open.**
+
+1. Curved bodies. The pin's step-gap cases (a half cylinder side, a sphere cap or a cone over a step) and its cut-ball cap need a curved soup and curved arrangements. They still refuse as before.
+2. Double inversions under mixed-sign distances. The slab guard covers inward-only asks.
+3. Singular corners: a parallel-neighbour vertex of degree above 3, and four or more planes through one point. These are refused as `TopologyChanges`.
+4. The gate is not narrowed. `Scope::Full` still runs on both paths and is most of the cost.
+5. The arrangement and vertex clustering are O(n²) per plane. A sweep or grid is needed once faces have hundreds of edges.
+6. A `Draft::finish` refusal maps to `TopologyChanges`, losing its cause.
+7. Carried over from OF3a: tangent meets (SM6b), the non-convex reach measuring a shortfall for `NoSolid`, and OF3n.
+
+**Fix after merging main (the OF5 L shell, 11-30).** After main (with OF5) merged in, `offset_shell::an_ell_shells_round_its_inside_corner` failed: its −6 shell of the L (arms 10 wide, top open, `Join::Extend`) expected `TopologyChanges` and got `NoSolid`. The test was wrong against truth, not the resolution. With extended faces the cavity is the L inset by t: the square [t, 20 − t]² less the part beyond (10 − t, 10 − t), area (20 − 2t)² − 10², depth 10 − t. That is empty from t = 5 on, so the cavity vanishes rather than changing topology. OF3a refused it as `TopologyChanges` only because it could not tell. Probed against this closed form, the shell gives 2736 at −4, 2884.5 at −4.5 and 2979.396 at −4.9, all exact, and `NoSolid` at −5.5 and −6. The test now expects `NoSolid` at −6 and adds the −4.5 volume. The docs of `shell` list `NoSolid` (a non-convex cavity that vanishes; the room is not measured, Open 7). No code path changed, so no work is added.
 ## FX3 as built (11-30)
 
 Four small fixes left Open by merged work, one commit each. Sources: the hull code's own derivation (Bezier control hull, Piegl-Tiller ch. 1 and 4 on weights as a free homogeneous scale), the stitch's lineage records (`scx-brep` `Changes`), research 74 §68.7, 75 §13.90, and the pin's `local_operation` rows (81 §54). No other kernel was read: each fix is internal.
@@ -3336,6 +3392,62 @@ No test was removed or weakened.
 - A narrower result gate.
 - Non-analytic faces, as `offset_faces` refuses them.
 
+## FX4 as built (11-30)
+
+Two items TP-src-e (81 §56) left open: `scx_planar::simplify` of a closed loop, and `split_faces` with a quadric tool. Both ignored tests are on and pass (`scx-planar/tests/tp_src_e.rs::a_square_of_nodes_is_its_four_corners_whichever_node_it_starts_at`, `scx-boolean/tests/tp_src_e_split.rs::a_cylinder_tool_splits_the_faces_it_crosses`); the two test files are copied from branch `tp-src-e`.
+
+Sources: the pin's `simplify_lines` and `split_faces` (`O/split.rs:282`, tool set below), the pin's `split/tests.rs::faces_by_a_cylinder`, Douglas-Peucker (Ramer 1972, Douglas and Peucker 1973), the sheet recipes of scx-make's cylinder, cone and sphere, and Patrikalakis-Maekawa on quadric sections. No code from a non-permissive source.
+
+### 1. `simplify` of a closed loop
+
+**Bug.** A closed loop of lines was thinned from its first vertex and the vertex farthest from it, both kept as run ends. A seam inside a straight run therefore stayed as a collinear vertex: the five-node square started at node 1 gave 5 segments, not 4.
+
+**Fix.** `loop_start` chooses the cut: a loop with a non-line starts at the first non-line (as before); a loop of lines only that chains end to start starts at its lexicographically least vertex (x, then y; the first such vertex if repeated); anything else is left as given. That vertex is an extreme point of the loop, so it cannot lie inside a straight run and is a corner of every simplification. The existing farthest-vertex split then runs from it. The farthest vertex from an extreme point is itself extreme, so both split points are corners. The output is the same segments in the same order whichever vertex the loop is given from.
+
+Decision (proposed ruling): the cut is the least vertex, not the sharpest corner.
+- For least vertex: it is always a true corner, with no tolerance reading; it is one `min_by` pass, and a rotation-invariant total order (`total_cmp`) fixes it.
+- Against: it is arbitrary, so the output starts at the lower left, not where the drawing started. The first vertex of the input is no longer kept as a run end unless it is a corner.
+- Adversarial check: ties between equal least vertices (a loop touching itself) break by the input order, so a self-touching loop is invariant only up to which touch comes first; that loop is invalid as a region anyway. A coarse `dist` that makes the loop touch itself is `Region::new`'s to say, as before.
+- Sharpest corner was rejected: it needs a turn-angle compare and ties for a regular polygon, and at a coarse tolerance the sharpest vertex can still be dropped by Douglas-Peucker.
+
+**Callers.** `simplify` has no caller outside `scx-planar`'s own tests (greps over crates and difftest; scx-difftest does not compare it). So no other output changes, and difftest was not needed.
+
+**Counts.** The 20 starts of the five-node square at 1e-6: before 4 starts gave 4 segments and 16 gave 5; after all 20 give 4. A 20 000-node loop at 1e-3: 1024 segments before and after; the added work is one chained check and one min scan, O(n), against Douglas-Peucker's n log n or worse (3.6 ms after, 8.6 ms before in release, noise; no regression). The mixed-loop path is unchanged.
+
+**Tests.** The two TP-src-e tests (the corner starts, then every start), the node moved 1e-3 off its side, and new `a_closed_loop_simplifies_alike_from_every_start` (an L of 11 nodes, a node 1e-4 off its side kept at 1e-6 and dropped at 1e-3, all 11 starts equal to the same segments, closed, every node within the tolerance).
+
+### 2. `split_faces` with a cylinder, cone or sphere tool
+
+**Pin's tool set.** The pin's `Tool` is any record surface over a domain (plane, cylinder, cone, sphere, torus, spline); each tool cuts every face it has left, in turn, and a plane gets its own exact section. Ours takes a `&Surface`, unbounded, so the quadric tools are the three kinds the task names; a torus and NURBS stay refused.
+
+**Design.** A quadric tool becomes one sheet face on its surface, cut down to reach past the body's box, and then goes down the same stages as a sheet tool (`quadric.rs`, `Held::Made`). Stages 1 to 5, the crossing step and the lineage are unchanged.
+- A cylinder is the wall from twice the box's reach below the box's middle along the axis to twice above it, with the seam ruling and two rim circles.
+- A cone is the nappe the surface's domain holds (`Cone::domain`, from the apex along the nappe of the circle of radius r): apex with its collapsed edge, the seam, and a rim twice the box's reach past the box's middle. The other nappe is not met; `a_cone_meets_only_its_own_nappe` fixes that.
+- A sphere is the whole surface: seam meridian and two poles.
+- The surface is re-framed with the sense folded in (z along the points' axis), so a reversed cylinder is the same cut (`a_reversed_cylinder_cuts_as_the_forward_one`). The loops are scx-make's, counter-clockwise in uv, which `Draft::exact_loops` pcurves exactly.
+
+Decision (proposed ruling): the tool is a bounded sheet from the existing `Tool::Surface`, not an infinite-surface mode in stage 1.
+- For: no change to stages 1 to 5 for any existing tool; the same code path as a user sheet; closed forms only; the reach is a function of the box, so a miss costs one pair test on boxes.
+- Against: a sheet's rim circles are real edges that stage 1 reads, and the reach is a number chosen twice the box radius, so a tool is never exactly infinite; if a caller asks for faces far larger than the body's box the choice is the box of the body, not of the asked faces (they are the body's, so the same).
+- Adversarial check: rims and apex lie outside the body's box by at least the reach, so no face pair, and no point, can touch them; and the cone's nappe edge case was tested (apex inside the body's height).
+
+**Bug found and fixed in the same path: a tool's seam lying in a face.** A quadric's seam ruling lies in a plane of the body when that plane contains the axis (a cylinder on the cube's edge) or is tangent to it (radius 5 on a cube of side 10). Stage 4 keeps that stretch as an edge lying in the face (`Lying`), not as a section, and `split_faces` ignored lying pieces, so those faces were not cut: the corner cylinder gave 9 faces not 10, and the tangent cylinder 17 not 18, with the top's vertices placed for a cut the side never got. `split_faces` now turns a lying piece of a surface tool's own edge (side B, `along` none, asked face) into a cut with the edge's curve over the piece. This applies to any `Tool::Surface`; sheets are not changed.
+
+**Counts of added work on existing paths.** Over the 84 tool passes of the split-face tests (`split_faces`, `tp_kernel_split`, `tp_kernel_contact`, `tp_src_e_split`): 67 are plane tools, each seeing one loop over `ff.lying` with 0 pieces in 65 passes and 1 in 2, none converted; the other 17 are sheets and quadrics, and the only 2 conversions are the corner and tangent tests' tool. Sheets are untouched. So no added work for plane or sheet tools beyond an empty-list loop. New cost: the tool sheet is 3 to 6 edges and one face, built in microseconds; each test above runs in under 50 ms in the dev profile.
+
+**Tests (all closed forms, each also through `scx_check::contract`).** The cylinder through the cube (discs of 9 pi, 100 - 9 pi, 8 faces); reversed sense; tilted 30 degrees (ellipses of pi r^2 / cos 30); a miss (body unchanged); a sphere of radius 6 about the cube's middle (11 pi on all six faces); cones narrowing and widening (discs of 16 pi and 4 pi / 9 by their radii at z = 0 and 10); one nappe only; a plane and a cylinder together (halves of 4.5 pi and 50 - 4.5 pi, four pieces on each end); the corner cylinder (quarter discs of 9 pi / 4 and sides 30 and 70, 10 faces); the tangent cylinder (four corners of 25 - 25 pi / 4, a disc of 25 pi, sides in halves of 50, 18 faces); a sphere cutting a bar (discs 11 pi, annuli 5 pi, wall caps and the band, 7 faces, volume 160 pi).
+
+**Test changed.** `scx-boolean/tests/split_faces.rs::refusals` read a sphere tool as its example of an unsupported surface; a sphere is now a tool, so the same case reads a torus (still `Unsupported(Split(Surface(Torus)))`). The test proves a surface that is not a tool is refused by kind; its power is the same. `scx-boolean/tests/split.rs` is unchanged: `split` (one tool, two sides) still takes a plane only.
+
+**NURBS tools.** Not contained, so Open: a NURBS face is `BooleanUnsupported::Nurbs` at stage 4 for every pair, and a bounded NURBS sheet needs the general intersector's certified curves through stages 5 and the crossing step. Torus is a contained change (4 edges, the periodic-both-ways face) but it was not asked and its sections with planes are quartics that stage 4 does not have in closed form; Open.
+
+**Checks.** fmt clean; `cargo clippy -p scx-boolean -p scx-planar --all-targets -D warnings` clean; nextest `binary(tp_src_e_split) | binary(split_faces) | binary(tp_kernel_split) | binary(tp_kernel_contact) | binary(split) | binary(join) | binary(tp_src_e)` 77 passed (1 skipped, an unrelated ignore; the two ignores this branch set out to lift are on); scx-make `split_by_sheets` and scx-local `tp_kernel_untrim` (callers) 6 passed; `xtask lint` passed. Difftest not run: neither `simplify` nor `split_faces` is compared, and no compared crate's code changed. The wasm check was not needed (scx-num, scx-algo, scx-nurbs untouched).
+
+**Open.**
+- NURBS and torus tools (above).
+- A sheet tool's own edge lying in an asked face is still ignored (the new cut covers surface tools only).
+- Two quadric tools whose cuts cross on a face are answered only where the existing crossing code answers (a plane with a cylinder is; two curved cuts on a curved face are `Crossing`).
+- The cone's other nappe is not a tool; a caller who wants a double cone passes two cones.
 ## BL-ins as built (11-30)
 
 Picks up BL17c Open 6. Part (a), blends on a closed single-vertex rim, is built. Part (b), an arc whose ends meet curved boundary edges (`Unrolled NotLine`), is still open (below).
@@ -3505,3 +3617,229 @@ Added work on existing paths: one `match` per span cell on the trim's and the su
 1. A plane face bounded by a circle (a cylinder's or cone's caps) is still on the Taylor path: a closed form for a plane over a circle trim is the same shape (`g` in one variable, the angle linear) and would take the cylinder's `outward` from 1.8 ms to about 0.5.
 2. Slanted trims on these kinds (a cylinder cut by a plane, a torus by a plane) are not iso-`v`: they stay on the series.
 3. The structure tolerance of `certified_image` from the document's resolution, if a caller meets a coincident-but-not-exact edge.
+
+## BL10 as built (11-30)
+
+**Landed (a sub-step: the AtSmooth cap of a plane round along a line).** A constant circular round on a line edge between two planes that ends at a smooth vertex (the chain stops there, but the edge runs on smoothly into an edge that is not blended) now builds. It ends on a plane cap through the vertex, square to the edge. `RunsOut`, and AtSmooth ends of any other kind, stay `CornerRoute::Unsupported { row: "BL10" }` (Open below).
+
+- `corner::classify`: `End(AtSmooth)` is `Built` when the vertex has one blended edge, the round is a ball radius between planes along a line (`ball_round`, `plane_round`), and `corner::cap` finds the cap. Otherwise it is `Unsupported { row: "BL10" }`, as before.
+- `corner::cap(&Brep, &Plan, v, e) -> Option<Cap>` (crate-private) reads the cap off the body. It has the vertex, the cap plane, the two spokes, and the cap's sides. Each spoke runs from a rail's foot at the vertex's spine parameter to the vertex. It is one of two kinds:
+  - **lean-away:** the support's next edge at `v` leans away from the round, so the spoke is a new line on the support;
+  - **split:** the next edge is a line through the foot, longer than the setback, so it is split at the foot and the spoke goes on its other face.
+  Anything else returns `None` and the route stays BL10. That covers an edge leaning over the round (a held cap, the pin's #15437), and one that runs through the foot but is no line or ends short.
+- geom: `FaceEnd::Capped { vertex, rib }`, the rib being `round_section(t_v)`. Both rails are cut to end exactly at `t_v`. A rail that leaves its face before `t_v` is the new `GeomError::CapShort { edge, face }`, `Unsupported` (it is the overflow's, BL16).
+- insert: `Insert::add_cap` writes the spokes (splitting the next edge with `reend` for a split spoke), closes each host face's loop gap, and adds the cap face on the cap plane. Its loop is rib, spoke, spoke, turned counter-clockwise by signed area. Its lineage is `Origin::Vertex(v)`. The vertex is kept, and the edge that runs on keeps it.
+- overflow: an `Overflow::Leaves` whose window lies past a capped vertex's spine parameter is cut off by the cap, and is no longer an overflow (`past_cap`). Before this, a rail that ran past the cap point on the far piece of a split face read as an overflow.
+
+**The cap shape (decision).** A plane through the smooth vertex, square to the edge; the rib is the round's section there.
+
+- *For:* it is exact (the round's section on a plane square to a line spine is its circular arc), and it needs no intersection. It leaves the edge that runs on, and its vertex, untouched. The removed volume is a closed form: the spandrel's area times the capped length. It is the cap the pin builds for this case (`end_at_smooth_vertex`, #2656), and it is the end condition the blend literature calls a cap. Vida, Martin and Várady's survey of parametric blending (CAD 26(5), 1994) and Hoschek-Lasser's blending chapter treat a blend that stops short of the end of its edge chain as needing a terminating cap or a run-out. Both are recalled from memory, not re-read this session. ACIS and Parasolid's public docs describe a "cap" (an end face at a blend that stops) the same way, as an option beside letting the blend run out or roll on.
+- *Against:* a cap square to the edge is not the only reasonable end. A designer may want the round to run out along the next edge (a tapering blend, `RunsOut`), which is smoother but needs a net blend with a degenerate end. A cap also leaves a sharp step where the round meets the cap plane. It is chosen here because it is exact and cheap. The run-out stays BL10 Open, and a caller who wants it can't get it yet.
+- *Adversarial check:* could the cap plane cut a support's next edge somewhere other than the spoke? Only an edge leaning over the round can reach the cap's side, and `cap` refuses that case (held cap → `None` → BL10). Is the next edge's split right when its far end is within the setback? It is refused: `split` needs length > d + tol. Could a rail end before the cap without being noticed? `CapShort` checks each rail's traced end (its `Boundary` leave or its `RunsOut` trace end) against `t_v` in the outward direction.
+
+**Keep v (decision).** The smooth vertex stays, and the round's ends land on the spokes' feet.
+
+- *For:* the edge that runs on keeps its ids and its geometry, so no other face is touched beyond the support split. It also matches how the vertex reads after the blend: the cap's corner.
+- *Against:* the vertex trades the blended edge for the two spokes, so it gains an edge. A later blend of the edge that runs on sees the cap as an end face. That is the right reading, but it is new.
+
+**Sides from support 0 (decision).** The cap face's sides are support 0's, swapped if support 0's front region is solid, so the cap faces out of the material. The normal is −out for a convex edge and +out for a concave one. *Adversarial check:* the tests check `Class::Solid` and the closed-form volume, both of which fail on a flipped cap. The concave case is untested (Open).
+
+**Sources consulted.** The pin's `end_at_smooth_vertex` path and its #2656 and #15437 regressions (the held cap), as reference and lessons. The literature and docs named above, from memory. No other kernel's source was read.
+
+**Work counts** (`Report::work` from `blend`, a throwaway test, not committed; seed e5344a39 against this branch):
+
+| body | before | after |
+|---|---|---|
+| block, one edge (OnEndFace both ends) | 187 | 187 |
+| block, two edges (mitre) | 373 | 373 |
+| block, three edges (ball) | 560 | 560 |
+| prism, both pieces of a split edge (Plain join) | 232 | 232 |
+| prism, one piece of a split edge (a cap) | refused `blend_corner` | 154 |
+
+No existing path does more work. Where no end is AtSmooth, the cap lookups run no extra corner lookups: the corner kinds are read once per run and reused. The cap itself costs 1 unit to find and 1 to insert, plus its records.
+
+**Tests** (crates/scx-blend/tests/end.rs, 4, new). Every case is checked against its closed-form removed volume, `Class::Solid`, its face count and cap face, and bit-equal `scx_record` bytes on a second run.
+
+- `a_line_round_running_on_into_a_tangent_arc_ends_on_a_cap_square_to_it`: the edge runs on into a tangent arc, r ∈ {0.5, 1, 2}. The removed volume is (1 − π/4)·r²·10, with 8 faces, one cap at x = 10, and the vertex kept.
+- `a_round_on_part_of_a_split_edge_ends_on_a_cap_at_the_split`: a prism edge split at x = 6, r ∈ {0.5, 2, 3}, removed (1 − π/4)·r²·6. At r = 2 and 3 the far piece's rail passes the overflow exemption; at r = 0.5 it is the run-out trace end.
+- `a_round_on_the_middle_of_a_split_edge_is_capped_at_both_ends`: split at 3 and 7, r ∈ {0.5, 1.5}, removed (1 − π/4)·r²·4, with a cap at each end.
+- `a_smooth_end_routes_to_the_cap_and_a_chamfer_s_stays_bl10_s`: a Circle end is `Built`; a Chord end is `Unsupported` with `row() == Some("BL10")`.
+
+The scx-record dev-dependency was added for the bytes check. No test was removed or weakened.
+
+**Inventory.** No row in 81-data/inventory.tsv waits on BL10 as P or C-truth. The nearest N rows are `round_ending_at_a_slight_bend.rs`, `round_runs_out_past_its_side_edge.rs`, blend_room's variable rounds, and #2656's `a_tangent_field_edge_at_the_smooth_vertex_keeps_the_cap` and crease caps. They are run-outs, creases (not smooth vertices), variable rounds, or tangent-field curves, so none is covered by this sub-step and none is re-cited. 80's truth row for BL10 (a round that runs out on a smooth face) is the run-out, still Open.
+
+**Bugs found:** none in existing code.
+
+**Check tails:** fmt clean (`cargo fmt --all --check`); `cargo clippy -p scx-blend --all-targets -- -D warnings` finished clean; nextest `binary(end)|binary(corner)|binary(geom)|binary(insert)|binary(plan)|binary(overflow)`: 53 tests run, 53 passed (4 of them `end`); `xtask lint`: passed. Difftest was not run: only scx-blend changed, and it is not compared.
+
+**Open.**
+
+- `RunsOut`: a round that tapers out along the next edge. It needs a net blend with a degenerate point end and the wedge closing.
+- AtSmooth for chamfers and chords, laws, rounds on non-plane supports, and arc spines. These stay `Unsupported { row: "BL10" }`.
+- The held cap, where a support's next edge leans over the round (#15437). The cap plane must then be trimmed by that edge's face.
+- A concave AtSmooth cap is built by the same code but untested.
+- A smooth end whose rail leaves before the cap (`CapShort`) is the overflow's (BL16).
+
+## BL11 as built (11-30)
+
+**What landed.** A corner where rounds of both convexities meet (`CornerKind::Mixed`, and `Meet { bend: None }` for three blended edges of mixed bend) is now `CornerRoute::Built(CornerEvent::Mixed)`. Before, it was `ViaSetback { why: MixedConvexity, fallback: Some(ConcaveFirst) }`, refused as BL14d. `blend_with` builds such a corner in two passes. Pass 1 blends every concave chain of the asks on the body. Pass 2 blends the rest on pass 1's body. Edge ids survive pass 1, so pass 2 takes the same ids. Each pass's corners are of one convexity, and each is built by the existing BL8/BL9/BL10 code:
+
+- the concave fillet ends `OnEndFace` on the top face;
+- the convex round now runs into the fillet's tangent arc, so it ends `AtSmooth` and gets the BL10 plane cap square to its edge at x = 5 + r.
+
+The changes are the two passes' changes composed with `Changes::then`. The work is the sum of both passes. Each `MadeFace` is renamed back to the chain and ask of the asked plan, sorted by chain. A blend with no mixed corner runs the same single pass as before (`once`), and its work is unchanged.
+
+**Truth** (crates/scx-blend/tests/corner.rs). Both cases use an L prism of height h = 4.
+
+- `a_mixed_corner_is_built_concave_first` (replaces `a_mixed_corner_names_concave_first`; see below). This is the old 3×2, the L notch: the concave inside edge plus one convex top edge, with the third edge convex and not asked. For r ∈ {0.5, 1, 2}:
+  - volume = V0 + (1 − π/4) r² h − (1 − π/4) r² (5 − r);
+  - vertices on the closed-form patch boundaries: the fillet's tangent point (5, 5 + r, h); the round's rails ending on the cap plane at (5 + r, 5, h − r) and (5 + r, 5 − r, h); the rails' outer ends at x = 10;
+  - one cap plane at x = 5 + r with normal along x;
+  - `Class::Solid` and the contract;
+  - bit-equal `scx_record` bytes on a second run;
+  - two `MadeFace`s, both naming ask 0 and the two asked edges.
+- `a_concave_edge_between_two_asked_convex_edges_is_built_concave_first`: the concave edge and both top edges, as two asks. For r ∈ {0.5, 1}: volume = V0 + (1 − π/4) r² h − 2 (1 − π/4) r² (5 − r); Solid and bytes as above; the faces name asks [0, 1, 1].
+
+The outer-end vertices sit within the resolution of x = 10 (3.6e-7 at r = 0.5), not on it. That is the existing `OnEndFace` cut, not this row. The vertex check uses the document resolution.
+
+**Removed test, on purpose.** `a_mixed_corner_names_concave_first` asserted that the L-prism Mixed corner routes to `ViaSetback { MixedConvexity, ConcaveFirst { [inside], [top] } }` and that the blend is refused with row BL14d. Both assertions are now false by design. Its corner-kind assertion (`CornerKind::Mixed`) is kept in the replacement, which asserts `Built(Mixed)` and builds the body.
+
+**Decisions.**
+
+1. *Concave first in two passes, rather than the pin's mixed patches.* The pin's `blend_corner/mixed.rs` builds two Coons patches in R⁴ for the case where the rails cross (the peg, #2360), and one Coons patch for the old 3×2.
+   - For: every face is a closed form already proven (cylinder, plane cap), and the volume is exact. Nothing new is fitted. The order is decided up front from the plan's bends, so there is no refuse-and-retry. Rounding fills before rounds at a mixed vertex is common rolling-ball practice in the blending literature (Várady et al.'s survey of vertex blends). I recalled this rather than re-reading it for this row.
+   - Against: the convex round ends on a plane cap, a G0 step at the cap, where the pin's patch blends smoothly into the fillet. The two-pass body also costs a second plan.
+   - Adversarial check: is the cap wrong rather than just different? The 3×2's unasked third edge stays sharp, so the corner is not G1 in either kernel. The cap is the closed form of "round ends at a smooth vertex" (BL10), and the volume matches the hand formula exactly. The smooth wrap is reached by asking the fillet's tangent arc too; see Open.
+2. *Split per chain by the plan's bend, keeping each ask's size and section.* An ask that holds both bends becomes one ask per pass. `MadeFace::ask` still names the original ask, so callers see one blend.
+   - Against: a caller that relied on `Changes` from one draft now gets a composed `Changes`. `Changes::then` is the kernel's own composition, so this is its contract.
+3. *A second pass that meets a mixed corner again is `ViaSetback { Mixed, MixedConvexity }`, not a loop.* That cannot happen with one concave and one convex part, but the guard keeps it total.
+4. `Fallback::ConcaveFirst` is no longer produced by `classify`. It stays in the public API for now: removing it and the `fallback` field touches about 40 asserts shared with parallel rows (see Open).
+
+**Work** (budget units, L prism, r = 1, inside + top; throwaway count, not committed):
+
+| case | before | after |
+| --- | --- | --- |
+| no mixed corner (every existing test) | n | n (same code path; one scan of the routes) |
+| L notch 3×2 | refused BL14d (plan only) | 627 = first plan 310 + pass 1 179 + pass 2 138 |
+| same, as two caller calls | — | 317 |
+
+Wall time is 26.6 ms against 12.9 ms for the two calls by hand. The first plan, which is needed to see the mixed corner and the bends, is about half the work and is thrown away. Reusing its concave chains for pass 1 is Open.
+
+**Sources.** The pin's `blend_corner/mixed.rs` and the fork_cae8618/issue_1475 3×2 were read as references, and research 76's census for the cases. The concave-first order is the general blending-literature practice, recalled rather than re-read. No other kernel's code or docs were read for this sub-step, which reuses closed forms already built (BL9, BL10). No code was copied.
+
+**Check tails:**
+- fmt clean;
+- `cargo clippy -p scx-blend --all-targets -- -D warnings`: clean;
+- `cargo nextest run -p scx-blend`: 96 tests run, 96 passed, 1 skipped;
+- `xtask lint`: passed.
+
+Difftest was not run, because scx-blend is not compared. The difftest's scx-blend use (t_slice7) blends single edges only.
+
+**Open.**
+
+- The smooth wrap with three blended edges: pass 2 asking line + tangent arc + line as one chain gives the torus (major radius rc + rv, minor rv). It fails at finish with `UseEndOffVertex`. At a Plain join between a line run and an arc run, the smooth seam edge between the wall and the fillet is not re-ended to the rails' common end. That is an insert fix, and it would let a caller (or an automatic "wrap" option) ask for the G1 corner.
+- The peg (rails cross; 76's `MIXED_CORNER_RAILS_CROSS`): a convex and a concave round continuing each other G1. It goes through the same two passes. Pass 1's fillet then ends at a smooth vertex of the other convexity, which is untested here and refuses by its own pass's name if not built.
+- Reusing the first plan's concave chains for pass 1, to drop about half the work.
+- Removing `Fallback`, and `ViaSetback.fallback` (always `None` now), in a cleanup once parallel blend rows have merged.
+
+## BL12 as built (11-30)
+
+Corner step 4, a sub-step: the plane cliff join. Two concave rounds share a support `S` and run on into each other at a vertex where each one's other support `L_i` is pinched off by a plane cliff face `W_i`. The two cliffs meet on a third edge (the apex), a line lying in `S`'s plane. Each round runs on onto its cliff and is cut by that cliff's plane. The two cuts meet on `S`'s rail at the point where the apex line, run on, crosses it. The apex edge is re-ended there, and the old vertex is removed. That point `Q` becomes a vertex of five edges: two rails, two ribs and the apex. Every other cliff join stays `Unsupported { row: "BL12" }`.
+
+**What changed** (all in `scx-blend`):
+
+- `corner.rs`:
+  - `classify` routes `Join(Cliff)` to `Built(Join(Cliff))` when the shape qualifies: both rounds are ball rounds between planes along lines, they have equal sizes, and `plane_cliff` holds.
+  - `plane_cliff` (private) checks the topology and geometry:
+    - exactly two blended edges, both concave, sharing one face;
+    - three other edges: one rim edge on each pinched face, plus the apex on both cliffs;
+    - every cliff face a plane;
+    - the apex a line within cosine 1e-9 (`APEX`) of `S`'s plane.
+  - A cliff that fails this is not sent to the vertex blend. A cliff is not a corner of rounds, so no setback applies.
+- `geom.rs`:
+  - At a `Join(Cliff)` end, the face end is `FaceEnd::Cut` on the cliff when one rail runs on (`TraceEnd::Join`) and any rail that leaves does so onto that same cliff.
+  - The cliff is found from the topology by `cliff_face`: the face across the one corner edge that bounds exactly one of the run's supports.
+  - Anything else is `FaceEnd::Corner`, which is refused as before.
+  - The rib is the existing closed-form `round_cut`, which also checks that the cut reaches both rails' ends.
+- `insert.rs`:
+  - `refuse_ends` accepts a cut at a cliff vertex with three other edges.
+  - A cliff cut's rib marks its new vertices as lying on the cliff (`Insert::on_cliff`). The existing `reend` then re-ends the apex edge, run on, at `Q`, and trims each rim edge back to its ledge rail's end. The existing `close_gap` puts each rib into its cliff's loop.
+  - No new topology operator was needed.
+
+**Decisions** (proposed coordinator rulings):
+
+1. **Run on and cut by the cliff's plane, keeping the section.**
+   - For:
+     - It is BL16's one overflow behaviour (04, BL16 Q1) applied at a join: the face across is run on and the round keeps its circle.
+     - The pin's `blend/fillet_corner/topology/join.rs::tangent_cliff_join` does the same for its tangent-pinch case (12060: a boss whose side planes pinch the plate): the round runs past the rim and the cliff planes cut it.
+     - Vida, Martin and Várady's blending survey treats the constant-section round continued across a neighbour as the base case. Parasolid's public documentation describes cliff-edge overflow as the round trimmed by the face across a sharp edge. Both were recalled, not re-read for this row.
+   - Against:
+     - The result has a sharp edge where each round meets its cliff, and a five-edge vertex at `Q`.
+     - A user who wants the cliffs blended into the rounds needs another option: a cliff-edge roll, which is a new definition (BL16 Open 4).
+   - Adversarial check: is the extended cliff region inside the body? Yes. The region added to `W_i` lies between the old rim, the rib and the apex, all in `W_i`'s plane, which holds the apex line. It closes exactly the gap the cut opens. The closed-form volume below includes the spandrel's overlap with the notch extended upward, and it matches to 1e-9 relative.
+2. **Find the cliff from the topology, not from the leave.**
+   - For: a cliff square to the edge (the half-notch's `x = 5` wall) gives no leave. The pinched rail reaches the vertex's own section, so both rails trace as `Join`. Reading the face across the pinched support's rim edge covers both cases with one rule. A leave onto another face still refuses.
+   - Against: it depends on the corner having exactly one rim edge per pinched face. That is `plane_cliff`'s condition anyway.
+   - Adversarial check: the first version used the leave's `onto`. It built the V-notch but failed the half-notch at finish (`LoopNotConnected`) because the square cut came out as a `Join` rib. The truth test caught it.
+3. **Reuse `reend`, and mark rib vertices as on the cliff, instead of adding an apex operator.**
+   - For: the apex is just another edge at the old vertex. Its nearest new vertex on one of its faces is `Q`, at distance 0 on its line, and `reend` already runs an edge on past its end. The marking is limited to cliff cuts, so end-face cuts see exactly the candidates they saw before.
+   - Against: this relies on "nearest new vertex sharing a face", so a rim edge also sees `Q` as a candidate. `Q` is at least `r` from the rim's line, against 0 for the rail's end.
+   - Adversarial check: in both truth cases each rim ends at its rail's end. The degree-3 vertices at `(5 ∓ r/2, 4 - r, 5)` are asserted for all three radii.
+4. **Concave only, planes only.**
+   - For: a convex cliff needs the cliffs trimmed down rather than run on, and curved cliffs need a general cut (BL7n).
+   - Against: the pin's 12060 case is a tangent pinch on curved rims, which stays refused.
+   - Adversarial check: the curved-wall notch is asserted to be `Unsupported` BL12, both in `classify` and in `blend`'s error row.
+
+**Truth** (`crates/scx-blend/tests/cliff.rs`, new):
+
+- The body is a stepped block:
+  - a plate 10 x 10 x 5;
+  - a riser `y` 4..10, `z` 5..10;
+  - a V-notch through the plate with walls from `(3, 0)` and `(7, 0)` to the apex `(5, 4)`.
+- Rounding both halves of the step edge at `r` gives `V = 760 + 10 r² (1 - π/4) - r³ (5/6 - π/4)`. The last term is `∫₀ʳ (r - u)(r - sqrt(r² - u²)) du`, the spandrel over the notch, which is `r - u` wide at `u` from the ledge rail.
+- The half-notch has one wall at `x = 5` (a square cut) and loses half that overlap: `V = 780 + 10 r² (1 - π/4) - r³ (5/6 - π/4) / 2`.
+- Checks at `r` = 0.5, 1 and 2:
+  - volume to 1e-9 relative;
+  - `Class::Solid` and the contract;
+  - faces +2, edges +6, vertices +4;
+  - `Q` of degree 5;
+  - the rail ends of degree 3.
+- Further tests:
+  - `the_step_is_a_cliff_join_this_row_builds`: the plan names one `Join(Cliff)` with three others, and `classify` builds it;
+  - `a_cliff_join_is_the_same_bytes_twice`: bit-equal `scx_record` bytes on a rerun;
+  - `a_curved_cliff_stays_refused`: an arc wall stays BL12.
+- The task row named the pin's `blend_overflow_first.rs`. That test is about two-pass overflow-first rounds meeting as one blend, not a cliff join with a closed form, so the truth here is our own block. No pin numbers are used. No tests were removed or changed.
+
+**Work.** Throwaway count, never committed, over the `end`, `overflow`, `corner`, `insert` and `geom` test binaries (43 tests):
+
+| path | before | after |
+| --- | --- | --- |
+| a cut end (every existing end-face cut) | 0 corner lookups | 176 lookups in all (2 per cut end, each a linear find over the plan's few corners); no budget units, no geometry |
+| `geom::face` ends | — | one kind compare per end |
+| `classify`, non-cliff corners | n | n (the cliff arm runs only on cliffs) |
+| plane cliff (new) | refused BL12 | one closed-form cut per run, the same `round_cut` an end face uses (1 budget unit each); the 3-radius test with check and volume runs in 0.07 s |
+
+**Sources.**
+
+- The pin's `blend/fillet_corner/topology/join.rs` (`tangent_cliff_join` and the 12060 case) and its `blend_overflow_first.rs`, as reference.
+- BL16's write-up for the run-on rule and its sources: Vida, Martin and Várady; Parasolid's overflow documentation. These were recalled, not re-read.
+- No other kernel's code was read for this sub-step, which composes closed forms already built (BL8b's `round_cut`, BL8c's `reend` and `close_gap`). No code was copied.
+
+**Check tails:**
+
+- fmt clean;
+- `cargo clippy -p scx-blend --all-targets -- -D warnings`: clean;
+- `cargo nextest run -p scx-blend -E 'binary(cliff)|binary(corner)|binary(end)|binary(overflow)|binary(insert)|binary(geom)|binary(plan)'`: 61 tests run, 61 passed;
+- `xtask lint`: passed.
+
+Difftest was not run, because scx-blend is not compared.
+
+**Open.**
+
+1. The pin's tangent pinch (12060): curved rims tangent to the chain, on a boss foot that is not a plane round. It stays BL12 and needs the general cut (BL7n) and a rail that leaves tangentially.
+2. Cliffs whose apex is not in `S`'s plane: the two cuts then meet `S`'s rail at different points, and the gap needs a patch between them.
+3. Convex cliffs: the cliffs are trimmed rather than run on.
+4. A pinched ledge that is one face, with the vertex twice in its loop: the face splits in two. `plane_cliff` refuses it, because one rim edge per pinched face fails.
+5. Net rounds (Smooth, Conic, laws, chords) at a cliff: `round_cut` covers plane cuts of nets, but routing is limited to ball rounds for now.
+6. Overflow at a corner (BL16 Open 5), still `Interacts`.

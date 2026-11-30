@@ -1,9 +1,9 @@
 // Written for solidcorex. Apache-2.0.
-//! A profile's segment: a straight line or a circular arc between two given points, or a
-//! whole circle, which is a loop on its own.
+//! A profile's segment: a straight line, a circular or elliptical arc, or a cubic Bézier
+//! between two given points, or a whole circle, which is a loop on its own.
 
 use scx_num::frame::Sense;
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 
 /// A segment of a profile loop, from `start` to `end`.
 ///
@@ -44,6 +44,41 @@ pub enum Segment {
         /// The sense of travel about the centre.
         sense: Sense,
     },
+    /// The arc of the ellipse `centre + major cos φ + ratio perp(major) sin φ` (`perp` the
+    /// quarter turn counter-clockwise) from `start` to `end`: `φ` rising for
+    /// [`Sense::Forward`] (counter-clockwise), falling for [`Sense::Reversed`]. The ends lie
+    /// on the ellipse within the resolution; the segment stands for the ellipse between
+    /// their parameters `φ = atan2(y / b, x / a)` in the ellipse's axes. Equal ends are a
+    /// degenerate arc: a whole ellipse is two arcs.
+    Ellipse {
+        /// The ellipse's centre.
+        centre: Point2,
+        /// The semi-axis along `φ = 0`, its length `a`.
+        major: Vec2,
+        /// `b / a`, the other semi-axis's length over `major`'s (any positive ratio: above
+        /// 1 the `major` axis is the shorter one).
+        ratio: f64,
+        /// First end.
+        start: Point2,
+        /// Second end.
+        end: Point2,
+        /// The sense of travel about the centre.
+        sense: Sense,
+    },
+    /// The polynomial cubic Bézier `(1-s)^3 start + 3 (1-s)^2 s c1 + 3 (1-s) s^2 c2 + s^3 end`,
+    /// `s` from 0 to 1: a non-rational NURBS span. Its tangent must keep within an open half
+    /// turn (its control polygon's legs within one open half-plane of directions), so it
+    /// never crosses itself.
+    Cubic {
+        /// First end.
+        start: Point2,
+        /// The control point after `start`.
+        c1: Point2,
+        /// The control point before `end`.
+        c2: Point2,
+        /// Second end.
+        end: Point2,
+    },
 }
 
 impl Segment {
@@ -76,11 +111,88 @@ impl Segment {
         }
     }
 
+    /// The arc of the ellipse about `centre` with semi-axis `major` and the other semi-axis
+    /// `ratio` times its length, from `start` to `end`, counter-clockwise when `sense` is
+    /// [`Sense::Forward`].
+    #[must_use]
+    pub const fn ellipse(
+        centre: Point2,
+        major: Vec2,
+        ratio: f64,
+        [start, end]: [Point2; 2],
+        sense: Sense,
+    ) -> Self {
+        Self::Ellipse {
+            centre,
+            major,
+            ratio,
+            start,
+            end,
+            sense,
+        }
+    }
+
+    /// The cubic Bézier from `start` to `end` with inner control points `c1` and `c2`.
+    #[must_use]
+    pub const fn cubic(start: Point2, c1: Point2, c2: Point2, end: Point2) -> Self {
+        Self::Cubic { start, c1, c2, end }
+    }
+
+    /// Whether it is an ellipse arc or a cubic: a segment the offset, the Boolean and the
+    /// join do not take (they refuse it by name), and a taper builds as a drafted wall.
+    #[must_use]
+    pub const fn is_general(&self) -> bool {
+        matches!(self, Self::Ellipse { .. } | Self::Cubic { .. })
+    }
+
+    /// The point at `s` in `[0, 1]` along it, the one parameter every kind shares: a line's
+    /// fraction of its length, an arc's, a circle's or an ellipse arc's fraction of its
+    /// sweep (an ellipse's parameter `φ` running from its start's to its end's), a cubic's
+    /// Bernstein parameter.
+    #[must_use]
+    pub fn point_at(&self, s: f64) -> Point2 {
+        crate::general::Param::of(self).at(s)
+    }
+
+    /// The derivative along it at `s` in `[0, 1]`, by the parameter of
+    /// [`Segment::point_at`]: it points the way the segment runs.
+    #[must_use]
+    pub fn derivative_at(&self, s: f64) -> Vec2 {
+        let d = crate::general::Param::of(self).deriv(crate::cert::Iv::exact(s));
+        Vec2::new(d.x.0.mid(), d.y.0.mid())
+    }
+
+    /// An ellipse arc's parameter `φ` at its start and its signed sweep (positive
+    /// counter-clockwise), the arc being `centre + A cos φ + B sin φ` with `A` its major
+    /// axis and `B` that turned a quarter turn counter-clockwise and scaled by its ratio, as
+    /// a region reads it ([`Segment::point_at`]); `None` for any other kind.
+    #[must_use]
+    pub fn ellipse_angles(&self) -> Option<(f64, f64)> {
+        match *self {
+            Self::Ellipse {
+                centre,
+                major,
+                ratio,
+                start,
+                end,
+                sense,
+            } => {
+                let p0 = crate::general::ellipse_phi(centre, major, ratio, start);
+                let p1 = crate::general::ellipse_phi(centre, major, ratio, end);
+                Some((p0, crate::general::sweep(p0, p1, sense)))
+            }
+            _ => None,
+        }
+    }
+
     /// Where it starts: a circle's seam.
     #[must_use]
     pub const fn start(&self) -> Point2 {
         match *self {
-            Self::Line { start, .. } | Self::Arc { start, .. } => start,
+            Self::Line { start, .. }
+            | Self::Arc { start, .. }
+            | Self::Ellipse { start, .. }
+            | Self::Cubic { start, .. } => start,
             Self::Circle { centre, radius, .. } => seam(centre, radius),
         }
     }
@@ -89,7 +201,10 @@ impl Segment {
     #[must_use]
     pub const fn end(&self) -> Point2 {
         match *self {
-            Self::Line { end, .. } | Self::Arc { end, .. } => end,
+            Self::Line { end, .. }
+            | Self::Arc { end, .. }
+            | Self::Ellipse { end, .. }
+            | Self::Cubic { end, .. } => end,
             Self::Circle { centre, radius, .. } => seam(centre, radius),
         }
     }
@@ -110,6 +225,15 @@ impl Segment {
                 radius,
                 sense,
             } => Self::circle(centre, radius, sense.reversed()),
+            Self::Ellipse {
+                centre,
+                major,
+                ratio,
+                start,
+                end,
+                sense,
+            } => Self::ellipse(centre, major, ratio, [end, start], sense.reversed()),
+            Self::Cubic { start, c1, c2, end } => Self::cubic(end, c2, c1, start),
         }
     }
 
@@ -123,18 +247,44 @@ impl Segment {
                 sense,
                 ..
             } => Self::arc(centre, start, end, sense),
+            Self::Ellipse {
+                centre,
+                major,
+                ratio,
+                start,
+                sense,
+                ..
+            } => Self::ellipse(centre, major, ratio, [start, end], sense),
+            Self::Cubic { start, c1, c2, .. } => Self::cubic(start, c1, c2, end),
             Self::Circle { .. } => self,
         }
     }
 
-    /// Every coordinate it holds, a circle's radius among them.
-    pub(crate) const fn coordinates(&self) -> [f64; 6] {
+    /// Every coordinate it holds, a circle's radius and an ellipse's ratio among them.
+    pub(crate) const fn coordinates(&self) -> [f64; 9] {
         match *self {
-            Self::Line { start, end } => [start.x, start.y, end.x, end.y, 0.0, 0.0],
+            Self::Line { start, end } => [start.x, start.y, end.x, end.y, 0.0, 0.0, 0.0, 0.0, 0.0],
             Self::Arc {
                 centre, start, end, ..
-            } => [start.x, start.y, end.x, end.y, centre.x, centre.y],
-            Self::Circle { centre, radius, .. } => [centre.x, centre.y, radius, 0.0, 0.0, 0.0],
+            } => [
+                start.x, start.y, end.x, end.y, centre.x, centre.y, 0.0, 0.0, 0.0,
+            ],
+            Self::Circle { centre, radius, .. } => {
+                [centre.x, centre.y, radius, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+            }
+            Self::Ellipse {
+                centre,
+                major,
+                ratio,
+                start,
+                end,
+                ..
+            } => [
+                start.x, start.y, end.x, end.y, centre.x, centre.y, major.x, major.y, ratio,
+            ],
+            Self::Cubic { start, c1, c2, end } => {
+                [start.x, start.y, c1.x, c1.y, c2.x, c2.y, end.x, end.y, 0.0]
+            }
         }
     }
 }

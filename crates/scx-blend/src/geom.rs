@@ -36,6 +36,14 @@
 //!   corner's other edges share one face besides the supports): the round
 //!   cut by that face's surface is the rib, in closed form ([`scx_ssi::analytic::intersect`],
 //!   or a net's section where the face is the section's plane), a [`FaceEnd::Cut`];
+//! - the vertex is a [`JoinKind::Cliff`] join, the rail on the shared face runs on into the
+//!   next edge and the other leaves onto (or runs on to) the cliff across its pinched face
+//!   (row `BL12`): the cliff's cut of the round is the rib, a [`FaceEnd::Cut`] as above,
+//!   reaching the running rail where the cliff crosses it;
+//! - the vertex is an [`EndKind::AtSmooth`] end the corner step builds (a plane round along a
+//!   line, row `BL10`): both rails stop at the vertex's spine parameter, and the section
+//!   there, on the plane through the vertex square to the edge, is the rib, a
+//!   [`FaceEnd::Capped`] (a rail that leaves before it is [`GeomError::CapShort`]);
 //! - otherwise the end is the corner step's (row `BL9`) or the overflow's (`BL16`): the rails
 //!   end where they leave, and no rib is built, a [`FaceEnd::Corner`].
 //!
@@ -252,6 +260,16 @@ pub enum FaceEnd {
         /// The vertex.
         vertex: VertexId,
     },
+    /// The chain ends where its edge runs on tangentially into an unasked sharp edge
+    /// ([`EndKind::AtSmooth`], row `BL10`): the round stops at the plane through `vertex`
+    /// square to the edge, its section there the rib, and the cap face between the rib and
+    /// the vertex closes it.
+    Capped {
+        /// The vertex.
+        vertex: VertexId,
+        /// The section at the vertex.
+        rib: Rib,
+    },
     /// A corner solved by [`blend`](crate::blend) (row `BL9`): the round ends on one of the
     /// corner's ribs, shared by every face at the corner that names the same `slot` (a
     /// mitre's two rounds, or a round and the ball at a three-round corner).
@@ -291,6 +309,14 @@ pub enum GeomError {
         /// The traced edge.
         edge: EdgeId,
         /// The end face.
+        face: FaceId,
+    },
+    /// The rail on `face` leaves it before the cap at a smooth vertex (row `BL10`): the round
+    /// overflows short of the vertex, the overflow rows' (`BL16`).
+    CapShort {
+        /// The traced edge.
+        edge: EdgeId,
+        /// The rail's face.
         face: FaceId,
     },
     /// The tolerance is not finite and above zero.
@@ -349,6 +375,7 @@ impl GeomError {
             }
             Self::NeedsFitter { .. }
             | Self::RibNeedsGeneral { .. }
+            | Self::CapShort { .. }
             | Self::Net { .. }
             | Self::Surface { .. }
             | Self::Orient { .. }
@@ -367,6 +394,7 @@ impl GeomError {
             Self::NoTrace { .. } => "geom_no_trace",
             Self::NeedsFitter { .. } => "geom_needs_fitter",
             Self::RibNeedsGeneral { .. } => "geom_rib_needs_general",
+            Self::CapShort { .. } => "geom_cap_short",
             Self::Tolerance => "geom_tolerance",
             Self::Empty { .. } => "geom_empty",
             Self::Net { .. } => "geom_net",
@@ -393,6 +421,11 @@ impl fmt::Display for GeomError {
                 f,
                 "the round along edge {edge:?} has no closed-form cut by end face {face:?}: \
                  row BL7n's intersector"
+            ),
+            Self::CapShort { edge, face } => write!(
+                f,
+                "the rail along edge {edge:?} leaves face {face:?} before the cap at the \
+                 smooth vertex: row BL16's overflow"
             ),
             Self::Tolerance => write!(f, "the tolerance is not finite and above zero"),
             Self::Empty { edge } => write!(f, "the rails along edge {edge:?} span nothing"),
@@ -471,6 +504,7 @@ enum EndAt {
     Join(VertexId, f64),
     Cut(VertexId, FaceId),
     Corner(VertexId),
+    Capped(VertexId, f64),
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -508,6 +542,38 @@ fn face(
             }
         }
     }
+    // at a smooth vertex's cap (row BL10) both rails stop at the vertex's spine parameter,
+    // once each rail is on its face up to it: its trace left the face no earlier (a bracket
+    // holding the vertex is the face's own edge in the cap plane)
+    let tv = match edge.shape() {
+        scx_brep::EdgeShape::Curve { interval, .. } => [interval.min(), interval.max()],
+        scx_brep::EdgeShape::Collapsed => return Err(GeomError::Empty { edge: e }),
+    };
+    let kinds = [verts.0, verts.1].map(|v| plan.corner(v).map(crate::Corner::kind));
+    if kinds
+        .iter()
+        .any(|k| matches!(k, Some(CornerKind::End(EndKind::AtSmooth { .. }))))
+    {
+        for ((r, traced), face) in runs.iter_mut().zip(run.ends()).zip(run.faces()) {
+            let at_ends = r.iter_mut().zip(traced).zip(kinds).zip(tv).zip([-1.0, 1.0]);
+            for ((((slot, at), kind), t), out) in at_ends {
+                if !matches!(kind, Some(CornerKind::End(EndKind::AtSmooth { .. }))) {
+                    continue;
+                }
+                let reached = match at {
+                    TraceEnd::Boundary {
+                        bracket: [_, t_out],
+                    } => t_out,
+                    TraceEnd::RunsOut { t: at } => at,
+                    TraceEnd::Join { .. } => t,
+                };
+                if !(out * (reached - t) >= 0.0) {
+                    return Err(GeomError::CapShort { edge: e, face });
+                }
+                *slot = t;
+            }
+        }
+    }
     let [[e00, e01], [e10, e11]] = run.ends();
     let [[r00, r01], [r10, r11]] = runs;
     let at_ends = [
@@ -515,10 +581,24 @@ fn face(
         (1, verts.1, e01, e11, r01, r11),
     ];
     let ends = at_ends.map(|(end, v, a, b, ta, tb)| {
-        let kind = plan.corner(v).map(crate::Corner::kind);
+        let kind = kinds.get(end).copied().flatten();
         // a plain join shares its section; the rail on a face that runs on smoothly into
         // the next edge's face crosses that seam (a boundary), the other runs on (a join)
         let plain = kind == Some(CornerKind::Join(JoinKind::Plain));
+        if let Some(CornerKind::End(EndKind::AtSmooth { .. })) = kind {
+            return EndAt::Capped(v, if end == 0 { ta.min(tb) } else { ta.max(tb) });
+        }
+        // a plane cliff (row BL12): the rail on the shared face runs on, the rail on the
+        // pinched face leaves onto its cliff (or runs on to it, a cliff square to the edge),
+        // and the cliff cuts the round
+        if kind == Some(CornerKind::Join(JoinKind::Cliff)) {
+            let runs_on = matches!(a, TraceEnd::Join { .. }) || matches!(b, TraceEnd::Join { .. });
+            let onto = [leave(0, end), leave(1, end)].map(|l| l.map(Leave::onto));
+            return match cliff_face(body, plan, v, run.faces()) {
+                Some(f) if runs_on && onto.iter().flatten().all(|&o| o == f) => EndAt::Cut(v, f),
+                _ => EndAt::Corner(v),
+            };
+        }
         match (a, b) {
             (TraceEnd::Join { vertex }, TraceEnd::Join { .. }) => return EndAt::Join(vertex, ta),
             (TraceEnd::Join { .. }, _) if plain => return EndAt::Join(v, ta),
@@ -656,6 +736,10 @@ impl Ctx<'_> {
                     rib: self.round_cut(&surface, &rails, end, f, budget)?,
                 },
                 EndAt::Corner(vertex) => FaceEnd::Corner { vertex },
+                EndAt::Capped(vertex, t) => FaceEnd::Capped {
+                    vertex,
+                    rib: self.round_section(&surface, t, budget)?,
+                },
             });
         }
         let ends: [FaceEnd; 2] = out
@@ -905,6 +989,10 @@ impl Ctx<'_> {
                     }
                 }
                 EndAt::Corner(vertex) => FaceEnd::Corner { vertex },
+                EndAt::Capped(vertex, t) => FaceEnd::Capped {
+                    vertex,
+                    rib: section(t, budget)?,
+                },
             });
         }
         let ends: [FaceEnd; 2] = out.try_into().map_err(|_| orient)?;
@@ -979,6 +1067,28 @@ fn end_face(body: &Brep, plan: &Plan, v: VertexId, supports: [FaceId; 2]) -> Opt
         [f] => Some(*f),
         _ => None,
     }
+}
+
+/// The cliff at a [`JoinKind::Cliff`] vertex `v` for the round on `supports`: the face across
+/// the one edge of the corner not blended that bounds exactly one support (its pinched face).
+fn cliff_face(body: &Brep, plan: &Plan, v: VertexId, supports: [FaceId; 2]) -> Option<FaceId> {
+    let mut found = None;
+    for e in plan.corner(v)?.others() {
+        let faces: Vec<FaceId> = body.edge(*e)?.fins().map(|f| f.face).collect();
+        let [f0, f1] = faces[..] else {
+            continue;
+        };
+        let cliff = match (supports.contains(&f0), supports.contains(&f1)) {
+            (true, false) => f1,
+            (false, true) => f0,
+            _ => continue,
+        };
+        if found.is_some() {
+            return None;
+        }
+        found = Some(cliff);
+    }
+    found
 }
 
 /// The box of `points`.
