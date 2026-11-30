@@ -909,9 +909,13 @@ impl Insert<'_> {
             }
             ids.push(chain_ids);
         }
+        let mut contact_edges = Vec::new();
         for cf in extra {
             budget.charge(1)?;
-            self.add_corner_face(cf, all, &ids)?;
+            let contacts = self.contacts(cf)?;
+            touched.extend(cf.contacts.iter().map(|c| c.face));
+            contact_edges.extend(contacts.iter().map(|c| c.0));
+            self.add_corner_face(cf, &contacts, all, &ids)?;
         }
         touched.extend(cap_faces);
         touched.sort_unstable();
@@ -925,6 +929,7 @@ impl Insert<'_> {
             .collect();
         new_edges.extend(ribs.iter().flatten().flatten());
         new_edges.extend(cap_edges);
+        new_edges.extend(contact_edges);
         for face in touched {
             self.fit_face(face, &new_edges)?;
         }
@@ -1083,17 +1088,37 @@ impl Insert<'_> {
         Ok(id)
     }
 
-    /// Adds a corner's face on its ribs, counter-clockwise in its uv, on the sides of the
-    /// blend face it takes them from where their normals agree across the rib.
+    /// A corner face's contact edges (a suitcase's top circle, row `BL13`), each put in its
+    /// support face's gap between two rails' ends, with its pcurve on the corner face.
+    fn contacts(&mut self, cf: &CornerFace) -> Result<Vec<(EdgeId, Curve2)>, InsertError> {
+        let mut out = Vec::with_capacity(cf.contacts.len());
+        for c in &cf.contacts {
+            let id = self.rib(cf.vertex, &c.curve, c.over)?;
+            self.close_gap(c.face, id, c.on_face.clone(), c.over)?;
+            out.push((id, c.on_corner.clone()));
+        }
+        Ok(out)
+    }
+
+    /// Adds a corner's face on its ribs and `contacts`, counter-clockwise in its uv, on the
+    /// sides of the blend face it takes them from where their normals agree across the rib.
     fn add_corner_face(
         &mut self,
         cf: &CornerFace,
+        contacts: &[(EdgeId, Curve2)],
         all: &[Vec<BlendFace>],
         ids: &[Vec<FaceId>],
     ) -> Result<FaceId, InsertError> {
         let v = cf.vertex;
         let bad = InsertError::Rib { vertex: v };
-        let mut pieces = Vec::with_capacity(cf.ribs.len());
+        let mut pieces = Vec::with_capacity(cf.ribs.len() + contacts.len());
+        for (id, pc) in contacts {
+            let edge = self.draft.edge(*id).ok_or_else(|| bad.clone())?;
+            let EdgeShape::Curve { interval, .. } = edge.geometry().shape else {
+                return Err(bad);
+            };
+            pieces.push((*id, edge.ends(), pc.clone(), interval));
+        }
         for (slot, pc) in &cf.ribs {
             let id = self
                 .ribs

@@ -10,6 +10,11 @@
 //! - a ball where three equal rounds meet on a block corner: the corner cube `r³` less the
 //!   sphere's octant, `r³ (1 − π/6)`, with each round's straight part `L − r`.
 //!
+//! - a suitcase corner (row `BL13`), rounds `r` on the block's x and y edges and `R >= 2 r`
+//!   on its z edge: below the top `r` each section is the square with its corner rounded by
+//!   `R`; within it, at `s` below the top with `h = √(r² − s²)`, the square `[0, 10 − r + h]²`
+//!   with its corner rounded by `R − r + h` about the large axis (the torus's section).
+//!
 //! - a mixed corner on an L prism of height `h` (row `BL11`): the concave fillet adds its
 //!   section along `h`, and each convex round, ending on the fillet's tangent line on the
 //!   top face, takes its section off its length `5 − r` from there.
@@ -457,12 +462,10 @@ fn every_corner_gets_a_route() {
                     why: SetbackWhy::UnequalSizes,
                     fallback: None,
                 },
-                CornerKind::Meet { .. } if asks.len() == 1 => CornerRoute::Built(CornerEvent::Ball),
-                _ => CornerRoute::ViaSetback {
-                    event: CornerEvent::Ball,
-                    why: SetbackWhy::UnequalSizes,
-                    fallback: None,
-                },
+                // equal rounds meet on a sphere; x and y at 1 with z at 2 are a suitcase
+                // corner on a horn torus (row BL13)
+                CornerKind::Meet { .. } => CornerRoute::Built(CornerEvent::Ball),
+                other => panic!("no such corner here: {other:?}"),
             };
             assert_eq!(route, want, "{:?}", c.kind());
         }
@@ -775,5 +778,121 @@ fn chord_width_and_chamfer_rails_set_the_setbacks_per_face() {
     for q in sx.section {
         let ok = (q - p(7.0, 9.0, 10.0)).length() < 1e-9 || (q - p(7.0, 10.0, 8.0)).length() < 1e-9;
         assert!(ok, "{q:?}");
+    }
+}
+
+/// The volume the suitcase corner leaves of the block: rounds `r` on x and y, `big` on z.
+fn suitcase_volume(r: f64, big: f64) -> f64 {
+    let (c, k, m) = (10.0 - r, 1.0 - FRAC_PI_4, big - r);
+    let slab = 100.0 * r - (c * c * r + c * PI * r * r / 2.0 + 2.0 * r * r * r / 3.0);
+    let corner = k * (m * m * r + m * PI * r * r / 2.0 + 2.0 * r * r * r / 3.0);
+    1000.0 - (k * big * big * c + slab + corner)
+}
+
+fn tori(b: &Brep) -> Vec<scx_surface::Torus> {
+    b.faces()
+        .filter_map(|f| match f.surface() {
+            Surface::Torus(t) => Some(*t),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_suitcase_volume_at_equal_radii_is_the_ball_s() {
+    for r in [0.5, 1.0, 2.5] {
+        let ball = r * r * r * (1.0 - PI / 6.0) + 3.0 * section(r) * (10.0 - r);
+        close(suitcase_volume(r, r), 1000.0 - ball);
+    }
+}
+
+#[test]
+fn two_equal_rounds_and_a_larger_square_one_meet_on_a_torus() {
+    // R = 2 r is the horn torus
+    for (r, big) in [(1.0, 2.0), (1.0, 3.0), (1.0, 4.0), (0.5, 2.5), (2.0, 4.0)] {
+        let body = block();
+        let [x, y, z] = corner_edges(&body);
+        let asks = [ask(vec![x, y], r), ask(vec![z], big)];
+        let plan = planned(&body, &asks);
+        let corner = plan
+            .corners()
+            .iter()
+            .find(|c| c.blended().len() == 3)
+            .unwrap();
+        assert_eq!(
+            classify(&body, &plan, &asks, corner, &BlendOptions::default()),
+            CornerRoute::Built(CornerEvent::Ball)
+        );
+        let got = run(&body, &asks).unwrap();
+        let out = &got.done.body;
+        sound(out);
+        close(vol(out), suitcase_volume(r, big));
+        // six faces, three rounds and the torus
+        assert_eq!(out.faces().len(), 10);
+        let t = tori(out);
+        assert_eq!(t.len(), 1, "{r} {big}");
+        close(t[0].major().mm(), big - r);
+        close(t[0].minor().mm(), r);
+        let o = t[0].frame().origin();
+        assert!(
+            (o - p(10.0 - big, 10.0 - big, 10.0 - r)).length() < 1e-9,
+            "{o:?}"
+        );
+        assert!(spheres(out).is_empty());
+    }
+}
+
+#[test]
+fn the_suitcase_corner_is_bit_equal_run_to_run() {
+    let body = block();
+    let [x, y, z] = corner_edges(&body);
+    let asks = [ask(vec![x, y], 1.0), ask(vec![z], 3.0)];
+    let a = run(&body, &asks).unwrap();
+    let b = run(&body, &asks).unwrap();
+    assert_eq!(tori(&a.done.body), tori(&b.done.body));
+    assert_eq!(vol(&a.done.body).to_bits(), vol(&b.done.body).to_bits());
+}
+
+#[test]
+fn unequal_rounds_off_the_suitcase_go_to_the_vertex_blend_by_name() {
+    let body = block();
+    let [x, y, z] = corner_edges(&body);
+    let cases = [
+        // r < R < 2 r: a spindle torus
+        (
+            vec![ask(vec![x, y], 1.0), ask(vec![z], 1.5)],
+            SetbackWhy::SpindleTorus,
+        ),
+        // the odd round smaller
+        (
+            vec![ask(vec![x, y], 2.0), ask(vec![z], 1.0)],
+            SetbackWhy::UnequalSizes,
+        ),
+        // no two equal
+        (
+            vec![ask(vec![x], 1.0), ask(vec![y], 2.0), ask(vec![z], 3.0)],
+            SetbackWhy::UnequalSizes,
+        ),
+    ];
+    for (asks, why) in cases {
+        let plan = planned(&body, &asks);
+        let corner = plan
+            .corners()
+            .iter()
+            .find(|c| c.blended().len() == 3)
+            .unwrap();
+        assert_eq!(
+            classify(&body, &plan, &asks, corner, &BlendOptions::default()),
+            CornerRoute::ViaSetback {
+                event: CornerEvent::Ball,
+                why,
+                fallback: None,
+            }
+        );
+        let err = run(&body, &asks).unwrap_err();
+        assert!(
+            matches!(err, InsertError::ViaSetback { why: w, .. } if w == why),
+            "{err:?}"
+        );
     }
 }
