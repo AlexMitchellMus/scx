@@ -14,6 +14,8 @@ scx-curve = { path = "../scx-curve" }
 scx-num = { path = "../scx-num" }
 # The one-sided evaluation approach the support jets take.
 scx-nurbs = { path = "../scx-nurbs" }
+# The net's rows a rolling face's rails and sections are (BL8b).
+scx-nurbs-surface = { path = "../scx-nurbs-surface" }
 # The analytic kinds' implicit forms the intersector reads its crossings from (BL7a).
 scx-ssi = { path = "../scx-ssi" }
 # The blend definition, its stations and the certified rail spans (BL1-BL3, BL6).

@@ -8445,3 +8445,80 @@ on each face, and stage 5 writes it as given in place of a fit.
   `Defect(Build)` (torus/sphere/turned); BO23c neither closes nor types them.
 - **Open.** The bounded-`u` seam (`build`); the NURBS/NURBS `ssi_pair`; the mass
   integrator's cost on NURBS results; `nurbsreach`.
+
+### 13.85d BO23d as built (11-30): the bounded-`u` seam and `nurbsreach`
+
+13.85c's three `build` cases and the two distributivity sections parked as `nurbsreach`.
+
+- **Split at the seam.** `build`'s `one_loop` joins a face's loops that pass one vertex,
+  shifted by whole periods. On a closed NURBS face `u` is bounded (the sphere twin's
+  `[0, 1]`, the pipe's `[0, 4 pi]`), so a kept piece the seam crosses has two loops that
+  meet at the vertex in space but a whole `u` range apart in uv, and the draft's closure
+  check ended `LoopOpenInUv`. Now, when the gap left after whole periods is more than
+  `SAME_UV`, the other loop and the holes inside it go to a new face on the same surface,
+  kept and derived as the first was: one face at each end of the `u` range. The face's
+  domain is not touched (13.85c's decision stands: no period the surface does not claim).
+- **One call, earlier.** `one_loop` now runs once, after the vertices are settled and
+  before the shells, not just before finishing. `pinch::nest` finishes a copy of the draft
+  while sorting shells; with the join still pending, that copy raised `VertexOnTwoLoops`
+  on torus/sphere/turned's torus face, the `Defect(Build)`.
+- **Join across a dropped seam.** sphere/cyl/cone's `Defect(LooseSection { faces: [0, 5] })`
+  was two branches on the cone face of a Boolean result whose seam was gone: each ran rim
+  to rim, and the two met only across where the seam had been, a point no node merges.
+  `faceface`'s `traced` now joins an arc that ends on a rim to one that starts on a rim when
+  their 3D ends agree to tolerance and, on each face, the pcurve ends meet in uv to 1e-12
+  after a whole-period shift (the second pcurve moved, then joined); a joined arc whose ends
+  meet is closed. The periods are taken only where the face's box spans a full period and
+  no edge of the face is used twice: a face that still has its seam keeps the old path.
+  Without that guard the join also fired on torus/abut (commutativity of intersection) and
+  abut/torus (volume relations), which then failed `Undecided { face: 7 }`.
+- **Where each case stops:**
+
+  | case | before (9665c341) | BO23d |
+  | --- | --- | --- |
+  | spheres NURBS/analytic Intersect | `build` (`LoopOpenInUv`) | volume to 1e-6 |
+  | sphere cap | `build` (`LoopOpenInUv`) | volume to 1e-6 |
+  | bicylinder NURBS pipe | `build` (`LoopOpenInUv`) | volume to 1e-6 |
+  | distributivity sphere/cyl/cone | `Defect(LooseSection)` | passes (both sides agree with the oracle) |
+  | distributivity torus/sphere/turned | `Defect(Build)` | `Unsupported(Mass(SignUndecided))`, counted unsupported |
+
+  The other `nurbs` cases and the rest of the suite are unchanged (269 tests pass).
+- **torus/sphere/turned.** Built through, the left side `I(P(7), U(P(4), P(5)))` stops at
+  `nest`'s shell sign: `scx_mass::volume_sign` gives `SignUndecided` on shell 1, whose torus
+  loop crosses both seams. Every face area of that shell is certified; the enclosure stays
+  at about ±1800 even with an unlimited budget, so the sign engine, not the Boolean, is what
+  is left. It is now a typed refusal (`BooleanUnsupported::Mass`), not a defect.
+- **Time** (same lane, `ALG_ONLY` throwaway filter, two runs each): sphere/cyl/cone 17.9 s
+  and 16.7 s before, 44.7 s and 43.2 s after; torus/sphere/turned 6.1 s and 5.9 s before,
+  13.5 s and 9.8 s after. Per step (throwaway timers): before, the case stopped in the left
+  Intersect after 0.12 s and only the right side was judged (13.2 s); after, the left
+  Intersect takes 1.3 s and its oracle judge 25.5 s, the right side the same 13.2 s. The
+  added time is the judge of a result the base never built (the mass integrator on NURBS
+  and cone results, 13.85c's open cost), not `rim_join` or the earlier `one_loop`.
+  torus/sphere/turned's left Intersect: 0.90 s to `Defect(Build)` before, 5.1 s to the
+  sign refusal after.
+- **Work** (throwaway counters, whole `scx-boolean` suite plus `t_slice`/`t_ssi`): rim
+  pairs whose 3D ends meet, 926 tried, 3 joined (14 tried and 1 joined in the two `nurbsreach` sections;
+  the rest fail the uv test at once, two end evaluations each); faces split by `one_loop`, 3
+  (the three `build` cases); `volume_sign` calls 65 before, 67 after, the 2 more all in the
+  two `nurbsreach` sections, which now run (65 in the rest, as before). `slice_work.txt`
+  blessed on the base and on the branch is byte-identical; `t_slice`/`t_ssi` made no
+  counted calls.
+- **Decided: two faces, not a periodic twin.** For: each face stays inside the surface's own
+  `u` range, and no domain or period is invented. Against:
+  one operand face becomes two result faces, so a later merge of the faces of one surface
+  sees a seam edge it did not make. Decided: join across a dropped seam only on a face with
+  no edge used twice. For: the join is then exactly the missing seam node; on a face with
+  its seam the old node joins are complete. Against: a Boolean result that kept a seam
+  edge on a face that is used once elsewhere would not get the join; none in the suite.
+- **Tests.** The three `nurbs` cases are `now: None` and check their volume. Removed on
+  purpose: the KNOWN entries `("nurbsreach", "distributivity", "sphere/cyl/cone")` and
+  `("nurbsreach", "distributivity", "torus/sphere/turned")`, and the ignored
+  `known_nurbsreach` test that ran them. They proved those two sections still ended in
+  `Defect(LooseSection)` and `Defect(Build)`; the sweep now runs both (one passes, one is
+  an unsupported refusal), so the parking is gone.
+- **Open.** scx-mass's sign engine on a shell whose torus loop crosses both seams:
+  `distributivity_of_intersection_over_union`, case "torus/sphere/turned",
+  `I(P(7), U(P(4), P(5)))`, gives `Unsupported(Mass(SignUndecided))` (enclosure about
+  ±1800 at any budget). Still open from 13.85c: NURBS/NURBS `ssi_pair`; the mass
+  integrator's cost on NURBS results.

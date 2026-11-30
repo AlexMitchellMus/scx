@@ -30,15 +30,25 @@
 //! edge ends at ([`CornerKind`]) and every rail that leaves its face before its corner
 //! ([`Overflow`]), in a fixed order. It builds nothing: which builder takes a corner is row
 //! `BL9`'s `classify`, and how an overflow is built and ordered is row `BL16`'s.
+//!
+//! `BL8b`, the face geometry: [`faces`] reads one planned chain into a [`BlendFace`] per run:
+//! the surface (the analytic round where the definition is one, else the certified net as a
+//! procedural blend surface), each rail as a curve by the spine parameter with its pcurves on
+//! the face and on the support (closed forms where they hold, else the traced rail with its
+//! bound), and each end as the shared section where the chain runs on, the round cut by the
+//! end face in closed form where it ends on one, or the corner step's. A support that is not
+//! analytic is row `BL8n`'s, refused by name. It builds nothing: insertion is row `BL8c`'s.
 
 mod chain;
 mod error;
+mod geom;
 mod leave;
 mod plan;
 mod trace;
 
 pub use chain::{Chain, Link, sides};
 pub use error::{PlanError, TraceError};
+pub use geom::{BlendFace, FaceEnd, FaceRail, GeomError, Rib, faces};
 pub use leave::{Leave, leaves};
 pub use plan::{
     Bend, BlendAsk, Corner, CornerKind, EndKind, JoinKind, Overflow, Plan, Planned, plan,
