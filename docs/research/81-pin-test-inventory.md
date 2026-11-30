@@ -2249,7 +2249,7 @@ certified_line, assert_valid, p1-p11, exact_pieces, approximate), and the group 
 `procedural_blend`, `from_parameters`, `implicit`, `curve_bounded_surface`, `geom/grid`,
 `kernel` and ops tests homed in scx-surface; 267 rows). Planning gaps: CV editing, surface join,
 the degenerate-net test, closure detection of a written net.
-## 15. TP-ssi-local as built (11-30)
+## 17. TP-ssi-local as built (11-30)
 
 **Slice.** The surface intersector's local cases and the keep-features cases. The rows are the
 G rows whose §2 match put them in `scx-ssi` (the pin's `intersect/` source tests, the `solidcore-ssi`
