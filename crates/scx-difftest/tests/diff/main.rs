@@ -30,6 +30,7 @@ mod pin_truths;
 mod solvers;
 mod t_algo;
 mod t_bern;
+mod t_blend_replay;
 mod t_bodies;
 mod t_btree;
 mod t_curve;
