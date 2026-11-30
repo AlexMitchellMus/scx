@@ -3748,7 +3748,14 @@ only, nothing committed).
   accuracy. A heal that raises the edge does nothing. Found and fixed here.
 - None in the pin.
 
-**Checks.** CHECKS_TAIL
+**Checks** (after merging main):
+- `cargo fmt --check`: clean.
+- `cargo clippy -p scx-import-sc -p scx-difftest --all-targets -- -D warnings`: clean.
+- `cargo nextest run -p scx-import-sc`: 87 passed.
+- Difftest `open_corpus` and the `t_fillets` row, which also builds through `build`: 2 passed.
+  `open_corpus` reported 1248 inputs, 1248 exact, 0 mismatches, 0 nondeterministic.
+- `xtask lint`: passed, with 42 crates in layer order and 1367 headers.
+- The wasm check was not run, because `scx-num`, `scx-algo` and `scx-nurbs` are untouched.
 
 **Sources.**
 
