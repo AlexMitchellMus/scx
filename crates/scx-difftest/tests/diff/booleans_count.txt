@@ -1,5 +1,5 @@
 booleans/1107-join-hollow-hub-with-nine-blades#30 built truth+pin
-booleans/114-extrude-join-on-curved-body-coincident-wall#6 failed imprint_loops
+booleans/114-extrude-join-on-curved-body-coincident-wall#6 built truth+pin
 booleans/1140-hollow-lofted-tube-cut-in-half-and-joined#6 unsupported nurbs
 booleans/1195-text-cut-into-plate#6 unsupported nurbs
 booleans/13-split-body-by-a-plane#6 built pin
@@ -19,7 +19,7 @@ booleans/17439-cylinder-cavity-along-x-touching-the-floor#8 unsupported non_mani
 booleans/17439-cylinder-cavity-touching-a-wall-along-a-line#8 unsupported non_manifold
 booleans/17439-cylinder-cavity-touching-two-walls-along-lines#8 unsupported non_manifold
 booleans/1858-shallow-cuts-after-earlier-pocket#6 built truth+pin
-booleans/1865-tube-and-sector-meeting-along-cylinder-walls#6 failed imprint_loops
+booleans/1865-tube-and-sector-meeting-along-cylinder-walls#6 built truth+pin
 booleans/18828-slanted-foot-flush-with-joined-rounded-plate#6 built truth+pin
 booleans/1910-coaxial-cylinders-intersect#6 built truth+pin
 booleans/1984-near-coaxial-pin-overlaps-bore-wall#6 failed classify_point
@@ -81,7 +81,7 @@ booleans/4011-mirror-of-cut-under-wall#6 unsupported nurbs
 booleans/4058-walls-joined-flush-round-a-floor#6 failed build
 booleans/4095-slab-cut-standing-off-a-bore-r10#6 built truth+pin
 booleans/423-through-all-cut-must-not-reach-behind-sketch-plane#6 built truth+pin
-booleans/4286-split-body-and-join-pieces-back#6 failed imprint_loops
+booleans/4286-split-body-and-join-pieces-back#6 built truth+pin
 booleans/4294-oblique-through-all-cut-of-slotted-ring#6 built truth+pin
 booleans/4313-join-3x3-grid-of-overlapping-rings#27 built truth+pin
 booleans/4322-join-rectangle-cornered-on-slanted-edge#6 built truth+pin
@@ -94,7 +94,7 @@ booleans/451-cut-block-inside-hollow-sphere-tool#6 built truth+pin
 booleans/4558-join-tool-grown-past-block#6 built truth+pin
 booleans/4701-join-disc-on-tapered-ring#6 unsupported nurbs
 booleans/4825-tapered-pocket-with-small-corner-radius#6 unsupported nurbs
-booleans/4829-cut-from-flat-top-bounded-by-fillet-edge#6 failed hang: 549 s (release) before refusing ssi_pair, none of it charged to the budget
+booleans/4829-cut-from-flat-top-bounded-by-fillet-edge#6 failed exhausted
 booleans/4877-pocket-on-tab-joined-to-chamfered-disc#6 built truth+pin
 booleans/4879-cut-through-thickened-spline-revolve#6 unsupported nurbs
 booleans/4927-slot-cut-through-chamfered-tube-wall#6 built truth+pin
@@ -285,7 +285,7 @@ sweeps/3936-loft-join-circle-to-rectangle-on-a-cylinder#6 unsupported nurbs
 sweeps/396-loft-join-standing-on-a-box-face#6 unsupported nurbs
 sweeps/4008-symmetric-revolve-cut-end-faces-in-the-side-face#6 unsupported nurbs
 sweeps/4280-circular-pattern-of-sweep-cut-groove-on-hub#6 built truth+pin
-sweeps/4305-sweep-cut-groove-round-rounded-pocket-wall#6 failed hang: 234 s (release) before refusing nurbs, none of it charged to the budget
+sweeps/4305-sweep-cut-groove-round-rounded-pocket-wall#6 failed exhausted
 sweeps/443-loft-intersect-cone-meets-wall-below-top#6 unsupported nurbs
 sweeps/4683-cut-mirrored-loft-with-tilted-last-section#6 unsupported nurbs
 sweeps/4708-revolve-cut-slot-through-shelled-cup-wall#6 unsupported nurbs
