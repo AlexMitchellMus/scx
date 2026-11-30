@@ -9,7 +9,9 @@
 //! `S(p(t)) + d n(p(t))`. For the kinds the surface step gives in closed form that image is
 //! a line or a circle (a plane's edge is translated, a cylinder's ruling and rim and a
 //! sphere's circle are scaled about the axis or the centre), so the sheet's edge is one of
-//! those, found from three points of the image and checked at nine more. The pcurves are
+//! those, built in closed form from the source edge and shown to be the image by the
+//! structure of the pair (both on the axis, a ruling, a meridian), refused by name otherwise
+//! (`certified_image`). The pcurves are
 //! then the exact ones of [`Draft::exact_loops`](scx_brep::Draft::exact_loops) on the new
 //! surface. The sheets are joined by [`scx_stitch::stitch`]: faces whose offsets meet along
 //! an edge (neighbours moved to the same place) keep sharing it, across a sharp edge they
@@ -38,12 +40,14 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_stitch::{NoItems, SolidFault, StitchError, StitchRefusal, StitchReport, Want, stitch};
 
+use scx_surface::Surface;
+
 use crate::error::OffsetFacesError;
 use crate::faces::{FaceOffset, offset_surfaces};
 use crate::surface::Route;
 
-/// How closely the three-point circle or line must hold at the nine points it is checked
-/// at, relative to the size of the image (at least 1 mm).
+/// How closely a curve must keep to the structure the image proof needs (parallel to the
+/// axis, on it, through the apex, in a meridian plane), relative to its size (at least 1 mm).
 const IMAGE: f64 = 1e-9;
 
 /// One offset face in an [`OffsetSheets`].
@@ -81,11 +85,14 @@ pub enum EdgeImage {
         /// The curve's kind.
         kind: &'static str,
     },
-    /// The image of the line or circle is neither: the nine points checked are not on the
-    /// line or circle through the first three (a cylinder's slanted section, an ellipse).
+    /// The offset of this kind of curve on this kind of surface is not a line or circle
+    /// (closed form, [`offset_sheets`]'s table): a torus's Villarceau circle, a circle on a
+    /// cylinder or cone not about its axis, a line on a sphere or torus.
     Off {
-        /// The farthest the image stands from the line or circle, mm.
-        miss: f64,
+        /// The source face's surface kind.
+        surface: &'static str,
+        /// The edge's curve kind.
+        curve: &'static str,
     },
     /// The edge has a curve but its use on the face is a point, so there is no pcurve to carry:
     /// the source body's record is broken.
@@ -209,10 +216,10 @@ impl fmt::Display for OffsetSheetsError {
                     f,
                     "face {face:?}, edge {edge:?}: a {kind} has no closed-form image"
                 ),
-                EdgeImage::Off { miss } => write!(
+                EdgeImage::Off { surface, curve } => write!(
                     f,
-                    "face {face:?}, edge {edge:?}: the image is not a line or circle (off by \
-                     {miss})"
+                    "face {face:?}, edge {edge:?}: the offset of a {curve} on a {surface} is not \
+                     a line or circle"
                 ),
                 EdgeImage::NoPcurve => {
                     write!(f, "face {face:?}, edge {edge:?}: no pcurve to carry")
@@ -458,8 +465,16 @@ impl Sheet<'_> {
                     let UseGeom::Pcurve { curve: pc, .. } = use_geom else {
                         return Err(fail(EdgeImage::NoPcurve));
                     };
-                    let (c, iv) = curve_image(curve, *interval, |t| image(t, pc)).map_err(fail)?;
-                    let ends = [image(interval.min(), pc), image(interval.max(), pc)];
+                    let surface = &self
+                        .body
+                        .face(made.face)
+                        .ok_or_else(absent)?
+                        .record()
+                        .surface;
+                    let moved_start = image(interval.min(), pc);
+                    let (c, iv) =
+                        certified_image(surface, curve, *interval, moved_start).map_err(fail)?;
+                    let ends = [c.point(iv.min()), c.point(iv.max())];
                     (
                         EdgeShape::Curve {
                             curve: c,
@@ -505,94 +520,255 @@ fn point_image(made: &FaceOffset, uv: Point2) -> Point3 {
     made.offset.surface.point(made.offset.map.apply(uv))
 }
 
-/// The line or circle that `point_at` traces over `interval`, for a source `curve` of the
-/// same kind, over `[0, 1]` for a line and `[0, span]` for a circle, from the image of the
-/// interval's start towards its end.
-fn curve_image(
+/// The image of a source edge's `curve` over `interval` on the offset surface, proved in
+/// closed form: the offset moves a point `x` of the source `surface` to `x + d n(x)`, so for
+/// the pairs below the image of a line or circle is again one, at the same parameter, and is
+/// built from the source curve and the image `start'` of its start point (the surface step's
+/// own, through the face's pcurve). Nothing is sampled.
+///
+/// | surface | curve | image |
+/// |---|---|---|
+/// | plane | line, circle | translated by `start' - start` |
+/// | cylinder | ruling (parallel to the axis) | translated |
+/// | cone | ruling (through the apex) | translated: the normal is constant along it |
+/// | cylinder, cone, torus | circle about the axis | centre moved along the axis, radius changed, by the start's move in its meridian |
+/// | sphere | any circle | scaled about the centre by `|start' - c| / |start - c|` |
+/// | torus | meridian circle (the tube's) | scaled about its own centre |
+///
+/// Every other pair is [`EdgeImage::Off`] (a torus's Villarceau circle, a circle on a
+/// cylinder or cone that is not about the axis, a line on a sphere or torus): its image is
+/// not a line or circle, or the pair is not an edge of the surface. The structural tests
+/// (parallel, on the axis, in a meridian plane) hold to [`IMAGE`] of the curve's size, the
+/// resolution the body's own validity check applies to the edge lying on its surface.
+fn certified_image(
+    surface: &Surface,
     curve: &Curve,
     interval: Extent1d,
-    point_at: impl Fn(f64) -> Point3,
+    moved_start: Point3,
 ) -> Result<(Curve, Extent1d), EdgeImage> {
-    let (t0, t1) = (interval.min(), interval.max());
-    let span = t1 - t0;
-    let at = |f: f64| point_at(t0 + f * span);
-    match curve {
-        Curve::Line(_) => {
-            let (p, q) = (at(0.0), at(1.0));
-            let line = Line::new(p, q - p).map_err(|_| EdgeImage::Off { miss: f64::NAN })?;
-            let scale = 1.0_f64.max(p.max_dimension()).max(q.max_dimension());
-            check(|f| line.point(f), &at, scale)?;
-            let unit = Extent1d::new(0.0, 1.0).ok_or(EdgeImage::Off { miss: f64::NAN })?;
-            Ok((Curve::Line(line), unit))
+    let start = curve.point(interval.min());
+    let delta = moved_start - start;
+    let off = |s: &'static str, c: &'static str| EdgeImage::Off {
+        surface: s,
+        curve: c,
+    };
+    let sname = surface_name(surface);
+    let image = match curve {
+        Curve::Line(l) => {
+            let ruling = match surface {
+                Surface::Plane(_) => true,
+                Surface::Cylinder(k) => parallel(l.direction(), *k.frame().z()),
+                Surface::Cone(k) => {
+                    let apex = k.frame().origin()
+                        + *k.frame().z() * (k.sense().sign() * -k.radius().mm() / k.slope());
+                    through(l.origin(), l.direction(), apex)
+                }
+                _ => false,
+            };
+            if !(ruling && delta.length().is_finite()) {
+                return Err(off(sname, "line"));
+            }
+            Curve::Line(
+                Line::new(l.origin() + delta, l.direction()).map_err(|_| off(sname, "line"))?,
+            )
         }
-        Curve::Circle(_) => {
-            // Three well-apart points: the ends and the middle of an arc to a half turn, a
-            // third of the way and two thirds past it.
-            let fs = if span <= core::f64::consts::PI {
-                [0.0, 0.5, 1.0]
+        Curve::Circle(c) => circle_image(surface, c, start, moved_start)
+            .ok_or_else(|| off(sname, "circle"))
+            .map(Curve::Circle)?,
+        Curve::Ellipse(_) => return Err(EdgeImage::Kind { kind: "ellipse" }),
+        Curve::Parabola(_) => return Err(EdgeImage::Kind { kind: "parabola" }),
+        Curve::Hyperbola(_) => return Err(EdgeImage::Kind { kind: "hyperbola" }),
+        Curve::Nurbs(_) => {
+            return Err(EdgeImage::Kind {
+                kind: "nurbs curve",
+            });
+        }
+        _ => return Err(EdgeImage::Kind { kind: "curve" }),
+    };
+    Ok((image, interval))
+}
+
+fn surface_name(s: &Surface) -> &'static str {
+    match s {
+        Surface::Plane(_) => "plane",
+        Surface::Cylinder(_) => "cylinder",
+        Surface::Cone(_) => "cone",
+        Surface::Sphere(_) => "sphere",
+        Surface::Torus(_) => "torus",
+        _ => "surface",
+    }
+}
+
+/// Whether `a` and `b` are parallel (or opposite) to [`IMAGE`].
+fn parallel(a: Vec3, b: Vec3) -> bool {
+    a.cross(b).length() <= IMAGE * a.length() * b.length()
+}
+
+/// Whether the line `origin + t dir` passes through `p`, to [`IMAGE`] of its distance.
+fn through(origin: Point3, dir: Vec3, p: Point3) -> bool {
+    let d = p - origin;
+    d.length() <= IMAGE || d.cross(dir).length() <= IMAGE * d.length().max(1.0) * dir.length()
+}
+
+/// The circle `c`'s image, its frame and parameter kept (so each point moves to the image
+/// of that point), where the surface's offset takes it to a circle: see [`certified_image`].
+fn circle_image(surface: &Surface, c: &Circle, start: Point3, moved: Point3) -> Option<Circle> {
+    let (f, r) = (c.frame(), c.radius().mm());
+    let (centre, axis_c) = (f.origin(), *f.z());
+    let scale = 1.0_f64
+        .max(r)
+        .max(centre.max_dimension())
+        .max(start.max_dimension());
+    let about = |s: Point3| {
+        // Scaled about `s` by the ratio of the start's distances.
+        let (a, b) = (start - s, moved - s);
+        let k = b.length() / a.length();
+        let same_way = a.dot(b) > 0.0 && a.cross(b).length() <= IMAGE * a.length() * b.length();
+        (same_way && k.is_finite() && k > 0.0).then(|| (s + (centre - s) * k, r * k))
+    };
+    let about_axis = |o: Point3, z: Vec3| {
+        // Coaxial: the plane is across the axis and the centre on it.
+        let on_axis =
+            parallel(axis_c, z) && (centre - o).cross(z).length() <= IMAGE * scale * z.length();
+        if !on_axis {
+            return None;
+        }
+        // The start moves in its meridian plane: along the radius and the axis.
+        let z = z.normalized()?;
+        let shift = z.as_vec() * (moved - start).dot(*z);
+        let centre2 = centre + shift;
+        let (e0, e1) = (start - centre, moved - centre2);
+        let radial_ok = e1.dot(*z).abs() <= IMAGE * scale
+            && e0.dot(e1) > 0.0
+            && e0.cross(e1).length() <= IMAGE * e0.length() * e1.length();
+        radial_ok.then(|| (centre2, e1.length()))
+    };
+    let (centre2, radius2) = match surface {
+        Surface::Plane(_) => {
+            // A translation.
+            (centre + (moved - start), r)
+        }
+        Surface::Cylinder(k) => about_axis(k.frame().origin(), *k.frame().z())?,
+        Surface::Cone(k) => about_axis(k.frame().origin(), *k.frame().z())?,
+        Surface::Sphere(k) => about(k.frame().origin())?,
+        Surface::Torus(k) => {
+            let (o, z) = (k.frame().origin(), *k.frame().z());
+            if let Some(x) = about_axis(o, z) {
+                x
             } else {
-                [0.0, 1.0 / 3.0, 2.0 / 3.0]
-            };
-            let [a, b, c] = fs.map(&at);
-            let off = || EdgeImage::Off {
-                miss: f64::INFINITY,
-            };
-            let circle = circle_through(a, b, c).ok_or_else(off)?;
-            let scale = 1.0_f64
-                .max(circle.radius().mm())
-                .max(a.max_dimension())
-                .max(circle.frame().origin().max_dimension());
-            check(|f| circle.point(f * span), &at, scale)?;
-            let iv = Extent1d::new(0.0, span).ok_or_else(off)?;
-            Ok((Curve::Circle(circle), iv))
+                // The tube's circle: its centre is on the core circle (distance `R` from the
+                // axis, in the equator), its plane holds the axis and the radius is the tube's.
+                let d = centre - o;
+                let perp = d - z * d.dot(z);
+                let on_core = d.dot(z).abs() <= IMAGE * scale
+                    && (perp.length() - k.major().mm()).abs() <= IMAGE * scale
+                    && (r - k.minor().mm()).abs() <= IMAGE * scale;
+                let holds_axis =
+                    axis_c.dot(z).abs() <= IMAGE && axis_c.dot(perp).abs() <= IMAGE * perp.length();
+                if !(on_core && holds_axis) {
+                    return None;
+                }
+                about(centre)?
+            }
         }
-        Curve::Ellipse(_) => Err(EdgeImage::Kind { kind: "ellipse" }),
-        Curve::Parabola(_) => Err(EdgeImage::Kind { kind: "parabola" }),
-        Curve::Hyperbola(_) => Err(EdgeImage::Kind { kind: "hyperbola" }),
-        Curve::Nurbs(_) => Err(EdgeImage::Kind {
-            kind: "nurbs curve",
-        }),
-        _ => Err(EdgeImage::Kind { kind: "curve" }),
-    }
-}
-
-/// The nine fractions `k/8`: the candidate (`new`, over the same fraction) against the
-/// image (`at`) within [`IMAGE`] times `scale`.
-fn check(
-    new: impl Fn(f64) -> Point3,
-    at: &impl Fn(f64) -> Point3,
-    scale: f64,
-) -> Result<(), EdgeImage> {
-    let mut miss = 0.0_f64;
-    for k in 0..=8 {
-        let f = f64::from(k) / 8.0;
-        let m = (new(f) - at(f)).length();
-        if m.is_nan() {
-            return Err(EdgeImage::Off { miss: f64::NAN });
-        }
-        miss = miss.max(m);
-    }
-    if miss <= IMAGE * scale {
-        Ok(())
-    } else {
-        Err(EdgeImage::Off { miss })
-    }
-}
-
-/// The circle through `a`, `b`, `c` in that order, counter-clockwise about its axis, whose
-/// angle is zero at `a`; `None` where they are collinear to rounding.
-fn circle_through(a: Point3, b: Point3, c: Point3) -> Option<Circle> {
-    let (ab, ac) = (b - a, c - a);
-    let n = ab.cross(ac);
-    let n2 = n.length_squared();
-    let scale = ab.length_squared().max(ac.length_squared());
-    if n2.is_nan() || n2 <= 1e-24 * scale * scale {
+        _ => return None,
+    };
+    if !(radius2.is_finite() && radius2 > 0.0) {
         return None;
     }
-    let to_centre: Vec3 =
-        (n.cross(ab) * ac.length_squared() + ac.cross(n) * ab.length_squared()) * (0.5 / n2);
-    let centre = a + to_centre;
-    let radius = to_centre.length();
-    let frame = Frame::new(centre, n, a - centre)?;
-    Circle::new(frame, Length::from_mm(radius), Sense::Forward).ok()
+    let frame = Frame::new(centre2, axis_c, *f.x())?;
+    Circle::new(frame, Length::from_mm(radius2), c.sense()).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+    use super::*;
+    use scx_num::fmath;
+    use scx_surface::{Sphere, Torus};
+
+    fn mm(x: f64) -> Length {
+        Length::from_mm(x)
+    }
+
+    fn circle(origin: Point3, z: Vec3, x: Vec3, r: f64) -> Curve {
+        let f = Frame::new(origin, z, x).unwrap();
+        Curve::Circle(Circle::new(f, mm(r), Sense::Forward).unwrap())
+    }
+
+    fn iv() -> Extent1d {
+        Extent1d::new(0.0, core::f64::consts::TAU).unwrap()
+    }
+
+    /// A torus's tube circle at azimuth 0.7 grows into the tube's circle of radius `r + d`
+    /// about the same centre: every point of the image is on the offset torus, from the
+    /// closed form alone.
+    #[test]
+    fn a_torus_meridian_scales_about_its_centre() {
+        let (big, r, d) = (5.0, 2.0, 0.5);
+        let t = Surface::Torus(Torus::new(Frame::WORLD, mm(big), mm(r), Sense::Forward).unwrap());
+        let (s, c) = fmath::sin_cos(0.7);
+        let (radial, centre) = (Vec3::new(c, s, 0.0), Point3::new(big * c, big * s, 0.0));
+        let tube = circle(centre, Vec3::new(-s, c, 0.0), radial, r);
+        let moved = centre + radial * (r + d);
+        let (img, _) = certified_image(&t, &tube, iv(), moved).unwrap();
+        let Curve::Circle(k) = img else {
+            panic!("a circle")
+        };
+        assert!((k.radius().mm() - (r + d)).abs() < 1e-12);
+        assert!((k.frame().origin() - centre).length() < 1e-12);
+        for i in 0..9 {
+            let p = k.point(f64::from(i) * 0.7);
+            let rho = fmath::hypot(p.x, p.y);
+            assert!(((rho - big) * (rho - big) + p.z * p.z - (r + d) * (r + d)).abs() < 1e-11);
+        }
+    }
+
+    /// A sphere's small circle scales about the centre: its image lies on the sphere of
+    /// radius `R + d`, and the line (which no sphere holds) and a circle across a torus's
+    /// tube that is neither a parallel nor a meridian are `Off`, by kind.
+    #[test]
+    fn a_sphere_circle_scales_and_the_rest_are_off_by_name() {
+        let (rad, d) = (6.0, 1.5);
+        let sph = Surface::Sphere(Sphere::new(Frame::WORLD, mm(rad), Sense::Forward).unwrap());
+        let (h, z) = (2.0, Vec3::new(0.0, 0.0, 1.0));
+        let ring = (rad * rad - h * h).sqrt();
+        let small = circle(Point3::new(0.0, 0.0, h), z, Vec3::new(1.0, 0.0, 0.0), ring);
+        let start = Point3::new(ring, 0.0, h);
+        let k = (rad + d) / rad;
+        let moved = Point3::new(start.x * k, 0.0, start.z * k);
+        let (img, _) = certified_image(&sph, &small, iv(), moved).unwrap();
+        let Curve::Circle(c) = img else {
+            panic!("a circle")
+        };
+        for i in 0..9 {
+            let p = c.point(f64::from(i) * 0.7);
+            assert!((p.to_vec().length() - (rad + d)).abs() < 1e-11);
+        }
+
+        let line = Curve::Line(Line::new(Point3::ORIGIN, Vec3::new(1.0, 0.0, 0.0)).unwrap());
+        let unit = Extent1d::new(0.0, 1.0).unwrap();
+        assert_eq!(
+            certified_image(&sph, &line, unit, Point3::new(1.0, 0.0, 0.0)).unwrap_err(),
+            EdgeImage::Off {
+                surface: "sphere",
+                curve: "line"
+            }
+        );
+        let t = Surface::Torus(Torus::new(Frame::WORLD, mm(5.0), mm(2.0), Sense::Forward).unwrap());
+        let slanted = circle(
+            Point3::ORIGIN,
+            Vec3::new(0.0, -0.3, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            5.0,
+        );
+        assert_eq!(
+            certified_image(&t, &slanted, iv(), Point3::new(5.5, 0.0, 0.0)).unwrap_err(),
+            EdgeImage::Off {
+                surface: "torus",
+                curve: "circle"
+            }
+        );
+    }
 }

@@ -135,7 +135,8 @@ impl Cone {
     }
 
     /// `k = tan(half-angle)`, as stored (the radius grows by `k` per unit of `v`).
-    pub(crate) const fn slope(&self) -> f64 {
+    #[must_use]
+    pub const fn slope(&self) -> f64 {
         self.slope
     }
 

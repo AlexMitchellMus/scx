@@ -51,7 +51,8 @@
 //! `BL9`, corners: [`classify`] routes every planned corner, totally, to the builder that
 //! takes it ([`CornerRoute`]): built here in closed form (an end cut by its end face, a plain
 //! join, a mitre where two equal plane rounds turn on a sharp edge, a ball where three equal
-//! plane rounds of one convexity meet), the vertex blend's from the setbacks (row `BL14d`),
+//! plane rounds of one convexity meet, and, in two passes with the concave rounds first, a
+//! corner of both convexities, row `BL11`), the vertex blend's from the setbacks (row `BL14d`),
 //! or another row's. [`setbacks`] gives each round's least, default and chosen setback in
 //! closed form for plane rounds, honouring the setbacks asked in [`BlendOptions`].
 //! [`blend_with`] solves each built corner after every chain's rails, from all its rounds,

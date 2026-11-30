@@ -507,6 +507,9 @@ impl Run<'_, '_> {
                 Inversion::Outside(_) => Some(false),
                 Inversion::Inside(foot) if foot.distance.is_nan() => None,
                 Inversion::Inside(foot) if foot.distance > near => Some(false),
+                Inversion::Inside(foot) if past_an_end(face.surface(), foot.at, foot.point, p) => {
+                    Some(false)
+                }
                 Inversion::Inside(foot) => match face.contains_uv(foot.at) {
                     Some(UvSide::Inside | UvSide::Near) => Some(true),
                     Some(UvSide::Outside) => Some(false),
@@ -805,6 +808,29 @@ pub(crate) fn span(a: f64, b: f64) -> Result<Extent1d, HlrError> {
     Extent1d::new(a, b).ok_or(HlrError::Defect {
         reason: "a silhouette's span is not ordered and finite",
     })
+}
+
+/// Whether `p`, whose foot on `surface` is `foot` at `uv`, lies past an end of the
+/// surface's domain rather than off its face: the foot sits on a bounded direction's end
+/// (the inversion holds it there) and `p` is off it more along the surface than across it.
+/// Its perpendicular foot then lies past the end, outside every face on the surface, however
+/// near (FIX-main, 11-30: once the face's uv box stopped at the domain's end, a point a
+/// rounding past a rim had its foot held on the rim and was kept).
+fn past_an_end(surface: &Surface, uv: scx_num::vector2d::Point2, foot: Point3, p: Point3) -> bool {
+    let d = surface.domain();
+    let on_end = |dir: ParamDomain, x: f64| match dir {
+        ParamDomain::Bounded(e) => x <= e.min() || x >= e.max(),
+        _ => false,
+    };
+    if !(on_end(d.u, uv.x) || on_end(d.v, uv.y)) {
+        return false;
+    }
+    let off = p - foot;
+    let Some(n) = surface.normal(uv, [scx_nurbs::Approach::Above; 2]) else {
+        return false;
+    };
+    let across = off.dot(n.as_vec());
+    2.0 * across * across < off.dot(off)
 }
 
 /// The kept spans of an open curve over `range`, cut at `splits`; `None` when one cannot be

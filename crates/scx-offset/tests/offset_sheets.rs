@@ -25,7 +25,7 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::Vec3;
 use scx_offset::{
-    OffsetNetError, OffsetSheets, OffsetSheetsError, OffsetSurfaceError, Part, Route,
+    EdgeImage, OffsetNetError, OffsetSheets, OffsetSheetsError, OffsetSurfaceError, Part, Route,
     certified_offset_net, offset_sheets, offset_surface,
 };
 use scx_surface::{Cylinder, Definition, Surface};
@@ -188,6 +188,90 @@ fn a_ball_closes_and_is_refused_at_its_centre() {
         run(&s.body, &[(s.faces.face, -10.0)]),
         Err(OffsetSheetsError::Faces(_))
     ));
+}
+
+/// The first circular edge of `face`, tilted by `angle` about the frame's x axis through its
+/// start (a vertex stays on it): off the surface's axis, so no longer the circle the surface
+/// carries and its offset is no circle (a cylinder's tilted section is an ellipse). The body
+/// still finishes when the tilt's gap is within the document's resolution, so the angle
+/// here is a hair (the rim of radius 10 moves 1e-6, the resolution is 1e-5) and the
+/// refusal is for being off the structure, not for the document's gap.
+fn with_tilted_rim(body: &Brep, face: FaceId, angle: f64) -> Brep {
+    let rim = body
+        .face(face)
+        .unwrap()
+        .loops()
+        .flat_map(|l| l.uses().map(|u| u.edge().id()).collect::<Vec<_>>())
+        .find(|&e| {
+            matches!(
+                body.edge(e).unwrap().shape(),
+                scx_brep::EdgeShape::Curve {
+                    curve: Curve::Circle(_),
+                    ..
+                }
+            )
+        })
+        .unwrap();
+    let mut draft = body.edit();
+    let geom = draft.edge_mut(rim).unwrap();
+    let scx_brep::EdgeShape::Curve {
+        curve: Curve::Circle(c),
+        interval,
+    } = geom.shape.clone()
+    else {
+        panic!("the rim is a circle");
+    };
+    let f = c.frame();
+    let (s, k) = scx_num::fmath::sin_cos(angle);
+    let z = Vec3::new(0.0, -s, k);
+    let tilted = Frame::new(f.origin(), z, *f.x()).unwrap();
+    geom.shape = scx_brep::EdgeShape::Curve {
+        curve: Curve::Circle(scx_curve::Circle::new(tilted, c.radius(), c.sense()).unwrap()),
+        interval,
+    };
+    draft
+        .finish(&Document::default())
+        .map_err(|u| u.cause)
+        .unwrap()
+        .0
+}
+
+/// An edge whose image is no line or circle is refused by name (`EdgeImage::Off`), with the
+/// surface and curve kinds: a cylinder's and a cone's rim circle tilted off the axis (by a
+/// hair, within the document's resolution) is not about the axis, and its offset is no circle.
+#[test]
+fn an_edge_whose_image_is_no_circle_is_refused_by_name() {
+    let doc = Document::default();
+    let cyl = scx_make::cylinder(&Frame::WORLD, mm(10.0), mm(20.0), &doc).unwrap();
+    let bent = with_tilted_rim(&cyl.body, cyl.faces.wall, 1e-7);
+    let Err(OffsetSheetsError::Edge { face, why, .. }) = run(&bent, &[(cyl.faces.wall, 1.0)])
+    else {
+        panic!("a tilted rim has no circle image");
+    };
+    assert_eq!(face, cyl.faces.wall);
+    assert_eq!(
+        why,
+        EdgeImage::Off {
+            surface: "cylinder",
+            curve: "circle"
+        }
+    );
+
+    let cone = scx_make::cone(&Frame::WORLD, [mm(10.0), mm(5.0)], mm(20.0), &doc).unwrap();
+    let bent = with_tilted_rim(&cone.body, cone.faces.wall, 1e-7);
+    let Err(OffsetSheetsError::Edge { why, .. }) = run(&bent, &[(cone.faces.wall, 1.0)]) else {
+        panic!("a tilted rim has no circle image");
+    };
+    assert_eq!(
+        why,
+        EdgeImage::Off {
+            surface: "cone",
+            curve: "circle"
+        }
+    );
+    // The same faces, untilted, still offset; and a distance of zero copies any edge.
+    assert!(run(&cyl.body, &[(cyl.faces.wall, 1.0)]).is_ok());
+    assert!(run(&bent, &[(cone.faces.wall, 0.0)]).is_ok());
 }
 
 /// Arguments: no face, a face twice, a face the body lacks, an aim of 0.

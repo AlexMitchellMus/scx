@@ -50,7 +50,7 @@ fn run(a: &Brep, b: &Brep, op: BooleanOp) -> (f64, u64) {
     let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let done = boolean(a, b, op, &mut cx).unwrap_or_else(|e| panic!("{op:?}: {e:?}"));
-    scx_check::contract(&done.body, &cx, Contacts::Refused)
+    scx_check::contract(&done.body, &mut cx, Contacts::Refused)
         .unwrap_or_else(|e| panic!("{op:?}: contract {e:?}"));
     let v = scx_mass::volume(
         &done.body,

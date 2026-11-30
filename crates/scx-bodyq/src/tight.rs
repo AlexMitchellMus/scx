@@ -46,7 +46,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use scx_brep::op::{Cx, Scratch};
+use scx_brep::op::{Cx, Memo, Scratch, Weigh};
 use scx_brep::{Brep, EdgeId, EdgeShape, Entity, Face, UseGeom, UvSide};
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
@@ -148,14 +148,6 @@ enum EdgeIn {
     Point(Point3),
 }
 
-/// An edge's entry: the input, the tolerance it was searched at, the raw box and the work.
-struct EdgeEntry {
-    input: EdgeIn,
-    tol: f64,
-    bx: Extent3d,
-    work: u64,
-}
-
 /// What a face's raw box is computed from: its surface and, per loop, each use's sense,
 /// pcurve and edge input.
 #[derive(Clone)]
@@ -179,6 +171,25 @@ impl PartialEq for EdgeIn {
             (Self::Point(a), Self::Point(b)) => a == b,
             _ => false,
         }
+    }
+}
+
+/// An edge input owns nothing on the heap: a NURBS curve is shared with the body.
+impl Weigh for EdgeIn {
+    fn heap_bytes(&self) -> usize {
+        0
+    }
+}
+
+/// A face input owns its loop lists; its surface and curves are shared with the body.
+impl Weigh for FaceIn {
+    fn heap_bytes(&self) -> usize {
+        self.loops.len() * size_of::<Vec<(Sense, UseGeom, EdgeIn)>>()
+            + self
+                .loops
+                .iter()
+                .map(|l| l.len() * size_of::<(Sense, UseGeom, EdgeIn)>())
+                .sum::<usize>()
     }
 }
 
@@ -236,13 +247,6 @@ fn same_surface(a: &Surface, b: &Surface) -> bool {
         (Surface::Procedural(x), Surface::Procedural(y)) => Arc::ptr_eq(x, y) || x == y,
         _ => a == b,
     }
-}
-
-struct FaceEntry {
-    input: FaceIn,
-    tol: f64,
-    bx: Extent3d,
-    work: u64,
 }
 
 const TAG_EDGE: u64 = 0x7462_6564;
@@ -382,30 +386,22 @@ impl Run<'_> {
         Ok((input, tol))
     }
 
-    /// The edge's box with no growth, memoized.
+    /// The edge's box with no growth, memoized: the entry's input is the edge input and the
+    /// tolerance's bits.
     fn edge_raw(&mut self, id: EdgeId) -> Res<Extent3d> {
         let (input, tol) = self.edge_input(id)?;
         let key = edge_key(&input, tol);
-        if let Some(e) = self.scratch.get::<EdgeEntry>(key)
-            && e.input == input
-            && e.tol.to_bits() == tol.to_bits()
+        let miss = match self
+            .scratch
+            .memo::<(EdgeIn, u64), Extent3d>(key, (input, tol.to_bits()))
         {
-            let (bx, work) = (e.bx, e.work);
-            self.charge(work)?;
-            return Ok(bx);
-        }
+            Memo::Hit(hit) => return hit.charge(|w| self.charge(w)),
+            Memo::Miss(miss) => miss,
+        };
         let before = self.budget.used();
-        let bx = self.edge_search(id, &input, tol)?;
+        let bx = self.edge_search(id, &miss.input().0, tol)?;
         let work = self.budget.used().saturating_sub(before);
-        self.scratch.insert(
-            key,
-            EdgeEntry {
-                input,
-                tol,
-                bx,
-                work,
-            },
-        );
+        miss.keep(self.scratch, bx, work);
         Ok(bx)
     }
 
@@ -541,6 +537,8 @@ impl Run<'_> {
         })
     }
 
+    /// The face's box with no growth, memoized: the entry's input is the face input and the
+    /// tolerance's bits.
     fn face_raw(&mut self, face: Face<'_>) -> Res<Extent3d> {
         let input = self.face_input(face)?;
         let scale = input
@@ -550,26 +548,18 @@ impl Run<'_> {
             .fold(0.0, |m: f64, (_, _, e)| m.max(in_reach(e)));
         let tol = self.tol(scale);
         let key = face_key(&input, tol);
-        if let Some(e) = self.scratch.get::<FaceEntry>(key)
-            && e.input == input
-            && e.tol.to_bits() == tol.to_bits()
+        let margin = input.margin;
+        let miss = match self
+            .scratch
+            .memo::<(FaceIn, u64), Extent3d>(key, (input, tol.to_bits()))
         {
-            let (bx, work) = (e.bx, e.work);
-            self.charge(work)?;
-            return Ok(bx);
-        }
+            Memo::Hit(hit) => return hit.charge(|w| self.charge(w)),
+            Memo::Miss(miss) => miss,
+        };
         let before = self.budget.used();
-        let bx = self.face_search(face, tol, input.margin)?;
+        let bx = self.face_search(face, tol, margin)?;
         let work = self.budget.used().saturating_sub(before);
-        self.scratch.insert(
-            key,
-            FaceEntry {
-                input,
-                tol,
-                bx,
-                work,
-            },
-        );
+        miss.keep(self.scratch, bx, work);
         Ok(bx)
     }
 

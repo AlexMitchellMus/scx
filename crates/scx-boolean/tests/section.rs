@@ -128,15 +128,9 @@ fn lengths(body: &Brep) -> Vec<f64> {
     let mut v: Vec<f64> = body
         .edges()
         .map(|e| {
-            scx_mass::edge_length(
-                e,
-                acc(),
-                &mut Scratch::new(),
-                &mut Budget::unlimited(),
-                &Stop::new(),
-            )
-            .unwrap()
-            .value
+            scx_mass::edge_length(e, acc(), &mut Budget::unlimited(), &Stop::new())
+                .unwrap()
+                .value
         })
         .collect();
     v.sort_by(f64::total_cmp);

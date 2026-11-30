@@ -86,7 +86,8 @@ fn poke(gap: f64, union: bool, axes: ([f64; 3], [f64; 3])) -> Result<f64, String
     let body = boolean(&a, &b, op, &mut cx)
         .map_err(|e| format!("{e:?}"))?
         .body;
-    scx_check::contract(&body, &cx, Contacts::Refused).map_err(|e| format!("contract {e:?}"))?;
+    scx_check::contract(&body, &mut cx, Contacts::Refused)
+        .map_err(|e| format!("contract {e:?}"))?;
     Ok(volume(&body))
 }
 
