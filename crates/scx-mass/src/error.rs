@@ -100,6 +100,13 @@ pub enum MassUnsupported {
         /// The face.
         face: FaceId,
     },
+    /// A procedural face: the net's gap to the definition is certified in value, not in
+    /// slope, so the enclosure of the definition's volume is not proved.
+    /// [`enclose_net_volume`](crate::enclose_net_volume) reads the net.
+    ProceduralGap {
+        /// The face.
+        face: FaceId,
+    },
     /// The volume enclosure still holds zero at its cell cap or floor: a gap between faces
     /// as large as the volume, or a volume below the rounding.
     SignUndecided {
@@ -159,6 +166,7 @@ impl MassError {
             Self::Unsupported(MassUnsupported::NetWinding { .. }) => "net_winding",
             Self::Unsupported(MassUnsupported::NoBox { .. }) => "no_box",
             Self::Unsupported(MassUnsupported::NoSeries { .. }) => "no_series",
+            Self::Unsupported(MassUnsupported::ProceduralGap { .. }) => "procedural_gap",
             Self::Unsupported(MassUnsupported::SignUndecided { .. }) => "sign_undecided",
             Self::Exhausted { .. } => "exhausted",
             Self::Cancelled => "cancelled",
@@ -203,6 +211,12 @@ impl fmt::Display for MassError {
             Self::Unsupported(MassUnsupported::NoBox { at }) => write!(f, "{at}: no box"),
             Self::Unsupported(MassUnsupported::NoSeries { face }) => {
                 write!(f, "{face}: the surface kind has no series form")
+            }
+            Self::Unsupported(MassUnsupported::ProceduralGap { face }) => {
+                write!(
+                    f,
+                    "{face}: a procedural face's net is not certified in slope"
+                )
             }
             Self::Unsupported(MassUnsupported::SignUndecided { shell }) => {
                 write!(f, "{shell}: the volume enclosure still holds zero")

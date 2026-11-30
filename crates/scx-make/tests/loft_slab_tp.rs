@@ -90,10 +90,12 @@ fn vol(b: &Brep) -> f64 {
     .value
 }
 
+/// Parallel sections are skinned at their planes' heights, so each wall's height is linear
+/// across them (81 §34c).
 #[test]
-#[ignore = "bug: the loft's first wall dips 3.7e-3 below its first plane at (u, v) = (0, 0.025); its parameters overshoot where sections step wide for small rises (81 section 48)"]
 fn a_loft_through_parallel_sections_stays_between_its_end_planes() {
     let (body, walls) = carved_top();
+    assert_eq!(format!("{body:?}"), format!("{:?}", carved_top().0));
     assert!(!walls.is_empty());
     let top = SECTIONS[5].0;
     let slack = 64.0 * f64::EPSILON * 300.0;
@@ -119,8 +121,11 @@ fn a_loft_through_parallel_sections_stays_between_its_end_planes() {
     }
 }
 
+/// The slab's top met the overshooting walls below the loft's first plane, where the plane
+/// and wall pair was unresolved; with the walls inside their planes (81 §34c) it meets the
+/// loft only on its first cap, whose NURBS edges the coplanar contact does not place yet.
 #[test]
-#[ignore = "bug: the union refuses the slab's top and the loft's wall as Unsupported (SsiPair Plane/Nurbs, Unresolved at z = 2.1) (81 section 48)"]
+#[ignore = "limit: the slab's top is coplanar with the loft's first cap, bounded by NURBS edges (the sections' lines in the skin's form); the union answers Unsupported(Nurbs) at the skin's edge 0, step 5 work (81 §34c; the SsiPair refusal of 81 §48 was the wall overshoot, fixed)"]
 fn a_loft_united_with_a_slab_under_its_first_section_sums_their_volumes() {
     let (skin, _) = carved_top();
     let v_skin = vol(&skin);
