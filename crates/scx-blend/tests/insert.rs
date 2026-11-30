@@ -453,13 +453,7 @@ fn wall_top_rail(b: &Brep, made: FaceId) -> (f64, f64, f64) {
                 Surface::Cylinder(_) => {
                     wall = Some(f);
                     let acc = RelAccuracy::new(1e-12).unwrap();
-                    let len = scx_mass::edge_length(
-                        e,
-                        acc,
-                        &mut Scratch::new(),
-                        &mut Budget::unlimited(),
-                        &Stop::new(),
-                    );
+                    let len = scx_mass::edge_length(e, acc, &mut Budget::unlimited(), &Stop::new());
                     rail += len.unwrap().value;
                 }
                 Surface::Plane(_) => top = Some(f),
