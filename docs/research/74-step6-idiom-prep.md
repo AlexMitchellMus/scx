@@ -11042,20 +11042,22 @@ CF2c certifies the radial order of the fins around a curve edge along the whole 
 4. **The spread is read at the middle**: 2·k·ρ plus half the tie allowance, with k the curve's curvature at the middle. For: one cheap bound per fin. Against: it is not a bound over the whole edge when the curvature varies strongly. A swap's bracket is only as narrow as the spread (about 5e-4 of the edge on the NURBS test block), not narrowed to rounding. Open: carry curvature enclosures per piece.
 5. **Degenerate normals are excused.** A piece whose test failed is excused when some fin's normal box over it is at most 2^-16 of that fin's normal at the middle. At the floor, a box that holds zero also counts. For: at a sphere's pole or a cone's apex the normal orders nothing. A loose import (faces offset 1e-6) runs its edge past one face's apex and ends just short of the other's, which first gave `Precision`, then `Exhausted` at a 2^-20 threshold. Against: order within about 2^-16 of the edge's scale of a singular point is not certified. Adversarial check: above the floor only the length test counts, because a wide box can hold zero by overestimation alone (for example, a cylinder over a large angle). The excuse never applies to a piece whose normals are ordinary.
 6. **The contract budget is shared.** It is created before `structure`, and the same budget then goes to the outward test. For: one cap per call. Against: a body with many radial edges leaves less for outward. That is accepted, because the outward test already reports `Exhausted`.
+7. **Seams and split faces are decided in closed form.** A pair is settled with no pieces when both fins lie on one analytic surface (plane, cylinder, cone, sphere, or a torus whose minor radius is at most its major radius, so the surface meets itself nowhere) and run opposite ways. Both pcurves then name the same point up to a period, so the normals agree and the leaving directions are exact opposites along the whole edge: the angle is π and C = -|p|^2. For: the sphere, torus, cylinder and cone seams no longer pay for pieces, and the proof is exact. Against: a narrow special case, and NURBS seams still take pieces. Adversarial check: a spindle torus, or any NURBS, can meet itself and is excluded. The same surface with equal senses is a fold, tied at the middle and left to CF3. Where the normal vanishes (a pole or apex), the angle is undefined, as decision 5 already allows.
 
 ### 66.3 Work counts (side-channel, not committed)
 
-Testkit bodies, 11 kinds × 3 seeds/sizes, `check` with `Scope::Full`, and `contract` with `Contacts::Radial`; times are the best of 5 runs, debug-optimized build, main box.
+Testkit bodies, 11 kinds × 3 seeds/sizes; `check` with `Scope::Full` and `contract` with `Contacts::Radial`. Times are the best of 21 runs (check) or 11 runs (contract), in a debug-optimized build on the main box. Before and after ran in the same lane call, twice, in both orders; the table shows both runs.
 
-| | before (94b2c309) | after |
+| | before (main 1a778027) | after |
 |---|---|---|
-| check work units (total) | 41801 | 47333 (+13%) |
-| check time (total) | 39.9 ms | 76.4 ms |
-| sphere check | 190 u / 0.5 ms | 1314 u / 7.3 ms |
-| torus check | 1648 u / 9.0 ms | 2512 u / 27.0 ms |
-| contract time (total) | 236.9 ms | 277.9 ms |
+| check work units (total) | 41801 | 44889 (+7%) |
+| check time (total) | 47.4 / 50.5 ms | 45.8 / 49.6 ms |
+| sphere check | 190 u / 0.76, 0.56 ms | 190 u / 0.55, 0.59 ms |
+| torus check | 1648 u / 10.7, 11.3 ms | 1648 u / 9.7, 10.6 ms |
+| cone check | 1082 u / 4.6, 4.0 ms | 1646 u / 4.8, 4.9 ms |
+| contract time (total) | 300.0 / 281.1 ms | 251.9 / 273.2 ms |
 
-The added check work sits on every curve edge with two or more fins. The contract only adds work on radial edges. Its torus difference (115 → 146 ms) is on a body with no radial edges, so it is run-to-run noise. Seam and pole pieces dominate the sphere and torus growth.
+Check time is unchanged within run-to-run noise (about ±5%), and the added units fall on edges between different surfaces. The first cut cost +91% time (39.9 → 76.4 ms; sphere 0.5 → 7.3 ms, torus 9 → 27 ms) for two reasons. Seams were certified piece by piece, halving toward every pole. And each failing piece re-enclosed its normals for the excuse test, work no budget unit counts, which is why time grew far faster than units. The fixes are decision 7 and the reuse of each piece's normal boxes (with each fin's middle normal length found once, when first asked).
 
 ### 66.4 Tests
 
@@ -11077,6 +11079,8 @@ fmt clean; `cargo clippy -p scx-surface -p scx-check --all-targets -- -D warning
 - Curvature enclosures per piece, in place of the middle spread.
 - Tube clearance (`TubeNotClear`), the unbuilt edge half of the plan's CF2b.
 - `normal_over` for procedural surfaces (their edges are `Undecided` `Enclosure` now).
+- The degenerate-normal excuse (decision 5; ruled acceptable for now 11-30): order within about 2^-16 of the edge's scale of a pole or apex is not certified.
+- Closed forms for other analytic pairs sharing a line or circle (for example, a cylinder meeting a plane), if such edges ever show cost.
 
 ### 66.7 Sources
 

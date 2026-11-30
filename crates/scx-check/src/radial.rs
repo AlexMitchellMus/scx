@@ -44,6 +44,7 @@
 //! [`Why::Tangent`] when the edge has three or more fins; a two-fin edge folded that way is
 //! the contact classifier's (`CF3`, [`Undecided::FacesTangent`]), not this pass's.
 
+use core::cell::OnceCell;
 use core::f64::consts::TAU;
 
 use scx_brep::{Brep, Edge, EdgeShape, Fin, UseGeom};
@@ -83,6 +84,8 @@ struct Leg<'a> {
     sense: Ivl,
     /// The fin's spread (see the module doc).
     spread: f64,
+    /// The lower bound of the normal's length at the middle, found when first asked.
+    middle: OnceCell<f64>,
 }
 
 /// An edge set up for the certificate: its curve, interval, fins and their middle angles.
@@ -168,6 +171,7 @@ impl<'a> Edgewise<'a> {
                 pc,
                 sense: Ivl::from(sense),
                 spread: 2.0 * k * rho + 0.5 * TIED,
+                middle: OnceCell::new(),
             });
         }
         let n = legs.len();
@@ -229,9 +233,13 @@ impl<'a> Edgewise<'a> {
         if ask.is_empty() {
             return Verdict::Kept;
         }
+        let ask: Vec<usize> = ask.iter().copied().filter(|&k| !self.opposed(k)).collect();
+        if ask.is_empty() {
+            return Verdict::Kept;
+        }
         let floor = (self.hi - self.lo) * FLOOR;
         // Pieces still to prove, the last first: halves are pushed right then left.
-        let mut stack: Vec<(f64, f64, Vec<usize>)> = vec![(self.lo, self.hi, ask.to_vec())];
+        let mut stack: Vec<(f64, f64, Vec<usize>)> = vec![(self.lo, self.hi, ask)];
         let mut pieces = 0usize;
         while let Some((a, b, todo)) = stack.pop() {
             pieces += 1;
@@ -263,7 +271,7 @@ impl<'a> Edgewise<'a> {
             }
             let mid = 0.5 * (a + b);
             let halves = a < mid && mid < b && b - a > floor;
-            if self.excused(a, b, &left, !halves) {
+            if self.excused(&at, &left, !halves) {
                 continue;
             }
             if halves {
@@ -291,14 +299,22 @@ impl<'a> Edgewise<'a> {
         let t = self.curve.enclose_jet_over(a, b).d[0];
         let zero = Ivl::from(0.0);
         let mut p = vec![Vec3::new(zero, zero, zero); self.legs.len()];
-        for ((leg, &want), slot) in self.legs.iter().zip(&need).zip(p.iter_mut()) {
+        let mut normals = vec![None; self.legs.len()];
+        for (((leg, &want), slot), normal) in self
+            .legs
+            .iter()
+            .zip(&need)
+            .zip(p.iter_mut())
+            .zip(normals.iter_mut())
+        {
             if !want {
                 continue;
             }
             let n = leg_normal(leg, a, b).ok_or(Miss::Enclosure)?;
             *slot = n.cross(t) * leg.sense;
+            *normal = Some(n);
         }
-        Ok(Leaves { t, p })
+        Ok(Leaves { t, p, normals })
     }
 
     /// Tries to prove `p`'s angle crosses zero inside `[a, b]` (over which `C > 0`): `S` past
@@ -351,19 +367,46 @@ impl<'a> Edgewise<'a> {
     /// that face's parameterization, where the normal orders nothing; the pieces either
     /// side still carry the certificate. A wide piece's box may hold zero by
     /// overestimation alone, so above the floor only the length counts.
-    fn excused(&self, a: f64, b: f64, left: &[usize], floor: bool) -> bool {
+    fn excused(&self, at: &Leaves, left: &[usize], floor: bool) -> bool {
         let mid = 0.5 * (self.lo + self.hi);
         left.iter()
             .filter_map(|&k| self.pairs.get(k))
             .flat_map(|p| [p.a, p.b])
-            .filter_map(|i| self.legs.get(i))
-            .any(|leg| {
-                leg_normal(leg, a, b).is_some_and(|n| {
-                    (floor && holds_zero(n))
-                        || leg_normal(leg, mid, mid)
-                            .is_some_and(|m| length_hi(n) <= SMALL * length_lo(m))
-                })
+            .any(|i| {
+                let (Some(leg), Some(Some(n))) = (self.legs.get(i), at.normals.get(i)) else {
+                    return false;
+                };
+                if floor && holds_zero(*n) {
+                    return true;
+                }
+                let m = *leg
+                    .middle
+                    .get_or_init(|| leg_normal(leg, mid, mid).map_or(0.0, length_lo));
+                length_hi(*n) <= SMALL * m
             })
+    }
+
+    /// Whether pair `k` keeps its order along the whole edge in closed form: both fins lie
+    /// on one analytic surface that meets itself nowhere (a seam, or a face split along
+    /// the edge) and run opposite ways. Both uvs then name the same point up to a period,
+    /// so the normals agree and the leaving directions are exact opposites everywhere
+    /// (`C = -|p|^2`, angle pi), save where the normal vanishes (a pole or apex), which
+    /// orders nothing.
+    fn opposed(&self, k: usize) -> bool {
+        let Some(p) = self.pairs.get(k) else {
+            return false;
+        };
+        let (Some(a), Some(b)) = (self.legs.get(p.a), self.legs.get(p.b)) else {
+            return false;
+        };
+        let simple = match a.surface {
+            Surface::Plane(_) | Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_) => {
+                true
+            }
+            Surface::Torus(t) => t.minor().mm() <= t.major().mm(),
+            _ => false,
+        };
+        simple && a.surface == b.surface && a.sense.lo * b.sense.lo < 0.0
     }
 }
 
@@ -419,6 +462,8 @@ enum Miss {
 struct Leaves {
     t: Vec3<Ivl>,
     p: Vec<Vec3<Ivl>>,
+    /// Each enclosed fin's normal box over the piece.
+    normals: Vec<Option<Vec3<Ivl>>>,
 }
 
 /// How a pair stands over a piece.
