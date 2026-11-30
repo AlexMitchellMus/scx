@@ -270,12 +270,15 @@ fn a_hole_tangent_to_a_side_from_inside_leaves_one_piece() {
     near(volume(&res), (899.0 - PI * 25.0) * 10.0, 1e-6, "hole");
 }
 
+/// The two rims leave their common point along one tangent with the same sweep, so the trace
+/// orders them by curvature (81 §34c); the answer is the same bytes run again.
 #[test]
-#[ignore = "bug: union of a disc prism standing on a larger one, tangent to its rim from inside, fails with Defect(Trace) on the tool's face (81 §46)"]
 fn a_disc_standing_on_a_larger_one_tangent_inside_joins() {
     let small = disc_prism(-2.0, 0.0, 10.0, 0.0, 10.0);
     let big = disc_prism(0.0, 0.0, 12.0, 10.0, 20.0);
     let res = op(&small, &big, BooleanOp::Union);
+    let again = op(&small, &big, BooleanOp::Union);
+    assert_eq!(format!("{res:?}"), format!("{again:?}"));
     assert_eq!(solid_regions(&res), 1);
     near(volume(&res), PI * (100.0 + 144.0) * 10.0, 1e-6, "discs");
 }
@@ -423,41 +426,56 @@ fn a_split_line_ending_past_the_last_chord_still_splits_the_disc() {
     near(areas[0] + areas[1], PI * r * r, 1e-6, "whole cap");
 }
 
-#[test]
-#[ignore = "bug: the base and boss union already fails (Defect(Trace)): a disc prism stacked on a larger one with its rim tangent inside the other's (same as a_disc_standing_on_a_larger_one_tangent_inside_joins) (81 §46)"]
-fn a_hole_tangent_to_a_stepped_boss_and_its_base_cuts_exactly() {
-    // A base of diameter 40 with a boss of diameter 20 touching its rim from inside at
-    // (20, 0), and a hole of diameter 10 at (15, 0) touching both rims there: the material
-    // on either side of the hole meets along x = 20, y = 0 only (a zero-thickness curved
-    // wall). The hole through both, through the boss only, through the base only; then the
-    // same turned 30 degrees and mirrored. Volumes: base 2000 pi, boss 1000 pi, less the
-    // hole's 25 pi per mm of the height it crosses.
-    for (turn, flip) in [(0.0_f64, 1.0_f64), (PI / 6.0, 1.0), (0.0, -1.0)] {
-        let at = |x: f64, y: f64| {
-            [
-                x * turn.cos() - flip * y * turn.sin(),
-                x * turn.sin() + flip * y * turn.cos(),
-            ]
-        };
-        let circle = |x: f64, r: f64, z0: f64, z1: f64| {
-            let c = at(x, 0.0);
-            disc_prism(c[0], c[1], r, z0, z1)
-        };
-        let base = circle(0.0, 20.0, 0.0, 5.0);
-        let boss = circle(10.0, 10.0, 5.0, 15.0);
-        let stepped = op(&base, &boss, BooleanOp::Union);
-        for (z0, z1, crossed) in [(-1.0, 20.0, 15.0), (6.0, 20.0, 9.0), (-1.0, 4.0, 4.0)] {
-            let what = format!("hole z {z0}..{z1}, turned {turn}, flip {flip}");
-            let res = op(&stepped, &circle(15.0, 5.0, z0, z1), BooleanOp::Subtract);
-            assert_eq!(solid_regions(&res), 1, "{what}");
-            near(
-                volume(&res),
-                PI * (2000.0 + 1000.0 - 25.0 * crossed),
-                1e-6,
-                &what,
-            );
-        }
+/// A base of diameter 40 with a boss of diameter 20 touching its rim from inside at (20, 0),
+/// and a hole of diameter 10 at (15, 0) touching both rims there, the whole placed at `at`
+/// (a turn and a mirror): the hole's volume and the region count for each `(z0, z1,
+/// crossed)` hole. Volumes: base 2000 pi, boss 1000 pi, less the hole's 25 pi per mm of the
+/// height it crosses.
+fn stepped_boss_holes(turn: f64, flip: f64, holes: &[(f64, f64, f64)]) {
+    let at = |x: f64, y: f64| {
+        [
+            x * turn.cos() - flip * y * turn.sin(),
+            x * turn.sin() + flip * y * turn.cos(),
+        ]
+    };
+    let circle = |x: f64, r: f64, z0: f64, z1: f64| {
+        let c = at(x, 0.0);
+        disc_prism(c[0], c[1], r, z0, z1)
+    };
+    let base = circle(0.0, 20.0, 0.0, 5.0);
+    let boss = circle(10.0, 10.0, 5.0, 15.0);
+    let stepped = op(&base, &boss, BooleanOp::Union);
+    near(volume(&stepped), PI * 3000.0, 1e-6, "base and boss");
+    for &(z0, z1, crossed) in holes {
+        let what = format!("hole z {z0}..{z1}, turned {turn}, flip {flip}");
+        let res = op(&stepped, &circle(15.0, 5.0, z0, z1), BooleanOp::Subtract);
+        assert_eq!(solid_regions(&res), 1, "{what}");
+        near(
+            volume(&res),
+            PI * (2000.0 + 1000.0 - 25.0 * crossed),
+            1e-6,
+            &what,
+        );
     }
+}
+
+#[test]
+fn a_hole_tangent_to_a_stepped_boss_and_its_base_cuts_exactly() {
+    // The material on either side of the hole meets along x = 20, y = 0 only (a
+    // zero-thickness curved wall). The hole through both, through the boss only, through the
+    // base only; then the same turned 30 degrees (the hole through both: the partial holes
+    // turned are the next test) and mirrored. The base and boss union is the stacked discs'
+    // case (81 §34c).
+    let all = [(-1.0, 20.0, 15.0), (6.0, 20.0, 9.0), (-1.0, 4.0, 4.0)];
+    stepped_boss_holes(0.0, 1.0, &all);
+    stepped_boss_holes(PI / 6.0, 1.0, &all[..1]);
+    stepped_boss_holes(0.0, -1.0, &all);
+}
+
+#[test]
+#[ignore = "limit: a hole through the boss only (or the base only), turned 30 degrees, leaves the tangent contact line dangling inside the other disc's flat face; the trace prunes it and the build refuses NonManifold(Face) (BO22's dangling-contact limit; unturned, the line lies on the cylinders' seam) (81 §34c)"]
+fn a_hole_tangent_to_a_turned_stepped_boss_cuts_part_way_exactly() {
+    stepped_boss_holes(PI / 6.0, 1.0, &[(6.0, 20.0, 9.0), (-1.0, 4.0, 4.0)]);
 }
 
 #[test]
@@ -476,8 +494,9 @@ fn a_block_pressed_into_a_pins_side_is_intersected_and_cut_exactly() {
     near(volume(&dented), PI * r * r * 40.0 - pressed, 1e-6, "cut");
 }
 
+/// The lens's rim grazes the ball along a great circle; the trace's ends there are good to
+/// about the square root of the zone, and its ties allow for that (81 §34c).
 #[test]
-#[ignore = "bug: cutting the lens (a cylinder of radius 25 touching the ball of radius 25 along a great circle) from the quarter dome fails with Defect(Trace) on the tool (81 §46); the pin's #2750"]
 fn a_lens_cut_from_a_dome_leaves_the_integrated_volume() {
     // A quarter ball of radius 25 (z >= 0, y <= 0) cut by a lens extruded along y: the
     // intersection of the cylinder of radius 25 about the y axis and a bore of radius 15 about
@@ -492,6 +511,8 @@ fn a_lens_cut_from_a_dome_leaves_the_integrated_volume() {
     let bore = rod([0.0, 1.0, 20.0], [0.0, -1.0, 0.0], 15.0, 31.0);
     let lens = op(&big, &bore, BooleanOp::Intersect);
     let cut = op(&dome, &lens, BooleanOp::Subtract);
+    let again = op(&dome, &lens, BooleanOp::Subtract);
+    assert_eq!(format!("{cut:?}"), format!("{again:?}"));
     let lens_area = |rho: f64| {
         let (r1, r2, d) = (rho, 15.0_f64, 20.0_f64);
         if d >= r1 + r2 {
@@ -515,7 +536,16 @@ fn a_lens_cut_from_a_dome_leaves_the_integrated_volume() {
         })
         .sum();
     assert_eq!(solid_regions(&cut), 1);
-    near(volume(&cut), want, 1e-4, "dome less the lens");
+    // The mass estimate to 1e-6 (the shell enclosure takes half a minute here).
+    let got = scx_mass::volume(
+        &cut,
+        scx_mass::RelAccuracy::new(1e-6).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    near(got.value, want, 1e-4, "dome less the lens");
 }
 
 #[test]
