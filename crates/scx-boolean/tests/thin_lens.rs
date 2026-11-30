@@ -1,0 +1,219 @@
+// Written for solidcorex. Apache-2.0.
+//! Two balls of radius 5 overlapping by 1e-6 (brep-bench `tangent/thin-lens`, CO8, 74 §77).
+//!
+//! Under the default 1e-5 resolution the balls meet within coincidence at a touch, and their
+//! common lens is 1e-6 thick: no body of that resolution holds it, so the intersection is
+//! refused as thinner than the resolution, never returned empty. A union or a subtraction
+//! there differs from the truth by less than the resolution and is built. Under a 1e-7
+//! resolution the lens is built and holds its closed forms.
+//!
+//! The empty answers stay answers: `A - A`, disjoint `A ∩ B` and a cut that takes all.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+// The operands' geometry and the closed forms the test checks against, not code under test.
+#![allow(clippy::disallowed_methods)]
+
+use core::f64::consts::PI;
+
+use scx_boolean::{BooleanError, BooleanOp, BooleanRefusal, boolean};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document};
+use scx_check::Contacts;
+use scx_num::budget::{Budget, Stop};
+use scx_num::frame::Frame;
+use scx_num::units::{Length, Resolution};
+use scx_num::vector3d::{Point3, Vec3};
+use scx_testkit::bodies::made::{block, sphere};
+
+const R: f64 = 5.0;
+
+fn doc(res: f64) -> Document {
+    Document::with_resolution(Resolution::new(Length::from_mm(res)).unwrap())
+}
+
+fn at(c: [f64; 3]) -> Frame {
+    Frame::new(
+        Point3::new(c[0], c[1], c[2]),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap()
+}
+
+fn ball(c: [f64; 3], doc: Document) -> Brep {
+    sphere(&at(c), Length::from_mm(R), &doc).unwrap().body
+}
+
+fn run(a: &Brep, b: &Brep, op: BooleanOp, doc: Document) -> Result<Brep, BooleanError> {
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let done = boolean(a, b, op, &mut cx)?;
+    // The contract asks for a body: an empty answer has none to check.
+    if done.body.faces().next().is_some() {
+        scx_check::contract(&done.body, &mut cx, Contacts::Refused)
+            .unwrap_or_else(|e| panic!("{op:?}: contract {e:?}"));
+    }
+    Ok(done.body)
+}
+
+fn measure(b: &Brep) -> (f64, f64) {
+    let acc = scx_mass::RelAccuracy::new(1e-9).unwrap();
+    let v = scx_mass::volume(
+        b,
+        acc,
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value;
+    let a = scx_mass::area(
+        b,
+        acc,
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value;
+    (v, a)
+}
+
+fn close(got: f64, want: f64, rel: f64, what: &str) {
+    assert!(
+        (got - want).abs() <= rel * want.abs(),
+        "{what}: {got} against {want}"
+    );
+}
+
+/// The lens of two balls of radius `R`, centres `d` apart: `π(4R + d)(2R − d)²/12`, and its
+/// two caps' area `2·2πR(R − d/2)`.
+fn lens(d: f64) -> (f64, f64) {
+    let h = 2.0 * R - d;
+    (
+        PI * (4.0 * R + d) * h * h / 12.0,
+        4.0 * PI * R * (R - d / 2.0),
+    )
+}
+
+#[test]
+fn a_lens_thinner_than_the_resolution_is_refused_not_emptied() {
+    let doc = doc(1e-5);
+    let d = 9.999_999;
+    let a = ball([0.0; 3], doc);
+    let b = ball([d, 0.0, 0.0], doc);
+    let got = run(&a, &b, BooleanOp::Intersect, doc);
+    assert!(
+        matches!(
+            got,
+            Err(BooleanError::Refused(
+                BooleanRefusal::ThinnerThanResolution { .. }
+            ))
+        ),
+        "{got:?}"
+    );
+    assert_eq!(
+        got.unwrap_err().name(),
+        "thinner_than_resolution",
+        "the stable name"
+    );
+    // The same in the other order.
+    let got = run(&b, &a, BooleanOp::Intersect, doc);
+    assert!(got.is_err(), "{got:?}");
+    // A union or a subtraction differs from its truth by less than the resolution.
+    let ball_v = 4.0 / 3.0 * PI * R * R * R;
+    let ball_a = 4.0 * PI * R * R;
+    let (lv, la) = lens(d);
+    let (v, ar) = measure(&run(&a, &b, BooleanOp::Union, doc).unwrap());
+    close(v, 2.0 * ball_v - lv, 1e-9, "union volume");
+    close(ar, 2.0 * ball_a - la, 1e-6, "union area");
+    let (v, _) = measure(&run(&a, &b, BooleanOp::Subtract, doc).unwrap());
+    close(v, ball_v - lv, 1e-9, "subtract volume");
+}
+
+#[test]
+fn a_finer_resolution_builds_the_true_lens() {
+    for res in [1e-7, 1e-8] {
+        let doc = doc(res);
+        let d = 9.999_999;
+        let a = ball([0.0; 3], doc);
+        let b = ball([d, 0.0, 0.0], doc);
+        let (want_v, want_a) = lens(d);
+        let (v, ar) = measure(&run(&a, &b, BooleanOp::Intersect, doc).unwrap());
+        close(v, want_v, 1e-6, &format!("lens volume at {res}"));
+        close(ar, want_a, 1e-6, &format!("lens area at {res}"));
+    }
+}
+
+#[test]
+fn exactly_tangent_and_apart_balls_intersect_to_nothing() {
+    let doc = doc(1e-5);
+    for d in [10.0, 10.0 + 1e-6] {
+        let a = ball([0.0; 3], doc);
+        let b = ball([d, 0.0, 0.0], doc);
+        let got = run(&a, &b, BooleanOp::Intersect, doc).unwrap();
+        assert_eq!(got.faces().count(), 0, "{d}");
+        assert!(got.regions().all(|r| !r.is_solid()), "{d}");
+    }
+}
+
+#[test]
+fn empty_answers_stay_answers() {
+    let doc = Document::default();
+    let cube = |o: [f64; 3], s: f64| block(&at(o), [Length::from_mm(s); 3], &doc).unwrap().body;
+    let empty = |b: &Brep, what: &str| {
+        assert_eq!(b.faces().count(), 0, "{what}");
+        assert!(b.regions().all(|r| !r.is_solid()), "{what}");
+    };
+    // A − A of one body (the closed form) and of a copy (the pipeline).
+    let a = cube([0.0; 3], 10.0);
+    let copy = cube([0.0; 3], 10.0);
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    empty(
+        &boolean(&a, &a, BooleanOp::Subtract, &mut cx).unwrap().body,
+        "a - a",
+    );
+    empty(
+        &run(&a, &copy, BooleanOp::Subtract, doc).unwrap(),
+        "a - copy",
+    );
+    // A body and its copy united: all faces coincident, the guard's one asking case.
+    let (v, _) = measure(&run(&a, &copy, BooleanOp::Union, doc).unwrap());
+    close(v, 1000.0, 1e-12, "a + copy");
+    // Disjoint parts intersected, and a cut by a tool that holds the whole part.
+    let far = cube([20.0, 0.0, 0.0], 5.0);
+    empty(
+        &run(&a, &far, BooleanOp::Intersect, doc).unwrap(),
+        "disjoint",
+    );
+    let big = cube([-1.0; 3], 12.0);
+    empty(&run(&a, &big, BooleanOp::Subtract, doc).unwrap(), "cut all");
+}
+
+#[test]
+fn a_wall_thinned_to_the_resolution_at_a_touch_is_kept() {
+    // A ball inside a box whose face it stops 1e-6 short of, and one it passes by 1e-6: the
+    // box less the ball is one solid either way, its wall within the resolution at the touch.
+    let doc = doc(1e-5);
+    let ball_v = 4.0 / 3.0 * PI * R * R * R;
+    for gap in [1e-6, -1e-6] {
+        let x = 2.0 * R + 1.0 + gap;
+        let size = [
+            Length::from_mm(x),
+            Length::from_mm(12.0),
+            Length::from_mm(12.0),
+        ];
+        let boxed = block(&at([-6.0; 3]), size, &doc).unwrap().body;
+        let a = ball([0.0; 3], doc);
+        let (v, _) = measure(&run(&boxed, &a, BooleanOp::Subtract, doc).unwrap());
+        // Past the face, the ball's cap of height 1e-6 is not in the box.
+        let h = (-gap).max(0.0);
+        let cap = PI * h * h * (3.0 * R - h) / 3.0;
+        close(
+            v,
+            144.0 * x - (ball_v - cap),
+            1e-9,
+            &format!("box less ball, gap {gap}"),
+        );
+    }
+}
