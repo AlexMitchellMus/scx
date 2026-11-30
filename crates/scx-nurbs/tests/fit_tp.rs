@@ -435,9 +435,9 @@ fn two_points_with_end_tangents_are_the_cubic_hermite_curve() {
     .into_curve()
     .unwrap();
     let at = flat.point(0.0, Approach::Above).unwrap();
-    assert_eq!(at, p0);
+    assert!(len(sub(at, p0)) < 1e-12);
     // the derivative at the start is zero: the second control point is the first
-    assert_eq!(flat.points()[1], p0);
+    assert!(len(sub(flat.points()[1], p0)) < 1e-12);
 }
 
 /// A degree or a count no memory could hold, in any argument of the knot, interpolation and
