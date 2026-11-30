@@ -43,11 +43,11 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use scx_brep::op::Cx;
+use scx_brep::op::{Cx, Scratch};
 use scx_brep::{
-    Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, Entity, FaceId, FaceRecord, FaceSide,
-    FittedUse, Given, LoopRecord, Origin, PcurveWriteError, RegionId, ShellId, ShellRecord,
-    VertexId, VertexRecord,
+    Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, Entity, EntityChanges, FaceId, FaceRecord,
+    FaceSide, FittedUse, Given, LoopRecord, Origin, PcurveWriteError, RegionId, ShellId,
+    ShellRecord, Tracked, VertexId, VertexRecord,
 };
 use scx_curve::{Curve, Curve2, Line2};
 use scx_mass::{Sign, volume_sign};
@@ -1097,7 +1097,7 @@ impl<'a> Assembler<'a> {
         for (k, pair) in shells.iter().enumerate() {
             let Some(shell) = pair.signed else { continue };
             let entity = self.shell_entity(k);
-            match volume_sign(&body, shell, budget, stop) {
+            match volume_sign(&body, shell, &mut Scratch::new(), budget, stop) {
                 Ok(Sign::Positive) => {}
                 Ok(Sign::Negative) => turn.push(k),
                 Ok(Sign::Zero) => return Err(BuildError::Flat { shell: entity }),
@@ -1256,8 +1256,8 @@ fn uv_line(
 /// A body [`Assembler::finish`]ed face by face (with `join`), sewn by [`sew_within`] at `join`:
 /// vertices and edges of different faces within it are one, each join certified, and a solid's
 /// result is oriented by the certified volume sign (74 §68). The sewn body's faces are the
-/// sheets' faces, kept under their keys or derived from them; its edges and vertices are none of
-/// the source's, so `parts` comes back with none listed.
+/// sheets' faces, kept under their keys or derived from them; each source edge and vertex is
+/// listed with every entity of the sewn body that stands for one of its copies ([`through`]).
 ///
 /// # Errors
 ///
@@ -1291,9 +1291,76 @@ pub fn sew(
             sheet_face.get(&from).map(|&e| (e, id))
         })
         .collect();
-    // Each face made its own edges and vertices, which the stitch joined: none of them is the
-    // source's one.
-    parts.edges.clear();
-    parts.vertices.clear();
+    // Each face made its own edges and vertices (a source entity once per face that uses it),
+    // which the stitch joined, cut and kept: each is followed to the result's.
+    parts.edges = through(
+        &sewn.done.changes.edges,
+        sewn.done.body.edges().map(scx_brep::Edge::id),
+        &parts.edges,
+    );
+    parts.vertices = through(
+        &sewn.done.changes.vertices,
+        sewn.done.body.vertices().map(scx_brep::Vertex::id),
+        &parts.vertices,
+    );
     Ok((sewn.done.body, parts, sewn.report))
+}
+
+/// Each source entity of `sheet` (its entity and the sheets' copy of it) with the entities of
+/// the sewn body that stand for that copy, in `sheet`'s order: the copy itself where the
+/// stitch kept it, the survivor that took it in where the stitch merged it, and every piece
+/// of it where the stitch cut it (a piece and its derived ones name the copy as their
+/// origin). A source entity that two sheets wrote has two copies, so it is listed for each
+/// result entity either copy ended in; one the stitch identified with another source entity's
+/// is listed under the survivor as well, so the source's entity is found from the result's
+/// and the result's from the file's. The stitch's lineage names the survivors in four ways,
+/// all read: origins of a new entity, entities a survivor merged, entities found lying on
+/// one (`coincident`), and a kept entity's own id.
+fn through<I: Tracked>(
+    changes: &EntityChanges<I>,
+    result: impl Iterator<Item = I>,
+    sheet: &[(u64, I)],
+) -> Vec<(u64, I)> {
+    let from = |o: &Origin| -> Option<I> {
+        match *o {
+            Origin::Operand(_, e) => I::of(e),
+            o => o.part_of().and_then(I::of),
+        }
+    };
+    // Where each sheet entity ended up.
+    let mut into: BTreeMap<I, Vec<I>> = BTreeMap::new();
+    for r in result {
+        let mut sources: Vec<I> = Vec::new();
+        match changes.origins(r) {
+            Some(o) => sources.extend(o.iter().filter_map(from)),
+            None => sources.push(r),
+        }
+        if let Some(m) = changes.merged.iter().find(|m| m.survivor == r) {
+            sources.extend(m.absorbed.iter().copied());
+            sources.extend(m.taken.iter().filter_map(from));
+        }
+        // Entities the stitch found lying on this one and let it stand for.
+        sources.extend(
+            changes
+                .coincident
+                .iter()
+                .filter(|c| c.onto == r)
+                .map(|c| c.entity),
+        );
+        for s in sources {
+            let to = into.entry(s).or_default();
+            if !to.contains(&r) {
+                to.push(r);
+            }
+        }
+    }
+    sheet
+        .iter()
+        .flat_map(|&(entity, s)| {
+            into.get(&s)
+                .into_iter()
+                .flatten()
+                .map(move |&r| (entity, r))
+        })
+        .collect()
 }

@@ -133,6 +133,25 @@ impl Ser {
         self.c.get(index(i, j)).copied().unwrap_or(ZERO)
     }
 
+    /// Each coefficient times `x` (the product by a constant, without a series product).
+    pub(crate) fn scale(mut self, x: Ivl) -> Self {
+        for c in self.c.iter_mut().take(len(self.n)) {
+            *c = times(*c, x);
+        }
+        self
+    }
+
+    /// The constant term met with `[lo, hi]`, a second enclosure of the same value; left as
+    /// it is where the two miss (only rounding past both could cause that).
+    pub(crate) fn clip_constant(mut self, lo: f64, hi: f64) -> Self {
+        let c = self.c[0];
+        let (a, b) = (c.lo.max(lo), c.hi.min(hi));
+        if a <= b {
+            self.c[0] = Ivl::new(a, b);
+        }
+        self
+    }
+
     /// The same series cut to degree `n`.
     pub(crate) fn cut(mut self, n: usize) -> Self {
         let n = n.min(self.n);

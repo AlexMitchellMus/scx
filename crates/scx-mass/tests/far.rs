@@ -157,7 +157,6 @@ fn a_far_edges_length_holds_its_stated_error() {
         let r = edge_length(
             e,
             RelAccuracy::new(acc).unwrap(),
-            &mut Scratch::new(),
             &mut Budget::new(20_000_000),
             &Stop::new(),
         )

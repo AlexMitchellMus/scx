@@ -1647,6 +1647,34 @@ fn a_solid_with_small_edge_gaps_is_closed_by_close_gaps() {
     assert_eq!(report.joined.len(), 12, "{report:?}");
     assert_eq!(report.identified.len(), 8, "{report:?}");
     assert!(report.left.is_empty(), "{report:?}");
+    // The maps follow the stitch: the file wrote each face its own 4 edges and 4 vertices
+    // (24 of each), and the box has 12 edges each of two faces' copies, 8 vertices each of
+    // three faces'. No file entity is lost, none is listed twice, and every result entity
+    // is reached.
+    let once = |m: Vec<(u64, u64)>| {
+        let mut entities: Vec<u64> = m.iter().map(|p| p.0).collect();
+        entities.sort_unstable();
+        entities.dedup();
+        entities.len() == m.len()
+    };
+    let edges: Vec<_> = s
+        .edges
+        .iter()
+        .map(|&(e, id)| (e, id.index() as u64))
+        .collect();
+    let vertices: Vec<_> = s
+        .vertices
+        .iter()
+        .map(|&(e, id)| (e, id.index() as u64))
+        .collect();
+    assert_eq!((edges.len(), vertices.len()), (24, 24));
+    assert!(once(edges) && once(vertices));
+    for e in s.body.edges() {
+        assert_eq!(s.edges.iter().filter(|p| p.1 == e.id()).count(), 2);
+    }
+    for v in s.body.vertices() {
+        assert_eq!(s.vertices.iter().filter(|p| p.1 == v.id()).count(), 3);
+    }
     // The box's volume, to the reach of the moved corners.
     assert!((vol(s) - 6000.0).abs() <= 3.0 * gap * area, "{}", vol(s));
 }

@@ -840,6 +840,9 @@ tail (exploded sheets sewn by `sew_within`).
   recognized, finish}`, the specs `ShellSpec`, `EdgeSpec`, `BoundSpec`, `FaceSpec`, the opaque
   vertex handle `Corner`, the result `Assembled`, and `allowance(doc, uncertainty)` and `sew`.
   An edge's sense comes back as `Sense`, not a bool.
+  Main's 11-30 stitch lineage (`through`: a stitched body's edge and vertex maps follow the
+  stitch) and the scratch-taking `volume_sign` came in with the merge and live in `sew` and
+  the orientation step.
 - `crates/scx-step/src/build.rs`: the p21 front end (`Reading`: exchange, reader, assembler),
   `build`, `build_closing_gaps`, `import` unchanged in signature and behaviour.
 - `crates/scx-cadir`: `Model` (units, `tolerance: Option<f64>`, and per-kind tables of bodies,

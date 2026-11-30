@@ -30,7 +30,7 @@
 //! nothing. A face whose bits cannot be written (a value not finite, a kind with no record,
 //! no box) is integrated without the memo.
 
-use scx_brep::op::Scratch;
+use scx_brep::op::{Memo, Scratch};
 use scx_brep::{EdgeShape, Entity, Face, UseGeom};
 use scx_num::frame::Sense;
 use scx_num::hash::mix;
@@ -42,16 +42,9 @@ use crate::face::{self, FaceIntegral, fail};
 use crate::integrand::Set;
 use crate::kronrod::Meter;
 
-/// One face's integral as filled: the bits it came from, the integral, and the work it
-/// charged.
-struct Entry {
-    bits: Vec<u8>,
-    integral: FaceIntegral,
-    work: u64,
-}
-
 /// The face's `set` integrals at `accuracy`, from `scratch` when the same bits were
-/// integrated before, else by [`face::integrate`] and kept.
+/// integrated before, else by [`face::integrate`] and kept. The entry's input is the bits
+/// themselves ([`Scratch::memo`] compares them in full).
 pub(crate) fn integrate(
     face: Face<'_>,
     set: Set,
@@ -63,30 +56,23 @@ pub(crate) fn integrate(
         return face::integrate(face, set, accuracy, meter);
     };
     let key = key(&bits);
-    if let Some(e) = scratch.get::<Entry>(key)
-        && e.bits == bits
-    {
-        meter
-            .charge(e.work)
-            .map_err(|f| fail(Entity::from(face.id()), f))?;
-        return Ok(e.integral);
-    }
+    let miss = match scratch.memo::<Vec<u8>, FaceIntegral>(key, bits) {
+        Memo::Hit(hit) => {
+            return hit
+                .charge(|w| meter.charge(w))
+                .map_err(|f| fail(Entity::from(face.id()), f));
+        }
+        Memo::Miss(miss) => miss,
+    };
     let before = meter.used();
     let integral = face::integrate(face, set, accuracy, meter)?;
     let work = meter.used().saturating_sub(before);
-    scratch.insert(
-        key,
-        Entry {
-            bits,
-            integral,
-            work,
-        },
-    );
+    miss.keep(scratch, integral, work);
     Ok(integral)
 }
 
 /// The scratch key: the bits folded eight bytes at a time.
-fn key(bits: &[u8]) -> u64 {
+pub(crate) fn key(bits: &[u8]) -> u64 {
     let mut words = Vec::with_capacity(bits.len().div_ceil(8) + 1);
     words.push(bits.len() as u64);
     for c in bits.chunks(8) {
