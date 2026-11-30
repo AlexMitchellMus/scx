@@ -4,6 +4,8 @@
 //! and the lineage of each face: the base's and the side's offsets, the rim's tube, the
 //! apex's ball); a puck shrunk past its rounds runs its faces on, by either join, to the
 //! closed-form cylinder; a cone asked alone keeps the round join's refusal at its apex.
+//! `CO20` (research 74 §99): drums whose thin flange or groove the offset closes, and a
+//! torus grown to its hole and past it.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use core::f64::consts::PI;
@@ -187,4 +189,102 @@ fn a_puck_shrunk_past_its_rounds_runs_its_faces_on() {
         assert_eq!(class(&done.body), Class::Solid);
         assert_eq!(done.body.faces().len(), 3, "{join:?}");
     }
+}
+
+/// `int_0^a sqrt(1 - t^2) dt`.
+fn quarter(a: f64) -> f64 {
+    0.5 * (a * (1.0 - a * a).sqrt() + fmath::asin(a))
+}
+
+#[test]
+fn a_flanged_drum_shrunk_drops_its_thin_flange() {
+    // The section [0, 8] x [0, 6] with the flange [8, 11] x [2.2, 3.8], 1.6 thick, shrunk
+    // by 1 with the round join (research 74 §99): the flange goes, the drum is the cylinder
+    // [0, 7] x [1, 5], and where the flange met it the two concave corners (8, 2.2) and
+    // (8, 3.8) leave a bump bounded by their unit circles, meeting at (7.4, 3). Pappus:
+    // V = pi int x_max^2 dy; the bump's x_max = 8 - sqrt(1 - t^2), t from the corner.
+    let b = revolved(polygon(&[
+        [0.0, 0.0],
+        [8.0, 0.0],
+        [8.0, 2.2],
+        [11.0, 2.2],
+        [11.0, 3.8],
+        [8.0, 3.8],
+        [8.0, 6.0],
+        [0.0, 6.0],
+    ]));
+    let a: f64 = 0.8;
+    let alpha = fmath::asin(a);
+    let bump = 2.0 * PI * (16.0 * a - 16.0 * quarter(a) - a * a * a / 3.0);
+    let want_v = PI * 49.0 * 4.0 + bump;
+    // The discs, the cylinder above and below the bump, and the two arcs turned.
+    let want_a = 2.0 * PI * 49.0 + 2.0 * PI * 7.0 * 2.4 + 2.0 * 2.0 * PI * (8.0 * alpha - a);
+    let done = offset(&b, &every(&b, -1.0), Join::Round).unwrap();
+    close(vol(&done.body), want_v);
+    close(surface_area(&done.body), want_a);
+    assert_eq!(class(&done.body), Class::Solid);
+}
+
+#[test]
+fn a_grooved_drum_grown_fills_its_thin_groove() {
+    // The section [0, 10] x [0, 10] less the groove [7, 10] x [4.2, 5.8], 1.6 wide, grown
+    // by 1 with the round join (research 74 §99): the groove fills, the rims round by 1, and
+    // across the groove's mouth the two convex corners (10, 4.2) and (10, 5.8) leave a notch
+    // bounded by their unit circles, meeting at (10.6, 5).
+    let b = revolved(polygon(&[
+        [0.0, 0.0],
+        [10.0, 0.0],
+        [10.0, 4.2],
+        [7.0, 4.2],
+        [7.0, 5.8],
+        [10.0, 5.8],
+        [10.0, 10.0],
+        [0.0, 10.0],
+    ]));
+    let a: f64 = 0.8;
+    let alpha = fmath::asin(a);
+    // int_0^1 (10 + sqrt(1 - s^2))^2 ds for each rim, the band at radius 11, the notch.
+    let rim = 100.0 + 5.0 * PI + 2.0 / 3.0;
+    let notch = 100.0 * a + 20.0 * quarter(a) + a - a * a * a / 3.0;
+    let want_v = PI * (2.0 * rim + 121.0 * 8.4 + 2.0 * notch);
+    let want_a = 200.0 * PI
+        + 2.0 * 2.0 * PI * (5.0 * PI + 1.0)
+        + 2.0 * PI * 11.0 * 8.4
+        + 2.0 * 2.0 * PI * (10.0 * alpha + a);
+    let done = offset(&b, &every(&b, 1.0), Join::Round).unwrap();
+    close(vol(&done.body), want_v);
+    close(surface_area(&done.body), want_a);
+    assert_eq!(class(&done.body), Class::Solid);
+}
+
+#[test]
+fn a_torus_grown_to_its_hole_is_a_horn_torus() {
+    // Major radius 3, minor 1, grown by 2: the horn torus of both radii 3, V = 2 pi^2 R r^2
+    // and A = 4 pi^2 R r. The two halves of the section grow to touch at the axis, which
+    // the whole section's union cannot decide; the right half alone settles it.
+    let b = revolved(vec![Segment::circle(p(3.0, 0.0), 1.0, Sense::Forward)]);
+    let done = offset(&b, &every(&b, 2.0), Join::Round).unwrap();
+    close(vol(&done.body), 54.0 * PI * PI);
+    close(surface_area(&done.body), 36.0 * PI * PI);
+    assert_eq!(class(&done.body), Class::Solid);
+}
+
+#[test]
+fn a_torus_grown_past_its_hole_is_a_spindle_apple() {
+    // Grown by 3: the disc of radius 4 about (3, 0) kept where x >= 0, turned: the outer
+    // part of a spindle torus, its arc revolved exactly (research 74 §99). By Pappus over
+    // the disc less the cut segment (s from -r to -c about the centre).
+    let b = revolved(vec![Segment::circle(p(3.0, 0.0), 1.0, Sense::Forward)]);
+    let (c, r) = (3.0_f64, 4.0_f64);
+    let w = |s: f64| {
+        let q = (r * r - s * s).sqrt();
+        c * (s * q + r * r * fmath::asin(s / r)) - 2.0 / 3.0 * q * q * q
+    };
+    let want_v = 2.0 * PI * (c * PI * r * r - (w(-c) - w(-r)));
+    let a = PI - fmath::acos(c / r);
+    let want_a = 2.0 * PI * r * (2.0 * c * a + 2.0 * r * fmath::sin(a));
+    let done = offset(&b, &every(&b, 3.0), Join::Round).unwrap();
+    close(vol(&done.body), want_v);
+    close(surface_area(&done.body), want_a);
+    assert_eq!(class(&done.body), Class::Solid);
 }

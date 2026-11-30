@@ -2326,6 +2326,32 @@ mod tests {
         }
     }
 
+    /// A revolution's `u` range past the seam by a rounding (a face's seam pcurve at
+    /// `-1e-16`) is one turn: its box is the net's over the turn, not the definition's
+    /// interval form over a NURBS generator's spans. A range across the seam is the two
+    /// pieces' boxes, each the net's (research 74 §99).
+    #[test]
+    fn a_revolution_box_past_its_seam_is_the_turns() {
+        let s = rev(&bezier(), ext(0.0, 1.0));
+        let surf = Surface::from(s.clone());
+        let turn = surf.box_over(Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap());
+        let past = Extent2d::from_bounds(-2.2e-16, 0.0, 1.0 + 4.4e-16, 1.0).unwrap();
+        assert!(turn.is_some());
+        assert_eq!(surf.box_over(past), turn);
+        let across = Extent2d::from_bounds(-0.25, 0.0, 0.25, 1.0).unwrap();
+        let (b, halves) = (
+            surf.box_over(across).unwrap(),
+            [(0.75, 1.0), (0.0, 0.25)].map(|(a, c)| {
+                surf.box_over(Extent2d::from_bounds(a, 0.0, c, 1.0).unwrap())
+                    .unwrap()
+            }),
+        );
+        let joined = halves[0].union(halves[1]);
+        for (m, n) in [(b.min(), joined.min()), (b.max(), joined.max())] {
+            assert!((m - n).length() <= 1e-12, "{b:?} {joined:?}");
+        }
+    }
+
     /// The certified box holds the definition's points, inside the net's box and past it.
     #[test]
     fn boxes_and_hulls_hold_the_definition() {
