@@ -3300,3 +3300,32 @@ vertex merge within tolerance; Tarjan's union-find with path compression.
 - A failed finishing step refuses the whole region; a per-face fallback would be a second
   decision on the same entities, against R22.
 - Angular tolerance is still absent from `Model`.
+
+## FE4 as built (11-30)
+
+Branch `fe4` (seed `9b85c52d`). `scx-features` gains `shaft_spline` and `spline_body` (`shaft_spline.rs`) and the parameter record `Spline` (`spline_record.rs`); `scx-teeth` gains two public additions (`SplinePlan::{shaft, hub}`, `asked_major_radius`). Sources: the pin's `O/shaft_spline.rs`, `cmd/shaft_spline.rs` and `eval_shaft_spline.rs` (reference and lessons), TE6/TE8 as built (79 §37-38), FE6a's cut shape (one tool body, one subtraction, then `exit`); no other kernel's code, no new paper.
+
+**This is a clean sub-step, not the whole row.** The straight-sided and serrated kinds are built end to end; involute teeth are refused with the named cause `Unbuilt::InvoluteWalls`; master spline, cutter and the spline's own chamfers are refused as `Unbuilt::{Master, Cutter, Chamfer}`.
+
+**API.**
+- `shaft_spline(body, &Spline, Place, cx) -> Result<(Featured<NoItems>, Fit), FeatureError<SplineCause>>`; `Place::{Shaft(Seat), Bore(Seat)}` (replaces `bore`/`outside`/`back`/`at_end`: the seat's `SeatFrame` carries the end and `Inward`); `Seat { face: RoundFace, frame: SeatFrame }` from TE8's `seat_frame`. On a shaft the tool is a ring (outer circle just past the shaft) with the shaft's outline as its hole, so it removes exactly the tooth spaces; in a bore it is the hub's opening as a plug. One `extrude`, one subtraction. The tool starts `tool_margin(depth)` before the free end and ends at the length (no margin at the far end: the teeth never run past the face).
+- `Fit::{Exact, Adjusted { asked: Option<f64>, used }}`: where the numbers leave the size out or give the shaft's own to a few places (`same_size`), the shaft's radius is used and the feature says so. Another size is `SizeMismatch` (the pin turned the shaft down or built it up first; that is a separate feature step, not a hidden one).
+- `spline_body(&Spline, cx) -> SplineBody { shaft, hub }`: the outline extruded along +z from 0 to the length; the hub is its outside circle with the opening as a hole. `Changes::made`, then `exit`.
+- `Spline { numbers: SplineNumbers }` is the canonical record (R24): TE8's tagged numbers written as tags and `f64`s, an absent number written as absent. `pin_record(numbers)` writes `PIN_DEDENDUM = 0.85` into an involute record that omits the dedendum, the coordinator's note on TE8's 0.9; a record of this crate is never run through it.
+- `SplineCause::{Plan(PlanError), Outline(ViewError), Unbuilt(..), TooLong, SizeMismatch, BoreTooWide, NoPart, Frame, Cut(CutCause)}`; `PlanError::change()` still names the number.
+
+**Finding (the reason involute is not built).** An involute outline is cubic spans plus arcs and lines. `scx_make::extrude` refuses cubics (`Unsupported::Segment`); `scx_taper::extrude`'s general path takes cubics but refuses the corner between a flank and a tip arc (`Seam`). Trying the straight case there (a draft of 0 moves no joint, so a seam is the vertical through the corner) removes the `Seam` and then gives `Undecided` from `walls_apart`, which has no proof for walls that meet only along that vertical. I reverted the experiment. The fix belongs in `scx-taper` (a zero-draft seam and its apart certificate) or in `scx-make` (NURBS walls for cubic spans); it is the one item that unblocks involute here.
+
+**Decisions (proposed for ruling).**
+1. *Reuse the plan's exact outlines in the feature (`SplinePlan::{shaft, hub}`).* For: no second construction of an outline, so the cut and the plan cannot disagree. Against: the plan struct grows by two `Outline`s (clone of one tooth's pieces). Alternative: rebuild from numbers in the feature (a second planning call, doubling cost).
+2. *Refuse another size than the shaft's own (`SizeMismatch`) instead of turning the shaft.* For: a feature that changes the part's diameter silently is the pin's surprise; the caller can make that cut first. Against: the pin's one-step workflow needs two features.
+3. *Defaults live in TE8; the pin's 0.85 is written only at the record boundary (`pin_record`).* For: one place for the standard (0.9), old designs keep their root. Against: a caller who forgets `pin_record` gets 0.9 for an old record.
+4. *Unbuilt parts are named refusals, not ignored.* For: no silent drop of master spline, cutter or chamfers. Against: the feature is partial.
+
+**Tests** (`tests/shaft_spline.rs`, 10): cut volume `length (pi r^2 - outline area)` on a shaft and in a bore (the area is the planar layer's, independent of the Boolean); the size left out gives `Adjusted` and the same volume; `SizeMismatch`, `TooLong`, `BoreTooWide`, the named `Unbuilt` causes, the plan's refusal naming a number; bodies are `length x area` (shaft) and `length (pi od^2/4 - hub opening area)` (hub); same twice; `pin_record`; record round trip and canonical bytes for a straight and an involute record with a master spline, cutter and chamfer. The pin's 13 inventory rows (all planning helpers or numbers: `plan`, `fit_to_shaft_within`, `module_for_major_radius`, seat, chamfer and section helpers) are TE6/TE8's tests already; the feature rows are the cut and body truths above. No test removed or weakened.
+
+**Work.** No existing path does more work: `SplinePlan` moves two outlines it already built into the struct, and `asked_major_radius` was private. New code: the cut of a 6-tooth straight spline on a 30 mm shaft runs in about 10 ms in the test (tool extrude plus one subtraction, optimized dev profile; throwaway timing from the test run, not committed).
+
+**Checks.** `cargo fmt`; `cargo clippy -p scx-features -p scx-teeth --all-targets -- -D warnings` clean; `cargo nextest run -p scx-features -p scx-teeth`: 158 passed; `cargo run -q -p xtask -- lint`: passed. scx-num/algo/nurbs untouched (no wasm check); difftest not touched (scx-teeth's compared planning is unchanged).
+
+**Open.** Involute walls (above); master spline (needs a pair's replaced period as a loop, not only `Body`); cutter-ended spaces (`cutter_section` swept about the cutter axis); the spline's own chamfers (`chamfer_section` tools); turning the shaft to size; runs through an end chamfer or round the part already has; the UI's pick and measure helpers; a difftest entry.

@@ -31,7 +31,9 @@ mod extrude_to_next;
 mod hole;
 mod params;
 mod pocket;
+mod shaft_spline;
 mod side;
+mod spline_record;
 mod to_next;
 
 pub use cut::{CutCause, Order, Quantity};
@@ -42,5 +44,9 @@ pub use extrude_to_next::{UpTo, UpToCause, extrude_to_next};
 pub use hole::{Depth, Hole, Shape, hole};
 pub use params::{Canonical, Feature, MAGIC, ParamError, Params};
 pub use pocket::{Pocket, pocket};
+pub use shaft_spline::{
+    Fit, Place, Seat, SplineBody, SplineCause, Unbuilt, shaft_spline, spline_body,
+};
 pub use side::{DEPTH, Side, TOUCH, Work, side};
+pub use spline_record::{PIN_DEDENDUM, Spline, pin_record};
 pub use to_next::{Reach, Start, ToNext, ToNextCause, to_next};
