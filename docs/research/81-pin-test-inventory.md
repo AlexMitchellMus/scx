@@ -4378,3 +4378,140 @@ and `segments_that_kink_part_or_turn_backwards_do_not_join` (P for the refusals;
 - The tight box past a multi-span curve's domain (§22's bug): not investigated, still `#[ignore]`d in
   `scx-bodyq/tests/tight_turning_tp.rs`.
 - A task row for proximity (certified coincident edges), the largest unbuilt area found here.
+
+## 32. TP-bodyq-c as built (11-30)
+
+Third part of TP-bodyq: the G rows of the pin's `query/tangent_edge.rs`, the last query file with
+many open rows. Branch `tp-bodyq-c`. Cut short on purpose: the 11-30 priority change (04 §1, new
+functions before test porting) came during the work, so the slice was not widened to the `src/geom`
+rows. They are listed under Open.
+
+**Slice.** The 27 G rows of `solidcore/src/query/tangent_edge.rs`. Each pin test body was read
+against the scx test or the 74 §25 decision it was set against. Not touched:
+- `query/poly.rs` (19) and `poly/copy.rs` (2): TP-brep-c.
+- `brep.rs::evaluates_a_plane` and `distance_bound.rs::hull_bounds_stay_below_exact_rational_points`
+  (scx-surface's private hull bound): TP-surface.
+- `face/p3.rs` (kept G by TP-bodyq-a, §18) and the three `planar_disjoint.rs` rows (decided by
+  TP-bodyq-b, §25, with ignored tests).
+- The `curve_lies_on_face` questions of §18 were not reopened.
+
+| | P | C-truth | D | N | G |
+|---|---:|---:|---:|---:|---:|
+| before | 0 | 0 | 0 | 0 | 27 |
+| after | 5 | 2 | 18 | 2 | 0 |
+
+**Where the rows went.**
+
+D (18):
+- 13 rows test the pin's interpolation bound helpers: Chebyshev points, the Lebesgue constant,
+  `piece_bound`, `obtuse_bound`, `box_bound` and `part_bound`, and how points' rounding widens a
+  bound. scx proves the angle over Taylor-model pieces of the edge instead, tested against the
+  thresholds D = |na-nb|^2 and S = |na+nb|^2 (74 §25.1), so none of these helpers exists. Their
+  lesson, that no angle between the sample points is missed, is asked of the public verdicts by
+  `no_point_of_an_edge_is_over_its_bound` (below).
+- 3 rows on pcurve boxes, knot lines and domain clamps: scx reads no pcurve, and a NURBS face is
+  `Unsupported(Nurbs)` (74 §25.1, §25.5; `tests/tangent_edge.rs::nurbs_face_is_pending`).
+- 1 row on the power-basis form flag: scx's `NurbsSurface` is a control net with no form tag.
+- 1 row on the degrees of the G2 polynomial: scx takes G2 from each analytic surface's implicit
+  equation, not from net and pcurve polynomials.
+
+N (2): the procedural round's edges and its cancelled decision. Both need blends, which are step
+9 (01 §10.2, research 80 BL1-BL27).
+
+C-truth (2), both narrowed:
+- `second_derivatives_of_a_bernstein_basis`. scx-nurbs checks this in two places:
+  `tests/truth_tv14.rs::the_cubic_bezier_basis_and_its_derivatives_are_the_bernstein_polynomials`
+  checks the second derivatives against the closed forms, and
+  `src/fit/within_tests.rs::jets_of_a_bspline_over_an_interval_enclose_its_derivatives` checks the
+  interval enclosure. Not ported: the pin derives the enclosure's width per operation.
+- `the_search_keeps_to_its_point_budget`: `continuity.rs::one_budget_for_every_order` checks it.
+  The budget the whole run used gives the same answer, and one unit less is `Exhausted`. Not
+  ported: in scx a budget of 0 is `Exhausted`, where the pin answered `Undecided` with nothing spent.
+
+P (5): the tests below.
+
+**Tests added: `scx-bodyq/tests/tangent_bounds.rs`, 5 active and 1 ignored.** Each is judged by a
+closed form, never by the pin's numbers. The fixture is a tilted plane cutting a cylinder: along
+the elliptic rim, the angle between the floor's +z normal and the wall's outward normal is
+`acos(-sin(tilt) x / a)`, with `a = r / cos(tilt)`, where x is read from the edge curve at the
+parameter the verdict names.
+- `no_point_of_an_edge_is_over_its_bound`: 5 tilts (3 to 61 degrees) by 3 radii, at 39 angles
+  across the range and at 1e-9, 1e-6 and 1e-3 either side of the peak. A `Tangent` bound is never
+  under the closed form at 257 points or at the peak. A `NotTangent` witness lies on the edge,
+  its bracket holds the closed form, and the bracket is above the angle asked. An `Undecided`
+  bracket holds both the closed form and the angle asked. More than 200 verdicts of each kind are
+  decided, so the test is not vacuous.
+- `a_small_kink_is_bounded_by_its_own_angle`: walls 1e-2, 1e-3 and 1e-4 rad apart. The answer is
+  `Tangent` with a bound within 1e-6 of the angle, so the bound grows linearly in the angle, not as
+  its square root. Just under the angle, the answer is `NotTangent`.
+- `a_set_stop_cancels_a_box_edge_refuted_at_once`: a box edge is refuted in two budget units, and
+  with the stop set the answer is `Cancelled`.
+- `an_edge_past_square_is_decided_in_few_units`: cylinder caps (pi/2) and a frustum base
+  (acos(-3/5)), asked 1e-9 to 1e-2 above the angle. Each is `Tangent` within 64 units, or 256 when
+  closer than 1e-5. A billionth under the angle, each is `NotTangent`.
+- `an_edge_under_the_angle_asked_is_decided_in_few_units`: frustum tops at 0.25 to 0.499 degrees
+  asked 0.5, and at acos(3/5) asked 1e-1 to 1e-4 over. Each is `Tangent` within 64 units, with a
+  bound not under the angle. A billionth under, each is `NotTangent`.
+- Ignored: `an_angle_reached_at_a_middle_and_passed_elsewhere_is_refuted`.
+
+Budget counts measured: 10 to 94 units at 1e-6 to 1e-2 over, and 190 at 1e-9 over. 74 §25.4 has
+10 to 22 at a degree over.
+
+**Limitation found (not fixed; no library change).** `tangent_all_along` answers `Undecided`, never
+wrongly, when the angle asked is exactly the angle at the middle of a piece and points elsewhere in
+that piece are above it. The driver does not split a piece whose midpoint bracket straddles the
+angle asked (74 §25.1), so the `NotTangent` witness elsewhere in the piece is missed. Example: a
+3-degree tilt with r 0.5, asked pi/2. The answer is `Undecided` at pi/2 with the bracket
+[1.57079632679488, 1.57079632679491]. The ignored test asks for `NotTangent`. A fix could split
+such a piece once and test its halves' far ends. It is left for a ruling, since it changes how the
+work grows.
+
+**Work counts.** No library code changed, so no work is added. Suite time added is about 0.07 s.
+
+**Sources.** The pin's tests, as the record of lessons; research 74 §25 for the scx method; closed
+forms for the dihedral angle of a plane on a cylinder or cone, and for the normal along an ellipse.
+
+**Spot-check (15 decisions re-read after the table was made).**
+- Held (12):
+  - the cancel row (pin: refuted, then `Cancelled` with the token set; scx: the same with `Stop`);
+  - `the_points_rounding_widens_the_bound` (`piece_bound` with eta: a helper, D);
+  - `the_floor_of_q...`;
+  - `a_part_s_bound_is_the_piece_s...`;
+  - `the_obtuse_bound_is_the_angle_s_upper_end`;
+  - `a_line_pcurve_s_box_is_its_piece` (a pcurve box);
+  - `knot_lines_are_the_domain_s_interior_knots` (the face net's knots);
+  - `g2_degrees...`;
+  - `a_face_in_power_basis_form_is_refused`;
+  - both procedural round rows (`circle_root_round` is a fillet);
+  - `an_edge_past_square...` (the pin counts points; scx counts units, the same bound on work).
+- Narrowed (3):
+  - `second_derivatives_of_a_bernstein_basis`: the pin's derived width is not checked.
+  - `the_search_keeps_to_its_point_budget`: it is the G2 search, and a budget of 0 differs, as above.
+  - `no_point_of_a_piece_is_over_its_bound`: the pin asks this of one piece's helper, scx of the
+    whole verdict.
+
+**Decisions (JUDGED).**
+- The bound helpers' rows are D, not ported as tests of Taylor-model internals.
+  - For: the rows test one method's arithmetic, and the public tests ask its lesson.
+  - Against: a defect inside a piece bound shows only through verdicts.
+- Where the driver is `Undecided`, the sweep only checks that the answer is sound, and one ignored
+  test asks for the right answer.
+  - For: the regression net holds today, and the limitation is named.
+  - Against: one ignored test.
+- Work bounds are stated in budget units, with headroom over the measured counts (64 against 94
+  at most, 256 near the angle).
+  - For: a growth in work fails the test.
+  - Against: the limits are loose by about 3x.
+
+**Open.**
+- The 121 `src/geom` G rows were not started (the priority change). Their homes are scx-num,
+  scx-algo and scx-planar. By file: `assert_array` 8, `axis2_placement` 1, `expansion` 2,
+  `extent2d` 1, `geom_utility/p1` 16, `p2` 4, `global_solver` 12, `grid` 8, `paper_gaps` 6,
+  `plane_height` 4, `point_set` 8, `polar_box` 6, `pseudo_box` 3, `solution_array` 9,
+  `step_matrix` 1, `tol` 4, `tools` 8, `transform` 4, `tree` 16. The 15 geom C-truth rows were
+  not re-read either.
+- The 6 `solidcore-ops/src/query/tests.rs` G rows.
+- The rest of §25's Open list: the SSI topology solver, `curve_class`, `ray_tracer` and
+  `api_intersectors`, thin walls and contact, the app kernel's `continuity` and `smooth_edges`
+  rows, and `ops/tests`.
+- The midpoint split above.
