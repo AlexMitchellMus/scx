@@ -54,9 +54,14 @@
 //! - `bench`: build the benchmarks in the bench profile without running them (`cargo bench
 //!   -p scx-bench --no-run`); docs/02-testing.md says how to run them.
 //!
-//! No dependencies: the manifests are read line by line, which is enough for the plain
-//! manifests this repository writes.
+//! - `api [--check | --snippets]`: the public API reference, `docs/api/` and the index in
+//!   `docs/11-api.md`, generated between markers from the library sources (`api.rs`).
+//!
+//! The manifests are read line by line, which is enough for the plain manifests this
+//! repository writes. The one dependency is `syn` (with `proc-macro2` and `quote`), for `api`,
+//! as `layers.txt` `[tool-external]` allows.
 
+mod api;
 mod corpus;
 mod json;
 
@@ -91,7 +96,8 @@ fn main() -> ExitCode {
         Some("tests") => tests(&root, args.get(1..).unwrap_or(&[]), false),
         Some("bench") => bench(&root),
         Some("corpus") => corpus::run(&root, args.get(1..).unwrap_or(&[])),
-        _ => Err("usage: cargo xtask <layers | headers | pin | bodydiff | cov [crate ...] | movecheck [crate ...] | conflicts | fast [crate ...] | lint | diff [--changed-since rev] | tests [crate ... | --except crate ...] | bench | corpus <fetch | verify> [prefix ...]>".to_string()),
+        Some("api") => api::run(&root, args.get(1..).unwrap_or(&[])),
+        _ => Err("usage: cargo xtask <layers | headers | pin | bodydiff | cov [crate ...] | movecheck [crate ...] | conflicts | fast [crate ...] | lint | diff [--changed-since rev] | tests [crate ... | --except crate ...] | bench | corpus <fetch | verify> [prefix ...] | api [--check | --snippets]>".to_string()),
     };
     match result {
         Ok(msg) => {
@@ -163,6 +169,9 @@ struct Layers {
     /// `[difftest-external]`: crates outside the workspace a difftest crate alone may use,
     /// as a dev-dependency only (the corpus record readers).
     difftest_external: Vec<String>,
+    /// `[tool-external]`: crates outside the workspace a tool crate alone may use, as a normal
+    /// dependency (the source parser of `cargo xtask api`).
+    tool_external: Vec<String>,
 }
 
 /// `cargo xtask bench`: every benchmark target built in the bench profile, none run.
@@ -193,6 +202,7 @@ fn parse_layers(text: &str) -> Result<Layers, String> {
     let mut external = Vec::new();
     let mut bench_external = Vec::new();
     let mut difftest_external = Vec::new();
+    let mut tool_external = Vec::new();
     let mut libs = 0;
     for line in text.lines() {
         let line = strip_comment(line).trim();
@@ -212,7 +222,7 @@ fn parse_layers(text: &str) -> Result<Layers, String> {
             "testkit" => Role::Testkit,
             "bench" => Role::Bench,
             "tool" => Role::Tool,
-            "external" | "bench-external" | "difftest-external" => {
+            "external" | "bench-external" | "difftest-external" | "tool-external" => {
                 if PINNED.contains(&line) {
                     return Err(format!(
                         "layers.txt: [{section}] may not name {line} \
@@ -222,6 +232,7 @@ fn parse_layers(text: &str) -> Result<Layers, String> {
                 match section.as_str() {
                     "external" => external.push(line.to_string()),
                     "bench-external" => bench_external.push(line.to_string()),
+                    "tool-external" => tool_external.push(line.to_string()),
                     _ => difftest_external.push(line.to_string()),
                 }
                 continue;
@@ -238,6 +249,7 @@ fn parse_layers(text: &str) -> Result<Layers, String> {
         external,
         bench_external,
         difftest_external,
+        tool_external,
     })
 }
 
@@ -368,7 +380,8 @@ fn layers(root: &Path) -> Result<String, String> {
 /// difftest crates also on the libraries, the pinned solidcore and (as dev-dependencies)
 /// `[difftest-external]` crates; a bench crate on the
 /// libraries, the pinned solidcore and (as dev-dependencies) `[bench-external]` crates; a
-/// test kit on the libraries; a tool on no workspace crate and only on `[external]` crates.
+/// test kit on the libraries; a tool on no workspace crate and only on `[external]` and
+/// (as normal dependencies) `[tool-external]` crates.
 /// A test kit is a dev-dependency only (of a library, difftest or bench crate); nothing
 /// depends on a bench crate. Neither is ever published.
 fn check_layers(layers: &Layers, crates: &[Manifest]) -> String {
@@ -410,6 +423,8 @@ fn check_layers(layers: &Layers, crates: &[Manifest]) -> String {
                 matches!(role, Role::Difftest | Role::Bench)
             } else if layers.external.iter().any(|e| e == dep) {
                 true
+            } else if role == Role::Tool {
+                *kind == Kind::Normal && layers.tool_external.iter().any(|e| e == dep)
             } else if role == Role::Difftest {
                 *kind == Kind::Dev && layers.difftest_external.iter().any(|e| e == dep)
             } else {
@@ -428,6 +443,8 @@ fn check_layers(layers: &Layers, crates: &[Manifest]) -> String {
                     " (a [bench-external] crate is a dev-dependency of a bench crate only)"
                 } else if layers.difftest_external.iter().any(|e| e == dep) {
                     " (a [difftest-external] crate is a dev-dependency of a difftest crate only)"
+                } else if layers.tool_external.iter().any(|e| e == dep) {
+                    " (a [tool-external] crate is a normal dependency of a tool crate only)"
                 } else {
                     " (an external crate not in layers.txt [external])"
                 };

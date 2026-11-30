@@ -70,6 +70,7 @@ use std::sync::Arc;
 use scx_brep::{Brep, EdgeId, FaceId, VertexId};
 use scx_curve::{Circle, Curve, Curve2, CurveError, Line, Line2};
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
+use scx_num::domain::ParamDomain;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -85,8 +86,8 @@ use scx_ssi::analytic::{self, Intersection};
 use scx_ssi::general::{Implicit, OnSurface as TracedOn};
 use scx_surface::blend::{Blend, ExactRound, NetError, NetFit, Section, StationError, Support};
 use scx_surface::{
-    BlendSurface, Closed, Definition, NetProof, PcurveError, Procedural, ProceduralError, Surface,
-    SurfaceError, pcurve_of,
+    BlendSurface, Closed, CurveKind, Definition, NetProof, PcurveError, Procedural,
+    ProceduralError, Surface, SurfaceError, SurfaceKind, pcurve_of,
 };
 
 use crate::closed::{Pole, constant2, constant3};
@@ -901,9 +902,13 @@ impl Ctx<'_> {
                 pole: false,
             });
         }
-        let rails: [FaceRail; 2] = rails
+        let mut rails: [FaceRail; 2] = rails
             .try_into()
             .map_err(|_| GeomError::Empty { edge: self.edge() })?;
+        same_turn(&surface, &mut rails).map_err(|cause| GeomError::Pcurve {
+            edge: self.edge(),
+            cause,
+        })?;
         let mut out = Vec::with_capacity(2);
         for (end, at) in ends.into_iter().enumerate() {
             out.push(match at {
@@ -1215,6 +1220,7 @@ impl Ctx<'_> {
             else {
                 continue;
             };
+            let over = self.inner_arc(&piece.curve, over, surface, re, f, budget)?;
             if piece.loose {
                 let at = piece.curve.point(over.min());
                 return Err(GeomError::RibTrace {
@@ -1238,6 +1244,60 @@ impl Ctx<'_> {
             });
         }
         Err(general)
+    }
+
+    /// The arc of a cut piece between its feet `over` that runs over the round (row `BL41`).
+    /// A closed form may give the whole closed cut over a bounded domain (two cylinders
+    /// crossing): a foot on its seam reads either end, so `over` may be the arc round the
+    /// far side of the round. Where the piece is closed, a foot is at an end of its domain
+    /// and `over`'s middle falls outside the round's box `re`, the arc to the other end is
+    /// the one between the rails.
+    fn inner_arc(
+        &self,
+        curve: &Curve,
+        over: Extent1d,
+        surface: &Surface,
+        re: &Extent2d,
+        f: FaceId,
+        budget: &mut Budget,
+    ) -> Result<Extent1d, GeomError> {
+        let ParamDomain::Bounded(dom) = curve.domain() else {
+            return Ok(over);
+        };
+        let (lo, hi) = (dom.min(), dom.max());
+        if !((curve.point(lo) - curve.point(hi)).length() <= self.tol) {
+            return Ok(over);
+        }
+        let eps = 1e-9 * dom.length();
+        let other = if (over.min() - lo).abs() <= eps {
+            Extent1d::new(over.max(), hi)
+        } else if (hi - over.max()).abs() <= eps {
+            Extent1d::new(lo, over.min())
+        } else {
+            None
+        };
+        let Some(other) = other.filter(|x| x.length() > 0.0) else {
+            return Ok(over);
+        };
+        let d = surface.domain();
+        let periods = [d.u.period(), d.v.period()];
+        let mut on_round = |t: f64| -> Result<bool, GeomError> {
+            let foot = surface
+                .invert(curve.point(t), None, None, budget, self.stop)
+                .map_err(|cause| match cause {
+                    SurfaceError::Exhausted(x) => GeomError::Exhausted(x),
+                    SurfaceError::Stopped => GeomError::Stopped,
+                    _ => GeomError::RibNeedsGeneral {
+                        edge: self.edge(),
+                        face: f,
+                    },
+                })?;
+            Ok(in_box(foot.foot().at, re, periods))
+        };
+        if on_round(over.mid())? || !on_round(other.mid())? {
+            return Ok(over);
+        }
+        Ok(other)
     }
 
     /// The pieces of the round `surface` over `re` cut by end face `f` (surface `fs`): the
@@ -1548,6 +1608,44 @@ fn round_box(rails: &[FaceRail; 2]) -> Option<Extent2d> {
         }
     }
     bounds(&uv).and_then(|b| padded(&b))
+}
+
+/// Moves rail 1's pcurve on the round by whole periods to the turn of rail 0's (row
+/// `BL41`): each closed form reads its own turn of a periodic round (a rail on the seam
+/// reads either side, by a rounding), while the round between them spans less than half a
+/// turn (its section's sweep). Unmoved where the round has no period.
+fn same_turn(surface: &Surface, rails: &mut [FaceRail; 2]) -> Result<(), PcurveError> {
+    let d = surface.domain();
+    let periods = [d.u.period(), d.v.period()];
+    if periods == [None, None] {
+        return Ok(());
+    }
+    let [r0, r1] = rails;
+    let (a, b) = (
+        r0.on_blend.point(r0.over.mid()),
+        r1.on_blend.point(r1.over.mid()),
+    );
+    let turns = |p: Option<f64>, g: f64| p.map_or(0.0, |p| (g / p).round());
+    let m = [turns(periods[0], a.x - b.x), turns(periods[1], a.y - b.y)];
+    if m == [0.0, 0.0] {
+        return Ok(());
+    }
+    r1.on_blend = scx_brep::pcurve::shifted(&r1.on_blend, m, periods).ok_or_else(|| {
+        PcurveError::NoClosedForm {
+            curve: CurveKind::of(&r1.curve),
+            surface: SurfaceKind::of(surface),
+        }
+    })?;
+    Ok(())
+}
+
+/// Whether `at` falls in `b`, up to whole periods of a periodic direction.
+fn in_box(at: Point2, b: &Extent2d, periods: [Option<f64>; 2]) -> bool {
+    let fits = |t: f64, e: Extent1d, p: Option<f64>| match p {
+        Some(p) => e.length() >= p || (e.min() + (t - e.min()).rem_euclid(p)) <= e.max(),
+        None => e.min() <= t && t <= e.max(),
+    };
+    fits(at.x, b.x_interval(), periods[0]) && fits(at.y, b.y_interval(), periods[1])
 }
 
 /// Rail `r`'s point at the run's end `end`.

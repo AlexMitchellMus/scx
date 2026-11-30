@@ -268,15 +268,16 @@ fn a_tangent_line_and_arc_are_one_chain_in_path_order_whatever_the_ask_order() {
 }
 
 #[test]
-fn a_line_asked_alone_ends_at_the_smooth_vertex_into_the_arc() {
+fn a_line_asked_alone_runs_on_past_the_smooth_vertex_into_the_arc() {
+    // the arc turns into the top, the face the two share, toward the round's side: the wall
+    // falls away from the round run on, which runs out of the part (row `BL41`), so no cap
+    // stands at the vertex and the wall rail's running out ends the round there
     let body = line_and_arc(4.0);
     let line = edge_at(&body, p(5.0, 0.0, 4.0));
-    let s = core::f64::consts::FRAC_1_SQRT_2;
-    let arc = edge_at(&body, p(10.0 + 5.0 * s, 5.0 - 5.0 * s, 4.0));
     let plan = plan_of(&body, &[ask(vec![line], 1.0)]).unwrap();
     assert_eq!(
         kind_at(&plan, vertex_at(&body, p(10.0, 0.0, 4.0))),
-        CornerKind::End(EndKind::AtSmooth { edge: arc })
+        CornerKind::End(EndKind::RunsOut)
     );
     assert_eq!(
         kind_at(&plan, vertex_at(&body, p(0.0, 0.0, 4.0))),
