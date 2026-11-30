@@ -32,7 +32,6 @@
 use core::f64::consts::{FRAC_PI_2, TAU};
 use std::sync::Arc;
 
-use scx_brep::op::Scratch;
 use scx_brep::{Document, FinishCause, GeometryCause};
 use scx_curve::{Circle, Curve, Ellipse, Line};
 use scx_mass::{Estimate, RelAccuracy, edge_length};
@@ -69,7 +68,6 @@ fn length(curve: &Curve, lo: f64, hi: f64, acc: f64) -> Result<Estimate, scx_mas
     edge_length(
         edge,
         RelAccuracy::new(acc).unwrap(),
-        &mut Scratch::new(),
         &mut Budget::new(50_000_000),
         &Stop::new(),
     )
