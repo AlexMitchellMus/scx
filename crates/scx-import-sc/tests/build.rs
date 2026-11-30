@@ -1,0 +1,858 @@
+// Written for solidcorex. Apache-2.0.
+//! Records to the kernel's geometry and draft (research 86 `IS2`), against closed forms: the
+//! volume and area of a tetrahedron, a body with a void, a sheet and a cylinder with its seam;
+//! each record surface's normal against the record's own `dS/du x dS/dv`; each conic form's
+//! interval against the angle; and the typed refusals.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::expect_used
+)]
+
+mod common;
+
+use core::f64::consts::{FRAC_PI_2, PI, TAU};
+
+use common::fixtures::*;
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeShape};
+use scx_curve::Curve;
+use scx_import_sc::build::{BuildCause, BuildError, Built, Kept, Why, build, curve, surface};
+use scx_import_sc::record::{
+    self, Face, Frame, Loop, OrientedFace, Shell, Site, StructureCause, Surface,
+};
+use scx_mass::{MassSpec, RelAccuracy, mass};
+use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
+use scx_num::fmath::{cos, sin, tan};
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
+
+fn run<R>(f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
+    let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
+    let mut scratch = Scratch::default();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    f(&mut cx)
+}
+
+fn build_it(b: &record::Brep) -> Result<Built, BuildError> {
+    build(
+        b,
+        &Document::default(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+}
+
+fn finished(b: &record::Brep) -> Brep {
+    let built = build_it(b).unwrap_or_else(|e| panic!("{e:?}"));
+    built
+        .draft
+        .finish(&Document::default())
+        .unwrap_or_else(|u| panic!("{u:?}"))
+        .0
+}
+
+/// (volume, area) of `b`.
+fn measures(b: &Brep) -> (f64, f64) {
+    run(|cx| {
+        let spec = MassSpec::new(RelAccuracy::new(1e-10).unwrap()).with_about(Point3::ORIGIN);
+        let m = mass(b, &spec, cx.scratch, &mut cx.budget(), cx.stop).unwrap();
+        (m.volume, m.area)
+    })
+}
+
+fn near(a: f64, b: f64, tol: f64, what: &str) {
+    assert!((a - b).abs() <= tol, "{what}: {a} against {b}");
+}
+
+#[test]
+fn a_tetrahedron_has_its_closed_form_volume_and_area() {
+    let b = finished(&tetra());
+    let (v, a) = measures(&b);
+    near(v, 1.0 / 6.0, 1e-12, "volume");
+    near(a, 1.5 + 3f64.sqrt() / 2.0, 1e-12, "area");
+}
+
+#[test]
+fn a_void_is_taken_out_of_the_volume() {
+    let b = finished(&hollow());
+    let (v, a) = measures(&b);
+    near(v, (1.0 - 1e-3) / 6.0, 1e-12, "volume");
+    // The cavity's faces count in the area too.
+    let outer = 1.5 + 3f64.sqrt() / 2.0;
+    near(a, outer * (1.0 + 1e-2), 1e-12, "area");
+}
+
+#[test]
+fn a_sheet_is_its_area() {
+    let b = finished(&sheet());
+    let (_, a) = measures(&b);
+    near(a, 1.0, 1e-12, "area");
+}
+
+#[test]
+fn record_positions_are_ids() {
+    let r = hollow();
+    let built = build_it(&r).unwrap();
+    let i = &built.index;
+    assert_eq!(i.regions.len(), r.regions.len());
+    assert_eq!(i.shells.len(), r.shells.len());
+    assert_eq!(i.faces.len(), r.faces.len());
+    assert_eq!(i.edges.len(), r.edges.len());
+    assert_eq!(i.vertices.len(), r.vertices.len());
+    for (k, f) in i.faces.iter().enumerate() {
+        assert_eq!(f.raw() as usize, k);
+    }
+    for (k, e) in i.edges.iter().enumerate() {
+        assert_eq!(e.raw() as usize, k);
+    }
+    for (k, v) in i.vertices.iter().enumerate() {
+        assert_eq!(v.raw() as usize, k);
+    }
+    // Both shells are closed: two kernel shells each.
+    assert!(i.shells.iter().all(|s| s.outside.is_some()));
+    assert!(built.forms.is_empty() && built.stored.is_empty());
+}
+
+#[test]
+fn a_cylinder_with_its_seam_is_pi_r_squared_h() {
+    let (r, h) = (2.0, 3.0);
+    let b = finished(&cylinder(r, h));
+    let (v, a) = measures(&b);
+    near(v, PI * r * r * h, 1e-9, "volume");
+    near(a, TAU * r * (r + h), 1e-9, "area");
+}
+
+#[test]
+fn a_conic_edge_is_its_label_over_the_angles_its_form_turns() {
+    let r = 2.0;
+    let rec = cylinder(r, 3.0);
+    // The bottom circle (edge 0 after the canonical renumbering) over its whole form.
+    let whole = curve(&rec.edges[0], 1e-9).unwrap();
+    assert!(matches!(whole.curve, Curve::Circle(_)));
+    near(whole.interval.min(), 0.0, 1e-12, "start");
+    near(whole.interval.length(), TAU, 1e-12, "turn");
+    // A part of it: the form's parameter is a quarter per unit, so [1, 3] is half a turn from
+    // the quarter.
+    let mut part = rec.edges[0].clone();
+    part.interval = [1.0, 3.0];
+    let c = curve(&part, 1e-9).unwrap();
+    near(c.interval.min(), FRAC_PI_2, 1e-9, "start");
+    near(c.interval.length(), PI, 1e-9, "turn");
+    // And the ends are where the form is.
+    let record::Curve::RationalSpline { .. } = part.nurbs.as_ref().unwrap() else {
+        panic!("a rational form")
+    };
+    let p0 = c.curve.point(c.interval.min());
+    near(p0.x, 0.0, 1e-9, "x");
+    near(p0.y, r, 1e-9, "y");
+    // One that crosses the angle -pi: a form starting at its back.
+    let mut back = rec.edges[0].clone();
+    back.interval = [2.0, 4.0];
+    let c = curve(&back, 1e-9).unwrap();
+    near(c.interval.length(), PI, 1e-9, "turn");
+    let p = c.curve.point(c.interval.min());
+    near(p.x, -r, 1e-9, "x");
+}
+
+#[test]
+fn an_ellipse_form_turns_in_its_own_angle() {
+    let (a, b) = (3.0, 1.5);
+    let mut e = cylinder(1.0, 1.0).edges[0].clone();
+    // The unit circle's form squeezed to the ellipse of semi-axes a and b about the z axis.
+    let record::Curve::RationalSpline { knots, homogeneous } = e.nurbs.clone().unwrap() else {
+        panic!()
+    };
+    e.nurbs = Some(record::Curve::RationalSpline {
+        knots,
+        homogeneous: homogeneous
+            .iter()
+            .map(|h| [h[0] * a, h[1] * b, h[2], h[3]])
+            .collect(),
+    });
+    e.curve = record::Curve::Ellipse {
+        frame: Frame {
+            origin: [0.0; 3],
+            x_axis: [1., 0., 0.],
+            y_axis: [0., 1., 0.],
+        },
+        radii: [a, b],
+    };
+    e.interval = [0.0, 1.0];
+    let c = curve(&e, 1e-9).unwrap();
+    near(c.interval.min(), 0.0, 1e-12, "start");
+    // A quarter of the form is a quarter of the angle: the ellipse's own angle, not the polar one.
+    near(c.interval.length(), FRAC_PI_2, 1e-9, "turn");
+    let end = c.curve.point(c.interval.max());
+    near(end.x, 0.0, 1e-9, "x");
+    near(end.y, b, 1e-9, "y");
+}
+
+#[test]
+fn a_form_off_its_label_or_turning_the_wrong_way_is_refused() {
+    let rec = cylinder(2.0, 3.0);
+    // The label's radius is not the form's.
+    let mut e = rec.edges[0].clone();
+    if let record::Curve::Circle { radius, .. } = &mut e.curve {
+        *radius = 2.001;
+    }
+    match curve(&e, 1e-6).unwrap_err().cause {
+        BuildCause::FormOffLabel {
+            distance,
+            allowance,
+        } => {
+            near(distance, 1e-3, 1e-6, "distance");
+            assert_eq!(allowance, 1e-6);
+        }
+        other => panic!("{other:?}"),
+    }
+    // The same radius within the allowance.
+    curve(&e, 2e-3).unwrap();
+
+    // A clockwise form: the points reversed, the knots mirrored.
+    let mut e = rec.edges[0].clone();
+    if let Some(record::Curve::RationalSpline { knots, homogeneous }) = &mut e.nurbs {
+        homogeneous.reverse();
+        let top = *knots.last().unwrap();
+        *knots = knots.iter().rev().map(|k| top - k).collect();
+    }
+    let err = curve(&e, 1e-9).unwrap_err();
+    assert_eq!(
+        (err.cause, err.kind()),
+        (BuildCause::FormDirection, ErrorKind::Refused)
+    );
+
+    // A line whose form runs the other way.
+    let mut l = tetra().edges[0].clone();
+    l.nurbs = Some(record::Curve::Spline {
+        knots: vec![0., 0., 1., 1.],
+        points: match &l.curve {
+            record::Curve::Line { start, end } => vec![*end, *start],
+            _ => panic!("a line"),
+        },
+    });
+    assert_eq!(curve(&l, 1e-9).unwrap_err().cause, BuildCause::FormBackward);
+
+    // An intersection curve has only its leader.
+    let mut x = tetra().edges[0].clone();
+    x.curve = record::Curve::SurfaceIntersection {
+        surfaces: Box::new([
+            Surface::Plane {
+                origin: [0.; 3],
+                u_axis: [1., 0., 0.],
+                v_axis: [0., 1., 0.],
+            },
+            Surface::Plane {
+                origin: [0.; 3],
+                u_axis: [0., 1., 0.],
+                v_axis: [0., 0., 1.],
+            },
+        ]),
+        leader: Box::new(record::Curve::Polyline {
+            points: vec![[0.0; 3], [1., 0., 0.]],
+        }),
+        tolerance: 1e-6,
+    };
+    let err = curve(&x, 1e-9).unwrap_err();
+    assert_eq!(
+        (err.cause, err.kind()),
+        (BuildCause::IntersectionCurve, ErrorKind::Unsupported)
+    );
+}
+
+/// `P(u, v)` of a record surface as its documentation gives it, and its natural normal by
+/// central differences.
+fn natural_normal(p: &dyn Fn(f64, f64) -> [f64; 3], u: f64, v: f64) -> ([f64; 3], Vec3) {
+    let h = 1e-6;
+    let d = |a: [f64; 3], b: [f64; 3]| {
+        Vec3::new(a[0] - b[0], a[1] - b[1], a[2] - b[2]) * (1.0 / (2.0 * h))
+    };
+    let pu = d(p(u + h, v), p(u - h, v));
+    let pv = d(p(u, v + h), p(u, v - h));
+    (p(u, v), pu.cross(pv).normalized().unwrap().as_vec())
+}
+
+fn face_of(surface: Surface) -> Face {
+    Face {
+        surface,
+        nurbs: None,
+        domain: [[0.0, 1.0], [0.0, 1.0]],
+        loops: vec![],
+    }
+}
+
+/// A frame turned: x along +y, y along +z (so z along +x), about `origin`.
+fn turned(origin: [f64; 3]) -> Frame {
+    Frame {
+        origin,
+        x_axis: [0., 1., 0.],
+        y_axis: [0., 0., 1.],
+    }
+}
+
+/// The frame's rows: world coordinates of `a x + b y + c z`.
+fn world(f: &Frame, a: f64, b: f64, c: f64) -> [f64; 3] {
+    let x = f.x_axis;
+    let y = f.y_axis;
+    let z = [
+        x[1] * y[2] - x[2] * y[1],
+        x[2] * y[0] - x[0] * y[2],
+        x[0] * y[1] - x[1] * y[0],
+    ];
+    [0, 1, 2].map(|k| f.origin[k] + a * x[k] + b * y[k] + c * z[k])
+}
+
+/// The kernel's normal at the foot of `P(u, v)` is the record's `dS/du x dS/dv`, and `P` is on
+/// the kernel's surface.
+fn agrees(s: Surface, p: &dyn Fn(f64, f64) -> [f64; 3], samples: &[(f64, f64)], what: &str) {
+    let (surf, kept) = surface(&face_of(s), 1e-9).unwrap();
+    assert_eq!(kept, Kept::Exact, "{what}");
+    for &(u, v) in samples {
+        let (point, n) = natural_normal(p, u, v);
+        let at = Point3::new(point[0], point[1], point[2]);
+        let foot = surf
+            .invert(at, None, None, &mut Budget::unlimited(), &Stop::new())
+            .unwrap();
+        let foot = foot.foot();
+        assert!(
+            foot.distance < 1e-9,
+            "{what} ({u}, {v}): off by {}",
+            foot.distance
+        );
+        let got = surf.normal(foot.at, [Approach::Above; 2]).unwrap().as_vec();
+        assert!(
+            got.dot(n) > 1.0 - 1e-6,
+            "{what} ({u}, {v}): normals {got:?} and {n:?}"
+        );
+    }
+}
+
+#[test]
+fn each_surface_has_the_normal_the_record_says() {
+    let fr = turned([1.0, -2.0, 0.5]);
+    let id = Frame {
+        origin: [0.0; 3],
+        x_axis: [1., 0., 0.],
+        y_axis: [0., 1., 0.],
+    };
+    for frame in [id.clone(), fr] {
+        let f = frame.clone();
+        // A cylinder: origin + v z + r (cos u x + sin u y).
+        let r = 1.5;
+        agrees(
+            Surface::Cylinder {
+                frame: frame.clone(),
+                radius: r,
+            },
+            &|u, v| world(&f, r * cos(u), r * sin(u), v),
+            &[(0.3, 0.2), (2.0, -1.0), (4.5, 3.0)],
+            "cylinder",
+        );
+        // A cone narrowing along z (negative) and widening (positive).
+        for half in [-0.3, 0.4] {
+            let (r0, f) = (2.0, frame.clone());
+            agrees(
+                Surface::Cone {
+                    frame: frame.clone(),
+                    radius_at_origin: r0,
+                    half_angle: half,
+                },
+                &|u, v| {
+                    let rr = r0 + v * tan(half);
+                    world(&f, rr * cos(u), rr * sin(u), v)
+                },
+                &[(0.3, 0.2), (2.0, -0.5), (5.0, 0.7)],
+                "cone",
+            );
+        }
+        // A sphere: u the longitude, v the latitude.
+        let f = frame.clone();
+        let r = 2.5;
+        agrees(
+            Surface::Sphere {
+                frame: frame.clone(),
+                radius: r,
+            },
+            &|u, v| world(&f, r * cos(v) * cos(u), r * cos(v) * sin(u), r * sin(v)),
+            &[(0.3, 0.2), (2.0, -0.9), (5.0, 1.2)],
+            "sphere",
+        );
+        // A torus: (R + r cos w) D(u) + r sin w z, w = v + tube_start.
+        let f = frame.clone();
+        let (big, small, start) = (4.0, 1.0, 0.7);
+        agrees(
+            Surface::Torus {
+                frame: frame.clone(),
+                major_radius: big,
+                minor_radius: small,
+                tube_start: start,
+            },
+            &|u, v| {
+                let w = v + start;
+                world(
+                    &f,
+                    (big + small * cos(w)) * cos(u),
+                    (big + small * cos(w)) * sin(u),
+                    small * sin(w),
+                )
+            },
+            &[(0.3, 0.2), (2.0, 3.0), (5.0, 5.5)],
+            "torus",
+        );
+    }
+    // Planes: u x v is the normal, however long and skew the axes.
+    let (o, a, b) = ([1.0, 2.0, 3.0], [2.0, 0.0, 0.0], [1.0, 3.0, 0.0]);
+    let at = move |u: f64, v: f64| [0, 1, 2].map(|k| o[k] + u * a[k] + v * b[k]);
+    agrees(
+        Surface::Plane {
+            origin: o,
+            u_axis: a,
+            v_axis: b,
+        },
+        &at,
+        &[(0.0, 0.0), (1.0, 2.0), (-1.0, 0.5)],
+        "plane",
+    );
+    let through = Surface::PlaneThrough {
+        origin: o,
+        u_point: [o[0] + a[0], o[1] + a[1], o[2] + a[2]],
+        v_point: [o[0] + b[0], o[1] + b[1], o[2] + b[2]],
+    };
+    agrees(
+        through,
+        &at,
+        &[(0.0, 0.0), (1.0, 2.0)],
+        "plane through three points",
+    );
+}
+
+#[test]
+fn a_frame_that_is_not_right_handed_or_not_square_is_refused() {
+    let bad = |x: [f64; 3], y: [f64; 3]| {
+        let s = Surface::Cylinder {
+            frame: Frame {
+                origin: [0.0; 3],
+                x_axis: x,
+                y_axis: y,
+            },
+            radius: 1.0,
+        };
+        surface(&face_of(s), 1e-9).unwrap_err().cause
+    };
+    assert!(
+        matches!(bad([1., 0., 0.], [1., 0., 0.]), BuildCause::Frame(_)),
+        "parallel"
+    );
+    assert!(
+        matches!(bad([2., 0., 0.], [0., 1., 0.]), BuildCause::Frame(_)),
+        "not unit"
+    );
+    // Axes square and unit, but y is not the one the cross of x and y gives: y is its own
+    // cross product's witness, so a left-handed pair cannot arise from two unit square axes.
+    // What can arise is a y that is not square to x within the kernel's tolerance.
+    assert!(matches!(
+        bad([1., 0., 0.], [0.0, 0.6, 0.8 + 1e-9]),
+        BuildCause::Frame(_)
+    ));
+    let flat = Surface::Plane {
+        origin: [0.0; 3],
+        u_axis: [1., 0., 0.],
+        v_axis: [2., 0., 0.],
+    };
+    assert_eq!(
+        surface(&face_of(flat), 1e-9).unwrap_err().cause,
+        BuildCause::DegeneratePlane
+    );
+}
+
+#[test]
+fn a_label_the_kernel_refuses_is_a_name_for_its_form() {
+    // The wall of the cylinder fixture, relabelled as a cone of no angle: the form is
+    // the geometry.
+    let rec = cylinder(2.0, 3.0);
+    let mut face = rec.faces[0].clone();
+    face.surface = Surface::Cone {
+        frame: Frame {
+            origin: [0.0; 3],
+            x_axis: [1., 0., 0.],
+            y_axis: [0., 1., 0.],
+        },
+        radius_at_origin: 2.0,
+        half_angle: 0.0,
+    };
+    let (s, kept) = surface(&face, 1e-9).unwrap();
+    assert!(matches!(s, scx_surface::Surface::Nurbs(_)));
+    assert_eq!(kept, Kept::Form(Why::Degenerate));
+    // A torus whose tube reaches the axis likewise.
+    face.surface = Surface::Torus {
+        frame: Frame {
+            origin: [0.0; 3],
+            x_axis: [1., 0., 0.],
+            y_axis: [0., 1., 0.],
+        },
+        major_radius: 1.0,
+        minor_radius: 2.0,
+        tube_start: 0.0,
+    };
+    assert_eq!(surface(&face, 1e-9).unwrap().1, Kept::Form(Why::Degenerate));
+    // A spline is its net.
+    let spline = rec.faces[0].nurbs.clone().unwrap();
+    let (s, kept) = surface(&face_of(spline), 1e-9).unwrap();
+    assert!(matches!(s, scx_surface::Surface::Nurbs(_)));
+    assert_eq!(kept, Kept::Form(Why::Spline));
+}
+
+#[test]
+fn a_wall_whose_form_is_off_its_cylinder_is_refused() {
+    let rec = cylinder(2.0, 3.0);
+    let mut face = rec.faces[0].clone();
+    if let Surface::Cylinder { radius, .. } = &mut face.surface {
+        *radius = 2.01;
+    }
+    match surface(&face, 1e-6).unwrap_err().cause {
+        BuildCause::FormOffLabel { distance, .. } => near(distance, 0.01, 1e-6, "distance"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn definitions_a_face_keeps_are_returned_as_data() {
+    // The cylinder's wall as a ball patch, a placed revolution and a blend, each with the
+    // wall's form: the form is the geometry and the record's surface is kept.
+    let mut rec = cylinder(2.0, 3.0);
+    let identity = [
+        [1., 0., 0., 0.],
+        [0., 1., 0., 0.],
+        [0., 0., 1., 0.],
+        [0., 0., 0., 1.],
+    ];
+    let revolution = Surface::PlacedRevolution {
+        profile: Box::new(record::Curve::Line {
+            start: [2., 0., 0.],
+            end: [2., 0., 3.],
+        }),
+        origin: [0.0; 3],
+        axis: [0., 0., 1.],
+        matrix: identity,
+        forward: true,
+    };
+    rec.faces[0].surface = revolution.clone();
+    let built = build_it(&rec).unwrap();
+    assert_eq!(built.stored.len(), 1);
+    assert_eq!(
+        (built.stored[0].face, &built.stored[0].surface),
+        (0, &revolution)
+    );
+    assert_eq!(built.forms.len(), 1);
+    assert_eq!(built.forms[0].why, Why::PlacedRevolution);
+}
+
+#[test]
+fn a_record_that_is_not_well_formed_is_refused_before_anything_is_built() {
+    let mut b = tetra();
+    b.edges[0].uses.pop();
+    let e = build_it(&b).unwrap_err();
+    assert_eq!(e.site, Site::Edge(0));
+    assert_eq!(e.cause, BuildCause::Structure(StructureCause::UseList));
+    assert_eq!(e.kind(), ErrorKind::Refused);
+}
+
+/// The sheet seen from below: its one use backward, edges and vertices renumbered into the
+/// order the backward walk meets them (the canonical order the record requires).
+fn backward_sheet() -> record::Brep {
+    let mut b = sheet();
+    if let Shell::Faces { faces, .. } = &mut b.shells[0] {
+        faces[0].forward = false;
+    }
+    let Loop::Edges { edges } = &mut b.faces[0].loops[0] else {
+        panic!("an edge loop")
+    };
+    let n = edges.len();
+    // The backward walk meets the loop's last use first: edge at position p becomes n - 1 - p.
+    let new: Vec<u32> = (0..n).map(|p| (n - 1 - p) as u32).collect();
+    let old_edges = b.edges.clone();
+    for (p, u) in edges.iter_mut().enumerate() {
+        b.edges[new[p] as usize] = old_edges[u.edge as usize].clone();
+        u.edge = new[p];
+    }
+    let mut seen: Vec<u32> = Vec::new();
+    for e in &b.edges {
+        for v in e.vertices {
+            if !seen.contains(&v) {
+                seen.push(v);
+            }
+        }
+    }
+    let vertices = seen
+        .iter()
+        .map(|&v| b.vertices[v as usize].clone())
+        .collect();
+    b.vertices = vertices;
+    for e in &mut b.edges {
+        e.vertices = e
+            .vertices
+            .map(|v| seen.iter().position(|&s| s == v).unwrap() as u32);
+    }
+    list_uses_backward(&mut b);
+    b
+}
+
+/// Edge use lists as the backward walk of the single face meets them.
+fn list_uses_backward(b: &mut record::Brep) {
+    for e in &mut b.edges {
+        e.uses.clear();
+    }
+    let Loop::Edges { edges } = &b.faces[0].loops[0] else {
+        panic!("an edge loop")
+    };
+    let uses: Vec<(u32, record::EdgeUseRef)> = edges
+        .iter()
+        .enumerate()
+        .rev()
+        .map(|(p, u)| {
+            (
+                u.edge,
+                record::EdgeUseRef {
+                    face: 0,
+                    r#loop: 0,
+                    position: p as u32,
+                    upper: !u.forward,
+                },
+            )
+        })
+        .collect();
+    for (e, at) in uses {
+        b.edges[e as usize].uses.push(at);
+    }
+}
+
+#[test]
+fn a_sheets_face_used_backward_and_a_face_two_shells_use_are_refused() {
+    let back = backward_sheet();
+    back.validate().unwrap();
+    let e = build_it(&back).unwrap_err();
+    assert_eq!(
+        (e.site, e.cause),
+        (Site::Face(0), BuildCause::BackwardSheetFace)
+    );
+    assert_eq!(e.kind(), ErrorKind::Unsupported);
+
+    let mut two = sheet();
+    two.shells.push(Shell::Faces {
+        faces: vec![OrientedFace {
+            face: 0,
+            forward: false,
+        }],
+        wires: vec![],
+    });
+    two.regions[0].shells.push(1);
+    two.validate().unwrap();
+    let e = build_it(&two).unwrap_err();
+    assert_eq!((e.site, e.cause), (Site::Face(0), BuildCause::SharedFace));
+}
+
+#[test]
+fn a_sheet_with_lower_forms_builds_what_the_kernel_accepts() {
+    // A wire shell, a vertex shell and a vertex loop in the sheet's face: each reaches the
+    // draft; what finishing says is the kernel's own.
+    let b = sheet_with_lower_forms();
+    let built = build_it(&b).unwrap();
+    assert_eq!(built.index.shells.len(), 3);
+    assert_eq!(built.index.edges.len(), 5);
+    assert_eq!(built.index.vertices.len(), 8);
+    let _ = built.draft.finish(&Document::default());
+    // The edge is its line over its interval.
+    let e = curve(&b.edges[4], 1e-7).unwrap();
+    assert_eq!((e.interval.min(), e.interval.max()), (0.0, 1.0));
+    let _ = EdgeShape::Collapsed;
+}
+
+/// The pin's real file: #17016's pre-fillet body (tests/data/README.md).
+const ISSUE_17016: &[u8] = include_bytes!("data/issue_17016_six_section_loft_boss.brep");
+
+#[test]
+fn the_real_body_validates_and_builds() {
+    let saved = scx_import_sc::open(ISSUE_17016, &scx_import_sc::Limits::FORMAT).unwrap();
+    saved.solid.validate().unwrap();
+    let built = build_it(&saved.solid).unwrap();
+    assert_eq!(built.index.faces.len(), 16);
+    let r = built.draft.finish(&Document::default());
+    let (b, _) = r.unwrap_or_else(|u| panic!("{u:?}"));
+    let (v, a) = measures(&b);
+    // Outward normals: a positive volume, and an area with a^3 >= 36 pi v^2 (the isoperimetric
+    // bound).
+    assert!(v > 0.0);
+    assert!(a * a * a >= 36.0 * PI * v * v * (1.0 - 1e-9));
+}
+
+// ---- the pin's curve-record rows (research 81 §33, TP-curve-c): a record's curve and interval
+// as the kernel's. Rows that go the other way (the kernel's curve back to a record) have no
+// counterpart: the library reads solidcore's records and writes none (86 R23).
+
+fn circle_edge(radius: f64, origin: [f64; 3]) -> record::Edge {
+    let mut e = cylinder(radius, 1.0).edges[0].clone();
+    if let Some(record::Curve::RationalSpline { homogeneous, .. }) = &mut e.nurbs {
+        for h in homogeneous {
+            // Homogeneous [x w, y w, z w, w]: moving the point by `o` adds `o w`.
+            for k in 0..3 {
+                h[k] += origin[k] * h[3];
+            }
+        }
+    }
+    if let record::Curve::Circle { frame, .. } = &mut e.curve {
+        frame.origin = origin;
+    }
+    e
+}
+
+#[test]
+fn a_flat_arc_about_a_far_centre_is_on_its_circle_and_no_further() {
+    // A small arc of a circle whose centre is far away: the form is the circle to rounding,
+    // and a form off by a hundredth of the allowance's scale beyond it is not.
+    let (radius, origin) = (1.0e5, [-1.0e5, 0.0, 0.0]);
+    let mut e = circle_edge(radius, origin);
+    e.interval = [0.0, 0.01];
+    // The arc leaves (0, 0, 0) at angle 0 along +y: a form quarter unit 0.01 is 0.9 degrees.
+    let c = curve(&e, 1e-8).unwrap();
+    near(c.interval.min(), 0.0, 1e-12, "start");
+    assert!(c.interval.length() > 0.0 && c.interval.length() < 0.02);
+    // The circle is made 1e-6 smaller than its form.
+    if let record::Curve::Circle { radius, .. } = &mut e.curve {
+        *radius -= 1e-6;
+    }
+    assert!(matches!(
+        curve(&e, 1e-8).unwrap_err().cause,
+        BuildCause::FormOffLabel { .. }
+    ));
+}
+
+#[test]
+fn a_form_past_a_whole_turn_or_turning_back_is_refused() {
+    let base = cylinder(2.0, 1.0).edges[0].clone();
+    // A form of one and a quarter turns: the circle's four quarters and one more.
+    let mut e = base.clone();
+    let r = 2.0;
+    let w = core::f64::consts::FRAC_1_SQRT_2;
+    let ring = [
+        [r, 0.0, 1.0],
+        [r, r, w],
+        [0.0, r, 1.0],
+        [-r, r, w],
+        [-r, 0.0, 1.0],
+        [-r, -r, w],
+        [0.0, -r, 1.0],
+        [r, -r, w],
+        [r, 0.0, 1.0],
+        [r, r, w],
+        [0.0, r, 1.0],
+    ];
+    e.nurbs = Some(record::Curve::RationalSpline {
+        knots: vec![0., 0., 0., 1., 1., 2., 2., 3., 3., 4., 4., 5., 5., 5.],
+        homogeneous: ring
+            .iter()
+            .map(|p| [p[0] * p[2], p[1] * p[2], 0.0, p[2]])
+            .collect(),
+    });
+    e.interval = [0.0, 5.0];
+    assert_eq!(
+        curve(&e, 1e-9).unwrap_err().cause,
+        BuildCause::FormDirection
+    );
+
+    // A form that goes forward and then back: its samples step backward. A polyline through
+    // points on the circle, the chords allowed (a wide allowance), so only the direction is
+    // in question.
+    let on = |deg: f64| {
+        let a = deg.to_radians();
+        [r * cos(a), r * sin(a), 0.0]
+    };
+    let mut e = base;
+    e.nurbs = Some(record::Curve::Spline {
+        knots: vec![0., 0., 1., 2., 3., 3.],
+        points: vec![on(0.0), on(40.0), on(80.0), on(40.0)],
+    });
+    e.interval = [0.0, 3.0];
+    assert_eq!(curve(&e, 1.0).unwrap_err().cause, BuildCause::FormDirection);
+}
+
+#[test]
+fn an_arc_of_three_hundred_and_fifteen_degrees_and_an_uneven_whole_turn() {
+    let rec = cylinder(2.0, 1.0);
+    // Five quarters of the grid touched: from the middle of the first to the end of the last.
+    let mut e = rec.edges[0].clone();
+    e.interval = [0.5, 4.0];
+    let c = curve(&e, 1e-9).unwrap();
+    near(c.interval.min(), PI / 4.0, 1e-9, "start");
+    near(c.interval.length(), TAU - PI / 4.0, 1e-9, "turn");
+
+    // The same circle parameterised unevenly (its knots moved, its points kept): the whole
+    // form is the whole turn, whatever its speed.
+    let mut e = rec.edges[0].clone();
+    if let Some(record::Curve::RationalSpline { knots, .. }) = &mut e.nurbs {
+        *knots = vec![0., 0., 0., 0.5, 0.5, 2., 2., 3., 3., 4., 4., 4.];
+    }
+    let c = curve(&e, 1e-9).unwrap();
+    near(c.interval.length(), TAU, 1e-12, "turn");
+    near(c.interval.min(), 0.0, 1e-12, "start");
+}
+
+#[test]
+fn polylines_and_splines_are_their_numbers_as_written() {
+    let pts = vec![
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [1.0, 2.0, 0.0],
+        [1.0, 2.0, 3.0],
+    ];
+    let mut e = tetra().edges[0].clone();
+    e.curve = record::Curve::Polyline {
+        points: pts.clone(),
+    };
+    e.interval = [0.0, 3.0];
+    let c = curve(&e, 1e-9).unwrap();
+    let Curve::Nurbs(n) = &c.curve else {
+        panic!("a spline")
+    };
+    // A segment per unit: segment i is on [i, i + 1].
+    assert!(n.weights().is_none());
+    for (i, w) in pts.windows(2).enumerate() {
+        let mid = c.curve.point(i as f64 + 0.5);
+        for k in 0..3 {
+            near(
+                [mid.x, mid.y, mid.z][k],
+                (w[0][k] + w[1][k]) / 2.0,
+                1e-15,
+                "midpoint",
+            );
+        }
+    }
+    // A polynomial spline is not rational; a rational one keeps its homogeneous points to the bit.
+    e.curve = record::Curve::Spline {
+        knots: vec![0., 0., 1., 1.],
+        points: vec![[0.0; 3], [1., 2., 3.]],
+    };
+    e.interval = [0.0, 1.0];
+    let Curve::Nurbs(n) = curve(&e, 1e-9).unwrap().curve else {
+        panic!("a spline")
+    };
+    assert!(n.weights().is_none());
+    let hom = vec![[0.0, 0.0, 0.0, 1.0], [2.0 * 0.3, 4.0 * 0.3, 6.0 * 0.3, 0.3]];
+    e.curve = record::Curve::RationalSpline {
+        knots: vec![0., 0., 1., 1.],
+        homogeneous: hom.clone(),
+    };
+    let Curve::Nurbs(n) = curve(&e, 1e-9).unwrap().curve else {
+        panic!("a spline")
+    };
+    assert_eq!(n.weights().unwrap(), &[1.0, 0.3]);
+    let kept: Vec<[f64; 3]> = hom.iter().map(|h| [h[0], h[1], h[2]]).collect();
+    assert_eq!(n.weighted_points().unwrap(), &kept[..]);
+    // A line is its two points over the interval as given.
+    let l = curve(&tetra().edges[0], 1e-9).unwrap();
+    assert_eq!((l.interval.min(), l.interval.max()), (0.0, 1.0));
+    let p = l.curve.point(0.25);
+    near(p.y, 0.25, 1e-15, "line at a quarter");
+}
