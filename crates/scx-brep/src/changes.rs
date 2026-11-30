@@ -157,7 +157,14 @@ impl Ord for Origins {
 }
 
 impl Origins {
-    /// From `list` in any order: sorted, deduplicated, `Free` dropped beside others.
+    /// From `list` in any order: sorted, deduplicated, `Free` dropped beside others. A record
+    /// reader checks that `as_slice` gives back what it read, to refuse a non-canonical list.
+    #[must_use]
+    pub fn new(list: Vec<Origin>) -> Self {
+        Self::normal(list)
+    }
+
+    /// [`Origins::new`].
     fn normal(mut list: Vec<Origin>) -> Self {
         list.sort_unstable();
         list.dedup();
@@ -314,6 +321,23 @@ pub struct Changes {
 }
 
 impl Changes {
+    /// What building `body` from nothing changed: every live face, edge and vertex created,
+    /// with no origin (a maker's or a loader's first edit of the empty body).
+    #[must_use]
+    pub fn made(body: &crate::Brep) -> Self {
+        fn free<I: Tracked>(ids: impl Iterator<Item = I>) -> EntityChanges<I> {
+            EntityChanges {
+                created: ids.map(|id| (id, Origins::FREE)).collect(),
+                ..EntityChanges::default()
+            }
+        }
+        Self {
+            faces: free(body.faces().map(crate::Face::id)),
+            edges: free(body.edges().map(crate::Edge::id)),
+            vertices: free(body.vertices().map(crate::Vertex::id)),
+        }
+    }
+
     /// Whether the edit changed nothing.
     #[must_use]
     pub fn is_empty(&self) -> bool {

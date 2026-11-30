@@ -5133,6 +5133,140 @@ Open:
   degree in `v`, rational in the conic's angle where possible) could cut it.
 - Global self-intersection of a wall (far parts meeting) is not decided by the kind.
 
+## TA3b as built (11-30)
+
+TA3b wires TA3's `DraftWall` into `scx_taper::extrude`: a tapered extrude of a region with
+ellipse arcs and cubic Béziers among its lines, arcs and circles now builds a closed solid,
+with lines kept as exact planes and arcs and circles as exact cones.
+
+What was built:
+
+- **`scx-planar` segments.** `Segment::Ellipse { centre, major, ratio, start, end, sense }`
+  (`Segment::ellipse`) and `Segment::Cubic` (`Segment::cubic`, four control points), with
+  `point_at`, `derivative_at`, `ellipse_angles` and `reversed`. `Region::new` takes them:
+  closure, contacts and winding by certified subdivision (`general.rs`), the area by Green's
+  theorem in closed form (ellipse) and exactly for the cubic (three Gauss points on its
+  degree-5 integrand). New refusals:
+  `Degenerate::Turns` (a cubic not proved to turn less than a half turn, so not known
+  simple) and `EndOffCircle` widened to an ellipse end off its ellipse. The offset
+  (`OffsetError::GeneralCurve`) and the Boolean (`RegionBooleanError::GeneralCurve`) refuse
+  general segments by name; the join moves their ends onto a snapped point like an arc's.
+  `Segment` was already `#[non_exhaustive]`, so downstream matches keep their wildcard arms.
+- **`walls_apart(region, offset, reach) -> Clearance`** and **`smooth_joint`**. The
+  certificate that no two moved segments meet over the span: piece pairs are bisected until
+  their boxes are more than `2 reach` apart, or their *swept* boxes (each piece's box plus
+  `[0, 1] offset` times the enclosure of its unit left normals) are more than the resolution
+  apart, or the two pieces lie on one chain of smooth joints and a path between them keeps its
+  tangents within an open half turn (so no section between them can close). The swept boxes
+  are not used for lines at a line-line corner, whose meet the corner itself decides.
+  `Clearance::Undecided` names the pair.
+- **`scx_taper::extrude`** sends a region with any general segment to `extrude/general.rs`;
+  line, arc and circle regions take TA2's path unchanged. Each loop's joints are planned
+  first: at a smooth joint the top vertex is `p + d N`, with `N` the unit sum of the two left
+  normals (a tangent joint moves along its common normal); at a corner of two lines it is the
+  meet of the moved lines; any other joint is refused (`Seam`). Each line becomes TA2's plane
+  wall and each arc or circle its cone wall (a line moved to zero length, or an arc shrunk to
+  zero radius, is `WallsMeet`). Each ellipse arc or cubic becomes a `DraftWall` face. Its
+  generator is an exact `Curve::Ellipse` when the arc's ends are on the axes (whole quarter
+  turns, the conic `Profile` TA3 takes), otherwise the rational quadratic NURBS arc
+  (Piegl-Tiller), and a cubic's Bézier as a degree-3 NURBS. On a descending span the reversed
+  segment is the generator. Seams are straight lines from bottom to top vertex. A drafted
+  face's pcurves are the lines of its `(u, v)` box: bottom `v = 0` forward, right seam
+  `u = u1`, top `v = H` reversed, left seam `u = u0`. The top cap is the offset profile: the
+  plane cap bounded by the walls' top rims (the drafted wall's rim is `net.iso(V, H)`), built
+  by the `caps` helper that TA2's path now shares.
+- **Refusals.** `TaperRefusal::Folds { segment, at, radius }`: the wall's fold check
+  (`ProceduralError::SelfIntersecting`) mapped to the height `radius / |t|`.
+  `TaperUnsupported::Undecided { between }`: `walls_apart` undecided, or the fold check's
+  `Fold::Undecided`. Multi-event tapers are not searched for.
+
+Decisions (proposed coordinator rulings):
+
+1. **An exact conic generator for axis-ended ellipse arcs, NURBS otherwise.** For: the fit on
+   the conic is far faster (half ellipse at 1e-3: 0.5 s against 14 s for the rational NURBS
+   arc) and its points are exact; a profile's ellipse is almost always split at its vertices.
+   Against: two generator paths, and an arc between arbitrary angles still pays the slow fit.
+   Adversarial: could the conic path give a different surface? No: both are the same curve,
+   and `DraftWall`'s definition depends only on the curve and its normal. The NURBS path is
+   covered by the cubic and the mixed profile.
+2. **Straight seams only; non-line corners refused.** For: at a smooth joint the two walls
+   share the joint's normal line, so the seam is that ruling, exactly. At a line-line corner
+   both walls are planes and the seam is their meet. Against: a corner between a line and an
+   ellipse (or two curves) is refused (`Seam`), although its seam exists (a space curve, the
+   section of a plane and a drafted wall). Adversarial: is a smooth joint's seam really
+   straight? Both walls' rulings at the joint are `k + t n` with the same `n`, so yes.
+3. **A clearance certificate instead of an event search.** For: certified, cheap (the
+   ellipse with a hole: 5 ms), and the refusal names the pair. Against: it can refuse a
+   valid taper whose walls pass close without meeting (`Undecided`). Adversarial: can it
+   accept walls that meet? Swept boxes contain every moved point of the piece over
+   `[0, offset]`, so boxes proved apart cannot meet. The chain rule holds because a section
+   whose tangents stay within an open half turn is a graph over a line and cannot meet itself.
+4. **Folds as a refusal at the radius over the slope.** For: exact from TA3's `Phi`, and the
+   reported height is where the wall stops being regular. Against: a caller wanting the
+   largest valid height must compute it. Adversarial: the fold test refuses at 105% of
+   `1/t` and builds at 95%, for two slopes.
+5. **The default resolution for drafted faces.** For: the volume truth is met to 3e-9 at
+   1e-5. Against: a 4-face ellipse prism takes about 5 s to build at that resolution (the
+   net fit), which is the cost to cut (Open).
+
+Sources: Farouki and Neff, "Analytic properties of plane offset curves" (CAGD 1990), for
+offset cusps at a radius of curvature; Pottmann and Wallner, *Computational Line Geometry*,
+for constant-slope ruled walls; Steiner's formula for parallel sets, extended to a mitred
+corner (`tan(θ/2)` per corner of turn `θ`) and smooth turning (half the turn) for the mixed
+profile; Gauss's AGM for the ellipse perimeter; Piegl and Tiller, *The NURBS Book*, ch. 7,
+for the rational quadratic conic arc. These are from standard knowledge. The pin's general
+taper was not ported, and no other kernel's source was read.
+
+Work counts on the existing line, arc and circle path, before and after (by reading the
+changed call sites, since no float operation was added there):
+
+| step | before | after |
+|---|---|---|
+| `extrude` routing | — | one O(n) scan of segment tags (`is_general`) |
+| caps | inline | the same calls, moved into `caps` |
+| `Region::new` | degenerate checks | plus one tag match per segment |
+| winding, area | per segment | plus one `is_general` check per segment |
+| contacts | per pair | plus a tag match per pair (the `Shape::General` arm) |
+
+No intersection, fit or proof was added to that path, and TA2's tests pass unchanged.
+
+General path cost (test profile, default resolution 1e-5 unless stated): ellipse 4 x 2
+extrude 4.8 s (one half wall's fit dominates), check 0.2 s, mass 3 s. The ellipse volume's
+relative error is 2.4e-7 at 1e-3, 5e-8 at 1e-4 and 2.9e-9 at 1e-5 (truth 31.070462124050422
+at t 0.5, h 1.8). `walls_apart`: 0.007 s for the planar test's five cases.
+
+Tests (truths in closed form; every body has two fins of opposite sense on each edge and
+checks `Class::Solid`):
+
+- `scx-taper/tests/general.rs`: `a_tapered_ellipse_prism_has_steiners_volume` (4 x 2 at
+  slopes 0.5 and -0.3, on a descending span and on a tilted frame both ways, against
+  `A h - L t h^2/2 + pi t^2 h^3/3` with `L` by the AGM, to 1e-7);
+  `an_ellipse_with_a_round_hole_matches_its_integral` (minus the hole's frustum);
+  `a_mixed_line_arc_cubic_profile_matches_its_offset_integral` (8 faces, `c = 2 + pi/2`,
+  inward and outward, with the cubic's length by Simpson);
+  `past_the_fold_height_the_taper_is_refused` (least radius 1: built at `0.95/t`, refused as
+  `Folds` at `1.05/t` with radius in `[1, 1.05]`, for t = 1 and 0.5; outward to height 3
+  builds).
+- `scx-planar/tests/general_segments.rs`: ellipse area and classification, the mixed area
+  against independent quadrature, `Degenerate::Turns`, an ellipse end off its curve, a
+  touching hole, the offset's refusal, and `walls_apart_follows_the_lean`.
+
+Check tails: `cargo clippy -p scx-planar -p scx-taper --all-targets -- -D warnings` clean;
+`nextest -p scx-planar -p scx-taper` 195 passed; `scx-difftest t_slice` (it builds
+planar regions) 4 passed, 0 failed; `xtask lint` passed.
+
+Open:
+
+- Multi-event tapers with general segments (apex, ridge, walls meeting partway): no event
+  search, only the clearance certificate.
+- Corners other than two lines (line-ellipse, curve-curve): the seam is a space curve.
+  `Corner::Round` corners that open.
+- The rational NURBS fit for ellipse arcs between arbitrary angles is slow (about 14 s for
+  a half at 1e-3); a dedicated conic-offset net would cut it and the 5 s default build.
+- Offset and Boolean of general segments (refused by name); `scx-make`'s turned sweep
+  treats a general segment as a defect.
+- The general tests take 14-80 s each in the test profile (the fits).
+
 ## ME-mix as built (11-30)
 
 **Built.** `scx_mesh::mixed` and `Form::Mixed`, tried in `reconstruct` after the revolution and before
@@ -5223,3 +5357,192 @@ box is `NoHole`; a fit below the resolution is refused. No test removed or weake
 - Per-region kind fitting (RANSAC or ring lemma per region) for scans and noisy meshes.
 - Per-piece proofs to localise an `Exceeds` (as ME6's rerun, still unreached).
 - The radial-damage case's 174k units: a cheaper early decline when no piece can be a form.
+## LO6 as built (11-30)
+
+`scx_local::blend::{identify, remove}`, ruling B's one entry:
+
+- `identify(body, face, cx) -> Result<Recognised<FilletChain>, LocalError>`;
+- `remove(body, chains, cx) -> Result<Done<Deleted>, LocalError>`.
+
+The types are as §2.6 sketches them: `Recognised::{Found, NotRecognised { why }}` (never
+`None`), `FilletChain` with private fields behind `faces()`, `kinds()`, `closed()` and
+`how()`, `RoundKind::{Cylinder, Cone, Torus, Sphere}`, and `Identified::ByPredicate`
+(`non_exhaustive`, so BL19 can add its variant). `NotAFillet` names each reason:
+
+- `Kind`;
+- `NoRails`;
+- `RailsOffTwoSides`;
+- `NotTangent { edge }`;
+- `TangencyUndecided { edge }`;
+- `FullRound { span }`;
+- `BallOffRound { edge }`.
+
+**The predicate, read on the body alone.** A face is a round when all of these hold:
+
+1. Its surface is a cylinder, cone or torus.
+2. It has rails: edges running along the spine.
+   - On a cylinder or cone, any line edge is a rail (on either surface it can only be a
+     ruling).
+   - On a torus, a rail is a circle coaxial with the torus (a parallel).
+   - An edge to a face on the same surface (a split wall) is not a rail.
+   - Each rail is proved tangent all along by `scx_bodyq::tangent_all_along` within LO4's
+     `TANGENT_ANGLE`. A refuted proof gives `NotTangent`; an undecided or exhausted one gives
+     `TangencyUndecided`.
+3. The rails sit at exactly two places across the section. On a cylinder or cone that is the
+   angle about the axis; on a torus it is the tube angle `atan2(h, rho - R)`. Rails within
+   `zone / radius` of each other count as one place.
+4. The face's section spans less than half a turn, measured from one side to the other on
+   the face's side. Which side is the face's: it lies left of its use, seen from the front of
+   the surface, so `n x t·sense` at a rail points into it. A half turn or more (a slot's end,
+   whose supports are parallel) is `FullRound`: those supports meet nowhere, so no edge was
+   rounded.
+
+A sphere is a ball when it is tangent across every edge to a round of its own radius
+(within `zone`).
+
+The chain is the set of faces reached by walking from the face across transverse edges into
+other rounds or balls. A step joins in three cases:
+
+- the faces are tangent across the edge (a smooth join, such as a line round into an arc
+  round);
+- the two rounds have the same radius and share a support (BL9's mitred turn);
+- the step reaches a ball of the round's radius.
+
+A transverse edge to anything else is an end. The faces come back in ascending id order, so
+the chain is the same value from any of its faces. `closed` means no round in the chain has
+an end, as for a ring or a loop of turns. A ring is not a class of its own (the pin has
+`RingFilletRemoval`).
+
+**Removal** is LO5 over the union of the chains' faces. Building it needed a third closure
+in `delete_faces`, the **ring**:
+
+- The case: the piece has two cycles, each of one closed edge, on two distinct analytic
+  neighbours (not tori).
+- The new edge is the closed piece of the neighbours' closed-form section nearest the gap,
+  run as a full period from the new vertex.
+- The two cycle vertices merge onto that edge. Each carries at most one spoke (a seam),
+  extended by LO3's `hit` and `edge`.
+- The senses are read from the old rails' directions, and they must come out opposite.
+
+This closure only takes cases that LO5 refused before as `MixedLoops`, so no path that
+succeeded before does more work.
+
+LO5's conservative patch test was also loosened by a resolution-sized margin:
+`are_disjoint(hull, -4 zone)` replaces `0.0`.
+
+- Why: face boxes are grown by the zone, so two faces that only touch overlap by twice it.
+  The disc's outer wall, which ends on the boss's base plane, refused every ring at that
+  height.
+- What is unchanged: a true overlap of 4e-5 mm or more is still refused. LO5's tests all
+  pass, `MeetsOtherFaces` cases included.
+
+### Decisions
+
+- **Exact kinds and proven tangency, no circle fits.**
+  - For: the pin's `identify_fillet` samples iso curves and cross sections and fits circles,
+    with a `9999` sentinel for "no section" (`identify_fillet.rs:508`). It takes `&mut Brep`
+    and has no caller in ops or the app. On analytic faces the radius and axis are exact, and
+    tangency has a certified predicate (LO4's).
+  - Against: this reads only analytic rounds. A NURBS or procedural round is `Kind` until
+    BL19 reads stored definitions. That is ruling B's split.
+  - Adversarial check: a full hole wall split into quarters passed the first draft's
+    predicate (its rails were the joins between quarters, which are tangent and 90 degrees
+    apart). The same-surface rule now excludes it, and a test holds `NoRails`.
+- **The span test, not a support-angle test.**
+  - For: the section the face covers is what tells a fillet from a full round, and it can be
+    read at one rail with no extra intersection.
+  - Against: a round over 180 degrees between supports that converge again is refused. No
+    constant-radius blend of two faces does that.
+- **Turns join without a proof; smooth joins need one.**
+  - For: a mitre is not tangent (BL9's bisector plane), so a tangency proof would wrongly
+    end the chain there. The rule "same radius and a shared support" is exactly BL9's case.
+  - Against: two separate same-radius rounds that happen to touch at a shared support would
+    merge into one chain. The result is still a valid set of fillets to remove, only
+    grouped differently.
+- **`remove` returns `Done<Deleted>` (§2.6 wrote `Done<Healed>`).**
+  - For: the deletion is LO5's, and `Deleted` is its uninhabited skip type. A second name
+    would add nothing.
+  - Against: none found.
+- **`remove` trusts its chains.** They are `identify`'s output on this body. Faces that are
+  not rounds are deleted as LO5 would delete them.
+  - For: the body is read once, and LO5's refusals already guard the geometry.
+  - Against: a forged chain removes any faces. BL19's certified chains can carry a check.
+
+Sources consulted:
+
+- The pin's `identify_fillet.rs` (circle fits, not ported), `fillet_removal.rs`, `chain.rs`
+  and `ring.rs`. `ring.rs` samples eight points on a scratch clone; here it is replaced by
+  the exact rail test and the ring closure.
+- Venkataraman, Sohoni and Kulkarni on blend recognition and suppression (CAD 2001). They
+  use rails, cross-section and support tangency as the predicate, chains by adjacency, and
+  ends at non-blend faces. The predicate here keeps that structure, with exact kinds in
+  place of their sampled sections.
+- Public documentation of OCCT's `BRepAlgoAPI_Defeaturing`, used for its removal-by-
+  extension model, which LO5 already follows.
+- Public documentation of Parasolid (`PK_FACE_find_blend`-style recognition, `delete_blends`)
+  and ACIS (blend removal by chains). Docs only.
+
+### Counts and tests
+
+Added work, measured with a throwaway counter that was then removed:
+
+- The cost of `identify` is tangency proofs, memoised per edge.
+- One edge round: 2 proofs.
+- A line and arc chain of 2: 4.
+- Four top turns: 8.
+- A ball corner: 9.
+- All twelve block edges and eight balls (20 faces): 48 per call.
+- Planes and other non-round faces cost nothing.
+- LO5 paths that succeeded before do no added work. The ring closure costs one closed-form
+  section plus at most two curve-surface hits.
+
+Tests in `crates/scx-local/tests/blend.rs`, held to closed forms, `Class::Solid` and the
+same bytes on a second run:
+
+- a cube edge round is one open chain, and removing it gives 1000 with counts [6, 12, 8];
+- planes are `Kind`;
+- a concave round in an L comes off back to the sharp L (64 x 5);
+- slot ends are `FullRound`;
+- a quartered hole wall is `NoRails`;
+- a boss-base torus is a closed ring, and removing it gives the sharp boss on the disc,
+  236 pi.
+
+Round trips in `crates/scx-blend/tests/identify.rs` (new dev-dependency `scx-local`; the
+layers allow it). In each, `one_chain` checks that `identify` from every face gives exactly
+the faces `blend` made:
+
+- a block edge at r = 0.5, 2 and 4.5 is removed back to 1000 with 6 faces;
+- a cylinder rim torus at three radii is a closed ring, removed back to 100 pi;
+- the four top turns are one closed chain of 4;
+- a ball corner is the same 4-face chain (3 cylinders and a sphere) from each face;
+- all edges give a closed chain of 20;
+- a tangent line and arc give a chain of [Cylinder, Torus].
+
+The pin has no truth test here.
+
+Checks:
+
+- fmt is clean;
+- `clippy -p scx-local -p scx-blend --all-targets -D warnings` is clean;
+- `nextest -p scx-local`: 131 passed, 1 skipped;
+- `nextest -p scx-blend --test identify`: 6 passed;
+- `xtask lint` passed.
+
+### Open
+
+- **Removing chains past one round or ring.** The four-turn chain, the ball corner and the
+  line and arc chain are identified exactly, but `remove` refuses each by name (LO5's
+  `MixedLoops` or `NeighbourCount`). The tests hold that refusal. The plan's truths "a chain
+  round a top face" and "three rounds and their sphere" need a contraction closure:
+  - each round collapses to its supports' meet edge;
+  - each turn rib and each ball collapses to a vertex at the three-support meet;
+  - the junction vertices merge.
+
+  The natural home is a fourth `delete_faces` closure over a chain's support graph.
+- Split rounds (one fillet in two faces along a ruling) read as `NoRails`. Joining
+  same-surface faces into one logical round would fix it. Cones are never taken as one
+  surface by `same_surface`.
+- LO4's `TouchesBlend` could use `identify` to narrow "tangent analytic neighbour" to "a
+  round". It was left as is.
+- BL19 adds stored definitions (`Identified` grows) and BL4's certificate. `remove` could
+  then check its chains.

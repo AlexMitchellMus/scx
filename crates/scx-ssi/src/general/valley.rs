@@ -1,0 +1,710 @@
+// Written for solidcorex. Apache-2.0.
+//! Tangent curves on the field path (research 73 row `SM6b`, §38): a net piece whose trace
+//! refuses, where the surfaces run tangent (a contact of order 2 along a curve), is cut
+//! into valley squares and squares with no exact zero.
+//!
+//! In a *valley square* one second partial of `sigma g` (say `g_dd`, `d` the square's
+//! second parameter after orienting it) is proved at least `lambda > 0`, and
+//! `h = sigma g_d` is negative along the edge `d = 0` and positive along `d = 1` over a
+//! span `[u_a, u_b]` of `u`: along each of those edges `h` is either strictly of that sign
+//! or strictly monotone with one root (by its coefficients), which cuts the span there.
+//! Each column `u = const` of `sigma g` in the span is then strictly convex with its least
+//! point inside the square: the *floor* `h = 0` is one graph `d = t*(u)` over the span,
+//! entering and leaving through any two edges, and the least value `m(u)` of the column is
+//! taken on it.
+//!
+//! A floor *on* an edge (`h` zero within its rounding along the whole edge, as where the
+//! tangency runs along a knot line of the net side, between two pieces) belongs to the
+//! square below it: a square answers a floor along its upper edge `d = 1`, and a square
+//! whose lower edge `d = 0` holds the floor is a *shoulder*, dropped once its least value,
+//! within `h^2 / (2 lambda)` of that edge's, is proved above `-coincident W^k`; except on
+//! the net side's rim, where no square lies below and the square answers the floor on its
+//! lower edge (unless that rim is glued to the opposite one, a closed side's seam, whose
+//! square across answers it). A floor whose image in space has no length (along a pole's
+//! row) is a touch.
+//!
+//! The floor is answered as a tangent branch when the surfaces are proved within the
+//! coincidence along it: vertices `(u_i, d_i)` on the floor (bisection on `h`), and
+//! - along each chord `phi(u) = g(u, l(u))` (`l` the chord in uv) with
+//!   `|phi''| <= |g_uu| + 2 |g_ud| |l'| + |g_dd| l'^2`, so
+//!   `|phi| <= max(|g_i|, |g_{i+1}|) + |phi''| du^2 / 8 <= coincident W^k`: every point of
+//!   the chord's image on the net side lies within the tolerance of the field side;
+//! - below the floor, `m(u) >= g_i - h_i^2 / (2 lambda)` at each vertex and
+//!   `|m''| = |g_uu - g_ud^2 / g_dd| <= |g_uu| + g_ud^2 / lambda` between, so
+//!   `m >= -coincident W^k`: no pair of crossings deeper than the coincidence hides under
+//!   the floor. A vertex past it (`g_i < -coincident W^k`) is a crossing, not a tangency,
+//!   and the piece is refused as before.
+//!
+//! Every exact zero of the square lies where `sigma g <= exact W^k`, so within
+//! `sqrt(2 (exact W^k - m) / lambda)` of the floor across it: the band of the tangency,
+//! which is wider than the tolerance in space (`sqrt(tol R)`), as the closed forms' tangent
+//! lines are. A square whose field is signed past the exact threshold holds no zero and is
+//! dropped. Any other square is split, and a piece with a square at the depth limit is
+//! refused (its trace's own refusal stands).
+//!
+//! The floors of neighbouring squares meet on their common edge, each end at its own root
+//! (two squares, or two pieces, see the edge in their own Bernstein forms, and a floor
+//! across `t` and one across `s` differ off an exact tangency). They are joined when one
+//! lies within the other's *slack*: the stretch of the edge about the end where the convex
+//! column is proved within the coincidence, `sigma g(d) <= g_e + |h_e| delta + G delta^2 / 2`
+//! with `G` the largest `g_dd`. The joining chord runs along the edge inside it.
+
+use scx_algo::bernstein::{Bounded, Half};
+use scx_num::budget::{Budget, Stop};
+use scx_num::extent2d::Extent2d;
+use scx_num::interval::Ivl;
+use scx_num::vector2d::Point2;
+
+use scx_surface::Surface;
+
+use super::field::{bounds, signed_past};
+use super::implicit::Implicit;
+use super::net::up;
+use super::zeros::{
+    Chain, Open, at_first, casteljau_err, column, eval1, lerp, range, strict_sign, transpose,
+};
+use crate::error::SsiError;
+
+/// The deepest square of a valley piece (a piece split this far is refused).
+const MAX_DEPTH: u32 = 14;
+
+/// The most chords a valley square's floor is cut into before the square is split.
+const MAX_CHORDS: usize = 256;
+
+/// The bisection steps of a floor vertex.
+const ROOT_STEPS: usize = 64;
+
+/// One end of a floor: on a line of constant `u` of the net side (`axis` 0) or of constant
+/// `v` (`axis` 1), at `along` on it, its square's edge spanning `span`, joinable within
+/// `slack` (all in the net side's uv).
+#[derive(Clone, Copy, Debug)]
+pub(super) struct FloorEnd {
+    axis: usize,
+    fixed: f64,
+    along: f64,
+    span: [f64; 2],
+    slack: f64,
+}
+
+/// One valley square's floor: its vertices in the net side's uv (each within the
+/// tolerance of the field side), its ends, and its chords' bounds.
+#[derive(Clone, Debug)]
+pub(super) struct Floor {
+    verts: Vec<(Point2, f64)>,
+    ends: [FloorEnd; 2],
+    sag: f64,
+    d2: f64,
+}
+
+/// The field bounds a valley piece is proved against: the piece's, and each square's own
+/// from its box (a piece's box may hold a point where the form's gradient vanishes, where
+/// its coincidence bound is 0, while its squares' boxes do not).
+#[derive(Clone, Copy)]
+pub(super) struct Margins<'a> {
+    pub(super) form: &'a Implicit,
+    pub(super) ns: &'a Surface,
+    /// The net's distance from the surface.
+    pub(super) delta: f64,
+    /// `|g| <= coincident W^k` is within the tolerance (over the piece).
+    pub(super) coincident: f64,
+    /// `|g| > exact W^k` holds no exact zero (over the piece).
+    pub(super) exact: f64,
+    /// The tolerance.
+    pub(super) tol: f64,
+    /// The chords' sag is kept within half of it.
+    pub(super) bar: f64,
+    /// The net side's largest second partial over the piece.
+    pub(super) d2: f64,
+    /// The net side's extent.
+    pub(super) rim: Extent2d,
+}
+
+/// What a square's valley test found.
+enum Test {
+    /// Not a valley square in this orientation.
+    No,
+    /// A valley square whose floor is not yet proved: split.
+    Split,
+    /// A crossing below the floor, past the coincidence: no tangency.
+    Deep,
+    /// A square whose floor lies on its lower edge, which the square below holds.
+    Shoulder,
+    Floor(Floor),
+}
+
+/// A square of the piece: its unit extent and its field.
+struct Sq {
+    s: [f64; 2],
+    t: [f64; 2],
+    depth: u32,
+    g: Bounded,
+    wk: Bounded,
+}
+
+/// The floors of the piece over `uv` with field `g` (weights `wk`), or `None` when the
+/// piece is not cut into valley squares and squares with no exact zero, or holds no floor
+/// and borders none (module docs).
+pub(super) fn piece(
+    uv: &Extent2d,
+    g: &Bounded,
+    wk: &Bounded,
+    m: &Margins<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec<Floor>>, SsiError> {
+    let mut todo = vec![Sq {
+        s: [0.0, 1.0],
+        t: [0.0, 1.0],
+        depth: 0,
+        g: g.clone(),
+        wk: wk.clone(),
+    }];
+    let mut floors = Vec::new();
+    let mut shoulders = false;
+    while let Some(q) = todo.pop() {
+        budget.charge(1)?;
+        stop.check()?;
+        // The square's own bounds, else the piece's.
+        let (coincident, exact) = q_uv(uv, &q)
+            .and_then(|r| m.ns.box_over(r))
+            .and_then(|b| bounds(m.form, &b, m.delta, m.tol))
+            .map_or((m.coincident, m.exact), |b| (b.coincident, b.exact));
+        if signed_past(&q.g, &q.wk, exact) {
+            continue;
+        }
+        if coincident > 0.0 && range(&q.wk).lo > 0.0 {
+            let mut settled = false;
+            for across_t in [true, false] {
+                match test(uv, &q, across_t, coincident, m, budget)? {
+                    Test::No | Test::Split => {}
+                    Test::Deep => return Ok(None),
+                    Test::Shoulder => {
+                        shoulders = true;
+                        settled = true;
+                        break;
+                    }
+                    Test::Floor(f) => {
+                        floors.push(f);
+                        settled = true;
+                        break;
+                    }
+                }
+            }
+            if settled {
+                continue;
+            }
+        }
+        if q.depth >= MAX_DEPTH {
+            return Ok(None);
+        }
+        {
+            let (sm, tm) = (0.5 * (q.s[0] + q.s[1]), 0.5 * (q.t[0] + q.t[1]));
+            // Pushed in reverse, so they are taken lower-left first.
+            for (hu, hv, s, t) in [
+                (Half::Upper, Half::Upper, [sm, q.s[1]], [tm, q.t[1]]),
+                (Half::Lower, Half::Upper, [q.s[0], sm], [tm, q.t[1]]),
+                (Half::Upper, Half::Lower, [sm, q.s[1]], [q.t[0], tm]),
+                (Half::Lower, Half::Lower, [q.s[0], sm], [q.t[0], tm]),
+            ] {
+                todo.push(Sq {
+                    s,
+                    t,
+                    depth: q.depth + 1,
+                    g: q.g.quarter(hu, hv),
+                    wk: q.wk.quarter(hu, hv),
+                });
+            }
+        }
+    }
+    // The piece's trace refused it, so something in it is within the coincidence: a piece
+    // with no floor of its own and none beside it (a near miss, the surfaces within the
+    // coincidence but apart) stays refused.
+    Ok((!floors.is_empty() || shoulders).then_some(floors))
+}
+
+/// The square's extent in the net side's uv.
+fn q_uv(uv: &Extent2d, q: &Sq) -> Option<Extent2d> {
+    Extent2d::from_bounds(
+        lerp(uv.x_min(), uv.x_max(), q.s[0]),
+        lerp(uv.y_min(), uv.y_max(), q.t[0]),
+        lerp(uv.x_min(), uv.x_max(), q.s[1]),
+        lerp(uv.y_min(), uv.y_max(), q.t[1]),
+    )
+}
+
+/// The coefficients of `h` along its edge `d = 0` (`last` false) or `d = 1`, a polynomial
+/// in `u` (no arithmetic: `h`'s own coefficients).
+fn edge_d(h: &Bounded, last: bool) -> Vec<f64> {
+    let (_, dv) = h.f.degrees();
+    column(&h.f, if last { dv } else { 0 })
+}
+
+/// Where along an edge `h` has the sign `want` (`-1` or `+1`): `Some([0, 1])` when it is
+/// strictly of that sign along the whole edge; `Some([0, r])` or `Some([r, 1])` when it is
+/// strictly monotone with one root `r` (by bisection); `None` when it is strictly of the
+/// other sign, or neither holds.
+fn edge_span(c: &[f64], err: f64, want: f64) -> Option<[f64; 2]> {
+    let lo = c.iter().fold(f64::INFINITY, |a, &x| a.min(want * x));
+    if (Ivl::from(lo) - Ivl::from(err)).lo > 0.0 {
+        return Some([0.0, 1.0]);
+    }
+    let rising = c.windows(2).all(|w| match w {
+        [a, b] => (Ivl::from(*b) - Ivl::from(*a)).lo > 2.0 * err,
+        _ => true,
+    });
+    let falling = c.windows(2).all(|w| match w {
+        [a, b] => (Ivl::from(*b) - Ivl::from(*a)).hi < -2.0 * err,
+        _ => true,
+    });
+    if !(rising || falling) || c.len() < 2 {
+        return None;
+    }
+    let (first, last) = (*c.first()?, *c.last()?);
+    if want * first * want * last >= 0.0 || first * last >= 0.0 {
+        return None;
+    }
+    let (mut a, mut b) = (0.0_f64, 1.0_f64);
+    let first_sign = first < 0.0;
+    for _ in 0..ROOT_STEPS {
+        let mid = 0.5 * (a + b);
+        if mid <= a || mid >= b {
+            break;
+        }
+        if (eval1(c, mid) < 0.0) == first_sign {
+            a = mid;
+        } else {
+            b = mid;
+        }
+    }
+    let r = 0.5 * (a + b);
+    // The part of the edge with the sign `want`.
+    Some(if want * first > 0.0 {
+        [0.0, r]
+    } else {
+        [r, 1.0]
+    })
+}
+
+/// The valley test of `q` with its floor across `t` (`across_t`) or across `s`.
+#[allow(clippy::too_many_lines)]
+fn test(
+    uv: &Extent2d,
+    q: &Sq,
+    across_t: bool,
+    coincident: f64,
+    m: &Margins<'_>,
+    budget: &mut Budget,
+) -> Result<Test, SsiError> {
+    // Oriented: `u` along the floor, `d` across it (the second parameter).
+    let (g, wk) = if across_t {
+        (q.g.clone(), q.wk.clone())
+    } else {
+        match (transpose(&q.g), transpose(&q.wk)) {
+            (Some(g), Some(w)) => (g, w),
+            _ => return Ok(Test::No),
+        }
+    };
+    let gdd = g.deriv_v().deriv_v();
+    let sigma = match strict_sign(&gdd) {
+        Some(s) => f64::from(s),
+        None => return Ok(Test::No),
+    };
+    let g = if sigma > 0.0 { g } else { g.scale(-1.0) };
+    let h = g.deriv_v();
+    // The floor is a graph over `u` where `h < 0` on `d = 0` and `h > 0` on `d = 1`.
+    let (e0, e1) = (edge_d(&h, false), edge_d(&h, true));
+    // An edge along which `h` is zero within its rounding holds the floor: the square's
+    // when it is the upper edge `d = 1`, the square below's when it is the lower one
+    // (unless that edge is the net side's rim, which no square lies below).
+    let level = |c: &[f64]| c.iter().all(|x| x.abs() <= h.err);
+    let (on0, on1) = (level(&e0), level(&e1));
+    let lower_is_rim = {
+        let d0 = if across_t { q.t[0] } else { q.s[0] };
+        let (lo, ext) = if across_t {
+            (uv.y_min(), [m.rim.y_min(), m.rim.y_max()])
+        } else {
+            (uv.x_min(), [m.rim.x_min(), m.rim.x_max()])
+        };
+        // A rim glued to the opposite one (a closed side's seam) has the square below it
+        // across the seam, which answers the floor along its upper edge.
+        let glued = || {
+            let along = if across_t {
+                [uv.x_min(), uv.x_max()]
+            } else {
+                [uv.y_min(), uv.y_max()]
+            };
+            let a = if across_t { q.s } else { q.t };
+            [0.0, 0.5, 1.0].iter().all(|&f| {
+                let x = lerp(along[0], along[1], lerp(a[0], a[1], f));
+                let at = |d: f64| {
+                    m.ns.point(if across_t {
+                        Point2::new(x, d)
+                    } else {
+                        Point2::new(d, x)
+                    })
+                };
+                (at(ext[0]) - at(ext[1])).length() <= m.tol
+            })
+        };
+        d0 == 0.0 && lo <= ext[0] && !glued()
+    };
+    let fixed = match (on0, on1) {
+        (true, true) => return Ok(Test::No),
+        (false, true) => Some(1.0),
+        (true, false) if lower_is_rim => Some(0.0),
+        (_, false) => None,
+    };
+    let whole = |c: Option<[f64; 2]>| c.filter(|s| *s == [0.0, 1.0]);
+    let (Some(s0), Some(s1)) = (
+        if on0 {
+            Some([0.0, 1.0])
+        } else if on1 {
+            whole(edge_span(&e0, h.err, -1.0))
+        } else {
+            edge_span(&e0, h.err, -1.0)
+        },
+        if on1 {
+            Some([0.0, 1.0])
+        } else if on0 {
+            whole(edge_span(&e1, h.err, 1.0))
+        } else {
+            edge_span(&e1, h.err, 1.0)
+        },
+    ) else {
+        return Ok(Test::No);
+    };
+    let (ua, ub) = (s0[0].max(s1[0]), s0[1].min(s1[1]));
+    if ua >= ub || ua.is_nan() || ub.is_nan() {
+        return Ok(Test::No);
+    }
+    let hd = h.deriv_v();
+    let rd = range(&hd);
+    let lambda = rd.lo;
+    let gmax = rd.mag();
+    let gu = g.deriv_u();
+    let a2 = range(&gu.deriv_u()).mag();
+    let b2 = range(&gu.deriv_v()).mag();
+    let w_lo = range(&wk).lo;
+    if !(lambda > 0.0 && w_lo > 0.0 && a2.is_finite() && b2.is_finite() && gmax.is_finite()) {
+        return Ok(Test::Split);
+    }
+    let cw = (Ivl::from(coincident) * Ivl::from(w_lo)).lo;
+    let (du, dv) = g.f.degrees();
+    let eg = casteljau_err(&g, du + dv);
+    if on0 && fixed.is_none() {
+        // The square's least `g` is within `h^2 / (2 lambda)` of its lower edge's.
+        let low = edge_d(&g, false)
+            .iter()
+            .fold(f64::INFINITY, |a, &x| a.min(x));
+        let sink = Ivl::from(h.err) * Ivl::from(h.err) / (Ivl::from(2.0) * Ivl::from(lambda));
+        return Ok(if (Ivl::from(low) - Ivl::from(eg) - sink).lo > -cw {
+            Test::Shoulder
+        } else {
+            Test::Split
+        });
+    }
+    let (hu, hv) = h.f.degrees();
+    let eh = casteljau_err(&h, hu + hv);
+    let (uu, uv_) = gu.f.degrees();
+    let egu = casteljau_err(&gu, uu + uv_);
+    // The square in the net side's uv, oriented: `along` spans `u`, `across` spans `d`.
+    let (su, sv) = (
+        [
+            lerp(uv.x_min(), uv.x_max(), q.s[0]),
+            lerp(uv.x_min(), uv.x_max(), q.s[1]),
+        ],
+        [
+            lerp(uv.y_min(), uv.y_max(), q.t[0]),
+            lerp(uv.y_min(), uv.y_max(), q.t[1]),
+        ],
+    );
+    let (along, across) = if across_t { (su, sv) } else { (sv, su) };
+    let (la, lc) = (along[1] - along[0], across[1] - across[0]);
+    let to_uv = |u: f64, d: f64| {
+        let (x, y) = (lerp(along[0], along[1], u), lerp(across[0], across[1], d));
+        if across_t {
+            Point2::new(x, y)
+        } else {
+            Point2::new(y, x)
+        }
+    };
+    // The floor's `d` at `u`: an end of the span on an edge `d = 0` or `d = 1` is on it.
+    let root = |u: f64, i: usize, n: usize| -> f64 {
+        // A span end cut by an edge's root: `h` is zero there on that edge.
+        if i == 0 && ua > 0.0 {
+            return if ua == s0[0] { 0.0 } else { 1.0 };
+        }
+        if i == n && ub < 1.0 {
+            return if ub == s0[1] { 0.0 } else { 1.0 };
+        }
+        if let Some(d) = fixed {
+            return d;
+        }
+        let c = at_first(&h.f, u);
+        let (mut lo, mut hi) = (0.0_f64, 1.0_f64);
+        for _ in 0..ROOT_STEPS {
+            let mid = 0.5 * (lo + hi);
+            if mid <= lo || mid >= hi {
+                break;
+            }
+            if eval1(&c, mid) < 0.0 {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        0.5 * (lo + hi)
+    };
+    let span = ub - ua;
+    let mut n = 2_usize;
+    // The chords' sag in space within half of `bar`: `h^2 d2 / 8 <= bar / 2` for a uv step `h`.
+    if m.d2 > 0.0 {
+        let step = (4.0 * m.bar / m.d2).sqrt();
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::cast_precision_loss
+        )]
+        let k = if step > 0.0 {
+            (la * span / step).ceil() as usize
+        } else {
+            MAX_CHORDS
+        };
+        n = n.max(k);
+    }
+    let lam = Ivl::from(lambda);
+    let m2 = (Ivl::from(a2) + Ivl::from(b2) * Ivl::from(b2) / lam).hi;
+    while n <= MAX_CHORDS {
+        budget.charge(u64::try_from(n + 1).unwrap_or(u64::MAX))?;
+        // (u, d, g, |h| bound)
+        #[allow(clippy::cast_precision_loss)]
+        let verts: Vec<(f64, f64, f64, f64)> = (0..=n)
+            .map(|i| {
+                let u = if i == n {
+                    ub
+                } else {
+                    lerp(ua, ub, i as f64 / n as f64)
+                };
+                let d = root(u, i, n);
+                let gv = g.f.eval(u, d);
+                let hv = up(h.f.eval(u, d).abs() + eh);
+                (u, d, gv, hv)
+            })
+            .collect();
+        if verts
+            .iter()
+            .any(|v| (Ivl::from(v.2) + Ivl::from(eg)).hi < -cw)
+        {
+            return Ok(Test::Deep);
+        }
+        let mut ok = true;
+        let mut sag = 0.0_f64;
+        for w in verts.windows(2) {
+            let [(u0, d0, g0, h0), (u1, d1, g1, h1)] = w else {
+                continue;
+            };
+            let dx = (Ivl::from(*u1) - Ivl::from(*u0)).mag();
+            let dd = (Ivl::from(*d1) - Ivl::from(*d0)).mag();
+            let slope = if dx > 0.0 {
+                (Ivl::from(dd) / Ivl::from(dx)).hi
+            } else {
+                f64::INFINITY
+            };
+            let p2 = (Ivl::from(a2)
+                + Ivl::from(2.0) * Ivl::from(b2) * Ivl::from(slope)
+                + Ivl::from(gmax) * Ivl::from(slope) * Ivl::from(slope))
+            .hi;
+            let curv = (Ivl::from(dx) * Ivl::from(dx) * Ivl::from(0.125)).hi;
+            let phi = (Ivl::from(g0.abs().max(g1.abs()))
+                + Ivl::from(eg)
+                + Ivl::from(p2) * Ivl::from(curv))
+            .hi;
+            let two_lam = Ivl::from(2.0) * lam;
+            let m0 = Ivl::from(*g0) - Ivl::from(eg) - Ivl::from(*h0) * Ivl::from(*h0) / two_lam;
+            let m1 = Ivl::from(*g1) - Ivl::from(eg) - Ivl::from(*h1) * Ivl::from(*h1) / two_lam;
+            let floor = (Ivl::from(m0.lo.min(m1.lo)) - Ivl::from(m2) * Ivl::from(curv)).lo;
+            if !(phi < cw && floor > -cw) {
+                ok = false;
+                break;
+            }
+            let step = (Ivl::from(la) * Ivl::from(dx) + Ivl::from(lc) * Ivl::from(dd)).hi;
+            sag = sag
+                .max((Ivl::from(0.125) * Ivl::from(step) * Ivl::from(step) * Ivl::from(m.d2)).hi);
+        }
+        if ok && sag <= 0.5 * m.bar {
+            // An end's slack along its edge: `|g| + |g'| delta + G delta^2 / 2 <= cw`, with
+            // `G` the second partial's bound along that edge.
+            let end = |v: &(f64, f64, f64, f64)| -> FloorEnd {
+                let (u, d, gv, hv) = *v;
+                let on_d_edge = (d == 0.0 || d == 1.0) && u > 0.0 && u < 1.0;
+                let (slope, second, len) = if on_d_edge {
+                    (up(gu.f.eval(u, d).abs() + egu), a2, la)
+                } else {
+                    (hv, gmax, lc)
+                };
+                let room = (Ivl::from(cw) - Ivl::from(gv.abs()) - Ivl::from(eg))
+                    .lo
+                    .max(0.0);
+                let gi = Ivl::from(second.max(f64::MIN_POSITIVE));
+                let si = Ivl::from(slope);
+                let delta = ((si * si + Ivl::from(2.0) * gi * Ivl::from(room)).sqrt() - si) / gi;
+                let p = to_uv(u, d);
+                let line_is_u = across_t != on_d_edge;
+                let (axis, fixed, at, span) = if line_is_u {
+                    (0, p.x, p.y, sv)
+                } else {
+                    (1, p.y, p.x, su)
+                };
+                FloorEnd {
+                    axis,
+                    fixed,
+                    along: at,
+                    span: [span[0].min(span[1]), span[0].max(span[1])],
+                    slack: (delta * Ivl::from(len.abs())).lo.max(0.0),
+                }
+            };
+            let (Some(first), Some(last)) = (verts.first(), verts.last()) else {
+                return Ok(Test::Split);
+            };
+            return Ok(Test::Floor(Floor {
+                verts: verts
+                    .iter()
+                    .map(|&(u, d, _, _)| (to_uv(u, d), m.tol))
+                    .collect(),
+                ends: [end(first), end(last)],
+                sag,
+                d2: m.d2,
+            }));
+        }
+        n *= 2;
+    }
+    Ok(Test::Split)
+}
+
+/// Whether two coordinates name one grid line (a piece's bound is shared bit for bit; a
+/// rounding's slack besides).
+fn same_line(a: f64, b: f64) -> bool {
+    (a - b).abs() <= 1e-12 * (1.0 + a.abs() + b.abs())
+}
+
+/// The floors joined into chains through their ends (module docs): an end on the net
+/// side's rim is [`Open::Rim`]; any other end must meet exactly one other floor's end,
+/// else `None` (refused).
+pub(super) fn chains(ne: &Extent2d, floors: &[Floor]) -> Option<Vec<Chain>> {
+    let on_rim = |e: &FloorEnd| {
+        if e.axis == 0 {
+            e.fixed <= ne.x_min() || e.fixed >= ne.x_max()
+        } else {
+            e.fixed <= ne.y_min() || e.fixed >= ne.y_max()
+        }
+    };
+    let ends: Vec<(usize, usize, FloorEnd)> = floors
+        .iter()
+        .enumerate()
+        .flat_map(|(k, f)| f.ends.iter().enumerate().map(move |(e, x)| (k, e, *x)))
+        .collect();
+    let inside = |x: f64, s: [f64; 2]| x >= s[0] && x <= s[1];
+    // The partner of each end, by its index in `ends`.
+    let mut partner: Vec<Option<usize>> = vec![None; ends.len()];
+    for (i, (fi, _, a)) in ends.iter().enumerate() {
+        if on_rim(a) {
+            continue;
+        }
+        let found: Vec<usize> = ends
+            .iter()
+            .enumerate()
+            .filter(|(_, (fj, _, b))| {
+                fj != fi && b.axis == a.axis && same_line(a.fixed, b.fixed) && {
+                    let d = (a.along - b.along).abs();
+                    (d <= a.slack && inside(b.along, a.span))
+                        || (d <= b.slack && inside(a.along, b.span))
+                }
+            })
+            .map(|(j, _)| j)
+            .collect();
+        match found.as_slice() {
+            [j] => *partner.get_mut(i)? = Some(*j),
+            _ => return None,
+        }
+    }
+    for (i, p) in partner.iter().enumerate() {
+        if let Some(j) = p
+            && partner.get(*j).copied().flatten() != Some(i)
+        {
+            return None;
+        }
+    }
+    let index = |f: usize, e: usize| 2 * f + e;
+    let mut used = vec![false; floors.len()];
+    let mut out = Vec::new();
+    // Open chains from their rim ends first, then the loops.
+    let starts: Vec<(usize, usize)> = ends
+        .iter()
+        .filter(|(_, _, x)| on_rim(x))
+        .map(|&(f, e, _)| (f, e))
+        .chain((0..floors.len()).map(|f| (f, 0)))
+        .collect();
+    for (f0, e0) in starts {
+        if used.get(f0) != Some(&false) {
+            continue;
+        }
+        let open = on_rim(&floors.get(f0)?.ends.get(e0)?.clone());
+        let (mut f, mut from) = (f0, e0);
+        let mut verts: Vec<(Point2, f64)> = Vec::new();
+        let (mut sag, mut d2) = (0.0_f64, 0.0_f64);
+        let closed;
+        loop {
+            let fl = floors.get(f)?;
+            *used.get_mut(f)? = true;
+            sag = sag.max(fl.sag);
+            d2 = d2.max(fl.d2);
+            let mut vs = fl.verts.clone();
+            if from == 1 {
+                vs.reverse();
+            }
+            verts.extend(vs);
+            let out_end = 1 - from;
+            if let Some(j) = partner.get(index(f, out_end)).copied().flatten() {
+                let (nf, ne_, _) = *ends.get(j)?;
+                if nf == f0 && ne_ == e0 {
+                    closed = true;
+                    break;
+                }
+                if used.get(nf) != Some(&false) {
+                    return None;
+                }
+                f = nf;
+                from = ne_;
+            } else {
+                closed = false;
+                break;
+            }
+        }
+        if closed {
+            if open {
+                return None;
+            }
+            out.push(Chain {
+                verts,
+                ends: None,
+                sag,
+                d2,
+            });
+        } else {
+            out.push(Chain {
+                verts,
+                ends: Some([Open::Rim, Open::Rim]),
+                sag,
+                d2,
+            });
+        }
+    }
+    Some(out)
+}
+
+impl Floor {
+    /// Its first vertex.
+    pub(super) fn first(&self) -> Option<Point2> {
+        self.verts.first().map(|v| v.0)
+    }
+}

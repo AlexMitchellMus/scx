@@ -1,0 +1,415 @@
+// Written for solidcorex. Apache-2.0.
+//! `Roles` filled from each maker's own map (extrude, revolve, sweep, loft), and recorded in a
+//! `History`. The truths: every face of the body has exactly one role and every role names a
+//! face of it; the role of a wall or cap is where the profile put it (read from the face's
+//! bounding box against the profile's own coordinates); the history refuses roles naming a
+//! face the step did not make. No number is taken from the pin.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::too_many_lines
+)]
+
+use core::f64::consts::FRAC_PI_2;
+
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Changes, Document, FaceId};
+use scx_fates::{
+    Conflict, End, FateError, History, Part, Role, RoleError, Roles, SegmentFaces, Step,
+};
+use scx_make::loft::{Loft, Section, loft};
+use scx_make::{Path, PathFrame, Piece, Shape, Span, Turn, Wall, extrude, revolve, sweep};
+use scx_num::budget::{Budget, Stop};
+use scx_num::frame::{Frame, Sense};
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Axis, Point3, Vec3};
+use scx_planar::{Region, Segment};
+
+const TOL: f64 = 0.05;
+
+fn doc() -> Document {
+    Document::default()
+}
+
+fn level(z: f64) -> Frame {
+    Frame::new(
+        Point3::new(0.0, 0.0, z),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap()
+}
+
+fn polygon(p: &[[f64; 2]]) -> Vec<Segment> {
+    (0..p.len())
+        .map(|i| {
+            let (a, b) = (p[i], p[(i + 1) % p.len()]);
+            Segment::line(Point2::new(a[0], a[1]), Point2::new(b[0], b[1]))
+        })
+        .collect()
+}
+
+fn square(h: f64) -> Vec<Segment> {
+    polygon(&[[-h, -h], [h, -h], [h, h], [-h, h]])
+}
+
+fn region(outer: Vec<Segment>, holes: Vec<Vec<Segment>>) -> Region {
+    Region::new(outer, holes, doc().resolution()).unwrap()
+}
+
+/// The face's box `[min, max]` along `axis`.
+fn span(b: &Brep, f: FaceId, axis: Axis) -> [f64; 2] {
+    let e = b.face(f).unwrap().bounding_box().unwrap();
+    [e.min_at(axis), e.max_at(axis)]
+}
+
+fn near(got: [f64; 2], want: [f64; 2]) {
+    assert!(
+        (got[0] - want[0]).abs() < TOL && (got[1] - want[1]).abs() < TOL,
+        "{got:?} vs {want:?}"
+    );
+}
+
+/// Every face of `b` has a role, every role names a face of `b`, and `face` inverts `role`.
+fn partitions(b: &Brep, roles: &Roles) {
+    assert_eq!(roles.len(), b.faces().len());
+    for f in b.faces() {
+        let role = roles.role(f.id()).expect("a face without a role");
+        assert_eq!(roles.face(role), Some(f.id()));
+    }
+    for (f, _) in roles.iter() {
+        assert!(b.face(f).is_some());
+    }
+}
+
+fn wall(piece: u32, lp: u32, segment: u32) -> Role {
+    Role::Wall {
+        piece,
+        lp,
+        segment,
+        part: Part::Whole,
+    }
+}
+
+#[test]
+fn an_extrusions_walls_and_caps_are_where_the_profile_put_them() {
+    // A square of half-side 5 with a square hole of half-side 2, from z = 1 to z = 8.
+    let r = region(square(5.0), vec![square(2.0)]);
+    let m = extrude(
+        &r,
+        &level(0.0),
+        Span::new(Length::from_mm(1.0), Length::from_mm(8.0)),
+        &doc(),
+    )
+    .unwrap();
+    let f = &m.faces;
+    let roles = Roles::walls(&f.walls, Some(f.start), Some(f.end)).unwrap();
+    partitions(&m.body, &roles);
+    near(
+        span(&m.body, roles.face(Role::Cap(End::Start)).unwrap(), Axis::Z),
+        [1.0, 1.0],
+    );
+    near(
+        span(
+            &m.body,
+            roles.face(Role::Cap(End::Finish)).unwrap(),
+            Axis::Z,
+        ),
+        [8.0, 8.0],
+    );
+    // Segment k of the outer loop runs from corner k to corner k + 1 as given.
+    let (ox, oy) = ([-5.0, 5.0], [-5.0, 5.0]);
+    let corner = |i: usize| -> [f64; 2] { [ox[[0, 1, 1, 0][i % 4]], oy[[0, 0, 1, 1][i % 4]]] };
+    for k in 0..4 {
+        let w = roles.face(wall(0, 0, k as u32)).unwrap();
+        let (a, c) = (corner(k), corner(k + 1));
+        near(span(&m.body, w, Axis::X), [a[0].min(c[0]), a[0].max(c[0])]);
+        near(span(&m.body, w, Axis::Y), [a[1].min(c[1]), a[1].max(c[1])]);
+        near(span(&m.body, w, Axis::Z), [1.0, 8.0]);
+        // The hole's wall is loop 1, inside the outer one.
+        let h = roles.face(wall(0, 1, k as u32)).unwrap();
+        assert!(span(&m.body, h, Axis::X)[1] <= 2.0 + TOL);
+    }
+}
+
+#[test]
+fn a_revolutions_walls_caps_axis_segments_and_split_walls() {
+    // A rectangle off the axis, a quarter turn: four walls and two caps.
+    let r = region(
+        polygon(&[[2.0, 0.0], [5.0, 0.0], [5.0, 4.0], [2.0, 4.0]]),
+        vec![],
+    );
+    let m = revolve(
+        &r,
+        &level(0.0),
+        Turn::Partial {
+            from: 0.0,
+            to: FRAC_PI_2,
+        },
+        &doc(),
+    )
+    .unwrap();
+    let rows = |w: &[Vec<Wall>]| -> Vec<Vec<SegmentFaces>> {
+        w.iter()
+            .map(|l| {
+                l.iter()
+                    .map(|w| match *w {
+                        Wall::OnAxis => SegmentFaces::OnAxis,
+                        Wall::Face(f) => SegmentFaces::Whole(f),
+                        Wall::Split { before, after } => SegmentFaces::Split { before, after },
+                    })
+                    .collect()
+            })
+            .collect()
+    };
+    let roles = Roles::revolved(&rows(&m.faces.walls), m.faces.start, m.faces.end).unwrap();
+    partitions(&m.body, &roles);
+    // The start cap lies in the profile's plane (z = 0); the end cap is a quarter turn about y
+    // from it, in the plane x = 0.
+    near(
+        span(&m.body, roles.face(Role::Cap(End::Start)).unwrap(), Axis::Z),
+        [0.0, 0.0],
+    );
+    near(
+        span(
+            &m.body,
+            roles.face(Role::Cap(End::Finish)).unwrap(),
+            Axis::X,
+        ),
+        [0.0, 0.0],
+    );
+
+    // A full turn has no caps; a segment on the axis makes no face and so has no role.
+    let r = region(
+        polygon(&[[0.0, 0.0], [5.0, 0.0], [5.0, 4.0], [0.0, 4.0]]),
+        vec![],
+    );
+    let m = revolve(&r, &level(0.0), Turn::Full, &doc()).unwrap();
+    let roles = Roles::revolved(&rows(&m.faces.walls), m.faces.start, m.faces.end).unwrap();
+    partitions(&m.body, &roles);
+    assert!(roles.face(Role::Cap(End::Start)).is_none());
+    let on_axis = m.faces.walls[0]
+        .iter()
+        .position(|w| matches!(w, Wall::OnAxis))
+        .unwrap();
+    assert_eq!(roles.face(wall(0, 0, on_axis as u32)), None);
+
+    // An arc touching the axis inside itself is cut there: two faces, `Before` and `After`.
+    let rad = 2.0;
+    let p = vec![
+        Segment::arc(
+            Point2::new(rad, 0.0),
+            Point2::new(rad, rad),
+            Point2::new(rad, -rad),
+            Sense::Forward,
+        ),
+        Segment::line(Point2::new(rad, -rad), Point2::new(rad, rad)),
+    ];
+    let m = revolve(&region(p, vec![]), &level(0.0), Turn::Full, &doc()).unwrap();
+    let Wall::Split { before, after } = m.faces.walls[0][0] else {
+        panic!("not split");
+    };
+    let roles = Roles::revolved(&rows(&m.faces.walls), None, None).unwrap();
+    partitions(&m.body, &roles);
+    let part = |part| Role::Wall {
+        piece: 0,
+        lp: 0,
+        segment: 0,
+        part,
+    };
+    assert_eq!(roles.face(part(Part::Before)), Some(before));
+    assert_eq!(roles.face(part(Part::After)), Some(after));
+    assert_eq!(roles.face(part(Part::Whole)), None);
+}
+
+#[test]
+fn a_sweeps_walls_by_piece_and_its_caps() {
+    // A square of half-side 1 along +z for 5, then along +x for 4, mitred at the corner.
+    let p3 = Point3::new;
+    let path = Path::new(
+        &[
+            Piece::Line {
+                from: p3(0.0, 0.0, 0.0),
+                to: p3(0.0, 0.0, 5.0),
+            },
+            Piece::Line {
+                from: p3(0.0, 0.0, 5.0),
+                to: p3(4.0, 0.0, 5.0),
+            },
+        ],
+        doc().resolution(),
+    )
+    .unwrap();
+    let m = sweep(
+        &region(square(1.0), vec![]),
+        &level(0.0),
+        &path,
+        &PathFrame::Shaped(Shape::PLAIN),
+        &doc(),
+    )
+    .unwrap();
+    let f = &m.faces;
+    assert_eq!(f.walls.len(), 2);
+    let roles = Roles::swept(&f.walls, f.start, f.end).unwrap();
+    partitions(&m.body, &roles);
+    near(
+        span(&m.body, roles.face(Role::Cap(End::Start)).unwrap(), Axis::Z),
+        [0.0, 0.0],
+    );
+    // The end cap is across the path's last direction, at x = 4.
+    near(
+        span(
+            &m.body,
+            roles.face(Role::Cap(End::Finish)).unwrap(),
+            Axis::X,
+        ),
+        [4.0, 4.0],
+    );
+    for seg in 0..4 {
+        let first = roles.face(wall(0, 0, seg)).unwrap();
+        let second = roles.face(wall(1, 0, seg)).unwrap();
+        assert!(span(&m.body, first, Axis::X)[1] <= 1.0 + TOL);
+        assert!(span(&m.body, second, Axis::X)[1] >= 4.0 - TOL);
+    }
+}
+
+#[test]
+fn a_lofts_sides_and_caps() {
+    let sections = [
+        Section::new(level(0.0), square(5.0)),
+        Section::new(level(20.0), square(3.0)),
+    ];
+    let m = loft(
+        &sections,
+        &Loft::new(),
+        &doc(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    let f = &m.faces;
+    let roles = Roles::skinned(&f.walls, f.start, f.end).unwrap();
+    partitions(&m.body, &roles);
+    assert_eq!(f.walls.len(), 4);
+    for j in 0..4 {
+        let s = roles.face(Role::Side(j)).unwrap();
+        near(span(&m.body, s, Axis::Z), [0.0, 20.0]);
+    }
+    near(
+        span(&m.body, roles.face(Role::Cap(End::Start)).unwrap(), Axis::Z),
+        [0.0, 0.0],
+    );
+    near(
+        span(
+            &m.body,
+            roles.face(Role::Cap(End::Finish)).unwrap(),
+            Axis::Z,
+        ),
+        [20.0, 20.0],
+    );
+}
+
+#[test]
+fn a_face_or_a_role_given_twice_is_refused() {
+    let (a, b) = (FaceId::from_raw(1), FaceId::from_raw(2));
+    let mut r = Roles::new();
+    r.insert(a, Role::Side(0)).unwrap();
+    assert_eq!(
+        r.insert(a, Role::Side(1)),
+        Err(RoleError::FaceTwice {
+            face: a,
+            had: Role::Side(0)
+        })
+    );
+    let e = r.insert(b, Role::Side(0)).unwrap_err();
+    assert_eq!(
+        e,
+        RoleError::RoleTwice {
+            role: Role::Side(0),
+            had: a
+        }
+    );
+    assert_eq!(e.name(), "role_twice");
+    assert_eq!(e.kind(), scx_num::error::ErrorKind::Refused);
+    assert!(!e.to_string().is_empty());
+    assert_eq!(r.len(), 1, "a refused insert adds nothing");
+    assert!(Roles::skinned(&[a, a], None, None).is_err());
+}
+
+/// An extrusion recorded as the first step of a history, a boolean after it, and the roles
+/// asked back.
+#[test]
+fn roles_are_recorded_with_the_step_that_made_the_faces() {
+    let r = region(square(5.0), vec![]);
+    let m = extrude(
+        &r,
+        &level(0.0),
+        Span::new(Length::from_mm(0.0), Length::from_mm(10.0)),
+        &doc(),
+    )
+    .unwrap();
+    let f = &m.faces;
+    let roles = Roles::walls(&f.walls, Some(f.start), Some(f.end)).unwrap();
+
+    let mut h = History::default();
+    h.push(Step::new(Changes::made(&m.body)).with_roles(roles.clone()))
+        .unwrap();
+    h.check_head(&m.body).unwrap();
+    assert_eq!(h.roles(0).unwrap(), Some(&roles));
+    assert_eq!(h.role(f.end, 0).unwrap(), Some(Role::Cap(End::Finish)));
+    assert!(matches!(
+        h.roles(1),
+        Err(FateError::StepOutOfRange { step: 1, len: 1 })
+    ));
+
+    // A slot cut through the end cap: the cap is split, and the history says where it went.
+    let tool = scx_make::block(
+        &Frame::new(
+            Point3::new(-1.0, -6.0, 8.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap(),
+        [2.0, 12.0, 4.0].map(Length::from_mm),
+        &doc(),
+    )
+    .unwrap()
+    .body;
+    let d = doc();
+    let settings = Settings::new();
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    let cut = boolean(&m.body, &tool, BooleanOp::Subtract, &mut cx).unwrap();
+    h.push(Step::new(cut.changes)).unwrap();
+    h.check_head(&cut.body).unwrap();
+    assert_eq!(h.roles(1).unwrap(), None);
+    let heirs = h.follow(f.end, 1, 2).unwrap();
+    assert!(heirs.len() >= 2, "{heirs:?}");
+    assert!(heirs.iter().all(|&x| cut.body.face(x).is_some()));
+    // The role stays the record of step 0; the walls it names are still answerable.
+    assert_eq!(h.role(f.start, 0).unwrap(), Some(Role::Cap(End::Start)));
+
+    // Roles naming a face the step does not make are refused, and the history is unchanged.
+    let mut bad = Roles::new();
+    bad.insert(FaceId::from_raw(9_999), Role::Cap(End::Start))
+        .unwrap();
+    let mut h2 = History::default();
+    let before = h2.clone();
+    let e = h2
+        .push(Step::new(Changes::made(&m.body)).with_roles(bad))
+        .unwrap_err();
+    assert!(matches!(
+        e,
+        FateError::Conflict {
+            step: 0,
+            cause: Conflict::NotAlive,
+            ..
+        }
+    ));
+    assert_eq!(h2, before);
+}
