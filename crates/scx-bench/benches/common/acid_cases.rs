@@ -26,7 +26,7 @@
 
 use core::f64::consts::{FRAC_PI_4, PI, SQRT_2};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use scx_blend::{BlendAsk, BlendOptions, Chamfer, Size, blend_with};
@@ -1597,11 +1597,53 @@ pub fn gauss(f: impl Fn(f64) -> f64, a: f64, b: f64, pieces: usize) -> f64 {
 // ---------------------------------------------------------------------------------------
 // Running and measuring
 
-/// What scx measures of the model, the probes classified against every part.
-pub fn measure(m: &Model, check: &Check) -> Measured {
+/// What scx measures of `parts`, the probes classified against every part. `call` names the
+/// call running, for the report when the measuring runs past its limit; `stop` ends the
+/// classifications then.
+pub fn measure(parts: &[Brep], check: &Check, stop: &Stop, call: &Mutex<String>) -> Measured {
+    let note = |what: String| {
+        if let Ok(mut c) = call.lock() {
+            *c = what;
+        }
+    };
     let mut out = Measured::default();
-    for (i, b) in m.parts.iter().enumerate() {
-        match relations::measure(b) {
+    for (i, b) in parts.iter().enumerate() {
+        if std::env::var_os("ACID_TIMES").is_some() {
+            let doc = Document::default();
+            let settings = Settings::new();
+            let mut scratch = Scratch::new();
+            let st = Stop::new();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &st, &NoTrace);
+            let t = Instant::now();
+            let f = scx_check::check(b, &mut cx, scx_check::Scope::Import).map(|f| f.list.len());
+            eprintln!(
+                "    check part {i}: {:.2}s {f:?}",
+                t.elapsed().as_secs_f64()
+            );
+            let t = Instant::now();
+            let c = scx_check::contract(b, &mut cx, scx_check::Contacts::Radial).is_ok();
+            eprintln!(
+                "    contract part {i}: {:.2}s {c}",
+                t.elapsed().as_secs_f64()
+            );
+        }
+        note(format!("relations::valid(part {i})"));
+        let t = Instant::now();
+        let v = relations::valid(b);
+        if std::env::var_os("ACID_TIMES").is_some() {
+            eprintln!(
+                "    valid part {i}: {:.2}s {}",
+                t.elapsed().as_secs_f64(),
+                v.is_ok()
+            );
+        }
+        note(format!("relations::measure(part {i}) (mass after valid)"));
+        let t = Instant::now();
+        let r = relations::measure(b);
+        if std::env::var_os("ACID_TIMES").is_some() {
+            eprintln!("    measure part {i}: {:.2}s", t.elapsed().as_secs_f64());
+        }
+        match r {
             Ok(ms) => {
                 out.bodies += ms.solids;
                 out.volume += ms.volume;
@@ -1615,8 +1657,9 @@ pub fn measure(m: &Model, check: &Check) -> Measured {
     }
     for p in check.inside.iter().chain(&check.outside) {
         let mut class = "outside".to_string();
-        for b in &m.parts {
-            match classify_point(b, p3(*p), &mut Budget::unlimited(), &Stop::new()) {
+        for (i, b) in parts.iter().enumerate() {
+            note(format!("classify_point({p:?}, part {i})"));
+            match classify_point(b, p3(*p), &mut Budget::unlimited(), stop) {
                 Ok(PointClass::In(r)) if b.regions().any(|x| x.id() == r && x.is_solid()) => {
                     class = "inside".to_string();
                 }
@@ -1631,6 +1674,29 @@ pub fn measure(m: &Model, check: &Check) -> Measured {
         out.probes.push(class);
     }
     out
+}
+
+/// [`measure`] on its own thread under the limit: `Err` names the call still running when
+/// the limit passed (the thread is left to finish or stop; the runner moves on).
+fn measure_timed(m: &Model, check: &Check) -> Result<Measured, String> {
+    let parts = m.parts.clone();
+    let check = check.clone();
+    let stop = Arc::new(Stop::new());
+    let call = Arc::new(Mutex::new(String::new()));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (stop2, call2) = (Arc::clone(&stop), Arc::clone(&call));
+    std::thread::spawn(move || {
+        let r = catch_unwind(AssertUnwindSafe(|| measure(&parts, &check, &stop2, &call2)))
+            .unwrap_or_else(|_| Measured {
+                invalid: vec!["measure panic".into()],
+                ..Measured::default()
+            });
+        let _ = tx.send(r);
+    });
+    rx.recv_timeout(LIMIT).map_err(|_| {
+        stop.set();
+        call.lock().map_or_default(|c| c.clone())
+    })
 }
 
 fn short(s: &str) -> String {
@@ -1665,6 +1731,9 @@ pub fn run_test(test: &Test) -> Vec<StageOut> {
             });
             let r = catch_unwind(AssertUnwindSafe(|| (s.build)(&mut m)))
                 .unwrap_or_else(|_| Err("panic".to_string()));
+            if std::env::var_os("ACID_TIMES").is_some() {
+                eprintln!("    build s{}: {:.2}s", i + 1, t0.elapsed().as_secs_f64());
+            }
             let _ = tx.send(());
             let _ = dog.join();
             r
@@ -1680,19 +1749,16 @@ pub fn run_test(test: &Test) -> Vec<StageOut> {
             Err(e) if secs >= LIMIT.as_secs_f64() => so.bad.push(format!("timeout ({e})")),
             Err(e) => so.bad.push(format!("refused: {e}")),
             Ok(()) if secs > LIMIT.as_secs_f64() => so.bad.push("timeout".to_string()),
-            Ok(()) => {
-                let meas =
-                    catch_unwind(AssertUnwindSafe(|| measure(&m, &s.check))).unwrap_or_else(|_| {
-                        Measured {
-                            invalid: vec!["measure panic".into()],
-                            ..Measured::default()
-                        }
-                    });
-                so.bad = grade(&s.check, &meas, prev);
-                so.volume = Some(meas.volume);
-                prev = Some(meas.volume);
-            }
+            Ok(()) => match measure_timed(&m, &s.check) {
+                Ok(meas) => {
+                    so.bad = grade(&s.check, &meas, prev);
+                    so.volume = Some(meas.volume);
+                    prev = Some(meas.volume);
+                }
+                Err(call) => so.bad.push(format!("timeout in measuring: {call}")),
+            },
         }
+        so.secs = t0.elapsed().as_secs_f64();
         let failed = !so.bad.is_empty();
         out.push(so);
         if failed {
