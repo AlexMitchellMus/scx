@@ -7065,3 +7065,26 @@ All four: BL33 (consumed support faces) first; BL39 if the rails are near-tangen
 ### Open
 
 - Rows to land first by volume (pin builds to truth): BL36 (about 38 tf + 3 rp), BL14h (28 tf + 4 rp), BL7n/BL38 (20 tf + 5 rp), BL25 (17 rp), BL9n (8 + 4).
+
+## BL58 as built (11-30)
+
+Test-input fix and a closed-form check; no library change. Only `crates/scx-difftest/tests/diff/t_blend_replay.rs` and `blend_replay_count.txt` changed.
+
+### 1. ladder_021: the pick
+
+- The pin's `pick` (`issue_2656_blend_regressions.rs`) takes the edge nearest the point, accepting up to 0.5. The replay's `edge_at` demands 1e-9 (its doc said "as the pin's edge_at", which it is not). The test's three r2 chain points are SolidCraft golden coordinates that lie off the built edges: (60, 39.7913, 16) is 0.105 from the right face / r5 cylinder edge (the true edge there is y = 35 + sqrt 24 = 39.899), and the third is 9.6e-4 from the r3/r5 seam. After the two earlier rounds nothing lies within 1e-9, so the replay never reached the third round.
+- Fix: `edge_near` (nearest within 0.5, as the pin) and `Step::RoundNear`, used only for ladder_021's third step. Other rows keep the exact pick. The case's points are unchanged (they are the pin's golden values).
+- Result: all three edges resolve (the upright, the arc up the r5 round, the seam), and the case now reports its real cause, `unsupported plan_trace_trace_tangent_end` (BL52 territory). It is not built, so no volume is compared yet; its truth stays 47589.771046 at 1e-8.
+- Adversarial check: nearest-within-0.5 could pick a wrong neighbour. The next-nearest edges are at 1.02 (point 2) and 2.53 (point 3), so the pick is unambiguous here; `edge_near` is not used elsewhere.
+
+### 2. `a_chamfer_too_large_is_refused_with_the_distance_that_builds#fit`
+
+- Closed form: wall 30 x 2 x 10, both long top edges chamfered d: the cross-section loses two triangles of d^2/2, the chamfers end on planar end faces, so V = 600 - 30 d^2. At d = 1 - 1e-6 that is 570.00006. **The truth is right.**
+- **The body is wrong.** Printed through a throwaway `eprintln` (removed): the built body has 7 faces and 10 vertices, and the top face is gone. Per end it has one top vertex (y = 0.999999, z = 10) where the truth has two (y = 0.999999 and y = 1.000001): the second chamfer's top vertex collapsed onto the first, so the right chamfer face ends at (0.999999, 10) instead of (1.000001, 10). Volume 569.99991, 1.5e-4 low (2.6e-7 relative): an asymmetric, wrong body that still passes the contract.
+- Sweep of 1 - d with the same code: 1e-4, 1e-3, 1e-2 and 0.3 build exact to 1e-13; 1e-5 builds no body (nothing printed); 1e-6 is wrong as above. So the defect is a remainder face narrower than about 2 x the linear resolution (here 2e-6 wide).
+- Tolerance not loosened. Proposed **BL59** (Opus): a chamfer or round that leaves a sliver face (width at the vertex-merge resolution) must either build both top vertices, drop the sliver symmetrically (a ridge, whose volume error is then about 1e-12), or refuse `TooLarge`; never merge one vertex asymmetrically. Starting point: the pin's behaviour at this size (not read yet).
+
+### Counts
+
+- Blessed file: one line changes (ladder_021: "no edge at ..." to "plan_trace_trace_tangent_end"). The run reports 239 rows as before: built 160, unsupported 61, refused 17, differs 1.
+- No library code changed, so no work counts apply.
