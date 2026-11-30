@@ -108,6 +108,8 @@ fn pair(body: &Brep) -> Result<Pair, OffsetError> {
 ///   solid; [`OffsetError::AllOpen`]; [`OffsetError::Faces`] for an open face not in the
 ///   body or given twice;
 /// - [`OffsetError::WallTooThin`] when the wall does not fit, with the room it has;
+///   [`OffsetError::NoSolid`] when the cavity of a body that is not convex vanishes (the
+///   room is not measured there);
 /// - [`OffsetError::Unsupported`]: [`ShellWhy`], and every refusal of [`offset_faces`]
 ///   (`TopologyChanges` among them, also for a cavity that reaches the outside);
 /// - [`OffsetError::Exhausted`], [`OffsetError::Stopped`], [`OffsetError::Local`],

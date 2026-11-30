@@ -1,0 +1,155 @@
+// Written for solidcorex. Apache-2.0.
+//! The shared finishing step driven directly, as `scx-cadir`'s reader drives it (86 §9 Q7, CD1):
+//! a box fed vertex by vertex, edge by edge and face by face with no file. The truths are closed
+//! forms: the box `[0,2]×[0,3]×[0,4]` has 8 vertices, 12 edges, 6 faces and volume 24; fed with
+//! every face's normal pointing in, parity agrees and the certified volume sign turns the whole
+//! shell (one `TurnedShell`), and the volume is still +24; the import check finds nothing.
+
+#![allow(
+    clippy::pedantic,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::float_cmp
+)]
+
+use std::collections::BTreeMap;
+
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeId};
+use scx_check::Scope;
+use scx_curve::{Curve, Line};
+use scx_mass::{MassSpec, RelAccuracy, mass};
+use scx_num::budget::Stop;
+use scx_num::frame::{Frame, Sense};
+use scx_num::vector3d::Point3;
+use scx_step::assemble::{Assembled, Assembler, BoundSpec, EdgeSpec, FaceSpec, ShellSpec};
+use scx_step::{Note, ShellRole, SolidOrSheet, Uncertainty};
+use scx_surface::{Plane, Surface};
+
+fn run<R>(f: impl FnOnce(&Document, &mut Cx<'_>) -> R) -> R {
+    let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
+    let mut scratch = Scratch::default();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    f(&doc, &mut cx)
+}
+
+fn corner(i: usize) -> Point3 {
+    Point3::new(
+        if i & 1 == 0 { 0.0 } else { 2.0 },
+        if i & 2 == 0 { 0.0 } else { 3.0 },
+        if i & 4 == 0 { 0.0 } else { 4.0 },
+    )
+}
+
+/// Each face's corners, counter-clockwise about its outward normal.
+const FACES: [[usize; 4]; 6] = [
+    [0, 2, 3, 1],
+    [4, 5, 7, 6],
+    [0, 1, 5, 4],
+    [2, 6, 7, 3],
+    [0, 4, 6, 2],
+    [1, 3, 7, 5],
+];
+
+/// The box fed to the assembler, every face's normal outward or (with `inward`) inward.
+fn assemble_box(inward: bool) -> (Brep, Assembled, f64, bool) {
+    run(|doc, cx| {
+        let shells = vec![ShellSpec {
+            entity: 100,
+            role: ShellRole::Outer,
+            reversed: false,
+        }];
+        let mut asm = Assembler::new(doc, SolidOrSheet::Solid, Uncertainty::Absent, shells, None);
+        let mut budget = cx.budget();
+        let mut edges: BTreeMap<(usize, usize), (EdgeId, Sense)> = BTreeMap::new();
+        for (f, quad) in FACES.iter().enumerate() {
+            let [a, b, c, _] = quad.map(corner);
+            let out = (b - a).cross(c - b);
+            let mut uses = Vec::new();
+            for k in 0..4 {
+                let (p, q) = (quad[k], quad[(k + 1) % 4]);
+                let (lo, hi) = (p.min(q), p.max(q));
+                let edge = match edges.get(&(lo, hi)) {
+                    Some(&e) => e,
+                    None => {
+                        let start = asm.add_vertex(lo as u64, corner(lo)).unwrap();
+                        let end = asm.add_vertex(hi as u64, corner(hi)).unwrap();
+                        let line = Line::new(corner(lo), corner(hi) - corner(lo)).unwrap();
+                        let key = 10 + 10 * lo as u64 + hi as u64;
+                        let spec = EdgeSpec {
+                            entity: key,
+                            curve_entity: 1000 + key,
+                            curve: Curve::Line(line),
+                            start,
+                            end,
+                            same_sense: true,
+                        };
+                        let e = asm.add_edge(spec, &mut budget, cx.stop).unwrap();
+                        edges.insert((lo, hi), e);
+                        e
+                    }
+                };
+                let s = if p == lo { edge.1 } else { edge.1.reversed() };
+                uses.push((edge.0, s));
+            }
+            if inward {
+                uses = uses.iter().rev().map(|&(e, s)| (e, s.reversed())).collect();
+            }
+            let frame = Frame::new(a, out, b - a).unwrap();
+            asm.add_face(FaceSpec {
+                entity: 200 + f as u64,
+                shell: 0,
+                surface: Surface::Plane(Plane::new(frame)),
+                natural: !inward,
+                bounds: vec![BoundSpec { uses, outer: true }],
+                points: Vec::new(),
+            });
+        }
+        let (body, parts) = asm.finish(cx).unwrap();
+        let findings = scx_check::check(&body, cx, Scope::Import).unwrap();
+        let spec = MassSpec::new(RelAccuracy::new(1e-12).unwrap()).with_about(Point3::ORIGIN);
+        let v = mass(&body, &spec, cx.scratch, &mut cx.budget(), cx.stop)
+            .unwrap()
+            .volume;
+        (body, parts, v, findings.is_clean())
+    })
+}
+
+#[test]
+fn box_fed_outward_is_the_box() {
+    let (body, parts, volume, clean) = assemble_box(false);
+    assert!(clean);
+    assert_eq!(
+        (
+            body.vertices().count(),
+            body.edges().count(),
+            body.faces().count()
+        ),
+        (8, 12, 6)
+    );
+    assert_eq!(
+        (parts.vertices.len(), parts.edges.len(), parts.faces.len()),
+        (8, 12, 6)
+    );
+    assert!((volume - 24.0).abs() < 1e-9, "{volume}");
+    assert!(parts.raised.is_empty());
+    assert!(parts.notes.is_empty(), "{:?}", parts.notes);
+}
+
+#[test]
+fn box_fed_inward_is_turned_whole() {
+    let (body, parts, volume, clean) = assemble_box(true);
+    assert!(clean);
+    assert_eq!(body.faces().count(), 6);
+    assert!((volume - 24.0).abs() < 1e-9, "{volume}");
+    assert_eq!(parts.notes, vec![Note::TurnedShell { shell: 100 }]);
+}
+
+#[test]
+fn face_keys_come_back_in_order() {
+    let (_, parts, _, _) = assemble_box(false);
+    let keys: Vec<u64> = parts.faces.iter().map(|&(k, _)| k).collect();
+    assert_eq!(keys, (200..206).collect::<Vec<_>>());
+}

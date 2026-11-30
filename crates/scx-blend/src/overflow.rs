@@ -50,8 +50,8 @@ use scx_surface::{Closed, Plane, Surface, pcurve_of};
 
 use crate::chain::{decide_sides, read};
 use crate::{
-    BlendAsk, BlendFace, CornerKind, EndKind, FaceEnd, FaceRail, GeomError, InsertError, Overflow,
-    Plan, PlanError, Rib,
+    BlendAsk, BlendFace, CornerKind, EndKind, FaceEnd, FaceRail, GeomError, InsertError, Leave,
+    Overflow, Plan, PlanError, Rib,
 };
 
 /// The share of each side an end face's box is widened by before its cut.
@@ -274,9 +274,46 @@ impl Roll {
             FaceEnd::Join { vertex, .. }
             | FaceEnd::Cut { vertex, .. }
             | FaceEnd::Rounded { vertex, .. }
+            | FaceEnd::Capped { vertex, .. }
             | FaceEnd::Corner { vertex } => vertex,
         })
     }
+}
+
+/// Whether `leave` of the chain's run `run` is at a smooth vertex's cap ([`EndKind::AtSmooth`],
+/// row `BL10`) and past it: its window starts at or beyond the vertex's spine parameter.
+fn past_cap(body: &Brep, plan: &Plan, chain: usize, run: usize, leave: &Leave) -> bool {
+    let Some(r) = plan
+        .chains()
+        .get(chain)
+        .and_then(crate::Planned::trace)
+        .and_then(|t| t.runs().get(run))
+    else {
+        return false;
+    };
+    let Some(edge) = body.edge(r.edge()) else {
+        return false;
+    };
+    let EdgeShape::Curve { interval, .. } = edge.shape() else {
+        return false;
+    };
+    let end = leave.end();
+    let v = if end == 0 {
+        edge.start().id()
+    } else {
+        edge.end().id()
+    };
+    let capped = matches!(
+        plan.corner(v).map(crate::Corner::kind),
+        Some(CornerKind::End(EndKind::AtSmooth { .. }))
+    );
+    let [a, b] = leave.t();
+    capped
+        && if end == 0 {
+            a.max(b) <= interval.min()
+        } else {
+            a.min(b) >= interval.max()
+        }
 }
 
 /// The plan's overflows built across, in plan order (rows `BL16`, research 80): each
@@ -306,6 +343,8 @@ pub fn plan_overflow(
         };
         match *o {
             Overflow::Unsettled { .. } => {}
+            // a rail leaving past a smooth vertex's cap is cut off by the cap (row BL10)
+            Overflow::Leaves { chain, run, leave } if past_cap(body, plan, chain, run, &leave) => {}
             Overflow::Leaves { .. } => return Err(refuse(RollWhy::Partway)),
             Overflow::Off { chain, edge, face } => {
                 budget.charge(1)?;

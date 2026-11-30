@@ -426,13 +426,45 @@ fn lines(pts: &[Point2]) -> impl Iterator<Item = Segment> + '_ {
         .map(|(&a, &b)| Segment::line(a, b))
 }
 
+/// Where a closed loop is cut: a loop of mixed segments starts at its first non-line, so no
+/// run wraps the seam. A loop of lines only that chains end to start starts at its
+/// lexicographically least vertex (by x, then y; the first such vertex if repeated). That vertex
+/// is an extreme point of the loop, so it is a corner of every simplification and never lies in
+/// the middle of a straight run: the result is the same whichever vertex the loop was given from.
+fn loop_start(segments: &[Segment]) -> usize {
+    if let Some(i) = segments
+        .iter()
+        .position(|s| !matches!(s, Segment::Line { .. }))
+    {
+        return i;
+    }
+    let n = segments.len();
+    let chained = (0..n).all(|i| {
+        segments
+            .get(i)
+            .zip(segments.get((i + 1) % n))
+            .is_some_and(|(a, b)| a.end() == b.start())
+    });
+    if !chained {
+        return 0;
+    }
+    segments
+        .iter()
+        .enumerate()
+        .min_by(|(_, a), (_, b)| {
+            let (a, b) = (a.start(), b.start());
+            a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y))
+        })
+        .map_or(0, |(i, _)| i)
+}
+
 /// `segments`, a loop or an open chain, with each run of lines that meet end to end (the
 /// end of one exactly the start of the next) replaced by the fewest lines keeping every
 /// point of the run within `dist` of the new run. Arcs and circles are kept and end a run.
 /// A run's ends are kept, so the segments around it still join.
 ///
-/// A closed loop of lines only is thinned from its vertex farthest from the first, and keeps
-/// at least three corners (a loop that would keep fewer is left as given). Whether the
+/// A closed loop of lines only is thinned from its least vertex (see `loop_start`) and the vertex
+/// farthest from it, so it simplifies alike from any start, and keeps at least three corners (a loop that would keep fewer is left as given). Whether the
 /// simplified loop is still a valid region is [`Region::new`](crate::Region::new)'s to say:
 /// a coarse `dist` can make a loop touch itself.
 ///
@@ -446,15 +478,7 @@ pub fn simplify(segments: &[Segment], dist: Length, closed: bool) -> Simplified 
             complete: true,
         };
     }
-    // A closed loop of mixed segments starts at a non-line, so no run wraps the seam.
-    let rot = if closed {
-        segments
-            .iter()
-            .position(|s| !matches!(s, Segment::Line { .. }))
-            .unwrap_or(0)
-    } else {
-        0
-    };
+    let rot = if closed { loop_start(segments) } else { 0 };
     let ordered: Vec<Segment> = segments
         .iter()
         .skip(rot)

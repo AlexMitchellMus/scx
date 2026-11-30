@@ -5223,3 +5223,192 @@ box is `NoHole`; a fit below the resolution is refused. No test removed or weake
 - Per-region kind fitting (RANSAC or ring lemma per region) for scans and noisy meshes.
 - Per-piece proofs to localise an `Exceeds` (as ME6's rerun, still unreached).
 - The radial-damage case's 174k units: a cheaper early decline when no piece can be a form.
+## LO6 as built (11-30)
+
+`scx_local::blend::{identify, remove}`, ruling B's one entry:
+
+- `identify(body, face, cx) -> Result<Recognised<FilletChain>, LocalError>`;
+- `remove(body, chains, cx) -> Result<Done<Deleted>, LocalError>`.
+
+The types are as §2.6 sketches them: `Recognised::{Found, NotRecognised { why }}` (never
+`None`), `FilletChain` with private fields behind `faces()`, `kinds()`, `closed()` and
+`how()`, `RoundKind::{Cylinder, Cone, Torus, Sphere}`, and `Identified::ByPredicate`
+(`non_exhaustive`, so BL19 can add its variant). `NotAFillet` names each reason:
+
+- `Kind`;
+- `NoRails`;
+- `RailsOffTwoSides`;
+- `NotTangent { edge }`;
+- `TangencyUndecided { edge }`;
+- `FullRound { span }`;
+- `BallOffRound { edge }`.
+
+**The predicate, read on the body alone.** A face is a round when all of these hold:
+
+1. Its surface is a cylinder, cone or torus.
+2. It has rails: edges running along the spine.
+   - On a cylinder or cone, any line edge is a rail (on either surface it can only be a
+     ruling).
+   - On a torus, a rail is a circle coaxial with the torus (a parallel).
+   - An edge to a face on the same surface (a split wall) is not a rail.
+   - Each rail is proved tangent all along by `scx_bodyq::tangent_all_along` within LO4's
+     `TANGENT_ANGLE`. A refuted proof gives `NotTangent`; an undecided or exhausted one gives
+     `TangencyUndecided`.
+3. The rails sit at exactly two places across the section. On a cylinder or cone that is the
+   angle about the axis; on a torus it is the tube angle `atan2(h, rho - R)`. Rails within
+   `zone / radius` of each other count as one place.
+4. The face's section spans less than half a turn, measured from one side to the other on
+   the face's side. Which side is the face's: it lies left of its use, seen from the front of
+   the surface, so `n x t·sense` at a rail points into it. A half turn or more (a slot's end,
+   whose supports are parallel) is `FullRound`: those supports meet nowhere, so no edge was
+   rounded.
+
+A sphere is a ball when it is tangent across every edge to a round of its own radius
+(within `zone`).
+
+The chain is the set of faces reached by walking from the face across transverse edges into
+other rounds or balls. A step joins in three cases:
+
+- the faces are tangent across the edge (a smooth join, such as a line round into an arc
+  round);
+- the two rounds have the same radius and share a support (BL9's mitred turn);
+- the step reaches a ball of the round's radius.
+
+A transverse edge to anything else is an end. The faces come back in ascending id order, so
+the chain is the same value from any of its faces. `closed` means no round in the chain has
+an end, as for a ring or a loop of turns. A ring is not a class of its own (the pin has
+`RingFilletRemoval`).
+
+**Removal** is LO5 over the union of the chains' faces. Building it needed a third closure
+in `delete_faces`, the **ring**:
+
+- The case: the piece has two cycles, each of one closed edge, on two distinct analytic
+  neighbours (not tori).
+- The new edge is the closed piece of the neighbours' closed-form section nearest the gap,
+  run as a full period from the new vertex.
+- The two cycle vertices merge onto that edge. Each carries at most one spoke (a seam),
+  extended by LO3's `hit` and `edge`.
+- The senses are read from the old rails' directions, and they must come out opposite.
+
+This closure only takes cases that LO5 refused before as `MixedLoops`, so no path that
+succeeded before does more work.
+
+LO5's conservative patch test was also loosened by a resolution-sized margin:
+`are_disjoint(hull, -4 zone)` replaces `0.0`.
+
+- Why: face boxes are grown by the zone, so two faces that only touch overlap by twice it.
+  The disc's outer wall, which ends on the boss's base plane, refused every ring at that
+  height.
+- What is unchanged: a true overlap of 4e-5 mm or more is still refused. LO5's tests all
+  pass, `MeetsOtherFaces` cases included.
+
+### Decisions
+
+- **Exact kinds and proven tangency, no circle fits.**
+  - For: the pin's `identify_fillet` samples iso curves and cross sections and fits circles,
+    with a `9999` sentinel for "no section" (`identify_fillet.rs:508`). It takes `&mut Brep`
+    and has no caller in ops or the app. On analytic faces the radius and axis are exact, and
+    tangency has a certified predicate (LO4's).
+  - Against: this reads only analytic rounds. A NURBS or procedural round is `Kind` until
+    BL19 reads stored definitions. That is ruling B's split.
+  - Adversarial check: a full hole wall split into quarters passed the first draft's
+    predicate (its rails were the joins between quarters, which are tangent and 90 degrees
+    apart). The same-surface rule now excludes it, and a test holds `NoRails`.
+- **The span test, not a support-angle test.**
+  - For: the section the face covers is what tells a fillet from a full round, and it can be
+    read at one rail with no extra intersection.
+  - Against: a round over 180 degrees between supports that converge again is refused. No
+    constant-radius blend of two faces does that.
+- **Turns join without a proof; smooth joins need one.**
+  - For: a mitre is not tangent (BL9's bisector plane), so a tangency proof would wrongly
+    end the chain there. The rule "same radius and a shared support" is exactly BL9's case.
+  - Against: two separate same-radius rounds that happen to touch at a shared support would
+    merge into one chain. The result is still a valid set of fillets to remove, only
+    grouped differently.
+- **`remove` returns `Done<Deleted>` (§2.6 wrote `Done<Healed>`).**
+  - For: the deletion is LO5's, and `Deleted` is its uninhabited skip type. A second name
+    would add nothing.
+  - Against: none found.
+- **`remove` trusts its chains.** They are `identify`'s output on this body. Faces that are
+  not rounds are deleted as LO5 would delete them.
+  - For: the body is read once, and LO5's refusals already guard the geometry.
+  - Against: a forged chain removes any faces. BL19's certified chains can carry a check.
+
+Sources consulted:
+
+- The pin's `identify_fillet.rs` (circle fits, not ported), `fillet_removal.rs`, `chain.rs`
+  and `ring.rs`. `ring.rs` samples eight points on a scratch clone; here it is replaced by
+  the exact rail test and the ring closure.
+- Venkataraman, Sohoni and Kulkarni on blend recognition and suppression (CAD 2001). They
+  use rails, cross-section and support tangency as the predicate, chains by adjacency, and
+  ends at non-blend faces. The predicate here keeps that structure, with exact kinds in
+  place of their sampled sections.
+- Public documentation of OCCT's `BRepAlgoAPI_Defeaturing`, used for its removal-by-
+  extension model, which LO5 already follows.
+- Public documentation of Parasolid (`PK_FACE_find_blend`-style recognition, `delete_blends`)
+  and ACIS (blend removal by chains). Docs only.
+
+### Counts and tests
+
+Added work, measured with a throwaway counter that was then removed:
+
+- The cost of `identify` is tangency proofs, memoised per edge.
+- One edge round: 2 proofs.
+- A line and arc chain of 2: 4.
+- Four top turns: 8.
+- A ball corner: 9.
+- All twelve block edges and eight balls (20 faces): 48 per call.
+- Planes and other non-round faces cost nothing.
+- LO5 paths that succeeded before do no added work. The ring closure costs one closed-form
+  section plus at most two curve-surface hits.
+
+Tests in `crates/scx-local/tests/blend.rs`, held to closed forms, `Class::Solid` and the
+same bytes on a second run:
+
+- a cube edge round is one open chain, and removing it gives 1000 with counts [6, 12, 8];
+- planes are `Kind`;
+- a concave round in an L comes off back to the sharp L (64 x 5);
+- slot ends are `FullRound`;
+- a quartered hole wall is `NoRails`;
+- a boss-base torus is a closed ring, and removing it gives the sharp boss on the disc,
+  236 pi.
+
+Round trips in `crates/scx-blend/tests/identify.rs` (new dev-dependency `scx-local`; the
+layers allow it). In each, `one_chain` checks that `identify` from every face gives exactly
+the faces `blend` made:
+
+- a block edge at r = 0.5, 2 and 4.5 is removed back to 1000 with 6 faces;
+- a cylinder rim torus at three radii is a closed ring, removed back to 100 pi;
+- the four top turns are one closed chain of 4;
+- a ball corner is the same 4-face chain (3 cylinders and a sphere) from each face;
+- all edges give a closed chain of 20;
+- a tangent line and arc give a chain of [Cylinder, Torus].
+
+The pin has no truth test here.
+
+Checks:
+
+- fmt is clean;
+- `clippy -p scx-local -p scx-blend --all-targets -D warnings` is clean;
+- `nextest -p scx-local`: 131 passed, 1 skipped;
+- `nextest -p scx-blend --test identify`: 6 passed;
+- `xtask lint` passed.
+
+### Open
+
+- **Removing chains past one round or ring.** The four-turn chain, the ball corner and the
+  line and arc chain are identified exactly, but `remove` refuses each by name (LO5's
+  `MixedLoops` or `NeighbourCount`). The tests hold that refusal. The plan's truths "a chain
+  round a top face" and "three rounds and their sphere" need a contraction closure:
+  - each round collapses to its supports' meet edge;
+  - each turn rib and each ball collapses to a vertex at the three-support meet;
+  - the junction vertices merge.
+
+  The natural home is a fourth `delete_faces` closure over a chain's support graph.
+- Split rounds (one fillet in two faces along a ruling) read as `NoRails`. Joining
+  same-surface faces into one logical round would fix it. Cones are never taken as one
+  surface by `same_surface`.
+- LO4's `TouchesBlend` could use `identify` to narrow "tangent analytic neighbour" to "a
+  round". It was left as is.
+- BL19 adds stored definitions (`Identified` grows) and BL4's certificate. `remove` could
+  then check its chains.
