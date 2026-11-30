@@ -21,6 +21,14 @@
 //! end planes. Convex and concave edges are one topology: the face across is trimmed back
 //! or run on to the crossing.
 //!
+//! **Rims (row `BL36`).** A closed circular rim between a plane and a coaxial cylinder band,
+//! rolled off the band onto a plane square to the axis (a disc's or a hole's rim whose round
+//! runs past its wall): the strip's closed forms in one meridian, swept about the axis. The
+//! round is its torus; its rails are the circle on the kept plane and the circle where the
+//! torus crosses the plane across; its seam is the ball's arc at the rim's vertex. The band
+//! and its seam edge are consumed and the far rim is replaced by the crossing. Every other
+//! edge of the body must stay clear of the `(rho, z)` box the roll changes.
+//!
 //! **Checks.** Every refusal is decided before the draft is written, by name
 //! ([`RollWhy`]): each region the roll changes (on the kept face, the face across and each
 //! end face) is a convex quad, and no other edge of that face may cross it; each new end
@@ -78,7 +86,8 @@ pub enum RollWhy {
         edge: EdgeId,
     },
     /// The face the rail leaves is not a strip of four edges whose far edge runs along the
-    /// rounded one.
+    /// rounded one (for a closed rim: not a coaxial cylinder band of the rim, a far rim and
+    /// at most a seam line).
     NotStrip {
         /// The face.
         face: FaceId,
@@ -139,10 +148,14 @@ pub struct Roll {
     onto: FaceId,
     far: EdgeId,
     far_reversed: bool,
-    sides: [EdgeId; 2],
-    far_ends: [VertexId; 2],
-    trims: [EdgeId; 2],
-    ends: [FaceId; 2],
+    /// The strip's side edges (a band's seam, if it has one).
+    sides: Vec<EdgeId>,
+    /// The far edge's vertices.
+    far_ends: Vec<VertexId>,
+    /// The face across's edges re-ended at the far vertices (none for a band).
+    trims: Vec<EdgeId>,
+    /// The end faces (none for a band).
+    ends: Vec<FaceId>,
     blend: Blend,
     face: BlendFace,
 }
@@ -226,7 +239,12 @@ impl OverflowPlan {
     pub(crate) fn reends(&self) -> Vec<(EdgeId, VertexId, VertexId)> {
         let mut out = Vec::with_capacity(2 * self.rolls.len());
         for r in &self.rolls {
-            for ((u, w), v) in r.trims.iter().zip(r.far_ends).zip(r.ends_of()) {
+            for ((u, w), v) in r
+                .trims
+                .iter()
+                .zip(r.far_ends.iter().copied())
+                .zip(r.ends_of())
+            {
                 out.push((*u, w, v));
             }
         }
@@ -240,7 +258,7 @@ impl OverflowPlan {
             draft
                 .remove_face(r.off)
                 .ok_or(InsertError::Loop { face: r.off })?;
-            for (g, s) in r.ends.iter().zip(r.sides) {
+            for (g, s) in r.ends.iter().zip(r.sides.iter().copied()) {
                 draft
                     .edit_face(*g, |rec| {
                         for l in &mut rec.loops {
@@ -257,10 +275,10 @@ impl OverflowPlan {
     pub(crate) fn sweep(&self, draft: &mut Draft) {
         for r in &self.rolls {
             draft.remove_edge(r.far);
-            for s in r.sides {
-                draft.remove_edge(s);
+            for s in &r.sides {
+                draft.remove_edge(*s);
             }
-            for w in r.far_ends {
+            for w in r.far_ends.iter().copied() {
                 draft.remove_vertex(w);
             }
         }
@@ -505,6 +523,9 @@ impl At<'_> {
             .chains()
             .get(self.chain)
             .ok_or_else(|| self.geom(GeomError::NoChain { chain: self.chain }))?;
+        if planned.chain().links().len() == 1 && planned.chain().is_closed() {
+            return self.rim(planned, asks, budget, stop);
+        }
         if planned.chain().links().len() != 1 || planned.chain().is_closed() {
             return Ok(Err(RollWhy::Chain));
         }
@@ -804,10 +825,10 @@ impl At<'_> {
             onto,
             far,
             far_reversed,
-            sides: [s0, s1],
-            far_ends: [w0, w1],
-            trims: u,
-            ends: g,
+            sides: vec![s0, s1],
+            far_ends: vec![w0, w1],
+            trims: u.to_vec(),
+            ends: g.to_vec(),
             blend,
             face: BlendFace {
                 edge: e,
@@ -818,6 +839,357 @@ impl At<'_> {
                 ends,
             },
         }))
+    }
+
+    /// A closed circular rim rolled off a coaxial cylinder band onto the plane across it
+    /// (row `BL36`): the rim of a disc or a hole whose round runs past the wall. The round is
+    /// its torus; rail 0 the circle on the kept plane, rail 1 the circle where the torus
+    /// crosses the plane across (the strip's closed form in the meridian, swept about the
+    /// axis); its seam the ball's arc between them at the rim's vertex. The band (and its
+    /// seam edge) is consumed and the far rim is replaced by the crossing.
+    fn rim(
+        &self,
+        planned: &crate::Planned,
+        asks: &[BlendAsk],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Rolled {
+        let (body, e, off, tol) = (self.body, self.edge, self.off, self.tol);
+        let ask = asks
+            .get(planned.ask())
+            .ok_or_else(|| InsertError::Plan(PlanError::NoEdges { ask: planned.ask() }))?;
+        let (crate::Size::Radius(r), Section::Circle) = (ask.size, ask.section) else {
+            return Ok(Err(RollWhy::Section));
+        };
+        let rr = r.mm();
+        let (c, span) = why!(self.circle(e));
+        let [v0, _] = why!(self.ends(e));
+        let fr = c.frame();
+        let (o, a): (Point3, Vec3) = (fr.origin(), fr.z().into());
+        let not_band = RollWhy::NotStrip { face: off };
+        // the band: a cylinder about the rim's axis of its radius, bounded by the rim, a far
+        // rim and at most a seam line
+        let Some(Surface::Cylinder(cy)) = body.face(off).map(scx_brep::Face::surface) else {
+            return Ok(Err(RollWhy::NotPlane { face: off }));
+        };
+        let cz: Vec3 = cy.frame().z().into();
+        let co = cy.frame().origin() - o;
+        if !((cy.radius().mm() - c.radius().mm()).abs() <= tol
+            && cz.cross(a).length() <= 1e-9
+            && (co - a * co.dot(a)).length() <= tol)
+        {
+            return Ok(Err(not_band));
+        }
+        let band = self.face_edges(off);
+        let mut far = None;
+        let mut seam = None;
+        for x in band.iter().copied().filter(|x| *x != e) {
+            match self.body.edge(x).map(scx_brep::Edge::shape) {
+                Some(EdgeShape::Curve {
+                    curve: Curve::Line(_),
+                    ..
+                }) if seam.is_none() => seam = Some(x),
+                Some(EdgeShape::Curve {
+                    curve: Curve::Circle(_),
+                    ..
+                }) if far.is_none() => far = Some(x),
+                _ => return Ok(Err(not_band)),
+            }
+        }
+        let Some(far) = far else {
+            return Ok(Err(not_band));
+        };
+        let (c2, _) = why!(self.circle(far));
+        let f2 = c2.frame();
+        let d2 = f2.origin() - o;
+        let z_far = d2.dot(a);
+        if !((c2.radius().mm() - c.radius().mm()).abs() <= tol
+            && Vec3::from(f2.z()).cross(a).length() <= 1e-9
+            && (d2 - a * z_far).length() <= tol)
+        {
+            return Ok(Err(not_band));
+        }
+        let [w0, w1] = why!(self.ends(far));
+        if w0 != w1 {
+            return Ok(Err(not_band));
+        }
+        if let Some(s) = seam
+            && !(self
+                .ends(s)
+                .is_ok_and(|x| x.contains(&v0) && x.contains(&w0)))
+        {
+            return Ok(Err(not_band));
+        }
+        let onto = self.faces_of(far).into_iter().find(|f| *f != off);
+        let Some(onto) = onto else {
+            return Ok(Err(not_band));
+        };
+        // another chain changing these faces comes first or after: not settled
+        let on_face = self.faces_of(e).into_iter().find(|f| *f != off);
+        for (k, other) in self.plan.chains().iter().enumerate() {
+            if k == self.chain {
+                continue;
+            }
+            for link in other.chain().links() {
+                let fs = self.faces_of(link.edge());
+                if fs
+                    .iter()
+                    .any(|f| *f == off || *f == onto || Some(*f) == on_face)
+                {
+                    return Ok(Err(RollWhy::Interacts { chain: k }));
+                }
+            }
+        }
+        // the meridian at the rim's middle: the strip's closed forms
+        let tm = span.mid();
+        let reading = read(body, e, tm, budget, stop)
+            .map_err(|cause| InsertError::Plan(PlanError::trace(planned.ask(), cause)))?;
+        let (sides, _) = decide_sides(body, e, &reading, rr)
+            .map_err(|cause| InsertError::Plan(PlanError::trace(planned.ask(), cause)))?;
+        let kon = match reading.faces {
+            [x, y] if y == off && x != off => 0,
+            [x, y] if x == off && y != off => 1,
+            _ => return Ok(Err(not_band)),
+        };
+        let on = reading.faces.get(kon).copied().unwrap_or(off);
+        let p_on = why!(self.plane(on));
+        let p3 = why!(self.plane(onto));
+        let (n_on, n3): (Vec3, Vec3) = (p_on.frame().z().into(), p3.frame().z().into());
+        if !(n_on.cross(a).length() <= 1e-9 && n3.cross(a).length() <= 1e-9) {
+            return Ok(Err(RollWhy::NotPlane { face: onto }));
+        }
+        let [n0, n1] = reading.n;
+        let [g0s, g1s] = sides.map(scx_surface::blend::Side::sign);
+        let gram = n0.dot(n1);
+        let det = 1.0 - gram * gram;
+        if !(det.abs() > 1e-12) {
+            return Ok(Err(RollWhy::NotExact));
+        }
+        let alpha = rr * (g0s - gram * g1s) / det;
+        let beta = rr * (g1s - gram * g0s) / det;
+        let lift = n0 * alpha + n1 * beta;
+        let (ft0, ft1) = (lift - n0 * (g0s * rr), lift - n1 * (g1s * rr));
+        let pm = c.point(tm);
+        let centre = pm + lift;
+        let (lift_on, lift_off) = if kon == 0 { (ft0, ft1) } else { (ft1, ft0) };
+        let h = (centre - p3.frame().origin()).dot(n3);
+        let s2 = rr * rr - h * h;
+        if !(s2 > tol * rr) {
+            return Ok(Err(RollWhy::NoCrossing));
+        }
+        // the crossing in the meridian: `B ± w sqrt(r² - h²)`, w the radial way
+        let base = centre - n3 * h;
+        let du = {
+            let d = (pm - o) - a * (pm - o).dot(a);
+            a.cross(d)
+        };
+        let Some(du) = du.normalized() else {
+            return Ok(Err(RollWhy::NotExact));
+        };
+        let w = du.cross(n3);
+        let (a_on, a_off) = (lift_on - lift, lift_off - lift);
+        let on_arc = |x: Point3| {
+            let v = x - centre;
+            let (aa, ab, bb) = (a_on.dot(a_on), a_on.dot(a_off), a_off.dot(a_off));
+            let (va, vb) = (v.dot(a_on), v.dot(a_off));
+            let d = aa * bb - ab * ab;
+            let c1 = (va * bb - vb * ab) / d;
+            let c2 = (vb * aa - va * ab) / d;
+            c1 >= -1e-9 && c2 >= -1e-9
+        };
+        let roots = [base + w * s2.sqrt(), base - w * s2.sqrt()];
+        let hits: Vec<Point3> = roots.into_iter().filter(|x| on_arc(*x)).collect();
+        let [x] = hits.as_slice() else {
+            return Ok(Err(RollWhy::NoCrossing));
+        };
+        // (rho, z) about the rim's axis
+        let rz = |q: Point3| {
+            let d = q - o;
+            let z = d.dot(a);
+            ((d - a * z).length(), z)
+        };
+        let (rho_on, z_on) = rz(pm + lift_on);
+        let (rho_off, z_off) = rz(pm + lift_off);
+        let (rho_x, z_x) = rz(*x);
+        let (rho_c, z_c) = rz(centre);
+        let rho_e = c.radius().mm();
+        if !(rho_on > tol && rho_x > tol && (z_x - z_far).abs() <= 4.0 * tol) {
+            return Ok(Err(RollWhy::NoCrossing));
+        }
+        let ring = |rho: f64, z: f64| -> Result<scx_curve::Circle, RollWhy> {
+            let frame =
+                scx_num::frame::Frame::new(o + a * z, a, fr.x().into()).ok_or(RollWhy::NotExact)?;
+            scx_curve::Circle::new(frame, scx_num::units::Length::from_mm(rho), c.sense())
+                .map_err(|_| RollWhy::NotExact)
+        };
+        let c_on = Curve::Circle(why!(ring(rho_on, z_on)));
+        let c_off = Curve::Circle(why!(ring(rho_off, z_off)));
+        let c_x = Curve::Circle(why!(ring(rho_x, z_x)));
+        // the region the roll changes, clear of every other edge of the body
+        let rho_lo = rho_e.min(rho_on).min(rho_x);
+        let rho_hi = rho_e.max(rho_on).max(rho_x);
+        let (z_lo, z_hi) = (z_on.min(z_x), z_on.max(z_x));
+        let skip = [Some(e), Some(far), seam];
+        for x in body.edges() {
+            if skip.contains(&Some(x.id())) {
+                continue;
+            }
+            let EdgeShape::Curve { curve, interval } = x.shape() else {
+                continue;
+            };
+            let enters = match curve {
+                Curve::Line(l) => seg_enters(
+                    [l.point(interval.min()), l.point(interval.max())],
+                    (o, a),
+                    [rho_lo, rho_hi],
+                    [z_lo, z_hi],
+                    tol,
+                ),
+                Curve::Circle(k) => {
+                    let d = k.frame().origin() - o;
+                    let z = d.dot(a);
+                    if !(Vec3::from(k.frame().z()).cross(a).length() <= 1e-9
+                        && (d - a * z).length() <= tol)
+                    {
+                        return Ok(Err(RollWhy::NotLine { edge: x.id() }));
+                    }
+                    let rho = k.radius().mm();
+                    rho > rho_lo + tol && rho < rho_hi - tol && z >= z_lo - tol && z <= z_hi + tol
+                }
+                _ => return Ok(Err(RollWhy::NotLine { edge: x.id() })),
+            };
+            if enters {
+                return Ok(Err(RollWhy::Blocked { face: onto }));
+            }
+        }
+        // the definition, continued: supports in the order kept, rolled off
+        let s_on = Surface::Plane(p_on);
+        let s_off = Surface::Cylinder(*cy);
+        let side = |k: usize| {
+            sides
+                .get(k)
+                .copied()
+                .unwrap_or(scx_surface::blend::Side::Front)
+        };
+        let supports = [
+            Support::new(
+                Arc::new(s_on.clone()),
+                side(kon),
+                self.pcurve(&c_on, &s_on, span)?,
+            ),
+            Support::new(
+                Arc::new(s_off.clone()),
+                side(1 - kon),
+                self.pcurve(&c_off, &s_off, span)?,
+            ),
+        ];
+        let blend = why!(
+            Blend::new(
+                supports,
+                Curve::Circle(c),
+                Size::Constant(r),
+                Section::Circle
+            )
+            .map_err(|_| RollWhy::NotExact)
+        );
+        let Some(round @ ExactRound::Torus(tor)) = blend.exact() else {
+            return Ok(Err(RollWhy::NotExact));
+        };
+        let (rho_t, z_t) = rz(tor.frame().origin());
+        if !(rho_t <= tol
+            && (z_t - z_c).abs() <= tol
+            && Vec3::from(tor.frame().z()).cross(a).length() <= 1e-9
+            && (tor.major().mm() - rho_c).abs() <= tol
+            && (tor.minor().mm() - rr).abs() <= tol)
+        {
+            return Ok(Err(RollWhy::NotExact));
+        }
+        let surface = round.surface();
+        let s_onto = Surface::Plane(p3);
+        let rails = [
+            FaceRail {
+                face: on,
+                on_blend: self.pcurve(&c_on, &surface, span)?,
+                on_support: self.pcurve(&c_on, &s_on, span)?,
+                curve: c_on,
+                over: span,
+                closed_form: true,
+                bound: Some(0.0),
+                pole: false,
+            },
+            FaceRail {
+                face: onto,
+                on_blend: self.pcurve(&c_x, &surface, span)?,
+                on_support: self.pcurve(&c_x, &s_onto, span)?,
+                curve: c_x,
+                over: span,
+                closed_form: true,
+                bound: Some(0.0),
+                pole: false,
+            },
+        ];
+        // the seam: the ball's arc at the rim's vertex, from the kept rail to the crossing
+        budget.charge(1)?;
+        let pv = c.point(span.min());
+        let Some(radial) = ((pv - o) - a * (pv - o).dot(a)).normalized() else {
+            return Ok(Err(RollWhy::NotExact));
+        };
+        let at = |rho: f64, z: f64| o + radial * rho + a * z;
+        let (bc, f0, f1) = (at(rho_c, z_c), at(rho_on, z_on), at(rho_x, z_x));
+        let (va, vb) = (f0 - bc, f1 - bc);
+        let angle = scx_num::fmath::atan2(va.cross(vb).length(), va.dot(vb));
+        let frame = why!(scx_num::frame::Frame::new(bc, va.cross(vb), va).ok_or(RollWhy::NotExact));
+        let arc = why!(
+            scx_curve::Circle::new(frame, r, scx_num::frame::Sense::Forward)
+                .map_err(|_| RollWhy::NotExact)
+        );
+        let over =
+            Extent1d::new(0.0, angle).ok_or_else(|| self.geom(GeomError::Empty { edge: e }))?;
+        let curve = Curve::Circle(arc);
+        let rib = Rib {
+            on_blend: self.pcurve(&curve, &surface, over)?,
+            curve,
+            over,
+            on_face: None,
+        };
+        let far_reversed = turn(&c2).dot(turn(&c)) < 0.0;
+        Ok(Ok(Roll {
+            chain: self.chain,
+            edge: e,
+            off,
+            onto,
+            far,
+            far_reversed,
+            sides: seam.into_iter().collect(),
+            far_ends: vec![w0],
+            trims: Vec::new(),
+            ends: Vec::new(),
+            blend,
+            face: BlendFace {
+                edge: e,
+                surface,
+                exact: Some(round),
+                proof: None,
+                rails,
+                ends: [
+                    FaceEnd::Join {
+                        vertex: v0,
+                        rib: rib.clone(),
+                    },
+                    FaceEnd::Join { vertex: v0, rib },
+                ],
+            },
+        }))
+    }
+
+    fn circle(&self, e: EdgeId) -> Result<(scx_curve::Circle, Extent1d), RollWhy> {
+        match self.body.edge(e).map(scx_brep::Edge::shape) {
+            Some(EdgeShape::Curve {
+                curve: Curve::Circle(c),
+                interval,
+            }) => Ok((*c, *interval)),
+            _ => Err(RollWhy::NotLine { edge: e }),
+        }
     }
 
     /// Refused unless the convex quad `quad` on face `f` (normal `n`) is crossed by no edge
@@ -1023,4 +1395,53 @@ fn padded(b: &Extent2d) -> Option<Extent2d> {
     let px = PAD * x.length() + 1e-6;
     let py = PAD * y.length() + 1e-6;
     Extent2d::from_bounds(x.min() - px, y.min() - py, x.max() + px, y.max() + py)
+}
+
+/// The way a circle runs about its frame's axis.
+fn turn(c: &scx_curve::Circle) -> Vec3 {
+    let z: Vec3 = c.frame().z().into();
+    match c.sense() {
+        scx_num::frame::Sense::Forward => z,
+        scx_num::frame::Sense::Reversed => -z,
+    }
+}
+
+/// Whether segment `ends` enters the open annulus `rho` in `(lo, hi)` about the axis
+/// `(o, a)` (`a` unit) within the closed slab `z` in `[z_lo, z_hi]`, each by `tol`. Along a
+/// line `z` is linear and the radial offset `r0 + s dr` is too, so `rho` is least at the
+/// clamped foot `s = -(r0 . dr) / |dr|²` and most at an end of the piece in the slab.
+fn seg_enters(
+    ends: [Point3; 2],
+    (o, a): (Point3, Vec3),
+    [lo, hi]: [f64; 2],
+    [z_lo, z_hi]: [f64; 2],
+    tol: f64,
+) -> bool {
+    let [p, q] = ends;
+    let (d0, dd) = (p - o, q - p);
+    let (z0, dz) = (d0.dot(a), dd.dot(a));
+    let (r0, dr) = (d0 - a * z0, dd - a * dz);
+    let (mut s0, mut s1) = (0.0_f64, 1.0_f64);
+    if dz.abs() <= f64::EPSILON {
+        if z0 < z_lo - tol || z0 > z_hi + tol {
+            return false;
+        }
+    } else {
+        let (a0, a1) = ((z_lo - tol - z0) / dz, (z_hi + tol - z0) / dz);
+        s0 = s0.max(a0.min(a1));
+        s1 = s1.min(a0.max(a1));
+        if s0 > s1 {
+            return false;
+        }
+    }
+    let rho = |s: f64| (r0 + dr * s).length();
+    let dd2 = dr.dot(dr);
+    let foot = if dd2 > 0.0 {
+        (-r0.dot(dr) / dd2).clamp(s0, s1)
+    } else {
+        s0
+    };
+    let most = rho(s0).max(rho(s1));
+    let least = rho(foot).min(rho(s0)).min(rho(s1));
+    most > lo + tol && least < hi - tol
 }

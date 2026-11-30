@@ -329,6 +329,10 @@ pub(crate) fn by_section(
         return Ok(None);
     }
     let Some(reading) = revolved(body, &std::collections::BTreeSet::new(), d) else {
+        // A prism offset inward whole, read in its section (research 80 `OF9`).
+        if join == Join::Extend && d < 0.0 {
+            return by_prism_section(body, d, cx);
+        }
         return Ok(None);
     };
     if reading.turn.is_some() {
@@ -433,6 +437,86 @@ pub(crate) fn by_section(
         }
     }
     let Some((brep, changes)) = transplant(body, &turned.body, &origins, cx) else {
+        return Ok(None);
+    };
+    Ok(Some(Done::new(brep, changes, Report::empty(work))))
+}
+
+/// Every face of a prism offset inward by `d < 0` with [`Join::Extend`], read in its
+/// section (research 80 `OF9`): a body proved to be the intersection of its faces' sides
+/// (the section's lines and circles, with the two caps) has every edge convex, so its
+/// extended offset is the intersection of the sides moved by the distance, the caps moved
+/// in too. A hole whose moved circle runs through a moved wall opens it into a notch, which
+/// the face-by-face offset refuses as a change of topology. One piece or none; several
+/// keep the refusal (`None`). The faces' lineage is by the plane: a wall the offset of the
+/// faces whose sides it lies on, each cap of the caps.
+fn by_prism_section(
+    body: &Brep,
+    d: f64,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Offset>>, OffsetError> {
+    let none = std::collections::BTreeSet::new();
+    let Some(reading) = prism(body, &none, d, true) else {
+        return Ok(None);
+    };
+    let Some([(lo, _), (hi, _)]) = reading.caps else {
+        return Ok(None);
+    };
+    let (lo2, hi2) = (lo - d, hi + d);
+    let res = body.resolution();
+    let tol = res.zone().mm();
+    if hi2 <= lo2 + tol {
+        return Ok(None);
+    }
+    let mut budget = cx.budget();
+    let fr = reading.frame;
+    let at = fr.origin() + fr.z().as_vec() * (0.5 * (lo + hi));
+    let Some((p, mut work)) = section_regions(body, &fr, at, reading.bounds, &mut budget, cx)?
+    else {
+        return Ok(None);
+    };
+    let Some(sides) = proved_sides(&reading, &p, d, res, &mut budget, cx)? else {
+        return Ok(None);
+    };
+    let made = match intersect(&sides, reading.bounds, Some(d), res, &mut budget, cx) {
+        Ok(c) => c,
+        Err(e) => return planar_err(e).map_or(Ok(None), Err),
+    };
+    work = work.saturating_add(budget.used());
+    let pieces: Vec<&Region> = made.iter().filter(|r| r.area().abs() > tol * tol).collect();
+    let [piece] = pieces.as_slice() else {
+        return Ok(None);
+    };
+    let span = Span::new(Length::from_mm(lo2), Length::from_mm(hi2));
+    let Ok(prism_made) = extrude(piece, &fr, span, cx.doc) else {
+        return Ok(None);
+    };
+    // Each wall's lineage by the side it lies on; the caps by height.
+    let (x, y, z) = (fr.x().as_vec(), fr.y().as_vec(), fr.z().as_vec());
+    let o = fr.origin();
+    let flat = |q: Point3| [(q - o).dot(x), (q - o).dot(y)];
+    let mut origins: Vec<(FaceId, Vec<Origin>)> = Vec::new();
+    let loops = core::iter::once(piece.outer()).chain(piece.holes());
+    for (lp, walls) in loops.zip(&prism_made.faces.walls) {
+        for (seg, &wall) in lp.segments().iter().zip(walls) {
+            origins.push((wall, traced(body, &reading, seg, d, &flat, tol)));
+        }
+    }
+    let cap_of = |h: f64| -> Vec<Origin> {
+        body.faces()
+            .filter(|f| match f.surface() {
+                Surface::Plane(pl) => {
+                    parallel(pl.frame().z().as_vec(), z)
+                        && ((pl.frame().origin() - o).dot(z) - h).abs() <= tol
+                }
+                _ => false,
+            })
+            .map(|f| Origin::Offset(Entity::Face(f.id())))
+            .collect()
+    };
+    origins.push((prism_made.faces.start, cap_of(lo)));
+    origins.push((prism_made.faces.end, cap_of(hi)));
+    let Some((brep, changes)) = transplant(body, &prism_made.body, &origins, cx) else {
         return Ok(None);
     };
     Ok(Some(Done::new(brep, changes, Report::empty(work))))
@@ -1488,6 +1572,7 @@ fn prism_along(
     let at = |p: Point3| [(p - o).dot(x), (p - o).dot(y)];
     let mut sides: Vec<(Side, bool)> = Vec::new();
     let mut caps: [Option<(f64, bool)>; 2] = [None, None];
+    let mut faces: Vec<(FaceId, Side)> = Vec::new();
     let mut reach = 0.0_f64;
     for f in body.faces() {
         let open = opened.contains(&f.id());
@@ -1536,6 +1621,7 @@ fn prism_along(
             }
             _ => return None,
         };
+        faces.push((f.id(), side));
         if let Some(seen) = sides.iter_mut().find(|(s, _)| s.same(&side, tol)) {
             seen.1 &= open;
         } else {
@@ -1572,7 +1658,7 @@ fn prism_along(
         turn: None,
         sides,
         rounds: Vec::new(),
-        faces: Vec::new(),
+        faces,
         caps: Some([lo, hi]),
         bounds: [b[0] - m, b[1] - m, b[2] + m, b[3] + m],
     })

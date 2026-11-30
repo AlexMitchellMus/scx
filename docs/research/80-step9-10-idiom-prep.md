@@ -1121,6 +1121,8 @@ gap heal.
 | BL41 | blend | Run-on end against cap at an earlier round's end arc: the closed forms are the rolling ball's run-on, scx and the pin both cap (#2364); 12 PR3 rows, 7e-7 to 1e-4 off | PR3, BL32 | — | Opus |
 | BL42 | blend | Too-large and below-tolerance sizes fail as `Failed` (trim, finish, rib) where they should be `Refused` naming the size that fits | PR3 | — | Sonnet |
 | BL43 | blend | A chamfer-corner mitre point outside the corner (`BL9 Meet`, 4 rows) refuses naming the fit | PR3 | — | Sonnet |
+| BL44 | blend | Rolling-ball stations fold near high spine curvature: on the slant-cut cylinder (R 5, 45°) grown by d ≥ 1.5, face 12's u-parametrization reverses within about ±0.58 rad of the ellipse's major end, so area counts the fold (+25.7 at d=2) while volume cancels it. Find whether the spine or Newton's root branch causes it and build the face injective. Truth at d=2: face area 97.1418 (Steiner total less the other faces). Check fillets of radius ≈2 on the same edge | OF14 | — | Opus |
+| BL36b | blend | Chamfer rim past its wall (t_fillets 2893): the chamfer's cone band onto a plane square to the axis, as BL36 rolls a round rim; refused as Section until then | BL36 | — | Sonnet |
 | OF2a | surface | Analytic surface offsets in closed form: plane, cylinder, cone, sphere, torus, with `Collapses` named. One function, called by 78's LO4 and by OF2 (ruling C). No blend dependency | — | — | Sonnet |
 | OF1 | surface | `Blend::offset(d)`, exact only for `Section::Circle` with constant size on non-B-spline supports, and for BL4's exact classes: the blend of the offset supports (by OF2a), radius r ± d. `Collapses` when r − d ≤ 0. Any other blend answers `NoIdentity` (pin `procedural_blend/offset.rs` header) | BL1, BL4, OF2a | — | Opus |
 | OF2 | offset | Offset faces by kind, with a distance per face (new): OF2a for analytic kinds, OF1 where its identity holds, `Definition::Offset` (PK2) for everything else, including other blends. `Collapses` named. The fixed paths of `offset_extension_as_itself` and `offset_extension_from_base` are the only paths | LY4, OF2a; PK2 and OF1 for the rest | offset → surface, brep | Opus |
@@ -1137,6 +1139,9 @@ gap heal.
 | OF11 | offset | A half ball with its flat on x=0, shelled either way, refused `Local.Unsupported.Replace.Collapsed`; the same on z=0 builds (PR2) | PR2 | — | Opus |
 | OF12 | offset | Argument rulings for hostile offsets: a zero distance (scx builds the no-op body, the pin says Argument) and a 2e6 mm offset (scx builds, the pin caps it); decide and record, no wrong geometry either way (PR2) | PR2 | — | Sonnet |
 | OF13 | offset | Shell thin bosses that are not cylinders (prisms, cones) and pins on curved, tilted or open bases, as OF8 does for cylinder pins on planes; the rounded disc at wall 1 in configuration (-5, -5), still `TopologyChanges` (80 OF8 as built) | OF8 | — | Opus |
+| OF14 | offset | Wrong bodies: `offset/slant-cut-cylinder-grown-by-one-and-a-half` and `-by-two` build with volume exact and area off (dA 5.9e-3, 4.6e-2) since mr1i-sq (c0744c1f) let mass box the procedural offset face that used to refuse `NoBox`; find whether the offset face or its mass area is wrong and fix it, or refuse by name | — | — | — |
+| OF14a | offset | Gate folded blend faces in `Join::Round`: after `scx_blend::blend`, check each new face's `Su×Sv` against the ball-to-foot direction at its stations and refuse by a typed fold cause, so the two slant-cut-cylinder cases refuse by name until BL44 lands | OF14 | — | Sonnet |
+| OF15 | offset | `TopologyChanges` refusals on curved bodies the pin builds: the slotted frustum at t=1 (a face vanishes on a body with a concave notch) and the ledge frustum at 0.5, 1, 2 (planes tangent to the cone and cylinder); a CSG-of-sides reading or a vanishing-face event in the join (80 OF9 as built) | OF9 | — | Opus |
 
 ### 7.1 Graph and critical path
 
@@ -6207,6 +6212,54 @@ The pin refuses the meeting row by policy (an inside round counts as fill only w
 
 **Open.** Undecided crossings build as before; a void swallowed whole is not seen; fits for non-planar supports, variable sizes and chamfers; refusing before building the draft (a section pre-test) as a speed-up where refusals are common.
 
+## OF9 as built (11-30): offsets whose topology changes
+
+**Cause per case.** The face-by-face offset (`offset_faces`) builds each face's offset and joins them; where a face's offset meets faces it did not meet before, or vanishes, the join gives `TopologyChanges`. The seven replay cases (PR2, 81 §61) fall in three groups.
+
+- *boss-on-block-shell-in-1.2-closed.* The 2 x 2 boss's opposite side planes, each moved in by 1.2, cross (2 < 2 · 1.2). The winding reading of the moved planes keeps a doubly inverted cell on top of the block's cavity, and `assemble`'s slab test finds a shell partly inside the removal slabs and refuses. The true shell has no cavity in the boss: every point of the boss lies within 1.2 of the boss's boundary.
+- *issue865 holed plates, offset whole by -1.5.* The hole (r 1.5, its centre 2.5 from the front wall) grows to r 3, and the front wall moves back to y = 1.5, so the moved hole cuts through the moved wall: the hole opens into a notch. The plate is a prism along z and the intersection of its faces' sides, so every edge is convex. Its extended inward offset is therefore the intersection of the sides moved by the distance, with the caps moved in too. CO13's section reading (`by_section`) read only revolved bodies.
+- *slotted-frustum-lens-shell-in-1-closed and frustum-on-ledge-shell-in-{0.5,1,2}-open-end-and-lid.* On the slotted frustum, the z = 10 step face vanishes at t = 1: the moved cone's radius at z = 11 is 5.656, below the moved slot plane at 5.8, so the slot plane meets the cone directly. The body has a concave notch, so it is neither revolved, nor a prism, nor the intersection of its sides. On the ledge, the box's side planes are tangent to the cone and the cylinder along z = 0, so the moved faces meet tangentially and the curved topology changes with them. Both keep the named refusal (Open, **OF15**).
+
+**Built.**
+
+- **A boss the wall reaches through (`thin.rs`, `boss`).** `thin_pins` also certifies a boss of planes: a cap face, at least three side planes square to its axis, each bounded only by the cap, the other sides and one common base plane facing the cap's way below it; every cap corner on the inner side of every side plane (a convex prism); and two opposite sides no further apart than twice the wall. Every point of such a boss lies within the wall of its own side faces, so the shell has no cavity in it. As for OF8's pins, the boss's faces are deleted (`scx_local::delete_faces`), the rest is offset, and the shell is the body less that cavity (`by_boolean`). `shell` now tries `shell_without_pins` when a `TopologyChanges` refusal has no plane reading, as it already did for `Collapses`.
+- **A prism offset whole, read in its section (`regions.rs`, `by_prism_section`).** When `by_section` finds no revolved reading and the offset is `Join::Extend` with d < 0, it reads the body as a prism (`prism`). It takes the section regions at mid height and proves the body is the intersection of its sides (`proved_sides`, both differences empty). It intersects the moved sides (`intersect` with the wall) and extrudes the one piece between the caps moved in. Lineage: each wall is the offset of the faces whose sides it lies on (`traced`, which needed `prism_along` to keep each face's side), and each cap is the offset of the caps at its height. Several pieces, or none, keep the refusal.
+
+**Decisions (proposed coordinator rulings).**
+
+1. *The boss as a thin feature, rather than clipping the winding offset to the erosion.* For: exact by a certificate (every boss point within the wall of the boss's sides); reuses OF8's delete, offset and Boolean; the result's faces are the raw offset planes. Against: it covers only convex prism bosses of planes on a plane base. Adversarial check: a clip by the pointwise erosion would also cover the other bosses, but the erosion's boundary is curved (cylinders and spheres about edges and corners), not the extended offset's planes, so it builds a different body from the sharp shell. A boss wider than twice the wall is never taken off (opposite-side test), which `a_boss_wider_than_the_wall_keeps_its_cavity` holds.
+2. *The prism section only when the body is proved the intersection of its sides.* For: then every edge is convex, and the extended offset equals the intersection of the moved sides exactly (Rossignac and Requicha). A body with a concave edge fails `proved_sides` and keeps the refusal, so no wrong body. Against: a cost on the refusal path only (one section, one proof). Adversarial check: could two moved sides leave two pieces? Then the extruded body would be correct, but its lineage untested. Kept refused (one piece only).
+3. *The curved cases stay refused.* For: no certificate is at hand that the face-by-face offset with the step face dropped is the true offset. Wrong bodies are never acceptable. Against: the pin builds them. A CSG reading of the sides (Shapiro and Vossler's construction of a body as a Boolean expression of its half-spaces) would cover the slotted frustum. It is larger than this row: OF15.
+
+Sources: the pin's `offset/topology` and `thin_features.rs` (reference and lessons); Rossignac and Requicha, "Offsetting operations in solid modelling" (CAGD 1986), on the offset of a convex intersection of half-spaces; Shapiro and Vossler, "Separation for boundary to CSG conversion" (ACM TOG 1993), for the Open route; CO13/CO17 (74 §94, §95) and OF8 above.
+
+**Counts.**
+
+| | before (087c7737, main with CO29 backed out) | after |
+|---|---|---|
+| offset replay (t_offset_replay) | scx truth 55, refused 4, unsupported 15 | truth 58, refused 4, unsupported 12 (re-blessed; exactly the boss and the two issue865 lines move) |
+| bbench offset (built/refused/wrong) | 42/18/2 | 42/18/2 |
+| bbench shell | 47/4/0 | 47/4/0 (every landing as before, line by line) |
+
+The brief's 42/20/0 and 48/3/0 were not this tree's counts. On 087c7737 shell/dumbbell-neck-filled refuses `Round/BreaksThrough`, and so does `offset_shell::a_dumbbell_whose_neck_the_wall_fills`, with and without this work. Offset's two "wrong" are slant-cut-cylinder grown by 1.5 and 2: the volume is right, the area is off.
+
+**Work on existing paths.** No success path changes: every new call is reached only after `offset_faces` refused. Throwaway prints, not committed. Over the offset replay (108 cases): `shell_without_pins` 11 times from the new `TopologyChanges` branch (and 4 from OF8's), `boss` 114 times (one per face those 15 scan, early exits on non-planes), `by_prism_section` 7 times. Over bbench offset and shell (114 cases): `by_prism_section` 3 times (on cases refused before and after), `boss` and the new branch never. `prism_along` now also keeps each face's side (one push per face) for lineage.
+
+**Tests.** `crates/scx-offset/tests/offset_reshaped.rs` (new). Each built case checks the closed-form volume to 1e-9 relative, the checker's `Solid`, and equal record bytes on a second run.
+- `a_boss_the_wall_reaches_through_stays_solid`: 6000 + 12 − 27.6 · 17.6 · 7.6.
+- `a_boss_wider_than_the_wall_keeps_its_cavity`: the 3 x 3 boss, 6000 + 27 − 27.6 · 17.6 · 7.6 − 0.6² · 3.
+- `a_hole_offset_through_the_plates_front_opens_a_notch`: (27 · 17 − (9π − s)) · 3 with s = 9 acos(1/3) − √8; every face has an origin.
+- `a_second_hole_offset_whole_stays_a_hole`: less π · 2.5² · 3.
+- `curved_topology_changes_stay_refused`: the slotted frustum and the ledge at t = 1 refuse `TopologyChanges` by name.
+
+No test was removed or weakened.
+
+**Checks.** fmt clean; `clippy -p scx-offset --all-targets -D warnings` clean; nextest on offset_reshaped, offset_shell, offset_thin, offset_section, offset_topology: "60 tests run: 59 passed, 1 failed" (the dumbbell, failing before this work too); `xtask lint`: "lint: passed"; difftest t_offset_replay: "1 passed; 0 failed".
+
+**Open.**
+- **OF15** (new): the slotted frustum at t = 1 (a vanishing face on a body with a concave notch) and the ledge frustum at 0.5, 1 and 2 (planes tangent to the cone and the cylinder). Both keep `TopologyChanges`. A CSG-of-sides reading, or a vanishing-face event in the join, would build them.
+- OF13 is narrowed: convex prism bosses of planes on a plane base are built here. Cones, non-convex bosses, and bosses on curved or open bases remain.
+- `a_dumbbell_whose_neck_the_wall_fills` fails on 087c7737 (see Counts) and passes after the merge of main; it is not touched here. After that merge: fmt and clippy clean, nextest offset_reshaped, offset_shell, offset_thin "49 tests run: 49 passed".
 ## BL35 fix as built (11-30): a run-out crossing past the side edge's far end
 
 **Regression.** Five `t_blend_replay` rows from the pin's `round_end_past_side_edge.rs` fell from `unsupported BL10` to `failed blend_trim` after BL35 merged: `a_round_past_its_side_edge_end_is_cut_by_the_end_face#r2.5`, `#r3`, `#r4`, `#r6` and `a_round_past_an_oblique_end_face_is_cut_by_its_plane#r3`. Before BL35 (gate at 8d759810) the count file has all five as `unsupported BL10:_blend_corner_End(RunsOut)`; BL35 (6197c0bd) is the only blend change since, and its `classify` arm is what now routes them to `Built`.
@@ -6222,6 +6275,87 @@ The pin refuses the meeting row by policy (an inside round counts as fill only w
 **Results.** `t_blend_replay` (re-blessed; it had not been blessed since BL35): built truth 138 → 144, unsupported 60 → 54, failed 17 → 17, none worse. The five rows go `unsupported BL10` → `unsupported geom_run_out`. Six rows BL35 builds now show as built truth: `neighbouring_unequal_chamfers_build_in_either_history_order#s{0.5,1,2}_fa1_fd1_rev1`, `issue_2845_stepped_wall.rs::both_rounds_that_fit_build_their_closed_form#r{2.5,3}` and `wr697_end_and_join.rs::a_mixed_convexity_end_on_a_sloped_wall_has_its_closed_form`. `t_fillets`: unchanged against its count file (125 built truth), passes. `cargo nextest run -p scx-blend -p scx-offset`: 348 passed, 2 skipped.
 
 **Work.** Only when the inversion's foot falls outside the interval: two curve evaluations, once per run-out rail. No other path changes.
+
+## BL36 as built (11-30)
+
+BL36 takes the `t_fillets` calls refused as `BL16: blend_unrolled`, grouped by cause, through BL16's `plan_overflow`. On the branch base (51a1f9f4) there were 45 such calls, not the 30 the row names: the 18823 window and slot calls added since put 14 more under `Chain`. This step builds the one group with a certified closed form and refuses the rest by name, as before.
+
+**Groups at the base** (each refused as `blend_unrolled` with its `RollWhy`):
+
+| cause | calls | what they are | outcome |
+|---|---|---|---|
+| Chain | 23 | 13 `18823-chain-and-wall-window-*` and 2 slot-across-a-groove calls: procedural tangent chains. Also `20421` (two arcs), `cov-…-touching-at-a-point` (NURBS), `every-block-cylinder-…-no-tangent-chain` (an arc chain), and three **closed rims**: `190-fillet-disc-rim-past-its-2mm-wall`, `every-hole-top-rim-r12-past-plate-bottom` and `2893-chamfer-two-distances-past-the-bottom` | **the two round rims are built and meet their truth**. The chamfer rim now names `Section`. The other 20 are still `Chain`: they need curved or several-edge strips, or a procedural roll |
+| Partway | 7 | rails leaving partway (`Overflow::Leaves`) | unchanged (BL16 Open 1) |
+| Section | 6 | chamfers that overflow (now 7, with 2893) | unchanged (BL16 Open 6) |
+| NotStrip | 4 | `324-…over-hole` ×2 and `12342-…r5` ×2: the face rolled off has more than four edges | unchanged |
+| NotLine | 3 | rims of arcs (`851` ×2, `1080-…r4`) | unchanged |
+| Blocked | 2 | both rails off (`4782`, `5158`) | unchanged |
+
+**Built: a closed circular rim rolled off its band** (`overflow.rs`, `At::rim`). The overflow is an `Overflow::Off` chain of one closed circle edge E between a plane P and a coaxial cylinder band B with the same radius. The band is bounded by E, a far rim E2 (a coaxial circle of the same radius) and at most one seam line. The round rolls off B onto the plane Q across E2, and Q must be square to the axis.
+- **Geometry.** The strip's closed forms are evaluated in the meridian at E's middle: the lift `αn0 + βn1`, the feet, and the crossing `B ± w√(r² − h²)` on the ball's arc between the feet. The results are then swept about the axis. Rail 0 is the circle on P through the kept foot, and rail 1 is the circle on Q through the crossing. Both use E's frame and sense, so the spine parameter matches.
+- **Definition kept.** `Blend::new` takes the supports (P, then B), with pcurves of the rail circles on the continued faces. Its `exact()` must be a torus whose axis, major radius and minor radius match the construction; otherwise the call is `NotExact`. `MadeFace::blend` is therefore the definition the face really is.
+- **Seam.** The seam is the ball's arc at E's vertex, from rail 0 to rail 1. It is the same rib at both `FaceEnd::Join` ends, as for an ordinary closed rim.
+- **Topology.** B is consumed, and so are its seam and E2 (the roll's `sides` and `far`). E2's use on Q is replaced by rail 1. There are no end faces and no re-ends. `Roll`'s `sides`, `far_ends`, `trims` and `ends` became `Vec`s so that a band can carry none (a private change).
+- **Room check.** Every other edge of the body must stay out of the `(ρ, z)` box the roll changes: the open annulus between the least and greatest of E's radius and the two rails' radii, within the closed slab between P and Q.
+  - A line is clipped to the slab. Its least ρ is at the clamped foot, because the radial offset is linear along the line.
+  - A coaxial circle is compared by its radius and height.
+  - Any other curve is refused as `NotLine`.
+  - A blocked roll is `Blocked { face: Q }`.
+
+**Decisions** (proposed coordinator rulings):
+1. **Largest group first means the rims inside `Chain`, not all of `Chain`.**
+   - For: of the 23 `Chain` calls, only the three closed rims have a closed form that this construction certifies. The other 20 are procedural tangent chains (15), NURBS (1) or several-edge arc chains (4). Those need a general roll, which belongs with BL7n and BL25. The brief allows refusing by name.
+   - Against: 20 of the largest group are still refused.
+   - Adversarial check: could a chain of line edges in the window cases go through the strip construction edge by edge? No. Their chains run tangent into r1 rounds and grooves (procedural faces), and they have no truth to certify against (`pin built [-]`).
+2. **Sweep the meridian's closed forms rather than intersecting the torus with Q.**
+   - For: it reuses BL16's certified formulas, needs no marching, and the circle's radius and height are exact. The torus test on `exact()` checks the result independently.
+   - Against: it requires Q to be square to the axis. A tilted Q crosses the torus in a quartic curve and is refused (`NotPlane { Q }`).
+3. **Check room against the whole body's edges, not only the changed faces.**
+   - For: the changed region is a solid of revolution, so a simple box in `(ρ, z)` covers it. The scan runs only on the roll path.
+   - Against: it is conservative. A non-coaxial circle anywhere in the body is refused (`NotLine`), even when it is far away from the roll.
+   - Adversarial check: a second hole inside the region (the test) is refused, not built.
+4. **Chamfer rims (2893) stay refused (`Section`).** The section is a chord, and the round would be a cone. The construction carries over, but the chamfer's feet (distances or an angle measured along each face) need their own derivation. That is Open (BL36b).
+
+**Tests** (`crates/scx-blend/tests/overflow.rs`, 3 new; each built body passes `scx_check::check` as a `Solid` and its contract, and volumes are compared with closed forms to 1e-9):
+- `a_disc_rim_round_past_its_wall_rolls_onto_the_bottom`: a disc R13 × 2 whose top rim is rounded r2.5.
+  - Volume: `338π − π∫(169 − ρ²)dz`. The integral is written exactly in `c = cos t`.
+  - 3 faces. The torus is (10.5, 2.5). The bottom rim is at `10.5 + √6`.
+- `a_hole_rim_round_past_the_plate_trims_the_bottom`: a 40 × 40 × 10 plate with a hole R5, its top rim rounded r12.
+  - Volume: `16000 − 250π − π(4080 − 1720/3 − 34S)`, with `S = 36π − √140 − 72 asin(1/6)`.
+  - 7 faces. The bottom hole is at `17 − √140`.
+- `a_rim_roll_blocked_by_another_edge_is_refused_by_name`: a second hole inside the region gives `blend_unrolled` (Unsupported).
+
+No test was removed or weakened.
+
+**Counts** (`t_fillets`, 307 calls; blessed):
+
+| | base 51a1f9f4 | BL36 |
+|---|---|---|
+| built truth | 125 | 127 |
+| unsupported | 129 | 127 |
+| `blend_unrolled` | 45 (Chain 23, Partway 7, Section 6, NotStrip 4, NotLine 3, Blocked 2) | 43 (Chain 20, Partway 7, Section 7, NotStrip 4, NotLine 3, Blocked 2) |
+
+- No call lands worse.
+- The 304 other rows are identical, including each call's work (`w=`).
+- `t_blend_replay` is unchanged by BL36. It fails at the base and on this branch, with the same five `round_end_past_side_edge` rows falling to `differs failed blend_trim`: `#r3` (oblique end face), and `#r2.5`, `#r3`, `#r4` and `#r6` (side-edge end). These are BL39's trim area. `blend_replay_count.txt` was not re-blessed, because that would record those falls.
+
+**Added work.**
+- **Existing paths: none.** Each of the 304 other `t_fillets` calls spends the same budget (`w=`) as at the base. The only added test on an existing path is one comparison of a closed one-edge chain before the `Chain` refusal.
+- **The new rolls:** w=14 (disc) and w=18 (hole) budget units.
+- **`t_fillets` wall time**, both runs back to back in one server lane: 61.36 s at the base and 61.28 s on BL36.
+
+**Checks.** fmt; clippy `-p scx-blend --all-targets -D warnings` clean; nextest `scx-blend --test overflow` 7/7 and `--test hollow` 7/7 (BL40's `blend_breaks_through` stays clean); nextest `scx-offset` 135 passed, 1 skipped; difftest `t_offset_replay` ok; `t_fillets` ok (blessed, 67.5 s); brep-bench `--no-pin fillet chamfer`: fillet 32/6/0, chamfer 27/0/0 (built/refused/wrong), as at the base.
+
+**Sources.**
+- BL16 as built (this document) for the strip's closed forms.
+- Vida, Martin and Várady's blending survey and Hoschek and Lasser's blending chapter, for a round continued across a neighbour, keeping its section (the rolling ball's torus about an axis).
+- The pin's `fillet_cliff_overflow`, as reference only. No pin numbers are used: the truths are the cases' and the tests' own closed forms.
+
+**Open.**
+1. Chamfer rims (2893, `Section`): the cone frustum. Proposed as row BL36b.
+2. The remaining groups, unchanged: `Partway` (BL16 Open 1); `Section` on strips (BL16 Open 6); `NotStrip` (a face rolled off with holes or more edges); `NotLine` (arc rims); `Blocked` (both rails off).
+3. The 20 remaining `Chain` calls: procedural tangent chains and arc chains (BL7n, BL25).
+4. A Q tilted against the rim's axis (a quartic crossing).
 
 ## BL39 as built (11-30): rounds mitred at near-straight turns
 
