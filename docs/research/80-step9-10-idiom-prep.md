@@ -1123,6 +1123,8 @@ gap heal.
 | BL43 | blend | A chamfer-corner mitre point outside the corner (`BL9 Meet`, 4 rows) refuses naming the fit | PR3 | — | Sonnet |
 | BL44 | blend | Rolling-ball stations fold near high spine curvature: on the slant-cut cylinder (R 5, 45°) grown by d ≥ 1.5, face 12's u-parametrization reverses within about ±0.58 rad of the ellipse's major end, so area counts the fold (+25.7 at d=2) while volume cancels it. Find whether the spine or Newton's root branch causes it and build the face injective. Truth at d=2: face area 97.1418 (Steiner total less the other faces). Check fillets of radius ≈2 on the same edge | OF14 | — | Opus |
 | BL36b | blend | Chamfer rim past its wall (t_fillets 2893): the chamfer's cone band onto a plane square to the axis, as BL36 rolls a round rim; refused as Section until then | BL36 | — | Sonnet |
+| BL36c | blend | Roll-over pin parity, the groups the pin builds to truth: `Partway` (7 t_fillets + 13 replay, rails leaving partway, `Overflow::Leaves`) and `NotStrip`/`NotLine`/`Blocked` (9 + 3), starting from the pin's `fillet_overflow.rs` and `fillet_cliff_overflow.rs` (80 "FG1 as built", "BL36 as built") | BL36 | — | Opus |
+| UK1 | record | Withdrawn 12-01 (04 §1: ports are certified before merge). Was: `Basis::Unknown` for results of ported, uncertified methods (04 §1, 12-01): the variant and its wire tag in `scx-record`, a result warning naming the method, and propagation (an op reading an Unknown entity yields Unknown, never a bound; caches replay it; `Unproven` and `Measured` unchanged). Design first with an adversarial pass, then build; a blocker for any builder merging a ported uncertified method | — | — | Opus |
 | BL45 | blend | Rails across NURBS knot lines (7 t_fillets calls): a zero-length rail step (an infinite RailKnot rate where the probe meets a knot line) is refused as `rail_order`, 5 calls misnamed; name it, then trace across the knot | BL37 | — | Opus |
 | BL45b | blend | Rails across NURBS knot lines, sub-step 2: trace across the knot (80 "BL45 as built" Decision 2) — a one-sided rate probe, a station pinned on the knot line, one-sided pieces either side, a certified bound for the few-ulp sliver, and C0 joints accepted in rail_curve and the faces' consumers; the 7 t_fillets calls (1213 bent tube, 15858 lofts) build to truth or keep a named refusal | BL45 | — | Opus |
 | BL45c | blend | Knot-line crossing, rail: first refuse by name any rail crossing a C0 knot line uncertified (sound), then build the hulled-jet pinned Krawczyk box P (componentwise hull of the two pieces' jets, t unknown) and the margin σ added to both spans (80 "BL45b as built"); prove P contracts on the 7 `rail_knot_line` calls | BL45b | — | Opus |
@@ -1132,8 +1134,14 @@ gap heal.
 | BL52 | blend | Tangent-end run-out (9 t_fillets calls now `trace_tangent_end`, XT10; the pin builds `14283-chamfer-tangent-bore-edges#3` to truth): a round or chamfer whose edge ends where its faces meet tangentially. Stop the march at a certified angle off tangency and close the end on the faces' common tangent plane, not by marching into the singularity (rate grows as the angle off tangency to the -4). Overlaps BL46 (rounds that fade out at a tangent end); do them as one task | XT10 | — | Opus |
 | BL52a | blend | Tangent-end chamfer without the virtual ball: a setback chamfer station system with no 1/θ term, proved regular at the tangent end, so `14283-chamfer-tangent-bore-edges#3` builds to the pin's truth (80 BL52+BL46 as built) | BL52 | — | Opus |
 | BL52b | blend | Tangent-end endgame for rounds: blow up the tangent vertex (numerical-continuation endgame) so the certified march stays regular to the end, plus an insert end kind for rails meeting at a vertex; the 7 round calls (BL46's six, `cov-junction-y-junction-120-round#3`) (80 BL52+BL46 as built) | BL52 | — | Opus |
+| BL52c | blend | Build BL52b's certified tangent-end endgame for rounds: first the single closing box on the tee and Y calls (C), then the blow-up station system (A: x = x_e + sξ, t = t_e − s, nested D1<Ser> normal row) through rails and net to the vertex, plus an insert vertex end kind; the five pin-built calls (tube-tee, tee-equal, edge-tangent, two pegs) checked by volume interval and fine mesh (80 "BL52b as built") | BL52b | — | Opus |
 | BL53 | blend | Slow cone chamfers: a single blend call chamfering the README pulley's 4 web edges, or the enclosure's 4 boss feet (cones), takes about 515 ms against 1.3 ms for the 12-edge rounded block (82 "README3 as built"); profile it, find the cost (station count, SSI, setback or checks), fix it with the same bodies (bytes or closed forms) | — | — | Opus |
 | BL54 | blend | Chamfers on curved supports: (1) a certified fold check so a held-setback chamfer whose feet leave the wedge refuses by name, never builds (BL17c decision 3 is false on curved supports, 80 "BL52a as built"); (2) analysis plus an adversarial pass on the chamfer definition on curved supports, fixed offsets against held setbacks, scored against every corpus truth (14283, 2893-elliptical, t_fillets, blend replay), then a ruling and the build if it moves | BL52a | — | Opus |
+| BL56 | blend | Wrong bodies first: `cov-fillet-variable-box-edge-1-to-5-on-its-cone#3` (law round on a cone, rel 4.8e-5) and `cov-fillet-section-curvature-pipe-on-plate-r2#3` (G2 EqualArea beside a curved support, rel 1.3e-4) build wrong volumes. Refuse both by name at once, then build the law section as the characteristic circle of the ball family and the G2 section's second-order jets, starting from the pin's algorithm (80 "FG1 as built") | FG1 | — | Opus |
+| BL57 | blend | `5300-fillet-tube-rim-as-wide-as-its-wall#3` fails the contract (`Undecided`, a zero-width rim face): drop the zero-width face; write the loop sense right where a rail is a whole circle (80 BL18 note 1's 5 bodies); never return a body that fails the contract (80 "FG1 as built") | FG1 | — | Opus |
+| BL55 | blend | `TooLarge` refused where the pin builds to truth (`every-fillet-after-fillet-front-r3-then-vertical-r2#3`: asks 2, room check says 1.49998): decide by closed form which side is right, then fix the room check after an earlier fillet (80 "FG1 as built") | FG1 | — | Opus |
+| BL58 | blend | Replay `ladder_021_round_runs_on_into_the_earlier_round`: "no edge at [60.0, 39.79, 16.0]", the pick no longer resolves after the earlier round; a test-input fix, plus replay `#fit` (2.6e-7 against a 1e-9 truth) checked by closed form (80 "FG1 as built") | FG1 | — | Sonnet |
+| BL59 | blend | A chamfer or round whose remainder face falls under the coincidence reach (replay `#fit`, d = 1 - 1e-6 on a 2e-6 top face): judge by PR1i's 12-01 rule. If merged, every vertex lies within the reach of its true place and the volume within the tolerance band, built symmetrically; else refuse TooLarge by name. Also the 1 - d = 1e-5 case that builds no body. Start from what the pin does at these sizes (80 "BL58 as built") | BL58 | — | Opus |
 | OF2a | surface | Analytic surface offsets in closed form: plane, cylinder, cone, sphere, torus, with `Collapses` named. One function, called by 78's LO4 and by OF2 (ruling C). No blend dependency | — | — | Sonnet |
 | OF1 | surface | `Blend::offset(d)`, exact only for `Section::Circle` with constant size on non-B-spline supports, and for BL4's exact classes: the blend of the offset supports (by OF2a), radius r ± d. `Collapses` when r − d ≤ 0. Any other blend answers `NoIdentity` (pin `procedural_blend/offset.rs` header) | BL1, BL4, OF2a | — | Opus |
 | OF2 | offset | Offset faces by kind, with a distance per face (new): OF2a for analytic kinds, OF1 where its identity holds, `Definition::Offset` (PK2) for everything else, including other blends. `Collapses` named. The fixed paths of `offset_extension_as_itself` and `offset_extension_from_base` are the only paths | LY4, OF2a; PK2 and OF1 for the rest | offset → surface, brep | Opus |
@@ -6998,6 +7006,190 @@ These 7 are the only `knot line` refusals in the t_fillets baseline (c4e8c5b5). 
 **Sources.** Piegl and Tiller, *The NURBS Book* §2.2 and §5.2 (`C^(p-k)` across a knot of multiplicity `k`); de Boor, *A Practical Guide to Splines* (truncated powers, which explain why the sliver bound needs `k < p`); Neumaier, *Interval Methods for Systems of Equations* §5 (Krawczyk with interval parameters; mean-value inclusion per member of a family); Clarke, *Optimization and Nonsmooth Analysis* §2 (generalized gradients, the hulled Jacobian of a piecewise map); Patrikalakis and Maekawa §5.8 (marching with a pinned parameter); the corpus's support nets (measured above); the pin as reference only.
 
 **Open.** BL45c and BL45d above. The 7 calls keep the named refusal `rail_knot_line`.
+## FG1 as built (11-30)
+
+Analysis only: no library or test code changed. The runs used the existing `t_fillets` outcome table (`fillets_outcomes.txt`, scx and pin side by side) and the blessed `blend_replay_count.txt` lines; the full typed error chain (`{InsertError:?}`) was printed once through a throwaway `eprintln!` in `t_fillets.rs::scx_run` behind an env var, and removed before hand-back (not kept). Run at main 571d01d9.
+
+### Today's totals (they differ from the brief's)
+
+- t_fillets, 307 calls: scx built 147 (131 to truth, 2 missed truth, 14 no truth), unsupported 123, setback 28, failed 4, refused 4 (3 expected by truth, 1 not), input 1. Pin: built 291 (214 to truth, 77 with no truth), refused 15 (12 expected), unsupported 1. The pin builds no body that misses a truth.
+- Blend replay, 239 rows: built 160, unsupported 61, refused 17, differs 1. (The brief's "13 differ" is out of date: the blessed file and a fresh run both give 1.) The replay has no pin side; its truths are closed forms.
+
+### Wrong bodies today (loud)
+
+- `cov-fillet-section-curvature-pipe-on-plate-r2#3` builds 40302.591 against truth 40307.886 (rel 1.3e-4). The G2 EqualArea section beside a curved support is not the truth's section. In KNOWN.
+- `cov-fillet-variable-box-edge-1-to-5-on-its-cone#3` builds 11955.649 against 11956.222 (rel 4.8e-5). Law round on a cone: the section is a great circle, the truth's envelope is the characteristic circle. In KNOWN.
+- `5300-fillet-tube-rim-as-wide-as-its-wall#3`: volume meets truth but the contract is `Undecided { face }` (a zero-width rim face). In KNOWN.
+- Replay `blend.rs::a_chamfer_too_large_is_refused_with_the_distance_that_builds#fit` differs: volume 2.6e-7 relative against a 1e-9 truth (a chamfer at 1 - 1e-6 of the size that fits, 600 mm3 body). A built body past tolerance, not a crash.
+
+### The 4 failed calls (all `Trim { edge, vertex }`, i.e. `blend_trim`; no body, so no volume)
+
+- `2893-chamfer-two-distances-elliptical-rim#3` (edge 1, vertex 0): pin builds (1725.22, no truth). Owner BL54 / BL36b.
+- `cov-fillet-exact-oblique-plane-cylinder-rim-r2#3` (edge 1, vertex 0): pin builds to truth (6214.41).
+- `cov-fillet-exact-cone-cylinder-sharing-a-ball-r1#3` (edge 4, vertex 1): pin builds to truth (21765.71).
+- `cov-junction-tee-offset-round#3` (edge 3, vertex 2): pin builds (13459.44, no truth).
+All four: BL33 (consumed support faces) first; BL39 if the rails are near-tangent.
+
+### Cause table (t_fillets / replay; pin outcome on the t_fillets calls: T built to truth, B built with no truth, R refused)
+
+| Cause (typed chain) | tf | rp | Owner | Pin | Pin module (starting algorithm) | Examples |
+|---|---|---|---|---|---|---|
+| Unrolled Chain (`Off`, why `Chain`) | 20 | 0 | BL36 | T3 B13 R4 | `fillet_overflow.rs`, `session/overflow_first.rs` | 18823-chain-and-wall-window-*, cov-fillet-exact-cylinders-touching-at-a-point |
+| Unrolled Section | 7 | 0 | BL36 / BL36b | T7 | `fillet_overflow.rs`, `session/trim_at_creases.rs` | 1080-chamfer-runs-into-openings, 1113-chamfer-arc-top-edge-full-wall-height |
+| Unrolled Partway (`Leaves`) | 7 | 13 | BL36 | T7 | `fillet_overflow.rs`, `fillet_cliff_overflow.rs` | 1080-fillet-notched-block-top-outline-r8; replay neighbouring_unequal_chamfers_* |
+| Unrolled NotStrip / NotLine / Blocked | 4/3/2 | 3/0/0 | BL36 | T9 (1 R) | `fillet_overflow.rs` (`plane_of`, `edge_on_surface`) | 324-fillet-over-hole-cut-by-overlong-cylinder, 851-fillet-arc-top-edge-9-5 |
+| Unrolled NotPlane (tangent rollover) | 0 | 17 | BL25 | n/a | `fillet_tangent_rollover.rs`, `session/tangent_rollover.rs`, `blend_corner/rollover.rs` | tangent_rollover.rs full_length_rollover_builds#* |
+| ViaSetback End(OnEndFace) `Crowded` | 15 | 4 | BL14h | T9 B6 | `blend_corner/setback.rs` + `blend_setback/{spring,qp,scale}.rs` | 14755-round-between-cone-and-plane-chamfers, 15505-chamfer-end-cap-... |
+| ViaSetback Turn(Mitre) `NotPlanar` (+1 Ball) | 11 | 0 | BL14h | T7 B4 | `blend_setback/{curved,spring,face_plane}.rs` | 1080-fillet-sloped-basin-1-mm-rim-r4-4-edges |
+| ViaSetback Ball `Section` | 2 | 0 | BL14h (G2 rail trim) | B1 unsupported 1 | `blend_corner/ball.rs` | cov-fillet-g2-corner-beside-a-cylinder |
+| Geom RibNeedsGeneral | 13 | 4 | BL7n / BL38 | T10 B3 | `fillet_geom/p1..p6.rs` (end ribs) | 1207-fillet-concave-arc-at-boss, 16654-fillet-tube-joint-across-a-chamfer-crease-r1 |
+| Geom RibTrace (`Unresolved`) | 7 | 1 | BL7n / BL38 | T5 B2 | `fillet_geom/p*.rs`, `fillet_intersector.rs` | 1207-fillet-straight-edge-ending-on-boss, 16654-fillet-drum-rim-under-a-box-... |
+| Geom RunOut | 7 | 5 | BL35s | T3 B3 R1 | `blend_corner/end.rs`, `session/insertion/curves.rs` | 1080-chamfer-sloped-basin-1-mm-rim-half-its-width; replay round_end_past_side_edge |
+| Corner Turn (Mitre/Swept) | 8 | 4 | BL9n / BL38 | T7 B1 | `blend_corner/chamfer.rs` (mitre), `blend_corner/swept.rs`, `piece.rs` | 3779-chamfer-all-spline-spans, 1080-chamfer-equal-slope-basin-* |
+| Corner Mixed | 7 | 0 | BL11 / BL35j | B7 | `blend_corner/mixed.rs`, `mixed/algebra.rs` | report-fillet-concave-arc-and-front-top-edge-together-* |
+| Corner Join(Cliff) | 6 | 0 | BL12 | T5 B1 | `fillet_cliff_overflow.rs`, `session/cliff_overflow.rs` | 12060-chamfer-closed-shoulder-at-tangent-seam, 12034-round-loft-square-to-circle |
+| Corner End(RunsOut) / AtSmooth | 2 | 8 | BL10 | T2 | `blend_corner/end.rs` (`end_at_smooth_vertex`) | 4174-fillet-cylinder-base-arc-ending-at-block-edge |
+| trace Undecided (NURBS crossing) | 9 | 0 | BL37 | T2 B5 R2 | `fillet_solver/p5/recovery.rs`, `fillet_intersector.rs` | 11991-round-cylinder-edge-ending-on-a-round-tangent-line, 1207-...-partial-chain |
+| trace Rail KnotLine | 7 | 0 | BL45 / BL45b | T1 B6 | `fillet_solver/p5/rails_fit.rs` | 1213-round-end-circle-of-bent-tube, 15858-round-circle-loft-larger-end-rim |
+| trace TangentEnd | 8 | 0 | BL52 / BL46 / BL52b | T1 B6 R1 | `fillet_geom/tangent_end_rib.rs`; chamfers `session/two_offsets.rs` | 14283-chamfer-tangent-bore-edges, 16654-fillet-equal-tube-tee-pinched-at-the-sides-r2 |
+| trace Station / Procedural / NoSeries | 3 | 0 | BL37 | B2 R1 | `fillet_solver/p5/*` | 851-fillet-top-front-then-upright, cov-fillet-g2-mixed-corner |
+| Trim (failed) | 4 | 0 | BL33 (BL39) | T2 B2 | `session/original_trim.rs`, `trim_at_creases.rs` | cov-fillet-exact-oblique-plane-cylinder-rim-r2, cov-junction-tee-offset-round |
+| Turn swept (`BL15: turn swept`) | 2 | 1 | BL15 | T1 R1 | `blend_corner/swept.rs` | cov-fillet-turn-swept-boss-base-r1 |
+| Refused, truth expects it | 4 | 17 | n/a (correct) | R4 | `blend/room.rs`, `round_room.rs`, `band_room.rs` | 2893-...-past-the-wall-refused |
+
+### Causes with no owning row
+
+1. `TooLarge` refused where the pin builds to truth (2 calls: `every-fillet-after-fillet-front-r3-then-vertical-r2#3` asks 2, scx says it fits 1.49998; `4782-fillet-two-end-verticals-past-a-full-round#3` the pin refuses, correct). BL42 covers only Failed to Refused naming, not a wrong refusal. Proposed **BL55**: the room check after an earlier fillet (the fit is measured on the already-rounded body) refuses a size the pin builds to truth; find which of the two is right by closed form, then fix.
+2. Law round on a cone and G2 section beside a curved support build a wrong body (the two MISSED calls above). They are KNOWN with no row (BL21 names G2 only as re-capture). Proposed **BL56**: law round section as the characteristic circle of the ball family (centre c - (r r'/|c'|^2) c', Hoschek-Lasser, Varady et al.), and the G2 EqualArea section's second-order jets (80 "BL21 as built" notes).
+3. `5300-fillet-tube-rim-as-wide-as-its-wall#3` contract `Undecided` (zero-width rim face left, and `face_unbounded` on 5 others, 80 BL18 note 1). Proposed **BL57**: a rim whose width is the wall drops its zero-width face; loop sense written right where a rail is a whole circle.
+4. Replay `no edge at [60.0, 39.79, 16.0]` (ladder_021, 1 row): a fixture whose pick no longer resolves after the earlier round; a test-input bug, not a blend cause. Proposed **BL58** (Sonnet): re-derive the pick from the built body.
+5. Replay `#fit` 2.6e-7 differs: folded into BL42 (sizes at the limit), no new row.
+6. `851-fillet-arc-then-top-front#3` input (`finish: Unfinished`): BL38's "record build" bucket; unchanged, no new row.
+
+### Open
+
+- Rows to land first by volume (pin builds to truth): BL36 (about 38 tf + 3 rp), BL14h (28 tf + 4 rp), BL7n/BL38 (20 tf + 5 rp), BL25 (17 rp), BL9n (8 + 4).
+
+## BL58 as built (11-30)
+
+Test-input fix and a closed-form check; no library change. Only `crates/scx-difftest/tests/diff/t_blend_replay.rs` and `blend_replay_count.txt` changed.
+
+### 1. ladder_021: the pick
+
+- The pin's `pick` (`issue_2656_blend_regressions.rs`) takes the edge nearest the point, accepting up to 0.5. The replay's `edge_at` demands 1e-9 (its doc said "as the pin's edge_at", which it is not). The test's three r2 chain points are SolidCraft golden coordinates that lie off the built edges: (60, 39.7913, 16) is 0.105 from the right face / r5 cylinder edge (the true edge there is y = 35 + sqrt 24 = 39.899), and the third is 9.6e-4 from the r3/r5 seam. After the two earlier rounds nothing lies within 1e-9, so the replay never reached the third round.
+- Fix: `edge_near` (nearest within 0.5, as the pin) and `Step::RoundNear`, used only for ladder_021's third step. Other rows keep the exact pick. The case's points are unchanged (they are the pin's golden values).
+- Result: all three edges resolve (the upright, the arc up the r5 round, the seam), and the case now reports its real cause, `unsupported plan_trace_trace_tangent_end` (BL52 territory). It is not built, so no volume is compared yet; its truth stays 47589.771046 at 1e-8.
+- Adversarial check: nearest-within-0.5 could pick a wrong neighbour. The next-nearest edges are at 1.02 (point 2) and 2.53 (point 3), so the pick is unambiguous here; `edge_near` is not used elsewhere.
+
+### 2. `a_chamfer_too_large_is_refused_with_the_distance_that_builds#fit`
+
+- Closed form: wall 30 x 2 x 10, both long top edges chamfered d: the cross-section loses two triangles of d^2/2, the chamfers end on planar end faces, so V = 600 - 30 d^2. At d = 1 - 1e-6 that is 570.00006. **The truth is right.**
+- **The body is wrong.** Printed through a throwaway `eprintln` (removed): the built body has 7 faces and 10 vertices, and the top face is gone. Per end it has one top vertex (y = 0.999999, z = 10) where the truth has two (y = 0.999999 and y = 1.000001): the second chamfer's top vertex collapsed onto the first, so the right chamfer face ends at (0.999999, 10) instead of (1.000001, 10). Volume 569.99991, 1.5e-4 low (2.6e-7 relative): an asymmetric, wrong body that still passes the contract.
+- Sweep of 1 - d with the same code: 1e-4, 1e-3, 1e-2 and 0.3 build exact to 1e-13; 1e-5 builds no body (nothing printed); 1e-6 is wrong as above. So the defect is a remainder face narrower than about 2 x the linear resolution (here 2e-6 wide).
+- Tolerance not loosened. Proposed **BL59** (Opus): a chamfer or round that leaves a sliver face (width at the vertex-merge resolution) must either build both top vertices, drop the sliver symmetrically (a ridge, whose volume error is then about 1e-12), or refuse `TooLarge`; never merge one vertex asymmetrically. Starting point: the pin's behaviour at this size (not read yet).
+
+### Counts
+
+- Blessed file: one line changes (ladder_021: "no edge at ..." to "plan_trace_trace_tangent_end"). The run reports 239 rows as before: built 160, unsupported 61, refused 17, differs 1.
+- No library code changed, so no work counts apply.
+
+## BL52b as built (11-30)
+
+**Scope landed.** Doc only, a measured design sub-step. No code changes and no outcome changes. The six tangent-end round calls keep their named refusal `trace_tangent_end` (the 16654 drum rows fail on BL7n first), because no endgame could be certified in this sitting. Chamfers are untouched (BL54).
+
+**What the pin does.** The pin's fillet solver traces the intersection of the two offset surfaces with an uncertified marcher. At a tangent end it reverses the trace, so the march starts at the regular end and runs toward the tangent point (`c3_trace_start`). On reaching a point whose offset normals are parallel to within `100 * EFF_ZERO`, it marks the point `TangentPoint`. It reuses the previous point's direction there, or takes a one-sided finite difference with step `1e-3` and orients it by the cross product of the normals stepped off. The trace then stops at the tangent point, and a lone tangent point flushes to a degenerate curve. Where the rails meet at the edge's vertex, it picks the branch from the regular end and the edge tangent, because there "the offsets admit multiple intersection directions".
+
+Pin outcomes on the targets:
+
+| Call | Pin outcome | Truth check |
+|---|---|---|
+| `report-fillet-edge-tangent-at-one-end-into-cylinder#3` | builds, V = 9399.38 | inside truth [9395, 9622] |
+| `report-peg-front-round-then-concave-round-r2#3` | builds | — |
+| `report-peg-front-round-r1-5-then-concave-round-r3#3` | builds | — |
+| `cov-junction-tee-equal-round#3` | builds | — |
+| `16654-fillet-equal-tube-tee-pinched-at-the-sides-r2#12` | builds | — |
+| `cov-junction-y-junction-120-round#3` | refuses ("round too small to change the part") | — |
+
+The two `16654-fillet-drum-rim-under-*` rows also build in the pin. In scx they fail earlier, on BL7n `geom_rib_trace`, not on the tangent end, so they are out of BL52b's scope and stay with BL7n.
+
+**Why we leave the pin's method.** It is unsound at the end it must reach. Near the tangent end the station system has a near-double root: two branches cross in an X. An uncertified step there, especially a `1e-3` finite difference, can land on the other branch, and nothing detects it. Our refusal stands until a certificate covers the end. The pin's ordering survives as the starting point: march from the regular end toward the tangent point, and pick the branch from the regular end.
+
+**Measurement.** The refusal was lifted locally, in an uncommitted measurement build, so the existing certified march could be run on each target:
+
+| Call | Where the certificate stops | Named refusal |
+|---|---|---|
+| equal-tube-tee | 2.2e-7 short of the end | `trace_rail`, Krawczyk proves no box |
+| tee-equal | 2.1e-7 short | same |
+| y-120 | 1.3e-7 short of `t = π` | same |
+| edge-tangent-into-cylinder | 3.6e-5 short | `trace_rail`, "the station's series is not enclosed" |
+| peg-front r2 | 3.6e-5 short | same |
+| peg-front r1.5/r3 | 5.1e-5 short | same |
+
+So with the guard off the march stays sound. It never produces a wrong body, it only stops short of the end.
+
+There are two failure modes:
+- **Tee and Y calls.** The Krawczyk box can no longer contract. The step size goes as `h ~ θ⁴`, where θ is the angle between the faces, and the stall happens a few tenths of a micro-unit short of the end.
+- **Peg and edge-tangent calls.** The cubic Hermite remainder's series is no longer enclosed. This happens about 1000 times earlier, at about 4e-5.
+
+**Options weighed (proposed ruling).**
+
+*A. A certified blow-up endgame.*
+- **Construction:**
+  - Change variables to `x = x_e + s ξ` and `t = t_e − s`.
+  - Divide the tangent-plane rows by `s`, the normal row by `s²` and the plane row by `s`.
+  - At `s = 0` the system becomes three linear equations plus a quadratic with two simple roots, so it is regular there.
+- **For:** it is the textbook endgame for a singular end in numerical continuation (Morgan, Sommese and Wampler's power-series endgame; Sommese and Wampler, *The Numerical Solution of Systems of Polynomials*, ch. 10). It keeps the march regular right down to `s = 0`. It also tells the branches apart: the two roots of the quadratic are separated at `s = 0`.
+- **Against:**
+  - The end point `x_e`, the end parameter `t_e` and the normal `n` are known only in floating point. A residual of `δ` divided by `s²` is unbounded as `s → 0`, so the centred enclosure has to carry `x_e` as an interval and be second order.
+  - That needs either third surface derivatives, or a nested dual over the `Ser` series ring already used by the face net.
+  - The face net needs the same endgame.
+  - It is the larger build: about 600 to 900 lines across station, rail and net.
+- **Adversarial check:** could the closing interval `[0, s_lo]` hide a jump to the other branch? No. Both roots of the quadratic are simple at `s = 0`, so a Krawczyk test on the blown-up system over `[0, s_lo] × Ξ₁` proves a unique root on branch 1 all the way down, provided Ξ₁ excludes Ξ₂. That is exactly the part the pin cannot show.
+
+*B. The pin's march, certified afterwards (the coordinator's cheaper option).*
+- **Construction:** trace toward the tangent point as the pin does, then run a Krawczyk or interval check on the produced piece, and refuse by name if it fails.
+- **For:** it reuses the pin's algorithm, and the certificate is a check rather than a new march.
+- **Against:** the check runs Krawczyk on the same unblown system, and that test is what stops our own march at 2e-7 and 4e-5. An after-the-fact check on a traced piece faces the same near-double root, so it can certify no more of the piece than the march already does. It can never cover the last `s_lo` gap, so it makes none of the six pin-built calls sound. Tracing first is also not cheaper: the certified march already produces the certified spans.
+- **Adversarial check:** could a larger box rescue B? No. Near `s = 0` the box must hold both branches or neither. When it holds both, the uniqueness proof fails, and that proof is the soundness claim.
+
+*C. Closing the last gap by tolerance.*
+- **Construction:** stop the certified march at `s_lo`, then close the gap to the vertex with a straight piece. This is sound if every root of the station system at any `t` in `[t_e − s_lo, t_e]` lies within `K s_lo` of `x_e`, and `K s_lo` is below the model tolerance.
+- **For:**
+  - It needs no branch identity, because both branches converge to `x_e` at the rate `s`.
+  - It needs no new march.
+  - On the tee and Y calls, `s_lo ≈ 2e-7`, so `K s_lo` is sub-micron for any modest `K`.
+- **Against:**
+  - Certifying `K` takes a root-exclusion proof on the shell `K s ≤ |x − x_e| ≤ R`. That proof needs the same second-order normal-row bound as A, so most of A's difficulty remains.
+  - It cannot serve the peg and edge-tangent calls, where `s_lo ≈ 4e-5`.
+  - It closes rails but not the face net.
+- **Adversarial check:** is a straight closing piece a wrong body within tolerance? Only if `K` is proved. An estimated `K` would be the pin's unsoundness by another route.
+
+**Ruling proposed.** Build A. Treat C as A's first increment for the tee and Y calls: one closing box on the blown-up system, with its normal row enclosed by a nested `D1<Ser>` dual. Reject B, because it adds no certified reach. Keep `trace_tangent_end` until A lands.
+
+y-120 matches the pin's refusal ("too small to change the part"). Its truth check (invariants only) cannot tell a sub-micron round from none, so it stays refused even after A until a truth for it exists.
+
+**Work counts.** None added; no code changed.
+
+**Checks.** None run beyond the measurement, because the docs-only change compares no code. t_fillets and t_blend_replay rows are unchanged, as no code changed.
+
+**Sources.**
+- The pin: fillet solver `c3_trace_start` and the tangent-point step, the surface tracer's `test_point_base` and `flush_curve`, and the `tangent_end_rib` module.
+- Sommese and Wampler, ch. 10 (endgames).
+- Morgan, Sommese and Wampler, "A power series method for computing singular solutions to nonlinear analytic systems" (Numer. Math. 1992).
+- Neumaier, *Interval Methods for Systems of Equations* §5 (Krawczyk).
+- Hoschek and Lasser §14 (rolling-ball blends at tangent edges).
+
+**Open.**
+1. Option A in station.rs: the blown-up residual, with `x_e` as an interval and a `D1<Ser>` normal row.
+2. Rail spans to the vertex.
+3. The face net to the vertex.
+4. The insert end kind for rails meeting at a vertex.
+5. Truth checks:
+   - the edge-tangent call against its volume interval;
+   - tee-equal, equal-tube-tee and the peg calls against a fine mesh.
+
+Items 1 to 5 are the remaining BL52b work. The 16654 drum rows wait on BL7n.
+
 
 ## BL45c as built (11-30)
 
