@@ -111,7 +111,7 @@ pub struct Untrimmed {
 ///   [`LocalRefusal::NotAHole`] for a kept loop that is the outer loop or not a loop of the
 ///   face; [`LocalRefusal::NothingToUntrim`] for [`Untrim::Holes`] that takes no hole away.
 /// - [`LocalCause::Boundary`] when the natural boundary is not made, [`LocalCause::NoUvBox`]
-///   when the face has no uv box, [`LocalCause::SharedBoundary`] as above, and
+///   when the face has no uv extent, [`LocalCause::SharedBoundary`] as above, and
 ///   [`LocalCause::WireOrVertex`] when a solid's face is copied out of a body with wires.
 /// - A [`LocalDefect`] when the result does not finish, or an id table is full.
 pub fn untrim(
@@ -155,7 +155,7 @@ pub fn untrim(
         let natural = match view.surface() {
             Surface::Nurbs(s) => s.domain(),
             _ => view
-                .uv_box()
+                .uv_extent()
                 .ok_or(LocalError::Unsupported(LocalCause::NoUvBox(face)))?,
         };
         Some(face_on(view.surface(), natural, cx)?)

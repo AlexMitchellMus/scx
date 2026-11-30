@@ -38,19 +38,20 @@
 //!
 //! and, under [`Scope::Full`], by face pairs ([`crate::cross`], `CF3`):
 //!
-//! - [`Finding::FacesCross`]: two analytic faces whose intersection runs into both further
-//!   than coincidence; a pair with a NURBS or procedural face, or no closed-form
-//!   intersection, is [`Undecided::NeedsSsi`], and a pair folded onto each other along a
+//! - [`Finding::FacesCross`]: two faces whose intersection runs into both further than
+//!   coincidence, by the closed forms on analytic pairs and by the general intersector's
+//!   certified branches on the rest (`CF4`); a pair the general intersector refuses is
+//!   [`Undecided::SsiRefused`] with its cause, and a pair folded onto each other along a
 //!   shared edge with tied bends is [`Undecided::FacesTangent`].
 //!
-//! Tube clearance (74 §3.3's `TubeNotClear`), radial order along the whole edge and
-//! crossing on NURBS pairs (`CF4`) are added by later tasks as further [`Finding`]
-//! variants.
+//! Tube clearance (74 §3.3's `TubeNotClear`) and radial order along the whole edge are
+//! added by later tasks as further [`Finding`] variants.
 
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, FaceId, Fin, ShellId, VertexId};
 use scx_num::units::Length;
 use scx_num::vector3d::Point3;
+use scx_ssi::SsiError;
 use scx_surface::Bracket;
 
 use crate::clearance;
@@ -317,13 +318,18 @@ pub enum Undecided {
         /// Why.
         why: Why,
     },
-    /// Two faces whose boxes meet, one of them not analytic (NURBS or procedural) or the
-    /// pair without a closed-form intersection: the general intersector (`CF4`) answers it.
-    NeedsSsi {
+    /// Two faces whose boxes meet and whose intersection has no closed form, which the
+    /// general intersector refused (`CF4`): a region it could not resolve, a march that
+    /// stalled, a contact it has not built, a span it could not certify, or a procedural
+    /// face. Whether they cross is not known.
+    SsiRefused {
         /// The lower face.
         a: FaceId,
         /// The higher face.
         b: FaceId,
+        /// The intersector's refusal (never its budget or its stop: those are
+        /// [`Why::Exhausted`] and [`CheckError::Cancelled`]).
+        cause: SsiError,
     },
     /// Two faces that share `edge` and leave it in one direction with bends that tie (the
     /// contact classifier's fold, 72 §14.37): which lies where near the edge is not known.

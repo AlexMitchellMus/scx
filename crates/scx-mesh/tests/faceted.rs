@@ -1,0 +1,361 @@
+// Written for solidcorex. Apache-2.0.
+//! The faceted body (task ME2): truth from closed forms (a box's volume, a cavity's
+//! difference), every vertex on the body by the closed-form distances, a gentle cylinder
+//! that does not become one plane, and the refusals.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
+
+use core::f64::consts::TAU;
+
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document};
+use scx_mass::faceted_volume;
+use scx_mesh::{
+    Faceted, Fit, MeshCause, MeshError, MeshRefusal, Proof, TriMesh, Weld, faceted,
+    vertex_distances, weld,
+};
+use scx_num::budget::Stop;
+use scx_num::fmath::{cos, sin};
+use scx_num::units::{Length, Resolution};
+use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::Surface;
+
+const ZONE: f64 = 1e-5;
+
+fn doc() -> Document {
+    Document::with_resolution(Resolution::DEFAULT)
+}
+
+const fn p(x: f64, y: f64, z: f64) -> Point3 {
+    Point3 { x, y, z }
+}
+
+fn mesh(soup: &[[Point3; 3]]) -> TriMesh {
+    weld(soup, Weld::Exact, &doc()).unwrap()
+}
+
+fn run(mesh: &TriMesh, fit: f64, settings: &Settings) -> Result<Faceted, MeshError> {
+    let (doc, stop) = (doc(), Stop::new());
+    let mut scratch = Scratch::new();
+    let mut cx = Cx::new(&doc, settings, &mut scratch, &stop, &NoTrace);
+    faceted(
+        mesh,
+        Fit {
+            deviation: Length::from_mm(fit),
+        },
+        &mut cx,
+    )
+}
+
+fn build(mesh: &TriMesh) -> Faceted {
+    run(mesh, 1e-3, &Settings::new()).unwrap()
+}
+
+/// The quad `a b c d` (counter-clockwise from outside) as an `n` by `n` grid of triangle
+/// pairs.
+fn quad(soup: &mut Vec<[Point3; 3]>, [a, b, c, d]: [Point3; 4], n: usize) {
+    let at = |i: usize, j: usize| {
+        let (s, t) = (i as f64 / n as f64, j as f64 / n as f64);
+        let lo = a + (b - a) * s;
+        let hi = d + (c - d) * s;
+        lo + (hi - lo) * t
+    };
+    for i in 0..n {
+        for j in 0..n {
+            let (p00, p10, p11, p01) = (at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1));
+            soup.push([p00, p10, p11]);
+            soup.push([p00, p11, p01]);
+        }
+    }
+}
+
+/// The box from `lo` to `hi`, each face an `n` by `n` grid, facing out (or in, for a
+/// cavity).
+fn cuboid(lo: Point3, hi: Point3, n: usize, out: bool) -> Vec<[Point3; 3]> {
+    let c = |i: usize| {
+        p(
+            if i & 1 == 0 { lo.x } else { hi.x },
+            if i & 2 == 0 { lo.y } else { hi.y },
+            if i & 4 == 0 { lo.z } else { hi.z },
+        )
+    };
+    let faces = [
+        [0, 2, 3, 1], // z = lo
+        [4, 5, 7, 6], // z = hi
+        [0, 1, 5, 4], // y = lo
+        [2, 6, 7, 3], // y = hi
+        [0, 4, 6, 2], // x = lo
+        [1, 3, 7, 5], // x = hi
+    ];
+    let mut soup = Vec::new();
+    for f in faces {
+        let mut q = f.map(c);
+        if !out {
+            q.reverse();
+        }
+        quad(&mut soup, q, n);
+    }
+    soup
+}
+
+fn volume(body: &Brep) -> f64 {
+    faceted_volume(body).unwrap()
+}
+
+fn assert_vertices_on(mesh: &TriMesh, body: &Brep) {
+    let d = vertex_distances(mesh, body, &Stop::new()).unwrap();
+    let worst = d.iter().map(|d| d.upper.mm()).fold(0.0, f64::max);
+    assert!(worst <= ZONE, "a vertex {worst} from the body");
+}
+
+fn assert_sources_cover(f: &Faceted, triangles: usize) {
+    let mut all: Vec<usize> = f
+        .made
+        .faces
+        .faces
+        .iter()
+        .flat_map(|s| s.triangles.iter().map(|t| t.index()))
+        .collect();
+    all.sort_unstable();
+    assert_eq!(all, (0..triangles).collect::<Vec<_>>());
+    assert_eq!(f.made.faces.faces.len(), f.made.body.faces().len());
+}
+
+fn proven(f: &Faceted) {
+    assert!(
+        matches!(f.proof, Proof::Proven { .. }),
+        "not proven: {:?}",
+        f.proof
+    );
+}
+
+#[test]
+fn a_cube_has_six_faces_and_volume_1000() {
+    for n in [1, 4] {
+        let soup = cuboid(p(0.0, 0.0, 0.0), p(10.0, 10.0, 10.0), n, true);
+        let m = mesh(&soup);
+        let f = build(&m);
+        assert_eq!(f.made.body.faces().len(), 6, "n = {n}");
+        assert_eq!(f.made.body.edges().len(), 12 * n, "n = {n}");
+        assert_eq!(volume(&f.made.body), 1000.0);
+        assert!(
+            f.made
+                .body
+                .faces()
+                .all(|face| matches!(face.surface(), Surface::Plane(_)))
+        );
+        assert!(f.made.body.vertices().all(|v| v.accuracy().is_none()));
+        assert_vertices_on(&m, &f.made.body);
+        assert_sources_cover(&f, soup.len());
+        proven(&f);
+    }
+}
+
+#[test]
+fn a_cube_with_a_cavity_has_the_difference() {
+    let mut soup = cuboid(p(0.0, 0.0, 0.0), p(10.0, 10.0, 10.0), 2, true);
+    soup.extend(cuboid(p(3.0, 3.0, 3.0), p(7.0, 7.0, 7.0), 1, false));
+    let m = mesh(&soup);
+    let f = build(&m);
+    assert_eq!(f.made.body.faces().len(), 12);
+    assert_eq!(volume(&f.made.body), 1000.0 - 64.0);
+    assert_eq!(f.made.body.regions().filter(|r| r.is_solid()).count(), 1);
+    assert_vertices_on(&m, &f.made.body);
+    assert_sources_cover(&f, soup.len());
+    proven(&f);
+
+    // An island in the cavity, and a second body beside: nesting by winding, not order.
+    let mut soup = cuboid(p(4.0, 4.0, 4.0), p(6.0, 6.0, 6.0), 1, true);
+    soup.extend(cuboid(p(20.0, 0.0, 0.0), p(21.0, 1.0, 1.0), 1, true));
+    soup.extend(cuboid(p(3.0, 3.0, 3.0), p(7.0, 7.0, 7.0), 1, false));
+    soup.extend(cuboid(p(0.0, 0.0, 0.0), p(10.0, 10.0, 10.0), 1, true));
+    let m = mesh(&soup);
+    let f = build(&m);
+    assert_eq!(f.made.body.faces().len(), 24);
+    assert_eq!(volume(&f.made.body), 1000.0 - 64.0 + 8.0 + 1.0);
+    assert_eq!(f.made.body.regions().filter(|r| r.is_solid()).count(), 3);
+    proven(&f);
+}
+
+/// The first `k` of `m` wall strips of a cylinder of `radius` and `height` about z (each
+/// a pair of triangles, listed first), closed by a flat wall across the chord when
+/// `k < m`, and caps fanned from the centre (whole) or from the first corner (part).
+fn cylinder(radius: f64, height: f64, m: usize, k: usize) -> Vec<[Point3; 3]> {
+    let ring = |i: usize, z: f64| {
+        if i.is_multiple_of(m) {
+            return p(radius, 0.0, z);
+        }
+        let a = TAU * (i % m) as f64 / m as f64;
+        p(radius * cos(a), radius * sin(a), z)
+    };
+    let mut soup = Vec::new();
+    let mut wall = |i: usize, j: usize| {
+        let (a, b) = (ring(i, 0.0), ring(j, 0.0));
+        let (c, d) = (ring(j, height), ring(i, height));
+        soup.push([a, b, c]);
+        soup.push([a, c, d]);
+    };
+    for i in 0..k {
+        wall(i, i + 1);
+    }
+    if k < m {
+        wall(k, 0);
+        for i in 1..k {
+            soup.push([ring(0, 0.0), ring(i + 1, 0.0), ring(i, 0.0)]);
+            soup.push([ring(0, height), ring(i, height), ring(i + 1, height)]);
+        }
+    } else {
+        for i in 0..m {
+            soup.push([p(0.0, 0.0, 0.0), ring(i + 1, 0.0), ring(i, 0.0)]);
+            soup.push([p(0.0, 0.0, height), ring(i, height), ring(i + 1, height)]);
+        }
+    }
+    soup
+}
+
+#[test]
+fn a_gentle_cylinder_does_not_become_one_plane() {
+    // Strips 2π/4096 apart on a unit circle: each strip's sagitta is 2.9e-7 and the far
+    // corner of its neighbour 2.4e-6 off its plane, both under the resolution, so faces
+    // grown by comparing neighbours would drift round as one. A sixteenth of the strips,
+    // closed by a chord wall, keeps the proof short.
+    let (m, k) = (4096, 256);
+    let soup = cylinder(1.0, 0.05, m, k);
+    let tm = mesh(&soup);
+    let f = build(&tm);
+    let walls = f.made.body.faces().len() - 3;
+    assert!(walls > k / 12, "{walls} wall faces");
+    assert!(walls < k / 2, "{walls} wall faces");
+    // No face spans more than the angle whose sagitta is the resolution, twice over.
+    let span = 2.0 * (2.0 * ZONE).sqrt() * 1.01;
+    for s in &f.made.faces.faces {
+        let strips = s.triangles.iter().filter(|t| t.index() < 2 * k).count() / 2;
+        assert!(
+            strips as f64 * TAU / m as f64 <= span,
+            "a face of {strips} wall strips"
+        );
+    }
+    assert_vertices_on(&tm, &f.made.body);
+    assert_sources_cover(&f, soup.len());
+    // The records: each at most the resolution plus rounding.
+    for v in f.made.body.vertices() {
+        assert!(
+            v.accuracy()
+                .is_none_or(|a| a.acc.length().mm() <= ZONE * 1.001)
+        );
+    }
+    proven(&f);
+
+    // A coarser cylinder is one face per strip.
+    let soup = cylinder(100.0, 10.0, 64, 64);
+    let f = build(&mesh(&soup));
+    assert_eq!(f.made.body.faces().len(), 66);
+}
+
+#[test]
+fn far_from_the_origin_the_vertices_are_the_mesh_s() {
+    // The pin's representable_large_offsets_keep_the_source_geometry (MR/tests.rs:939).
+    let shift = Vec3::new(1e9, 0.0, 0.0);
+    let soup: Vec<_> = cuboid(p(0.0, 0.0, 0.0), p(10.0, 10.0, 10.0), 1, true)
+        .iter()
+        .map(|t| t.map(|q| q + shift))
+        .collect();
+    let m = mesh(&soup);
+    let f = run(&m, 1e-2, &Settings::new()).unwrap();
+    assert_eq!(f.made.body.faces().len(), 6);
+    assert!(f.made.body.vertices().all(|v| v.point().x >= 1e9));
+    for v in f.made.body.vertices() {
+        assert!(m.positions().contains(&v.point()));
+    }
+}
+
+#[test]
+fn refusals_and_endings_are_typed() {
+    let soup = cuboid(p(0.0, 0.0, 0.0), p(10.0, 10.0, 10.0), 1, true);
+    let m = mesh(&soup);
+    assert!(matches!(
+        run(&m, 1e-7, &Settings::new()),
+        Err(MeshError::Refused(MeshRefusal::DeviationBelowResolution))
+    ));
+    // Not closed.
+    let open = mesh(&soup[1..]);
+    assert!(matches!(
+        run(&open, 1e-3, &Settings::new()),
+        Err(MeshError::Refused(MeshRefusal::OpenEdge { .. }))
+    ));
+    // Turned inside out.
+    let inverted = mesh(&cuboid(p(0.0, 0.0, 0.0), p(1.0, 1.0, 1.0), 1, false));
+    assert!(matches!(
+        run(&inverted, 1e-3, &Settings::new()),
+        Err(MeshError::Refused(MeshRefusal::InsideOut { .. }))
+    ));
+    // A solid inside a solid, with no cavity between.
+    let mut nested = soup.clone();
+    nested.extend(cuboid(p(3.0, 3.0, 3.0), p(7.0, 7.0, 7.0), 1, true));
+    assert!(matches!(
+        run(&mesh(&nested), 1e-3, &Settings::new()),
+        Err(MeshError::Refused(MeshRefusal::InsideOut { .. }))
+    ));
+    // A cavity whose first vertex (where its ray starts) lies on the outer shell.
+    let mut touching = soup.clone();
+    touching.extend(cuboid(p(6.0, 3.0, 3.0), p(10.0, 7.0, 7.0), 1, false));
+    let r = run(&mesh(&touching), 1e-3, &Settings::new());
+    assert!(
+        matches!(r, Err(MeshError::Refused(MeshRefusal::ShellsMeet { .. }))),
+        "{r:?}"
+    );
+    // A side shorter than the resolution.
+    let tiny = mesh(&cuboid(p(0.0, 0.0, 0.0), p(1e-6, 1.0, 1.0), 1, true));
+    assert!(matches!(
+        run(&tiny, 1e-3, &Settings::new()),
+        Err(MeshError::Refused(MeshRefusal::ShortEdge { .. }))
+    ));
+    // A triangle of no area.
+    let a = p(0.0, 0.0, 0.0);
+    let b = p(2.0, 0.0, 0.0);
+    let mid = p(1.0, 0.0, 0.0);
+    let top = p(1.0, 1.0, 0.0);
+    let apex = p(1.0, 0.5, 1.0);
+    let flat_soup = [
+        [a, mid, b],
+        [a, b, top],
+        [mid, a, apex],
+        [b, mid, apex],
+        [top, b, apex],
+        [a, top, apex],
+    ];
+    if let Ok(flat) = weld(&flat_soup, Weld::Exact, &doc()) {
+        let r = run(&flat, 1e-3, &Settings::new());
+        assert!(
+            matches!(
+                r,
+                Err(MeshError::Unsupported(MeshCause::FlatTriangle { .. }))
+            ),
+            "{r:?}"
+        );
+    }
+    assert!(matches!(
+        run(&m, 1e-3, &Settings::new().with_budget(10)),
+        Err(MeshError::Exhausted(_))
+    ));
+    let (doc, stop) = (doc(), Stop::new());
+    stop.set();
+    let settings = Settings::new();
+    let mut scratch = Scratch::new();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    assert!(matches!(
+        faceted(
+            &m,
+            Fit {
+                deviation: Length::from_mm(1e-3)
+            },
+            &mut cx
+        ),
+        Err(MeshError::Stopped)
+    ));
+}

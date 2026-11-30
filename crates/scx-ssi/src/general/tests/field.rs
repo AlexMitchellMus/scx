@@ -865,29 +865,40 @@ fn a_gap_within_the_coincidence_is_a_touch_and_past_it_nothing() {
 }
 
 /// A loop wider than the accuracy where the surfaces run within the coincidence: a sphere
-/// against a NURBS plane cutting a cap `1.6e-9` deep, a circle about `9.8e-5` across. The
-/// least point of the field is proved past its rounding, so the loop is traced (research 73
-/// §26b), not refused as a region of zeros nor answered as a touch.
+/// against a NURBS plane cutting a cap `1.6e-9` deep, a circle about `9.8e-5` across. Its
+/// lens is no deeper than the coincidence, so it is a touch at the cap's middle, as the
+/// closed forms answer it (04 11-30, SS4 thin lens); the same cap twice as deep as the
+/// coincidence is a loop, traced.
 #[test]
-fn a_loop_within_the_coincidence_but_deeper_than_the_rounding_is_traced() {
+fn a_loop_within_the_coincidence_is_a_touch_and_one_past_it_is_traced() {
     let z = |o: [f64; 3]| frame(o, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
-    let delta = 1.6e-9;
-    let t = tiny_loop(3.0, delta).unwrap();
-    let sphere = Surface::Sphere(Sphere::new(z([0.0; 3]), mm(3.0), Sense::Forward).unwrap());
-    let top = Surface::Plane(Plane::new(z([0.0, 0.0, 3.0 - delta])));
-    let case = truth_case(
-        "tiny loop",
-        [
-            (sphere, rect(0.0, 0.0, 1.0, 1.0)),
-            nurbs(&top, rect(-2.0, -2.0, 2.5, 2.5)),
-        ],
-        &t,
-        |_| true,
-        |p| p,
-    );
-    let traced = trace(&case.pair, &mut Budget::unlimited()).unwrap_or_else(|e| panic!("{e:?}"));
-    assert_eq!(traced.branches.len(), 1, "{traced:?}");
-    holds(&case, &traced);
+    let tol = zone().mm();
+    for delta in [1.6e-9, 2.0 * tol] {
+        let t = tiny_loop(3.0, delta).unwrap();
+        let sphere = Surface::Sphere(Sphere::new(z([0.0; 3]), mm(3.0), Sense::Forward).unwrap());
+        let top = Surface::Plane(Plane::new(z([0.0, 0.0, 3.0 - delta])));
+        let case = truth_case(
+            "tiny loop",
+            [
+                (sphere, rect(0.0, 0.0, 1.0, 1.0)),
+                nurbs(&top, rect(-2.0, -2.0, 2.5, 2.5)),
+            ],
+            &t,
+            |_| true,
+            |p| p,
+        );
+        let traced =
+            trace(&case.pair, &mut Budget::unlimited()).unwrap_or_else(|e| panic!("{e:?}"));
+        if delta < tol {
+            assert!(traced.branches.is_empty(), "{delta}: {traced:?}");
+            assert_eq!(traced.touches.len(), 1, "{delta}: {traced:?}");
+            let at = traced.touches.first().map(|t| t.point).unwrap();
+            assert!(dist(at, p3([0.0, 0.0, 3.0])) <= tol, "{delta}: {at:?}");
+        } else {
+            assert_eq!(traced.branches.len(), 1, "{delta}: {traced:?}");
+            holds(&case, &traced);
+        }
+    }
 }
 
 // --- nodes ------------------------------------------------------------------------------

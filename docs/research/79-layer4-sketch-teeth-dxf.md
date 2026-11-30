@@ -1974,6 +1974,121 @@ The spline turning play (lines and arcs only, no branch and bound) is untouched:
 
 Open. Pieces are still searched on the aim itself: a pair of curves that are not parallel but graze (the work is then the square root of the aim as for any second-order bound) is not measured.
 
+## 31. SK1 as built (11-30)
+
+The crate `scx-sketch` (layers.txt after `scx-planar`; it depends on `scx-num` only, since nothing in SK1 needs `scx-planar`). Rulings asked: §1.2 R1, the §1.3 rows marked SK1, the SK1 rows of §5 and §6.
+
+### 31.1 What exists
+
+- **`Grad<const N>`** `{ pub v: f64, pub d: [f64; N] }`, `Ring` and `Elem`. `constant`; `var::<I>` with `I >= N` a compile error (a `const` assertion; a `compile_fail` doctest); `seed(v, i)` and `seed_point(p, first)` return `SeedOutOfRange { index, width }` for a run-time index past the width. `v` is computed by exactly the `f64` operations (`fmath::sin_cos`, `sinh_cosh`, `atan2`, the `f64` root), so `Grad::v` is the `f64` residual bit for bit. Derivative rules are the exact ones, rounded once per operation: the quotient as `(a' - q b') / b` with `q` reused; `atan2` as `(x/h)/h y' - (y/h)/h x'` with `h = fmath::hypot(y, x)`, so no square underflows or overflows. There is no cut-off: where the derivative does not exist (root at 0, `atan2` at the origin, a length at the zero vector) every component is NaN and the residuals refuse the result.
+- **`Scalar: Elem`** (`f64`, `Ivl`, `Grad<N>`): `DERIVATIVES`, `bounds()` (a point's `(v, v)`, an interval's ends), `hypot3` (the `f64` length is naive inside `[2^-500, 2^500]` and scaled by `2^-+600` outside it; the `Ivl` length is a tight sum of squares; the `Grad` length takes the `f64` value with `d = sum (x_i/h) x_i'`), and `representable()`.
+- **Errors.** `Degenerate { CoincidentLinePoints, CollinearCirclePoints, ZeroVector, RunAlongNormal, PointOnCircleAxis }` and `ResidualError { Degenerate, Unrepresentable, AngleOutOfRange }`. Each has `Display` and `Error`.
+- **Residuals** (`scx_sketch::residual`), written once over `T: Scalar`, each returning `Result`:
+  - `unit`, `circumcenter` (the pin's formula), `circumradius`;
+  - `point_on_line -> [T; 3]` (`(p - a) x (d / |d|)`; the direction is made a unit first so the cross product does not underflow at `1e-300`);
+  - `point_on_circle -> [T; 2]` (height and radial error);
+  - `point_on_curve(p, &CurveOperands::{Line{a, b}, Circle{a, b, c}}) -> OnCurve::{Line([T; 3]), Circle([T; 2])}`;
+  - `plane_distance`, `plane_angle -> (angle, |run|)`;
+  - `plane_reversed -> Option<bool>`;
+  - `plane_angle_residual(start, end, normal, reversed, value, Weight) -> [T; 3]`;
+  - `Weight` (`new(len)`, `of_vector`, `mean`) is a plain `f64` that the caller computes once per iteration.
+- **Exact decisions on points.** These apply when the operands are points: every `f64` and `Grad` operand, and an `Ivl` operand with equal ends.
+  - Coincident line points: the values are equal.
+  - Collinear circle points: a float filter on the three cross components (Shewchuk's `ccwerrboundA`, floored at `FILTER_FLOOR`), then three `orient2d` projections that are all zero.
+  - Zero vector: an exact zero length.
+  - Reversal: the exact `dot_sign` of `(end - start) . n`.
+  - A run along the normal, under `DERIVATIVES` only: the exact `cross_is_zero`.
+
+  Ranges skip these decisions, and the enclosure stays sound (dividing by a range that holds zero gives the whole line). `scx-num::predicates` gains `dot_sign(a, b, v) -> Ordering` and `cross_is_zero(a, b, v) -> bool`, each a filter followed by an exact `Expansion` sum.
+- **Operands** (`scx_sketch::operand`):
+  - `plane_point`, `plane_normal` (`frame.z()`);
+  - `circle_points` and `arc_circle_points` (with `fmath` trig);
+  - `same_plane(a, b, Resolution, reach: Length)`, which tests `|(o_b - o_a) . n_a| + reach |n_a x n_b| <= zone`;
+  - `lift`, `lift_vec`, which replace the pin's `of`;
+  - the pin's `size` is `Scalar::hypot3`.
+- **`scx_sketch::arc`** re-exports SK2's arc arithmetic (§5.1).
+
+### 31.2 Decisions
+
+1. **A local `Scalar: Elem`, not bare `T: Elem`.**
+   - For: exact degeneracy decisions need a point's value (`bounds`), the residuals need a length that neither overflows nor underflows (`hypot3`), and the refusal of a NaN derivative needs `representable`. `Elem` stays as SK0 left it.
+   - Against: one more trait, which SK3a's solver must name.
+   - Adversarial check: could `Ranged` serve? No, because `Grad` has no range, and adding `bounds` to `Elem` would change `scx-num` for one consumer.
+   - Proposed ruling: keep it local. Move it to `scx-num` only if a second crate needs it.
+2. **No cut-off; an undefined derivative is NaN, refused as `Unrepresentable`.** Where a residual can reach such a point, it decides the point exactly first and gives a typed `Degenerate`.
+   - For: the pin's `1e-150`/`1e-300` floors gave a zero derivative at a radius of `5e-200`, where the true derivative is `1.2e199`. The tests check that value, `sqrt(1e-300)`, lengths at `2^-700`, `2^700` and `2^-1030`, and a quotient at `1e-150`.
+   - Against: a NaN inside a `Grad` that the caller does not pass through a residual is silent.
+   - Adversarial check: every public residual ends in `finish`, which checks `representable`. A bare `Grad` is the caller's own arithmetic, as with `f64`.
+   - Proposed ruling: accept.
+3. **`PointOnCircleAxis` is decided on the evaluated in-plane offset `w`, not exactly on the inputs.**
+   - For: exactness would need the circumcentre exactly (a rational with a degree-6 denominator), and only `w == 0` exactly makes the derivative undefined. A nonzero `w` has a finite, honest derivative.
+   - Against: a point a few ulps off the axis gives a huge but finite derivative, not a refusal.
+   - Adversarial check: the function is continuous there, and only its derivative blows up. The solver's step control, not this residual, owns that.
+   - Proposed ruling: accept, Open below.
+4. **`plane_reversed` is exact, with no `1e-9` band.** It returns `Option<bool>`: on points it is exactly `dot < 0`, and on ranges it is `None` when the sign is not decided.
+   - For: the run `(1, 4, -3)` against the normal `(0, 0.8, -0.6)` has the exact dot `-2^-52`, and it is reversed. The test asserts it.
+   - Against: a caller that relied on the band to call a near-square run "not reversed" now sees whichever sign is true.
+   - Adversarial check: the band lived next to `plane_angle_residual`'s two shapes, and the one shape below removes the reason for it.
+   - Proposed ruling: accept.
+5. **`plane_angle_residual` has one shape: `[r0, r1, r2]`.**
+   - At `value == FRAC_PI_2` exactly, it is `(unit(run) - n) w`, which has a derivative at the solution, where `angle - pi/2` does not.
+   - At every other value, it is `[(angle - value) w, 0, 0]`.
+   - Outside `[0, pi/2]`, it gives `AngleOutOfRange`.
+   - For: SK3a sees one width for every constraint.
+   - Against: the switch is on the bits of `value`. `90f64.to_radians()` is `FRAC_PI_2` (the test asserts this), but a value computed some other way may miss it by an ulp and take the first form.
+   - Proposed ruling: accept. Record the exact-bits contract in the doc comment (done).
+6. **`same_plane` takes the resolution and a reach** in place of the pin's `1e-6`/`1e-9`.
+   - For: §1.3 says "decided exactly or with the resolution as input". The test is the worst-case distance of a point within `reach` of `a`'s origin to the other plane.
+   - Against: the callers must now say how far the sketch reaches.
+   - Proposed ruling: accept.
+7. **`Weight` is a frozen `f64`, not a `T` (Q3).** A weight carried in `Grad` would put the derivative of the scaling into the Jacobian, which is the pin's moving objective.
+   - Proposed ruling: accept.
+8. **Circle residuals lose range past about `|coordinates| 1e+-70`**, because the circumcentre squares `n . n`, which is the fourth power of the coordinates. There the result is typed `Unrepresentable`, never wrong. Rescaling is SK3a's job (it owns the problem's units).
+   - Proposed ruling: accept, Open.
+
+### 31.3 Tests
+
+`tests/grad.rs` (6) and `tests/residual.rs` (10, the two ported pin tests among them), the `scx-num` predicate test, and two doctests. They cover:
+- derivative rules against closed forms at random points, and a chained composite;
+- line, circle and plane partials against their closed forms, also at the `1e6` offset (#10608; the derivatives are bitwise equal to those at the origin);
+- the circle's translation, rotation and homogeneity invariances;
+- zero residuals on constructed solutions;
+- `f64 == Grad.v` bit for bit, and `f64` inside the `Ivl` result, on points and boxes;
+- every `Degenerate` and its typed refusal, including a circle 1 ulp off collinear (it gives a circle), `unit` at `3e-300`, and `point_on_line` at `1e-300`;
+- the pin tests `eval/tests.rs:2063` and `:2094`, ported, with their exact equalities kept.
+
+No difftest group was added or run. The `scx-num` change only adds two functions; no compared path changes.
+
+### 31.4 Cost
+
+These are throwaway timers on an unloaded 20-core build host, release build, best of 5 over 4,096 random point sets × 200, in ns per evaluation. They were never committed.
+
+| | f64 | Grad | Grad / f64 | central difference (2N f64) / f64 |
+|---|---|---|---|---|
+| `point_on_circle`, N = 12 | 29.6 | 400 | 13.5 | 27.0 |
+| `point_on_line`, N = 9 | 4.5 to 5.3 | 136 to 181 | 26 to 40 | n/a |
+| collinear check (3 `orient2d`) alone | 14.2 | | | |
+| `cross_is_zero` | 2.7 | | | |
+
+- A full exact Jacobian row costs about half as much as central differences, which are inexact. The line's ratio is large only because its `f64` body is a handful of operations: seeding nine `[f64; 9]` values and copying them dominates.
+- A reciprocal-and-multiply quotient was tried and gained nothing (390 against 400 ns), so it was dropped.
+- Before the float filter, the collinear refusal took 19 of the circle's 26 ns. The filter skips it except near collinearity.
+
+### 31.5 Sources
+
+- The pin: `eval/constraint.rs` (the residual formulas and `Dual`), `eval/tests.rs` (the two ported tests), `O/constraint.rs` (operand helpers), and `plane_height` in geom.
+- Shewchuk 1997, "Adaptive Precision Floating-Point Arithmetic and Fast Robust Geometric Predicates" (the filter bounds).
+- Griewank and Walther, "Evaluating Derivatives" (the forward-mode rules).
+- The scaled Euclidean norm of Blue (1978) and LAPACK's `dnrm2`, as an idea only, not code.
+- No other kernel's code was read.
+
+### 31.6 Open
+
+- `PointOnCircleAxis` is decided on the evaluated offset (31.2.3).
+- The circle's range is about `1e+-70` (31.2.8).
+- The exact-bits contract of `FRAC_PI_2` (31.2.5).
+- `Ivl` operands with nonzero width never give `Degenerate`. A range whose box holds a degenerate configuration gives a whole or wide enclosure instead. This is sound, but SK3a's certificates must read wide as "not proved".
+
 ## 32. TE9 as built (11-30)
 
 TE9 adds `scx_teeth::gear`: external and internal spur gears from the one `InvoluteRack`, and the mesh of a pinion with either kind of wheel in closed form. Sources: textbook gear geometry as general knowledge (the involute function, the working pressure angle from the tooth thicknesses, the contact ratio from the line of action, `z_min = 2/sin^2 a`, the trochoid condition for internal pairs, in the form found in Litvin's *Gear Geometry and Applied Theory* and the usual gear handbooks); none of these texts was opened for this work, and every formula is checked by a construction in the plane or by certified gaps, not by the texts. The pin was not used (it has no gear mesh).

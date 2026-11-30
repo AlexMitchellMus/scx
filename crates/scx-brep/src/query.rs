@@ -13,7 +13,7 @@ use scx_num::vector2d::Point2;
 
 use crate::boundary::{Boundary, UvSide};
 use crate::cells::{FaceCell, SurfaceBox, curve_box, grown};
-use crate::record::{EdgeGeom, EdgeShape, FaceRecord, VertexRecord};
+use crate::record::{EdgeGeom, EdgeShape, FaceRecord, UseGeom, VertexRecord};
 use crate::tables::Tables;
 use crate::view::{Edge, Face, Finished, Stage};
 
@@ -29,6 +29,41 @@ impl FaceRecord {
         let b = Boundary::of(self);
         b.is_decided().then(|| b.is_bounded_region())
     }
+
+    /// The extent the face's region actually reaches in uv, where its loops bound it from
+    /// outside: the box of its loops' points and pcurves, each side a coordinate of a point
+    /// on them, within a tolerance of `1e-12` times the uv box's largest coordinate (at
+    /// least 1) of the true extreme ([`Curve2::extent_over`]: closed form for lines, circles
+    /// and ellipses, a certified search otherwise). Unlike `Face::uv_box` it is not an
+    /// enclosure (a side may fall short of the true extreme by that tolerance), and it is
+    /// computed on each read. Where the region is not proved bounded by its loops (holes in
+    /// the whole domain, an undecided sign), it is `Face::uv_box`; `None` where that is
+    /// or a pcurve's extent cannot be found.
+    ///
+    /// [`Curve2::extent_over`]: scx_curve::Curve2::extent_over
+    #[must_use]
+    pub fn uv_extent(&self) -> Option<Extent2d> {
+        let b = Boundary::of(self);
+        let loose = b.uv_box()?;
+        if !(b.is_decided() && b.is_bounded_region()) {
+            return Some(loose);
+        }
+        let scale = [loose.min().x, loose.min().y, loose.max().x, loose.max().y]
+            .iter()
+            .fold(1.0_f64, |m, c| m.max(c.abs()));
+        let tol = 1e-12 * scale;
+        let mut out: Option<Extent2d> = None;
+        for u in self.loops.iter().flat_map(|l| &l.uses) {
+            let e = match &u.geom {
+                UseGeom::Pcurve { curve, interval } => {
+                    curve.extent_over(interval.min(), interval.max(), tol)?
+                }
+                UseGeom::Point(p) => Extent2d::from_bounds(p.x, p.y, p.x, p.y)?,
+            };
+            out = Some(out.map_or(e, |o| o.union(e)));
+        }
+        out.and_then(|o| o.intersect(loose))
+    }
 }
 
 impl<S: Stage> Face<'_, S> {
@@ -38,6 +73,12 @@ impl<S: Stage> Face<'_, S> {
     #[must_use]
     pub fn uv_box(self) -> Option<Extent2d> {
         Boundary::of(self.rec).uv_box()
+    }
+
+    /// The extent the face's region actually reaches in uv: [`FaceRecord::uv_extent`].
+    #[must_use]
+    pub fn uv_extent(self) -> Option<Extent2d> {
+        self.rec.uv_extent()
     }
 
     /// Whether the face's region is proved: its loops' signed area (enclosed, refined

@@ -1,0 +1,482 @@
+// Written for solidcorex. Apache-2.0.
+//! `SURFACE_OF_REVOLUTION` and `SURFACE_OF_LINEAR_EXTRUSION` (SP6, research 74 §63) as the
+//! kernel's kinds, by ISO 10303-42's definitions:
+//!
+//! - revolution, `S(u, v) = C + r cos u + (r . V) V (1 - cos u) + (V x r) sin u` with
+//!   `r = G(v) - C`, `u` the angle right-handed about the unit axis `V`, `v` the swept curve's
+//!   parameter, normal along `S_u x S_v = (V x r) x G'`;
+//! - extrusion, `S(u, v) = G(u) + v A`, `A` the extrusion vector, normal along `G' x A`.
+//!
+//! A generator a quadric sweeps is that quadric, its normal turned to the standard's: a line
+//! along the axis gives a cylinder, square to it a plane, any other line a hyperboloid that is
+//! the cone through the axis's nearest point within its throat radius; a circle centred within
+//! the allowance of the axis a sphere, one in a plane through the axis a torus. An extruded
+//! line is a plane, a circle or an ellipse whose section square to the vector is a circle
+//! within the allowance a cylinder. Each is a recognition (the file wrote a swept kind), with
+//! the deviation proved here: zero, or the bound named at its arm. Every other generator is
+//! the procedural kind ([`Revolution`], [`Extrusion`]), built only for a caller that can use
+//! it; the build cannot yet (its gaps and pcurves on a procedural face are not built), so
+//! there the face waits as the file's kind before any net is paid for.
+
+use core::f64::consts::TAU;
+use std::sync::Arc;
+
+use scx_curve::{Circle, Curve, Ellipse, Line};
+use scx_num::extent1d::Extent1d;
+use scx_num::extent3d::Extent3d;
+use scx_num::fmath;
+use scx_num::frame::{Frame, Sense};
+use scx_num::units::Length;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
+use scx_p21::part42::geom::{self, Trim, TrimPreference};
+use scx_surface::{
+    Cone, Cylinder, Extrusion, Plane, Procedural, ProceduralError, Revolution, Sphere, Surface,
+    SurfaceError, Torus,
+};
+
+use super::{NotMade, Recognize, curve, curve_err, default_ref, point, surface_err, vec};
+use crate::import::{GeomCause, Waits};
+
+/// A direction this close to parallel or square (as the sine or cosine of the angle) is taken
+/// as exactly so: rounding of the written numbers, not a shape.
+const FLAT: f64 = 16.0 * f64::EPSILON;
+
+/// A sample's normal shorter than this fraction of its factors' product does not point.
+const POINTS: f64 = 1e-6;
+
+/// `d`, or 0 where it is within rounding of `scale` (a bound that rounding alone keeps
+/// from 0 must not stop an exact surface counting as exact, as an offset of it needs).
+fn snapped(d: f64, scale: f64) -> f64 {
+    if d <= FLAT * scale { 0.0 } else { d }
+}
+
+type Made = Result<(Surface, Option<Length>), NotMade>;
+
+fn refused(e: ProceduralError) -> NotMade {
+    NotMade::Bad(GeomCause::Surface(SurfaceError::Procedural(e)))
+}
+
+fn placement() -> NotMade {
+    NotMade::Bad(GeomCause::Placement)
+}
+
+/// The swept curve as an analytic curve that runs the way the file's curve runs, and the
+/// parameter of the middle of the piece the file trims it to, if it trims it.
+struct Generator {
+    curve: Curve,
+    mid: Option<f64>,
+}
+
+/// A `VECTOR` in millimetres: `scale[i] . magnitude . orientation[i] / |orientation|`.
+fn vector_mm(v: &geom::Vector) -> Option<Vec3> {
+    let o = vec(v.orientation);
+    let unit = o.normalized()?.as_vec();
+    let w = Vec3::new(
+        v.scale[0] * unit.x,
+        v.scale[1] * unit.y,
+        v.scale[2] * unit.z,
+    ) * v.magnitude;
+    (w.is_finite() && w.length() > 0.0).then_some(w)
+}
+
+/// The conic's frame and its two semi-axis vectors (the second signed by its sense).
+fn conic(c: &Curve) -> Option<(Frame, Vec3, Vec3)> {
+    match c {
+        Curve::Circle(k) => {
+            let (f, r) = (*k.frame(), k.radius().mm());
+            Some((
+                f,
+                f.x().as_vec() * r,
+                f.y().as_vec() * (r * k.sense().sign()),
+            ))
+        }
+        Curve::Ellipse(e) => {
+            let f = *e.frame();
+            let b = e.semi_y().mm() * e.sense().sign();
+            Some((f, f.x().as_vec() * e.semi_x().mm(), f.y().as_vec() * b))
+        }
+        _ => None,
+    }
+}
+
+/// The parameter of `g` at its point nearest `p` (for a conic, the angle of `p`'s direction
+/// in the conic's own affine frame).
+fn parameter_of(g: &Curve, p: Point3) -> Option<f64> {
+    if let Curve::Line(l) = g {
+        let d = l.direction();
+        return Some((p - l.origin()).dot(d) / d.dot(d));
+    }
+    let (f, a, b) = conic(g)?;
+    let w = p - f.origin();
+    Some(fmath::atan2(w.dot(b) / b.dot(b), w.dot(a) / a.dot(a)))
+}
+
+/// One end of a `TRIMMED_CURVE` as `g`'s parameter: the trim its preference names where it
+/// has both, a parameter value read as ISO 10303-42 parametrises `basis` (a line's along its
+/// written vector, a conic's as its angle).
+fn trim_at(basis: &geom::Curve, g: &Curve, trims: &[Trim], pref: TrimPreference) -> Option<f64> {
+    let param = trims.iter().find_map(|t| match t {
+        Trim::Parameter(x) => Some(*x),
+        Trim::Point(_) => None,
+    });
+    let at = trims.iter().find_map(|t| match t {
+        Trim::Point(p) => Some(point(*p)),
+        Trim::Parameter(_) => None,
+    });
+    let from_param = |t: f64| match basis {
+        geom::Curve::Line { origin, vector } => {
+            parameter_of(g, point(*origin) + vector_mm(vector)? * t)
+        }
+        geom::Curve::Circle { .. } | geom::Curve::Ellipse { .. } => Some(t),
+        _ => None,
+    };
+    match (pref, param, at) {
+        (TrimPreference::Parameter, Some(t), _) | (_, Some(t), None) => from_param(t),
+        (_, _, Some(p)) => parameter_of(g, p),
+        (_, None, None) => None,
+    }
+}
+
+/// `g` run the other way, and the parameter that maps `t` to the same point.
+fn reversed(g: &Curve) -> Result<Curve, NotMade> {
+    Ok(match g {
+        Curve::Line(l) => Curve::Line(Line::new(l.origin(), -l.direction()).map_err(curve_err)?),
+        Curve::Circle(k) => Curve::Circle(
+            Circle::new(*k.frame(), k.radius(), k.sense().reversed()).map_err(curve_err)?,
+        ),
+        Curve::Ellipse(e) => Curve::Ellipse(
+            Ellipse::new(*e.frame(), e.semi_x(), e.semi_y(), e.sense().reversed())
+                .map_err(curve_err)?,
+        ),
+        _ => return Err(NotMade::Waits(Waits::OtherCurve)),
+    })
+}
+
+/// The swept curve: a `SURFACE_CURVE` is its 3-D curve, and a `TRIMMED_CURVE` its basis, run
+/// backwards where `sense_agreement` is false (the standard's parametrisation of the trimmed
+/// curve, which sets the surface's normal), with the middle of its trimmed piece.
+fn generator(c: &geom::Curve) -> Result<Generator, NotMade> {
+    match c {
+        geom::Curve::SurfaceCurve { curve_3d, .. } => generator(curve_3d),
+        geom::Curve::Trimmed {
+            basis,
+            trim_1,
+            trim_2,
+            sense,
+            preference,
+        } => {
+            let inner = generator(basis)?;
+            let g = inner.curve;
+            let ends = trim_at(basis, &g, trim_1, *preference).zip(trim_at(
+                basis,
+                &g,
+                trim_2,
+                *preference,
+            ));
+            let mid = ends.map(|(t1, mut t2)| {
+                if conic(&g).is_some() {
+                    // The trimmed piece runs from `t1` to `t2` forwards when it agrees with
+                    // the basis, backwards when not, a whole turn at most.
+                    if *sense {
+                        while t2 <= t1 {
+                            t2 += TAU;
+                        }
+                    } else {
+                        while t2 >= t1 {
+                            t2 -= TAU;
+                        }
+                    }
+                }
+                0.5 * (t1 + t2)
+            });
+            if *sense {
+                Ok(Generator { curve: g, mid })
+            } else {
+                Ok(Generator {
+                    curve: reversed(&g)?,
+                    mid: mid.map(|t| -t),
+                })
+            }
+        }
+        _ => Ok(Generator {
+            curve: curve(c)?,
+            mid: None,
+        }),
+    }
+}
+
+/// A point of the generator and the standard's normal of the surface there (not unit), from
+/// `normal(point, tangent)`: at the middle of the trimmed piece where the file trims the
+/// curve, else at the first of a few fixed parameters where the normal points. `None` where
+/// none does.
+fn sample(g: &Generator, normal: impl Fn(Point3, Vec3) -> (Vec3, f64)) -> Option<(Point3, Vec3)> {
+    const FIXED: [f64; 6] = [0.0, 0.5, -0.5, 1.0, -1.0, 2.0];
+    g.mid.into_iter().chain(FIXED).find_map(|t| {
+        let j = g.curve.jet::<1>(t, Approach::Above);
+        let (n, scale) = normal(j.point, j.d[0]);
+        (scale > 0.0 && n.length() > POINTS * scale).then_some((j.point, n))
+    })
+}
+
+/// The kind `make` builds, its sense chosen so its normal at the foot of `at` agrees with the
+/// standard's normal `iso` there.
+fn oriented(
+    make: impl Fn(Sense) -> Result<Surface, SurfaceError>,
+    at: Point3,
+    iso: Vec3,
+    rec: &mut Recognize<'_>,
+) -> Result<Surface, NotMade> {
+    let s = make(Sense::Forward).map_err(surface_err)?;
+    let foot = s
+        .invert(at, None, None, rec.budget, rec.stop)
+        .map_err(surface_err)?
+        .into_foot();
+    match s.normal(foot.at, [Approach::Above; 2]) {
+        Some(n) if n.as_vec().dot(iso) < 0.0 => make(Sense::Reversed).map_err(surface_err),
+        _ => Ok(s),
+    }
+}
+
+/// The span of `bx` along `a`: the least and greatest `p . a` over its points.
+fn span(bx: &Extent3d, a: Vec3) -> (f64, f64) {
+    let (lo, hi) = (bx.min(), bx.max());
+    let mut out = (0.0, 0.0);
+    for (l, h, k) in [(lo.x, hi.x, a.x), (lo.y, hi.y, a.y), (lo.z, hi.z, a.z)] {
+        out.0 += (l * k).min(h * k);
+        out.1 += (l * k).max(h * k);
+    }
+    out
+}
+
+fn procedural(def: impl Into<scx_surface::Definition>) -> Made {
+    let p = Procedural::new(def).map_err(refused)?;
+    Ok((Surface::Procedural(Arc::new(p)), None))
+}
+
+/// A `SURFACE_OF_REVOLUTION`: the quadric its generator sweeps where it is one, else the
+/// procedural [`Revolution`], built only where `procedural` gives the box the surface is used
+/// in (a line generator's range is the piece the box needs); with `None` such a surface
+/// waits as [`Waits::Revolution`] before anything is built.
+pub(crate) fn revolution(
+    profile: &geom::Curve,
+    axis: &geom::Axis1,
+    rec: &mut Recognize<'_>,
+    procedural_in: Option<&Extent3d>,
+) -> Made {
+    let c = point(axis.origin);
+    let v = match axis.direction {
+        None => Vec3::Z,
+        Some(d) => vec(d).normalized().ok_or_else(placement)?.as_vec(),
+    };
+    if !c.is_finite() {
+        return Err(placement());
+    }
+    let g = match generator(profile) {
+        Err(NotMade::Waits(Waits::OtherCurve)) => return Err(NotMade::Waits(Waits::Revolution)),
+        other => other?,
+    };
+    let radial = |w: Vec3| w - v * w.dot(v);
+    let foot = |p: Point3| c + v * (p - c).dot(v);
+    let (at, iso) = sample(&g, |p, d| {
+        let s_u = v.cross(p - c);
+        (s_u.cross(d), s_u.length() * d.length())
+    })
+    .ok_or_else(|| refused(ProceduralError::OnAxis))?;
+    let acc = rec.accuracy.length().mm();
+    let mm = Length::from_mm;
+    // A proved bound at rounding level of its scale is no deviation: the surface is exact.
+    let recognized = |s: Surface, d: f64, scale: f64| Ok((s, Some(mm(snapped(d, scale)))));
+    match &g.curve {
+        Curve::Line(l) => {
+            let o = l.origin();
+            let d = l.direction().normalized().ok_or_else(placement)?.as_vec();
+            let n = d.cross(v);
+            let (tilt, along) = (n.length(), d.dot(v));
+            if tilt <= FLAT {
+                // A line along the axis: the cylinder of its distance.
+                let w = radial(o - c);
+                if w.length() <= FLAT * (o - c).length() {
+                    return Err(refused(ProceduralError::OnAxis));
+                }
+                let frame = Frame::new(foot(o), v, w).ok_or_else(placement)?;
+                let s = oriented(
+                    |sense| Cylinder::new(frame, mm(w.length()), sense).map(Surface::Cylinder),
+                    at,
+                    iso,
+                    rec,
+                )?;
+                return recognized(s, 0.0, 1.0);
+            }
+            if along.abs() <= FLAT {
+                // Square to the axis: the plane it turns in.
+                let z = if iso.dot(v) < 0.0 { -v } else { v };
+                let frame = Frame::new(o, z, d).ok_or_else(placement)?;
+                return recognized(Surface::Plane(Plane::new(frame)), 0.0, 1.0);
+            }
+            // A skew line sweeps the hyperboloid whose throat is its distance `e` from the
+            // axis; it lies within `e` of the cone through the axis's nearest point (the
+            // radius at every height differs by at most `e`).
+            let w0 = o - c;
+            let e = w0.dot(n).abs() / tilt;
+            if e <= acc {
+                let apex = c + v * ((w0.dot(v) - along * w0.dot(d)) / (tilt * tilt));
+                let h = (at - apex).dot(v);
+                let z = if h < 0.0 { -v } else { v };
+                let frame = Frame::new(apex, z, default_ref(z)).ok_or_else(placement)?;
+                let angle = fmath::atan2(tilt, along.abs());
+                let s = oriented(
+                    |sense| Cone::new(frame, Length::ZERO, angle, sense).map(Surface::Cone),
+                    at,
+                    iso,
+                    rec,
+                )?;
+                return recognized(s, e, w0.length());
+            }
+            let Some(bx) = procedural_in else {
+                return Err(NotMade::Waits(Waits::Revolution));
+            };
+            let (z0, z1) = span(bx, v);
+            let (base, rate) = (w0.dot(v), l.direction().dot(v));
+            let (s0, s1) = (
+                (z0 - c.to_vec().dot(v) - base) / rate,
+                (z1 - c.to_vec().dot(v) - base) / rate,
+            );
+            let range = Extent1d::new(s0.min(s1), s0.max(s1))
+                .ok_or_else(|| refused(ProceduralError::Range { min: s0, max: s1 }))?;
+            procedural(Revolution::new(&g.curve, range, c, v).map_err(refused)?)
+        }
+        Curve::Circle(_) | Curve::Ellipse(_) => {
+            let Some((f, _, _)) = conic(&g.curve) else {
+                return Err(NotMade::Waits(Waits::Revolution));
+            };
+            let n = f.z().as_vec();
+            if n.cross(v).length() <= FLAT {
+                // In a plane square to the axis: the turn folds the conic flat onto that
+                // plane (ISO 10303-42 asks for a curve no two points of which share a radius
+                // and height).
+                return Err(refused(ProceduralError::Flat));
+            }
+            if let Curve::Circle(k) = &g.curve {
+                let r = k.radius().mm();
+                let w = radial(f.origin() - c);
+                let big = w.length();
+                let centre = foot(f.origin());
+                if big <= acc {
+                    // Turning about a line through the sphere's centre keeps it; a centre
+                    // `big` off the axis moves every point at most `big` from that sphere.
+                    let frame = Frame::new(centre, v, default_ref(v)).ok_or_else(placement)?;
+                    let s = oriented(
+                        |sense| Sphere::new(frame, mm(r), sense).map(Surface::Sphere),
+                        at,
+                        iso,
+                        rec,
+                    )?;
+                    return recognized(s, big, (f.origin() - c).length().max(r));
+                }
+                // A circle whose plane holds the axis sweeps the torus; one turned from that
+                // plane by `gamma` about its centre is within the chord `2 r sin(gamma / 2)`
+                // of the circle that does, so of the torus.
+                let m = v.cross(w) * (1.0 / big);
+                let side = if n.dot(m) < 0.0 { -1.0 } else { 1.0 };
+                let chord = r * (n - m * side).length();
+                if chord <= acc && big > r {
+                    let frame = Frame::new(centre, v, w).ok_or_else(placement)?;
+                    let s = oriented(
+                        |sense| Torus::new(frame, mm(big), mm(r), sense).map(Surface::Torus),
+                        at,
+                        iso,
+                        rec,
+                    )?;
+                    return recognized(s, chord, r);
+                }
+            }
+            if procedural_in.is_none() {
+                return Err(NotMade::Waits(Waits::Revolution));
+            }
+            let turn = Extent1d::new(0.0, TAU)
+                .ok_or_else(|| refused(ProceduralError::Range { min: 0.0, max: TAU }))?;
+            procedural(Revolution::new(&g.curve, turn, c, v).map_err(refused)?)
+        }
+        _ => Err(NotMade::Waits(Waits::Revolution)),
+    }
+}
+
+/// A `SURFACE_OF_LINEAR_EXTRUSION`: a line's plane, a conic's cylinder where its section is
+/// a circle within the allowance, else the procedural [`Extrusion`] over the piece of `v`
+/// the box `procedural` needs; with `None` that waits as [`Waits::Extrusion`].
+pub(crate) fn extrusion(
+    profile: &geom::Curve,
+    vector: &geom::Vector,
+    rec: &mut Recognize<'_>,
+    procedural_in: Option<&Extent3d>,
+) -> Made {
+    let a = vector_mm(vector).ok_or_else(placement)?;
+    let ah = a.normalized().ok_or_else(placement)?.as_vec();
+    let g = match generator(profile) {
+        Err(NotMade::Waits(Waits::OtherCurve)) => return Err(NotMade::Waits(Waits::Extrusion)),
+        other => other?,
+    };
+    let acc = rec.accuracy.length().mm();
+    let mm = Length::from_mm;
+    match &g.curve {
+        Curve::Line(l) => {
+            let d = l.direction();
+            let n = d.cross(ah);
+            if n.length() <= FLAT * d.length() {
+                return Err(refused(ProceduralError::Flat));
+            }
+            let z = n.normalized().ok_or_else(placement)?.as_vec();
+            let frame = Frame::new(l.origin(), z, d).ok_or_else(placement)?;
+            Ok((Surface::Plane(Plane::new(frame)), Some(Length::ZERO)))
+        }
+        Curve::Circle(_) | Curve::Ellipse(_) => {
+            let Some((f, sa, sb)) = conic(&g.curve) else {
+                return Err(NotMade::Waits(Waits::Extrusion));
+            };
+            if f.z().as_vec().dot(ah).abs() <= FLAT {
+                return Err(refused(ProceduralError::Flat));
+            }
+            // The section square to the vector is the ellipse of the projected semi-axes,
+            // whose semi-axes are the singular values `s1 >= s2`; its radius at every angle
+            // lies in `[s2, s1]`, so within `(s1 - s2) / 2` of the circle of the mean.
+            let pa = sa - ah * sa.dot(ah);
+            let pb = sb - ah * sb.dot(ah);
+            let (p, q, x) = (pa.dot(pa), pb.dot(pb), pa.dot(pb));
+            let gap = ((p - q) * (p - q) + 4.0 * x * x).sqrt();
+            let s1 = (0.5 * (p + q + gap)).sqrt();
+            let s2 = (0.5 * (p + q - gap)).max(0.0).sqrt();
+            let dev = gap / (2.0 * (s1 + s2));
+            if dev <= acc {
+                let (at, iso) = sample(&g, |_, t| (t.cross(a), t.length() * a.length()))
+                    .ok_or_else(|| refused(ProceduralError::Flat))?;
+                let frame = Frame::new(f.origin(), ah, pa).ok_or_else(placement)?;
+                let r = 0.5 * (s1 + s2);
+                let s = oriented(
+                    |sense| Cylinder::new(frame, mm(r), sense).map(Surface::Cylinder),
+                    at,
+                    iso,
+                    rec,
+                )?;
+                return Ok((s, Some(mm(snapped(dev, s1)))));
+            }
+            let Some(bx) = procedural_in else {
+                return Err(NotMade::Waits(Waits::Extrusion));
+            };
+            // `v |A|^2 = (p - G) . A`, `G . A` within `O . A +- |(a . A, b . A)|`.
+            let (lo, hi) = span(bx, a);
+            let (o, half) = (
+                f.origin().to_vec().dot(a),
+                (sa.dot(a) * sa.dot(a) + sb.dot(a) * sb.dot(a)).sqrt(),
+            );
+            let k = a.dot(a);
+            let (v0, v1) = ((lo - o - half) / k, (hi - o + half) / k);
+            let v = Extent1d::new(v0, v1)
+                .ok_or_else(|| refused(ProceduralError::Range { min: v0, max: v1 }))?;
+            let turn = Extent1d::new(0.0, TAU)
+                .ok_or_else(|| refused(ProceduralError::Range { min: 0.0, max: TAU }))?;
+            procedural(Extrusion::new(&g.curve, turn, a, v).map_err(refused)?)
+        }
+        _ => Err(NotMade::Waits(Waits::Extrusion)),
+    }
+}
