@@ -1,0 +1,891 @@
+// Written for solidcorex. Apache-2.0.
+//! The reader (86 CD2) against closed forms and invariants: a unit cube is 8 vertices, 12 edges,
+//! 6 faces and volume 1 (25.4³ mm³ in inches); a cylinder of radius r and height h is π r² h
+//! wherever a rigid placement puts it; a tetrahedron whose apex is split across a collapsed edge
+//! is one closed body of volume 1/6 after a recorded join. Hostile models refuse with typed
+//! causes, each fault refusing only the face, region, body or model it is in, and a region with a
+//! face refused is the sheet of the others. A cube read here and written to STEP reads back with
+//! every face the same to the bit (the STEP build and this reader finish bodies alike).
+
+#![allow(
+    clippy::pedantic,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::float_cmp
+)]
+
+use std::collections::BTreeMap;
+use std::f64::consts::PI;
+
+use scx_brep::Brep;
+use scx_brep::Document;
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_cadir::{
+    Body, BodyKind, Boundary, Cause, Coedge, Curve, CurveCarrier, Edge, EdgeCarrier, Face,
+    FaceLoops, Frame, Gaps, Kind, LengthUnit, Loaded, Loop, Model, ModelError, Placement,
+    PlacementFault, Read, Region, Sense, Shell, Surface, SurfaceCarrier, Vertex, read,
+};
+use scx_mass::{MassSpec, RelAccuracy, mass};
+use scx_num::budget::Stop;
+use scx_num::vector3d::Point3;
+use scx_step::SolidOrSheet;
+
+fn run<R>(f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
+    let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
+    let mut scratch = Scratch::default();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    f(&mut cx)
+}
+
+fn volume(b: &Brep) -> f64 {
+    run(|cx| {
+        let spec = MassSpec::new(RelAccuracy::new(1e-12).unwrap()).with_about(Point3::ORIGIN);
+        mass(b, &spec, cx.scratch, &mut cx.budget(), cx.stop)
+            .unwrap()
+            .volume
+    })
+}
+
+fn read_model(m: &Model, gaps: Gaps) -> Read {
+    run(|cx| read(m, gaps, cx)).unwrap()
+}
+
+fn empty(units: LengthUnit) -> Model {
+    Model {
+        units,
+        tolerance: None,
+        bodies: vec![],
+        regions: vec![],
+        shells: vec![],
+        faces: vec![],
+        loops: vec![],
+        coedges: vec![],
+        edges: vec![],
+        vertices: vec![],
+        curves: vec![],
+        surfaces: vec![],
+    }
+}
+
+fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+/// A one-region solid body `b` of planar faces: `faces` lists each face's corners
+/// counter-clockwise about its outward normal. Edges are shared by their corner pair, each a line
+/// from the lower corner to the higher.
+fn polyhedron(units: LengthUnit, points: &[[f64; 3]], faces: &[&[usize]]) -> Model {
+    let mut m = empty(units);
+    m.bodies.push(Body {
+        id: "b".into(),
+        name: None,
+        kind: BodyKind::Solid,
+        regions: vec!["r".into()],
+        placement: None,
+    });
+    m.regions.push(Region {
+        id: "r".into(),
+        body: "b".into(),
+        shells: vec!["s".into()],
+    });
+    m.vertices = points
+        .iter()
+        .enumerate()
+        .map(|(i, &p)| Vertex {
+            id: format!("v{i}"),
+            point: p,
+            tolerance: None,
+        })
+        .collect();
+    let mut edge_of: BTreeMap<(usize, usize), usize> = BTreeMap::new();
+    let mut face_ids = vec![];
+    for (fi, corners) in faces.iter().enumerate() {
+        let (p0, p1, p2) = (points[corners[0]], points[corners[1]], points[corners[2]]);
+        let normal = cross(sub(p1, p0), sub(p2, p0));
+        m.surfaces.push(Surface {
+            id: format!("p{fi}"),
+            carrier: SurfaceCarrier::Plane {
+                frame: Frame {
+                    origin: p0,
+                    axis: normal,
+                    x: sub(p1, p0),
+                },
+            },
+        });
+        let mut ring = vec![];
+        for k in 0..corners.len() {
+            let (a, b) = (corners[k], corners[(k + 1) % corners.len()]);
+            let (lo, hi) = (a.min(b), a.max(b));
+            let e = *edge_of.entry((lo, hi)).or_insert_with(|| {
+                let e = m.edges.len();
+                m.curves.push(Curve {
+                    id: format!("l{e}"),
+                    carrier: CurveCarrier::Line {
+                        origin: points[lo],
+                        direction: sub(points[hi], points[lo]),
+                    },
+                });
+                m.edges.push(Edge {
+                    id: format!("e{e}"),
+                    carrier: EdgeCarrier::Curve(format!("l{e}")),
+                    start: format!("v{lo}"),
+                    end: format!("v{hi}"),
+                    tolerance: None,
+                });
+                e
+            });
+            let c = format!("c{fi}_{k}");
+            m.coedges.push(Coedge {
+                id: c.clone(),
+                owner_loop: format!("o{fi}"),
+                edge: format!("e{e}"),
+                sense: if a == lo {
+                    Sense::Forward
+                } else {
+                    Sense::Reversed
+                },
+            });
+            ring.push(c);
+        }
+        m.loops.push(Loop {
+            id: format!("o{fi}"),
+            face: format!("f{fi}"),
+            boundary: Boundary::Ring(ring),
+        });
+        m.faces.push(Face {
+            id: format!("f{fi}"),
+            shell: "s".into(),
+            surface: format!("p{fi}"),
+            sense: Sense::Forward,
+            loops: FaceLoops::Classified {
+                outer: format!("o{fi}"),
+                inner: vec![],
+            },
+            tolerance: None,
+        });
+        face_ids.push(format!("f{fi}"));
+    }
+    m.shells.push(Shell {
+        id: "s".into(),
+        region: "r".into(),
+        faces: face_ids,
+        wire_edges: vec![],
+        free_vertices: vec![],
+    });
+    m
+}
+
+const CUBE_FACES: [&[usize]; 6] = [
+    &[0, 2, 3, 1],
+    &[4, 5, 7, 6],
+    &[0, 1, 5, 4],
+    &[2, 6, 7, 3],
+    &[0, 4, 6, 2],
+    &[1, 3, 7, 5],
+];
+
+fn cube(units: LengthUnit) -> Model {
+    let points: Vec<[f64; 3]> = (0..8)
+        .map(|i| [(i & 1) as f64, ((i >> 1) & 1) as f64, ((i >> 2) & 1) as f64])
+        .collect();
+    polyhedron(units, &points, &CUBE_FACES)
+}
+
+/// The one region of the one body.
+fn only(r: &Read) -> (&Result<Loaded, Cause>, &[scx_cadir::Refusal]) {
+    assert_eq!(r.bodies.len(), 1);
+    let body = r.bodies[0].outcome.as_ref().unwrap();
+    assert_eq!(body.regions.len(), 1);
+    (&body.regions[0].outcome, &body.regions[0].refused)
+}
+
+fn counts(b: &Brep) -> (usize, usize, usize) {
+    (b.vertices().count(), b.edges().count(), b.faces().count())
+}
+
+#[test]
+fn unit_cube_is_a_closed_solid_of_volume_one() {
+    let m = cube(LengthUnit::Millimetre);
+    let r = read_model(&m, Gaps::AsWritten);
+    let (out, refused) = only(&r);
+    assert!(refused.is_empty(), "{refused:?}");
+    let l = out.as_ref().unwrap();
+    assert_eq!(l.kind, SolidOrSheet::Solid);
+    assert_eq!(counts(&l.body), (8, 12, 6));
+    assert!((volume(&l.body) - 1.0).abs() < 1e-12);
+    assert!(l.findings.is_clean(), "{:?}", l.findings);
+    assert!(l.raised.is_empty() && l.recognized.is_empty());
+    // Every face, edge and vertex key names the model's own entity.
+    let mut faces: Vec<&str> = l.faces.iter().map(|&(k, _)| m.id_of(k).unwrap()).collect();
+    faces.sort_unstable();
+    assert_eq!(faces, ["f0", "f1", "f2", "f3", "f4", "f5"]);
+    assert_eq!(l.edges.len(), 12);
+    assert!(l.vertices.iter().all(|&(k, _)| {
+        scx_cadir::key::entity(k).is_some_and(|(kind, _)| kind == Kind::Vertex)
+    }));
+}
+
+#[test]
+fn a_general_body_whose_edges_pair_is_a_solid() {
+    let mut m = cube(LengthUnit::Millimetre);
+    m.bodies[0].kind = BodyKind::General;
+    let r = read_model(&m, Gaps::AsWritten);
+    let l = only(&r).0.as_ref().unwrap();
+    assert_eq!(l.kind, SolidOrSheet::Solid);
+}
+
+#[test]
+fn an_inch_cube_is_in_millimetres() {
+    let r = read_model(&cube(LengthUnit::Inch), Gaps::AsWritten);
+    let l = only(&r).0.as_ref().unwrap();
+    let v = volume(&l.body);
+    let want = 25.4 * 25.4 * 25.4;
+    assert!((v - want).abs() <= 1e-12 * want, "{v} vs {want}");
+}
+
+#[test]
+fn a_rigid_body_placement_is_given_back_checked_and_not_applied() {
+    let mut m = cube(LengthUnit::Centimetre);
+    let (c, s) = (0.6f64, 0.8f64);
+    m.bodies[0].placement = Some(Placement {
+        rows: [[c, -s, 0.0, 1.0], [s, c, 0.0, 2.0], [0.0, 0.0, 1.0, 3.0]],
+    });
+    let r = read_model(&m, Gaps::AsWritten);
+    let body = r.bodies[0].outcome.as_ref().unwrap();
+    let p = body.placement.unwrap();
+    assert_eq!([p[0][3], p[1][3], p[2][3]], [10.0, 20.0, 30.0]);
+    let l = body.regions[0].outcome.as_ref().unwrap();
+    assert!((volume(&l.body) - 1000.0).abs() < 1e-9);
+    // A mirror, a scale and a shear are each refused, for the body alone.
+    for (rows, fault) in [
+        (
+            [
+                [-1.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+            ],
+            PlacementFault::Mirrored,
+        ),
+        (
+            [
+                [2.0, 0.0, 0.0, 0.0],
+                [0.0, 2.0, 0.0, 0.0],
+                [0.0, 0.0, 2.0, 0.0],
+            ],
+            PlacementFault::Scales,
+        ),
+        (
+            [
+                [1.0, 0.1, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+            ],
+            PlacementFault::NotSimilar,
+        ),
+        (
+            [
+                [1.0, 0.0, 0.0, f64::NAN],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+            ],
+            PlacementFault::NotFinite,
+        ),
+    ] {
+        m.bodies[0].placement = Some(Placement { rows });
+        let r = read_model(&m, Gaps::AsWritten);
+        let why = r.bodies[0].outcome.as_ref().unwrap_err();
+        assert_eq!(
+            why,
+            &Cause::Placement {
+                kind: Kind::Body,
+                id: "b".into(),
+                fault
+            }
+        );
+    }
+}
+
+/// A cylinder of radius `r` from z = 0 to z = `h` about +Z, every carrier placed by `p`: two
+/// planar caps and the side, the side's loop crossing its seam twice (as STEP writes it).
+fn cylinder(r: f64, h: f64, p: Placement) -> Model {
+    let mut m = empty(LengthUnit::Millimetre);
+    m.bodies.push(Body {
+        id: "b".into(),
+        name: Some("cylinder".into()),
+        kind: BodyKind::Solid,
+        regions: vec!["r".into()],
+        placement: None,
+    });
+    m.regions.push(Region {
+        id: "r".into(),
+        body: "b".into(),
+        shells: vec!["s".into()],
+    });
+    m.shells.push(Shell {
+        id: "s".into(),
+        region: "r".into(),
+        faces: vec!["bottom".into(), "top".into(), "side".into()],
+        wire_edges: vec![],
+        free_vertices: vec![],
+    });
+    // The vertices are where the placement puts them.
+    let at = |q: [f64; 3]| {
+        let w = &p.rows;
+        [
+            w[0][0] * q[0] + w[0][1] * q[1] + w[0][2] * q[2] + w[0][3],
+            w[1][0] * q[0] + w[1][1] * q[1] + w[1][2] * q[2] + w[1][3],
+            w[2][0] * q[0] + w[2][1] * q[1] + w[2][2] * q[2] + w[2][3],
+        ]
+    };
+    for (id, z) in [("v0", 0.0), ("v1", h)] {
+        m.vertices.push(Vertex {
+            id: id.into(),
+            point: at([r, 0.0, z]),
+            tolerance: None,
+        });
+    }
+    let frame = |z: f64| Frame {
+        origin: [0.0, 0.0, z],
+        axis: [0.0, 0.0, 1.0],
+        x: [1.0, 0.0, 0.0],
+    };
+    let curves = [
+        (
+            "c0",
+            CurveCarrier::Circle {
+                frame: frame(0.0),
+                radius: r,
+            },
+        ),
+        (
+            "c1",
+            CurveCarrier::Circle {
+                frame: frame(h),
+                radius: r,
+            },
+        ),
+        (
+            "seam",
+            CurveCarrier::Line {
+                origin: [r, 0.0, 0.0],
+                direction: [0.0, 0.0, 1.0],
+            },
+        ),
+    ];
+    for (id, carrier) in curves {
+        m.curves.push(Curve {
+            id: format!("{id}_"),
+            carrier,
+        });
+        m.curves.push(Curve {
+            id: id.into(),
+            carrier: CurveCarrier::Placed {
+                basis: format!("{id}_"),
+                placement: p,
+            },
+        });
+    }
+    let surfaces = [
+        ("bottom", SurfaceCarrier::Plane { frame: frame(0.0) }),
+        ("top", SurfaceCarrier::Plane { frame: frame(h) }),
+        (
+            "side",
+            SurfaceCarrier::Cylinder {
+                frame: frame(0.0),
+                radius: r,
+            },
+        ),
+    ];
+    for (id, carrier) in surfaces {
+        m.surfaces.push(Surface {
+            id: format!("{id}_"),
+            carrier,
+        });
+        m.surfaces.push(Surface {
+            id: id.into(),
+            carrier: SurfaceCarrier::Placed {
+                basis: format!("{id}_"),
+                placement: p,
+            },
+        });
+    }
+    for (id, curve, v) in [("e0", "c0", "v0"), ("e1", "c1", "v1")] {
+        m.edges.push(Edge {
+            id: id.into(),
+            carrier: EdgeCarrier::Curve(curve.into()),
+            start: v.into(),
+            end: v.into(),
+            tolerance: None,
+        });
+    }
+    m.edges.push(Edge {
+        id: "es".into(),
+        carrier: EdgeCarrier::Bounded {
+            curve: "seam".into(),
+            interval: [0.0, h],
+        },
+        start: "v0".into(),
+        end: "v1".into(),
+        tolerance: None,
+    });
+    // Each face: (id, surface sense, coedges as (edge, sense)).
+    type Uses<'a> = Vec<(&'a str, Sense)>;
+    let faces: [(&str, Sense, Uses<'_>); 3] = [
+        ("bottom", Sense::Reversed, vec![("e0", Sense::Reversed)]),
+        ("top", Sense::Forward, vec![("e1", Sense::Forward)]),
+        (
+            "side",
+            Sense::Forward,
+            vec![
+                ("e0", Sense::Forward),
+                ("es", Sense::Forward),
+                ("e1", Sense::Reversed),
+                ("es", Sense::Reversed),
+            ],
+        ),
+    ];
+    for (f, sense, uses) in faces {
+        let lid = format!("{f}_loop");
+        let mut ring = vec![];
+        for (k, (e, s)) in uses.into_iter().enumerate() {
+            let c = format!("{f}_{k}");
+            m.coedges.push(Coedge {
+                id: c.clone(),
+                owner_loop: lid.clone(),
+                edge: e.into(),
+                sense: s,
+            });
+            ring.push(c);
+        }
+        m.loops.push(Loop {
+            id: lid.clone(),
+            face: f.into(),
+            boundary: Boundary::Ring(ring),
+        });
+        m.faces.push(Face {
+            id: f.into(),
+            shell: "s".into(),
+            surface: f.into(),
+            sense,
+            loops: FaceLoops::Classified {
+                outer: lid,
+                inner: vec![],
+            },
+            tolerance: None,
+        });
+    }
+    m
+}
+
+#[test]
+fn a_placed_cylinder_has_its_closed_form_volume() {
+    let (r, h) = (2.0, 5.0);
+    let want = PI * r * r * h;
+    // The identity, and a quarter turn about x then a translation.
+    let identity = Placement {
+        rows: [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+        ],
+    };
+    let turned = Placement {
+        rows: [
+            [1.0, 0.0, 0.0, 7.0],
+            [0.0, 0.0, -1.0, -3.0],
+            [0.0, 1.0, 0.0, 11.0],
+        ],
+    };
+    for p in [identity, turned] {
+        let rd = read_model(&cylinder(r, h, p), Gaps::AsWritten);
+        let (out, refused) = only(&rd);
+        assert!(refused.is_empty(), "{refused:?}");
+        let l = out.as_ref().unwrap();
+        assert_eq!(l.kind, SolidOrSheet::Solid);
+        assert_eq!(counts(&l.body), (2, 3, 3));
+        let v = volume(&l.body);
+        assert!((v - want).abs() <= 1e-9 * want, "{v} vs {want}");
+        assert!(l.findings.is_clean(), "{:?}", l.findings);
+    }
+}
+
+#[test]
+fn a_cone_stays_a_cone() {
+    // The side of the cylinder model made a cone of half-angle 0.3 through the bottom circle:
+    // its top circle moves to the cone's radius at h.
+    let (r, h, a) = (2.0, 5.0, 0.3f64);
+    let identity = Placement {
+        rows: [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+        ],
+    };
+    let mut m = cylinder(r, h, identity);
+    let top = r + h * scx_num::fmath::tan(a);
+    for s in &mut m.surfaces {
+        if s.id == "side_" {
+            s.carrier = SurfaceCarrier::Cone {
+                frame: Frame {
+                    origin: [0.0; 3],
+                    axis: [0.0, 0.0, 1.0],
+                    x: [1.0, 0.0, 0.0],
+                },
+                radius: r,
+                half_angle: a,
+            };
+        }
+    }
+    for c in &mut m.curves {
+        if let ("c1_", CurveCarrier::Circle { radius, .. }) = (c.id.as_str(), &mut c.carrier) {
+            *radius = top;
+        }
+        if c.id == "seam_" {
+            c.carrier = CurveCarrier::Line {
+                origin: [r, 0.0, 0.0],
+                direction: [top - r, 0.0, h],
+            };
+        }
+    }
+    m.vertices[1].point = [top, 0.0, h];
+    let rd = read_model(&m, Gaps::AsWritten);
+    let l = only(&rd).0.as_ref().unwrap();
+    assert!(l.recognized.is_empty());
+    let side = l.faces.iter().find(|&&(k, _)| m.id_of(k) == Some("side"));
+    let side = l.body.face(side.unwrap().1).unwrap();
+    assert!(matches!(side.surface(), scx_surface::Surface::Cone(_)));
+    // The frustum's closed form.
+    let want = PI * h / 3.0 * (r * r + r * top + top * top);
+    let v = volume(&l.body);
+    assert!((v - want).abs() <= 1e-9 * want, "{v} vs {want}");
+}
+
+#[test]
+fn a_face_with_a_dangling_surface_is_refused_and_the_rest_is_a_sheet() {
+    let mut m = cube(LengthUnit::Millimetre);
+    m.faces[2].surface = "nowhere".into();
+    let r = read_model(&m, Gaps::AsWritten);
+    let (out, refused) = only(&r);
+    assert_eq!(refused.len(), 1);
+    assert_eq!(refused[0].face, "f2");
+    assert_eq!(
+        refused[0].cause,
+        Cause::Missing {
+            kind: Kind::Surface,
+            id: "nowhere".into()
+        }
+    );
+    let l = out.as_ref().unwrap();
+    assert_eq!(l.kind, SolidOrSheet::Sheet);
+    assert_eq!(l.body.faces().count(), 5);
+}
+
+#[test]
+fn each_hostile_reference_is_its_own_typed_cause() {
+    // (what is broken, the face refused, its cause name)
+    type Break = fn(&mut Model);
+    let cases: [(Break, &str, &str); 9] = [
+        (|m| m.faces[0].shell = "t".into(), "f0", "cadir_owner"),
+        (|m| m.loops[1].face = "f0".into(), "f1", "cadir_owner"),
+        (|m| m.coedges[0].edge = "e99".into(), "f0", "cadir_missing"),
+        (
+            |m| m.vertices[7].point[0] = f64::NAN,
+            "f1",
+            "cadir_not_finite",
+        ),
+        (|m| m.edges[0].start = "v99".into(), "f0", "cadir_missing"),
+        (
+            |m| m.faces[3].tolerance = Some(-1.0),
+            "f3",
+            "cadir_not_finite",
+        ),
+        (
+            |m| {
+                m.curves[0].carrier = CurveCarrier::Other {
+                    kind: "OFFSET_CURVE_3D".into(),
+                }
+            },
+            "f0",
+            "cadir_unsupported",
+        ),
+        (
+            |m| m.surfaces.push(m.surfaces[4].clone()),
+            "f4",
+            "cadir_ambiguous",
+        ),
+        (
+            |m| {
+                if let Boundary::Ring(r) = &mut m.loops[5].boundary {
+                    r.clear();
+                }
+            },
+            "f5",
+            "cadir_empty_loop",
+        ),
+    ];
+    for (k, (broken, face, name)) in cases.into_iter().enumerate() {
+        let mut m = cube(LengthUnit::Millimetre);
+        broken(&mut m);
+        let r = read_model(&m, Gaps::AsWritten);
+        let (out, refused) = only(&r);
+        assert!(
+            refused
+                .iter()
+                .any(|f| f.face == face && f.cause.name() == name),
+            "case {k}: {refused:?}"
+        );
+        // The faces not touched are read: the region is a sheet of them.
+        let l = out.as_ref().unwrap();
+        assert_eq!(l.kind, SolidOrSheet::Sheet, "case {k}");
+        assert_eq!(l.body.faces().count(), 6 - refused.len(), "case {k}");
+    }
+}
+
+#[test]
+fn a_face_listed_twice_is_read_once() {
+    let mut m = cube(LengthUnit::Millimetre);
+    m.shells[0].faces.push("f0".into());
+    let r = read_model(&m, Gaps::AsWritten);
+    let (out, refused) = only(&r);
+    assert_eq!(refused.len(), 1);
+    assert_eq!(
+        refused[0].cause,
+        Cause::Twice {
+            kind: Kind::Face,
+            id: "f0".into()
+        }
+    );
+    assert_eq!(out.as_ref().unwrap().body.faces().count(), 6);
+}
+
+#[test]
+fn a_hostile_unit_or_tolerance_refuses_the_model() {
+    for mm in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        let m = cube(LengthUnit::Other {
+            name: "bad".into(),
+            millimetres: mm,
+        });
+        let e = run(|cx| read(&m, Gaps::AsWritten, cx)).unwrap_err();
+        assert_eq!(e.name(), "cadir_unit");
+    }
+    let mut m = cube(LengthUnit::Millimetre);
+    m.tolerance = Some(-1e-3);
+    let e = run(|cx| read(&m, Gaps::AsWritten, cx)).unwrap_err();
+    assert_eq!(e, ModelError::Tolerance(-1e-3));
+}
+
+#[test]
+fn a_wire_body_and_a_cycle_of_placements_are_refused() {
+    let mut m = cube(LengthUnit::Millimetre);
+    m.bodies[0].kind = BodyKind::Wire;
+    let r = read_model(&m, Gaps::AsWritten);
+    assert_eq!(r.bodies[0].outcome.as_ref().unwrap_err(), &Cause::Wire);
+
+    let mut m = cube(LengthUnit::Millimetre);
+    let place = Placement {
+        rows: [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+        ],
+    };
+    m.surfaces[0].carrier = SurfaceCarrier::Placed {
+        basis: "q".into(),
+        placement: place,
+    };
+    m.surfaces.push(Surface {
+        id: "q".into(),
+        carrier: SurfaceCarrier::Placed {
+            basis: "p0".into(),
+            placement: place,
+        },
+    });
+    let r = read_model(&m, Gaps::AsWritten);
+    let refused = only(&r).1;
+    assert_eq!(refused.len(), 1);
+    assert_eq!(refused[0].cause.name(), "cadir_cycle");
+}
+
+#[test]
+fn a_long_chain_of_placements_is_followed_without_recursion() {
+    // 100 000 placed planes, each a quarter turn about z of the next; the face's plane is the
+    // last, and is the cube's bottom plane turned 4·25 000 quarter turns: itself.
+    let mut m = cube(LengthUnit::Millimetre);
+    let n = 100_000;
+    let quarter = Placement {
+        rows: [
+            [0.0, -1.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+        ],
+    };
+    let base = m.surfaces[0].clone();
+    for i in 0..n {
+        let basis = if i + 1 == n {
+            "base".to_owned()
+        } else {
+            format!("q{}", i + 1)
+        };
+        m.surfaces.push(Surface {
+            id: format!("q{i}"),
+            carrier: SurfaceCarrier::Placed {
+                basis,
+                placement: quarter,
+            },
+        });
+    }
+    // The bottom face's plane through the origin, so the turns keep it.
+    m.surfaces.push(Surface {
+        id: "base".into(),
+        ..base
+    });
+    m.faces[0].surface = "q0".into();
+    let r = read_model(&m, Gaps::AsWritten);
+    let (out, refused) = only(&r);
+    assert!(refused.is_empty(), "{refused:?}");
+    assert!((volume(&out.as_ref().unwrap().body) - 1.0).abs() < 1e-12);
+}
+
+/// The tetrahedron (0,0,0), (1,0,0), (0,1,0), (0,0,1) with its apex split in two at `gap` mm
+/// apart, joined by an edge of no curve in the face (0, 1, apex).
+fn split_tetrahedron(gap: f64) -> Model {
+    let points = [
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 0.0, 1.0],
+    ];
+    let faces: [&[usize]; 4] = [&[0, 2, 1], &[0, 1, 3], &[1, 2, 3], &[0, 3, 2]];
+    let mut m = polyhedron(LengthUnit::Millimetre, &points, &faces);
+    // A second apex, v4, `gap` along x from v3: the faces (1, 2, apex) and (0, apex, 2) use it.
+    m.vertices.push(Vertex {
+        id: "v4".into(),
+        point: [gap, 0.0, 1.0],
+        tolerance: None,
+    });
+    for e in &mut m.edges {
+        let other = if e.start == "v3" { &e.end } else { &e.start };
+        if (e.start == "v3" || e.end == "v3") && (other == "v2") {
+            // The edge 2-3 now ends at v4.
+            e.end = "v4".into();
+        }
+    }
+    // The face (0, 1, 3) gets the collapsed edge v3 -> v4 after its use of 1-3... it is the face
+    // whose loop meets both apexes: 0 -> 1 -> v3 -> v4 -> 0 needs edge 0-v4, so instead the
+    // collapsed edge goes in face (1, 2, apex): 1 -> 2 -> v4 -> v3 -> 1.
+    m.edges.push(Edge {
+        id: "ex".into(),
+        carrier: EdgeCarrier::Free,
+        start: "v4".into(),
+        end: "v3".into(),
+        tolerance: None,
+    });
+    m.coedges.push(Coedge {
+        id: "cx".into(),
+        owner_loop: "o2".into(),
+        edge: "ex".into(),
+        sense: Sense::Forward,
+    });
+    if let Boundary::Ring(r) = &mut m.loops[2].boundary {
+        // Face 2's ring is 1 -> 2, 2 -> 3, 3 -> 1; the collapsed coedge goes between the second
+        // and third uses (2 -> v4, then v4 -> v3, then v3 -> 1).
+        r.insert(2, "cx".into());
+    }
+    m
+}
+
+#[test]
+fn a_collapsed_edge_joins_its_vertices_within_the_allowance_only() {
+    // Exactly at one point: no join is needed past the union, and the body closes.
+    for gap in [0.0, 1e-9] {
+        let m = split_tetrahedron(gap);
+        let r = read_model(&m, Gaps::AsWritten);
+        let body = r.bodies[0].outcome.as_ref().unwrap();
+        let region = &body.regions[0];
+        assert!(region.refused.is_empty(), "{:?}", region.refused);
+        assert_eq!(region.joined.len(), 1);
+        let j = &region.joined[0];
+        assert_eq!(
+            (m.id_of(j.vertex), m.id_of(j.into)),
+            (Some("v4"), Some("v3"))
+        );
+        assert_eq!(j.distance, gap);
+        let l = region.outcome.as_ref().unwrap();
+        assert_eq!(l.kind, SolidOrSheet::Solid);
+        assert_eq!(counts(&l.body), (4, 6, 4));
+        let v = volume(&l.body);
+        assert!((v - 1.0 / 6.0).abs() < 1e-9, "{v}");
+    }
+    // Past the allowance: the face through the edge is refused, and nothing is joined.
+    let m = split_tetrahedron(0.5);
+    let r = read_model(&m, Gaps::AsWritten);
+    let region = &r.bodies[0].outcome.as_ref().unwrap().regions[0];
+    assert_eq!(region.refused.len(), 1);
+    assert_eq!(region.refused[0].face, "f2");
+    assert!(
+        matches!(region.refused[0].cause, Cause::Collapsed { distance, .. } if distance == 0.5)
+    );
+    assert!(region.joined.is_empty());
+}
+
+#[test]
+fn a_cube_read_here_reads_back_from_step_face_for_face() {
+    use scx_step::write::{Body as Written, WriteOptions, write_bodies};
+    use scx_step::{ReadOptions, import};
+    let r = read_model(&cube(LengthUnit::Millimetre), Gaps::AsWritten);
+    let here = &only(&r).0.as_ref().unwrap().body;
+    let text = run(|cx| {
+        write_bodies(
+            "part",
+            &[Written {
+                name: "cube",
+                body: here,
+            }],
+            &WriteOptions::default(),
+            cx,
+        )
+    })
+    .unwrap()
+    .text;
+    let ex = scx_p21::parse(&text).unwrap().exchange;
+    let imp = run(|cx| import(&ex, &ReadOptions::default(), cx)).unwrap();
+    assert!(imp.unbuilt.is_empty(), "{:?}", imp.unbuilt);
+    let there = &imp.built[0].body;
+    assert_eq!(counts(there), counts(here));
+    for f in here.faces() {
+        assert!(
+            there.faces().any(|g| g.same_content(f)),
+            "face {:?} has no match",
+            f.id()
+        );
+    }
+}
+
+#[test]
+fn closing_gaps_sews_a_sheet_and_leaves_a_closed_body_as_written() {
+    // A closed cube needs no closing: the same body either way, and no sewing.
+    let m = cube(LengthUnit::Millimetre);
+    let a = read_model(&m, Gaps::AsWritten);
+    let b = read_model(&m, Gaps::Closing);
+    let (a, b) = (only(&a).0.as_ref().unwrap(), only(&b).0.as_ref().unwrap());
+    assert!(b.stitch.is_none());
+    assert!(a.body.same_content(&b.body));
+    // Five faces of it are an open sheet: sewn, still five faces, the hole left open.
+    let mut m = cube(LengthUnit::Millimetre);
+    m.faces[1].surface = "nowhere".into();
+    let r = read_model(&m, Gaps::Closing);
+    let l = only(&r).0.as_ref().unwrap();
+    assert_eq!(l.kind, SolidOrSheet::Sheet);
+    assert!(l.stitch.is_some());
+    assert_eq!(counts(&l.body), (8, 12, 5));
+}

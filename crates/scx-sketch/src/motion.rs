@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! Least motion (research 79 `SK3c`, §36): among the solutions of a part, the one nearest the
+//! Least motion (research 79 `SK3c`, §39): among the solutions of a part, the one nearest the
 //! start.
 //!
 //! The solve first finds a solution as usual (construction, elimination and LM, which

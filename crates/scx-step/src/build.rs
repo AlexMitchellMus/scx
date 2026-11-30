@@ -31,10 +31,7 @@ use crate::{ImportedBody, ReadOptions, ShellPlan, SolidOrSheet, StepError, read}
 type Result<T> = core::result::Result<T, BuildError>;
 
 fn made(entity: u64, n: NotMade) -> BuildError {
-    match n {
-        NotMade::Waits(waits) => BuildError::Pending { entity, waits },
-        NotMade::Bad(cause) => BuildError::Geometry { entity, cause },
-    }
+    n.at(entity)
 }
 
 /// The file's side of a build: the exchange, its reader, and the assembly it feeds.

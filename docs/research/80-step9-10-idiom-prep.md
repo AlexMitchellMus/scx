@@ -3743,6 +3743,231 @@ Difftest was not run, because scx-blend is not compared. The difftest's scx-blen
 - Reusing the first plan's concave chains for pass 1, to drop about half the work.
 - Removing `Fallback`, and `ViaSetback.fallback` (always `None` now), in a cleanup once parallel blend rows have merged.
 
+## OF4 as built (11-30)
+
+`Join::Round` for `scx_offset::offset_faces`: the rounded offset of a solid. Outward it is the set of points within `d` of the body (slabs, edge tubes, vertex balls). Inward it is the erosion: the points at least `|d|` inside. Built for faces whose offsets OF2 makes, under every topology OF3a's extended join keeps. OF3b was not merged; see below.
+
+**API.**
+
+- `offset_faces(body, asks, Join::Round, cx) -> Result<Done<Offset>, OffsetError>`. The signature is unchanged; `Round` is now built instead of refused.
+- `JoinWhy::Unequal`: two faces whose offsets part across an edge are moved by different distances. No single ball rounds that edge.
+- `JoinWhy::Convexity`: an edge whose convexity is not proved, or is not the same along it (read at its middle and at each distinct end).
+- `JoinWhy::Round` now means only "not built for this operation": `shell` and `thicken` refuse `Join::Round` by name.
+- `OffsetError::Round(scx_blend::InsertError)`: the blend refused a tube or ball. Its kind is the blend's kind, its name `offset_round`, and its source the blend error, which names the row that builds the case.
+- `scx_bodyq::convex_mid(body, edge, smooth)`: an edge's convexity read at its middle. Unlike `convex_at` it works on a closed edge (a cylinder's rim), where `convex_at` answers `NoEnd(Closed)`. `convex_at` is unchanged: its tail moved into a shared private `convex_on`.
+- `scx-offset` now depends on `scx-blend`. The layers check passes.
+
+**How it is built** (`crates/scx-offset/src/round.rs`):
+
+1. `extend`: OF3a's extended join, unchanged code moved out of `offset_faces` into its own function, without the gate.
+2. `gaps`: the edges where the two faces' offsets part. These are edges between two asked faces that are convex with `d > 0`, or concave with `d < 0`. Each must have equal distances, and each gets the radius `|d|`.
+3. `scx_blend::blend` on the extended body: one `BlendAsk` per distinct radius, with `Section::Circle`. The blend makes each edge's tube: a cylinder on a line, a torus on a circle. Where three plane rounds meet, it puts the ball (BL9's zero-setback sphere). Where an edge ends on an unasked face, it cuts the tube with that face.
+4. The executive's crossing gate on the result.
+
+Lineage is `ext.changes.then(blend.changes)`. A tube is `Origin::Edge` of the old edge, which the test checks.
+
+**Decision (proposed coordinator ruling): Round = Extend + rolling-ball blend of the gap edges, radius `|d|`, then the gate.**
+
+- Why this is exact: a ball of radius `d` touching both offset surfaces has its centre at distance 0 from both faces, so its centre lies on the old edge. The rolling-ball round of radius `d` on the extended join's edge is therefore exactly the edge's tube: the points at distance `d` from the edge, between the two offsets.
+  - Outward, the blend takes away the extended corner beyond the tube.
+  - Inward, at a reflex edge, it adds back the material the extended join cut that lies more than `|d|` from the edge. In 2D, the erosion boundary at a reflex corner is an arc centred on the corner, with the material outside the disc.
+  - Three equal plane rounds meet in a sphere centred on the old vertex: the vertex ball.
+- §6f's subset rule follows directly:
+  - Only an edge between two asked faces can part.
+  - An asked/unasked edge is closed by extending the unasked face, which LO3 already does.
+  - A ball comes only where three rounds meet, so only where every face is asked.
+- For:
+  - Every piece is a closed-form surface (plane, cylinder, torus, sphere).
+  - It needs no tangent Boolean. In the plan's "union of pieces", every tube is tangent to two slabs and every ball to three tubes. Tangent Booleans are the hardest case in `scx-boolean`.
+  - It is one extended join plus one blend draft, with no merge.
+  - Pieces are placed only at gaps, by construction: an overlap edge keeps the extended meet and makes no piece at all. A union would build pieces and then discard them.
+  - The operation's cost is linear in the edges that part.
+  - Lineage carries through both steps.
+- Against:
+  - It inherits the extended join's topology. A vertex where more than three faces meet (a pyramid's apex) and a face the extended join loses are refused as `TopologyChanges`, as in `Extend`. A union of pieces would build them.
+  - It inherits the blend's corner coverage. Mixed corners, unequal sizes at a corner (the vertex blend), and non-plane balls are refused by the blend's rows.
+  - It departs from §6f's literal "join the pieces and finish with one merge". It also departs from the pin's pipe (`OX/p1.rs:1608-1650`), which sweeps a pipe and unions it.
+- Adversarial check:
+  - Q: Two tubes of edges far apart that collide (a thin slot rounded outward) would not be seen by the blend. A: The final gate is the executive's crossing gate and refuses them as `TopologyChanges`.
+  - Q: The extended join alone can spike past a neighbour where the rounded result does not, so gating it would refuse a valid round. A: The intermediate gate is skipped in Round, and only the result is gated.
+  - Q: Could a tangent edge be rounded? A: An edge within `SMOOTH = 1e-4` rad of tangent never parts. The gap left unrounded is at most about `1.3e-9 d`.
+  - Q: Could an edge be convex at one end and concave at the other? A: Convexity is read at the middle and at each end, and any disagreement is `JoinWhy::Convexity`.
+  - Q: Could an edge be rounded on a face nobody asked for? A: Only edges whose two faces are both asked are passed to the blend.
+
+**OF3b not merged.** OF3b's winding-number evaluation is planar and handles topology changes in the extended join. Round's pieces are curved (cylinders, tori, spheres), and Round builds on Extend's kept topology. So OF3b's method would not apply here. Round on top of a changed topology waits for OF3b to land, and then needs its loops on curved faces.
+
+**Sources.**
+
+- The pin's pipe join (`OX/p1.rs:1608-1650`), read as reference: it sweeps a pipe along each edge and unions it. We do not follow it, for the reasons under Against.
+- Steiner's formula and the Minkowski sum with a ball: Schneider, *Convex Bodies: The Brunn-Minkowski Theory* (the Steiner formula for a polytope, `M = Σ ℓ θ / 2`).
+- Rossignac and Requicha, "Offsetting operations in solid modelling" (CAGD 1986): the rounded offset as the union of the body with slabs, tubes and balls, and the erosion as its dual. That is the decomposition §6f takes. The gap-only placement is our own.
+- Rolling-ball blends: Várady et al. on blends, and our own BL8c/BL9 as-built rows (the blend this calls).
+- Pappus's theorem for the cylinder rim.
+
+**Tests** (`crates/scx-offset/tests/offset_round.rs`). Every result is checked as `Class::Solid`, encodes to the same bytes on a second run, and reports the same work. Expected values are closed forms, never pin numbers.
+
+- `a_block_rounds_outward_to_its_steiner_volume`: 30x20x10 with d ∈ {1, 2.5, 4}. Checks the Steiner volume; 26 faces, of which 12 are cylinders and 8 spheres of radius d; each ball centred on an old corner; 12 tubes with `Origin::Edge` lineage from the old edges.
+- `a_hexagonal_prism_rounds_to_its_steiner_volume`: side 6, height 9, d ∈ {0.5, 2}. Here M = πh + 3πs (walls at exterior angle π/3, rims at π/2). 38 faces.
+- `a_block_erodes_to_the_smaller_block`: (a-2d)(b-2d)(c-2d) for d ∈ {1, 2.5, 4.5}, with 6 plane faces. Past half the least width it gives `Collapses`, as with Extend.
+- `a_cylinders_rim_rounds_to_a_torus`: r 5, h 10, d ∈ {1, 3}.
+  - With the top and wall asked: π(r+d)²(h+d) less the corner square minus a quarter disc swept about the axis (Pappus); one torus.
+  - With every face asked: the Steiner volume πr²h + (2πr² + 2πrh)d + (π²r + πh)d² + (4/3)πd³; two tori with major r and minor d.
+  - Inward by 2: the smaller cylinder.
+- `an_ell_prism_with_its_ends_not_asked_grows_by_its_rounded_section`: §6f.2's concave truth L(A + Pd + (5π/4)d² − d²), with 5 tubes and the ends kept.
+- `an_ell_prism_erodes_with_its_reflex_corner_rounded`: L(A − Pt + (5 − π/4)t²), with one fillet tube at the reflex edge.
+- `a_block_with_its_bottom_not_asked_is_half_the_rounded_block_twice_as_tall`: the subset rule, with 8 tubes and 4 balls.
+- `unequal_distances_across_a_parting_edge_are_typed`: `Join { edge, why: Unequal }` naming the edge between the two faces. Unequal distances across an overlap edge (a convex edge inward) are built, as the extended join.
+- `scx-bodyq` `joint.rs`: `convex_mid_reads_a_closed_rim_and_agrees_with_the_ends_elsewhere`.
+
+**Changed test, on purpose:** in `offset_executive.rs`, `the_unbuilt_joins_and_asks_are_typed` asserted that `Join::Round` is refused. It now asserts the built result. Only the top face is asked there, so no edge parts and the volume is the extended join's 1100. Two unused imports went with it. No test was removed or weakened.
+
+**Work.**
+
+- The `Join::Extend` path runs the same code, moved into `extend()` with the gate called after it. Its reported work is equal to the bit on every case below (the base is `e5344a39`), and its time is unchanged within noise.
+- Round adds the blend on the gap edges only. Release build, best of 20, on server-class hardware:
+
+| case | Extend before (base) | Extend after | Round | Round work | Round faces (tubes, balls) |
+|---|---|---|---|---|---|
+| block 30x20x10, all +2 | 0.257 ms, work 20 | 0.256 ms, work 20 | 107 ms | 2256 | 26 (12, 8) |
+| block, all −2 | 0.256 ms, work 20 | 0.255 ms, work 20 | 0.268 ms | 20 | 6 (none: no edge parts) |
+| cylinder r5 h10, all +2 | 0.296 ms, work 4 | 0.292 ms, work 4 | 375 ms | 4158 | 5 (2 tori) |
+| L prism walls +2 | 0.401 ms, work 30 | 0.391 ms, work 30 | 33.5 ms | 945 | 13 (5) |
+| L prism walls −2 | 0.403 ms, work 30 | 0.392 ms, work 30 | 7.1 ms | 213 | 9 (1) |
+| 32-gon prism, all +1 | 2.27 ms, work 160 | 2.15 ms, work 160 | 752 ms | 14952 | 194 (96, 64) |
+
+Round's cost is almost all `scx_blend::blend` (plan, trace, leaves, faces, corners). It is general machinery that certifies each rail even where the tube is a closed-form cylinder or torus, at roughly 4-9 ms per tube on planes and about 190 ms per rim torus. A gap edge with no part (the eroded block) costs only the convexity reads, about 0.01 ms. That is fine for correctness but far from the fastest correct kernel. A direct closed-form tube and ball builder for plane/plane and plane/cylinder gaps would likely cost under 1 ms. That is Open (first item below), and it is a blend-side speedup (an exact fast path in `blend`'s trace for `ExactRound` classes) that every blend caller would gain.
+
+**Bugs found:** none in existing code.
+
+**Check tails.**
+
+- fmt clean.
+- clippy `-p scx-offset -p scx-bodyq --all-targets -D warnings` clean.
+- nextest `binary(offset_round) | binary(offset_executive) | binary(offset_shell)`: 32 passed.
+- nextest scx-bodyq: 371 passed.
+- `xtask lint` passed; `xtask layers`: 35 crates in order.
+- Difftest was not run. `convex_at` is not compared, and its results are unchanged (the same code, moved). scx-offset is not compared.
+- The wasm check does not apply: scx-num, scx-algo and scx-nurbs are unchanged.
+
+**Open.**
+
+- Speed: Round is 30x to 300x the extended join, because the blend certifies rails it could write in closed form. An exact fast path in `scx_blend` for `ExactRound` line/circle classes on planes and cylinders (skip the march; rails and pcurves are closed form) is the first follow-up.
+- `Join::Round` for `shell` and `thicken`.
+- Round where the extended join changes topology: vertices where more than three faces meet, faces that vanish, crossing loops. This waits on OF3b, and then needs its loops on curved pieces.
+- Unequal distances across a parting edge: a variable or elliptic tube, which needs the blend's unequal corners.
+- Corners the blend does not build: non-plane balls (for example a cone apex rim), mixed corners, and the vertex blend.
+- Tubes on curved edges other than lines and circles (OF4n, by PK3b).
+- Faces OF2 offsets as `Definition::Offset` rounded by the blend on NURBS supports (BL8n).
+
+## OF4f as built (11-30)
+
+OF4f makes `Join::Round` fast. OF4 built the round as the extended join plus `scx_blend`'s general rolling ball on the parting edges. Every piece that ball makes is closed form, yet the blend marched and certified each rail span by span. OF4f adds a closed-form path inside `scx_blend`'s trace and gives the offset gate a crossing-only check.
+
+**Decision: a closed-form path inside the blend (A), not a direct tube-and-ball builder in `scx-offset` (B).**
+
+- For A:
+  - Every blend caller gains, not only the offset. A ball along a block edge or a cylinder rim is the commonest fillet there is.
+  - The blend's corners, overflow plan, insertion and end cuts are reused unchanged, so the topology the round makes is the topology the truth tests already hold.
+  - Falling back is natural: the general trace runs wherever the class does not hold.
+- Against A: it touches a shared crate, and it must keep the trace's contract (`Run`, `TraceEnd`, `Leave`) exact for downstream code that was written for marched runs.
+- For B: no shared code is touched.
+- Against B:
+  - It would duplicate the blend's insertion, end cuts, ball corners and overflow handling: about 3000 lines of code that is already tested.
+  - Two builders of the same surfaces would have to agree on every corner case.
+- Adversarial check on A:
+  - "The rails are no longer certified." True. The claim is closed form at the rounding level. The rail is the spine's rigid copy through one foot. Its distance to the exact foot curve is affine in the parameter along a line, and constant about a coaxial circle. So the largest residual at the reach's ends and middle bounds it everywhere. Each residual is the distance to the centre's foot plus how far that foot is off the radius. The bound is twice that plus 1e-12 of the model's scale.
+  - The bound is checked against a thousandth of the tolerance. On every case here it is about 1e-12. A larger bound falls back.
+  - `Run::bound`, `analytic_rail` and the insert's `use_bound` read this bound as they read a certified one. It is far tighter than the marched bound it replaces, which was at the tolerance.
+  - The test `a_ball_along_a_line_or_about_an_axis_is_closed_form_and_a_chord_is_marched` holds the rails to it against the closed-form truth.
+- Verdict: A.
+
+**What landed.**
+
+- `scx_blend::closed` (new): `trace::run` asks it after the seed blend and before the first station, for any run without a radius law.
+  - **Class.** The seed blend's `Blend::exact` is a cylinder along a line spine, or a torus coaxial with a circle spine. The size is a constant radius (or a constant chord width, whose radius is the round's). The section is a circle.
+  - **Feet.** The centre (the cylinder's axis point, or the torus's centre-circle point, at the middle) is inverted on each support in closed form. The foot must be the radius off the centre, to 1e-9, and strictly inside its face; a foot only near its face falls back.
+  - **Ends.** Each boundary edge of the rail's face, taken as `leaves` takes them, is cut by the rail with `scx_surface::intersect_curve` (line or circle against an analytic surface, closed form).
+    - A crossing counts where its point is on the edge, judged as `leave` judges it (`invert_within`, gap within the bound plus the edge's accuracy, or near an end).
+    - The first crossing each way from the middle ends the rail there as `TraceEnd::Boundary`. Its `Leave` is made at once: the window is `t ± 2 bound / (speed sin a)` plus 4 ulps, and the vertex is judged as `leave` judges it.
+    - A tangent contact or an overlap falls back, unless it lies at a joined end, within the tolerance. There the chain runs on, and a smooth seam into the next face is met tangentially.
+    - With no crossing, the rail joins the next edge or runs out at the march's own limit.
+  - **Pcurves.** `pcurve_of` closed forms; `Blend::new` with them must keep `exact()`.
+  - Work is charged one unit per inversion, curve-surface cut and pcurve.
+- `Run::closed_form()` is new public API. A closed run has no spans, and `Run::bound` returns its closed bound. `leaves` returns the leaves a closed run made, with no stations.
+- `geom::analytic_rail` uses the same `closed::rigid` copy; the copy was a duplicate before.
+- `scx_check::faces_cross(body, cx)` is new public API. It runs only `check`'s faces-crossing part, and returns `Findings` with the class.
+  - `scx_offset::join::gate` read nothing but `FacesCross` from `check(Scope::Full)`. It now calls `faces_cross`. The structure, gap, clearance and radial parts, whose results it threw away, are no longer run.
+  - The gate's verdict is the same. It now fails only on a crossing (or an undecided one), and no longer when the budget runs out in the parts it ignored.
+
+**Fallback count** (temporary prints, not committed), over every scx-blend and scx-offset test:
+
+- 713 runs were closed form.
+- 78 runs were not of the class: chords, conics, smooth sections, offsets and setbacks. Radius laws never ask.
+- 14 runs had the class but fell back:
+  - 6 had a foot off or only near its face: the too-wide and overflow cases, which the general trace and the overflow plan exist for.
+  - 5 had a tangent contact at a smooth vertex that is not a join (a line asked alone into a tangent arc).
+  - 2 did not hold the class: a spindle torus and a NURBS support.
+  - 1 had a NURBS face across.
+- The offset timing cases below had none.
+
+**Times.** Release build, best of 20, on the same server as OF4's table. The base is the of4 tip `e42f0d58`, rerun alongside.
+
+| case | Extend before | Extend after | Round before | Round after | Round work before → after | faces |
+|---|---|---|---|---|---|---|
+| block 30x20x10, all +2 | 0.269 ms | 0.086 ms | 108.9 ms | 1.66 ms | 2256 → 576 | 26 = 26 |
+| block, all −2 | 0.262 ms | 0.085 ms | 0.286 ms | 0.108 ms | 20 → 20 | 6 = 6 |
+| cylinder r5 h10, all +2 | 0.306 ms | 0.044 ms | 385.6 ms | 0.461 ms | 4158 → 64 | 5 = 5 |
+| L prism walls +2 | 0.425 ms | 0.136 ms | 34.2 ms | 0.626 ms | 945 → 265 | 13 = 13 |
+| L prism walls −2 | 0.424 ms | 0.139 ms | 7.27 ms | 0.261 ms | 213 → 77 | 9 = 9 |
+| 32-gon prism, all +1 | 2.35 ms | 0.923 ms | 761.7 ms | 19.9 ms | 14952 → 9856 | 194 = 194 |
+
+- Extend's reported work is unchanged (20, 20, 4, 30, 30, 160). It is 2.5x to 7x faster, because its gate no longer runs the checks it ignored.
+- Round is now 10x to 22x Extend, down from 30x to 1300x.
+- What is left (32-gon, from temporary phase timers):
+
+| phase | 32-gon | block |
+|---|---|---|
+| faces-crossing gate | 13.4 ms | 1.0 ms |
+| ball corners | 3.1 ms | 0.31 ms |
+| plan | 1.3 ms | 0.10 ms |
+| insert, faces and finish | 1.5 ms | — |
+
+- The gate is `scx_check`'s general crossing search over the box-meeting pairs of 194 faces. That is the next cost to cut (Open).
+
+**Changed test, on purpose.** `scx-blend` `tests/plan.rs` `a_tangent_line_and_arc_are_one_chain_in_path_order_whatever_the_ask_order`:
+
+- It asserted that the arc's wall rail, starting on the smooth seam to the wall, was `Overflow::Unsettled` (`NoCrossing`). The comment there called this the marched trace's limitation: it read a boundary at the seam, where the faces are tangent and no clean crossing exists.
+- The closed-form run reads the join there, which is the truth: the rail runs on into the line's rail at the joint.
+- The test now asserts more:
+  - no overflows;
+  - both runs closed form;
+  - every rail of both runs joins at the joint;
+  - two leaves per run.
+- No test was removed or weakened. One test was added: `tests/trace.rs` `a_ball_along_a_line_or_about_an_axis_is_closed_form_and_a_chord_is_marched`.
+
+**Sources.**
+
+- Rossignac and Requicha, "Constant-radius blending in solid modelling" (1984), and Hoschek-Lasser on rolling-ball blends: a ball of one radius between planes is a cylinder, and between coaxial surfaces of revolution about a circle spine it is a torus. Its contact curves are the spine's parallels. That is the class taken here.
+- Várady et al. on blends: the march is for the general case only.
+- Research 60 §3.7 for the permissive kernels' fillets (cadrs's tool-body fallback). No permissive kernel there has a closed-form rolling-ball path to borrow.
+- The pin was not used for numbers. Every expectation is a closed form (OF4's truth tests, unchanged and passing).
+
+**Check tails.**
+
+- fmt clean; clippy `-p scx-blend -p scx-check -p scx-offset --all-targets -D warnings` clean.
+- nextest scx-blend, scx-offset and scx-check: 231 passed.
+- `xtask lint` passed.
+- Difftest `t_slice7` (the compared blend cases): 2 passed.
+- The wasm check does not apply.
+
+**Open.**
+
+- The faces-crossing gate is now most of Round's time. A gate that skips pairs whose contact the build made in closed form (a tube on its supports, a ball on its tubes) would cut it.
+- The ball corners at 0.05 ms each.
+- The fast path does not take chords between planes (plane and cone classes), unequal radii, or a ball whose foot starts only near its face.
+
+**Merged with OF3b (11-30).** `offset_faces` keeps two paths over one ungated extended join. `Join::Extend` resolves a refusal of the replacement, or a crossing found by the gate, through OF3b's winding-number re-offset on the same budget, then gates. `Join::Round` uses the extended join without that resolve: the tubes are named by the old edges, and the winding path builds a new topology. So a change of topology under Round stays `TopologyChanges`, as the OF4 Open above says, and it is not resolved by planar evaluation.
+
 ## BL12 as built (11-30)
 
 Corner step 4, a sub-step: the plane cliff join. Two concave rounds share a support `S` and run on into each other at a vertex where each one's other support `L_i` is pinched off by a plane cliff face `W_i`. The two cliffs meet on a third edge (the apex), a line lying in `S`'s plane. Each round runs on onto its cliff and is cut by that cliff's plane. The two cuts meet on `S`'s rail at the point where the apex line, run on, crosses it. The apex edge is re-ended there, and the old vertex is removed. That point `Q` becomes a vertex of five edges: two rails, two ribs and the apex. Every other cliff join stays `Unsupported { row: "BL12" }`.

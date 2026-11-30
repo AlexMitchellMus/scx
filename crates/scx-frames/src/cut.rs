@@ -23,6 +23,7 @@ use scx_num::frame::Frame;
 use scx_num::vector2d::Point2;
 use scx_planar::{Region, Segment};
 
+use crate::cope::Fit;
 use crate::error::{FramesError, Which};
 use crate::member::Cut;
 
@@ -156,6 +157,26 @@ pub(crate) fn faces_in(body: &Brep, cut: &Cut, zone: f64) -> Vec<scx_brep::FaceI
                 let n = cut.normal.as_vec();
                 n.cross(z).length() <= 1e-9 && n.dot(o - cut.at).abs() <= zone
             }
+            _ => false,
+        })
+        .map(scx_brep::Face::id)
+        .collect()
+}
+
+/// The faces of `body` on the outside cylinders of a cope's mates (axis through the fit's
+/// start and along its axis, radius equal, within `zone`): a coped end's cut faces.
+pub(crate) fn faces_on(body: &Brep, fits: &[Fit], zone: f64) -> Vec<scx_brep::FaceId> {
+    use scx_surface::Surface;
+    body.faces()
+        .filter(|f| match f.surface() {
+            Surface::Cylinder(c) => fits.iter().any(|fit| {
+                let (o, z) = (c.frame().origin(), c.frame().z().as_vec());
+                let m = fit.axis.as_vec();
+                let off = o - fit.origin;
+                m.cross(z).length() <= 1e-9
+                    && (off - m * off.dot(m)).length() <= zone
+                    && (c.radius().mm() - fit.radius).abs() <= zone
+            }),
             _ => false,
         })
         .map(scx_brep::Face::id)

@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! Structural frames (01 §1.2, research 86 §4): members and their end trims and mitres (FR2); gussets (FR4, [`gusset`]); in later tasks tube copes (FR3) and section corners (FR5). Not scx-make's `frames`
+//! Structural frames (01 §1.2, research 86 §4): members and their end trims and mitres (FR2); tube copes (FR3); gussets (FR4, [`gusset`]); in a later task section corners (FR5). Not scx-make's `frames`
 //! module, which is the rotation-minimising frame a sweep carries its profile by (86 Q8).
 //!
 //! A helper crate (86 R18): it computes only closed-form placement (a section's axes, the
@@ -16,6 +16,8 @@
 //! | [`member`]           | the sweep of the member (`sweep_along_segments`), its ends cut in one Boolean |
 //! | [`axis`], [`extent`], [`trim`] | `frame_trim`'s `axis`, `extent`, `trim` (kernel `prism::member`) |
 //! | the sweep's `TightArc` | `check_bend_clearance`                                           |
+//! | [`cope`](crate::cope()), [`fit`], [`Terminal::of`], [`Template`], [`ends_cross`] | kernel `query::tube_cope`'s `fit`, `terminal_at`, `template`, `ends_cross` |
+//! | [`End::Cope`]        | the cope's body: the mates' cylinders subtracted in the ends' one Boolean |
 //!
 //! Not ported: the pieces' record twins (`data`, `from_data`; application document types,
 //! 86 R23), the `retained_line` and planar-sketch constructors (scx-make's [`Piece`](scx_make::Piece) is
@@ -25,6 +27,7 @@
 // Comparisons written `!(x >= limit)` are meant to refuse a NaN too.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
+pub mod cope;
 mod cut;
 mod error;
 pub mod gusset;
@@ -32,6 +35,7 @@ mod member;
 mod path;
 mod trim;
 
+pub use cope::{Cope, CopeError, Mate, Template, Terminal, Tube, cope, ends_cross, fit};
 pub use cut::{MAX_REACH, MIN_CROSSING, MIN_LENGTH};
 pub use error::{Defect, FramesError, Which};
 pub use member::{Axes, Cut, End, Ends, Framed, Member, NoItems, Turn, VERTICAL_SINE, member};

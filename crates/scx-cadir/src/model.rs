@@ -5,7 +5,7 @@
 //! nothing, or an entity of the wrong kind, is the reader's to refuse; the types do not prevent
 //! it, so a test can build any hostile model directly.
 
-use crate::geometry::{Curve, Surface};
+use crate::geometry::{Curve, Placement, Surface};
 
 /// A neutral model: the entities of one source, by kind, in the source's order.
 #[derive(Clone, Debug, PartialEq)]
@@ -98,15 +98,21 @@ pub enum BodyKind {
     General,
 }
 
-/// A body: its regions.
+/// A body: its regions, and where the source places it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Body {
     /// The source's id.
     pub id: String,
+    /// The source's name for it, where it gives one.
+    pub name: Option<String>,
     /// What it is meant to be.
     pub kind: BodyKind,
     /// Its regions, by id.
     pub regions: Vec<String>,
+    /// Where the source places it (CADIR's body transform), its translation in `units`; `None`
+    /// where it is where its carriers are. The reader accepts only a rigid one and gives it
+    /// back checked; it does not move the body.
+    pub placement: Option<Placement>,
 }
 
 /// A region of a body: the shells that bound it.
@@ -116,8 +122,9 @@ pub struct Region {
     pub id: String,
     /// The body it belongs to.
     pub body: String,
-    /// The shells bounding it, by id, in the source's order (no shell is marked outer: the
-    /// reader finds which one bounds from outside).
+    /// The shells bounding it, by id. In a solid the first bounds it from outside and the rest
+    /// are voids (CADIR's rule, and STEP's `BREP_WITH_VOIDS`); in a sheet the order means
+    /// nothing.
     pub shells: Vec<String>,
 }
 

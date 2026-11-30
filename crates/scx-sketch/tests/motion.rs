@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! Least motion's truths (research 79 §6 and §36, SK3c): the refined solution is the one
+//! Least motion's truths (research 79 §6 and §39, SK3c): the refined solution is the one
 //! nearest the start, against closed forms (a point and a line, a point and a circle, a
 //! midpoint, a distance between two free points, a class mean), the first-order optimality
 //! condition on a nonlinear case, and the solve's contracts (determinism, parts, budget).

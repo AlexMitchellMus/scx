@@ -13,10 +13,21 @@ publish.workspace = true
 # CD1 (86 §9 Q7): step for the finishing step it shares (`scx_step::assemble`). CD2's reader
 # fills a brep draft through it and closes refused faces' regions through stitch, so those two
 # edges are declared with the crate.
+# CD2: the reader converts the model's carriers to Part 42 data (p21) for step's public carrier
+# conversion, names the made kinds (curve, surface) and numbers (num), and runs the import check
+# (check) as the STEP build does. All are below step in layers.txt.
 [dependencies]
 scx-brep = { path = "../scx-brep" }
+scx-check = { path = "../scx-check" }
+scx-curve = { path = "../scx-curve" }
+scx-num = { path = "../scx-num" }
+scx-p21 = { path = "../scx-p21" }
 scx-step = { path = "../scx-step" }
 scx-stitch = { path = "../scx-stitch" }
+scx-surface = { path = "../scx-surface" }
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+scx-mass = { path = "../scx-mass" }

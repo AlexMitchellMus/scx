@@ -39,7 +39,7 @@
 //!   distance's two points coinciding, a point on a circle's axis) contributes its value and
 //!   a zero Jacobian row for that iteration, counted in [`Component::dropped`].
 //! - **Objective.** [`Objective::LeastMotion`] refines each part, after LM, to the solution
-//!   nearest the start (the private `motion` module, research 79 §36); the default solves
+//!   nearest the start (the private `motion` module, research 79 §39); the default solves
 //!   as before.
 //! - **Certificate.** At the end each residual is evaluated over
 //!   [`Ivl`](scx_num::interval::Ivl) at the returned values. [`Solved::bound`] is the
@@ -140,7 +140,7 @@ pub struct Solved {
 }
 
 /// What a solve asks of the solution it picks among those the constraints allow (research 79
-/// `SK3c`, §36).
+/// `SK3c`, §39).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Objective {
     /// Any solution the solve reaches: construction, elimination and LM, which take small
@@ -148,7 +148,7 @@ pub enum Objective {
     #[default]
     Feasible,
     /// The solution nearest the start, `min |x - x0|` over the free variables, found by
-    /// refining the feasible one (research 79 §36): under-constrained parts move as
+    /// refining the feasible one (research 79 §39): under-constrained parts move as
     /// little as possible. Costs extra work per part (reported in [`Solved::motion`]).
     LeastMotion,
 }
@@ -871,7 +871,7 @@ pub fn solve_with(
 }
 
 /// [`solve_with`] with the objective chosen: [`Objective::LeastMotion`] moves each part to
-/// the solution nearest `start` (research 79 §36). One budget unit is also charged per
+/// the solution nearest `start` (research 79 §39). One budget unit is also charged per
 /// refinement step, after every LM component's; a halt in the refinement returns the best
 /// iterate within the zone.
 ///
