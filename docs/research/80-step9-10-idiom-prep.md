@@ -6578,3 +6578,104 @@ Moved rows (all to `refused`): `a_chamfer_too_large_is_refused_with_the_distance
 **Tests.** New `crates/scx-blend/tests/too_large.rs` (4): `a_chamfer_too_wide_for_a_wall_names_the_distance_that_builds` (fit under 1, and the chamfer at it removes 30 d²), `a_round_too_big_for_a_wall_names_the_radius_that_builds`, `a_chamfer_past_its_neighbours_at_a_corner_names_the_size_that_closes_it` (1,1,3 gives fit under 2 and 1,2,3 under 3, facet and mitre, the third chamfer named, and the fit builds), `a_round_within_the_tolerance_of_a_crease_names_the_least_that_builds` (fit above 1e-4, builds, and 0.5 builds). No test removed or weakened.
 
 **Open.** A per-ask fit; naming the limiting face; the pin's exact `TooLarge` point (`at`) is not carried.
+
+## BL52+BL46 as built (11-30): analysis sub-step, no code
+
+**Outcome.** No call moved. The design the row names (stop the march at a certified angle off
+tangency, close the end on the faces' common tangent plane) would build wrong bodies at any angle
+the march can reach, so it was not built. This section records why, what the singularity is, and
+the design that replaces it. The 8 calls stay `trace_tangent_end` (unsupported) by name. Code,
+tests and counts are unchanged, and no work is added.
+
+**The calls.** XT10's list (research 82 §12) names eight rows, not nine:
+`14283-chamfer-tangent-bore-edges#3` (equal-setback chamfer; the pin builds it to truth) and seven
+rounds. Six of the rounds are BL46's rows: `16654-*` ×2, `cov-junction-tee-equal-round#3`,
+`report-fillet-edge-tangent-at-one-end-into-cylinder#3`, and `report-peg-front-round*-then-concave-round*` ×2.
+The seventh is `cov-junction-y-junction-120-round#3`. Open: the ninth row was not identified, and
+the count of nine in BL52's row and 82 §12 may be off by one.
+
+**Why a plane closure at a reachable angle is wrong.** Take θ as the faces' angle off tangency.
+Two costs work against each other.
+- *How deep the march can go.* The march's certified step is `h ≈ c θ⁴`. XT10 measured
+  `rate · (1 + n0·n1)² ≈ 11-13`. With θ falling linearly toward the end, the span count to reach θ
+  grows as `θ⁻³`. 14283#3 took 65,536 spans to reach `1 + n0·n1 = 0.068`, about θ = 0.37 rad
+  (21°). Halving θ costs eight times the spans.
+- *How much the closure leaves out.* Past the stop, the plane closure drops whatever the blend
+  still cuts there.
+  - A round of radius r in a wedge θ off flat cuts to a depth of `r (1 - cos(θ/2)) ≈ r θ²/8`.
+    For r = 2 at θ = 0.37 that is 0.034.
+  - An equal-setback chamfer cuts to `d sin(θ/2) ≈ d θ/2` at the edge, so 0.18 d at the same θ.
+  - Within a 1e-6 tolerance, a round needs `θ ≤ sqrt(8 tol / r)`, about 2e-3 for r = 2. The march
+    would need about `(0.37 / 0.002)³ ≈ 6e6` times the 65,536 spans.
+
+No certified angle exists that is both reachable and within tolerance. A closure at a reachable
+angle is a wrong body, and the brief forbids that.
+
+**What the singularity is.** Near the end vertex V, the faces differ by
+`h ≈ a x² - b y²` in their common tangent frame. That is a saddle tangency, and the zero set of h
+is an X through V. The edge is one branch of the X, and the other branch is the faces' other
+crossing through V. The two ways of building the blend fail differently:
+- *Round.* The offset surfaces at r are tangent at `V + r n`, and the ball's centre curve is one
+  branch of their own X. The true centre curve and rails are smooth up to V: the rails meet at V
+  and the round fades to zero width. The station system `o1 - o2 = 0` has a Jacobian that loses
+  rank in the normal direction as θ → 0, so the solution is a near-double root. A Krawczyk box
+  that isolates it must stay clear of the other branch and shrink with the Jacobian's smallest
+  singular value. That is where the `θ⁻⁴` rate comes from. The geometry is not singular; the
+  isolation of the root is.
+- *Setback chamfer* (14283#3). The station solves a virtual ball, with offsets
+  `r_k = (d_j + d_k q) / s` and `s = |m1 × m2| → 0` (scx-surface `blend/station.rs` and
+  `blend/net.rs` `SizeAt::Setbacks`). The ball's radius goes as 1/θ and its rate as 1/θ², even
+  though the feet stay finite and well defined. The rails do not meet at V: the feet stay d back
+  on each face, and the chamfer face turns into the tangent plane only in the limit. So a chamfer
+  and a round end differently, and one closure cannot serve both.
+
+**Proposed design (not built): an endgame that blows up V.** This is a decision for the
+coordinator.
+- *For.* Path tracking into a singular endpoint is the "endgame" problem of numerical
+  continuation. The stop-and-extrapolate endgames (power-series and Cauchy; Morgan, Sommese and
+  Wampler 1992; Bates, Hauenstein, Sommese and Wampler, *Numerically Solving Polynomial
+  Systems with Bertini*, ch. 3) are fast but not certified. The certified route is to resolve the
+  double point: write the feet about V as `x = s (x̂ + ξ)`, where s is the spine's distance to V
+  and x̂ is the branch's tangent direction, read from h's quadratic part. Then divide the system
+  by the power of s it vanishes to. In those coordinates the X becomes two separate lines.
+  - For a round, the system is regular at s = 0, Krawczyk boxes keep a size bounded below, and
+    the march runs to V itself. The rails close at V on the branch's tangent, which lies in the
+    common tangent plane, so the round fades out in the tangent plane exactly.
+  - For a setback chamfer, the feet-form equivalent of the virtual ball may need no blow-up.
+    From `V = p1 + m1 r1 = p2 + m2 r2`, dotting with m1 and m2 gives
+    `(p2 - p1)·m1 = d2 s` and `(p1 - p2)·m2 = d1 s`. With the coplanarity of the two normal
+    lines and the centre's plane multiplied through by s, these hold no 1/s. They are bounded at
+    s = 0, but their regularity there is not proved: the plane condition reduces to `m1·d = 0`
+    in the limit, and it may need the same blow-up. The chamfer ends where the feet's chord lies
+    in the tangent plane.
+- *Against.*
+  - It is a change inside scx-surface's certified series machinery (`net.rs` system_series and
+    its Krawczyk step), not in `trace.rs`, so it overlaps BL45's knot-line work there.
+  - The blow-up needs h's quadratic part at V to be non-degenerate (a ≠ 0 ≠ b). A higher-order
+    contact (a flat or cusp-like tangency) needs a weighted blow-up, or it stays refused.
+  - A downstream piece is also needed: insert has no end kind for rails that meet at a vertex.
+    Today's ends are OnEndFace, RunsOut, AtSmooth and Join. A round that fades out ends on a
+    vertex with no end face.
+- *Adversarial check.*
+  - Could the feet-form chamfer differ from today's chamfer where both are regular? No: the
+    equations are the virtual-ball system multiplied through by s, which is nonzero away from
+    the end. Built chamfers would not move, though they must still be re-checked against truth.
+  - Could the blow-up pick the wrong branch? The branch is fixed by the march's own last knot,
+    whose direction decides between the X's two lines. Those lines are separated by `2 atan(sqrt(b/a))`,
+    which is not small.
+
+**Sources.** The pin (reference: it builds 14283#3); research 82 §12 (XT10's measurements);
+scx-surface `blend/station.rs`, `blend/net.rs`; the endgame literature above (papers only); the
+rolling-ball blend's centre curve as an offset-surface intersection (Choi and Ju 1989;
+Patrikalakis-Maekawa §5.8, §11.2). No permissive kernel among those in research 60/66 builds a
+fade-out end that could be read.
+
+**Counts.** t_fillets and t_blend_replay are unchanged (no code changed; not re-run). bbench
+blend is unchanged. Added work: none.
+
+**Tests.** None added, changed or removed.
+
+**Open.** BL52a: the feet-form setback chamfer system in scx-surface (14283#3; prove its regularity
+at the end first; check every built chamfer against truth before and after). BL52b: the blow-up endgame for
+rounds (7 calls), plus the insert end kind for rails that meet at a vertex. Identify XT10's ninth
+row.
