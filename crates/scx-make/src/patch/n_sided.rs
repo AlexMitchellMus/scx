@@ -17,12 +17,13 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::NurbsCurve;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
+use super::curvature::{inner_jump, outer_jump};
 use super::hermite::{Hermite, add, bezier, end_derivatives, hermite, hermite_net, scale, sub};
 use super::join::{Edge, facing_against, outer_tangency, tangency};
 use super::{
-    H, InnerJoin, MAX_SIDES, MIN_SIDES, NSidedFaces, Neighbour, OuterJoin, PatchError,
-    PatchRefusal, PatchSide, PatchUnsupported, Tangency, TangentFaces, defect, held, lift, looped,
-    project, side_bound, target, unit, worse,
+    CurvatureJump, CurvedFaces, H, InnerJoin, MAX_SIDES, MIN_SIDES, NSidedFaces, Neighbour,
+    OuterJoin, PatchError, PatchRefusal, PatchSide, PatchUnsupported, Tangency, TangentFaces,
+    defect, held, lift, looped, project, side_bound, target, unit, worse,
 };
 use crate::Made;
 use crate::error::{Defect, MakeError};
@@ -78,6 +79,78 @@ pub fn n_sided_tangent(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Made<TangentFaces>, PatchError> {
+    Ok(tangent(sides, neighbours, *doc, budget, stop)?.0)
+}
+
+/// The tangent patch of [`n_sided_tangent`] with the curvature jump across every side, outer
+/// and inner, bounded (research 80 `BL14c`): along each outer side the patch's normal
+/// curvature in the direction across the side, square to it in the tangent plane, against
+/// the neighbour's ([`Neighbour::cross_curvature`]); along each inner side the two patches'
+/// against each other. Each side is cut at the knots and each piece's curvature enclosed by
+/// interval partials, halved where the bound is far past the jumps measured at the pieces'
+/// middles; each piece is one unit of `budget`. The construction makes the patch tangent
+/// only, so the jumps are what it has, bounded, never assumed zero
+/// ([`CurvatureJump::Unbounded`] where a piece has no finite enclosure).
+///
+/// # Errors
+///
+/// As [`n_sided_tangent`].
+pub fn n_sided_curvature(
+    sides: &[PatchSide],
+    neighbours: &[Neighbour],
+    doc: &Document,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Made<CurvedFaces>, PatchError> {
+    let (made, patches) = tangent(sides, neighbours, *doc, budget, stop)?;
+    let n = patches.len();
+    let mut outer = Vec::with_capacity(n);
+    for (k, nb) in neighbours.iter().enumerate() {
+        let (Some(before), Some(this)) = (patches.get((k + n - 1) % n), patches.get(k)) else {
+            return Err(defect("a side's patches"));
+        };
+        let a = outer_jump(before, Edge::Right, nb, budget, stop)?;
+        let b = outer_jump(this, Edge::Bottom, nb, budget, stop)?;
+        outer.push(worse_jump(a, b));
+    }
+    let mut inner = Vec::with_capacity(n);
+    for k in 0..n {
+        let (Some(this), Some(before)) = (patches.get(k), patches.get((k + n - 1) % n)) else {
+            return Err(defect("an inner side's patches"));
+        };
+        inner.push(inner_jump(this, before, budget, stop)?);
+    }
+    Ok(Made {
+        body: made.body,
+        faces: CurvedFaces {
+            tangent: made.faces,
+            outer,
+            inner,
+        },
+    })
+}
+
+/// The larger of two jumps: unbounded if either is (the larger measurement), else the larger
+/// bound.
+fn worse_jump(a: CurvatureJump, b: CurvatureJump) -> CurvatureJump {
+    let sampled = a.sampled().max(b.sampled());
+    match (a.bound(), b.bound()) {
+        (Some(x), Some(y)) => CurvatureJump::Within {
+            jump: x.max(y),
+            sampled,
+        },
+        _ => CurvatureJump::Unbounded { sampled },
+    }
+}
+
+/// [`n_sided_tangent`], with the patches it made (for [`n_sided_curvature`]).
+fn tangent(
+    sides: &[PatchSide],
+    neighbours: &[Neighbour],
+    doc: Document,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Made<TangentFaces>, Vec<NurbsSurface<3>>), PatchError> {
     if neighbours.len() != sides.len() {
         return Err(PatchError::Refused(PatchRefusal::Neighbours {
             sides: sides.len(),
@@ -91,6 +164,7 @@ pub fn n_sided_tangent(
             Neighbour::Cylinder { origin, axis } => {
                 ok(Vec3::new(origin.x, origin.y, origin.z)) && ok(axis) && axis.length() > 0.0
             }
+            Neighbour::Sweep { axis } => ok(axis) && axis.length() > 0.0,
         };
         if !valid {
             return Err(PatchError::Refused(PatchRefusal::Neighbour(k)));
@@ -101,7 +175,7 @@ pub fn n_sided_tangent(
         patches,
         half_a,
         half_b,
-    } = build(sides, Some(neighbours), *doc, budget, stop)?;
+    } = build(sides, Some(neighbours), doc, budget, stop)?;
     let n = sides.len();
     let mut outer = Vec::with_capacity(n);
     for (k, nb) in neighbours.iter().enumerate() {
@@ -117,7 +191,7 @@ pub fn n_sided_tangent(
         ) else {
             return Err(defect("a side's faces"));
         };
-        let flipped = facing_against(this, [0.0, 0.0], nb)?;
+        let flipped = facing_against(this, [0.0, 0.0], Edge::Bottom, nb)?;
         let a = outer_tangency(before, Edge::Right, nb, flipped, budget, stop)?;
         let b = outer_tangency(this, Edge::Bottom, nb, flipped, budget, stop)?;
         outer.push(OuterJoin {
@@ -127,13 +201,16 @@ pub fn n_sided_tangent(
             flipped,
         });
     }
-    Ok(Made {
-        body: made.body,
-        faces: TangentFaces {
-            fill: made.faces,
-            outer,
+    Ok((
+        Made {
+            body: made.body,
+            faces: TangentFaces {
+                fill: made.faces,
+                outer,
+            },
         },
-    })
+        patches,
+    ))
 }
 
 /// The less proved of two tangencies: unproven if either is (the larger measurement), else
@@ -340,8 +417,8 @@ fn build(
 /// tangent directions there: its point part `E = d_xyz - d_w p` is what the derivative of
 /// the projected curve is a positive multiple of. On a plane of normal `n`, `E` less its part
 /// along `n` (`d_xyz` moved by that, `d_w` kept): `(d_xyz - d_w P) . n = 0` then holds at
-/// every point `P` of the plane, as `P . n` is the same. On a cylinder of axis `a`, `E`'s part
-/// along `a` with weight 0: tangent at every point of the cylinder.
+/// every point `P` of the plane, as `P . n` is the same. On a cylinder or a sweep of axis
+/// `a`, `E`'s part along `a` with weight 0: a ruling, tangent at every point of the side.
 fn tangent_to(neighbour: &Neighbour, p: Point3, d: H) -> H {
     let e = Vec3::new(d[0] - d[3] * p.x, d[1] - d[3] * p.y, d[2] - d[3] * p.z);
     match *neighbour {
@@ -354,7 +431,7 @@ fn tangent_to(neighbour: &Neighbour, p: Point3, d: H) -> H {
                 d[3],
             ]
         }
-        Neighbour::Cylinder { axis, .. } => {
+        Neighbour::Cylinder { axis, .. } | Neighbour::Sweep { axis } => {
             let k = e.dot(axis) / axis.dot(axis);
             [k * axis.x, k * axis.y, k * axis.z, 0.0]
         }

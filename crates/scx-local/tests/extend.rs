@@ -24,12 +24,13 @@ use scx_local::{
     extend_sheet,
 };
 use scx_make::{Bound, Span, extrude, face, sheet};
+use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_planar::{Region, Segment};
-use scx_surface::{Cylinder, Surface};
+use scx_surface::{Cone, Cylinder, Sphere, Surface, Torus};
 
 fn line(a: [f64; 2], b: [f64; 2]) -> Segment {
     Segment::line(Point2::new(a[0], a[1]), Point2::new(b[0], b[1]))
@@ -468,9 +469,33 @@ fn bad_distances_and_edges_are_refused() {
     assert_eq!(refusal(err), ExtendRefusal::NoEdge(far));
 }
 
-/// A cylinder's ruling is not built yet.
+/// The face of `s` over STEP's angles (or heights) `[u0, u1] x [v0, v1]`.
+fn patch(s: &Surface, u: [f64; 2], v: [f64; 2]) -> Brep {
+    let step = |a: f64, b: f64| -> Point2 {
+        match s {
+            Surface::Cone(k) => k.from_step(Point2::new(a, b)),
+            Surface::Sphere(k) => k.from_step(Point2::new(a, b)),
+            Surface::Torus(k) => k.from_step(Point2::new(a, b)),
+            _ => panic!("not a patch kind"),
+        }
+    };
+    let (lo, hi) = (step(u[0], v[0]), step(u[1], v[1]));
+    let bx = Extent2d::from_bounds(lo.x, lo.y, hi.x, hi.y).unwrap();
+    face(s, &Bound::Box(bx), &doc()).unwrap().body
+}
+
+fn unsupported_curve(err: &LocalError) -> bool {
+    matches!(
+        err,
+        LocalError::Unsupported(LocalCause::Extend(ExtendUnsupported::Curve(_)))
+    )
+}
+
+/// The quarter cylinder of radius 10 and height 20, its ruling at angle 0 turned out by
+/// `5/10` rad: the area `10·(π/2 + 0.5)·20`, the ruling at angle `-0.5`. Turned by 5 rad the
+/// arcs would close over themselves: refused.
 #[test]
-fn a_ruling_is_unsupported() {
+fn a_ruling_turns_round_its_cylinder() {
     let r = 10.0;
     let cyl = Surface::Cylinder(Cylinder::new(plain(), mm(r), Sense::Forward).unwrap());
     let u = PI / 2.0 * r;
@@ -478,14 +503,114 @@ fn a_ruling_is_unsupported() {
     let region = Region::new(rect, vec![], doc().resolution()).unwrap();
     let m = face(&cyl, &Bound::Region(region), &doc()).unwrap();
     let ruling = edge_through(&m.body, [r, 0.0, 10.0]);
-    let err = run(&m.body, &[ruling], 5.0, Continuation::Natural).unwrap_err();
+    let out = natural(&m.body, ruling, 5.0);
+    let want = r * (PI / 2.0 + 0.5) * 20.0;
+    assert!(rel(total_area(&out), want) < 1e-12, "{}", total_area(&out));
+    assert_eq!(counts(&out), (1, 4, 4));
+    let (c, s) = (fmath::cos(-0.5), fmath::sin(-0.5));
+    edge_through(&out, [r * c, r * s, 7.0]);
+    assert_eq!(class(&out), Class::Sheet);
+    let err = run(&m.body, &[ruling], 50.0, Continuation::Natural).unwrap_err();
+    assert!(matches!(refusal(err), ExtendRefusal::Wraps(_)));
+}
+
+/// A quarter of the cone of radius 10 at height 0 opening at 30 degrees, heights 0 to 10.
+/// The top parallel moved 4 along the generators rises `4·cos 30°`; the area is the quarter
+/// frustum's `(π/4)(r0 + r1)·slant`. The bottom one moved 25 passes the apex (20 down the
+/// generator): refused. A ruling moves by no closed form: unsupported.
+#[test]
+fn a_cone_s_parallel_moves_along_its_generators() {
+    let a = PI / 6.0;
+    let k = fmath::tan(a);
+    let cone = Surface::Cone(Cone::new(plain(), mm(10.0), a, Sense::Forward).unwrap());
+    let b = patch(&cone, [0.0, PI / 2.0], [0.0, 10.0]);
+    let rad = |v: f64| 10.0 + k * v;
+    let top = edge_through(&b, [0.0, rad(10.0), 10.0]);
+    let out = natural(&b, top, 4.0);
+    let v1 = 10.0 + 4.0 * fmath::cos(a);
+    let want = PI / 4.0 * (rad(0.0) + rad(v1)) * v1 / fmath::cos(a);
     assert!(
-        matches!(
-            err,
-            LocalError::Unsupported(LocalCause::Extend(ExtendUnsupported::Curve(_)))
-        ),
-        "{err:?}"
+        rel(total_area(&out), want) < 1e-12,
+        "{} {want}",
+        total_area(&out)
     );
+    assert!((vbox(&out)[5] - v1).abs() < 1e-9);
+    assert_eq!(counts(&out), (1, 4, 4));
+    assert_eq!(class(&out), Class::Sheet);
+    let bottom = edge_through(&b, [0.0, 10.0, 0.0]);
+    let err = run(&b, &[bottom], 25.0, Continuation::Natural).unwrap_err();
+    assert_eq!(refusal(err), ExtendRefusal::PastCentre(bottom));
+    let ruling = edge_through(&b, [rad(5.0), 0.0, 5.0]);
+    let err = run(&b, &[ruling], 1.0, Continuation::Natural).unwrap_err();
+    assert!(unsupported_curve(&err), "{err:?}");
+}
+
+/// The cap of the sphere of radius 4 above latitude 30 degrees (a seam, a pole) grown by 0.8
+/// down its meridians: latitude `π/6 - 0.2`, area `2πR²(1 - sin lat)`. Grown past the far
+/// pole: refused.
+#[test]
+fn a_sphere_s_cap_grows_down_its_meridians() {
+    let r = 4.0;
+    let sphere = Surface::Sphere(Sphere::new(plain(), mm(r), Sense::Forward).unwrap());
+    let b = patch(&sphere, [0.0, 2.0 * PI], [PI / 6.0, PI / 2.0]);
+    let rim = edge_through(&b, [r * fmath::cos(PI / 6.0), 0.0, r * 0.5]);
+    let out = natural(&b, rim, 0.8);
+    let lat = PI / 6.0 - 0.2;
+    let want = 2.0 * PI * r * r * (1.0 - fmath::sin(lat));
+    assert!(
+        rel(total_area(&out), want) < 1e-12,
+        "{} {want}",
+        total_area(&out)
+    );
+    assert!((vbox(&out)[2] - r * fmath::sin(lat)).abs() < 1e-9);
+    assert_eq!(counts(&out), counts(&b));
+    assert_eq!(class(&out), Class::Sheet);
+    let err = run(&b, &[rim], 4.0 * PI, Continuation::Natural).unwrap_err();
+    assert_eq!(refusal(err), ExtendRefusal::PastCentre(rim));
+}
+
+/// A quarter of the torus of radii 10 and 2, its tube angles 0 to π/4. The parallel at π/4
+/// moved 1 round the tube goes to `π/4 + 0.5` (a cylinder for its wall), the one at 0 moved
+/// 0.6 to `-0.3` (a plane, which meets the torus twice more): the area is
+/// `(π/2)·r·[R w + r sin w]` over the new angles. Moved 12 the meridians would close over
+/// themselves: refused. A meridian moves by no closed form: unsupported.
+#[test]
+fn a_torus_s_parallels_move_round_its_tube() {
+    let (big, r) = (10.0, 2.0);
+    let torus = Surface::Torus(Torus::new(plain(), mm(big), mm(r), Sense::Forward).unwrap());
+    let b = patch(&torus, [0.0, PI / 2.0], [0.0, PI / 4.0]);
+    let ring = |w: f64| big + r * fmath::cos(w);
+    let area =
+        |w0: f64, w1: f64| PI / 2.0 * r * (big * (w1 - w0) + r * (fmath::sin(w1) - fmath::sin(w0)));
+    let upper = edge_through(&b, [ring(PI / 4.0), 0.0, r * fmath::sin(PI / 4.0)]);
+    let lower = edge_through(&b, [ring(0.0), 0.0, 0.0]);
+    let out = natural(&b, upper, 1.0);
+    let w1 = PI / 4.0 + 0.5;
+    assert!(
+        rel(total_area(&out), area(0.0, w1)) < 1e-12,
+        "{}",
+        total_area(&out)
+    );
+    assert!((vbox(&out)[5] - r * fmath::sin(w1)).abs() < 1e-9);
+    assert_eq!(class(&out), Class::Sheet);
+    let out = natural(&b, lower, 0.6);
+    assert!(
+        rel(total_area(&out), area(-0.3, PI / 4.0)) < 1e-12,
+        "{}",
+        total_area(&out)
+    );
+    assert!((vbox(&out)[2] - r * fmath::sin(-0.3)).abs() < 1e-9);
+    assert_eq!(counts(&out), (1, 4, 4));
+    assert_eq!(class(&out), Class::Sheet);
+    let both = run(&b, &[upper, lower], 0.6, Continuation::Natural)
+        .unwrap()
+        .body;
+    assert!(rel(total_area(&both), area(-0.3, PI / 4.0 + 0.3)) < 1e-12);
+    let err = run(&b, &[upper], 12.0, Continuation::Natural).unwrap_err();
+    assert!(matches!(refusal(err), ExtendRefusal::Wraps(_)));
+    let meridian = edge_through(&b, [ring(0.3), 0.0, r * fmath::sin(0.3)]);
+    let err = run(&b, &[meridian], 1.0, Continuation::Natural).unwrap_err();
+    assert!(unsupported_curve(&err), "{err:?}");
 }
 
 /// The J: a square with a cut-out whose lower arm turns up to a tip `(2, 5)-(0, 5)`. The tip
@@ -515,4 +640,39 @@ fn a_tip_grown_into_its_own_face_is_refused() {
     let e = run(&b, &[tip], 4.0, Continuation::Natural).unwrap_err();
     let r = refusal(e.clone());
     assert!(matches!(r, ExtendRefusal::Crosses(_)), "{e:?}");
+}
+
+/// The J of the test above in the uv of the cylinder of radius 10: the tip (an arc of angle
+/// `θ`) moved up 2 adds `2·10·θ`; moved up 4 it crosses the upper arm, and the face's uv
+/// loop is refused as the plane's is.
+#[test]
+fn a_tip_grown_into_its_own_cylinder_face_is_refused() {
+    let r = 10.0;
+    let cyl = Surface::Cylinder(Cylinder::new(plain(), mm(r), Sense::Forward).unwrap());
+    let j = polygon(&[
+        [0.0, 0.0],
+        [10.0, 0.0],
+        [10.0, 10.0],
+        [0.0, 10.0],
+        [0.0, 8.0],
+        [8.0, 8.0],
+        [8.0, 2.0],
+        [2.0, 2.0],
+        [2.0, 5.0],
+        [0.0, 5.0],
+    ]);
+    let region = Region::new(j, vec![], doc().resolution()).unwrap();
+    let b = face(&cyl, &Bound::Region(region), &doc()).unwrap().body;
+    let tip = edge_through(&b, [r * fmath::cos(0.1), r * fmath::sin(0.1), 5.0]);
+    let out = natural(&b, tip, 2.0);
+    let EdgeShape::Curve { interval, .. } = &b.edge(tip).unwrap().geometry().shape else {
+        panic!("collapsed tip");
+    };
+    let grown = total_area(&b) + 2.0 * r * (interval.max() - interval.min());
+    assert!(rel(total_area(&out), grown) < 1e-12, "{}", total_area(&out));
+    let e = run(&b, &[tip], 4.0, Continuation::Natural).unwrap_err();
+    assert_eq!(
+        refusal(e),
+        ExtendRefusal::Crosses(b.faces().next().unwrap().id())
+    );
 }
