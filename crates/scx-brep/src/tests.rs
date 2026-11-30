@@ -157,6 +157,10 @@ fn fill(body: &Brep, s: &Ids) {
     let f = body.face(s.face).unwrap();
     assert_eq!(f.contains_uv(Point2::new(1.0, 1.0)), Some(UvSide::Inside));
     assert_eq!(f.bounding_box(), None);
+    // The uv extent's cell, filled by the first read, answers what the record's own search
+    // finds, every read.
+    let found = f.record().find_uv_extent();
+    assert_eq!((f.uv_extent(), f.uv_extent()), (found, found));
     let _ = cells::curve_box(body.tables().edges.get(s.edge).unwrap());
     assert_eq!(body.vertex(s.vertex).unwrap().edges().count(), 1);
     assert_eq!(body.bounding_box(), None);
@@ -479,10 +483,11 @@ fn record_sizes_stay_small() {
     use core::mem::size_of;
     // A face record is its surface by value plus sides and loops; a use its pcurve plus
     // 16 bytes; a vertex its point plus 8.
-    // The cells add a once-flag and a pointer per cell: 16 bytes each (research 63 §6.9),
-    // and a pointer to an edit's seed: 8. The content hash's cell (research 84 RB5) is a
-    // once-flag and a u64: 16 more on a face and on an edge.
-    assert!(size_of::<FaceRecord>() <= size_of::<Surface>() + 32 + 32 + 8 + 16);
+    // The cells add a once-flag and a pointer per cell: 16 bytes each (research 63 §6.9;
+    // three now: boundary, surface box, uv extent), and a pointer to an edit's seed: 8. The
+    // content hash's cell (research 84 RB5) is a once-flag and a u64: 16 more on a face and
+    // on an edge.
+    assert!(size_of::<FaceRecord>() <= size_of::<Surface>() + 32 + 48 + 8 + 16);
     assert!(size_of::<EdgeUse>() <= size_of::<UseGeom>() + 24);
     assert!(size_of::<VertexRecord>() <= 32);
     assert!(size_of::<EdgeGeom>() <= size_of::<EdgeShape>() + 24 + 16 + 16);

@@ -910,6 +910,7 @@ dependencies = [
  "scx-nurbs",
  "scx-planar",
  "scx-record",
+ "scx-stitch",
  "scx-surface",
 ]
 
