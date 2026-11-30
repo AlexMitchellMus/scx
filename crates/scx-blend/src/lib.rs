@@ -80,17 +80,20 @@ mod insert;
 mod leave;
 mod overflow;
 mod plan;
+mod query;
 mod setback;
 mod size;
 mod trace;
 
 pub use chain::{Chain, Link, sides};
 pub use corner::{
-    BlendOptions, ChamferCorner, CornerError, CornerEvent, CornerRoute, EdgeSetback, Fallback,
-    SetBack, SetbackError, SetbackWhy, TurnKind, classify, setbacks,
+    BlendOptions, ChamferCorner, ContinuityDemand, CornerError, CornerEvent, CornerRoute,
+    EdgeSetback, Fallback, SetBack, SetbackError, SetbackWhy, TurnKind, classify, setbacks,
 };
 pub use error::{PlanError, TraceError};
-pub use fill::{FillError, SetbackFill, g1_scale, setback_fill};
+pub use fill::{
+    FillContinuity, FillError, SetbackFill, SmoothFill, g1_scale, setback_fill, setback_fill_g2,
+};
 pub use geom::{BlendFace, FaceEnd, FaceRail, GeomError, Rib, faces};
 pub use insert::{Blended, InsertError, MadeFace, NoItems, blend, blend_with};
 pub use leave::{Leave, leaves};
@@ -98,6 +101,7 @@ pub use overflow::{OverflowPlan, Roll, RollWhy, plan_overflow};
 pub use plan::{
     Bend, BlendAsk, Corner, CornerKind, EndKind, JoinKind, Overflow, Plan, Planned, plan,
 };
+pub use query::edge_faces_along;
 pub use setback::{
     HoleError, Monotone, ScaleClaim, ScaleFound, ScaleGrid, ScaleProof, ScaleSearch, ScaleWhy,
     SectionArc, SetbackHole, Spring, open_scale, scaled_options, search_scale, setback_hole,

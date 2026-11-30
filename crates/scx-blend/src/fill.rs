@@ -22,22 +22,44 @@
 //! predicate, unchanged: G1 is not proved monotone in the scale, so it says
 //! [`Monotone::unproven`], and the answer is claimed least only where the grid's first scale
 //! holds.
+//!
+//! **G2 (row `BL14c`, step 6d).** [`setback_fill_g2`] fills the hole of rounds of a Gⁿ
+//! section (and circular ones) between planes. Each Gⁿ round's side is its blend's own
+//! section at the setback ([`Blend::section_at`] at the station there, the same ball's feet
+//! as the circle's), with the sweep of that section along the edge as its neighbour
+//! ([`Neighbour::Sweep`]): between planes along a line the round is that sweep. The patch is
+//! made tangent as the G1 fill's is, and the normal-curvature jump across every side is
+//! bounded ([`n_sided_curvature`]). Nothing makes the patch G2, so the result is
+//! [`FillContinuity::G2Unproven`] with the certified bound or none, never G2 asserted. A
+//! Gⁿ section needs an exact fit (62 F16; [`NetError::ContactNeedsExact`] before any work).
+//! Beside a face that is not a plane the fill can only be G1 (61 F11, 04 11-27): under
+//! [`ContinuityDemand::AcceptG1Fill`] it is built G1 and says so
+//! ([`FillContinuity::G1Beside`], the warning), under [`ContinuityDemand::RefuseBelowG2`]
+//! refused ([`FillError::BelowG2`]).
 
-use scx_brep::{Brep, Document, FaceId};
-use scx_curve::Curve;
-use scx_make::{Neighbour, OuterJoin, PatchError, PatchSide, TangentFaces, n_sided_tangent};
+use std::sync::Arc;
+
+use scx_brep::{Brep, Document, EdgeId, FaceId};
+use scx_curve::{Curve, Curve2, Line, Line2};
+use scx_make::{
+    CurvatureJump, Neighbour, OuterJoin, PatchError, PatchSide, TangentFaces, n_sided_curvature,
+    n_sided_tangent,
+};
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Vec3;
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_surface::Surface;
+use scx_surface::blend::{
+    Blend, NetError, NetFit, Section, SectionMemo, Side, Size as BallSize, StationCache, Support,
+};
 
-use crate::corner::BlendOptions;
+use crate::corner::{BlendOptions, ContinuityDemand, ask_of};
 use crate::setback::{
-    HoleError, Monotone, ScaleGrid, ScaleSearch, SetbackHole, Spring, scaled_options, search_scale,
-    setback_hole,
+    HoleError, Monotone, ScaleGrid, ScaleSearch, SectionArc, SetbackHole, Spring, hole,
+    scaled_options, search_scale, setback_hole,
 };
 use crate::{BlendAsk, Corner, Plan};
 
@@ -87,6 +109,20 @@ pub enum FillError {
     },
     /// The patch was not made ([`n_sided_tangent`]).
     Patch(PatchError),
+    /// A Gⁿ round's section at the setback was not made, or a Gⁿ section was asked with a
+    /// fit other than exact ([`NetError::ContactNeedsExact`], 62 F16).
+    Net {
+        /// The round's edge.
+        edge: EdgeId,
+        /// Why.
+        cause: NetError,
+    },
+    /// G2 was asked beside a face that is not a plane, where the fill can only be G1, under
+    /// [`ContinuityDemand::RefuseBelowG2`].
+    BelowG2 {
+        /// The face.
+        face: FaceId,
+    },
 }
 
 impl FillError {
@@ -97,6 +133,8 @@ impl FillError {
             Self::Hole(e) => e.kind(),
             Self::NotPlane { .. } => ErrorKind::Defect,
             Self::Patch(e) => e.kind(),
+            Self::Net { cause, .. } => cause.kind(),
+            Self::BelowG2 { .. } => ErrorKind::Refused,
         }
     }
 
@@ -107,6 +145,8 @@ impl FillError {
             Self::Hole(_) => "setback_fill_hole",
             Self::NotPlane { .. } => "setback_fill_not_plane",
             Self::Patch(e) => e.name(),
+            Self::Net { cause, .. } => cause.name(),
+            Self::BelowG2 { .. } => "setback_fill_below_g2",
         }
     }
 }
@@ -117,6 +157,13 @@ impl core::fmt::Display for FillError {
             Self::Hole(e) => write!(f, "setback fill: {e}"),
             Self::NotPlane { face } => write!(f, "setback fill: face {face:?} is not a plane"),
             Self::Patch(e) => write!(f, "setback fill: {e}"),
+            Self::Net { edge, cause } => {
+                write!(f, "setback fill: the round along edge {edge:?}: {cause}")
+            }
+            Self::BelowG2 { face } => write!(
+                f,
+                "setback fill: G2 refused beside face {face:?}, which is not a plane"
+            ),
         }
     }
 }
@@ -179,6 +226,243 @@ pub fn setback_fill(
     })
 }
 
+/// What a G2 corner's fill is ([`setback_fill_g2`]): never G2 asserted.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum FillContinuity {
+    /// Built for G2 and not proved so: the normal-curvature jump across every side, outer
+    /// and inner, bounded where it could be.
+    G2Unproven {
+        /// The largest bound over every side (1/mm); `None` where any side has none.
+        jump: Option<f64>,
+        /// For each side of the hole (as [`SetbackFill::faces`]'s outer joins), the jump to
+        /// its round's or face's normal curvature across it.
+        outer: Vec<CurvatureJump>,
+        /// For each inner side of the fill, the jump between its two faces.
+        inner: Vec<CurvatureJump>,
+    },
+    /// G2 asked beside `face`, which is not a plane: built as the G1 fill, this the warning
+    /// (04 11-27; [`ContinuityDemand::AcceptG1Fill`]).
+    G1Beside {
+        /// The face.
+        face: FaceId,
+    },
+}
+
+/// A G2 corner's fill and what continuity it has ([`setback_fill_g2`]).
+#[derive(Debug, Clone)]
+pub struct SmoothFill {
+    /// The fill; its hole's sections of Gⁿ rounds are their Gⁿ curves on `[0, 1]`.
+    pub fill: SetbackFill,
+    /// Its continuity.
+    pub continuity: FillContinuity,
+}
+
+/// The hole at `corner` under `opts` filled for G2 (module docs): rounds of a Gⁿ or a
+/// circular section between planes, each Gⁿ side the round's own section at the setback
+/// with the round's sweep as its neighbour, the curvature jump across every side bounded.
+/// In order, before any work: a Gⁿ round under a fit other than exact is refused; a face of
+/// a round that is not a plane lowers the fill to G1 ([`FillContinuity::G1Beside`]) or,
+/// under [`ContinuityDemand::RefuseBelowG2`], refuses it. Each certificate piece is one
+/// unit of `budget` and polls `stop`.
+///
+/// # Errors
+///
+/// [`FillError::Net`] over [`NetError::ContactNeedsExact`] for a Gⁿ round with an inexact
+/// fit, over the station's or section's error where a Gⁿ section is not made;
+/// [`FillError::BelowG2`] as above; [`FillError::Hole`] as [`setback_hole`] (rounds of a Gⁿ
+/// section taken too); [`FillError::Patch`] as [`n_sided_curvature`] or
+/// [`n_sided_tangent`]; [`FillError::NotPlane`] where a spring's face is not a plane.
+pub fn setback_fill_g2(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    corner: &Corner,
+    opts: &BlendOptions,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<SmoothFill, FillError> {
+    if opts.fit != NetFit::Exact {
+        for &edge in corner.blended() {
+            if let Some(Section::Smooth { order, .. }) = ask_of(plan, asks, edge).map(|a| a.section)
+            {
+                let cause = NetError::ContactNeedsExact {
+                    fit: opts.fit,
+                    order,
+                };
+                return Err(FillError::Net { edge, cause });
+            }
+        }
+    }
+    if let Some(face) = curved_face(body, corner) {
+        return match opts.continuity {
+            ContinuityDemand::RefuseBelowG2 => Err(FillError::BelowG2 { face }),
+            ContinuityDemand::AcceptG1Fill => {
+                let (fill, _) = fill_of(body, plan, asks, corner, opts, Target::G1, budget, stop)?;
+                Ok(SmoothFill {
+                    fill,
+                    continuity: FillContinuity::G1Beside { face },
+                })
+            }
+        };
+    }
+    let (fill, jumps) = fill_of(body, plan, asks, corner, opts, Target::G2, budget, stop)?;
+    let [outer, inner] = jumps.unwrap_or_default();
+    let jump = outer
+        .iter()
+        .chain(&inner)
+        .try_fold(0.0_f64, |m, j| j.bound().map(|b| m.max(b)));
+    Ok(SmoothFill {
+        fill,
+        continuity: FillContinuity::G2Unproven { jump, outer, inner },
+    })
+}
+
+/// A G2 fill's curvature jumps: outer, inner.
+type Jumps = [Vec<CurvatureJump>; 2];
+
+/// The continuity a fill is built for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Target {
+    G1,
+    G2,
+}
+
+/// The first face of `corner`'s rounds that is not a plane, in the rounds' order and each
+/// round's fin order.
+fn curved_face(body: &Brep, corner: &Corner) -> Option<FaceId> {
+    corner
+        .blended()
+        .iter()
+        .filter_map(|&e| body.edge(e))
+        .flat_map(|e| e.fins().map(|f| f.face).collect::<Vec<_>>())
+        .find(|&f| {
+            body.face(f)
+                .is_some_and(|x| !matches!(x.surface(), Surface::Plane(_)))
+        })
+}
+
+/// The fill of rounds of a Gⁿ or circular section (module docs), tangent; with the
+/// curvature jumps (outer, inner) where `target` is G2.
+#[allow(clippy::too_many_arguments)] // the corner's inputs, the target and the limits
+fn fill_of(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    corner: &Corner,
+    opts: &BlendOptions,
+    target: Target,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(SetbackFill, Option<Jumps>), FillError> {
+    let mut hole = hole(body, plan, asks, corner, opts, true)?;
+    let n = hole.sections.len();
+    let mut sides = Vec::with_capacity(2 * n);
+    let mut neighbours = Vec::with_capacity(2 * n);
+    let mut memo = SectionMemo::new();
+    for (section, spring) in hole.sections.iter_mut().zip(&hole.springs) {
+        let Curve::Circle(circle) = &section.curve else {
+            return Err(FillError::Hole(HoleError::NotCircle { edge: section.edge }));
+        };
+        let axis = circle.frame().z().as_vec();
+        match ask_of(plan, asks, section.edge).map(|a| a.section) {
+            Some(smooth @ Section::Smooth { .. }) => {
+                let curve = smooth_section(body, section, axis, smooth, &mut memo)?;
+                section.curve = Curve::Nurbs(Arc::new(curve));
+                section.over = Extent1d::new(0.0, 1.0).ok_or(defect("the unit interval"))?;
+                neighbours.push(Neighbour::Sweep { axis });
+            }
+            _ => neighbours.push(Neighbour::Cylinder {
+                origin: section.centre,
+                axis,
+            }),
+        }
+        sides.push(PatchSide::new(section.curve.clone(), section.over));
+        sides.push(bezier(spring)?);
+        neighbours.push(Neighbour::Plane {
+            normal: plane_normal(body, spring.face)?,
+        });
+    }
+    let doc = Document::with_resolution(body.resolution());
+    let (sheet, faces, jumps) = match target {
+        Target::G1 => {
+            let made = n_sided_tangent(&sides, &neighbours, &doc, budget, stop)?;
+            (made.body, made.faces, None)
+        }
+        Target::G2 => {
+            let made = n_sided_curvature(&sides, &neighbours, &doc, budget, stop)?;
+            let c = made.faces;
+            (made.body, c.tangent, Some([c.outer, c.inner]))
+        }
+    };
+    Ok((SetbackFill { hole, sheet, faces }, jumps))
+}
+
+/// The Gⁿ section of `section`'s round (direction `axis` along its edge) at the setback:
+/// the round's blend between its two planes, the spine the edge's line, each rail the line
+/// through its rail end along the edge in the plane's uv, the ball's radius, `smooth`; its
+/// section at the station in the section's plane ([`Blend::section_at`]), from `ends[0]`
+/// to `ends[1]` as the arc runs.
+fn smooth_section(
+    body: &Brep,
+    section: &SectionArc,
+    axis: Vec3,
+    smooth: Section,
+    memo: &mut SectionMemo,
+) -> Result<NurbsCurve<3>, FillError> {
+    let edge = section.edge;
+    let net = |cause| FillError::Net { edge, cause };
+    let mut supports = Vec::with_capacity(2);
+    for (end, face) in section.ends.into_iter().zip(section.faces) {
+        let Some(Surface::Plane(plane)) = body.face(face).map(|x| x.surface().clone()) else {
+            return Err(FillError::NotPlane { face });
+        };
+        let f = plane.frame();
+        let (o, x, y, z) = (f.origin(), f.x().as_vec(), f.y().as_vec(), f.z().as_vec());
+        let uv = Point2::new((end - o).dot(x), (end - o).dot(y));
+        let rail = Line2::new(uv, Vec2::new(axis.dot(x), axis.dot(y)))
+            .map_err(|_| defect("a rail along the edge"))?;
+        let side = if (section.centre - end).dot(z) > 0.0 {
+            Side::Front
+        } else {
+            Side::Back
+        };
+        supports.push(Support::new(
+            Arc::new(Surface::Plane(plane)),
+            side,
+            Curve2::Line(rail),
+        ));
+    }
+    let [s0, s1] = <[Support; 2]>::try_from(supports).map_err(|_| defect("two supports"))?;
+    // the edge's point in the section's plane: from the first rail end along its plane,
+    // square to the edge, to the second plane (through the second rail end)
+    let [p, q] = section.ends;
+    let [n0, n1] = section.faces.map(|f| plane_normal(body, f));
+    let (n0, n1) = (n0?, n1?);
+    let u = axis.cross(n0);
+    let foot = p + u * ((q - p).dot(n1) / u.dot(n1));
+    let spine = Line::new(foot, axis).map_err(|_| defect("the section's spine"))?;
+    let blend = Blend::new(
+        [s0, s1],
+        Curve::Line(spine),
+        BallSize::Constant(section.radius),
+        smooth,
+    )
+    .map_err(|_| defect("the round's blend"))?;
+    let station = blend
+        .station_in(0.0, &mut StationCache::new())
+        .map_err(|e| net(NetError::Station(e)))?;
+    let curve = blend
+        .section_at(&station, memo)
+        .map_err(|e| net(NetError::Section(e)))?;
+    Ok(curve.curve().clone())
+}
+
+/// A defect of the fill's own construction.
+const fn defect(why: &'static str) -> FillError {
+    FillError::Patch(PatchError::Defect { why })
+}
+
 /// The spring as the quadratic Bezier `P, X, Q` over `[0, 1]`: the parabola itself.
 fn bezier(spring: &Spring) -> Result<PatchSide, FillError> {
     let [p, q] = spring.ends;
@@ -193,10 +477,7 @@ fn bezier(spring: &Spring) -> Result<PatchSide, FillError> {
     let unit = Extent1d::new(0.0, 1.0).ok_or(FillError::Patch(PatchError::Defect {
         why: "the unit interval",
     }))?;
-    Ok(PatchSide::new(
-        Curve::Nurbs(std::sync::Arc::new(curve)),
-        unit,
-    ))
+    Ok(PatchSide::new(Curve::Nurbs(Arc::new(curve)), unit))
 }
 
 /// The normal of a plane face.
