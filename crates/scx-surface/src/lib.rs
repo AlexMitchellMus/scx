@@ -120,6 +120,7 @@ mod plane;
 mod procedural;
 mod project;
 mod recognize;
+mod revolution;
 mod sphere;
 mod surface;
 mod to_nurbs;
@@ -165,6 +166,7 @@ pub use procedural::{
 };
 pub use project::{ProjectError, Projected, drop_curve, project_curve};
 pub use recognize::{Candidate, Recognized, Written, candidates, recognize, recognize_written};
+pub use revolution::{Profile, Turned};
 pub use sphere::Sphere;
 pub use surface::{NormalBend, Surface};
 pub use torus::Torus;

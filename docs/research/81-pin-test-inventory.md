@@ -8409,3 +8409,84 @@ Sources: the pin's `to_kernel` handling as reference (it closes loops in space),
 the record itself; no other kernel's code read.
 
 Proposed 04 row: `| 11-30 | Ruled 11-30 (coordinator), for review | PR1c: scx-import-sc inserts a collapsed edge where a spline face loop's uv jumps across a side the surface collapses to the loop vertex; records 4431 and 5413 build (5413 truth+pin; 4431 unsupported nurbs); no row worse. Accepted. | For: the record is valid and the pin builds it; the build already inserts pole edges. Against: the exact writer still knows no spline pole. Open: a writer-level spline pole (STEP callers). | 81 §69 |`
+
+## 70. PR1g as built (11-30)
+
+Both PR1f defects are fixed exactly; neither needed a refusal.
+
+**`sweeps/5323#8` `loose_span`: a touching point cut a lying span in two.** The call unions two mitred tubes.
+They share the lower half of the mitre ellipse: one edge on each, from (0,-5,-30) through (-5,0,-35) to
+(0,5,-30). The half lies on the other tube's cylinder face for its whole length. That face's uv box starts
+at the axial coordinate -5, which the ellipse touches from inside at (-5,0,-35). Stage 2 reads the span with
+`curve_on_surface`, which goes to `Path::clip` because every event is near. The plane of that box side meets
+the ellipse in a double root, and rounding split it into two roots 5.6e-8 apart in parameter (the usual
+sqrt-epsilon spread of a tangential root; Patrikalakis-Maekawa, *Shape Interrogation*, ch. 5 on tangential
+intersections). The window between the two roots is the curve at the side, 2e-14 outside it. `uv_in` read
+that window as outside, so the span came back as two pieces. The inner end of each piece had no point, so
+stage 4 raised `LooseSpan`. Fix (`scx-surface/src/intersect.rs`, `Path::clip`): a window's middle is tested
+with `uv_near(mid, se, tol)`. This is the rule `uv_near` already states and stage 4 uses: a point within
+`tol` of a side is on it. Planes and the `along` branch are unchanged.
+
+**`sweeps/5324#24` `build`: a ring's hole loop came first.** The final union closes a square ring. The top
+faces of the two operands (and the bottom faces) are coplanar and join along two separate edges into one
+face with a hole. In `spliced`, the two-operand path writes the loops in the order the walk finds them. Here
+the hole's clockwise loop came first, and `Draft::finish` refused the face with `LoopOrientation` (loop 0
+must be the counter-clockwise outer loop). Fix (`scx-boolean/src/build.rs`, `spliced`): when loop 0 has
+negative uv area, the loop of largest positive area is moved to the front, and the loops are written again
+so their periods are placed from it. The rewrite runs only where the build failed before. Shoelace areas
+over the written loops are the standard outer-loop test (Mäntylä, *An Introduction to Solid Modeling*, faces
+with rings).
+
+The pin was not read for either fix. Both are local tolerance and order rules, judged against closed forms.
+
+**Outcomes (truth).** `5324#24` builds, `built truth`: V = 3200, the closed form. `5323#12` builds, `built
+truth`: V = π·25·75 = 5890.4862. `5323#8` builds `unchecked`: the replay has no truth entry for that call, and
+its closed form π·25·55 = 4319.69 is not yet asserted there (Open).
+
+**Other rows (re-blessed, no row worse).** These rows also cleared: `booleans/3011#8` (`loose_span` to `built
+truth+pin`), `booleans/4058#6` (`build` to `built truth+pin`), `ladder/02-booleans/025#6` (`build` to `built
+truth+pin`) and `fillets/20421#8` (`classify_seeds` to `built pin`). In total, 7 rows improve and the other
+rows are unchanged. `crashes/2357#270` is not touched and stays open.
+
+**Tests.**
+- `scx-surface/tests/tangent_side.rs` (new): the half mitre ellipse on its tube face, with the face's box
+  side touching it. `curve_on_surface` and `intersect_curve` each give one span over the whole interval, at
+  tol 1e-8, 1e-6 and 1e-5. Before the fix: two pieces split at 2π ± 2.8e-8.
+- `scx-boolean/tests/ring_union.rs` (new): a 64×44 ring with a 56×36 hole, 4 thick, cut at a corner and
+  rebuilt from its two pieces, in two variants: `ring_closed_by_a_square_cut_bar` and
+  `ring_closed_by_a_mitred_bar`. The union runs in both
+  orders and must give V = A·h = 3200 and 10 faces, two of them with two loops. Before the fix: `Err(build)`.
+
+No test was removed or weakened.
+
+**Added work (side-channel counters over the whole `t_booleans` replay, then removed).**
+- `clip`: 8101 windows. 5667 are inside at once, so their cost is unchanged. 2434 read outside by `uv_in`
+  now pay one `uv_near` (its sides and a second `uv_in`). 31 of those are kept as within `tol`.
+- `spliced`: 1173 loop sets. 991 single-loop sets pay nothing. 181 multi-loop sets pay one shoelace over
+  loop 0. 3 are rewritten, and all three failed before.
+
+**Time (release, the shared 20-core host, `--light`, noisy).** Before: 61.8 s and 46.3 s. After: 47.0 s and
+45.5 s. No change beyond noise.
+
+**Decisions (JUDGED, for review).**
+- *Window test within tol (`uv_near`) rather than merging roots closer than some epsilon.*
+  - For: it is the tolerance rule the module already states. It needs no new constant. It handles the split
+    pair and a pair landing just outside alike. When both ends of a window are roots of one side's plane, the
+    window's middle is its farthest point from that plane, so the test is exact there.
+  - Against: a window between cuts from different sides is judged by its middle alone, so a curve that runs
+    along within tol of a side for a stretch reads as on the face.
+  - Adversarial check: such a curve is within the face's tolerance along the whole stretch, so reading it on
+    the face is consistent with how stage 4 places a point. A root-merging epsilon would need a scale and
+    would miss the case where the pair falls outside.
+- *Reorder after `exact_loops`, keyed on loop 0's sign, rather than sorting loops in the walk.*
+  - For: the change is confined to the failing case. The 181 multi-loop sets that already built keep their
+    output byte for byte.
+  - Against: in the 3 reordered cases the loops are written twice.
+  - Adversarial check: the largest positive area is the outer loop for any valid face in a period-free uv
+    chart. For a face that wraps a period, if no loop has positive area, the loops are left as they are and
+    the finish check still refuses with its own cause.
+
+**Open.** Assert `5323#8`'s closed form (4319.69) in the replay's truth table. Add an scx-boolean truth test of
+the mitred-tube union: built from testkit cylinders cut by half-spaces it did not reproduce the shared
+half-edge, so the cause is covered by the scx-surface test and the replay row. `crashes/2357#270` and the other
+PR1b/PR1d defects stay open.

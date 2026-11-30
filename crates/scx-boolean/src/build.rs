@@ -724,8 +724,35 @@ fn spliced(
             *edge = pole_use(&mut m.draft, &mut seen, *edge, *sense)?;
         }
     }
-    let view = m.draft.face(survivor).ok_or_else(defect)?;
-    Ok(m.draft.exact_loops(view.surface(), &seqs, &doc))
+    let surface = m.draft.face(survivor).ok_or_else(defect)?.surface().clone();
+    let loops = match m.draft.exact_loops(&surface, &seqs, &doc) {
+        Ok(loops) => loops,
+        Err(e) => return Ok(Err(e)),
+    };
+    // The walk finds the loops in the order of the uses it starts from, so where the
+    // pieces close round a hole (faces of the two operands joined along two separate
+    // edges, a ring closed by a union) the hole's loop may come first. The outer loop
+    // runs counter-clockwise in uv and goes first: the loop of largest area, written
+    // again with the others after it so their periods are placed from it.
+    let area = |lp: &LoopRecord| shoelace(&ring(lp));
+    if loops.len() < 2 || loops.first().is_none_or(|lp| area(lp) >= 0.0) {
+        return Ok(Ok(loops));
+    }
+    let outer = loops
+        .iter()
+        .enumerate()
+        .skip(1)
+        .map(|(k, lp)| (k, area(lp)))
+        .filter(|&(_, a)| a > 0.0)
+        .max_by(|p, q| p.1.total_cmp(&q.1));
+    let Some((k, _)) = outer else {
+        return Ok(Ok(loops));
+    };
+    let Some(head) = seqs.get_mut(..=k) else {
+        return Ok(Ok(loops));
+    };
+    head.rotate_right(1);
+    Ok(m.draft.exact_loops(&surface, &seqs, &doc))
 }
 
 /// Joins a face's loops that pass one vertex into one loop: the face's boundary there

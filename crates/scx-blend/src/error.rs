@@ -105,6 +105,18 @@ pub enum TraceError {
         /// The step the rule asked for there.
         step: f64,
     },
+    /// The edge's two faces meet tangentially at its end `t` (they continue each other
+    /// there, as a bore's intersection with a revolved cut does where the two touch): the
+    /// rails' system turns singular there, its contraction rate growing as the inverse
+    /// fourth power of the faces' angle off tangency, so a march toward the end never
+    /// reaches it ([`Self::Stalled`] after 65,536 spans). Refused before the
+    /// march. The pin runs the blend out where the faces turn tangent; that run-out is not built.
+    TangentEnd {
+        /// The edge.
+        edge: EdgeId,
+        /// The end's spine parameter.
+        t: f64,
+    },
     /// The stations' planes fold at `t` (row `BL44`): the planes square to the spine meet
     /// between the spine and the ball's centre, so the centre runs back along its path as the
     /// spine runs on and the face's `u` would reverse. The trace takes a spine through the
@@ -218,6 +230,7 @@ impl TraceError {
             | Self::NoCrossing { .. }
             | Self::Grazing { .. }
             | Self::Stalled { .. }
+            | Self::TangentEnd { .. }
             | Self::Folds { .. }
             | Self::Undecided { .. } => ErrorKind::Unsupported,
             Self::Exhausted(_) => ErrorKind::Exhausted,
@@ -243,6 +256,7 @@ impl TraceError {
             Self::StartsOutside { .. } => "trace_starts_outside",
             Self::TooTight { .. } => "trace_too_tight",
             Self::Stalled { .. } => "trace_stalled",
+            Self::TangentEnd { .. } => "trace_tangent_end",
             Self::Folds { .. } => "trace_folds",
             Self::RegionUnproved { .. } => "trace_region_unproved",
             Self::Station { .. } => "trace_station",
@@ -302,6 +316,11 @@ impl fmt::Display for TraceError {
                 f,
                 "along edge {edge:?} the march stalls at t = {t}: its step has shrunk to {step} \
                  and the leg takes too many spans"
+            ),
+            Self::TangentEnd { edge, t } => write!(
+                f,
+                "edge {edge:?}'s faces meet tangentially at its end t = {t}: the march cannot \
+                 reach it"
             ),
             Self::Folds { edge, t } => write!(
                 f,
