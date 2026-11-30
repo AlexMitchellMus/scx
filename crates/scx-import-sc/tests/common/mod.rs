@@ -126,5 +126,6 @@ pub fn float_offsets(value: &Value) -> Vec<usize> {
     walk(value, &mut out, &mut at);
     at
 }
+pub mod fixtures;
 pub mod record_samples;
 pub mod record_writer;
