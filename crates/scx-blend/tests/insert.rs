@@ -366,3 +366,170 @@ fn the_error_names_are_stable() {
     assert_eq!(e.kind(), ErrorKind::Unsupported);
     assert_eq!(InsertError::Stopped.kind(), ErrorKind::Cancelled);
 }
+
+/// A round bar of radius 5 along z from -1 cut by a plane through (0, 0, 5) tilted 20° about
+/// x, its wall's seam turned `seam` degrees about z from x: the top rim is one closed edge
+/// whose vertex sits on the seam, and a rail traced from there leaves the wall off the seam
+/// wherever the wedge is not symmetric about it. Returns the body, the rim and the top face.
+fn tilted_bar(seam: f64) -> (Brep, EdgeId, FaceId) {
+    let doc = Document::default();
+    let (s, c) = scx_num::fmath::sin_cos(20f64.to_radians());
+    let (x, z) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, -s, c));
+    let y = z.cross(x);
+    let o = p(0.0, 0.0, 5.0) - x * 30.0 - y * 30.0 - z * 40.0;
+    let slab = made::block(
+        &Frame::new(o, z, x).unwrap(),
+        [mm(60.0), mm(60.0), mm(40.0)],
+        &doc,
+    )
+    .unwrap()
+    .body;
+    let (sa, ca) = scx_num::fmath::sin_cos(seam.to_radians());
+    let axes = Frame::new(
+        p(0.0, 0.0, -1.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(ca, sa, 0.0),
+    );
+    let bar = made::cylinder(&axes.unwrap(), mm(5.0), mm(20.0), &doc)
+        .unwrap()
+        .body;
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let body = scx_boolean::boolean(&bar, &slab, scx_boolean::BooleanOp::Intersect, &mut cx)
+        .unwrap()
+        .body;
+    let plane = |f: FaceId| matches!(body.face(f).unwrap().surface(), Surface::Plane(_));
+    let rim = body
+        .edges()
+        .find(|e| {
+            let high = match e.shape() {
+                EdgeShape::Curve { curve, interval } => curve.point(interval.mid()).z > 2.0,
+                EdgeShape::Collapsed => false,
+            };
+            high && e.fins().any(|f| plane(f.face)) && e.fins().any(|f| !plane(f.face))
+        })
+        .unwrap()
+        .id();
+    let top = body
+        .edge(rim)
+        .unwrap()
+        .fins()
+        .map(|f| f.face)
+        .find(|f| plane(*f));
+    (body, rim, top.unwrap())
+}
+
+/// The body passes the check as a solid. Its contract is not asked: on these net faces
+/// the contract's certified orientation sign stays undecided at its cell cap whether or not
+/// a rail is split (doc 80, "BL-ins as built", Open).
+fn solid(b: &Brep) {
+    let d = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    let report = scx_check::check(b, &mut cx, Scope::Import).unwrap();
+    assert_eq!(report.class, Class::Solid, "{report:?}");
+}
+
+/// The areas of the wall and of the plane face beside the blend face `made`, and the
+/// length of the wall's edges along `made`.
+fn wall_top_rail(b: &Brep, made: FaceId) -> (f64, f64, f64) {
+    let measure = |f: FaceId| {
+        let face = b.face(f).unwrap();
+        let acc = RelAccuracy::new(1e-12).unwrap();
+        let est = scx_mass::face_area(
+            face,
+            acc,
+            &mut Scratch::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        );
+        est.unwrap().value
+    };
+    let mut beside = b.edges().filter(|e| e.fins().any(|f| f.face == made));
+    let (mut wall, mut top, mut rail) = (None, None, 0.0);
+    for e in beside.by_ref() {
+        for f in e.fins().map(|f| f.face).filter(|f| *f != made) {
+            match b.face(f).unwrap().surface() {
+                Surface::Cylinder(_) => {
+                    wall = Some(f);
+                    let acc = RelAccuracy::new(1e-12).unwrap();
+                    let len = scx_mass::edge_length(
+                        e,
+                        acc,
+                        &mut Scratch::new(),
+                        &mut Budget::unlimited(),
+                        &Stop::new(),
+                    );
+                    rail += len.unwrap().value;
+                }
+                Surface::Plane(_) => top = Some(f),
+                _ => {}
+            }
+        }
+    }
+    (measure(wall.unwrap()), measure(top.unwrap()), rail)
+}
+
+#[test]
+fn a_closed_rim_round_meets_the_wall_seam_wherever_it_lies() {
+    // The ball's centre runs where the cylinder of radius 4 meets the plane offset 1 into
+    // the bar. The wall's rail is the centre pushed out to radius 5, so the wall below it
+    // is 2π·5 times the mean height 6 - 1/cos 20°; the top's rail is the centre pushed 1
+    // along the plane's normal, an ellipse of area 16π/cos 20°.
+    let c = scx_num::fmath::cos(20f64.to_radians());
+    let (wall, top) = (TAU * 5.0 * (6.0 - 1.0 / c), 16.0 * PI / c);
+    let mut rails = Vec::new();
+    for (seam, split) in [(0.0, true), (37.0, true), (90.0, false)] {
+        let (body, rim, _) = tilted_bar(seam);
+        let got = run(&body, &[ask(vec![rim], 1.0)]).unwrap();
+        let out = &got.done.body;
+        solid(out);
+        assert_eq!(out.faces().len(), 4);
+        // where the rail leaves the wall off the seam it is split there: one more edge
+        assert_eq!(out.edges().len(), if split { 6 } else { 5 }, "seam {seam}");
+        let (w, t, rail) = wall_top_rail(out, got.made[0].face());
+        close(w, wall);
+        close(t, top);
+        rails.push((rail, vol(out)));
+    }
+    // the volume has no closed form here, but turning the seam must not change it
+    for (r, v) in &rails {
+        close(*r, rails[2].0);
+        close(*v, rails[2].1);
+    }
+}
+
+#[test]
+fn a_held_setback_chamfer_on_a_closed_rim_is_the_same_wherever_the_seam_lies() {
+    // The wedge runs from 70° to 110° round the rim, so the chamfer holds its setbacks
+    // (row BL17c) and is inserted on its net; turning the seam moves only the vertex.
+    let mut seen: Vec<((f64, f64, f64), f64)> = Vec::new();
+    for seam in [0.0, 37.0, 90.0] {
+        let (body, rim, top) = tilted_bar(seam);
+        let size = Size::Chamfer(scx_blend::Chamfer::Distances {
+            first: mm(1.0),
+            second: mm(0.6),
+            along: top,
+        });
+        let chamfer = BlendAsk {
+            edges: vec![rim],
+            size,
+            section: Section::Chord,
+        };
+        let got = run(&body, &[chamfer]).unwrap();
+        let out = &got.done.body;
+        solid(out);
+        assert!(matches!(
+            out.face(got.made[0].face()).unwrap().surface(),
+            Surface::Procedural(_)
+        ));
+        seen.push((wall_top_rail(out, got.made[0].face()), vol(out)));
+    }
+    let ((w0, t0, r0), v0) = seen[2];
+    for ((w, t, r), v) in &seen {
+        close(*w, w0);
+        close(*t, t0);
+        close(*r, r0);
+        close(*v, v0);
+    }
+}

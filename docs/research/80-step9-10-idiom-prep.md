@@ -3300,3 +3300,37 @@ No test was removed or weakened.
 - `Join::Round` (OF4).
 - A narrower result gate.
 - Non-analytic faces, as `offset_faces` refuses them.
+
+## BL-ins as built (11-30)
+
+Picks up BL17c Open 6. Part (a), blends on a closed single-vertex rim, is built. Part (b), an arc whose ends meet curved boundary edges (`Unrolled NotLine`), is still open (below).
+
+**What failed.** A closed edge has one vertex `v` at both ends. Its `FaceEnd::Join` rib at the run's start is shared, so the blend face's seam is that one rib. A cylinder's wall from `made::cylinder` or the boolean has its own seam edge running from `v` down the face. `reend` moves the seam's end to the rail vertex, and it needs that vertex within the reach of the seam. On a rim square to the axis, and on the cone and sphere cases, the round's section through `v` lies in the seam's plane, so the rail's start foot is on the seam. On the tilted bar (a plane at 20° cutting a radius-5 bar) the section through `v` is turned. The wall's rail leaves `v` about 0.45 mm round from the seam, and insertion was `InsertError::Trim { edge: seam, vertex: v }`. This happened for every size, which is why BL17c could only test its held chamfer at the trace.
+
+**Decision: split the closed rail where it crosses the seam (option B).**
+- Option A, as in the pin (`blend/join.rs`, `make_join_topology` with `SM_FV_RAIL_X_EDGEUSE`): move the join section so it lies where the rail crosses the side edge. For: the topology stays minimal (one rail edge per support). Against: the trace starts at `v`, so the run has to be re-traced or re-parametrised to start at the crossing. A closed run has no free end to slide. The pin allows at most one such edge per side, and on a closed run the two supports' seams can lie at different places, so one join cannot sit on both.
+- Option B (chosen): the rail is still traced from `v`. `Insert::crossings` finds where each support's closed rail crosses each other edge of that support at `v`, and `rails` splits the rail edge there. The pieces share the rail curve and its pcurves, each over its own run, and the seam is re-ended at the cut vertex as before. For: it is local to insertion; there is no trace change, so the rib is unchanged; it handles a seam on either or both supports; and a rail whose end already meets its seam is left as one edge. Against: a seamed support gets one more vertex and edge. A later heal could merge them, but the face stays valid without that.
+- Option C: rebuild the wall's seam curve so it passes through the rail start. Against: it moves a support edge the blend does not own, and on a non-ruled face a seam is not free to move.
+- Adversarial check on B. (1) Could a crossing land on the rail's own end? The cut is only made when the rail's start foot is more than the reach from the edge, and the root has to lie strictly inside the run. Otherwise it is `Trim` by name, never a zero-length piece. (2) Could the root be spurious, where the rail passes near the extended seam line and not the seam? The root is kept only if its foot is inside the seam's interval and within the reach; of several roots, the nearest is kept. (3) Could the loop order break? The reversed rail on a support runs last to first, and the seam's re-end moves the joint, so `connect` turns the run of pieces after the re-ends so that it starts where the use before it ends. The first failing build caught exactly this (`LoopNotConnected`), and the tests now pass through `finish`. (4) Is it deterministic? A fixed 32-point bracket grid and bisection to an ulp; no sampling-dependent choice.
+
+**Crossing solve.** Signed offset `(R(t) - C(s)) . (C'(s) x N)`, where `C(s)` is the rail point's foot on the seam and `N` is the support normal at the rail's pcurve point. It is bracketed on 32 samples of the run and bisected (at most 64 steps, stopping at an ulp). One budget unit per solve.
+
+**Tests** (`scx-blend` `tests/insert.rs`, new):
+- `a_closed_rim_round_meets_the_wall_seam_wherever_it_lies`: the tilted bar with its seam at 0°, 37° and 90° about the axis, round r = 1. Each result is a `Class::Solid` with 4 faces; the edge count is 6 where the rail is split and 5 at 90°, where it is not. Truth: the ball centre runs where the radius-4 cylinder meets the plane offset 1 into the bar. So the wall below the rail has area `2π·5·(6 - 1/cos 20°)`, and the top face is that centre ellipse moved along the normal, area `16π/cos 20°`. Both match to 1e-9 relative (measured agreement about 1e-12). The wall rail's total length and the body's volume (`scx_mass::volume`, 463.6219171806, 7.62 below the uncut bar's 150π) are the same at every seam angle; the volumes agree to about 1e-14.
+- `a_held_setback_chamfer_on_a_closed_rim_is_the_same_wherever_the_seam_lies`: BL17c's held chamfer (`Distances` 1 / 0.6 along the top, so `Size::Setbacks`) is inserted on its net at each seam angle. Each result is a solid, and the wall area, top area, rail length and volume (462.4191062532) agree across seam angles to 1e-9. There is no closed form for this face.
+- The plain cylinder rim test still passes with its rails unsplit (Pappus volume, contract).
+
+**Contract on these net faces.** Before the merge of main, contract and mass refused the net face (`FaceUnbounded`, `NoBox`; BL17b Open 2). With PF-proc merged, `scx_mass::volume` gives the estimates above in about 80 ms. `scx_check::contract` still fails here, though: `net_volume_sign` stays `SignUndecided` at its cell cap after 20-55 s (debug), for the round and the chamfer, at seam 90° where nothing is split as well as at 0°. So the split does not cause it. The tests check the class and leave the contract out; the sign belongs to scx-mass, so it is listed here and not fixed.
+
+**Work added.** Throwaway counters, not committed. Open edges never reach the new code: the block, concave, mitre, line-and-arc and size tests make 0 calls. The plain cylinder rim (3 inserts) makes 6 `crossings` calls, 3 inversions (one per wall rail) and 0 solves, 0.3-6 µs each, against about 2 ms of insertion. The tilted bar adds one solve per split rail, 40-55 µs.
+
+**Part (b), still open.** I could not rebuild BL17c's `Unrolled NotLine` body on my own. On a line-and-arc block cut by a top tilted 10°, the arc alone is `Corner End(AtSmooth)` (BL10), and the line-and-arc chain is `Geom RibNeedsGeneral` (a rib across a non-analytic pair), before overflow is reached. `plan_overflow` builds `Overflow::Off` only for strip edges that are lines (`At::line`). The curved-strip case needs the strip edge's crossing on a curve (as `crossings` does for a seam, but along a strip face), and needs a body that reaches it.
+
+**Sources.** The pin as reference: `blend/join.rs` (`make_join_topology`, the rail-cross-edge-use rule, option A). Hoschek-Lasser on rolling-ball blends (the centre curve as an offset-surface intersection, used for the truth). No other kernel's docs were read for this step. truck and Fornjot have no closed-edge blend to compare.
+
+**Difftest.** Not run: only `scx-blend` changed, and it is not compared.
+
+**Open.**
+1. Part (b): arcs whose ends meet curved boundary edges (`Unrolled NotLine`), and a body that reaches it.
+2. `net_volume_sign` undecided on the tilted bar's round and chamfer (contract `SignUndecided`), so their orientation and volume are not certified; and a certified enclosure of the definition's volume (PF-proc's `ProceduralGap`).
+3. Merging a split rail back into one edge when a later step removes the seam.
