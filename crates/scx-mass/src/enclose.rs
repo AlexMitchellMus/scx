@@ -37,9 +37,11 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BinaryHeap};
 
+use scx_brep::op::Scratch;
 use scx_brep::{Brep, EdgeShape, Entity, Face, FaceId, FaceSide, RegionId, ShellId, UseGeom};
 use scx_curve::{AngleAxis, Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
+use scx_num::domain::ParamDomain;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::Sense;
@@ -51,10 +53,12 @@ use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
 
 use crate::breaks::{Dir, crossings, curve_joins, surface_breaks};
+use crate::closed;
 use crate::error::{MassDefect, MassError, MassRefusal, MassUnsupported};
 use crate::face::{fail, reference};
 use crate::kronrod::Meter;
 use crate::patch::{self, P3, PatchFail};
+use crate::sign_memo;
 use crate::tseries::{Ser, len};
 
 /// The order a cell starts at.
@@ -119,6 +123,16 @@ pub enum Sign {
     Negative,
     /// Exactly zero: a shell with no face counted once (sheets only).
     Zero,
+}
+
+/// Whether the enclosure reads a procedural face as its net.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Nets {
+    /// Refuse it ([`MassUnsupported::ProceduralGap`]): the net's slope is not certified
+    /// against the definition's, so no enclosure of the definition's volume is proved.
+    Refused,
+    /// Read the net as the face.
+    Read,
 }
 
 /// What a piece of a loop runs along.
@@ -514,6 +528,7 @@ const SPLITS: u32 = 6;
 fn strip_box(surface: &Surface, curve: &Curve2, lo: f64, hi: f64, depth: u32) -> Option<Extent3d> {
     let trim = curve.enclose_over(lo, hi);
     let whole = Extent2d::from_bounds(trim.x.lo, trim.y.lo, trim.x.hi, trim.y.hi)
+        .map(|uv| within_domain(surface, uv))
         .and_then(|uv| surface.box_over(uv));
     if whole.is_some() {
         return whole;
@@ -525,6 +540,24 @@ fn strip_box(surface: &Surface, curve: &Curve2, lo: f64, hi: f64, depth: u32) ->
     let a = strip_box(surface, curve, lo, mid, depth - 1)?;
     let b = strip_box(surface, curve, mid, hi, depth - 1)?;
     Some(a.union(b))
+}
+
+/// `uv` cut to the ends of each bounded direction of `surface`'s domain: a trim lies on the
+/// surface, so its enclosure's rounding past an end it runs along (a net's knots end at
+/// exactly `0` and `1`) is not part of it, and a box over the domain is one the surface
+/// can enclose. A box that does not meet the domain, and a periodic or open direction, are
+/// left as they are.
+fn within_domain(surface: &Surface, uv: Extent2d) -> Extent2d {
+    let d = surface.domain();
+    let cut = |d: ParamDomain, lo: f64, hi: f64| match d {
+        ParamDomain::Bounded(e) if e.min() <= hi && lo <= e.max() => {
+            (lo.max(e.min()), hi.min(e.max()))
+        }
+        _ => (lo, hi),
+    };
+    let (u0, u1) = cut(d.u, uv.min().x, uv.max().x);
+    let (v0, v1) = cut(d.v, uv.min().y, uv.max().y);
+    Extent2d::from_bounds(u0, v0, u1, v1).unwrap_or(uv)
 }
 
 /// `max |z - z0|` over a box.
@@ -550,7 +583,7 @@ fn eval(face: Face<'_>, u: &Ser, v: &Ser, near: Point2) -> Result<P3, MassError>
 /// rounded range straddle it, so counting it would leave those cells unbounded.
 fn rough(s: &Surface, dir: Dir, lo: f64, hi: f64) -> Vec<f64> {
     let mut lines = surface_breaks(s, dir, lo, hi);
-    if let Surface::Nurbs(n) = s {
+    if let Some(n) = patch::net_of(s) {
         let knots = n.knots(match dir {
             Dir::U => ParamAxis::U,
             Dir::V => ParamAxis::V,
@@ -565,7 +598,7 @@ fn rough(s: &Surface, dir: Dir, lo: f64, hi: f64) -> Vec<f64> {
 /// Whether `s` may be discontinuous across a line in `x` (its ends included): a NURBS
 /// knot of full multiplicity inside the knot vector.
 fn torn(s: &Surface, dir: Dir, x: Ivl) -> bool {
-    let Surface::Nurbs(n) = s else {
+    let Some(n) = patch::net_of(s) else {
         return false;
     };
     let kv = n.knot_vector(match dir {
@@ -1072,6 +1105,19 @@ impl<'a> Engine<'a, '_> {
         };
         let (fc, w, z0) = (f.face, f.weight, self.set.z0);
         let (t0, t1) = (cell.t0, cell.t1);
+        // A cell along a straight iso-`v` trim on a sphere, cylinder, cone or torus is the
+        // integral of the integrand over a rectangle of `(u, v)`: closed form, no remainder.
+        if cuts.is_empty()
+            && let Some(value) = closed_cell(&p, fc.surface(), ends, ((t0, t1), (s0, s1)), z0)
+        {
+            self.charge(face, 1)?;
+            cell.value = value * Ivl::from(p.sign * w);
+            cell.rem = 0.0;
+            cell.split_t = true;
+            // Exact: splitting it would narrow nothing.
+            cell.depth = MAX_DEPTH;
+            return Ok(());
+        }
         // Between two constant ends the integrand is `g(u(t), s) u'(t)`: its integral over
         // `t` is that of `g` over `u` from `u(t0)` to `u(t1)` whatever the trim does between,
         // so a cell across joins follows the chord instead, one smooth run.
@@ -1131,6 +1177,9 @@ impl<'a> Engine<'a, '_> {
             cell.value = if value.is_finite() {
                 value
             } else {
+                // A rational surface's weight over a box this wide can hold zero, and
+                // splitting `t` alone never narrows `s`: alternate, as the smooth cells do.
+                cell.split_t = cell.depth.is_multiple_of(2);
                 Ivl::whole()
             };
             return Ok(());
@@ -1546,6 +1595,43 @@ impl<'a> Engine<'a, '_> {
     }
 }
 
+/// A span cell's integral in closed form (the `closed` module) when its trim is a straight
+/// path at constant `v` (a line or segment along `u`) on a surface that has one: the
+/// rectangle `u(t0)..u(t1)` by `v(s0)..v(s1)` of the span `a + s (b - a)`.
+fn closed_cell(
+    p: &Piece<'_>,
+    surface: &Surface,
+    (a, b): (End, End),
+    ((t0, t1), (s0, s1)): ((f64, f64), (f64, f64)),
+    z0: f64,
+) -> Option<Ivl> {
+    let vc = p.level(1)?;
+    let end = |e: End| match e {
+        End::Const(c) => Ivl::from(c),
+        End::Curve => Ivl::from(vc),
+    };
+    let (va, vb) = (end(a), end(b));
+    let v_at = |s: f64| va + Ivl::from(s) * (vb - va);
+    let v = (v_at(s0), v_at(s1));
+    let value = match p.path {
+        // The angle itself is affine in `t` on an angle line along `u`.
+        Path::Curve(Curve2::AngleLine(l)) if l.axis() == AngleAxis::U => {
+            let at = |t: f64| Ivl::from(l.start()) + Ivl::from(t) * Ivl::from(l.sense().sign());
+            closed::rect_angles(surface, z0, (at(t0), at(t1)), v)?
+        }
+        Path::Segment { a, d } => {
+            let u_at = |t: f64| Ivl::from(a.x) + Ivl::from(t) * Ivl::from(d.x);
+            closed::rect(surface, z0, (u_at(t0), u_at(t1)), v)?
+        }
+        Path::Curve(Curve2::Line(l)) => {
+            let u_at = |t: f64| Ivl::from(l.origin().x) + Ivl::from(t) * Ivl::from(l.direction().x);
+            closed::rect(surface, z0, (u_at(t0), u_at(t1)), v)?
+        }
+        Path::Curve(_) => return None,
+    };
+    value.is_finite().then_some(value)
+}
+
 /// The intersection of two enclosures of the same value (the second when they miss, which
 /// only rounding past both could cause).
 fn intersect(a: Ivl, b: Ivl) -> Ivl {
@@ -1557,8 +1643,18 @@ fn intersect(a: Ivl, b: Ivl) -> Ivl {
 fn engine<'a, 'm>(
     faces: &[(Face<'a>, f64)],
     meter: Meter<'m>,
+    nets: Nets,
 ) -> Result<Engine<'a, 'm>, MassError> {
     balanced(faces)?;
+    if nets == Nets::Refused
+        && let Some(&(f, _)) = faces
+            .iter()
+            .find(|(f, _)| matches!(f.surface(), Surface::Procedural(_)))
+    {
+        return Err(MassError::Unsupported(MassUnsupported::ProceduralGap {
+            face: f.id(),
+        }));
+    }
     let z0 = match set_box(faces)? {
         Some(b) => reference(b.mid(), b.max_length()).z,
         None => 0.0,
@@ -1840,8 +1936,9 @@ fn enclose(
     width: f64,
     budget: &mut Budget,
     stop: &Stop,
+    nets: Nets,
 ) -> Result<VolumeEnclosure, MassError> {
-    let mut e = engine(faces, Meter::new(budget, stop))?;
+    let mut e = engine(faces, Meter::new(budget, stop), nets)?;
     let (v, settle) = e.run(|x| x.hi - x.lo <= width)?;
     Ok(VolumeEnclosure {
         lo: v.lo,
@@ -1856,11 +1953,12 @@ fn sign_of(
     shell: ShellId,
     budget: &mut Budget,
     stop: &Stop,
+    nets: Nets,
 ) -> Result<Sign, MassError> {
     if faces.is_empty() {
         return Ok(Sign::Zero);
     }
-    let mut e = engine(faces, Meter::new(budget, stop))?;
+    let mut e = engine(faces, Meter::new(budget, stop), nets)?;
     let (v, _) = e.run(|x| x.lo > 0.0 || x.hi < 0.0)?;
     if v.lo > 0.0 {
         Ok(Sign::Positive)
@@ -1889,7 +1987,8 @@ fn checked_width(width: f64) -> Result<f64, MassError> {
 ///
 /// [`MassRefusal::BadWidth`] for a width that is not finite and at least zero;
 /// [`MassRefusal::OpenBoundary`] when the edges' uses do not balance;
-/// [`MassUnsupported::NoSeries`] for a face kind with no series form; a winding the trims
+/// [`MassUnsupported::ProceduralGap`] for a procedural face ([`enclose_net_volume`] reads
+/// its net); [`MassUnsupported::NoSeries`] for a face kind with no series form; a winding the trims
 /// do not close, a face with no box; the budget and the stop flag.
 pub fn enclose_volume(
     body: &Brep,
@@ -1898,7 +1997,26 @@ pub fn enclose_volume(
     stop: &Stop,
 ) -> Result<VolumeEnclosure, MassError> {
     let width = checked_width(width)?;
-    enclose(&body_weights(body), width, budget, stop)
+    enclose(&body_weights(body), width, budget, stop, Nets::Refused)
+}
+
+/// As [`enclose_volume`] for the body whose procedural faces are their nets (a NURBS surface
+/// each, within [`Procedural::bound`](scx_surface::Procedural::bound) of the definition in
+/// value): a true enclosure of that body, with no term for the gap between a net and its
+/// definition, whose slope the net does not certify. Identical to [`enclose_volume`] on a
+/// body with no procedural face.
+///
+/// # Errors
+///
+/// As [`enclose_volume`], except that a procedural face is read.
+pub fn enclose_net_volume(
+    body: &Brep,
+    width: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<VolumeEnclosure, MassError> {
+    let width = checked_width(width)?;
+    enclose(&body_weights(body), width, budget, stop, Nets::Read)
 }
 
 /// An enclosure of the volume a shell bounds, its faces counted from the shell's side:
@@ -1915,11 +2033,21 @@ pub fn enclose_shell(
     stop: &Stop,
 ) -> Result<VolumeEnclosure, MassError> {
     let width = checked_width(width)?;
-    enclose(&shell_weights(body, shell)?, width, budget, stop)
+    enclose(
+        &shell_weights(body, shell)?,
+        width,
+        budget,
+        stop,
+        Nets::Refused,
+    )
 }
 
 /// The certified sign of the volume a shell bounds (as [`enclose_shell`] counts it): refined
 /// until its enclosure excludes zero. A shell of sheets only is [`Sign::Zero`].
+///
+/// A decided sign is kept in `scratch`, keyed by everything the enclosure reads (the
+/// `sign_memo` module): a later call on a shell with the same faces, in this body or another,
+/// is a hit, which charges the recorded work and gives the same sign.
 ///
 /// # Errors
 ///
@@ -1929,10 +2057,46 @@ pub fn enclose_shell(
 pub fn volume_sign(
     body: &Brep,
     shell: ShellId,
+    scratch: &mut Scratch,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Sign, MassError> {
-    sign_of(&shell_weights(body, shell)?, shell, budget, stop)
+    kept_sign(body, shell, scratch, budget, stop, Nets::Refused)
+}
+
+/// As [`volume_sign`] for the body whose procedural faces are their nets (see
+/// [`enclose_net_volume`]). Kept in `scratch` apart from [`volume_sign`]'s signs (the reading
+/// of nets is part of the memo's input).
+///
+/// # Errors
+///
+/// As [`volume_sign`], except that a procedural face is read.
+pub fn net_volume_sign(
+    body: &Brep,
+    shell: ShellId,
+    scratch: &mut Scratch,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Sign, MassError> {
+    kept_sign(body, shell, scratch, budget, stop, Nets::Read)
+}
+
+/// The shell's sign under `nets`, through the sign memo.
+fn kept_sign(
+    body: &Brep,
+    shell: ShellId,
+    scratch: &mut Scratch,
+    budget: &mut Budget,
+    stop: &Stop,
+    nets: Nets,
+) -> Result<Sign, MassError> {
+    let faces = shell_weights(body, shell)?;
+    if faces.is_empty() {
+        return Ok(Sign::Zero);
+    }
+    sign_memo::sign(&faces, shell, nets, scratch, budget, stop, |budget| {
+        sign_of(&faces, shell, budget, stop, nets)
+    })
 }
 
 /// Checks that every shell faces the way its region says: the outside's shells are not
@@ -1943,13 +2107,18 @@ pub fn volume_sign(
 ///
 /// [`MassRefusal::NotOutward`] naming the first shell that faces the wrong way; otherwise
 /// as [`volume_sign`].
-pub fn outward(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<(), MassError> {
+pub fn outward(
+    body: &Brep,
+    scratch: &mut Scratch,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), MassError> {
     for region in body.regions() {
         let mut positive = None;
         let mut first = None;
         for s in region.shells() {
             first = first.or_else(|| Some(s.id()));
-            let sign = volume_sign(body, s.id(), budget, stop)?;
+            let sign = volume_sign(body, s.id(), scratch, budget, stop)?;
             if sign == Sign::Positive {
                 if region.is_outside() {
                     return Err(MassError::Refused(MassRefusal::NotOutward {

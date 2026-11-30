@@ -61,7 +61,7 @@ use crate::draft::Draft;
 use crate::error::Absent;
 use crate::id::{EdgeId, FaceId};
 use crate::op::Raise;
-use crate::record::{EdgeShape, EdgeUse, LoopRecord, UseGeom};
+use crate::record::{EdgeShape, EdgeUse, FaceRecord, LoopRecord, UseGeom};
 
 /// Why the writer gave no pcurves. Nothing is written when it errs.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -130,6 +130,15 @@ pub enum PcurveWriteError {
         /// The loop.
         lp: usize,
     },
+    /// [`Draft::exact_face_loops`]: the face's first loop, loop `lp`, runs clockwise in uv
+    /// seen from the front. The outer loop must be counter-clockwise and only inner loops
+    /// clockwise (01 §2.1), so written so the loops would bound holes in the whole domain,
+    /// not a face. Wind the loop the other way (reverse its uses and their senses), or flip
+    /// the surface's sense.
+    Reversed {
+        /// The loop.
+        lp: usize,
+    },
     /// Loop `lp` has no use with a curve, so nothing places it in uv.
     NoCurveUse {
         /// The loop.
@@ -181,6 +190,7 @@ impl PcurveWriteError {
             | Self::CrossesPole { .. }
             | Self::LoopOpen { .. }
             | Self::PoleNeedsEdge { .. }
+            | Self::Reversed { .. }
             | Self::Winds { .. } => ErrorKind::Refused,
         }
     }
@@ -198,6 +208,7 @@ impl PcurveWriteError {
             Self::LoopOpen { .. } => "pcurve_loop_open",
             Self::PoleNeedsEdge { .. } => "pcurve_pole_needs_edge",
             Self::Winds { .. } => "pcurve_loop_winds",
+            Self::Reversed { .. } => "pcurve_loop_reversed",
             Self::NoCurveUse { .. } => "pcurve_no_curve_use",
             Self::CollapsedRun { .. } => "pcurve_collapsed_run",
             Self::Gap { .. } => "pcurve_gap_unbounded",
@@ -233,6 +244,10 @@ impl fmt::Display for PcurveWriteError {
             Self::Winds { lp } => {
                 write!(f, "loop {lp} winds round the surface: add a seam edge")
             }
+            Self::Reversed { lp } => write!(
+                f,
+                "loop {lp} is the face's first loop but runs clockwise in uv: wind it the other way"
+            ),
             Self::NoCurveUse { lp } => write!(f, "loop {lp} has no use with a curve"),
             Self::CollapsedRun { lp, at } => {
                 write!(f, "loop {lp}: use {at} is a second collapsed edge in a row")
@@ -277,6 +292,32 @@ impl Draft {
             .map(|(lp, uses)| self.loop_uses(surface, lp, uses, res, &mut Mode::Exact))
             .collect::<Result<Vec<_>, _>>()?;
         placed(surface, out)
+    }
+
+    /// [`Draft::exact_loops`] for a face whose first loop is its outer loop: the same
+    /// records, except that a first loop running clockwise in uv (seen from the front) is
+    /// refused, [`PcurveWriteError::Reversed`], where `exact_loops` writes it as given.
+    ///
+    /// `exact_loops` is orientation-agnostic on purpose: an importer writes a face's loops
+    /// as its file gives them, asks [`FaceRecord::is_bounded_region`], and turns the face
+    /// when the loops prove it inside out, and a caller that sorts loops into faces writes
+    /// each alone. A builder that knows its loops (a polygon it wound itself) gets from this
+    /// the refusal a wrongly wound one would otherwise only meet later, as a face of holes
+    /// in the whole domain that cuts nothing (BO16's note). The refusal is the face
+    /// boundary's certified sign; a loop whose sign does not show (a sliver) is passed
+    /// on to the body's check.
+    ///
+    /// # Errors
+    ///
+    /// As [`Draft::exact_loops`]; [`PcurveWriteError::Reversed`] for the first loop.
+    pub fn exact_face_loops(
+        &self,
+        surface: &Surface,
+        loops: &[Vec<(EdgeId, Sense)>],
+        doc: &Document,
+    ) -> Result<Vec<LoopRecord>, PcurveWriteError> {
+        let records = self.exact_loops(surface, loops, doc)?;
+        refuse_reversed(surface, records)
     }
 
     /// One loop of a face on `surface` through `uses`' edges in their senses, written
@@ -1296,6 +1337,62 @@ pub fn placed(
 ) -> Result<Vec<LoopRecord>, PcurveWriteError> {
     nearest_first(&mut loops, &surface.domain())?;
     Ok(loops.into_iter().map(ExactLoop::into_record).collect())
+}
+
+/// `records` as they are, unless the first loop runs clockwise in uv (the face's loops would
+/// bound holes in the whole domain, which no finished face is: [`PcurveWriteError::Reversed`]).
+/// A cheap polyline area decides whether to look; the refusal itself is the face
+/// boundary's certified sign ([`FaceRecord::is_bounded_region`]), so a sliver or a loop whose
+/// sign does not show is passed on to `finish`'s check, never refused here.
+fn refuse_reversed(
+    surface: &Surface,
+    records: Vec<LoopRecord>,
+) -> Result<Vec<LoopRecord>, PcurveWriteError> {
+    let Some(first) = records.first() else {
+        return Ok(records);
+    };
+    if polyline_area(first) >= 0.0 {
+        return Ok(records);
+    }
+    let shell = crate::id::ShellId::from_raw(0);
+    let mut face = FaceRecord::new(surface.clone(), [shell, shell], records);
+    if face.is_bounded_region() == Some(false) {
+        return Err(PcurveWriteError::Reversed { lp: 0 });
+    }
+    Ok(core::mem::take(&mut face.loops))
+}
+
+/// The signed area, in uv, of the polygon through a loop's uses' end points and, along each
+/// curved pcurve, eight samples (positive counter-clockwise). A guide to the loop's
+/// orientation, not a bound.
+fn polyline_area(lp: &LoopRecord) -> f64 {
+    let mut pts: Vec<Point2> = Vec::with_capacity(lp.uses.len() * 2);
+    for u in &lp.uses {
+        match &u.geom {
+            UseGeom::Point(p) => pts.push(*p),
+            UseGeom::Pcurve { curve, interval } => {
+                let n = if matches!(curve, Curve2::Line(_)) {
+                    1
+                } else {
+                    8
+                };
+                for k in 0..n {
+                    let f = f64::from(k) / f64::from(n);
+                    let t = match u.sense {
+                        Sense::Forward => interval.min() + (interval.max() - interval.min()) * f,
+                        Sense::Reversed => interval.max() - (interval.max() - interval.min()) * f,
+                    };
+                    pts.push(curve.point(t));
+                }
+            }
+        }
+    }
+    let mut twice = 0.0;
+    for (i, a) in pts.iter().enumerate() {
+        let b = pts.get((i + 1) % pts.len()).unwrap_or(a);
+        twice += a.x * b.y - b.x * a.y;
+    }
+    0.5 * twice
 }
 
 /// Moves each loop after the first by whole periods so its centre is nearest the first's.

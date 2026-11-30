@@ -129,7 +129,7 @@ fn assert_cut(what: &str, body: &Brep, top: FaceId, walls: &[Brep], want: &[f64]
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let done =
         split_faces(body, &[top], &tools, &mut cx).unwrap_or_else(|e| panic!("{what}: {e:?}"));
-    scx_check::contract(&done.body, &cx, scx_check::Contacts::Refused)
+    scx_check::contract(&done.body, &mut cx, scx_check::Contacts::Refused)
         .unwrap_or_else(|e| panic!("{what}: {e:?}"));
     let pieces = done
         .changes

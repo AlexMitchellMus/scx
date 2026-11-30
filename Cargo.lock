@@ -618,6 +618,7 @@ dependencies = [
  "scx-bodyq",
  "scx-boolean",
  "scx-brep",
+ "scx-check",
  "scx-make",
  "scx-mass",
  "scx-num",
@@ -910,6 +911,7 @@ dependencies = [
  "scx-nurbs",
  "scx-planar",
  "scx-record",
+ "scx-stitch",
  "scx-surface",
 ]
 

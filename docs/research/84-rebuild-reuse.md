@@ -253,3 +253,310 @@ C9 stands: no session object. What the app keeps between passes is plain values 
 
 No row here adds work to an existing path. RB5 and RB6 will (the hash on a miss), and each must
 carry its own before/after counts when built.
+
+## RB5 as built (11-30)
+
+Content identity for faces, edges and bodies, in `scx-brep` (`src/content.rs`). It answers two
+questions for an app timeline: "did the edited feature produce the same body?" (early cutoff) and
+"is this face one we had before?" (a reuse candidate).
+
+**API.** All of it is read-only on finished bodies:
+- `Brep::content_hash(&self) -> u64` and `Brep::same_content(&self, &Brep) -> bool`;
+- `Face::content_hash(self)` and `Face::same_content(self, Face)` on `Face<'_, Finished>`;
+- the same pair on `Edge<'_, Finished>`.
+
+The hash only finds candidates. `same_content` decides, and it compares every word, so a 64-bit
+collision can never make two different values "the same".
+
+**What counts as content.**
+- **Face:** the surface, and per loop each use's sense, its pcurve and interval (or point), and
+  its recorded bound. The face id, its sides and its edge ids are not content, so equal geometry
+  in another body hashes equal; that is what a per-face candidate needs.
+- **Edge:** its shape (curve and interval, or collapsed) and its recorded accuracy. Its ends are
+  not content.
+- **Body:** the resolution zone, then every table. Each table gives its slot count, its live
+  count, and each live record's slot and data:
+  - faces: hash, sides and edge ids;
+  - edges: hash and ends;
+  - adjacency fins;
+  - vertices: point bits and accuracy;
+  - regions: solid flag;
+  - shells: region, wires and lone vertices.
+
+  Ids and deleted slots therefore count in a body. That is right for early cutoff: a body with the
+  same faces under other ids is a different value to every caller that holds an id.
+
+**Encoding.** Every value is written as a stream of `u64` words in one prefix code: an enum's tag
+comes first and a list's length before its items. Equal streams therefore mean equal values. The
+fields are the record format's (`scx-record`'s `Record::put` order), plus weighted NURBS control
+points. Floats are written by `to_bits`, so one ulp, `0.0` against `-0.0`, or a NaN payload are all
+changes. The hash folds the words with the SplitMix64 finaliser from `scx_num::hash`. The compare
+streams the second value against the first value's word list and stops at the first difference.
+`scx-brep` cannot depend on `scx-record` (layer 6 sits above it), so it walks the fields again
+through the public accessors.
+
+**Opaque payloads.** A procedural surface and any `#[non_exhaustive]` variant this module does not
+know (curve, pcurve, surface, chart kind) cannot be walked. Each writes only its tag into the hash.
+In a compare it also writes its address, so two such values are equal only when they share the same
+`Arc`. The hash never holds an address, so it stays deterministic. This rule is conservative: a
+rebuilt procedural face is a miss until RB7's interner hands back the earlier `Arc`.
+
+**Cells.**
+- Each face, edge and body has a `OnceLock<u64>` beside the existing cells (01 §3.2). It is filled
+  on the first `content_hash` and nowhere else.
+- A draft `face_mut`/`edge_mut`/`add_*` resets it. A clone keeps it, and so does a face `Arc`
+  shared by a Boolean result, so a kept face is hashed once across steps.
+- `same_content` takes the pointer fast paths first: the same record, or `Table::ptr_eq` for a
+  shared table. Next, two filled hash cells that differ reject at once. Otherwise it runs the full
+  compare. It never fills a cell, and it never trusts a cell to accept.
+
+### Decisions
+
+1. **Exact words, not an epsilon.**
+   - **For:** early cutoff must return the same bits, or a downstream feature sees a different
+     input (RB1 §2 (1)). An epsilon rule is not transitive, so it cannot key a memo.
+   - **Against:** a rebuild that drifts by one ulp misses.
+   - **Adversarial check:** could a miss ever be wrong? No. A miss only costs a recompute.
+   - **Ruling:** exact.
+2. **Ids count in the body hash but not in the face or edge hash.**
+   - **For:** a face candidate must match across bodies and across renumbering, while a body's ids
+     are its public surface.
+   - **Against:** two bodies equal up to renumbering miss at the body level.
+   - **Adversarial check:** the test `ids_count_in_a_body_not_in_a_face` moves a vertex by one ulp.
+     The body changes and no face does, which is the intended split.
+3. **A full compare instead of trusting a 128-bit hash.**
+   - **For:** RB1's ruling (3) says candidates are never accepted on the hash. The compare costs
+     about the same as hashing (table below).
+   - **Against:** a 128-bit hash would make the compare redundant in practice.
+   - **Adversarial check:** "in practice" is not a guarantee, and the compare is cheap.
+   - **Ruling:** keep the compare.
+4. **Opaque payloads by address in compares only.**
+   - **For:** sound, and the hash stays deterministic.
+   - **Against:** procedural faces miss across rebuilds.
+   - **Adversarial check:** the only alternative is walking closures, which is impossible. RB7
+     closes the gap.
+5. **A 16-byte cell on each face and edge record, not an 8-byte `AtomicU64` with a sentinel.**
+   - **For:** it matches the existing cells and needs no hand-written `Clone` and no sentinel
+     remap.
+   - **Against:** 8 more bytes per record than an atomic would take.
+   - **Ruling:** keep `OnceLock`. `record_sizes_stay_small` now allows the 16 bytes, with a
+     comment; see Flags.
+
+**Sources.**
+- `scx-record`'s record format, which gives the field set and order.
+- `scx-mass` `memo.rs`, the full-input compare pattern.
+- The schemes doc 84 §1 cites: rustc's stable hasher and red-green fingerprints, Salsa's early
+  cutoff, and Build Systems à la Carte (verifying traces), all read as papers and docs.
+- The pin has no content hash, so there was no reference to port.
+
+### Cost (RB1 probe model, release, server-class x86-64, min of 200)
+
+Each step is a body from the probe's 7-Boolean history. "Cold" hashes a copy whose cells were
+reset. "A~B" compares two independent rebuilds of that step, with no shared `Arc`s and empty cells.
+
+| step | faces | edges | cold hash µs | µs/face | warm µs | same_content A~B µs | faces whose hash was in the previous step |
+|---|---|---|---|---|---|---|---|
+| 0 | 6 | 12 | 2.27 | 0.378 | 0.001 | 2.41 | 0/6 |
+| 1 | 7 | 15 | 2.98 | 0.426 | 0.001 | 3.09 | 4/7 |
+| 2 | 8 | 18 | 3.65 | 0.456 | 0.001 | 3.65 | 5/8 |
+| 3 | 9 | 21 | 4.29 | 0.476 | 0.001 | 3.33 | 6/9 |
+| 4 | 10 | 24 | 3.76 | 0.376 | 0.001 | 3.77 | 7/10 |
+| 5 | 12 | 27 | 4.30 | 0.358 | 0.001 | 4.32 | 9/12 |
+| 6 | 17 | 39 | 5.89 | 0.346 | 0.001 | 6.01 | 11/17 |
+| 7 | 18 | 42 | 5.78 | 0.321 | 0.001 | 6.49 | 15/18 |
+
+- The whole history costs 32.9 µs cold over 87 faces, 0.378 µs per face. RB1 estimated 0.43 µs.
+  Against the probe's Boolean (milliseconds per step) this is under 0.1%.
+- With the bore changed from 6 to 7 (the last step), steps 0-6 are `same_content` with equal hashes
+  and step 7 differs. Early cutoff would skip nothing before the edit and catch the edit.
+- Two separate process runs printed the same final hash (`2aba6b76e982d083`).
+
+**Work added to existing paths: none.** No existing code reads or fills the new cells. The only
+change to existing paths is the record size: 16 bytes more per face and edge record, and per body
+cell. The cell-discipline tests still pass, and the `is_empty` checks include the new cells.
+
+### Tests
+
+- Integration tests (`tests/content.rs`, testkit bodies):
+  - `equal_content_gives_an_equal_hash_and_same_content`, over every generated kind;
+  - `rebuilding_the_same_history_gives_the_same_hashes`;
+  - `a_one_ulp_surface_change_is_another_face`;
+  - `a_one_ulp_pcurve_change_is_another_face`;
+  - `a_one_ulp_tolerance_change_is_another_face_and_edge`;
+  - `ids_count_in_a_body_not_in_a_face`;
+  - `the_hash_is_the_same_on_every_target`, a golden value: any platform that disagrees fails.
+- Unit tests (`src/content.rs`):
+  - `a_stale_cell_on_a_written_clone_cannot_make_a_compare_say_same`;
+  - `an_orientation_change_is_another_face_and_ids_are_not`, which covers sense flip, plane normal
+    flip, cylinder sense, `0.0` against `-0.0`, and sides and edge ids;
+  - `cells_fill_on_first_read_only_and_survive_sharing`.
+- No tests were removed or weakened. `record_sizes_stay_small` was widened by the cell's 16 bytes,
+  on purpose.
+
+**Check tails.**
+- `cargo fmt --all --check` was clean.
+- `cargo clippy -p scx-brep --all-targets -- -D warnings`: `Finished`.
+- `cargo nextest run -p scx-brep`: `169 tests run: 169 passed`.
+- `xtask lint` passed.
+
+### Open
+
+- **Procedural payloads match only by `Arc` until RB7's interner.** Moving the cells to `Arc` is
+  RB7.
+- **The golden is checked on x86-64 only.** CI's other targets and wasm will confirm it, since the
+  encoding has no float arithmetic.
+- **RB6 (operation memo) is the first caller.** It should key on `content_hash` and verify with
+  `same_content`.
+- **Face candidates across a Boolean are content matches, not identities.** Two coincident equal
+  faces in one body hash equal, and the app's naming decides between them.
+
+## RB2-RB4, RB9 as built (11-30)
+
+Four commits on one branch, each with identical results and work counts to the one before it.
+Every count below is read from outside the libraries (`Scratch::len`, `Scratch::bytes`, the
+mass budget's `used`, and for `tight_body_box` and `contract` the smallest budget limit under
+which the call still succeeds, found by bisection). No counter was added to a library.
+
+### What landed
+
+- **RB9, the rebuild benchmark** (`crates/scx-bench/benches/common/rebuild_history.rs`): the
+  §2 history (a block, four holes, a boss, a pocket, a bore: seven Booleans) over five passes
+  (A cold, B unchanged, C/D/E an edit at step 1, 7 and 0). Each pass runs `mass`,
+  `tight_body_box` and `contract` after every step on one kept `Scratch`. It is shared by the
+  example `examples/rebuild_reuse.rs` (`-- --work` adds the searched work) and the ignored test
+  `tests/rebuild.rs`, which asserts that answers (mass to the bit, the tight box, the verdict)
+  and every module's work equal a cold rebuild's on every pass. `Work::Fresh` searches the cold
+  work on a fresh scratch per probe and `Work::Kept` on the kept one, so the test compares
+  what a cold call does against what a hit charges.
+- **RB2, typed memo** (`scx-brep` `op.rs`): `Scratch::memo(key, input) -> Memo::{Hit, Miss}`.
+  The entry stores the full input `K: PartialEq`, and a hit needs `input == stored`; the
+  64-bit key only picks the candidate. A `Hit` gives up its value only through
+  `Hit::charge(|work| ...)`, so the caller's budget is charged the recorded work before the
+  answer is used, and a budget stops on a hit where the recompute would. `Miss::keep(scratch,
+  value, work)` is a second call because a fill may itself read the scratch. Entries are keyed
+  by `(TypeId, key)`, so two memos can never read each other's entries. `scx-mass`
+  face integrals (`memo.rs`) and `scx-bodyq` tight boxes (`tight.rs`) were ported, and the
+  `edge_length` parameter that no fill read was dropped. The face-integral key now goes
+  through the same API with no change in bits.
+- **RB3, eviction** (`op.rs`): `Limits { idle_passes, byte_cap }`, by default 8 passes and
+  256 MiB. `Scratch::end_pass() -> Trimmed` first drops entries unused for `idle_passes`
+  passes, then drops the least recently used, ordered by `(last pass, key, type name)`, until
+  the bytes are under the cap. Sizes come from a `Weigh` trait: the entry's size plus the
+  input's and value's heap bytes, with an `Arc` shared with the body counted as its pointer.
+  Eviction runs only in `end_pass` and never during a call, so what a call sees is fixed for
+  the whole pass. The order reads no result.
+- **RB4, contract proof memo** (`scx-mass` `sign_memo.rs`): `contract(body, &mut Cx, ..)`
+  takes the context mutably and passes `cx.scratch` to `outward` and `volume_sign`, which
+  memoize each shell's certified sign (`net_volume_sign`, which `contract` uses since main
+  added it, shares the memo). The input is whether procedural faces are read as nets, then the
+  record bits of the shell's weighted faces in face-id order: per face the weight and surface; per use the sense, the pcurve and
+  interval (or point), the edge's slot by first appearance, the edge's box as the body grows
+  it, the edge's shape, and the end vertices' points. Ids are left out, so a shell that a
+  Boolean keeps or renumbers still hits. Work is the budget's `used` across the certificate,
+  and a hit charges it through the mass meter. `volume_sign`, `outward` and
+  `ShellGuard::check` take a `&mut Scratch`. Library callers outside a `Cx` (Boolean pinch
+  nesting, STEP read and write, stitch orient) pass a fresh scratch for now, which behaves as
+  before.
+
+### Measurements (release)
+
+Kept scratch, then the changed passes rerun on a fresh scratch. Faces total 81 in every pass.
+Work: mass in budget units; tight / contract in searched budget limits.
+
+| Pass | Mass new | Tight new | Contract new | Kept | Kept bytes | Mass work | Tight / contract work | Mass ms | Tight ms | Contract ms |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| A cold | 28 | 70 | 7 | 105 | 165459 | 839521 | 16108 / 36077 | 41.6 | 0.73 | 10.10 |
+| B same history | 0 | 0 | 0 | 105 | 165459 | 839521 | 16108 / 36077 | 0.16 | 0.086 | 0.16 |
+| C hole 1 (step 1) | 12 | 15 | 7 | 139 | 295308 | 861858 | 16108 / 37165 | 33.9 | 0.22 | 10.36 |
+| D bore (step 7) | 3 | 6 | 1 | 149 | 323988 | 838744 | 16108 / 35693 | 8.3 | 0.18 | 2.68 |
+| E block (step 0) | 18 | 34 | 7 | 208 | 467344 | 834817 | 16108 / 35633 | 32.8 | 0.33 | 9.85 |
+| C cold | 28 | 70 | 7 | 105 | 165459 | 861858 | 16108 / 37165 | 41.3 | 0.71 | 10.20 |
+| D cold | 28 | 70 | 7 | 105 | 165459 | 838744 | 16108 / 35693 | 41.5 | 0.74 | 10.18 |
+| E cold | 28 | 70 | 7 | 105 | 165459 | 834817 | 16108 / 35633 | 43.1 | 0.79 | 10.41 |
+
+- **Work counts:** every mass, tight and contract work number equals the RB9 baseline (before
+  RB2) on every pass, warm and cold. The mass and tight entry counts are unchanged too (RB9
+  baseline: A 28/70, B 0/0, C 12/15, D 3/6, E 18/34).
+- **RB4 saving:** an unchanged rebuild's contract goes from 9.3 ms (RB3, same machine) to
+  0.16 ms, which is 58x. An edit at the last step (D) certifies one shell instead of seven:
+  2.7 ms against 10.2 ms cold. Edits at steps 0 and 1 change every later shell, so they save
+  nothing, because a shell's sign is all-or-nothing (Open: RB4b).
+- **Added work on the existing path:** every `volume_sign` call now writes the shell's bits
+  and looks them up, even on a fresh scratch. Cold contract time, base (RB3) against RB4,
+  interleaved in two quiet rounds: base 9.60-9.99 ms, RB4 9.48-10.06 ms. The difference is
+  within noise (under 2%). Memory: about 13.6 KB per kept shell sign (95 KB for the seven).
+- **Kept bytes** (RB3 sizes): 70 KB after pass A before RB4, 165 KB with signs. That is far
+  below the 256 MiB default cap.
+
+### Tests
+
+- `scx-brep` `op.rs` unit test `end_pass_drops_idle_then_least_recent_in_key_order`.
+- `scx-bench/tests/rebuild.rs` (ignored, release, 3.6 s):
+  - `a_kept_scratch_changes_speed_only`: answers and every module's work warm equal cold;
+    pass B adds no entry.
+  - `every_byte_cap_changes_speed_only`: caps 0, full/8, full/2 and unbounded; the same
+    equalities, and the bytes stay under the cap after `end_pass`.
+- `scx-check/tests/contract.rs` `kept_signs_give_the_cold_verdict_and_work` (tier 1, over all
+  `outward` cases): run twice on one kept scratch. The contract verdict and `outward`'s answer
+  and budget use equal a cold run; round 2 adds no entry; a limit one below the work gives
+  `Exhausted` on a hit as cold.
+- About 40 test files changed mechanically for the new signatures (`&mut cx`, a scratch
+  argument to `volume_sign` and `outward`). No test was removed and no assertion was relaxed.
+- Checks:
+  - nextest on scx-brep, mass, check, bodyq, stitch, step and bench: 930 passed, 11 skipped;
+  - scx-boolean filtered to nest, pinch, contact, whole, nary and algebra: 62 passed;
+  - difftest `t_mass`: 1 passed; `t_slice`: 4 passed;
+  - clippy `--all-targets -D warnings` on the touched crates: clean;
+  - fmt clean.
+
+### Choices (proposed rulings, for review)
+
+1. **The memo API takes the input by value and compares with `PartialEq`, not `Eq`.**
+   - For: inputs hold `f64` bits from geometry; a NaN input simply never hits, which is
+     still sound because a miss recomputes.
+   - Against: a NaN-bearing input is recomputed every time.
+   - Adversarial: could a type's `PartialEq` compare less than its bits (for example, treat
+     `-0.0 == 0.0`)? The sign memo compares raw record bytes and the face memo compares
+     bit-cast words, so neither can. A future memo's input must compare bits (proposed
+     as part of this ruling).
+2. **The memo does not replay reports**, which differs from the 84 §5 text.
+   - For: no current fill emits a report, so replaying would be dead code.
+   - Against: a future fill that reports must add it.
+   - Adversarial: a fill that reports could have its report dropped on a hit without anyone
+     noticing. None of the three fills (face integral, tight box, shell sign) emits a report
+     today. A report-emitting fill must replay the report or stay outside the memo.
+3. **Eviction runs only in `end_pass`, ordered by (last pass, key, type name).**
+   - For: a call's hits are fixed for the pass, so timings reproduce across runs and
+     machines, and the policy reads no result.
+   - Against: within one long pass memory can grow past the cap until `end_pass`.
+   - Adversarial: could the type name differ between builds and change which entries
+     go? Only among equal (pass, key) pairs, which are in different memos. That changes
+     speed only, and the cap test shows results and work stay the same at every cap.
+4. **The sign memo keys the whole shell, not per face or edge.**
+   - For: the enclosure engine is global. It shares a `z0` from the body box and balances
+     strips across faces, so a per-face part would not be the recompute.
+   - Against: an upstream edit invalidates every later shell (C and E save nothing in the
+     contract).
+   - Adversarial: does anything outside the faces' bits steer the sign? The body box comes
+     from the edge boxes (in the input), and the resolution comes through the boxes. The
+     tier-1 test runs every `outward` case warm against cold, and the bench compares
+     verdicts on all 35 steps.
+5. **Library callers outside a `Cx` pass a fresh scratch.**
+   - For: the signature is honest now, with no behaviour change.
+   - Against: Boolean nesting and STEP do not reuse signs yet.
+   - Adversarial: does the fresh scratch add work? Only the bits write, measured above as
+     within noise.
+
+Sources consulted: §1-§5 of this note and the RB1 ruling; `scx-mass` `enclose.rs` (which
+inputs the certificate reads); `scx-record` writers; the RB9 baseline runs.
+
+### Open
+
+- RB4b: per-face enclosure parts, so that an upstream edit reuses unchanged faces. This needs
+  a decomposition of the global strip balance.
+- The per-edge radial `along` certificate (CF2c) is not memoized; it was not on the bench's
+  path.
+- Pass a caller scratch through Boolean nesting (pinch), STEP read and write, and stitch
+  orient.
+- RB3b: deep weighing of payloads shared by `Arc` (now counted as pointers).
+- The cap's default (256 MiB) is a guess; app-sized histories should set it.

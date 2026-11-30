@@ -148,8 +148,8 @@ fn proved(body: &Brep, what: &str) {
     let settings = Settings::new();
     let mut scratch = Scratch::new();
     let stop = Stop::new();
-    let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    match scx_check::contract(body, &cx, Contacts::Radial) {
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    match scx_check::contract(body, &mut cx, Contacts::Radial) {
         Ok(_) | Err(ContractError::Mass(_)) => {}
         Err(e) => panic!("{what}: {e:?}"),
     }

@@ -12,7 +12,7 @@ use scx_num::units::{Accuracy, Resolution};
 use scx_num::vector2d::Point2;
 
 use crate::boundary::{Boundary, UvSide};
-use crate::cells::{FaceCell, SurfaceBox, curve_box, grown};
+use crate::cells::{FaceCell, SurfaceBox, UvExtent, curve_box, grown};
 use crate::record::{EdgeGeom, EdgeShape, FaceRecord, UseGeom, VertexRecord};
 use crate::tables::Tables;
 use crate::view::{Edge, Face, Finished, Stage};
@@ -36,13 +36,18 @@ impl FaceRecord {
     /// least 1) of the true extreme ([`Curve2::extent_over`]: closed form for lines, circles
     /// and ellipses, a certified search otherwise). Unlike `Face::uv_box` it is not an
     /// enclosure (a side may fall short of the true extreme by that tolerance), and it is
-    /// computed on each read. Where the region is not proved bounded by its loops (holes in
+    /// filled on first read (a face cell: it reads this record alone, so a write resets it). Where the region is not proved bounded by its loops (holes in
     /// the whole domain, an undecided sign), it is `Face::uv_box`; `None` where that is
     /// or a pcurve's extent cannot be found.
     ///
     /// [`Curve2::extent_over`]: scx_curve::Curve2::extent_over
     #[must_use]
     pub fn uv_extent(&self) -> Option<Extent2d> {
+        UvExtent::of(self).0
+    }
+
+    /// [`FaceRecord::uv_extent`]'s value, found from the record's boundary.
+    pub(crate) fn find_uv_extent(&self) -> Option<Extent2d> {
         let b = Boundary::of(self);
         let loose = b.uv_box()?;
         if !(b.is_decided() && b.is_bounded_region()) {

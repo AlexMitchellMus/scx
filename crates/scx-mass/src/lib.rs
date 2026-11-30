@@ -50,6 +50,7 @@
 
 mod body;
 mod breaks;
+mod closed;
 mod closure;
 mod edge;
 mod enclose;
@@ -62,14 +63,15 @@ mod kronrod;
 mod memo;
 mod patch;
 mod rounding;
+mod sign_memo;
 mod spec;
 mod tseries;
 
 pub use body::{area, face_area, mass, volume};
 pub use edge::edge_length;
 pub use enclose::{
-    CELL_BUDGET, ORDER, Settle, Sign, VolumeEnclosure, enclose_shell, enclose_volume, outward,
-    volume_sign,
+    CELL_BUDGET, ORDER, Settle, Sign, VolumeEnclosure, enclose_net_volume, enclose_shell,
+    enclose_volume, net_volume_sign, outward, volume_sign,
 };
 pub use error::{MassDefect, MassError, MassRefusal, MassUnsupported};
 pub use faceted::faceted_volume;

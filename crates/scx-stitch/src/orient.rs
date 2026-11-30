@@ -33,6 +33,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use scx_algo::box_tree::BoxTree;
 use scx_bodyq::{BodyqError, BodyqUnsupported, PointClass, classify_point};
+use scx_brep::op::Scratch;
 use scx_brep::{
     Brep, Changes, Document, Draft, EdgeId, EdgeShape, Entity, FaceId, Operand, RegionId, ShellId,
     ShellRecord, VertexId,
@@ -235,7 +236,7 @@ impl Build<'_> {
         let mut plan = Plan::trivial(units.len());
         for ((u, &(_, shell)), flipped) in units.iter().zip(made).zip(&mut plan.flipped) {
             stop.check()?;
-            *flipped = match volume_sign(body, shell, budget, stop) {
+            *flipped = match volume_sign(body, shell, &mut Scratch::new(), budget, stop) {
                 Ok(Sign::Positive) => false,
                 Ok(Sign::Negative) => true,
                 // Every face of a closed unit has its new shell on one side only.

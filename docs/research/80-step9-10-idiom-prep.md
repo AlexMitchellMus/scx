@@ -2987,6 +2987,40 @@ The torus band's after figure at aim 1e-4 does not change the path it takes (no 
 1. Analytic bases still read the naive box jet. The torus band at aim 1e-4 is the slowest case left (447 409 units). A centred form for analytic and other procedural bases would apply the same cure.
 2. `uv_extent` is recomputed on every read. If more callers move to it, caching it with the face's cells would remove the bores cost.
 
+## PF-proc as built (11-30)
+
+Open 2 of "BL17b as built": a blended face on a net failed `scx_check::contract` (`FaceUnbounded`) and `scx_mass` had no arm for `Surface::Procedural` (`NoSeries`).
+
+**Causes.** (1) The face's `uv_box` is the hull of its loops' enclosures, rounded outward, so it ran about 1e-300 to 1 ulp past the net's domain (`[0, 1]` by `[-1, -0.0]`); `Procedural::net_over` then refused, the box fell to `analytic`, which has no blend, and `Face::bounding_box` was `None` (`mass::volume` said `NoBox`). (2) `scx_mass` evaluated no procedural kind in series. (3) Found on the way: a rational net's cell on a knot line never refined its `s` (it split `t` only), so its weight over the whole `s` range held zero and the cell stayed infinite to the cell cap.
+
+**Built.**
+- `scx-brep` `Boundary::made`: the face's `uv_box` is cut to the ends of each bounded direction of its surface's domain (`within_domain`; periodic and open directions, and a box not meeting the domain, are left). A face lies on its surface's domain, so the cut box still holds the region; `Face::uv_extent` and the boxes of every other face are unchanged unless they protruded.
+- `scx-mass` (revised after review, see Decision 2): `patch::net_of` (a NURBS surface, or a procedural surface's net) feeds the series (`patch::eval`), the break lines (`surface_breaks`, `rough`) and the torn-knot test. `walk`'s `strip_box` cuts a pcurve's enclosure to the domain the same way. A knot-straddling cell with a non-finite value alternates `t` and `s` splits, as the smooth cells do.
+- Soundness (revised): the enclosure engine reads a procedural face as its net, and the net's gap to the definition is certified in value only, so no enclosure of the definition's volume is proved. `enclose_volume`, `enclose_shell`, `volume_sign` and `outward` therefore refuse a procedural face as `MassUnsupported::ProceduralGap` (`procedural_gap`). New `enclose_net_volume` and `net_volume_sign` are true enclosures of the body whose procedural faces are their nets, with no gap term, identical to the others on any other body. `scx_check::contract` signs shells with `net_volume_sign`, so it certifies the net body's orientation (the net's value gap is the `NetProof`'s).
+- The estimate (`volume`, `mass`, `area`) needed only the box: it integrates the definition itself through `Surface::point`/`jet` with the `Unknown` rounding terms.
+
+**Decisions** (proposed rulings).
+1. *Clip the face's box to the surface domain in `scx-brep`, not widen `net_over` to accept a box within rounding of the domain.* For: the face is a region of the domain, so the cut box is as true as the loose one and tighter; every consumer (the 3D box, mass, contract, bodyq) gains and none needs a tolerance; `net_over`'s bound stays exact ("inside the knots' box"). Against: it changes `Face::uv_box` bits for NURBS and procedural faces that protruded by rounding. Adversarial check: `uv_box` stays an enclosure of the true region; 389 faces' boxes changed over the scx-brep, scx-check and scx-mass tests, all by rounding past a domain end, every test passing. A widened `net_over` would have read the net where its bound does not hold. PK2fix's switch to `uv_extent` is orthogonal.
+2. *Refuse the definition's enclosure and offer the net body's, not a first-order allowance.* The first version added `bound x area` to the caps and was unsound at second order (a gap's slope is unbounded by a value bound); the coordinator asked for a bound or a refusal. A bound needs the difference of first partials between net and definition over each cell, which the blend's solved definition does not give (it has no series form). For (refusal plus a named net variant): every interval returned is true for what it names; the contract keeps working on blended bodies; nothing is hidden in a sum. Against: the contract's sign is the net body's, not the definition's (documented; the value gap is certified separately and orders of magnitude under any sign margin); a caller wanting the definition's volume gets only the estimate. Adversarial check: the refusal is tested by name, and the net body's enclosure holds the closed form.
+
+**Tests.** `crates/scx-blend/tests/law.rs`: `made_face` asserts `scx_check::contract` clean for every made face, and `holds` reads the body's volume through `scx_mass::volume` (within its stated error) for the linear, chord-width, falling-law, Smooth G2-G4 and conic cases; the cubic test gets the contract. `the_net_bodys_enclosure_holds_the_closed_form_and_the_definitions_is_refused` runs `enclose_net_volume` at width 50 on a constant radius and asserts `enclose_volume` refuses by name; the width-1 enclosure of a 32-span linear law is `#[ignore]` with its reason (about 20 s). Each law test takes 3-14 s in the dev profile under a parallel run (7-10 s alone for the contract on the cubic: the contract's sign enclosure on the 32-span net is the cost). No test removed or weakened.
+
+**Work counts** (throwaway `eprintln!` in `within_domain` and `net_allowance`, never committed; scx-brep, scx-check and scx-mass tests together, 351 tests, all pass, before and after):
+
+| | box cuts that changed a box | strip cuts that changed a box | allowances | tests |
+|---|---|---|---|---|
+| before | 0 | 0 | n/a | 351 pass |
+| after | 389 | 354 | n/a | 351 pass |
+
+No existing test reaches a procedural face (the new arm costs nothing on other kinds: one `match`; the first version's area allowance is gone). The cuts are a min and a max per box; they changed boxes only by rounding past a domain end. New code on the blend cases: the contract's sign on a 32-span net takes 5-10 s in the dev profile; the width-1 net enclosure about 20 s.
+
+**Sources.** The pin (`scx_mass`'s own series engine as reference); Piegl-Tiller (convex hull and the weight positivity of rational patches); Patrikalakis-Maekawa (offset and approximation gaps of surfaces); no other kernel's code.
+
+**Open.**
+1. A certified bound of the net-versus-definition gap's slope (the difference of first partials over a cell), which would let `enclose_volume` accept a procedural face; today it refuses.
+2. The enclosure's speed on many-span nets: a 32-span rational net needs about 20 000 cells for width 1 (about 20 s) and its contract sign 5-10 s in the dev profile; a net of fewer spans, or span-local refinement, would help.
+3. A procedural face whose net does not cover the face's uv (a periodic revolution past its base box) is not read by the series arm.
+
 ## BL17c as built (11-30)
 
 Two items from "BL17b as built" Open: (a) held setbacks on a varying wedge, built; (b) corners where law, chord-width, Smooth or Conic rounds meet, a clean sub-step: honest routing and closed-form setbacks for every size, with the corner fills left to the rows that own them (BL14d/e, BL15).
@@ -3104,3 +3138,370 @@ No test was removed.
 6. A gate narrowed to the moved faces' pairs, to cut the 200-330 µs the Full check costs.
 7. A test that finds a positive `outline_touch` on a body with two loops sharing a vertex.
 8. NURBS and procedural meets (OF3n).
+
+## OF7 as built (11-30)
+
+Two parts: the `OF7` fronts (`scx-offset`: `offset_sheets`, `certified_offset_net`) and the PK2fix follow-up (`Face::uv_extent` cached with the face's cells, `scx-brep`). Crates `scx-offset`, `scx-brep`; `scx-offset` gains `scx-curve` and `scx-stitch` as dependencies (both below it in `layers.txt`) and `scx-mass` as a dev-dependency.
+
+### Part 1: the fronts
+
+**`offset_sheets(body, asks, aim, cx) -> OffsetSheets`** is the pin's `offset_surface` (`solidcore-ops/src/offset/surface.rs`) on `offset_surfaces` and `scx_stitch::stitch`. It takes a distance per face (the pin took one for all), measured away from the material, and an `aim` for the surfaces that need a fit. Each asked face becomes a sheet of one face on its offset surface; the sheets are stitched at the document's coincidence (the pin's `tolerance` argument), first with `Want::Solid`, and with `Want::Sheets` when the stitch refuses with `NotSolid { why: Open }`. `OffsetSheets { done, closed, joined, faces }`: `faces` pairs each asked face's `FaceOffset` (route, uv map, distance) with its face in the result (sheet 0 keeps its id; the others are found by their `Origin::Operand`). Typed `OffsetSheetsError`: `NoFaces`, `NotAim`, `Faces` (the surface step's refusals, a collapse naming the radius), `NeedsEdgeCurves` and `Edge` (Unsupported, below), `Pcurves`, `Stitch`, `Defect`. The name is not `offset_surface` because that is the surface step's (`scx_offset::offset_surface`).
+
+**How an edge moves.** The image of an edge with pcurve `p` is `S'(map(p(t)))`, the offset surface at the mapped pcurve. For every kind the surface step gives in closed form that image is a line or a circle: a plane's edge is translated, a cylinder's ruling is translated and its rim scaled about the axis, a cone's rim is moved along the axis and scaled, a sphere's or torus's circle is scaled about the centre or tube. So the sheet's edge is the line or circle through three image points (the circumcircle, counter-clockwise from the first point), checked at nine more to 1e-9 of the image's size; the pcurves are then `Draft::exact_loops` on the new surface, which checks them against the document's resolution. A distance of zero copies the face with its records as they are, so it works on any surface. A pole's collapsed edge takes its vertex from the pole's image.
+
+**Decisions.**
+1. **Image of an edge: three points and a check, not a table of closed forms by kind.**
+   - For: one rule for plane, cylinder, cone, sphere and torus, no curve kind added, and it fails by name (`EdgeImage::Off`) where the image is not a line or circle (a cylinder's slanted section is an ellipse), instead of making a wrong edge.
+   - Against: sampled, not certified: nine points to 1e-9 relative would pass a curve that bends less than that between them. A per-kind table is exact but is five kinds by two curves of formulas that repeat the surface step's.
+   - Adversarial check: the vertices and pcurves go through `exact_loops` and the stitch's own certified gap, which check the edge against the surface and the neighbour at the document's resolution (above 1e-9 of the image for any model of size under 1000 at the default). The `Off` refusal has no test: no fixture in the workspace has a face whose edge image is an ellipse. Open.
+2. **Faces on `Defined` or `Identity` routes are refused (`NeedsEdgeCurves`).**
+   - For: their edges need a curve on `Definition::Offset` or a certified fit of each edge's image, which 77's Open named for `OF7` and which no caller needs yet (OF3a/n's edge meets are on the face's own pcurves).
+   - Against: a NURBS face or a blend face cannot be offset into a body here.
+   - Adversarial check: the refusal is Unsupported and names the route; the test builds a NURBS face and checks it.
+3. **Stitch with `Want::Solid` first, `Sheets` on `Open`.**
+   - For: one stitch gives the body and the `Changes` the faces are found by; a closed set is oriented by MA4's sign, so a ball is a solid with its material inside.
+   - Against: a result that stays open runs the stitch twice (the join is cheap: block top and side moved by 1: about 12 µs for one face, 108 to 117 µs for six).
+   - Adversarial check: only `NotSolid { why: Open }` falls back; any other refusal, budget and stop come out as they are.
+4. **`certified_offset_net(surface, tolerance, budget, stop) -> Option<OffsetNet>`** reads the net a `Definition::Offset` already carries (`Offset::net`, `bound`) when its proof is `Certified` and its bound is within `tolerance`, at no budget; otherwise it builds the same offset again at `tolerance` (`Offset::new`) and returns that net if certified. `OffsetNet { net: Surface::Nurbs, bound, over }` carries the box, since a net holds only over it.
+   - For: PK2 already certifies the net and its bound, so the front is a read in the common case; no net is built for a surface that is not an offset (`Ok(None)`, as the pin's `None`).
+   - Against: a transformed or reversed offset (`place`, `flip`) whose net is looser than the tolerance is `Placed` (Unsupported), not refitted: the refit would have to rebuild through the base's `reversed` and `transformed` and the offset's box in the flipped coordinates. The pin's choice of an extended base first has no counterpart: the offset evaluates at any `uv` of the base, so the net's box is the offset's.
+   - Adversarial check: the test's NURBS cylinder offset has a known radius, so the net's radial miss is measured against 6 at 81 points, below the bound returned, for the recorded net (no budget) and for a refit at a twentieth of the recorded bound (budget used, bound within the tolerance).
+
+**Sources.** The pin's `offset_surface.rs` tests (4) and its two front functions as the reference and the lessons (distance per call, the stitch at a tolerance, `None` for a non-offset); `scx-stitch`'s and `scx-surface`'s own docs; the standard circumcentre formula of three points in space. No other kernel's code was read.
+
+**Tests (`scx-offset/tests/offset_sheets.rs`, 9).** The pin's four, as truth: `planes_move_and_sharp_edges_come_apart` (a cube's top moved by 5 has area 100 and its four corners at the closed form's, two faces moved by 1 have 8 edges and none joined, a distance of zero copies and joins the shared edge, the volume of the body is 1000), `a_cylinder_side_changes_radius` (area `2 pi 12 20`, two rims of radius 12, as many edges as the copy, refusal past the axis naming `Part::Radius`), `a_ball_closes_and_is_refused_at_its_centre` (closed, as many edges as the ball, area `4 pi 144`, volume `4/3 pi 1728`, refusal at the centre), `bad_arguments_are_refused` (no face, a face twice, a face the body lacks, `aim` 0). Not ported by intent: the pin's `recorded_into` history lines (`Change::Generated`, `FaceOrigin::OffsetOf`), which `SheetFace::offset` and the stitch's `Changes` replace. New truths: `a_cone_wall_moves_to_the_closed_form_frustum` (area `pi (r1 + r2 + 2 d cos a) L` and both rim radii, for +1.5 and -1), `a_torus_closes_on_its_seams_with_the_new_tube` (area `4 pi^2 R r'`, volume `2 pi^2 R r'^2`), `a_defined_offset_is_refused_by_name`, and for `certified_offset_net` `the_stand_in_net_is_within_its_certified_bound_of_the_known_radius` and `a_surface_that_is_no_offset_has_no_net_and_a_bad_tolerance_is_refused`. No test was removed.
+
+**Cost (release, one call each averaged over 300, loaded machine).** `offset_surfaces` alone for a block face: 0.1 µs. `offset_sheets`: block top 11-12 µs, six block faces (open) 108-117 µs, cylinder wall 19-28 µs, ball 23-51 ms. The ball's time is the stitch's certified volume sign: `scx_mass::outward` of the source ball alone takes 41 ms. Nothing existing was changed by part 1.
+
+### Part 2: `uv_extent` cached with the face cells
+
+**What it was.** After PK2fix, `bores` and a cone's limit call `Face::uv_extent` on every read, which finds the box of every pcurve of the face: 7-9 µs per wall.
+
+**What it is.** `uv_extent` is a third face cell (`UvExtent` in `scx-brep`'s `cells.rs`, a `OnceLock<Box<_>>` beside the boundary tree and the surface box), filled on first read by the same search. `FaceRecord::uv_extent` reads the cell.
+
+**Decision: a face cell, not a `Scratch` memo (RB1, 84).**
+- For: a cell reads its record alone, so what a hit must compare, the full input, is the record itself: nothing to key or hash. The existing rules already make it sound: `face_mut` and `add_face` reset the cells, `edit_face` leaves a seed that carries no extent (the first read refills it), a clone keeps equal fields and so an equal value, `PartialEq` ignores cells, and `shed_cells` empties it. Nothing is evicted, so nothing depends on what was evicted.
+- Against: 16 bytes more per face record (a pointer and a once-flag; the record-size test's cell allowance goes from 32 to 48, the documented 16 per cell). A `Scratch` memo grows no record, but its key must be the full input (every pcurve, the surface and the loops: as costly to hash as the search it saves), a `FaceId` key is wrong across bodies and edits, and it needs an eviction rule.
+- Adversarial check: the brep cell tests fill the cell (`fill` reads it twice and compares with the record's own search) and then every write path's reset is asserted through `FaceCells::is_empty`, which now includes it. A stale value could only come from a path that changes a record's fields without going through `add_face`, `face_mut`, `edit_face` or a copy: the module's rules say there is none.
+
+**Before and after (release, `bores` on one body called 2 000 times, warm):**
+
+| case | before | after |
+|---|---|---|
+| `bores`, one drilled plate | 8.4 µs (7.7-10.4 in PK2fix) | 0.76 µs |
+| `bores`, plate with four holes | 52 µs (28-30 in PK2fix) | 2.3 µs |
+| first call on a fresh body (build included) | 57 / 226 µs | 108 / 283 µs (machine load; the first read does the same search plus one allocation) |
+
+The before column was measured on the same loaded machine as the after; PK2fix's figures were on a quieter one. The first call is unchanged in work (the same search once). Added work on existing paths: one `OnceLock` check per `uv_extent` read and 16 bytes per face record.
+
+**Open.**
+1. An edge image that is neither a line nor a circle (`EdgeImage::Off`) is untested for lack of a fixture.
+2. Faces on `Defined` or `Identity` routes need a curve on the offset surface or a certified fit of each edge's image (also the `OF3n` need); a placed or reversed offset's refit in `certified_offset_net`.
+3. The sampled check on edge images could be a certified one (the gap of the edge from the surface by `scx_surface`'s edge-gap bound, which the stitch's own join already computes between neighbours).
+
+## FX3 as built (11-30)
+
+Four small fixes left Open by merged work, one commit each. Sources: the hull code's own derivation (Bezier control hull, Piegl-Tiller ch. 1 and 4 on weights as a free homogeneous scale), the stitch's lineage records (`scx-brep` `Changes`), research 74 §68.7, 75 §13.90, and the pin's `local_operation` rows (81 §54). No other kernel was read: each fix is internal.
+
+**1. `Curve2::extent_over` on a uniformly scaled weight set (scx-curve).**
+- Cause: `hull::controls` ran de Boor's recurrence on the weights as stored. At 1e-300 the products `w * alpha` fall to subnormals or zero (so the piece hull had `w.lo <= 0`, and the interval fallback was infinite: `None`); at 1e300 the products overflow into an interval that is not finite or is hopelessly wide (box 91.8 against a true peak of 44.05).
+- Fix: each piece takes its weights times the power of two that brings the largest of its `p + 1` weights into `[1, 2)` (`weight_norm`). The scaling is exact, so the quotients and the derivative `(A' - w' C) / w` are the same numbers a unit-scale curve gives; the weighted points are scaled by the same factor. Non-rational curves skip it.
+- Shared fault check: the 3-D `Curve` shares `hull` and is fixed by the same change (new test `a_uniform_weight_scale_leaves_the_hull_alone`, 2-D and 3-D, at 1e-300 and 1e300). `nurbs_invert` reads `controls` for ratios only, so it is unaffected. Surface hulls (`scx-surface` `control_hull`) use the control points and a positivity test, never the weights' size, so they never had the fault.
+- `tp_src_d.rs::the_range_of_a_cubic_survives_extreme_weight_scales` is un-ignored and passes.
+- Work added on the existing path (rational NURBS pieces only): `p + 1` comparisons per `controls` call and one multiply by the factor per control built, `(p + 1)^2` of them (times `1 + D` for the weighted point). Counted from the code, not timed: the factor is a power of two, so no new rounding enters.
+- Difftest (`-E 'test(/curve|interval|extent|nurbs_surface_enclose|invert/)'`): 154 passed. scx-curve nextest: 120 passed. The wasm check is not needed (no scx-num, scx-algo or scx-nurbs change).
+
+**2. `exact_loops` and a reversed polygon (scx-brep).**
+- Decision: `exact_loops` stays orientation-agnostic; the refusal is a new opt-in `Draft::exact_face_loops`, `PcurveWriteError::Reversed { lp }` (Refused, `pcurve_loop_reversed`).
+- For refusing in `exact_loops`: one function, the contract (01 §2.1) says the outer loop is counter-clockwise, and the BO16 failure was silent. Against, measured: I built it first, and 3 `scx-step` tests (`faces_and_edges_written_against_their_sense...`, `an_edge_of_three_faces_waits`, and the face writer in general) and one `scx-offset` test failed. The STEP builder writes a face's loops as the file gives them, asks `FaceRecord::is_bounded_region`, and turns the face when the loops prove it inside out (`write_faces`): the writer there is also the probe, so it must write a clockwise loop. `exact_loop` (one loop alone, to sort loops into faces) likewise needs holes. Orienting instead (reversing a clockwise first loop) would change the face's region (holes in the whole domain become the face), which is a decision about the face the writer cannot make.
+- `exact_face_loops` writes as `exact_loops` does and then refuses when the first loop's polyline area in uv (8 samples per curved use, ends for a line) is negative AND the face boundary's certified sign says the region is not bounded by an outer loop. A sliver whose sign does not show is passed on to `finish`'s `LoopOrientation` check, never refused here. The certified sign is only computed when the cheap area is negative, so a correct polygon pays the polyline alone, and `exact_loops` pays nothing.
+- Adopting it: builders that wind their own polygons (the boolean section and trim helpers, scx-make assembly) can switch; that is not done here (Open). The test `a_first_loop_wound_clockwise_is_refused` covers a square on a plane both ways, the same polygon from the back (surface turned: accepted), an inner clockwise loop after an outer one (accepted), a hole alone (`exact_loop` accepts, `exact_face_loops` refuses), and `exact_loops` accepting the clockwise loop.
+- Work: existing paths add none (`exact_loops` is unchanged).
+
+**3. `Built` edge and vertex maps on a stitched body (scx-step).**
+- Filled, by `through`: the stitch's lineage names where each sheet entity went in four ways, all read. A new entity's `origins` (`Operand(_, e)` or a part-of origin), a survivor's `merged.absorbed` and `taken`, `coincident` entities (a vertex found lying on another), and a kept entity's own id. A file entity is listed for each result entity its copy ended in (a cut edge: every piece), in the file's first-used order. A file entity two faces share has two copies (one per sheet) that sew to one result entity, so the result entity is listed once per file entity that stands for it.
+- Found while building: `merged` alone is not enough (the vertex lineage lives in `coincident` and `origins`); the first version lost 8 of 24 vertices until `coincident` was read.
+- Test (added to `a_solid_with_small_edge_gaps_is_closed_by_close_gaps`): the gapped box has 24 file edges and 24 file vertices, each listed once; each of the 12 result edges is reached by 2 file entities, each of the 8 vertices by 3.
+- Work: only the stitched path (`close`), after the stitch: one pass over the result's edges and vertices into a `BTreeMap`, plus a linear search of `merged` and `coincident` per result entity. No existing path changes; a good file pays nothing, as before.
+
+**4. `replace_faces` on a whole torus (scx-local).**
+- The test `a_torus_given_a_wider_coaxial_torus_grows_to_it_with_the_same_topology` already passes at the seed: LO3s (e645b421) gave `replace_faces` its sphere and torus walls and the ring torus's lone seam vertex, after TP-src-c ignored the test. Run with `--run-ignored all`: counts unchanged, volume `2 pi^2 R r^2` (R 3, r 1.5) to 1e-9, class Solid. No code changed; the ignore is removed.
+
+**Checks.** fmt clean; clippy `-p scx-brep -p scx-step -p scx-local -p scx-curve --all-targets -D warnings` clean; nextest of scx-brep, scx-step, scx-local, scx-curve, scx-offset: 575 of 576 passed. The one failure, `scx-offset::offset_executive::a_sphere_past_its_radius_collapses_and_its_seam_is_typed` ("not the seam: Ok(0)"), fails the same with every FX3 change stashed or the hull change reverted, so it is not from this work (not run on a clean main checkout). scx-make, scx-taper, scx-bodyq and scx-boolean (all but `algebra`, 363 tests) passed with the first, refusing, version of item 2; the final version leaves `exact_loops` unchanged. `xtask lint`: passed.
+
+**Open.**
+1. `a_sphere_past_its_radius_collapses_and_its_seam_is_typed` fails at the seed (above): its owner should look.
+2. Builders that wind their own polygons could use `exact_face_loops` (boolean section, trim and split helpers; scx-make assembly) so BO16's silent no-cut becomes a typed refusal.
+3. `exact_face_loops` decides only by the first loop; a face whose loops are all holes with a sign that never shows is left to `finish`.
+
+## OF5 as built (11-30)
+
+**Landed (the first sub-step: shell on plane, cylinder and turned bodies; thicken and sheet offset of one plane face).** Three functions in `scx-offset`, built on OF3a's `offset_faces`:
+
+- `shell(&Brep, open: &[FaceId], thickness: Length, Join, &mut Cx) -> Result<Done<Shelled>, OffsetError>`. A negative thickness puts the wall inside the body, a positive one outside it (the sign rule of `offset_faces`: positive grows).
+- `thicken(&Brep, Thicken, Join, &mut Cx) -> Result<Done<Thickened>, OffsetError>` with `Thicken::{Out(Length), In(Length), Both { out, inside }}`, along and against the face's natural normal.
+- `offset_sheet(&Brep, distance, Join, &mut Cx) -> Result<Done<Offset>, OffsetError>`: a solid has every face offset (`offset_faces` of all of them); a sheet of one plane face moves along its natural normal.
+
+New errors: `OffsetError::{WallTooThin { face: Option<FaceId>, room, asked }, Thickness { value }, NotSolid, NotSheet, AllOpen, Defect(OffsetDefect)}`, `OffsetUnsupported::{Shell(ShellWhy), Sheet(SheetWhy)}`, `ShellWhy::{OpenFacesMeet { edge }, RimSplits { face }, Shells}`, `SheetWhy::{Faces { count }, NotPlane { face }, Edge { edge }}`, and `OffsetDefect::{Finish, Pcurve, Table, Lineage, Transform, Geometry}`. Each has a stable name (`offset_wall_too_thin` and so on) and a kind: the refusals are `Refused`, the shapes not built are `Unsupported`, and `Defect` is `Defect`.
+
+**How the shell is built (decision).** The wall's other side is `offset_faces` of every closed face by the thickness, with the open faces left where they are. Its topology is the body's, or it is refused. That offset is written straight into the body's own draft, with no Boolean.
+
+- Inward: the offset (the cavity) is copied in. Each face's sides are turned so its old void side faces the wall's material.
+- Outward: the offset is copied in as the new outside, and the body's own faces turn round to line the cavity.
+- Closed (no open face): the lining is its own shell round a new void region.
+- Each open face becomes the rim. It keeps its id and gains the cavity's loop on its plane as a hole (inward). Outward, it takes the grown face's loop as its outer loop and its own loop, reversed, as the hole.
+- The result goes through OF3a's gate: plane loops read as regions, and `scx_check` `Scope::Full` finds no `FacesCross`.
+- *For:* exact wherever `offset_faces` is exact, with no intersection work beyond the offset itself. Every id of the body is kept. The new records have true lineage: each copied face, edge and vertex is `Origin::Offset` of the entity it offsets, and an open face is a kept face with `Touch::Boundary`. That is what the pin's `offset_history.rs` asks for. The cost is about 3x `offset_faces` alone (below); a Boolean of the body less the cavity would add a full face-pair intersection pass on top of the offset.
+- *Against:* it covers only shells whose cavity keeps the body's topology. A pin thinner than the wall, a cavity that would split or reach through, and a rim with more than one cavity loop are refused, not resolved. A Boolean route (body minus cavity) would get the open-face rims for free once the cavity existed, but it needs the cavity to exist, which is the same limit.
+- *Adversarial check:* could the copied cavity cross the body's outside while the topology is kept (a wall thinner than zero somewhere that no face collapse names)? The gate finds it: `FacesCross` gives `TopologyChanges`, never a self-crossing body. An L-prism at wall 6, past half an arm, is refused that way in the tests. Could an open face's cavity loop leave the face? The cavity face is on the same surface (checked: `surface ==`, otherwise `RimSplits`), and the gate's plane-loop read finds a hole outside its outer loop.
+- *Sources:* the pin's `O/offset.rs:440-620` (shell and thicken wrap `shell_brep_full` and `offset_brep_simple`; symmetric thicken moves the sheet back by half first) and its tests as cases; Rossignac and Requicha, "Offsetting operations in solid modelling" (CAGD 3, 1986), from memory and not re-read, for the definition of a shell as the body less its inward offset; our own `scx-make` assembly for the shell and region layout of a hollow. No other kernel's source was read.
+
+**Wall room (decision).** A wall that does not fit is `WallTooThin { face, room, asked }`. `room` is the largest wall that fits and `asked` is the thickness asked, both as positive lengths.
+
+- A face whose surface collapses (OF2's `Collapses { at, .. }`, for example a cylinder's radius) names that face, with `room = |at|`.
+- A convex body of planes whose offsets miss each other (OF3a's reach, `Collapses { short }`) has `face: None` and `room = |t| - short`.
+- *For:* the caller gets the number it needs to pick a thinner wall, and which face stops it when one face does.
+- *Against (deviation):* the plan's row named `WallTooThin` without a shape. `face` is an `Option`, because the reach's answer is a property of the whole body and no single face can be named honestly.
+- *Adversarial check:* the 30 x 20 x 10 block open at the top has room exactly 10. That is half its least width (20/2) and also its height from the bottom alone (the top does not move). The reach gives 10 there, and the test asserts it. The thin pin (radius 0.15, wall 0.18) names the pin's wall with room 0.15.
+
+**Thicken (decision).** Built for a sheet of one plane face bounded by lines, arcs and circles. The solid is a prism:
+
+- the face is kept;
+- a copy of it is moved along the natural normal (the copied face, edges and vertices are `Origin::Offset`);
+- each edge gets a wall (`Origin::Edge`): a plane on a line, or a cylinder about the circle's axis on an arc or a circle, its seam at the counter-clockwise-first end;
+- each vertex gets an upright edge (`Origin::Vertex`);
+- `Both` first moves the draft back by `inside` (the face is then `Touch::Geometry`), so `Both { out: t/2, inside: t/2 }` is symmetric about the sheet;
+- the work in the report is one unit per record written.
+- *For:* exact, with no intersection at all and every id of the sheet kept. A sheet of one face is the common case (the pin's tests all are).
+- *Against:* several faces and curved faces are refused (`SheetWhy`). A curved sheet needs `offset_faces` of a sheet, with walls ruled between the two edges.
+- *Adversarial check:* do the walls face out on holes? Each wall's front is the right of the use's travel seen from the natural normal, which is outward on a counter-clockwise outer loop and into the hole on a clockwise hole. The holed plate (a circle hole, so a concave cylinder wall) holds its closed-form volume and the check's `Solid`. `Join` is kept as a parameter for the curved case, and only `Round`'s refusal reads it for now.
+
+**offset_sheet (decision).** For a solid it is `offset_faces` of every face, so a block grows by 2d in each direction. For a sheet of one plane face it is a translation.
+
+- *For:* one entry point, as the pin has (`O/offset.rs:618`). It is not OF7's `offset_sheets` (merged alongside), which copies a body's faces out as a stitched sheet (the pin's `offset_surface`); the names differ by one letter, so the docs of each say which.
+- *Against:* a curved sheet's offset is `offset_faces` work on a sheet, and `offset_faces` reads solid sides. It is refused as `SheetWhy`.
+
+**Work counts.** No existing path does more work: `join::gate` became `pub(crate)` and nothing else changed. The new functions' own costs, as release medians of 41 runs on a build machine (throwaway timer, not committed):
+
+| case | `offset_faces` alone | new function |
+|---|---|---|
+| block 30x20x10, wall 2, closed | 376 µs | `shell` 1184 µs |
+| block, wall 2, open top | 236 µs | `shell` 726 µs |
+| cylinder r5 h10, wall 1, open top | 278 µs | `shell` 821 µs |
+| plate 30x20 | — | `thicken` 19 µs (work 19) |
+| rounded plate 30x40 r6 | — | `thicken` 52 µs |
+| plate, `Both` | — | `thicken` 23 µs |
+
+The shell's extra time is the copy plus a second gate on the result (the `Scope::Full` check), which dominates. A narrower gate over only the new face pairs is Open, as it is for OF3a.
+
+**Tests** (crates/scx-offset/tests/offset_shell.rs, 16, all new, every expectation in closed form; each result is held to its volume, the check's `Solid`, and equal record bytes on a second run):
+
+- `a_block_shells_to_its_closed_forms`: 30x20x10 at t ∈ {1, 2, 3.5}, inward/outward and open-top/closed (abc - (a-2t)(b-2t)(c-t) and so on). This ports the pin's block cases.
+- `a_closed_shell_has_a_void_region`: counts 12/24/16; the open top has two loops.
+- `a_block_open_at_two_opposite_faces_is_a_tube`.
+- `an_ell_shells_round_its_inside_corner`: the L-prism's inset-L cavity; at wall 6, `TopologyChanges`.
+- `a_cylinder_shells_open_at_its_top`: r5 h10 at t ∈ {1, 2.5}, open, closed and outward. This ports the pin's cylinder case.
+- `a_turned_pin_shells_while_the_wall_fits`: a revolved base and pin at wall 0.1.
+- `a_pin_thinner_than_the_wall_is_wall_too_thin`: the pin's thin-feature case, with `face = pin wall` and `room = 0.15`.
+- `a_wall_with_no_room`: block wall 15 gives room 10 with `face: None`; cylinder wall 6 gives the wall face with room 5.
+- `shell_refusals_are_typed`: `AllOpen`, `Thickness`, `NotSolid`, `Repeated`, `OpenFacesMeet`, `Join::Round`.
+- `a_shelled_cube_carries_its_lineage`: the pin's `offset_history.rs` cube, at 1000 - 8·8·9. Every face is kept, the top has `Touch::Boundary`, the 5 new faces are `Offset` of the 5 closed faces, and the 12 edges are kept with 12 `Offset` edges added.
+- `a_plate_thickens_each_way`: `Out`, `In`, symmetric `Both` and unequal `Both`, with vertex heights at the span's ends and counts 6/12/8. This ports the pin's plate case.
+- `a_rounded_plate_thickens_to_its_prism`: 30x40 with r ∈ {2, 6, 14} and t ∈ {2, 104}, area lh - (4-π)r², counts 10/24/16. The pin's radii do not fit a 30-wide plate, so the radii are our own.
+- `a_disc_and_a_holed_plate_thicken`: πr²t with counts 3/3/2; (lh - πr²)·t for the holed plate.
+- `a_thickened_sheet_carries_its_lineage`: the pin's history sheet. The face is kept, one `Offset` copy, the walls `Edge(e)` for each edge, and `Both` touches the face's geometry.
+- `thicken_refusals_are_typed`: `Thickness` (zero, negative, NaN, a negative part), `NotSheet`, `Sheet(Faces { count: 2 })`.
+- `offset_sheet_grows_a_solid_and_moves_a_sheet`.
+
+Not ported:
+
+- the pin's ball offset as a sheet (a sphere is a solid here, and its offset is OF3a's);
+- the Y-sheet thicken (several faces: `SheetWhy::Faces`);
+- the #865 plate's `offset_sheet` (it needs crossing loops, OF3b).
+
+No test was removed or weakened.
+
+**Bugs found:** none in existing code.
+
+**Check tails:** listed in the hand-back of this branch: fmt clean, clippy `-p scx-offset --all-targets -D warnings` clean, nextest `binary(offset_shell) | binary(offset_executive)` passed, and `xtask lint` passed. Difftest was not run: no compared code changed, and scx-offset is not compared.
+
+**Open.**
+
+- Thin features: take off a feature thinner than the wall, shell, and put it back. They are `WallTooThin` naming the face for now.
+- Shells whose cavity changes topology, which need OF3b's crossing loops and gap closes.
+- Open faces that share an edge (`OpenFacesMeet`), and a rim with several cavity loops (`RimSplits`).
+- A body that is already hollow (`Shells`).
+- A sheet of several faces or a curved sheet, for both thicken and `offset_sheet`.
+- `Join::Round` (OF4).
+- A narrower result gate.
+- Non-analytic faces, as `offset_faces` refuses them.
+
+## BL-ins as built (11-30)
+
+Picks up BL17c Open 6. Part (a), blends on a closed single-vertex rim, is built. Part (b), an arc whose ends meet curved boundary edges (`Unrolled NotLine`), is still open (below).
+
+**What failed.** A closed edge has one vertex `v` at both ends. Its `FaceEnd::Join` rib at the run's start is shared, so the blend face's seam is that one rib. A cylinder's wall from `made::cylinder` or the boolean has its own seam edge running from `v` down the face. `reend` moves the seam's end to the rail vertex, and it needs that vertex within the reach of the seam. On a rim square to the axis, and on the cone and sphere cases, the round's section through `v` lies in the seam's plane, so the rail's start foot is on the seam. On the tilted bar (a plane at 20° cutting a radius-5 bar) the section through `v` is turned. The wall's rail leaves `v` about 0.45 mm round from the seam, and insertion was `InsertError::Trim { edge: seam, vertex: v }`. This happened for every size, which is why BL17c could only test its held chamfer at the trace.
+
+**Decision: split the closed rail where it crosses the seam (option B).**
+- Option A, as in the pin (`blend/join.rs`, `make_join_topology` with `SM_FV_RAIL_X_EDGEUSE`): move the join section so it lies where the rail crosses the side edge. For: the topology stays minimal (one rail edge per support). Against: the trace starts at `v`, so the run has to be re-traced or re-parametrised to start at the crossing. A closed run has no free end to slide. The pin allows at most one such edge per side, and on a closed run the two supports' seams can lie at different places, so one join cannot sit on both.
+- Option B (chosen): the rail is still traced from `v`. `Insert::crossings` finds where each support's closed rail crosses each other edge of that support at `v`, and `rails` splits the rail edge there. The pieces share the rail curve and its pcurves, each over its own run, and the seam is re-ended at the cut vertex as before. For: it is local to insertion; there is no trace change, so the rib is unchanged; it handles a seam on either or both supports; and a rail whose end already meets its seam is left as one edge. Against: a seamed support gets one more vertex and edge. A later heal could merge them, but the face stays valid without that.
+- Option C: rebuild the wall's seam curve so it passes through the rail start. Against: it moves a support edge the blend does not own, and on a non-ruled face a seam is not free to move.
+- Adversarial check on B. (1) Could a crossing land on the rail's own end? The cut is only made when the rail's start foot is more than the reach from the edge, and the root has to lie strictly inside the run. Otherwise it is `Trim` by name, never a zero-length piece. (2) Could the root be spurious, where the rail passes near the extended seam line and not the seam? The root is kept only if its foot is inside the seam's interval and within the reach; of several roots, the nearest is kept. (3) Could the loop order break? The reversed rail on a support runs last to first, and the seam's re-end moves the joint, so `connect` turns the run of pieces after the re-ends so that it starts where the use before it ends. The first failing build caught exactly this (`LoopNotConnected`), and the tests now pass through `finish`. (4) Is it deterministic? A fixed 32-point bracket grid and bisection to an ulp; no sampling-dependent choice.
+
+**Crossing solve.** Signed offset `(R(t) - C(s)) . (C'(s) x N)`, where `C(s)` is the rail point's foot on the seam and `N` is the support normal at the rail's pcurve point. It is bracketed on 32 samples of the run and bisected (at most 64 steps, stopping at an ulp). One budget unit per solve.
+
+**Tests** (`scx-blend` `tests/insert.rs`, new):
+- `a_closed_rim_round_meets_the_wall_seam_wherever_it_lies`: the tilted bar with its seam at 0°, 37° and 90° about the axis, round r = 1. Each result is a `Class::Solid` with 4 faces; the edge count is 6 where the rail is split and 5 at 90°, where it is not. Truth: the ball centre runs where the radius-4 cylinder meets the plane offset 1 into the bar. So the wall below the rail has area `2π·5·(6 - 1/cos 20°)`, and the top face is that centre ellipse moved along the normal, area `16π/cos 20°`. Both match to 1e-9 relative (measured agreement about 1e-12). The wall rail's total length and the body's volume (`scx_mass::volume`, 463.6219171806, 7.62 below the uncut bar's 150π) are the same at every seam angle; the volumes agree to about 1e-14.
+- `a_held_setback_chamfer_on_a_closed_rim_is_the_same_wherever_the_seam_lies`: BL17c's held chamfer (`Distances` 1 / 0.6 along the top, so `Size::Setbacks`) is inserted on its net at each seam angle. Each result is a solid, and the wall area, top area, rail length and volume (462.4191062532) agree across seam angles to 1e-9. There is no closed form for this face.
+- The plain cylinder rim test still passes with its rails unsplit (Pappus volume, contract).
+
+**Contract on these net faces.** Before the merge of main, contract and mass refused the net face (`FaceUnbounded`, `NoBox`; BL17b Open 2). With PF-proc merged, `scx_mass::volume` gives the estimates above in about 80 ms. `scx_check::contract` still fails here, though: `net_volume_sign` stays `SignUndecided` at its cell cap after 20-55 s (debug), for the round and the chamfer, at seam 90° where nothing is split as well as at 0°. So the split does not cause it. The tests check the class and leave the contract out; the sign belongs to scx-mass, so it is listed here and not fixed.
+
+**Work added.** Throwaway counters, not committed. Open edges never reach the new code: the block, concave, mitre, line-and-arc and size tests make 0 calls. The plain cylinder rim (3 inserts) makes 6 `crossings` calls, 3 inversions (one per wall rail) and 0 solves, 0.3-6 µs each, against about 2 ms of insertion. The tilted bar adds one solve per split rail, 40-55 µs.
+
+**Part (b), still open.** I could not rebuild BL17c's `Unrolled NotLine` body on my own. On a line-and-arc block cut by a top tilted 10°, the arc alone is `Corner End(AtSmooth)` (BL10), and the line-and-arc chain is `Geom RibNeedsGeneral` (a rib across a non-analytic pair), before overflow is reached. `plan_overflow` builds `Overflow::Off` only for strip edges that are lines (`At::line`). The curved-strip case needs the strip edge's crossing on a curve (as `crossings` does for a seam, but along a strip face), and needs a body that reaches it.
+
+**Sources.** The pin as reference: `blend/join.rs` (`make_join_topology`, the rail-cross-edge-use rule, option A). Hoschek-Lasser on rolling-ball blends (the centre curve as an offset-surface intersection, used for the truth). No other kernel's docs were read for this step. truck and Fornjot have no closed-edge blend to compare.
+
+**Difftest.** Not run: only `scx-blend` changed, and it is not compared.
+
+**Open.**
+1. Part (b): arcs whose ends meet curved boundary edges (`Unrolled NotLine`), and a body that reaches it.
+2. `net_volume_sign` undecided on the tilted bar's round and chamfer (contract `SignUndecided`), so their orientation and volume are not certified; and a certified enclosure of the definition's volume (PF-proc's `ProceduralGap`).
+3. Merging a split rail back into one edge when a later step removes the seam.
+## MS-net as built (11-30)
+
+**Task.** Make the certified volume sign and enclosure fast on many-span rational NURBS nets. PF-proc left two costs. `scx_check::contract` signed the 32-span cubic-law blend body in 7-10 s (`net_volume_sign`). `enclose_net_volume` took about 20 s at width 1, so its test was ignored.
+
+**Built.** All changes are in `crates/scx-mass/src/patch.rs`, with two small helpers in `tseries.rs`. Nothing public changed.
+
+- **Patches.** The surface patch series (`nurbs`) is now the knot span's power form about the box's middle: `S = Σ c_kl (u − mu)^k (v − mv)^l`. The coefficients are found once per call by Cox-de Boor on polynomials in `d = x − m` (`basis`). Every knot difference in it is a constant, so nothing divides by a polynomial. The old form ran Cox-de Boor directly on the box series. The homogeneous point is then divided by the weight's series.
+- **Weight clip.** Where the box lies on the span, the weight's constant term is also met with `[min w_i, max w_i]` over the span's local weights. This holds because the basis is a non-negative partition of unity there (`Ser::clip_constant`).
+- **Trims.** A NURBS trim or edge curve over a box with no knot strictly inside it takes the same centred form (`curve_centred`, used by `coeffs2`/`coeffs3`). The form is Horner in `d = t − m` over the series, with the same weight clip. The scalar jet path still answers points, boxes across a knot, and boxes whose weight constant may vanish.
+- **Truncation contract.** The answer's first `n + 1` coefficients are the same bits at every degree asked: products and the quotient's recurrence only read lower terms, and the fallback choice reads only the constant term. So the `Recent` memo's cut contract holds. A test checks it.
+
+**Why it was slow (profiled with throwaway counters, removed).**
+
+1. *Infinite trims.* The planar faces next to the blend are trimmed by rational cubic NURBS pcurves made of C0 Bezier pieces (311 knots on the cubic case). `jet_over::<Ivl>` over a whole piece runs interval Cox-de Boor on the box, and the weight's enclosure there held zero. Every such cell's coefficients were `(−∞, ∞)`, so every cell on those faces became an infinite range cell: 4 474 of 16 252 range evaluations on the cubic sign, and 204 of 410 in setup alone.
+2. *Loose patches.* Interval Cox-de Boor over a box encloses each basis function's whole range independently (the dependency problem), so its width shrinks only linearly with the box. The power form about the middle is a centred form: each term's width is its coefficient times the half-width to that power.
+
+**Decisions.**
+
+- *Centred power form per span, in scx-mass (chosen).*
+  - For: exact per-span polynomials, so it is sound by construction, up to outward rounding. It is quadratic-or-better in width, finite over whole Bezier pieces, local to the integrator, and fixes both causes with one mechanism. The coefficients cost `O(p²)` polynomial operations per call, which is small next to the series products.
+  - Against: it duplicates span evaluation that scx-nurbs owns, and power-basis coefficients can grow on badly scaled spans (they are about the middle of the cell, not the span, so `|d|` stays at most half the cell).
+  - Adversarial check: is the clip sound when the box is only on the span by rounding? The clip applies only when `[lo, hi] ⊂ [k_i, k_{i+1}]` exactly, so a box past the span keeps the unclipped polynomial, which is the span's continuation as before. Could a weight that may vanish slip through on curves? It is refused by the constant-term test, and the jet path answers instead. Surfaces past their span were already the span's continuation, with the engine's `crosses` routing knot-crossing cells to the range path, which is unchanged.
+- *Fix `NurbsCurve::jet_over` in scx-nurbs instead (rejected).*
+  - For: every caller would benefit.
+  - Against: it is wider in scope (scx-nurbs is compared code and wasm-checked), and its point semantics are bit-for-bit pinned by other callers.
+  - Recorded as Open.
+- *Per-span Bezier extraction with convex-hull bounds (rejected for now).*
+  - For: Bernstein bounds are tight and keep the weight positive with no clip.
+  - Against: it gives a range, not Taylor coefficients. The engine needs a series for its Taylor cells, so it would only help the range cells.
+- *Sign decided at the first width excluding zero.* `sign_of` already does this, so nothing changed. With tight setup values the cubic sign is decided after 3 splits.
+- *Sliver bound for cells that straddle a knot only by rounding (not built).* Lines with `u = t` overshoot a knot by an ulp and send the cell to the range path. The width-1 enclosure still spends 1 247 range evaluations there. The targets were met without it, so it is Open.
+
+**Work counts** (debug profile, main box at load 30-45; cells, range/series evaluations, time):
+
+| case | before | after |
+|---|---|---|
+| cubic-law contract sign | 29 555 cells, 16 252 range (4 474 infinite), 37 934 series, 21.5 s | 857 cells, 204 range (0 infinite), 216 series, 43 ms |
+| linear-law sign | 13 570 cells, 6.9 s | 169 cells, 7 ms |
+| width-1 net enclosure | 34 066 cells, 16 885 range, 51 145 series, 22.3 s (test 29 s) | 2 822 cells, 1 247 range, 4 590 series, 2.1 s (test 1.0 s in nextest) |
+| scx-mass `an_enclosure_across_a_c0_knot_holds_its_closed_form` (the only scx-mass test reaching the changed code) | enclose 516 cells, 128 ms; signs 92 cells each | 160 cells, 11 ms; signs settle at setup, 44 cells |
+| scx-mass analytic bodies | — | 0 calls into the changed code (counted), so the same work |
+
+BL-ins's tilted bar (a closed rim round of radius 1 and a held-setback chamfer on a round bar cut by a plane at 20°; `scx-blend/tests/insert.rs` on that branch) was probed with that branch's insertion and this scx-mass. `scx_check::contract` now passes at every seam tried: the round in 4.1 s (seams 0° and 90°) and 6.0 s (37°), the chamfer in 0.44-0.66 s. Before, the sign stayed `SignUndecided` at its cell cap after 20-55 s. That branch's `solid` helper can now ask the contract.
+
+The scx-mass suite's wall times moved within the box's load noise (repeated runs of the same test varied 1.3-3.5 s on both versions).
+
+**Tests.**
+
+- New in `patch.rs`: `a_rational_patch_series_over_a_span_box_holds_every_sample` (a rational surface over a whole span box: finite, and the point and both partials hold 49 sampled jets).
+- New in `patch.rs`: `a_rational_trim_over_a_whole_piece_is_finite_and_holds_its_jets` (a rational C0 cubic trim with weights 0.2-5 over whole pieces and a part of one: finite coefficients that hold `C^(k)/k!` at 9 samples; a lower degree gives the same bits).
+- `the_net_bodys_enclosure_is_tight_on_a_many_span_net` is no longer ignored.
+- No test was removed or weakened.
+
+**Bugs found.** None in the existing code. The infinite rational interval jets are a looseness, not an unsoundness.
+
+**Sources.**
+
+- Read for this task: Wikipedia, "Interval arithmetic". It covers the dependency problem, and the mean-value form as the degree-0 Taylor interval extension about the midpoint.
+- Standard texts relied on from background, not re-read here:
+  - Moore, Kearfott and Cloud, *Introduction to Interval Analysis* (2009): centred forms and their quadratic order.
+  - Piegl and Tiller, *The NURBS Book*: the span-local basis, the partition of unity and non-negativity behind the weight clip, and a span's power-basis form.
+  - Makino and Berz's Taylor models: a polynomial about the middle plus a remainder, which the existing `Ser` cells already follow.
+- The pin was not the model for this change, and its integrator was not compared. The difftest group `t_mass` is the net.
+
+**Open.**
+
+1. The sliver bound for cells across a knot only by rounding (about 44% of the width-1 range cells).
+2. The same centred form inside `scx_nurbs::NurbsCurve::jet_over` for its other callers.
+3. The tilted-bar round's contract still takes 4-6 s. It is not profiled, and the sliver bound (item 1) may be most of it.
+4. Power-form coefficient growth on spans far wider than the cell is untested at extreme scales.
+## OF7b as built (11-30)
+
+Two follow-ups to OF7's Open 1 and 3 and its cost line. Crates `scx-offset` (`sheets.rs`), `scx-mass` (new `closed.rs`, a hook in `enclose.rs`), `scx-surface` (`Cone::slope` made public).
+
+### Part 1: the edge image is proved, not sampled
+
+`certified_image` replaces the three-point line or circle and its nine-point check. The offset moves a point `x` of the source surface to `x + d n(x)`, so for each pair the image of a line or circle is again one, at the same parameter and over the same interval, built from the source curve and the image of its start point (the surface step's own, through the face's pcurve). The table:
+
+| surface | curve | image |
+|---|---|---|
+| plane | line, circle | translated by the start's move |
+| cylinder | ruling (parallel to the axis) | translated |
+| cone | ruling (through the apex) | translated (the normal is constant along a ruling) |
+| cylinder, cone, torus | circle about the axis | centre moved along the axis, radius changed, by the start's move in its meridian |
+| sphere | any circle | scaled about the centre by `\|start' - c\| / \|start - c\|` |
+| torus | meridian (tube) circle | scaled about its own centre |
+
+Every other pair is `EdgeImage::Off { surface, curve }` by name (the field `miss` is gone, there is no distance to report): a torus's Villarceau circle, a line on a sphere or torus, a circle off the axis. The structure tests (parallel, on the axis, through the apex, in a meridian plane, and that the start moved in its meridian) hold to `IMAGE` = 1e-9 of the curve's size. Ends of the new edge are the new curve's own points, so vertex and edge agree to the bit.
+
+**Decision: structure at 1e-9, not at the document's resolution.**
+- For: an image built from an idealised structure carries the idealisation's error into the sheet; at 1e-9 that is far below the document's 1e-5, so `exact_loops` and the stitch still decide the rest. It is as strict as the old nine-point check, so no body that used to move is refused now. It also gives a fixture: the body validity check lets an edge a hair off its surface through (a gap within 1e-5), and 1e-7 rad of tilt is above 1e-9, so the refusal is reachable on a finished body.
+- Against: a boolean's circle edge that is 1e-8 off its cylinder's axis is refused although the document would call it coincident. The document's resolution would take it and bake its 1e-5 into the sheet.
+- Adversarial check: nothing in the workspace's bodies is that far off (every `scx-make` primitive is exact to rounding, and the 9 offset_sheets tests, the offset_executive ones and the cone and torus closed forms all pass), and a refusal is typed and names the pair. Open: take the structure tolerance from the document if a caller needs it.
+
+**Fixtures for `Off`.** The only valid edges of an analytic face whose offset is no line or circle are a torus's Villarceau circles; no fixture builds one (a torus face cut by one needs a non-contractible loop). The tests are (1) `an_edge_whose_image_is_no_circle_is_refused_by_name`: a cylinder's and a cone's rim circle tilted by 1e-7 rad (the body still finishes, the rim's gap is 1e-6 under the resolution 1e-5) is refused with `Off { surface: "cylinder" | "cone", curve: "circle" }` through `offset_sheets`, and the same faces untilted, and a tilted face at distance 0 (copied, not moved), succeed; (2) unit tests of `certified_image`: a torus meridian at azimuth 0.7 comes out as the circle of radius `r + d` about the same centre and its points lie on the offset torus to 1e-11, a sphere's small circle on the sphere of radius `R + d`, and a line on a sphere and a slanted circle on a torus are `Off` by kind.
+
+**Sources.** The surface step's own forms (`scx-offset::surface`), the parametrisations in `scx-surface`; closed forms of offset surfaces of quadrics and tori (every text on offsets of surfaces of revolution: the offset of a circle on a surface of revolution about its axis is a circle). No other kernel's code was read.
+
+### Part 2: `outward` on an analytic body
+
+**Profile first.** `scx_mass::outward` of a ball took 33 ms (release, best of 5): 220 cells and 40 596 work units to reach a sign, 130 of the cells over the pole trim `v = const` (the piece whose span is the whole sphere), at order 8, split down to a depth of 6, each at 0.14 ms. The width at which the sign is decided is already the first that excludes zero (`run(|x| x.lo > 0.0 || x.hi < 0.0)`), so deciding earlier has nothing to gain: the cost is the interval Taylor series over the whole span, which is as wide as the surface and splits for its dependency blow-up, not for the answer. A torus took 51 ms (64 640 units), the cylinder 1.4 ms, the cone 2.0 ms, a block 0.36 ms.
+
+**What it is.** A span cell whose trim is a straight iso-`v` path (a `Segment`, a `Line`, or an `AngleLine` along `u` at rate zero) on a sphere, cylinder, cone or torus is the integral of the enclosure's integrand `-(S_z - z0)(S_u x S_v)_z` over a rectangle of the surface's own `(u, v)` (Green's theorem in the cell's own variables: `Phi_t x Phi_s = u'(t)(b - a)(S_u x S_v)` between two constant `v`). For these four kinds the integrand is `g0(v) + g1(v) A(u) + g2(v) A(u)^2` with `A = a cos u + b sin u` and `a, b, c` the world `z` components of the frame's axes (`c` times the sense), so its primitive `P = u G0 + A1 G1 + A2 G2` is closed (`A1 = a sin u - b cos u`, `A2 = (a^2 + b^2) u / 2 + (a^2 - b^2) sin 2u / 4 + a b sin^2 u`, the `G_i` the integrals of the `g_i`, tabulated per kind in `closed.rs`) and the rectangle is four corners in `Ivl`, with no remainder: the cell is exact and never splits (`depth = MAX_DEPTH`, `rem = 0`). The corners are put in the angles the formulas use through the surface's own rational quarter arcs (`2 atan(tau)` on arc `k`, `scx-curve`'s `Arcs`), or, on an angle line, the line's own `start + s t`; the sense multiplies `P` by `-1`; a cell on any other trim (a circle in a plane's uv, a NURBS pcurve, a slanted line) takes the old path unchanged, as does every other surface kind. Rounding: arc angles are padded by `8 eps` (the arcs' own rounded `tan(pi/8)` and the break), and `Cone::slope` is made public to read the stored slope the surface evaluates with.
+
+**Decision: a closed form inside the enclosure's cell, not a separate fast sign.**
+- For: the gap strips, caps, balance check and the sum stay the engine's, so the result is the same enclosure (rigorous, refinable to any width) and every existing guarantee holds; nothing new to trust but the primitive, which the unit test checks.
+- Against: only iso-`v` trims on four kinds benefit; a plane cap with a circular trim (a cylinder's and cone's caps) still runs the Taylor series. A separate closed-form body volume would be faster still (`O(faces)`) but would have to re-prove the gaps and refuse every other shape itself.
+- Adversarial check (the alternative of deciding the sign from the topmost point's normal is cheaper but trusts the shell to be embedded, which the stitch does not prove): the primitive is checked against a Simpson quadrature of the surface's own jet, cut at the arc breaks, to 2e-8 for sphere, cylinder, cone (widening and narrowing) and torus, at a rotated and offset frame, both senses, four rectangles including a backward range and a wrapped one; every `scx-mass` closed-form test (110) passes, among them `every_kind_holds_its_closed_form` and `every_kind_holds_at_random_frames`; the difftest `t_mass` against the pin passes.
+
+**Work and time (release, best of 5, one machine).**
+
+| case | before: ms / work | after: ms / work |
+|---|---|---|
+| `outward` ball | 33.4 / 40 596 | 1.0 / 1 656 |
+| `outward` torus | 50.7 / 64 640 | 1.65 / 2 160 |
+| `outward` cone (wall, base cap, apex) | 1.96 / 6 852 | 1.65 / 5 188 |
+| `outward` cylinder | 1.42 / 5 908 | 1.8 / 5 908 (no iso-`v` curved trim to close: its rims are on plane caps; noise) |
+| `outward` block | 0.36 / 2 328 | 0.47 / 2 328 (unchanged path) |
+| `enclose_volume` ball to width 1 | 911 cells, [4188.316, 4189.309] | 55 cells, [4188.345, 4189.235] (the true 4188.790) |
+| `offset_sheets` ball (+2) | 16.5 ms | 0.65 ms |
+| `offset_sheets` torus (+2) | 25.7 ms | 0.68 ms |
+| `offset_sheets` cylinder wall, block top | 13 µs, 7 µs | 13 µs, 7 µs |
+| `scx-mass` nextest (109 tests before, 110 after: one new) | 17.1 s (`widths_fall_to_the_floor` 17.1 s) | 5.0 s (5.0 s) |
+
+Added work on existing paths: one `match` per span cell on the trim's and the surface's kind, ahead of the series; cells on other trims pay it and nothing else.
+
+**Tests added.** `scx-mass`: `closed::tests::rectangle_integrals_match_quadrature`. `scx-offset`: `an_edge_whose_image_is_no_circle_is_refused_by_name`, `a_torus_meridian_scales_about_its_centre`, `a_sphere_circle_scales_and_the_rest_are_off_by_name`. None removed.
+
+**Checks.** `cargo fmt --check`, clippy `-D warnings` on `scx-mass`, `scx-offset`, `scx-surface` (`--all-targets`), `xtask lint`, nextest `scx-mass` (110), `scx-offset` lib and `offset_sheets`, `scx-stitch`, difftest `t_mass`. wasm check not run: `scx-num`, `scx-algo` and `scx-nurbs` are untouched.
+
+**Found.** `scx-offset`'s `offset_executive::a_sphere_past_its_radius_collapses_and_its_seam_is_typed` fails on main `e6edff5e` before this change (the offset of a ball by 2 now succeeds where the test expects `ReplaceUnsupported::Seam`); not touched here.
+
+**Open.**
+1. A plane face bounded by a circle (a cylinder's or cone's caps) is still on the Taylor path: a closed form for a plane over a circle trim is the same shape (`g` in one variable, the angle linear) and would take the cylinder's `outward` from 1.8 ms to about 0.5.
+2. Slanted trims on these kinds (a cylinder cut by a plane, a torus by a plane) are not iso-`v`: they stay on the series.
+3. The structure tolerance of `certified_image` from the document's resolution, if a caller meets a coincident-but-not-exact edge.

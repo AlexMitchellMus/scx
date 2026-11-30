@@ -4,7 +4,11 @@
 //!
 //! 1. [`crate::extrusion`]: the mesh as one prism of lines and arcs.
 //! 2. [`crate::parts`]: the mesh cut at its planar shoulders into prisms, joined.
-//! 3. [`crate::faceted`]: planar faces through the mesh's own vertices.
+//! 3. [`crate::revolution`]: the mesh as one solid of revolution, its profile of lines and
+//!    arcs turned into planes, cylinders, cones, spheres and tori (`ME6q`).
+//! 4. [`crate::mixed`]: the mesh cut along the rims of its planar faces' holes into
+//!    prisms and solids of revolution, joined by Booleans (ME-mix).
+//! 5. [`crate::faceted`]: planar faces through the mesh's own vertices.
 //!
 //! A form that is not recognised (a typed reason) passes to the next, and its reason
 //! rides on the form that was; any error stops the whole. The fit is a request for the
@@ -26,7 +30,9 @@ use crate::error::{MeshError, MeshRefusal};
 use crate::extrusion::{NotExtrusion, Recognised, extrusion_on};
 use crate::faceted::{FaceSource, faceted_on};
 use crate::mesh::TriMesh;
+use crate::mixed::{Assembly, NotMixed, mixed_on};
 use crate::parts::{Cut, MAX_TRIANGLES, NotParts, Piece, parts_on};
+use crate::revolution::{NotRevolution, revolution_on};
 use crate::sources::sources;
 
 /// A body reconstructed from a mesh.
@@ -65,17 +71,44 @@ pub enum Form {
         /// Why the whole was not one prism.
         extrusion: NotExtrusion,
     },
+    /// One solid of revolution: planes, cylinders, cones, spheres and tori.
+    Revolution {
+        /// The profile's frame: the axis is its y axis through its origin, the profile
+        /// lies in its `x, y` plane (`x` the radius, `y` the height).
+        frame: Frame,
+        /// Why the whole was not one prism.
+        extrusion: NotExtrusion,
+        /// Why it was not shoulder parts.
+        parts: NotParts,
+    },
+    /// Pieces cut along the holes of planar faces, each a prism or a solid of revolution,
+    /// joined by Booleans.
+    Mixed {
+        /// The pieces and how they were joined.
+        assembly: Assembly,
+        /// Why the whole was not one prism.
+        extrusion: NotExtrusion,
+        /// Why it was not shoulder parts.
+        parts: NotParts,
+        /// Why it was not one solid of revolution.
+        revolution: NotRevolution,
+    },
     /// Planar faces through the mesh's own vertices.
     Faceted {
         /// Why the whole was not one prism.
         extrusion: NotExtrusion,
         /// Why it was not shoulder parts.
         parts: NotParts,
+        /// Why it was not one solid of revolution.
+        revolution: NotRevolution,
+        /// Why it was not a mixed body.
+        mixed: NotMixed,
     },
 }
 
-/// The body of a closed `mesh` within `fit`: the first of extrusion, shoulder parts and
-/// the faceted body that is recognised and proven (see the module).
+/// The body of a closed `mesh` within `fit`: the first of extrusion, shoulder parts, a
+/// solid of revolution, a mixed body and the faceted body that is recognised and proven (see the
+/// module).
 ///
 /// # Errors
 ///
@@ -135,10 +168,48 @@ pub fn reconstruct(mesh: &TriMesh, fit: Fit, cx: &mut Cx<'_>) -> Result<Reconstr
         }
         Recognised::NotRecognised { why } => why,
     };
+    let revolution = match revolution_on(mesh, fit, cx, &mut budget)? {
+        Recognised::Found(v) => {
+            let faces = sources(mesh, &v.made.body, deviation, &mut budget, cx.stop)?;
+            return Ok(Reconstructed {
+                body: v.made.body,
+                form: Form::Revolution {
+                    frame: v.frame,
+                    extrusion,
+                    parts,
+                },
+                faces,
+                proof: v.proof,
+            });
+        }
+        Recognised::NotRecognised { why } => why,
+    };
+    let mixed = match mixed_on(mesh, fit, cx, &mut budget)? {
+        Recognised::Found(m) => {
+            let faces = sources(mesh, &m.body, deviation, &mut budget, cx.stop)?;
+            return Ok(Reconstructed {
+                body: m.body,
+                form: Form::Mixed {
+                    assembly: m.assembly,
+                    extrusion,
+                    parts,
+                    revolution,
+                },
+                faces,
+                proof: m.proof,
+            });
+        }
+        Recognised::NotRecognised { why } => why,
+    };
     let f = faceted_on(mesh, fit, cx, &mut budget)?;
     Ok(Reconstructed {
         body: f.made.body,
-        form: Form::Faceted { extrusion, parts },
+        form: Form::Faceted {
+            extrusion,
+            parts,
+            revolution,
+            mixed,
+        },
         faces: f.made.faces.faces,
         proof: f.proof,
     })

@@ -25,6 +25,7 @@ use crate::closed::{to_cylinder, to_plane};
 use crate::error::MeshError;
 use crate::faceted::FaceSource;
 use crate::mesh::{TriMesh, TriangleId};
+use crate::revolved::Rev;
 
 /// Each face of `body` in face id order with the triangles of `mesh` it stands for,
 /// ascending; every triangle is in exactly one face's list.
@@ -139,6 +140,12 @@ fn score(f: Face<'_>, g: Point3, n: Vec3) -> Option<Score> {
             let radial = w - z * w.dot(z);
             let uv = f.uv_box();
             (r.hi, radial, c.invert(g, uv.as_ref()).foot().at)
+        }
+        Surface::Cone(_) | Surface::Sphere(_) | Surface::Torus(_) => {
+            let rev = Rev::of(f.surface())?;
+            let uv = f.uv_box()?;
+            let (distance, _, foot) = rev.nearest(g, 0.0, &uv);
+            (distance, rev.normal_line(g), foot)
         }
         _ => return None,
     };
