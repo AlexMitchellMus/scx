@@ -494,3 +494,66 @@ with `StepControl` in `scx-mass` (`a_coped_tube_loses_the_stock_inside_its_mate`
   cases that the first version (always the first point) moved match the pin again under the
   per-coordinate rule.
 - The point is unchanged bit for bit, and so is a rational curve.
+
+## 11. XT8 as built (11-30)
+
+Task: find the gate's unexpected slow-downs, fix them without changing any answer, and list the
+slowest gate tests with their hot spots. Timings were taken one lane at a time; per-case cost is
+thread CPU (`/proc/thread-self/schedstat`), profiles with `perf record -g` (dwarf stacks).
+
+**The gate's long difftests are contention, not regressions.** Alone, one lane, `-j1`, `a1bccd09`
+against `d3857836`: `poly_from_roots_0` 16.0 to 15.6 s, `_4` 15.0 to 13.0 s,
+`nurbs_surface_elevate` 21.3 to 17.3 s, `ssi_section_by_plane` 9.0 to 8.5 s. The gate's 62-78 s per
+`poly_from_roots` shard is eight shards and the algebra sharing the box.
+
+**`t_offset_replay::offset_replay`** (new 11-30, not a slow-down) ran its 98 cases one after
+another: scx 1.6 s of CPU, the pin 58 s, its largest case (`issue460-rounded-box-r3-shell-in-2-closed`)
+25 s. Fixed: the cases run on a worker per core, as `t_fillets` does, and the lines are written in
+case order. Alone on one host, back to back: 70.2 s before, 28.0 and 44.6 s after (host load
+varied); the floor is the 25 s case. The output is unchanged: the test passes against the recorded
+counts with no "changed" line.
+
+**`t_fillets::fillets_corpus_progress`** (new 11-30) is faster than when it landed, not slower: the
+scx side was 1,737 CPU s at `37d8a85f` and is 497 s now. Its wall is one case,
+`14283-chamfer-tangent-bore-edges#3`, 75 s for an `unsupported` answer (234 s at `37d8a85f`). The time
+is all in `scx-blend`'s trace march (`plan` to `trace::run`, `march`, `knot_at`), inside
+`scx-surface`'s `blend/net.rs` `system_series` and `rail.rs` `rail_span` (Taylor series and interval
+products). That crate is being edited (BL39, BL40b), so it is reported there, not changed.
+
+**The algebra laws.** Per case, old `a1bccd09` against new `d3857836`: of 1,155 common cases,
+CPU went 7,014 to 25,702 s, almost all in pairs with a torus, sphere or cone. Thread CPU swings
+about 2x with host load (`volume-relations sphere/cone` measured 53-227 s on the same and nearby
+commits), so only growth far past that is attributed:
+
+- `rigid-motion difference torus/boxA` went 0.03 to 150-205 s with the same verdict
+  (`skip:ssi_pair`). Bisected over 123 first-parent merges to `20fb0cac` (mr1f). Split by sub-change:
+  reverting the `faceface` branch-point change leaves 140 s and dropping the gradient hull 211 s;
+  working the pair in place (no `Local` move) gives 0.026 s. So mr1f's local frame lets a moved
+  torus pair certify where it was refused at once before; the case then builds the earlier
+  operations and checks their volumes before a later operation is refused as before. The profile:
+  `scx-mass` `enclose` 70% (`Engine::series_part`, `patch::eval`, `Torus::eval` over Taylor series,
+  `Arcs::cos_sin_at`), `widening_tiny` 6% self. The same holds for `difference boxA/torus` (0 to
+  223 s) and `intersection boxA/torus` (0.1 to 218 s). The answer is reached further but the verdict
+  is unchanged, so the added work is spent on a case that still skips. Reported to the SSI owners
+  (MR1v), not changed here.
+- `absorption-union turned/torus` (13 to 28-115 s, now `skip:nurbs`) spends its time in the same
+  `scx-mass` torus enclosure (`tseries` mul and div 30% self).
+- The rest of the growth is cases that newly pass (old `skip:mass_unsupported` or `skip:ssi_pair`, now
+  `pass`), which is an accepted reason. The gate's test stage went from 516 s (§5) to 350 s.
+
+**The slowest ten gate tests** (the gate at `8d759810`, under load), with the per-case hot spot:
+
+| Test | Gate s | Hot spot |
+|---|---|---|
+| algebra `de_morgan_in_a_box::part_2` | 350 | `de-morgan sphere/torus` 657 CPU s, `turned/torus` 601; `scx-mass` torus enclosure |
+| algebra `partition...::part_7` | 272 | torus and sphere pairs; mass enclosure |
+| algebra `commutativity_of_intersection::part_2` | 265 | `turned/torus` 462 CPU s (now passes) |
+| algebra `associativity_of_union::part_1`, `part_0` | 255, 247 | `sphere/turned/torus` 452, `cyl/sphere/torus` 428 |
+| algebra `commutativity_of_union::part_3` | 187 | torus pairs |
+| algebra `associativity_of_union::part_2` | 174 | `cyl/sphere/cone` 378 |
+| algebra `rigid_motion::part_1` | 148 | `difference torus/boxA` 205 CPU s (mr1f local frame, above) |
+| `scx-blend` `hole_rim` round | 133 | the blend trace march |
+| `scx-boolean` `tilt_area_faces_match_closed_form` | 117 | traced Boolean plus mass |
+| `t_fillets::fillets_corpus_progress` | 114 | `14283...#3` 75 s, blend trace march |
+
+Not changed: no test's cases, verdicts or expectations.
