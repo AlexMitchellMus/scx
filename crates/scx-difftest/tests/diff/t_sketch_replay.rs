@@ -43,7 +43,7 @@ use scx_num::units::Resolution;
 use scx_sketch::rank::analyze;
 use scx_sketch::{
     CircleVar, Constraint, ConstraintId, Contact, Objective, PointVar, Prepare, Side, SolveError,
-    System, solve_for,
+    System, solve_from,
 };
 
 const COUNT: &str = include_str!("sketch_replay_count.txt");
@@ -213,6 +213,9 @@ struct Case {
     key: String,
     basis: Basis,
     least: bool,
+    /// Whether the solve keeps the turns of the values before each step (the pin's
+    /// reference pose); false for the pin's reference that is ignored.
+    reference: bool,
     scene: Scene,
     steps: Vec<Step>,
 }
@@ -609,16 +612,19 @@ impl Touch {
     }
 }
 
-fn scx_solve(b: &Built, start: &[f64], least: bool, stop: &Stop) -> Got {
+/// Solves from `start` keeping the turns of `reference`, the values before the step
+/// (`None`: the start's own, as the pin's ignored reference).
+fn scx_solve(b: &Built, start: &[f64], reference: Option<&[f64]>, least: bool, stop: &Stop) -> Got {
     let res = Resolution::DEFAULT;
     let objective = if least {
         Objective::LeastMotion
     } else {
         Objective::Feasible
     };
-    match solve_for(
+    match solve_from(
         &b.sys,
         start,
+        reference.unwrap_or(start),
         res,
         Prepare::Construct,
         objective,
@@ -662,6 +668,7 @@ fn scx_solve(b: &Built, start: &[f64], least: bool, stop: &Stop) -> Got {
 fn short(e: &SolveError) -> String {
     match e {
         SolveError::Start(_) => "start refused".into(),
+        SolveError::Reference(_) => "reference refused".into(),
         SolveError::Exhausted { .. } => "budget exhausted".into(),
         SolveError::Cancelled => "cancelled".into(),
         SolveError::Degenerate { .. } => "degenerate".into(),
@@ -703,7 +710,8 @@ fn run_case(c: &Case) -> Row {
         if st.cancel {
             stop.set();
         }
-        let got = scx_solve(&built, &vals, c.least, &stop);
+        let reference = c.reference.then_some(before.as_slice());
+        let got = scx_solve(&built, &vals, reference, c.least, &stop);
         let tag = |m: String| format!("step {si}: {m}");
         let w = &st.want;
         match got {
@@ -852,6 +860,7 @@ fn case(key: &str, basis: Basis, scene: Scene, steps: Vec<Step>) -> Case {
         key: key.to_string(),
         basis,
         least: false,
+        reference: true,
         scene,
         steps,
     }
@@ -1418,8 +1427,10 @@ fn cases() -> Vec<Case> {
             want.flip = vec![(p1, p3, p2)];
         }
         want.dof = None;
-        out.push(case(
-            &format!("construct_tests.rs::short_reference_covers_its_points_and_long_one_is_ignored#extra={extra}"),
+        let mut cs = case(
+            &format!(
+                "construct_tests.rs::short_reference_covers_its_points_and_long_one_is_ignored#extra={extra}"
+            ),
             Pin,
             s,
             vec![Step {
@@ -1427,7 +1438,10 @@ fn cases() -> Vec<Case> {
                 want,
                 ..Step::default()
             }],
-        ));
+        );
+        // The pin ignores a reference longer than the sketch; scx takes none.
+        cs.reference = extra == 0;
+        out.push(cs);
     }
     {
         let mut s = Scene::new();
@@ -2363,7 +2377,9 @@ fn cluster_pinned_row() -> Row {
         let Ok(b) = build(&s, &mut signs, &before, &[ids[0]]) else {
             continue;
         };
-        if let Got::Solved { values, dof, .. } = scx_solve(&b, &vals, false, &Stop::new()) {
+        if let Got::Solved { values, dof, .. } =
+            scx_solve(&b, &vals, Some(&before), false, &Stop::new())
+        {
             if dof == 1 {
                 solved += 1;
             }

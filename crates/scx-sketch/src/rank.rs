@@ -197,6 +197,9 @@ pub(crate) fn analyze_selected(
         }));
     }
     let zone = resolution.zone().mm();
+    // A distance the zone cannot tell from zero is coincidence, as in the solve (SK9).
+    let snapped = system.snapped(zone);
+    let system = snapped.as_ref().unwrap_or(system);
     let cs = system.constraints();
     let id = |i: usize| ConstraintId::new(u32::try_from(i).unwrap_or(u32::MAX));
     let unknowns = (0..system.len_vars())
@@ -230,35 +233,31 @@ pub(crate) fn analyze_selected(
         }
         // The Jacobian, row by row in constraint order, with each row's constraint.
         let n = vars.len();
-        let mut jac: Vec<Vec<f64>> = Vec::new();
-        let mut owner: Vec<usize> = Vec::new();
-        for &ci in &cons {
-            let Some(c) = cs.get(ci) else { continue };
-            let lin = c
-                .linearize(local(c, values))
-                .map_err(|cause| RankError::Derivative {
-                    constraint: id(ci),
-                    cause,
-                })?;
-            let lc = c.gather(|v| col.get(v.index()).copied().flatten(), None);
-            for d in lin.d.iter().take(lin.len) {
-                let mut row = vec![0.0; n];
-                for (a, ca) in lc.iter().enumerate() {
-                    if let (Some(ca), Some(da)) = (ca, d.get(a))
-                        && let Some(e) = row.get_mut(*ca)
-                    {
-                        *e += da;
-                    }
-                }
-                jac.push(row);
-                owner.push(ci);
-            }
-        }
+        let (jac, owner) = jacobian(system, &cons, &col, n, values)?;
         budget
             .charge(jac.len() as u64)
             .map_err(|e| RankError::Exhausted { limit: e.limit })?;
-        let slack = zone / size_of(system, &cons, values);
-        let done = rank_block(&jac, &owner, slack);
+        let size = size_of(system, &cons, values);
+        let slack = zone / size;
+        let mut done = rank_block(&jac, &owner, slack);
+        // A tangency (SK9): one flex and one met dependency, the flex blocked at second order.
+        let met = |k: &DependentRow| {
+            owner
+                .get(k.row)
+                .and_then(|&ci| cs.get(ci))
+                .is_some_and(|c| worst(c, values).is_ok_and(|w| w <= zone))
+        };
+        if n == done.rank + 1
+            && jac.len() == done.rank + 1
+            && done.dependent.iter().all(met)
+            && blocked(system, &cons, &col, &vars, values, &jac, zone, size)?
+        {
+            done = Block {
+                rank: done.rank + 1,
+                gap: None,
+                dependent: Vec::new(),
+            };
+        }
         let first = cons.first().copied().unwrap_or(0);
         let mut dependent_rows = vec![false; jac.len()];
         for dep in &done.dependent {
@@ -344,6 +343,150 @@ pub(crate) fn analyze_selected(
         conflicting,
         gap,
     })
+}
+
+/// The Jacobian of constraints `cons` over the columns `col` (`n` of them) at `values`, row
+/// by row in constraint order, with each row's constraint.
+fn jacobian(
+    system: &System,
+    cons: &[usize],
+    col: &[Option<usize>],
+    n: usize,
+    values: &[f64],
+) -> Result<(Vec<Vec<f64>>, Vec<usize>), RankError> {
+    let cs = system.constraints();
+    let mut jac: Vec<Vec<f64>> = Vec::new();
+    let mut owner: Vec<usize> = Vec::new();
+    for &ci in cons {
+        let Some(c) = cs.get(ci) else { continue };
+        let lin = c
+            .linearize(local(c, values))
+            .map_err(|cause| RankError::Derivative {
+                constraint: ConstraintId::new(u32::try_from(ci).unwrap_or(u32::MAX)),
+                cause,
+            })?;
+        let lc = c.gather(|v| col.get(v.index()).copied().flatten(), None);
+        for d in lin.d.iter().take(lin.len) {
+            let mut row = vec![0.0; n];
+            for (a, ca) in lc.iter().enumerate() {
+                if let (Some(ca), Some(da)) = (ca, d.get(a))
+                    && let Some(e) = row.get_mut(*ca)
+                {
+                    *e += da;
+                }
+            }
+            jac.push(row);
+            owner.push(ci);
+        }
+    }
+    Ok((jac, owner))
+}
+
+/// Orthonormalises `vecs` (twice-run Gram-Schmidt), dropping those whose remainder is at
+/// most `tiny` times their length.
+fn orthonormal(vecs: impl Iterator<Item = Vec<f64>>, tiny: f64) -> Vec<Vec<f64>> {
+    let mut basis: Vec<Vec<f64>> = Vec::new();
+    for mut w in vecs {
+        let before = dot(&w, &w).sqrt();
+        for _ in 0..2 {
+            for q in &basis {
+                let k = dot(&w, q);
+                for (e, qe) in w.iter_mut().zip(q) {
+                    *e -= k * qe;
+                }
+            }
+        }
+        let l = dot(&w, &w).sqrt();
+        if l > tiny * before && l > 0.0 {
+            basis.push(w.iter().map(|e| e / l).collect());
+        }
+    }
+    basis
+}
+
+/// Whether the one first-order flex of a block whose rows have one met dependency is
+/// blocked at second order (research 79 SK9: two loci that touch, a double root). With `v`
+/// the unit null vector of `jac` and `h_i = v' H_i v` each row's second derivative along it
+/// (a central difference of the exact gradients), a curve `x + t v + t² w / 2` keeps every
+/// row to second order only when `J w = -h` has a solution, that is when `h` lies in the
+/// range of `J`. The flex is blocked when the part of `h` outside the range is more than
+/// rounding (`1e-6` of `|h|`) and lets the points move less than the block's `size` within
+/// the zone (`sqrt(2 zone / |h_perp|) < size`): the solution is isolated, the dependency
+/// is not a redundancy, and the rank is one more than first order counts.
+#[allow(clippy::too_many_arguments)]
+fn blocked(
+    system: &System,
+    cons: &[usize],
+    col: &[Option<usize>],
+    vars: &[usize],
+    values: &[f64],
+    jac: &[Vec<f64>],
+    zone: f64,
+    size: f64,
+) -> Result<bool, RankError> {
+    let n = vars.len();
+    let tiny = 1e-9;
+    let rows = orthonormal(jac.iter().cloned(), tiny);
+    // The null vector: the standard basis vector with the largest remainder off the rows.
+    let mut v: Vec<f64> = Vec::new();
+    for j in 0..n {
+        let mut w = vec![0.0; n];
+        if let Some(x) = w.get_mut(j) {
+            *x = 1.0;
+        }
+        for _ in 0..2 {
+            for q in &rows {
+                let k = dot(&w, q);
+                for (e, qe) in w.iter_mut().zip(q) {
+                    *e -= k * qe;
+                }
+            }
+        }
+        if dot(&w, &w) > dot(&v, &v) {
+            v = w;
+        }
+    }
+    let l = dot(&v, &v).sqrt();
+    if l.is_nan() || l <= 0.0 {
+        return Ok(false);
+    }
+    let v: Vec<f64> = v.iter().map(|e| e / l).collect();
+    let t = f64::EPSILON.sqrt() * size.max(1.0);
+    let shifted = |s: f64| {
+        let mut x = values.to_vec();
+        for (k, &var) in vars.iter().enumerate() {
+            if let (Some(e), Some(d)) = (x.get_mut(var), v.get(k)) {
+                *e += s * d;
+            }
+        }
+        x
+    };
+    let (jp, _) = jacobian(system, cons, col, n, &shifted(t))?;
+    let (jm, _) = jacobian(system, cons, col, n, &shifted(-t))?;
+    let h: Vec<f64> = jp
+        .iter()
+        .zip(&jm)
+        .map(|(a, b)| (dot(a, &v) - dot(b, &v)) / (2.0 * t))
+        .collect();
+    // The range of J: its columns, orthonormalised.
+    let m = jac.len();
+    let cols = (0..n).map(|j| {
+        (0..m)
+            .map(|i| jac.get(i).and_then(|r| r.get(j)).copied().unwrap_or(0.0))
+            .collect()
+    });
+    let range = orthonormal(cols, tiny);
+    let mut perp = h.clone();
+    for _ in 0..2 {
+        for q in &range {
+            let k = dot(&perp, q);
+            for (e, qe) in perp.iter_mut().zip(q) {
+                *e -= k * qe;
+            }
+        }
+    }
+    let (hn, pn) = (dot(&h, &h).sqrt(), dot(&perp, &perp).sqrt());
+    Ok(pn.is_finite() && pn > 1e-6 * hn && (2.0 * zone / pn).sqrt() < size)
 }
 
 /// A dependent row and the rows (indices into the block) it combines.
