@@ -155,7 +155,9 @@ impl Surface {
     /// across a knot where the surface is only continuous it holds both sides' normals.
     ///
     /// `None` when the box cannot be enclosed (as [`Surface::box_over`]) and for a
-    /// procedural surface, whose partials have no enclosure yet.
+    /// procedural surface other than one that is exactly its net
+    /// ([`Procedural::exact_net`](crate::Procedural::exact_net), a blend's), whose
+    /// partials have no enclosure yet.
     #[must_use]
     pub fn normal_over(&self, uv: Extent2d) -> Option<Vec3<Ivl>> {
         let u = (uv.min().x, uv.max().x);
@@ -173,7 +175,7 @@ impl Surface {
             Self::Sphere(s) => normal!(s, (Some(sphere::U), 1), (Some(sphere::V), 1)),
             Self::Torus(s) => normal!(s, (Some(torus::TURN), 1), (Some(torus::TURN), 1)),
             Self::Nurbs(n) => nurbs_normal(n, uv),
-            Self::Procedural(_) => None,
+            Self::Procedural(p) => nurbs_normal(p.exact_net()?, uv),
         }
     }
 }

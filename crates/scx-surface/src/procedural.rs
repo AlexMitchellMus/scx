@@ -1357,10 +1357,36 @@ impl Procedural {
 
     /// The net and its bound, for a query over `uv` that reads control points: `Some` where
     /// `uv` lies in the net's knots' box (the bound holds there), `None` past it, where the
-    /// query reads the definition.
+    /// query reads the definition. The bound is 0 for a surface that is exactly its net
+    /// ([`Procedural::exact_net`]): its points are the net's, and [`Procedural::bound`] (a
+    /// blend's gap to the rolling-ball surface it stands for, infinite where unproven) says
+    /// nothing of where they lie (research 74 §89).
     #[must_use]
     pub fn net_over(&self, uv: &Extent2d) -> Option<(&NurbsSurface<3>, f64)> {
-        contains(&self.net.domain(), uv).then_some((&self.net, self.bound))
+        let bound = if self.exact_net().is_some() {
+            0.0
+        } else {
+            self.bound
+        };
+        contains(&self.net.domain(), uv).then_some((&self.net, bound))
+    }
+
+    /// The NURBS surface whose points this surface's are exactly, where its definition
+    /// evaluates as one: a blend's placed net ([`Procedural::eval`] reads it). `None` for
+    /// every other definition, whose net is a fit within [`Procedural::bound`]. A query
+    /// that needs the surface's own points or partials (a gap, a normal box) reads it as a
+    /// NURBS surface.
+    #[must_use]
+    pub fn exact_net(&self) -> Option<&NurbsSurface<3>> {
+        match &self.def {
+            Definition::Blend(b) => Some(b.net()),
+            Definition::Revolution(_)
+            | Definition::Extrusion(_)
+            | Definition::Sweep(_)
+            | Definition::InVolume(_)
+            | Definition::Offset(_)
+            | Definition::DraftWall(_) => None,
+        }
     }
 
     /// The closed form of a revolution or extrusion of a line or conic; `None` for a NURBS
