@@ -1,0 +1,340 @@
+// Written for solidcorex. Apache-2.0.
+//! Blends that consume a support face (row `BL33`), against closed forms. Each round (or
+//! chamfer) takes one of its supports whole: two rounds meet tangent where the face between
+//! them was, so their rails coincide (a slab's top rounded into a half cylinder, a hole's
+//! wall rounded away from both rims, a boss's side rounded away from its rim and root), or a
+//! rail lands on the face's far edge (an L-block's inside corner rounded or chamfered to its
+//! faces' full width). The consumed face is removed and the coincident edges are one edge.
+//!
+//! Truths (the brep-bench cases of the same names, each checked against the manifest's
+//! value): the slab `10 (16 + 2π)`; the hole `800 - 18π - 4π (3 + d) (1 - π/4)` with
+//! `d = (10 - 3π) / (12 - 3π)` the corner section's centroid's distance from its corner
+//! (Pappus, `r = 1`); the boss `6400 + 100π + (8π/3)(10 - 3π)` (Pappus, `r = 2`); the
+//! L-block `10 (100 - 49π/4)` rounded and `10 (51 + 49/2)` chamfered. Areas likewise.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
+
+use core::f64::consts::PI;
+
+use scx_blend::{BlendAsk, Blended, Chamfer, Size, blend};
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_check::{Class, Contacts, Scope};
+use scx_make::{Span, cylinder, extrude};
+use scx_mass::{RelAccuracy, area, volume};
+use scx_num::budget::{Budget, Stop};
+use scx_num::frame::Frame;
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_planar::{Region, Segment};
+use scx_surface::Surface;
+use scx_surface::blend::Section;
+
+fn mm(x: f64) -> Length {
+    Length::from_mm(x)
+}
+
+fn p2(x: f64, y: f64) -> Point2 {
+    Point2::new(x, y)
+}
+
+fn extruded(segs: Vec<Segment>, frame: &Frame, z0: f64, z1: f64) -> Brep {
+    let doc = Document::default();
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    extrude(&region, frame, Span::new(mm(z0), mm(z1)), &doc)
+        .unwrap()
+        .body
+}
+
+fn polygon(pts: &[[f64; 2]]) -> Vec<Segment> {
+    (0..pts.len())
+        .map(|i| {
+            let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
+            Segment::line(p2(a[0], a[1]), p2(b[0], b[1]))
+        })
+        .collect()
+}
+
+fn rect(x0: f64, y0: f64, x1: f64, y1: f64, z0: f64, z1: f64) -> Brep {
+    extruded(
+        polygon(&[[x0, y0], [x1, y0], [x1, y1], [x0, y1]]),
+        &Frame::WORLD,
+        z0,
+        z1,
+    )
+}
+
+/// The cylinder of radius `r` on the z axis from `z0` to `z1`.
+fn cyl(r: f64, z0: f64, z1: f64) -> Brep {
+    let frame = Frame::new(
+        Point3::new(0.0, 0.0, z0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    cylinder(&frame, mm(r), mm(z1 - z0), &Document::default())
+        .unwrap()
+        .body
+}
+
+fn combine(a: &Brep, b: &Brep, op: BooleanOp) -> Brep {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    boolean(a, b, op, &mut cx).unwrap().body
+}
+
+/// The L-block: the xz profile through (0,0), (10,0), (10,3), (3,3), (3,10), (0,10), run
+/// from y = 0 to y = 10.
+fn l_block() -> Brep {
+    let pts = [
+        [0.0, 0.0],
+        [10.0, 0.0],
+        [10.0, 3.0],
+        [3.0, 3.0],
+        [3.0, 10.0],
+        [0.0, 10.0],
+    ];
+    // local x along x, local y along z, the run (local z) along -y
+    let frame = Frame::new(
+        Point3::new(0.0, 0.0, 0.0),
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    extruded(polygon(&pts), &frame, -10.0, 0.0)
+}
+
+/// The edges every point of which (ends and middle) `on` takes.
+fn edges_where(body: &Brep, on: impl Fn(Point3) -> bool) -> Vec<EdgeId> {
+    body.edges()
+        .filter(|e| {
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                return false;
+            };
+            [interval.min(), interval.mid(), interval.max()]
+                .iter()
+                .all(|t| on(curve.point(*t)))
+        })
+        .map(scx_brep::Edge::id)
+        .collect()
+}
+
+/// The circle edges of radius `r` at heights `zs` about the z axis.
+fn rims(body: &Brep, r: f64, zs: &[f64]) -> Vec<EdgeId> {
+    edges_where(body, |q| {
+        (scx_num::fmath::hypot(q.x, q.y) - r).abs() < 1e-9
+            && zs.iter().any(|z| (q.z - z).abs() < 1e-9)
+    })
+}
+
+fn ask(edges: Vec<EdgeId>, size: Size, section: Section) -> BlendAsk {
+    BlendAsk {
+        edges,
+        size,
+        section,
+    }
+}
+
+fn round(edges: Vec<EdgeId>, r: f64) -> BlendAsk {
+    ask(edges, Size::Radius(mm(r)), Section::Circle)
+}
+
+fn run(body: &Brep, asks: &[BlendAsk]) -> Blended {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    blend(body, asks, &mut cx).unwrap()
+}
+
+fn rel() -> RelAccuracy {
+    RelAccuracy::new(1e-12).unwrap()
+}
+
+fn vol(b: &Brep) -> f64 {
+    volume(
+        b,
+        rel(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+fn surface_area(b: &Brep) -> f64 {
+    area(
+        b,
+        rel(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+/// The body passes the check as a solid, and its contract.
+fn sound(b: &Brep) {
+    let d = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    let report = scx_check::check(b, &mut cx, Scope::Import).unwrap();
+    assert_eq!(report.class, Class::Solid, "{report:?}");
+    scx_check::contract(b, &mut cx, Contacts::Refused).unwrap();
+}
+
+fn close(a: f64, b: f64) {
+    assert!((a - b).abs() <= 1e-9 * b.abs().max(1.0), "{a} != {b}");
+}
+
+/// Built, sound, of the volume and area given, with `faces` faces, and bit-equal on a
+/// repeat.
+fn check(body: &Brep, asks: &[BlendAsk], v: f64, a: f64, faces: usize) -> Brep {
+    let got = run(body, asks);
+    let b = got.done.body;
+    sound(&b);
+    close(vol(&b), v);
+    close(surface_area(&b), a);
+    assert_eq!(b.faces().len(), faces);
+    let again = run(body, asks);
+    assert_eq!(
+        scx_record::encode(&b).unwrap(),
+        scx_record::encode(&again.done.body).unwrap()
+    );
+    b
+}
+
+/// The hole's and boss's corner section's centroid distance from its corner, per unit
+/// radius.
+fn d() -> f64 {
+    (10.0 - 3.0 * PI) / (12.0 - 3.0 * PI)
+}
+
+#[test]
+fn the_closed_forms_are_the_manifest_values() {
+    close(160.0 + 20.0 * PI, 222.831_853_071_795_88);
+    close(152.0 + 24.0 * PI, 227.398_223_686_155_03);
+    close(
+        800.0 - 18.0 * PI - 4.0 * PI * (3.0 + d()) * (1.0 - PI / 4.0),
+        734.758_662_484_697_7,
+    );
+    close(960.0 - 36.0 * PI + 8.0 * PI * PI, 925.859_499_679_482_4);
+    close(
+        6400.0 + 100.0 * PI + (8.0 * PI / 3.0) * (10.0 - 3.0 * PI),
+        6_718.978_234_245_993,
+    );
+    close(3840.0 - 40.0 * PI + 20.0 * PI * PI, 3_911.728_381_878_195_3);
+    close(10.0 * (100.0 - 49.0 * PI / 4.0), 615.154_899_935_250_3);
+    close(460.0 + 21.0 * PI / 2.0, 492.986_722_862_692_83);
+    close(10.0 * (51.0 + 24.5), 755.0);
+    close(411.0 + 70.0 * 2.0_f64.sqrt(), 509.994_949_366_116_66);
+}
+
+#[test]
+fn a_slab_top_rounded_from_both_sides_is_a_half_cylinder() {
+    let body = rect(0.0, 0.0, 10.0, 4.0, 0.0, 6.0);
+    let edges = edges_where(&body, |q| {
+        (q.z - 6.0).abs() < 1e-9 && (q.y * (q.y - 4.0)).abs() < 1e-9
+    });
+    assert_eq!(edges.len(), 2);
+    let b = check(
+        &body,
+        &[round(edges, 2.0)],
+        160.0 + 20.0 * PI,
+        152.0 + 24.0 * PI,
+        7,
+    );
+    // the top is gone: no plane at z = 6, and the two rounds share the line y = 2, z = 6
+    assert!(b.faces().all(|f| match f.surface() {
+        Surface::Plane(pl) =>
+            (pl.frame().origin().z - 6.0).abs() > 1e-9 || Vec3::from(pl.frame().z()).z.abs() < 0.5,
+        _ => true,
+    }));
+    let ridge = edges_where(&b, |q| (q.y - 2.0).abs() < 1e-9 && (q.z - 6.0).abs() < 1e-9);
+    assert_eq!(ridge.len(), 1);
+}
+
+#[test]
+fn a_hole_rounded_from_both_rims_to_its_waist() {
+    let body = combine(
+        &rect(-10.0, -10.0, 10.0, 10.0, 0.0, 2.0),
+        &cyl(3.0, -1.0, 3.0),
+        BooleanOp::Subtract,
+    );
+    let edges = rims(&body, 3.0, &[0.0, 2.0]);
+    check(
+        &body,
+        &[round(edges, 1.0)],
+        800.0 - 18.0 * PI - 4.0 * PI * (3.0 + d()) * (1.0 - PI / 4.0),
+        960.0 - 36.0 * PI + 8.0 * PI * PI,
+        8,
+    );
+}
+
+#[test]
+fn a_boss_rounded_at_rim_and_root_is_an_s() {
+    let body = combine(
+        &rect(-20.0, -20.0, 20.0, 20.0, 0.0, 4.0),
+        &cyl(5.0, 4.0, 8.0),
+        BooleanOp::Union,
+    );
+    let edges = rims(&body, 5.0, &[4.0, 8.0]);
+    check(
+        &body,
+        &[round(edges, 2.0)],
+        6400.0 + 100.0 * PI + (8.0 * PI / 3.0) * (10.0 - 3.0 * PI),
+        3840.0 - 40.0 * PI + 20.0 * PI * PI,
+        9,
+    );
+}
+
+fn inside(body: &Brep) -> Vec<EdgeId> {
+    edges_where(body, |q| {
+        (q.x - 3.0).abs() < 1e-9 && (q.z - 3.0).abs() < 1e-9
+    })
+}
+
+#[test]
+fn an_l_block_inside_corner_rounded_to_its_faces_full_width() {
+    let body = l_block();
+    close(vol(&body), 510.0);
+    let b = check(
+        &body,
+        &[round(inside(&body), 7.0)],
+        10.0 * (100.0 - 49.0 * PI / 4.0),
+        460.0 + 21.0 * PI / 2.0,
+        7,
+    );
+    // the round meets x = 10 and z = 10 along the faces' old far edges
+    assert_eq!(
+        edges_where(&b, |q| (q.x - 10.0).abs() < 1e-9
+            && (q.z - 3.0).abs() < 1e-9)
+        .len(),
+        1
+    );
+}
+
+#[test]
+fn an_l_block_inside_corner_chamfered_to_its_faces_full_width() {
+    let body = l_block();
+    check(
+        &body,
+        &[ask(
+            inside(&body),
+            Size::Chamfer(Chamfer::Equal(mm(7.0))),
+            Section::Chord,
+        )],
+        10.0 * (51.0 + 24.5),
+        411.0 + 70.0 * 2.0_f64.sqrt(),
+        7,
+    );
+}
