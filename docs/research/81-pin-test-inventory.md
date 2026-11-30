@@ -3134,6 +3134,7 @@ ones whose behaviour (a piece along an edge within the band and vertex ball) scx
   remove_end, squeeze, is_coincident) go D with the others.
 - The projected face maximum (33 N rows): needs a plan row or a D ruling.
 - The thin-lens rule is still pending (81 §17): none of these rows decides it.
+
 ## 22. TP-curve-b as built (11-30)
 
 Third part of TP-curve, after TP-curve-a (§13) and TP-curve-a2 (§19): the pin's `curve/curve/` files (the
@@ -3155,7 +3156,7 @@ covering a row was read before the verdict was written (83 §5). §19 counted 14
 | the 189 rows, before | 189 | 0 | 0 | 0 | 0 |
 | the 189 rows, after | 2 | 11 | 8 | 50 | 118 |
 | whole inventory G, before and after (before merging main) | 3,909 | | | | 3,722 |
-| G rows under `src/curve/`, before and after | 295 | | | | 106 |
+| G rows under `src/curve/`, before and after | 295 | | | | 108 (106 in other files, the 2 above) |
 
 (Whole inventory, before and after: P 1,689 to 1,700, C-truth 398 to 406, D 3,319 to 3,369, N 4,793 to 4,911.)
 
