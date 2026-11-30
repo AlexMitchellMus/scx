@@ -556,6 +556,13 @@ dependency; each crate's first row creates the crate and appends its `layers.txt
 | IS4 | difftest | Re-base the difftest's pin-record converter on scx-import-sc's decoder (its pin side stays) | S | IS3 | — | Sonnet |
 | ST11 | all | Step gate, two halves. scx: every 01 §1.3 row listed with home and test status (not-ported rows with reasons, the 2 tess rows included); every corpus body opened by IS3 with structure checks passing and opening work recorded. Application: its own rebuild of the design corpus on solidcorex, reported back | M | all above | — | Sonnet |
 | ST11a | all | First pass of the scx half of ST11, started early: every 01 §1.3 row with its home crate, public entry point and the test that covers it, or the reason it is not ported; gaps become plan rows. Re-run at the step gate | M | — | — | — | Sonnet |
+| IN1 | planar | The `geom` leftovers (SmGrid, paper_gaps, SmTools, SmRelation, plane_departures): per item, needed by an app-corpus caller (build it; paper_gaps in scx-planar per 01) or replaced (record by what) | S | ST11a | — | — | Sonnet |
+| IN2 | record | Confirm `scx_import_sc::record::validate` covers the pin's `record_check` and that labels are carried; a row in scx-record if not | S | ST11a | — | — | Sonnet |
+| IN3 | planar | Curve-on-surface and projection family (tangent_field, geodesic_offset, curve_plane, iso and projected `AnyCurve` arms, conic/spline projection): list app-corpus callers, build those, record the rest as replaced | M | ST11a | — | — | Sonnet |
+| IN4 | bodyq | Body-query reads (topology_solver, ShellRayWorld, VertexSector, vertex corner, curve onto body, views, point_identity): each covered by rays, near, on or `scx_hlr::project`, or built | S | ST11a | — | — | Sonnet |
+| IN5 | bodyq | `face_props`: replaced by `scx_bodyq::reads` or cell reads, or built | S | ST11a | — | — | Sonnet |
+| IN6 | sketch | Decision only: `find_profiles` on the Boolean arrangement (79 SK3d) replaces `cell_grid`, or name what cell_grid still does | S | ST11a | — | — | — |
+| IN7 | docs | Correct 01 §1.3 homes ST11a found wrong (gordon, n_sided, network live in `scx-make::patch`) | S | ST11a | — | — | Sonnet |
 
 RB6 (84) is not repeated here; it needs FE1 only.
 
