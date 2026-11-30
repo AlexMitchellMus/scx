@@ -1000,6 +1000,17 @@ crate, Q2).
 | CO9 | boolean | Boxes a hair apart united: `near_without_boundary` refuses (74 §75.3); decide the gap rule (separate lumps, or merged within tolerance) and build it | CO5 | — | Opus |
 | CO10 | bench | brep-bench recipes for the other groups (chamfer, fillet, shell, offset, thicken, draft, edit, sweep, loft, nurbs, spline and the rest, 485 truthed cases), 60 to 100 cases per slice, blend groups first | CO5 | — | Sonnet |
 | MR1 | test | Result-relation checks wherever they add value (Brett, 11-30): a shared harness in `scx-testkit` for the relations in 02 §5 and 69 §6 P5 (rigid move, mirror and uniform scale give the moved result with volume x s^3 and area x s^2; inclusion-exclusion, idempotence and cut-then-join; offset volume growing by area to first order; save and load, import and export round trips; a split then a stitch restoring the body; a 1e-9 jitter changing volume continuously), applied beyond BO10's Boolean algebra to blend, offset, sweep, stitch and import, and to every truthed brep-bench and fillets-corpus case as transformed variants; a failure is a KNOWN entry with its cause and a row, never a weakened tolerance | BO10, CO5 | — | Opus |
+| MR1a | offset | thicken is equivariant under a mirror: a sheet records its side (or thicken names it by a point) (74 §80.5) | MR1 | — | Sonnet |
+| MR1b | offset | convexity along an edge whose faces are tangent at its ends decided from its interior (rounded L, Join::Round Convexity) (74 §80.5) | MR1 | — | Opus |
+| MR1c | surface | pole and seam tests far from the origin (sphere 1e6 out: offset CrossesPole, STEP face unbuilt): relative, not absolute, parameter tests (74 §80.5) | MR1 | — | Opus |
+| MR1d | make | sweep_solid merges collinear edges at a degree-2 vertex after its union, so counts do not depend on scale (74 §80.5) | MR1 | — | Sonnet |
+| MR1e | boolean | LooseSpan in boolean_all of coaxial prisms (sweep_solid on turned, x0.3 and far frusta and slots) (74 §80.5) | MR1 | — | Opus |
+| MR1f | boolean | near-tangent brep-bench cases that build in place refuse when moved, mirrored or far (classify_point, ssi_pair, loose_span) (74 §80.5) | MR1 | — | Opus |
+| MR1g | mass | StepControl on balls a million out (74 §80.5) | MR1 | — | Opus |
+| MR1h | import | FaceUnbounded under a radial contract (74 §80.5) | MR1 | — | Opus |
+| MR1i | check | check undecided on fillet variants (74 §80.5) | MR1 | — | Opus |
+| MR1j | boolean | duplicate vertices 1e-15 apart (74 §80.5) | MR1 | — | Opus |
+| MR1k | make | a transform refuses a horn torus as SelfIntersecting (74 §80.5) | MR1 | — | Sonnet |
 
 ### 8.1 Graph and critical path
 
