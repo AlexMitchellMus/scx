@@ -45,6 +45,9 @@ scx-p21 = { path = "../scx-p21" }
 solidcore-step = { path = "../../../sc-wt/scx-pin/solidcore/crates/solidcore-step" }
 solidcore-convert = { path = "../../../sc-wt/scx-pin/solidcore/crates/solidcore-convert" }
 sha2 = { version = "0.10.9", default-features = false }
+# The stitch and drawing of the CO3 perf rows (`slice/stitch`, `slice/draw`).
+scx-stitch = { path = "../scx-stitch" }
+scx-hlr = { path = "../scx-hlr" }
 # The recipes of the step-4 slice (T12): the parts and Boolean steps both sides build.
 scx-testkit = { path = "../scx-testkit" }
 
