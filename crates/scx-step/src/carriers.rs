@@ -16,6 +16,7 @@ use scx_surface::Surface;
 
 use crate::BuildError;
 pub use crate::geom::Recognize;
+use crate::write::Unwritable;
 
 /// The curve `c` is, named `entity` in an error.
 ///
@@ -40,4 +41,28 @@ pub fn surface(
     rec: &mut Recognize<'_>,
 ) -> Result<(Surface, Option<Length>), BuildError> {
     crate::geom::surface(s, rec).map_err(|n| n.at(entity))
+}
+
+/// The Part 42 curve of a kernel curve over the same parameter, the conversion the STEP writer
+/// makes (the inverse of [`curve`], for a writer into another carrier model): a reversed conic
+/// is written with its frame's z turned over, so the same point is at the same parameter.
+///
+/// # Errors
+///
+/// [`Unwritable::Curve`] for a kind with no Part 42 form here.
+pub fn to_part42_curve(c: &Curve) -> Result<geom::Curve, Unwritable> {
+    crate::write::geometry::curve(c)
+}
+
+/// The Part 42 surface of a kernel surface (the same set of points), and whether the surface's
+/// natural normal is the Part 42 surface's own: a face on it is written with `same_sense`
+/// true only where the face's normal and this agree. The conversion the STEP writer makes.
+///
+/// # Errors
+///
+/// [`Unwritable::Surface`] for a procedural surface, which has no Part 42 form but its net;
+/// convert the net (`Surface::Nurbs`) instead.
+pub fn to_part42_surface(s: &Surface) -> Result<(geom::Surface, bool), Unwritable> {
+    let written = crate::write::geometry::surface(s)?;
+    Ok((written, crate::write::geometry::surface_normal_agrees(s)))
 }

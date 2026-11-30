@@ -5,8 +5,8 @@
 //! crate holds what every feature shares, and the features: [`to_next`] (FE2) cuts walls or an
 //! extension where they first meet other bodies; [`hole`], [`pocket`] and [`extrude_cut`]
 //! (`FE6a`) subtract a revolved or extruded tool in one Boolean; [`extrude_to_next`] (`FE6a`) extrudes
-//! a profile up to the first solid in its way; [`gear`] and [`spline_body`] (`FE6c`) extrude a
-//! tooth outline.
+//! a profile up to the first solid in its way; [`gear`] (`FE6c`) extrudes a
+//! wheel's outline.
 //!
 //! - [`Featured`] is what a feature returns: the body as [`scx_check::Proved`], what changed,
 //!   and the report. A feature builds one only through [`exit`], which runs
@@ -32,7 +32,9 @@ mod extrude_to_next;
 mod hole;
 mod params;
 mod pocket;
+mod shaft_spline;
 mod side;
+mod spline_record;
 mod to_next;
 mod toothed;
 
@@ -44,8 +46,10 @@ pub use extrude_to_next::{UpTo, UpToCause, extrude_to_next};
 pub use hole::{Depth, Hole, Shape, hole};
 pub use params::{Canonical, Feature, MAGIC, ParamError, Params};
 pub use pocket::{Pocket, pocket};
-pub use side::{DEPTH, Side, TOUCH, Work, side};
-pub use to_next::{Reach, Start, ToNext, ToNextCause, to_next};
-pub use toothed::{
-    Fill, Gear, Measure, SplineBody, Teeth, ToothedBody, ToothedCause, gear, spline_body,
+pub use shaft_spline::{
+    Fit, Place, Seat, SplineBody, SplineCause, Unbuilt, shaft_spline, spline_body,
 };
+pub use side::{DEPTH, Side, TOUCH, Work, side};
+pub use spline_record::{PIN_DEDENDUM, Spline, pin_record};
+pub use to_next::{Reach, Start, ToNext, ToNextCause, to_next};
+pub use toothed::{Fill, Gear, Measure, Teeth, ToothedBody, ToothedCause, gear};

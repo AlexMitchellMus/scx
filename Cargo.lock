@@ -757,12 +757,15 @@ dependencies = [
 name = "scx-cadir"
 version = "0.1.0"
 dependencies = [
+ "scx-boolean",
  "scx-brep",
  "scx-check",
  "scx-curve",
+ "scx-make",
  "scx-mass",
  "scx-num",
  "scx-p21",
+ "scx-planar",
  "scx-step",
  "scx-stitch",
  "scx-surface",
@@ -821,6 +824,7 @@ dependencies = [
  "scx-brep",
  "scx-check",
  "scx-curve",
+ "scx-local",
  "scx-make",
  "scx-mass",
  "scx-num",
@@ -832,6 +836,7 @@ dependencies = [
  "scx-sheetmetal",
  "scx-ssi",
  "scx-surface",
+ "scx-taper",
  "scx-tess",
  "scx-testkit",
  "serde_json",
