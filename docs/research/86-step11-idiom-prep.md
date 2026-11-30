@@ -4182,3 +4182,117 @@ and the topology row no longer list the topology solver, vertex corners or proje
 
 Open: the pin's `cell_grid` tests (2,873 lines) are sorted N by 04 TP-small-b "because scx-planar has no task
 row"; IN11 gives them one. IN3 and IN1 are separate rows.
+
+## IN11 and IN9 as built (11-30)
+
+**Built.** `scx_planar::cell_grid` (IN11) and `scx_planar::point_identity` (IN9), new modules; one
+crate-internal constructor `Region::proved` (below); a difftest `t_cell_grid` against the pin. No existing
+path changed: no work is added to any caller of `Region`, `boolean` or `contact`.
+
+API (IN11):
+- `Lattice::new(shape: CellShape, size: f64, web: f64, angle: f64, anchor: Point2) -> Result<Lattice, CellGridError>`,
+  with `CellShape::{Hexagon, Square, Triangle, Circle { grid }, Polygon { sides, grid }}` and
+  `DotGrid::{Square, Hexagonal}`; getters `pitch`, `is_tiling`, `cell_area` (closed forms `n a^2 tan(pi/n)`,
+  `pi a^2`), `centre(i, j)`, `polygon(i, j) -> Option<Vec<Point2>>`, `cell(i, j) -> Vec<Segment>`.
+- `plan(field: &[Region], lattice: &Lattice, clips: Clips, res: Resolution, budget: &mut Budget, stop: &Stop)
+  -> Result<Plan, CellGridError>`. `Clips { field: Clip, keepout: Clip }`, `Clip::{Whole { margin }, Free,
+  Snap { inset }}`. `Plan { cells: Vec<Cell>, notes: Vec<Note> }` with `whole()`, `partial()` (Exact + Free),
+  `fallback()`, `count(kind)`, `open_area()`. `Cell { i, j, kind: CellKind::{Whole, Exact, Fallback, Free},
+  centre, regions: Vec<Region>, area }`. `Note::{NotSnapped { region, in_loop, why: SnapRefusal::{Curved,
+  Collapses, Flips, NotRegion} }, SnapActsAsWhole}`.
+- `CellGridError::{Size, Web, Sides, Angle, Anchor, Margin, Inset, SizeUnderResolution, Resolution, Cell,
+  Classify, Boolean, Exhausted, Stopped}`, each with `kind()` and `name()`.
+
+API (IN9): `ordered_nearby_points(old: &[Point2], new: &[Point2], within: f64, budget: &mut Budget) ->
+Result<Identity, PointIdentityError>`, `Identity::{Same, Moved { index }, Ambiguous { index, rival }}`,
+`PointIdentityError::{Lengths, Within, NotFinite, Exhausted}`.
+
+**Decisions** (each with an adversarial check).
+1. *The field is `&[Region]`, not loose loops.* The pin takes `&[Loop2]` and sorts outer loops from holes by
+   orientation. For: `Region` already proves closure, simplicity and nesting, so the planner never meets an
+   open or crossing loop and the holes are the keep-outs by construction. Against: a caller with loops must
+   build regions first. Check: the app's sketch already finds regions (`find_profiles`), so it holds them.
+2. *Lattice cells are closed forms of `(i, j)`; the budget replaces `MAX_CELLS`.* The index range is
+   estimated from the field's box and charged up front, so an oversized field is refused before any work.
+   For: deterministic, no fixed cap. Against: the estimate over-counts a thin diagonal field. Check: the
+   charge is the box's cell count, at most a constant times the cells a dense field gets.
+3. *Boundary contact is certified (`contact` at the resolution), not flattened.* The pin flattens curves to
+   1e-4 mm. For: arcs, ellipses and cubics are tested on their own curves, and a margin is exact (the
+   contact tolerance is the margin). Against: `contact` costs more than a polygon test. Check: a box-tree
+   pre-test skips every cell whose box no boundary box comes near (below), so only boundary cells pay.
+4. *Circle cells are true circles.* The pin uses 64-gons internally. Both agree on every circle case of the
+   difftest to 1e-6 (the pin reports the exact circle area).
+5. *Polygon pitch is exact.* The pitch is the least lattice spacing at which the nearest neighbours are one web
+   apart: the convex hull of the cell's difference body, bisected along each grid vector. **The pin looks
+   wrong** for an odd number of sides: it spaces by `width + web`, which leaves the nearest neighbours more than
+   a web apart. Truth test `polygon_cells_keep_exactly_the_web_to_their_nearest_neighbours_on_both_grids`
+   (n = 3..12, both grids) proves the gap is the web; squares on the square grid and hexagons on the
+   hexagonal grid come out at `size + web`, as the tilings do. The pin is conservative (fewer cells), never
+   unsafe.
+6. *Snap: exact cells come from one Boolean with the snapped field.* That equals the union of the cell's
+   tiles the pin builds. *Fallback* is the largest single-line piece clear of the boundary.
+7. *Snap does not refit arcs.* A loop with any curve stays as drawn (`Note::NotSnapped { why: Curved }`) and
+   cells it reaches fall back. The pin refits arc ends onto lattice lines. Open below. On the difftest's round
+   keep-out both sides still agree on every count and area.
+8. *A whole cell's region is built without re-checking every cell.* The first cell of each outline (up and down
+   triangles; one for the other shapes) goes through `Region::new`; the rest use `Region::proved`
+   (`pub(crate)`), since each is that outline moved by a lattice vector. For: `Region::new` cost ~15 us a
+   cell, more than the rest of planning a whole cell (Whole on 30k hexagons fell from 360-860 ms to 11-16
+   ms). Against: an unchecked constructor in `region.rs`. Check: translation keeps closure exact (shared
+   endpoints are moved by the same operation), keeps orientation, and changes lengths by rounding only;
+   the checked cell lies in the same field box as the others, so its rounding is of the same order; a test
+   asserts every whole cell's region equals the fully checked one.
+9. *IN9 truth over pin.* (a) A rival whose distance overflows is farther than any finite move: not a rival
+   (the pin answers "not the same"). (b) An allowance that overflows (a point near `f64::MAX`) allows every
+   finite move, so an unmoved point there is `Same` (the pin refuses it). (c) No 20,000-point cap: the sort
+   is `O(n log n)` and the budget bounds the rival search (one unit per rival examined, the pin's own charge,
+   so its 20,000 / 19,999 budget boundary holds unchanged).
+
+**Work counts.** Existing paths: none added (`Region::proved` is new and used only by `cell_grid`).
+Timing, 1000 x 1000 mm field, hexagons size 5 web 1.2 (about 30k cells; scx / pin, throwaway timers, test
+profile, one run): Whole 0: 10.9 / 18.0 ms; Whole 0.37 rad: 16.0 / 26.8 ms; Free 0: 40.3 / 19.8 ms; Free
+0.37: 51.2 / 29.3 ms; Snap 0: 48.3 / 34.4 ms; Snap 0.37: 43.2 / 32.3 ms. Counts and areas equal in all six.
+Before the box-tree pre-test and `Region::proved` the same runs took 360-1640 ms. Free and Snap cost about
+50 us per boundary cell (one `boolean` each), 1.4-2x the pin; see Open.
+
+**Pin agreement** (`t_cell_grid`, 240 inputs: rectangle, the pin's ALIGNED field, a square hole, a round
+hole, a triangle; hexagon, square, triangle, circles on both grids, 6-, 8- and 5-gons; Whole, Free, Snap;
+angle 0 and 0.37): 218 equal counts with areas within 1e-6, 22 pin defects (all the 5-gon cases: decision 5),
+0 mismatches. The pin's `partial` includes fallback cells; ours does not, so it is compared with
+`partial() + fallback()`.
+
+**Tests.** `crates/scx-planar/tests/cell_grid.rs`, 25: closed-form cell areas; the web gap for the tilings
+and for polygons n = 3..12 on both grids; the pin's ALIGNED field (11 whole, 12 partial, area
+`A (11 + 6*5/6 + 4*5/12 + 2/2)`, and the same from a slightly larger field); Whole equals brute force over
+corners for four shapes (and every whole region equals the checked one); a field on square-cell sides keeps
+every cell under all clips; inset 1 drops one ring, `(n-2)(m-2)`; the diagonal `x + y = k p` gives
+`k(k+1)/2` whole and `k+1` halves; Free area equals an independent Sutherland-Hodgman clip, cell by cell; a
+circle cell under a half-plane has the closed-form segment area; a keep-out inside a cell leaves a hole of
+exact area; a round keep-out drops exactly the cells within its radius under Whole and falls back to 5/6,
+1/2 or 1/6 pieces under Snap; a margin drops exactly the cells nearer than it; a one-cell triangle field;
+a stepped edge snaps away; a sliver collapses; circles under Snap act as Whole with a note; lattice-vector
+translation and rotation with the field; empty and tiny fields; budget refusal and Stop; parameter errors;
+a cubic edge under Whole and the Boolean's `GeneralCurve` refusal under Free; determinism.
+`crates/scx-planar/tests/point_identity.rs`, 7: the pin's three tests ported (20k points, swaps,
+coincident points, the 1e3 and 1e5 offsets at budget 20,000 / 19,999, overflow cases with the truth-over-pin
+answers of decision 9), the exact 4/3 threshold, the first moved point named, translation invariance, and
+each error cause. No tests removed.
+
+**Bugs found.** None in existing code. In the pin: the odd-polygon pitch (decision 5) and the two IN9
+overflow answers (decision 9).
+
+**Checks.** fmt clean; `cargo clippy -p scx-planar --all-targets -- -D warnings` clean; nextest
+`binary(cell_grid)|binary(point_identity)`: 32 passed; difftest `t_cell_grid`: 240 inputs, 218 exact, 22 pin
+defects, 0 mismatches; `xtask lint` (tail in the hand-back).
+
+**Open.** (1) Snap of loops with arcs: refit arc ends onto lattice lines as the pin does, or keep them as
+drawn (now). (2) Free and Snap boundary cells cost one general `boolean` each (about 50 us); a convex-cell
+clip for line-only fields would bring them under the pin. (3) Free over an ellipse or cubic edge is refused
+by the Boolean (`GeneralCurve`); Whole and the fallback handle them.
+
+**Sources.** The pin's `solidcore/src/cell_grid/{lattice,snap,exact,free,region}.rs` and its tests, and
+`query/point_identity.rs` (read only). Red Blob Games, "Hexagonal Grids" (lattice and axial coordinates);
+Sutherland and Hodgman, "Reentrant polygon clipping" (CACM 1974), for the independent clip in the tests;
+Ericson, *Real-Time Collision Detection* (2005), ch. 5 and 9, for the distance between convex polygons
+and the Minkowski difference behind the exact polygon pitch. The pin's lattice formulas are kept for the
+tilings (they are the closed forms); its pitch is replaced for polygons (decision 5).
