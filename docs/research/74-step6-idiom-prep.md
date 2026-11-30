@@ -12772,10 +12772,8 @@ test binaries, `xtask lint`). No difftest: scx-difftest uses scx-bodyq only for
 
 ### 87.7 Open
 
-- Cost: a cheap structural first pass (a line between planes, a circle where a plane meets a
-  cylinder, cone or sphere about the same axis) could decide by class and keep proving for the
-  rest; or prove tangency between G1 faces from the faces' construction records rather than
-  by enclosure. Needs a row if the 87.3 cost matters.
+- The crease tangent at its ends still costs about 31 pieces (87.9); proving tangency there
+  from the blend's construction (records) rather than by enclosure would cut it.
 - `Join::Extend` on a rounded body: `Blend { why: Chain }` (blends.rs carry).
 - Inward offsets across a concave crease tangent at its ends (a tube ending where tubes are
   tangent) and `Mixed` edges are still refused, typed.
@@ -12790,3 +12788,44 @@ test binaries, `xtask lint`). No difftest: scx-difftest uses scx-bodyq only for
   ellipses, the solids tangent where the cylinders' rims meet) for the hand truth; Steiner's
   formula for a box grown by a ball.
 - No other kernel's code was read.
+
+### 87.9 Cheap first pass (coordinator review, 11-30)
+
+Review: 87.3's cost was too high on an ordinary path. `convex_along` now decides **by form**
+first: where the edge and both faces share a symmetry carrying the edge onto itself, the
+faces' angle is the same at every point, so one reading (`convex_mid`) is the answer for the
+whole edge, exactly. The cases: a line whose faces' normals are constant along it (a plane; a
+cylinder with the line along its axis; a cone with the line through its apex); a circle whose
+faces are surfaces of revolution about its axis (a plane square to it; a cylinder, cone or
+torus on that axis; a sphere centred on it); a seam (the same surface on both sides).
+Parallel and on-axis are judged to 1e-9 (relative), far below what moves the angle by the
+smooth angle. A middle reading that is not decided falls through to the proof. The proof's
+own first pass is one enclosure per knot piece, which decides an edge whose faces are not
+tangent anywhere; only an undecided piece is split, so bisection is spent only on edges tangent
+somewhere.
+
+For: exact on the symmetric classes (constant angle is a theorem, not a sample); every edge of
+a rounded block or cylinder is one reading. Against: the symmetry tests carry a tolerance; an
+edge just off coaxial (by more than 1e-9) is proved instead, which is slower but still right.
+Adversarial: a near-coaxial edge within 1e-9 has its angle vary by about 1e-9 rad along it,
+four orders below the 1e-4 smooth angle, so the one reading cannot be wrong by more than a
+knife edge, the same as `convex_at`'s.
+
+Counts after (release, same probe; old = `convex_mid` + two `convex_at`, all edges; times
+from one run, the machine shared):
+
+| body | edges | old readings | new units (worst edge) | old | new |
+|---|---|---|---|---|---|
+| block 30x20x10 | 12 | 36 | 12 (1) | 32 µs | 12 µs |
+| L prism | 18 | 54 | 18 (1) | 46 µs | 18 µs |
+| cylinder | 3 | 9 | 3 (1) | 6 µs | 4 µs |
+| block rounded by 1 | 48 | 144 | 48 (1) | 158 µs | 56 µs |
+| L rounded by 1 | 67 | 201 | 127 (31) | 212 µs | 857 µs |
+| cylinder rounded by 1 | 7 | 21 | 7 (1) | 16 µs | 9 µs |
+
+Before this pass (87.3): block rounded 192 units, 3.7 ms; L rounded 307, 5.2 ms; cylinder
+rounded 124, 2.4 ms. On the L rounded by 1 the 65 symmetric edges cost one unit each and the
+two creases tangent at one end 31 each (the only edges the old reading refused on). Whole
+offsets now: the L by 1 then by 2 3.3 ms (was 7.9 ms at 87.3; 4.4 ms on a loaded run), L by 1
+2.5 ms, block by 1 1.6 ms, cylinder by 1 0.5 ms. `offset_round`'s L test asserts every edge
+but the two creases costs one unit.

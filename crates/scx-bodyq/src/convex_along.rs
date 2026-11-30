@@ -9,7 +9,18 @@
 //! leave the top face, concave between), the end reads `Tangent` and the middle `Concave`, and
 //! no sample says what lies between.
 //!
-//! This answers from the interior with a certificate. The edge is cut into pieces; on each,
+//! **First, by form.** Where the edge and both faces share a symmetry that carries the edge
+//! onto itself, the faces' angle is the same at every point of it, and one reading
+//! ([`convex_mid`](crate::convex_mid)) is the answer for all of it: a line whose faces' normals
+//! are constant along it (a plane, a cylinder along its ruling, a cone along a ruling through
+//! its apex), and a circle whose faces are surfaces of revolution about its own axis (a
+//! plane square to it; a cylinder, cone or torus on that axis; a sphere centred on it). A seam,
+//! one surface on both sides, has the same normal from each at every point. That is every
+//! edge of a rounded block or cylinder, at the cost of one reading.
+//!
+//! Otherwise this answers from the interior with a certificate. Its first pass, one
+//! enclosure per piece of the curve, decides an edge whose faces are not tangent anywhere;
+//! only a piece that cannot be decided is split. The edge is cut into pieces; on each,
 //! the edge curve is a Taylor model (`along`'s), and through each face's closed-form normal
 //! field so are the faces' normals into the material `m_a`, `m_b` and the directions `w_a`,
 //! `w_b` from the edge into each face. A piece is
@@ -26,14 +37,18 @@
 //! the smooth angle over it. Every point of the edge lies in a decided piece, so the answer
 //! is a proof over the closed edge, ends included, with no sample and no end reading.
 
-use scx_brep::{Brep, EdgeId, Entity, FaceSide, Fin};
+use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceSide, Fin};
+use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
 use scx_num::vector3d::Vec3;
+use scx_num::vector3d::{Point3, Vec3 as V3};
+use scx_surface::Surface;
 
 use crate::along::{Edge, Field, Num, Tm, thresholds};
 use crate::error::{BodyqError, BodyqRefusal, BodyqUnsupported};
+use crate::joint::{Convexity, convex_mid};
 
 /// How deep a piece is split before the edge is left undecided: `2^-40` of a first piece.
 /// A tangent end needs the piece holding it short enough that the normals turn less than
@@ -166,6 +181,21 @@ pub fn convex_along(
         (Ok(a), Ok(b)) => [a, b],
         (Err(c), _) | (_, Err(c)) => return Ok(c),
     };
+    let surfaces = [fa, fb].map(|f| body.face(f.face).map(scx_brep::Face::surface));
+    if let (EdgeShape::Curve { curve, .. }, [Some(a), Some(b)]) = (e.shape(), surfaces)
+        && (a == b || (symmetric(curve, a) && symmetric(curve, b)))
+    {
+        stop.check()?;
+        budget.charge(1)?;
+        match convex_mid(body, edge, smooth)? {
+            Convexity::Convex => return Ok(ConvexAlong::Convex),
+            Convexity::Concave => return Ok(ConvexAlong::Concave),
+            Convexity::Tangent => return Ok(ConvexAlong::Tangent),
+            Convexity::NoMaterial { face } => return Ok(ConvexAlong::NoMaterial { face }),
+            // undecided at the middle (a knife edge): the proof below reads it
+            _ => {}
+        }
+    }
     // The normals are within the smooth angle where `|m_a - m_b| < 2 sin(smooth / 2)`; each
     // coordinate of the difference is held below that over `sqrt 3`, a bound linear in the
     // enclosures' width (the squared length is quadratic in it, and needs pieces far
@@ -251,4 +281,55 @@ fn measure<T: Num>(sides: &[Side; 2], p: Vec3<T>, dp: Vec3<T>) -> Option<([T; 3]
     );
     let gap = ma - mb;
     Some(([gap.x, gap.y, gap.z], [wb.dot(ma), wa.dot(mb)]))
+}
+
+/// How far from parallel (as a sine) and from on the axis (relative to the coordinates) two
+/// elements may be and still be taken as sharing the symmetry: rounding of exact
+/// constructions, far below what moves the faces' angle by the smooth angle.
+const SAME: f64 = 1e-9;
+
+/// Whether `surface`'s normal along `curve` is carried with the curve by a motion that maps
+/// both onto themselves (module docs): along a line, the normal is constant; about a
+/// circle's axis, the surface is one of revolution about it.
+fn symmetric(curve: &Curve, surface: &Surface) -> bool {
+    let parallel = |a: V3, b: V3| a.cross(b).length() <= SAME;
+    // `p` on the line through `o` along the unit `z`
+    let on_axis = |p: Point3, o: Point3, z: V3| {
+        let d = p - o;
+        let scale = 1.0
+            + V3::new(p.x, p.y, p.z)
+                .length()
+                .max(V3::new(o.x, o.y, o.z).length());
+        (d - z * d.dot(z)).length() <= SAME * scale
+    };
+    match curve {
+        Curve::Line(l) => {
+            let d = l.direction();
+            let Some((_, d)) = d.length_and_unit() else {
+                return false;
+            };
+            let d = d.as_vec();
+            match surface {
+                Surface::Plane(_) => true,
+                Surface::Cylinder(c) => parallel(d, c.frame().z().as_vec()),
+                Surface::Cone(c) => on_axis(c.pole().point, l.origin(), d),
+                _ => false,
+            }
+        }
+        Curve::Circle(k) => {
+            let (o, z) = (k.frame().origin(), k.frame().z().as_vec());
+            let coaxial = |f: &scx_num::frame::Frame| {
+                parallel(z, f.z().as_vec()) && on_axis(f.origin(), o, z)
+            };
+            match surface {
+                Surface::Plane(p) => parallel(z, p.frame().z().as_vec()),
+                Surface::Cylinder(c) => coaxial(c.frame()),
+                Surface::Cone(c) => coaxial(c.frame()),
+                Surface::Torus(t) => coaxial(t.frame()),
+                Surface::Sphere(s) => on_axis(s.frame().origin(), o, z),
+                _ => false,
+            }
+        }
+        _ => false,
+    }
 }

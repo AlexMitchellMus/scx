@@ -390,6 +390,10 @@ fn an_ell_prism_rounded_by_one_then_two_is_rounded_by_three() {
         {
             assert_eq!(along, scx_bodyq::ConvexAlong::Concave, "{id:?}");
             creases += 1;
+        } else {
+            // every other edge is a line or circle its faces are symmetric about: decided by
+            // form, one reading
+            assert_eq!(budget.used(), 1, "{id:?}");
         }
     }
     assert_eq!(creases, 2);
