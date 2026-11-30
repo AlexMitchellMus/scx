@@ -7277,3 +7277,78 @@ Items 1 to 5 are the remaining BL52b work. The 16654 drum rows wait on BL7n.
 - BL45d (the face net's split) after it.
 - bbench was not run, since no existing path's work changed (the fillets table's work column is identical).
 - The 7 calls stay `rail_knot_line`.
+## BL57 as built (11-30)
+
+Scope: `5300-fillet-tube-rim-as-wide-as-its-wall#3` built to its volume truth but failed the contract
+(`Undecided`). The round is as wide as the tube wall, so both rails land on the two circles of the top
+annulus and the annulus is left a ring of no width. The other `face_unbounded` bodies of 80 BL18 note 1
+(a rail that is a whole circle) were already fixed by 80 "BL18b as built" (the importer's analytic
+sense, not the insert). The three native tube cases below show the insert writes whole-circle rail
+loops in the right sense once the ring is gone, so no separate loop-sense change was needed.
+
+What the pin does: when it imprints a curve onto a face that already has an edge between the same
+vertices along the same curve within tolerance, it reuses that edge rather than making a second one
+(solidcore `topology/proto_topology/p2.rs`, the "one edge or two" note; `face_coincident_edge`,
+`SmTools::FindCoincidentEdge`). On 5300 its body has 4 faces, 7 edges and 4 vertices: the top annulus
+is gone and the round meets the inner wall at its rim. Kept: we reach the same body in the insert, by
+extending the BL33 strip merge (`consume`: `coincident`, `merge_vertex`, `merge_edge`) to a ring of two
+closed one-use loops. Departed only in where it runs: a pass after the rails over the supports whose
+rail closed on itself, rather than a lookup at every imprint, which keeps the cost off every other call.
+
+Built (`crates/scx-blend/src/insert.rs`):
+- `rails()` notes a support whose new rail edge closed on itself (one new edge, both ends one vertex).
+- `rings()` runs after `consume()` over those supports only. If the face is two loops of one closed
+  edge each (`ring_pair`) and the two edges lie on one curve (`on_one_curve`: the 1/4, 1/2 and 3/4
+  points of one lie on the other within the BL33 reach `4*tol + bound`), the face is removed, the seam
+  vertices merged (corner over new over input) and the edges merged (an input edge outlives a new one,
+  else the lower id).
+- `InsertError::Ring { face }` (`blend_ring`, `Unsupported`): the named refusal for a ring whose seam
+  vertices are farther apart than the reach. It landed first in its own commit, so no build of the
+  branch returns the failing body.
+- `coincident` split into its end test and `on_one_curve`; unchanged for the BL33 strips.
+
+Decision (proposed ruling): merge the ring in the insert, as the pin reuses a coincident edge, and
+refuse by name only when the seams disagree.
+- For: the same body as the pin and the truth (4 faces); reuses the proven BL33 merge; runs only where
+  a rail is a whole circle; the refusal means no contract-failing body escapes.
+- Against: a ring whose two seams sit at different angles is refused, not built (splitting the kept
+  edge at the other seam would build it).
+- Adversarial check: could a real face with width be taken for a ring? No: both loops must be single
+  closed edges and sampled points of one must lie on the other within the reach, so any face wider
+  than the reach keeps both edges. Could the merge keep the wrong edge? Both lie on one curve within
+  the reach, so either carries it; the input edge is kept so later picks by input edge still resolve.
+  Repeat runs are bit-equal (record encode).
+- Sources: the pin (above), 80 "BL33 as built", 80 "BL18b as built". No outside source was read: the
+  design is the pin's reuse rule plus our own merge, and nothing in it was left open.
+
+Truth tests (`crates/scx-blend/tests/rim_full_width.rs`; tube of radii 9 and 10, 20 high, size 1;
+Pappus): outer rim round V = 362π − π/3 + 4.5π² (the case's 1180.6226), A = 761π + 9π²; inner rim round
+V = 360π + π/3 + 5π², A = 759π + 10π²; outer rim chamfer V = 380π − 29π/3, A = 759π + 19√2π. Each checks
+Solid, the contract, V and A to 1e-9, 4 faces, no plane left at the rim, one rim edge at the other
+radius, and a bit-equal repeat. All three failed `Undecided` before, `Ring` with the refusal commit, and
+pass with the merge.
+
+Corpus (t_fillets, base ceb81d28 against bl57): one call changed outcome, 5300 (was `built [truth]
+contract: Undecided`, now `built [truth]`). No call is worse. `fillets_count.txt` re-blessed: besides
+5300 it picks up four 22186 rows that already read `setback` (Crowded) at the base commit; the file had
+not been re-blessed since. t_blend_replay is unchanged (count file identical). KNOWN: the 5300 entry is
+removed. `VARIANTS_KNOWN` is narrowed from `5300...#3 *` to `5300...#3 far`: mirrored, scaled x0.3,
+scaled x3 and turned now hold; `far` still keeps two vertices 1e-15 apart (MR1j).
+
+Work (`w=` budget charges per call, t_fillets): 32 calls changed. 31 gain +1 to +3, one charge per
+whole-circle-rail support, +60 in all (for example 1191 73 to 76, 16019 r50 30 to 32,
+every-hole-top-rim-r1 50 to 52). 5300 falls from 20702 to 9408. The corpus total goes from 282818 to
+271584. Calls with no whole-circle rail are bit-equal.
+
+bbench (brep-bench at fd392175, groups fillet and chamfer, no pin): the same outcome table before and
+after, 59 built and 6 refused, 4 cases with no recipe. No bench case has a rim as wide as its wall.
+
+Checks: `cargo nextest run -p scx-blend` (unfiltered) 232 passed, 1 skipped; difftest
+`fillets_corpus_progress` and `blend_replay_progress` pass; `wide_fillets_corpus_transformed`
+(`SCX_FILLETS_ONLY=5300`) passes with the narrowed entry; fmt, clippy (`-p scx-blend -p scx-difftest
+--all-targets -D warnings`) and `xtask lint` clean after the merge of main.
+
+Open:
+- A ring whose seam vertices differ by more than the reach refuses `blend_ring`; build it by splitting
+  the kept edge at the other seam (none in the corpus).
+- `5300...#3 far` (MR1j, coincident vertices 1e-15 apart) stays known.
