@@ -31,8 +31,8 @@ mod surface;
 mod thicken;
 
 pub use error::{
-    BlendWhy, JoinWhy, OffsetDefect, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported,
-    Part, SheetWhy, ShellWhy,
+    BlendWhy, JoinWhy, OffsetDefect, OffsetError, OffsetFacesError, OffsetSurfaceError,
+    OffsetUnsupported, Part, SheetWhy, ShellWhy,
 };
 pub use faces::{FaceOffset, offset_surfaces};
 pub use join::{Join, Offset, offset_faces};

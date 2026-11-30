@@ -113,8 +113,9 @@ pub fn offset_faces(
     }
 }
 
-/// [`Join::Extend`] on faces that touch no blend: the extended join, gated, with a refusal or a crossing that a change of
-/// topology may cause offset again by winding number (module docs, step 5). The work is the
+/// [`Join::Extend`] on faces that touch no blend: the extended join, gated, with a refusal or
+/// a crossing that a change of topology may cause offset again by winding number (module
+/// docs, step 5). The work is the
 /// replacement's plus the budget's, or the budget's alone when step 5 builds the body.
 pub(crate) fn extend_resolved(
     body: &Brep,

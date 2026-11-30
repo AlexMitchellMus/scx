@@ -10,7 +10,7 @@
 //! - **One support moved** (the top by `d`): the blend is made again at its recorded size and
 //!   section, so the result is the block `10 × 10 × (10 + d)` less that area along the edge;
 //!   a G2 round stays G2 and meets both planes with contact of order 3 (between planes the
-//!   distance off the plane falls as the fourth power of the distance along it, as BL17b's
+//!   distance off the plane falls as the fourth power of the distance along it, as `BL17b`'s
 //!   test reads it), on a net with a certified bound; a conic keeps its `ρ`.
 //! - **An end moved** (the face `x = 10`): the blend runs on along the longer edge.
 //! - **Both supports moved by `d`** (an exact circle): the round's offset, radius `r + d`,
@@ -146,7 +146,11 @@ fn offset_to(b: &Brep, asks: &[(FaceId, f64)], want: f64, tol: f64) -> Brep {
     let done = offset(b, asks).unwrap();
     let got = vol(&done.body);
     assert!((got - want).abs() <= tol, "volume {got} != {want}");
-    let class = with_cx(|cx| scx_check::check(&done.body, cx, Scope::Import).unwrap().class);
+    let class = with_cx(|cx| {
+        scx_check::check(&done.body, cx, Scope::Import)
+            .unwrap()
+            .class
+    });
     assert_eq!(class, Class::Solid);
     let again = offset(b, asks).unwrap();
     assert_eq!(
@@ -201,7 +205,10 @@ fn contact_slopes(b: &Brep, top_z: f64, front_y: f64) -> [f64; 2] {
             if (foot.z - top_z).abs() < 1e-7 {
                 ((q.y - foot.y).abs(), (q.z - top_z).abs())
             } else {
-                assert!((foot.y - front_y).abs() < 1e-7, "a foot off both planes: {foot:?}");
+                assert!(
+                    (foot.y - front_y).abs() < 1e-7,
+                    "a foot off both planes: {foot:?}"
+                );
                 ((q.z - foot.z).abs(), (q.y - front_y).abs())
             }
         };
@@ -221,7 +228,12 @@ fn circle_area(r: f64) -> f64 {
 fn a_g2_round_with_one_support_moved_is_reblended_g2_with_contact_of_order_3() {
     let b = blended(g2());
     let (t, d) = (top(&b), 1.5);
-    let out = offset_to(&b, &[(t, d)], 1000.0 + 100.0 * d - 10.0 * circle_area(R), 1e-6);
+    let out = offset_to(
+        &b,
+        &[(t, d)],
+        1000.0 + 100.0 * d - 10.0 * circle_area(R),
+        1e-6,
+    );
     let (def, bound) = definition(&out);
     assert_eq!(def.section(), g2());
     assert_eq!(def.size(), Size::Constant(mm(R)));
@@ -257,7 +269,10 @@ fn a_g2_round_runs_on_when_its_end_face_moves() {
 #[test]
 fn a_circular_round_with_one_support_moved_is_reblended_at_its_radius() {
     let b = blended(Section::Circle);
-    assert!(matches!(b.face(round(&b)).unwrap().surface(), Surface::Cylinder(_)));
+    assert!(matches!(
+        b.face(round(&b)).unwrap().surface(),
+        Surface::Cylinder(_)
+    ));
     let out = offset_to(&b, &[(top(&b), 1.0)], 1100.0 - 10.0 * circle_area(R), 1e-9);
     let Surface::Cylinder(c) = out.face(round(&out)).unwrap().surface() else {
         panic!()
@@ -283,7 +298,10 @@ fn a_circular_round_with_both_supports_moved_is_its_exact_offset() {
     }
     // Inward past the radius the round collapses: the edge is sharp.
     let out = offset_to(&b, &[(t, -3.0), (f, -3.0)], 10.0 * 7.0 * 7.0, 1e-9);
-    assert!(out.faces().all(|f| matches!(f.surface(), Surface::Plane(_))));
+    assert!(
+        out.faces()
+            .all(|f| matches!(f.surface(), Surface::Plane(_)))
+    );
 }
 
 #[test]

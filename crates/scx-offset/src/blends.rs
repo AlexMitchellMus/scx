@@ -43,7 +43,9 @@ use scx_num::units::Length;
 use scx_surface::blend::{Section, Size};
 use scx_surface::{Definition, Surface};
 
-use crate::error::{BlendWhy, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported};
+use crate::error::{
+    BlendWhy, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported,
+};
 use crate::faces::offset_surfaces;
 use crate::join::{Offset, extend_resolved, gate};
 
@@ -122,9 +124,14 @@ fn found(
     // Blends that meet each other (a chain, a corner) are carried as one in a later step.
     let faces: BTreeSet<FaceId> = out.iter().map(|c| c.face).collect();
     for c in &out {
-        let Some(face) = body.face(c.face) else { continue };
+        let Some(face) = body.face(c.face) else {
+            continue;
+        };
         for u in face.uses() {
-            if u.edge().fins().any(|n| n.face != c.face && faces.contains(&n.face)) {
+            if u.edge()
+                .fins()
+                .any(|n| n.face != c.face && faces.contains(&n.face))
+            {
                 return Err(unsupported(c.face, BlendWhy::Chain));
             }
         }
@@ -288,7 +295,8 @@ pub(crate) fn with_blends(
             // The round collapses: the edge stays sharp.
             Route::Exact(None) => continue,
         };
-        let edge = between(&moved, c.supports).ok_or(unsupported(c.face, BlendWhy::NoEdge))?;
+        let edge =
+            between(&moved, c.supports).ok_or_else(|| unsupported(c.face, BlendWhy::NoEdge))?;
         blend_asks.push(BlendAsk {
             edges: vec![edge],
             size,
