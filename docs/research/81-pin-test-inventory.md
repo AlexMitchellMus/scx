@@ -67,7 +67,7 @@ counts below predate the split; 83 §1 has the split counts.
 | app smlib | 272 | 18 | 30 | 29 | 111 | 84 | 0 |
 | tess (solidcore-tess, nurbs-grid-mesh) | 148 | 6 | 23 | 0 | 0 | 119 | 0 |
 | solidcore-record | 119 | 66 | 4 | 0 | 29 | 20 | 0 |
-| solidcore-cadir | 61 | 0 | 0 | 0 | 61 | 0 | 0 |
+| solidcore-cadir | 61 | 9 | 13 | 0 | 39 | 0 | 0 |
 | solidcore-convert | 38 | 0 | 0 | 38 | 0 | 0 | 0 |
 | ssi crates | 34 | 3 | 9 | 1 | 2 | 19 | 0 |
 | **all** | **14842** | **1382** | **1411** | **2315** | **4224** | **4777** | **733** |
@@ -7544,6 +7544,7 @@ chamfers (`t_fillets`, 307 calls). These rows turn the pin's own tests into pari
 | PR1d | difftest | Replay the other areas of the pin's Boolean cases: 240 more Boolean and 5 more union_all steps (ladder 82, sweeps 66, fillets 26, threads 23, the rest); `AREAS` is a one-line change; some operands need `scx-make` constructors (81 §59) | PR1 | Sonnet |
 | PR1e | boolean | Charge the uncharged loop behind `sweeps/4305-sweep-cut-groove-round-rounded-pocket-wall#6` (234 s, then `nurbs`) to `Budget`; fold into PR1a (81 §63) | PR1a | Opus |
 | PR1f | difftest, make | Thread an earlier Boolean's result as the next operand (11 calls) and add a `sweep`-along-path constructor to scx-make (10 calls) (81 §63) | PR1d | Opus |
+| PR1g | boolean | Chained sweep and extrude results fail: `sweeps/5323#8` `loose_span` and `5324#24` `build` (the case's final union, closed form V=3200); both surfaced by PR1f (81 §67) | PR1f | Opus |
 | PR2 | difftest | Replay the pin's offset and shell tests (about 150 rows, 81 §58; `offset/tests.rs` first) like PR1 | TP-resort | Sonnet |
 | PR3 | difftest | Replay the pin's blend tests beyond `t_fillets` (about 800 rows, 81 §58; `tests/blend.rs`, `kernel/blend.rs`, `tangent_rollover`, `blend_bead_section`, `wr697_ball_corner` first) like PR1 | TP-resort | Sonnet |
 | PR4 | difftest | Replay the pin's sketch tests (about 330 rows): an adapter from the pin's constraint kinds to `scx_sketch::Constraint`, then solve, degrees of freedom and conflicts compared | TP-resort | Sonnet |
@@ -7551,7 +7552,7 @@ chamfers (`t_fillets`, 307 calls). These rows turn the pin's own tests into pari
 | PR6 | difftest | Defeature and fillet removal (about 57 rows) | TP-resort | Sonnet |
 | PR7 | difftest | STEP write and read round trips (about 100 rows) | TP-resort | Sonnet |
 | PR8 | difftest | `scx-planar` closed forms (cell_grid, line_family, prism_fill; about 264 rows); waits on IN6 and a planar task row | TP-resort, IN6 | Sonnet |
-| PR9 | difftest | `scx-cadir` record round trips (about 61 rows; the not-built citation is stale) | TP-resort | Sonnet |
+| PR9 | difftest | `scx-cadir` record round trips (61 rows; the not-built citation was stale: corrected in §67) | TP-resort | Sonnet |
 
 ## 59. PR1 as built (11-30)
 
@@ -7733,7 +7734,7 @@ IDs checked absent with `grep -rlw`: PR2 to PR12 are free.
 | PR6 | difftest, local | Replay defeature and fillet-removal cases: `delete_face.rs` 16, `issue_3218` 18, `fillet_removal_check` 12, `issue_3093` 5 and small files, about 57: delete the named faces of a body built from stated inputs; volume and refusal name as the check | LO5 | Sonnet |
 | PR7 | difftest, step | Write-read round trips: `write_signed_volume` 14, `smlib/export` 19, `topology_tests` and `assembly_tests` about 30, `kernel/step_in` about 40: volume, sign, shell and face counts after `scx_step` write then read | SP3, TP-step-a | Sonnet |
 | PR8 | planar | A task row first, then replay (planning gap): `cell_grid` 96, `line_family` 111, `prism_fill` 30, `prism/tests` 27: lattice dimensions, chord counts and piece areas, dash and phase clip, channel fill areas as closed-form tests in `scx-planar` | 01 §1.3 row (new) | Sonnet |
-| PR9 | difftest, cadir | Record write and read-back of the pin's primitives and records through `scx-cadir`, the example cube's volume (about 61 rows; the "not built" citation is stale and is to be corrected) | — | Sonnet |
+| PR9 | difftest, cadir | Record write and read-back of the pin's primitives and records through `scx-cadir`, the example cube's volume (61 rows; built 11-30, §67; the stale "not built" citation is corrected) | — | Sonnet |
 
 **Decisions (JUDGED, for review).**
 - Triage by file with names and a few bodies, and the tail by directory (tests directories replayable,
@@ -8259,3 +8260,105 @@ coincidence tolerance, unverified), classify_seeds (20390), imprint_trace (pocke
 slanted face), loose_span (3011), loose_section (17167 r2.5), build (4058), and PR1d's five
 (ladder 02-booleans/023 and 06-threads/023 classify_point; 02-booleans/025 and crashes/2357#270
 build; fillets/20421 classify_seeds).
+## 67. PR1f as built (11-30)
+
+`t_booleans` now builds operands that no record holds. An operand is a `Src`: a recorded body, an `extrude` step,
+a `sweep` step, or an earlier `boolean`/`union_all` step with its own operands. scx builds it by recursion, so the
+earlier Boolean is scx's own result (the pin is never consulted for it). Test only; no scx-make change, none
+needed: `scx_make::sweep` and `scx_make::extrude` were enough. The pin side still runs only on recorded
+operands (`unsupported operand is a built step`), so the closed form is the judge of these calls.
+
+**What the constructors cover.** `extrude`: line profile, any direction, no draft, capped (frame at the profile's
+first point, z along the direction, span 0..distance). `sweep`: `follow` frame, a path of lines (plain frame,
+`Shape::PLAIN`), line or whole-circle profile placed in the plane at the path's start; the sweeps here run along
+straight, collinear pieces (a mitred-corner test cut in pieces), so scx's mitre code meets joints of zero turn.
+Anything else (arc profile pieces, an arc path, an open sweep, a draft, a twist) lands `unsupported <name>`.
+
+**The 21 calls (all in sweeps).**
+
+| class | calls | detail |
+|---|---|---|
+| built, meets closed form | 1 | 96-sweep-rectangle-round-a-mitred-corner#6 (V = 2800) |
+| built, no closed form for the step | 17 | the sweeps' own Boolean steps, intermediate results; `built unchecked` |
+| failed, typed | 2 | 5323#8 `loose_span`, 5324#24 `build` (final union of the case: 3200 not reached) |
+| unsupported, earlier step failed | 1 | 5323#12 `earlier failed loose_span` (listed as such, rank unchanged) |
+
+Also: `booleans/fragmented-hemisphere-cut-at-hex-corners#2` moved from `operand made by extrude` to `operand made
+by revolve` (its extrusion is built now; a revolve is the next missing constructor).
+
+**Gate.** The two `failed` lines are scx defects that were hidden behind `unsupported`; the count file records
+them as the new floor (rank 3 -> 1 on those two rows, an advance in what is measured, not a regression of a call
+that built). They join PR1b's list (typed `Defect`/`loose_span` and `build` on chained sweep results). No `differs`.
+`sweeps/4305#6` was on `HANGS` when this was built; PR1e since made it refuse `exhausted`, and `HANGS` is empty. scx-boolean untouched. No new hang: the new chains run in 0.1 s all told.
+
+**Time (release, a shared 20-core build host, one `--light` run each, noisy).** before 39.2, 46.3, 50.4 s; after 52.0,
+48.2 s. The 30 s `crashes/2357#270` call is the critical path; the chains add about 0.2 s.
+
+**On the PR1b base (main 9aa18206, no hangs).** Re-blessed on top of it: the 21 calls land as above, the other 342 rows
+are unchanged. The replay ran 56.2 s and 47.6 s (two runs, shared host, the second after the bless).
+
+**Decisions (JUDGED, for review).**
+- *Recompute the chain per call, no cache.* For: calls run in parallel in any order, a cache needs locking and
+  order; the chains are 12 Booleans at most (0.1 s). Against: O(n^2) work in a longer chain.
+- *An earlier step that does not build lands `unsupported earlier <how> <name>`.* For: never `differs`, and rank 3
+  keeps a row from getting worse for a cause that is not its own. Against: a failure two steps back is named by
+  the first one only.
+- *Collinear path pieces passed to `sweep` unmerged.* For: exercises scx's joint code, which built. Against: a
+  merged path would be cheaper; not needed.
+
+Proposed 04 row: `| 11-30 | Ruled 11-30 (coordinator), for review | PR1f: t_booleans threads scx's own earlier result and builds extrude and straight-path sweep operands with scx_make; 18 of 21 calls build (1 meets closed form), 2 fail typed, 1 unsupported-earlier. Accepted. | For: no scx-make change, no differs, time unchanged. Against: 16 built calls have no closed form for intermediates; two defects surface. Open: loose_span and build into PR1b; revolve operand next. | 81 §67 |`
+
+
+## 68. PR9 as built (11-30)
+
+PR9 replays the pin's CADIR tests (`solidcore-cadir/src/tests.rs`, 34, the reader; `src/write/tests.rs`, 27, the writer: 61 tests) through
+`scx_cadir` as `crates/scx-difftest/tests/diff/t_cadir_replay.rs` (one `mod` line, `scx-cadir` added to the difftest's dependencies; no
+library source changed). One line per case goes to the committed `cadir_replay_count.txt`; the test fails when a line changes or goes
+missing (`SCX_BLESS_CADIR_REPLAY=1` rewrites it, `SCX_CADIR_REPLAY_ONLY=text` prints the cases whose id holds `text`). 67 case lines (a
+test with labelled bodies has one line per body). Added wall time: 0.18 s (the cases run on threads).
+
+**The gap, listed first.** The inventory sorted all 61 as N ("step 11 helper scx-cadir"); the crate was built (CD1-CD3), so the
+citation was stale, and is corrected in the inventory table and in `81-data/inventory.tsv`. The scx side already had 50 tests
+(`scx-cadir/tests/{model,read,write}.rs`: unit cube, hostile references and units, placements, collapsed edges, stitched reads, box,
+cylinder, sphere, cone, cavity, screw nets). What it lacked was the round trip of every primitive with closed boundary area, the carriers
+the writer picks, the cavity and blend cases, and a count file naming what is not replayed. The scx-cadir entry points used:
+`write(&Brep, &mut Cx) -> Written` (its `model`), `read(&Model, Gaps::AsWritten, &mut Cx) -> Read` (bodies, regions, `Loaded.body`,
+`refused`), and `Model`'s `bodies`, `surfaces` (`SurfaceCarrier`), `faces`, `edges`, `vertices`.
+
+**Method.** Each replayed case builds the body from the test's stated inputs with `scx_make` (and `scx_boolean`, `scx_blend`), writes
+it, reads the model, then writes and reads that again, and judges: one body, one region, no face refused, the written body's vertex,
+edge and face counts, volume and boundary area at 1e-6 of the closed form (box, cylinder, sphere, cone, frustum, torus, slot prism,
+cube with a box cavity and with a sphere cavity, a cube with its twelve edges rounded: `a^3 - 12(1-pi/4) r^2 (a-2r) - 8(r^3 - pi r^3/6)`),
+and the second trip equal to the first (volume, area, counts). One case reads the model's carriers: six planes, a cylinder of radius 4,
+a sphere of 6, a torus of 10 and 3, a cone whose `tan(half angle)` is 5/8. The pin is not run and its numbers are not used.
+
+**Result.** 61 tests: 13 replayed and equal to truth (18 case lines), 9 covered by a named existing scx-cadir test, 39 not replayed,
+none differing. In `81-data/inventory.tsv` the 13 are C, the 9 P, the 39 N with the reason; all cite "scx-cadir built". Findings (a
+pin test scx cannot pass): none. One expectation of my own was wrong at first (the slot's closed-form width) and was corrected to the
+closed form; no test was weakened.
+
+**Open (the 39 not replayed, by reason).**
+- 4 `kernel_cases` shares: application data outside the corpus licence bar (§58.2).
+- 8 write tests on cadmpeg's curve and surface parameter images and the arc comparison: scx's carriers hold their own frames, so
+  there is no image to compare. A truth test would compare an edge's end points and middle before and after; wanted for arcs on
+  spline forms.
+- 2 broken-record refusals: a `Brep` cannot be made broken through the API.
+- 2 general bodies with faces left out and 1 sheets-apart test: needs a body with a missing face, or a body of two sheets, built from
+  stated inputs (`scx_make` has no entry for sheets apart in one body; `a_hollow_solid_beside_a_sheet` was replayed as its cavity only,
+  labelled `#cavity-only`).
+- 5 reader tests wanting hand-edited models (reversed edge vertices, caps, a vertex far from its edges, a coedge on its own curve,
+  wire edges and free vertices); 10 on cadmpeg carrier forms (polyline parameters and deflection, fitted procedural caches, a periodic
+  seam, an extruded ellipse, near-right cones, negative radii, reversed NURBS, a procedural revolution, region tolerance); 5 on
+  placement rounding; 2 spindle tori (`scx_make::torus` refuses a minor radius above the major). Each wants a `Model` built by hand in
+  `scx-cadir/tests` with typed expectations; the cheapest next ones are the carriers (negative radius turns the side, reversed NURBS)
+  and placement rounding.
+
+**Decisions (proposed coordinator ruling).**
+- Cases keyed by the pin's test name with a `#body` label, as PR7 does.
+  For: the same gate and tooling as the other replays. Against: a row per test would hide the cases inside one test.
+- A hazard test whose input scx's typed `Model` cannot express is `unsupported` with the reason, not a weakened replay.
+  For: the count file lists exactly what is not proved. Against: the 39 stay N until a hand-built `Model` test is written.
+- `covered` is claimed only where a named scx-cadir test proves the same hazard.
+  For: no double counting. Against: the nine are matched by subject, not run against the same input.
+
+Added work on existing paths: none (tests only). New rows: none.

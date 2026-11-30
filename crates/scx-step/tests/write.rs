@@ -771,3 +771,32 @@ fn a_mirrored_body_is_written_with_its_reversed_surfaces_facing_out() {
         normals_point_out(&ex, s[0], [c.x, c.y, c.z]);
     }
 }
+
+#[test]
+fn a_horn_torus_written_and_read_back_keeps_its_closed_form_volume_and_area() {
+    // SP9: the writer gives a DEGENERATE_TOROIDAL_SURFACE, the reader the horn torus.
+    let b = scx_make::torus(&at([0.0; 3]), mm(2.0), mm(2.0), &doc())
+        .unwrap()
+        .body;
+    let w = written(&b, "horn");
+    assert!(w.text.contains("DEGENERATE_TOROIDAL_SURFACE"));
+    assert!(!w.text.contains("=TOROIDAL_SURFACE"));
+    let (ex, imp) = read_back(&w.text);
+    assert_eq!(ex, w.exchange, "parse(write(x)) == x");
+    assert!(imp.unbuilt.is_empty(), "{:?}", imp.unbuilt);
+    assert_eq!(imp.built.len(), 1);
+    let built = &imp.built[0].body;
+    // The pole is a pinch (two lobes meet there), the one finding a horn torus has, as the
+    // made body's has.
+    assert!(matches!(
+        imp.built[0].findings.list[..],
+        [scx_check::Finding::VertexNotManifold { pieces: 2, .. }]
+    ));
+    assert_eq!(
+        (built.faces().len(), built.shells().len()),
+        (b.faces().len(), b.shells().len())
+    );
+    let (v, a, _) = measure(built);
+    close(v, 2.0 * PI * PI * 2.0 * 4.0, 1e-8);
+    close(a, 4.0 * PI * PI * 2.0 * 2.0, 1e-8);
+}

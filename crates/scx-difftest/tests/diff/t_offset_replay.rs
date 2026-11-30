@@ -1609,17 +1609,47 @@ fn line(c: &Case, scx: &Land, pin: &Land) -> String {
     )
 }
 
+/// Runs every case on its own worker (scx, then the pin), as `t_fillets` does, and gives
+/// the landings back in case order, so the written lines do not depend on the schedule.
+fn run_cases(cs: &[&Case]) -> Vec<(Land, Land)> {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let next = AtomicUsize::new(0);
+    let rows: Mutex<Vec<Option<(Land, Land)>>> = Mutex::new(cs.iter().map(|_| None).collect());
+    let workers = std::thread::available_parallelism().map_or(4, |n| n.get());
+    std::thread::scope(|s| {
+        for _ in 0..workers.min(cs.len()) {
+            std::thread::Builder::new()
+                .stack_size(256 << 20)
+                .spawn_scoped(s, || {
+                    loop {
+                        let i = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(c) = cs.get(i) else { break };
+                        let row = (guarded(|| run_scx(c)), guarded(|| run_pin(c)));
+                        rows.lock().expect("rows")[i] = Some(row);
+                    }
+                })
+                .expect("spawn");
+        }
+    });
+    rows.into_inner()
+        .expect("rows")
+        .into_iter()
+        .map(|r| r.expect("every case ran"))
+        .collect()
+}
+
 #[test]
 fn offset_replay() {
     let all = cases();
     let only = std::env::var("SCX_OFFSET_ONLY").ok();
     let mut out = String::new();
     let mut total = std::collections::BTreeMap::<String, usize>::new();
-    for c in &all {
-        if only.as_ref().is_some_and(|o| !c.name.contains(o.as_str())) {
-            continue;
-        }
-        let (scx, pin) = (guarded(|| run_scx(c)), guarded(|| run_pin(c)));
+    let picked: Vec<&Case> = all
+        .iter()
+        .filter(|c| only.as_ref().is_none_or(|o| c.name.contains(o.as_str())))
+        .collect();
+    for (c, (scx, pin)) in picked.iter().zip(run_cases(&picked)) {
         let l = line(c, &scx, &pin);
         if only.is_some() {
             eprintln!("{l}");
