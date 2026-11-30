@@ -65,7 +65,9 @@ pub enum LoftRefusal {
         /// Which section.
         section: usize,
     },
-    /// A square end's weight is not a finite number above 0.
+    /// A square end's weight is not a finite number above 0, or is so large that the end's
+    /// derivative (the weight times a control point's chord to the next section over the
+    /// parameter step) overflows.
     Weight {
         /// Which end.
         end: End,
@@ -285,7 +287,7 @@ impl fmt::Display for LoftError {
             }
             Self::Refused(LoftRefusal::Weight { end, value }) => write!(
                 f,
-                "the {} end's weight {value} is not a finite number above 0",
+                "the {} end's weight {value} is not a finite number above 0 or overflows the end's derivative",
                 end.name()
             ),
             Self::Refused(LoftRefusal::NoSide { end }) => write!(

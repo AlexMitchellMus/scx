@@ -4442,3 +4442,139 @@ Every other count is identical case by case.
 - Common bases by reversal, elevation and knot insertion; partly shared rims, with seeds
   at the strip's wall for interior curves that reach a rim (34.5 (3)).
 - A certificate method for set bounds that are not Krawczyk (36.3).
+
+## 37. SS-align as built (11-30)
+
+The 04 11-30 ruling (SS4 thin lens): a closed loop whose lens is no deeper than
+`coincident(res, acc_a, acc_b)` is a touch, in every method. The closed forms already type
+by depth (`big - |d| <= tol` inline in `section.rs` `sphere`, `coaxial.rs` `circles` and
+`touch.rs`); this section brings the two general methods to the same rule. §20 decision 5
+(the width test) is replaced.
+
+### 37.1 Field path: a proof of depth (`general/lens.rs`)
+
+After the chains are linked, every closed chain is offered to `lens::shallow`. Let `B` be
+the box of its vertices in the net side's uv and `G` the box grown by half its longer side
+and clipped to the extent. The proof needs, in order:
+
+1. no other chain's box, no `Near` cell and no coincident region meets `G`, so the loop is
+   the field's only zero in `G` (by the trace's completeness, §4.6);
+2. the pieces meeting `G` cover it; each is rebuilt (`Net::of`, the field, its weight
+   power and `bounds().coincident`, the trace's own `c`) and must have `c > 0`;
+3. the sign `s` outside the loop, proved at `G`'s four corners;
+4. `s g + c W^k > 0` proved over every square meeting `G`, by exact Bernstein quarters,
+   down to `G / 2^6` and at most 4096 squares.
+
+Inside the loop `s g < 0`, so (4) gives `|g| < c W^k` there: every point of the lens is
+within the coincidence of the field surface. The touch point is the lens's deepest point
+(eight Newton steps on `grad g` from the best square centre, kept inside `G` and the piece,
+taken only while `s g` falls), placed by the trace's own `place`, and kept only when it is
+inside and its residual is within `tol`. Any failed step leaves the loop traced as before.
+
+A deep loop fails at once: `s g + c W^k` proved negative at the vertices' centroid, or at
+the middle of an unsettled square in `G`, ends the proof. Deeper loops therefore see one
+net rebuild and one point evaluation and are otherwise unchanged.
+
+Soundness and assumptions. The proof is sound given the trace's completeness (every zero
+over the extent is claimed, topology up to the coincidence); it adds no assumption of its
+own. It errs only towards the trace: `c` is `m (tol - shift - delta)`, so a loop within the
+shifts and the net's distance of `tol` stays traced, and so does any loop whose `G` meets
+another chain, a critical cell or a coincidence, or whose proof needs more than six
+halvings (a lens grazing the bound). Those are reported as loops, which the old width test
+also did; the Boolean collapses such a loop by its zone.
+
+### 37.2 Survey path: the bound by the pair (`general/loops.rs`)
+
+`classify` drops `wide()`: every contact with a definite form is a `CriticalKind::Touch`.
+The bound: both pieces of a pair are graphs across `k`, so the offset along `k` between them
+is `height / |k|`; its extreme inside a loop of the pair is at a point of collinear normals,
+the pair has only the one it classified, and there the points differ along `k` alone, so
+the extreme offset is the gap, within `tol`. No point of the lens is farther from the other
+surface than its offset. A touch a loop would surround (a maximum proved above 0, a minimum
+proved below) is marked `Critical::lens`.
+
+Residual case: the bound holds only while the loop stays in its pair. A loop that leaves it
+(a cap centred on piece split lines) is still traced from the edges' seeds. `intersect`
+then drops any `lens` touch that a closed traced branch surrounds (even-odd test on its
+pcurve's control polygon) and answers the loop: the pair's proof does not bound that
+loop's depth, so it keeps the old (traced) answer rather than claim a touch. Bounding such
+a loop would need the field path's proof on the survey's pieces; it is left open (37.7).
+
+### 37.3 Why the closed forms' code is not shared
+
+The closed forms read the depth off an exact radius and distance (`big - |d|`); the field
+path proves a bound over Bernstein squares and the survey reads it off a classified root.
+The three share the rule and the bound `coincident(res, acc_a, acc_b)`, not an operation:
+a shared function would take a depth none of the general paths has in closed form. Each
+cites the 04 row instead.
+
+### 37.4 Tests
+
+- Un-ignored: `closed_forms_and_the_general_path_type_a_thin_cap_alike` (local.rs).
+- New truth tests, at `tol` 1e-6 and depths `k zone` with `k` in 0.5, 0.9 (touch) and 1.2, 2
+  (loop): `the_field_path_types_a_sphere_cap_by_its_depth` (sphere R 3 on a NURBS plane),
+  `the_field_path_types_a_lens_of_two_spheres_by_its_depth` (R 2 and 1, a NURBS sphere),
+  `the_survey_types_a_nurbs_cap_by_its_depth` (a tilted NURBS sphere on a NURBS plane, off
+  the split lines), and `the_survey_keeps_a_thin_loop_that_leaves_its_pair_traced` (the
+  residual case: depth 0.5 `tol`, cap on the split lines, one branch and no touch).
+- Changed on purpose by the ruling: `a_loop_within_the_coincidence_but_deeper_than_the_rounding_is_traced`
+  (field tests) proved that a loop 1.6e-9 deep but wider than the accuracy was traced, not
+  refused or answered as a touch. It is now
+  `a_loop_within_the_coincidence_is_a_touch_and_one_past_it_is_traced`: the 1.6e-9 loop is
+  one touch within `tol` of its deepest point, and a loop two zones deep is one branch.
+
+### 37.5 Measurements
+
+Counts, side-channel only (counters on a local copy, never committed), over the
+ssi-corpus (113 cases, release): closed chains offered to the proof, touches proved, piece
+nets rebuilt, and squares classified. Before the change none of this work existed.
+
+| | loops offered | touches | nets rebuilt | squares |
+| --- | --- | --- | --- | --- |
+| main | 0 | 0 | 0 | 0 |
+| ss-align | 7 | 3 | 123 | 15 |
+
+The three touches are `c7_tiny_loop_parab_1e-4`, `1e-5` and `1e-6` (five squares each). Two
+deep loops leave at the centroid with no square, one after 24 net rebuilds and one after
+94: every piece meeting `G` is rebuilt before the first value is read (37.7). In the
+scx-ssi tests the shallow loops take four to five squares. The survey side removes work:
+a thin loop in its pair is now a touch with no ray and no march; the guard adds one
+point-in-polygon test per lens touch per closed branch. Corpus time: 2,838 ms before,
+2,758 ms after (noise; not deterministic).
+
+Corpus verdicts: pass 75 to 73, failed 6 to 8. The only moves are
+`c7_tiny_loop_parab_1e-4`, `1e-5` and `1e-6`, now one touch (0/0/1) where they were one
+loop; `1e-4` and `1e-5` are scored incomplete and wrong topology against the stored truth
+(one loop), `1e-6` still passes. The `c7_tiny_loop_sphere_*` cases (closed forms) already
+answered these depths as touches with the same scores, so the two methods now agree, as
+the ruling asks. The stored truth predates the ruling; it is the truth that should be
+re-stated for these cases (truth over pin: depth `r^2 / 2R` is within the coincidence).
+
+Difftest `t_ssi`: 2 passed, 0 failed. scx-boolean (filtered: nurbs, intersect,
+interference, horn, imprint, crossed cylinders, corner ball, sliver, split faces, section,
+faceface): 82 passed.
+
+### 37.6 Adversarial analysis
+
+For: one rule in every method, the closed forms' and the general path's answers agree on
+the same geometry (the acceptance test and the corpus `c7` pairs); the field proof reads the
+trace's own coefficients and bound, adds no assumption beyond the trace's completeness and
+errs only towards a trace; deep loops pay one net per nearby piece and one point value.
+Against: a lens loop that leaves its survey pair stays a loop, so the survey is not yet
+single-rule there; loops within shift plus net distance of `tol` stay loops; the touch is up
+to `sqrt(2 R tol)` from the exact circle (the ruling's accepted cost); the deep exit
+rebuilds every piece in `G` before its first value (94 nets in one corpus case). Weighed:
+every failure mode leaves the old answer, never a wrong touch.
+
+### 37.7 Open
+
+- A lens loop that leaves its survey pair stays traced (37.2); the field proof run on the
+  survey pieces would type it.
+- Loops within shift plus net distance of `tol`, or whose `G` meets another zero, stay
+  traced (37.1).
+- The deep exit should read the centroid's piece first and rebuild the rest only when it
+  passes (37.5).
+- The corpus truth for `c7_tiny_loop_parab_1e-4` and `1e-5` (and the sphere pair) should
+  be re-stated as a touch under the ruling.
+- Option B of the ruling (the exact circle and its proved depth in the answer) is deferred
+  until a consumer outside the Boolean needs it.

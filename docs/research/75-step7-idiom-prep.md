@@ -8522,3 +8522,323 @@ on each face, and stage 5 writes it as given in place of a fit.
   `I(P(7), U(P(4), P(5)))`, gives `Unsupported(Mass(SignUndecided))` (enclosure about
   ±1800 at any budget). Still open from 13.85c: NURBS/NURBS `ssi_pair`; the mass
   integrator's cost on NURBS results.
+
+### 13.85e MA-nurbs as built (11-30): the sign beside traced edges, and the judge's cost
+
+13.85d left two scx-mass items: torus/sphere/turned's `SignUndecided` (an enclosure of about
+±1800 at any budget) and the cost of the oracle's judge on sphere/cyl/cone (25.5 s).
+
+- **Cause 1: a constant end read as over a break line.** A span cell's `v` range was
+  `va + [s0, s1] (vb - va)`. The columns put a constant end exactly on a break line (the
+  torus's quarter lines), and the product rounds a hair past it, so every cell at that end
+  was taken as over the line and enclosed by its range times its area, never by its series,
+  however far it was split. `span_range` now hulls `v` at `s0` and `s1`, and `v` at `s = 0`
+  (`1`) is `va` (`vb`) itself. Alone this took shell 1 from ±1800 to [-976, 1120].
+- **Cause 2: a traced trim's joins held every cell at order 0.** A traced section is a
+  degree-1 polyline of thousands of `C^0` knots (about 221k over the case's edges). A cell
+  across a join of smoothness `k` dropped to order `k`, and to the range at `0`, so a cell
+  held a series only once it lay between two knots: more cells than the cap. Now a cell
+  across joins of smoothness below its order is the sum of one series per smooth run between
+  them (each run's Taylor form and remainder are exact to its ends, as for a cell of its
+  own, and each is charged as one), and the range branch is taken only over a break line.
+  Refinement may raise such a cell's order or split it along `s`; along `t` it still splits
+  at its middle join. Both torus shells then settle: shell 1 at [3.3e-3, 127.0] in 33434
+  cells, shell 4 at [2.8e-4, 2.14] in 15653.
+- **The chord between constant ends.** That alone settled the case but cost 107-122 s per
+  contract (1.23M runs): the widest cells were whole quarter bands between two constant
+  ends, at order 8 with about 28 runs each, all remainder. Between constant ends the
+  integrand is `g(u(t), s) u'(t)`, so its integral over `t` is that of `g` over `u` from
+  `u(t0)` to `u(t1)`, whatever the trim does between. A cell across joins with both ends
+  constant now follows the chord `u0 + (t - t0) k` (`u0`, `u1` enclosed at the cell's ends,
+  `k = (u1 - u0) / (t1 - t0)`, `v` unread), one smooth run, its break test on the hull of
+  `u0` and `u1`. A cell with no joins keeps the trim: on a smooth trim the chord is no gain,
+  and taking it there moved the floor test (`widths_fall_to_the_floor`, 1.33e-9 against
+  1e-9) through the endpoint enclosures' width.
+- **Where torus/sphere/turned stops now.** The left side's signs are certified and the
+  judge passes it; the right side's Union of two results refuses
+  `BooleanUnsupported::Nurbs { at: Edge(12) }`, a Boolean on an operand with a traced edge
+  (step 5 work, 73 §25). The case is still counted unsupported, now as `nurbs`, not
+  `mass_unsupported`.
+- **Where the judge's time goes** (throwaway counters and timers; `perf` is unavailable):
+  the contract's `volume_sign` enclosures, not the Kronrod estimates (volume and area about
+  3.1-3.6 s per judge, 192058 K7 and 1568910 K15 pieces for the volume, unchanged). In the
+  enclosure, a run costs about 43 µs at order 3 (coefficients about 13 µs, series about 30
+  µs) and about 133 µs at order 8; the setup's one run per polyline segment is about 95% of
+  the runs on sphere/cyl/cone.
+
+  | case, per judge's contract | main (68c3576a) | multi-run only | MA-nurbs |
+  | --- | --- | --- | --- |
+  | sphere/cyl/cone, judge 1 | 4.9 s, 135650 series + 104985 range cells, `SignUndecided` (tolerated) | 10.0 s, 254000 runs, certified | 9.8 s, 202037 runs + 55 range cells, certified |
+  | sphere/cyl/cone, judge 2 | 4.8 s, 126550 + 113419, `SignUndecided` | 11.6-21.7 s, 289516 runs | 8.4 s, 231348 runs + 38 range cells |
+  | torus/sphere/turned, judge | not reached (`mass_unsupported`) | 107-122 s, 1.23M runs | 26.6 s, 378856 runs + 564 range cells |
+  | torus shell 1 `volume_sign` | ±1800, `SignUndecided` | 1.17M runs, about 120 s | 328263 runs, 23.7-26.2 s |
+  | case (`ALG_ONLY`, one light slot) | 49.8 s / 10.4 s | 62-88 s / 290-316 s | 70.1 s / 86-110 s |
+
+  The judge on sphere/cyl/cone is slower than on main (contract 9.8 s and 8.4 s against
+  4.9 s and 4.8 s): main gave up there after about 240k cell evaluations and the judge
+  tolerated `SignUndecided`, so it never certified those shells; now it certifies them. The
+  floor of the present design is one series per polyline segment per column. scx-mass's own
+  suite is unchanged within noise (15.3-20.2 s before, 16.1-18.1 s after; no body in it has a
+  traced trim). Added work elsewhere: none on trims with no joins (the per-run loop runs
+  once); a range cell is now charged at order 1, not at the cell's order.
+- **Decided: one series per run, not order 0 across a join.** For: each run's series is
+  exact to its ends, so the cell is as tight as the cells it stands for, and its order can
+  rise. Against: the cost per cell grows with its joins; on a polyline the setup is one series
+  per segment. Adversarial check: a cell whose runs number in thousands is still split along
+  `t` at its middle join, so no cell stays expensive and wide; the floor and joins tests
+  still hold. Decided: the chord only for cells across joins. For: the endpoint enclosures
+  add width a smooth trim does not need. Against: a smooth Const-Const cell with a wide
+  order-8 remainder would gain from it too; none seen.
+- **Sources.** Green's theorem in `uv` and the substitution rule (any calculus text); interval
+  Taylor models with a remainder over the box (Moore, Kearfott and Cloud, *Introduction to
+  Interval Analysis*, ch. 8; Makino and Berz on Taylor models); adaptive refinement of the
+  widest cell, as before. The pin has no certified enclosure (its mass is estimated only), so
+  there is nothing to keep from it here.
+- **Tests.** `traced_mass` (scx-boolean): a cylinder off the axis through a sphere, a torus and
+  a frustum, each loop crossing the other's seam; the contract certifies every shell's sign,
+  the volume meets the quadrature truth (`integral_D h(rho) dA`, geometric in both directions)
+  to 1e-5, and the enclosure refined to 1e-6 of the volume is `Reached` and holds the
+  estimate. On main the torus case fails (`Settle` not `Reached`); the sphere and frustum
+  cases pass on both. Unit tests: `a_spans_range_keeps_its_constant_end`, and the chord part
+  of `a_cell_across_joins_holds_the_cells_between_them`. That test's old assertion that the
+  coarse cell holds the fine sum became the two agreeing to within 1e-9: one series per run
+  makes the coarse cell narrower than the 160 fine cells it is compared with. Nothing removed.
+- **Open.** A cone to its apex through an off-axis cylinder is refused by the intersector
+  (`SsiPair` `Unresolved` where the cylinder's seam meets the section), so the test uses a
+  frustum. The judge's floor is one series per segment: a group of segments could instead
+  follow its chord, with the region between path and chord bounded by the integrand's
+  range times the fan area, but the traced pcurves are `OnChart` (curved in `uv`), so each
+  run's bulge needs its own bound. Not built.
+
+### 13.88 BO-defects as built (11-30): sub-coincidence dips and the spread touch
+
+The three `Defect`s TP-boolean-a found (81 §26, Bugs), each with a strict twin `*_whole` in
+`crates/scx-boolean/tests/ops_cases.rs`, now `#[ignore]`d no longer. The causes were found by
+throwaway prints in `faceface::sections` and `lying`, and the prints were removed before the commit.
+Sources: Jackson 1995 (local tolerances: an entity's tolerance is its own, and points within it
+are one), the OCCT fuzzy-Boolean docs (an additional tolerance under which near-touches are
+touches), springrep's touch rules and the component merge with a recorded spread (60 §3.1 T1),
+the 04 rows SS4 and SS4 thin lens (a lens no deeper than the coincidence is a touch, in every
+method), the 11-30 source re-check row (its Open item on merged points that record their spread)
+and TP-bodyq-b (sub-coincidence penetration is a touch). The pin was the record of the cases, not
+the answer.
+
+- **Defects 2 and 3, one cause (`LooseSpan`).** An operand edge (a circle) dips across the
+  other face's boundary by less than the coincidence. For the holes 5 - eps apart the depth is
+  eps. For the cylinder at 100x and 1000x the edge's span angle rounds by about 2.6e-8 rad at
+  any size, which is 1e-5 mm or more at r = 750 and 7500. Stage 2 gives a `Span` whose ends are
+  the exact crossings of the boundary. Stage 3 merges the dip into one tangent point. The
+  crossing lies a chord `sqrt(2 r depth)` from that point, more than `reach`, so `pieces`' stub
+  rule (a width rule) keeps the piece. `judge` places it along the boundary edge, and its open
+  end was `Defect(LooseSpan)`. The chord grows with the scale, so the answer changed class
+  between 40x and 100x. **Fix:** `lying` drops a piece that runs along a boundary edge
+  (`Verdict::Along`) and has one open end and one end at a tangent merged point (`touch_end`).
+  By the depth rule that lens is a touch, and the tangent point already stands for it.
+  **Result:** the holes' union is two solids with the closed-form volume for every eps, so
+  `parallel_holes_..._whole` runs. The cylinder union refuses `non_manifold` at all five sizes,
+  1, 10, 40, 100 and 1000 times, and the intersection is empty at every size, so
+  `REST_REFUSED` gains the four 100x/1000x union rows. The twin's want was "the refusal or
+  the answer the smaller sizes give", and the refusal is it. The case's comment named the
+  block's top edge as the touching line. That was wrong: the line is z = 2.5 k across the
+  face y = 7.5 k (the top edge is sqrt(62.5) k from the axis). The comment is corrected.
+- **Defect 1 (`LooseSection`).** The sphere's radius is 6.8e-4 mm, 68 coincidences. Block
+  edge E (x max, z min) runs 4.2e-6 inside the sphere across its seam, and stage 3 makes the
+  dip one tangent point (gap 2e-6). The section of the sphere with the block face x = x max
+  is a circle of radius 1.41e-4. Its arc rises 2.1e-5 above E and ends at the exact E-sphere
+  crossings, while the sphere stays within 4.2e-6 of that plane inside the face. That leaves
+  a kept piece whose far end is a crossing on E, 2e-5 from the tangent point: within the
+  coincidence of E, but not of the point. Building it needs a merged point that records a
+  spread of a few coincidences (60 §3.1 T1, the re-check row's Open item). The pin merged
+  three points up to 2.17e-5 apart here. **Fix:** in `sections`, a kept piece with one open
+  end is the new typed refusal when that end lies within `reach` of an edge through a tangent
+  merged point of the pair, farther than `reach` plus the point's gap from the point, and the
+  edge halfway between (in parameter) is still within `reach` plus the gap of the other
+  side's surface, so the dip runs unbroken from the point to the end (`spread_end`, via
+  `edge_foot` and `face_foot`). The measured end-to-point distances are 5.9e-5 to 7.6e-5,
+  `sqrt(2 r depth)` for the dips. That is the refusal
+  `BooleanUnsupported::TouchSpread { faces }`, name `touch_spread`. Any other open end stays
+  `Defect(LooseSection)`. All three operations refuse it, so `GRAZE_REFUSED` lists them. The
+  refusal is the same at every scale: the test is relative to `reach` and to the stage-3
+  points, never to an absolute length.
+- **Decided: drop the dip's span piece, not widen the stub rule.** For: the depth rule is
+  about depth, and the tangent point is stage 3's record that the depth is below the
+  coincidence. The test reads that record, so it holds at any size. Widening the stub rule
+  to `sqrt(2 r reach)` would be a length test standing in for a depth one, and it would drop
+  real short pieces on large curves. Against: a piece along a boundary edge that ends at a
+  tangent point and is open for some other reason (a stage-2 miss) is now dropped silently.
+  Adversarial check: such a piece runs along the boundary edge (every sample within
+  coincidence of it), so the boundary edge carries the same geometry, and the face's own
+  loop keeps it. Nothing is lost from the result.
+- **Decided: refuse the spread touch, not build it.** For: the brief accepts a typed
+  `Unsupported` that is the same at every scale. The case needs merged points with a spread,
+  a stage-3 change that is open in 04 and touches every Boolean. Against: a tiny sphere
+  grazed by an edge is a real modelling case, and the pin answers it. Adversarial check:
+  could the piece be dropped, like the span? No. It is a section curve inside both faces
+  that rises 2e-5 above E, two coincidences, so dropping it would lose a real piece of
+  boundary. The refusal names the faces.
+- **TP-boolean-b's twins (81 §34), merged in mid-task.** Two share the cause and are taken.
+  (6) #18639, a box face `d` inside a cylinder wall: the edge circles dip `d` across the box
+  face's boundary, so `touch_end` drops the span pieces (chords 1.4e-3 to 4.2e-3 at r = 1).
+  Eight of the ten unions are now built with the sum of the volumes. The test's tolerance
+  was 1e-8 relative to the exact union, tighter than the lens (5.1e-8 at d = 9e-6). By the
+  depth rule the lens is a touch, so the test now allows the lens's volume
+  (`segment(r, r - d)`) as well. The other two, r = 1 and d = 5e-6 in both orders, refuse
+  `no_exact_pcurve`: a new loop needs a fitted pcurve, a separate gap listed in
+  `WALL_REFUSED`. (1) The 3e-4 sphere's shallow cap and twice-crossed edge: the four failing
+  placements are exactly the four whose edge dips less than the coincidence (5.8e-6, 9.7e-6,
+  9.4e-6 and 8.8e-6). They are the spread touch and refuse `touch_spread` in all three
+  operations (`SPHERE_EDGE_REFUSED`). The four deeper ones are built, as before. A first
+  version of `spread_end` also caught the pointed cone turned 137 degrees. That piece's open
+  end is 2.2e-8 from the tangent point: a missed cut, not a spread, so the distance floor
+  was added and the cone stays `Defect(LooseSection)`. Cases (3) boss, (4) pocket and
+  (7) grazing arc are different: their open ends have no tangent merged point (the boss's
+  rim circle has no merged point at all; the pocket's and the arc's ends meet a vertex
+  point, not a tangent one). They and (2) the pole `Build` and (5) the cone are left Open.
+- **Work.** No added work on any path that succeeded before: `touch_end` and `spread_end`
+  run only where the code returned a `Defect`. `touch_end` is one index lookup.
+  `spread_end` costs one `edge_foot` (one budget unit) per edge listed on the pair's tangent
+  merged points. `ops_cases` (nextest, the optimised test profile, 24 cores): before, 26
+  passed and 3 twins failed in 4.4 s wall. After, 29 passed in 4.6 s wall, with the
+  machine at load 22. The three twins take 0.01 to 0.14 s each, and the 4.4 s seam-drill
+  test dominates both runs. The difftest `t_slice` groups (the only ones that call
+  `scx-boolean`) are unchanged.
+  `api_cases` after: 45 passed in 52 s wall. The two #18639 tests take 51 s each, now
+  building eight unions. Before this work they took 47 s with every union a `Defect`. The
+  other 43 tests take under 1 s.
+- **Tests.** The three `ops_cases` `*_whole` twins run, so the strict and lenient forms
+  agree. `REST_REFUSED` has 10 rows (from 6) and `GRAZE_REFUSED` has 3 (from 0). In
+  `api_cases`, the shallow-cap and #18639 twins run, with `SPHERE_EDGE_REFUSED` (12) and
+  `WALL_REFUSED` (2). No test was removed.
+- **Open.** `TouchSpread` waits on merged points that record their spread (60 §3.1 T1, with
+  a width cap). In 81 §34, these still fail: (2) the pole `Build`, (3) the boss's
+  `LooseSpan`/`Trace`, (4) the pocket's `LooseSpan`, (5) the cone's `Loops`/`LooseSection`
+  and (7) the grazing arc's `LooseSpan`. The #18639 `no_exact_pcurve` at r = 1, d = 5e-6 is
+  also open. `algebra.rs::known_loosespan` (BO10b, the torus against a moved box) is a
+  different `LooseSpan`, on a torus edge, and is unchanged by this work: it still gives 4
+  `Defect(LooseSpan)` rows.
+
+### 13.89 MK8 as built (11-30): `sweep_solid` by a covering of prisms
+
+`scx_make::sweep_solid(body, &Motion::Translate(v), cx) -> Result<Swept, SweepSolidError>`
+(`crates/scx-make/src/sweep_solid.rs`). It returns the solid that `body` fills as it moves by `t v` for `t` in
+`[0, 1]`, which is the Minkowski sum `B + [0, v]`. `Swept { body, route, pieces }` names the covering used
+(`Route::Planar` or `Route::Quadric`) and how many solids were united with the body. It adds the edges make → hlr
+(`sweep_rim`, HL5) and make → boolean (`section` and `boolean_all`, BO12). Translation is built. Rotation and screw
+motions are Open (below).
+
+Sources:
+- The pin's `sweep_whole` (topology_sweep/engine.rs:1171), as the reference. It takes the silhouette along the
+  start tangent, copies the faces, sweeps the silhouette edges into faces and runs the piecewise merge.
+- HL5 (74 §47) for the faces' leans.
+- The sweep-envelope work of Blackmore, Leu and Wang: the boundary of a swept volume lies in the sweep of the body's
+  boundary.
+- The Cauchy/Cavalieri shadow formula for a convex body plus a segment, `V + |v| A(shadow)`, used as the truth.
+- The classical diametral-plane property of quadrics: the midpoints of parallel chords lie in one plane.
+- The 81 §34 bug list and BO-defects (§13.88), so that Boolean failures could be told apart.
+
+**Construction.**
+- **Planar route.** This route applies when every face that the motion does not slide along itself is planar. The
+  result is `B` united with the oblique prism `f + [0, v]` of each leading face `f`.
+  - Soundness: take a point `b + t v` outside `B`. The segment from `b` last leaves `B` on a leading face, so the
+    point is in that face's prism. This holds for any polyhedron, convex or not.
+- **Quadric route.** This route applies when the other faces lie on one sphere, cylinder or cone. The result is the
+  union of:
+  - `B` and `B + v`;
+  - the prism of every planar face that is not along `v`;
+  - the prisms of `B`'s section by the quadric's diametral plane conjugate to `v`. That plane passes through the
+    centre, the apex or the axis, with normal `M v` for the quadric `(p - c)^T M (p - c) = k`.
+
+  Soundness: every chord of `B` along `v` either ends on a planar face or has both ends on the quadric, and then its
+  midpoint is in `B` on that plane. A point of the sum outside `B` and `B + v` is the crossing moved forward by less
+  than `v`.
+- **Building a prism.** The face's region is read in a frame whose `z` leans with `v`, using scx-boolean's planar
+  reader, which is crate-private there. It is extruded to the height `v · z` and sheared by
+  `p -> p + ((p - o)·z / h) w`, where `w = v - h z`, through `Draft::transform`. When `v` is normal to the face, no
+  shear is applied.
+
+**Decisions (proposed rulings).**
+- **A covering by exact prisms and a union, not the pin's swept silhouette edges and a merge.**
+  - For: every piece is an exact body from existing constructors (`extrude`, `transform`), and the union is BO12's.
+    Non-convex polyhedra need no silhouette curves on faces and no face splitting. A sphere's capsule comes out with
+    3 faces.
+  - Against: the Boolean does more work (one prism per leading face), and the coplanar contacts expose a Boolean
+    defect in tilted frames (Bugs). Curved bodies are limited to one quadric. Face lineage is not carried.
+  - Adversarial check, three probes:
+    1. A lens of two balls: chords run between two spheres and no single plane holds their midpoints. It is refused
+       (`Quadrics`), and the test `two_spheres_are_not_swept_yet` covers it.
+    2. A hollow shell of two concentric spheres has the same diametral plane but a different radius. It is refused,
+       because `same` compares the whole quadric, not the plane.
+    3. A concave quadric face, such as a bore, is accepted. That is sound: a line meets a cylinder or sphere at most
+       twice, so no chord of material has both ends on a concave face.
+- **A separate `SweepSolidError` rather than new `MakeError` variants**, as `BlendError` and `RuledError` do.
+  - For: it carries the HL5, Boolean, transform and finish causes typed, without touching every `MakeError` match.
+  - Against: one more error type to learn.
+- **`Swept` rather than `Done<NoItems>`.**
+  - For: `boolean_all`'s changes describe its final fold step only, against an intermediate body, so passing them on
+    would mislead.
+  - Against: the result has no lineage. That is Open, via `merge` and `select` (BO12) over the pieces, at 1.4 to 2.3
+    times the work (§13.64).
+- **Refuse an oblique prism of a face with a circular edge before any work (`ObliqueArc`).**
+  - For: its wall is an elliptic cylinder, which is a refit NURBS, and the Boolean refuses that operand anyway, but
+    only after 6.5 s (release) on the angled cylinder. The refusal now takes 0.02 ms.
+  - Against: it will need lifting when the Boolean takes NURBS faces.
+- **Trust HL5's `Along` only for a plane holding `v` or a cylinder along it.** Any other face it calls `Along`
+  counts as across the motion.
+  - For: HL5 judges a face that has no silhouette inside it at one rim point. In a union of two balls swept along
+    `z`, it called the second sphere's face `Along` (Bugs).
+  - Against: none found. These are the only surfaces a translation slides along themselves.
+
+**Measured** (release, nextest, 5 runs each, throwaway timer, removed). No existing path changed: the work is a new
+module, a dependency and re-exports, so the only added work is the function's own cost.
+
+| case | pieces | ms |
+|---|---|---|
+| box 2x3x4, along z | 1 | 0.68 |
+| box, generic `v` (3 leading faces) | 3 | 3.48 |
+| sphere r 3 (capsule) | 2 | 2.03 |
+| cylinder, across its axis | 2 | 4.27 |
+| cylinder, along its axis | 1 | 0.33 |
+| cylinder at an angle (refused `ObliqueArc`) | - | 0.02 |
+| frustum, along its axis | 3 | 1.43 |
+| frustum, across its axis | 2 | 289 |
+| U block, d = 2 | 2 | 1.66 |
+
+The frustum across its axis is slow because the diametral section's prism has walls tangent to the cone along a
+generator, which is the Boolean's tangent plane-cone contact.
+
+**Tests** (`crates/scx-make/tests/sweep_solid.rs`, 12, one ignored). Each volume is checked against a closed form,
+never pin output, and each result is checked as a `Solid`.
+- The box along 5 lines gives the Minkowski box `abc + |v_x|bc + |v_y|ac + |v_z|ab`. A tilted-frame version is
+  lenient about the Boolean defect, and its `*_whole` twin is ignored.
+- The sphere along 4 lines gives the capsule `4/3 pi r^3 + pi r^2 |v|`.
+- The cylinder along its axis gives `pi r^2 (h + d)`.
+- The cylinder across its axis gives its shadow `pi r^2 |cos g| + 2 r h sin g`, and at an angle it is refused.
+- The frustum along and across its axis, in the world frame and (lenient) tilted.
+- The U block along its opening gives `(7 + 5d) h` and `15 h`. It is not convex.
+- `two_tilted_blocks_sharing_a_face` records the Boolean defect with no sweep at all.
+- Refusals: still, tiny and non-finite motions, a torus, and two spheres.
+
+**Bugs found (not fixed here).**
+1. **Boolean, shared face in a tilted frame.**
+   - What: a union of two tilted blocks that share a face exactly gives `Defect(LooseSpan)` for 2x3x4 against
+     1x3x4, but works for 1.5x3x4. The same happens for the tilted box's and frustum's prisms (`LooseSpan`,
+     `LooseSection`). In the world frame everything works.
+   - It is none of 81 §34's open bugs 2, 3, 4, 5 and 7: those are sphere poles, a cylinder rim, a bore, a pointed
+     cone and a grazing arc. It remains on main after BO-defects.
+2. **HL5 lean.** A face whose silhouette pieces have their midpoints off the face is judged at its first rim's
+   midpoint. That point can lie on the silhouette, giving `Along`; for example, face 3 of two unioned r 2 balls
+   2.5 apart, along `z`. MK8 guards against it.
+3. **Boolean cost.** It takes 6.5 s to refuse a NURBS operand face that it could reject on sight.
+
+**Open.**
+- Rotation and screw motions: the brief's box along an arc. The Pappus truth for the box `[r1, r2] x [0, b] x [0, h]`
+  turned by `theta` about `z` is `V = b (r2 - r1) h + theta h (R^2 - r1^2) / 2`, with `R^2 = r2^2 + b^2`.
+  - Why it is not built: it needs HL5's rotational rim (74 §47 open question 1). A finite set of planar sections
+    does not cover a turn in general; a thin off-axis slab is a counterexample.
+- Curved faces on more than one quadric, on a torus or on NURBS.
+- Oblique prisms with circular edges, which wait for NURBS operands in the Boolean.
+- Merging coplanar faces in the result.
+- Lineage through `merge`/`select`.
+- A difftest entry: the pin's `sweep_whole` is private behind `TopologySweep`, and difftest has no sweep harness
+  yet.
+- Bugs 1 to 3 above.

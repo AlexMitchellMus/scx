@@ -3625,3 +3625,311 @@ Open questions:
   recognition charges must move it.
 - Loops of one region that touch at a vertex (`LoopsMeet`) and regions that meet
   (`RegionsMeet`) are refused, not split; the pin went to the general reconstruction there.
+
+## ME8 as built (11-30)
+
+Branch `me8`, from main b63dc7f5. `scx_mesh::stl` (`crates/scx-mesh/src/stl.rs`), tests in
+`crates/scx-mesh/tests/stl.rs`.
+
+### API
+
+- `stl::read(&[u8]) -> Result<Vec<[Point3; 3]>, StlError>`: binary or ASCII, facets in file order.
+- `stl::write(&[[Point3; 3]], Format::{Binary, Ascii}) -> Result<Vec<u8>, StlError>`.
+- `StlError` (all `Refused`, `kind()` and `name()`): `TooShort { len }`, `Count { declared,
+  present, extra }`, `NotFinite { facet }`, `Expected { facet, word: Word }`, `ExtraVertex { facet }`,
+  `TooMany { facets }`, `OutOfRange { facet }`. It is its own type, not a `MeshError` variant: the
+  stl module's causes are file causes (a count, a word), and the caller of `read` has no mesh yet.
+  The plan's `StlError` name is kept.
+- The facets are a soup, so `weld` (ME1) is the next call; a read that welds into a closed box
+  is a test.
+
+### Rules
+
+- **Format.** Binary iff the length is exactly `84 + 50 n` for the header's `n` (a header that
+  begins `solid` is common in binary files). Else ASCII iff the first word is `solid` and the
+  next line's first word is `facet` or `endsolid`. Else a binary count error (or `TooShort`).
+  Only an ASCII file whose length equals `84 + 50 n` for the number its bytes 80..84 spell is
+  misread, and the length rule decides it.
+- **Wrong count.** The pin replaced a wrong or zero count by the facets that fit (`:2051`). Here it is
+  `Count { declared, present, extra }`, with a partial facet's bytes in `extra`.
+- **Bad facet.** A non-finite vertex coordinate is `NotFinite { facet }` in both formats (the pin
+  dropped the facet, and any `|x| >= 1e9`; the size limit is not a validity rule and is not kept).
+  ASCII structure faults are `Expected { facet, word }` (the word the grammar needed, or a number
+  that did not parse) and `ExtraVertex`. A file with no `endsolid` is `Expected { word: EndSolid }`:
+  a cut-off file is refused rather than read as shorter. The first fault by file order is named.
+- **Normals** are ignored on read (garbage is common and the winding decides); they are present
+  in ASCII and must parse as numbers.
+- **ASCII reader** works on bytes (a Latin-1 name reads), ignores case, takes CRLF, a missing final
+  newline and several solids in a row, and parses numbers straight to `f64`.
+- **Memory.** A binary reservation is `records.len()` over the bytes present, and a count the
+  bytes do not hold is refused first: a header claiming `u32::MAX` facets over 84 bytes allocates
+  nothing (tested). ASCII grows by facet, bounded by the text.
+- **Write.** Binary rounds each coordinate to nearest `f32` (the format's precision) and refuses a
+  coordinate that overflows it (`OutOfRange`) or any non-finite one; ASCII writes `{:e}`, the
+  shortest text that reads back as the same `f64`. More than `u32::MAX` facets in binary is
+  `TooMany` (the count check is tested directly; a 4-billion-facet array is not built). The
+  normal is the unit normal in `f64` (zero for no area). The binary header is `scx binary STL`
+  padded with spaces (it does not begin `solid`).
+
+### Decisions (proposed coordinator rulings)
+
+1. *Binary write narrows with round-to-nearest, no report of the loss.* For: the file format is
+   `f32`; the only exact route (refusing a non-`f32` point) would refuse nearly every body; ASCII is
+   the exact route and is bit-equal. Against: a caller may not expect 1e-7 relative movement. Check:
+   the volume test bounds the binary volume's change by `3 * 2^-24` of the box. A later
+   `Written { max_narrowing }` is cheap if wanted.
+2. *Own error type, `Refused` only.* For: causes are file causes and name facets by index; `read`
+   runs before any mesh exists. Against: a caller combining reads and welds handles two error
+   types; `From<StlError> for MeshError` can be added when ME10 needs it.
+3. *Missing `endsolid` is refused.* For: truncation is the commonest hostile or accidental fault and
+   the only sign in ASCII. Against: a few exporters omit it. Check: the error names the facet
+   count so a caller can see how far it read.
+4. *Count mismatch refused, not repaired.* For: the pin's repair hides truncation (a count of 0 with
+   data is accepted, and a count too high reads what is there). Against: some writers leave 0
+   (streamed output); they now get `Count { declared: 0, present: n }`, which names the fix.
+
+### Sources
+
+The pin (`IO/lib.rs:1194, :1217, :2017`, tests `:2270, :2296`) as reference and lessons; the
+STL layout as the format is commonly documented (80-byte header, `u32` count, 50-byte
+records, 2-byte attribute; ASCII `solid`/`facet`/`endsolid` grammar). No other source was consulted and no code from other kernels (the format is 40 lines). Kept from the
+pin: the length rule for binary and a `solid`-headed binary file. Dropped: silent drops, count
+repair, the `1e9` limit, the `u32::MAX` clamp on write.
+
+### Tests (`tests/stl.rs`, 14, plus 1 unit)
+
+Binary bit-equal for `f32` points (with `-0`, `MIN_POSITIVE`, `1e30f32`); ASCII bit-equal for `f64`
+(`f64::MAX`, `5e-324`, `1/3`, `-0`); the round-trip volume of the 10 x 20 x 30 box (port of
+`IO/lib.rs:2296`) equal to 6000 exactly in both formats (integer coordinates, so the sum is
+exact), ASCII bit-equal to the in-memory volume for 0.1 x 0.7 x 1.3 and binary within `3 * 2^-24`
+of the closed form; welded to 8 vertices, 12 triangles, closed; widening of `0.1f32` exact; bad
+facets 0, 5, 11 named, first of two named, ignored normal; counts too high, too low, zero, partial
+facet, trailing byte, under 84 bytes; `u32::MAX` header over 84 bytes; `solid`-headed binary;
+every ASCII fault by index; Latin-1 names, upper case, CRLF, several and empty solids, trailing
+junk; write refusals (`NotFinite { facet: 12 }`, `OutOfRange`); unit normals; determinism. The pin's
+`stl_quirks_read_cleanly` is not ported: it asserts the drops and the count repair that are removed on
+purpose (a NaN normal, a zero count with data and non-finite facets read "cleanly" there; here the
+NaN normal still reads, and the others are refused by index).
+
+### Cost (release, 1M facets of a 708 x 708 grid; two runs)
+
+| | bytes | write | read |
+|---|---|---|---|
+| binary | 50 MB | 46-69 ms | 22-42 ms |
+| ASCII (irregular `f64`) | 240 MB | 1.1-1.6 s | 0.60-0.76 s |
+
+No existing code path changes, so there is no before/after work to count.
+
+### Open
+
+- `TriMesh` to a soup (`write` takes `&[[Point3; 3]]`) is a small helper ME10 may want.
+- ASCII read allocates a facet at a time with no up-front reservation; a pre-count of `facet`
+  words would save the growth reallocations if the 0.6 s matters.
+- A caller-set cap on facets read (the pin had 20M) is not built: the bound is the bytes.
+
+## LO5 as built (11-30)
+
+`scx_local::delete_faces(body, faces, cx) -> Result<Done<Deleted>, LocalError>`: the faces
+`G` are taken out and the gap is closed by the neighbours `N`, in the input's one `Draft`,
+without the result contract (R11). The neighbours' uses of edges on `G` are chained end to
+start into gap cycles, grouped by connected piece of `G`, and each piece closes in one of two
+exact ways or is refused by name.
+
+- **Loop drop.** Every cycle of the piece is a whole loop of one neighbour and that loop is a
+  hole (the single-loop record's `is_bounded_region()` is `Some(false)`): the loop is taken
+  off and the neighbour's own surface covers the gap. Nothing is computed, so the neighbour
+  may be any surface, NURBS included. A boss, a blind pocket and a through hole close so.
+  A whole loop that is an outer loop is `GapDoesNotClose { why: OuterBoundary }`; a loop
+  whose sense does not show is `Unsupported(LoopSense)`.
+- **Collapse.** One cycle over three or four distinct plane, cylinder or cone neighbours,
+  with exactly one spoke edge (off `G`, fins on the two runs it joins) at each junction and
+  no other edge inside a run. Three runs: the first spoke's hit with the third surface is the
+  apex, checked on all three; the junctions merge there. Four runs: for each opposite pair
+  `(n_t, n_t+2)` the junction pairs move to where spoke `t` meets `n_t+2` and spoke `t+2`
+  meets `n_t` (each point checked on the pair's other spoke), and the new edge is the
+  closed-form section of the pair through both points, from B to A, forward in `n_t` and
+  reversed in `n_t+2`; a periodic section takes the arc whose middle is nearer the old
+  junctions' centroid. Every spoke takes its new interval from LO3's `edge` (refused when it
+  would run backwards or shrink to a point). Exactly one candidate must close: two is
+  `Unsupported(Ambiguous)`, none `GapDoesNotClose { why: NoMeet }`. A chamfer and a frustum's
+  top close so; a box top (opposite walls parallel) and a prism top (three walls parallel to
+  each other's spokes) are refused.
+- **The §2.6 predicate** is kept conservative: a face outside `G ∪ N` whose box meets the
+  hull of the deleted faces' boxes and the closing patch (the neighbour's surface over the
+  dropped loop's pcurve box, or the new points, the spokes' added parts and the new edge) is
+  `Unsupported(MeetsOtherFaces)`. The Boolean branch (Q3, BO12) is not built.
+- LO3's engine is reused, not copied: `Work`, `NewCurve`, `section`, `hit`, `foot`, `fins`,
+  `work_box`, `extent`, `edge`, `absent` and `is_analytic` became `pub(crate)` (visibility
+  only). LO3's tangent, no-closed-form and non-manifold causes are said as the deletion's own.
+
+Decision (proposed coordinator ruling): **heal by exact closure of the neighbours (loop drop
+or collapse to their closed-form meet), refuse with a typed cause otherwise; no cap.**
+- For: every result is exact geometry already on the neighbours' surfaces or their
+  closed-form meets, so truth tests are closed forms; the loop drop covers the commonest
+  features (bosses, pockets, holes) with no computation at all; refusals name why (`NoMeet`,
+  `OuterBoundary`) or what is not built yet, never a string; deterministic (BTree orders,
+  candidates in fixed order, lowest id survives).
+- Against: narrower than the pin's cascade (ring grooves, round junctions, crossing patches
+  through FeatureExecutive, the planar three-plane rebuild over any count) and than the
+  Boolean-backed defeaturing that OCCT documents; a cap (a new face over the hole) would heal
+  more cases, but it changes the body's face set rather than restoring the shape without the
+  feature, which is not what deletion means for LO6's blend removal.
+- Adversarial check: (1) a candidate that closes but on the wrong side: the spoke-interval
+  check refuses a spoke that would reverse, and points A and B must differ, but no
+  material-side test is made yet, so a four-run case where only the wrong pair meets would be
+  built; it is still a valid closed solid, and the result is held to scx-check by the tests.
+  Open: the material-side test (`MeetsBehind`). (2) a loop drop with something else inside
+  the hole: any face there meets the patch box and is refused. (3) two pieces sharing a
+  junction or loop: refused as `Interacting`. (4) box conservatism over-refuses near other
+  features; counts belong to LO10's corpus (the §2.6 change-if).
+
+Sources: the pin (`kernel/src/delete_face.rs` and the ops cascade in `solidcore-ops`, as
+reference: its planar rebuild drops loops that run wholly along deleted faces, which is our
+loop drop, and moves corners to three-plane meets, which our collapse generalises to analytic
+pairs with typed refusals instead of strings); Venkataraman and Sohoni on blend recognition
+and suppression (a feature's gap closed by extending the adjacent faces to their mutual
+intersection, the cell bounded by them); OCCT's `BRepAlgoAPI_Defeaturing` documentation
+(docs only: adjacent faces extended and re-intersected, built on the general fuse; removal
+that cannot be healed reported); Parasolid's and ACIS's public descriptions of delete-face
+with heal (grow or shrink the neighbours, or cap). springrep (MIT/Apache-2.0) has no face
+deletion to read.
+
+Cost (opt build, one call; work = SSI calls + curve-surface hits):
+
+| case | work | time |
+|---|---|---|
+| boss (block ∪ box), 5 faces | 0 | 67 µs |
+| blind pocket, 5 faces | 0 | 47 µs |
+| through hole wall | 0 | 47 µs |
+| chamfer, one face (4 runs) | 4 (2 hits + 1 section for the walls, 1 missed hit for the caps) | 212 µs |
+| frustum top (3 runs) | 1 | 66 µs |
+
+No existing path changes work: LO3's items changed visibility only, and its tests' exact work
+counts (box top 4 + 4, cylinder 2 + 2) still hold.
+
+Tests (`crates/scx-local/tests/delete.rs`, 8): boss, pocket and through hole back to the
+block's 1000; chamfer back to 1000 with the new edge on x = y = 10 from z = 0 to 10; frustum
+top to the tetrahedron's 100 with the apex at (2, 2, 6); each result `Class::Solid` and its
+record bytes equal over two runs; box top refused `GapDoesNotClose { NoMeet }`; triangular
+prism top refused; empty and every-face input refused.
+
+Open: the Boolean branch for closures through other faces (Q3, BO12); the material-side test;
+four runs meeting at one point; five or more runs (a slot end), two runs (a ring groove),
+repeated neighbours and mixed cycles; spheres and tori as collapsing neighbours; NURBS
+neighbours in a collapse (`LO3n`); §7.2's merge-branch count waits for that branch.
+
+## ME2 as built (11-30)
+
+`scx_mesh::faceted(mesh: &TriMesh, fit: Fit, cx: &mut Cx<'_>) -> Result<Faceted, MeshError>`,
+with `Faceted { made: Made<FacetedFaces>, proof: Proof }` and `FacetedFaces { faces:
+Vec<FaceSource> }`, where `FaceSource { face, triangles }` names each face's mesh triangles. A
+closed mesh becomes a body of planar faces through the mesh's own vertices, accepted by ME11's
+`prove_fit`. New typed endings: refusals `ShortEdge { a, b }`, `NoVolume { triangle }`,
+`ShellsMeet { vertex }`, `InsideOut { triangle }`; unsupported `FlatTriangle { triangle }`,
+`FoldedFace { triangle }`; `MeshError::Defect(MeshDefect::FitExceeded { at_least })`.
+
+Decisions (each argued against the alternatives; sources at the end):
+
+1. **Faces join at the resolution, not at the fit.** Each face keeps its seed triangle's plane
+   (its first corner, normal and first side as the frame); a neighbour joins when the rigorous
+   upper bound of each of its three corners' distance to that one plane is within the zone.
+   For: Q5's ruling (fit is a request, never a coincidence test); 3.6 says "within coincidence";
+   neighbours are never compared with each other, so a fine tessellation of a gentle curve
+   cannot drift into one face (the cylinder test: 256 strips of a 4096-gon, each strip's
+   sagitta 2.9e-7 and its neighbour's far corner 2.4e-6 off its plane, become 86 faces of at
+   most the angle whose sagitta is the zone). Against: a mesh made in another writer's float
+   noise above the zone gets one face per triangle; the caller then reduces or rewelds first.
+   The pin joins at an absolute 1e-7 (`COPLANAR`, `MR/faceted.rs:25`), not the document's
+   resolution, and compares every corner to the seed plane as here.
+2. **`faceted` takes a `Fit` and returns the proof** (78's shape had `faceted(mesh, cx)`).
+   For: acceptance by ME11 needs an aim, and ME4's `extrusion` already takes one and returns
+   its proof; the caller sees `Proven` or `Unproven`. Against: the body does not depend on the
+   fit, only the acceptance; a caller who wants no proof pays for it. Kept: R13 says every form
+   is accepted by the proof.
+3. **Join tests orientation and pinching as well as distance.** A triangle joins only if its
+   corners in the plane's `(u, v)` turn counter-clockwise by exact `orient2d` (on the very
+   `(u, v)` the pcurves are made from), and it adds no second wedge at any corner (a corner
+   already on the face must meet it across one of the triangle's two sides there). For: each
+   face is then a disc with holes whose boundary passes each vertex once, so loops chain
+   without choice, no vertex is on two loops (finish's `VertexOnTwoLoops`), and no triangle
+   folds back over another (a fold would bound the wrong area). Against: a face that would be
+   pinched at a vertex is split into two faces on one plane; coplanar neighbours are not
+   merged afterwards. The pin has neither test and walks strands by rotating through the
+   triangles at each vertex (`MR/faceted.rs:353`); that handles a pinch but has no answer for a
+   fold.
+4. **Accuracy records.** A vertex records its largest distance to the planes of the faces it
+   bounds and an edge the largest of its ends' distances to its two faces' planes, both
+   `Basis::Measured` (no `Claim` states a vertex or edge on a surface; `CurveToIntersection`
+   does not fit); a use's bound is certified (`Claim::PcurveOnSurface`, `Method::Interval`, as
+   scx-blend and scx-step record theirs) from its ends' distances plus a rounding pad of
+   2^-48 of the largest coordinate, since the distance to a plane is affine along a line. Each
+   is kept only above the zone. For: 04 §1 (11-26), a record states its basis honestly.
+   Against: `Measured` is weaker than a claim; a `Claim` for "vertex on surface" is open.
+   Sides shorter than their reach are refused (`ShortEdge`) before finish would report
+   `EdgeTooShort`.
+5. **Shells and nesting by exact predicates.** Shells are the components through shared
+   sides; each faces out or in by the sign of its exact signed volume (`TripleProducts`), zero
+   refused as `NoVolume`. Nesting: a ray along +x from one vertex of each shell, crossings
+   counted by exact `orient2d` in (y, z) with simulation of simplicity (the ray start moved by
+   (ε, ε²)), and exact `orient3d` for whether the crossing lies ahead; a crossing at the start
+   itself is `ShellsMeet`. Depth is the number of containers, the parent the container one
+   shallower; even depth must face out, odd in, else `InsideOut`. For: decided exactly, so a
+   vertex near a face cannot flip containment, and islands in cavities nest to any depth.
+   Against: one ray per shell finds a touch only at its start; shells that touch or cross
+   elsewhere are not detected (see open). The pin sums a float solid angle against 0.5
+   (`MR/faceted.rs:335`), picks the smallest container by volume and nests cavities only one
+   level deep.
+6. **`Exceeds` is a defect.** The body lies within the zone of the mesh by construction and the
+   fit is at least the zone, but ME11 adds each face's accuracy into its upper bound, which can
+   reach about twice the zone; at fit = zone the proof may end `Unproven`, never `Exceeds`. So
+   `Exceeds` is the operation's own fault (`MeshDefect::FitExceeded`), not a refusal.
+7. **The volume test is dropped** (as 3.6 says): the pin compares the rebuilt volume to the
+   mesh's at 1e-6 relative (`MR/faceted.rs:220`); the two-sided proof is stronger.
+
+Tests (`crates/scx-mesh/tests/faceted.rs`, 5): a 10 mm cube (1 and 4 by 4 grids per side) has
+6 planar faces, 12n edges and `faceted_volume` 1000, no vertex records, every vertex within the
+zone of the body (`vertex_distances`), sources covering every triangle once, proven; a cube with
+a 4 mm cavity has 12 faces and 936; an island in the cavity plus a separate cube give 945 with 3
+solid regions, nesting by winding not order; the gentle cylinder (above) and a 64-gon at radius
+100 (66 faces); the pin's `MR/tests.rs:939` (a cube 1e9 from the origin: 6 faces, every vertex
+one of the mesh's positions); refusals and endings: deviation below the resolution, open edge,
+inside out (an inverted cube; a solid inside a solid), shells meeting, short edge, flat
+triangle, exhausted, stopped. Removed tests: none.
+
+Cost (test profile, optimized with debug info, loaded machine; throwaway timers, removed). Build
+is the faceting up to `finish`; proof is ME11's `prove_fit` at fit 1e-3 (0.05 in brackets).
+
+| mesh | triangles | faces | build | proof |
+|---|---|---|---|---|
+| box, 91 by 91 grid per side | 99,372 | 6 | 0.14 s | 22-29 s (26 s) |
+| UV sphere r 10, 224 rings | 199,808 | 97,378 | 0.98 s | 19 s (20 s) |
+| cylinder r 1, 4096 strips, h 1 | 16,384 | 1,367 | 0.05-0.16 s | 72-93 s (46 s) |
+
+Work added by the build: each triangle is tested against a face's plane once per side by which
+a face reaches it (three closed forms and one `orient2d`), so at most three tests per triangle;
+loops are one sort of the boundary sides; nesting is one ray per shell against the triangles of
+the shells whose box holds its start. One budget unit per triangle tested or counted. Total
+budget used with the proof: 513,974 units (box), 1,100,792 (sphere), 124,621 (cylinder). The pin
+does the same plane tests; its winding is every triangle of every outer shell per cavity.
+
+Open:
+- ME11's proof is the whole cost, and long thin triangles cost it most (the cylinder: 16k
+  triangles take longer than the 100k box). Its per-piece cost is ME11's open item.
+- Self-intersecting meshes, and shells that touch or cross away from their ray start, are not
+  detected; the result would overlap itself. A box-tree triangle-pair check is the natural
+  addition (with ME5's validity work).
+- Nesting tests each shell's ray against every shell whose box holds it: O(S²) box pairs on
+  meshes with many shells.
+- Coplanar faces split by the pinch rule are not merged.
+- No `Claim` for a vertex or edge on a surface; the records are `Measured`.
+- ME11 adds face accuracy into its bound on top of the measured distance, which double counts
+  for faceted bodies; the proof can end `Unproven` at fit equal to the zone.
+
+Sources: the pin's `MR/faceted.rs` (seed plane, 1e-7 joining, strand rotation, float solid
+angle at 0.5, volume check) and `MR/tests.rs:939`; Shewchuk, "Adaptive Precision
+Floating-Point Arithmetic and Fast Robust Geometric Predicates" (1997) for `orient2d` and
+`orient3d`; Edelsbrunner and Mücke, "Simulation of Simplicity" (1990) for the ray through a
+side or corner; Jacobson, Kavan and Sorkine-Hornung, "Robust Inside-Outside Segmentation using
+Generalized Winding Numbers" (2013) for the float solid-angle alternative not taken; the public
+Parasolid documentation on tolerant edges and vertices for recording a local accuracy rather
+than widening the global one.

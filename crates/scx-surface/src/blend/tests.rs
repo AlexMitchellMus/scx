@@ -167,6 +167,68 @@ fn chord_width_round_between_planes() {
     }
 }
 
+/// A chamfer of two offsets `r1`, `r2` across a wedge of angle `a`: its feet lie the
+/// setbacks `d1 = (r2 + r1 cos a) / sin a` and `d2 = (r1 + r2 cos a) / sin a` from the edge
+/// along each plane (the triangle of the edge, the point and its feet), and the chamfer is
+/// the plane through the feet's lines (row BL17).
+#[test]
+fn two_offsets_chamfer_a_wedge_at_the_trigonometric_setbacks() {
+    for wedge in &WEDGES {
+        let (r1, r2) = (0.7, 1.9);
+        let w = wedge.blend(Size::Constant(mm(1.0)));
+        let [s0, s1] = w.supports().clone();
+        let b = Blend::new(
+            [s0, s1],
+            w.spine().clone(),
+            Size::Offsets([mm(r1), mm(r2)]),
+            Section::Chord,
+        )
+        .unwrap();
+        let st = b.station_in(0.75, &mut StationCache::new()).unwrap();
+        let d1 = (r2 + r1 * wedge.cos) / wedge.sin;
+        let d2 = (r1 + r2 * wedge.cos) / wedge.sin;
+        let [f1, f2] = st.feet();
+        let want1 = Point3::new(0.75, d1, 0.0);
+        let want2 = Point3::new(0.75, 0.0, 0.0) + wedge.e() * d2;
+        let slack = st.bound() + 1e-12;
+        assert!(f1.distance(want1) <= slack, "{f1:?} {want1:?}");
+        assert!(f2.distance(want2) <= slack, "{f2:?} {want2:?}");
+        assert_eq!(st.offsets(), [r1, r2]);
+        let Some(ExactRound::Plane(p)) = b.exact() else {
+            panic!("a chamfer across a wedge is a plane: {:?}", b.exact());
+        };
+        let n = *p.frame().z();
+        for q in [want1, want2, want1 + Vec3::new(5.0, 0.0, 0.0)] {
+            assert!((q - p.frame().origin()).dot(n).abs() <= 1e-12, "{q:?}");
+        }
+    }
+}
+
+/// Two offsets need a chord: no ball touches both supports.
+#[test]
+fn two_offsets_refuse_a_round_section() {
+    let w = WEDGES[0].blend(Size::Constant(mm(1.0)));
+    let got = Blend::new(
+        w.supports().clone(),
+        w.spine().clone(),
+        Size::Offsets([mm(1.0), mm(2.0)]),
+        Section::Circle,
+    );
+    assert_eq!(
+        got,
+        Err(BlendError::OffsetsNeedChord {
+            section: Section::Circle
+        })
+    );
+    let got = Blend::new(
+        w.supports().clone(),
+        w.spine().clone(),
+        Size::Offsets([mm(1.0), mm(0.0)]),
+        Section::Chord,
+    );
+    assert!(matches!(got, Err(BlendError::SizeNotPositive { .. })));
+}
+
 /// A cache hit equals a fresh solve, bit for bit, and a cache used with another blend
 /// answers for the new one.
 #[test]

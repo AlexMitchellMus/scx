@@ -723,8 +723,9 @@ fn a_torus_is_one_face_bounded_by_its_two_seams() {
     near(vol(&s), 2.0 * PI * PI * 10.0 * 4.0);
 }
 
-/// The cone from its apex at z = 10 widening to radius 5 at z = 0, and its base disk.
-fn cone_with(w: &mut W, apex_loop: bool) -> u64 {
+/// The cone from its apex at z = 10 widening to radius 5 at z = 0, and its base disk: its
+/// side has a seam to the apex, or, given `point`, no seam and a `VERTEX_LOOP` there.
+fn cone_with(w: &mut W, point: Option<V>) -> u64 {
     let (p, top) = ([5.0, 0.0, 0.0], [0.0, 0.0, 10.0]);
     let (v, apex) = (w.vertex(p), w.vertex(top));
     let k = w.circle([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], 5.0);
@@ -734,10 +735,11 @@ fn cone_with(w: &mut W, apex_loop: bool) -> u64 {
         "CONICAL_SURFACE('',#{a},5.,{})",
         real(fmath::atan(0.5))
     ));
-    let side = if apex_loop {
+    let side = if let Some(q) = point {
         let o = w.oe(e, true);
         let outer = w.bound(&[o], true, true);
-        let vl = w.add(format!("VERTEX_LOOP('',#{apex})"));
+        let at = if q == top { apex } else { w.vertex(q) };
+        let vl = w.add(format!("VERTEX_LOOP('',#{at})"));
         let point = w.add(format!("FACE_BOUND('',#{vl},.T.)"));
         w.face(&[outer, point], cone, true)
     } else {
@@ -757,7 +759,7 @@ fn cone_with(w: &mut W, apex_loop: bool) -> u64 {
 #[test]
 fn a_cone_with_its_seam_to_the_apex_is_a_third_of_its_cylinder() {
     let mut w = W::default();
-    let solid = cone_with(&mut w, false);
+    let solid = cone_with(&mut w, None);
     let s = built(&w.file(&[solid]));
     let [regions, shells, faces, _, vertices] = counts(&s);
     assert_eq!([regions, shells, faces, vertices], [2, 2, 2, 2]);
@@ -766,12 +768,28 @@ fn a_cone_with_its_seam_to_the_apex_is_a_third_of_its_cylinder() {
     near(vol(&s), PI * 25.0 * 10.0 / 3.0);
 }
 
-/// The pin adds a seam to the apex for a `VERTEX_LOOP`; that is a change to the file's
-/// topology, so it waits, by name.
+/// A cone whose side is its base circle and a `VERTEX_LOOP` at the apex, with no seam (ISO
+/// 10303-42 allows the point bound): the read adds the seam from the circle's vertex to the
+/// apex vertex the loop names, and the solid is a third of its cylinder, `pi r^2 h / 3`.
 #[test]
-fn a_cone_reaching_its_apex_through_a_vertex_loop_waits() {
+fn a_cone_reaching_its_apex_through_a_vertex_loop_is_a_third_of_its_cylinder() {
     let mut w = W::default();
-    let solid = cone_with(&mut w, true);
+    let solid = cone_with(&mut w, Some([0.0, 0.0, 10.0]));
+    let s = built(&w.file(&[solid]));
+    let [regions, shells, faces, _, vertices] = counts(&s);
+    assert_eq!([regions, shells, faces, vertices], [2, 2, 2, 2]);
+    // The file's one edge; the seam is the read's, not listed as a file edge.
+    assert_eq!(s.edges.len(), 1);
+    assert_eq!(s.vertices.len(), 2);
+    near(vol(&s), PI * 25.0 * 10.0 / 3.0);
+}
+
+/// A `VERTEX_LOOP` at a point of the cone that is not its apex bounds nothing the read can
+/// join to a seam: it waits, by name.
+#[test]
+fn a_vertex_loop_off_the_apex_waits() {
+    let mut w = W::default();
+    let solid = cone_with(&mut w, Some([2.5, 0.0, 5.0]));
     let e = try_built(&w.file(&[solid])).unwrap_err();
     assert!(
         matches!(
@@ -1011,7 +1029,7 @@ fn import_builds_each_body_once_and_lists_the_rest() {
     let faces = box_faces(&mut w, [0.0; 3], [1.0; 3], BoxStyle::default(), none);
     let shell = closed_shell(&mut w, &faces);
     let good = w.add(format!("MANIFOLD_SOLID_BREP('good',#{shell})"));
-    let bad = cone_with(&mut w, true);
+    let bad = cone_with(&mut w, Some([2.5, 0.0, 5.0]));
     let ex = w.part(&[good, bad]);
     let doc = Document::default();
     let (settings, stop) = (Settings::new(), Stop::new());
@@ -1196,4 +1214,107 @@ fn a_bspline_beyond_coincidence_with_a_cylinder_is_pending_not_approximated() {
     let b = built(&ex);
     assert_eq!(b.recognized.len(), 1);
     assert!(b.recognized[0].deviation.mm() <= 1e-7);
+}
+
+/// SP6 (74 §63): the cylinder of `cylinder`, its side written as `SURFACE_OF_REVOLUTION` of
+/// its seam's line about its axis or as `SURFACE_OF_LINEAR_EXTRUSION` of its bottom circle;
+/// either sweeps outward (the standard's normal), so the face agrees with it.
+fn swept_cylinder(revolved: bool) -> Exchange {
+    let mut w = W::default();
+    let mut c = cylinder(&mut w, [1.0, 2.0], 5.0, [0.0, 10.0]);
+    c.surface = if revolved {
+        let (p, d) = (w.pt([6.0, 2.0, 0.0]), w.dir([0.0, 0.0, 1.0]));
+        let v = w.add(format!("VECTOR('',#{d},1.)"));
+        let line = w.add(format!("LINE('',#{p},#{v})"));
+        let (o, z) = (w.pt([1.0, 2.0, 0.0]), w.dir([0.0, 0.0, 1.0]));
+        let axis = w.add(format!("AXIS1_PLACEMENT('',#{o},#{z})"));
+        w.add(format!("SURFACE_OF_REVOLUTION('',#{line},#{axis})"))
+    } else {
+        let k = w.circle([1.0, 2.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], 5.0);
+        let d = w.dir([0.0, 0.0, 1.0]);
+        let v = w.add(format!("VECTOR('',#{d},10.)"));
+        w.add(format!("SURFACE_OF_LINEAR_EXTRUSION('',#{k},#{v})"))
+    };
+    let side_face = side(&mut w, &c, true);
+    let ob = w.oe(c.circles[0], false);
+    let bottom_bound = w.bound(&[ob], true, true);
+    let bottom_plane = w.plane([1.0, 2.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let bottom = w.face(&[bottom_bound], bottom_plane, false);
+    let ot = w.oe(c.circles[1], true);
+    let top_bound = w.bound(&[ot], true, true);
+    let top_plane = w.plane([1.0, 2.0, 10.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let top = w.face(&[top_bound], top_plane, true);
+    let shell = closed_shell(&mut w, &[bottom, side_face, top]);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
+    w.file(&[solid])
+}
+
+#[test]
+fn a_cylinder_side_swept_by_revolution_or_extrusion_builds_as_the_cylinder() {
+    for revolved in [true, false] {
+        let s = built(&swept_cylinder(revolved));
+        assert_eq!(counts(&s), [2, 2, 3, 3, 2], "{revolved}");
+        assert!(
+            s.notes
+                .iter()
+                .any(|n| matches!(n, Note::Recognized { deviation, .. } if *deviation == 0.0)),
+            "{:?}",
+            s.notes
+        );
+        near(vol(&s), PI * 25.0 * 10.0);
+    }
+}
+
+/// The torus of `a_torus_is_one_face_bounded_by_its_two_seams` written as the revolution of
+/// its meridian (whose turn about +z faces out) is the same solid.
+#[test]
+fn a_torus_swept_by_revolving_its_meridian_builds_as_the_torus() {
+    let mut w = W::default();
+    let v = w.vertex([12.0, 0.0, 0.0]);
+    let equator = w.circle([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], 12.0);
+    let meridian = w.circle([10.0, 0.0, 0.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0], 2.0);
+    let eu = w.add(format!("EDGE_CURVE('',#{v},#{v},#{equator},.T.)"));
+    let ev = w.add(format!("EDGE_CURVE('',#{v},#{v},#{meridian},.T.)"));
+    let ring = [
+        w.oe(eu, true),
+        w.oe(ev, true),
+        w.oe(eu, false),
+        w.oe(ev, false),
+    ];
+    let bound = w.bound(&ring, true, true);
+    let (o, z) = (w.pt([0.0; 3]), w.dir([0.0, 0.0, 1.0]));
+    let axis = w.add(format!("AXIS1_PLACEMENT('',#{o},#{z})"));
+    let torus = w.add(format!("SURFACE_OF_REVOLUTION('',#{meridian},#{axis})"));
+    let face = w.face(&[bound], torus, true);
+    let shell = closed_shell(&mut w, &[face]);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('ring',#{shell})"));
+    let s = built(&w.file(&[solid]));
+    assert_eq!(counts(&s), [2, 2, 1, 2, 1]);
+    near(vol(&s), 2.0 * PI * PI * 10.0 * 4.0);
+}
+
+/// A circle extruded askew sweeps an elliptic cylinder: no quadric the build takes, so the
+/// face waits as its kind before any of the body is built.
+#[test]
+fn a_circle_extruded_askew_waits_as_an_extrusion() {
+    let mut w = W::default();
+    let mut c = cylinder(&mut w, [0.0, 0.0], 5.0, [0.0, 10.0]);
+    let k = w.circle([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], 5.0);
+    let d = w.dir([0.6, 0.0, 0.8]);
+    let v = w.add(format!("VECTOR('',#{d},10.)"));
+    c.surface = w.add(format!("SURFACE_OF_LINEAR_EXTRUSION('',#{k},#{v})"));
+    let face = side(&mut w, &c, true);
+    let shell = w.add(format!("OPEN_SHELL('',(#{face}))"));
+    let model = w.add(format!("SHELL_BASED_SURFACE_MODEL('',(#{shell}))"));
+    let e = try_built(&w.file(&[model])).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            BuildError::Pending {
+                waits: Waits::Extrusion,
+                ..
+            }
+        ),
+        "{e:?}"
+    );
 }

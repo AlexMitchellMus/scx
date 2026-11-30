@@ -2530,6 +2530,112 @@ BL8c is the blend operation: `scx_blend::blend` plans the asked edges (BL8a), re
 
 Checks: fmt; clippy on `scx-blend` and `scx-brep` (all targets, `-D warnings`), before and after the merge; `scx-blend`'s insert tests (12/12); `xtask lint`; `t_slice7` difftest.
 
+## BL9 as built (11-30)
+
+Corner step 1 of `scx-blend` (`corner.rs`, with the insertion in `insert.rs`): a total `classify` routing every planned corner, the closed-form plane corners built, and the Setback interface's distances in closed form.
+
+**Routes** (`classify(body, plan, asks, corner, opts) -> CornerRoute`, an exhaustive match on `CornerKind` with no refusing arm):
+
+| plan's kind | route |
+|---|---|
+| `End(OnEndFace)` at a vertex of three edges | `Built(End(OnEndFace))`; more edges: `ViaSetback { Crowded }` |
+| `End(RunsOut \| AtSmooth)` | `Unsupported { row: "BL10" }` |
+| `Join(Plain)` | `Built(Join(Plain))` |
+| `Join(Unequal)` | `ViaSetback { UnequalSizes }` |
+| `Join(Cliff)` | `Unsupported { row: "BL12" }` |
+| `Turn` | `Built(Turn(Mitre))` when the closed form holds, else `ViaSetback` with why |
+| `Meet { bend: Some }`, 3 edges | `Built(Ball)` when the closed form holds, else `ViaSetback` with why |
+| `Meet { bend: Some }`, more edges | `ViaSetback { Setback, Crowded }` |
+| `Mixed`, `Meet { bend: None }` | `ViaSetback { MixedConvexity, fallback: ConcaveFirst { concave, convex } }` |
+
+The closed form's conditions are checked in this order, and the first that fails names the why: no asked setback at the corner (`AskedSetback`); equal sizes, to 1e-12 relative (`UnequalSizes`); every round a line edge between two planes (`NotPlanar`); one sharp edge for a turn, none for a ball (`Crowded`). `blend_with` refuses a `ViaSetback` corner as `InsertError::ViaSetback` (row `BL14d`, name `blend_via_setback`), and an `Unsupported` one as `InsertError::Corner` with its row. `blend` is `blend_with` with `BlendOptions::default()`.
+
+**Built corners.**
+- **Mitre.** Two equal cylinders whose axes meet at `M` meet on the plane through `M` with normal `normalize(u_a - u_b)` (`u` each axis toward the corner), in an ellipse centred at `M` with semi-axes `r / |u_a · n|` (in the plane's direction `j` of `u_a`) and `r`. Each rail is trimmed where it crosses the plane; the rib is the ellipse's short arc between the two rail ends, shared by both faces (`FaceEnd::Rounded`).
+- **Ball.** The centre `C` is the least-squares meeting point of the three axes, refused (`AxesApart`) when its gap passes the reach. Each round is trimmed at the plane through `C` normal to its axis; its rib is the circle of radius `r` about `C` there. The sphere of radius `r` about `C` is the fourth face, bounded by the three ribs end to start, its sides those of the round it meets compared by normal at a rib's middle. This is the zero-setback case of the vertex blend: the three section planes meet in one point and the hole closes on one sphere.
+- Both are solved after every chain's faces are read, and every face goes into one `Draft` (04, BL8c Q3). Each rail's pcurves are recomputed by `pcurve_of` after the trim (closed forms on planes and cylinders), and each rib's pcurves by `pcurve_of` on the cylinder and the sphere. Each corner solve charges one budget unit.
+
+**Setbacks** (`setbacks(body, plan, asks, corner, opts) -> Vec<EdgeSetback>`): for each round at a corner of line edges between planes, the rail lies `rail_i = r_i cot(φ/2)` into each face (`φ` the angle between the two faces' in-face perpendiculars; a sharp edge's rail is 0). On a face between round `i` and edge `j` at angle `θ`, `i`'s section clears `j`'s rail at `(rail_j + rail_i cos θ) / sin θ` along `i`; `least` is the largest over its two faces. `default = max(1.5 r, least + r/4)`; `chosen` is the asked override (`BlendOptions::setbacks`, per edge, at one vertex or all), refused below `least` as `SetbackError::TooShort`; `section` gives the two points on the faces where the round is cut, `v + d·chosen + rail·w`. Non-line edges and non-plane faces are `SetbackError::NotLine` and `NotPlanar` (`Unsupported`, for BL14d).
+
+**Decisions** (proposed coordinator rulings):
+1. **Route by name, refuse in the front.** `classify` never refuses; `blend_with` refuses what is not built. For: one place decides what builds what, and every corner's route is testable without a body edit; BL10, BL12 and BL14d replace a route's target without touching the match. Against: two enums (`CornerKind`, `CornerEvent`) say nearly the same thing. Adversarial check: could `CornerEvent` be `CornerKind`? No: `Turn` becomes `Turn(Mitre)` here and later other turns (unequal mitre, setback turn), and `Meet` splits into `Ball` and `Setback`, which the plan cannot read without radii and options.
+2. **The mitre and ball are built only for equal plane rounds on line edges.** For: these are exact closed forms (Várady and Rockwood 1997 treat the equal-radius ball as the degenerate setback vertex blend; Hoschek-Lasser's blending chapter the rolling ball's bisector intersection of equal cylinders), checked against closed-form volumes. Against: an equal torus-torus turn or a ball on curved supports also has an analytic answer in special cases. They go to the vertex blend until a closed form is shown; the conditions are named (`NotPlanar`), so they are findable.
+3. **Setbacks in closed form from the faces, with the default `max(1.5 r, least + r/4)`.** For: BL21 measured 1.5 r as the app's default at all 11 setback corners; the least guards the case 1.5 r does not clear (unequal radii: the small round's section must pass the large round's rail). Against: the pin's `blend_setback` reads its distances off traced rails; ours needs plane faces. Pin formulas were read as reference, the least was derived here.
+4. **Concave-first as a named fallback, not executed.** `Fallback::ConcaveFirst { concave, convex }` carries the order: the concave rounds first, the convex ones then run onto their faces. For: the vertex blend (BL14d) is the only consumer and executes it; naming it now fixes the interface. Against: nothing builds it yet, so a mixed corner is still refused.
+5. **An asked setback forces the vertex blend.** For: the user asked for a distance only a setback hole honours; a ball ignoring it would be wrong. Against: an asked setback equal to zero could mean "ball"; none can be asked below the least, which is positive, so the case does not arise.
+6. **No attribute store** (04): the corner's records are the route and `EdgeSetback`, returned as data.
+
+**Sources.** Várady and Rockwood, "Geometric construction for setback vertex blending" (Computer-Aided Design, 1997): the setback, the hole bounded by section curves and face curves, and the equal-radius ball as its degenerate case. Hoschek and Lasser, *Fundamentals of Computer Aided Geometric Design*, the blending chapter: rolling-ball corners and bisector intersections. springrep (permissive code only): nothing ported; its corner handling is not exact. The pin's fillet executive as reference: `blend_corner.rs` `exact_mitre_curve` (the ellipse frame: the same construction, re-derived here), `blend_setback.rs` default formulas (the 1.5 r default, matched against BL21), `fillet_classification` (nothing to port: its switch is `classify`'s match).
+
+**Tests** (`scx-blend/tests/corner.rs`, 9; every built body passes `scx_check::check` as a `Solid` and its contract, volumes to 1e-9 against closed forms):
+- `three_equal_rounds_at_a_block_corner_meet_on_a_sphere_octant` (r 0.5, 1, 2.5): `1000 - r³(1 - π/6) - 3(1 - π/4)r²(10 - r)`, 10 faces, one sphere of radius r about `(10 - r)³`.
+- `every_edge_of_a_block_rounds_to_eight_balls` (r 1.5): `1000 - 8r³(1 - π/6) - 12(1 - π/4)r²(10 - 2r)`, 26 faces, 8 spheres.
+- `a_turn_of_two_block_edges_is_a_mitre_on_the_bisector_plane` (r 0.5, 1, 3): `1000 - 2((1 - π/4)r²10 - r³(5/6 - π/4))`, one ellipse rib with both ends on `x = y`.
+- `a_mitre_at_a_120_degree_turn_on_a_prism` (r 0.5, 1): each round short by `(cot(α/2) + cot β) r³(5/6 - π/4)` at its ends.
+- `three_equal_rounds_at_a_prism_corner_meet_on_a_ball_equidistant_from_its_planes`: the plane-only corner of 120°, 90°, 90°; the sphere's centre r from all three planes.
+- `unequal_rounds_at_a_corner_go_to_the_vertex_blend_with_closed_form_setbacks` (r 1, 2, 3): route `ViaSetback { Ball, UnequalSizes }`; least 3, 3, 2 and default 3.25, 3.5, 4.5; x's section at `(6.75, 9, 10)` and `(6.75, 10, 9)`; `blend` refuses with row `BL14d`.
+- `an_asked_setback_is_honoured_and_one_under_the_least_refused`: an asked 2 is chosen and routes `AskedSetback`; 0.5 is `TooShort { least 1 }`; one asked at the edge's other vertex leaves the ball.
+- `every_corner_gets_a_route`: every corner of five ask sets on the block.
+- `a_mixed_corner_names_concave_first`: an L prism's inside edge and a top edge; the concave edge first.
+
+**Deliberately changed tests** (`tests/insert.rs`): `the_four_top_edges_of_a_block_turn_at_corners_row_bl9` proved the turn was refused; it is now `the_four_top_edges_of_a_block_turn_in_four_mitres` (volume `1000 - 4((1 - π/4)10 - 2(5/6 - π/4))`, 10 faces). `unequal_sizes_at_a_join_are_row_bl9` proved an unequal join was refused as `Corner`; it is now `unequal_sizes_at_a_join_go_to_the_vertex_blend` (`ViaSetback`, row `BL14d`). Both changes are on purpose: the behaviour they pinned is what this row replaces.
+
+**Added work.** A throwaway timer (not committed), 300 runs each in the test profile on the 10 mm block at r 1, against `plan` plus `faces` alone in the same process, on the branch base and on BL9:
+
+| case | base: plan + faces | base: blend | BL9: plan + faces | BL9: blend |
+|---|---|---|---|---|
+| one edge | 7.10 ms | 7.15 ms | 7.24 ms | 7.25 ms |
+| two parallel edges | 14.5 ms | 14.3 ms | 14.5 ms | 14.6 ms |
+| mitre (two edges) | 14.5 ms | refused | 14.5 ms | 14.7 ms |
+| ball (three edges) | 21.8 ms | refused | 22.0 ms | 22.0 ms |
+
+- **For existing callers:** none measurable. A blend without corners adds one `classify` per corner (a match and, for an end, a count of the vertex's edges) and the reach computed once instead of per chain.
+- **The new corners:** the mitre and ball solves add under 0.2 ms over plan and faces, within the noise of a loaded machine (load 7-28). The plan (BL8a's trace) dominates every case. A first pair of runs without the control showed BL9 up to 3x slower on one edge; with `plan` + `faces` timed in the same process as a control, the control moved with it (all 12 edges: 92 ms on the base, 152 ms on BL9 for the same unchanged code), so it was the machine's load.
+
+**Open.**
+1. Executing `Fallback::ConcaveFirst`, and the vertex blend's fill itself (BL14d) from `EdgeSetback`.
+2. Unequal mitres (a turn of two radii) and turns or balls on curved supports.
+3. BL21's holes have 9 edges at three-edge corners; `EdgeSetback` gives the N sections and their 2N ends on the faces. BL14d must say whether the other 3 are the trimmed sharp edges' pieces or rail stubs.
+4. `fillet_executive_p3`'s N x N corners re-bless when BL14d's runner path lands (BL21).
+
+## BL17 as built (11-30)
+
+A clean first sub-step of row BL17: chords and chamfers, and the chord width. `Size::Law`, Smooth and Conic sections in `blend` are Open below.
+
+**Built.**
+- `scx_blend::Size` (`Radius`, `ChordWidth`, `Chamfer`) and `scx_blend::Chamfer` (`Equal`, `Distances { first, second, along }`, `DistanceAngle { distance, angle, along }`). These are the ask's sizes, and `BlendAsk.size` is now this type (API change; the callers' literals become `Size::Radius(..)`). `Size::at_wedge` turns an ask's size into the definition's size at an edge, with typed `SizeError` causes (`size_not_positive`, `size_angle_out_of_range`, `size_no_wedge`, `size_angle_too_large`, `size_folds`, `size_not_along`, `size_chamfer_needs_chord`), surfaced as `TraceError::Size`.
+- `scx_surface::blend::Size::Offsets([Length; 2])` is a chord whose centre stands off support 1 by `r1` and support 2 by `r2`. The station solves it, `exact()` gives the plane between planes, `to_nurbs` nets it, and the record writes it under `SizeTag::Offsets = 2` (round-trip test). Any other section is refused (`BlendError::OffsetsNeedChord`), and so is `offset` (`NoIdentity`).
+- The formulas, with the wedge angle `a` between the supports: setbacks `d1 = (r2 + r1 cos a)/sin a` and `d2 = (r1 + r2 cos a)/sin a`, inverted to give the offsets. A distance and angle give `d2 = d sin θ / sin(a+θ)`, and need `a + θ < π`. An equal chamfer is a ball's chord of radius `d tan(a/2)`. A chord width `w` gives `d = w / (2 sin(a/2))`.
+- `blend` inserts `Section::Chord` with every size above. Corners whose edges are not all circular ball rounds route to `Unsupported { row: "BL17" }`. Conic and Smooth are still refused by name.
+
+**Decisions** (proposed rulings).
+1. *The definition keeps offsets, not setbacks.* For: the station's system stays the ball's with two radii; between planes this is exact and the setbacks hold all along; it adds one tag and needs no new solver. Against: on curved supports the setbacks drift as the wedge changes, whereas a chamfer of held setbacks is a different surface. Adversarial check: a user asks for a 2 mm chamfer on a cylinder rim and gets 2 mm at the middle only. This is acceptable for analytic supports at this step, because every blended edge's wedge is constant between planes and the cylinder rim's wedge is constant too. Edges with a varying wedge are Open (held setbacks).
+2. *The wedge is read once, at the edge's middle.* This matches the pin's `chamfer_side::wedge_at_middle`. For: it is cheap and exact wherever the wedge is constant. Against: a varying wedge would need the pin's certified `widest_wedge_bound` to prove the chamfer never folds. Open, together with decision 1.
+3. *Corners of chords and chamfers are `Unsupported` by row BL17.* For: no ball or mitre closed form exists for unequal offsets, and the refusal is honest. Against: an equal chord's mitre is the plane cut of the equal round's mitre, which could be built now. Left to BL15 (chamfer corners), which owns Mitre and Facet.
+4. *A rail's span is judged inside the Krawczyk uniqueness region, not the tight root* (bug fix, `scx-surface` rail and station). Unequal-offset chords on a 60° prism failed with a spurious `RailError::Branch`. The tight root K∩Y in a component that does not move can be narrower than a station's own proved box. Containment in Y, where the root is proved unique, is what soundness needs. For: it is sound and removes false branch refusals. Against: Y is wider, so a true branch switch inside Y would be missed. Adversarial check: Y holds exactly one root by the Krawczyk test, so two stations inside Y are on the same branch.
+
+**Work counts** (throwaway `eprintln!` counters, not committed; the scx-blend, scx-surface and scx-make blend, rail, fillet and sheet tests, 170 tests):
+
+| change | rail_span calls | Branch refusals | tests |
+|---|---|---|---|
+| root test (before) | 8016 | 1 | 169 pass, 1 fail |
+| region test (after) | 8017 | 0 | 170 pass |
+
+The one extra span is the prism test, which now finishes. Existing traces do the same work. `at_wedge` costs one call per traced edge: a handful of trigonometric calls, which cannot be measured against the trace.
+
+**Tests.** `crates/scx-blend/tests/size.rs` (7 tests): a ball's chord equals the equal chamfer of `r cot(a/2)`; two distances land on their faces and swap with the face named; a distance and an angle land where the triangle puts them, with the angle read back from the feet; a chord width gives equal setbacks; the fold, too-wide angle, off-edge face, non-chord and non-positive cases are refused by name; corners of chords are row BL17 and a conic is refused; the wedge conversion inverts the setbacks. `scx-surface` has 2 more blend tests (two offsets chamfer a wedge at the trigonometric setbacks; offsets refuse a round section). `scx-record` has 1 more (an offsets chamfer round-trips). No tests were removed or weakened.
+
+**Sources.** The pin: `blend/chamfer_side.rs` (wedge at the middle, the certified widest-wedge bound) and `fillet_custom_solver.rs` (the law trace, read for the Open part). The formulas are plane trigonometry (the two right triangles, and the law of sines). Hoschek-Lasser's blending chapter covers chords across a rolling ball's feet. The public chamfer definitions of Parasolid, ACIS and OCCT (two distances, or a distance and an angle, measured from a named face) set the ask's shape, from their docs only. The permissive kernels (truck, Fornjot) have no chamfer of this kind to compare against.
+
+**Difftest.** The pin's comparable function is `wedge_at_middle`, which reads a `&mut Brep` the difftest facade does not build here. Our wedge is internal to `trace`, so no entry was added. The `t_slice7` and `t_kraw` groups were rerun because the rail and station code changed.
+
+**Open.**
+1. `Size::Law` traced as in `fillet_custom_solver`, with a certified room bound.
+2. Smooth and Conic sections in `blend` on straight runs (BL2 and BL5 have the sections), and the test that a Smooth round on a straight run has contact order n+1.
+3. Held setbacks on edges whose wedge varies, using a certified widest-wedge bound for the fold check.
+4. Mitre and ball corners of chords and chamfers (BL15).
+5. `scx_blend::setbacks` still returns `SetbackError::NoSize` for an edge whose size is not a ball's radius.
+
 ## OF2 brep half as built (11-30)
 
 Row OF2's face step, crate `scx-offset` (the surface half, `Surface::offset`, merged earlier). Each asked face's surface is offset by its own distance, by kind; edges, neighbours and joins are left to OF3a.

@@ -1,0 +1,897 @@
+// Written for solidcorex. Apache-2.0.
+//! Corners (row `BL9`; research 80 §5.6, R11-R17): [`classify`] routes every planned corner
+//! to the builder that takes it, [`setbacks`] gives the setback distances along each round
+//! at a corner in closed form, and the corner solves (crate-private) trim the rounds at a
+//! mitre or a ball and give the ribs and faces they meet on.
+//!
+//! **Routes.** [`classify`] is total: an exhaustive match on the plan's [`CornerKind`], with
+//! no arm that refuses. A corner is [`CornerRoute::Built`] where this row builds it: an end
+//! cut by one end face at a vertex of three edges, a plain join, a turn of two equal plane
+//! rounds meeting on one sharp edge (a mitre: the two cylinders meet on their bisector plane,
+//! in one ellipse), and three equal plane rounds of one convexity meeting at a vertex of
+//! three edges (a ball: the sphere of the same radius about the point the three axes meet,
+//! the zero-setback case). A corner the vertex blend fills (row `BL14d`) is
+//! [`CornerRoute::ViaSetback`], with why it cannot take a closed form ([`SetbackWhy`]); a
+//! mixed-convexity corner names the concave-first order the fill falls back on
+//! ([`Fallback::ConcaveFirst`]). A corner another row builds without a setback is
+//! [`CornerRoute::Unsupported`] with that row (`BL10`: ends that run out or meet a smooth
+//! edge; `BL12`: a cliff).
+//!
+//! **Setbacks.** For a corner of plane rounds on line edges, each round's rail lies
+//! `r cot(φ/2)` into each face (`φ` the wedge the round sits in). On a face between round `i`
+//! and edge `j` (a round or a sharp edge, whose rail is zero) at angle `θ`, the least
+//! distance along `i` at which `i`'s section clears `j`'s rail is
+//! `(rail_j + rail_i cos θ) / sin θ`; the default is `max(1.5 r, least + r/4)`, the
+//! distances measured on the app's three-edge corners (research 80, `BL21`). An asked
+//! [`SetBack`] overrides the default and is refused below the least.
+
+// `!(x <= bound)` is the test that refutes a NaN too.
+#![allow(clippy::neg_cmp_op_on_partial_ord)]
+
+use core::fmt;
+
+use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
+use scx_curve::{Circle, Curve, Curve2, Ellipse};
+use scx_num::error::ErrorKind;
+use scx_num::extent1d::Extent1d;
+use scx_num::fmath;
+use scx_num::frame::{Frame, Sense};
+use scx_num::units::{Length, Resolution};
+use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::blend::{ExactRound, Section};
+use scx_surface::{PcurveError, Sphere, Surface, pcurve_of};
+
+use crate::{
+    Bend, BlendAsk, BlendFace, Corner, CornerKind, EndKind, FaceEnd, FaceRail, JoinKind, Plan, Rib,
+};
+
+/// How a turn of two rounds is built.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TurnKind {
+    /// The two rounds meet on their bisector plane.
+    Mitre,
+}
+
+/// The event a corner is, as its builder names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CornerEvent {
+    /// One chain ends.
+    End(EndKind),
+    /// Two faces of one chain, or two chains running on into each other.
+    Join(JoinKind),
+    /// Two rounds of one convexity turn at a vertex with one sharp edge.
+    Turn(TurnKind),
+    /// Three equal rounds of one convexity meet: a ball.
+    Ball,
+    /// Rounds of both convexities meet.
+    Mixed,
+    /// Rounds meet where no closed form takes them: the vertex blend's.
+    Setback,
+}
+
+/// Why a corner goes to the vertex blend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SetbackWhy {
+    /// The rounds are of different sizes.
+    UnequalSizes,
+    /// A round is not between two planes along a line.
+    NotPlanar,
+    /// The vertex has more edges than the closed form takes.
+    Crowded,
+    /// A setback was asked at the corner ([`BlendOptions::setbacks`]).
+    AskedSetback,
+    /// Rounds of both convexities meet.
+    MixedConvexity,
+    /// The end face does not cut both rails: the round's end needs a cap.
+    CapNeedsFill,
+}
+
+/// What the vertex blend falls back on where it refuses a corner.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Fallback {
+    /// Round the concave edges first, then the convex ones on the result: each pass's
+    /// corners are of one convexity.
+    ConcaveFirst {
+        /// The concave rounds, first.
+        concave: Vec<EdgeId>,
+        /// The convex rounds, after.
+        convex: Vec<EdgeId>,
+    },
+}
+
+/// Which builder takes a corner ([`classify`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CornerRoute {
+    /// [`blend`](crate::blend) builds it, in closed form.
+    Built(CornerEvent),
+    /// The vertex blend fills it (row `BL14d`), from the setbacks ([`setbacks`]).
+    ViaSetback {
+        /// The event.
+        event: CornerEvent,
+        /// Why no closed form takes it.
+        why: SetbackWhy,
+        /// What the fill falls back on where it refuses the corner.
+        fallback: Option<Fallback>,
+    },
+    /// Another row builds it, without a setback.
+    Unsupported {
+        /// The event.
+        event: CornerEvent,
+        /// The row that builds it.
+        row: &'static str,
+    },
+}
+
+/// A setback asked along one round.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SetBack {
+    /// The round's edge.
+    pub edge: EdgeId,
+    /// The corner it is asked at; `None` for both ends.
+    pub vertex: Option<VertexId>,
+    /// The distance from the vertex along the edge.
+    pub distance: Length,
+}
+
+/// The choices [`blend_with`](crate::blend_with) takes besides the asks.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct BlendOptions {
+    /// Setbacks asked along single rounds, overriding the default at their corners. A corner
+    /// with one goes to the vertex blend.
+    pub setbacks: Vec<SetBack>,
+}
+
+impl BlendOptions {
+    fn asked(&self, edge: EdgeId, v: VertexId) -> Option<Length> {
+        self.setbacks
+            .iter()
+            .find(|s| s.edge == edge && s.vertex.is_none_or(|x| x == v))
+            .map(|s| s.distance)
+    }
+}
+
+/// Routes `corner` of `plan` (planned from `asks` on `body`) to the builder that takes it.
+/// Total: every corner gets a route, read from the plan and the body.
+#[must_use]
+pub fn classify(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    corner: &Corner,
+    opts: &BlendOptions,
+) -> CornerRoute {
+    let v = corner.vertex();
+    let blended = corner.blended();
+    let via = |event, why| CornerRoute::ViaSetback {
+        event,
+        why,
+        fallback: None,
+    };
+    // the closed forms' conditions, in the order they are refused
+    let closed = |event: CornerEvent, sharp: usize| {
+        if !blended.iter().all(|&e| ball_round(plan, asks, e)) {
+            // the mitre and the ball are a ball's: a chord's or a chamfer's corner is BL17's
+            CornerRoute::Unsupported { event, row: "BL17" }
+        } else if blended.iter().any(|&e| opts.asked(e, v).is_some()) {
+            via(event, SetbackWhy::AskedSetback)
+        } else if !equal_sizes(plan, asks, blended) {
+            via(event, SetbackWhy::UnequalSizes)
+        } else if !blended.iter().all(|&e| plane_round(body, e)) {
+            via(event, SetbackWhy::NotPlanar)
+        } else if corner.others().len() != sharp {
+            via(event, SetbackWhy::Crowded)
+        } else {
+            CornerRoute::Built(event)
+        }
+    };
+    match corner.kind() {
+        CornerKind::End(EndKind::OnEndFace) => {
+            let event = CornerEvent::End(EndKind::OnEndFace);
+            if corner.others().len() == 2 {
+                CornerRoute::Built(event)
+            } else {
+                via(event, SetbackWhy::Crowded)
+            }
+        }
+        CornerKind::End(kind @ (EndKind::RunsOut | EndKind::AtSmooth { .. })) => {
+            CornerRoute::Unsupported {
+                event: CornerEvent::End(kind),
+                row: "BL10",
+            }
+        }
+        CornerKind::Join(JoinKind::Plain) => CornerRoute::Built(CornerEvent::Join(JoinKind::Plain)),
+        CornerKind::Join(JoinKind::Unequal) => via(
+            CornerEvent::Join(JoinKind::Unequal),
+            SetbackWhy::UnequalSizes,
+        ),
+        CornerKind::Join(JoinKind::Cliff) => CornerRoute::Unsupported {
+            event: CornerEvent::Join(JoinKind::Cliff),
+            row: "BL12",
+        },
+        CornerKind::Turn => closed(CornerEvent::Turn(TurnKind::Mitre), 1),
+        CornerKind::Meet { bend: Some(_) } if blended.len() == 3 => closed(CornerEvent::Ball, 0),
+        CornerKind::Meet { bend: Some(_) } => via(CornerEvent::Setback, SetbackWhy::Crowded),
+        CornerKind::Mixed | CornerKind::Meet { bend: None } => {
+            let (mut concave, mut convex) = (Vec::new(), Vec::new());
+            for &e in blended {
+                match bend_of(plan, e) {
+                    Some(Bend::Concave) => concave.push(e),
+                    _ => convex.push(e),
+                }
+            }
+            CornerRoute::ViaSetback {
+                event: CornerEvent::Mixed,
+                why: SetbackWhy::MixedConvexity,
+                fallback: Some(Fallback::ConcaveFirst { concave, convex }),
+            }
+        }
+    }
+}
+
+/// The planned chain holding `e`.
+fn planned_of(plan: &Plan, e: EdgeId) -> Option<&crate::Planned> {
+    plan.chains()
+        .iter()
+        .find(|c| c.chain().links().iter().any(|l| l.edge() == e))
+}
+
+fn bend_of(plan: &Plan, e: EdgeId) -> Option<Bend> {
+    planned_of(plan, e).map(crate::Planned::bend)
+}
+
+/// The ball's radius of the ask that blends `e`; `None` for a size that is not a ball's.
+fn size_of(plan: &Plan, asks: &[BlendAsk], e: EdgeId) -> Option<Length> {
+    planned_of(plan, e)
+        .and_then(|c| asks.get(c.ask()))
+        .and_then(|a| a.size.radius())
+}
+
+/// Whether `e` is blended by a ball's circular round, the only one the closed corners take.
+fn ball_round(plan: &Plan, asks: &[BlendAsk], e: EdgeId) -> bool {
+    planned_of(plan, e)
+        .and_then(|c| asks.get(c.ask()))
+        .is_some_and(|a| a.section == Section::Circle && a.size.radius().is_some())
+}
+
+/// Whether every round at the corner has one size (to a part in 10^12).
+fn equal_sizes(plan: &Plan, asks: &[BlendAsk], blended: &[EdgeId]) -> bool {
+    let sizes: Option<Vec<f64>> = blended
+        .iter()
+        .map(|&e| size_of(plan, asks, e).map(Length::mm))
+        .collect();
+    sizes.is_some_and(|s| {
+        s.windows(2)
+            .all(|w| matches!(w, [a, b] if (a - b).abs() <= 1e-12 * a.abs().max(b.abs())))
+    })
+}
+
+/// Whether `e` is a line between two plane faces (its round a cylinder).
+fn plane_round(body: &Brep, e: EdgeId) -> bool {
+    let Some(edge) = body.edge(e) else {
+        return false;
+    };
+    let line = matches!(
+        edge.shape(),
+        EdgeShape::Curve {
+            curve: Curve::Line(_),
+            ..
+        }
+    );
+    let fins: Vec<_> = edge.fins().collect();
+    line && fins.len() == 2
+        && fins.iter().all(|f| {
+            body.face(f.face)
+                .is_some_and(|x| matches!(x.surface(), Surface::Plane(_)))
+        })
+}
+
+/// One round's setback at a corner ([`setbacks`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EdgeSetback {
+    /// The round's edge.
+    pub edge: EdgeId,
+    /// The least distance along the edge at which its section clears the rails of the
+    /// edges beside it.
+    pub least: Length,
+    /// The default distance.
+    pub default: Length,
+    /// The distance taken: the asked one ([`BlendOptions::setbacks`]), else the default.
+    pub chosen: Length,
+    /// The round's two supports, in the edge's fin order.
+    pub faces: [FaceId; 2],
+    /// The rail ends at the chosen distance, on each support: the hole's corners there.
+    pub section: [Point3; 2],
+}
+
+/// Why [`setbacks`] gives no distances.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum SetbackError {
+    /// The edge is not a line in the body, or not between two faces.
+    NotLine {
+        /// The edge.
+        edge: EdgeId,
+    },
+    /// A face at the corner is not a plane.
+    NotPlanar {
+        /// The face.
+        face: FaceId,
+    },
+    /// A face's corner at the vertex is not between two edges of the vertex, or its angle
+    /// there is not inside `(0, π)`.
+    FaceCorner {
+        /// The face.
+        face: FaceId,
+    },
+    /// The corner's vertex is not in the body.
+    NoVertex {
+        /// The vertex.
+        vertex: VertexId,
+    },
+    /// The round's edge has no planned size.
+    NoSize {
+        /// The edge.
+        edge: EdgeId,
+    },
+    /// The asked setback is shorter than the least.
+    TooShort {
+        /// The edge.
+        edge: EdgeId,
+        /// The least.
+        least: Length,
+    },
+}
+
+impl SetbackError {
+    /// How the failure is classified.
+    #[must_use]
+    pub const fn kind(&self) -> ErrorKind {
+        match self {
+            Self::TooShort { .. } => ErrorKind::Refused,
+            _ => ErrorKind::Unsupported,
+        }
+    }
+}
+
+impl fmt::Display for SetbackError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotLine { edge } => write!(f, "edge {edge:?} is not a line between two faces"),
+            Self::NotPlanar { face } => write!(f, "face {face:?} at the corner is not a plane"),
+            Self::FaceCorner { face } => {
+                write!(f, "face {face:?} has no convex corner at the vertex")
+            }
+            Self::NoVertex { vertex } => write!(f, "vertex {vertex:?} is not in the body"),
+            Self::NoSize { edge } => write!(f, "edge {edge:?} has no planned size"),
+            Self::TooShort { edge, least } => write!(
+                f,
+                "the setback asked along edge {edge:?} is under the least, {} mm",
+                least.mm()
+            ),
+        }
+    }
+}
+
+impl std::error::Error for SetbackError {}
+
+/// The unit direction of line edge `e` away from its end `v`, and its faces.
+fn away(body: &Brep, e: EdgeId, v: VertexId) -> Result<(Vec3, [FaceId; 2]), SetbackError> {
+    let bad = SetbackError::NotLine { edge: e };
+    let edge = body.edge(e).ok_or(bad)?;
+    let EdgeShape::Curve {
+        curve: Curve::Line(_),
+        ..
+    } = edge.shape()
+    else {
+        return Err(bad);
+    };
+    let [a, b] = edge.ends();
+    let (from, to) = if a == v { (a, b) } else { (b, a) };
+    let p = |x: VertexId| body.vertex(x).map(scx_brep::Vertex::point);
+    let (Some(p0), Some(p1)) = (p(from), p(to)) else {
+        return Err(bad);
+    };
+    let dir = (p1 - p0).normalized().ok_or(bad)?.as_vec();
+    let fins: Vec<_> = edge.fins().collect();
+    let [f0, f1] = fins.as_slice() else {
+        return Err(bad);
+    };
+    Ok((dir, [f0.face, f1.face]))
+}
+
+/// The edge of `face` other than `e` that ends at `v`.
+fn beside(body: &Brep, face: FaceId, e: EdgeId, v: VertexId) -> Result<EdgeId, SetbackError> {
+    let bad = SetbackError::FaceCorner { face };
+    let f = body.face(face).ok_or(bad)?;
+    let mut found = None;
+    for u in f.uses() {
+        let x = u.edge().id();
+        if x != e && (u.start().id() == v || u.end().id() == v) {
+            if found.is_some_and(|y| y != x) {
+                return Err(bad);
+            }
+            found = Some(x);
+        }
+    }
+    found.ok_or(bad)
+}
+
+/// The setback of each round at `corner` of `plan` (planned from `asks` on `body`), in
+/// closed form for plane rounds on line edges (module doc).
+///
+/// # Errors
+///
+/// [`SetbackError::NotLine`], [`SetbackError::NotPlanar`] and [`SetbackError::FaceCorner`]
+/// where the closed form does not hold; [`SetbackError::NoSize`] for a round the plan does
+/// not hold; [`SetbackError::TooShort`] for an asked setback under the least.
+pub fn setbacks(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    corner: &Corner,
+    opts: &BlendOptions,
+) -> Result<Vec<EdgeSetback>, SetbackError> {
+    let v = corner.vertex();
+    let blended = corner.blended();
+    let at = body
+        .vertex(v)
+        .map(scx_brep::Vertex::point)
+        .ok_or(SetbackError::NoVertex { vertex: v })?;
+    // the rail distance of edge `e` from its edge, into either face: zero for a sharp edge
+    let rail = |e: EdgeId| -> Result<f64, SetbackError> {
+        if !blended.contains(&e) {
+            return Ok(0.0);
+        }
+        let r = size_of(plan, asks, e).ok_or(SetbackError::NoSize { edge: e })?;
+        let (a, faces) = away(body, e, v)?;
+        let mut w = [Vec3::new(0.0, 0.0, 0.0); 2];
+        for (slot, face) in w.iter_mut().zip(faces) {
+            let (b, _) = away(body, beside(body, face, e, v)?, v)?;
+            *slot = (b - a * b.dot(a))
+                .normalized()
+                .ok_or(SetbackError::FaceCorner { face })?
+                .as_vec();
+        }
+        let phi = fmath::acos(w[0].dot(w[1]).clamp(-1.0, 1.0));
+        Ok(r.mm() / fmath::tan(0.5 * phi))
+    };
+    let mut out = Vec::with_capacity(blended.len());
+    for &e in blended {
+        let r = size_of(plan, asks, e).ok_or(SetbackError::NoSize { edge: e })?;
+        let (a, faces) = away(body, e, v)?;
+        let mine = rail(e)?;
+        let mut least = 0.0_f64;
+        let mut into = [Vec3::new(0.0, 0.0, 0.0); 2];
+        for (slot, face) in into.iter_mut().zip(faces) {
+            if !body
+                .face(face)
+                .is_some_and(|x| matches!(x.surface(), Surface::Plane(_)))
+            {
+                return Err(SetbackError::NotPlanar { face });
+            }
+            let j = beside(body, face, e, v)?;
+            let (b, _) = away(body, j, v)?;
+            let cos = a.dot(b);
+            let sin = a.cross(b).length();
+            if !(sin > 1e-9) {
+                return Err(SetbackError::FaceCorner { face });
+            }
+            least = least.max((rail(j)? + mine * cos) / sin);
+            *slot = (b - a * cos)
+                .normalized()
+                .ok_or(SetbackError::FaceCorner { face })?
+                .as_vec();
+        }
+        let default = (1.5 * r.mm()).max(least + 0.25 * r.mm());
+        let chosen = match opts.asked(e, v) {
+            Some(d) if !(d.mm() >= least * (1.0 - 1e-12)) => {
+                return Err(SetbackError::TooShort {
+                    edge: e,
+                    least: Length::from_mm(least),
+                });
+            }
+            Some(d) => d.mm(),
+            None => default,
+        };
+        let foot = at + a * chosen;
+        out.push(EdgeSetback {
+            edge: e,
+            least: Length::from_mm(least),
+            default: Length::from_mm(default),
+            chosen: Length::from_mm(chosen),
+            faces,
+            section: into.map(|w| foot + w * mine),
+        });
+    }
+    Ok(out)
+}
+
+/// Why a built corner's closed form does not close.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum CornerError {
+    /// A face at the corner is not a cylinder on line rails, or ends there otherwise.
+    NotCylinder {
+        /// The round's edge.
+        edge: EdgeId,
+    },
+    /// The faces at the corner are not the ones its route names.
+    Faces,
+    /// The rounds' axes do not meet within the reach: their gap.
+    AxesApart {
+        /// The gap, in mm.
+        gap: f64,
+    },
+    /// A rail does not cross the corner's plane, or crosses it outside its run.
+    Trim {
+        /// The round's edge.
+        edge: EdgeId,
+    },
+    /// Two rails that should end at one point do not: their gap.
+    Apart {
+        /// The gap, in mm.
+        gap: f64,
+    },
+    /// The ball's feet are not inside one open hemisphere.
+    Wide,
+    /// A rib or ball has no closed-form curve or surface.
+    Shape,
+    /// A rib has no closed-form pcurve.
+    Pcurve(PcurveError),
+}
+
+impl fmt::Display for CornerError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotCylinder { edge } => write!(f, "the round of edge {edge:?} is not a cylinder"),
+            Self::Faces => write!(f, "the faces at the corner are not its route's"),
+            Self::AxesApart { gap } => write!(f, "the rounds' axes pass {gap} mm apart"),
+            Self::Trim { edge } => write!(f, "a rail of edge {edge:?} does not cross the corner"),
+            Self::Apart { gap } => write!(f, "two rail ends are {gap} mm apart"),
+            Self::Wide => write!(f, "the ball's feet span a hemisphere"),
+            Self::Shape => write!(f, "a rib or ball has no closed form"),
+            Self::Pcurve(c) => write!(f, "a rib has no closed-form pcurve: {c:?}"),
+        }
+    }
+}
+
+impl std::error::Error for CornerError {}
+
+/// A face the corner adds: its surface and its loop of the corner's ribs, by slot, each with
+/// its pcurve on the face.
+pub(crate) struct CornerFace {
+    pub(crate) vertex: VertexId,
+    pub(crate) surface: Surface,
+    pub(crate) ribs: Vec<(usize, Curve2)>,
+    /// The blend face (chain, run) whose sides it takes, across its rib `slot`.
+    pub(crate) like: (usize, usize, usize),
+}
+
+/// A face end at the corner: chain, run, end.
+type At = (usize, usize, usize);
+
+/// The face ends at vertex `v`, in chain and run order.
+fn ends_at(all: &[Vec<BlendFace>], v: VertexId) -> Vec<At> {
+    let mut out = Vec::new();
+    for (c, faces) in all.iter().enumerate() {
+        for (r, f) in faces.iter().enumerate() {
+            for (k, end) in f.ends.iter().enumerate() {
+                if matches!(end, FaceEnd::Corner { vertex } if *vertex == v) {
+                    out.push((c, r, k));
+                }
+            }
+        }
+    }
+    out
+}
+
+fn face_at(all: &mut [Vec<BlendFace>], at: At) -> Result<&mut BlendFace, CornerError> {
+    all.get_mut(at.0)
+        .and_then(|f| f.get_mut(at.1))
+        .ok_or(CornerError::Faces)
+}
+
+/// The cylinder of a face, and its axis direction toward its end `k`.
+fn axis(f: &BlendFace, k: usize) -> Result<(scx_surface::Cylinder, Vec3), CornerError> {
+    let bad = CornerError::NotCylinder { edge: f.edge };
+    let Some(ExactRound::Cylinder(c)) = f.exact else {
+        return Err(bad);
+    };
+    let rail = &f.rails[0];
+    let Curve::Line(l) = &rail.curve else {
+        return Err(bad);
+    };
+    let (lo, hi) = (rail.over.min(), rail.over.max());
+    let toward = if k == 0 {
+        l.point(lo) - l.point(hi)
+    } else {
+        l.point(hi) - l.point(lo)
+    };
+    let z = c.frame().z().as_vec();
+    Ok((c, if toward.dot(z) >= 0.0 { z } else { -z }))
+}
+
+/// The point nearest the lines `(o_i, z_i)` (unit `z_i`) in least squares, and its largest
+/// distance from one of them.
+fn meet(lines: &[(Point3, Vec3)]) -> Option<(Point3, f64)> {
+    // sum (I - z z^T) c = sum (I - z z^T) o, M symmetric: its columns are its rows
+    let zero = Vec3::new(0.0, 0.0, 0.0);
+    let (mut c0, mut c1, mut c2, mut rhs) = (zero, zero, zero, zero);
+    for (o, z) in lines {
+        let o = *o - Point3::ORIGIN;
+        c0 = c0 + Vec3::new(1.0, 0.0, 0.0) - *z * z.x;
+        c1 = c1 + Vec3::new(0.0, 1.0, 0.0) - *z * z.y;
+        c2 = c2 + Vec3::new(0.0, 0.0, 1.0) - *z * z.z;
+        rhs = rhs + o - *z * z.dot(o);
+    }
+    // Cramer's rule by triple products
+    let d = c0.dot(c1.cross(c2));
+    if !(d.abs() > 1e-12) {
+        return None;
+    }
+    let p = Point3::new(
+        rhs.dot(c1.cross(c2)) / d,
+        c0.dot(rhs.cross(c2)) / d,
+        c0.dot(c1.cross(rhs)) / d,
+    );
+    let gap = lines
+        .iter()
+        .map(|(o, z)| {
+            let w = p - *o;
+            (w - *z * w.dot(*z)).length()
+        })
+        .fold(0.0, f64::max);
+    Some((p, gap))
+}
+
+/// Moves rail end `k` of `rail` (a line, by the spine parameter) to where it crosses the
+/// plane through `q` normal to `n`, and rebuilds its pcurves there.
+fn trim_rail(
+    body: &Brep,
+    surface: &Surface,
+    rail: &mut FaceRail,
+    k: usize,
+    q: Point3,
+    n: Vec3,
+    res: Resolution,
+    edge: EdgeId,
+) -> Result<Point3, CornerError> {
+    let bad = CornerError::Trim { edge };
+    let Curve::Line(l) = &rail.curve else {
+        return Err(bad);
+    };
+    let along = n.dot(l.direction());
+    if !(along.abs() > 1e-12) || !rail.closed_form {
+        return Err(bad);
+    }
+    let t = n.dot(q - l.origin()) / along;
+    let over = if k == 0 {
+        Extent1d::new(t, rail.over.max())
+    } else {
+        Extent1d::new(rail.over.min(), t)
+    }
+    .filter(|x| x.length() > 0.0)
+    .ok_or(bad)?;
+    let support = body.face(rail.face).ok_or(bad)?.surface();
+    rail.on_blend = pcurve_of(&rail.curve, surface, over, res).map_err(CornerError::Pcurve)?;
+    rail.on_support = pcurve_of(&rail.curve, support, over, res).map_err(CornerError::Pcurve)?;
+    rail.over = over;
+    Ok(rail.curve.point(t))
+}
+
+/// The rib of `curve` over `over` on blend face `f`.
+fn rib_on(
+    f: &BlendFace,
+    curve: &Curve,
+    over: Extent1d,
+    res: Resolution,
+) -> Result<Rib, CornerError> {
+    Ok(Rib {
+        curve: curve.clone(),
+        over,
+        on_blend: pcurve_of(curve, &f.surface, over, res).map_err(CornerError::Pcurve)?,
+        on_face: None,
+    })
+}
+
+/// The arc `[s, s + d]` of a closed curve from parameter `a` to `b` the short way, `d < π`.
+fn short_arc(a: f64, b: f64) -> Option<Extent1d> {
+    let tau = core::f64::consts::TAU;
+    let d = (b - a).rem_euclid(tau);
+    let (s, d) = if d <= core::f64::consts::PI {
+        (a, d)
+    } else {
+        (b, tau - d)
+    };
+    Extent1d::new(s, s + d).filter(|x| x.length() > 0.0)
+}
+
+/// Solves a mitre at `v`: trims both rounds' rails at their bisector plane and ends both on
+/// the one ellipse they meet in there.
+pub(crate) fn mitre(
+    body: &Brep,
+    all: &mut [Vec<BlendFace>],
+    v: VertexId,
+    reach: f64,
+    res: Resolution,
+) -> Result<(), CornerError> {
+    let at = ends_at(all, v);
+    let [a, b] = at.as_slice() else {
+        return Err(CornerError::Faces);
+    };
+    let (a, b) = (*a, *b);
+    let (ca, ua) = axis(face_at(all, a)?, a.2)?;
+    let (cb, ub) = axis(face_at(all, b)?, b.2)?;
+    let r = ca.radius().mm();
+    let (m, gap) = meet(&[(ca.frame().origin(), ua), (cb.frame().origin(), ub)])
+        .ok_or(CornerError::AxesApart { gap: f64::INFINITY })?;
+    if !(gap <= reach) {
+        return Err(CornerError::AxesApart { gap });
+    }
+    let n = (ua - ub).normalized().ok_or(CornerError::Shape)?.as_vec();
+    // trim the four rails; the two on the shared support must meet, and the other two
+    let mut points: Vec<(FaceId, Point3)> = Vec::with_capacity(4);
+    for x in [a, b] {
+        let f = face_at(all, x)?;
+        let (surface, edge) = (f.surface.clone(), f.edge);
+        for rail in &mut f.rails {
+            let p = trim_rail(body, &surface, rail, x.2, m, n, res, edge)?;
+            points.push((rail.face, p));
+        }
+    }
+    let [(fa0, pa0), (fa1, pa1), (fb0, pb0), (fb1, pb1)] = points.as_slice() else {
+        return Err(CornerError::Faces);
+    };
+    let (shared, side) = if fa0 == fb0 || fa0 == fb1 {
+        let other = if fa0 == fb0 { *pb0 } else { *pb1 };
+        let rest = if fa0 == fb0 { *pb1 } else { *pb0 };
+        ((*pa0, other), (*pa1, rest))
+    } else if fa1 == fb0 || fa1 == fb1 {
+        let other = if fa1 == fb0 { *pb0 } else { *pb1 };
+        let rest = if fa1 == fb0 { *pb1 } else { *pb0 };
+        ((*pa1, other), (*pa0, rest))
+    } else {
+        return Err(CornerError::Faces);
+    };
+    for (p, q) in [shared, side] {
+        let gap = (p - q).length();
+        if !(gap <= reach) {
+            return Err(CornerError::Apart { gap });
+        }
+    }
+    // the ellipse: centre m, semi-axis r / |u.n| along u's part in the plane, r across
+    let j = (ua - n * ua.dot(n))
+        .normalized()
+        .ok_or(CornerError::Shape)?
+        .as_vec();
+    let semi = r / ua.dot(n).abs();
+    let frame = Frame::new(m, n, j).ok_or(CornerError::Shape)?;
+    let ellipse = Ellipse::new(
+        frame,
+        Length::from_mm(semi),
+        Length::from_mm(r),
+        Sense::Forward,
+    )
+    .map_err(|_| CornerError::Shape)?;
+    let y = frame.y().as_vec();
+    let param = |p: Point3| {
+        let w = p - m;
+        fmath::atan2(w.dot(y) / r, w.dot(j) / semi)
+    };
+    let over = short_arc(param(shared.0), param(side.0)).ok_or(CornerError::Shape)?;
+    let curve = Curve::Ellipse(ellipse);
+    for x in [a, b] {
+        let f = face_at(all, x)?;
+        let rib = rib_on(f, &curve, over, res)?;
+        if let Some(end) = f.ends.get_mut(x.2) {
+            *end = FaceEnd::Rounded {
+                vertex: v,
+                slot: 0,
+                rib,
+            };
+        }
+    }
+    Ok(())
+}
+
+/// Solves a ball at `v`: trims each of the three rounds at its section through the point
+/// their axes meet, ends each on that section's arc, and gives the sphere they meet on.
+pub(crate) fn ball(
+    body: &Brep,
+    all: &mut [Vec<BlendFace>],
+    v: VertexId,
+    reach: f64,
+    res: Resolution,
+) -> Result<CornerFace, CornerError> {
+    let at = ends_at(all, v);
+    if at.len() != 3 {
+        return Err(CornerError::Faces);
+    }
+    let mut axes = Vec::with_capacity(3);
+    for &x in &at {
+        let (c, u) = axis(face_at(all, x)?, x.2)?;
+        axes.push((c, u));
+    }
+    let lines: Vec<(Point3, Vec3)> = axes.iter().map(|(c, u)| (c.frame().origin(), *u)).collect();
+    let (centre, gap) = meet(&lines).ok_or(CornerError::AxesApart { gap: f64::INFINITY })?;
+    if !(gap <= reach) {
+        return Err(CornerError::AxesApart { gap });
+    }
+    let r = axes.first().map_or(0.0, |(c, _)| c.radius().mm());
+    // trim each round's rails at its section through the centre
+    let mut feet: Vec<[(FaceId, Point3); 2]> = Vec::with_capacity(3);
+    for (&x, (_, u)) in at.iter().zip(&axes) {
+        let f = face_at(all, x)?;
+        let (surface, edge) = (f.surface.clone(), f.edge);
+        let [r0, r1] = &mut f.rails;
+        let p0 = trim_rail(body, &surface, r0, x.2, centre, *u, res, edge)?;
+        let p1 = trim_rail(body, &surface, r1, x.2, centre, *u, res, edge)?;
+        feet.push([(r0.face, p0), (r1.face, p1)]);
+    }
+    // each support's two rail ends are one foot
+    let mut points: Vec<(FaceId, Point3)> = Vec::with_capacity(3);
+    for &(face, p) in feet.iter().flatten() {
+        match points.iter().find(|(g, _)| *g == face) {
+            Some((_, q)) => {
+                let gap = (p - *q).length();
+                if !(gap <= reach) {
+                    return Err(CornerError::Apart { gap });
+                }
+            }
+            None => points.push((face, p)),
+        }
+    }
+    if points.len() != 3 {
+        return Err(CornerError::Faces);
+    }
+    let dirs: Vec<Vec3> = points.iter().map(|(_, p)| *p - centre).collect();
+    let sum = dirs.iter().fold(Vec3::new(0.0, 0.0, 0.0), |s, d| s + *d);
+    let d = sum.normalized().ok_or(CornerError::Wide)?.as_vec();
+    if !dirs.iter().all(|w| w.dot(d) > 1e-9 * r) {
+        return Err(CornerError::Wide);
+    }
+    // the sphere: the seam opposite the feet, the poles a quarter turn from their middle
+    let first = dirs.first().copied().ok_or(CornerError::Faces)?;
+    let frame = Frame::new(centre, d.cross(first), -d).ok_or(CornerError::Shape)?;
+    let sphere = Surface::Sphere(
+        Sphere::new(frame, Length::from_mm(r), Sense::Forward).map_err(|_| CornerError::Shape)?,
+    );
+    let mut ribs = Vec::with_capacity(3);
+    for (slot, ((&x, (_, u)), pair)) in at.iter().zip(&axes).zip(&feet).enumerate() {
+        let [(_, p), (_, q)] = *pair;
+        let (wp, wq) = (p - centre, q - centre);
+        let z = if u.dot(wp.cross(wq)) >= 0.0 { *u } else { -*u };
+        let frame = Frame::new(centre, z, wp).ok_or(CornerError::Shape)?;
+        let circle = Circle::new(frame, Length::from_mm(r), Sense::Forward)
+            .map_err(|_| CornerError::Shape)?;
+        let y = frame.y().as_vec();
+        let x_axis = frame.x().as_vec();
+        let angle = fmath::atan2(wq.dot(y), wq.dot(x_axis));
+        let over = Extent1d::new(0.0, angle)
+            .filter(|o| o.length() > 0.0 && angle < core::f64::consts::PI)
+            .ok_or(CornerError::Shape)?;
+        let curve = Curve::Circle(circle);
+        let on_ball = pcurve_of(&curve, &sphere, over, res).map_err(CornerError::Pcurve)?;
+        ribs.push((slot, on_ball));
+        let f = face_at(all, x)?;
+        let rib = rib_on(f, &curve, over, res)?;
+        if let Some(end) = f.ends.get_mut(x.2) {
+            *end = FaceEnd::Rounded {
+                vertex: v,
+                slot,
+                rib,
+            };
+        }
+    }
+    let like = at.first().copied().ok_or(CornerError::Faces)?;
+    Ok(CornerFace {
+        vertex: v,
+        surface: sphere,
+        ribs,
+        like,
+    })
+}

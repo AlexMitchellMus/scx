@@ -1,11 +1,11 @@
 // Written for solidcorex. Apache-2.0.
-//! Faces crossing (research 74 §3.3, task `CF3`): under [`Scope::Full`](crate::Scope), two
-//! analytic faces of one body whose intersection runs into both further than coincidence.
+//! Faces crossing (research 74 §3.3, tasks `CF3` and `CF4`): under
+//! [`Scope::Full`](crate::Scope), two faces of one body whose intersection runs into both
+//! further than coincidence.
 //!
 //! **Which pairs.** Each face's box ([`Face::bounding_box`], grown by its accuracy and the
 //! resolution) against the box tree ([`Brep::faces_meeting`]); every pair whose boxes meet
-//! is asked once, the lower id first. A pair with a NURBS or procedural face is
-//! [`Undecided::NeedsSsi`]: its intersection is the general intersector's (`CF4`).
+//! is asked once, the lower id first.
 //!
 //! **The contact classifier first** (74 F8). Each edge the pair shares, with one fin on
 //! each, is read by CK3's leaving test ([`fold`]): faces that leave it in directions apart
@@ -15,11 +15,40 @@
 //!
 //! **The intersection** is `scx_ssi::analytic::intersect` over the faces' uv boxes at the
 //! pair's coincidence `allowed = coincident(res, acc_a, acc_b)`, the tolerance every
-//! operation intersects these faces to. [`Closed::General`] is [`Undecided::NeedsSsi`]: no
-//! box test here proves such a pair apart (the no-touch proof lives above this crate).
+//! operation intersects these faces to. A pair with a NURBS or procedural face, or one the
+//! closed forms answer [`Closed::General`] for, goes to `scx_ssi::general::intersect` over
+//! the same boxes at the same tolerance (task `CF4`), asking each branch's certificate for
+//! [`WITHIN`]` allowed`. Its refusals are [`Undecided::SsiRefused`] with the cause, its
+//! budget [`Why::Exhausted`]; an empty answer is its proof that the faces do not meet.
 //! Tangent curves and points (the SSI's strip rule: surfaces that part by no more than the
-//! tolerance between two crossings are one tangent piece) and transversal points (a
-//! crossing no longer than the tolerance) are contacts, not crossings.
+//! tolerance between two crossings are one tangent piece), transversal points (a crossing
+//! no longer than the tolerance) and the general method's touches are contacts, not
+//! crossings.
+//!
+//! **Rim strips.** The general method resolves crossings inside its boxes, not ones along
+//! their rims, and two adjacent faces meet exactly along a rim. So each face's box is first
+//! cut by a strip at each side whose image is at most [`RIM`]` allowed / 3` wide (a
+//! certified bound on the speed over the box, from [`Surface::along`]). A point of the face
+//! in a strip reaches the region's boundary within that width along the iso-line to the
+//! side, so it lies within `RIM allowed` of a boundary edge (or within `RIM allowed / 3` of
+//! one, plus the edge's distance from its pcurve, at most the face's accuracy): its `sd`
+//! is at most that, and the strip holds nothing deeper than `allowed (1 + RIM)`, inside the
+//! band the verdict leaves to [`Why::AtAllowance`]. A side is kept whole where the boundary
+//! near it need not be a curve edge: on a face with no loop, across a closed direction the
+//! box spans a whole period of, and where a collapsed edge's point or a seam comes within
+//! the strip. A seam running from side to side no wider across than the other direction's
+//! strip (a cylinder's or cone's) keeps neither: a strip point reaching it first is within
+//! `2 RIM allowed / 3` along it of its end, a vertex of curve edges. A face wholly in its
+//! strips has nothing deeper to cross with.
+//!
+//! **A traced branch is a fitted curve**, within its certificate's `c` of the true
+//! intersection at every parameter (parametric Krawczyk, rounding included). Its points are
+//! scored as the closed forms' are, and each piece's bracket is widened by its claim `3 c`
+//! both ways: the true point `q` near a fitted point `p` lies within `c` of it, `p` lies
+//! within `c` of each surface (`q` is on both), so `p`'s foot is within `2 c` of `q` and
+//! `min(sd_a, sd_b)` differs between them by at most `3 c`. The search settles a bracket at
+//! the allowance once it is within [`NEAR`]` allowed` plus twice the largest claim, the
+//! width the certificate leaves.
 //!
 //! **Depth.** The intersection's points are scored by `f(p) = min(sd_a(p), sd_b(p))`, `sd`
 //! the signed distance in space from `p` to the face's boundary edges (positive inside the
@@ -61,7 +90,11 @@
 //! parameterization (the two faces' surfaces equal) a boundary edge's cell is its
 //! pcurve's: each pcurve point lies outside the other face, and the edge lies within its
 //! use's bound of it (at most the face's accuracy, so within the allowance), which `sd`
-//! being 1-Lipschitz carries. A cell inside, or one still near the boundary at the cap,
+//! being 1-Lipschitz carries. A traced branch's cell on face `k` is its own pcurve's
+//! there, when the pcurve's residual `r_k` plus the branch's claim is within the
+//! allowance: each pcurve point outside the face lies within `r_k` of the branch and so
+//! within `r_k + 3 c` of the true crossing. An item's end cut and plane cells take its
+//! claim off the allowance too. A cell inside, or one still near the boundary at the cap,
 //! sends the pair to the search.
 //!
 //! **Verdict** (74 R2): a lower bound past `allowed` is [`Finding::FacesCross`] with its
@@ -78,7 +111,7 @@ use std::collections::{BTreeSet, BinaryHeap};
 
 use scx_bodyq::{BodyqError, face_uv};
 use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId, UseGeom, UvSide};
-use scx_curve::{Curve, Curve2};
+use scx_curve::{Curve, Curve2, CurveError};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -86,7 +119,9 @@ use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
 use scx_num::units::{Accuracy, Length, coincident};
 use scx_num::vector3d::{Point3, Vec3};
+use scx_ssi::SsiError;
 use scx_ssi::analytic::{self, Contact, Intersection};
+use scx_ssi::general::{self, Branch, OnSurface, Traced};
 use scx_surface::{
     Aim, Bracket, Closed, GapError, Short, Surface, curve_curve_gap, point_curve_gap,
 };
@@ -109,6 +144,18 @@ const FOLLOW_SAMPLES: usize = 9;
 /// The most uv cells one item is cut into by the short-cut in uv before the pair goes to
 /// the search in space.
 const UV_CELLS: usize = 64;
+
+/// The share of the allowance a traced branch's certificate is asked for
+/// (`general::intersect`'s `within`). A branch's claim is three times what its certificate
+/// states, so at this share an exact certificate leaves the bracket `3/8` of the
+/// allowance wide either way: a crossing at a tenth of the allowance is still proved
+/// clean and one at twice it still found.
+pub(crate) const WITHIN: f64 = 1.0 / 16.0;
+
+/// The width of the rim strips the general intersector is not asked about, as a share of
+/// the allowance (module doc): [`NEAR`], the width the verdict already leaves to
+/// [`Why::AtAllowance`].
+pub(crate) const RIM: f64 = NEAR;
 
 /// Every crossing of two faces of `body` (see the module doc). Never a false finding, and
 /// never an error but the stop.
@@ -228,10 +275,6 @@ fn pair(
         allowed: Length::from_mm(allowed),
         why,
     };
-    if !(analytic(a.surface()) && analytic(b.surface())) {
-        out.undecided.push(Undecided::NeedsSsi { a: ia, b: ib });
-        return Ok(());
-    }
     let (Some(ea), Some(eb), Some(ba), Some(bb)) = (a.uv_box(), b.uv_box(), bounds(a), bounds(b))
     else {
         out.undecided.push(open(Why::Enclosure));
@@ -270,10 +313,55 @@ fn pair(
         out.undecided.push(open(Why::Exhausted));
         return Ok(());
     }
-    let x = analytic::intersect(a.surface(), &ea, b.surface(), &eb, accs, res);
-    let Closed::Solved(x) = x else {
-        out.undecided.push(Undecided::NeedsSsi { a: ia, b: ib });
-        return Ok(());
+    let closed = if analytic(a.surface()) && analytic(b.surface()) {
+        match analytic::intersect(a.surface(), &ea, b.surface(), &eb, accs, res) {
+            Closed::Solved(x) => Some(x),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let traced = if closed.is_some() {
+        None
+    } else {
+        let within = Length::from_mm(allowed * WITHIN);
+        // The rim strips (module doc): two units, one a face.
+        if budget.charge(2).is_err() {
+            out.undecided.push(open(Why::Exhausted));
+            return Ok(());
+        }
+        let strip = allowed * RIM;
+        let (Some(ea), Some(eb)) = (inner(a, ea, strip), inner(b, eb, strip)) else {
+            // A face wholly within its strips scores within them everywhere.
+            return Ok(());
+        };
+        let t = general::intersect(
+            a.surface(),
+            &ea,
+            b.surface(),
+            &eb,
+            accs,
+            res,
+            within,
+            budget,
+            stop,
+        );
+        match t {
+            Ok(t) => Some(t),
+            Err(SsiError::Stopped) => return Err(CheckError::Cancelled),
+            Err(SsiError::Budget(_)) => {
+                out.undecided.push(open(Why::Exhausted));
+                return Ok(());
+            }
+            Err(cause) => {
+                out.undecided.push(Undecided::SsiRefused {
+                    a: ia,
+                    b: ib,
+                    cause,
+                });
+                return Ok(());
+            }
+        }
     };
     let pair = Pair {
         body,
@@ -283,54 +371,85 @@ fn pair(
         width: (NEAR * allowed * 0.25).max(f64::MIN_POSITIVE),
         allowed,
     };
-    let items: Vec<Item<'_>> = match &x {
-        Intersection::Pieces { curves, .. } => {
-            let shared_bounds: Vec<&Bound<'_>> = pair.bounds[0]
-                .iter()
-                .filter(|x| shared.contains(&x.edge))
-                .collect();
-            curves
-                .iter()
-                .filter(|c| c.contact == Contact::Transversal)
-                .flat_map(|c| {
-                    unshared(&c.curve, c.span, &shared_bounds, 2.0 * allowed)
-                        .into_iter()
-                        .map(move |(s0, s1)| Item {
-                            curve: &c.curve,
-                            s0,
-                            s1,
-                            target: Target::Both,
-                            uv: None,
-                        })
-                })
-                .collect()
-        }
-        Intersection::Coincident(_) => {
-            let mut items = Vec::new();
-            for (k, other) in [(0, 1), (1, 0)] {
-                let mine = pair.bounds.get(k).map_or(&[][..], |v| &v[..]);
-                for bd in mine.iter().filter(|x| !shared.contains(&x.edge)) {
-                    items.push(Item {
-                        curve: bd.curve,
-                        s0: bd.over.min(),
-                        s1: bd.over.max(),
-                        target: Target::Against(other),
-                        uv: bd.uv,
-                    });
+    let shared_bounds: Vec<&Bound<'_>> = pair.bounds[0]
+        .iter()
+        .filter(|x| shared.contains(&x.edge))
+        .collect();
+    // A traced branch's 3D curve, as the curve kind the scores read.
+    let fitted: Vec<(Curve, &Branch)> = traced.as_ref().map_or_else(Vec::new, |t: &Traced| {
+        t.branches
+            .iter()
+            .filter(|b| b.contact == Contact::Transversal)
+            .map(|b| (Curve::Nurbs(b.curve.clone()), b))
+            .collect()
+    });
+    let mut items: Vec<Item<'_>> = Vec::new();
+    let mut coincident = false;
+    match &closed {
+        Some(Intersection::Pieces { curves, .. }) => {
+            for c in curves.iter().filter(|c| c.contact == Contact::Transversal) {
+                let spans = unshared(
+                    &c.curve,
+                    c.span,
+                    &shared_bounds,
+                    2.0 * allowed,
+                    budget,
+                    stop,
+                );
+                for (s0, s1) in match spans {
+                    Ok(s) => s,
+                    Err(h) => return halt(h, open, out),
+                } {
+                    items.push(Item::on(&c.curve, s0, s1));
                 }
             }
-            if items.is_empty() {
-                // One surface, the same edges bounding both: the faces are one region or
-                // its complement, and faces that leave a shared edge apart are not one.
-                if !apart {
-                    out.undecided.push(open(Why::Enclosure));
-                }
-                return Ok(());
-            }
-            items
         }
-        _ => Vec::new(),
-    };
+        Some(Intersection::Coincident(_)) => coincident = true,
+        _ => {}
+    }
+    for (curve, br) in &fitted {
+        let c = br.certificate.to_intersection.mm();
+        // Three times the certificate (module doc), rounded up.
+        let claim = 3.0 * c * (1.0 + 4.0 * f64::EPSILON);
+        let tol = 2.0 * allowed + claim;
+        let spans = unshared(curve, br.curve.domain(), &shared_bounds, tol, budget, stop);
+        let residual = br.certificate.on_surface.map(|o| match o {
+            OnSurface::Exact => 0.0,
+            OnSurface::Within(r) => r.mm(),
+        });
+        for (s0, s1) in match spans {
+            Ok(s) => s,
+            Err(h) => return halt(h, open, out),
+        } {
+            items.push(Item {
+                claim,
+                branch: Some((&br.pcurves, residual)),
+                ..Item::on(curve, s0, s1)
+            });
+        }
+    }
+    if let Some(t) = &traced {
+        coincident |= !t.coincident.is_empty();
+    }
+    if coincident {
+        let before = items.len();
+        for (k, other) in [(0, 1), (1, 0)] {
+            let mine = pair.bounds.get(k).map_or(&[][..], |v| &v[..]);
+            for bd in mine.iter().filter(|x| !shared.contains(&x.edge)) {
+                items.push(Item {
+                    target: Target::Against(other),
+                    uv: bd.uv,
+                    ..Item::on(bd.curve, bd.over.min(), bd.over.max())
+                });
+            }
+        }
+        if items.len() == before && !apart {
+            // One surface, the same edges bounding both: the faces are one region or
+            // its complement, and faces that leave a shared edge apart are not one.
+            out.undecided.push(open(Why::Enclosure));
+            return Ok(());
+        }
+    }
     if items.is_empty() {
         return Ok(());
     }
@@ -369,6 +488,124 @@ fn pair(
     Ok(())
 }
 
+/// `uv` less a strip at each side the face's region may be cut at whose image is at most
+/// `w` wide (module doc): `None` when nothing is left (every point of the face lies in a
+/// strip). A side is kept whole where the region's boundary near it need not be a curve
+/// edge: a face with no loop, a closed direction the box spans a whole period of, and a
+/// side a seam's pcurve or a collapsed edge's point comes within the strip of. The strip's
+/// width in uv is `w` over a certified bound on the speed `|S_u|` (or `|S_v|`) over `uv`
+/// ([`Surface::along`] on the three axes); `uv` whole when that bound is not finite.
+fn inner(face: Face<'_>, uv: Extent2d, w: f64) -> Option<Extent2d> {
+    let s = face.surface();
+    let axes = [
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+    ];
+    let mut speed = [0.0f64; 2];
+    for d in axes {
+        let Some(a) = s.along(d, uv) else {
+            return Some(uv);
+        };
+        speed[0] += a.du.mag() * a.du.mag();
+        speed[1] += a.dv.mag() * a.dv.mag();
+    }
+    // Rounded down: the strip is never wider than `w / 3` in space.
+    let narrow = 1.0 - 8.0 * f64::EPSILON;
+    let h = speed.map(|q| {
+        let h = w / 3.0 / q.sqrt() * narrow;
+        if h.is_finite() { h } else { 0.0 }
+    });
+    let spans = [uv.x_interval(), uv.y_interval()];
+    let domain = s.domain();
+    // Per direction, whether its low and high sides may be cut: never on a face with no
+    // loop, nor across a closed direction the box spans a whole period of.
+    let mut sides = [[face.loops().len() > 0; 2]; 2];
+    for (dom, (side, x)) in [domain.u, domain.v]
+        .iter()
+        .zip(sides.iter_mut().zip(&spans))
+    {
+        if dom
+            .period()
+            .is_some_and(|p| x.max() - x.min() >= p * (1.0 - 1e-9))
+        {
+            *side = [false; 2];
+        }
+    }
+    // The seams' pcurves and the collapsed edges' points keep the sides they come within a
+    // strip of, but for a seam running from one side to the other of a direction no wider
+    // across it than the other direction's strip: a point of a strip of that direction
+    // reaching the seam first is within `w / 3` of it, the seam point within `2 w / 3` of
+    // the seam's end in that strip, and that end is a vertex of curve edges (module doc).
+    let [hu, hv] = h;
+    for l in face.loops() {
+        for u in l.uses() {
+            let (bx, by, ends) = match u.geom() {
+                UseGeom::Point(p) => (Ivl::new(p.x, p.x), Ivl::new(p.y, p.y), None),
+                UseGeom::Pcurve { curve, interval } => {
+                    if !u.edge().uses().all(|w| w.face().id() == face.id()) {
+                        continue;
+                    }
+                    let e = curve.enclose_over(interval.min(), interval.max());
+                    let at = |t: f64| curve.point_over(Ivl::new(t, t));
+                    (e.x, e.y, Some([at(interval.min()), at(interval.max())]))
+                }
+            };
+            if !(bx.is_finite() && by.is_finite()) {
+                return Some(uv);
+            }
+            let ends = ends.map(|[p, q]| [(p.x, q.x), (p.y, q.y)]);
+            let dirs = [(bx, by, hu, hv), (by, bx, hv, hu)];
+            for (d, ((side, x), (along, across, h, h_across))) in
+                sides.iter_mut().zip(&spans).zip(dirs).enumerate()
+            {
+                let at_low = |i: Ivl| i.hi <= x.min() + h;
+                let at_high = |i: Ivl| i.lo >= x.max() - h;
+                let through = ends
+                    .and_then(|e| e.get(d).copied())
+                    .is_some_and(|(p, q)| (at_low(p) && at_high(q)) || (at_low(q) && at_high(p)));
+                if through && across.hi - across.lo <= h_across {
+                    continue;
+                }
+                let [low, high] = side;
+                if along.lo <= x.min() + h {
+                    *low = false;
+                }
+                if along.hi >= x.max() - h {
+                    *high = false;
+                }
+            }
+        }
+    }
+    let mut out = [(0.0, 0.0); 2];
+    for (o, ((x, h), [low, high])) in out.iter_mut().zip(spans.iter().zip(h).zip(sides)) {
+        let a = if low { x.min() + h } else { x.min() };
+        let b = if high { x.max() - h } else { x.max() };
+        if a > b {
+            return None;
+        }
+        *o = (a, b);
+    }
+    let [(u0, u1), (v0, v1)] = out;
+    Extent2d::from_bounds(u0, v0, u1, v1).or(Some(uv))
+}
+
+/// Ends the pair on a halt outside the search: the stop is the check's, anything else
+/// leaves the pair undecided.
+fn halt(h: Halt, open: impl Fn(Why) -> Undecided, out: &mut Found) -> Result<(), CheckError> {
+    match h {
+        Halt::Cancelled => Err(CheckError::Cancelled),
+        Halt::Exhausted => {
+            out.undecided.push(open(Why::Exhausted));
+            Ok(())
+        }
+        Halt::Enclosure => {
+            out.undecided.push(open(Why::Enclosure));
+            Ok(())
+        }
+    }
+}
+
 /// `[0, inf)`: nothing known.
 fn whole() -> Bracket {
     Bracket::new(0.0, f64::INFINITY).unwrap_or_else(|| unreachable!())
@@ -384,8 +621,16 @@ fn span_of(f: Face<'_>) -> f64 {
 /// The parts of `span` of the intersection curve `c` that follow none of the `shared` edges:
 /// an edge is followed where all of its samples lie within `tol` of `c`, over the span of
 /// `c`'s parameter their feet run through (unwrapped by whole turns on a circle or an
-/// ellipse).
-fn unshared(c: &Curve, span: Extent1d, shared: &[&Bound<'_>], tol: f64) -> Vec<(f64, f64)> {
+/// ellipse). A NURBS curve's feet are its certified search's ([`Curve::invert_within`]),
+/// charged to `budget`; an analytic curve's are closed forms and charge nothing.
+fn unshared(
+    c: &Curve,
+    span: Extent1d,
+    shared: &[&Bound<'_>],
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<(f64, f64)>, Halt> {
     let mut left = vec![(span.min(), span.max())];
     let periodic = matches!(c, Curve::Circle(_) | Curve::Ellipse(_));
     let turn = core::f64::consts::TAU;
@@ -395,9 +640,14 @@ fn unshared(c: &Curve, span: Extent1d, shared: &[&Bound<'_>], tol: f64) -> Vec<(
         let mut on = true;
         for i in 0..FOLLOW_SAMPLES {
             let t = t0 + (t1 - t0) * i as f64 / (FOLLOW_SAMPLES - 1) as f64;
-            let Ok(inv) = c.invert(bd.curve.point(t), None) else {
-                on = false;
-                break;
+            let inv = match c.invert_within(bd.curve.point(t), None, budget, stop) {
+                Ok(inv) => inv,
+                Err(CurveError::Exhausted(_)) => return Err(Halt::Exhausted),
+                Err(CurveError::Stopped) => return Err(Halt::Cancelled),
+                Err(_) => {
+                    on = false;
+                    break;
+                }
             };
             let foot = inv.foot();
             if foot.distance.is_nan() || foot.distance > tol {
@@ -428,7 +678,7 @@ fn unshared(c: &Curve, span: Extent1d, shared: &[&Bound<'_>], tol: f64) -> Vec<(
             left = cut(&left, lo, hi);
         }
     }
-    left
+    Ok(left)
 }
 
 /// `parts` less `[lo, hi]`.
@@ -465,6 +715,26 @@ struct Item<'a> {
     s1: f64,
     target: Target,
     uv: Option<&'a Curve2>,
+    /// How far the true crossing's score may lie from the curve's: zero for an exact
+    /// curve, three times its certificate for a traced branch (module doc).
+    claim: f64,
+    /// A traced branch's pcurves on the two faces and each one's residual against it.
+    branch: Option<(&'a [Curve2; 2], [f64; 2])>,
+}
+
+impl<'a> Item<'a> {
+    /// A span of an exact intersection curve, scored against both faces.
+    const fn on(curve: &'a Curve, s0: f64, s1: f64) -> Self {
+        Self {
+            curve,
+            s0,
+            s1,
+            target: Target::Both,
+            uv: None,
+            claim: 0.0,
+            branch: None,
+        }
+    }
 }
 
 /// Where the short-cut in uv reads a piece of an item in a face's uv.
@@ -548,6 +818,7 @@ enum Outcome {
 }
 
 /// Why a score could not be had.
+#[derive(Clone, Copy)]
 enum Halt {
     Exhausted,
     Cancelled,
@@ -596,16 +867,27 @@ impl Pair<'_> {
                 Target::Against(0) => &[0],
                 Target::Against(_) => &[1],
             };
+            // The allowance left once the item's claim is taken off it.
+            let allowed = self.allowed - it.claim;
+            if allowed < 0.0 {
+                return Ok(false);
+            }
             let mut charts: Vec<(Face<'_>, Chart<'_>)> = Vec::with_capacity(2);
             for &k in scored {
                 let Some(&face) = self.faces.get(k) else {
                     return Ok(false);
                 };
-                let chart = match (face.surface(), it.uv) {
-                    (Surface::Plane(p), _) => Chart::Plane(p.frame()),
-                    (s, Some(pc)) if self.faces.iter().all(|f| f.surface() == s) => {
+                let own = it
+                    .branch
+                    .and_then(|(pcs, r)| Some((pcs.get(k)?, *r.get(k)?)))
+                    .filter(|&(_, r)| r <= allowed)
+                    .map(|(pc, _)| pc);
+                let chart = match (face.surface(), it.uv, own) {
+                    (Surface::Plane(p), _, _) => Chart::Plane(p.frame()),
+                    (s, Some(pc), _) if self.faces.iter().all(|f| f.surface() == s) => {
                         Chart::Pcurve(pc)
                     }
+                    (_, _, Some(pc)) => Chart::Pcurve(pc),
                     _ => continue,
                 };
                 charts.push((face, chart));
@@ -619,11 +901,11 @@ impl Pair<'_> {
                 .flatten()
                 .copied()
                 .collect();
-            let s0 = match self.trim(it.curve, (it.s0, it.s1), true, &near, budget)? {
+            let s0 = match Self::trim(it.curve, (it.s0, it.s1), true, &near, allowed, budget)? {
                 Some(t) => t,
                 None => it.s0,
             };
-            let s1 = match self.trim(it.curve, (s0, it.s1), false, &near, budget)? {
+            let s1 = match Self::trim(it.curve, (s0, it.s1), false, &near, allowed, budget)? {
                 Some(t) => t,
                 None => it.s1,
             };
@@ -668,13 +950,13 @@ impl Pair<'_> {
     /// lies within the allowance of one of `ends`: the parameter that cuts off the longest
     /// end piece (halving from the whole span) every point of which lies within the
     /// allowance of that end, and so reaches no further into the face it bounds. One unit
-    /// when an end is near.
+    /// when an end is near. `allowed` is the allowance less the item's claim.
     fn trim(
-        &self,
         curve: &Curve,
         (s0, s1): (f64, f64),
         from_start: bool,
         ends: &[[Ivl; 3]],
+        allowed: f64,
         budget: &mut Budget,
     ) -> Result<Option<f64>, Halt> {
         let t = if from_start { s0 } else { s1 };
@@ -682,7 +964,7 @@ impl Pair<'_> {
         let Some(x) = ends
             .iter()
             .map(|x| (boxes_far(&p, x), x))
-            .filter(|(d, _)| *d <= self.allowed)
+            .filter(|(d, _)| *d <= allowed)
             .min_by(|a, b| a.0.total_cmp(&b.0))
             .map(|(_, x)| x)
         else {
@@ -699,7 +981,7 @@ impl Pair<'_> {
             if a.partial_cmp(&b) != Some(Ordering::Less) {
                 break;
             }
-            if boxes_far(&boxed(curve.enclose_over(a, b)), x) <= self.allowed {
+            if boxes_far(&boxed(curve.enclose_over(a, b)), x) <= allowed {
                 return Ok(Some(if from_start { b } else { a }));
             }
             h *= 0.5;
@@ -871,13 +1153,16 @@ impl Pair<'_> {
         if !bx.iter().all(|c| c.is_finite()) {
             return Err(Halt::Enclosure);
         }
-        let mut upper = v.hi + box_far(p, &bx) + slack;
+        // A traced branch's claim widens both bounds (module doc); zero on exact curves.
+        let lower = v.lo - it.claim;
+        let mut upper = v.hi + box_far(p, &bx) + slack + it.claim;
         // Only a piece that would be cut asks the finer bound, and only below a finding.
-        if upper > self.allowed && v.lo <= self.allowed {
-            upper = upper.min(self.beside(it.curve, (s0, s1), near, budget, stop)?);
+        if upper > self.allowed && lower <= self.allowed {
+            let beside = self.beside(it.curve, (s0, s1), near, budget, stop)?;
+            upper = upper.min(beside + it.claim);
         }
         Ok((
-            v.lo,
+            lower,
             p,
             Piece {
                 upper,
@@ -900,7 +1185,9 @@ impl Pair<'_> {
         // The highest lower bound found, and its point.
         let mut best: Option<(f64, Point3)> = None;
         let floor = |b: Option<(f64, Point3)>| b.map_or(f64::NEG_INFINITY, |x| x.0);
-        let near = NEAR * allowed;
+        // The width the certificates leave: twice the largest claim.
+        let claims = items.iter().map(|i| i.claim).fold(0.0, f64::max);
+        let near = NEAR * allowed + 2.0 * claims;
         let bracket = |lo: f64, hi: f64| {
             let lo = lo.max(0.0);
             Bracket::new(lo, hi.max(lo)).unwrap_or_else(whole)

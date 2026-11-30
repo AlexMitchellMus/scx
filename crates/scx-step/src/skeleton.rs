@@ -22,7 +22,8 @@ pub enum ShellRole {
 /// One face of a shell.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FacePlan {
-    /// The `ADVANCED_FACE` or `FACE_SURFACE`.
+    /// The `ADVANCED_FACE` or `FACE_SURFACE` (the face an `ORIENTED_FACE` in the shell
+    /// wraps).
     pub entity: u64,
     /// Its surface entity.
     pub surface: u64,
@@ -33,6 +34,9 @@ pub struct FacePlan {
     pub same_sense: bool,
     /// How many bounds (loops) it lists.
     pub bounds: usize,
+    /// Whether an `ORIENTED_FACE` listing it reverses it (ISO 10303-42: its normal and
+    /// each of its bounds turned).
+    pub reversed: bool,
 }
 
 /// One shell of a body.
@@ -134,8 +138,24 @@ pub(crate) fn boolean(id: u64, p: &[Param], index: usize) -> Result<bool> {
     })
 }
 
-/// A face's plan.
+/// A face's plan: an `ADVANCED_FACE` or `FACE_SURFACE`, or an `ORIENTED_FACE` of one.
 fn face(ex: &Exchange, id: u64) -> Result<FacePlan> {
+    let e = get(ex, id)?;
+    if let Some(p) = e.record("ORIENTED_FACE") {
+        // (name, bounds (derived, `*`), face_element, orientation). One level only: the
+        // standard forbids an oriented face of an oriented face (WR1), and this keeps a
+        // cycle of them from recursing.
+        let inner = reference(id, p, 2)?;
+        let orientation = boolean(id, p, 3)?;
+        let mut f = plain_face(ex, inner).map_err(|x| x.within(id))?;
+        f.reversed ^= !orientation;
+        return Ok(f);
+    }
+    plain_face(ex, id)
+}
+
+/// An `ADVANCED_FACE` or `FACE_SURFACE`.
+fn plain_face(ex: &Exchange, id: u64) -> Result<FacePlan> {
     let e = get(ex, id)?;
     let p = e
         .record("ADVANCED_FACE")
@@ -159,6 +179,7 @@ fn face(ex: &Exchange, id: u64) -> Result<FacePlan> {
         surface_kind,
         same_sense,
         bounds,
+        reversed: false,
     })
 }
 

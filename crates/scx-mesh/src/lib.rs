@@ -16,9 +16,14 @@
 //! - Extrusion recognition (task ME4): [`extrusion`], a closed mesh as the prism of a
 //!   profile fitted by lines and arcs, accepted by [`prove_fit`]; [`Recognised`] the form
 //!   or why not ([`NotExtrusion`]).
+//! - The faceted body (task ME2): [`faceted`], planar faces through the mesh's own
+//!   vertices, one fixed plane per face from its seed triangle, cavities by exact winding,
+//!   accepted by [`prove_fit`]; [`FacetedFaces`] the triangles behind each face.
 //! - [`reduce`] (task ME7): endpoint collapses under boundary, crease, seam, fold and exact
 //!   crossing guards, towards a [`Target`]; with [`Report::Deviation`] a certified upper
 //!   bound on the Hausdorff distance to the input, else none (ruling J).
+//! - [`stl`] (task ME8): STL read and write, binary and ASCII, each bad facet and a wrong
+//!   count a typed [`stl::StlError`], widening exact.
 //! - Errors are [`MeshError`] in 01 §5.1's shape.
 //!
 //! Exact orientation in space, which the later mesh tasks decide by, is
@@ -28,16 +33,19 @@ mod closed;
 mod distance;
 mod error;
 mod extrusion;
+mod faceted;
 mod mesh;
 mod reduce;
+pub mod stl;
 mod weld;
 
 pub use distance::{
     Aim, CLIP_TRIANGLES, Distance, Fit, MAX_PIECES, Proof, Short, face_to_mesh, mesh_hausdorff,
     mesh_to_body, mesh_to_mesh, prove_fit, vertex_distances,
 };
-pub use error::{Corner, MeshCause, MeshError, MeshRefusal};
+pub use error::{Corner, MeshCause, MeshDefect, MeshError, MeshRefusal};
 pub use extrusion::{AXIS_KEY, Extruded, NotExtrusion, Recognised, extrusion};
+pub use faceted::{FaceSource, Faceted, FacetedFaces, faceted};
 pub use mesh::{TriMesh, TriangleId, VertexId};
 pub use reduce::{Reduced, Report, Target, reduce};
 pub use weld::{Weld, weld};
