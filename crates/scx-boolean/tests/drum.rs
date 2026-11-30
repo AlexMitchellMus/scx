@@ -254,15 +254,15 @@ fn radial_or_refused(r: Result<Brep, BooleanError>, want: f64, what: &str) -> bo
     true
 }
 
-/// BO31: a hole whose flat end lies on the bore's tangent plane touches the bore along a
-/// ruling 6 long, with material on both sides of it. Where the ruling lies on the bore's
-/// seam (phase 0) the result is that seam as an edge of four fins (D5), which the default
-/// contract refuses by design and the radial contract proves, with the closed-form volume
-/// (`DRUM` less one hole from the plane out). Off the seam (phases 22.5 and 180) the ruling
-/// ends inside the bore's face and the trace drops it: `NonManifold` (BO22). Through holes
-/// start on the plane, blind ones end on it; seams 0 and 90 about the hole's axis.
+/// BO31, `BO31b`: a hole whose flat end lies on the bore's tangent plane touches the bore along
+/// a ruling 6 long, with material on both sides of it. Wherever the ruling lies (phases 0,
+/// 22.5, 90 and 180 from the bore's seam) the result has it as an edge of four fins (D5),
+/// which the default contract refuses by design and the radial contract proves, with the
+/// closed-form volume (`DRUM` less one hole from the plane out): on the seam it is the seam
+/// edge; off it, the bore's face is slit along the ruling (`BO31b`). Through holes start on the
+/// plane, blind ones end on it; seams 0 and 90 about the hole's axis.
 #[test]
-fn a_hole_whose_flat_end_touches_the_bore_along_a_line_is_four_fins_or_refused() {
+fn a_hole_whose_flat_end_touches_the_bore_along_a_line_is_four_fins_wherever_the_seam_lies() {
     let drum = bored();
     let (b, a) = (DRUM.bore, DRUM.hole);
     let want = truth(Drum {
@@ -272,7 +272,7 @@ fn a_hole_whose_flat_end_touches_the_bore_along_a_line_is_four_fins_or_refused()
     // `truth` takes eight holes; one is the annulus less an eighth of their share.
     let annulus = PI * (DRUM.r * DRUM.r - b * b) * DRUM.h;
     let want = annulus - (annulus - want) / 8.0;
-    for (phase, built) in [(0.0_f64, true), (22.5, false), (180.0, false)] {
+    for (phase, built) in [(0.0_f64, true), (22.5, true), (90.0, true), (180.0, true)] {
         let (s, c) = (sin(phase.to_radians()), cos(phase.to_radians()));
         for seam in [0.0_f64, 90.0] {
             let (ss, cs) = (sin(seam.to_radians()), cos(seam.to_radians()));
@@ -294,14 +294,14 @@ fn a_hole_whose_flat_end_touches_the_bore_along_a_line_is_four_fins_or_refused()
 }
 
 /// BO31's sibling outside: a boss whose flat end lies on the drum's tangent plane, joined to
-/// it, touches the drum along a ruling on the drum's seam (phase 0): four fins, as above.
-/// Cut instead, only the drum is kept round the touch: the annulus, manifold.
+/// it, touches the drum along a ruling: four fins wherever the ruling lies, as above. Cut
+/// instead, only the drum is kept round the touch: the annulus, manifold.
 #[test]
-fn a_boss_whose_flat_end_touches_the_drum_along_a_line_is_four_fins_or_refused() {
+fn a_boss_whose_flat_end_touches_the_drum_along_a_line_is_four_fins_wherever_the_seam_lies() {
     let drum = bored();
     let annulus = PI * (DRUM.r * DRUM.r - DRUM.bore * DRUM.bore) * DRUM.h;
     let boss_v = PI * DRUM.hole * DRUM.hole * 5.0;
-    for (phase, built) in [(0.0_f64, true), (22.5, false)] {
+    for (phase, built) in [(0.0_f64, true), (22.5, true), (90.0, true), (180.0, true)] {
         let (s, c) = (sin(phase.to_radians()), cos(phase.to_radians()));
         let boss = cyl(
             &frame([DRUM.r * c, DRUM.r * s, 10.0], [c, s, 0.0], [0.0, 0.0, 1.0]),
@@ -354,4 +354,65 @@ fn a_block_touching_a_cylinder_along_its_whole_seam_is_four_fins() {
     let want = PI * 64.0 * 20.0 + 4.0 * 10.0 * 20.0;
     let got = volume(&body);
     assert!((got - want).abs() <= 1e-9 * want, "{got} against {want}");
+}
+
+/// `BO31b`, the shape of corpus case `3665-join-extrude-column-on-floor-and-curved-walls#6`: a
+/// 60 x 60 x 20 housing less an annular channel r 16..24, 10 deep, joined to a column r 4
+/// standing 6 on the channel's floor on its mid circle, tangent to both walls. Each touch is a
+/// ruling from the floor's rim to inside a wall, and of the column's side from its foot to
+/// its top: material on both sides, so an edge of four fins wherever the walls' seams lie
+/// (the column at 0, 22.5, 90 and 180 degrees from them). One solid, the radial contract,
+/// and `72000 - 3104 pi` (the housing less `pi (24^2 - 16^2) 10`, plus `pi 4^2 6`).
+#[test]
+fn a_column_touching_both_channel_walls_is_four_fins_wherever_the_seams_lie() {
+    let doc = Document::default();
+    let up = [0.0, 0.0, 1.0];
+    let ex = [1.0, 0.0, 0.0];
+    let housing = block(
+        &frame([-30.0, -30.0, 0.0], up, ex),
+        [60.0, 60.0, 20.0].map(Length::from_mm),
+        &doc,
+    )
+    .unwrap()
+    .body;
+    let outer = cyl(&frame([0.0, 0.0, 10.0], up, ex), 24.0, 11.0);
+    let inner = cyl(&frame([0.0, 0.0, 10.0], up, ex), 16.0, 10.0);
+    let channel = outcome(
+        &outcome(&housing, &outer, BooleanOp::Subtract).unwrap(),
+        &inner,
+        BooleanOp::Union,
+    )
+    .unwrap();
+    let want = 72000.0 - 3104.0 * PI;
+    for phase in [0.0_f64, 22.5, 90.0, 180.0] {
+        let (s, c) = (sin(phase.to_radians()), cos(phase.to_radians()));
+        let column = cyl(
+            &frame([20.0 * c, 20.0 * s, 10.0], up, [c, s, 0.0]),
+            4.0,
+            6.0,
+        );
+        let what = format!("phase {phase}");
+        let body = outcome(&channel, &column, BooleanOp::Union)
+            .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        assert_eq!(
+            body.edges().filter(|e| e.fins().len() == 4).count(),
+            2,
+            "{what}: edges of four fins"
+        );
+        assert_eq!(
+            body.regions().filter(|r| r.is_solid()).count(),
+            1,
+            "{what}: solids"
+        );
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let settings = Settings::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        scx_check::contract(&body, &mut cx, Contacts::Radial)
+            .unwrap_or_else(|e| panic!("{what}: contract with radial edges {e:?}"));
+        let got = volume(&body);
+        assert!(
+            (got - want).abs() <= 1e-9 * want,
+            "{what}: volume {got} against {want}"
+        );
+    }
 }

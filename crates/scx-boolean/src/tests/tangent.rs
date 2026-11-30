@@ -4,9 +4,11 @@
 //! its closed-form volume, in all four operations (the fourth with the operands swapped).
 //!
 //! The rule is D5's: a touch along a line or circle that ends on edges of the faces on
-//! both sides is an edge of four fins, built and ordered by bend ([`crate::pinch`]); a
-//! ruling or circle that ends inside a face (short of its rims) is `NonManifold` where both
-//! sides of it are kept, and a point touch inside a face is a point loop (BO25). An
+//! both sides is an edge of four fins, built and ordered by bend ([`crate::pinch`]). A
+//! ruling that ends inside a face (short of its rims) where both sides of it are kept is
+//! the same edge of four fins, the face slit along it (`BO31b`); a whole circle inside a
+//! face cuts it in two and is a circular edge of four fins with no slit. A point touch
+//! inside a face is a point loop (BO25). An
 //! operation that keeps one side of the touch builds. The point touches of a sphere against
 //! a cylinder or torus off its axis are in [`super::contacts`]'s point contacts.
 
@@ -14,7 +16,7 @@ use std::f64::consts::PI;
 
 use scx_brep::{Brep, Document};
 
-use super::contacts::{non_manifold, result};
+use super::contacts::{result, ring};
 use super::cuboid;
 use super::face_face::{X, Z, ball, cyl};
 use super::whole::{INTERSECT, SUBTRACT, UNION, volume};
@@ -22,18 +24,17 @@ use crate::BooleanOp;
 
 const Y: [f64; 3] = [0.0, 1.0, 0.0];
 
-/// What one operation answers: a body of this volume (zero is empty), the number of edges
-/// of four fins on it, or `NonManifold`.
+/// What one operation answers: a body of this volume (zero is empty) and the number of
+/// edges of four fins on it. Since `BO31b` every case here builds; the refusal that remains
+/// (a line too far off the face for an exact pcurve) is in `tests/ops_cases.rs`.
 #[derive(Clone, Copy, Debug)]
-enum Want {
-    Built { volume: f64, pinched: usize },
-    NonManifold,
+struct Want {
+    volume: f64,
+    pinched: usize,
 }
 
-use Want::{Built, NonManifold};
-
 const fn built(volume: f64, pinched: usize) -> Want {
-    Built { volume, pinched }
+    Want { volume, pinched }
 }
 
 /// `a ∪ b`, `a − b`, `a ∩ b` and `b − a`, each as `want`.
@@ -47,19 +48,15 @@ fn case(name: &str, a: &Brep, b: &Brep, want: [Want; 4], doc: Document) {
     for ((which, swapped), w) in ops.into_iter().zip(want) {
         let (x, y) = if swapped { (b, a) } else { (a, b) };
         let tag = format!("{name} {which:?} swapped {swapped}");
-        match w {
-            NonManifold => non_manifold(x, y, which, doc, &tag),
-            Built { volume: v, pinched } => {
-                let body = result(x, y, which, doc);
-                let fours = body.edges().filter(|e| e.fins().len() == 4).count();
-                assert_eq!(fours, pinched, "{tag}: edges of four fins");
-                if v == 0.0 {
-                    assert_eq!(body.faces().count(), 0, "{tag}: empty");
-                } else {
-                    let got = volume(&body);
-                    assert!((got - v).abs() <= 1e-9 * v, "{tag}: {got} against {v}");
-                }
-            }
+        let Want { volume: v, pinched } = w;
+        let body = result(x, y, which, doc);
+        let fours = body.edges().filter(|e| e.fins().len() == 4).count();
+        assert_eq!(fours, pinched, "{tag}: edges of four fins");
+        if v == 0.0 {
+            assert_eq!(body.faces().count(), 0, "{tag}: empty");
+        } else {
+            let got = volume(&body);
+            assert!((got - v).abs() <= 1e-9 * v, "{tag}: {got} against {v}");
         }
     }
 }
@@ -72,26 +69,27 @@ fn box_and_cylinder_volumes() -> (f64, f64) {
 #[test]
 fn a_cylinder_lying_on_a_box_touches_its_top_along_a_ruling_inside_it() {
     // The ruling runs from y = 2 to 8 on the top face z = 10: its ends are on the
-    // cylinder's cap rims but inside the top face, so the union meets itself there and is
-    // `NonManifold` (before BO22 it was built as two lumps that share no edge, the touch
-    // lost). The other operations keep one side.
+    // cylinder's cap rims but inside the top face, so the union meets itself there: the
+    // top face is slit along it, an edge of four fins (BO31b; `NonManifold` from BO22, and
+    // before that two lumps that share no edge, the touch lost). The other operations keep
+    // one side.
     let doc = Document::default();
     let (vb, vc) = box_and_cylinder_volumes();
     let bx = cuboid([0.0; 3], [10.0; 3], doc);
     let c = cyl([2.0, 5.0, 12.0], X, Y, 2.0, 6.0, doc);
-    let want = [NonManifold, built(vb, 0), built(0.0, 0), built(vc, 0)];
+    let want = [built(vb + vc, 1), built(vb, 0), built(0.0, 0), built(vc, 0)];
     case("cylinder on top", &bx, &c, want, doc);
 }
 
 #[test]
-fn a_cylinder_inside_a_box_touching_its_top_is_non_manifold_only_as_a_cavity() {
+fn a_cylinder_inside_a_box_touching_its_top_is_four_fins_only_as_a_cavity() {
     // The same ruling from inside: the box less the cylinder is a cavity meeting the outer
-    // boundary along it.
+    // boundary along it, an edge of four fins in the slit top face (BO31b).
     let doc = Document::default();
     let (vb, vc) = box_and_cylinder_volumes();
     let bx = cuboid([0.0; 3], [10.0; 3], doc);
     let c = cyl([2.0, 5.0, 8.0], X, Y, 2.0, 6.0, doc);
-    let want = [built(vb, 0), NonManifold, built(vc, 0), built(0.0, 0)];
+    let want = [built(vb, 0), built(vb - vc, 1), built(vc, 0), built(0.0, 0)];
     case("cylinder under top", &bx, &c, want, doc);
 }
 
@@ -125,15 +123,15 @@ fn parallel_cylinders_touching_along_a_whole_ruling_unite_at_one_edge() {
 }
 
 #[test]
-fn parallel_cylinders_touching_along_part_of_a_ruling_unite_non_manifold() {
-    // Offset by 2.5 along the axis: the touch ends inside each wall, a contact D5 refuses
-    // in the union; the other operations keep one side and build. The ruling is the left
+fn parallel_cylinders_touching_along_part_of_a_ruling_unite_at_one_edge() {
+    // Offset by 2.5 along the axis: the touch ends inside each wall, which the union slits
+    // along it (BO31b), an edge of four fins; the other operations keep one side. The ruling is the left
     // wall's seam, so it reaches the right wall as an edge lying in it, not a section.
     let doc = Document::default();
     let v = PI * 4.0 * 10.0;
     let l = cyl([0.0; 3], Z, X, 2.0, 10.0, doc);
     let r = cyl([4.0, 0.0, 2.5], Z, X, 2.0, 10.0, doc);
-    let want = [NonManifold, built(v, 0), built(0.0, 0), built(v, 0)];
+    let want = [built(2.0 * v, 1), built(v, 0), built(0.0, 0), built(v, 0)];
     case("offset cylinders", &l, &r, want, doc);
 }
 
@@ -169,4 +167,19 @@ fn a_ball_inside_a_box_touching_its_top_leaves_a_cavity_meeting_it_at_a_point() 
         built(0.0, 0),
     ];
     case("ball under top", &bx, &b, want, doc);
+}
+
+#[test]
+fn a_torus_lying_on_a_box_touches_its_top_along_a_whole_circle_at_one_edge() {
+    // R 4, r 1 about z, on the box's top z = -1: its lowest circle lies inside the top face.
+    // A closed contact does not dangle: it cuts the top into a disc and a ring, so the
+    // union keeps it as one circular edge of four fins without a slit (BO22's refusal is
+    // for a contact that ends inside the face). The other operations keep one side: the
+    // box, nothing, the torus (2 pi^2 R r^2).
+    let doc = Document::default();
+    let bx = cuboid([-10.0, -10.0, -10.0], [10.0, 10.0, -1.0], doc);
+    let t = ring(4.0, 1.0, doc);
+    let (vb, vt) = (20.0 * 20.0 * 9.0, 2.0 * PI * PI * 4.0);
+    let want = [built(vb + vt, 1), built(vb, 0), built(0.0, 0), built(vt, 0)];
+    case("torus on top", &bx, &t, want, doc);
 }

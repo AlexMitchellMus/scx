@@ -291,34 +291,38 @@ fn a_block_on_a_void_is_kept_out_by_a_difference_and_shares_nothing_with_it() {
 }
 
 /// A cylinder cavity whose side touches the block's y = 5 wall along a line (and the x = 25 wall
-/// too, in the second cut): the contact leaves a slit in the wall, and the cavity's shell lies
-/// inside the block's, so both bound the one solid: its outer shell and a void.
+/// too, in the second cut): the contact is a slit in the wall (`BO31b`), an edge of four fins
+/// that joins the cavity's faces to the block's in one shell of the one solid, with the
+/// cavity a void region of its own.
 #[test]
 fn a_cavity_touching_the_outside_along_a_line_is_one_solid_with_a_void() {
     let mut log = Log::default();
-    for base in [[30.0, 7.5, 22.5], [27.5, 7.5, 22.5]] {
+    for (base, touches) in [([30.0, 7.5, 22.5], 1), ([27.5, 7.5, 22.5], 2)] {
         let b = blk([25.0, 5.0, 12.5], [20.0, 30.0, 22.5]);
         let cavity = cyl(base, 2.5, 10.0);
         let label = format!("{base:?}");
         if let Some(d) = log.ans(&label, &b, &cavity, BooleanOp::Subtract) {
             let want = 20.0 * 30.0 * 22.5 - PI * 2.5 * 2.5 * 10.0;
             one_solid_of(&d, want, &label);
-            assert_eq!(shells(&d), 2, "{label}: an outer shell and a void");
+            // The solid's boundary is one shell, joined through the edge of four fins; the
+            // void is a region of its own, apart from the outside but for the line.
+            assert_eq!(shells(&d), 1, "{label}: one shell, joined at the line");
+            let voids = d
+                .regions()
+                .filter(|r| !r.is_solid() && !r.is_outside())
+                .count();
+            assert_eq!(voids, 1, "{label}: a void");
+            let fours = d.edges().filter(|e| e.fins().len() == 4).count();
+            assert_eq!(fours, touches, "{label}: edges of four fins");
         }
         // The cavity is inside the block: their common part is the cavity.
         if let Some(back) = log.ans(&label, &cavity, &b, BooleanOp::Intersect) {
             assert!(near(volume(&back), PI * 2.5 * 2.5 * 10.0), "{label}");
         }
     }
-    log.expect(&CAVITY_REFUSED, true);
+    // Both were `NonManifold` before BO31b (a tangent line ending inside a kept face).
+    log.expect(&[], true);
 }
-
-/// Both cavities answer `Unsupported(NonManifold)` today: the cavity's side meets the wall in a
-/// tangent line that ends inside a kept face.
-const CAVITY_REFUSED: [&str; 2] = [
-    "[27.5, 7.5, 22.5] Subtract: non_manifold",
-    "[30.0, 7.5, 22.5] Subtract: non_manifold",
-];
 
 /// Two solids touching along a line at 1 to 1000 times the size, whose faces leave the line
 /// together and part as the square of the distance over the radius.
@@ -355,20 +359,10 @@ fn a_large_cylinder_resting_on_a_block_edge_unites_to_two_solids_cases(strict: b
     log.expect(&REST_REFUSED, strict);
 }
 
-/// The union is non-manifold at every size (the touch is a line, whatever the scale); the
-/// intersections are empty.
-const REST_REFUSED: [&str; 10] = [
-    "k 1 order 0 Union: non_manifold",
-    "k 1 order 1 Union: non_manifold",
-    "k 10 order 0 Union: non_manifold",
-    "k 10 order 1 Union: non_manifold",
-    "k 40 order 0 Union: non_manifold",
-    "k 40 order 1 Union: non_manifold",
-    "k 100 order 0 Union: non_manifold",
-    "k 100 order 1 Union: non_manifold",
-    "k 1000 order 0 Union: non_manifold",
-    "k 1000 order 1 Union: non_manifold",
-];
+/// The union is two solids meeting at an edge of four fins at every size (the touch is a
+/// line, whatever the scale); the intersections are empty.
+// Every union was `NonManifold` before BO31b: the cylinder's side is slit along the line.
+const REST_REFUSED: [&str; 0] = [];
 
 #[test]
 fn two_large_cylinders_touching_along_a_line_unite_to_two_solids() {
@@ -396,14 +390,8 @@ fn two_large_cylinders_touching_along_a_line_unite_to_two_solids() {
     log.expect(&TWO_REFUSED, true);
 }
 
-const TWO_REFUSED: [&str; 6] = [
-    "k 1 order 0 Union: non_manifold",
-    "k 1 order 1 Union: non_manifold",
-    "k 100 order 0 Union: non_manifold",
-    "k 100 order 1 Union: non_manifold",
-    "k 1000 order 0 Union: non_manifold",
-    "k 1000 order 1 Union: non_manifold",
-];
+// Every union was `NonManifold` before BO31b: each wall is slit along the line.
+const TWO_REFUSED: [&str; 0] = [];
 
 /// A cylinder of radius 9 lying along x on a block's top face (z = 0), sunk `d` into it, joined.
 /// Up to the contact tolerance (1e-5) the two solids touch along the line; past it (2e-5) they
@@ -434,11 +422,10 @@ fn a_cylinder_sunk_a_hair_into_a_flat_face_joins_it() {
     log.expect(&SUNK_REFUSED, true);
 }
 
-const SUNK_REFUSED: [&str; 3] = [
-    "d 0.000001 Union: non_manifold",
-    "d 0.000005 Union: non_manifold",
-    "d 0.00001 Union: non_manifold",
-];
+/// At 1e-6 and 5e-6 the top face is slit along the line (`BO31b`): two solids meeting at an
+/// edge of four fins. At 1e-5 the line, 1e-5 off the top face, has no exact pcurve on it to
+/// slit with, so the contact stays refused.
+const SUNK_REFUSED: [&str; 1] = ["d 0.00001 Union: non_manifold"];
 
 /// A 0.68 mm sphere and a block whose edge runs 4.2e-6 deep inside it, across the sphere's seam,
 /// with a corner 9.8e-6 outside it: each of the union, the intersection and the difference is
