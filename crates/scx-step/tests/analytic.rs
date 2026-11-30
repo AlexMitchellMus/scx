@@ -20,7 +20,7 @@ use std::fmt::Write as _;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Document, EdgeShape, UseGeom};
-use scx_check::Class;
+use scx_check::{Class, Undecided, Why};
 use scx_curve::Curve;
 use scx_mass::{RelAccuracy, area, volume};
 use scx_num::budget::{Budget, Stop};
@@ -1292,7 +1292,22 @@ fn a_cylinder_with_spline_circles_is_built_on_its_charts() {
     let top = w.face(&[top_bound], top_plane, true);
     let shell = closed_shell(&mut w, &[bottom, side_face, top]);
     let solid = w.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
-    let b = built(&w.file(&[solid]));
+    let b = try_built(&w.file(&[solid])).unwrap();
+    assert!(b.findings.list.is_empty(), "{:?}", b.findings.list);
+    // The radial-order pass (CF2c) leaves each circle undecided: its exact pcurve on the
+    // cylinder (on the chart) has no finite uv box over the whole turn, and the pass does not
+    // halve a piece it cannot enclose (74 §67.6). Nothing else is undecided.
+    assert!(
+        b.findings.undecided.iter().all(|u| matches!(
+            u,
+            Undecided::RadialOrder {
+                why: Why::Enclosure,
+                ..
+            }
+        )),
+        "{:?}",
+        b.findings.undecided
+    );
     assert_eq!(counts(&b), [2, 2, 3, 3, 2]);
     near(vol(&b), PI * r * r * h);
     assert!(b.raised.is_empty(), "{:?}", b.raised);

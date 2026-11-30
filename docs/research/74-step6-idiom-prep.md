@@ -11157,7 +11157,7 @@ New tests:
   - `a_loft_of_shifted_squares_reads_back_with_its_closed_form_volume`: volume 800 to 1e-8, centroid, curve and surface nets equal bit for bit to the written ones, pcurves sampled within the zone, nothing fitted.
   - `a_square_to_circle_loft_round_trips_with_its_volume`: volume and centroid against the original body, four B-spline walls equal to their nets.
 - `tests/analytic.rs`:
-  - `a_cylinder_with_spline_circles_is_built_on_its_charts`: rational circles, closed with one vertex; volume `π r² h`; pcurves sampled within the zone.
+  - `a_cylinder_with_spline_circles_is_built_on_its_charts`: rational circles, closed with one vertex; volume `π r² h`; pcurves sampled within the zone. The two circles are allowed `Undecided::RadialOrder` with `Why::Enclosure` and nothing else (see 67.6).
   - `an_unevenly_written_side_of_a_saddle_is_fitted_within_the_zone`: one `Fitted` note, proved, with bound within the zone; 257 samples within the zone; area against quadrature of `√(1 + x² + y²)`.
 - `geom` unit test `a_bspline_curve_and_a_polyline_are_their_written_nets`.
 
@@ -11180,5 +11180,6 @@ No test was removed.
 - Fitter speed on curved NURBS faces. `InverseSource` does one certified global inversion per sample, charged only at the end; a cached local inversion seeded from the previous sample would fix it. This belongs to scx-surface.
 - The fitter's certificate for edges off the face past the zone. Until it converges, they wait as `PcurveFit`.
 - Seams on closed, non-periodic NURBS in the fitter: one cached fit per edge, so the second use of the seam gets the same side.
+- The radial-order pass (CF2c) leaves a whole-turn spline circle on a cylinder undecided (`Why::Enclosure`). Its exact pcurve is on the chart, and `OnChart::enclose_over` over the whole turn gives an unbounded u. The pass opens a piece it cannot enclose instead of halving it. The body is sound (volume and pcurves check), so this belongs to scx-check or scx-curve: either halve on a failed enclosure, or bound the chart's angle per piece.
 - Swept surfaces with B-spline generators (SP6 Open), and offsets of B-spline bases.
 - SP4 (`close_gaps` through scx-stitch) was not started. It needs per-face sheets when loops do not close at shared vertices, then `scx_stitch` with `Want::Solid`. `read` still answers `Pending::CloseGaps`.
