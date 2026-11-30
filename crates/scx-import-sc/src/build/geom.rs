@@ -33,6 +33,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface, NurbsSurfaceError, ParamAxis};
@@ -393,39 +394,48 @@ pub(crate) fn surface(f: &record::Face, allowance: f64) -> Result<(Surface, Kept
             p3(*u_point) - p3(*origin),
             p3(*v_point) - p3(*origin),
         )?),
-        S::Cylinder { frame: fr, radius } => exact(Surface::Cylinder(
-            Cylinder::new(frame(fr)?, mm(*radius), Sense::Forward).map_err(B::Surface)?,
-        )),
+        S::Cylinder { frame: fr, radius } => {
+            let fr = frame(fr)?;
+            let make =
+                |sense| Cylinder::new(on(fr, sense), mm(*radius), sense).map(Surface::Cylinder);
+            exact(natural(f, make).map_err(B::Surface)?)
+        }
         S::Cone {
             frame: fr,
             radius_at_origin,
             half_angle,
-        } => match Cone::new(
-            frame(fr)?,
-            mm(*radius_at_origin),
-            *half_angle,
-            Sense::Forward,
-        ) {
-            Ok(c) => exact(Surface::Cone(c)),
-            Err(_) => Ok((form()?, Kept::Form(Why::Degenerate))),
-        },
-        S::Sphere { frame: fr, radius } => exact(Surface::Sphere(
-            Sphere::new(frame(fr)?, mm(*radius), Sense::Forward).map_err(B::Surface)?,
-        )),
+        } => {
+            let fr = frame(fr)?;
+            let make = |sense| {
+                Cone::new(on(fr, sense), mm(*radius_at_origin), *half_angle, sense)
+                    .map(Surface::Cone)
+            };
+            match natural(f, make) {
+                Ok(c) => exact(c),
+                Err(_) => Ok((form()?, Kept::Form(Why::Degenerate))),
+            }
+        }
+        S::Sphere { frame: fr, radius } => {
+            let fr = frame(fr)?;
+            let make = |sense| Sphere::new(on(fr, sense), mm(*radius), sense).map(Surface::Sphere);
+            exact(natural(f, make).map_err(B::Surface)?)
+        }
         S::Torus {
             frame: fr,
             major_radius,
             minor_radius,
             ..
-        } => match Torus::new(
-            frame(fr)?,
-            mm(*major_radius),
-            mm(*minor_radius),
-            Sense::Forward,
-        ) {
-            Ok(t) => exact(Surface::Torus(t)),
-            Err(_) => Ok((form()?, Kept::Form(Why::Degenerate))),
-        },
+        } => {
+            let fr = frame(fr)?;
+            let make = |sense| {
+                Torus::new(on(fr, sense), mm(*major_radius), mm(*minor_radius), sense)
+                    .map(Surface::Torus)
+            };
+            match natural(f, make) {
+                Ok(t) => exact(t),
+                Err(_) => Ok((form()?, Kept::Form(Why::Degenerate))),
+            }
+        }
         S::BallPatch { .. } => Ok((form()?, Kept::Form(Why::BallPatch))),
         S::PlacedRevolution { .. } => Ok((form()?, Kept::Form(Why::PlacedRevolution))),
         S::Blend { .. } => Ok((form()?, Kept::Form(Why::Blend))),
@@ -438,6 +448,54 @@ pub(crate) fn surface(f: &record::Face, allowance: f64) -> Result<(Surface, Kept
             ))
         }
     }
+}
+
+/// The frame an axial kind in `sense` is built on so its points are the record's: in
+/// [`Sense::Reversed`] the kernel runs the kind's axis along `-z` (a mirror's sense, research
+/// 63 D14), so the frame is turned half a turn about its `x` axis and the axis stays put; the
+/// angle then runs the other way round and the normal points the other way.
+fn on(fr: Frame, sense: Sense) -> Frame {
+    match sense {
+        Sense::Forward => fr,
+        Sense::Reversed => Frame::new(fr.origin(), -fr.z().as_vec(), fr.x().as_vec()).unwrap_or(fr),
+    }
+}
+
+/// The analytic surface `make` gives, in the sense whose natural normal is the face's: the
+/// normal of the form the record parameterises the face on (its loops are written about it).
+/// A record's form may run its parameters the other way round from the kernel's analytic uv
+/// (a cylinder's form with `u` along the axis and `v` around it has the inward normal), and
+/// there the kernel's surface takes [`Sense::Reversed`], so the loops as written bound the
+/// face and its sides stay on the record's. Read at the middle of the form's domain; a face
+/// with no form, or a form whose normal cannot be read there, keeps [`Sense::Forward`].
+fn natural<E>(f: &record::Face, make: impl Fn(Sense) -> Result<Surface, E>) -> Result<Surface, E> {
+    let forward = make(Sense::Forward)?;
+    if form_normal_opposes(f, &forward) {
+        make(Sense::Reversed)
+    } else {
+        Ok(forward)
+    }
+}
+
+/// Whether the face's form's normal at the middle of its domain points against `exact`'s at
+/// the foot of that point.
+fn form_normal_opposes(f: &record::Face, exact: &Surface) -> bool {
+    let Some(Ok(n)) = f.nurbs.as_ref().and_then(nurbs_surface) else {
+        return false;
+    };
+    let d = n.domain();
+    let uv = Point2::new(0.5 * (d.x_min() + d.x_max()), 0.5 * (d.y_min() + d.y_max()));
+    let form = Surface::Nurbs(std::sync::Arc::new(n));
+    let p = form.point(uv);
+    let Some(nf) = form.normal(uv, [Approach::Above; 2]) else {
+        return false;
+    };
+    let Ok(foot) = exact.invert(p, None, None, &mut Budget::unlimited(), &Stop::new()) else {
+        return false;
+    };
+    exact
+        .normal(foot.foot().at, [Approach::Above; 2])
+        .is_some_and(|ne| ne.as_vec().dot(nf.as_vec()) < 0.0)
 }
 
 fn plane(origin: [f64; 3], u: Vec3, v: Vec3) -> Result<Surface, B> {
