@@ -4164,3 +4164,128 @@ not in it), `faces_tangent_along_an_edge...` (plane and cylinder only), `a_spher
 body, not one face's flux), `square_corner_station_is_the_closed_form` (the series half is `ser.rs`, cited),
 `a_loop_whose_uses_meet_at_a_pole_a_radian_apart...` (P by the lune test; the pin's window rule for given pcurves is
 its own), and `a_hole_beside_the_seam...` (the pin's hole is a spline, the port's four exact edges).
+
+## 36. TP-surface-d as built (11-30)
+
+**Slice.** The fourth TP-surface task, taking §21's Open list. The priority change of 11-30 (04 §1: new
+functionality before test porting) cut it to one clean sub-slice, "-a": the 68 G rows of the pin's
+certified line-surface pass, `surface/surface/certified_line.rs` (56) and `p10.rs` (12). The scx
+counterpart is `scx-surface`'s `intersect_curve`, which sends a line against a NURBS surface (or the exact
+NURBS image of a quadric or torus) to the certified box search in `nurbs_hits.rs` (research 77 §6.3). Each
+pin test body was read, with the scx test or code it was set against. The rest of §21's Open list stays G
+(see Open).
+
+**Counts (MEASURED from the TSV).**
+
+| class | before | after |
+|---|---|---|
+| G | 68 | 0 |
+| C-truth | 0 | 7 |
+| P | 0 | 25 |
+| D | 0 | 36 |
+| N | 0 | 0 |
+
+By file (rows, then P / C-truth / D): `certified_line` 56 (19 / 7 / 30), `p10` 12 (6 / 0 / 6).
+
+**Ports (15 tests, 1 file; 2 ignored as findings).** `scx-surface/tests/line_nurbs_truth.rs`, on the exact
+NURBS images of a cylinder, a sphere and a torus (R 30, r 5):
+- a ray near a torus's crown crosses it at the real roots of its quartic, found independently by a sign
+  scan and Newton on the implicit; a line along the torus's radius crosses the tube at its equators;
+  a ray through the torus gets all four crossings in order at curve speeds 1 and 20;
+- lines near a cylinder and a sphere cross twice, touch once or miss, by their distance from the axis or
+  centre (the discriminant of the quadratic); a secant deeper than the tolerance is two crossings and one
+  shallower is one touch (research 63 §4.2, a run of stretches within `tol` is one contact);
+- a line along a generator of a cylinder off a knot line overlaps it in 225 budget units;
+- the curve's extent ends the answer; turning the sphere about its axis (the seam on the line or away from
+  it) changes no hit; a line in the torus's hole meets nothing (a final answer, not a refusal);
+- a line passing the cylinder's rim 0.5, 0.9 or 3 tolerances above it is no hit, and half a tolerance
+  below it crosses twice at `x = ∓1` (decision 1);
+- a cylinder of radius 4e-4 within tolerance 1e-3 of a line along its axis is one `Overlap` or `Undecided`,
+  never empty (it is `Undecided` today); a line dipping below the torus's crown at its seam crosses twice
+  or is `Undecided`.
+
+Each asserts a closed form, a count, a contact kind or a refusal by cause. No pin number is copied; the pin's
+inputs (rays, heights, tolerances) are reused. The 13 that run take under 0.2 s together.
+
+**Where the rows went (main citations).**
+- *D, 36.*
+  - 22 rows are the pin's pass machinery: Newton guesses, then a certified leaf pass with floor records, box
+    sets and components, side records, seam pairs, foot-along-a-frame rules, net closure and crease
+    reading. scx has no leaf pass. `nurbs_hits` proves each box far, monotone or turning and reads the
+    stretches within `tol` as runs (its module docs, Reading); its tests check the answers.
+  - 6 are kept-search caches (01 §3, §11.1). scx keeps no caches; a search gives the same bits under any
+    budget large enough (`nurbs_hits.rs::a_nurbs_curve_is_named_and_the_budget_and_stop_end_the_search`).
+  - 4 are work counters and status numbers (budget units are charged; no counter is kept or typed).
+  - 3 `p10` rows are the solution-array combine pass. scx forms runs inside the search and has no separate
+    combine.
+  - 1 is a net fitted to a procedural definition getting no pass. scx keeps a definition apart from a plain
+    NURBS (04 11-29 PK2), so a fitted net never stands for its surface in this call.
+- *C-truth, 7.* "pin test read; <test> checks that behaviour", both bodies read:
+  - a crossing on a knot line is one root:
+    `nurbs_hits.rs::a_line_through_the_seam_and_the_knot_lines_meets_each_place_once`;
+  - three budget rows (a pass at its limit, a culled strip out of budget, an exclusion out of budget) and the
+    cancel row: `nurbs_hits.rs::a_nurbs_curve_is_named_and_the_budget_and_stop_end_the_search`. A short
+    budget is `Exhausted`, a set stop is `Stopped`, never an empty list, and every budget from the used
+    amount up gives the same answer;
+  - the net on its closed form and its side function vanishing on it:
+    `truth.rs::to_nurbs_is_on_the_quadric_and_keeps_uv`.
+- *P, 25.* The ports above. Rows whose pin assertion is mostly machinery (floor kinds, box counts) are P on
+  the answer the scx test asserts, with the machinery part named D in the row's citation.
+
+**Bugs and findings (ignored tests, reported; library unchanged).**
+1. A line along a generator of a cylinder's exact image that lies on a knot line (the seam, or a quarter
+   arc's end) costs about 983,000 budget units and 9 minutes in debug before it overlaps. The same line off
+   a knot line costs 225 units: about 4,000 times the work.
+   `a_line_along_a_generator_on_a_knot_line_overlaps_it_with_little_work`, ignored.
+   It looks like the boxes on both sides of the knot line each re-prove the overlap down to the floor.
+   Not fixed: not tiny or local.
+2. A line tangent to the torus's crown at 45 degrees (contact of fourth order) at tolerance 1e-2 comes back
+   as 15 `Tangent` hits. It should be one `Tangent` within `(36000 tol)^(1/4)` of the contact.
+   `a_line_tangent_to_the_crown_of_a_torus_touches_it_once`, ignored. The stretches within `tol` look split
+   by monotone pieces that never join into one run.
+3. (Observation) §21's `pcurve_edge_gap` at `Aim::Width(1e-9)` a million from the origin was not looked at.
+   See Open.
+
+**Work.** Library code did not change; no work is added. The counts in finding 1 come from the test's own
+`Budget::used()`, with no repo counter.
+
+**Open (for -b and later).**
+- Not read here: `p2.rs` (39), `p3.rs` (17), `p5.rs` (12), `p7.rs` (23), `p8.rs` (16), `exact_pieces.rs`'s
+  quadrant row, and group 5 as §21 lists it. `p9.rs` (2) is TP-tess-mass's.
+- §21 finding 3: `pcurve_edge_gap` with an aim below what rounding allows should end `Floor`, not spend its
+  budget. Not investigated.
+- Findings 1 and 2 above want a `nurbs_hits` task row: joining boxes across a knot line once an overlap
+  is proved, and joining the runs of a high-order touch.
+
+**Decisions (JUDGED, for review).**
+1. A line passing within the tolerance of a rim, off the surface, is no hit.
+   - For: the pin's own test asserts no roots for it (its floor records of kind `Edge` are machinery).
+     `nurbs_hits` reads a foot leaving the extent as an edge. Whether the line meets the rim is the face's
+     edge's question, asked of the edge curve.
+   - Against: a caller that asks only the surface misses a touch at the rim within the tolerance; the pin
+     at least records it.
+2. A thin cylinder within the tolerance of a line all round may be `Undecided`, not only `Overlap`.
+   - For: `Undecided` is the search's documented refusal (`nurbs_hits` module docs). It is never a wrong
+     answer and never empty.
+   - Against: an exact answer exists (the line lies within the tolerance throughout), so `Undecided` is
+     weaker than it could be. That belongs with finding 1's task row.
+3. Pass-machinery rows go D, not N.
+   - For: scx's search has no leaf pass, records or components by design (77 §6.3); its answers are tested.
+   - Against: some machinery rows (crease side, a net one ulp from closing) encode edge cases worth a truth
+     test of their own. Two of them (the knot line and the seam) are covered by P rows here; the rest stay
+     with the difftest as the net.
+
+**Sources.** Closed forms of line-quadric (the quadratic's discriminant) and line-torus (the quartic of the
+implicit `(|p|^2 + R^2 - r^2)^2 = 4 R^2 (x^2 + y^2)`) from the standard texts; research 63 §4.2 (runs within
+`tol`) and 77 §6.3 (the box search); the `nurbs_hits` module docs; the pin for inputs and the record of
+cases. No other kernel's code was needed for tests.
+
+**Spot-check (15 decisions re-read against both bodies; 0 revised).** `a_crossing_on_a_knot_line_is_one_root`,
+`a_culled_strip_out_of_budget_is_undecided_over_its_boxes_only`, `a_line_is_typed_alike_with_the_seam_on_it_or_turned_away`,
+`a_line_just_beyond_a_rim_is_kept_in_edge_boxes`, `a_pass_at_its_limit_records_the_boxes_it_did_not_visit`,
+`an_exclusion_out_of_budget_keeps_its_boxes_and_the_pass_finished`, `excluded_by_t_reads_the_line_s_interval_not_the_leaf_s`,
+`the_seam_joins_only_where_the_net_closes_exactly`, `the_side_bounds_stop_at_a_cancel`, `a_net_fitted_to_a_definition_gets_no_pass`,
+`newton_leaving_only_past_a_wrapped_end_stops_at_a_crease`, `a_component_around_the_whole_turn_is_undecided`,
+`a_tangent_line_and_a_near_miss_are_left_to_the_floor`, `the_crown_tangency_at_45_degrees_is_one_component`
+and `p10::empty_solutions_stay_empty` were re-read. The rim row's note was sharpened: the pin also gives no
+root there, so decision 1 agrees with it. The other 14 stood.
