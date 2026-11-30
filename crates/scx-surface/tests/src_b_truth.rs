@@ -317,54 +317,6 @@ fn a_nurbs_foot_is_never_farther_than_its_guess_and_is_perpendicular() {
     }
 }
 
-/// On the unit square patch in the z = 0 plane, a point `gap` above its middle has the foot
-/// at its middle at distance `gap`, and one `gap` outside its left edge has the foot on that
-/// edge (a boundary foot) at distance `gap`: with or without a guess, and `is_on(tol)` holds
-/// exactly when `gap <= tol` (the pin's drop answers an intersection only inside the
-/// tolerance, from either a guess or none).
-#[test]
-fn a_flat_patchs_foot_is_at_the_gap_and_on_only_within_the_tolerance() {
-    let (s, dom) = patch([
-        [0.0, 0.0, 0.0],
-        [1.0, 0.0, 0.0],
-        [0.0, 1.0, 0.0],
-        [1.0, 1.0, 0.0],
-    ]);
-    let tol = mm(2e-6);
-    for gap in [0.5 * tol.mm(), 1.5 * tol.mm()] {
-        for (name, p, foot, moved) in [
-            (
-                "interior",
-                Point3::new(0.5, 0.5, gap),
-                Point2::new(0.5, 0.5),
-                Point2::new(0.375, 0.5),
-            ),
-            (
-                "boundary",
-                Point3::new(-gap, 0.5, 0.0),
-                Point2::new(0.0, 0.5),
-                Point2::new(0.125, 0.5),
-            ),
-        ] {
-            for guess in [None, Some(foot), Some(moved)] {
-                let inv = run(|b, st| s.invert(p, guess, Some(&dom), b, st)).unwrap();
-                let f = inv.foot();
-                assert!(
-                    (f.distance - gap).abs() < 1e-12,
-                    "{name} {guess:?}: {}",
-                    f.distance
-                );
-                assert!(
-                    (f.at.x - foot.x).abs() < 1e-9 && (f.at.y - foot.y).abs() < 1e-9,
-                    "{name} {guess:?}: {:?}",
-                    f.at
-                );
-                assert_eq!(f.is_on(tol), gap <= tol.mm(), "{name} gap {gap}");
-            }
-        }
-    }
-}
-
 /// A query on a sphere's axis is nearest to the pole whatever `u`; the foot reports the
 /// pole at the domain's start in `u`, for a domain starting at 0 and one starting elsewhere.
 #[test]

@@ -38,7 +38,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::units::{Accuracy, Resolution};
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
 use scx_ssi::analytic::{self, Contact, Intersection, IntersectionCurve};
@@ -549,6 +549,10 @@ impl Work<'_, '_> {
         cands.sort_by_key(|c| c.0);
         let mut targets: Vec<FaceId> = faces.iter().copied().collect();
         targets.sort_by_key(|f| !self.new.contains_key(f));
+        // Two hits as far from the old point as each other (a line cutting a circle either
+        // side of its old tangent point) go to the round's side: the one nearer the vertices
+        // of the curved faces around the vertex.
+        let prefer = self.centroid(&faces);
         let mut found: Option<Point3> = None;
         'cands: for (_, c, fins) in &cands {
             for &t in &targets {
@@ -556,7 +560,7 @@ impl Work<'_, '_> {
                     continue;
                 }
                 let s = self.surface_of(t)?.clone();
-                if let Some(p) = self.hit(c, &s, old, corners)? {
+                if let Some(p) = self.hit_toward(c, &s, old, prefer, corners)? {
                     found = Some(p);
                     break 'cands;
                 }
@@ -594,12 +598,47 @@ impl Work<'_, '_> {
         Ok((p, apex))
     }
 
+    /// Where a tie between hits is broken toward: the mean of the old corners of the curved
+    /// analytic faces among `faces` (a round's side of a tangent point), else of the
+    /// replaced ones.
+    fn centroid(&self, faces: &BTreeSet<FaceId>) -> Option<Point3> {
+        let mean = |keep: &dyn Fn(&FaceId) -> bool| -> Option<Point3> {
+            let (mut sum, mut n) = (Vec3::ZERO, 0.0_f64);
+            for f in faces.iter().filter(|f| keep(f)) {
+                for u in self.body.face(*f)?.uses() {
+                    sum += u.start().point().to_vec();
+                    n += 1.0;
+                }
+            }
+            (n > 0.0).then(|| (sum / n).to_point())
+        };
+        let curved = |f: &FaceId| {
+            self.body.face(*f).is_some_and(|face| {
+                is_analytic(face.surface()) && !matches!(face.surface(), Surface::Plane(_))
+            })
+        };
+        mean(&curved).or_else(|| mean(&|f| self.new.contains_key(f)))
+    }
+
     /// Where `c` crosses `s` nearest `old`, over the work box.
     pub(crate) fn hit(
         &mut self,
         c: &Curve,
         s: &Surface,
         old: Point3,
+        corners: &[Point3; 8],
+    ) -> Result<Option<Point3>, LocalError> {
+        self.hit_toward(c, s, old, None, corners)
+    }
+
+    /// [`hit`](Self::hit), with hits as near `old` as the nearest one (within the tolerance)
+    /// told apart by their distance to `prefer`, when given.
+    pub(crate) fn hit_toward(
+        &mut self,
+        c: &Curve,
+        s: &Surface,
+        old: Point3,
+        prefer: Option<Point3>,
         corners: &[Point3; 8],
     ) -> Result<Option<Point3>, LocalError> {
         let se = self.extent(s, corners)?;
@@ -616,13 +655,30 @@ impl Work<'_, '_> {
         };
         self.calls += 1;
         let hits = intersect_curve(c, &ce, s, &se, self.res, self.budget, self.stop)?;
-        Ok(hits
+        let points: Vec<Point3> = hits
             .iter()
             .filter_map(|h| match h {
                 CurveSurfaceHit::Point { point, .. } => Some(*point),
                 CurveSurfaceHit::Overlap { .. } => None,
             })
-            .min_by(|a, b| a.distance(old).total_cmp(&b.distance(old))))
+            .collect();
+        let near = points
+            .iter()
+            .map(|p| p.distance(old))
+            .min_by(f64::total_cmp);
+        let Some(near) = near else {
+            return Ok(None);
+        };
+        let tied = points.iter().filter(|p| p.distance(old) <= near + self.tol);
+        Ok(match prefer {
+            Some(q) => tied
+                .min_by(|a, b| a.distance(q).total_cmp(&b.distance(q)))
+                .copied(),
+            None => points
+                .iter()
+                .min_by(|a, b| a.distance(old).total_cmp(&b.distance(old)))
+                .copied(),
+        })
     }
 
     /// The new curve and interval of edge `e`.
