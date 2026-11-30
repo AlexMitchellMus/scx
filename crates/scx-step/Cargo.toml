@@ -28,6 +28,9 @@ scx-surface = { path = "../scx-surface" }
 # hlr, so this is a dev-dependency edge only).
 [dev-dependencies]
 scx-hlr = { path = "../scx-hlr" }
+# SP3 (74 §70): the writer's tests make bodies with the constructors and read the file back.
+scx-make = { path = "../scx-make" }
+scx-boolean = { path = "../scx-boolean" }
 
 [lints]
 workspace = true

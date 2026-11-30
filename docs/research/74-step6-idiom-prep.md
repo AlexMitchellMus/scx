@@ -10686,3 +10686,95 @@ Throwaway timers and counters were used and not committed. scx-step tests ran 5 
 - scx-surface `sphere_meridian`: `CrossesPole{at}` should give the interior crossing, not `t0`. Once it does, the shrunk probe in 62.3 step 1 can go.
 - Four pin cases stay G in the inventory: the seam shorter than its tolerance, the hole across the vertices' meridian, the loop that turns back, and the rim 0.2 um off its cylinder. The read handles their general shape. Their specific geometry is not yet a truth test.
 - More than two winding loops, and periodic faces whose seam is partly given, still wait.
+
+## 63. SP3 as built (11-30)
+
+SP3 is the STEP writer, `scx_step::write` (`write.rs`, `write/{geometry,topology,validation,error}.rs`). It writes one AP242 file from parts of bodies and placed children, and nothing else in the crate changed (`lib.rs` gains one line, `Cargo.toml` the dev-dependencies `scx-make` and `scx-boolean`).
+
+### 63.1 API
+
+- `write(&[Part], root, &WriteOptions, &mut Cx) -> Result<Written, WriteError>` and `write_bodies(name, &[Body], ...)` for one part.
+- A `Part` has a name, `Body { name, body: &Brep }` items and `Child { part, placement: Frame, name }` items. A `Frame` is orthonormal and right-handed, so a placement is rigid by construction; the pin's `NotRigid` is gone.
+- `Written` holds the exchange and its text, the context's uncertainty, the `ADVANCED_FACE`, `EDGE_CURVE` and `VERTEX_POINT` of every face, edge and vertex written (by part and body), the entities whose accuracy is worse than the resolution, the validation properties written and the parts whose properties are not.
+- `WriteError` is typed (`Nothing`, `BadReference`, `Recursive`, `Body { part, body, cause }`, `Exchange`); each cause has a kind and a stable name. `BodyCause` names a face or edge the file has no form for, a shell of wires, a region with no single outer shell, a number that is not finite, and an undecided volume sign.
+- `validation_properties(&Exchange)` reads the properties back (also the way the tests check them).
+
+### 63.2 What is written
+
+- **Solids.** Each solid region is a `MANIFOLD_SOLID_BREP`, or a `BREP_WITH_VOIDS` when it has several shells. The outer shell of a region with several is the one whose certified volume sign (`scx_mass::volume_sign`) is positive; a region with one shell pays nothing. Voids are `ORIENTED_CLOSED_SHELL` with orientation `.T.` of shells whose faces point into the void.
+- **Sheets.** Faces with the same shell on both sides go to one `SHELL_BASED_SURFACE_MODEL`.
+- **Faces.** Every face of a solid is written with its normal out of the material and its loops counter-clockwise about it. A face whose natural normal points into the material (a hole's wall) has its loops and edge senses turned; `same_sense` says whether the written normal is the STEP surface's own. The STEP normal of a cylinder, cone, sphere or torus is the natural normal of a `Sense::Forward` surface only, so a reversed surface (any mirror image) gets `same_sense` turned. A plane and a NURBS surface always agree.
+- **Surfaces and curves.** Plane, cylinder, cone, sphere, torus, NURBS; line, circle, ellipse, parabola, hyperbola, NURBS. A reversed conic or surface is the same points with its frame's z turned over; a cone that narrows along its axis is the cone that widens along the opposite axis (STEP's semi-angle is positive). Every curve keeps its parameter, so `EDGE_CURVE.same_sense` is true.
+- **Poles.** A collapsed edge has no STEP form: its uses are left out, and a loop of nothing else is a `VERTEX_LOOP`. The reader (ST-poles) puts them back.
+- **Nothing is shared between solids.** A face between two solids is written once for each, with its own edges.
+- **Validation properties** (volume, surface area, centroid) per part, as the CAx-IF recommended practice for geometric validation properties names them (`PROPERTY_DEFINITION('geometric validation property', ...)` on the part's `PRODUCT_DEFINITION_SHAPE`, a `REPRESENTATION` of a `MEASURE_REPRESENTATION_ITEM` named `volume measure` or `surface area measure`, and a `CARTESIAN_POINT` named `centre point`). The values are `scx_mass::mass` at `WriteOptions::validation` (1e-6 relative by default). They are written only when the integrator's own error estimate is within the accuracy; otherwise the part is in `Written::omitted` with the cause.
+
+### 63.3 Sources
+
+- The pin's `write/product.rs` and `write/topology.rs` (reference and lessons): the product structure entities, the void and sheet layout, the side rule (first use fixes the face's side), the check that `same_sense` and the loops agree.
+- ISO 10303-42 through the public STEP Tools schema pages (`advanced_face`, `face_bound`, `oriented_closed_shell`, `brep_with_voids`): the normal is out of the material and the loops are counter-clockwise about it.
+- CAx-IF "Recommended Practices for Geometric and Assembly Validation Properties" (v4.2 text read; names and the entity chain above).
+- OCCT's STEP writer documentation, read for how it handles tolerances: the context carries one accuracy, shape healing on read repairs the rest.
+
+### 63.4 Decisions
+
+1. **The context states the document's resolution; per-entity accuracies are reported, and the read re-certifies them.**
+   - For: one context per document (the plan); the number means the same thing everywhere, and it is the accuracy the kernel keeps. The scx reader takes it as the allowance for gaps, certifies each gap past it and records a raise (`ImportReport::raised`), so the accuracy comes back from the geometry, not from a side channel. `Written::accuracies` names each worse entity by entity id.
+   - Against: ISO 10303-42 has no tolerance on an edge or a vertex, so a foreign reader that sews with the context's number alone may fail on a body whose edges are coarser. The pin wrote the loosest accuracy and one context per finer body.
+   - Mitigation: `ContextUncertainty::Loosest` writes the coarsest accuracy in the document (the resolution, each body's own and every edge and vertex's), still one context. Not the default, because it states less than the kernel knows and the scx reader would then take it as the allowance and record no raise.
+2. **Void and outer shells by certified volume sign, only where a region has several shells.**
+   - For: the region structure holds no nesting; the sign is certified and costs nothing for the common one-shell region.
+   - Against: a budget or `SignUndecided` failure is a write error (`BodyCause::Sign`). A shell whose volume is flat is `NoOuterShell`.
+3. **No pcurves.**
+   - For: the edge's 3-D curve and the surface say all; the reader gives each use its exact pcurve and does not read the file's. A pcurve in STEP's parameters needs a per-kind map (the `to_step` maps exist) and a `SURFACE_CURVE` with at most two uses.
+   - Against: a reader that wants pcurves fits them (OCCT's healing does). Open below.
+4. **Measures in SI base units.** The validation volume and area are in cubic and square metres with no prefix, since a prefixed area or volume unit is read both ways in the wild; the centroid is in millimetres. Against: the CAx-IF text read does not give the unit entity; this follows ISO 10303-41's `si_unit` names. Open below.
+5. **Placements are `Frame`s, not 4x4 matrices.** For: a frame cannot be non-rigid, so no rigidity check or error. Against: a caller with a matrix makes a frame first (`Frame::from_axes`).
+
+### 63.5 Adversarial check
+
+*Is "written right side out" proved, or only agreed with the reader?* Both. (a) The tests read the file without the reader: a planar body's signed volume from the entity graph (`1/3 sum p0 . A`, each face's area vector from its own bounds), which fails if a loop runs clockwise about the stated normal, and for the curved kinds each face's stated normal from the STEP surface's closed-form formula at the face's vertices. (b) The reader reads the file back and reports no `TurnedFace`, `TurnedShell` or `Recognized`: the reader turns a face when its `same_sense` disagrees with its loops, and a shell when its certified volume is negative. Two mutations of the writer (`same_sense` flipped; the edge senses not turned on a back-side face) each fail 4 and 2 of the 11 tests respectively.
+
+### 63.6 Tests (`tests/write.rs`, `write/geometry.rs`)
+
+| Test | Truth |
+|---|---|
+| `a_box_written_has_a_positive_signed_volume_from_its_own_entities` | 30 from the entities; 6 faces, 12 edges, 8 vertices; same counts on read; `parse(write(x)) == x`; context = the resolution |
+| `a_box_with_a_cavity_is_written_as_a_void_...` | `BREP_WITH_VOIDS`; 1000 - 27 from the entities |
+| `a_plate_with_a_round_hole_turns_faces_...` | 1600 - 36 pi; the hole's faces point into the material |
+| `a_cylinder_a_cone_a_ball_and_a_torus_...` | pi r^2 h, the frustum, the cone, 4/3 pi r^3, 2 pi^2 R r^2; every stated normal points out |
+| `a_mirrored_body_is_written_with_its_reversed_surfaces_facing_out` | the same four kinds under a reflection, every sense reversed |
+| `the_context_states_the_resolution_and_a_worse_entity_is_listed_by_its_entity` | `Resolution` and `Loosest`, the entity id of the worse vertex |
+| `one_context_serves_every_body_of_the_document` | one `GEOMETRIC_REPRESENTATION_CONTEXT` for two bodies |
+| `validation_properties_are_the_bodys_...` and `a_cavity_body_has_the_volume_...` | 30, 62, (2, -0.5, 6.5); 973, 654, a centroid with the cavity off centre |
+| `an_assembly_places_each_child_where_its_frame_says` | two placements of one body, read back as the frames |
+| `the_files_that_cannot_be_written_are_typed_errors` | `Nothing`, `BadReference`, `Recursive` |
+| `the_same_body_written_twice_is_the_same_bits` | determinism |
+| `a_nurbs_curve_is_written_...`, `a_nurbs_surface_is_written_...` | the Part 42 reader gives back degree, points, weights, knots, multiplicities |
+
+Not ported from `write_signed_volume.rs` (15 tests): the curved-face Green integrals over pcurves (the pin's file carries about 1,000 lines of an independent surface evaluator), the lofted, extruded and revolved B-spline solids and the rounded box (they need SP5's B-spline faces and SP6's procedural ones on the read side), the reversed-bound mutation tests (they edit a file and read it with the pin's reader; here the reader's `TurnedFace` and `TurnedShell` notes are the check, in every round trip), and the intersecting-holes case (a Boolean case, not a writer one). The cases they stand for that this writer covers are listed above.
+
+### 63.7 Cost
+
+New code, nothing existing changed. Release-equivalent (the `dev` profile here is optimised), one write, 20 runs:
+
+| Body | write, no validation | write, with validation | instances |
+|---|---|---|---|
+| box | 65 us | 244 us | 128 / 142 |
+| cylinder | 25 us | 1.43 ms | 58 / 72 |
+| torus | 16 us | 1.59 ms | 41 / 55 |
+
+Validation is the mass integral and is the cost; `without_validation()` skips it. Added work to existing paths: none (the read and the build are untouched; 113 scx-step tests pass).
+
+### 63.8 Bugs found
+
+None in other crates. One shape to note: `scx_surface` normals of a reversed `Cone` are in terms of the frame's z and the slope, so the radius along z is `r + k s h` (`s` the sense); the writer's cone and `surface_normal_agrees` rest on that and the mirror-image test proves it.
+
+### 63.9 Open
+
+- **Pcurves** (decision 3) and colours/styles are not written.
+- **Procedural surfaces** (`Surface::Procedural`) are `Unwritable::Surface`; writing their exact net, or a `SURFACE_OF_REVOLUTION` / `SURFACE_OF_LINEAR_EXTRUSION` for a recognised definition, waits for the SP6 reader to say what it reads back.
+- **NURBS faces** are written (the B-spline entities round-trip through the Part 42 reader, unit test) but a body with one does not read back until SP5.
+- **Validation units** (decision 4) should be checked against the CAx-IF text or a file from a conforming CAD system.
+- **Curved-face signed-volume check from the entities** (Green over lifted pcurves), the pin's `write_signed_volume` method, is left; the per-face normal check and the reader's own notes stand in.
+- The coarsest-accuracy context for foreign readers could carry the per-entity accuracies in a `PROPERTY_DEFINITION` the way some exporters do; not standard, so not done.
