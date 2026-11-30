@@ -856,3 +856,53 @@ fn polylines_and_splines_are_their_numbers_as_written() {
     let p = l.curve.point(0.25);
     near(p.y, 0.25, 1e-15, "line at a quarter");
 }
+
+/// A tetrahedron whose bottom face is a degenerate bilinear patch (a quad whose `v = 1` side is
+/// one point: the triangle as spline surfaces write it). The record's loop jumps along that
+/// side while its 3-D ends meet, so the build puts a collapsed edge there.
+fn triangle_patch_tetra(collapsed: bool) -> record::Brep {
+    let mut rec = tetra();
+    let a = [0.0, 0.0, 0.0];
+    let (b, c) = ([0.0, 1.0, 0.0], [1.0, 0.0, 0.0]);
+    let d = if collapsed { c } else { [1.0, 1.0, 0.0] };
+    rec.faces[0].surface = Surface::Spline {
+        u_knots: vec![0.0, 0.0, 1.0, 1.0],
+        v_knots: vec![0.0, 0.0, 1.0, 1.0],
+        points: vec![vec![a, c], vec![b, d]],
+    };
+    rec.faces[0].domain = [[0.0, 1.0], [0.0, 1.0]];
+    // Uses walk A -> B, B -> C, C -> A.
+    let walk = [
+        ([0.0, 0.0], [1.0, 0.0]),
+        ([1.0, 0.0], [1.0, 1.0]),
+        ([0.0, 1.0], [0.0, 0.0]),
+    ];
+    let Loop::Edges { edges } = &mut rec.faces[0].loops[0] else {
+        panic!("edges")
+    };
+    for (u, (from, to)) in edges.iter_mut().zip(walk) {
+        let (p, q) = if u.forward { (from, to) } else { (to, from) };
+        u.pcurve = segment2(p, q, 0.0, 1.0);
+    }
+    rec
+}
+
+#[test]
+fn a_loop_across_a_collapsed_side_of_a_spline_patch_gets_a_collapsed_edge() {
+    let built = build_it(&triangle_patch_tetra(true)).unwrap_or_else(|e| panic!("{e:?}"));
+    let b = built
+        .draft
+        .finish(&Document::default())
+        .unwrap_or_else(|u| panic!("{u:?}"))
+        .0;
+    let (v, a) = measures(&b);
+    near(v, 1.0 / 6.0, 1e-9, "volume");
+    near(a, 1.5 + 3f64.sqrt() / 2.0, 1e-9, "area");
+}
+
+#[test]
+fn a_jump_along_a_side_that_does_not_collapse_is_still_refused() {
+    // The patch is a true quad: the jump does not lie on one point.
+    let e = build_it(&triangle_patch_tetra(false)).unwrap_err();
+    assert!(matches!(e.cause, BuildCause::Pcurve(_)), "{e:?}");
+}

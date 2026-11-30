@@ -8362,3 +8362,50 @@ closed form; no test was weakened.
   For: no double counting. Against: the nine are matched by subject, not run against the same input.
 
 Added work on existing paths: none (tests only). New rows: none.
+## 69. PR1c as built (11-30)
+
+Records 4431 and 5413 of the Boolean replay now build, so `t_booleans` asks their Booleans.
+
+**Cause.** Both records hold a triangle written as a degenerate patch: a spline quad (4431 face 0) or a ball patch's
+rational spline (5413 face 1) one of whose sides is a single point (a row of equal control points). The record's loop
+runs the three real edges and its uv jumps by one whole side across the collapsed one, while the 3-D ends meet at one
+vertex. The pin accepts that (its loops close in space). `scx-import-sc` wrote the loop by the exact pcurve writer,
+which closes each joint in uv and refused it, `PcurveWriteError::LoopOpen` (gap 1.0), because it knows no pole of a
+spline surface (`poles()` knows a sphere's, a cone's apex and a horn torus). The record is valid and the pin is right to
+accept it; the refusal was our gap, not a defect of the record.
+
+**Built.** `build::at_collapsed_sides` (scx-import-sc, spline faces only): at each joint of an edge loop whose record uv
+jumps by more than 1e-6, it samples nine points on the straight uv segment from where the use before ends to where the
+next starts; if the surface is within the vertex's reach (zone, or its recorded accuracy) of that vertex at all of them,
+the side is collapsed and the build inserts a collapsed edge at the vertex, its pcurve that segment (a `Given`, the way
+the writer already takes a collapsed edge at no known pole). A jump that does not collapse is left to the writer, which
+refuses it as before. A use's uv ends are its spline pcurve's own domain ends: the record's pcurve parameter is not the
+edge's interval (a first version that read the pcurves at the interval missed on 5413).
+
+**Outcomes** (`booleans_count.txt`, two lines, none worse): 5413 `input` to `built truth+pin` (volume 30437.543482681, the
+pin's and the closed form's); 4431 `input` to `unsupported nurbs` (BO23, the NURBS Boolean, as its siblings; the pin
+builds it). Every other line is unchanged.
+
+**Work and time.** Added work: per edge loop of a spline face, two uv evaluations per use and, only at a joint whose uv
+jumps, nine surface evaluations; none for planes and analytic faces. The two cases ask in 0.3 s together. Whole replay,
+release, on a shared 20-core host at load 12-16: 40 s without the change, 43 s with it (after merging main; one
+earlier run read 66 s under heavier load); the documented 7.5 s was a quiet host. The two cases alone cost 0.3 s.
+
+**Tests.** New in `scx-import-sc/tests/build.rs`: `a_loop_across_a_collapsed_side_of_a_spline_patch_gets_a_collapsed_edge`
+(a tetrahedron whose bottom face is a degenerate bilinear patch: builds, finishes, volume 1/6 and area 1.5 + sqrt(3)/2
+at 1e-9) and `a_jump_along_a_side_that_does_not_collapse_is_still_refused` (a true quad: still a `Pcurve` refusal).
+None removed or weakened.
+
+**Decisions (JUDGED, for review).**
+- *Insert the collapsed edge in the build, not teach `scx-brep`'s writer a spline pole.* For: the build already inserts
+  collapsed edges for sphere, cone and torus poles (86 IS3) and `Given` is the writer's way to take a collapsed edge's
+  pcurve; scx-surface is not touched. Against: the writer still cannot meet a degenerate spline side for other
+  callers (a STEP file with such a patch). Open.
+- *Decide collapse by sampling the surface, not by reading the control net.* For: it covers a rational patch and any
+  degenerate side, and uses the document's zone. Against: nine samples could miss a side that leaves the vertex between
+  samples; that side is then not taken as collapsed and the refusal remains (the safe side).
+
+Sources: the pin's `to_kernel` handling as reference (it closes loops in space), the writer's own pole rules (63 §6.5),
+the record itself; no other kernel's code read.
+
+Proposed 04 row: `| 11-30 | Ruled 11-30 (coordinator), for review | PR1c: scx-import-sc inserts a collapsed edge where a spline face loop's uv jumps across a side the surface collapses to the loop vertex; records 4431 and 5413 build (5413 truth+pin; 4431 unsupported nurbs); no row worse. Accepted. | For: the record is valid and the pin builds it; the build already inserts pole edges. Against: the exact writer still knows no spline pole. Open: a writer-level spline pole (STEP callers). | 81 §69 |`
