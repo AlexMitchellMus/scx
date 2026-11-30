@@ -3138,3 +3138,74 @@ No test was removed.
 6. A gate narrowed to the moved faces' pairs, to cut the 200-330 µs the Full check costs.
 7. A test that finds a positive `outline_touch` on a body with two loops sharing a vertex.
 8. NURBS and procedural meets (OF3n).
+
+## MS-net as built (11-30)
+
+**Task.** Make the certified volume sign and enclosure fast on many-span rational NURBS nets. PF-proc left two costs. `scx_check::contract` signed the 32-span cubic-law blend body in 7-10 s (`net_volume_sign`). `enclose_net_volume` took about 20 s at width 1, so its test was ignored.
+
+**Built.** All changes are in `crates/scx-mass/src/patch.rs`, with two small helpers in `tseries.rs`. Nothing public changed.
+
+- **Patches.** The surface patch series (`nurbs`) is now the knot span's power form about the box's middle: `S = Σ c_kl (u − mu)^k (v − mv)^l`. The coefficients are found once per call by Cox-de Boor on polynomials in `d = x − m` (`basis`). Every knot difference in it is a constant, so nothing divides by a polynomial. The old form ran Cox-de Boor directly on the box series. The homogeneous point is then divided by the weight's series.
+- **Weight clip.** Where the box lies on the span, the weight's constant term is also met with `[min w_i, max w_i]` over the span's local weights. This holds because the basis is a non-negative partition of unity there (`Ser::clip_constant`).
+- **Trims.** A NURBS trim or edge curve over a box with no knot strictly inside it takes the same centred form (`curve_centred`, used by `coeffs2`/`coeffs3`). The form is Horner in `d = t − m` over the series, with the same weight clip. The scalar jet path still answers points, boxes across a knot, and boxes whose weight constant may vanish.
+- **Truncation contract.** The answer's first `n + 1` coefficients are the same bits at every degree asked: products and the quotient's recurrence only read lower terms, and the fallback choice reads only the constant term. So the `Recent` memo's cut contract holds. A test checks it.
+
+**Why it was slow (profiled with throwaway counters, removed).**
+
+1. *Infinite trims.* The planar faces next to the blend are trimmed by rational cubic NURBS pcurves made of C0 Bezier pieces (311 knots on the cubic case). `jet_over::<Ivl>` over a whole piece runs interval Cox-de Boor on the box, and the weight's enclosure there held zero. Every such cell's coefficients were `(−∞, ∞)`, so every cell on those faces became an infinite range cell: 4 474 of 16 252 range evaluations on the cubic sign, and 204 of 410 in setup alone.
+2. *Loose patches.* Interval Cox-de Boor over a box encloses each basis function's whole range independently (the dependency problem), so its width shrinks only linearly with the box. The power form about the middle is a centred form: each term's width is its coefficient times the half-width to that power.
+
+**Decisions.**
+
+- *Centred power form per span, in scx-mass (chosen).*
+  - For: exact per-span polynomials, so it is sound by construction, up to outward rounding. It is quadratic-or-better in width, finite over whole Bezier pieces, local to the integrator, and fixes both causes with one mechanism. The coefficients cost `O(p²)` polynomial operations per call, which is small next to the series products.
+  - Against: it duplicates span evaluation that scx-nurbs owns, and power-basis coefficients can grow on badly scaled spans (they are about the middle of the cell, not the span, so `|d|` stays at most half the cell).
+  - Adversarial check: is the clip sound when the box is only on the span by rounding? The clip applies only when `[lo, hi] ⊂ [k_i, k_{i+1}]` exactly, so a box past the span keeps the unclipped polynomial, which is the span's continuation as before. Could a weight that may vanish slip through on curves? It is refused by the constant-term test, and the jet path answers instead. Surfaces past their span were already the span's continuation, with the engine's `crosses` routing knot-crossing cells to the range path, which is unchanged.
+- *Fix `NurbsCurve::jet_over` in scx-nurbs instead (rejected).*
+  - For: every caller would benefit.
+  - Against: it is wider in scope (scx-nurbs is compared code and wasm-checked), and its point semantics are bit-for-bit pinned by other callers.
+  - Recorded as Open.
+- *Per-span Bezier extraction with convex-hull bounds (rejected for now).*
+  - For: Bernstein bounds are tight and keep the weight positive with no clip.
+  - Against: it gives a range, not Taylor coefficients. The engine needs a series for its Taylor cells, so it would only help the range cells.
+- *Sign decided at the first width excluding zero.* `sign_of` already does this, so nothing changed. With tight setup values the cubic sign is decided after 3 splits.
+- *Sliver bound for cells that straddle a knot only by rounding (not built).* Lines with `u = t` overshoot a knot by an ulp and send the cell to the range path. The width-1 enclosure still spends 1 247 range evaluations there. The targets were met without it, so it is Open.
+
+**Work counts** (debug profile, main box at load 30-45; cells, range/series evaluations, time):
+
+| case | before | after |
+|---|---|---|
+| cubic-law contract sign | 29 555 cells, 16 252 range (4 474 infinite), 37 934 series, 21.5 s | 857 cells, 204 range (0 infinite), 216 series, 43 ms |
+| linear-law sign | 13 570 cells, 6.9 s | 169 cells, 7 ms |
+| width-1 net enclosure | 34 066 cells, 16 885 range, 51 145 series, 22.3 s (test 29 s) | 2 822 cells, 1 247 range, 4 590 series, 2.1 s (test 1.0 s in nextest) |
+| scx-mass `an_enclosure_across_a_c0_knot_holds_its_closed_form` (the only scx-mass test reaching the changed code) | enclose 516 cells, 128 ms; signs 92 cells each | 160 cells, 11 ms; signs settle at setup, 44 cells |
+| scx-mass analytic bodies | — | 0 calls into the changed code (counted), so the same work |
+
+BL-ins's tilted bar (a closed rim round of radius 1 and a held-setback chamfer on a round bar cut by a plane at 20°; `scx-blend/tests/insert.rs` on that branch) was probed with that branch's insertion and this scx-mass. `scx_check::contract` now passes at every seam tried: the round in 4.1 s (seams 0° and 90°) and 6.0 s (37°), the chamfer in 0.44-0.66 s. Before, the sign stayed `SignUndecided` at its cell cap after 20-55 s. That branch's `solid` helper can now ask the contract.
+
+The scx-mass suite's wall times moved within the box's load noise (repeated runs of the same test varied 1.3-3.5 s on both versions).
+
+**Tests.**
+
+- New in `patch.rs`: `a_rational_patch_series_over_a_span_box_holds_every_sample` (a rational surface over a whole span box: finite, and the point and both partials hold 49 sampled jets).
+- New in `patch.rs`: `a_rational_trim_over_a_whole_piece_is_finite_and_holds_its_jets` (a rational C0 cubic trim with weights 0.2-5 over whole pieces and a part of one: finite coefficients that hold `C^(k)/k!` at 9 samples; a lower degree gives the same bits).
+- `the_net_bodys_enclosure_is_tight_on_a_many_span_net` is no longer ignored.
+- No test was removed or weakened.
+
+**Bugs found.** None in the existing code. The infinite rational interval jets are a looseness, not an unsoundness.
+
+**Sources.**
+
+- Read for this task: Wikipedia, "Interval arithmetic". It covers the dependency problem, and the mean-value form as the degree-0 Taylor interval extension about the midpoint.
+- Standard texts relied on from background, not re-read here:
+  - Moore, Kearfott and Cloud, *Introduction to Interval Analysis* (2009): centred forms and their quadratic order.
+  - Piegl and Tiller, *The NURBS Book*: the span-local basis, the partition of unity and non-negativity behind the weight clip, and a span's power-basis form.
+  - Makino and Berz's Taylor models: a polynomial about the middle plus a remainder, which the existing `Ser` cells already follow.
+- The pin was not the model for this change, and its integrator was not compared. The difftest group `t_mass` is the net.
+
+**Open.**
+
+1. The sliver bound for cells across a knot only by rounding (about 44% of the width-1 range cells).
+2. The same centred form inside `scx_nurbs::NurbsCurve::jet_over` for its other callers.
+3. The tilted-bar round's contract still takes 4-6 s. It is not profiled, and the sliver bound (item 1) may be most of it.
+4. Power-form coefficient growth on spans far wider than the cell is untested at extreme scales.
