@@ -13994,3 +13994,120 @@ Newly built:
 - `oblate-spheroid-grown` (and the shell spheroids), `Unsupported/Kind`: the section route has no band about an ellipse (its parallel curve is not a conic). A procedural `Offset` of the revolution has no normal at its poles. A later route could be a certified parallel-curve generator.
 - CO19b remainder, 8 `Collapses`: `blind-bored-block`, `drilled-plate` ×2, `wide-hole-plate`, `pocketed-block`, `recessed-plate`, `windowed-plate` and `l-block-rounded-inside`, each grown past a hole, pocket or round. Their truths carry dimples about the hole axes, or rounds that are not one turned section, so they need a 3D route (moved faces with edge tubes and vertex balls as a Boolean, or a local section about each hole's axis). They are not settled here.
 - `dumbbell-split`: it would leave two bodies, which the single-piece rule refuses.
+
+## 104. MR1v as built (11-30)
+
+Row MR1v (§89.7 Open 5): the radial pass far out spent 38,000-75,000 units per fillet
+fixture. Branch `mr1v`, from a3576038. One module changed: `scx-check/src/radial.rs`.
+
+### 104.1 Cause, measured
+
+The row guessed the rail normal's enclosure. A per-edge trace (side-channel `eprintln`, not
+committed) showed otherwise. On `862 far` two rail edges (12, 13) carried 3,714 and 3,697
+kinks, against none in place, and the kinks spent 44,466 of the pass's 44,672 units. Each
+kink is an empty piece, so it costs both sides' leavings plus a run of its own. The normals
+were not the cost: `Surface::normal_over` already works about the patch's middle
+(`About::Middle`, MR1i).
+
+The kinks come from `jumps`, which MR1i added to keep smooth full-multiplicity knots uncut.
+It read the two one-sided derivatives with `NurbsCurve::jet`. The jet takes the quotient
+`(A' - w' C) / w` with `A` summed from weighted points about the origin, so its rounding is
+about `|w'| ulp(C)`, which grows with the distance. A diagnostic over the 8,190 full-multiplicity
+knots of `862` (in place and far) put the jet's relative jump at 1.04e-7 on 7,411 far knots,
+past `TIED` = 1e-9. The same knots' control legs (below) differ by 0 or 4.5e-13. The far rails
+are smooth; only the reading was not.
+
+### 104.2 Built
+
+`jumps(n, k, first)` reads the one-sided derivatives from the control legs where the knot's
+run is exactly the degree `p` long (new `legs`). There the curve passes through the one
+control point `P_j`, `j = first - 1`, and the first derivative's control points
+(Piegl-Tiller eq. 3.4) with the quotient rule at `w = w_j` give
+
+`C'(k-) = p w_{j-1} (P_j - P_{j-1}) / (w_j (U_{j+p} - U_j))`,
+`C'(k+) = p w_{j+1} (P_{j+1} - P_j) / (w_j (U_{j+p+1} - U_{j+1}))`.
+
+Only differences of neighbouring points enter, so the rounding is relative to the legs
+wherever the curve sits. Any other run (degree 0, a run longer than the degree, legs off the
+ends) reads the jet as before. A NaN still reads as a jump. The test `TIED` and the cut
+rule are unchanged. As before, leaving a knot uncut is sound: a piece across it encloses both
+sides.
+
+### 104.3 Decision (proposed ruling)
+
+**Kinks from the control legs, not from the jet.** For: exact differences of the stored
+data; no placement term; cheaper than two jets (no basis evaluation); the in-place kink sets
+are unchanged on the whole corpus (below). Against: a second way to read a derivative, valid
+for one knot shape only (multiplicity exactly `p`), with the jet kept as the fallback.
+Alternatives: (a) the jet about `P_j` (an `About` form for curves in scx-nurbs, as surfaces
+have). It costs as much as today plus a new public form in another crate, for the same
+answer at these knots. (b) Widen `TIED` by a placement allowance `p ulp(|P|) / |leg|`. That
+makes the cut depend on placement, and it hides true small jumps far out, which (a) and the
+legs keep. Adversarial: the legs say "smooth" where the jet said "jump". Is any such knot a
+real corner? No: the legs are the curve's exact one-sided derivatives at that knot, and
+a missed cut only widens a piece, never changes an answer, so the worst case is Open, not wrong.
+Sources: Piegl and Tiller, *The NURBS Book*, §3.3 (derivative control points) and §4.3
+(rational derivatives); Higham, *Accuracy and Stability*, ch. 3-4 (rounding of sums relative
+to their terms). The pin has no kink cut (its radial order has no per-run certificate); this
+row's cut and its reading are ours (MR1i).
+
+### 104.4 Work counts (release difftest probe on a shared server, side-channel counters, not committed)
+
+Whole fillets corpus, every call that builds, in place (122) and far (107), `check(Import)`
+on each result. Before a3576038, after this branch:
+
+- **Decisions:** the findings and undecided lists (hashed) are identical on all 229 rows.
+- **In place:** the check work and radial work are identical on every row (radial total
+  19,640 -> 19,640; check total 2,077,092 -> 2,077,092). No knot changed side.
+- **Far:** the radial work went from 428,060 to 25,762 in total, and the kinks from 67,146 to 37.
+  Nine fixtures changed; the rest are identical.
+
+Those nine. "Time" is the check's wall time, the minimum of two sequential runs (single
+light slot, shared host):
+
+| fixture | radial work | check work | time |
+|---|---|---|---|
+| 862 box-edge far | 44,672 -> 206 | 308,949 -> 264,483 | 3.92 -> 2.15 s |
+| 862 box-edge in | 166 -> 166 | 3,315 -> 3,315 | 0.05 -> 0.04 s |
+| oblique cone r1.5 far | 75,498 -> 218 | 744,736 -> 669,456 | 6.51 -> 6.12 s |
+| oblique cone r1.5 in | 118 -> 118 | 372,952 -> 372,952 | 3.36 -> 3.30 s |
+| box-edge r3 far | 44,702 -> 278 | 382,587 -> 338,163 | 4.44 -> 2.66 s |
+| box-edge r3 in | 166 -> 166 | 3,395 -> 3,395 | 0.04 -> 0.04 s |
+| 4332 spline-rim chamfer far | 43,614 -> 250 | 6,791,973 -> 6,748,609 | 4.04 -> 3.69 s |
+| 4332 spline-rim chamfer in | 70 -> 70 | 157,275 -> 157,275 | 1.31 -> 1.31 s |
+| variable 1-to-5 far | 40,150 -> 70 | 302,997 -> 262,917 | 2.26 -> 1.87 s |
+| variable 1-to-5 in | 38 -> 38 | 22,623 -> 22,623 | 0.16 -> 0.15 s |
+| pipe-on-plate r2 far | 40,134 -> 378 | 505,136 -> 465,380 | 5.69 -> 4.40 s |
+| pipe-on-plate r2 in | 230 -> 230 | 3,780 -> 3,780 | 0.05 -> 0.04 s |
+| l-bracket inside far | 38,970 -> 282 | 303,271 -> 264,583 | 3.58 -> 2.15 s |
+| l-bracket inside in | 178 -> 178 | 3,343 -> 3,343 | 0.04 -> 0.04 s |
+| boss-root r2 far | 38,390 -> 264 | 509,042 -> 470,916 | 5.64 -> 4.88 s |
+| boss-root r2 in | 264 -> 264 | 149,434 -> 149,434 | 1.52 -> 1.47 s |
+| hole top rim r1 far | 38,382 -> 268 | 425,058 -> 386,944 | 5.23 -> 4.20 s |
+| hole top rim r1 in | 264 -> 264 | 116,150 -> 116,150 | 1.22 -> 1.20 s |
+
+The far radial pass now costs what the near one does (within 1.6x, against 100-640x before).
+What is left of the far check's extra work is the gaps pass (MR1t's class, §89.3); the radial
+pass no longer adds to it. No work is added on any path.
+
+### 104.5 Tests
+
+`radial::tests::smooth_knots_stay_smooth_far_out` (new). Rational Hermite spans of a
+parabola, each junction placed first and its neighbours at `J -+ (h/2) T` (exact), so the
+stored curve is exactly `C^1`. Checks: no kinks in place or 1e6 out; the legs' derivatives
+equal the jet's in place to 1e-12; one leg bent 1e-3 out of plane far out is still a kink.
+With `jumps` reading the jet (as on main), the far assertion fails with 32 false kinks of
+39. `kinks_are_the_knots_where_the_derivative_jumps` passes unchanged. No test removed or
+weakened.
+
+### 104.6 Checks
+
+fmt clean; `cargo clippy -p scx-check --all-targets -- -D warnings` clean;
+`cargo nextest run -p scx-check` (see the hand-back for tails). No compared code changed (scx-check is not in the
+difftest's pin comparisons), so no difftest group; the corpus probe above replaced it.
+
+### 104.7 Open
+
+1. `4332 far` keeps 24 kinks (0 in place), 180 units: knots whose stored far data jumps
+   past `TIED` (the far build's rounding, not the reading). Cheap; left.
+2. The far gaps pass (2-100x in place) is MR1t's, untouched here.
