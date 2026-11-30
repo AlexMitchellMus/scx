@@ -381,10 +381,22 @@ fn near_segment(p: P, a: P, b: P) -> f64 {
     norm(sub(p, [a[0] + t * ab[0], a[1] + t * ab[1]]))
 }
 
-/// Whether the segments `ab` and `cd` cross or touch.
+/// Whether the segments `ab` and `cd` cross or touch (two on one line meet only where their
+/// ranges overlap: collinear and apart is apart).
 fn segments_meet(a: P, b: P, c: P, d: P) -> bool {
     let (o1, o2) = (cross(sub(b, a), sub(c, a)), cross(sub(b, a), sub(d, a)));
     let (o3, o4) = (cross(sub(d, c), sub(a, c)), cross(sub(d, c), sub(b, c)));
+    if o1 == 0.0 && o2 == 0.0 && o3 == 0.0 && o4 == 0.0 {
+        // On one line (or a point): they meet where their ranges along it overlap.
+        let [ax, ay, bx, by, cx, cy, dx, dy] = [a[0], a[1], b[0], b[1], c[0], c[1], d[0], d[1]];
+        let along_y = (by - ay).abs() + (dy - cy).abs() > (bx - ax).abs() + (dx - cx).abs();
+        let (p, q, r, t) = if along_y {
+            (ay, by, cy, dy)
+        } else {
+            (ax, bx, cx, dx)
+        };
+        return p.min(q) <= r.max(t) && r.min(t) <= p.max(q);
+    }
     o1 * o2 <= 0.0 && o3 * o4 <= 0.0
 }
 

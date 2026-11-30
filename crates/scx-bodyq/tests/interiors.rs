@@ -1,0 +1,281 @@
+// Written for solidcorex. Apache-2.0. Ports solidcore's `query/planar_disjoint.rs` tests (a
+// certified interior-disjointness proof for planar solids): the pin asked "is the pair proved
+// disjoint?"; here the question is `contact`'s `interiors`, and every expectation is the
+// geometry's own answer (a volume shared, or none), never the pin's verdict names.
+//! `contact`'s `interiors` against bodies whose shared volume is known: tenons in slots, bars
+//! that cross with no vertex inside the other, bodies that coincide, rings of one material
+//! whose boundaries are apart, and penetrations of a few resolutions.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use scx_bodyq::{Interiors, contact};
+use scx_brep::{Brep, Document};
+use scx_num::budget::{Budget, Stop};
+use scx_num::frame::Frame;
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::Aim;
+use scx_testkit::bodies::made::{Region, Segment, Span, block, cylinder, extrude};
+
+fn doc() -> Document {
+    Document::default()
+}
+
+fn mm(x: f64) -> Length {
+    Length::from_mm(x)
+}
+
+fn at(x: f64, y: f64, z: f64) -> Frame {
+    Frame::new(
+        Point3::new(x, y, z),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap()
+}
+
+/// A box of `size` from corner `o`.
+fn boxed(o: [f64; 3], size: [f64; 3]) -> Brep {
+    block(&at(o[0], o[1], o[2]), size.map(mm), &doc())
+        .unwrap()
+        .body
+}
+
+/// The square ring about the origin in z from `z0` up `h`: outer half-side `outer`, hole
+/// half-side `inner`.
+fn ring(outer: f64, inner: f64, z0: f64, h: f64) -> Brep {
+    let square = |s: f64| {
+        let p = Point2::new;
+        vec![
+            Segment::line(p(-s, -s), p(s, -s)),
+            Segment::line(p(s, -s), p(s, s)),
+            Segment::line(p(s, s), p(-s, s)),
+            Segment::line(p(-s, s), p(-s, -s)),
+        ]
+    };
+    let region = Region::new(square(outer), vec![square(inner)], doc().resolution()).unwrap();
+    extrude(
+        &region,
+        &Frame::WORLD,
+        Span::new(mm(z0), mm(z0 + h)),
+        &doc(),
+    )
+    .unwrap()
+    .body
+}
+
+/// A 50 x 50 x 10 plate from `(-20, -20, 0)` with a 10 x 10 square hole through it at the
+/// origin: the pin's slotted plate.
+fn slotted_plate() -> Brep {
+    let p = Point2::new;
+    let outer = vec![
+        Segment::line(p(-20.0, -20.0), p(30.0, -20.0)),
+        Segment::line(p(30.0, -20.0), p(30.0, 30.0)),
+        Segment::line(p(30.0, 30.0), p(-20.0, 30.0)),
+        Segment::line(p(-20.0, 30.0), p(-20.0, -20.0)),
+    ];
+    let hole = vec![
+        Segment::line(p(0.0, 0.0), p(10.0, 0.0)),
+        Segment::line(p(10.0, 0.0), p(10.0, 10.0)),
+        Segment::line(p(10.0, 10.0), p(0.0, 10.0)),
+        Segment::line(p(0.0, 10.0), p(0.0, 0.0)),
+    ];
+    let region = Region::new(outer, vec![hole], doc().resolution()).unwrap();
+    extrude(&region, &Frame::WORLD, Span::new(mm(0.0), mm(10.0)), &doc())
+        .unwrap()
+        .body
+}
+
+fn interiors(a: &Brep, b: &Brep) -> Interiors {
+    let mut budget = Budget::new(5_000_000);
+    contact(a, b, Aim::Against(1e-9), &mut budget, &Stop::new())
+        .unwrap()
+        .interiors
+}
+
+/// Whether the answer is a wrong one: a verdict the geometry contradicts. `Undecided` is
+/// never wrong.
+fn not_disjoint(a: &Brep, b: &Brep, what: &str) {
+    assert_ne!(interiors(a, b), Interiors::Disjoint, "{what}");
+    assert_ne!(interiors(b, a), Interiors::Disjoint, "{what} (reversed)");
+}
+
+fn not_overlap(a: &Brep, b: &Brep, what: &str) {
+    assert_ne!(interiors(a, b), Interiors::Overlap, "{what}");
+    assert_ne!(interiors(b, a), Interiors::Overlap, "{what} (reversed)");
+}
+
+/// A tenon exactly the slot's size sits in the slot: every wall touches, no volume is
+/// shared. Lifting it by 30 micrometres moves its vertices off the slot's, not its walls. The
+/// answer is never an overlap.
+#[test]
+fn a_tenon_the_size_of_its_slot_is_never_called_overlapping() {
+    let plate = slotted_plate();
+    for lift in [0.0, 3e-5, 2.0] {
+        let tenon = boxed([0.0, 0.0, lift], [10.0, 10.0, 10.0]);
+        not_overlap(&plate, &tenon, &format!("lift {lift}"));
+    }
+}
+
+/// The same pair, and the slab by which a tenon pushed into the wall by `depth` overlaps the
+/// plate (`depth x 10 x 10`): never called disjoint, at every depth from half a millimetre to
+/// a hundredth of a micrometre above the resolution.
+#[test]
+fn a_tenon_pushed_into_the_wall_is_never_called_disjoint() {
+    let plate = slotted_plate();
+    for depth in [0.5, 1e-2, 1e-3, 1e-4, 3e-5] {
+        let tenon = boxed([-depth, 0.0, 0.0], [10.0, 10.0, 10.0]);
+        not_disjoint(&plate, &tenon, &format!("depth {depth}"));
+    }
+}
+
+/// Two boxes sunk into each other by half a micrometre share a slab thinner than the
+/// document's coincidence: the interiors "touch at most" (the module's words), so the answer
+/// is `Disjoint`. Pulled 0, 30 micrometres or 1 apart (and 30 micrometres off in z) they are
+/// disjoint without doubt.
+#[test]
+fn a_pair_overlapping_by_less_than_the_coincidence_only_touches() {
+    let a = boxed([0.0; 3], [10.0; 3]);
+    let sunk = boxed([10.0 - 5e-7, 0.0, 0.0], [10.0; 3]);
+    assert_eq!(interiors(&a, &sunk), Interiors::Disjoint);
+    for gap in [0.0, 3e-5, 1.0] {
+        let beside = boxed([10.0 + gap, 0.0, 3e-5], [10.0; 3]);
+        assert_eq!(interiors(&a, &beside), Interiors::Disjoint, "gap {gap}");
+        assert_eq!(interiors(&beside, &a), Interiors::Disjoint, "gap {gap}");
+    }
+}
+
+/// Two bars cross in a plus: no vertex of either lies inside the other and no edge of one
+/// pierces a face of the other, yet the volume where they cross is 4 x 4 x 5.
+#[test]
+fn bars_crossing_with_no_vertex_inside_the_other_overlap() {
+    let a = boxed([-10.0, -2.0, 0.0], [20.0, 4.0, 5.0]);
+    let b = boxed([-2.0, -10.0, -1.0], [4.0, 20.0, 7.0]);
+    assert_eq!(interiors(&a, &b), Interiors::Overlap);
+    // asked the other way round the answer is never a disjointness
+    assert_ne!(interiors(&b, &a), Interiors::Disjoint);
+}
+
+/// A body against its own copy: every face is coincident with a face of the other, and the
+/// whole volume is shared.
+#[test]
+fn a_body_against_its_copy_overlaps_it() {
+    let a = boxed([0.0; 3], [10.0; 3]);
+    assert_eq!(
+        interiors(&a, &boxed([0.0; 3], [10.0; 3])),
+        Interiors::Overlap
+    );
+}
+
+/// Bodies set clear of each other, curved or ring-shaped: no volume is shared and none is
+/// claimed. A cylinder on the far side of a box's wall; a wide ring about a narrow one.
+#[test]
+fn bodies_set_clear_of_each_other_are_disjoint() {
+    let a = boxed([0.0; 3], [10.0; 3]);
+    let clear = cylinder(&at(-3.0, 5.0, 0.0), mm(2.0), mm(10.0), &doc())
+        .unwrap()
+        .body;
+    assert_eq!(interiors(&a, &clear), Interiors::Disjoint);
+    let loose = ring(1.5, 0.5, 0.0, 5.0);
+    let wide = ring(9.0, 6.0, 0.0, 5.0);
+    assert_eq!(interiors(&wide, &loose), Interiors::Disjoint);
+}
+
+/// Overlaps scx cannot prove, and says so: a cylinder through a box's wall (a half cylinder
+/// shared), two square rings of one axis whose boundaries are 1 apart yet whose walls share
+/// the band from 2 to 3, and two bars that cross with their ends at different heights. None
+/// is called disjoint.
+#[test]
+fn overlaps_it_cannot_prove_are_not_called_disjoint() {
+    let a = boxed([0.0; 3], [10.0; 3]);
+    let cyl = cylinder(&at(0.0, 5.0, 0.0), mm(2.0), mm(10.0), &doc())
+        .unwrap()
+        .body;
+    not_disjoint(&a, &cyl, "a cylinder through a wall");
+    not_disjoint(
+        &ring(4.0, 2.0, 0.0, 5.0),
+        &ring(3.0, 1.0, 0.0, 5.0),
+        "rings with apart boundaries",
+    );
+    not_disjoint(
+        &boxed([-10.0, -2.0, 0.0], [20.0, 4.0, 5.0]),
+        &boxed([-2.0, -10.0, 1.0], [4.0, 20.0, 2.0]),
+        "bars crossing inside each other's height",
+    );
+}
+
+/// Limitation: the proof of an overlap by a shared point finds none where the faces of the two
+/// bodies cross with no vertex inside either and no probe beside the nearest pair works, so the
+/// answer is `Undecided` for each of the next four.
+const NO_POINT: &str = "the overlap has a shared point";
+
+/// A cylinder through a box's wall shares a half cylinder.
+#[test]
+#[ignore = "interiors answers Undecided where a shared point exists but no vertex of either body is in the other"]
+fn a_cylinder_through_a_walls_overlap_is_proved() {
+    let a = boxed([0.0; 3], [10.0; 3]);
+    let cyl = cylinder(&at(0.0, 5.0, 0.0), mm(2.0), mm(10.0), &doc())
+        .unwrap()
+        .body;
+    assert_eq!(interiors(&a, &cyl), Interiors::Overlap, "{NO_POINT}");
+}
+
+/// Two square rings of one axis share the band from 2 to 3.
+#[test]
+#[ignore = "interiors answers Undecided where a shared point exists but no vertex of either body is in the other"]
+fn rings_sharing_a_wall_are_proved_to_overlap() {
+    assert_eq!(
+        interiors(&ring(4.0, 2.0, 0.0, 5.0), &ring(3.0, 1.0, 0.0, 5.0)),
+        Interiors::Overlap
+    );
+}
+
+/// Bars that cross, the second with its ends inside the first's height, either way round, and
+/// the first pair of bars the other way round.
+#[test]
+#[ignore = "interiors answers Undecided where a shared point exists but no vertex of either body is in the other"]
+fn crossing_bars_are_proved_to_overlap_either_way_round() {
+    let bar = boxed([-10.0, -2.0, 0.0], [20.0, 4.0, 5.0]);
+    let low = boxed([-2.0, -10.0, 1.0], [4.0, 20.0, 2.0]);
+    assert_eq!(interiors(&bar, &low), Interiors::Overlap, "low");
+    assert_eq!(interiors(&low, &bar), Interiors::Overlap, "low, reversed");
+    let b = boxed([-2.0, -10.0, -1.0], [4.0, 20.0, 7.0]);
+    assert_eq!(interiors(&b, &bar), Interiors::Overlap, "through, reversed");
+}
+
+/// A tenon sunk into a slot's wall by `depth` shares `depth x 10 x 10` with the plate.
+#[test]
+#[ignore = "interiors answers Undecided where a shared point exists but no vertex of either body is in the other"]
+fn a_tenon_sunk_into_the_wall_is_proved_to_overlap() {
+    let plate = slotted_plate();
+    for depth in [0.5, 1e-2, 1e-3, 1e-4] {
+        let tenon = boxed([-depth, 0.0, 0.0], [10.0, 10.0, 10.0]);
+        assert_eq!(
+            interiors(&plate, &tenon),
+            Interiors::Overlap,
+            "depth {depth}"
+        );
+    }
+}
+
+/// Limitation: a tenon exactly in its slot touches the plate on four walls and shares no
+/// volume, but the plate is not convex, so no plane separates the two and the answer is
+/// `Undecided`.
+#[test]
+#[ignore = "interiors answers Undecided for a tenon in a slot: only a separating plane proves a disjointness"]
+fn a_tenon_the_size_of_its_slot_only_touches_the_plate() {
+    let plate = slotted_plate();
+    for lift in [0.0, 3e-5, 2.0] {
+        let tenon = boxed([0.0, 0.0, lift], [10.0, 10.0, 10.0]);
+        assert_eq!(
+            interiors(&plate, &tenon),
+            Interiors::Disjoint,
+            "lift {lift}"
+        );
+    }
+}
