@@ -391,8 +391,12 @@ impl Builder<'_> {
             let mut uses = Vec::new();
             for oid in refs(lid, lp, 1)? {
                 let oe = get(self.ex, oid)?;
+                // A SEAM_EDGE is an oriented_edge with the pcurve it runs along (ISO 10303-42);
+                // its edge and orientation are where an ORIENTED_EDGE has them, and the pcurve
+                // is not read (the edge's own curve is).
                 let op = oe
                     .record("ORIENTED_EDGE")
+                    .or_else(|| oe.record("SEAM_EDGE"))
                     .ok_or_else(|| wrong(oe, oid, "ORIENTED_EDGE"))?;
                 let ec = reference(oid, op, 3)?;
                 let along = boolean(oid, op, 4)?;
