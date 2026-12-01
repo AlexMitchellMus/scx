@@ -15287,3 +15287,31 @@ committed. The run covered `fillets_corpus_progress` (307 calls) and `blend_repl
   if a cell is proved `Outside`. This is unchanged from main.
 - The 1932 extra tests could share one `leave::candidates` list per tracer face (now built per
   call).
+
+## CO34 as built (12-01)
+
+The recipe layer gains the seamed base the three `*-turned-*` edit cases need. Recipes only (`benches/common/edit_cases.rs`); no library source changed.
+
+**Recipe.** The descriptions make one part "turned" about the axis before the union: the same solid, its surface's seam moved, so the rim where the two parts meet is two edges and its round two faces. A part's frame carries the seam (`Part` frame x axis), so a turned part is the plain part with its frame x at `(cos t, sin t, 0)`: no new library constructor. `turned_part` builds it; the plan is a union of the two parts, then `round_rim` (a radius-1 round on the rim circle, picked by `Pick::Circle`), then the edit deletes every torus face (the new `Sel::Torus`, since the round's two faces have no fixed picking point once a seam splits them).
+- `domed-post-cap-turned-rounds-deleted`: ball about (0, 0, 3), radius 5, frame turned 1.5, cut to z >= 6 by a block, united with the cylinder (r 4, h 6).
+- `double-frustum-turned-rounds-deleted`: upper frustum (radii 5 to 2 at z = 4) turned 2.0, united with the lower (3 to 5).
+- `turned-post-cone-turned-rounds-deleted`: cone (5 to 2 at z = 6) turned 1.0, united with the cylinder (r 5, h 6).
+The pin has no recipe for a Boolean-of-parts base through `B::Plan`, so these run scx only (pin column "-", as the other plan bases).
+
+**Result.** All three bases build, and the round is two torus faces (a unit test holds it). The deletion is then refused by a typed name, `Unsupported/Delete/MixedLoops`: the gap is a ring of two faces whose rim circles are each two edges, which `delete_faces` does not heal (LO14 covers a cap with a ring of side faces, not a seam-split round). No body is returned, so none is wrong. The cause is a library gap, not the recipe; the plain-profile siblings (`domed-post-round-deleted`, `turned-post-round-deleted`) build.
+
+**Counts** (release `bbench --no-pin edit`, cases at fd392175, one binary built before and one after, run back to back; `perf stat -e instructions`, two runs each):
+
+| | no recipe | built / refused / wrong | instructions |
+|---|---|---|---|
+| before (6d41ad1c) | 3 | 41 / 9 / 0 | 1.2461G, 1.2441G |
+| after | 0 | 41 / 12 / 0 | 1.2867G, 1.2863G |
+
+The +41M (3.3%) is the three bases built (Booleans and a blend each) and their refused deletes. The 41 built cases run unchanged code.
+
+**Tests.** Added in `edit_cases.rs`: `the_seamed_bases_have_a_round_of_two_faces` (each base builds, has two torus faces, and the edit's answer is a body or a typed refusal, never `base:` or `pick:`). The existing `every_edit_draft_sweep_and_loft_case_has_a_recipe_or_a_reason` now sees no `Lookup::No` among the edit group. None changed or removed.
+
+**Checks.** fmt; clippy `-p scx-bench --all-targets -D warnings`; `xtask lint`; nextest of scx-bench (see the hand-back).
+
+**Open.**
+- `delete_faces` of a round split into two faces by seams (the three cases): the gap's rim circles are each two edges. A candidate is merging the round's faces first (they share one torus), then the known cap-and-ring route.
