@@ -20,7 +20,7 @@ use scx_brep::{Brep, Document};
 use scx_make::{Screw, Walls, block, cylinder, screw};
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
-use scx_num::frame::Frame;
+use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -163,4 +163,71 @@ fn a_plane_square_to_the_axis_cuts_the_thread_along_rulings() {
             5.5 * PI,
         );
     }
+}
+
+/// The bbench `coil` (CO33): a disk of radius 0.5 at (7, 0.75), screwed two turns at pitch
+/// 2.5 about the y axis, joined into one tube, united with a rod of radius 2 and length 15
+/// leaning through it. Its walls close round the profile, so each face's box spans the
+/// period of the profile's direction and a few ulps more; the net is read over that period.
+/// Truth: the tube is `7 pi^2` (Pappus: the disk's area times its centre's path round the
+/// axis, two turns) and the rod `60 pi`, so the union lies between the rod and their sum, and
+/// within the walls' read bound times their area (1e-5 x 480) of the brep-bench oracle's
+/// volume, 255.25976710721136 (`corpus/brep-bench.tsv`). The common part is not built yet:
+/// a cut wall's trimming curve has no certified pcurve, refused as `Pcurve` by name.
+#[test]
+fn the_coil_unites_with_a_leaning_rod() {
+    let doc = Document::default();
+    let disk = Segment::circle(Point2::new(7.0, 0.75), 0.5, Sense::Forward);
+    let region = Region::new(vec![disk], vec![], doc.resolution()).unwrap();
+    let motion = Screw {
+        pitch: 2.5,
+        turns: 2.0,
+        law: vec![],
+        walls: Walls::Joined,
+    };
+    let down = frame([0.0; 3], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+    let coil = screw(&region, &down, &motion, &doc).unwrap().body;
+    let unit = |v: [f64; 3]| {
+        let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+        [v[0] / l, v[1] / l, v[2] / l]
+    };
+    let d = unit([-1.0, 2.5, 1.0]);
+    let x = unit([1.0 - d[0] * d[0], -d[0] * d[1], -d[0] * d[2]]);
+    let rod = cylinder(
+        &frame([2.5, -6.5, 0.5], d, x),
+        Length::from_mm(2.0),
+        Length::from_mm(15.0),
+        &doc,
+    )
+    .unwrap()
+    .body;
+    let tube = 7.0 * PI * PI;
+    let bar = 60.0 * PI;
+    let (zone, area) = (1e-5, 480.0);
+    assert!((volume(&coil) - tube).abs() <= zone * area, "tube");
+    let united = run(&coil, &rod, BooleanOp::Union);
+    let bad = violations(
+        &united.edit(),
+        Tolerance {
+            space: 1e-5,
+            uv: 1e-9,
+        },
+    );
+    assert!(bad.is_empty(), "{bad:?}");
+    assert!(procedural(&united) > 0, "no procedural wall kept");
+    let u = volume(&united);
+    assert!(u > bar && u < tube + bar, "the rod meets the tube: {u}");
+    assert!((u - 255.259_767_107_211_36).abs() <= zone * area, "{u}");
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    let settings = Settings::new();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let common = boolean(&coil, &rod, BooleanOp::Intersect, &mut cx);
+    assert!(
+        matches!(
+            common,
+            Err(BooleanError::Unsupported(BooleanUnsupported::Pcurve { .. }))
+        ),
+        "{common:?}"
+    );
 }
