@@ -11128,3 +11128,90 @@ Roll first, run-out only where the roll/crease refuses (Leaves overflow past a p
 Sources: the pin (`p1.rs:2518`, `blend.rs` #19502, kernel `tests.rs`
 `fillet_consuming_a_side_face_makes_a_full_round`, `law_radii.rs`, `surface_intersector/p4.rs`). The
 truth is closed form (Pappus sections, (1 - pi/4) r^2 per unit length).
+
+## XT12c as built (12-01)
+
+Branch `xt12c` from main 13ecbc72. Row XT12c (80 XT12 measured).
+
+**Why `widening_tiny` was hot.** Every `Ivl` operation ends in `Ivl::checked`, which widens both ends
+(`round_down`, `round_up`). An end within 9e-293 of 0 took the integer path. Such ends are common: an
+interval that holds 0 has ends about 1e-300 from it, and every product or sum with such an end makes
+another. The profile of `hole_rim`'s round test shows the calls coming from `checked` under `Ivl` add and
+multiply, mostly in the blend net's `Ser` arithmetic (scx-surface `blend::net::ser`) and in `Ivl::mul`.
+Calls counted with throwaway counters (not committed), each test run alone; the counts are lower bounds,
+read at the last power of two of all calls:
+
+| Test | Widenings | Tiny ends (integer path) | Share tiny | Ties (see below) |
+|---|---|---|---|---|
+| `hole_rim` (3 tests) | >= 3.4e10 | >= 5.1e9 | 15% | 3.2e6 (0.06% of tiny) |
+| `seam_step` turned across the drum seam | >= 1.7e10 | >= 2.5e9 | 15% | 6.4e6 (0.25%) |
+| `drum` radial through holes | >= 8.6e9 | >= 4.1e8 | 5% | 1.3e6 (0.3%) |
+
+The integer path cost about 101 instructions a call as a cold, out-of-line call (two significand
+splits, a 64x64->128 product, two rounded shifts through a closure, five range checks). Inlining it
+(dropping `#[cold]`/`#[inline(never)]`) saves only the call: 81 instructions a call in a micro
+benchmark over ends 1e-300 to 4.8e-298 (20.5M calls, instructions counted).
+
+**Built: a scaled floating form** (`widening_scaled`, inlined, about 8 floating operations and one
+compare; 19 instructions a call in the same micro benchmark, against 101). For `0 < a < 9e-293`:
+`p = (a 2^600)(WIDEN_REL 2^474)` is the product in units of the subnormal grid `2^-1074`, rounded to 53
+bits; `n = (p + 2^52) - 2^52` rounds it to an integer, ties to even; `(WIDEN_ABS 2^600 + n 2^-474)
+2^-600` is the sum with 1e-300 rounded once and scaled back. Every scaling is by a power of two with
+nothing subnormal, so it is exact and commutes with rounding. The one double rounding is `p` itself: the
+exact product and `p` round to the same integer unless `p` is exactly a half-integer (rounding is
+monotone and every half-integer under `2^52` is a double). That case returns `None` and the integer form
+(`widening_tiny`, kept `#[cold]`, now truly cold) answers. Ties are rare where the ends are hot (the
+table: 0.06-0.3% of tiny ends) and common only in the top binades under 9e-293, where `p`'s own grid is
+half a unit.
+
+*Decision (proposed ruling): the scaled form, not dropping the attributes.* For: 5x fewer instructions
+a call than the integer form, 4x fewer than the integer form inlined; same bits by construction and by
+test; no new tolerance. Against: a second form beside the integer one (kept only as the tie fallback and
+the test's reference), and a reader must follow the scaling argument. Adversarial check: a double
+rounding is the only way such a scaled form can differ; the tie test catches the first rounding's, the
+second rounding is a single IEEE add at scale; `+ 2^52 - 2^52` could be broken only by fast-math or
+reassociation, which the workspace bans (`algebraic_*` disallowed, no fast-math); FTZ/DAZ modes would
+break the integer and floating forms alike and are never set. The wasm32-wasip1 run passes the same unit
+tests. Considered and left: an exact error term (Dekker split, or FMA, which needs hardware FMA or a
+slow software one) to resolve ties in floating point too; the ties are too rare to pay for it.
+
+**Bit for bit.** `the_scaled_widening_is_the_integer_one_bit_for_bit` (new, scx-num, 0.4 s): on every
+binade from the subnormal ones (biased exponent 0) to 9e-293's (52), 20000 random significands each plus
+both ends, the first 4095 subnormals, and densely at both roundings' ties: the 17 doubles around each
+product `m + 1/2` and each `(2k + 1) 2^24` (half of 1e-300's grid), 64 targets a binade of the product,
+plus 256 consecutive half-integers near the hot ends 1e-300 to 1e-290. Each case asserts the scaled form
+(where it answers), `widening`, and the integer form equal the IEEE expression `a 2.3e-16 + 1e-300`
+bit for bit, that a refusal is only a half-integer `p`, and that refusals were met. The existing
+`the_widening_is_the_expression_bit_for_bit` passes unchanged. A throwaway check over 10.6M random ends
+(200000 a binade) found no difference (1.7% refused, all in the top binades). No looser bound anywhere:
+the widening's value is unchanged for every input.
+
+**Before and after** (same host, same build profile, instructions in user space counted on the
+performance cores only, the binaries pinned there; each binary run alone, 2 test threads; wall times are
+noise on a loaded host):
+
+| Test | Instructions before | after | Change | Wall s before | after |
+|---|---|---|---|---|---|
+| `hole_rim` (3 tests) | 2.493e12 | 2.074e12 | -16.8% | 239 | 217 |
+| `ellipse_rim` (3 tests) | 1.382e12 | 1.053e12 | -23.8% | 130 | 123 |
+| `slant_rim` (3 tests) | 1.530e12 | 1.198e12 | -21.7% | 115 | 83 |
+| `seam_step` (4 tests) | 5.323e12 | 4.692e12 | -11.9% | 336 | 340 |
+| `drum` radial through holes | 1.218e12 | 1.168e12 | -4.1% | 102 | 146 |
+
+`hole_rim`'s drop matches the counts: 5.1e9 tiny ends at about 82 instructions saved is 4.2e11. No work
+is added on any path: the non-tiny ends take the same expression as before, and a tie costs the scaled
+attempt (about 19 instructions) on top of the integer form, on 0.06-0.3% of tiny ends.
+
+**Tests.** Added: `scx_num::interval::tests::the_scaled_widening_is_the_integer_one_bit_for_bit`.
+None changed or removed.
+
+**Checks** (main box, on the branch): fmt clean; clippy `-p scx-num --all-targets -D warnings` clean;
+full nextest of scx-num, scx-mass, scx-surface, scx-blend, scx-boolean, scx-offset: 2101 passed, 26
+skipped; full scx-difftest: 567 passed, 1 skipped; wasm32-wasip1 `cargo test -p scx-num --lib`: 245
+passed, 4 ignored, rc 0; `xtask lint` clean.
+
+**Pin.** The pin (`sm_Up`/`sm_Dn` in the fork) writes the expression; scx's integer form (80's interval
+move) was already a deviation for speed with the same values. This keeps the values and the deviation's
+purpose and only shortens it.
+
+Open: none for this row. The `Ivl` multiply itself (7-19% in XT12) is untouched.
