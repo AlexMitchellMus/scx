@@ -15435,3 +15435,88 @@ thin-lens `thinner_than_resolution`).
   `loop_sense`, and at 5e-6 `no_exact_pcurve`. Turning `UndecidedSpan` into a thin-wall cause
   everywhere was judged too broad (it would hide spans undecided for other reasons; CO9's
   at-resolution rounding). None builds a wrong body.
+
+## CO29d as built (12-01)
+
+**Task.** Wrong bodies when drilled holes on a drum are widened or moved until they overlap
+(CO29c's sweep: widened 1.9 right; widened 3 and 4.5 and a hole moved 6 in z wrong; moved 10
+panicked). Every wrong body is to become right or be refused by name.
+
+**Root cause.** `loops_hold` reads a curved face's loops with `uv_loops`, which takes straight
+pcurves and traced NURBS pcurves of degree 1 to 3. The drum wall after the move carries exact
+pcurves (`Curve2::OnChart`: the rims, traced C1 cubics of about 270k spans, seen through the
+cylinder's chart). `uv_loops` returned `None` and `loops_hold` let the face through unchecked,
+so two rims that cross in the drum's uv built a body whose wall loops cross (two crossings
+each in the wrong cases). The z = 10 panic was the same face, the two holes' rims coinciding,
+failing later in the build.
+
+**The pin.** solidcore does not test hole overlap in closed form: a local operation ends in
+`refuse_unsound`, a full validation of the result (check failures beyond the input's), and
+the offset intersects every pair of uv pcurves (`cut_at_crossings_refusing_touch`,
+`global_curve_intersect`), refusing `LoopCrossing::Unmerged`. So the pin catches it by a
+general check on the pcurves, not by the holes' forms.
+
+**Candidates, for and against.**
+- Exact overlap test on the holes' own forms (two cylinders on a cylinder). For: closed form,
+  cheap. Against: one implementation per pair of surface types (cone, sphere, torus walls,
+  pockets, offsets each need their own), and it says nothing about faces other than holes.
+- Exact cylinder-cylinder rims (read the rim as the closed-form intersection curve). For:
+  exact segments for `Region`. Against: covers the analytic pair only; the replacement has
+  already traced the rims, so the reader would rebuild what the record does not hold.
+- Multi-span C1 chord tube, h²/8 sup|C''| (built first, then dropped). For: feeds the full
+  `Region` check, self-crossing included. Against: on the drum the interval bound of |uv''|
+  over spans of the traced rims reaches 5.7e4 against 0.18 sampled; the rims' short C1 spans
+  carry real jumps of C''. A quarter-zone tube then needs about 1.9 million chords for one
+  rim; it hit the 65k cap and the face stayed unread (measured: drum_w3 still wrong).
+- Co29c's Hermite reader. Against: misses the drum for the same density (CO29c as built).
+  Dropped, not used here.
+- Refuse by name every face `uv_loops` cannot read. For: certain, nothing to compute.
+  Against: refuses drum_w19, drum_z3 and both drum offsets, which build right.
+- **Chosen: tell the unread face's loops apart by enclosures of their own pcurves**
+  (`loops::uv_boxes_apart`). Each use's interval is cut in eight; each piece's box is
+  `Curve2::enclose_over` (a NURBS control hull, an `OnChart` the chart of its 3-D curve's
+  enclosure) grown by half the zone. Pieces whose box meets a box of another loop are halved
+  and boxed again; a sweep over x finds the meetings. Verdicts: `Apart` once no two boxes of
+  different loops meet (the loops are then more than a zone apart: certified, the enclosures
+  hold the curves); `Near` once two meeting boxes are both no wider than two zones (the loops
+  come within a few zones: a touch at the resolution), refused as `LoopsCross`; `Unchecked`
+  past 32k pieces or a non-finite box, refused as the new `ReplaceRefusal::LoopsUnchecked`.
+  For: certified both ways, one implementation for every surface and pcurve kind, work only
+  near where the loops meet, no new reader. Against (adversarial pass):
+  - A loop is not checked against itself on these faces (`LoopCrossesItself` cannot fire
+    there). It could not before either; recorded open.
+  - Loops are compared in raw uv: a loop across the seam is not told apart across it (as in
+    `uv_loops`).
+  - The zone is applied in uv units. Where uv is coarser than millimetres (an angle on a large
+    radius) `Near` refuses loops somewhat more than a zone apart: a refusal, never a wrong body.
+    Where uv is finer, `Apart` can pass loops closer than a zone in 3-D that do not cross in
+    uv: no crossing is missed, but such a near-touch is not refused.
+  - Coincident rims (moved 10) never separate and the boxes stay wide along their whole
+    length, so the budget runs out: refused as `LoopsUnchecked`, not `LoopsCross`.
+  - The overlap is O(n log n) in boxes per round only while the meeting set is small; two long
+    loops lying close along their length run to the budget and refuse by name.
+
+**Sweep** (release, a move each; truth by boolean of the body drilled directly; `wall` the
+widening, `z` the shift of hole 2, `off` the outer wall offset):
+
+| case | before (CO29c sweep / main) | after |
+|---|---|---|
+| drum widened 1.9, 3 and 4.5 | right, WRONG, WRONG | right, `LoopsCross`, `LoopsCross` |
+| drum hole moved 3, 6, 10 in z | right, WRONG, panic | right, `LoopsCross`, `LoopsUnchecked` |
+| drum outer wall offset +2, -2 | right, right | right, right |
+| cone widened 1.9, 3; moved 6, 10 | right, -, WRONG, - | right, `LoopsCross`, `LoopsCross`, `LoopsCross` |
+| sphere widened 1.9, 3; moved 6, 10 | -, -, -, - | right, `LoopsCross`, `LoopsCross`, `LoopsCross` |
+| sphere outer offset -2 | right | right |
+| torus widened 1.9, 3; moved 6, 10 | - | right, `ClosedTraced` (unsupported), `ClosedTraced`, `LoopsCross` |
+| torus outer offset +2 | - | right |
+
+No wrong body and no panic remains in the sweep; every overlap is refused by name. Pockets
+were not swept within the time box (open). Moves take 2 to 36 s each in release (the
+replacement, not the check).
+
+**Tests.** `drilled_holes_widened_until_they_overlap_on_a_drum_are_refused` (move_faces.rs,
+from CO29c) is no longer ignored and passes (`LoopsCross`). The sweep was a scratch file, not
+committed.
+
+**Cost.** The check runs only on curved faces `uv_loops` does not read, which were skipped
+before; no face that was read changes path.
