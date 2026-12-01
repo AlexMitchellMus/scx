@@ -54,7 +54,7 @@ use scx_brep::{EdgeId, FaceId, VertexId};
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::units::Length;
-use scx_surface::blend::{LAW_VALUES, Law, LawError, Measure, Section, Size as DefSize};
+use scx_surface::blend::{LAW_VALUES, Law, LawError, LawRound, Measure, Section, Size as DefSize};
 
 /// The size an ask names (module docs).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -77,27 +77,35 @@ pub enum Size {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct EdgeLaw {
     measure: Measure,
+    round: LawRound,
     values: [f64; LAW_VALUES],
     count: usize,
     from: VertexId,
 }
 
 impl EdgeLaw {
-    /// The law of `measure` with Bernstein values `values` (two to four), the first at
-    /// vertex `from`.
+    /// The law of `measure` asking for `round` ([`LawRound`]), with Bernstein values
+    /// `values` (two to four), the first at vertex `from`.
     ///
     /// # Errors
     ///
     /// [`SizeError::Law`] for values a [`Law`] does not take.
-    pub fn new(measure: Measure, values: &[Length], from: VertexId) -> Result<Self, SizeError> {
+    pub fn new(
+        measure: Measure,
+        round: LawRound,
+        values: &[Length],
+        from: VertexId,
+    ) -> Result<Self, SizeError> {
         let mm: Vec<f64> = values.iter().map(|l| l.mm()).collect();
-        let law = Law::new(measure, &mm, 0.0, 1.0).map_err(|cause| SizeError::Law { cause })?;
+        let law =
+            Law::new(measure, round, &mm, 0.0, 1.0).map_err(|cause| SizeError::Law { cause })?;
         let mut v = [0.0; LAW_VALUES];
         for (slot, x) in v.iter_mut().zip(law.values()) {
             *slot = *x;
         }
         Ok(Self {
             measure,
+            round,
             values: v,
             count: law.values().len(),
             from,
@@ -108,6 +116,12 @@ impl EdgeLaw {
     #[must_use]
     pub const fn measure(&self) -> Measure {
         self.measure
+    }
+
+    /// Which round it asks for.
+    #[must_use]
+    pub const fn round(&self) -> LawRound {
+        self.round
     }
 
     /// The Bernstein values, millimetres.
@@ -160,7 +174,7 @@ impl EdgeLaw {
                 });
             }
         };
-        Law::new(self.measure, self.values(), origin, scale)
+        Law::new(self.measure, self.round, self.values(), origin, scale)
             .map_err(|cause| SizeError::Law { cause })
     }
 }

@@ -231,8 +231,8 @@ impl TraceError {
             | Self::Smooth { .. }
             | Self::StartsOutside { .. }
             | Self::TooTight { .. }
-            | Self::Blend { .. }
             | Self::Size { .. } => ErrorKind::Refused,
+            Self::Blend { cause } => cause.kind(),
             Self::Osculating { .. }
             | Self::KnifeEdge { .. }
             | Self::NoFoot { .. }

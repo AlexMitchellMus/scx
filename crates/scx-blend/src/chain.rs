@@ -5,6 +5,7 @@
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -384,4 +385,93 @@ pub fn sides(
     let (_, [a, b]) = curve_of(body, edge)?;
     let r = read(body, edge, 0.5 * (a + b), budget, stop)?;
     decide_sides(body, edge, &r, size).map(|(s, _)| s)
+}
+
+/// Each link's middle reading and, where it reads, the wedge a chamfer along the chain is
+/// measured at (research 80 `BL54a`, the pin's chain wedge). The sizes are turned into
+/// fixed offsets once, at that wedge; on curved faces they then hold only where it was
+/// measured, which is the definition the curved-support truths take (80 "BL54 as built").
+///
+/// A link between two planes keeps its own wedge, which holds all along it. Any other
+/// link takes the wedge of the chain's links between planes (the planar anchor), so its
+/// offsets meet theirs; where two of those differ past an angle's rounding, no one pair of
+/// offsets keeps the sizes on both, and the link keeps its own wedge with `conflicting`
+/// set. With no planar link it takes the narrowest wedge at the links' middles, whose
+/// offsets are the smallest, so no setback lies much past the size asked. A link whose
+/// middle reads as a cusp (no wedge) or does not read takes no part; its run meets its
+/// own refusal or cusp rule.
+#[derive(Clone, Copy)]
+pub(crate) struct Measured {
+    /// The link's edge read at its parameter middle, or why it does not read.
+    pub(crate) reading: Result<Reading, TraceError>,
+    /// The wedge its chamfer is measured at, radians, where it has one.
+    pub(crate) wedge: Option<f64>,
+    /// The chain's planar wedges differ: the link keeps its own.
+    pub(crate) conflicting: bool,
+}
+
+/// [`Measured`] for each of `chain`'s links in order, for a ball of size `size` (mm, the
+/// knife-edge rule's scale). One reading per link, which its run then reuses.
+pub(crate) fn measure_chain(
+    body: &Brep,
+    chain: &Chain,
+    size: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Vec<Measured> {
+    // each link's reading and, where it has one, its own wedge and whether between planes
+    type Own = (Result<Reading, TraceError>, Option<(f64, bool)>);
+    let own: Vec<Own> = chain
+        .links()
+        .iter()
+        .map(|link| {
+            let e = link.edge();
+            let reading = curve_of(body, e)
+                .and_then(|(_, [a, b])| read(body, e, 0.5 * (a + b), budget, stop));
+            let wedge = reading.as_ref().ok().and_then(|r| {
+                let (_, cusp) = decide_sides(body, e, r, size).ok()?;
+                if cusp.is_some() {
+                    return None;
+                }
+                let [b0, b1] = r.into;
+                let w = fmath::acos(b0.dot(b1).clamp(-1.0, 1.0));
+                let planes = r.faces.iter().all(|f| {
+                    body.face(*f)
+                        .is_some_and(|face| matches!(face.surface(), Surface::Plane(_)))
+                });
+                Some((w, planes))
+            });
+            (reading, wedge)
+        })
+        .collect();
+    let mut anchor: Option<f64> = None;
+    let mut conflict = false;
+    let mut narrowest = f64::INFINITY;
+    for (w, planes) in own.iter().filter_map(|(_, w)| *w) {
+        narrowest = narrowest.min(w);
+        if planes {
+            // the rounding of an angle measured from two unit vectors
+            let room = 64.0 * f64::EPSILON / fmath::sin(w);
+            match anchor {
+                Some(a) if (a - w).abs() > room => conflict = true,
+                Some(_) => {}
+                None => anchor = Some(w),
+            }
+        }
+    }
+    own.into_iter()
+        .map(|(reading, w)| {
+            let (wedge, conflicting) = match w {
+                None => (None, false),
+                Some((w, true)) => (Some(w), false),
+                Some((w, false)) if conflict => (Some(w), true),
+                Some(_) => (Some(anchor.unwrap_or(narrowest)), false),
+            };
+            Measured {
+                reading,
+                wedge,
+                conflicting,
+            }
+        })
+        .collect()
 }
