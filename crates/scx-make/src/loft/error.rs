@@ -165,6 +165,20 @@ pub enum LoftRefusal {
     /// [`loft_hull_to_point`](super::loft_hull_to_point) a ruled wall beside any other (a
     /// flat wall's plane holds the cone's apex).
     ApexUndecided,
+    /// A spiral guide not finite, within the resolution of its axis at an end, or not rising
+    /// ([`loft_spirals`](super::loft_spirals)).
+    Spiral {
+        /// Which spiral.
+        rail: usize,
+    },
+    /// A spiral guide whose cubic fit could not be proved within half the tolerance
+    /// ([`loft_spirals`](super::loft_spirals)).
+    SpiralFit {
+        /// Which spiral.
+        rail: usize,
+        /// The bound the fit reached (mm); infinite when the fit failed.
+        bound: f64,
+    },
     /// A two-rail sweep's profile ends where it starts.
     ProfileClosed,
     /// A two-rail sweep's profile does not start on one rail's start and end on the other's.
@@ -271,6 +285,8 @@ impl LoftError {
             Self::Refused(LoftRefusal::NotParallel) => "loft_hull_not_parallel",
             Self::Refused(LoftRefusal::ApexNotAhead) => "loft_apex_not_ahead",
             Self::Refused(LoftRefusal::ApexUndecided) => "loft_apex_undecided",
+            Self::Refused(LoftRefusal::Spiral { .. }) => "loft_spiral",
+            Self::Refused(LoftRefusal::SpiralFit { .. }) => "loft_spiral_fit",
             Self::Refused(LoftRefusal::ProfileClosed) => "birail_profile_closed",
             Self::Refused(LoftRefusal::ProfileOffRails) => "birail_profile_off_rails",
             Self::Refused(LoftRefusal::RailsOpposite) => "birail_rails_opposite",
@@ -382,6 +398,14 @@ impl fmt::Display for LoftError {
             Self::Refused(LoftRefusal::ApexNotAhead) => write!(
                 f,
                 "the apex of a loft to a point is not past the last section's plane"
+            ),
+            Self::Refused(LoftRefusal::Spiral { rail }) => write!(
+                f,
+                "spiral guide {rail} is not finite, meets its axis or does not rise"
+            ),
+            Self::Refused(LoftRefusal::SpiralFit { rail, bound }) => write!(
+                f,
+                "spiral guide {rail} could not be fitted within half the tolerance (reached {bound:e} mm)"
             ),
             Self::Refused(LoftRefusal::ApexUndecided) => write!(
                 f,

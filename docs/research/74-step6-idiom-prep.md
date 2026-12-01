@@ -15544,3 +15544,28 @@ Existing edits cost the same. The +78M is the three cases, which now heal, finis
 **Open.**
 - Fold the one-face `ring` into the chain closure as its `n = 1` case, keeping its fuse branch.
 - A split ring whose two neighbours are one surface (the fuse case with `n >= 2`) is refused `GapDoesNotClose`, not fused.
+
+## CO32c as built (12-01)
+
+A loft can now follow spiral guides. Code: `crates/scx-make/src/loft/spiral.rs` (new), `error.rs`; tests: `crates/scx-make/tests/loft_spirals.rs`; recipes: `crates/scx-bench/benches/common/edit_cases.rs` (`loft/twisted-thin-blade`, `loft/twisted-tapering-square`).
+
+**What the pin does.** The pin's bench has no recipe for either case (CO32 recorded 0/0/0). Its route would be `create_helix` (`primitive/api_curves.rs`, which calls `approx_spiral` in `nurbs/b_spline_curve_n_lib.rs`): a cubic B-spline fit of a conical spiral (radius linear in height, steady turn), checked by sampling at `max(1024, min(20000, 200 turns + 16)) + 1` points. That check is not a certificate. The curves then go to its `loft_rails` (stations, a warp for three or more rails, a bound per rail span).
+
+**Built.** `scx_make::loft::Spiral { axis: Frame, radius: [f64; 2], angle: [f64; 2], height: [f64; 2] }`, with radius, angle and height linear over `[0, 1]` in the axis frame. `scx_make::loft::loft_spirals(sections, how, spirals, fit, tolerance, doc, budget, stop) -> Result<Made<LoftFaces>, MakeError>` fits each spiral with FT3's `fit_within` (cubic, ends free) within half the tolerance and keeps the fit only when it ends `Within` with a bound no more than that half. It then calls `loft_rails` with the fitted rails and the other half. Each guided edge is therefore within the tolerance of its true spiral. New refusals: `Spiral { rail }` (radius or rise not above the resolution, or not finite) and `SpiralFit { rail, bound }` (the fit did not prove the half). Exhaustion and stop pass through as `Exhausted` and `Stopped`.
+
+**Design.** For: the pin's fit-then-rail-loft order is kept, because the rail loft already places, warps and certifies stations. Only the fit is swapped: FT3's branch and bound over the spiral's interval evaluation proves the fit's distance, where the pin samples it. Against: a closed-form NURBS helix (rational, quarter turns) would avoid the fit, but it holds only for a constant radius and rise. The tapering case has a linearly changing radius, which no finite rational curve gives exactly. Adversarial check: with four rails the warp's affine part is exact for these cases (each true section is a similarity of the base), so the field's residual is zero, and the skin keeps each station a rectangle whose corners follow the rails. The blade's measured error (below) agrees.
+
+**Results** (release, tolerance 2e-5):
+- `loft/twisted-thin-blade`: 4 walls, 69 wires, about 3 s; volume and area within 8.4e-9 and 6.4e-9 relative of the closed forms (`V = 960`, `A = 2 x 40 x 0.4 + 2W(20) + 2W(0.2)`), no validity violations. Certified (the edges by the fit and the rail certificate, the measure against truth by the test).
+- `loft/twisted-tapering-square`: refused `RailsInLine`. The rail loft's first guess is the ruled loft between the sections, and between a square and its half-turned copy (scaled by 1/3) every corner passes through the axis at three quarters height (`p (1 - 4v/3)`), so the guided points there lie on one line. Listing exact intermediate sections did not help: two steps gave a skin whose mass integration failed (`StepControl`) and the blade with two steps was refused `RailsTooClose`. So the case stays refused by name (on main it was `Lacks:SpiralGuides`).
+
+**Counts.** No existing loft or sweep runs new code: the change adds a module, two refusal variants and the bench recipes. `perf stat -e instructions:u` over the 18 release loft and sweep test binaries of scx-make (one thread), base and branch run back to back on one host: 146.1468G before, 146.1478G after (+0.0007%, within run noise; the largest move is `sweep_revolved`, +1.1M of 39.6G).
+
+**Tests.** Added in `loft_spirals.rs`: `a_blade_turned_a_whole_turn_on_spirals_holds_its_closed_forms` (volume and area within 1e-6 of the closed forms, valid body), `a_half_turn_tapering_square_is_refused_by_name` (`RailsInLine`), `a_spiral_without_rise_or_radius_is_refused` (`Spiral { rail }`), `a_tolerance_not_twice_the_resolution_is_refused` (`Tolerance`). No tests were changed or removed.
+
+**Sources.** The pin (`create_helix`, `approx_spiral`, `loft_rails`); FT3 (`scx_nurbs::fit::fit_within`); Piegl and Tiller, *The NURBS Book*, on circle and helix representation (why the tapering spiral has no exact rational form).
+
+**Open.**
+- The tapering square: a first guess that follows the rails (rotate each station by the rails' mean turn before the warp), so a half turn does not collapse to the axis.
+- `faces_cross` on the blade's four NURBS walls ran past 10 minutes and was stopped, so the blade test checks validity and the closed forms, not wall crossings.
+- A spiral whose angle is not linear in height (variable pitch) is not covered.
