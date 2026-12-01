@@ -257,7 +257,7 @@ every-chamfer-pocket-rim-5-full-depth#3 built truth
 every-chamfer-pocket-rim-two-distances-2-1#3 built truth
 every-fillet-after-fillet-curvature-front-then-side-r3-partial-chain#3 unsupported -
 every-fillet-after-fillet-curvature-front-then-side-r3#3 unsupported -
-every-fillet-after-fillet-front-r3-then-vertical-r2#3 refused -
+every-fillet-after-fillet-front-r3-then-vertical-r2#3 built truth
 every-fillet-after-fillet-front-then-vertical-r2#3 built truth
 every-fillet-after-fillet-vertical-then-front-r2#3 built truth
 every-hole-both-rims-chamfer-1#3 built truth

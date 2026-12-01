@@ -88,7 +88,9 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::blend::Blend;
 use scx_surface::certificate::SpanBound;
-use scx_surface::{PcurveError, pcurve_of};
+use scx_surface::{
+    PcurveAim, PcurveError, PcurveFit, PcurveFitError, Surface, pcurve_of, spline_pcurve,
+};
 
 use crate::corner::{self, At, Cap, CornerFace};
 use crate::crease::CreaseError;
@@ -1522,7 +1524,7 @@ impl Insert<'_> {
                         .find(|m| (m.0, m.1, m.2) == (chain, run, k))
                         .map_or(&[][..], |m| m.3.as_slice())
                 });
-                let face = self.add_face(f, rail, *rib, chains)?;
+                let face = self.add_face(f, rail, *rib, chains, tol, budget)?;
                 chain_ids.push(face);
                 made.push(MadeFace {
                     face,
@@ -2854,6 +2856,8 @@ impl Insert<'_> {
         rails: &[Vec<Piece>; 2],
         ribs: [EdgeId; 2],
         chains: [&[EdgeId]; 2],
+        tol: f64,
+        budget: &mut Budget,
     ) -> Result<FaceId, InsertError> {
         let e = f.edge();
         let ends = |pieces: &[Piece]| match (pieces.first(), pieces.last()) {
@@ -2877,9 +2881,9 @@ impl Insert<'_> {
         };
         let res = self.res;
         // end `k`'s uses, from `from` to `to`: its one rib, or its mitred chain walked
-        let end_uses = |k: usize,
-                        from: VertexId,
-                        to: VertexId|
+        let mut end_uses = |k: usize,
+                            from: VertexId,
+                            to: VertexId|
          -> Result<Vec<EdgeUse>, InsertError> {
             let bad = InsertError::Rib { vertex: from };
             let edge_ends = |id: EdgeId| self.draft.edge(id).map(scx_brep::Edge::ends);
@@ -2936,16 +2940,26 @@ impl Insert<'_> {
                         return Err(bad);
                     };
                     let over = interval(id).ok_or(bad)?;
-                    if let Some(pc) = against_rib(f, rib, edge_curve(id), res) {
-                        return Ok(vec![EdgeUse::new(id, sense, pc?)]);
+                    let stop = self.stop;
+                    if let Some(got) = against_rib(f, rib, edge_curve(id), res, tol, budget, stop) {
+                        let (geom, bound) = got?;
+                        let mut u = EdgeUse::new(id, sense, geom);
+                        u.bound = bound;
+                        return Ok(vec![u]);
                     }
                     Ok(vec![EdgeUse::new(id, sense, pc(rib.on_blend(), over))])
                 }
                 _ => Err(bad),
             }
         };
-        let end_rib = end_uses(1, e0, e1).map_err(|_| InsertError::Rib { vertex: e0 })?;
-        let start_rib = end_uses(0, s1, s0).map_err(|_| InsertError::Rib { vertex: s0 })?;
+        let rib_err = |vertex: VertexId| {
+            move |e: InsertError| match e {
+                InsertError::Exhausted(_) | InsertError::Stopped => e,
+                _ => InsertError::Rib { vertex },
+            }
+        };
+        let end_rib = end_uses(1, e0, e1).map_err(rib_err(e0))?;
+        let start_rib = end_uses(0, s1, s0).map_err(rib_err(s0))?;
         let [rail0, rail1] = f.rails();
         let mut uses =
             Vec::with_capacity(rails[0].len() + rails[1].len() + end_rib.len() + start_rib.len());
@@ -3277,7 +3291,7 @@ impl Insert<'_> {
             Plane as Flat, PlanesIntersection, intersect_three_planes, intersect_two_planes,
         };
         let flat = |draft: &Draft, f: FaceId| match &draft.face(f)?.record().surface {
-            scx_surface::Surface::Plane(p) => Some(Flat::new(p.frame().origin(), p.frame().z())),
+            Surface::Plane(p) => Some(Flat::new(p.frame().origin(), p.frame().z())),
             _ => None,
         };
         let Some(e) = self.draft.edge(keep) else {
@@ -3689,17 +3703,28 @@ fn use_bound(bound: Option<f64>, tol: f64) -> Result<Option<Arc<Recorded>>, Unce
 /// A use whose bound is not certified, or not a length.
 struct Uncertified;
 
+/// A use's image and its recorded bound (`None` within the tolerance).
+type Placed = (UseGeom, Option<Arc<Recorded>>);
+
 /// A join's rib where the shared edge runs against this face's rib (row `BL31b`): the edge
 /// was made first by the link across the join, whose rails are in the other order (a pole's
 /// run beside a link whose supports swap sides), so the rib's pcurve would run the wrong way
 /// along it. The pcurve is then the edge's own on the round, over the edge's interval. `None`
 /// where the edge runs with the rib, as every join did before.
+///
+/// A round that is a net (a spindle torus has no exact kind here, row `BL55`) has no closed
+/// form for an edge an exact neighbour made (its circle): the pcurve is then fitted on the
+/// net, whose points the face's are exactly, within `tol`, and its certified bound is
+/// recorded with the use.
 fn against_rib(
     f: &BlendFace,
     rib: &Rib,
     edge: Option<(&Curve, Extent1d)>,
     res: Resolution,
-) -> Option<Result<UseGeom, InsertError>> {
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Option<Result<Placed, InsertError>> {
     let (curve, over) = edge?;
     let start = curve.point(over.min());
     let span = rib.over();
@@ -3735,13 +3760,58 @@ fn against_rib(
         }
         got => got,
     };
-    Some(
-        pc.map(|pc| UseGeom::Pcurve {
-            curve: pc.reversed(),
+    let side = InsertError::Side { edge: f.edge() };
+    Some(match (pc, f.surface()) {
+        (Ok(pc), _) => Ok((
+            UseGeom::Pcurve {
+                curve: pc.reversed(),
+                interval: over,
+            },
+            None,
+        )),
+        (Err(PcurveError::NoClosedForm { .. }), Surface::Procedural(p)) => p
+            .exact_net()
+            .and_then(|n| {
+                on_net(
+                    &Surface::Nurbs(Arc::new(n.clone())),
+                    curve,
+                    over,
+                    res,
+                    tol,
+                    budget,
+                    stop,
+                )
+            })
+            .unwrap_or(Err(side)),
+        (Err(_), _) => Err(side),
+    })
+}
+
+/// The pcurve of `curve` over `over` on `net` fitted within `tol`, with its recorded bound;
+/// `None` where the fit is refused.
+fn on_net(
+    net: &Surface,
+    curve: &Curve,
+    over: Extent1d,
+    res: Resolution,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Option<Result<Placed, InsertError>> {
+    let fit = match spline_pcurve(curve, net, over, PcurveAim::within(tol), res, budget, stop) {
+        Ok(fit) => fit,
+        Err(PcurveFitError::Exhausted(x)) => return Some(Err(InsertError::Exhausted(x))),
+        Err(PcurveFitError::Stopped) => return Some(Err(InsertError::Stopped)),
+        Err(_) => return None,
+    };
+    let bound = use_bound(Some(fit.bound), tol).ok()?;
+    Some(Ok((
+        UseGeom::Pcurve {
+            curve: PcurveFit::Fitted(fit).curve(),
             interval: over,
-        })
-        .map_err(|_| InsertError::Side { edge: f.edge() }),
-    )
+        },
+        bound,
+    )))
 }
 
 /// The uv points a use starts and ends at.
@@ -3886,7 +3956,7 @@ fn crossing(
     curve: &Curve,
     interval: &Extent1d,
     r: &FaceRail,
-    support: &scx_surface::Surface,
+    support: &Surface,
     reach: f64,
 ) -> Option<f64> {
     let side = |t: f64| -> Option<f64> {
