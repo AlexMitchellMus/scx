@@ -411,7 +411,7 @@ fn a_box_face_beside_a_spheres_poles_cuts_its_cap() {
 }
 
 #[test]
-#[ignore = "BO-defect: every placement with the face off the poles (delta 1e-5 to 6e-5) ends in Defect(Build)"]
+#[ignore = "BO-defect: with the face within 2e-5 of the poles (delta 1e-5 to 1.98e-5) 12 of 42 cases end in Defect(Build): the draft refuses PoleNotVertex, a section pcurve reaching the pole latitude at no vertex"]
 fn a_box_face_beside_a_spheres_poles_cuts_its_cap_whole() {
     poles_cases(true);
 }

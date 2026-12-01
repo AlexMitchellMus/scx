@@ -3423,3 +3423,45 @@ Gaps already named in SK3d 40.5: splines, ellipses and cubics, text, the quadrat
 - Circle, arc and tangent rows of the profile tests (`profiles_rectangle_with_hole_and_split`, `profiles_split_at_crossings_and_touch_points` and the arc ones) belong to SK10b's scenes; once those exist they call `run_profile_case` with the same adapter.
 
 Sources: the pin's `AS/profiles.rs` and `tests.rs` (the test bodies and its tolerance constants), 79 SK3d as built, research 66 not needed (no new algorithm).
+
+## SK10d as built (12-01)
+
+Built on SK10c. Commit `SK10d: an angle turns a held direction; two tangent scenes replayed`.
+
+### What changed
+
+- **An angle turns a held direction (`reduce` step 3, `Turns::Held`).** An `Angle` between two lines is eliminated when one line's direction is held. That means either both its ends are known, or it is a level or plumb pair (`Horizontal`/`Vertical` with one end known) whose free along-coordinate no other remaining constraint reads (`read_elsewhere`). The held direction is turned by the angle (`fmath::sin_cos`), and the other line's free end then slides on the ray from its known end: `x = a + t * along`, one affine binding (`slide_on`) with exact derivatives. The free end must start ahead on the ray (`dot(at(free) - a, along) > 0`). Otherwise the angle is left to the iteration as before. A tiny reference is never turned to meet the angle: its direction is held, so a 6e-8 line no longer spins and the solve no longer refuses `Degenerate(ShortLine)`.
+- **The other sense is still found (`Turns::Free` retry).** A level or plumb line takes its sense from the start. If a solve that used such a turn (`Reduction::turned`) still leaves a constraint unmet, `solve_selected` solves again from the unsnapped system with `Turns::Free`, which is the SK10c behaviour, every angle left to LM. A start that has the wrong sense therefore never reports a false conflict.
+- **Replay.** Two pin tests are now replayed as tangent scenes (`tangent_cases`): `tests.rs::line_tangent_to_circle_and_angles` and `continuation_tests.rs::a_large_edit_moves_hexagons_on_a_lines_ends_instead_of_squeezing_their_sides`. Both land match-truth.
+
+Source: the pin's direction propagation for its sketch solver (solidcore #11001). `loci.rs` carries a direction as `Src::Fixed`/`Src::Turn`, and a point slides on it with `Tie::OnLine`. `solver.rs` normalizes level and plumb lines. Ported as one more step-3 slide in scx idiom: a typed `Turns`, no flags on the system, and the free end bound affinely, not by a residual row. The permissive kernels of research 60/66 were not re-read for this row (time box). The pin's approach was kept because it is exact, adds no unknowns, and fits step 3's existing slides.
+
+### Decisions
+
+1. **Eliminate the angle, not reweight its row.** For: the angle is met exactly by construction, LM loses a row and a column, and the short-reference rows need 0 LM trials instead of 67-95. Against: the reduction gains a case, and it must not commit to a sense the start got wrong. That is answered by decision 2. Adversarial check: a reference whose along-coordinate another constraint reads (say a `Distance` to its free end) is not "held", because its length can still change its direction once the end moves. `read_elsewhere` refuses the turn there, which leaves that scene to the iteration as before.
+2. **Retry with every angle free, not search both senses up front.** For: no added work on the scenes that solve (the whole replay never retried), and the retry is exactly the old behaviour, so it cannot be worse than SK10c. Against: a scene that ends unmet with a turned angle pays a second full solve. Rejected alternative: branching on both senses in the reduction doubles every turned scene and needs a choice rule the pin does not have.
+3. **The start must be ahead on the ray.** For: the sense of the other line comes from the start, as in the pin's `Tie::OnLine`. Against: an arm drawn behind the ray is not turned, so it stays on the iteration (and, with a short reference, on the ShortLine refusal, which is kept on purpose for that case).
+
+### Work counts (side-channel prints, reverted)
+
+Whole sketch replay, before → after: LM trials 1554 → 1040, least-motion trials 318 → 318, solves 256 → 256, retries 0. The 6 `#length=6.36e-8` rows went from 67-95 LM trials each to 0, their `length=1` twins from 5 to 0, `an_existing_short_angular_reference` from 1 to 0, and `dragging...#target=(11,11)` from 218 to 217 (36 → 36 least motion). Added work: one `held_direction`/`read_elsewhere` scan per angle in step 3 (linear in the remaining constraints), and the second solve described in decision 2.
+
+Scoreboard `sketch_replay` (calls, built, not-built, pin-builds, pin-fails, pin-unknown, no-cause): before `415 135 280 0 11 269 0`, after `415 143 272 0 11 261 0`. Count totals: before `differs 7, match-pin 58, match-truth 77, unsupported 195`, after `differs 1, match-pin 64, match-truth 79, unsupported 193`. Rows moved: the 6 `an_angle_keeps_a_short_infinite_reference...#length=6.36e-8` rows went from differs to match-pin (dof 3), and the 2 tangent scenes from unsupported to match-truth. No other outcome changed.
+
+### Tests
+
+- Renamed and changed: `an_angle_from_a_line_shorter_than_the_zone_is_refused_not_a_conflict` became `an_angle_from_a_short_level_reference_turns_from_its_held_direction` (`crates/scx-sketch/tests/solve.rs`). It used to prove that the 6.36e-8 reference was refused `ShortLine` and never reported as a conflict. The scene now solves (lengths 6.36e-8, 1e-7, 1, -6.36e-8: sense kept, turn met to 1e-9). The refusal is still asserted for an arm behind the ray, which is the case where no turn is made.
+- Added: `an_angle_from_a_level_line_finds_the_sense_the_start_did_not_have`. It covers a level reference started in one sense when the solution needs the other (through the `Turns::Free` retry), including a 6.36e-8 reference. Expected: `e.x < 0`, distance met, and the other end on the 210° ray.
+- Replay: the 2 scenes above, and the count file re-blessed.
+
+### Checks
+
+fmt clean. `cargo clippy -p scx-sketch -p scx-difftest --all-targets -- -D warnings` clean. nextest scx-sketch 93 passed. scx-planar 232 passed. `t_sketch_replay` 2/2 passed (`sketch_replay`, `sketch_replay_is_deterministic`). xtask lint passed.
+
+### Open
+
+- **find_profiles and solved tangencies.** `solver_tangencies_split_profiles` was tried as a profile replay with a new whole-circle piece. The solves meet every constraint. `find_profiles` then refuses three of the five scenes (`Arrangement(Undecided)` at a line touching a circle) and misses the touch in the other two (1 profile where 3 or 2 are expected). This is the pin's #588 lesson (a solver tangency touches within rounding on either side), an arrangement gap for a DX9 follow-up. It was left out of this row, not landed as differs.
+- **The fillet rows** (`a_fillet_the_solve_leaves_in_place...mirrored_reference`, `a_mirrored_fillet_over_three_quarters...`, `a_midpoint_on_a_fillet...`) need a step reference other than the start, and a model of which way an arc runs (sweep sense). The midpoint row also needs an arc midpoint.
+- **LineAngle** (to the x axis) could reuse the turned direction: residual `|d| cross(t, d) / (|d| + dot(t, d))`, or the step-3 turn of a fixed axis. Not built. `the_touch_point_comes_from_the_point_on_curve_index` waits on it.
+- SlotOverallLength, the PatternRadius ids test, and Pierce (3-D curves) were not built.
+- The ShortLine refusal is now covered only by the behind-ray case. A free short reference with no held direction solved in a probe (end left 8e-10 from the origin, certified). Not investigated.
