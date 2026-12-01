@@ -13969,3 +13969,73 @@ No test was removed or weakened.
   that builds faces is consumed downstream.
 - The other count files (offset, chamfer and the rest) have no Sampled outcome yet. They gain
   one the same way when a port lands in their family.
+
+
+## BO23j as built (12-01)
+
+Spike only: no code change lands. BO23j is the remaining `unsupported nurbs pin=built` rows of
+t_booleans (41 calls on main 03388467). The ID was unused. This section buckets them by the
+exact refusal site and measures what lifting each site does, so the port can be staffed site by
+site. It ran out of its time box before a port could be built, gated and blessed.
+
+**Method.** An uncommitted side-channel probe tagged each `BooleanUnsupported::Nurbs` construction
+site (and, for `edge_foot`, its caller and the edge's degree), and the harness printed the tag
+beside each refusal. A second uncommitted switch let `edge_foot` return a foot within reach of a
+curved NURBS edge for chosen callers only, instead of refusing it. Neither is committed.
+
+**Buckets (41 calls).**
+
+| Site | Calls | What refuses |
+|---|---|---|
+| `faceface::place` (stage 4 boundary test of a section sample) | 18 (10 degree 2, 8 degree 3) | foot within reach of a curved NURBS rim edge |
+| `contact::boundary_near` (an edge-face hit tested against the face's rim) | 10 (6 deg 2, 3 deg 3, 1 deg 5) | foot within reach |
+| `contact::ve` (vertex against an edge) | 7 (5 deg 2, 2 deg 3) | foot within reach |
+| `contact::ef` tangent touch | 4 | a curved NURBS edge touching a face (4829, 4092, 04/012, 4305) |
+| imprint error path | 2 | 968-90deg (rim, after `imprint_loops`), 4726 (traced cut, after `imprint_trace`) |
+
+Every `edge_foot` refusal is a foot *within reach*: the certified search (`invert_within`) found
+the foot in each, at distances of 1e-15 or 0 against a reach of 1e-5 where logged. None stops at
+an inversion failure. So the foot is not what is unproven: these are points that truly lie on a
+curved NURBS edge, and what is missing is the downstream reading of such a point (stage 4's
+boundary classing and imprint's contact topology), which is the BO23h open item.
+
+**What lifting does (t_booleans, branch probe against main, unfiltered runs).**
+
+| Lifted callers | Corpus rows that move | Worse rows | Other suites |
+|---|---|---|---|
+| `place` only | 13 (11 to built truth+pin, 2 to built pin; 5037 to ssi_pair) | none | algebra absorption: 5 torus cases turn from `nurbs` skips into defects (NoVolume ×4, Build) |
+| `boundary_near` only, or `ve` only | 0 (each stops at the next site, `place`) | none | algebra unchanged |
+| all five callers | 22 to built (18 truth+pin, 4 pin); 3011 to `no_exact_pcurve`, 3604 and 5037 to `ssi_pair` | none | 9 algebra torus cases fail (absorption 5, partition 3: Loops/NoVolume; distributivity: one Loops and two volume/area splits of about 3e-9 relative between the two sides); scx-offset ec3 `shell_of_a_lofted_neck_on_a_cylinder` (neck now TRUTH, shell refused `Replace`: expectations to update, not worse); scx-boolean ops_cases crossfire moves nurbs to ssi_pair (a named refusal to another) |
+
+The rows that move with every caller lifted: from `place`, 1195, 3456, 4701, 4825, 04/010,
+the three plastic rows, shell/391, 396, 2038, 4191 and 5146; from `boundary_near`, 13462#9,
+3968, 4011, 4431, 4542, 06/018, 2552, 844 and 20691. The `ve` bucket (1140 ×2, 13462#16, 3011,
+1391, 3936, 561) and the four 06-threads `place` rows (017, 023, 027, 028) stay refused by the
+next site.
+
+The algebra torus cases are coincident-surface laws (a body against its own Boolean with a
+sphere, abut or cone, so a traced NURBS edge lies on the other operand's torus face). Main
+refuses them `nurbs`, so they skip; lifted, they reach stage 5-7 with sections running along a
+traced rim and fail, which is worse.
+Lifting `place` and `boundary_near` together (without `ve`, `merged` or `spread_end`) already
+reproduces all three distributivity failures, so the algebra breakage needs only those two sites.
+
+**Proposed shape of the port (for the next builder).**
+- `Owed::NurbsEdgeFoot` (new): a point placed on a curved NURBS edge through its certified foot
+  within reach; owed the certificate that the contact's topology (on the rim versus crossing it)
+  is what imprint builds. Pin method: its point-on-curve projection and imprint.
+- Carry it as a field on the contact/point members that `edge_foot` produces, and record the
+  imprint vertex or boundary piece made from it with `Basis::Sampled { owed: Owed::NurbsEdgeFoot }`.
+- Keep BO23h's error-path rule: a stage 5-7 defect after such a foot is refused `Unsupported::Nurbs`
+  at that edge, which returns the absorption and partition cases to their skips. The two
+  distributivity splits of about 3e-9 are builds, not defects, and need their own look first
+  (the two sides read the same traced edges differently).
+- Expected yield, from the lift: 22 rows to built sampled, none worse in the corpus.
+
+**Cost.** Unpinned wall time of one t_booleans run on the main box: main 234 s; `place` lifted
+588 s; all lifted 341 s (load varied; not instructions:u). Per-call instruction counts were not
+taken, since nothing lands.
+
+**Open.** The port above; the `ve` bucket's next site; the 4 tangent touches; 968-90deg and 4726.
+
+Tests: none added, changed or removed.
