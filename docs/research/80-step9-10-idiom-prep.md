@@ -13673,3 +13673,61 @@ No other row moved. No tolerance was raised. The 11 algebra torus cases and the 
 - Reading points within reach of a NURBS edge (the full lift's +28 calls).
 - The cost of the new thread and coil builds (4505#6 alone is 2.4e12 instructions).
 - 4683#6's Cylinder/Nurbs pair.
+
+## BO23i as built (12-01)
+
+The perf follow-up to BO23h. Step 1 asked who evaluates the NURBS surfaces so often on
+`booleans/4505-join-coil-through-cylinder-wall#6`. An LBR call-graph profile of main
+(`cycles:u`) answers it: the result's mass properties, not trace or certification. The
+volume and area that the corpus reads (`scx_mass::integrate`, 89.5% of the run, volume 47.8%
+and area 41.7%) spend 83.7% in the inner Kronrod integral's `Inner::at`, which calls
+`NurbsSurface::jet::<1>` (64.8%). Within that, the two basis jets take 43.8% (`derivs_into`
+22.6%, `span_of` 6.3%, moves of the 528-byte `BasisJet` 9.1%), and the two tensor passes
+plus the quotient take 18.5%. The Boolean itself is 9.3% (`chart_check::certify` 6.9%).
+About 361M jets are read: face 26 and face 24 take most of them. Measured with
+an uncommitted side counter: `u` repeats within every inner integral (96% hits), and on
+face 26 `v` repeats about a third of the time, where the inner integrals of nearby `u`
+share nodes at the surface's breaks (face 24 about a fifth).
+
+What landed, every piece bit for bit by construction:
+
+- `scx_nurbs_surface::Jets` (from `NurbsSurface::jets::<N>()`): `Jets::jet` is
+  `NurbsSurface::jet` for the same `(uv, side)`, errors included. Each direction keeps the
+  last basis read, plus up to 4096 more keyed by the parameter's exact bits and side. A basis
+  is a pure function of the knots, the parameter's bits and the side, so a basis read again
+  is the one recomputed. Past 4096 a basis is computed and not kept.
+- `scx_surface::SurfaceJets` (from `Surface::jets::<D>()`) wraps it. Every other surface kind
+  evaluates as `Surface::jet` does, and NaN where the jet errs, as `nurbs_jet` gives.
+  `scx_mass` builds one per attempt and passes it to `Inner::at`, which lost its surface
+  field.
+- `KnotVector::basis_jet_near(u, side, near)`: a missed basis tries the last basis's span
+  first. Where `u` lies strictly inside the domain and in that span (`U[s] <= u < U[s+1]`
+  from above, `U[s] < u <= U[s+1]` from below), it is the span `span_of` finds, because the
+  knots are sorted. Otherwise it searches as before.
+- `NurbsSurface::jet` of a rational surface sums the weighted points and the weights in one
+  pass over the net (`tensor_jet_rational`). Each sum is `tensor_jet`'s, in its order.
+- `derivs_with` no longer re-zeroes its outputs. All three callers (`BasisJet::at`,
+  `BasisDerivs::at`, the curve's `derivs_n`) pass fresh zeroed arrays, and the doc says so.
+
+Counts (`instructions:u`, `SCX_BOOLEANS_ONLY=4505`, one pinned core, main 0f67b8d0 against
+the branch, twice each): main 2.170e12 and 2.170e12, branch 1.315e12 and 1.315e12
+(-39%). The 0.5e12 target is not met. What is left is the `v` basis where its nodes do not
+repeat (two thirds or more of them), the tensor product and the quotient for every node, and the Kronrod
+bookkeeping. Reaching 0.5e12 needs fewer jets, that is, a different quadrature (lower
+order, or adaptive splitting stopped earlier). That changes the masses in the last bits, and
+it needs a proof that the new certificate is as tight, which this row does not give. It is
+Open (below). CORPUS_LINE THREADS_LINE WALL_LINE
+
+Tests: `jets_are_the_surface_jets_bit_for_bit` (scx-nurbs-surface: a rational 2x3-degree
+patch, at knots on both sides, outside the domain, repeated parameters, NaN and inf errors,
+and past the table's size) and `basis_jet_near_is_basis_jet_whatever_the_hint` (scx-nurbs:
+every hint from 0 to past the knots, at knots of each multiplicity on both sides, ends and
+outside, and non-finite parameters). The corpus outcome table (V and A to 9 decimals) is
+identical between main and the branch. No test was removed.
+
+Open: (1) a cheaper quadrature for long sweeps such as the coil (a lower Kronrod order where
+the inner integrand is polynomial between breaks, or a per-face rule chosen from the surface
+degree), with a certificate proof, which changes bits; (2) the area pass and the volume pass
+read the same surface jets at the same nodes and could share one sweep. That is bit for bit
+if both read in one attempt, but needs `integrate` to run both sets together, a wider API
+change.

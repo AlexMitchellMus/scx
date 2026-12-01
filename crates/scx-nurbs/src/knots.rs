@@ -224,6 +224,29 @@ impl KnotVector {
         Ok(self.span_of(u, side))
     }
 
+    /// [`KnotVector::span`] for a finite `u`, trying `near` first: where `u` lies inside the
+    /// domain and in that span (on the side `side` picks at its knots), it is the span with
+    /// no search.
+    pub(crate) fn span_near(&self, u: f64, side: Approach, near: usize) -> usize {
+        let (low, high) = (self.domain.min(), self.domain.max());
+        if let (true, Some(&a), Some(&b)) = (
+            low < u && u < high,
+            self.knots.get(near),
+            self.knots.get(near + 1),
+        ) {
+            // Sorted knots: every knot up to `near` is at most `a`, every one after it at
+            // least `b`, so the counts `span_of` takes are `near + 1`.
+            let inside = match side {
+                Approach::Above => a <= u && u < b,
+                Approach::Below => a < u && u <= b,
+            };
+            if inside {
+                return near;
+            }
+        }
+        self.span_of(u, side)
+    }
+
     /// [`KnotVector::span`] for a finite `u`.
     pub(crate) fn span_of(&self, u: f64, side: Approach) -> usize {
         let (low, high) = (self.domain.min(), self.domain.max());

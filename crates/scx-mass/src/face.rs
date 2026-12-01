@@ -33,7 +33,7 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
-use scx_surface::{Definition, Surface};
+use scx_surface::{Definition, Surface, SurfaceJets};
 use std::sync::Arc;
 
 use crate::breaks::{Dir, crossings, curve_breaks, surface_breaks};
@@ -493,8 +493,7 @@ pub(crate) fn fail(at: Entity, f: Fail) -> MassError {
 }
 
 /// What the inner integral reads.
-struct Inner<'a> {
-    surface: &'a Surface,
+struct Inner {
     set: Set,
     reference: Vec3,
     /// What its points and derivatives are summed from.
@@ -748,7 +747,7 @@ impl Terms {
     }
 }
 
-impl Inner<'_> {
+impl Inner {
     /// The rounding of the components at the surface point `s` (`p` about the reference)
     /// with normal `n = su x sv`, into `error`, and their change per unit `u` through the
     /// point, into `along`: the point's rounding and the reference's subtraction, the
@@ -794,6 +793,7 @@ impl Inner<'_> {
         &self,
         u: f64,
         v: f64,
+        jets: &mut SurfaceJets<'_, 1>,
         g: &mut [f64],
         ge: &mut [f64],
         peak: &mut Peaks,
@@ -835,9 +835,7 @@ impl Inner<'_> {
                     let (point, su, sv) = if let Some(a) = &self.plane {
                         ((a.origin + a.x * u + a.y * s).to_vec(), a.x, a.y)
                     } else {
-                        let j = self
-                            .surface
-                            .jet::<1>(Point2::new(u, s), [Approach::Above; 2]);
+                        let j = jets.jet(Point2::new(u, s), [Approach::Above; 2]);
                         let (Some(su), Some(sv)) = (j.get(1, 0), j.get(0, 1)) else {
                             return Err(Fail::NotFinite);
                         };
@@ -1001,7 +999,6 @@ fn attempt(
         None => (surface, Point3::new(0.0, 0.0, 0.0)),
     };
     let inner = Inner {
-        surface: evaluated,
         set,
         reference: reference - origin,
         terms: Terms::of(evaluated),
@@ -1011,6 +1008,9 @@ fn attempt(
         density,
         v_breaks: surface_breaks(surface, Dir::V, v_lo, v_hi),
     };
+    // The inner integrals hold `u` and share their nodes in `v` between the surface's
+    // breaks: a NURBS surface's bases are computed once per parameter.
+    let mut jets = evaluated.jets::<1>();
     let u_lines = surface_breaks(surface, Dir::U, u_lo, u_hi);
     let n = set.len();
     let total = if total > 0.0 { total } else { 1.0 };
@@ -1059,7 +1059,7 @@ fn attempt(
                     let mut g = [0.0; MAX_COMPONENTS];
                     let mut ge = [0.0; MAX_COMPONENTS];
                     let mut peak = Peaks::ZERO;
-                    inner.at(q.x, q.y, &mut g, &mut ge, &mut peak, meter)?;
+                    inner.at(q.x, q.y, &mut jets, &mut g, &mut ge, &mut peak, meter)?;
                     // The pcurve's rounding (72 §14.31): a point off by `dq` in `v` moves
                     // `G` by the integrand there times `dq`, and in `u` by `G`'s change
                     // along `u`, at most the integrand's over the span from the base; the
