@@ -8473,3 +8473,132 @@ chamfer 27 built, fillet 32 built and 6 refused, before and after, the same call
 face; 5835 rim-0-5 and 4 mm), three or more chamfers on curved supports, and the ball/round
 mitre on curved supports stay BL22b's. 1080 loop-2 and 5835 rim-2 wait on their runs (overflow). A join where a rail leaves its
 support across a real edge before the join's section (flange-ledge#20 vertex 8) is open.
+
+## EC2 inventory (12-01)
+
+From research by @N3MI (a survey of 1,607 edge-case fixes in the pin's history, 12-01): the
+pin's recurring wrong bodies include decisions taken from a few sample points and tolerances
+compared with quantities in other units. This section lists every place scx decides a side,
+a crossing, a coincidence or a classification from sample points, classed as follows.
+
+- (a) The samples only propose a candidate, and a certificate or exact test proves it.
+- (b) The samples are the decision.
+- (c) An estimate that no decision depends on. These are out of scope.
+
+Search: the five sites the row names, then every `const` of sample fractions, counts, steps
+or probes, every `(0..N).all/any` and fraction-array loop ending in a bool or enum, and every
+sampled uv-polygon area (`shoelace`, `signed_area`, `area2`) outside tests, benches and
+difftest.
+
+**(a) Proposed by samples, then proved (14).**
+
+| Site | What the samples do | What proves it |
+|---|---|---|
+| `scx-bodyq` side.rs `SAMPLES` (7) | Each sample runs a local test that is complete on its own: the clearance `a^2 > 4 lbl c` and `lal >` curvature times `c`, or `lbl` past rounding. | A piece is cut at every crossing, so the side is constant along it. The first sample that decides answers, and none deciding is `NoClearSide`. |
+| `scx-boolean` classify.rs `inner_uv` (`DENSITIES`, `SCANS`) | Scan lines over the sampled rings propose a point. | `Face::contains_uv` gives `Inside`. |
+| `scx-boolean` imprint.rs hole nesting | A loop nests by a point on its own exact curve. | The exact `contains_uv` of the piece. |
+| `scx-brep` check/radial.rs `SAMPLES` (3) | Each sample bounds the gaps. | A refusal is a proof of a second turn. A pass proves nothing, and the module says so. |
+| `scx-check` radial.rs | Leaves over the edge. | An interval certificate. |
+| `scx-check` gaps.rs, `scx-repair` heal/ends.rs `DIAMETER_SAMPLES` (9) | Points of the curve, as intervals. | Any chord is a lower bound on the diameter. |
+| `scx-hlr` visibility.rs `PROBES` (63) | One point decides each span. | Spans are cut at every crossing, and the point's `contains_uv` must decide. |
+| `scx-local` replace.rs `uses_within` (eighths) | — | Enclosures over every eighth cover the interval. |
+| `scx-boolean` geom.rs `hull_beyond` | — | The control hull. |
+| `scx-boolean` faceface.rs `same_sense` | One point of a coincident patch. | Continuity of the normals over a patch already proved coincident. |
+| `scx-boolean` split_faces.rs `same_stretch` | Ends plus 3 points. | Two lines or circles in one plane through 5 shared points are one curve (within `coin`). |
+| `scx-surface` pcurve.rs lifting `SAMPLES` (9) | — | It checks closed-form candidates (a line on a cylinder, a parallel or meridian) that are exact by form. The samples guard the tolerance on a curve that is a conic. |
+| `scx-boolean` imprint_curves.rs `inside(t.mid())` | A piece is classified at its middle. | Pieces are cut at every crossing. |
+| `scx-offset` planar.rs `signed_area` | — | Polygon loops made of line edges: the area is exact up to rounding. |
+
+**(b) The samples are the decision (24 sites in 12 families), worst first.** "Wrong body"
+means the operation can build a body that is wrong or invalid.
+
+1. **Loop orientation from a sampled uv polygon.** Outer loop or hole, by the sign of the
+   shoelace area of a few samples per use. Wrong body: an outer loop read as a hole, or a
+   hole read as an outer loop. The sites:
+   - `scx-boolean` imprint.rs:998 (16 per use; it splits pieces from holes);
+   - build.rs:836 and build.rs:872 (16; which loop is outer);
+   - `scx-blend` insert.rs `signed_area` at :2003, :2151 and :3018 (8; whether a loop turns
+     clockwise);
+   - `scx-brep` draft/heal.rs `area2` (8);
+   - `scx-brep` check/geometry.rs (8 segments; a check, so a false refusal or a missed
+     `LoopOrientation`).
+
+   The sign flips when a loop's area is smaller than the chords' sag: thin loops between
+   curved edges, and S-shaped NURBS pcurves. The pin (after its pin date) decides this with
+   a certified enclosure: `mass/loop_area.rs` `loop_area_sign`, Taylor models on cells,
+   refined to a cell budget, else `Undecided`.
+2. **Hole in loop by one sample in a sampled polygon.** `scx-boolean` build.rs:947-954. When
+   a seam splits a piece, each hole goes with the loop whose 16-per-use polygon holds the
+   hole's first sample. Wrong body: a hole within a chord's sag of its rim goes to the wrong
+   face. This is the defect imprint.rs already fixed for its own nesting with the exact
+   `contains_uv`, and BO29's ring 0.01 wide between circles of radius 4.
+3. **A region point given out unproved.** `scx-boolean` imprint_curves.rs `inside()` (7 scan
+   lines over the sampled rings). The point is returned as `CutRegion::inside` with no
+   `contains_uv`. Wrong region on a thin region. Fix: classify's `inner_uv`, which does
+   prove its point.
+4. **A carried edge accepted on samples.** `scx-offset` revolved.rs `SAMPLES` (9): the new
+   edge curve is checked against each face's pcurve lift within `tol`, and `moved_along`
+   checks one point. Invalid body: an edge off its face between samples.
+5. **A rail swapped for its analytic form on stations.** `scx-blend` geom.rs `analytic_rail`
+   (`CHECKS`). Invalid body if the two part between stations.
+6. **Coincidence and identity in face-face.** `scx-boolean` faceface.rs:
+   - `has_width`: side middles against the centroid decide whether an overlap is a patch or
+     a touch;
+   - the cut dedup at :1991 (7 samples within reach makes one point);
+   - `nurbs_foot`: 16 samples, then Newton per span, which can miss the nearest foot inside
+     the hull-bounded spans, and so read "not within reach".
+7. **Closed or collapsed from samples.**
+   - `scx-ssi` general/march.rs `seam` (5): an extent's edges are one seam.
+   - `scx-surface` fit_pcurve.rs `closes` (9).
+   - `scx-import-sc` build.rs:657 (9): a uv jump is a collapsed edge.
+8. **Two edges on one curve.** `scx-blend` insert.rs `on_one_curve` (3 fractions).
+9. **Net accuracy from samples.** `scx-surface` blend/net.rs `SAMPLE_U`/`SAMPLE_V` (3 x 5 per
+   span): the span is accepted under the tolerance. The accuracy it records is not proved.
+10. **Check leniency.** `scx-check` cross.rs `FOLLOW_SAMPLES` (9): an intersection curve
+    "follows" a shared edge on 9 feet, and that part is not searched. A missed crossing is a
+    check that passes, not a body.
+11. **Convex patch.** `scx-repair` patch.rs:848: corner turns only. This is low: it picks the
+    planar patch.
+12. **Tooth angles.** `scx-teeth` separation.rs `sampled_angles` (256 steps refined by
+    thirds): the extreme angles of a fillet. This is low: they set the tooth's angular range.
+
+**(c) Estimates, out of scope (6).**
+- `scx-mass` face.rs, enclose.rs and kronrod.rs (quadrature);
+- tessellation and mesh (`scx-tess`, `scx-mesh` `MIN_ARC_POINTS`);
+- `scx-surface` approximate.rs `SAMPLE_STEPS` (fit points; the fit carries its own error);
+- blend/net.rs `wide_angle` (picks a representation, not a correctness decision);
+- `scx-testkit` (test bodies).
+
+**Units check.** One mismatch was found. `scx-num` extent3d.rs:763 compares
+`vec.length_squared()` (a squared length) with `EFF_ZERO * scale` (a length). It is a port
+of the pin's guard for a degenerate vector, and it only picks the axis of a bounding sphere
+when its centre sits on the box's middle, so it is low. Fix: compare with
+`EFF_ZERO_SQ * scale^2`.
+
+What was checked:
+- every `length_squared()` comparison (all squared, or against `EFF_ZERO_SQ`);
+- every speed or curvature against a tolerance (scx-blend closed.rs:1001 and scx-offset
+  thicken.rs:811 multiply the parameter by the speed first, so they compare lengths);
+- every vector length against `tol/res/reach/zone` (corner.rs:1077 is a distance from a
+  line, because `w` is a point difference; sheet_blend fillet.rs:350 divides by the
+  radius);
+- uv distances against 3-D tolerances (none found).
+
+**Fix plan (proposed order).**
+1. One certified loop area in `scx-brep`, ported from the pin's `loop_area_sign` into scx's
+   `Curve2` (every kind, through `enclose_derivs_over`). It is used by families 1 and 2:
+   - imprint.rs, build.rs and insert.rs refuse by name where it stays undecided;
+   - heal.rs keeps its loops as they are;
+   - check/geometry.rs refuses only on a proved wrong sign.
+
+   Build.rs's hole nesting moves to the exact `contains_uv`, as imprint.rs's did. (This
+   branch.)
+2. Family 3: imprint_curves' region point through a `contains_uv` proof. (Small.)
+3. Families 4 and 5: an edge-on-face certificate (the `scx-check` gaps distance bound) in
+   place of the station checks.
+4. Family 6: `has_width` by the overlap's certified width. The dedup by an interval bound on
+   the curve's distance over the cut span. `nurbs_foot` refuses rather than reading "not
+   within reach" when a span's hull reaches but no foot is found.
+5. Families 7 to 9: closedness by an interval bound on the two edge curves' distance; net
+   accuracy by its certificate (RG rows).
+6. Families 10 to 12, and the units fix.
