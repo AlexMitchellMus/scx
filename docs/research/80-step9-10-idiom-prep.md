@@ -11797,6 +11797,103 @@ Sources: the pin (`band_cuts.rs`, `round_room.rs`); 80 BL40 as built and its 04 
 **Open.** `Chamfer::Angle` and unequal distances past the wall use the same crease path; no closed-form test beyond the equal case. A Q tilted against the axis stays refused.
 
 Sources: 80 BL36 and BL36e as built, the pin's `fillet_overflow.rs` (reference only). No outside source was read.
+
+## BL29b as built (12-01)
+
+Row `BL29b` (80 BL29 as built, Open): `fillet/octahedron-all-edges`, every edge of the
+octahedron `|x| + |y| + |z| <= 10` rounded by 2, built a wrong body (dV 2.3e-2, dA 2.7e-2).
+
+**Truth.** Rounding every edge of a convex polyhedron `K` by `r` is the union of every ball
+of radius `r` inside `K`, `(K ⊖ B_r) ⊕ B_r`: the shrunk polyhedron grown back. Its faces are
+`K`'s faces moved in (flats), a cylinder of radius `r` about each edge of the shrunk
+polyhedron (the rounds), and a sphere patch of radius `r` about each vertex of the shrunk
+polyhedron (the corners), so Steiner's formula is exact: `V = V' + S' r + M' r² + 4π r³/3`,
+`A = S' + 2 M' r + 4π r²`, `M'` the shrunk edges' lengths times half their turning angles.
+A vertex of `K` stays a single vertex of the shrunk polyhedron exactly where the planes `r`
+inside its faces meet in one point; for three faces they always do, so a three-round corner
+is the sphere patch (the existing ball). For four or more they meet in one point only in
+special cases, among them every polyhedron with an inscribed sphere: the octahedron's four
+planes at `(0, 0, 10)` meet at `(0, 0, 10 - 2√3)`, so its corner is one square patch of the
+sphere about that point (not a vertex blend in general; here exactly a sphere). Otherwise the
+shrunk polyhedron has a new edge there (the rectangular pyramid's apex becomes a ridge of
+length `2x'`, brep-bench `fillet/rectangular-pyramid-all-edges`): the corner splits into two
+sphere patches and a cylinder along that ridge. With `s = 10 - 2√3`: volume
+`4s³/3 + 8√3 s² + 24√2 s arccos(1/3) + 32π/3 = 1270.7657089174302`, area
+`4√3 s² + 24√2 s arccos(1/3) + 16π = 619.2950465096911`; both match the brep-bench manifest
+to the last digit, every part (flats, cylinders, patches) in closed form. The pin's side is
+refused (no polyhedron constructor), so the pin was not consulted for numbers.
+
+**Where scx went wrong.** `classify` sent every `Meet` of more than three rounds to the
+vertex blend (`ViaSetback { Setback, Crowded }`), and the Setback fill built its own n-sided
+patch with setbacks along each round: a valid vertex blend, but not the rolling-ball body
+the case asks for, so the volume and area were off by about 2%. Nothing took a four-round
+corner as a sphere.
+
+**Built.**
+- `classify` (crates/scx-blend/src/corner.rs): a `Meet` of four or more rounds that passes
+  the ball's closed-form conditions (circular rounds of one radius between planes along
+  lines, no setback asked, no other edge at the vertex) is decided by `one_ball`: the point
+  `r` into the cone from every support (`c · (x - v) = r` for each inward support normal of
+  `cone_of`, least squares, kept where every residual is within `1e-9 r`). One ball:
+  `Built(Ball)`. None: `Unsupported { event: Ball, row: "BL29c" }`, refused at insert as the
+  new `InsertError::SplitApex { vertex }` (`blend_split_apex`, `Unsupported`, row `BL29c`).
+  A cone that is not convex, unequal sizes, sections other than the circle, asked setbacks
+  and any corner with another edge go to the vertex blend as before.
+- `corner::ball` takes three or more equal rounds (the suitcase stays three only): it trims
+  each round at its section through the point its axes meet (`meet`, certified by the
+  existing `gap <= reach`), checks each support's two rail ends are one foot, and ends each
+  round on its great-circle arc on the sphere. The n-sided sphere face goes through the same
+  corner-face insertion as the three-sided one. One implementation for every count.
+
+**Decision (proposed ruling): refuse the split apex, do not leave it to the vertex blend.**
+For: the vertex blend builds a body that is not the rounding's truth (the opening), and a
+wrong body is worse than a refusal; the refusal names the shape that would build it (two
+balls and a ridge round, `BL29c`). Against: a caller who wanted any smooth corner at such a
+vertex loses a body that built before. Adversarial: is the vertex blend ever the truth at an
+unasked four-round corner? Only if the caller asked for setbacks, which still routes there
+(`AskedSetback`); with none asked, the rounds' own definition (a rolling ball) fixes the
+corner, so the fill's shape is a different design. No test or corpus case moved (below).
+
+**Cases met (grep of the scx-blend and scx-offset tests).** No existing test rounds four or
+more edges at one vertex: `two_end_faces.rs`'s polyhedra round one edge at their four-edge
+vertices (an end, not a meet), and `offset_thin.rs`'s polyhedron is not blended. The only
+four-round corners met are the two new tests'.
+
+**Work (perf stat `instructions:u`, release difftest binary, back to back on one host, base
+0759d814 then this branch).**
+| run | base | after | change | outcomes |
+| --- | --- | --- | --- | --- |
+| `t_fillets` | 5 994.75 G | 5 993.53 G | -0.02% | identical: scx built truth 160, built - 19, refused truth 3, setback 22, unsupported 102, input 1 |
+| `t_blend_replay` | 74.502 G | 74.499 G | -0.005% | identical: 197 built, 20 refused, 34 unsupported |
+
+The added test (`one_ball`) runs only at a `Meet` of four or more rounds that already passed
+the ball's conditions, a least-squares solve over its `2n` cone normals; no corpus call
+reaches it, so the counts move by noise only. On the octahedron it replaces the vertex blend's
+fill at all six corners with the closed-form sphere (the whole debug test, two builds, the
+check and both measures, runs in about 0.2 s).
+
+**Tests.** `crates/scx-blend/tests/crowded_ball.rs` (new):
+- `four_rounds_at_each_octahedron_corner_meet_on_one_sphere`: the octahedron, r 2; two
+  corners route `Built(Ball)`; the body is a solid under the contract, repeats bit for bit,
+  has 8 planes, 12 cylinders of radius 2 and 6 spheres of radius 2 each about
+  `(±(10 - 2√3))` on its axis; volume and area equal Steiner's closed forms to 1e-9.
+- `a_pyramid_apex_whose_rounds_meet_on_no_one_ball_is_refused_by_name`: the pyramid on
+  `(±10, ±6, 0)` with apex `(0, 0, 12)`, r 3/2; the apex routes
+  `Unsupported { Ball, "BL29c" }`, a base corner `Built(Ball)`, and the blend is refused with
+  `SplitApex` (`blend_split_apex`, row `BL29c`).
+None changed or removed.
+
+**Checks.** `cargo fmt --all --check` clean; `cargo clippy -p scx-blend --all-targets -- -D
+warnings` clean; `cargo nextest run -p scx-blend -p scx-offset`: 500 run, 499 passed, 6
+skipped, 1 failed: `scx-offset::ec3_matrix
+shaped_and_railed_sweeps_with_a_short_piece_are_named_across_the_band`, which fails the same
+way on base 0759d814 (a sweep test, no blend code); `cargo nextest run -p scx-difftest`: 567
+passed, 1 skipped, no count file re-blessed; `cargo run -q -p xtask -- lint`: `lint: passed`. bbench (no pin): fillet/octahedron-all-edges and chamfer/octahedron-all-edges built (no wrong); fillet/rectangular-pyramid-all-edges has no recipe (no polyhedron constructor in the recipe layer).
+
+**Open.** `BL29c`: build the split apex (two sphere patches and the ridge round about the
+shrunk polyhedron's new edge), which would build `fillet/rectangular-pyramid-all-edges`
+(that case still needs a recipe).
+
 ## BL35j as built (12-01)
 
 **Task.** Row BL35j: the tangent Mixed corner, refused since BL35 as `Unsupported{row:"BL35j"}` (peg front and concave chamfers, d2). Define the corner's treatment and its truth first; build it where it can be certified; elsewhere keep the refusal by name with a typed cause.
