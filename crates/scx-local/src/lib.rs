@@ -35,6 +35,7 @@ mod loops;
 mod motion;
 mod remove;
 mod replace;
+mod roof;
 mod seams;
 mod untrim;
 
