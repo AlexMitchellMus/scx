@@ -1031,6 +1031,7 @@ crate, Q2).
 | CO32 | make | Wrong answers: loft square-to-octagon (dV 3.1e-2) and square-to-round (two cases, 3.6e-2); find whether pairing or skin is at fault; then loft to a point and spiral rails | CO10d | — | Opus |
 | CO33 | boolean | Boolean of a lofted or screwed NURBS wall (`coil`, `hollow-reducer`) | CO10d | — | Opus |
 | CO34 | bench | Recipe layer: the seamed base the three `*-turned-*` edit cases need | CO10d | — | Sonnet |
+| CO34b | local | `delete_faces` of a round split by seams into several faces: the faces deleted as one chain and the neighbours extended across (the three `*-turned-*` edit cases, from CO34) | CO34 | — | Opus |
 | CO32b | make | Loft to a point: the apex as a collapsed section, for the hull and the default loft (from CO32) | CO32 | — | Opus |
 | CO32c | make | Spiral-guide loft (from CO32) | CO32 | — | Opus |
 | CO29b | local | Loop-crossing check on curved faces by uv loops, as `extend::check_uv`, extended to traced pcurves (from CO29) | CO29 | — | Opus |
@@ -15511,3 +15512,35 @@ Why this is certified: a segment's distance to a line is convex along the segmen
 **Checks.** fmt clean; `clippy -p scx-boolean --all-targets -D warnings` clean; xtask lint clean. Full nextest of scx-boolean, scx-make and scx-offset: 1120 passed, 23 skipped. Full scx-difftest: 567 passed, 1 skipped. `booleans_count.txt` unchanged, so no re-bless. After merging main (which brought MR1e's `on_edge`; the cut closure is renamed `edge_points`): scx-boolean, scx-make, scx-offset and scx-difftest together ran 1693, with 1692 passed and 1 failed. The failure is `ec3_matrix` `shaped_and_railed_sweeps_with_a_short_piece_are_named_across_the_band`, and main at the merge parent fails it too (it is not this change: `bridged` is never reached there).
 
 **Open.** A curve other than a line, or a curved boundary edge, crossing at a hair's angle still refuses `LooseSpan`. That needs a certified curve-to-edge gap bound (as BL52b's certificates do). The mirrored variant was not added.
+
+## CO34b as built (12-01)
+
+`delete_faces` heals a ring round split by seams into several faces: the faces go as one chain and the two neighbours close across it (`scx-local` `delete.rs`, the **Split ring** closure). The three `*-turned-*` edit cases of CO34 now build to truth.
+
+**The gap.** A rim round whose two parts carry their seams at different angles is `n` torus faces (here two). Its gap is two cycles of `n` edges each, one on each neighbour, and the round's cross edges join each vertex of one cycle to one of the other. Before CO34b, `close` took two cycles only as a ring (one closed edge each) and sent anything else to the band route, which refused it as `MixedLoops`.
+
+**The pin.** solidcore's `blend/fillet_removal/chain.rs` (`delete_fillet_faces`, after SMLib) removes a closed chain of four-sided round sections. It reads each section's rails and end edges and puts each junction where the sharp curve (the supports' meet) crosses the plane of the cross edge's circle. Then it gives each section its own piece of the sharp curve between two junction points and proves the curve on both supports. `ring.rs` handles a single-face ring (two closed rails, at most one seam), which is today's scx `ring`. What we kept is the pin's shape: one junction per cross edge, both rail vertices merged there, and one new edge per section between consecutive junctions. What we left, and why:
+- The section's curve is not rebuilt from a classified spine and three points. scx already has the exact closed-form section of the two neighbours (`Work::section`, as `ring`), so the pieces come from that curve cut at the junctions.
+- The junction is not the cross-edge plane's meet. Where a seam (spoke) stands at a junction, the seam must run on to the new edge anyway, so the junction is the seam's hit with the other neighbour, as `ring` places it. With no spoke at a junction it is the foot, on the new curve, of the midpoint of the junction's two vertices. On an axisymmetric round that foot lies in the cross edge's plane, which is the pin's point.
+- There is no band reading by tangency and no four-sided requirement. `delete_faces` heals any faces. The chain is recognised by topology only: two cycles, each on one loop of one analytic neighbour, `n >= 2` uses each, and every cycle vertex on exactly one edge of the deleted faces alone, pairing the cycles one to one. Any other shape falls through to the route it took before.
+
+**Decision (proposed coordinator ruling): one closure for `n >= 2`, `ring` unchanged for `n = 1`.** For: the one-face ring keeps its fuse branch (LO12) and every existing case runs unchanged code, so nothing already built can move. Against: two closures for related shapes. A one-face ring is the `n = 1` chain whose "cross edge" is the face's own seam, so `ring` could fold in later. Adversarial check: could a gap that bands today (LO14) now match the chain first? A band's side cycle runs over several neighbours, and `chain_of` needs each cycle on one face, so no. bbench shows the 50 other edit cases with the same outcomes.
+
+**Checks inside the closure** (each a refusal, never a body): analytic neighbours (`Surface`); at most one spoke per junction vertex, unclaimed (`Junction`); a closed section piece, not tangent (`TangentMeet`); every junction point on that piece within the tolerance; consecutive junctions apart; the spokes reach their junctions (`extend`); each rail's middle falls on an arc whose ends are its own ends' junctions; every arc used once by each neighbour, with senses that fit the neighbours' shells (as `ring`). Any of these failing is `GapDoesNotClose { NoMeet }`. After that the plan goes through the same patch tests (`patch_meets`, `MeetsOtherFaces`), heal and finish as every closure.
+
+**Counts** (one host, release `bbench --no-pin`, one binary at 24eeef12 and one after, run back to back; `perf stat -e instructions`, two runs each):
+
+| | edit built / refused / wrong | edit group | the 50 other edit cases | the three turned cases |
+|---|---|---|---|---|
+| before | 41 / 12 / 0 | 1.2899G, 1.2861G | 1.2493G, 1.2466G | 52.0M, 52.1M (refused) |
+| after | 44 / 9 / 0 | 1.3652G, 1.3654G | 1.2486G, 1.2485G | 130.7M, 130.4M (built and measured) |
+
+Existing edits cost the same. The +78M is the three cases, which now heal, finish and get measured where before they stopped at the refusal.
+
+**Tests.** Added in `scx-bench` `edit_cases.rs`: `the_seamed_rounds_deleted_give_the_unrounded_union`, which holds each of the three edits to the closed-form volume and area of the unrounded union to 1e-9 (cylinder, ball cap `pi h^2 (3R - h) / 3` and `2 pi R h`, frustums). The truth test sits in scx-bench because building the seamed round needs scx-blend, which depends on scx-local, so scx-local's tests cannot build one. `the_seamed_bases_have_a_round_of_two_faces` is unchanged and still holds. No tests were changed or removed.
+
+**Checks.** fmt; clippy `-p scx-local -p scx-bench --all-targets -D warnings`; `xtask lint`; nextest of scx-local and scx-bench, full (tails in the hand-back).
+
+**Open.**
+- Fold the one-face `ring` into the chain closure as its `n = 1` case, keeping its fuse branch.
+- A split ring whose two neighbours are one surface (the fuse case with `n >= 2`) is refused `GapDoesNotClose`, not fused.
