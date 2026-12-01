@@ -9771,3 +9771,75 @@ hand-off is the corpus row #20, `built [truth]` against its truth volume, now bl
 **Sources.** The pin's `fillet_geom/p2.rs`, read for the method. Our trace's `wrap` and the
 `side_of_cell` certificate. No other kernel was consulted: the case is a topology hand-off
 inside our certified trace, and the pin's walk was the only prior art needed.
+## SE1b2 as built (12-01)
+
+A follow-up to SE1b, built on @N3MI's seam proposal (see "SE1 design (12-01)").
+
+**Built.**
+- *`SeamShape` is refused before the hull.* The checks of whether the turn can carry a face move out of the turn into
+  one function, `carried`. `seam_room(.., Loops)` and `turn_seam` both call it, so there is one implementation.
+  - It checks that each seam edge is a curve used by that face alone.
+  - It checks that each rim is one closed circle about the axis.
+  - It checks that only the seam edges and the rims meet a moved vertex anywhere in the body.
+  - `seam_room(.., Loops)` now refuses such a face as `SeamShape` before building its hull. `turn_seam` runs the check
+    before its crossing hulls and its writes. Only the rim's landing on the turned vertex, which needs the turn's
+    angle, stays in the turn.
+- *The axis bound uses the piece's real distance off the axis.* `Hull::axis_reach` used to be the whole reach of a
+  point taken as on the axis, which included the edge's tolerance. It is now that point's own distance from the axis,
+  with rounding.
+  - The certificate: by the convex-hull property, the piece's exact curve lies within that distance of the sector
+    over its other control points. A seam `delta` from the sector can therefore meet the exact curve only within
+    `2 off / sin delta` of the axis, and that must lie within the tolerance of the vertex there.
+  - For a ruling through a cone's apex or a meridian through a sphere's pole, whose control point is the vertex
+    itself, `off` is a rounding (about 1e-13 mm). The bound then clears at the default tolerance.
+
+**Decisions (proposed rulings).**
+1. *Refuse an uncarriable face in `seam_room`, even one whose seam already sits clear.*
+   - For: a refused turn now costs a layout and an edge scan, not a hull and a crossing pass. Callers that want to
+     move the seam learn the outcome before paying for it.
+   - Against: `seam_room(.., Loops)` no longer reports `Clear` for a face the turn could not carry. In the offset
+     groups, 17 of the earlier 34 `Clear` rooms are now `SeamShape`. No caller acted on those `Clear` rooms.
+2. *The edge's tolerance at the pole is a corner, not a crossing.*
+   - For: every edge that ends at a vertex lies within tolerance of the others there, over `tol / sin(angle)`. That
+     is how every corner works, and the checker accepts it.
+   - The certified part: the exact curves meet only at the vertex, within its tolerance.
+   - Against: for a narrow gap the seam runs within tolerance of a ruling over `tol / sin delta`. The gap rule only
+     bounds `delta` below by a tolerance angle.
+   - Adversarial check: could an exact curve cross the seam away from the pole? Only within `2 off / sin delta` of
+     the axis, and that radius is held within the vertex's tolerance. A control point off the axis by more than
+     rounding, for example a pole vertex 0.5 zone off, still refuses the face.
+
+**Work.** Measured on the step in `cargo test -p scx-difftest --test diff -- t_offset t_seam`, with side-channel
+timers that were applied and reverted. Before is the main at the time (SE1b); after is this row.
+
+| | Before | After |
+|---|---|---|
+| Rooms | 34 `Clear`, 4 `Turn` (all 4 refused `SeamShape` in the turn) | 17 `Clear`, 21 `SeamShape` before the hull |
+| Step time, 57 calls | 16.7 ms | 1.16 ms |
+| Slowest call | 12.7 ms | 0.18 ms |
+| Outcomes | 3 passed | 3 passed, entries unchanged |
+
+**Tests.**
+- Restored, `turn_then_turn_back_is_the_identity_per_kind`: it again asserts that every kind turned. Cone and sphere
+  faces turn at the default tolerance, and the axis refusals are no longer skipped. `SeamShape` from `seam_room` is
+  skipped, as `NoGap` is.
+- Changed, `a_pole_on_the_loops_needs_its_vertex_tolerance`: it is now the reverse of SE1b's version.
+  - It finds a cone or sphere face whose loops meet the axis and which turns at the default tolerance.
+  - It sets the accuracy of the face's vertices on the axis to nought.
+  - That face is then refused as `ApexInRegion` or `PoleInBand`, and at least one face is refused this way.
+- None removed.
+
+**Check tails.**
+- `cargo fmt --all -- --check`: clean.
+- `cargo clippy -p scx-brep -p scx-offset --all-targets -- -D warnings`: `Finished`.
+- `cargo nextest run --no-fail-fast -p scx-brep -p scx-local -p scx-offset -p scx-blend -p scx-make`: `1212 tests run:
+  1212 passed (18 slow), 13 skipped`. This includes the drum `a_drum_drilled_short_of_its_seam_shells_closed`.
+- Difftests t_offset, t_offset_replay and t_seam: `3 passed; 0 failed`.
+- `cargo run -q -p xtask -- lint`: passed.
+
+**Open.**
+- A tighter corner rule for very narrow gaps at a pole (decision 2, Against).
+- A test body with a pole control point off the axis by more than rounding.
+
+**Sources.** SE1a's and SE1b's sources; Piegl and Tiller, The NURBS Book (the convex-hull property); @N3MI's seam
+proposal.
