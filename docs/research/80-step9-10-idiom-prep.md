@@ -14925,6 +14925,6 @@ Parity first: the 14 fillets rows the pin builds where scx refused with `Crowded
 - `4365` and `4369`: the overflow of a multi-edge chain (row `BL16`).
 - The 7 `blend_rails_cross` rows: the Mixed corner's Insert topology (pin `blend_corner/mixed.rs`, `fillet_corner/topology/mixed.rs`, `mixed_3x2.rs`, about 2,800 lines) is not ported.
 
-**Work counts** (instructions:u, filtered `SCX_FILLETS_ONLY`, one pinned core, twice each, main vs branch; first version, before the merge with `BL7s`). Between-two-faces: 5,596,931,195 and 5,596,931,323 vs 6,181,911,113 and 6,181,910,180. On-one-face: 4,937,597,978 and 4,937,597,212 vs 5,544,919,839 and 5,544,917,971. The extra 0.6e9 or so is the body that is now built and checked where main refused. No other row's path changes.
+**Work counts** (instructions:u, filtered `SCX_FILLETS_ONLY`, one pinned core, twice each, main 675eb24d vs branch). Between-two-faces: 5,606,018,443 and 5,606,017,698 vs 6,172,161,694 and 6,172,162,952. On-one-face: 4,939,383,865 and 4,939,384,835 vs 5,530,194,011 and 5,530,192,679. The extra 0.57-0.59e9 is the body that is now built and checked where main refused. No other row's path changes.
 
 **Tests.** There is no new truth test, because the moved rows have no truth. The two re-blessed fillets rows are the guard. No test was removed.
