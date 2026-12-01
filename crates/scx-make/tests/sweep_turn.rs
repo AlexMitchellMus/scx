@@ -511,6 +511,7 @@ fn what_is_not_swept_yet_is_refused() {
         angle: 1.0,
         pitch: 2.0,
     };
+    // Every face of the box leads or trails as a whole: refused at the helicoidal walls.
     let e = sweep_solid(&body, &screw, &mut cx).unwrap_err();
     assert_eq!(
         e,

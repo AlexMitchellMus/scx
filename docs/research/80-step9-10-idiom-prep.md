@@ -1153,7 +1153,7 @@ gap heal.
 | BL56 | blend | Wrong bodies first: `cov-fillet-variable-box-edge-1-to-5-on-its-cone#3` (law round on a cone, rel 4.8e-5) and `cov-fillet-section-curvature-pipe-on-plate-r2#3` (G2 EqualArea beside a curved support, rel 1.3e-4) build wrong volumes. Refuse both by name at once, then build the law section as the characteristic circle of the ball family and the G2 section's second-order jets, starting from the pin's algorithm (80 "FG1 as built") | FG1 | — | Opus |
 | BL56b | blend | Variable-radius law kind named in the API (cross-section or rolling ball); rolling ball refused by name until the envelope exists, then built: ExactRound::Cone for a plane–plane linear law, then the characteristic circle in the net (80 "BL56 as built") | BL56 | — | Opus |
 | SE1 | brep | From research by @N3MI (near-seam fixes in the pin). Seams clear of the operation, as one shared step before per-symptom seam fixes are ported. On each closed analytic face an operation reaches, turn the seam into the widest free gap of the region it touches (exact: a frame rotation about the axis, with a certified angular hull of the loops). The region is the other operand's footprint for a boolean, the band for a blend, and the moved loops for local and offset operations. Turn the seam back on faces whose input seam is still free afterwards, keeping face ids. Step 1: survey the corpus rows with near-seam refusals or defects (booleans 6, step replay 15, defeature 3, fillets 3, cadir 1), with the pin's per-symptom fix for each, and decide the step's API and where it hooks in. Step 2: build it. Then fold the scattered seam predicates and period helpers into one each. Out of scope: closed B-spline faces, a sphere's seam reaching a pole inside the band, and footprints covering the whole turn | — | — | Opus |
-| TG1 | surface | From research by @N3MI (the pin's trim-gap bounds). Measure, don't build yet: a closed-form first try in `pcurve_edge_gap` and `curve_surface_gap` before bisection. Cut the curve, the trim and the net into Bézier pieces at common breakpoints (blossoming in outward-rounded intervals), then bound the gap by the largest numerator coefficient over the smallest denominator coefficient of the composed difference in Bernstein form. Count, over t_booleans and the blend suites, the evaluations it would save and where its bound is looser, plus extraction cost on long trims; adopt only if it is faster and no looser | — | — | Opus |
+| TG1 | surface | From research by @N3MI (the pin's trim-gap bounds). Measure, don't build yet: a closed-form first try in `pcurve_edge_gap` and `curve_surface_gap` before bisection. Cut the curve, the trim and the net into Bézier pieces at common breakpoints (blossoming in outward-rounded intervals), then bound the gap by the largest numerator coefficient over the smallest denominator coefficient of the composed difference in Bernstein form. Count, over t_booleans and the blend suites, the evaluations it would save and where its bound is looser, plus extraction cost on long trims; adopt only if it is faster and no looser **12-01 measured, not built (coordinator, for review):** the closed form decides every call it reaches, but it reaches 709 of 2,659 blend-net/circle calls and none of the bbench sphere calls; net saving about 0.1 s of t_booleans wall time and none on bbench (80 "TG1 measured"). Two narrow follow-ups are deferred as low gain: the blend-net/circle case (why calls fall out, enclosed Bézier extraction, a Taylor arm) and a sharper piece bound for the sphere field. | — | — | Opus |
 | EC1 | correctness | Wrong-body probe from the pin's later fixes: 51 of the fixes the pin made after its pin date (11-26) mended a wrong or invalid body (booleans 8, shell/offset 11, fillet/chamfer 5, sweep/coil/revolve 10, import 7, queries 3, other 7). For each one in an operation scx has, rebuild the shape from its description as our own difftest case and run it in scx. A wrong body goes to the front of the queue; a named refusal or truth is recorded. From research by @N3MI (a survey of 1,607 edge-case fixes in the pin's history, 12-01). The list is in the coordinator's private notes, not in this repo | — | — | Sonnet probe, Opus fixes |
 | EC2 | correctness | Sampled decisions: list every place scx decides a side, a crossing, a coincidence or a classification from sample points (e.g. `scx-bodyq` side.rs's 7 fractions, `scx-boolean` faceface.rs and imprint.rs's 16, `scx-brep` check/radial.rs's 3, `scx-offset` revolved.rs's 9, `scx-check` cross.rs's 9). For each, say whether the samples only find a candidate that is then proved, or are the decision itself. Make the second kind certified, or refused when unproved, per the 12-01 rule. Also check, in the same pass, every tolerance compared with a quantity of other units (a speed or a squared distance read as a length, the pin's WR-51 and curve-check family). Estimates (mass quadrature, tessellation) are out of scope. From research by @N3MI (a survey of 1,607 edge-case fixes in the pin's history, 12-01). | — | — | Opus |
 | EC2b | correctness | EC2 inventory families 4–12 (sampled decisions still deciding a side, a sign or a nesting), each moved to a certified test or refused by name, plus the units mismatch in scx-num `extent3d.rs` (L² compared with L). Work counts before/after per family. From research by @N3MI. | EC2 | — | Opus |
@@ -10340,6 +10340,321 @@ differs on the difftest groups below.
 **Tests.**
 - Added: `cone_axis_of_a_small_offset`, and the `e3_pair` difftest's `better` check.
 - None removed or weakened.
+## BL45e as built (12-01)
+
+BL45e finishes BL45c step 2 (Decision 3 of "80 BL45c as built") from the wip and adds a pre-march seam
+refusal, so the 7 `rail_knot_line` calls cost about what they did before.
+
+**BL45c step 2 as built.**
+- `RailJoint` (scx-surface `blend/rail.rs`): a rail crossing a `KnotLine` as two blends joined at one
+  station. The near blend's crossed support is the piece the march comes from, the far blend's the piece
+  it goes on to, each continued past the line as its own polynomial. Both pieces' rails are proved to cross
+  inside BL45c's box `P`, and the crossed unknown's rate keeps one strict sign over each span.
+- `JointEnd` and `Blend::rail_span_at`: a span with an end at a joint adds the joint's debt per unknown
+  (`σ` and the joint gap, Decision 3) to its deviation. A span with no joint adds nothing (below).
+- The trace (`trace.rs`): `Tracer::cross`, `joint` and `cross_or_shorten`. A step refused at a knot line
+  looks for the one line the feet cross (`crossed_line`), proves the joint, pushes the near span and
+  goes on with the tracer on the far piece. Otherwise it halves the step at most `JOINT_HALVINGS` times,
+  then the refusal stands. The tracer keeps the crossed joints (`joints()`).
+- The net (`blend/net.rs`): `NetJoint` and `Blend::to_nurbs_across` build the face net across the joints
+  with the same box, so BL45d's face side is carried by the same proof.
+- Backstops: `geom_rail_at_seam` and `blend_rail_at_seam` (`GeomError::AtSeam`, `InsertError::AtSeam`)
+  name a rail that stops at a closed NURBS face's own seam. They stay as backstops; no corpus call reaches
+  them now (below).
+
+**BL45e: the seam refusal before the march.** With step 2 the 7 calls crossed their knot lines and then
+stopped at the NURBS face's own seam, at about 16x the old refusal's time on 1213. `trace::run` now asks
+`seam_crossed` first, right after the closed-chain dispatch and before any march, and refuses
+`TraceError::AtSeam { edge, face }` (`trace_at_seam`, Unsupported).
+
+- **The certificate (topological, no numbers).** The edge `e` is closed (its start and end are one
+  vertex). One of its two faces is NURBS with no period on either axis, and the loop holding `e` also
+  holds another edge twice (a seam). That seam edge cuts the face, so in `uv` `e` runs from one side of
+  the cut to the other. Each rail beside `e` lies on a strip to `e` inside the face, so it too runs from
+  one side to the other. Yet it closes on itself in space, so it must meet the cut, and a rail on a NURBS
+  support does not run across its seam (BL45f).
+- **Cost.** One pass over the face's loop uses per closed edge, which is nothing next to one station
+  solve.
+- **Truth.** The 7 calls stay Unsupported, now named before the march. No other outcome moves.
+
+**The 2907/5157 work drop.** On main `b24c6e67` the t_fillets work of
+`2907-chamfer-two-end-outlines-rounded-top#3` (874) and `5157-chamfer-bottom-loop-of-box-with-rounded-corners#3`
+(532) is unchanged by this branch, with truth unchanged. The only work change the wip made on those
+tables came from `rail_span`'s deviation: it added `Ivl::from(by)` with `by = 0` on every span, and
+`Ivl` always rounds outward, so adding a zero still raised the bound by one ulp. That moved the march's
+step sizes by a hair (3779 chamfer 7720 to 7752 under the wip). The brief's figures (2907 2770 to 2756,
+5157 1750 to 1735) are not in the t_fillets or bbench tables on this main, so they are read as the same
+one-ulp drift on another count. The debt is now added only where a joint is owed, and the tables match
+main exactly.
+
+### Decisions (proposed rulings)
+1. **Refuse before the march, on topology alone.**
+   - For: it is sound by the strip argument above and costs a loop walk. It returns the refusal cost to
+     the base without touching the march, and it names the cause (`trace_at_seam`) where the old text
+     named a symptom (`rail_knot_line`).
+   - Against: it refuses before knowing whether the rail would cross a knot line at all, so a call that
+     would have stopped somewhere else gets the seam's name.
+   - Adversarial check: can it refuse a rail that would build? Only if a rail beside a closed edge on a
+     non-periodic face holding a seam closed without meeting the seam. That needs the strip from the rail
+     to the edge to leave the face, which a blend's support strip does not. A periodic NURBS face (one
+     whose domain says so) is not refused, nor is any analytic face, whose rails cross seams today.
+2. **Keep the geom and insert `AtSeam` refusals as backstops.**
+   - For: a seam met by another route (an open chain, a face with an inner seam the certificate does not
+     see) is still named, never a defect.
+   - Against: two code paths the corpus no longer reaches.
+   - Adversarial check: both are refusals, so they cannot make a wrong body.
+3. **Add a joint's debt only where a joint is owed.**
+   - For: a span with no joint has the same bound, bit for bit, as before step 2, so no work moves.
+   - Against: none found.
+
+**What the pin does.** It builds all 7 calls (1213 truth V=131367.94): its rail runs on across the face's
+seam. That is BL45f, kept as the shape to port.
+
+### Sources
+- "80 BL45b as built" and "80 BL45c as built" (the crossing proof and Decision 3).
+- Neumaier, *Interval Methods for Systems of Equations* §1: outward rounding of interval sums.
+- Piegl and Tiller, *The NURBS Book* §5.3: splitting at a full-multiplicity knot.
+
+### Work counts
+- Every edge: one `seam_crossed` check (closed-edge test; for closed edges, one walk of each face's
+  loops). No stations.
+- Spans with no joint: unchanged, bit for bit (Decision 3).
+- t_fillets (307 calls): the outcome table equals main's apart from the 7 calls' text
+  (`plan_trace trace_rail (... knot line is crossed)` to `plan_trace trace_at_seam`). No work unit moves.
+
+### Timings
+The host was shared (load average about 73), so these are coarse.
+- The 1213 call (`SCX_FILLETS_ONLY=1213`, t_fillets): 9.05 s on main, 5.53 s here. The wip took about 16x
+  the old refusal's time on it; the refusal is now before any march.
+- `15858-round-spline-loft-equal`: 1.69 s on main, 3.48 s here, in separate runs under the load above;
+  the 7 calls now do less work than on main (no march at all), so this is load.
+- bbench `--no-pin fillet chamfer`, same cache: 190.3 s on main, 288.6 s here. Every row is the same
+  except `fillet/elliptic-hole-rim`, which hit bbench's per-case timeout. Run alone, alternately, it builds
+  on both in about the same time (main 46.5 s and 47.9 s, here 48.5 s): load, not the change.
+
+### Checks
+- `cargo fmt --all --check` clean; `cargo clippy -p scx-surface -p scx-blend --all-targets -- -D warnings`
+  clean; xtask lint passed.
+- Full unfiltered nextest of scx-surface, scx-blend and scx-boolean: 1329 tests. One failure,
+  `scx-boolean::api_cases a_box_face_beside_a_spheres_poles_cuts_its_cap`, which fails the same way at main
+  `b24c6e67`. The new test failed on its first run (the face's box passed the period by a rounding, so
+  `to_nurbs` refused it); it now builds the image over one exact turn and passes.
+- Difftest `t_fillets`: passes; the outcome table is main's apart from the 7 renamed refusals.
+- Difftest `t_blend_replay`: passes.
+
+### Open
+- BL45f: the rail on across its NURBS support's own seam (1213 truth V=131367.94, 6 of 15858), with SE1's
+  seam step or a period-aware rail. It drops `seam_crossed` for the case it builds.
+
+## EC2c as built (12-01)
+
+Row EC2c: EC2b's family 5, the rail pcurve on its support where `pcurve_of` has no closed form. From research by
+@N3MI (EC2b's families).
+
+**What was wrong.** `Ctx::on_support` gave every rail without a closed-form pcurve on its support the traced rail as
+its pcurve, and recorded a bound that is not a same-parameter one: `run.bound()` on an exact round (`on_round`,
+`on_pole`), and the net's bound plus `run.bound()` on a net. Both bound how far the rail stands from the support. The
+insert records any bound past the tolerance as a certified `PcurveOnSurface` claim, which is `|S(p(t)) - C(t)|` at
+one parameter. The traced rail and the rail are parametrised apart between the trace's nodes, so the two claims
+differ.
+
+**Wrong bodies today.** The question is whether any built body carries a recorded bound that is wrong. Every fallback
+in t_fillets (307 calls), t_blend_replay (239 cases) and bbench fillet and chamfer (87 cases) was probed with a
+certified `pcurve_edge_gap` (same parameter, `Aim::Width(1e-7)`) and a certified `curve_surface_gap` (geometric).
+- The exact-round fallback (`on_round`, `on_pole`) is never reached. On fillets `report-peg-concave-chamfer-d2#3`,
+  both rails are coaxial circles and `pcurve_of` gives them in closed form (bound 0). The 0.0116 is EC2b's
+  same-parameter gap between the analytic and the traced rail inside `analytic_rail`, not a recorded bound. The body
+  is built truth.
+- The net fallback is reached 19 times in t_fillets and replay, and 17 times in bbench. Geometrically every rail lies
+  on its support within 1e-7. At the same parameter:
+  - t_fillets and replay: all 19 lie within the recorded bound.
+  - bbench `fillet/elliptic-hole-rim` and `chamfer/elliptic-hole-rim` (net supports): four rails record a bound of
+    1.7e-7 to 2.6e-7, against a certified gap of at least 8.6e-7. Each bound is under the tolerance (5e-6), so the
+    insert records none of them and the claim stands at the tolerance. Nothing wrong is recorded. (Both cases timed out
+    under the costly probe and build in the after run.)
+  - bbench `fillet/tee-of-two-cylinders` (built, volume within truth): one cylinder rail records `Certified
+    PcurveOnSurface` at 1.14e-5, against a certified gap of at least 1.21e-5. **That recorded claim is wrong**, by
+    about 7 %. The geometry is right: the rail is within 1e-7 of the cylinder. The other rail of that edge is within
+    its bound (gap at most 1.3e-6).
+- Volume and forward checks: unchanged, because the geometry was never off. The fault is only in the recorded claim,
+  which `scx_check` trusts under `Scope::Import`.
+
+**The pin.** solidcore drops the 3-D rail onto the support face (`surface_drop_curve`, `SmSurface::DropCurve`, in
+`blend/fillet_geom` p1 and p2). It takes the edge tolerance from the drop's largest sampled distance. Its pcurve is
+the rail's projection, not the traced rail, and its bound is sampled.
+
+**Decisions.**
+1. Exact round (`on_round`, `on_pole`, new `Ctx::on_support_exact`): the closed form, else the rail's projection
+   (`pcurve_of_projection`, the pin's drop), with its same-parameter gap certified by `pcurve_edge_gap`. The gap is
+   first asked against the tolerance, then against the reach (`run.bound()` plus the tolerance). It records the
+   tolerance or the certified upper end. Otherwise it is refused by name: `GeomError::RailOff { edge, face, reach,
+   at_least }` (`geom_rail_off`, Unsupported).
+   - For: a proved same-parameter claim; the pin's pcurve choice with the pin's sampling replaced by a certificate.
+   - Against: a projection pcurve is another curve to carry. Never reached today, so it costs nothing in the corpora.
+2. Net (`Ctx::on_support`): the traced rail is kept. Its gap to the row is certified against the recorded bound (or
+   the tolerance, if larger) and recorded as that where it holds. Otherwise it is certified against the bound plus
+   the tolerance and recorded as its certified upper end. Otherwise it falls to the projection, then to `RailOff`.
+   An uncertified net still records no bound (`Unbounded` at the insert, as before).
+   - For: records unchanged where they were true (all 19 in t_fillets and replay, and the elliptic rims). The one
+     wrong claim becomes the certified upper end, 1.643e-5. The search stops once it proves the gap within the
+     reach (1.643e-5 against a reach of 1.643e-5 and a true gap near 1.22e-5), so the bound is loose but proved.
+   - Against: the certificate costs work on every net fallback (below).
+   - Adversarial check: is a tighter certified upper end always better? It would change every recorded tolerance
+     and the count files for no correctness gain. The allowance holds and is proved, so it is what we record.
+3. Not a geometric claim. The task framed the truth as geometric. The recorded `PcurveOnSurface` claim is
+   same-parameter, though, and is what checks and the insert read. A geometric distance alone would leave it
+   unproved, so the geometric fact is used only to choose the pcurve: the projection makes the same-parameter gap
+   the geometric one.
+
+**Work** (budget units, side-channel probe, reverted). Before, the fallback cost 1 unit and proved nothing.
+
+| Group | Fallbacks | After: added units | Branch |
+|---|---|---|---|
+| t_fillets + t_blend_replay | 19 net | 872,712 (max 313,654 per call) | all 19 proved within the first allowance; records unchanged |
+| bbench fillet + chamfer | 18 net | 1,890,483 (max 315,652 per call) | 17 in the first allowance (unchanged); the tee's wrong one in the second |
+
+The exact-round path adds nothing in any corpus, and no rail reaches the projection or `RailOff`. The per-call cost
+is far below EC2b's 1.3e8. Outcomes are unchanged: t_fillets built truth 160, built - 19, refused truth 3; replay
+built 172, refused 17; bbench after: chamfer 27 built, 0 refused, 0 wrong, and fillet 32 built, 6 refused, 0 wrong.
+The before run had chamfer 26/1/0 and fillet 31/7/0, the difference being the elliptic-hole-rim timeouts under the
+probe.
+
+**Tests.**
+- Added `geom::tests::a_rail_off_its_cylinder_within_the_reach_records_its_certified_gap` and
+  `geom::tests::a_rail_past_its_reach_is_refused`: a circle 3e-5 or 1e-6 off a cylinder of radius 5 is recorded within
+  its reach; one 1e-3 off, or moved 2e-4 off the axis, is refused.
+- None changed or removed. Count files unchanged.
+
+**Open.**
+- Family 10 (parametric gap through feet correspondence) and family 4 (procedural offset gap field): not done, time
+  box.
+- The second allowance's bound is loose (the tee's 1.643e-5 against a true gap near 1.22e-5). A `Width` aim would
+  tighten it at more cost; it is not needed for correctness.
+- The same fault could exist wherever another crate records a traced pcurve's distance bound as `PcurveOnSurface`.
+  Not surveyed.
+
+**Sources.** @N3MI's EC2b families. The pin: `blend/fillet_geom` p1.rs and p2.rs (`surface_drop_curve`). scx's own
+`pcurve_of_projection` and `pcurve_edge_gap`.
+
+
+## TG1 measured (12-01)
+
+From research by @N3MI (the pin's trim-gap bounds). Measured, not built. The prototype and its
+probe are on branch `tg1` (measurement only, not for merge): `scx-surface` `gap/tg1.rs` plus
+hooks in `gap.rs`, which log one line per call when `TG1_LOG` is set.
+
+**What the pin does.** `query::curve_surface_gap` bounds `g = C - S(W)` piece by piece with the
+chord bound (`max(|g(a)|, |g(b)|) + h²/8 sup|g''|`), bisecting up to depth 30. It uses
+control-point bounds only in narrow cases (`bezier_chain`: a curve that is a row of the net, and
+the plane face). scx ports that search (`gap.rs` `search`) and has two closed-form first passes
+already: `nurbs::row_gap` (the rail is a row of a blend's net) and `chart::self_gap` (an `OnChart`
+pcurve on its own plane or cylinder, 74 §109). TG1 generalises them.
+
+**Prototype.**
+- Cut the curve, the pcurve and the surface's knot cell into Bézier pieces at common breakpoints,
+  blossoming in outward-rounded intervals.
+- Compose `S(p(t)) - C(t)` as a ratio of Bernstein polynomials:
+  - a plane is affine;
+  - a NURBS surface or a blend's exact net is composed exactly, `X^i (W - X)^(p-i)` products;
+  - for `curve_surface_gap`, `|z|` on a plane, and `|rho - r|` through `rho²` on a cylinder or sphere.
+- Bound the ratio two ways:
+  - TG1's own bound: the largest numerator coefficient over the smallest denominator coefficient;
+  - "ratio": the largest `|n_i| / d_i`. This is also a valid bound, since the value is a convex
+    combination of those ratios.
+- A piece whose bound misses the target is halved up to 3 times.
+- Circles and ellipses are trigonometric in their parameter, so TG1 as written does not cover
+  them. The prototype adds a degree-8 Taylor polynomial of `cos`/`sin` per piece (eighth-turn
+  pieces at most), with its Lagrange remainder added to the bound.
+- Limitations of the prototype:
+  - A NURBS cell's Bézier form comes from `bernstein_over` in `f64`, padded by a relative 1e-13, not
+    enclosed. Good enough to count decisions, not to certify.
+  - Pcurves that are lines or NURBS are covered. Angle lines, waves and `OnChart` pcurves are not.
+
+**How decisions were counted.**
+- "Decides" means `Aim::met` holds on `[lower, closed form]`.
+- V1: the closed form runs first, with lower bound 0.
+- V2: the closed form runs after the search's first cuts, using their lower bound, and only on
+  calls that went on to bisect.
+- Soundness check: the closed form never came out below the search's certified lower bound
+  (0 violations in 1,569 calls where it applied).
+
+**Counts.** The suites ran in a dev build with the probe on. Times are thread time summed over
+calls, under the suites' own parallelism.
+
+| suite | probed calls | bisected | midpoints | time in calls | in bisection | closed form applies | decides (V2), of bisected |
+|---|---|---|---|---|---|---|---|
+| t_booleans (144 s wall) | 2,581 | 1,620 | 87,793 | 12.9 s | 11.9 s | 1,364 (508 bisected) | 508 of 1,620 |
+| t_fillets (109 s wall) | 1,198 | 1,162 | 47,371 | 3.6 s | 3.3 s | 201 (201 bisected) | 201 of 1,162 |
+| bbench (596 cases, single thread) | 952 | 948 | 477,453 | 13.7 s | 13.6 s | 4 (0 bisected) | 0 of 948 |
+
+Where the time goes:
+- **t_booleans and t_fillets.** 90% of the bisection time is one shape: `pcurve_edge_gap` on a
+  rational NURBS surface (blend nets) against a circle edge, with a NURBS pcurve. That is 1,531
+  and 1,128 calls, 10.9 s and 3.3 s, about 50 midpoints each, `Aim::Decide` at 5e-6 or 4.5e-5.
+  The rest of the bisection time:
+  - the cylinder with a circle edge and NURBS pcurve: 70 calls, 0.8 s, no closed form, since the
+    cylinder is trigonometric in `u`;
+  - non-rational nets with circle edges: 0.2 s.
+
+  The `curve_surface_gap` calls (plane with a NURBS curve, 852) never bisect.
+- **bbench.** All the time is `pcurve_edge_gap` on a sphere with a rational NURBS edge: 948 calls,
+  about 508 midpoints each (14 ms per call). The gaps are 1e-6 to 4.4e-6 against a 5e-6
+  allowance, so the search has to narrow a bracket near the allowance. The sphere is
+  trigonometric in `(u, v)`, so TG1 does not apply.
+
+**Where it applies, it decides.**
+- Every bisected call it applied to was decided without bisecting: 709 of 709.
+- TG1's coarser bound decided 707 of them.
+- Its bound is tighter than the search's final upper bound: the ratio of the two is 0.15 at p10,
+  0.40 at p50 and 0.83 at p90. The search stops once the bracket decides; the closed form lands
+  well inside.
+- Cost: 0.41 ms per call where tried, against about 7 ms of bisection saved per decided call.
+
+It did not apply on 1,950 of the 2,659 blend-net/circle calls. The reason was not instrumented in
+the time box. The likely cause is a pcurve piece whose uv hull still straddles a net knot line
+after 3 halvings; that is to be confirmed.
+
+**Estimated saving.**
+- t_booleans: 3.6 s of thread time saved, at 0.56 s of cost, for a net 3.1 s. That is about 24% of
+  the gap time and about 0.1 s of wall time on this suite's parallel run.
+- t_fillets: 0.43 s saved, at 0.11 s of cost.
+- bbench: none.
+- If every blend-net/circle call were decided, the saving would be at most that shape's whole
+  bisection time: 10.9 s of thread time in t_booleans and 3.3 s in t_fillets. Spread over the
+  suites' threads, that is still well under 1% of either suite's wall time.
+
+**For.**
+- One-shot and deterministic.
+- Never looser on the cases measured: tighter than the bracket the search stops at.
+- No point evaluations.
+- About 17 times cheaper per decided call on the blend-rim shape.
+- Generalises two first passes scx already has (`row_gap`, `self_gap`) into one mechanism.
+
+**Against.**
+- The saving is small in these suites: about 3.5 s of thread time, about 0.1 s of wall time.
+- TG1 as written misses the shapes that cost:
+  - the circle edges, which need a Taylor-model arm, beyond "the bound";
+  - every analytic surface in angle parameters: the bbench sphere (the largest single cost, 13.6 s,
+    0 covered) and the cylinder.
+- The NURBS arm needs an enclosed Bézier extraction to be certified. `bernstein_over` is `f64`.
+- Composition degree is `(p_u + p_v) k + m`: 21 for a bicubic net, a cubic pcurve and a cubic
+  curve. Long trims would cost more pieces, though bbench and the suites showed none slow.
+- Adversarial check: a tighter bracket from the closed form changes no decision the search would
+  not also reach. The risk is only added cost where it is tried and fails: 0.56 s in t_booleans
+  for 856 tries that did not decide.
+
+**Recommendation: do not build TG1 as written.**
+- The measured gain is too small, and the big costs are outside its reach.
+- If gap time matters later, two narrower rows are worth more:
+  - (a) Confirm why two thirds of the blend-net/circle calls fall outside the prototype. If it is
+    knot straddling, cut the pieces at the pcurve's knot-line crossings and build only that
+    shape: `PcurveOnNurbs` with a line, circle or NURBS edge, an enclosed Bézier extraction and a
+    Taylor arm for the circle. The ceiling is about 11 s of thread time in t_booleans.
+  - (b) Look at the bbench sphere calls first. About 500 midpoints per call for a gap within a
+    factor of 5 of the allowance suggests the sphere field's piece bound (`direct` and `box_over`
+    over the trig chart) is loose. A sharper piece bound there, such as the chord bound with the
+    sphere's closed-form distance `| |S(p) - c| - r |`, or a Taylor-model piece bound, would help
+    more than a first try.
 
 ## BL7q as built (12-01)
 
