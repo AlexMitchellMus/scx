@@ -400,6 +400,7 @@ impl InsertError {
             | Self::NearStraight { .. }
             | Self::TooLarge { .. }
             | Self::TooSmall { .. } => ErrorKind::Refused,
+            Self::Unrolled { why, .. } if why.refuses() => ErrorKind::Refused,
             Self::Overflow(_)
             | Self::Unrolled { .. }
             | Self::LoopSense { .. }
@@ -1080,7 +1081,9 @@ fn rolls(
         // a roll blocked on its face (both rails off, or a new end off the edge it trims)
         // stays refused: the crease trim's region would run past both faces there, which
         // it does not certify (5158, 4782)
-        Err(InsertError::Unrolled { why, .. }) if !matches!(why, RollWhy::Blocked { .. }) => {
+        Err(InsertError::Unrolled { why, .. })
+            if !matches!(why, RollWhy::Blocked { .. }) && !why.refuses() =>
+        {
             Ok(None)
         }
         Err(e) => Err(e),
