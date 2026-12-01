@@ -988,6 +988,8 @@ fn ready(
         Some(CornerKind::End(EndKind::OnEndFace)) => {
             crate::free_cap::free_cap(body, plan, v, e).is_some()
         }
+        // two rounds ending apart (row BL38b)
+        Some(CornerKind::Turn) => crate::free_cap::two_caps(body, plan, v).is_some(),
         _ => false,
     });
     // a roll-on's seam end (row BL47b) is at its crossing, not at the vertex's cap

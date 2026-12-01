@@ -102,7 +102,7 @@ use crate::overflow::{OverflowPlan, RollWhy, plan_overflow};
 use crate::{
     Bend, BlendAsk, BlendFace, BlendOptions, CornerError, CornerEvent, CornerKind, CornerRoute,
     EndKind, FaceEnd, FaceRail, GeomError, JoinKind, Overflow, Plan, PlanError, Rib, SetbackWhy,
-    classify, plan,
+    TurnKind, classify, plan,
 };
 
 const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
@@ -1252,7 +1252,7 @@ fn once_routed(
             cause => InsertError::CornerSolve { vertex: *v, cause },
         };
         match route {
-            CornerRoute::Built(CornerEvent::Turn(_)) => {
+            CornerRoute::Built(CornerEvent::Turn(TurnKind::Mitre)) => {
                 budget.charge(1)?;
                 corner::mitre(body, &mut all, *v, reach, res, budget, cx.stop).map_err(solve)?;
             }
@@ -1303,6 +1303,11 @@ fn once_routed(
                     budget.charge(1)?;
                     caps.push(cap);
                 }
+            }
+            // two rounds ending apart, a free cap each (row BL38b)
+            (CornerRoute::Built(CornerEvent::Turn(TurnKind::Apart)), _) => {
+                budget.charge(1)?;
+                caps.extend(crate::free_cap::two_caps(body, plan, *v).ok_or(refused)?);
             }
             _ => {}
         }
@@ -1432,7 +1437,7 @@ fn refuse_ends(
                     }
                     match route(*vertex) {
                         Some(CornerRoute::Built(
-                            CornerEvent::Turn(_)
+                            CornerEvent::Turn(TurnKind::Mitre)
                             | CornerEvent::Ball
                             | CornerEvent::Facet
                             | CornerEvent::Apex
@@ -1662,7 +1667,7 @@ impl Insert<'_> {
                         }
                         FaceEnd::Capped { vertex, rib } => {
                             let id = self.rib(*vertex, rib.curve(), rib.over())?;
-                            capped.push((*vertex, id, rib.over()));
+                            capped.push((*vertex, f.edge(), id, rib.over()));
                             id
                         }
                         FaceEnd::Cuts {
@@ -1719,7 +1724,7 @@ impl Insert<'_> {
             ribs.push(chain_ribs);
         }
         // the other edges at the corners, back to the rails' ends, once each
-        let is_capped = |v: VertexId| capped.iter().any(|c| c.0 == v);
+        let is_capped = |v: VertexId| capped.iter().any(|c: &(VertexId, _, _, _)| c.0 == v);
         for &v in &corners {
             if is_capped(v) {
                 continue;
@@ -1759,14 +1764,29 @@ impl Insert<'_> {
         // each cap on its rib and spokes, the spokes put in their faces' gaps
         let mut cap_edges = Vec::new();
         let mut cap_faces = Vec::new();
-        for &(v, rib, over) in &capped {
-            let cap = self
-                .caps
-                .iter()
-                .find(|c| c.vertex == v)
-                .ok_or(InsertError::Rib { vertex: v })?;
+        // two caps at one vertex (row BL38b) share the spoke on their supports' common edge
+        let mut shared = Vec::new();
+        for &(v, e, rib, over) in &capped {
+            let all_caps = self.caps;
+            let at: Vec<&Cap> = all_caps.iter().filter(|c| c.vertex == v).collect();
+            let cap = match at.as_slice() {
+                [one] => *one,
+                _ => at
+                    .iter()
+                    .copied()
+                    .find(|c| c.edge == e)
+                    .ok_or(InsertError::Rib { vertex: v })?,
+            };
             budget.charge(1)?;
-            self.add_cap(cap, rib, over, &mut cap_edges, &mut cap_faces, budget)?;
+            self.add_cap(
+                cap,
+                rib,
+                over,
+                &mut shared,
+                &mut cap_edges,
+                &mut cap_faces,
+                budget,
+            )?;
         }
         // the faces
         let mut touched: Vec<FaceId> = Vec::new();
@@ -2392,11 +2412,20 @@ impl Insert<'_> {
         cap: &Cap,
         rib: EdgeId,
         over: Extent1d,
+        shared: &mut Vec<(VertexId, EdgeId, EdgeId, VertexId)>,
         edges: &mut Vec<EdgeId>,
         faces: &mut Vec<FaceId>,
         budget: &mut Budget,
     ) -> Result<FaceId, InsertError> {
         let v = cap.vertex;
+        // a spoke on an edge another cap at the vertex splits too (row BL38b): one edge
+        // between the two caps, made once, in no other face
+        let all_caps = self.caps;
+        let twin = |next: EdgeId| {
+            all_caps.iter().any(|c| {
+                c.vertex == v && c.edge != cap.edge && c.spokes.iter().any(|t| t.next == next)
+            })
+        };
         let bad = InsertError::Rib { vertex: v };
         let plane = &cap.plane;
         let rib_geom = self
@@ -2413,6 +2442,21 @@ impl Insert<'_> {
         })?;
         let mut pieces = vec![(rib, rib_geom.ends, on_cap, over)];
         for s in &cap.spokes {
+            let two = s.split && twin(s.next);
+            if two && let Some(&(.., id, p)) = shared.iter().find(|m| (m.0, m.1) == (v, s.next)) {
+                let at = self
+                    .verts
+                    .iter()
+                    .find(|n| n.id == p)
+                    .map(|n| n.point)
+                    .ok_or_else(|| bad.clone())?;
+                let line = Curve::Line(Line::through(at, cap.point).map_err(|_| bad.clone())?);
+                let unit = Extent1d::new(0.0, 1.0).ok_or_else(|| bad.clone())?;
+                let on_cap = pcurve_of(&line, plane, unit, self.res)
+                    .map_err(|_| InsertError::Loop { face: s.face })?;
+                pieces.push((id, [p, v], on_cap, unit));
+                continue;
+            }
             let p = self.vertex_at(v, s.foot, Some(s.face))?;
             let at = self
                 .verts
@@ -2430,6 +2474,15 @@ impl Insert<'_> {
                 [p, v],
             ))?;
             self.draft.derive(id, Origin::Vertex(v))?;
+            if two {
+                self.reend(s.next, v, v, budget)?;
+                shared.push((v, s.next, id, p));
+                let on_cap = pcurve_of(&line, plane, unit, self.res)
+                    .map_err(|_| InsertError::Loop { face: s.face })?;
+                pieces.push((id, [p, v], on_cap, unit));
+                edges.push(id);
+                continue;
+            }
             let host = if s.split {
                 self.reend(s.next, v, v, budget)?;
                 let other = self
