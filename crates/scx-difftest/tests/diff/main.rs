@@ -15,83 +15,86 @@
     clippy::unwrap_used
 )]
 
-mod berns;
-mod facade;
-mod harness;
-mod odes;
-mod pin_arc;
-mod pin_cache;
-mod pin_defects;
-mod pin_extent;
-mod pin_geom_truths;
-mod pin_project;
-mod pin_quadric;
-mod pin_record;
-mod pin_truths;
-mod sampled;
-mod solvers;
-mod t_algo;
-mod t_bern;
-mod t_blend_replay;
-mod t_bodies;
-mod t_booleans;
-mod t_btree;
-mod t_cadir_replay;
-mod t_cell_grid;
-mod t_curve;
-mod t_curve_query;
-mod t_curve_surface;
-mod t_defeature_replay;
-mod t_extent;
-mod t_fillets;
-mod t_gsolve;
-mod t_gutil;
-mod t_hash;
-mod t_interval;
-mod t_kraw;
-mod t_line_touch;
-mod t_local;
-mod t_mass;
-mod t_math;
-mod t_mesh;
-mod t_nurbs;
-mod t_nurbs_surface;
-mod t_nurbs_surface_edit;
-mod t_nurbs_surface_enclose;
-mod t_nurbs_surface_eval;
-mod t_nurbs_surface_iges;
-mod t_ode;
-mod t_offset;
-mod t_offset_replay;
-mod t_open_conic;
-mod t_open_corpus;
-mod t_p21;
-mod t_pbox;
-mod t_pcurve;
-mod t_pcurve_write;
-mod t_pset;
-mod t_rest;
-mod t_rng;
-mod t_seam;
-mod t_sheet;
-mod t_sketch_replay;
-mod t_slice;
-mod t_slice7;
-mod t_solve;
-mod t_ssi;
-mod t_ssi_coaxial;
-mod t_step_replay;
-mod t_surface;
-mod t_taper;
-mod t_tol;
-mod t_transform;
-mod t_vector;
+pub mod berns;
+pub mod facade;
+pub mod harness;
+pub mod odes;
+pub mod pin_arc;
+pub mod pin_cache;
+pub mod pin_defects;
+pub mod pin_extent;
+pub mod pin_geom_truths;
+pub mod pin_project;
+pub mod pin_quadric;
+pub mod pin_record;
+pub mod pin_truths;
+pub mod sampled;
+pub mod solvers;
+pub mod t_algo;
+pub mod t_bern;
+pub mod t_blend_replay;
+pub mod t_bodies;
+pub mod t_booleans;
+pub mod t_btree;
+pub mod t_cadir_replay;
+pub mod t_cell_grid;
+pub mod t_curve;
+pub mod t_curve_query;
+pub mod t_curve_surface;
+pub mod t_defeature_replay;
+pub mod t_extent;
+pub mod t_fillets;
+pub mod t_gsolve;
+pub mod t_gutil;
+pub mod t_hash;
+pub mod t_interval;
+pub mod t_kraw;
+pub mod t_line_touch;
+pub mod t_local;
+pub mod t_mass;
+pub mod t_math;
+pub mod t_mesh;
+pub mod t_nurbs;
+pub mod t_nurbs_surface;
+pub mod t_nurbs_surface_edit;
+pub mod t_nurbs_surface_enclose;
+pub mod t_nurbs_surface_eval;
+pub mod t_nurbs_surface_iges;
+pub mod t_ode;
+pub mod t_offset;
+pub mod t_offset_replay;
+pub mod t_open_conic;
+pub mod t_open_corpus;
+pub mod t_p21;
+pub mod t_pbox;
+pub mod t_pcurve;
+pub mod t_pcurve_write;
+pub mod t_pset;
+pub mod t_rest;
+pub mod t_rng;
+pub mod t_seam;
+pub mod t_sheet;
+pub mod t_sketch_replay;
+pub mod t_slice;
+pub mod t_slice7;
+pub mod t_solve;
+pub mod t_ssi;
+pub mod t_ssi_coaxial;
+pub mod t_step_replay;
+pub mod t_surface;
+pub mod t_taper;
+pub mod t_tol;
+pub mod t_transform;
+pub mod t_vector;
 
 /// The harness itself: a different function, a nondeterministic one and a change in shape
 /// must each fail; a rounding error of drift must pass; the fingerprint stays bit-exact; a
 /// pin defect excuses only inputs whose check passes, and one that applies to none fails.
-mod controls {
-    use crate::harness::{Applies, PinDefect, Tol, run, run_defect, shot};
+pub mod controls {
+    use crate::harness::{
+        Applies, CHUNK, CHUNK_SEED, Law, PinDefect, RecBetter, RecJudge, RecRow, Tol,
+        judge_recorded, out_hash, run, run_defect, run_law, shard_cases, shot,
+    };
     use std::sync::atomic::{AtomicU64, Ordering};
 
     #[test]
@@ -165,6 +168,172 @@ mod controls {
             |(a,)| a,
         );
     }
+
+    /// The law control: `|a|` is never negative.
+    fn non_negative() -> Law<(f64,), f64> {
+        Law::new("control", |_, &x| {
+            if x >= 0.0 || x.is_nan() {
+                Ok(())
+            } else {
+                Err(format!("{x} < 0"))
+            }
+        })
+    }
+
+    #[test]
+    fn a_law_that_holds_passes() {
+        run_law::<(f64,), _>("control_law", "control", (0, 1), &non_negative(), |(a,)| {
+            a.abs()
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "inputs differ")]
+    fn a_broken_law_is_caught() {
+        run_law::<(f64,), _>(
+            "control_law_broken",
+            "control",
+            (0, 1),
+            &non_negative(),
+            |(a,)| -a.abs(),
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "not deterministic")]
+    fn a_nondeterministic_law_case_is_caught() {
+        static N: AtomicU64 = AtomicU64::new(0);
+        run_law::<(f64,), _>(
+            "control_law_nondet",
+            "control",
+            (0, 1),
+            &non_negative(),
+            |(a,)| a.abs() + N.fetch_add(1, Ordering::Relaxed) as f64,
+        );
+    }
+
+    /// A record as the recorder writes it, of a "pin" `sf` against scx's `xf`.
+    fn row_of(cases: &[(f64,)], xf: fn(f64) -> f64, sf: fn(f64) -> f64) -> RecRow {
+        let mut row = RecRow {
+            n: cases.len(),
+            chunks: vec![None; cases.len().div_ceil(CHUNK)],
+            ..RecRow::default()
+        };
+        for (i, &(a,)) in cases.iter().enumerate() {
+            let os = shot(|| sf(a));
+            if shot(|| xf(a)) == os {
+                let h = &mut row.chunks[i / CHUNK];
+                *h = Some(out_hash(h.unwrap_or(CHUNK_SEED), i, &os));
+            } else {
+                row.full.insert(i, os);
+            }
+        }
+        row
+    }
+
+    fn judge_row(row: &RecRow, xf: fn(f64) -> f64) {
+        let cases: Vec<(f64,)> = shard_cases("control", (0, 1));
+        judge_recorded(
+            "control_rec",
+            "control",
+            &cases,
+            row,
+            &RecJudge::Pin,
+            |(a,)| xf(a),
+        );
+    }
+
+    /// The "pin" differs from scx (by far) on negative inputs.
+    fn pin_abs(a: f64) -> f64 {
+        if a < 0.0 { a } else { a.abs() }
+    }
+
+    #[test]
+    fn a_recorded_row_scx_matches_passes() {
+        let cases: Vec<(f64,)> = shard_cases("control", (0, 1));
+        let row = row_of(&cases, f64::abs, f64::abs);
+        assert!(row.full.is_empty());
+        judge_row(&row, f64::abs);
+    }
+
+    #[test]
+    #[should_panic(expected = "no longer give the pin's answers")]
+    fn a_moved_exact_answer_is_caught() {
+        let cases: Vec<(f64,)> = shard_cases("control", (0, 1));
+        let row = row_of(&cases, f64::abs, f64::abs);
+        judge_row(&row, |a| a.abs() * (1.0 + f64::EPSILON));
+    }
+
+    #[test]
+    #[should_panic(expected = "inputs differ")]
+    fn a_recorded_full_answer_is_compared() {
+        let cases: Vec<(f64,)> = shard_cases("control", (0, 1));
+        let row = row_of(&cases, f64::abs, pin_abs);
+        judge_row(&row, f64::abs);
+    }
+
+    // Recorded controls (80 QK11): each judge of a recorded `diff!`, end to end through
+    // the record `controls_pin.txt` (the recorder's `controls`). `max2` differs from the pin
+    // on a NaN operand (`pin_truths::max2`).
+    use crate::diff;
+    use crate::harness::Verdict;
+
+    /// The NaN operands, never compared with the pin.
+    pub fn rec_nan_skipped() -> PinDefect<(f64, f64), f64> {
+        PinDefect {
+            reason: "control: a NaN operand",
+            applies: Applies::Inputs(|&(a, b)| a.is_nan() || b.is_nan()),
+            check: |&(a, b), &x| {
+                if x.to_bits() == a.to_bits() || x.to_bits() == b.to_bits() {
+                    Ok(())
+                } else {
+                    Err(format!("{x} is neither operand"))
+                }
+            },
+        }
+    }
+
+    /// Where scx and the pin disagree, scx's answer is one of the operands.
+    pub fn rec_an_operand() -> RecBetter<(f64, f64), f64> {
+        RecBetter {
+            reason: "control: an operand",
+            check: |&(a, b), &x, _| {
+                if x.to_bits() == a.to_bits() || x.to_bits() == b.to_bits() {
+                    Ok(Verdict::Labelled("an operand"))
+                } else {
+                    Err(format!("{x} is neither operand"))
+                }
+            },
+        }
+    }
+
+    diff!(rec_pin, recorded, |a: f64, b: f64| {
+        if a.is_nan() || b.is_nan() {
+            0.0
+        } else {
+            m::math::max2(a, b)
+        }
+    });
+    diff!(
+        rec_defect,
+        recorded,
+        pin_defect = rec_nan_skipped,
+        |a: f64, b: f64| m::math::max2(a, b)
+    );
+    diff!(
+        rec_truth,
+        recorded,
+        truth_defect = crate::pin_truths::max2,
+        |a: f64, b: f64| m::math::max2(a, b)
+    );
+    diff!(
+        rec_better,
+        recorded,
+        better = rec_an_operand,
+        shard = (1, 2, "rec_truth"),
+        |a: f64, b: f64| m::math::max2(a, b)
+    );
+    crate::diff_recorder!(rec_pin, rec_defect, rec_truth, rec_better);
 
     #[test]
     fn one_rounding_of_drift_agrees_and_a_real_change_does_not() {

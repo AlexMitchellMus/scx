@@ -120,16 +120,29 @@ pub fn thresholds() -> Vec<f64> {
         PARALLEL_ANGLE_RAD,
         1.0e-9, // the pin's 2D arc helpers' length floor (`unit_2d`, `three_point_circle_2d`)
         // the pin's `SM_UNDEF_DOUBLE` sentinel (scx: none; an unset value is an `Option`)
-        solidcore::math::UNDEF_DOUBLE,
+        PIN_UNDEF_DOUBLE,
         UNDERFLOW_ROOT,
         BIG_DOUBLE,
         // the pin's `SM_INFINITE_PARAMETER` end marker (scx: none; an extent's ends are
         // finite values, and no value marks a missing end)
-        solidcore::math::INFINITE_PARAMETER,
+        PIN_INFINITE_PARAMETER,
         // the pin's `SM_USE_DEFAULT`, which its `*_tol3d` helpers replace (scx: `None`)
-        solidcore::geom::tol::USE_DEFAULT,
+        PIN_USE_DEFAULT,
     ]
 }
+
+/// The pin's sentinel values the pools hold (`solidcore::math::UNDEF_DOUBLE`,
+/// `solidcore::math::INFINITE_PARAMETER`, `solidcore::geom::tol::USE_DEFAULT`), written out so
+/// the pools need no pin; the recorder's build checks them against the pin's.
+pub const PIN_UNDEF_DOUBLE: f64 = 1.23456e-61;
+pub const PIN_INFINITE_PARAMETER: f64 = 1234567.0;
+pub const PIN_USE_DEFAULT: f64 = 9876543.21;
+#[cfg(scx_pin_recorder)]
+const _: () = assert!(
+    PIN_UNDEF_DOUBLE.to_bits() == solidcore::math::UNDEF_DOUBLE.to_bits()
+        && PIN_INFINITE_PARAMETER.to_bits() == solidcore::math::INFINITE_PARAMETER.to_bits()
+        && PIN_USE_DEFAULT.to_bits() == solidcore::geom::tol::USE_DEFAULT.to_bits()
+);
 
 /// Each threshold, and one ulp below and above it (the zone and `EFF_ZERO` with both signs).
 pub fn threshold_f64() -> Vec<f64> {
@@ -544,6 +557,8 @@ args_tuple!(A a, B b, C c, D d, E e);
 args_tuple!(A a, B b, C c, D d, E e, F f);
 args_tuple!(A a, B b, C c, D d, E e, F f, G g);
 
+// The fingerprint, which the records hold (80 QK11).
+// pin driver: begin
 /// One scalar of a fingerprint: a float (by its bits) or an integer.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Item {
@@ -723,6 +738,8 @@ pub fn shot<R: Bits>(f: impl FnOnce() -> R) -> Out {
     }
     o
 }
+
+// pin driver: end
 
 static QUIET: Once = Once::new();
 
@@ -1029,6 +1046,622 @@ fn run_with_shard<A: Args, RX: Bits, RS: Bits>(
     );
 }
 
+/// The inputs of shard `index` of `of` of the pool that `seed` names.
+pub fn shard_cases<A: Args>(seed: &str, (index, of): (usize, usize)) -> Vec<A> {
+    let mut rng = SplitMix64(seed_of(seed));
+    A::cases(&mut rng)
+        .into_iter()
+        .skip(index)
+        .step_by(of)
+        .collect()
+}
+
+/// The fingerprint of a result held by reference.
+fn fingerprint<R: Bits>(r: &R) -> Out {
+    let mut o = Out::default();
+    r.bits(&mut o);
+    o
+}
+
+/// The fingerprint of a panic, as [`shot`] gives it.
+fn panic_out() -> Out {
+    let mut o = Out::default();
+    o.tag("PANIC");
+    o
+}
+
+// ---------------------------------------------------------------------------------------
+// Laws: scx's result judged against a truth, with no pin (80 QK11).
+// ---------------------------------------------------------------------------------------
+
+/// A truth that scx's result must hold on every input (80 QK11): a closed form, an
+/// invariant (a root's residual within its stated bound, a round trip) or a law, judged on
+/// scx's result alone, with no pin. `check` gets the input and scx's result; `panics` picks
+/// the inputs on which scx must panic, and a panic on any other input fails.
+pub struct Law<A, R> {
+    pub reason: &'static str,
+    /// `Err` with what is wrong when scx's result breaks the truth.
+    pub check: fn(&A, &R) -> Result<(), String>,
+    pub panics: fn(&A) -> bool,
+}
+
+fn never<A>(_: &A) -> bool {
+    false
+}
+
+impl<A, R> Law<A, R> {
+    /// A law on every input, none of which may panic.
+    pub const fn new(reason: &'static str, check: fn(&A, &R) -> Result<(), String>) -> Self {
+        Self {
+            reason,
+            check,
+            panics: never::<A>,
+        }
+    }
+}
+
+/// Run `xf` twice on every case of shard `shard` of the pool `seed` names; fail if it is not
+/// deterministic, panics where `law` does not say it must (or not where it must), or breaks
+/// `law`'s check.
+pub fn run_law<A: Args, R: Bits>(
+    name: &str,
+    seed: &str,
+    shard: (usize, usize),
+    law: &Law<A, R>,
+    xf: impl Fn(A) -> R,
+) {
+    QUIET.call_once(|| std::panic::set_hook(Box::new(|_| {})));
+    let cases: Vec<A> = shard_cases(seed, shard);
+    let (mut held, mut panicked, mut unstable, mut bad) = (0usize, 0usize, Vec::new(), Vec::new());
+    for c in &cases {
+        let r = catch_unwind(AssertUnwindSafe(|| xf(c.clone())));
+        let ox = r.as_ref().map_or_else(|_| panic_out(), fingerprint);
+        let ox2 = shot(|| xf(c.clone()));
+        if ox != ox2 {
+            unstable.push(format!("{c:?}\n    run 1: {ox:?}\n    run 2: {ox2:?}"));
+        }
+        let verdict = match (r, (law.panics)(c)) {
+            (Err(_), true) => {
+                panicked += 1;
+                continue;
+            }
+            (Ok(_), true) => Err("scx returned where the law says it panics".to_owned()),
+            (Err(_), false) => Err("scx panicked".to_owned()),
+            (Ok(r), false) => catch_unwind(AssertUnwindSafe(|| (law.check)(c, &r)))
+                .unwrap_or_else(|_| Err("the check panicked".to_owned())),
+        };
+        match verdict {
+            Ok(()) => held += 1,
+            Err(why) => bad.push(format!("{c:?}\n    {why}\n    scx: {ox:?}")),
+        }
+    }
+    println!(
+        "difftest {name}: {} inputs, {held} hold ({}), {panicked} panic as the law says, {} fail, {} nondeterministic",
+        cases.len(),
+        law.reason,
+        bad.len(),
+        unstable.len()
+    );
+    report(name, cases.len(), &unstable, &bad);
+}
+
+/// Fails the test on any nondeterministic or failed input, first printing the first few
+/// (the quiet panic hook swallows the assertion's text).
+fn report(name: &str, n: usize, unstable: &[String], bad: &[String]) {
+    assert!(
+        unstable.is_empty(),
+        "{name}: {} of {n} inputs are not deterministic; first:\n{}",
+        unstable.len(),
+        unstable
+            .iter()
+            .take(3)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    for b in bad.iter().take(3) {
+        println!("difftest {name}: differs:\n{b}");
+    }
+    assert!(
+        bad.is_empty(),
+        "{name}: {} of {n} inputs differ; first:\n{}",
+        bad.len(),
+        bad.iter().take(3).cloned().collect::<Vec<_>>().join("\n")
+    );
+}
+
+// ---------------------------------------------------------------------------------------
+// Recorded: scx's result against the pin's answer read from a record (80 QK11).
+// pin driver: begin
+// ---------------------------------------------------------------------------------------
+
+/// One recorded `diff!` test: where its inputs come from, and the pin expression it
+/// records (its text is part of the input hash, so editing it asks for a re-record).
+pub struct Rec {
+    /// The module, as the test binary names it (`diff::t_nurbs`).
+    pub module: String,
+    /// The test's name in its module: the row of the module's record.
+    pub test: &'static str,
+    /// The seed's name (the test's own, or a sharded pool's).
+    pub seed: String,
+    pub shard: (usize, usize),
+    /// The argument types and the pin's body, as written.
+    pub driver: &'static str,
+}
+
+/// Inputs per hash in a record: the exact answers are kept as one hash per this many inputs.
+pub const CHUNK: usize = 64;
+
+impl Rec {
+    /// `path` is the test's `module_path!()`, in the test binary or the recorder (whose
+    /// module paths add a prefix before `diff::`); `seed` is `test` or a shard's pool name.
+    pub fn new(
+        path: &str,
+        test: &'static str,
+        seed: &str,
+        shard: (usize, usize),
+        driver: &'static str,
+    ) -> Self {
+        let module = path.find("diff::").map_or(path, |i| &path[i..]).to_owned();
+        Self {
+            seed: format!("{module}::{seed}"),
+            module,
+            test,
+            shard,
+            driver,
+        }
+    }
+
+    /// The test's full name, as its summary line prints it.
+    pub fn name(&self) -> String {
+        format!("{}::{}", self.module, self.test)
+    }
+
+    /// The recorder's name for the module's record, and its file.
+    fn file(&self) -> (&str, String) {
+        let short = self.module.rsplit("::").next().unwrap_or(&self.module);
+        (short, format!("{short}_pin.txt"))
+    }
+
+    pub fn cases<A: Args>(&self) -> Vec<A> {
+        shard_cases(&self.seed, self.shard)
+    }
+
+    /// The hash of what the pin is asked: the driver text, the shard and every input.
+    pub fn inputs<A: Debug>(&self, cases: &[A]) -> u64 {
+        let mut s = format!("{}|{:?}|{}|", self.driver, self.shard, cases.len());
+        for c in cases {
+            s.push_str(&format!("{c:?};"));
+        }
+        crate::pin_cache::hash(&s)
+    }
+
+    /// The module's record (`tests/diff/<module>_pin.txt`), opened once per module.
+    pub fn pins(&self) -> std::sync::Arc<crate::pin_cache::Pins> {
+        use std::collections::HashMap;
+        use std::sync::{Arc, Mutex, OnceLock};
+        static OPEN: OnceLock<Mutex<HashMap<String, Arc<crate::pin_cache::Pins>>>> =
+            OnceLock::new();
+        let (name, file) = self.file();
+        let mut open = OPEN
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        open.entry(file.clone())
+            .or_insert_with(|| Arc::new(crate::pin_cache::Pins::open(name, &file, &REC_DRIVERS)))
+            .clone()
+    }
+}
+
+/// The sources whose marked regions drive every recorded `diff!` test: the facade's pin
+/// side and this encoder. A change there re-records every module.
+pub const REC_DRIVERS: [&str; 2] = ["facade.rs", "harness.rs"];
+
+/// One recorded test's answers: the input count; per [`CHUNK`] of inputs, the hash of the
+/// pin's answers on the inputs it answered exactly as scx did when recorded (`None` where
+/// there were none); and the pin's answer in full on every other compared input.
+#[derive(Debug, Default, PartialEq)]
+pub struct RecRow {
+    pub n: usize,
+    pub chunks: Vec<Option<u64>>,
+    pub full: std::collections::BTreeMap<usize, Out>,
+}
+
+/// The hash of input `i`'s answer `o`, fed into a chunk's hash `h`.
+pub fn out_hash(h: u64, i: usize, o: &Out) -> u64 {
+    let mut s = format!("{i}|{}|", o.text);
+    for item in &o.bits {
+        match item {
+            Item::F(b) => s.push_str(&format!("f{b:x},")),
+            Item::I(v) => s.push_str(&format!("i{v},")),
+        }
+    }
+    s.bytes()
+        .fold(h, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
+}
+
+/// The start of every chunk's hash.
+pub const CHUNK_SEED: u64 = 0xcbf2_9ce4_8422_2325;
+
+impl RecRow {
+    /// Reads a row's tokens.
+    pub fn decode(d: &mut crate::pin_cache::Dec<'_>) -> Result<Self, String> {
+        let n = d.u()? as usize;
+        let k = d.u()? as usize;
+        let mut chunks = Vec::with_capacity(k);
+        for _ in 0..k {
+            let t = d.w()?;
+            chunks.push(if t == "-" {
+                None
+            } else {
+                Some(u64::from_str_radix(&t, 16).map_err(|_| format!("`{t}` is no hash"))?)
+            });
+        }
+        let mut full = std::collections::BTreeMap::new();
+        for _ in 0..d.u()? {
+            let i = d.u()? as usize;
+            let text = d.s()?;
+            let mut bits = Vec::new();
+            for _ in 0..d.u()? {
+                let t = d.w()?;
+                let bad = || format!("`{t}` is no item");
+                bits.push(match t.split_at_checked(1) {
+                    Some(("f", h)) => Item::F(u64::from_str_radix(h, 16).map_err(|_| bad())?),
+                    Some(("i", v)) => Item::I(v.parse().map_err(|_| bad())?),
+                    _ => return Err(bad()),
+                });
+            }
+            full.insert(i, Out { bits, text });
+        }
+        Ok(Self { n, chunks, full })
+    }
+
+    /// Writes a row's tokens.
+    #[cfg(scx_pin_recorder)]
+    pub fn encode(&self) -> String {
+        let mut e = crate::pin_cache::Enc::default();
+        e.u(self.n as u64);
+        e.u(self.chunks.len() as u64);
+        for c in &self.chunks {
+            match c {
+                Some(h) => e.w(&format!("{h:016x}")),
+                None => e.w("-"),
+            }
+        }
+        e.u(self.full.len() as u64);
+        for (i, o) in &self.full {
+            e.u(*i as u64);
+            e.s(&o.text);
+            e.u(o.bits.len() as u64);
+            for item in &o.bits {
+                match item {
+                    Item::F(b) => e.w(&format!("f{b:x}")),
+                    Item::I(v) => e.w(&format!("i{v}")),
+                }
+            }
+        }
+        e.0
+    }
+}
+
+/// A [`Better`] for a recorded test: the check sees the pin's recorded fingerprint, not its
+/// typed result.
+pub struct RecBetter<A, RX> {
+    pub reason: &'static str,
+    pub check: fn(&A, &RX, &Out) -> Result<Verdict, String>,
+}
+
+/// How a recorded test judges the inputs its pin answer does not settle.
+pub enum RecJudge<'a, A, RX> {
+    /// Every input against the pin's answer.
+    Pin,
+    Defect(&'a PinDefect<A, RX>),
+    Truth(&'a TruthDefect<A>),
+    Better(&'a RecBetter<A, RX>),
+}
+
+impl<A, RX> RecJudge<'_, A, RX> {
+    /// The inputs never compared with the pin (a defect's [`Applies::Inputs`]): the
+    /// record holds nothing for them.
+    pub fn skips(&self, c: &A) -> bool {
+        match self {
+            RecJudge::Defect(PinDefect {
+                applies: Applies::Inputs(f),
+                ..
+            })
+            | RecJudge::Truth(TruthDefect {
+                applies: Applies::Inputs(f),
+                ..
+            }) => f(c),
+            _ => false,
+        }
+    }
+
+    fn reason(&self) -> Option<&'static str> {
+        match self {
+            RecJudge::Pin => None,
+            RecJudge::Defect(d) => Some(d.reason),
+            RecJudge::Truth(d) => Some(d.reason),
+            RecJudge::Better(d) => Some(d.reason),
+        }
+    }
+
+    /// Whether the judge covers a compared input on which scx and the pin disagree.
+    fn disagreeing(&self) -> bool {
+        match self {
+            RecJudge::Pin => false,
+            RecJudge::Defect(d) => matches!(d.applies, Applies::Disagreeing),
+            RecJudge::Truth(d) => matches!(d.applies, Applies::Disagreeing),
+            RecJudge::Better(_) => true,
+        }
+    }
+
+    /// The judge's check of a covered input; `pin` is the pin's answer where recorded.
+    fn check(&self, c: &A, rx: &RX, ox: &Out, pin: Option<&Out>) -> Result<Verdict, String> {
+        match self {
+            RecJudge::Pin => Err("not covered".to_owned()),
+            RecJudge::Defect(d) => (d.check)(c, rx).map(|()| Verdict::Defect),
+            RecJudge::Truth(d) => {
+                let w = (d.truth)(c);
+                if Tol::DEFAULT.agree(ox, &w) {
+                    Ok(Verdict::Defect)
+                } else {
+                    Err(format!("the truth is {w:?}"))
+                }
+            }
+            RecJudge::Better(d) => match pin {
+                Some(pin) => (d.check)(c, rx, pin),
+                None => Err("no recorded pin answer".to_owned()),
+            },
+        }
+    }
+}
+
+/// Records one test's answers: runs scx and the pin on every input the judge compares,
+/// keeps the pin's answer in full where it differs from scx's, and hashes the rest by
+/// chunk.
+#[cfg(scx_pin_recorder)]
+pub fn record_rec<A: Args, RX: Bits, RS: Bits>(
+    pins: &crate::pin_cache::Pins,
+    rec: &Rec,
+    judge: RecJudge<'_, A, RX>,
+    xf: impl Fn(A) -> RX,
+    sf: impl Fn(A) -> RS,
+) {
+    QUIET.call_once(|| std::panic::set_hook(Box::new(|_| {})));
+    let cases: Vec<A> = rec.cases();
+    let live = || {
+        let mut row = RecRow {
+            n: cases.len(),
+            chunks: vec![None; cases.len().div_ceil(CHUNK)],
+            ..RecRow::default()
+        };
+        for (i, c) in cases.iter().enumerate() {
+            if judge.skips(c) {
+                continue;
+            }
+            let os = shot(|| sf(c.clone()));
+            if shot(|| xf(c.clone())) == os {
+                let h = &mut row.chunks[i / CHUNK];
+                *h = Some(out_hash(h.unwrap_or(CHUNK_SEED), i, &os));
+            } else {
+                row.full.insert(i, os);
+            }
+        }
+        row
+    };
+    pins.record(rec.test, rec.inputs(&cases), live, RecRow::encode);
+}
+
+// pin driver: end
+
+/// Runs a recorded test: reads its row from the module's record and judges scx against it.
+pub fn run_recorded<A: Args, RX: Bits>(
+    rec: &Rec,
+    judge: RecJudge<'_, A, RX>,
+    xf: impl Fn(A) -> RX,
+) {
+    let cases: Vec<A> = rec.cases();
+    let pins = rec.pins();
+    let (short, _) = rec.file();
+    assert!(
+        pins.has(rec.test),
+        "{} is not in the pin record of {short}: list it in the module's `diff_recorder!` and \
+         regenerate the record with `{}`",
+        rec.name(),
+        crate::pin_cache::regen(short)
+    );
+    let row = pins.answer(rec.test, rec.inputs(&cases), RecRow::decode);
+    judge_recorded(&rec.name(), short, &cases, &row, &judge, xf);
+}
+
+/// Judges scx on `cases` against the recorded `row` (a separate step so the controls can
+/// hand it a row of their own): deterministic; on the inputs whose pin answer is recorded in
+/// full, as [`run_with_shard`] judges a live answer; on the rest, every chunk's hash equal to
+/// the recorded one, so scx still answers them exactly as the pin did. A chunk that moved
+/// fails, naming the re-record that keeps those answers in full and judges them within
+/// the tolerance.
+pub fn judge_recorded<A: Args, RX: Bits>(
+    name: &str,
+    recorder: &str,
+    cases: &[A],
+    row: &RecRow,
+    judge: &RecJudge<'_, A, RX>,
+    xf: impl Fn(A) -> RX,
+) {
+    QUIET.call_once(|| std::panic::set_hook(Box::new(|_| {})));
+    let tol = Tol::DEFAULT;
+    let (mut exact, mut unstable, mut bad) = (0usize, Vec::new(), Vec::new());
+    let (mut defects, mut applied) = (0usize, 0usize);
+    let mut better = Vec::new();
+    let mut labelled = std::collections::BTreeMap::<&str, usize>::new();
+    let mut drift: Option<String> = None;
+    // Inputs, and chunks, whose recorded exact answers moved.
+    let (mut moved, mut moved_chunks) = (0usize, 0usize);
+    if row.n != cases.len() || row.chunks.len() != cases.len().div_ceil(CHUNK) {
+        bad.push(format!(
+            "the record has {} inputs in {} chunks, the test {}",
+            row.n,
+            row.chunks.len(),
+            cases.len()
+        ));
+    }
+    let mut chunk: (u64, usize, bool) = (CHUNK_SEED, 0, false);
+    for (i, c) in cases.iter().enumerate() {
+        let ox = shot(|| xf(c.clone()));
+        let ox2 = shot(|| xf(c.clone()));
+        if ox != ox2 {
+            unstable.push(format!("{c:?}\n    run 1: {ox:?}\n    run 2: {ox2:?}"));
+        }
+        let pin = row.full.get(&i);
+        let covered = judge.skips(c)
+            || (judge.disagreeing() && pin.is_some_and(|os| ox != *os && !tol.agree(&ox, os)));
+        if covered {
+            applied += 1;
+            let checked = catch_unwind(AssertUnwindSafe(|| {
+                judge.check(c, &xf(c.clone()), &ox, pin)
+            }))
+            .unwrap_or_else(|_| Err("scx panicked".to_owned()));
+            let reason = judge.reason().unwrap_or("");
+            match checked {
+                Ok(Verdict::Defect) => defects += 1,
+                Ok(Verdict::Better(what)) => better.push(format!("{c:?}\n    {what}")),
+                Ok(Verdict::Labelled(why)) => *labelled.entry(why).or_default() += 1,
+                Err(why) => bad.push(format!(
+                    "{c:?}\n    pin defect ({reason}), check failed: {why}\n    scx: {ox:?}"
+                )),
+            }
+        } else if let Some(os) = pin {
+            if ox == *os {
+                exact += 1;
+            } else if tol.agree(&ox, os) {
+                drift.get_or_insert_with(|| {
+                    format!("{c:?}\n    scx:       {ox:?}\n    solidcore: {os:?}")
+                });
+            } else {
+                bad.push(format!(
+                    "{c:?}\n    scx:       {ox:?}\n    solidcore: {os:?}"
+                ));
+            }
+        } else {
+            chunk = (out_hash(chunk.0, i, &ox), chunk.1 + 1, true);
+        }
+        if (i + 1) % CHUNK == 0 || i + 1 == cases.len() {
+            let k = i / CHUNK;
+            let want = row.chunks.get(k).copied().flatten();
+            let got = chunk.2.then_some(chunk.0);
+            if want == got {
+                exact += chunk.1;
+            } else {
+                moved += chunk.1;
+                moved_chunks += 1;
+                bad.push(format!(
+                    "inputs {} to {i}: {} of them no longer give the pin's answers, which scx \
+                     matched exactly when recorded; rerun the recorder (`{}`) to keep those \
+                     answers in full and judge them within the tolerance",
+                    k * CHUNK,
+                    chunk.1,
+                    crate::pin_cache::regen(recorder)
+                ));
+            }
+            chunk = (CHUNK_SEED, 0, false);
+        }
+    }
+    let n = cases.len();
+    let judged = exact + defects + better.len() + labelled.values().sum::<usize>();
+    let mismatched = bad.len() - moved_chunks + moved;
+    println!(
+        "difftest {name}: {n} inputs, {exact} exact, {} within tolerance, {defects} pin defects, {} mismatches, {} nondeterministic (recorded)",
+        n.saturating_sub(judged + mismatched),
+        mismatched,
+        unstable.len()
+    );
+    if !better.is_empty() || !labelled.is_empty() {
+        println!(
+            "difftest {name}: {} better (proved where the pin left unproved)",
+            better.len()
+        );
+        for (why, k) in &labelled {
+            println!("difftest {name}: {k} differ, no worse: {why}");
+        }
+        for b in &better {
+            println!("difftest {name}: better: {b}");
+        }
+    }
+    if let Some(d) = &drift {
+        println!("difftest {name}: first input within tolerance only:\n{d}");
+    }
+    if let Some(reason) = judge.reason()
+        && unstable.is_empty()
+    {
+        assert!(
+            applied > 0,
+            "{name}: the pin defect ({reason}) applies to no input; remove it"
+        );
+    }
+    report(name, n, &unstable, &bad);
+}
+
+/// Records every recorded `diff!` test of a module (`diff_recorder!`), on all cores.
+#[cfg(scx_pin_recorder)]
+pub fn record_module(path: &str, tests: &[fn(&crate::pin_cache::Pins)]) {
+    let probe = Rec::new(path, "", "", (0, 1), "");
+    let (name, file) = probe.file();
+    let pins = crate::pin_cache::Pins::open(name, &file, &REC_DRIVERS);
+    crate::pin_cache::par(tests, || {}, |t| t(&pins));
+    pins.finish();
+}
+
+/// `holds!(name, law, |a: T, ...| body)` runs `body` (with `m` naming scx's modules, as in
+/// `diff!`) twice on every input of the pool `diff!` would draw for `name`, and judges it by
+/// the [`Law`] `law()` alone: no pin (80 QK11). `holds!(name, law, shard = (i, n, "seed"),
+/// |...| body)` judges every `n`-th input from `i` of the pool named `seed`.
+#[macro_export]
+macro_rules! holds {
+    ($name:ident, $law:path, || $body:expr) => {
+        $crate::holds!($name, $law, | | $body);
+    };
+    ($name:ident, $law:path, |$($a:ident : $t:ty),*| $body:expr) => {
+        $crate::holds!(@go $name, $law, (stringify!($name), (0, 1)), |$($a: $t),*| $body);
+    };
+    ($name:ident, $law:path, shard = ($i:expr, $n:expr, $seed:literal), |$($a:ident : $t:ty),*| $body:expr) => {
+        $crate::holds!(@go $name, $law, ($seed, ($i, $n)), |$($a: $t),*| $body);
+    };
+    (@go $name:ident, $law:path, ($seed:expr, $shard:expr), |$($a:ident : $t:ty),*| $body:expr) => {
+        #[test]
+        #[allow(unused_variables, unused_mut, clippy::redundant_closure_call)]
+        fn $name() {
+            $crate::harness::run_law::<($($t,)*), _>(
+                concat!(module_path!(), "::", stringify!($name)),
+                concat!(module_path!(), "::", $seed),
+                $shard,
+                &$law(),
+                |($($a,)*): ($($t,)*)| {
+                    #[allow(unused_imports)]
+                    use $crate::facade::x as m;
+                    #[allow(unused_imports)]
+                    use m::ext::*;
+                    $body
+                },
+            );
+        }
+    };
+}
+
+/// Lists a module's recorded `diff!` tests for the recorder: `diff_recorder!(a, b, ...)`
+/// gives the module a `record()` (under `cfg(scx_pin_recorder)`) that `scx-pin-record`'s
+/// `examples/record.rs` runs by the module's name (80 QK11).
+#[macro_export]
+macro_rules! diff_recorder {
+    ($($test:ident),* $(,)?) => {
+        /// Records this module's recorded `diff!` tests (80 QK11).
+        #[cfg(scx_pin_recorder)]
+        pub fn record() {
+            $crate::harness::record_module(module_path!(), &[$($test::record),*]);
+        }
+    };
+}
+
 /// `diff!(name, |a: T, ...| body)` runs `body` with `m` naming scx-num's modules and again
 /// with `m` naming solidcore's, on the same inputs; `diff!(name, |...| xbody, sbody)`
 /// takes the two bodies separately (for the signatures that changed);
@@ -1040,6 +1673,105 @@ fn run_with_shard<A: Args, RX: Bits, RS: Bits>(
 /// labels every disagreeing input by the [`Better`] `f()`.
 #[macro_export]
 macro_rules! diff {
+    // Recorded (80 QK11): `diff!(name, recorded[, pin_defect = f | truth_defect = f |
+    // better = f][, shard = (i, n, "seed")], |...| body[, sbody])`. The test reads the pin's
+    // answers from `tests/diff/pin/<module>.txt` and never builds the pin side; the recorder
+    // builds it (`cfg(scx_pin_recorder)`) through the module's `diff_recorder!` list.
+    ($name:ident, recorded, $($rest:tt)*) => {
+        $crate::diff!(@rec $name, (), (), $($rest)*);
+    };
+    (@rec $name:ident, (), $s:tt, pin_defect = $d:path, $($rest:tt)*) => {
+        $crate::diff!(@rec $name, (Defect $d), $s, $($rest)*);
+    };
+    (@rec $name:ident, (), $s:tt, truth_defect = $d:path, $($rest:tt)*) => {
+        $crate::diff!(@rec $name, (Truth $d), $s, $($rest)*);
+    };
+    (@rec $name:ident, (), $s:tt, better = $d:path, $($rest:tt)*) => {
+        $crate::diff!(@rec $name, (Better $d), $s, $($rest)*);
+    };
+    (@rec $name:ident, $j:tt, (), shard = ($i:expr, $n:expr, $seed:literal), $($rest:tt)*) => {
+        $crate::diff!(@rec $name, $j, ($seed, ($i, $n)), $($rest)*);
+    };
+    (@rec $name:ident, $j:tt, $s:tt, || $($rest:tt)*) => {
+        $crate::diff!(@rec $name, $j, $s, | | $($rest)*);
+    };
+    (@rec $name:ident, $j:tt, $s:tt, |$($a:ident : $t:ty),*| $body:expr) => {
+        $crate::diff!(@rec $name, $j, $s, |$($a: $t),*| $body, $body);
+    };
+    (@rec $name:ident, $j:tt, $s:tt, |$($a:ident : $t:ty),*| $xb:expr, $sb:expr) => {
+        #[test]
+        #[allow(unused_variables, unused_mut, clippy::redundant_closure_call)]
+        fn $name() {
+            $crate::harness::run_recorded::<($($t,)*), _>(
+                &$crate::diff!(@spec module_path!(), $name, $s, ($($t),*), $sb),
+                $crate::diff!(@judge $j),
+                |($($a,)*): ($($t,)*)| {
+                    #[allow(unused_imports)]
+                    use $crate::facade::x as m;
+                    #[allow(unused_imports)]
+                    use m::ext::*;
+                    $xb
+                },
+            );
+        }
+        /// The recorder's side of the test of this name (80 QK11).
+        #[cfg(scx_pin_recorder)]
+        pub mod $name {
+            #[allow(unused_imports)]
+            use super::*;
+            #[allow(unused_variables, unused_mut, clippy::redundant_closure_call)]
+            pub fn record(pins: &$crate::pin_cache::Pins) {
+                $crate::harness::record_rec::<($($t,)*), _, _>(
+                    pins,
+                    // The module of the test, not this one beside it.
+                    &$crate::diff!(
+                        @spec
+                        module_path!()
+                            .strip_suffix(concat!("::", stringify!($name)))
+                            .unwrap_or(module_path!()),
+                        $name, $s, ($($t),*), $sb
+                    ),
+                    $crate::diff!(@judge $j),
+                    |($($a,)*): ($($t,)*)| {
+                        #[allow(unused_imports)]
+                        use $crate::facade::x as m;
+                        #[allow(unused_imports)]
+                        use m::ext::*;
+                        $xb
+                    },
+                    |($($a,)*): ($($t,)*)| {
+                        #[allow(unused_imports)]
+                        use $crate::facade::s as m;
+                        #[allow(unused_imports)]
+                        use m::ext::*;
+                        $sb
+                    },
+                );
+            }
+        }
+    };
+    (@spec $path:expr, $name:ident, (), $t:tt, $sb:expr) => {
+        $crate::harness::Rec::new(
+            $path,
+            stringify!($name),
+            stringify!($name),
+            (0, 1),
+            concat!(stringify!($t), " => ", stringify!($sb)),
+        )
+    };
+    (@spec $path:expr, $name:ident, ($seed:literal, $shard:expr), $t:tt, $sb:expr) => {
+        $crate::harness::Rec::new(
+            $path,
+            stringify!($name),
+            $seed,
+            $shard,
+            concat!(stringify!($t), " => ", stringify!($sb)),
+        )
+    };
+    (@judge ()) => { $crate::harness::RecJudge::Pin };
+    (@judge (Defect $d:path)) => { $crate::harness::RecJudge::Defect(&$d()) };
+    (@judge (Truth $d:path)) => { $crate::harness::RecJudge::Truth(&$d()) };
+    (@judge (Better $d:path)) => { $crate::harness::RecJudge::Better(&$d()) };
     ($name:ident, better = $d:path, |$($a:ident : $t:ty),*| $body:expr) => {
         $crate::diff!($name, better = $d, |$($a: $t),*| $body, $body);
     };

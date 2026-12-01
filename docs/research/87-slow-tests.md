@@ -478,3 +478,106 @@ closed-form volume and that no refusal is seen, while letting method defects pas
 strict twin, `a_box_face_beside_a_spheres_poles_cuts_its_cap_whole`, runs the same cases
 with the same checks and also asserts that no defect is left. It proves everything the
 lenient twin did. Its doc now says so.
+
+## QK11 as built (12-02)
+
+QK11 takes the pin out of `diff!`: a case is judged by the truth where one exists, and
+reads the pin's recorded answer where none does. t_algo, the first suite moved, is all
+truth now and needs no record.
+
+**The two new forms** (`tests/diff/harness.rs`):
+- `holds!(name, law, [shard = (i, n, "seed"),] |a: T, ..| body)` judges scx's result by a
+  `Law` (a closed form, an invariant or a contract, `Err` with what is wrong). It uses the
+  same seeded pool `diff!` drew for the name, runs twice (determinism), and builds no pin.
+- `diff!(name, recorded, [pin_defect | truth_defect | better = f,] [shard = ..,] |..| x [, s])`
+  reads the pin's answers from `tests/diff/<module>_pin.txt`. The module lists its recorded
+  tests in `diff_recorder!(..)`, and `scx-pin-record` (QK10's recorder, which now builds the
+  whole difftest from its `main.rs` with `cfg(scx_pin_recorder)`) writes the record with
+  `cargo run -p scx-pin-record --example record -- <module>`. The judges are the live
+  ones. `better` gets the pin's fingerprint (`Out`), not its typed value: a check that
+  needs the typed value uses the truth instead.
+
+**The record is compact.** Each row holds one 64-bit hash per 64 inputs scx answered
+exactly as the pin did when recorded, and the pin's answer in full only where it differed.
+A row's key hashes the argument types, the pin body's text, the shard and every input, so
+editing one test re-records that test alone. The driver regions (the fingerprint and the
+encoder in `harness.rs`, all of `facade.rs`) are in the header, so changing them re-records
+the module.
+
+| Record | Size | Rows | Inputs |
+|---|---|---|---|
+| `controls_pin.txt` (4 control tests) | 5.2 KB | 4 | 10,871 |
+| t_algo | none (all truth) | 0 | 0 |
+
+**t_algo, CPU** (the test binary alone, `t_algo::`, one thread, debug profile, main box):
+
+| | Run 1 | Run 2 |
+|---|---|---|
+| main 89ee31a3 | 148.2 s user, 148.5 s wall | 166.1 s user, 210.5 s wall (box under load) |
+| qk11 | 26.1 s user, 26.3 s wall | 41.2 s user, 41.7 s wall (box under load) |
+
+Most of the cut is the pin's cubic and quartic no longer running. A further part is the
+contract verdict cache, keyed by the bits of the polynomial and of the roots, which the
+tolerance sweep repeats.
+
+**Cases that changed kind** (none dropped; every test keeps its name and its inputs):
+
+| Test | Was | Now |
+|---|---|---|
+| `poly_quadratic` | scx against the pin, within 1e-12 | the documented closed form (Graphics Gems I, the module docs), to the bit |
+| `poly_cubic` | against the pin; where they disagreed, the contract on the exact roots (pin defect) | the contract on every input (the quadratic's closed form below the tolerance) |
+| `poly_quartic` | as the cubic | as the cubic |
+| `poly_roots_type` | `Roots::new()`'s fingerprint against the pin's | empty, length 0, equal to `Roots::default()` |
+| `poly_from_roots_0..7` | the pin; the pin defect where they disagreed | each solver's law above, on every structured polynomial |
+
+The pin defects `poly_cubic`, `poly_quartic` and `poly_from_roots`, and `poly_check`'s
+call to the pin's quadratic, were removed. This was on purpose: the laws now cover every
+input those defects excused. The truth helpers (`exact_real_roots`, `poly_meets_contract`
+and the rest) moved from `pin_defects.rs` to `t_algo.rs` unchanged.
+
+**Decisions.**
+1. **The quadratic is judged against its closed form, bit for bit.**
+   - For: the quadratic states no accuracy bound, and the closed form is its specification.
+     Each step is a single IEEE operation, so bit equality is the honest bar. The pin's
+     quadratic is the same form, so the comparison with it already checked nothing more.
+   - Against: the law transcribes the algorithm, so a flaw in the form itself (the
+     cancellation in `sqrt(d) - p`) passes both sides.
+   - Adversarial check: the module contract on degree 2 would catch that cancellation, but
+     the quadratic does not promise it, and holding it to the contract would raise the
+     bar past what it states. That is left to a quadratic contract row, if one is wanted.
+2. **Recorded exact answers are kept as chunk hashes.**
+   - For: about 100x smaller than full answers (rec_pin: 3,106 inputs in 49 hashes).
+   - Against: an exact answer that later drifts within the tolerance fails until the
+     record is re-run. That is stricter than the live harness, and the failure says how
+     to fix it. Re-running keeps those inputs in full and judges them within the tolerance.
+3. **One record per module, and the recorder builds the whole difftest.**
+   - For: a converted module needs only its `diff_recorder!` line and one RECORDERS
+     entry. The test binary and the recorder compile the same sources, so their inputs
+     cannot drift apart.
+   - Against: every difftest module is `pub` (needed by the recorder's glob import), and
+     two `#[expect(dead_code)]` attributes became unfulfilled and were removed.
+4. **The live forms stay for now.** `diff!` without `recorded`, and `facade::s`, remain
+   until QK12 and QK13 move the remaining suites. They then go behind
+   `cfg(scx_pin_recorder)` and the pin leaves the test binary's dependencies.
+
+**What still reaches the pin from t_algo's build.** t_algo's own code, `Law`/`holds!` and
+the recorded path use no solidcore. The binary still links it through the other modules
+and through the facade's x side: `plain_ends`, and the error texts via `num_as_pin`. Those
+two go with the facade split.
+
+**Tests.** New controls: a law that holds; one that is broken (`inputs differ`); a
+nondeterministic one; a recorded row scx matches; a moved exact answer (`no longer give
+the pin's answers`); and a full recorded answer compared. There are also four recorded
+end-to-end controls, `rec_pin`, `rec_defect`, `rec_truth` and `rec_better` on `max2`,
+which exercise every judge through `controls_pin.txt`.
+
+**Proposed 04 row.** QK11: a `diff!` case is judged by a law (`holds!`) where the truth
+exists, and otherwise by the pin's recorded answer (`diff!(.., recorded, ..)`, one record
+`<module>_pin.txt` per module, exact answers as one hash per 64 inputs, written by
+`scx-pin-record`, which builds the whole difftest). t_algo is all truth:
+- `poly_quadratic`: the closed form, to the bit;
+- `poly_cubic`, `poly_quartic` and `poly_from_roots_0..7`: the contract on the exact roots;
+- `poly_roots_type`: the empty default.
+
+The pin defects `poly_cubic`, `poly_quartic` and `poly_from_roots` were removed on purpose,
+since the laws cover every input they excused. t_algo's CPU went from 148 s to 26 s.
