@@ -12118,3 +12118,132 @@ checks 3369 against its truth through t_fillets.
 
 Sources: 80 BL14h and BL14i as built, and the pin's corner cap code, read for reference only. No
 outside source was read.
+
+## BL29c as built (12-01)
+
+Row `BL29c` (80 BL29b as built): a vertex of four or more equal plane rounds whose planes
+`r` inside meet on no one point was refused as `InsertError::SplitApex`
+(`blend_split_apex`). brep-bench `fillet/rectangular-pyramid-all-edges` (the pyramid on
+`(±10, ±6, 0)` to `(0, 0, 12)`, every edge rounded by 3/2) is the case.
+
+**Truth.** As in 80 BL29b as built: rounding every edge of a convex polyhedron `K` is
+`(K ⊖ B_r) ⊕ B_r`, a sphere patch about each vertex of the shrunk polyhedron, a cylinder about
+each of its edges, the faces moved in; Steiner's formula is exact. At the pyramid's apex the
+planes `r` inside the two long sides (`h|y| + b z = h b - r L_b`, `L_b = √(h² + b²)`) meet on
+the line `y = 0, z = z_r = h - r L_b / b`, which the planes inside the short ends cut at
+`x = ±x'`, `x' = (h a - r L_a - a z_r)/h`; the shrunk pyramid is a hip roof whose ridge
+`[-x', x']` replaces the apex. So the corner is two sphere patches (each about a ridge end,
+touching both long sides and one short end) joined by the cylinder of radius `r` about the
+ridge, tangent to the two long sides along lines. With half sides `a' = (h a - r L_a - a r)/h`,
+`b' = (h b - r L_b - b r)/h` and height `H = z_r - r`: `V' = (2/3) H b' (2a' + x')`,
+`S' = 4a'b' + 2b'√((a' - x')² + H²) + 2(a' + x')√(b'² + H²)`, `M'` over the base edges
+(turning `arccos(-b/L_b)` on the long, `arccos(-a/L_a)` on the short), the four hips
+(length `√((a' - x')² + b'² + H²)`, turning `arccos(a b/(L_a L_b))`) and the ridge (length
+`2x'`, turning `arccos((b² - h²)/(b² + h²))`). At `(10, 6, 12, 3/2)` these are the
+manifest's `a' = (35 - √61)/4`, `b' = (21 - 3√5)/4`, `x' = (5√5 - √61)/4`, `H = (21 - 3√5)/2`,
+giving volume 848.6909721602239 and area 527.6607266664573 (the manifest's stated values,
+checked in the test to 1e-9 through the formula, never from a kernel's output).
+
+**What the pin does.** `classify_ball` (pin `blend/blend_corner/ball.rs`) takes four or more
+planes only where their offsets meet in one point; otherwise it returns
+`BlendCornerEvent::None` ("no common ball: a Setback"), and the corner goes to the vertex
+blend's n-sided setback patch: a valid smooth corner, but not the rounding's truth (the same
+departure as 80 BL29b as built). scx departs: the truth is two balls and a round, all closed
+form. The pin's polyhedron side is refused in the bench (no pin polyhedron constructor), so no
+pin number was read.
+
+**Sources.** Steiner's formula for parallel bodies (Schneider, *Convex Bodies: the
+Brunn-Minkowski Theory*, ch. 4); rounding as the morphological opening (Rossignac and
+Requicha, "Constant-radius blending in solid modeling", 1984; Serra, *Image Analysis and
+Mathematical Morphology*); the brep-bench case manifest's closed form, cross-checked by the
+general hip-roof formula above.
+
+**Built** (crates/scx-blend/src/corner.rs, insert.rs).
+- `shrunk_apex` (replaces `one_ball`) decides what the shrunk solid has at a vertex of four or
+  more equal plane rounds: `Apex::One` (the BL29b least-squares test, unchanged),
+  `Apex::Ridge` or `Apex::Split`. `ridge` takes exactly four distinct supports; for each split
+  into a pair `(p, q)` and the other two `(s, t)` it solves the two points `r` inside
+  `{p, q, s}` and `{p, q, t}` and keeps the split where each point stands beyond `r`
+  (by more than `1e-9 r`) from the other's third plane: then both are vertices of the shrunk
+  solid and the segment between them its edge. Exactly one split must qualify, and the ridge
+  must be longer than `100 ×` the resolution's approximation (5e-4 at the default), else
+  `Split`. Five or more supports whose planes miss one point stay `Split`.
+- `classify` routes `Ridge` to `Built(Ball)` (`Split` stays `Unsupported { Ball, "BL29c" }`,
+  refused at insert as `SplitApex`). `ball` returns a list of corner faces; at a ridge it calls
+  `ridge_ball`: each round goes to the ball of its third support (its other support must be in
+  the pair), each centre is its rounds' axes' `meet` (certified within `reach`, and within
+  `reach` of the solved centre), each round is trimmed at its own centre's section, each
+  support keeps one foot per ball, and the pair's feet must lie on the ridge's end section `r`
+  from the centre. Each sphere's ribs are its rounds' arcs plus the ridge end arc; the cylinder
+  (frame on the ridge, seam opposite the patch) has the two end arcs as ribs and the two
+  contact lines on the pair as contacts.
+- `CornerFace` gains `sides` (`Rib`, as before, or `Contact`: the cylinder's sides read from
+  its first contact's support) and `seams` (edges a corner face shares with another corner
+  face; the insertion makes each seam's edge once, before the faces, and both faces find it by
+  `(vertex, slot)`).
+- `sphere_on` (factored out of `ball`): the patch's middle direction is now the
+  least-squares `w · d = r²` over the feet (exact for three: the direction equally far from
+  each foot) instead of the feet's sum. Bug found: at a sharp three-round corner the sum can
+  leave a foot's hemisphere; the pyramid's base corners (the base normal `(0, 0, -1)` with two
+  steep sides) were refused `CornerSolve { cause: Wide }` before any apex was reached. The
+  equidistant direction lies inside every foot's hemisphere wherever the feet are a convex
+  vertex's normals. It moves every sphere's seam and poles (not the surface), which is the
+  work change below.
+
+**Decision (proposed ruling): build the single-ridge apex, refuse anything more split.**
+For: the single ridge is the generic split of a four-support apex (every rectangle that is not
+square), every part is closed form and certified by the same `meet`/`reach` checks as the
+ball; the floor keeps slivers out. Against: a fifth support or a ridge under the floor still
+refuses, and a caller with a near-square base (ridge between `ONE_BALL r` and the floor) gets a
+refusal where a slightly wrong one-ball body might pass inspection. Adversarial: could a
+qualifying split be wrong, i.e. the two points not be vertices of the shrunk solid near the
+apex? Only if another face of `K` (not at the vertex) cuts in within `r` of the ridge; the
+insertion then fails its own trims (the rounds' rails do not reach), and the volume and area
+tests check the whole body against Steiner. Could two splits qualify? Only in the
+non-generic case where all four planes meet in one point, which `Apex::One` takes first;
+`ridge` returns `None` on two.
+
+**Tests** (`crates/scx-blend/tests/crowded_ball.rs`; the BL29b pyramid refusal became the
+first build test, on purpose: its apex now builds):
+- `a_rectangular_pyramid_apex_splits_into_two_spheres_and_a_ridge_round`: brep-bench's case;
+  the apex routes `Built(Ball)`; the body is a solid under the contract and repeats bit for
+  bit; 5 planes, 9 cylinders and 6 spheres of radius 3/2, two spheres about `(±x', 0, z_r)`;
+  volume and area equal the hip-roof Steiner forms to 1e-9, and those forms equal the
+  manifest's closed form (`a'`, `b'`, `x'`, `H`) and stated values to 1e-9.
+- `a_pyramid_whose_ridge_runs_along_y_splits_the_same_way`: the variant, `(±5, ±8, 0)` to
+  `(0, 0, 9)` by 1 (the ridge along y, the other pair of supports), the same checks.
+- `a_pyramid_apex_whose_ridge_is_too_short_to_build_is_refused_by_name`: `(6 + 1e-5, 6)`, the
+  ridge about 4.5e-6 (above the one-ball test, under the floor): `Unsupported { Ball, BL29c }`
+  and `SplitApex` (`blend_split_apex`, row `BL29c`).
+- `a_pentagonal_pyramid_apex_whose_planes_meet_on_more_than_one_edge_is_refused_by_name`: five
+  supports, no inscribed sphere: refused the same way.
+
+Bench: `fillet/rectangular-pyramid-all-edges` gets a recipe (`rect_pyramid` as
+`Solid::Polyhedron`, `Pick::All`, `Round(1.5)`); the now unused `POLYHEDRON` reason is removed.
+
+
+**Work** (`perf stat -e instructions:u`, release difftest binaries of edfe16c1 and this
+branch, main box, each run `taskset` to one core, base and branch at the same time on two
+cores; whole-process counts under 24 workers moved by up to 15% between runs of one binary,
+so single-core counts are the ones compared):
+
+| run | base | after | change | outcomes |
+| --- | ---: | ---: | ---: | --- |
+| `t_fillets` | 5 932.084 G | 5 932.036 G | -0.001% | identical (blessed table, test passes on both) |
+| `t_blend_replay` | 74.379 G | 74.443 G | +0.086% | identical (`blend_replay_count.txt` unchanged) |
+
+Both repeat to a few thousand instructions on rerun. The `t_blend_replay` rise (+64 M) is the
+moved sphere frames: every ball's seam and poles now sit about the equidistant direction, so
+the pcurves, checks and mass integration over sphere faces run over different parameter
+spans; the rest of the change costs `O(10²)` instructions per corner (the faced cone, the
+corner-face list). New code: the two pyramid tests build, check and measure in about 0.3 s
+each (debug).
+
+**Checks.** `cargo fmt --all --check` clean; `cargo clippy -p scx-blend -p scx-bench
+--all-targets -- -D warnings` clean; `cargo nextest run -p scx-blend`: `291 tests run: 291
+passed (4 slow), 1 skipped`; `cargo nextest run --no-fail-fast -p scx-difftest`: `567 tests
+run: 567 passed (27 slow), 1 skipped`, no re-bless; `xtask lint`: `lint: passed`.
+
+**Open.** The split apex of five or more supports (the shrunk vertex a tree of ridges: as
+many balls as shrunk vertices, a round per ridge); a ridge under the floor (a near-square
+base) is refused rather than built as one sphere.

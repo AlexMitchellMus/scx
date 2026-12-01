@@ -4,9 +4,9 @@
 //! the polyhedron shrunk by `r`, grown by `r`. At a vertex where the planes `r` inside its
 //! faces meet in one point, that point is the centre of one ball touching every face there,
 //! and the corner is a patch of its sphere, which every round runs into on its section
-//! through the centre. Where those planes do not meet in one point the shrunk polyhedron
-//! has an edge there that the body has not: the corner splits into two sphere patches and a
-//! round along that edge, which no builder here makes, so it is refused by name.
+//! through the centre. Where four such planes meet on one edge instead, the shrunk
+//! polyhedron has an edge there that the body has not: the corner splits into two sphere
+//! patches and a round along that edge (row `BL29c`). Anything more split is refused by name.
 //!
 //! Truths:
 //! - the octahedron `|x| + |y| + |z| <= a` rounded by `r` (brep-bench's
@@ -18,7 +18,12 @@
 //!   spheres, each sphere about `(a - r √3)` on its axis);
 //! - the pyramid on the rectangle `(±10, ±6, 0)` with its apex at `(0, 0, 12)` rounded by
 //!   `3/2` (brep-bench's `fillet/rectangular-pyramid-all-edges`): the planes inside its long
-//!   sides meet lower than those inside its short ends, so its apex splits, and is refused.
+//!   sides meet lower than those inside its short ends, so the shrunk pyramid is a hip roof
+//!   whose ridge is where the apex was, and the corner is a sphere about each end of the
+//!   ridge and the round about it (row `BL29c`); Steiner's formula over the hip roof gives
+//!   its volume and area; the same on `(±5, ±8, 0)` to `(0, 0, 9)` by 1, its ridge along y;
+//! - a ridge far under the resolution, and a pentagonal apex whose inner planes meet on more
+//!   than one edge, are refused by name (`blend_split_apex`).
 
 #![allow(
     clippy::unwrap_used,
@@ -73,25 +78,6 @@ fn octahedron(a: f64) -> Brep {
         &[1, 2, 5],
         &[3, 1, 5],
         &[0, 3, 5],
-    ];
-    solid(&corners, &rings)
-}
-
-/// The pyramid on the rectangle `(±10, ±6, 0)`, its apex at `(0, 0, 12)`.
-fn pyramid() -> Brep {
-    let corners = [
-        p(10.0, 6.0, 0.0),
-        p(-10.0, 6.0, 0.0),
-        p(-10.0, -6.0, 0.0),
-        p(10.0, -6.0, 0.0),
-        p(0.0, 0.0, 12.0),
-    ];
-    let rings: [&[usize]; 5] = [
-        &[3, 2, 1, 0],
-        &[0, 1, 4],
-        &[1, 2, 4],
-        &[2, 3, 4],
-        &[3, 0, 4],
     ];
     solid(&corners, &rings)
 }
@@ -216,9 +202,179 @@ fn four_rounds_at_each_octahedron_corner_meet_on_one_sphere() {
     close(ar, want_a);
 }
 
+/// The body rounded, checked: a solid under the contract, bit for bit the same twice.
+fn built(body: &Brep, asks: &[BlendAsk]) -> Brep {
+    let built = run(body, asks).unwrap().done.body;
+    let again = run(body, asks).unwrap().done.body;
+    assert_eq!(
+        scx_record::encode(&built).unwrap(),
+        scx_record::encode(&again).unwrap()
+    );
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let report = scx_check::check(&built, &mut cx, Scope::Import).unwrap();
+    assert_eq!(report.class, Class::Solid, "{report:?}");
+    scx_check::contract(&built, &mut cx, Contacts::Refused).unwrap();
+    built
+}
+
+/// The volume and area of `body`.
+fn measures(body: &Brep) -> (f64, f64) {
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut budget = Budget::unlimited();
+    let v = volume(body, accuracy(), &mut scratch, &mut budget, &stop)
+        .unwrap()
+        .value;
+    let a = area(body, accuracy(), &mut scratch, &mut budget, &stop)
+        .unwrap()
+        .value;
+    (v, a)
+}
+
+/// The pyramid on the rectangle `(±a, ±b, 0)`, its apex at `(0, 0, h)`.
+fn rect_pyramid(a: f64, b: f64, h: f64) -> Brep {
+    let corners = [
+        p(a, b, 0.0),
+        p(-a, b, 0.0),
+        p(-a, -b, 0.0),
+        p(a, -b, 0.0),
+        p(0.0, 0.0, h),
+    ];
+    let rings: [&[usize]; 5] = [
+        &[3, 2, 1, 0],
+        &[0, 1, 4],
+        &[1, 2, 4],
+        &[2, 3, 4],
+        &[3, 0, 4],
+    ];
+    solid(&corners, &rings)
+}
+
+/// The shrunk pyramid's hip roof ([`rect_pyramid`] with `a > b`, rounded by `r`): its half
+/// sides `a'`, `b'`, the ridge's half length `x'`, its height `H` over its base at `z = r`
+/// and the ridge's height `z`.
+struct HipRoof {
+    a: f64,
+    b: f64,
+    x: f64,
+    height: f64,
+    z: f64,
+}
+
+fn hip_roof(a: f64, b: f64, h: f64, r: f64) -> HipRoof {
+    let (la, lb) = ((h * h + a * a).sqrt(), (h * h + b * b).sqrt());
+    // the long sides' inner planes h |y| + b z = h b - r lb meet at y = 0, lower than the
+    // short ends' h |x| + a z = h a - r la
+    let z = h - r * lb / b;
+    HipRoof {
+        a: (h * a - r * la - a * r) / h,
+        b: (h * b - r * lb - b * r) / h,
+        x: (h * a - r * la - a * z) / h,
+        height: z - r,
+        z,
+    }
+}
+
+/// Steiner's volume and area of the pyramid rounded by `r` (brep-bench's
+/// `fillet/rectangular-pyramid-all-edges` formulas, any `a > b`): `V' + S' r + M' r² +
+/// 4πr³/3` and `S' + 2 M' r + 4πr²` over the hip roof, `M'` each edge's length times half
+/// the angle between its faces' normals.
+fn rect_pyramid_truth(a: f64, b: f64, h: f64, r: f64) -> (f64, f64) {
+    let k = hip_roof(a, b, h, r);
+    let (la, lb) = ((h * h + a * a).sqrt(), (h * h + b * b).sqrt());
+    let big_h = k.height;
+    let vol = 2.0 / 3.0 * big_h * k.b * (2.0 * k.a + k.x);
+    let run = k.a - k.x;
+    let surf = 4.0 * k.a * k.b
+        + 2.0 * k.b * (run * run + big_h * big_h).sqrt()
+        + 2.0 * (k.a + k.x) * (k.b * k.b + big_h * big_h).sqrt();
+    let hip = (run * run + k.b * k.b + big_h * big_h).sqrt();
+    let half_turns = 0.5
+        * (2.0 * (2.0 * k.a) * fmath::acos(-b / lb)
+            + 2.0 * (2.0 * k.b) * fmath::acos(-a / la)
+            + 4.0 * hip * fmath::acos(a * b / (la * lb))
+            + 2.0 * k.x * fmath::acos((b * b - h * h) / (b * b + h * h)));
+    (
+        vol + surf * r + half_turns * r * r + 4.0 * PI * r * r * r / 3.0,
+        surf + 2.0 * half_turns * r + 4.0 * PI * r * r,
+    )
+}
+
+/// Rounds every edge of the pyramid on `(±a, ±b, 0)` with apex `(0, 0, h)` by `r` and checks
+/// it against the truth: the apex routed to the ball, the body a solid, 5 planes, 9
+/// cylinders (the ridge round about the line `z = z_r` over the longer side's axis among
+/// them) and 6 spheres of radius `r`, two about the ridge's ends; the volume and area
+/// Steiner's to 1e-9.
+fn rect_pyramid_rounds_to_truth(a: f64, b: f64, h: f64, r: f64) {
+    let body = rect_pyramid(a, b, h);
+    let asks = every_edge(&body, r);
+    assert_eq!(
+        route(&body, &asks, p(0.0, 0.0, h)),
+        CornerRoute::Built(CornerEvent::Ball)
+    );
+    // the truth's formulas take the long side along x
+    let (long, short, swap) = if a > b { (a, b, false) } else { (b, a, true) };
+    let k = hip_roof(long, short, h, r);
+    let built = built(&body, &asks);
+    let (mut planes, mut cylinders, mut spheres, mut ends) = (0, 0, 0, 0);
+    for f in built.faces() {
+        match f.surface() {
+            Surface::Plane(_) => planes += 1,
+            Surface::Cylinder(c) => {
+                close(c.radius().mm(), r);
+                cylinders += 1;
+            }
+            Surface::Sphere(s) => {
+                close(s.radius().mm(), r);
+                let o = s.frame().origin();
+                if (o.z - k.z).abs() <= 1e-9 {
+                    let (along, across) = if swap { (o.y, o.x) } else { (o.x, o.y) };
+                    close(along.abs(), k.x);
+                    assert!(across.abs() <= 1e-9, "{o:?}");
+                    ends += 1;
+                }
+                spheres += 1;
+            }
+            other => panic!("a face on {other:?}"),
+        }
+    }
+    assert_eq!((planes, cylinders, spheres, ends), (5, 9, 6, 2));
+    let (want_v, want_a) = rect_pyramid_truth(long, short, h, r);
+    let (v, ar) = measures(&built);
+    close(v, want_v);
+    close(ar, want_a);
+}
+
 #[test]
-fn a_pyramid_apex_whose_rounds_meet_on_no_one_ball_is_refused_by_name() {
-    let body = pyramid();
+fn a_rectangular_pyramid_apex_splits_into_two_spheres_and_a_ridge_round() {
+    // brep-bench's fillet/rectangular-pyramid-all-edges: the ridge along x
+    rect_pyramid_rounds_to_truth(10.0, 6.0, 12.0, 1.5);
+    // the formulas are the case's: its hip roof in closed form
+    let (v, a) = rect_pyramid_truth(10.0, 6.0, 12.0, 1.5);
+    let (s5, s61) = (5.0_f64.sqrt(), 61.0_f64.sqrt());
+    let k = hip_roof(10.0, 6.0, 12.0, 1.5);
+    close(k.a, (35.0 - s61) / 4.0);
+    close(k.b, (21.0 - 3.0 * s5) / 4.0);
+    close(k.x, (5.0 * s5 - s61) / 4.0);
+    close(k.height, (21.0 - 3.0 * s5) / 2.0);
+    // the case's stated values (brep-bench's manifest)
+    close(v, 848.690_972_160_223_9);
+    close(a, 527.660_726_666_457_4);
+}
+
+#[test]
+fn a_pyramid_whose_ridge_runs_along_y_splits_the_same_way() {
+    // the rectangle turned a quarter: the ridge along y, the other pair of supports
+    rect_pyramid_rounds_to_truth(5.0, 8.0, 9.0, 1.0);
+}
+
+#[test]
+fn a_pyramid_apex_whose_ridge_is_too_short_to_build_is_refused_by_name() {
+    // a rectangle a hair off square: the planes inside meet on a ridge about 4.5e-6 long,
+    // far from one point (a part in 1e-6 of the radius) but under the shortest ridge built
+    // (100 times the resolution's approximation, 5e-4), so its round would be a sliver
+    let body = rect_pyramid(6.0 + 1e-5, 6.0, 12.0);
     let asks = every_edge(&body, 1.5);
     assert_eq!(
         route(&body, &asks, p(0.0, 0.0, 12.0)),
@@ -227,13 +383,40 @@ fn a_pyramid_apex_whose_rounds_meet_on_no_one_ball_is_refused_by_name() {
             row: "BL29c",
         }
     );
-    // a base corner of three rounds is still the ball's
-    assert_eq!(
-        route(&body, &asks, p(10.0, 6.0, 0.0)),
-        CornerRoute::Built(CornerEvent::Ball)
-    );
     let err = run(&body, &asks).unwrap_err();
     assert!(matches!(err, InsertError::SplitApex { .. }), "{err:?}");
     assert_eq!(err.name(), "blend_split_apex");
     assert_eq!(err.row(), Some("BL29c"));
+}
+
+#[test]
+fn a_pentagonal_pyramid_apex_whose_planes_meet_on_more_than_one_edge_is_refused_by_name() {
+    // five supports with no inscribed sphere: the shrunk apex is a tree of edges
+    let corners = [
+        p(10.0, 0.0, 0.0),
+        p(3.0, 9.0, 0.0),
+        p(-8.0, 6.0, 0.0),
+        p(-8.0, -6.0, 0.0),
+        p(3.0, -9.0, 0.0),
+        p(0.0, 0.0, 12.0),
+    ];
+    let rings: [&[usize]; 6] = [
+        &[4, 3, 2, 1, 0],
+        &[0, 1, 5],
+        &[1, 2, 5],
+        &[2, 3, 5],
+        &[3, 4, 5],
+        &[4, 0, 5],
+    ];
+    let body = solid(&corners, &rings);
+    let asks = every_edge(&body, 1.0);
+    assert_eq!(
+        route(&body, &asks, p(0.0, 0.0, 12.0)),
+        CornerRoute::Unsupported {
+            event: CornerEvent::Ball,
+            row: "BL29c",
+        }
+    );
+    let err = run(&body, &asks).unwrap_err();
+    assert!(matches!(err, InsertError::SplitApex { .. }), "{err:?}");
 }

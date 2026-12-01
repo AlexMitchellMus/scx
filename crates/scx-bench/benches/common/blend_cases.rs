@@ -317,12 +317,31 @@ fn box_xy(s: &Samples, lo: Pt2, hi: Pt2) -> bool {
         .all(|p| p[0] >= lo[0] && p[0] <= hi[0] && p[1] >= lo[1] && p[1] <= hi[1])
 }
 
+/// The pyramid on the rectangle `(±a, ±b, 0)`, its apex at `(0, 0, h)`: corners `(+a, +b)`,
+/// `(-a, +b)`, `(-a, -b)`, `(+a, -b)` on the base, then the apex.
+fn rect_pyramid(a: f64, b: f64, h: f64) -> Solid {
+    Solid::Polyhedron {
+        corners: vec![
+            [a, b, 0.0],
+            [-a, b, 0.0],
+            [-a, -b, 0.0],
+            [a, -b, 0.0],
+            [0.0, 0.0, h],
+        ],
+        rings: vec![
+            vec![3, 2, 1, 0],
+            vec![0, 1, 4],
+            vec![1, 2, 4],
+            vec![2, 3, 4],
+            vec![3, 0, 4],
+        ],
+    }
+}
+
 // ---------------------------------------------------------------------------------------
 // The cases
 
 const CHORD: &str = "a distance measured as a straight chord on a ball: scx measures a chamfer distance in the support's tangent plane, so the operation differs from the case's";
-pub const POLYHEDRON: &str =
-    "no polyhedron constructor in the recipe layer (the solid is given by its corners)";
 
 fn lobed() -> Vec<Pc> {
     // six lobes of radius 8 about the points 40 from the axis at 0, 60, ..., 300 degrees, six
@@ -624,7 +643,13 @@ pub fn lookup(id: &str) -> Option<Lookup> {
             vec![],
             vec![ask(Pick::All, Meas::Round(2.0))],
         )),
-        ("fillet", "rectangular-pyramid-all-edges") => no(POLYHEDRON),
+        // BL29c: every edge rounded by 3/2; the apex splits into two balls and the round
+        // along the shrunk pyramid's ridge
+        ("fillet", "rectangular-pyramid-all-edges") => plan(one(
+            rect_pyramid(10.0, 6.0, 12.0),
+            vec![],
+            vec![ask(Pick::All, Meas::Round(1.5))],
+        )),
         ("fillet", "parabolic-cylinder-rim") => plan(one(
             cyl([0.0; 3], 5.0, 10.0),
             vec![],

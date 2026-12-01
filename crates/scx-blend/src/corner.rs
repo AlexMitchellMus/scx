@@ -393,19 +393,20 @@ pub fn classify(
             chord_corner(body, plan, asks, corner, opts)
         }
         // four or more equal plane rounds and no other edge (row BL29b): one ball where the
-        // planes `r` inside the faces meet in one point, else the corner splits (BL29c)
+        // planes `r` inside the faces meet in one point; four whose planes meet on one short
+        // ridge instead, two balls and a round along it (row BL29c); else the corner splits
+        // further and is refused (BL29c)
         CornerKind::Meet { bend: Some(_) }
             if blended.len() >= 4
                 && closed(CornerEvent::Ball, 0) == CornerRoute::Built(CornerEvent::Ball)
-                && let Some(one) = one_ball(body, plan, asks, corner) =>
+                && let Some(apex) = apex_of(body, plan, asks, corner) =>
         {
-            if one {
-                CornerRoute::Built(CornerEvent::Ball)
-            } else {
-                CornerRoute::Unsupported {
+            match apex {
+                Apex::One | Apex::Ridge(_) => CornerRoute::Built(CornerEvent::Ball),
+                Apex::Split => CornerRoute::Unsupported {
                     event: CornerEvent::Ball,
                     row: "BL29c",
-                }
+                },
             }
         }
         CornerKind::Meet { bend: Some(_) } => via(CornerEvent::Setback, SetbackWhy::Crowded),
@@ -848,6 +849,16 @@ fn apex_ends(at: Point3, strips: &[Strip], cone: &[Vec3], reach: f64) -> Option<
 /// the support every other edge leaves on. `None` where an edge does not leave strictly
 /// inside a support's side (a cone that is not convex, or a support's edges in line).
 fn cone_of(body: &Brep, v: VertexId, edges: &[EdgeId]) -> Option<Vec<Vec3>> {
+    Some(
+        faced_cone(body, v, edges)?
+            .into_iter()
+            .map(|(_, c)| c)
+            .collect(),
+    )
+}
+
+/// [`cone_of`], each normal with its support: one per edge and support, in edge order.
+fn faced_cone(body: &Brep, v: VertexId, edges: &[EdgeId]) -> Option<Vec<(FaceId, Vec3)>> {
     let mut dirs = Vec::with_capacity(edges.len());
     for &e in edges {
         let (a, faces) = away(body, e, v).ok()?;
@@ -869,7 +880,7 @@ fn cone_of(body: &Brep, v: VertexId, edges: &[EdgeId]) -> Option<Vec<Vec3>> {
             if !rest.iter().all(|d| c.dot(*d) > 1e-9) {
                 return None;
             }
-            out.push(c);
+            out.push((f, c));
         }
     }
     Some(out)
@@ -1004,41 +1015,151 @@ fn suitcase(
     Ok(big)
 }
 
-/// Whether one ball of the rounds' radius touches every support at `corner`, a vertex of
-/// four or more equal plane rounds of one convexity on line edges and no other edge (row
-/// `BL29b`): the point `x` at `r` into the cone from every support, `c · (x - v) = r` for
-/// each support's normal `c` into the cone the edges span ([`cone_of`]), solved by least
-/// squares and kept where every support's residual is within [`ONE_BALL`] of `r`. That is
-/// the centre of the ball the shrunk solid has its corner at; elsewhere the shrunk solid
-/// has an edge there that the body has not, and the corner splits into two balls and a
-/// round between them (`BL29c`). `None` where the cone is not convex ([`cone_of`]).
-fn one_ball(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &Corner) -> Option<bool> {
+/// The shrunk solid's corner at `corner`, a vertex of four or more equal plane rounds of one
+/// convexity on line edges and no other edge ([`shrunk_apex`]); `None` where the cone is not
+/// convex ([`cone_of`]).
+fn apex_of(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &Corner) -> Option<Apex> {
     let blended = corner.blended();
     let r = size_of(plan, asks, *blended.first()?)?.mm();
-    let normals = cone_of(body, corner.vertex(), blended)?;
+    let at = body.vertex(corner.vertex())?.point();
+    let floor = RIDGE * body.resolution().approx().mm();
+    shrunk_apex(body, corner.vertex(), at, blended, r, floor)
+}
+
+/// What the solid shrunk by `r` has where the supports of `edges` meet at `v` (at `at`), a
+/// vertex of four or more equal plane rounds (rows `BL29b`, `BL29c`). Rounding every edge is
+/// the shrunk solid grown back by `r` (research 80 "`BL29b` as built"), so its corner is a
+/// sphere patch about each vertex of the shrunk solid there and a round about each edge:
+///
+/// - [`Apex::One`]: one point `x` at `r` into the cone from every support, `c · (x - at) =
+///   r` for each support's normal `c` into the cone ([`cone_of`]), solved by least squares
+///   and kept where every support's residual is within [`ONE_BALL`] of `r`: one ball;
+/// - [`Apex::Ridge`]: four supports whose planes `r` inside meet on one edge longer than
+///   `floor`, two balls and a round along that edge ([`ridge`]);
+/// - [`Apex::Split`]: anything else (more supports whose planes meet on more than one
+///   edge, or a ridge shorter than `floor`).
+///
+/// `None` where the cone is not convex.
+fn shrunk_apex(
+    body: &Brep,
+    v: VertexId,
+    at: Point3,
+    edges: &[EdgeId],
+    r: f64,
+    floor: f64,
+) -> Option<Apex> {
+    let supports = faced_cone(body, v, edges)?;
     // (sum c c^T) y = r sum c, y = x - v; the matrix is symmetric, so its columns are rows
     let zero = Vec3::new(0.0, 0.0, 0.0);
     let (mut c0, mut c1, mut c2, mut rhs) = (zero, zero, zero, zero);
-    for c in &normals {
+    for (_, c) in &supports {
         c0 += *c * c.x;
         c1 += *c * c.y;
         c2 += *c * c.z;
         rhs += *c * r;
     }
+    if let Some(y) = solve3([c0, c1, c2], rhs)
+        && supports
+            .iter()
+            .all(|(_, c)| (c.dot(y) - r).abs() <= ONE_BALL * r)
+    {
+        return Some(Apex::One);
+    }
+    let mut faces: Vec<(FaceId, Vec3)> = Vec::with_capacity(4);
+    for &(f, c) in &supports {
+        if !faces.iter().any(|(g, _)| *g == f) {
+            faces.push((f, c));
+        }
+    }
+    Some(ridge(at, &faces, r, floor).map_or(Apex::Split, Apex::Ridge))
+}
+
+/// The ridge the planes `r` inside four supports (each its face and normal into the cone
+/// at `at`) meet on, where they meet on one edge longer than `floor` (row `BL29c`): the two
+/// supports `pair` whose inner planes cross on a line inside the other two, and on it the
+/// two points `centres` where each other support's inner plane cuts it, `third` the
+/// support each centre also touches. Every other inner plane must stand beyond `r`
+/// (by more than [`ONE_BALL`]) from each centre, so exactly one pair qualifies; `None`
+/// where none does (or both), or the edge is shorter than `floor`.
+fn ridge(at: Point3, faces: &[(FaceId, Vec3)], r: f64, floor: f64) -> Option<Ridge> {
+    let [s0, s1, s2, s3] = *faces else {
+        return None;
+    };
+    let mut found = None;
+    for (p, q, s, t) in [(s0, s1, s2, s3), (s0, s2, s1, s3), (s0, s3, s1, s2)] {
+        for (p, q, s, t) in [(p, q, s, t), (s, t, p, q)] {
+            let corner = |third: Vec3| solve3_rows([p.1, q.1, third], Vec3::new(r, r, r));
+            let (Some(a), Some(b)) = (corner(s.1), corner(t.1)) else {
+                continue;
+            };
+            let beyond = |c: Vec3, y: Vec3| c.dot(y) > r * (1.0 + ONE_BALL);
+            if beyond(t.1, a) && beyond(s.1, b) {
+                if found.is_some() {
+                    return None;
+                }
+                found = Some(Ridge {
+                    pair: [p.0, q.0],
+                    third: [s.0, t.0],
+                    centres: [at + a, at + b],
+                });
+            }
+        }
+    }
+    let ridge = found?;
+    let [a, b] = ridge.centres;
+    ((a - b).length() > floor).then_some(ridge)
+}
+
+/// The solution of `m y = rhs`, `m` given by its columns (or, symmetric, its rows), by
+/// Cramer's rule; `None` where `m` is singular.
+fn solve3([c0, c1, c2]: [Vec3; 3], rhs: Vec3) -> Option<Vec3> {
     let d = c0.dot(c1.cross(c2));
     if !(d.abs() > 1e-12) {
-        return Some(false);
+        return None;
     }
-    let y = Vec3::new(
+    Some(Vec3::new(
         rhs.dot(c1.cross(c2)) / d,
         c0.dot(rhs.cross(c2)) / d,
         c0.dot(c1.cross(rhs)) / d,
-    );
-    Some(normals.iter().all(|c| (c.dot(y) - r).abs() <= ONE_BALL * r))
+    ))
 }
 
+/// The solution of `n_i · y = rhs_i` for the rows `n`; `None` where they are dependent.
+fn solve3_rows([n0, n1, n2]: [Vec3; 3], rhs: Vec3) -> Option<Vec3> {
+    let d = n0.dot(n1.cross(n2));
+    if !(d.abs() > 1e-12) {
+        return None;
+    }
+    Some((n1.cross(n2) * rhs.x + n2.cross(n0) * rhs.y + n0.cross(n1) * rhs.z) / d)
+}
+
+/// The shrunk solid's corner at a vertex of four or more equal plane rounds ([`shrunk_apex`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Apex {
+    /// One point: one ball touches every support (row `BL29b`).
+    One,
+    /// One edge: two balls and a round along it (row `BL29c`).
+    Ridge(Ridge),
+    /// More than one edge, or an edge too short to build: refused (row `BL29c`).
+    Split,
+}
+
+/// The shrunk solid's one edge at a four-support vertex ([`ridge`]): the supports it lies
+/// `r` inside of, the support each end's ball also touches, and its ends (the balls'
+/// centres).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Ridge {
+    pair: [FaceId; 2],
+    third: [FaceId; 2],
+    centres: [Point3; 2],
+}
+
+/// The shortest ridge built, as a multiple of the resolution's approximation: a shorter one
+/// leaves its round a sliver between vertices the insertion may not tell apart.
+const RIDGE: f64 = 100.0;
+
 /// How far, as a part of the radius, a support may stand from the one ball of a corner of
-/// four or more rounds ([`one_ball`]): rounding, far under any resolution.
+/// four or more rounds ([`shrunk_apex`]): rounding, far under any resolution.
 const ONE_BALL: f64 = 1e-9;
 
 /// The cosine below which a suitcase's small edges are square to its large one.
@@ -1817,11 +1938,33 @@ pub(crate) struct CornerFace {
     pub(crate) vertex: VertexId,
     pub(crate) surface: Surface,
     pub(crate) ribs: Vec<(usize, Curve2)>,
-    /// The blend face (chain, run) whose sides it takes, across its rib `slot`.
+    /// The blend face (chain, run, end) it sits beside.
     pub(crate) like: (usize, usize, usize),
-    /// New edges it meets a support face on (a suitcase's top circle), in the loop's gap
-    /// there between two rails' ends.
+    /// Where it reads its sides from.
+    pub(crate) sides: SidesFrom,
+    /// New edges it meets a support face on (a suitcase's top circle, a split apex's ridge
+    /// lines), in the loop's gap there between two rails' ends.
     pub(crate) contacts: Vec<Contact>,
+    /// Ribs it shares with another face of the same corner (a split apex's sphere ends of
+    /// its ridge round, row `BL29c`), by slot: made by the first face that names them.
+    pub(crate) seams: Vec<Seam>,
+}
+
+/// Where a corner face reads its sides from: where its normal agrees with a neighbour's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SidesFrom {
+    /// The blend face `like` across its rib there.
+    Rib,
+    /// The support face of its first contact, across that contact.
+    Contact,
+}
+
+/// A rib between two faces of one corner, at `slot` past its rounds' slots: its curve over
+/// `over`.
+pub(crate) struct Seam {
+    pub(crate) slot: usize,
+    pub(crate) curve: Curve,
+    pub(crate) over: Extent1d,
 }
 
 /// A corner face's new edge on a support face: its curve over `over`, and its pcurves on
@@ -2312,7 +2455,9 @@ pub(crate) fn facet(
         surface: plane,
         ribs,
         like,
+        sides: SidesFrom::Rib,
         contacts: Vec::new(),
+        seams: Vec::new(),
     })
 }
 
@@ -2399,14 +2544,16 @@ pub(crate) fn apex(
 /// the point their axes meet, ends each on that section's arc, and gives the sphere they
 /// meet on (four or more where [`classify`] found one ball touching every support, row
 /// `BL29b`). Where three radii differ (a suitcase corner [`classify`] routed here, row
-/// `BL13`), the torus instead ([`suitcase_ball`]): one builder for all, read from the radii.
+/// `BL13`), the torus instead ([`suitcase_ball`]); where four supports' inner planes meet
+/// on one ridge, two spheres and the round along it ([`ridge_ball`], row `BL29c`): one
+/// builder for all, read from the radii and the supports.
 pub(crate) fn ball(
     body: &Brep,
     all: &mut [Vec<BlendFace>],
     v: VertexId,
     reach: f64,
     res: Resolution,
-) -> Result<CornerFace, CornerError> {
+) -> Result<Vec<CornerFace>, CornerError> {
     let at = ends_at(all, v);
     let n = at.len();
     if n < 3 {
@@ -2426,7 +2573,22 @@ pub(crate) fn ball(
             return Err(CornerError::Faces);
         }
         // two equal rounds and a larger one: the suitcase corner classify routed here
-        return suitcase_ball(body, all, v, &at, &axes, reach, res);
+        return Ok(vec![suitcase_ball(body, all, v, &at, &axes, reach, res)?]);
+    }
+    if n >= 4 {
+        let point = body.vertex(v).ok_or(CornerError::Faces)?.point();
+        let edges: Vec<EdgeId> = at
+            .iter()
+            .map(|&x| face_at(all, x).map(|f| f.edge))
+            .collect::<Result<_, _>>()?;
+        let floor = RIDGE * res.approx().mm();
+        match shrunk_apex(body, v, point, &edges, r, floor) {
+            Some(Apex::One) => {}
+            Some(Apex::Ridge(ridge)) => {
+                return ridge_ball(body, all, v, &at, &axes, &ridge, reach, res);
+            }
+            Some(Apex::Split) | None => return Err(CornerError::Faces),
+        }
     }
     let lines: Vec<(Point3, Vec3)> = axes.iter().map(|(c, u)| (c.frame().origin(), *u)).collect();
     let (centre, gap) = meet(&lines).ok_or(CornerError::AxesApart { gap: f64::INFINITY })?;
@@ -2460,17 +2622,7 @@ pub(crate) fn ball(
         return Err(CornerError::Faces);
     }
     let dirs: Vec<Vec3> = points.iter().map(|(_, p)| *p - centre).collect();
-    let sum = dirs.iter().fold(Vec3::new(0.0, 0.0, 0.0), |s, d| s + *d);
-    let d = sum.normalized().ok_or(CornerError::Wide)?.as_vec();
-    if !dirs.iter().all(|w| w.dot(d) > 1e-9 * r) {
-        return Err(CornerError::Wide);
-    }
-    // the sphere: the seam opposite the feet, the poles a quarter turn from their middle
-    let first = dirs.first().copied().ok_or(CornerError::Faces)?;
-    let frame = Frame::new(centre, d.cross(first), -d).ok_or(CornerError::Shape)?;
-    let sphere = Surface::Sphere(
-        Sphere::new(frame, Length::from_mm(r), Sense::Forward).map_err(|_| CornerError::Shape)?,
-    );
+    let sphere = sphere_on(centre, r, &dirs)?;
     let mut ribs = Vec::with_capacity(n);
     for (slot, ((&x, (_, u)), pair)) in at.iter().zip(&axes).zip(&feet).enumerate() {
         let [(_, p), (_, q)] = *pair;
@@ -2478,13 +2630,232 @@ pub(crate) fn ball(
         end_on(all, x, v, slot, &curve, over, &sphere, res, &mut ribs)?;
     }
     let like = at.first().copied().ok_or(CornerError::Faces)?;
-    Ok(CornerFace {
+    Ok(vec![CornerFace {
         vertex: v,
         surface: sphere,
         ribs,
         like,
+        sides: SidesFrom::Rib,
         contacts: Vec::new(),
-    })
+        seams: Vec::new(),
+    }])
+}
+
+/// Solves a corner of four equal rounds whose supports' inner planes meet on one ridge
+/// (row `BL29c`; [`shrunk_apex`] found it): the shrunk solid's corner is that edge, so the rounded
+/// corner is the sphere about each of its ends and the round about it, `r` from both
+/// supports of `ridge.pair` (research 80 "`BL29c` as built").
+///
+/// Each ball's two rounds (those on its third support) are trimmed at their sections
+/// through the point their axes meet, checked within `reach` of the ridge's end and to
+/// leave one foot on the third support; each round ends on its section's arc on that
+/// sphere. The ridge round's ends are its sections through the two centres, arcs between
+/// the feet on the pair's supports, each shared by a sphere and the round; it meets each
+/// support of the pair on the line between that support's two feet, each foot checked
+/// within `reach` of its end's section of the round. Three faces: two spheres and a
+/// cylinder.
+#[allow(clippy::too_many_arguments)]
+fn ridge_ball(
+    body: &Brep,
+    all: &mut [Vec<BlendFace>],
+    v: VertexId,
+    at: &[At],
+    axes: &[(scx_surface::Cylinder, Vec3)],
+    ridge: &Ridge,
+    reach: f64,
+    res: Resolution,
+) -> Result<Vec<CornerFace>, CornerError> {
+    let n = at.len();
+    let r = axes.first().map_or(0.0, |(c, _)| c.radius().mm());
+    // the ball each round ends on: the one whose third support it rests on
+    let mut side = Vec::with_capacity(n);
+    for &x in at {
+        let f = face_at(all, x)?;
+        let faces = [f.rails[0].face, f.rails[1].face];
+        let (k, third) = ridge
+            .third
+            .iter()
+            .enumerate()
+            .find(|(_, t)| faces.contains(t))
+            .ok_or(CornerError::Faces)?;
+        let other = faces.iter().find(|g| *g != third);
+        if !other.is_some_and(|g| ridge.pair.contains(g)) {
+            return Err(CornerError::Faces);
+        }
+        side.push(k);
+    }
+    // each ball's centre: where its two rounds' axes meet, by the ridge's end
+    let mut centres = ridge.centres;
+    for (k, centre) in centres.iter_mut().enumerate() {
+        let lines: Vec<(Point3, Vec3)> = axes
+            .iter()
+            .zip(&side)
+            .filter(|(_, s)| **s == k)
+            .map(|((c, u), _)| (c.frame().origin(), *u))
+            .collect();
+        if lines.len() != 2 {
+            return Err(CornerError::Faces);
+        }
+        let (c, gap) = meet(&lines).ok_or(CornerError::AxesApart { gap: f64::INFINITY })?;
+        let gap = gap.max((c - *centre).length());
+        if !(gap <= reach) {
+            return Err(CornerError::AxesApart { gap });
+        }
+        *centre = c;
+    }
+    let [c0, c1] = centres;
+    let u = (c1 - c0).normalized().ok_or(CornerError::Shape)?.as_vec();
+    // trim each round at its section through its ball's centre
+    let mut feet: Vec<[(FaceId, Point3); 2]> = Vec::with_capacity(n);
+    for ((&x, (_, w)), &k) in at.iter().zip(axes).zip(&side) {
+        let f = face_at(all, x)?;
+        let (surface, edge) = (f.surface.clone(), f.edge);
+        let [r0, r1] = &mut f.rails;
+        let c = centres.get(k).copied().ok_or(CornerError::Faces)?;
+        let p0 = trim_rail(body, &surface, r0, x.2, c, *w, res, edge)?;
+        let p1 = trim_rail(body, &surface, r1, x.2, c, *w, res, edge)?;
+        feet.push([(r0.face, p0), (r1.face, p1)]);
+    }
+    // each ball's foot on a support, one for both its rounds there
+    let foot = |k: usize, g: FaceId| -> Result<Point3, CornerError> {
+        let mut found: Option<Point3> = None;
+        for (pair, _) in feet.iter().zip(&side).filter(|(_, s)| **s == k) {
+            for &(h, p) in pair {
+                if h != g {
+                    continue;
+                }
+                if let Some(q) = found {
+                    let gap = (p - q).length();
+                    if !(gap <= reach) {
+                        return Err(CornerError::Apart { gap });
+                    }
+                } else {
+                    found = Some(p);
+                }
+            }
+        }
+        found.ok_or(CornerError::Faces)
+    };
+    let [fp, fq] = ridge.pair;
+    let mut on_pair = Vec::with_capacity(2);
+    let mut faces = Vec::with_capacity(3);
+    let mut seams = Vec::with_capacity(2);
+    for (k, (&centre, &third)) in centres.iter().zip(&ridge.third).enumerate() {
+        let (p, q, t) = (foot(k, fp)?, foot(k, fq)?, foot(k, third)?);
+        // the ridge round's end: both feet in its section through the centre, `r` from it
+        for w in [p, q] {
+            let d = w - centre;
+            let gap = d.dot(u).abs().max((d.length() - r).abs());
+            if !(gap <= reach) {
+                return Err(CornerError::Apart { gap });
+            }
+        }
+        on_pair.push([p, q]);
+        let sphere = sphere_on(centre, r, &[p - centre, q - centre, t - centre])?;
+        let mut ribs = Vec::with_capacity(3);
+        for (slot, ((&x, (_, w)), pair)) in at.iter().zip(axes).zip(&feet).enumerate() {
+            if side.get(slot) != Some(&k) {
+                continue;
+            }
+            let [(_, a), (_, b)] = *pair;
+            let (curve, over) = arc(centre, *w, r, a, b)?;
+            end_on(all, x, v, slot, &curve, over, &sphere, res, &mut ribs)?;
+        }
+        let (curve, over) = arc(centre, u, r, p, q)?;
+        ribs.push((
+            n + k,
+            pcurve_of(&curve, &sphere, over, res).map_err(CornerError::Pcurve)?,
+        ));
+        seams.push(Seam {
+            slot: n + k,
+            curve,
+            over,
+        });
+        let like = at
+            .iter()
+            .zip(&side)
+            .find(|(_, s)| **s == k)
+            .map(|(x, _)| *x)
+            .ok_or(CornerError::Faces)?;
+        faces.push(CornerFace {
+            vertex: v,
+            surface: sphere,
+            ribs,
+            like,
+            sides: SidesFrom::Rib,
+            contacts: Vec::new(),
+            seams: Vec::new(),
+        });
+    }
+    // the ridge round: about the line through the centres, its seam opposite the patch
+    let [[p0, q0], [p1, q1]] = *on_pair.as_slice() else {
+        return Err(CornerError::Faces);
+    };
+    let mid = (p0 - c0) + (q0 - c0);
+    let frame = Frame::new(c0, u, -mid).ok_or(CornerError::Shape)?;
+    let round = Surface::Cylinder(
+        scx_surface::Cylinder::new(frame, Length::from_mm(r), Sense::Forward)
+            .map_err(|_| CornerError::Shape)?,
+    );
+    let mut ribs = Vec::with_capacity(2);
+    for s in &seams {
+        ribs.push((
+            s.slot,
+            pcurve_of(&s.curve, &round, s.over, res).map_err(CornerError::Pcurve)?,
+        ));
+    }
+    let mut contacts = Vec::with_capacity(2);
+    for (g, a, b) in [(fp, p0, p1), (fq, q0, q1)] {
+        let (curve, over) = segment(a, b)?;
+        let support = body.face(g).ok_or(CornerError::Faces)?.surface();
+        contacts.push(Contact {
+            face: g,
+            on_corner: pcurve_of(&curve, &round, over, res).map_err(CornerError::Pcurve)?,
+            on_face: pcurve_of(&curve, support, over, res).map_err(CornerError::Pcurve)?,
+            curve,
+            over,
+        });
+    }
+    let like = at.first().copied().ok_or(CornerError::Faces)?;
+    faces.push(CornerFace {
+        vertex: v,
+        surface: round,
+        ribs,
+        like,
+        sides: SidesFrom::Contact,
+        contacts,
+        seams,
+    });
+    Ok(faces)
+}
+
+/// The sphere of radius `r` about `centre` whose patch's feet lie along `dirs` from it: the
+/// seam opposite the feet, the poles a quarter turn from their middle, the direction as far
+/// from every foot (the least-squares solution of `w · d = r²`, exact for three feet). The
+/// patch is the feet's spherical polygon (a convex vertex's normals), inside the hemisphere
+/// about that middle wherever the feet are. `Wide` where they span a hemisphere.
+fn sphere_on(centre: Point3, r: f64, dirs: &[Vec3]) -> Result<Surface, CornerError> {
+    // (sum w w^T) d = r² sum w, symmetric: its columns are its rows
+    let zero = Vec3::new(0.0, 0.0, 0.0);
+    let (mut c0, mut c1, mut c2, mut rhs) = (zero, zero, zero, zero);
+    for w in dirs {
+        c0 += *w * w.x;
+        c1 += *w * w.y;
+        c2 += *w * w.z;
+        rhs += *w * (r * r);
+    }
+    let d = solve3([c0, c1, c2], rhs)
+        .and_then(Vec3::normalized)
+        .ok_or(CornerError::Wide)?
+        .as_vec();
+    if !dirs.iter().all(|w| w.dot(d) > 1e-9 * r) {
+        return Err(CornerError::Wide);
+    }
+    let first = dirs.first().copied().ok_or(CornerError::Faces)?;
+    let frame = Frame::new(centre, d.cross(first), -d).ok_or(CornerError::Shape)?;
+    Ok(Surface::Sphere(
+        Sphere::new(frame, Length::from_mm(r), Sense::Forward).map_err(|_| CornerError::Shape)?,
+    ))
 }
 
 /// The circle about `axis` through `centre` from `p` to `q` (both at `radius`), the short way
@@ -2677,7 +3048,9 @@ fn suitcase_ball(
         surface,
         ribs,
         like,
+        sides: SidesFrom::Rib,
         contacts: vec![contact],
+        seams: Vec::new(),
     })
 }
 
