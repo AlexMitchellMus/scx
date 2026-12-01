@@ -721,11 +721,22 @@ fn a_sweep_with_laws_checks_its_input_then_needs_the_procedural_kind() {
         from: p(0.0, 0.0, 0.0),
         to: p(0.0, 0.0, 40.0),
     }]);
+    // laws across a corner (CO31 builds them along a smooth open path)
+    let cornered = path(&[
+        Piece::Line {
+            from: p(0.0, 0.0, 0.0),
+            to: p(0.0, 0.0, 40.0),
+        },
+        Piece::Line {
+            from: p(0.0, 0.0, 40.0),
+            to: p(40.0, 0.0, 40.0),
+        },
+    ]);
     let twisted = shaped(Shape {
         twist: FRAC_PI_2,
         ..Shape::PLAIN
     });
-    let e = sweep(&square(), &plane, &up, &twisted, &doc()).unwrap_err();
+    let e = sweep(&square(), &plane, &cornered, &twisted, &doc()).unwrap_err();
     assert_eq!(
         e,
         MakeError::Unsupported(Unsupported::NeedsKind {

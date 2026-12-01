@@ -472,11 +472,19 @@ fn derivative_rounding(curve: &NurbsCurve<2>, a: f64, b: f64) -> f64 {
     let domain = curve.domain();
     let (a, b) = (a.max(domain.min()), b.min(domain.max()));
     let mut most = 0.0_f64;
-    for s in p..points.len() {
+    // The knots do not fall, so the spans `[a, b]` meets start at the last knot not past
+    // `a` and stop at the first not before `b`: found by search, not by a walk from the
+    // first span, so a pcurve of many spans cut into many windows costs each window its
+    // own spans only.
+    let first = p.max(knots.partition_point(|&k| k <= a).saturating_sub(1));
+    for s in first..points.len() {
         let (Some(&lo), Some(&hi)) = (knots.get(s), knots.get(s + 1)) else {
             break;
         };
-        if !(lo < hi && lo < b && hi > a) {
+        if lo.partial_cmp(&b) != Some(core::cmp::Ordering::Less) {
+            break;
+        }
+        if !(lo < hi && hi > a) {
             continue;
         }
         let gap = (s + 1 - p..=s)

@@ -1,0 +1,826 @@
+// Written for solidcorex. Apache-2.0.
+//! The roof route of the draft (task `CO30`): a right prism whose sides are all drafted inward
+//! about its floor until they meet over it, so that the top face is consumed. The planes run
+//! on to their ridges and the top is dropped.
+//!
+//! **Where it applies.** [`draft_faces`](crate::draft_faces) takes this route only after the
+//! replacement refuses with [`ReplaceRefusal::GapDoesNotClose`](crate::ReplaceRefusal), and
+//! only for a body that is a right prism over its floor: two planar faces not drafted, the
+//! floor in the neutral plane facing against the pull and the top parallel to it, one loop
+//! each, every other face a drafted vertical side with one edge on the floor, every vertex on
+//! the floor or the top. Anything else keeps the replacement's refusal, and so does a prism
+//! whose ridges reach the top (the top survives, or splits): one route per case.
+//!
+//! **The roof.** With `d` the height over the floor, each drafted side is the line of its
+//! floor edge moved into the floor polygon by `s d` (`s` from its drafted plane: `tan theta`
+//! for a vertical side), so the body's section at height `d` is the floor polygon with each
+//! side moved parallel to itself: the wavefront of the (weighted) straight skeleton
+//! (Aichholzer, Alberts, Aurenhammer and Gärtner, *A novel type of skeleton for polygons*,
+//! 1995; Felkel and Obdržálek, *Straight skeleton implementation*, 1998; Eppstein and
+//! Erickson, *Raising roofs, crashing cycles, and playing pool*, 1999). The wavefront is run
+//! event by event: between events every vertex moves on the line where its two planes meet,
+//! an edge whose length reaches 0 is an edge event and a reflex vertex that reaches another
+//! edge is a split event; the first is the earliest candidate over the whole front (the pin
+//! has no such route: it refuses these drafts, `OffsetRefused`). All events at one height are
+//! resolved together on the front's points there: coincident neighbours merge, a vertex on a
+//! non-adjacent edge or vertex pinches its loop in two, and a loop of no area is a ridge
+//! (each of its edges against the one running back over it) and ends.
+//!
+//! **What is checked** before the body is written (refused as
+//! [`DraftUnsupported::Roof`](crate::DraftUnsupported) otherwise): every side's face chains
+//! into one ring, every ring corner lies on its drafted plane to the resolution, every ring's
+//! area seen along the pull is positive and they add up to the floor's (so the roof is a graph
+//! over the floor, each point under one face), and every ridge is under the top. The body is
+//! then written by editing the input: the sides keep their ids with their new planes and
+//! loops, the floor is untouched, each vertical edge becomes the skeleton arc from its floor
+//! corner, and the top with its edges and vertices is removed.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use scx_brep::op::{Cx, Done, Report};
+use scx_brep::{Brep, EdgeGeom, EdgeId, EdgeShape, FaceId, Origin, VertexId, VertexRecord};
+use scx_curve::{Curve, Line};
+use scx_num::extent1d::Extent1d;
+use scx_num::fmath;
+use scx_num::frame::Sense;
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
+use scx_surface::{Plane, Surface};
+
+use crate::draft::{DraftUnsupported, Drafted, out_side};
+use crate::error::{LocalDefect, LocalError};
+
+type P2 = [f64; 2];
+
+/// A side's line at height `d`: `n . p = c + s d`, `n` the unit normal into the floor.
+#[derive(Clone, Copy)]
+struct Ln {
+    n: P2,
+    c: f64,
+    s: f64,
+}
+
+impl Ln {
+    /// The line's direction, the floor on its left.
+    const fn dir(&self) -> P2 {
+        [self.n[1], -self.n[0]]
+    }
+}
+
+/// A wavefront vertex: the side leaving it and the skeleton node its arc started at.
+#[derive(Clone, Copy)]
+struct Wv {
+    out: usize,
+    node: usize,
+}
+
+/// Groups of front vertices at one point during an event's resolution.
+#[derive(Clone)]
+struct Group {
+    inl: usize,
+    out: usize,
+    at: P2,
+    /// The front vertices that end here, each with the side before it.
+    ends: Vec<(usize, Wv)>,
+    /// Whether the group is an event (its vertices end and a new one starts).
+    event: bool,
+    /// The node it started at, when it is not an event.
+    node: usize,
+}
+
+/// The skeleton being built.
+struct Skel {
+    lines: Vec<Ln>,
+    /// Nodes `(x, y, d)`; the first are the floor corners.
+    nodes: Vec<[f64; 3]>,
+    /// Per side, its ring's directed pieces `(from, to)`.
+    pieces: BTreeMap<usize, Vec<(usize, usize)>>,
+    tol: f64,
+    work: u64,
+    /// The top face, named by a refusal.
+    top: FaceId,
+}
+
+fn sub(a: P2, b: P2) -> P2 {
+    [a[0] - b[0], a[1] - b[1]]
+}
+
+fn dot(a: P2, b: P2) -> f64 {
+    a[0] * b[0] + a[1] * b[1]
+}
+
+fn cross(a: P2, b: P2) -> f64 {
+    a[0] * b[1] - a[1] * b[0]
+}
+
+fn dist(a: P2, b: P2) -> f64 {
+    let d = sub(a, b);
+    fmath::hypot(d[0], d[1])
+}
+
+/// Twice the signed area of a ring.
+fn area2(pts: &[P2]) -> f64 {
+    pts.iter()
+        .zip(pts.iter().cycle().skip(1))
+        .map(|(a, b)| cross(*a, *b))
+        .sum()
+}
+
+impl Skel {
+    fn line(&self, i: usize) -> Result<Ln, LocalError> {
+        self.lines.get(i).copied().ok_or_else(defect)
+    }
+
+    /// Where the lines `a` and `b` meet at height `d`; `None` for parallel lines.
+    fn meet(&self, a: usize, b: usize, d: f64) -> Result<Option<P2>, LocalError> {
+        let (la, lb) = (self.line(a)?, self.line(b)?);
+        let det = cross(la.n, lb.n);
+        if det.abs() < 1e-12 {
+            return Ok(None);
+        }
+        let (ra, rb) = (la.c + la.s * d, lb.c + lb.s * d);
+        Ok(Some([
+            (ra * lb.n[1] - rb * la.n[1]) / det,
+            (la.n[0] * rb - lb.n[0] * ra) / det,
+        ]))
+    }
+
+    fn node_at(&mut self, at: P2, d: f64, since: usize) -> usize {
+        let found = self
+            .nodes
+            .iter()
+            .enumerate()
+            .skip(since)
+            .find(|(_, q)| dist([q[0], q[1]], at) <= self.tol)
+            .map(|(i, _)| i);
+        found.unwrap_or_else(|| {
+            self.nodes.push([at[0], at[1], d]);
+            self.nodes.len() - 1
+        })
+    }
+
+    fn piece(&mut self, side: usize, from: usize, to: usize) {
+        if from != to {
+            self.pieces.entry(side).or_default().push((from, to));
+        }
+    }
+
+    /// Ends the arc of the vertex between `inl` and `v.out` at `node`.
+    fn end(&mut self, inl: usize, v: Wv, node: usize) {
+        self.piece(inl, v.node, node);
+        self.piece(v.out, node, v.node);
+    }
+
+    /// The earliest event over every loop after `t`, `None` for none.
+    fn next_event(&mut self, loops: &[Vec<Wv>], t: f64) -> Result<Option<f64>, LocalError> {
+        let mut best: Option<f64> = None;
+        let mut take = |h: f64| {
+            if h.is_finite() && h > t {
+                best = Some(best.map_or(h, |b| b.min(h)));
+            }
+        };
+        for lp in loops {
+            let k = lp.len();
+            let mut at0 = Vec::with_capacity(k);
+            let mut at1 = Vec::with_capacity(k);
+            for j in 0..k {
+                let inl = lp.get((j + k - 1) % k).ok_or_else(defect)?.out;
+                let out = lp.get(j).ok_or_else(defect)?.out;
+                let (Some(p0), Some(p1)) = (self.meet(inl, out, t)?, self.meet(inl, out, t + 1.0)?)
+                else {
+                    return Err(refuse(self.top));
+                };
+                at0.push(p0);
+                at1.push(sub(p1, p0));
+            }
+            for j in 0..k {
+                self.work += 1;
+                let jn = (j + 1) % k;
+                let e = self.line(lp.get(j).ok_or_else(defect)?.out)?;
+                let (p, v) = (
+                    at0.get(j).ok_or_else(defect)?,
+                    at1.get(j).ok_or_else(defect)?,
+                );
+                let (q, w) = (
+                    at0.get(jn).ok_or_else(defect)?,
+                    at1.get(jn).ok_or_else(defect)?,
+                );
+                // Edge event: the edge's length along its direction reaches 0.
+                let l0 = dot(sub(*q, *p), e.dir());
+                let l1 = dot(sub(*w, *v), e.dir());
+                if l1 < -1e-12 {
+                    take(t - l0 / l1);
+                }
+                // Split event: a reflex vertex reaches another edge's segment.
+                let inl = self.line(lp.get((j + k - 1) % k).ok_or_else(defect)?.out)?;
+                if cross(inl.dir(), e.dir()) >= 0.0 {
+                    continue;
+                }
+                for m in 0..k {
+                    let mn = (m + 1) % k;
+                    if m == j || mn == j {
+                        continue;
+                    }
+                    self.work += 1;
+                    let f = self.line(lp.get(m).ok_or_else(defect)?.out)?;
+                    let g0 = dot(f.n, *p) - f.c - f.s * t;
+                    let g1 = dot(f.n, *v) - f.s;
+                    if g1 >= -1e-12 {
+                        continue;
+                    }
+                    let h = t - g0 / g1;
+                    let x = [p[0] + v[0] * (h - t), p[1] + v[1] * (h - t)];
+                    let (a, da) = (
+                        at0.get(m).ok_or_else(defect)?,
+                        at1.get(m).ok_or_else(defect)?,
+                    );
+                    let (b, db) = (
+                        at0.get(mn).ok_or_else(defect)?,
+                        at1.get(mn).ok_or_else(defect)?,
+                    );
+                    let a = [a[0] + da[0] * (h - t), a[1] + da[1] * (h - t)];
+                    let b = [b[0] + db[0] * (h - t), b[1] + db[1] * (h - t)];
+                    let len = dot(sub(b, a), f.dir());
+                    let u = dot(sub(x, a), f.dir());
+                    if u >= -self.tol && u <= len + self.tol {
+                        take(h);
+                    }
+                }
+            }
+        }
+        Ok(best)
+    }
+
+    /// The loops of `lp` after its events at height `d`, its ended vertices' arcs and its
+    /// ridges written.
+    fn resolve(&mut self, lp: &[Wv], d: f64, out: &mut Vec<Vec<Wv>>) -> Result<(), LocalError> {
+        let k = lp.len();
+        let since = self.nodes.len();
+        let mut pts = Vec::with_capacity(k);
+        for j in 0..k {
+            let inl = lp.get((j + k - 1) % k).ok_or_else(defect)?.out;
+            let o = lp.get(j).ok_or_else(defect)?.out;
+            pts.push(self.meet(inl, o, d)?.ok_or_else(|| refuse(self.top))?);
+        }
+        let tol = self.tol;
+        let near = |a: usize, b: usize| -> bool {
+            matches!((pts.get(a), pts.get(b)), (Some(p), Some(q)) if dist(*p, *q) <= tol)
+        };
+        // A run starts where a vertex is apart from the one before it.
+        let Some(start) = (0..k).find(|&j| !near(j, (j + k - 1) % k)) else {
+            // The whole loop closes to a point.
+            let at = *pts.first().ok_or_else(defect)?;
+            let node = self.node_at(at, d, since);
+            for j in 0..k {
+                let inl = lp.get((j + k - 1) % k).ok_or_else(defect)?.out;
+                self.end(inl, *lp.get(j).ok_or_else(defect)?, node);
+            }
+            return Ok(());
+        };
+        let mut groups: Vec<Group> = Vec::new();
+        for step in 0..k {
+            let j = (start + step) % k;
+            let v = *lp.get(j).ok_or_else(defect)?;
+            let at = *pts.get(j).ok_or_else(defect)?;
+            let inl = lp.get((j + k - 1) % k).ok_or_else(defect)?.out;
+            if step > 0 && near(j, (j + k - 1) % k) {
+                let g = groups.last_mut().ok_or_else(defect)?;
+                g.out = v.out;
+                g.ends.push((inl, v));
+                g.event = true;
+            } else {
+                groups.push(Group {
+                    inl,
+                    out: v.out,
+                    at,
+                    ends: vec![(inl, v)],
+                    event: false,
+                    node: v.node,
+                });
+            }
+        }
+        self.pinch(groups, d, since, out)
+    }
+
+    /// Splits a loop of groups where it touches itself, and writes each piece.
+    fn pinch(
+        &mut self,
+        mut groups: Vec<Group>,
+        d: f64,
+        since: usize,
+        out: &mut Vec<Vec<Wv>>,
+    ) -> Result<(), LocalError> {
+        let g = groups.len();
+        // The first touch: a group on a non-adjacent group, or inside a non-adjacent edge.
+        let mut touch: Option<(usize, usize)> = None;
+        'find: for a in 0..g {
+            let pa = groups.get(a).ok_or_else(defect)?.at;
+            for b in 0..g {
+                self.work += 1;
+                let bn = (b + 1) % g;
+                if b == a {
+                    continue;
+                }
+                let (pb, pc) = (
+                    groups.get(b).ok_or_else(defect)?.at,
+                    groups.get(bn).ok_or_else(defect)?.at,
+                );
+                let adjacent = (a + 1) % g == b || (b + 1) % g == a;
+                if !adjacent && dist(pa, pb) <= self.tol {
+                    touch = Some((a, b));
+                    break 'find;
+                }
+                // Inside the edge from b to bn, away from its ends.
+                let e = sub(pc, pb);
+                let len = fmath::hypot(e[0], e[1]);
+                if len <= 2.0 * self.tol || bn == a {
+                    continue;
+                }
+                let u = dot(sub(pa, pb), e) / len;
+                let off = cross(e, sub(pa, pb)).abs() / len;
+                if off <= self.tol && u > self.tol && u < len - self.tol {
+                    let side = groups.get(b).ok_or_else(defect)?.out;
+                    groups.insert(
+                        b + 1,
+                        Group {
+                            inl: side,
+                            out: side,
+                            at: pa,
+                            ends: Vec::new(),
+                            event: true,
+                            node: 0,
+                        },
+                    );
+                    let a = if a > b { a + 1 } else { a };
+                    touch = Some((a, b + 1));
+                    break 'find;
+                }
+            }
+        }
+        if let Some((a, b)) = touch {
+            let (a, b) = (a.min(b), a.max(b));
+            let ga = groups.get(a).cloned().ok_or_else(defect)?;
+            let gb = groups.get(b).cloned().ok_or_else(defect)?;
+            let mut ends = ga.ends.clone();
+            ends.extend(gb.ends.iter().copied());
+            // Piece one: from a's pinch through the groups between a and b.
+            let mut one = vec![Group {
+                inl: gb.inl,
+                out: ga.out,
+                at: ga.at,
+                ends,
+                event: true,
+                node: 0,
+            }];
+            one.extend(groups.get(a + 1..b).unwrap_or_default().iter().cloned());
+            let mut two = vec![Group {
+                inl: ga.inl,
+                out: gb.out,
+                at: ga.at,
+                ends: Vec::new(),
+                event: true,
+                node: 0,
+            }];
+            two.extend(groups.get(b + 1..).unwrap_or_default().iter().cloned());
+            two.extend(groups.get(..a).unwrap_or_default().iter().cloned());
+            self.pinch(one, d, since, out)?;
+            return self.pinch(two, d, since, out);
+        }
+        // No touch left: write the events' nodes and arcs.
+        let mut nodes = Vec::with_capacity(g);
+        for gr in &groups {
+            if gr.event {
+                let node = self.node_at(gr.at, d, since);
+                for &(inl, v) in &gr.ends {
+                    self.end(inl, v, node);
+                }
+                nodes.push(node);
+            } else {
+                nodes.push(gr.node);
+            }
+        }
+        let pts: Vec<P2> = groups.iter().map(|gr| gr.at).collect();
+        let span: f64 = pts
+            .iter()
+            .zip(pts.iter().cycle().skip(1))
+            .map(|(a, b)| dist(*a, *b))
+            .sum();
+        if g <= 2 || area2(&pts).abs() <= self.tol * span {
+            // A ridge: each edge of the loop, against the one running back over it.
+            for i in 0..g {
+                let gr = groups.get(i).ok_or_else(defect)?;
+                if !gr.event {
+                    return Err(refuse(self.top));
+                }
+                let (from, to) = (
+                    *nodes.get(i).ok_or_else(defect)?,
+                    *nodes.get((i + 1) % g).ok_or_else(defect)?,
+                );
+                self.piece(gr.out, to, from);
+            }
+            return Ok(());
+        }
+        let mut lp = Vec::with_capacity(g);
+        for (gr, &node) in groups.iter().zip(&nodes) {
+            if self.meet(gr.inl, gr.out, d)?.is_none() {
+                return Err(refuse(self.top));
+            }
+            lp.push(Wv { out: gr.out, node });
+        }
+        out.push(lp);
+        Ok(())
+    }
+}
+
+fn defect() -> LocalError {
+    LocalDefect::Boundary.into()
+}
+
+fn refuse(top: FaceId) -> LocalError {
+    DraftUnsupported::Roof { top }.into()
+}
+
+/// The floor's frame: origin, x, y and the pull.
+struct Floor {
+    o: Point3,
+    x: Vec3,
+    y: Vec3,
+    z: Vec3,
+}
+
+impl Floor {
+    fn local(&self, p: Point3) -> [f64; 3] {
+        let v = p - self.o;
+        [v.dot(self.x), v.dot(self.y), v.dot(self.z)]
+    }
+
+    fn world(&self, q: [f64; 3]) -> Point3 {
+        self.o + self.x * q[0] + self.y * q[1] + self.z * q[2]
+    }
+}
+
+/// The drafted prism's roof (module docs), or `None` when the body or the draft is not one
+/// this route takes, or the ridges reach the top.
+pub(crate) fn roof_draft(
+    body: &Brep,
+    with: &[(FaceId, Surface)],
+    neutral: &Plane,
+    pull: UnitVec3,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Drafted>>, LocalError> {
+    let tol = body.resolution().zone().mm();
+    let z = pull.as_vec();
+    let nn = neutral.frame().z().as_vec();
+    if (z.dot(nn).abs() - 1.0).abs() > 1e-12 {
+        return Ok(None);
+    }
+    let x = neutral.frame().x().as_vec();
+    let x = x - z * x.dot(z);
+    let Some(x) = x.normalized() else {
+        return Ok(None);
+    };
+    let x = x.as_vec();
+    let fl = Floor {
+        o: neutral.frame().origin(),
+        x,
+        y: z.cross(x),
+        z,
+    };
+    let drafted: BTreeMap<FaceId, Surface> = with.iter().cloned().collect();
+    if drafted.len() != with.len() || body.faces().len() != with.len() + 2 {
+        return Ok(None);
+    }
+    // Every face one loop; the edges' faces.
+    let mut edge_faces: BTreeMap<EdgeId, Vec<FaceId>> = BTreeMap::new();
+    let mut others = Vec::new();
+    for f in body.faces() {
+        if f.loops().len() != 1 {
+            return Ok(None);
+        }
+        for u in f.uses() {
+            edge_faces.entry(u.edge().id()).or_default().push(f.id());
+        }
+        if !drafted.contains_key(&f.id()) {
+            others.push(f);
+        }
+    }
+    let (Some(&a), Some(&b)) = (others.first(), others.get(1)) else {
+        return Ok(None);
+    };
+    let heights = |f: scx_brep::Face<'_>| -> Vec<f64> {
+        f.uses().map(|u| fl.local(u.start().point())[2]).collect()
+    };
+    let on = |hs: &[f64], h: f64| hs.iter().all(|&v| (v - h).abs() <= tol);
+    let (floor, top) = if on(&heights(a), 0.0) {
+        (a, b)
+    } else if on(&heights(b), 0.0) {
+        (b, a)
+    } else {
+        return Ok(None);
+    };
+    let top_h = heights(top);
+    let Some(&big_h) = top_h.first() else {
+        return Ok(None);
+    };
+    if big_h <= tol || !on(&top_h, big_h) {
+        return Ok(None);
+    }
+    for (f, want) in [(floor, -1.0), (top, 1.0)] {
+        let (Surface::Plane(p), Some(s)) = (f.surface(), out_side(body, f.id())?) else {
+            return Ok(None);
+        };
+        if (p.frame().z().as_vec().dot(z) * s - want).abs() > 1e-9 {
+            return Ok(None);
+        }
+    }
+    // The floor polygon, counter-clockwise seen along the pull.
+    let mut corners: Vec<VertexId> = Vec::new();
+    let mut floor_edges: Vec<EdgeId> = Vec::new();
+    for u in floor.uses() {
+        if !matches!(
+            u.edge().shape(),
+            EdgeShape::Curve {
+                curve: Curve::Line(_),
+                ..
+            }
+        ) {
+            return Ok(None);
+        }
+        corners.push(u.start().id());
+        floor_edges.push(u.edge().id());
+    }
+    let n = corners.len();
+    let at2 = |v: VertexId| -> Result<P2, LocalError> {
+        let q = fl.local(body.vertex(v).ok_or_else(defect)?.point());
+        Ok([q[0], q[1]])
+    };
+    let poly: Vec<P2> = corners.iter().map(|&v| at2(v)).collect::<Result<_, _>>()?;
+    if area2(&poly) < 0.0 {
+        // Reverse: corner i then runs to corner i + 1 along edge i.
+        corners.reverse();
+        floor_edges.reverse();
+        floor_edges.rotate_left(1);
+    }
+    let poly: Vec<P2> = corners.iter().map(|&v| at2(v)).collect::<Result<_, _>>()?;
+    if area2(&poly) <= 0.0 || n < 3 {
+        return Ok(None);
+    }
+    // Each floor edge's side, drafted plane and line; each corner's vertical edge.
+    let mut sides = Vec::with_capacity(n);
+    let mut lines = Vec::with_capacity(n);
+    for i in 0..n {
+        let e = *floor_edges.get(i).ok_or_else(defect)?;
+        let fs = edge_faces.get(&e).ok_or_else(defect)?;
+        let Some(&side) = fs.iter().find(|&&f| f != floor.id()) else {
+            return Ok(None);
+        };
+        let Some(Surface::Plane(p)) = drafted.get(&side) else {
+            return Ok(None);
+        };
+        let (p0, p1) = (
+            *poly.get(i).ok_or_else(defect)?,
+            *poly.get((i + 1) % n).ok_or_else(defect)?,
+        );
+        let t = sub(p1, p0);
+        let len = fmath::hypot(t[0], t[1]);
+        if len <= tol {
+            return Ok(None);
+        }
+        let inward = [-t[1] / len, t[0] / len];
+        let m = p.frame().z().as_vec();
+        let (pa, pb, pc) = (m.dot(fl.x), m.dot(fl.y), m.dot(fl.z));
+        let pd = m.dot(p.frame().origin() - fl.o);
+        let g = fmath::hypot(pa, pb);
+        if g <= 1e-9 {
+            return Ok(None);
+        }
+        let sg = if pa * inward[0] + pb * inward[1] > 0.0 {
+            1.0
+        } else {
+            -1.0
+        };
+        if cross([pa / g, pb / g], inward).abs() > 1e-9 {
+            return Ok(None);
+        }
+        let ln = Ln {
+            n: inward,
+            c: sg * pd / g,
+            s: -sg * pc / g,
+        };
+        if ln.s <= 0.0 || (dot(inward, p0) - ln.c).abs() > tol {
+            return Ok(None);
+        }
+        sides.push(side);
+        lines.push(ln);
+    }
+    if sides.iter().collect::<BTreeSet<_>>().len() != n {
+        return Ok(None);
+    }
+    let floor_set: BTreeSet<EdgeId> = floor_edges.iter().copied().collect();
+    let mut verticals = Vec::with_capacity(n);
+    for &v in &corners {
+        let up: Vec<_> = body
+            .vertex(v)
+            .ok_or_else(defect)?
+            .edges()
+            .filter(|e| !floor_set.contains(&e.id()))
+            .collect();
+        let [e] = up.as_slice() else {
+            return Ok(None);
+        };
+        verticals.push(e.id());
+    }
+    let top_edges: Vec<EdgeId> = top.uses().map(|u| u.edge().id()).collect();
+    let top_vertices: Vec<VertexId> = top.uses().map(|u| u.start().id()).collect();
+    if top_edges.len() != n || body.vertices().len() != 2 * n || body.edges().len() != 3 * n {
+        return Ok(None);
+    }
+    // The wavefront, run event by event.
+    let mut sk = Skel {
+        lines,
+        nodes: poly.iter().map(|p| [p[0], p[1], 0.0]).collect(),
+        pieces: BTreeMap::new(),
+        tol,
+        work: 0,
+        top: top.id(),
+    };
+    for i in 0..n {
+        sk.piece(i, i, (i + 1) % n);
+    }
+    let mut loops: Vec<Vec<Wv>> = vec![(0..n).map(|i| Wv { out: i, node: i }).collect()];
+    let mut t = 0.0;
+    let mut rounds = 0;
+    while !loops.is_empty() {
+        cx.stop.check().map_err(|_| LocalError::Stopped)?;
+        rounds += 1;
+        if rounds > 4 * n + 8 {
+            return Err(refuse(sk.top));
+        }
+        let Some(h) = sk.next_event(&loops, t)? else {
+            return Err(refuse(sk.top));
+        };
+        if h >= big_h - tol {
+            // The ridges reach the top: not this route's case.
+            return Ok(None);
+        }
+        let mut next = Vec::new();
+        for lp in &loops {
+            sk.resolve(lp, h, &mut next)?;
+        }
+        loops = next;
+        t = h;
+    }
+    // Each side's ring, and the checks.
+    let mut rings: Vec<Vec<usize>> = Vec::with_capacity(n);
+    let mut total = 0.0;
+    for i in 0..n {
+        let pieces = sk.pieces.get(&i).ok_or_else(|| refuse(sk.top))?;
+        let mut next: BTreeMap<usize, usize> = BTreeMap::new();
+        for &(a, b) in pieces {
+            if next.insert(a, b).is_some() {
+                return Err(refuse(sk.top));
+            }
+        }
+        let mut ring = vec![i];
+        let mut at = (i + 1) % n;
+        while at != i {
+            ring.push(at);
+            at = *next.get(&at).ok_or_else(|| refuse(sk.top))?;
+            if ring.len() > pieces.len() {
+                return Err(refuse(sk.top));
+            }
+        }
+        if ring.len() != pieces.len() {
+            return Err(refuse(sk.top));
+        }
+        let flat: Vec<P2> = ring
+            .iter()
+            .map(|&k| sk.nodes.get(k).map(|q| [q[0], q[1]]).ok_or_else(defect))
+            .collect::<Result<_, _>>()?;
+        let a2 = area2(&flat);
+        if a2 <= 0.0 {
+            return Err(refuse(sk.top));
+        }
+        total += a2;
+        let ln = sk.line(i)?;
+        for &k in &ring {
+            let q = sk.nodes.get(k).ok_or_else(defect)?;
+            if (dot(ln.n, [q[0], q[1]]) - ln.c - ln.s * q[2]).abs() > tol {
+                return Err(refuse(sk.top));
+            }
+        }
+        rings.push(ring);
+    }
+    let floor2 = area2(&poly);
+    if (total - floor2).abs() > 1e-9 * floor2 {
+        return Err(refuse(sk.top));
+    }
+    // Write the body.
+    let mut d = body.edit();
+    d.remove_face(top.id()).ok_or_else(defect)?;
+    let mut vid: Vec<VertexId> = corners.clone();
+    for q in sk.nodes.iter().skip(n) {
+        vid.push(d.add_vertex(VertexRecord::new(fl.world(*q)))?);
+    }
+    let unit = Extent1d::new(0.0, 1.0).ok_or_else(defect)?;
+    // Each edge by its nodes, with the node it starts at.
+    let mut edges: BTreeMap<(usize, usize), (EdgeId, usize)> = BTreeMap::new();
+    for i in 0..n {
+        let e = *floor_edges.get(i).ok_or_else(defect)?;
+        let from = body.edge(e).ok_or_else(defect)?.start().id();
+        let j = (i + 1) % n;
+        let start = if from == *corners.get(i).ok_or_else(defect)? {
+            i
+        } else {
+            j
+        };
+        edges.insert((i.min(j), i.max(j)), (e, start));
+    }
+    let point = |k: usize| -> Result<Point3, LocalError> {
+        Ok(fl.world(*sk.nodes.get(k).ok_or_else(defect)?))
+    };
+    for (i, ring) in rings.iter().enumerate() {
+        let m = ring.len();
+        for j in 0..m {
+            let (a, b) = (
+                *ring.get(j).ok_or_else(defect)?,
+                *ring.get((j + 1) % m).ok_or_else(defect)?,
+            );
+            let key = (a.min(b), a.max(b));
+            if edges.contains_key(&key) {
+                continue;
+            }
+            let (lo, hi) = key;
+            let (p, q) = (point(lo)?, point(hi)?);
+            let curve = Curve::Line(Line::new(p, q - p)?);
+            let ends = [
+                *vid.get(lo).ok_or_else(defect)?,
+                *vid.get(hi).ok_or_else(defect)?,
+            ];
+            let shape = EdgeShape::Curve {
+                curve,
+                interval: unit,
+            };
+            let e = if lo < n {
+                // The arc from a floor corner: that corner's vertical edge, run on.
+                let e = *verticals.get(lo).ok_or_else(defect)?;
+                let geom = d.edge_mut(e).ok_or_else(defect)?;
+                geom.shape = shape;
+                geom.ends = ends;
+                e
+            } else {
+                let e = d.add_edge(EdgeGeom::new(shape, ends))?;
+                d.derive(e, Origin::Face(*sides.get(i).ok_or_else(defect)?))
+                    .map_err(|_| defect())?;
+                e
+            };
+            edges.insert(key, (e, lo));
+        }
+    }
+    for (i, ring) in rings.iter().enumerate() {
+        let side = *sides.get(i).ok_or_else(defect)?;
+        let surface = drafted.get(&side).cloned().ok_or_else(defect)?;
+        let outward = out_side(body, side)?.ok_or_else(defect)? > 0.0;
+        let m = ring.len();
+        let mut uses = Vec::with_capacity(m);
+        for j in 0..m {
+            let (a, b) = (
+                *ring.get(j).ok_or_else(defect)?,
+                *ring.get((j + 1) % m).ok_or_else(defect)?,
+            );
+            let (e, start) = *edges.get(&(a.min(b), a.max(b))).ok_or_else(defect)?;
+            uses.push((
+                e,
+                if start == a {
+                    Sense::Forward
+                } else {
+                    Sense::Reversed
+                },
+            ));
+        }
+        if !outward {
+            uses.reverse();
+            for u in &mut uses {
+                u.1 = match u.1 {
+                    Sense::Forward => Sense::Reversed,
+                    Sense::Reversed => Sense::Forward,
+                };
+            }
+        }
+        let loops = d
+            .exact_loops(&surface, &[uses], cx.doc)
+            .map_err(LocalDefect::Pcurves)?;
+        d.edit_face(side, |f| {
+            f.surface = surface;
+            f.loops = loops;
+        })
+        .ok_or_else(defect)?;
+    }
+    for e in top_edges {
+        d.remove_edge(e).ok_or_else(defect)?;
+    }
+    for v in top_vertices {
+        d.remove_vertex(v).ok_or_else(defect)?;
+    }
+    let (made, changes) = d.finish(cx.doc).map_err(|u| LocalDefect::Finish(u.cause))?;
+    Ok(Some(Done::new(made, changes, Report::empty(sk.work))))
+}

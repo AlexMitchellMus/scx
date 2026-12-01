@@ -215,3 +215,27 @@ fn a_tube_outer_rim_chamfered_by_its_wall() {
         9.0,
     );
 }
+
+/// The outer rim round of the tube turned and moved a million millimetres out
+/// (`relations::far`, row `MR1j`). The rail on the top annulus runs along its inner rim, so
+/// whether its rounded feet read in or out of the annulus once depended on where the body
+/// stood: far out the trace saw it leave at once and refused (`AtSeam`). Now the far round
+/// is the in-place round moved (the relation's measures and counts), sound, with 4 faces
+/// and 4 vertices, as in place.
+#[test]
+fn a_tube_outer_rim_rounded_by_its_wall_far_out() {
+    use scx_testkit::relations::{Outcome, equivariant, far, moved};
+    let body = tube();
+    let asks = [BlendAsk {
+        edges: rim(&body, 10.0, 20.0),
+        size: Size::Radius(mm(1.0)),
+        section: Section::Circle,
+    }];
+    let outcome = equivariant(&body, &far(), |x, _| Ok(run(x, &asks).done.body));
+    assert!(matches!(outcome, Outcome::Holds), "{outcome:?}");
+    let here = run(&body, &asks).done.body;
+    let there = run(&moved(&body, &far()).unwrap(), &asks).done.body;
+    sound(&there);
+    assert_eq!(there.faces().len(), 4);
+    assert_eq!(there.vertices().count(), here.vertices().count());
+}
