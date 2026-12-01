@@ -1170,7 +1170,7 @@ mod self_chart {
     }
 }
 
-/// EC2d: on a piece a tenth of a span of a many-knot cubic row far from the origin, the
+/// Research 80 (`EC2d`): on a piece a tenth of a span of a many-knot cubic row far from the origin, the
 /// centred `C''` lies inside the basis form's, is much narrower, and still holds `C''`
 /// sampled across the piece.
 #[test]
@@ -1183,7 +1183,7 @@ fn a_rows_second_derivative_about_its_middle_is_narrower_and_still_encloses_it()
     let pts = (0..spans + 3)
         .map(|i| {
             let a = f64::from(i) / f64::from(spans + 2);
-            [100.0 + a.cos(), a.sin(), 0.01 * f64::from(i)]
+            [100.0 + fmath::cos(a), fmath::sin(a), 0.01 * f64::from(i)]
         })
         .collect();
     let c = Curve::Nurbs(Arc::new(
@@ -1192,7 +1192,7 @@ fn a_rows_second_derivative_about_its_middle_is_narrower_and_still_encloses_it()
     let (lo, hi) = (0.4021, 0.4021 + 0.1 / f64::from(spans));
     let i = Ivl::new(lo, hi);
     let basis = c.jet_over::<Ivl, 2>(i, Approach::Above).d[1];
-    let centred = super::nurbs::second_about_middle(&c, i, basis);
+    let centred = nurbs::second_about_middle(&c, i, basis);
     for (b, m) in [
         (basis.x, centred.x),
         (basis.y, centred.y),
