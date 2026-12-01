@@ -14266,3 +14266,68 @@ allowance within 5,000 points. Main takes 15,682 points and fails; the branch ta
 
 **Sources.** Piegl and Tiller, *The NURBS Book*, §2-§5 (basis support, knot multiplicity and
 continuity). scx's own `scx_num::jet::interval::vector_bound` and `NurbsSurface::partials_over_piece`.
+
+## BL16t as built (12-01)
+
+Handed back after the spike, with nothing built. Step 1 (B, a multi-crossing seam start) is larger
+than BL47b's roll-on generalised. Step 2 (A, extend, blend, restore) moves no row without it. The
+spike's findings, for the next row:
+
+**Where the chamfer's foot lies (18823 chamfer slot).** Faces in the record's numbering: wall 16
+(plane), slope 9, r1 round 8, r3 groove 11, back wall 17 (y = -7.2811). Chain links: 29 on (9, 16),
+25 on (8, 16) and 35 on (11, 16).
+- Round 8 spans only about 29° of arc: the 8|11 seam lies at direction (-0.484, -0.619, 0.619)
+  from 8's axis, against (0, -0.707, 0.707) for the 9|8 seam. Checked by hand from the two cylinders'
+  frames: their axes are 4 = 3 + 1 apart.
+- Link 25's station on its own supports (16, 8) has its round foot about 37.6° round the axis,
+  past the 8|11 seam, at every station tried. These were the middle, 1/4, 1/8, ..., 1/64 and
+  63/64 of the edge.
+  - The ones near the edge's start solve to a foot on the cylinder but off face 8.
+  - The ones past 0.4 of the edge do not solve (`Undecided`, residual 0.02 to 0.2).
+  - Seeding from the edge's point there instead of the middle's feet gives the same stations.
+- So link 25 never has a ball on its own faces. Its whole run is on (16, 11), not on (16, 8). The
+  ball leaves 9, crosses all of 8 and reaches 11 while the spine is still on link 29: two smooth
+  crossings in one link.
+
+**What step 1 needs, then.** Three things, across plan, geom and insert:
+1. A link traced wholly on a support that is not its own face. It is found across its off face's
+   smooth seams, where the foot is.
+2. A roll-on piece that itself rolls on. BL47b's `piece` requires its march to reach the join with
+   no exit, and `next_of` requires the next link to be on the face it rolls onto. Here link 29's
+   (16, 8) piece leaves 8 again before the join, and link 25 is not on 11.
+3. Insert splicing two seams in one link. Face 8 is crossed only by a rail piece, never by a run on
+   its own faces.
+
+None of these is a method in another crate. Together they are a plan/geom/insert row, more than
+this task's time box allows with its checks. A moved first station alone (tried: a fixed set of
+fractions, gated on the off face having a smooth seam) moves no row:
+- the 15 target rows stay `NotLine`;
+- report-peg-concave-round-r3-then-front-round-r1-5#3, report-peg-concave-round-then-front-round-r2#3
+  and 1207-…-partial-chain#3 keep `plan_trace trace_roll_on`. Their first stations are on their
+  faces; the piece itself is what is not built.
+
+It was not committed.
+
+**Step 2 probe (A).** A local probe in `t_fillets`, not committed:
+- `S_ext` is the slot prism between the two slot walls and the floor, from 0.15 before the back
+  wall to 2 past it, up to z = 30.
+- `B* = B \ S_ext` with `scx_boolean`: about 2 ms in a debug build. Its volume is 4938.227. The
+  picked edges mapped to `B*` by their midpoints at distance 0, and keep their ids.
+- On `B*` link 35's first station is on (groove, wall), with the wall foot at y = -7.151, past the
+  old back wall. That is the point of A.
+- The blend of `B*` then refuses at link 25: `plan_trace`, `Station { edge 25, Undecided }`. This
+  is the step-1 gap above, not A's.
+- The restore half (`C* ∩ {y < c}) ∪ (B ∩ {y ≥ c})` was not reached. A's plane-cut proof and its
+  `Owed` question stay open.
+
+**Rows moved.** None. No tolerance raised, no test changed.
+
+**Proposed next row.** One row in scx-blend:
+- a link traced on a smooth-seam neighbour of its off face, plus roll-on pieces that roll on again;
+- tested on a slope, r1 round and r3 groove block whose round is narrower than the chamfer's foot
+  distance, against a closed form;
+- then A, on its own row, with the probe above as its first check.
+
+**Sources.** scx-blend `trace.rs`, `trace/roll_on.rs`, `plan.rs` (`roll_on`, `Seam`), `geom.rs`
+(`roll_on_run`), `insert.rs` (`rolls`); scx-boolean `boolean`; "80 BL47b, BL16r, BL16s as built".
+The pin was not consulted: the findings are this case's geometry, measured.
