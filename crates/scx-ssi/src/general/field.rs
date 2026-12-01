@@ -1207,6 +1207,41 @@ fn along(d: Vec2, k: [f64; 3]) -> f64 {
     up(uu * u * u + 2.0 * uv * u * v + vv * v * v)
 }
 
+/// A bound of the field side's chords' second derivative ([`along`]) over the spans of
+/// `vs`, from `k`, the second-partial bounds over a box holding them. Where `1/8` of it
+/// passes `need`, the run is halved at its middle vertex and each half is bounded over the
+/// box of its own vertices (a chord lies in the box of its ends), `depth` times at most.
+/// One box over a long branch (a helix about a cylinder's whole period) bounds a rational
+/// form's second partials loosely; a short box bounds them nearly exactly (`BO32b`). Each
+/// half's bound holds over its spans, so the larger of the two bounds the whole run, and
+/// the smaller of that and the run's own bound is kept.
+fn bend_over(out: &Out<'_>, vs: &[Placed], k: [f64; 3], need: f64, depth: u32) -> f64 {
+    let whole = vs.windows(2).fold(0.0_f64, |m, w| match w {
+        [a, b] => m.max(along(b.q - a.q, k)),
+        _ => m,
+    });
+    if 0.125 * whole <= need || depth == 0 || vs.len() < 3 {
+        return whole;
+    }
+    let m = vs.len() / 2;
+    let half = |part: Option<&[Placed]>| -> Option<f64> {
+        let part = part?;
+        let mut c = Corners::default();
+        for v in part {
+            c.add(v.q);
+        }
+        let (_, kp) = jet_bounds(out.fs, out.fe, c.extent())?;
+        Some(bend_over(out, part, kp, need, depth - 1))
+    };
+    match (half(vs.get(..=m)), half(vs.get(m..))) {
+        (Some(a), Some(b)) => whole.min(a.max(b)),
+        _ => whole,
+    }
+}
+
+/// How many times [`bend_over`] halves a run at most.
+const BEND_DEPTH: u32 = 10;
+
 /// A running box of uv points.
 #[derive(Clone, Copy, Debug, Default)]
 struct Corners(Option<(Point2, Point2)>);
@@ -1566,7 +1601,14 @@ fn branch(
             on_n = up(on_n + cubic.dev3 + j1n * cubic.dev_n + round);
             on_f_dev = up(cubic.dev3 + j1f * cubic.dev_f + round);
         }
-        let on_f = up(residual + 0.125 * bend_f(d2f) + on_f_dev + round);
+        let mut on_f = up(residual + 0.125 * bend_f(d2f) + on_f_dev + round);
+        // The last pass over the bar: the bend bounded again over halves of the run, each
+        // over its own box (BO32b, [`bend_over`]), before the branch is handed on as loose.
+        if on_f > out.bar && !curved {
+            let need = out.bar - (residual + on_f_dev + round);
+            let bend = bend_over(out, &vs, d2f, need, BEND_DEPTH);
+            on_f = on_f.min(up(residual + 0.125 * bend + on_f_dev + round));
+        }
         let to_intersection = up(cubic.reach_err + chain.sag + 2.0 * round);
         let over = on_n.max(on_f) > out.bar;
         built = Some((cubic, to_intersection, on_n, on_f));
