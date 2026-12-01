@@ -15190,3 +15190,102 @@ None changed or removed.
 - Prisms with holes: the front would start as several loops, which the simulation already runs, but the domain check takes one floor loop.
 - Sides drafted about a plane other than the floor.
 - A partly drafted prism (some sides vertical): it needs `s = 0` lines.
+
+## MR1y as built (12-01)
+
+Task (74 MR1y): a near-cylinder cone (`made::cone`, r 4 / 4.0001, h 6) slid along its axis by
+`sweep_solid` came out off in volume by 1e-6 to 1e-5 relative at scales 0.05-0.45, and was
+refused (`Pcurve`, `Defect(Classify)`) at other placements.
+
+**What was wrong.** On main 8694a1b7 a probe of the family (radius ratio 1 + e for e from 1e-3
+to 1e-9, either end wider, slides of 0.5, 3 and -2 axis lengths, under the identity, turned,
+mirrored, far and eight scales from 0.05 to 3 with and without a turn: 840 cases) found no body
+outside the measure's stated bound (volume error plus area times the accuracy and the map's
+rounding). The 1e-6 to 1e-5 errors are sub-zone merges: at those scales the body's cone and its
+moved copy are coaxial and within the resolution of each other (gap = slope x slide), so the
+union calls them coincident and keeps one, or the radii differ by less than the zone and the
+cone is built as a cylinder. They are within the tolerance band (04 PR1i, 12-01). What was wrong
+is that the union route met that near-coincidence at all: 412 of the 840 were refused,
+`Boolean(Defect(Classify))` (40), `Boolean(Unsupported(Pcurve))` (32) and, for e from 1e-6 to
+1e-8, the sweep's own `Defect` "the quadric has no diametral plane across the motion" (340: an
+axial slide has a diametral normal of size slope² x |v|, below the frame floor). None of the
+refusals was a sweep-level name; two of the three were defects.
+
+**Pin.** The pin has no whole-body sweep of a solid (74 MK8); its `extrude`/`revolve` build a
+body of revolution from its profile. The fix follows that: for an axial slide the swept solid
+is a body of revolution whose meridian is written down, not found by a Boolean.
+
+**Built.** `sweep_revolved::along`, taken by `sweep_solid`'s translate before the union routes:
+a body with a cone face, of revolution about a line along the slide (`axis_of`), solid, with no
+gap about its axis and a lines-only right chain that rises to its farthest point and then falls
+(any convex body of revolution of planes, cylinders and cones). Its section (`hull`) gives the
+chain; the swept meridian is the chain up to the peak, the segment from the peak to the peak
+moved by `d`, and the rest of the chain moved by `d` (a downward slide moves the part before the
+peak instead). That is exactly `max r(h - t), 0 <= t <= d`, the Minkowski sum's radius at each
+height. The region is revolved a full turn (`Route::Revolved`). No Boolean of solids or of
+regions is used. Any other body goes the union routes as before (no cone, not along the axis, a
+waist, an arc, a gap).
+
+**Decisions.**
+1. A written meridian, not a better-certified union.
+   - For: the sum is closed-form for this class; it does less work (one section and one
+     revolve against a union of four bodies); it is frame-independent by construction, since the
+     meridian is read in the body's own axis frame.
+   - Against: a second route for one motion class; non-convex profiles (a waist) still go the
+     union.
+   - Adversarial check: the first version used a planar union of the half section, its moved
+     copy and each line's parallelogram; that refused 40 family cases `Planar(Undecided)` (a
+     moved near-vertical line meets the parallelogram's vertical side at an angle of slope).
+     Writing the envelope directly removed every one.
+2. Revolve's own snap (a line whose ends' radii are within the resolution revolves to a
+   cylinder) is kept: at e = 1e-5 and scale up to 0.2 the cone is built as a cylinder,
+   1e-6 to 3e-6 relative off, within the stated bound. This is the 12-01 PR1i rule (merged within
+   the tolerance band is correct), not a widened tolerance.
+3. A section the Boolean cannot cut (`Defect`/`Unsupported` from `hull`) leaves the body to
+   the union. One case family hits it: e = 1e-9 at scale 3 (apex about 1.8e10 out), where the
+   cone's pcurves do not close in parameter space (`LoopOpen`, gap 3.8e-6 = 2 ulps of the cone's
+   `v` there) and the section is `imprint_loops`; the union builds those exactly, as on main.
+   This is a stepping stone, recorded under Open.
+
+**Family, before and after** (840 cases, same host).
+- Before: 428 built (all within bound; 88 with 3 faces, sub-zone merges, up to 1.0e-5 off
+  relative), 412 refused (340 sweep `Defect`, 40 `Defect(Classify)`, 32 `Pcurve`).
+- After: 840 built within bound; 828 by `Route::Revolved` with 4 faces each (largest error
+  3.2e-6 relative, the cylinder snap above), 12 (e = 1e-9, scale 3) by the union
+  (`Route::Planar`) as before.
+- Ratio 2.5e-5 under turned x0.1 (radii 0.4 and 0.40001: the difference a hair over the zone
+  after the turn's rounding, so a cone of half-angle 1.7e-5) is `Defect(Pcurve(NeedsFit))` from
+  `revolve` itself. A plain `revolve` of radii 4 and 4 + 1e-5 fails the same way at heights
+  0.06 to 6, in the world frame and tilted. `along` declines exactly that error to the union,
+  which is what main does: slide 0.5 builds within bound (1.04e-6 off), slide 3 is refused
+  `Boolean(Unsupported(Pcurve))` by name, as on main. No case regresses.
+
+**Work.** `perf stat -e instructions:u`, route off (an uncommitted switch) and on, back to
+back on one host, single-threaded, twice each (repeats within 0.001%):
+- `sweep_solid` tests (less the two MR1y ones): 10.435e9 -> 10.149e9 (-2.7%).
+- `relations`: 301.68e9 -> 301.53e9 (-0.05%). `sweep_revolved`, `sweep_general`: unchanged.
+- The 840-case family probe: 89.58e9 -> 110.73e9 (+24%). Not like for like: off, 412 cases are
+  refused early (340 at the diametral-plane check, before any Boolean); on, all 840 are built.
+  Per built case it is less work than the union, which is what the sweep_solid count shows.
+
+**Tests.**
+- Added `crates/scx-make/tests/sweep_solid.rs`
+  `near_cylinder_cone_along_its_axis_is_the_closed_form`: ratios 1 + e for e in 1e-3, 1e-4,
+  2.5e-5 (the row's case), 1e-5 ... 1e-9, either end wider, slides 0.5, 3 and -2 axis lengths,
+  under identity, turned, mirrored, far, scaled 0.05, 0.2, 0.45 and turned x0.1 (384 cases),
+  each built within the measure's bound, but for at most two refused
+  `Boolean(Unsupported(Pcurve))` at ratio 2.5e-5 under turned x0.1 (Open 1).
+- Changed: `frustum_along_and_across_its_axis` expects `Route::Revolved` along the axis
+  (`Route::Quadric` across), same volumes.
+- None removed.
+
+**Open.**
+- `revolve` of a line whose radii differ by just over the zone (4 and 4 + 1e-5) makes a cone
+  whose circle edge's pcurve does not place (`Pcurve(NeedsFit)`, `scx-brep` pcurve writer).
+  `along` declines that error to the union (a stepping stone like decision 3); the fix belongs
+  in the pcurve writer or revolve, with a revolve-level test, and would let `along` drop it.
+- The cone's parameterisation loses `v` precision when the apex is far out (a cone within 1e-9
+  of a cylinder at scale 3): section and pcurves of such a cone do not close. Fixing it (a cone's
+  `v` measured from its reference circle, not its apex) would let `along` drop decision 3.
+- Bodies of revolution with a waist, or with arcs (spheres, tori) in the chain, slid along their
+  axis still go the union.
