@@ -13510,3 +13510,98 @@ scx-blend (306 tests) and scx-difftest (567 tests) pass.
   plane.
 - The 1080 basin rows wait on BL16n. The 851 torus rows wait on a certified `BL7n` cut at the knife
   edge. 3779 needs a certified start at the tangential node of two nets.
+
+## BL16n as built (12-01)
+
+**Gap.** The 15 `unsupported pin=built BL16: blend_unrolled NotLine` rows of
+`fillets_count.txt`, by the curve each crease-trim edge runs along:
+- 1080 lofted basins (3): `1080-chamfer-equal-slope-basin-1-mm-rim-loop-0-5#3`,
+  `1080-chamfer-sloped-basin-1-mm-rim-2-past-the-rim#3`, `1080-fillet-sloped-basin-1-mm-rim-r4#3`.
+  The rim edges are degree-1 NURBS lines between the top plane and the loft's walls, which are
+  NURBS surfaces that are planes.
+- 18823 chamfer chains along a slot wall (11: the ten `chain-and-wall-window` rows and
+  `18823-chamfer-slot-wall-edge-running-on-into-a-round#3`): a line, then the plane ∩ blend
+  round curve, then a plane ∩ cylinder ellipse.
+- `round-slot-back-wall-across-a-rounded-groove-r0-9#25` (1): a round across a line, a blend
+  curve and a cylinder curve.
+
+**What the pin does.** `fillet_overflow.rs` (the fork's `SmFilletOverflow.cpp`,
+`TrimAtCreases`) keeps the blend sheet built on the continued faces, sections it by the body's
+faces past the cliffs (`creases`), splits it along the creases (`pieces_in_face`), carries a
+support face on along its plane (`extend`), and sews. It reads a NURBS wall as a plane by
+`plane_of` (`sm_PlaneOf`, a flatness test on the control net), so the lofted basins look like
+plane walls to it.
+
+**Built.** The 1080 group, certified:
+- `flat::line_of`: a NURBS edge is the line through its ends where every control point lies
+  within the approximation tolerance of that line, and their projections run one way. By the
+  convex hull property (Piegl and Tiller §4.2, positive weights) the curve is then within the
+  tolerance of the line and covers the segment once.
+- `flat::Flats::plane`: a NURBS face is a plane where `scx_surface::recognize` proves one
+  within the approximation tolerance over its uv box, clipped to the surface's domain as
+  `scx-bodyq`'s `recognized` clips it. Each face is read once. An end face is read only when an
+  end cut first asks for it.
+- The Booleans refuse a NURBS face with a plane lying on it: `SsiPair Unresolved`, measured
+  with a local-only probe. So before them the trim puts each face it proved onto its plane with
+  `scx_local::replace_faces` (LO3). The edges between planes become their exact lines. The
+  trim refuses `NotPlane` if any vertex of such a face would move past the tolerance (two near
+  parallel planes). A replace failure is the new typed cause `CreaseError::Flatten(LocalError)`.
+  scx-local moves from a dev-dependency to a dependency of scx-blend (layers: local 28 <
+  blend 31).
+
+Rows moved, re-blessed in `fillets_count.txt`: those three, from `unsupported` to
+`built truth`. The volumes match the truth and the pin. One other row changed text only:
+`851-fillet-arc-then-top-front#3` is `input` on both sides, and a pcurve bound in its Debug
+dump differs in the fifth digit. main's binary gives the same value today, so the blessed text was already stale on main; this is not a change of this branch. No other row moved.
+
+**Decision, proposed ruling: read NURBS planes and lines under proof, and put the faces on
+their planes before the Booleans.**
+- For: certified (hull, recognition certificate, exact replace, vertex-move bound). It leaves
+  every other path untouched: NURBS faces were refused before, and a plane face returns at
+  once. It reuses LO3 rather than a second resurfacing.
+- Against: the output's walls are planes, not the input's NURBS. They are the same within the
+  tolerance and the same as the truth, but the face's surface kind changes. Each proved face
+  costs one recognition.
+- Rejected:
+  - Reading NURBS planes inside the Boolean's SSI. That is shared code, and it would change
+    every Boolean.
+  - Building a NURBS-wall region. That leaves the same coincident pair.
+- Adversarial check: could a face proved a plane over its uv box differ from the plane where
+  the region meets it? No. The region lies within the face's own box, and `recognize` bounds
+  the whole box. A vertex moved past the tolerance is refused.
+
+**Not built (Open).** The 12 chain rows. Their section changes along the chain (line, blend
+curve, ellipse), so the trim's region is not an extrude or revolve of one section, and no exact
+region exists. The pin builds them by sectioning the blend sheet itself (`TrimAtCreases`). That
+is a different method: section the run's own NURBS faces against the body, then sew. It is not
+blocked only by a missing proof, so it is not a candidate for the 12-01 Sampled rule as it
+stands. Proposed follow-up: a row to port `TrimAtCreases` sheet sectioning over scx's
+certified SSI. Also not taken in this sitting: Concave (3), Blocked (2) and Cap (1).
+
+**Tests** (scx-blend `overflow`, 1 added, none changed or removed):
+`a_round_wider_than_a_wall_written_as_nurbs_is_trimmed_at_the_crease`. The L wall of
+`a_round_wider_than_its_wall_is_trimmed_at_the_crease` with the edge's two faces written as
+degree-1 NURBS planes, with fitted pcurves. The round removes the closed form
+`10 (2 - 2π/3 + √3/2)`, the body checks as a solid and passes its contract, and the made face
+is the exact cylinder of radius 2. It runs in 0.02 s.
+
+**Work counts.** instructions:u, one pinned core, filtered runs, twice each, main against the branch:
+`1080-` rows 44.7e9 on main against 630.9e9 on the branch; `18823` 27.8e9 on both (unchanged).
+The whole added cost is on the three rows that were refused before and now build:
+loop-0-5 9.0e9, r4 0.2e9, and 2-past-the-rim 296e9 per run. On 2-past-the-rim, side-channel
+timing puts about 20.5 s in `replace_faces` (3 faces), against 0.05 ms for the three
+recognitions and 4 ms for the Booleans. The profile there is the pcurve-on-NURBS gap bound
+(`scx_surface::gap::nurbs::PcurveOnNurbs`, interval NURBS enclosure) on the edges the
+replacement meets again against the NURBS faces that stay. No existing path got slower.
+Proposed follow-up: make that gap bound cheaper in `replace_faces` (or give it exact
+pcurves where the neighbour allows), not on this branch, since it only touches rows that
+were refused before.
+The new code's own cost on its rows (the corpus `w`): 2383, 479 and
+480 (all three were refused before).
+
+**Checks.** fmt; clippy -p scx-blend --all-targets -D warnings; `xtask lint`; nextest
+scx-blend, full: 301 passed, 1 skipped; full scx-difftest: 567 passed, 1 ignored.
+
+**Sources.** Piegl and Tiller, *The NURBS Book*, §4.2 (strong convex hull). The pin's
+`blend/fillet_overflow.rs` (`plane_of`, `creases`, `pieces_in_face`, `extend`). scx's
+`scx_surface::recognize` and `scx_local::replace_faces` (research 78 LO3).

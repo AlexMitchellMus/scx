@@ -82,6 +82,7 @@ mod corner;
 mod crease;
 mod error;
 mod fill;
+mod flat;
 mod free_cap;
 mod geom;
 mod handoff;

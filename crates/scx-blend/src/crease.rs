@@ -23,7 +23,10 @@
 //! definition the face is.
 //!
 //! **Taken.** Every chain of the plan convex, every link a line edge between two planes, the
-//! ask a circular round or a chord. `W` is the section (the wedge corner, the two feet and
+//! ask a circular round or a chord. A NURBS edge proved a line and a NURBS face proved a
+//! plane (a loft's flat walls, row `BL16n`, module `flat`) count as the line and the plane;
+//! such faces are put on their planes before the Booleans, which do not meet a NURBS face
+//! with a plane lying on it. `W` is the section (the wedge corner, the two feet and
 //! the arc or chord between them) extruded along the edge and cut by one plane at each end:
 //!
 //! - where two rounds of one size meet at a turn of three edges, or a chain runs on from one
@@ -49,11 +52,14 @@
 //!
 //! **Certified.** Every surface is exact: the planes, and the run's cylinder (a turned
 //! round's torus or cone) for a circular round; the Boolean's sections and its classification certify the rest. Nothing is fitted.
+//! A NURBS line or plane is read only under a proof: the convex hull of its control points,
+//! and [`scx_surface::recognize`]'s certificate within the approximation tolerance.
 //!
 //! **Refused by name** ([`RollWhy`]): a concave chain ([`RollWhy::Concave`], the region is
 //! added there, not taken), a chain with no trace ([`RollWhy::Chain`]), an edge neither a line
-//! nor a circle, a degree-one NURBS line among them ([`RollWhy::NotLine`]), a support not a
-//! plane (for a circle: not coaxial, [`RollWhy::NotPlane`]), another section or size
+//! nor a circle, a NURBS curve not proved a line among them ([`RollWhy::NotLine`]), a support
+//! not a plane or a NURBS face not proved one, or one whose vertices would move past the
+//! tolerance when put on its plane (for a circle: not coaxial, [`RollWhy::NotPlane`]), another section or size
 //! ([`RollWhy::Section`]), a corner that is no turn of two rounds or end face
 //! ([`RollWhy::Corner`]), a vertex not of three edges ([`RollWhy::Crowded`]), rounds that do
 //! not mirror at their turn ([`RollWhy::NotMirror`]), an edge too short for its two end
@@ -72,6 +78,7 @@ use scx_brep::{
 };
 
 use scx_curve::{Circle, Curve, Line};
+use scx_local::LocalError;
 use scx_make::{MakeError, Span, Turn, extrude, polyhedron, revolve};
 use scx_num::budget::Budget;
 use scx_num::error::ErrorKind;
@@ -86,6 +93,7 @@ use scx_surface::blend::{Blend, Section, Support};
 use scx_surface::{Surface, pcurve_of};
 
 use crate::chain::{decide_sides, read};
+use crate::flat::{Flats, line_of};
 use crate::overflow::past_cap;
 use crate::{
     Bend, BlendAsk, CornerKind, EndKind, InsertError, MadeFace, MadeFill, Overflow, Plan,
@@ -102,6 +110,8 @@ pub enum CreaseError {
     Boolean(BooleanError),
     /// A round's region has no face on the round's surface: a defect.
     NoRound,
+    /// The NURBS faces proved planes were not put on their planes (row `BL16n`).
+    Flatten(LocalError),
 }
 
 impl CreaseError {
@@ -112,6 +122,7 @@ impl CreaseError {
             Self::Make(e) => e.kind(),
             Self::Boolean(e) => e.kind(),
             Self::NoRound => ErrorKind::Defect,
+            Self::Flatten(e) => e.kind(),
         }
     }
 }
@@ -122,6 +133,7 @@ impl core::fmt::Display for CreaseError {
             Self::Make(e) => write!(f, "a round's region is not made: {e}"),
             Self::Boolean(e) => write!(f, "the Boolean does not finish: {e}"),
             Self::NoRound => write!(f, "a round's region has no face on the round"),
+            Self::Flatten(e) => write!(f, "the faces read as planes are not put on them: {e}"),
         }
     }
 }
@@ -251,6 +263,7 @@ pub(crate) fn crease(
     };
     let tol = cx.doc.resolution().approx().mm();
     let mut rounds = Vec::new();
+    let mut flats = Flats::default();
     for (chain, planned) in plan.chains().iter().enumerate() {
         if planned.bend() != Bend::Convex {
             return Err(refuse(RollWhy::Concave));
@@ -275,6 +288,7 @@ pub(crate) fn crease(
                 ask,
                 link.edge(),
                 off,
+                &mut flats,
                 budget,
                 cx,
             )? {
@@ -328,9 +342,16 @@ pub(crate) fn crease(
             if whole {
                 break;
             }
-            let cut = match end_cut(body, plan, &rounds, r, v, tol) {
-                Ok(c) => c,
-                Err(why) => return Err(refuse(why)),
+            let cut = loop {
+                // an end face written as a NURBS surface is read (`flat`) when a cut first
+                // asks for it, and the cut tried again
+                match end_cut(body, plan, &rounds, r, v, &flats, tol) {
+                    Ok(c) => break c,
+                    Err(RollWhy::NotPlane { face }) if !flats.tried(face) => {
+                        flats.plane(body, face, r.chain, budget, cx)?;
+                    }
+                    Err(why) => return Err(refuse(why)),
+                }
             };
             if let Some(slot) = cuts.get_mut(k) {
                 *slot = Some(cut);
@@ -361,6 +382,23 @@ pub(crate) fn crease(
     // (step `i`'s region is the composed edit's operand `i + 1`)
     let mut at = body.clone();
     let mut changes: Option<Changes> = None;
+    // the NURBS faces read as planes put on them, so the Booleans meet planes: refused where
+    // a vertex would move past the tolerance (two such planes near parallel)
+    if let (with, Some(chain)) = flats.proved() {
+        cx.stop.check()?;
+        let done = scx_local::replace_faces(body, &with, cx).map_err(|e| InsertError::Crease {
+            chain,
+            cause: CreaseError::Flatten(e),
+        })?;
+        for (face, _) in &with {
+            budget.charge(1)?;
+            if moved(body, &done.body, *face, tol) {
+                return Err(refuse(RollWhy::NotPlane { face: *face }));
+            }
+        }
+        at = done.body;
+        changes = Some(done.changes);
+    }
     let mut table = Vec::with_capacity(rounds.len());
     for (i, (r, (w, round))) in rounds.iter().zip(&regions).enumerate() {
         budget.charge(1)?;
@@ -432,6 +470,7 @@ fn section(
     ask: &BlendAsk,
     edge: EdgeId,
     off: bool,
+    flats: &mut Flats,
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Check<Round>, InsertError> {
@@ -445,11 +484,12 @@ fn section(
     // a line runs from its start along its direction; a circle turns about its axis, the
     // section the same in every plane through the axis where each face is a line there
     let (start, dir, turned) = match curve {
-        Curve::Line(l) => {
-            let Some(dir) = unit(l.direction()) else {
+        Curve::Line(_) | Curve::Nurbs(_) => {
+            // a NURBS curve only where it is proved a line (`flat`)
+            let Some((start, dir)) = line_of(curve, *interval, tol) else {
                 return Ok(Err(RollWhy::NotLine { edge }));
             };
-            (l.point(interval.min()), dir, None)
+            (start, dir, None)
         }
         Curve::Circle(c) => {
             let axis: Vec3 = c.frame().z().into();
@@ -476,16 +516,22 @@ fn section(
     };
     let reading = read(body, edge, interval.mid(), budget, cx.stop)
         .map_err(|cause| InsertError::Plan(PlanError::trace(ask_index, cause)))?;
+    // each face's surface as the round stands on it: a plane (a NURBS one proved a plane,
+    // `flat`), or for a circle one about its axis
+    let mut on = Vec::with_capacity(2);
     for f in reading.faces {
-        let s = body.face(f).map(scx_brep::Face::surface);
-        let fits = match (turned, s) {
-            (None, Some(Surface::Plane(_))) => true,
-            (Some(t), Some(s)) => about_axis(&t, s, tol),
-            _ => false,
+        let s = match turned {
+            None => flats.plane(body, f, chain, budget, cx)?.map(Surface::Plane),
+            Some(t) => body
+                .face(f)
+                .map(scx_brep::Face::surface)
+                .filter(|s| about_axis(&t, s, tol))
+                .cloned(),
         };
-        if !fits {
+        let Some(s) = s else {
             return Ok(Err(RollWhy::NotPlane { face: f }));
-        }
+        };
+        on.push(s);
     }
     let [ia, ib] = reading.into;
     let wedge = fmath::acos(ia.dot(ib).clamp(-1.0, 1.0));
@@ -548,10 +594,7 @@ fn section(
             .map(|foot| rail(curve, *interval, start, dir, *foot, reach, turned))
             .collect();
         let mut supports = Vec::with_capacity(2);
-        for ((f, rail), side) in reading.faces.iter().zip(rails).zip(sides) {
-            let Some(s) = body.face(*f).map(scx_brep::Face::surface) else {
-                return Ok(Err(RollWhy::NotPlane { face: *f }));
-            };
+        for ((s, rail), side) in on.iter().zip(rails).zip(sides) {
             let pc = match rail {
                 Some((c, Some(over))) => pcurve_of(&c, s, over, cx.doc.resolution()).ok(),
                 _ => None,
@@ -596,6 +639,24 @@ fn section(
 /// Whether `s` is a surface the section of a circular edge about `t`'s axis may stand on:
 /// a plane square to the axis, or a cylinder or cone about it (each a line in every plane
 /// through the axis).
+/// Whether a vertex of `face` lies farther than `tol` from where it was in `before`.
+fn moved(before: &Brep, after: &Brep, face: FaceId, tol: f64) -> bool {
+    let Some(f) = before.face(face) else {
+        return true;
+    };
+    f.uses().any(|u| {
+        let e = u.record().edge;
+        let ends = |b: &Brep| b.edge(e).map(|e| [e.start().point(), e.end().point()]);
+        match (ends(before), ends(after)) {
+            (Some(a), Some(b)) => a.iter().zip(&b).any(|(p, q)| {
+                let d = (*p - *q).length();
+                d.is_nan() || d > tol
+            }),
+            _ => true,
+        }
+    })
+}
+
 fn about_axis(t: &Turned, s: &Surface, tol: f64) -> bool {
     let on_axis = |f: &Frame| {
         let z: Vec3 = f.z().into();
@@ -699,6 +760,7 @@ fn end_cut(
     rounds: &[Round],
     r: &Round,
     v: VertexId,
+    flats: &Flats,
     tol: f64,
 ) -> Check<Cut> {
     let Some(vx) = body.vertex(v) else {
@@ -744,7 +806,11 @@ fn end_cut(
             let [g] = theirs.as_slice() else {
                 return Err(RollWhy::Corner { vertex: v });
             };
-            let Some(Surface::Plane(p)) = body.face(*g).map(scx_brep::Face::surface) else {
+            let p = match body.face(*g).map(scx_brep::Face::surface) {
+                Some(Surface::Plane(p)) => Some(p),
+                _ => flats.get(*g),
+            };
+            let Some(p) = p else {
                 return Err(RollWhy::NotPlane { face: *g });
             };
             let n: Vec3 = p.frame().z().into();
