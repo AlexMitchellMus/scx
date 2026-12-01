@@ -1069,6 +1069,7 @@ gap heal.
 | BL7a | blend | The intersector on analytic supports and boundaries: where a rail leaves its face, and where the section meets neighbours (`Leave` records), with certified roots, through `scx-ssi`'s built analytic pairs | BL6 | — | Opus |
 | BL7n | blend | The intersector where a support or neighbour is NURBS or procedural | BL7a; SM7, SM8, SM6b | — | Opus |
 | BL7p | blend | Rib-cut pin parity, by count in 80 "FG1 as built": `RibNeedsGeneral` (13 t_fillets, 4 replay; end-face cuts with no closed form), then `RibTrace` (7, 1). Start from how the pin cuts a rib on a general surface, certified per 04 §1 (12-01) | BL7n | — | Opus |
+| BL7q | blend | The Join rail end at vertex 9 on flange-ledge#20 misses edge 13 by 0.43: fix it in the join/insert corner, then re-land BL7p's net-round rib cut (a4220226) with its full checks (80 "BL7p as built") | BL7p | — | Opus |
 | BL8a | blend | The plan, ported from `FE/`'s chain selection and work order: chains, trace, overflow (BL16) and corner events, as a `&Brep` read with no session state | BL6, BL7a | blend → boolean, repair | Opus |
 | BL8b | blend | Blend face geometry from `fillet_geom` (surface from the definition, end ribs) and supports trimmed on the rails, with exact pcurves where the support is analytic | BL8a, BL3 | — | Opus |
 | BL8c | blend | Insertion in one `Draft`. `Made<BlendFace>` replaces the kernel face log, and the blend definition is stored on the face. The `blend` front, constant size, analytic supports | BL8b | — | Opus |
