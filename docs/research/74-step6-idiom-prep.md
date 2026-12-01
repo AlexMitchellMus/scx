@@ -14646,3 +14646,29 @@ was read for this narrow fix (flagged): the choice rests on the analysis above.
 
 **Open.** Ellipses (and other conics) written in two frames are not joined. The two-arc input
 body itself keeps its extra seam edges (only results are joined).
+
+## AC11 parked (12-01)
+
+AC11 (field-path vertex density to match the curve's real bend, `zeros.rs` `arc`) is parked. No code lands; this records what was tried for the next attempt.
+
+**Tried.**
+- Vertex density per strip. The arc's `sigma` range is halved exactly (`Bernstein2::restrict`, its error bound as in `Bounded::quarter`) until each strip needs at most 4 vertices, to depth 12. Each strip takes its own curvature bound from second partials over 8×8 parts of the square (one Taylor form over a quarter-turn rational cell overstates `S_uu` about 13× and `S_u` about 6.5×; 8×8 parts bring both to about 1.25×). Decisions (classify, slack windows, touch, rims) keep the one-box bounds, because tighter bounds there changed refusals and broke tests.
+- Field-side chord bend bounded per run of 16 spans, over each run's own hull, instead of one bound over the whole branch box (that bound overstated `S_uu` several times and refused the certificate: `on_f` 1.5e-5 against a 5e-6 bar).
+
+**Found.**
+- At the chord-ideal density (sag `bar/2` by the strip's true curvature), 9 Boolean algebra laws fail. They hold volume and area to 1e-9 relative, far tighter than the 5e-6 bar certifies, and passed before only because base oversampled about 12× in spans (cubic error scales as step³). A margin of 4× the chord-ideal span count (`SPAN_SHARE` 4, sag `bar/32`) keeps every law. On the seam-cut test case that is 39082 vertices, against 5012 at the true curvature and about 20282 in base, so the gain is about 2×, not the 150× overestimate of `k`.
+- At `SPAN_SHARE` 4, new bodies build that refused before; each passes its test's validity check and 1e-8 volume check: the cone pole case, all four cylinder-seam pole cases, 24 of the roll-face pole cases, and the NURBS sphere cap against a NURBS block (closed-form volume).
+- The round on the traced hole rim (`scx-blend` `hole_rim`) fails with an `scx-mass` step-control defect on one face, at the test's 1e-12 volume. The chamfer passes, at about 1.1× to 2.6× base wall time depending on density.
+
+**Ruled out as the defect's cause, by bisection.**
+- Vertex density and placement: it fails at `SPAN_SHARE` 4 and 8, and with strip splitting off.
+- The field-side per-run bend and the 8-part first-partial bound in `field.rs`.
+- The fine second partials reaching the arc's certificate (`ArcOut` `d2` back to the one-box bound).
+
+**Remaining suspects.** The earlier `field.rs` changes against 5d16e082 that every bisect run kept: `along_step`, the per-span `along` weighting in `bend_n`, and `d2_join` with the per-partial `[d2; 3]` in rim runs. Next: revert those to 5d16e082 with `zeros.rs` density kept, then rerun `hole_rim`.
+
+**Open.** AC11b: an a-posteriori (Hermite) span certificate, so that density follows measured error rather than a bound. Separately, whether the 1e-9 algebra laws should be stated against the bar rather than relying on oversampling.
+
+**Pin.** The pin places field-path vertices by sampling: midpoint bisection with chord at most 0.02 of the size and measured sag within 0.06/8 of the step, depth 4 to 16, then Hermite inserts. That is not a proof, and its tolerance is looser than ours. Our certificate must bound the sag, so its rule is not taken as is; the a-posteriori idea goes to AC11b.
+
+**Sources.** Farin and Piegl–Tiller (Bézier subdivision, Hermite spans); Patrikalakis–Maekawa (interval Taylor bounds); the BO29 per-partial weighting; the pin's field-path sampling.
