@@ -296,15 +296,20 @@ impl Index {
     }
 }
 
+/// The edges a lying piece's boundary samples share so far: their side, each edge with its
+/// largest distance, and the first sample's first edge.
+type Along = (Side, Vec<(EdgeId, f64)>, EdgeId);
+
 /// Where a sample lies against a face.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 enum Place {
     /// Inside, away from the boundary.
     Inside,
     /// Outside.
     Outside,
-    /// Within coincidence of this boundary edge, inside it.
-    Boundary(EdgeId),
+    /// Within coincidence of these boundary edges (at least one), inside them, each with
+    /// its distance, in the order the rim gives them.
+    Boundary(Vec<(EdgeId, f64)>),
     /// Near the boundary to the boundary test, with no edge within coincidence.
     Near,
 }
@@ -332,6 +337,7 @@ fn place(
     let k = usize::from(of.side == Side::B);
     if let Some(rim) = ix.rims.get(k).and_then(|m| m.get(&id)) {
         let body = ops.of(of.side);
+        let mut on = Vec::new();
         for (e, reach) in rim.near(ops, p, acc) {
             let Some(ed) = body.edge(e) else {
                 continue;
@@ -339,8 +345,11 @@ fn place(
             if let Some((_, _, d)) = edge_foot(ed, of.side, p, reach, budget)?
                 && d <= reach
             {
-                return Ok(Place::Boundary(e));
+                on.push((e, d));
             }
+        }
+        if !on.is_empty() {
+            return Ok(Place::Boundary(on));
         }
     }
     let foot = face_foot(of.face, of.side, p, budget, stop)?;
@@ -386,7 +395,9 @@ fn judge(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Verdict, BooleanError> {
-    let mut along = None;
+    // The edges every boundary sample so far was within coincidence of, of the first
+    // boundary sample's side, each with its largest distance; and that sample's first edge.
+    let mut along: Option<Along> = None;
     let mut near = None;
     for f in fractions() {
         stop.check()?;
@@ -397,8 +408,10 @@ fn judge(
             match place(ops, ix, *of, p, acc, budget, stop)? {
                 Place::Inside => {}
                 Place::Outside => return Ok(Verdict::Drop),
-                Place::Boundary(e) => {
-                    sample_along.get_or_insert((of.side, e));
+                Place::Boundary(edges) => {
+                    if sample_along.is_none() {
+                        sample_along = Some((of.side, edges));
+                    }
                     verdict = None;
                 }
                 Place::Near => {
@@ -410,14 +423,36 @@ fn judge(
         if let Some(v) = verdict {
             return Ok(v);
         }
-        if along.is_none() {
-            along = sample_along;
+        match (&mut along, sample_along) {
+            (None, Some((side, edges))) => {
+                let first = edges.first().map(|&(e, _)| e);
+                along = first.map(|e| (side, edges, e));
+            }
+            (Some((side, held, _)), Some((s, edges))) if *side == s => {
+                held.retain_mut(|(e, d)| {
+                    edges.iter().find(|(f, _)| f == e).is_some_and(|&(_, df)| {
+                        *d = d.max(df);
+                        true
+                    })
+                });
+            }
+            _ => {}
         }
     }
     // Every sample on a boundary or near it: along an edge if one was found everywhere
-    // nothing was only near.
+    // nothing was only near. The edge is the nearest of those every sample is within
+    // coincidence of, by its largest distance: a piece no longer than the coincidence at a
+    // corner is within it of both the edge it runs along and the one across its end, and
+    // runs along the first (one place or two, decided by the whole piece). With none in
+    // common, the first sample's first.
     match (near, along) {
-        (None, Some((side, e))) => Ok(Verdict::Along(side, e)),
+        (None, Some((side, held, first))) => {
+            let nearest = held
+                .iter()
+                .min_by(|p, q| p.1.total_cmp(&q.1))
+                .map_or(first, |&(e, _)| e);
+            Ok(Verdict::Along(side, nearest))
+        }
         (Some(of), _) => Err(undecided(of)),
         (None, None) => faces
             .first()
@@ -785,8 +820,9 @@ pub(crate) fn centroid(poly: &[Point2]) -> Option<Point2> {
 }
 
 /// Whether an overlap piece has width on `s` beyond `reach`: its centroid's point is
-/// farther than `reach` from the point at every side's middle. A piece the clip made
-/// within the tolerance of a line (patches that only touch) has none.
+/// farther than half of `reach` from the point at every side's middle. A piece the clip
+/// made within the coincidence of a line (patches that only touch) has none: the pin's
+/// one place or two, the larger tolerance and not their sum (@N3MI's survey).
 fn has_width(s: &Surface, poly: &[Point2], reach: f64) -> bool {
     let Some(c) = centroid(poly) else {
         return false;
@@ -798,7 +834,7 @@ fn has_width(s: &Surface, poly: &[Point2], reach: f64) -> bool {
             return false;
         };
         let m = Point2::new((p.x + q.x) * 0.5, (p.y + q.y) * 0.5);
-        s.point(m).distance(pc) > reach
+        s.point(m).distance(pc) > 0.5 * reach
     })
 }
 

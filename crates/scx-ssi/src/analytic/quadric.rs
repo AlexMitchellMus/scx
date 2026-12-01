@@ -158,7 +158,12 @@ fn miller_goldman(
     let (Some((rho, la)), Some((rho_b, _))) = (inscribed(ra, o), inscribed(rb, ob)) else {
         return Closed::General;
     };
-    if o.distance(ob) + (rho - rho_b).abs() > tol {
+    // The sections lie on `a` and within the move of `b`: a move at the tolerance itself
+    // leaves them that far from `b` plus the rounding of evaluating them, past its reach,
+    // so the move must clear the tolerance by that rounding (one place or two at the
+    // boundary is the general path's).
+    let rounding = 16.0 * f64::EPSILON * (o.to_vec().length() + ra.reach + rb.reach);
+    if o.distance(ob) + (rho - rho_b).abs() > tol - rounding {
         return Closed::General;
     }
     // `b` moved onto `o` with the sphere's radius: its polar there.

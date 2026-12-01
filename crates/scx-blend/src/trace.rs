@@ -24,7 +24,7 @@ use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
 use scx_surface::blend::{
     Blend, ExactRound, JointEnd, KnotLine, Law, Measure, NetJoint, RailError, RailJoint, RailKnot,
-    RailSpan, Section, Side, Size as DefSize, Station, Support, rail_curve,
+    RailSpan, Section, Side, Size as DefSize, Station, Support, TangentClose, rail_curve_closed,
 };
 
 use crate::TraceError;
@@ -91,6 +91,13 @@ pub enum TraceEnd {
         /// The last parameter reached.
         t: f64,
     },
+    /// The faces meet tangentially at the edge's end: the round runs to nothing there, its
+    /// rails meeting at the vertex over a closing piece certified only backward
+    /// ([`Run::closes`], research 80 `BL52d`).
+    Vanishes {
+        /// The vertex.
+        vertex: VertexId,
+    },
 }
 
 /// One edge's traced round: the blend with its traced rails, the certified spans, and each
@@ -106,6 +113,7 @@ pub struct Run {
     exact: Option<ExactRound>,
     closed: Option<Closed>,
     joints: Vec<NetJoint>,
+    closes: [Option<TangentClose>; 2],
 }
 
 impl Run {
@@ -172,6 +180,27 @@ impl Run {
         self.closed.as_ref()
     }
 
+    /// The closing pieces at the run's start and end where it vanishes there
+    /// ([`TraceEnd::Vanishes`]): both rails run straight from the last certified station to
+    /// the vertex's feet.
+    #[must_use]
+    pub const fn closes(&self) -> [Option<TangentClose>; 2] {
+        self.closes
+    }
+
+    /// Over the closing pieces, the largest backward bound: how far their balls stand
+    /// from tangent to both supports ([`TangentClose::gap`] halved). It does not bound the
+    /// distance to the exact feet, which [`Run::bound`] does over the spans. `None` where
+    /// the run has no closing piece.
+    #[must_use]
+    pub fn backward(&self) -> Option<f64> {
+        self.closes
+            .iter()
+            .flatten()
+            .map(|c| 0.5 * c.gap())
+            .reduce(f64::max)
+    }
+
     /// An upper bound on the distance from a stored rail's point to the exact foot, over
     /// both rails' runs: certified by the spans, or a closed-form run's rounding-level bound
     /// ([`Run::closed_form`]).
@@ -233,6 +262,7 @@ pub fn trace(
     let n = links.len();
     let mut runs = Vec::with_capacity(n);
     let measured = crate::chain::measure_chain(body, chain, size.scale().mm(), budget, stop);
+    let measured = crate::wedge::unfold(body, chain, size, section, measured, budget)?;
     for ((k, link), m) in links.iter().enumerate().zip(measured) {
         let has_prev = k > 0 || chain.is_closed();
         let has_next = k + 1 < n || chain.is_closed();
@@ -369,6 +399,7 @@ struct Leg {
     reached: f64,
     out: bool,
     joints: Vec<NetJoint>,
+    close: Option<TangentClose>,
 }
 
 struct Tracer<'a> {
@@ -383,6 +414,9 @@ struct Tracer<'a> {
     /// The joint a span with an end at its parameter owes (a [`RailJoint`]'s side of it),
     /// where this tracer's blend is one piece of a support crossed there.
     entry: Option<JointEnd>,
+    /// At the run's start and end, where the round vanishes ([`vanishing`]): the edge's
+    /// parameter and vertex there.
+    vanish: [Option<(f64, VertexId)>; 2],
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -499,13 +533,13 @@ fn run(
         return Err(size_err(SizeError::AngleNotHeld { edge: e }));
     }
     // a chamfer keeps its chain wedge's offsets (80 "BL54 as built"). Its setbacks are
-    // held at every station only where no analytic class keeps the wedge fixed and either
-    // the chain's planar wedges conflict at equal setbacks (the pin's stationwise case) or
-    // the setbacks are unequal, which fixed offsets can fold until row BL54b moves the wedge
+    // held at every station only where no analytic class keeps the wedge fixed and its
+    // offsets are not proved unfolded (`wedge::unfold`): the chain's planar wedges conflict
+    // (the pin's stationwise case), or unequal setbacks meet a planar link (row BL54c)
     if cusp.is_none()
         && let Some(held) = asked.held(e, reading.faces).map_err(size_err)?
         && seed_blend.exact().is_none()
-        && (m.conflicting || held[0] != held[1])
+        && (m.conflicting || !m.fixed)
     {
         size = DefSize::Setbacks(held);
         seed_blend = Blend::new([s0.clone(), s1.clone()], curve.clone(), size, section)
@@ -520,6 +554,7 @@ fn run(
         tol,
         scale: asked.scale().mm(),
         entry: None,
+        vanish: [None, None],
     };
 
     let speed = |t: f64| curve.jet::<1>(t, Approach::Above).d[0].length();
@@ -568,6 +603,7 @@ fn run(
                 exact: Some(m.exact),
                 closed: Some(m.closed),
                 joints: Vec::new(),
+                closes: [None, None],
             });
         }
     }
@@ -575,12 +611,11 @@ fn run(
         return Err(TraceError::AtSeam { edge: e, face });
     }
     // a march toward an end where the faces meet tangentially never reaches it: the rails'
-    // system turns singular there (TraceError::TangentEnd)
-    for t in [ta, tb] {
-        if tangent_end(body, e, t, budget, stop)? {
-            return Err(TraceError::TangentEnd { edge: e, t });
-        }
-    }
+    // system turns singular there, and the run closes on the vertex (Tracer::close)
+    let tracer = Tracer {
+        vanish: vanishing(body, e, [ta, tb], joins, budget, stop)?,
+        ..tracer
+    };
     // the march along the edge's own spine; where its stations' planes fold (row BL44) round
     // a ring, once more along a spine through the ball's centres. A march that stalls is
     // tried again too: where the fold begins the planes turn tangent to the centre's path
@@ -766,9 +801,14 @@ fn march_run(
         .chain(fwd.joints.iter())
         .copied()
         .collect();
-    let end_of = |leg: &Leg, j: usize, join: Option<VertexId>| -> (f64, TraceEnd) {
+    let vanish = |leg: &Leg, i: usize| {
+        leg.close
+            .and_then(|_| tracer.vanish.get(i).copied().flatten())
+    };
+    let end_of = |leg: &Leg, j: usize, join: Option<VertexId>, i: usize| -> (f64, TraceEnd) {
         match leg.exits.get(j).copied().flatten() {
             Some(bracket) => (bracket[1], TraceEnd::Boundary { bracket }),
+            None if let Some((t, vertex)) = vanish(leg, i) => (t, TraceEnd::Vanishes { vertex }),
             None => match (join, leg.out) {
                 (Some(vertex), false) => (leg.reached, TraceEnd::Join { vertex }),
                 _ => (leg.reached, TraceEnd::RunsOut { t: leg.reached }),
@@ -779,8 +819,8 @@ fn march_run(
     let mut ends = [[TraceEnd::RunsOut { t: tm }; 2]; 2];
     let mut curves = Vec::with_capacity(2);
     for (j, (run, end)) in rails.iter_mut().zip(ends.iter_mut()).enumerate() {
-        let (lo, e0) = end_of(&bwd, j, start_join);
-        let (hi, e1) = end_of(&fwd, j, end_join);
+        let (lo, e0) = end_of(&bwd, j, start_join, 0);
+        let (hi, e1) = end_of(&fwd, j, end_join, 1);
         *run = [lo, hi];
         *end = [e0, e1];
         let own: Vec<RailSpan> = spans
@@ -792,7 +832,7 @@ fn march_run(
             .copied()
             .collect();
         let seed = seeds.get(j).copied().unwrap_or(Point2::ORIGIN);
-        let c = match rail_curve(&own, j) {
+        let c = match rail_curve_closed(&own, &own_closes(&bwd, &fwd, [e0, e1]), j) {
             Some(c) => c,
             None => placeholder(seed)?,
         };
@@ -821,7 +861,48 @@ fn march_run(
         exact,
         closed: None,
         joints,
+        closes: [bwd.close, fwd.close],
     })
+}
+
+/// The closing pieces a rail runs on over: a leg's where the rail vanishes at its end.
+fn own_closes(bwd: &Leg, fwd: &Leg, ends: [TraceEnd; 2]) -> Vec<TangentClose> {
+    [(bwd, ends[0]), (fwd, ends[1])]
+        .into_iter()
+        .filter_map(|(leg, end)| match end {
+            TraceEnd::Vanishes { .. } => leg.close,
+            _ => None,
+        })
+        .collect()
+}
+
+/// At each of the run's ends `ts` where the faces of `e` meet tangentially, the edge's
+/// parameter and vertex there: the round vanishes at it (research 80 `BL52d`). Where such
+/// an end is also a join the chain runs on through a tangent vertex, which no run here
+/// meets: refused ([`TraceError::TangentEnd`]).
+fn vanishing(
+    body: &Brep,
+    e: EdgeId,
+    ts: [f64; 2],
+    joins: [Option<VertexId>; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<[Option<(f64, VertexId)>; 2], TraceError> {
+    let edge = body.edge(e).ok_or(TraceError::NoEdge { edge: e })?;
+    let vertices = [edge.start().id(), edge.end().id()];
+    let mut out = [None, None];
+    for (i, slot) in out.iter_mut().enumerate() {
+        let (Some(&t), Some(&v)) = (ts.get(i), vertices.get(i)) else {
+            continue;
+        };
+        if tangent_end(body, e, t, budget, stop)? {
+            if joins.get(i).copied().flatten().is_some() {
+                return Err(TraceError::TangentEnd { edge: e, t });
+            }
+            *slot = Some((t, v));
+        }
+    }
+    Ok(out)
 }
 
 /// Whether the faces of `e` meet tangentially at its parameter `t`: each face's direction
@@ -1447,6 +1528,46 @@ impl Tracer<'_> {
 
     /// The march from `k0` along `dir` to `limit`, or until both rails have left their
     /// faces.
+    /// Where the march toward a vanishing end ([`TraceEnd::Vanishes`]) stops short of it with
+    /// `err`, the leg closed: a straight piece from `cur` to the vertex's feet, certified
+    /// backward ([`Blend::tangent_close`]). `err` where that end does not vanish or the piece
+    /// is not certified.
+    fn close(
+        &self,
+        cur: &RailKnot,
+        dir: f64,
+        mut leg: Leg,
+        err: TraceError,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Leg, TraceError> {
+        let Some((t_end, _)) = self.vanish.get(usize::from(dir > 0.0)).copied().flatten() else {
+            return Err(err);
+        };
+        let p = self.blend.spine().point(t_end);
+        let x = cur.x();
+        let mut end = [Point2::ORIGIN; 2];
+        for (k, (s, slot)) in self.blend.supports().iter().zip(&mut end).enumerate() {
+            budget.charge(1)?;
+            let seed = Point2::new(
+                x.get(2 * k).copied().unwrap_or(0.0),
+                x.get(2 * k + 1).copied().unwrap_or(0.0),
+            );
+            match s.surface().invert(p, Some(seed), None, budget, stop) {
+                Ok(f) => *slot = f.foot().at,
+                Err(_) => return Err(err),
+            }
+        }
+        match self.blend.tangent_close(cur, t_end, end, self.tol) {
+            Ok(c) => {
+                leg.reached = t_end;
+                leg.close = Some(c);
+                Ok(leg)
+            }
+            Err(_) => Err(err),
+        }
+    }
+
     fn march(
         &self,
         k0: &RailKnot,
@@ -1469,6 +1590,7 @@ impl Tracer<'_> {
             reached: k0.t(),
             out: false,
             joints: Vec::new(),
+            close: None,
         };
         // the step's cap while a knot line refuses it, and how often it has been halved
         let mut shorter: Option<(f64, u32)> = None;
@@ -1552,7 +1674,7 @@ impl Tracer<'_> {
                     leg.out = true;
                     break;
                 }
-                Err(err) => return Err(err),
+                Err(err) => return self.close(&cur, dir, leg, err, budget, stop),
             };
             shorter = None;
             if here.folds(&knot) {

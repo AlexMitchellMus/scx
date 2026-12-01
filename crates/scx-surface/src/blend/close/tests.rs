@@ -249,3 +249,60 @@ fn a_wedge_closes_on_its_straight_rails() {
         "{err}"
     );
 }
+
+/// The tee's net run on over its closing piece (research 80 `BL52d`): the piece's spans
+/// carry the backward bound, not a forward one; the net reaches the tangent point, where
+/// every section stands at the cylinders' common point; and each rail runs on straight to
+/// the end's feet.
+#[test]
+fn closes_an_equal_tee_net_and_rails_at_the_tangent_point() {
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::extent1d::Extent1d;
+
+    use super::super::{NetFit, SpanProof, rail_curve_closed};
+
+    let tee = &TEES[0];
+    let b = tee.blend();
+    let cyls = tee.cylinders();
+    let end = tee.uv(&cyls, tee.centre(0.0));
+    let t0 = 1e-3;
+    let along = Extent1d::new(t0, 0.2).unwrap();
+    let open = b
+        .to_nurbs(
+            along,
+            1e-6,
+            NetFit::Exact,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+    assert!(open.backward().is_none());
+    let s = b.station_from(t0, tee.uv(&cyls, tee.centre(t0))).unwrap();
+    let close = b
+        .tangent_close(&b.rail_knot(&s).unwrap(), 0.0, end, 1e-6)
+        .unwrap();
+    let net = open.closed(&[close]).unwrap();
+    assert!(net.bound().is_none());
+    assert_eq!(net.bound_open(), open.bound());
+    assert_eq!(net.backward(), Some(0.5 * close.gap()));
+    let closing = net
+        .spans()
+        .iter()
+        .filter(|x| matches!(x.proof(), SpanProof::Closing { .. }))
+        .count();
+    assert_eq!(closing, super::super::net::CLOSE_SPANS);
+    let d = net.net().domain();
+    assert_eq!(d.x_interval().min(), 0.0);
+    let touch = Point3::new(0.0, 0.0, tee.big);
+    for i in 0..=8 {
+        let v = d.y_interval().min() + d.y_interval().length() * f64::from(i) / 8.0;
+        let [x, y, z] = net.net().point_over([0.0, v], ABOVE);
+        assert!(Point3::new(x, y, z).distance(touch) <= 1e-9, "{v}");
+    }
+    for (k, e) in end.iter().enumerate() {
+        let c = rail_curve_closed(&[], &[close], k);
+        assert!(c.is_none(), "a piece needs spans to run on from");
+        let at = close.at(0.0)[k];
+        assert!(at.distance(*e) <= 1e-15);
+    }
+}

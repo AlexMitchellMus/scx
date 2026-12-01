@@ -60,7 +60,7 @@ pub use net::{BlendNet, NetError, NetFit, SpanBound, SpanProof, Undecided};
 pub use offset::{NoIdentityCause, OffsetBlendError};
 pub use rail::{
     JointEnd, KnotCrossing, KnotLine, NetJoint, RailError, RailJoint, RailKnot, RailSpan,
-    RailSweep, rail_curve,
+    RailSweep, rail_curve, rail_curve_closed,
 };
 
 mod close;

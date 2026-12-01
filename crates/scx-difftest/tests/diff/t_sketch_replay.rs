@@ -452,11 +452,37 @@ fn build(
                 }]
             }
             C::Fix(_) => vec![],
-            C::Dist(a, b, d) => vec![Constraint::Distance {
-                a: pv[a],
-                b: pv[b],
-                distance: d,
-            }],
+            C::Dist(a, b, d) => {
+                // A distance between two points held level (plumb) is a distance along that
+                // axis, and the pin keeps its side through zero (`keep_sides_at_zero`): where
+                // the start has the points together, the side they last had apart decides;
+                // elsewhere it is unsigned.
+                let signed = aligned(s, a, b).and_then(|axis| {
+                    let off = vals[2 * b + axis] - vals[2 * a + axis];
+                    if off != 0.0 {
+                        signs[ci] = Some(off.signum());
+                    }
+                    let sg = signs[ci]?;
+                    (off == 0.0 && d > 0.0).then_some((axis, sg * d))
+                });
+                match signed {
+                    Some((0, dv)) => vec![Constraint::HorizontalDistance {
+                        a: pv[a],
+                        b: pv[b],
+                        distance: dv,
+                    }],
+                    Some((_, dv)) => vec![Constraint::VerticalDistance {
+                        a: pv[a],
+                        b: pv[b],
+                        distance: dv,
+                    }],
+                    None => vec![Constraint::Distance {
+                        a: pv[a],
+                        b: pv[b],
+                        distance: d,
+                    }],
+                }
+            }
             C::Len(l, d) => {
                 let (a, b) = ln(l);
                 vec![Constraint::Distance { a, b, distance: d }]
@@ -558,6 +584,19 @@ fn build(
     Ok(Built { sys, owner })
 }
 
+/// The axis along which a distance between `a` and `b` runs when the scene holds them level
+/// (0, along x) or plumb (1, along y).
+fn aligned(s: &Scene, a: usize, b: usize) -> Option<usize> {
+    let pair = |p: usize, q: usize| (p, q) == (a, b) || (p, q) == (b, a);
+    s.cons.iter().find_map(|c| match *c {
+        C::HPts(p, q) if pair(p, q) => Some(0),
+        C::VPts(p, q) if pair(p, q) => Some(1),
+        C::Hor(l) if pair(s.lines[l].0, s.lines[l].1) => Some(0),
+        C::Ver(l) if pair(s.lines[l].0, s.lines[l].1) => Some(1),
+        _ => None,
+    })
+}
+
 /// Where a tangency touches, as the pin finds it: a point lying on the round curve (an arc's
 /// end, a point held on it) tied by `Coincident` constraints (possibly none) to a point lying
 /// on the other curve (a line's end, a point held on it, its midpoint). With one, the tangency
@@ -656,6 +695,11 @@ fn scx_solve(b: &Built, start: &[f64], reference: Option<&[f64]>, least: bool, s
             named.dedup();
             Got::Conflict { named }
         }
+        Err(SolveError::Collapsed { constraints, .. }) => {
+            let mut named: Vec<usize> = constraints.iter().map(|c| b.owner[c.index()]).collect();
+            named.dedup();
+            Got::Conflict { named }
+        }
         Err(SolveError::Cancelled) => Got::Cancelled,
         Err(SolveError::Degenerate { constraint, cause }) => Got::Refused(format!(
             "degenerate at the start: constraint {} ({cause})",
@@ -673,6 +717,7 @@ fn short(e: &SolveError) -> String {
         SolveError::Cancelled => "cancelled".into(),
         SolveError::Degenerate { .. } => "degenerate".into(),
         SolveError::Inconsistent { .. } => "inconsistent".into(),
+        SolveError::Collapsed { .. } => "collapsed".into(),
     }
 }
 
@@ -2420,6 +2465,7 @@ fn cluster_pinned_row() -> Row {
 fn rows() -> Vec<Row> {
     let mut rows: Vec<Row> = cases().iter().map(run_case).collect();
     rows.push(cluster_pinned_row());
+    rows.extend(profile_rows());
     for l in LISTED.lines() {
         let l = l.trim();
         if l.is_empty() || l.starts_with('#') {
@@ -2500,4 +2546,448 @@ fn sketch_replay() {
 #[test]
 fn sketch_replay_is_deterministic() {
     assert_eq!(render(&rows()), render(&rows()));
+}
+
+// ---------------------------------------------------------------------------------------
+// Profile detection (research 79 row SK11): scenes solved by `scx-sketch`, their curves
+// passed to `scx_planar::find_profiles`, the regions compared with what the pins test
+
+// ---------------------------------------------------------------------------------------
+// Profile detection (research 79 row SK11): scenes solved by `scx-sketch`, their curves
+// passed to `scx_planar::find_profiles`, the regions compared with what the pin's test
+// asserts (count, area, the pieces on the outline, the holes).
+// ---------------------------------------------------------------------------------------
+
+use scx_num::frame::Sense;
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_planar::{Segment, find_profiles};
+
+/// A drawn curve of a profile scene, in the pin's drawing order.
+#[derive(Clone, Copy)]
+enum Piece {
+    Line(usize),
+    /// Counter-clockwise from the first point to the second, on the circle of that index.
+    Arc(usize, usize, usize),
+}
+
+/// What a profile test asserts of the regions found.
+struct ProfileWant {
+    /// The areas, least first, with a tolerance each.
+    areas: Vec<(f64, f64)>,
+    /// The number of input pieces on the outline of the first profile.
+    outer_pieces: Option<usize>,
+    /// The number of holes of the first profile.
+    holes: Option<usize>,
+}
+
+struct ProfileCase {
+    key: &'static str,
+    scene: Scene,
+    pieces: Vec<Piece>,
+    /// The resolution `find_profiles` joins and cuts at, mm.
+    resolution: f64,
+    want: ProfileWant,
+}
+
+fn profile_segments(c: &ProfileCase, v: &[f64]) -> Vec<Segment> {
+    let pt = |i: usize| {
+        let (x, y) = pos(v, i);
+        Point2::new(x, y)
+    };
+    c.pieces
+        .iter()
+        .map(|p| match *p {
+            Piece::Line(l) => Segment::line(pt(c.scene.lines[l].0), pt(c.scene.lines[l].1)),
+            Piece::Arc(k, a, b) => {
+                Segment::arc(pt(c.scene.circles[k].0), pt(a), pt(b), Sense::Forward)
+            }
+        })
+        .collect()
+}
+
+/// Solves the scene with `scx-sketch`, finds the profiles of the solved curves, and compares.
+fn run_profile_case(c: &ProfileCase) -> Row {
+    let key = c.key.to_string();
+    let differs = |detail: String| Row {
+        key: key.clone(),
+        outcome: "differs",
+        detail,
+    };
+    let mut vals: Vec<f64> = c.scene.pts.iter().flat_map(|&(x, y)| [x, y]).collect();
+    vals.extend(c.scene.circles.iter().map(|&(_, r)| r));
+    let built = match build(&c.scene, &mut Vec::new(), &vals, &[]) {
+        Ok(b) => b,
+        Err(e) => return differs(format!("scene refused: {e}")),
+    };
+    let solved = match scx_solve(&built, &vals, Some(&vals), false, &Stop::new()) {
+        Got::Solved { values, .. } => values,
+        Got::Conflict { named } => return differs(format!("solve conflict {named:?}")),
+        Got::Cancelled => return differs("solve cancelled".into()),
+        Got::Refused(why) => return differs(format!("solve refused: {why}")),
+    };
+    let worst = c
+        .scene
+        .cons
+        .iter()
+        .flat_map(|&cn| residuals(&c.scene, cn, &solved))
+        .fold(0.0f64, |w, r| w.max(r.abs()));
+    if worst > MET || !worst.is_finite() {
+        return differs(format!("a constraint is off by {worst:.2e}"));
+    }
+    let Some(res) = Resolution::new(Length::from_mm(c.resolution)) else {
+        return differs("bad resolution".into());
+    };
+    let found = match find_profiles(
+        &profile_segments(c, &solved),
+        res,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    ) {
+        Ok(f) => f.profiles,
+        Err(e) => return differs(format!("find_profiles refused: {e:?}")),
+    };
+    let mut got: Vec<f64> = found.iter().map(|p| p.region.area()).collect();
+    got.sort_by(f64::total_cmp);
+    let mut diffs = Vec::new();
+    if got.len() != c.want.areas.len() {
+        diffs.push(format!(
+            "{} profiles {got:.6?}, wanted {}",
+            got.len(),
+            c.want.areas.len()
+        ));
+    } else {
+        for (g, &(a, tol)) in got.iter().zip(&c.want.areas) {
+            if (g - a).abs() > tol {
+                diffs.push(format!("area {g}, wanted {a} within {tol:e}"));
+            }
+        }
+    }
+    if let (Some(n), Some(p)) = (c.want.outer_pieces, found.first())
+        && p.outer_pieces.len() != n
+    {
+        diffs.push(format!(
+            "{} pieces on the outline, wanted {n}",
+            p.outer_pieces.len()
+        ));
+    }
+    if let (Some(n), Some(p)) = (c.want.holes, found.first())
+        && p.region.holes().len() != n
+    {
+        diffs.push(format!("{} holes, wanted {n}", p.region.holes().len()));
+    }
+    if !diffs.is_empty() {
+        return differs(diffs.join("; "));
+    }
+    Row {
+        key,
+        outcome: "match-truth",
+        detail: format!("{} profiles, areas {got:.6?}", got.len()),
+    }
+}
+
+fn plain(areas: &[(f64, f64)]) -> ProfileWant {
+    ProfileWant {
+        areas: areas.to_vec(),
+        outer_pieces: None,
+        holes: None,
+    }
+}
+
+/// The pin's `tangent_joint_end_plate`: the end plate of #14256. `held` puts the arcs' ends on
+/// the lines and circles with constraints (the solver places them); otherwise they stay where
+/// the pin's solver left them. The horizontal line is raised by `lift`.
+fn end_plate(lift: f64, held: bool) -> (Scene, Vec<Piece>) {
+    let mut s = Scene::new();
+    let knee_x = (50.0_f64.powi(2) - 11.125_f64.powi(2)).sqrt();
+    let top_left = s.pt(-14.0, 90.0);
+    let top_right = s.pt(14.0, 90.0);
+    let shoulder = s.pt(14.0, 48.0);
+    let knee = s.pt(knee_x, 11.125);
+    let right_top = s.pt(90.0, 11.125);
+    let right_bottom = s.pt(90.0, -11.125);
+    let step_bottom = s.pt(25.0, -11.125);
+    let step_top = s.pt(25.0, 0.0);
+    let arc_start = s.pt(24.999_999_999_949_498, 5.025_035_674_136_865e-5);
+    let arc_end = s.pt(0.000_225_212_847_214_982_2, 24.999_999_999_324_313);
+    let ledge_right = s.pt(0.0, 25.0 + lift);
+    let ledge_left = s.pt(-14.0, 25.0 + lift);
+    let big = s.circle(0, 50.0);
+    let small = s.circle(0, 25.0);
+    let mut pieces = Vec::new();
+    let mut ls = Vec::new();
+    for (a, b) in [(top_left, top_right), (top_right, shoulder)] {
+        ls.push(s.line(a, b));
+    }
+    let first = ls.len();
+    for (a, b) in [
+        (right_top, knee),
+        (right_bottom, right_top),
+        (step_bottom, right_bottom),
+        (step_top, step_bottom),
+    ] {
+        ls.push(s.line(a, b));
+    }
+    let arc_pos = first;
+    let (ledge, closing) = (
+        s.line(ledge_left, ledge_right),
+        s.line(top_left, ledge_left),
+    );
+    let step = ls[first + 3];
+    pieces.extend(ls[..first].iter().map(|&l| Piece::Line(l)));
+    pieces.push(Piece::Arc(big, knee, shoulder));
+    pieces.extend(ls[arc_pos..].iter().map(|&l| Piece::Line(l)));
+    pieces.push(Piece::Arc(small, arc_start, arc_end));
+    pieces.extend([ledge, closing].map(Piece::Line));
+    for p in [
+        top_left,
+        top_right,
+        shoulder,
+        knee,
+        right_top,
+        right_bottom,
+        step_bottom,
+        step_top,
+        ledge_right,
+        ledge_left,
+    ] {
+        s.add(C::Fix(p));
+    }
+    s.add(C::Rad(big, 50.0));
+    s.add(C::Rad(small, 25.0));
+    s.add(C::OnCirc(knee, big));
+    s.add(C::OnCirc(shoulder, big));
+    if held {
+        s.add(C::OnCirc(arc_start, small));
+        s.add(C::OnCirc(arc_end, small));
+        s.add(C::OnLine(arc_start, step));
+        s.add(C::OnLine(arc_end, ledge));
+    } else {
+        s.add(C::Fix(arc_start));
+        s.add(C::Fix(arc_end));
+    }
+    (s, pieces)
+}
+
+fn end_plate_area() -> f64 {
+    let knee = (50.0_f64.powi(2) - 11.125_f64.powi(2)).sqrt();
+    let corners = [
+        (25.0, -11.125),
+        (90.0, -11.125),
+        (90.0, 11.125),
+        (knee, 11.125),
+        (14.0, 48.0),
+        (14.0, 90.0),
+        (-14.0, 90.0),
+        (-14.0, 25.0),
+        (0.0, 25.0),
+        (25.0, 0.0),
+    ];
+    let polygon: f64 = (0..corners.len())
+        .map(|i| {
+            let ((x0, y0), (x1, y1)) = (corners[i], corners[(i + 1) % corners.len()]);
+            x0 * y1 - x1 * y0
+        })
+        .sum();
+    // A circular segment of radius r and sweep t has area r^2 (t - sin t) / 2.
+    let segment = |r: f64, sweep: f64| r * r / 2.0 * (sweep - sweep.sin());
+    polygon / 2.0 + segment(50.0, 48.0_f64.atan2(14.0) - 11.125_f64.atan2(knee))
+        - segment(25.0, core::f64::consts::FRAC_PI_2)
+}
+
+fn profile_cases() -> Vec<ProfileCase> {
+    let mut out = Vec::new();
+
+    // A square standing on a longer line, a line hanging across it 2e-5 from the corner.
+    {
+        let mut s = Scene::new();
+        let long = (s.pt(0.0, 0.0), s.pt(3.0, 0.0));
+        let l0 = s.line(long.0, long.1);
+        let [a, b, c, d] =
+            [(1.0, 0.0), (2.0, 0.0), (2.0, 1.0), (1.0, 1.0)].map(|(x, y)| s.pt(x, y));
+        let sides = [s.line(b, c), s.line(c, d), s.line(d, a)];
+        s.add(C::OnLine(a, l0));
+        s.add(C::OnLine(b, l0));
+        let (h0, h1) = (s.pt(1.0 - 2e-5, -0.5), s.pt(1.0 - 2e-5, 0.5));
+        let hang = s.line(h0, h1);
+        let mut pieces = vec![Piece::Line(l0)];
+        pieces.extend(sides.map(Piece::Line));
+        pieces.push(Piece::Line(hang));
+        out.push(ProfileCase {
+            key: "tests.rs::profiles_crossing_next_to_a_corner_keeps_the_corner",
+            scene: s,
+            pieces,
+            resolution: 1e-4,
+            want: plain(&[(1.0, 1e-4)]),
+        });
+    }
+
+    // A rectangle cut by a line, and a stray line ending 1e-3 from where it crosses a side.
+    {
+        let mut s = Scene::new();
+        let (ids, ls) = s.rect([(0.0, -1.0), (1.0, -1.0), (1.0, 1.0), (0.0, 1.0)]);
+        s.dimension_rect(ls, 1.0, 2.0);
+        s.add(C::Fix(ids[0]));
+        let (a, b) = (s.pt(-1.0, 0.0), s.pt(2.0, 0.0));
+        let cut = s.line(a, b);
+        let (c, d) = (s.pt(0.000_999_98, 0.000_009_9), s.pt(0.3, 0.6));
+        let stray = s.line(c, d);
+        let mut pieces: Vec<Piece> = ls.map(Piece::Line).to_vec();
+        pieces.extend([Piece::Line(cut), Piece::Line(stray)]);
+        out.push(ProfileCase {
+            key: "tests.rs::profiles_crossing_next_to_a_stray_end_still_splits",
+            scene: s,
+            pieces,
+            resolution: 1e-4,
+            // The stray end is 1e-5 from the cut line, inside the resolution, so the arrangement
+            // puts the cut at the end (9.9e-6 off the line): each half is off by half that
+            // times its width. The pin's exact 1e-9 is not asked of a resolution of 1e-4.
+            want: plain(&[(1.0, 1e-5), (1.0, 1e-5)]),
+        });
+    }
+
+    // A line overshooting a crossing line by 2e-5, a rectangle standing on it 1e-3 on.
+    {
+        let mut s = Scene::new();
+        let (a, b) = (s.pt(-2e-5, 0.0), s.pt(3.0, 0.0));
+        let base = s.line(a, b);
+        let (c, d) = (s.pt(0.0, -0.5), s.pt(0.0, 0.5));
+        let cross = s.line(c, d);
+        let x = 0.000_999_99;
+        let p: Vec<usize> = [(x, 0.000_009_9), (x, 1.0), (2.0, 1.0), (2.0, 0.0)]
+            .iter()
+            .map(|&(px, py)| s.pt(px, py))
+            .collect();
+        let mut pieces = vec![Piece::Line(base), Piece::Line(cross)];
+        for w in p.windows(2) {
+            pieces.push(Piece::Line(s.line(w[0], w[1])));
+        }
+        s.add(C::Fix(a));
+        out.push(ProfileCase {
+            key: "tests.rs::profiles_crossing_next_to_an_overshooting_end_keeps_the_corner_beside_it",
+            scene: s,
+            pieces,
+            resolution: 1e-4,
+            want: plain(&[(2.0 - x, 1e-4)]),
+        });
+    }
+
+    // A square whose side ends miss by 3e-5 to 5e-5. The pin leaves it open (its caller's join
+    // tolerance is tighter than the gaps); scx opens it at a resolution below the gaps and closes
+    // it at 1e-4, where every gap is within the resolution.
+    for (suffix, resolution, areas) in [
+        ("", 2e-5, vec![]),
+        ("#closes_at_1e-4", 1e-4, vec![(100.0, 1e-3)]),
+    ] {
+        let mut s = Scene::new();
+        let [bl, br, rb, tr, tl, lt, lb] = [
+            (0.0, 0.0),
+            (10.0, 0.0),
+            (10.000_05, 0.0),
+            (10.0, 10.0),
+            (0.0, 10.0),
+            (0.0, 10.000_03),
+            (0.0, 0.000_04),
+        ]
+        .map(|(x, y)| s.pt(x, y));
+        let pieces = [(bl, br), (rb, tr), (tr, tl), (lt, lb)]
+            .map(|(a, b)| Piece::Line(s.line(a, b)))
+            .to_vec();
+        out.push(ProfileCase {
+            key: leak(format!(
+                "tests.rs::profiles_keep_a_lone_short_piece_open{suffix}"
+            )),
+            scene: s,
+            pieces,
+            resolution,
+            want: plain(&areas),
+        });
+    }
+
+    // The end plate: arcs meeting lines at tangent joints, ends placed by the solver.
+    {
+        let (s, pieces) = end_plate(0.0, true);
+        out.push(ProfileCase {
+            key: "tests.rs::profiles_join_line_and_arc_ends_that_lie_on_each_other_at_a_tangent_joint",
+            scene: s,
+            pieces,
+            resolution: 1e-4,
+            want: ProfileWant {
+                areas: vec![(end_plate_area(), 1e-6)],
+                outer_pieces: Some(10),
+                holes: Some(0),
+            },
+        });
+    }
+
+    // Raised 1e-5, the line's end is off the arc's end by 2.25e-4: a real gap, the outline
+    // stays open (the arc's end stays where the pin's solver left it).
+    {
+        let (s, pieces) = end_plate(1e-5, false);
+        out.push(ProfileCase {
+            key: "tests.rs::profiles_join_line_and_arc_ends_that_lie_on_each_other_at_a_tangent_joint#lifted_1e-5_stays_open",
+            scene: s,
+            pieces,
+            resolution: 1e-4,
+            want: plain(&[]),
+        });
+    }
+
+    // The arc's end as the pin's solver left it is 2.25e-4 along the tangent from the line's end.
+    // The pin joins it because each end lies on the other curve; `find_profiles` joins within
+    // its resolution only, so the outline is open at 1e-4 (recorded in the as-built section as a
+    // gap) and closes at 3e-4.
+    {
+        let (s, pieces) = end_plate(0.0, false);
+        out.push(ProfileCase {
+            key: "tests.rs::profiles_join_line_and_arc_ends_that_lie_on_each_other_at_a_tangent_joint#pin_solver_ends_at_3e-4",
+            scene: s,
+            pieces,
+            resolution: 3e-4,
+            want: ProfileWant {
+                areas: vec![(end_plate_area(), 1e-3)],
+                outer_pieces: Some(10),
+                holes: Some(0),
+            },
+        });
+    }
+
+    // An imported outline of 3000 short segments is one profile naming every piece.
+    {
+        let n = 3000usize;
+        let mut s = Scene::new();
+        let at = |k: usize| {
+            let a = core::f64::consts::TAU * k as f64 / n as f64;
+            (100.0 * a.cos(), 100.0 * a.sin())
+        };
+        let mut pieces = Vec::new();
+        for k in 0..n {
+            let (p0, p1) = (at(k), at(k + 1));
+            let (a, b) = (s.pt(p0.0, p0.1), s.pt(p1.0, p1.1));
+            pieces.push(Piece::Line(s.line(a, b)));
+        }
+        // The regular n-gon of circumradius 100.
+        let area = 0.5 * n as f64 * 100.0 * 100.0 * (core::f64::consts::TAU / n as f64).sin();
+        out.push(ProfileCase {
+            key: "profiles.rs::an_imported_outline_of_short_segments_is_one_profile",
+            scene: s,
+            pieces,
+            resolution: 1e-7,
+            want: ProfileWant {
+                areas: vec![(area, 1e-6)],
+                outer_pieces: Some(n),
+                holes: Some(0),
+            },
+        });
+    }
+    out
+}
+
+fn profile_rows() -> Vec<Row> {
+    profile_cases().iter().map(run_profile_case).collect()
+}
+
+/// A key built at run time, kept for the process (a handful of short strings).
+fn leak(s: String) -> &'static str {
+    Box::leak(s.into_boxed_str())
 }

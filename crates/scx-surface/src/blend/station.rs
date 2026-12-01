@@ -179,6 +179,40 @@ fn uvs(x: [f64; 4]) -> [Point2; 2] {
     [Point2::new(u1, v1), Point2::new(u2, v2)]
 }
 
+/// The feet at the parameters `uv` (no solve, so off the station's root too): each
+/// support's point, its unit normal towards the ball, and its offset point and offset at
+/// `t` (research 80, `BL52d`: the sections of a closing piece). `None` where a jet or the
+/// spine's derivative is missing or a value is not finite.
+pub(super) fn feet_at(blend: &Blend, t: f64, uv: [Point2; 2]) -> Option<Placed> {
+    let [s1, s2] = blend.supports();
+    let [u1, u2] = uv;
+    let a = foot(&jet_at(s1.surface(), u1)?, s1.side().sign());
+    let b = foot(&jet_at(s2.surface(), u2)?, s2.side().sign());
+    let sj = blend.spine().jet::<1>(t, Approach::Above);
+    let (c, d) = (sj.point - Point3::ORIGIN, pick1(&sj.d));
+    let v = system(&a, &b, size_at(blend.size(), t), c, d);
+    let [c1, c2] = v.centres;
+    let all = [a.p, b.p, a.m, b.m, c1, c2];
+    (all.iter().all(|&x| vec_finite(x)) && v.radii.iter().all(|&r| finite(r))).then_some(Placed {
+        p: [a.p, b.p],
+        m: [a.m, b.m],
+        centres: v.centres,
+        radii: v.radii,
+    })
+}
+
+/// The feet [`feet_at`] reads.
+pub(super) struct Placed {
+    /// The points.
+    pub(super) p: [Vec3; 2],
+    /// The unit normals towards the ball.
+    pub(super) m: [Vec3; 2],
+    /// The offset points.
+    pub(super) centres: [Vec3; 2],
+    /// The offsets.
+    pub(super) radii: [f64; 2],
+}
+
 /// The station of `blend` at `t` (the parent module's docs), seeded at the rails.
 pub(super) fn solve(blend: &Blend, t: f64) -> Result<Station, StationError> {
     let [s1, s2] = blend.supports();

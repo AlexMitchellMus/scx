@@ -80,6 +80,7 @@ mod error;
 mod fill;
 mod free_cap;
 mod geom;
+mod handoff;
 mod insert;
 mod leave;
 mod overflow;
@@ -91,6 +92,7 @@ mod setback;
 mod size;
 mod trace;
 mod turn;
+mod wedge;
 
 pub use chain::{Chain, Link, sides};
 pub use corner::{
@@ -102,7 +104,7 @@ pub use error::{PlanError, TraceError};
 pub use fill::{
     FillContinuity, FillError, SetbackFill, SmoothFill, g1_scale, setback_fill, setback_fill_g2,
 };
-pub use geom::{BlendFace, FaceEnd, FaceRail, GeomError, Rib, faces};
+pub use geom::{BlendFace, FaceEnd, FaceRail, GeomError, Rib, Spoke, faces};
 pub use insert::{Blended, InsertError, MadeFace, MadeFill, NoItems, blend, blend_with};
 pub use leave::{Leave, leaves};
 pub use overflow::{OverflowPlan, Roll, RollWhy, plan_overflow};

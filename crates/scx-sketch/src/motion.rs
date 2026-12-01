@@ -9,8 +9,15 @@
 //! released again), fixed variables are constants. The point sought solves
 //!
 //! ```text
-//!   minimise ½|x - x0|²   subject to   c(x) = 0
+//!   minimise ½|x - x0|²_W   subject to   c(x) = 0
 //! ```
+//!
+//! in the metric `|e|²_W = Σ wᵢ eᵢ²`, where a coordinate of a point held on a curve (a point
+//! on a line or circle, a midpoint) weighs [`SLIDE_WEIGHT`] and every other weighs 1: such a
+//! point is placed relative to its curve, so it slides along the curve rather than the
+//! curve's other points moving (the pin's damping weights, research 79 `SK10b`). The
+//! iteration runs in the scaled coordinates `y = W^½ x`, where the metric is Euclidean; the
+//! text below is in those coordinates.
 //!
 //! with first-order optimality `x - x0 = -Jᵀλ` (the displacement is a combination of the
 //! constraints' gradients). Each step linearises the constraints at `x` and factors the Gram
@@ -48,6 +55,32 @@ const STEP_FLOOR: f64 = 1.0 / (1u64 << 50) as f64;
 const PIVOT_FLOOR: f64 = 1e-12;
 /// The tangent-step halvings tried before the iteration gives up.
 const HALVINGS: u32 = 30;
+/// The weight of a coordinate of a point held on a curve in the distance minimised: moving
+/// it costs a hundredth of moving any other (its scale `√w` is a tenth).
+pub(crate) const SLIDE_WEIGHT: f64 = 0.01;
+
+/// Each part variable's scale `√wᵢ` in the metric (see the module doc).
+fn scales(system: &System, cons: &[usize], vars: &[Var]) -> Vec<f64> {
+    use crate::system::Constraint;
+    let mut out = vec![1.0; vars.len()];
+    for c in cons.iter().filter_map(|&ci| system.constraints().get(ci)) {
+        let (Constraint::PointOnLine { p, .. }
+        | Constraint::PointOnCircle { p, .. }
+        | Constraint::Midpoint { m: p, .. }
+        | Constraint::OnCircle { p, .. }) = *c
+        else {
+            continue;
+        };
+        for v in [p.x, p.y] {
+            if let Ok(k) = vars.binary_search_by_key(&v.index(), |u| u.index())
+                && let Some(e) = out.get_mut(k)
+            {
+                *e = SLIDE_WEIGHT.sqrt();
+            }
+        }
+    }
+    out
+}
 
 /// Why a part's refinement ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -77,7 +110,7 @@ pub struct Refinement {
     /// Trial steps (each factors the Gram matrix once and evaluates the residuals at least
     /// once); one budget unit each.
     pub trials: u32,
-    /// The distance the part's variables ended from the start, `|x - x0|` (mm).
+    /// The distance the part's variables ended from the start, `|x - x0|` (mm, unweighted).
     pub moved: f64,
     /// Why it ended.
     pub end: MotionEnd,
@@ -90,7 +123,14 @@ struct Lin {
     rows: Vec<Vec<(usize, f64)>>,
 }
 
-fn linearize(system: &System, cons: &[usize], vars: &[Var], x: &[f64]) -> Option<Lin> {
+/// The rows are in the scaled coordinates: column `j` is divided by `scale[j]`.
+fn linearize(
+    system: &System,
+    cons: &[usize],
+    vars: &[Var],
+    scale: &[f64],
+    x: &[f64],
+) -> Option<Lin> {
     let mut out = Lin {
         c: Vec::new(),
         rows: Vec::new(),
@@ -107,7 +147,8 @@ fn linearize(system: &System, cons: &[usize], vars: &[Var], x: &[f64]) -> Option
                     .enumerate()
                     .filter_map(|(a, v)| {
                         let col = vars.binary_search_by_key(&v.index(), |u| u.index()).ok()?;
-                        Some((col, d.get(a).copied().unwrap_or(0.0)))
+                        let s = scale.get(col).copied().unwrap_or(1.0);
+                        Some((col, d.get(a).copied().unwrap_or(0.0) / s))
                     })
                     .collect(),
             );
@@ -296,6 +337,7 @@ pub(crate) fn refine(
         .filter_map(|&ci| system.constraints().get(ci))
         .map(crate::system::Constraint::rows)
         .sum();
+    let scale = scales(system, cons, vars);
     let dist = |x: &[f64]| norm(vars.iter().map(|v| val(x, *v) - val(x0, *v)));
     let mut rep = Refinement {
         first: ConstraintId::new(first),
@@ -310,11 +352,16 @@ pub(crate) fn refine(
         return Ok(rep);
     }
     let mut best: Vec<f64> = vars.iter().map(|v| val(x, *v)).collect();
-    let mut best_d = rep.moved;
+    let mut best_d = norm(
+        vars.iter()
+            .zip(&scale)
+            .map(|(v, s)| s * (val(x, *v) - val(x0, *v))),
+    );
     let ran = iterate(
         system,
         cons,
         vars,
+        &scale,
         x0,
         x,
         zone,
@@ -330,13 +377,13 @@ pub(crate) fn refine(
             *e = *b;
         }
     }
-    rep.moved = best_d;
+    rep.moved = dist(x);
     rep.end = ran?;
     Ok(rep)
 }
 
 /// The part linearised at a point: the largest residual and the two steps that make the
-/// linearisation hold at the least distance from `x0`.
+/// linearisation hold at the least distance from `x0`, in the scaled coordinates.
 struct Step {
     /// The largest `|residual|`.
     r: f64,
@@ -362,6 +409,7 @@ fn iterate(
     system: &System,
     cons: &[usize],
     vars: &[Var],
+    scale: &[f64],
     x0: &[f64],
     x: &mut [f64],
     zone: f64,
@@ -379,10 +427,14 @@ fn iterate(
         stop.check().map_err(|_| Halt::Cancelled)?;
         budget.charge(1).map_err(|_| Halt::Exhausted)?;
         rep.trials += 1;
-        let Some(lin) = linearize(system, cons, vars, x) else {
+        let Some(lin) = linearize(system, cons, vars, scale, x) else {
             return Ok(None);
         };
-        let e: Vec<f64> = vars.iter().map(|v| val(x, *v) - val(x0, *v)).collect();
+        let e: Vec<f64> = vars
+            .iter()
+            .zip(scale)
+            .map(|(v, s)| s * (val(x, *v) - val(x0, *v)))
+            .collect();
         let gram = Gram::new(&lin.rows, n);
         let back = |lambda: &[f64]| {
             let mut out = vec![0.0; n];
@@ -431,10 +483,10 @@ fn iterate(
         let mut t = 1.0;
         let mut next = None;
         for _ in 0..=HALVINGS {
-            for (k, v) in vars.iter().enumerate() {
+            for (k, (v, s)) in vars.iter().zip(scale).enumerate() {
                 let n = cur.normal.get(k).copied().unwrap_or(0.0);
                 let d = cur.tangent.get(k).copied().unwrap_or(0.0);
-                set(&mut trial, *v, val(x, *v) + n + t * d);
+                set(&mut trial, *v, val(x, *v) + (n + t * d) / s);
             }
             let Some(st) = at(&trial, rep)? else {
                 t *= 0.5;
@@ -459,7 +511,11 @@ fn iterate(
         }
         cur = st;
         rep.iterations += 1;
-        let d = norm(vars.iter().map(|v| val(x, *v) - val(x0, *v)));
+        let d = norm(
+            vars.iter()
+                .zip(scale)
+                .map(|(v, s)| s * (val(x, *v) - val(x0, *v))),
+        );
         if r_t <= zone && d <= start_d + zone {
             *best_d = d;
             for (b, v) in best.iter_mut().zip(vars) {
