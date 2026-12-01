@@ -12107,7 +12107,7 @@ faces_meeting query on each leave check, and it runs only at those ends.
   end, BL16's.
 
 **Measured** on the main box, perf stat instructions over t_fillets and blend_replay with
---test-threads 1, base and after back to back: pending (see wip note). The outcome diff over t_fillets is one row:
+--test-threads 1, base (main after BL29b) and after back to back, one P-core pinned, user-space count with no multiplexing: 6,518,066,976,979 to 6,518,382,070,852 (+315M, +0.005%). The added work is 3369's new build (w = 63) and `free_cap` at OnEndFace ends in `past_cap`. The outcome diff over t_fillets is one row:
 3369, setback to met. Every other case and every work count `w` is unchanged. blend_replay is
 unchanged. fillets_count.txt is re-blessed for that one named move.
 
