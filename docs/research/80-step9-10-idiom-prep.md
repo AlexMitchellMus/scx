@@ -14671,3 +14671,143 @@ taken, since nothing lands.
 **Open.** The port above; the `ve` bucket's next site; the 4 tangent touches; 968-90deg and 4726.
 
 Tests: none added, changed or removed.
+## BL7s as built (12-01)
+
+Row BL7s takes the 13 fillets rows still refused `BL7n: geom_rib_trace` or
+`geom_rib_needs_general` after BL7r. Under 04 §1 (12-01, parity first) the pin's method is
+ported as Sampled where no certified path exists. 8 rows move; 5 stay refused by name, none worse.
+
+**Causes, largest group first.**
+1. Tangent end, 5 rows: one rail end is where the round touches the end face, so
+   `|n_A × n_B| < 1e-3` and BL7r's march has no direction there:
+   - report-fillet-bar-top-edge-running-tangent-into-cylinder#3;
+   - report-peg-step-front-round-r2#3;
+   - every-block-cylinder-tangent-block-top-edge-r2-no-tangent-chain#3;
+   - report-fillet-concave-arc-bar-top-into-cylinder#3 and its solver-residues twin.
+2. Nets, 6 rows: BL7r held every NURBS round. 2708#3 and every-block curvature#3 build to
+   truth; chamfer-slot#25 and cov-junction#3 fall downstream (BL7q's finding); 16654
+   tube-joint#16 and 4143#3 do not march (below).
+3. A closed shoulder whose tangent end is where two branches of the cut cross:
+   12060-round-closed-shoulder-at-tangent-seam#0. The march stepped over the crossing and ran
+   round the loop until its length cap.
+4. Ends not on one cut: 1207-fillet-bar-top-edge-and-boss-arc-together#3, one rib's
+   non-tangent end has feet 2.47 mm apart on the two surfaces, so it is no cut by that face.
+
+`scx_ssi::general` does not cover the `needs_general` rows: the certified cut runs it first,
+and these rows are its refusals (`RibNeedsGeneral` from `cut_through`/`round_cut`).
+
+**What the pin does at a tangent end.** `blend/fillet_geom/tangent_end_rib.rs`
+(`sm_TangentEndRib`) builds the rib section by section from the tangent end, Krawczyk on
+graded pieces, and leaves the closing piece `[0, t*]` with no box. We keep one marcher (BL7r's)
+and give it the same shape: march from the regular end, close on the tangent end with a chord.
+
+**What landed.**
+- `rib_march::between`: if exactly one end is tangent, it marches from the other end and
+  closes on the tangent end (reversed back when the start is the tangent one). If both ends
+  are tangent, it still declines. The tangent end must have its two feet within `tol` and lie
+  within `reach` of its given place (`touching`).
+- `close`: the closing chord must leave the last station within `TURN` of the march tangent.
+  The end's feet are taken again by Gauss-Newton from the last station's parameters
+  (`Pair::foot`), so a periodic parameter does not wrap. Both pcurves' straight runs must map
+  within `tol` of the chord at 16 stations.
+- The march toward a tangent end:
+  - steps no further than half the way left, so it cannot jump a branch crossing (12060, the
+    concave pair);
+  - tries the close when a step fails near the end, before halving;
+  - lets a chord sag at most `TANGENT_SAG = 0.1` of `tol`. The face it bounds thins to nothing
+    there, so the area error is sag times the rib's length. At the full `tol`, 12060
+    (truth to 1e-5 mm^3) missed by 3.3e-5; at 0.1 it is 3e-6 off.
+- `Owed::RibTangentEnd` (scx-num `cert`, record kind `rib_tangent_end`), pin method
+  `blend::fillet_geom::tangent_end_rib`. It owes what `RibTrace` owes away from the end, plus a
+  bound on the closing piece where no Krawczyk box exists. Ribs with no tangent end keep
+  `RibTrace`.
+- Nets: `marched_rib` no longer refuses every NURBS round. A net's marched rib must lie in
+  the end face's uv box (`in_face_box`, period-aware), else the certified refusal stands.
+  The cut of the face's surface beyond the face is what failed downstream in BL7q;
+  chamfer-slot#25 and cov-junction#3 now stop at that check, refused as on main.
+
+**Decision: one marcher with a tangent close, not a second tangent-end tracer.**
+- For: one implementation per case. The pin's graded Krawczyk pieces are the certified form
+  of the same stations, which `Owed::RibTangentEnd` records as owed.
+- Against: the pin's section-by-section build from the tangent end is better conditioned
+  where the surfaces nearly coincide.
+- Adversarial check: the close is checked at 16 stations on both surfaces, and every moved
+  row meets its truth. A rib with too wide a near-tangent band fails the close and stays
+  refused.
+
+**Decision: the uv box, not a downstream retry, for nets.**
+- For: it is the exact cause BL7q found, and it is cheap (one pass over the control points).
+- Against: a concave net round whose end grows past its face's box would be refused. None is
+  in the corpus.
+
+**Rows moved** (`unsupported - pin=built BL7n: ...` to `built sampled pin=built`):
+- owed=RibTangentEnd:
+  - 12060-round-closed-shoulder-at-tangent-seam#0;
+  - every-block-cylinder-tangent-block-top-edge-r2-no-tangent-chain#3;
+  - report-fillet-bar-top-edge-running-tangent-into-cylinder#3;
+  - report-fillet-concave-arc-bar-top-into-cylinder#3;
+  - report-fillet-concave-arc-bar-top-into-cylinder-solver-residues#3;
+  - report-peg-step-front-round-r2#3.
+- owed=RibTrace (nets):
+  - 2708-fillet-curvature-continuous-angled-ends#3;
+  - every-block-cylinder-crease-block-top-edge-r2-curvature#3.
+
+Every one meets its truth (the 5 report/every-block/12060 rows to printed precision, 2708 to
+2.2e-8 relative).
+
+**Still refused by name (5).**
+- 1207-bar-top-and-boss#3 (`geom_rib_needs_general`): ends not on one cut (cause 4).
+- 16654-tube-joint#16 (`geom_rib_trace`): a net; the regular end does not correct onto
+  the cut.
+- 4143#3 (`geom_rib_trace`): a net; the step halves below `tol`.
+- chamfer-slot#25 and cov-junction#3 (`geom_rib_needs_general`): the rib leaves the end face's
+  box.
+
+**Tests added**: `rib_march::a_tangent_end_is_closed_on_by_a_chord`. It uses a cylinder r2
+about z and a cylinder r1 about y through (1,0,0), which touch at (2,0,0); the rib is
+`x = 1 + sqrt(1 - z^2)`, `y = sqrt(4 - x^2)`. The test marches both ways and checks:
+- the ends;
+- every vertex on both surfaces within 1e-9;
+- the chord midpoints within `tol`;
+- the y > 0 branch.
+
+**Test changed**: `closed_cliff::a_closed_round_at_a_tangent_cliff_stays_refused_by_name`
+became `a_closed_round_at_a_tangent_cliff_builds_to_its_truth`. It is the scx form of 12060's
+round, so it is now held to that case's hand-derived volume, to 1e-5 mm^3, and the body must
+check sound. This is on purpose: the refusal it pinned is the one this row lifts. No test is
+removed or weakened.
+
+**Cost** (instructions:u, whole case filtered, one pinned core, main 4e8cd095 against the
+branch; two runs each, which agreed to 1e-6):
+
+| case | main | branch | change |
+|---|---|---|---|
+| 2708 (now built) | 2.48e10 | 1.66e11 | +1.41e11 |
+| every-block curvature (now built) | 1.64e10 | 5.82e10 | +4.18e10 |
+| report-concave pair (now built) | 2.73e10 | 3.35e10 | +6.1e9 |
+| 12060 round (now built) | 1.34e9 | 4.25e9 | +2.9e9 |
+| every-block tangent (now built) | 1.21e9 | 2.86e9 | +1.7e9 |
+| report-bar-top (now built) | 9.07e8 | 2.37e9 | +1.5e9 |
+| report-peg-step (now built) | 1.20e9 | 2.67e9 | +1.5e9 |
+| cov-junction (refused) | 1.655e10 | 1.697e10 | +4.2e8 (+2.5%) |
+| 4143 (refused) | 1.322e11 | 1.326e11 | +4.1e8 (+0.3%) |
+| 16654 tube-joint (refused) | 3.319e10 | 3.327e10 | +8.5e7 (+0.3%) |
+| chamfer-slot (refused) | 4.910e9 | 4.911e9 | +1.0e6 |
+| 1207 bar-top-and-boss (refused) | 5.264e9 | 5.246e9 | -1.7e7 |
+
+No new build is over 3e11. Three refusals cost more because the net march now runs before it
+is refused: cov-junction by 2.5%, which is its march and the box check; 4143 and 16654 by
+0.3%.
+
+**Checks.**
+- fmt: clean.
+- clippy -p scx-blend -p scx-num -p scx-record -p scx-difftest --all-targets -D warnings:
+  clean.
+- xtask lint: passed.
+- nextest of scx-blend, scx-num and scx-record: 819 passed.
+- Full nextest of scx-difftest: 568 passed.
+- wasm32-wasip1 tests of scx-num, scx-algo and scx-nurbs: 162, 246 and 94 passed.
+- `xtask sampled-ledger`: 3 sites, 14 cases.
+- Re-blessed by hand: the 8 rows above.
+
+Sources: the pin's `tangent_end_rib.rs` and `two_pnts_intersection`, and BL7r's march.

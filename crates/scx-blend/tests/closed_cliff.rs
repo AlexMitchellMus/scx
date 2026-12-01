@@ -12,8 +12,8 @@
 //! its segment there. Summed over `z`, the whole ring is `pi d^2 (R + d / 3)` and a ring
 //! clipped on both sides `x = +-R` is `F(R + d) - F(R) - pi R^2 d`, with
 //! `F(r) = (2/3)(2 R r q + r^3 asin(R / r) - R^3 ln((r + q) / R))`, `q = sqrt(r^2 - R^2)`;
-//! one cap off is their mean. The round of the same shoulder (a torus nodal on `x = R`)
-//! stays refused by name, row `BL7n`.
+//! one cap off is their mean. The round of the same shoulder (a torus nodal on `x = R`) is
+//! cut where the torus touches the side, a tangent end: row `BL7s` marches it, Sampled.
 
 #![allow(
     clippy::unwrap_used,
@@ -215,9 +215,17 @@ fn a_closed_chamfer_is_the_same_bytes_twice() {
     );
 }
 
+/// The round `d = 2` of the shoulder (row `BL7s`, Sampled, owed `RibTangentEnd`) against
+/// the hand-derived volume of the pin's case `12060-round-closed-shoulder-at-tangent-seam`
+/// (the circular section `r = R + d - d sin t` at `z = d (1 - cos t)`, its disk clipped as
+/// the chamfer's ring is), to that case's 1e-5 mm^3.
 #[test]
-fn a_closed_round_at_a_tangent_cliff_stays_refused_by_name() {
+fn a_closed_round_at_a_tangent_cliff_builds_to_its_truth() {
     let body = shoulder();
-    let err = run(&body, &round(&body, 2.0)).unwrap_err();
-    assert_eq!(err.row(), Some("BL7n"), "{err:?}");
+    let out = run(&body, &round(&body, 2.0)).unwrap();
+    let b = &out.done.body;
+    sound(b);
+    let v = vol(b);
+    let want = 1_792.431_495_939_5;
+    assert!((v - want).abs() <= 1e-5, "{v} != {want}");
 }

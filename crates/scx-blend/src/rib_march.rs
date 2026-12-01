@@ -38,6 +38,15 @@ const LONG: f64 = 8.0;
 /// The most steps one march takes.
 const STEPS: u64 = 20_000;
 
+/// How many equal parts a closing chord onto a tangent end is checked at.
+const CLOSE: usize = 16;
+
+/// The share of the tolerance a chord toward a tangent end may sag. The face the rib
+/// bounds thins to nothing at that end, so the area it loses is the sag along the whole
+/// rib, not a band at the tolerance; at the full tolerance a closed shoulder's volume
+/// (`12060-round-closed-shoulder-at-tangent-seam`, truth to 1e-5 mm^3) missed by 3.3e-5.
+const TANGENT_SAG: f64 = 0.1;
+
 /// Why a march gave no rib.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Miss {
@@ -70,6 +79,8 @@ pub(crate) struct Marched {
     pub(crate) on: [Curve2; 2],
     /// The largest sampled distance of the polyline from either surface, in mm.
     pub(crate) gap: f64,
+    /// Whether one end is a tangent end, closed by a chord (row `BL7s`).
+    pub(crate) tangent_end: bool,
 }
 
 /// A point of both surfaces: its parameters on each and its place.
@@ -160,6 +171,30 @@ impl Pair<'_> {
         None
     }
 
+    /// The parameters on surface `k` of `q`, found by Gauss-Newton from `guess`; `None`
+    /// unless the point there is within the tolerance of `q` and inside the domain.
+    fn foot(&self, k: usize, guess: Point2, q: Point3) -> Option<Point2> {
+        let mut uv = guess;
+        for _ in 0..24 {
+            let e = self.eval(k, uv)?;
+            let r = q - e.p;
+            let (g11, g12, g22) = (e.su.dot(e.su), e.su.dot(e.sv), e.sv.dot(e.sv));
+            let det = g11 * g22 - g12 * g12;
+            if det.is_nan() || det.abs() <= 0.0 {
+                return None;
+            }
+            let (r1, r2) = (e.su.dot(r), e.sv.dot(r));
+            let du = (g22 * r1 - g12 * r2) / det;
+            let dv = (g11 * r2 - g12 * r1) / det;
+            uv = Point2::new(uv.x + du, uv.y + dv);
+            if (e.su * du + e.sv * dv).length() <= 1e-4 * self.tol {
+                break;
+            }
+        }
+        let ok = (self.eval(k, uv)?.p - q).length() <= self.tol && self.inside(k, uv);
+        ok.then_some(uv)
+    }
+
     /// The parameters' rates along `t` on surface `k` at `uv` (least squares).
     fn rates(&self, k: usize, uv: Point2, t: Vec3) -> Option<Point2> {
         let e = self.eval(k, uv)?;
@@ -239,14 +274,104 @@ pub(crate) fn between(
         return Err(Miss::Declined);
     }
     let start = pair.state(uv0).ok_or(Miss::Declined)?;
-    let t0 = pair.tangent(&start, chord).ok_or(Miss::Declined)?;
-    let first = pair.correct(uv0, p0, t0).ok_or(Miss::Declined)?;
     let fin = pair.state(uv1).ok_or(Miss::Declined)?;
-    let t1 = pair.tangent(&fin, chord).ok_or(Miss::Declined)?;
-    let last = pair.correct(uv1, p1, t1).ok_or(Miss::Declined)?;
-    if !((first.p - p0).length() <= reach && (last.p - p1).length() <= reach) {
-        return Err(Miss::Declined);
+    // A tangent end (row `BL7s`) has no direction: the march runs from the other end
+    // toward it and closes on it (see [`march`]); two tangent ends decline.
+    match (pair.tangent(&start, chord), pair.tangent(&fin, chord)) {
+        (Some(t0), Some(t1)) => {
+            let first = pair.correct(uv0, p0, t0).ok_or(Miss::Declined)?;
+            let last = pair.correct(uv1, p1, t1).ok_or(Miss::Declined)?;
+            if !((first.p - p0).length() <= reach && (last.p - p1).length() <= reach) {
+                return Err(Miss::Declined);
+            }
+            let (states, gap) = march(&pair, first, last, false, len, budget, stop)?;
+            polyline(&states, gap, false).ok_or(Miss::Declined)
+        }
+        (Some(t0), None) => {
+            let first = pair.correct(uv0, p0, t0).ok_or(Miss::Declined)?;
+            let last = touching(&pair, fin, p1, reach)?;
+            if (first.p - p0).length() > reach {
+                return Err(Miss::Declined);
+            }
+            let (states, gap) = march(&pair, first, last, true, len, budget, stop)?;
+            polyline(&states, gap, true).ok_or(Miss::Declined)
+        }
+        (None, Some(t1)) => {
+            let last = pair.correct(uv1, p1, t1).ok_or(Miss::Declined)?;
+            let first = touching(&pair, start, p0, reach)?;
+            if (last.p - p1).length() > reach {
+                return Err(Miss::Declined);
+            }
+            let (mut states, gap) = march(&pair, last, first, true, len, budget, stop)?;
+            states.reverse();
+            polyline(&states, gap, true).ok_or(Miss::Declined)
+        }
+        (None, None) => Err(Miss::Declined),
     }
+}
+
+/// The tangent end `st`, given as `p`: its feet on the two surfaces must be within the
+/// tolerance of each other and its place within `reach` of `p`, else declined.
+fn touching(pair: &Pair<'_>, st: State, p: Point3, reach: f64) -> Result<State, Miss> {
+    let a = pair.eval(0, st.uv[0]).ok_or(Miss::Declined)?;
+    let b = pair.eval(1, st.uv[1]).ok_or(Miss::Declined)?;
+    let ok = (a.p - b.p).length() <= pair.tol
+        && (st.p - p).length() <= reach
+        && pair.inside(0, st.uv[0])
+        && pair.inside(1, st.uv[1]);
+    if ok { Ok(st) } else { Err(Miss::Declined) }
+}
+
+/// The closing chord from `cur` to the tangent end `last`: the end's feet are taken again
+/// from `cur`'s parameters (so a periodic parameter does not wrap between them), both
+/// pcurves' straight runs must map within the tolerance of the chord at [`CLOSE`]
+/// stations, and the chord must leave `cur` within [`TURN`] of the march's tangent `t`.
+/// Returns the end with those feet and the largest distance.
+fn close(pair: &Pair<'_>, cur: &State, last: &State, t: Vec3) -> Option<(State, f64)> {
+    let c = last.p - cur.p;
+    let d = c.length();
+    if d.is_nan() || d <= 0.0 || c.dot(t) <= d * fmath::cos(TURN) {
+        return None;
+    }
+    let end = State {
+        uv: [
+            pair.foot(0, cur.uv[0], last.p)?,
+            pair.foot(1, cur.uv[1], last.p)?,
+        ],
+        p: last.p,
+    };
+    let mut gap: f64 = 0.0;
+    for i in 1..CLOSE {
+        let f = i as f64 / CLOSE as f64;
+        let q = cur.p + c * f;
+        for k in 0..2 {
+            let (u0, u1) = (cur.uv.get(k)?, end.uv.get(k)?);
+            let uv = Point2::new(u0.x + (u1.x - u0.x) * f, u0.y + (u1.y - u0.y) * f);
+            let off = (pair.eval(k, uv)?.p - q).length();
+            if off.is_nan() || off > pair.tol {
+                return None;
+            }
+            gap = gap.max(off);
+        }
+    }
+    Some((end, gap))
+}
+
+/// The march from `first` to `last`, the rib's states in order and the largest sampled
+/// gap. With `tangent`, `last` is a tangent end: the march closes on it by a chord
+/// ([`close`]) where a step fails or comes within reach of it, rather than landing by the
+/// tangent there, which does not exist.
+fn march(
+    pair: &Pair<'_>,
+    first: State,
+    last: State,
+    tangent: bool,
+    len: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Vec<State>, f64), Miss> {
+    let tol = pair.tol;
+    let chord = last.p - first.p;
     let hmax = len / 8.0;
     let mut h = len / 32.0;
     let mut cur = first;
@@ -261,7 +386,18 @@ pub(crate) fn between(
             return Err(Miss::Declined);
         }
         let to_end = last.p - cur.p;
-        if to_end.length() <= 1.5 * h && to_end.dot(t) > 0.0 {
+        if tangent && to_end.length() <= 1.5 * h {
+            if let Some((end, dev)) = close(pair, &cur, &last, t) {
+                gap = gap.max(dev);
+                states.push(end);
+                break;
+            }
+            // a tangent end is often where two branches of the cut cross: step short of
+            // it so the march does not jump the crossing, and close from nearer
+            if to_end.dot(t) > 0.0 {
+                h = h.min(0.5 * to_end.length());
+            }
+        } else if to_end.length() <= 1.5 * h && to_end.dot(t) > 0.0 {
             let tl = pair.tangent(&last, t).ok_or(Miss::Declined)?;
             let d = to_end.length();
             let landed = (|| {
@@ -297,6 +433,9 @@ pub(crate) fn between(
                 return None;
             }
             let dev = pair.chord_ok(&cur, &st, t)?;
+            if tangent && dev > TANGENT_SAG * tol {
+                return None;
+            }
             Some((st, tn, dev))
         })();
         if let Some((st, tn, dev)) = next {
@@ -307,17 +446,27 @@ pub(crate) fn between(
             t = tn;
             h = (h * 1.5).min(hmax);
         } else {
+            // Toward a tangent end the surfaces' normals close up and the step fails
+            // short of it: close from here where the chord holds.
+            if tangent
+                && to_end.length() <= hmax
+                && let Some((end, dev)) = close(pair, &cur, &last, t)
+            {
+                gap = gap.max(dev);
+                states.push(end);
+                break;
+            }
             h *= 0.5;
             if h.is_nan() || h <= tol {
                 return Err(Miss::Declined);
             }
         }
     }
-    polyline(&states, gap).ok_or(Miss::Declined)
+    Ok((states, gap))
 }
 
 /// The degree-1 curve through the states' points, on chord length, and its pcurves.
-fn polyline(states: &[State], gap: f64) -> Option<Marched> {
+fn polyline(states: &[State], gap: f64, tangent_end: bool) -> Option<Marched> {
     let mut s = Vec::with_capacity(states.len());
     let mut acc = 0.0;
     let mut prev: Option<Point3> = None;
@@ -348,6 +497,7 @@ fn polyline(states: &[State], gap: f64) -> Option<Marched> {
         over: Extent1d::new(*s.first()?, *s.last()?)?,
         on: [on(0)?, on(1)?],
         gap,
+        tangent_end,
     })
 }
 
@@ -490,6 +640,74 @@ mod tests {
         for (uv, p) in pa.points().iter().zip(pts) {
             let q = a.point(Point2::new(uv[0], uv[1]));
             assert!((q - Point3::new(p[0], p[1], p[2])).length() <= 1e-9);
+        }
+    }
+
+    /// A cylinder of radius 1 across the y axis touching `x^2 + y^2 = 4` at `T = (2, 0, 0)`,
+    /// where both normals are `+x`: their cut through `y > 0` is
+    /// `(x(z), sqrt(4 - x(z)^2), z)`, `x(z) = 1 + sqrt(1 - z^2)`, and reaches `T` at `z = 0`
+    /// as a tangent end. Marched either way between `z = 0.8` and `T`, it ends exactly at
+    /// `T`, every vertex is on both cylinders, every chord's middle within the tolerance,
+    /// and it stays on the `y > 0` branch.
+    #[test]
+    fn a_tangent_end_is_closed_on_by_a_chord() {
+        let a = cylinder(2.0);
+        let frame = Frame::new(
+            Point3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let b =
+            Surface::Cylinder(Cylinder::new(frame, Length::from_mm(1.0), Sense::Forward).unwrap());
+        let rib = |z: f64| {
+            let x = 1.0 + (1.0 - z * z).sqrt();
+            Point3::new(x, (4.0 - x * x).sqrt(), z)
+        };
+        let t = Point3::new(2.0, 0.0, 0.0);
+        let off = |q: Point3| {
+            let ra = (q.x * q.x + q.y * q.y).sqrt();
+            let rb = ((q.x - 1.0) * (q.x - 1.0) + q.z * q.z).sqrt();
+            ((ra - 2.0).abs(), (rb - 1.0).abs())
+        };
+        for flip in [false, true] {
+            let mut ends = [feet(&a, &b, rib(0.8)), feet(&a, &b, t)];
+            if flip {
+                ends.reverse();
+            }
+            let mut budget = Budget::new(1_000_000);
+            let m = between(
+                &a,
+                &b,
+                [None, None],
+                ends,
+                TOL,
+                1e-6,
+                &mut budget,
+                &Stop::new(),
+            )
+            .unwrap();
+            assert!(m.tangent_end);
+            assert!(m.gap <= TOL);
+            let Curve::Nurbs(c) = &m.curve else {
+                panic!("a polyline")
+            };
+            let pts: Vec<Point3> = c
+                .points()
+                .iter()
+                .map(|v| Point3::new(v[0], v[1], v[2]))
+                .collect();
+            assert!(pts.len() > 8);
+            let (first, last) = (pts[0], pts[pts.len() - 1]);
+            let (from, to) = if flip { (t, rib(0.8)) } else { (rib(0.8), t) };
+            assert!((first - from).length() <= 1e-9 && (last - to).length() <= 1e-9);
+            for w in pts.windows(2) {
+                let (da, db) = off(w[0]);
+                assert!(da <= 1e-9 && db <= 1e-9, "vertex off: {da:e} {db:e}");
+                assert!(w[0].y >= 0.0 && w[0].z >= -1e-12, "on the y > 0 branch");
+                let (da, db) = off(w[0].midpoint(w[1]));
+                assert!(da <= TOL && db <= TOL, "chord off: {da:e} {db:e}");
+            }
         }
     }
 
