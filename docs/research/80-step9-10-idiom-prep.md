@@ -11624,6 +11624,26 @@ call changes.
 - **Tests.** Added `a_nurbs_loop_of_many_spans_has_its_area_decided` (scx-brep; it now guards `adapt_sign`). None
   changed or removed. `booleans_count.txt` re-blessed (the two lines above).
 
+## BL29 as built (12-01)
+
+BL29 (every edge of a convex polyhedron chamfered, each vertex a plane-only corner in closed form, no setback search) was built inside BL22 (80 BL22 as built). What remained was the proof against the brep-bench octahedron cases, which had no recipe because the recipe layer had no polyhedron constructor. This row adds that constructor and the closed-form test, and changes no library code.
+
+**The pin.** `classify_chamfer` has per-count cases and sends four or more non-coplanar chamfers to the old patches (F4, F14). It has no polyhedron constructor in `solidcore-ops` (only `smlib`'s kernel `convex_polyhedron`, not exported), so the pin side of the recipe is refused by name (`no pin polyhedron constructor`). BL22's polytope clipping replaced the per-count cases; one implementation serves both corner options and every count, and a result is built (and checked: `Class::Solid`, contract with contacts refused) or refused by name under BL22b. No Unknown tier.
+
+**Built.**
+- `Solid::Polyhedron { corners, rings }` in the bench recipe layer, read by `scx_make::polyhedron` (the pin side refuses). `octahedron(a)` is `|x|+|y|+|z| <= a`.
+- Recipes `chamfer/octahedron-all-edges` (`ChamferCorner::Facet`) and `chamfer/octahedron-all-edges-mitered` (the default `Mitre`): every edge `Meas::Equal(sqrt 6)`. A recipe for `fillet/octahedron-all-edges` (`Round(2)`); `rectangular-pyramid-all-edges` stays without one.
+- Test `the_octahedron_chamfered_everywhere_has_the_closed_form_volume` (scx-blend `chamfer_apex.rs`): r 10, d = sqrt 6. Mitred: 20 faces, volume 2944/3. Facet: 26 faces, volume 2752/3 (the case's closed forms, not polytope sums).
+
+**Result (bbench, `--no-pin`, truth at 1e-6).** Both chamfer cases build (`scx 1/0/0` each) with the closed-form volume and area. The fillet case builds a wrong body (`dV 2.3e-2, dA 2.7e-2`): four rounds meeting at an octahedron vertex are not closed by the sphere patch. It is a finding, not fixed here (Open).
+
+**Work.** No library code changed, so every existing path's count is unchanged by construction (the blend code in `t_fillets` is the same binary code; no perf stat of `t_fillets` was taken for that reason). New: `perf stat -e instructions:u` of `bbench` on one case, recipe plus scx build plus the volume and area measure: 874.4 M (facet) and 877.2 M (mitred); an empty selection of the same binary is 4.5 M.
+
+**Tests.** Added `the_octahedron_chamfered_everywhere_has_the_closed_form_volume`. None changed or removed.
+
+**Checks.** `cargo fmt --check` clean; `cargo clippy -p scx-blend -p scx-bench --all-targets -- -D warnings` clean; `cargo nextest run -p scx-blend -p scx-offset`: 495 passed, 6 skipped; `cargo run -q -p xtask -- lint`: `lint: passed`. Difftest not run (no blend code outside the bench changed).
+
+**Open.** The fillet octahedron's wrong body: find why the four-round vertex is not closed by the sphere patch, then build it or refuse by name. `rectangular-pyramid-all-edges` needs a recipe (a polyhedron with a skew vertex: the facet is refused, the mitre builds).
 
 ## BL28 as built (12-01)
 
@@ -11762,3 +11782,137 @@ on `t_fillets`; the amendment removes them from release.
 reject than `apart` for curved end faces (a pair is asked whenever neither face is a plane).
 
 Sources: the pin (`band_cuts.rs`, `round_room.rs`); 80 BL40 as built and its 04 row; 80 BL7a as built (open question 1). No outside source was read: the design reuses a certified test already ruled on, and the new reject (`apart`) is a plain half-space bound.
+
+## BL36b as built (12-01)
+
+**Outcome: no code change. BL36e (80 BL36e as built) already builds the row's cases; BL36b adds the missing closed-form test and closes the row.**
+- The row named 2893 (a chamfer rim past its wall, refused as `Section`). On c4c9bd06 every 2893 call is built or refused as the pin does: `-past-the-bottom#3` builds to truth (BL36e), `-across-the-whole-top-is-a-cone#3` builds to truth, the elliptical rim builds, and the two `-refused` calls are refused by the pin too (`trace_size`, `trace_too_tight`). No t_fillets or blend_replay call is refused as `blend_unrolled Section` for a chamfer rim; neither count file has one (the two `Section` rows left are `setback` rows of the corner solver).
+- The pin: a chamfer rim whose chord runs past its wall goes to the same `TrimAtCreases` as a round (`fillet_overflow.rs`): the cone sheet continued past the faces and cut at the crease. BL36e ported that on the crease path (cone about the edge axis, one boolean). BL36's `At::rim` (analytic roll, circles only, `RollWhy::Section` for a chord) is left as it is: a chamfer-only analytic roll would be a second implementation of a case the certified boolean path already covers, so there is none.
+
+**Test added** (`crates/scx-blend/tests/overflow.rs`): `a_disc_rim_chamfer_past_its_wall_is_a_cone_onto_the_bottom`. A disc R13 x 2, top rim chamfered 3 and 3: the cone `z = 12 - rho` uses up the wall and meets the bottom at rho = 12, the cone band running onto the plane square to the axis. Volume `338 pi - 286 pi / 3` to 1e-9 (closed form of the cone band and planes), 3 faces, the bottom rim at rho = 12, the body passes `scx_check` as a solid. This is BL36's disc round test with the chamfer. No test removed or changed; fillets_count and blend_replay_count are not re-blessed.
+
+**Counts.** No source changed, so no existing path costs more: the compiled kernel is identical to c4c9bd06, and the before/after `perf stat` instructions over t_fillets and blend_replay are equal by construction (not re-run).
+
+**Open.** `Chamfer::Angle` and unequal distances past the wall use the same crease path; no closed-form test beyond the equal case. A Q tilted against the axis stays refused.
+
+Sources: 80 BL36 and BL36e as built, the pin's `fillet_overflow.rs` (reference only). No outside source was read.
+## BL35j as built (12-01)
+
+**Task.** Row BL35j: the tangent Mixed corner, refused since BL35 as `Unsupported{row:"BL35j"}` (peg front and concave chamfers, d2). Define the corner's treatment and its truth first; build it where it can be certified; elsewhere keep the refusal by name with a typed cause.
+
+**Which calls reach it.** The guard (`runout::rails_cross`, BL35's `runs_out_into_mixed` renamed) routes 7 t_fillets calls, all reported on main as `BL9: blend_corner Mixed` (the row name was lost: `InsertError::Corner` derives its row from the corner's kind, so the `BL35j` placeholder never reached the outcome):
+
+- peg front and concave chamfers together d2; peg front and concave rounds together r2 and r5; the same rounds r2 on the peg read back from STEP;
+- the solver-residues peg (the same body moved by about (0.489, 0.058, 0), its edges off by residues of 1e-9), rounds r2, r5 and r7 together.
+
+The pin builds all 7.
+
+**What the pin does.** Pinned SMLib builds a 3x2 mixed-convexity corner (`SmFillet3x2MixedConvexityCorner`) across the crossed rails; on this peg it stood 6.5e-3 out of the front face (WR-710), so the pin first refused it (`MIXED_CORNER_RAILS_CROSS`) and then, under `fillet_blend_corner` (WR-697's 2026-11-02 Mixed addendum, smlib#82, solidcore #2360), builds the blend corner's **Mixed** event (`blend::blend_corner::mixed`, about 3800 lines with its `algebra`):
+
+- `classify_mixed`: a vertex `V` of three edges, two blended of opposite convexity continuing each other G1 on a common plane `T` (the bar's top), the third edge a straight tangent seam between their other faces `F1` (the front face) and `F2` (the cylinder). The drafted peg adds a fourth edge beyond the seam (scx routes that one to the setback, `Crowded`).
+- The rails on `T` cross at `X`. Each blend is trimmed along the other's rail on `T` swept along `T`'s normal: the convex blend `B1` from `X` to `A`, its rail on `F1`; the concave `B2` from `X` to `B`, its rail on `F2`. On the wall the corner runs along `B1`'s rail from `A` to `P` on the seam's line, up that line past `V` to `Q` on `B2`'s rail, and back along it to `B`.
+- The corner is two faces split along a curve `X–V` in `T`: `L (X, A, P, V)` with `B1` and `U (X, V, Q, B)` with `B2`, each a Coons patch in R^4, bicubically blended and G1 to its blend, the walls and each other for rounds, bilinear (G0) for chamfers.
+- The pin grades it on geometry only: within the unblended box, a vertex at `X` to 1e-14, G1 to 1.1e-11 rad, and the volume outside the corner's boxes against its closed form. The fork's and the pin's total volumes differ by 1.3e-6 relative inside the corner box, which was not investigated.
+
+**What is true, case by case.** The peg: bar `0 ≤ x ≤ 40`, `0 ≤ y ≤ 16`, `0 ≤ z ≤ 10`, half-disc end and cylinder `R = 8` about `(40, 8)` up to `z = 20`; `V = (40, 0, 10)`, `T: z = 10`, `F1: y = 0`, `F2` the cylinder, the seam the line `x = 40, y = 0`. For blends of size `d` (round radius `r = d`, or equal chamfer distances `d`), the rails on `T` are `y = d` and the circle of radius `8 + d` about the axis. Then:
+
+| point | where | d = 2 (rounds r2, chamfers d2) | d = 5 | d = 7 (residues peg, from its `V`) |
+|---|---|---|---|---|
+| `X` | `V + (−√(32d), d, 0)` | (32, 2, 10) | (27.3509, 5, 10) | `V` + (−14.9666, 7, 0) |
+| `A` | `B1`'s rail on `F1` at radius `8 + d`: `V + (−√(d² + 16d), 0, −d)` | (34, 0, 8) | (29.7530, 0, 5) | `V` + (−12.6886, 0, −7) |
+| `B` | `B2`'s rail on `F2` at `y = d`: `V + (−√(16d − d²), d, d)` | (34.7085, 2, 12) | (32.5838, 5, 15) | `V` + (−7.9373, 7, 7) |
+| `P`, `Q` | the seam's line at `z = 10 ∓ d` | (40, 0, 8), (40, 0, 12) | (40, 0, 5), (40, 0, 15) | `V` ∓ (0, 0, 7) |
+
+The edges `A–P` (a line), `P–V–Q` (the seam's line) and `Q–B` (a circle of radius 8 at `z = 10 + d`) are exact. `X–A` is `B1` cut by the cylinder of radius `8 + d` about the axis (for the chamfer, the plane `z − y = 8` cut by it: an ellipse arc), and `B–X` is `B2` cut by the plane `y = d` (for the chamfer, the cone `ρ = 20 − z` cut by it: a hyperbola arc). The faces `L` and `U` are the pin's Coons patches over those boundaries and the split curve `X–V`. They have no closed form, so no case has a closed-form volume. What is true of every case is the construction and these invariants:
+
+- the vertices above, to the solvers' accuracy;
+- the result inside the unblended box (0, 0, 0)..(48, 16, 20), the corpus truth (`source: invariants`);
+- G0 across the corner's seams for the chamfer, G1 for rounds;
+- the volume outside the box of `x ≥ min(x_X, x_A)` equal to the two blends' closed forms there (prism sections along the front edge, the concave section by Pappus).
+
+The step-reimported and residues pegs are the same construction on their own `V`.
+
+**Decision: keep the refusal, with a typed cause; do not build the corner yet.**
+
+- For:
+  - The pin's corner is two R^4 Coons patches whose only grade is invariants, about 3800 lines. A certificate for it needs: containment of each patch's Bézier hull within the half-spaces of `F1`, `T` and the box; G1 across its seams with a bound; and no crossing of the trimmed blends. Nothing in scx gives these for a Coons patch today. A port without them is the uncertified tier, which the rules forbid.
+  - The pinned corner it replaced stood out of the front face. The failure mode is exactly the one an invariant-only grade misses at a finer scale.
+- Against: 7 calls the pin builds stay unsupported.
+- Considered, and refused:
+  - *The independent blends.* Each blend is built on the original faces and the two are combined; for d2 that gives V = V0 − 74.1306 + 41.6568, exact. The concave chamfer's fill then overhangs the front chamfer's cut between `X` and `V`, a re-entrant ledge rather than a corner, and for rounds it breaks the G1 truth. It is not the corner either kernel defines.
+  - *BL11's two passes.* Pass 1's run-out end is cut against the front face, and pass 2 then blends the new front edge, a chain of the old line and the hyperbola of that cut with a crease between them (at (34, 0, 10) for d2). That is a different corner, with no truth either. BL35 measured 9393.03 for d2 against the pin's 9383.37.
+- Adversarial check: could some of the 7 be certified by a narrower construction, the chamfer alone (bilinear patches, G0)? The bilinear patch over the boundaries `X–A–P–V` (ellipse arc, line, line, curve in `T`) is not planar (`X` is at `y = 2`, the rest of `L`'s boundary near `y = 0`). Its containment in `y ≥ 0` still needs the hull certificate above. So the chamfer needs the same certificate as the rounds, and no case is cheaper.
+
+**Built.**
+
+- `CornerRoute::RailsCross { edges }` (new) replaces `Unsupported { row: "BL35j" }`, from `runout::rails_cross`, which returns the touching pair. The guard and its order of work are unchanged.
+- `InsertError::RailsCross { vertex, edges }` (new): name `blend_rails_cross`, kind `Unsupported`, no row. It says which two blends cross, where. The 7 calls now report it instead of `BL9: blend_corner Mixed`.
+
+**Tests.** Added: `crates/scx-blend/tests/rails_cross.rs`, `the_peg_s_front_edge_and_concave_arc_together_are_refused_as_crossing_rails`. On the peg (bar ∪ cylinder), the front edge and the concave arc, rounded r2 and r5 and chamfered d2, are each refused as `RailsCross` naming both edges, `blend_rails_cross`, `Unsupported`, no row. No test was changed or removed.
+
+t_fillets: re-blessed for the 7 moves named above (`unsupported` → `unsupported`, cause `BL9: blend_corner Mixed` → `blend_rails_cross`; rank unchanged). Nothing else moved. One other line changed in the bless and was put back by hand: 851 fillet-arc-then-top-front's cause is a debug dump of an unfinished draft, and a recorded accuracy inside it read 4.4987e-5 against main's 4.4283e-5. That call does not reach this corner, so main's line is kept. (A dump that varies between runs is worth a look on its own.)
+
+**Work.** No work is added by construction. The guard does the same touch tests and then the same run-out tests, in the same order, and now returns the pair it found. Measured with `perf stat -e instructions:u`, main (c4c9bd06) then this branch, back to back in one lane on one host:
+
+| test | main | BL35j | change |
+|---|---|---|---|
+| `t_fillets::fillets_corpus_progress` | 6 491 942 096 794 | 6 492 302 561 070 | +0.006 % |
+| `t_blend_replay::blend_replay_progress` | 84 150 424 699 | 84 163 722 961 | +0.016 % |
+
+Both runs include the pin's work and every core's scheduling. These differences are within the spread other rows measured between runs of one binary.
+
+**Checks.**
+
+- fmt: clean.
+- `clippy -p scx-blend -p scx-offset --all-targets -D warnings`: clean.
+- `xtask lint`: passed.
+- nextest scx-blend + scx-offset: 497 passed, 6 skipped.
+- full scx-difftest: 567 passed, 1 skipped.
+
+**Open.**
+
+- **The certified Mixed corner (proposed row BL35m).** Port the pin's `blend_corner::mixed` in scx idiom: the trims along the swept rails, the six-vertex topology as one Insert constructor, and the Coons patches. Its certificate has three parts: each patch's Bézier hull inside the walls' half-spaces and the box, a bound on the G1 defect across its seams, and room for the trimmed blends. It would move the 7 calls, graded by the invariants above.
+
+Sources:
+
+- the pin: `blend/blend_corner/mixed.rs` (header and `classify_mixed`); WR-697 and its 2026-11-02 Mixed addendum; WR-710 and its addenda; the corpus cases' `expected` blocks;
+- 80 BL35 as built;
+- Várady, Martin and Vida's blend survey (vertex blends of mixed convexity as n-sided patches), for the reading that the corner is a free-form patch with no closed form.
+
+
+## BL54c as built (12-01)
+
+Row BL54c: the held-setback switch is retired. A chamfer's setbacks are held at every station in one case only, the pin's stationwise case: the chain's planar wedges conflict and the asked setbacks are equal (`Chamfer::Equal`, or `Distances` of two equal lengths). Every other chamfer takes fixed offsets at its link's wedge, the one path BL54a and BL54b established.
+
+**What the pin does.** `two_offsets.rs` sets `stationwise = conflicting_planes && uniform && Distances([a, b]) with a == b`, and uses `at_every_station` for those edges only. Every other edge takes `ChamferDefinition::new(size, wedge)` at its wedge: the chain's planar anchor, the link's own wedge where planar wedges conflict, or `unfolded_wedge` where there is no planar link. The pin has no fold check where a planar link keeps the planar wedge. Kept: all of it. `uniform` (no differently sized chamfer on the same chain) always holds here, since one size is asked for a whole chain.
+
+### The moves
+
+- `trace::run`: the held branch was `m.conflicting || !m.fixed`. It is now `m.conflicting && first == second`. Two cases move from held setbacks to fixed offsets:
+  - unequal setbacks on a chain with a planar link, not conflicting: fixed offsets at the planar wedge (was held);
+  - conflicting planar wedges with unequal setbacks: fixed offsets at the link's own wedge (was held).
+- `Measured::fixed` and its setting in `wedge::unfold` are removed: nothing reads them. `unfold` still moves an unequal chain without a planar link past its fold, and leaves a link with a planar link at the planar wedge.
+- The BL54 fold proof (`in_wedge`, `trace_leaves_wedge`) now guards only the stationwise case. A fixed-offset fold along a march is refused by the march's own `Folds`, as for any offset round.
+- No other path moved: exact classes, rounds and chains between planes are as before.
+
+### Outcomes
+
+- t_fillets and t_blend_replay: no call changes outcome. Blessing both count files with the branch binary and with the base binary gives the same two line differences against the committed files (`851-fillet-arc-then-top-front#3` text, and `blend_hollow ... #with_the_inside_round` refused instead of BL16), so those two are drift already on main, not this change; the files are left as committed.
+- Truth volumes: unchanged.
+
+### Work counts (perf stat, instructions:u, same host back to back, `--test-threads=1`)
+
+| Suite | Base | Branch | Change |
+|---|---|---|---|
+| t_fillets | 6492039458270 | 6491756275303 | -283182967 (-0.004%) |
+| t_blend_replay | 84153457584 | 84153853464 | +395880 (+0.0005%) |
+
+A second base run of t_fillets in the first session gave 6492687159114 (host load moves it by about 0.01%), so both changes are within the run-to-run spread: no call in either corpus reaches the retired held branch.
+
+### Tests
+
+No test is changed or removed. Full unfiltered nextest of scx-blend passes. `an_unequal_chamfer_takes_offsets_that_do_not_fold_where_the_wedge_varies` and the seam tests still hold; no corpus or test call took the retired branch with a result that differed. No new test was added: the stationwise case's held body and the offsets path are both covered by the tests above, and the retired cases (unequal sizes beside a planar link; conflicting planes with unequal sizes) have no corpus call that builds today.
+
+### Open
+
+- A fixed-offset chamfer of unequal sizes with a planar link has no fold bound, as in the pin; a fold is refused along the march.
