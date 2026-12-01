@@ -70,7 +70,7 @@ fn front_top(body: &Brep) -> EdgeId {
                 let m = curve.point(interval.mid());
                 (m.y.abs() < 1e-9 && (m.z - 10.0).abs() < 1e-9).then_some((m.x, e.id()))
             }
-            _ => None,
+            EdgeShape::Collapsed => None,
         })
         .collect();
     found
