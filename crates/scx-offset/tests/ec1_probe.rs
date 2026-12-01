@@ -250,11 +250,13 @@ fn equal_bore_cross(offset: f64) -> Result<Brep, String> {
 }
 
 /// A bore crossed by an equal-radius cylinder whose axis misses the bore's by 1e-5: the Steinmetz
-/// solid of the two bores, to within the miss.
+/// solid of the two bores, to within the miss. At the tolerance itself the axes are no longer
+/// snapped to meet (the snap must now clear the tolerance by the rounding), and the general
+/// path refuses the near-meeting pair by name.
 #[test]
-fn equal_bore_crossed_by_a_cylinder_missing_by_a_hair_is_a_defect() {
+fn equal_bore_crossed_by_a_cylinder_missing_by_a_hair_is_refused_by_name() {
     let want = 8000.0 - 2.0 * PI * 9.0 * 20.0 + 16.0 * 27.0 / 3.0;
-    refused(&equal_bore_cross(1e-5), "LooseSection");
+    refused(&equal_bore_cross(1e-5), "Unresolved");
     refused(&equal_bore_cross(1e-3), "Loops");
     // exactly crossing, and a miss far inside the tolerance, both build
     truth(&equal_bore_cross(0.0), want, 1e-9);
@@ -262,7 +264,7 @@ fn equal_bore_crossed_by_a_cylinder_missing_by_a_hair_is_a_defect() {
 }
 
 #[test]
-#[ignore = "EC1: unnamed Defect (LooseSection) on a valid bore crossing, equal radii with axes 1e-5 apart"]
+#[ignore = "EC1: refused (SsiPair Unresolved) on a valid bore crossing, equal radii with axes 1e-5 apart"]
 fn equal_bore_crossed_by_a_cylinder_missing_by_a_hair_builds() {
     truth(
         &equal_bore_cross(1e-5),
@@ -283,18 +285,20 @@ fn cylinders_overlapping_by_the_tolerance() {
         PI * 9.0 * (20.0 - t),
         1e-9,
     );
-    // side by side: the tolerance, and twice it
+    // side by side: the tolerance is refused by name; twice it is one solid less the lens
+    // (the coincident pieces now placed by the face's exact test)
     refused(
         &run(&a, &cyl([6.0 - t, 0.0, 0.0], 3.0, 10.0), BooleanOp::Union),
         "Pcurve",
     );
-    refused(
+    truth(
         &run(
             &a,
             &cyl([6.0 - 2.0 * t, 0.0, 0.0], 3.0, 10.0),
             BooleanOp::Union,
         ),
-        "Classify",
+        (2.0 * PI * 9.0 - lens(3.0, 2.0 * t)) * 10.0,
+        1e-9,
     );
 }
 

@@ -42,6 +42,7 @@ use scx_surface::{Plane, Surface};
 
 use crate::MakeError;
 use crate::extrude::{Span, extrude};
+use crate::sweep_screw::sweep_screw;
 use crate::sweep_turn::sweep_turn;
 
 /// Two axes closer than this (the sine of the angle between them) are taken as one.
@@ -65,7 +66,9 @@ pub enum Motion {
         angle: f64,
     },
     /// A screw: the turn of [`Motion::Turn`] with an advance of `pitch` millimetres along
-    /// the axis per whole turn. Not swept yet ([`SweepSolidUnsupported::Screw`]).
+    /// the axis per whole turn (negative: the advance runs against the axis). One whose
+    /// whole advance is within the resolution is swept as the turn; any other is checked
+    /// face by face and refused ([`SweepSolidUnsupported::Screw`]).
     Screw {
         /// A point of the axis.
         origin: Point3,
@@ -136,6 +139,18 @@ pub enum SweepSolidRefusal {
         /// The distance from the axis where the gap is narrowest, in millimetres.
         at: f64,
     },
+    /// The screw's origin, axis, angle or pitch is not finite, the axis is zero, or the
+    /// angle is zero.
+    Screw {
+        /// The axis point given.
+        origin: [f64; 3],
+        /// The axis direction given.
+        axis: [f64; 3],
+        /// The angle given, in radians.
+        angle: f64,
+        /// The pitch given, in millimetres per turn.
+        pitch: f64,
+    },
     /// The face bounds no material on one side (a sheet, or a face between two solids).
     NotSolid {
         /// The face.
@@ -182,8 +197,21 @@ pub enum SweepSolidUnsupported {
         /// The face.
         face: FaceId,
     },
-    /// A screw motion is not swept yet.
+    /// Under a screw, the body's faces are polygons each leading or trailing as a whole, but
+    /// the walls a screw sweeps are helicoids (procedural surfaces) and the Boolean does not
+    /// take procedural faces yet.
     Screw,
+    /// Under a screw, a face is not a plane bounded by one loop of straight edges.
+    ScrewFace {
+        /// The face.
+        face: FaceId,
+    },
+    /// Under a screw, a planar face leads on part of it and trails on the rest: it would be
+    /// split along the line where the screw runs along it, which is not done yet.
+    ScrewSplit {
+        /// The face.
+        face: FaceId,
+    },
     /// A planar face has an edge other than a line or a circle.
     Edge {
         /// The face.
@@ -250,6 +278,7 @@ impl SweepSolidError {
             Self::Refused(SweepSolidRefusal::Motion { .. }) => "sweep_solid_motion",
             Self::Refused(SweepSolidRefusal::Turn { .. }) => "sweep_solid_turn",
             Self::Refused(SweepSolidRefusal::Pinch { .. }) => "sweep_solid_pinch",
+            Self::Refused(SweepSolidRefusal::Screw { .. }) => "sweep_solid_screw_motion",
             Self::Refused(SweepSolidRefusal::NotSolid { .. }) => "sweep_solid_not_solid",
             Self::Unsupported(SweepSolidUnsupported::Surface { .. }) => "sweep_solid_surface",
             Self::Unsupported(SweepSolidUnsupported::Quadrics { .. }) => "sweep_solid_quadrics",
@@ -260,6 +289,10 @@ impl SweepSolidError {
             Self::Unsupported(SweepSolidUnsupported::Edge { .. }) => "sweep_solid_edge",
             Self::Unsupported(SweepSolidUnsupported::Turned { .. }) => "sweep_solid_turned",
             Self::Unsupported(SweepSolidUnsupported::Screw) => "sweep_solid_screw",
+            Self::Unsupported(SweepSolidUnsupported::ScrewFace { .. }) => "sweep_solid_screw_face",
+            Self::Unsupported(SweepSolidUnsupported::ScrewSplit { .. }) => {
+                "sweep_solid_screw_split"
+            }
             Self::Planar(_) => "sweep_solid_planar",
             Self::Rim(e) => e.name(),
             Self::Make(e) => e.name(),
@@ -292,6 +325,15 @@ impl fmt::Display for SweepSolidError {
                 f,
                 "sweep_solid: the turn by {angle} leaves a gap narrower than the resolution {at} mm from the axis"
             ),
+            Self::Refused(SweepSolidRefusal::Screw {
+                origin,
+                axis,
+                angle,
+                pitch,
+            }) => write!(
+                f,
+                "sweep_solid: the screw by {angle} at pitch {pitch} about {origin:?} along {axis:?} is not finite, has no axis or no angle"
+            ),
             Self::Refused(SweepSolidRefusal::NotSolid { face }) => {
                 write!(f, "sweep_solid: {face:?} bounds no material on one side")
             }
@@ -319,8 +361,19 @@ impl fmt::Display for SweepSolidError {
                 "sweep_solid: {face:?} is neither parallel nor normal to the turn's axis, not swept yet"
             ),
             Self::Unsupported(SweepSolidUnsupported::Screw) => {
-                write!(f, "sweep_solid: a screw motion is not swept yet")
+                write!(
+                    f,
+                    "sweep_solid: a screw's helicoidal walls are procedural faces the Boolean does not take yet"
+                )
             }
+            Self::Unsupported(SweepSolidUnsupported::ScrewFace { face }) => write!(
+                f,
+                "sweep_solid: under a screw, {face:?} is not a plane bounded by one loop of straight edges"
+            ),
+            Self::Unsupported(SweepSolidUnsupported::ScrewSplit { face }) => write!(
+                f,
+                "sweep_solid: under a screw, {face:?} leads on part of it and trails on the rest; not split yet"
+            ),
             Self::Planar(e) => write!(f, "sweep_solid: the plane union: {e}"),
             Self::Rim(e) => write!(f, "sweep_solid: the rim: {e}"),
             Self::Make(e) => write!(f, "sweep_solid: a prism: {e}"),
@@ -356,7 +409,11 @@ impl From<BooleanError> for SweepSolidError {
 ///   resolution, and [`SweepSolidRefusal::NotSolid`] for a sheet or a face between solids.
 /// - [`SweepSolidUnsupported`] for a face across the motion on a torus or a freeform
 ///   surface, curved faces on two quadrics, an undecided lean, or a planar face with an edge
-///   that is neither a line nor a circle.
+///   that is neither a line nor a circle; under a screw, a face not a straight-edged polygon
+///   ([`SweepSolidUnsupported::ScrewFace`]), one leading on part of it only
+///   ([`SweepSolidUnsupported::ScrewSplit`]), and otherwise the helicoidal walls
+///   ([`SweepSolidUnsupported::Screw`]), after [`SweepSolidRefusal::Screw`] for a screw not
+///   finite or without an axis or angle.
 /// - HL5's error ([`SweepSolidError::Rim`]), a prism's ([`SweepSolidError::Make`]), the
 ///   section's or the union's ([`SweepSolidError::Boolean`]), and a map's.
 pub fn sweep_solid(
@@ -371,7 +428,12 @@ pub fn sweep_solid(
             axis,
             angle,
         } => sweep_turn(body, origin, axis, angle, cx),
-        Motion::Screw { .. } => Err(SweepSolidError::Unsupported(SweepSolidUnsupported::Screw)),
+        Motion::Screw {
+            origin,
+            axis,
+            angle,
+            pitch,
+        } => sweep_screw(body, origin, axis, angle, pitch, cx),
     }
 }
 
