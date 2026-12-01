@@ -1,7 +1,10 @@
 // Written for solidcorex. Apache-2.0.
-//! The crease trim (research 80, row `BL36c`): where a rail leaves its face partway
-//! ([`Overflow::Leaves`]), the round runs on past the face's edge and is cut where it meets
-//! the body's other faces (the creases), keeping what lies in the material.
+//! The crease trim (research 80, rows `BL36c`, `BL36d`): where a rail leaves its face
+//! partway ([`Overflow::Leaves`]), or the round is wider than a face it rolls on
+//! ([`Overflow::Off`]) and the analytic roll-over does not take it, the round runs on past
+//! the face's edge and is cut where it meets the body's other faces (the creases), keeping
+//! what lies in the material. An `Off` chain has no trace, so its round's definition is
+//! built here from the edge and its two planes (the rails continued along the edge).
 //!
 //! **The pin's method.** The pin's `fillet_overflow` (its `TrimAtCreases` path) builds the
 //! round's sheet on the supports continued past their faces' edges, sections it by the body's
@@ -34,35 +37,41 @@
 //! **Certified.** Every surface is exact: the planes, and the run's cylinder for a circular
 //! round; the Boolean's sections and its classification certify the rest. Nothing is fitted.
 //!
-//! **Refused by name** ([`RollWhy`]): a concave chain ([`RollWhy::Partway`], the region is
+//! **Refused by name** ([`RollWhy`]): a concave chain ([`RollWhy::Concave`], the region is
 //! added there, not taken), a chain with no trace ([`RollWhy::Chain`]), a curved edge or
 //! support ([`RollWhy::NotLine`], [`RollWhy::NotPlane`]), another section or size
 //! ([`RollWhy::Section`]), a corner that is no turn of two rounds or end face
 //! ([`RollWhy::Corner`]), a vertex not of three edges ([`RollWhy::Crowded`]), rounds that do
 //! not mirror at their turn ([`RollWhy::NotMirror`]), an edge too short for its two end
-//! planes ([`RollWhy::Short`]), and another overflow in the plan ([`RollWhy::Interacts`]).
+//! planes ([`RollWhy::Short`]), a face the round is off running on smoothly into the next
+//! ([`RollWhy::Rollover`], the pin's tangent rollover, a different definition), and another
+//! overflow in the plan or another chain rounding an edge of the face a round is off
+//! ([`RollWhy::Interacts`]).
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use scx_boolean::{BooleanError, BooleanOp, boolean};
 use scx_brep::op::Cx;
 use scx_brep::{
     Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, Operand, Origin, Origins, VertexId,
 };
-use scx_curve::Curve;
+
+use scx_curve::{Curve, Line};
 use scx_make::{MakeError, Span, extrude, polyhedron};
 use scx_num::budget::Budget;
 use scx_num::error::ErrorKind;
+use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
-use scx_surface::Surface;
-use scx_surface::blend::Section;
+use scx_surface::blend::{Blend, Section, Support};
+use scx_surface::{Surface, pcurve_of};
 
-use crate::chain::read;
+use crate::chain::{decide_sides, read};
 use crate::overflow::past_cap;
 use crate::{
     Bend, BlendAsk, CornerKind, EndKind, InsertError, MadeFace, MadeFill, Overflow, Plan,
@@ -107,12 +116,16 @@ impl core::fmt::Display for CreaseError {
 /// leaving and one of them not past a cap. `None` leaves the plan to [`crate::plan_overflow`].
 pub(crate) fn leaves(body: &Brep, plan: &Plan) -> Option<Overflow> {
     let all = plan.overflows();
-    if !all.iter().all(|o| matches!(o, Overflow::Leaves { .. })) {
+    if !all
+        .iter()
+        .all(|o| matches!(o, Overflow::Leaves { .. } | Overflow::Off { .. }))
+    {
         return None;
     }
     all.iter().copied().find(|o| match o {
         Overflow::Leaves { chain, run, leave } => !past_cap(body, plan, *chain, *run, leave),
-        _ => false,
+        Overflow::Off { .. } => true,
+        Overflow::Unsettled { .. } => false,
     })
 }
 
@@ -130,6 +143,11 @@ struct Round {
     circle: Option<(Vec3, f64)>,
     /// The ends: the edge's start and end vertices.
     ends: [VertexId; 2],
+    /// The edge's faces, in the order of `feet`.
+    faces: [FaceId; 2],
+    /// The round's definition, for a chain off its face from the start (no trace to take it
+    /// from): the supports are the faces' planes, each rail the edge's copy through a foot.
+    blend: Option<Blend>,
 }
 
 /// One end plane of a round's region: through `at`, keeping `(p - at) . normal >= 0`.
@@ -173,9 +191,14 @@ pub(crate) fn crease(
     let mut rounds = Vec::new();
     for (chain, planned) in plan.chains().iter().enumerate() {
         if planned.bend() != Bend::Convex {
-            return Err(refuse(RollWhy::Partway));
+            return Err(refuse(RollWhy::Concave));
         }
-        if planned.trace().is_none() {
+        // a chain with no trace is one off its face from the start (its blend made here)
+        let off = plan
+            .overflows()
+            .iter()
+            .any(|o| matches!(o, Overflow::Off { chain: c, .. } if *c == chain));
+        if planned.trace().is_none() && !off {
             return Err(refuse(RollWhy::Chain));
         }
         let ask = asks
@@ -183,11 +206,54 @@ pub(crate) fn crease(
             .ok_or_else(|| InsertError::Plan(PlanError::NoEdges { ask: planned.ask() }))?;
         for link in planned.chain().links() {
             budget.charge(1)?;
-            let r = match section(body, chain, planned.ask(), ask, link.edge(), budget, cx)? {
+            let r = match section(
+                body,
+                chain,
+                planned.ask(),
+                ask,
+                link.edge(),
+                off,
+                budget,
+                cx,
+            )? {
                 Ok(r) => r,
                 Err(why) => return Err(refuse(why)),
             };
             rounds.push(r);
+        }
+    }
+    // a face a round is off that runs on smoothly into the next face is rolled over there,
+    // not cut at a crease
+    for o in plan.overflows() {
+        if let Overflow::Off { edge, face, .. } = o
+            && let Some(x) = smooth_edge(body, *face, *edge, budget, cx)?
+        {
+            return Err(refuse(RollWhy::Rollover { edge: x }));
+        }
+    }
+    // a face a round is off whose other edge another chain rounds: the two rounds meet over
+    // the face (a narrow flat both swallow), which their two cut regions do not build
+    for o in plan.overflows() {
+        let Overflow::Off { chain, edge, face } = o else {
+            continue;
+        };
+        let Some(f) = body.face(*face) else {
+            continue;
+        };
+        let bounds: Vec<EdgeId> = f.uses().map(|u| u.record().edge).collect();
+        for (c, other) in plan.chains().iter().enumerate() {
+            if c == *chain {
+                continue;
+            }
+            budget.charge(1)?;
+            if other
+                .chain()
+                .links()
+                .iter()
+                .any(|l| l.edge() != *edge && bounds.contains(&l.edge()))
+            {
+                return Err(refuse(RollWhy::Interacts { chain: c }));
+            }
         }
     }
     // each round's region, cut at both ends
@@ -265,7 +331,8 @@ pub(crate) fn crease(
             .get(r.chain)
             .and_then(crate::Planned::trace)
             .and_then(|t| t.runs().iter().find(|run| run.edge() == r.edge))
-            .map(|run| run.blend().clone());
+            .map(|run| run.blend().clone())
+            .or_else(|| r.blend.clone());
         if let Some(blend) = blend {
             made.push(MadeFace {
                 face: *face,
@@ -280,12 +347,14 @@ pub(crate) fn crease(
 }
 
 /// The round of `edge`: its section from the edge's faces and the ask's size.
+#[allow(clippy::too_many_arguments)]
 fn section(
     body: &Brep,
     chain: usize,
     ask_index: usize,
     ask: &BlendAsk,
     edge: EdgeId,
+    off: bool,
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Check<Round>, InsertError> {
@@ -337,6 +406,38 @@ fn section(
     } else {
         None
     };
+    let blend = if off {
+        let reach = 2.0 * sa.max(sb) + at.offsets[0].max(at.offsets[1]);
+        let len = (l.point(interval.max()) - l.point(interval.min())).length();
+        let span = Extent1d::new(-reach, len + reach);
+        let (sides, _) = decide_sides(body, edge, &reading, at.offsets[0].max(at.offsets[1]))
+            .map_err(|cause| InsertError::Plan(PlanError::trace(ask_index, cause)))?;
+        let start = l.point(interval.min());
+        let mut supports = Vec::with_capacity(2);
+        for ((f, foot), side) in reading.faces.iter().zip(feet).zip(sides) {
+            let Some(s) = body.face(*f).map(scx_brep::Face::surface) else {
+                return Ok(Err(RollWhy::NotPlane { face: *f }));
+            };
+            let rail = Line::new(start + foot, dir).map(Curve::Line);
+            let pc = match (rail, span) {
+                (Ok(c), Some(over)) => pcurve_of(&c, s, over, cx.doc.resolution()).ok(),
+                _ => None,
+            };
+            let Some(pc) = pc else {
+                return Ok(Err(RollWhy::NotExact));
+            };
+            supports.push(Support::new(Arc::new(s.clone()), side, pc));
+        }
+        let Ok(supports) = <[Support; 2]>::try_from(supports) else {
+            return Ok(Err(RollWhy::NotExact));
+        };
+        match Blend::new(supports, Curve::Line(*l), at.size, ask.section) {
+            Ok(b) => Some(b),
+            Err(_) => return Ok(Err(RollWhy::NotExact)),
+        }
+    } else {
+        None
+    };
     Ok(Ok(Round {
         chain,
         edge,
@@ -346,7 +447,49 @@ fn section(
         feet,
         circle,
         ends: [e.start().id(), e.end().id()],
+        faces: reading.faces,
+        blend,
     }))
+}
+
+/// The least sine of the angle between two faces' normals across an edge that is not
+/// smooth.
+const SMOOTH: f64 = 1e-6;
+
+/// An edge of `face` other than `rounded` across which the face runs on smoothly into the
+/// next (normals parallel at the edge's middle, the faces continuing each other).
+fn smooth_edge(
+    body: &Brep,
+    face: FaceId,
+    rounded: EdgeId,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<EdgeId>, InsertError> {
+    let Some(f) = body.face(face) else {
+        return Ok(None);
+    };
+    let mut es: Vec<EdgeId> = f.uses().map(|u| u.record().edge).collect();
+    es.sort_unstable();
+    es.dedup();
+    for x in es {
+        if x == rounded {
+            continue;
+        }
+        let Some(EdgeShape::Curve { interval, .. }) = body.edge(x).map(scx_brep::Edge::shape)
+        else {
+            continue;
+        };
+        budget.charge(1)?;
+        let Ok(rd) = read(body, x, interval.mid(), budget, cx.stop) else {
+            continue;
+        };
+        let [n0, n1] = rd.n;
+        let [b0, b1] = rd.into;
+        if n0.cross(n1).length() <= SMOOTH * n0.length() * n1.length() && b0.dot(b1) <= 0.0 {
+            return Ok(Some(x));
+        }
+    }
+    Ok(None)
 }
 
 /// The unit direction of `r`'s edge away from `v`.
@@ -424,14 +567,14 @@ fn end_cut(
             // the edge; a chamfer over a neighbouring chamfer runs on through the end
             // face): refused by name
             let dn = n.dot(r.dir);
-            for foot in r.feet {
+            for (k, foot) in r.feet.into_iter().enumerate() {
                 let o = r.start + foot;
                 let q = o + r.dir * (n.dot(at - o) / dn);
                 let on = es.iter().filter(|e| **e != r.edge).any(|e| {
                     body.edge(*e)
                         .is_some_and(|e| near_segment(q, e.start().point(), e.end().point(), tol))
                 });
-                if !on && !left(plan, r, o, at, d, tol) {
+                if !on && !left(plan, r, k, o, at, d, tol) {
                     return Err(RollWhy::Cap { vertex: v });
                 }
             }
@@ -447,8 +590,10 @@ fn end_cut(
 /// Whether the rail of `r` through `o` (along `r.dir`) leaves its face before the vertex
 /// `at`, `d` pointing from `at` back along the edge: a Leaves of the plan on `r`'s chain
 /// with its point on that rail, on the edge's side of `at`.
-fn left(plan: &Plan, r: &Round, o: Point3, at: Point3, d: Vec3, tol: f64) -> bool {
+fn left(plan: &Plan, r: &Round, k: usize, o: Point3, at: Point3, d: Vec3, tol: f64) -> bool {
+    let face = r.faces.get(k).copied();
     plan.overflows().iter().any(|ov| match ov {
+        Overflow::Off { chain, face: f, .. } if *chain == r.chain => face == Some(*f),
         Overflow::Leaves { chain, leave, .. } if *chain == r.chain => {
             let w = leave.point - o;
             let off = w - r.dir * w.dot(r.dir);
