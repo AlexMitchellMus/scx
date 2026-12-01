@@ -1026,7 +1026,7 @@ crate, Q2).
 | CO27 | bench | Recipe constructors the swept group lacks: triaxial ellipsoid, rounded block, drafted bar as a polyhedron (3 cases) | CO10e | — | Sonnet |
 | CO28 | local | `delete_faces` where both neighbours of the gap are one surface (grooves, notches, slots, flats, keyways), and the ball and torus corner rounds (the `GapDoesNotClose` block, 74 §101) | CO10d | — | Opus |
 | CO29 | local | Wrong answer: `edit/holes-widened-until-merged` (dV 9.2e-3): trim each wall inside the other hole, or refuse by name | CO10d | — | Opus |
-| CO30 | local | Draft that consumes a face (arms-close, hip roof) | CO10d | — | Opus |
+| CO30 | local | Draft that consumes a face (arms-close, hip roof); built 12-01 (74 CO30 as built) | CO10d | — | Opus |
 | CO31 | make | Sweep of a helix piece, a round corner style and a scaled section | CO10d | — | Opus |
 | CO32 | make | Wrong answers: loft square-to-octagon (dV 3.1e-2) and square-to-round (two cases, 3.6e-2); find whether pairing or skin is at fault; then loft to a point and spiral rails | CO10d | — | Opus |
 | CO33 | boolean | Boolean of a lofted or screwed NURBS wall (`coil`, `hollow-reducer`) | CO10d | — | Opus |
@@ -15141,3 +15141,52 @@ certificate, which 04 §1 (12-01) does not allow.
 - The near-cylinder cone (radii 4 and 4.0001) swept along its axis refuses `Pcurve`/`Classify` at
   some placements and is wrong by 1e-6 to 1e-5 relative at small scale: MR1f's family
   (frame-dependent near-tangency); row MR1y (wrong volumes first).
+
+## CO30 as built (12-01)
+
+CO30 asked for a draft whose drafted faces meet and consume a face: the bbench cases `box-top-drafted-away` (the hip roof), `l-block-sides-drafted-until-its-arms-close` and `t-block-sides-drafted-until-its-bar-and-stem-close`, all three refused `Refused/Replace/GapDoesNotClose` after CO10d.
+
+**Pin.** The pin drafts each surface and rebuilds the body through its offset executive; a face whose loop collapses comes back `OffsetRefused`, so it refuses all three cases and has no code that drops a consumed face. There was no algorithm to port, so the route is designed here, and the departure is that the pin has no answer at all.
+
+**Sources.** The straight skeleton: Aichholzer, Alberts, Aurenhammer and Gärtner, *A novel type of skeleton for polygons* (1995); Felkel and Obdržálek, *Straight skeleton implementation* (1998), for the edge and split events run on a wavefront; Eppstein and Erickson, *Raising roofs, crashing cycles, and playing pool* (1999), and Biedl et al., *Weighted straight skeletons in the plane* (2015), for per-edge speeds and the roof reading (the skeleton's faces lifted by time are the roof). Papers only; no skeleton code was read. brep-bench's own case texts define the result the same way: the section at height `d` is the floor polygon with each side moved parallel to itself.
+
+**Built.** `crates/scx-local/src/roof.rs` (new) and a hook in `draft_faces`.
+- **Where.** Only after `replace_open` refuses `GapDoesNotClose`, and only for a right prism over its floor: the pull along the neutral normal; two faces not drafted, the floor (in the neutral plane, outward against the pull) and a top parallel to it at `H > 0`, one loop each; every other face a selected side with one line edge on the floor; `2n` vertices and `3n` edges. Anything else, and a prism whose first event is at or above the top (the top survives or splits), returns the replacement's refusal unchanged.
+- **Wavefront.** Each drafted plane gives its floor edge's line at height `d`, `n·p = c + s d` (`n` into the floor, `s > 0`, `tan θ` for a vertical side; read from the plane itself, so unequal angles are the weighted skeleton). The front runs event by event: the earliest edge event (an edge's length reaches 0) or split event (a reflex vertex reaches a non-adjacent edge's segment) over every loop. All events at one height are resolved together on the front's points there: coincident neighbours merge into one vertex, a vertex on a non-adjacent vertex or edge pinches the loop in two, and a loop with no area is a ridge (each edge's face gets it, run backwards) and ends. Each ended vertex's arc goes to the faces on both its sides.
+- **Certificate** (else `DraftUnsupported::Roof { top }`, new): each side's pieces chain into one ring; every ring node lies on that side's drafted plane within the zone; every ring's area seen along the pull is positive and they add to the floor's (each floor point is under exactly one face, so the roof is a terrain); every event is under the top. `Draft::finish` then checks the closed shell.
+- **Build in place.** The top, its edges and vertices are removed; each vertical edge is re-shaped as its corner's skeleton arc (same id); new line edges for the other arcs and the ridges, derived from the side that first uses them; each side keeps its id, gets its drafted plane and its ring through `exact_loops`. The floor is untouched.
+
+**Decisions** (proposed coordinator rulings).
+1. *Hook after the replacement's refusal, not before it.* For: no existing draft pays anything (the match arm only runs on `GapDoesNotClose`), and the replacement never builds a consumed top (`loops_hold` refuses it), so the order can't change an existing result. Against: a consumed case pays for one failed replacement first. Adversarial check: could the replacement build a case the roof would build differently? Only if the top survives, and then the roof returns `None` at its first event: the two routes never both answer, so this is one implementation per case.
+2. *Right prisms only.* For: every bbench case is one; the skeleton reading is exact there, and the certificate is closed form. Against: a drafted side over a non-planar floor, or sides drafted about a plane other than the floor, are left refused. They need the skeleton of a lifted polygon and are listed as Open.
+3. *Batch resolution at one height, not one event at a time.* For: the bbench cases are all simultaneous events (the box's two ends, the T's bar corners and splits at d = 2, the square's four corners) and the batch gives one node per point, with no sliver edges. Against: the code is longer than an event queue. Adversarial: a vertex hit by two events at once is merged by the zone clustering and checked by the ring and terrain certificate.
+
+**Counts** (main box, release `bbench --no-pin draft`, cases at fd392175; `perf stat -e cpu_atom/instructions/` pinned to one core, two runs each):
+
+| | built / refused / wrong | instructions |
+|---|---|---|
+| before (8694a1b7) | 12 / 3 / 0 | 222.6M, 222.4M |
+| after | 15 / 0 / 0 | 229.8M, 229.8M |
+
+The +7.3M (3.3%) is the three new bodies and bbench's grading of them; the twelve built cases run the unchanged code (the hook is a match on the refusal). All three new bodies match truth in volume and area.
+
+**Tests.** Added in `crates/scx-local/tests/draft_roof.rs`, each held to its closed-form volume, to its area `F (1 + 1/sin θ)`, to its face count, to the check, and to a second run's record bytes:
+- `a_box_drafted_past_its_top_is_the_hip_roof`: `b²(3a − b)/(12 tan θ)`; the sides keep their ids.
+- `a_square_closes_to_a_pyramid` and `a_regular_hexagon_closes_to_its_apex`: `F r / 3`, where all the faces meet at one point.
+- `an_l_whose_arms_close`: `2125√3/12`.
+- `a_t_whose_bar_and_stem_close`: 182, with simultaneous splits and edge events.
+- `a_top_that_survives_is_the_frustum`: the replacement still builds it.
+- `ridges_that_reach_the_top_stay_refused`: a T at 20° keeps `GapDoesNotClose`.
+None changed or removed.
+
+**Checks.**
+- fmt; clippy `-p scx-local -p scx-bench --all-targets -D warnings` clean.
+- `xtask lint` passed.
+- Full unfiltered nextest of scx-local, scx-make and scx-bench: 649 passed, 9 skipped.
+- scx-difftest not run: only scx-local changed, and the pin has no comparable function.
+
+**Open.**
+- A top that is split (part of it survives between ridges that reach it) needs the top's new loops cut by the front at `H`.
+- Prisms with holes: the front would start as several loops, which the simulation already runs, but the domain check takes one floor loop.
+- Sides drafted about a plane other than the floor.
+- A partly drafted prism (some sides vertical): it needs `s = 0` lines.
