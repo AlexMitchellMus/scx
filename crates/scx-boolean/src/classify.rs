@@ -46,7 +46,7 @@ use scx_num::vector3d::Point3;
 use scx_nurbs::Approach;
 use scx_surface::Surface;
 
-use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported};
+use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported};
 use crate::faceface::FaceFace;
 use crate::geom::{Operands, Side, face_foot};
 use crate::imprint::{Imprint, SAMPLES, ring_of};
@@ -379,22 +379,70 @@ fn point_class(
     let other = ops.of(side.other());
     let q = inside(ops, m, side, first)?;
     let pc = classify_point(other, q, budget, stop).map_err(|x| bodyq(x, side, first))?;
-    match pc {
-        PointClass::In(r) => Ok(Some(class_of(other, r))),
-        // A lone piece no section bounds, found on a face of the other: on it when the
-        // whole piece is (the max rule's one place).
-        PointClass::On(Entity::Face(g)) if faces.len() == 1 => {
-            let Some(&(_, mine)) = m
-                .pieces
-                .iter()
-                .find_map(|(k, ps)| ps.contains(&first).then_some(k))
-            else {
-                return Ok(None);
-            };
-            lies_on(ops, m, side, mine, first, g, budget, stop)
-        }
-        _ => Ok(None),
+    let g = match pc {
+        PointClass::In(r) => return Ok(Some(class_of(other, r))),
+        PointClass::On(Entity::Face(g)) => g,
+        _ => return Ok(None),
+    };
+    let Some(&(_, mine)) = m
+        .pieces
+        .iter()
+        .find_map(|(k, ps)| ps.contains(&first).then_some(k))
+    else {
+        return Ok(None);
+    };
+    // A lone piece no section bounds, found on a face of the other: on it when the whole
+    // piece is (the max rule's one place).
+    if faces.len() == 1
+        && let Some(c) = lies_on(ops, m, side, mine, first, g, budget, stop)?
+    {
+        return Ok(Some(c));
     }
+    match across(ops, m, side, first, budget, stop)? {
+        Some(c) => Ok(Some(c)),
+        None => Err(BooleanError::Refused(BooleanRefusal::ThinWall {
+            operand: side.operand(),
+            face: mine,
+            against: g,
+        })),
+    }
+}
+
+/// The class of the draft face `f` of `side` by the first of the points [`inner_uvs`] gives
+/// across it, after the first, that lies in a region of the other operand. `None` when
+/// every one lies on a face of the other (a wall thinner than the resolution over the
+/// piece: [`BooleanRefusal::ThinWall`] for the caller); the classification's defect when
+/// one lies on an edge or vertex of the other, as before.
+///
+/// Reached only when the first inside point lies on a face of the other operand that is
+/// not one place with the piece: a wall whose middle is within the resolution of the other
+/// operand while its thicker part is not (a cone hollowed to a wall of 2e-5 at its base,
+/// thinning to its apex, CO7). One point in a region places the whole piece, since no
+/// section of the other operand crosses it.
+fn across(
+    ops: Operands<'_>,
+    m: &Imprint,
+    side: Side,
+    f: FaceId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Class>, BooleanError> {
+    let fail = BooleanError::Defect(BooleanDefect::Classify {
+        operand: side.operand(),
+        face: f,
+    });
+    let view = m.draft.face(f).ok_or(fail)?;
+    let other = ops.of(side.other());
+    for uv in inner_uvs(view.record()).into_iter().skip(1) {
+        stop.check()?;
+        let q = view.surface().point(uv);
+        match classify_point(other, q, budget, stop).map_err(|x| bodyq(x, side, f))? {
+            PointClass::In(r) => return Ok(Some(class_of(other, r))),
+            PointClass::On(Entity::Face(_)) => {}
+            _ => return Err(fail),
+        }
+    }
+    Ok(None)
 }
 
 /// [`Class::On`] for the draft face `f`, a piece of `side`'s face `mine`, when the whole
@@ -636,6 +684,13 @@ fn inside(ops: Operands<'_>, m: &Imprint, side: Side, f: FaceId) -> Result<Point
 /// line seldom runs through a vertex.
 const SCANS: [f64; 5] = [0.513_791, 0.381_966, 0.618_034, 0.257_135, 0.742_865];
 
+/// [`SCANS`] and then lines nearer the box's sides, for [`inner_uvs`]: a wall that thins
+/// from one side of the face to the other is thickest near a side (CO7).
+const SCANS_ACROSS: [f64; 9] = [
+    0.513_791, 0.381_966, 0.618_034, 0.257_135, 0.742_865, 0.097_014, 0.902_986, 0.031_623,
+    0.968_377,
+];
+
 /// The samples per use [`inner_uv`] tries, in order: a region narrower than its loops'
 /// chords' sag at the first (a ring 0.01 wide between circles of radius 4, whose 16-chord
 /// polygons cross) is found at a finer one (research 75, BO29). Each finer try runs only
@@ -654,8 +709,43 @@ pub(crate) fn inner_uv_of(face: &FaceRecord) -> Option<Point2> {
     DENSITIES.into_iter().find_map(|n| scan_uv(face, n))
 }
 
+/// Points inside `face`'s region, one for each scan line of [`SCANS_ACROSS`] that finds
+/// one, along then across, at the first of [`DENSITIES`] that finds any: the first is
+/// [`inner_uv`]'s point.
+pub(crate) fn inner_uvs(face: &FaceRecord) -> Vec<Point2> {
+    DENSITIES
+        .into_iter()
+        .map(|n| {
+            let mut uvs = Vec::new();
+            scan_each(face, n, &SCANS_ACROSS, |uv| {
+                uvs.push(uv);
+                false
+            });
+            uvs
+        })
+        .find(|uvs| !uvs.is_empty())
+        .unwrap_or_default()
+}
+
 /// [`inner_uv`] with the loops sampled `samples` times per use.
 fn scan_uv(face: &FaceRecord, samples: usize) -> Option<Point2> {
+    let mut got = None;
+    scan_each(face, samples, &SCANS, |uv| {
+        got = Some(uv);
+        true
+    });
+    got
+}
+
+/// Gives `take` points inside `face`'s region with its loops sampled `samples` times per
+/// use, until it returns true: on each line of `scans` (along, then across), the middle of
+/// the widest run the face's own test proves inside.
+fn scan_each(
+    face: &FaceRecord,
+    samples: usize,
+    scans: &[f64],
+    mut take: impl FnMut(Point2) -> bool,
+) {
     let rings: Vec<Vec<Point2>> = face.loops.iter().map(|lp| ring_of(lp, samples)).collect();
     let mut lo = Point2::new(f64::INFINITY, f64::INFINITY);
     let mut hi = Point2::new(f64::NEG_INFINITY, f64::NEG_INFINITY);
@@ -664,10 +754,10 @@ fn scan_uv(face: &FaceRecord, samples: usize) -> Option<Point2> {
         hi = Point2::new(hi.x.max(p.x), hi.y.max(p.y));
     }
     if !(lo.x <= hi.x && lo.y <= hi.y) {
-        return None;
+        return;
     }
     for across in [false, true] {
-        for f in SCANS {
+        for &f in scans {
             let mut hits = Vec::new();
             let at = if across {
                 lo.x + f * (hi.x - lo.x)
@@ -706,12 +796,14 @@ fn scan_uv(face: &FaceRecord, samples: usize) -> Option<Point2> {
                     Point2::new(mid, at)
                 };
                 if face.contains_uv(uv) == Some(UvSide::Inside) {
-                    return Some(uv);
+                    if take(uv) {
+                        return;
+                    }
+                    break;
                 }
             }
         }
     }
-    None
 }
 
 /// A union-find over faces.
