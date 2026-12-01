@@ -11282,3 +11282,43 @@ side need not be judged (a weaker check).
 Checks: `cargo fmt --check` and `cargo clippy -p scx-boolean --test algebra -D warnings` clean; `xtask lint`
 passed; full `cargo nextest run -p scx-boolean` (SCX_ALGEBRA_SAMPLE=1, as the gate runs it) 485 passed.
 Only tests changed, so no difftest.
+
+## BO23e-a as built (12-01)
+
+BO23e lifted `edge_foot` to read NURBS edges and fixed what that exposed. With the lift, a vertex's foot on a traced
+NURBS edge led imprint to `Defect(Loops)` in ops_cases' crossfire and the algebra tori, so the lift is held as
+BO23e-b. BO23e-a lands the rest; `edge_foot` keeps its refusal of a NURBS edge.
+
+- **A curve along a patch's edge (`scx-surface/nurbs_hits.rs`).** A curve lying along a patch's clip edge was cut
+  to the floor along its whole length (about 1M pieces), which exhausted the budget. A piece whose foot is past the
+  clip by no more than the tolerance (`near_inside`: |delta| plus the overshoot times |S_u| or |S_v|) is now kept
+  whole. After `ALONG_PIECES` (32768) kept pieces whose feet leave the patch, the search returns `Undecided`, and the
+  face refuses with `Unsupported::Nurbs`.
+- **Off surface within coincidence (`imprint.rs`).** An edge's curve off a face's surface by no more than their
+  coincidence (21687#7 under the lift: 1.125e-5 inside 4e-5) is `Unsupported::Pcurve` (`no_exact_pcurve`), not
+  `Defect(Loops)`. Raising the edge's accuracy instead was tried: it exposed a `classify_seeds` defect.
+- **Work only over the span (`scx-mass/face.rs`, `scx-curve/nurbs_invert.rs`).** Mass's `derivative_rounding` finds
+  its first span by binary search. Inversion builds its pieces only over the search interval, one unit a piece.
+- **Boundary area.** BO23e cut each NURBS pcurve at its knots from the first refinement. That cost the algebra torus
+  sample 56% more work (218.5G to 341.3G instructions), and EC2's adaptive pass (`adapt_sign`) already decides the
+  400-span loop, so the split is dropped; the test stays.
+
+**Counts (t_booleans).** booleans/4829#6 and sweeps/4305#6 go from `exhausted` to `unsupported nurbs`. No other
+call changes.
+
+**Work (instructions, median of 3, one host).**
+
+| Case | main 998c5344 | BO23e-a |
+|---|---|---|
+| booleans/4829 | 594.2G | 85.85G |
+| sweeps/4305 | 612.5G | 109.92G |
+| sweeps/4280 (built, unchanged) | 16.61G | 16.45G |
+| booleans/4505 (unchanged) | 79.09G | 79.07G |
+| algebra `partition_as_a_union`, sample 1 (tori) | 218.48G | 218.48G |
+| api_cases poles test | 2323.4G | 2323.6G (with the span split; unchanged by its removal) |
+
+- For: two budget runs end refused by name at a fifth to a seventh of the work; nothing else changes.
+- Against: the cap is a count, not a proof; a curve along a patch's edge is still not decided from the foot's
+  derivative.
+- **Tests.** Added `a_nurbs_loop_of_many_spans_has_its_area_decided` (scx-brep; it now guards `adapt_sign`). None
+  changed or removed. `booleans_count.txt` re-blessed (the two lines above).
