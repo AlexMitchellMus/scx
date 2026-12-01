@@ -31,7 +31,7 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::blend::Section;
+use scx_surface::blend::{Fullness, Section, SmoothOrder};
 use scx_testkit::bodies::made::{self, Region, Segment, Span};
 use scx_testkit::relations::{self as rel, Known, Map, Outcome, Sweep};
 
@@ -340,6 +340,34 @@ fn a_radius_jittered_by_a_nanometre_moves_the_body_by_as_little() {
         );
         assert_eq!(out, Outcome::Holds, "{}: {out}", c.label);
     }
+}
+
+/// A curvature-continuous round's face is a rational net; far out (`1e6`, turned) its volume
+/// is measured as in place, within the stated bounds (74 MR1t as built: the net is
+/// evaluated about its own origin, where before its partials rounded at the distance and
+/// the estimate gave up with `StepControl`).
+#[test]
+fn a_far_curvature_continuous_round_measures_as_in_place() {
+    let body = block();
+    let edges = vec![edge_at(&body, p(5.0, 0.0, 10.0))];
+    let smooth = |b: &Brep, m: &Map| -> Result<Brep, String> {
+        let asks = [BlendAsk {
+            edges: edges.clone(),
+            size: Size::Radius(mm(m.length(2.0))),
+            section: Section::Smooth {
+                order: SmoothOrder::G2,
+                fullness: Fullness::EqualArea,
+            },
+        }];
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        blend(b, &asks, &mut cx)
+            .map(|b| b.done.body)
+            .map_err(|e| format!("{e:?}"))
+    };
+    let out = rel::equivariant(&body, &rel::far(), smooth);
+    assert_eq!(out, Outcome::Holds, "{out}");
 }
 
 #[test]
