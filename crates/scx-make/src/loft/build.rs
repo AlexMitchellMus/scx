@@ -147,7 +147,9 @@ pub struct RailSpan {
 /// The loft through `sections`, made `how`.
 ///
 /// The work is MK9's pairing of each section with the one before, a banded solve per control
-/// column for the skin and its certificate, and one restriction of the skin per wall.
+/// column for the skin and its certificate, and one restriction of the skin per wall. Two
+/// sections of lines whose every wall is flat within the zone are made as the polyhedron
+/// they are instead, with plane walls (`CO33`).
 ///
 /// # Errors
 ///
@@ -164,6 +166,9 @@ pub fn loft(
     stop: &Stop,
 ) -> Result<Made<LoftFaces>, MakeError> {
     let plan = Plan::new(sections, how, *doc, budget, stop)?;
+    if let Some(made) = super::flat::flat(&plan, *doc)? {
+        return Ok(made);
+    }
     made(&plan, *doc)
 }
 

@@ -15758,3 +15758,113 @@ A loft can now follow spiral guides. Code: `crates/scx-make/src/loft/spiral.rs` 
 - The tapering square: a first guess that follows the rails (rotate each station by the rails' mean turn before the warp), so a half turn does not collapse to the axis.
 - `faces_cross` on the blade's four NURBS walls ran past 10 minutes and was stopped, so the blade test checks validity and the closed forms, not wall crossings.
 - A spiral whose angle is not linear in height (variable pitch) is not covered.
+## CO33 as built (12-01)
+
+Row CO33: the Boolean of a lofted or screwed NURBS wall, bbench `hollow-reducer` and `coil`.
+Both build now, at their truths.
+
+**Where main stopped.** Recipes as in `edit_cases.rs` (`hollow_reducer`, `coil_with_rod`):
+- `hollow-reducer`: `boolean:nurbs`, `Unsupported(Nurbs { operand: Operand(1), at: Edge(EdgeId(2)) })`.
+  Both square lofts were skinned NURBS walls with NURBS row and column edges, and the
+  Boolean reads no NURBS edge.
+- `coil`: `boolean:nurbs`, `Unsupported(Nurbs { operand: Operand(0), at: Face(FaceId(0)) })`
+  from `traced_as`, after 10 ms. The screw wall's net is within the zone (bound 4.76e-6
+  against 1e-5). But the face's uv box spans the profile's periodic direction as
+  `[-2e-300, 1.0000000000000004]`, a few ulps past the net's `[0, 1]`. So `net_over` answered
+  `None`, and `read_as` left the wall procedural.
+
+**How the pin builds them.**
+- `hollow-reducer`: the pin's `planar_sides` (solidcore-ops `sweep.rs`) makes a loft of two
+  sections of lines, equal in number, whose every side is flat (fourth corner within 1e-9 of
+  the plane of the other three), as plane faces stitched together. Otherwise it skins.
+- `coil`: the pin intersects the screw wall through its own approximation and has no
+  periodic overshoot to meet.
+
+**Built.**
+1. `scx-make/src/loft/flat.rs` (`flat`, called first in `loft` once the plan is made) is the
+   pin's `planar_sides` in scx idiom. It applies to two placed sections, both ends free, all
+   pieces lines, equal count n >= 3. Corners are the pieces' starts. Rings are the bottom
+   reversed, the top, and the walls `[j, j+1, n+j+1, n+j]`. Each wall is accepted when its
+   corners' largest offset from their mean plane is within the zone, the same rule
+   `read_as` uses for a procedural net. The check is certified because the bilinear wall
+   lies in its corners' convex hull, so the plane stands for it within that offset. Each
+   ring must also have area above zone², and the signed volume must be nonzero; the rings
+   are turned inward-out when it is negative. The body is made by `scx_make::polyhedron`,
+   which checks flatness, area and a positive volume again (refusing `Inward` otherwise).
+   Any loft that fails a test keeps the skin. One implementation per case: a two-section
+   duct of lines with flat walls is only ever the polyhedron. The certificate is
+   `through 0`, `wires 2`, with no spans and nothing raised.
+2. `scx-boolean` `read_as` asks the procedural surface for its net over
+   `one_period(surface, uv)`, the window the general intersector already reads. A box
+   spanning a whole period and some ulps more is cut to one period. The face covers each
+   point of the period once, and the net covers the period whole, so this reading is the
+   same surface. `one_period` became `pub(crate)`. This is not BL45j's code: scx-curve and
+   scx-ssi are untouched.
+
+**Decisions** (proposed rulings).
+- Plane walls by the polyhedron, not a plane-detecting skin. For: it is the pin's method;
+  the walls are exact planes, so the Boolean's analytic plane paths run (the reducer is
+  0.003 s); `polyhedron` rechecks the result. Against: it adds a second way of making a loft
+  body. Adversarial check: could a duct the skin would make be made differently? Only when
+  every wall is flat within the zone, and then both are the same solid within the zone.
+  Square ends, guides, turned tops and more than two sections all keep the skin (tested).
+- Flatness within the zone (1e-5), not the pin's 1e-9. For: it is the same certified bound
+  under which `read_as` swaps a wall for its net. Against: a wall warped by 1e-6 becomes
+  flat. That stays within the zone, so it is the same solid.
+- The periodic window inside `read_as`, not a widened `net_over`. For: one call site serves
+  every reader (traced, contact, given), using the window the intersector already trusts.
+  Against: `geom` now imports from `faceface`. Accepted as a `pub(crate)` path; a move to
+  `geom` can follow.
+
+**Truth.**
+- `hollow-reducer` volume is 5119.999999999998, against the frustum difference
+  `40/3 (4·144 + 4·36 + 4·72) − 40/3 (4·100 + 4·16 + 4·40) = 5120`.
+- The coil's tube is `7π²` (Pappus), the rod `60π`; the union lies between the rod and
+  their sum. Its volume is 255.25976709835416; the oracle's in `corpus/brep-bench.tsv` is
+  255.25976710721136 (|Δ| 8.9e-9, against the walls' read bound times their area,
+  1e-5 × 480 = 4.8e-3). The common part (`Intersect`) is refused
+  `Unsupported(Pcurve { operand 0, face 3 })` by name: a cut wall's trimming curve has no
+  certified pcurve yet. The test asserts that refusal.
+
+**Work** (perf stat instructions:u, cpu_core counter, main box; the probe rows release on
+core 23, one run each; the test rows the test profile, main `edfe16c1` on core 22 and CO33 on
+core 23 at the same time, one run each):
+
+| case | main | CO33 | note |
+|---|---|---|---|
+| `hollow-reducer` (probe: two lofts, Subtract) | 5,975,435 (refused `nurbs`) | 7,410,530 (built, 5120) | refusal becomes a body |
+| `coil` (probe: screw, rod, Union, volume at 1e-9) | 89,265,708 (refused `nurbs`) | 177,784,951,485 (built) | the union is about 0.3 s; nearly all of this is the volume integral |
+| difftest `t_booleans` (whole group, one thread) | 5,861,533,308,544 | 5,861,541,482,032 | +0.00014%; output identical |
+| scx-make `loft` | 3,624,127,876 | 3,619,959,106 | -0.1% |
+| scx-make `loft_ends` | 18,207,971 | 18,658,401 | +2.5% (small binary) |
+| scx-make `loft_facing` | 1,288,371,509 | 1,284,985,143 | -0.3% |
+| scx-make `loft_hull` | 2,027,841,488 | 2,027,840,708 | 0 |
+| scx-make `loft_rails` | 2,690,531,595 | 2,693,242,006 | +0.1% |
+| scx-make `loft_slab_tp` | 23,188,333 | 22,516,419 | -2.9% (small binary) |
+| scx-make `loft_to_point` | 3,677,406,648 | 3,674,148,834 | -0.1% |
+| scx-make `loft_walls` | 284,218,782 | 276,678,902 | -2.7%: its two-square lofts are now polyhedra |
+
+The test outcomes are identical, apart from `loft_walls::two_parallel_squares_have_planar_walls`,
+which went from ignored to ok. The perf counter on the two cores also put a small
+`cpu_atom` count beside some rows; the `cpu_core` count is the one given.
+
+**Tests.**
+- Added, in `scx-make/tests/loft_flat.rs`:
+  - `a_frustum_loft_has_plane_walls`
+  - `an_oblique_prism_loft_has_plane_walls`
+  - `a_turned_top_or_a_square_end_keeps_the_skin`
+  - `the_hollow_reducer_is_the_frustums_difference`
+- Added, in `scx-make/tests/screw_boolean.rs`: `the_coil_unites_with_a_leaning_rod` (the gate: a valid union keeping its screw walls, and the `Intersect` refused `Pcurve`, 0.5 s), and `the_coil_union_has_its_truth_volume` (ignored for time, about 14 s, run with `--run-ignored only`: the volumes against Pappus and the oracle's bound).
+- Changed: `loft_walls.rs` `two_parallel_squares_have_planar_walls` is un-ignored (R5 for
+  two sections). `three_squares_in_line_have_planar_walls_whichever_way_they_run` stays
+  ignored.
+- Removed: none.
+
+**Open.**
+- Plane walls for more than two sections in line (R5 proper).
+- The coil's `Intersect`: `Pcurve` on the screw wall.
+- `scx-offset` `ec3_matrix::shaped_and_railed_sweeps_with_a_short_piece_are_named_across_the_band`
+  fails on main `bcf35a63` too (a twisted sweep with a 1e-5 piece builds where the test wants
+  a refusal); it is not from this change.
+- Coil speed: the union is about 0.3 s, but the volume integrals over its screw walls take about 14 s at `1e-9`, so the truth test is ignored. Making those integrals faster is a follow-up.
+- A move of `one_period` into `geom`.
