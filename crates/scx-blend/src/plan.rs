@@ -93,6 +93,9 @@ pub enum EndKind {
         /// The edge run on into.
         edge: EdgeId,
     },
+    /// The faces meet tangentially at the vertex: each round run there vanishes, its rails
+    /// meeting at the vertex ([`TraceEnd::Vanishes`], research 80 `BL52d`).
+    Vanishes,
 }
 
 /// How two rounds of one convexity meet tangentially.
@@ -560,6 +563,7 @@ fn corner_at(
         Ok(CornerKind::Join(JoinKind::Plain))
     };
     let kind = match blended.as_slice() {
+        _ if vanishes_at(v, &blended, ctx) => CornerKind::End(EndKind::Vanishes),
         [e] if is_closed(body, *e)? => join(budget)?,
         [e] => end_at(body, v, *e, &others, size, ctx, budget, stop)?,
         [a, b] => {
@@ -593,6 +597,26 @@ fn corner_at(
 }
 
 /// The end of the chain holding `e` at its open end `v`.
+#[allow(clippy::too_many_arguments)]
+/// Whether every run of the `blended` edges at `v` vanishes there, both rails
+/// ([`TraceEnd::Vanishes`]).
+fn vanishes_at(v: VertexId, blended: &[EdgeId], ctx: &Ctx<'_>) -> bool {
+    let runs: Vec<&trace::Run> = ctx
+        .chains
+        .iter()
+        .filter_map(|p| p.trace.as_ref())
+        .flat_map(Trace::runs)
+        .filter(|r| blended.contains(&r.edge()))
+        .collect();
+    let at_v = |r: &trace::Run| {
+        r.ends().iter().all(|rail| {
+            rail.iter()
+                .any(|x| matches!(x, TraceEnd::Vanishes { vertex } if *vertex == v))
+        })
+    };
+    !runs.is_empty() && runs.len() == blended.len() && runs.into_iter().all(at_v)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn end_at(
     body: &Brep,
