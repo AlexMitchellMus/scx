@@ -16,32 +16,32 @@
 //! material and nothing crosses (#1668's R7 pair builds; with R8 outside and R1 inside, the
 //! outer arc dips into the inside round's ball and crosses its face, and is refused).
 //!
-//! **Neighbours** (row `BL28`). A blend face's section can also cut the interior of a face it
-//! shares a vertex with and that is not one of its supports (an end face, a face across a
-//! rail's end), while both rails stay on their supports. That face
-//! meets the new one along an edge or at a point by construction, and a crossing that runs
-//! into both faces past the coincidence away from what they share is still a self-crossing
-//! body. Such a crossing is refused as [`CutsNeighbour`], naming the face cut. The supports
-//! (the faces across the blend face's edges whose surface is a support's) are not asked: the
-//! blend face is tangent to them along its rails by construction, and the crossing test's
-//! contact classifier would decide them from the shared edge alone. Nor are the faces the
-//! same pass made (a neighbouring round, a corner's fill): they are built to meet the blend
-//! face along what they share, and their tangent contact is what the crossing test leaves
-//! undecided at the most work (a block corner's three rounds and fill would add its whole
-//! cost to every such corner). A fill face keeps the vertex rule above.
+//! **Neighbours** (row `BL28`). A blend face's section could also cut the interior of a face
+//! it shares a vertex with and that is not one of its supports (an end face, a face across a
+//! rail's end), while both rails stay on their supports: a self-crossing body. The draft
+//! rules this out before the room check: a round's end is the traced intersection of the
+//! round with its end face (rows `BL14h`, `BL7p`), certified on both surfaces, and an end
+//! face the trace cannot follow as one graph over the rib is refused
+//! ([`crate::GeomError::RibNeedsGeneral`]). No case
+//! reached such a cut (80 `BL28` as built: slots, holes, steps and corners made by one pass
+//! or two each built or were refused earlier by name). So it is an invariant, not a
+//! refusal: debug builds ask each neighbour pair the certified crossing test (at most
+//! `NEIGHBOUR_WORK` units each) and assert that none crosses; release builds do not ask.
+//! The supports (the faces across the blend face's edges whose surface is a support's) are
+//! not asked: the blend face is tangent to them along its rails by construction. Nor are
+//! the faces the same pass made (a neighbouring round, a corner's fill): they are built to
+//! meet the blend face along what they share, and their tangent contact is what the
+//! crossing test leaves undecided at the most work. A fill face keeps the vertex rule above.
 //!
 //! **Cost.** Each new face's box against the body's box tree ([`Brep::faces_meeting`]); a face
 //! that shares no vertex with the new face goes to `scx_check`'s certified crossing test
-//! ([`scx_check::faces_cross_pairs`], `CF3`/`CF4`). A neighbour of a blend face goes there
-//! only when the half-space test does not part them first ([`apart`]): where either face is a
-//! plane and the other's box lies within the pair's coincidence of one closed side of it (an
-//! end face square to a straight round, the usual case), no crossing past the coincidence is
-//! possible and the pair is not asked. On a round of a block's edge no pair is left, and the
-//! check is the boxes and two projections per end. A neighbour pair that is asked gets at
-//! most `NEIGHBOUR_WORK` (2048 units) of the budget: a round that ends on a curved end face
-//! (a blend net, a NURBS face) can take the crossing test far longer than the round itself,
-//! and a pair it cannot decide within that is left undecided, which builds as any undecided
-//! pair does.
+//! ([`scx_check::faces_cross_pairs`], `CF3`/`CF4`). In debug builds a neighbour of a blend
+//! face goes there only when the half-space test does not part them first ([`apart`]): where
+//! either face is a plane and the other's box lies within the pair's coincidence of one
+//! closed side of it (an end face square to a straight round, the usual case), no crossing
+//! past the coincidence is possible and the pair is not asked. A neighbour pair that is
+//! asked gets at most `NEIGHBOUR_WORK` (2048 units): a round that ends on a curved end face
+//! (a blend net, a NURBS face) can take the crossing test far longer than the round itself.
 //!
 //! **The fit.** For a circular round of constant radius between two planes along a line (the
 //! cylinder face), the section is the same at every station, and each part of the boundary
@@ -126,42 +126,6 @@ impl BreaksThrough {
     #[must_use]
     pub const fn fit(&self) -> Option<Length> {
         self.fit
-    }
-}
-
-/// A blend face whose section cuts the interior of a face it shares a vertex with and that is
-/// not one of its supports (module docs, row `BL28`): the blended body would cross itself.
-#[derive(Debug, Clone, PartialEq)]
-pub struct CutsNeighbour {
-    by: Breaker,
-    face: FaceId,
-    at: Point3,
-    depth: Length,
-}
-
-impl CutsNeighbour {
-    /// The new face that cuts.
-    #[must_use]
-    pub const fn by(&self) -> Breaker {
-        self.by
-    }
-
-    /// The face it cuts, in the blended body's ids.
-    #[must_use]
-    pub const fn face(&self) -> FaceId {
-        self.face
-    }
-
-    /// A point of the crossing.
-    #[must_use]
-    pub const fn at(&self) -> Point3 {
-        self.at
-    }
-
-    /// How far the crossing runs into both faces (the certified lower bound).
-    #[must_use]
-    pub const fn depth(&self) -> Length {
-        self.depth
     }
 }
 
@@ -277,7 +241,8 @@ pub(crate) fn room(
                 .loops()
                 .any(|l| l.uses().any(|u| near.contains(&u.start().id())))
             {
-                let Some(on) = &on else {
+                // row BL28's neighbour pairs are an invariant asked in debug builds only
+                let Some(on) = on.as_ref().filter(|_| cfg!(debug_assertions)) else {
                     continue;
                 };
                 if on.contains(&o) || fresh.contains(&o) || apart(out, face, other) {
@@ -298,7 +263,7 @@ pub(crate) fn room(
     let (near, far): (Vec<_>, Vec<_>) = pairs
         .into_iter()
         .partition(|&(a, b)| neighbours.contains(&(a, b)) || neighbours.contains(&(b, a)));
-    let (mut found, _undecided) =
+    let (found, _undecided) =
         scx_check::faces_cross_pairs(out, &far, budget, stop).map_err(lift)?;
     if !near.is_empty() {
         // row BL28's pairs share at most `NEIGHBOUR_WORK` each (module docs)
@@ -310,7 +275,10 @@ pub(crate) fn room(
             scx_check::faces_cross_pairs(out, &near, &mut share, stop).map_err(lift)?;
         // the share is at most what was left, so this charge fits
         let _ = budget.charge(share.used());
-        found.extend(more);
+        debug_assert!(
+            !more.iter().any(|f| matches!(f, Finding::FacesCross { .. })),
+            "row BL28: a blend face cuts a neighbour that is not its support: {more:?}"
+        );
     }
     let crossed: Vec<(FaceId, FaceId, Point3, f64)> = found
         .iter()
@@ -326,22 +294,13 @@ pub(crate) fn room(
         })
         .collect();
     let breaker = |id: FaceId| new.iter().find(|(f, _)| *f == id).map(|&(_, b)| b);
-    let Some((face, by, other, at, depth)) = crossed.iter().find_map(|&(a, b, at, depth)| {
+    let Some((face, by, at, depth)) = crossed.iter().find_map(|&(a, b, at, depth)| {
         breaker(a)
-            .map(|by| (a, by, b, at, depth))
-            .or_else(|| breaker(b).map(|by| (b, by, a, at, depth)))
+            .map(|by| (a, by, at, depth))
+            .or_else(|| breaker(b).map(|by| (b, by, at, depth)))
     }) else {
         return Ok(());
     };
-    // a neighbour pair holds one new face (the blend face that asked it) and one it did not make
-    if neighbours.contains(&(face, other)) {
-        return Err(InsertError::CutsNeighbour(Box::new(CutsNeighbour {
-            by,
-            face: other,
-            at,
-            depth: Length::from_mm(depth),
-        })));
-    }
     let across: Vec<FaceId> = crossed
         .iter()
         .filter_map(|&(a, b, _, _)| {

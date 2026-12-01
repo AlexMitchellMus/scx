@@ -368,9 +368,6 @@ pub enum InsertError {
     Stopped,
     /// A new face runs through the cavity behind a wall (row `BL40`).
     BreaksThrough(Box<crate::room::BreaksThrough>),
-    /// A blend face cuts the interior of a face it shares a vertex with and that is not one
-    /// of its supports (row `BL28`).
-    CutsNeighbour(Box<crate::room::CutsNeighbour>),
     /// Two rounds at a turn so near straight that their mitre's place is not certified
     /// within the model's reach (row `BL39`): the corner, the sine of the turn and the bound
     /// on the mitre's drift along the rounds, in mm.
@@ -410,7 +407,6 @@ impl InsertError {
         match self {
             Self::OtherDocument
             | Self::BreaksThrough(_)
-            | Self::CutsNeighbour(_)
             | Self::NearStraight { .. }
             | Self::TooLarge { .. }
             | Self::TooSmall { .. } => ErrorKind::Refused,
@@ -476,7 +472,6 @@ impl InsertError {
             Self::Exhausted(_) => "blend_exhausted",
             Self::Stopped => "blend_stopped",
             Self::BreaksThrough(_) => "blend_breaks_through",
-            Self::CutsNeighbour(_) => "blend_cuts_neighbour",
             Self::NearStraight { .. } => "blend_near_straight",
             Self::TooLarge { .. } => "blend_too_large",
             Self::TooSmall { .. } => "blend_too_small",
@@ -592,13 +587,6 @@ impl fmt::Display for InsertError {
                 b.by(),
                 b.at(),
                 b.fit()
-            ),
-            Self::CutsNeighbour(c) => write!(
-                f,
-                "{:?} cuts the interior of its neighbour {:?} at {:?} (row BL28)",
-                c.by(),
-                c.face(),
-                c.at()
             ),
             Self::TooLarge { edge, fits } => write!(
                 f,
