@@ -147,7 +147,7 @@ use scx_nurbs_surface::{About, ParamAxis};
 use scx_surface::{Pole, Surface};
 
 use super::implicit::Implicit;
-use super::lens::{Around, shallow};
+use super::lens::{Around, Lenses, seam_loops, seams, shallow};
 use super::net::{Net, up};
 use super::pieces::{Candidates, boxes_apart};
 use super::traced::{
@@ -2110,8 +2110,17 @@ pub(crate) fn trace(
         let runs = rim_runs(ns, ne, &spans, tol, bar);
         join_rim_runs(&mut chains, runs);
     }
-    // A closed loop no deeper than the coincidence is a touch (04 11-30, SS4 thin lens).
-    let lenses = if chains.iter().any(|c| c.ends.is_none()) {
+    // A closed loop no deeper than the coincidence is a touch (04 11-30, SS4 thin lens),
+    // and so is one the net side's periodic seams cut into chains (MR1p).
+    let seams = seams(ns, ne);
+    let loops = seam_loops(&chains, ne, seams, |uv| {
+        ports
+            .values()
+            .filter(|(p, _)| p.x.to_bits() == uv.x.to_bits() && p.y.to_bits() == uv.y.to_bits())
+            .map(|(_, s)| *s)
+            .reduce(f64::max)
+    });
+    let lenses = if chains.iter().any(|c| c.ends.is_none()) || !loops.is_empty() {
         let around = Around {
             ns,
             ne,
@@ -2120,10 +2129,14 @@ pub(crate) fn trace(
             near: &near,
             overlaps: !overlaps.is_empty(),
             tol,
+            seams,
         };
-        shallow(&chains, &around, budget, stop)?
+        shallow(&chains, &loops, &around, budget, stop)?
     } else {
-        Vec::new()
+        Lenses {
+            closed: Vec::new(),
+            joined: Vec::new(),
+        }
     };
     let out = Out {
         ns,
@@ -2185,11 +2198,28 @@ pub(crate) fn trace(
         ..Traced::default()
     };
     let mut crossings = BTreeMap::new();
+    // The chains of a seam loop proved a touch are answered by that touch.
+    let mut joined = vec![false; chains.len()];
+    for (l, uv) in loops.iter().zip(&lenses.joined) {
+        let Some(uv) = *uv else { continue };
+        let p = out.place(uv, 0.0, budget, stop)?;
+        if p.inside && p.residual <= tol {
+            traced.touches.push(Touch {
+                point: p.p,
+                uv: if nside == 0 { [p.uv, p.q] } else { [p.q, p.uv] },
+            });
+            for &k in l.members() {
+                if let Some(j) = joined.get_mut(k) {
+                    *j = true;
+                }
+            }
+        }
+    }
     for (k, chain) in chains.iter().enumerate() {
-        if chain.verts.len() < 2 {
+        if chain.verts.len() < 2 || joined.get(k) == Some(&true) {
             continue;
         }
-        if let Some(uv) = lenses.get(k).copied().flatten() {
+        if let Some(uv) = lenses.closed.get(k).copied().flatten() {
             let p = out.place(uv, 0.0, budget, stop)?;
             if p.inside && p.residual <= tol {
                 traced.touches.push(Touch {
