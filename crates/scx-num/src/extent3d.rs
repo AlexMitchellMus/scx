@@ -760,11 +760,12 @@ impl Extent3d {
         let dist = vec.length();
         let scale = 1.0 + sph_cent.max_dimension();
         if dist < sph_rad + EFF_ZERO * scale {
-            let axis = if vec.length_squared() > EFF_ZERO * scale {
-                // `Unitize` fails only below EFF_ZERO_SQ, which the test above excludes
-                // (`scale >= 1`, so the squared length exceeds SM_EFF_ZERO; a NaN fails the
-                // test): upstream's SM_ERR exit is unreachable and not ported, and the
-                // non-failing unitize gives the same vector here.
+            // A squared length against a squared length (EC2b): the pin compares it with
+            // `EFF_ZERO * scale`, a length, which reads every centre offset under
+            // `1e-6 sqrt(scale)` as none. `Unitize` fails only below EFF_ZERO_SQ, which this
+            // test excludes (`scale >= 1`; a NaN fails it): upstream's SM_ERR exit is
+            // unreachable and not ported, and the non-failing unitize gives the same vector.
+            let axis = if vec.length_squared() > EFF_ZERO_SQ * scale * scale {
                 vec.normalized().map_or(Vec3::Z, UnitVec3::as_vec)
             } else {
                 Vec3::new(0.0, 0.0, 1.0)
@@ -1113,6 +1114,19 @@ mod tests {
         let (axis, ang) = a.cone_bound_to(&far).unwrap();
         assert_eq!(axis, v(100.0, 0.0, 0.0));
         assert!(ang > 0.0 && ang < 0.1);
+    }
+
+    /// Overlapping boxes whose centres are `1e-8` apart along `x`: the axis is the unit
+    /// vector between the centres (they do not coincide), not `+z`. The squared offset
+    /// (`1e-16`) is compared with a squared tolerance; read against a length it was none
+    /// (`EC2b`).
+    #[test]
+    fn cone_axis_of_a_small_offset() {
+        let a = Extent3d::spanning(p(0.0, 0.0, 0.0), p(2.0, 2.0, 2.0)).unwrap();
+        let b = Extent3d::spanning(p(1e-8, 0.0, 0.0), p(2.0 + 1e-8, 2.0, 2.0)).unwrap();
+        let (axis, ang) = a.cone_bound_to(&b).unwrap();
+        assert_eq!(ang, PI);
+        assert!(axis.x > 0.999_999 && axis.y.abs() < 1e-6 && axis.z.abs() < 1e-6);
     }
 
     #[test]

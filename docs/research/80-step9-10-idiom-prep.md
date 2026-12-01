@@ -10221,3 +10221,122 @@ used; the volumes are derived here.
 - The pin: `offset/shell_seams.rs`, `topology/brep/seam_turn.rs`.
 - Abramowitz and Stegun 17.6 (complete elliptic integrals by the AGM); 25.4.29-30 (Gauss-Legendre); the trapezoid
   rule's spectral convergence for periodic analytic integrands (Trefethen and Weideman, SIAM Review 56, 2014).
+
+
+
+## EC2b as built (12-01)
+
+The EC2 inventory and its family list are @N3MI's research. This branch takes families 4-12 and
+the units fix. It lands the small families whose certified piece already exists and names the
+rest Open, as the brief allows. Every new decision reuses one certified piece: the gap search in
+`scx_surface::gap` (`pcurve_edge_gap`, `curve_curve_gap`) or `Ivl` interval arithmetic. No sampled
+path stays beside a certified one.
+
+**Landed.**
+- **Units fix, `scx-num` extent3d.rs `cone_bound_to`.** The centre offset's squared length was
+  compared with `EFF_ZERO * scale`, which is a length. That read every offset under
+  `1e-6 sqrt(scale)` as zero and gave the `+z` axis. It is now compared with
+  `EFF_ZERO_SQ * scale^2`. The pin has the same comparison; truth over pin. New test
+  `cone_axis_of_a_small_offset`: boxes `1e-8` apart give the `+x` axis.
+- **Family 7, the `scx-import-sc` build.rs collapsed-side part.** Nine points are replaced by
+  `pcurve_edge_gap` of the uv segment on the surface against the vertex, taken as a constant
+  curve.
+  - Not proved means not collapsed, and the writer refuses the jump as before.
+  - Exhausted and Stopped surface as `BuildCause::Surface`.
+  - `at_collapsed_sides` now takes the build's budget and stop.
+- **Family 8, `scx-blend` insert.rs `on_one_curve` and `coincident`.** Three fractions are
+  replaced by `curve_curve_gap` (the one-sided distance) against `reach`. There is no
+  conservative path here: an undecided pair refuses by name with the new
+  `InsertError::OneCurve { face }` (`blend_one_curve`, Unsupported).
+- **Family 11, `scx-repair` patch.rs `convex_corners`.** Each corner turn's sign is proved in
+  `Ivl`. A turn within rounding of straight is not convex and takes the n-sided patch, which does
+  not fold. This branch also moves a misplaced doc comment back to `plane_of`.
+
+**Decision: undecided falls to the conservative path, else refuses by name.**
+- For: every site except one already has a path that is right without the claim (writer
+  refusal, n-sided patch). Taking it keeps bodies building, and no unproved claim is
+  recorded.
+- Against: the conservative path can be heavier, for example an n-sided patch in place of a
+  Coons patch.
+- Adversarial check: is a conservative path ever wrong? The n-sided patch is the general
+  case, so it is always valid. A refused collapse leaves the jump to the writer's
+  existing named refusal.
+- `on_one_curve` has no such path: guessing "two curves" would split a face wrongly. So it
+  refuses (`OneCurve`). No test reaches that refusal.
+
+**The pin's approach.** The pin samples at every one of these sites (the same station counts),
+and that is why the scx port inherited them. Where the pin samples, we certify. No pin result
+differs on the difftest groups below.
+
+**Sources.**
+- The inventory (@N3MI).
+- scx's own gap module, a certified sup-distance search by interval subdivision (74 §109,
+  Patrikalakis-Maekawa ch. 6 on distance bounds).
+- e3_pair difftest: a `better` check (`pin_defects::e3_pair`). Where scx and the pin disagree,
+  it holds that the distances agree, that both angles are `PI` with the pin's axis `+z`, and
+  that scx's axis is the unit vector between the centres.
+- Interval arithmetic with outward rounding (Moore).
+
+**Work (throwaway counters, not committed; `-p scx-num -p scx-offset -p scx-import-sc
+-p scx-repair -p scx-blend`, all tests).**
+
+| Family | Calls | Before (sampled point evals) | After (gap budget units) |
+|---|---|---|---|
+| 7 collapse | 2 | 18 | 10 |
+| 8 one curve | 39 | 117 | 6,653 (171 per call) |
+| 11 convex | n/a | 3 float turns per corner | the same turns in `Ivl` (about 4x flops), no evaluations |
+| units fix | n/a | none | none |
+
+- Family 8 is 57x a small number: 39 calls in all.
+- The counting run on the first version also had family 5. Its numbers were 444,814 units
+  against 33,750 sampled points.
+- These are bounded searches charged to the caller's budget.
+
+**Open (named, not landed).**
+- **Family 5 (`scx-blend` geom.rs `analytic_rail`).** Tried and reverted. The fillets corpus
+  regressed on `report-peg-concave-chamfer-d2#3`, from built to `geom_rib_needs_general`:
+  - On the cylinder support, the same-parameter gap between the analytic rail and the traced
+    rail's lift is proved at least 0.0116, against a reach of 3.5e-5. The stations sit at the
+    trace's nodes, where the two parametrisations agree, so they never saw it.
+  - The claim the code needs is geometric: the analytic curve is the rail. Where `pcurve_of`
+    gives the closed form (bound 0), a parametric gap is the wrong measure. That claim needs a
+    one-sided gap from the pcurve's lift to the curve, which meets family 10's cost on
+    coincident curves.
+  - Possible defect, for its own row: where `pcurve_of` fails, `on_support` records the
+    traced pcurve with the analytic curve and `run.bound()`. The same-parameter gap there is
+    not proved within that bound, and on this case it was 300x the reach.
+- **Family 4 (`scx-offset` revolved.rs `SAMPLES`).** Tried and reverted. The new surfaces are
+  procedural revolved offsets with no exact net, so `pcurve_edge_gap` refuses them
+  (`GapError::Procedural`) at zero cost. Every revolved carry then fell to the join, which
+  refuses spheroids: four `offset_revolved` tests failed.
+  - Needs: a gap field for `Surface::Procedural` revolved offsets. The meridian offset is
+    certified regular, so a per-meridian bound may serve.
+- **Family 10 (`scx-check` cross.rs `FOLLOW_SAMPLES`).** Tried and reverted.
+  - `curve_curve_gap` of an intersection part against an edge that coincides with it costs up to
+    1.3e8 units per call. A one-sided distance between coincident curves by subdivision converges
+    only first order.
+  - `faces_cross::one_surface_pairs_are_settled_in_uv` went from 297 to 3,507 work on the
+    cylinder, and `offset_nurbs` ran past 28 minutes.
+  - Needs: a parametric gap through the feet's correspondence. Fit a reparametrisation from the
+    feet, then take the same-parameter gap, which is cheap, as the rail gap is.
+- **Family 6 (`scx-boolean` faceface.rs `has_width`, the dedup at :1991, `nurbs_foot`).** Larger.
+  Each needs its own bound (overlap width, the curve's distance over the cut span, a hull-reach
+  refusal). Left whole for its own row.
+- **Family 7, the rest.**
+  - `scx-ssi` march.rs `seam`: `Side::new` has no budget.
+  - `scx-surface` fit_pcurve.rs `closes`.
+  - Both need budget threading.
+- **Family 9 (`scx-surface` blend/net.rs `SAMPLE_U`/`SAMPLE_V`).** Reclassified, no change
+  needed now:
+  - a sampled net is labelled Unproven;
+  - `BlendNet::bound()` is `None` when any span is unproven;
+  - geom passes `None` for traced nets, so no sampled accuracy is recorded as certified.
+
+  Its certificate stays with the RG rows.
+- **Family 12 (`scx-teeth` separation.rs `sampled_angles`).** Reclassified: it is inside
+  `#[cfg(test)]` and test-only, so it is no product decision.
+- Noted, not in the inventory: geom.rs `on_net` decides `flipped` by one normal at the middle.
+
+**Tests.**
+- Added: `cone_axis_of_a_small_offset`, and the `e3_pair` difftest's `better` check.
+- None removed or weakened.
