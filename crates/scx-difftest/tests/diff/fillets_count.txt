@@ -198,7 +198,7 @@ cov-fillet-section-chamfer-box-edge-3#3 built truth
 cov-fillet-section-chamfer-pipe-on-plate-2#3 built truth
 cov-fillet-section-curvature-boss-root-r2#3 built truth
 cov-fillet-section-curvature-box-edge-r3#3 built truth
-cov-fillet-section-curvature-pipe-on-plate-r2#3 built MISSED
+cov-fillet-section-curvature-pipe-on-plate-r2#3 built truth
 cov-fillet-section-round-box-edge-r3#3 built truth
 cov-fillet-section-round-pipe-on-plate-r2#3 built truth
 cov-fillet-tee-pipe-r8-into-pipe-r20-r3#3 built truth
@@ -206,7 +206,7 @@ cov-fillet-turn-mitre-boss-base-r1#12 built truth
 cov-fillet-turn-mitre-pocket-floor-corners-r1#12 built truth
 cov-fillet-turn-swept-boss-base-r1#12 unsupported -
 cov-fillet-turn-swept-pocket-sharp-corner-refused-r1#12 unsupported -
-cov-fillet-variable-box-edge-1-to-5-on-its-cone#3 built MISSED
+cov-fillet-variable-box-edge-1-to-5-on-its-cone#3 unsupported -
 cov-junction-boss-tilt-00-root-round#3 built -
 cov-junction-boss-tilt-20-root-round#3 unsupported -
 cov-junction-boss-tilt-40-root-round#3 unsupported -

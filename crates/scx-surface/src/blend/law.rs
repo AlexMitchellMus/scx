@@ -17,6 +17,15 @@
 //! One polynomial piece, so the law is smooth everywhere and a span's series never crosses
 //! a break. A law of several pieces (a B-spline with interior knots) needs the march to
 //! stop at each break and is not built (the 80 `BL17b` write-up, Open).
+//!
+//! What a [`super::Section::Circle`] of a law is (research 80 "BL56 as built"): at each
+//! station, the ball's great circle through its two feet, centred on the ball's centre, of
+//! the law's radius. It meets each support square to that support's normal at the foot, so
+//! the round is tangent along both rails. Between two planes its sections square to the
+//! edge are circles of radius `r`: the cross-section round. It is not the envelope of the
+//! balls (a rolling-ball round), which touches each ball on its characteristic circle,
+//! centred at `c - (r r' / |c'|^2) c'` and off the feet's plane where `r' != 0`. That round
+//! is another body and is not built.
 
 use core::fmt;
 

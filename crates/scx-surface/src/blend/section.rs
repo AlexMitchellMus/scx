@@ -329,6 +329,22 @@ const MIDDLE_BOTTOM: f64 = -1.0e6;
 /// The middle radius solve's steps at most.
 const MIDDLE_STEPS: usize = 200;
 
+/// The jets of order `n` at each foot taken along that foot's unit normal only (row BL56).
+///
+/// The form's end controls are the feet's jets up to order `n`. The jets below `n` fix the
+/// contact of order `n` and are kept whole. The order-`n` jet's part along the support
+/// carries the feet's own order-`n` travel, which the wedge's frame does not see. Kept, it
+/// bends the section at the foot away from the support's normal section (Meusnier), so the
+/// pin keeps only the normal part `m (m · c_n)`. Between planes `c_n` is zero for `n >= 2`,
+/// so nothing changes there.
+pub(super) fn onto_normal(n: usize, jets: &mut [[Vec3; feet::JETS]; 2], normals: [Vec3; 2]) {
+    for (c, m) in jets.iter_mut().zip(normals) {
+        if let Some(top) = c.get_mut(n) {
+            *top = m * m.dot(*top);
+        }
+    }
+}
+
 fn smooth(
     blend: &Blend,
     station: &Station,
@@ -342,8 +358,9 @@ fn smooth(
     if !(x > -1.0 && x < 1.0) {
         return Err(SectionError::NoWedge { cos: x });
     }
-    let jets = feet::feet_jets(blend, station)
+    let (mut jets, normals) = feet::feet_jets(blend, station)
         .map_err(|feet::NoJets(s)| SectionError::NoJet { support: s })?;
+    onto_normal(n, &mut jets, normals);
     match fullness {
         Fullness::EqualArea => {
             let u = 0.5 * acos_clamped(x);
