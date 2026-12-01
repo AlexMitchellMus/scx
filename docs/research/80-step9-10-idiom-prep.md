@@ -1105,7 +1105,7 @@ gap heal.
 | BL25 | blend | The tangent roll-over along a whole chain (`fillet_tangent_rollover`, 76 Q5; tests in `tangent_rollover.rs`), planned from the trace and distinct from BL15's corner roll-over | BL16 | — | Opus |
 | BL26 | blend | Fit modes through the ops front: exact, reduce and taper as a caller's choice on `to_nurbs` (BL3), with no fit retries. A G2 face asked with reduce or taper answers by name (F16) | BL3, BL8c | — | Sonnet |
 | BL27 | blend | `move_faces` (translate, rotate) with reblend (§6h; ruling F) | BL19, BL8c, BL17; 78's local move | blend → local | Opus |
-| BL28 | blend | A section that cuts a non-support face's interior while both rails stay on their supports (BL7a open question 1): test each blend face against the faces that are not its supports by a certified separation before the draft, and refuse by name or trim (from the 11-30 gist review) | BL16, BL7a | — | Opus |
+| BL28 | blend | A section that cuts a non-support face's interior while both rails stay on their supports (BL7a open question 1): test each blend face against the faces that are not its supports by a certified separation before the draft, and refuse by name or trim (from the 11-30 gist review); built 12-01 after the draft in BL40's room check, refused as `blend_cuts_neighbour` (80 BL28 as built) | BL16, BL7a | — | Opus |
 | BL29 | blend | Chamfers of every edge of a convex polyhedron (the octahedron brep-bench cases): each vertex a plane-only corner solved in closed form, built with no setback search (from the 11-30 gist review) | BL15, BL22 | — | Sonnet |
 | BL22b | blend | Chamfer corners BL22 refuses by name: the both-convexity triple as one combined planar pass (exact plane arrangement, ruled 11-30), then the generalised chamfer (#2345, #2348), law and curved chamfers, crowded vertices and skew facets once the setback fill takes chord sections (BL14g) | BL22, BL14g | — | Opus |
 | BL30 | blend | A distance-and-angle chamfer whose second face is curved (ball, sector, hemisphere, frustum) ends on that surface, not its tangent plane: 13 brep-bench chamfer cases are wrong in both scx and the pin (74 §79); the chamfer line's end is the curve where the cutting plane or cone meets the second surface | BL15, CO10 | — | Opus |
@@ -11128,3 +11128,121 @@ Roll first, run-out only where the roll/crease refuses (Leaves overflow past a p
 Sources: the pin (`p1.rs:2518`, `blend.rs` #19502, kernel `tests.rs`
 `fillet_consuming_a_side_face_makes_a_full_round`, `law_radii.rs`, `surface_intersector/p4.rs`). The
 truth is closed form (Pappus sections, (1 - pi/4) r^2 per unit length).
+
+## BL28 as built (12-01)
+
+Row `BL28` (BL7a open question 1): a blend face whose section cuts the interior of a face it
+shares a vertex with and that is not one of its supports, while both rails stay on their
+supports.
+
+**What the pin does.** `blend/fillet_executive/session/band_cuts.rs` samples 32 section stations
+of each band against the part's faces (`band_cuts_the_part`, CutsThePart, and
+`band_breaks_through_the_part`, WR-707), uncertified. Its break-through test leaves out, on
+purpose, the faces at the blended edge's ends and the faces that share an edge with the blended
+faces: the pin does not look for a section that cuts a neighbour. `round_room.rs` checks planar
+faces' boundaries for self-crossing after the build. Kept: the order of work (build the band,
+then test it against what is left of the part) and the narrowing to faces near the band. Left:
+the sampling (not a proof) and the neighbour exclusion (the gap this row closes).
+
+**Built.** `crates/scx-blend/src/room.rs` (BL40's room check) now asks one more kind of pair.
+A face that shares a vertex with a new blend face was skipped; it is now sent to the same
+certified crossing test (`scx_check::faces_cross_pairs`, CF3/CF4) unless it is
+- one of the blend face's supports (a face across its edges on a support's surface: tangent
+  along the rail by construction),
+- a face the same pass made (a neighbouring round or a corner's fill: built to meet the blend
+  face along what they share), or
+- parted by the half-space test `apart`: one face is a plane and the other's box, shrunk by the
+  margin `Face::bounding_box` grew it by (less a rounding of the projection), lies within the
+  pair's coincidence `allowed = coincident(res, acc_a, acc_b)` of one closed side of the
+  plane. Then nothing of it reaches past the plane beyond the coincidence, so no crossing past
+  the strip rule is possible. This is the cheap reject: an end face square to a straight round
+  is always parted.
+A neighbour pair that is asked gets at most `NEIGHBOUR_| case (release, one run each) | pairs asked (before -> after) | neighbour pairs | crossing-test units (before -> after) | of which neighbour pairs | outcomes |
+| --- | --- | --- | --- | --- | --- |
+| `t_fillets` (194 room calls) | 120 -> 427 | 307 | 1 120 -> 45 163 | 44 043 | identical: scx built truth 160, built - 19, refused truth 3, setback 22, unsupported 102, input 1 |
+| `blend_replay` (303 room calls) | 122 -> 419 | 297 | 91 777 -> 118 438 | 26 661 | identical: 197 built, 20 refused, 34 unsupported |
+| block, two rounds at a corner / three with a fill | 0 -> 0 | 0 | 0 -> 0 | 0 | built |
+| round ending on a blind hole's wall | 0 -> 1 | 1 | 0 -> 1 401 | 1 401 | built |
+
+"Before" is the same build with the neighbour admission switched off by an uncommitted
+`BL28_OFF` probe. Wall time: `t_fillets` 162 s before (full lane) and 123 s after (light lane,
+quieter machine), `blend_replay` 3.7 s and 3.9 s; the units are the comparable measure. Two
+earlier variants were measured and dropped: asking same-pass faces too (fillets 734 pairs,
+459 299 units, and a run still in the crossing test after 20 minutes) and asking neighbour
+pairs on the caller's (unlimited) budget (427 pairs, two calls in the crossing test for over
+20 minutes on curved end faces). The blessed count files are unchanged.` = 2048 units of the
+crossing test's budget (its own share, charged back to the caller's budget); a pair it cannot
+decide within that is left undecided and builds, as BL40 treats any undecided pair. Without
+the cap, two `t_fillets` calls whose rounds end on curved (blend net and NURBS) end faces kept
+the certified test in interval NURBS evaluation for over 20 minutes. Fill faces keep the
+vertex rule. A proved crossing in such a pair is
+`InsertError::CutsNeighbour(Box<CutsNeighbour>)`, kind Refused, name `blend_cuts_neighbour`,
+with `by()` (the round), `face()` (the neighbour cut), `at()` (witness) and `depth()`. Any other
+crossing stays `BreaksThrough`. `scx-offset`'s `round` maps the new refusal like
+`BreaksThrough` (`TopologyChanges` on the edge's fins).
+
+**Decision (proposed ruling).** Extend the post-draft room check rather than test the sections
+before the draft, as the row's wording suggests.
+- For: one implementation per case (the room check already proves crossings with a certificate,
+  and BL40's "check the result" was ruled Accepted, 04 row 583); the blend face and its trims
+  exist only after the draft, so a pre-draft test would have to rebuild the band's extent; the
+  certified test decides adjacent faces through its contact classifier on shared edges, which a
+  new pre-draft separation would duplicate.
+- Against: the draft's work is spent before a refusal; a "trim" answer (the row's other option)
+  needs the cut before the draft, and is not built.
+- Adversarial: could a cut neighbour be missed because the pair is left out? Supports: the
+  blend face is tangent to them along the rail and the classifier decides that contact; a cut
+  of a support's interior away from the rail is a support cut, not this row (BL7a decision 2's
+  `Leave`). Same-pass faces: a round cutting a neighbouring round of the same pass at a shared
+  corner is a corner construction failure the corner code owns; including them cost the whole
+  crossing test on every blended block corner (measured below) and left every such pair
+  undecided (tangent contacts), so it bought nothing. `apart` is exact up to the stated
+  rounding and only ever skips a pair whose crossing would be inside the coincidence.
+
+**Second decision (proposed ruling): cap a neighbour pair's work.** For: bounded cost per
+round end (2048 units, about 4x the largest pair BL40's check spent on `t_fillets`), and an
+undecided pair builds exactly as before this row, so no outcome moves. Against: a real cut of
+a curved end face that needs more than the cap to prove is built unrefused (as before this
+row). Adversarial: the cap only ever turns a refusal into "undecided, built"; it never refuses.
+The crossing test's per-pair shares already treat exhaustion that way (`Why::Exhausted`).
+
+**Cases met.** No body built here, in `t_fillets` or in `blend_replay` reaches the new refusal:
+the outcome counts are identical with and without it (below).
+The configurations tried (a slot or bore in the end face, a hole across the edge, a notch, two-
+and three-round corners) are either refused before the draft (`geom_run_out`, BL35, when a rail
+does not reach its end face's edge; `blend_too_large`, BL42/43) or cut faces that share no
+vertex with the round (BL40's `BreaksThrough`). A section bounded by its rails cuts an end face
+only where the end face is not a graph over the section plane, which the draft's rib
+intersection (`RibNeedsGeneral`) refuses today; the guard is the net for when those cases build.
+
+**Work (side-channel probes, uncommitted, release, 12-01).**
+| case (release, one run each) | pairs asked (before -> after) | neighbour pairs | crossing-test units (before -> after) | of which neighbour pairs | outcomes |
+| --- | --- | --- | --- | --- | --- |
+| `t_fillets` (194 room calls) | 120 -> 427 | 307 | 1 120 -> 45 163 | 44 043 | identical: scx built truth 160, built - 19, refused truth 3, setback 22, unsupported 102, input 1 |
+| `blend_replay` (303 room calls) | 122 -> 419 | 297 | 91 777 -> 118 438 | 26 661 | identical: 197 built, 20 refused, 34 unsupported |
+| block, two rounds at a corner / three with a fill | 0 -> 0 | 0 | 0 -> 0 | 0 | built |
+| round ending on a blind hole's wall | 0 -> 1 | 1 | 0 -> 1 401 | 1 401 | built |
+
+"Before" is the same build with the neighbour admission switched off by an uncommitted
+`BL28_OFF` probe. Wall time: `t_fillets` 162 s before (full lane) and 123 s after (light lane,
+quieter machine), `blend_replay` 3.7 s and 3.9 s; the units are the comparable measure. Two
+earlier variants were measured and dropped: asking same-pass faces too (fillets 734 pairs,
+459 299 units, and a run still in the crossing test after 20 minutes) and asking neighbour
+pairs on the caller's (unlimited) budget (427 pairs, two calls in the crossing test for over
+20 minutes on curved end faces). The blessed count files are unchanged.
+
+**Tests.** `crates/scx-blend/tests/neighbour.rs` (new):
+- `a_round_whose_section_reaches_a_slot_in_its_end_face_is_refused_past_the_closed_form`: a
+  1 x 1 slot 2 mm into the end face; the section first reaches the slot's corner at the larger
+  root of `r^2 - 3 r + 1.25 = 0`, r = 2.5; at 2.4 it builds with volume
+  `2000 - 2 - 20 (1 - pi/4) r^2`; at 2.6 and 3 it is refused with that fit.
+- `a_round_that_ends_on_a_hole_wall_is_asked_against_it_and_builds`: the round ends on a blind
+  hole's wall (a cylinder `apart` cannot part, so the pair is asked); it builds without a
+  crossing and takes between `a * 8` and `a * (10 - sqrt 3)` of volume.
+None changed or removed.
+
+**Open.** A body that reaches `CutsNeighbour` (once the rib intersection builds non-graph end
+faces); trimming instead of refusing; a cheaper reject than `apart` for curved end faces
+(a pair is asked whenever neither face is a plane).
+
+Sources: the pin (`band_cuts.rs`, `round_room.rs`); 80 BL40 as built and its 04 row; 80 BL7a as built (open question 1). No outside source was read: the design reuses a certified test already ruled on, and the new reject (`apart`) is a plain half-space bound.

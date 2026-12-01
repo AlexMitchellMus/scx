@@ -110,15 +110,25 @@ pub(crate) fn round(
     // A tube that runs through a face it does not meet (two tubes crossing where the walls
     // pinch, research 80 `BL40`) is the self-crossing body the gate below refuses: the same
     // refusal, so a shell takes its erosion route as before the blend refused it itself.
-    let blended = scx_blend::blend(&ext.body, &blend_asks, cx).map_err(|e| match e {
-        InsertError::BreaksThrough(b) => {
-            let faces = match b.by() {
-                Breaker::Round { edge, .. } => fins(body, edge).map_or_else(Vec::new, Vec::from),
-                Breaker::Fill { .. } => Vec::new(),
-            };
-            OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { faces })
+    // A round whose face cuts a neighbour it shares a vertex with (`BL28`) is the same
+    // self-crossing body.
+    let blended = scx_blend::blend(&ext.body, &blend_asks, cx).map_err(|e| {
+        let by = match &e {
+            InsertError::BreaksThrough(b) => Some(b.by()),
+            InsertError::CutsNeighbour(c) => Some(c.by()),
+            _ => None,
+        };
+        match by {
+            Some(Breaker::Round { edge, .. }) => {
+                OffsetError::Unsupported(OffsetUnsupported::TopologyChanges {
+                    faces: fins(body, edge).map_or_else(Vec::new, Vec::from),
+                })
+            }
+            Some(Breaker::Fill { .. }) => {
+                OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { faces: Vec::new() })
+            }
+            None => OffsetError::Round(e),
         }
-        e => OffsetError::Round(e),
     })?;
     for m in &blended.made {
         fold(&blended.done.body, m.face())?;
