@@ -51,7 +51,7 @@ use crate::classify::{Classes, Joins, material_back};
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported};
 use crate::faceface::FaceFace;
 use crate::geom::{Operands, Side, recorded};
-use crate::imprint::{Imprint, loops_error, on_loop, pole_use, ring, shoelace};
+use crate::imprint::{Imprint, loops_error, on_loop, pole_use};
 use crate::pinch;
 
 /// Two uses' middles closer than this in uv are one place: a cut, not a seam.
@@ -833,9 +833,15 @@ fn spliced(
                 u.edge = pole_use(&mut m.draft, &mut seen, u.edge, u.sense)?;
             }
         }
-        let area = |lp: &LoopRecord| shoelace(&ring(lp));
-        loops.sort_by(|p, q| area(q).total_cmp(&area(p)));
-        return Ok(Ok(loops));
+        // The outer loop first: a loop proved counter-clockwise in uv before the others,
+        // which keep the walk's order (EC2: a sampled polygon's area turns on a thin loop).
+        let surface = m.draft.face(survivor).ok_or_else(defect)?.surface().clone();
+        let mut keyed: Vec<(bool, LoopRecord)> = loops
+            .into_iter()
+            .map(|lp| (lp.is_outer(&surface) == Some(true), lp))
+            .collect();
+        keyed.sort_by_key(|(outer, _)| !outer);
+        return Ok(Ok(keyed.into_iter().map(|(_, lp)| lp).collect()));
     }
     let mut seqs: Vec<Vec<(EdgeId, Sense)>> = cycles
         .into_iter()
@@ -867,20 +873,14 @@ fn spliced(
     // The walk finds the loops in the order of the uses it starts from, so where the
     // pieces close round a hole (faces of the two operands joined along two separate
     // edges, a ring closed by a union) the hole's loop may come first. The outer loop
-    // runs counter-clockwise in uv and goes first: the loop of largest area, written
-    // again with the others after it so their periods are placed from it.
-    let area = |lp: &LoopRecord| shoelace(&ring(lp));
-    if loops.len() < 2 || loops.first().is_none_or(|lp| area(lp) >= 0.0) {
+    // runs counter-clockwise in uv and goes first: where the first loop is proved a hole,
+    // the first loop proved counter-clockwise (EC2: not by a sampled polygon's area),
+    // written again with the others after it so their periods are placed from it.
+    let outer = |lp: &LoopRecord| lp.is_outer(&surface);
+    if loops.len() < 2 || loops.first().is_none_or(|lp| outer(lp) != Some(false)) {
         return Ok(Ok(loops));
     }
-    let outer = loops
-        .iter()
-        .enumerate()
-        .skip(1)
-        .map(|(k, lp)| (k, area(lp)))
-        .filter(|&(_, a)| a > 0.0)
-        .max_by(|p, q| p.1.total_cmp(&q.1));
-    let Some((k, _)) = outer else {
+    let Some(k) = (1..loops.len()).find(|&k| loops.get(k).and_then(outer) == Some(true)) else {
         return Ok(Ok(loops));
     };
     let Some(head) = seqs.get_mut(..=k) else {
@@ -922,6 +922,7 @@ fn one_loop(m: &mut Imprint, kept: &mut BTreeMap<FaceId, Kept>) -> Result<(), Bo
             let surface = view.surface().clone();
             let domain = surface.domain();
             let periods = [domain.u.period(), domain.v.period()];
+            let operand = kept.get(&f).map(|k| k.side.operand());
             let split = m
                 .draft
                 .edit_face(f, |r| {
@@ -944,29 +945,48 @@ fn one_loop(m: &mut Imprint, kept: &mut BTreeMap<FaceId, Kept>) -> Result<(), Bo
                     let left = |g: f64, n: f64, p: Option<f64>| (g - n * p.unwrap_or(0.0)).abs();
                     let [mu, mv] = m;
                     if left(gap.x, mu, pu) > SAME_UV || left(gap.y, mv, pv) > SAME_UV {
-                        let sign = shoelace(&ring(&other)).signum();
                         // The loop alone bounds its inside (a counter-clockwise loop) or
-                        // all but it (a clockwise one).
-                        let within = if sign > 0.0 {
+                        // all but it (a clockwise one), its turn proved by the certified
+                        // area (EC2: a sampled polygon's area turns on a thin loop).
+                        let refuse = || {
+                            operand.map_or_else(defect, |operand| {
+                                BooleanError::Unsupported(BooleanUnsupported::LoopSense {
+                                    operand,
+                                    face: f,
+                                })
+                            })
+                        };
+                        let alone = FaceRecord::new(surface.clone(), r.sides, vec![other]);
+                        let Some(turn) = alone.is_bounded_region() else {
+                            return Some(Err(refuse()));
+                        };
+                        let within = if turn {
                             UvSide::Inside
                         } else {
                             UvSide::Outside
                         };
-                        let alone = FaceRecord::new(surface.clone(), r.sides, vec![other]);
-                        // The holes inside the loop go with it: a hole is placed by points
-                        // on its own exact pcurves, tested exactly against the loop.
+                        // The holes inside the loop go with it: a hole, turned the other
+                        // way, is placed by points on its own exact pcurves, tested exactly
+                        // against the loop.
                         let mut held = Vec::new();
                         let mut kk = 0;
                         while let Some(h) = r.loops.get(kk) {
-                            let inside = shoelace(&ring(h)).signum() != sign && {
+                            let Some(h_turn) = h.is_outer(&surface) else {
+                                return Some(Err(refuse()));
+                            };
+                            let mut inside = false;
+                            if h_turn != turn {
                                 let side = on_loop(h).into_iter().find_map(|q| {
                                     match alone.contains_uv(q) {
                                         Some(s @ (UvSide::Inside | UvSide::Outside)) => Some(s),
                                         _ => None,
                                     }
-                                })?;
-                                side == within
-                            };
+                                });
+                                let Some(side) = side else {
+                                    return Some(Err(refuse()));
+                                };
+                                inside = side == within;
+                            }
                             if inside {
                                 held.push(r.loops.remove(kk));
                             } else {
@@ -975,7 +995,7 @@ fn one_loop(m: &mut Imprint, kept: &mut BTreeMap<FaceId, Kept>) -> Result<(), Bo
                         }
                         let mut moved = alone.loops;
                         moved.extend(held);
-                        return Some(Some((r.sides, moved)));
+                        return Some(Ok(Some((r.sides, moved))));
                     }
                     if m != [0.0, 0.0] {
                         for u in &mut other.uses {
@@ -983,10 +1003,10 @@ fn one_loop(m: &mut Imprint, kept: &mut BTreeMap<FaceId, Kept>) -> Result<(), Bo
                         }
                     }
                     lp.uses.append(&mut other.uses);
-                    Some(None)
+                    Some(Ok(None))
                 })
                 .flatten()
-                .ok_or_else(defect)?;
+                .ok_or_else(defect)??;
             if let Some((sides, loops)) = split {
                 let k = *kept.get(&f).ok_or_else(defect)?;
                 let new = m

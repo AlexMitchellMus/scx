@@ -496,3 +496,41 @@ fn a_nurbs_round_bar_is_left_on_its_circle() {
 fn sq(x: f64) -> f64 {
     x * x
 }
+
+/// A wall along `y = 0` running on tangent into a quarter cylinder about `(10, 5)` (radius
+/// 5), 4 high, the cylinder rewritten as its NURBS image: the round of radius 1 on the top
+/// edge along the wall has its wall rail on `y = 0, z = 3`, which meets the smooth seam
+/// `x = 10, y = 0` at `(10, 0, 3)` (row `BL47`). The NURBS system cannot prove that double
+/// root; the seam's fence (the plane `x = 10`) does, and the leave says it is smooth.
+#[test]
+fn a_smooth_seam_onto_a_nurbs_round_is_left_across_its_fence() {
+    let segs = vec![
+        Segment::line(Point2::new(0.0, 0.0), Point2::new(10.0, 0.0)),
+        Segment::arc(
+            Point2::new(10.0, 5.0),
+            Point2::new(10.0, 0.0),
+            Point2::new(15.0, 5.0),
+            Sense::Forward,
+        ),
+        Segment::line(Point2::new(15.0, 5.0), Point2::new(0.0, 5.0)),
+        Segment::line(Point2::new(0.0, 5.0), Point2::new(0.0, 0.0)),
+    ];
+    let body = extrude(segs, 4.0);
+    let wall = body
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+        .unwrap()
+        .id();
+    let body = as_nurbs(&body, wall);
+    let e = edge_at(&body, Point3::new(5.0, 0.0, 4.0));
+    let run = run_of(&body, e, 1.0);
+    let got = leaves_of(&body, &run).unwrap();
+    let seam: Vec<&Leave> = got.iter().filter(|l| l.smooth()).collect();
+    assert_eq!(seam.len(), 1, "{got:?}");
+    let l = seam[0];
+    assert_eq!(l.onto(), wall);
+    let truth = Point3::new(10.0, 0.0, 3.0);
+    assert!((l.point() - truth).length() <= l.bound() + TOL, "{l:?}");
+    // every other leave crosses a transversal edge
+    assert!(got.iter().filter(|l| !l.smooth()).all(|l| l.onto() != wall));
+}
