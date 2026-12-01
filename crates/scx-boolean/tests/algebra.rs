@@ -254,23 +254,34 @@ fn judge(body: &Brep, tree: &Csg, seed: u64) -> Result<Measure, Verdict> {
             let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
             let proved = scx_check::contract(body, &mut cx, Contacts::Radial);
             (
-                proved.map(|_| ()),
+                proved.map(|p| p.volume()),
                 v.join().unwrap_or_else(|e| std::panic::resume_unwind(e)),
                 a.join().unwrap_or_else(|e| std::panic::resume_unwind(e)),
             )
         });
-        match proved {
+        let certified = match proved {
+            Ok(c) => Some(c),
             // Where the contract's volume enclosure still cannot settle a sign beside a
             // traced edge of many spans (73 §25.5; 75 §13.85e settles the suite's cases),
             // the body is judged on by its measure and points.
-            Ok(())
-            | Err(scx_check::ContractError::Mass(scx_mass::MassError::Unsupported(
+            Err(scx_check::ContractError::Mass(scx_mass::MassError::Unsupported(
                 scx_mass::MassUnsupported::SignUndecided { .. },
-            ))) => {}
+            ))) => None,
             Err(e) => return Err(Verdict::Fail(format!("contract: {e:?}"))),
-        }
+        };
         let v = v.map_err(Verdict::Fail)?;
         let a = a.map_err(Verdict::Fail)?;
+        // The estimate within its error meets the volume the contract certified (XT12g):
+        // the true volume is in both, so two that miss each other are a defect. Free: the
+        // contract reached its enclosure proving the signs.
+        if let Some(c) = certified
+            && (v.value + v.error < c.lo || v.value - v.error > c.hi)
+        {
+            return Err(Verdict::Fail(format!(
+                "volume {} (error {}) outside the contract's certified [{}, {}]",
+                v.value, v.error, c.lo, c.hi
+            )));
+        }
         Measure {
             volume: v.value,
             volume_err: v.error,
