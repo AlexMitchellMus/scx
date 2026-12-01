@@ -11776,3 +11776,74 @@ Sources: the pin (`band_cuts.rs`, `round_room.rs`); 80 BL40 as built and its 04 
 **Open.** `Chamfer::Angle` and unequal distances past the wall use the same crease path; no closed-form test beyond the equal case. A Q tilted against the axis stays refused.
 
 Sources: 80 BL36 and BL36e as built, the pin's `fillet_overflow.rs` (reference only). No outside source was read.
+
+## BL38a as built (12-01)
+
+**Scope, counted at the seed (025246fb).** Row BL38 counts "22 routed, not built". On today's
+count files that 22 is t_fillets' whole `setback` class; `Crowded` itself is 12 calls: 8 in
+t_fillets and 4 in blend_replay. The other 14 setback rows (12 `NotPlanar`, 2 `Section`) are
+BL14j's groups 2 and 3 (parked) and are not this slice.
+
+| Call | Pin | Truth | What the pin builds | scx at seed: inner cause |
+| --- | --- | --- | --- | --- |
+| 14755-round-between-cone-and-plane-chamfers#0 | built | V = 53547.850741290 (Gauss-Legendre of the envelope, rel 1e-7) | the round cut by the two end planes z = 0 and z = 7.5, both slanted to its sections (the Nx1 end on two faces) | BL14h two-end-face end; the net round's crossing lies past its spine's domain (`RibNeedsGeneral`) |
+| 15505-chamfer-end-cap-between-two-faces-of-one-cylinder#3 | built | invariants: 13 faces, one closed solid | the chamfer ends on the wall cylinder r 20.4; no end face of its own | net crossing leaves face 12's uv box (`RibNeedsGeneral`) |
+| 15505-chamfer-end-cap-on-one-cylinder-face#3 | built | invariants: 15 faces, one closed solid | same, the wall one face | as above |
+| 3369-fillet-edge-ends-on-tangent-seam#3 | built | V = 14 (475 + 90.25 pi) - 3 (90.25 pi) - 24 (1 - pi/4) = 9763.665662773 | the free cap: the round's section square to the edge at each slot wall, a new plane face; the flat top keeps the rest | two-end-face end (wall and half cylinder), overflow `Unrolled Leaves/Partway` |
+| 4365-fillet-top-outline-chain-ending-at-boss#3 | built | invariants: one valid body (no closed form) | the chain ended against the boss cylinder (Nx1 end) | overflow `Unrolled Off/Chain` |
+| 4369-fillet-boss-base-arc-running-out-at-outer-wall#3 | built | invariants: one valid body (no closed form) | the arc's round ended at the outer wall | overflow `Unrolled Off/Chain` |
+| report-drafted-peg-front-and-concave-rounds-together-r2#3 | built | invariants: 12 faces, one body, G1 seams | the front round run into the cone round, ended on the drafted faces | net crossing past the spine (end at 40) |
+| report-drafted-peg-front-round-r2#3 | built | invariants: one valid body, G1 seams | the front round ended on the drafted cone | as above |
+| blend_replay post_foot_blends_stop_at_a_through_cut_corner#round_rev0 | built (pin test) | V = 12900 + 20 (4 - pi) (r 2) | two free caps, one per round, in the planes y = 10 and x = 10; the post's vertical edge split at z = 6, the segment below it between the caps | `Meet{bend: Some}` at a vertex of six edges: `ViaSetback{Setback, Crowded}` at classify |
+| ...#round_rev1 | built | same | same | same |
+| post_foot_blends_leave_the_body_intact_when_the_opening_is_too_short#round_fit_5 | built | V = 12900 + 20 * 25 (1 - pi/4) | the same two caps at r 5, the plate foot at the aperture's far corner | same |
+| ...#round_asked_6 | refused | a refusal (the plate foot at x = 16 is past the aperture's wall at x = 15) | refused | same |
+
+**Built: 3369, the free cap past a two-end-face end.** The pin builds 3369's round end as BL14i's
+free cap: the round's section square to the edge, a new plane face, with the flat top keeping the
+rest. scx now builds the same cap, and it meets the truth (V = 9763.665663, w = 63). There are
+three changes in `free_cap.rs` and one in `overflow.rs`:
+
+- `free_cap` no longer refuses an end because it has two end faces. A two-end-face end is no
+  longer kept off the free cap: the clearance proof alone now decides it.
+- A spoke that is not split is no longer refused outright. It is accepted when no other edge of
+  its support face (other than the round's own edge and the spoke's next edge) has a box that
+  meets the spoke segment's box. The Triangle's tolerance is now the body's resolution.
+- Two new closed-form clearances are proved for `Triangle::clear_of`:
+  - A coplanar plane face is clear when its uv box's corners are `apart` from the cap, that is,
+    behind one of its lines. Before, every coplanar plane was refused.
+  - A cylinder whose axis is square to the cap plane is checked by `arc_clear`. It is clear when
+    the face's axial range lies strictly on one side of the plane. Otherwise the arc's highest
+    value of a side line, or of the corner's bisector line, is at most tol. That highest value
+    is taken at an arc end, or at the circle's farthest point when that point lies on the arc's
+    side of its chord.
+- In `overflow::past_cap`, an `OnEndFace` end whose `free_cap` holds counts as a cap. Its leaves
+  past the vertex are cut away, as BL10's AtSmooth caps are. This consumes the
+  `Unrolled Leaves/Partway` that the end raised.
+
+For: it is one implementation, shared with BL14i, and every new clearance is a closed-form proof
+that refuses when unproved. Against: `past_cap` now calls `free_cap` at OnEndFace ends. That is a
+faces_meeting query on each leave check, and it runs only at those ends.
+
+**Refused by name (Open).**
+- Post_foot ×4 stay `ViaSetback{Setback, Crowded}` at classify. Building them needs a new Meet
+  route that gives each round its own free cap, a separation proof between the two caps, a
+  spoke choice for a support with several edges at the vertex, and insert and geom hooks. That
+  does not fit this slice and goes to BL38b. round_asked_6 must stay a refusal in any case.
+- 14755, 15505 ×2 and the drafted peg ×2 stay Crowded with the inner cause `RibNeedsGeneral`:
+  the net crossing lies past the spine. This is BL14h's general rib, not a cap.
+- 4365 and 4369 stay Crowded with the inner cause `Unrolled Off/Chain`: an off-chain roll at the
+  end, BL16's.
+
+**Measured** on the main box, perf stat instructions over t_fillets and blend_replay with
+--test-threads 1, base and after back to back: pending (see wip note). The outcome diff over t_fillets is one row:
+3369, setback to met. Every other case and every work count `w` is unchanged. blend_replay is
+unchanged. fillets_count.txt is re-blessed for that one named move.
+
+**Tests.** Added in `free_cap::tests`:
+`a_cylinder_square_to_the_cap_is_clear_off_its_corner_and_not_around_it` and
+`a_coplanar_plane_is_clear_only_when_its_box_is_apart`. None were changed or removed. The corpus
+checks 3369 against its truth through t_fillets.
+
+Sources: 80 BL14h and BL14i as built, and the pin's corner cap code, read for reference only. No
+outside source was read.
