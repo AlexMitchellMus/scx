@@ -1,0 +1,70 @@
+// Written for solidcorex. Apache-2.0.
+//! A fence across a boundary edge whose crossing the NURBS system cannot prove (row `BL47`).
+//!
+//! Where a rail on a plane reaches a smooth (G1) seam onto a NURBS round, the round's
+//! tangent plane along the edge is the support's own plane: the rail's tangent lies in it,
+//! the columns of [`super::patch`]'s system are coplanar at the root (a double root), and
+//! the Krawczyk test can never pass ([`crate::TraceError::Undecided`]). The edge is still a
+//! curve on the support, and crossing it is crossing any surface that meets the support in
+//! that curve. For a line or circle edge lying in a plane support there is one transversal
+//! to the plane, analytic, so its sign along the rail is read as the analytic path reads a
+//! face across:
+//!
+//! | support | edge | fence |
+//! |---|---|---|
+//! | plane | line in the plane | the plane through the line holding the plane's normal |
+//! | plane | circle in the plane | the cylinder through the circle, about the plane's normal |
+//!
+//! The fence meets the support exactly in the edge's line or circle, so a certified
+//! crossing of the fence by the rail (which lies on the support) is a crossing of that line
+//! or circle; the analytic path's step 4 then proves it lies on the edge's own span, to
+//! the edge's accuracy, or passes it over. Nothing about the face across is assumed: the
+//! fence is sound across a transversal seam too, and is tried only where the NURBS system
+//! is undecided, so no other crossing changes.
+//!
+//! Any other support or edge (a curved support, a NURBS or conic edge) has no fence here and
+//! the crossing stays undecided.
+
+use scx_curve::Curve;
+use scx_num::frame::{Frame, Sense};
+use scx_ssi::general::Implicit;
+use scx_surface::{Cylinder, Plane, Surface};
+
+use super::Candidate;
+
+/// How far from square to the plane's normal (a sine) a line's direction, or from along
+/// it a circle's axis, may be and the edge still lie in the plane. The edge's own accuracy
+/// bounds its distance from the plane; this only keeps the fence's frame well formed.
+const ALONG: f64 = 1e-9;
+
+/// The fence of candidate `c`'s edge on `support` (module docs), or `None` where there is
+/// none.
+pub(super) fn fence(support: &Surface, c: &Candidate<'_>) -> Option<Implicit> {
+    let Surface::Plane(p) = support else {
+        return None;
+    };
+    let frame = p.frame();
+    let n = frame.z().as_vec();
+    let o = frame.origin();
+    let off = |q: scx_num::vector3d::Point3| (q - o).dot(n).abs() <= c.accuracy;
+    let surface = match c.curve {
+        Curve::Line(l) => {
+            let d = l.direction().normalized()?.as_vec();
+            if d.dot(n).abs() > ALONG || !off(l.origin()) {
+                return None;
+            }
+            // the plane through the line holding n: its normal is d x n
+            let f = Frame::new(l.origin(), d.cross(n), n)?;
+            Surface::Plane(Plane::new(f))
+        }
+        Curve::Circle(k) => {
+            let f = k.frame();
+            if f.z().as_vec().cross(n).length() > ALONG || !off(f.origin()) {
+                return None;
+            }
+            Surface::Cylinder(Cylinder::new(*f, k.radius(), Sense::Forward).ok()?)
+        }
+        _ => return None,
+    };
+    Implicit::of(&surface)
+}
