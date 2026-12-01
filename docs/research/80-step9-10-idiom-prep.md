@@ -14179,3 +14179,90 @@ multi-crossing seam start, tested on a slope, round and groove block. The other 
 **Sources.** scx-boolean `faceface.rs` (`traced_as`, `read_as`, BO32); scx-make `face.rs`,
 `sheet_blend/fillet.rs`, `revolve.rs`, `screw.rs`; scx-blend `trace.rs`, `trace/roll_on.rs`,
 `crease.rs`; the case's expected-volume method (18823); "80 BL16q, BL16r, BL36c as built".
+
+
+## BL16p as built (12-01)
+
+**Gap.** BL16n's 1080 rows built truth, but slowly. On main, `1080-chamfer-sloped-basin-1-mm-rim-2-past-the-rim#3`
+took 296e9 instructions (about 20 s), almost all of it inside `replace_faces`. The refit of each pcurve on the
+lofted walls is certified by `scx_surface::gap`'s pcurve-on-NURBS bound.
+
+**Cause.** The lofted walls are degree 1, so every interior knot has full multiplicity and the
+surface is only C0 across it. A fitted pcurve runs along such a knot line (`u = 1`), a few ulps
+either side, so every piece's box straddles the line. `partials` then hulls the two sides'
+patches and sets `c1 = false`, and the piece bound falls back to the Lipschitz form
+`max(|D(a)|, |D(b)|) + h sup|D'|`, which is linear in the piece length `h`. On the 2-past-the-rim
+row, one call refined to 831,734 pieces.
+
+**Built.** `PcurveOnNurbs::by_pieces` (`crates/scx-surface/src/gap/nurbs.rs`). When a piece is
+not C1, the bound is also taken piece by piece. For each knot span the box meets in `u` and in
+`v`, that span's polynomial is continued over the whole box
+(`partials_over_piece(.., About::Middle)`). The chord bound `vector_bound` (second order, `h²/8 sup|D''|`)
+is then applied to `D = S_k(p) - C`, with the ends enclosed by the same continued polynomial. The
+piece's bound is `min(joint, max_k by_piece_k)`.
+- Soundness: at each `t` in the piece, `S(p(t))` equals the polynomial of the span holding `p(t)`.
+  That span is one of those the box meets, so `|D(t)| <= max_k sup|D_k|`. Every `D_k` is a
+  polynomial in `t` over the whole piece, so the chord bound holds for it. Any failure (a span
+  outside the domain, a NaN) gives `INFINITY`, which leaves the old bound in place.
+- Never looser: every piece's bound is the minimum of main's bound and the new one. The final
+  certified bracket can still differ, because a `Decide` search stops as soon as the allowance is
+  proved, so its last upper bound is a different (still sound) number. No outcome changes; the
+  full difftest confirms this below.
+
+**Decision, proposed ruling: bound a C0 piece by each span's continued polynomial.**
+- For: it is exact, has no new tolerance, and costs one extra `partials_over_piece` per span
+  only on non-C1 pieces. It turns a linear bound into a quadratic one, which is the order the
+  search assumes elsewhere.
+- Against: there is extra work on every C0 piece, even where the joint bound alone would have
+  decided. That is measured below at +0.1-0.2% on the `draft` tests.
+- Alternatives:
+  - split the parameter range at the pcurve's knot-line crossings. A pcurve running along the
+    line within ulps crosses it at unknown, possibly many, places, so no clean split exists.
+  - pass the fit's known pcurve as `Given`. That only helps `replace_faces`, and the bound would
+    still be Lipschitz.
+- Adversarial check: could `max_k` miss a value? Only if `p(t)` left every span the box meets.
+  That cannot happen, because the box encloses `p` over the piece. Could the continued polynomial be wrong
+  at the other side of the knot? It is never used there as the surface's value, only as an
+  upper envelope over the `t` where it is the surface.
+- What the pin does: the certified gap search is scx's own (research 78 LO3 and the gap
+  module), so the pin has no counterpart to start from. The method is the standard treatment of a
+  B-spline patch as separate polynomial pieces (Piegl and Tiller, chapters 2 and 3).
+
+**Work counts** (`instructions:u`, `taskset -c 7`, main 664de9b0 against the branch, run twice
+each with identical results to 0.02%):
+
+| Run | main | branch |
+|---|---|---|
+| fillets `1080-` rows | 590e9 | 64.7e9 |
+| `1080-...-2-past-the-rim#3` alone | 296e9 | 13.9e9 |
+| fillets `18823-` rows | 26.7e9 | 26.7e9 |
+| scx-local `replace` tests | 64.2e9 | 59.5e9 |
+| scx-local `move_faces` | 4602e9 | 4602e9 |
+| scx-local `round_walls` | 34.07e9 | 34.07e9 |
+| scx-local `draft` | 6.953e9 | 6.961-6.966e9 (+0.1-0.2%) |
+| scx-local `delete` | 1.043e9 | 1.043e9 |
+
+**Tests.** `gap::tests::a_pcurve_along_a_degree_one_kink_is_bounded_piece_by_piece`. A bilinear
+surface has a C0 kink at `u = 1`. A cubic pcurve runs along the kink line within 4 ulps, and the
+edge is the line's image, written as a 128-span cubic. The test asks the bound to prove a 5e-6
+allowance within 5,000 points. Main takes 15,682 points and fails; the branch takes 129.
+
+**Checks.**
+- fmt clean.
+- `clippy -p scx-surface -p scx-local -p scx-blend --all-targets -D warnings`: clean.
+- `xtask lint`: passed.
+- Full nextest, each run once:
+
+  | Crate | Passed | Skipped |
+  |---|---|---|
+  | scx-surface | 600 | 3 |
+  | scx-local | 195 | 0 |
+  | scx-blend | 312 | 1 |
+  | scx-boolean | 495 | 12 |
+  | scx-make | 445 | 7 |
+  | scx-offset | 213 | 5 |
+
+- Full scx-difftest after the merge of main: see the hand-back.
+
+**Sources.** Piegl and Tiller, *The NURBS Book*, §2-§5 (basis support, knot multiplicity and
+continuity). scx's own `scx_num::jet::interval::vector_bound` and `NurbsSurface::partials_over_piece`.
