@@ -13969,3 +13969,54 @@ No test was removed or weakened.
   that builds faces is consumed downstream.
 - The other count files (offset, chamfer and the rest) have no Sampled outcome yet. They gain
   one the same way when a port lands in their family.
+
+
+## BL15s as built (12-01)
+
+BL15r's blocker in scx-ssi: a ring torus against a cylinder on a parallel axis, off the torus's axis, with a tangent node. Branch `bl15s`. **Partial: the pair landed (step 1); the seven `a_fin_top_*` rows are unchanged (Open).**
+
+**BL15r's finding, carried here** (its branch is wip and not merged). The fin rows refuse at the corner, `unsupported BL10: blend_corner End(RunsOut | AtSmooth)`, before any intersection is asked. BL15r's wip `scx-blend::rollover` builds the corner as one union, `B ∪ (W ∩ P)`: `W` is the round's section turned about the tube's axis, and `P` is the fin top's face extruded along it. On y0 2.0 it stopped in scx-ssi with `Unsupported(SsiPair { kinds: [Torus, Cylinder], cause: Unresolved })` near z 56. That is `W`'s torus (centre circle `R_tube + r` about the tube's axis) against a root round's cylinder, whose axis is parallel to the tube's and which is tangent to the tube along a ruling. So the rim cylinder touches the torus's inner equator `rho = R_tube`: a tangent node. Its other Open items stand: y0 -0.31's run-on chain has no trace, so its `Blend` must be built from `E`, `C` and `r`; and y0 -0.62's detection returns early in a body read.
+
+**What the pin does.** The pin's torus-cylinder pair goes through its general marcher, with no closed form for parallel axes. This row keeps its order of work (try the closed forms first, then march) and adds the closed form in front of the general method.
+
+**Built: `scx-ssi::general::tube`** (called first in `general::intersect_here`, after the procedural refusal).
+- In the torus's axes, the cylinder's circle `q(t) = c + r_k e(t)` has `rho(t)^2 = A + B cos(t - beta)`. The curves are `w = ±sqrt(Q)`, where `Q = (r - rho + R)(r + rho - R)`, over the angles where `R - r <= rho <= R + r`.
+- The walks run between the levels `R ± r`:
+  - two loops when the circle stays inside the annulus;
+  - one loop through both turning points when it crosses one level;
+  - two loops, one per side, when it crosses both.
+- An extreme of `rho` on a level is a tangent node, `NodeKind::Crossing`. It cuts the walks into open branches node to node, so four ends meet at the node.
+- An extreme with the circle wholly outside the annulus is a `Touch`.
+- Coaxial pairs, which are tangent along a whole circle, keep the closed forms' coaxial circle. Off the axis the surfaces are tangent only at isolated points, because the torus's normal is square to the axis only on its equators. So tangency along a curve can only be the coaxial circle, never a cloud of nodes.
+- Each branch is a polyline through closed-form points, with linear pcurves on both surfaces. It is clipped to both extents by bisection on the closed form (`End::Rim`) and split at seams (`NodeKind::Seam`, joined by the boolean).
+- **Certificate.**
+  - Each pcurve's distance from the chord: an eighth of the surface's second-partial bound times the uv step squared, plus the vertices' residuals.
+  - The distance to the intersection is the smaller of two bounds. The first is the on-surface sum over the normals' sine, with the sine bounded below over the span by the curvatures `max(1/r, 1/(R-r)) + 1/r_k`. The second applies where `rho` stays on one side of `R` along a stretch. There the height is monotone, so the curve lies within `|Δw|` of the chord's helix on the cylinder, plus each vertex's forward error. That error is the rounding of `rho` and `Q`, then `dq/|w|` or `sqrt(dq)` through the root.
+  - Beside a node, the bound is the span's reach from the node plus the node's own error (`sqrt((2r + gap) gap)` for a touch within `gap` of its level).
+  - Spans halve until every bound is within `bar = min(within, res.approx())`. If halving does not get there, the pair goes back to the general method unchanged.
+
+**Decision (proposed ruling): a closed-form pair in `general`, not a new `analytic` kind.** For: the curve is not rational (`sqrt` of a trigonometric quartic), so `analytic::Intersection` cannot hold it. `Traced` already carries certified polylines, nodes, seams and touches, and the boolean takes them as given. Against: polylines are many vertices at fine tolerances (about 2k per loop at 5e-7 on a 10/2 torus). Adversarial check: the closed form could be wrong on a branch. The tests check every closed-form sample against the branches within their claims, and every vertex on both surfaces to 1e-9. A pair the bounds cannot certify falls back to the method that ran before, so no answer gets worse.
+
+**Where it stops (Open).**
+- **The node at the boolean's resolution.** Near a node, the position of the curve is the square root of the rounding of the torus's equation. At `Q`'s rounding `dq ≈ 5e-14` (radii 10 and 2), the point is fixed only to `sqrt(dq) ≈ 2e-7`, against a bar of 5e-7. The spans next to the node cannot close the gap between the node's reach bound and the sine bound. So the node certifies at resolution 1e-4 (the test) but not at 1e-6: the pair returns `None`, and the general method answers as before (`Unresolved`).
+- The fix is to compute `rho - (R - r)` and `Q`'s small factor in double-double. The gap, from the frames' dot products, would then be exact, as would `2B cos^2((t - beta)/2) / (rho + rho_min)`. That brings `dq` to rounding of the small factor alone.
+- If that cannot be proved, mark only the node spans Sampled, using `Owed::TangentNode` on UK1's tier (on main since this merge).
+- **The fin rows** also need BL15r's `rollover` (wip, not merged) without its round-rim decline, plus the two items above (y0 -0.31 trace, y0 -0.62 detection).
+
+**Rows.** None moved. The seven `a_fin_top_*` rows stay `unsupported BL10` (they refuse in the corner before any intersection), and no row got worse (full difftest below).
+
+**Work counts** (instructions:u, debug difftest, pinned core, main 664de9b0 against branch, twice each). The 4 torus rows of `t_booleans`: main 180,621,246,220 and 180,621,253,533; branch 180,578,541,621 and 180,578,536,229 (-0.02%; on these rows the pair never answers). The 7 `a_fin_top_*` rows: main 511,190,411 and 511,188,911; branch 511,189,635 and 511,189,957 (unchanged; they refuse before any intersection). Other pairs pay only the kind check in `Pair::of`. An uncommitted log confirmed the hook returns nothing on both sets.
+
+Checks: full unfiltered nextest of scx-ssi, scx-boolean, scx-blend, scx-offset and scx-difftest before the merge of main, 1740 passed, 24 skipped, no count line changed.
+
+**Tests** (`crates/scx-ssi/tests/tube.rs`, about 2 s):
+- `generic_crossing_two_loops`
+- `generic_crossing_one_loop`
+- `tangent_node_splits` (resolution 1e-4)
+- `single_tangent_point`
+- `tangent_along_a_circle`
+
+Each traced answer is checked against the closed form both ways (vertices on both surfaces; every closed-form sample within a branch's claim), for determinism, and for its seam-joined topology.
+
+**Sources.** The pin's general marcher (the order of work); Patrikalakis-Maekawa ch. 5 (tangential intersections and the ill-conditioning of a node's position); the field path's node cells (`general::field`) for the reach-from-node bound. No other kernel's code was read.
+
