@@ -235,6 +235,14 @@ pub enum InsertError {
         /// What the plan named it.
         kind: CornerKind,
     },
+    /// Four or more equal rounds meet at a vertex where no one ball touches every support:
+    /// the solid shrunk by the radius has an edge there that the body has not, so the corner
+    /// splits into two balls and a round along that edge, which no builder here makes (row
+    /// `BL29c`; the corner one ball closes is row `BL29b`'s).
+    SplitApex {
+        /// The vertex.
+        vertex: VertexId,
+    },
     /// The chain ends on a face at a vertex of more than three edges: row `BL14g`.
     Crowded {
         /// The vertex.
@@ -416,6 +424,7 @@ impl InsertError {
             | Self::LoopSense { .. }
             | Self::Corner { .. }
             | Self::Crowded { .. }
+            | Self::SplitApex { .. }
             | Self::ViaSetback { .. }
             | Self::Consumed { .. }
             | Self::Ring { .. }
@@ -451,6 +460,7 @@ impl InsertError {
             Self::Crease { .. } => "blend_crease",
             Self::Corner { .. } => "blend_corner",
             Self::Crowded { .. } => "blend_crowded",
+            Self::SplitApex { .. } => "blend_split_apex",
             Self::ViaSetback { .. } => "blend_via_setback",
             Self::Fill { .. } => "blend_setback_fill",
             Self::CornerSolve { .. } => "blend_corner_solve",
@@ -490,6 +500,7 @@ impl InsertError {
                 _ => "BL9",
             }),
             Self::Crowded { .. } | Self::ViaSetback { .. } => Some("BL14g"),
+            Self::SplitApex { .. } => Some("BL29c"),
             Self::Geom {
                 cause: GeomError::NeedsFitter { .. },
                 ..
@@ -523,6 +534,10 @@ impl fmt::Display for InsertError {
                 f,
                 "the corner at {vertex:?} is {kind:?} (row {})",
                 self.row().unwrap_or("BL9")
+            ),
+            Self::SplitApex { vertex } => write!(
+                f,
+                "four or more equal rounds meet at {vertex:?}, where no one ball touches every face: the corner splits (row BL29c)"
             ),
             Self::Crowded { vertex } => write!(
                 f,
@@ -1343,6 +1358,11 @@ fn refuse_corners(
                     why: *why,
                 });
             }
+            // four or more rounds no one ball closes (row BL29c)
+            CornerRoute::Unsupported {
+                event: CornerEvent::Ball,
+                ..
+            } => return Err(InsertError::SplitApex { vertex: *vertex }),
             CornerRoute::Unsupported { event, .. } => {
                 if matches!(event, CornerEvent::Facet | CornerEvent::Apex)
                     && let Some((edge, fits)) = corner::too_large(body, plan, asks, c, opts)

@@ -12,7 +12,10 @@
 //! three edges (a ball: the sphere of the same radius about the point the three axes meet,
 //! the zero-setback case; or, where two equal rounds `r` meet a larger round `R >= 2 r`
 //! square to both, a suitcase corner: the torus the small ball sweeps about the large round's
-//! axis, row `BL13`), and a corner where rounds of both convexities meet, built in two
+//! axis, row `BL13`; or four or more equal plane rounds of one convexity at a vertex of no
+//! other edge whose supports one ball touches, row `BL29b`, the shrunk solid's corner a
+//! point, where without one ball the corner splits and is [`CornerRoute::Unsupported`] with
+//! `BL29c`), and a corner where rounds of both convexities meet, built in two
 //! passes, the concave rounds first and the convex ones on that body (row `BL11`: each
 //! pass's corners are of one convexity, and the convex round ends on the fillet's tangent
 //! line, an end or a smooth end the passes build in closed form). A corner the vertex blend
@@ -106,7 +109,9 @@ pub enum CornerEvent {
     Turn(TurnKind),
     /// Three rounds of one convexity meet at a ball: three equal rounds on a sphere, or two
     /// equal rounds and a larger one square to both on a torus (a suitcase corner, row
-    /// `BL13`). The one builder reads which from the rounds' radii.
+    /// `BL13`); or four or more equal rounds whose supports one ball touches, on its sphere
+    /// (row `BL29b`; where none does, the corner splits and is refused, row `BL29c`). The
+    /// one builder reads which from the rounds' radii.
     Ball,
     /// Rounds of both convexities meet: built concave first (row `BL11`).
     Mixed,
@@ -375,6 +380,22 @@ pub fn classify(
         CornerKind::Meet { bend: Some(_) } if blended.len() == 3 => closed(CornerEvent::Ball, 0),
         CornerKind::Meet { bend: Some(_) } if all_chords(plan, asks, blended) => {
             chord_corner(body, plan, asks, corner, opts)
+        }
+        // four or more equal plane rounds and no other edge (row BL29b): one ball where the
+        // planes `r` inside the faces meet in one point, else the corner splits (BL29c)
+        CornerKind::Meet { bend: Some(_) }
+            if blended.len() >= 4
+                && closed(CornerEvent::Ball, 0) == CornerRoute::Built(CornerEvent::Ball)
+                && let Some(one) = one_ball(body, plan, asks, corner) =>
+        {
+            if one {
+                CornerRoute::Built(CornerEvent::Ball)
+            } else {
+                CornerRoute::Unsupported {
+                    event: CornerEvent::Ball,
+                    row: "BL29c",
+                }
+            }
         }
         CornerKind::Meet { bend: Some(_) } => via(CornerEvent::Setback, SetbackWhy::Crowded),
         // three or more chamfers of both convexities: the concave chamfer's face is no
@@ -973,6 +994,43 @@ fn suitcase(
     }
     Ok(big)
 }
+
+/// Whether one ball of the rounds' radius touches every support at `corner`, a vertex of
+/// four or more equal plane rounds of one convexity on line edges and no other edge (row
+/// `BL29b`): the point `x` at `r` into the cone from every support, `c · (x - v) = r` for
+/// each support's normal `c` into the cone the edges span ([`cone_of`]), solved by least
+/// squares and kept where every support's residual is within [`ONE_BALL`] of `r`. That is
+/// the centre of the ball the shrunk solid has its corner at; elsewhere the shrunk solid
+/// has an edge there that the body has not, and the corner splits into two balls and a
+/// round between them (`BL29c`). `None` where the cone is not convex ([`cone_of`]).
+fn one_ball(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &Corner) -> Option<bool> {
+    let blended = corner.blended();
+    let r = size_of(plan, asks, *blended.first()?)?.mm();
+    let normals = cone_of(body, corner.vertex(), blended)?;
+    // (sum c c^T) y = r sum c, y = x - v; the matrix is symmetric, so its columns are rows
+    let zero = Vec3::new(0.0, 0.0, 0.0);
+    let (mut c0, mut c1, mut c2, mut rhs) = (zero, zero, zero, zero);
+    for c in &normals {
+        c0 += *c * c.x;
+        c1 += *c * c.y;
+        c2 += *c * c.z;
+        rhs += *c * r;
+    }
+    let d = c0.dot(c1.cross(c2));
+    if !(d.abs() > 1e-12) {
+        return Some(false);
+    }
+    let y = Vec3::new(
+        rhs.dot(c1.cross(c2)) / d,
+        c0.dot(rhs.cross(c2)) / d,
+        c0.dot(c1.cross(rhs)) / d,
+    );
+    Some(normals.iter().all(|c| (c.dot(y) - r).abs() <= ONE_BALL * r))
+}
+
+/// How far, as a part of the radius, a support may stand from the one ball of a corner of
+/// four or more rounds ([`one_ball`]): rounding, far under any resolution.
+const ONE_BALL: f64 = 1e-9;
 
 /// The cosine below which a suitcase's small edges are square to its large one.
 const SQUARE: f64 = 1e-9;
@@ -2328,10 +2386,11 @@ pub(crate) fn apex(
     Ok(())
 }
 
-/// Solves a ball at `v`: trims each of the three rounds at its section through the point
-/// their axes meet, ends each on that section's arc, and gives the sphere they meet on.
-/// Where the radii differ (a suitcase corner [`classify`] routed here, row `BL13`), the
-/// torus instead ([`suitcase_ball`]): one builder for both, read from the radii.
+/// Solves a ball at `v`: trims each of the three or more equal rounds at its section through
+/// the point their axes meet, ends each on that section's arc, and gives the sphere they
+/// meet on (four or more where [`classify`] found one ball touching every support, row
+/// `BL29b`). Where three radii differ (a suitcase corner [`classify`] routed here, row
+/// `BL13`), the torus instead ([`suitcase_ball`]): one builder for all, read from the radii.
 pub(crate) fn ball(
     body: &Brep,
     all: &mut [Vec<BlendFace>],
@@ -2340,10 +2399,11 @@ pub(crate) fn ball(
     res: Resolution,
 ) -> Result<CornerFace, CornerError> {
     let at = ends_at(all, v);
-    if at.len() != 3 {
+    let n = at.len();
+    if n < 3 {
         return Err(CornerError::Faces);
     }
-    let mut axes = Vec::with_capacity(3);
+    let mut axes = Vec::with_capacity(n);
     for &x in &at {
         let (c, u) = axis(face_at(all, x)?, x.2)?;
         axes.push((c, u));
@@ -2353,6 +2413,9 @@ pub(crate) fn ball(
         .iter()
         .all(|(c, _)| (c.radius().mm() - r).abs() <= 1e-12 * r.abs().max(c.radius().mm()));
     if !equal {
+        if n != 3 {
+            return Err(CornerError::Faces);
+        }
         // two equal rounds and a larger one: the suitcase corner classify routed here
         return suitcase_ball(body, all, v, &at, &axes, reach, res);
     }
@@ -2362,7 +2425,7 @@ pub(crate) fn ball(
         return Err(CornerError::AxesApart { gap });
     }
     // trim each round's rails at its section through the centre
-    let mut feet: Vec<[(FaceId, Point3); 2]> = Vec::with_capacity(3);
+    let mut feet: Vec<[(FaceId, Point3); 2]> = Vec::with_capacity(n);
     for (&x, (_, u)) in at.iter().zip(&axes) {
         let f = face_at(all, x)?;
         let (surface, edge) = (f.surface.clone(), f.edge);
@@ -2372,7 +2435,7 @@ pub(crate) fn ball(
         feet.push([(r0.face, p0), (r1.face, p1)]);
     }
     // each support's two rail ends are one foot
-    let mut points: Vec<(FaceId, Point3)> = Vec::with_capacity(3);
+    let mut points: Vec<(FaceId, Point3)> = Vec::with_capacity(n);
     for &(face, p) in feet.iter().flatten() {
         match points.iter().find(|(g, _)| *g == face) {
             Some((_, q)) => {
@@ -2384,7 +2447,7 @@ pub(crate) fn ball(
             None => points.push((face, p)),
         }
     }
-    if points.len() != 3 {
+    if points.len() != n {
         return Err(CornerError::Faces);
     }
     let dirs: Vec<Vec3> = points.iter().map(|(_, p)| *p - centre).collect();
@@ -2399,7 +2462,7 @@ pub(crate) fn ball(
     let sphere = Surface::Sphere(
         Sphere::new(frame, Length::from_mm(r), Sense::Forward).map_err(|_| CornerError::Shape)?,
     );
-    let mut ribs = Vec::with_capacity(3);
+    let mut ribs = Vec::with_capacity(n);
     for (slot, ((&x, (_, u)), pair)) in at.iter().zip(&axes).zip(&feet).enumerate() {
         let [(_, p), (_, q)] = *pair;
         let (curve, over) = arc(centre, *u, r, p, q)?;
