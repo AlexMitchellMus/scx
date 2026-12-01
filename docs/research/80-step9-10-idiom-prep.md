@@ -14267,6 +14267,58 @@ allowance within 5,000 points. Main takes 15,682 points and fails; the branch ta
 **Sources.** Piegl and Tiller, *The NURBS Book*, §2-§5 (basis support, knot multiplicity and
 continuity). scx's own `scx_num::jet::interval::vector_bound` and `NurbsSurface::partials_over_piece`.
 
+## QK5 as built (12-01)
+
+**What.** `t_slice` and `t_offset_replay` no longer rerun the pin on every gate. The pin's answers
+are recorded per case in `tests/diff/slice_pin.txt` and `tests/diff/offset_pin.txt`, beside the count
+files (87 §2.5, QK5). `tests/diff/pin_cache.rs` holds the mechanism.
+
+**Format.** First line `# pin <commit>` (the commit `build.rs` checks, passed to the tests as
+`SCX_PIN_COMMIT`). Then one line per case, sorted by name: `<name> <input hash> <tokens>`. A float
+is its 16 hex digits of bits, so it is exact; a string is percent-escaped; the second pin run of a
+`t_slice` case is `=` when it equals the first. The input hash is FNV-1a of the inputs the pin is
+given (`t_slice`: the recipe's base, steps and lineage and the points' bits; `t_offset_replay`: the
+body, the act and the truth). The files are 306 KB and 7 KB.
+
+**Use.** Replay is the default. The test reads the recorded answer and judges it exactly as it
+judged the live one: `judge_pin`, the pin-defect `holds` checks and the lineage and determinism
+checks for `t_slice` (both recorded runs are kept, so the run-twice comparison is the same), and
+the landing ranks against the count file for `t_offset_replay`. The pin is not run. A record
+whose commit is not the pin this build links, a case the file lacks, or a case whose input hash
+differs fails with a message naming `SCX_RECORD_PIN=1 cargo nextest run -p scx-difftest --test diff
+<test>`. That command runs the pin live on every case, rewrites the file (a filtered
+`SCX_OFFSET_ONLY` run adds to its rows) and judges the live answers. Re-recording an unchanged
+pin and recipe set changes no byte.
+
+**One change to the types.** `PinOutcome::Error::kind` is now `PinKind { code, name }` (the pin's
+`ErrorKind::code` and its `Debug` text), since a recorded answer has no enum value. `is_error`
+compares codes; the printed text is unchanged.
+
+**t_booleans and t_fillets** keep only scx's own counts in their files (`SCX_BLESS_*`); they do
+not record the pin's answers, so there was no mechanism to reuse. Both run the pin live. Extending
+`pin_cache` to them would be cheap (one `Pins::answer` call per pin call, with an encoder for the
+pin's result), but it is not done here.
+
+**Not seen by the hash.** The code that drives the pin (what is asked of it, how it is read back)
+is not in the hash. A change to `pin_run`, `pin_facts` or `run_pin` must re-record.
+
+**Proof it bites.** A hand edit of block-3x4x5's recorded volume (one bit pattern, +2^40) made
+`t_slice` fail with `block-3x4x5 (primitives_solid): pin Volume: truth 60, pin 60.0078125`; the
+original file passes. A changed input hash fails `t_offset_replay` with the re-record message.
+`t_offset_replay` ranks only scx's landing against its count file and prints the pin's, as before,
+so a hand edit of a pin landing there alone is printed, not failed; that comparison is unchanged.
+
+**Time (main box, one test per run under a shared lane).**
+
+| Test | Before | After |
+|---|---|---|
+| `t_slice` | 70.9 s | 28.7 s |
+| `t_offset_replay` | 60.1 s | 1.8 s |
+
+What `t_slice` still spends is scx's side and the point sets (not the pin).
+
+**Proposed 04 row.** `| 12-01 | Ruled 12-01 (coordinator), for review | QK5: the pin's answers to the cases of t_slice and t_offset_replay are recorded in slice_pin.txt and offset_pin.txt, keyed by the pin commit and a hash of each case's inputs; a stale or missing record fails with a re-record message; SCX_RECORD_PIN=1 re-records. Accepted. | For: the pin is locked and 91-92% of both tests; the comparison is unchanged. Against: a change to the code that drives the pin is not seen by the hash. Open: t_booleans and t_fillets could use the same mechanism. | 80 QK5 as built |`
+
 ## BL16t as built (12-01)
 
 Handed back after the spike, with nothing built. Step 1 (B, a multi-crossing seam start) is larger
@@ -14528,6 +14580,29 @@ rule), and research 78 LO3 (`scx_local::replace_faces`).
 - `r4-2-edges`: `replace_faces` sectioning against a NURBS neighbour.
 - The five truly curved rows: the pin's curved setback fill.
 
+## BL15s-perf as built (12-01)
+
+A follow-up to BL15s. The gate timed `scx-local::seam_step::a_drill_moved_across_a_torus_s_tube_seam` at 113 s before BL15s and 186 s after. That test drills a cylinder parallel to a 40/10 torus's axis through the tube. The pair is transversal (a circle inside the annulus, so two loops and no tangency), but BL15s's `general::tube` now answered it. An uncommitted log showed 13 calls, each with 2 branches and 417k to 454k vertices: the polylines are certified at the boolean's fine resolution with linear spans. The tube call itself took about 8 s; the boolean paid the rest downstream on the dense curves.
+
+**Changed.** `general::intersect_here` now asks `tube::tangent` first, which runs only the closed form's walk (no points).
+- If the curves meet a tangency (a node, or a touch), the closed form answers, as in BL15s; the general method runs only if it misses the bar.
+- If the pair is transversal, the general method answers first, as it did before BL15s. The closed form answers only if the general method refuses (any error but `Stopped`).
+- Any other pair: the general method, unchanged.
+
+The rest of the old path moved unchanged into `traced_here`.
+
+**Decision (proposed ruling): general first for transversal pairs, the closed form as fallback.**
+- For: the general method's curves are higher-order and sparse, so the boolean gets the pre-BL15s cost back on every transversal pair. No answer is worse than before BL15s (the same path), and none is worse than BL15s (its answer is still the fallback). Both answers are certified within the bar.
+- Against: the transversal closed form now runs only when the general method refuses, so its branches are exercised directly only through the node test (`stretch`, `clip` and `branch` are shared with it). Two orders of work, chosen by a cheap test.
+- Adversarial check: could `tangent` call a pair transversal that has a node? It uses the same walk, with the same gap as `parallel`, so the two always agree. A touch further from its level than that gap is two transversal curves, which the general method traces.
+- The alternative, coarser closed-form polylines, would need higher-order spans with their own proof (a cubic through the closed form, with its residual bounded by the fourth derivative of `sqrt(Q)`), which is a larger change. It is left Open.
+
+**Tests.** `crates/scx-ssi/tests/tube.rs`: the two transversal tests now check the general method's answer against the closed form. Every vertex must lie within the branch's claim of both surfaces (before: within 1e-9, which only the closed form's vertices meet), and every closed-form sample within a claim. Curves are counted by joining coincident ends, so the general method's rim ends on a periodic seam count as joins. Nothing else changed. No test was removed.
+
+**Work counts** (instructions:u, debug, one pinned core, twice each): 03388467 (before BL15s) 1,455,500,200,907 and 1,455,500,143,861; db2a0194 (after) 2,349,042,823,576 and 2,349,042,935,196 (+61%); branch 1,455,506,143,800 and 1,455,507,629,626 (+0.0004% over before: the walk in `tangent`). Only this test was counted; other pairs pay the kind check in `Pair::of` as before.
+
+Open: higher-order closed-form spans, so that the node case's branches are sparse too.
+
 ## BL7s as built (12-01)
 
 Row BL7s takes the 13 fillets rows still refused `BL7n: geom_rib_trace` or
@@ -14667,7 +14742,4 @@ is refused: cov-junction by 2.5%, which is its march and the box check; 4143 and
 - `xtask sampled-ledger`: 3 sites, 14 cases.
 - Re-blessed by hand: the 8 rows above.
 
-Sources: the pin's `tangent_end_rib.rs` and `two_pnts_intersection`, and Patrikalakis-Maekawa
-§5.8.2 on marching near tangential intersections, where a step across a singular point jumps
-branches.
-
+Sources: the pin's `tangent_end_rib.rs` and `two_pnts_intersection`, and BL7r's march.

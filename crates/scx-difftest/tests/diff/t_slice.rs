@@ -40,6 +40,12 @@
 //! **Counts printed, never compared.** The pin's face, edge and vertex counts record SMLib's
 //! seam and merge choices (72 §8.1), so they are printed beside truth's patch counts.
 //!
+//! **The pin's answers are recorded** (87 QK5): its two runs on each recipe are read from
+//! `slice_pin.txt`, made against the pin commit in its first line (`pin_cache`). A moved pin,
+//! a missing recipe or one whose inputs changed fails and says to re-record with
+//! `SCX_RECORD_PIN=1`, which runs the pin live and rewrites the file. The recorded runs are
+//! judged and compared as live ones were.
+//!
 //! The test prints `difftest t_slice: <n> inputs ...` like the other difftests, then one
 //! line per side.
 
@@ -47,6 +53,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
+use crate::pin_cache::{self, Dec, Enc, Pins};
 use scx_num::fmath::{atan2, hypot};
 use scx_num::hash::mix;
 use scx_testkit::analytic::Frame as TFrame;
@@ -497,7 +504,7 @@ pub enum PinOutcome {
         /// Where.
         stage: String,
         /// The pin's kind.
-        kind: ErrorKind,
+        kind: PinKind,
         /// Its message.
         text: String,
     },
@@ -508,10 +515,34 @@ pub enum PinOutcome {
     },
 }
 
+/// The pin's error kind as its stable code and name (a recorded answer carries no enum value).
+#[derive(Clone, PartialEq)]
+pub struct PinKind {
+    /// `ErrorKind::code`.
+    pub code: u16,
+    /// What `ErrorKind`'s `Debug` prints.
+    pub name: String,
+}
+
+impl PinKind {
+    fn of(k: ErrorKind) -> Self {
+        Self {
+            code: k.code(),
+            name: format!("{k:?}"),
+        }
+    }
+}
+
+impl core::fmt::Debug for PinKind {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(&self.name)
+    }
+}
+
 impl PinOutcome {
     /// Whether the pin answered with an error of `kind`.
     pub fn is_error(&self, kind: ErrorKind) -> bool {
-        matches!(self, PinOutcome::Error { kind: k, .. } if *k == kind)
+        matches!(self, PinOutcome::Error { kind: k, .. } if k.code == kind.code())
     }
 }
 
@@ -888,7 +919,7 @@ pub fn pin_run(r: &Recipe, pts: &Points) -> PinRun {
         let fail = |stage: String| {
             move |e: solidcore::SolidError| PinOutcome::Error {
                 stage,
-                kind: e.kind(),
+                kind: PinKind::of(e.kind()),
                 text: text(&e),
             }
         };
@@ -899,7 +930,7 @@ pub fn pin_run(r: &Recipe, pts: &Points) -> PinRun {
                 let tag = |b: &mut PinBrep, k: &Kernel, o| {
                     tag_box(b, k, o, &all).map_err(|text| PinOutcome::Error {
                         stage: "tag".into(),
-                        kind: ErrorKind::Failed,
+                        kind: PinKind::of(ErrorKind::Failed),
                         text,
                     })
                 };
@@ -942,6 +973,269 @@ pub fn pin_run(r: &Recipe, pts: &Points) -> PinRun {
             facts: None,
         },
     }
+}
+
+// ---------------------------------------------------------------------------------------
+// The record of the pin's answers (`pin_cache`, 87 QK5)
+
+/// The record file, beside the count files.
+const PIN_RECORD_FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/diff/slice_pin.txt");
+
+const KINDS: [Kind; 5] = [
+    Kind::Plane,
+    Kind::Cylinder,
+    Kind::Cone,
+    Kind::Sphere,
+    Kind::Torus,
+];
+const SIDES: [(PinSide, &str); 4] = [
+    (PinSide::In, "I"),
+    (PinSide::Out, "O"),
+    (PinSide::On, "N"),
+    (PinSide::Failed, "F"),
+];
+
+fn enc_res<T>(e: &mut Enc, r: &Result<T, String>, f: impl FnOnce(&mut Enc, &T)) {
+    match r {
+        Ok(v) => {
+            e.w("ok");
+            f(e, v);
+        }
+        Err(s) => {
+            e.w("err");
+            e.s(s);
+        }
+    }
+}
+
+fn dec_res<T>(
+    d: &mut Dec<'_>,
+    f: impl FnOnce(&mut Dec<'_>) -> Result<T, String>,
+) -> Result<Result<T, String>, String> {
+    match d.w()?.as_str() {
+        "ok" => Ok(Ok(f(d)?)),
+        "err" => Ok(Err(d.s()?)),
+        w => Err(format!("`{w}` is neither ok nor err")),
+    }
+}
+
+fn enc_run(e: &mut Enc, r: &PinRun) {
+    match &r.outcome {
+        PinOutcome::Body => e.w("body"),
+        PinOutcome::Error { stage, kind, text } => {
+            e.w("error");
+            e.s(stage);
+            e.u(u64::from(kind.code));
+            e.s(&kind.name);
+            e.s(text);
+        }
+        PinOutcome::Panic { stage } => {
+            e.w("panic");
+            e.s(stage);
+        }
+    }
+    let Some(f) = &r.facts else {
+        return e.w("nofacts");
+    };
+    e.w("facts");
+    enc_res(e, &f.volume, |e, v| e.f(*v));
+    enc_res(e, &f.area, |e, v| e.f(*v));
+    enc_res(e, &f.topo, |e, t| {
+        e.u(u64::from(t.solid_regions));
+        e.u(u64::from(t.shells));
+        enc_res(e, &t.genus, |e, g| e.u(u64::from(*g)));
+        for n in t.fev {
+            e.u(n as u64);
+        }
+        e.u(t.patches.len() as u64);
+        for (k, n) in &t.patches {
+            e.u(KINDS.iter().position(|x| x == k).unwrap() as u64);
+            e.u(u64::from(*n));
+        }
+        e.u(u64::from(t.off_sheet));
+    });
+    enc_res(e, &f.manifold, |e, b| e.u(u64::from(*b)));
+    enc_res(e, &f.integrity, |_, ()| {});
+    e.u(f.dangling as u64);
+    e.u(f.sides.len() as u64);
+    for s in &f.sides {
+        e.w(SIDES.iter().find(|(x, _)| x == s).unwrap().1);
+    }
+    match &f.lineage {
+        None => e.w("nolineage"),
+        Some(l) => {
+            e.w("lineage");
+            enc_res(e, l, |e, faces| {
+                e.u(faces.len() as u64);
+                for (area, origins) in faces {
+                    e.f(*area);
+                    e.u(origins.len() as u64);
+                    for (o, b) in origins {
+                        e.u(u64::from(*o));
+                        e.u(ROLES.iter().position(|x| x == b).unwrap() as u64);
+                    }
+                }
+            });
+        }
+    }
+    e.u(f.vertices.len() as u64);
+    for v in &f.vertices {
+        for b in v {
+            e.w(&format!("{b:016x}"));
+        }
+    }
+}
+
+fn dec_run(d: &mut Dec<'_>) -> Result<PinRun, String> {
+    let outcome = match d.w()?.as_str() {
+        "body" => PinOutcome::Body,
+        "error" => PinOutcome::Error {
+            stage: d.s()?,
+            kind: PinKind {
+                code: u16::try_from(d.u()?).map_err(|e| e.to_string())?,
+                name: d.s()?,
+            },
+            text: d.s()?,
+        },
+        "panic" => PinOutcome::Panic { stage: d.s()? },
+        w => return Err(format!("`{w}` is not an outcome")),
+    };
+    let u32_ = |d: &mut Dec<'_>| u32::try_from(d.u()?).map_err(|e| e.to_string());
+    let usize_ = |d: &mut Dec<'_>| usize::try_from(d.u()?).map_err(|e| e.to_string());
+    let facts = match d.w()?.as_str() {
+        "nofacts" => None,
+        "facts" => {
+            let volume = dec_res(d, |d| d.f())?;
+            let area = dec_res(d, |d| d.f())?;
+            let topo = dec_res(d, |d| {
+                let solid_regions = u32_(d)?;
+                let shells = u32_(d)?;
+                let genus = dec_res(d, u32_)?;
+                let fev = [usize_(d)?, usize_(d)?, usize_(d)?];
+                let mut patches = BTreeMap::new();
+                for _ in 0..d.u()? {
+                    let k = *KINDS
+                        .get(usize_(d)?)
+                        .ok_or_else(|| "a kind out of range".to_owned())?;
+                    patches.insert(k, u32_(d)?);
+                }
+                Ok(PinTopo {
+                    solid_regions,
+                    shells,
+                    genus,
+                    fev,
+                    patches,
+                    off_sheet: u32_(d)?,
+                })
+            })?;
+            let manifold = dec_res(d, |d| Ok(d.u()? != 0))?;
+            let integrity = dec_res(d, |_| Ok(()))?;
+            let dangling = usize_(d)?;
+            let mut sides = Vec::new();
+            for _ in 0..d.u()? {
+                let w = d.w()?;
+                sides.push(
+                    SIDES
+                        .iter()
+                        .find(|(_, n)| *n == w)
+                        .ok_or_else(|| format!("`{w}` is not a side"))?
+                        .0,
+                );
+            }
+            let lineage = match d.w()?.as_str() {
+                "nolineage" => None,
+                "lineage" => Some(dec_res(d, |d| {
+                    let mut faces = Vec::new();
+                    for _ in 0..d.u()? {
+                        let area = d.f()?;
+                        let mut origins = Vec::new();
+                        for _ in 0..d.u()? {
+                            let o = u8::try_from(d.u()?).map_err(|e| e.to_string())?;
+                            let b = *ROLES
+                                .get(usize_(d)?)
+                                .ok_or_else(|| "a role out of range".to_owned())?;
+                            origins.push((o, b));
+                        }
+                        faces.push((area, origins));
+                    }
+                    Ok(faces)
+                })?),
+                w => return Err(format!("`{w}` is not a lineage tag")),
+            };
+            let mut vertices = Vec::new();
+            for _ in 0..d.u()? {
+                let bits =
+                    |d: &mut Dec<'_>| u64::from_str_radix(&d.w()?, 16).map_err(|e| e.to_string());
+                vertices.push([bits(d)?, bits(d)?, bits(d)?]);
+            }
+            Some(PinFacts {
+                volume,
+                area,
+                topo,
+                manifold,
+                integrity,
+                dangling,
+                sides,
+                lineage,
+                vertices,
+            })
+        }
+        w => return Err(format!("`{w}` is not a facts tag")),
+    };
+    Ok(PinRun { outcome, facts })
+}
+
+/// A case's two pin runs, as the record keeps them: the second is `=` when it equals the first.
+fn enc_runs(e: &mut Enc, runs: &[PinRun; 2]) {
+    enc_run(e, &runs[0]);
+    if runs[0] == runs[1] {
+        e.w("=");
+    } else {
+        enc_run(e, &runs[1]);
+    }
+}
+
+fn dec_runs(d: &mut Dec<'_>) -> Result<[PinRun; 2], String> {
+    let a = dec_run(d)?;
+    // the second run: `=` for the first again, else its own tokens
+    if d.0.clone().next() == Some("=") {
+        d.0.next();
+        return Ok([a.clone(), a]);
+    }
+    let b = dec_run(d)?;
+    Ok([a, b])
+}
+
+/// The record, opened once per process.
+fn pins() -> &'static Pins {
+    static PINS: std::sync::OnceLock<Pins> = std::sync::OnceLock::new();
+    PINS.get_or_init(|| Pins::open("t_slice", PIN_RECORD_FILE, false))
+}
+
+/// The pin's two runs on a recipe: its recorded answers, or live ones when recording. Keyed
+/// by the recipe's name and a hash of what the pin is given.
+fn pin_runs(r: &Recipe, pts: &Points) -> [PinRun; 2] {
+    let mut inputs = format!("{:?} {:?} {:?}", r.base, r.steps, r.lineage);
+    for p in &pts.at {
+        let _ = write!(
+            inputs,
+            " {:x} {:x} {:x}",
+            p[0].to_bits(),
+            p[1].to_bits(),
+            p[2].to_bits()
+        );
+    }
+    pins().answer(
+        r.name,
+        pin_cache::hash(&inputs),
+        || [pin_run(r, pts), pin_run(r, pts)],
+        |t| {
+            let mut e = Enc::default();
+            enc_runs(&mut e, t);
+            e.0
+        },
+        dec_runs,
+    )
 }
 
 // ---------------------------------------------------------------------------------------
@@ -2112,7 +2406,7 @@ fn case(r: &Recipe) -> Case {
     } else {
         boxed.iter().filter(|s| **s != Side::Band).count() as f64 / boxed.len() as f64
     };
-    let runs = [pin_run(r, &points), pin_run(r, &points)];
+    let runs = pin_runs(r, &points);
     let findings = judge_pin(r, &points, &runs);
     let (scx, work, scx_built) = scx_checks(r, &points);
     Case {
@@ -2330,6 +2624,7 @@ fn t_slice() {
         let handles: Vec<_> = recipes.iter().map(|r| s.spawn(|| case(r))).collect();
         handles.into_iter().map(|h| h.join().unwrap()).collect()
     });
+    pins().finish();
     if std::env::var_os("SCX_BLESS_WORK").is_some() {
         let mut text = String::from(
             "# Report::work of scx's Boolean on each built Boolean recipe (steps summed), 72 section 14.38.\n# A rise of more than 10% fails t_slice. SCX_BLESS_WORK=1 rewrites this file.\n",
