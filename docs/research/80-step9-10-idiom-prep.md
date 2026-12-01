@@ -1130,7 +1130,7 @@ gap heal.
 | BL36b | blend | Chamfer rim past its wall (t_fillets 2893): the chamfer's cone band onto a plane square to the axis, as BL36 rolls a round rim; refused as Section until then | BL36 | — | Sonnet |
 | BL36c | blend | Roll-over pin parity, the groups the pin builds to truth: `Partway` (7 t_fillets + 13 replay, rails leaving partway, `Overflow::Leaves`) and `NotStrip`/`NotLine`/`Blocked` (9 + 3), starting from the pin's `fillet_overflow.rs` and `fillet_cliff_overflow.rs` (80 "FG1 as built", "BL36 as built") | BL36 | — | Opus |
 | BL36d | blend | The other unrolled-strip refusals the pin builds: `blend_unrolled` Section (7 t_fillets calls), Chain (7), NotStrip (4) and NotLine (3), plus the matching blend_replay rows (NotStrip 3, NotPlane 17 where the pin builds). Start from the pin's handling of each (fillet_overflow.rs and its callers), rewritten onto BL36c's crease path (one region per round, certified boolean) where it fits. Certified only; anything not yet certifiable stays refused by name | BL36c | — | Opus |
-| UK1 | record | Withdrawn 12-01 (04 §1: ports are certified before merge). Was: `Basis::Unknown` for results of ported, uncertified methods (04 §1, 12-01): the variant and its wire tag in `scx-record`, a result warning naming the method, and propagation (an op reading an Unknown entity yields Unknown, never a bound; caches replay it; `Unproven` and `Measured` unchanged). Design first with an adversarial pass, then build; a blocker for any builder merging a ported uncertified method | — | — | Opus |
+| UK1 | record | Revived 12-01 (04 §1, Sampled tier). `Basis::Sampled { owed: Owed }` in scx-num cert.rs and its wire tag in scx-record; `Owed` a closed enum of named missing proofs; a result warning naming the method and reason; propagation (an op reading a Sampled entity yields Sampled, never a bound; caches replay it; `Unproven` and `Measured` unchanged). Count-file outcome `built sampled owed=<Reason>` with the difftest still checking truth or pin mass. `xtask sampled-ledger` lists every site producing Sampled, with its reason and cases, written into 05 and checked to match the code. Blocker for every sampled port | — | — | Opus |
 | BL45 | blend | Rails across NURBS knot lines (7 t_fillets calls): a zero-length rail step (an infinite RailKnot rate where the probe meets a knot line) is refused as `rail_order`, 5 calls misnamed; name it, then trace across the knot | BL37 | — | Opus |
 | BL45b | blend | Rails across NURBS knot lines, sub-step 2: trace across the knot (80 "BL45 as built" Decision 2) — a one-sided rate probe, a station pinned on the knot line, one-sided pieces either side, a certified bound for the few-ulp sliver, and C0 joints accepted in rail_curve and the faces' consumers; the 7 t_fillets calls (1213 bent tube, 15858 lofts) build to truth or keep a named refusal | BL45 | — | Opus |
 | BL45c | blend | Knot-line crossing, rail: first refuse by name any rail crossing a C0 knot line uncertified (sound), then build the hulled-jet pinned Krawczyk box P (componentwise hull of the two pieces' jets, t unknown) and the margin σ added to both spans (80 "BL45b as built"); prove P contracts on the 7 `rail_knot_line` calls | BL45b | — | Opus |
@@ -13256,6 +13256,74 @@ built" and "80 SE1a as built".
   No case in the corpus yet needs it: 12060's chamfer is cut at its seam, and the round fails before
   its seam matters. Build it with the first case that needs it.
 - 12060's circular-shoulder pair (two tangent walls) and 12034 still name `BL12`.
+
+## XT12h as built (12-01)
+
+**Task.** XT12g's Open item: make the contract's certified Taylor-model cell cheaper on the torus bodies
+(`t_booleans`, the algebra judge) with no outcome, certificate or tolerance change.
+
+**Pin.** The pin has no Taylor-model volume certificate (its contract stops at the sign, 80 XT12g as
+built), so there is no pin algorithm to start from; the starting point is scx-mass's own `enclose.rs`
+cell as XT12g left it. Research 66 has nothing on Taylor models. Sources: Makino-Berz on Taylor models
+(sparse monomial storage is the standard COSY representation), and the series code itself.
+
+**Measured first.** `perf record` of the turned∩torus contract (body A): Ivl mul ~15% self (+~6% copies),
+`Ser<55>::product` 13%, `Ser<55>::quotient`/`recip` 9%, `plus` 7%, `Ser<21>::product` 4%. The torus
+patch's series are sparse: a trim's u(t) has no ds term, a lifted constant has one term, and the
+quarter-arc `cos_sin` divides two numerators by one `d`. Ivl mul already has sign-split fast paths.
+
+**Built** (all bit for bit: each coefficient sums the same products in the same order):
+- `Ser::product` lists `b`'s nonzero terms once and walks that list (stops at the degree bound).
+- `Ser::recip` lists `self`'s nonzero terms once, in the sum's own (gi, gj) order.
+- `Ring::div_pair(self, other, d)` (scx-num; default `(self / d, other / d)`); `Ser` overrides it to build
+  `d`'s reciprocal once. `arcs::cos_sin_at` uses it, so an arc's cos and sin share one reciprocal.
+  `Ser`'s `/` was already `product(recip)`, so the override is the same arithmetic.
+- `Ser::product_top`: only the degree-n coefficients of a product. The remainder series over the box
+  reads only its degree-n coefficients, so `integrand(.., top = true)` uses it for the last product;
+  the mid series and the patch range keep the full product.
+
+**Choices** (proposed rulings).
+- Bit-for-bit only. For: no outcome or certificate can move, so no re-bless and no truth argument is
+  needed. Against: a tighter remainder (e.g. a sharper bound on the top coefficients, or adaptive
+  degree) could cut cells, a bigger win. Adversarial: a tighter bound changes which cells split and
+  could flip a refusal near the cell cap; that needs its own truth study and is left Open.
+- `div_pair` on `Ring` rather than a Ser-only helper. For: `cos_sin_at` is generic over `Ring`, so the
+  sharing must be expressible there; the default keeps every other ring unchanged. Against: one more
+  trait method. Adversarial: for `f64`/`Ivl` the default is the old two divisions exactly.
+
+**Work counts** (instructions:u, `taskset`, one core, main 09cf8c6f vs branch, back to back):
+
+| Run | main | xt12h | change |
+|---|---|---|---|
+| contract, turned∩torus + turned∪torus (bodies A+B, throwaway probe) | 824.94e9 | 656.75e9 | -20.4% |
+| contract, body A alone, sparse `product`/`recip` only | 555.34e9 | 489.59e9 | -11.8% |
+| algebra `commutativity_of_union::part_3` (`SCX_ALGEBRA_SAMPLE=1`) | 827.24e9 | 716.97e9 | -13.3% |
+| algebra `rigid_motion::part_0` (`SCX_ALGEBRA_SAMPLE=1`) | 111.62e9 | 96.81e9 | -13.3% |
+| difftest `t_booleans` | 6182.78e9 | 6183.32e9 | +0.01% (noise) |
+
+`t_booleans` does not run the volume contract's Taylor-model cell on its torus cases, so its count is
+unchanged; the brief's hope of a win there does not hold, and no cost moved either way. Its wall time
+on the same core fell 962 s to 814 s, but the instruction count is the measure.
+
+Enclosures identical to the last bit (A [3.20352398976862958e1, 4.00434363363523005e1],
+B [4.70186540083731472e2, 5.87645032908823168e2]). No work is added on any path: `div_pair`'s default
+is the old code, and the Ser forms skip only exact-zero products.
+
+**Tests.** Changed: scx-mass `tseries::tests::the_capacity_forms_are_the_old_ones_bit_for_bit` now also
+draws sparse pairs (t-only, s-only, 3/4 zero) and checks `div_pair` and `product_top` against the old
+forms bit for bit. None added or removed.
+
+**Checks.**
+- fmt clean; clippy `-p scx-num -p scx-curve -p scx-mass -p scx-boolean -p scx-check --all-targets -D warnings`
+  clean after merging main; `xtask lint` rc 0.
+- nextest scx-num, scx-curve, scx-mass, scx-check, scx-boolean (`SCX_ALGEBRA_SAMPLE=1`), scx-offset:
+  1475 run, 1475 passed, 23 skipped. scx-make, scx-blend, scx-surface after the merge: 1347 run, 1347 passed.
+- scx-difftest full: 567 run, 567 passed, 1 skipped (no count file changed).
+- wasm32-wasip1 scx-num, scx-algo, scx-nurbs: rc 0 (162, 245, 93 passed).
+
+**Open.**
+- A tighter certified remainder or fewer cells (changes values; needs a truth study against the cell cap).
+- `Ivl` mul copies (~6%) and `plus` (7%) remain; both are already branch-light.
 
 ## BL54d as built (12-01)
 

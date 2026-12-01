@@ -1251,12 +1251,14 @@ impl<'a> Engine<'a, '_> {
         a + *s * (b - a)
     }
 
-    /// The integrand `-(Φ_z - z0)(Φ_t x Φ_s)_z` of `Φ`.
-    fn integrand<const L: usize>(phi: &P3<L>, z0: f64) -> Ser<L> {
+    /// The integrand `-(Φ_z - z0)(Φ_t x Φ_s)_z` of `Φ`; with `top`, its coefficients at
+    /// its degree alone (the lower ones zero), the ones a remainder reads, bit for bit.
+    fn integrand<const L: usize>(phi: &P3<L>, z0: f64, top: bool) -> Ser<L> {
         let [x, y, z] = phi;
         let (xt, xs, yt, ys) = (x.deriv_t(), x.deriv_s(), y.deriv_t(), y.deriv_s());
         let jac = xt * ys - yt * xs;
-        (Ser::lift(z0) - *z) * jac
+        let h = Ser::lift(z0) - *z;
+        if top { h.product_top(&jac) } else { h * jac }
     }
 
     fn span(
@@ -1350,7 +1352,7 @@ impl<'a> Engine<'a, '_> {
             let mut range: Option<Ivl> = None;
             for q in &near {
                 let phi = eval(fc, &ut, &vv, *q)?;
-                let r = Self::integrand(&phi, z0).at(0, 0);
+                let r = Self::integrand(&phi, z0, false).at(0, 0);
                 range = Some(range.map_or(r, |x| x.hull(r)));
             }
             let area = (Ivl::from(t1) - Ivl::from(t0)) * (Ivl::from(s1) - Ivl::from(s0));
@@ -1441,17 +1443,18 @@ impl<'a> Engine<'a, '_> {
     ) -> Result<(Ivl, Ivl, f64, f64), MassError> {
         let tm = t0 + (t1 - t0) / 2.0;
         // The Taylor part at the middle, degree n - 1.
-        let mut series = |t: Ivl, s: Ivl, n: usize| -> Result<Ser<L>, MassError> {
+        // Over the box only the remainder's degree `n` is read (`top`).
+        let mut series = |t: Ivl, s: Ivl, n: usize, top: bool| -> Result<Ser<L>, MassError> {
             let c = trace.coeffs(memo, p, t, n);
             let cu: Vec<Ivl> = c.iter().map(|x| x[0]).collect();
             let cv: Vec<Ivl> = c.iter().map(|x| x[1]).collect();
             let (ut, vt) = (Ser::<L>::in_t(&cu, n), Ser::in_t(&cv, n));
             let sv = Ser::var_s(s, n);
             let phi = eval(fc, &ut, &Self::span_v(ends, &vt, &sv), near)?;
-            Ok(Self::integrand(&phi, z0))
+            Ok(Self::integrand(&phi, z0, top))
         };
-        let mid = series(Ivl::from(tm), Ivl::from(sm), n)?;
-        let over = series(Ivl::new(t0, t1), Ivl::new(s0, s1), n + 1)?;
+        let mid = series(Ivl::from(tm), Ivl::from(sm), n, false)?;
+        let over = series(Ivl::new(t0, t1), Ivl::new(s0, s1), n + 1, true)?;
         let (it, at) = moments(
             Ivl::from(t0) - Ivl::from(tm),
             Ivl::from(t1) - Ivl::from(tm),
