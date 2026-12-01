@@ -126,4 +126,4 @@ pub use setback::{
     search_scale, setback_hole,
 };
 pub use size::{AtWedge, Chamfer, EdgeLaw, Size, SizeError, law_at_wedge};
-pub use trace::{Run, Trace, TraceEnd, trace};
+pub use trace::{Run, Trace, TraceEnd, trace, trace_past};
