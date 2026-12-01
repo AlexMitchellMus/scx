@@ -42,11 +42,12 @@ use scx_surface::{Plane, Surface};
 
 use crate::MakeError;
 use crate::extrude::{Span, extrude};
+use crate::sweep_general::{Steady, sweep_composed};
 use crate::sweep_screw::sweep_screw;
 use crate::sweep_turn::sweep_turn;
 
 /// Two axes closer than this (the sine of the angle between them) are taken as one.
-const PARALLEL: f64 = 1e-9;
+pub(crate) const PARALLEL: f64 = 1e-9;
 
 /// How the body moves.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -79,6 +80,17 @@ pub enum Motion {
         /// The advance per whole turn, in millimetres.
         pitch: f64,
     },
+    /// Two steady motions run together over the same `t` in `[0, 1]`: at `t` the body is
+    /// moved by `first` at `t`, then by `then` at `t` (both fixed in the world). Where the
+    /// two commute (slides, turns about one line, a slide along a turn's axis) this is one
+    /// steady motion and is swept as that; any other is refused by what it needs (the
+    /// `sweep_general` module docs).
+    Composed {
+        /// The factor applied to the body first.
+        first: Steady,
+        /// The factor applied after it.
+        then: Steady,
+    },
 }
 
 /// Which covering the sweep was built from (the module docs).
@@ -95,6 +107,9 @@ pub enum Route {
         /// The turn was taken as a whole one.
         whole: bool,
     },
+    /// A path of pieces: the union of what each piece swept from its own start
+    /// ([`sweep_solid_pieces`](crate::sweep_solid_pieces)).
+    Pieces,
 }
 
 /// A swept body.
@@ -151,6 +166,11 @@ pub enum SweepSolidRefusal {
         /// The pitch given, in millimetres per turn.
         pitch: f64,
     },
+    /// A factor of a composed motion is not finite or has a zero axis, or a screw factor
+    /// has no angle.
+    Composed,
+    /// A path with no pieces.
+    NoPieces,
     /// The face bounds no material on one side (a sheet, or a face between two solids).
     NotSolid {
         /// The face.
@@ -212,6 +232,21 @@ pub enum SweepSolidUnsupported {
         /// The face.
         face: FaceId,
     },
+    /// A ball (a body bounded by one sphere) under a composed motion that no steady one
+    /// equals: it fills the tube about its centre's path, whose wall is a pipe surface about a
+    /// curve that is neither a line nor a circle, which no face kind holds yet.
+    Pipe {
+        /// The sphere face.
+        face: FaceId,
+    },
+    /// A composed motion that keeps every point in its plane (turns about parallel axes,
+    /// slides square to them) and that no steady one equals: the section sweeps a region
+    /// bounded by the trochoids of its corners and the envelopes of its sides, curves the
+    /// plane region does not hold.
+    Planar,
+    /// A composed motion that tumbles the body in space (turns about skew axes, or a screw
+    /// with a slide across it): its swept boundary is an envelope no route builds.
+    Spatial,
     /// A planar face has an edge other than a line or a circle.
     Edge {
         /// The face.
@@ -279,6 +314,8 @@ impl SweepSolidError {
             Self::Refused(SweepSolidRefusal::Turn { .. }) => "sweep_solid_turn",
             Self::Refused(SweepSolidRefusal::Pinch { .. }) => "sweep_solid_pinch",
             Self::Refused(SweepSolidRefusal::Screw { .. }) => "sweep_solid_screw_motion",
+            Self::Refused(SweepSolidRefusal::Composed) => "sweep_solid_composed",
+            Self::Refused(SweepSolidRefusal::NoPieces) => "sweep_solid_no_pieces",
             Self::Refused(SweepSolidRefusal::NotSolid { .. }) => "sweep_solid_not_solid",
             Self::Unsupported(SweepSolidUnsupported::Surface { .. }) => "sweep_solid_surface",
             Self::Unsupported(SweepSolidUnsupported::Quadrics { .. }) => "sweep_solid_quadrics",
@@ -287,6 +324,9 @@ impl SweepSolidError {
                 "sweep_solid_oblique_arc"
             }
             Self::Unsupported(SweepSolidUnsupported::Edge { .. }) => "sweep_solid_edge",
+            Self::Unsupported(SweepSolidUnsupported::Pipe { .. }) => "sweep_solid_pipe",
+            Self::Unsupported(SweepSolidUnsupported::Planar) => "sweep_solid_planar_motion",
+            Self::Unsupported(SweepSolidUnsupported::Spatial) => "sweep_solid_spatial_motion",
             Self::Unsupported(SweepSolidUnsupported::Turned { .. }) => "sweep_solid_turned",
             Self::Unsupported(SweepSolidUnsupported::Screw) => "sweep_solid_screw",
             Self::Unsupported(SweepSolidUnsupported::ScrewFace { .. }) => "sweep_solid_screw_face",
@@ -334,6 +374,13 @@ impl fmt::Display for SweepSolidError {
                 f,
                 "sweep_solid: the screw by {angle} at pitch {pitch} about {origin:?} along {axis:?} is not finite, has no axis or no angle"
             ),
+            Self::Refused(SweepSolidRefusal::Composed) => write!(
+                f,
+                "sweep_solid: a factor of the composed motion is not finite, has no axis, or is a screw with no angle"
+            ),
+            Self::Refused(SweepSolidRefusal::NoPieces) => {
+                write!(f, "sweep_solid: the path has no pieces")
+            }
             Self::Refused(SweepSolidRefusal::NotSolid { face }) => {
                 write!(f, "sweep_solid: {face:?} bounds no material on one side")
             }
@@ -355,6 +402,18 @@ impl fmt::Display for SweepSolidError {
             Self::Unsupported(SweepSolidUnsupported::Edge { face, edge }) => write!(
                 f,
                 "sweep_solid: {edge:?} of the planar {face:?} is neither a line nor a circle"
+            ),
+            Self::Unsupported(SweepSolidUnsupported::Pipe { face }) => write!(
+                f,
+                "sweep_solid: the ball {face:?} under a composed motion fills a tube about a curve no face kind holds yet"
+            ),
+            Self::Unsupported(SweepSolidUnsupported::Planar) => write!(
+                f,
+                "sweep_solid: a planar composed motion sweeps a region bounded by trochoids and envelopes, not built yet"
+            ),
+            Self::Unsupported(SweepSolidUnsupported::Spatial) => write!(
+                f,
+                "sweep_solid: a composed motion that tumbles the body in space sweeps an envelope no route builds yet"
             ),
             Self::Unsupported(SweepSolidUnsupported::Turned { face }) => write!(
                 f,
@@ -434,6 +493,7 @@ pub fn sweep_solid(
             angle,
             pitch,
         } => sweep_screw(body, origin, axis, angle, pitch, cx),
+        Motion::Composed { first, then } => sweep_composed(body, first, then, cx),
     }
 }
 
@@ -556,7 +616,7 @@ fn translate(body: &Brep, v: Vec3, cx: &mut Cx<'_>) -> Result<Swept, SweepSolidE
 /// the resolution, made one edge ([`join_lines`]): the union keeps a long side split where
 /// the body met its leading face's prism, and the count of edges must not depend on where
 /// the pieces happened to meet. A body with no such run is returned as it is.
-fn joined(body: Brep, cx: &mut Cx<'_>) -> Result<Brep, SweepSolidError> {
+pub(crate) fn joined(body: Brep, cx: &mut Cx<'_>) -> Result<Brep, SweepSolidError> {
     let merged = join_lines(&body, cx).map_err(SweepSolidError::Join)?;
     if merged.report.edges.is_empty() {
         return Ok(body);

@@ -1,8 +1,8 @@
 // Written for solidcorex. Apache-2.0.
 //! `CO10e` (research 74): the swept group of brep-bench as recipes. Each case is a tool body
 //! (a cutter, a ring, a bar) moved by a rigid motion, and either the solid it fills or the
-//! target it is cut from. scx builds the swept solid with `scx_make::sweep_solid` (a slide or a
-//! turn about an axis) and subtracts it from the target with the Boolean. Truth is the
+//! target it is cut from. scx builds the swept solid with `scx_make::sweep_solid` (a slide, a
+//! turn about an axis, a composed motion or a path of pieces, the last two from `CO26`) and subtracts it from the target with the Boolean. Truth is the
 //! manifest's, never a kernel's output.
 //!
 //! A case whose motion `sweep_solid` does not have (a screw, a carry along a curve, a generating
@@ -19,7 +19,7 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use scx_brep::Brep;
-use scx_make::{Motion, sweep_solid};
+use scx_make::{Motion, Steady, sweep_solid, sweep_solid_pieces};
 use scx_num::math::Affine;
 
 use super::blend_cases::{
@@ -45,8 +45,54 @@ pub enum Mot {
         from: f64,
         to: f64,
     },
+    /// `CO26`: the steady motion `first` with `then` laid on it at the same rate.
+    Composed { first: Step, then: Step },
+    /// `CO26`: a path of pieces, each starting where the one before it left the tool.
+    Pieces(Vec<Step>),
     /// A motion `sweep_solid` does not have, by the stable name it is refused under.
     Needs(&'static str),
+}
+
+/// One steady motion of a composed motion or a path (`CO26`).
+#[derive(Clone, Copy)]
+pub enum Step {
+    /// A slide by the vector.
+    Slide(Pt),
+    /// A turn by `by` degrees about the line through `origin` along `axis`.
+    Turn { origin: Pt, axis: Pt, by: f64 },
+    /// A screw by `by` degrees about the line, rising `pitch` per whole turn.
+    Screw {
+        origin: Pt,
+        axis: Pt,
+        by: f64,
+        pitch: f64,
+    },
+}
+
+impl Step {
+    fn steady(self) -> Steady {
+        let p = |a: Pt| XP3::new(a[0], a[1], a[2]);
+        let v = |a: Pt| XV3::new(a[0], a[1], a[2]);
+        match self {
+            Self::Slide(d) => Steady::Slide(v(d)),
+            Self::Turn { origin, axis, by } => Steady::Turn {
+                origin: p(origin),
+                axis: v(axis),
+                angle: deg(by),
+            },
+            Self::Screw {
+                origin,
+                axis,
+                by,
+                pitch,
+            } => Steady::Screw {
+                origin: p(origin),
+                axis: v(axis),
+                angle: deg(by),
+                pitch,
+            },
+        }
+    }
 }
 
 /// A tool as drawn, or moved to its place.
@@ -255,6 +301,22 @@ fn turn(target: Option<Base>, tool: Tool, from: f64, to: f64) -> Lookup {
             to,
         },
     })
+}
+
+fn moved(target: Option<Base>, tool: Tool, motion: Mot) -> Lookup {
+    Lookup::Case(Swept {
+        target,
+        tool,
+        motion,
+    })
+}
+
+fn turn_by(origin: Pt, by: f64) -> Step {
+    Step::Turn {
+        origin,
+        axis: [0.0, 0.0, 1.0],
+        by,
+    }
 }
 
 fn needs(why: &'static str) -> Lookup {
@@ -694,19 +756,100 @@ fn swept_lookup(id: &str) -> Lookup {
         | "torus-screwed-through-a-tilted-rod"
         | "torus-screwed-through-rod"
         | "v-wheel-screwed-through-rod" => needs(SCREW),
+        // ---- composed motions and paths of pieces (CO26)
+        "ball-turned-while-slid" => moved(
+            None,
+            plain(solid(ball([5.0, 0.0, 0.0], 1.0))),
+            Mot::Composed {
+                first: turn_by([0.0; 3], 180.0),
+                then: Step::Slide([25.0, 0.0, 0.0]),
+            },
+        ),
+        "square-on-a-planet-carrier" => moved(
+            None,
+            plain(solid(blk([4.0, -1.0, 0.0], [2.0, 2.0, 2.0]))),
+            Mot::Composed {
+                first: turn_by([5.0, 0.0, 0.0], -3.0 * 360.0),
+                then: turn_by([0.0; 3], 360.0),
+            },
+        ),
+        "plus-cut-wheel" => {
+            let plus = poly(&[
+                [4.0, -4.0],
+                [30.0, -4.0],
+                [30.0, 4.0],
+                [4.0, 4.0],
+                [4.0, 30.0],
+                [-4.0, 30.0],
+                [-4.0, 4.0],
+                [-30.0, 4.0],
+                [-30.0, -4.0],
+                [-4.0, -4.0],
+                [-4.0, -30.0],
+                [4.0, -30.0],
+            ]);
+            // As seen from the wheel: the tool's own turn, then the wheel's undone.
+            moved(
+                Some(solid(cyl([-50.0, 0.0, -8.0], 40.0, 6.0))),
+                plain(solid(super::blend_cases::prism(plus, -10.0, 10.0))),
+                Mot::Composed {
+                    first: turn_by([0.0; 3], 540.0),
+                    then: turn_by([-50.0, 0.0, 0.0], 360.0),
+                },
+            )
+        }
+        "bull-nose-along-line-arc-line" => {
+            let mill = turned_up(
+                vec![
+                    ln([0.0, -1.5], [1.5, -1.5]),
+                    arc([1.5, -1.0], [1.5, -1.5], [2.0, -1.0], true),
+                    ln([2.0, -1.0], [2.0, 5.0]),
+                    ln([2.0, 5.0], [0.0, 5.0]),
+                    ln([0.0, 5.0], [0.0, -1.5]),
+                ],
+                0.0,
+                0.0,
+            );
+            moved(
+                Some(solid(blk([-10.0, -10.0, -10.0], [50.0, 50.0, 10.0]))),
+                mill,
+                Mot::Pieces(vec![
+                    Step::Slide([20.0, 0.0, 0.0]),
+                    turn_by([20.0, 10.0, 0.0], 90.0),
+                    Step::Slide([0.0, 20.0, 0.0]),
+                ]),
+            )
+        }
+        "square-thread-with-a-run-out" => {
+            let axis = [0.0, 0.0, 1.0];
+            let bar = Tool::At {
+                base: solid(blk([4.0, -8.0, -1.0], [8.0, 16.0, 2.0])),
+                o: [0.0, 0.0, -1.5],
+                z: axis,
+                x: [0.0, -1.0, 0.0],
+            };
+            moved(
+                Some(rod()),
+                bar,
+                Mot::Pieces(vec![
+                    Step::Screw {
+                        origin: [0.0; 3],
+                        axis,
+                        by: 990.0,
+                        pitch: 6.0,
+                    },
+                    Step::Slide([-3.0, 0.0, 0.0]),
+                ]),
+            )
+        }
         "ball-along-spline-groove"
-        | "ball-turned-while-slid"
         | "bull-nose-along-a-looping-spline"
-        | "bull-nose-along-line-arc-line"
         | "bull-nose-carried-along-a-spline"
         | "coil-spring-pushed-aslant-through-plate"
         | "key-carried-along-a-spline"
         | "ring-carried-along-a-spline"
-        | "square-on-a-planet-carrier"
-        | "square-thread-at-a-growing-lead"
-        | "square-thread-with-a-run-out" => needs(PATH),
-        "plus-cut-wheel"
-        | "rack-cut-tooth-space"
+        | "square-thread-at-a-growing-lead" => needs(PATH),
+        "rack-cut-tooth-space"
         | "helicon-face-gear-hobbed-by-its-worm"
         | "hypoid-gear-cut-by-its-pinion"
         | "spiroid-face-gear-hobbed-by-its-worm"
@@ -771,10 +914,18 @@ fn scx_tool(t: &Tool, doc: Document) -> Result<Brep, String> {
 }
 
 fn scx_swept(c: &Swept) -> Result<Brep, String> {
-    let (motion, from) = match c.motion {
-        Mot::Needs(why) => return Err(why.to_string()),
+    let (motion, from) = match &c.motion {
+        Mot::Needs(why) => return Err((*why).to_string()),
+        Mot::Composed { first, then } => (
+            Motion::Composed {
+                first: first.steady(),
+                then: then.steady(),
+            },
+            None,
+        ),
+        Mot::Pieces(_) => (Motion::Translate(XV3::new(0.0, 0.0, 0.0)), None),
         Mot::Slide(v) => (Motion::Translate(XV3::new(v[0], v[1], v[2])), None),
-        Mot::Turn {
+        &Mot::Turn {
             origin,
             axis,
             from,
@@ -808,7 +959,14 @@ fn scx_swept(c: &Swept) -> Result<Brep, String> {
     let settings = Settings::new().with_budget(1_000_000_000);
     let stop = Stop::new();
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    let swept = sweep_solid(&tool, &motion, &mut cx).map_err(|e| deep_name(&e))?;
+    let swept = match &c.motion {
+        Mot::Pieces(steps) => {
+            let path: Vec<Motion> = steps.iter().map(|s| s.steady().motion()).collect();
+            sweep_solid_pieces(&tool, &path, &mut cx)
+        }
+        _ => sweep_solid(&tool, &motion, &mut cx),
+    }
+    .map_err(|e| deep_name(&e))?;
     let Some(target) = &c.target else {
         return Ok(swept.body);
     };
@@ -835,8 +993,8 @@ mod tests {
             let Some(Lookup::Case(c)) = lookup(&row.id) else {
                 panic!("{}", row.id)
             };
-            if let Mot::Needs(why) = c.motion {
-                assert_ne!(why, "no recipe", "{}", row.id);
+            if let Mot::Needs(why) = &c.motion {
+                assert_ne!(*why, "no recipe", "{}", row.id);
             }
             n += 1;
         }
@@ -938,6 +1096,30 @@ mod tests {
             2.0 * a1 + (112.0 - 128.0 * t) * slant,
             "drafted bar area",
         );
+    }
+
+    #[test]
+    fn the_composed_motions_are_refused_by_the_librarys_own_names() {
+        for (id, want) in [
+            ("ball-turned-while-slid", "Unsupported/Pipe"),
+            ("square-on-a-planet-carrier", "Unsupported/Planar"),
+            ("plus-cut-wheel", "Unsupported/Planar"),
+            ("square-thread-with-a-run-out", "Unsupported/ScrewSplit"),
+        ] {
+            let Some(Lookup::Case(c)) = lookup(&format!("swept/{id}")) else {
+                panic!("{id}")
+            };
+            assert_eq!(scx_run(&c).unwrap_err(), want, "{id}");
+        }
+    }
+
+    #[test]
+    fn the_bull_nose_path_is_refused_by_one_of_its_pieces() {
+        let Some(Lookup::Case(c)) = lookup("swept/bull-nose-along-line-arc-line") else {
+            panic!()
+        };
+        let e = scx_run(&c).unwrap_err();
+        assert!(e.starts_with("Unsupported/"), "{e}");
     }
 
     #[test]

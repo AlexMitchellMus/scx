@@ -14832,3 +14832,117 @@ The defeature replay ledger (`scx-difftest/tests/diff/defeature_replay_count.txt
 - The pin: `offset/offset_executive/step_gaps.rs` (`close_loop_gaps`, `trim_other_to_gap_end`, `squeeze_closed_edge`, after SMLib `CloseLoopGaps`) and `topology/brep/p3.rs::delete_face`.
 - Shewchuk, "Adaptive Precision Floating-Point Arithmetic and Fast Robust Geometric Predicates" (exact expansion signs, via `scx_num::expansion`), for the cone proof.
 - 74 LO6, LO12 and LO14 for the ring, one-surface and band paths.
+
+## CO26 as built (12-01)
+
+CO26 asked for general motions in `sweep_solid`: a carry along a curve, a turn composed with a slide, a generating (envelope) motion, a tumble and an oblique arc, over 12 bench cases. This sitting lands two exact routes and names every other case by what it is missing. No bench case moves to built, because the cases that need no Boolean all need a face kind scx does not have yet.
+
+**Pin.** The pin has no whole-body sweep along a general motion. Its nearest pieces:
+- `create_pipe_sweep` (sweep, `api_brep`) sweeps a profile along a path curve. Its only reach check, `bend_found_within`, samples the path's curvature and can only refuse; the certified check is still open upstream.
+- MK6, the region screw.
+- So there is no envelope construction to port. The idiom below is our own, built on the slide, turn and screw routes we already have.
+
+**Built.**
+- `crates/scx-make/src/sweep_general.rs` (new).
+  - `Steady` is one steady motion: `Slide(v)`, `Turn { origin, axis, angle }` or `Screw { origin, axis, angle, pitch }`.
+  - **Composed motion.** `Motion::Composed { first, then }` is the motion `then(t) ∘ first(t)`, both at the same rate over `t ∈ [0, 1]`.
+    - Commuting factors reduce exactly, within the resolution, to one steady motion, which is built by the existing route:
+      - two slides add;
+      - two turns or screws about one line add (the lines may differ by `zone / 2` in offset and `PARALLEL` in direction);
+      - a turn or screw with a slide along its axis is the screw whose advance is the sum.
+    - Any other pair is refused by what its swept solid would need:
+      - `SweepSolidUnsupported::Pipe { face }` (`sweep_solid_pipe`): a ball under any such motion sweeps a tube about its centre's path, and scx has no pipe face kind;
+      - `Planar` (`sweep_solid_planar_motion`): both factors keep one plane family, so the motion is planar and its solid is a region bounded by trochoids and side envelopes, carried along the normal;
+      - `Spatial` (`sweep_solid_spatial_motion`): any other pair.
+    - Bad input (not finite, a zero axis, a screw with angle 0) is refused as `SweepSolidRefusal::Composed` (`sweep_solid_composed`).
+  - **Path of pieces.** `sweep_solid_pieces(body, pieces, cx)` sweeps each piece from where the last one left the body and unites the pieces' solids with `boolean_all`, returned as `Route::Pieces`.
+    - This is exact: a path's swept set is the union of its pieces' swept sets.
+    - The pose moves by each piece's end map: the slide's translation, the turn's rotation, the screw's rotation then rise, or a composed piece's `end(then) ∘ end(first)`.
+    - One piece is returned as that piece's own result. An empty path is `SweepSolidRefusal::NoPieces` (`sweep_solid_no_pieces`).
+    - A piece that is refused refuses the path under the piece's own name.
+- `sweep_solid.rs`: the `Composed` arm, the new names, and `PARALLEL` and `joined` made crate-visible.
+- Bench: the five cases whose motion is now expressible run through the library (`Mot::Composed`, `Mot::Pieces`):
+  - `ball-turned-while-slid` and `square-on-a-planet-carrier`, which have no target;
+  - `plus-cut-wheel`, seen from the wheel: the tool's turn then the wheel's undone;
+  - `bull-nose-along-line-arc-line`;
+  - `square-thread-with-a-run-out`.
+  
+  The rest keep their static names.
+
+**Decisions.**
+1. **Refuse the composed motions that do not commute; do not build sampled envelopes.**
+   - For: 04 §1 (12-01) allows only Certified, Unproven with a conservative bound, or a named refusal.
+     - A planar region bounded by trochoids has no exact face kind in scx. Sampling the envelope would be an Unknown tier.
+     - A tube needs a pipe face kind, a certified reach bound (the path's radius of curvature against the ball's: 1.75 against 1 on `ball-turned-while-slid`), and mass support.
+     - That is three crates of work, not this sitting's.
+   - Against: `ball-turned-while-slid` and `square-on-a-planet-carrier` need no Boolean and stay refused.
+   - Adversarial check: could the pipe go through `scx_surface::PathMotion`, the existing RMF path sweep?
+     - Its FT7 fit is a cubic approximation with no certified distance to the trochoid. A tube built on it would be Unknown, not Unproven.
+     - A conservative bound would need the fit's Hausdorff distance to the path, and nothing carries it today.
+     - So it stays `Pipe`, naming that missing input.
+2. **Reduce commuting factors only within the resolution.**
+   - For: the swept set of the reduced motion is exactly the swept set of the composed one, because the factors commute and so their positions agree at every `t`. The existing certified routes then apply unchanged.
+   - Against: two turns about lines that are parallel but just past `zone / 2` apart are refused as planar rather than built.
+   - Adversarial check: is the reduction too loose for an offset under `zone / 2`?
+     - The positions of the two motions differ by at most the offset times the turn's chord, which is at most `2 · offset`.
+     - That is within the zone, so the two solids agree within the resolution.
+3. **Pieces through `boolean_all`, not a direct assembly.**
+   - For: the union is the exact definition, one implementation for every path.
+     - Assembling directly (dropping the shared caps between tangent pieces) is faster, but would need its own proof that the pieces meet only at their caps. A path that crosses itself breaks that.
+   - Against: a cut through a path needs the Boolean twice, and the Boolean still refuses procedural faces (BO32). `bull-nose-along-line-arc-line` is refused today by one of its pieces (a bench test asserts an `Unsupported/` name); past that, its cut waits on the same Boolean.
+   - Adversarial check: does the union certify a tangent join?
+     - Two pieces share the body's whole cap at the join, which is coplanar overlap.
+     - The Boolean takes that case for planar caps, as the L-slide test shows.
+     - For curved caps it is the Boolean's job, and its refusal names it.
+4. **Bench names come from the library, not from static strings, wherever the motion is expressible.** That follows CO24's rule that a bench refusal is the library's own name. The cases still static are the curve carries (spline paths), the growing lead, the four gear generators, the remaining tumbles and the oblique arc. Their motions are not steady pieces, so they cannot be expressed yet.
+
+**Sources.**
+- Weld and Leu (1990), and the Abdel-Malek et al. survey of swept volumes: a swept set is the union over the motion, and its boundary lies on the envelope `v · n = 0`. That is the basis for treating a path as a union of pieces and a non-steady motion as an envelope problem.
+- Pottmann and Wallner, *Computational Line Geometry*: rigid motions as one-parameter subgroups. Two such motions commute exactly when their axes coincide, or when one is a translation along the other's axis; that is the reduction rule.
+- Farouki and Sakkalis on pipe surfaces and their reach: the tube is regular exactly where the centre path's curvature radius exceeds the tube's radius.
+- geomsolver's solid-sweep examples, through the bbench case descriptions only.
+- The pin's `create_pipe_sweep` and MK6.
+- Nothing from a non-permissive source.
+
+**Work counts.**
+- Slide, turn and screw paths: unchanged. The dispatch gains one match arm, and no existing route's work changes.
+- `Composed`: a constant number of vector operations to classify, then exactly the reduced route's work, or nothing more for a refusal.
+- `sweep_solid_pieces`: for `n` pieces, `n` routes, `n − 1` body transforms (`edit().transform` + `finish`), and one `boolean_all` over `n` bodies. For one piece, only that piece's route.
+
+**Counts (bbench swept, 96 cases, 76 with truth).** Before: 13 built / 63 refused / 0 wrong. After: 13 built / 63 refused / 0 wrong.
+- Among the 12 CO26 cases, the names change for those now run through the library:
+  - `ball-turned-while-slid`: `Unsupported/Pipe`;
+  - `square-on-a-planet-carrier`: `Unsupported/Planar`;
+  - `plus-cut-wheel`: `Unsupported/Planar`;
+  - `bull-nose-along-line-arc-line`: refused by one of its pieces;
+  - `square-thread-with-a-run-out`: the screw piece's `ScrewSplit`.
+- `tumbling-torus-half-turn` would be `Spatial` (a test checks its axes), but its start pose is not in the bench yet.
+- The other six keep `Path`, `Envelope`, `Tumble` and `ObliqueArc`.
+
+**Tests.**
+- Added in `crates/scx-make/tests/sweep_general.rs`:
+  - `a_box_slid_along_then_across_fills_the_l_of_its_two_slides`: closed form 632;
+  - `a_path_of_one_piece_is_that_piece`: closed form 812;
+  - `a_box_lifted_then_turned_starts_its_turn_where_the_lift_left_it`;
+  - `an_empty_path_is_refused`;
+  - `a_piece_that_is_refused_refuses_the_path_by_its_own_name`;
+  - `two_slides_together_are_the_slide_by_their_sum`: closed form 812;
+  - `two_turns_about_one_line_are_the_turn_by_their_sum`;
+  - `a_turn_with_a_slide_along_its_axis_is_checked_as_the_screw`;
+  - `a_ball_turned_while_slid_is_refused_as_a_pipe`;
+  - `a_square_on_a_planet_carrier_is_refused_as_a_planar_motion`;
+  - `a_torus_tumbled_about_skew_axes_is_refused_as_a_spatial_motion`;
+  - `a_composed_factor_not_finite_or_without_an_axis_is_refused`.
+- Unit tests added in `sweep_general.rs`:
+  - `a_turn_and_a_slide_along_its_axis_are_one_screw`;
+  - `two_turns_about_one_line_are_one_turn_and_opposite_ones_cancel_to_nothing`;
+  - `turns_about_parallel_lines_are_planar_and_about_skew_ones_are_not`;
+  - `a_composed_end_is_the_outer_factor_after_the_inner`.
+- Bench: `the_composed_motions_are_refused_by_the_librarys_own_names` (ball, planet carrier, plus-cut wheel, run-out) and `the_bull_nose_path_is_refused_by_one_of_its_pieces`.
+- None removed.
+
+**Open.**
+- A pipe face kind with a certified reach bound would build `ball-turned-while-slid` (truth `πr²L + 4πr³/3`) with no Boolean.
+- An exact planar trochoid region would build `square-on-a-planet-carrier`.
+- Both are new rows, not this one.
+- The cut cases wait on BO32 (procedural faces in the Boolean).

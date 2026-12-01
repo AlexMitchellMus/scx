@@ -52,6 +52,7 @@ mod sheet;
 mod sheet_blend;
 mod sphere;
 mod sweep;
+mod sweep_general;
 mod sweep_screw;
 mod sweep_solid;
 mod sweep_turn;
@@ -95,6 +96,7 @@ pub use sweep::{
     LawFault, MAX_SKIN_STATIONS, MIN_SKIN_STATIONS, Needed, Orientation, PathFrame, Placement,
     Rail, RailFault, RailFit, Rails, Shape, SweepFaces, fractions, placements, sweep,
 };
+pub use sweep_general::{Steady, sweep_solid_pieces};
 pub use sweep_solid::{
     Motion, Route, SweepSolidError, SweepSolidRefusal, SweepSolidUnsupported, Swept, sweep_solid,
 };
