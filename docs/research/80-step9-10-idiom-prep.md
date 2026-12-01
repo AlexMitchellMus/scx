@@ -1135,6 +1135,8 @@ gap heal.
 | BL45b | blend | Rails across NURBS knot lines, sub-step 2: trace across the knot (80 "BL45 as built" Decision 2) — a one-sided rate probe, a station pinned on the knot line, one-sided pieces either side, a certified bound for the few-ulp sliver, and C0 joints accepted in rail_curve and the faces' consumers; the 7 t_fillets calls (1213 bent tube, 15858 lofts) build to truth or keep a named refusal | BL45 | — | Opus |
 | BL45c | blend | Knot-line crossing, rail: first refuse by name any rail crossing a C0 knot line uncertified (sound), then build the hulled-jet pinned Krawczyk box P (componentwise hull of the two pieces' jets, t unknown) and the margin σ added to both spans (80 "BL45b as built"); prove P contracts on the 7 `rail_knot_line` calls | BL45b | — | Opus |
 | BL45d | blend | Knot-line crossing, face net: carry BL45c's hulled box and margin σ into the face net's spans so the 7 `rail_knot_line` calls build with certified faces across C0 knots | BL45c | — | Opus |
+| BL45e | blend | Finish BL45c step 2 from wip `bl45c-wip`: rails cross C0 knot lines certified (side blends from split, σ and joint gap both spans) and the net builds across joints; the 7 `rail_knot_line` calls now stop at the NURBS face's own seam. Before merge, restore refusal cost (16x on 1213): refuse a closed edge on a closed NURBS face before tracing, or cheaper piece spans; bbench before/after; explain the 2907/5157 work drop. | BL45c | — | Opus |
+| BL45f | blend | Rail on a NURBS support running on across that support's own seam (1213 truth V=131367.94; 4 of 15858 `geom_rail_at_seam`, 2 `blend_rail_at_seam`); with SE1's seam step or a period-aware rail. | BL45e, SE1 | — | Opus |
 | BL46 | blend | Tangent fade-out ends (6 t_fillets calls): a round whose edge fades to tangent at an end, refused today | BL37 | — | Opus |
 | BL47 | blend | Roll-on across a G1 seam onto a round (7 t_fillets calls), with BL36's rim work | BL37, BL36 | — | Opus |
 | BL47b | blend | Roll-on build: past a smooth seam onto a NURBS round, a second piece from the crossing to the chain's join with the next link's supports (front plane plus the round), retraced from the crossing as the pin's `ProcessRollOver` does; the 6 `trace_roll_on` calls (1207 ×3, every-block, peg ×2; peg also needs BL52c's fade-out). | BL47, BL52d | — | Opus |
@@ -8673,6 +8675,7 @@ counted.
 | Row | Scope | Target calls | Depends on | Model |
 |---|---|---|---|---|
 | BO23e | `edge_foot` reads a NURBS edge by `Curve::invert_within` (budget and stop the Boolean's), hull cull kept in front; the 3 `Defect(Build)` (sweeps/793 coils) and the `Defect(Loops)` (booleans/21687#7) it exposes found and fixed, and the 3 budget runs either built or kept refused by name, so no call lands worse; per-call time and work before/after, and the harness's mass cost on the new bodies measured (if `scx_mass` dominates, a separate MA row, not this one) | the 33 built above, first wall lifted for all 94 | RY4 (built) | Opus |
+| MA8 | NURBS face quadrature per patch (or a cached span lookup) instead of the general jet at every node: booleans/4505 spends ~100 s measuring volume and area after BO23e, setting t_booleans wall time (137 s vs 54 s base). | Same mass results to 1e-8; t_booleans back near base. | BO23e | Opus |
 | BO23f | The general intersector's branch certificate closed to the asked tolerance (refine or re-fit the span whose on-surface or to-intersection bound is over it) instead of returning a looser branch; long helices (thousands of control points) in budget | 42 `Uncertified`: 37 Cylinder/NURBS threads and coils, 4 Cone/NURBS chamfered threads, sweeps/4683; what each meets next re-surveyed in the row | BO23e | Opus |
 | BO23g | `intersect_curve` for a NURBS curve against a NURBS surface: Bézier pieces of the curve against Bézier patches, hull culling and certified roots as `nurbs_hits`, undecided refused by name (lifts 77 Q5) | 13 at `given`: the 5 refused there today (sweeps/1856#108, 968 ×2, tessellation/1615, threads/4149) and the 8 behind the first wall | none for the 5; BO23e for the 8 | Opus |
 | BO23h | Residue after BO23e-g, re-surveyed first: `Unresolved` subdivisions (sweeps/5037, ladder/04/012), the end root on a NURBS face (sweeps/1391), the fitted pcurve (booleans/3011#11) | 4 | BO23e-g | Opus |
@@ -9609,6 +9612,28 @@ trace closed on its vertex (decision 5).
   is not used.
 - @N3MI's seam proposal (in "SE1 design (12-01)").
 - Abramowitz and Stegun 17.6: complete elliptic integrals by the AGM.
+
+## SW1b as built (12-01)
+
+SW1b probes the shaped and railed sweeps (`PathFrame::Shaped` other than `Shape::PLAIN`, and `PathFrame::Railed`)
+over SW1's short-piece band. The band is clean, so this is a probe test and no code change.
+
+- **Probe.** `shaped_and_railed_sweeps_with_a_short_piece_are_named_across_the_band` in `ec3_matrix.rs` runs 815
+  sweeps: 163 paths times 5 frames. The paths are the rounded path with its straight piece at 41 log-spaced
+  lengths in 1e-7..1e-3, at zone x (1 +- 10^-k) for k 1..15 and at 21 floats round the zone; an open path ending
+  in a line of the same lengths; and 41 tiny arcs whose inner rail is 0.5..2.5 zone. The frames are a twist of
+  0.5, an end scale of 1.5, the parallel and direction orientations, and one line rail. Paths `Path::new`
+  refuses (`Piece`) are skipped, as SW1 covers them.
+- **Result.** 693 are `Unsupported(NeedsKind { ProceduralSweep })`, since a non-plain sweep is not built yet, and
+  122 are `Refused(Law)` from `placements`. None is a defect or a body.
+- **Why nothing more is needed.** `fractions` and `placements` work from the path's frames, not from the edges a
+  build makes. The rail edges SW1 certifies exist only in the plain sweep's walls today.
+- **Open.** When the procedural sweep (step 5) builds walls, its vertex curves need SW1's `rail_length` check, or
+  their own certified bound if they are not lines or circles. This test then becomes the truth-or-named band for
+  them.
+- **Work counts.** No code path changed: none added.
+- **Checks.** `cargo fmt --all -- --check` clean; `cargo clippy -p scx-offset --all-targets -- -D warnings`
+  `Finished`; `cargo nextest run -p scx-offset -E 'test(named_across_the_band)'`: 2 passed; xtask lint passed.
 
 ## SE1b2 as built (12-01)
 
