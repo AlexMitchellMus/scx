@@ -1826,7 +1826,7 @@ pub(super) fn root(parent: &mut [usize], mut x: usize) -> usize {
 
 /// How many ulps (of the extent's side, at least 1) a port may lie from the extent's rim
 /// and still be on it ([`link`]).
-const RIM_ULPS: f64 = 64.0;
+pub(super) const RIM_ULPS: f64 = 64.0;
 
 /// Links the arcs of every piece into chains through their ports: exactly within a piece,
 /// by place (within both ports' slack, uniquely) across pieces.
