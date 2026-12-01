@@ -13,7 +13,6 @@ use std::sync::Arc;
 use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId};
 use scx_check::{Class, Scope};
-use scx_local::{LocalCause, LocalError, ReplaceUnsupported};
 use scx_make::Span;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
@@ -144,23 +143,14 @@ fn a_nurbs_top_moves_out_and_its_sides_are_met_past_their_domain() {
 }
 
 #[test]
-fn a_vertex_of_three_nurbs_faces_is_undecided_by_name() {
+fn an_all_nurbs_block_offset_by_d_is_the_block_grown_by_2d() {
     // Every face a NURBS image: each new vertex is where a traced (NURBS) edge meets a third
-    // NURBS net, a curve-surface intersection not built for two NURBS operands.
+    // NURBS net, a NURBS curve against a NURBS surface (searched since 80 BO23g).
     let m = scx_make::block(&plain(), [mm(10.0), mm(10.0), mm(10.0)], &doc()).unwrap();
     let mut f = vec![m.faces.bottom, m.faces.top];
     f.extend(m.faces.sides);
     let b = nurbs_image(&m.body, &f);
-    let e = off(&b, &all(&f, 1.0)).unwrap_err();
-    assert!(
-        matches!(
-            e,
-            OffsetError::Local(LocalError::Unsupported(LocalCause::Replace(
-                ReplaceUnsupported::Undecided { .. }
-            )))
-        ),
-        "{e:?}"
-    );
+    offset(&b, &all(&f, 1.0), 12.0 * 12.0 * 12.0, 6.0 * 12.0 * 12.0);
 }
 
 fn p(x: f64, y: f64) -> Point2 {
