@@ -1068,6 +1068,7 @@ gap heal.
 | BL6 | blend | `trace` for constant size: chains, the two supports, and rails marched by certified steps (no halving on failure), ending at the face boundary, always (WR-609). Knife-edge and cone-on-arc rules are geometry, not flags. Takes `&Brep`. Ports the march from `fillet_solver` and the analytic constant cases from `fillet_standard_solver`; law tracing (`fillet_custom_solver`) is BL17 | LY4, BL1, BL3 | blend → surface, brep, ssi, bodyq | Opus |
 | BL7a | blend | The intersector on analytic supports and boundaries: where a rail leaves its face, and where the section meets neighbours (`Leave` records), with certified roots, through `scx-ssi`'s built analytic pairs | BL6 | — | Opus |
 | BL7n | blend | The intersector where a support or neighbour is NURBS or procedural | BL7a; SM7, SM8, SM6b | — | Opus |
+| BL7p | blend | Rib-cut pin parity, by count in 80 "FG1 as built": `RibNeedsGeneral` (13 t_fillets, 4 replay; end-face cuts with no closed form), then `RibTrace` (7, 1). Start from how the pin cuts a rib on a general surface, certified per 04 §1 (12-01) | BL7n | — | Opus |
 | BL8a | blend | The plan, ported from `FE/`'s chain selection and work order: chains, trace, overflow (BL16) and corner events, as a `&Brep` read with no session state | BL6, BL7a | blend → boolean, repair | Opus |
 | BL8b | blend | Blend face geometry from `fillet_geom` (surface from the definition, end ribs) and supports trimmed on the rails, with exact pcurves where the support is analytic | BL8a, BL3 | — | Opus |
 | BL8c | blend | Insertion in one `Draft`. `Made<BlendFace>` replaces the kernel face log, and the blend definition is stored on the face. The `blend` front, constant size, analytic supports | BL8b | — | Opus |
@@ -1138,6 +1139,9 @@ gap heal.
 | BL52c | blend | Build BL52b's certified tangent-end endgame for rounds: first the single closing box on the tee and Y calls (C), then the blow-up station system (A: x = x_e + sξ, t = t_e − s, nested D1<Ser> normal row) through rails and net to the vertex, plus an insert vertex end kind; the five pin-built calls (tube-tee, tee-equal, edge-tangent, two pegs) checked by volume interval and fine mesh (80 "BL52b as built") | BL52b | — | Opus |
 | BL53 | blend | Slow cone chamfers: a single blend call chamfering the README pulley's 4 web edges, or the enclosure's 4 boss feet (cones), takes about 515 ms against 1.3 ms for the 12-edge rounded block (82 "README3 as built"); profile it, find the cost (station count, SSI, setback or checks), fix it with the same bodies (bytes or closed forms) | — | — | Opus |
 | BL54 | blend | Chamfers on curved supports: (1) a certified fold check so a held-setback chamfer whose feet leave the wedge refuses by name, never builds (BL17c decision 3 is false on curved supports, 80 "BL52a as built"); (2) analysis plus an adversarial pass on the chamfer definition on curved supports, fixed offsets against held setbacks, scored against every corpus truth (14283, 2893-elliptical, t_fillets, blend replay), then a ruling and the build if it moves | BL52a | — | Opus |
+| BL54a | blend | Chamfers on curved supports with the pin's fixed offsets: measure the wedge once (from the chain's planar anchor, or else the narrowest wedge at the edge middles), then trace as an offset round; 14283 and 2893-elliptical checked against truth; BL17c's tilted-bar test updated and named (80 "BL54 as built") | BL54 | — | Opus |
+| BL54b | blend | Unequal chamfer sizes through `unfolded_wedge` with a certified widest-wedge bound, refusing by name on a fold | BL54a | — | Opus |
+| BL54c | blend | Retire the held-setback switch, keeping held setbacks only in the pin's stationwise case (planes conflict, distances uniform and equal) | BL54b | — | Sonnet |
 | BL56 | blend | Wrong bodies first: `cov-fillet-variable-box-edge-1-to-5-on-its-cone#3` (law round on a cone, rel 4.8e-5) and `cov-fillet-section-curvature-pipe-on-plate-r2#3` (G2 EqualArea beside a curved support, rel 1.3e-4) build wrong volumes. Refuse both by name at once, then build the law section as the characteristic circle of the ball family and the G2 section's second-order jets, starting from the pin's algorithm (80 "FG1 as built") | FG1 | — | Opus |
 | BL57 | blend | `5300-fillet-tube-rim-as-wide-as-its-wall#3` fails the contract (`Undecided`, a zero-width rim face): drop the zero-width face; write the loop sense right where a rail is a whole circle (80 BL18 note 1's 5 bodies); never return a body that fails the contract (80 "FG1 as built") | FG1 | — | Opus |
 | BL55 | blend | `TooLarge` refused where the pin builds to truth (`every-fillet-after-fillet-front-r3-then-vertical-r2#3`: asks 2, room check says 1.49998): decide by closed form which side is right, then fix the room check after an earlier fillet (80 "FG1 as built") | FG1 | — | Opus |
@@ -7353,6 +7357,109 @@ Open:
 - A ring whose seam vertices differ by more than the reach refuses `blend_ring`; build it by splitting
   the kept edge at the other seam (none in the corpus).
 - `5300...#3 far` (MR1j, coincident vertices 1e-15 apart) stays known.
+
+## BL54 as built (11-30)
+
+**Outcome.** Part 1 is built. A held-setback chamfer now refuses by name (`trace_leaves_wedge`) unless a certified proof shows its section wedge keeps one orientation along the whole march. No corpus chamfer changes. Part 2 is ruled, not built: chamfers on curved supports should keep **fixed offsets**, the pin's convention, which both curved-support truths use. The build is large, so it is split into the follow-up rows below.
+
+### Part 1: the fold check
+
+- **The criterion.** In a section the held chamfer measures each setback back from where the supports' tangent lines at the feet meet. That point is the wedge's corner while the lines cross the way the edge's own do. Once the support normals turn through parallel, the point lies past the chord: the feet have left the wedge and the chord can cut the faces.
+  - The orientation is D = (n₁ × n₂) · T, with n_k = S_u × S_v of each support at its foot and T the spine's tangent. The face sides and the normals' lengths only scale D, so the sign is all that matters.
+- **Why it is a proof, not a sample.**
+  - Each rail span (`Tracer::knot_at`) encloses n_k by `normal_over` over the rail's cell, which holds the exact foot's parameters.
+  - T is enclosed by the spine's control hull over the span's t-interval (`Curve::enclose_jet_over`).
+  - If the interval D excludes zero, the sign is constant over the span. Spans share their knots, so the sign is the seed's along the whole march. A span whose enclosure reaches zero refuses (`TraceError::LeavesWedge { edge, t }`, Unsupported). That refusal is conservative: it can refuse a chamfer that is in fact fine, but never builds one that folds.
+- **The hull matters.** With the interval evaluator (`jet_over`) for T, the traced elliptic hole rim (`hole_rim::an_equal_chamfer_on_a_traced_hole_rim…`, bbench `elliptic-hole-rim`) refused: over Δt = 0.04 the tangent box was x ∈ [−5.5, 3.1], so D ∈ [−27.8, 50.2] though the true D stays near +9. The two bbench sector-rim chamfers also timed out under the loose box. With the control hull, all three build as before.
+- **Model findings (scratch Python, not committed).**
+  - In 2D, over 160155 random cases, a held chord never folded while det > 0. Every fold had det < 0, that is, after the tangent lines turned through parallel. This is the basis of the criterion.
+  - **Correction to BL52a.** On 14283, D keeps its sign all the way down. It goes to zero much faster than the edge's own det, and the held feet run away *along* the edge (up to about 10 mm in this model; BL52a measured up to about 14 setbacks); they do not fold out of the wedge. BL52a's "leaves the wedge from z ≈ 13" is not confirmed. 14283 stays refused for BL52a's other reason: there is no regular station at the tangent end, and the held body is not the truth.
+- **Corpus search: no wrong bodies found.**
+  - t_fillets: `fillets_count.txt` is identical before and after. The only held-setback chamfer that builds is `4332-two-distance-chamfer-of-spline-rim`. It passes the proof, and its volume is the same with held setbacks switched off, so its wedge is effectively constant.
+  - t_blend_replay: `blend_replay_count.txt` is identical. No replay case reaches the held branch.
+  - bbench chamfer: 27 built and 1 scx, before and after, row for row.
+  - scx-blend tests: every held chamfer (elliptic rim, traced hole rim, sector and ball rims) passes the proof and builds as before.
+  - So no chamfer that builds today has its feet out of the wedge.
+- **Added work.**
+  - Two budget units per span, on held-setback chamfers only.
+  - 4332: 7127 → 9333 units (+2206, about 1103 spans).
+  - hole_rim and ellipse_rim tests: base and new wall times are within 1 s (75.3 s against 74.4 s for the slowest).
+  - 4332 wall times were dominated by host load (6–43 s across runs), so they show nothing either way.
+  - Nothing is added to rounds, exact chamfers or offset chamfers.
+- **Tests.** A unit test, `trace::tests::a_wedge_is_kept_only_where_the_normals_cannot_turn_parallel`, covers turns on each side of parallel, enclosures that reach parallel, and a tangent whose box crosses zero.
+
+### Part 2: which chamfer definition on curved supports
+
+**What the pin does** (solidcore `blend/fillet_executive/session/two_offsets.rs`; `surface/procedural_blend/chamfer.rs`).
+- The chamfer is **fixed offsets**. Its docs say: "the offsets, not the setbacks, are what the definition keeps along the edge." The sizes are turned into offsets once, from one wedge, and the surface is the round-like offset-surface wedge.
+- That wedge is the chain's planar anchor where there is one (`chain_wedge`), else the narrowest wedge at the edges' middles.
+- Unequal sizes are moved by `unfolded_wedge(narrowest, setbacks, widest, margin)` so that no station folds. It is bounded by a certified widest-wedge bound with `FOLD_MARGIN` times the tolerance.
+- Held setbacks station by station (`stationwise`, `at_every_station`) are used only where the planes conflict, the sizes are uniform and the distances are equal.
+- Outcomes:
+  - 14283: the pin builds it to the truth.
+  - 2893-elliptical: the pin measures one wedge at 86.43°, with offsets 1.9415 and 0.8772, the numbers the case JSON gives.
+
+**Scoring against the truths.**
+
+| Truth | Fixed offsets | Held setbacks (BL17c) |
+|---|---|---|
+| 14283 (volume 740832.7227, abs 0.03) | matches: 136.38 per edge measured at the middle, against the truth's 136.397 (BL52a mesh) | wrong body: about 24.6 per edge |
+| 2893-elliptical (invariants, wedge 86.43°, offsets 1.9415 / 0.8772) | matches the JSON's own construction | does not use the JSON's offsets |
+| t_fillets | no row changes either way (held on or off gives identical counts) | same |
+| blend replay | never reaches the held branch | same |
+
+**Other sources (documentation only).**
+- Ansys DesignModeler: the chamfer offsets the faces and intersects them, which is fixed offsets.
+- SolidWorks "offset face" chamfer: it offsets the adjacent faces, intersects them, and drops normals back to the faces (help.solidworks.com, 2017 What's New, chamfer enhancements), which is fixed offsets. Its offset-surface help adds that offsets fail past the smallest curvature radius.
+- OCCT's `BlendFunc_Corde` (documentation): a chordal distance from the edge, close to held setbacks.
+- AIAA 2019-1717 notes chamfers as ruled surfaces, without settling the measure.
+- No public Parasolid statement was found.
+
+**Arguments.**
+- For fixed offsets:
+  - both curved-support truths are fixed offsets;
+  - so are the pin and two commercial kernels;
+  - a fixed-offset chamfer is a round with a known ball (radius r on offset supports), so it reuses the OF1/BL4 round machinery and is well defined where held setbacks are not, such as 14283's tangent end;
+  - held setbacks change no corpus row.
+- Against fixed offsets:
+  - the sizes hold only where the wedge was measured and drift elsewhere;
+  - unequal sizes on a widening wedge can fold, which is why the pin carries `unfolded_wedge` and its certified bound;
+  - BL17c's tilted-bar test expects held setbacks and would change;
+  - held setbacks never fold on the 2893-type unequal sizes in the 2D model.
+- Adversarial check: "held setbacks are the more natural reading of 'distance d from the edge' and users see drifting sizes as a bug."
+  - The corpus truths, the pin and the documented commercial behaviour all read it as offsets.
+  - A drift that matches every reference is not a bug against any of them.
+  - The held reading also has no regular station at a tangent end (BL52a).
+  - The objection would need a truth case that measures held setbacks on a curved support. None exists in the corpus.
+- **Ruling proposed: fixed offsets, the pin's default.** Held setbacks stay only for the pin's stationwise case (conflicting planes, uniform equal distances). The Part 1 check stays as the guard for that case.
+
+### Follow-up rows proposed (not built: each is a station-system change with its own checks)
+
+- **BL54a.** Fixed-offset chamfers on curved supports: measure the wedge as the pin does (the chain's planar anchor, else the narrowest wedge at the edges' middles), turn the sizes into offsets once, and trace as an offset round.
+- **BL54b.** `unfolded_wedge` for unequal sizes, with a certified widest-wedge bound and a fold refusal along the march for fixed offsets.
+- **BL54c.** Retire the held-setback switch except for the pin's stationwise case, and update BL17c's tilted-bar test to the fixed-offset body.
+- After these, 14283 needs BL52b's tangent-end endgame, and 2893-elliptical needs its blend_trim fix.
+
+### Overlap
+
+- The code change is in `trace.rs` `Tracer::knot_at` (the rail span path), plus a new `in_wedge`, and in `error.rs`.
+- BL45b (rail knot lines) and BL53 (slow cone chamfers) also work in scx-blend's trace; `knot_at` is shared, so expect a textual merge overlap there, though not a semantic one.
+- BL53: the check adds two budget units per held span, which a cone chamfer would pay only if it takes the held branch.
+
+### Checks
+
+- fmt: clean.
+- `cargo clippy -p scx-blend --all-targets -- -D warnings`: clean.
+- Full unfiltered nextest of scx-blend: 227 of 229 pass. The two failures, `identify::the_four_top_rounds_of_a_block_are_one_closed_chain_of_turns` and `identify::a_tangent_line_and_arc_round_is_one_chain_of_two`, also fail on the base (0c80c4ba) and are not caused by this change. After merging main, `identify`, `hole_rim`, `rim_full_width`, `insert` and the wedge unit test pass (37 of 37), with fmt and clippy clean.
+- t_fillets and t_blend_replay counts: unchanged.
+- bbench chamfer: 27 built and 1 scx, row for row as base.
+- `cargo doc` of scx-blend with `-D warnings` already fails on main for links in corner.rs, geom.rs, insert.rs and lib.rs; nothing new from this change.
+- scx-surface was not touched.
+
+### Open
+
+- The coordinator's ruling on Part 2, and the rows BL54a, BL54b and BL54c.
+- BL52a's "feet leave the wedge on 14283" should read "the held feet run away along the edge".
 
 ## BL14i as built (12-01)
 
