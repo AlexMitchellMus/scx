@@ -2388,9 +2388,18 @@ fn lying(
             // An open end where the window cut a line crossing a straight boundary edge at a
             // small angle: the crossing the merge holds may lie beyond it by rounding over
             // the angle. The gap to it on that edge bridges the piece to it.
-            if let Some((t, ends)) =
-                bridged(ops, ix, of[0], curve, t, ends, &edge_points(), worst, budget, stop)?
-            {
+            if let Some((t, ends)) = bridged(
+                ops,
+                ix,
+                of[0],
+                curve,
+                t,
+                ends,
+                &edge_points(),
+                worst,
+                budget,
+                stop,
+            )? {
                 out.push(Lying {
                     side,
                     edge: span.edge,

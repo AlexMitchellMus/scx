@@ -15394,6 +15394,6 @@ Why this is certified: a segment's distance to a line is convex along the segmen
 
 **Tests.** Added `turned_cubes.rs`: `the_pair_holds_its_closed_forms_in_place`, `the_pair_holds_its_closed_forms_turned` and `the_pair_holds_its_closed_forms_a_million_out`. None changed. None removed.
 
-**Checks.** fmt clean; `clippy -p scx-boolean --all-targets -D warnings` clean; xtask lint clean. Full nextest of scx-boolean, scx-make and scx-offset: 1120 passed, 23 skipped. Full scx-difftest: 567 passed, 1 skipped. `booleans_count.txt` unchanged, so no re-bless.
+**Checks.** fmt clean; `clippy -p scx-boolean --all-targets -D warnings` clean; xtask lint clean. Full nextest of scx-boolean, scx-make and scx-offset: 1120 passed, 23 skipped. Full scx-difftest: 567 passed, 1 skipped. `booleans_count.txt` unchanged, so no re-bless. After merging main (which brought MR1e's `on_edge`; the cut closure is renamed `edge_points`): scx-boolean, scx-make, scx-offset and scx-difftest together ran 1693, with 1692 passed and 1 failed. The failure is `ec3_matrix` `shaped_and_railed_sweeps_with_a_short_piece_are_named_across_the_band`, and main at the merge parent fails it too (it is not this change: `bridged` is never reached there).
 
 **Open.** A curve other than a line, or a curved boundary edge, crossing at a hair's angle still refuses `LooseSpan`. That needs a certified curve-to-edge gap bound (as BL52b's certificates do). The mirrored variant was not added.
