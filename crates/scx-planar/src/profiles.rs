@@ -127,9 +127,9 @@ pub fn find_profiles(
             faces: edge.faces.clone(),
         });
     }
-    let loops = trace(&kept)?;
+    let loops = trace(&kept, Touches::Decided)?;
     let through = two_exits(&kept);
-    let built = regions(&loops, &through, Unplaced::Drop, res)?;
+    let built = regions(&loops, &through, Unplaced::Drop, Touches::Decided, res)?;
     let mut profiles: Vec<Profile> = built
         .into_iter()
         .map(|b| Profile {

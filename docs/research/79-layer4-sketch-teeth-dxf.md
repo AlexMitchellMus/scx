@@ -3479,7 +3479,7 @@ Built on SK11 and SK10d. Commit `SK12: tangent touches in find_profiles`.
   - `RegionBooleanError::Pinched`: the outline is decided, but a loop touches itself at a point. Examples are a disc tangent inside a square's side, and the crescent between two circles tangent inside. A `Region` holds no such loop (`PlanarError::Touching`). Before SK12 these cases were `Undecided`.
 - **Trace at a touch.** If the way back is the only exit at a touch vertex, the tie breaks on curvature against the way back. A piece bending right of it is the first clockwise turn, and one bending left is the last. Without this rule, a line tangent to a circle from the inside of the turn missed the circle.
 - **Ring at a touch.** A whole circle broken only at its touch now becomes one circle segment, where it used to be an arc ending where it starts. A whole circle passed through once at a pinch becomes two arcs.
-- **The region boolean is unchanged.** `boolean()` keeps `Touches::Crossings`. It maps `Pinched` back to `Undecided`, so scx-boolean, scx-bodyq and scx-offset see the same errors as before.
+- **The region boolean is unchanged.** `boolean()` passes `Touches::Crossings` to `cut`, `trace` and `regions`/`ring`, so the trace and ring rules above apply to profiles only. It maps `Pinched` back to `Undecided`. scx-boolean, scx-bodyq and scx-offset therefore see the same answers and errors as before. A first build applied the ring rule to the boolean as well. That turned scx-boolean `planar::tests::tangent_discs_are_undecided` into an answer (two discs), so the rule is now gated to profiles; moving the boolean over is Open.
 
 Source: the pin's #588 (`crates/sketch/src/shape.rs::intersections_within`). There, a line or circle within tolerance of tangency to a circle is a touch: the square root is clamped and the two equal points are merged. Its profiles likewise merge cuts closer than a few tolerances into one cut. SK12 rewrites the lesson in scx idiom:
 - the decision is certified with intervals, not a clamp;
@@ -3524,7 +3524,7 @@ Scoreboard `sketch_replay` (calls, built, not-built, pin-builds, pin-fails, pin-
 
 ### Checks
 
-fmt clean. `cargo clippy -p scx-planar -p scx-sketch -p scx-difftest --all-targets -- -D warnings` clean. nextest scx-planar, scx-sketch, scx-offset and scx-bodyq: 926 run, 923 passed, 3 failed. The 3 failures are scx-offset `ec1_probe::equal_bore_crossed_by_a_cylinder_missing_by_a_hair_is_a_defect`, `ec1_probe::cylinders_overlapping_by_the_tolerance` and `ec3_matrix::overlap_by_the_tolerance_boolean`. They fail the same way with main's scx-planar sources, so SK12 did not cause them. `t_sketch_replay` 2/2 passed.
+fmt clean. `cargo clippy -p scx-planar -p scx-sketch -p scx-difftest --all-targets -- -D warnings` clean. nextest scx-planar, scx-sketch and scx-bodyq passed. scx-offset failed 3 tests (`ec1_probe` x2, `ec3_matrix::overlap_by_the_tolerance_boolean`) on the branch before main was merged, and fails them the same way with that base's own scx-planar sources. After the merge, fresh checkouts of main 28d81148 and of the SK12 tip both pass scx-offset 213/213, so main had already fixed them. scx-boolean: the full suite on the first build ran 487 tests, 486 passed and 1 failed (`tangent_discs_are_undecided`, see above). After the gating fix, the planar tests pass (22/22, `tangent_discs_are_undecided` included), and scx-planar, scx-sketch, scx-offset and scx-bodyq pass 926/926. `t_sketch_replay` 2/2 passed.
 
 ### Open
 

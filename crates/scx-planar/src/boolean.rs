@@ -140,21 +140,27 @@ pub fn boolean(
     let cuts = cut(&atoms, res, Touches::Crossings, budget, stop)?;
     let arrangement = arrange(&atoms, &cuts, &sides, res)?;
     let kept = select(&arrangement, op);
-    let loops = trace(&kept)?;
+    let loops = trace(&kept, Touches::Crossings)?;
     Ok(
         // A pinch here is a meet within the resolution the crossings found: undecided, as
         // before profiles learnt touches.
-        regions(&loops, &single_exits(&kept), Unplaced::Refuse, res)
-            .map_err(|e| match e {
-                RegionBooleanError::Pinched => RegionBooleanError::Undecided,
-                other => other,
-            })?
-            .into_iter()
-            .map(|b| RegionPiece {
-                region: b.region,
-                left: [b.faces.a, b.faces.b],
-            })
-            .collect(),
+        regions(
+            &loops,
+            &single_exits(&kept),
+            Unplaced::Refuse,
+            Touches::Crossings,
+            res,
+        )
+        .map_err(|e| match e {
+            RegionBooleanError::Pinched => RegionBooleanError::Undecided,
+            other => other,
+        })?
+        .into_iter()
+        .map(|b| RegionPiece {
+            region: b.region,
+            left: [b.faces.a, b.faces.b],
+        })
+        .collect(),
     )
 }
 
@@ -1021,7 +1027,10 @@ fn heading(k: &Kept, at_end: bool) -> (f64, f64) {
 }
 
 /// The traced loops: each a list of kept pieces, in order.
-pub(crate) fn trace(kept: &[Kept]) -> Result<Vec<Vec<&Kept>>, RegionBooleanError> {
+pub(crate) fn trace(
+    kept: &[Kept],
+    touches: Touches,
+) -> Result<Vec<Vec<&Kept>>, RegionBooleanError> {
     let defect = || RegionBooleanError::Defect;
     let mut out_of: BTreeMap<usize, Vec<(usize, &Kept)>> = BTreeMap::new();
     for (i, k) in kept.iter().enumerate() {
@@ -1055,7 +1064,11 @@ pub(crate) fn trace(kept: &[Kept]) -> Result<Vec<Vec<&Kept>>, RegionBooleanError
                     // turn) is the first met turning clockwise; one bending left, or the way
                     // back itself, the last.
                     let slack = 1e-12 * (1.0 + bend_back.abs());
-                    cw = if kappa < bend_back - slack { 0.0 } else { TAU };
+                    cw = if touches == Touches::Decided && kappa < bend_back - slack {
+                        0.0
+                    } else {
+                        TAU
+                    };
                 }
                 let better = match best {
                     None => true,
@@ -1194,6 +1207,7 @@ pub(crate) struct Ring {
 pub(crate) fn ring(
     lp: &[&Kept],
     through: &BTreeSet<usize>,
+    touches: Touches,
     zone: f64,
 ) -> Result<Ring, RegionBooleanError> {
     let defect = || RegionBooleanError::Defect;
@@ -1217,12 +1231,13 @@ pub(crate) fn ring(
     for k in lp {
         merge_faces(&mut faces, &k.faces);
     }
-    // One curve all the way round (joined everywhere, or broken only where it meets another
-    // curve at one point, such as a touch): a whole circle.
+    // One curve all the way round: a whole circle. With decided touches (profiles), also one
+    // broken only where it meets another curve at one point; the region boolean keeps such a
+    // loop as before (a degenerate arc, so undecided).
     let Some(first) = joined
         .iter()
         .position(|j| !j)
-        .filter(|_| joined.iter().filter(|j| !**j).count() > 1)
+        .filter(|_| touches == Touches::Crossings || joined.iter().filter(|j| !**j).count() > 1)
     else {
         let Some(Geo::Arc { c, r, ccw }) = lp.first().map(|k| k.geo) else {
             return Err(defect());
@@ -1244,7 +1259,7 @@ pub(crate) fn ring(
         let (Some(head), Some(tail)) = (run.first(), run.last()) else {
             return Err(defect());
         };
-        if head.from.id == tail.to.id && run.len() > 1 {
+        if touches == Touches::Decided && head.from.id == tail.to.id && run.len() > 1 {
             // A whole circle passed through once at a touch (a pinched loop): two arcs, so
             // that no segment closes on itself.
             let mid = run.get(run.len() / 2).ok_or_else(defect)?;
@@ -1300,13 +1315,14 @@ pub(crate) fn regions(
     loops: &[Vec<&Kept>],
     through: &BTreeSet<usize>,
     unplaced: Unplaced,
+    touches: Touches,
     res: Resolution,
 ) -> Result<Vec<Built>, RegionBooleanError> {
     let undecided = || RegionBooleanError::Undecided;
     let zone = res.zone().mm();
     let rings = loops
         .iter()
-        .map(|lp| ring(lp, through, zone))
+        .map(|lp| ring(lp, through, touches, zone))
         .collect::<Result<Vec<_>, _>>()?;
     let (outers, holes): (Vec<&Ring>, Vec<&Ring>) = rings.iter().partition(|r| r.area > 0.0);
     // Each outer loop alone, to place the holes in.
