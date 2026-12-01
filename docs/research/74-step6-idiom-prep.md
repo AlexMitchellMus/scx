@@ -15997,3 +15997,52 @@ seam edges keep each face in one chart window). Ruled by: coordinator, for revie
 
 **Open.** A move that builds a self-crossing loop on an `OnChart` face end to end; pockets swept across the seam; a seamless periodic face
 (none of the makers builds one) to pin the shifted branch end to end.
+
+## MR1p as built (12-01)
+
+**Cause (from 74 MR1f as built, 85.6).** Far out, the bench's map leaves the slab's side plane `4.3e-11` inside the torus's outer equator, so the true section is a real loop about `3e-5` across, below the coincidence. The loop sits at the torus's `u = v = 0` corner, where both periodic seams pass. The field path cuts it into four open chains, each with both ends on a rim of the net side's extent. The lens proof (04 11-30, SS4 thin lens) read only closed chains, so it skipped them. The march's certificate (`1.2e-4`) then exceeded the bar, and the pair was refused `ssi_pair` `Uncertified`.
+
+**Pin.** The pin has no lens proof. Its tracers handle seams by keeping one side's uv curve where a traced curve drops along a seam (`surface_tracer.rs`) and by joining traced curves end to end (`p4.rs` `join_curves`, `JoinWith`). We kept the pin's idea, which is to join the pieces across the seam into one curve before judging it. We did not keep its method, because joined B-splines carry no proof. The join is done in uv unwrapped across the seam, and the existing certified lens proof runs on the result.
+
+**Built** (`scx-ssi` `general/lens.rs`, `general/field.rs`):
+- `seams(ns, ne)` gives the net side's period in `u` or `v` wherever the extent spans exactly one period, within `RIM_ULPS`. `RIM_ULPS` is now `pub(super)` in `zeros.rs`; its value is unchanged.
+- `seam_loops` joins chains whose ends are both on rims, and only on seam rims.
+  - An end is joined to an end on the opposite rim of the same seam when their other coordinates are within the larger of the two ends' port slacks. These are the same slacks `link` uses to join pieces, so no tolerance is new or raised.
+  - Each join must be unique and mutual.
+  - The walk unwraps the vertices by whole periods. It accepts a loop only when it returns to its first chain with zero net winding, so it never accepts a loop that wraps the torus.
+- `shallow` now proves seam loops as well as closed chains, through one `Tiling`:
+  - **A closed chain:** the window is the extent and the only shift is zero. This is exactly the old proof.
+  - **A seam loop:** the window is the extent grown by one period across each seam, and the pieces, other chains and touches are read with copies shifted by `{0, ±p}`. `G` must be narrower than a period, so no two copies overlap; otherwise the loop is not proved and stays traced.
+  - The deepest point is moved back by its copy's shift into the extent.
+- `trace` places a proved seam loop's point as one `Touch` and drops its member chains. Everything else (no seams, unproved loops, closed chains) runs as before.
+
+**Decisions (proposed rulings).**
+1. *Join in unwrapped uv and prove over shifted copies, rather than re-trace on a window centred on the seam.*
+   - For: it reuses the certified proof unchanged, and the closed-chain path is bitwise the old one. No surface is re-evaluated.
+   - Against: the proof reads up to nine copies of the pieces near the corner. That costs a little more per proved loop, but only when a seam loop exists.
+   - Adversarial check: *could a copy make a deep loop look shallow?* No. The proof's sign test needs every copy meeting `G` to agree, and `G` narrower than a period means each point of `G` is read from exactly the pieces that cover it. *Could two different loops be joined?* A join needs a unique mutual partner within port slack on the opposite rim, and the walk must close with zero winding. Otherwise nothing is joined and the chains stay as they were.
+2. *Joining slack = the ports' own slack (the larger of the two ends), not a new constant.*
+   - For: this is the bar `link` already uses for the same act across piece boundaries. No tolerance is raised.
+   - Against: a port without recorded slack cannot join. Such a loop stays refused as before, never worse.
+
+**Tests (added; none changed or removed).**
+- `scx-ssi` `general::tests::field::a_shallow_loop_cut_by_the_seams_is_one_touch`: plane `4e-11` inside a torus's outer equator, with the loop cut by both seams, by the `u` seam only, and by no seam. Each case runs in place and turned a million out, and must give one touch within the zone of the true point and no branches. It fails on main (`case 0: 4 branches`).
+- `scx-boolean` `tests/torus_slab.rs`:
+  - `the_union_in_place_matches_its_closed_form`: the union's volume against `2π²·90 + 1352 − 40π(2√2 + 9 asin(1/3))`, and `scx_check::contract`.
+  - `the_union_far_out_builds_as_in_place`: the bench's far map. Same check, with the far frame's rounding added to the slack. It fails on main (refused).
+
+**Counts.** 
+- `t_booleans`, instructions:u, one test thread, pinned to one core, run back to back: main 6,027,516,100,385; branch 6,026,880,308,024, which is −0.01%, within noise.
+- The added work on the existing path is one `seams` check and one `seam_loops` scan over the rim-to-rim chains per `trace` call.
+- The shifted-copy proof runs only when a seam loop is found. A closed chain's proof is the old one, with a single zero shift.
+
+**Checks.** 
+- `cargo fmt --all --check`: clean.
+- `cargo clippy -p scx-ssi -p scx-boolean --all-targets -- -D warnings`: clean.
+- `xtask lint`: passed.
+- Full unfiltered nextest of `scx-ssi`, `scx-boolean`, `scx-offset`, `scx-make` and `scx-blend`: 1588 run, 1588 passed, 30 skipped.
+- Full unfiltered nextest of `scx-difftest`: 567 run, 567 passed, 1 skipped. No `*_count.txt` row changed, so nothing was re-blessed.
+- The two new tests fail on main and pass on the branch.
+- wasm: not run, because `scx-num`, `scx-algo` and `scx-nurbs` are unchanged.
+
+**Open.** A seam loop with a port lacking slack, or one wrapping the torus, is still refused, as before. The boolean's contact stage is unchanged (`cube-turned-a-hair` far, 85.6).

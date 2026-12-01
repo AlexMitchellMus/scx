@@ -1327,3 +1327,74 @@ fn a_turned_hair_deep_crossing_is_one_touch() {
         );
     }
 }
+
+/// `MR1p` (research 74, seam loops): a plane `4e-11` inside a torus's outer equator cuts a real
+/// loop about `3e-5` across, below the coincidence, so the pair is one touch at the
+/// equator's point. Where the torus's seams pass through that point they cut the loop into
+/// two or four chains, which the lens proof joins across the seams; the answer is the same
+/// as where no seam cuts it, in place and turned a million out.
+#[test]
+fn a_shallow_loop_cut_by_the_seams_is_one_touch() {
+    let res = Resolution::new(mm(1e-5)).unwrap();
+    let plane = Surface::Plane(Plane::new(frame(
+        [13.0 - 4e-11, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+    )));
+    let pe = rect(-13.0, -1.0, 13.0, 1.0);
+    let torus = |x: [f64; 3]| {
+        Surface::Torus(
+            Torus::new(
+                frame([0.0; 3], [0.0, 0.0, 1.0], x),
+                mm(10.0),
+                mm(3.0),
+                Sense::Forward,
+            )
+            .unwrap(),
+        )
+    };
+    // Both seams through the touch, `u`'s only, and neither.
+    let cases = [
+        (torus([1.0, 0.0, 0.0]), rect(0.0, 0.0, 1.0, 1.0)),
+        (torus([1.0, 0.0, 0.0]), rect(0.0, -0.5, 1.0, 0.5)),
+        (torus([0.0, 1.0, 0.0]), rect(0.0, -0.5, 1.0, 0.5)),
+    ];
+    let turn =
+        Affine::rotation(Point3::new(1.0, -2.0, 3.0), Vec3::new(1.0, 2.0, 3.0), 0.7).unwrap();
+    let away = Affine::translation(Vec3::new(1.0e6, -1.0e6, 1.0e6));
+    for (k, (t, te)) in cases.iter().enumerate() {
+        for maps in [vec![], vec![turn, away]] {
+            let place = |s: &Surface| {
+                maps.iter()
+                    .fold(s.clone(), |s, m| s.transformed(m).unwrap().0)
+            };
+            let (st, sp) = (place(t), place(&plane));
+            let got = intersect(
+                &st,
+                te,
+                &sp,
+                &pe,
+                [Accuracy::ZERO; 2],
+                res,
+                res.approx(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap_or_else(|e| panic!("case {k}, {} maps: {e:?}", maps.len()));
+            assert!(
+                got.branches.is_empty(),
+                "case {k}: {} branches",
+                got.branches.len()
+            );
+            assert_eq!(got.touches.len(), 1, "case {k}");
+            let want = maps
+                .iter()
+                .fold(Point3::new(13.0, 0.0, 0.0), |p, m| m.apply(p));
+            let at = got.touches.first().unwrap().point;
+            assert!(
+                at.distance(want) <= res.zone().mm(),
+                "case {k}: {at:?} against {want:?}"
+            );
+        }
+    }
+}

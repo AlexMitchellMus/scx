@@ -12336,6 +12336,118 @@ changed or removed.
 Sources: the pin's `blend_corner/separate_ends` (selection, corridor) and its post_foot tests,
 read for reference; 80 BL10, BL14i and BL38a as built. No outside source was read.
 
+## BO23f measured, not merged (12-01)
+
+**Coordinator, 12-01: not merged.** On main, BO32b already closes the 42 cases this section measures. The closing step below adds +0.19% t_booleans work on calls that refuse either way and closes nothing more, so the code stays on branch bo23f (49e62697) for reference. Kept from this work: the survey, and the four that stay `Uncertified` by name (2891, 4092, 4683#6, 2992#111; all over on to_intersection). They go to BO23h.
+
+**Problem.** The 42 `Uncertified` calls of the BO23s survey are field-path branches: a cylinder,
+cone or plane against a NURBS face, traced as the zero set of the implicit side's field. Their
+certificate was over `Resolution::approx` (5e-6 mm). The all-chords `on_surface` bound used one
+bend bound for the whole branch: the largest uv step against the second partials over the box of
+the whole branch. On a helix of thousands of spans that box spans a full turn of the rational
+form, so the bound is several times loose.
+
+**The pin.** `surface_tracer.rs` `compute_span_deviation_base` samples five points of each Hermite
+span against the approximation tolerance and halves the step until the span passes. Each span
+answers for itself, which is kept. The sampling is left: scx bounds each span with certified jets
+over that span's own box, which proves the bound rather than sampling it.
+
+**Change** (`scx-ssi` `general/field.rs`, the closing step).
+- An all-chords branch whose bound is still over the bar after BO32b's `bend_over` is bounded
+  again span by span (`Cubic::span_bounds`, `SpanTerms`). Each span's chord sag is
+  `0.125 x along(step, k)`, with `k` the second partials of the side's NURBS form over the box of
+  that span's control points (`jet_bounds_of`). A curved span also adds its distance from its
+  chord. The branch keeps the smaller of the global and the span-by-span bound, on each side.
+- It charges one budget unit per span, linear in the branch: a helix of thousands of spans costs
+  thousands of units, and a branch past the budget ends `Budget` by name.
+- It runs only when the bound is already over the bar, so a branch that certified before does
+  no more work.
+- In `branch()`, it runs after `bend_over` (both kept from the merge): `bend_over` closes the
+  field side cheaply first, and the span bounds close what is left on either side.
+
+**Dropped from the wip** (f0eefe9e), each measured worse than main.
+- **A rim clip on the chord in space** (`Out::clip` through `place_at`, the sag counted once), and
+  the far end of a cut's chord (`Placed::far_n`, `spread`). With the edge-foot lift, against
+  main with the same lift, it turned 6 calls worse: crashes/2992#111 (`ssi_pair` to
+  `failed exhausted`), sweeps/4683#6 (`ssi_pair` to `differs pin 1e-5`),
+  tessellation/1753#6 (`ssi_pair` to `failed imprint_loops`), and ladder/06-threads/002,
+  threads/2193 and threads/2209 (built to `ssi_pair`). Without the lift, 1753#6 also went to
+  `failed imprint_loops`.
+- **The same clip with a measured off-surface term instead of `far_n`** (`off_n`, the cut's
+  distance from the near side added to its spans' bound; also a seam cut's own residual). It
+  kept the three built threads but still turned 2992#111, 4683#6 and 1753#6 worse, as above.
+  The clip certifies those branches, but what they feed then fails or differs from the pin.
+  Until that is understood, the clip stays as on main: placed on the near side, with its error
+  set to the chord's bound plus the sag.
+
+**Measured.** `t_booleans`, all of it, on one host, with the edge-foot wall lifted (`edge_foot`
+through `Curve::invert_within`; a local, uncommitted measurement: BO23e-b is held, so on main
+all 42 calls still stop at `unsupported nurbs`).
+- **Main with the lift**: of the 42, about 39 certify. 35 build; 017, 023, 027 and 028 (the
+  chamfered and cone threads) certify and then stop at `failed imprint_loops`, the next wall;
+  sweeps/3088 is `non_manifold`.
+- **This branch with the lift**: the count file is identical to main's with the lift, line for
+  line. Without the lift, `booleans_count.txt` does not change.
+- So BO32b's `bend_over`, merged first, already closes what this step was aimed at in the
+  corpus. The closing step adds no corpus case. It closes branches whose near side is the loose
+  one, which `bend_over` does not touch: the steep-ellipse test below.
+- **Still `Uncertified`, by name, with the bound they report** (a debug print, not committed):
+
+  | Call | Pair | `to_intersection` | `on_surface` (near, field) | Control points |
+  |---|---|---|---|---|
+  | threads/2891 twisted | Cylinder, NURBS | 1.49e-5 (tangent) | 4.6e-6, 2.5e-6 | 2,245 |
+  | 4092 loft | NURBS, Cylinder | 5.0001e-6 | 2.5e-6, 1.1e-8 | 11,799 |
+  | sweeps/4683#6 | NURBS, Plane | 5.09e-6 | 2.0e-7, 2.3e-11 | 33,211 |
+  | crashes/2992#111 | Cylinder, NURBS | 5.000006e-6 | 2.6e-7, 6.7e-7 | 26,953 |
+
+  Every one is over the bar on `to_intersection`, not `on_surface`, which this step closes. 4092,
+  4683 and 2992 are within 2 % of the bar: the vertices' error plus the chain's sag, where the
+  sag is held to half the bar and the clip adds it again (the double count the dropped clip
+  change removed). 2891 is a tangent branch whose vertex error is 1e-5, the coincidence.
+- **Work** (`perf stat -e instructions:u`, main 87667dde against this branch, built and run
+  back to back on one host, two runs each, reproducible to 0.01 %):
+  - `t_booleans` (all of it, no lift): 6,189.8e9 and 6,190.1e9 on main; 6,201.8e9 and 6,202.2e9
+    here, **+12.0e9 (+0.19 %)**. The closing step runs on branches already over the bar, and none
+    of them comes under it, so this is work added to calls that refuse either way.
+  - `scx-ssi` lib tests: 374.47e9 on main, 376.07e9 here (+1.6e9), the added test's own cost.
+
+**Test.** `a_steep_ellipse_closes_its_certificate_span_by_span` (`scx-ssi` field tests). A plane 78
+degrees off a cylinder's axis meets it in an ellipse traced over the whole period. Every
+certificate must be within the bar, and samples at four per control point must lie within
+`to_intersection` of the exact cylinder and of the plane. Before BO32b this was 7.3e-5 on
+`on_surface`; run against main 87667dde it **passes there too**, through `bend_over`. It is kept as
+a truth test of the closed certificate, not as proof of this step.
+No test is removed or weakened. The wip's renamed screw test is dropped in favour of main's
+`a_rod_about_the_axis_cuts_the_walls_along_helices`; no other test changed.
+
+**Checks** (after merging main 87667dde). `cargo fmt --all --check`: clean.
+`cargo clippy -p scx-ssi -p scx-boolean --all-targets -- -D warnings`: clean. `xtask lint`:
+`lint: passed`. `cargo nextest run --no-fail-fast -p scx-ssi -p scx-boolean -p scx-make -p scx-offset
+-p scx-blend -p scx-difftest` (full, unfiltered): `2156 tests run: 2156 passed (98 slow), 31
+skipped`. No count file changed.
+
+**Proposed ruling: drop the chord clip for now.** For keeping it: it removes a real double count
+of the sag at a rim clip, and three calls (4092, 4683, 2992) sit within 2 % of the bar on exactly
+that term. Against: in both forms it turned three corpus calls worse, one of them to a body that
+differs from the pin by 1e-5, and the cause of that downstream failure is not found. Adversarial
+check: is the dropped clip's certificate unsound, so that those branches are really looser than
+claimed? The `far_n` form widened the bound and the `off_n` form measured the chord point's own
+distance, and both certified, so the bound is likely sound. The failure is in what follows the
+branch: imprint, budget and a volume off the pin. Decided: the closing step lands alone; the clip
+is Open.
+
+**Status: not for merge as it stands.** Measured, the closing step closes no corpus call and no
+test that main does not already close, and it adds 0.19 % to `t_booleans`. It is pushed as the
+record of the measurement. The coordinator should either drop it or keep it only once a case
+whose near side is the loose one (which `bend_over` does not cover) is found and tested.
+
+**Open.**
+- The rim clip's double-counted sag (above), once the downstream failures of 2992#111, 4683#6 and
+  1753#6 under it are understood.
+- 2891's tangent branch: a vertex error of 1e-5 is the coincidence itself, so no refinement of
+  spans closes it. It needs a sharper tangent foot.
+- The edge-foot wall (BO23e-b, held) stands in front of all 42 calls on main.
+
 ## BL38c as built (12-01)
 
 **Task.** The two post_foot round rows BL38b left refused as `setback_Crowded` (80 BL38b as
