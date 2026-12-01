@@ -51,9 +51,22 @@ impl<const D: usize> NurbsSurface<D> {
         let [u, v] = uv;
         let nu = self.basis_jet_at::<N>(ParamAxis::U, u, side[0])?;
         let nv = self.basis_jet_at::<N>(ParamAxis::V, v, side[1])?;
+        self.jet_with(uv, &nu, &nv)
+    }
+
+    /// The jet at `uv` from its two basis jets.
+    pub(crate) fn jet_with<const N: usize>(
+        &self,
+        uv: [f64; 2],
+        nu: &BasisJet<N>,
+        nv: &BasisJet<N>,
+    ) -> Result<SurfaceJet<[f64; D], N>> {
         let jet = match self.weighted_points().zip(self.weights()) {
-            None => tensor_jet(self.points(), &nu, &nv),
-            Some((wp, w)) => quotient(&tensor_jet(wp, &nu, &nv), &tensor_jet(w, &nu, &nv)),
+            None => tensor_jet(self.points(), nu, nv),
+            Some((wp, w)) => {
+                let (a, aw) = tensor_jet_rational(wp, w, nu, nv);
+                quotient(&a, &aw)
+            }
         };
         if jet.iter().all(|(_, p)| p.iter().all(|x| x.is_finite())) {
             Ok(jet)
@@ -163,7 +176,7 @@ impl<const D: usize> NurbsSurface<D> {
     }
 
     /// The basis of `axis` at `t` with its derivatives to order `N`.
-    fn basis_jet_at<const N: usize>(
+    pub(crate) fn basis_jet_at<const N: usize>(
         &self,
         axis: ParamAxis,
         t: f64,
@@ -171,6 +184,20 @@ impl<const D: usize> NurbsSurface<D> {
     ) -> Result<BasisJet<N>> {
         self.knot_vector(axis)
             .basis_jet::<N>(t, side)
+            .map_err(|cause| NurbsSurfaceError::Basis { axis, cause })
+    }
+
+    /// [`NurbsSurface::basis_jet_at`] trying the span `near` first: the same basis bit for
+    /// bit ([`scx_nurbs::KnotVector::basis_jet_near`]).
+    pub(crate) fn basis_jet_near<const N: usize>(
+        &self,
+        axis: ParamAxis,
+        t: f64,
+        side: Approach,
+        near: usize,
+    ) -> Result<BasisJet<N>> {
+        self.knot_vector(axis)
+            .basis_jet_near::<N>(t, side, near)
             .map_err(|cause| NurbsSurfaceError::Basis { axis, cause })
     }
 
@@ -316,6 +343,47 @@ fn tensor_jet<P: Lin, const N: usize>(
         }
     }
     a
+}
+
+/// [`tensor_jet`] of the weighted points and of the weights in one pass over the net: each
+/// sum is the one `tensor_jet` takes, in its order, so both are its values bit for bit.
+fn tensor_jet_rational<const D: usize, const N: usize>(
+    wp: &Net<[f64; D]>,
+    w: &Net<f64>,
+    nu: &BasisJet<N>,
+    nv: &BasisJet<N>,
+) -> (SurfaceJet<[f64; D], N>, SurfaceJet<f64, N>) {
+    let first = (nu.first(), nv.first());
+    let (cu, cv) = (row(nu, 0).len(), row(nv, 0).len());
+    let mut a = SurfaceJet::from_fn(|_, _| [0.0; D]);
+    let mut aw = SurfaceJet::from_fn(|_, _| 0.0);
+    let rows = local(wp, first, cu, cv).zip(local(w, first, cu, cv));
+    for (i, (h, hw)) in rows.enumerate() {
+        // t[l] = Σ_j nv[l][j] H[i][j] and its weight, for l = 0..=N: t[0] and the rest.
+        let sum = |l: usize| {
+            let (mut p, mut q) = ([0.0; D], 0.0);
+            for ((&b, &x), &y) in row(nv, l).iter().zip(h).zip(hw) {
+                p = p.axpy(b, x);
+                q = q.axpy(b, y);
+            }
+            (p, q)
+        };
+        let t0 = sum(0);
+        let rest: [([f64; D], f64); N] = core::array::from_fn(|l| sum(l + 1));
+        let t = |l: usize| l.checked_sub(1).map_or(Some(t0), |l| rest.get(l).copied());
+        for k in 0..=N {
+            let b = row(nu, k).get(i).copied().unwrap_or(0.0);
+            for l in 0..=N - k {
+                if let (Some(e), Some(ew), Some((tl, tw))) =
+                    (a.get_mut(k, l), aw.get_mut(k, l), t(l))
+                {
+                    *e = e.axpy(b, tl);
+                    *ew = ew.axpy(b, tw);
+                }
+            }
+        }
+    }
+    (a, aw)
 }
 
 /// The partials of `A / w` from those of the homogeneous points `A` and the weight function
