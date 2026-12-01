@@ -46,7 +46,7 @@ use std::sync::Arc;
 use scx_brep::{
     Document, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, ExactLoop, FaceId, FaceRecord,
     FitCause, FittedUse, Given, LoopRecord, Origin, PcurveWriteError, RegionId, ShellId,
-    ShellRecord, UseGeom, VertexId, VertexRecord,
+    ShellRecord, UseGeom, UvSide, VertexId, VertexRecord,
 };
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
@@ -55,7 +55,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::fmath::atan2;
 use scx_num::frame::Sense;
 use scx_num::units::{Accuracy, Length};
-use scx_num::vector2d::{Point2, Vec2};
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::Surface;
@@ -1000,30 +1000,59 @@ impl Build<'_> {
             rings.push((lr, ring, area));
         }
         // Pieces: the counter-clockwise cycles; each clockwise one is a hole of the
-        // smallest piece around a point just left of it.
-        let domain = surface.domain();
-        let periods = [domain.u.period(), domain.v.period()];
+        // smallest piece holding a point on its own exact curve (as the pin nests a loop by
+        // a point on it), judged against the piece's exact pcurves: a sampled polygon, or a
+        // point a set step off the hole, misses a hole within that step of its piece's rim.
         let mut holes: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-        // The pieces' rings with their uv spans: a span a point misses rules the ring out
-        // without its crossings (a face holding many holes tests each against every piece).
-        let outer: Vec<(usize, &[Point2], f64, [f64; 4])> = rings
-            .iter()
-            .enumerate()
-            .filter(|(_, (_, _, a))| *a > 0.0)
-            .map(|(j, (_, r, a))| (j, r.as_slice(), *a, span(r)))
-            .collect();
-        for (i, (_, ring, area)) in rings.iter().enumerate() {
+        let mut outer: Vec<(usize, f64, Option<FaceRecord>)> = Vec::new();
+        for (i, (_, _, area)) in rings.iter().enumerate() {
             if *area > 0.0 {
                 holes.entry(i).or_default();
+                outer.push((i, *area, None));
+            }
+        }
+        for (i, (lr, _, area)) in rings.iter().enumerate() {
+            if *area > 0.0 {
                 continue;
             }
-            let q = left_of(ring).ok_or_else(trace_err)?;
-            let around = outer
-                .iter()
-                .filter(|(_, r, _, b)| may_contain(*b, q, periods) && contains(r, q, periods))
-                .min_by(|x, y| x.2.total_cmp(&y.2))
-                .map(|(j, ..)| *j)
-                .ok_or_else(trace_err)?;
+            let on = on_loop(lr.record());
+            let edges: BTreeSet<EdgeId> = lr.record().uses.iter().map(|u| u.edge).collect();
+            let mut around: Option<(usize, f64)> = None;
+            for (j, a, rec) in &mut outer {
+                if around.is_some_and(|(_, b)| b <= *a) {
+                    continue;
+                }
+                let piece = rings.get(*j).ok_or_else(trace_err)?;
+                // A piece along the hole's own edges (a cut's other side) lies beside it,
+                // never around it.
+                if piece
+                    .0
+                    .record()
+                    .uses
+                    .iter()
+                    .any(|u| edges.contains(&u.edge))
+                {
+                    continue;
+                }
+                let rec = rec.get_or_insert_with(|| {
+                    FaceRecord::new(
+                        surface.clone(),
+                        [ShellId::from_raw(0); 2], // unread by the uv test
+                        vec![piece.0.record().clone()],
+                    )
+                });
+                let side = on
+                    .iter()
+                    .find_map(|&q| match rec.contains_uv(q) {
+                        Some(s @ (UvSide::Inside | UvSide::Outside)) => Some(s),
+                        _ => None,
+                    })
+                    .ok_or_else(trace_err)?;
+                if side == UvSide::Inside {
+                    around = Some((*j, *a));
+                }
+            }
+            let (around, _) = around.ok_or_else(trace_err)?;
             holes.entry(around).or_default().push(i);
         }
         // Each cycle is in one piece, as its outer loop or a hole: each loop is taken once.
@@ -1437,50 +1466,6 @@ pub(crate) fn shoelace(ring: &[Point2]) -> f64 {
         .sum()
 }
 
-/// A point just left of the longest step of `ring`: inside the region the loop bounds on
-/// its left.
-fn left_of(ring: &[Point2]) -> Option<Point2> {
-    let n = ring.len();
-    let (a, b) = (0..n)
-        .filter_map(|i| Some((*ring.get(i)?, *ring.get((i + 1) % n)?)))
-        .max_by(|x, y| (x.1 - x.0).length().total_cmp(&(y.1 - y.0).length()))?;
-    let d = b - a;
-    let len = d.length();
-    if len == 0.0 {
-        return None;
-    }
-    let m = a + d * 0.5;
-    Some(m + Vec2::new(-d.y, d.x) * 1e-4)
-}
-
-/// The uv span of `ring`'s points, `[u_min, u_max, v_min, v_max]`.
-pub(crate) fn span(ring: &[Point2]) -> [f64; 4] {
-    ring.iter().fold(
-        [
-            f64::INFINITY,
-            f64::NEG_INFINITY,
-            f64::INFINITY,
-            f64::NEG_INFINITY,
-        ],
-        |[u0, u1, v0, v1], p| [u0.min(p.x), u1.max(p.x), v0.min(p.y), v1.max(p.y)],
-    )
-}
-
-/// Whether [`contains`] can hold `q` for a ring spanning `b` (from [`span`]): no crossing
-/// toggles for a point (or its shift by a period) below or above every point, nor right of
-/// them all (by a margin over the crossing's rounding). False only where `contains` is.
-pub(crate) fn may_contain(b: [f64; 4], q: Point2, periods: [Option<f64>; 2]) -> bool {
-    let [u0, u1, v0, v1] = b;
-    let margin = 1e-9 * (1.0 + u1.abs() + (u1 - u0));
-    let shifts = |p: Option<f64>| p.map_or([0.0; 3], |p| [0.0, -p, p]);
-    shifts(periods[0]).into_iter().any(|du| {
-        q.x + du <= u1 + margin
-            && shifts(periods[1])
-                .into_iter()
-                .any(|dv| (v0..=v1).contains(&(q.y + dv)))
-    })
-}
-
 /// Whether `q`, or `q` moved by a whole period, lies inside the closed polygon `ring`.
 pub(crate) fn contains(ring: &[Point2], q: Point2, periods: [Option<f64>; 2]) -> bool {
     let shifts = |p: Option<f64>| -> Vec<f64> { p.map_or_else(|| vec![0.0], |p| vec![0.0, -p, p]) };
@@ -1510,4 +1495,18 @@ fn crossings(ring: &[Point2], q: Point2) -> bool {
         }
     }
     inside
+}
+
+/// Points on `lp`'s exact pcurves in uv: each use's middle, then its quarters, so a test
+/// one cannot settle (it lies on another loop) has others to try.
+fn on_loop(lp: &LoopRecord) -> Vec<Point2> {
+    let mut out = Vec::with_capacity(lp.uses.len() * 3);
+    for f in [0.5, 0.25, 0.75] {
+        for u in &lp.uses {
+            if let UseGeom::Pcurve { curve, interval } = &u.geom {
+                out.push(curve.point(interval.min() + f * interval.length()));
+            }
+        }
+    }
+    out
 }

@@ -78,6 +78,7 @@ mod corner;
 mod crease;
 mod error;
 mod fill;
+mod free_cap;
 mod geom;
 mod insert;
 mod leave;
