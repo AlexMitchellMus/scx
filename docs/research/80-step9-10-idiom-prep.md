@@ -11038,6 +11038,99 @@ twin gone too, the gate loses about 150 s of test time on that pair alone. No wo
 Open: the lofted-neck and drum-shell offset tests were not profiled; `seam_step`'s double build (a
 determinism check) could move to one small case.
 
+## BL47b as built (12-01)
+
+**What landed.** The roll-on past a smooth seam is built as a second piece (`trace/roll_on.rs`). Where a run's rail crosses a G1 seam of its support onto an earlier round (a certified smooth leave that `cut_at_seam` does not keep as an end), the plan no longer refuses at once:
+- **Trace.** The piece runs on the run's own spine and its stations. Its supports are the next link's: the face the two runs share (the front plane) and the round across the seam. Its first ball is solved at the crossing t\* (the middle of the leave's certified window) from the run's feet there, and must be the run's own ball there within the tolerance and the stations' bounds. It is then marched to the chain's join and must reach it with both rails on their faces. Otherwise it is `None` and the call is refused by name (`trace_roll_on`, Display now "the roll-on piece is not built"). This is the pin's order of work (`ProcessRollOver` in `blend/recovery.rs`, `blend/tangent_rollover.rs`): split at the crossing, swap the support across the seam, retrace from the crossing. It is written as one more traced run, not as an edit of the run.
+- **Plan** (`plan.rs`). The plan does not march. It finds the next run (the link on the face across the seam with an edge at the join, `roll_on::next_of`) and records a `Seam` (run, next run, crossing, seam edge, piece index after the runs); no next run is `trace_roll_on`. `seam_ends(i)` tells geom which end of a face is a seam end.
+- **Lazy piece** (`geom::chain_faces`). The piece is traced only after every run's face of the chain is built, so a chain refused at one of its own faces never marches past its seams. A piece that does not reach the join is `GeomError::RollOn`, carrying `trace_roll_on` by name. `chain_faces` also hands insert each face's blend (the piece's is its own).
+- **Geom** (`geom.rs`). A seam end is `FaceEnd::Seam { vertex, rib }`: the section at t\*, made at the join vertex. Both rails of the run end at t\* there. The capped-end and run-out handling are skipped on a seam end. The plane, pole and net sections all take it.
+- **Insert** (`insert.rs`). The run's and the piece's seam ribs are one edge, shared through `shared(join, SEAM_RIB)`. The piece's new vertices are keyed at the join. Its rails are spliced into their supports' loops at the one gap whose ends match (`splice_piece`), not put in place of the old edge. The old edge's other use is re-ended by the existing `reend`. A loop with no such gap, or two, is `InsertError::Loop`.
+
+**Decisions.**
+- *The piece is its own run, not an extended run.* For: the stations, march, proofs and bounds are the trace's own, unchanged, and a piece that fails any of them is refused, never guessed. Against: one more face per roll-on, and the seam rib is an extra edge where the pin would have one face across the crossing. Its continuity there is G1 by construction (one ball at t\*), as the pin's two segments are.
+- *t\* is the middle of the certified window.* For: the window is BL47's proof bound, so any point in it is the crossing within that bound. Against: the seam rib sits up to half the window from the true crossing. The window is within the tolerance by BL47's proof, so the body is within it too.
+- *The piece is traced last, in geom, not in the plan.* For: the plan only names the next run, and a call refused at any run face costs what it did before. Against: a piece's march failure now surfaces from `faces` (as `GeomError::RollOn`, same name) rather than from `plan`.
+- *Seam keys at the join.* For: the piece then meets the next link at the join's own ribs and corner, so the chain's join code is unchanged. Against: the join vertex keys two rib slots (`None` and `SEAM_RIB`). `SEAM_RIB` is `usize::MAX`, clear of every corner slot.
+
+**Adversarial check.** BL47 kept the guard because the fence alone sent 1207 ×2 and every-block to a wrong body: the round was cut by the round as an end face at the seam. Here the seam is never an end face: the run ends on a section shared with the piece, and the piece must reach the join on the next link's own section. The three calls that now pass the roll-on stop later, in geom. The stop is the far end of the next link's run (1207's edge 8, every-block's edge 8): a cut by a face that meets a net round off its section plane (rails end at 0.72 vs 0, and at 3.33 vs 1.95). Before merging main this was `geom_rib_needs_general`. After the merge it is `geom_rib_trace`, raised in `cut_between`, which seam ends never reach. That is BL7n/BL7p's end cut, not the roll-on. A made part (below) also shows a case this row does not cover. A chain whose round's axis runs oblique to the front plane has a mirror window where the chain leaves the round at the run's start, onto the next wall. The trace calls that end a plain join, though its two sections differ by 0.92. The body fails `finish` (`UseEndOffVertex`), so it is refused, but by the check and not by name. A start-side leave is new trace work (Open).
+
+**Sources.** The pin's `ProcessRollOver` (`blend/recovery.rs`), `blend/tangent_rollover.rs` and `blend/fillet_tangent_rollover.rs`, for the order of work only. Varady et al. and Hoschek-Lasser on rolling-ball blends, for the ball keeping contact with the tangent continuation across a G1 seam. No other kernel's source was read.
+
+**Results** (`t_fillets`, causes from the outcome lines; pin volumes are for comparison only).
+| call | before | after |
+|---|---|---|
+| `1207-fillet-bar-top-edge-after-boss-arc-round#3` (pin V 49712.428155) | `trace_roll_on` | `geom_rib_trace` at the far end cut (BL7n/BL7p), before the piece is traced |
+| `1207-fillet-bar-top-edge-after-boss-arc-round-r0-5#3` | `trace_roll_on` | `geom_rib_trace` at the far end cut (BL7n/BL7p), before the piece is traced |
+| `1207-...-partial-chain#3` (the pin refuses) | `trace_roll_on` | `trace_roll_on` (no next link) |
+| `every-block-cylinder-crease-top-edge-after-arc-round-r1#3` (pin V 13992.239485) | `trace_roll_on` | `geom_rib_trace` at the far end cut (BL7n/BL7p), before the piece is traced |
+| `report-peg-concave-round*-then-front-round*` ×2 | `trace_roll_on` | `trace_roll_on`: no link of the chain runs on past the join on the round, so there is no next run to roll on to |
+
+`t_fillets` re-blessed after merging main: only the 6 lines above changed in `fillets_count.txt`, all unsupported before and after (160 built truth, 102 unsupported). `t_blend_replay` re-blessed after merging main: the roll-on is never entered (0 calls), so the code here is inert there. Two lines were stale on main and are re-blessed: `ladder_012` (`trace_blend` to `geom_rib_needs_general`) and `ladder_021` (`trace_tangent_end` to `trace_folds`).
+
+**Work counts** (throwaway prints at `plan::roll_on` and at the piece's march, removed). On main both are 0: every smooth leave not kept as an end was refused.
+- `t_fillets`, as first built (piece marched in the plan): 6 entries, 3 pieces marched (109, 129 and 896 rail spans), all on calls still refused later. With the piece traced last in geom: 6 entries, 0 marched. The three calls stop at the next run's own face, the first face geom builds, before any piece.
+- `t_blend_replay`: 0.
+- Time (`t_fillets`, back to back on one host, after merging main 738c9875): main 91.5 s and 87.5 s, this branch 177.7 s and 154.3 s. The march is not the cost. The three calls now reach geom, and the next run's face (edge 8: its net certified, then the far-end cut that fails, BL7p) is built first and takes the time: 1207 alone 4.6 s on main and 32.2 s here, every-block alone 6.7 s on main and 239 s here, the profile all in the net's interval series (`Ser` products). That face is the stop itself and needs the net it cuts, so it cannot be decided more cheaply before. It is BL7p's cost on calls that now get that far; BL7p (or a cheaper net certificate) removes it.
+- bbench `--no-pin fillet chamfer`: 0 entries, so its outcomes (59 built: chamfer 27, fillet 32 with 6 refused, none wrong) cannot change.
+
+**Tests.**
+- New `crates/scx-blend/tests/roll_on.rs` `a_front_edge_rolls_on_from_the_seam_crossing_to_the_join_on_the_round`. A prism's oblique wall top edge is rounded r 3, the round given as NURBS, and the front plane's chain (top edge, round edge, wall edge) asked r 1. It checks four things. The run before the seam ends on the same section the piece starts on. In closed form, that section's ball touches the front plane (y = 0) and touches the top on the seam line (z = 10, on the T/R tangent line within 1e-4). Its rib ends are √2 apart, a quarter circle of radius 1. The piece ends on the next run's own section at the join.
+- No test removed or changed.
+
+### Open
+
+- **BL7p** (net end cut off the section plane): the three built pieces' calls stop there.
+- **Peg ×2**: BL52d is merged, but no link runs on past the join on the round. The piece would have to close where the round vanishes (BL52d's tangent close) rather than meet a next run. That is a follow-up row on this piece.
+- **Start-side leave**, new trace work: a run whose ball leaves its support at its start, the mirror of the roll-on. On the made part above, the trace calls it a plain join and the body is refused at `finish`.
+
+## BL47d as built (12-01)
+
+**What landed.** A net round's end cut by an end face that touches one of its supports at the rail's end is refused by name before the net is built: `GeomError::TangentEnd { edge, face, support }`, `geom_tangent_end` (Unsupported), in `geom::touching`, called on the net branch of `face()` only. For each `Cut` end and each rail it takes the rail's foot on its support at the run's end, inverts it on the end face (one inversion per rail and cut end), and refuses when the foot lies on the end face within the run's reach (`4·tol + bound`) and the two tangent planes there are within `NEAR_TANGENT` (sine 1e-3). A foot the inversion does not find is not taken as touching: the cut decides as before. Exact rounds (`on_round`) are not touched.
+
+**Pin first.** The pin marks this end topologically: `fillet_corner/topology.rs` sets `set_tangent_end` at a mixed-convexity corner where the rail's side edge is tangential, and `p5.rs` (`calc_fillet_int_side_face`) then builds the end rib with `tangent_end_rib` (`sm_TangentEndRib`), solved from the tangent end outward, instead of intersecting the round with the end face. scx has no tangent-end rib (BL7q Open 1), so the end is refused by name, which 04 §1 asks for in place of an Unknown. The trace-level `trace_tangent_end` is a different case (the edge's own two faces meeting tangentially).
+
+**Why this end, measured.** On BL47b the three calls that pass the roll-on stop at the next run's face (edge 8), whose far end is cut by the end face. Throwaway prints there (removed): the rail on the round ends on the end face (foot within 4e-13 mm of it) with the planes' sine 1.2e-7 and 6.1e-7 (1207, two calls) and 6.9e-7 (every-block); the other rail's end reads 0.66 and 0.87. The net (6.5 s and 13.7 s for 1207, 40.3 s for every-block) and the failing SSI cut (1.5 s, 3.7 s, 193 s) are both spent before the cut fails at the tangent end. Over the whole of `t_fillets` the check took 64 readings: the four under 1e-6 above plus 5.0e-8 (`report-peg-front-curvature-round-r2`), and the nearest other reading 0.28. The threshold 1e-3 sits between, three decades from each side.
+
+**Decisions.**
+- *Refuse by name before the net, not after.* For: the net and the cut are the cost (BL47b's 239 s every-block), and both are spent on an end that the cut cannot trace; the pin does not intersect there either. Against: a near-tangent end that the general cut could have traced is refused. None in the corpus: every reading is under 1e-6 or over 0.28, and every call under 1e-6 was refused before too (`geom_rib_trace` or `geom_rib_needs_general`).
+- *Geometric, not the pin's topology.* For: one inversion per rail and end, on what geom already has; the pin's flag needs the corner's convexity classes, which scx's plan does not keep per end. Against: a threshold where the pin has a flag. The corpus readings stand seven decades apart from it on the touching side and one on the crossing side.
+- *Net branch only.* For: the exact round's end curves are closed form (`on_round`), with no trace to fail. Against: an exact round touching its end face is not read here; its end curves are closed form and its cut is not traced.
+
+**Adversarial check.** Could the check refuse a call that builds? It reads only on the net branch at a `Cut` end, and refuses only where the foot is on the end face and tangent. Every call it refuses in `t_fillets` was refused before by the end cut (four `geom_rib_trace` after merging main, one BL7n `geom_rib_trace`); no built row changed outcome (160 built truth before and after), and `t_blend_replay` does not change. Could it miss the slow case? It would then fall back to BL47b's cost, not a wrong body. The 1207 partial chain and the peg ×2 stay `trace_roll_on` (refused in the plan, before geom).
+
+**Results** (`t_fillets`).
+| call | main | BL47b | BL47d |
+|---|---|---|---|
+| `1207-fillet-bar-top-edge-after-boss-arc-round#3`, `-r0-5#3` | `trace_roll_on` | `geom_rib_trace` | `geom_tangent_end` |
+| `every-block-cylinder-crease-top-edge-after-arc-round-r1#3` | `trace_roll_on` | `geom_rib_trace` | `geom_tangent_end` |
+| `report-peg-front-curvature-round-r2#3` | `geom_rib_trace` (BL7n) | same | `geom_tangent_end` |
+| `1207-...-partial-chain#3`, `report-peg-concave-round*` ×2 | `trace_roll_on` | `trace_roll_on` | `trace_roll_on` |
+
+Built rows: unchanged in outcome and volume; their work counter (`w=`) rises by 4 on five net-round rows (the check's budget charges). `fillets_count.txt` re-blessed: the 4 lines above, and 7 lines stale on main (`1213-round-end-circle-of-bent-tube#3` and six `15858-*-rim#4`, `trace_rail` to `trace_at_seam`, which main itself reports). `t_blend_replay` re-run with bless: no change.
+
+**Time** (`t_fillets`, dev profile, one shared build host under other load, so whole-run times swing; per-call scx times from a throwaway timer in the harness, removed). bl47b's behaviour is this branch with the check switched off by a throwaway environment switch (removed).
+| | main | BL47b | BL47d |
+|---|---|---|---|
+| whole run, pair 1 | 89.8 s, 77.3 s | 230.3 s | 98.5 s |
+| whole run, pair 2 | 162.1 s | 169.8 s | 103.1 s |
+| every-block, scx | 16.0 s | 153.0 s | 16.8 s |
+| 1207 #3, scx | 7.7 s | 30.8 s | 9.9 s |
+| 1207 r0-5 #3, scx | 2.9 s | 21.8 s | 4.7 s |
+| peg front curvature, scx | 0.13 s | 0.13 s | 0.04 s |
+| sum of all calls' scx time | 603 s | 629 s | 545 s |
+
+**Work counts** (throwaway prints, removed). The check reads 64 times over `t_fillets` (one inversion each) and refuses 4 calls. On the refused calls it removes the net (work 3164 and 6486 for 1207, 22511 for every-block) and the failing cut. The 1207 and every-block calls keep about 2 s more than main: the plan, BL47b's roll-on entry and the runs' faces built before edge 8.
+
+**Instructions (perf stat, release, back to back with main `b291c5f0`).** `geom::chain_faces` now readies every run's face and reads all tangent ends before building any (`ready` / `tangent_end` / `build`), so a refused chain builds no face. every-block#3 131.13G vs main 131.12G; 1207#3 66.42G vs 66.41G; 1207-r0-5#3 30.87G vs 30.87G; whole `t_fillets` 7255.1G vs 7256.7G. The case gaps are under 0.03%, i.e. noise, so the loaded-host seconds above were load, not added work.
+
+**Tests.** No scx-blend test added: the cases are the four `t_fillets` rows above, pinned in `fillets_count.txt`. No test removed or changed.
+
+### Open
+
+- **Tangent-end rib** (BL7q Open 1): the pin's `sm_TangentEndRib`, solved from the tangent end outward. With it, the four calls above get past their far end; 1207 ×2 and every-block then reach the BL47b roll-on piece.
+- **Start-side leave** (from BL47c, not built here). On the made part (an oblique prism wall, top edge rounded r 3 as NURBS, front chain r 1, mirror profile) the body is refused at `finish` (`UseEndOffVertex`, 0.92 mm and 0.97 mm). A check that the two runs' rail ends meet at each plain join, and the roll-on piece's at its join, found every join within reach on that part: the two sections do not differ at the traced rails. The gap arises after the trace, in the faces or in insert, and is not yet placed.
+
 ## BL23 as built (12-01)
 
 Row BL23: full rounds where rails meet, and law-curve intersection. Code in `scx-blend`
