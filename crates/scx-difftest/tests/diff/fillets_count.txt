@@ -90,10 +90,10 @@
 20421-round-ending-on-a-side-a-hair-inside-its-cylinders-tangent-plane#12 unsupported -
 20450-two-chamfers-that-exactly-use-up-the-face-between-them#36 built truth
 219-pattern-of-filleted-pockets#3 built truth
-22186-free-caps-on-a-through-opening#0 setback -
-22186-inside-edge-at-rounded-pocket-opening#0 setback -
-22186-inside-round-in-a-hexagonal-socket#0 setback -
-22186-seven-inside-edges-at-a-pocket-opening#0 setback -
+22186-free-caps-on-a-through-opening#0 built truth
+22186-inside-edge-at-rounded-pocket-opening#0 built truth
+22186-inside-round-in-a-hexagonal-socket#0 built truth
+22186-seven-inside-edges-at-a-pocket-opening#0 built truth
 2341-pattern-of-chamfered-bosses#3 built truth
 237-fillet-concave-edge-between-two-cylinders#3 built truth
 2498-fillet-tiny-end-edges-rounded-rectangle#3 built truth

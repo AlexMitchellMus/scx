@@ -311,7 +311,15 @@ pub fn classify(
                     .is_some(),
                 _ => false,
             };
-            if corner.others().len() == 2 || two {
+            // a crowded end whose sides are lines through the feet: the free cap (row BL14i)
+            let free = || match blended {
+                [e] => {
+                    ball_round(plan, asks, *e)
+                        && crate::free_cap::free_cap(body, plan, v, *e).is_some()
+                }
+                _ => false,
+            };
+            if corner.others().len() == 2 || two || free() {
                 CornerRoute::Built(event)
             } else {
                 via(event, SetbackWhy::Crowded)
@@ -1229,7 +1237,7 @@ pub(crate) fn two_end_faces(
 }
 
 /// Whether `e` is a line between two plane faces (its round a cylinder).
-fn plane_round(body: &Brep, e: EdgeId) -> bool {
+pub(crate) fn plane_round(body: &Brep, e: EdgeId) -> bool {
     let Some(edge) = body.edge(e) else {
         return false;
     };

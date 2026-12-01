@@ -7549,3 +7549,86 @@ All check a sound solid, the contract, and a bit-equal repeat.
 - A sliver between a plane and a curved face (a chamfer meeting a cylinder at its fit) keeps the single-edge merge.
 - `blend_loop` from `merge_edge` is still not passed to `refit`, so a curved-face sliver past the resolution could still fail without a size named. A narrow route (Loop raised from `consume` mapped to Trim) would close that.
 - PR1i's "tolerance band" has no number; this write-up used reach x moved area. A ruling should fix one.
+## BL14i as built (12-01)
+
+**Landed (sub-step: Crowded, the free cap).** A round ending at a crowded `OnEndFace` vertex, one
+with more edges than one end face (two others) or row BL14h's two end faces (three) take, is built
+as the pin's free cap where both supports are bounded at the vertex by a line through their rail's
+foot: the plane through the vertex square to the edge, bounded by the rib at the vertex's station
+and the two side lines from the feet to the vertex. New module `scx-blend/src/free_cap.rs`
+(`free_cap(body, plan, v, e) -> Option<Cap>`), reusing BL10's `corner::cap` and its builder
+(`Insert::add_cap`). Hooks: `classify` routes such an end `Built(End(OnEndFace))` (ball rounds
+only); `geom::face` ends the run `Capped` there; `insert::once_routed` reads the cap (a small hook
+in insert.rs, eight lines in the existing caps loop; overflow.rs untouched).
+
+**Outcomes.** t_fillets: the four 22186 calls (`free-caps-on-a-through-opening`,
+`inside-edge-at-rounded-pocket-opening`, `inside-round-in-a-hexagonal-socket`,
+`seven-inside-edges-at-a-pocket-opening`; 9 corners) go from `setback Crowded` to `built truth`,
+each volume the truth's (61817.556163, 142644.659439, 53742.967854, 144955.198454 mm^3; the
+inside-edge truth is the prism `65 (4 - pi)` with a flat end, which is the cap). No other outcome
+changed (outcome table diffed against the base run). `fillets_count.txt` re-blessed for those four
+rows; `blend_replay_count.txt` unchanged (none of its rows reach the cap).
+
+**Proof (Certified, exact).** The cap's region `C` (rib and spokes) lies in the triangle `T` of
+vertex and feet. If no face of the body meets open `T`, the body's indicator is the same on both
+sides of open `C`, so the region the round takes continues past the station and `C` is exactly
+the boundary between what the round changes and what it keeps. Every face whose box meets `T`'s
+box (`Brep::faces_meeting`, complete to the resolution) is shown clear of open `T` in closed form
+against the cap plane `P`: a plane by its line on `P` (coplanar refused); a cylinder whose axis
+lies along `P` by its at most two lines on `P`; a sphere by its touching point; a NURBS face by its
+control net on one closed side of `P` (positive weights, face within the domain) with its on-`P`
+control points separated from `T` by a side line or the corner's bisector-normal line. Anything
+else (cone, torus, procedural, tilted cylinder, a sphere or net through `P`) is not proved and the
+end stays `ViaSetback Crowded` by name. The geometry is plane, lines and the exact rib: no
+approximation, so no bound to record.
+
+**Decision (proposed ruling).** Free cap via BL10's cap, proved by the open-triangle clearance.
+For: it is the pin's algorithm for these ends ("an End whose sides do not lie on the same extended
+face builds a free cap bounded by its end rib and side edges", `original_trim.rs`; the cap plane at
+the end rib, `blend_corner/end.rs` `create_end_cap_patch`), one implementation shared with BL10,
+truth met on all four calls, and the proof is closed form. Against: the clearance test refuses
+some valid caps (a face tilted through `P` outside `T` but with a tilted axis; any cone or torus
+near the end); the pin's extended-face Nx1 path (`nx1_end.rs` `finish_nx1_end`) is not ported.
+Adversarial check: a lip or boss whose face reaches over the cap would make the cap a face inside
+material; it meets open `T`, so the end is refused. A corner face that only touches `P` at the
+vertex (the 22186 sphere-like NURBS corner, whose tangent-row control points lie on `P`) passes
+only because those points lie in the quarter opposite `T` (bisector test), not by tolerance.
+A concave round is covered by the same argument (the indicator is void on both sides).
+
+**Sources.** The pin (`fillet_executive/session/original_trim.rs` free cap, `blend_corner/end.rs`
+end cap patch, `nx1_end.rs` multi-neighbour end); BL10's cap (80 BL10 as built); convex-hull
+property of rational B-splines with positive weights (Piegl-Tiller, The NURBS Book, 4.2).
+
+**Work counts** (side-channel `eprintln` counters in `free_cap`, removed before commit; release
+t_fillets 307 calls + blend replay):
+
+| path | before | after |
+| --- | --- | --- |
+| `free_cap` gate (edge count read, returns) on built `OnEndFace` ends, t_fillets / replay | 0 / 0 | 847 / 1359 |
+| BL14h `two_end_faces` re-read in `free_cap`, t_fillets | 0 | 5 |
+| full cap + proof (was refused before), t_fillets | 0 | 21 (9 corners: classify, geom, insert) |
+| faces given the clearance test, t_fillets | 0 | 105 (5 per proof) |
+
+The gate is one corner lookup and a length compare; no existing built call does more than that
+plus, at BL14h ends, one `two_end_faces`.
+
+**Tests.** `free_cap::tests` (4): line, point and hull clearance against the triangle, and a
+cylinder tangent along a spoke versus one through the cap and one tilted to it. The corpus truths
+above are the body-level checks.
+
+**Checks.** fmt clean; `cargo clippy -p scx-blend --all-targets -- -D warnings` clean; nextest
+scx-blend `test(free_cap) | test(cap) | test(end) | test(corner)`: 59 passed; difftest t_fillets
+(release) 1 passed and re-blessed; t_blend_replay 1 passed; xtask lint (see hand-back).
+
+**Bugs.** None found in existing code.
+
+**Open.**
+- The other 11 `Setback Crowded` t_fillets calls (10876, 14755, 15505 x2, 15768 x2, 3369, 4365,
+  4369, the drafted peg x2) are not crowded at classify: they are BL14h two-end-face ends whose
+  build fails inside and is reported as Crowded by `once`. Causes seen: `RibNeedsGeneral` (14755,
+  15505, peg front-round), `Crossing` (10876, 15768, peg front-and), `Unrolled Off/Chain` (4365,
+  4369), `Unrolled Leaves/Partway` (3369). Each needs its own geometry fix; the pin's Nx1 end
+  (extended end-face surface, cap topology only `if mixed`) is the reference.
+- `NotPlanar` springs (11) and the `Ball Section` pair (2): not started.
+- A free cap whose spokes lean away (new lines on the supports) instead of running along existing
+  lines is not taken (BL10's held cap).

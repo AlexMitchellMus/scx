@@ -661,14 +661,24 @@ fn face(
         scx_brep::EdgeShape::Collapsed => return Err(GeomError::Empty { edge: e }),
     };
     let kinds = [verts.0, verts.1].map(|v| plan.corner(v).map(crate::Corner::kind));
-    if kinds
-        .iter()
-        .any(|k| matches!(k, Some(CornerKind::End(EndKind::AtSmooth { .. }))))
-    {
+    // a smooth vertex's cap (row BL10), or a crowded end's free cap (row BL14i)
+    let capped = [verts.0, verts.1].map(|v| match plan.corner(v).map(crate::Corner::kind) {
+        Some(CornerKind::End(EndKind::AtSmooth { .. })) => true,
+        Some(CornerKind::End(EndKind::OnEndFace)) => {
+            crate::free_cap::free_cap(body, plan, v, e).is_some()
+        }
+        _ => false,
+    });
+    if capped.iter().any(|&c| c) {
         for ((r, traced), face) in runs.iter_mut().zip(run.ends()).zip(run.faces()) {
-            let at_ends = r.iter_mut().zip(traced).zip(kinds).zip(tv).zip([-1.0, 1.0]);
-            for ((((slot, at), kind), t), out) in at_ends {
-                if !matches!(kind, Some(CornerKind::End(EndKind::AtSmooth { .. }))) {
+            let at_ends = r
+                .iter_mut()
+                .zip(traced)
+                .zip(capped)
+                .zip(tv)
+                .zip([-1.0, 1.0]);
+            for ((((slot, at), cap), t), out) in at_ends {
+                if !cap {
                     continue;
                 }
                 let reached = match at {
@@ -737,7 +747,7 @@ fn face(
         // a plain join shares its section; the rail on a face that runs on smoothly into
         // the next edge's face crosses that seam (a boundary), the other runs on (a join)
         let plain = kind == Some(CornerKind::Join(JoinKind::Plain));
-        if let Some(CornerKind::End(EndKind::AtSmooth { .. })) = kind {
+        if capped.get(end).copied().unwrap_or(false) {
             return EndAt::Capped(v, if end == 0 { ta.min(tb) } else { ta.max(tb) });
         }
         if let Some(Some(f)) = run_out.get(end) {
