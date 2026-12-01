@@ -8680,6 +8680,7 @@ counted.
 |---|---|---|---|---|
 | BO23e | `edge_foot` reads a NURBS edge by `Curve::invert_within` (budget and stop the Boolean's), hull cull kept in front; the 3 `Defect(Build)` (sweeps/793 coils) and the `Defect(Loops)` (booleans/21687#7) it exposes found and fixed, and the 3 budget runs either built or kept refused by name, so no call lands worse; per-call time and work before/after, and the harness's mass cost on the new bodies measured (if `scx_mass` dominates, a separate MA row, not this one) | the 33 built above, first wall lifted for all 94 | RY4 (built) | Opus |
 | MA8 | NURBS face quadrature per patch (or a cached span lookup) instead of the general jet at every node: booleans/4505 spends ~100 s measuring volume and area after BO23e, setting t_booleans wall time (137 s vs 54 s base). **Closed 12-01 (re-measured on 19d5949e, nothing built):** booleans/4505#6 now lands `unsupported nurbs` before mass (BO23e-a), 4505 is 79.08G instructions with no mass samples (top: faceface `span_order` 39% self, imprint `Build::split` sort 6%, pin 27%); whole t_booleans is 6057G, pin 67%, scx_mass 7.9% self (mostly cylinders), NURBS evaluation under mass about 1-2%. | Same mass results to 1e-8; t_booleans back near base. | BO23e | Opus |
+| SO1 | faceface `span_order` (39% self on booleans/4505 at MA8's re-measure): read a curve's window balls once per curve and order windows lazily, outcomes identical by construction. **Built 12-01 (80 SO1 as built).** | Every booleans outcome line unchanged; 4505 and t_booleans instructions down. | MA8 | Opus |
 | BO23e-b | The lift held back from BO23e (`bo23e` 75763f62): `edge_foot` reads a NURBS edge by `Curve::invert_within`. With it, a vertex's foot found on a traced NURBS edge leads imprint to `Defect(Loops)` where the edge was refused `nurbs` before: ops_cases `a_hole_crossing_equal_holes_a_hair_off_their_axes_cuts_a_drilled_cube` (crossfire), and the algebra tori (`absorption`, `distributivity` parts 0, 2 and 3, `partition_as_a_union`: `Defect(Loops)`, `Defect(NoVolume)`, volume and area off by about 1e-9 relative). Find why the foot's contact breaks the loops, fix it, then lift. | The 3 sweeps/793 coils, 561 coil start and 4505 built; 3936 and 561 loft end refused by name; 21687#7 `no_exact_pcurve`; may also reach 968 ×2 and threads/4149, which stop at this wall after BO23g. | BO23e-a | Opus |
 | BO23f | The general intersector's branch certificate closed to the asked tolerance (refine or re-fit the span whose on-surface or to-intersection bound is over it) instead of returning a looser branch; long helices (thousands of control points) in budget | 42 `Uncertified`: 37 Cylinder/NURBS threads and coils, 4 Cone/NURBS chamfered threads, sweeps/4683; what each meets next re-surveyed in the row | BO23e | Opus |
 | BO23g | `intersect_curve` for a NURBS curve against a NURBS surface: Bézier pieces of the curve against Bézier patches, hull culling and certified roots as `nurbs_hits`, undecided refused by name (lifts 77 Q5) | 13 at `given`: the 5 refused there today (sweeps/1856#108, 968 ×2, tessellation/1615, threads/4149) and the 8 behind the first wall | none for the 5; BO23e for the 8 | Opus |
@@ -11796,6 +11797,103 @@ Sources: the pin (`band_cuts.rs`, `round_room.rs`); 80 BL40 as built and its 04 
 **Open.** `Chamfer::Angle` and unequal distances past the wall use the same crease path; no closed-form test beyond the equal case. A Q tilted against the axis stays refused.
 
 Sources: 80 BL36 and BL36e as built, the pin's `fillet_overflow.rs` (reference only). No outside source was read.
+
+## BL29b as built (12-01)
+
+Row `BL29b` (80 BL29 as built, Open): `fillet/octahedron-all-edges`, every edge of the
+octahedron `|x| + |y| + |z| <= 10` rounded by 2, built a wrong body (dV 2.3e-2, dA 2.7e-2).
+
+**Truth.** Rounding every edge of a convex polyhedron `K` by `r` is the union of every ball
+of radius `r` inside `K`, `(K ⊖ B_r) ⊕ B_r`: the shrunk polyhedron grown back. Its faces are
+`K`'s faces moved in (flats), a cylinder of radius `r` about each edge of the shrunk
+polyhedron (the rounds), and a sphere patch of radius `r` about each vertex of the shrunk
+polyhedron (the corners), so Steiner's formula is exact: `V = V' + S' r + M' r² + 4π r³/3`,
+`A = S' + 2 M' r + 4π r²`, `M'` the shrunk edges' lengths times half their turning angles.
+A vertex of `K` stays a single vertex of the shrunk polyhedron exactly where the planes `r`
+inside its faces meet in one point; for three faces they always do, so a three-round corner
+is the sphere patch (the existing ball). For four or more they meet in one point only in
+special cases, among them every polyhedron with an inscribed sphere: the octahedron's four
+planes at `(0, 0, 10)` meet at `(0, 0, 10 - 2√3)`, so its corner is one square patch of the
+sphere about that point (not a vertex blend in general; here exactly a sphere). Otherwise the
+shrunk polyhedron has a new edge there (the rectangular pyramid's apex becomes a ridge of
+length `2x'`, brep-bench `fillet/rectangular-pyramid-all-edges`): the corner splits into two
+sphere patches and a cylinder along that ridge. With `s = 10 - 2√3`: volume
+`4s³/3 + 8√3 s² + 24√2 s arccos(1/3) + 32π/3 = 1270.7657089174302`, area
+`4√3 s² + 24√2 s arccos(1/3) + 16π = 619.2950465096911`; both match the brep-bench manifest
+to the last digit, every part (flats, cylinders, patches) in closed form. The pin's side is
+refused (no polyhedron constructor), so the pin was not consulted for numbers.
+
+**Where scx went wrong.** `classify` sent every `Meet` of more than three rounds to the
+vertex blend (`ViaSetback { Setback, Crowded }`), and the Setback fill built its own n-sided
+patch with setbacks along each round: a valid vertex blend, but not the rolling-ball body
+the case asks for, so the volume and area were off by about 2%. Nothing took a four-round
+corner as a sphere.
+
+**Built.**
+- `classify` (crates/scx-blend/src/corner.rs): a `Meet` of four or more rounds that passes
+  the ball's closed-form conditions (circular rounds of one radius between planes along
+  lines, no setback asked, no other edge at the vertex) is decided by `one_ball`: the point
+  `r` into the cone from every support (`c · (x - v) = r` for each inward support normal of
+  `cone_of`, least squares, kept where every residual is within `1e-9 r`). One ball:
+  `Built(Ball)`. None: `Unsupported { event: Ball, row: "BL29c" }`, refused at insert as the
+  new `InsertError::SplitApex { vertex }` (`blend_split_apex`, `Unsupported`, row `BL29c`).
+  A cone that is not convex, unequal sizes, sections other than the circle, asked setbacks
+  and any corner with another edge go to the vertex blend as before.
+- `corner::ball` takes three or more equal rounds (the suitcase stays three only): it trims
+  each round at its section through the point its axes meet (`meet`, certified by the
+  existing `gap <= reach`), checks each support's two rail ends are one foot, and ends each
+  round on its great-circle arc on the sphere. The n-sided sphere face goes through the same
+  corner-face insertion as the three-sided one. One implementation for every count.
+
+**Decision (proposed ruling): refuse the split apex, do not leave it to the vertex blend.**
+For: the vertex blend builds a body that is not the rounding's truth (the opening), and a
+wrong body is worse than a refusal; the refusal names the shape that would build it (two
+balls and a ridge round, `BL29c`). Against: a caller who wanted any smooth corner at such a
+vertex loses a body that built before. Adversarial: is the vertex blend ever the truth at an
+unasked four-round corner? Only if the caller asked for setbacks, which still routes there
+(`AskedSetback`); with none asked, the rounds' own definition (a rolling ball) fixes the
+corner, so the fill's shape is a different design. No test or corpus case moved (below).
+
+**Cases met (grep of the scx-blend and scx-offset tests).** No existing test rounds four or
+more edges at one vertex: `two_end_faces.rs`'s polyhedra round one edge at their four-edge
+vertices (an end, not a meet), and `offset_thin.rs`'s polyhedron is not blended. The only
+four-round corners met are the two new tests'.
+
+**Work (perf stat `instructions:u`, release difftest binary, back to back on one host, base
+0759d814 then this branch).**
+| run | base | after | change | outcomes |
+| --- | --- | --- | --- | --- |
+| `t_fillets` | 5 994.75 G | 5 993.53 G | -0.02% | identical: scx built truth 160, built - 19, refused truth 3, setback 22, unsupported 102, input 1 |
+| `t_blend_replay` | 74.502 G | 74.499 G | -0.005% | identical: 197 built, 20 refused, 34 unsupported |
+
+The added test (`one_ball`) runs only at a `Meet` of four or more rounds that already passed
+the ball's conditions, a least-squares solve over its `2n` cone normals; no corpus call
+reaches it, so the counts move by noise only. On the octahedron it replaces the vertex blend's
+fill at all six corners with the closed-form sphere (the whole debug test, two builds, the
+check and both measures, runs in about 0.2 s).
+
+**Tests.** `crates/scx-blend/tests/crowded_ball.rs` (new):
+- `four_rounds_at_each_octahedron_corner_meet_on_one_sphere`: the octahedron, r 2; two
+  corners route `Built(Ball)`; the body is a solid under the contract, repeats bit for bit,
+  has 8 planes, 12 cylinders of radius 2 and 6 spheres of radius 2 each about
+  `(±(10 - 2√3))` on its axis; volume and area equal Steiner's closed forms to 1e-9.
+- `a_pyramid_apex_whose_rounds_meet_on_no_one_ball_is_refused_by_name`: the pyramid on
+  `(±10, ±6, 0)` with apex `(0, 0, 12)`, r 3/2; the apex routes
+  `Unsupported { Ball, "BL29c" }`, a base corner `Built(Ball)`, and the blend is refused with
+  `SplitApex` (`blend_split_apex`, row `BL29c`).
+None changed or removed.
+
+**Checks.** `cargo fmt --all --check` clean; `cargo clippy -p scx-blend --all-targets -- -D
+warnings` clean; `cargo nextest run -p scx-blend -p scx-offset`: 500 run, 499 passed, 6
+skipped, 1 failed: `scx-offset::ec3_matrix
+shaped_and_railed_sweeps_with_a_short_piece_are_named_across_the_band`, which fails the same
+way on base 0759d814 (a sweep test, no blend code); `cargo nextest run -p scx-difftest`: 567
+passed, 1 skipped, no count file re-blessed; `cargo run -q -p xtask -- lint`: `lint: passed`. bbench (no pin): fillet/octahedron-all-edges and chamfer/octahedron-all-edges built (no wrong); fillet/rectangular-pyramid-all-edges has no recipe (no polyhedron constructor in the recipe layer).
+
+**Open.** `BL29c`: build the split apex (two sphere patches and the ridge round about the
+shrunk polyhedron's new edge), which would build `fillet/rectangular-pyramid-all-edges`
+(that case still needs a recipe).
+
 ## BL35j as built (12-01)
 
 **Task.** Row BL35j: the tangent Mixed corner, refused since BL35 as `Unsupported{row:"BL35j"}` (peg front and concave chamfers, d2). Define the corner's treatment and its truth first; build it where it can be certified; elsewhere keep the refusal by name with a typed cause.
@@ -11916,3 +12014,34 @@ No test is changed or removed. Full unfiltered nextest of scx-blend passes. `an_
 ### Open
 
 - A fixed-offset chamfer of unequal sizes with a planar link has no fold bound, as in the pin; a fold is refused along the march.
+
+
+## SO1 as built (12-01)
+
+**Outcome: faceface's NURBS cut search reads a curve's window balls once per curve and visits windows from a heap; every outcome is identical by construction.**
+
+**Why it cost so much.** On booleans/4505 (the coil through the cylinder wall) the field-path intersection curve is a cubic B-spline of 574,040 windows. `nurbs_foot` was called 60 times on it (40 from `sections`' merged-point cuts, 20 from `oblique_cut`), and each call (a) rebuilt the break list, (b) for every one of the 574k windows ran a `partition_point` over the knots, the centroid of 4 control points and 5 square roots for the hull ball, and (c) stable-sorted all 574k `(bound, index)` pairs, although the search stops after the first few windows (the bound passes the best distance). That is 34.4M window bounds and 60 full sorts for 60 points. Side finding: the "imprint `Build::split` sort 6%" in MA8's profile was this same sort. Its comparator (`total_cmp`, then index on `(f64, usize)`) is identical to `Build::split`'s, so the linker folded the two monomorphs and perf named the folded copy after `split`; it disappears with this change, and `Build::split` itself is not hot.
+
+**The pin.** It has no span order: `N_CrvClosestPt` (`nurbs/crv_geom.rs`, `closest_pt_search`) is a Newton iteration from a start guess, local, and its face-face cuts on intersection curves use that. scx's global nearest-first search with an exact hull-ball bound (TR-cubic, 0cdf374a) is kept: it is the certified global answer the pin's local Newton does not give, and only its bookkeeping was slow. Sources: the pin's `crv_geom.rs`; scx-curve's `nurbs_invert` (the same least-bound-first heap shape). No outside source was needed.
+
+**Built.** A `Cuts` value (curve, span, and a `OnceCell<Windows>`) replaces `cut_at`; `Windows` holds the breaks and each window's ball (centroid, radius; `None` for a rational curve or a span with no control points, bound 0 as before), built at the first B-spline cut asked of it. `sections` makes one `Cuts` per curve and lends it to `oblique_cut`; `pole_points` one per curve; `beside_pole` one per kept piece. A conic never builds windows. `Windows::order(p)` computes each bound from the stored ball with the same expression as before and heapifies `Reverse((total_key(bound), index))`; `SpanOrder` pops lazily.
+
+**Identical by construction.** (1) The breaks and each ball are the same floating-point operations on the same data, done once instead of per call; the bound `c.distance(p) - r` less the margin is the same expression. (2) `total_key` is `f64::total_cmp`'s own integer mapping, so `(total_key(lb), j)` orders exactly as the old comparator `lb.total_cmp(..).then(j.cmp(..))`; the indices are distinct, so the heap's pop sequence equals the stable sort's sequence, and `from_total_key` returns the same bits. Determinism holds: the order is total and depends only on the inputs. Checked too: the outcome tables of t_booleans before and after (single-core runs) are byte-identical (below).
+
+**Decision (proposed coordinator ruling).** Cache per curve in a value the callers hold, rather than a cache keyed on the curve inside `nurbs_foot`. For: no hidden state or keys, one signature, the lifetime is the caller's loop. Against: callers must make and pass a `Cuts`. Adversarial check: `beside_pole` is per piece with a subspan, so it builds its own `Cuts` over that piece; windows are built lazily, so a caller with no B-spline cut (or no near point) builds nothing, and no path does more work than before (a single cut costs one window pass, as before). A ball tree giving the same exact order in O(log m) per call was considered and left Open: it needs internal bounds proven below every leaf's rounded bound, and the remaining cost is about 8% of 4505.
+
+**Counts** (`perf stat -e instructions:u`, main box, `taskset` to one core, same build flags, before = aa69ab11):
+
+| Run | Before | After | Delta |
+|---|---:|---:|---:|
+| booleans/4505 (`SCX_BOOLEANS_ONLY=4505`) | 78.03G | 53.42G | -24.61G (-31.5%) |
+| whole t_booleans (363 calls, scx and pin) | 5887.94G | 5861.52G | -26.42G (-0.45%) |
+
+The two whole runs ran at the same time on two pinned cores (instruction counts do not depend on contention); their 363-line outcome tables (`booleans_outcomes.txt`) are byte-identical. The whole-run saving is 4505's: no other call reaches a B-spline curve with enough windows to move.
+
+Per call on 4505 (60 `nurbs_foot` calls on the 574k-window curve): the saving is 24.6G / 60 = about 410M instructions per call. The span-order share of the run falls from 30.4% (bound pass) + 9.8% (its sort, the folded symbol) of 78.0G, about 31G or 520M per call, to about 8.5% of 53.4G (bound pass 3.6%, heapify 3.2%, the one ball build 1.7%), about 4.5G or 76M per call. Top movers in the after profile are now the pin's interval arithmetic (`Ivl::mul` 8.6%, `Ivl::checked` 7.0%).
+
+**Checks.** fmt clean; `cargo clippy -p scx-boolean -p scx-ssi --all-targets -- -D warnings` clean; `xtask lint` passed; `cargo nextest run --no-fail-fast -p scx-boolean -p scx-ssi -p scx-difftest` on 7f3e50a4: 1204 tests run, 1204 passed, 17 skipped; no re-bless, no count file changed.
+
+**Open.** An exact-order ball tree over the windows (log m per call) for the remaining ~8%; the remaining time on 4505 is the pin and the general intersector.
+

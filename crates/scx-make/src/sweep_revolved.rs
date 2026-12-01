@@ -39,9 +39,9 @@
 
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
-use scx_boolean::section;
+use scx_boolean::{BooleanError, section};
 use scx_brep::op::Cx;
-use scx_brep::{Brep, Document, FaceId, FaceSide};
+use scx_brep::{Brep, Document, FaceId, FaceSide, PcurveWriteError};
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::math::Affine;
@@ -52,6 +52,7 @@ use scx_planar::{Region, RegionOp, Segment};
 use scx_stitch::{Want, stitch};
 use scx_surface::{Plane, Surface};
 
+use crate::error::{Defect, MakeError};
 use crate::extrude::extrude_walls;
 use crate::revolve::{Turn, revolve, revolve_sheet};
 use crate::sweep_solid::{
@@ -156,6 +157,8 @@ struct Hull {
     reach: f64,
     /// The farthest `x` of a gap (`M` less `T`'s section), 0 when there is none.
     gap: f64,
+    /// The right chain, from its lowest point to its highest, each piece rising.
+    chain: Vec<Segment>,
 }
 
 /// `seg` split where its height (`y`) is least and greatest, each piece in order.
@@ -438,6 +441,7 @@ fn hull(body: &Brep, frame: &Frame, cx: &mut Cx<'_>) -> Result<Hull, SweepSolidE
         half,
         reach,
         gap,
+        chain,
     })
 }
 
@@ -617,4 +621,144 @@ pub(crate) fn slide(
     let [back, front] = halves(&hull, &frame_b, doc)?;
     let front = moved(&front, &Affine::translation(v), doc)?;
     stitched(&[back, band, front], cx)
+}
+
+/// [`sweep_solid`](crate::sweep_solid)'s slide by `v` (unit `dir`) along the axis of a body
+/// of revolution that has a cone face, built here; `None` for any other body (the caller's
+/// routes take it): one with no cone, not of revolution about a line along the slide, not
+/// solid, with a gap (a hole about the axis), whose meridian has an arc, or whose right chain
+/// does not rise to its farthest point and then fall back (a waist).
+///
+/// **Exact.** Every line along the slide is a line along `B`, so the swept solid is the
+/// revolve of the half section swept along `B`: at height `h` it reaches
+/// `max r(h - t), 0 <= t <= d`, `r` the chain's radius. With the chain rising in `r` to its
+/// farthest point `p` and falling after it, that is the chain up to `p`, the segment from `p`
+/// to `p + d`, and the rest of the chain carried by `d` (a downward slide carries the part up
+/// to `p` instead). The section is written down from those pieces and revolved: no Boolean,
+/// of solids or of regions. The union of the body and its moved copy, which this replaces,
+/// meets two coaxial cones as near as the slide is short, which the Boolean cannot always
+/// certify (research 74, the as-built note for task `MR1y`).
+pub(crate) fn along(
+    body: &Brep,
+    v: Vec3,
+    dir: Vec3,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Swept>, SweepSolidError> {
+    if !body
+        .faces()
+        .any(|f| matches!(f.surface(), Surface::Cone(_)))
+    {
+        return Ok(None);
+    }
+    let doc = *cx.doc;
+    let res = doc.resolution();
+    let zone = res.zone().mm();
+    let b = match axis_of(body, dir, zone) {
+        Ok(Some(b)) if b.dir.cross(dir).length() <= PARALLEL => b,
+        _ => return Ok(None),
+    };
+    if solid(body).is_err() {
+        return Ok(None);
+    }
+    // x square to `B`, y along it.
+    let across = if b.dir.x.abs() < 0.9 {
+        Vec3::X
+    } else {
+        Vec3::Y
+    };
+    let x = b.dir.cross(across);
+    let frame = Frame::new(b.at, x.cross(b.dir), x).ok_or(SweepSolidError::Defect {
+        why: "the section plane has no frame",
+    })?;
+    // A section the Boolean cannot cut leaves the body to the union. The one known is a cone
+    // within about 1e-9 of a cylinder, whose apex is so far out that its pcurves do not close
+    // (`imprint_loops`); the union builds it (74 "MR1y as built", Open).
+    let hull = match hull(body, &frame, cx) {
+        Ok(h) => h,
+        Err(
+            SweepSolidError::Unsupported(_)
+            | SweepSolidError::Boolean(BooleanError::Defect(_) | BooleanError::Unsupported(_)),
+        ) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    if hull.gap > 0.0 {
+        return Ok(None);
+    }
+    let mut ends: Vec<Point2> = Vec::with_capacity(hull.chain.len() + 1);
+    for seg in &hull.chain {
+        let &Segment::Line { start, end } = seg else {
+            return Ok(None);
+        };
+        if ends.is_empty() {
+            ends.push(start);
+        }
+        ends.push(end);
+    }
+    // The farthest point, and the chain rising to it and falling after it.
+    let Some(peak) = ends
+        .iter()
+        .enumerate()
+        .max_by(|(_, p), (_, q)| p.x.total_cmp(&q.x))
+        .map(|(i, _)| i)
+    else {
+        return Ok(None);
+    };
+    let pairs = || ends.iter().zip(ends.iter().skip(1));
+    let rises = pairs().take(peak).all(|(a, b)| b.x >= a.x);
+    let falls = pairs().skip(peak).all(|(a, b)| b.x <= a.x);
+    if !(rises && falls) {
+        return Ok(None);
+    }
+    let d = v.dot(b.dir);
+    let by = |p: Point2, k: f64| Point2::new(p.x, p.y + k);
+    // Up to the peak carried by `low`, after it by `high`.
+    let (low, high) = if d > 0.0 { (0.0, d) } else { (d, 0.0) };
+    let mut pts: Vec<Point2> = Vec::with_capacity(ends.len() + 3);
+    for (i, &p) in ends.iter().enumerate() {
+        match i.cmp(&peak) {
+            core::cmp::Ordering::Less => pts.push(by(p, low)),
+            core::cmp::Ordering::Equal => {
+                pts.push(by(p, low));
+                pts.push(by(p, high));
+            }
+            core::cmp::Ordering::Greater => pts.push(by(p, high)),
+        }
+    }
+    // Across the top to the axis, down it, and back to the bottom.
+    let (Some(&bottom), Some(&top)) = (pts.first(), pts.last()) else {
+        return Ok(None);
+    };
+    let on_axis = |y: f64| Point2::new(0.0, y);
+    if top.x > zone {
+        pts.push(on_axis(top.y));
+    }
+    pts.push(on_axis(bottom.y));
+    if bottom.x <= zone {
+        pts.pop();
+    }
+    let mut segs: Vec<Segment> = pts
+        .iter()
+        .zip(pts.iter().skip(1))
+        .map(|(&a, &b)| Segment::line(a, b))
+        .collect();
+    if let (Some(&last), Some(&first)) = (pts.last(), pts.first()) {
+        segs.push(Segment::line(last, first));
+    }
+    let section =
+        Region::new(segs, Vec::new(), res).map_err(|e| SweepSolidError::Make(e.into()))?;
+    // A cone whose radii differ by a hair over the zone is one `revolve` cannot place a
+    // circle's pcurve on (`pcurve_needs_fit`; radii 4 and 4 + 1e-5 in any frame): such a body
+    // is left to the union, which builds it within the bound (74 "MR1y as built", Open).
+    let made = match revolve(&section, &frame, Turn::Full, &doc) {
+        Ok(made) => made,
+        Err(MakeError::Defect(Defect::Pcurve(PcurveWriteError::NeedsFit { .. }))) => {
+            return Ok(None);
+        }
+        Err(e) => return Err(e.into()),
+    };
+    Ok(Some(Swept {
+        body: made.body,
+        route: Route::Revolved,
+        pieces: 1,
+    }))
 }
