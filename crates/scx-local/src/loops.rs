@@ -6,10 +6,11 @@
 
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
-use scx_brep::{EdgeShape, Face, UseGeom};
+use scx_brep::{EdgeId, EdgeShape, Face, UseGeom};
 use scx_curve::{Curve, Curve2};
 use scx_num::fmath;
 use scx_num::frame::Sense;
+use scx_num::interval::Ivl;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Point3;
 use scx_nurbs::NurbsCurve;
@@ -443,12 +444,17 @@ pub(crate) fn loops_apart(loops: &[Vec<Segment>], pad: f64) -> bool {
 /// What [`uv_boxes_apart`] finds of a face's loops.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BoxVerdict {
-    /// Every two loops' enclosures stand more than the zone apart.
+    /// Every two loops' enclosures stand more than the zone apart, across the seam too, and
+    /// no loop comes back near itself.
     Apart,
     /// Two loops come within the zone of each other: enclosures of both no wider than the
     /// zone still overlap.
     Near,
-    /// Neither within the piece budget, or a use has no pcurve to enclose.
+    /// One loop comes back within the zone of itself away from its own joints.
+    NearItself,
+    /// Neither within the piece budget, a use has no pcurve to enclose, or two pieces
+    /// that meet at a joint (or are one edge seen a period apart) cannot be shown to meet
+    /// only there.
     Unchecked,
 }
 
@@ -464,65 +470,409 @@ struct Bx {
 /// Pieces [`uv_boxes_apart`] may hold before it gives up.
 const MAX_BOX_PIECES: usize = 1 << 15;
 
-/// Whether face `face`'s loops stand apart in its uv, read through enclosures of their own
-/// pcurves rather than segments ([`Curve2::enclose_over`]), for a face [`uv_loops`] does not
-/// read (task `CO29d`): a pcurve read exactly through a chart, or a dense traced curve. Each
-/// use's interval is cut in pieces whose boxes, grown by half the zone `zone`, are kept while
-/// they meet no box of another loop; pieces that do are halved. `Apart` once no two meet,
-/// `Near` once two that meet are both no wider than the zone (the loops come within about
-/// two zones: a touch at the resolution), `Unchecked` past [`MAX_BOX_PIECES`]. A loop is not
-/// checked against itself.
-pub(crate) fn uv_boxes_apart(face: Face<'_>, zone: f64) -> BoxVerdict {
-    struct Piece<'c> {
-        lp: usize,
-        curve: &'c Curve2,
-        a: f64,
-        b: f64,
-        bx: Bx,
-    }
-    let pad = 0.5 * zone;
-    let boxed = |lp: usize, curve, a: f64, b: f64| {
-        let p = Curve2::enclose_over(curve, a, b);
-        Piece {
-            lp,
-            curve,
-            a,
-            b,
-            bx: Bx {
-                x0: p.x.lo - pad,
-                x1: p.x.hi + pad,
-                y0: p.y.lo - pad,
-                y1: p.y.hi + pad,
-            },
+/// The directions a run of pieces may advance along ([`uv_boxes_apart`]): sixteen round
+/// the circle, exact in binary, each opposite the one eight on. Two tangents less than
+/// about 153 degrees apart both advance along one of them.
+const RUN_DIRS: [(f64, f64); 16] = [
+    (1.0, 0.0),
+    (2.0, 1.0),
+    (1.0, 1.0),
+    (1.0, 2.0),
+    (0.0, 1.0),
+    (-1.0, 2.0),
+    (-1.0, 1.0),
+    (-2.0, 1.0),
+    (-1.0, 0.0),
+    (-2.0, -1.0),
+    (-1.0, -1.0),
+    (-1.0, -2.0),
+    (0.0, -1.0),
+    (1.0, -2.0),
+    (1.0, -1.0),
+    (2.0, -1.0),
+];
+
+/// The [`RUN_DIRS`] every tangent in `d` advances along, as bits.
+fn advance_mask(d: Vec2<Ivl>) -> u16 {
+    let mut m = 0u16;
+    for (k, &(c, s)) in RUN_DIRS.iter().enumerate() {
+        let dot = Ivl::from(c) * d.x + Ivl::from(s) * d.y;
+        if dot.lo > 0.0 {
+            m |= 1 << k;
         }
-    };
-    let mut pieces: Vec<Piece> = Vec::new();
-    for (lp, l) in face.loops().enumerate() {
-        for u in l.uses() {
-            match u.geom() {
-                UseGeom::Pcurve { curve, interval } => {
-                    let (a, b) = (interval.min(), interval.max());
-                    let n = 8;
-                    for i in 0..n {
-                        let s = a + (b - a) * f64::from(i) / f64::from(n);
-                        let e = if i + 1 == n {
-                            b
-                        } else {
-                            a + (b - a) * f64::from(i + 1) / f64::from(n)
-                        };
-                        pieces.push(boxed(lp, curve, s, e));
+    }
+    m
+}
+
+/// One piece of a loop's use: its pcurve over `a..b`, read against the use's sense when
+/// `rev`, lifted by `off` so the loop runs on unbroken across a seam.
+struct Piece<'c> {
+    edge: EdgeId,
+    curve: &'c Curve2,
+    a: f64,
+    b: f64,
+    rev: bool,
+    off: Vec2,
+    bx: Bx,
+    /// The [`RUN_DIRS`] the piece advances along in the loop's sense.
+    mask: u16,
+}
+
+/// The piece of `curve` over `ab`, its box lifted by `off`, scaled by `sc` ([`uv_scale`])
+/// and grown by `pad`.
+fn piece(
+    edge: EdgeId,
+    curve: &Curve2,
+    ab: [f64; 2],
+    rev: bool,
+    off: Vec2,
+    sc: [f64; 2],
+    pad: f64,
+) -> Piece<'_> {
+    let [a, b] = ab;
+    let (su, sv) = (Ivl::from(sc[0]), Ivl::from(sc[1]));
+    let j = Curve2::enclose_jet_over(curve, a, b);
+    let p = Vec2::new(
+        j.point.x.add_ulp(Ivl::from(off.x)).mul_ulp(su),
+        j.point.y.add_ulp(Ivl::from(off.y)).mul_ulp(sv),
+    );
+    let mut mask = j.d.first().map_or(0, |&d| {
+        advance_mask(Vec2::new(d.x.mul_ulp(su), d.y.mul_ulp(sv)))
+    });
+    if rev {
+        mask = mask.rotate_left(8);
+    }
+    Piece {
+        edge,
+        curve,
+        a,
+        b,
+        rev,
+        off,
+        bx: Bx {
+            x0: p.x.lo - pad,
+            x1: p.x.hi + pad,
+            y0: p.y.lo - pad,
+            y1: p.y.hi + pad,
+        },
+        mask,
+    }
+}
+
+/// A loop as [`uv_boxes_apart`] holds it: its pieces in order round the loop, which
+/// joints between consecutive pieces are unbroken in the lifted uv (`joined[k]`, between
+/// `k` and the next), and the whole periods its lift advances once round (`turn`).
+struct Ring<'c> {
+    pieces: Vec<Piece<'c>>,
+    joined: Vec<bool>,
+    turn: [i64; 2],
+}
+
+/// The run of pieces round ring index `i` that advance along each of [`RUN_DIRS`]: the
+/// first and last index (counting on round the ring past its end, so a run may pass the
+/// end and wrap; unbounded for a ring that advances along it all the way round and turns),
+/// `None` where `i` does not advance along that direction.
+type Runs = [Option<(i64, i64)>; 16];
+
+fn runs(ring: &Ring<'_>) -> Vec<Runs> {
+    let n = ring.pieces.len();
+    let mut out = vec![[None; 16]; n];
+    for bit in 0..16 {
+        let has = |k: usize| {
+            ring.pieces
+                .get(k % n)
+                .is_some_and(|p| p.mask & (1 << bit) != 0)
+        };
+        let link =
+            |k: usize| has(k) && has(k + 1) && ring.joined.get(k % n).copied().unwrap_or(false);
+        // A cut: a joint the run does not pass.
+        let Some(cut) = (0..n).find(|&k| !link(k)) else {
+            for r in &mut out {
+                if let Some(slot) = r.get_mut(bit) {
+                    *slot = Some((i64::MIN, i64::MAX));
+                }
+            }
+            continue;
+        };
+        let mut start: Option<usize> = None;
+        for step in 1..=n {
+            let k = cut + step;
+            if has(k) && start.is_none() {
+                start = Some(k);
+            }
+            if let Some(s) = start
+                && !link(k)
+            {
+                // The run s..=k (absolute), recorded for each of its pieces in its own
+                // ring index.
+                for at in s..=k {
+                    let base = i64::try_from(at - at % n).unwrap_or(0);
+                    let (s, e) = (
+                        i64::try_from(s).unwrap_or(0) - base,
+                        i64::try_from(k).unwrap_or(0) - base,
+                    );
+                    if let Some(slot) = out.get_mut(at % n).and_then(|r| r.get_mut(bit)) {
+                        *slot = Some((s, e));
                     }
                 }
-                UseGeom::Point(_) => {}
+                start = None;
             }
         }
     }
-    if pieces.iter().all(|p| p.lp == 0) {
-        return BoxVerdict::Apart;
+    out
+}
+
+/// How two pieces of one loop, the second seen `shift` whole periods on, stand along the
+/// loop.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Along {
+    /// One run advances through both: they meet nowhere but at a joint they share.
+    OneRun,
+    /// Neighbours, or one edge seen a period apart, that no run shows apart.
+    Joint,
+    /// Apart along the loop.
+    Far,
+}
+
+fn along(ring: &Ring<'_>, runs: &[Runs], i: usize, j: usize, shift: [i64; 2]) -> Along {
+    let n = ring.pieces.len();
+    let ni = i64::try_from(n).unwrap_or(i64::MAX);
+    let (Ok(ii), Ok(ji)) = (i64::try_from(i), i64::try_from(j)) else {
+        return Along::Far;
+    };
+    let t = ring.turn;
+    let laps: Vec<i64> = if t == [0, 0] {
+        if shift == [0, 0] {
+            vec![-1, 0, 1]
+        } else {
+            Vec::new()
+        }
+    } else {
+        let lap = if t[0] != 0 {
+            shift[0] / t[0]
+        } else {
+            shift[1] / t[1]
+        };
+        if [lap * t[0], lap * t[1]] == shift {
+            vec![lap]
+        } else {
+            Vec::new()
+        }
+    };
+    let mut joint = false;
+    for lap in laps {
+        let jj = ji + lap * ni;
+        if let Some(r) = runs.get(i)
+            && r.iter().flatten().any(|&(lo, hi)| lo <= jj && jj <= hi)
+        {
+            return Along::OneRun;
+        }
+        joint |= (jj - ii).abs() == 1;
     }
+    let same_edge =
+        shift != [0, 0] && ring.pieces.get(i).map(|p| p.edge) == ring.pieces.get(j).map(|p| p.edge);
+    if joint || same_edge {
+        Along::Joint
+    } else {
+        Along::Far
+    }
+}
+
+/// The largest speed of a rational quadratic quarter arc of a unit circle over a unit
+/// parameter span, `4 (sqrt 2 - 1)` at its middle, rounded up.
+const QUARTER_SPEED: f64 = 1.656_854_249_492_381;
+
+/// Bounds on `|S_u|` and `|S_v|` over the face, `vs` the raw `v` its pcurves reach: the
+/// scale [`uv_boxes_apart`] reads uv in, so that its zone and its run directions mean
+/// about what they mean in the model (a cone's or a sphere's `u` counts turns). Each is an
+/// upper bound, at least the least speed within a factor of about 1.2 (the quarter arcs'
+/// spread) where the surface does not pinch. The scale is linear, so no verdict's
+/// certificate depends on it: boxes apart stay apart, and a tangent strictly advancing
+/// along a direction keeps advancing along its image. NURBS and procedural surfaces keep
+/// raw uv (scale 1), as before.
+fn uv_scale(surface: &Surface, vs: Ivl) -> [f64; 2] {
+    // One turn is four quarter arcs, each a quarter of the period.
+    let turn = 4.0 * QUARTER_SPEED;
+    let up = |x: f64| x * (1.0 + 1e-12);
+    let s = match surface {
+        // `u` over `[0, 2 pi r]`: four arcs, each `pi r / 2` of the parameter and of length.
+        Surface::Cylinder(_) => [up(QUARTER_SPEED / FRAC_PI_2), 1.0],
+        Surface::Cone(c) => {
+            let k = c.slope();
+            let r = c.radius().mm();
+            let rho = (r + k * vs.lo).abs().max((r + k * vs.hi).abs());
+            [up(turn * rho), up((k * k + 1.0).sqrt())]
+        }
+        Surface::Sphere(sp) => {
+            let r = sp.radius().mm();
+            // `v` over `[0, 1]`: two quarter arcs of latitude, each half the range.
+            [up(turn * r), up(2.0 * QUARTER_SPEED * r)]
+        }
+        Surface::Torus(t) => {
+            let (big, small) = (t.major().mm(), t.minor().mm());
+            [up(turn * (big.abs() + small.abs())), up(turn * small.abs())]
+        }
+        _ => [1.0, 1.0],
+    };
+    s.map(|x| if x.is_finite() && x > 0.0 { x } else { 1.0 })
+}
+
+/// Whether face `face`'s loops stand apart in its uv, and each clear of itself, read
+/// through enclosures of their own pcurves rather than segments ([`Curve2::enclose_over`]),
+/// for a face [`uv_loops`] does not read (tasks `CO29d`, `CO29e`): a pcurve read exactly
+/// through a chart, or a dense traced curve.
+///
+/// Each use's interval is cut in pieces, boxed and grown by half the zone `zone`. A loop
+/// is lifted across the seam (each use moved by the whole periods that join it to the one
+/// before), and where the face has no seam edge along a periodic direction, or a loop
+/// turns round it, the boxes are also met with each other's moved by whole periods. A
+/// piece is kept while its box meets no box it must stand apart from; pieces that do are
+/// halved. Two pieces of one loop need not stand apart where one run advances through both
+/// along one of [`RUN_DIRS`] (their tangents' enclosures say so): such a stretch is one to
+/// one. A piece that advances along none of them is halved until it does or is no wider
+/// than the zone.
+///
+/// `Apart` once nothing meets; `Near` once two pieces of different loops that meet are both
+/// no wider than the zone; `NearItself` the same for two pieces of one loop apart along
+/// it; `Unchecked` for neighbours (or one edge's two uses a period apart) no run shows
+/// apart at that size, past [`MAX_BOX_PIECES`], or for a non-finite box.
+pub(crate) fn uv_boxes_apart(face: Face<'_>, zone: f64) -> BoxVerdict {
+    let pad = 0.5 * zone;
+    let domain = face.surface().domain();
+    let periods = [domain.u.period(), domain.v.period()];
+    // The raw `v` the face's pcurves reach, for a cone's radius.
+    let mut vs = Ivl::from(0.0);
+    let mut first = true;
+    for l in face.loops() {
+        for u in l.uses() {
+            if let UseGeom::Pcurve { curve, interval } = u.geom() {
+                let y = Curve2::enclose_over(curve, interval.min(), interval.max()).y;
+                vs = if first { y } else { vs.hull(y) };
+                first = false;
+            }
+        }
+    }
+    let sc = uv_scale(face.surface(), vs);
+    let boxed = |edge, curve, a, b, rev, off| piece(edge, curve, [a, b], rev, off, sc, pad);
+    // The whole periods that bring `gap` within the zone of nought, if any.
+    let whole = |gap: Vec2| -> Option<[i64; 2]> {
+        let mut m = [0i64; 2];
+        for (d, g) in [gap.x, gap.y].into_iter().enumerate() {
+            let k = match periods.get(d).copied().flatten() {
+                Some(p) if p > 0.0 => (g / p).round(),
+                _ => 0.0,
+            };
+            if !k.is_finite() || k.abs() > 1e6 {
+                return None;
+            }
+            #[allow(clippy::cast_possible_truncation)]
+            let ki = k as i64;
+            let r = g - k * periods.get(d).copied().flatten().unwrap_or(0.0);
+            if r.abs() * sc.get(d).copied().unwrap_or(1.0) > zone {
+                return None;
+            }
+            if let Some(slot) = m.get_mut(d) {
+                *slot = ki;
+            }
+        }
+        Some(m)
+    };
+    let by = |m: [i64; 2]| -> Vec2 {
+        #[allow(clippy::cast_precision_loss)]
+        Vec2::new(
+            m[0] as f64 * periods[0].unwrap_or(0.0),
+            m[1] as f64 * periods[1].unwrap_or(0.0),
+        )
+    };
+    let mut rings: Vec<Ring<'_>> = Vec::new();
+    // A periodic direction the face's seam edge cuts: an edge it uses twice, a period apart.
+    let mut seamed = [false; 2];
+    let mut seen: Vec<(EdgeId, Point2)> = Vec::new();
+    for l in face.loops() {
+        let mut pieces: Vec<Piece<'_>> = Vec::new();
+        let mut joined: Vec<bool> = Vec::new();
+        let mut off = Vec2::new(0.0, 0.0);
+        let mut last_end: Option<Point2> = None;
+        let mut first_start: Option<Point2> = None;
+        for u in l.uses() {
+            let UseGeom::Pcurve { curve, interval } = u.geom() else {
+                continue;
+            };
+            let edge = u.record().edge;
+            let (a, b) = (interval.min(), interval.max());
+            let rev = u.sense() == Sense::Reversed;
+            let at_min = curve.point(a);
+            if let Some(&(_, q)) = seen.iter().find(|(e, _)| *e == edge) {
+                for (d, g) in [at_min.x - q.x, at_min.y - q.y].into_iter().enumerate() {
+                    if let (Some(p), Some(s)) =
+                        (periods.get(d).copied().flatten(), seamed.get_mut(d))
+                        && (g.abs() - p).abs() * sc.get(d).copied().unwrap_or(1.0) <= zone
+                    {
+                        *s = true;
+                    }
+                }
+            } else {
+                seen.push((edge, at_min));
+            }
+            let (s0, e0) = if rev { (b, a) } else { (a, b) };
+            let (ps, pe) = (curve.point(s0), curve.point(e0));
+            match last_end {
+                Some(end) => {
+                    // `end` is the use before's end, lifted: this use is lifted by the
+                    // whole periods that bring its start there.
+                    let m = whole(end - ps);
+                    if let Some(m) = m {
+                        off = by(m);
+                    }
+                    if let Some(j) = joined.last_mut() {
+                        *j = m.is_some();
+                    }
+                }
+                None => first_start = Some(ps),
+            }
+            let n = 8;
+            let mut part: Vec<Piece<'_>> = (0..n)
+                .map(|i| {
+                    let s = a + (b - a) * f64::from(i) / f64::from(n);
+                    let e = if i + 1 == n {
+                        b
+                    } else {
+                        a + (b - a) * f64::from(i + 1) / f64::from(n)
+                    };
+                    boxed(edge, curve, s, e, rev, off)
+                })
+                .collect();
+            if rev {
+                part.reverse();
+            }
+            joined.extend(core::iter::repeat_n(true, part.len()));
+            pieces.extend(part);
+            last_end = Some(pe + off);
+        }
+        let mut turn = [0, 0];
+        if let (Some(end), Some(start), Some(j)) = (last_end, first_start, joined.last_mut()) {
+            match whole(end - start) {
+                Some(m) => turn = m,
+                None => *j = false,
+            }
+        }
+        if !pieces.is_empty() {
+            rings.push(Ring {
+                pieces,
+                joined,
+                turn,
+            });
+        }
+    }
+    let wraps = |d: usize| rings.iter().any(|r| r.turn.get(d).is_some_and(|&t| t != 0));
+    let shifted: [bool; 2] = [0, 1].map(|d| {
+        periods.get(d).copied().flatten().is_some()
+            && (!seamed.get(d).copied().unwrap_or(false) || wraps(d))
+    });
     loop {
-        if pieces.len() > MAX_BOX_PIECES
-            || pieces.iter().any(|p| {
+        let total: usize = rings.iter().map(|r| r.pieces.len()).sum();
+        if total > MAX_BOX_PIECES
+            || rings.iter().flat_map(|r| &r.pieces).any(|p| {
                 ![p.bx.x0, p.bx.x1, p.bx.y0, p.bx.y1]
                     .iter()
                     .all(|v| v.is_finite())
@@ -530,47 +880,245 @@ pub(crate) fn uv_boxes_apart(face: Face<'_>, zone: f64) -> BoxVerdict {
         {
             return BoxVerdict::Unchecked;
         }
-        // Pieces whose boxes meet a box of another loop: a sweep over x.
-        let mut order: Vec<(usize, &Piece<'_>)> = pieces.iter().enumerate().collect();
-        order.sort_by(|a, b| a.1.bx.x0.total_cmp(&b.1.bx.x0));
-        let mut suspect = vec![false; pieces.len()];
-        let mut near = false;
         let small =
             |r: &Piece<'_>| r.bx.x1 - r.bx.x0 <= 2.0 * zone && r.bx.y1 - r.bx.y0 <= 2.0 * zone;
-        for (k, &(i, p)) in order.iter().enumerate() {
-            for &(j, q) in order.iter().skip(k + 1) {
-                if q.bx.x0 > p.bx.x1 {
-                    break;
+        let run_sets: Vec<Vec<Runs>> = rings.iter().map(runs).collect();
+        // Every piece, then its copies moved by whole periods where they may meet another.
+        let mut all = Bx {
+            x0: f64::INFINITY,
+            x1: f64::NEG_INFINITY,
+            y0: f64::INFINITY,
+            y1: f64::NEG_INFINITY,
+        };
+        for p in rings.iter().flat_map(|r| &r.pieces) {
+            all.x0 = all.x0.min(p.bx.x0);
+            all.x1 = all.x1.max(p.bx.x1);
+            all.y0 = all.y0.min(p.bx.y0);
+            all.y1 = all.y1.max(p.bx.y1);
+        }
+        let reach = |d: usize, w: f64| -> i64 {
+            match (shifted.get(d), periods.get(d).copied().flatten()) {
+                (Some(true), Some(p)) if p > 0.0 => {
+                    let p = p * sc.get(d).copied().unwrap_or(1.0);
+                    #[allow(clippy::cast_possible_truncation)]
+                    let k = (w / p).floor().min(4.0) as i64;
+                    k.max(0)
                 }
-                if p.lp != q.lp && q.bx.y0 <= p.bx.y1 && p.bx.y0 <= q.bx.y1 {
-                    for m in [i, j] {
-                        if let Some(sm) = suspect.get_mut(m) {
-                            *sm = true;
+                _ => 0,
+            }
+        };
+        let (ku, kv) = (reach(0, all.x1 - all.x0), reach(1, all.y1 - all.y0));
+        let mut entries: Vec<(usize, usize, [i64; 2], Bx)> = Vec::new();
+        for su in -ku..=ku {
+            for sv in -kv..=kv {
+                let d = by([su, sv]);
+                let d = Vec2::new(d.x * sc[0], d.y * sc[1]);
+                for (li, r) in rings.iter().enumerate() {
+                    for (pi, p) in r.pieces.iter().enumerate() {
+                        let b = Bx {
+                            x0: p.bx.x0 + d.x,
+                            x1: p.bx.x1 + d.x,
+                            y0: p.bx.y0 + d.y,
+                            y1: p.bx.y1 + d.y,
+                        };
+                        if (su, sv) == (0, 0)
+                            || (b.x0 <= all.x1
+                                && all.x0 <= b.x1
+                                && b.y0 <= all.y1
+                                && all.y0 <= b.y1)
+                        {
+                            entries.push((li, pi, [su, sv], b));
                         }
                     }
-                    near |= small(p) && small(q);
+                }
+            }
+        }
+        entries.sort_by(|a, b| a.3.x0.total_cmp(&b.3.x0));
+        let mut suspect: Vec<Vec<bool>> =
+            rings.iter().map(|r| vec![false; r.pieces.len()]).collect();
+        let (mut near, mut near_self, mut stuck) = (false, false, false);
+        let piece = |l: usize, i: usize| rings.get(l).and_then(|r| r.pieces.get(i));
+        for (k, &(li, pi, ps, pb)) in entries.iter().enumerate() {
+            for &(lj, pj, qs, qb) in entries.iter().skip(k + 1) {
+                if qb.x0 > pb.x1 {
+                    break;
+                }
+                if ps != [0, 0] && qs != [0, 0] {
+                    continue;
+                }
+                if (li, pi) == (lj, pj) || !(qb.y0 <= pb.y1 && pb.y0 <= qb.y1) {
+                    continue;
+                }
+                let (Some(p), Some(q)) = (piece(li, pi), piece(lj, pj)) else {
+                    continue;
+                };
+                let both_small = small(p) && small(q);
+                if li == lj {
+                    // `pi` seen at `ps`, `pj` at `qs`: one of them unmoved.
+                    let (i, j, s) = if ps == [0, 0] {
+                        (pi, pj, qs)
+                    } else {
+                        (pj, pi, ps)
+                    };
+                    let (Some(ring), Some(rs)) = (rings.get(li), run_sets.get(li)) else {
+                        continue;
+                    };
+                    match along(ring, rs, i, j, s) {
+                        Along::OneRun => continue,
+                        Along::Joint => stuck |= both_small,
+                        Along::Far => near_self |= both_small,
+                    }
+                } else {
+                    near |= both_small;
+                }
+                for (l, i) in [(li, pi), (lj, pj)] {
+                    if let Some(sm) = suspect.get_mut(l).and_then(|v| v.get_mut(i)) {
+                        *sm = true;
+                    }
+                }
+            }
+        }
+        // A piece no direction runs along may turn back on itself: halved until it does,
+        // or is no wider than the zone.
+        for (r, sv) in rings.iter().zip(&mut suspect) {
+            for (p, s) in r.pieces.iter().zip(sv.iter_mut()) {
+                if p.mask == 0 && !small(p) {
+                    *s = true;
                 }
             }
         }
         if near {
             return BoxVerdict::Near;
         }
-        if !suspect.iter().any(|&s| s) {
+        if near_self {
+            return BoxVerdict::NearItself;
+        }
+        if stuck {
+            return BoxVerdict::Unchecked;
+        }
+        if !suspect.iter().flatten().any(|&s| s) {
             return BoxVerdict::Apart;
         }
-        let mut next = Vec::with_capacity(pieces.len() + 64);
-        for (p, s) in pieces.into_iter().zip(suspect) {
-            if !s {
-                next.push(p);
-                continue;
+        for (r, sv) in rings.iter_mut().zip(suspect) {
+            let old = core::mem::take(&mut r.pieces);
+            let old_joined = core::mem::take(&mut r.joined);
+            for ((p, s), j) in old.into_iter().zip(sv).zip(old_joined) {
+                if !s {
+                    r.pieces.push(p);
+                    r.joined.push(j);
+                    continue;
+                }
+                let m = 0.5 * (p.a + p.b);
+                if !(p.a < m && m < p.b) {
+                    return BoxVerdict::Unchecked;
+                }
+                let lo = boxed(p.edge, p.curve, p.a, m, p.rev, p.off);
+                let hi = boxed(p.edge, p.curve, m, p.b, p.rev, p.off);
+                let (first, second) = if p.rev { (hi, lo) } else { (lo, hi) };
+                r.pieces.push(first);
+                r.joined.push(true);
+                r.pieces.push(second);
+                r.joined.push(j);
             }
-            let m = 0.5 * (p.a + p.b);
-            if !(p.a < m && m < p.b) {
-                return BoxVerdict::Unchecked;
-            }
-            next.push(boxed(p.lp, p.curve, p.a, m));
-            next.push(boxed(p.lp, p.curve, m, p.b));
         }
-        pieces = next;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use scx_brep::{Brep, Document, Draft, EdgeGeom, EdgeUse, FaceRecord, LoopRecord, ShellRecord};
+    use scx_brep::{RegionId, VertexRecord};
+    use scx_curve::{Curve, Line, Line2};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::frame::Frame;
+    use scx_num::vector3d::Vec3;
+    use scx_surface::Plane;
+
+    use super::*;
+
+    /// A sheet face of the plane `z = 0` (its uv the xy) bounded by one loop of straight
+    /// edges through `corners` in order, each edge's pcurve its exact line.
+    fn polygon(corners: &[(f64, f64)]) -> Brep {
+        let unit = || Extent1d::new(0.0, 1.0).unwrap();
+        let mut d = Draft::new();
+        let shell = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+        let vs: Vec<_> = corners
+            .iter()
+            .map(|&(x, y)| {
+                d.add_vertex(VertexRecord::new(Point3::new(x, y, 0.0)))
+                    .unwrap()
+            })
+            .collect();
+        let mut uses = Vec::new();
+        for (i, &(x, y)) in corners.iter().enumerate() {
+            let j = (i + 1) % corners.len();
+            let (qx, qy) = corners[j];
+            let line = Line::new(Point3::new(x, y, 0.0), Vec3::new(qx - x, qy - y, 0.0)).unwrap();
+            let shape = EdgeShape::Curve {
+                curve: Curve::Line(line),
+                interval: unit(),
+            };
+            let e = d.add_edge(EdgeGeom::new(shape, [vs[i], vs[j]])).unwrap();
+            let pc = Line2::new(Point2::new(x, y), Vec2::new(qx - x, qy - y)).unwrap();
+            let geom = UseGeom::Pcurve {
+                curve: Curve2::Line(pc),
+                interval: unit(),
+            };
+            uses.push(EdgeUse::new(e, Sense::Forward, geom));
+        }
+        let frame = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let plane = Surface::Plane(Plane::new(frame));
+        d.add_face(FaceRecord::new(
+            plane,
+            [shell, shell],
+            vec![LoopRecord::new(uses)],
+        ))
+        .unwrap();
+        d.finish_unoriented(&Document::default()).unwrap().0
+    }
+
+    fn verdict(corners: &[(f64, f64)]) -> BoxVerdict {
+        let body = polygon(corners);
+        let face = body.faces().next().unwrap();
+        uv_boxes_apart(face, body.resolution().zone().mm())
+    }
+
+    #[test]
+    fn a_loop_that_comes_back_across_itself_is_found() {
+        // An L of six edges: simple, its pieces apart along it, though no one direction
+        // runs round it all.
+        let l = [
+            (0.0, 0.0),
+            (20.0, 0.0),
+            (20.0, 20.0),
+            (10.0, 20.0),
+            (10.0, 10.0),
+            (0.0, 10.0),
+        ];
+        assert_eq!(verdict(&l), BoxVerdict::Apart);
+        // The same with its inner corner pulled down through the bottom edge: the edge down
+        // at x = 10 crosses the bottom edge at (10, 0), a loop coming back across itself.
+        let crossed = [
+            (0.0, 0.0),
+            (20.0, 0.0),
+            (20.0, 20.0),
+            (10.0, 20.0),
+            (10.0, -10.0),
+            (0.0, -10.0),
+        ];
+        assert_eq!(verdict(&crossed), BoxVerdict::NearItself);
+        // A sharp spike (a wedge of about 11 degrees at (20, 10)) is never read as the loop
+        // crossing itself: its sides meet only at their corner (at worst it is unchecked,
+        // a wedge under the runs' reach).
+        let spike = [
+            (0.0, 0.0),
+            (10.0, 0.0),
+            (10.0, 9.0),
+            (20.0, 10.0),
+            (10.0, 11.0),
+            (10.0, 20.0),
+            (0.0, 20.0),
+        ];
+        assert_ne!(verdict(&spike), BoxVerdict::NearItself);
     }
 }

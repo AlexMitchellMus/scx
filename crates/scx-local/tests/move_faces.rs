@@ -761,3 +761,100 @@ fn drilled_holes_widened_until_they_overlap_on_a_drum_are_refused() {
     let crossed = with_cx(|cx| scx_check::faces_cross(&done.body, cx)).unwrap();
     assert!(crossed.list.is_empty(), "{:?}", crossed.list);
 }
+
+/// The ring torus of major radius 60 and minor 25 about z drilled along -x from x = 100,
+/// 25 deep, with holes of radius `r` at z = 8 and the given `ys`: a hole at y = 0.5 straddles
+/// the meridian seam through the x axis, holes at y = +6 and -6 stand either side of it.
+/// Their rims on the torus are exact pcurves (`OnChart`). Gives the body and the hole walls.
+fn torus_holes(r: f64, ys: &[f64]) -> (Brep, Vec<FaceId>) {
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_num::frame::Frame;
+    let d = doc();
+    let mut body = scx_make::torus(&plain(), mm(60.0), mm(25.0), &d)
+        .unwrap()
+        .body;
+    for &y in ys {
+        let frame = Frame::new(Point3::new(100.0, y, 8.0), -Vec3::X, Vec3::Y).unwrap();
+        let cut = scx_make::cylinder(&frame, mm(r), mm(25.0), &d).unwrap();
+        body = with_cx(|cx| boolean(&body, &cut.body, BooleanOp::Subtract, cx))
+            .unwrap()
+            .body;
+    }
+    let walls = body
+        .faces()
+        .filter(
+            |f| matches!(f.surface(), Surface::Cylinder(c) if (c.radius().mm() - r).abs() < 1e-9),
+        )
+        .map(scx_brep::Face::id)
+        .collect();
+    (body, walls)
+}
+
+#[test]
+fn holes_at_a_torus_seam_widened_are_told_apart_across_it() {
+    // Task `CO29e`: the torus face's loops are read through their exact pcurves, lifted
+    // across the seam. Widened 3.5 (r 6.5, 12 apart) the two bores either side of the seam
+    // overlap across it: refused, not built.
+    let (body, walls) = torus_holes(3.0, &[6.0, -6.0]);
+    assert_eq!(walls.len(), 2);
+    match mv(&body, &walls, Motion::Offset(mm(-3.5))) {
+        Err(LocalError::Refused(LocalRefusal::Replace(ReplaceRefusal::LoopsCross { face }))) => {
+            assert!(
+                matches!(body.face(face).unwrap().surface(), Surface::Torus(_)),
+                "{face:?}"
+            );
+        }
+        other => panic!("{:?}", other.map(|d| d.report.work)),
+    }
+    // Widened 1.5 (r 4.5) they stay apart: the body is the torus drilled so.
+    let (want, _) = torus_holes(4.5, &[6.0, -6.0]);
+    moved(&body, &walls, Motion::Offset(mm(-1.5)), vol(&want));
+    // One bore across the seam, widened 1: its rim runs on across the seam as one loop.
+    let (body, walls) = torus_holes(3.0, &[0.5]);
+    let (want, _) = torus_holes(4.0, &[0.5]);
+    let done = moved(&body, &walls, Motion::Offset(mm(-1.0)), vol(&want));
+    let crossed = with_cx(|cx| scx_check::faces_cross(&done.body, cx)).unwrap();
+    assert!(crossed.list.is_empty(), "{:?}", crossed.list);
+}
+
+/// A cone frustum (radii 50 and 40, 120 tall, its axis z) drilled along -x from x = 60,
+/// 25 deep, with holes of radius `r` at z = 60 and the given `ys`: a hole at y = 0.5
+/// straddles the seam ruling through the x axis. The cone's `u` counts turns. Gives the
+/// body and the hole walls.
+fn cone_holes(r: f64, ys: &[f64]) -> (Brep, Vec<FaceId>) {
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_num::frame::Frame;
+    let d = doc();
+    let mut body = scx_make::cone(&plain(), [mm(50.0), mm(40.0)], mm(120.0), &d)
+        .unwrap()
+        .body;
+    for &y in ys {
+        let frame = Frame::new(Point3::new(60.0, y, 60.0), -Vec3::X, Vec3::Y).unwrap();
+        let cut = scx_make::cylinder(&frame, mm(r), mm(25.0), &d).unwrap();
+        body = with_cx(|cx| boolean(&body, &cut.body, BooleanOp::Subtract, cx))
+            .unwrap()
+            .body;
+    }
+    let walls = body
+        .faces()
+        .filter(
+            |f| matches!(f.surface(), Surface::Cylinder(c) if (c.radius().mm() - r).abs() < 1e-9),
+        )
+        .map(scx_brep::Face::id)
+        .collect();
+    (body, walls)
+}
+
+#[test]
+fn a_hole_across_a_cone_seam_widened_builds() {
+    // Task `CO29e`: the rim leaves the seam ruling at a steep angle in the model, but the
+    // cone's `u` counts turns, so in raw uv the corner is a hairpin of a few degrees. The
+    // loop check reads uv scaled to the surface's speeds and tells the corner's two sides
+    // apart: built as the cone drilled so, not refused as a loop crossing itself.
+    let (body, walls) = cone_holes(3.0, &[0.5]);
+    assert_eq!(walls.len(), 1);
+    let (want, _) = cone_holes(4.0, &[0.5]);
+    let done = moved(&body, &walls, Motion::Offset(mm(-1.0)), vol(&want));
+    let crossed = with_cx(|cx| scx_check::faces_cross(&done.body, cx)).unwrap();
+    assert!(crossed.list.is_empty(), "{:?}", crossed.list);
+}

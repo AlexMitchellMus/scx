@@ -439,10 +439,12 @@ const LOOP_BOX_PAD: f64 = 8.0;
 /// ([`plane_loops`]), a curved one in its uv ([`uv_loops`], tasks `CO29b`). A curved face
 /// [`uv_loops`] does not read (an exact pcurve through a chart, a dense traced one) has its
 /// loops told apart by enclosures of their pcurves instead ([`uv_boxes_apart`], task
-/// `CO29d`): loops within the zone are refused as crossing, and loops it cannot tell apart
-/// within its budget are refused by name. A plane face with an edge its reader does not
-/// take, a curved face whose loops cross a seam, or one whose region the planar check leaves
-/// undecided, is not checked here. Faces whose loops' boxes and joints stand apart
+/// `CO29d`, `CO29e`): loops within the zone are refused as crossing, one loop coming back
+/// within the zone of itself as crossing itself, and loops it cannot tell apart within its
+/// budget are refused by name. Where no seam edge cuts a periodic direction, or a loop wraps
+/// round it, loops are also told apart a whole period on. A plane face with an edge its
+/// reader does not take, or one whose region the planar check leaves undecided, is not
+/// checked here. Faces whose loops' boxes and joints stand apart
 /// ([`loops_apart`]) are cleared without the exact check.
 pub(crate) fn loops_hold(made: &Brep, faces: &BTreeSet<FaceId>) -> Result<(), LocalError> {
     let zone = made.resolution().zone().mm();
@@ -462,6 +464,9 @@ pub(crate) fn loops_hold(made: &Brep, faces: &BTreeSet<FaceId>) -> Result<(), Lo
                     BoxVerdict::Apart => {}
                     BoxVerdict::Near => {
                         return Err(ReplaceRefusal::LoopsCross { face: f }.into());
+                    }
+                    BoxVerdict::NearItself => {
+                        return Err(ReplaceRefusal::LoopCrossesItself { face: f }.into());
                     }
                     BoxVerdict::Unchecked => {
                         return Err(ReplaceRefusal::LoopsUnchecked { face: f }.into());
