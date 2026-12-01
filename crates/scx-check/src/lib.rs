@@ -126,26 +126,54 @@ pub use structure::{Class, Pinch};
 
 /// A body that [`contract`] proved: manifold, closed and outward. Only `contract` builds it.
 #[derive(Debug, Clone)]
-pub struct Proved(Brep);
+pub struct Proved {
+    body: Brep,
+    volume: Ivl,
+}
 
 impl Proved {
     /// The body.
     #[must_use]
     pub const fn body(&self) -> &Brep {
-        &self.0
+        &self.body
     }
 
     /// The body, given up.
     #[must_use]
     pub fn into_body(self) -> Brep {
-        self.0
+        self.body
+    }
+
+    /// A certified enclosure of the volume of the body's solid regions, as the contract
+    /// reached it proving test 5 (procedural faces read as their nets): the sum, rounded
+    /// outward, of the certified volumes of the solid regions' shells, each as its region
+    /// counts it (an outer shell positive, a cavity's lining negative). The true volume
+    /// lies in it. Its width is what proving the signs took, not an accuracy asked for:
+    /// refining it further costs far more than an estimate (`scx_mass::volume`) to the same
+    /// width (80 XT12g as built), so it checks an estimate, it does not replace one.
+    #[must_use]
+    pub const fn volume(&self) -> Ivl {
+        self.volume
     }
 }
 
 impl AsRef<Brep> for Proved {
     fn as_ref(&self) -> &Brep {
-        &self.0
+        &self.body
     }
+}
+
+/// The enclosure [`Proved::volume`] gives: the solid regions' shells' certified volumes,
+/// summed. Test 5 signed every shell of every region, so each is in `shells`.
+fn solid_volume(body: &Brep, shells: &BTreeMap<ShellId, SignedVolume>) -> Ivl {
+    body.regions()
+        .filter(|r| r.is_solid())
+        .flat_map(|r| r.shells())
+        .fold(Ivl::from(0.0), |sum, s| {
+            sum + shells
+                .get(&s.id())
+                .map_or(Ivl::whole(), |v| Ivl::new(v.lo, v.hi))
+        })
 }
 
 /// Proves `body` keeps the contract (see the crate doc) and returns it as [`Proved`];
@@ -165,7 +193,10 @@ pub fn contract(body: &Brep, cx: &mut Cx<'_>, contacts: Contacts) -> Result<Prov
     bounded(body, None)?;
     let known = outward(body, None, cx.scratch, &mut budget, cx.stop).map_err(contract_mass)?;
     keep(body, contacts, &known);
-    Ok(Proved(body.clone()))
+    Ok(Proved {
+        body: body.clone(),
+        volume: solid_volume(body, &known),
+    })
 }
 
 /// As [`contract`], proving only what an edit of `base` could have broken (research 74 CF7):
@@ -220,7 +251,10 @@ pub fn contract_since(
     let known = outward(body, Some((base, cert)), cx.scratch, &mut budget, cx.stop)
         .map_err(contract_mass)?;
     keep(body, contacts, &known);
-    Ok(Proved(body.clone()))
+    Ok(Proved {
+        body: body.clone(),
+        volume: solid_volume(body, &known),
+    })
 }
 
 /// Keeps what was just proved of `body` ([`ContractProof`]: `contacts` and each shell's
