@@ -249,21 +249,29 @@ fn run_of(plan: &Plan, e: EdgeId) -> Option<(&Run, &[Leave])> {
     None
 }
 
-/// Whether the rounds at the mixed corner `v` (row `BL11`) touch there (two blended edges
-/// meet tangent, here turning back on each other: 76's rails-cross peg) and one of them
-/// runs out there, unled by any leave: pass 1's round then ends by running out against the
-/// other pass's round, a corner no truth fixes yet (row `BL35j`).
-pub(crate) fn runs_out_into_mixed(
+/// The two blended edges at the mixed corner `v` (row `BL11`) whose rails cross before
+/// it ([`crate::corner::CornerRoute::RailsCross`], research 80 "`BL35j` as built"): they
+/// touch there (meet tangent, here turning back on each other, so their common face closes
+/// to a cusp: 76's rails-cross peg) and one of the blended edges runs out there, unled by
+/// any leave. Pass 1's round would then end by running out against the other pass's round
+/// across the cusp, a corner the two passes do not define. `None` where no such pair is.
+pub(crate) fn rails_cross(
     body: &Brep,
     plan: &Plan,
     v: VertexId,
     blended: &[EdgeId],
-) -> bool {
+) -> Option<[EdgeId; 2]> {
     let touch = |a: EdgeId, b: EdgeId| crate::chain::touch(body, a, b, v).unwrap_or(false);
-    let touching = blended
+    let pair = blended.iter().find_map(|&a| {
+        blended
+            .iter()
+            .find(|&&b| a != b && touch(a, b))
+            .map(|&b| [a, b])
+    })?;
+    blended
         .iter()
-        .any(|&a| blended.iter().any(|&b| a != b && touch(a, b)));
-    touching && blended.iter().any(|&e| runs_out(plan, body, v, e))
+        .any(|&e| runs_out(plan, body, v, e))
+        .then_some(pair)
 }
 
 /// Whether a rail of the run on `e` runs out at `v`, unled by any leave.

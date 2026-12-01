@@ -22,6 +22,12 @@
 //!   analytic neighbours (a ring round's rails): they close to one closed edge, the closed
 //!   piece of the neighbours' closed-form section nearest the gap, and the two cycles'
 //!   vertices merge on it, each carrying at most one spoke (a seam) along.
+//! - **Split ring** (`CO34b`). A ring round split by seams into `n >= 2` faces: two cycles of
+//!   `n` edges each, on two distinct analytic neighbours, whose vertices the round's cross
+//!   edges pair one to one. The neighbours close to the same closed piece of their section
+//!   as a ring's, cut at the `n` junctions, where each pair of vertices merges (on a spoke's
+//!   hit with the other neighbour, else at their midpoint's foot) and each rail is replaced by
+//!   the new edge between its ends' junctions.
 //! - **Fuse** (LO12). Where a four-run collapse has no meeting pair, or a ring's neighbours'
 //!   section is the whole surface, because the two neighbours are one surface (decided
 //!   exactly on their stored numbers: one plane, one cylinder or one cone, however their
@@ -779,6 +785,11 @@ fn close(
     {
         return ring(work, faces, [*b0, *b1], plan).map(Reach::whole);
     }
+    if let [c0, c1] = cycles
+        && let Some(chain) = chain_of(body, &faces.iter().copied().collect(), [c0, c1])?
+    {
+        return ring_chain(work, faces, &chain, plan).map(Reach::whole);
+    }
     let [c] = cycles else {
         let mixed = DeleteUnsupported::MixedLoops {
             faces: faces.to_vec(),
@@ -1022,6 +1033,336 @@ fn ring(
             .entry(x.pos)
             .or_default()
             .push((Ins::New(idx), sense));
+    }
+    Ok(patch)
+}
+
+/// A ring round split by seams into several faces (`CO34b`): its two rails, each cut into the
+/// same number `n >= 2` of edges, and the round's cross edges pairing their vertices.
+struct Chain {
+    /// The two cycles, each all on one loop of one neighbour.
+    rails: [Vec<Bound>; 2],
+    /// The junctions: a vertex of each rail, joined by one cross edge of the round.
+    joins: Vec<[VertexId; 2]>,
+}
+
+/// The chain of a two-cycle piece, if it is one: each cycle on one loop of one neighbour
+/// (two neighbours), both with `n >= 2` uses, and every cycle vertex on exactly one edge of
+/// the deleted faces alone (the cross edge between two of the round's faces, or a face's
+/// seam), which runs to a vertex of the other cycle, one to one. `None` for any other shape.
+fn chain_of(
+    body: &Brep,
+    gone: &BTreeSet<FaceId>,
+    c: [&Vec<Bound>; 2],
+) -> Result<Option<Chain>, LocalError> {
+    let on_one = |c: &[Bound]| {
+        c.first()
+            .filter(|b| c.iter().all(|x| x.face == b.face && x.lp == b.lp))
+            .map(|b| b.face)
+    };
+    let (Some(fa), Some(fb)) = (on_one(c[0]), on_one(c[1])) else {
+        return Ok(None);
+    };
+    if fa == fb || c[0].len() < 2 || c[0].len() != c[1].len() {
+        return Ok(None);
+    }
+    // The one cross edge at `v`, and the vertex it runs to.
+    let cross = |v: VertexId| -> Result<Option<VertexId>, LocalError> {
+        let vx = body.vertex(v).ok_or_else(|| absent(v.into()))?;
+        let mut on = vx
+            .edges()
+            .filter(|e| e.fins().all(|f| gone.contains(&f.face)));
+        let (Some(e), None) = (on.next(), on.next()) else {
+            return Ok(None);
+        };
+        let [s, t] = e.geometry().ends;
+        let w = if s == v { t } else { s };
+        Ok((w != v).then_some(w))
+    };
+    let other: BTreeSet<VertexId> = c[1].iter().map(|b| b.from).collect();
+    let mut met = BTreeSet::new();
+    let mut joins = Vec::with_capacity(c[0].len());
+    for b in c[0] {
+        let Some(w) = cross(b.from)? else {
+            return Ok(None);
+        };
+        if !other.contains(&w) || cross(w)? != Some(b.from) || !met.insert(w) {
+            return Ok(None);
+        }
+        joins.push([b.from, w]);
+    }
+    Ok(Some(Chain {
+        rails: [c[0].clone(), c[1].clone()],
+        joins,
+    }))
+}
+
+/// Plans a split ring's closure (`CO34b`): as [`ring`], the two neighbours close to their
+/// section's closed piece nearest the gap, but cut at the chain's `n` junctions into `n` new
+/// edges. Each junction's two vertices merge on the section where a spoke at either reaches
+/// the other neighbour (the first such spoke; any other runs on to the same point), else at
+/// the foot of their midpoint; each rail is replaced by the new edge between its ends'
+/// junctions that holds its middle's foot. The pin's chain removal
+/// (`blend/fillet_removal/chain.rs`, after SMLib) meets the sharp curve with each cross
+/// edge's plane instead; the spoke's hit is the point the seam must reach anyway.
+fn ring_chain(
+    work: &mut Work<'_, '_>,
+    faces: &[FaceId],
+    chain: &Chain,
+    plan: &mut Plan,
+) -> Result<Extent3d, LocalError> {
+    let body = work.body;
+    let gone: BTreeSet<FaceId> = faces.iter().copied().collect();
+    let refuse = || -> LocalError {
+        DeleteRefusal::GapDoesNotClose {
+            faces: faces.to_vec(),
+            why: NoClosure::NoMeet,
+        }
+        .into()
+    };
+    let b0 = *nth(&chain.rails[0], 0)?;
+    let side = [b0.face, nth(&chain.rails[1], 0)?.face];
+    for f in side {
+        if !is_analytic(work.surface_of(f)?) {
+            return Err(DeleteUnsupported::Surface { face: f }.into());
+        }
+    }
+    let point = |v: VertexId| -> Result<Point3, LocalError> {
+        Ok(body.vertex(v).ok_or_else(|| absent(v.into()))?.point())
+    };
+    let mid = |j: &[VertexId; 2]| -> Result<Point3, LocalError> {
+        let (p, q) = (point(j[0])?, point(j[1])?);
+        Ok(Point3::new(
+            0.5 * (p.x + q.x),
+            0.5 * (p.y + q.y),
+            0.5 * (p.z + q.z),
+        ))
+    };
+    // The spokes: edges off the gap at a junction's vertices, at most one each.
+    let mut spokes: Vec<(EdgeId, Curve, VertexId, usize)> = Vec::new();
+    for j in &chain.joins {
+        for (i, &v) in j.iter().enumerate() {
+            let vx = body.vertex(v).ok_or_else(|| absent(v.into()))?;
+            let off: Vec<EdgeId> = vx
+                .edges()
+                .filter(|e| !e.fins().any(|f| gone.contains(&f.face)))
+                .map(scx_brep::Edge::id)
+                .collect();
+            match off[..] {
+                [] => {}
+                [s] => {
+                    let edge = body.edge(s).ok_or_else(|| absent(s.into()))?;
+                    let EdgeShape::Curve { curve, .. } = &edge.geometry().shape else {
+                        return Err(DeleteUnsupported::Junction { vertex: v }.into());
+                    };
+                    if spokes.iter().any(|q| q.0 == s) || !shared_ok(body, plan, s, v)? {
+                        return Err(DeleteUnsupported::Junction { vertex: v }.into());
+                    }
+                    spokes.push((s, curve.clone(), v, i));
+                }
+                _ => return Err(DeleteUnsupported::Junction { vertex: v }.into()),
+            }
+        }
+    }
+    let corners = work.work_box(&BTreeSet::new())?;
+    let gap = body
+        .face(b0.face)
+        .and_then(|f| f.record().loops.get(b0.lp))
+        .and_then(|l| l.uses.get(b0.pos))
+        .map(|u| u.edge)
+        .ok_or(LocalDefect::Boundary)?;
+    let NewCurve::Pieces(pieces, _) = work.section(gap, side[0], side[1], &corners)? else {
+        return Err(refuse());
+    };
+    // The closed piece nearest the first junction.
+    let m0 = mid(nth(&chain.joins, 0)?)?;
+    let mut best: Option<(f64, &scx_ssi::analytic::IntersectionCurve)> = None;
+    for pc in &pieces {
+        if pc.curve.domain().period().is_none() {
+            continue;
+        }
+        let d = pc.curve.invert(m0, None)?.foot().distance;
+        if best.is_none_or(|(bd, _)| d < bd) {
+            best = Some((d, pc));
+        }
+    }
+    let Some((_, pc)) = best else {
+        return Err(refuse());
+    };
+    if pc.contact == Contact::Tangent {
+        return Err(DeleteUnsupported::TangentMeet { edge: gap }.into());
+    }
+    let curve = pc.curve.clone();
+    let period = curve.domain().period().ok_or_else(refuse)?;
+    // Each junction's point and parameter on the new curve, and its surviving vertex.
+    let mut at: Vec<(f64, usize)> = Vec::with_capacity(chain.joins.len());
+    let mut moved = BTreeMap::new();
+    let mut keep = Vec::with_capacity(chain.joins.len());
+    let mut places = Vec::with_capacity(chain.joins.len());
+    for (k, j) in chain.joins.iter().enumerate() {
+        let p = match spokes.iter().find(|q| j.contains(&q.2)) {
+            Some((_, c, v, i)) => {
+                let far = work.surface_of(*nth(&side, 1 - i)?)?.clone();
+                work.hit(c, &far, point(*v)?, &corners)?
+                    .ok_or_else(refuse)?
+            }
+            None => curve.point(curve.invert(mid(j)?, None)?.foot().at),
+        };
+        let inv = curve.invert(p, None)?;
+        let foot = inv.foot();
+        if foot.distance > work.tol {
+            return Err(refuse());
+        }
+        at.push((foot.at, k));
+        keep.push(j[0].min(j[1]));
+        places.push(p);
+        moved.insert(j[0], p);
+        moved.insert(j[1], p);
+    }
+    at.sort_by(|a, b| a.0.total_cmp(&b.0));
+    // Junctions apart: no new edge shrinks to a point.
+    let n = at.len();
+    for s in 0..n {
+        let (k, l) = (nth(&at, s)?.1, nth(&at, (s + 1) % n)?.1);
+        if nth(&places, k)?.distance(*nth(&places, l)?) <= work.tol {
+            return Err(refuse());
+        }
+    }
+    let pairs: Vec<(EdgeId, Curve)> = spokes.iter().map(|q| (q.0, q.1.clone())).collect();
+    let prior = placed(plan);
+    let Some(extended) = extend(work, &pairs, &moved, &prior)? else {
+        return Err(refuse());
+    };
+    // The new edges, arc `s` from the `s`th junction along the curve to the next.
+    let arcs: Vec<Extent1d> = (0..n)
+        .map(|s| {
+            let t0 = nth(&at, s)?.0;
+            let t1 = if s + 1 == n {
+                nth(&at, 0)?.0 + period
+            } else {
+                nth(&at, s + 1)?.0
+            };
+            Extent1d::new(t0, t1).ok_or_else(refuse)
+        })
+        .collect::<Result<_, _>>()?;
+    let junction: BTreeMap<VertexId, usize> = chain
+        .joins
+        .iter()
+        .enumerate()
+        .flat_map(|(k, j)| [(j[0], k), (j[1], k)])
+        .collect();
+    // Each rail's arc and sense: the arc holding its middle's foot, run from its start's
+    // junction to its end's (forward) or back.
+    let mut uses: Vec<[Option<Sense>; 2]> = vec![[None, None]; n];
+    let mut put: Vec<(Bound, usize, Sense)> = Vec::with_capacity(2 * n);
+    for (i, rails) in chain.rails.iter().enumerate() {
+        for x in rails {
+            let u = body
+                .face(x.face)
+                .and_then(|f| f.record().loops.get(x.lp))
+                .and_then(|l| l.uses.get(x.pos))
+                .ok_or(LocalDefect::Boundary)?;
+            let edge = body.edge(u.edge).ok_or_else(|| absent(u.edge.into()))?;
+            let EdgeShape::Curve {
+                curve: rc,
+                interval,
+            } = &edge.geometry().shape
+            else {
+                return Err(LocalDefect::Boundary.into());
+            };
+            let tm = curve.invert(rc.point(interval.mid()), None)?.foot().at;
+            let Some(s) = arcs.iter().position(|a| {
+                let rel = (tm - a.min()).rem_euclid(period);
+                rel > 0.0 && rel < a.max() - a.min()
+            }) else {
+                return Err(refuse());
+            };
+            let (js, je) = (nth(&at, s)?.1, nth(&at, (s + 1) % n)?.1);
+            let (jf, jt) = (
+                *junction.get(&x.from).ok_or_else(refuse)?,
+                *junction.get(&x.to).ok_or_else(refuse)?,
+            );
+            let sense = if (jf, jt) == (js, je) {
+                Sense::Forward
+            } else if (jf, jt) == (je, js) {
+                Sense::Reversed
+            } else {
+                return Err(refuse());
+            };
+            let slot = uses
+                .get_mut(s)
+                .and_then(|w| w.get_mut(i))
+                .ok_or(LocalDefect::Boundary)?;
+            if slot.replace(sense).is_some() {
+                return Err(refuse());
+            }
+            put.push((*x, s, sense));
+        }
+    }
+    // Every new edge has one use on each neighbour: opposite on neighbours with one front
+    // shell, alike on neighbours facing opposite ways (as [`ring`]).
+    let sides = |f: FaceId| -> Result<[scx_brep::ShellId; 2], LocalError> {
+        Ok(body.face(f).ok_or_else(|| absent(f.into()))?.record().sides)
+    };
+    let (f0, f1) = (sides(side[0])?, sides(side[1])?);
+    let alike = if f0 == f1 {
+        true
+    } else if f0 == [f1[1], f1[0]] {
+        false
+    } else {
+        return Err(refuse());
+    };
+    for w in &uses {
+        let [Some(s0), Some(s1)] = *w else {
+            return Err(refuse());
+        };
+        if alike == (s0 == s1) {
+            return Err(refuse());
+        }
+    }
+    let mut patch = enclose(&curve, nth(&at, 0)?.0, nth(&at, 0)?.0 + period)?;
+    for (e, (c, i)) in extended {
+        let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
+        let EdgeShape::Curve { interval: was, .. } = &edge.geometry().shape else {
+            return Err(absent(e.into()));
+        };
+        // The part added to the spoke, read in the old interval's period (as [`ring`]).
+        let shift = c
+            .domain()
+            .period()
+            .map_or(0.0, |per| ((was.mid() - i.mid()) / per).round() * per);
+        let (lo, hi) = (i.min() + shift, i.max() + shift);
+        if lo < was.min() {
+            patch = patch.union(enclose(&c, lo, was.min())?);
+        }
+        if hi > was.max() {
+            patch = patch.union(enclose(&c, was.max(), hi)?);
+        }
+        plan.spokes.insert(e, (c, i));
+    }
+    for (k, j) in chain.joins.iter().enumerate() {
+        let kv = *nth(&keep, k)?;
+        for &v in j {
+            if v != kv {
+                plan.merges.insert(v, kv);
+            }
+        }
+        plan.points.insert(kv, *nth(&places, k)?);
+    }
+    let base = plan.edges.len();
+    for (s, ivl) in arcs.iter().enumerate() {
+        let (ks, ke) = (nth(&at, s)?.1, nth(&at, (s + 1) % n)?.1);
+        plan.edges
+            .push((curve.clone(), *ivl, [*nth(&keep, ks)?, *nth(&keep, ke)?]));
+    }
+    for (x, s, sense) in put {
+        plan.touched.insert(x.face);
+        let ed = plan.edits.entry((x.face, x.lp)).or_default();
+        ed.out.insert(x.pos);
+        ed.new
+            .entry(x.pos)
+            .or_default()
+            .push((Ins::New(base + s), sense));
     }
     Ok(patch)
 }

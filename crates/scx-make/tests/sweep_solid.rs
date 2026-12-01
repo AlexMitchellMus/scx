@@ -15,7 +15,7 @@
 
 use core::f64::consts::PI;
 
-use scx_boolean::{BooleanOp, boolean_all};
+use scx_boolean::{BooleanError, BooleanOp, BooleanUnsupported, boolean_all};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::{Class, Scope};
@@ -255,13 +255,14 @@ fn frustum_along_and_across_its_axis() {
         let body = cone(&frame, [mm(big), mm(small)], mm(h), &doc())
             .unwrap()
             .body;
-        for (v, shadow) in [
-            (*frame.z() * 2.5, PI * big * big),
-            (*frame.z() * -2.5, PI * big * big),
-            (*frame.x() * -1.75, (big + small) * h),
+        // Along its axis it is a body of revolution slid along it (MR1y); across, the union.
+        for (v, shadow, route) in [
+            (*frame.z() * 2.5, PI * big * big, Route::Revolved),
+            (*frame.z() * -2.5, PI * big * big, Route::Revolved),
+            (*frame.x() * -1.75, (big + small) * h, Route::Quadric),
         ] {
             let s = sweep(&body, v).unwrap();
-            assert_eq!(s.route, Route::Quadric);
+            assert_eq!(s.route, route);
             is_solid(&s.body);
             close(volume(&s.body), own + v.length() * shadow);
         }
@@ -435,4 +436,74 @@ fn coaxial_sweeps_under_maps_are_their_closed_forms() {
         }
     }
     assert_eq!(held, 4 * 3 * 6);
+}
+
+/// Task `MR1y`: a frustum within a small ratio of a cylinder (radii 4 and `4 (1 + e)`, height 6),
+/// slid along its axis by `k` heights' worth under maps, is built to the closed form within
+/// the measure's own bound (by the revolved route but for a cone at the edge of the zone,
+/// left to the union). The volume is the frustum's plus the big
+/// end's disc times the slide (the wider end leads or trails; either way it sweeps the
+/// cylinder past it). Before `MR1y` the union of the body and its moved copy met two coaxial
+/// cones as near as the slide was short: some cases came out a sliver short (within the
+/// resolution, the cones merged), others were refused by the Boolean's classifier or pcurve,
+/// or as having no diametral plane (research 74, `MR1y` as built).
+#[test]
+fn near_cylinder_cone_along_its_axis_is_the_closed_form() {
+    use scx_testkit::relations::{self as rel, Map};
+    let doc = doc();
+    let z = Vec3::new(0.2, -0.3, 1.0);
+    let f = Frame::new(Point3::new(1.0, -2.0, 0.5), z, Vec3::new(1.0, 0.4, 0.1)).unwrap();
+    let mut maps = vec![Map::IDENTITY, rel::turned(), rel::mirrored(), rel::far()];
+    for s in [0.05, 0.2, 0.45] {
+        maps.push(rel::scaled("s", s));
+    }
+    let s = rel::scaled("s", 0.1);
+    maps.push(Map {
+        name: "turned*s",
+        affine: rel::turned().affine * s.affine,
+        scale: s.scale,
+    });
+    let (mut built, mut refused) = (0, 0);
+    for e in [1e-3, 1e-4, 2.5e-5, 1e-5, 1e-6, 1e-7, 1e-8, 1e-9] {
+        for radii in [[4.0, 4.0 * (1.0 + e)], [4.0 * (1.0 + e), 4.0]] {
+            let body = cone(&f, radii.map(mm), mm(6.0), &doc).unwrap().body;
+            let [r0, r1] = radii;
+            let big = r0.max(r1);
+            for k in [0.5_f64, 3.0, -2.0] {
+                let own = 2.0 * PI * (r0 * r0 + r0 * r1 + r1 * r1);
+                let want = own + PI * big * big * k.abs() * z.length();
+                for m in &maps {
+                    let label = format!("e {e:e} radii {radii:?} k {k} {}", m.name);
+                    let moved = if m == &Map::IDENTITY {
+                        body.clone()
+                    } else {
+                        rel::moved(&body, m).unwrap()
+                    };
+                    let s = match sweep(&moved, m.vector(z * k)) {
+                        Ok(s) => s,
+                        // The cone at the edge of the zone that `revolve` cannot place a pcurve
+                        // on goes the union, which refuses some of it by name, as on main (74
+                        // "MR1y as built", Open).
+                        Err(SweepSolidError::Boolean(BooleanError::Unsupported(
+                            BooleanUnsupported::Pcurve { .. },
+                        ))) if e == 2.5e-5 && m.name == "turned*s" => {
+                            refused += 1;
+                            continue;
+                        }
+                        Err(e) => panic!("{label}: {e:?}"),
+                    };
+                    built += 1;
+                    let got = rel::measure(&s.body).unwrap_or_else(|e| panic!("{label}: {e}"));
+                    let want = want * m.scale * m.scale * m.scale;
+                    let bound = got.volume_err + got.area * (got.accuracy + m.rounding(&got));
+                    let err = (got.volume - want).abs();
+                    assert!(err <= bound, "{label}: off by {err:e}, bound {bound:e}");
+                }
+            }
+        }
+    }
+    assert!(
+        refused <= 2 && built + refused == 384,
+        "{built} built, {refused} refused"
+    );
 }
