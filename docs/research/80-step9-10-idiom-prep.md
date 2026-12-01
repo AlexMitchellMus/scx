@@ -8544,3 +8544,52 @@ As BL36c: planes, lines and the run's cylinder are exact, the boolean certifies 
 - **`Concave`** (3 t_fillets, 10 replay): the region is added, not taken.
 - **`Rollover`** (7 replay): the ball rolled onto the next face (the pin's solver path).
 - **`Blocked`** (4782, 5158) and **`NotLine`** fillets (1080-fillet-sloped-basin-r4, 851-fillet-arc-top-edge-9-5 and full-wall-height).
+
+## EC1 as built (12-01)
+
+EC1 probe (research by @N3MI). Of the 51 post-pin fixes that mended a wrong or invalid body, 14 were left out because scx has no such operation (STEP, FCStd, DXF and STL import and export, sheet metal, drawings, sketch projection, an internal analytic-copy bound, a speed-only change) or cannot express the shape (a coil profile on a plane that misses the axis: `screw` always puts the profile in a plane holding the axis). 29 were rebuilt as our own small cases and run; 8 are Open. All 29 are in `crates/scx-offset/tests/ec1_probe.rs` (28 tests, each named by shape; the file reaches make, boolean, blend, offset, bodyq and check, so it needs no pin). Each test asserts scx's current outcome; the volumes are closed forms (Pappus, Steinmetz, rounded-box, Green's theorem on a removed corner), never pin output.
+
+**Result: 0 wrong bodies.** 19 cases come out truth (valid solid, contract passing, volume to the closed form, mostly 1e-9 relative), 8 are refused by name, and 2 end in an unnamed `Defect` on a valid input (not a body, but not a named refusal either; each has an `#[ignore]`d twin asserting the right answer).
+
+| Shape | Operation | Outcome |
+|---|---|---|
+| cone frustum, round tool overlapping its seam by 1e-5 | boolean (subtract, intersect, union) | refused `TouchSpread` |
+| rectangle turned 270 degrees, block flush on either flat cap | boolean union | truth (13.5 pi + 12) |
+| block touching a cylinder's rim at one point | boolean | truth (intersect empty; subtract and union exact) |
+| bore crossed by an equal cylinder, axis miss 0, 1e-7 | boolean subtract | truth (Steinmetz) |
+| same, axis miss 1e-5 / 1e-3 | boolean subtract | DEFECT `LooseSection` / `Loops` (twin ignored) |
+| equal cylinders end to end, overlap = tolerance | boolean union | truth |
+| equal cylinders side by side, overlap = tolerance / 2 x tolerance | boolean union | refused `Pcurve` / DEFECT `Classify` (twin ignored) |
+| slot tool with a corner on a cylinder's rim; tools touching along a line or a point | boolean subtract | truth |
+| two separate blocks, box joined flush on one | boolean union | truth |
+| pointed cone at 1e5 and 1e7 from the origin | make | truth, valid |
+| plate with a boss tangent to its edge, closed shell | shell | truth (cavity = plate core + boss core) |
+| plate with a pad of width 2t, narrower, narrower and turned, wider | shell | truth (a pad with no cavity of its own stays solid) |
+| plate with a hemispherical dome, wall = radius / less | shell | refused `WallTooThin` / `TopologyChanges` |
+| stepped block, upper floor moved down; each floor moved past the other | offset_faces | truth |
+| cylinder top rim rounded, seam turned seven ways | blend | truth, equal at every turn |
+| ball cut by a plane, rim rounded | blend | truth (Green's theorem) |
+| sealed box pocket, all 12 edges rounded | blend | truth (rounded-box void) |
+| post foot touching the disk rim at a point, chamfered | blend | refused `Cliff` (together or singly) |
+| profile with a split arc, turned, then rim rounded | revolve, blend | truth (the split arcs stay two faces) |
+| closed rounded path, profile edge clear of the corner centre | sweep | truth |
+| same, edge on a corner centre or within 1e-7 of it | sweep | refused `TightArc` (conservative) |
+| profile with a hole round a closed path | sweep | truth |
+| screw of a rectangle beside the axis; profile across the axis | screw | truth / refused `Axis` |
+| coiled round wire; cut from a shaft end | screw, boolean | wire truth / cut refused `Nurbs` |
+| plate turned a whole turn in its own plane | sweep_solid | truth |
+| loft through three circles, certified box | tight_body_box | truth (within 1e-4 of 5) |
+| rays tangent, shallow and near axial | pick | truth (a ray within the coincidence zone of tangent gives one touch at its closest point) |
+| very short arc extruded; arc 1e-7 short of a turn | extrude, region | truth / refused `Degenerate Short` |
+
+**Defects, with suspected causes.** (1) The bore crossed by an equal-radius cylinder with the axis miss between the tolerance and a few thousandths: the two intersection branches pass within a tolerance zone of crossing at the singular points, and the section stage cannot close them into loops (`LooseSection` at 1e-5, `Loops` at 1e-3); an exact crossing and a miss of 1e-7 build. (2) Equal cylinders overlapping side by side by twice the tolerance: the lens between them is thinner than the classifier's zone and a face classification is undecided (`Classify`); at one tolerance the pcurve of a face is refused by name (`Pcurve`). Both should be a body or a named refusal.
+
+**Refusals worth a second look.** The closed-path sweep refuses a profile edge within 1e-7 of a corner centre (`TightArc`), where the profile does not reach the centre; the refusal is conservative, not wrong. The post foot touching the rim refuses at the touching vertex (`Cliff`) however the edges are asked.
+
+**Work counts.** No existing code path changed: none added.
+
+**Checks.** `cargo test -p scx-offset --test ec1_probe`: "26 passed; 0 failed; 2 ignored" (the ignored are the two defect twins); fmt and clippy on scx-offset, xtask lint, see the hand-back.
+
+### Open
+
+Not probed: thicken of a split closed sheet and of a seamed sheet (no sheet-split operation to build them); stitch of a closed shell whose regions are all void; a draft that must keep exact trims; a dome on a chamfered base, shelled; a shell of a lofted neck on a cylinder; a shell of a cut sphere with a hole 1e-4 from its rim; the arc-area bound of a region. Each is a small shape with a closed form when picked up.
