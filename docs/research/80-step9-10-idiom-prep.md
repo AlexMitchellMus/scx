@@ -8795,3 +8795,46 @@ EC3 trigger matrix (research by @N3MI). `crates/scx-offset/tests/ec3_matrix.rs` 
 **EC1 Open shapes.** Run as cells: thicken of a seamed cylinder sheet T (the closed turned sheet R `Sheet`); stitch of a closed turned sheet into a solid T; a drafted block T (frustum closed form); a dome on a chamfered block, and its closed shell, T (core by exact integration of the chamfer planes plus the spherical cap); the neck on a cylinder R `Nurbs`; a ball cut by a plane with a hole 1e-4 from the rim builds and its shell is R `TopologyChanges`; the area of arc segments from 0.1 to 2 pi - 1e-3 radians equals its closed form to 1e-12. The thicken of a split closed loft has no scx operation to split a sheet, so it is the seamed cylinder sheet instead.
 
 **Work counts.** No existing code path changed: none added.
+## BL52c as built (12-01)
+
+**Scope landed: the certified closing piece as a public mechanism; the trace, net and insert wiring is Open.** `scx_surface::blend` gains `Blend::tangent_close(&RailKnot, t_end, end: [Point2; 2], tol) -> Result<TangentClose, RailError>` and the cause `RailError::Open { t, gap }` (`rail_tangent_open`), with truth tests. The trace does not call it yet, so no outcome or count moves: the six tangent-end calls keep `trace_tangent_end`.
+
+**What the pin does (kept as the order, left as the proof).** As "80 BL52b as built" records: an uncertified march toward the tangent point, a `TangentPoint` flag where the offset normals are parallel within `100 * EFF_ZERO`, a `1e-3` one-sided difference there, the branch picked from the regular end. Kept: march from the regular end, close at the vertex. Left: every uncertified step.
+
+**Finding: neither A nor C as ruled can be certified from floating-point data (design decision, proposed ruling).**
+- *A, the blow-up.* Dividing the normal row by `s²` is bounded at `s = 0` only if `F(x_e, t_e) = 0` and the normal row's Jacobian vanishes there exactly. Both say the supports are exactly tangent at the vertex: six equations (offset points equal, normals parallel, plane row) in five unknowns. An overdetermined root is not provable by interval methods from float data; on a perturbed model the X of branches becomes an avoided crossing and no `x_e` exists. Carrying `x_e` as an interval does not help: the residual `δ ≠ 0` over `s²` is still unbounded.
+- *C, root exclusion on a shell or box faces.* On the equal tee the normal row along the null direction has no `α²` term (`νᵀHν = 0`): the second branch lies in the end plane, so at `t = t_e` the whole null line is a root to second order and no box face about `x_e` excludes roots. The exclusion cannot hold on any interval reaching `t_e`.
+- *Built instead: backward error.* The closing piece runs straight in each support's parameters from the last certified knot's stored feet to the vertex's feet (the vertex inverted onto each support), the spine parameter straight alongside. Each pair of feet is a pair of points on the supports, so the ball about `v_k = f_k + r_k m_k` is tangent to support `k` at `f_k`. The piece is proved to keep `|v_1 - v_2| <= gap`. The proof uses the station's system in the centred form along the chord, `g(mid) + (J(cell) d) [s - s_m]`, over cells of the chord parameter, each halved while above `tol`, at most 64 cells. The ball about the offset points' middle then stands within `gap / 2` of tangent to both supports everywhere on the piece. That is a round within `gap / 2`, whichever branch the exact system would take through the gap.
+- **For:** certified on exact and perturbed models alike; no third derivatives or nested dual; it serves the peg and edge-tangent calls, which A's increment C could not; it needs no branch identity, because every built ball is checked.
+- **Against:** a backward bound, not a forward one. It does not say where the exact round's rails are in the gap, only that the built ones form a round within `gap / 2`. The edge accuracy recorded for the closing piece must carry that meaning. A box enclosure in place of the centred form bounds only by the cell's width (first tried: 0.03 on a 2-unit wedge chord at 64 cells).
+- **Adversarial check:** could the piece be a wrong body within tolerance? Only through a ball that is far from tangent, and every ball is bounded. Could it join the wrong branch? Both ends are checked stations and every ball between them is bounded, so a jump would show as a gap. Far from the vertex the gap grows (2.4e-6 from `t = 1e-2` on the R5 tee, real chord error), and an end off the tangent point is refused (test). Could it hide a missing round over a long gap? The trace calls it only from its last certified knot, at the tangent end it already detects.
+
+**Measurement (uncommitted local build, guard lifted, `BL52C_MEASURE` read in `trace.rs`; reverted, never committed).** The march's last knot to the vertex, `tol` the part's `5e-6`:
+
+| Call | Gap closed (in `t`) | Proved `gap` | Cells | Time |
+|---|---|---|---|---|
+| equal-tube-tee r2 #12 | 2.4e-7 | 1.1e-12 | 1 | 29 µs |
+| tee-equal #3 | 2.2e-7 | 5.5e-13 | 1 | 30 µs |
+| edge-tangent into cylinder #3 | 3.6e-5 | 1.1e-11 | 1 | 32 µs |
+| peg r2 #3 | 3.6e-5 | 1.1e-11 | 1 | 32 µs |
+| peg r1.5/r3 #3 | 5.1e-5 | 2.8e-11 | 1 | 34 µs |
+| y-120 #3 | 1.5e-7 | 1.4e-13 | 1 | 31 µs |
+
+The edge-tangent call and peg r2 report the same edge and numbers: the same part and edge. Each tangent end closes in one cell at bounds five to seven orders below tolerance. y-120 closes as well, but it stays refused per BL52b until a truth exists.
+
+**Work counts.** No existing path changes: `gap_along` is new and only `tangent_close` calls it. The closing piece costs one cell, i.e. two system enclosures (the middle point and the cell), about 30 µs per tangent end on these calls; at most 127 cells where the bound needs cutting.
+
+**Tests (scx-surface `blend::close::tests`).**
+- `closes_an_equal_tee_at_its_tangent_point`: two equal cylinders (R 5 / r 1 and R 2 / r 0.75), knots at `t = 1e-3, 1e-4, 1e-5`. The station matches the closed-form centre; the end's offset points meet at `(0, 0, R + r)`. At 65 samples the closed-form normals' offset distance lies within the proved `gap`, and `gap <= 1e-6`.
+- `refuses_an_end_off_the_tangent_point`: `rail_tangent_open`; `Order` for `t_end` equal to the knot's or NaN.
+- `a_wedge_closes_on_its_straight_rails`: on straight exact rails `gap <= 1e-12`; feet moved 1e-3 are refused at tolerance 1e-5.
+- No test removed or changed. No difftest entry: the pin has no comparable function (its tangent point is a flag on a march, not a closing check).
+
+**Sources.** The pin's fillet solver (`c3_trace_start`, the tangent-point step), `fillet_geom/tangent_end_rib.rs` and `certificate.rs`. Sommese and Wampler ch. 10 (endgames; why A needs an exact singular root). Neumaier, *Interval Methods* §2.3 (centred forms) and §5 (Krawczyk). Higham, *Accuracy and Stability of Numerical Algorithms* ch. 1 (backward error as the certificate when the forward problem is ill-posed). Hoschek and Lasser §14 (rolling-ball blends).
+
+**Open.**
+1. Trace: at a tangent end, call `tangent_close` from the march's last knot in place of `trace_tangent_end`. This is a new `TraceEnd` vertex kind; trace.rs belongs to BL45c, so it should be a small separate function there.
+2. The rail's stored closing piece (a straight Bézier span) with its accuracy recorded as `gap / 2` (backward), not a `RailSpan` deviation.
+3. The face net over the closing piece, its bound from the same `gap`.
+4. The insert end kind for rails meeting at a vertex.
+5. Truth checks once built: edge-tangent against its volume interval [9395, 9622]; tee-equal, equal-tube-tee and the pegs against a fine mesh. y-120 stays refused.

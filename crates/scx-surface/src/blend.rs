@@ -53,12 +53,14 @@ use scx_num::vector3d::Point3;
 
 use crate::Surface;
 
+pub use close::TangentClose;
 pub use exact::ExactRound;
 pub use law::{LAW_VALUES, Law, LawError, LawRound, Measure};
 pub use net::{BlendNet, NetError, NetFit, SpanBound, SpanProof, Undecided};
 pub use offset::{NoIdentityCause, OffsetBlendError};
 pub use rail::{KnotCrossing, KnotLine, RailError, RailKnot, RailSpan, RailSweep, rail_curve};
 
+mod close;
 mod exact;
 mod law;
 mod net;
