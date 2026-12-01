@@ -14,6 +14,7 @@ use core::any::{Any, TypeId};
 use std::collections::BTreeMap;
 
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::hash::{Rng, mix};
 use scx_num::units::Accuracy;
 
@@ -496,6 +497,50 @@ pub enum WarningKind {
     /// The entity's accuracy is past the resolution it now lives under: it stays as it is
     /// and is not within the resolution (09 §3; `rebase`).
     AccuracyPastResolution,
+    /// The entity's recorded accuracy, or a bound of one of an edge's uses, is
+    /// [`Basis::Sampled`](scx_num::cert::Basis::Sampled): built by a ported pin method
+    /// ([`Owed::pin_method`]) that scx has not certified, so it is not a bound. `owed`
+    /// names the missing proof (04 §1, 12-01).
+    Sampled {
+        /// The missing proof.
+        owed: Owed,
+    },
+}
+
+/// One [`WarningKind::Sampled`] warning per edge or vertex of `body` that carries a Sampled
+/// record (an edge's own, or a bound of one of its uses), in entity order, naming the
+/// least owed proof among them. Empty when nothing in `body` is Sampled. An operation that
+/// builds or carries Sampled records adds these to its [`Report`].
+#[must_use]
+pub fn sampled_warnings(body: &Brep) -> Vec<Warning> {
+    let least = |a: Option<Owed>, b: Option<Owed>| match (a, b) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    };
+    let mut out = Vec::new();
+    for e in body.edges() {
+        let own = e.accuracy().and_then(|r| r.basis.owed());
+        let owed = e
+            .uses()
+            .filter_map(|u| u.bound().and_then(|r| r.basis.owed()))
+            .fold(own, |a, o| least(a, Some(o)));
+        if let Some(owed) = owed {
+            out.push(Warning {
+                entity: Entity::Edge(e.id()),
+                kind: WarningKind::Sampled { owed },
+            });
+        }
+    }
+    for v in body.vertices() {
+        if let Some(owed) = v.accuracy().and_then(|r| r.basis.owed()) {
+            out.push(Warning {
+                entity: Entity::Vertex(v.id()),
+                kind: WarningKind::Sampled { owed },
+            });
+        }
+    }
+    out.sort();
+    out
 }
 
 /// A result that is right but the caller may want to know of.
