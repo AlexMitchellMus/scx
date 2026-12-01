@@ -23,8 +23,8 @@ use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
 use scx_surface::blend::{
-    Blend, ExactRound, Law, Measure, RailError, RailKnot, RailSpan, Section, Side, Size as DefSize,
-    Station, Support, TangentClose, rail_curve_closed,
+    Blend, ExactRound, JointEnd, KnotLine, Law, Measure, NetJoint, RailError, RailJoint, RailKnot,
+    RailSpan, Section, Side, Size as DefSize, Station, Support, TangentClose, rail_curve_closed,
 };
 
 use crate::TraceError;
@@ -112,6 +112,7 @@ pub struct Run {
     ends: [[TraceEnd; 2]; 2],
     exact: Option<ExactRound>,
     closed: Option<Closed>,
+    joints: Vec<NetJoint>,
     closes: [Option<TangentClose>; 2],
 }
 
@@ -132,6 +133,13 @@ impl Run {
     #[must_use]
     pub const fn blend(&self) -> &Blend {
         &self.blend
+    }
+
+    /// The rail joints the trace crossed, in increasing spine parameter: the blend's net is
+    /// built across them ([`Blend::to_nurbs_across`]).
+    #[must_use]
+    pub fn joints(&self) -> &[NetJoint] {
+        &self.joints
     }
 
     /// The certified spans, in increasing spine parameter, covering both rails' runs; none
@@ -390,6 +398,7 @@ struct Leg {
     exits: [Option<[f64; 2]>; 2],
     reached: f64,
     out: bool,
+    joints: Vec<NetJoint>,
     close: Option<TangentClose>,
 }
 
@@ -402,6 +411,9 @@ struct Tracer<'a> {
     tol: f64,
     /// The asked size's scale, for the knife-edge rule on a boundary edge at a join.
     scale: f64,
+    /// The joint a span with an end at its parameter owes (a [`RailJoint`]'s side of it),
+    /// where this tracer's blend is one piece of a support crossed there.
+    entry: Option<JointEnd>,
     /// At the run's start and end, where the round vanishes ([`vanishing`]): the edge's
     /// parameter and vertex there.
     vanish: [Option<(f64, VertexId)>; 2],
@@ -541,6 +553,7 @@ fn run(
         edge_t: [ta, tb],
         tol,
         scale: asked.scale().mm(),
+        entry: None,
         vanish: [None, None],
     };
 
@@ -589,9 +602,13 @@ fn run(
                 ends: m.ends,
                 exact: Some(m.exact),
                 closed: Some(m.closed),
+                joints: Vec::new(),
                 closes: [None, None],
             });
         }
+    }
+    if let Some(face) = seam_crossed(body, e, reading.faces) {
+        return Err(TraceError::AtSeam { edge: e, face });
     }
     // a march toward an end where the faces meet tangentially never reaches it: the rails'
     // system turns singular there, and the run closes on the vertex (Tracer::close)
@@ -693,19 +710,97 @@ fn march_run(
         }
     }
     budget.charge(1)?;
-    let k0 = tracer
-        .blend
-        .rail_knot(&first)
-        .map_err(|cause| TraceError::Rail { edge: e, cause })?;
-    if tracer.folds(&k0) {
-        return Err(TraceError::Folds { edge: e, t: tm });
-    }
-
-    let fwd = tracer.march(&k0, 1.0, lims[1], end_join, budget, stop)?;
-    let bwd = tracer.march(&k0, -1.0, lims[0], start_join, budget, stop)?;
+    let mut start_joint = None;
+    // the first station on a knot line, or within its rate probe of one: the march leaves
+    // the joint there both ways, on the far piece forward and the near piece back
+    // (research 80, `BL45c` decision 3)
+    let (k0, start) = match tracer.blend.rail_knot(&first) {
+        Ok(k0) => {
+            let line = k0.rate_knot_line().and_then(|_| {
+                let r = 0.5 * JOINT_REACH;
+                tracer.crossed_line(k0.ahead(-r), k0.ahead(r))
+            });
+            let tc = line.map_or(tm, |l| {
+                let i = 2 * l.support + usize::from(l.axis == ParamAxis::V);
+                let (x, v) = (
+                    k0.x().get(i).copied().unwrap_or(f64::NAN),
+                    k0.velocity().get(i).copied().unwrap_or(f64::NAN),
+                );
+                let lead = (l.knot - x) / v;
+                if lead.abs() <= JOINT_REACH {
+                    tm + lead
+                } else {
+                    tm
+                }
+            });
+            (Some(k0), line.map(|l| (l, tc, k0.ahead(tc - tm), None)))
+        }
+        Err(cause @ RailError::KnotLine { .. }) => {
+            let near = |x: Ivl, m: f64| {
+                let r = (x.hi - x.lo).max(1e-9 * (1.0 + m.abs()));
+                [m - r, m + r]
+            };
+            let [p, q] = first.uv();
+            let [u1, v1, u2, v2] = first.proved();
+            let ([a0, b0], [a1, b1], [a2, b2], [a3, b3]) =
+                (near(u1, p.x), near(v1, p.y), near(u2, q.x), near(v2, q.y));
+            let line = tracer
+                .crossed_line(
+                    [Point2::new(a0, a1), Point2::new(a2, a3)],
+                    [Point2::new(b0, b1), Point2::new(b2, b3)],
+                )
+                .ok_or(TraceError::Rail { edge: e, cause })?;
+            (None, Some((line, tm, first.uv(), Some(cause))))
+        }
+        Err(cause) => return Err(TraceError::Rail { edge: e, cause }),
+    };
+    let joint = match start {
+        Some((line, tc, seed, cause)) => {
+            budget.charge(6)?;
+            match (tracer.blend.rail_joint(line, tc, seed, 1.0), cause) {
+                (Ok(joint), _) => Some(joint),
+                (Err(_), Some(cause)) => return Err(TraceError::Rail { edge: e, cause }),
+                // the march from the first knot meets the line as any knot's would
+                (Err(_), None) => None,
+            }
+        }
+        None => None,
+    };
+    let (fwd, bwd) = match (joint, k0) {
+        (Some(joint), _) => {
+            if tracer.folds(&joint.near_knot) || tracer.folds(&joint.far_knot) {
+                return Err(TraceError::Folds { edge: e, t: tm });
+            }
+            start_joint = Some(joint.net);
+            let ahead = tracer.on(joint.far, joint.far_end);
+            let back = tracer.on(joint.near, joint.near_end);
+            (
+                ahead.march(&joint.far_knot, 1.0, lims[1], end_join, budget, stop)?,
+                back.march(&joint.near_knot, -1.0, lims[0], start_join, budget, stop)?,
+            )
+        }
+        (None, Some(k0)) => {
+            if tracer.folds(&k0) {
+                return Err(TraceError::Folds { edge: e, t: tm });
+            }
+            (
+                tracer.march(&k0, 1.0, lims[1], end_join, budget, stop)?,
+                tracer.march(&k0, -1.0, lims[0], start_join, budget, stop)?,
+            )
+        }
+        (None, None) => return Err(TraceError::Stopped),
+    };
 
     let mut spans: Vec<RailSpan> = bwd.spans.iter().rev().copied().collect();
     spans.extend(fwd.spans.iter().copied());
+    let joints: Vec<NetJoint> = bwd
+        .joints
+        .iter()
+        .rev()
+        .chain(start_joint.iter())
+        .chain(fwd.joints.iter())
+        .copied()
+        .collect();
     let vanish = |leg: &Leg, i: usize| {
         leg.close
             .and_then(|_| tracer.vanish.get(i).copied().flatten())
@@ -765,6 +860,7 @@ fn march_run(
         ends,
         exact,
         closed: None,
+        joints,
         closes: [bwd.close, fwd.close],
     })
 }
@@ -829,6 +925,15 @@ fn tangent_end(
     let [b0, b1] = r.into;
     Ok(b1.dot(n0).abs() <= TANGENT_END && b0.dot(n1).abs() <= TANGENT_END && b0.dot(b1) <= 0.0)
 }
+
+/// How far along `t` past a knot a march looks for the knot line its rate's probe met
+/// where its step is empty ([`Tracer::cross`]): the probe's length.
+const JOINT_REACH: f64 = 1.0 / 1024.0;
+
+/// How many times a march halves a step whose span meets a knot line it cannot cross
+/// there before the refusal stands: the span's box is wider than the rails' path, so a
+/// line it touches may be met only closer in, or crossed only from closer to it.
+const JOINT_HALVINGS: u32 = 12;
 
 /// The centre march's step, as a share of the edge's length.
 const CENTRE_STEPS: f64 = 256.0;
@@ -1118,6 +1223,34 @@ fn crosses_knot(s: &Surface, from: Point2, to: Point2) -> bool {
 }
 
 /// A rail standing in before the trace has built one: the line through the seed.
+/// The face of `faces` whose own seam a rail along closed edge `e` must cross
+/// ([`TraceError::AtSeam`]): a NURBS face with no period, whose loop holding `e` holds another
+/// edge twice. That edge cuts the face, so `e` runs in `uv` from one side of the cut to the
+/// other, and so does each rail beside it (its strip to the edge lies in the face), yet
+/// closes on itself in space: it meets the cut. Topology and the surface's kind only, so a
+/// rail that would stop at the seam is refused before its march.
+fn seam_crossed(body: &Brep, e: EdgeId, faces: [FaceId; 2]) -> Option<FaceId> {
+    let edge = body.edge(e)?;
+    if edge.start().id() != edge.end().id() {
+        return None;
+    }
+    faces.into_iter().find(|&f| {
+        body.face(f).is_some_and(|face| {
+            let d = face.surface().domain();
+            matches!(face.surface(), Surface::Nurbs(_))
+                && d.u.period().is_none()
+                && d.v.period().is_none()
+                && face.loops().any(|lp| {
+                    let twice = |x: EdgeId| lp.uses().filter(|u| u.record().edge == x).count() == 2;
+                    lp.uses().any(|u| u.record().edge == e)
+                        && lp
+                            .uses()
+                            .any(|u| u.record().edge != e && twice(u.record().edge))
+                })
+        })
+    })
+}
+
 fn placeholder(seed: Point2) -> Result<Curve2, TraceError> {
     Line2::new(seed, Vec2::new(1.0, 0.0))
         .map(Curve2::Line)
@@ -1177,11 +1310,106 @@ impl Tracer<'_> {
 
     /// The span between two knots, in increasing parameter.
     fn span(&self, a: &RailKnot, b: &RailKnot) -> Result<RailSpan, RailError> {
-        if a.t() < b.t() {
-            self.blend.rail_span(a, b)
-        } else {
-            self.blend.rail_span(b, a)
+        let (a, b) = if a.t() < b.t() { (a, b) } else { (b, a) };
+        match &self.entry {
+            Some(j) if a.t() == j.t || b.t() == j.t => self.blend.rail_span_at(a, b, j),
+            _ => self.blend.rail_span(a, b),
         }
+    }
+
+    /// This tracer on `blend`, a span with an end at `entry`'s parameter owing it.
+    fn on(&self, blend: Blend, entry: JointEnd) -> Self {
+        Tracer {
+            blend,
+            entry: Some(entry),
+            ..*self
+        }
+    }
+
+    /// The one interior knot line of a NURBS support that the feet cross from `from` to
+    /// `to` (each knot between them, ends included); `None` for none or more than one.
+    fn crossed_line(&self, from: [Point2; 2], to: [Point2; 2]) -> Option<KnotLine> {
+        let mut found = None;
+        for (support, (s, (a, b))) in self
+            .blend
+            .supports()
+            .iter()
+            .zip(from.iter().zip(&to))
+            .enumerate()
+        {
+            let Surface::Nurbs(n) = s.surface() else {
+                continue;
+            };
+            for (axis, p, q) in [(ParamAxis::U, a.x, b.x), (ParamAxis::V, a.y, b.y)] {
+                let kv = n.knot_vector(axis);
+                let d = kv.domain();
+                let (lo, hi) = (p.min(q), p.max(q));
+                let mut last = f64::NAN;
+                for &k in kv.knots() {
+                    if k == last || !(d.min() < k && k < d.max()) || !(lo <= k && k <= hi) {
+                        continue;
+                    }
+                    last = k;
+                    if found.is_some() {
+                        return None;
+                    }
+                    found = Some(KnotLine {
+                        support,
+                        axis,
+                        knot: k,
+                    });
+                }
+            }
+        }
+        found
+    }
+
+    /// The march's step from `cur` towards `t1` (along `dir`) across the one knot line the
+    /// rails meet there, as the pin crosses a `C0` knot with a sided station (research 80,
+    /// `BL45c` decision 3): the [`RailJoint`] past `cur`, the tracer on its near piece and
+    /// its span from `cur` to the joint. `None` where the line is not found or the joint
+    /// is not proved (the caller's refusal stands).
+    fn cross(
+        &self,
+        cur: &RailKnot,
+        t1: f64,
+        dir: f64,
+        budget: &mut Budget,
+    ) -> Result<Option<(Self, RailSpan, RailJoint)>, TraceError> {
+        let reach = (t1 - cur.t()).abs().max(JOINT_REACH);
+        let from = cur.station().uv();
+        let Some(line) = self.crossed_line(from, cur.ahead(dir * reach)) else {
+            return Ok(None);
+        };
+        // the crossing predicted along the crossed unknown's stored rate
+        let i = 2 * line.support + usize::from(line.axis == ParamAxis::V);
+        let (x, v) = (
+            cur.x().get(i).copied().unwrap_or(f64::NAN),
+            cur.velocity().get(i).copied().unwrap_or(f64::NAN),
+        );
+        let lead = (line.knot - x) / v;
+        let tc = cur.t()
+            + if lead * dir >= 0.0 && lead.abs() <= reach {
+                lead
+            } else {
+                dir * reach
+            };
+        budget.charge(6)?;
+        let Ok(joint) = self
+            .blend
+            .rail_joint(line, tc, cur.ahead(tc - cur.t()), dir)
+        else {
+            return Ok(None);
+        };
+        if !((joint.t - cur.t()) * dir > 0.0) {
+            return Ok(None);
+        }
+        let near = self.on(joint.near.clone(), joint.near_end);
+        budget.charge(2)?;
+        let Ok(span) = near.span(cur, &joint.near_knot) else {
+            return Ok(None);
+        };
+        Ok(Some((near, span, joint)))
     }
 
     /// The next step's length from `k`, the least of three rules decided at the knot:
@@ -1349,6 +1577,10 @@ impl Tracer<'_> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Leg, TraceError> {
+        let mut here = Tracer {
+            blend: self.blend.clone(),
+            ..*self
+        };
         let mut cur = *k0;
         let mut h_prev: Option<(f64, f64)> = None;
         let mut open = [true, true];
@@ -1357,42 +1589,86 @@ impl Tracer<'_> {
             exits: [None, None],
             reached: k0.t(),
             out: false,
+            joints: Vec::new(),
             close: None,
         };
+        // the step's cap while a knot line refuses it, and how often it has been halved
+        let mut shorter: Option<(f64, u32)> = None;
         while open.iter().any(|&o| o) && (limit - cur.t()) * dir > 0.0 {
             stop.check()?;
             let rem = (limit - cur.t()).abs();
-            let mut h = self.step(&cur);
+            let mut h = here.step(&cur);
             if let Some((p, b)) = h_prev {
-                h = h.min(p * grow(AIM * self.tol, b));
+                h = h.min(p * grow(AIM * here.tol, b));
+            }
+            // a knot line's refusal caps the step; where the rate's probe met the line and
+            // gave none, the cap is the step (its span's proof still decides it)
+            if let Some((cap, _)) = shorter {
+                h = if h > 0.0 { h.min(cap) } else { cap };
             }
             // no step: where the rate's probe met a knot line, that is the cause, not the
             // empty span the march would ask for next (research 80, `BL45`)
             if !(h > 0.0)
                 && let Some(cause) = cur.rate_knot_line()
             {
-                return Err(TraceError::Rail {
-                    edge: self.edge,
+                let refused = TraceError::Rail {
+                    edge: here.edge,
                     cause,
-                });
+                };
+                let t1 = cur.t();
+                let cap = shorter.map_or(0.25 * JOINT_REACH, |(c, _)| 0.5 * c);
+                here = here.cross_or_shorten(
+                    &mut cur,
+                    &mut leg,
+                    &mut h_prev,
+                    &mut shorter,
+                    (open, 2.0 * cap, t1, dir),
+                    refused,
+                    budget,
+                )?;
+                continue;
             }
             if leg.spans.len() >= MAX_SPANS {
                 return Err(TraceError::Stalled {
-                    edge: self.edge,
+                    edge: here.edge,
                     t: cur.t(),
                     step: h,
                 });
             }
             let t1 = if h >= rem { limit } else { cur.t() + dir * h };
-            self.knot_free(&cur, t1)?;
-            let next = self.knot_at(&cur, t1, budget);
+            if let Err(refused) = here.knot_free(&cur, t1) {
+                here = here.cross_or_shorten(
+                    &mut cur,
+                    &mut leg,
+                    &mut h_prev,
+                    &mut shorter,
+                    (open, h, t1, dir),
+                    refused,
+                    budget,
+                )?;
+                continue;
+            }
+            let next = here.knot_at(&cur, t1, budget);
             let (knot, span) = match next {
                 Ok(x) => x,
-                Err(TraceError::Rail {
-                    cause: cause @ RailError::KnotLine { .. },
-                    edge,
-                }) => return Err(TraceError::Rail { edge, cause }),
-                Err(err) if !self.inside_edge(t1) => {
+                Err(
+                    refused @ TraceError::Rail {
+                        cause: RailError::KnotLine { .. },
+                        ..
+                    },
+                ) => {
+                    here = here.cross_or_shorten(
+                        &mut cur,
+                        &mut leg,
+                        &mut h_prev,
+                        &mut shorter,
+                        (open, h, t1, dir),
+                        refused,
+                        budget,
+                    )?;
+                    continue;
+                }
+                Err(err) if !here.inside_edge(t1) => {
                     // past the edge's end the trace runs out where it cannot continue
                     let _ = err;
                     leg.out = true;
@@ -1400,9 +1676,10 @@ impl Tracer<'_> {
                 }
                 Err(err) => return self.close(&cur, dir, leg, err, budget, stop),
             };
-            if self.folds(&knot) {
+            shorter = None;
+            if here.folds(&knot) {
                 return Err(TraceError::Folds {
-                    edge: self.edge,
+                    edge: here.edge,
                     t: knot.t(),
                 });
             }
@@ -1411,7 +1688,7 @@ impl Tracer<'_> {
             let mut found: [Option<([f64; 2], Station)>; 2] = [None, None];
             for (j, slot) in found.iter_mut().enumerate() {
                 if open.get(j).copied().unwrap_or(false) {
-                    *slot = self.exit(j, &cur, &knot, &span, dir, budget)?;
+                    *slot = here.exit(j, &cur, &knot, &span, dir, budget)?;
                 }
             }
             // a rail that reaches a join on the smooth edge its face continues across is
@@ -1422,7 +1699,7 @@ impl Tracer<'_> {
                 for (j, slot) in found.iter_mut().enumerate() {
                     if let Some((bracket, _)) = slot
                         && bracket[1] == limit
-                        && self.on_seam_at_join(j, v, knot.station(), budget, stop)?
+                        && here.on_seam_at_join(j, v, knot.station(), budget, stop)?
                     {
                         *slot = None;
                     }
@@ -1445,18 +1722,18 @@ impl Tracer<'_> {
                     .blend
                     .rail_knot(&st)
                     .map_err(|cause| TraceError::Rail {
-                        edge: self.edge,
+                        edge: here.edge,
                         cause,
                     })?;
-                if self.folds(&kout) {
+                if here.folds(&kout) {
                     return Err(TraceError::Folds {
-                        edge: self.edge,
+                        edge: here.edge,
                         t: kout.t(),
                     });
                 }
                 budget.charge(2)?;
-                let cut = self.span(&cur, &kout).map_err(|cause| TraceError::Rail {
-                    edge: self.edge,
+                let cut = here.span(&cur, &kout).map_err(|cause| TraceError::Rail {
+                    edge: here.edge,
                     cause,
                 })?;
                 for (i, f) in found.iter().enumerate() {
@@ -1483,6 +1760,77 @@ impl Tracer<'_> {
             leg.reached = cur.t();
         }
         Ok(leg)
+    }
+
+    /// The march's answer to a step from `cur` refused at a knot line: the joint across it
+    /// ([`Tracer::joint`], the tracer on the far piece), else the same tracer with the step
+    /// capped at half of `h` ([`JOINT_HALVINGS`] times at most, then `refused`).
+    #[allow(clippy::too_many_arguments)]
+    fn cross_or_shorten(
+        &self,
+        cur: &mut RailKnot,
+        leg: &mut Leg,
+        h_prev: &mut Option<(f64, f64)>,
+        shorter: &mut Option<(f64, u32)>,
+        (open, h, t1, dir): ([bool; 2], f64, f64, f64),
+        refused: TraceError,
+        budget: &mut Budget,
+    ) -> Result<Self, TraceError> {
+        let halved = shorter.map_or(0, |(_, n)| n);
+        match self.joint(cur, leg, h_prev, open, t1, dir, refused, budget)? {
+            Some(far) => {
+                *shorter = None;
+                Ok(far)
+            }
+            None if halved < JOINT_HALVINGS && h > 0.0 => {
+                *shorter = Some((0.5 * h, halved + 1));
+                Ok(Tracer {
+                    blend: self.blend.clone(),
+                    ..*self
+                })
+            }
+            None => Err(refused),
+        }
+    }
+
+    /// The march's step across a knot line from `cur` towards `t1` ([`Tracer::cross`]):
+    /// the near span pushed onto `leg`, `cur` moved to the far piece's knot at the joint,
+    /// and the tracer on the far piece returned. `None` where no joint is proved from `cur`
+    /// (the march shortens its step, [`JOINT_HALVINGS`]); `refused` where the near span
+    /// leaves an open rail's face or the far knot folds.
+    #[allow(clippy::too_many_arguments)]
+    fn joint(
+        &self,
+        cur: &mut RailKnot,
+        leg: &mut Leg,
+        h_prev: &mut Option<(f64, f64)>,
+        open: [bool; 2],
+        t1: f64,
+        dir: f64,
+        refused: TraceError,
+        budget: &mut Budget,
+    ) -> Result<Option<Self>, TraceError> {
+        let Some((near, span, joint)) = self.cross(cur, t1, dir, budget)? else {
+            return Ok(None);
+        };
+        for (j, o) in open.iter().enumerate() {
+            if *o
+                && near
+                    .exit(j, cur, &joint.near_knot, &span, dir, budget)?
+                    .is_some()
+            {
+                return Err(refused);
+            }
+        }
+        if self.folds(&joint.far_knot) {
+            return Err(refused);
+        }
+        *h_prev = Some(((joint.t - cur.t()).abs(), worst(&span)));
+        leg.spans.push(span);
+        leg.joints.push(joint.net);
+        leg.reached = joint.t;
+        *cur = joint.far_knot;
+        Ok(Some(self.on(joint.far, joint.far_end)))
     }
 
     /// `Ok` unless the step from `cur` to `t1`, predicted along the rails' stored

@@ -158,3 +158,64 @@ fn the_pieces_either_side_of_a_line_are_both_reached() {
         h.p
     );
 }
+
+#[test]
+fn a_joint_parts_the_blend_at_the_crossing() {
+    for bend in [0.0, 1e-6, -1e-6] {
+        let b = blend(bend);
+        let seed = [Point2::new(0.5, (R + 1.0) / 3.0), Point2::new(0.5, -R)];
+        let j = b
+            .rail_joint(LINE, 0.5, seed, 1.0)
+            .unwrap_or_else(|e| panic!("{bend}: {e}"));
+        let c = crossing(&b, 0.5).unwrap();
+        assert!(holds(c.t, j.t, j.t), "{bend}: {} vs {:?}", j.t, c.t);
+        // marching up in t the foot runs up in u: the near piece is the flat one below
+        let [s, _] = j.near.supports();
+        let Surface::Nurbs(n) = s.surface() else {
+            panic!("{bend}: a NURBS piece")
+        };
+        assert!(n.knot_vector(ParamAxis::U).domain().max() <= 0.5, "{bend}");
+        assert!(j.net.low_below, "{bend}");
+        // both pieces' knots at the joint, each within what the far span owes of the other
+        let (xn, xf) = (j.near_knot.x(), j.far_knot.x());
+        for i in 0..4 {
+            assert!(j.near_end.by[i] <= j.far_end.by[i], "{bend} {i}");
+            assert!((xn[i] - xf[i]).abs() <= j.far_end.by[i], "{bend} {i}");
+            assert!(j.far_end.by[i] < 1e-6, "{bend} {i}: {}", j.far_end.by[i]);
+        }
+    }
+}
+
+#[test]
+fn a_net_across_a_joint_is_certified_and_meets_the_cylinder() {
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::extent1d::Extent1d;
+
+    use super::super::NetFit;
+
+    let b = blend(0.0);
+    let seed = [Point2::new(0.5, (R + 1.0) / 3.0), Point2::new(0.5, -R)];
+    let j = b.rail_joint(LINE, 0.5, seed, 1.0).unwrap();
+    let along = Extent1d::new(0.3, 0.7).unwrap();
+    let tol = 1e-7;
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let net = b
+        .to_nurbs_across(along, &[j.net], tol, NetFit::Exact, &mut budget, &stop)
+        .unwrap();
+    let bound = net.bound().expect("every span certified");
+    assert!(bound <= tol, "{bound}");
+    assert!(
+        net.spans().iter().any(|s| s.along().max() == j.t),
+        "{}",
+        j.t
+    );
+    // the flat plate's round is the quarter cylinder about (t, r, r)
+    let above = [Approach::Above, Approach::Above];
+    for t in [0.31, 0.45, 0.5, 0.55, 0.69] {
+        for v in [0.0, 0.3, 0.7, 1.0] {
+            let [_, y, z] = net.net().point([t, v], above).unwrap();
+            let d = ((y - R) * (y - R) + (z - R) * (z - R)).sqrt();
+            assert!((d - R).abs() <= 2.0 * tol, "{t} {v}: {d}");
+        }
+    }
+}

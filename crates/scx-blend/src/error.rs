@@ -117,6 +117,17 @@ pub enum TraceError {
         /// The end's spine parameter.
         t: f64,
     },
+    /// The edge is closed and its rail on NURBS face `face` must cross the face's own seam:
+    /// the loop holding the edge holds another edge twice, so the edge runs in `uv` from
+    /// one side of that cut to the other, and so does any rail beside it, while the surface
+    /// has no period to carry the rail across. A rail running on across a NURBS support's
+    /// seam is not built (research 80, rows `BL45e`, `BL45f`). Refused before the march.
+    AtSeam {
+        /// The edge.
+        edge: EdgeId,
+        /// The face whose seam the rail meets.
+        face: FaceId,
+    },
     /// The stations' planes fold at `t` (row `BL44`): the planes square to the spine meet
     /// between the spine and the ball's centre, so the centre runs back along its path as the
     /// spine runs on and the face's `u` would reverse. The trace takes a spine through the
@@ -264,6 +275,7 @@ impl TraceError {
             | Self::Grazing { .. }
             | Self::Stalled { .. }
             | Self::TangentEnd { .. }
+            | Self::AtSeam { .. }
             | Self::Folds { .. }
             | Self::LeavesWedge { .. }
             | Self::WedgeUnbounded { .. }
@@ -293,6 +305,7 @@ impl TraceError {
             Self::TooTight { .. } => "trace_too_tight",
             Self::Stalled { .. } => "trace_stalled",
             Self::TangentEnd { .. } => "trace_tangent_end",
+            Self::AtSeam { .. } => "trace_at_seam",
             Self::Folds { .. } => "trace_folds",
             Self::LeavesWedge { .. } => "trace_leaves_wedge",
             Self::WedgeUnbounded { .. } => "trace_wedge_unbounded",
@@ -360,6 +373,11 @@ impl fmt::Display for TraceError {
                 f,
                 "edge {edge:?}'s faces meet tangentially at its end t = {t}: the march cannot \
                  reach it"
+            ),
+            Self::AtSeam { edge, face } => write!(
+                f,
+                "closed edge {edge:?}'s rail must cross face {face:?}'s own seam, which a rail \
+                 on a NURBS support does not run across"
             ),
             Self::Folds { edge, t } => write!(
                 f,
