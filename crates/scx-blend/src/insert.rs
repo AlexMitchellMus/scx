@@ -86,6 +86,7 @@ use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
+use scx_ssi::SsiError;
 use scx_surface::blend::Blend;
 use scx_surface::certificate::SpanBound;
 use scx_surface::{PcurveError, pcurve_of};
@@ -258,6 +259,15 @@ pub enum InsertError {
         /// The cause.
         cause: CornerError,
     },
+    /// The mitre of two chamfers or chords on curved supports is not traced: the general
+    /// intersector refuses their two nets, or no branch joins the turn's ends certified to
+    /// the resolution's approximation tolerance (row `BL9n`).
+    Mitre {
+        /// The vertex.
+        vertex: VertexId,
+        /// The intersector's cause.
+        cause: SsiError,
+    },
     /// A chain's faces are refused.
     Geom {
         /// The chain.
@@ -377,6 +387,7 @@ impl InsertError {
             Self::Plan(cause) => cause.kind(),
             Self::Fill { cause, .. } => cause.kind(),
             Self::Geom { cause, .. } => cause.kind(),
+            Self::Mitre { cause, .. } => cause.kind(),
             Self::Trim { .. }
             | Self::CornerSolve { .. }
             | Self::Rib { .. }
@@ -403,6 +414,7 @@ impl InsertError {
             Self::ViaSetback { .. } => "blend_via_setback",
             Self::Fill { .. } => "blend_setback_fill",
             Self::CornerSolve { .. } => "blend_corner_solve",
+            Self::Mitre { .. } => "blend_mitre",
             Self::Geom { cause, .. } => cause.name(),
             Self::Unbounded { .. } => "blend_unbounded",
             Self::Trim { .. } => "blend_trim",
@@ -478,6 +490,12 @@ impl fmt::Display for InsertError {
             }
             Self::CornerSolve { vertex, cause } => {
                 write!(f, "the corner at {vertex:?} does not close: {cause}")
+            }
+            Self::Mitre { vertex, cause } => {
+                write!(
+                    f,
+                    "the mitre of two nets at {vertex:?} is not traced: {cause}"
+                )
             }
             Self::Geom { chain, cause } => write!(f, "chain {chain}'s faces: {cause}"),
             Self::Unbounded { edge, face } => write!(
@@ -1042,12 +1060,15 @@ fn once_routed(
                 sine,
                 drift,
             },
+            CornerError::Exhausted(x) => InsertError::Exhausted(x),
+            CornerError::Stopped => InsertError::Stopped,
+            CornerError::Trace(cause) => InsertError::Mitre { vertex: *v, cause },
             cause => InsertError::CornerSolve { vertex: *v, cause },
         };
         match route {
             CornerRoute::Built(CornerEvent::Turn(_)) => {
                 budget.charge(1)?;
-                corner::mitre(body, &mut all, *v, reach, res).map_err(solve)?;
+                corner::mitre(body, &mut all, *v, reach, res, budget, cx.stop).map_err(solve)?;
             }
             CornerRoute::Built(CornerEvent::Ball) => {
                 budget.charge(1)?;

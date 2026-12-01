@@ -7633,3 +7633,106 @@ scx-blend `test(free_cap) | test(cap) | test(end) | test(corner)`: 59 passed; di
 - `NotPlanar` springs (11) and the `Ball Section` pair (2): not started.
 - A free cap whose spokes lean away (new lines on the supports) instead of running along existing
   lines is not taken (BL10's held cap).
+
+## BL9n as built (12-01)
+
+**Landed (sub-step: the Turn mitre of two chamfers or chords on curved supports).** A chord
+corner of two chamfers or chords at a turn, where a support is not a plane (so the faces are
+nets, not the closed-form chamfer plane), routes `Built(Turn(Mitre))` where the two rails
+beside the sharp edge leave their supports at one point, within the reach the corner step
+allows any rail end (four approximation tolerances and the runs' bound): new module
+`scx-blend/src/turn.rs`, `closes(body, plan, corner)` at the route and
+`net_mitre(...)` at the solve, called from `corner::mitre` after the plane case.
+The mitre is the curve the two nets meet in, traced by `scx_ssi::general::intersect`; the
+branch through the side point is cut where its pcurve on the first net reaches the shared
+rail's `v` row, the four rails are trimmed to its two ends, and both faces end `Rounded` on
+it as their one rib. A refused trace is `InsertError::Mitre { vertex, cause: SsiError }`
+(`blend_mitre`, kind the intersector's: Unsupported, Exhausted or Cancelled), never the
+Defect `blend_corner_solve`. Turns of curved supports that do not close (the pin's
+`FilletXSideFace`), three or more chamfers on curved supports, and round (ball) mitres on
+curved supports stay row BL22b's by name (`blend_corner Turn`). No other file's owner area
+was touched: corner.rs (route condition, `mitre` gains `budget` and `stop`, four
+`CornerError` variants), insert.rs (the `mitre` call and its error mapping, one variant),
+lib.rs (`mod turn`).
+
+**Join seam (scope addition, flange-ledge#20).** Folded in and then dropped at the merge with
+main: row BL33b (80 BL33b as built) had landed the same split in `Insert::crossings`, an open rail at
+a plain join cut where any support edge at the vertex (a seam among them) crosses inside its
+run, and the loop rejoined after the re-ends, one implementation, so BL9n keeps none of its
+own. Measured locally on BL9n's own split before the merge, with the held rib cut applied (not
+committed): vertex 9's boss seam 13 and vertex 10's tube seam 16 split and re-end; the call
+then stops at vertex 8 (`blend_rib`), a different shape: edge 8's rail on face 3 leaves face 3
+across edge 9 (a real edge, faces 3 and 4) before the join, so the join's rib foot on face 4
+is not that rail's end, a support hand-off at a join (overflow's), left open.
+
+**Outcomes.** t_fillets: `3779-chamfer-all-spline-spans#3` goes from `unsupported BL9:
+blend_corner Turn` to `built` (no truth in the corpus; V=5499.580239, the pin's to the
+printed digits; the check and contract pass). `1080-chamfer-equal-slope-basin-1-mm-rim-loop-0-5#3`
+moves from `BL9: blend_corner Turn` to `BL16: blend_unrolled Partway` (all four turns now
+mitre; the run overflows, row BL16's). No other outcome changed (table diffed against the
+base run). `fillets_count.txt` re-blessed for the 3779 row; `blend_replay_count.txt`
+unchanged.
+
+| call | pin | before | after |
+| --- | --- | --- | --- |
+| 3779-chamfer-all-spline-spans#3 | built, V 5499.580239 | BL9 blend_corner Turn | built, V 5499.580239 |
+| 1080-...-rim-loop-0-5#3 | built truth | BL9 blend_corner Turn | BL16 blend_unrolled Partway |
+| 1080-...-rim-loop-2#3 | built truth | BL9 Turn | BL9 Turn (two turns close; two runs untraced, overflow's) |
+| 5835-...-rim-0-5-4-edges#3 | built truth | BL9 Turn | BL9 Turn (two of four turns 0.124 mm apart: FilletXSideFace) |
+| 5835-...-rim-2-two-edges#3 | built truth | BL9 Turn | BL9 Turn (run untraced, overflow's) |
+| 5835-...-4-mm-rim-2-2-edges#3 | built truth | BL9 Turn | BL9 Turn (0.31 mm apart: FilletXSideFace) |
+| 851 (plane and cone) | built | BL9 Turn | BL9 Turn (exact faces, not nets: a round mitre's) |
+
+**Pin.** `fillet_geom/p4.rs` `calc_nx2_vert_fillet_x_fillet`: the two fillet surfaces of the
+cross-section edges are intersected (`srf_srf_intersection`, a marcher with no certificate) at
+the fillets' approximation and angle tolerances, and the curve's end nearer the processed vertex
+across the `FilletXSideFace` edge is the vertex. Kept: the mitre is the two blend surfaces'
+intersection, between the shared-support crossing and the side point. Left: the uncertified
+marcher (the general intersector certifies each branch, and the branch is accepted only with
+`to_intersection` and both `on_surface` bounds within the resolution's approximation, which is
+the face's own tolerance); the `FilletXSideFace` cut (refused at the route, BL22b).
+
+**Proof (Certified).** A procedural blend face evaluates as its net, so a curve certified on
+both nets is certified on both faces. Each net is continued past its rims and ends by
+`NurbsSurface::extended` (each line as its end piece's polynomial; bit for bit the same surface
+inside its domain), so the two ends of the mitre, each on two rails and at a run's end, are no
+corner of both survey boxes at once; on the nets as given the survey refused exactly there
+(`Unresolved` at the corner of 3779, `Uncertified` on the NURBS block). The two boxes take
+different pads (a quarter and three eighths of `v`, an eighth of that of `u`) so their rims do
+not cross the mitre at one point either. The rib is the branch's arc from the side point to the
+shared row, inside both domains. Certificates: 3779's branch is accepted, so within the 5e-6 approximation;
+the NURBS block `to_intersection` 2e-12 to 5e-12, `on_surface` under 1.1e-12.
+
+**Decision (proposed ruling).** Mitre of two nets by the general intersector over the
+extended nets, cut at the shared row. For: it is the pin's method (surface-surface
+intersection of the two blends) with a certificate the pin lacks; one implementation for every
+net pair; the rails, the nets' `v` rims, need no separate rail-net search. Against: the pads
+are a fixed fraction, not derived (a branch leaving through the padded region is cut, never
+used, but a very short side arc could leave the survey near a pad corner again: refused by
+name, not wrong); the side and shared ends come from foot inversions within reach, as in
+BL7n. Adversarial check: a turn whose side rails leave apart is refused at the route (gap
+test) and again at the solve (`Apart`); a branch whose ends do not sit on both shared rails
+within reach is skipped, so an unrelated branch of the two nets cannot be taken as the rib;
+an uncertified branch is refused, never used.
+
+**Tests.** `scx-blend/tests/turn_nets.rs`
+(`two_chamfers_on_nurbs_supports_mitre_as_on_the_planes`): the 10 mm block with its top and
+two sides as their exact NURBS images, two equal chamfers d in {0.5, 1, 2.5} at the turn:
+sound, volume `1000 - (10 d^2 - d^3/3)` within 1e-6 relative, and the mitre's two ends at
+`(10-d, 10-d, 10)` and `(10, 10, 10-d)`. No test removed or weakened.
+
+**Sources.** The pin (`fillet_geom/p4.rs` Nx2 fillet-by-fillet vertex, `srf_srf_intersection`);
+80 BL7n as built (the plane mitre and its reach); `scx_ssi::general` (research 62, its
+certificate); Várady et al. on vertex blends (consulted for the turn's taxonomy);
+Hoschek-Lasser on surface-surface intersection by marching; Piegl-Tiller (end-piece extension of
+B-spline curves and surfaces).
+
+**Work counts** (throwaway counters, t_fillets and blend replay, removed before commit). The
+curved-turn route's `closes` runs 19 times and `net_mitre` 4, both only on turns that were
+refused before (`curved()` is lazy, so plane turns do no new work). bbench fillet and chamfer:
+chamfer 27 built, fillet 32 built and 6 refused, before and after, the same calls.
+
+**Open.** The non-closing curved turn (`FilletXSideFace`: one face cut by the other's side
+face; 5835 rim-0-5 and 4 mm), three or more chamfers on curved supports, and the ball/round
+mitre on curved supports stay BL22b's. 1080 loop-2 and 5835 rim-2 wait on their runs (overflow). A join where a rail leaves its
+support across a real edge before the join's section (flange-ledge#20 vertex 8) is open.
