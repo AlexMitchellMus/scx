@@ -21,7 +21,8 @@ use scx_testkit::bodies::Kind;
 
 mod common;
 
-use common::{body, dec, dec_text, doc, gapped, round_trip};
+use common::{body, dec, dec_text, doc, gapped, recorded, round_trip};
+use scx_num::cert::{Basis, Owed};
 
 #[test]
 fn every_kind_round_trips_to_the_bit() {
@@ -48,6 +49,57 @@ fn deleted_slots_and_recorded_accuracy_round_trip() {
         let lone = text.find("\ngap 2\nlive 1000 -0 2.5 ").expect(&text);
         assert!(text[lone..].ends_with("\ngap 3\n"), "{text}");
     }
+}
+
+/// A Sampled record of every owed proof on a body's edges, vertices and uses round-trips
+/// with its tag (`sampled <owed>`); an unknown owed word is refused naming the record.
+#[test]
+fn sampled_records_round_trip_with_their_owed_proof() {
+    let base = body(Kind::Cylinder, 0, 3);
+    let mut d = base.edit();
+    let sampled = |i: usize| Basis::Sampled {
+        owed: Owed::ALL[i % Owed::ALL.len()],
+    };
+    let edges: Vec<EdgeId> = d.edges().map(|e| e.id()).collect();
+    let vertices: Vec<VertexId> = d.vertices().map(|v| v.id()).collect();
+    let faces: Vec<_> = d.faces().map(|f| f.id()).collect();
+    for (i, &e) in edges.iter().enumerate() {
+        d.edge_mut(e).unwrap().accuracy = recorded(1e-6, sampled(i));
+    }
+    for (i, &v) in vertices.iter().enumerate() {
+        d.vertex_mut(v).unwrap().accuracy = recorded(2e-6, sampled(i + 1));
+    }
+    let mut k = 2;
+    for &f in &faces {
+        for u in d
+            .face_mut(f)
+            .unwrap()
+            .loops
+            .iter_mut()
+            .flat_map(|l| &mut l.uses)
+        {
+            u.bound = recorded(3e-6, sampled(k));
+            k += 1;
+        }
+    }
+    let b = d
+        .finish(&doc())
+        .unwrap_or_else(|u| panic!("{:?}", u.cause))
+        .0;
+    round_trip(&b, "sampled");
+    let text = write_text(&b).unwrap();
+    for word in [
+        "rib_trace",
+        "overflow_not_line",
+        "setback_not_planar",
+        "trace_at_seam",
+        "rails_cross",
+    ] {
+        assert!(text.contains(&format!(" sampled {word}")), "{word}: {text}");
+    }
+    let bad = text.replacen(" sampled rib_trace", " sampled rib", 1);
+    let e = dec_text(&bad).unwrap_err();
+    assert_eq!(e.cause, ReadCause::BadToken { expected: "owed" });
 }
 
 #[test]

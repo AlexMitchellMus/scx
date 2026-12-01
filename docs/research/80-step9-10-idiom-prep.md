@@ -1130,7 +1130,7 @@ gap heal.
 | BL36b | blend | Chamfer rim past its wall (t_fillets 2893): the chamfer's cone band onto a plane square to the axis, as BL36 rolls a round rim; refused as Section until then | BL36 | — | Sonnet |
 | BL36c | blend | Roll-over pin parity, the groups the pin builds to truth: `Partway` (7 t_fillets + 13 replay, rails leaving partway, `Overflow::Leaves`) and `NotStrip`/`NotLine`/`Blocked` (9 + 3), starting from the pin's `fillet_overflow.rs` and `fillet_cliff_overflow.rs` (80 "FG1 as built", "BL36 as built") | BL36 | — | Opus |
 | BL36d | blend | The other unrolled-strip refusals the pin builds: `blend_unrolled` Section (7 t_fillets calls), Chain (7), NotStrip (4) and NotLine (3), plus the matching blend_replay rows (NotStrip 3, NotPlane 17 where the pin builds). Start from the pin's handling of each (fillet_overflow.rs and its callers), rewritten onto BL36c's crease path (one region per round, certified boolean) where it fits. Certified only; anything not yet certifiable stays refused by name | BL36c | — | Opus |
-| UK1 | record | Withdrawn 12-01 (04 §1: ports are certified before merge). Was: `Basis::Unknown` for results of ported, uncertified methods (04 §1, 12-01): the variant and its wire tag in `scx-record`, a result warning naming the method, and propagation (an op reading an Unknown entity yields Unknown, never a bound; caches replay it; `Unproven` and `Measured` unchanged). Design first with an adversarial pass, then build; a blocker for any builder merging a ported uncertified method | — | — | Opus |
+| UK1 | record | Revived 12-01 (04 §1, Sampled tier). `Basis::Sampled { owed: Owed }` in scx-num cert.rs and its wire tag in scx-record; `Owed` a closed enum of named missing proofs; a result warning naming the method and reason; propagation (an op reading a Sampled entity yields Sampled, never a bound; caches replay it; `Unproven` and `Measured` unchanged). Count-file outcome `built sampled owed=<Reason>` with the difftest still checking truth or pin mass. `xtask sampled-ledger` lists every site producing Sampled, with its reason and cases, written into 05 and checked to match the code. Blocker for every sampled port | — | — | Opus |
 | BL45 | blend | Rails across NURBS knot lines (7 t_fillets calls): a zero-length rail step (an infinite RailKnot rate where the probe meets a knot line) is refused as `rail_order`, 5 calls misnamed; name it, then trace across the knot | BL37 | — | Opus |
 | BL45b | blend | Rails across NURBS knot lines, sub-step 2: trace across the knot (80 "BL45 as built" Decision 2) — a one-sided rate probe, a station pinned on the knot line, one-sided pieces either side, a certified bound for the few-ulp sliver, and C0 joints accepted in rail_curve and the faces' consumers; the 7 t_fillets calls (1213 bent tube, 15858 lofts) build to truth or keep a named refusal | BL45 | — | Opus |
 | BL45c | blend | Knot-line crossing, rail: first refuse by name any rail crossing a C0 knot line uncertified (sound), then build the hulled-jet pinned Krawczyk box P (componentwise hull of the two pieces' jets, t unknown) and the margin σ added to both spans (80 "BL45b as built"); prove P contracts on the 7 `rail_knot_line` calls | BL45b | — | Opus |
@@ -13146,3 +13146,205 @@ certifies nothing.
   bar passed into the SSI and a proof that the floor reaches a branch. Or a sharper tangent
   foot (80 BO23f measured).
 - 443#6's remaining 32e9: the fit's rounds, and a pcurve that still cuts at every knot.
+
+## SE1g as built (12-01)
+
+**Built (a sub-step).** The chamfer of a closed shoulder at a tangent seam (fillets 12060
+`chamfer-closed-shoulder-at-tangent-seam`) is built and matches truth: `unsupported BL12` on main,
+`built truth` now. The round of the same shoulder stays refused by name (`BL7n: geom_rib_trace`, the
+same tier as main's `BL12` refusal). The seam placement through a point, the row's own mechanism, is
+not built: on this body the chamfer needs no seam move, and the round fails before any seam matters
+(below). It stays Open.
+
+**What the pin does.** `surface/step_seam.rs` `seam_into_widest_gap` takes `seam_point`: where the
+face covers the whole turn, the new x axis is the exact radial direction of that point. For 12060 the
+pin does not move a seam, though. It builds the closed shoulder in `fillet_corner/topology/join.rs`
+(`tangent_cliff_join`): the closed spine's surface seam sits at the contact, and an Nx1 End across the
+cliff's tangent seam keeps the fillet vertex S where the rib crosses the seam's line, with its cap split
+there (`fillet_corner/p3.rs` `SeamCap`, `nx1_end.rs`). In other words the pin cuts the closed blend at
+both ends by the one cliff, and the cuts share the vertex on the wall's rail. scx does the same.
+
+**What changed (scx-blend).**
+- `corner.rs` `closed_cliff`: a `Join(Cliff)` corner is built where one concave closed edge between a
+  plane `S` and a wall `L` touches one plane cliff `W` at its vertex (its direction there, from both
+  sides, lies in `W` to 1e-9). The corner's other edges must be two lines between `S` and `W`, plus
+  `L`'s seam. Every other cliff still names `BL12`.
+- `geom.rs` `cliff_face`: two of the vertex's edges that give the same cliff no longer count as two
+  cliffs. Before, the plate's two lines on `W` made the cliff ambiguous.
+- `insert.rs` `crossings`: at a `Join(Cliff)` corner, a closed rail that already meets an edge at
+  either end of its overlap is not cut there again. Before, only the start was checked. A closed
+  rail that leaves the cliff, as both of a closed chamfer's rails do, has two distinct ends there.
+  - The rule is limited to cliffs. Other closed rails keep main's start-only check, so no other
+    corner kind's path changes.
+  - Found on the way: main's blessed text for `851-fillet-arc-then-top-front#3` is stale. Main
+    itself at 82a75b77 now writes one pcurve bound of 4.50e-5 there, where 4.43e-5 is recorded.
+    The status (`input`) is the same and the gate compares statuses only. Not re-blessed here, as
+    it is unrelated.
+- `insert.rs` `reend`: of the new vertices within reach, one whose foot lies on the edge, a trim back,
+  is taken before one past it, a run on. Before, the nearest was taken. The plate's two collinear lines
+  on `W` each took the same rail end. Now each takes its own.
+- `insert.rs` cut ribs: a cut rib is put in its face's gap one at a time, as before. Where that fails
+  with `Loop`, the cuts of one face are put in together (`close_gap_with`). The two cuts of a closed
+  blend by one cliff chain through the vertex on the wall's rail and fill the one gap the trimmed
+  lines leave.
+
+**Decisions (proposed coordinator rulings).**
+1. *Pair cuts only after a single fill fails* (chosen), or group a face's cuts up front.
+   - For: no path that builds today changes, and it costs nothing where a single fill succeeds.
+   - Against: an error is used for control flow. Grouping up front would also be wrong for a face
+     whose two cuts fill two different gaps (the BL12 notch's walls are different faces, but a
+     future case may not be).
+   - Adversarial check: a face whose single fill fails for another reason still fails. The paired
+     fill returns the same `Loop` refusal, so no refusal turns into a wrong body.
+2. *Trim back before run on in `reend`* (chosen), or keep the nearest.
+   - For: the nearest-only rule is ambiguous where two collinear rims end at points on each other's
+     run-on.
+   - Against: it is a tie-break rule in a shared path.
+   - Adversarial check: the full fillets corpus with every single-edge cliff admitted changed only
+     this one row. Every other row ends where it ends on main (`unsupported`/`setback` statuses
+     unchanged).
+3. *Round refused, not built*.
+   - The torus `R 5, r 2` is tangent to `x = 3` at `(3, 0, 2)` on the boss rail, so the section
+     has a node there. Each cut piece runs from `(3, +-4, 0)` to the node with no conic closed form.
+   - The general tracer cannot certify a region of size 0 at the plate end `(3, -4, 0)`. A certified
+     cut through a node is new work: a rational spiric branch, with the node as a given end.
+   - The round names `BL7n` (the NURBS-later cut), the same tier as main.
+
+**Tests (scx-blend `tests/closed_cliff.rs`, new, 4 tests, about 0.02 s in total).**
+- `the_closed_shoulder_is_a_cliff_join_this_row_builds`.
+- `a_closed_chamfer_is_cut_twice_by_its_tangent_cliff`: `d` = 0.5, 0.75 and 1. Each is a solid that
+  passes the contract, with volume to 1e-9 relative. The closed form is in the file header: the
+  cone's ring outside the boss, less its cap past `x = R`, the mean of the whole ring and the ring
+  clipped on both sides. Vertex degrees are checked at the cut meeting and at both plate ends.
+- `a_closed_chamfer_is_the_same_bytes_twice`.
+- `a_closed_round_at_a_tangent_cliff_stays_refused_by_name` (`BL7n`).
+
+None were changed or removed. Difftest: `fillets_count.txt` is re-blessed for two rows:
+- `12060-chamfer-closed-shoulder-at-tangent-seam#0`: `unsupported BL12` to `built truth`;
+- `12060-round-closed-shoulder-at-tangent-seam#0`: still `unsupported`, but the name moves from
+  `BL12: blend_corner Join(Cliff)` to `BL7n: geom_rib_trace`.
+
+**Work counts.** `t_fillets` `fillets_corpus_progress`, `instructions:u` (the whole corpus binary), main 82a75b77 and the
+branch, back to back, each pinned to one core:
+- main: 6 492 148 921 984;
+- branch: 6 492 279 023 538.
+
+That is +130.1 M, or +0.002 %. It is about what one newly built chamfer costs, the
+`12060-chamfer-closed-shoulder-at-tangent-seam` row, which was refused in classify on main.
+
+The changed paths add no work where they do not apply:
+- `closed_cliff` runs only at a `Join(Cliff)` corner that `plane_cliff` turned down, and reads
+  three edges and two tangents.
+- `reend` adds one interval test per candidate vertex, with no new inversion.
+- `crossings` adds at most one `meets` test per closed rail at a cliff.
+- The paired gap fill runs only where a single fill has already failed.
+
+**Checks.** - fmt, and `clippy -p scx-blend -p scx-difftest --all-targets -D warnings`: clean.
+- `cargo run -p xtask -- lint`: passed.
+- scx-blend nextest, full and unfiltered: 301 run, 301 passed, 1 skipped.
+- scx-difftest nextest, full and unfiltered: 567 run, exit 0.
+
+**Sources.** The pin: `surface/step_seam.rs` (`seam_into_widest_gap`, `seam_point`),
+`blend/fillet_corner/topology/join.rs` (`tangent_cliff_join`), `fillet_corner/p3.rs` (`SeamCap`) and
+`topology/nx1_end.rs`. Case 12060's `expected.method` gives the chamfer's closed form. "80 BL12 as
+built" and "80 SE1a as built".
+
+**Open.**
+- The round of 12060's closed shoulder: a certified cut through the node where the cliff touches the
+  torus (a rational spiric branch, or the tracer started from the node), together with BL7n.
+- The seam placement through a point (`scx_brep::seam`, a whole-turn region placed at a given angle).
+  No case in the corpus yet needs it: 12060's chamfer is cut at its seam, and the round fails before
+  its seam matters. Build it with the first case that needs it.
+- 12060's circular-shoulder pair (two tangent walls) and 12034 still name `BL12`.
+
+## UK1 as built (12-01)
+
+The Sampled tier of 04 §1 (12-01, "ported pin methods may merge before their proof, as
+Sampled"). It adds no sampled port: no code in the tree builds a Sampled record, so the ledger
+is empty. A test-only producer (`crates/scx-brep/tests/sampled.rs`) proves the plumbing.
+
+**What landed.**
+- `scx_num::cert::Basis::Sampled { owed: Owed }`. It is never a bound: the record's `acc` is what
+  the port measured, not a guarantee. `Owed` is a closed enum of named missing proofs:
+  `RibTrace`, `OverflowNotLine`, `SetbackNotPlanar`, `TraceAtSeam` and `RailsCross`, each
+  documented with the step it stands for. `Owed::pin_method()` names the pin method each one
+  stands in for. `Basis::join` combines two bases: Sampled dominates, and of two Sampled the
+  lesser `Owed` wins (a deterministic pick).
+- Wire: `BasisKind::Sampled = 4` (`sampled`), then an `OwedKind` tag (`rib_trace`, ...), so a
+  record reads `... sampled rib_trace`. Round trips are tested for every kind, and an unknown
+  word is refused as `BadToken { expected: "owed" }`.
+- Content hash: the Sampled basis and its owed kind are part of an entity's content. A memo
+  keyed on content therefore replays a Sampled result as Sampled and never shares a key with a
+  bound.
+- Propagation: heal's `larger()` joins the two bases; scx-deform's `widened()` keeps Sampled
+  rather than turning it into Measured; scale and transform already keep the basis. Unproven
+  and Measured are unchanged.
+- Warning: `WarningKind::Sampled { owed }`. `scx_brep::op::sampled_warnings(&Brep)` gives one
+  warning per Sampled edge (its own record or any use's bound, least owed) and per Sampled
+  vertex, in entity order. scx-blend's insert puts these warnings in its `Report`. Nothing is
+  added when the body has no Sampled record: one pass over the edges and vertices per blend
+  call, against the blend itself.
+- Count files: t_fillets lands `key built sampled pin=<cat> owed=<Kind>`; t_blend_replay lands
+  `key built sampled owed=<Kind>`; t_booleans lands `key built sampled owed=<Kind> pin=<cat>`.
+  - A Sampled build passes only on its truth. Where the case has no closed form, it passes on
+    the pin's mass instead (volume within 1e-6 relative, `tests/diff/sampled.rs`).
+  - Otherwise it lands `MISSED`, `differs` or `differs sampled`, which fails the run.
+  - Sampled ranks below a certified build, so a certified call that turns Sampled fails the
+    gate.
+- `cargo xtask sampled-ledger [--check]`.
+  - It greps `owed: Owed::<Kind>` in `crates/*/src`, skipping comments, test modules and
+    cert.rs, and greps `built sampled ... owed=<Kind>` rows in `*_count.txt`.
+  - It writes the table into 05 §7, between the markers.
+  - A count row whose kind has no site is an error.
+  - `--check` is a lint only, kept out of the gate by the docs-drift rule.
+
+**How a builder marks a sampled port.**
+1. Build the port as usual: scx types and idiom, typed refusals for what it can't build.
+2. Where it records the result's accuracy, write the literal
+   `Basis::Sampled { owed: Owed::<Kind> }` at that site, choosing the kind that names the proof
+   step it skips. If no kind fits, add a variant to `Owed` with a doc comment naming the
+   missing proof step and its pin method, plus its wire word in scx-record's `OwedKind`. Never
+   reuse a kind for a different proof.
+3. Re-bless the affected count rows. They read `built sampled ... owed=<Kind>` and must meet
+   truth or the pin's mass.
+4. Run `cargo xtask sampled-ledger` and commit 05's block.
+5. When the proof lands, replace the literal with the certified basis. The rows then rise to
+   `built truth` / `Met`, the ledger row disappears, and nothing else changes: one
+   implementation per case.
+
+**Decisions** (proposed coordinator rulings):
+- *The warning carries only the owed kind; the method comes from `Owed::pin_method()`.*
+  - For: a single source, no strings in the type, and the wire and record stay small.
+  - Against: two ports owing the same proof in different pin methods would name one method.
+  - Adversarial check: a new port with a shared reason adds a variant, which the guide above
+    requires; the ledger's site column names the code exactly either way.
+- *Sampled dominates in `join`.*
+  - For: an op reading a Sampled entity can't claim more than it read.
+  - Against: a certified re-derivation downstream could have earned a bound. That op then
+    writes a fresh record and doesn't join, so the rule doesn't stop it.
+- *Count line layouts keep each file's existing column order*, with owed in the cause slot
+  (fillets) or right after `sampled`.
+  - For: the blessed parsers read only their first words, so no existing row changes.
+  - Against: the three files differ slightly, so the ledger finds `owed=` by word, not by
+    position.
+- *Pin mass for truthless cases, at 1e-6.* This is the booleans count's existing `built pin`
+  rule, so a Sampled build is held to the same bar as any build with no closed form.
+
+**Tests added.**
+- scx-num: `sampled_dominates_a_join_and_names_its_proof`.
+- scx-record: `sampled_records_round_trip_with_their_owed_proof`.
+- scx-brep `tests/sampled.rs`:
+  - `a_sampled_result_warns_by_entity_naming_its_owed_proof`;
+  - `a_sampled_record_is_part_of_the_content_a_cache_keys_on`;
+  - `a_transform_carries_sampled_never_a_bound`.
+- scx-difftest: `a_sampled_build_passes_only_on_its_truth_or_the_pin_s_mass`.
+- xtask: `a_site_and_its_cases_render_one_row` and `ident_stops_at_the_kind`.
+
+No test was removed or weakened.
+
+**Open.**
+- Surfaces carry no record. A boolean or offset that cuts new edges across a face bounded by
+  Sampled uses doesn't mark those edges Sampled. This must be settled before the first port
+  that builds faces is consumed downstream.
+- The other count files (offset, chamfer and the rest) have no Sampled outcome yet. They gain
+  one the same way when a port lands in their family.

@@ -70,7 +70,7 @@
 use core::fmt;
 use std::sync::Arc;
 
-use scx_brep::op::{Cx, Done, Report};
+use scx_brep::op::{Cx, Done, Report, sampled_warnings};
 use scx_brep::{
     Brep, Changes, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, FinishCause,
     LineageError, LoopRecord, Origin, TableFull, UseGeom, VertexId, VertexRecord,
@@ -924,7 +924,10 @@ fn blend_once(
                 made => made?,
             };
         return Ok(Blended {
-            done: Done::new(out, changes, Report::empty(budget.used())),
+            done: {
+                let report = reported(&out, budget.used());
+                Done::new(out, changes, report)
+            },
             made,
             fills,
         });
@@ -1000,10 +1003,19 @@ fn blend_once(
     }
     made.sort_by_key(|m| m.chain);
     Ok(Blended {
-        done: Done::new(at, changes, Report::empty(budget.used())),
+        done: {
+            let report = reported(&at, budget.used());
+            Done::new(at, changes, report)
+        },
         made,
         fills,
     })
+}
+
+/// A blend's report of `work` units: a warning for each entity of `body` that is Sampled
+/// (04 §1, 12-01), naming its owed proof and so the pin method it was built by.
+fn reported(body: &Brep, work: u64) -> Report<NoItems> {
+    Report::new(sampled_warnings(body), Vec::new(), Vec::new(), work)
 }
 
 /// The edges the concave pass made (absent from `body`) that the convex pass's `plan` of
@@ -1775,8 +1787,22 @@ impl Insert<'_> {
             self.connect(face, &pieces)?;
         }
         // each end face takes its rib in the gap its trimmed edges leave
+        // two cuts of one closed round by one cliff (row SE1g) meet at the running rail's
+        // vertex and fill one gap together
+        let mut paired: Vec<(FaceId, Vec<OnFace>)> = Vec::new();
         for (face, id, on_face, over) in cuts {
-            self.close_gap(face, id, on_face, over)?;
+            if let Err(e) = self.close_gap(face, id, on_face.clone(), over) {
+                if !matches!(e, InsertError::Loop { .. }) {
+                    return Err(e);
+                }
+                match paired.iter_mut().find(|(f, _)| *f == face) {
+                    Some((_, p)) => p.push((id, on_face, over)),
+                    None => paired.push((face, vec![(id, on_face, over)])),
+                }
+            }
+        }
+        for (face, pieces) in paired {
+            self.close_gap_with(face, &pieces)?;
         }
         // each cap on its rib and spokes, the spokes put in their faces' gaps
         let mut cap_edges = Vec::new();
@@ -2193,6 +2219,8 @@ impl Insert<'_> {
         if !closed && corner.kind() != CornerKind::Join(JoinKind::Plain) {
             return Ok(Vec::new());
         }
+        // a closed rail at a cliff (row SE1g) leaves the cliff at both its ends
+        let both = !closed || corner.kind() == CornerKind::Join(JoinKind::Cliff);
         let others = corner.others().to_vec();
         let mut cuts = Vec::new();
         for x in others {
@@ -2208,7 +2236,7 @@ impl Insert<'_> {
             let over = r.over();
             let off = |t: f64| foot_on(&curve, &interval, r.curve().point(t));
             let meets = |t: f64| off(t).is_some_and(|d| d <= self.reach);
-            if meets(over.min()) || (!closed && meets(over.max())) {
+            if meets(over.min()) || (both && meets(over.max())) {
                 continue;
             }
             let support = self
@@ -2994,7 +3022,10 @@ impl Insert<'_> {
             [_, b] if b == v => 1,
             _ => return Err(trim),
         };
-        let mut best: Option<(f64, f64, VertexId)> = None;
+        // of the new vertices within the reach of the edge's curve, one whose foot lies on
+        // the edge (a trim back) before one past it (a run on): two collinear rims of one
+        // cliff each take their own rail's end (row SE1g), not the nearer of the two
+        let mut best: Option<(bool, f64, f64, VertexId)> = None;
         for n in self.verts.iter().filter(|n| n.at == key) {
             if !n.faces.iter().any(|f| on.contains(f)) {
                 continue;
@@ -3008,11 +3039,12 @@ impl Insert<'_> {
                 Err(_) => continue,
             };
             let foot = inv.foot();
-            if best.is_none_or(|b| foot.distance < b.0) {
-                best = Some((foot.distance, foot.at, n.id));
+            let past = !(foot.distance <= self.reach && interval.contains_value(foot.at, 0.0));
+            if best.is_none_or(|b| (past, foot.distance) < (b.0, b.1)) {
+                best = Some((past, foot.distance, foot.at, n.id));
             }
         }
-        let Some((d, mut s, id)) = best else {
+        let Some((_, d, mut s, id)) = best else {
             return Err(trim);
         };
         if !(d <= self.reach) {
