@@ -15998,6 +15998,37 @@ seam edges keep each face in one chart window). Ruled by: coordinator, for revie
 **Open.** A move that builds a self-crossing loop on an `OnChart` face end to end; pockets swept across the seam; a seamless periodic face
 (none of the makers builds one) to pin the shifted branch end to end.
 
+## MR1t as built (12-01)
+
+**Cause, measured.** The far failures are not where the noise gate looks. Every failing face passes `integrate`'s world noise test (`8 eps far / size` is below `accuracy / 10` at a million out for faces of size 1-30), so the plain attempt runs and its inner Kronrod rule bisects to `MAX_DEPTH` (`StepControl`). For a rational net the rounding the gate does not see is in its derivatives, `(A' - w' S) / w`, which round at `eps` of the distance times the weights' change. Instrumented runs (an uncommitted print on each failing face) found the failing faces: blend nets in the four box-edge, boss-root and L-bracket cases; a cone in `oblique-plane-cone-rim` (face 0, size 26); a cylinder in `pipe-on-plate` (face 6, size 52) and in `hole-top-rim` (face 6, size 15).
+
+**What the pin does.** `boundary_properties` integrates in world coordinates about the middle of the body's box. Its error floor is absolute (`max(10 sqrt(area), origin distance)`), so it never meets this.
+
+**Built (face.rs `Local`).** A NURBS face or a blend's face read as its net (74 §89.2) whose control points reach further than `LOCAL_REACH = 1024` times their extent from the origin is evaluated about a local origin `c`: the middle of the net's extent truncated to a multiple of `4 s`, the MR1f rule (74 §85.2). The move is exact. Every moved control point and the face's reference are checked by two-sum, and otherwise the face is not moved. The inner rule, the plane axes and the rounding model (`Terms`) read the moved net; the trims, breaks and strips stay in the world. Every other face, and every net within reach, is integrated as before: the same calls on the same values, so the same bits.
+
+**Nets only (decided 12-01).** The wip also moved analytic kinds (planes included), checking the frame's origin by two-sum and the axes and `uv` map by bits. Measured with an uncommitted switch, nets only against nets plus analytic kinds, `far` map only:
+
+| case (`#3 far`) | failing face | nets + analytic | nets only |
+| --- | --- | --- | --- |
+| 862 box-edge, boss-root r2, box-edge r3, L-bracket r3 | blend nets | 4 held | 4 held |
+| oblique-plane-cone-rim r1.5 | face 0, cone | `StepControl` (moved) | `StepControl` |
+| pipe-on-plate r2 | face 6, cylinder | `StepControl` (moved) | `StepControl` |
+| hole-top-rim r1 | face 6, cylinder | `StepControl` (moved) | `StepControl` |
+
+The analytic move gained nothing, and it cost bits in place: on the in-place fillets corpus it moved three tiny analytic faces (extent 0.01 at 20 from the origin, so past 1024 times their size), and in scx-mass's `far` and `rounding` tests 12 and 60 faces. With nets only, no face moves in place: 0 in the fillets corpus, 0 in every scx-mass test binary. `Terms::Frame` already carries an analytic face's origin rounding (`ORIGIN_ROUNDINGS`), so its far bound was not what failed. For: no in-place work or bits change, less code (no frame check, no `uv` map test). Against: if a far analytic face ever fails because of its frame terms, it gets no help here. Adversarial: the three analytic failures did not move when moved, so the frame is not their cause (below).
+
+**The three still open, cause found.** Each failing analytic face has an `OnChart` pcurve (`Curve2::OnChart`, research 73 SM1): the exact 3-D curve taken through the chart's inverse. That 3-D curve is evaluated in the world, so its uv point and, worse, its derivative round at `eps` of the distance. `pcurve_far` counts only conic pcurves (`OnChart` reads 0), and the per-piece `derivative_rounding` covers only NURBS pcurves. Moving the surface cannot help while the trim stays in the world. The fix is one of: move the `OnChart`'s 3-D curve with the face (a `Local` for trims), or bound an `OnChart`'s derivative rounding from its 3-D curve as `derivative_rounding` does for a NURBS pcurve. Their three `VARIANTS_KNOWN` entries stay, under MR1t, with the cause rewritten.
+
+**Decision (proposed).** Move the net rather than scale the rounding model. For: accuracy does not depend on placement, and a moved body measures as the same body. Against: one net copy per far net face. Scaling the model instead would loosen far bounds about `1e6` times and need `within_rounding` on the inner rule. Adversarial: exactness is checked, not assumed, and the reach gate keeps in-place work and bits unchanged (measured: no in-place moves).
+
+**Tests.** Added `scx-blend` `relations::a_far_curvature_continuous_round_measures_as_in_place` (a G2 equal-area round on a block, built `far`: its volume at `REL` 1e-9 agrees with the in-place round's within the stated bounds; it fails with `StepControl` when `Local` is switched off, while a round built in place and then moved, or built at 1e3 or 1e4, passes either way). Removed from `t_fillets` `VARIANTS_KNOWN`, on purpose, because they now hold: `862-fillet-curvature-continuous-box-edge#3 far`, `cov-fillet-section-curvature-boss-root-r2#3 far`, `cov-fillet-section-curvature-box-edge-r3#3 far`, `every-l-bracket-inside-bend-r3-curvature#3 far`. Kept, cause rewritten: cone-rim, pipe-on-plate, hole-top-rim. No test removed or weakened.
+
+**Cost.** `perf stat -e instructions:u`, test-profile binaries, one core pinned (`taskset`), main 87667dde then the branch back to back, one count each: t_fillets `fillets_corpus_progress` 6 492 001 297 753 before, 6 493 045 492 562 after (+0.016 %, the pin's runs included); the 16 scx-mass test binaries 233 369 008 916 before, 233 258 462 450 after (-0.05 %; the largest moves are `enclosure` -0.16 % and `spans` +0.05 %, neither of which integrates a far net). The added work on a face in place is one pass over a net's control points for its extent and reach; analytic faces pay nothing.
+
+**Checks.** fmt clean; clippy `-p scx-mass -p scx-blend -p scx-difftest --all-targets -D warnings` clean; `xtask lint` clean; nextest scx-mass and scx-blend 410 passed, 1 skipped; full scx-difftest 567 passed, 1 skipped (after merging main 826190eb). The new relations test first ran the full equivariance check (236 s on a loaded lane, of which about 54 s was the far result's validity check and 19 s the far blend). It now judges only the volume, in 21 s, almost all of it the far blend: building the round at 1e6 takes 19 s, against 12 ms at 1e4 (a blend cost, not MR1t's; Open).
+
+**Open.** 1. The three `OnChart`-trimmed far faces (above). 2. The wide sweep was not rerun in full; the `far` map was run on the seven MR1t cases only.
+
 ## MR1p as built (12-01)
 
 **Cause (from 74 MR1f as built, 85.6).** Far out, the bench's map leaves the slab's side plane `4.3e-11` inside the torus's outer equator, so the true section is a real loop about `3e-5` across, below the coincidence. The loop sits at the torus's `u = v = 0` corner, where both periodic seams pass. The field path cuts it into four open chains, each with both ends on a rim of the net side's extent. The lens proof (04 11-30, SS4 thin lens) read only closed chains, so it skipped them. The march's certificate (`1.2e-4`) then exceeded the bar, and the pair was refused `ssi_pair` `Uncertified`.
