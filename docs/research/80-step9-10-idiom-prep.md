@@ -7354,3 +7354,61 @@ Open:
 - A ring whose seam vertices differ by more than the reach refuses `blend_ring`; build it by splitting
   the kept edge at the other seam (none in the corpus).
 - `5300...#3 far` (MR1j, coincident vertices 1e-15 apart) stays known.
+
+## BL7p as built (11-30)
+
+**Outcome: diagnosis landed, code held.** The net-round cut was built and passes its truth test, but it moves one corpus call from a named refusal to a downstream `blend_trim` failure. The difftest ranks that as worse, so the code is committed and then reverted on this branch (commits "blend: cut net rounds at end faces ..." and "Revert BL7p net cut"). The follow-up row can cherry-pick the first. No path on main changes, so there are no work counts and no bbench change.
+
+### What the pin does
+
+`calc_fillet_int_side_face` (p5.rs) hands the round and the end face to `srf_srf_intersection_with_context` (p2.rs), which works in this order:
+1. the analytic plane cases;
+2. `surface_plane_curve`;
+3. `two_pnts_intersection`, a curve through the two rail ends;
+4. the general SSI.
+
+Of the curves it gets back, it keeps the one through both rail ends. scx already has steps 1 and 4 in that order (`cut_pieces`: `analytic::intersect`, then `scx_ssi::general::intersect`, certified). Step 2 is step 4 restricted to a plane, so it adds no separate case. Step 3 is the pin's uncertified shortcut. 04 §1 (12-01) allows one certified implementation per case and no uncertified tier, so step 3 is not ported. A cut that the certified trace cannot give stays refused by name.
+
+### What was built (held)
+
+- **Net rounds** (procedural faces whose points are exactly their NURBS net, `Procedural::exact_net`):
+  - The end section is kept when the end face is the plane that holds it.
+  - Otherwise the net is cut by the end face, `Cut` with one face or `Cuts` with two, through the same `cut_between`. The trace on the net is the cut on the round, and its pcurve uses the same uv. Before this, `Cuts` on a net was always `RibNeedsGeneral`.
+  - `round_cut` and `round_cuts` now take the round's uv box. `on_round` passes the lazy `round_box`, so the exact rounds do no added work.
+  - New test `a_slanted_end_face_cuts_a_conic_net_on_its_wall`. Its truth: every rib point on the wall plane within tolerance, inside the wall's box, and meeting both rails; `check_lifts`.
+- **`scx_ssi` `derivative_bounds`:**
+  - It used to refuse a whole net piece when the rational weights' enclosure was not positive over the box, for example `WeightsNotPositive [-0.59, 1.14]` on a degree 3×7 net. That gave a whole-pair `Unresolved` for every net cut (all `refuse-4` in field `trace`).
+  - It now halves the box, at most 6 times, and joins the halves' bounds. This is the same bisection scx-surface's `patch_normal` uses, and it is sound because each half's bound holds over that half.
+  - The success path is unchanged: one enclosure, as before.
+
+### Per-call outcomes with the held code (t_fillets; replay similar)
+
+- **report-round-branch-tube-under-flange-ledge#20: worse.**
+  - Before: `RibNeedsGeneral` on edge 8, a net cut at plane z=84.
+  - With the code, the cuts of edges 8 and 10 build. The trace is certified and the rail ends' feet are 0 to 3e-7.
+  - Insert then refuses `Trim { edge 13, vertex 9 }`. At the `Join` of edges 12 and 10 at vertex 9, the join's rail end on face 4 lies 0.43 (then 0.055 on a retry) from edge 13, a vertical line, so `reend` cannot re-end it.
+  - The defect is in the join and insert corner, not the cut. It was hidden because geom refused first. This is the reason the code is held.
+- **Net cuts that still stop, as `RibTrace Unresolved` instead of `RibNeedsGeneral`:**
+  - 2708-angled-ends (net vs plane), every-block-crease-r2-curvature and report-peg-front-curvature (net vs cylinder), 4143-notch-rim (net vs plane), 16654-tube-joint-across-chamfer-crease (net vs cone); in replay, (6,6).
+  - With the bisection, the three whole-pair refusals become point refusals of size 0 at the rail ends: the end face meets the net tangentially there.
+- **Still `RibNeedsGeneral`, refused correctly:**
+  - chamfer-slot-back-wall#25: no piece through both rail ends.
+  - cov-junction-boss-tilt-40#3: two pieces, and neither meets both ends.
+  - Torus concave arcs: 1207-concave-arc-at-boss, 1207-bar-top-and-boss-arc, every-block-concave-arc-r2 and report-concave-arc ×2. On 1207 the rail ends lie on the torus (their pcurve uv maps to the 3D ends within 1e-14) and inside the round's uv box. The certified trace of the torus against plane y=-15 returns no branch between them; the ends sit at z=10 and z=12. The cause is not settled; the suspicion is that the end runs past its end face (an end-classification case, not a rib cut). Open 3.
+- **Tangent end faces on exact rounds (`RibTrace` with size 0 or about 7e-6):**
+  - cylinder vs cylinder: 1207-straight-edge-on-boss, every-block-crease-no-tangent-chain, every-block-tangent-no-tangent-chain, report-bar-top-tangent-into-cylinder, report-peg-step;
+  - torus vs plane: 16654-drum-rim-box; torus vs cylinder: 16654-drum-rim-tube.
+  - The pin builds these with `tangent_end_rib`, which is uncertified as it stands. They need a certified tangent-end design, as BL52b's tangent end did.
+
+### Checks
+
+- Diagnosis runs: t_fillets on a lane, with uncommitted `BL7P_DBG` traces that are reverted and not committed.
+- With the held code: the new geom test and the 9 geom tests pass, and t_fillets fails only on flange-ledge#20. That failure is the reason for the hold.
+- Not run on the held code: clippy and the full scx-boolean, scx-make and scx-blend nextests that the scx-ssi change requires. The follow-up must run them.
+
+### Open
+
+1. Fix the `Join` rail end at a vertex with an unrounded third edge (flange-ledge#20, vertex 9). This is insert and corner work. Then land the held commit, after clippy and the full dependent nextests.
+2. A certified tangent end (rail end where the end face is tangent to the round, nets included): 12 calls and replay (6,6).
+3. End classification for a round that runs past its end face (the 5 torus concave-arc calls).
+4. Sources consulted: the pin (p5.rs, p2.rs), read for its order of work and its two-point fallback; scx-surface's own `patch_normal` bisection, which the derivative-bound change follows. For porting the two-point fallback: it would build the seven tangent-end calls on exact rounds quickly. Against: it has no proof that the curve lies on both surfaces, so 04 §1 forbids it. Adversarial check: the held net cut is checked by its truth test, and the flange-ledge#20 failure was traced to the join, not the cut (cut feet 0 to 3e-7).
