@@ -20,6 +20,7 @@ use core::f64::consts::PI;
 
 use scx_blend::{BlendAsk, Blended, InsertError, RollWhy, Size, blend};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::seam::{Gap, SeamRoom, seam_frame, turn_seam};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Contacts, Scope};
 use scx_mass::{RelAccuracy, volume};
@@ -231,4 +232,79 @@ fn a_convex_round_larger_than_the_rim_beyond_is_refused_by_name() {
         assert_eq!(err.kind(), ErrorKind::Refused);
         assert_eq!(err.row(), Some("BL16"));
     }
+}
+
+/// `body` with the rim cylinder's seam turned by `by` turns (row `SE1c`): the same point
+/// set, the parameterisation moved, so the seam may lie anywhere on the rim's arc or off it.
+fn seam_turned(body: &Brep, by: f64) -> Brep {
+    let doc = Document::default();
+    let rim = body
+        .faces()
+        .find(|f| matches!(f.surface(), scx_surface::Surface::Cylinder(_)))
+        .unwrap()
+        .id();
+    let mut draft = body.edit();
+    let room = SeamRoom::Turn {
+        by,
+        gap: Gap::WHOLE,
+    };
+    turn_seam(&mut draft, rim, &room, &doc).unwrap();
+    draft.finish(&doc).unwrap().0
+}
+
+#[test]
+fn the_roll_over_holds_wherever_the_rim_s_seam_lies() {
+    // row `SE1c`: no seam step is needed here. The direct draft re-ends the rim's arcs inside
+    // their own interval, so every placement of the seam, between the far edge and the
+    // contact included, gives the same body (the pin's seam turn, #19505, is its corner
+    // Roll-over's, not this roll's)
+    let mut between = [0_usize; 2];
+    for k in 0..64 {
+        let by = f64::from(k) / 64.0;
+        for (w, r1, r, outside) in [(3.0, 2.0, 1.5, true), (3.0, 2.0, 1.4, false)] {
+            let body = if outside {
+                prism(&[
+                    [-10.0, -5.0],
+                    [w, -5.0],
+                    [w, 0.0],
+                    [0.0, 0.0],
+                    [0.0, 10.0],
+                    [-10.0, 10.0],
+                ])
+            } else {
+                prism(&[[0.0, -10.0], [w, -10.0], [w, 0.0], [0.0, 0.0]])
+            };
+            let rim = run(&body, edge_at(&body, w, 0.0), r1).unwrap().done.body;
+            let rim = if k == 0 { rim } else { seam_turned(&rim, by) };
+            between[usize::from(outside)] +=
+                usize::from(seam_in_the_roll(&rim, w - r1, r1, r, outside));
+            let before = vol(&rim);
+            let got = run(&rim, edge_at(&rim, 0.0, 0.0), r)
+                .unwrap_or_else(|e| panic!("turn {by} {outside}: {e:?}"));
+            sound(&got.done.body);
+            let d = L * changed(w - r1, r1, r, outside);
+            close(
+                vol(&got.done.body),
+                if outside { before + d } else { before - d },
+            );
+            assert_eq!(got.done.body.faces().count(), rim.faces().count());
+        }
+    }
+    // on both sides, the seam lay inside the rim's arc the roll consumes in some placements
+    assert!(between.iter().all(|n| *n >= 1), "{between:?}");
+}
+
+/// Whether the rim cylinder's seam (its frame's `x`) points into the arc the roll consumes,
+/// from the far edge `Q = (a, 0)` to the contact, about the rim's axis `(a, -r1)`.
+fn seam_in_the_roll(body: &Brep, a: f64, r1: f64, r: f64, outside: bool) -> bool {
+    let f = body
+        .faces()
+        .find(|f| matches!(f.surface(), scx_surface::Surface::Cylinder(_)))
+        .unwrap();
+    let x = seam_frame(f.surface(), f.id()).unwrap().x();
+    let seam = fmath::atan2(x.y, x.x);
+    let reach: f64 = if outside { r1 + r } else { r1 - r };
+    let cy = -r1 + (reach * reach - (r - a) * (r - a)).sqrt();
+    let tt = fmath::atan2(cy + r1, r - a);
+    seam > tt.min(PI / 2.0) && seam < tt.max(PI / 2.0)
 }

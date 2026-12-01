@@ -12887,3 +12887,71 @@ not plane-round). A Short spoke on a turn that is not plane-line still refuses a
 
 Sources: the pin's `blend_corner/separate_ends` (`has_room`, `Limited`) and its post_foot tests,
 read for reference; 80 BL14i, BL38a and BL38b as built. No outside source was read.
+
+## SE1c as built (12-01)
+
+Row SE1c, from @N3MI's seam proposal (see "SE1 design (12-01)"), checked against BL25 as it stands on main.
+**Outcome: no hook built. The direct roll-over is proved free of the seam by a new test, and the pin's
+#19505 seam turn belongs to a different construction, which is not ported yet.**
+
+**What BL25 does on main.** "80 BL25 as built" draws the whole-length tangent roll-over directly in BL16's strip
+topology. It has no trace and no Boolean across the cylinder beyond. The contact is checked to lie strictly
+inside the rim's end-arc interval (`inside_arc`, a whole turn either way), and the end arcs are re-ended there.
+The coordinator ruling of 12-01 (04, BL25 row) retired SE1c's hook for these rows, on BL25's argument. That
+argument was not tested: no test placed the rim's seam inside the arc that the roll consumes.
+
+**What the pin does.** The #19505 turn is `chain_off_seams` / `seams_back` in `blend_corner/rollover.rs`, called
+from `solidcore-ops` `chain_alone`. It is the second pass of the **corner** Roll-over event (#10876, #19476): a fin
+top's round whose concave chain runs on across a closed tube's seam vertex, where the session's two solvers
+need a whole section at the seam's vertex to join. The pin's tests are the `a_fin_top_*` family in
+`solidcore-ops/tests/tangent_rollover.rs`: the tube-with-fin fixture, seam in the fin's side, built off the seam
+and put back on its ruling, and refused at 0.93. The whole-length roll-over (`fillet_tangent_rollover.rs`, the
+17 replay rows) does not call it. The SE1 design table's "BL25's second pass" ran the two constructions
+together. None of the 17 `tangent_rollover` replay rows has a seam vertex on its chain. The `a_fin_top_*` tests
+are not replayed in scx (81 inventory rows 4109-4115, status N).
+
+**Built.** One test in `crates/scx-blend/tests/tangent_rollover.rs`:
+`the_roll_over_holds_wherever_the_rim_s_seam_lies`. On BL25's concave step (3, 2, 1.5) and convex block
+(3, 2, 1.4), the rim cylinder's seam is turned by each k/64 of a turn with SE1a's `turn_seam` (the same point
+set, a new parameterisation; the face does not wrap, so ids stay). The roll-over is then run on the result.
+- Each of the 128 runs must pass `check` as a solid and the contract.
+- Each volume must match the closed form (Green's theorem, as in the file's other tests) to 1e-9.
+- Each must keep the face count.
+- The test also asserts that, on each side, at least one placement puts the seam strictly inside the arc
+  from the far edge to the contact (the case BL25's "Against" left to the interval test).
+- All pass, so the interval test carries the seam and no turn is needed.
+
+**Decision (proposed coordinator ruling): no seam hook in the whole-length roll-over; SE1c moves to the corner
+Roll-over port.**
+- For: the construction never parameterises across the cylinder. A hook would add a `seam_room` hull and two
+  turns (rewritten pcurves) to every roll for no outcome change. It would also be a second mechanism for a case
+  the interval test already covers, proved by the new test.
+- Against: it departs from a literal reading of the row ("BL25's second pass needs it"). A future multi-face
+  chain on the Boolean path (BL25 Open) might need the turn after all.
+- Adversarial check: the test turns the seam onto every 1/64 placement, including inside the consumed arc on
+  both the concave and the convex side. A seam on the contact itself would need a non-dyadic turn, which
+  `turn_seam` cannot make. Such a seam is the arc's own interior point, the same case as the inside
+  placements. A closed rim cylinder (a wrapping face) is refused `NotStrip` before any seam matters, so no
+  wrapping face reaches the draft.
+- Proposed: SE1c is re-pointed to the corner Roll-over's second pass (BL15 Open 3, the pin's #10876/#19476
+  event). The `a_fin_top_*` fixtures become its replay targets when that event is ported, and SE1a's `turn_seam`
+  / `turn_back` are its tools, as in SE1b and SE1d.
+
+**Rows.** The 17 `tangent_rollover` blend_replay rows: 15 at target, and r38_refused and r40_refused stay
+`unsupported BL16:_blend_unrolled_Blocked` (the ball runs off both faces, not a seam). All are as on main, and
+no source changed. No count file was re-blessed. Full scx-difftest: 567 run, 567 passed, 1 skipped.
+
+**Work.** No library code changed, so there is no added work on any path. The new test costs 0.43 s (128 rolls
+and checks). The t_fillets instruction count was not measured, because the compiled scx crates are those of
+main.
+
+**Tests.** Added: `the_roll_over_holds_wherever_the_rim_s_seam_lies` (and its helpers `seam_turned`,
+`seam_in_the_roll`). None changed or removed.
+
+**Sources.** The pin: `blend_corner/rollover.rs` (`chain_off_seams`, `seams_back`), `solidcore-ops/src/blend.rs`
+`chain_alone`, `fillet_tangent_rollover.rs`, and the `a_fin_top_*` tests. "80 BL25 as built", "80 SE1a as
+built" and @N3MI's survey. No outside source was needed: no design is chosen here beyond whether to build.
+
+**Open.**
+- The corner Roll-over's second pass and its seam turn (#19505), with the fin-on-tube fixtures.
+- BL25's Open: multi-face chains, cones and tori beyond, and the both-faces roll for r38/r40.
