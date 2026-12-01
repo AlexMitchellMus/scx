@@ -14267,6 +14267,58 @@ allowance within 5,000 points. Main takes 15,682 points and fails; the branch ta
 **Sources.** Piegl and Tiller, *The NURBS Book*, §2-§5 (basis support, knot multiplicity and
 continuity). scx's own `scx_num::jet::interval::vector_bound` and `NurbsSurface::partials_over_piece`.
 
+## QK5 as built (12-01)
+
+**What.** `t_slice` and `t_offset_replay` no longer rerun the pin on every gate. The pin's answers
+are recorded per case in `tests/diff/slice_pin.txt` and `tests/diff/offset_pin.txt`, beside the count
+files (87 §2.5, QK5). `tests/diff/pin_cache.rs` holds the mechanism.
+
+**Format.** First line `# pin <commit>` (the commit `build.rs` checks, passed to the tests as
+`SCX_PIN_COMMIT`). Then one line per case, sorted by name: `<name> <input hash> <tokens>`. A float
+is its 16 hex digits of bits, so it is exact; a string is percent-escaped; the second pin run of a
+`t_slice` case is `=` when it equals the first. The input hash is FNV-1a of the inputs the pin is
+given (`t_slice`: the recipe's base, steps and lineage and the points' bits; `t_offset_replay`: the
+body, the act and the truth). The files are 306 KB and 7 KB.
+
+**Use.** Replay is the default. The test reads the recorded answer and judges it exactly as it
+judged the live one: `judge_pin`, the pin-defect `holds` checks and the lineage and determinism
+checks for `t_slice` (both recorded runs are kept, so the run-twice comparison is the same), and
+the landing ranks against the count file for `t_offset_replay`. The pin is not run. A record
+whose commit is not the pin this build links, a case the file lacks, or a case whose input hash
+differs fails with a message naming `SCX_RECORD_PIN=1 cargo nextest run -p scx-difftest --test diff
+<test>`. That command runs the pin live on every case, rewrites the file (a filtered
+`SCX_OFFSET_ONLY` run adds to its rows) and judges the live answers. Re-recording an unchanged
+pin and recipe set changes no byte.
+
+**One change to the types.** `PinOutcome::Error::kind` is now `PinKind { code, name }` (the pin's
+`ErrorKind::code` and its `Debug` text), since a recorded answer has no enum value. `is_error`
+compares codes; the printed text is unchanged.
+
+**t_booleans and t_fillets** keep only scx's own counts in their files (`SCX_BLESS_*`); they do
+not record the pin's answers, so there was no mechanism to reuse. Both run the pin live. Extending
+`pin_cache` to them would be cheap (one `Pins::answer` call per pin call, with an encoder for the
+pin's result), but it is not done here.
+
+**Not seen by the hash.** The code that drives the pin (what is asked of it, how it is read back)
+is not in the hash. A change to `pin_run`, `pin_facts` or `run_pin` must re-record.
+
+**Proof it bites.** A hand edit of block-3x4x5's recorded volume (one bit pattern, +2^40) made
+`t_slice` fail with `block-3x4x5 (primitives_solid): pin Volume: truth 60, pin 60.0078125`; the
+original file passes. A changed input hash fails `t_offset_replay` with the re-record message.
+`t_offset_replay` ranks only scx's landing against its count file and prints the pin's, as before,
+so a hand edit of a pin landing there alone is printed, not failed; that comparison is unchanged.
+
+**Time (main box, one test per run under a shared lane).**
+
+| Test | Before | After |
+|---|---|---|
+| `t_slice` | 70.9 s | 28.7 s |
+| `t_offset_replay` | 60.1 s | 1.8 s |
+
+What `t_slice` still spends is scx's side and the point sets (not the pin).
+
+**Proposed 04 row.** `| 12-01 | Ruled 12-01 (coordinator), for review | QK5: the pin's answers to the cases of t_slice and t_offset_replay are recorded in slice_pin.txt and offset_pin.txt, keyed by the pin commit and a hash of each case's inputs; a stale or missing record fails with a re-record message; SCX_RECORD_PIN=1 re-records. Accepted. | For: the pin is locked and 91-92% of both tests; the comparison is unchanged. Against: a change to the code that drives the pin is not seen by the hash. Open: t_booleans and t_fillets could use the same mechanism. | 80 QK5 as built |`
+
 ## BL16t as built (12-01)
 
 Handed back after the spike, with nothing built. Step 1 (B, a multi-crossing seam start) is larger
