@@ -243,6 +243,16 @@ pub enum InsertError {
         /// The vertex.
         vertex: VertexId,
     },
+    /// Two blends of opposite convexity leave `vertex` along one tangent, their common face
+    /// closing to a cusp, so their rails cross before the corner
+    /// ([`CornerRoute::RailsCross`], research 80 "`BL35j` as built"): their corner is not
+    /// built with a certificate yet.
+    RailsCross {
+        /// The vertex.
+        vertex: VertexId,
+        /// The two blended edges.
+        edges: [EdgeId; 2],
+    },
     /// The chain ends on a face at a vertex of more than three edges: row `BL14g`.
     Crowded {
         /// The vertex.
@@ -423,6 +433,7 @@ impl InsertError {
             | Self::Unrolled { .. }
             | Self::LoopSense { .. }
             | Self::Corner { .. }
+            | Self::RailsCross { .. }
             | Self::Crowded { .. }
             | Self::SplitApex { .. }
             | Self::ViaSetback { .. }
@@ -459,6 +470,7 @@ impl InsertError {
             Self::Unrolled { .. } => "blend_unrolled",
             Self::Crease { .. } => "blend_crease",
             Self::Corner { .. } => "blend_corner",
+            Self::RailsCross { .. } => "blend_rails_cross",
             Self::Crowded { .. } => "blend_crowded",
             Self::SplitApex { .. } => "blend_split_apex",
             Self::ViaSetback { .. } => "blend_via_setback",
@@ -538,6 +550,15 @@ impl fmt::Display for InsertError {
             Self::SplitApex { vertex } => write!(
                 f,
                 "four or more equal rounds meet at {vertex:?}, where no one ball touches every face: the corner splits (row BL29c)"
+            ),
+            Self::RailsCross {
+                vertex,
+                edges: [a, b],
+            } => write!(
+                f,
+                "the blends of {a:?} and {b:?} leave {vertex:?} along one tangent, one convex \
+                 and one concave: their rails cross before the corner, which is not built \
+                 (research 80, BL35j)"
             ),
             Self::Crowded { vertex } => write!(
                 f,
@@ -1363,6 +1384,12 @@ fn refuse_corners(
                 event: CornerEvent::Ball,
                 ..
             } => return Err(InsertError::SplitApex { vertex: *vertex }),
+            CornerRoute::RailsCross { edges } => {
+                return Err(InsertError::RailsCross {
+                    vertex: *vertex,
+                    edges: *edges,
+                });
+            }
             CornerRoute::Unsupported { event, .. } => {
                 if matches!(event, CornerEvent::Facet | CornerEvent::Apex)
                     && let Some((edge, fits)) = corner::too_large(body, plan, asks, c, opts)

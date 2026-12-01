@@ -30,7 +30,8 @@
 //! round sized by a law or a chord width ([`SetbackWhy::SizeNotRadius`]) or a Smooth or Conic
 //! round ([`SetbackWhy::Section`]) meets is the vertex blend's: a law's rail tilts by its
 //! slope and its surface is the net's, so no sphere or bisector plane meets it tangentially
-//! (research 80 `BL17c`).
+//! (research 80 `BL17c`). Blends of both convexities whose rails cross across a cusp before
+//! the corner are [`CornerRoute::RailsCross`], refused by that cause.
 //!
 //! **Setbacks.** For a corner of plane rounds on line edges, each round's rail lies
 //! `r cot(φ/2)` into each face (`φ` the wedge the round sits in). On a face between round `i`
@@ -182,6 +183,16 @@ pub enum CornerRoute {
         why: SetbackWhy,
         /// What the fill falls back on where it refuses the corner.
         fallback: Option<Fallback>,
+    },
+    /// Two blends of opposite convexity that leave the vertex along one tangent, so their
+    /// common face closes to a cusp there and their rails cross on it before the vertex
+    /// (the tangent peg's front edge and concave arc, research 80 "`BL35j` as built"). Their
+    /// corner is the pin's Mixed corner of two Coons patches, which nothing here builds
+    /// with a certificate yet: refused as
+    /// [`InsertError::RailsCross`](crate::InsertError::RailsCross).
+    RailsCross {
+        /// The two blended edges, as the plan lists them.
+        edges: [EdgeId; 2],
     },
     /// Another row builds it, without a setback.
     Unsupported {
@@ -408,14 +419,12 @@ pub fn classify(
                 row: "BL22b",
             }
         }
-        // rounds of both convexities that continue each other, one running out (row BL35j)
+        // blends of both convexities that continue each other across a cusp, one running
+        // out: their rails cross before the corner (research 80 "`BL35j` as built")
         CornerKind::Mixed | CornerKind::Meet { bend: None }
-            if crate::runout::runs_out_into_mixed(body, plan, v, blended) =>
+            if let Some(edges) = crate::runout::rails_cross(body, plan, v, blended) =>
         {
-            CornerRoute::Unsupported {
-                event: CornerEvent::Mixed,
-                row: "BL35j",
-            }
+            CornerRoute::RailsCross { edges }
         }
         // concave rounds first, then the convex ones on that body (row BL11)
         CornerKind::Mixed | CornerKind::Meet { bend: None } => {

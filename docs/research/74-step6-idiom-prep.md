@@ -1031,6 +1031,7 @@ crate, Q2).
 | CO32 | make | Wrong answers: loft square-to-octagon (dV 3.1e-2) and square-to-round (two cases, 3.6e-2); find whether pairing or skin is at fault; then loft to a point and spiral rails | CO10d | — | Opus |
 | CO33 | boolean | Boolean of a lofted or screwed NURBS wall (`coil`, `hollow-reducer`) | CO10d | — | Opus |
 | CO34 | bench | Recipe layer: the seamed base the three `*-turned-*` edit cases need | CO10d | — | Sonnet |
+| CO34b | local | `delete_faces` of a round split by seams into several faces: the faces deleted as one chain and the neighbours extended across (the three `*-turned-*` edit cases, from CO34) | CO34 | — | Opus |
 | CO32b | make | Loft to a point: the apex as a collapsed section, for the hull and the default loft (from CO32) | CO32 | — | Opus |
 | CO32c | make | Spiral-guide loft (from CO32) | CO32 | — | Opus |
 | CO29b | local | Loop-crossing check on curved faces by uv loops, as `extend::check_uv`, extended to traced pcurves (from CO29) | CO29 | — | Opus |
@@ -15190,6 +15191,106 @@ None changed or removed.
 - Prisms with holes: the front would start as several loops, which the simulation already runs, but the domain check takes one floor loop.
 - Sides drafted about a plane other than the floor.
 - A partly drafted prism (some sides vertical): it needs `s = 0` lines.
+
+## MR1y as built (12-01)
+
+Task (74 MR1y): a near-cylinder cone (`made::cone`, r 4 / 4.0001, h 6) slid along its axis by
+`sweep_solid` came out off in volume by 1e-6 to 1e-5 relative at scales 0.05-0.45, and was
+refused (`Pcurve`, `Defect(Classify)`) at other placements.
+
+**What was wrong.** On main 8694a1b7 a probe of the family (radius ratio 1 + e for e from 1e-3
+to 1e-9, either end wider, slides of 0.5, 3 and -2 axis lengths, under the identity, turned,
+mirrored, far and eight scales from 0.05 to 3 with and without a turn: 840 cases) found no body
+outside the measure's stated bound (volume error plus area times the accuracy and the map's
+rounding). The 1e-6 to 1e-5 errors are sub-zone merges: at those scales the body's cone and its
+moved copy are coaxial and within the resolution of each other (gap = slope x slide), so the
+union calls them coincident and keeps one, or the radii differ by less than the zone and the
+cone is built as a cylinder. They are within the tolerance band (04 PR1i, 12-01). What was wrong
+is that the union route met that near-coincidence at all: 412 of the 840 were refused,
+`Boolean(Defect(Classify))` (40), `Boolean(Unsupported(Pcurve))` (32) and, for e from 1e-6 to
+1e-8, the sweep's own `Defect` "the quadric has no diametral plane across the motion" (340: an
+axial slide has a diametral normal of size slope² x |v|, below the frame floor). None of the
+refusals was a sweep-level name; two of the three were defects.
+
+**Pin.** The pin has no whole-body sweep of a solid (74 MK8); its `extrude`/`revolve` build a
+body of revolution from its profile. The fix follows that: for an axial slide the swept solid
+is a body of revolution whose meridian is written down, not found by a Boolean.
+
+**Built.** `sweep_revolved::along`, taken by `sweep_solid`'s translate before the union routes:
+a body with a cone face, of revolution about a line along the slide (`axis_of`), solid, with no
+gap about its axis and a lines-only right chain that rises to its farthest point and then falls
+(any convex body of revolution of planes, cylinders and cones). Its section (`hull`) gives the
+chain; the swept meridian is the chain up to the peak, the segment from the peak to the peak
+moved by `d`, and the rest of the chain moved by `d` (a downward slide moves the part before the
+peak instead). That is exactly `max r(h - t), 0 <= t <= d`, the Minkowski sum's radius at each
+height. The region is revolved a full turn (`Route::Revolved`). No Boolean of solids or of
+regions is used. Any other body goes the union routes as before (no cone, not along the axis, a
+waist, an arc, a gap).
+
+**Decisions.**
+1. A written meridian, not a better-certified union.
+   - For: the sum is closed-form for this class; it does less work (one section and one
+     revolve against a union of four bodies); it is frame-independent by construction, since the
+     meridian is read in the body's own axis frame.
+   - Against: a second route for one motion class; non-convex profiles (a waist) still go the
+     union.
+   - Adversarial check: the first version used a planar union of the half section, its moved
+     copy and each line's parallelogram; that refused 40 family cases `Planar(Undecided)` (a
+     moved near-vertical line meets the parallelogram's vertical side at an angle of slope).
+     Writing the envelope directly removed every one.
+2. Revolve's own snap (a line whose ends' radii are within the resolution revolves to a
+   cylinder) is kept: at e = 1e-5 and scale up to 0.2 the cone is built as a cylinder,
+   1e-6 to 3e-6 relative off, within the stated bound. This is the 12-01 PR1i rule (merged within
+   the tolerance band is correct), not a widened tolerance.
+3. A section the Boolean cannot cut (`Defect`/`Unsupported` from `hull`) leaves the body to
+   the union. One case family hits it: e = 1e-9 at scale 3 (apex about 1.8e10 out), where the
+   cone's pcurves do not close in parameter space (`LoopOpen`, gap 3.8e-6 = 2 ulps of the cone's
+   `v` there) and the section is `imprint_loops`; the union builds those exactly, as on main.
+   This is a stepping stone, recorded under Open.
+
+**Family, before and after** (840 cases, same host).
+- Before: 428 built (all within bound; 88 with 3 faces, sub-zone merges, up to 1.0e-5 off
+  relative), 412 refused (340 sweep `Defect`, 40 `Defect(Classify)`, 32 `Pcurve`).
+- After: 840 built within bound; 828 by `Route::Revolved` with 4 faces each (largest error
+  3.2e-6 relative, the cylinder snap above), 12 (e = 1e-9, scale 3) by the union
+  (`Route::Planar`) as before.
+- Ratio 2.5e-5 under turned x0.1 (radii 0.4 and 0.40001: the difference a hair over the zone
+  after the turn's rounding, so a cone of half-angle 1.7e-5) is `Defect(Pcurve(NeedsFit))` from
+  `revolve` itself. A plain `revolve` of radii 4 and 4 + 1e-5 fails the same way at heights
+  0.06 to 6, in the world frame and tilted. `along` declines exactly that error to the union,
+  which is what main does: slide 0.5 builds within bound (1.04e-6 off), slide 3 is refused
+  `Boolean(Unsupported(Pcurve))` by name, as on main. No case regresses.
+
+**Work.** `perf stat -e instructions:u`, route off (an uncommitted switch) and on, back to
+back on one host, single-threaded, twice each (repeats within 0.001%):
+- `sweep_solid` tests (less the two MR1y ones): 10.435e9 -> 10.149e9 (-2.7%).
+- `relations`: 301.68e9 -> 301.53e9 (-0.05%). `sweep_revolved`, `sweep_general`: unchanged.
+- The 840-case family probe: 89.58e9 -> 110.73e9 (+24%). Not like for like: off, 412 cases are
+  refused early (340 at the diametral-plane check, before any Boolean); on, all 840 are built.
+  Per built case it is less work than the union, which is what the sweep_solid count shows.
+
+**Tests.**
+- Added `crates/scx-make/tests/sweep_solid.rs`
+  `near_cylinder_cone_along_its_axis_is_the_closed_form`: ratios 1 + e for e in 1e-3, 1e-4,
+  2.5e-5 (the row's case), 1e-5 ... 1e-9, either end wider, slides 0.5, 3 and -2 axis lengths,
+  under identity, turned, mirrored, far, scaled 0.05, 0.2, 0.45 and turned x0.1 (384 cases),
+  each built within the measure's bound, but for at most two refused
+  `Boolean(Unsupported(Pcurve))` at ratio 2.5e-5 under turned x0.1 (Open 1).
+- Changed: `frustum_along_and_across_its_axis` expects `Route::Revolved` along the axis
+  (`Route::Quadric` across), same volumes.
+- None removed.
+
+**Open.**
+- `revolve` of a line whose radii differ by just over the zone (4 and 4 + 1e-5) makes a cone
+  whose circle edge's pcurve does not place (`Pcurve(NeedsFit)`, `scx-brep` pcurve writer).
+  `along` declines that error to the union (a stepping stone like decision 3); the fix belongs
+  in the pcurve writer or revolve, with a revolve-level test, and would let `along` drop it.
+- The cone's parameterisation loses `v` precision when the apex is far out (a cone within 1e-9
+  of a cylinder at scale 3): section and pcurves of such a cone do not close. Fixing it (a cone's
+  `v` measured from its reference circle, not its apex) would let `along` drop decision 3.
+- Bodies of revolution with a waist, or with arcs (spheres, tori) in the chain, slid along their
+  axis still go the union.
+
 ## MR1j as built (12-01)
 
 MR1j was filed as a Boolean leaving two vertices 1e-15 apart in far variants. The only case under
@@ -15511,3 +15612,123 @@ Why this is certified: a segment's distance to a line is convex along the segmen
 **Checks.** fmt clean; `clippy -p scx-boolean --all-targets -D warnings` clean; xtask lint clean. Full nextest of scx-boolean, scx-make and scx-offset: 1120 passed, 23 skipped. Full scx-difftest: 567 passed, 1 skipped. `booleans_count.txt` unchanged, so no re-bless. After merging main (which brought MR1e's `on_edge`; the cut closure is renamed `edge_points`): scx-boolean, scx-make, scx-offset and scx-difftest together ran 1693, with 1692 passed and 1 failed. The failure is `ec3_matrix` `shaped_and_railed_sweeps_with_a_short_piece_are_named_across_the_band`, and main at the merge parent fails it too (it is not this change: `bridged` is never reached there).
 
 **Open.** A curve other than a line, or a curved boundary edge, crossing at a hair's angle still refuses `LooseSpan`. That needs a certified curve-to-edge gap bound (as BL52b's certificates do). The mirrored variant was not added.
+
+## CO34b as built (12-01)
+
+`delete_faces` heals a ring round split by seams into several faces: the faces go as one chain and the two neighbours close across it (`scx-local` `delete.rs`, the **Split ring** closure). The three `*-turned-*` edit cases of CO34 now build to truth.
+
+**The gap.** A rim round whose two parts carry their seams at different angles is `n` torus faces (here two). Its gap is two cycles of `n` edges each, one on each neighbour, and the round's cross edges join each vertex of one cycle to one of the other. Before CO34b, `close` took two cycles only as a ring (one closed edge each) and sent anything else to the band route, which refused it as `MixedLoops`.
+
+**The pin.** solidcore's `blend/fillet_removal/chain.rs` (`delete_fillet_faces`, after SMLib) removes a closed chain of four-sided round sections. It reads each section's rails and end edges and puts each junction where the sharp curve (the supports' meet) crosses the plane of the cross edge's circle. Then it gives each section its own piece of the sharp curve between two junction points and proves the curve on both supports. `ring.rs` handles a single-face ring (two closed rails, at most one seam), which is today's scx `ring`. What we kept is the pin's shape: one junction per cross edge, both rail vertices merged there, and one new edge per section between consecutive junctions. What we left, and why:
+- The section's curve is not rebuilt from a classified spine and three points. scx already has the exact closed-form section of the two neighbours (`Work::section`, as `ring`), so the pieces come from that curve cut at the junctions.
+- The junction is not the cross-edge plane's meet. Where a seam (spoke) stands at a junction, the seam must run on to the new edge anyway, so the junction is the seam's hit with the other neighbour, as `ring` places it. With no spoke at a junction it is the foot, on the new curve, of the midpoint of the junction's two vertices. On an axisymmetric round that foot lies in the cross edge's plane, which is the pin's point.
+- There is no band reading by tangency and no four-sided requirement. `delete_faces` heals any faces. The chain is recognised by topology only: two cycles, each on one loop of one analytic neighbour, `n >= 2` uses each, and every cycle vertex on exactly one edge of the deleted faces alone, pairing the cycles one to one. Any other shape falls through to the route it took before.
+
+**Decision (proposed coordinator ruling): one closure for `n >= 2`, `ring` unchanged for `n = 1`.** For: the one-face ring keeps its fuse branch (LO12) and every existing case runs unchanged code, so nothing already built can move. Against: two closures for related shapes. A one-face ring is the `n = 1` chain whose "cross edge" is the face's own seam, so `ring` could fold in later. Adversarial check: could a gap that bands today (LO14) now match the chain first? A band's side cycle runs over several neighbours, and `chain_of` needs each cycle on one face, so no. bbench shows the 50 other edit cases with the same outcomes.
+
+**Checks inside the closure** (each a refusal, never a body): analytic neighbours (`Surface`); at most one spoke per junction vertex, unclaimed (`Junction`); a closed section piece, not tangent (`TangentMeet`); every junction point on that piece within the tolerance; consecutive junctions apart; the spokes reach their junctions (`extend`); each rail's middle falls on an arc whose ends are its own ends' junctions; every arc used once by each neighbour, with senses that fit the neighbours' shells (as `ring`). Any of these failing is `GapDoesNotClose { NoMeet }`. After that the plan goes through the same patch tests (`patch_meets`, `MeetsOtherFaces`), heal and finish as every closure.
+
+**Counts** (one host, release `bbench --no-pin`, one binary at 24eeef12 and one after, run back to back; `perf stat -e instructions`, two runs each):
+
+| | edit built / refused / wrong | edit group | the 50 other edit cases | the three turned cases |
+|---|---|---|---|---|
+| before | 41 / 12 / 0 | 1.2899G, 1.2861G | 1.2493G, 1.2466G | 52.0M, 52.1M (refused) |
+| after | 44 / 9 / 0 | 1.3652G, 1.3654G | 1.2486G, 1.2485G | 130.7M, 130.4M (built and measured) |
+
+Existing edits cost the same. The +78M is the three cases, which now heal, finish and get measured where before they stopped at the refusal.
+
+**Tests.** Added in `scx-bench` `edit_cases.rs`: `the_seamed_rounds_deleted_give_the_unrounded_union`, which holds each of the three edits to the closed-form volume and area of the unrounded union to 1e-9 (cylinder, ball cap `pi h^2 (3R - h) / 3` and `2 pi R h`, frustums). The truth test sits in scx-bench because building the seamed round needs scx-blend, which depends on scx-local, so scx-local's tests cannot build one. `the_seamed_bases_have_a_round_of_two_faces` is unchanged and still holds. No tests were changed or removed.
+
+**Checks.** fmt; clippy `-p scx-local -p scx-bench --all-targets -D warnings`; `xtask lint`; nextest of scx-local and scx-bench, full (tails in the hand-back).
+
+**Open.**
+- Fold the one-face `ring` into the chain closure as its `n = 1` case, keeping its fuse branch.
+- A split ring whose two neighbours are one surface (the fuse case with `n >= 2`) is refused `GapDoesNotClose`, not fused.
+## CO29d as built (12-01)
+
+**Task.** Wrong bodies when drilled holes on a drum are widened or moved until they overlap
+(CO29c's sweep: widened 1.9 right; widened 3 and 4.5 and a hole moved 6 in z wrong; moved 10
+panicked). Every wrong body is to become right or be refused by name.
+
+**Root cause.** `loops_hold` reads a curved face's loops with `uv_loops`, which takes straight
+pcurves and traced NURBS pcurves of degree 1 to 3. The drum wall after the move carries exact
+pcurves (`Curve2::OnChart`: the rims, traced C1 cubics of about 270k spans, seen through the
+cylinder's chart). `uv_loops` returned `None` and `loops_hold` let the face through unchecked,
+so two rims that cross in the drum's uv built a body whose wall loops cross (two crossings
+each in the wrong cases). The z = 10 panic was the same face, the two holes' rims coinciding,
+failing later in the build.
+
+**The pin.** solidcore does not test hole overlap in closed form: a local operation ends in
+`refuse_unsound`, a full validation of the result (check failures beyond the input's), and
+the offset intersects every pair of uv pcurves (`cut_at_crossings_refusing_touch`,
+`global_curve_intersect`), refusing `LoopCrossing::Unmerged`. So the pin catches it by a
+general check on the pcurves, not by the holes' forms.
+
+**Candidates, for and against.**
+- Exact overlap test on the holes' own forms (two cylinders on a cylinder). For: closed form,
+  cheap. Against: one implementation per pair of surface types (cone, sphere, torus walls,
+  pockets, offsets each need their own), and it says nothing about faces other than holes.
+- Exact cylinder-cylinder rims (read the rim as the closed-form intersection curve). For:
+  exact segments for `Region`. Against: covers the analytic pair only; the replacement has
+  already traced the rims, so the reader would rebuild what the record does not hold.
+- Multi-span C1 chord tube, h²/8 sup|C''| (built first, then dropped). For: feeds the full
+  `Region` check, self-crossing included. Against: on the drum the interval bound of |uv''|
+  over spans of the traced rims reaches 5.7e4 against 0.18 sampled; the rims' short C1 spans
+  carry real jumps of C''. A quarter-zone tube then needs about 1.9 million chords for one
+  rim; it hit the 65k cap and the face stayed unread (measured: drum_w3 still wrong).
+- Co29c's Hermite reader. Against: misses the drum for the same density (CO29c as built).
+  Dropped, not used here.
+- Refuse by name every face `uv_loops` cannot read. For: certain, nothing to compute.
+  Against: refuses drum_w19, drum_z3 and both drum offsets, which build right.
+- **Chosen: tell the unread face's loops apart by enclosures of their own pcurves**
+  (`loops::uv_boxes_apart`). Each use's interval is cut in eight; each piece's box is
+  `Curve2::enclose_over` (a NURBS control hull, an `OnChart` the chart of its 3-D curve's
+  enclosure) grown by half the zone. Pieces whose box meets a box of another loop are halved
+  and boxed again; a sweep over x finds the meetings. Verdicts: `Apart` once no two boxes of
+  different loops meet (the loops are then more than a zone apart: certified, the enclosures
+  hold the curves); `Near` once two meeting boxes are both no wider than two zones (the loops
+  come within a few zones: a touch at the resolution), refused as `LoopsCross`; `Unchecked`
+  past 32k pieces or a non-finite box, refused as the new `ReplaceRefusal::LoopsUnchecked`.
+  For: certified both ways, one implementation for every surface and pcurve kind, work only
+  near where the loops meet, no new reader. Against (adversarial pass):
+  - A loop is not checked against itself on these faces (`LoopCrossesItself` cannot fire
+    there). It could not before either; recorded open.
+  - Loops are compared in raw uv: a loop across the seam is not told apart across it (as in
+    `uv_loops`).
+  - The zone is applied in uv units. Where uv is coarser than millimetres (an angle on a large
+    radius) `Near` refuses loops somewhat more than a zone apart: a refusal, never a wrong body.
+    Where uv is finer, `Apart` can pass loops closer than a zone in 3-D that do not cross in
+    uv: no crossing is missed, but such a near-touch is not refused.
+  - Coincident rims (moved 10) never separate and the boxes stay wide along their whole
+    length, so the budget runs out: refused as `LoopsUnchecked`, not `LoopsCross`.
+  - The overlap is O(n log n) in boxes per round only while the meeting set is small; two long
+    loops lying close along their length run to the budget and refuse by name.
+
+**Sweep** (release, a move each; truth by boolean of the body drilled directly; `wall` the
+widening, `z` the shift of hole 2, `off` the outer wall offset):
+
+| case | before (CO29c sweep / main) | after |
+|---|---|---|
+| drum widened 1.9, 3 and 4.5 | right, WRONG, WRONG | right, `LoopsCross`, `LoopsCross` |
+| drum hole moved 3, 6, 10 in z | right, WRONG, panic | right, `LoopsCross`, `LoopsUnchecked` |
+| drum outer wall offset +2, -2 | right, right | right, right |
+| cone widened 1.9, 3; moved 6, 10 | right, -, WRONG, - | right, `LoopsCross`, `LoopsCross`, `LoopsCross` |
+| sphere widened 1.9, 3; moved 6, 10 | -, -, -, - | right, `LoopsCross`, `LoopsCross`, `LoopsCross` |
+| sphere outer offset -2 | right | right |
+| torus widened 1.9, 3; moved 6, 10 | - | right, `ClosedTraced` (unsupported), `ClosedTraced`, `LoopsCross` |
+| torus outer offset +2 | - | right |
+
+No wrong body and no panic remains in the sweep; every overlap is refused by name. Pockets
+were not swept within the time box (open). Moves take 2 to 36 s each in release (the
+replacement, not the check).
+
+**Tests.** `drilled_holes_widened_until_they_overlap_on_a_drum_are_refused` (move_faces.rs,
+from CO29c) is no longer ignored and passes (`LoopsCross`). The sweep was a scratch file, not
+committed.
+
+**Cost.** The check runs only on curved faces `uv_loops` does not read, which were skipped
+before; no face that was read changes path. Measured with `perf stat -e instructions:u` over the
+release `move_faces` tests (25, the un-ignored drum test skipped), before and after back to
+back on one host, twice each: 59.8393e9 and 59.8395e9 before, 59.8393e9 and 59.8389e9 after:
+no change beyond noise. On the drum sweep the check finishes inside the move's own time
+(16 to 36 s per move, dominated by the replacement).
