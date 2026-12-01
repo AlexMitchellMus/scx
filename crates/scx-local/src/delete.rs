@@ -399,11 +399,60 @@ fn plan(work: &mut Work<'_, '_>, gone: &BTreeSet<FaceId>) -> Result<Plan, LocalE
                 return Err(r.into());
             }
         }
+        // A face on a cylinder about a neighbour cylinder's axis, wider than the hull's
+        // farthest corner from that axis, is clear of everything the heal adds (CO28: the
+        // tube's outer wall round a bore groove).
+        let mut clear = BTreeSet::new();
+        for &f in &meets {
+            if beyond(body, f, cycles, &hull, work.tol)? {
+                clear.insert(f);
+            }
+        }
+        meets.retain(|f| !clear.contains(f));
         if !meets.is_empty() {
             return Err(DeleteUnsupported::MeetsOtherFaces { faces: meets }.into());
         }
     }
     Ok(plan)
+}
+
+/// Whether face `f` lies on a cylinder whose axis line is exactly a neighbour cylinder's
+/// ([`on_axis`]) and whose radius exceeds, by more than `tol`, the farthest corner of `hull`
+/// from that axis: every point of `f` is then outside the hull, so the material the heal adds
+/// (bounded by the deleted faces and the patch, so inside their boxes' hull) never reaches it.
+fn beyond(
+    body: &Brep,
+    f: FaceId,
+    cycles: &[Vec<Bound>],
+    hull: &Extent3d,
+    tol: f64,
+) -> Result<bool, LocalError> {
+    let face = body.face(f).ok_or_else(|| absent(f.into()))?;
+    let Surface::Cylinder(q) = face.surface() else {
+        return Ok(false);
+    };
+    let seen: BTreeSet<FaceId> = cycles.iter().flatten().map(|b| b.face).collect();
+    for n in seen {
+        let nf = body.face(n).ok_or_else(|| absent(n.into()))?;
+        let Surface::Cylinder(c) = nf.surface() else {
+            continue;
+        };
+        if on_axis(c.frame(), q.frame()).is_none() {
+            continue;
+        }
+        let (o, z) = (c.frame().origin(), *c.frame().z());
+        let far = box_corners(hull)
+            .iter()
+            .map(|p| {
+                let d = *p - o;
+                (d - z * d.dot(z)).length()
+            })
+            .fold(0.0_f64, f64::max);
+        if q.radius().mm() > far + tol {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// A surface the heal extends, as a signed distance (outside positive), and the side of the
@@ -789,7 +838,7 @@ fn ring(
             .face(x.face)
             .ok_or_else(|| absent(x.face.into()))?
             .surface();
-        if !is_analytic(s) || matches!(s, Surface::Torus(_)) {
+        if !is_analytic(s) {
             return Err(DeleteUnsupported::Surface { face: x.face }.into());
         }
         let u = body
@@ -886,16 +935,25 @@ fn ring(
     let t0 = curve.invert(p, None)?.foot().at;
     let period = curve.domain().period().ok_or_else(refuse)?;
     let ivl = Extent1d::new(t0, t0 + period).ok_or_else(refuse)?;
-    let along = curve.jet::<1>(t0, scx_nurbs::Approach::Above).d[0];
     let mut senses = Vec::with_capacity(2);
     for (k, u) in rails.iter().enumerate() {
         let edge = body.edge(u.edge).ok_or_else(|| absent(u.edge.into()))?;
         let EdgeShape::Curve { curve: rc, .. } = &edge.geometry().shape else {
             return Err(LocalDefect::Boundary.into());
         };
-        let t = rc.invert(nth(&[p0, p1], k).copied()?, None)?.foot().at;
+        let pk = nth(&[p0, p1], k).copied()?;
+        let t = rc.invert(pk, None)?.foot().at;
         let d = rc.jet::<1>(t, scx_nurbs::Approach::Above).d[0];
         let d = if u.sense == Sense::Forward { d } else { -d };
+        // The new curve's direction where the rail's vertex stands over it, not at `p`: the
+        // two cycles' vertices may sit at different turns of the ring (CO28: a countersink's
+        // rim vertex and its bore's seam).
+        let along = curve
+            .jet::<1>(
+                curve.invert(pk, None)?.foot().at,
+                scx_nurbs::Approach::Above,
+            )
+            .d[0];
         senses.push(if d.dot(along) >= 0.0 {
             Sense::Forward
         } else {
@@ -905,7 +963,25 @@ fn ring(
     let [s0, s1] = senses[..] else {
         return Err(LocalDefect::Boundary.into());
     };
-    if s0 == s1 {
+    // The new edge's two uses: opposite on neighbours with one front shell, alike on
+    // neighbours facing opposite ways (CO28: a countersink's top plane and its bore, whose
+    // natural normals point out of and into the material).
+    let sides = |x: &Bound| -> Result<[scx_brep::ShellId; 2], LocalError> {
+        Ok(body
+            .face(x.face)
+            .ok_or_else(|| absent(x.face.into()))?
+            .record()
+            .sides)
+    };
+    let (f0, f1) = (sides(&b[0])?, sides(&b[1])?);
+    let alike = if f0 == f1 {
+        true
+    } else if f0 == [f1[1], f1[0]] {
+        false
+    } else {
+        return Err(refuse());
+    };
+    if alike == (s0 == s1) {
         return Err(refuse());
     }
     let mut patch = enclose(&curve, ivl.min(), ivl.max())?;
@@ -963,8 +1039,7 @@ fn ring_fuse(
     plan: &mut Plan,
 ) -> Result<Option<Extent3d>, LocalError> {
     let body = work.body;
-    let face = |f: FaceId| body.face(f).ok_or_else(|| absent(f.into()));
-    if !one_surface(face(b[0].face)?.surface(), face(b[1].face)?.surface()) {
+    if !one_surface(work, b[0].face, b[1].face)? {
         return Ok(None);
     }
     let count = |i: usize| spokes.iter().filter(|q| q.3 == i).count();
@@ -1048,14 +1123,22 @@ fn ring_fuse(
     Ok(None)
 }
 
-/// Whether `a` and `b` are one surface, decided exactly on their stored numbers: one point
-/// set with the same normal everywhere (LO12). Planes: equal normals and the second origin on
-/// the first plane. Cylinders: one axis line (equal or opposite directions), equal radii and
-/// senses. Cones: one axis line, equal slopes and senses read along the first axis, and the
-/// second origin's radius on the first cone's line. Any other pair is not one surface, and
-/// any rounding between two meant-equal surfaces makes them not one: the caller refuses.
-fn one_surface(a: &Surface, b: &Surface) -> bool {
-    match (a, b) {
+/// Whether faces `fa` and `fb` lie on one surface, decided exactly on their stored numbers:
+/// one point set with the same normal everywhere (LO12). Planes: equal normals and the second
+/// origin on the first plane. Cylinders: one axis line (equal or opposite directions), equal
+/// radii and senses. Any other pair is not one surface, and rounding between two meant-equal
+/// planes or cylinders makes them not one: the caller refuses.
+///
+/// Cones (CO28): one axis line and equal senses read along the first axis, exactly, and the
+/// second cone's radius within the tolerance of the first's over every height either face
+/// reaches, proved exactly by [`cones_within`]. A tapered profile revolved in two pieces
+/// rounds its slopes and radii apart by an ulp or two, so an exact test refused every such
+/// cone; the proof bounds the rounding instead, and the fused face takes the first surface,
+/// which then holds the second face's edges within the tolerance over the whole span.
+fn one_surface(work: &Work<'_, '_>, fa: FaceId, fb: FaceId) -> Result<bool, LocalError> {
+    let face = |f: FaceId| work.body.face(f).ok_or_else(|| absent(f.into()));
+    let (a, b) = (face(fa)?.surface(), face(fb)?.surface());
+    Ok(match (a, b) {
         (Surface::Plane(p), Surface::Plane(q)) => {
             let (f, g) = (p.frame(), q.frame());
             let (n, m) = (*f.z(), *g.z());
@@ -1068,25 +1151,75 @@ fn one_surface(a: &Surface, b: &Surface) -> bool {
         }
         (Surface::Cone(p), Surface::Cone(q)) => {
             let Some(flip) = on_axis(p.frame(), q.frame()) else {
-                return false;
+                return Ok(false);
             };
             let (slope, sense) = if flip {
                 (-q.slope(), q.sense().reversed())
             } else {
                 (q.slope(), q.sense())
             };
-            if slope != p.slope() || sense != p.sense() {
-                return false;
+            if sense != p.sense() {
+                return Ok(false);
             }
-            let rise = Expansion::of(p.slope()).mul(&dot_from(p.frame(), q.frame().origin()));
-            Expansion::of(q.radius().mm())
-                .sub(&Expansion::of(p.radius().mm()))
-                .sub(&rise)
-                .sign()
-                == 0
+            // The heights both faces reach along the first axis: their boxes' corners.
+            let (Some(ba), Some(bb)) = (face(fa)?.bounding_box(), face(fb)?.bounding_box()) else {
+                return Ok(false);
+            };
+            let bx = ba.union(bb);
+            let (o, z) = (p.frame().origin(), *p.frame().z());
+            let (lo, hi) = (bx.min(), bx.max());
+            let mut span = [f64::INFINITY, f64::NEG_INFINITY];
+            for i in 0..8 {
+                let c = Point3::new(
+                    if i & 1 == 0 { lo.x } else { hi.x },
+                    if i & 2 == 0 { lo.y } else { hi.y },
+                    if i & 4 == 0 { lo.z } else { hi.z },
+                );
+                let h = z.x * (c.x - o.x) + z.y * (c.y - o.y) + z.z * (c.z - o.z);
+                span = [span[0].min(h), span[1].max(h)];
+            }
+            // Rounded heights only widen or shift the span by an ulp of the box; the margin
+            // keeps it a superset.
+            let m = work.tol + 1e-9 * (span[0].abs() + span[1].abs());
+            cones_within(
+                p,
+                q.radius().mm(),
+                slope,
+                q.frame().origin(),
+                [span[0] - m, span[1] + m],
+                work.tol,
+            )
         }
         _ => false,
+    })
+}
+
+/// Whether the cone of radius `r` (at its origin `oq`) and slope `k` (both read along `p`'s
+/// axis, on that axis line) stays within `tol` of `p`'s radius over the heights `span` of
+/// `p`'s frame, exactly. The radial gap at height `v` is the line
+/// `d(v) = (r - p.r - k h) + (k - p.k) v`, `h` the height of `oq`, so it is within `tol`
+/// over the span when it is at both ends; each end is two exact signs. The surfaces' normal
+/// distance is at most the radial gap.
+fn cones_within(
+    p: &scx_surface::Cone,
+    r: f64,
+    k: f64,
+    oq: Point3,
+    span: [f64; 2],
+    tol: f64,
+) -> bool {
+    if !span.iter().all(|v| v.is_finite()) {
+        return false;
     }
+    let h = dot_from(p.frame(), oq);
+    let base = Expansion::of(r)
+        .sub(&Expansion::of(p.radius().mm()))
+        .sub(&Expansion::of(k).mul(&h));
+    let dk = Expansion::difference(k, p.slope());
+    span.iter().all(|&v| {
+        let d = base.add(&dk.mul(&Expansion::of(v)));
+        d.sub(&Expansion::of(tol)).sign() <= 0 && d.add(&Expansion::of(tol)).sign() >= 0
+    })
 }
 
 /// `z · (p - origin)` of the frame `f`, exactly.
@@ -1233,9 +1366,14 @@ fn collapse(
         }
         .into());
     }
+    // One face on both opposite runs of four (a flat or keyway across a shaft or bore, CO28):
+    // the face closes round on itself, so the only closure is the fuse with itself.
+    let wraps = k == 4
+        && (0..2).any(|t| runs.get(t).map(|r| r.face) == runs.get(t + 2).map(|r| r.face))
+        && runs.iter().map(|r| r.face).collect::<BTreeSet<_>>().len() == 3;
     let mut seen = BTreeSet::new();
     for r in &runs {
-        if !seen.insert(r.face) {
+        if !seen.insert(r.face) && !wraps {
             return Err(DeleteUnsupported::RepeatedNeighbour { face: r.face }.into());
         }
         let s = body
@@ -1273,7 +1411,9 @@ fn collapse(
         let EdgeShape::Curve { curve, .. } = &edge.geometry().shape else {
             return Err(DeleteUnsupported::Junction { vertex: r.junction }.into());
         };
-        if !pair || spokes.iter().any(|(e, _)| *e == s) || !shared_ok(body, plan, s, r.junction)? {
+        // Round a wrapping face, one rim edge may be the spoke at both its ends.
+        let again = spokes.iter().any(|(e, _)| *e == s) && !wraps;
+        if !pair || again || !shared_ok(body, plan, s, r.junction)? {
             return Err(DeleteUnsupported::Junction { vertex: r.junction }.into());
         }
         spokes.push((s, curve.clone()));
@@ -1301,7 +1441,9 @@ fn collapse(
 
     // The candidates: one point for three runs, each opposite pair for four.
     let mut found: Vec<Candidate> = Vec::new();
-    if k == 3 {
+    if wraps {
+        // Nothing meets: the repeated face is one surface with itself.
+    } else if k == 3 {
         if let Some(cand) = meet_point(work, &runs, &spokes, &corners, &prior)? {
             found.push(cand);
         }
@@ -1744,19 +1886,26 @@ fn run_mid(body: &Brep, r: &Run) -> Result<Point3, LocalError> {
     Ok(curve.point(0.5 * (interval.min() + interval.max())))
 }
 
-/// A new edge on `c` (a spoke's curve, not closed) from `from` to `to`, both on it within the
-/// tolerance: its curve, interval, ends and the sense that runs it from `from`. `None` when
-/// either point is off the curve or they coincide on it.
+/// A new edge on `c`, the curve of spoke `s` (an edge with `from` at one end), from `from` to
+/// `to`, both on it within the tolerance: its curve, interval, ends and the sense that runs it
+/// from `from`. `None` when either point is off the curve or they coincide on it.
+///
+/// A periodic spoke (a circle, as a cap's rim between two flats; CO28) runs on from `from`
+/// away from its own interval, so the new edge is the part of the circle the spoke does not
+/// cover that starts at `from`: from its high end forwards, or from its low end backwards,
+/// to `to`'s parameter read in that part, or round to the spoke's own other end (one rim
+/// edge left round a single flat). `None` for a closed spoke or a `to` inside the spoke.
 type Straight = (Curve, Extent1d, [VertexId; 2], Sense);
 
 fn straight(
     work: &Work<'_, '_>,
+    s: EdgeId,
     c: &Curve,
     from: VertexId,
     to: VertexId,
 ) -> Result<Option<Straight>, LocalError> {
-    if c.domain().period().is_some() {
-        return Ok(None);
+    if let Some(per) = c.domain().period() {
+        return onward(work, s, c, per, from, to);
     }
     let point = |v: VertexId| -> Result<Point3, LocalError> {
         Ok(work.body.vertex(v).ok_or_else(|| absent(v.into()))?.point())
@@ -1777,6 +1926,58 @@ fn straight(
     Ok(Extent1d::new(lo, hi).map(|i| (c.clone(), i, ends, sense)))
 }
 
+/// [`straight`] on a periodic spoke: the arc on from `from` (module docs of [`straight`]).
+fn onward(
+    work: &Work<'_, '_>,
+    s: EdgeId,
+    c: &Curve,
+    per: f64,
+    from: VertexId,
+    to: VertexId,
+) -> Result<Option<Straight>, LocalError> {
+    let edge = work.body.edge(s).ok_or_else(|| absent(s.into()))?;
+    let EdgeShape::Curve { interval, .. } = &edge.geometry().shape else {
+        return Ok(None);
+    };
+    let [v0, v1] = edge.geometry().ends;
+    if v0 == v1 {
+        return Ok(None);
+    }
+    let q = work
+        .body
+        .vertex(to)
+        .ok_or_else(|| absent(to.into()))?
+        .point();
+    let inv = c.invert(q, None)?;
+    let foot = inv.foot();
+    if foot.distance > work.tol {
+        return Ok(None);
+    }
+    let (lo, hi) = (interval.min(), interval.max());
+    // `to`'s parameter in the part of the turn the spoke leaves free, `(hi, lo + per)`; the
+    // spoke's own other end closes the turn.
+    let t = if [from, to] == [v1, v0] {
+        lo + per
+    } else if [from, to] == [v0, v1] {
+        hi
+    } else {
+        let mut t = foot.at;
+        t -= ((t - hi) / per).floor() * per;
+        if t <= hi || t >= lo + per {
+            return Ok(None);
+        }
+        t
+    };
+    let (ivl, ends, sense) = if from == v1 {
+        (Extent1d::new(hi, t), [from, to], Sense::Forward)
+    } else if from == v0 {
+        (Extent1d::new(t - per, lo), [to, from], Sense::Reversed)
+    } else {
+        return Ok(None);
+    };
+    Ok(ivl.map(|i| (c.clone(), i, ends, sense)))
+}
+
 /// A four-run cycle whose opposite runs `t` and `t + 2` lie on one surface (exactly,
 /// [`one_surface`]; LO12) closes by fusing them: the other two runs' faces each take a new
 /// edge straight on along the spoke at the run's start to the next junction, the far one of
@@ -1794,9 +1995,6 @@ fn fuse_pair(
         return Ok(None);
     }
     let body = work.body;
-    let surface = |f: FaceId| -> Result<&Surface, LocalError> {
-        Ok(body.face(f).ok_or_else(|| absent(f.into()))?.surface())
-    };
     let mut found = Vec::new();
     for t in 0..2 {
         let (a, b, c, d) = (
@@ -1805,11 +2003,12 @@ fn fuse_pair(
             nth(runs, t + 2)?,
             nth(runs, (t + 3) % 4)?,
         );
-        if !one_surface(surface(a.face)?, surface(c.face)?) {
+        if !one_surface(work, a.face, c.face)? {
             continue;
         }
-        let eb = straight(work, &nth(spokes, t)?.1, a.junction, b.junction)?;
-        let ed = straight(work, &nth(spokes, t + 2)?.1, c.junction, d.junction)?;
+        let (sb, sd) = (nth(spokes, t)?, nth(spokes, t + 2)?);
+        let eb = straight(work, sb.0, &sb.1, a.junction, b.junction)?;
+        let ed = straight(work, sd.0, &sd.1, c.junction, d.junction)?;
         if let (Some(eb), Some(ed)) = (eb, ed) {
             found.push((t, eb, ed));
         }

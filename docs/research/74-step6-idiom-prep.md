@@ -14672,3 +14672,61 @@ AC11 (field-path vertex density to match the curve's real bend, `zeros.rs` `arc`
 **Pin.** The pin places field-path vertices by sampling: midpoint bisection with chord at most 0.02 of the size and measured sag within 0.06/8 of the step, depth 4 to 16, then Hermite inserts. That is not a proof, and its tolerance is looser than ours. Our certificate must bound the sag, so its rule is not taken as is; the a-posteriori idea goes to AC11b.
 
 **Sources.** Farin and Piegl–Tiller (Bézier subdivision, Hermite spans); Patrikalakis–Maekawa (interval Taylor bounds); the BO29 per-partial weighting; the pin's field-path sampling.
+
+## CO28 as built (12-01)
+
+CO28 closes `delete_faces` gaps whose two neighbours are one surface (grooves, notches, slots, flats) and the torus rim rounds, in `crates/scx-local/src/delete.rs`. Every case below is Certified (exact tests or exact-sign proofs) or refused by name; there is no third outcome.
+
+**Pin.** solidcore has no delete-with-heal: `topology/brep/p3.rs::delete_face` leaves a sheet. The nearest machinery is the offset executive's gap closing (`offset/offset_executive/step_gaps.rs`: `close_loop_gaps`, `trim_other_to_gap_end`, `squeeze_closed_edge`, from the SMLib `CloseLoopGaps`), which trims the face on one side of a gap to the other side's end and fuses edges on one carrier. CO28 keeps that idea (fuse along the shared carrier, trim spokes to the junction) but on scx's existing `ring_fuse` / `fuse_pair` paths, with certificates in place of the pin's sampled checks.
+
+**Decisions.**
+- *Cones as one surface by proof (LO12 Open item).* For: two cone records of one frustum differ only by rounding of apex and slope; an exact Expansion-sign proof that the radial gap stays within tol at both ends of the faces' axial span certifies sameness without a stored-form change. Against: storing cones by apex and slope would make the test exact equality; that is a record change outside CO28's scope (left open).
+- *Arc spokes (`onward`).* For: two flats on a shaft leave circular spokes; following the spoke circle onward from its end to the junction is exact on the circle's parameter. Against: none found; a closed spoke (both ends one vertex) is refused.
+- *Torus admitted in `ring`.* For: the ring path needs only an analytic surface and an exact `Coincident` curve; the half-torus rim rounds close exactly. Against: none found.
+- *`beyond` certificate (LO12 Open item: the bore's box test).* For: a face exactly coaxial with a neighbour cylinder and of larger radius than the hull's farthest corner cannot meet the patch, so the conservative box test no longer refuses the bore groove. Against: only coaxial cylinders are certified; others still fall to the box test.
+- *Per-rail sense.* For: each rail's sense is now judged against the new curve's tangent at that rail's own foot, not at one point. Against: none.
+- *Front-shell check on the new edge's uses.* For: a countersink's top plane and its bore face opposite shells, so the two uses of the new edge are alike, not opposite; the old `s0 != s1` rule refused that body. The rule now reads both faces' shell sides and refuses anything that is neither the same nor swapped. Against: none.
+- *Wrap collapse (LO12 Open item: circular spokes in a collapse).* For: a single flat on a shaft gives four runs where runs t and t+2 are the same face; allowing that one repeat with three distinct faces routes it to `fuse_pair`. Against: the hub keyway, of the same shape, still refuses as `Pinched` (the boolean leaves its gap uses pinched at a vertex); kept as a named refusal.
+
+**Work counts (added work on paths that built before).** Counted by reading each changed path against the cases that built on main 8ce7c91a (no repo counter added):
+- `ring` closure: +2 `invert` and +1 `jet` per ring (one foot per rail, replacing the one tangent at `p`), +2 face-record reads for the shell sides. Rings run once per closed gap; no loop grows.
+- `plan`: `beyond` runs only over faces that `patch_meets` reports, which is empty for every case that built before (they would have refused), so 0 added there.
+- `fuse_pair` / `one_surface`: planes and cylinders take the same exact test as before (0 added); the cone proof runs only for cone pairs, which refused before.
+- `collapse`: one O(k) scan (k ≤ 4) for the wrap shape; `straight` on a line spoke is unchanged.
+
+**brep-bench `edit` group (no pin), before main 8ce7c91a → after co28.** scx built/refused/wrong 31/19/0 → 41/9/0, every built body held to the manifest truth.
+- `GapDoesNotClose` 6 → 1 (box-every-round-deleted is left). Built now: countersink-deleted, frustum-ring-groove-deleted, hole-rim-round-deleted, hole-both-rim-rounds-deleted, shaft-two-flats-deleted.
+- Other CO28 cases built now: tube-bore-ring-groove-deleted (was MeetsOtherFaces), half-torus-outer-rim-round-deleted and half-torus-both-rims-rounds-deleted (was Surface), shaft-flat-deleted and hub-keyway-deleted (was RepeatedNeighbour).
+- Still refused by name: ball-flat-deleted, cube-corner-rounds-deleted, frustum-flat-deleted and shaft-open-keyway-deleted (NeighbourCount), and box-every-round-deleted (GapDoesNotClose).
+
+**Tests.** Added `crates/scx-local/tests/delete_gaps.rs`. Each test is held to the closed-form volume of the solid without the feature, to the check, and to a second run's bytes:
+- a_shaft_ring_groove_deleted_gives_the_shaft, a_shaft_v_groove_deleted_gives_the_shaft and a_shaft_round_groove_deleted_gives_the_shaft (500π)
+- a_bore_ring_groove_deleted_gives_the_tube (π·84·20)
+- a_frustum_ring_groove_deleted_gives_the_frustum (π·20/3·63)
+- a_countersink_deleted_gives_the_plain_hole (2000 − 40π)
+- a_side_notch_deleted_gives_the_block and an_open_slot_deleted_gives_the_block (2000)
+- two_flats_deleted_give_the_shaft and a_shaft_flat_deleted_gives_the_shaft (500π)
+- a_half_rings_outer_rim_round_deleted_gives_the_half_ring and a_half_rings_rim_rounds_deleted_give_the_half_ring (24π²)
+- a_hub_keyway_deleted_is_refused_by_name: this construction pins the gap's uses at a vertex and gives `Pinched`, while the bench's keyway builds.
+
+No test was changed or removed.
+
+The defeature replay ledger (`scx-difftest/tests/diff/defeature_replay_count.txt`) moves two rows from refused to match-truth. They are `issue_3218_defeature_limits.rs::both_circles_bound_one_wall_on_a_shaft_frustum_or_bore#bore` (was MeetsOtherFaces) and `#tapered` (was GapDoesNotClose NoMeet).
+
+**Checks.**
+- fmt; clippy `-p scx-local --all-targets -D warnings` clean.
+- Full nextest of scx-local: 182 passed.
+- Full nextest of scx-offset and scx-difftest: 780 run, 775 passed. Four failures are Boolean cases that never reach `delete_faces`: ec1_probe `cylinders_overlapping_by_the_tolerance` and `equal_bore_crossed_by_a_cylinder_missing_by_a_hair_is_a_defect`, ec3_matrix `overlap_by_the_tolerance_boolean`, and t_slice `corner-contact-union` (work 87 against 75). No changed code is on their path. The fifth was the defeature ledger, updated above.
+- xtask lint; re-run after merging main (tails in the hand-back).
+
+**Open.**
+- box-every-round-deleted (GapDoesNotClose): the corner where three rounds meet a ball patch.
+- ball-flat-deleted, frustum-flat-deleted, cube-corner-rounds-deleted and shaft-open-keyway-deleted (NeighbourCount): gaps with more than four runs or one neighbour.
+- The keyway construction in `delete_gaps.rs` pinches at a vertex (Pinched).
+- Cones stored by apex and slope would make the cone test exact equality.
+- `beyond` covers coaxial cylinders only.
+
+**Sources.**
+- The pin: `offset/offset_executive/step_gaps.rs` (`close_loop_gaps`, `trim_other_to_gap_end`, `squeeze_closed_edge`, after SMLib `CloseLoopGaps`) and `topology/brep/p3.rs::delete_face`.
+- Shewchuk, "Adaptive Precision Floating-Point Arithmetic and Fast Robust Geometric Predicates" (exact expansion signs, via `scx_num::expansion`), for the cone proof.
+- 74 LO6, LO12 and LO14 for the ring, one-surface and band paths.
