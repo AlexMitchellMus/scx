@@ -1381,3 +1381,104 @@ fn sweep_round_a_path_with_a_short_piece_is_truth_or_named_across_the_band() {
         assert!(ok, "inner rail {inner:e}: {got}");
     }
 }
+
+// SW1b (80 "SW1b as built"): the shaped and railed sweeps (a twist, an end scale, the
+// parallel and direction orientations, one line rail) over the same short-piece band as
+// SW1, the floats round the resolution and tiny arc pieces, are never a defect: each is
+// refused or unsupported by name (a procedural sweep is not built yet) or truth.
+#[test]
+fn shaped_and_railed_sweeps_with_a_short_piece_are_named_across_the_band() {
+    use scx_make::{Orientation, Rail, RailFit, Rails};
+    let zone = tol();
+    let rect = rect_region(0.3, 0.8, -0.5, 0.5);
+    let shape = |orientation, twist, end_scale| {
+        PathFrame::Shaped(Shape {
+            orientation,
+            twist,
+            end_scale,
+        })
+    };
+    let rail = |from, to| PathFrame::Railed {
+        rails: Rails::One(Rail::Line { from, to }),
+        fit: RailFit::Scale,
+    };
+    let frames = [
+        shape(Orientation::Perpendicular, 0.5, 1.0),
+        shape(Orientation::Perpendicular, 0.0, 1.5),
+        shape(
+            Orientation::Parallel {
+                least_crossing: 0.0,
+            },
+            0.0,
+            1.0,
+        ),
+        shape(
+            Orientation::Direction {
+                along: unit(0.0, 0.0, 1.0),
+                least_sine: 1e-3,
+            },
+            0.0,
+            1.0,
+        ),
+        rail(p3(0.0, 0.0, 1.0), p3(3.0, 0.0, 1.0)),
+    ];
+    let mut paths: Vec<Vec<Piece>> = Vec::new();
+    let mut es: Vec<f64> = (0..=40)
+        .map(|k| 1e-7 * 10f64.powf(f64::from(k) / 10.0))
+        .collect();
+    for k in 1..=15 {
+        let d = 10f64.powi(-k);
+        es.extend([zone * (1.0 + d), zone * (1.0 - d)]);
+    }
+    es.extend((0..=20).map(|k| f64::from_bits(zone.to_bits() - 10 + k)));
+    for e in es {
+        paths.push(rounded_path(2.0 + 2.0 * e, 6.0, 1.0, [0.0; 3]).0);
+        // An open path: a line one long, then one e long.
+        paths.push(vec![
+            Piece::Line {
+                from: p3(0.0, 0.0, 0.0),
+                to: p3(1.0, 0.0, 0.0),
+            },
+            Piece::Line {
+                from: p3(1.0, 0.0, 0.0),
+                to: p3(1.0 + e, 0.0, 0.0),
+            },
+        ]);
+    }
+    for k in 0..=40 {
+        let th = zone / 4.2 * (0.5 + 0.05 * f64::from(k));
+        let (c, s) = (th.cos(), th.sin());
+        let end = p3(1.0 + 5.0 * s, 5.0 - 5.0 * c, 0.0);
+        paths.push(vec![
+            Piece::Line {
+                from: p3(0.0, 0.0, 0.0),
+                to: p3(1.0, 0.0, 0.0),
+            },
+            Piece::Arc {
+                centre: p3(1.0, 5.0, 0.0),
+                axis: unit(0.0, 0.0, 1.0),
+                start: p3(1.0, 0.0, 0.0),
+                angle: th,
+            },
+            Piece::Line {
+                from: end,
+                to: p3(end.x + c, end.y + s, 0.0),
+            },
+        ]);
+    }
+    for pieces in &paths {
+        let Ok(path) = Path::new(pieces, doc().resolution()) else {
+            continue;
+        };
+        for frame in &frames {
+            let r = sweep(&rect, &start_plane([0.0; 3]), &path, frame, &doc())
+                .map(|m| m.body)
+                .map_err(|e| format!("{e:?}"));
+            let got = cls(&r, f64::NAN, 1e-9);
+            assert!(
+                r.is_err() && !got.starts_with("DEFECT"),
+                "{frame:?} on {pieces:?}: {got} {r:?}"
+            );
+        }
+    }
+}
