@@ -1701,6 +1701,7 @@ impl Ctx<'_> {
             re,
             f,
             [rail_end(r0, end), rail_end(r1, end)],
+            false,
             budget,
         )
     }
@@ -1863,60 +1864,111 @@ impl Ctx<'_> {
         if let ParamDomain::Bounded(d) = curve.domain() {
             wide = wide.intersect(d).unwrap_or(*interval);
         }
-        let hits =
-            scx_surface::intersect_curve(curve, &wide, surface, &re, self.res, budget, self.stop)
-                .map_err(|cause| match cause {
-                SurfaceError::Exhausted(x) => GeomError::Exhausted(x),
-                SurfaceError::Stopped => GeomError::Stopped,
-                _ => crossing,
-            })?;
+        let found =
+            scx_surface::intersect_curve(curve, &wide, surface, &re, self.res, budget, self.stop);
         // the crossing nearest the corner: both rails' ends lie beside it
         let [r0, r1] = rails;
         let q = [rail_end(r0, end), rail_end(r1, end)];
         let mid = q[0] + (q[1] - q[0]) * 0.5;
-        let mut best: Option<(f64, Point3)> = None;
-        for h in hits {
-            // a run along the round is no crossing: the end is not two cuts
-            let scx_surface::CurveSurfaceHit::Point { point, .. } = h else {
-                return Err(crossing);
-            };
-            let d = (point - mid).length();
-            if best.is_none_or(|b| d < b.0) {
-                best = Some((d, point));
+        let reach = 4.0 * self.tol + self.run.bound();
+        let nearest = match found {
+            Err(SurfaceError::Exhausted(x)) => return Err(GeomError::Exhausted(x)),
+            Err(SurfaceError::Stopped) => return Err(GeomError::Stopped),
+            Err(_) => None,
+            Ok(hits) => {
+                let mut best: Option<(f64, Point3)> = None;
+                let mut run = false;
+                for h in hits {
+                    // a run along the round is no crossing: the end is not two cuts
+                    let scx_surface::CurveSurfaceHit::Point { point, .. } = h else {
+                        run = true;
+                        break;
+                    };
+                    let d = (point - mid).length();
+                    if best.is_none_or(|b| d < b.0) {
+                        best = Some((d, point));
+                    }
+                }
+                if run { None } else { best.map(|b| b.1) }
             }
-        }
-        let (_, p) = best.ok_or(crossing)?;
+        };
+        // where `x`'s curve gives no one crossing (it touches the round at a rail's end, or
+        // the crossing lies past `x`'s bounded domain), `P` is the rail end that lies on
+        // both end faces' surfaces, so on `x` continued (row `BL62`; the pin's Nx1 end on
+        // the face holding both side edges)
+        let p = match nearest {
+            Some(p) => p,
+            None => self.on_both(q, faces, reach, budget)?.ok_or(crossing)?,
+        };
         // `x` crosses at a rail's end: that rail's face is left whole, the other's cut runs
         // rail end to rail end (row `BL14j`; the pin's cap on the face that holds both)
-        let reach = 4.0 * self.tol + self.run.bound();
         let at_end = q.map(|q| (q - p).length() <= reach);
         match at_end {
             [true, true] => Err(crossing),
-            [true, false] => Ok(vec![(f1, self.cut_between(surface, &re, f1, q, budget)?)]),
-            [false, true] => Ok(vec![(f0, self.cut_between(surface, &re, f0, q, budget)?)]),
+            [true, false] => Ok(vec![(
+                f1,
+                self.cut_between(surface, &re, f1, q, true, budget)?,
+            )]),
+            [false, true] => Ok(vec![(
+                f0,
+                self.cut_between(surface, &re, f0, q, true, budget)?,
+            )]),
             [false, false] => {
-                let a = self.cut_between(surface, &re, f0, [q[0], p], budget)?;
-                let b = self.cut_between(surface, &re, f1, [p, q[1]], budget)?;
+                let a = self.cut_between(surface, &re, f0, [q[0], p], false, budget)?;
+                let b = self.cut_between(surface, &re, f1, [p, q[1]], false, budget)?;
                 Ok(vec![(f0, a), (f1, b)])
             }
         }
     }
 
+    /// The one rail end of `q` (rail `k` ending on end face `faces[k]`) that also lies on
+    /// the other end face's surface within `reach`: the point where the end faces' shared
+    /// edge, continued, meets the round. `None` where neither or both do.
+    fn on_both(
+        &self,
+        q: [Point3; 2],
+        faces: [FaceId; 2],
+        reach: f64,
+        budget: &mut Budget,
+    ) -> Result<Option<Point3>, GeomError> {
+        let mut on = [false; 2];
+        for (k, slot) in on.iter_mut().enumerate() {
+            let (Some(&p), Some(&f)) = (q.get(k), faces.get(1 - k)) else {
+                continue;
+            };
+            let Some(face) = self.body.face(f) else {
+                continue;
+            };
+            *slot = match face.surface().invert(p, None, None, budget, self.stop) {
+                Ok(i) => i.into_foot().distance <= reach,
+                Err(SurfaceError::Exhausted(x)) => return Err(GeomError::Exhausted(x)),
+                Err(SurfaceError::Stopped) => return Err(GeomError::Stopped),
+                Err(_) => false,
+            };
+        }
+        Ok(match on {
+            [true, false] => Some(q[0]),
+            [false, true] => Some(q[1]),
+            _ => None,
+        })
+    }
+
     /// The piece of the round `surface` (over `re`) cut by end face `f` that passes through
     /// both points `p`, over the run between them, with its pcurves on the round and on the
-    /// face.
+    /// face. `net` marches a net round's rib too (see [`Self::marched_rib`]).
     fn cut_between(
         &self,
         surface: &Surface,
         re: &Extent2d,
         f: FaceId,
         p: [Point3; 2],
+        net: bool,
         budget: &mut Budget,
     ) -> Result<Rib, GeomError> {
         match self.cut_through(surface, re, f, p, budget) {
-            Err(refused @ (GeomError::RibNeedsGeneral { .. } | GeomError::RibTrace { .. })) => {
-                self.marched_rib(surface, re, f, p, budget)?.ok_or(refused)
-            }
+            Err(refused @ (GeomError::RibNeedsGeneral { .. } | GeomError::RibTrace { .. })) => self
+                .marched_rib(surface, re, f, p, net, budget)?
+                .ok_or(refused),
             found => found,
         }
     }
@@ -1931,12 +1983,14 @@ impl Ctx<'_> {
         re: &Extent2d,
         f: FaceId,
         p: [Point3; 2],
+        net: bool,
         budget: &mut Budget,
     ) -> Result<Option<Rib>, GeomError> {
         // A net's march builds its rib, but the pieces after it do not yet hold (row
         // `BL7q`'s held finding: `blend_rib` and `blend_too_large` downstream), so a net's
-        // cut keeps the certified cut's refusal.
-        if matches!(surface, Surface::Nurbs(_)) {
+        // cut keeps the certified cut's refusal; `net` lifts it for the one cut of a
+        // two-end-face end (row `BL62`), whose pieces hold.
+        if !net && matches!(surface, Surface::Nurbs(_)) {
             return Ok(None);
         }
         let Some(face) = self.body.face(f) else {
