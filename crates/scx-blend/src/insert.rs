@@ -997,37 +997,78 @@ fn once(
         let end = CornerEvent::End(EndKind::OnEndFace);
         (*r == CornerRoute::Built(end) && c.others().len() == 3).then_some(*v)
     });
-    // a rail leaving partway: the rounds continued and cut at the creases (row BL36c), on
-    // plans whose corners are all built here (a setback corner keeps the routed path)
+    // a rail leaving partway, or a round off its face that the analytic roll does not take:
+    // the rounds continued and cut at the creases (rows BL36c, BL36d), on plans whose corners
+    // are all built here (a setback corner keeps the routed path). The roll answered here is
+    // kept for the routed path, so it is solved once.
     let built = routes
         .iter()
         .all(|(_, r)| matches!(r, CornerRoute::Built(_)));
+    let mut rolled = None;
     if two.is_none()
         && built
         && let Some(overflow) = crate::crease::leaves(body, plan)
     {
-        let made = crate::crease::crease(body, plan, asks, overflow, budget, cx)?;
-        crate::room::room(&made.0, &made.2, &made.3, budget, cx.stop)?;
-        return Ok(made);
+        let rolls = rolls(body, plan, asks, budget, cx)?;
+        if rolls.is_none() {
+            let made = crate::crease::crease(body, plan, asks, overflow, budget, cx)?;
+            crate::room::room(&made.0, &made.2, &made.3, budget, cx.stop)?;
+            return Ok(made);
+        }
+        rolled = rolls;
     }
-    let made = once_routed(body, plan, asks, routes, opts, budget, cx).map_err(|e| match two {
-        Some(vertex) if e.kind() == ErrorKind::Unsupported => InsertError::ViaSetback {
-            vertex,
-            event: CornerEvent::End(EndKind::OnEndFace),
-            why: SetbackWhy::Crowded,
-        },
-        _ => e,
-    })?;
+    let made =
+        once_routed(body, plan, asks, routes, rolled, opts, budget, cx).map_err(|e| match two {
+            Some(vertex) if e.kind() == ErrorKind::Unsupported => InsertError::ViaSetback {
+                vertex,
+                event: CornerEvent::End(EndKind::OnEndFace),
+                why: SetbackWhy::Crowded,
+            },
+            _ => e,
+        })?;
     crate::room::room(&made.0, &made.2, &made.3, budget, cx.stop)?;
     Ok(made)
 }
 
+/// The analytic roll ([`plan_overflow`]) of a plan with an [`Overflow::Off`], where it takes
+/// every one: a strip of one line edge between planes (or a rim) is rolled, every other off
+/// chain is the crease trim's (`None`, as for a plan with no off chain).
+fn rolls(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<OverflowPlan>, InsertError> {
+    if !plan
+        .overflows()
+        .iter()
+        .any(|o| matches!(o, Overflow::Off { .. }))
+    {
+        return Ok(None);
+    }
+    let tolerance = cx.doc.resolution().approx();
+    let res = Resolution::new(tolerance * 2.0).ok_or(InsertError::Full)?;
+    match plan_overflow(body, plan, asks, tolerance.mm(), res, budget, cx.stop) {
+        Ok(rolls) => Ok(Some(rolls)),
+        // a roll blocked on its face (both rails off, or a new end off the edge it trims)
+        // stays refused: the crease trim's region would run past both faces there, which
+        // it does not certify (5158, 4782)
+        Err(InsertError::Unrolled { why, .. }) if !matches!(why, RollWhy::Blocked { .. }) => {
+            Ok(None)
+        }
+        Err(e) => Err(e),
+    }
+}
+
 /// [`once`] past its corner refusals.
+#[allow(clippy::too_many_arguments)]
 fn once_routed(
     body: &Brep,
     plan: &Plan,
     asks: &[BlendAsk],
     routes: &[(VertexId, CornerRoute)],
+    rolled: Option<OverflowPlan>,
     opts: &BlendOptions,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
@@ -1059,7 +1100,10 @@ fn once_routed(
         }
     }
     let res = Resolution::new(tolerance * 2.0).ok_or(InsertError::Full)?;
-    let rolls = plan_overflow(body, plan, asks, tolerance.mm(), res, budget, cx.stop)?;
+    let rolls = match rolled {
+        Some(rolls) => rolls,
+        None => plan_overflow(body, plan, asks, tolerance.mm(), res, budget, cx.stop)?,
+    };
     let mut all = Vec::with_capacity(plan.chains().len());
     for chain in 0..plan.chains().len() {
         let got = match rolls.roll(chain) {

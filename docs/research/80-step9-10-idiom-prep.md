@@ -8473,3 +8473,74 @@ chamfer 27 built, fillet 32 built and 6 refused, before and after, the same call
 face; 5835 rim-0-5 and 4 mm), three or more chamfers on curved supports, and the ball/round
 mitre on curved supports stay BL22b's. 1080 loop-2 and 5835 rim-2 wait on their runs (overflow). A join where a rail leaves its
 support across a real edge before the join's section (flange-ledge#20 vertex 8) is open.
+## BL36d as built (12-01)
+
+**Outcome: the straight-edge sub-group, built where certified.**
+- t_fillets: 6 calls the pin builds to truth now build to truth: 1080-chamfer-runs-into-openings-cut-by-them#3 (was `Section`), 12342-round-wall-edge-r5-past-the-wall-refused#0 (`NotStrip`), 324-fillet-over-hole-cut-by-overlong-cylinder#3 and 324-fillet-over-hole-overlap#3 (`NotStrip`), 4055-chamfer-bar-edge-over-joined-pin#3 (`Section`), every-chamfer-pocket-rim-5-5-past-the-floor#3 (`Section`).
+- The replay: the 3 `issue_2845_stepped_wall` rows (`the_wall_alone_past_its_width_is_trimmed_at_its_crease#r{4.5,5,6}`, `NotStrip`) build to truth.
+- Every other call stays refused by name, under a more exact name where the crease path reached further. No wrong body. No other row changed outcome or work count.
+
+### What the pin does
+The rows here are `Overflow::Off` plans: the round is wider than a face it rolls on, so the trace starts outside and the chain has no trace. The analytic roll (BL16, `At::roll`) takes only a 4-edge strip with a circular round. The pin sends the rest to the same `TrimAtCreases` as BL36c (`fillet_overflow.rs`): the round's sheet on the supports continued past their faces, cut at the creases. Its tangent rollover (a face that runs on smoothly into the next) is a different method, in the fillet solver (`fillet_solver/p5`), not the crease trim.
+
+### What was built
+1. **Off chains on the crease path** (`crease.rs`). Where the plan has an `Off` for the chain and no trace, `section` builds the round's definition from the edge and its two planes: each rail a line along the edge through its foot, its pcurve on the plane, the span the edge's length padded by twice the setback plus the offset. The `Blend` the made face carries is that definition. Any part that fails is refused as `NotExact`.
+2. **The gate** (`insert.rs`, `once`). A plan whose overflows are all `Leaves` or `Off` is offered to the crease path when the analytic roll refuses it (`rolls`). A roll that builds keeps the routed path; the roll is passed on to `once_routed`, so it is planned once (the double planning had raised 190-disc-rim and every-hole-top-rim by 4 work each in the first draft; both are back to base).
+3. **Caps** (`left`): a rail whose face the round is off has left its face, so the end face's plane is the cap there, by BL36c's rail test.
+4. **New refusals, by name** (`RollWhy`):
+   - `Concave`: a concave chain (was reported as `Partway`, which named the wrong cause). The trim takes a convex round's region away; a concave one's would be added.
+   - `Rollover`: the face the round is off runs on smoothly across another edge into the next face (normals parallel there, the faces continuing each other). Truth rolls the ball over onto the next face, so the crease trim's cliff is the wrong body: the first draft built `full_length_convex_rollover_builds` 2e-4 to 1.7e-2 off in volume and two `a_convex_round_larger…` rows where the pin refuses. All 7 are now refused as `Rollover`.
+   - `Interacts` (existing name, new use): another chain rounds an edge of the face a round is off. The two rounds meet over that face, and two separately cut regions do not build that. bbench `fillet/round-swallowing-a-tiny-face` (two rounds over a 1e-4 flat, truth one quarter cylinder) caught this: the first draft built it `wrong` (dV 2e-3); it is refused again.
+   - A roll refused as `Blocked` stays `Blocked`: both rails are off (4782, the round wider than both faces) or a new end falls off its edge. The crease region would run past both faces; on 5158 the boolean reported a seed defect.
+
+### Certification
+As BL36c: planes, lines and the run's cylinder are exact, the boolean certifies the sections and classification, the caps pass the rail test, and nothing is fitted. The definition built for an `Off` chain is closed form (lines and their pcurves on planes).
+
+### Per-call outcome changes
+- **t_fillets**:
+  - to `built truth`: the 6 above (work 42, 33, 30, 30, 29, 117);
+  - `Section` → `NotLine` (arc edges): 1080-chamfer-sloped-basin-1-mm-rim-2-past-the-rim, 1113-chamfer-arc-top-edge-full-wall-height, 2893-chamfer-two-distances-past-the-bottom, 851-chamfer-arc-top-edge-9-5;
+  - `Chain` → `NotLine`: the 14 18823-chain-and-wall-window rows, 18823-chamfer-slot-wall-edge-running-on-into-a-round, chamfer-slot-back-wall-across-a-rounded-groove-0-4#25, round-slot-back-wall-across-a-rounded-groove-r0-9#25;
+  - `Chain` → `Concave`: 20421-round-ending-on-a-side-a-hair-inside…, cov-fillet-exact-cylinders-touching-at-a-point-r1, every-block-cylinder-tangent-concave-arc-r2-no-tangent-chain;
+  - `NotStrip` → `Interacts`: 12342-round-wall-and-ledge-edges-r5-refused (the ledge's round bounds the wall's top; the pin refuses it too).
+- **Replay**:
+  - `NotStrip` → `built truth`: the 3 stepped-wall rows;
+  - `NotPlane` → `Rollover`: `a_convex_round_larger_than_the_round_beyond_is_not_rolled_over#{3_1_2.5,3_2_2.4}`, `full_length_convex_rollover_builds#*` (5);
+  - `NotPlane` → `Concave`: `a_round_past_a_side_running_into_a_boss_rolls_onto_the_boss#*` (5), `full_length_rollover_builds#*` (5);
+  - `Partway` → `Concave`: `blend_hollow…is_refused#with_the_inside_round` (a rename of the cause).
+
+### Tests
+`crates/scx-blend/tests/overflow.rs`:
+- New: `a_round_wider_than_its_wall_is_trimmed_at_the_crease`, an L section rounded at 2 over a 1 mm wall, `V = 110 − 10(2 − 2π/3 + √3/2)`, the made face a cylinder of 2.
+- New: `two_rounds_swallowing_a_narrow_flat_are_refused_as_interacting`, the bbench swallowing case.
+- Renamed: `a_concave_rail_leaving_partway_is_refused_as_partway` → `a_concave_rail_leaving_partway_is_refused_as_concave`, now asserting `RollWhy::Concave`. Same body, same refusal; only the name of the cause changed.
+- No test removed.
+
+### Decisions (proposed rulings)
+1. **Off chains reuse the crease trim.**
+   - For: one implementation, the pin's own method for these rows, certified as BL36c.
+   - Against: a boolean per round (work above).
+2. **A smooth run-on is refused as `Rollover`, not trimmed.**
+   - For: truth there is the rolled-over ball; the trim gave wrong volumes.
+   - Against: 5 `full_length_convex_rollover_builds` rows the pin builds stay refused.
+3. **`Blocked` stays refused.**
+   - For: no defect reaches the caller (5158 was a boolean seed defect).
+   - Against: 4782 and 5158, pin-built, stay refused.
+
+### Sources
+- The pin's `fillet_overflow.rs` (`TrimAtCreases`) and `fillet_executive::session::trim_at_creases`, read for the method; `fillet_solver/p5` for where the tangent rollover lives.
+- "80 BL36c as built" and "BL16 as built".
+
+### Checks
+- fmt, `cargo clippy -p scx-blend --all-targets -- -D warnings`: clean.
+- nextest `scx-blend --test overflow`: 13 of 13.
+- Difftests t_fillets and t_blend_replay: pass, re-blessed.
+- `xtask lint`.
+- bbench `--no-pin fillet chamfer`, base vs branch: chamfer 27/0/0 both, fillet 32/6/0 both, the same 6 not built (none of the bbench cases is one of these rows).
+- t_fillets: every row whose outcome is unchanged keeps its work count (190-disc-rim 20, every-hole-top-rim 24).
+
+### Open
+- **`NotLine`** (4 Section and 17 Chain rows now name it): arc edges, a torus or cone region by revolve; tangent joins mitred with normal `d1`.
+- **`Concave`** (3 t_fillets, 10 replay): the region is added, not taken.
+- **`Rollover`** (7 replay): the ball rolled onto the next face (the pin's solver path).
+- **`Blocked`** (4782, 5158) and **`NotLine`** fillets (1080-fillet-sloped-basin-r4, 851-fillet-arc-top-edge-9-5 and full-wall-height).
