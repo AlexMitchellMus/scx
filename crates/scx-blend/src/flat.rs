@@ -16,11 +16,16 @@
 //!   exact lines, every vertex moves by no more than the tolerance).
 //!
 //! Anything else is not read: the caller refuses it by name, as before.
+//!
+//! **Corners (row `BL60`).** A corner refused `NotPlanar` only because its rounds' edges are
+//! NURBS lines between NURBS planes ([`corner_flats`]) is not curved: the blend puts those
+//! faces on their planes first ([`flatten`], the same [`scx_local::replace_faces`] and the
+//! same vertex-move bound) and blends the body so made, whose corner the closed forms take.
 
 use std::collections::BTreeMap;
 
 use scx_brep::op::Cx;
-use scx_brep::{Brep, FaceId};
+use scx_brep::{Brep, Changes, EdgeShape, FaceId};
 use scx_curve::Curve;
 use scx_num::budget::Budget;
 use scx_num::domain::ParamDomain;
@@ -30,7 +35,7 @@ use scx_num::units::Accuracy;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Plane, Recognized, Surface, SurfaceError, recognize};
 
-use crate::InsertError;
+use crate::{CornerRoute, InsertError, Plan, SetbackWhy};
 
 /// The start and unit direction of the line `curve` lies on over `interval`, within `tol`:
 /// a line as it is, or a NURBS curve with positive weights whose control points all lie
@@ -153,6 +158,96 @@ impl Flats {
         }
         (with, first)
     }
+}
+
+/// The NURBS faces, each with its plane, at the corners of `plan` that `routes` send to the
+/// setback as `NotPlanar` where every round at the corner is a line edge between planes once
+/// its NURBS curve is read as a line ([`line_of`]) and its NURBS faces as planes
+/// ([`Flats::plane`]). A corner with a face or edge that is not so proved adds nothing, so
+/// its refusal stands; a corner with no NURBS face adds nothing (it is refused for another
+/// reason). Sorted by face, each once.
+///
+/// # Errors
+///
+/// [`InsertError`] where the budget runs out or the call is stopped.
+pub(crate) fn corner_flats<R>(
+    body: &Brep,
+    plan: &Plan,
+    routes: &[(R, CornerRoute)],
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Vec<(FaceId, Surface)>, InsertError> {
+    let tol = cx.doc.resolution().approx().mm();
+    let mut flats = Flats::default();
+    let mut with: BTreeMap<FaceId, Plane> = BTreeMap::new();
+    for (corner, (_, route)) in plan.corners().iter().zip(routes) {
+        if !matches!(
+            route,
+            CornerRoute::ViaSetback {
+                why: SetbackWhy::NotPlanar,
+                ..
+            }
+        ) {
+            continue;
+        }
+        let mut found: Vec<(FaceId, Plane)> = Vec::new();
+        let mut all = true;
+        'edges: for &e in corner.blended() {
+            let Some(edge) = body.edge(e) else {
+                all = false;
+                break;
+            };
+            let EdgeShape::Curve { curve, interval } = edge.shape() else {
+                all = false;
+                break;
+            };
+            let faces: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
+            if faces.len() != 2 || line_of(curve, *interval, tol).is_none() {
+                all = false;
+                break;
+            }
+            for face in faces {
+                budget.charge(1)?;
+                let Some(p) = flats.plane(body, face, 0, budget, cx)? else {
+                    all = false;
+                    break 'edges;
+                };
+                if flats.tried(face) {
+                    found.push((face, p));
+                }
+            }
+        }
+        if all {
+            with.extend(found);
+        }
+    }
+    Ok(with
+        .into_iter()
+        .map(|(f, p)| (f, Surface::Plane(p)))
+        .collect())
+}
+
+/// `body` with each face of `with` (from [`corner_flats`]) put on its plane, and the edit's
+/// changes; `None` where a vertex of such a face would move past `tol` (two near-parallel
+/// planes), so the corner keeps its refusal.
+///
+/// # Errors
+///
+/// The [`scx_local::LocalError`] of a replacement that does not finish.
+pub(crate) fn flatten(
+    body: &Brep,
+    with: &[(FaceId, Surface)],
+    tol: f64,
+    cx: &mut Cx<'_>,
+) -> Result<Option<(Brep, Changes)>, scx_local::LocalError> {
+    let done = scx_local::replace_faces(body, with, cx)?;
+    if with
+        .iter()
+        .any(|(face, _)| crate::crease::moved(body, &done.body, *face, tol))
+    {
+        return Ok(None);
+    }
+    Ok(Some((done.body, done.changes)))
 }
 
 fn unit(v: Vec3) -> Option<Vec3> {

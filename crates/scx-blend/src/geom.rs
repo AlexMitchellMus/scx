@@ -126,6 +126,8 @@ pub struct BlendFace {
     pub(crate) surface: Surface,
     pub(crate) exact: Option<ExactRound>,
     pub(crate) proof: Option<NetProof>,
+    /// The rails' bounds are sampled, not certified (row `MR1z`, [`BlendFace::far_sampled`]).
+    pub(crate) far_sampled: bool,
     pub(crate) rails: [FaceRail; 2],
     pub(crate) ends: [FaceEnd; 2],
 }
@@ -153,6 +155,14 @@ impl BlendFace {
     #[must_use]
     pub const fn proof(&self) -> Option<NetProof> {
         self.proof
+    }
+
+    /// Whether the rails' bounds are sampled rather than certified: a net far out whose
+    /// certificate stopped at the bisection floor (row `MR1z`), recorded as owing
+    /// `Owed::FarNetSpan`.
+    #[must_use]
+    pub const fn far_sampled(&self) -> bool {
+        self.far_sampled
     }
 
     /// The rails, rail `j` on support `j` (the run's face `j`).
@@ -1503,6 +1513,7 @@ impl Ctx<'_> {
             surface,
             exact: Some(round),
             proof: None,
+            far_sampled: false,
             rails,
             ends,
         })
@@ -1609,6 +1620,7 @@ impl Ctx<'_> {
             surface,
             exact: Some(round),
             proof: None,
+            far_sampled: false,
             rails,
             ends,
         })
@@ -1921,14 +1933,20 @@ impl Ctx<'_> {
         p: [Point3; 2],
         budget: &mut Budget,
     ) -> Result<Option<Rib>, GeomError> {
-        // A net's march builds its rib, but the pieces after it do not yet hold (row
-        // `BL7q`'s held finding: `blend_rib` and `blend_too_large` downstream), so a net's
-        // cut keeps the certified cut's refusal.
-        if matches!(surface, Surface::Nurbs(_)) {
-            return Ok(None);
-        }
         let Some(face) = self.body.face(f) else {
             return Ok(None);
+        };
+        // On a net (row `BL7s`) the marched rib must lie in the end face's uv box: one off
+        // it follows the face's surface beyond the face, and the pieces after it do not hold
+        // (row `BL7q`'s held finding: `blend_rib` and `blend_too_large` downstream), so
+        // there the certified cut's refusal stands.
+        let in_box = if matches!(surface, Surface::Nurbs(_)) {
+            let Some(b) = face.uv_box() else {
+                return Ok(None);
+            };
+            Some(b)
+        } else {
+            None
         };
         let fs = face.surface();
         let bounded = |s: &Surface, e: Option<&Extent2d>| match s {
@@ -1961,6 +1979,11 @@ impl Ctx<'_> {
         let tol = self.res.approx().mm();
         match crate::rib_march::between(surface, fs, dom, ends, tol, reach, budget, self.stop) {
             Ok(m) => {
+                if let Some(b) = in_box
+                    && !in_face_box(&m.on[1], &b, fs)
+                {
+                    return Ok(None);
+                }
                 let [on_blend, on_face] = m.on;
                 let acc = Accuracy::new(Length::from_mm(m.gap)).unwrap_or(Accuracy::ZERO);
                 Ok(Some(Rib {
@@ -1970,8 +1993,14 @@ impl Ctx<'_> {
                     on_face: Some(on_face),
                     sampled: Some(Arc::new(Recorded {
                         acc,
-                        basis: Basis::Sampled {
-                            owed: Owed::RibTrace,
+                        basis: if m.tangent_end {
+                            Basis::Sampled {
+                                owed: Owed::RibTangentEnd,
+                            }
+                        } else {
+                            Basis::Sampled {
+                                owed: Owed::RibTrace,
+                            }
                         },
                     })),
                 }))
@@ -2227,6 +2256,12 @@ impl Ctx<'_> {
         let net_bound = net
             .bound()
             .or_else(|| net.backward().and_then(|_| net.bound_open()));
+        // far out a net whose certificate stops at the bisection floor is kept with its
+        // sampled distance, the rails' bounds then sampled (row `MR1z`, `Owed::FarNetSpan`)
+        let (net_bound, far_sampled) = match net_bound {
+            Some(b) => (Some(b), false),
+            None => net.far_sampled().map_or((None, false), |s| (Some(s), true)),
+        };
         let procedural = |s: BlendSurface| {
             Procedural::new(Definition::Blend(s))
                 .map_err(|cause| GeomError::Surface { edge: e, cause })
@@ -2384,6 +2419,7 @@ impl Ctx<'_> {
             surface,
             exact: None,
             proof: Some(proof),
+            far_sampled,
             rails,
             ends,
         })
@@ -2675,6 +2711,21 @@ fn exact_net(round: &Surface) -> Option<(Surface, Extent2d)> {
 fn rail_end(r: &FaceRail, end: usize) -> Point3 {
     let o = r.over();
     r.curve().point(if end == 0 { o.min() } else { o.max() })
+}
+
+/// Whether every vertex of the marched pcurve `on` lies in the face's uv box `b`, a
+/// periodic parameter taken to the box's period (row `BL7s`).
+fn in_face_box(on: &Curve2, b: &Extent2d, s: &Surface) -> bool {
+    let Curve2::Nurbs(c) = on else {
+        return false;
+    };
+    let d = s.domain();
+    let (pu, pv) = (d.u.period().unwrap_or(0.0), d.v.period().unwrap_or(0.0));
+    let slack = 1e-9 * (b.x_max() - b.x_min()).max(b.y_max() - b.y_min()).max(1.0);
+    c.points().iter().all(|q| {
+        b.contains_periodic_point(Point2::new(q[0], q[1]), pu, pv, slack)
+            .0
+    })
 }
 
 #[cfg(test)]

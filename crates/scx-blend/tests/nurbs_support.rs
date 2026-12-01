@@ -327,3 +327,60 @@ fn a_rim_round_on_a_closed_nurbs_side_is_refused_at_its_seam() {
     };
     assert_eq!((edge, face), (rim, side));
 }
+
+/// The block's left face, `x = 0`.
+fn left(body: &Brep) -> FaceId {
+    face_where(body, |s| plane_at(s, Vec3::new(1.0, 0.0, 0.0), 0.0))
+}
+
+/// The block's front and left top edges rounded at `r`, mitred where they turn at
+/// `(0, 0, 10)`. Each round's section is the corner square less the ball, area
+/// `A = (1 - π/4) r²`, and runs from the mitre plane `x = y` to the far end face, so the
+/// round along `x` removes `∫ (10 - y) dA = 10 A - r³ (5/6 - π/4)` (the first moment of the
+/// section about the edge: the square's `r³/2`, less the quarter disc's `π r³/4 - r³/3`),
+/// and the round along `y` the same.
+fn mitred_loss(r: f64) -> f64 {
+    2.0 * (10.0 * (1.0 - FRAC_PI_4) * r * r - r * r * r * (5.0 / 6.0 - FRAC_PI_4))
+}
+
+fn turn(body: &Brep, r: f64) -> Result<Blended, InsertError> {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let ask = BlendAsk {
+        edges: vec![
+            edge_at(body, p(5.0, 0.0, 10.0)),
+            edge_at(body, p(0.0, 5.0, 10.0)),
+        ],
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    };
+    blend(body, &[ask], &mut cx)
+}
+
+#[test]
+fn a_turn_on_nurbs_planes_is_mitred_on_the_planes() {
+    // row BL60, the corpus's 1080 basin rims: the corner's three faces NURBS images of
+    // their planes. Each is proved its plane and put on it, so the turn is mitred as on
+    // the plain block, and the made body's faces there are planes again
+    let plain = block();
+    let mut body = block();
+    for f in [top(&body), front(&body), left(&body)] {
+        body = as_nurbs(&body, f, &[]);
+    }
+    for r in [1.0, 2.0] {
+        let want = 1000.0 - mitred_loss(r);
+        let flat = turn(&plain, r).unwrap();
+        close(vol(&flat.done.body), want, 1e-9);
+        let got = turn(&body, r).unwrap();
+        let out = &got.done.body;
+        sound(out);
+        close(vol(out), want, 1e-9);
+        assert_eq!(out.faces().len(), flat.done.body.faces().len());
+        assert!(
+            out.faces()
+                .all(|f| !matches!(f.surface(), Surface::Nurbs(_)))
+        );
+        assert_eq!(got.made.len(), flat.made.len());
+    }
+}

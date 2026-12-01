@@ -620,6 +620,20 @@ pub(super) fn parallel(
     Some(out)
 }
 
+/// Whether the pair is this module's and its curves meet a tangency (a node, or a touch
+/// within the gap of its level): `None` for any other pair. A pair without one is
+/// transversal everywhere, which the general method traces with far fewer vertices, so it
+/// answers first there and the closed form only where it refuses (80 BL15s-perf as built).
+pub(super) fn tangent(a: &Surface, b: &Surface, tol: f64, bar: f64) -> Option<bool> {
+    let p = Pair::of(a, b)?;
+    if p.d() <= tol {
+        return None;
+    }
+    let gap = tol.min(bar * bar / (32.0 * p.small));
+    let (_, nodes, touches) = walks(&p, gap).ok()?;
+    Some(!nodes.is_empty() || !touches.is_empty())
+}
+
 /// `uv` moved by whole periods into the extent, within a small slack; `None` outside.
 fn inside(uv: Point2, e: &Extent2d, pu: f64, pv: f64) -> Option<Point2> {
     let slack = |lo: f64, hi: f64| 64.0 * f64::EPSILON * lo.abs().max(hi.abs()).max(1.0);

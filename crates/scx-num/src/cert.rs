@@ -184,16 +184,32 @@ pub enum Owed {
     /// Two rails of one round that cross (the pin builds the crossing by its sampled
     /// trim): owed a certified crossing point and the split rails' bounds.
     RailsCross,
+    /// A blend net far from the origin whose span certificate reaches the bisection floor
+    /// (row `MR1z`): its spans are enclosed about their own centres, but each knot's station
+    /// system is still solved in world coordinates, so the knot's box carries the distance's
+    /// rounding (about `3e-8` in the feet's parameters at `1e6`) and the floor's bound stays
+    /// just over the tolerance. Owed: the station system solved in the span's local frame
+    /// (supports and spine moved by their centre), after which the centred certificate the
+    /// pin uses (`blend::fillet_section::certificate`) closes as it does in place.
+    FarNetSpan,
+    /// A rib traced by the pin's sampled stations up to a tangent end, where the round and
+    /// its end face touch (the pin's `tangent_end_rib`), and closed onto that end by a
+    /// chord (row `BL7s`): owed what [`Owed::RibTrace`] owes away from the end, and a
+    /// bound of the closing piece `[0, t*]` next to the end, where no Krawczyk box
+    /// exists (the surfaces' normals agree there).
+    RibTangentEnd,
 }
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 7] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
         Self::TraceAtSeam,
         Self::RailsCross,
+        Self::FarNetSpan,
+        Self::RibTangentEnd,
     ];
 
     /// The kind's name, as count files and warnings print it (`owed=<name>`).
@@ -205,6 +221,8 @@ impl Owed {
             Self::SetbackNotPlanar => "SetbackNotPlanar",
             Self::TraceAtSeam => "TraceAtSeam",
             Self::RailsCross => "RailsCross",
+            Self::FarNetSpan => "FarNetSpan",
+            Self::RibTangentEnd => "RibTangentEnd",
         }
     }
 
@@ -223,6 +241,8 @@ impl Owed {
             Self::OverflowNotLine => "blend::fillet_overflow",
             Self::SetbackNotPlanar => "blend::blend_setback",
             Self::TraceAtSeam | Self::RailsCross => "blend::fillet_solver",
+            Self::FarNetSpan => "blend::fillet_section::certificate",
+            Self::RibTangentEnd => "blend::fillet_geom::tangent_end_rib",
         }
     }
 }

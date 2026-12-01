@@ -170,7 +170,7 @@ pub use read::{one_period, read_as};
 pub use recognize::{Candidate, Recognized, Written, candidates, recognize, recognize_written};
 pub use revolution::{Profile, Turned};
 pub use sphere::Sphere;
-pub use surface::{NormalBend, Surface};
+pub use surface::{NormalBend, Surface, SurfaceJets};
 pub use torus::Torus;
 pub use trough::{Half, MARGIN, Trough, TroughError, facing_trough};
 pub use volume_map::{
