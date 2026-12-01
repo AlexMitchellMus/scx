@@ -20,7 +20,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::{
-    Blend, Fullness, Law, Measure, NetFit, Rho, Section, Side, Size, SmoothOrder, Support,
+    Blend, Fullness, Law, LawRound, Measure, NetFit, Rho, Section, Side, Size, SmoothOrder, Support,
 };
 use scx_surface::{BlendSurface, Procedural, ProceduralError, Surface, SurfaceError};
 
@@ -45,6 +45,7 @@ tags! {
         Offsets = 2, "offsets";
         Law = 3, "law";
         Setbacks = 4, "setbacks";
+        BallLaw = 5, "ball_law";
     }
 }
 
@@ -133,7 +134,10 @@ impl Record for Size {
                 w.f64(b.mm())
             }
             Self::Law(law) => {
-                w.tag(SizeTag::Law);
+                w.tag(match law.round() {
+                    LawRound::CrossSection => SizeTag::Law,
+                    LawRound::RollingBall => SizeTag::BallLaw,
+                });
                 w.tag(match law.measure() {
                     Measure::Radius => MeasureTag::Radius,
                     Measure::ChordWidth => MeasureTag::ChordWidth,
@@ -165,13 +169,15 @@ impl Record for Size {
                 let a = mm(r.f64()?);
                 Self::Setbacks([a, mm(r.f64()?)])
             }
-            SizeTag::Law => Self::Law(take_law(r)?),
+            SizeTag::Law => Self::Law(take_law(r, LawRound::CrossSection)?),
+            SizeTag::BallLaw => Self::Law(take_law(r, LawRound::RollingBall)?),
         })
     }
 }
 
-/// A law's measure, origin, scale and values, read back through [`Law::new`].
-fn take_law<R: Source>(r: &mut R) -> Result<Law, ReadError> {
+/// A law's measure, origin, scale and values, read back through [`Law::new`] for `round`
+/// (its size tag).
+fn take_law<R: Source>(r: &mut R, round: LawRound) -> Result<Law, ReadError> {
     let measure = match r.tag()? {
         MeasureTag::Radius => Measure::Radius,
         MeasureTag::ChordWidth => Measure::ChordWidth,
@@ -183,7 +189,7 @@ fn take_law<R: Source>(r: &mut R) -> Result<Law, ReadError> {
     for _ in 0..n {
         values.push(r.f64()?);
     }
-    Law::new(measure, &values, origin, scale)
+    Law::new(measure, round, &values, origin, scale)
         .map_err(|e| ReadError::new(at, ReadCause::Law(Box::new(e))))
 }
 
