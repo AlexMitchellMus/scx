@@ -6,16 +6,19 @@ use core::convert::Infallible;
 use scx_algo::krawczyk::{
     Invert, contraction, krawczyk_region, newton, plus_c_times, start_minus_y,
 };
-use scx_num::interval::Ivl;
+use scx_num::interval::{Ivl, round_down, round_up};
 use scx_num::ring::Ring;
 use scx_num::trig::{Ranged, Trig};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
+use scx_nurbs_surface::ParamAxis;
 
+use super::rail::{KnotCrossing, KnotLine};
 use super::{Blend, Measure, Size, Station, StationError};
 use crate::Surface;
 use crate::patch::{Jet, Patch};
+use crate::procedural::dual::D1;
 
 /// Both directions' pieces from above: a foot on a knot line takes the piece above it, as
 /// [`Patch::at`] picks its home.
@@ -395,7 +398,7 @@ pub(super) fn in_piece(s: &Surface, home: Point2, u: Ivl, v: Ivl) -> bool {
     let Surface::Nurbs(n) = s else {
         return true;
     };
-    let inside = |axis: scx_nurbs_surface::ParamAxis, m: f64, x: Ivl| {
+    let inside = |axis: ParamAxis, m: f64, x: Ivl| {
         let kv = n.knot_vector(axis);
         let Ok(span) = kv.span(m, Approach::Above) else {
             return false;
@@ -409,8 +412,7 @@ pub(super) fn in_piece(s: &Surface, home: Point2, u: Ivl, v: Ivl) -> bool {
             _ => false,
         }
     };
-    inside(scx_nurbs_surface::ParamAxis::U, home.x, u)
-        && inside(scx_nurbs_surface::ParamAxis::V, home.y, v)
+    inside(ParamAxis::U, home.x, u) && inside(ParamAxis::V, home.y, v)
 }
 
 /// The farthest any point of the enclosure `b` lies from `p`, rounded up.
@@ -600,3 +602,213 @@ pub(super) fn contraction_over(
 
 /// The steps [`over_box`] widens for, as `krawczyk_region`'s.
 const BOX_STEPS: usize = 8;
+
+// ------------------------------------------------------------------- across a knot line
+
+impl KnotLine {
+    /// The feet's unknown the line pins, of `u1, v1, u2, v2`.
+    fn index(self) -> usize {
+        let d = match self.axis {
+            ParamAxis::U => 0,
+            ParamAxis::V => 1,
+        };
+        2 * self.support + d
+    }
+
+    /// The feet's parameters from the pinned system's unknowns `y = [t, the other three]`:
+    /// `t`, and the four with the knot put back in its place.
+    fn feet<T: Copy>(self, y: [T; 4], knot: T) -> (T, [T; 4]) {
+        let [t, a, b, c] = y;
+        let x = match self.index() {
+            0 => [knot, a, b, c],
+            1 => [a, knot, b, c],
+            2 => [a, b, knot, c],
+            _ => [a, b, c, knot],
+        };
+        (t, x)
+    }
+
+    /// The pinned system's unknowns from `t` and the feet's parameters.
+    fn unknowns<T: Copy>(self, t: T, x: [T; 4]) -> [T; 4] {
+        let [a, b, c, d] = x;
+        match self.index() {
+            0 => [t, b, c, d],
+            1 => [t, a, c, d],
+            2 => [t, a, b, d],
+            _ => [t, a, b, c],
+        }
+    }
+}
+
+/// A foot in the dual numbers over `t`, held fixed (its partials along `t` zero).
+fn fixed(f: &Foot<Ivl>) -> Foot<D1<Ivl>> {
+    let c = |v: Ivl| D1 {
+        v,
+        du: Ivl::from(0.0),
+        dv: Ivl::from(0.0),
+    };
+    let l = |v: Vec3<Ivl>| Vec3::new(c(v.x), c(v.y), c(v.z));
+    Foot {
+        p: l(f.p),
+        su: l(f.su),
+        sv: l(f.sv),
+        m: l(f.m),
+        mu: l(f.mu),
+        mv: l(f.mv),
+    }
+}
+
+/// The unit normal of every surface between two pieces on their common knot line, `lo` and
+/// `hi` the pieces' feet there and `hull` the normal of their jets' hull's foot: `hull`
+/// narrowed to the arc between the pieces' normals. On the line the pieces share their
+/// point and their partials along it, so the blend `S_θ` of the two has the normal
+/// `(1 - θ) n_lo + θ n_hi`, whose unit vector lies on the arc from `m_lo` to `m_hi`: within
+/// `1 - cos(δ / 2)` of the chord between them, `δ` the angle between, and so within the
+/// componentwise hull of the two widened by that much. The hull of the jets alone loses
+/// that the normal only turns: the cross-boundary partial's length differs between the
+/// pieces (a `C0` knot line), and normalising its hull spreads the normal by the relative
+/// difference.
+fn crease_normal(lo: &Foot<Ivl>, hi: &Foot<Ivl>, hull: Vec3<Ivl>) -> Vec3<Ivl> {
+    let cos = lo.m.dot(hi.m).lo.min(1.0);
+    // 1 - cos(δ/2) = 1 - sqrt((1 + cos δ) / 2), rounded up
+    let half = (Ivl::from(1.0) + Ivl::from(cos)) / Ivl::from(2.0);
+    let bulge = (Ivl::from(1.0) - half.sqrt()).hi.max(0.0);
+    let arc = |a: Ivl, b: Ivl, h: Ivl| {
+        let w = a.hull(b);
+        let (lo, hi) = (
+            round_down(w.lo - bulge).max(h.lo),
+            round_up(w.hi + bulge).min(h.hi),
+        );
+        if lo <= hi { Ivl::new(lo, hi) } else { h }
+    };
+    Vec3::new(
+        arc(lo.m.x, hi.m.x, hull.x),
+        arc(lo.m.y, hi.m.y, hull.y),
+        arc(lo.m.z, hi.m.z, hull.z),
+    )
+}
+
+/// The pinned system's value and Jacobian (by columns: `t`, then the three free feet's
+/// parameters) on the box `y`, the line's support enclosed by the hull of its two pieces'
+/// jets there: `Ok(None)` where it has no enclosure, `Err` where the box leaves a piece
+/// along another line.
+type PinnedTried = Result<Option<([Ivl; 4], [[Ivl; 4]; 4])>, Miss>;
+
+/// The pinned system of `blend` across `line`, each support's patch homed at `x` (the
+/// pinned support's at both pieces): the function [`pinned_over`] proves on.
+fn pinned_system(
+    blend: &Blend,
+    line: KnotLine,
+    x: [f64; 4],
+) -> Option<impl Fn([Ivl; 4]) -> PinnedTried + '_> {
+    let [s1, s2] = blend.supports();
+    let surfaces = [s1.surface(), s2.surface()];
+    let signs = [s1.side().sign(), s2.side().sign()];
+    let size = blend.size();
+    let homes = uvs(x);
+    let below = |s: usize| -> [Approach; 2] {
+        match (s == line.support, line.axis) {
+            (false, _) => ABOVE,
+            (true, ParamAxis::U) => [Approach::Below, Approach::Above],
+            (true, ParamAxis::V) => [Approach::Above, Approach::Below],
+        }
+    };
+    let patch = |s: usize, sides| Patch::at_from(*surfaces.get(s)?, *homes.get(s)?, sides);
+    let lo = [patch(0, below(0))?, patch(1, below(1))?];
+    let hi = [patch(0, ABOVE)?, patch(1, ABOVE)?];
+    let free: [usize; 3] = match line.index() {
+        0 => [1, 2, 3],
+        1 => [0, 2, 3],
+        2 => [0, 1, 3],
+        _ => [0, 1, 2],
+    };
+    Some(move |y: [Ivl; 4]| -> PinnedTried {
+        let (t, xs) = line.feet(y, Ivl::from(line.knot));
+        let [h1, h2] = homes;
+        let [u1, v1, u2, v2] = xs;
+        if !(in_piece(surfaces[0], h1, u1, v1) && in_piece(surfaces[1], h2, u2, v2)) {
+            return Err(Miss::KnotLine);
+        }
+        let foot_of = |s: usize, u, v| -> Option<Foot<Ivl>> {
+            let sign = *signs.get(s)?;
+            let h = hi.get(s)?.jet(u, v)?;
+            if s != line.support {
+                return Some(foot(&h, sign));
+            }
+            let l = lo.get(s)?.jet(u, v)?;
+            let mut f = foot(&l.hull(&h), sign);
+            f.m = crease_normal(&foot(&l, sign), &foot(&h, sign), f.m);
+            Some(f)
+        };
+        let (Some(a), Some(b)) = (foot_of(0, u1, v1), foot_of(1, u2, v2)) else {
+            return Ok(None);
+        };
+        let sj = blend.spine().enclose_derivs_over::<2>(t);
+        let [d0, d1] = sj.d;
+        let dual = |v: Ivl, d: Ivl| D1 {
+            v,
+            du: d,
+            dv: Ivl::from(0.0),
+        };
+        let c = Vec3::new(
+            dual(sj.point.x, d0.x),
+            dual(sj.point.y, d0.y),
+            dual(sj.point.z, d0.z),
+        );
+        let d = Vec3::new(dual(d0.x, d1.x), dual(d0.y, d1.y), dual(d0.z, d1.z));
+        let v = system(&fixed(&a), &fixed(&b), size_at(size, D1::u(t)), c, d);
+        let f = v.f.map(|x| x.v);
+        let tcol = v.f.map(|x| x.du);
+        let col = |k: usize| -> [Ivl; 4] {
+            v.columns
+                .get(k)
+                .map_or([Ivl::whole(); 4], |c| c.map(|x| x.v))
+        };
+        let [i, j, k] = free;
+        let columns = [tcol, col(i), col(j), col(k)];
+        let ok = f
+            .iter()
+            .chain(columns.iter().flatten())
+            .all(|x| x.is_finite());
+        Ok(ok.then_some((f, columns)))
+    })
+}
+
+/// The crossing of `line` by the rails, from the station at `t` with feet's parameters `x`
+/// near it: Newton's root of the pinned system's middles, then Krawczyk's test about it on
+/// the hull system ([`KnotCrossing`]). [`Miss::KnotLine`] where a box met another knot line.
+pub(super) fn pinned_over(
+    blend: &Blend,
+    line: KnotLine,
+    t: f64,
+    x: [f64; 4],
+) -> Result<KnotCrossing, Miss> {
+    let (_, mut xk) = line.feet(line.unknowns(t, x), line.knot);
+    let value = pinned_system(blend, line, xk).ok_or(Miss::NoBox)?;
+    let mids = |y: [f64; 4]| -> Result<Linearised4, Miss> {
+        Ok(value(y.map(Ivl::from))?.map(|(f, c)| (f.map(Ivl::mid), c.map(|k| k.map(Ivl::mid)))))
+    };
+    let mid = newton(line.unknowns(t, xk), mids)?.ok_or(Miss::NoBox)?;
+    let (_, x_mid) = line.feet(mid, line.knot);
+    xk = x_mid;
+    let value = pinned_system(blend, line, xk).ok_or(Miss::NoBox)?;
+    let (_, cols) = value(mid.map(Ivl::from))?.ok_or(Miss::NoBox)?;
+    let c_inv = cols
+        .map(|k| k.map(Ivl::mid))
+        .inverse_of_columns()
+        .ok_or(Miss::NoBox)?;
+    let proof = krawczyk_region(
+        mid,
+        c_inv,
+        |y| Ok(value(y)?.map(|(f, _)| f)),
+        |y| Ok(value(y)?.map(|(_, c)| c)),
+    )?
+    .ok_or(Miss::NoBox)?;
+    let (t, x) = line.feet(proof.root, Ivl::from(line.knot));
+    Ok(KnotCrossing { t, x })
+}
+
+type Linearised4 = Option<([f64; 4], [[f64; 4]; 4])>;
+
+#[cfg(test)]
+mod tests;

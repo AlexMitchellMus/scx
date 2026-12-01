@@ -47,6 +47,7 @@ mod t_gutil;
 mod t_hash;
 mod t_interval;
 mod t_kraw;
+mod t_line_touch;
 mod t_local;
 mod t_mass;
 mod t_math;
