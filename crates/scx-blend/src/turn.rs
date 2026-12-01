@@ -9,7 +9,7 @@
 //!
 //! | pin (`fillet_geom/p4.rs`, `blend_corner`) | here |
 //! |---|---|
-//! | `calc_nx2_vert_fillet_x_fillet`: the two fillet surfaces marched (`srf_srf_intersection`), the `FilletXFillet` edge ending at the curve end nearer the vertex | [`net_mitre`]: [`scx_ssi::general::intersect`] of the two nets (each continued a little past its rims and ends, as its end pieces' polynomials), the branch's arc from the side point to where it crosses the shared support's rails, certified to the resolution's approximation tolerance; where it declines, the march ([`crate::rib_march`]) from the side point to the shared rails' crossing, landing there as a touching end, sampled |
+//! | `calc_nx2_vert_fillet_x_fillet`: the two fillet surfaces marched (`srf_srf_intersection`), the `FilletXFillet` edge ending at the curve end nearer the vertex | [`net_mitre`]: [`scx_ssi::general::intersect`] of the two nets (each continued a little past its rims and ends, as its end pieces' polynomials), the branch's arc from the side point to where it crosses the shared support's rails, certified to the resolution's approximation tolerance; where it declines, the march ([`crate::rib_march`]) from the side point to the shared rails' crossing, closing on it as a tangent end (row `BL7s`), sampled |
 //! | a turn whose side rails reach the sharp edge apart: the `FilletXSideFace` edge, one fillet cut by the other's side face | refused at the route ([`closes`]): row `BL22b`'s |
 //!
 //! **Why the nets.** A procedural blend face evaluates as its net (the face *is* the net, the
@@ -497,7 +497,8 @@ fn marched_mitre(
         return Ok(None);
     }
     let origin = Point2::new(0.0, 0.0);
-    // from the side point to the crossing, where the rounds touch on the shared support
+    // from the side point to the crossing, where the rounds touch on the shared support (a
+    // tangent end, which the march closes on by a chord)
     let mut ends = [(n.x, [origin; 2]), (c, [origin; 2])];
     for (q, uv) in &mut ends {
         for (slot, (s, d)) in uv.iter_mut().zip(n.s.into_iter().zip(n.d)) {
@@ -517,7 +518,6 @@ fn marched_mitre(
         ends,
         tol,
         reach,
-        true,
         budget,
         stop,
     ) {

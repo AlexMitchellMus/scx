@@ -56,8 +56,8 @@ use scx_nurbs::Approach;
 use scx_surface::Surface;
 
 use crate::chain::{curve_of, read, runs_on};
-use crate::trace::{Crossing, roll_on_next};
-use crate::{Chain, Leave, Size, Trace, TraceEnd, TraceError, leaves, sides, trace};
+use crate::trace::{Crossing, roll_on_chained, roll_on_next, trace_tried};
+use crate::{Chain, Leave, Run, Size, Trace, TraceEnd, TraceError, sides};
 
 use crate::error::PlanError;
 
@@ -216,6 +216,7 @@ pub struct Planned {
     trace: Option<Trace>,
     leaves: Vec<Vec<Leave>>,
     seams: Vec<Seam>,
+    rolled: Vec<Run>,
 }
 
 /// Where a run rolls on across a smooth seam (row `BL47b`): run `run` ends at the crossing
@@ -231,6 +232,9 @@ pub(crate) struct Seam {
     pub(crate) at: Crossing,
     pub(crate) boundary: EdgeId,
     pub(crate) scale: f64,
+    /// A chained roll-on's piece (row `BL16u`), traced with the plan to find where it rolls
+    /// on again: its index in the chain's [`Planned::rolled`].
+    pub(crate) traced: Option<usize>,
 }
 
 impl Planned {
@@ -285,11 +289,19 @@ impl Planned {
     pub(crate) fn seams(&self) -> &[Seam] {
         &self.seams
     }
+
+    /// The pieces of chained roll-ons (row `BL16u`), traced with the plan.
+    pub(crate) fn rolled(&self) -> &[Run] {
+        &self.rolled
+    }
 }
 
 /// The roll-on past the smooth leave `l` of run `k` of `t` (row `BL47b`): its seam, its
 /// piece to be face `piece`, else [`TraceError::RollOn`] by name where no link of the chain
-/// runs on from the join on the face across the seam.
+/// runs on from the join on the face across the seam. Where none does but the piece rolls
+/// on again across the next smooth seam of its face (row `BL16u`, [`crate::trace`]'s
+/// chained roll-on), one seam for each piece, the pieces traced into `rolled`.
+#[allow(clippy::too_many_arguments)]
 fn roll_on(
     body: &Brep,
     t: &Trace,
@@ -297,7 +309,13 @@ fn roll_on(
     l: &Leave,
     piece: usize,
     scale: f64,
-) -> Result<Seam, TraceError> {
+    tol: f64,
+    chain_on: bool,
+    tried: &mut bool,
+    rolled: &mut Vec<Run>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Seam>, TraceError> {
     let refused = |edge| TraceError::RollOn {
         edge,
         boundary: l.edge(),
@@ -306,7 +324,7 @@ fn roll_on(
     let edge = t
         .runs()
         .get(k)
-        .map(crate::Run::edge)
+        .map(Run::edge)
         .ok_or(TraceError::EmptyChain)?;
     let ends = body.edge(edge).ok_or(TraceError::NoEdge { edge })?.ends();
     let vertex = *ends.get(l.end()).ok_or_else(|| refused(edge))?;
@@ -316,16 +334,42 @@ fn roll_on(
         end: l.end(),
         vertex,
         onto: l.onto(),
+        rail: l.rail(),
     };
-    let next = roll_on_next(body, t.runs(), k, at).ok_or_else(|| refused(edge))?;
-    Ok(Seam {
-        run: k,
-        next,
-        piece,
-        at,
-        boundary: l.edge(),
-        scale,
-    })
+    if let Some(next) = roll_on_next(body, t.runs(), k, at) {
+        return Ok(vec![Seam {
+            run: k,
+            next,
+            piece,
+            at,
+            boundary: l.edge(),
+            scale,
+            traced: None,
+        }]);
+    }
+    if !chain_on {
+        return Err(refused(edge));
+    }
+    *tried = true;
+    let (pieces, next) =
+        roll_on_chained(body, t.runs(), k, at, l.edge(), tol, scale, budget, stop)?
+            .ok_or_else(|| refused(edge))?;
+    let mut seams = Vec::with_capacity(pieces.len());
+    let mut from = k;
+    for (i, (at, boundary, run)) in pieces.into_iter().enumerate() {
+        seams.push(Seam {
+            run: from,
+            next,
+            piece: piece + i,
+            at,
+            boundary,
+            scale,
+            traced: Some(rolled.len()),
+        });
+        rolled.push(run);
+        from = piece + i;
+    }
+    Ok(seams)
 }
 
 /// The plan of a blend (the module docs).
@@ -337,9 +381,19 @@ pub struct Plan {
     /// Row `BL23`: the leaves (chain, run, leave) past their planar end face
     /// ([`past_end_face`]), overflows here, run out in [`plan_run_out`]'s plan.
     beyond: Vec<(usize, usize, Leave)>,
+    /// Row `BL16u`: whether a run lies off its edge's own faces (on a smooth neighbour) or a
+    /// roll-on rolls on again, which the insert does not take yet.
+    neighbours: bool,
 }
 
 impl Plan {
+    /// Row `BL16u`: whether a run of the plan lies on a smooth neighbour of its edge's face
+    /// or a roll-on piece rolls on again; only [`plan_across_seams`] plans either.
+    #[must_use]
+    pub fn on_neighbours(&self) -> bool {
+        self.neighbours
+    }
+
     /// The chains, in the order of their first asked edge.
     #[must_use]
     pub fn chains(&self) -> &[Planned] {
@@ -396,7 +450,27 @@ pub fn plan(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Plan, PlanError> {
-    plan_ends(body, asks, tolerance, budget, stop, false)
+    plan_ends(body, asks, tolerance, budget, stop, false, false).0
+}
+
+/// Row `BL16u`: [`plan`] across smooth seams. Each chain is traced with
+/// [`crate::trace_across_seams`]; each run's leaves also read the crossings of a smooth (G1)
+/// seam onto an analytic face (a double root of the face's form, read across the seam's
+/// fence) and of a cylinder support's ruling; and a roll-on piece that leaves its face across
+/// another smooth seam rolls on again ([`Plan::on_neighbours`] says the plan has either). The
+/// insert does not splice those yet, so [`crate::blend`] plans with [`plan`].
+///
+/// # Errors
+///
+/// [`plan`]'s.
+pub fn plan_across_seams(
+    body: &Brep,
+    asks: &[BlendAsk],
+    tolerance: Length,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Plan, PlanError> {
+    plan_ends(body, asks, tolerance, budget, stop, false, true).0
 }
 
 /// Row `BL23`: [`plan`] with each leave past its planar end face ([`Plan::beyond`]) run out
@@ -409,7 +483,7 @@ pub(crate) fn plan_run_out(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Plan, PlanError> {
-    plan_ends(body, asks, tolerance, budget, stop, true)
+    plan_ends(body, asks, tolerance, budget, stop, true, false).0
 }
 
 fn plan_ends(
@@ -419,6 +493,27 @@ fn plan_ends(
     budget: &mut Budget,
     stop: &Stop,
     run_out: bool,
+    neighbours: bool,
+) -> (Result<Plan, PlanError>, bool) {
+    let mut tried = false;
+    let plan = plan_body(
+        body, asks, tolerance, budget, stop, run_out, neighbours, &mut tried,
+    );
+    (plan, tried)
+}
+
+/// [`plan_ends`]'s plan, setting `tried` once a run lies off its edge's own faces or a
+/// roll-on piece rolls on again.
+#[allow(clippy::too_many_arguments)]
+fn plan_body(
+    body: &Brep,
+    asks: &[BlendAsk],
+    tolerance: Length,
+    budget: &mut Budget,
+    stop: &Stop,
+    run_out: bool,
+    neighbours: bool,
+    tried: &mut bool,
 ) -> Result<Plan, PlanError> {
     // The asked edges in first-appearance order, each with its ask and convexity.
     let mut order = Vec::new();
@@ -549,13 +644,22 @@ fn plan_ends(
             return Err(PlanError::NoEdges { ask });
         };
         let mut seams = Vec::new();
-        let (traced, left) = match trace(body, &chain, a.size, a.section, tolerance, budget, stop) {
+        let mut rolled = Vec::new();
+        let traced = if neighbours {
+            let (t, off) = trace_tried(body, &chain, a.size, a.section, tolerance, budget, stop);
+            *tried |= off;
+            t
+        } else {
+            crate::trace(body, &chain, a.size, a.section, tolerance, budget, stop)
+        };
+        let (traced, left) = match traced {
             Ok(mut t) => {
                 let mut left = Vec::with_capacity(t.runs().len());
                 let mut rolls = Vec::new();
                 let mut ran_out = Vec::new();
                 for (k, run) in t.runs().iter().enumerate() {
-                    let mut ls = match leaves(body, run, budget, stop) {
+                    let mut ls = match crate::leave::leaves_in(body, run, neighbours, budget, stop)
+                    {
                         Ok(ls) => ls,
                         Err(
                             cause @ (TraceError::NoCrossing { .. } | TraceError::Grazing { .. }),
@@ -615,9 +719,22 @@ fn plan_ends(
                 let scale = a.size.scale().mm();
                 for (k, l) in rolls {
                     let piece = t.runs().len() + seams.len();
-                    seams.push(
-                        roll_on(body, &t, k, &l, piece, scale)
-                            .map_err(|cause| PlanError::trace(ask, cause))?,
+                    seams.extend(
+                        roll_on(
+                            body,
+                            &t,
+                            k,
+                            &l,
+                            piece,
+                            scale,
+                            tolerance.mm(),
+                            neighbours,
+                            tried,
+                            &mut rolled,
+                            budget,
+                            stop,
+                        )
+                        .map_err(|cause| PlanError::trace(ask, cause))?,
                     );
                 }
                 (Some(t), left)
@@ -639,6 +756,7 @@ fn plan_ends(
             trace: traced,
             leaves: left,
             seams,
+            rolled,
         });
     }
 
@@ -679,6 +797,7 @@ fn plan_ends(
         corners,
         overflows,
         beyond,
+        neighbours: *tried,
     })
 }
 
@@ -758,14 +877,14 @@ fn corner_at(
 /// Whether every run of the `blended` edges at `v` vanishes there, both rails
 /// ([`TraceEnd::Vanishes`]).
 fn vanishes_at(v: VertexId, blended: &[EdgeId], ctx: &Ctx<'_>) -> bool {
-    let runs: Vec<&trace::Run> = ctx
+    let runs: Vec<&Run> = ctx
         .chains
         .iter()
         .filter_map(|p| p.trace.as_ref())
         .flat_map(Trace::runs)
         .filter(|r| blended.contains(&r.edge()))
         .collect();
-    let at_v = |r: &trace::Run| {
+    let at_v = |r: &Run| {
         r.ends().iter().all(|rail| {
             rail.iter()
                 .any(|x| matches!(x, TraceEnd::Vanishes { vertex } if *vertex == v))
@@ -1074,7 +1193,7 @@ fn cut_at_seam(
 /// (on the side away from the edge's middle) by more than its bound and `tol`, and the edge's
 /// middle is off it by more than `tol`, so the rail, on its face from the vertex to the leave,
 /// crosses the plane first. Closed form; no solve.
-fn past_end_face(body: &Brep, run: &trace::Run, l: &Leave, v: VertexId, tol: f64) -> bool {
+fn past_end_face(body: &Brep, run: &Run, l: &Leave, v: VertexId, tol: f64) -> bool {
     let Some(edge) = body.edge(run.edge()) else {
         return false;
     };
