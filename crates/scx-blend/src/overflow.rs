@@ -969,6 +969,7 @@ impl At<'_> {
                 surface,
                 exact: Some(round),
                 proof: None,
+                far_sampled: false,
                 rails,
                 ends,
             },
@@ -1305,6 +1306,7 @@ impl At<'_> {
                 surface,
                 exact: Some(round),
                 proof: None,
+                far_sampled: false,
                 rails,
                 ends: [
                     FaceEnd::Join {

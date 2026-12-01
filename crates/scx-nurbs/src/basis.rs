@@ -76,7 +76,8 @@ fn values_with<const M: usize, const N: usize>(
 }
 
 /// The `p + 1` basis values at `u` into `values[..=p]` and their `k`-th derivatives into
-/// `derivs[k - 1][..=p]`, for every row of `derivs`. Rows above `p` are zero. `None` only for
+/// `derivs[k - 1][..=p]`, for every row of `derivs` up to `p`. Every other entry is left as
+/// it is: a caller passes zeros, so the rows above `p` and the entries past `p` are zero. `None` only for
 /// an index past a scratch array, which `p < N` and a span from [`KnotVector::span`] rule out.
 ///
 /// The values and the derivatives are separate so that a caller can hold `D` derivative rows
@@ -130,8 +131,9 @@ fn derivs_with<const M: usize, const N: usize>(
         put(&mut ndu, j, j, saved)?;
     }
 
-    *values = [0.0; N];
-    derivs.fill([0.0; N]);
+    // Only `values[..=p]` and the first `order` rows' `..=p` are written: every caller passes
+    // zeros, and the rest stays zero (clearing `FULL`-wide rows again cost more than a
+    // cubic's arithmetic).
     for (j, v) in values.iter_mut().enumerate().take(p + 1) {
         *v = at(&ndu, j, p)?;
     }
@@ -315,6 +317,11 @@ impl<const D: usize> BasisJet<D> {
     pub(crate) fn at(knots: &KnotVector, u: f64, side: Approach) -> Result<Self> {
         check_order(D.saturating_add(1))?;
         let span = knots.span(u, side)?;
+        Self::at_span(knots, u, span)
+    }
+
+    /// [`BasisJet::at`] in `span`, the span of `u`, for an order [`check_order`] passed.
+    fn at_span(knots: &KnotVector, u: f64, span: usize) -> Result<Self> {
         let window = knots.window(span).ok_or(MISSING_KNOT)?;
         let mut values = [0.0; FULL];
         let mut derivs = [[0.0; FULL]; D];
@@ -387,6 +394,22 @@ impl KnotVector {
     pub fn basis_jet<const D: usize>(&self, u: f64, side: Approach) -> Result<BasisJet<D>> {
         BasisJet::at(self, u, side)
     }
+
+    /// [`KnotVector::basis_jet`] with `near`, a span read before ([`BasisJet::span`]),
+    /// tried first: the same basis bit for bit, found without a search where `u` lies in
+    /// that span. For parameters that move little from one to the next.
+    pub fn basis_jet_near<const D: usize>(
+        &self,
+        u: f64,
+        side: Approach,
+        near: usize,
+    ) -> Result<BasisJet<D>> {
+        check_order(D.saturating_add(1))?;
+        if !u.is_finite() {
+            return Err(NurbsError::ParameterNotFinite { parameter: u });
+        }
+        BasisJet::at_span(self, u, self.span_near(u, side, near))
+    }
 }
 
 #[cfg(test)]
@@ -411,6 +434,50 @@ mod tests {
                 c.point(u, tside).unwrap().rounded[0]
             })
             .collect()
+    }
+
+    /// [`KnotVector::basis_jet_near`] is [`KnotVector::basis_jet`] bit for bit whatever the
+    /// span it is handed: the right one, a wrong one, one past the knots; at knots of every
+    /// multiplicity on both sides, at the ends and outside; and it errs alike on a parameter
+    /// that is not finite.
+    #[test]
+    fn basis_jet_near_is_basis_jet_whatever_the_hint() {
+        let kv = KnotVector::new(
+            3,
+            vec![
+                0.0, 0.0, 0.0, 0.0, 0.2, 0.2, 0.5, 0.7, 0.7, 0.7, 1.0, 1.0, 1.0, 1.0,
+            ],
+        )
+        .unwrap();
+        let ts = [
+            -0.3,
+            0.0,
+            0.1,
+            0.2,
+            0.35,
+            0.5,
+            0.6,
+            0.7,
+            0.9,
+            1.0,
+            1.4,
+            0.2 + 1e-17,
+        ];
+        for &t in &ts {
+            for side in [Approach::Above, Approach::Below] {
+                let want = kv.basis_jet::<2>(t, side).unwrap();
+                for near in 0..kv.knots().len() + 2 {
+                    assert_eq!(kv.basis_jet_near::<2>(t, side, near).unwrap(), want);
+                }
+            }
+        }
+        for bad in [f64::NAN, f64::INFINITY] {
+            // Compared by their text: the errors carry the NaN, never equal to itself.
+            assert_eq!(
+                format!("{:?}", kv.basis_jet_near::<1>(bad, Approach::Above, 3)),
+                format!("{:?}", kv.basis_jet::<1>(bad, Approach::Above))
+            );
+        }
     }
 
     /// The narrow scratch below [`SMALL`] gives the bits of the `FULL`-wide one: values and

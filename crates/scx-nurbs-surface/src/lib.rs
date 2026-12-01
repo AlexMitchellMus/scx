@@ -43,6 +43,7 @@ pub mod fit;
 mod fit_tests;
 pub mod iges;
 mod iso;
+mod jets;
 mod net;
 pub mod skin;
 #[cfg(test)]
@@ -53,6 +54,7 @@ pub use bernstein::BernsteinForm;
 pub use compatible::CompatibleSurfaces;
 pub use enclose::{About, Expansion};
 pub use error::{EnclosureCause, NetCause, NurbsSurfaceError, RestrictCause, WeightCause};
+pub use jets::Jets;
 pub use net::Net;
 pub use surface::{NurbsSurface, ParamAxis};
 
@@ -65,6 +67,7 @@ const _: () = {
     ok::<Net<[f64; 3]>>();
     ok::<NurbsSurface<3>>();
     ok::<ParamAxis>();
+    ok::<Jets<'static, 3, 1>>();
     ok::<NurbsSurfaceError>();
     ok::<NetCause>();
     ok::<WeightCause>();

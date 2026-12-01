@@ -16153,3 +16153,160 @@ Re-blessed rows: none. Ruled by: coordinator, for review.
 - wasm: not run, because `scx-num`, `scx-algo` and `scx-nurbs` are unchanged.
 
 **Open.** A seam loop with a port lacking slack, or one wrapping the torus, is still refused, as before. The boolean's contact stage is unchanged (`cube-turned-a-hair` far, 85.6).
+
+## MR1z as built (12-01, wip)
+
+Task: the four far tees (`cov-fillet-tee-pipe-r8-into-pipe-r20-r3`, `cov-junction-tee-oblique-round`,
+`cov-junction-tee-oblique-unequal-round`, `cov-junction-tee-unequal-round`, each `#3 far`) pass the
+trace plan since MR1s and refuse `blend_unbounded`. The brief named MR1u, which 74 already uses, so
+this row is MR1z.
+
+**Cause 1, fixed: knots enclosed about the world origin.** `knot` enclosed a knot's exact control
+points about the origin, and `certify` moved them to the span centre `o` as `x - w o`. The interval
+subtraction does not cancel the weight's width, so each Hermite end widened by about
+`2 width(w) |o|` (0.13 at 1e6). The floor bound on the far r8 tee was 0.167. The fix encloses each
+knot about its own station centre (`Enclosed { origin, q, dq }`), moved to `o` by the small enclosed
+difference, as the pin's centred enclosures do. The floor bound is now 7.5e-6 to 8.2e-6.
+
+**Cause 2, measured, not fixed: the station box is solved in world coordinates.** Uncommitted print
+on the far r8 tee, at the floor: `dw` 3.07e-7 is the knot's own weight-enclosure width (6.1e-7; the
+apex `x` width 7.9e-6, `dx` 5.0e-6). It comes from the station's Krawczyk root box, 1.5e-8 to 4.9e-8
+wide in the feet's parameters, because `system_over` and `system_series` evaluate the supports and
+spine at 1e6. This is not the Hermite remainder (`e4w` is 1e-23). Closing it needs the station
+system solved in a local frame: supports and spine moved by the span centre, with the move's
+rounding counted. That did not fit the 30-minute spike.
+
+**Built (fallback, per the coordinator): `Owed::FarNetSpan`.**
+- `scx-num` gains `Owed::FarNetSpan` (pin method `blend::fillet_section::certificate`).
+- `scx-record` gains the wire word `far_net_span` (5).
+- `BlendNet::far_sampled()` returns the largest of the certified bounds and the floor spans' sampled
+  distances. It does so only where every span is Certified or `Unproven { Floor }`, and the net
+  stands more than `FAR_REACH` (1024, the mass crate's `LOCAL_REACH` rule) times its extent from the
+  origin. In place nothing changes.
+- `geom.rs` uses it as the net bound where `bound()` is `None`, and marks the face `far_sampled`.
+- `insert.rs` records each rail use as `Basis::Sampled { owed: Owed::FarNetSpan }`, even within the
+  tolerance. `sampled-ledger` shows 1 site, 0 cases.
+
+**Result.** The far r8 tee now builds its blend. Its far body then fails the volume estimate,
+`mass: Defect(StepControl { at: Face(FaceId(5)) })`, the cause the MR1t KNOWN entries name for
+`OnChart`-trimmed faces. Its KNOWN entry therefore still holds, with a new cause. The three junction
+tees' far runs were stopped at the time box, so their second cause is unmeasured. The `junction-tee-`
+sweep also reported 6 BROKEN outside the four: `cov-junction-tee-equal-round#3`, `far` with
+`trace_stalled` and mirrored, scaled x0.3, scaled x3 and turned with mass `StepControl`; and
+`cov-junction-tee-offset-round#3 far` with mass `StepControl`. Main's run of the same cases was
+stopped before it built, so it is not known whether main has these too. The slow tier is not gated.
+
+**Tests.** `scx-surface` `blend::net::tests::a_far_nets_certificate_is_its_certificate_in_place`
+(0.2 s) fails on main: the far Circle round ends `Unproven`, at `tests.rs:649`. It passes on the branch.
+No test removed. No KNOWN entry removed (all 4 still fail, now past the blend for r8).
+
+**Checks.** clippy `-D warnings` is clean on scx-num, scx-surface, scx-blend and scx-record; fmt is
+clean. Not run: `xtask lint`, the full nextest of scx-surface and scx-blend, the full scx-difftest
+and perf.
+
+**Open.** 1. Whether the equal-round and offset-round BROKEN lines are on main. 2. The junction tees'
+second cause. 3. Mass `StepControl` on the far faces (the MR1t cause). 4. Cause 2's local-frame
+station solve, which would replace the Sampled literal with a certificate. 5. Checks and perf as
+listed.
+
+## MR2a as built (12-01)
+
+Task: carry MR1z on. The free row ID is MR2a, since MR1 through MR1z are all taken. Step 1 asked
+whether the `junction-tee-` sweep's BROKEN lines are on main. Step 2 asked for a fix to the mass
+`StepControl` that stopped the far r8 tee.
+
+**Step 1: the BROKEN lines are on main too.** Main and the branch were built the same day and swept
+with the same filter. On both, `cov-junction-tee-equal-round#3` reports:
+- `far` refused with `plan_trace trace_stalled` (edge 5, t = 0.000565, the step shrunk to 1.8e-19);
+- `mirrored`, `scaled x0.3`, `scaled x3` and `turned` failing mass with `StepControl` at Face 0.
+
+`cov-junction-tee-offset-round#3 far` refuses `blend_unbounded` on main. On MR1z it gets past the
+blend and stops at mass `StepControl` on Face 2. All of these are refusals or measuring failures,
+none a wrong body, so the branch has no regression.
+
+**Cause (far r8 tee, measured with an uncommitted print).** Face 5 is the blend's procedural face. It
+is moved by MR1t's `Local` and trimmed by five Line pcurves, so it is not an `OnChart` face. Its net
+is degree 3 by 2, rational, with 24,314 knots in `u`, because it was traced at the floor; the least
+`u` gap is 1.06e-5. The direct attempt ran, since the noise of 8.3e-15 is at most `acc/10`. The inner
+`v` rule (Kronrod, `within_rounding` false) split to depth 48 on a piece 3.5e-15 wide: its estimate
+was about 3e-23 against a value of 1.2e-14, which means the samples disagree at about 5e-9 relative.
+That disagreement is the rounding of the first derivatives. A NURBS derivative is a difference of
+control points over a knot gap (`p (P_{i+1} - P_i) / (u_{i+p+1} - u_{i+1})`), so it rounds at the
+control points' size over the gap: here 1e5 times the derivative's own size. `Terms::Hull` modelled
+it as `gamma(rounds) * |su|`, which misses that factor. This is the surface twin of the pcurve
+polygon rounding that 75 §13.77 bounds with `derivative_rounding`.
+
+**Built.**
+- `scx-mass` `face.rs`: `polygon_rounding(net, axis, (lo, hi))` bounds a net's first derivative's
+  rounding along `axis` over the spans the window meets. The bound is
+  `gamma(4(p+q)+8) * reach * size`, with `reach = 2p / least gap` and `size` the largest control
+  coordinate. A rational net uses `reach * (|Pw| + size |w|) (1 + w_max/w_min) / w_min` in place of
+  `reach * size`.
+- `Terms::Hull` carries the two bounds `du` and `dv`, and `rounding` takes the larger of them and the
+  plain model's term. `Terms::with_polygon` fills them for a NURBS net.
+- Only a moved net (`Local`) takes the polygon bound. Its inner rule then passes on its counted
+  rounding (`Inner::counted`, so `Tol::within_rounding`), and the outer rule reads the inner rule's
+  stated error, times the step, as rounding. A piece that passes on rounding adds the rounding to its
+  error, so the result stays certified within the model.
+- A face in place takes none of this. It integrates exactly as before, to the bit.
+
+**Decision: why the polygon bound, and why only for moved nets.**
+
+*For:*
+- The bound is the evaluation's own error model: de Boor's derivative is the degree-reduced net of
+  differences, so a cancellation of control points over the knot gap is where its rounding comes from.
+- The pin's step control fails here too. In place, a net is the pin's own and its results match it
+  bit for bit, which the moved net cannot do anyway (MR1t).
+- A refusal named `StepControl` became a measure with a stated error that holds against the face in
+  place.
+
+*Against:*
+- A net in place with short spans gets no help, and could fail the same way.
+- The polygon bound is loose by the gap ratio over most of a net. It only loosens the stated error
+  where the rule could not resolve anyway.
+
+*Adversarial check:* could the counted rounding let a wrong value pass?
+- A piece passes on rounding only when the K7 and K15 rules agree within four times the rounding.
+- The rounding is then added to the piece's error, so a wrong value would need both rules wrong by
+  the same amount, within a bound stated in the result.
+- The far r8 tee's measure holds against the body in place (the wide sweep's check), and its KNOWN
+  entry is now stale.
+
+**Removed (on purpose).** The KNOWN entry `cov-fillet-tee-pipe-r8-into-pipe-r20-r3#3 far` (row MR1s)
+is gone. It said the far copy refused `blend_unbounded`; since MR1z it built and stopped at mass
+`StepControl`. It now holds, and the sweep flags it as stale.
+
+**Added KNOWN entries (row MR2a), because these fail on main too.**
+- `cov-junction-tee-equal-round#3`, four copies: `mirrored`, `scaled x0.3`, `scaled x3` and
+  `turned`. Each fails with mass `StepControl` at Face 0, a cylinder in place trimmed by rational
+  `OnChart` NURBS pcurves. The outer rule runs out of pieces near `u = pi`. This is the MR1t
+  `OnChart` cause, and `Local` does not apply.
+- `cov-junction-tee-equal-round#3 far`: `trace_stalled`.
+- `cov-junction-tee-offset-round#3 far`: mass `StepControl` at Face 2, a far cylinder trimmed by rational `OnChart` NURBS pcurves (noise 3.1e-11, not moved: the MR1t cause); on main the far copy refuses earlier, `blend_unbounded`.
+
+**Tests.** One test added:
+`scx-mass` `face::tests::a_net_of_short_spans_has_its_polygons_rounding`. It takes a cubic-by-linear
+net whose points lie 1e-4 apart near (5, 7.07, 3.3). It finds the worst `su` error over 995 jets and
+asserts:
+- the worst error is at most the bound plus the placement rounding;
+- the worst error exceeds the plain model's `gamma * |su|`;
+- the `u` bound is over 1000 times the plain term;
+- the `v` bound stays at its own size.
+
+No test removed.
+
+**Cost.** A face in place adds no work: its path is unchanged. A moved NURBS net adds one pass over its control points per attempt. `perf stat -e instructions:u` on one pinned core, wide sweep filtered to the r8 tee (five copies, debug build): branch 1,540,177,441,804 and 1,540,177,449,956; main 03388467 6,764,657,436,304 (its first run passed the 900 s cap and was stopped). The far copy now measures where main spends its budget before refusing.
+
+**Checks.** fmt is clean. clippy `-D warnings` is clean on scx-mass, scx-blend, scx-surface,
+scx-num, scx-record, scx-difftest and xtask. `xtask lint` passed. nextest of scx-surface, scx-blend,
+scx-mass, scx-make and scx-offset: 1688 passed. `sampled-ledger`: 2 sites, 6 cases. Full scx-difftest nextest: 568 passed, 1 skipped. After the last merge of main, fmt, clippy and the five-crate nextest were rerun: 1693 passed.
+
+**Open.**
+1. The equal-round `OnChart` cylinder (the MR1t class): the outer rule's pieces run out near `u = pi`
+   on a face in place. It needs the `OnChart` pcurve's rounding modelled, or the pcurve split there.
+2. MR1z's cause 2, the station box solved in world coordinates: a local-frame station solve would
+   make `FarNetSpan` a certificate. It was not started (time box).
+3. A net in place with short spans, which takes no polygon bound.
+4. The junction tees' (`oblique-round`, `oblique-unequal-round`, `unequal-round`) far copies still
+   refuse `blend_unbounded` (MR1s KNOWN).
+5. The `equal-round` far `trace_stalled`.
