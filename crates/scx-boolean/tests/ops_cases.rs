@@ -1549,7 +1549,7 @@ fn a_bore_starting_at_a_clipped_spheres_rim_opens_the_bottom() {
 /// Steinmetz solid's `16 r^3 / 3` they share (exact at `d = 0`, within `d` times the bore's
 /// area beyond). Axes within the tolerance are one place (the pin's Miller-Goldman snap);
 /// the run up to twice the tolerance is refused by name while its sections are fitted or
-/// unresolved (EC1b, after @N3MI's survey).
+/// unresolved (after @N3MI's survey).
 #[test]
 fn a_bore_crossed_by_a_near_meeting_bore_is_the_closed_form_or_refused() {
     let r = 3.0;
@@ -1642,7 +1642,7 @@ fn cylinders_overlapping_by_about_the_tolerance_unite_in_closed_form_or_are_refu
 }
 
 /// Two 4 mm blocks stacked or side by side, overlapping by `ov` around the tolerance, united:
-/// one block of `128 - 16 ov` at every overlap (EC1b's cleanest reproducer: planes only).
+/// one block of `128 - 16 ov` at every overlap (the cleanest reproducer: planes only).
 /// The overlap is a face pair one place apart within the tolerance and two beyond; either
 /// way the union is one solid of the closed form.
 #[test]

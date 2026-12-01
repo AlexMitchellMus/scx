@@ -271,7 +271,8 @@ fn face_check(
 /// every sample, the point that far back along `k` lies within the zone of it. A loop
 /// whose vertex at a seam stands off the seam by less than the zone (a merged point's gap
 /// within the resolution, recorded as exact) spans the period by that much in uv, and
-/// within the zone two places are one.
+/// within the zone two places are one. A span past by half the period or more is a wrap
+/// whatever its points (a whole extra turn lands every point on itself).
 fn one_place(
     surface: &Surface,
     rings: &[Vec<Point2>],
@@ -282,7 +283,9 @@ fn one_place(
 ) -> bool {
     let over = hi - lo - period;
     let zone = res.zone().mm();
+    // Past by half the period or more is another turn, however close its points.
     over.is_finite()
+        && over < 0.5 * period
         && rings.iter().flatten().all(|p| {
             let q = if k == 0 {
                 Point2::new(p.x - over, p.y)

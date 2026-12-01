@@ -8943,3 +8943,19 @@ unsupported 107). bbench boolean: 20/0/0 before and after, row for row identical
 98,918 [677] as before, plus 4,395 [18] after the first hit (+4.4%; before it stopped at the
 first); `on_theirs` 2,273 [47] face feet, each deciding its piece and replacing a point
 classification (a ray cast); fallbacks 0; `one_place` 0 (reached only by the probe cases).
+
+**Checks** (after merging main ea1b827b). fmt clean; clippy -p scx-boolean -p scx-brep -p scx-ssi
+--all-targets -D warnings clean; xtask lint passed. Full unfiltered nextest of scx-surface,
+scx-boolean, scx-make, scx-blend, scx-brep and scx-ssi: `2054 tests run: 2052 passed, 2 failed,
+28 skipped`. The two: `scx-brep::finish each_broken_geometry_is_refused_with_its_cause`, a real
+catch (a side going twice round passed (d), its span past the period a whole turn, every point
+on itself), fixed (d only looks at spans past by less than half the period), and the test passes
+again with the scx-brep suite rerun; `scx-boolean::api_cases
+a_box_face_beside_a_spheres_poles_cuts_its_cap` fails the same way on main ea1b827b (36
+`loop_sense` refusals against none listed), not this change. t_booleans, two
+alternating rounds each on the main box's lane (load 27-37): main 111 s and 122 s, this branch
+105 s and 126 s, within the noise; buckets identical in all four.
+
+**Open.** The refusals above: the skewed bore at 5e-6 and the cylinders at 1e-5 need certified
+fitted pcurves within the edges' reach; the skewed bore from 1e-5 to 2e-5 needs the general path
+to resolve near-meeting axes. Each is a named refusal today.

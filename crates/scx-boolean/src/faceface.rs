@@ -296,6 +296,10 @@ impl Index {
     }
 }
 
+/// The edges a lying piece's boundary samples share so far: their side, each edge with its
+/// largest distance, and the first sample's first edge.
+type Along = (Side, Vec<(EdgeId, f64)>, EdgeId);
+
 /// Where a sample lies against a face.
 #[derive(Debug, Clone, PartialEq)]
 enum Place {
@@ -393,7 +397,7 @@ fn judge(
 ) -> Result<Verdict, BooleanError> {
     // The edges every boundary sample so far was within coincidence of, of the first
     // boundary sample's side, each with its largest distance; and that sample's first edge.
-    let mut along: Option<(Side, Vec<(EdgeId, f64)>, EdgeId)> = None;
+    let mut along: Option<Along> = None;
     let mut near = None;
     for f in fractions() {
         stop.check()?;
