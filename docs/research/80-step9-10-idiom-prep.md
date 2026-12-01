@@ -1135,8 +1135,11 @@ gap heal.
 | BL45b | blend | Rails across NURBS knot lines, sub-step 2: trace across the knot (80 "BL45 as built" Decision 2) — a one-sided rate probe, a station pinned on the knot line, one-sided pieces either side, a certified bound for the few-ulp sliver, and C0 joints accepted in rail_curve and the faces' consumers; the 7 t_fillets calls (1213 bent tube, 15858 lofts) build to truth or keep a named refusal | BL45 | — | Opus |
 | BL45c | blend | Knot-line crossing, rail: first refuse by name any rail crossing a C0 knot line uncertified (sound), then build the hulled-jet pinned Krawczyk box P (componentwise hull of the two pieces' jets, t unknown) and the margin σ added to both spans (80 "BL45b as built"); prove P contracts on the 7 `rail_knot_line` calls | BL45b | — | Opus |
 | BL45d | blend | Knot-line crossing, face net: carry BL45c's hulled box and margin σ into the face net's spans so the 7 `rail_knot_line` calls build with certified faces across C0 knots | BL45c | — | Opus |
+| BL45e | blend | Finish BL45c step 2 from wip `bl45c-wip`: rails cross C0 knot lines certified (side blends from split, σ and joint gap both spans) and the net builds across joints; the 7 `rail_knot_line` calls now stop at the NURBS face's own seam. Before merge, restore refusal cost (16x on 1213): refuse a closed edge on a closed NURBS face before tracing, or cheaper piece spans; bbench before/after; explain the 2907/5157 work drop. | BL45c | — | Opus |
+| BL45f | blend | Rail on a NURBS support running on across that support's own seam (1213 truth V=131367.94; 4 of 15858 `geom_rail_at_seam`, 2 `blend_rail_at_seam`); with SE1's seam step or a period-aware rail. | BL45e, SE1 | — | Opus |
 | BL46 | blend | Tangent fade-out ends (6 t_fillets calls): a round whose edge fades to tangent at an end, refused today | BL37 | — | Opus |
 | BL47 | blend | Roll-on across a G1 seam onto a round (7 t_fillets calls), with BL36's rim work | BL37, BL36 | — | Opus |
+| BL47b | blend | Roll-on build: past a smooth seam onto a NURBS round, a second piece from the crossing to the chain's join with the next link's supports (front plane plus the round), retraced from the crossing as the pin's `ProcessRollOver` does; the 6 `trace_roll_on` calls (1207 ×3, every-block, peg ×2; peg also needs BL52c's fade-out). | BL47, BL52d | — | Opus |
 | BL52 | blend | Tangent-end run-out (9 t_fillets calls now `trace_tangent_end`, XT10; the pin builds `14283-chamfer-tangent-bore-edges#3` to truth): a round or chamfer whose edge ends where its faces meet tangentially. Stop the march at a certified angle off tangency and close the end on the faces' common tangent plane, not by marching into the singularity (rate grows as the angle off tangency to the -4). Overlaps BL46 (rounds that fade out at a tangent end); do them as one task | XT10 | — | Opus |
 | BL52a | blend | Tangent-end chamfer without the virtual ball: a setback chamfer station system with no 1/θ term, proved regular at the tangent end, so `14283-chamfer-tangent-bore-edges#3` builds to the pin's truth (80 BL52+BL46 as built) | BL52 | — | Opus |
 | BL52b | blend | Tangent-end endgame for rounds: blow up the tangent vertex (numerical-continuation endgame) so the certified march stays regular to the end, plus an insert end kind for rails meeting at a vertex; the 7 round calls (BL46's six, `cov-junction-y-junction-120-round#3`) (80 BL52+BL46 as built) | BL52 | — | Opus |
@@ -1152,8 +1155,10 @@ gap heal.
 | TG1 | surface | From research by @N3MI (the pin's trim-gap bounds). Measure, don't build yet: a closed-form first try in `pcurve_edge_gap` and `curve_surface_gap` before bisection. Cut the curve, the trim and the net into Bézier pieces at common breakpoints (blossoming in outward-rounded intervals), then bound the gap by the largest numerator coefficient over the smallest denominator coefficient of the composed difference in Bernstein form. Count, over t_booleans and the blend suites, the evaluations it would save and where its bound is looser, plus extraction cost on long trims; adopt only if it is faster and no looser | — | — | Opus |
 | EC1 | correctness | Wrong-body probe from the pin's later fixes: 51 of the fixes the pin made after its pin date (11-26) mended a wrong or invalid body (booleans 8, shell/offset 11, fillet/chamfer 5, sweep/coil/revolve 10, import 7, queries 3, other 7). For each one in an operation scx has, rebuild the shape from its description as our own difftest case and run it in scx. A wrong body goes to the front of the queue; a named refusal or truth is recorded. From research by @N3MI (a survey of 1,607 edge-case fixes in the pin's history, 12-01). The list is in the coordinator's private notes, not in this repo | — | — | Sonnet probe, Opus fixes |
 | EC2 | correctness | Sampled decisions: list every place scx decides a side, a crossing, a coincidence or a classification from sample points (e.g. `scx-bodyq` side.rs's 7 fractions, `scx-boolean` faceface.rs and imprint.rs's 16, `scx-brep` check/radial.rs's 3, `scx-offset` revolved.rs's 9, `scx-check` cross.rs's 9). For each, say whether the samples only find a candidate that is then proved, or are the decision itself. Make the second kind certified, or refused when unproved, per the 12-01 rule. Also check, in the same pass, every tolerance compared with a quantity of other units (a speed or a squared distance read as a length, the pin's WR-51 and curve-check family). Estimates (mass quadrature, tessellation) are out of scope. From research by @N3MI (a survey of 1,607 edge-case fixes in the pin's history, 12-01). | — | — | Opus |
+| EC2b | correctness | EC2 inventory families 4–12 (sampled decisions still deciding a side, a sign or a nesting), each moved to a certified test or refused by name, plus the units mismatch in scx-num `extent3d.rs` (L² compared with L). Work counts before/after per family. From research by @N3MI. | EC2 | — | Opus |
 | EC3 | tests | Trigger matrix: the recurring edge cases (a notch or hole within 1e-5 of a seam, a pole or apex on a rim, a body far from the origin, faces flush or overlapping by the tolerance, a tangent contact at one point, a feature past an edge's end) as small shapes run through every scx operation, not only the one that reported them, so one operation's fix is guarded in all. Pairs with SE1, whose seam step covers the first case. From research by @N3MI (a survey of 1,607 edge-case fixes in the pin's history, 12-01). | EC1 | — | Sonnet |
 | SW1 | sweep | A rounded sweep path with a straight piece one tolerance long (1e-5) ends in an unnamed `Defect(Finish)`; 1e-7 is refused `Piece` and 1e-3 is truth. Build it to truth or refuse it by name; the ignored twin is in `ec3_matrix.rs`. Found by EC3 (from research by @N3MI). | EC3 | — | Opus |
+| SW1b | sweep | Probe twisted and shaped sweeps (rail.rs) across the same short-piece band as SW1 (1e-7..1e-3, floats around the zone, tiny arcs); any unnamed defect is built to truth or refused by name, reusing SW1's certified rail-edge lengths. | SW1 | — | Opus |
 | OF16 | offset | Half cone with its apex on the cut plane: shell and `offset_faces` refuse a valid convex body as `Replace`; the countersink cone moved out 3.5 past the well's foot, and the ringed countersink moved ±2, land `TopologyChanges` where OF10 ruled the offset exists. State closed-form truth, then build or refuse by name. Found by EC3 and the OF10 recheck. | OF13 | — | Opus |
 | BO23s | boolean | Survey before building: the 99 t_booleans calls refused as `BooleanUnsupported::Nurbs` (the largest gap outside blends). For each, say where it is refused (SSI on a NURBS pair, a NURBS edge in `given`, imprint, pcurve fit, classify), what it waits on (SM9's general intersector, the fitter, the NURBS ray), and how the pin builds it. Propose build rows ordered by calls each unlocks, with BO23's own steps as the frame; the blend NURBS rows (BL7n) are counted too | BO23 | — | Opus |
 | BL57 | blend | `5300-fillet-tube-rim-as-wide-as-its-wall#3` fails the contract (`Undecided`, a zero-width rim face): drop the zero-width face; write the loop sense right where a rail is a whole circle (80 BL18 note 1's 5 bodies); never return a body that fails the contract (80 "FG1 as built") | FG1 | — | Opus |
@@ -9135,6 +9140,499 @@ It was conservative (every conic piece halved to the whole turn) and is fixed. N
   which is the alternative this module avoids.
 - Fornjot was not checked: no local copy, and the cost was not justified once truck and the OCCT docs had answered.
 
+
+## EC2 inventory (12-01)
+
+From research by @N3MI (a survey of 1,607 edge-case fixes in the pin's history, 12-01): the
+pin's recurring wrong bodies include decisions taken from a few sample points and tolerances
+compared with quantities in other units. This section lists every place scx decides a side,
+a crossing, a coincidence or a classification from sample points, classed as follows.
+
+- (a) The samples only propose a candidate, and a certificate or exact test proves it.
+- (b) The samples are the decision.
+- (c) An estimate that no decision depends on. These are out of scope.
+
+Search: the five sites the row names, then every `const` of sample fractions, counts, steps
+or probes, every `(0..N).all/any` and fraction-array loop ending in a bool or enum, and every
+sampled uv-polygon area (`shoelace`, `signed_area`, `area2`) outside tests, benches and
+difftest.
+
+**(a) Proposed by samples, then proved (14).**
+
+| Site | What the samples do | What proves it |
+|---|---|---|
+| `scx-bodyq` side.rs `SAMPLES` (7) | Each sample runs a local test that is complete on its own: the clearance `a^2 > 4 lbl c` and `lal >` curvature times `c`, or `lbl` past rounding. | A piece is cut at every crossing, so the side is constant along it. The first sample that decides answers, and none deciding is `NoClearSide`. |
+| `scx-boolean` classify.rs `inner_uv` (`DENSITIES`, `SCANS`) | Scan lines over the sampled rings propose a point. | `Face::contains_uv` gives `Inside`. |
+| `scx-boolean` imprint.rs hole nesting | A loop nests by a point on its own exact curve. | The exact `contains_uv` of the piece. |
+| `scx-brep` check/radial.rs `SAMPLES` (3) | Each sample bounds the gaps. | A refusal is a proof of a second turn. A pass proves nothing, and the module says so. |
+| `scx-check` radial.rs | Leaves over the edge. | An interval certificate. |
+| `scx-check` gaps.rs, `scx-repair` heal/ends.rs `DIAMETER_SAMPLES` (9) | Points of the curve, as intervals. | Any chord is a lower bound on the diameter. |
+| `scx-hlr` visibility.rs `PROBES` (63) | One point decides each span. | Spans are cut at every crossing, and the point's `contains_uv` must decide. |
+| `scx-local` replace.rs `uses_within` (eighths) | — | Enclosures over every eighth cover the interval. |
+| `scx-boolean` geom.rs `hull_beyond` | — | The control hull. |
+| `scx-boolean` faceface.rs `same_sense` | One point of a coincident patch. | Continuity of the normals over a patch already proved coincident. |
+| `scx-boolean` split_faces.rs `same_stretch` | Ends plus 3 points. | Two lines or circles in one plane through 5 shared points are one curve (within `coin`). |
+| `scx-surface` pcurve.rs lifting `SAMPLES` (9) | — | It checks closed-form candidates (a line on a cylinder, a parallel or meridian) that are exact by form. The samples guard the tolerance on a curve that is a conic. |
+| `scx-boolean` imprint_curves.rs `inside(t.mid())` | A piece is classified at its middle. | Pieces are cut at every crossing. |
+| `scx-offset` planar.rs `signed_area` | — | Polygon loops made of line edges: the area is exact up to rounding. |
+
+**(b) The samples are the decision (24 sites in 12 families), worst first.** "Wrong body"
+means the operation can build a body that is wrong or invalid.
+
+1. **Loop orientation from a sampled uv polygon.** Outer loop or hole, by the sign of the
+   shoelace area of a few samples per use. Wrong body: an outer loop read as a hole, or a
+   hole read as an outer loop. The sites:
+   - `scx-boolean` imprint.rs:998 (16 per use; it splits pieces from holes);
+   - build.rs:836 and build.rs:872 (16; which loop is outer);
+   - `scx-blend` insert.rs `signed_area` at :2003, :2151 and :3018 (8; whether a loop turns
+     clockwise);
+   - `scx-brep` draft/heal.rs `area2` (8);
+   - `scx-brep` check/geometry.rs (8 segments; a check, so a false refusal or a missed
+     `LoopOrientation`).
+
+   The sign flips when a loop's area is smaller than the chords' sag: thin loops between
+   curved edges, and S-shaped NURBS pcurves. The pin (after its pin date) decides this with
+   a certified enclosure: `mass/loop_area.rs` `loop_area_sign`, Taylor models on cells,
+   refined to a cell budget, else `Undecided`.
+2. **Hole in loop by one sample in a sampled polygon.** `scx-boolean` build.rs:947-954. When
+   a seam splits a piece, each hole goes with the loop whose 16-per-use polygon holds the
+   hole's first sample. Wrong body: a hole within a chord's sag of its rim goes to the wrong
+   face. This is the defect imprint.rs already fixed for its own nesting with the exact
+   `contains_uv`, and BO29's ring 0.01 wide between circles of radius 4.
+3. **A region point given out unproved.** `scx-boolean` imprint_curves.rs `inside()` (7 scan
+   lines over the sampled rings). The point is returned as `CutRegion::inside` with no
+   `contains_uv`. Wrong region on a thin region. Fix: classify's `inner_uv`, which does
+   prove its point.
+4. **A carried edge accepted on samples.** `scx-offset` revolved.rs `SAMPLES` (9): the new
+   edge curve is checked against each face's pcurve lift within `tol`, and `moved_along`
+   checks one point. Invalid body: an edge off its face between samples.
+5. **A rail swapped for its analytic form on stations.** `scx-blend` geom.rs `analytic_rail`
+   (`CHECKS`). Invalid body if the two part between stations.
+6. **Coincidence and identity in face-face.** `scx-boolean` faceface.rs:
+   - `has_width`: side middles against the centroid decide whether an overlap is a patch or
+     a touch;
+   - the cut dedup at :1991 (7 samples within reach makes one point);
+   - `nurbs_foot`: 16 samples, then Newton per span, which can miss the nearest foot inside
+     the hull-bounded spans, and so read "not within reach".
+7. **Closed or collapsed from samples.**
+   - `scx-ssi` general/march.rs `seam` (5): an extent's edges are one seam.
+   - `scx-surface` fit_pcurve.rs `closes` (9).
+   - `scx-import-sc` build.rs:657 (9): a uv jump is a collapsed edge.
+8. **Two edges on one curve.** `scx-blend` insert.rs `on_one_curve` (3 fractions).
+9. **Net accuracy from samples.** `scx-surface` blend/net.rs `SAMPLE_U`/`SAMPLE_V` (3 x 5 per
+   span): the span is accepted under the tolerance. The accuracy it records is not proved.
+10. **Check leniency.** `scx-check` cross.rs `FOLLOW_SAMPLES` (9): an intersection curve
+    "follows" a shared edge on 9 feet, and that part is not searched. A missed crossing is a
+    check that passes, not a body.
+11. **Convex patch.** `scx-repair` patch.rs:848: corner turns only. This is low: it picks the
+    planar patch.
+12. **Tooth angles.** `scx-teeth` separation.rs `sampled_angles` (256 steps refined by
+    thirds): the extreme angles of a fillet. This is low: they set the tooth's angular range.
+
+**(c) Estimates, out of scope (6).**
+- `scx-mass` face.rs, enclose.rs and kronrod.rs (quadrature);
+- tessellation and mesh (`scx-tess`, `scx-mesh` `MIN_ARC_POINTS`);
+- `scx-surface` approximate.rs `SAMPLE_STEPS` (fit points; the fit carries its own error);
+- blend/net.rs `wide_angle` (picks a representation, not a correctness decision);
+- `scx-testkit` (test bodies).
+
+**Units check.** One mismatch was found. `scx-num` extent3d.rs:763 compares
+`vec.length_squared()` (a squared length) with `EFF_ZERO * scale` (a length). It is a port
+of the pin's guard for a degenerate vector, and it only picks the axis of a bounding sphere
+when its centre sits on the box's middle, so it is low. Fix: compare with
+`EFF_ZERO_SQ * scale^2`.
+
+What was checked:
+- every `length_squared()` comparison (all squared, or against `EFF_ZERO_SQ`);
+- every speed or curvature against a tolerance (scx-blend closed.rs:1001 and scx-offset
+  thicken.rs:811 multiply the parameter by the speed first, so they compare lengths);
+- every vector length against `tol/res/reach/zone` (corner.rs:1077 is a distance from a
+  line, because `w` is a point difference; sheet_blend fillet.rs:350 divides by the
+  radius);
+- uv distances against 3-D tolerances (none found).
+
+**Fix plan (proposed order).**
+1. One certified loop area in `scx-brep`, ported from the pin's `loop_area_sign` into scx's
+   `Curve2` (every kind, through `enclose_derivs_over`). It is used by families 1 and 2:
+   - imprint.rs, build.rs and insert.rs refuse by name where it stays undecided;
+   - heal.rs keeps its loops as they are;
+   - check/geometry.rs refuses only on a proved wrong sign.
+
+   Build.rs's hole nesting moves to the exact `contains_uv`, as imprint.rs's did. (This
+   branch.)
+2. Family 3: imprint_curves' region point through a `contains_uv` proof. (Small.)
+3. Families 4 and 5: an edge-on-face certificate (the `scx-check` gaps distance bound) in
+   place of the station checks.
+4. Family 6: `has_width` by the overlap's certified width. The dedup by an interval bound on
+   the curve's distance over the cut span. `nurbs_foot` refuses rather than reading "not
+   within reach" when a span's hull reaches but no foot is found.
+5. Families 7 to 9: closedness by an interval bound on the two edge curves' distance; net
+   accuracy by its certificate (RG rows).
+6. Families 10 to 12, and the units fix.
+
+## EC2 built (12-01)
+
+Fix-plan items 1 and 2 (families 1 and 2), and item 2's family 3, from @N3MI's edge-case
+research. Every (b) site in those families now decides a loop's turn by the certified sign of
+its area, or refuses by name.
+
+**One certified loop area, reused rather than ported.** scx-brep already proves a face's
+region through `Boundary` (`FaceRecord::is_bounded_region`): the loop's pieces closed by
+gaps, the area `sum ∮ (u - c) dv` enclosed piece by piece (lines and circles in closed
+form, other curves by the mean value form), refined until the sign shows. A loop alone is a
+one-loop face, so `LoopRecord::is_outer(&Surface) -> Option<bool>` is that test (`Some(true)`
+counter-clockwise, `Some(false)` clockwise, `None` undecided). The pin's `loop_area_sign`
+(Taylor models on cells) was the alternative.
+- For reuse: one implementation per case, and scx-local's delete and scx-step's assembly
+  already sign loops this way.
+- Against: the mean value form's width falls only as a part's length squared. A thin
+  crescent between ellipse arcs stays undecided where the pin's order-8 model decides it.
+- Answer: `part_area` meets the mean value form with a second-order Taylor form (Moore,
+  Kearfott and Cloud, *Introduction to Interval Analysis*, ch. 9). The form is used where
+  the curve is C2 over the part: ellipse, parabola, hyperbola, or a NURBS part with no knot
+  inside. It is tried only from the second refinement, so a loop that shows its sign at
+  once does no more work. The refinements now go to 256 parts per use: a small loop of
+  fitted NURBS pcurves on a torus (corpus `sweeps/4280-circular-pattern-of-sweep-cut-groove-on-hub`)
+  is still at `[-1.8e-4, 1.7e-3]` after 64 parts, because its knots keep it on the
+  first-order form, and is decided at 128.
+
+**Sites.**
+- scx-boolean imprint.rs trace: each loop alone is signed. Undecided is
+  `BooleanUnsupported::LoopSense { operand, face }` ("loop_sense"). A hole's piece is the
+  innermost piece around it: a point on each candidate's own curve is `Inside` every other
+  candidate, by the exact `contains_uv`. This replaces "the smallest sampled area".
+- build.rs one-face ordering (two sites): proved outer loops first. An undecided loop stays
+  in walk order, because the face's own `Boundary` decides its region later.
+- build.rs seam split: a hole goes with a loop by its proved turn and the exact
+  `contains_uv` of the alone loop. Undecided is `LoopSense`.
+- scx-blend insert.rs (three sites, `turn_outer`): reverse a clockwise loop. Undecided is
+  `InsertError::LoopSense { face }` ("blend_loop_sense", Unsupported).
+- scx-brep draft/heal.rs (three sites, `outer_first`): undecided, or two outer loops, leaves
+  the group as it is (`Why::Loops`), as before.
+- scx-brep check/geometry.rs: a sampled orientation that looks wrong is cleared when the
+  certified sign proves it right. A sampled pass is not re-proved (check leniency, as
+  noted).
+- Family 3: imprint_curves' region point is now classify's `inner_uv_of`, which proves its
+  point `Inside` by `contains_uv`. One scan implementation.
+
+**Truth.** `scx-brep/tests/loop_area_crescent.rs`: a half ellipse (semi-axes 1 and 1.2)
+back along a 64-gon just inside it, with a true area of +0.006. Its 16-per-use shoelace is
+about -0.006. `is_outer` is `Some(true)` forward and `Some(false)` reversed. Its sign needs
+the second-order form: by estimate, the mean value form is still about ±0.4 wide at 64 parts.
+
+**Work (throwaway counters, not committed).**
+- boolean difftest group: 6,208 loops signed at the EC2 sites (35,177 uses). Before, 562,832
+  sampled point evaluations (16 per use). Now 46,228 enclosed curved parts, plus the pieces'
+  boxes the tree builds (4 per curved use).
+- 6,909 refinement levels in all, so 1.11 per loop. 7 loops stayed undecided. All are
+  ordering sites of zero-area loops, and none refuses.
+- All face area signs over the group: 66,258 calls, 69,987 levels, 278,524 parts, of which
+  23,148 are second-order.
+- The group's run is 51-52 s, with `booleans_corpus_progress` at its record.
+- Targeted tests: 2,032 loops, 305,248 samples before, against 4,892 parts after.
+## BL47 as built (12-01)
+
+**Cause.** All 7 calls (and `1207-fillet-bar-top-edge-after-boss-arc-round-partial-chain`) failed at the proof step of `leave::patch` (`trace_undecided`). A rail on a plane reaches a G1 seam onto an earlier round given as NURBS (our importer gives 11991's R5 round as NURBS). There the round's tangent plane along the seam is the support's own plane. The rail's tangent lies in it, the columns of the Krawczyk system are coplanar at the root (a double root), and the test can never pass.
+
+**The fix: a fence (`leave/fence.rs`).** The seam is still a curve on the support. Crossing it means crossing any surface that meets the support exactly in that curve. For a line or circle edge in a plane support there is one analytic transversal:
+- a line edge gives the plane through the line that holds the support normal;
+- a circle edge gives the cylinder through the circle, about the support normal.
+
+`Leaver::leave` reads the fence by sign, exactly as it reads an analytic face across (the sign-window and root block is now `Leaver::by_forms`). The existing on-span step then proves the root lies on the edge's span. The fence is tried only where the NURBS system answered `Undecided`, and only where `sides` calls the edge smooth. A leave found this way is `Leave::smooth()`.
+- For: it is sound for any seam, because nothing about the face across is assumed. It is closed form. It costs nothing on any call that was certified before.
+- Against: it covers plane supports with line or circle seams only. A curved support or a NURBS seam stays undecided. That is every case in the corpus, and a general fence (the ruled surface of the support normal along the edge) can follow when a case needs it.
+
+**Roll-on guard (`plan.rs`, `TraceError::RollOn`, name `trace_roll_on`).** A certified smooth crossing can be an end or a roll-on.
+- **End.** In 11991 the other rail leaves at the same end onto the end face, and that face passes through the seam point. The end face cuts the round at the crossing, as before.
+- **Roll-on.** Otherwise the ball rolls on across the seam onto the round, past the crossing: 1207 ×3, every-block, and peg ×2. Here the round between the seam and the chain's join has supports (front plane, earlier round), the same as the next link's run.
+- **Why a guard.** Without it, the fence alone sent 1207 ×2 and every-block to `geom_rib_needs_general`. The plan would have cut those rounds by the round as an end face, which is the wrong body. An adversarial variant of 11991 shows the same risk: a cylinder that ends at x = 4, so the seam crossing is not at the end face.
+- **The test.** `cut_at_seam` keeps an end only where an end-face leave of the other rail passes through the seam point, within its bound plus the tolerance. Everything else is refused by name.
+
+**Why not BL36c's rim work.** BL36c's crease/boolean rim work handles planes and lines only. It subtracts an extruded region bounded by the crease. Past the seam the support is the concave NURBS round, so the extruded region is not the round's region, and the result would be wrong. The pin rolls on by retracing (`blend/tangent_rollover.rs`, `blend/fillet_tangent_rollover.rs`, `ProcessRollOver` in `blend/recovery.rs`). It detects the seam crossing, swaps the support for the face across, and retraces from the crossing. That is the design for BL47b (below).
+
+**Sources.**
+- The pin: the files above, and `blend/leave` for the crossing proof.
+- Varady et al. and Hoschek-Lasser on rolling-ball blends: a ball rolling on across a G1 seam keeps contact with the tangent continuation. This is why the piece past the seam has the next run's supports.
+- Neumaier's *Interval Methods* on Krawczyk: it cannot verify a double root, so a transversal reformulation is the standard remedy.
+- No other kernel's source was read. The fence is a closed-form construction.
+
+**Results.**
+| call | before | after |
+|---|---|---|
+| `11991-chamfer-cylinder-edge-ending-on-a-round-tangent-line#0` | `trace_undecided` | built truth, V 11930.921286 |
+| `11991-round-cylinder-edge-ending-on-a-round-tangent-line#0` | `trace_undecided` | built truth, V 11930.629054 |
+| `1207-fillet-bar-top-edge-after-boss-arc-round*` ×3 (incl. `-partial-chain`, which the pin refuses) | `trace_undecided` | `trace_roll_on` |
+| `every-block-cylinder-crease-top-edge-after-arc-round-r1` | `trace_undecided` | `trace_roll_on` |
+| `report-peg-concave-round*-then-front-round*` ×2 | `trace_undecided` | `trace_roll_on` |
+
+`t_fillets` (re-blessed after merging main): 156 built truth, 109 unsupported (2 moved from unsupported to built truth); only the two 11991 rows changed in the count file, none worse. The one `trace_undecided` left (`every-fillet-after-fillet-curvature-front-then-side-r3-partial-chain`) has no fence (its support is curved). `t_blend_replay` (re-blessed after merging main): no row changed by this branch. `ladder_012` is re-blessed `geom_rib_needs_general` over main's `trace_blend`. Main's own leave and plan code gives the same on this tree, and the new code is never entered in replay (count below), so main's line was stale.
+
+**Work counts** (throwaway prints at the fence's entry and at `cut_at_seam`, removed). On main both are 0 everywhere, because the fence is reached only where `patch::root` returned `Undecided`, which used to fail the call. After the change:
+- `t_fillets`: 9 fence entries and 8 seam tests, all on the 8 rows above.
+- `t_blend_replay`: 0 and 0.
+- bbench `--no-pin chamfer fillet`: 0 and 0, so its outcomes (59 built) cannot change.
+
+Calls that were certified before do no new work. The `by_forms` refactor moves the analytic sign-window code without changing it.
+
+**Tests.**
+- New `crates/scx-blend/tests/leave.rs` `a_smooth_seam_onto_a_nurbs_round_is_left_across_its_fence`: a wall runs tangent into a quarter cylinder of radius 5, given as NURBS. Rail at z = 3. The crossing is certified at (10, 0, 3) and the leave is smooth.
+- New `crates/scx-blend/tests/plan.rs` `a_line_asked_alone_rolls_on_across_the_smooth_seam_onto_a_nurbs_round`: the same body with the line asked alone is refused `RollOn` onto the NURBS face.
+- No test removed or changed.
+
+### Open
+
+- **BL47b, build the roll-on.** Make a second piece from the crossing t* to the chain's join. Its supports are the front plane and the earlier round, the same as the next link's run: trace it as that run, started at the crossing station. The 6 `trace_roll_on` calls go through it. Peg ×2 then also need BL52c's fade-out (`trace_tangent_end` on edge 1).
+- **A general fence** for curved supports or NURBS seams: the ruled surface of the support normal along the edge, read by the NURBS system, which is transversal there.
+
+## SW1 as built (12-01)
+
+SW1, found by EC3 from research by @N3MI. A rounded sweep path whose straight piece is one resolution (1e-5 mm)
+long ended in an unnamed `Defect(Finish)`; it is now refused by name, `Refusal::ShortPiece { piece, length }`,
+and no defect is left anywhere in the band 1e-7..1e-3.
+
+**Cause.** `Path::new` refuses a line piece no longer than the zone, judging `from.distance(to)`. The sweep's
+mitre check judges the same analytic length less the mitres' reach. The body's finish judges something else:
+the rail edge between the placed section vertices, measured as its sampled polygon (8 segments,
+`scx-brep::check::geometry`, `EdgeTooShort` when not longer than the zone). At e = zone the piece came out a few
+ulps above the zone and the rail at 9.999999999992e-6, so two differently rounded numbers decided the same
+boundary differently. A dense probe (1e-7..1e-3 log-spaced, zone x (0.9..1.5), zone x (1 +- 1e-15..1e-1), and the
+40 floats round the zone) found the defect at e = zone only: below it `Path::new` refused `Piece`; above it
+(1.0000001 zone up) everything was truth.
+
+**What the pin does.** The pin sweeps piece by piece (`sweep/segments.rs`, `sweep_along_segments`) and checks
+the path in `curve/path.rs` (`segments_join`): a line's length must be certified above the length tolerance,
+`distance(end, start).above(tol.length)`, an arc's radius as a `Bounded` above it. It has no rule for the rails
+the profile draws, so a near-zone piece passes its check and the edge falls to the body check, as here. Kept: its
+idiom, a certified comparison that refuses what it cannot prove. Left: judging the path piece rather than the
+edges the body will carry.
+
+**Built.** `crates/scx-make/src/sweep/walls.rs`: after the sections are placed, `Plan::new` measures, for each
+piece and each profile vertex, the rail edge the build will make (`rail_length`), as a `Bounded` from
+`scx_num::certified`: a line rail's computed length with a bound covering the line's sampled polygon (end
+rounding and the samples' distance from the line, `gamma_20 l + 32 gamma_2 (|a| + |b| + l)`), an arc rail's
+`r theta` with the chord sag of 16 samples (`r theta^3 / 1536`) and the samples' rounding. It refuses
+`ShortPiece` unless the length is `Verdict::Yes` above the zone. `crates/scx-make/src/error.rs`: the variant, its
+name `short_piece` and its message. The docs of `sweep` and `walls` list it.
+
+**Decisions (proposed ruling).**
+1. Refuse rather than build. For: a rail no longer than the zone is an edge the body cannot carry at its own
+   accuracy; building would need the piece dropped and its neighbours joined, which changes the path the caller
+   gave (and the volume by up to zone x area). Against: the caller asked for a path `Path::new` accepted, so a
+   refusal past it is a second gate. Adversarial: could the sweep merge the short piece into a neighbour? Only by
+   moving a tangent join, which is a different path; and the band shows the refusal only within a relative
+   ~1e-9 of the zone for lines (1.000000001e-5 the largest refused), so nothing a caller would draw is lost.
+2. Check the rails, not the piece. For: the rails are what the finish measures; one check covers line and arc
+   pieces and every profile vertex (an arc turning an inner vertex through about the zone had the same defect
+   shape). Against: costs pieces x vertices lengths per sweep. Adversarial: would tightening `Path::new` (piece
+   certified above zone + margin) do? No: an arc's rail is `r_v theta` for each vertex radius, not the path's
+   length, so the path cannot know it.
+3. A new variant rather than reusing `MitresMeet`. For: the walls do not fold; the piece is simply as short as
+   the accuracy, and `length` tells the caller by how much. Against: one more name. Adversarial: callers match
+   `Refused(_)` by kind, so the variant costs them nothing.
+
+**Proof.** Certified: the bound is a rigorous over-estimate of the gap between the computed length and the
+polygon the finish measures (stated in `rail_length`'s doc), so `Yes` means the finish passes; `No` and
+`Undecided` refuse by name. The bound holds for up to 16 samples (the check takes 8).
+
+**Tests.** `ec3_matrix.rs`: the twin `sweep_round_a_path_with_a_one_tolerance_straight_piece_builds` (ignored)
+is changed to `..._is_refused_by_name`, asserting `REFUSED ShortPiece` at e = zone exactly; the matrix cell
+"end 0.00001 sweep" expects `REFUSED ShortPiece` (was `DEFECT Finish`). New
+`sweep_round_a_path_with_a_short_piece_is_truth_or_named_across_the_band`: 41 log-spaced e in 1e-7..1e-3, zone x
+(1 +- 10^-k) for k 1..15 and 21 floats round the zone, each `Piece` (e <= zone), `ShortPiece` (within 1e-6 of
+the zone) or truth to 1e-9 by Pappus; and 41 tiny arcs whose inner rail is 0.5..2.5 zone, each `ShortPiece` or
+truth. No test removed.
+
+**Work counts** (throwaway counter and timer in `Plan::new`, not committed; scx-make `sweep` and
+`ec3_matrix` binaries, debug, 96 plain-sweep plans): before 0, after 1757 certified rail lengths, mean 18 a sweep
+(12 for a 3-piece path and a 4-vertex profile, 36 for the 9-piece rounded path), 515 ns a sweep, 28 ns each.
+Nothing else on the path changes.
+
+**Sources.** The pin: `sweep/segments.rs`, `curve/path.rs` (`segments_join`), for the method above. OCCT's
+public documentation of `ShapeFix_Wire::FixSmall` and `BRepCheck`: an edge no longer than its tolerance is a
+"small edge" that a healing pass removes or merges into its neighbours, i.e. the same edge-against-own-tolerance
+test; we refuse instead of healing (decision 1). Higham, Accuracy and Stability of Numerical Algorithms, for the
+`gamma_n` bounds `scx_num::certified` uses.
+
+**Check tails.**
+- `cargo fmt --all -- --check`: clean.
+- `cargo clippy -p scx-make -p scx-offset --all-targets -- -D warnings`: `Finished`.
+- `cargo nextest run -p scx-make -p scx-offset -E 'binary(sweep) | binary(ec3_matrix) | test(sweep::)'`: `50
+  tests run: 50 passed`.
+- `cargo run -q -p xtask -- lint`: `lint: passed`.
+- `cargo test -p scx-difftest --test diff t_booleans` (it sweeps line paths through `scx_make::sweep`):
+  `booleans_corpus_progress ... ok`.
+
+**Open.** Twisted and shaped sweeps (`rail.rs`) take their own rails; they were not probed for near-zone pieces.
+The EC3 table above still shows the old cell.
+
+## SE1b as built (12-01)
+
+Built on @N3MI's seam proposal (see "SE1 design (12-01)") and on SE1a's `scx-brep::seam`. This row adds SE1a's
+first caller, the shell.
+
+**Built.**
+- *The axis bound is now a condition (SE1a decision 5, its Open).* `seam_room(.., Region::Loops)` refuses a face by
+  name (`PoleInBand` on a sphere, `ApexInRegion` on a cone) when its hull reaches the axis and the bound is not
+  cleared.
+  - The bound: a seam `delta` from the hull can come within the reach of a piece through the axis only within
+    `rho = 2 reach / sin(min(delta, pi/2))` of the axis. That is `rho sqrt 2` from a sphere's pole and
+    `rho / |sin half_angle|` from a cone's apex. Any other surface whose hull touches the axis is refused.
+  - The bound must be within the tolerance of every face vertex on the axis: the vertex's recorded accuracy, or the
+    zone where it has none. A face with no vertex there is refused.
+  - `Hull` now records `axis_reach`, the largest reach of a piece through the axis.
+  - `turn_back` applies the same check at the input angle. A face that fails it keeps the turned seam.
+  - Since the bound is at least twice the zone, a face at the default tolerance that meets its pole or apex is
+    always refused. Such faces turn only where the vertex records a looser accuracy.
+- *The seam step in `scx-offset` (`seams.rs`).* `shell` and the solid branch of `offset_sheet` run it before the
+  operation:
+  - `clear` takes every face that wraps (a cylinder, cone, sphere or torus face with an edge used twice) and asks
+    `seam_room(.., Loops)`. Where the room is `Turn`, it turns the seam in one draft.
+  - The operation then runs on the turned body unchanged, so the direct rims are chosen on the turned seams.
+  - `back` composes the changes (turn, then operation) and calls `turn_back`. That turns back the faces the
+    operation kept, which are those whose surface still equals the turned one and whose moved edges are unchanged.
+    The faces it made keep the turned seam.
+  - Nothing turned means no draft, and the operation runs on the input body as before.
+- *`scx-local` replace: a closed edge on a traced section.* A closed edge whose new curve is a traced section with no
+  period was refused as `ClosedTraced`. It is now accepted when both ends of the traced curve lie within tolerance of
+  the edge's vertex: the trace closed on itself, and its whole interval is the one turn. A section the surface's seam
+  cut short is still refused by that name.
+
+**Decisions (proposed rulings).**
+1. *Refuse past the axis bound rather than record it.*
+   - For: certified. The seam's clearance at a pole is then held by the vertex's own tolerance, not assumed.
+   - Against: at the default tolerance every sphere or cone face meeting its pole is refused, so the step turns no
+     such face. The pin's `shell_seams` turns only cone and cylinder bands (no apex), so nothing the pin turns is
+     lost.
+2. *One step at the shell's entry, not inside `direct`.*
+   - For: one place for both `shell` and `offset_sheet`. The operation's code and its per-symptom seam handling are
+     unchanged and run on the turned body, and a face the step cannot turn runs exactly as before.
+   - Against: a face is turned even when its loops would not have crossed the seam after the offset. The cost is
+     one turn and one turn back per such face.
+3. *A refused turn leaves the face, as the pin does.* `turn_seam` leaves the draft unchanged on error, and `back`
+   returns the body as it is when the turn back is refused or turns nothing back.
+   - For: the step never adds a refusal. Every refusal is still the operation's own.
+   - Against: a refused turn is silent. It is not written to the report's warnings (Open).
+4. *Turn the faces back after the shell.*
+   - For: the input faces keep their seams, as the pin's tests require (the outer wall of the drum is equal, surface
+     for surface).
+   - Against: the inner faces the shell made keep the turned seam, so the shell's offset faces' seams are not where
+     a fresh primitive would put them.
+5. *Close a traced section on its vertex (scx-local).*
+   - For: with the seam turned, the hole's inner rim is traced from the vertex once round to the vertex, with
+     domain 0..31.437, the r5 tube's circle. With the step off, the trace stops at the inner cylinder's seam (domain
+     0..5.18, its end on the seam at y = 0), and that is still refused.
+   - Against: the check trusts that the tracer stops at the first closure, so that an end on the vertex is one turn
+     and not two.
+   - Adversarial check: could a traced curve end on the vertex yet not be the edge's loop? It starts at the edge's
+     vertex on the two new surfaces' section, so its branch is the edge's. Only a section that crosses itself at the
+     vertex could close there on another branch. That case was not built or proven refused (Open).
+
+**Step 4 (unreachable seam code).** None removed. The following were surveyed:
+- `direct`'s plain-face check;
+- `cap` and `band`;
+- thicken's `Ends::Seam`;
+- the revolved and outline paths.
+
+Each still has inputs the step does not change: faces the step refuses (poles, apexes, multi-edge rims), faces with
+no room to turn, and thicken and the offsets of sheets, which do not run the step. None is provably unreachable.
+
+**The offset_replay row.** "cone-side-broken-by-a-hole-shell-in-2-open-bottom" is not caused by the seam.
+- The hole sits 85 degrees from the seam. The loops' hull covers about 72 to 98 degrees, so the seam at 0 already
+  lies in the gap's middle third. The room is `Clear` and nothing turns.
+- Its `Local.Unsupported.Replace.Section` refusal is unchanged with the step on or off.
+
+**Work counts.** Taken with side-channel timers that were applied, measured and reverted (no repo counter). Runs were
+`cargo test -p scx-difftest --test diff -- t_offset t_seam` (t_offset, t_offset_replay and t_seam), with the step on
+and with it skipped by an uncommitted local switch.
+
+| | Step on | Step off |
+|---|---|---|
+| Shell / offset calls | 57 | 57 |
+| Faces scanned (`wraps`) | 452 | 0 |
+| Wrapping faces asked `seam_room` | 38 | 0 |
+| Rooms `Clear` / `Turn` | 34 / 4 | 0 |
+| Turned | 0 (the 4 refused as `SeamShape`, multi-edge rims) | 0 |
+| Step time, total | 21.6 ms | 0.07 ms |
+| Group wall | 21.86 s | 21.23 s |
+| Outcomes | 3 passed, entries unchanged | 3 passed |
+
+- Faces the region does not reach pay only `wraps` (one surface-kind match and one loop scan) and, if they wrap,
+  the hull and placement. A `Clear` room costs a few microseconds; most step calls total 10 to 100 us.
+- The cost sits in one shell: two rooms of about 2.2 ms each, on faces whose loops hold long curves, and two refused
+  turns of about 2.0 ms each. That shell's step took 20 ms (Open: refuse `SeamShape` before the turn's pcurve work).
+- The drum: one face turned, 9.4 ms to clear, 10.8 ms to turn back. The shell then succeeds where it was refused,
+  and the whole test takes 54 s on a shared host.
+
+**Tests.**
+- New, `scx-offset/tests/shell_seam.rs`, `a_drum_drilled_short_of_its_seam_shells_closed`:
+  - the setup: a Ø100 x 120 drum drilled r3 through its wall, with the hole's rim 1.7 degrees short of the seam (at
+    `asin(3/50) + 1.7` degrees), shelled -2, no open faces, `Join::Extend`;
+  - the volume is held within 1e-9 of the closed form `pi 50^2 120 - hole(50, 3, 30) - (pi 48^2 116 - hole(48, 5,
+    28))`, where `hole` is the drill's lens from complete elliptic integrals by the AGM, about 103844.003;
+  - the result is checked `Solid` with 10 faces, the outer wall's surface equals the input's (turned back), and the
+    bytes are deterministic over two runs.
+  - Before the step it was refused as `Local.Unsupported.Replace.ClosedTraced` (with the step off it still is).
+- New, `scx-brep/tests/seam.rs`, `a_pole_on_the_loops_needs_its_vertex_tolerance`: on cones and spheres, sizes 1..=3
+  and seeds 0..3, each face refused as `ApexInRegion` or `PoleInBand` has its axis vertices loosened to 1e-2 mm.
+  Its room is then `Ok` or `NoGap`.
+- Changed, `turn_then_turn_back_is_the_identity_per_kind`: it now skips the faces refused by the axis bound. Its
+  last assertion changed from "every kind turned" to "cylinder and torus turned; cone and sphere turned or were
+  refused by the bound", because at the default tolerance cone and sphere faces that meet the axis no longer turn.
+  The change is on purpose and follows from decision 1.
+- None removed. No difftest entry changed.
+
+**Bugs.** One in existing code: `scx-local` replace refused every closed edge on a traced section, including one whose
+trace closed on its vertex (decision 5).
+
+**Check tails.**
+- `cargo fmt --all -- --check`: clean.
+- `cargo clippy -p scx-brep -p scx-local -p scx-offset --all-targets -- -D warnings`: `Finished`.
+- `cargo nextest run --no-fail-fast -p scx-brep -p scx-local -p scx-offset -p scx-blend`: `819 tests run: 819
+  passed (17 slow), 7 skipped`.
+- `cargo nextest run --no-fail-fast -p scx-make` (it holds `seam_turn`): `388 tests run: 388 passed, 7 skipped`.
+- Difftests t_offset, t_offset_replay and t_seam: `3 passed; 0 failed`.
+- `cargo run -q -p xtask -- lint`: `headers: 1486 files ... lint: passed`.
+- scx-boolean was not run in full: it does not call `scx-brep::seam` or the replace path changed here.
+
+**Open.**
+- Refuse `SeamShape` (multi-edge rims) before `turn_seam` does its pcurve work. It cost about 2 ms per face in the
+  one shell that hit it. Building the design's split fates would turn those faces instead.
+- Write a refused turn to the shell's report.
+- The hook for thicken and for the offsets of sheets (SE1c onward).
+- Sphere and cone faces at a pole or apex turn only with loose vertex tolerances. A tighter bound than
+  `2 reach / sin delta` would let them turn.
+- Whether a traced section that crosses itself at the edge's vertex can be taken as closed (decision 5).
+- The drum test's 54 s: the cost is the shell's traced sections, not the step.
+
+**Sources.**
+- The pin: `offset/shell_seams.rs` (which bands to turn: cone and cylinder bands with inner loops under a half turn;
+  a failure leaves the face), the shell's call site in `p2.rs`, and the #3353 drum in
+  `issue_1453_shelled_cylinder_exact_edges.rs`. The drum's volume is derived here in closed form; the pin's number
+  is not used.
+- @N3MI's seam proposal (in "SE1 design (12-01)").
+- Abramowitz and Stegun 17.6: complete elliptic integrals by the AGM.
+
+## SW1b as built (12-01)
+
+SW1b probes the shaped and railed sweeps (`PathFrame::Shaped` other than `Shape::PLAIN`, and `PathFrame::Railed`)
+over SW1's short-piece band. The band is clean, so this is a probe test and no code change.
+
+- **Probe.** `shaped_and_railed_sweeps_with_a_short_piece_are_named_across_the_band` in `ec3_matrix.rs` runs 815
+  sweeps: 163 paths times 5 frames. The paths are the rounded path with its straight piece at 41 log-spaced
+  lengths in 1e-7..1e-3, at zone x (1 +- 10^-k) for k 1..15 and at 21 floats round the zone; an open path ending
+  in a line of the same lengths; and 41 tiny arcs whose inner rail is 0.5..2.5 zone. The frames are a twist of
+  0.5, an end scale of 1.5, the parallel and direction orientations, and one line rail. Paths `Path::new`
+  refuses (`Piece`) are skipped, as SW1 covers them.
+- **Result.** 693 are `Unsupported(NeedsKind { ProceduralSweep })`, since a non-plain sweep is not built yet, and
+  122 are `Refused(Law)` from `placements`. None is a defect or a body.
+- **Why nothing more is needed.** `fractions` and `placements` work from the path's frames, not from the edges a
+  build makes. The rail edges SW1 certifies exist only in the plain sweep's walls today.
+- **Open.** When the procedural sweep (step 5) builds walls, its vertex curves need SW1's `rail_length` check, or
+  their own certified bound if they are not lines or circles. This test then becomes the truth-or-named band for
+  them.
+- **Work counts.** No code path changed: none added.
+- **Checks.** `cargo fmt --all -- --check` clean; `cargo clippy -p scx-offset --all-targets -- -D warnings`
+  `Finished`; `cargo nextest run -p scx-offset -E 'test(named_across_the_band)'`: 2 passed; xtask lint passed.
 ## BL9o as built (12-01)
 
 **Built.** At a plain join, a rail can leave its face across the join vertex's other edge `x`
