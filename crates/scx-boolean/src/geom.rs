@@ -2,7 +2,7 @@
 //! The operands as sides, coincidence, and the two feet every test uses.
 
 use scx_brep::{Brep, Edge, EdgeShape, Entity, Face, Operand, UvSide};
-use scx_curve::Curve;
+use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Recorded;
 use scx_num::extent1d::Extent1d;
@@ -122,39 +122,67 @@ pub(crate) fn face_foot(
 
 /// The foot of `p` on `edge` of `side` inside its interval: its parameter, point and
 /// distance; `None` for a collapsed edge or a foot outside the interval (the nearest point
-/// is then an end, which the vertex tests cover). One unit.
+/// is then an end, which the vertex tests cover). One unit, and a NURBS edge's search.
 ///
-/// A NURBS edge (a traced intersection, which has no inversion yet) is `None` when its
-/// control hull over the interval lies farther than `reach` from `p`: the curve lies in
-/// it, so no foot is within `reach`. A NURBS edge nearer than that is refused. The edge's
-/// box alone would refuse a point far from a planar curve whose box is fat in a tilted
-/// frame (BO-tilt, 81 §34).
+/// A NURBS edge (a traced intersection, a lofted or swept rim) is `None` without a search
+/// when its control hull over the interval lies farther than `reach` from `p`: the curve
+/// lies in it, so no foot is within `reach`. A nearer one is inverted by the certified
+/// search over its Bézier pieces ([`Curve::invert_within`], research 77 RY4), charged to
+/// `budget` and polled against `stop`: a foot farther than `reach` is `None`, so `p` is
+/// proved clear of the edge (80 `BO23h` as built). A foot within `reach` of a curved one
+/// (degree 2 or more) is refused, as before the search: what a point on such an edge feeds
+/// (a contact, a boundary sample) is not yet read by imprint. A polyline's foot (degree 1,
+/// a closed form) is answered as any other curve's.
+///
+/// # Errors
+///
+/// [`BooleanError::Exhausted`] and [`BooleanError::Cancelled`] from the search;
+/// [`BooleanUnsupported::Nurbs`] at the edge for a NURBS edge of degree 2 or more whose
+/// foot is within `reach` of `p`, or whose weights are not all positive.
 pub(crate) fn edge_foot(
     edge: Edge<'_>,
     side: Side,
     p: Point3,
     reach: f64,
     budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Option<(f64, Point3, f64)>, BooleanError> {
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
         return Ok(None);
     };
     budget.charge(1)?;
+    let nurbs = || {
+        BooleanError::Unsupported(BooleanUnsupported::Nurbs {
+            operand: side.operand(),
+            at: Entity::Edge(edge.id()),
+        })
+    };
     if let Curve::Nurbs(n) = curve
         && hull_beyond(n, *interval, p, reach)
     {
         return Ok(None);
     }
-    let inv = curve.invert(p, Some(interval)).map_err(|_| {
-        BooleanError::Unsupported(BooleanUnsupported::Nurbs {
-            operand: side.operand(),
-            at: Entity::Edge(edge.id()),
-        })
-    })?;
-    Ok(inv.is_inside().then(|| {
-        let f = inv.foot();
-        (f.at, f.point, f.distance)
-    }))
+    let inv = curve
+        .invert_within(p, Some(interval), budget, stop)
+        .map_err(|e| match e {
+            CurveError::Exhausted(x) => BooleanError::of_budget(x),
+            CurveError::Stopped => BooleanError::Cancelled,
+            _ => nurbs(),
+        })?;
+    if !inv.is_inside() {
+        return Ok(None);
+    }
+    let f = inv.foot();
+    if let Curve::Nurbs(n) = curve
+        && n.degree() > 1
+    {
+        return if f.distance > reach {
+            Ok(None)
+        } else {
+            Err(nurbs())
+        };
+    }
+    Ok(Some((f.at, f.point, f.distance)))
 }
 
 /// Whether every span of `n` over `interval` has its control points' box farther than

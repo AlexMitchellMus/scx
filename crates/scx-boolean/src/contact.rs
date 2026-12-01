@@ -350,7 +350,7 @@ pub(crate) fn interferences(
         stop.check()?;
         match c {
             Candidate::Vv(va, vb) => found.contacts.extend(vv(ops, va, vb)),
-            Candidate::Ve(s, v, e) => found.contacts.extend(ve(ops, s, v, e, budget)?),
+            Candidate::Ve(s, v, e) => found.contacts.extend(ve(ops, s, v, e, budget, stop)?),
             Candidate::Vf(s, v, f) => {
                 found
                     .contacts
@@ -395,6 +395,7 @@ fn ve(
     v: VertexId,
     e: EdgeId,
     budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Option<Contact>, BooleanError> {
     let (Some(vx), Some(ed)) = (ops.of(side).vertex(v), ops.of(side.other()).edge(e)) else {
         return Ok(None);
@@ -407,7 +408,7 @@ fn ve(
     {
         return Ok(None);
     }
-    let Some((t, foot, d)) = edge_foot(ed, side.other(), p, reach, budget)? else {
+    let Some((t, foot, d)) = edge_foot(ed, side.other(), p, reach, budget, stop)? else {
         return Ok(None);
     };
     Ok((d <= reach).then(|| {
@@ -461,7 +462,7 @@ fn vf(
         None => Err(undecided(fc, fside, f)),
         Some(UvSide::Outside) => Ok(None),
         Some(s) => {
-            let near = boundary_near(ops, touched, fside, f, foot.point, acc, budget)?;
+            let near = boundary_near(ops, touched, fside, f, foot.point, acc, budget, stop)?;
             match near {
                 Near::Clear if s == UvSide::Inside => Ok(Some(Contact::of(
                     side,
@@ -563,11 +564,20 @@ fn ef(
                 // point within coincidence of a boundary edge or vertex is on it, whatever
                 // the rounding of the uv test says. A crossing at a face's rim in a tilted
                 // frame reads a hair outside the region and was dropped (BO-tilt, 81 §34).
-                let near = boundary_near(ops, touched, fside, f, point, acc, budget)?;
+                let near = boundary_near(ops, touched, fside, f, point, acc, budget, stop)?;
                 if s == UvSide::Outside && matches!(near, Near::Clear) {
                     continue;
                 }
                 let tangent = contact == HitContact::Tangent;
+                // A curved NURBS edge touching the face (a lofted or swept rim grazing it) meets it
+                // in a point whose topology imprint does not yet make: refused at the edge,
+                // as before `edge_foot`'s search (80 `BO23h` as built).
+                if tangent && matches!(curve, Curve::Nurbs(n) if n.degree() > 1) {
+                    return Err(BooleanError::Unsupported(BooleanUnsupported::Nurbs {
+                        operand: side.operand(),
+                        at: Entity::Edge(e),
+                    }));
+                }
                 let mine = Member {
                     on: On::Edge { edge: e, t },
                     point,
@@ -633,6 +643,7 @@ fn boundary_near(
     p: Point3,
     acc: Option<Accuracy>,
     budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Near, BooleanError> {
     let Some(parts) = touched.parts(side, face) else {
         return Ok(Near::Clear);
@@ -652,7 +663,7 @@ fn boundary_near(
         {
             continue;
         }
-        if let Some((t, foot, d)) = edge_foot(ed, side, p, reach, budget)?
+        if let Some((t, foot, d)) = edge_foot(ed, side, p, reach, budget, stop)?
             && d <= reach
         {
             near.push((ed.id(), t, foot, reach));

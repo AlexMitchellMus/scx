@@ -11,6 +11,9 @@
 //! number. Each case writes one line of `blend_replay_count.txt`:
 //!
 //! - `built truth`: built, the contract holds, the volume meets the closed form;
+//! - `built sampled owed=<Kind>`: the same, by a ported method scx has not certified
+//!   (`Basis::Sampled`, 04 §1 12-01), ranked below `built truth`; off the closed form it lands
+//!   `differs` like any build;
 //! - `refused <name>`: refused by a stable error name (a pass where the pin's test asks for a
 //!   refusal);
 //! - `unsupported <what>`: an input constructor or an option scx does not have, or a blend scx
@@ -44,6 +47,7 @@ use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, VertexId};
 use scx_make::Span;
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::error::ErrorKind;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -51,6 +55,8 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_surface::blend::{Fullness, LawRound, Measure, Section, SmoothOrder};
+
+use super::sampled;
 
 const BLESS: &str = "SCX_BLESS_BLEND_REPLAY";
 const COUNT: &str = include_str!("blend_replay_count.txt");
@@ -69,6 +75,9 @@ const ACCURACY: f64 = 1e-10;
 #[derive(Clone, Debug, PartialEq)]
 enum Out {
     BuiltTruth,
+    /// Built by a ported method scx has not certified (`Basis::Sampled`, 04 §1 12-01), and
+    /// meeting the closed form.
+    BuiltSampled(Owed),
     Refused(String),
     Unsupported(String),
     Differs(String),
@@ -77,7 +86,8 @@ enum Out {
 impl Out {
     fn rank(&self) -> u8 {
         match self {
-            Self::BuiltTruth => 3,
+            Self::BuiltTruth => 4,
+            Self::BuiltSampled(_) => 3,
             Self::Refused(_) => 2,
             Self::Unsupported(_) => 1,
             Self::Differs(_) => 0,
@@ -87,6 +97,7 @@ impl Out {
     fn line(&self) -> String {
         match self {
             Self::BuiltTruth => "built truth -".to_owned(),
+            Self::BuiltSampled(o) => format!("built {}", sampled::words(*o)),
             Self::Refused(w) => format!("refused {w}"),
             Self::Unsupported(w) => format!("unsupported {w}"),
             Self::Differs(w) => format!("differs {w}"),
@@ -451,7 +462,7 @@ fn judge(b: &Brep, want: &Want) -> Out {
             Ok(got) => {
                 let rel = (got - v).abs() / v.abs().max(1.0);
                 if rel <= *tol {
-                    Out::BuiltTruth
+                    sampled::owed(b).map_or(Out::BuiltTruth, Out::BuiltSampled)
                 } else {
                     Out::Differs(format!("volume {rel:.1e}"))
                 }
@@ -2834,7 +2845,8 @@ fn parse_rank(line: &str) -> Option<(String, u8)> {
     let mut it = line.split(' ');
     let id = it.next()?.to_owned();
     let rank = match (it.next()?, it.next()) {
-        ("built", _) => 3,
+        ("built", Some("sampled")) => 3,
+        ("built", _) => 4,
         ("refused", _) => 2,
         ("unsupported", _) => 1,
         ("differs", _) => 0,
