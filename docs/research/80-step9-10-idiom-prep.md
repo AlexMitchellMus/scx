@@ -12335,3 +12335,78 @@ changed or removed.
 
 Sources: the pin's `blend_corner/separate_ends` (selection, corridor) and its post_foot tests,
 read for reference; 80 BL10, BL14i and BL38a as built. No outside source was read.
+
+## BL38c as built (12-01)
+
+**Task.** The two post_foot round rows BL38b left refused as `setback_Crowded` (80 BL38b as
+built, Open): `round_fit_5` should build on a whole-edge spoke, and `round_asked_6` should be
+refused naming the size that fits. Also the stale hollow row in blend_replay_count.txt.
+
+**The pin.** `blend_corner/separate_ends` checks `has_room(at, end, size)`, which holds when the
+spoke edge is at least the size long (equality builds), so fit_5 builds there with the foot on
+the rim's far vertex. Otherwise it returns `Limited { size, edge }`, which surfaces as
+`TooLarge` with the support's limit: asked_6 is `TooLarge{5}`. Kept: the same two rules (room
+up to equality builds; past it, the room names the fit). Left: the pin's `has_room` flag and its
+search for the limit; scx gives the spoke a kind and finds the fit in closed form.
+
+**Built.**
+- `corner::SpokeKind` replaces `Spoke::split: bool`: `Lean` (the BL10/BL14i lean spoke),
+  `Split` (along the edge, foot inside it), `Whole` (along the edge, foot on its far vertex
+  within tolerance), `Short { room }` (along the edge, foot past its end). `Whole` and `Short`
+  are given only under `Next::InLoop`, which only the two-cap path uses, so BL10 and BL14i caps
+  cannot change.
+- `free_cap::two_caps` is split into `turn_caps` (the old preconditions) and `apart` (the old
+  proof); `apart` accepts Whole spokes as along their edge. `two_caps_room` gives, for a
+  Crowded turn whose caps have a Short spoke, the least `k = room / |foot - point|` over the
+  Short spokes, scales every cap's feet by k about its point (the rounds are plane-line, so the
+  feet are linear in the size), re-kinds the spokes, and re-runs `apart` on the scaled caps. If
+  they are proved apart it returns the edge and k.
+- insert: `refuse_corners` refuses such a turn as `InsertError::TooLarge { edge, fits }` with
+  `fits = scaled_size(ask, k)` before the general Crowded refusal; a turn without a fit keeps
+  `setback_Crowded`. `whole_spokes` registers the Whole spoke's far vertex as the corner's new
+  vertex for that face, so rails and ribs end on it through `vertex_at`; `add_cap` moves the
+  whole rim edge (its geometry and its pcurve on the cap plane) out of the support face's loop
+  into the cap's loop. The cap is then bounded by rib, upright spoke and rim, and the opening's
+  wall stays coplanar beside it as in BL38b.
+
+**Decisions (proposed rulings).**
+- Closed-form fit, not a search. For: exact (fit_5 is named as 5 to 1e-9 and builds), no extra
+  builds; the BL38b proof is re-used unchanged on the scaled caps. Against: only for plane-line
+  rounds, which is all `turn_caps` admits. Adversarial check: is the scaled pair the build at
+  that size? Yes: for plane-line rounds the rail is the edge offset by the size, so every foot
+  is `point + k (foot - point)`; and `apart` on the scaled caps is the same proof the build runs.
+- Whole within tolerance builds; Short refuses. For: matches the pin's `has_room` equality and
+  the truth (at r = 5 the floor foot is exactly the rim vertex). Against: a spoke a hair longer
+  than the size is Split and takes the existing split path; one a hair shorter than tolerance
+  past is Whole; neither is a new case.
+- Strict blend_replay gate (see below). For: a rise was silent, so the file went stale and a
+  later fall back to the stale rank would have passed. Against: a rise now asks for a re-bless.
+
+**The stale hollow row.** `blend_replay_progress` failed only when a case's rank fell (built,
+refused, unsupported, differs). The hollow `with_the_inside_round` rose from unsupported to
+`refused blend_breaks_through` on an earlier merge, which passed silently. The comparison is now
+strict: any line that differs from the file fails, naming whether it rose, fell or changed. The
+row is re-blessed.
+
+**Outcomes.** `round_fit_5` builds to truth (V = 12900 + 20 * 25 (1 - pi/4), the contract
+checks pass). `round_asked_6` is `refused blend_too_large` (was `unsupported setback_Crowded`).
+rev0/rev1, the chamfer rows and BL29b's routing are unchanged. Re-blessed in
+blend_replay_count.txt: `round_fit_5`, `round_asked_6`, hollow `with_the_inside_round`.
+
+**Tests.** Added `too_large::rounds_ending_apart_past_an_openings_rim_name_its_length_and_build_at_it`
+(the refusal names 5 to 1e-9, an asked edge, and the fit builds to the closed-form volume).
+Changed: `blend_replay_progress` is strict. None removed.
+
+**Measured.** perf stat instructions:u over t_fillets with --test-threads 1 on one pinned core,
+main b027b44f then the branch, back to back, no multiplexing: 6,492,734,831,455 to
+6,493,102,113,991 (+367M, +0.006%). The added work on existing paths is the spoke-kind check in
+`cap_by` (one interval length) and `whole_spokes` (a pass over the caps, empty unless a Whole
+spoke exists); `two_caps_room` runs only on the Crowded refusal path. No t_fillets outcome
+moves; fillets_count.txt is unchanged. Full scx-blend + scx-offset nextest: 508 passed; full
+scx-difftest: 567 run, only the three re-blessed rows differed.
+
+**Open.** The chamfer post_foot rows stay `unsupported BL9:_blend_corner_Turn` (chamfer caps are
+not plane-round). A Short spoke on a turn that is not plane-line still refuses as Crowded.
+
+Sources: the pin's `blend_corner/separate_ends` (`has_room`, `Limited`) and its post_foot tests,
+read for reference; 80 BL14i, BL38a and BL38b as built. No outside source was read.
