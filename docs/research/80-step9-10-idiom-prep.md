@@ -8255,3 +8255,31 @@ A fourth (2903-original-rim-chamfer, +52) was removed by checking for a NURBS fa
 **Open.**
 - A rail tangent to a face across (the two worse calls above) is refused by `crossings`; a certified one-sided touch would let them close and remove the added units.
 - Chords about line spines, and rounds of other classes (torus, NURBS), still march.
+
+## BL56b as built (12-01)
+
+Step 1 of row BL56b: the variable-radius round is named on the request. The envelope is not built.
+
+**API.**
+- `scx_surface::blend::LawRound { CrossSection, RollingBall }` is a field of `Law`: `Law::new(measure, round, values, origin, scale)`, with `Law::round()` and `Law::varies()`.
+- `scx_blend::EdgeLaw::new(measure, round, values, from)` carries it into the law, and `EdgeLaw::round()` reads it back.
+- `Blend::new` refuses a law that varies and asks for `RollingBall` with `BlendError::RollingBallLaw` (name `blend_rolling_ball_law`, kind Unsupported). A constant law is the same body under either round and builds.
+- `BlendError::kind()` is now a match. `TraceError::Blend` takes its cause's kind, so this refusal lands as Unsupported rather than Refused.
+- Record: the new size tag `BallLaw = 5` (`ball_law`) holds a rolling-ball law. `Law = 3` records still read as cross-section, so FORMAT_VERSION is unchanged.
+
+**Callers.**
+- The brep-bench cases (`blend_cases.rs`) and the scx-blend tests ask for `CrossSection`.
+- `t_fillets` `fillet_variable` and `t_blend_replay` `law` ask for `RollingBall`, which is what the pin's corpus defines. BL56's refusal in the `t_fillets` recipe is removed, so the kernel now refuses by name.
+
+**Counts.** Unchanged.
+- The `t_fillets` cone row `cov-fillet-variable-box-edge-1-to-5-on-its-cone#3` stays unsupported. Its cause is now `trace_blend` (the rolling-ball round), not the recipe.
+- The `t_fillets` and `t_blend_replay` count files are not re-blessed.
+- bbench: fillet 32/6/0 and chamfer 27/0/0, the same as before. All 4 variable-radius cases that built still build.
+
+**Work.** `Blend::new` gains one enum compare, plus a scan of at most 4 values when the size is a law. Nothing else changes.
+
+**Tests.**
+- New in scx-blend `tests/law.rs`: a varying rolling-ball law (linear both ways, and cubic) is refused as `RollingBallLaw`; a constant one builds the closed-form cylinder.
+- scx-record round-trips a rolling-ball law through `ball_law`.
+
+**Next (BL56b step 2).** `ExactRound::Cone` for a plane-plane linear law, then the characteristic circle in the net (see "BL56 as built", Open).

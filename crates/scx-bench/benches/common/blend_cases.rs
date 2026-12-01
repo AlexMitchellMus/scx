@@ -17,7 +17,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use scx_blend::{BlendAsk, BlendOptions, Chamfer, ChamferCorner, EdgeLaw, InsertError, blend_with};
 use scx_bodyq::pick_at;
 use scx_brep::{EdgeId, EdgeShape, Entity, EntityKind};
-use scx_surface::blend::{Measure, Rho, Section};
+use scx_surface::blend::{LawRound, Measure, Rho, Section};
 use solidcore_ops as ops;
 
 use super::{
@@ -1175,8 +1175,13 @@ fn scx_blend_ask(body: &Brep, a: &Ask) -> Result<BlendAsk, String> {
                 Some(Entity::Vertex(v)) => *v,
                 _ => return Err("pick:vertex".to_string()),
             };
-            let law = EdgeLaw::new(Measure::Radius, &[mm(v[0]), mm(v[1])], vertex)
-                .map_err(|e| format!("law:{}", dbg_name(&e)))?;
+            let law = EdgeLaw::new(
+                Measure::Radius,
+                LawRound::CrossSection,
+                &[mm(v[0]), mm(v[1])],
+                vertex,
+            )
+            .map_err(|e| format!("law:{}", dbg_name(&e)))?;
             (Size::Law(law), Section::Circle)
         }
         Meas::Conic { rho, feet } => (
