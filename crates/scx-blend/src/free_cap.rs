@@ -75,6 +75,27 @@ pub(crate) fn free_cap(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId) -> Opti
         }
     }
     let cap = corner::cap(body, plan, v, e)?;
+    proved(body, e, &cap).then_some(cap)
+}
+
+/// Whether `cap`, the end of the round of `e`, is the body's boundary: every spoke that is no
+/// edge clear of its support's other edges, and every face near the cap's triangle proved
+/// clear of it (the module docs).
+fn proved(body: &Brep, e: EdgeId, cap: &Cap) -> bool {
+    triangle(body, e, cap).is_some_and(|tri| clear(body, &tri))
+}
+
+/// Whether every face whose box meets `tri`'s box is proved clear of it.
+fn clear(body: &Brep, tri: &Triangle) -> bool {
+    Extent3d::hull([tri.o, tri.feet[0], tri.feet[1]]).is_some_and(|bx| {
+        body.faces_meeting(bx)
+            .all(|f| tri.clear_of(f.surface(), f.uv_box()))
+    })
+}
+
+/// The cap's triangle, once each spoke that is no edge is clear of its support's other
+/// edges.
+fn triangle(body: &Brep, e: EdgeId, cap: &Cap) -> Option<Triangle> {
     let tol = body.resolution().approx().mm();
     // a spoke that is no edge runs across its support from the vertex to the foot: no other
     // edge of that face may come near it (row BL38a)
@@ -95,21 +116,91 @@ pub(crate) fn free_cap(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId) -> Opti
         return None;
     };
     let frame = p.frame();
-    let tri = Triangle {
+    Some(Triangle {
         o: cap.point,
         n: Vec3::from(frame.z()),
         u: Vec3::from(frame.x()),
         w: Vec3::from(frame.y()),
         feet: cap.spokes.map(|s| s.foot),
         tol,
-    };
-    let bx = Extent3d::hull([cap.point, tri.feet[0], tri.feet[1]])?;
-    for f in body.faces_meeting(bx) {
-        if !tri.clear_of(f.surface(), f.uv_box()) {
-            return None;
-        }
+    })
+}
+
+/// The two free caps where the two rounds of a crowded turn at `v` end apart (row `BL38b`,
+/// research 80 "`BL38b` as built"), in the corner's blended order; `None` where the corner
+/// is no such turn.
+///
+/// The pin's separate ends: two concave rounds meet at a vertex where an opening in their
+/// shared floor starts, so neither runs on into the other. Each round ends on its own free
+/// cap, the plane square to its edge through the vertex, and the two caps meet on the one
+/// edge both rounds' other supports share at the vertex (the post's upright), split at the
+/// feet both rails put there. It holds where:
+///
+/// - each round's cap has its spokes along edges (`split`), found beside the round's edge in
+///   each support's loop ([`corner::Next::InLoop`]): the floor passes through the vertex
+///   twice, once per round;
+/// - the two caps share exactly one spoke edge, at one foot;
+/// - each cap is the body's boundary, proved as a single free cap is ([`proved`]);
+/// - each cap's open triangle lies strictly beyond the other cap's plane, on the side away
+///   from the other round. A round's region is the sweep of its section along its line edge
+///   up to its cap, so it lies on its own side of its cap's plane; the two caps' triangles
+///   and the two rounds' regions are then apart, meeting on the shared spoke only.
+pub(crate) fn two_caps(body: &Brep, plan: &Plan, v: VertexId) -> Option<[Cap; 2]> {
+    let c = plan.corner(v)?;
+    // a turn with one other edge closes on its mitre (row BL15)
+    if c.kind() != CornerKind::Turn || c.others().len() < 2 {
+        return None;
     }
-    Some(cap)
+    let &[a, b] = c.blended() else { return None };
+    if !(corner::plane_round(body, a) && corner::plane_round(body, b)) {
+        return None;
+    }
+    let tol = body.resolution().approx().mm();
+    let caps = [a, b].map(|e| corner::cap_by(body, plan, v, e, corner::Next::InLoop));
+    let [Some(ca), Some(cb)] = caps else {
+        return None;
+    };
+    if !ca.spokes.iter().chain(&cb.spokes).all(|s| s.split) {
+        return None;
+    }
+    let shared: Vec<(&corner::Spoke, &corner::Spoke)> = ca
+        .spokes
+        .iter()
+        .flat_map(|x| cb.spokes.iter().map(move |y| (x, y)))
+        .filter(|(x, y)| x.next == y.next)
+        .collect();
+    let [(x, y)] = shared.as_slice() else {
+        return None;
+    };
+    if (x.foot - y.foot).length() > tol {
+        return None;
+    }
+    let tris = [(a, &ca), (b, &cb)].map(|(e, cap)| triangle(body, e, cap));
+    let [Some(ta), Some(tb)] = tris else {
+        return None;
+    };
+    // each triangle beyond the other cap's plane: the cap's normal points out of its round's
+    // side for a concave round, into it for a convex one
+    let away = |e: EdgeId| match plan_bend(plan, e) {
+        Some(crate::Bend::Concave) => Some(1.0),
+        Some(crate::Bend::Convex) => Some(-1.0),
+        None => None,
+    };
+    let (Some(out_a), Some(out_b)) = (away(a), away(b)) else {
+        return None;
+    };
+    if !(ta.beyond(&tb, out_b) && tb.beyond(&ta, out_a)) {
+        return None;
+    }
+    (clear(body, &ta) && clear(body, &tb)).then_some([ca, cb])
+}
+
+/// The bend of `e`'s chain in `plan`.
+fn plan_bend(plan: &Plan, e: EdgeId) -> Option<crate::Bend> {
+    plan.chains()
+        .iter()
+        .find(|c| c.chain().links().iter().any(|l| l.edge() == e))
+        .map(crate::Planned::bend)
 }
 
 /// The cap's triangle: the vertex `o`, the plane's unit normal `n` and in-plane axes `u`,
@@ -321,6 +412,14 @@ impl Triangle {
         !(hi > self.tol && lo < -self.tol)
     }
 
+    /// Whether the triangle lies beyond `other`'s plane on the side `out` (`1` along its
+    /// normal, `-1` against it): no corner nearer than the tolerance on the near side, and
+    /// one corner farther than it on the far side (row `BL38b`).
+    fn beyond(&self, other: &Self, out: f64) -> bool {
+        let d = [self.o, self.feet[0], self.feet[1]].map(|q| out * (q - other.o).dot(other.n));
+        d.iter().all(|&x| x >= -self.tol) && d.iter().any(|&x| x > self.tol)
+    }
+
     /// Whether `q` lies in the open triangle farther than the tolerance from its sides.
     fn holds(&self, q: [f64; 2]) -> bool {
         sides(self.corners()).iter().all(|&(a, b, c)| {
@@ -385,6 +484,47 @@ mod tests {
             feet: [Point3::new(2.0, 0.0, 0.0), Point3::new(0.0, 0.0, 2.0)],
             tol: 1e-6,
         }
+    }
+
+    /// The two caps of 2 mm rounds on the feet of a post at `x, y <= 0` on the floor `z = 0`
+    /// (row `BL38b`): the round along `y` capped on `y = 0` over `x >= 0`, the round along `x`
+    /// capped on `x = 0` over `y >= 0`, both normals pointing out of their rounds' sides.
+    fn post_caps() -> [Triangle; 2] {
+        let up = Point3::new(0.0, 0.0, 2.0);
+        [
+            Triangle {
+                feet: [Point3::new(2.0, 0.0, 0.0), up],
+                ..tri()
+            },
+            Triangle {
+                o: Point3::new(0.0, 0.0, 0.0),
+                n: Vec3::new(1.0, 0.0, 0.0),
+                u: Vec3::new(0.0, 1.0, 0.0),
+                w: Vec3::new(0.0, 0.0, 1.0),
+                feet: [Point3::new(0.0, 2.0, 0.0), up],
+                tol: 1e-6,
+            },
+        ]
+    }
+
+    #[test]
+    fn two_caps_on_a_post_foot_are_each_beyond_the_other() {
+        let [a, b] = post_caps();
+        assert!(a.beyond(&b, 1.0) && b.beyond(&a, 1.0));
+        // on the rounds' own sides, they would cross
+        assert!(!a.beyond(&b, -1.0) && !b.beyond(&a, -1.0));
+        // a cap folded back over the other round's side crosses its plane
+        let folded = Triangle {
+            feet: [Point3::new(-2.0, 0.0, 0.0), Point3::new(0.0, 0.0, 2.0)],
+            ..tri()
+        };
+        assert!(!folded.beyond(&b, 1.0));
+        // a cap that lies in the other's plane is not beyond it
+        let flat = Triangle {
+            feet: [Point3::new(0.0, 0.0, 2.0), Point3::new(0.0, 0.0, 1.0)],
+            ..tri()
+        };
+        assert!(!flat.beyond(&b, 1.0));
     }
 
     #[test]

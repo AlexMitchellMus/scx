@@ -12118,3 +12118,220 @@ checks 3369 against its truth through t_fillets.
 
 Sources: 80 BL14h and BL14i as built, and the pin's corner cap code, read for reference only. No
 outside source was read.
+
+## BL29c as built (12-01)
+
+Row `BL29c` (80 BL29b as built): a vertex of four or more equal plane rounds whose planes
+`r` inside meet on no one point was refused as `InsertError::SplitApex`
+(`blend_split_apex`). brep-bench `fillet/rectangular-pyramid-all-edges` (the pyramid on
+`(±10, ±6, 0)` to `(0, 0, 12)`, every edge rounded by 3/2) is the case.
+
+**Truth.** As in 80 BL29b as built: rounding every edge of a convex polyhedron `K` is
+`(K ⊖ B_r) ⊕ B_r`, a sphere patch about each vertex of the shrunk polyhedron, a cylinder about
+each of its edges, the faces moved in; Steiner's formula is exact. At the pyramid's apex the
+planes `r` inside the two long sides (`h|y| + b z = h b - r L_b`, `L_b = √(h² + b²)`) meet on
+the line `y = 0, z = z_r = h - r L_b / b`, which the planes inside the short ends cut at
+`x = ±x'`, `x' = (h a - r L_a - a z_r)/h`; the shrunk pyramid is a hip roof whose ridge
+`[-x', x']` replaces the apex. So the corner is two sphere patches (each about a ridge end,
+touching both long sides and one short end) joined by the cylinder of radius `r` about the
+ridge, tangent to the two long sides along lines. With half sides `a' = (h a - r L_a - a r)/h`,
+`b' = (h b - r L_b - b r)/h` and height `H = z_r - r`: `V' = (2/3) H b' (2a' + x')`,
+`S' = 4a'b' + 2b'√((a' - x')² + H²) + 2(a' + x')√(b'² + H²)`, `M'` over the base edges
+(turning `arccos(-b/L_b)` on the long, `arccos(-a/L_a)` on the short), the four hips
+(length `√((a' - x')² + b'² + H²)`, turning `arccos(a b/(L_a L_b))`) and the ridge (length
+`2x'`, turning `arccos((b² - h²)/(b² + h²))`). At `(10, 6, 12, 3/2)` these are the
+manifest's `a' = (35 - √61)/4`, `b' = (21 - 3√5)/4`, `x' = (5√5 - √61)/4`, `H = (21 - 3√5)/2`,
+giving volume 848.6909721602239 and area 527.6607266664573 (the manifest's stated values,
+checked in the test to 1e-9 through the formula, never from a kernel's output).
+
+**What the pin does.** `classify_ball` (pin `blend/blend_corner/ball.rs`) takes four or more
+planes only where their offsets meet in one point; otherwise it returns
+`BlendCornerEvent::None` ("no common ball: a Setback"), and the corner goes to the vertex
+blend's n-sided setback patch: a valid smooth corner, but not the rounding's truth (the same
+departure as 80 BL29b as built). scx departs: the truth is two balls and a round, all closed
+form. The pin's polyhedron side is refused in the bench (no pin polyhedron constructor), so no
+pin number was read.
+
+**Sources.** Steiner's formula for parallel bodies (Schneider, *Convex Bodies: the
+Brunn-Minkowski Theory*, ch. 4); rounding as the morphological opening (Rossignac and
+Requicha, "Constant-radius blending in solid modeling", 1984; Serra, *Image Analysis and
+Mathematical Morphology*); the brep-bench case manifest's closed form, cross-checked by the
+general hip-roof formula above.
+
+**Built** (crates/scx-blend/src/corner.rs, insert.rs).
+- `shrunk_apex` (replaces `one_ball`) decides what the shrunk solid has at a vertex of four or
+  more equal plane rounds: `Apex::One` (the BL29b least-squares test, unchanged),
+  `Apex::Ridge` or `Apex::Split`. `ridge` takes exactly four distinct supports; for each split
+  into a pair `(p, q)` and the other two `(s, t)` it solves the two points `r` inside
+  `{p, q, s}` and `{p, q, t}` and keeps the split where each point stands beyond `r`
+  (by more than `1e-9 r`) from the other's third plane: then both are vertices of the shrunk
+  solid and the segment between them its edge. Exactly one split must qualify, and the ridge
+  must be longer than `100 ×` the resolution's approximation (5e-4 at the default), else
+  `Split`. Five or more supports whose planes miss one point stay `Split`.
+- `classify` routes `Ridge` to `Built(Ball)` (`Split` stays `Unsupported { Ball, "BL29c" }`,
+  refused at insert as `SplitApex`). `ball` returns a list of corner faces; at a ridge it calls
+  `ridge_ball`: each round goes to the ball of its third support (its other support must be in
+  the pair), each centre is its rounds' axes' `meet` (certified within `reach`, and within
+  `reach` of the solved centre), each round is trimmed at its own centre's section, each
+  support keeps one foot per ball, and the pair's feet must lie on the ridge's end section `r`
+  from the centre. Each sphere's ribs are its rounds' arcs plus the ridge end arc; the cylinder
+  (frame on the ridge, seam opposite the patch) has the two end arcs as ribs and the two
+  contact lines on the pair as contacts.
+- `CornerFace` gains `sides` (`Rib`, as before, or `Contact`: the cylinder's sides read from
+  its first contact's support) and `seams` (edges a corner face shares with another corner
+  face; the insertion makes each seam's edge once, before the faces, and both faces find it by
+  `(vertex, slot)`).
+- `sphere_on` (factored out of `ball`): the patch's middle direction is now the
+  least-squares `w · d = r²` over the feet (exact for three: the direction equally far from
+  each foot) instead of the feet's sum. Bug found: at a sharp three-round corner the sum can
+  leave a foot's hemisphere; the pyramid's base corners (the base normal `(0, 0, -1)` with two
+  steep sides) were refused `CornerSolve { cause: Wide }` before any apex was reached. The
+  equidistant direction lies inside every foot's hemisphere wherever the feet are a convex
+  vertex's normals. It moves every sphere's seam and poles (not the surface), which is the
+  work change below.
+
+**Decision (proposed ruling): build the single-ridge apex, refuse anything more split.**
+For: the single ridge is the generic split of a four-support apex (every rectangle that is not
+square), every part is closed form and certified by the same `meet`/`reach` checks as the
+ball; the floor keeps slivers out. Against: a fifth support or a ridge under the floor still
+refuses, and a caller with a near-square base (ridge between `ONE_BALL r` and the floor) gets a
+refusal where a slightly wrong one-ball body might pass inspection. Adversarial: could a
+qualifying split be wrong, i.e. the two points not be vertices of the shrunk solid near the
+apex? Only if another face of `K` (not at the vertex) cuts in within `r` of the ridge; the
+insertion then fails its own trims (the rounds' rails do not reach), and the volume and area
+tests check the whole body against Steiner. Could two splits qualify? Only in the
+non-generic case where all four planes meet in one point, which `Apex::One` takes first;
+`ridge` returns `None` on two.
+
+**Tests** (`crates/scx-blend/tests/crowded_ball.rs`; the BL29b pyramid refusal became the
+first build test, on purpose: its apex now builds):
+- `a_rectangular_pyramid_apex_splits_into_two_spheres_and_a_ridge_round`: brep-bench's case;
+  the apex routes `Built(Ball)`; the body is a solid under the contract and repeats bit for
+  bit; 5 planes, 9 cylinders and 6 spheres of radius 3/2, two spheres about `(±x', 0, z_r)`;
+  volume and area equal the hip-roof Steiner forms to 1e-9, and those forms equal the
+  manifest's closed form (`a'`, `b'`, `x'`, `H`) and stated values to 1e-9.
+- `a_pyramid_whose_ridge_runs_along_y_splits_the_same_way`: the variant, `(±5, ±8, 0)` to
+  `(0, 0, 9)` by 1 (the ridge along y, the other pair of supports), the same checks.
+- `a_pyramid_apex_whose_ridge_is_too_short_to_build_is_refused_by_name`: `(6 + 1e-5, 6)`, the
+  ridge about 4.5e-6 (above the one-ball test, under the floor): `Unsupported { Ball, BL29c }`
+  and `SplitApex` (`blend_split_apex`, row `BL29c`).
+- `a_pentagonal_pyramid_apex_whose_planes_meet_on_more_than_one_edge_is_refused_by_name`: five
+  supports, no inscribed sphere: refused the same way.
+
+Bench: `fillet/rectangular-pyramid-all-edges` gets a recipe (`rect_pyramid` as
+`Solid::Polyhedron`, `Pick::All`, `Round(1.5)`); the now unused `POLYHEDRON` reason is removed.
+
+
+**Work** (`perf stat -e instructions:u`, release difftest binaries of edfe16c1 and this
+branch, main box, each run `taskset` to one core, base and branch at the same time on two
+cores; whole-process counts under 24 workers moved by up to 15% between runs of one binary,
+so single-core counts are the ones compared):
+
+| run | base | after | change | outcomes |
+| --- | ---: | ---: | ---: | --- |
+| `t_fillets` | 5 932.084 G | 5 932.036 G | -0.001% | identical (blessed table, test passes on both) |
+| `t_blend_replay` | 74.379 G | 74.443 G | +0.086% | identical (`blend_replay_count.txt` unchanged) |
+
+Both repeat to a few thousand instructions on rerun. The `t_blend_replay` rise (+64 M) is the
+moved sphere frames: every ball's seam and poles now sit about the equidistant direction, so
+the pcurves, checks and mass integration over sphere faces run over different parameter
+spans; the rest of the change costs `O(10²)` instructions per corner (the faced cone, the
+corner-face list). New code: the two pyramid tests build, check and measure in about 0.3 s
+each (debug).
+
+**Checks.** `cargo fmt --all --check` clean; `cargo clippy -p scx-blend -p scx-bench
+--all-targets -- -D warnings` clean; `cargo nextest run -p scx-blend`: `291 tests run: 291
+passed (4 slow), 1 skipped`; `cargo nextest run --no-fail-fast -p scx-difftest`: `567 tests
+run: 567 passed (27 slow), 1 skipped`, no re-bless; `xtask lint`: `lint: passed`.
+
+**Open.** The split apex of five or more supports (the shrunk vertex a tree of ridges: as
+many balls as shrunk vertices, a round per ridge); a ridge under the floor (a near-square
+base) is refused rather than built as one sphere.
+## BL38b as built (12-01)
+
+**Target.** The four post_foot round calls in blend_replay (`round_rev0`, `round_rev1`,
+`round_fit_5`, `round_asked_6`) were `ViaSetback{Setback, Crowded}`. The body is a 50x50x4 plate
+with a 10x10 post, and a 5x5 through opening whose corner touches the post's corner at
+v = (10, 10, 4). Both foot edges A (x = 10) and B (y = 10) are rounded. At v the plate top passes
+the vertex twice, so v has six edges: A, B, the post's upright, the two opening rims and the
+opening's upright. Classify reads the corner as a Turn with four other edges, and the mitre's
+closed form takes one, so it was Crowded.
+
+**What the pin does.** solidcore's `blend_corner::separate_ends` checks a six-edge fan whose
+picks are concave and whose far caps are square. It tests room on the rim and the upright
+against the size (`has_room`, else `TooLarge` with the rim's length), checks the corridor, and
+then builds two passes of the ordinary single-edge end. Its test asserts one solid with a
+vertex at (10, 10, 4 + size), and the opening's upright below z = 4 kept distinct from the post's
+upright above 4 + size.
+
+**Built: `TurnKind::Apart`, one pass, a free cap per round.**
+- The pin's two passes do not carry over. After pass 1 the segment of the post's upright from v
+  to the foot lies between two coplanar faces (the post's y = 10 face and A's cap), so pass 2's
+  spoke on that face ends at its foot and has no edge to split. The same result comes from one
+  pass, with each round ending on its own free cap and the two caps sharing the upright segment.
+- `corner::classify`: in the Turn arm only, where the mitre's closed form refuses as Crowded,
+  both picks are ball rounds, and `free_cap::two_caps` holds, the route is
+  `Built(Turn(Apart))`. Every other Turn routes as before, and so does BL29b's Meet ball and
+  SplitApex.
+- `corner::cap_by(.., Next::InLoop)`: for each support, a cap's spoke follows the edge beside the
+  round's edge in that support's loop at v. That is the edge bounding the same sector, which
+  matters where the face passes through v more than once. `cap` (BL10, BL14i) keeps `Next::One`
+  unchanged. `Cap` now carries its round's `edge`.
+- `free_cap::two_caps(body, plan, v)` holds where all of the following are true:
+  - the corner is a Turn with at least two other edges (with one, the mitre closes it);
+  - both picks are plane-line rounds;
+  - both caps have only split spokes;
+  - the caps share exactly one spoke edge, at one foot within tolerance;
+  - each cap is clear of the body by BL14i's proof, now factored into `triangle` and `clear`;
+  - each cap's triangle lies beyond the other cap's plane, away from that round's side
+    (`Triangle::beyond`: no corner on the near side past tol, one past tol on the far side).
+
+  A round's region is its section swept along a line edge up to its cap, so it lies on its own
+  side of its cap's plane. The two rounds and the two caps therefore meet only on the shared
+  spoke.
+- geom marks both ends at v as capped where `two_caps` holds. insert collects both caps
+  (charging 1 to the budget), looks caps up by (vertex, edge) when a vertex has two, and builds
+  the shared spoke once: one edge, one reend of the upright, and no gap closed in a host face,
+  used in both caps' loops. `refuse_ends` and the corner solve now match `Turn(Mitre)` only.
+
+**Decisions (proposed rulings).**
+- One pass with two caps, not the pin's two passes. For: one implementation, built on the BL14i
+  proof the codebase already has, and no coplanar-seam problem. Against: insert gains a shared
+  spoke. Adversarial check: could a turn that used to mitre now take Apart? No. Apart is tried
+  only where the mitre's route is Crowded, which needs at least two other edges.
+- The loop neighbour as the spoke edge, on the two-cap path only. For: it picks the right sector
+  where a face pinches at v. Against: a second rule beside `Next::One`. BL10 and BL14i keep the
+  unique-edge rule, so their outcomes cannot move.
+- The separation is proved by plane sides (closed form), not by the pin's corridor boxes. For:
+  it is exact for line rounds with square caps, which `two_caps` requires. Against: it refuses
+  caps that touch along more than the spoke, which the pin also refuses.
+
+**Outcomes.** `round_rev0` and `round_rev1` now build to truth
+(V = 12900 + 20·4(1 − π/4), the contract checks pass). `round_asked_6` stays a refusal: the
+rim is 5 long, so no split foot exists. `round_fit_5` stays refused as `setback_Crowded` (see
+Open). The chamfer rows stay `unsupported BL9:_blend_corner_Turn`. blend_replay_count.txt is
+re-blessed for the two named rows.
+
+**Measured** on the main box: perf stat instructions:u over t_fillets with --test-threads 1,
+one P-core pinned, main 9faef8dc then the branch, no multiplexing: 6,433,033,154,634 to
+6,433,756,293,770 (+723M, +0.011%). The added work is `two_caps` at crowded turns in classify
+and at turn ends in geom (it returns at once where a turn has fewer than two other edges). No
+t_fillets outcome or work count moves; fillets_count.txt is unchanged. In blend_replay one other
+row (the hollow `with_the_inside_round`) prints `refused blend_breaks_through` on both main and
+the branch, against `unsupported` in the count file; it is not re-blessed here.
+
+**Tests.** Added `free_cap::tests::two_caps_on_a_post_foot_are_each_beyond_the_other` (the
+separation predicate on the post caps, the opposite side, a folded cap, and a coplanar cap). The
+corpus checks rev0 and rev1 against their closed-form volume through blend_replay. None were
+changed or removed.
+
+**Open.**
+- fit_5: at r = 5 the floor foot lands exactly on the rim's far vertex (15, 10, 4). There the
+  spoke would be the whole rim edge, and the rail would end on an existing vertex of another
+  edge's loop, which insert's vertex sharing does not do (it only shares within one old vertex).
+  It stays refused by name until a whole-edge spoke is built.
+- asked_6: the pin refuses it as `TooLarge{5}`. scx refuses it as Crowded. A TooLarge search for
+  two-cap turns (as `corner::too_large` does for chamfer corners) would name the size.
+
+Sources: the pin's `blend_corner/separate_ends` (selection, corridor) and its post_foot tests,
+read for reference; 80 BL10, BL14i and BL38a as built. No outside source was read.
