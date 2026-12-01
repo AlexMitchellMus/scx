@@ -206,7 +206,7 @@ cov-fillet-turn-mitre-boss-base-r1#12 built truth
 cov-fillet-turn-mitre-pocket-floor-corners-r1#12 built truth
 cov-fillet-turn-swept-boss-base-r1#12 unsupported -
 cov-fillet-turn-swept-pocket-sharp-corner-refused-r1#12 unsupported -
-cov-fillet-variable-box-edge-1-to-5-on-its-cone#3 unsupported -
+cov-fillet-variable-box-edge-1-to-5-on-its-cone#3 built truth
 cov-junction-boss-tilt-00-root-round#3 built -
 cov-junction-boss-tilt-20-root-round#3 unsupported -
 cov-junction-boss-tilt-40-root-round#3 unsupported -

@@ -940,11 +940,6 @@ const VARIANTS_KNOWN: &[relations::Known] = &[
         row: "MR1t",
     },
     relations::Known {
-        case: "cov-fillet-variable-box-edge-1-to-5-on-its-cone#3 far",
-        cause: "the far result's volume estimate gives up (`StepControl`) on a blend face: its rational net is evaluated about the world origin, so a derivative's rounding grows with the distance, past what the integrator's rounding model allows",
-        row: "MR1t",
-    },
-    relations::Known {
         case: "every-hole-top-rim-r1-curvature#3 far",
         cause: "the far result's volume estimate gives up (`StepControl`) on a blend face: its rational net is evaluated about the world origin, so a derivative's rounding grows with the distance, past what the integrator's rounding model allows",
         row: "MR1t",
