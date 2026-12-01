@@ -17,9 +17,11 @@
 //!   names unsupported;
 //! - `differs <what> <relative error>`: built, but off the closed form (or the contract).
 //!
-//! **The gate.** The test fails when a case lands lower than the file records (built, refused,
-//! unsupported, differs, in that order), when a recorded case is missing, or when a built case
-//! fails its truth. `SCX_BLESS_BLEND_REPLAY=1` rewrites the file. `SCX_BLEND_REPLAY_ONLY=text`
+//! **The gate.** The test fails when a case's line differs from the file's: it lands lower
+//! than the file records (built, refused, unsupported, differs, in that order), or higher, or
+//! at the same rank by another name (a rise is re-blessed, so the file is never stale and a
+//! later fall back to the old rank is caught); and when a recorded case is missing, or a
+//! built case fails its truth. `SCX_BLESS_BLEND_REPLAY=1` rewrites the file. `SCX_BLEND_REPLAY_ONLY=text`
 //! runs the cases whose ids hold `text`.
 //!
 //! This is the first slice of the pin's blend tests: the rest are listed in research 81 §60.
@@ -2728,12 +2730,25 @@ fn blend_replay_progress() {
         std::fs::write(COUNT_FILE, &text).unwrap();
         return;
     }
-    let was: BTreeMap<String, u8> = COUNT.lines().filter_map(parse_rank).collect();
+    let was: BTreeMap<String, (u8, &str)> = COUNT
+        .lines()
+        .filter_map(|l| {
+            let (id, rank) = parse_rank(l)?;
+            Some((id, (rank, l.split_once(' ')?.1)))
+        })
+        .collect();
     let mut bad = Vec::new();
     for (id, o) in &rows {
+        let now = o.line();
         match was.get(id) {
-            None => bad.push(format!("{id}: not in the count file ({})", o.line())),
-            Some(r) if o.rank() < *r => bad.push(format!("{id}: fell to {}", o.line())),
+            None => bad.push(format!("{id}: not in the count file ({now})")),
+            Some((r, _)) if o.rank() < *r => bad.push(format!("{id}: fell to {now}")),
+            // strict (row BL38c): a rise or a new name is a change the file must record, so
+            // a stale row cannot hide a later fall to its recorded rank
+            Some((r, line)) if *line != now => {
+                let how = if o.rank() > *r { "rose" } else { "changed" };
+                bad.push(format!("{id}: {how} to {now} from {line} (re-bless)"));
+            }
             _ => {}
         }
     }
