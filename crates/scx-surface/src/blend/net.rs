@@ -88,7 +88,7 @@ use scx_nurbs_surface::{Net, NurbsSurface, NurbsSurfaceError};
 
 use super::section::SectionMemo;
 use super::station::{self, Over, SizeAt};
-use super::{Blend, Section, SectionError, Station, StationError};
+use super::{Blend, Section, SectionError, Station, StationError, TangentClose};
 use crate::Surface;
 
 mod deboor;
@@ -151,6 +151,18 @@ pub enum SpanProof {
         sampled: f64,
         /// Why the certificate was not reached.
         why: Undecided,
+    },
+    /// Over a closing piece at a tangent end ([`Blend::tangent_close`], research 80
+    /// `BL52d`): the net's sections are those of balls whose offset points stand at most
+    /// `gap` apart, each within `gap / 2` of tangent to both supports. That is a backward
+    /// bound: it says how far the balls are from being exact, not how far the net is from
+    /// the exact round, which the singular system there does not bound.
+    Closing {
+        /// The certified bound on the offset points' distance ([`TangentClose::gap`]).
+        gap: f64,
+        /// The largest distance found between the net and the closing piece's own
+        /// sections at the sampled points (not a bound).
+        sampled: f64,
     },
 }
 
@@ -1018,6 +1030,98 @@ fn sampled(blend: &Blend, layout: Layout, a: &Knot, b: &Knot, memo: &mut Section
     if most.is_nan() { f64::INFINITY } else { most }
 }
 
+// ------------------------------------------------------------------- a closing piece
+
+/// The spans a closing piece is cut into ([`BlendNet::closed`]).
+pub const CLOSE_SPANS: usize = 4;
+
+/// The section's control points on the closing piece `c` at `t`: from its straight feet,
+/// the ball about the middle of their offset points.
+fn closing_controls(
+    blend: &Blend,
+    layout: Layout,
+    c: &TangentClose,
+    t: f64,
+) -> Result<Vec<Hom<f64>>, NetError> {
+    let no = NetError::Station(StationError::Undecided { t, residual: None });
+    let f = station::feet_at(blend, t, c.at(t)).ok_or(no)?;
+    let [c1, c2] = f.centres;
+    let [r1, _] = f.radii;
+    let feet = Feet {
+        f: f.p,
+        c: (c1 + c2) * 0.5,
+        r: r1,
+        m: f.m,
+    };
+    controls(layout, &feet, Vec3::new(0.0, 0.0, 0.0)).ok_or(no)
+}
+
+/// The span end at `t` on the closing piece `c`: its sections' control points, their
+/// derivatives by differences along the piece (one-sided at its ends).
+fn closing_knot(blend: &Blend, layout: Layout, c: &TangentClose, t: f64) -> Result<Knot, NetError> {
+    let [t0, t1] = c.t();
+    let q = closing_controls(blend, layout, c, t)?;
+    #[allow(clippy::cast_precision_loss)]
+    let step = (t1 - t0) / (4 * CLOSE_SPANS) as f64;
+    let inside = |x: f64| (x - t0) * (x - t1) <= 0.0;
+    let side = |dt: f64| {
+        let x = t + dt;
+        if inside(x) {
+            closing_controls(blend, layout, c, x).ok()
+        } else {
+            None
+        }
+    };
+    let diff = |a: &[Hom<f64>], b: &[Hom<f64>], h: f64| -> Vec<Hom<f64>> {
+        a.iter()
+            .zip(b)
+            .map(|(p, q)| {
+                core::array::from_fn(|i| {
+                    (q.get(i).copied().unwrap_or(0.0) - p.get(i).copied().unwrap_or(0.0)) / h
+                })
+            })
+            .collect()
+    };
+    let dq = match (side(-step), side(step)) {
+        (Some(l), Some(h)) => diff(&l, &h, 2.0 * step),
+        (None, Some(h)) => diff(&q, &h, step),
+        (Some(l), None) => diff(&l, &q, step),
+        (None, None) => vec![[0.0; 4]; q.len()],
+    };
+    let [a, b] = c.at(t);
+    Ok(Knot {
+        t,
+        x: [a.x, a.y, b.x, b.y],
+        q,
+        dq,
+        exact: None,
+    })
+}
+
+/// The largest distance at the sampled points between the net's span `a..b` on the
+/// closing piece `c` and the piece's own sections there.
+fn closing_sampled(blend: &Blend, layout: Layout, c: &TangentClose, a: &Knot, b: &Knot) -> f64 {
+    let co = coefs(a, b);
+    let mut most = 0.0_f64;
+    for &s in &SAMPLE_U {
+        let t = a.t + s * (b.t - a.t);
+        let Ok(own) = closing_controls(blend, layout, c, t) else {
+            return f64::INFINITY;
+        };
+        let row = net_row(&co, s);
+        for &tau in &SAMPLE_V {
+            match (
+                eval_layout(layout, &own, tau),
+                eval_layout(layout, &row, tau),
+            ) {
+                (Some(p), Some(q)) => most = most.max((p - q).length()),
+                _ => return f64::INFINITY,
+            }
+        }
+    }
+    if most.is_nan() { f64::INFINITY } else { most }
+}
+
 // ------------------------------------------------------------------- the net
 
 /// A blend's net over a run of spine parameters, with its spans' certificates (module
@@ -1409,13 +1513,39 @@ impl BlendNet {
         self.recertified
     }
 
-    /// The largest certified bound when every span is certified; `None` where one is not.
+    /// The largest certified bound when every span is certified; `None` where one is not,
+    /// a closing piece's included ([`BlendNet::backward`] bounds that only backward).
     #[must_use]
     pub fn bound(&self) -> Option<f64> {
         self.spans.iter().try_fold(0.0_f64, |m, s| match s.proof {
             SpanProof::Certified { bound } => Some(m.max(bound)),
+            SpanProof::Unproven { .. } | SpanProof::Closing { .. } => None,
+        })
+    }
+
+    /// The largest certified bound over the spans before the closing pieces: `Some` where
+    /// every span is certified or closing.
+    #[must_use]
+    pub fn bound_open(&self) -> Option<f64> {
+        self.spans.iter().try_fold(0.0_f64, |m, s| match s.proof {
+            SpanProof::Certified { bound } => Some(m.max(bound)),
+            SpanProof::Closing { .. } => Some(m),
             SpanProof::Unproven { .. } => None,
         })
+    }
+
+    /// Over the closing pieces ([`SpanProof::Closing`]), the largest backward bound: how far
+    /// their balls stand from tangent to both supports, half the offset points' gap. `None`
+    /// where the net has no closing piece.
+    #[must_use]
+    pub fn backward(&self) -> Option<f64> {
+        self.spans
+            .iter()
+            .filter_map(|s| match s.proof {
+                SpanProof::Closing { gap, .. } => Some(0.5 * gap),
+                _ => None,
+            })
+            .reduce(f64::max)
     }
 
     /// The first unproven span's cause, `None` when every span is certified.
@@ -1423,8 +1553,93 @@ impl BlendNet {
     pub fn undecided(&self) -> Option<Undecided> {
         self.spans.iter().find_map(|s| match s.proof {
             SpanProof::Unproven { why, .. } => Some(why),
-            SpanProof::Certified { .. } => None,
+            SpanProof::Certified { .. } | SpanProof::Closing { .. } => None,
         })
+    }
+
+    /// The net run on over the closing pieces `closes` ([`Blend::tangent_close`]), each
+    /// beginning where the net ends (or ending where it begins): every piece cut into
+    /// [`CLOSE_SPANS`] spans, their sections built from the piece's straight feet
+    /// ([`SpanProof::Closing`], research 80 `BL52d`).
+    ///
+    /// # Errors
+    ///
+    /// [`NetError::Refused`] where a piece does not begin at an end of the net or runs back
+    /// over it; [`NetError::Station`] where a piece's feet have no section; those of the
+    /// net's build.
+    pub fn closed(&self, closes: &[TangentClose]) -> Result<Self, NetError> {
+        let mut done: Vec<(Knot, Knot, SpanProof)> = self
+            .knots
+            .windows(2)
+            .zip(&self.spans)
+            .filter_map(|(w, s)| match w {
+                [a, b] => Some((a.clone(), b.clone(), s.proof)),
+                _ => None,
+            })
+            .collect();
+        let mut along = self.along;
+        for c in closes {
+            let [t0, t1] = c.t();
+            let (first, last) = (along.min(), along.max());
+            let at_end = t0 == last && t1 > last;
+            let at_start = t0 == first && t1 < first;
+            if !(at_end || at_start) {
+                return Err(NetError::Refused);
+            }
+            let from = if at_end {
+                done.last().map(|d| d.1.clone())
+            } else {
+                done.first().map(|d| d.0.clone())
+            }
+            .ok_or(NetError::Refused)?;
+            let mut ks = vec![from];
+            for i in 1..=CLOSE_SPANS {
+                #[allow(clippy::cast_precision_loss)]
+                let s = i as f64 / CLOSE_SPANS as f64;
+                ks.push(closing_knot(
+                    &self.blend,
+                    self.layout,
+                    c,
+                    t0 + s * (t1 - t0),
+                )?);
+            }
+            let mut spans: Vec<(Knot, Knot, SpanProof)> = ks
+                .windows(2)
+                .filter_map(|w| match w {
+                    [a, b] => {
+                        let sampled = closing_sampled(&self.blend, self.layout, c, a, b);
+                        let proof = SpanProof::Closing {
+                            gap: c.gap(),
+                            sampled,
+                        };
+                        Some(if at_end {
+                            (a.clone(), b.clone(), proof)
+                        } else {
+                            (b.clone(), a.clone(), proof)
+                        })
+                    }
+                    _ => None,
+                })
+                .collect();
+            if at_end {
+                done.append(&mut spans);
+                along = Extent1d::new(first, t1).ok_or(NetError::Refused)?;
+            } else {
+                spans.reverse();
+                spans.append(&mut done);
+                done = spans;
+                along = Extent1d::new(t1, last).ok_or(NetError::Refused)?;
+            }
+        }
+        build(
+            &self.blend,
+            along,
+            self.tolerance,
+            self.fit,
+            self.layout,
+            &done,
+            self.recertified,
+        )
     }
 
     /// The net of the same blend over `along`: the spans inside it kept with their
@@ -1490,7 +1705,7 @@ impl BlendNet {
                     SpanProof::Certified { bound } => {
                         bound <= self.fit.allowance(self.tolerance, along, a.t, b.t)
                     }
-                    SpanProof::Unproven { .. } => true,
+                    SpanProof::Unproven { .. } | SpanProof::Closing { .. } => true,
                 });
             pieces.push(Piece {
                 lo,

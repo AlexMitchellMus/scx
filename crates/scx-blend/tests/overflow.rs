@@ -569,3 +569,95 @@ fn a_rim_roll_blocked_by_another_edge_is_refused_by_name() {
     assert_eq!(err.name(), "blend_unrolled", "{err:?}");
     assert_eq!(err.kind(), ErrorKind::Unsupported);
 }
+
+/// A tube about z from radius 8 to 10, 20 high; a quarter of it (between the planes `x = 0`
+/// and `y = 0`) for `quarter`.
+fn tube(quarter: bool) -> Brep {
+    use scx_num::frame::Sense;
+    let doc = Document::default();
+    let o = Point2::new(0.0, 0.0);
+    let region = if quarter {
+        let segs = vec![
+            Segment::line(Point2::new(8.0, 0.0), Point2::new(10.0, 0.0)),
+            Segment::arc(
+                o,
+                Point2::new(10.0, 0.0),
+                Point2::new(0.0, 10.0),
+                Sense::Forward,
+            ),
+            Segment::line(Point2::new(0.0, 10.0), Point2::new(0.0, 8.0)),
+            Segment::arc(
+                o,
+                Point2::new(0.0, 8.0),
+                Point2::new(8.0, 0.0),
+                Sense::Reversed,
+            ),
+        ];
+        Region::new(segs, vec![], doc.resolution()).unwrap()
+    } else {
+        Region::new(
+            vec![Segment::circle(o, 10.0, Sense::Forward)],
+            vec![vec![Segment::circle(o, 8.0, Sense::Reversed)]],
+            doc.resolution(),
+        )
+        .unwrap()
+    };
+    made::extrude(&region, &Frame::WORLD, Span::new(mm(0.0), mm(20.0)), &doc)
+        .unwrap()
+        .body
+}
+
+/// The tube's outer top edge blended at `size`: the top is 2 wide, so the blend is off it
+/// and runs on past the inner wall, cut there.
+fn tube_rim(quarter: bool, size: Size, section: Section) -> (Blended, f64) {
+    let body = tube(quarter);
+    let e = if quarter {
+        let s = fmath::sin(PI / 4.0) * 10.0;
+        edge_at(&body, p(s, s, 20.0))
+    } else {
+        rim_at(&body, 0.0, 0.0, 20.0, 10.0)
+    };
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let asks = [BlendAsk {
+        edges: vec![e],
+        size,
+        section,
+    }];
+    let got = blend(&body, &asks, &mut cx).unwrap();
+    sound(&got.done.body);
+    assert!(!got.made.is_empty());
+    let v = vol(&got.done.body);
+    (got, v)
+}
+
+#[test]
+fn a_tube_rim_chamfer_past_its_top_is_a_cone_cut_by_the_inner_wall() {
+    // the chamfer's line z = 27 - rho takes rho - 7 off the height at each radius past the
+    // inner wall (rho in [8, 10]): 2 pi int rho (rho - 7) = 220 pi / 3 off 720 pi
+    let (_, v) = tube_rim(
+        false,
+        Size::Chamfer(Chamfer::Equal(mm(3.0))),
+        Section::Chord,
+    );
+    close(v, 720.0 * PI - 220.0 * PI / 3.0);
+}
+
+#[test]
+fn a_tube_rim_round_past_its_top_is_a_torus_cut_by_the_inner_wall() {
+    // the round's circle about (rho, z) = (7, 17), radius 3, takes 3 - sqrt(9 - (rho - 7)^2)
+    // at each radius in [8, 10]: 2 pi (54 - I), I = int_1^3 (u + 7) sqrt(9 - u^2) du
+    let (_, v) = tube_rim(false, Size::Radius(mm(3.0)), Section::Circle);
+    let i = 8.0 * 8.0_f64.sqrt() / 3.0
+        + 7.0 * (9.0 * PI / 4.0 - (8.0_f64.sqrt() / 2.0 + 4.5 * fmath::asin(1.0 / 3.0)));
+    close(v, 720.0 * PI - 2.0 * PI * (54.0 - i));
+}
+
+#[test]
+fn a_quarter_tube_rim_chamfer_ends_on_its_planes_through_the_axis() {
+    // the quarter of the whole tube's: its end faces x = 0 and y = 0 hold the axis, so the
+    // turned region ends on them
+    let (_, v) = tube_rim(true, Size::Chamfer(Chamfer::Equal(mm(3.0))), Section::Chord);
+    close(v, (720.0 * PI - 220.0 * PI / 3.0) / 4.0);
+}

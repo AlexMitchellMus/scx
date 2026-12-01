@@ -43,7 +43,7 @@ use scx_nurbs_surface::ParamAxis;
 
 use super::net::{K, feet_coefficients};
 use super::station::{self, Over};
-use super::{Blend, Station, StationError};
+use super::{Blend, Station, StationError, TangentClose};
 use crate::patch::Patch;
 
 /// How far past each end, as a fraction of the span, the span's box is proved: the end
@@ -250,6 +250,16 @@ pub enum RailError {
         /// The span's parameters.
         t: [f64; 2],
     },
+    /// A tangent end's closing piece ([`Blend::tangent_close`]) does not hold its balls
+    /// within the tolerance of tangent to both supports: the end is not where the supports
+    /// meet tangentially, or the gap to it is too long to close straight.
+    Open {
+        /// The piece's parameters, start and end in increasing order.
+        t: [f64; 2],
+        /// The bound on the offset points' distance over the first cell, cut as often as
+        /// allowed, that stays above the tolerance (infinite where it has none).
+        gap: f64,
+    },
 }
 
 impl RailError {
@@ -271,6 +281,7 @@ impl RailError {
             Self::KnotLine { .. } => "rail_knot_line",
             Self::NoSeries { .. } => "rail_no_series",
             Self::Branch { .. } => "rail_branch",
+            Self::Open { .. } => "rail_tangent_open",
         }
     }
 }
@@ -287,6 +298,11 @@ impl fmt::Display for RailError {
             Self::KnotLine { t } => span(f, t, "a NURBS support's knot line is crossed"),
             Self::NoSeries { t } => span(f, t, "the station's series is not enclosed"),
             Self::Branch { t } => span(f, t, "an end's root is not the span's"),
+            Self::Open { t, gap } => span(
+                f,
+                t,
+                &format!("the closing piece's balls stand {gap} off tangent to both supports"),
+            ),
         }
     }
 }
@@ -670,22 +686,51 @@ fn at4i(x: [Ivl; 4], i: usize) -> Ivl {
 /// do not follow one another, or a curve the NURBS layer refuses.
 #[must_use]
 pub fn rail_curve(spans: &[RailSpan], support: usize) -> Option<Curve2> {
-    let first = spans.first()?;
+    rail_curve_closed(spans, &[], support)
+}
+
+/// [`rail_curve`] run on over the closing pieces `closes` ([`Blend::tangent_close`]), each
+/// beginning where the spans end or begin: a piece's rail is its straight feet, one cubic
+/// span with its control points a third of the way apart (research 80 `BL52d`). The rail is
+/// `C0` where a piece meets the spans. `None` as for [`rail_curve`], and for a piece that
+/// does not begin at an end of the spans.
+#[must_use]
+pub fn rail_curve_closed(
+    spans: &[RailSpan],
+    closes: &[TangentClose],
+    support: usize,
+) -> Option<Curve2> {
     if support > 1 {
         return None;
     }
-    let [t0, _] = first.t;
+    let mut pieces: Vec<([f64; 2], [Point2; 4])> = Vec::new();
+    for s in spans {
+        pieces.push((s.t, s.controls.get(support).copied()?));
+    }
+    for c in closes {
+        let [t0, t1] = c.t();
+        let (a, b) = (*c.from().get(support)?, *c.to().get(support)?);
+        let third = |k: f64| a + (b - a) * (k / 3.0);
+        let line = [a, third(1.0), third(2.0), b];
+        let first = pieces.first().map(|p| p.0[0]);
+        let last = pieces.last().map(|p| p.0[1]);
+        if last == Some(t0) && t1 > t0 {
+            pieces.push(([t0, t1], line));
+        } else if first == Some(t0) && t1 < t0 {
+            let [p0, p1, p2, p3] = line;
+            pieces.insert(0, ([t1, t0], [p3, p2, p1, p0]));
+        } else {
+            return None;
+        }
+    }
+    let (&([t0, _], [p0, ..]), _) = pieces.split_first()?;
     let mut knots = vec![t0; 4];
-    let ctrl = |s: &RailSpan| -> Option<[Point2; 4]> { s.controls.get(support).copied() };
-    let [p0, ..] = ctrl(first)?;
     let mut points = vec![[p0.x, p0.y]];
     let mut last = t0;
-    for s in spans {
-        let [a, b] = s.t;
+    for &([a, b], [_, p1, p2, p3]) in &pieces {
         if a != last {
             return None;
         }
-        let [_, p1, p2, p3] = ctrl(s)?;
         points.extend([[p1.x, p1.y], [p2.x, p2.y], [p3.x, p3.y]]);
         knots.extend([b; 3]);
         last = b;

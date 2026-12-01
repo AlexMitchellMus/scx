@@ -93,6 +93,9 @@ pub enum EndKind {
         /// The edge run on into.
         edge: EdgeId,
     },
+    /// The faces meet tangentially at the vertex: each round run there vanishes, its rails
+    /// meeting at the vertex ([`TraceEnd::Vanishes`], research 80 `BL52d`).
+    Vanishes,
 }
 
 /// How two rounds of one convexity meet tangentially.
@@ -447,6 +450,18 @@ pub fn plan(
                         }
                         Err(cause) => return Err(PlanError::trace(ask, cause)),
                     };
+                    for l in ls.iter().filter(|l| l.smooth()) {
+                        if !cut_at_seam(body, &ls, l, tolerance, budget, stop)? {
+                            return Err(PlanError::trace(
+                                ask,
+                                TraceError::RollOn {
+                                    edge: run.edge(),
+                                    boundary: l.edge(),
+                                    face: l.onto(),
+                                },
+                            ));
+                        }
+                    }
                     let ev = ends(body, run.edge())?;
                     for l in &ls {
                         let v = ev.get(l.end()).copied();
@@ -560,6 +575,7 @@ fn corner_at(
         Ok(CornerKind::Join(JoinKind::Plain))
     };
     let kind = match blended.as_slice() {
+        _ if vanishes_at(v, &blended, ctx) => CornerKind::End(EndKind::Vanishes),
         [e] if is_closed(body, *e)? => join(budget)?,
         [e] => end_at(body, v, *e, &others, size, ctx, budget, stop)?,
         [a, b] => {
@@ -593,6 +609,26 @@ fn corner_at(
 }
 
 /// The end of the chain holding `e` at its open end `v`.
+#[allow(clippy::too_many_arguments)]
+/// Whether every run of the `blended` edges at `v` vanishes there, both rails
+/// ([`TraceEnd::Vanishes`]).
+fn vanishes_at(v: VertexId, blended: &[EdgeId], ctx: &Ctx<'_>) -> bool {
+    let runs: Vec<&trace::Run> = ctx
+        .chains
+        .iter()
+        .filter_map(|p| p.trace.as_ref())
+        .flat_map(Trace::runs)
+        .filter(|r| blended.contains(&r.edge()))
+        .collect();
+    let at_v = |r: &trace::Run| {
+        r.ends().iter().all(|rail| {
+            rail.iter()
+                .any(|x| matches!(x, TraceEnd::Vanishes { vertex } if *vertex == v))
+        })
+    };
+    !runs.is_empty() && runs.len() == blended.len() && runs.into_iter().all(at_v)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn end_at(
     body: &Brep,
@@ -842,6 +878,44 @@ fn depth_under(first: f64, second: f64, span: f64) -> f64 {
     } else {
         -first * span
     }
+}
+
+/// Whether the blend ends at `seam`, a rail's crossing of a smooth seam (row `BL47`): the
+/// other rail leaves at the same end of the run onto an end face (across a transversal
+/// edge) whose surface passes through the crossing, within its bound and `tolerance`. The
+/// end face then cuts the blend at the seam and the ball does not roll on past it (the
+/// half cylinder ending square on a round's tangent line, `11991-*`); anywhere else the
+/// ball rolls on onto the face across the seam ([`TraceError::RollOn`]). One inversion per
+/// leave tested.
+fn cut_at_seam(
+    body: &Brep,
+    leaves: &[Leave],
+    seam: &Leave,
+    tolerance: Length,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, PlanError> {
+    let reach = seam.bound() + tolerance.mm();
+    for m in leaves
+        .iter()
+        .filter(|m| m.end() == seam.end() && m.rail() != seam.rail() && !m.smooth())
+    {
+        let Some(face) = body.face(m.onto()) else {
+            continue;
+        };
+        budget.charge(1)?;
+        match face
+            .surface()
+            .invert(seam.point(), None, None, budget, stop)
+        {
+            Ok(inv) if inv.foot().distance <= reach => return Ok(true),
+            Err(scx_surface::SurfaceError::Exhausted(x)) => return Err(PlanError::Exhausted(x)),
+            Err(scx_surface::SurfaceError::Stopped) => return Err(PlanError::Stopped),
+            // too far, or no foot: not shown to pass through the crossing
+            Ok(_) | Err(_) => {}
+        }
+    }
+    Ok(false)
 }
 
 /// Whether a loop of `face` passes through `v`.

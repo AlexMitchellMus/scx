@@ -105,9 +105,6 @@ use crate::{
 
 const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
 
-/// The samples of each use in a loop's signed area.
-const SAMPLES: u32 = 8;
-
 /// The blend operation has no items to skip: it finishes whole or fails.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoItems {}
@@ -328,6 +325,14 @@ pub enum InsertError {
         /// The face.
         face: FaceId,
     },
+    /// A new face's loop whose turn in uv the certified signed area does not show (a
+    /// sliver within its enclosures' width), so whether to run it the other way is not
+    /// decided; a sampled polygon's area would guess (research 80, EC2). The face named is
+    /// the one the new face is made beside.
+    LoopSense {
+        /// The face.
+        face: FaceId,
+    },
     /// The new face's side is not decided: a normal is missing where it meets support 0.
     Side {
         /// The edge.
@@ -389,6 +394,7 @@ impl InsertError {
             | Self::TooSmall { .. } => ErrorKind::Refused,
             Self::Overflow(_)
             | Self::Unrolled { .. }
+            | Self::LoopSense { .. }
             | Self::Corner { .. }
             | Self::Crowded { .. }
             | Self::ViaSetback { .. }
@@ -435,6 +441,7 @@ impl InsertError {
             Self::Ring { .. } => "blend_ring",
             Self::Rib { .. } => "blend_rib",
             Self::Loop { .. } => "blend_loop",
+            Self::LoopSense { .. } => "blend_loop_sense",
             Self::Side { .. } => "blend_side",
             Self::Finish(_) => "blend_finish",
             Self::Full => "blend_full",
@@ -478,6 +485,10 @@ impl fmt::Display for InsertError {
         match self {
             Self::OtherDocument => write!(f, "the body is under another document's resolution"),
             Self::Plan(cause) => write!(f, "{cause}"),
+            Self::LoopSense { face } => write!(
+                f,
+                "a loop on {face:?} turns no way its certified area shows (research 80, EC2)"
+            ),
             Self::Overflow(o) => write!(f, "a rail leaves its face early, {o:?} (row BL16)"),
             Self::Unrolled { overflow, why } => {
                 write!(
@@ -1210,6 +1221,7 @@ fn once_routed(
         gone: Vec::new(),
         collapsed: Vec::new(),
         rings: Vec::new(),
+        handed: Vec::new(),
         stop: cx.stop,
     };
     ins.all(&all, &extra, &setbacks, tol, budget, &mut made, &mut filled)?;
@@ -1301,7 +1313,9 @@ fn refuse_ends(
                             CornerEvent::Turn(_)
                             | CornerEvent::Ball
                             | CornerEvent::Facet
-                            | CornerEvent::Apex,
+                            | CornerEvent::Apex
+                            // a vanishing end has no rib to set back (research 80 `BL52d`)
+                            | CornerEvent::End(EndKind::Vanishes),
                         )) => {}
                         Some(CornerRoute::ViaSetback { .. })
                             if fills.iter().any(|(v, _)| v == vertex) => {}
@@ -1392,6 +1406,9 @@ struct Insert<'a> {
     /// Each support of a whole-circle rail, one piece (row `BL57`): it may be left a ring
     /// of no width, between the rail and its other closed edge.
     rings: Vec<FaceId>,
+    /// Each rail piece past a same-surface edge at a plain join, with the face across it
+    /// (row `BL9o`).
+    handed: Vec<(FaceId, (EdgeId, Curve2, Extent1d))>,
     stop: &'a Stop,
 }
 
@@ -1451,6 +1468,14 @@ impl Insert<'_> {
             for (r, f) in got.iter().enumerate() {
                 let mut pair = [None, None];
                 for (k, (slot, end)) in pair.iter_mut().zip(f.ends()).enumerate() {
+                    // a round that vanishes at its vertex (research 80 `BL52d`): its rails
+                    // end at one vertex, its rib there collapsed
+                    if let FaceEnd::Corner { vertex } = end
+                        && self.vanishes(*vertex)
+                    {
+                        *slot = Some(self.vanished(f, k, *vertex)?);
+                        continue;
+                    }
                     *slot = Some(match end {
                         FaceEnd::Join { vertex, rib } => self.shared(*vertex, None, rib)?,
                         FaceEnd::Rounded { vertex, slot, rib } => {
@@ -1539,6 +1564,10 @@ impl Insert<'_> {
         }
         for (x, w, v) in self.rolls.reends() {
             self.reend(x, w, v, budget)?;
+        }
+        // a rail piece handed across a same-surface edge closes its face's gap (row BL9o)
+        for (face, piece) in core::mem::take(&mut self.handed) {
+            self.close_gap_with(face, &[piece])?;
         }
         // a split closed rail starts where the edge before it now ends
         for (face, pieces) in core::mem::take(&mut self.splits) {
@@ -1687,11 +1716,14 @@ impl Insert<'_> {
                     continue;
                 }
                 let over = r.over();
-                let bound =
-                    use_bound(r.bound(), tol).map_err(|Uncertified| InsertError::Unbounded {
-                        edge: f.edge(),
-                        face: r.face(),
-                    })?;
+                let bound = match backward_of(f) {
+                    Some(back) => backward_bound(r.bound(), back),
+                    None => use_bound(r.bound(), tol),
+                }
+                .map_err(|Uncertified| InsertError::Unbounded {
+                    edge: f.edge(),
+                    face: r.face(),
+                })?;
                 let closed = ends[0] == ends[1];
                 let mut cuts = Vec::new();
                 for v in if closed { &ends[..1] } else { &ends[..] } {
@@ -1737,6 +1769,10 @@ impl Insert<'_> {
                     news.push(new);
                     slot.push((id, [v0, v1], piece));
                 }
+                let handed = crate::handoff::split_off(
+                    self.draft, self.plan, *ends, r, &mut news, slot, self.reach,
+                );
+                self.handed.extend(handed);
                 if news.len() > 1 && !closed {
                     chained.push(r.face());
                 } else if news.len() > 1 {
@@ -2044,12 +2080,7 @@ impl Insert<'_> {
         if !fit_loop(&mut uses, 0, &surface.domain()) {
             return Err(face_bad(like_id));
         }
-        if signed_area(&uses) < 0.0 {
-            uses.reverse();
-            for u in &mut uses {
-                u.sense = u.sense.reversed();
-            }
-        }
+        turn_outer(&mut uses, surface, like_id)?;
         // the sides: the blend face's, where the normals agree at its rib's middle
         let Some(FaceEnd::Rounded { slot, rib, .. }) = like.ends().get(lk) else {
             return Err(bad);
@@ -2192,12 +2223,7 @@ impl Insert<'_> {
         if at != Some(rib_geom.ends[0]) {
             return Err(bad);
         }
-        if signed_area(&uses) < 0.0 {
-            uses.reverse();
-            for u in &mut uses {
-                u.sense = u.sense.reversed();
-            }
-        }
+        turn_outer(&mut uses, plane, cap.spokes[0].face)?;
         let id = self.draft.add_face(FaceRecord::new(
             plane.clone(),
             cap.sides,
@@ -2912,9 +2938,32 @@ impl Insert<'_> {
             .ok_or(bad)
     }
 
+    /// The collapsed rib at end `k` of `f`, vanishing at `at` (research 80 `BL52d`): an edge
+    /// that stands at the vertex both rails end at.
+    fn vanished(&mut self, f: &BlendFace, k: usize, at: VertexId) -> Result<EdgeId, InsertError> {
+        let [r0, _] = f.rails();
+        let over = r0.over();
+        let p = r0
+            .curve()
+            .point(if k == 0 { over.min() } else { over.max() });
+        let v = self.vertex_at(at, p, None)?;
+        let id = self
+            .draft
+            .add_edge(EdgeGeom::new(EdgeShape::Collapsed, [v, v]))?;
+        self.draft.derive(id, Origin::Edge(f.edge()))?;
+        Ok(id)
+    }
+
+    /// Whether the rounds at `v` vanish there ([`EndKind::Vanishes`]).
+    fn vanishes(&self, v: VertexId) -> bool {
+        self.plan.corner(v).map(crate::Corner::kind) == Some(CornerKind::End(EndKind::Vanishes))
+    }
+
     /// Adds `f`'s face on its rails and ribs: rail 0, the end rib, rail 1 back, the start
     /// rib back, counter-clockwise in its uv, on support 0's sides. A mitred end (row `BL22`)
-    /// takes its chain of ribs, `chains` at that end, in place of the one rib.
+    /// takes its chain of ribs, `chains` at that end, in place of the one rib; a vanishing
+    /// end (research 80 `BL52d`) none.
+    #[allow(clippy::too_many_arguments)]
     fn add_face(
         &mut self,
         f: &BlendFace,
@@ -3014,6 +3063,32 @@ impl Insert<'_> {
                     }
                     Ok(vec![EdgeUse::new(id, sense, pc(rib.on_blend(), over))])
                 }
+                // a vanishing end (research 80 `BL52d`): the rails meet at one vertex, the
+                // rib collapsed there, its pcurve the net's section from rail to rail
+                (Some(FaceEnd::Corner { .. }), None) if from == to => {
+                    let id = ribs.get(k).copied().ok_or_else(|| bad.clone())?;
+                    if edge_ends(id) != Some([from, to]) {
+                        return Err(bad);
+                    }
+                    let [r0, r1] = f.rails();
+                    let u = if k == 0 {
+                        r0.over().min()
+                    } else {
+                        r0.over().max()
+                    };
+                    let (v0, v1) = (r0.on_blend().point(0.0).y, r1.on_blend().point(0.0).y);
+                    let (va, vb) = if k == 0 { (v1, v0) } else { (v0, v1) };
+                    let dir = if vb >= va { 1.0 } else { -1.0 };
+                    let line =
+                        Line2::new(Point2::new(u, 0.0), scx_num::vector2d::Vec2::new(0.0, dir))
+                            .map_err(|_| bad.clone())?;
+                    let over = Extent1d::new(dir * va, dir * vb).ok_or(bad)?;
+                    Ok(vec![EdgeUse::new(
+                        id,
+                        Sense::Forward,
+                        pc(&Curve2::Line(line), over),
+                    )])
+                }
                 _ => Err(bad),
             }
         };
@@ -3059,12 +3134,7 @@ impl Insert<'_> {
         if !fitted {
             return Err(InsertError::Loop { face: rail0.face() });
         }
-        if signed_area(&uses) < 0.0 {
-            uses.reverse();
-            for u in &mut uses {
-                u.sense = u.sense.reversed();
-            }
-        }
+        turn_outer(&mut uses, surface, rail0.face())?;
         // the sides: support 0's (or 1's where rail 0 is a pole), where the normals agree at
         // the rail's middle
         let rail0 = if rail0.is_pole() { rail1 } else { rail0 };
@@ -3768,6 +3838,39 @@ fn use_bound(bound: Option<f64>, tol: f64) -> Result<Option<Arc<Recorded>>, Unce
 /// A use whose bound is not certified, or not a length.
 struct Uncertified;
 
+/// Where `f` runs on over closing pieces at a tangent end ([`TraceEnd::Vanishes`]), their
+/// backward bound ([`scx_surface::blend::BlendNet::backward`]).
+///
+/// [`TraceEnd::Vanishes`]: crate::trace::TraceEnd::Vanishes
+fn backward_of(f: &BlendFace) -> Option<f64> {
+    match f.surface() {
+        Surface::Procedural(p) => match p.definition() {
+            scx_surface::Definition::Blend(b) => b.base().backward(),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The recorded bound of a rail's use that runs on over closing pieces (research 80
+/// `BL52d`): `forward` certified over the spans, `back` backward over the pieces, so the
+/// whole is unproven, its certificate saying it is a backward bound
+/// ([`Claim::BackwardTangent`]), its accuracy the larger. Refused where `forward` is not
+/// certified.
+fn backward_bound(forward: Option<f64>, back: f64) -> Result<Option<Arc<Recorded>>, Uncertified> {
+    let b = forward.ok_or(Uncertified)?;
+    let acc = Accuracy::new(Length::from_mm(b.max(back))).ok_or(Uncertified)?;
+    Ok(Some(Arc::new(Recorded {
+        acc,
+        basis: Basis::Unproven(Cert {
+            claim: Claim::BackwardTangent,
+            bound: Length::from_mm(back),
+            method: Method::Interval,
+            reads: Reads::NONE,
+        }),
+    })))
+}
+
 /// A use's image and its recorded bound (`None` within the tolerance).
 type Placed = (UseGeom, Option<Arc<Recorded>>);
 
@@ -3974,30 +4077,24 @@ fn fit_loop_on(
     true
 }
 
-/// The signed area of a loop's polygon in uv, sampled along each use in its sense.
-fn signed_area(uses: &[EdgeUse]) -> f64 {
-    let mut pts = Vec::new();
-    for u in uses {
-        let UseGeom::Pcurve { curve, interval } = &u.geom else {
-            continue;
-        };
-        for k in 0..SAMPLES {
-            let s = f64::from(k) / f64::from(SAMPLES);
-            let s = match u.sense {
-                Sense::Forward => s,
-                Sense::Reversed => 1.0 - s,
-            };
-            pts.push(curve.point(interval.min() + interval.length() * s));
+/// Runs `uses`, a new face's one loop on `surface`, counter-clockwise in uv (the region
+/// inside it), turning it where its certified signed area is proved negative; refused as
+/// [`InsertError::LoopSense`] (naming `face`) where the sign does not show.
+fn turn_outer(uses: &mut Vec<EdgeUse>, surface: &Surface, face: FaceId) -> Result<(), InsertError> {
+    let lp = LoopRecord::new(core::mem::take(uses));
+    let outer = lp.is_outer(surface);
+    *uses = lp.uses;
+    match outer {
+        Some(true) => Ok(()),
+        Some(false) => {
+            uses.reverse();
+            for u in uses.iter_mut() {
+                u.sense = u.sense.reversed();
+            }
+            Ok(())
         }
+        None => Err(InsertError::LoopSense { face }),
     }
-    let n = pts.len();
-    let mut area = 0.0;
-    for k in 0..n {
-        if let (Some(a), Some(b)) = (pts.get(k), pts.get((k + 1) % n)) {
-            area += a.x * b.y - b.x * a.y;
-        }
-    }
-    0.5 * area
 }
 
 /// The distance from `p` to its foot on `curve` within `interval`, `None` where the foot

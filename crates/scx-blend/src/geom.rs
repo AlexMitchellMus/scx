@@ -59,7 +59,10 @@
 //! ([`scx_ssi::general::intersect`], row `BL14h`), each branch certified to the resolution's
 //! approximation tolerance on both surfaces; where the tracer refuses, or no branch is so
 //! certified, the end is row `BL7n`'s ([`GeomError::RibTrace`]), and a closed form that
-//! answers other than in pieces is [`GeomError::RibNeedsGeneral`].
+//! answers other than in pieces is [`GeomError::RibNeedsGeneral`]. A net round (a procedural
+//! face whose points are exactly its NURBS net) keeps its end section where the end face is
+//! a plane holding it; else the net itself is cut, one face or two, the same way (row
+//! `BL7p`): the cut traced on the net is the cut on the round, its pcurve the same `uv`.
 
 // `!(x <= bound)` is the test that refutes a NaN too.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
@@ -352,8 +355,9 @@ pub enum GeomError {
         /// The face.
         face: FaceId,
     },
-    /// An end face's cut of the round has no closed form here: the general intersector's,
-    /// row `BL7n`.
+    /// No piece of an end face's cut of the round runs between both rails' ends: a closed
+    /// form that answers other than in pieces, a face without a uv box, or no piece through
+    /// both (row `BL7n`).
     RibNeedsGeneral {
         /// The traced edge.
         edge: EdgeId,
@@ -402,8 +406,23 @@ pub enum GeomError {
         /// The end's vertex.
         vertex: VertexId,
     },
+    /// The rail on `face`'s neighbour leaves it across a same-surface edge at a plain join
+    /// (row `BL9o`) and its cells do not prove it runs on in `face` to the join.
+    HandOff {
+        /// The traced edge.
+        edge: EdgeId,
+        /// The face across.
+        face: FaceId,
+    },
     /// The tolerance is not finite and above zero.
     Tolerance,
+    /// A rolling ball of varying radius whose face is not its exact cone cut by one end
+    /// face at each end (research 80 row `BL56c`): the envelope's net, its joins and its
+    /// corners are not built.
+    RollingBallLaw {
+        /// The traced edge.
+        edge: EdgeId,
+    },
     /// The rails' runs leave no width.
     Empty {
         /// The traced edge.
@@ -463,6 +482,8 @@ impl GeomError {
             | Self::CapShort { .. }
             | Self::RunOut { .. }
             | Self::PoleEnd { .. }
+            | Self::HandOff { .. }
+            | Self::RollingBallLaw { .. }
             | Self::Net { .. }
             | Self::Surface { .. }
             | Self::Orient { .. }
@@ -486,6 +507,8 @@ impl GeomError {
             Self::CapShort { .. } => "geom_cap_short",
             Self::RunOut { .. } => "geom_run_out",
             Self::PoleEnd { .. } => "geom_pole_end",
+            Self::HandOff { .. } => "geom_hand_off",
+            Self::RollingBallLaw { .. } => "geom_rolling_ball_law",
             Self::Tolerance => "geom_tolerance",
             Self::Empty { .. } => "geom_empty",
             Self::Net { .. } => "geom_net",
@@ -532,10 +555,19 @@ impl fmt::Display for GeomError {
                 "the rail along edge {edge:?} that runs out does not cross its support's edge \
                  on end face {face:?} (row BL35)"
             ),
+            Self::HandOff { edge, face } => write!(
+                f,
+                "the round along edge {edge:?} is not proved to run on in face {face:?} to its join"
+            ),
             Self::PoleEnd { edge, vertex } => write!(
                 f,
                 "the round along edge {edge:?} stands at a pole and ends at vertex {vertex:?} \
                  other than at a join or a corner"
+            ),
+            Self::RollingBallLaw { edge } => write!(
+                f,
+                "the rolling ball of varying radius along edge {edge:?} is built only as its \
+                 cone cut by an end face at each end (row BL56c)"
             ),
             Self::Tolerance => write!(f, "the tolerance is not finite and above zero"),
             Self::Empty { edge } => write!(f, "the rails along edge {edge:?} span nothing"),
@@ -689,7 +721,7 @@ fn face(
                         bracket: [_, t_out],
                     } => t_out,
                     TraceEnd::RunsOut { t: at } => at,
-                    TraceEnd::Join { .. } => t,
+                    TraceEnd::Join { .. } | TraceEnd::Vanishes { .. } => t,
                 };
                 if !(out * (reached - t) >= 0.0) {
                     return Err(GeomError::CapShort { edge: e, face });
@@ -739,6 +771,15 @@ fn face(
             *slot = Some(f);
         }
     }
+    crate::handoff::extend(
+        body,
+        plan,
+        run,
+        [verts.0, verts.1],
+        &mut runs,
+        4.0 * tol + run.bound(),
+        budget,
+    )?;
     let [[e00, e01], [e10, e11]] = run.ends();
     let [[r00, r01], [r10, r11]] = runs;
     let at_ends = [
@@ -755,6 +796,11 @@ fn face(
         }
         if let Some(Some(f)) = run_out.get(end) {
             return EndAt::Cut(v, *f);
+        }
+        // a round that vanishes at the vertex (research 80 `BL52d`): no rib, both rails end
+        // at the vertex (insert reads the plan's kind)
+        if kind == Some(CornerKind::End(EndKind::Vanishes)) {
+            return EndAt::Corner(v);
         }
         // a plane cliff (row BL12): the rail on the shared face runs on, the rail on the
         // pinched face leaves onto its cliff (or runs on to it, a cliff square to the edge),
@@ -808,7 +854,8 @@ fn face(
         return Err(GeomError::Empty { edge: e });
     };
     let overs = [o0, o1];
-    let exact = run.exact().and_then(|round| {
+    let closing = run.closes().iter().any(Option::is_some);
+    let exact = run.exact().filter(|_| !closing).and_then(|round| {
         let [s0, s1] = blend.supports();
         let rails = [(s0, o0), (s1, o1)].map(|(s, over)| analytic_rail(run, s, over, tol));
         match rails {
@@ -816,6 +863,16 @@ fn face(
             _ => None,
         }
     });
+    // a rolling ball of varying radius is its exact cone alone (row BL56c): no net (the
+    // envelope's is not built), and each end the cone's cut by an end face, not a section
+    // of the cross-section round
+    if law_varies(blend)
+        && (exact.is_none()
+            || run.closed().is_some()
+            || !ends.iter().all(|at| matches!(at, EndAt::Cut(..))))
+    {
+        return Err(GeomError::RollingBallLaw { edge: e });
+    }
     let ctx = Ctx {
         body,
         run,
@@ -932,14 +989,29 @@ impl Ctx<'_> {
                 EndAt::Cut(vertex, f) => FaceEnd::Cut {
                     vertex,
                     face: f,
-                    rib: self.round_cut(&surface, &rails, end, f, budget)?,
+                    rib: self.round_cut(
+                        &surface,
+                        round_box(&rails).as_ref(),
+                        &rails,
+                        end,
+                        f,
+                        budget,
+                    )?,
                 },
                 EndAt::Cuts(vertex, faces, edge) => FaceEnd::Cuts {
                     vertex,
                     edge,
                     faces,
                     cuts: self
-                        .round_cuts(&surface, &rails, end, faces, edge, budget)?
+                        .round_cuts(
+                            &surface,
+                            round_box(&rails).as_ref(),
+                            &rails,
+                            end,
+                            faces,
+                            edge,
+                            budget,
+                        )?
                         .into_boxed_slice(),
                 },
                 EndAt::Corner(vertex) => FaceEnd::Corner { vertex },
@@ -1112,11 +1184,12 @@ impl Ctx<'_> {
         })
     }
 
-    /// The round cut by end face `f` at `end`: the closed-form piece through both rails'
-    /// ends, between them.
+    /// The round `surface` over `re` cut by end face `f` at `end`: the piece through both
+    /// rails' ends, between them.
     fn round_cut(
         &self,
         surface: &Surface,
+        re: Option<&Extent2d>,
         rails: &[FaceRail; 2],
         end: usize,
         f: FaceId,
@@ -1127,11 +1200,11 @@ impl Ctx<'_> {
             edge: self.edge(),
             face: f,
         };
-        let re = round_box(rails).ok_or(general)?;
+        let re = re.ok_or(general)?;
         let [r0, r1] = rails;
         self.cut_between(
             surface,
-            &re,
+            re,
             f,
             [rail_end(r0, end), rail_end(r1, end)],
             budget,
@@ -1144,6 +1217,7 @@ impl Ctx<'_> {
     fn round_cuts(
         &self,
         surface: &Surface,
+        re: Option<&Extent2d>,
         rails: &[FaceRail; 2],
         end: usize,
         faces: [FaceId; 2],
@@ -1154,7 +1228,7 @@ impl Ctx<'_> {
         let e = self.edge();
         let [f0, f1] = faces;
         let general = GeomError::RibNeedsGeneral { edge: e, face: f0 };
-        let re = round_box(rails).ok_or(general)?;
+        let re = *re.ok_or(general)?;
         let crossing = GeomError::Crossing { edge: e, other: x };
         let shared = self.body.edge(x).ok_or(crossing)?;
         let scx_brep::EdgeShape::Curve { curve, interval } = shared.shape() else {
@@ -1407,6 +1481,34 @@ impl Ctx<'_> {
         }
     }
 
+    /// The blend's net over `along`, run on over the run's closing pieces (research 80
+    /// `BL52d`): built over the spans, then closed.
+    fn closing_net(
+        &self,
+        along: Extent1d,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<scx_surface::blend::BlendNet, NetError> {
+        let closes: Vec<_> = self.run.closes().into_iter().flatten().collect();
+        let open = closes.iter().try_fold(along, |a, c| {
+            let [t0, t1] = c.t();
+            if t1 > t0 {
+                Extent1d::new(a.min(), t0)
+            } else {
+                Extent1d::new(t0, a.max())
+            }
+        });
+        let open = open.ok_or(NetError::Refused)?;
+        let net = self
+            .blend
+            .to_nurbs(open, self.tol, self.fit, budget, stop)?;
+        if closes.is_empty() {
+            Ok(net)
+        } else {
+            net.closed(&closes)
+        }
+    }
+
     fn on_net(
         &self,
         along: Extent1d,
@@ -1418,10 +1520,13 @@ impl Ctx<'_> {
         let e = self.edge();
         let orient = GeomError::Orient { edge: e };
         let net = self
-            .blend
-            .to_nurbs(along, self.tol, self.fit, budget, stop)
+            .closing_net(along, budget, stop)
             .map_err(|cause| GeomError::Net { edge: e, cause })?;
-        let net_bound = net.bound();
+        // over closing pieces (research 80 `BL52d`) the net and rails are certified forward
+        // only before them; insert records the pieces' backward bound
+        let net_bound = net
+            .bound()
+            .or_else(|| net.backward().and_then(|_| net.bound_open()));
         let procedural = |s: BlendSurface| {
             Procedural::new(Definition::Blend(s))
                 .map_err(|cause| GeomError::Surface { edge: e, cause })
@@ -1513,25 +1618,48 @@ impl Ctx<'_> {
                 EndAt::Cut(vertex, f) => {
                     let general = GeomError::RibNeedsGeneral { edge: e, face: f };
                     let fs = self.body.face(f).ok_or(general)?.surface();
-                    // a net's section is the cut only where the end face is its plane
+                    // the net's end section is the cut where the end face is a plane that
+                    // holds it: on a plane any curve has the closed form, and only a curve
+                    // on it does
                     let t = if end == 0 { along.min() } else { along.max() };
-                    let mut rib = section(t, budget)?;
-                    // on a plane any curve has the closed form, and only a curve on it does
-                    let on_face = match fs {
-                        Surface::Plane(_) => pcurve_of(rib.curve(), fs, rib.over(), self.res).ok(),
+                    let held = match fs {
+                        Surface::Plane(_) => {
+                            let mut rib = section(t, budget)?;
+                            let on_face = pcurve_of(rib.curve(), fs, rib.over(), self.res).ok();
+                            on_face.map(|pc| {
+                                rib.on_face = Some(pc);
+                                rib
+                            })
+                        }
                         _ => None,
                     };
-                    rib.on_face = Some(on_face.ok_or(general)?);
+                    let rib = if let Some(rib) = held {
+                        rib
+                    } else {
+                        // else the net cut by the face, through both rails' ends (row BL7p)
+                        let (net, re) = exact_net(&surface).ok_or(general)?;
+                        self.round_cut(&net, Some(&re), &rails, end, f, budget)?
+                    };
                     FaceEnd::Cut {
                         vertex,
                         face: f,
                         rib,
                     }
                 }
-                // a net's section is no cut by two faces: the general intersector does not
-                // read a procedural round
-                EndAt::Cuts(_, [f, _], _) => {
-                    return Err(GeomError::RibNeedsGeneral { edge: e, face: f });
+                EndAt::Cuts(vertex, faces, edge) => {
+                    let general = GeomError::RibNeedsGeneral {
+                        edge: e,
+                        face: faces[0],
+                    };
+                    let (net, re) = exact_net(&surface).ok_or(general)?;
+                    FaceEnd::Cuts {
+                        vertex,
+                        edge,
+                        faces,
+                        cuts: self
+                            .round_cuts(&net, Some(&re), &rails, end, faces, edge, budget)?
+                            .into_boxed_slice(),
+                    }
                 }
                 EndAt::Corner(vertex) => FaceEnd::Corner { vertex },
                 EndAt::Capped(vertex, t) => FaceEnd::Capped {
@@ -1560,14 +1688,33 @@ fn analytic_rail(run: &Run, s: &Support, over: Extent1d, tol: f64) -> Option<Cur
     let at = |t: f64| s.surface().point(s.rail().point(t));
     let t0 = over.mid();
     let foot = at(t0);
-    let curve = crate::closed::rigid(run.blend().spine(), foot, t0)?;
     let reach = run.bound() + tol;
-    (0..CHECKS)
-        .all(|k| {
+    let holds = |curve: &Curve| {
+        (0..CHECKS).all(|k| {
             let t = over.min() + over.length() * k as f64 / (CHECKS - 1) as f64;
             (curve.point(t) - at(t)).length() <= reach
         })
-        .then_some(curve)
+    };
+    if let Some(curve) = crate::closed::rigid(run.blend().spine(), foot, t0)
+        && holds(&curve)
+    {
+        return Some(curve);
+    }
+    // a rolling ball of varying radius on a straight spine (row BL56c): the rail is the
+    // cone's ruling, the line through the run's end feet at the spine's rate
+    if !law_varies(run.blend()) || !matches!(run.blend().spine(), Curve::Line(_)) {
+        return None;
+    }
+    let (a, b) = (at(over.min()), at(over.max()));
+    let d = (b - a) * (1.0 / over.length());
+    let curve = Curve::Line(Line::new(a - d * over.min(), d).ok()?);
+    holds(&curve).then_some(curve)
+}
+
+/// Whether `blend` is a rolling ball whose radius varies (row `BL56c`).
+fn law_varies(blend: &Blend) -> bool {
+    matches!(blend.size(), scx_surface::blend::Size::Law(law)
+        if law.round() == scx_surface::blend::LawRound::RollingBall && law.varies())
 }
 
 /// The end face at an [`EndKind::OnEndFace`] vertex `v`: the one face every edge of the
@@ -1689,6 +1836,18 @@ fn in_box(at: Point2, b: &Extent2d, periods: [Option<f64>; 2]) -> bool {
 }
 
 /// Rail `r`'s point at the run's end `end`.
+/// The NURBS net a procedural round's points are exactly ([`Procedural::exact_net`]), as a
+/// surface the intersectors read, over its domain: the same points at the same `uv`, so a
+/// cut traced on it and its pcurve there are the cut and pcurve on the round (row `BL7p`).
+fn exact_net(round: &Surface) -> Option<(Surface, Extent2d)> {
+    let Surface::Procedural(p) = round else {
+        return None;
+    };
+    let net = p.exact_net()?;
+    let d = net.domain();
+    Some((Surface::Nurbs(Arc::new(net.clone())), d))
+}
+
 fn rail_end(r: &FaceRail, end: usize) -> Point3 {
     let o = r.over();
     r.curve().point(if end == 0 { o.min() } else { o.max() })

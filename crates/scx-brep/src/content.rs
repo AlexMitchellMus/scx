@@ -408,6 +408,7 @@ fn cert(w: &mut dyn Words, c: &Cert) {
         Claim::EndsAtVertex(EdgeEnd::Start) => 3,
         Claim::EndsAtVertex(EdgeEnd::End) => 4,
         Claim::Outward => 5,
+        Claim::BackwardTangent => 6,
     });
     w.f64(c.bound.mm());
     w.word(match c.method {
