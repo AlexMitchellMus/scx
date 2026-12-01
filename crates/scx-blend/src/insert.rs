@@ -1381,11 +1381,15 @@ impl Insert<'_> {
                             id
                         }
                         FaceEnd::Cuts {
-                            vertex, cuts: two, ..
+                            vertex,
+                            faces,
+                            cuts: two,
+                            ..
                         } => {
-                            // two ribs through the shared edge's new end (row BL14h), walked
-                            // as a chain from rail 0's end; each end face takes its own
-                            let faces = two.each_ref().map(|(f, _)| *f);
+                            // two ribs through the shared edge's new end (row BL14h), or one
+                            // where it ends at a rail's (BL14j), walked as a chain from rail
+                            // 0's end; each end face takes its own
+                            let faces = *faces;
                             let mut chain = Vec::with_capacity(2);
                             for (f, rib) in &**two {
                                 let id = self.cut_rib(*vertex, rib, faces)?;
@@ -2157,18 +2161,21 @@ impl Insert<'_> {
         let mut ends = [at; 2];
         for (end, t) in ends.iter_mut().zip([over.min(), over.max()]) {
             let p = curve.point(t);
-            *end = if let Ok(id) = self.vertex_at(at, p, None) {
-                id
-            } else {
-                let [f0, f1] = faces;
-                let id = self.vertex_at(at, p, Some(f0))?;
-                if let Some(n) = self.verts.iter_mut().find(|n| n.id == id)
-                    && !n.faces.contains(&f1)
-                {
-                    n.faces.push(f1);
-                }
-                id
+            let [f0, f1] = faces;
+            let id = match self.vertex_at(at, p, None) {
+                Ok(id) => id,
+                Err(_) => self.vertex_at(at, p, Some(f0))?,
             };
+            // the end faces' shared edge ends here where it crosses at a rail's end (row
+            // BL14j), so a found end lies on both faces too
+            if let Some(n) = self.verts.iter_mut().find(|n| n.id == id) {
+                for f in [f0, f1] {
+                    if !n.faces.contains(&f) {
+                        n.faces.push(f);
+                    }
+                }
+            }
+            *end = id;
         }
         let [a, b] = ends;
         if a == b {

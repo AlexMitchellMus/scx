@@ -15,7 +15,7 @@
 1080-fillet-sloped-basin-1-mm-rim-r4-2-edges#3 setback -
 1080-fillet-sloped-basin-1-mm-rim-r4-4-edges#3 setback -
 1080-fillet-sloped-basin-1-mm-rim-r4#3 unsupported -
-10876-fillet-ledge-convex-and-concave-edges-at-bore-r0-5#3 setback -
+10876-fillet-ledge-convex-and-concave-edges-at-bore-r0-5#3 unsupported -
 1113-chamfer-arc-top-edge-full-wall-height#3 unsupported -
 1191-fillet-both-rims-of-a-tube-top#3 built truth
 11991-chamfer-cylinder-edge-ending-on-a-round-tangent-line#0 unsupported -
@@ -46,8 +46,8 @@
 15505-chamfer-end-cap-between-two-faces-of-one-cylinder#3 setback -
 15505-chamfer-end-cap-on-one-cylinder-face#3 setback -
 1557-fillet-vertical-corners-after-bottom-rounds#3 built truth
-15768-fillet-ledge-concave-edge-beside-bore-mirror-r0-5#3 setback -
-15768-fillet-ledge-concave-edge-beside-bore-r0-5#3 setback -
+15768-fillet-ledge-concave-edge-beside-bore-mirror-r0-5#3 built truth
+15768-fillet-ledge-concave-edge-beside-bore-r0-5#3 built truth
 15858-chamfer-spline-loft-larger-end-rim#4 unsupported -
 15858-round-circle-loft-larger-end-rim#4 unsupported -
 15858-round-loft-circle-to-ellipse-rim-normal-jump-7e-11#4 unsupported -
