@@ -141,6 +141,14 @@ pub enum TraceError {
         /// The span's spine parameters, start and end.
         t: [f64; 2],
     },
+    /// The widest wedge along an edge of a chamfer of unequal sizes cannot be bounded
+    /// (research 80 row `BL54b`): an edge without two pcurve uses, or whose faces' normals are
+    /// not enclosed clear of zero length in the pieces allowed. Without the bound the
+    /// chamfer's fixed offsets cannot be proved not to fold.
+    WedgeUnbounded {
+        /// The edge.
+        edge: EdgeId,
+    },
     /// A face's region is not proved, so a rail cannot be told against it.
     RegionUnproved {
         /// The face.
@@ -246,6 +254,7 @@ impl TraceError {
             | Self::TangentEnd { .. }
             | Self::Folds { .. }
             | Self::LeavesWedge { .. }
+            | Self::WedgeUnbounded { .. }
             | Self::Undecided { .. } => ErrorKind::Unsupported,
             Self::Exhausted(_) => ErrorKind::Exhausted,
             Self::Stopped => ErrorKind::Cancelled,
@@ -273,6 +282,7 @@ impl TraceError {
             Self::TangentEnd { .. } => "trace_tangent_end",
             Self::Folds { .. } => "trace_folds",
             Self::LeavesWedge { .. } => "trace_leaves_wedge",
+            Self::WedgeUnbounded { .. } => "trace_wedge_unbounded",
             Self::RegionUnproved { .. } => "trace_region_unproved",
             Self::Station { .. } => "trace_station",
             Self::Rail { .. } => "trace_rail",
@@ -347,6 +357,11 @@ impl fmt::Display for TraceError {
                 "along edge {edge:?} the held setbacks cannot be proved to stay in the wedge \
                  over t = {}..{}",
                 t[0], t[1]
+            ),
+            Self::WedgeUnbounded { edge } => write!(
+                f,
+                "the widest wedge along edge {edge:?} cannot be bounded, so unequal chamfer \
+                 sizes cannot be proved not to fold"
             ),
             Self::RegionUnproved { face } => write!(f, "face {face:?}'s region is not proved"),
             Self::Station { edge, cause } => write!(f, "along edge {edge:?}: {cause}"),

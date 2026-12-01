@@ -9134,3 +9134,46 @@ It was conservative (every conic piece halved to the whole turn) and is fixed. N
 - OCCT documentation (docs only): `ShapeUpgrade_ShapeDivideClosed` splits a closed face instead of moving its seam,
   which is the alternative this module avoids.
 - Fornjot was not checked: no local copy, and the cost was not justified once truck and the OCCT docs had answered.
+
+
+## BL54b as built (12-01)
+
+Chamfers of unequal sizes on curved supports take fixed offsets at a wedge where they cannot fold. This is the pin's `unfolded_wedge`, rewritten over scx's enclosures (`crates/scx-blend/src/wedge.rs`). A rim of one closed edge is read at its widest wedge, so its body does not depend on the seam; that departs from the pin.
+
+- `wedge::unfold` (chamfers only) runs after `measure_chain`. It leaves equal sizes at the chain wedge, now marked fixed. For unequal setbacks on an open chain with no planar link, it measures the chamfer at `unfolded_wedge(narrowest, [d1, d2], widest, 1000·tol)`. That is the least wedge past the chain's at which neither setback falls below the margin, anywhere up to the chain's widest wedge.
+- `widest_wedge` bounds the widest wedge from above. It encloses the cosine between the two faces' natural normals over the boxes the pcurves reach on a piece of the edge (`Curve2::enclose_over`, `Surface::normal_over`), signed by the uses' senses. It halves the piece with the lowest cosine until that end is within tol/(d1+d2) of the least cosine proved at a point, until the bound is clear of the fold (open chains only), or until 4096 pieces. It rounds the result up. It charges one budget unit per enclosure.
+- A closed single-edge rim, equal or unequal, is read at its widest station, never at the middle opposite the seam. The pieces that may still hold the least cosine form runs, and each run is searched by golden section on the cosine read at single parameters; the least found sets the wedge. A run that reads level to rounding at four points is taken as level. The station depends only on the geometry. Measured there, no station opens past it, so it cannot fold. The pin reads the middle, and the truth (seam-free) wins here.
+- Two cases are refused by name, as `trace_wedge_unbounded` (Unsupported): an edge without two pcurve uses, and a cosine not enclosed above -1.
+- A run is held (stationwise) only where its link is not fixed: conflicting planar wedges, as in the pin, and unequal sizes on a chain with a planar link (row BL54c; the pin has no fold guard there either).
+- For: the tilted bar's second setback no longer folds. Its body is the same at every seam (0°, 37°, 90°). 2893-elliptical leaves its held state and builds 1725.224872, equal to the pin's volume (was 1727.533256); its widest station and its middle coincide by symmetry.
+- Against: on 2893-elliptical the bisection runs to the gap, because the station must be localised, not only bounded. The early stop applies only to open chains.
+- Adversarial check: "two near-equal maxima in different runs could swap with the seam." Each run is refined to its own local least, and the least over runs is taken, so a swap changes the wedge only by rounding. "A bound within the gap moves the offsets": the bound lies above the true widest wedge, so the margin still holds.
+
+### Deliberate test changes
+
+- `a_chamfer_holds_its_setbacks_where_the_wedge_varies` (tests/size.rs) is replaced by `an_unequal_chamfer_takes_offsets_that_do_not_fold_where_the_wedge_varies`. The new test expects an offsets section whose setbacks stay positive and drift by more than 1e-2. On the same supports and spine it still checks held setbacks and the certified net.
+- `an_equal_chamfer_keeps_its_offsets_where_the_wedge_varies` (BL54a, tests/size.rs): the closed rim is read at its widest wedge, so the size holds there and grows elsewhere. The least setback is now 1 (to 1e-9) instead of below 1.
+- `a_held_setback_chamfer_on_a_closed_rim_is_the_same_wherever_the_seam_lies` (tests/insert.rs) is kept with seams 0°, 37° and 90°. Only its comment changes: fixed offsets at the widest wedge instead of held setbacks.
+- New unit tests: `wedge::tests::equal_setbacks_keep_the_narrowest_wedge` and `unequal_setbacks_move_past_where_they_fold`.
+
+### Outcome changes
+
+- t_fillets and t_blend_replay counts: unchanged. bbench chamfer: 27/0/0 before and after. All truth volumes are unchanged.
+- 2893-elliptical (unequal, no truth): V 1727.533256 to 1725.224872, the pin's.
+
+### Work counts (t_fillets units, main to branch)
+
+- 2893-elliptical: 7672 to 13125, the station's bisection.
+- Circular chamfer rims: about +27 each. 2797: 37 to 64. 2893 cone: 28 to 55. 2893 past-the-bottom: 22 to 49. 16019 chamfer: 37 to 68. 3753: 1761 to 1788. every-hole chamfers: +27 to +54.
+- 16654 (a chamfer crease, then a round): 37 to 141.
+- 4332 spline rim: 9347 to 7157. Fixed offsets are cheaper to trace than held setbacks.
+- Rounds and planar chains add no work.
+
+### Checks
+
+- fmt, `cargo clippy -p scx-blend --all-targets -- -D warnings`: clean. Full unfiltered nextest of scx-blend: 261 of 261 pass (1 skipped).
+
+### Open
+
+- BL54c: unequal sizes on a chain with a planar link stay held. The pin keeps the planar wedge there without a fold check.
+- The cost of localising the station on non-circular rims (2893-elliptical +5453).
