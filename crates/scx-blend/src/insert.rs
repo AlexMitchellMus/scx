@@ -70,7 +70,7 @@
 use core::fmt;
 use std::sync::Arc;
 
-use scx_brep::op::{Cx, Done, Report};
+use scx_brep::op::{Cx, Done, Report, sampled_warnings};
 use scx_brep::{
     Brep, Changes, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, FinishCause,
     LineageError, LoopRecord, Origin, TableFull, UseGeom, VertexId, VertexRecord,
@@ -924,7 +924,10 @@ fn blend_once(
                 made => made?,
             };
         return Ok(Blended {
-            done: Done::new(out, changes, Report::empty(budget.used())),
+            done: {
+                let report = reported(&out, budget.used());
+                Done::new(out, changes, report)
+            },
             made,
             fills,
         });
@@ -1000,10 +1003,19 @@ fn blend_once(
     }
     made.sort_by_key(|m| m.chain);
     Ok(Blended {
-        done: Done::new(at, changes, Report::empty(budget.used())),
+        done: {
+            let report = reported(&at, budget.used());
+            Done::new(at, changes, report)
+        },
         made,
         fills,
     })
+}
+
+/// A blend's report of `work` units: a warning for each entity of `body` that is Sampled
+/// (04 §1, 12-01), naming its owed proof and so the pin method it was built by.
+fn reported(body: &Brep, work: u64) -> Report<NoItems> {
+    Report::new(sampled_warnings(body), Vec::new(), Vec::new(), work)
 }
 
 /// The edges the concave pass made (absent from `body`) that the convex pass's `plan` of

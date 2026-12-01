@@ -34,7 +34,7 @@ use scx_brep::{
     Fin, LoopRecord, RegionId, ShellId, ShellRecord, TableFull, UseGeom, VertexId, VertexRecord,
 };
 use scx_curve::{Curve, Curve2};
-use scx_num::cert::{Basis, Cert, Claim, EdgeEnd, MAX_READS, Method, Reads, Recorded};
+use scx_num::cert::{Basis, Cert, Claim, EdgeEnd, MAX_READS, Method, Owed, Reads, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
@@ -152,6 +152,18 @@ tags! {
         Certified = 1, "certified";
         Unproven = 2, "unproven";
         Stated = 3, "stated";
+        Sampled = 4, "sampled";
+    }
+}
+
+tags! {
+    /// [`Owed`] on the wire: the proof a [`Basis::Sampled`] record owes.
+    enum OwedKind: "owed" {
+        RibTrace = 0, "rib_trace";
+        OverflowNotLine = 1, "overflow_not_line";
+        SetbackNotPlanar = 2, "setback_not_planar";
+        TraceAtSeam = 3, "trace_at_seam";
+        RailsCross = 4, "rails_cross";
     }
 }
 
@@ -305,6 +317,16 @@ fn put_recorded<S: Sink>(w: &mut S, rec: Option<&Recorded>) -> Result<(), WriteE
         Basis::Unproven(c) => {
             w.tag(BasisKind::Unproven);
             put_cert(w, &c)?;
+        }
+        Basis::Sampled { owed } => {
+            w.tag(BasisKind::Sampled);
+            w.tag(match owed {
+                Owed::RibTrace => OwedKind::RibTrace,
+                Owed::OverflowNotLine => OwedKind::OverflowNotLine,
+                Owed::SetbackNotPlanar => OwedKind::SetbackNotPlanar,
+                Owed::TraceAtSeam => OwedKind::TraceAtSeam,
+                Owed::RailsCross => OwedKind::RailsCross,
+            });
         }
     }
     Ok(())
@@ -516,6 +538,15 @@ fn take_recorded<R: Source>(r: &mut R) -> Result<Option<Arc<Recorded>>, ReadErro
         BasisKind::Stated => Basis::Stated,
         BasisKind::Certified => Basis::Certified(take_cert(r)?),
         BasisKind::Unproven => Basis::Unproven(take_cert(r)?),
+        BasisKind::Sampled => Basis::Sampled {
+            owed: match r.tag()? {
+                OwedKind::RibTrace => Owed::RibTrace,
+                OwedKind::OverflowNotLine => Owed::OverflowNotLine,
+                OwedKind::SetbackNotPlanar => Owed::SetbackNotPlanar,
+                OwedKind::TraceAtSeam => Owed::TraceAtSeam,
+                OwedKind::RailsCross => Owed::RailsCross,
+            },
+        },
     };
     Ok(Some(Arc::new(Recorded { acc, basis })))
 }

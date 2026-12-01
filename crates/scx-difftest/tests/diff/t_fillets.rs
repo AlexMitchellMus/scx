@@ -22,7 +22,10 @@
 //! truth. A built body with a round closed at a tangent vertex (its accuracy a backward bound)
 //! breaks the contract unless it passes [`forward::check`] (research 80 `BL52e`).
 //! A count line is `key outcome verdict pin=<pin's category> <cause>`, the cause being
-//! scx's name for a call it does not build (`-` for a build). `SCX_BLESS_FILLETS=1` rewrites the file. The whole table, scx and pin side by side,
+//! scx's name for a call it does not build (`-` for a build). A build by a ported method scx
+//! has not certified (`Basis::Sampled`, 04 §1 12-01) lands `built sampled pin=<..> owed=<Kind>`
+//! when it meets its truth or, with none, the pin's volume, and fails the gate otherwise;
+//! it ranks below a certified build, so a certified call turning Sampled fails too. `SCX_BLESS_FILLETS=1` rewrites the file. The whole table, scx and pin side by side,
 //! goes to `fillets_outcomes.txt` in the test's temporary directory.
 //!
 //! **Transformed variants** (research 74 MR1, ignored: the slow tier). Every call scx builds,
@@ -42,12 +45,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use serde_json::Value as Json;
 
 use super::pin_record::tree;
+use super::sampled;
 use scx_blend::{
     BlendAsk, BlendOptions, Chamfer, EdgeLaw, InsertError, SetBack, Size, edge_faces_along,
 };
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, VertexId};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::consts::ZONE_DEFAULT;
 use scx_num::error::ErrorKind;
 use scx_num::units::Length;
@@ -115,6 +120,8 @@ enum Land {
         contract: Result<(), String>,
         /// scx's work units (none for the pin).
         work: u64,
+        /// The least proof the body owes, where it is Sampled (04 §1, 12-01).
+        owed: Option<Owed>,
     },
     Setback(String),
     Unsupported(String),
@@ -141,8 +148,10 @@ impl Land {
                 volume,
                 contract,
                 work,
+                owed,
             } => format!(
-                "w={work} {}{}",
+                "w={work}{} {}{}",
+                owed.map_or_else(String::new, |o| format!(" owed={o}")),
                 match volume {
                     Ok(v) => format!("V={v:.6}"),
                     Err(e) => format!("V? {e}"),
@@ -166,6 +175,8 @@ impl Land {
 enum Verdict {
     Missed,
     None,
+    /// A Sampled build that meets its truth or the pin's mass (`built sampled`).
+    Sampled,
     Met,
 }
 
@@ -190,11 +201,40 @@ fn verdict(c: &Call, l: &Land) -> Verdict {
     }
 }
 
+/// The verdict on scx's landing beside the pin's: a Sampled build lands `sampled` where it
+/// meets its truth or, with no truth, the pin's volume ([`sampled::passes`]), and `MISSED`
+/// otherwise, so the gate fails it as a built body missing its truth.
+fn judged(c: &Call, scx: &Land, pin: &Land) -> Verdict {
+    let v = verdict(c, scx);
+    let Land::Built {
+        volume,
+        owed: Some(_),
+        ..
+    } = scx
+    else {
+        return v;
+    };
+    if c.refusal_expected {
+        return Verdict::Missed;
+    }
+    let pin_volume = match pin {
+        Land::Built { volume: Ok(p), .. } => Some(*p),
+        _ => None,
+    };
+    let met = c.truth.as_ref().map(|_| v == Verdict::Met);
+    if sampled::passes(met, volume.as_ref().ok().copied(), pin_volume) {
+        Verdict::Sampled
+    } else {
+        Verdict::Missed
+    }
+}
+
 /// The rank a landing holds in the count (higher is further on).
 fn rank(cat: &str, v: Verdict) -> u8 {
     match (cat, v) {
         (_, Verdict::Met) => 6,
         ("built", Verdict::None) => 5,
+        ("built", Verdict::Sampled) => 4,
         ("setback", _) => 4,
         ("unsupported", _) => 3,
         ("built", Verdict::Missed) => 2,
@@ -621,6 +661,7 @@ fn scx_run(c: &Call) -> Land {
                 volume: scx_volume(&body),
                 contract,
                 work,
+                owed: sampled::owed(&body),
             }
         }
         Err(e) => landed(&e),
@@ -773,6 +814,7 @@ fn pin_run(c: &Call) -> Land {
             volume: body.volume(ACCURACY).map_err(|e| e.to_string()),
             contract: Ok(()),
             work: 0,
+            owed: None,
         },
         Err(e) if e.contains("nsupported") || e.contains("not ported") => Land::Unsupported(e),
         Err(e) => Land::Refused(e),
@@ -844,7 +886,7 @@ fn run_all(cs: &[Call]) -> Vec<Row> {
                         let pin = guarded(|| pin_run(c));
                         let row = Row {
                             key,
-                            verdict: verdict(c, &scx),
+                            verdict: judged(c, &scx, &pin),
                             pin_verdict: verdict(c, &pin),
                             scx,
                             pin,
@@ -879,6 +921,7 @@ fn row_line(r: &Row) -> String {
 /// The cause a count line carries: scx's name for a call it does not build, `-` for a build.
 fn cause(l: &Land) -> String {
     match l {
+        Land::Built { owed: Some(o), .. } => format!("owed={o}"),
         Land::Built { .. } => "-".into(),
         l => l.why(),
     }
@@ -889,6 +932,7 @@ fn verdict_name(v: Verdict) -> &'static str {
         Verdict::Met => "truth",
         Verdict::Missed => "MISSED",
         Verdict::None => "-",
+        Verdict::Sampled => "sampled",
     }
 }
 
@@ -1191,6 +1235,7 @@ fn fillets_corpus_progress() {
             let v = match *v {
                 "truth" => Verdict::Met,
                 "MISSED" => Verdict::Missed,
+                "sampled" => Verdict::Sampled,
                 _ => Verdict::None,
             };
             rank(c, v)

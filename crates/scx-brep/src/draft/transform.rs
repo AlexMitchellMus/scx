@@ -262,7 +262,7 @@ impl Bounds {
         })
     }
 
-    /// `rec`'s image: `None` where it is within the resolution; `Overflow` naming `entity`
+    /// `rec`'s image: `None` where it is within the resolution (never for a Sampled record); `Overflow` naming `entity`
     /// where the scaled bound is not finite.
     fn map(&self, rec: Option<&Arc<Recorded>>, entity: Entity) -> Result<Option<Arc<Recorded>>> {
         let Some(rec) = rec else {
@@ -273,7 +273,8 @@ impl Bounds {
             return Ok(Some(Arc::clone(rec)));
         }
         let acc = rec.acc.length() * self.grow;
-        if acc.mm() <= self.zone.mm() {
+        // a Sampled record stays at any size: dropping it would read as a bound
+        if acc.mm() <= self.zone.mm() && rec.basis.owed().is_none() {
             return Ok(None);
         }
         let scaled = |mut c: Cert| {
