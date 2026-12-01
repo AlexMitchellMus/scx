@@ -11031,8 +11031,8 @@ twin gone too, the gate loses about 150 s of test time on that pair alone. No wo
 | XT12b | The sample's torus families: rank cases by measured cost or give the torus families a case set the sample can afford (a torus against one box), so no sampled part is over ~30 s; the full sweep keeps every case | the nine slow sampled parts (~900 s summed; the gate's floor from 186 s to the next test, ~119 s) | XT12c helps | Opus |
 | XT12c | `widening_tiny` on the hot path: drop `#[cold]`/`#[inline(never)]` (measure), or a shorter exact form for the common end near 1e-300, bit for bit against the current one over its whole range | seam_step (13-14%), hole_rim/ellipse_rim/slant_rim (15-18%), drum, algebra | none | Opus |
 | XT12d | The tests judge one certified volume, not two: `holds`/`judge` take the volume the contract certified when its accuracy is enough, or the contract takes the asked accuracy | algebra, api_cases, drum (est. 20-40% of each, the second enclosure) | none | Sonnet |
-| XT12e | The blend net's own `Ser` (scx-surface `blend::net::ser`) gets the same index walk as scx-mass's | hole_rim, ellipse_rim, slant_rim (7-9% self) | none | Sonnet |
-| XT12f | `Ser` by reference and sized to its degree (no 880-byte copy and zeroing per operation: memmove/memset 10% on the sphere-pole test) | api_cases sphere pole, drum, algebra | none | Opus |
+| XT12e | The blend net's own `Ser` (scx-surface `blend::net::ser`) gets the same index walk as scx-mass's. Built 12-01 ("XT12e/f as built") | hole_rim, ellipse_rim, slant_rim (7-9% self) | none | Sonnet |
+| XT12f | `Ser` by reference and sized to its degree (no 880-byte copy and zeroing per operation: memmove/memset 10% on the sphere-pole test). Built 12-01 ("XT12e/f as built") | api_cases sphere pole, drum, algebra | none | Opus |
 
 Open: the lofted-neck and drum-shell offset tests were not profiled; `seam_step`'s double build (a
 determinism check) could move to one small case.
@@ -11215,3 +11215,55 @@ move) was already a deviation for speed with the same values. This keeps the val
 purpose and only shortens it.
 
 Open: none for this row. The `Ivl` multiply itself (7-19% in XT12) is untouched.
+
+## XT12e/f as built (12-01)
+
+**What was built.** XT12e: the blend net's `Ser` (scx-surface `blend::net::ser`, degree 5, 80 bytes)
+multiplies by walking both coefficient arrays with zipped iterators, as XT12 did for scx-mass. The
+exact-zero skip and the order of the sums are unchanged. XT12f: scx-mass's `Ser` takes its capacity as a
+const parameter, `Ser<const L: usize = LEN>`. `LEN` holds degree 9 (55 intervals, 880 bytes). `SMALL`
+serves degree 4: a cell at its first order, the remainder one degree above it, a strip, a vertex, a join
+length and the crossing lines. It holds 21 intervals (degree 5, so a lifted constant's derivative still
+reaches degree 4). `patch` and `enclose` choose the least capacity the degree fits, and the order-8 cells
+keep `LEN`. Every operation's body takes its operands by reference (`sum`, `difference`, `product`,
+`quotient`, `scale(&self)`); the by-value `Add/Sub/Mul/Div` that `Ring` asks for are inlined wrappers
+over them. `recip` walks the capacity's own `TERMS` table.
+
+**For.** The copy and the zeroing per operation shrink to the degree in use. A smaller capacity gives the
+same bits at or below its degree, because each coefficient reads only coefficients of no higher degree.
+So the change is the same values with less memory traffic. `const _: () = assert!(STRIP_ORDER <=
+SMALL_TOP)` keeps the strip inside the small capacity. **Against.** The two `Ser` types stay separate:
+one is a 1-D series to degree 5, the other is 2-D to degree 9, and a shared type would carry both
+shapes' indexing. A shared type is not the clean answer. Clippy's `op_ref` rules out `&a * &b` on a
+`Copy` type, so the call sites keep by-value operators and the reference form lives in the bodies.
+
+**Instructions** (`perf stat -e cpu_core/instructions/u`, main box, `taskset -c 2,4`, the same binaries
+built at 63d824bd and at the branch; `algebra` with `SCX_ALGEBRA_SAMPLE=1`):
+
+| Test | Before | After | Change | Wall s before | after |
+|---|---|---|---|---|---|
+| `hole_rim` (3 tests) | 2.073e12 | 2.034e12 | -1.9% | 107 | 142 |
+| `ellipse_rim` (3 tests) | 1.053e12 | 1.047e12 | -0.6% | 107 | 129 |
+| `slant_rim` (3 tests) | 1.198e12 | 1.184e12 | -1.2% | 62 | 110 |
+| `api_cases` sphere poles (`_cuts_its_cap_whole`) | 2.426e12 | 2.112e12 | -13.0% | 210 | 367 |
+| `drum` radial through holes | 1.168e12 | 1.102e12 | -5.6% | 89 | 173 |
+| `algebra` `commutativity_of_union::part_3` | 0.981e12 | 0.975e12 | -0.6% | 83 | 96 |
+
+The after runs shared the host with the five-crate nextest, so their wall times are noise; the instruction
+counts are not. The rims gain little from XT12e (about 1-2%): their 7-9% self time in the product was mostly
+the interval multiplies, which the walk does not remove. No work is added on any path. The order-8 cells
+run exactly as before, and the others do less.
+
+**Tests.** Added: `scx_mass::tseries::tests::the_capacity_forms_are_the_old_ones_bit_for_bit`. It runs
+20,000 random pairs at each capacity, compares against the pre-change forms (add, sub, mul, div,
+deriv_t/s, scale and a chain) and checks every coefficient and the degree bit for bit. Also added:
+`scx_surface::blend::net::ser::tests::the_index_walk_product_is_the_old_one_bit_for_bit`, which checks
+50,000 random pairs against the indexed product. None changed or removed. Both run in under a second, so
+they are kept.
+
+**Checks.** fmt is clean. clippy `-p scx-mass -p scx-surface --all-targets -D warnings` is clean.
+`xtask lint` is clean. The full scx-difftest gave 567 passed and 1 skipped. The full nextest of scx-mass,
+scx-surface, scx-blend, scx-boolean and scx-offset gave 1686 passed and 20 skipped on the main box. scx-num is not touched, so wasm
+was not run.
+
+Open: none for these rows.
