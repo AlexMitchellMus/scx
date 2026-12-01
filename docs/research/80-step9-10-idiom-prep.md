@@ -11623,3 +11623,24 @@ call changes.
   derivative.
 - **Tests.** Added `a_nurbs_loop_of_many_spans_has_its_area_decided` (scx-brep; it now guards `adapt_sign`). None
   changed or removed. `booleans_count.txt` re-blessed (the two lines above).
+
+## BL29 as built (12-01)
+
+BL29 (every edge of a convex polyhedron chamfered, each vertex a plane-only corner in closed form, no setback search) was built inside BL22 (80 BL22 as built). What remained was the proof against the brep-bench octahedron cases, which had no recipe because the recipe layer had no polyhedron constructor. This row adds that constructor and the closed-form test, and changes no library code.
+
+**The pin.** `classify_chamfer` has per-count cases and sends four or more non-coplanar chamfers to the old patches (F4, F14). It has no polyhedron constructor in `solidcore-ops` (only `smlib`'s kernel `convex_polyhedron`, not exported), so the pin side of the recipe is refused by name (`no pin polyhedron constructor`). BL22's polytope clipping replaced the per-count cases; one implementation serves both corner options and every count, and a result is built (and checked: `Class::Solid`, contract with contacts refused) or refused by name under BL22b. No Unknown tier.
+
+**Built.**
+- `Solid::Polyhedron { corners, rings }` in the bench recipe layer, read by `scx_make::polyhedron` (the pin side refuses). `octahedron(a)` is `|x|+|y|+|z| <= a`.
+- Recipes `chamfer/octahedron-all-edges` (`ChamferCorner::Facet`) and `chamfer/octahedron-all-edges-mitered` (the default `Mitre`): every edge `Meas::Equal(sqrt 6)`. A recipe for `fillet/octahedron-all-edges` (`Round(2)`); `rectangular-pyramid-all-edges` stays without one.
+- Test `the_octahedron_chamfered_everywhere_has_the_closed_form_volume` (scx-blend `chamfer_apex.rs`): r 10, d = sqrt 6. Mitred: 20 faces, volume 2944/3. Facet: 26 faces, volume 2752/3 (the case's closed forms, not polytope sums).
+
+**Result (bbench, `--no-pin`, truth at 1e-6).** Both chamfer cases build (`scx 1/0/0` each) with the closed-form volume and area. The fillet case builds a wrong body (`dV 2.3e-2, dA 2.7e-2`): four rounds meeting at an octahedron vertex are not closed by the sphere patch. It is a finding, not fixed here (Open).
+
+**Work.** No library code changed, so every existing path's count is unchanged by construction (the blend code in `t_fillets` is the same binary code; no perf stat of `t_fillets` was taken for that reason). New: `perf stat -e instructions:u` of `bbench` on one case, recipe plus scx build plus the volume and area measure: 874.4 M (facet) and 877.2 M (mitred); an empty selection of the same binary is 4.5 M.
+
+**Tests.** Added `the_octahedron_chamfered_everywhere_has_the_closed_form_volume`. None changed or removed.
+
+**Checks.** `cargo fmt --check` clean; `cargo clippy -p scx-blend -p scx-bench --all-targets -- -D warnings` clean; `cargo nextest run -p scx-blend -p scx-offset`: 495 passed, 6 skipped; `cargo run -q -p xtask -- lint`: `lint: passed`. Difftest not run (no blend code outside the bench changed).
+
+**Open.** The fillet octahedron's wrong body: find why the four-round vertex is not closed by the sphere patch, then build it or refuse by name. `rectangular-pyramid-all-edges` needs a recipe (a polyhedron with a skew vertex: the facet is refused, the mitre builds).

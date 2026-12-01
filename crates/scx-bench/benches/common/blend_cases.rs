@@ -61,6 +61,12 @@ pub enum Solid {
         holes: Vec<Vec<Pc>>,
         height: f64,
     },
+    /// The solid bounded by planar faces, given by its corners and by each face's ring of
+    /// corner indices, counter-clockwise seen from outside.
+    Polyhedron {
+        corners: Vec<Pt>,
+        rings: Vec<Vec<usize>>,
+    },
 }
 
 pub enum Pick {
@@ -115,6 +121,33 @@ pub enum Lookup {
 
 pub fn part(p: Part) -> Solid {
     Solid::Part(p)
+}
+
+/// The octahedron `|x| + |y| + |z| <= a`: corners `+x, -x, +y, -y, +z, -z`.
+fn octahedron(a: f64) -> Solid {
+    Solid::Polyhedron {
+        corners: vec![
+            [a, 0.0, 0.0],
+            [-a, 0.0, 0.0],
+            [0.0, a, 0.0],
+            [0.0, -a, 0.0],
+            [0.0, 0.0, a],
+            [0.0, 0.0, -a],
+        ],
+        rings: [
+            [0, 2, 4],
+            [2, 1, 4],
+            [1, 3, 4],
+            [3, 0, 4],
+            [2, 0, 5],
+            [1, 2, 5],
+            [3, 1, 5],
+            [0, 3, 5],
+        ]
+        .iter()
+        .map(|r| r.to_vec())
+        .collect(),
+    }
 }
 
 pub fn blk(o: Pt, size: Pt) -> Solid {
@@ -572,9 +605,26 @@ pub fn lookup(id: &str) -> Option<Lookup> {
         ("fillet", "nurbs-cylinder-rim") => no(
             "the side is a rational B-spline surface; the recipe layer has no NURBS constructor and the case forbids a cylinder",
         ),
-        ("fillet", "octahedron-all-edges")
-        | ("chamfer", "octahedron-all-edges" | "octahedron-all-edges-mitered")
-        | ("fillet", "rectangular-pyramid-all-edges") => no(POLYHEDRON),
+        // BL29: every edge chamfered by the distance sqrt 6 on both faces; the four chamfers at
+        // each corner are cut by a square (the facet) or run on to meet at the point (the mitre)
+        ("chamfer", "octahedron-all-edges") => Some(Lookup::Plan(Plan {
+            base: octahedron(10.0),
+            steps: vec![St::Blend {
+                asks: vec![ask(Pick::All, Meas::Equal(6.0_f64.sqrt()))],
+                facet: true,
+            }],
+        })),
+        ("chamfer", "octahedron-all-edges-mitered") => plan(one(
+            octahedron(10.0),
+            vec![],
+            vec![ask(Pick::All, Meas::Equal(6.0_f64.sqrt()))],
+        )),
+        ("fillet", "octahedron-all-edges") => plan(one(
+            octahedron(10.0),
+            vec![],
+            vec![ask(Pick::All, Meas::Round(2.0))],
+        )),
+        ("fillet", "rectangular-pyramid-all-edges") => no(POLYHEDRON),
         ("fillet", "parabolic-cylinder-rim") => plan(one(
             cyl([0.0; 3], 5.0, 10.0),
             vec![],
@@ -1041,6 +1091,15 @@ pub fn scx_pc(p: &Pc) -> scx_planar::Segment {
 
 pub fn scx_solid(s: &Solid, doc: Document) -> Result<Brep, String> {
     match s {
+        Solid::Polyhedron { corners, rings } => {
+            let pts: Vec<_> = corners
+                .iter()
+                .map(|c| scx_num::vector3d::Point3::new(c[0], c[1], c[2]))
+                .collect();
+            scx_make::polyhedron(&pts, rings, &doc)
+                .map(|m| m.body)
+                .map_err(|e| e.name().to_string())
+        }
         Solid::Part(p) => scx_part(p, doc),
         Solid::Prism {
             frame,
@@ -1310,6 +1369,7 @@ fn placed_body(b: ops::Body, f: &TFrame) -> Result<ops::Body, String> {
 
 pub fn pin_solid(s: &Solid) -> Result<ops::Body, String> {
     match s {
+        Solid::Polyhedron { .. } => Err("no pin polyhedron constructor".to_string()),
         Solid::Part(p) => {
             let (o, rest) = if is_world(&p.frame) {
                 (p.frame.origin, None)
