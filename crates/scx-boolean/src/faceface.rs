@@ -59,6 +59,7 @@ use scx_ssi::general::{self, End, Ends, NodeKind, OnSurface, Traced};
 use scx_surface::{Closed, Surface, SurfaceKind};
 
 use crate::boolean::Interference;
+use crate::build::circle_gap;
 use crate::contact::{On, Span, Touched};
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported};
 use crate::geom::{Operands, Side, edge_foot, face_foot, read_as, recorded};
@@ -2123,6 +2124,74 @@ fn along_ends(
     Ok(true)
 }
 
+/// Whether the piece of `curve` over `t`, judged along the boundary edge `e` of `of`, lies
+/// within `reach` of that edge over its whole length (a touch the edge stands for). A circle
+/// along a circular edge is decided by a certificate (`MR1e`: the coaxial sweeps' rims lying on
+/// a prism's coplanar cap): [`circle_gap`]'s bound on the two circles, and the piece's
+/// angles on the edge's circle inside the edge's interval, by `reach` over its radius. Any
+/// other pair by its two ends ([`along_ends`]).
+#[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
+fn on_edge(
+    ops: Operands<'_>,
+    ix: &Index,
+    of: Of<'_>,
+    curve: &Curve,
+    t: Extent1d,
+    e: EdgeId,
+    reach: f64,
+    acc: Option<Accuracy>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    if let Curve::Circle(a) = curve
+        && let Some(ed) = ops.of(of.side).edge(e)
+        && let EdgeShape::Curve {
+            curve: Curve::Circle(b),
+            interval,
+        } = ed.shape()
+    {
+        return Ok(circle_on_arc(a, t, b, *interval, reach));
+    }
+    along_ends(ops, ix, of, curve, t, acc, budget, stop)
+}
+
+/// Whether every point of `a` over `t` is within `reach` of `b` over `interval`: the two
+/// circles within `reach` everywhere by [`circle_gap`] (either sense), and `a`'s piece, read
+/// as angles on `b`, inside `interval` widened by the angle `reach` spans on `b`.
+pub(crate) fn circle_on_arc(
+    a: &scx_curve::Circle,
+    t: Extent1d,
+    b: &scx_curve::Circle,
+    interval: Extent1d,
+    reach: f64,
+) -> bool {
+    let (za, zb) = (
+        a.frame().z().as_vec() * a.sense().sign(),
+        b.frame().z().as_vec() * b.sense().sign(),
+    );
+    // `a` runs the way `b` does when their normals by sense agree.
+    let flip = if za.dot(zb) >= 0.0 { 1.0 } else { -1.0 };
+    let rb = b.radius().mm();
+    if circle_gap(b, a, flip) > reach || rb <= reach {
+        return false;
+    }
+    let len = t.max() - t.min();
+    if interval.max() - interval.min() >= TAU {
+        return true;
+    }
+    // `a`'s start as an angle on `b` (its x axis in `b`'s (x, sense y)).
+    let fb = b.frame();
+    let d = a.point(if flip > 0.0 { t.min() } else { t.max() }) - fb.origin();
+    let at = fmath::atan2(
+        d.dot(fb.y().as_vec()) * b.sense().sign(),
+        d.dot(fb.x().as_vec()),
+    );
+    let slack = reach / rb;
+    let lo = interval.min() - slack;
+    let start = lo + (at - lo).rem_euclid(TAU);
+    start + len <= interval.max() + slack
+}
+
 /// The kept pieces of one stage-2 span, into `out`.
 fn lying(
     ops: Operands<'_>,
@@ -2232,7 +2301,9 @@ fn lying(
             // boundary. A piece within coincidence of a boundary edge over its whole length,
             // its ends included, is a touch on that boundary (the pin's rule for a curve on a
             // coplanar face; 04 SS4's depth rule): the boundary edge stands for it.
-            if along.is_some() && along_ends(ops, ix, of[0], curve, t, worst, budget, stop)? {
+            if let Some(e) = along
+                && on_edge(ops, ix, of[0], curve, t, e, reach, worst, budget, stop)?
+            {
                 continue;
             }
             return Err(BooleanError::Defect(BooleanDefect::LooseSpan {

@@ -362,3 +362,79 @@ fn two_spheres_are_not_swept_yet() {
         "{e:?}"
     );
 }
+
+/// `MR1e` (research 74 §80.5): the coaxial sweeps whose union once refused with
+/// `Defect(LooseSpan)` (the frustum turned and scaled by 0.3, the slot a million out), and
+/// their kin, against their closed forms. Moved along its own axis by `d`, a body whose
+/// sections along the axis never grow past its base fills itself plus a prism of its
+/// largest section: a block `10 x 6 x 4` gives `240 + 60 d`; a cylinder `r 3, h 7` gives
+/// `9 pi (7 + d)`; the frustum `R 4, r 2, h 5` gives its own `28 pi 5 / 3` plus `16 pi d`;
+/// the slot (stadium `10 x 6` less a hole `r 1.5`, height 3) gives its region times
+/// `3 + d`. Areas likewise: the two ends plus the side over the new height (the frustum's
+/// cone kept, its big rim's cylinder added). Under each map (turned, mirrored, scaled by 3
+/// and 0.3, far) both scale by `s^3` and `s^2`; the band is the measure's stated error
+/// plus the map's rounding, never a number chosen to pass.
+#[test]
+fn coaxial_sweeps_under_maps_are_their_closed_forms() {
+    use scx_testkit::relations::{self as rel, Map};
+    let doc = doc();
+    let shapes = rel::shapes(&doc).unwrap();
+    // The stock frame's axis (`rel::shapes`), and its length.
+    let z = Vec3::new(0.2, -0.3, 1.0);
+    let zl = z.length();
+    let slot_region = 60.0 + 9.0 * PI - 2.25 * PI;
+    let slot_rim = 20.0 + 6.0 * PI + 3.0 * PI;
+    let truth = |name: &str, d: f64| -> Option<(f64, f64)> {
+        Some(match name {
+            "block" => (240.0 + 60.0 * d, 120.0 + 32.0 * (4.0 + d)),
+            "cylinder" => (9.0 * PI * (7.0 + d), 18.0 * PI + 6.0 * PI * (7.0 + d)),
+            "frustum" => (
+                28.0 * PI * 5.0 / 3.0 + 16.0 * PI * d,
+                20.0 * PI + 6.0 * PI * 29f64.sqrt() + 8.0 * PI * d,
+            ),
+            "slot" => (
+                slot_region * (3.0 + d),
+                2.0 * slot_region + slot_rim * (3.0 + d),
+            ),
+            _ => return None,
+        })
+    };
+    let mut maps = vec![Map::IDENTITY];
+    maps.extend(rel::wide_maps());
+    let mut held = 0;
+    for (name, body) in &shapes {
+        for k in [0.5_f64, 3.0, -2.0] {
+            let Some((v0, a0)) = truth(name, k.abs() * zl) else {
+                continue;
+            };
+            for m in &maps {
+                let label = format!("{name} along {k} {}", m.name);
+                let moved = if m == &Map::IDENTITY {
+                    body.clone()
+                } else {
+                    rel::moved(body, m).unwrap()
+                };
+                let s = sweep(&moved, m.vector(z * k)).unwrap_or_else(|e| panic!("{label}: {e:?}"));
+                let got = rel::measure(&s.body).unwrap_or_else(|e| panic!("{label}: {e}"));
+                let sc = m.scale;
+                let (v, a) = (v0 * sc * sc * sc, a0 * sc * sc);
+                // The body's recorded accuracy and the map's rounding as a displacement
+                // (the relations' bands): volume within A δ, area within 2 A δ / ρ.
+                let delta = got.accuracy + m.rounding(&got);
+                let rho = 3.0 * got.volume / got.area;
+                assert!(
+                    (got.volume - v).abs() <= got.volume_err + got.area * delta,
+                    "{label}: volume {}, closed form {v}",
+                    got.volume
+                );
+                assert!(
+                    (got.area - a).abs() <= got.area_err + 2.0 * got.area * delta / rho,
+                    "{label}: area {}, closed form {a}",
+                    got.area
+                );
+                held += 1;
+            }
+        }
+    }
+    assert_eq!(held, 4 * 3 * 6);
+}
