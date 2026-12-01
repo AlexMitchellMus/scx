@@ -183,6 +183,17 @@ pub enum Refusal {
         /// The path piece.
         piece: usize,
     },
+    /// A sweep's path piece carries a profile vertex along an edge not provably longer than
+    /// the resolution: the piece is about the resolution long (or an arc piece turns that
+    /// vertex through about that much), so the body would have an edge no longer than its
+    /// own accuracy. `length` is the edge's computed length; with its rounding bound it is
+    /// not above the resolution (80 "SW1 as built").
+    ShortPiece {
+        /// The path piece.
+        piece: usize,
+        /// The edge's computed length (mm).
+        length: f64,
+    },
     /// A sweep's arc piece turns `angle` radians: a whole turn or more (or so near one that
     /// its end sections are within the resolution) on a path that is not that one turn, so
     /// the swept profile would meet itself.
@@ -343,6 +354,7 @@ impl MakeError {
             Self::Refused(Refusal::Placement { .. }) => "placement",
             Self::Refused(Refusal::TightArc { .. }) => "tight_arc",
             Self::Refused(Refusal::MitresMeet { .. }) => "mitres_meet",
+            Self::Refused(Refusal::ShortPiece { .. }) => "short_piece",
             Self::Refused(Refusal::ArcTurn { .. }) => "arc_turn",
             Self::Refused(Refusal::ClosedTurned { .. }) => "closed_turned",
             Self::Unsupported(Unsupported::HelixPiece { .. }) => "helix_piece",
@@ -467,6 +479,10 @@ impl fmt::Display for MakeError {
             Self::Refused(Refusal::MitresMeet { piece }) => write!(
                 f,
                 "path piece {piece} is too short for the mitres at its ends: the walls would fold"
+            ),
+            Self::Refused(Refusal::ShortPiece { piece, length }) => write!(
+                f,
+                "path piece {piece} sweeps a profile vertex along an edge of {length} mm, not provably longer than the resolution"
             ),
             Self::Refused(Refusal::ArcTurn { piece, angle }) => write!(
                 f,

@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! The crease trim (research 80, rows `BL36c`, `BL36d`): where a rail leaves its face
+//! The crease trim (research 80, rows `BL36c`, `BL36d`, `BL36e`): where a rail leaves its face
 //! partway ([`Overflow::Leaves`]), or the round is wider than a face it rolls on
 //! ([`Overflow::Off`]) and the analytic roll-over does not take it, the round runs on past
 //! the face's edge and is cut where it meets the body's other faces (the creases), keeping
@@ -34,12 +34,26 @@
 //! - where the chain ends on a face at a vertex of three edges (an end face), that face's
 //!   plane.
 //!
-//! **Certified.** Every surface is exact: the planes, and the run's cylinder for a circular
-//! round; the Boolean's sections and its classification certify the rest. Nothing is fitted.
+//! **Turned (row `BL36e`).** A circular edge between faces coaxial with it (planes square
+//! to its axis, coaxial cylinders and cones) has the same section in every plane through
+//! the axis, so `W` is that section turned about the axis through the edge's sweep (a whole
+//! turn for a whole circle): its round is the exact torus, and its chord the exact cone,
+//! plane or cylinder. Each end is cut by its end face's plane: one through the axis ends the
+//! turn there; another (the pin's tangent end, a plane square to the radius) keeps the side
+//! towards the arc's middle, taken only where the section lies wholly past it at the vertex
+//! and wholly before it at the far end, and each rail off its own face crosses it on an
+//! edge at the vertex. A mitre between turned rounds is taken only in a plane through the
+//! axis. Because the region turns through the material about the axis, it may reach another
+//! feature there: a face it cuts that is not the edge's, one across a face the round is off,
+//! or one at the edge's ends is refused ([`RollWhy::Blocked`]).
+//!
+//! **Certified.** Every surface is exact: the planes, and the run's cylinder (a turned
+//! round's torus or cone) for a circular round; the Boolean's sections and its classification certify the rest. Nothing is fitted.
 //!
 //! **Refused by name** ([`RollWhy`]): a concave chain ([`RollWhy::Concave`], the region is
-//! added there, not taken), a chain with no trace ([`RollWhy::Chain`]), a curved edge or
-//! support ([`RollWhy::NotLine`], [`RollWhy::NotPlane`]), another section or size
+//! added there, not taken), a chain with no trace ([`RollWhy::Chain`]), an edge neither a line
+//! nor a circle, a degree-one NURBS line among them ([`RollWhy::NotLine`]), a support not a
+//! plane (for a circle: not coaxial, [`RollWhy::NotPlane`]), another section or size
 //! ([`RollWhy::Section`]), a corner that is no turn of two rounds or end face
 //! ([`RollWhy::Corner`]), a vertex not of three edges ([`RollWhy::Crowded`]), rounds that do
 //! not mirror at their turn ([`RollWhy::NotMirror`]), an edge too short for its two end
@@ -57,8 +71,8 @@ use scx_brep::{
     Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, Operand, Origin, Origins, VertexId,
 };
 
-use scx_curve::{Curve, Line};
-use scx_make::{MakeError, Span, extrude, polyhedron};
+use scx_curve::{Circle, Curve, Line};
+use scx_make::{MakeError, Span, Turn, extrude, polyhedron, revolve};
 use scx_num::budget::Budget;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
@@ -148,6 +162,54 @@ struct Round {
     /// The round's definition, for a chain off its face from the start (no trace to take it
     /// from): the supports are the faces' planes, each rail the edge's copy through a foot.
     blend: Option<Blend>,
+    /// For a circular edge, the turn it runs about (`start`, `dir`, `feet` and `circle` are
+    /// then those at the edge's start).
+    turned: Option<Turned>,
+}
+
+/// The turn of a circular edge: the section is the same in every plane through the axis,
+/// turned with the edge.
+#[derive(Clone, Copy)]
+struct Turned {
+    centre: Point3,
+    /// The unit axis, the edge running right-handed about it.
+    axis: Vec3,
+    radius: f64,
+    /// The angle from the edge's start to its end.
+    sweep: f64,
+    /// The edge is a whole circle.
+    whole: bool,
+}
+
+impl Turned {
+    /// `w` turned by `angle` about the axis.
+    fn turn(&self, w: Vec3, angle: f64) -> Vec3 {
+        let (s, c) = (fmath::sin(angle), fmath::cos(angle));
+        let a = self.axis;
+        w * c + a.cross(w) * s + a * (a.dot(w) * (1.0 - c))
+    }
+
+    /// The angle of the vertex `v` of `r` along the edge: 0 at its start.
+    fn angle(&self, r: &Round, v: VertexId) -> f64 {
+        if r.ends[0] == v { 0.0 } else { self.sweep }
+    }
+}
+
+/// `r`'s section where it reaches its end vertex `v`: the direction of the edge away from
+/// `v`, the feet and the circle's centre there.
+fn at_end(r: &Round, v: VertexId) -> (Vec3, [Vec3; 2], Option<(Vec3, f64)>) {
+    let Some(t) = r.turned else {
+        let d = if r.ends[0] == v { r.dir } else { -r.dir };
+        return (d, r.feet, r.circle);
+    };
+    let angle = t.angle(r, v);
+    let dir = t.turn(r.dir, angle);
+    let d = if r.ends[0] == v { dir } else { -dir };
+    (
+        d,
+        r.feet.map(|f| t.turn(f, angle)),
+        r.circle.map(|(c, rad)| (t.turn(c, angle), rad)),
+    )
 }
 
 /// One end plane of a round's region: through `at`, keeping `(p - at) . normal >= 0`.
@@ -260,7 +322,12 @@ pub(crate) fn crease(
     let mut regions = Vec::with_capacity(rounds.len());
     for r in &rounds {
         let mut cuts = [None; 2];
+        // a whole circle's region is its section turned a whole turn: no ends to cut
+        let whole = r.turned.is_some_and(|t| t.whole);
         for (k, v) in r.ends.into_iter().enumerate() {
+            if whole {
+                break;
+            }
             let cut = match end_cut(body, plan, &rounds, r, v, tol) {
                 Ok(c) => c,
                 Err(why) => return Err(refuse(why)),
@@ -269,11 +336,16 @@ pub(crate) fn crease(
                 *slot = Some(cut);
             }
         }
-        let [Some(c0), Some(c1)] = cuts else {
-            return Err(refuse(RollWhy::Short { edge: r.edge }));
-        };
         budget.charge(1)?;
-        let made = match region(r, [c0, c1], cx) {
+        let made = if let Some(t) = r.turned {
+            turned_region(r, &t, cuts, budget, cx)
+        } else {
+            let [Some(c0), Some(c1)] = cuts else {
+                return Err(refuse(RollWhy::Short { edge: r.edge }));
+            };
+            region(r, [c0, c1], cx)
+        };
+        let made = match made {
             Ok(Ok(w)) => w,
             Ok(Err(why)) => return Err(refuse(why)),
             Err(cause) => {
@@ -297,6 +369,11 @@ pub(crate) fn crease(
             chain: r.chain,
             cause: CreaseError::Boolean(e),
         })?;
+        if r.turned.is_some()
+            && let Some(face) = strayed(body, plan, r, &done.changes)
+        {
+            return Err(refuse(RollWhy::Blocked { face }));
+        }
         let k = u32::try_from(i + 1).unwrap_or(u32::MAX);
         let renumber = |o: Operand| {
             if o.raw() == 1 {
@@ -361,26 +438,55 @@ fn section(
     let Some(e) = body.edge(edge) else {
         return Ok(Err(RollWhy::NotLine { edge }));
     };
-    let EdgeShape::Curve {
-        curve: Curve::Line(l),
-        interval,
-    } = e.shape()
-    else {
+    let EdgeShape::Curve { curve, interval } = e.shape() else {
         return Ok(Err(RollWhy::NotLine { edge }));
+    };
+    let tol = cx.doc.resolution().approx().mm();
+    // a line runs from its start along its direction; a circle turns about its axis, the
+    // section the same in every plane through the axis where each face is a line there
+    let (start, dir, turned) = match curve {
+        Curve::Line(l) => {
+            let Some(dir) = unit(l.direction()) else {
+                return Ok(Err(RollWhy::NotLine { edge }));
+            };
+            (l.point(interval.min()), dir, None)
+        }
+        Curve::Circle(c) => {
+            let axis: Vec3 = c.frame().z().into();
+            let axis = axis * c.sense().sign();
+            let sweep = interval.max() - interval.min();
+            let whole = (sweep - std::f64::consts::TAU).abs() <= 1e-12 * std::f64::consts::TAU;
+            if !(sweep > 0.0 && sweep <= std::f64::consts::TAU * (1.0 + 1e-12)) {
+                return Ok(Err(RollWhy::NotLine { edge }));
+            }
+            let start = c.point(interval.min());
+            let Some(x0) = unit(start - c.frame().origin()) else {
+                return Ok(Err(RollWhy::NotLine { edge }));
+            };
+            let t = Turned {
+                centre: c.frame().origin(),
+                axis,
+                radius: c.radius().mm(),
+                sweep: if whole { std::f64::consts::TAU } else { sweep },
+                whole,
+            };
+            (start, axis.cross(x0), Some(t))
+        }
+        _ => return Ok(Err(RollWhy::NotLine { edge })),
     };
     let reading = read(body, edge, interval.mid(), budget, cx.stop)
         .map_err(|cause| InsertError::Plan(PlanError::trace(ask_index, cause)))?;
     for f in reading.faces {
-        if !matches!(
-            body.face(f).map(scx_brep::Face::surface),
-            Some(Surface::Plane(_))
-        ) {
+        let s = body.face(f).map(scx_brep::Face::surface);
+        let fits = match (turned, s) {
+            (None, Some(Surface::Plane(_))) => true,
+            (Some(t), Some(s)) => about_axis(&t, s, tol),
+            _ => false,
+        };
+        if !fits {
             return Ok(Err(RollWhy::NotPlane { face: f }));
         }
     }
-    let Some(dir) = unit(l.direction()) else {
-        return Ok(Err(RollWhy::NotLine { edge }));
-    };
     let [ia, ib] = reading.into;
     let wedge = fmath::acos(ia.dot(ib).clamp(-1.0, 1.0));
     let circle = match ask.section {
@@ -392,6 +498,22 @@ fn section(
         return Ok(Err(RollWhy::Section));
     };
     let [sa, sb] = at.setbacks;
+    // the directions into the faces, read at the edge's middle, carried to its start: a
+    // circle's in the plane through the axis there, turned back by half the sweep
+    let back = |w: Vec3| match turned {
+        Some(t) => t.turn(w, -0.5 * t.sweep),
+        None => w,
+    };
+    if let Some(t) = turned {
+        // each direction lies in the plane through the axis at the middle
+        let mid = t.turn(dir, 0.5 * t.sweep);
+        if ia.dot(mid).abs() > 1e-9 || ib.dot(mid).abs() > 1e-9 {
+            return Ok(Err(RollWhy::NotPlane {
+                face: reading.faces[0],
+            }));
+        }
+    }
+    let (ia, ib) = (back(ia), back(ib));
     let feet = [ia * sa, ib * sb];
     let circle = if circle {
         let [r, r1] = at.offsets;
@@ -406,21 +528,32 @@ fn section(
     } else {
         None
     };
+    // a circle's section lies on the axis's one side
+    if let Some(t) = turned {
+        let x0 = unit(start - t.centre).unwrap_or(dir);
+        let least = feet
+            .iter()
+            .map(|f| t.radius + f.dot(x0))
+            .fold(t.radius, f64::min);
+        if least <= tol {
+            return Ok(Err(RollWhy::Section));
+        }
+    }
     let blend = if off {
         let reach = 2.0 * sa.max(sb) + at.offsets[0].max(at.offsets[1]);
-        let len = (l.point(interval.max()) - l.point(interval.min())).length();
-        let span = Extent1d::new(-reach, len + reach);
         let (sides, _) = decide_sides(body, edge, &reading, at.offsets[0].max(at.offsets[1]))
             .map_err(|cause| InsertError::Plan(PlanError::trace(ask_index, cause)))?;
-        let start = l.point(interval.min());
+        let rails: Vec<Option<(Curve, Option<Extent1d>)>> = feet
+            .iter()
+            .map(|foot| rail(curve, *interval, start, dir, *foot, reach, turned))
+            .collect();
         let mut supports = Vec::with_capacity(2);
-        for ((f, foot), side) in reading.faces.iter().zip(feet).zip(sides) {
+        for ((f, rail), side) in reading.faces.iter().zip(rails).zip(sides) {
             let Some(s) = body.face(*f).map(scx_brep::Face::surface) else {
                 return Ok(Err(RollWhy::NotPlane { face: *f }));
             };
-            let rail = Line::new(start + foot, dir).map(Curve::Line);
-            let pc = match (rail, span) {
-                (Ok(c), Some(over)) => pcurve_of(&c, s, over, cx.doc.resolution()).ok(),
+            let pc = match rail {
+                Some((c, Some(over))) => pcurve_of(&c, s, over, cx.doc.resolution()).ok(),
                 _ => None,
             };
             let Some(pc) = pc else {
@@ -431,7 +564,14 @@ fn section(
         let Ok(supports) = <[Support; 2]>::try_from(supports) else {
             return Ok(Err(RollWhy::NotExact));
         };
-        match Blend::new(supports, Curve::Line(*l), at.size, ask.section) {
+        let spine = match turned {
+            Some(_) => curve.clone(),
+            None => match Line::new(start, dir) {
+                Ok(l) => Curve::Line(l),
+                Err(_) => return Ok(Err(RollWhy::NotExact)),
+            },
+        };
+        match Blend::new(supports, spine, at.size, ask.section) {
             Ok(b) => Some(b),
             Err(_) => return Ok(Err(RollWhy::NotExact)),
         }
@@ -442,14 +582,74 @@ fn section(
         chain,
         edge,
         ask: ask_index,
-        start: l.point(interval.min()),
+        start,
         dir,
         feet,
         circle,
         ends: [e.start().id(), e.end().id()],
         faces: reading.faces,
         blend,
+        turned,
     }))
+}
+
+/// Whether `s` is a surface the section of a circular edge about `t`'s axis may stand on:
+/// a plane square to the axis, or a cylinder or cone about it (each a line in every plane
+/// through the axis).
+fn about_axis(t: &Turned, s: &Surface, tol: f64) -> bool {
+    let on_axis = |f: &Frame| {
+        let z: Vec3 = f.z().into();
+        let off = f.origin() - t.centre;
+        let across = off - t.axis * off.dot(t.axis);
+        z.cross(t.axis).length() <= 1e-9 && across.length() <= tol
+    };
+    match s {
+        Surface::Plane(p) => {
+            let z: Vec3 = p.frame().z().into();
+            z.cross(t.axis).length() <= 1e-9
+        }
+        Surface::Cylinder(c) => on_axis(c.frame()),
+        Surface::Cone(c) => on_axis(c.frame()),
+        _ => false,
+    }
+}
+
+/// The rail through `foot` (from the edge's start, square to it): the edge's copy moved by
+/// it (a line), or the circle about the same axis through it (the same parameter), and the
+/// span its pcurve is taken over, the edge's run on by `reach` each way.
+fn rail(
+    curve: &Curve,
+    interval: Extent1d,
+    start: Point3,
+    dir: Vec3,
+    foot: Vec3,
+    reach: f64,
+    turned: Option<Turned>,
+) -> Option<(Curve, Option<Extent1d>)> {
+    match (curve, turned) {
+        (_, None) => {
+            let len = (curve.point(interval.max()) - curve.point(interval.min())).length();
+            let line = Line::new(start + foot, dir).ok()?;
+            Some((Curve::Line(line), Extent1d::new(-reach, len + reach)))
+        }
+        (Curve::Circle(c), Some(t)) => {
+            let x0 = unit(c.point(interval.min()) - t.centre)?;
+            let (drho, dh) = (foot.dot(x0), foot.dot(t.axis));
+            let z: Vec3 = c.frame().z().into();
+            let x: Vec3 = c.frame().x().into();
+            let frame = Frame::new(t.centre + t.axis * dh, z, x)?;
+            let rail = Circle::new(frame, Length::from_mm(t.radius + drho), c.sense()).ok()?;
+            let over = if t.whole {
+                Some(interval)
+            } else {
+                let room = 0.45 * (std::f64::consts::TAU - t.sweep);
+                let pad = (reach / t.radius).min(room);
+                Extent1d::new(interval.min() - pad, interval.max() + pad)
+            };
+            Some((Curve::Circle(rail), over))
+        }
+        _ => None,
+    }
 }
 
 /// The least sine of the angle between two faces' normals across an edge that is not
@@ -490,11 +690,6 @@ fn smooth_edge(
         }
     }
     Ok(None)
-}
-
-/// The unit direction of `r`'s edge away from `v`.
-fn away(r: &Round, v: VertexId) -> Vec3 {
-    if r.ends[0] == v { r.dir } else { -r.dir }
 }
 
 /// The plane cutting `r`'s region at its end vertex `v` (module docs).
@@ -553,38 +748,190 @@ fn end_cut(
                 return Err(RollWhy::NotPlane { face: *g });
             };
             let n: Vec3 = p.frame().z().into();
-            let d = away(r, v);
-            let s = n.dot(d);
-            if s.abs().partial_cmp(&1e-6) != Some(std::cmp::Ordering::Greater) {
-                return Err(RollWhy::Corner { vertex: v });
+            match r.turned {
+                None => line_cap(plan, r, &es, body, v, at, n, tol),
+                Some(t) => turned_cap(plan, r, &t, &es, body, v, at, n, tol),
             }
-            // the end face is the cap where each rail ends on it or has left its face before
-            // `v`: a rail ends on it where it meets its plane on one of the face's own edges
-            // at `v` (the pin's "the rail reaches its face's end there"); a rail that left
-            // its face (a Leaves of the plan on this chain, before `v`) is past its face.
-            // A rail still on its face past the end face's plane makes the cap depend on
-            // more than the vertex (a round at a shallow crease stops on a plane square to
-            // the edge; a chamfer over a neighbouring chamfer runs on through the end
-            // face): refused by name
-            let dn = n.dot(r.dir);
-            for (k, foot) in r.feet.into_iter().enumerate() {
-                let o = r.start + foot;
-                let q = o + r.dir * (n.dot(at - o) / dn);
-                let on = es.iter().filter(|e| **e != r.edge).any(|e| {
-                    body.edge(*e)
-                        .is_some_and(|e| near_segment(q, e.start().point(), e.end().point(), tol))
-                });
-                if !on && !left(plan, r, k, o, at, d, tol) {
-                    return Err(RollWhy::Cap { vertex: v });
-                }
-            }
-            Ok(Cut {
-                at,
-                normal: if s > 0.0 { n } else { -n },
-            })
         }
         Some(_) => Err(RollWhy::Corner { vertex: v }),
     }
+}
+
+/// The end face's plane (normal `n`) as the cap of the straight round `r` at `v`.
+///
+/// The end face is the cap where each rail ends on it or has left its face before `v`: a
+/// rail ends on it where it meets its plane on one of the face's own edges at `v` (the pin's
+/// "the rail reaches its face's end there"); a rail that left its face (a Leaves of the plan
+/// on this chain, before `v`) is past its face. A rail still on its face past the end face's
+/// plane makes the cap depend on more than the vertex (a round at a shallow crease stops on a
+/// plane square to the edge; a chamfer over a neighbouring chamfer runs on through the end
+/// face): refused by name.
+#[allow(clippy::too_many_arguments)]
+fn line_cap(
+    plan: &Plan,
+    r: &Round,
+    es: &[EdgeId],
+    body: &Brep,
+    v: VertexId,
+    at: Point3,
+    n: Vec3,
+    tol: f64,
+) -> Check<Cut> {
+    let (d, _, _) = at_end(r, v);
+    let s = n.dot(d);
+    if s.abs().partial_cmp(&1e-6) != Some(std::cmp::Ordering::Greater) {
+        return Err(RollWhy::Corner { vertex: v });
+    }
+    let dn = n.dot(r.dir);
+    for (k, foot) in r.feet.into_iter().enumerate() {
+        let o = r.start + foot;
+        let q = o + r.dir * (n.dot(at - o) / dn);
+        if !on_end(body, r, es, q, tol) && !left(plan, r, k, o, at, d, tol) {
+            return Err(RollWhy::Cap { vertex: v });
+        }
+    }
+    Ok(Cut {
+        at,
+        normal: if s > 0.0 { n } else { -n },
+    })
+}
+
+/// Whether `q` lies on one of the edges `es` at the vertex other than `r`'s own.
+fn on_end(body: &Brep, r: &Round, es: &[EdgeId], q: Point3, tol: f64) -> bool {
+    es.iter().filter(|e| **e != r.edge).any(|e| {
+        body.edge(*e)
+            .is_some_and(|e| near_segment(q, e.start().point(), e.end().point(), tol))
+    })
+}
+
+/// The end face's plane (normal `n`) as the cap of the turned round `r` at `v` (module
+/// docs): a plane through the axis ends the region where the edge ends; a plane along the
+/// axis is taken only where it leaves the whole section past it at `v` and before it at the
+/// edge's other end, so it cuts each circle of the section once between them. Each rail
+/// ends on the end face at one of its edges at `v` or is off its face, as for a line.
+#[allow(clippy::too_many_arguments)]
+fn turned_cap(
+    plan: &Plan,
+    r: &Round,
+    t: &Turned,
+    es: &[EdgeId],
+    body: &Brep,
+    v: VertexId,
+    at: Point3,
+    n: Vec3,
+    tol: f64,
+) -> Check<Cut> {
+    let angle = t.angle(r, v);
+    let other = t.sweep - angle;
+    let tangent = t.turn(r.dir, angle);
+    let through = n.cross(tangent).length() <= 1e-9;
+    if !through && n.dot(t.axis).abs() > 1e-9 {
+        return Err(RollWhy::Corner { vertex: v });
+    }
+    // the side kept: the edge's middle
+    let w = r.start - t.centre;
+    let mid = t.centre + t.turn(w, 0.5 * t.sweep);
+    let side = n.dot(mid - at);
+    if side.abs() <= tol {
+        return Err(RollWhy::Corner { vertex: v });
+    }
+    let n = if side > 0.0 { n } else { -n };
+    if !through {
+        let corners = [Vec3::new(0.0, 0.0, 0.0), r.feet[0], r.feet[1]];
+        for c in corners {
+            let p = |a: f64| t.centre + t.turn(w + c, a);
+            if n.dot(p(angle) - at) > tol || n.dot(p(other) - at) < -tol {
+                return Err(RollWhy::Cap { vertex: v });
+            }
+        }
+    }
+    for (k, foot) in r.feet.into_iter().enumerate() {
+        if off_face(plan, r, k) {
+            continue;
+        }
+        let Some(q) = crossing(t, w + foot, angle, at, n) else {
+            return Err(RollWhy::Cap { vertex: v });
+        };
+        if !on_end(body, r, es, q, tol) {
+            return Err(RollWhy::Cap { vertex: v });
+        }
+    }
+    Ok(Cut { at, normal: n })
+}
+
+/// A face of `body` a turned round's region cut (`changes`) that it has no business with:
+/// not one of the edge's faces, a face across a face the round is off (where the region runs
+/// on to), or a face at one of the edge's ends. Its region turns through the material about
+/// the axis, so it may reach another feature there (a second hole, a boss), whose faces the
+/// trim does not certify.
+fn strayed(body: &Brep, plan: &Plan, r: &Round, changes: &Changes) -> Option<FaceId> {
+    let faces_of = |e: EdgeId| -> Vec<FaceId> {
+        body.edge(e)
+            .map_or_else(Vec::new, |x| x.fins().map(|f| f.face).collect())
+    };
+    let mut ok: Vec<FaceId> = r.faces.to_vec();
+    for (k, f) in r.faces.iter().enumerate() {
+        if !off_face(plan, r, k) {
+            continue;
+        }
+        if let Some(face) = body.face(*f) {
+            for u in face.uses() {
+                ok.extend(faces_of(u.record().edge));
+            }
+        }
+    }
+    for v in r.ends {
+        if let Some(x) = body.vertex(v) {
+            for e in x.edges() {
+                ok.extend(faces_of(e.id()));
+            }
+        }
+    }
+    let f = &changes.faces;
+    f.replaced
+        .iter()
+        .map(|(id, _)| *id)
+        .chain(f.split.iter().map(|s| s.from))
+        .chain(f.removed.iter().copied())
+        .find(|id| body.face(*id).is_some() && !ok.contains(id))
+}
+
+/// Whether the plan has `r`'s chain off its `k`th face.
+fn off_face(plan: &Plan, r: &Round, k: usize) -> bool {
+    let face = r.faces.get(k).copied();
+    plan.overflows().iter().any(|o| {
+        matches!(o, Overflow::Off { chain, face: f, .. } if *chain == r.chain && face == Some(*f))
+    })
+}
+
+/// Where the circle about `t`'s axis through `t.centre + w` meets the plane through `at`
+/// square to `n`, nearest the angle `near` (from `w`): `None` where it does not.
+fn crossing(t: &Turned, w: Vec3, near: f64, at: Point3, n: Vec3) -> Option<Point3> {
+    let h = w.dot(t.axis);
+    let across = w - t.axis * h;
+    let rho = across.length();
+    let u = unit(across)?;
+    let s = t.axis.cross(u);
+    let (a, b) = (rho * u.dot(n), rho * s.dot(n));
+    let c = (at - t.centre - t.axis * h).dot(n);
+    let amp = fmath::hypot(a, b);
+    if amp.is_nan() || amp <= 1e-12 {
+        return None;
+    }
+    let ratio = c / amp;
+    if ratio.abs() > 1.0 + 1e-9 {
+        return None;
+    }
+    let phi = fmath::atan2(b, a);
+    let delta = fmath::acos(ratio.clamp(-1.0, 1.0));
+    let tau = std::f64::consts::TAU;
+    let gap = |x: f64| {
+        let d = (x - near).rem_euclid(tau);
+        d.min(tau - d)
+    };
+    let (x, y) = (phi + delta, phi - delta);
+    let best = if gap(x) <= gap(y) { x } else { y };
+    Some(t.centre + t.turn(w, best))
 }
 
 /// Whether the rail of `r` through `o` (along `r.dir`) leaves its face before the vertex
@@ -618,16 +965,24 @@ fn near_segment(q: Point3, a: Point3, b: Point3, tol: f64) -> bool {
 
 /// The mitre plane of `r` and `o` at `v`, certified: `o`'s section is `r`'s mirrored in it.
 fn mitre(r: &Round, o: &Round, v: VertexId, at: Point3, tol: f64) -> Check<Cut> {
-    let (d1, d2) = (away(r, v), away(o, v));
+    let (d1, rf, rc) = at_end(r, v);
+    let (d2, of, oc) = at_end(o, v);
     let Some(m) = unit(d1 - d2) else {
         return Err(RollWhy::NotMirror { vertex: v });
     };
+    // a turned round's region ends on the plane through its axis at `v` only: the plane
+    // square to its edge there
+    for (x, d) in [(r, d1), (o, d2)] {
+        if x.turned.is_some() && m.cross(d).length() > 1e-9 {
+            return Err(RollWhy::NotMirror { vertex: v });
+        }
+    }
     let mirror = |x: Vec3| x - m * (2.0 * x.dot(m));
     let near = |a: Vec3, b: Vec3| (a - b).length() <= tol;
-    let [fa, fb] = r.feet.map(mirror);
-    let [ga, gb] = o.feet;
+    let [fa, fb] = rf.map(mirror);
+    let [ga, gb] = of;
     let feet = (near(fa, ga) && near(fb, gb)) || (near(fa, gb) && near(fb, ga));
-    let circles = match (r.circle, o.circle) {
+    let circles = match (rc, oc) {
         (Some((c1, r1)), Some((c2, r2))) => near(mirror(c1), c2) && (r1 - r2).abs() <= tol,
         (None, None) => true,
         _ => false,
@@ -745,6 +1100,141 @@ fn region(
     };
     let id = round.id();
     Ok(Ok((w, id)))
+}
+
+/// The turned round `r`'s region (module docs): its section, in the plane through the axis
+/// at the edge's start, turned about the axis through the edge's sweep (a whole turn for a
+/// whole circle), and kept on the near side of each end cut that is not a plane through the
+/// axis (the turn ends on those).
+fn turned_region(
+    r: &Round,
+    t: &Turned,
+    cuts: [Option<Cut>; 2],
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Check<(Brep, FaceId)>, CreaseError> {
+    let doc = cx.doc;
+    let tol = doc.resolution().approx().mm();
+    let w = r.start - t.centre;
+    let Some(x0) = unit(w - t.axis * w.dot(t.axis)) else {
+        return Ok(Err(RollWhy::Section));
+    };
+    // the region's plane: x out from the axis at the start, y along the axis
+    let Some(frame) = Frame::new(t.centre, x0.cross(t.axis), x0) else {
+        return Ok(Err(RollWhy::Section));
+    };
+    let local = |q: Vec3| Point2::new(q.dot(x0), q.dot(t.axis));
+    let [fa, fb] = r.feet;
+    let (p, a, b) = (local(w), local(w + fa), local(w + fb));
+    let mid = match r.circle {
+        Some((c, _)) => {
+            let c2 = local(w + c);
+            let (u, v) = (a - c2, b - c2);
+            let sense = if u.x * v.y - u.y * v.x > 0.0 {
+                Sense::Forward
+            } else {
+                Sense::Reversed
+            };
+            Segment::arc(c2, a, b, sense)
+        }
+        None => Segment::line(a, b),
+    };
+    let segs = vec![Segment::line(p, a), mid, Segment::line(b, p)];
+    let reg =
+        Region::new(segs, Vec::new(), doc.resolution()).map_err(|e| CreaseError::Make(e.into()))?;
+    let turn = if t.whole {
+        Turn::Full
+    } else {
+        Turn::Partial {
+            from: 0.0,
+            to: t.sweep,
+        }
+    };
+    let mut w_body = revolve(&reg, &frame, turn, doc)
+        .map_err(CreaseError::Make)?
+        .body;
+    // each cut along the axis: a box on its kept side, about the region
+    let size = fa.length().max(fb.length());
+    let big = 2.0 * (t.radius + 2.0 * size) + 1.0;
+    for (k, cut) in cuts.iter().enumerate() {
+        let Some(c) = cut else {
+            continue;
+        };
+        let end = if k == 0 { 0.0 } else { t.sweep };
+        if c.normal.cross(t.turn(r.dir, end)).length() <= 1e-9 {
+            continue;
+        }
+        let n = c.normal;
+        let Some(e1) = unit(t.axis.cross(n)).or_else(|| unit(x0.cross(n))) else {
+            return Ok(Err(RollWhy::Short { edge: r.edge }));
+        };
+        let e2 = n.cross(e1);
+        let foot = t.centre - n * (t.centre - c.at).dot(n);
+        let mut corners = Vec::with_capacity(8);
+        for lift in [0.0, big] {
+            for (s1, s2) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+                corners.push(foot + e1 * (s1 * big) + e2 * (s2 * big) + n * lift);
+            }
+        }
+        let rings = oriented(
+            &corners,
+            vec![
+                vec![0, 1, 2, 3],
+                vec![4, 5, 6, 7],
+                vec![0, 1, 5, 4],
+                vec![1, 2, 6, 5],
+                vec![2, 3, 7, 6],
+                vec![3, 0, 4, 7],
+            ],
+        );
+        let half = polyhedron(&corners, &rings, doc)
+            .map_err(CreaseError::Make)?
+            .body;
+        w_body = boolean(&w_body, &half, BooleanOp::Intersect, cx)
+            .map_err(CreaseError::Boolean)?
+            .body;
+    }
+    // the round's face: the torus (or the chord's cone, plane or cylinder) through the feet
+    // and the section's middle, each taken at another angle
+    let middle = match r.circle {
+        Some((c, rad)) => {
+            let m = unit((fa + fb) * 0.5 - c).unwrap_or(fa);
+            c + m * rad
+        }
+        None => (fa + fb) * 0.5,
+    };
+    let samples =
+        [(fa, 0.3), (middle, 0.5), (fb, 0.7)].map(|(f, s)| t.centre + t.turn(w + f, s * t.sweep));
+    let mut round = None;
+    for f in w_body.faces() {
+        let s = f.surface();
+        let kind = matches!(
+            (s, r.circle),
+            (Surface::Torus(_), Some(_))
+                | (
+                    Surface::Cone(_) | Surface::Plane(_) | Surface::Cylinder(_),
+                    None
+                )
+        );
+        if !kind {
+            continue;
+        }
+        let mut on = true;
+        for q in samples {
+            let d = s
+                .invert(q, None, None, budget, cx.stop)
+                .map_or(f64::INFINITY, |i| i.foot().distance);
+            on &= d <= tol;
+        }
+        if on {
+            round = Some(f.id());
+            break;
+        }
+    }
+    let Some(id) = round else {
+        return Err(CreaseError::NoRound);
+    };
+    Ok(Ok((w_body, id)))
 }
 
 /// Whether `s` is `r`'s round: its cylinder, or its chord's plane.

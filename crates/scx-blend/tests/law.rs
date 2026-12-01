@@ -23,6 +23,10 @@
 //! estimate, and the certified enclosure, both held to the block's volume less the closed
 //! form (the net's gap to the definition is inside the enclosure's allowance).
 //!
+//! A rolling ball whose radius grows linearly is the cone through the balls' characteristic
+//! circles (row `BL56c`), its volume the conic sections' area swept along the edge; a curved
+//! rolling-ball law is refused by name.
+//!
 //! A law that falls to zero on the run the trace marches, and a law whose vertex is off the
 //! edge, are refused by name.
 
@@ -356,19 +360,75 @@ fn a_law_that_falls_to_zero_past_the_edge_is_marched_only_where_it_holds() {
     );
 }
 
+/// The area a rolling ball's envelope takes from the plane square to a right-angled edge
+/// where its radius is `1` and grows at `k` per unit along the edge (row `BL56c`).
+///
+/// The envelope is the cone about the centres' line with its apex on the edge where the
+/// radius reaches zero; with `w = 1 / k` the apex's distance, `s` and `t` the depths into
+/// the two planes and `u = (s + t) / √2`, `v = (t - s) / √2`, it cuts the plane in the
+/// conic `(1 + k^2) v^2 = (k^2 - 1) u^2 + 2 √2 k w u - k^2 w^2`. The area between the corner
+/// (`u = |v|`) and the conic's branch nearer it, out to the rails at `v = ±1/√2`, by
+/// Simpson's rule on its smooth half. At `k = 0` it is the circle's `1 - π/4`; it is
+/// homogeneous of degree two in the radius.
+fn envelope_area(k: f64) -> f64 {
+    let w = 1.0 / k;
+    let a = k * k - 1.0;
+    let b = 2.0 * SQRT_2 * k * w;
+    let u = |v: f64| {
+        let c = -k * k * w * w - (1.0 + k * k) * v * v;
+        let d = (b * b - 4.0 * a * c).sqrt();
+        let (p, q) = ((-b + d) / (2.0 * a), (-b - d) / (2.0 * a));
+        [p, q]
+            .into_iter()
+            .filter(|x| *x > 0.0)
+            .fold(f64::INFINITY, f64::min)
+    };
+    let n = 4000;
+    let h = 1.0 / SQRT_2 / f64::from(n);
+    let mut sum = 0.0;
+    for i in 0..=n {
+        let v = h * f64::from(i);
+        let weight = if i == 0 || i == n {
+            1.0
+        } else if i % 2 == 1 {
+            4.0
+        } else {
+            2.0
+        };
+        sum += weight * (u(v) - v);
+    }
+    2.0 * sum * h / 3.0
+}
+
 #[test]
-fn a_varying_rolling_ball_law_is_refused_by_name_and_a_constant_one_builds() {
-    // the envelope of the balls is not built where the radius varies (row BL56b); with
-    // equal values it is the same body as the cross-section round
+fn a_linear_rolling_ball_law_is_its_cone_and_a_curved_one_is_refused_by_name() {
+    // the envelope of the balls is built where it is a cone, a linear radius law between
+    // two planes (row BL56c), and refused elsewhere; with equal values it is the same body as
+    // the cross-section round
     let v0 = top_front(&block()).1;
     let ball = |values: &[f64]| {
         let v: Vec<Length> = values.iter().map(|&x| mm(x)).collect();
         Size::Law(EdgeLaw::new(Measure::Radius, LawRound::RollingBall, &v, v0).unwrap())
     };
-    for values in [&[1.0, 2.0][..], &[2.0, 1.0], &[1.0, 3.0, 2.0]] {
-        let err = run(&block(), &[ask(ball(values), Section::Circle)]).unwrap_err();
-        assert!(format!("{err:?}").contains("RollingBallLaw"), "{err:?}");
+    assert!((envelope_area(1e-6) - CIRCLE).abs() < 1e-9);
+    for (r0, r1) in [(1.0, 2.0), (2.0, 1.0)] {
+        let k = (r1 - r0) / 10.0;
+        let m = made_face(ask(ball(&[r0, r1]), Section::Circle));
+        let Surface::Cone(cone) = &m.surface else {
+            panic!("not a cone: {:?}", m.surface);
+        };
+        // sin φ = r' / |c'|, the centres running at (1, k, -k) per unit along the edge
+        let sin = k.abs() / (1.0 + 2.0 * k * k).sqrt();
+        assert!(
+            (cone.half_angle().abs() - fmath::asin(sin)).abs() < 1e-12,
+            "{cone:?}"
+        );
+        let removed =
+            envelope_area(k.abs()) * (r1 * r1 * r1 - r0 * r0 * r0).abs() / (3.0 * k.abs());
+        m.mass(removed);
     }
+    let err = run(&block(), &[ask(ball(&[1.0, 3.0, 2.0]), Section::Circle)]).unwrap_err();
+    assert!(format!("{err:?}").contains("RollingBallLaw"), "{err:?}");
     let r = 1.5;
     let m = made_face(ask(ball(&[r, r]), Section::Circle));
     m.holds(|_| CIRCLE * r * r, CIRCLE * 10.0 * r * r);

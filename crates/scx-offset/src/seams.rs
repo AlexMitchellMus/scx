@@ -1,0 +1,101 @@
+// Written for solidcorex. Apache-2.0.
+//! The seam step of [`shell`](crate::shell) and [`offset_sheet`](crate::offset_sheet)
+//! (research 80 `SE1b`, the seam proposal researched by N3MI; the pin's `shell_seams`).
+//!
+//! Before the faces are offset, each face that wraps about its axis has its seam turned
+//! clear of its own loops ([`Region::Loops`]): a hole whose offset would cross the seam
+//! then offsets inside one period of the face. After the operation the faces it kept turn
+//! back ([`turn_back`]); the faces it made keep the turned seam.
+//!
+//! A face the step cannot place or turn (no gap, a pole or apex the bound does not clear, a
+//! rim of several edges) is left on its input seam: the operation then runs on it as it
+//! did before the step, and any refusal is the operation's own.
+
+use scx_brep::op::{Cx, Done};
+use scx_brep::seam::{Region, SeamRoom, Turned, seam_room, turn_back, turn_seam};
+use scx_brep::{Brep, Changes, Face};
+use scx_surface::Surface;
+
+/// A body with its wrapping faces' seams turned clear of their loops.
+pub(crate) struct Cleared {
+    /// The turned body.
+    pub(crate) body: Brep,
+    changes: Changes,
+    turned: Vec<Turned>,
+}
+
+/// Whether `face` lies on a surface a rotation turns and wraps about its axis: one of its
+/// edges bounds it twice (its seam).
+fn wraps(face: Face<'_>) -> bool {
+    if !matches!(
+        face.surface(),
+        Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_) | Surface::Torus(_)
+    ) {
+        return false;
+    }
+    let mut seen = Vec::new();
+    for u in face.record().loops.iter().flat_map(|l| l.uses.iter()) {
+        if seen.contains(&u.edge) {
+            return true;
+        }
+        seen.push(u.edge);
+    }
+    false
+}
+
+/// `body` with the seam of every wrapping face turned clear of the face's loops, where one
+/// is to turn; `None` where none is (the operation runs on `body`).
+pub(crate) fn clear(body: &Brep, cx: &Cx<'_>) -> Option<Cleared> {
+    let mut draft = None;
+    let mut turned = Vec::new();
+    for f in body.faces() {
+        if !wraps(f) {
+            continue;
+        }
+        let Ok(room @ SeamRoom::Turn { .. }) = seam_room(body, f.id(), &Region::Loops) else {
+            continue;
+        };
+        // A refused turn leaves the draft as it was: the face keeps its input seam.
+        if let Ok(t) = turn_seam(
+            draft.get_or_insert_with(|| body.edit()),
+            f.id(),
+            &room,
+            cx.doc,
+        ) {
+            turned.push(t);
+        }
+    }
+    if turned.is_empty() {
+        return None;
+    }
+    let (body, changes) = draft?.finish(cx.doc).ok()?;
+    Some(Cleared {
+        body,
+        changes,
+        turned,
+    })
+}
+
+/// `done`, the operation on `cleared`'s body, with the faces it kept turned back to their
+/// input seams, and its changes composed with the turn's and the turn back's.
+pub(crate) fn back<C>(cleared: Cleared, done: Done<C>, cx: &Cx<'_>) -> Done<C> {
+    let Done {
+        body,
+        changes,
+        report,
+    } = done;
+    let changes = cleared.changes.then(changes, &body, |o| o);
+    let mut draft = body.edit();
+    // A face the writer refuses on its input surface keeps the turned seam, as one the
+    // operation changed does.
+    if !turn_back(&mut draft, &cleared.turned, cx.doc).is_ok_and(|b| !b.is_empty()) {
+        return Done::new(body, changes, report);
+    }
+    match draft.finish(cx.doc) {
+        Ok((made, more)) => {
+            let changes = changes.then(more, &made, |o| o);
+            Done::new(made, changes, report)
+        }
+        Err(_) => Done::new(body, changes, report),
+    }
+}

@@ -29,7 +29,9 @@
 //!   its two mitres ([`Refusal::MitresMeet`]); an arc of a whole turn or more on a path that
 //!   is not that one turn ([`Refusal::ArcTurn`]); a closed path that brings the profile back
 //!   turned ([`Refusal::ClosedTurned`], a twist law's case); a frame not at the path's start
-//!   along its tangent ([`Refusal::Placement`]).
+//!   along its tangent ([`Refusal::Placement`]); a piece that sweeps a profile vertex along
+//!   an edge not provably longer than the resolution ([`Refusal::ShortPiece`], certified by
+//!   `rail_length`: a line about the resolution long, or an arc turning a vertex that far).
 //!
 //! What is not checked: the swept body meeting itself across pieces that are not
 //! neighbours (a path that comes back near itself).
@@ -39,6 +41,7 @@ use std::collections::BTreeMap;
 
 use scx_brep::{Document, EdgeId, FaceId, ShellId, VertexId};
 use scx_curve::{Circle, Curve, Ellipse};
+use scx_num::certified::{Bounded, UNDERFLOW_ROOT, Verdict, gamma};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -79,8 +82,9 @@ pub struct SweepFaces {
 /// - [`Refusal::Placement`] when `frame` is not at the path's start along its tangent.
 /// - [`Refusal::TightArc`], [`Refusal::MitresMeet`], [`Refusal::ArcTurn`] and
 ///   [`Refusal::ClosedTurned`] when the swept profile would meet itself or its ends not
-///   meet, at the first piece that does; [`Refusal::Path`] for a closed path that doubles
-///   back where it closes.
+///   meet, at the first piece that does; [`Refusal::ShortPiece`] for a piece whose edge
+///   along the path is not provably longer than the resolution; [`Refusal::Path`] for a
+///   closed path that doubles back where it closes.
 /// - [`Unsupported::HelixPiece`], [`Unsupported::CornerOnArc`], [`Unsupported::Segment`] for
 ///   a profile segment that is not a line, arc or circle, and [`Unsupported::SpindleTorus`]
 ///   for a profile arc whose circle crosses an arc piece's axis outside it.
@@ -418,6 +422,26 @@ impl Plan {
             sections.push(place);
         }
 
+        // Every edge along a piece is provably longer than its accuracy (SW1).
+        for (p, &run) in runs.iter().enumerate() {
+            let from = sections.get(p).ok_or(MakeError::Defect(Defect::Interval))?;
+            let to = sections
+                .get((p + 1) % count)
+                .ok_or(MakeError::Defect(Defect::Interval))?;
+            for lp in &loops {
+                for s in &lp.segments {
+                    let q = s.start();
+                    let length = rail_length(run, from.point(q), to.point(q));
+                    if length.above(zone) != Verdict::Yes {
+                        return Err(MakeError::Refused(Refusal::ShortPiece {
+                            piece: p,
+                            length: length.value,
+                        }));
+                    }
+                }
+            }
+        }
+
         // Every wall's surface.
         let mut surfaces = Vec::with_capacity(n);
         for (&run, &(place, t)) in runs.iter().zip(&rigid) {
@@ -439,6 +463,55 @@ impl Plan {
             tangents: [t_start, t_end],
             closed,
         })
+    }
+}
+
+/// The length the body's check measures along the edge a piece sweeps from `a` (in the
+/// piece's start section) to `b` (in its end section), certified: the finish refuses an
+/// edge whose sampled polygon is no longer than its reach, the resolution for these exact
+/// edges, so the sweep refuses it first, by name ([`Refusal::ShortPiece`]), unless the
+/// bound proves it longer.
+///
+/// - **A line piece**: the edge is the line `a + (b - a) t`, `t` in `[0, 1]`. Its polygon
+///   is at least the chord from its first sample (`a`, exact) to its last (`a + (b - a)`,
+///   two roundings from `b`), and at most that chord plus twice the samples' distance
+///   from the line, each within `gamma_2 (|a| + |b - a|)` a component. With the rounding
+///   of `|b - a|` (`gamma_5`) and of the sampled sum of at most 16 distances (`gamma_20`
+///   in all), the polygon is within `gamma_20 l + 32 gamma_2 (|a| + |b| + l)` of the
+///   computed `l = |b - a|`.
+/// - **An arc piece** about `axis` through `foot`: the edge is the circle of radius `r`,
+///   the distance of `a` from the axis, over the piece's `angle`. Sixteen chords of an
+///   exact circle over `theta` measure `16 r sin(theta / 16)`, between `r theta (1 -
+///   theta^2 / 1536)` and `r theta`; each sample is within `gamma_32 (|c| + r)` of exact
+///   (the centre `c`, two roundings for `cos` and `sin` as `scx_num::certified` counts
+///   them, the frame's unit axes), so the polygon is within `r theta^3 / 1536 + gamma_20
+///   r theta + 32 gamma_32 (|c| + r)` of `r theta`.
+///
+/// The check samples 8 segments (scx-brep's `check::geometry`); the bounds hold for up to 16.
+fn rail_length(run: Run, a: Point3, b: Point3) -> Bounded {
+    let size = |p: Point3| (p - Point3::ORIGIN).length();
+    match run {
+        Run::Line => {
+            let l = (b - a).length();
+            Bounded {
+                value: l,
+                bound: gamma(20) * l + 32.0 * gamma(2) * (size(a) + size(b) + l) + UNDERFLOW_ROOT,
+            }
+        }
+        Run::Arc {
+            foot, axis, angle, ..
+        } => {
+            let centre = foot + axis * (a - foot).dot(axis);
+            let r = (a - centre).length();
+            let value = r * angle;
+            Bounded {
+                value,
+                bound: value * angle * angle / 1536.0
+                    + gamma(20) * value
+                    + 32.0 * gamma(32) * (size(centre) + r)
+                    + UNDERFLOW_ROOT,
+            }
+        }
     }
 }
 

@@ -196,6 +196,16 @@ pub enum BooleanUnsupported {
         /// The face.
         face: FaceId,
     },
+    /// A loop traced on a face whose turn in uv the certified signed area does not show
+    /// (a sliver whose area is within its enclosures' width, a loop that does not close in
+    /// uv): whether it is a piece's outer loop or a hole, which a sampled polygon would
+    /// guess (research 80, EC2).
+    LoopSense {
+        /// The operand.
+        operand: Operand,
+        /// The face.
+        face: FaceId,
+    },
     /// An edge of a planar Boolean's operand that is neither a line nor a circle.
     PlanarEdge {
         /// The operand.
@@ -391,6 +401,7 @@ impl BooleanError {
                 | BooleanUnsupported::Chain { operand, .. }
                 | BooleanUnsupported::Pcurve { operand, .. }
                 | BooleanUnsupported::HornPole { operand, .. }
+                | BooleanUnsupported::LoopSense { operand, .. }
                 | BooleanUnsupported::PlanarEdge { operand, .. },
             )
             | Self::Defect(
@@ -463,6 +474,7 @@ impl BooleanError {
             Self::Unsupported(BooleanUnsupported::Mass(_)) => "mass_unsupported",
             Self::Unsupported(BooleanUnsupported::Pcurve { .. }) => "no_exact_pcurve",
             Self::Unsupported(BooleanUnsupported::HornPole { .. }) => "horn_pole",
+            Self::Unsupported(BooleanUnsupported::LoopSense { .. }) => "loop_sense",
             Self::Exhausted { .. } => "exhausted",
             Self::Cancelled => "cancelled",
             Self::Defect(BooleanDefect::NoFaceBox { .. }) => "no_face_box",
@@ -736,6 +748,10 @@ impl fmt::Display for BooleanError {
             Self::Unsupported(BooleanUnsupported::HornPole { operand, face }) => write!(
                 f,
                 "{operand}: {face}: a horn torus's face cut across its pole is not built yet"
+            ),
+            Self::Unsupported(BooleanUnsupported::LoopSense { operand, face }) => write!(
+                f,
+                "{operand}: {face}: a traced loop's turn in uv does not show in its certified area"
             ),
             Self::Unsupported(BooleanUnsupported::Nesting) => {
                 f.write_str("the result's surfaces nest in a way not placed yet")

@@ -300,6 +300,7 @@ impl Blend {
         if let Size::Law(law) = size
             && law.round() == LawRound::RollingBall
             && law.varies()
+            && exact::law_cone(&supports, &spine, &law, section).is_none()
         {
             return Err(BlendError::RollingBallLaw);
         }
@@ -488,8 +489,10 @@ pub enum BlendError {
         /// The section asked.
         section: Section,
     },
-    /// A [`Size::Law`] that varies and asks for [`LawRound::RollingBall`]: the envelope of
-    /// the balls is not built (research 80 row `BL56b`; [`law`] module docs).
+    /// A [`Size::Law`] that varies and asks for [`LawRound::RollingBall`] where the
+    /// envelope of the balls is not an analytic surface: it is built only as the cone of a
+    /// linear radius law between two planes (research 80 rows `BL56b`, `BL56c`; [`law`]
+    /// module docs).
     RollingBallLaw,
 }
 
@@ -529,7 +532,8 @@ impl fmt::Display for BlendError {
             }
             Self::RollingBallLaw => write!(
                 f,
-                "a varying law's rolling-ball round (the envelope of the balls) is not built"
+                "a varying law's rolling-ball round (the envelope of the balls) is built only \
+                 as the cone of a linear radius law between two planes"
             ),
         }
     }

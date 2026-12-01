@@ -16,10 +16,10 @@
 1080-fillet-sloped-basin-1-mm-rim-r4-4-edges#3 setback -
 1080-fillet-sloped-basin-1-mm-rim-r4#3 unsupported -
 10876-fillet-ledge-convex-and-concave-edges-at-bore-r0-5#3 unsupported -
-1113-chamfer-arc-top-edge-full-wall-height#3 unsupported -
+1113-chamfer-arc-top-edge-full-wall-height#3 built truth
 1191-fillet-both-rims-of-a-tube-top#3 built truth
-11991-chamfer-cylinder-edge-ending-on-a-round-tangent-line#0 unsupported -
-11991-round-cylinder-edge-ending-on-a-round-tangent-line#0 unsupported -
+11991-chamfer-cylinder-edge-ending-on-a-round-tangent-line#0 built truth
+11991-round-cylinder-edge-ending-on-a-round-tangent-line#0 built truth
 12034-round-loft-square-to-circle-circular-rim#0 unsupported -
 12060-chamfer-circular-shoulder-between-tangent-walls#0 unsupported -
 12060-chamfer-closed-shoulder-at-tangent-seam#0 unsupported -
@@ -107,7 +107,7 @@
 2893-chamfer-distance-and-angle-past-the-wall-refused#3 refused truth
 2893-chamfer-two-distances-across-the-whole-top-is-a-cone#3 built truth
 2893-chamfer-two-distances-elliptical-rim#3 built -
-2893-chamfer-two-distances-past-the-bottom#3 unsupported -
+2893-chamfer-two-distances-past-the-bottom#3 built truth
 2893-chamfer-two-distances-past-the-top-refused#3 refused truth
 2903-edited-rim-chamfer#0 built truth
 2903-edited-rim-round#0 built truth
@@ -157,7 +157,7 @@
 5835-chamfer-sloped-basin-4-mm-rim-2-2-edges#3 unsupported -
 814-chamfer-hex-hole-corners#3 built truth
 851-chamfer-arc-and-top-front-2#3 unsupported -
-851-chamfer-arc-top-edge-9-5#3 unsupported -
+851-chamfer-arc-top-edge-9-5#3 built truth
 851-chamfer-knife-edge-tip-2-box-less-cylinder#3 built truth
 851-chamfer-knife-edge-tip-2-sketched#3 built truth
 851-chamfer-knife-edge-tip-5#3 built truth
@@ -206,7 +206,7 @@ cov-fillet-turn-mitre-boss-base-r1#12 built truth
 cov-fillet-turn-mitre-pocket-floor-corners-r1#12 built truth
 cov-fillet-turn-swept-boss-base-r1#12 unsupported -
 cov-fillet-turn-swept-pocket-sharp-corner-refused-r1#12 unsupported -
-cov-fillet-variable-box-edge-1-to-5-on-its-cone#3 unsupported -
+cov-fillet-variable-box-edge-1-to-5-on-its-cone#3 built truth
 cov-junction-boss-tilt-00-root-round#3 built -
 cov-junction-boss-tilt-20-root-round#3 unsupported -
 cov-junction-boss-tilt-40-root-round#3 unsupported -
