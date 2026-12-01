@@ -525,3 +525,46 @@ fn the_rigid_lattice_is_constructed_point_by_point() {
     }
     assert!(out.bound.is_some());
 }
+
+/// An angle turned from a reference line shorter than the zone (replay's `#length=6.36e-8`
+/// rows): the line has no resolved direction, so the unmet turn is refused by that name, not
+/// reported as a conflict. The same scene with a 1 mm reference meets the angle exactly.
+#[test]
+fn an_angle_from_a_line_shorter_than_the_zone_is_refused_not_a_conflict() {
+    let scene = |len: f64| {
+        let mut s = System::new();
+        let o = s.fixed_point();
+        let e = s.point();
+        let f = s.point();
+        s.add(Constraint::Horizontal { a: o, b: e }).unwrap();
+        let angle = 30f64.to_radians();
+        let ang = s
+            .add(Constraint::Angle {
+                a0: o,
+                b0: e,
+                a1: o,
+                b1: f,
+                angle,
+            })
+            .unwrap();
+        let mut x = vec![0.0; 6];
+        x[e.x.index()] = len;
+        x[f.x.index()] = 12.0;
+        x[f.y.index()] = 10.0;
+        (s, x, ang, e, f, angle)
+    };
+    for len in [6.36e-8, 1e-7] {
+        let (s, x, ang, ..) = scene(len);
+        let err = run(&s, &x).unwrap_err();
+        let SolveError::Degenerate { constraint, cause } = err else {
+            panic!("{err}");
+        };
+        assert_eq!(constraint, ang);
+        assert_eq!(cause, ResidualError::Degenerate(Degenerate::ShortLine));
+    }
+    let (s, x, _, e, f, angle) = scene(1.0);
+    let v = run(&s, &x).unwrap().values;
+    let turn =
+        fmath::atan2(v[f.y.index()], v[f.x.index()]) - fmath::atan2(v[e.y.index()], v[e.x.index()]);
+    assert!((turn - angle).abs() < 1e-9, "{turn}");
+}

@@ -821,13 +821,11 @@ fn join_in(
     Ok((faces, inner))
 }
 
-/// The plane the loop is certified within `zone` (mm) of, if there is one: a conic's in it,
-/// otherwise its Newell plane through the middle of its points; its normal is the loop's
-/// turning, so the loop runs counter-clockwise about it.
 /// Whether the loop's corners (each side's start, run in its sense) turn one way about their
-/// Newell normal: a convex polygon. A Coons patch blends its corners bilinearly, and the
-/// bilinear map of a quadrilateral is one to one only when it is convex; on a reflex corner
-/// it folds across the rim (81 §34c), so such a four-sided loop takes the n-sided patch.
+/// Newell normal, each turn's sign proved in intervals: a convex polygon. A Coons patch
+/// blends its corners bilinearly, and the bilinear map of a quadrilateral is one to one only
+/// when it is convex; on a reflex corner it folds across the rim (81 §34c), so such a
+/// four-sided loop takes the n-sided patch.
 fn convex_corners(sides: &[(&Curve, Extent1d, Sense)]) -> bool {
     let corners: Vec<Point3> = sides
         .iter()
@@ -845,14 +843,29 @@ fn convex_corners(sides: &[(&Curve, Extent1d, Sense)]) -> bool {
         };
         normal += Vec3::from(a.to_array()).cross(Vec3::from(b.to_array()));
     }
+    // Each turn's sign is proved in intervals (EC2b): a turn within rounding of straight is
+    // not convex, and the four-sided loop takes the n-sided patch, which does not fold.
+    let ivl = |p: Point3| [p.x, p.y, p.z].map(Ivl::from);
+    let nn = [normal.x, normal.y, normal.z].map(Ivl::from);
     (0..n).all(|k| {
         let (Some(a), Some(b), Some(c)) = (at(k), at(k + 1), at(k + 2)) else {
             return false;
         };
-        (b - a).cross(c - b).dot(normal) > 0.0
+        let (a, b, c) = (ivl(a), ivl(b), ivl(c));
+        let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        let e = [c[0] - b[0], c[1] - b[1], c[2] - b[2]];
+        let x = [
+            d[1] * e[2] - d[2] * e[1],
+            d[2] * e[0] - d[0] * e[2],
+            d[0] * e[1] - d[1] * e[0],
+        ];
+        (x[0] * nn[0] + x[1] * nn[1] + x[2] * nn[2]).is_positive()
     })
 }
 
+/// The plane the loop is certified within `zone` (mm) of, if there is one: a conic's in it,
+/// otherwise its Newell plane through the middle of its points; its normal is the loop's
+/// turning, so the loop runs counter-clockwise about it.
 fn plane_of(sides: &[(&Curve, Extent1d, Sense)], zone: f64) -> Option<Frame> {
     // Points along the loop in the patch's order: each side at eight stations.
     const STATIONS: usize = 8;

@@ -572,29 +572,56 @@ impl Work<'_> {
                         ));
                     }
                 }
-                Constraint::OnCircle { p: q, circle } if self.known_var(circle.radius.index()) => {
+                Constraint::OnCircle { p: q, circle }
+                | Constraint::PointCircleDistance { p: q, circle, .. }
+                    if self.known_var(circle.radius.index()) =>
+                {
+                    // The circle at the radius and the gap.
                     let r = self
                         .x
                         .get(circle.radius.index())
                         .copied()
-                        .unwrap_or(f64::NAN);
+                        .unwrap_or(f64::NAN)
+                        + c.gap();
                     let o = if q == p { circle.centre } else { q };
                     if self.known(o) && r > 0.0 {
                         out.push((Locus::Circle(self.at(o), r), Frame::About(o)));
                     }
                 }
+                Constraint::PointLineDistance {
+                    p: q,
+                    a,
+                    b,
+                    side,
+                    distance,
+                } if q == p && others_known => {
+                    if let Some(u) = unit(sub(self.at(b), self.at(a))) {
+                        // The parallel at the distance, on the point's side.
+                        let n = match side {
+                            Side::Left => (-u.1, u.0),
+                            Side::Right => (u.1, -u.0),
+                        };
+                        out.push((
+                            Locus::Line(add(self.at(a), scale(n, distance)), u),
+                            self.along(a, b),
+                        ));
+                    }
+                }
                 Constraint::TangentLine { circle, a, b, side }
-                    if circle.centre == p
-                        && others_known
-                        && self.known_var(circle.radius.index()) =>
+                | Constraint::LineCircleDistance {
+                    circle, a, b, side, ..
+                } if circle.centre == p
+                    && others_known
+                    && self.known_var(circle.radius.index()) =>
                 {
                     let r = self
                         .x
                         .get(circle.radius.index())
                         .copied()
-                        .unwrap_or(f64::NAN);
+                        .unwrap_or(f64::NAN)
+                        + c.gap();
                     if let Some(u) = unit(sub(self.at(b), self.at(a))) {
-                        // The parallel at the radius, on the centre's side.
+                        // The parallel at the radius and the gap, on the centre's side.
                         let n = match side {
                             Side::Left => (-u.1, u.0),
                             Side::Right => (u.1, -u.0),
@@ -606,6 +633,7 @@ impl Work<'_> {
                     }
                 }
                 Constraint::TangentCircles { a, b, contact }
+                | Constraint::CircleCircleDistance { a, b, contact, .. }
                     if others_known
                         && self.known_var(a.radius.index())
                         && self.known_var(b.radius.index()) =>
@@ -613,10 +641,11 @@ impl Work<'_> {
                     let rad = |c: crate::system::CircleVar| {
                         self.x.get(c.radius.index()).copied().unwrap_or(f64::NAN)
                     };
+                    let g = c.gap();
                     let gap = match contact {
-                        Contact::Outside => rad(a) + rad(b),
-                        Contact::BInsideA => rad(a) - rad(b),
-                        Contact::AInsideB => rad(b) - rad(a),
+                        Contact::Outside => rad(a) + rad(b) + g,
+                        Contact::BInsideA => rad(a) - rad(b) - g,
+                        Contact::AInsideB => rad(b) - rad(a) - g,
                     };
                     let o = if a.centre == p { b.centre } else { a.centre };
                     if gap > 0.0 {
