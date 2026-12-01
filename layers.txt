@@ -44,6 +44,7 @@ scx-cadir
 # crate. Nothing may depend on either.
 [difftest]
 scx-difftest
+scx-pin-record
 # Test support (references, generators): may depend on any library; a library or difftest
 # crate may depend on it as a dev-dependency only; never published (`publish = false` in
 # its own manifest).

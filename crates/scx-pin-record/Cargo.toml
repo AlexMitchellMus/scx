@@ -1,0 +1,86 @@
+# Written for solidcorex.
+[package]
+name = "scx-pin-record"
+description = "The recorder of the pin's answers for scx-difftest: the one place that runs the pinned solidcore for the differential tests, writing the record files they read (80 QK10)"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dev-dependencies]
+# The difftest sources the recorder builds use these (`examples/record.rs`).
+scx-num = { path = "../scx-num" }
+scx-nurbs = { path = "../scx-nurbs" }
+scx-nurbs-surface = { path = "../scx-nurbs-surface" }
+scx-curve = { path = "../scx-curve" }
+scx-surface = { path = "../scx-surface" }
+scx-ssi = { path = "../scx-ssi" }
+scx-algo = { path = "../scx-algo", features = ["trace"] }
+# The pinned solidcore (commit 03e16c9ee766de5b9b1ced845e5149d62ff493b8), a read-only
+# worktree beside this repository: `<parent>/sc-wt/scx-pin`.
+solidcore = { path = "../../../sc-wt/scx-pin/solidcore/crates/solidcore" }
+# The pin's Part 21 reader, units, Part 42 reader and product structure, for scx-p21's
+# comparison (`t_p21`). Here only: no library depends on it.
+solidcore-record = { path = "../../../sc-wt/scx-pin/solidcore/crates/solidcore-record" }
+scx-p21 = { path = "../scx-p21" }
+# The truth references (layers.txt [testkit]), for the exact checks of the pin defects and
+# the seeded curves of `t_nurbs`; `relations` for the fillets corpus's transformed variants
+# (research 74 MR1).
+scx-testkit = { path = "../scx-testkit", features = ["bodies", "relations"] }
+# The bodies the testkit generates (`t_bodies`).
+scx-brep = { path = "../scx-brep" }
+# The step-4 outcome difftest (`t_slice`): the constructors scx has, the planar regions its
+# extrusions take, the encoding its run-twice check compares, and the point classifier.
+scx-make = { path = "../scx-make" }
+# The solid blend beside the pin's (`t_slice7`'s blend cases).
+scx-blend = { path = "../scx-blend" }
+# The record reader, for the fillets corpus (`t_fillets`): the rig's records opened as scx bodies.
+scx-import-sc = { path = "../scx-import-sc" }
+scx-planar = { path = "../scx-planar" }
+scx-record = { path = "../scx-record" }
+scx-bodyq = { path = "../scx-bodyq" }
+# The mass properties against the pin's (`t_mass`).
+scx-mass = { path = "../scx-mass" }
+# The contract and the mesh, judged on the constructors (`t_slice`).
+scx-check = { path = "../scx-check" }
+scx-tess = { path = "../scx-tess" }
+# The mesh family by outcome (`t_mesh`): the weld, the STL and the reconstruction.
+scx-mesh = { path = "../scx-mesh" }
+# The Boolean, run on the Boolean recipes (`t_slice`).
+scx-boolean = { path = "../scx-boolean" }
+
+# The local-operation outcome difftest (`t_local`): move, remove, delete, untrim and dome beside the pin's.
+scx-local = { path = "../scx-local" }
+# The tapered-extrusion outcome difftest (`t_taper`): `scx_taper::extrude` beside the pin's drafted
+# `extrude`.
+scx-taper = { path = "../scx-taper" }
+# The shell, face-offset and thicken replay of the pin's offset tests (`t_offset_replay`).
+scx-offset = { path = "../scx-offset" }
+
+# The sketch replay (`t_sketch_replay`): the pin's sketch tests as scenes beside `scx_sketch`'s solve.
+scx-sketch = { path = "../scx-sketch" }
+
+# The STEP write-then-read replay (`t_step_replay`): `scx_step::write_bodies`, then `import`.
+scx-step = { path = "../scx-step" }
+
+# The CADIR write-then-read replay (`t_cadir_replay`): `scx_cadir::write`, then `read`.
+scx-cadir = { path = "../scx-cadir" }
+
+# The sheet-metal outcome difftest (`t_sheet`): `develop` and `fold` beside the pin's.
+scx-sheetmetal = { path = "../scx-sheetmetal" }
+
+# The pin's application operations (`solidcore-ops`: `boolean`, `union_all`, `imprint`, `boolean2d`,
+# `extrude_planar_regions`, `revolve`, `blend`, the primitives), the entries the step-7 outcome
+# difftest (`t_slice7`) sets beside scx's. Here only: no library depends on it.
+solidcore-ops = { path = "../../../sc-wt/scx-pin/solidcore/crates/solidcore-ops" }
+
+# The SMLib healer's count over the corpus records (`examples/heal_count.rs`): the pin's
+# conversion and STEP reader, and the readers of the rig corpus's record files.
+solidcore-convert = { path = "../../../sc-wt/scx-pin/solidcore/crates/solidcore-convert" }
+solidcore-step = { path = "../../../sc-wt/scx-pin/solidcore/crates/solidcore-step" }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+flate2 = "1.1"
+
+[lints]
+workspace = true
