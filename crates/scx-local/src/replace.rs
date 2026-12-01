@@ -73,6 +73,7 @@ use scx_ssi::general::{self, OnSurface};
 use scx_surface::{Closed, CurveSurfaceHit, Surface, SurfaceError, extend, intersect_curve};
 
 use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
+use crate::feet::Feet;
 use crate::loops::{BoxVerdict, loops_apart, plane_loops, uv_boxes_apart, uv_loops};
 
 /// Nothing is skipped by a replacement: the type of the cause of its skipped items.
@@ -303,6 +304,7 @@ fn replace_core(
         carry,
         wide: BTreeMap::new(),
         no_wide: false,
+        feet: Feet::default(),
     };
     for (face, surface) in with {
         let old = body.face(*face).ok_or(LocalRefusal::NoFace(*face))?;
@@ -570,6 +572,8 @@ pub(crate) struct Work<'a, 'b> {
     pub(crate) wide: BTreeMap<FaceId, Surface>,
     /// Set on the second plan: no surface is continued.
     pub(crate) no_wide: bool,
+    /// The feet found on NURBS curves so far ([`Feet`]).
+    pub(crate) feet: Feet,
 }
 
 /// The geometry the draft is given.
@@ -1068,11 +1072,12 @@ impl Work<'_, '_> {
         let Some(NewCurve::Pieces(ps, _)) = curves.get(&e) else {
             return Err(ReplaceUnsupported::Collapsed { edge: e }.into());
         };
-        let Some(c) = nearest_piece(ps, apex, self.budget, self.stop) else {
+        let Some(c) = nearest_piece(ps, apex, &mut self.feet, self.budget, self.stop) else {
             return Err(ReplaceUnsupported::Collapsed { edge: e }.into());
         };
-        let at = c
-            .invert_within(apex, None, self.budget, self.stop)?
+        let at = self
+            .feet
+            .invert(&c, apex, None, self.budget, self.stop)?
             .foot()
             .at;
         Ok(c.point(at))
@@ -1436,7 +1441,8 @@ impl Work<'_, '_> {
             match curves.get(&id) {
                 Some(NewCurve::Seam(c)) => cands.push((2, c.clone(), fins)),
                 Some(NewCurve::Pieces(ps, _)) => {
-                    if let Some(c) = nearest_piece(ps, old, self.budget, self.stop) {
+                    if let Some(c) = nearest_piece(ps, old, &mut self.feet, self.budget, self.stop)
+                    {
                         cands.push((3, c, fins));
                     }
                 }
@@ -1580,8 +1586,9 @@ impl Work<'_, '_> {
         let ce = match c.domain() {
             ParamDomain::Periodic { period, base, .. } => Extent1d::new(base, base + period),
             d => {
-                let t = c
-                    .invert_within(old, None, self.budget, self.stop)?
+                let t = self
+                    .feet
+                    .invert(c, old, None, self.budget, self.stop)?
                     .foot()
                     .at;
                 let speed = c.jet::<1>(t, Approach::Above).d[0].length();
@@ -1675,8 +1682,8 @@ impl Work<'_, '_> {
                     .iter()
                     .filter(|pc| {
                         [p0, p1].iter().all(|&p| {
-                            pc.curve
-                                .invert_within(p, None, self.budget, self.stop)
+                            self.feet
+                                .invert(&pc.curve, p, None, self.budget, self.stop)
                                 .is_ok_and(|i| i.foot().distance <= self.tol)
                         })
                     })
@@ -1693,8 +1700,9 @@ impl Work<'_, '_> {
             }
         };
         let old_dir = old.jet::<1>(old_ivl.min(), Approach::Above).d[0];
-        let mut t0 = curve
-            .invert_within(p0, None, self.budget, self.stop)?
+        let mut t0 = self
+            .feet
+            .invert(&curve, p0, None, self.budget, self.stop)?
             .foot()
             .at;
         if may_turn {
@@ -1709,13 +1717,27 @@ impl Work<'_, '_> {
                 let reversed = curve.reversed();
                 match curve.domain().period() {
                     Some(per) => {
-                        let fwd = arc_mid(&curve, (p0, p1), per, self.budget, self.stop)?;
-                        let back = arc_mid(&reversed, (p0, p1), per, self.budget, self.stop)?;
+                        let fwd = arc_mid(
+                            &curve,
+                            (p0, p1),
+                            per,
+                            &mut self.feet,
+                            self.budget,
+                            self.stop,
+                        )?;
+                        let back = arc_mid(
+                            &reversed,
+                            (p0, p1),
+                            per,
+                            &mut self.feet,
+                            self.budget,
+                            self.stop,
+                        )?;
                         back.distance(mid) < fwd.distance(mid)
                     }
                     None => {
-                        curve
-                            .invert_within(p1, None, self.budget, self.stop)?
+                        self.feet
+                            .invert(&curve, p1, None, self.budget, self.stop)?
                             .foot()
                             .at
                             < t0
@@ -1724,8 +1746,9 @@ impl Work<'_, '_> {
             };
             if turn {
                 curve = curve.reversed();
-                t0 = curve
-                    .invert_within(p0, None, self.budget, self.stop)?
+                t0 = self
+                    .feet
+                    .invert(&curve, p0, None, self.budget, self.stop)?
                     .foot()
                     .at;
             }
@@ -1749,8 +1772,9 @@ impl Work<'_, '_> {
         let t1 = match period {
             Some(per) if closed => t0 + per,
             Some(per) => {
-                let mut t1 = curve
-                    .invert_within(p1, None, self.budget, self.stop)?
+                let mut t1 = self
+                    .feet
+                    .invert(&curve, p1, None, self.budget, self.stop)?
                     .foot()
                     .at;
                 while t1 <= t0 {
@@ -1762,8 +1786,8 @@ impl Work<'_, '_> {
                 t1
             }
             None => {
-                curve
-                    .invert_within(p1, None, self.budget, self.stop)?
+                self.feet
+                    .invert(&curve, p1, None, self.budget, self.stop)?
                     .foot()
                     .at
             }
@@ -1801,11 +1825,12 @@ fn arc_mid(
     c: &Curve,
     (p0, p1): (Point3, Point3),
     per: f64,
+    feet: &mut Feet,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Point3, LocalError> {
-    let t0 = c.invert_within(p0, None, budget, stop)?.foot().at;
-    let mut t1 = c.invert_within(p1, None, budget, stop)?.foot().at;
+    let t0 = feet.invert(c, p0, None, budget, stop)?.foot().at;
+    let mut t1 = feet.invert(c, p1, None, budget, stop)?.foot().at;
     while t1 <= t0 {
         t1 += per;
     }
@@ -1827,14 +1852,14 @@ fn gap(faces: Vec<FaceId>) -> ReplaceRefusal {
 fn nearest_piece(
     ps: &[IntersectionCurve],
     p: Point3,
+    feet: &mut Feet,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Option<Curve> {
     ps.iter()
         .filter_map(|pc| {
-            let d = pc
-                .curve
-                .invert_within(p, None, budget, stop)
+            let d = feet
+                .invert(&pc.curve, p, None, budget, stop)
                 .ok()?
                 .foot()
                 .distance;

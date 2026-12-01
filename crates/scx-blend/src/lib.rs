@@ -119,6 +119,7 @@ pub use mixed::{MixedEdges, MixedError, MixedPoint, MixedVertices, mixed_edges, 
 pub use overflow::{OverflowPlan, Roll, RollWhy, plan_overflow};
 pub use plan::{
     Bend, BlendAsk, Corner, CornerKind, EndKind, JoinKind, Overflow, Plan, Planned, plan,
+    plan_across_seams,
 };
 pub use query::edge_faces_along;
 pub use room::{Breaker, BreaksThrough};
@@ -128,4 +129,4 @@ pub use setback::{
     search_scale, setback_hole,
 };
 pub use size::{AtWedge, Chamfer, EdgeLaw, Size, SizeError, law_at_wedge};
-pub use trace::{Run, Trace, TraceEnd, trace, trace_past};
+pub use trace::{Run, Trace, TraceEnd, trace, trace_across_seams, trace_past};
