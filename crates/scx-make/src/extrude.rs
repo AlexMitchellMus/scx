@@ -23,7 +23,7 @@
 use core::f64::consts::{FRAC_PI_2, TAU};
 use std::sync::Arc;
 
-use scx_brep::{Document, EdgeId, EdgeUse, FaceId, LoopRecord, UseGeom, VertexId};
+use scx_brep::{Brep, Document, EdgeId, EdgeUse, FaceId, LoopRecord, UseGeom, VertexId};
 use scx_curve::{Circle, Curve, Curve2, Line2};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
@@ -117,6 +117,24 @@ pub fn extrude(
         body: asm.finish()?,
         faces,
     })
+}
+
+/// The walls [`extrude`] makes of `region` between heights `lo < hi`, without caps, as one
+/// sheet (the outside on both sides of each face).
+pub(crate) fn extrude_walls(
+    region: &Region,
+    frame: &Frame,
+    [lo, hi]: [f64; 2],
+    doc: Document,
+) -> Result<Brep, MakeError> {
+    let place = Place::of(frame);
+    let mut asm = Assembly::one_sheet(&doc)?;
+    for (l, turned, in_loop) in loops_of(region) {
+        let n = l.segments().len();
+        let at = |i: usize| given(in_loop, turned, n, i);
+        ring(&mut asm, &place, l.segments(), [lo, hi], &at)?;
+    }
+    asm.finish()
 }
 
 /// The loops of `region` as the writer takes them, each with whether the region turned it

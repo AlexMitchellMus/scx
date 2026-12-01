@@ -144,12 +144,13 @@ impl Neg for Ser {
 
 impl Mul for Ser {
     type Output = Self;
+    /// Each coefficient `k` sums `self[i] o[k - i]` for `i` up to `k` in order, skipping zero
+    /// terms; the loops walk both arrays by index (`o`'s backwards), no bounds checks.
     fn mul(self, o: Self) -> Self {
         let mut c = [zero(); K];
         for (k, out) in c.iter_mut().enumerate() {
             let mut s: Option<Ivl> = None;
-            for (i, &x) in self.c.iter().enumerate().take(k + 1) {
-                let y = o.at(k - i);
+            for (&x, &y) in self.c.iter().take(k + 1).zip(o.c.iter().take(k + 1).rev()) {
                 if (x.lo == 0.0 && x.hi == 0.0) || (y.lo == 0.0 && y.hi == 0.0) {
                     continue;
                 }
@@ -376,6 +377,60 @@ mod tests {
         for (k, &w) in want.iter().enumerate() {
             let c = q.at(k);
             assert!(c.lo <= w && w <= c.hi, "{k}: {c:?}");
+        }
+    }
+
+    /// The product before the index walk (12-01), kept as the reference.
+    fn old_mul(a: Ser, o: Ser) -> Ser {
+        let mut c = [zero(); K];
+        for (k, out) in c.iter_mut().enumerate() {
+            let mut s: Option<Ivl> = None;
+            for (i, &x) in a.c.iter().enumerate().take(k + 1) {
+                let y = o.at(k - i);
+                if (x.lo == 0.0 && x.hi == 0.0) || (y.lo == 0.0 && y.hi == 0.0) {
+                    continue;
+                }
+                let t = x * y;
+                s = Some(s.map_or(t, |s| s + t));
+            }
+            *out = s.unwrap_or_else(zero);
+        }
+        Ser { c }
+    }
+
+    /// The index walk's product is the old one's, bit for bit, over random pairs with exact
+    /// zeros, points, narrow, wide and tiny coefficients (next to zero), of either sign.
+    #[test]
+    fn the_index_walk_product_is_the_old_one_bit_for_bit() {
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut next = move || {
+            state ^= state >> 12;
+            state ^= state << 25;
+            state ^= state >> 27;
+            state.wrapping_mul(0x2545_f491_4f6c_dd1d)
+        };
+        let mut coeff = || {
+            let r = next();
+            let u = (next() >> 11) as f64 / (1u64 << 53) as f64;
+            let x = if r & 1 == 0 {
+                4.0 * u - 1.0
+            } else {
+                1.0 - 4.0 * u
+            };
+            match (r >> 1) % 6 {
+                0 => zero(),
+                1 => Ivl::from(x),
+                2 => Ivl::new(x, x + 1e-12 * u),
+                3 => Ivl::new(x - u, x + 2.0 * u),
+                4 => Ivl::new(-1e-300 * u, 1e-299 * u),
+                _ => Ivl::new(1e-290 * u, 2e-290),
+            }
+        };
+        let bits = |s: Ser| s.c.map(|x| (x.lo.to_bits(), x.hi.to_bits()));
+        for _ in 0..50_000 {
+            let a = Ser::of(core::array::from_fn(|_| coeff()));
+            let b = Ser::of(core::array::from_fn(|_| coeff()));
+            assert_eq!(bits(a * b), bits(old_mul(a, b)), "{a:?} {b:?}");
         }
     }
 }

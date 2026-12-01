@@ -231,8 +231,10 @@ pub enum TraceError {
     },
     /// A rail crosses a smooth (G1) seam onto face `face` (certified across the edge's
     /// fence, row `BL47`) where the blend does not end at the crossing: the ball rolls on
-    /// onto that face, and the run past the crossing would need it as its support. Returned
-    /// by [`crate::plan`]; the roll-on itself is not built.
+    /// onto that face, and the run past the crossing needs it as its support. Returned by
+    /// [`crate::plan`] where that piece is not built (row `BL47b`): the chain has no link at
+    /// the join on that face, or the piece's first ball is not the run's at the crossing, or
+    /// its march leaves a face or stops short of the join.
     RollOn {
         /// The traced edge.
         edge: EdgeId,
@@ -426,7 +428,7 @@ impl fmt::Display for TraceError {
             } => write!(
                 f,
                 "the rail along edge {edge:?} crosses smooth seam {boundary:?} and rolls on onto \
-                 face {face:?}: the roll-on is not built"
+                 face {face:?}: the roll-on piece is not built"
             ),
             Self::Exhausted(e) => write!(f, "{e}"),
             Self::Stopped => write!(f, "the trace was stopped"),

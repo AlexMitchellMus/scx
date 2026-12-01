@@ -494,11 +494,12 @@ fn what_is_not_swept_yet_is_refused() {
             SweepSolidUnsupported::Turned { .. }
         ))
     ));
+    // A ball about an axis through it: the revolved route (CO25) refuses it by name.
     let ball = sphere(&Frame::WORLD, mm(1.0), &doc()).unwrap().body;
     assert!(matches!(
         turn(&ball, 1.0),
         Err(SweepSolidError::Unsupported(
-            SweepSolidUnsupported::Turned { .. }
+            SweepSolidUnsupported::AcrossAxis
         ))
     ));
     let body = boxed([2.0, 3.0], [0.0, 1.0], [0.0, 1.0]);

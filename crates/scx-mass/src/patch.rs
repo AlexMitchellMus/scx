@@ -13,10 +13,10 @@ use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::Surface;
 
-use crate::tseries::Ser;
+use crate::tseries::{LEN, SMALL, SMALL_TOP, Ser};
 
 /// A point in series.
-pub(crate) type P3 = [Ser; 3];
+pub(crate) type P3<const L: usize = LEN> = [Ser<L>; 3];
 
 /// Why a patch cannot be evaluated: a kind this method has no series for, or a NURBS span
 /// or point outside the surface's tables.
@@ -40,7 +40,12 @@ pub(crate) fn net_of(s: &Surface) -> Option<&NurbsSurface<3>> {
 }
 
 /// `S(u, v)` on the patch holding `near`.
-pub(crate) fn eval(s: &Surface, u: &Ser, v: &Ser, near: Point2) -> Result<P3, PatchFail> {
+pub(crate) fn eval<const L: usize>(
+    s: &Surface,
+    u: &Ser<L>,
+    v: &Ser<L>,
+    near: Point2,
+) -> Result<P3<L>, PatchFail> {
     let (u, v) = (*u, *v);
     let p = match s {
         Surface::Plane(p) => p.eval(u, v, near),
@@ -125,14 +130,11 @@ fn basis(knots: &[f64], p: usize, i: usize, m: f64) -> Result<Vec<Poly>, PatchFa
 }
 
 /// `Σ_k c[k] d^k` at the series `d`, by Horner.
-fn horner(c: &[Ivl], d: &Ser) -> Ser {
+fn horner<const L: usize>(c: &[Ivl], d: &Ser<L>) -> Ser<L> {
     let mut acc = Ser::lift(0.0);
     for (e, &x) in c.iter().enumerate().rev() {
-        acc = if e + 1 == c.len() {
-            Ser::constant(x, crate::tseries::MAX)
-        } else {
-            acc * *d + Ser::constant(x, crate::tseries::MAX)
-        };
+        let cx = Ser::constant(x, Ser::<L>::TOP);
+        acc = if e + 1 == c.len() { cx } else { acc * *d + cx };
     }
     acc
 }
@@ -153,7 +155,12 @@ fn bounds<'w>(w: impl IntoIterator<Item = &'w f64>) -> (f64, f64) {
 /// function's whole range at once and, rational, can hold a zero weight over a span. Where
 /// the box lies on the span, the weight's constant term is also met with the span's least
 /// and greatest weights (the basis is a partition of unity, non-negative there).
-fn nurbs(n: &NurbsSurface<3>, u: &Ser, v: &Ser, near: Point2) -> Result<P3, PatchFail> {
+fn nurbs<const L: usize>(
+    n: &NurbsSurface<3>,
+    u: &Ser<L>,
+    v: &Ser<L>,
+    near: Point2,
+) -> Result<P3<L>, PatchFail> {
     let (ku, kv) = (n.knot_vector(ParamAxis::U), n.knot_vector(ParamAxis::V));
     let (p, q) = (ku.degree(), kv.degree());
     let i = ku
@@ -225,8 +232,8 @@ fn nurbs(n: &NurbsSurface<3>, u: &Ser, v: &Ser, near: Point2) -> Result<P3, Patc
         let next = pv.get(l - 1).map_or(dv, |x| *x * dv);
         pv.push(next);
     }
-    let comp = |cc: &Vec<Vec<Ivl>>| -> Ser {
-        let rows: Vec<Ser> = cc
+    let comp = |cc: &Vec<Vec<Ivl>>| -> Ser<L> {
+        let rows: Vec<Ser<L>> = cc
             .iter()
             .map(|row| {
                 row.iter()
@@ -283,8 +290,21 @@ fn knot_inside(knots: &[f64], lo: f64, hi: f64) -> bool {
 /// span (no knot strictly inside it), in the span's power form about the box's middle, as
 /// [`nurbs`]: `None` for a point, a box across a knot, or one not finite.
 fn curve_centred<const D: usize>(c: &NurbsCurve<D>, t: Ivl, n: usize) -> Option<Vec<[Ivl; D]>> {
+    if n <= SMALL_TOP {
+        centred_in::<D, SMALL>(c, t, n)
+    } else {
+        centred_in::<D, LEN>(c, t, n)
+    }
+}
+
+/// [`curve_centred`] in series of capacity `L` (`n` at most its degree).
+fn centred_in<const D: usize, const L: usize>(
+    c: &NurbsCurve<D>,
+    t: Ivl,
+    n: usize,
+) -> Option<Vec<[Ivl; D]>> {
     let (lo, hi) = (t.lo, t.hi);
-    if !(lo < hi && lo.is_finite() && hi.is_finite()) || n > crate::tseries::MAX {
+    if !(lo < hi && lo.is_finite() && hi.is_finite()) || n > Ser::<L>::TOP {
         return None;
     }
     let kv = c.knot_vector();
@@ -320,8 +340,8 @@ fn curve_centred<const D: usize>(c: &NurbsCurve<D>, t: Ivl, n: usize) -> Option<
             }
         }
     }
-    let d = Ser::var_t(t - Ivl::from(m), n);
-    let mut sers: Vec<Ser> = cs.iter().take(D).map(|cc| horner(cc, &d)).collect();
+    let d = Ser::<L>::var_t(t - Ivl::from(m), n);
+    let mut sers: Vec<Ser<L>> = cs.iter().take(D).map(|cc| horner(cc, &d)).collect();
     if weights.is_some() {
         let mut w = horner(cs.get(D)?, &d);
         let on = matches!((knots.get(span), knots.get(span + 1)), (Some(&a), Some(&b)) if a <= lo && hi <= b);
@@ -531,7 +551,7 @@ mod tests {
     fn a_patch_series_holds_the_surface_jet() {
         for s in surfaces() {
             for uv in [Point2::new(0.3, 0.2), Point2::new(0.7, 0.8)] {
-                let u = Ser::var_t(Ivl::from(uv.x), 3);
+                let u = Ser::<LEN>::var_t(Ivl::from(uv.x), 3);
                 let v = Ser::var_s(Ivl::from(uv.y), 3);
                 let p = eval(&s, &u, &v, uv).unwrap();
                 let j = s.jet::<1>(uv, [Approach::Above; 2]);
@@ -553,7 +573,7 @@ mod tests {
     fn a_rational_patch_series_over_a_span_box_holds_every_sample() {
         let s = surfaces().pop().unwrap();
         let (bu, bv) = (Ivl::new(0.4, 1.0), Ivl::new(0.5, 1.0));
-        let u = Ser::var_t(bu, 3);
+        let u = Ser::<LEN>::var_t(bu, 3);
         let v = Ser::var_s(bv, 3);
         let p = eval(&s, &u, &v, Point2::new(0.7, 0.75)).unwrap();
         for i in 0..=6 {
@@ -608,7 +628,7 @@ mod tests {
             ))
         };
         let (u, v) = (
-            Ser::var_t(Ivl::new(0.4, 1.0), 3),
+            Ser::<LEN>::var_t(Ivl::new(0.4, 1.0), 3),
             Ser::var_s(Ivl::new(0.5, 1.0), 3),
         );
         let near_uv = Point2::new(0.7, 0.75);
