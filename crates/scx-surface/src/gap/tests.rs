@@ -1216,3 +1216,117 @@ fn a_rows_second_derivative_about_its_middle_is_narrower_and_still_encloses_it()
         }
     }
 }
+
+/// A many-knot cubic, polynomial, on `[0, 1]`: `spans` simple knots, with a triple knot (a
+/// kink, C0) at the middle when `kink`; control points `(x, y)` from `at`.
+fn many_knots<const D: usize>(
+    spans: u32,
+    kink: bool,
+    at: impl Fn(f64) -> [f64; D],
+) -> scx_nurbs::NurbsCurve<D> {
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    let mut knots = vec![0.0; 4];
+    for i in 1..spans {
+        let k = f64::from(i) / f64::from(spans);
+        knots.push(k);
+        if kink && i == spans / 2 {
+            knots.extend([k, k]);
+        }
+    }
+    knots.extend([1.0; 4]);
+    let n = knots.len() - 4;
+    let pts = (0..n).map(|i| at(i as f64 / (n - 1) as f64)).collect();
+    NurbsCurve::new(KnotVector::new(3, knots).unwrap(), pts, None).unwrap()
+}
+
+/// Research 80 (`BL45l`): over a range across many simple knots, the second hodograph's
+/// hull holds `C''` sampled on both sides of every knot inside, and is far narrower than the
+/// basis form over the same range; a range with no knot inside, and a rational curve, take
+/// no hull. A polynomial cubic breaks for the gap only at its C0 knots.
+#[test]
+fn a_many_knot_cubics_second_hodograph_holds_its_second_derivative() {
+    use scx_nurbs::Approach;
+    let spans = 300_u32;
+    let c = Curve::Nurbs(Arc::new(many_knots(spans, false, |s| {
+        [
+            35.0 * fmath::cos(TAU * s),
+            35.0 * fmath::sin(TAU * s),
+            9.0 + s,
+        ]
+    })));
+    let (lo, hi) = (0.2013, 0.2013 + 20.0 / f64::from(spans));
+    let hull = nurbs::second_over_run(&c, lo, hi).unwrap();
+    let basis = c.jet_over::<Ivl, 2>(Ivl::new(lo, hi), Approach::Above).d[1];
+    let width = |v: Vec3<Ivl>| (v.x.hi - v.x.lo).max(v.y.hi - v.y.lo).max(v.z.hi - v.z.lo);
+    assert!(
+        width(hull) * 10.0 < width(basis),
+        "{hull:?} against {basis:?}"
+    );
+    let ks: Vec<f64> = (1..spans)
+        .map(|i| f64::from(i) / f64::from(spans))
+        .filter(|&k| lo < k && k < hi)
+        .collect();
+    assert!(ks.len() >= 19);
+    let mut ts: Vec<f64> = (0..=200)
+        .map(|k| lo + (hi - lo) * f64::from(k) / 200.0)
+        .collect();
+    ts.extend(ks.iter().flat_map(|&k| [k - 1e-12, k + 1e-12]));
+    for t in ts {
+        for side in [Approach::Above, Approach::Below] {
+            let s = c.jet_over::<Ivl, 2>(Ivl::from(t), side).d[1];
+            for (m, v) in [(hull.x, s.x), (hull.y, s.y), (hull.z, s.z)] {
+                assert!(
+                    m.lo <= v.hi && v.lo <= m.hi,
+                    "C''({t}) = {v:?} outside {m:?}"
+                );
+            }
+        }
+    }
+    let inside = 0.2013 + 0.1 / f64::from(spans);
+    assert!(nurbs::second_over_run(&c, 0.2013, inside).is_none());
+    assert_eq!(nurbs::breaks_c1(&c).unwrap(), vec![0.0, 1.0]);
+    let kinked = Curve::Nurbs(Arc::new(many_knots(spans, true, |s| [s, s * s, 0.0])));
+    assert_eq!(nurbs::breaks_c1(&kinked).unwrap(), vec![0.0, 0.5, 1.0]);
+    let quarter = scx_nurbs::NurbsCurve::new(
+        scx_nurbs::KnotVector::new(2, vec![0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0]).unwrap(),
+        vec![
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [-1.0, 1.0, 0.0],
+            [-1.0, 0.0, 0.0],
+        ],
+        Some(vec![
+            1.0,
+            std::f64::consts::FRAC_1_SQRT_2,
+            1.0,
+            std::f64::consts::FRAC_1_SQRT_2,
+            1.0,
+        ]),
+    )
+    .unwrap();
+    let rational = Curve::Nurbs(Arc::new(quarter));
+    assert!(nurbs::breaks_c1(&rational).is_none());
+    assert!(nurbs::second_over_run(&rational, 0.1, 3.0).is_none());
+}
+
+/// Research 80 (`BL45l`): a many-knot cubic edge lying a height `h` off a NURBS plane
+/// patch, its pcurve the same spline's `(x, y)` (so `S(p(t)) = C(t) - h z` exactly, by
+/// affine invariance): the gap is `h`, with pieces across its simple knots bounded by the
+/// hodograph hull, and with a kink (a C0 knot) still cut there.
+#[test]
+fn a_many_knot_edge_off_a_nurbs_plane_is_its_height() {
+    let f = tilted();
+    let s = nurbs_of(&plane(f), (-2.0, -2.0, 2.0, 2.0));
+    for kink in [false, true] {
+        let xy = |t: f64| [1.5 * t - 0.7, 0.3 * fmath::sin(7.0 * t)];
+        let p = Curve2::Nurbs(Arc::new(many_knots(300, kink, xy)));
+        for h in [0.0, 1e-6] {
+            let c = Curve::Nurbs(Arc::new(many_knots(300, kink, |t| {
+                let [x, y] = xy(t);
+                at(&f, x, y, h).to_array()
+            })));
+            holds(pgap(&s, &p, &c, over(0.0, 1.0)), h);
+        }
+    }
+}

@@ -1130,7 +1130,7 @@ gap heal.
 | BL36b | blend | Chamfer rim past its wall (t_fillets 2893): the chamfer's cone band onto a plane square to the axis, as BL36 rolls a round rim; refused as Section until then | BL36 | — | Sonnet |
 | BL36c | blend | Roll-over pin parity, the groups the pin builds to truth: `Partway` (7 t_fillets + 13 replay, rails leaving partway, `Overflow::Leaves`) and `NotStrip`/`NotLine`/`Blocked` (9 + 3), starting from the pin's `fillet_overflow.rs` and `fillet_cliff_overflow.rs` (80 "FG1 as built", "BL36 as built") | BL36 | — | Opus |
 | BL36d | blend | The other unrolled-strip refusals the pin builds: `blend_unrolled` Section (7 t_fillets calls), Chain (7), NotStrip (4) and NotLine (3), plus the matching blend_replay rows (NotStrip 3, NotPlane 17 where the pin builds). Start from the pin's handling of each (fillet_overflow.rs and its callers), rewritten onto BL36c's crease path (one region per round, certified boolean) where it fits. Certified only; anything not yet certifiable stays refused by name | BL36c | — | Opus |
-| UK1 | record | Withdrawn 12-01 (04 §1: ports are certified before merge). Was: `Basis::Unknown` for results of ported, uncertified methods (04 §1, 12-01): the variant and its wire tag in `scx-record`, a result warning naming the method, and propagation (an op reading an Unknown entity yields Unknown, never a bound; caches replay it; `Unproven` and `Measured` unchanged). Design first with an adversarial pass, then build; a blocker for any builder merging a ported uncertified method | — | — | Opus |
+| UK1 | record | Revived 12-01 (04 §1, Sampled tier). `Basis::Sampled { owed: Owed }` in scx-num cert.rs and its wire tag in scx-record; `Owed` a closed enum of named missing proofs; a result warning naming the method and reason; propagation (an op reading a Sampled entity yields Sampled, never a bound; caches replay it; `Unproven` and `Measured` unchanged). Count-file outcome `built sampled owed=<Reason>` with the difftest still checking truth or pin mass. `xtask sampled-ledger` lists every site producing Sampled, with its reason and cases, written into 05 and checked to match the code. Blocker for every sampled port | — | — | Opus |
 | BL45 | blend | Rails across NURBS knot lines (7 t_fillets calls): a zero-length rail step (an infinite RailKnot rate where the probe meets a knot line) is refused as `rail_order`, 5 calls misnamed; name it, then trace across the knot | BL37 | — | Opus |
 | BL45b | blend | Rails across NURBS knot lines, sub-step 2: trace across the knot (80 "BL45 as built" Decision 2) — a one-sided rate probe, a station pinned on the knot line, one-sided pieces either side, a certified bound for the few-ulp sliver, and C0 joints accepted in rail_curve and the faces' consumers; the 7 t_fillets calls (1213 bent tube, 15858 lofts) build to truth or keep a named refusal | BL45 | — | Opus |
 | BL45c | blend | Knot-line crossing, rail: first refuse by name any rail crossing a C0 knot line uncertified (sound), then build the hulled-jet pinned Krawczyk box P (componentwise hull of the two pieces' jets, t unknown) and the margin σ added to both spans (80 "BL45b as built"); prove P contracts on the 7 `rail_knot_line` calls | BL45b | — | Opus |
@@ -13034,3 +13034,225 @@ built" and @N3MI's survey. No outside source was needed: no design is chosen her
 **Open.**
 - The corner Roll-over's second pass and its seam turn (#19505), with the fin-on-tube fixtures.
 - BL25's Open: multi-face chains, cones and tori beyond, and the both-faces roll for r38/r40.
+
+## BL45l as built (12-01)
+
+Task: bring the two costly calls left by BL45k (80 BL45k as built) near main's cost, with no
+outcome changed and no tolerance raised. 443#6 must stay built truth+pin, and 2891#6 refused
+`ssi_pair`.
+
+**What the pin does.** The pin builds both calls. Its pcurves are fitted to a sampled
+tolerance, with no interval certificate. Its tangent branch has no certified bar either. Both
+of our certificates are kept, because there is no uncertified tier: only their cost is
+changed.
+
+**443#6: cut.** The cost was the pcurve fitter's final certificate (`EdgeGap::certify`, then
+`pcurve_edge_gap`) over the loft's NURBS face. The face is rational, degree 1 by 2, a cone
+frustum between two circles. Its two edges are SSI cubics with 78,502 and 59,478 knots. The
+search cut every edge at every knot, about 920 knot pieces per fit span, each split into
+`FIRST` = 4 parts. Each part then cost a point and an interval NURBS partials evaluation. Two
+`spline_pcurve` calls took 2.42 s and 1.85 s, about 75 % of the call, nearly all of it in the
+final certify of 85 spans.
+
+The change (`gap.rs`, `gap/nurbs.rs`). On a NURBS surface, a polynomial edge of degree 2 or
+more is now cut only at its knots where it is not C1 (multiplicity at least the degree), which
+is `nurbs::breaks_c1`. A piece that crosses the other knots bounds `C''` by the hull of the
+second hodograph's control points over the spans it meets, which is `nurbs::second_over_run`:
+
+    Q1_i = p (P_(i+1) - P_i) / (U_(i+p+1) - U_(i+1))
+    Q2_i = (p - 1) (Q1_(i+1) - Q1_i) / (U_(i+p+1) - U_(i+2))
+
+Span `k`'s `C''` lies in `Q2_(k-p) ..= Q2_(k-2)` (Piegl and Tiller, *The NURBS Book*, §3.3,
+with the convex hull property). The hull is computed in interval arithmetic. The point and
+`C'` come from `jet_over::<Ivl, 1>`, whose run hull is already the first hodograph's.
+
+Why the bound holds. The chord bound `max(|D(a)|, |D(b)|) + h^2/8 sup |D''|` (and the one on
+`|D|^2`) needs `D'` absolutely continuous and `D''` bounded, not `D''` continuous. Across a knot
+where the edge is C1, `C''` may jump, but it stays within the hull on both sides. A knot where
+`C'` breaks makes a step of no length, which returns `None`: that knot is cut, as before. The
+surface side is unchanged, including the C0 lines (`c1` false: the Lipschitz bound). Every other
+curve is cut at every knot, as before: rational, degree 1, or not NURBS. So is every pcurve.
+
+Work, per call (`perf stat -e instructions:u`, filtered `t_booleans`, bd67a1bb then this
+branch back to back, `taskset -c 5`):
+
+| Call | bd67a1bb | BL45l | Change | Outcome (both) |
+|---|---|---|---|---|
+| 443#6 | 85.19e9 | 32.34e9 | -52.8e9 (-62 %) | built truth+pin |
+| 2891#6 | 98.07e9 | 98.07e9 | 0 | unsupported ssi_pair |
+
+The whole `t_booleans` corpus (363 calls, run side by side on two pinned cores) went from
+6182.4e9 to 6129.4e9 (-53.0e9), with the same outcome counts on both: 197 built truth+pin,
+8 `ssi_pair`, 90 `nurbs`, and the rest unchanged. So no other call gained work.
+
+The two certify calls fell from 1.77 s and 2.33 s to 0.78 s and 0.71 s (side-channel timers,
+not committed). Main's 3.53e9 was a refusal, so the build costs about 9x main, down from 24x.
+The rest is the fit's rounds and the face's other work.
+
+**2891#6: no correct shortcut found.** This was measured with side-channel prints, now
+reverted. The loose branch's vertices come from valley floors (`valley::piece`, which places
+each floor vertex at `err = tol`). Here `tol` is 1e-5, the coincidence, against a bar of 5e-6,
+so every one of the branch's 749 vertices carries 1e-5. The clip adds the chain's sag
+(2.46e-6), which gives 1.246e-5 and then `to_intersection` 1.49e-5. No rim span appears: no
+square classed `Rim` in the whole trace. Of about 350,000 squares classified, the `Loop` squares
+double at each level down to 2^-16, and graph and drop squares do the same at 2^-17. That
+descent is the cost. The first floor is found early, at about 45,000 budget units of about
+442,000. A refusal there would save most of the pair's work, but it is not sound as it stands,
+for three reasons:
+- a floor can still leave no output branch: it can be clipped outside the field side's
+  extent, read as a touch (a closed loop no deeper than the coincidence, SS4), or taken into a
+  lens;
+- the bar is the Boolean's, not the SSI's;
+- other callers of `general::intersect` accept a loose branch.
+
+A sound early exit needs the SSI to know that the caller's bar is hard, and a proof that the
+floor reaches a branch. Both are Open. No change was made on this path.
+
+**Decision (proposed ruling): the hodograph hull across C1 knots, in the gap search only.**
+- For: it cuts 443#6 by 62 % with the same certificate, and it touches only pieces that cross
+  knots on polynomial edges.
+- Against: the recorded bound of an edge's pcurve can differ in its last digits on any
+  polynomial many-knot edge on a NURBS face. A wide hull is also looser than the old
+  per-piece centred form on a piece of one or two spans. Those pieces are rare, because the
+  search now starts at C1 breaks, and the full difftest shows no outcome change.
+- Rejected:
+  - Extending `run_hull` in scx-nurbs to `K = 2`. That would change every caller of
+    `jet_over::<_, 2>` over runs, and its wasm and outcome surface is larger.
+  - Reusing the SSI's traced pcurve of the closed edge. That would change the keep rule for
+    closed curves on other calls, and the pcurve carries 78k knots downstream.
+- Adversarial check: is a knot of multiplicity `p - 1` (C1, `C''` jumping) bounded? Yes. The
+  hodograph's denominators there are still positive, and the hull covers both sides. The test
+  samples both sides of every knot. A C0 knot is in `breaks_c1`, and the test with a kink
+  checks that.
+
+**Tests** (scx-surface `gap::tests`, 2 added, none changed or removed):
+- `a_many_knot_cubics_second_hodograph_holds_its_second_derivative`: the hull over 20 knots
+  of a 300-span cubic holds `C''` sampled on both sides of every knot and at 201 points. It is
+  more than 10x narrower than the basis form over the same range. With no knot inside, or on a
+  rational curve, there is no hull. `breaks_c1` gives only the ends, plus the middle on a
+  kinked curve.
+- `a_many_knot_edge_off_a_nurbs_plane_is_its_height`: a 300-span cubic edge at height `h` off
+  a NURBS plane patch, with the same spline's `(x, y)` as its pcurve, so the truth is exactly
+  `h` by affine invariance. The gap holds `h` for `h` of 0 and 1e-6, with and without a C0
+  kink, at width 1e-9.
+
+**Sources.** Piegl and Tiller, *The NURBS Book*, §3.3 (derivatives of a B-spline as one of
+lower degree) and §2.2 (the convex hull property). The chord bound's weak form is the standard
+linear interpolation error for `W^{2,inf}` functions. The pin's fitter was not ported: it
+certifies nothing.
+
+**Open.**
+- 2891#6: an early refusal at a valley floor whose `tol` exceeds a hard bar, which needs the
+  bar passed into the SSI and a proof that the floor reaches a branch. Or a sharper tangent
+  foot (80 BO23f measured).
+- 443#6's remaining 32e9: the fit's rounds, and a pcurve that still cuts at every knot.
+
+## SE1g as built (12-01)
+
+**Built (a sub-step).** The chamfer of a closed shoulder at a tangent seam (fillets 12060
+`chamfer-closed-shoulder-at-tangent-seam`) is built and matches truth: `unsupported BL12` on main,
+`built truth` now. The round of the same shoulder stays refused by name (`BL7n: geom_rib_trace`, the
+same tier as main's `BL12` refusal). The seam placement through a point, the row's own mechanism, is
+not built: on this body the chamfer needs no seam move, and the round fails before any seam matters
+(below). It stays Open.
+
+**What the pin does.** `surface/step_seam.rs` `seam_into_widest_gap` takes `seam_point`: where the
+face covers the whole turn, the new x axis is the exact radial direction of that point. For 12060 the
+pin does not move a seam, though. It builds the closed shoulder in `fillet_corner/topology/join.rs`
+(`tangent_cliff_join`): the closed spine's surface seam sits at the contact, and an Nx1 End across the
+cliff's tangent seam keeps the fillet vertex S where the rib crosses the seam's line, with its cap split
+there (`fillet_corner/p3.rs` `SeamCap`, `nx1_end.rs`). In other words the pin cuts the closed blend at
+both ends by the one cliff, and the cuts share the vertex on the wall's rail. scx does the same.
+
+**What changed (scx-blend).**
+- `corner.rs` `closed_cliff`: a `Join(Cliff)` corner is built where one concave closed edge between a
+  plane `S` and a wall `L` touches one plane cliff `W` at its vertex (its direction there, from both
+  sides, lies in `W` to 1e-9). The corner's other edges must be two lines between `S` and `W`, plus
+  `L`'s seam. Every other cliff still names `BL12`.
+- `geom.rs` `cliff_face`: two of the vertex's edges that give the same cliff no longer count as two
+  cliffs. Before, the plate's two lines on `W` made the cliff ambiguous.
+- `insert.rs` `crossings`: at a `Join(Cliff)` corner, a closed rail that already meets an edge at
+  either end of its overlap is not cut there again. Before, only the start was checked. A closed
+  rail that leaves the cliff, as both of a closed chamfer's rails do, has two distinct ends there.
+  - The rule is limited to cliffs. Other closed rails keep main's start-only check, so no other
+    corner kind's path changes.
+  - Found on the way: main's blessed text for `851-fillet-arc-then-top-front#3` is stale. Main
+    itself at 82a75b77 now writes one pcurve bound of 4.50e-5 there, where 4.43e-5 is recorded.
+    The status (`input`) is the same and the gate compares statuses only. Not re-blessed here, as
+    it is unrelated.
+- `insert.rs` `reend`: of the new vertices within reach, one whose foot lies on the edge, a trim back,
+  is taken before one past it, a run on. Before, the nearest was taken. The plate's two collinear lines
+  on `W` each took the same rail end. Now each takes its own.
+- `insert.rs` cut ribs: a cut rib is put in its face's gap one at a time, as before. Where that fails
+  with `Loop`, the cuts of one face are put in together (`close_gap_with`). The two cuts of a closed
+  blend by one cliff chain through the vertex on the wall's rail and fill the one gap the trimmed
+  lines leave.
+
+**Decisions (proposed coordinator rulings).**
+1. *Pair cuts only after a single fill fails* (chosen), or group a face's cuts up front.
+   - For: no path that builds today changes, and it costs nothing where a single fill succeeds.
+   - Against: an error is used for control flow. Grouping up front would also be wrong for a face
+     whose two cuts fill two different gaps (the BL12 notch's walls are different faces, but a
+     future case may not be).
+   - Adversarial check: a face whose single fill fails for another reason still fails. The paired
+     fill returns the same `Loop` refusal, so no refusal turns into a wrong body.
+2. *Trim back before run on in `reend`* (chosen), or keep the nearest.
+   - For: the nearest-only rule is ambiguous where two collinear rims end at points on each other's
+     run-on.
+   - Against: it is a tie-break rule in a shared path.
+   - Adversarial check: the full fillets corpus with every single-edge cliff admitted changed only
+     this one row. Every other row ends where it ends on main (`unsupported`/`setback` statuses
+     unchanged).
+3. *Round refused, not built*.
+   - The torus `R 5, r 2` is tangent to `x = 3` at `(3, 0, 2)` on the boss rail, so the section
+     has a node there. Each cut piece runs from `(3, +-4, 0)` to the node with no conic closed form.
+   - The general tracer cannot certify a region of size 0 at the plate end `(3, -4, 0)`. A certified
+     cut through a node is new work: a rational spiric branch, with the node as a given end.
+   - The round names `BL7n` (the NURBS-later cut), the same tier as main.
+
+**Tests (scx-blend `tests/closed_cliff.rs`, new, 4 tests, about 0.02 s in total).**
+- `the_closed_shoulder_is_a_cliff_join_this_row_builds`.
+- `a_closed_chamfer_is_cut_twice_by_its_tangent_cliff`: `d` = 0.5, 0.75 and 1. Each is a solid that
+  passes the contract, with volume to 1e-9 relative. The closed form is in the file header: the
+  cone's ring outside the boss, less its cap past `x = R`, the mean of the whole ring and the ring
+  clipped on both sides. Vertex degrees are checked at the cut meeting and at both plate ends.
+- `a_closed_chamfer_is_the_same_bytes_twice`.
+- `a_closed_round_at_a_tangent_cliff_stays_refused_by_name` (`BL7n`).
+
+None were changed or removed. Difftest: `fillets_count.txt` is re-blessed for two rows:
+- `12060-chamfer-closed-shoulder-at-tangent-seam#0`: `unsupported BL12` to `built truth`;
+- `12060-round-closed-shoulder-at-tangent-seam#0`: still `unsupported`, but the name moves from
+  `BL12: blend_corner Join(Cliff)` to `BL7n: geom_rib_trace`.
+
+**Work counts.** `t_fillets` `fillets_corpus_progress`, `instructions:u` (the whole corpus binary), main 82a75b77 and the
+branch, back to back, each pinned to one core:
+- main: 6 492 148 921 984;
+- branch: 6 492 279 023 538.
+
+That is +130.1 M, or +0.002 %. It is about what one newly built chamfer costs, the
+`12060-chamfer-closed-shoulder-at-tangent-seam` row, which was refused in classify on main.
+
+The changed paths add no work where they do not apply:
+- `closed_cliff` runs only at a `Join(Cliff)` corner that `plane_cliff` turned down, and reads
+  three edges and two tangents.
+- `reend` adds one interval test per candidate vertex, with no new inversion.
+- `crossings` adds at most one `meets` test per closed rail at a cliff.
+- The paired gap fill runs only where a single fill has already failed.
+
+**Checks.** - fmt, and `clippy -p scx-blend -p scx-difftest --all-targets -D warnings`: clean.
+- `cargo run -p xtask -- lint`: passed.
+- scx-blend nextest, full and unfiltered: 301 run, 301 passed, 1 skipped.
+- scx-difftest nextest, full and unfiltered: 567 run, exit 0.
+
+**Sources.** The pin: `surface/step_seam.rs` (`seam_into_widest_gap`, `seam_point`),
+`blend/fillet_corner/topology/join.rs` (`tangent_cliff_join`), `fillet_corner/p3.rs` (`SeamCap`) and
+`topology/nx1_end.rs`. Case 12060's `expected.method` gives the chamfer's closed form. "80 BL12 as
+built" and "80 SE1a as built".
+
+**Open.**
+- The round of 12060's closed shoulder: a certified cut through the node where the cliff touches the
+  torus (a rational spiric branch, or the tracer started from the node), together with BL7n.
+- The seam placement through a point (`scx_brep::seam`, a whole-turn region placed at a given angle).
+  No case in the corpus yet needs it: 12060's chamfer is cut at its seam, and the round fails before
+  its seam matters. Build it with the first case that needs it.
+- 12060's circular-shoulder pair (two tangent walls) and 12034 still name `BL12`.

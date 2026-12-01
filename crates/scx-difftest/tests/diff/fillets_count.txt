@@ -22,9 +22,9 @@
 11991-round-cylinder-edge-ending-on-a-round-tangent-line#0 built truth pin=built -
 12034-round-loft-square-to-circle-circular-rim#0 unsupported - pin=built BL12: blend_corner Join(Cliff)
 12060-chamfer-circular-shoulder-between-tangent-walls#0 unsupported - pin=built BL12: blend_corner Join(Cliff)
-12060-chamfer-closed-shoulder-at-tangent-seam#0 unsupported - pin=built BL12: blend_corner Join(Cliff)
+12060-chamfer-closed-shoulder-at-tangent-seam#0 built truth pin=built -
 12060-round-circular-shoulder-between-tangent-walls#0 unsupported - pin=built BL12: blend_corner Join(Cliff)
-12060-round-closed-shoulder-at-tangent-seam#0 unsupported - pin=built BL12: blend_corner Join(Cliff)
+12060-round-closed-shoulder-at-tangent-seam#0 unsupported - pin=built BL7n: geom_rib_trace
 1207-fillet-bar-top-edge-after-boss-arc-round-partial-chain#3 unsupported - pin=refused plan_trace trace_roll_on (the rail along edge EdgeId(7) crosses smooth seam EdgeId(11) and rolls on onto face FaceId(2): the roll-on piece is not built)
 1207-fillet-bar-top-edge-after-boss-arc-round-r0-5#3 unsupported - pin=built geom_tangent_end
 1207-fillet-bar-top-edge-after-boss-arc-round#3 unsupported - pin=built geom_tangent_end
