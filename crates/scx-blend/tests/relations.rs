@@ -26,7 +26,8 @@ use scx_blend::{BlendAsk, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
-use scx_num::budget::Stop;
+use scx_mass::{RelAccuracy, volume};
+use scx_num::budget::{Budget, Stop};
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -342,18 +343,20 @@ fn a_radius_jittered_by_a_nanometre_moves_the_body_by_as_little() {
     }
 }
 
-/// A curvature-continuous round's face is a rational net; far out (`1e6`, turned) its volume
-/// is measured as in place, within the stated bounds (74 `MR1t` as built: the net is
-/// evaluated about its own origin, where before its partials rounded at the distance and
-/// the estimate gave up with `StepControl`).
+/// A curvature-continuous round's face is a rational net; built far out (`1e6`, turned)
+/// its volume is measured as in place, within the stated bounds (74 `MR1t` as built: the
+/// net is evaluated about its own origin, where before its partials rounded at the
+/// distance and the estimate gave up with `StepControl`). Only the volume is judged, at
+/// [`rel::REL`]; the far result's validity and the other cases are the difftest rows' and
+/// the wide sweep's.
 #[test]
 fn a_far_curvature_continuous_round_measures_as_in_place() {
-    let body = block();
-    let edges = vec![edge_at(&body, p(5.0, 0.0, 10.0))];
-    let smooth = |b: &Brep, m: &Map| -> Result<Brep, String> {
+    let block = block();
+    let round = |m: &Map| -> Brep {
+        let body = rel::moved(&block, m).expect("the block moves");
         let asks = [BlendAsk {
-            edges: edges.clone(),
-            size: Size::Radius(mm(m.length(2.0))),
+            edges: vec![edge_at(&body, m.point(p(5.0, 0.0, 10.0)))],
+            size: Size::Radius(mm(2.0)),
             section: Section::Smooth {
                 order: SmoothOrder::G2,
                 fullness: Fullness::EqualArea,
@@ -362,12 +365,30 @@ fn a_far_curvature_continuous_round_measures_as_in_place() {
         let doc = Document::default();
         let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-        blend(b, &asks, &mut cx)
-            .map(|b| b.done.body)
-            .map_err(|e| format!("{e:?}"))
+        blend(&body, &asks, &mut cx)
+            .expect("the round builds")
+            .done
+            .body
     };
-    let out = rel::equivariant(&body, &rel::far(), smooth);
-    assert_eq!(out, Outcome::Holds, "{out}");
+    let far = rel::far();
+    let m0 = rel::measure(&round(&Map::IDENTITY)).expect("the in-place round measures");
+    let v1 = volume(
+        &round(&far),
+        RelAccuracy::new(rel::REL).expect("a relative accuracy"),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .expect("the far round's volume is estimated");
+    // both rounds within their accuracy of the exact one, and the map's rounding
+    let band = m0.area * (2.0 * m0.accuracy + far.rounding(&m0)) + m0.volume_err + v1.error;
+    let dv = (v1.value - m0.volume).abs();
+    assert!(
+        dv <= band,
+        "volume {} vs {} (differ {dv:.3e}, band {band:.3e})",
+        v1.value,
+        m0.volume
+    );
 }
 
 #[test]
