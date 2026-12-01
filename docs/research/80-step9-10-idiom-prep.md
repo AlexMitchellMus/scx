@@ -12182,7 +12182,15 @@ upright above 4 + size.
 (V = 12900 + 20·4(1 − π/4), the contract checks pass). `round_asked_6` stays a refusal: the
 rim is 5 long, so no split foot exists. `round_fit_5` stays refused as `setback_Crowded` (see
 Open). The chamfer rows stay `unsupported BL9:_blend_corner_Turn`. blend_replay_count.txt is
-re-blessed for the two named rows. WORK_COUNTS
+re-blessed for the two named rows.
+
+**Measured** on the main box: perf stat instructions:u over t_fillets with --test-threads 1,
+one P-core pinned, main 9faef8dc then the branch, no multiplexing: 6,433,033,154,634 to
+6,433,756,293,770 (+723M, +0.011%). The added work is `two_caps` at crowded turns in classify
+and at turn ends in geom (it returns at once where a turn has fewer than two other edges). No
+t_fillets outcome or work count moves; fillets_count.txt is unchanged. In blend_replay one other
+row (the hollow `with_the_inside_round`) prints `refused blend_breaks_through` on both main and
+the branch, against `unsupported` in the count file; it is not re-blessed here.
 
 **Tests.** Added `free_cap::tests::two_caps_on_a_post_foot_are_each_beyond_the_other` (the
 separation predicate on the post caps, the opposite side, a folded cap, and a coplanar cap). The
