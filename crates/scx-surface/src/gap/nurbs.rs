@@ -19,6 +19,14 @@
 //!   does not exist, the bound is the Lipschitz one: `|D|` rises from either end at most at
 //!   `sup |D'|`, so it is at most `min((|D(a)| + |D(b)| + h sup |D'|) / 2, min(|D(a)|,
 //!   |D(b)|) + h sup |D'|)`; it shrinks linearly with the piece, not quadratically.
+//! - **Piece by piece** (`BL16p`). Where a pcurve's box crosses such a line, the gap there
+//!   also has a bound that shrinks quadratically: at each `t`, `S(p(t))` is the polynomial
+//!   `P` of one of the pieces the box meets (a point on a crossed line takes one side's), so
+//!   `|S(p(t)) - C(t)| <= max_P |P(p(t)) - C(t)|`, and each `P(p(t)) - C(t)` is smooth over the
+//!   whole box (`P` continued past its own span). Its chord bound takes `|P(p) - C|` at the
+//!   ends from that `P`. The smaller of this and the Lipschitz bound is the piece's. A
+//!   pcurve running along a knot line of a degree-one surface (a lofted wall's edge, every
+//!   piece's box straddling the line) took 831,734 pieces on the Lipschitz bound alone.
 //! - **A pcurve** is `(u(t), v(t))` itself, sharing the edge's parameter: the gap is
 //!   `sup_t |S(p(t)) - C(t)|` as on the analytic kinds.
 //! - **A curve against the surface** is `sup_t min_uv |C(t) - S(uv)|`. A point's distance is
@@ -351,7 +359,59 @@ impl Field for PcurveOnNurbs<'_> {
             c.d[1] = second_about_middle(self.curve, i, c.d[1]);
             jets3(c.point, c.d[0], c.d[1])
         };
-        piece_bound(minus(sj, c), (ga, gb), b - a, c1)
+        let joint = piece_bound(minus(sj, c), (ga, gb), b - a, c1);
+        if c1 {
+            return joint;
+        }
+        joint.min(self.by_pieces((a, b), u, v, c))
+    }
+}
+
+impl PcurveOnNurbs<'_> {
+    /// `|S(p(t)) - C(t)|` over `[a, b]` where the box `(u, v)` of the pcurve's jets crosses a
+    /// knot line across which the surface is not C1, piece by piece (module docs): the
+    /// largest over the surface's polynomial pieces the box meets, each continued over the
+    /// whole box, of the chord bound on `P(p(t)) - C(t)` with `|P(p) - C|` at the ends from
+    /// that piece. Infinite where a piece cannot be enclosed.
+    fn by_pieces(&self, (a, b): (f64, f64), u: Jet2, v: Jet2, c: [Jet2; 3]) -> f64 {
+        let Some((us, _)) = parts(self.n.knot_vector(ParamAxis::U), u.f) else {
+            return f64::INFINITY;
+        };
+        let Some((vs, _)) = parts(self.n.knot_vector(ParamAxis::V), v.f) else {
+            return f64::INFINITY;
+        };
+        let ends = [a, b].map(|t| {
+            let ti = Ivl::from(t);
+            (self.pcurve.point_over(ti), ivl3(self.curve.point_over(ti)))
+        });
+        let mut out = 0.0_f64;
+        for &(_, su) in &us {
+            for &(_, sv) in &vs {
+                let at = |(p, c): (Point2<Ivl>, [Ivl; 3])| {
+                    self.n
+                        .partials_over_piece::<0>([su, sv], [p.x, p.y], About::Middle)
+                        .ok()
+                        .map(|j| norm(sub3(j.point(), c)))
+                };
+                let (Some(ea), Some(eb)) = (at(ends[0]), at(ends[1])) else {
+                    return f64::INFINITY;
+                };
+                let Some(sj) = self
+                    .n
+                    .partials_over_piece::<2>([su, sv], [u.f, v.f], About::Middle)
+                    .ok()
+                    .and_then(|s| chain(&s, u, v))
+                else {
+                    return f64::INFINITY;
+                };
+                let x = vector_bound(minus(sj, c), (ea, eb), b - a);
+                if x.is_nan() {
+                    return f64::INFINITY;
+                }
+                out = out.max(x);
+            }
+        }
+        out
     }
 }
 
