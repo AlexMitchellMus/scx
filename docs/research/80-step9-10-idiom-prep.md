@@ -7826,7 +7826,7 @@ The vertex geometry of the two is the same shape, so no local rule builds both. 
 - nextest `scx-blend --test overflow`: 11 of 11.
 - Difftest t_fillets and t_blend_replay: pass, re-blessed.
 - `xtask lint`.
-- bbench: below.
+- bbench `--no-pin fillet chamfer`, base vs branch: chamfer 27/0/0 both; fillet 31/7/0 before, 32/6/0 after. The one change is `fillet/elliptic-hole-rim`, refused as a timeout at base and built after (no Partway plan in it, so this is timing noise, not this change). No bbench case has a Partway plan. t_fillets: the 300 unchanged rows keep identical outcomes and work counts.
 
 ### Open
 - **`Cap`** (15437 and 9 replay rows): read the pin's `end_at_smooth_vertex` split. Either type the 3-degree vertex `AtSmooth` and cap it square through the crease, or keep `OnEndFace` and run on.
