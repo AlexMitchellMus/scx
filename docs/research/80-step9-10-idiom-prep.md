@@ -11215,3 +11215,69 @@ move) was already a deviation for speed with the same values. This keeps the val
 purpose and only shortens it.
 
 Open: none for this row. The `Ivl` multiply itself (7-19% in XT12) is untouched.
+## XT12a/d as built (12-01)
+
+**What the two rows could and could not do.** Measured with a local probe (not committed) on
+`rigid_motion::part_0` (sample 1): its one slow case, judged and then refused `ssi_pair` on the other
+side, spends 121.8 s in `scx_check::contract`, 30.8 s in the volume estimate and 30.9 s in the area
+estimate (1000 point classifications: about 4 s).
+
+- *XT12a as written saves nothing without weakening a check.* A side that is built and judged before
+  its partner is refused can still fail; the row itself requires that verdict to stand, and it needs
+  that side's whole judging (contract, measure, points). The case therefore costs the judging of the
+  built side whichever order the sides are built in. Skipping that judging when the partner is refused
+  would be a weaker check, so it is not done. What is done instead keeps every verdict and cuts the wall
+  time: the two sides of `equiv` and of the rigid-motion case are built and judged side by side
+  (`built_pair`), and the results are read in the old order (a failure of the first side, else of the
+  second, else the first refusal).
+- *XT12d as written is not available.* The contract keeps only a sign certificate per shell: for the
+  slow body its enclosure is 67 wide against a volume of 149 (the sign stops at "excludes zero"), so
+  `holds`/`judge` cannot take their volume from it; the estimate at 1e-9 (error 1.7e-6 absolute) is
+  what the assertions compare. Making the contract refine to the asked accuracy is a library change
+  (a different `outward` stopping rule, and the refinement to 1e-9 is more work than the 30.8 s it
+  would save: not measured). Not done; open. `api_cases`'s `holds` and `drum` are unchanged.
+- *What is built instead (tests only, `crates/scx-boolean/tests/algebra.rs`):* `judge` runs the volume
+  estimate and the area estimate on two scoped threads while the contract runs on the calling thread;
+  the verdict is read in the old order (contract, volume, area, then the points, which still follow
+  a passing contract). Instead of the 184 s of contract + volume + area in turn, the judged body costs
+  the contract's 122 s.
+
+**No check is weaker.** Every call that was made is still made, with the same arguments, on the same
+bodies, and each verdict is read in the order it was before: `judge` returns the contract failure first,
+else the volume's error, else the area's, else the points' (a `classify_unsupported` skip or a wrong
+point); `equiv` and the rigid-motion case return the first side's failure, else the second's, else the
+first refusal; `same` compares the same measures. The only differences are work, not verdicts: on a body
+whose contract fails, its volume and area are now also computed (and discarded; the failure reported is
+the contract's as before), and on a case whose first side is refused, the second is built and judged as
+it was. No assertion changes from fail to pass: nothing was relaxed, and no test was changed or removed
+(the file's tests, helper signatures and case lists are as before). Checked: the sampled
+`coverage` lines of `de_morgan_in_a_box::part_2` (2 asserted, 0 unsupported) and
+`rigid_motion::part_1` (3 asserted, 2 unsupported `ssi_pair`) are identical on main and here.
+
+**Measured**, same host, `SCX_ALGEBRA_SAMPLE=1`, test binaries alone and interleaved (instructions are
+user-space counts, both core types summed; the host carried other builders' jobs):
+
+| Test | Instr. main | Instr. here | Wall s main | Wall s here |
+|---|---|---|---|---|
+| `rigid_motion::part_0` | 1.268e12 | 1.383e12 | 197 | 133 |
+| `rigid_motion::part_1` | 2.150e12 | 1.827e12 | 164 | 103 |
+| `de_morgan_in_a_box::part_2` | 5.818e12 | 4.409e12 | 396 | 103 |
+| `associativity_of_union::part_1` (run 1 / run 2) | 3.521e12 / 2.513e12 | 2.010e12 / 2.332e12 | 237 / 112 | 113 / 53 |
+| `commutativity_of_intersection::part_2` | 2.872e12 | 2.678e12 | 148 | 56 |
+| whole `scx-boolean` nextest (485 tests, all pass) | | | 353 | 265 |
+
+The instruction counts of the same binary moved by 40% between two runs (`associativity_of_union::part_1`
+on main: 3.52e12 then 2.51e12), so the instruction column shows no added work but cannot resolve
+less than that; the calls made are the same by construction. The wall times are the result: the slowest
+parts fall by 30-75% and the nextest by 25%. Under the nextest the slowest tests are now
+`api_cases` sphere-pole (263 s) and `drum` (217 s), which this change does not touch.
+
+**Proposed rows.** XT12d is replaced by XT12g: `contract` takes an asked volume accuracy (or returns the
+volume enclosure it reached with its width), so a test can judge one certified volume; do it only if the
+refinement to the asked accuracy costs less than the 31 s estimate it removes (measure on the slow
+torus body first). XT12a's skip of judging is not taken: it needs a ruling that a refused case's built
+side need not be judged (a weaker check).
+
+Checks: `cargo fmt --check` and `cargo clippy -p scx-boolean --test algebra -D warnings` clean; `xtask lint`
+passed; full `cargo nextest run -p scx-boolean` (SCX_ALGEBRA_SAMPLE=1, as the gate runs it) 485 passed.
+Only tests changed, so no difftest.
