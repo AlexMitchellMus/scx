@@ -15081,3 +15081,47 @@ Parity first: the 14 fillets rows the pin builds where scx refused with `Crowded
 **Work counts** (instructions:u, filtered `SCX_FILLETS_ONLY`, one pinned core, twice each, main 675eb24d vs branch). Between-two-faces: 5,606,018,443 and 5,606,017,698 vs 6,172,161,694 and 6,172,162,952. On-one-face: 4,939,383,865 and 4,939,384,835 vs 5,530,194,011 and 5,530,192,679. The extra 0.57-0.59e9 is the body that is now built and checked where main refused. No other row's path changes.
 
 **Tests.** There is no new truth test, because the moved rows have no truth. The two re-blessed fillets rows are the guard. No test was removed.
+## BL16v as built (12-01)
+
+**Moved.** `1207-fillet-bar-top-edge-after-boss-arc-round-partial-chain#3` goes from
+`unsupported` (`trace_roll_on`) to `refused` as the pin refuses it (pin=refused, "continues
+tangentially"). Its ask names the bar's top line alone; the line runs on smoothly into the boss
+arc, which no ask names, and the ball would have to roll on along it. `plan`'s roll-on now
+names that refusal where it finds no built piece: `TraceError::ContinuesTangentially { edge,
+boundary, next }`, kind `Refused`, name `trace_continues_tangentially`. Where no unasked edge
+runs on from the chain's edge at the crossing's vertex, `RollOn` is returned as before. One
+path: the new refusal replaces `RollOn` at those two points and nothing else changes. No
+Sampled result and no new Owed kind.
+
+**Not moved: the 15 rows of 18823 and the two report-peg rows.** Spiked, not landed:
+
+- The splice (`plan_across_seams` in the insert) alone moves no row: 18823's plan has no
+  neighbour runs (`neighbours=false`), so the overflow stays `Off { edge: 35, face: 16 }` and
+  the call still refuses `blend_unrolled NotLine`. Not landed, since it moved nothing.
+- A (extend, blend, restore). The cliff is found: wall F = face 16 (normal (-0.906, -0.423,
+  0), not perpendicular to the back wall), back wall E = face 17 (y = -7.2811); the Off edge's
+  vertex 26 lies on E. Moving E by d with `scx_local::replace_faces` gives B* with ids kept.
+  With d = 2 the B* plan refuses `RollOn` at edge 35 / seam 18 / face 5 (the extension passes
+  seam 18). With d = 0.5 the plan gets past link 35 and refuses `RollOn { edge: 29, boundary:
+  28, face: 9 }`: `trace/roll_on.rs` `chained` returns None because `march_piece` stops at
+  its first check (the kept rail is not a join, or is the onto rail). The
+  report-peg-concave-round rows stop at the same check. So A needs the BL16t step-1 gap closed
+  first: the roll-on piece for a link whose kept rail ends at a join that is not a `Join`. The
+  restore (near/far intersections and a union) was never reached.
+
+**Tests.** `tests/plan.rs`
+`a_line_asked_alone_rolls_on_across_the_smooth_seam_onto_a_nurbs_round` now expects
+`ContinuesTangentially { edge: line, next: arc }` of kind `Refused` in place of `RollOn`, on
+purpose: it is the 1207 shape, a line asked alone running on into an unasked arc. None
+removed.
+
+**Work counts** (instructions:u, filtered `SCX_FILLETS_ONLY`, one pinned core, twice each, main
+89ee31a3 against the branch after merging it). 1207-…-partial-chain: 793,287,112 / 793,286,793
+against 793,139,769 / 793,139,827, 0.02 % less. The new code runs only where `roll_on` refuses:
+3 fillets rows reach it. The whole `t_fillets`, run once each on a shared host (load about 130
+on 24 cores), took 51.4 s on main and 62.4 s on the branch; at that load the wall time is noise,
+and the per-row counts are the measure.
+
+**Sources.** scx-blend `plan.rs` (`roll_on`, `unasked_run_on`), `error.rs`; spike only:
+`trace/roll_on.rs`, `insert.rs`, `scx_local::replace_faces`. The pin's 1207 refusal wording was
+read for the kind of refusal.
