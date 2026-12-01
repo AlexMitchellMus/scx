@@ -577,6 +577,20 @@ impl Constraint {
         out
     }
 
+    /// The radius variables of the circles the constraint reads (at most two).
+    pub(crate) fn radii(&self) -> [Option<Var>; 2] {
+        match *self {
+            Self::OnCircle { circle, .. }
+            | Self::Radius { circle, .. }
+            | Self::TangentLine { circle, .. }
+            | Self::TangentLineAt { circle, .. } => [Some(circle.radius), None],
+            Self::EqualRadius { a, b }
+            | Self::TangentCircles { a, b, .. }
+            | Self::TangentCirclesAt { a, b, .. } => [Some(a.radius), Some(b.radius)],
+            _ => [None, None],
+        }
+    }
+
     /// The points the constraint reads, in its residual's order (its radii follow them in
     /// [`Constraint::vars`]).
     pub(crate) fn point_list(&self) -> ([Option<PointVar>; 4], usize) {

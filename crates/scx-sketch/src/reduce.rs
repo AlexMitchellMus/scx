@@ -489,6 +489,18 @@ impl Work<'_> {
         }
     }
 
+    /// Moves an unknown class's start by `d`.
+    fn shift(&mut self, r: usize, d: f64) {
+        let members = self.members.get(r).cloned().unwrap_or_default();
+        for m in members {
+            if !self.fixed(m)
+                && let Some(e) = self.x.get_mut(m)
+            {
+                *e += d;
+            }
+        }
+    }
+
     /// The largest `|residual|` of constraint `ci` at the current values.
     fn worst(&self, ci: usize) -> f64 {
         let Some(c) = self.system.constraints().get(ci) else {
@@ -986,6 +998,42 @@ pub(crate) fn reduce(
         }
     }
 
+    // A point held on a circle whose centre the classes or the construction moved starts
+    // carried by the centre's displacement, so a translated arc keeps its radius instead of
+    // LM turning or squeezing its ends (the pin's `carry_with_seeded`, research 79 `SK10b`).
+    // Each class moves once, by the first such circle in constraint order.
+    let mut carried = vec![false; n];
+    for c in cons
+        .iter()
+        .enumerate()
+        .filter(|(ci, _)| selected(*ci))
+        .map(|(_, c)| c)
+    {
+        let Constraint::OnCircle { p, circle } = *c else {
+            continue;
+        };
+        let o = circle.centre;
+        if !work.known(o) {
+            continue;
+        }
+        let was = |v: usize| start.get(v).copied().unwrap_or(f64::NAN);
+        let now = work.at(o);
+        let d = (now.0 - was(o.x.index()), now.1 - was(o.y.index()));
+        if d == (0.0, 0.0) || !(d.0.is_finite() && d.1.is_finite()) {
+            continue;
+        }
+        for (v, dv) in [(p.x.index(), d.0), (p.y.index(), d.1)] {
+            let r = work.root_of(v);
+            if work.known_var(v) || carried.get(r).copied().unwrap_or(true) {
+                continue;
+            }
+            if let Some(e) = carried.get_mut(r) {
+                *e = true;
+            }
+            work.shift(r, dv);
+        }
+    }
+
     // 3. Affine elimination, in constraint order.
     let mut referenced = vec![false; n];
     let mut slide = vec![false; n];
@@ -1140,7 +1188,8 @@ pub(crate) fn reduce(
             z.push(if is_slide {
                 slide_start.iter().find(|s| s.0 == k).map_or(0.0, |s| s.1)
             } else {
-                start.get(k).copied().unwrap_or(f64::NAN)
+                // The root's start (its own value, as carried with a circle's centre).
+                work.x.get(k).copied().unwrap_or(f64::NAN)
             });
         }
     }

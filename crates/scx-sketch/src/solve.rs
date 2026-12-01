@@ -25,8 +25,9 @@
 //!   when a step no longer moves the variables beyond rounding (`|h| <= 2^-50 (|x| + s)`,
 //!   `s` the component's size). It then judges the residuals against the caller's
 //!   [`Resolution`]: every one within the zone is [`Solved`], otherwise
-//!   [`SolveError::Inconsistent`] names the constraints left unmet. No tolerance decides
-//!   when to stop, only whether what was reached is a solution.
+//!   [`SolveError::Inconsistent`] names the constraints left unmet. A solution at which a
+//!   circle's radius is no larger than the zone is degenerate, [`SolveError::Collapsed`]. No
+//!   tolerance decides when to stop, only whether what was reached is a solution.
 //! - **Budget and Stop.** One unit per trial step (a factorisation and a residual
 //!   evaluation), charged before it. Each component runs on its own budget of what the
 //!   caller's had left at the start and is then charged to the caller's in component order,
@@ -246,6 +247,20 @@ pub enum SolveError {
         /// What the Jacobian's rank at `best` says about the stationary point (SK4).
         stationarity: Stationarity,
     },
+    /// Every constraint holds, but a circle's radius ended no larger than the zone: a circle
+    /// shrunk to a point (or turned inside out) is not a circle, and the constraints it meets
+    /// hold only trivially (a tangent to a point). The answer is degenerate and is refused,
+    /// naming the constraints that read the radius (research 79 `SK10b`).
+    Collapsed {
+        /// The values reached.
+        best: Vec<f64>,
+        /// The radius variable.
+        radius: Var,
+        /// Its value there (mm).
+        value: f64,
+        /// The constraints that read it, in constraint order.
+        constraints: Vec<ConstraintId>,
+    },
     /// The budget ran out.
     Exhausted {
         /// The best values reached: components solved, the current one at its best
@@ -295,6 +310,11 @@ impl fmt::Display for SolveError {
                 f,
                 "{} constraints are unmet at a stationary point (largest residual {residual} mm)",
                 unmet.len()
+            ),
+            Self::Collapsed { radius, value, .. } => write!(
+                f,
+                "the radius variable {} collapsed to {value} mm",
+                radius.index()
             ),
             Self::Exhausted { limit, .. } => {
                 write!(f, "the work budget of {limit} trial steps ran out")
@@ -823,6 +843,35 @@ fn max_residual(system: &System, sel: &[bool], x: &[f64]) -> f64 {
         .fold(0.0, f64::max)
 }
 
+/// The first radius (in variable order) of a selected constraint's circle that is no larger
+/// than `zone` at `x`, as [`SolveError::Collapsed`]. A fixed radius is the caller's and is not
+/// judged.
+fn collapsed(system: &System, sel: &[bool], x: &[f64], zone: f64) -> Option<SolveError> {
+    let picked = || {
+        system
+            .constraints()
+            .iter()
+            .zip(sel)
+            .enumerate()
+            .filter(|(_, (_, s))| **s)
+    };
+    let radius = picked()
+        .flat_map(|(_, (c, _))| c.radii().into_iter().flatten())
+        .filter(|v| !system.is_fixed(*v))
+        .filter(|v| x.get(v.index()).is_some_and(|r| r.is_nan() || *r <= zone))
+        .min_by_key(|v| v.index())?;
+    let constraints = picked()
+        .filter(|(_, (c, _))| c.radii().contains(&Some(radius)))
+        .map(|(ci, _)| ConstraintId::new(u32::try_from(ci).unwrap_or(u32::MAX)))
+        .collect();
+    Some(SolveError::Collapsed {
+        best: x.to_vec(),
+        radius,
+        value: x.get(radius.index()).copied().unwrap_or(f64::NAN),
+        constraints,
+    })
+}
+
 /// The certified bound on every exact residual at `x`, by interval evaluation at the
 /// points `x`; `None` when an enclosure refuses or its bound exceeds `zone`.
 fn certify(system: &System, sel: &[bool], x: &[f64], zone: f64) -> Option<Length> {
@@ -849,7 +898,8 @@ fn certify(system: &System, sel: &[bool], x: &[f64], zone: f64) -> Option<Length
 /// # Errors
 /// [`SolveError::Start`] for an unusable start; [`SolveError::Degenerate`] when a residual
 /// has no value at the start; [`SolveError::Inconsistent`] when the iteration ends at a
-/// point where some residual is outside `resolution`'s zone; [`SolveError::Exhausted`] when
+/// point where some residual is outside `resolution`'s zone; [`SolveError::Collapsed`] when
+/// it ends with a circle's radius within the zone; [`SolveError::Exhausted`] when
 /// `budget` runs out (one unit a trial step); [`SolveError::Cancelled`] when `stop` is set.
 pub fn solve(
     system: &System,
@@ -1253,6 +1303,9 @@ fn solve_selected(
             unmet,
             stationarity,
         });
+    }
+    if let Some(e) = collapsed(system, sel, &x, zone) {
+        return Err(e);
     }
     let bound = certify(system, sel, &x, zone);
     Ok(Solved {

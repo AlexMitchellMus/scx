@@ -3113,3 +3113,65 @@ tangency. All of it is in `scx-sketch`.
      constraints" (ACM TOG 1997): root selection by orientation;
    - the pin's `construct.rs` `seed` with its reference pose, and its `TOL` coincidence. These
      are reference and lessons only; no code was copied.
+
+## SK10b as built (11-30)
+
+First sub-step of SK10b: the sketch replay's `differs` rows (six rows from five pin tests).
+Five are resolved, one stays Open. The Arc/Circle scene translations and SK10 slice 2's kinds
+are not started (Open below).
+
+### What each differs row was and how it was resolved
+
+| Row | What scx did | Pin's rule | Resolution |
+|---|---|---|---|
+| `a_tangent_to_a_collapsed_round_curve_fails` | LM reached radius 0; rank analysis then refused a residual on the circle's axis (an unnamed degeneracy) | the solve fails a tangent whose round curve collapsed and names it | scx was wrong to return it: new `SolveError::Collapsed { best, radius, value, constraints }` when a free radius of the selected constraints ends at or below the zone; names every constraint reading that radius. Now refused-by-name. |
+| `an_arc_follows_its_constructed_centre` | ends rotated about the moved centre (LM's nearest fix) | `carry_with_seeded`: a point held on a circle whose centre the seed moved starts carried by the centre's move | the test demands positions, so the pin's rule is matched: in `reduce`, after construction, the class of each unknown coordinate of a point `OnCircle` a moved, known centre is shifted by the centre's displacement (once per class, first circle in constraint order); unknowns now start from that carried value. Now match-pin. |
+| `an_aligned_point_distance_edited_through_zero_keeps_its_side` (x2) | the point sat on the fixed one after the edit to 0; `Distance` 5 from coincident points has no direction, LM stalled and reported a conflict | `keep_sides_at_zero`: a distance between points held level/plumb is an axis distance whose side survives zero | adapter: a replay `Dist` whose points are held level or plumb (HPts/VPts or Hor/Ver of their line) becomes a signed `HorizontalDistance`/`VerticalDistance` when the start has them together, the side the last start had apart (SK10 decision 2: sides are the caller's). The solver is unchanged. Now match-pin. |
+| `the_far_corner_stays_when_the_side_a_point_is_held_on_turns` | true Euclidean least motion: the far corner rose 0.2 per step (to y 31.93) | damping weights: a coordinate of a point held on a curve weighs `SLIDE_WEIGHT = 0.01`, so it slides | the test refuses other solutions, so the pin's metric is adopted: `Objective::LeastMotion` minimises `½Σ wᵢ(xᵢ - x0ᵢ)²` with `w = 0.01` for points held by `PointOnLine`, `PointOnCircle`, `OnCircle` and `Midpoint`'s midpoint, run in scaled coordinates `y = W^½ x` (Euclidean there; the Gram, steps and line search unchanged). `Refinement::moved` stays the unweighted distance. Now match-pin. |
+| `touching_cluster_merges_are_left_to_lm#dx=32` | dof 1 where the pin wants 0 | rigid | Open (SK9 Open 2): the second-order term lies in the Jacobian's range, so the rank test needs a third-order or exact certificate. |
+
+### Decisions (proposed rulings)
+
+1. **Collapsed is a refusal, not a solution.** For: a circle of radius ≤ zone is a point, every
+   tangent/on-circle row reading it is meaningless, and the pin fails it by name; the caller gets
+   the radius variable and the constraints. Against: a caller who wants a degenerate circle loses
+   it. Adversarial: a radius legitimately set to a tiny value by `Radius` is a fixed-by-elimination
+   variable and would also trip; the check skips fixed radius variables, and `Radius` with value
+   ≤ 0 is already `BadRadius`. Only free radii are judged.
+2. **Carry before LM** (pin's rule). For: an arc translated by its centre keeps its shape and
+   needs no LM; Against: changes LM's start for such systems (measured: no replay solve needed more
+   work). Adversarial: two circles moving one point: the first in constraint
+   order wins, the class moves once, deterministic.
+3. **Aligned distance as a signed axis distance in the adapter**, not the solver. For: scx's
+   rule is that sides are the caller's (SK10 decision 2), and the replay plays the caller.
+   Against: a sketch app must make the same translation itself. Open: offer it as a helper.
+4. **Weighted least motion** (pin's metric). For: points placed relative to a curve follow it,
+   which is what a drag expects, and the pin's test rejects the Euclidean answer. Against: the
+   objective is no longer the plain nearest point; SK3c's midpoint closed form changes
+   (`a_midpoint_moves_all_three_points` now checks the weighted closed form
+   `W⁻¹Jᵀ(JW⁻¹Jᵀ)⁻¹r`, A, B += r/201, M -= 200r/201). Adversarial: a lone point on a fixed line
+   is unchanged (one scale), checked by `a_point_moves_to_the_foot_on_a_new_line`.
+
+### Work counts (side-channel, uncommitted)
+
+Over the replay's solves (318 before, 319 after): LM trials 558 to 544, least-motion trials 98
+to 87. The far-corner row's motion drops 8 to 7 trials per step; the carried arc and the aligned
+distance need no LM; no other row changes. The added code is two linear passes over the
+selected constraints per solve (carry, collapsed) and one scale per Jacobian entry in motion.
+
+### Tests
+
+New: `circles.rs::a_tangent_circle_centred_on_its_line_collapses` (typed refusal naming the
+tangent), `circles.rs::an_arc_is_carried_with_its_moved_centre` (closed-form translation).
+Changed: `motion.rs::a_midpoint_moves_all_three_points` (weighted closed form; the unweighted
+one no longer holds by design). None removed. Replay: differs 6 to 1, match-pin 18 to 22,
+refused-by-name 6 to 7, no other row changed.
+
+### Open
+
+- `touching_cluster_merges_are_left_to_lm#dx=32` (third-order rank certificate).
+- The 23 replay scenes marked `curve kind missing: Arc/Circle`.
+- SK10 slice 2 kinds: Tangent forms 10, PointCircleDistance 7, LineCircleDistance 6,
+  PointLineDistance 5, Pierce 4, Angle/Diameter/Parallel 3, CircleCircleDistance/Radius 2,
+  Equal/PatternRadius/Perpendicular 1.
+- Mirror-axis heavy weight (`MIRROR_AXIS_WEIGHT`) is not adopted; no replay row needs it yet.

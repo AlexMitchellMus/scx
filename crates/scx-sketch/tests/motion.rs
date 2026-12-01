@@ -117,8 +117,10 @@ fn a_distance_between_free_points_is_shared_equally() {
     assert!((moved(&least.values, &x0) - 8f64.sqrt()).abs() < 1e-12);
 }
 
-/// A midpoint constraint on three free points: the minimal move is `J^T (J J^T)^-1 r`, here
-/// `A, B += r/3` and `M -= 2r/3` for the residual `r = M - (A + B)/2`.
+/// A midpoint constraint on three free points: the minimal move in the weighted metric
+/// (the midpoint, a point held on its segment, weighs `w = 1/100`) is
+/// `W⁻¹Jᵀ(JW⁻¹Jᵀ)⁻¹ r` with `JW⁻¹Jᵀ = 1/4 + 1/4 + 100`: here `A, B += r/201` and
+/// `M -= 200r/201` for the residual `r = M - (A + B)/2 = (1, 2)`. The midpoint slides.
 #[test]
 fn a_midpoint_moves_all_three_points() {
     let mut s = System::new();
@@ -127,9 +129,13 @@ fn a_midpoint_moves_all_three_points() {
     let x0 = [0.0, 0.0, 4.0, 0.0, 3.0, 2.0];
     for prepare in BOTH {
         let r = run(&s, &x0, prepare, Objective::LeastMotion);
-        near(at(&r.values, a), (1.0 / 3.0, 2.0 / 3.0), 1e-13);
-        near(at(&r.values, b), (4.0 + 1.0 / 3.0, 2.0 / 3.0), 1e-13);
-        near(at(&r.values, m), (3.0 - 2.0 / 3.0, 2.0 - 4.0 / 3.0), 1e-13);
+        near(at(&r.values, a), (1.0 / 201.0, 2.0 / 201.0), 1e-13);
+        near(at(&r.values, b), (4.0 + 1.0 / 201.0, 2.0 / 201.0), 1e-13);
+        near(
+            at(&r.values, m),
+            (3.0 - 200.0 / 201.0, 2.0 - 400.0 / 201.0),
+            1e-13,
+        );
     }
 }
 

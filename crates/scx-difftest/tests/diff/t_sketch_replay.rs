@@ -452,11 +452,37 @@ fn build(
                 }]
             }
             C::Fix(_) => vec![],
-            C::Dist(a, b, d) => vec![Constraint::Distance {
-                a: pv[a],
-                b: pv[b],
-                distance: d,
-            }],
+            C::Dist(a, b, d) => {
+                // A distance between two points held level (plumb) is a distance along that
+                // axis, and the pin keeps its side through zero (`keep_sides_at_zero`): where
+                // the start has the points together, the side they last had apart decides;
+                // elsewhere it is unsigned.
+                let signed = aligned(s, a, b).and_then(|axis| {
+                    let off = vals[2 * b + axis] - vals[2 * a + axis];
+                    if off != 0.0 {
+                        signs[ci] = Some(off.signum());
+                    }
+                    let sg = signs[ci]?;
+                    (off == 0.0 && d > 0.0).then_some((axis, sg * d))
+                });
+                match signed {
+                    Some((0, dv)) => vec![Constraint::HorizontalDistance {
+                        a: pv[a],
+                        b: pv[b],
+                        distance: dv,
+                    }],
+                    Some((_, dv)) => vec![Constraint::VerticalDistance {
+                        a: pv[a],
+                        b: pv[b],
+                        distance: dv,
+                    }],
+                    None => vec![Constraint::Distance {
+                        a: pv[a],
+                        b: pv[b],
+                        distance: d,
+                    }],
+                }
+            }
             C::Len(l, d) => {
                 let (a, b) = ln(l);
                 vec![Constraint::Distance { a, b, distance: d }]
@@ -558,6 +584,19 @@ fn build(
     Ok(Built { sys, owner })
 }
 
+/// The axis along which a distance between `a` and `b` runs when the scene holds them level
+/// (0, along x) or plumb (1, along y).
+fn aligned(s: &Scene, a: usize, b: usize) -> Option<usize> {
+    let pair = |p: usize, q: usize| (p, q) == (a, b) || (p, q) == (b, a);
+    s.cons.iter().find_map(|c| match *c {
+        C::HPts(p, q) if pair(p, q) => Some(0),
+        C::VPts(p, q) if pair(p, q) => Some(1),
+        C::Hor(l) if pair(s.lines[l].0, s.lines[l].1) => Some(0),
+        C::Ver(l) if pair(s.lines[l].0, s.lines[l].1) => Some(1),
+        _ => None,
+    })
+}
+
 /// Where a tangency touches, as the pin finds it: a point lying on the round curve (an arc's
 /// end, a point held on it) tied by `Coincident` constraints (possibly none) to a point lying
 /// on the other curve (a line's end, a point held on it, its midpoint). With one, the tangency
@@ -656,6 +695,11 @@ fn scx_solve(b: &Built, start: &[f64], reference: Option<&[f64]>, least: bool, s
             named.dedup();
             Got::Conflict { named }
         }
+        Err(SolveError::Collapsed { constraints, .. }) => {
+            let mut named: Vec<usize> = constraints.iter().map(|c| b.owner[c.index()]).collect();
+            named.dedup();
+            Got::Conflict { named }
+        }
         Err(SolveError::Cancelled) => Got::Cancelled,
         Err(SolveError::Degenerate { constraint, cause }) => Got::Refused(format!(
             "degenerate at the start: constraint {} ({cause})",
@@ -673,6 +717,7 @@ fn short(e: &SolveError) -> String {
         SolveError::Cancelled => "cancelled".into(),
         SolveError::Degenerate { .. } => "degenerate".into(),
         SolveError::Inconsistent { .. } => "inconsistent".into(),
+        SolveError::Collapsed { .. } => "collapsed".into(),
     }
 }
 
