@@ -51,7 +51,7 @@ use crate::classify::{Classes, Joins, material_back};
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported};
 use crate::faceface::FaceFace;
 use crate::geom::{Operands, Side, recorded};
-use crate::imprint::{Imprint, contains, loops_error, pole_use, ring, shoelace};
+use crate::imprint::{Imprint, loops_error, on_loop, pole_use, ring, shoelace};
 use crate::pinch;
 
 /// Two uses' middles closer than this in uv are one place: a cut, not a seam.
@@ -944,20 +944,37 @@ fn one_loop(m: &mut Imprint, kept: &mut BTreeMap<FaceId, Kept>) -> Result<(), Bo
                     let left = |g: f64, n: f64, p: Option<f64>| (g - n * p.unwrap_or(0.0)).abs();
                     let [mu, mv] = m;
                     if left(gap.x, mu, pu) > SAME_UV || left(gap.y, mv, pv) > SAME_UV {
-                        let outer = ring(&other);
-                        let mut moved = vec![other];
-                        // The holes inside the loop go with it.
+                        let sign = shoelace(&ring(&other)).signum();
+                        // The loop alone bounds its inside (a counter-clockwise loop) or
+                        // all but it (a clockwise one).
+                        let within = if sign > 0.0 {
+                            UvSide::Inside
+                        } else {
+                            UvSide::Outside
+                        };
+                        let alone = FaceRecord::new(surface.clone(), r.sides, vec![other]);
+                        // The holes inside the loop go with it: a hole is placed by points
+                        // on its own exact pcurves, tested exactly against the loop.
+                        let mut held = Vec::new();
                         let mut kk = 0;
                         while let Some(h) = r.loops.get(kk) {
-                            let pts = ring(h);
-                            let inside = shoelace(&pts).signum() != shoelace(&outer).signum()
-                                && pts.first().is_some_and(|&q| contains(&outer, q, periods));
+                            let inside = shoelace(&ring(h)).signum() != sign && {
+                                let side = on_loop(h).into_iter().find_map(|q| {
+                                    match alone.contains_uv(q) {
+                                        Some(s @ (UvSide::Inside | UvSide::Outside)) => Some(s),
+                                        _ => None,
+                                    }
+                                })?;
+                                side == within
+                            };
                             if inside {
-                                moved.push(r.loops.remove(kk));
+                                held.push(r.loops.remove(kk));
                             } else {
                                 kk += 1;
                             }
                         }
+                        let mut moved = alone.loops;
+                        moved.extend(held);
                         return Some(Some((r.sides, moved)));
                     }
                     if m != [0.0, 0.0] {

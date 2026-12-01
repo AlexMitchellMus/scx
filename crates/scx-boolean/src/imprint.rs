@@ -1466,40 +1466,9 @@ pub(crate) fn shoelace(ring: &[Point2]) -> f64 {
         .sum()
 }
 
-/// Whether `q`, or `q` moved by a whole period, lies inside the closed polygon `ring`.
-pub(crate) fn contains(ring: &[Point2], q: Point2, periods: [Option<f64>; 2]) -> bool {
-    let shifts = |p: Option<f64>| -> Vec<f64> { p.map_or_else(|| vec![0.0], |p| vec![0.0, -p, p]) };
-    for du in shifts(periods[0]) {
-        for dv in shifts(periods[1]) {
-            if crossings(ring, Point2::new(q.x + du, q.y + dv)) {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-/// Even-odd: whether `q` is inside the closed polygon `ring`.
-fn crossings(ring: &[Point2], q: Point2) -> bool {
-    let n = ring.len();
-    let mut inside = false;
-    for i in 0..n {
-        let (Some(a), Some(b)) = (ring.get(i), ring.get((i + 1) % n)) else {
-            continue;
-        };
-        if (a.y > q.y) != (b.y > q.y) {
-            let x = a.x + (q.y - a.y) / (b.y - a.y) * (b.x - a.x);
-            if q.x < x {
-                inside = !inside;
-            }
-        }
-    }
-    inside
-}
-
 /// Points on `lp`'s exact pcurves in uv: each use's middle, then its quarters, so a test
 /// one cannot settle (it lies on another loop) has others to try.
-fn on_loop(lp: &LoopRecord) -> Vec<Point2> {
+pub(crate) fn on_loop(lp: &LoopRecord) -> Vec<Point2> {
     let mut out = Vec::with_capacity(lp.uses.len() * 3);
     for f in [0.5, 0.25, 0.75] {
         for u in &lp.uses {
