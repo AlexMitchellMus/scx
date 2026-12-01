@@ -12887,3 +12887,82 @@ not plane-round). A Short spoke on a turn that is not plane-line still refuses a
 
 Sources: the pin's `blend_corner/separate_ends` (`has_room`, `Limited`) and its post_foot tests,
 read for reference; 80 BL14i, BL38a and BL38b as built. No outside source was read.
+
+## XT12g as built (12-01)
+
+Branch `xt12g` from main 826190eb. Row XT12g (80 XT12a/d as built: `contract` takes an asked volume
+accuracy, or returns the volume enclosure it reached with its width, so a test judges one certified
+volume; build the refinement only if it costs less than the estimate it removes, measured on the slow
+torus body first).
+
+**How the pin does it.** The pin's contract (`validation/soundness`) asks only `volume_sign`, which stops
+as soon as the enclosure excludes zero, or early when the settled cells already hold zero. Its
+`enclose_volume(width)` refines to an asked width, with a `floor`/`least` stop, and is a separate call;
+the pin's tests that measure a volume use the estimate. So the pin does not judge by the certified
+volume either. scx's contract refines past the sign to four widths from zero (`net_volume_certified`,
+for `contract_since`'s chains) and keeps that enclosure per shell.
+
+**Measured first** (throwaway probe in `algebra.rs`, not committed; main box, one thread each, the algebra
+pool's turned box and torus: A their intersection, B their union; seconds of wall, the host shared):
+
+| Body | Contract | Estimate at 1e-9 (its error) | Enclosure to 1e-2 | 1e-4 | 1e-6 | 1e-8 |
+|---|---|---|---|---|---|---|
+| A, turned ∩ torus (36.03) | 20.4 s | 3.0 s (5.2e-9) | 25.8 s, 25k cells | 68.3 s, 44k | 138 s, cell cap (width 1.1e-4) | 177 s, cell cap (same) |
+| B, turned ∪ torus (529.04) | 15.7 s | 4.9 s (2.0e-8) | 24.7 s, 30k | 55.3 s, 42k | 116.8 s, 108k | 187.8 s, cell cap (width 2.2e-4) |
+
+The certified enclosure to 1e-4 costs 11-23 times the estimate at 1e-9, and it reaches the cell cap
+(`CELL_BUDGET`, 131072 cells) before 1e-6 on body A, so the tests' 1e-9 is out of reach at any cost the
+cap allows. Both estimates lie inside every enclosure (they agree, and the estimate's error is honest
+here). Most of the contract's own cost is the sign itself: on body B one shell's bare sign
+(`net_volume_signed`) took 15.8 s and the firm enclosure 21.3 s. A flat profile of the sign is the
+Taylor-model arithmetic (`Ivl` multiply 15%, `Ser<55>` product 11% and quotient 6%, `Ser<21>`
+product 6%, NURBS jets over boxes), with no single hot spot to remove. **So the refinement is not
+built**: by the row's own condition it adds work rather than removing it, and it cannot replace the
+estimate.
+
+**What is built instead: the enclosure the contract reached, for free.**
+- `scx_check::Proved::volume() -> Ivl`: the solid regions' volume, the sum (rounded outward) of the
+  certified volumes of every solid region's shells as test 5 signed them (outer shells positive, a
+  cavity's lining negative; procedural faces read as their nets). `Proved` keeps it beside the body
+  (`Proved { body, volume }`); `contract` and `contract_since` compute it from the shells they signed.
+  No refinement is added: it is the enclosure already in hand, with whatever width the sign took.
+- The algebra judge (`crates/scx-boolean/tests/algebra.rs`, `judge`) now fails a body whose volume
+  estimate at 1e-9, taken within its error, misses the certified enclosure: the true volume is in both,
+  so a miss is a defect in one of them. The check runs after the old verdicts (contract, volume, area),
+  so every earlier verdict is read as before; it only adds a way to fail. No tolerance is changed.
+
+**Decisions.**
+- *Return the reached enclosure rather than refine (proposed ruling).* For: free, certified, and it turns
+  the estimate the tests rely on into one checked against a proof on every judged body. Against: it
+  does not lower the cost floor, which was the row's aim; the floor is the certified sign on the torus
+  bodies (15-20 s here, 80-120 CPU s on the slow sampled cases), and lowering it needs a cheaper cell
+  (fewer setup cells along long traced trims, or a cheaper Taylor model on torus faces), not a change
+  of what the contract is asked. Adversarial check: is a 20%-wide enclosure a useful check of a
+  1e-9 estimate? It catches only gross errors (a face counted with the wrong sign, a dropped face or
+  strip, a wrong `shift`), but those are exactly the estimate's failure modes the 1e-9 agreement
+  between two sides of a law cannot see when both sides share them.
+- *A field on `Proved`, not a second contract signature.* For: one signature per operation; the value is
+  a by-product of the proof, so it belongs to what the proof returns. Against: `Proved` grows by an
+  `Ivl`. A contract taking an accuracy would add a parameter every caller passes and nearly all ignore.
+- *Not added to `api_cases`' `holds` or `drum`.* They compare against closed forms or a quadrature
+  already; the same cross-check could be added there later at no cost.
+
+**Work.** None added on any path but one interval sum per contract over the solid regions' shells
+(a few additions). Instructions, `t_booleans` (scx-difftest), main box, one pinned core, back to back:
+XT12G_PERF
+
+**Tests.** Added: `scx-check` `contract::the_proved_volume_holds_the_true_volume` (the block, cylinder,
+frustum, sphere and torus closed forms at the origin, tilted and far lie in `Proved::volume`; on three
+generated cavities the estimate meets it and lies below the outer shell's volume alone, so the lining is
+counted). Changed: the algebra `judge` gains the cross-check above (an added way to fail; nothing
+relaxed). None removed.
+
+**Checks.**
+`cargo fmt --check` clean; `cargo clippy -p scx-check -p scx-boolean --all-targets -- -D warnings` clean;
+`xtask lint` passed; nextest `scx-check` 97 passed, 1 skipped; full `scx-boolean` (`SCX_ALGEBRA_SAMPLE=1`,
+as the gate runs it) 495 passed, 12 skipped, so no judged body's estimate misses its certified
+enclosure; full `scx-difftest` 567 passed, 1 skipped, nothing re-blessed. scx-num, scx-algo and
+scx-nurbs are not touched, so wasm was not run.
+
+Open: lowering the contract's floor on torus bodies (a cheaper certified cell or fewer setup cells),
+which XT12g does not do; the same free cross-check in `api_cases` and `drum`.

@@ -150,7 +150,7 @@ impl Proved {
     /// counts it (an outer shell positive, a cavity's lining negative). The true volume
     /// lies in it. Its width is what proving the signs took, not an accuracy asked for:
     /// refining it further costs far more than an estimate (`scx_mass::volume`) to the same
-    /// width (80 XT12g as built), so it checks an estimate, it does not replace one.
+    /// width (research 80, row `XT12g`), so it checks an estimate, it does not replace one.
     #[must_use]
     pub const fn volume(&self) -> Ivl {
         self.volume
@@ -168,7 +168,7 @@ impl AsRef<Brep> for Proved {
 fn solid_volume(body: &Brep, shells: &BTreeMap<ShellId, SignedVolume>) -> Ivl {
     body.regions()
         .filter(|r| r.is_solid())
-        .flat_map(|r| r.shells())
+        .flat_map(scx_brep::Region::shells)
         .fold(Ivl::from(0.0), |sum, s| {
             sum + shells
                 .get(&s.id())
