@@ -1433,6 +1433,10 @@ pub fn pcurve_edge_gap(
     let mut breaks = knots3(curve);
     breaks.extend(knots2(pcurve));
     if let Some(n) = net {
+        // A polynomial edge is cut only where it is not C1: across its other knots a piece
+        // takes the second hodograph's hull ([`nurbs::second_over_run`]).
+        let mut breaks = nurbs::breaks_c1(curve).unwrap_or_else(|| knots3(curve));
+        breaks.extend(knots2(pcurve));
         // A first pass from the control points alone: a blend's rail is the row of its net
         // the pcurve runs along, and that bound needs no search.
         if let Some(upper) = nurbs::row_gap(n, pcurve, curve, (lo, hi)) {

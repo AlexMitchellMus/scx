@@ -947,7 +947,7 @@ const VARIANTS_KNOWN: &[relations::Known] = &[
     },
     relations::Known {
         case: "cov-junction-tee-oblique-round#3 far",
-        cause: "the blend's trace plan refuses the far copy (`trace_not_smooth`) where the result in place builds and is proved valid",
+        cause: "the far copy's trace is smooth since MR1s, but a rail of its blend net has no certified span bound (`blend_unbounded`) where the result in place builds and is proved valid",
         row: "MR1s",
     },
     relations::Known {
@@ -1032,17 +1032,17 @@ const VARIANTS_KNOWN: &[relations::Known] = &[
     },
     relations::Known {
         case: "cov-fillet-tee-pipe-r8-into-pipe-r20-r3#3 far",
-        cause: "the blend's trace plan refuses the far copy (`trace_not_smooth`) where the result in place builds and is proved valid",
+        cause: "the far copy's trace is smooth since MR1s, but a rail of its blend net has no certified span bound (`blend_unbounded`) where the result in place builds and is proved valid",
         row: "MR1s",
     },
     relations::Known {
         case: "cov-junction-tee-oblique-unequal-round#3 far",
-        cause: "the blend's trace plan refuses the far copy (`trace_not_smooth`) where the result in place builds and is proved valid",
+        cause: "the far copy's trace is smooth since MR1s, but a rail of its blend net has no certified span bound (`blend_unbounded`) where the result in place builds and is proved valid",
         row: "MR1s",
     },
     relations::Known {
         case: "cov-junction-tee-unequal-round#3 far",
-        cause: "the blend's trace plan refuses the far copy (`trace_not_smooth`) where the result in place builds and is proved valid",
+        cause: "the far copy's trace is smooth since MR1s, but a rail of its blend net has no certified span bound (`blend_unbounded`) where the result in place builds and is proved valid",
         row: "MR1s",
     },
 ];
