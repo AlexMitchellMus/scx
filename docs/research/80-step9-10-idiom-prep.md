@@ -9463,6 +9463,153 @@ test; we refuse instead of healing (decision 1). Higham, Accuracy and Stability 
 **Open.** Twisted and shaped sweeps (`rail.rs`) take their own rails; they were not probed for near-zone pieces.
 The EC3 table above still shows the old cell.
 
+## SE1b as built (12-01)
+
+Built on @N3MI's seam proposal (see "SE1 design (12-01)") and on SE1a's `scx-brep::seam`. This row adds SE1a's
+first caller, the shell.
+
+**Built.**
+- *The axis bound is now a condition (SE1a decision 5, its Open).* `seam_room(.., Region::Loops)` refuses a face by
+  name (`PoleInBand` on a sphere, `ApexInRegion` on a cone) when its hull reaches the axis and the bound is not
+  cleared.
+  - The bound: a seam `delta` from the hull can come within the reach of a piece through the axis only within
+    `rho = 2 reach / sin(min(delta, pi/2))` of the axis. That is `rho sqrt 2` from a sphere's pole and
+    `rho / |sin half_angle|` from a cone's apex. Any other surface whose hull touches the axis is refused.
+  - The bound must be within the tolerance of every face vertex on the axis: the vertex's recorded accuracy, or the
+    zone where it has none. A face with no vertex there is refused.
+  - `Hull` now records `axis_reach`, the largest reach of a piece through the axis.
+  - `turn_back` applies the same check at the input angle. A face that fails it keeps the turned seam.
+  - Since the bound is at least twice the zone, a face at the default tolerance that meets its pole or apex is
+    always refused. Such faces turn only where the vertex records a looser accuracy.
+- *The seam step in `scx-offset` (`seams.rs`).* `shell` and the solid branch of `offset_sheet` run it before the
+  operation:
+  - `clear` takes every face that wraps (a cylinder, cone, sphere or torus face with an edge used twice) and asks
+    `seam_room(.., Loops)`. Where the room is `Turn`, it turns the seam in one draft.
+  - The operation then runs on the turned body unchanged, so the direct rims are chosen on the turned seams.
+  - `back` composes the changes (turn, then operation) and calls `turn_back`. That turns back the faces the
+    operation kept, which are those whose surface still equals the turned one and whose moved edges are unchanged.
+    The faces it made keep the turned seam.
+  - Nothing turned means no draft, and the operation runs on the input body as before.
+- *`scx-local` replace: a closed edge on a traced section.* A closed edge whose new curve is a traced section with no
+  period was refused as `ClosedTraced`. It is now accepted when both ends of the traced curve lie within tolerance of
+  the edge's vertex: the trace closed on itself, and its whole interval is the one turn. A section the surface's seam
+  cut short is still refused by that name.
+
+**Decisions (proposed rulings).**
+1. *Refuse past the axis bound rather than record it.*
+   - For: certified. The seam's clearance at a pole is then held by the vertex's own tolerance, not assumed.
+   - Against: at the default tolerance every sphere or cone face meeting its pole is refused, so the step turns no
+     such face. The pin's `shell_seams` turns only cone and cylinder bands (no apex), so nothing the pin turns is
+     lost.
+2. *One step at the shell's entry, not inside `direct`.*
+   - For: one place for both `shell` and `offset_sheet`. The operation's code and its per-symptom seam handling are
+     unchanged and run on the turned body, and a face the step cannot turn runs exactly as before.
+   - Against: a face is turned even when its loops would not have crossed the seam after the offset. The cost is
+     one turn and one turn back per such face.
+3. *A refused turn leaves the face, as the pin does.* `turn_seam` leaves the draft unchanged on error, and `back`
+   returns the body as it is when the turn back is refused or turns nothing back.
+   - For: the step never adds a refusal. Every refusal is still the operation's own.
+   - Against: a refused turn is silent. It is not written to the report's warnings (Open).
+4. *Turn the faces back after the shell.*
+   - For: the input faces keep their seams, as the pin's tests require (the outer wall of the drum is equal, surface
+     for surface).
+   - Against: the inner faces the shell made keep the turned seam, so the shell's offset faces' seams are not where
+     a fresh primitive would put them.
+5. *Close a traced section on its vertex (scx-local).*
+   - For: with the seam turned, the hole's inner rim is traced from the vertex once round to the vertex, with
+     domain 0..31.437, the r5 tube's circle. With the step off, the trace stops at the inner cylinder's seam (domain
+     0..5.18, its end on the seam at y = 0), and that is still refused.
+   - Against: the check trusts that the tracer stops at the first closure, so that an end on the vertex is one turn
+     and not two.
+   - Adversarial check: could a traced curve end on the vertex yet not be the edge's loop? It starts at the edge's
+     vertex on the two new surfaces' section, so its branch is the edge's. Only a section that crosses itself at the
+     vertex could close there on another branch. That case was not built or proven refused (Open).
+
+**Step 4 (unreachable seam code).** None removed. The following were surveyed:
+- `direct`'s plain-face check;
+- `cap` and `band`;
+- thicken's `Ends::Seam`;
+- the revolved and outline paths.
+
+Each still has inputs the step does not change: faces the step refuses (poles, apexes, multi-edge rims), faces with
+no room to turn, and thicken and the offsets of sheets, which do not run the step. None is provably unreachable.
+
+**The offset_replay row.** "cone-side-broken-by-a-hole-shell-in-2-open-bottom" is not caused by the seam.
+- The hole sits 85 degrees from the seam. The loops' hull covers about 72 to 98 degrees, so the seam at 0 already
+  lies in the gap's middle third. The room is `Clear` and nothing turns.
+- Its `Local.Unsupported.Replace.Section` refusal is unchanged with the step on or off.
+
+**Work counts.** Taken with side-channel timers that were applied, measured and reverted (no repo counter). Runs were
+`cargo test -p scx-difftest --test diff -- t_offset t_seam` (t_offset, t_offset_replay and t_seam), with the step on
+and with it skipped by an uncommitted local switch.
+
+| | Step on | Step off |
+|---|---|---|
+| Shell / offset calls | 57 | 57 |
+| Faces scanned (`wraps`) | 452 | 0 |
+| Wrapping faces asked `seam_room` | 38 | 0 |
+| Rooms `Clear` / `Turn` | 34 / 4 | 0 |
+| Turned | 0 (the 4 refused as `SeamShape`, multi-edge rims) | 0 |
+| Step time, total | 21.6 ms | 0.07 ms |
+| Group wall | 21.86 s | 21.23 s |
+| Outcomes | 3 passed, entries unchanged | 3 passed |
+
+- Faces the region does not reach pay only `wraps` (one surface-kind match and one loop scan) and, if they wrap,
+  the hull and placement. A `Clear` room costs a few microseconds; most step calls total 10 to 100 us.
+- The cost sits in one shell: two rooms of about 2.2 ms each, on faces whose loops hold long curves, and two refused
+  turns of about 2.0 ms each. That shell's step took 20 ms (Open: refuse `SeamShape` before the turn's pcurve work).
+- The drum: one face turned, 9.4 ms to clear, 10.8 ms to turn back. The shell then succeeds where it was refused,
+  and the whole test takes 54 s on a shared host.
+
+**Tests.**
+- New, `scx-offset/tests/shell_seam.rs`, `a_drum_drilled_short_of_its_seam_shells_closed`:
+  - the setup: a Ø100 x 120 drum drilled r3 through its wall, with the hole's rim 1.7 degrees short of the seam (at
+    `asin(3/50) + 1.7` degrees), shelled -2, no open faces, `Join::Extend`;
+  - the volume is held within 1e-9 of the closed form `pi 50^2 120 - hole(50, 3, 30) - (pi 48^2 116 - hole(48, 5,
+    28))`, where `hole` is the drill's lens from complete elliptic integrals by the AGM, about 103844.003;
+  - the result is checked `Solid` with 10 faces, the outer wall's surface equals the input's (turned back), and the
+    bytes are deterministic over two runs.
+  - Before the step it was refused as `Local.Unsupported.Replace.ClosedTraced` (with the step off it still is).
+- New, `scx-brep/tests/seam.rs`, `a_pole_on_the_loops_needs_its_vertex_tolerance`: on cones and spheres, sizes 1..=3
+  and seeds 0..3, each face refused as `ApexInRegion` or `PoleInBand` has its axis vertices loosened to 1e-2 mm.
+  Its room is then `Ok` or `NoGap`.
+- Changed, `turn_then_turn_back_is_the_identity_per_kind`: it now skips the faces refused by the axis bound. Its
+  last assertion changed from "every kind turned" to "cylinder and torus turned; cone and sphere turned or were
+  refused by the bound", because at the default tolerance cone and sphere faces that meet the axis no longer turn.
+  The change is on purpose and follows from decision 1.
+- None removed. No difftest entry changed.
+
+**Bugs.** One in existing code: `scx-local` replace refused every closed edge on a traced section, including one whose
+trace closed on its vertex (decision 5).
+
+**Check tails.**
+- `cargo fmt --all -- --check`: clean.
+- `cargo clippy -p scx-brep -p scx-local -p scx-offset --all-targets -- -D warnings`: `Finished`.
+- `cargo nextest run --no-fail-fast -p scx-brep -p scx-local -p scx-offset -p scx-blend`: `819 tests run: 819
+  passed (17 slow), 7 skipped`.
+- `cargo nextest run --no-fail-fast -p scx-make` (it holds `seam_turn`): `388 tests run: 388 passed, 7 skipped`.
+- Difftests t_offset, t_offset_replay and t_seam: `3 passed; 0 failed`.
+- `cargo run -q -p xtask -- lint`: `headers: 1486 files ... lint: passed`.
+- scx-boolean was not run in full: it does not call `scx-brep::seam` or the replace path changed here.
+
+**Open.**
+- Refuse `SeamShape` (multi-edge rims) before `turn_seam` does its pcurve work. It cost about 2 ms per face in the
+  one shell that hit it. Building the design's split fates would turn those faces instead.
+- Write a refused turn to the shell's report.
+- The hook for thicken and for the offsets of sheets (SE1c onward).
+- Sphere and cone faces at a pole or apex turn only with loose vertex tolerances. A tighter bound than
+  `2 reach / sin delta` would let them turn.
+- Whether a traced section that crosses itself at the edge's vertex can be taken as closed (decision 5).
+- The drum test's 54 s: the cost is the shell's traced sections, not the step.
+
+**Sources.**
+- The pin: `offset/shell_seams.rs` (which bands to turn: cone and cylinder bands with inner loops under a half turn;
+  a failure leaves the face), the shell's call site in `p2.rs`, and the #3353 drum in
+  `issue_1453_shelled_cylinder_exact_edges.rs`. The drum's volume is derived here in closed form; the pin's number
+  is not used.
+- @N3MI's seam proposal (in "SE1 design (12-01)").
+- Abramowitz and Stegun 17.6: complete elliptic integrals by the AGM.
+
 ## SW1b as built (12-01)
 
 SW1b probes the shaped and railed sweeps (`PathFrame::Shaped` other than `Shape::PLAIN`, and `PathFrame::Railed`)
