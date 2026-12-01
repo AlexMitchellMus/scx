@@ -7787,3 +7787,111 @@ Of the curves it gets back, it keeps the one through both rail ends. scx already
 2. A certified tangent end (rail end where the end face is tangent to the round, nets included): 12 calls and replay (6,6).
 3. End classification for a round that runs past its end face (the 5 torus concave-arc calls).
 4. Sources consulted: the pin (p5.rs, p2.rs), read for its order of work and its two-point fallback; scx-surface's own `patch_normal` bisection, which the derivative-bound change follows. For porting the two-point fallback: it would build the seven tangent-end calls on exact rounds quickly. Against: it has no proof that the curve lies on both surfaces, so 04 §1 forbids it. Adversarial check: the held net cut is checked by its truth test, and the flange-ledge#20 failure was traced to the join, not the cut (cut feet 0 to 3e-7).
+
+## BL36c as built (11-30)
+
+**Outcome: the Partway sub-group, built where certified.**
+- t_fillets: 6 of the 7 `Partway` calls build to truth.
+- The replay: 3 of its 12 `neighbouring_unequal_chamfers` rows build to truth.
+- Every other call stays refused by name. No wrong body. No other row changed.
+- `NotStrip`/`NotLine`/`Blocked` were not started; they are in Open.
+
+### What the pin does
+The pin's `fillet_overflow.rs` (the fork's `TrimAtCreases`, smlib#79 step 6) keeps the blend surface, built on the faces continued past the cliffs. It then:
+1. sections each sheet face by the body's faces past the cliffs (`creases`);
+2. splits the sheet along the creases inside both faces (`pieces_in_face`);
+3. carries on a support face whose kept rail runs past its boundary (`extend`);
+4. sews the sheet in (the session's `trim_at_creases`).
+
+The sharp edge moves to the creases.
+
+### What was built (`crates/scx-blend/src/crease.rs`)
+The same order of work, in scx's types. The pin's sheet pieces become one region per round, and its sectioning and sewing become the boolean.
+
+1. **Per chain, per link, the section** (`section`).
+   - Both faces must be planes (`NotPlane`) and the edge a line (`NotLine`).
+   - The setbacks come from `Size::at_wedge`, so they are the same numbers as the closed-rim build (BL36).
+   - The feet are the face directions times the setbacks.
+   - A circular round's centre is on the bisector at `r / sin(wedge/2)`.
+   - A concave chain is refused as `Partway`: the trim removes material, and a concave round adds it.
+2. **Per end vertex, the cap plane** (`end_cut`). The vertex must have degree 3 (`Crowded`).
+   - A turn inside the chain is a mitre. Its plane is the bisector of the two rounds' directions, and it is certified: the other round's feet and circle are this round's mirrored in it, within tolerance, or the call is refused as `NotMirror`.
+   - An `End(OnEndFace)` uses the end face's plane. The face must be a plane (`NotPlane`) and must cross the edge (`Corner`).
+   - The end face is the cap only where each rail either ends on it or has already left its face. A rail ends on it where it meets the face's plane on one of the face's own edges at the vertex (the pin's "the rail reaches its face's end there"). A rail has left its face where a `Leaves` of the plan lies on that rail, on the edge's side of the vertex.
+   - Otherwise the call is refused as `Cap` (below).
+   - Any other corner kind is refused as `Corner`.
+3. **The region** (`region`).
+   - The round's section region (line, arc or chord, line), extruded along the edge with a pad.
+   - Intersected with a hexahedron bounded by the two cap planes. It is refused as `Short` when the planes cross within the section.
+4. **The trim.** Subtract each round's region from the body, in turn, with `scx_boolean`.
+   - The boolean's face-face intersections are the pin's creases. Its result is exactly `B ∖ W1 ∖ W2 …`: a straight-edge region against planes, so the coincident and tangent contacts are exact.
+   - `Changes` are composed per step (`Changes::then`). Each round's face maps to `Origin::Edge(e)`, and the made faces carry their run's blend.
+   - `room` checks the result as on every other path.
+
+**Gate in `once`.** The trim runs only when every overflow in the plan is a `Leaves` not past a cap (`leaves`), every corner routes `Built`, and the two-face crowded end does not apply. A setback corner keeps the routed path, in its old order. This also keeps the 1080 basin and 3369 rows on their setback outcomes.
+
+**Certification.** Each step is either exact or certified with a stated check:
+- the sections are closed form on planes and lines;
+- the mitres are checked by the mirror test;
+- the caps are checked by the rail test;
+- the boolean is the certified kernel boolean on exact planar and cylindrical faces.
+
+No `Unproven` part. Whatever fails a check is refused by name, with `RollWhy::{Corner, NotMirror, Cap, Short}` (new) or `NotPlane`/`NotLine`/`Crowded`/`Partway`. The cause goes through `InsertError::Crease` (`CreaseError::{Make, Boolean, NoRound}`) where a construction fails.
+
+### Left, and why: `Cap`
+In two places a rail is still on its face where it crosses the end face's plane, and the right cap depends on more than the vertex:
+- **15437 (round at a 3-degree crease).** Truth stops the round on the plane through the crease, square to the edge. The end face's plane would take the short edge's corner too (`V` 458.876 against 459.949).
+- **The 9 `neighbouring_unequal_chamfers` rows where chamfer 2's rail passes below chamfer 1.** Truth runs chamfer 2 on through chamfer 1 to the cube face, which the end face's plane gives. The square cap would leave material: the first try measured `differs` 6e-4 to 1.3e-3.
+
+The vertex geometry of the two is the same shape, so no local rule builds both. Both are refused as `Cap`. The pin's own split is its `end_at_smooth_vertex` (scx `EndKind::AtSmooth`): it reads 15437's vertex as smooth, whereas scx's plan types it `OnEndFace` at 3 degrees. That reading is the next step (Open).
+
+### Per-call outcome changes
+- **t_fillets**, from `unsupported BL16: blend_unrolled Partway`:
+  - to `built truth`: 1080-notched-block-top-outline-r8#3, 5158-adjacent-plate-edges-as-thick-as-plate#3, 5181-two-distance-chamfer-runs-past-tapered-sides#3, every-chamfer-pocket-rim-4-9-fits#3, every-chamfer-pocket-rim-5-full-depth#3, every-pocket-rim-edges-r5-as-deep-as-pocket#3;
+  - to `Cap`: 15437-round-ends-at-crease-beside-drafted-side#13.
+- **Replay**, from `Partway`:
+  - to `built truth`: `neighbouring_unequal_chamfers…#s{0.5,1,2}_fa1_fd1_rev0`;
+  - to `Cap`: the other 9 `rev0` rows.
+  - `blend_hollow…is_refused#with_the_inside_round` stays `Partway`: it is concave, and it is an expected refusal.
+- The 4 `22186` count rows moved from `input` to `setback`. That is count-file drift: base already lands them `setback Crowded`.
+
+### Tests
+`crates/scx-blend/tests/overflow.rs`, all closed form:
+- `a_rail_leaving_partway_is_trimmed_at_the_crease` replaces `a_rail_leaving_partway_is_refused_as_partway`. **The removal is on purpose:** the case it proved refused is now built, to `V = 125 − (20/3)(4−π) − (1/3 − 2π/3 + 3√3/2)/0.3`.
+- New: `a_concave_rail_leaving_partway_is_refused_as_partway`.
+- New: `a_pocket_rim_chamfer_runs_on_and_mitres_at_the_corners`, with `V = 21000 − (50d² + 4d³/3)`.
+- New: `a_pocket_rim_round_runs_on_and_mitres_at_the_corners`, with `V = 21000 − (100(1−π/4)r² + 4r³(5/3−π/2))`, the made faces cylinders of `r`.
+- New: `a_round_ending_at_a_shallow_crease_is_refused_as_capless`, the 15437 shape with `y` and `z` swapped.
+
+### Decisions (proposed rulings)
+1. **One region per round and a boolean subtract, over the pin's sheet split and sew.**
+   - For: one implementation that reuses the certified boolean. The creases fall out exactly, with no new sectioning code.
+   - Against: one boolean per round, so the work grows with the chain length (bbench below).
+2. **Caps certified by the rail test, and the ambiguous case refused.**
+   - For: no wrong body. It caught 15437 and the neighbouring chamfers, both wrong under the plain end-face rule.
+   - Against: it leaves 10 calls refused that the pin builds.
+3. **The gate keeps setback plans on the routed path.**
+   - For: no outcome got worse.
+   - Against: a plan mixing a setback corner with a `Leaves` stays `Partway`.
+
+### Sources
+- The pin's `crates/solidcore/src/blend/fillet_overflow.rs` (`TrimAtCreases`: `creases`, `pieces_in_face`, `extend`) and `fillet_executive::session::trim_at_creases`, read for the order of work.
+- "80 BL16 as built" (`plan_overflow`, `Overflow::Leaves`, `past_cap`) and "BL36 as built".
+- Vida, Martin and Várady, "A survey of blending methods that use parametric surfaces" (1994), §2: rolling-ball blends trimmed at their boundary curves.
+- Hoschek and Lasser, *Fundamentals of CAGD*, §14.2: constant-radius blends of planes as cylinders on the bisector.
+
+### Checks
+- fmt: clean.
+- `cargo clippy -p scx-blend --all-targets -- -D warnings`: clean.
+- nextest `scx-blend --test overflow`: 11 of 11.
+- Difftest t_fillets and t_blend_replay: pass, re-blessed.
+- `xtask lint`.
+- bbench `--no-pin fillet chamfer`, base vs branch: chamfer 27/0/0 both; fillet 31/7/0 before, 32/6/0 after. The one change is `fillet/elliptic-hole-rim`, refused as a timeout at base and built after (no Partway plan in it, so this is timing noise, not this change). No bbench case has a Partway plan. t_fillets: the 300 unchanged rows keep identical outcomes and work counts.
+
+### Open
+- **`Cap`** (15437 and 9 replay rows): read the pin's `end_at_smooth_vertex` split. Either type the 3-degree vertex `AtSmooth` and cap it square through the crease, or keep `OnEndFace` and run on.
+- **`NotStrip`/`NotLine`/`Blocked`** (9 + 3): not started.
+  - `NotLine`: curved edges need a swept region (the NURBS rows).
+  - `NotStrip`/`Blocked`: the roll-over strip of BL16 (`fillet_cliff_overflow.rs`).
+- Plans mixing a setback corner with a `Leaves`.
+- Concave `Leaves`: the region would be added, not subtracted.

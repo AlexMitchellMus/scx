@@ -91,6 +91,7 @@ use scx_surface::certificate::SpanBound;
 use scx_surface::{PcurveError, pcurve_of};
 
 use crate::corner::{self, At, Cap, CornerFace};
+use crate::crease::CreaseError;
 use crate::fill::{FillError, SetbackFill, setback_fill};
 use crate::overflow::{OverflowPlan, RollWhy, plan_overflow};
 use crate::{
@@ -155,11 +156,11 @@ impl MadeFill {
 /// One face the blend made: the record that names it, in place of a face log.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MadeFace {
-    face: FaceId,
-    edge: EdgeId,
-    chain: usize,
-    ask: usize,
-    blend: Blend,
+    pub(crate) face: FaceId,
+    pub(crate) edge: EdgeId,
+    pub(crate) chain: usize,
+    pub(crate) ask: usize,
+    pub(crate) blend: Blend,
 }
 
 impl MadeFace {
@@ -213,6 +214,14 @@ pub enum InsertError {
         overflow: Box<Overflow>,
         /// Why the roll is refused.
         why: RollWhy,
+    },
+    /// A crease trim ([`crate::crease`], row `BL36c`) the checks took did not finish: a
+    /// round's region was not made or a Boolean did not.
+    Crease {
+        /// The chain whose round it was.
+        chain: usize,
+        /// Why.
+        cause: CreaseError,
     },
     /// A corner no builder here takes: a join onto a cliff other than a plane cliff
     /// (`BL12`), an end that runs out or
@@ -377,6 +386,7 @@ impl InsertError {
             Self::Plan(cause) => cause.kind(),
             Self::Fill { cause, .. } => cause.kind(),
             Self::Geom { cause, .. } => cause.kind(),
+            Self::Crease { cause, .. } => cause.kind(),
             Self::Trim { .. }
             | Self::CornerSolve { .. }
             | Self::Rib { .. }
@@ -398,6 +408,7 @@ impl InsertError {
             Self::Plan(cause) => cause.name(),
             Self::Overflow(_) => "blend_overflow",
             Self::Unrolled { .. } => "blend_unrolled",
+            Self::Crease { .. } => "blend_crease",
             Self::Corner { .. } => "blend_corner",
             Self::Crowded { .. } => "blend_crowded",
             Self::ViaSetback { .. } => "blend_via_setback",
@@ -480,6 +491,9 @@ impl fmt::Display for InsertError {
                 write!(f, "the corner at {vertex:?} does not close: {cause}")
             }
             Self::Geom { chain, cause } => write!(f, "chain {chain}'s faces: {cause}"),
+            Self::Crease { chain, cause } => {
+                write!(f, "chain {chain}'s crease trim: {cause} (row BL36c)")
+            }
             Self::Unbounded { edge, face } => write!(
                 f,
                 "the rail of edge {edge:?} on face {face:?} has no certified bound"
@@ -963,6 +977,19 @@ fn once(
         let end = CornerEvent::End(EndKind::OnEndFace);
         (*r == CornerRoute::Built(end) && c.others().len() == 3).then_some(*v)
     });
+    // a rail leaving partway: the rounds continued and cut at the creases (row BL36c), on
+    // plans whose corners are all built here (a setback corner keeps the routed path)
+    let built = routes
+        .iter()
+        .all(|(_, r)| matches!(r, CornerRoute::Built(_)));
+    if two.is_none()
+        && built
+        && let Some(overflow) = crate::crease::leaves(body, plan)
+    {
+        let made = crate::crease::crease(body, plan, asks, overflow, budget, cx)?;
+        crate::room::room(&made.0, &made.2, &made.3, budget, cx.stop)?;
+        return Ok(made);
+    }
     let made = once_routed(body, plan, asks, routes, opts, budget, cx).map_err(|e| match two {
         Some(vertex) if e.kind() == ErrorKind::Unsupported => InsertError::ViaSetback {
             vertex,

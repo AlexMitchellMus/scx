@@ -34,9 +34,10 @@
 //! end face) is a convex quad, and no other edge of that face may cross it; each new end
 //! must lie on the edge it trims.
 //!
-//! **Open.** [`Overflow::Leaves`] (a rail leaving partway, which needs the face across cut
-//! where the rail leaves it) is refused as [`RollWhy::Partway`]; strips of curved edges and
-//! curved supports go to the NURBS rows.
+//! **Open.** [`Overflow::Leaves`] (a rail leaving partway) is built by the crease trim
+//! (`crease.rs`, row `BL36c`) when every overflow of the plan is a convex straight-edge
+//! leave between planes; here it is still refused as [`RollWhy::Partway`] for the plans
+//! that trim does not take. Strips of curved edges and curved supports go to the NURBS rows.
 
 // `!(x <= bound)` is the test that refutes a NaN too.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
@@ -116,6 +117,30 @@ pub enum RollWhy {
     /// The ask is not a circular round of a radius (chords, chamfers and chord widths
     /// overflow in a later step).
     Section,
+    /// The corner at the vertex is neither a turn of two rounds nor an end face the crease
+    /// trim cuts its round at (row `BL36c`).
+    Corner {
+        /// The vertex.
+        vertex: VertexId,
+    },
+    /// The two rounds turning at the vertex are not mirror images in their mitre plane, so
+    /// no plane closes them (row `BL36c`).
+    NotMirror {
+        /// The vertex.
+        vertex: VertexId,
+    },
+    /// A rail of a round ending at an end face crosses that face's plane off the face's
+    /// edges at the vertex: the rail ends elsewhere, so the face is not its cap (row `BL36c`).
+    Cap {
+        /// The vertex.
+        vertex: VertexId,
+    },
+    /// The edge is too short for its round's two end planes: they cross within its section
+    /// (row `BL36c`).
+    Short {
+        /// The edge.
+        edge: EdgeId,
+    },
 }
 
 impl fmt::Display for RollWhy {
@@ -134,6 +159,25 @@ impl fmt::Display for RollWhy {
             Self::Interacts { chain } => write!(f, "chain {chain} changes the same faces"),
             Self::NotExact => write!(f, "the round is not its cylinder"),
             Self::Section => write!(f, "the ask is not a circular round of a radius"),
+            Self::Corner { vertex } => {
+                write!(
+                    f,
+                    "the corner at {vertex:?} is no turn of two rounds or end face"
+                )
+            }
+            Self::NotMirror { vertex } => {
+                write!(
+                    f,
+                    "the rounds at {vertex:?} are not mirror images in their mitre"
+                )
+            }
+            Self::Cap { vertex } => {
+                write!(
+                    f,
+                    "a rail does not end on the end face at vertex {vertex:?}"
+                )
+            }
+            Self::Short { edge } => write!(f, "edge {edge:?} is too short for its end planes"),
         }
     }
 }
@@ -303,7 +347,7 @@ impl Roll {
 /// Whether `leave` of the chain's run `run` is at a smooth vertex's cap ([`EndKind::AtSmooth`],
 /// row `BL10`) or a set-back join of unequal rounds (row `BL14e`), and past it: its window
 /// starts at or beyond the vertex's spine parameter.
-fn past_cap(body: &Brep, plan: &Plan, chain: usize, run: usize, leave: &Leave) -> bool {
+pub(crate) fn past_cap(body: &Brep, plan: &Plan, chain: usize, run: usize, leave: &Leave) -> bool {
     let Some(r) = plan
         .chains()
         .get(chain)

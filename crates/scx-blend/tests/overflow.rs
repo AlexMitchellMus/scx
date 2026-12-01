@@ -8,8 +8,10 @@
 //! `4·acos(1/4)·10` (its arc from the top foot to the crossing). A concave step whose wall
 //! is lower than the round runs the top on to the round, gaining
 //! `8 - 8π/3 + 2 sqrt(3)` of section. Each result passes the check as a solid and its
-//! contract. A round too wide for both its faces, and a rail leaving partway, are refused
-//! by name.
+//! contract. A round too wide for both its faces is refused by name. A rail leaving partway
+//! runs on and is trimmed at the crease (row `BL36c`): a narrowing cap's round and a pocket's
+//! rim chamfer and round, mitred at its corners, against their closed forms; a concave one
+//! is refused by name.
 
 #![allow(
     clippy::unwrap_used,
@@ -20,7 +22,7 @@
 
 use core::f64::consts::PI;
 
-use scx_blend::{BlendAsk, Blended, InsertError, Overflow, RollWhy, Size, blend};
+use scx_blend::{BlendAsk, Blended, Chamfer, InsertError, Overflow, RollWhy, Size, blend};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Contacts, Scope};
@@ -218,10 +220,53 @@ fn a_round_too_wide_for_both_its_faces_is_refused_by_name() {
 }
 
 #[test]
-fn a_rail_leaving_partway_is_refused_as_partway() {
-    // the cap of a prism narrowing from 4 to 1: the rail y = 2 leaves across the slant
+fn a_rail_leaving_partway_is_trimmed_at_the_crease() {
+    // the cap of a prism narrowing from 4 to 1, y <= 4 - 0.3 x: the round's rail y = 2 on
+    // the cap leaves across the slant at x = 20/3, and the round runs on through it (row
+    // BL36c). Its section, the square [0, 2] less the ball about (y, z) = (2, 3), has
+    // h(y) = 2 - sqrt(4 - (2 - y)^2) above y; past x = 20/3 only y <= w = 4 - 0.3 x of it is
+    // in the material, so the round takes `(20/3)(4 - pi) + (1/0.3) int_1^2 A(w) dw`, with
+    // `int_1^2 A = int_0^1 h + int_1^2 h (2 - y) = 1/3 - 2 pi/3 + 3 sqrt(3)/2`.
     let body = prism(&[[0.0, 0.0], [10.0, 0.0], [10.0, 1.0], [0.0, 4.0]], 5.0);
     let e = edge_at(&body, p(5.0, 0.0, 5.0));
+    let got = run(&body, e, 2.0).unwrap();
+    let out = &got.done.body;
+    sound(out);
+    let s3 = 3.0_f64.sqrt();
+    let tail = 1.0 / 3.0 - 2.0 * PI / 3.0 + 1.5 * s3;
+    let lost = 20.0 / 3.0 * (4.0 - PI) + tail / 0.3;
+    close(vol(out), 125.0 - lost);
+    assert!(!got.made.is_empty());
+    for m in &got.made {
+        assert_eq!((m.edge(), m.chain(), m.ask()), (e, 0, 0));
+        let Surface::Cylinder(c) = out.face(m.face()).unwrap().surface() else {
+            panic!("{:?}", out.face(m.face()).unwrap().surface());
+        };
+        close(c.radius().mm(), 2.0);
+    }
+}
+
+#[test]
+fn a_concave_rail_leaving_partway_is_refused_as_partway() {
+    // the same narrowing floor, 2 high, against a wall 5 high along y = 0: the inside edge
+    // rounded at 2 adds material, which the crease trim does not take
+    let doc = Document::default();
+    let floor = prism(&[[0.0, 0.0], [10.0, 0.0], [10.0, 1.0], [0.0, 4.0]], 2.0);
+    let frame = Frame::new(
+        p(0.0, -1.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let wall = made::block(&frame, [10.0, 1.0, 5.0].map(mm), &doc)
+        .unwrap()
+        .body;
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let body = scx_boolean::boolean(&floor, &wall, scx_boolean::BooleanOp::Union, &mut cx)
+        .unwrap()
+        .body;
+    let e = edge_at(&body, p(5.0, 0.0, 2.0));
     let err = run(&body, e, 2.0).unwrap_err();
     let InsertError::Unrolled { overflow, why } = &err else {
         panic!("{err:?}");
@@ -231,6 +276,127 @@ fn a_rail_leaving_partway_is_refused_as_partway() {
         "{overflow:?}"
     );
     assert_eq!(*why, RollWhy::Partway);
+}
+
+#[test]
+fn a_round_ending_at_a_shallow_crease_is_refused_as_capless() {
+    // a block 8 deep whose bottom runs flat to x = 0.8 and then rises at 3 degrees, its top
+    // drafted the other way, z = 10 - (x - 0.8) tan 3 (the corpus's 15437 crease case with y
+    // and z swapped). The round R2.6 on the top's edge with the rising bottom ends at the
+    // crease vertex (0.8, 0, 10), whose third face, the flat bottom, lies 3 degrees off the
+    // round's own face. Its plane bounds the round's region on the material's side only
+    // through the crease: the top's rail crosses it about 50 past the vertex, off the flat
+    // bottom's edges, and the region cut there takes the short edge's corner too (the truth
+    // stops on the plane through the crease, square to the edge). Only one rail ending on
+    // the end face is refused by name (row BL36c)
+    let doc = Document::default();
+    let t = fmath::tan(3.0_f64.to_radians());
+    let block = prism(
+        &[
+            [0.0, 0.0],
+            [0.8, 0.0],
+            [6.0, 5.2 * t],
+            [6.0, 8.0],
+            [0.0, 8.0],
+        ],
+        12.0,
+    );
+    let n = Vec3::new(t, 0.0, 1.0);
+    let frame = Frame::new(p(-1.0, -1.0, 10.0 + 1.8 * t), n, Vec3::new(1.0, 0.0, -t)).unwrap();
+    let cut = made::block(&frame, [9.0, 12.0, 5.0].map(mm), &doc)
+        .unwrap()
+        .body;
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let body = scx_boolean::boolean(&block, &cut, scx_boolean::BooleanOp::Subtract, &mut cx)
+        .unwrap()
+        .body;
+    let e = edge_at(&body, p(3.4, 2.6 * t, 10.0 - 2.6 * t));
+    let err = run(&body, e, 2.6).unwrap_err();
+    let InsertError::Unrolled { overflow, why } = &err else {
+        panic!("{err:?}");
+    };
+    assert!(
+        matches!(**overflow, Overflow::Leaves { .. }),
+        "{overflow:?}"
+    );
+    assert!(matches!(why, RollWhy::Cap { .. }), "{why:?}");
+}
+
+/// A plate 60 x 40 x 10 with a pocket 30 x 20 x 5 in the middle of its top, and the four
+/// rim edges of the pocket.
+fn pocketed() -> (Brep, Vec<EdgeId>) {
+    let doc = Document::default();
+    let plate = cuboid([60.0, 40.0, 10.0]);
+    let frame = Frame::new(
+        p(15.0, 10.0, 5.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let pocket = made::block(&frame, [30.0, 20.0, 6.0].map(mm), &doc)
+        .unwrap()
+        .body;
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let body = scx_boolean::boolean(&plate, &pocket, scx_boolean::BooleanOp::Subtract, &mut cx)
+        .unwrap()
+        .body;
+    let rims = [
+        p(30.0, 10.0, 10.0),
+        p(45.0, 20.0, 10.0),
+        p(30.0, 30.0, 10.0),
+        p(15.0, 20.0, 10.0),
+    ]
+    .map(|q| edge_at(&body, q))
+    .to_vec();
+    (body, rims)
+}
+
+fn rims(size: Size, section: Section) -> (Blended, f64) {
+    let (body, edges) = pocketed();
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let asks = [BlendAsk {
+        edges,
+        size,
+        section,
+    }];
+    let got = blend(&body, &asks, &mut cx).unwrap();
+    sound(&got.done.body);
+    let v = vol(&got.done.body);
+    (got, v)
+}
+
+#[test]
+fn a_pocket_rim_chamfer_runs_on_and_mitres_at_the_corners() {
+    // each rim edge (100 mm in all) loses its triangle, d^2 / 2 across; at each of the four
+    // corners the chamfers run on past the edges' ends and meet in a mitre, max(s, t) + u < d
+    // in the quadrant beyond both, d^3 / 3 more
+    let d = 4.9;
+    let (got, v) = rims(Size::Chamfer(Chamfer::Equal(mm(d))), Section::Chord);
+    close(v, 21000.0 - (50.0 * d * d + 4.0 / 3.0 * d * d * d));
+    assert!(got.made.len() >= 4);
+}
+
+#[test]
+fn a_pocket_rim_round_runs_on_and_mitres_at_the_corners() {
+    // the same with a round of 4: (1 - pi/4) r^2 across the edges, and at each corner
+    // int 2w over the section, r^3 (5/3 - pi/2)
+    let r = 4.0;
+    let (got, v) = rims(Size::Radius(mm(r)), Section::Circle);
+    close(
+        v,
+        21000.0 - (100.0 * (1.0 - PI / 4.0) * r * r + 4.0 * r * r * r * (5.0 / 3.0 - PI / 2.0)),
+    );
+    assert!(got.made.len() >= 4);
+    for m in &got.made {
+        assert!(matches!(
+            got.done.body.face(m.face()).unwrap().surface(),
+            Surface::Cylinder(c) if (c.radius().mm() - r).abs() < 1e-12
+        ));
+    }
 }
 
 /// The closed circle edge at height `z` of radius `rho` about the z axis through `(cx, cy)`.
