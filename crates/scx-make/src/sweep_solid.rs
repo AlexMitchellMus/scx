@@ -570,6 +570,12 @@ fn translate(body: &Brep, v: Vec3, cx: &mut Cx<'_>) -> Result<Swept, SweepSolidE
     {
         return crate::sweep_revolved::slide(body, v, dir.as_vec(), face.id(), cx);
     }
+    // A body of revolution with a cone slid along its axis goes the revolved route too: the
+    // union of the body and its moved copy would meet two coaxial cones as near as the slide
+    // is short (MR1y).
+    if let Some(s) = crate::sweep_revolved::along(body, v, dir.as_vec(), cx)? {
+        return Ok(s);
+    }
     let rim = sweep_rim(body, dir, cx).map_err(SweepSolidError::Rim)?;
     if rim.faces.len() != body.faces().len() {
         return Err(SweepSolidError::Defect {
