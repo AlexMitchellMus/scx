@@ -325,7 +325,10 @@ tests.rs::reversing_a_spline_preserves_a_narrow_end_knot unsupported curve kind 
 tests.rs::reversing_a_spline_with_large_finite_knots_keeps_valid_geometry unsupported feature missing: spline curves
 tests.rs::rounded_rectangles_sharing_their_sides_leave_every_profile_closed unsupported curve kind missing: Spline (Arc and Circle exist since SK10; a profile or corner query, not a solve)
 tests.rs::scaling_a_spline_with_handles_scales_its_curve skipped-D pin internals (crate::) or seed statistics
-tests.rs::solver_tangencies_split_profiles unsupported constraint kind missing: Tangent, Radius ; curve kind: Circle
+tests.rs::solver_tangencies_split_profiles match-truth 3 profiles, areas [201.061930, 480.163649, 706.858347]
+tests.rs::solver_tangencies_split_profiles#r_20_10 match-truth 3 profiles, areas [314.159265, 744.703059, 1256.637061]
+tests.rs::solver_tangencies_split_profiles#r_7.3_7.3 match-truth 3 profiles, areas [140.644527, 167.415473, 167.415473]
+tests.rs::solver_tangencies_split_profiles#square_outside match-truth 2 profiles, areas [43.008403, 100.000000]
 tests.rs::spline_handle_preview_matches_the_stored_handles unsupported curve kind missing: Spline
 tests.rs::spline_link_refresh_keeps_small_control_and_knot_edits_at_large_coordinates unsupported curve kind missing: Spline
 tests.rs::spline_link_refresh_updates_degree_together_with_knots unsupported curve kind missing: Spline
@@ -413,4 +416,4 @@ wire_solve_tests.rs::perpendicular_turns_lines_a_hair_off_parallel_beside_a_leng
 wire_solve_tests.rs::perpendicular_turns_lines_that_start_parallel unsupported 3-D wire sketch (scx-sketch is 2-D)
 wire_solve_tests.rs::plane_relations_and_dimensions_use_the_origin_planes unsupported 3-D wire sketch (scx-sketch is 2-D)
 wire_solve_tests.rs::references_name_ends_through_points_and_fit_indices unsupported 3-D wire sketch (scx-sketch is 2-D)
-# totals 415, differs 1, match-pin 64, match-truth 79, refused-by-name 11, skipped-D 67, unsupported 193
+# totals 418, differs 1, match-pin 64, match-truth 83, refused-by-name 11, skipped-D 67, unsupported 192

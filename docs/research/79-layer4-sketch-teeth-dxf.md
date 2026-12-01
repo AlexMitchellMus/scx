@@ -714,6 +714,7 @@ and a NURBS part later (coordinator ruling I).
 | SK10c | sketch | The rest of SK10b: translate the 23 replay scenes still marked Arc/Circle missing, then SK10 slice 2: Tangent (line-arc), the point/line/circle distances, Diameter, Radius, Angle, Parallel, Perpendicular, Equal, Pierce, PatternRadius. Pin first: each kind's residual and seeding as solidcore writes them, each one equation with exact derivatives. Before/after scoreboard; no row costlier. | SK10b | — | Opus |
 | SK10d | sketch | The rest of SK10c: first the 6 short-reference angle rows that differ by name (the pin's direction-based reference row, #11001), then Tangent forms (8 rows), Pierce (4), the Equal/PatternRadius adapter mappings, LineAngle and SlotOverallLength. Pin first; one exact-derivative row per kind; before/after scoreboard; no row costlier. | SK10c | — | Opus |
 | SK11 | sketch | Wire SK3d `scx_planar::find_profiles` into the sketch replay: the 51 rows marked profile detection compare regions found from the solved curves with the pin's. Replay-side only unless a real gap shows. | SK3d, SK10 | — | Sonnet |
+| SK12 | sketch | Tangent touches in `find_profiles`: a line or circle tangent to a circle within the resolution (a solver's residual either side of exact) is one touch point of both, decided in closed form with outward-rounded intervals; what cannot be certified is refused by name. Then the tangent-profile replay rows SK10d reverted (`solver_tangencies_split_profiles`), checked against closed-form areas. Pin first (#588). | SK11, SK10d | scx-planar, scx-difftest | Opus |
 | TE0 | num (docs + tests) | Settle the soundness basis of `Trig` over `Ivl`. Either show it uses research 70's proved `fmath` rounding (and correct `trig.rs`'s "measured, not proved"), or record it as measured. If it is measured, `bound.rs`'s proved series is ported as the enclosure source for TE1/TE2 | — | — | Opus |
 | TE1 | teeth | Create the crate (layers.txt after `scx-planar`). `Flank`, `Fillet` and `HubFlank` as exact `CurveFn<2>` over `T: Trig` (`fmath`). f64 `inv` keeps `fmath` `tan a - a`. The generic evaluator uses, near the base circle, the `inv` series with a written tail bound and the alternating `u - atan u` series, branch chosen from `ends()` over `Ivl`: tighter enclosures, no `better` label. Radii and thickness closed forms. `TeethRefusal` with a `Quantity` enum, geometric causes only; `MAX_*` counts on the Budget (R8). The pressure-angle domain argued as geometric or widened | — (FT3 built); TE0 before `bound.rs` is dropped | teeth → num, nurbs, planar | Opus |
 | TE2 | teeth | The fillet-flank join and the undercut by a 2×2 Krawczyk on `fillet(phi) - flank(v) = 0` over `Ivl` boxes (replacing the scan at `involute.rs:558-588`). `NoJoin` only when every box is excluded. The fillet separation proof (`involute.rs:396`) ported over the generic evaluator. Interval-evaluation count measured against the pin's 4,296 | TE1, TE0 | teeth → algo | Opus |
@@ -3465,3 +3466,67 @@ fmt clean. `cargo clippy -p scx-sketch -p scx-difftest --all-targets -- -D warni
 - **LineAngle** (to the x axis) could reuse the turned direction: residual `|d| cross(t, d) / (|d| + dot(t, d))`, or the step-3 turn of a fixed axis. Not built. `the_touch_point_comes_from_the_point_on_curve_index` waits on it.
 - SlotOverallLength, the PatternRadius ids test, and Pierce (3-D curves) were not built.
 - The ShortLine refusal is now covered only by the behind-ray case. A free short reference with no held direction solved in a probe (end left 8e-10 from the origin, certified). Not investigated.
+
+## SK12 as built (12-01)
+
+Built on SK11 and SK10d. Commit `SK12: tangent touches in find_profiles`.
+
+### What changed
+
+- **A touch within the resolution is one point (`boolean.rs::touch`, `Touches::Decided`).** Before `cut` isolates the crossings of a line and a circle, or of two circles, `find_profiles` measures the sliver between their carriers in closed form, with outward-rounded intervals (`Ivl`). For a line and a circle the gap is |dist(centre, line) − r|. For two circles it is |d − (r1 + r2)| or |d − |r1 − r2||. If the gap is certified within the resolution zone, the pair touches at one point. That point is the foot of the centre on the line, or the midpoint of the two circle points on the line of centres. It replaces the crossings and cuts both curves there. Their tangent headings then tie exactly, and the existing curvature rule in `trace` orders them. A gap certified beyond the zone falls through to the certified crossings, as before. Concentric circles (centres within two zones) also go to the crossings, as an overlap.
+- **Refused by name.**
+  - `RegionBooleanError::TouchAtResolution`: the gap is the zone itself to within rounding, so whether the curves touch is not certified.
+  - `RegionBooleanError::Pinched`: the outline is decided, but a loop touches itself at a point. Examples are a disc tangent inside a square's side, and the crescent between two circles tangent inside. A `Region` holds no such loop (`PlanarError::Touching`). Before SK12 these cases were `Undecided`.
+- **Trace at a touch.** If the way back is the only exit at a touch vertex, the tie breaks on curvature against the way back. A piece bending right of it is the first clockwise turn, and one bending left is the last. Without this rule, a line tangent to a circle from the inside of the turn missed the circle.
+- **Ring at a touch.** A whole circle broken only at its touch now becomes one circle segment, where it used to be an arc ending where it starts. A whole circle passed through once at a pinch becomes two arcs.
+- **The region boolean is unchanged.** `boolean()` keeps `Touches::Crossings`. It maps `Pinched` back to `Undecided`, so scx-boolean, scx-bodyq and scx-offset see the same errors as before.
+
+Source: the pin's #588 (`crates/sketch/src/shape.rs::intersections_within`). There, a line or circle within tolerance of tangency to a circle is a touch: the square root is clamped and the two equal points are merged. Its profiles likewise merge cuts closer than a few tolerances into one cut. SK12 rewrites the lesson in scx idiom:
+- the decision is certified with intervals, not a clamp;
+- the one uncertain band is refused by a named error;
+- the touch point is computed from the closed form, not from merging two roots.
+
+The permissive kernels in research 60 and 66 were not consulted within the time box.
+
+### Decisions
+
+1. **Decide the touch in closed form before the crossings, in profiles only.**
+   - For: a line and a circle, or two circles, have an exact distance between carriers. One interval evaluation (about 20 operations) settles a case the Bernstein isolation cannot: an even-parity cluster of two crossings within rounding. The pin's #588 behaviour (a solver's tangency closes regions) is kept, and it is certified.
+   - Against: profiles and the region boolean now treat a near-tangency differently. The boolean still refuses it as `Undecided`.
+   - Adversarial check: a curve 3e-4 clear of, or across, a side at a resolution of 1e-4 must still stand apart or make its lens. Both are tested against closed-form areas.
+   - Rejected alternative: widening `crossings` to report a near-double root as one root. That changes the certified crossing kernel every caller uses.
+2. **Keep the boolean on crossings for now.**
+   - For: no change to the scx-boolean, scx-bodyq, scx-offset or scx-frames suites, and no gate needed before landing.
+   - Against: two answers to one geometric question. Moving the boolean over is Open below.
+3. **Refuse a pinch by name rather than build a pinched region.**
+   - For: `Region`'s invariant (no loop touching itself) is relied on by area, classify and offset. Splitting a pinched loop into two regions that share a point would be a new shape for every consumer.
+   - Against: the pin returns the square less the disc as one profile, so the pin's fourth `solver_tangencies_split_profiles` scene is not replayed. It is refused by name, never guessed.
+4. **The touch vertex may sit up to the touch's offset off one curve.**
+   - For: the offset is within the resolution by construction, and area moves by at most the outline times the offset (the tests allow 1e-7 on a 10 mm square for a 1e-9 offset).
+   - Against: a vertex is not exactly on both carriers. It is padded (`lies_on`) just like the crossings' vertices.
+
+### Work counts
+
+Added work: in `find_profiles` only, one closed-form interval test per line-circle or circle-circle atom pair that reaches the crossings. Each pair that touches then skips its Bernstein isolation. Line-line pairs and the region boolean are unchanged. Side-channel prints (reverted), over both replay tests (`sketch_replay` and `sketch_replay_is_deterministic`): touch tests 0 → 9387, touched pairs 93, crossings isolations 9387 → 9294. Over the scx-planar and scx-sketch suites: touch tests 0 → 4929, touched pairs 320, isolations 4929 → 4608. A touch test is one interval evaluation, far cheaper than the isolation it precedes.
+
+Scoreboard `sketch_replay` (calls, built, not-built, pin-builds, pin-fails, pin-unknown, no-cause): before `415 143 272 0 11 261 0`, after `418 147 271 0 11 260 0`. Rows moved: `tests.rs::solver_tangencies_split_profiles` unsupported → match-truth (3 profiles, 201.06, 480.16, 706.86), and three new match-truth rows: `#r_20_10`, `#r_7.3_7.3` and `#square_outside`. Count totals after: differs 1, match-pin 64, match-truth 83, refused-by-name 11, unsupported 192.
+
+### Tests
+
+- Added, in `crates/scx-planar/tests/tangent_touch.rs`. Offsets are −1e-9 to 1e-9 off exact and the resolution is 1e-4.
+  - `lines_tangent_to_two_circles_close_the_band_between_them`: three radius pairs, two discs and the band (hull − discs) by closed form.
+  - `a_circle_on_a_square_side_is_its_own_profile_and_one_inside_is_a_pinch`: outside gives disc and square; inside gives `Pinched`.
+  - `circles_tangent_within_the_resolution_touch_at_one_point_or_pinch`: external gives 25π and 9π; internal gives `Pinched`.
+  - `curves_further_apart_than_the_resolution_do_not_touch`: 3e-4 clear, and 3e-4 across with the circular-segment lens.
+  - `a_touch_at_the_resolution_itself_is_refused_by_name`: `TouchAtResolution`.
+- Renamed and changed: `circles_that_touch_at_a_point_are_refused_as_undecided_not_guessed` became `circles_that_touch_inside_at_a_point_are_refused_as_a_pinch_not_guessed` (`crates/scx-planar/tests/find_profiles.rs`). It used to prove that internally tangent circles were refused `Undecided`. They are now decided as a touch and refused as `Pinched`.
+- Replay: four `solver_tangencies_split_profiles` scenes (the pin's own, `#r_20_10`, `#r_7.3_7.3`, `#square_outside`) with a whole-circle piece and closed-form areas. The base row left the unsupported list. The count file was re-blessed.
+
+### Checks
+
+fmt clean. `cargo clippy -p scx-planar -p scx-sketch -p scx-difftest --all-targets -- -D warnings` clean. nextest scx-planar, scx-sketch, scx-offset and scx-bodyq: 926 run, 923 passed, 3 failed. The 3 failures are scx-offset `ec1_probe::equal_bore_crossed_by_a_cylinder_missing_by_a_hair_is_a_defect`, `ec1_probe::cylinders_overlapping_by_the_tolerance` and `ec3_matrix::overlap_by_the_tolerance_boolean`. They fail the same way with main's scx-planar sources, so SK12 did not cause them. `t_sketch_replay` 2/2 passed.
+
+### Open
+
+- **Move the region boolean to `Touches::Decided`**, so that a touch closes regions there too. This needs the scx-boolean, scx-bodyq and scx-offset suites behind a gate.
+- **Pinched profiles.** The pin's `#square_inside` scene and an internal tangency's crescent are refused `Pinched`. Holding them needs either a region that may touch itself at a vertex, or a split into regions sharing the point.

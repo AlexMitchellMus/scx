@@ -27,7 +27,7 @@ use scx_num::units::Resolution;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::boolean::{Geo, Kept, Pair, Sub, Unplaced, cut, pieces, regions, trace};
+use crate::boolean::{Geo, Kept, Pair, Sub, Touches, Unplaced, cut, pieces, regions, trace};
 use crate::{Atom, Join, JoinError, Region, RegionBooleanError, Segment, Which, join};
 
 /// One closed region of a drawing, with the pieces that bound it.
@@ -107,7 +107,7 @@ pub fn find_profiles(
             all.extend(Atom::split(*seg, Which::A, m.piece));
         }
     }
-    let cuts = cut(&all, res, budget, stop)?;
+    let cuts = cut(&all, res, Touches::Decided, budget, stop)?;
     let groups = pieces(&all, &cuts, res.zone().mm());
     let edges = edges_of(&groups);
     let bridges = bridges(&edges);
