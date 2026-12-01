@@ -598,8 +598,10 @@ impl Tree {
                 match self.piece_area(rec, run, i, c)? {
                     Contrib::Fixed(a) => fixed = fixed + a,
                     Contrib::Curved(curve, lo, hi, rev) => {
-                        for (a, b) in parts(lo, hi, k) {
-                            curved.push((curve, a, b, rev, part_area(curve, a, b, c, taylor)));
+                        for (s, e) in spans(curve, lo, hi) {
+                            for (a, b) in parts(s, e, k) {
+                                curved.push((curve, a, b, rev, part_area(curve, a, b, c, taylor)));
+                            }
                         }
                     }
                 }
@@ -686,8 +688,10 @@ impl Tree {
                     Contrib::Fixed(a) => a,
                     Contrib::Curved(curve, lo, hi, rev) => {
                         let mut sum = Ivl::from(0.0);
-                        for (a, b) in parts(lo, hi, k) {
-                            sum = sum + part_area(curve, a, b, c, taylor);
+                        for (s, e) in spans(curve, lo, hi) {
+                            for (a, b) in parts(s, e, k) {
+                                sum = sum + part_area(curve, a, b, c, taylor);
+                            }
                         }
                         if rev { neg(sum) } else { sum }
                     }
@@ -1270,6 +1274,32 @@ fn lifts_over(d: ParamDomain, a: f64, b: f64, lo: f64, hi: f64) -> Option<Vec<Iv
     )
 }
 
+/// `[lo, hi]` cut at a NURBS curve's knots inside it, in order (the whole for any other
+/// kind): the mean value form over a part is as tight as the part's own variation, and
+/// over a run of many spans the spans' turns, summed, would swamp it.
+fn spans(curve: &Curve2, lo: f64, hi: f64) -> Vec<(f64, f64)> {
+    let mut cuts = vec![lo];
+    if let Curve2::Nurbs(n) = curve {
+        let knots = n.knots();
+        let from = knots.partition_point(|&t| t <= lo);
+        for &t in knots.get(from..).unwrap_or_default() {
+            if t >= hi {
+                break;
+            }
+            if cuts.last().is_some_and(|&l| t > l) {
+                cuts.push(t);
+            }
+        }
+    }
+    cuts.push(hi);
+    cuts.windows(2)
+        .filter_map(|w| match *w {
+            [a, b] => Some((a, b)),
+            _ => None,
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use core::f64::consts::TAU;
@@ -1332,6 +1362,45 @@ mod tests {
     }
 
     const SQUARE: [(f64, f64); 4] = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
+
+    /// A closed degree-1 NURBS loop of `n` points about the origin, at radius 1 and 0.9 in
+    /// turn: a pcurve of many short spans that turns all the way round.
+    fn zigzag(n: usize) -> LoopRecord {
+        let pts: Vec<[f64; 2]> = (0..=n)
+            .map(|i| {
+                let a = TAU * (i % n) as f64 / n as f64;
+                let r = if i % 2 == 0 { 1.0 } else { 0.9 };
+                [r * fmath::cos(a), r * fmath::sin(a)]
+            })
+            .collect();
+        let mut knots = vec![0.0];
+        knots.extend((0..=n).map(|i| i as f64));
+        knots.push(n as f64);
+        let curve = scx_nurbs::NurbsCurve::<2>::new(
+            scx_nurbs::KnotVector::new(1, knots).unwrap(),
+            pts,
+            None,
+        )
+        .unwrap();
+        LoopRecord::new(vec![EdgeUse::new(
+            EdgeId::from_raw(0),
+            Sense::Forward,
+            UseGeom::Pcurve {
+                curve: Curve2::Nurbs(std::sync::Arc::new(curve)),
+                interval: Extent1d::new(0.0, n as f64).unwrap(),
+            },
+        )])
+    }
+
+    #[test]
+    fn a_nurbs_loop_of_many_spans_has_its_area_decided() {
+        // Over a run of many spans the mean value form sums their turns and cannot tell
+        // the area's sign (sweeps/793's coil cut by a box had no box); span by span it can.
+        let f = face(plane(), vec![zigzag(400)]);
+        let b = Boundary::build(&f).uv_box().expect("a decided box");
+        assert!(b.min().x <= -0.99 && b.max().x >= 0.99, "{b:?}");
+        assert!(b.min().y <= -0.99 && b.max().y >= 0.99, "{b:?}");
+    }
 
     #[test]
     fn a_boundary_tree_stays_small() {
