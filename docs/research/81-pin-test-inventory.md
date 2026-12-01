@@ -8754,3 +8754,50 @@ Maekawa ch. 7 on trimmed-surface inclusion against the exact trimming curves.
   their defects exactly (`expect_known`), so no ops_cases log tolerates an unlisted defect.
 - tp_kernel_d's `None` branch can assert `Ok` (no error seen).
 - -5e-6 stays PR1i's (LooseSpan; the 12-01 ruling's no-annulus truth).
+
+## PR1j-e as built (12-01)
+
+**Task.** PR1j-e above: `build::one_loop` moved the holes of a face's loop split off at a vertex
+(two loops meeting at a vertex only in space: the two ends in uv of a piece crossed by a bounded
+closed parameter's seam) by testing one ring point of each hole against a 16-sample polygon of the
+loop with the even-odd `imprint::contains`. Move it onto the exact path PR1j gave `imprint::trace`,
+so the crate has one nesting test.
+
+**How the pin does it.** The same rule as for `trace` (81 "PR1j as built"): a point ON the inner
+loop (`loop_sample_uv_point`, an edge use at its middle) tested with the exact
+`SmLoop::ContainsUVPoint` of the other loop (`face::p4::assert_test_face37`); no polygon.
+
+**Built.** The split-off loop becomes a record of its own (`FaceRecord` with that one loop, the
+record the new face is made from anyway), and each opposite-turning loop of the face is placed by
+the points on its own exact pcurves (`imprint::on_loop`, now shared) through
+`FaceRecord::contains_uv`: inside a counter-clockwise loop is `Inside`, inside a clockwise one is
+`Outside` (a lone clockwise loop bounds all but itself). Points that land `Near` or undecided are
+skipped; a hole none of whose points decides is a defect (`Build`) instead of a guess. The
+polygon helpers `contains` and `crossings` are removed: no caller is left. Periods: `contains`
+shifted the point by -p, 0, +p; `contains_uv` lifts it into the loop's hull itself.
+
+Decision (proposed ruling): exact test, refusing when undecided. For: one implementation, the
+pin's rule, no near-rim miss. Against: a record per split (made from the loop that is moved into
+it, no copy) where the polygon cost a 16-point ring; a hole along the loop now refuses where the
+polygon guessed. Adversarial check: can the sign test and the exact test disagree, a hole the
+polygon placed going elsewhere? Only for a hole whose sampled area sign is wrong, which the same
+`shoelace` decides before and after; the exact test changes only the containment answer.
+
+**Results.** No defect changes in the suites. The split runs 3 times in all the checked suites
+(scx-boolean `nurbs::nurbs_faces_reach_their_stage`), each with one other loop, of the same turn,
+so no hole is tested before or after; t_booleans and bbench boolean never reach it. The
+moved-holes branch has no suite case before or after (flag below).
+
+**Work counts** (throwaway counter, nextest of scx-boolean, scx-make and scx-blend, t_booleans,
+bbench boolean): 3 splits, 3 loops looked at, 0 holes moved, 0 exact queries (before: 0 polygon
+tests); 13.6 µs in all. t_booleans: identical buckets before and after (built pin 41, truth 3,
+truth+pin 184, unchecked 18; failed build 1, classify_point 3, classify_seeds 2, exhausted 2,
+imprint_trace 1, loose_span 1; unsupported 107). bbench boolean: 20/0/0 before and after, row for
+row identical.
+
+**Checks.** fmt clean; clippy -p scx-boolean --all-targets -D warnings clean; xtask lint passed.
+Full unfiltered nextest of scx-surface, scx-boolean, scx-make, scx-blend and scx-brep: see the
+hand-back.
+
+**Open.** A truth case for the moved-holes branch: a hole inside a seam-split piece of a sphere's
+or pipe's spline twin (none exists; the branch was untested with the polygon too).
