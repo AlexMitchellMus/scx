@@ -9750,3 +9750,86 @@ the Boolean does (BO31).
 unsupported `input_boolean_Unsupported` to unsupported `read_pending_NonManifold`. The
 Boolean now builds the blind hole tangent to a side (four fins along the contact line), the
 writer writes it, and the reader names the edge of four uses it cannot yet build.
+
+## BO32 as built (12-01)
+
+**Pin.** The pin's Boolean reads a screw wall as its net: `curved_strip.rs` `net_of` takes
+the procedural face's B-spline with `bound = definition.bound()`, and refuses a bound that
+is not finite or is negative. The screw sweep itself is `sweep/screw.rs` (`screw_sweep`,
+#2572). There is no separate procedural intersector in the pin.
+
+**Built (scx idiom).** `geom::read_as(surface, uv, zone)` is the one reading. A procedural
+face whose `net_over(uv)` covers its uv box, with the net's bound within the zone, is read as
+its net (`Surface::Nurbs`, same uv), and the caller gets the bound as a gap.
+
+Three places use it:
+- the face-face stage (`faceface::traced_as`), where the analytic and general intersectors
+  read the net;
+- edge-face contacts (`contact.rs`);
+- stated incidences (`given.rs`).
+
+Each widens its reach by the gap. In the face-face stage, the intersectors get the net's
+own accuracy (it is an exact NURBS surface), while the pair's reach and the found curves'
+worst accuracy carry the bound. A net that cannot stand for the face (knots short of the uv
+box, or bound past the zone) is refused as before (`Unsupported:Nurbs`).
+
+Two follow-ons were needed downstream:
+- **Imprint.** On a procedural face, each boundary piece keeps the operand's own pcurve, as
+  on a NURBS face. The fitter has no chart for a procedural face (`FitCause::ProceduralFace`).
+- **Merge.** Faces of two operand faces on one procedural surface (a `Walls::Pieces` screw
+  wall's pieces) stay apart, as the operand had them. Joining them would need pcurves that
+  no closed form writes.
+
+**For.** This is the pin's method. One implementation per case: there is no second
+procedural intersector. The net is `Certified` for the screw (rational arcs and a bounded
+lift), or an `Unproven` fit's conservative upper bound (04 §1, 12-01). The bound is carried
+into every reach that touches the face, so no edge is recorded tighter than it holds.
+
+**Against.** The net is cloned once per procedural face in each pair that reaches the
+face-face stage, and once per edge-face test on such a face. The net is stored inline in
+`Procedural`, not in an `Arc`. Pieces left unmerged give more faces than a joined wall would.
+
+**Adversarial check.** Could a wrong body pass? Every curve is found on the net within the
+intersector's own certificate. The net lies within its bound of the definition, and that
+bound is added to the reach and to the recorded accuracy. The kernel's finish check (recorded
+bounds) passes on every built body. The testkit check passes at the zone (1e-5), and the
+operand thread itself already fails the testkit default of 1e-7 by the net bound (4.8e-6).
+Volumes match closed forms to 1e-6 relative.
+
+**Validation (closed forms).** Square thread 5..6 × 0..1, pitch 2, 1 turn, both `Walls`:
+- the slab `y <= 1.5` cuts the walls along rulings;
+- Intersect and Subtract each give 5.5π;
+- both build with procedural walls kept.
+
+**Open.** A rod about the axis (r 5.5) cuts the walls along helices, and is still refused by
+name: `SsiPair` `Uncertified`/`Unresolved`. The refusal comes where a helix leaves its face:
+at a 3/4-turn wall's end, at a `Pieces` break, or at the rod's seam. The general
+intersector's certifier (`march/certify.rs`) cannot close the last span's certificate
+against the net there. This is in scx-ssi, outside the procedural path, and is the next
+step for the 18 screw cuts.
+
+**Work counts.**
+- Non-procedural pairs: one match each, nothing else added.
+- Procedural pairs: one net clone and the bound's addition each. They were refused at once
+  before.
+
+Before and after:
+- 21 bbench screw cases: 0/21 built before and after. They are statically refused
+  `Needs(SCREW)` while their tool recipes are unwritten.
+- t_booleans (main bf8b5d74 → bo32): 251 built, 4 failed, 108 unsupported → 252, 4, 107.
+  `4347-slab-joined-under-tapered-pyramid-base#6` goes from `unsupported nurbs` to built
+  (truth+pin), re-blessed. No other line changes.
+
+**Tests.**
+- Added in `scx-make/tests/screw_boolean.rs`:
+  - `a_plane_square_to_the_axis_cuts_the_thread_along_rulings` (built, volumes);
+  - `a_helix_leaving_a_wall_is_refused_by_name` (named refusal over both `Walls` and
+    3/4 and 1 turn).
+- Changed or removed: none.
+
+**Checks (after merging main bf8b5d74).**
+- `cargo fmt --all`: clean.
+- `cargo clippy -p scx-boolean -p scx-make --all-targets -- -D warnings`: clean.
+- `xtask lint`: passed.
+- Full nextest of scx-boolean, scx-make and scx-offset: 1097 passed, 24 skipped.
+- Full nextest of scx-difftest (t_booleans blessed): 567 passed, 1 skipped.
