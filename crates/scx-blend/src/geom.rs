@@ -281,15 +281,18 @@ pub enum FaceEnd {
     /// leaves onto its own face, and the round cut by each face's surface runs from that
     /// rail's end to the point where `edge` crosses the round, so the end is two ribs, from
     /// rail 0's end to rail 1's, each trimming its face, and `edge` ends at their common
-    /// point.
+    /// point. Where `edge` crosses the round at a rail's end (row `BL14j`), that rail's face
+    /// is not cut: the end is the other face's one rib, from rail end to rail end.
     Cuts {
         /// The vertex.
         vertex: VertexId,
         /// The edge the two end faces share, re-ended where it crosses the round.
         edge: EdgeId,
-        /// Rail 0's end face and its cut, then rail 1's (boxed: two ribs make the end
-        /// larger than the others).
-        cuts: Box<[(FaceId, Rib); 2]>,
+        /// Rail 0's end face, then rail 1's.
+        faces: [FaceId; 2],
+        /// The cuts in order from rail 0's end, each with its face (boxed: the ribs make
+        /// the end larger than the others).
+        cuts: Box<[(FaceId, Rib)]>,
     },
     /// The corner step's (row `BL9`) or the overflow's (`BL16`): no rib here.
     Corner {
@@ -934,7 +937,10 @@ impl Ctx<'_> {
                 EndAt::Cuts(vertex, faces, edge) => FaceEnd::Cuts {
                     vertex,
                     edge,
-                    cuts: Box::new(self.round_cuts(&surface, &rails, end, faces, edge, budget)?),
+                    faces,
+                    cuts: self
+                        .round_cuts(&surface, &rails, end, faces, edge, budget)?
+                        .into_boxed_slice(),
                 },
                 EndAt::Corner(vertex) => FaceEnd::Corner { vertex },
                 EndAt::Capped(vertex, t) => FaceEnd::Capped {
@@ -1143,7 +1149,7 @@ impl Ctx<'_> {
         faces: [FaceId; 2],
         x: EdgeId,
         budget: &mut Budget,
-    ) -> Result<[(FaceId, Rib); 2], GeomError> {
+    ) -> Result<Vec<(FaceId, Rib)>, GeomError> {
         budget.charge(1)?;
         let e = self.edge();
         let [f0, f1] = faces;
@@ -1154,14 +1160,27 @@ impl Ctx<'_> {
         let scx_brep::EdgeShape::Curve { curve, interval } = shared.shape() else {
             return Err(crossing);
         };
-        let hits = scx_surface::intersect_curve(
-            curve, interval, surface, &re, self.res, budget, self.stop,
-        )
-        .map_err(|cause| match cause {
-            SurfaceError::Exhausted(x) => GeomError::Exhausted(x),
-            SurfaceError::Stopped => GeomError::Stopped,
-            _ => crossing,
-        })?;
+        // the cuts may meet on `x`'s extension past the corner (a concave end): `x` then
+        // runs on to `P` (row `BL14j`), so the search reaches as far again each way, within
+        // a turn of a closed curve and a bounded curve's domain
+        let reach = match curve.domain() {
+            ParamDomain::Periodic { period, .. } => interval
+                .length()
+                .min(0.5 * (period - interval.length()).max(0.0)),
+            _ => interval.length(),
+        };
+        let mut wide =
+            Extent1d::new(interval.min() - reach, interval.max() + reach).unwrap_or(*interval);
+        if let ParamDomain::Bounded(d) = curve.domain() {
+            wide = wide.intersect(d).unwrap_or(*interval);
+        }
+        let hits =
+            scx_surface::intersect_curve(curve, &wide, surface, &re, self.res, budget, self.stop)
+                .map_err(|cause| match cause {
+                SurfaceError::Exhausted(x) => GeomError::Exhausted(x),
+                SurfaceError::Stopped => GeomError::Stopped,
+                _ => crossing,
+            })?;
         // the crossing nearest the corner: both rails' ends lie beside it
         let [r0, r1] = rails;
         let q = [rail_end(r0, end), rail_end(r1, end)];
@@ -1178,9 +1197,20 @@ impl Ctx<'_> {
             }
         }
         let (_, p) = best.ok_or(crossing)?;
-        let a = self.cut_between(surface, &re, f0, [q[0], p], budget)?;
-        let b = self.cut_between(surface, &re, f1, [p, q[1]], budget)?;
-        Ok([(f0, a), (f1, b)])
+        // `x` crosses at a rail's end: that rail's face is left whole, the other's cut runs
+        // rail end to rail end (row `BL14j`; the pin's cap on the face that holds both)
+        let reach = 4.0 * self.tol + self.run.bound();
+        let at_end = q.map(|q| (q - p).length() <= reach);
+        match at_end {
+            [true, true] => Err(crossing),
+            [true, false] => Ok(vec![(f1, self.cut_between(surface, &re, f1, q, budget)?)]),
+            [false, true] => Ok(vec![(f0, self.cut_between(surface, &re, f0, q, budget)?)]),
+            [false, false] => {
+                let a = self.cut_between(surface, &re, f0, [q[0], p], budget)?;
+                let b = self.cut_between(surface, &re, f1, [p, q[1]], budget)?;
+                Ok(vec![(f0, a), (f1, b)])
+            }
+        }
     }
 
     /// The piece of the round `surface` (over `re`) cut by end face `f` that passes through

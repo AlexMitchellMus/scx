@@ -177,7 +177,11 @@ pub enum BooleanUnsupported {
     /// - a touch inside a face whose point the face's region test puts on a piece's
     ///   boundary rather than inside one piece;
     /// - a point classification of an operand that met an edge or vertex where more than
-    ///   two regions meet (scx-bodyq's own `NonManifold`).
+    ///   two regions meet (scx-bodyq's own `NonManifold`);
+    /// - a built result with an edge of more than two fins, refused by [`manifold`] for a
+    ///   caller that cannot take one (`BO31c`).
+    ///
+    /// [`manifold`]: crate::manifold
     NonManifold {
         /// The result's edge, or the operand's entity the classification met.
         at: Entity,

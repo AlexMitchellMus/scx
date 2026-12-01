@@ -27,7 +27,7 @@ use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
-use scx_num::vector3d::{Point3, Vec3};
+use scx_num::vector3d::{Axis, Point3, Vec3};
 use scx_testkit::bodies::made::{block, cone, cylinder, sphere};
 
 fn mm(v: f64) -> Length {
@@ -182,6 +182,9 @@ fn volume(body: &Brep) -> f64 {
     .value
 }
 
+/// The default resolution: the coincidence reach of made operands.
+const REACH: f64 = 1e-5;
+
 /// The area of `body`'s boundary.
 fn area(body: &Brep) -> f64 {
     scx_mass::area(
@@ -193,6 +196,17 @@ fn area(body: &Brep) -> f64 {
     )
     .unwrap()
     .value
+}
+
+/// The faces of `body` flat in the plane z = `z0` (by their boxes).
+fn flat_at(body: &Brep, z0: f64) -> usize {
+    body.faces()
+        .filter_map(scx_brep::Face::bounding_box)
+        .filter(|b| {
+            b.max_at(Axis::Z) - b.min_at(Axis::Z) < 1e-3
+                && (0.5 * (b.max_at(Axis::Z) + b.min_at(Axis::Z)) - z0).abs() < 1e-3
+        })
+        .count()
 }
 
 fn near(got: f64, want: f64) -> bool {
@@ -1390,11 +1404,47 @@ fn a_drill_grazing_the_seam_vertex_of_a_cut_balls_rim_cuts_it() {
     );
 }
 
+/// A cylinder of radius 10 + d standing flush on one of radius 10, d under the coincidence reach:
+/// the wider disc's rim lies a hair outside the narrower disc, within the reach of its rim along
+/// its whole length, so the two rims are one edge and the union has no annulus at z = 0 (a touch,
+/// 04 12-01). One valid solid, its volume the closed form within the tolerance band (the
+/// reach times the body's area), in both operand orders.
+#[test]
+fn a_disc_a_hair_wider_than_a_coplanar_disc_joins_it_without_an_annulus() {
+    for d in [1e-9, 1e-8, 7.5e-8, 1e-7, 1e-6] {
+        let wide = cyl([0.0, 0.0, 0.0], 10.0 + d, 5.0);
+        let narrow = cyl([0.0, 0.0, -15.0], 10.0, 15.0);
+        let want = PI * (10.0 + d) * (10.0 + d) * 5.0 + PI * 100.0 * 15.0;
+        for (a, b, order) in [
+            (&wide, &narrow, "wide first"),
+            (&narrow, &wide, "narrow first"),
+        ] {
+            let label = format!("d {d:e}, {order}");
+            let u = run(a, b, BooleanOp::Union).unwrap_or_else(|e| panic!("{label}: {e:?}"));
+            proved(&u, &label);
+            assert_eq!(solids(&u), 1, "{label}");
+            assert_eq!(flat_at(&u, 0.0), 0, "{label}: no annulus");
+            let band = REACH * area(&u);
+            assert!(
+                (volume(&u) - want).abs() <= band,
+                "{label}: {} against {want}",
+                volume(&u)
+            );
+        }
+    }
+}
+
 /// The lower rim of the sphere of radius 10 clipped at z = `base_z` has radius sqrt(100 - z^2). A
 /// bore of radius rim + offset from z = `base_z` up to z = 0 opens to the exterior even when its
 /// rim is only one tolerance inside: the volume alone cannot tell the opening from a sealed
 /// cylindrical void, so one shell is asserted (a void would be a second). Beyond the rim the
 /// tool includes a thin slice outside the sphere.
+///
+/// Under the coincidence reach (`1e-5`, the default resolution) the two rims are one edge: the
+/// annulus between them is narrower than the zone, so it is a touch (04 12-01, the pin's
+/// rule). There the body has no face at z = `base_z` and its volume is the closed form within
+/// the tolerance band, the reach times the body's area (every face stands within the reach of
+/// its exact place). At the reach and beyond, the closed form at 1e-7 as before.
 #[test]
 fn a_bore_starting_at_a_clipped_spheres_rim_opens_the_bottom() {
     let mut log = Log::default();
@@ -1440,7 +1490,19 @@ fn a_bore_starting_at_a_clipped_spheres_rim_opens_the_bottom() {
                 let h = -base_z - z0;
                 let want =
                     target_volume + PI * radius * radius * base_z + PI * h * h * (z0 + h / 3.0);
-                assert!(near(volume(&cut), want), "{label}: {}", volume(&cut));
+                if offset < 0.0 && -offset < REACH {
+                    // Sub-reach: touch, no annulus, closed form within the tolerance band.
+                    assert_eq!(flat_at(&cut, base_z), 0, "{label}: no annulus");
+                    assert_eq!(flat_at(&cut, 0.0), 1, "{label}: the bore's cap");
+                    let band = REACH * area(&cut);
+                    assert!(
+                        (volume(&cut) - want).abs() <= band,
+                        "{label}: {} against {want} within {band}",
+                        volume(&cut)
+                    );
+                } else {
+                    assert!(near(volume(&cut), want), "{label}: {}", volume(&cut));
+                }
                 // Beyond the reach the boundary tells the annulus apart (as the pin's check
                 // of this test does): the bore takes its disc of the bottom (all of it, and a
                 // zone of height `h` of the sphere, past the rim) and adds its wall of
@@ -1454,18 +1516,14 @@ fn a_bore_starting_at_a_clipped_spheres_rim_opens_the_bottom() {
             }
         }
     }
-    // Under the reach (PR1i's touch rule) and the rest: rows proposed in research 81's
-    // "PR1j as built".
+    // Rows proposed in research 81's "PR1j as built"; the sub-reach -5e-6 `LooseSpan` is
+    // cleared by PR1i's touch rule (04 12-01).
     log.expect_known(
         &[],
         &[
             (
                 "z -6, offset -0.0000125, seam [1.0, 0.0, 0.0] Subtract",
                 "NearWithoutBoundary",
-            ),
-            (
-                "z -6, offset -0.000005, seam [1.0, 0.0, 0.0] Subtract",
-                "LooseSpan",
             ),
             (
                 "z -6, offset 0.0000101, seam [1.0, 0.0, 0.0] Subtract",

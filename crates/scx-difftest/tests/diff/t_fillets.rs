@@ -48,7 +48,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::blend::{Fullness, Measure, Section, SmoothOrder};
+use scx_surface::blend::{Fullness, LawRound, Measure, Section, SmoothOrder};
 use scx_testkit::relations;
 
 use solidcore_ops as ops;
@@ -71,16 +71,7 @@ const HANGS: [(&str, &str); 0] = [];
 /// Built calls that break the contract or miss their truth today, each a named defect
 /// (research 80, BL18 as built, bugs 1 to 4). They are listed in the outcome table and
 /// do not fail the gate; a listed call that stops failing does, so the list stays current.
-const KNOWN: [(&str, &str); 2] = [
-    (
-        "cov-fillet-variable-box-edge-1-to-5-on-its-cone#3",
-        "law round volume off by 4.8e-5",
-    ),
-    (
-        "cov-fillet-section-curvature-pipe-on-plate-r2#3",
-        "G2 section volume off by 1.3e-4",
-    ),
-];
+const KNOWN: [(&str, &str); 0] = [];
 const OPS: [&str; 5] = [
     "blend_dropping",
     "chamfer_sides",
@@ -529,8 +520,10 @@ fn asks(c: &Call, o: &Opened) -> Result<(Vec<BlendAsk>, BlendOptions), Land> {
             } else {
                 ends[1]
             };
+            // The pin's variable round is the envelope of the balls: the case's method names
+            // the characteristic circle (research 80 "BL56 as built").
             let values: Vec<Length> = radii.iter().map(|&r| mm(r)).collect();
-            let law = EdgeLaw::new(Measure::Radius, &values, from)
+            let law = EdgeLaw::new(Measure::Radius, LawRound::RollingBall, &values, from)
                 .map_err(|w| Land::Refused(format!("law: {w}")))?;
             Ok((
                 vec![BlendAsk {
