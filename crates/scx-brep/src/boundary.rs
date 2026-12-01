@@ -598,10 +598,8 @@ impl Tree {
                 match self.piece_area(rec, run, i, c)? {
                     Contrib::Fixed(a) => fixed = fixed + a,
                     Contrib::Curved(curve, lo, hi, rev) => {
-                        for (s, e) in spans(curve, lo, hi) {
-                            for (a, b) in parts(s, e, k) {
-                                curved.push((curve, a, b, rev, part_area(curve, a, b, c, taylor)));
-                            }
+                        for (a, b) in parts(lo, hi, k) {
+                            curved.push((curve, a, b, rev, part_area(curve, a, b, c, taylor)));
                         }
                     }
                 }
@@ -688,10 +686,8 @@ impl Tree {
                     Contrib::Fixed(a) => a,
                     Contrib::Curved(curve, lo, hi, rev) => {
                         let mut sum = Ivl::from(0.0);
-                        for (s, e) in spans(curve, lo, hi) {
-                            for (a, b) in parts(s, e, k) {
-                                sum = sum + part_area(curve, a, b, c, taylor);
-                            }
+                        for (a, b) in parts(lo, hi, k) {
+                            sum = sum + part_area(curve, a, b, c, taylor);
                         }
                         if rev { neg(sum) } else { sum }
                     }
@@ -1272,32 +1268,6 @@ fn lifts_over(d: ParamDomain, a: f64, b: f64, lo: f64, hi: f64) -> Option<Vec<Iv
             .map(|k| Ivl::new(a, b) + Ivl::from(k as f64) * Ivl::from(period))
             .collect(),
     )
-}
-
-/// `[lo, hi]` cut at a NURBS curve's knots inside it, in order (the whole for any other
-/// kind): the mean value form over a part is as tight as the part's own variation, and
-/// over a run of many spans the spans' turns, summed, would swamp it.
-fn spans(curve: &Curve2, lo: f64, hi: f64) -> Vec<(f64, f64)> {
-    let mut cuts = vec![lo];
-    if let Curve2::Nurbs(n) = curve {
-        let knots = n.knots();
-        let from = knots.partition_point(|&t| t <= lo);
-        for &t in knots.get(from..).unwrap_or_default() {
-            if t >= hi {
-                break;
-            }
-            if cuts.last().is_some_and(|&l| t > l) {
-                cuts.push(t);
-            }
-        }
-    }
-    cuts.push(hi);
-    cuts.windows(2)
-        .filter_map(|w| match *w {
-            [a, b] => Some((a, b)),
-            _ => None,
-        })
-        .collect()
 }
 
 #[cfg(test)]
