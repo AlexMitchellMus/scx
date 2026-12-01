@@ -33,17 +33,25 @@
 //! steps; until they land the corner stays refused as `blend_rails_cross`.
 
 use core::fmt;
+use std::sync::Arc;
 
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
-use scx_curve::{Curve, Inversion};
+use scx_curve::{Curve, Inversion, Line};
+use scx_make::PatchSide;
+use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
-use scx_num::frame::Frame;
-use scx_num::units::Length;
+use scx_num::extent2d::Extent2d;
+use scx_num::frame::{Frame, Sense};
+use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
-use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::Surface;
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
+use scx_nurbs::{Approach, KnotVector, NurbsCurve};
+use scx_ssi::analytic::{self, Intersection};
+use scx_surface::blend::Section;
+use scx_surface::{Closed, Cylinder, Plane, Surface};
 
+use crate::plan::Bend;
 use crate::{CornerKind, Plan};
 
 /// One of the Mixed corner's vertices, as the module docs name them.
@@ -130,6 +138,21 @@ pub enum MixedError {
         /// The vertex that meets another.
         point: MixedPoint,
     },
+    /// The blend is no analytic surface, or its section by the other blend's prism has no
+    /// closed-form piece through both ends of the trimline ([`mixed_edges`]).
+    Trim {
+        /// The blended edge whose blend is trimmed.
+        edge: EdgeId,
+    },
+    /// The inflection conic's end tangents do not meet ahead of `X` and behind `V`
+    /// ([`mixed_edges`], the pin's `InflectionTangentsMiss`).
+    InflectionTangentsMiss,
+    /// A blend is a round: its inflection leaves `X` along the corner's asymptotic
+    /// direction, which this step does not build ([`mixed_edges`]).
+    NotChamfer {
+        /// The round's edge.
+        edge: EdgeId,
+    },
 }
 
 impl MixedError {
@@ -145,6 +168,9 @@ impl MixedError {
             Self::Crossing { .. } => "mixed_crossing",
             Self::SeamSides => "mixed_seam_sides",
             Self::NoRoom { .. } => "mixed_no_room",
+            Self::Trim { .. } => "mixed_trim",
+            Self::InflectionTangentsMiss => "mixed_inflection_tangents_miss",
+            Self::NotChamfer { .. } => "mixed_not_chamfer",
         }
     }
 
@@ -506,4 +532,275 @@ fn inside((c, over): &(Curve, Extent1d), p: Point3, tol: f64) -> bool {
 fn local(frame: &Frame, p: Point3) -> Point2 {
     let d = p - frame.origin();
     Point2::new(d.dot(frame.x().as_vec()), d.dot(frame.y().as_vec()))
+}
+
+/// The seven edges of a chamfered Mixed corner ([`mixed_edges`]), each the curve and the
+/// interval of it that is one side of the corner's faces, in the pin's construction
+/// (`calc_mixed_edge_geom`): the trimlines, the walls' rail pieces, the seam's two lines and
+/// the inflection conic in `T`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MixedEdges {
+    /// The corner's vertices.
+    pub corner: MixedVertices,
+    /// `X–A` on `B1` and `X–B` on `B2`: each blend's section by the other blend's rail on
+    /// `T` swept along `T`'s normal, in closed form (a conic or a line).
+    pub trims: [PatchSide; 2],
+    /// `A–P` on `B1`'s wall rail and `B–Q` on `B2`'s.
+    pub walls: [PatchSide; 2],
+    /// `P–V` and `V–Q`, along the seam's line.
+    pub seam: [PatchSide; 2],
+    /// `X–V` in `T`: the rational quadratic from `X` along the trimlines' bisector to `V`
+    /// along the convex edge, weighted as a circle's arc of that turn.
+    pub inflection: PatchSide,
+}
+
+impl MixedEdges {
+    /// The sides of the lower face `L` round its loop: `X–A`, `A–P`, `P–V`, `V–X`.
+    #[must_use]
+    pub fn lower(&self) -> [PatchSide; 4] {
+        [
+            self.trims[0].clone(),
+            self.walls[0].clone(),
+            self.seam[0].clone(),
+            self.inflection.clone(),
+        ]
+    }
+
+    /// The sides of the upper face `U` round its loop: `X–V`, `V–Q`, `Q–B`, `B–X`.
+    #[must_use]
+    pub fn upper(&self) -> [PatchSide; 4] {
+        [
+            self.inflection.clone(),
+            self.seam[1].clone(),
+            self.walls[1].clone(),
+            self.trims[1].clone(),
+        ]
+    }
+}
+
+/// The edges of the chamfered Mixed corner at `vertex` (module docs, [`MixedEdges`]), from
+/// [`mixed_vertices`]' corner within `tolerance`.
+///
+/// Work: two closed-form sections of an analytic blend by a plane or a cylinder
+/// (`scx_ssi::analytic::intersect`), four inversions on curves, a two-by-two solve.
+///
+/// # Errors
+///
+/// [`mixed_vertices`]' causes; [`MixedError::NotChamfer`] for a round;
+/// [`MixedError::Trim`] where a blend's section has no closed-form piece through its
+/// trimline's ends; [`MixedError::NotClosedForm`] where a vertex is not on its wall rail;
+/// [`MixedError::InflectionTangentsMiss`] where the conic's end tangents do not meet ahead
+/// of `X` and behind `V`; [`MixedError::NotMixed`] where not exactly one blend is convex.
+pub fn mixed_edges(
+    body: &Brep,
+    plan: &Plan,
+    vertex: VertexId,
+    tolerance: Length,
+) -> Result<MixedEdges, MixedError> {
+    let corner = mixed_vertices(body, plan, vertex, tolerance)?;
+    let tol = tolerance.mm();
+    let Some(Surface::Plane(plane)) = surface(body, corner.top) else {
+        return Err(MixedError::NoPlaneTop);
+    };
+    let n = plane.frame().z().as_vec();
+    let [e1, e2] = corner.blends;
+    for e in [e1, e2] {
+        let (run, _) =
+            crate::runout::run_of(plan, e).ok_or(MixedError::NotClosedForm { edge: e })?;
+        if run.blend().section() != Section::Chord {
+            return Err(MixedError::NotChamfer { edge: e });
+        }
+    }
+    let (r1, r2) = (
+        rails(plan, e1, corner.top, tol)?,
+        rails(plan, e2, corner.top, tol)?,
+    );
+    let res = body.resolution();
+    let trims = [
+        trim(plan, e1, &r2.top.0, n, [corner.x, corner.a], res, tol)?,
+        trim(plan, e2, &r1.top.0, n, [corner.x, corner.b], res, tol)?,
+    ];
+    let walls = [
+        piece(&r1.on_wall, e1, [corner.a, corner.p], tol)?,
+        piece(&r2.on_wall, e2, [corner.b, corner.q], tol)?,
+    ];
+    let seam = [
+        segment(corner.p, corner.v, corner.seam)?,
+        segment(corner.v, corner.q, corner.seam)?,
+    ];
+    let chain = chain_into(body, plan, &corner)?;
+    let inflection = inflection(&corner, &trims, chain, n)?;
+    Ok(MixedEdges {
+        corner,
+        trims,
+        walls,
+        seam,
+        inflection,
+    })
+}
+
+/// The blend of `edge` (an analytic surface) cut by `rail` swept along `n`: the closed-form
+/// piece through both `ends`, over the interval between them.
+fn trim(
+    plan: &Plan,
+    edge: EdgeId,
+    rail: &Curve,
+    n: Vec3,
+    ends: [Point3; 2],
+    res: Resolution,
+    tol: f64,
+) -> Result<PatchSide, MixedError> {
+    let refuse = MixedError::Trim { edge };
+    let (run, _) = crate::runout::run_of(plan, edge).ok_or(refuse)?;
+    let blend = run.exact().ok_or(refuse)?.surface();
+    let prism = match rail {
+        Curve::Line(l) => {
+            let d = l.direction();
+            Surface::Plane(Plane::new(
+                Frame::new(l.origin(), d.cross(n), d).ok_or(refuse)?,
+            ))
+        }
+        Curve::Circle(k) => Surface::Cylinder(
+            Cylinder::new(*k.frame(), k.radius(), Sense::Forward).map_err(|_| refuse)?,
+        ),
+        _ => return Err(refuse),
+    };
+    // each surface over the box of the ends' feet, padded by its span
+    let around = |s: &Surface| -> Result<Extent2d, MixedError> {
+        let mut uv = [Point2::new(0.0, 0.0); 2];
+        for (k, &p) in ends.iter().enumerate() {
+            let foot = s
+                .invert(p, None, None, &mut Budget::unlimited(), &Stop::new())
+                .map_err(|_| refuse)?;
+            if foot.foot().distance > tol {
+                return Err(refuse);
+            }
+            uv[k] = foot.foot().at;
+        }
+        let (lo, hi) = (
+            Point2::new(uv[0].x.min(uv[1].x), uv[0].y.min(uv[1].y)),
+            Point2::new(uv[0].x.max(uv[1].x), uv[0].y.max(uv[1].y)),
+        );
+        let pad = Vec2::new(0.5 * (hi.x - lo.x) + tol, 0.5 * (hi.y - lo.y) + tol);
+        Extent2d::from_corners(lo - pad, hi + pad).ok_or(refuse)
+    };
+    let (be, pe) = (around(&blend)?, around(&prism)?);
+    let Closed::Solved(Intersection::Pieces { curves, .. }) =
+        analytic::intersect(&blend, &be, &prism, &pe, [Accuracy::ZERO; 2], res)
+    else {
+        return Err(refuse);
+    };
+    let found: Vec<PatchSide> = curves
+        .into_iter()
+        .filter_map(|c| piece(&(c.curve, c.span), edge, ends, tol).ok())
+        .collect();
+    match <[PatchSide; 1]>::try_from(found) {
+        Ok([side]) => Ok(side),
+        Err(_) => Err(refuse),
+    }
+}
+
+/// The piece of `curve` over `run` between `ends`, both on it within `tol`.
+fn piece(
+    (curve, run): &(Curve, Extent1d),
+    edge: EdgeId,
+    ends: [Point3; 2],
+    tol: f64,
+) -> Result<PatchSide, MixedError> {
+    let refuse = MixedError::NotClosedForm { edge };
+    let mut at = [0.0; 2];
+    for (k, &p) in ends.iter().enumerate() {
+        let foot = match curve.invert(p, Some(run)).map_err(|_| refuse)? {
+            Inversion::Inside(f) => f,
+            Inversion::Outside(f) => f,
+        };
+        if foot.distance > tol {
+            return Err(refuse);
+        }
+        at[k] = foot.at;
+    }
+    let over = Extent1d::new(at[0].min(at[1]), at[0].max(at[1])).ok_or(refuse)?;
+    if over.length() <= 0.0 {
+        return Err(refuse);
+    }
+    Ok(PatchSide::new(curve.clone(), over))
+}
+
+/// The line from `a` to `b` over `[0, 1]`.
+fn segment(a: Point3, b: Point3, seam: EdgeId) -> Result<PatchSide, MixedError> {
+    let line = Line::new(a, b - a).map_err(|_| MixedError::SeamNotNormal { edge: seam })?;
+    let over = Extent1d::new(0.0, 1.0).ok_or(MixedError::SeamNotNormal { edge: seam })?;
+    Ok(PatchSide::new(Curve::Line(line), over))
+}
+
+/// The unit direction `side` leaves `from` in, `from` one of its ends.
+fn leaving(side: &PatchSide, from: Point3) -> Option<Vec3> {
+    let (lo, hi) = (side.interval.min(), side.interval.max());
+    let at_lo = (side.curve.point(lo) - from).length() <= (side.curve.point(hi) - from).length();
+    let (t, approach, sign) = if at_lo {
+        (lo, Approach::Above, 1.0)
+    } else {
+        (hi, Approach::Below, -1.0)
+    };
+    Some(side.curve.tangent_dir(t, approach)?.as_vec() * sign)
+}
+
+/// The convex blend's edge's direction arriving at `V` (the pin's `chain`): one blend
+/// convex and the other concave.
+fn chain_into(body: &Brep, plan: &Plan, m: &MixedVertices) -> Result<Vec3, MixedError> {
+    let refuse = MixedError::NotMixed { vertex: m.vertex };
+    let bend = |e: EdgeId| {
+        plan.chains()
+            .iter()
+            .find(|c| c.chain().links().iter().any(|l| l.edge() == e))
+            .map(crate::plan::Planned::bend)
+    };
+    let convex = match (bend(m.blends[0]), bend(m.blends[1])) {
+        (Some(Bend::Convex), Some(Bend::Concave)) => m.blends[0],
+        (Some(Bend::Concave), Some(Bend::Convex)) => m.blends[1],
+        _ => return Err(refuse),
+    };
+    let e = body.edge(convex).ok_or(refuse)?;
+    let EdgeShape::Curve { curve, interval } = e.shape() else {
+        return Err(refuse);
+    };
+    let out = leaving(&PatchSide::new(curve.clone(), *interval), m.v).ok_or(refuse)?;
+    Ok(-out)
+}
+
+/// The inflection `X–V` in `T` (the pin's chamfer rule): it leaves `X` along the bisector of
+/// the trimlines' directions seen in `T` and arrives at `V` along `chain` seen in `T`, the
+/// rational quadratic whose middle point is where those tangents meet, weighted
+/// `cos(theta / 2)` for the turn `theta` between them.
+fn inflection(
+    m: &MixedVertices,
+    trims: &[PatchSide; 2],
+    chain: Vec3,
+    n: Vec3,
+) -> Result<PatchSide, MixedError> {
+    let miss = MixedError::InflectionTangentsMiss;
+    let flat = |d: Vec3| (d - n * d.dot(n)).normalized().map(UnitVec3::as_vec);
+    let mut dir_x = Vec3::new(0.0, 0.0, 0.0);
+    for t in trims {
+        dir_x = dir_x + flat(leaving(t, m.x).ok_or(miss)?).ok_or(miss)?;
+    }
+    let dir_x = dir_x.normalized().ok_or(miss)?.as_vec();
+    let dir_v = flat(chain).ok_or(miss)?;
+    // X + s dir_x = V - t dir_v, s and t above zero
+    let d = m.v - m.x;
+    let a12: f64 = dir_x.dot(dir_v);
+    let det = 1.0 - a12 * a12;
+    let (b1, b2) = (dir_x.dot(d), dir_v.dot(d));
+    let s = (b1 - b2 * a12) / det;
+    let t = (b2 - a12 * b1) / det;
+    if det.is_nan() || det <= 0.0 || s.is_nan() || s <= 0.0 || t.is_nan() || t <= 0.0 {
+        return Err(miss);
+    }
+    let si = m.x + dir_x * s;
+    let w = (0.5 * a12.clamp(-1.0, 1.0).acos()).cos();
+    let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).map_err(|_| miss)?;
+    let pts = [m.x, si, m.v].map(|p| [p.x, p.y, p.z]).to_vec();
+    let conic = NurbsCurve::new(knots, pts, Some(vec![1.0, w, 1.0])).map_err(|_| miss)?;
+    let over = Extent1d::new(0.0, 1.0).ok_or(miss)?;
+    Ok(PatchSide::new(Curve::Nurbs(Arc::new(conic)), over))
 }
