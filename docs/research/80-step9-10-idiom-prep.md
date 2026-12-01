@@ -7460,3 +7460,96 @@ Open:
 
 - The coordinator's ruling on Part 2, and the rows BL54a, BL54b and BL54c.
 - BL52a's "feet leave the wedge on 14283" should read "the held feet run away along the edge".
+
+## BL56 as built (11-30)
+
+Row BL56: two wrong bodies, refused first, then built where the section could be made right.
+
+**Commits.**
+1. `blend: BL56 refuse two wrong bodies by name` (standalone). Both calls stop building and refuse by name.
+2. `blend: BL56 take a Gn section's top jet along the normal`. Builds the G2 section to truth and removes its refusal.
+
+**What the pin does.** The pin builds both calls to truth.
+- *Law.* In `fillet_section/section.rs`, the `n == 1` branch of `NetForm::station_rows` builds the row for the law circle (`self.law`) as the ball's characteristic circle. Its centre is `c + k c'` with `k = -r r' / |c'|²`, in the plane square to `c'`. It refuses `CentresStandStill` and `ArcHalfTurn`.
+- *Gn.* `fillet_section/station.rs` `gn_top_jets` replaces the jets of order `k >= n` by their normal part `N (N · C_k)`. The lower jets stay whole.
+
+**Decision 1: the law's circle is a correct section of another round; the refusal lives in the recipe (coordinator ruling needed).**
+- *Finding.* The plan called scx's law circle a wrong body. bbench says otherwise. brep-bench's `fillet/variable-radius-*` cases (edge, concave edge, obtuse edge, semicircular rim) define a variable round by circular sections of radius `r(z)` square to the edge, tangent to both faces. On the edge case that is an oblique cone with its apex at (10, 10, -10). scx builds these to their closed-form truths at 1e-6, and the pin misses them (dV 1.7e-5 to 9.3e-5).
+- The corpus cone row defines the pin's `fillet_variable` as the envelope of the balls (the "method" text in the case's JSON: the characteristic circle, "not along the great circle"). scx misses it by 4.8e-5.
+- So two well-defined rounds share one name.
+  - **The cross-section round.** At each station it is the ball's great circle through its feet. Every radius to a foot is along the support normal, so the round is tangent along both rails.
+  - **The rolling-ball envelope.** Between two planes with a linear law it is a right circular cone about the centre line, with `sin(half angle) = r' / |c'|`. It touches each ball on the circle of centre `c + k c'` and radius `r cos α`, since `ds/dt = |c'| cos² α` and `dρ/dt = r' cos α`.
+- *What was built.* A first commit 1 refused every varying law circle in the kernel (`SectionError::LawCircleNotEnvelope` in `section_at` and `to_nurbs`). bbench caught it: the 4 cases went from built (truth) to refused. That cut was dropped before push. As pushed:
+  - the kernel's law circle is unchanged;
+  - the `scx_surface::blend::law` module docs now say which round it makes and that the envelope is not built;
+  - t_fillets refuses a varying `fillet_variable` law as `Land::Unsupported("a ball-envelope radius law")`.
+- *For.* No correct body is lost: bbench and the law tests are unchanged. The wrong pairing is a recipe asking for a body scx does not build, so the refusal sits where the request is made. The tests in `law.rs` that hold the area to `(1 - π/4) r²` are truths of the cross-section round and stay.
+- *Against.* The kernel has one law round and no way to ask for the other. A caller who means the rolling ball gets the cross-section round without a refusal. `Measure::Radius` reads "the ball's radius", which fits both.
+- *Adversarial check.*
+  - Is the great circle a valid G1 round off planes? Its plane holds the centre and both feet, and each foot's radius is the support normal, so the circle is square to the normal at each foot and the rail lies in the support. Yes.
+  - Does it match the cross-section definition off planes? Not in general: on curved supports the feet's plane is not square to the spine, so the "sections square to the edge" wording holds only where both normals are square to the spine, as between planes along a line.
+  - `ladder_012` (replay) keeps its base cause.
+- *Proposed ruling.* Name the two rounds in the API: a law request states the cross-section circle or the rolling-ball envelope. scx-make and the recipes map `fillet_variable` to the envelope, which refuses by a typed cause until it is built. That is follow-up row BL56b (Open).
+
+**Decision 2: project the Gn top jet onto the normal, as the pin does.**
+- *Why.* The form's end controls are the feet's jets up to order `n`. The order-`n` jet's part along the support is the feet's parametrisation, not the support's shape. Kept, it tilts the section's bend at the foot off the support's normal section. The projection keeps contact of order `n` (the lower jets are whole) and leaves Meusnier untouched, since Meusnier reads only the normal part.
+- *Between planes.* `C_n` is zero for `n >= 2`, so those sections do not change.
+- *Sources.* The pin's `gn_top_jets`, read. On contact conditions, Várady et al. on blends and Hoschek-Lasser (recalled, not re-read this sitting): geometric contact is set by the normal components at the foot, and the tangential part is reparametrisation. For the law, brep-bench's variable-radius case texts and the pin corpus case's method text, both read.
+- *Against.* Projecting only the top jet is the pin's choice. A derivation from the surfaces' second fundamental forms would be independent of the feet's parametrisation. The projection gives the same normal part and is cheaper.
+- *Adversarial check.* The pipe call now meets its truth at 1e-7. The Meusnier test holds to 1e-10 at both feet. The contact orders off the cylinder are 4.0, 4.0 and 5.0 for G2, G3 and G4, against 3.0 for G2 before: at least `n + 1` (the definition), and higher for G2.
+
+**Outcomes (t_fillets and t_blend_replay; every changed row; none worse).**
+
+| row | before | after |
+|---|---|---|
+| `cov-fillet-section-curvature-pipe-on-plate-r2#3` | built MISSED (40302.591; truth 40307.8856312) | built truth (rel tol 1e-7) |
+| `cov-fillet-variable-box-edge-1-to-5-on-its-cone#3` | built MISSED (11955.649; truth 11956.2224267) | unsupported (recipe: a ball-envelope radius law) |
+
+- Built MISSED and unsupported have the same rank, so the cone row is no worse.
+- No replay row changes.
+- Both KNOWN entries are removed.
+- The `far` entries in VARIANTS_KNOWN for both cases stay (MR1t: a far copy's `StepControl` is a different defect).
+- *Host artefact.* On one run, on a loaded build host, four `22186-*#0` rows read `setback` against the blessed `input`. Commit 1 alone showed it with nothing else moved, and a later run on the final tree did not show it, so the blessed file keeps main's lines.
+
+**Same path, other calls.**
+- *Gn beside a curved support.*
+  - t_fillets: the pipe row was wrong and is now right.
+  - The other curvature rows (`box-edge-r3`, `boss-root-r2`, `862`, `l-bracket`, `hole-top-rim`) did not move under commit 1's refusal, so their top jets are already normal to 1e-9 or they lie between planes. Their bodies are unchanged.
+  - scx-surface: under commit 1, `a_smooth_rim_is_certified` reads undecided (`NoSeries`), and the curved-support section tests assert `section_top_jet_off_normal`. After commit 2 all of them are restored. One expectation changes on purpose: `smooth_section_meets_its_supports_with_contact_of_order_n_plus_1` measured exactly `n + 1` off the cylinder, an artefact of the tangential top jet. It now reads 4.0, 4.0 and 5.0 for G2, G3 and G4 and is held between `n + 1` and `n + 2` (the definition is "at least `n + 1`").
+  - Between planes `C_n = 0`, so the planar G2 tests, bbench and replay are unchanged.
+- *Varying law.* Nothing changes in the kernel.
+  - t_fillets: the cone row (recipe refusal).
+  - bbench `fillet/variable-radius-*`: still built to truth.
+  - Replay `ladder_012`: unchanged.
+  - scx-blend `tests/law.rs`: unchanged and correct for the cross-section round.
+
+**Work counts.** Side-channel arithmetic, no repo counters.
+- A Gn point section adds the projection: two dot products and two scaled subtractions per foot, which is about 12 flops on top of the `feet_jets` solve, itself hundreds.
+- A Gn series knot adds the same on series: two `Vec3<Ser>` dots and scales per foot.
+- No added iteration, solve or allocation. Before/after counts of stations, sections and series per call are unchanged, because the projection adds no stations. The law change adds no kernel work.
+
+**bbench (fillet and chamfer groups, before and after).**
+- The final tree's TSV is identical to base: fillet scx 32/6/0 (pin 29/5/4); chamfer 27/0/0 (pin 9/12/6).
+- The dropped kernel-level law refusal had turned 4 built rows (`variable-radius-edge`, `-concave-edge`, `-obtuse-edge`, `-semicircular-rim`) into refused (`geom_net`). Those cases have truths at 1e-6, so that refusal was a regression, which is why it was dropped (decision 1).
+- No bbench case is a Gn round beside a curved support.
+
+**Checks.**
+- fmt clean.
+- clippy `--all-targets -D warnings`, clean on scx-surface, scx-blend and scx-difftest, both on commit 1 alone and on the tip (with scx-make and scx-boolean after the merge).
+- nextest scx-surface plus scx-blend: 806 passed, 4 skipped before the merge; 815 passed, 4 skipped after it.
+- FULL unfiltered nextest of scx-blend, scx-boolean and scx-make on the pre-merge tip: 1093 passed (61 slow), 20 skipped.
+- `cargo run -q -p xtask -- lint`: passed.
+- Difftest `t_fillets` and `t_blend_replay`: ok. The counts match the blessed files.
+- After the merge of main, the KNOWN list is empty: main fixed the 5300 entry, and this branch took the other two.
+
+**Overlap.**
+- BL45c (rail knot crossings) and BL52b (tangent-end endgame) touch other modules.
+- BL53 and BL54 are chamfers (`Section::Chord`), which neither change reaches.
+- No overlap.
+
+**Open.**
+- Proposed **BL56b**: the rolling-ball law round as a named request beside the cross-section one.
+  - Start with `ExactRound::Cone` for plane/plane, a line spine and a linear law. Review every reader of `Blend::exact`: `trace`, `closed` (which takes a `Cone` to be a swept chord), `overflow`, the ribs in `geom` (great circles about `st.centre()`) and `sheet_blend` in `scx-make`.
+  - Then put the characteristic circle into the net's point and series forms, for cubic laws and curved supports, as the pin's `station_rows` does.
+  - Truth: the corpus cone row to 1e-5, plus a closed-form cone volume on the block in `law.rs`.
+- Coordinator ruling: whether `fillet_variable` (and scx-make's variable round) means the envelope, as the pin's corpus defines it, or the cross-section round, as brep-bench defines it.
