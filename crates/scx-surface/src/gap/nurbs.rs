@@ -225,6 +225,92 @@ pub(super) fn second_about_middle(curve: &Curve, i: Ivl, d2: Vec3<Ivl>) -> Vec3<
     )
 }
 
+/// The knots inside the domain at which a polynomial NURBS curve of degree two or more is
+/// not C1 (multiplicity at least the degree): the only ones a gap piece must not straddle,
+/// since across a knot where the curve is C1 the chord bound needs only `C''` bounded
+/// (it may jump there), which [`second_over_run`] gives. `None` for any other curve: every
+/// knot is then a break.
+pub(super) fn breaks_c1(curve: &Curve) -> Option<Vec<f64>> {
+    let Curve::Nurbs(n) = curve else {
+        return None;
+    };
+    let p = n.degree();
+    if p < 2 || n.weights().is_some() {
+        return None;
+    }
+    Some(
+        n.knot_vector()
+            .breakpoints()
+            .filter(|&(_, m)| m >= p)
+            .map(|(k, _)| k)
+            .collect(),
+    )
+}
+
+/// `C''` over `[a, b]` on a polynomial NURBS curve of degree `p >= 2` with a knot strictly
+/// inside: the hull of the second hodograph's control points over the spans the range meets,
+/// `Q2_i = (p - 1) (Q1_(i+1) - Q1_i) / (U_(i+p+1) - U_(i+2))` from the first hodograph's
+/// `Q1_i = p (P_(i+1) - P_i) / (U_(i+p+1) - U_(i+1))` (Piegl and Tiller, *The NURBS Book*,
+/// §3.3), span `k`'s second derivative lying in `Q2_(k-p) ..= Q2_(k-2)` by the convex hull
+/// property, in interval arithmetic. The basis form of `C''` over a whole span grows with
+/// the control points' size over the span's length squared; the hull only with how `C''`
+/// itself varies. `None` with no knot inside, a rational or lower-degree curve, a range
+/// past the control points, or a step of no length (a knot where `C'` breaks).
+pub(super) fn second_over_run(curve: &Curve, a: f64, b: f64) -> Option<Vec3<Ivl>> {
+    let Curve::Nurbs(n) = curve else {
+        return None;
+    };
+    let p = n.degree();
+    if p < 2 || n.weights().is_some() || a.partial_cmp(&b) != Some(std::cmp::Ordering::Less) {
+        return None;
+    }
+    let ks = n.knots();
+    let s0 = ks.partition_point(|&k| k <= a).checked_sub(1)?;
+    let s1 = ks.partition_point(|&k| k < b).checked_sub(1)?;
+    let pts = n.points();
+    if s1 <= s0 || s0 < p || s1 >= pts.len() {
+        return None;
+    }
+    let k = |j: usize| ks.get(j).copied().map(Ivl::from);
+    let positive = |x: Ivl| x.lo > 0.0;
+    let pf = Ivl::from(p as f64);
+    let q1 = |i: usize| -> Option<[Ivl; 3]> {
+        let (&[x0, y0, z0], &[x1, y1, z1]) = (pts.get(i)?, pts.get(i + 1)?);
+        let gap = k(i + p + 1)? - k(i + 1)?;
+        if !positive(gap) {
+            return None;
+        }
+        let d = |a: f64, b: f64| (Ivl::from(b) - Ivl::from(a)) * pf / gap;
+        Some([d(x0, x1), d(y0, y1), d(z0, z1)])
+    };
+    let pm = Ivl::from((p - 1) as f64);
+    let mut hull: Option<[Ivl; 3]> = None;
+    for i in (s0 - p)..=(s1 - 2) {
+        let ([x0, y0, z0], [x1, y1, z1]) = (q1(i)?, q1(i + 1)?);
+        let gap = k(i + p + 1)? - k(i + 2)?;
+        if !positive(gap) {
+            return None;
+        }
+        let d = |a: Ivl, b: Ivl| (b - a) * pm / gap;
+        let q = [d(x0, x1), d(y0, y1), d(z0, z1)];
+        hull = Some(match hull {
+            None => q,
+            Some([hx, hy, hz]) => {
+                let [qx, qy, qz] = q;
+                [hx.hull(qx), hy.hull(qy), hz.hull(qz)]
+            }
+        });
+    }
+    let [x, y, z] = hull?;
+    if [x, y, z]
+        .iter()
+        .any(|c| !(c.lo.is_finite() && c.hi.is_finite()))
+    {
+        return None;
+    }
+    Some(Vec3::new(x, y, z))
+}
+
 /// `|S(p(t)) - C(t)|` on a NURBS surface.
 pub(super) struct PcurveOnNurbs<'a> {
     pub(super) n: &'a NurbsSurface<3>,
@@ -257,14 +343,15 @@ impl Field for PcurveOnNurbs<'_> {
         let Some(sj) = chain(&s, u, v) else {
             return f64::INFINITY;
         };
-        let mut c = self.curve.jet_over::<Ivl, 2>(i, Approach::Above);
-        c.d[1] = second_about_middle(self.curve, i, c.d[1]);
-        piece_bound(
-            minus(sj, jets3(c.point, c.d[0], c.d[1])),
-            (ga, gb),
-            b - a,
-            c1,
-        )
+        let c = if let Some(d2) = second_over_run(self.curve, a, b) {
+            let c = self.curve.jet_over::<Ivl, 1>(i, Approach::Above);
+            jets3(c.point, c.d[0], d2)
+        } else {
+            let mut c = self.curve.jet_over::<Ivl, 2>(i, Approach::Above);
+            c.d[1] = second_about_middle(self.curve, i, c.d[1]);
+            jets3(c.point, c.d[0], c.d[1])
+        };
+        piece_bound(minus(sj, c), (ga, gb), b - a, c1)
     }
 }
 

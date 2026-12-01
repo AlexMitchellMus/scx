@@ -16028,6 +16028,82 @@ The analytic move gained nothing, and it cost bits in place: on the in-place fil
 **Checks.** fmt clean; clippy `-p scx-mass -p scx-blend -p scx-difftest --all-targets -D warnings` clean; `xtask lint` clean; nextest scx-mass and scx-blend 410 passed, 1 skipped; full scx-difftest 567 passed, 1 skipped (after merging main 826190eb). The new relations test first ran the full equivariance check (236 s on a loaded lane, of which about 54 s was the far result's validity check and 19 s the far blend). It now judges only the volume, in 21 s, almost all of it the far blend: building the round at 1e6 takes 19 s, against 12 ms at 1e4 (a blend cost, not MR1t's; Open).
 
 **Open.** 1. The three `OnChart`-trimmed far faces (above). 2. The wide sweep was not rerun in full; the `far` map was run on the seven MR1t cases only.
+## MR1s as built (12-01)
+
+**Cause.** The four tees' trace runs along one closed edge, the traced intersection of the
+two pipes: a cubic NURBS of 271 control points with triple knots. `Chain::new` checks the
+closing joint by the sine of the angle between the end tangents against `ROUNDING`
+(1e-9). Measured with a throwaway print on `cov-junction-tee-unequal-round`: the in-place
+copy and the turned and scaled copies give sines from 4.7e-15 to 1.4e-13. The far copy
+gives 7.07e-9. The far copy's control points are rounded to their size (about 1e-10 at
+1e6), and the closing legs are about 0.17 long, so the stored data itself turns by about
+1e-9 per point. Working in a frame local to the vertex would not help: the rounding is in
+the stored points, not in the evaluation.
+
+**What the pin does.** `sm_TestG1Continuity` (`blend/fillet_corner/p1.rs`) compares the
+end tangents' angle with the session's angular tolerance in degrees (10 degrees where the
+executive sets it). That is a modelling tolerance, so it does not depend on placement, but
+it would accept real kinks that scx refuses. It is not adopted: the brief says not to raise
+any tolerance.
+
+**Built.** `crates/scx-blend/src/chain.rs`: each end tangent now carries its direction's
+rounding (`direction_rounding`), and two tangents are parallel when the sine is at most
+`ROUNDING` plus both roundings. `ROUNDING` is unchanged. An analytic curve's derivative
+comes from its frame's unit axes, so it adds nothing. A NURBS derivative is
+`sum N'_i P_i` (with weight terms for a rational curve). A rounding `delta` of each point
+moves it by `delta * S`, `S` the sum of the coefficients' sizes, so its direction moves by
+`delta * S / speed`. `delta` is `gamma_32` of the largest point read, the same
+copies-rounding rule as `scx_num::tol::within_contact_tol`. This is the precedent MR1c set
+for the pole test (`POLE_SLACK + 4 eps far / r`). The test applies to `continues` (chain
+joints, `runs_on`) and to `touch` (run-outs).
+
+**Decision (proposed ruling).** For: the decision is the same for every placement of a
+smooth joint, and a kink larger than the data can resolve is refused everywhere. In place
+the added term is 1e-13 to 1e-12 on the tees, so no in-place decision should change. Against:
+real kinks between `ROUNDING` and the far band (about 1.5e-7 on the tees a million out)
+are accepted far out and refused in place. At that size the stored points cannot express
+the kink. Adversarial check: dense traced spines with short legs (BL31c) in place get a
+band of up to about 7e-10 at size 100 and legs of 1e-3. That is still below `ROUNDING`, but
+not negligible. The full difftest has to confirm that no in-place outcome moves.
+Alternative considered: deciding the joint from exact surface data (both edges on the same
+two transverse surfaces). Rejected because it judges the surfaces, not the curve the trace
+follows, and could accept a fitted curve with a real kink in place.
+
+**Tests added** (`scx-blend`, `chain::tests`): `a_smooth_loop_closes_smoothly_in_place_and_a_million_out`
+(the bare sine fails far out, the new test passes in both places),
+`a_kinked_loop_turns_in_place_and_a_million_out`, and
+`an_analytic_curves_direction_carries_no_rounding_of_its_place`. No test was removed or
+weakened.
+
+**Far tees, after the change.** Each far copy was run alone through the wide test
+(`wide_fillets_corpus_transformed`, filtered to the case). All four now pass the trace
+plan: none refuses `trace_not_smooth` any more. All four then refuse later with
+`blend_unbounded`: a rail of the blend net has no certified span bound on the far copy,
+where every span is certified in place. That is a second cause, in the net's span
+certificate (`scx-surface` `blend/net.rs`), not in the chain's smoothness, so it is out of
+scope here. The 4 MR1s KNOWN entries in `t_fillets.rs` stay, and their cause now names
+`blend_unbounded`. No KNOWN entry is removed. Each far copy is still refused by name, as on
+main, only one step later.
+
+**Checks.** The full scx-difftest (nextest, 567 tests) passes after the merge of main
+826190eb. No count file changed, so no row is re-blessed. Perf: t_fillets
+instructions:u on one pinned core, back to back, main / branch / main / branch:
+6,491.52 G / 6,492.66 G / 6,491.77 G / 6,491.92 G. That is within run-to-run noise
+(+0.02% at most). The added work is one basis jet per chain joint and run-out touch.
+
+**Proposed 04 row.** MR1s: chain joints (`continues`) and run-out touches (`touch`) compare
+end tangents to `ROUNDING` plus each direction's rounding from its stored points
+(`gamma_32` of their size times the basis-derivative sum over the speed; 0 for analytic
+curves). This makes the smoothness decision independent of placement without raising
+`ROUNDING`. Not the pin's 10-degree `sm_TestG1Continuity`. Tests added:
+`chain::tests::a_smooth_loop_closes_smoothly_in_place_and_a_million_out`,
+`a_kinked_loop_turns_in_place_and_a_million_out` and
+`an_analytic_curves_direction_carries_no_rounding_of_its_place`. No test changed or removed.
+KNOWN entries removed: none (the 4 far tees now refuse `blend_unbounded`, cause rewritten).
+Re-blessed rows: none. Ruled by: coordinator, for review.
+
+**Open.** The far tees' `blend_unbounded`: find which span of the net is unproven far out
+(its `Undecided` cause) and whether its certificate scales with the placement.
 
 ## MR1p as built (12-01)
 
