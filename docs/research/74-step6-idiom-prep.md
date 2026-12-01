@@ -15800,19 +15800,27 @@ Both build now, at their truths.
   `Unsupported(Pcurve { operand 0, face 3 })` by name: a cut wall's trimming curve has no
   certified pcurve yet. The test asserts that refusal.
 
-**Work** (perf stat instructions:u, release, pinned to core 23 on one host, back to back,
-median of 3):
+**Work** (perf stat instructions:u, cpu_core counter, main box; the probe rows release on
+core 23, one run each; the test rows the test profile, main `edfe16c1` on core 22 and CO33 on
+core 23 at the same time, one run each):
 
-| case | main `bcf35a63` | CO33 | note |
+| case | main | CO33 | note |
 |---|---|---|---|
 | `hollow-reducer` (probe: two lofts, Subtract) | 5,975,435 (refused `nurbs`) | 7,410,530 (built, 5120) | refusal becomes a body |
-| `coil` (probe: screw, rod, Union) | 89,265,708 (refused `nurbs`) | 177,784,951,485 (built) | refusal becomes a body; the general intersector along helices |
-| difftest `t_booleans` (whole group, one thread) | 5,887,177,737,451 | not measured | the after run did not finish inside the lane's time cap |
+| `coil` (probe: screw, rod, Union, volume at 1e-9) | 89,265,708 (refused `nurbs`) | 177,784,951,485 (built) | the union is about 0.3 s; nearly all of this is the volume integral |
+| difftest `t_booleans` (whole group, one thread) | 5,861,533,308,544 | 5,861,541,482,032 | +0.00014%; output identical |
+| scx-make `loft` | 3,624,127,876 | 3,619,959,106 | -0.1% |
+| scx-make `loft_ends` | 18,207,971 | 18,658,401 | +2.5% (small binary) |
+| scx-make `loft_facing` | 1,288,371,509 | 1,284,985,143 | -0.3% |
+| scx-make `loft_hull` | 2,027,841,488 | 2,027,840,708 | 0 |
+| scx-make `loft_rails` | 2,690,531,595 | 2,693,242,006 | +0.1% |
+| scx-make `loft_slab_tp` | 23,188,333 | 22,516,419 | -2.9% (small binary) |
+| scx-make `loft_to_point` | 3,677,406,648 | 3,674,148,834 | -0.1% |
+| scx-make `loft_walls` | 284,218,782 | 276,678,902 | -2.7%: its two-square lofts are now polyhedra |
 
-One run each (the three-rep loop was cut by the lane's time cap). No call that built on main
-takes a new path: `flat` is reached only from `loft`, and `read_as` adds one `one_period`
-(a few comparisons) only for a procedural surface. `t_booleans` has no loft or procedural
-operand, so its work is unchanged by construction, but that is argued, not measured.
+The test outcomes are identical, apart from `loft_walls::two_parallel_squares_have_planar_walls`,
+which went from ignored to ok. The perf counter on the two cores also put a small
+`cpu_atom` count beside some rows; the `cpu_core` count is the one given.
 
 **Tests.**
 - Added, in `scx-make/tests/loft_flat.rs`:
@@ -15820,7 +15828,7 @@ operand, so its work is unchanged by construction, but that is argued, not measu
   - `an_oblique_prism_loft_has_plane_walls`
   - `a_turned_top_or_a_square_end_keeps_the_skin`
   - `the_hollow_reducer_is_the_frustums_difference`
-- Added, in `scx-make/tests/screw_boolean.rs`: `the_coil_unites_with_a_leaning_rod`.
+- Added, in `scx-make/tests/screw_boolean.rs`: `the_coil_unites_with_a_leaning_rod` (the gate: a valid union keeping its screw walls, and the `Intersect` refused `Pcurve`, 0.5 s), and `the_coil_union_has_its_truth_volume` (ignored for time, about 14 s, run with `--run-ignored only`: the volumes against Pappus and the oracle's bound).
 - Changed: `loft_walls.rs` `two_parallel_squares_have_planar_walls` is un-ignored (R5 for
   two sections). `three_squares_in_line_have_planar_walls_whichever_way_they_run` stays
   ignored.
@@ -15832,5 +15840,5 @@ operand, so its work is unchanged by construction, but that is argued, not measu
 - `scx-offset` `ec3_matrix::shaped_and_railed_sweeps_with_a_short_piece_are_named_across_the_band`
   fails on main `bcf35a63` too (a twisted sweep with a 1e-5 piece builds where the test wants
   a refusal); it is not from this change.
-- The coil union is slow (about 13 s in release with its volumes; the test takes about 2 min in the test profile). It is the general intersector along helices; its speed is a follow-up.
+- Coil speed: the union is about 0.3 s, but the volume integrals over its screw walls take about 14 s at `1e-9`, so the truth test is ignored. Making those integrals faster is a follow-up.
 - A move of `one_period` into `geom`.
