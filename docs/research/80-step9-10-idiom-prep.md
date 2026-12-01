@@ -14551,3 +14551,74 @@ The rest of the old path moved unchanged into `traced_here`.
 
 Open: higher-order closed-form spans, so that the node case's branches are sparse too.
 
+
+## BO40 as built (12-01)
+
+Target: the 15 pin=built booleans rows refused `ssi_pair` (9), `non_manifold` (3), `no_exact_pcurve`,
+`imprint_trace` and `classify_seeds` (1 each), parity first. Outcome: no row moved on main. The
+largest group's port works but is parked on branch `bo40-wip` (commit 74057f96), because three
+rows it unlocks then build worse further down. This branch carries only this record.
+
+**Diagnosis.** Seven of the nine `ssi_pair` rows are `Uncertified`. All seven come from
+`Found::traced` in faceface.rs, which refuses a branch whose certificate is looser than
+`Resolution::approx` (5e-6). None comes from the march's own certify step. The other two are
+`Unresolved` (size about 6.7e-6): 1615#6 (NURBS/NURBS) and 3897#6 (cylinder/torus). The three
+`non_manifold` rows (1649#6 f1, 20421#8 f5, 3088#6 f1) are refused at a face. Five sites can
+raise that (cells.rs `unsure`, build.rs `lost`, classify.rs, pinch.rs, bodyq), and which one
+fires was not pinned down. The last three are 21687#7 (pcurve, op 1 f11, a fitted pcurve
+needed), 20390#11 (Defect Seeds, op 1 f49) and pocket-grazing-a-slanted-face#9 (Defect Trace, op 1
+f10).
+
+**Port (parked).** The pin method is `intersect::surface_tracer::compute_span_deviation_base`.
+It checks five interior points a knot span against the approximation tolerance.
+`faceface::sampled_deviation` ports it. At each point it takes the curve point and both pcurve
+points on their surfaces, then solves the intersection point to first order: the two tangent
+planes, plus the plane across `n_a x n_b` through the curve point. This is the pin's local
+Newton solve, one step. The deviation at a point is the largest of the curve point's distances
+to the solved point and to the two surface points. A branch where every point is within the bar
+is kept as `Basis::Sampled { owed: Owed::TracedSpan }` (wire `traced_span`), and the record
+rides `Section::sampled` onto the edge's accuracy. `reach` keeps the basis Sampled when it
+widens. A branch that fails, has a pcurve off the curve's parameter, or has parallel normals is
+still refused `Uncertified`. Sources: the pin, and Patrikalakis-Maekawa ch. 5 (the
+tangent-plane local solve).
+
+**Measured on the seven rows.** Every branch passes, with deviations of 5e-8 to 1.5e-6
+against 5e-6. The certificates are loose only by the march's enclosure. The rows then land as
+follows:
+
+| Row | Branch | With the port |
+|---|---|---|
+| ladder 011#6 | 10 spans | `unsupported nurbs` (the next refusal; BO23j's bucket) |
+| fillets three-edges#6 | 2804 spans | `unsupported nurbs` |
+| fillets g2-corner#6 | | the next pair, `Unresolved` 5.0e-5 |
+| sweeps 2891#6 | | still `Uncertified` on f1/f2: the pcurve domains are not the curve's, so the test does not apply |
+| crashes 2992#111 | 8k-66k spans | built, V 3537487.98 against the pin's 3538232.81 (2e-4): `differs` |
+| sweeps 4683#6 | 33k spans | built, V matches the pin to 1.5e-11, but scx-mass's area step control gives up on f2: `differs` |
+| tessellation 1753#6 | 9k-26k spans | `failed imprint_loops` (the pcurve writer refuses a traced loop on op 0 f0) |
+
+These three failures are the ones BO23f recorded when it accepted loose branches outright, so
+they are not caused by the test. They are caused by the branches themselves.
+
+**Decision (For/Against).**
+
+For landing the port now:
+- It is the pin's method.
+- Two rows move to the `nurbs` bucket.
+- One row moves to its next pair.
+
+Against:
+- 2992 and 4683 become `differs`, which fails the run, and 1753 becomes `failed`. The bar is
+  that no row gets worse than main.
+- No principled gate separates the three. A span-count cap would split them (bad at 8k spans
+  and up, good at 3.7k and under), but that number would be fitted to the corpus.
+
+Ruling: parked. The common factor in the three bad rows is the trace's span count (8k to 66k
+knots), which is far from the pin's cost too.
+
+**Open.**
+- Emit compact branches: refit the march's points to few spans within the zone.
+- Then land `bo40-wip` as is, and re-probe 2992, 4683 and 1753.
+- Name the `non_manifold` site for the three rows.
+- The two `Unresolved` rows.
+
+No test was added or removed. There is no code on this branch, so no work counts.
