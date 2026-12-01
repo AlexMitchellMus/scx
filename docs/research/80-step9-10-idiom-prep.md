@@ -8209,3 +8209,49 @@ seam case at all; the v seam of a closed-profile surface of revolution (left out
 - An open rail whose corner is not a smooth join still refuses `Trim` by name.
 
 **Sources.** The pin: `fillet_executive/session/original_trim.rs` and `trim_at_creases.rs`, read for the method only. The case JSONs' analytic truths. This doc: "FG1 as built" (the triage row), "BL33 as built", "BL54 as built".
+## BL53 as built (11-30)
+
+**Cause.** A chamfer about a circle spine whose round is a coaxial cone (the README pulley's 4 web edges, the enclosure's 4 boss feet) had no closed form in `scx-blend/src/closed.rs`: only the apex shape (a chord meeting the axis) was tried, so every such run went to the general march, whose spans are certified with Taylor interval nets (`scx_surface::blend::net`). That was ~500 ms for four circles (perf: the nets and their station solves were nearly all of it).
+
+**Built.** `closed::chord`: a chord about a circle spine whose round (`Blend::exact()`) is a cone or cylinder coaxial with the spine, or a plane square to its axis, is closed form. Its feet and centre are one Krawczyk-certified `station_in` at the edge's middle; each rail is the rigid coaxial circle through its foot; the bound is the station's bound plus the residuals (foot-to-support, foot-to-round, offset error) at the run's two ends and middle, doubled and rounded up. The rest of `closed::run` (pole check, share of tolerance, crossings, pcurves) is unchanged and decides as before; any refusal there still falls back to the march. A NURBS face across either support (which `run` always turns back) is checked before any work is charged.
+
+**Decisions.**
+1. Closed form by revolution, not a faster march. For: the section of a chamfer about a circle spine with a coaxial cone round is the same at every angle, so the rails are exact circles and one certified station proves them all; the answer is exact (volume error 0 against Pappus in the tests) and ~600x faster. Against: a new shape path in `closed.rs` is more code to keep sound; the march's certificate is more general. Adversarial check: could the rigid rail drift off its support away from the station? No for the admitted classes: support and round are both surfaces of revolution about the spine's axis (the round's axis is tested to `ON_RADIUS`; the supports must hold the foot at the residual checks), and the residuals at both ends and the middle are folded into the bound, so a non-coaxial support shows as a residual above tolerance and the run is refused by `run`'s share check, not built wrong.
+2. Circle spines only. Line-spine chords (prism edges) are already fast and keep the march; a chord whose round class is not cone/cylinder/plane keeps the march. Open below.
+3. Pin first. The pin traces a chamfer around a circle by default (746 ms on a drum rim r10 h6 chamfer 1, release, median of 5) and revolves it into a cone only under the opt-in `fillet_chamfer_cone_on_arc` (WR-421, default off; 27.5 ms; with `fillet_exact_round_classes`, WR-669, 26.5 ms; volume error 1.2e-16). Its fast path is the same algorithm class (revolve the section about the axis). scx keeps it on by default, with the station certified and the residual bound, because the certificate makes it a proof rather than a guess. scx on the same rim: 0.24 ms, volume error 0. On a hub foot (disc r10 h2 with hub r4 h6, foot chamfer 1) the pin's `fillet_edges` refused in all three modes; scx builds it in 0.27 ms.
+
+**Times** (render_svg, release, main box, 3 runs; scene, then the blend op):
+
+| scene | before | after |
+|---|---|---|
+| pulley (op 2, 4 cone chamfers) | 583.98 / 537.00 / 763.00 ms (blend 581.57 / 534.69 / 760.22) | 3.51 / 3.12 / 3.12 ms (blend 1.01 / 0.90 / 0.90) |
+| enclosure (op 14, 4 boss-foot chamfers) | 515.11 / 541.44 / 541.75 ms (blend 510.91 / 536.95 / 537.22) | 5.98 / 5.31 / 5.30 ms (slowest op now shell, 1.33-1.50 ms) |
+
+The six SVGs regenerated into `docs/assets` are byte-identical (git status clean). Pulley volume vs closed form 4.9e-16, enclosure 7.4e-16, contract ok.
+
+**Work counts** (trace budget units):
+- bbench `--no-pin fillet chamfer` (brep-bench fd392175): chamfer 24/3/0 to 27/0/0 (ball-on-plate-rim-distance-2-angle-40, -45 and capped-frustum-rim-distance-2-angle-45 no longer time out); fillet 32/6/0 unchanged. 252 runs: 1,061,386 to 57,555 units; 232 runs bit-equal, 20 runs from 1,004,308 units to 477 (closed form).
+- t_blend_replay: all 601 runs bit-equal units (51,481); tally unchanged (239 cases: built 160, differs 1, refused 17, unsupported 61).
+- t_fillets: outcomes identical on all 291 calls with a count. 277 same, 11 better (sum 27,915 to 3,259; e.g. 16019 2,345 to 35, 2797 2,857 to 35, every-hole-top-rim-chamfer-9-9-fits 4,625 to 55), 3 worse on refused closed attempts:
+
+| call | before | after | why |
+|---|---|---|---|
+| `3753-circular-pattern-of-hole-and-its-rim-chamfer#3` | 1758 | 1759 | the middle station fails (1 unit charged), march as before |
+| `every-hole-top-rim-chamfer-10-full-depth#3` | 30079 | 30117 | the rail circle touches a face across tangentially (`Contact::Tangent`), `crossings` refuses, march as before |
+| `report-peg-concave-chamfer-d2#3` | 1025 | 1072 | same: the r8 rail grazes the wall plane y=16 at t=pi/2 |
+
+A fourth (2903-original-rim-chamfer, +52) was removed by checking for a NURBS face across before the station. The `fillets_count.txt` diff (4 `22186-*#0` rows input to setback) is the same before and after this change: pre-existing drift, not re-blessed here.
+
+**Tests.** New `scx-blend/tests/cone_chamfer.rs` (bodies revolved about z, volumes against Pappus to 1e-9 relative, each run asserted closed form with no spans, bound <= 1e-9, round `ExactRound::Cone`, solid check and contract): `an_equal_chamfer_on_a_drum_rim_is_a_closed_form_cone`, `unequal_setbacks_on_a_drum_rim_hold_both_offsets`, `a_chamfer_at_a_hub_foot_fills_the_pappus_volume`, `a_chamfer_between_a_disc_and_a_cone_is_closed_form`. Changed: `tests/trace.rs` test renamed `a_ball_along_a_line_and_a_ball_or_a_chord_about_an_axis_are_closed_form`; its cone run is now asserted closed form (it was asserted marched). None removed.
+
+**Bugs.** `identify` tests `the_four_top_rounds_of_a_block_are_one_closed_chain_of_turns` and `a_tangent_line_and_arc_round_is_one_chain_of_two` fail on the base (606407be) too, with HEAD's `closed.rs` (identify.rs:167, `not_yet` expects Unsupported, remove returns Ok); not this change.
+
+**Overlap.** Only `closed.rs` (a new `chord` function and one match arm) and scx-blend tests; no overlap with BL45b or BL52a code.
+
+**Checks.** See the hand-back tail below.
+
+**Sources.** The pin's fillet solver (`p2.rs` chamfer-around-arc branch, `fillet_exact.rs`) and its fixes notes for WR-421 / WR-669, as reference; Pappus's centroid theorem (test volumes); Krawczyk's operator as already used by `station_in`; Patrikalakis and Maekawa ch. 10 (surfaces of revolution as exact blends).
+
+**Open.**
+- A rail tangent to a face across (the two worse calls above) is refused by `crossings`; a certified one-sided touch would let them close and remove the added units.
+- Chords about line spines, and rounds of other classes (torus, NURBS), still march.
