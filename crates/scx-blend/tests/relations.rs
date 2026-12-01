@@ -343,7 +343,7 @@ fn a_radius_jittered_by_a_nanometre_moves_the_body_by_as_little() {
 }
 
 /// A curvature-continuous round's face is a rational net; far out (`1e6`, turned) its volume
-/// is measured as in place, within the stated bounds (74 MR1t as built: the net is
+/// is measured as in place, within the stated bounds (74 `MR1t` as built: the net is
 /// evaluated about its own origin, where before its partials rounded at the distance and
 /// the estimate gave up with `StepControl`).
 #[test]

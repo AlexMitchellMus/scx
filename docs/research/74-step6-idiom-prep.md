@@ -16023,9 +16023,9 @@ The analytic move gained nothing, and it cost bits in place: on the in-place fil
 
 **Tests.** Added `scx-blend` `relations::a_far_curvature_continuous_round_measures_as_in_place` (a G2 equal-area round on a block, moved `far`, measures as in place). Removed from `t_fillets` `VARIANTS_KNOWN`, on purpose, because they now hold: `862-fillet-curvature-continuous-box-edge#3 far`, `cov-fillet-section-curvature-boss-root-r2#3 far`, `cov-fillet-section-curvature-box-edge-r3#3 far`, `every-l-bracket-inside-bend-r3-curvature#3 far`. Kept, cause rewritten: cone-rim, pipe-on-plate, hole-top-rim. No test removed or weakened.
 
-**Cost.** PERF_PLACEHOLDER
+**Cost.** `perf stat -e instructions:u`, test-profile binaries, one core pinned (`taskset`), main 87667dde then the branch back to back, one count each: t_fillets `fillets_corpus_progress` 6 492 001 297 753 before, 6 493 045 492 562 after (+0.016 %, the pin's runs included); the 16 scx-mass test binaries 233 369 008 916 before, 233 258 462 450 after (-0.05 %; the largest moves are `enclosure` -0.16 % and `spans` +0.05 %, neither of which integrates a far net). The added work on a face in place is one pass over a net's control points for its extent and reach; analytic faces pay nothing.
 
-**Checks.** CHECKS_PLACEHOLDER
+**Checks.** fmt clean; clippy `-p scx-mass -p scx-blend -p scx-difftest --all-targets -D warnings` clean; `xtask lint` clean; nextest scx-mass and scx-blend 410 passed, 1 skipped; full scx-difftest 567 passed, 1 skipped (after merging main 826190eb). The new relations test is slow in the default suite (236 s on a loaded lane).
 
 **Open.** 1. The three `OnChart`-trimmed far faces (above). 2. The wide sweep was not rerun in full; the `far` map was run on the seven MR1t cases only.
 
