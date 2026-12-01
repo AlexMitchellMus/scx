@@ -8902,7 +8902,7 @@ Step 2 of row BL56b, first half: a rolling ball whose radius grows linearly betw
 | `every-block-cylinder-crease-top-edge-after-arc-round-r1` | `trace_undecided` | `trace_roll_on` |
 | `report-peg-concave-round*-then-front-round*` ×2 | `trace_undecided` | `trace_roll_on` |
 
-`t_fillets` (re-blessed): 149 built truth (was 147), 117 unsupported (was 119); only the two 11991 rows changed in the count file, none worse. The one `trace_undecided` left (`every-fillet-after-fillet-curvature-front-then-side-r3-partial-chain`) has no fence (its support is curved). `t_blend_replay` (re-blessed): `ladder_012` renamed `geom_rib_needs_general` to `trace_blend` (`RollingBallLaw` at the trace's start). That is drift in main's count file, not this change: the new code is never entered in replay (count below).
+`t_fillets` (re-blessed after merging main): 156 built truth, 109 unsupported (2 moved from unsupported to built truth); only the two 11991 rows changed in the count file, none worse. The one `trace_undecided` left (`every-fillet-after-fillet-curvature-front-then-side-r3-partial-chain`) has no fence (its support is curved). `t_blend_replay` (re-blessed after merging main): no row changed by this branch. `ladder_012` is re-blessed `geom_rib_needs_general` over main's `trace_blend`. Main's own leave and plan code gives the same on this tree, and the new code is never entered in replay (count below), so main's line was stale.
 
 **Work counts** (throwaway prints at the fence's entry and at `cut_at_seam`, removed). On main both are 0 everywhere, because the fence is reached only where `patch::root` returned `Undecided`, which used to fail the call. After the change:
 - `t_fillets`: 9 fence entries and 8 seam tests, all on the 8 rows above.
