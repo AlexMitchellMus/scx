@@ -7787,3 +7787,217 @@ Of the curves it gets back, it keeps the one through both rail ends. scx already
 2. A certified tangent end (rail end where the end face is tangent to the round, nets included): 12 calls and replay (6,6).
 3. End classification for a round that runs past its end face (the 5 torus concave-arc calls).
 4. Sources consulted: the pin (p5.rs, p2.rs), read for its order of work and its two-point fallback; scx-surface's own `patch_normal` bisection, which the derivative-bound change follows. For porting the two-point fallback: it would build the seven tangent-end calls on exact rounds quickly. Against: it has no proof that the curve lies on both surfaces, so 04 §1 forbids it. Adversarial check: the held net cut is checked by its truth test, and the flange-ledge#20 failure was traced to the join, not the cut (cut feet 0 to 3e-7).
+
+## SE1 design (12-01)
+
+From research by @N3MI: their survey of the pin's near-seam fixes (which per-symptom fix went where, and where the
+widest-gap placement, the seam turn and the turn back are each written more than once) is the basis of this design.
+This is step 1 of SE1 (survey and design, docs only). No code was written and no probe was run: the corpus survey and
+scx's own near-seam tests gave the answer a probe would have (see Survey).
+
+### Survey: corpus rows near a seam, by cause
+
+Read from the count files in `crates/scx-difftest/tests/diff/` and the kernel_cases texts (every case mentioning a seam
+or a period), each placed by cause. "Turn removes it" asks whether moving the seam of the reached face into the widest
+gap would take the case away.
+
+| Count file | Row(s) | Operation, face kind | Tool to seam | scx today | Turn removes it | Pin fix |
+|---|---|---|---|---|---|---|
+| booleans (6) | 17167 cylinder touching a sphere's seam; 17167 cylinder touching a torus seam (r10, r2-5) | boolean, sphere / torus | touching (0) | built, truth+pin | yes (the free gap is most of the turn) | #17167 vertex kept where two edges touch a seam |
+| | ladder 013 cut across a cylinder seam | boolean, cylinder | across | built | yes | none needed |
+| | sweeps 3528 revolved dome cut by a ball on its seam | boolean, revolved | across (ball at 15 degrees) | built | yes | none needed |
+| | tessellation 819 cup pocket splits wall seam | boolean, cylinder | not reached | built | not reached | none |
+| step_replay (15) | seam-only sphere and torus, cylinder seam, a periodic spline seam, `a_seam_is_moved_into_the_widest_gap_round_the_face` and others | STEP import | n/a | match-truth, or not replayed for a missing entry point (assembly records, spline input, partial torus) | not an operation; the widest-gap test is an import consumer of the same placement | `step_seam::seam_into_widest_gap` |
+| defeature_replay (3) | revolved rows with the note `revolved_no_seam_split` | defeature, revolved | n/a | match-truth | n/a (a note, not a defect) | none |
+| fillets (3) | 12060 chamfer and round of a closed shoulder at a tangent seam | blend, closed circle on a cylinder boss | at the seam, band covers the whole turn | unsupported, Corner Join(Cliff), owner BL12 | no: whole turn, out of scope | (SE1g below would place by a seam point) |
+| | 3369 fillet edge ends on a tangent seam | blend | "seam" is a tangent edge, not periodic | setback | n/a | n/a |
+| cadir_replay (1) | periodic spline's seam | import, closed B-spline | n/a | not replayed | no: B-spline, out of scope | none |
+
+Found by cause outside the seam-named rows:
+
+| Rows | Cause | Relation to the step |
+|---|---|---|
+| blend_replay: 17 tangent_rollover rows | unsupported BL16 NotPlane, owner BL25 (the Roll-over) | prerequisite only: the pin's Roll-over second pass turns the chain's cylinders' seams off it in a copy and turns them back (#19505); porting BL25 needs the step, the step alone removes none |
+| offset_replay: cone side broken by a hole, shell 2, open bottom | `Local.Unsupported.Replace.Section` (general SSI) | unconfirmed: the hole is at 85 degrees from the seam, so the seam is not the obvious cause; SE1b's first test decides it |
+| fillets: cov oblique-plane cylinder rim r2, cov cone-cylinder ball r1 (BL33 `blend_trim`), cov junction boss tilt 40 | closed rounds | whole turn: out of scope |
+| 3011, 4542, 18 external threads | closed B-spline | out of scope |
+| 1207 boss arc split at the cylinder seam, 15505 two faces of one cylinder at a ruling | tangent chain / a face boundary | not a periodic-seam cause |
+
+Totals by cause, over the 28 seam-named count-file rows: 6 boolean guards that build truth; 15 import rows (no
+operation); 3 defeature notes (match-truth); 2 whole-turn blend rows (out of scope); 1 tangent-edge "seam" (not
+periodic); 1 closed B-spline (out of scope). None is a refusal or defect that turning the seam would remove. Rows the
+step removes directly: 0. Rows it unblocks through a port: the 17 tangent_rollover rows (with BL25), and possibly the
+cone-side shell row.
+
+Why the count is 0: scx's Boolean was built after the pin's per-symptom seam fixes and does not share their cause.
+Its cellular merge works on periodic parameter boxes (`one_period`, `seams` in faceface.rs) and CO6's `seam_cut`
+splits SSI branches at seam jumps. `scx-boolean/tests/ops_cases.rs` already holds the pin's near-seam boolean cases
+as truth tests that build: a block edge grazing a tiny sphere across its seam (4.2e-6), a ball with its poles on a
+cylinder's seam, a notch passing 5e-6 to 2e-5 outside a ball's seam corner, the #18546 analogue (a round notch 9.2e-5
+rad past a cone's seam, "refused at `ssi_pair` until CO6's `seam_cut`; it now builds"), a drill grazing the seam
+vertex of a cut ball's rim, and the clipped-sphere bore with the seam turned 45 degrees. The pin's #17167, #18274,
+#18804, #18546, #22813 and #22814 fixes are therefore not owed by scx's Boolean. #23648 (a cone rim notched 1e-4 from
+its seam at r 0.1) is the one boolean case not yet in ops_cases; SE1e adds it as a guard.
+
+### scx's seam handling today, and what folds in
+
+| Where | What | Folds into the step? |
+|---|---|---|
+| `scx-num` extent1d (`periodic_wrap`, `intersect_periodic`, `contains_periodic_value`, ...), `PeriodicExtent1d`, `ParamDomain::Periodic` | interval arithmetic on a period | no: these are the step's tools (the hull is a `PeriodicExtent1d`; the gap is its `complement`) |
+| `scx-curve` chart `periods`, invert `turn_wrap` / `place_periodic` | naming a parameter in a period | no; SE1f's one period-naming helper is built on them |
+| `scx-brep` pcurve `moved_by_periods`, `seam_pair`; check/geometry `wraps`; cells `spans_a_period`; draft/heal `period`, merge of twins a period apart; finish `PeriodJump` | topology over periods | `moved_by_periods` and the heal's twin merge are reused by the turn; `wraps`/`spans_a_period` become the step's "face has a seam in u/v" test |
+| `scx-boolean` faceface `one_period`, `seams`; build `period` | cellular merge on periodic boxes | no: stays; it is why the Boolean has no near-seam defect. `seams` and `period` go to SE1f's single helpers |
+| `scx-ssi` march `seam`, field `seam_jumps` / `seam_cut` (CO6) | SSI branches across a seam | no: intersection-level, stays |
+| `scx-surface` fit_pcurve `seam_nearest`, intersect `wrap`, enclose `wrap`; `scx-bodyq` flush; `scx-mass` `face_periods`; `scx-make` sheet_blend `seam_gap` | local period wraps | SE1f: the local wraps become calls to one helper |
+| `scx-local` replace `seam` (new iso line at the period start), `ReplaceRefusal::SeamOpens`, `ReplaceUnsupported::Seam`; extend `Wraps` | local op refuses or remakes a seam | SE1d: the refusals stay as refusals for whole-turn cases; where a gap exists the step clears the seam first |
+| `scx-offset` shell direct rims (one loop, no seam or pole) | shell picks the direct route only for seam-free faces | SE1b: the step widens the direct route to faces whose seam it turned clear |
+| `scx-step` assemble/seam (adds missing seams on import) | adds a seam where import has none | no widest-gap placement; may later call the placement (not in scope) |
+| `scx-blend` closed `seam_at_end` (BL14e), trace `on_seam_at_join` (BL31) | "seam" = a smooth edge between faces | no: not periodic |
+
+No widest-gap placement or seam turn exists in scx today; the step adds one of each (one implementation, against the
+pin's three placements and two turn-backs).
+
+### The design
+
+**Home.** `scx-brep`, new module `seam.rs` (a `Draft` edit, so beside `draft/`). It needs only surfaces, curves and
+the body: no classification, no SSI, matching scx-brep's layer (01 architecture). The callers are scx-boolean,
+scx-blend, scx-offset and scx-local, all above it.
+
+**Signatures** (honest: reads take `&Brep`, the write takes `&mut Draft`):
+
+```rust
+/// Where a closed face's seam can go: the widest free gap of `region` on it (both directions of a torus).
+pub fn seam_room(body: &Brep, face: FaceId, region: &Region) -> Result<SeamRoom, SeamError>;
+/// Turn `face`'s seam(s) to `room`'s placement; face id, attributes and fates are kept.
+pub fn turn_seam(draft: &mut Draft<'_>, face: FaceId, room: &SeamRoom) -> Result<Turned, SeamError>;
+/// After the operation: turn back each turned face whose input seam position is still free on it.
+pub fn turn_back(draft: &mut Draft<'_>, turned: &[Turned]) -> Result<Vec<FaceId>, SeamError>;
+```
+
+`SeamRoom` is `Clear` (already within the gap's middle third: no turn), `Turn { u: Angle, v: Option<Angle>, gap }`,
+or a refusal reason, never a default. `Region` is `Loops` (the face's own loops: the pin's STEP use), `Footprint(Box/
+hull of another body's points)`, or `Band(the angular extent of named edges plus a margin)`. `SeamError` names the
+cases left out (below) with their cause; the caller decides whether that is a refusal of the operation or "run without
+the step" (the latter only where the operation was built and tested without it, i.e. never a fallback path to a second
+implementation: the operation simply proceeds on the input parameterisation, as it does today).
+
+**The rotation, exactly.** Every kind is turned by a rotation of its `Frame` about its axis, so the surface's point
+set is unchanged and its pcurves move by a shift (`UvMap` u' = u - a, or v' = v - b), never a refit:
+- cylinder, cone: new x = cos a x + sin a y, new y = axis x new x; u shifts by a (the cone's apex and half-angle,
+  the cylinder's radius are unchanged);
+- sphere: the same about its pole axis, u (longitude) only; v (latitude) has no seam;
+- torus: u about the axis as above; v (round the tube) by turning the tube's start: the torus's own frame has no tube
+  start of its own, so v's seam is the parameter origin b, kept as the surface's v base (the pin returns an angle and
+  keeps v within [b - 2 pi, b]); in scx this is `ParamDomain::Periodic { base: b }`, so the turn is a change of base,
+  exact by construction;
+- surface of revolution: rotate the frame about the revolution axis (the profile is carried rigidly), u shifts by a;
+  the profile parameter (v) has no seam unless the profile is closed, which is out of scope (B-spline-closed in v).
+- exactness: sin/cos of a are reduced to the nearest quarter line first (the pin's `sin_cos_deg`), so a seam put on a
+  quarter line gets exact axes, and the gap's middle is rounded to the nearest of 2^-k of a turn that stays inside
+  the gap's middle third. Points on an axis then get exact multiples of a quarter. The frame stays orthonormal to the
+  last bit because it is built from (cos, sin) of one angle, not a product of rotations.
+
+**The certified angular hull.** The angles a loop covers come from each edge's curve (its 3D form, read through the
+surface's polar angle about the axis): an exact line or circle gives its exact angular interval; a rational B-spline
+with positive weights is inside the angular hull of its control points if those points lie in an open half-plane
+through the axis (a convex combination of points in a half-plane stays in it and covers no more angles than its
+extremes: the pin's #3353 argument, Piegl-Tiller's convex-hull property). An edge whose control points do not fit a
+half-plane is split at its knots (subdivision, as the pin's `query/seam_bound.rs` does: "surfaces turning together are
+proved in long pieces") to a budget; past the budget the hull is the whole turn, which is the conservative bound
+(no gap: `SeamRoom::NoGap`), never an unproved narrower one. The loops' hull is the union (`PeriodicExtent1d::
+add_interval`), widened by the tolerance's angle at the smallest radius the edges reach (on a cone near its apex
+that widening grows; an apex inside the region is `NoGap`). The gap is the complement's widest interval. This is
+Certified by construction: every step is an exact interval or a convex-hull enclosure.
+
+**The region each operation clears.**
+- boolean: on each closed face of each operand, the other operand's footprint: the angular hull of its bounding
+  box's corners about this face's axis, cut to the face's v range (cheap, conservative); if that covers the whole
+  turn, the face is not turned (the cellular merge already handles it). The proto-vertex region (the pin's open
+  question) is narrower but known only mid-operation; the footprint is chosen because the step must run before the
+  merge, and the merge does not need it (SE1e is a guard row).
+- blend: the band, the angular hull of the asked edges' feet plus the radius at the face (the rail can lie a radius
+  away from the edge), on each closed face beside an asked edge;
+- offset and shell: the moved loops (each face's loops, which the offset moves along the normal: the angle about the
+  axis does not change for a cylinder, and for a cone it changes only through the apex, so the face's own loop hull
+  is the region);
+- local (replace, extend, offset face): the loops of the faces that move, plus each moved face's new loop if known
+  in advance.
+
+**Turn-back rule.** After the operation, for each turned face that survives under its id (fate `Same` or `Modified`),
+turn it back to its input seam angle if that angle is still free of its new loops (the hull test again, on the new
+loops). If not, the seam stays where it is and the face's new seam edges carry fresh ids with fate `Made`. The face
+id and attributes are kept either way. A face that the operation split keeps the turned seam on every piece (each
+piece's own seam test decides it); there is no rule that moves a seam back onto an edge.
+
+**Fates and names.** `turn_seam` records in `Changes`: the face `Modified` (same id, surface replaced by its turned
+form); the old seam edge `Deleted`; the new seam edge `Made` from the face; each crossed edge `Split` into two with the
+original id kept on the first piece (scx's split rule); the old seam-end vertices `Merged` into the joined edges. The
+turn back records the inverse, so a turn followed by its turn back on an untouched face is the identity in names (the
+pin's #19505 test: "face and edge names unchanged"), which is SE1a's round-trip test.
+
+**Hook points.** boolean: in `boolean()` before the merge, on the operands' copies; blend: in `blend_with` after the
+asks are read and before plan/trace; offset: `shell` and `offset_sheet` before the direct rims are chosen; local:
+`replace_faces`/`replace_open` and extend before the moved loops are built. Each hook turns back at its end.
+
+**What stays out**, named by `SeamError`:
+- `ClosedBSpline`: a closed B-spline face (#19684, #23056): no rotation is the identity on its point set;
+- `PoleInBand`: a sphere whose seam runs to a pole inside the region (#21940): a turn about the axis keeps the poles,
+  so no turn clears it;
+- `NoGap`: the region covers the whole turn (or the hull is the conservative whole turn): the operation's own crossing
+  code applies (today's path, which builds the boolean cases above);
+- `ApexInRegion`: a cone's apex inside the region (the angle is undefined there).
+
+### Work it adds, and how to count it
+
+Per closed face reached: one hull pass over its loop edges (each exact curve O(1); each B-spline edge O(control
+points), O(knots) more when split), plus the region's hull (8 box corners, or the asked edges' feet). When the face
+is `Clear` that is all. When turned: one surface replaced (O(1)), one shift of every pcurve on the face (O(edges)),
+splits of the edges the new seam crosses (usually 1 or 2), one heal join at each old seam end, and the same again
+for the turn back. On the guard rows this is a few hundred operations against an operation of 10^5-10^7. Count it per
+operation with a side-channel tally (uncommitted, as 04's measurement rule asks): faces visited, faces turned, edges
+split, pcurves shifted; and wall time of the step against the whole call over the booleans and blend_replay groups.
+The booleans group should show faces turned = 0 on nearly every row (footprints are usually away from seams), which is
+the check that the boolean hook costs only the hull pass.
+
+### For, against, adversarial check
+
+For: one placement, one turn and one turn-back, where the pin has three placements and two turn-backs (per @N3MI's
+survey); it is the prerequisite of BL25's Roll-over port (the pin's second pass turns seams, #19505) and of the
+#3353-like shell; it is exact (a frame rotation and pcurve shifts), so it cannot change a body's geometry, only its
+parameterisation; it removes a family of fuzz-reachable configurations rather than one case at a time.
+
+Against: the corpus has no row the step removes today (0 direct), because scx's Boolean already builds the pin's
+near-seam cases; a turn creates and deletes edges, so name-sensitive callers must check fates; the boolean hook adds a
+hull pass per closed face on every call for no current gain.
+
+Adversarial check. (1) "The turn changes results": the point set is unchanged, the pcurves shift exactly, and the
+turn back restores the input parameterisation where free, so the only observable change is a seam edge's position
+on faces the operation reshaped; a round-trip test (turn, turn back, compare body and names) proves it per kind.
+(2) "The hull is wrong near an apex or a pole": both are refused by name (`ApexInRegion`, `PoleInBand`), not bounded
+loosely. (3) "The boolean hook is waste": agreed for today's corpus, so SE1e builds the boolean hook last and only as
+a guard; if its counts show 0 turned faces with a measurable cost, it is dropped, and the boolean keeps its own
+periodic boxes (recorded as Open). (4) "Rounding the angle to a dyadic fraction of a turn moves the seam off the gap's
+middle": it stays inside the middle third, which keeps a third of the gap on each side; a gap narrower than three
+tolerance angles is `NoGap`.
+
+Sources: the pin (`surface/step_seam.rs`, `topology/brep/seam_turn.rs`, `offset/shell_seams.rs` (#3353),
+`blend/blend_corner/rollover.rs` (#19505), `topology/brep/local_operation.rs` `seam_gap`/`cone_seam_gap`,
+`query/seam_bound.rs`); @N3MI's survey of the pin's per-symptom fixes; Piegl and Tiller, The NURBS Book, the
+convex-hull and strong convex-hull properties of rational B-splines with positive weights. Not read in this step
+(Open, for SE1a): the permissive kernels of research 60/66 and the public Parasolid/OCCT docs on reparameterising a
+closed face's seam; SE1a reads at least one before building.
+
+### Proposed step 2 rows
+
+| Row | Scope | Target rows |
+|---|---|---|
+| SE1a | `scx-brep::seam`: `seam_room` (certified hull, gap, exact rotation per kind), `turn_seam`, `turn_back`, with fates. Truth tests: per kind, turn then turn back is the identity in body and names; a turned body passes `check` and has the same volume and area to rounding; hull tests on line, circle, rational B-spline edges, apex and pole refusals | none in the corpus (new truth tests); the pin's `step_seam` 7 and `seam_turn` tests as difftest entries where comparable |
+| SE1b | Shell and offset hook in scx-offset: seams turned clear of the moved loops before the direct rims are chosen, turned back after | the Ø100 drum with a Ø6 hole 1.7 degrees short of its seam, shelled 2 (#3353, new truth test); offset_replay cone side broken by a hole, shell 2, open bottom (first decide whether the seam is its cause) |
+| SE1c | Roll-over hook in scx-blend, as BL25's second pass needs it (the chain's cylinders' seams turned off it in the copy and back after) | the 17 tangent_rollover blend_replay rows, jointly with BL25 |
+| SE1d | Local-op hook in scx-local: replace/extend/offset face turn the moved faces' seams clear first; `SeamOpens`/`Seam` stay only for `NoGap` | a torus whose tube seam a moved loop meets (#22804, new truth test); local rows refused `Seam` today |
+| SE1e | Boolean hook in scx-boolean behind the footprint test, measured; kept only if it costs within noise on the booleans group | guards: the 6 seam rows in booleans_count, ops_cases' near-seam tests; new: a cone rim notched 1e-4 from its seam at r 0.1 (#23648) |
+| SE1f | Fold: one "face has a seam" test (from `wraps`/`spans_a_period`) and one period-naming helper; the local wraps in scx-surface, scx-bodyq, scx-mass, scx-make and scx-boolean call them | none (refactor; work counts before/after) |
+| SE1g | Whole-turn case: place the seam by a given point away from the event (the pin's `seam_point`) when the band covers the turn | fillets 12060 chamfer and round of a closed shoulder at a tangent seam (with BL12) |
+
+Open: whether the boolean hook earns its cost (SE1e decides by measurement); whether the offset cone-side row is a
+seam case at all; the v seam of a closed-profile surface of revolution (left out with closed B-splines).
