@@ -29,6 +29,11 @@
 //! parallel; collinear neighbouring sides are joined into one.
 //!
 //! The work is linear in the sections' pieces, plus a binary search per angle.
+//!
+//! **To a point** ([`loft_hull_to_point`], task `CO32b`): the hull of one convex section and
+//! an apex off its plane, the apex taken as a collapsed second section, a corner holding every
+//! normal. Each side gives a flat triangle and each arc an oblique cone to the apex: the
+//! pin's `loft_to_point`, its walls exact.
 
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
 use std::sync::Arc;
@@ -58,6 +63,15 @@ pub struct HullFaces {
     /// The cap on the second section.
     pub end: FaceId,
     /// The walls, in order round the shared normal, counter-clockwise.
+    pub walls: Vec<FaceId>,
+}
+
+/// The faces of a [`loft_hull_to_point`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApexFaces {
+    /// The cap on the section.
+    pub base: FaceId,
+    /// The walls, in order round the section's normal toward the apex, counter-clockwise.
     pub walls: Vec<FaceId>,
 }
 
@@ -110,7 +124,82 @@ pub fn loft_hull(sections: &[Section; 2], doc: &Document) -> Result<Made<HullFac
     let hi = Support::new(1, &ccw(upper), eps)?;
     let walls = walls(&lo, &hi, eps);
     let place = Place { o, a, s, n, h };
-    build(&walls, &place, *doc)
+    let built = build(&walls, &place, *doc)?;
+    let end = built
+        .end
+        .ok_or(MakeError::Loft(LoftError::Defect(LoftDefect::Matching)))?;
+    Ok(Made {
+        body: built.body,
+        faces: HullFaces {
+            start: built.start,
+            end,
+            walls: built.walls,
+        },
+    })
+}
+
+/// The convex hull of the convex `section` and the point `apex` off its plane: the pyramid or
+/// cone on it (the [module](self)'s walls to a point), capped by the section.
+///
+/// # Errors
+///
+/// [`MakeError::Loft`] with a [`LoftError`]: refused for a section open, degenerate or not
+/// finite, an apex not finite ([`LoftRefusal::NotFinite`] naming section 1),
+/// [`LoftRefusal::NotConvex`], [`LoftRefusal::StepInPlane`] when the apex is within the
+/// resolution of the section's plane, or [`LoftRefusal::ApexUndecided`] for a ruled wall
+/// beside any other (a flat wall's plane holds the cone's apex, where the face-crossing check
+/// cannot yet decide the pair); the constructor's defects.
+pub fn loft_hull_to_point(
+    section: &Section,
+    apex: Point3,
+    doc: &Document,
+) -> Result<Made<ApexFaces>, MakeError> {
+    let res = doc.resolution().zone().mm();
+    if !section.frame.origin().is_finite() {
+        return Err(LoftError::Refused(LoftRefusal::NotFinite { section: 0 }).into());
+    }
+    if !apex.is_finite() {
+        return Err(LoftError::Refused(LoftRefusal::NotFinite { section: 1 }).into());
+    }
+    closed(0, &section.segments, res)?;
+    let n0 = *section.frame.z();
+    let a = *section.frame.x();
+    let o = section.frame.origin();
+    let step = apex - o;
+    let rise = n0.dot(step);
+    if rise.is_nan() || rise.abs() <= res {
+        return Err(LoftError::Refused(LoftRefusal::StepInPlane).into());
+    }
+    let n = if rise > 0.0 { n0 } else { -n0 };
+    let s = n.cross(a);
+    let lower = pieces_in(0, &section.frame, &section.segments, a, s)?;
+    let tip = Point2::new(step.dot(a), step.dot(s));
+    let reach = lower
+        .iter()
+        .map(radius)
+        .fold(tip.to_vec().length().max(1.0), f64::max);
+    let eps = res / reach;
+    let lo = Support::new(0, &ccw(lower), eps)?;
+    let hi = Support::apex(tip, lo.base, eps);
+    let walls = walls(&lo, &hi, eps);
+    if walls.len() > 1 && walls.iter().any(|w| !w.flat()) {
+        return Err(LoftError::Refused(LoftRefusal::ApexUndecided).into());
+    }
+    let place = Place {
+        o,
+        a,
+        s,
+        n,
+        h: rise.abs(),
+    };
+    let built = build(&walls, &place, *doc)?;
+    Ok(Made {
+        body: built.body,
+        faces: ApexFaces {
+            base: built.start,
+            walls: built.walls,
+        },
+    })
 }
 
 /// How far a piece reaches from the origin of its coordinates.
@@ -216,6 +305,15 @@ enum Over {
 }
 
 impl Support {
+    /// A collapsed section: one corner at `p` holding every normal from `base` round.
+    fn apex(p: Point2, base: f64, eps: f64) -> Self {
+        Self {
+            feats: vec![Feat::Corner { p, lo: base }],
+            base,
+            eps,
+        }
+    }
+
     fn new(section: usize, pieces: &[Piece], eps: f64) -> Result<Self, LoftError> {
         let bent = || LoftError::Refused(LoftRefusal::NotConvex { section });
         let m = pieces.len();
@@ -602,8 +700,16 @@ fn rows(wall: &Wall, place: &Place) -> Result<Rows, MakeError> {
     })
 }
 
-/// The body of `walls` between the two caps.
-fn build(walls: &[Wall], place: &Place, doc: Document) -> Result<Made<HullFaces>, MakeError> {
+/// A hull's body as built: the second cap is none when the second section is a point.
+struct Built {
+    body: scx_brep::Brep,
+    start: FaceId,
+    end: Option<FaceId>,
+    walls: Vec<FaceId>,
+}
+
+/// The body of `walls` between the two caps (one, when the second section is a point).
+fn build(walls: &[Wall], place: &Place, doc: Document) -> Result<Built, MakeError> {
     let count = walls.len();
     let bad = || MakeError::from(LoftError::Defect(LoftDefect::Matching));
     if count == 0 {
@@ -625,9 +731,14 @@ fn build(walls: &[Wall], place: &Place, doc: Document) -> Result<Made<HullFaces>
             let w = wall(j)?;
             Ok(if side == 0 { w.lower } else { w.upper })
         };
-        let first = (0..count)
-            .find(|&j| part((j + count - 1) % count).is_ok_and(|p| !p.is_point()))
-            .ok_or_else(bad)?;
+        let Some(first) =
+            (0..count).find(|&j| part((j + count - 1) % count).is_ok_and(|p| !p.is_point()))
+        else {
+            // Every wall holds a point of this section: a collapsed section, one vertex.
+            let v = asm.vertex(place.world(part(0)?.start(), side == 1))?;
+            list.fill(Some(v));
+            continue;
+        };
         let mut last: Option<VertexId> = None;
         for t in 0..count {
             let j = (first + t) % count;
@@ -802,14 +913,16 @@ fn build(walls: &[Wall], place: &Place, doc: Document) -> Result<Made<HullFaces>
         .map(|e| (e, Sense::Forward))
         .collect();
     let start = asm.face(cap(false, -place.n)?, &[start_loop])?;
-    let end = asm.face(cap(true, place.n)?, &[end_loop])?;
-    Ok(Made {
+    let end = if end_loop.is_empty() {
+        None
+    } else {
+        Some(asm.face(cap(true, place.n)?, &[end_loop])?)
+    };
+    Ok(Built {
         body: asm.finish()?,
-        faces: HullFaces {
-            start,
-            end,
-            walls: faces,
-        },
+        start,
+        end,
+        walls: faces,
     })
 }
 

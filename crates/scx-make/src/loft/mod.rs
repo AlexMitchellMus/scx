@@ -15,10 +15,10 @@ mod section;
 mod two_rails;
 mod warp;
 
-pub use build::{Loft, LoftCertificate, LoftEnd, LoftFaces, RailSpan, loft};
+pub use build::{Loft, LoftCertificate, LoftEnd, LoftFaces, RailSpan, loft, loft_to_point};
 pub use error::{End, LoftDefect, LoftError, LoftRefusal};
 pub use guide::{Guides, MAX_WIRES, RailNode, Wire, WireAt, loft_guided};
-pub use hull::{HullFaces, loft_hull};
+pub use hull::{ApexFaces, HullFaces, loft_hull, loft_hull_to_point};
 pub use pair::{
     Alignment, Event, MAX_CELLS, Optimality, PairError, PairRefusal, Pairing, align, align_banded,
     pair,

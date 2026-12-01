@@ -11624,6 +11624,26 @@ call changes.
 - **Tests.** Added `a_nurbs_loop_of_many_spans_has_its_area_decided` (scx-brep; it now guards `adapt_sign`). None
   changed or removed. `booleans_count.txt` re-blessed (the two lines above).
 
+## BL29 as built (12-01)
+
+BL29 (every edge of a convex polyhedron chamfered, each vertex a plane-only corner in closed form, no setback search) was built inside BL22 (80 BL22 as built). What remained was the proof against the brep-bench octahedron cases, which had no recipe because the recipe layer had no polyhedron constructor. This row adds that constructor and the closed-form test, and changes no library code.
+
+**The pin.** `classify_chamfer` has per-count cases and sends four or more non-coplanar chamfers to the old patches (F4, F14). It has no polyhedron constructor in `solidcore-ops` (only `smlib`'s kernel `convex_polyhedron`, not exported), so the pin side of the recipe is refused by name (`no pin polyhedron constructor`). BL22's polytope clipping replaced the per-count cases; one implementation serves both corner options and every count, and a result is built (and checked: `Class::Solid`, contract with contacts refused) or refused by name under BL22b. No Unknown tier.
+
+**Built.**
+- `Solid::Polyhedron { corners, rings }` in the bench recipe layer, read by `scx_make::polyhedron` (the pin side refuses). `octahedron(a)` is `|x|+|y|+|z| <= a`.
+- Recipes `chamfer/octahedron-all-edges` (`ChamferCorner::Facet`) and `chamfer/octahedron-all-edges-mitered` (the default `Mitre`): every edge `Meas::Equal(sqrt 6)`. A recipe for `fillet/octahedron-all-edges` (`Round(2)`); `rectangular-pyramid-all-edges` stays without one.
+- Test `the_octahedron_chamfered_everywhere_has_the_closed_form_volume` (scx-blend `chamfer_apex.rs`): r 10, d = sqrt 6. Mitred: 20 faces, volume 2944/3. Facet: 26 faces, volume 2752/3 (the case's closed forms, not polytope sums).
+
+**Result (bbench, `--no-pin`, truth at 1e-6).** Both chamfer cases build (`scx 1/0/0` each) with the closed-form volume and area. The fillet case builds a wrong body (`dV 2.3e-2, dA 2.7e-2`): four rounds meeting at an octahedron vertex are not closed by the sphere patch. It is a finding, not fixed here (Open).
+
+**Work.** No library code changed, so every existing path's count is unchanged by construction (the blend code in `t_fillets` is the same binary code; no perf stat of `t_fillets` was taken for that reason). New: `perf stat -e instructions:u` of `bbench` on one case, recipe plus scx build plus the volume and area measure: 874.4 M (facet) and 877.2 M (mitred); an empty selection of the same binary is 4.5 M.
+
+**Tests.** Added `the_octahedron_chamfered_everywhere_has_the_closed_form_volume`. None changed or removed.
+
+**Checks.** `cargo fmt --check` clean; `cargo clippy -p scx-blend -p scx-bench --all-targets -- -D warnings` clean; `cargo nextest run -p scx-blend -p scx-offset`: 495 passed, 6 skipped; `cargo run -q -p xtask -- lint`: `lint: passed`. Difftest not run (no blend code outside the bench changed).
+
+**Open.** The fillet octahedron's wrong body: find why the four-round vertex is not closed by the sphere patch, then build it or refuse by name. `rectangular-pyramid-all-edges` needs a recipe (a polyhedron with a skew vertex: the facet is refused, the mitre builds).
 
 ## BL28 as built (12-01)
 
@@ -11763,6 +11783,19 @@ reject than `apart` for curved end faces (a pair is asked whenever neither face 
 
 Sources: the pin (`band_cuts.rs`, `round_room.rs`); 80 BL40 as built and its 04 row; 80 BL7a as built (open question 1). No outside source was read: the design reuses a certified test already ruled on, and the new reject (`apart`) is a plain half-space bound.
 
+## BL36b as built (12-01)
+
+**Outcome: no code change. BL36e (80 BL36e as built) already builds the row's cases; BL36b adds the missing closed-form test and closes the row.**
+- The row named 2893 (a chamfer rim past its wall, refused as `Section`). On c4c9bd06 every 2893 call is built or refused as the pin does: `-past-the-bottom#3` builds to truth (BL36e), `-across-the-whole-top-is-a-cone#3` builds to truth, the elliptical rim builds, and the two `-refused` calls are refused by the pin too (`trace_size`, `trace_too_tight`). No t_fillets or blend_replay call is refused as `blend_unrolled Section` for a chamfer rim; neither count file has one (the two `Section` rows left are `setback` rows of the corner solver).
+- The pin: a chamfer rim whose chord runs past its wall goes to the same `TrimAtCreases` as a round (`fillet_overflow.rs`): the cone sheet continued past the faces and cut at the crease. BL36e ported that on the crease path (cone about the edge axis, one boolean). BL36's `At::rim` (analytic roll, circles only, `RollWhy::Section` for a chord) is left as it is: a chamfer-only analytic roll would be a second implementation of a case the certified boolean path already covers, so there is none.
+
+**Test added** (`crates/scx-blend/tests/overflow.rs`): `a_disc_rim_chamfer_past_its_wall_is_a_cone_onto_the_bottom`. A disc R13 x 2, top rim chamfered 3 and 3: the cone `z = 12 - rho` uses up the wall and meets the bottom at rho = 12, the cone band running onto the plane square to the axis. Volume `338 pi - 286 pi / 3` to 1e-9 (closed form of the cone band and planes), 3 faces, the bottom rim at rho = 12, the body passes `scx_check` as a solid. This is BL36's disc round test with the chamfer. No test removed or changed; fillets_count and blend_replay_count are not re-blessed.
+
+**Counts.** No source changed, so no existing path costs more: the compiled kernel is identical to c4c9bd06, and the before/after `perf stat` instructions over t_fillets and blend_replay are equal by construction (not re-run).
+
+**Open.** `Chamfer::Angle` and unequal distances past the wall use the same crease path; no closed-form test beyond the equal case. A Q tilted against the axis stays refused.
+
+Sources: 80 BL36 and BL36e as built, the pin's `fillet_overflow.rs` (reference only). No outside source was read.
 ## BL35j as built (12-01)
 
 **Task.** Row BL35j: the tangent Mixed corner, refused since BL35 as `Unsupported{row:"BL35j"}` (peg front and concave chamfers, d2). Define the corner's treatment and its truth first; build it where it can be certified; elsewhere keep the refusal by name with a typed cause.

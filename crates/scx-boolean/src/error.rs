@@ -88,6 +88,20 @@ pub enum BooleanRefusal {
         /// `a`'s face, then `b`'s.
         faces: [FaceId; 2],
     },
+    /// A piece of `operand`'s face `face` lies within coincidence of the other operand's
+    /// face `against` at every point the classification tried across it, though stage 4
+    /// did not find the two faces coincident: the wall or gap between them is thinner than
+    /// the document's resolution over the piece, and no point of it can be placed in or
+    /// out of the other operand (a cylinder bored to a wall at the resolution). A finer
+    /// document's resolution places it (CO7, 74 CO7 as built).
+    ThinWall {
+        /// The operand whose face the piece is of.
+        operand: Operand,
+        /// The operand's face.
+        face: FaceId,
+        /// The other operand's face it lies within coincidence of.
+        against: FaceId,
+    },
     /// A [`merge`](crate::merge) of no operands: there are no cells to select.
     NoOperands,
     /// A [`merge`](crate::merge) of more operands than a [`Membership`](crate::Membership)
@@ -404,7 +418,8 @@ impl BooleanError {
                 BooleanRefusal::VerticesWithinCoincidence { operand, .. }
                 | BooleanRefusal::OtherDocument { operand }
                 | BooleanRefusal::NotCoplanarSheet { operand, .. }
-                | BooleanRefusal::BadProfile { operand, .. },
+                | BooleanRefusal::BadProfile { operand, .. }
+                | BooleanRefusal::ThinWall { operand, .. },
             )
             | Self::Unsupported(
                 BooleanUnsupported::Nurbs { operand, .. }
@@ -462,6 +477,7 @@ impl BooleanError {
             Self::Refused(BooleanRefusal::ThinnerThanResolution { .. }) => {
                 "thinner_than_resolution"
             }
+            Self::Refused(BooleanRefusal::ThinWall { .. }) => "thin_wall",
             Self::Refused(BooleanRefusal::NoOperands) => "no_operands",
             Self::Refused(BooleanRefusal::TooManyOperands { .. }) => "too_many_operands",
             Self::Refused(BooleanRefusal::Cut(_)) => "cut_refused",
@@ -586,6 +602,14 @@ impl fmt::Display for BooleanError {
             Self::Refused(BooleanRefusal::ThinnerThanResolution { faces: [fa, fb] }) => write!(
                 f,
                 "{fa} and {fb} cross by less than the resolution and the result is the solid between them"
+            ),
+            Self::Refused(BooleanRefusal::ThinWall {
+                operand,
+                face,
+                against,
+            }) => write!(
+                f,
+                "{operand}: {face} lies within the resolution of the other operand's {against} across it: a wall thinner than the resolution"
             ),
             Self::Refused(BooleanRefusal::NoOperands) => f.write_str("no operands to merge"),
             Self::Refused(BooleanRefusal::TooManyOperands { count }) => {

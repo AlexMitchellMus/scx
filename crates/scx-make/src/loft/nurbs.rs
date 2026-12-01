@@ -20,14 +20,29 @@ use super::error::LoftError;
 use super::section::{Piece, Placed};
 
 /// The sections as compatible curves: of degree 1 when every piece is a line, else the
-/// rational quadratics.
-pub(super) fn curves(placed: &[Placed]) -> Result<CompatibleCurves<3>, LoftError> {
+/// rational quadratics. Given an `apex`, the last section is then collapsed onto it (task
+/// `CO32b`, the pin's `loft_to_point_through`): the last curve with every control point on the
+/// apex, its knots and weights kept, so a skin's row there is the point and each wall's
+/// rulings run straight to it where the skin is of degree 1 across.
+pub(super) fn curves(
+    placed: &[Placed],
+    apex: Option<Point3>,
+) -> Result<CompatibleCurves<3>, LoftError> {
     let lines = placed
         .iter()
         .all(|p| p.pieces.iter().all(|q| matches!(q, Piece::Line { .. })));
-    let mut out = Vec::with_capacity(placed.len());
+    let mut out = Vec::with_capacity(placed.len() + usize::from(apex.is_some()));
     for p in placed {
         out.push(if lines { linear(p)? } else { conic(p)? });
+    }
+    if let (Some(a), Some(last)) = (apex, out.last()) {
+        let points = vec![xyz(a); last.points().len()];
+        let tip = NurbsCurve::new(
+            last.knot_vector().clone(),
+            points,
+            last.weights().map(<[f64]>::to_vec),
+        )?;
+        out.push(tip);
     }
     Ok(CompatibleCurves::from_curves(&out)?)
 }
