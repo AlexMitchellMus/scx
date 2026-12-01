@@ -6,7 +6,7 @@ blend.rs::a_chamfer_angle_past_the_other_face_is_refused_naming_its_bound#block_
 blend.rs::a_chamfer_angle_past_the_other_face_is_refused_naming_its_bound#cylinder_rim refused plan_trace_trace_size
 blend.rs::a_chamfer_angle_past_the_other_face_is_refused_naming_its_bound#frustum_base refused plan_trace_trace_size
 blend.rs::a_chamfer_too_large_is_refused_with_the_distance_that_builds#asked refused blend_too_large
-blend.rs::a_chamfer_too_large_is_refused_with_the_distance_that_builds#fit differs volume 2.6e-7
+blend.rs::a_chamfer_too_large_is_refused_with_the_distance_that_builds#fit built truth -
 blend.rs::a_rim_round_runs_through_a_near_tangent_corner#r1.5 built truth -
 blend.rs::a_rim_round_runs_through_a_near_tangent_corner#r3 built truth -
 blend.rs::a_round_larger_than_its_faces_is_refused_with_the_size_that_fits refused blend_too_large

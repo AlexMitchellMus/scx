@@ -8645,6 +8645,116 @@ only.
 **Open.** The ruling above. The bore test's 12 tolerated defects (Trace, NearWithoutBoundary,
 Classify and LooseSpan, at offsets on both sides of the reach) are not PR1i's scope and need their own row.
 
+## PR1j as built (11-30)
+
+**Task.** Make the clipped-sphere bore test (`ops_cases`
+`a_bore_starting_at_a_clipped_spheres_rim_opens_the_bottom`) hold its 14 cases to their truth or a
+named refusal, and list every other non-strict log in scx-boolean, scx-make and scx-blend with the
+defects it hides (81 "PR1i as built", the 12-01 PR1i ruling).
+
+**Step 1: the non-strict sweep.** Each non-strict log was run with its defects printed (throwaway
+print, not committed).
+
+| suite / test | defects tolerated today |
+|---|---|
+| ops_cases `a_cut_whose_bottom_is_a_hair_above_a_stadium_holes_flat_side_removes_the_rest` | flush: LooseSpan (1 of 2 cases) |
+| ops_cases `a_boss_overhanging_a_frustums_rim_by_exactly_the_tolerance_joins` | its one case: Union LooseSpan |
+| ops_cases `a_drill_grazing_the_seam_vertex_of_a_cut_balls_rim_cuts_it` | d 5e-6 and d 1e-5: Seeds on face 1 (2 of 7) |
+| ops_cases bore test | 12 of 14 before this change, 5 after (below) |
+| ops_cases `a_cylinder_in_a_stadium_hole_tangent_at_its_vertex_cuts_nothing`, `a_drum_cut_on_its_void_ceiling…`, `a_hole_crossing_equal_holes…`, `a_notch_passing_within_a_tolerance_outside_a_balls_seam_corner_cuts_it`, `a_round_notch_overlapping_a_cones_seam_backwards_is_cut` | none: these can be made strict |
+| api_cases `a_pocket_tangent_to_a_bore_just_past_its_axis_cuts` | LooseSpan (its strict `_whole` twin is `#[ignore]`d with the cause) |
+| api_cases `a_boss_a_hair_past_a_cylinders_rim_joins` | r 5 and r 0.5, past by 1e-6 and 1e-7: LooseSpan, 4 cases (`_whole` ignored) |
+| api_cases `arcs_tangent_to_bowing_past_or_grazing…` | grazing: LooseSpan (`_whole` ignored) |
+| api_cases `a_box_face_beside_a_spheres_poles_cuts_its_cap` | 36 × Build: deltas 1e-5…6e-5 × turns 0 and -1.57 × 3 ops (`_whole` ignored) |
+| api_cases `a_cone_lying_on_a_face_along_a_generator…` | R3 r0: turn 30 Loops × 3, turn 137 LooseSection × 3 (`_whole` ignored) |
+| api_cases `sphere_box_edges`, `box_face_a_hair_inside_a_cylinder_wall` | none: their strict `_whole` twins pass |
+| tp_kernel_d (the `None` branch takes any `Err`) | none seen: the branch could assert `Ok` |
+| scx-make relations, fast sweeps | 35 not judged, all `Unsupported` (ObliqueArc, Turned, Surface, Quadrics) or no mirror image: no defect |
+| scx-make relations, far sweep (`#[ignore]`d slow tier) | fails on main: its KNOWN entry "slot along far" (MR1e, LooseSpan) is stale, the case now holds. Removed here. |
+| scx-blend relations, fast and wide | 28 and 145 held, none not judged |
+
+**How the pin does it.** The pin's test (`solidcore-ops/tests/boolean.rs`
+`check_clipped_sphere_bores`) builds all 14 cases and checks the bottom annulus's area (inner bores)
+or the missing bottom face (outer bores) beyond 1e-5, ray hits, one shell, the volume to 1e-7 and
+full validity. It nests a hole by a point ON the hole (`loop_sample_uv_point`: an edge use at
+parameter 0.5) tested with the exact `ContainsUVPoint` of the outer loop (face p4,
+`assert_test_face37`), not with a polygon.
+
+**Cause of 6 of the 12 defects.** `imprint::trace` nested each clockwise cycle by a point
+`1e-4 × chord` to the left of its longest 16-sample chord, tested by even-odd crossings against
+16-sample polygons of the counter-clockwise cycles. A hole whose rim lies within about 3e-4 of its
+piece's rim (the bore at -1e-4 leaves a 1e-4 annulus on an r = 8 disc whose 16-gon inradius is
+7.85) gets a point outside every polygon: `Trace`. The same miss cost the outer bores at +1.25e-5,
++1.5e-5 and +2e-5, where the cylinder's cut sits as close to the rim.
+
+**Built.** `trace` now nests each hole by points on its own exact pcurves (each use's middle, then
+its quarters, so a point that lands on another loop has others), tested with the exact
+enclosure-based `FaceRecord::contains_uv` (new, public, scx-brep: `Face::contains_uv` for a record in
+no body) against each counter-clockwise cycle that does not share an edge with the hole (a cut's
+other side lies beside it, never around it); the smallest container by area wins, as before. Each
+candidate's record and boundary tree is made once per trace, on first need. The sampled-polygon
+helpers `span`, `may_contain` and `left_of` are removed (no other caller); `contains` stays for
+build.rs.
+
+Decision (proposed ruling): exact test throughout, not polygon first with an exact fallback.
+For: one path, the pin's own rule, no near-rim miss left; the cost is small (below). Against: each
+piece with a hole now builds a boundary tree; a polygon-first path would add nothing where the
+polygon answers. Adversarial check: can the polygon be right where the exact test is undecided?
+The exact test answers `Near`/`None` only for a point within rounding of the piece's boundary; the
+hole's middle and quarter points are all that close only when the hole runs along the piece, where
+the polygon's answer is a guess too: that case still refuses `Trace`.
+
+**Results.** Bore test: 12 defects → 5. The cases -1e-4, -2e-5, -1.5e-5 (inner) and +1.25e-5,
++1.5e-5, +2e-5 (outer) build, and each matches its closed form: volume, one solid and one shell,
+`scx_check::contract`, and (new in the test, after the pin's check) the boundary area,
+`A_target + 2πr·z0 + πr² − π·min(r, rim)² − 2π·10·h`, which tells the 1e-4…1.5e-5 annulus apart at
+the 1e-7 check. The test now lists its remaining defects exactly (`Log::expect_known`): a defect
+cleared or a new one fails it, so the list only shrinks. The turned seam (-2e-5) builds too.
+
+**Work counts** (throwaway counters, t_booleans, 363 calls): 288 traces nest at least one hole;
+957 holes, 770 pieces, 577 boundary trees made, 5,454 exact queries; the nesting step takes 257 ms
+in all (median 9.5 µs, largest 82 ms) of a 56 s run (before: 54.7 s, the same run; load-level
+noise). bbench boolean: 31 traces, 105 holes, 51 trees, 181 queries. Before, the same holes ran
+one polygon test per piece whose span held the point.
+
+**Checks.** t_booleans: identical buckets (built pin 41, truth 3, truth+pin 181, unchecked 18;
+failed build 1, classify_point 3, classify_seeds 2, exhausted 2, imprint_trace 1, loose_span 1;
+unsupported 110), no row worse. bbench boolean: 20/0/0 before and after, row for row identical.
+fmt clean; clippy -p scx-brep -p scx-boolean -p scx-make --all-targets -D warnings clean; xtask
+lint passed. Full unfiltered nextest of scx-surface, scx-boolean, scx-make, scx-blend and scx-brep:
+`1846 tests run: 1846 passed (74 slow), 23 skipped`. scx-make relations' ignored wide sweeps:
+pass (the far sweep failed before the stale KNOWN entry went). No difftest entry: the pin's nesting
+is inside its face builder, with no comparable function.
+
+**Tests.** Changed on purpose: the bore test now asserts the area truth beyond the reach and the
+exact defect list in place of tolerating any defect (`Log::expect_known`). Removed on purpose:
+`tests/imprint.rs` `a_span_rules_out_only_what_the_crossings_do`, which proved that the BO28 span
+prefilter never ruled out a point the polygon test held; that prefilter and the polygon nesting it
+served are gone. scx-make relations' KNOWN loses its stale "slot along far" entry (the far sweep
+failed on it).
+
+**Sources.** The pin (p4 `loop_sample_uv_point`, `SmLoop::ContainsUVPoint`, the bore test); scx-brep's
+`Boundary` (enclosure point-in-region, research 63 §6.9); Haines, "Point in Polygon Strategies"
+(Graphics Gems IV) on crossing tests, whose answer is only as good as the polygon; Patrikalakis and
+Maekawa ch. 7 on trimmed-surface inclusion against the exact trimming curves.
+
+**Open (proposed rows).**
+- PR1j-b: offset -1.25e-5, `NearWithoutBoundary` on the sphere: the bore's bottom circle lies
+  0.8 reach (1e-5) from the sphere; the touch is found with no boundary to carry it. Near PR1i's
+  sub-reach rule; check after it lands.
+- PR1j-c: outer bores +1.01e-5 and +1.1e-5, `Trace` on the bore's wall: the cycle walk reaches a
+  half twice (`trace`, the `next` pick at a vertex), about 60 ms each.
+- PR1j-d: z -8 at +1.25e-5, `Classify` on face 17 (the section within a tolerance of the cutter's
+  cap).
+- PR1j-e: build.rs's piece nesting still uses the 16-sample polygon `contains`: the same near-rim
+  miss; move it to `FaceRecord::contains_uv`.
+- PR1j-f: the step-1 table's other defects (stadium flush, frustum boss and pocket/boss/arc
+  LooseSpan, drill Seeds, 36 Build on the sphere poles, cone Loops/LooseSection). Done here: the
+  five defect-free ops_cases tests are strict, and the stadium, frustum-boss and drill tests list
+  their defects exactly (`expect_known`), so no ops_cases log tolerates an unlisted defect.
+- tp_kernel_d's `None` branch can assert `Ok` (no error seen).
+- -5e-6 stays PR1i's (LooseSpan; the 12-01 ruling's no-annulus truth).
+
 ## PR1i build as built (12-01)
 
 **Ruling.** 04 row 12-01 took the rule proposed above: a lying curve within the coincidence reach of a
@@ -8701,6 +8811,10 @@ re-entry on the boundary edge; that is beyond this row's rule and was not kept.
 **Work counts** (side-channel `eprintln` at the new check, not committed): `t_booleans` + `t_fillets` 4
 calls in all, each on a case that returned `LooseSpan` before; bbench boolean 0 calls, results identical
 (scx 20/0/0, pin 20/0/0 of 37). No other path does new work.
+
+**After PR1j.** Merging main with PR1j (the bore test strict, `Log::expect_known`) keeps PR1j's strict
+form with the sub-reach branch above: the -5e-6 `LooseSpan` leaves the known list, which is now 4 defects
+(`NearWithoutBoundary` at -1.25e-5, `Trace` at +1.01e-5 and +1.1e-5, `Classify` at z -8, +1.25e-5).
 
 **Checks.** fmt, clippy `-p scx-boolean --all-targets -D warnings`, `xtask lint`, full nextest of
 scx-surface, scx-boolean, scx-make and scx-blend (counts in the hand-back), `t_booleans`, `t_fillets`.

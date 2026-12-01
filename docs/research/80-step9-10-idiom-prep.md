@@ -1088,6 +1088,7 @@ gap heal.
 | BL14g | blend | Corner step 6g: what BL14f left refused by name (`SharpEdge` beyond a turn's one edge, `Seam` at a ratio of 3 or more, `NotLine`, `NotCircle`, setbacks with no closed form, ends, `Crowded`), listed in 80 "BL14f as built" | BL14f; BL8n for B-spline faces | — | Opus |
 | BL14h | blend | Setback corners BL14g left refused, by fillets-corpus count: Crowded ends (12), NotPlanar springs (9), G2 rail trim on procedural rails (2); then chords at turns and joins, law and conic sections, seam ratio 3 or more, NotLine (80 "BL14g as built") | BL14g | — | Opus |
 | BL14i | blend | Setback pin parity, by count in 80 "FG1 as built": `Setback Crowded` (15 t_fillets, 4 replay), then `NotPlanar` springs (11), then the `Ball Section` pair (2). Start from the pin's `blend_setback` for each, certified per 04 §1 (12-01) | BL14h | — | Opus |
+| BL14j | blend | The rest of BL14i: the other 11 Crowded calls (BL14h ends that fail inside the build), the 11 NotPlanar springs, and the Ball Section pair; the pin's solutions, certified (80 "BL14i as built") | BL14i | — | Opus |
 | BL15 | blend | Corner step 7: Chamfer corners (Mitre, Facet) where the closed form holds, Swept turn, the corner roll-over (classified from the plan and `Leave` records, no second pass), End Open | BL9, BL16 | — | Opus |
 | BL16 | blend | Overflow: `plan_overflow` from the trace's `Leave` records, with ordered builds. No copy, no `overflow_first`, no `OVERFLOW_GOES_FIRST`. Where a rail leaves its face, the overflow is built, never refused. Analytic now; NURBS cases follow BL7n | BL7a, BL8c | — | Opus |
 | BL17 | blend | Sizes and sections: `Section::Chord` and chamfers (`Distances`, `DistanceAngle`), `ChordWidth`, `Size::Law` (traced as in `fillet_custom_solver`; the law is checked against the room by a certified bound, not 32 stations), and Smooth and Conic sections from BL2 on straight runs. Conic corner cells are `Unsupported` (04, 11-27) | BL8c, BL2 | — | Opus |
@@ -7460,3 +7461,175 @@ Open:
 
 - The coordinator's ruling on Part 2, and the rows BL54a, BL54b and BL54c.
 - BL52a's "feet leave the wedge on 14283" should read "the held feet run away along the edge".
+
+## BL59 as built (11-30)
+
+**Built.** A remainder face narrower than the reach now drops onto the ridge of the two planes beside it, symmetrically. Before, one of its two edges was kept, so the other plane's face ended a sliver's width off its own plane. The change is `Insert::ridge` in `crates/scx-blend/src/insert.rs`, called from `consume` (row BL33) before `merge_edge`. It applies when `consume` removes a two-edge face and the faces beside the pair are two planes that meet. It then:
+- puts each end vertex where the planes' common line meets a third plane at that vertex, or else at the line's foot;
+- re-ends every other edge at those vertices;
+- replaces the kept edge with the line between the two new points, with its pcurves on both planes.
+
+It changes nothing (and returns `false`) when any of these holds: a face beside the pair is not a plane, the planes are parallel, an end would move further than the reach, or an edge at an end does not pass within the resolution of its new place. The only typed errors it raises are a spent budget or a stop. New truth tests are in `crates/scx-blend/tests/sub_reach.rs`.
+
+**What the pin does.** Probe: `blend` on a 30 x 2 x 10 block, both top edges, at 1 - d = g. The pin finishes through stitching with `remove_laminar_slivers` and tolerant edges (`fillet_executive/session/finish.rs`).
+- Chamfer:
+  - g ≤ 1e-5: one top vertex per end, on the top plane (y = 1 - g, z = 10), 7 faces. The volume printed is the true one.
+  - g = 3e-5: builds a body that its own check marks **invalid**.
+  - g = 1e-4 and 1e-3: 8 faces, exact.
+- Round: 7 faces up to 3e-5, then 8 faces, all valid.
+
+So the pin merges by tolerance, keeping one vertex, and fails at the edge of its band. We keep its idea (merge a sliver narrower than the tolerance) but not its asymmetric vertex or tolerant edge. The reason: scx records exact geometry, so a kept edge left off a face's plane is a real gap. That gap made the volume depend on the origin, and at g = 1e-5 it made the pcurve fail.
+
+**Was today's body within PR1i's rule?** At g = 1e-6 the merged vertex lies 2e-6 from one true top vertex and 0 from the other, inside the reach (2e-5). The volume was 1.5e-4 low. The band (reach x area of the faces whose boundary moved, about 2e-5 x 42 mm² = 8.5e-4) holds it. So it passed, but only because of how wide the band is. Its error is about 150 g and depends on where the body sits, because the gap strip is open. With the ridge the error is 30 g², the ridge's own prism (3e-11 at 1e-6), and it is symmetric.
+
+**Why g = 1e-5 built no body.** At that size the kept rail lies about 1.4e-5 off the other chamfer's plane, more than the 1e-5 resolution `pcurve_of` allows. So `merge_edge` failed with `blend_loop` ("a loop of face 7 does not close"), which `blend_with` does not pass on to `refit`, and no cause was named. The ridge puts the kept edge on both planes before the merge, so the case now builds: 7 faces, volume truth + 30 g² (3.0e-9).
+
+**Sweep** (g is the remainder's width short of the fit; "before" is today's main; each "after" build is a sound solid with the contract passing and bit-equal on a repeat):
+
+| case | g | before | after |
+|---|---|---|---|
+| wall, two equal chamfers (`#fit`) | 1e-6 | 7 faces, -1.5e-4 | 7 faces, +3.0e-11 (30 g²) |
+| | 1e-5 | blend_loop, no cause | 7 faces, +3.0e-9 |
+| | ≥ 1.5e-5 | 8 faces, exact | same |
+| wall, two equal rounds | ≤ 3e-6 | 7 faces, exact (tangent to the top, mismatch ~g²/2r) | same (not planes: no ridge) |
+| | 1e-5 | TooLarge, fits 0.99996 | same |
+| | ≥ 1.5e-5 | 8 faces, exact | same |
+| unequal chamfers 0.6 + (1.4 - g) | 1e-6 | -7.5e-5 | +7.2e-12 (7.5 g²) |
+| | 1e-5 to 2e-5 | blend_loop | 7 faces, +7.5 g² |
+| chamfer 0.6 + round (1.4 - g) | ≤ 1.5e-5 | exact | same |
+| | 2e-5 | TooLarge, fits 1.39995 | same |
+| one chamfer across the top (d = 2 - g) | 1e-6 | -7.5e-5 | +1.5e-11 (15 g²) |
+| | 1e-5 to 2e-5 | blend_loop | 6 faces, +15 g² |
+| one round across the top | ≤ 1.5e-5 | exact | same |
+| | 2e-5 | TooLarge | same |
+| one chamfer down a 1 mm plate's side (d = 1 - g) | 1e-6 | -1.5e-5 | +1.5e-11 |
+| | 1e-5 to 2e-5 | blend_loop | 6 faces, +15 g² |
+| one round down the plate's side | ≤ 1.5e-5 | +15 g² | same |
+| | 2e-5 | TooLarge | same |
+| every case | 2.5e-5, 1e-4 | 7-8 faces, exact | same |
+
+Ten cases that built no body without a cause now build. Four that were off by up to 1.5e-4 are now within 30 g². Rounds at the edge of the reach still refuse `TooLarge` by name, with a fit that builds. The tests check that this is what happens.
+
+**Decisions** (proposed rulings):
+1. *Drop to the ridge rather than keep one edge, build both vertices, or refuse.*
+   - For: each face stays on its own plane. The error is the ridge's prism (≤ 30 g², 1.2e-8 at the reach), not about 150 g, and it does not depend on the origin. Every vertex is within 1.5 g of its true place. It also fixes the g = 1e-5 failure for free.
+   - Against: the ridge sits g above the top plane, outside the input body, by at most the reach. Building both vertices keeps a face narrower than the resolution, which PR1i says cannot be held. Refusing loses a body that is correct within tolerance.
+   - Adversarial check: could the ridge lie far away when the planes are nearly parallel? Each end is limited to the reach, and the change is all-or-nothing (all checks pass before any write), so near-parallel planes fall back to today's behaviour.
+2. *Planes only.*
+   - For: a closed form (`intersect_two_planes` and `intersect_three_planes`). Rounds and planes meeting tangentially already agree to about g²/2r.
+   - Against: a chamfer meeting a cylinder or cone at a sliver keeps today's single-edge merge. Listed as Open.
+3. *The replay truth check is unchanged.* `#fit` now builds to its closed form (600 - 30 d², 1e-9) without any looser band, so PR1i's allowance is not needed there.
+
+**Sources.**
+- The pin: probe above; `finish.rs` stitch settings and `remove_laminar_slivers`.
+- The tolerant-modelling ideas in the public Parasolid and ACIS documentation (tolerant edges and vertices that absorb sub-tolerance gaps), from general knowledge, not re-read for this row. The ridge is the exact-geometry counterpart: it moves the vertex rather than widening a tolerance.
+- No permissive Rust kernel handles sub-reach blend remainders (truck and Fornjot have no chamfer merge), so none was read.
+
+**Work counts.** Taken with uncommitted side-channel counters (a file append inside `ridge`, removed before the commit).
+- Over the full scx-blend suite (234 tests), `ridge` ran 75 times: built 39, declined 36. It runs only after `consume` removes a face, so it adds no work on any other path.
+- Each call does closed-form plane intersections, one curve inversion per edge at its two vertices (lines and circles are closed form, so no budget), and two `pcurve_of` onto planes.
+- bbench (`--no-pin fillet chamfer`, release), with the ridge off and on: identical row for row (chamfer 27/0/0, fillet 32/6/0).
+
+**Tests.** `sub_reach.rs` (4 tests):
+- equal chamfers at g = 1e-6 and 1e-5: ridge vertices at (x, 1, 10 + g) to 1e-9, volume truth + 30 g²;
+- unequal chamfers: truth + 7.5 g²;
+- a chamfer across the top and down a plate: truth + 15 g²;
+- rounds at the reach: TooLarge, and the fit builds to 600 - 60 f² (1 - π/4).
+
+All check a sound solid, the contract, and a bit-equal repeat.
+
+**Bugs found.** g = 1e-5 (and the sweep's sliver chamfers up to 2e-5) failed with `blend_loop` and no named cause; this is fixed. The pin builds an invalid body for the wall chamfer at g = 3e-5 (pin side only; scx builds it exactly).
+
+**Changed rows.**
+- t_blend_replay: one row, `a_chamfer_too_large_is_refused_with_the_distance_that_builds#fit` from "differs volume 2.6e-7" to "built truth"; re-blessed.
+- t_fillets: no row changed by BL59. A bless on today's main moves four `22186-*#0` rows from `input` to `setback` whether or not the ridge is on, so main's file was already behind. It is left as on main (not re-blessed here).
+
+**Check tails.** `cargo fmt --all --check` clean; `cargo clippy -p scx-blend -p scx-difftest --all-targets -- -D warnings` finished clean; `cargo nextest run -p scx-blend` (full, unfiltered): "232 tests run: 232 passed (11 slow), 1 skipped"; t_blend_replay: "test result: ok. 1 passed"; t_fillets: "test result: ok. 1 passed; 0 failed; 1 ignored"; `xtask lint`: "lint: passed"; bbench as above.
+
+**Open.**
+- A sliver between a plane and a curved face (a chamfer meeting a cylinder at its fit) keeps the single-edge merge.
+- `blend_loop` from `merge_edge` is still not passed to `refit`, so a curved-face sliver past the resolution could still fail without a size named. A narrow route (Loop raised from `consume` mapped to Trim) would close that.
+- PR1i's "tolerance band" has no number; this write-up used reach x moved area. A ruling should fix one.
+## BL14i as built (12-01)
+
+**Landed (sub-step: Crowded, the free cap).** A round ending at a crowded `OnEndFace` vertex, one
+with more edges than one end face (two others) or row BL14h's two end faces (three) take, is built
+as the pin's free cap where both supports are bounded at the vertex by a line through their rail's
+foot: the plane through the vertex square to the edge, bounded by the rib at the vertex's station
+and the two side lines from the feet to the vertex. New module `scx-blend/src/free_cap.rs`
+(`free_cap(body, plan, v, e) -> Option<Cap>`), reusing BL10's `corner::cap` and its builder
+(`Insert::add_cap`). Hooks: `classify` routes such an end `Built(End(OnEndFace))` (ball rounds
+only); `geom::face` ends the run `Capped` there; `insert::once_routed` reads the cap (a small hook
+in insert.rs, eight lines in the existing caps loop; overflow.rs untouched).
+
+**Outcomes.** t_fillets: the four 22186 calls (`free-caps-on-a-through-opening`,
+`inside-edge-at-rounded-pocket-opening`, `inside-round-in-a-hexagonal-socket`,
+`seven-inside-edges-at-a-pocket-opening`; 9 corners) go from `setback Crowded` to `built truth`,
+each volume the truth's (61817.556163, 142644.659439, 53742.967854, 144955.198454 mm^3; the
+inside-edge truth is the prism `65 (4 - pi)` with a flat end, which is the cap). No other outcome
+changed (outcome table diffed against the base run). `fillets_count.txt` re-blessed for those four
+rows; `blend_replay_count.txt` unchanged (none of its rows reach the cap).
+
+**Proof (Certified, exact).** The cap's region `C` (rib and spokes) lies in the triangle `T` of
+vertex and feet. If no face of the body meets open `T`, the body's indicator is the same on both
+sides of open `C`, so the region the round takes continues past the station and `C` is exactly
+the boundary between what the round changes and what it keeps. Every face whose box meets `T`'s
+box (`Brep::faces_meeting`, complete to the resolution) is shown clear of open `T` in closed form
+against the cap plane `P`: a plane by its line on `P` (coplanar refused); a cylinder whose axis
+lies along `P` by its at most two lines on `P`; a sphere by its touching point; a NURBS face by its
+control net on one closed side of `P` (positive weights, face within the domain) with its on-`P`
+control points separated from `T` by a side line or the corner's bisector-normal line. Anything
+else (cone, torus, procedural, tilted cylinder, a sphere or net through `P`) is not proved and the
+end stays `ViaSetback Crowded` by name. The geometry is plane, lines and the exact rib: no
+approximation, so no bound to record.
+
+**Decision (proposed ruling).** Free cap via BL10's cap, proved by the open-triangle clearance.
+For: it is the pin's algorithm for these ends ("an End whose sides do not lie on the same extended
+face builds a free cap bounded by its end rib and side edges", `original_trim.rs`; the cap plane at
+the end rib, `blend_corner/end.rs` `create_end_cap_patch`), one implementation shared with BL10,
+truth met on all four calls, and the proof is closed form. Against: the clearance test refuses
+some valid caps (a face tilted through `P` outside `T` but with a tilted axis; any cone or torus
+near the end); the pin's extended-face Nx1 path (`nx1_end.rs` `finish_nx1_end`) is not ported.
+Adversarial check: a lip or boss whose face reaches over the cap would make the cap a face inside
+material; it meets open `T`, so the end is refused. A corner face that only touches `P` at the
+vertex (the 22186 sphere-like NURBS corner, whose tangent-row control points lie on `P`) passes
+only because those points lie in the quarter opposite `T` (bisector test), not by tolerance.
+A concave round is covered by the same argument (the indicator is void on both sides).
+
+**Sources.** The pin (`fillet_executive/session/original_trim.rs` free cap, `blend_corner/end.rs`
+end cap patch, `nx1_end.rs` multi-neighbour end); BL10's cap (80 BL10 as built); convex-hull
+property of rational B-splines with positive weights (Piegl-Tiller, The NURBS Book, 4.2).
+
+**Work counts** (side-channel `eprintln` counters in `free_cap`, removed before commit; release
+t_fillets 307 calls + blend replay):
+
+| path | before | after |
+| --- | --- | --- |
+| `free_cap` gate (edge count read, returns) on built `OnEndFace` ends, t_fillets / replay | 0 / 0 | 847 / 1359 |
+| BL14h `two_end_faces` re-read in `free_cap`, t_fillets | 0 | 5 |
+| full cap + proof (was refused before), t_fillets | 0 | 21 (9 corners: classify, geom, insert) |
+| faces given the clearance test, t_fillets | 0 | 105 (5 per proof) |
+
+The gate is one corner lookup and a length compare; no existing built call does more than that
+plus, at BL14h ends, one `two_end_faces`.
+
+**Tests.** `free_cap::tests` (4): line, point and hull clearance against the triangle, and a
+cylinder tangent along a spoke versus one through the cap and one tilted to it. The corpus truths
+above are the body-level checks.
+
+**Checks.** fmt clean; `cargo clippy -p scx-blend --all-targets -- -D warnings` clean; nextest
+scx-blend `test(free_cap) | test(cap) | test(end) | test(corner)`: 59 passed; difftest t_fillets
+(release) 1 passed and re-blessed; t_blend_replay 1 passed; xtask lint (see hand-back).
+
+**Bugs.** None found in existing code.
+
+**Open.**
+- The other 11 `Setback Crowded` t_fillets calls (10876, 14755, 15505 x2, 15768 x2, 3369, 4365,
+  4369, the drafted peg x2) are not crowded at classify: they are BL14h two-end-face ends whose
+  build fails inside and is reported as Crowded by `once`. Causes seen: `RibNeedsGeneral` (14755,
+  15505, peg front-round), `Crossing` (10876, 15768, peg front-and), `Unrolled Off/Chain` (4365,
+  4369), `Unrolled Leaves/Partway` (3369). Each needs its own geometry fix; the pin's Nx1 end
+  (extended end-face surface, cap topology only `if mixed`) is the reference.
+- `NotPlanar` springs (11) and the `Ball Section` pair (2): not started.
+- A free cap whose spokes lean away (new lines on the supports) instead of running along existing
+  lines is not taken (BL10's held cap).

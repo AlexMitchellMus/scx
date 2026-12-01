@@ -130,6 +130,30 @@ impl Log {
         );
     }
 
+    /// The refusals seen are exactly `want`, and the defects exactly `known`: each a case's
+    /// label and the defect's name, the work each still waits on named where the test lists
+    /// it. A defect cleared fails the list as surely as a new one, so the list only shrinks.
+    fn expect_known(self, want: &[&str], known: &[(&str, &str)]) {
+        let (defects, refused): (Vec<_>, Vec<_>) =
+            self.0.into_iter().partition(|r| r.contains(": DEFECT"));
+        let mut seen: Vec<String> = defects
+            .iter()
+            .map(|d| {
+                let (case, defect) = d.split_once(": DEFECT Defect(").unwrap_or((d, ""));
+                let name = defect.split([' ', '(', ')']).next().unwrap_or("");
+                format!("{case}: {name}")
+            })
+            .collect();
+        seen.sort();
+        let mut listed: Vec<String> = known.iter().map(|(c, n)| format!("{c}: {n}")).collect();
+        listed.sort();
+        assert_eq!(
+            seen, listed,
+            "defects seen, against defects known: {defects:#?}"
+        );
+        Self(refused).expect(want, true);
+    }
+
     /// The refusals seen are exactly `want`. A `DEFECT` (the method's own failure, never a
     /// stated refusal) is a failure only when `strict`; the whole-case tests that set it are
     /// `#[ignore]`d with their cause.
@@ -161,6 +185,7 @@ fn volume(body: &Brep) -> f64 {
 /// The default resolution: the coincidence reach of made operands.
 const REACH: f64 = 1e-5;
 
+/// The area of `body`'s boundary.
 fn area(body: &Brep) -> f64 {
     scx_mass::area(
         body,
@@ -925,7 +950,8 @@ fn a_cut_whose_bottom_is_a_hair_above_a_stadium_holes_flat_side_removes_the_rest
             one_solid_of(&r, want, label);
         }
     }
-    log.expect(&[], false);
+    // Its defects, each to be cleared by a row proposed in research 81's "PR1j as built".
+    log.expect_known(&[], &[("flush Subtract", "LooseSpan")]);
 }
 
 /// A cylinder through the stadium whose circle is tangent to the stadium's flat bottom and its
@@ -952,7 +978,7 @@ fn a_cylinder_in_a_stadium_hole_tangent_at_its_vertex_cuts_nothing() {
             one_solid_of(&cut, want, &label);
         }
     }
-    log.expect(&[], false);
+    log.expect(&[], true);
 }
 
 /// A drum (radius 105.5, 82 high) with a 3 mm floor, a void of radius 102.5 above it and a hole
@@ -994,7 +1020,7 @@ fn a_drum_cut_on_its_void_ceiling_with_a_hole_through_both_is_two_valid_solids()
             one_solid_of(&r, want, label);
         }
     }
-    log.expect(&[], false);
+    log.expect(&[], true);
 }
 
 /// The length of the chord of the 40 cube drilled by the O18 holes along x, y and z and the O8
@@ -1095,7 +1121,7 @@ fn a_hole_crossing_equal_holes_a_hair_off_their_axes_cuts_a_drilled_cube() {
     }
     // The new hole's section meets the O8 holes' walls in NURBS curves, which a Boolean does
     // not build yet.
-    log.expect(&["crossfire Subtract: nurbs"], false);
+    log.expect(&["crossfire Subtract: nurbs"], true);
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1126,7 +1152,8 @@ fn a_boss_overhanging_a_frustums_rim_by_exactly_the_tolerance_joins() {
         let want = PI * 3.0 * (4.0 + 2.0 + 1.0) / 3.0 + PI * 0.12 * 0.12 * 0.24;
         one_solid_of(&u, want, "boss");
     }
-    log.expect(&[], false);
+    // Its defects, each to be cleared by a row proposed in research 81's "PR1j as built".
+    log.expect_known(&[], &[("boss Union", "LooseSpan")]);
 }
 
 /// The radius 2 ball cut flat at z = 1.2 (a cap edge of radius 1.6), less a notch of radius 0.19
@@ -1175,7 +1202,7 @@ fn a_notch_passing_within_a_tolerance_outside_a_balls_seam_corner_cuts_it() {
             assert!((v - want).abs() <= 1e-8 * want, "{label}: {v} vs {want}");
         }
     }
-    log.expect(&[], false);
+    log.expect(&[], true);
 }
 
 /// A frustum of radius 3 at z = 0 to 0.5 at z = 1000, its seam on +x, less a round notch of
@@ -1223,7 +1250,7 @@ fn a_round_notch_overlapping_a_cones_seam_backwards_is_cut() {
     ) {
         one_solid_of(&cut, frustum - removed, "notch");
     }
-    log.expect(&[], false);
+    log.expect(&[], true);
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1367,7 +1394,14 @@ fn a_drill_grazing_the_seam_vertex_of_a_cut_balls_rim_cuts_it() {
             assert!((v - want).abs() <= 1e-7 * want, "{label}: {v} vs {want}");
         }
     }
-    log.expect(&[], false);
+    // Its defects, each to be cleared by a row proposed in research 81's "PR1j as built".
+    log.expect_known(
+        &[],
+        &[
+            ("d 0.000005 Subtract", "Seeds"),
+            ("d 0.00001 Subtract", "Seeds"),
+        ],
+    );
 }
 
 /// A cylinder of radius 10 + d standing flush on one of radius 10, d under the coincidence reach:
@@ -1438,6 +1472,7 @@ fn a_bore_starting_at_a_clipped_spheres_rim_opens_the_bottom() {
         let below = blk([-11.0, -11.0, base_z - 11.0], [22.0, 22.0, 11.0]);
         let target = go(&upper, &below, BooleanOp::Subtract);
         let target_volume = volume(&target);
+        let target_area = area(&target);
         let rim = (100.0 - base_z * base_z).sqrt();
         for &offset in offsets {
             let radius = rim + offset;
@@ -1468,8 +1503,40 @@ fn a_bore_starting_at_a_clipped_spheres_rim_opens_the_bottom() {
                 } else {
                     assert!(near(volume(&cut), want), "{label}: {}", volume(&cut));
                 }
+                // Beyond the reach the boundary tells the annulus apart (as the pin's check
+                // of this test does): the bore takes its disc of the bottom (all of it, and a
+                // zone of height `h` of the sphere, past the rim) and adds its wall of
+                // height `z0` and its top disc.
+                if offset.abs() > 1e-5 {
+                    let taken = PI * radius.min(rim).powi(2) + 2.0 * PI * 10.0 * h;
+                    let added = 2.0 * PI * radius * z0 + PI * radius * radius;
+                    let want = target_area + added - taken;
+                    assert!(near(area(&cut), want), "{label}: area {}", area(&cut));
+                }
             }
         }
     }
-    log.expect(&[], false);
+    // Rows proposed in research 81's "PR1j as built"; the sub-reach -5e-6 `LooseSpan` is
+    // cleared by PR1i's touch rule (04 12-01).
+    log.expect_known(
+        &[],
+        &[
+            (
+                "z -6, offset -0.0000125, seam [1.0, 0.0, 0.0] Subtract",
+                "NearWithoutBoundary",
+            ),
+            (
+                "z -6, offset 0.0000101, seam [1.0, 0.0, 0.0] Subtract",
+                "Trace",
+            ),
+            (
+                "z -6, offset 0.000011, seam [1.0, 0.0, 0.0] Subtract",
+                "Trace",
+            ),
+            (
+                "z -8, offset 0.0000125, seam [1.0, 0.0, 0.0] Subtract",
+                "Classify",
+            ),
+        ],
+    );
 }
