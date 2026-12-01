@@ -5,7 +5,8 @@
 //! curve the nets meet in, traced by the general intersector. Two net rounds turn the same
 //! way (row `BL61`): where the intersector declines (the rounds touch, tangent, where they
 //! meet the shared support, a region it cannot prove loop-free), the mitre is the pin's
-//! march of the two nets, sampled ([`Owed::RibTrace`]).
+//! march of the two nets, sampled ([`Owed::RibTrace`], or [`Owed::RibTangentEnd`] at a
+//! tangent end).
 //!
 //! | pin (`fillet_geom/p4.rs`, `blend_corner`) | here |
 //! |---|---|
@@ -480,9 +481,10 @@ fn crossing(
 }
 
 /// [`net_mitre`]'s rib where the intersector declines: the pin's march of the two surfaces
-/// (`srf_srf_intersection`, [`crate::rib_march`]) from the shared rails' crossing to the
-/// side point, sampled and owed its certificate ([`Owed::RibTrace`], the pin's
-/// `fillet_geom`). `None` where the rails do not cross within `reach` or the march finds
+/// (`srf_srf_intersection`, [`crate::rib_march`]) from the side point to the shared rails'
+/// crossing, sampled and owed its certificate ([`Owed::RibTrace`], the pin's
+/// `fillet_geom`; [`Owed::RibTangentEnd`] where the crossing is a tangent end, as
+/// [`crate::rib_march`] closes on it). `None` where the rails do not cross within `reach` or the march finds
 /// no rib between the two.
 fn marched_mitre(
     n: &Nets<'_>,
@@ -538,8 +540,14 @@ fn marched_mitre(
         ts: [[ta, sa], [tb, sb]],
         sampled: Some(Arc::new(Recorded {
             acc,
-            basis: Basis::Sampled {
-                owed: Owed::RibTrace,
+            basis: if m.tangent_end {
+                Basis::Sampled {
+                    owed: Owed::RibTangentEnd,
+                }
+            } else {
+                Basis::Sampled {
+                    owed: Owed::RibTrace,
+                }
             },
         })),
     }))
