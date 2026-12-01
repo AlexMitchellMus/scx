@@ -11762,3 +11762,17 @@ on `t_fillets`; the amendment removes them from release.
 reject than `apart` for curved end faces (a pair is asked whenever neither face is a plane).
 
 Sources: the pin (`band_cuts.rs`, `round_room.rs`); 80 BL40 as built and its 04 row; 80 BL7a as built (open question 1). No outside source was read: the design reuses a certified test already ruled on, and the new reject (`apart`) is a plain half-space bound.
+
+## BL36b as built (12-01)
+
+**Outcome: no code change. BL36e (80 BL36e as built) already builds the row's cases; BL36b adds the missing closed-form test and closes the row.**
+- The row named 2893 (a chamfer rim past its wall, refused as `Section`). On c4c9bd06 every 2893 call is built or refused as the pin does: `-past-the-bottom#3` builds to truth (BL36e), `-across-the-whole-top-is-a-cone#3` builds to truth, the elliptical rim builds, and the two `-refused` calls are refused by the pin too (`trace_size`, `trace_too_tight`). No t_fillets or blend_replay call is refused as `blend_unrolled Section` for a chamfer rim; neither count file has one (the two `Section` rows left are `setback` rows of the corner solver).
+- The pin: a chamfer rim whose chord runs past its wall goes to the same `TrimAtCreases` as a round (`fillet_overflow.rs`): the cone sheet continued past the faces and cut at the crease. BL36e ported that on the crease path (cone about the edge axis, one boolean). BL36's `At::rim` (analytic roll, circles only, `RollWhy::Section` for a chord) is left as it is: a chamfer-only analytic roll would be a second implementation of a case the certified boolean path already covers, so there is none.
+
+**Test added** (`crates/scx-blend/tests/overflow.rs`): `a_disc_rim_chamfer_past_its_wall_is_a_cone_onto_the_bottom`. A disc R13 x 2, top rim chamfered 3 and 3: the cone `z = 12 - rho` uses up the wall and meets the bottom at rho = 12, the cone band running onto the plane square to the axis. Volume `338 pi - 286 pi / 3` to 1e-9 (closed form of the cone band and planes), 3 faces, the bottom rim at rho = 12, the body passes `scx_check` as a solid. This is BL36's disc round test with the chamfer. No test removed or changed; fillets_count and blend_replay_count are not re-blessed.
+
+**Counts.** No source changed, so no existing path costs more: the compiled kernel is identical to c4c9bd06, and the before/after `perf stat` instructions over t_fillets and blend_replay are equal by construction (not re-run).
+
+**Open.** `Chamfer::Angle` and unequal distances past the wall use the same crease path; no closed-form test beyond the equal case. A Q tilted against the axis stays refused.
+
+Sources: 80 BL36 and BL36e as built, the pin's `fillet_overflow.rs` (reference only). No outside source was read.
