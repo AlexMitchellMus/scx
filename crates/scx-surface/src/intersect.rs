@@ -148,13 +148,15 @@ impl CurveSurfaceHit {
 ///
 /// # Errors
 ///
-/// - [`SurfaceError::NurbsIntersection`] (Unsupported) when both are NURBS: not built
+/// - [`SurfaceError::NurbsIntersection`] (Unsupported) on a procedural surface: not built
 ///   yet, never an empty answer. A NURBS curve against an analytic surface is answered span
-///   by span (`nurbs_curve`, research 77 RY1); an analytic curve on a NURBS surface is
-///   searched by certified boxes over its Bézier patches (`nurbs_hits`, research 77 §6.3).
+///   by span (`nurbs_curve`, research 77 RY1); any curve on a NURBS surface is searched by
+///   certified boxes over its Bézier patches (`nurbs_hits`, research 77 §6.3), a NURBS curve
+///   Bézier piece by piece against them (research 80 `BO23g`).
 /// - [`SurfaceError::Undecided`] (Unsupported) where a NURBS curve's root near `t` cannot be
 ///   certified at the resolution, or the patch search cannot decide a box down to it (a ray
-///   through a pole): never a lost hit or an empty answer.
+///   through a pole, a NURBS curve flatter against the patch than the resolution resolves):
+///   never a lost hit or an empty answer.
 /// - [`SurfaceError::Exhausted`] when `budget` runs out, [`SurfaceError::Stopped`] when
 ///   `stop` is set; neither returns a partial answer.
 pub fn intersect_curve(
@@ -166,7 +168,7 @@ pub fn intersect_curve(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<CurveSurfaceHit>, SurfaceError> {
-    if let (Surface::Nurbs(n), false) = (s, matches!(c, Curve::Nurbs(_))) {
+    if let Surface::Nurbs(n) = s {
         return crate::nurbs_hits::intersect(c, ce, s, n, se, res, budget, stop);
     }
     let Some(target) = Target::of(s) else {
@@ -229,7 +231,7 @@ pub fn curve_on_surface(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<OnSurface, SurfaceError> {
-    if let (Surface::Nurbs(n), false) = (s, matches!(c, Curve::Nurbs(_))) {
+    if let Surface::Nurbs(n) = s {
         let hits = crate::nurbs_hits::intersect(c, ce, s, n, se, res, budget, stop)?;
         let overlaps: Option<Vec<Extent1d>> = hits
             .iter()

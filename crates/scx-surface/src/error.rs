@@ -127,9 +127,9 @@ pub enum SurfaceError {
     /// Building a procedural surface failed (its `to_nurbs` past the net or its `transformed`
     /// image): a context frame over the [`ProceduralError`], whose kind it has.
     Procedural(ProceduralError),
-    /// A curve-surface intersection of a NURBS curve with a NURBS surface: not built yet (a
-    /// NURBS curve on an analytic surface is, and an analytic curve on a NURBS surface).
-    /// Named, never an empty answer.
+    /// A curve-surface intersection with a procedural surface's definition: not built yet
+    /// (every curve against an analytic or a NURBS surface is; a NURBS curve against a NURBS
+    /// surface since research 80 `BO23g`). Named, never an empty answer.
     NurbsIntersection,
     /// A curve-surface intersection that the certified search could not decide near the
     /// curve's parameter `t`: on a NURBS surface, a box down to the resolution that nothing
@@ -252,7 +252,7 @@ impl fmt::Display for SurfaceError {
             Self::Nurbs(_) => f.write_str("the NURBS surface could not be built or edited"),
             Self::Procedural(_) => f.write_str("the procedural surface could not be built"),
             Self::NurbsIntersection => {
-                f.write_str("intersecting a NURBS curve with a NURBS surface is not built yet")
+                f.write_str("intersecting a curve with a procedural surface is not built yet")
             }
             Self::Undecided { t } => write!(
                 f,

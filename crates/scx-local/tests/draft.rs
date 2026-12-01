@@ -682,13 +682,14 @@ fn an_oblique_draft_past_a_nurbs_walled_hole_traces_and_keeps_clear() {
     assert!(walls.contains(&g), "{g:?}");
 }
 
-/// `LO11n` typed limit: the square-holed block of the test above with its top also a NURBS
-/// image. Drafted, the side's top edge is a traced NURBS curve; a wall's section crosses
-/// the top's surface, a NURBS curve against a NURBS surface both ways (the section against
-/// the top, the top edge against the wall), which no intersector here meets: refused as
-/// `EdgeCut`, naming the side, the wall and the edge, not answered by sampling.
+/// `LO11n` truth with a NURBS top: the square-holed block of the test above with its top also
+/// a NURBS image. Drafted, the side's top edge is a traced NURBS curve, and a wall's section
+/// crosses the top's surface: a NURBS curve against a NURBS surface both ways, searched since
+/// 80 `BO23g`. The geometry is the test above's, so the answer is too: at 30 degrees the side
+/// breaks through, naming the side and a wall with the bound for that wall's box; at 5
+/// degrees it keeps clear, V = 32000 - 80 - 8000 tan 5.
 #[test]
-fn a_nurbs_section_across_a_traced_nurbs_edge_is_refused_typed() {
+fn a_draft_through_a_nurbs_hole_under_a_nurbs_top_is_refused_naming_both() {
     let (body, side, walls) = square_holed(36.0, 19.0);
     let top = body
         .faces()
@@ -699,22 +700,34 @@ fn a_nurbs_section_across_a_traced_nurbs_edge_is_refused_typed() {
         .unwrap()
         .id();
     let body = with_nurbs_images(&body, &[top], 2.0);
-    let r = draft(&body, &[side], &floor(), up(), 30.0 * DEG);
-    let Err(LocalError::Unsupported(LocalCause::Draft(DraftUnsupported::EdgeCut {
+    let DraftRefusal::BreaksThrough {
         face,
-        other,
-        edge,
-    }))) = r
+        hole: g,
+        clear,
+    } = refusal(draft(&body, &[side], &floor(), up(), 30.0 * DEG))
     else {
-        panic!("not an edge-cut refusal: {:?}", r.map(|d| d.report.work));
+        panic!("not a break-through");
     };
     assert_eq!(face, side);
-    assert!(walls.contains(&other), "{other:?}");
-    // the edge is the drafted body's, the side's traced top edge: not one of the hole's
-    assert!(
-        body.edge(edge).is_none()
-            || !walls
-                .iter()
-                .any(|&w| body.face(w).unwrap().uses().any(|u| u.edge().id() == edge))
+    assert!(walls.contains(&g), "{g:?}");
+    let near_x = body
+        .face(g)
+        .unwrap()
+        .bounding_box()
+        .unwrap()
+        .max()
+        .x
+        .round();
+    let truth = fmath::atan((40.0 - near_x) / 20.0);
+    let clear = clear.unwrap();
+    assert!(clear <= truth && clear > truth - 1e-6, "{clear} {truth}");
+    let t = 5.0 * DEG;
+    drafted(
+        &body,
+        &[side],
+        &floor(),
+        up(),
+        t,
+        32000.0 - 80.0 - 8000.0 * fmath::tan(t),
     );
 }
