@@ -119,7 +119,7 @@
 324-fillet-over-hole-overlap#3 built truth pin=built -
 3276-chamfer-edge-of-1mm-protrusion-on-joined-l#3 built truth pin=built -
 334-fillet-top-outline-after-concave-rounds#3 built truth pin=built -
-3369-fillet-edge-ends-on-tangent-seam#3 setback - pin=built Crowded
+3369-fillet-edge-ends-on-tangent-seam#3 built truth pin=built -
 3655-chamfer-edge-order-box#3 built truth pin=built -
 3753-circular-pattern-of-hole-and-its-rim-chamfer#3 built truth pin=built -
 3779-chamfer-all-spline-spans#3 built - pin=built -
