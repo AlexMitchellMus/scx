@@ -32,6 +32,10 @@ pub enum Claim {
     EndsAtVertex(EdgeEnd),
     /// A predicate: the body is valid and its faces point outward.
     Outward,
+    /// An edge use at a tangent end, backward (research 80 `BL52d`): the balls its round
+    /// stands for there are within the bound of tangent to both supports. It does not bound
+    /// the distance from the exact round, which the singular system there does not give.
+    BackwardTangent,
 }
 
 /// An end of an edge.

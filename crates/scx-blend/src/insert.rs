@@ -1312,7 +1312,9 @@ fn refuse_ends(
                             CornerEvent::Turn(_)
                             | CornerEvent::Ball
                             | CornerEvent::Facet
-                            | CornerEvent::Apex,
+                            | CornerEvent::Apex
+                            // a vanishing end has no rib to set back (research 80 `BL52d`)
+                            | CornerEvent::End(EndKind::Vanishes),
                         )) => {}
                         Some(CornerRoute::ViaSetback { .. })
                             if fills.iter().any(|(v, _)| v == vertex) => {}
@@ -1462,6 +1464,14 @@ impl Insert<'_> {
             for (r, f) in got.iter().enumerate() {
                 let mut pair = [None, None];
                 for (k, (slot, end)) in pair.iter_mut().zip(f.ends()).enumerate() {
+                    // a round that vanishes at its vertex (research 80 `BL52d`): its rails
+                    // end at one vertex, its rib there collapsed
+                    if let FaceEnd::Corner { vertex } = end
+                        && self.vanishes(*vertex)
+                    {
+                        *slot = Some(self.vanished(f, k, *vertex)?);
+                        continue;
+                    }
                     *slot = Some(match end {
                         FaceEnd::Join { vertex, rib } => self.shared(*vertex, None, rib)?,
                         FaceEnd::Rounded { vertex, slot, rib } => {
@@ -1698,11 +1708,14 @@ impl Insert<'_> {
                     continue;
                 }
                 let over = r.over();
-                let bound =
-                    use_bound(r.bound(), tol).map_err(|Uncertified| InsertError::Unbounded {
-                        edge: f.edge(),
-                        face: r.face(),
-                    })?;
+                let bound = match backward_of(f) {
+                    Some(back) => backward_bound(r.bound(), back),
+                    None => use_bound(r.bound(), tol),
+                }
+                .map_err(|Uncertified| InsertError::Unbounded {
+                    edge: f.edge(),
+                    face: r.face(),
+                })?;
                 let closed = ends[0] == ends[1];
                 let mut cuts = Vec::new();
                 for v in if closed { &ends[..1] } else { &ends[..] } {
@@ -2913,9 +2926,32 @@ impl Insert<'_> {
             .ok_or(bad)
     }
 
+    /// The collapsed rib at end `k` of `f`, vanishing at `at` (research 80 `BL52d`): an edge
+    /// that stands at the vertex both rails end at.
+    fn vanished(&mut self, f: &BlendFace, k: usize, at: VertexId) -> Result<EdgeId, InsertError> {
+        let [r0, _] = f.rails();
+        let over = r0.over();
+        let p = r0
+            .curve()
+            .point(if k == 0 { over.min() } else { over.max() });
+        let v = self.vertex_at(at, p, None)?;
+        let id = self
+            .draft
+            .add_edge(EdgeGeom::new(EdgeShape::Collapsed, [v, v]))?;
+        self.draft.derive(id, Origin::Edge(f.edge()))?;
+        Ok(id)
+    }
+
+    /// Whether the rounds at `v` vanish there ([`EndKind::Vanishes`]).
+    fn vanishes(&self, v: VertexId) -> bool {
+        self.plan.corner(v).map(crate::Corner::kind) == Some(CornerKind::End(EndKind::Vanishes))
+    }
+
     /// Adds `f`'s face on its rails and ribs: rail 0, the end rib, rail 1 back, the start
     /// rib back, counter-clockwise in its uv, on support 0's sides. A mitred end (row `BL22`)
-    /// takes its chain of ribs, `chains` at that end, in place of the one rib.
+    /// takes its chain of ribs, `chains` at that end, in place of the one rib; a vanishing
+    /// end (research 80 `BL52d`) none.
+    #[allow(clippy::too_many_arguments)]
     fn add_face(
         &mut self,
         f: &BlendFace,
@@ -3014,6 +3050,32 @@ impl Insert<'_> {
                         return Ok(vec![u]);
                     }
                     Ok(vec![EdgeUse::new(id, sense, pc(rib.on_blend(), over))])
+                }
+                // a vanishing end (research 80 `BL52d`): the rails meet at one vertex, the
+                // rib collapsed there, its pcurve the net's section from rail to rail
+                (Some(FaceEnd::Corner { .. }), None) if from == to => {
+                    let id = ribs.get(k).copied().ok_or_else(|| bad.clone())?;
+                    if edge_ends(id) != Some([from, to]) {
+                        return Err(bad);
+                    }
+                    let [r0, r1] = f.rails();
+                    let u = if k == 0 {
+                        r0.over().min()
+                    } else {
+                        r0.over().max()
+                    };
+                    let (v0, v1) = (r0.on_blend().point(0.0).y, r1.on_blend().point(0.0).y);
+                    let (va, vb) = if k == 0 { (v1, v0) } else { (v0, v1) };
+                    let dir = if vb >= va { 1.0 } else { -1.0 };
+                    let line =
+                        Line2::new(Point2::new(u, 0.0), scx_num::vector2d::Vec2::new(0.0, dir))
+                            .map_err(|_| bad.clone())?;
+                    let over = Extent1d::new(dir * va, dir * vb).ok_or(bad)?;
+                    Ok(vec![EdgeUse::new(
+                        id,
+                        Sense::Forward,
+                        pc(&Curve2::Line(line), over),
+                    )])
                 }
                 _ => Err(bad),
             }
@@ -3763,6 +3825,39 @@ fn use_bound(bound: Option<f64>, tol: f64) -> Result<Option<Arc<Recorded>>, Unce
 
 /// A use whose bound is not certified, or not a length.
 struct Uncertified;
+
+/// Where `f` runs on over closing pieces at a tangent end ([`TraceEnd::Vanishes`]), their
+/// backward bound ([`scx_surface::blend::BlendNet::backward`]).
+///
+/// [`TraceEnd::Vanishes`]: crate::trace::TraceEnd::Vanishes
+fn backward_of(f: &BlendFace) -> Option<f64> {
+    match f.surface() {
+        Surface::Procedural(p) => match p.definition() {
+            scx_surface::Definition::Blend(b) => b.base().backward(),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The recorded bound of a rail's use that runs on over closing pieces (research 80
+/// `BL52d`): `forward` certified over the spans, `back` backward over the pieces, so the
+/// whole is unproven, its certificate saying it is a backward bound
+/// ([`Claim::BackwardTangent`]), its accuracy the larger. Refused where `forward` is not
+/// certified.
+fn backward_bound(forward: Option<f64>, back: f64) -> Result<Option<Arc<Recorded>>, Uncertified> {
+    let b = forward.ok_or(Uncertified)?;
+    let acc = Accuracy::new(Length::from_mm(b.max(back))).ok_or(Uncertified)?;
+    Ok(Some(Arc::new(Recorded {
+        acc,
+        basis: Basis::Unproven(Cert {
+            claim: Claim::BackwardTangent,
+            bound: Length::from_mm(back),
+            method: Method::Interval,
+            reads: Reads::NONE,
+        }),
+    })))
+}
 
 /// A use's image and its recorded bound (`None` within the tolerance).
 type Placed = (UseGeom, Option<Arc<Recorded>>);

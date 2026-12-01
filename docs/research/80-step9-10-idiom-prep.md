@@ -9634,3 +9634,52 @@ over SW1's short-piece band. The band is clean, so this is a probe test and no c
 - **Work counts.** No code path changed: none added.
 - **Checks.** `cargo fmt --all -- --check` clean; `cargo clippy -p scx-offset --all-targets -- -D warnings`
   `Finished`; `cargo nextest run -p scx-offset -E 'test(named_across_the_band)'`: 2 passed; xtask lint passed.
+
+## BL52d as built (12-01)
+
+BL52c's closing piece is wired through trace, net, geometry and insert. Its accuracy is recorded as what it is: a **backward** bound. Near an ill-conditioned tangent end a backward bound does not bound the forward error, so a call is unrefused only once a forward truth check passes for it.
+
+**What is built.**
+- **Trace.** A new `TraceEnd::Vanishes { vertex }`. One small function, `vanishing`, marks the tangent ends of an edge; a tangent end that is also a join stays refused (`TangentEnd`). The march's failure arm calls `Tracer::close`, which inverts the vertex on each support and calls `Blend::tangent_close`. `Run` keeps the closes (`Run::closes`, `Run::backward`), and the rails run on over the chord (`rail_curve_closed`).
+- **Net.** `SpanProof::Closing { gap, sampled }`, with `CLOSE_SPANS = 4` spans for each closing piece (`BlendNet::closed`). The sections are built from the chord's straight feet (`station::feet_at`).
+  - `BlendNet::bound` is `None` once any span is closing. `bound_open` is the forward bound of the rest, and `backward` is the largest `gap / 2`.
+  - `Procedural::new` reads a closing net as `NetProof::Unproven` (bound infinite), not `Certified`.
+- **Plan and route.** `EndKind::Vanishes` applies where every blended edge's run vanishes at the vertex, on both rails. It is built for one edge. Where two or more rounds vanish at one vertex it is `Unsupported { row: "BL52d" }`, because nothing yet builds their meeting.
+- **Geometry.** A vanishing end is `EndAt::Corner(v)` (no new `FaceEnd`). A run with closes takes the net path, never the exact round. The rail bound is `bound_open` plus the run's bound.
+- **Insert.** The two rails share one new vertex at `v`. The rib there is a `Collapsed` edge whose blend-side use is the net's section line from rail to rail. The rail uses are recorded `Basis::Unproven(Cert { claim: BackwardTangent, bound: gap / 2, method: Interval })`, with accuracy `max(forward, backward)`.
+- **Record.** `Claim::BackwardTangent` (wire tag 6, `backward_tangent`; content word 6).
+
+**Forward truth check (local measurement, not committed).** This compares each built blend face, on a grid of 2001 x 17 points graded toward both `u` ends, against the exact rolling-ball envelope of the body's two cylinders. The envelope's spine is the intersection of the cylinders' offsets, solved in closed form. The forward error at a point is `| dist(p, spine) - r |`; "rail off its support" is the rail points' distance from the cylinder.
+
+| call | outcome | forward error (worst / at the ends) | rail off its support | volume |
+|---|---|---|---|---|
+| tee-equal | **built** | 1.5e-9 / 1.5e-9 (3 faces: 1.5e-9, 1.5e-12, 6.0e-11) | 1.4e-9 | 15727.078235 (no volume truth; the pin gives the same) |
+| equal-tube-tee | refused: `Unsupported` BL52d (two rounds vanish at vertex 4) | - | - | truth [75823, 76020] not reached |
+| edge-tangent | refused: `End(RunsOut)` at vertex 2, BL10 | - | - | truth [9395, 9622] not reached |
+| peg r2 | refused: as edge-tangent | - | - | - |
+| peg r1.5 / r3 | refused: as edge-tangent | - | - | - |
+| y-120 | refused: `ViaSetback` (ball, not planar) | - | - | stays refused (BL52b) |
+
+- **Tee-equal passes.** Its forward error is at most 1.5e-9 over the whole face, including the tangent ends, against the default zone of 1e-5. Its backward bound is about 1e-11.
+- **The three single-edge calls now pass the tangent end.** They then stop at their other end, vertex 2. There edge 1's run has rail 0 ending on a support boundary and rail 1 running out, which is a run-out end `runout::end_face` does not cut (row BL10). That refusal is not this row's.
+- **y-120** now reaches its corner and is refused there as a setback. It was unsupported at the trace before.
+
+**Why edge-tangent and peg r2 print identical numbers.** Their inputs are byte-identical bodies making the same `blend_dropping` call: edges 15 and 1 at r 2, picked in the other order. So the trace and the close are the same. Their truths differ. Edge-tangent has a volume interval; peg r2 has invariants only (bbox (0,0,0)..(48,16,20), G1 seams, no corner patch).
+
+**Counts** (fillets corpus, 0 MISSED before and after):
+- tee-equal: unsupported to built.
+- y-120: unsupported to setback.
+- Every other call lands as before.
+
+**Tests.**
+- Added `closes_an_equal_tee_net_and_rails_at_the_tangent_point` (scx-surface `blend::close::tests`). It closes the tee's net over [1e-3, 0.2] to 0 and checks that:
+  - `bound` is `None`, `bound_open` is the open net's, and `backward = gap / 2`;
+  - there are `CLOSE_SPANS` closing spans;
+  - the domain starts at 0, and every net point at `u = 0` is within 1e-9 of `(0, 0, R)`;
+  - `rail_curve_closed` with no spans is `None`.
+- No test removed or changed.
+
+**Open.**
+1. Two rounds vanishing at one vertex (equal-tube-tee): their rails meet at one point from two faces.
+2. The run-out end at the pegs' and edge-tangent's vertex 2 (BL10).
+3. A committed forward check: the measurement above runs only in a local patch.

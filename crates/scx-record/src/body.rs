@@ -164,6 +164,7 @@ tags! {
         EndsAtStart = 3, "ends_at_start";
         EndsAtEnd = 4, "ends_at_end";
         Outward = 5, "outward";
+        BackwardTangent = 6, "backward_tangent";
     }
 }
 
@@ -317,6 +318,7 @@ fn put_cert<S: Sink>(w: &mut S, c: &Cert) -> Result<(), WriteError> {
         Claim::EndsAtVertex(EdgeEnd::Start) => ClaimKind::EndsAtStart,
         Claim::EndsAtVertex(EdgeEnd::End) => ClaimKind::EndsAtEnd,
         Claim::Outward => ClaimKind::Outward,
+        Claim::BackwardTangent => ClaimKind::BackwardTangent,
     });
     w.f64(c.bound.mm())?;
     w.tag(match c.method {
@@ -526,6 +528,7 @@ fn take_cert<R: Source>(r: &mut R) -> Result<Cert, ReadError> {
         ClaimKind::EndsAtStart => Claim::EndsAtVertex(EdgeEnd::Start),
         ClaimKind::EndsAtEnd => Claim::EndsAtVertex(EdgeEnd::End),
         ClaimKind::Outward => Claim::Outward,
+        ClaimKind::BackwardTangent => Claim::BackwardTangent,
     };
     let bound = Length::from_mm(r.f64()?);
     let method = match r.tag()? {

@@ -703,7 +703,7 @@ fn face(
                         bracket: [_, t_out],
                     } => t_out,
                     TraceEnd::RunsOut { t: at } => at,
-                    TraceEnd::Join { .. } => t,
+                    TraceEnd::Join { .. } | TraceEnd::Vanishes { .. } => t,
                 };
                 if !(out * (reached - t) >= 0.0) {
                     return Err(GeomError::CapShort { edge: e, face });
@@ -770,6 +770,11 @@ fn face(
         if let Some(Some(f)) = run_out.get(end) {
             return EndAt::Cut(v, *f);
         }
+        // a round that vanishes at the vertex (research 80 `BL52d`): no rib, both rails end
+        // at the vertex (insert reads the plan's kind)
+        if kind == Some(CornerKind::End(EndKind::Vanishes)) {
+            return EndAt::Corner(v);
+        }
         // a plane cliff (row BL12): the rail on the shared face runs on, the rail on the
         // pinched face leaves onto its cliff (or runs on to it, a cliff square to the edge),
         // and the cliff cuts the round
@@ -822,7 +827,8 @@ fn face(
         return Err(GeomError::Empty { edge: e });
     };
     let overs = [o0, o1];
-    let exact = run.exact().and_then(|round| {
+    let closing = run.closes().iter().any(Option::is_some);
+    let exact = run.exact().filter(|_| !closing).and_then(|round| {
         let [s0, s1] = blend.supports();
         let rails = [(s0, o0), (s1, o1)].map(|(s, over)| analytic_rail(run, s, over, tol));
         match rails {
@@ -1431,6 +1437,34 @@ impl Ctx<'_> {
         }
     }
 
+    /// The blend's net over `along`, run on over the run's closing pieces (research 80
+    /// `BL52d`): built over the spans, then closed.
+    fn closing_net(
+        &self,
+        along: Extent1d,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<scx_surface::blend::BlendNet, NetError> {
+        let closes: Vec<_> = self.run.closes().into_iter().flatten().collect();
+        let open = closes.iter().try_fold(along, |a, c| {
+            let [t0, t1] = c.t();
+            if t1 > t0 {
+                Extent1d::new(a.min(), t0)
+            } else {
+                Extent1d::new(t0, a.max())
+            }
+        });
+        let open = open.ok_or(NetError::Refused)?;
+        let net = self
+            .blend
+            .to_nurbs(open, self.tol, self.fit, budget, stop)?;
+        if closes.is_empty() {
+            Ok(net)
+        } else {
+            net.closed(&closes)
+        }
+    }
+
     fn on_net(
         &self,
         along: Extent1d,
@@ -1442,10 +1476,13 @@ impl Ctx<'_> {
         let e = self.edge();
         let orient = GeomError::Orient { edge: e };
         let net = self
-            .blend
-            .to_nurbs(along, self.tol, self.fit, budget, stop)
+            .closing_net(along, budget, stop)
             .map_err(|cause| GeomError::Net { edge: e, cause })?;
-        let net_bound = net.bound();
+        // over closing pieces (research 80 `BL52d`) the net and rails are certified forward
+        // only before them; insert records the pieces' backward bound
+        let net_bound = net
+            .bound()
+            .or_else(|| net.backward().and_then(|_| net.bound_open()));
         let procedural = |s: BlendSurface| {
             Procedural::new(Definition::Blend(s))
                 .map_err(|cause| GeomError::Surface { edge: e, cause })

@@ -1308,9 +1308,14 @@ impl Procedural {
         }
         let (net, bound) = build(&def, None, None)?;
         // A blend's unproven span has no `Ended` of its own: its cause is
-        // `BlendNet::undecided`, and the bound is infinite.
+        // `BlendNet::undecided`, and the bound is infinite. So is a closing span's
+        // (`BlendNet::backward`, research 80 `BL52d`): its gap is a backward bound only.
         let ended = match &def {
-            Definition::Blend(b) if b.base().undecided().is_some() => Ended::Floor,
+            Definition::Blend(b)
+                if b.base().undecided().is_some() || b.base().backward().is_some() =>
+            {
+                Ended::Floor
+            }
             Definition::Offset(o) => match o.proof() {
                 OffsetProof::Unproven { ended, .. } => ended,
                 OffsetProof::Certified => Ended::Within,
