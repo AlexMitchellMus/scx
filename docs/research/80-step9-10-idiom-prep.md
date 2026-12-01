@@ -8680,6 +8680,7 @@ counted.
 |---|---|---|---|---|
 | BO23e | `edge_foot` reads a NURBS edge by `Curve::invert_within` (budget and stop the Boolean's), hull cull kept in front; the 3 `Defect(Build)` (sweeps/793 coils) and the `Defect(Loops)` (booleans/21687#7) it exposes found and fixed, and the 3 budget runs either built or kept refused by name, so no call lands worse; per-call time and work before/after, and the harness's mass cost on the new bodies measured (if `scx_mass` dominates, a separate MA row, not this one) | the 33 built above, first wall lifted for all 94 | RY4 (built) | Opus |
 | MA8 | NURBS face quadrature per patch (or a cached span lookup) instead of the general jet at every node: booleans/4505 spends ~100 s measuring volume and area after BO23e, setting t_booleans wall time (137 s vs 54 s base). | Same mass results to 1e-8; t_booleans back near base. | BO23e | Opus |
+| BO23e-b | The lift held back from BO23e (`bo23e` 75763f62): `edge_foot` reads a NURBS edge by `Curve::invert_within`. With it, a vertex's foot found on a traced NURBS edge leads imprint to `Defect(Loops)` where the edge was refused `nurbs` before: ops_cases `a_hole_crossing_equal_holes_a_hair_off_their_axes_cuts_a_drilled_cube` (crossfire), and the algebra tori (`absorption`, `distributivity` parts 0, 2 and 3, `partition_as_a_union`: `Defect(Loops)`, `Defect(NoVolume)`, volume and area off by about 1e-9 relative). Find why the foot's contact breaks the loops, fix it, then lift. | The 3 sweeps/793 coils, 561 coil start and 4505 built; 3936 and 561 loft end refused by name; 21687#7 `no_exact_pcurve`; may also reach 968 ×2 and threads/4149, which stop at this wall after BO23g. | BO23e-a | Opus |
 | BO23f | The general intersector's branch certificate closed to the asked tolerance (refine or re-fit the span whose on-surface or to-intersection bound is over it) instead of returning a looser branch; long helices (thousands of control points) in budget | 42 `Uncertified`: 37 Cylinder/NURBS threads and coils, 4 Cone/NURBS chamfered threads, sweeps/4683; what each meets next re-surveyed in the row | BO23e | Opus |
 | BO23g | `intersect_curve` for a NURBS curve against a NURBS surface: Bézier pieces of the curve against Bézier patches, hull culling and certified roots as `nurbs_hits`, undecided refused by name (lifts 77 Q5) | 13 at `given`: the 5 refused there today (sweeps/1856#108, 968 ×2, tessellation/1615, threads/4149) and the 8 behind the first wall | none for the 5; BO23e for the 8 | Opus |
 | BO23h | Residue after BO23e-g, re-surveyed first: `Unresolved` subdivisions (sweeps/5037, ladder/04/012), the end root on a NURBS face (sweeps/1391), the fitted pcurve (booleans/3011#11) | 4 | BO23e-g | Opus |
@@ -11583,3 +11584,42 @@ the gate runs it): 486 passed, 11 skipped; main's algebra binary on the same hos
 changed, so no difftest.
 
 Open: the one-case families (ruling above); XT12g.
+## BO23e-a as built (12-01)
+
+BO23e lifted `edge_foot` to read NURBS edges and fixed what that exposed. With the lift, a vertex's foot on a traced
+NURBS edge led imprint to `Defect(Loops)` in ops_cases' crossfire and the algebra tori, so the lift is held as
+BO23e-b. BO23e-a lands the rest; `edge_foot` keeps its refusal of a NURBS edge.
+
+- **A curve along a patch's edge (`scx-surface/nurbs_hits.rs`).** A curve lying along a patch's clip edge was cut
+  to the floor along its whole length (about 1M pieces), which exhausted the budget. A piece whose foot is past the
+  clip by no more than the tolerance (`near_inside`: |delta| plus the overshoot times |S_u| or |S_v|) is now kept
+  whole. After `ALONG_PIECES` (32768) kept pieces whose feet leave the patch, the search returns `Undecided`, and the
+  face refuses with `Unsupported::Nurbs`.
+- **Off surface within coincidence (`imprint.rs`).** An edge's curve off a face's surface by no more than their
+  coincidence (21687#7 under the lift: 1.125e-5 inside 4e-5) is `Unsupported::Pcurve` (`no_exact_pcurve`), not
+  `Defect(Loops)`. Raising the edge's accuracy instead was tried: it exposed a `classify_seeds` defect.
+- **Work only over the span (`scx-mass/face.rs`, `scx-curve/nurbs_invert.rs`).** Mass's `derivative_rounding` finds
+  its first span by binary search. Inversion builds its pieces only over the search interval, one unit a piece.
+- **Boundary area.** BO23e cut each NURBS pcurve at its knots from the first refinement. That cost the algebra torus
+  sample 56% more work (218.5G to 341.3G instructions), and EC2's adaptive pass (`adapt_sign`) already decides the
+  400-span loop, so the split is dropped; the test stays.
+
+**Counts (t_booleans).** booleans/4829#6 and sweeps/4305#6 go from `exhausted` to `unsupported nurbs`. No other
+call changes.
+
+**Work (instructions, median of 3, one host).**
+
+| Case | main 998c5344 | BO23e-a |
+|---|---|---|
+| booleans/4829 | 594.2G | 85.85G |
+| sweeps/4305 | 612.5G | 109.92G |
+| sweeps/4280 (built, unchanged) | 16.61G | 16.45G |
+| booleans/4505 (unchanged) | 79.09G | 79.07G |
+| algebra `partition_as_a_union`, sample 1 (tori) | 218.48G | 218.48G |
+| api_cases poles test | 2323.4G | 2323.6G (with the span split; unchanged by its removal) |
+
+- For: two budget runs end refused by name at a fifth to a seventh of the work; nothing else changes.
+- Against: the cap is a count, not a proof; a curve along a patch's edge is still not decided from the foot's
+  derivative.
+- **Tests.** Added `a_nurbs_loop_of_many_spans_has_its_area_decided` (scx-brep; it now guards `adapt_sign`). None
+  changed or removed. `booleans_count.txt` re-blessed (the two lines above).
