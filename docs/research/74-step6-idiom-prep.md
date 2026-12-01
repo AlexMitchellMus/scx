@@ -15001,3 +15001,35 @@ So the route below is our own, from these three pieces in scx idiom (`revolve_sh
 - None removed.
 
 **Open.** A turn across the body's own axis (12 cases) and a leaning torus slide (3) need envelope face kinds; the bull-nose path's union waits on the Boolean's torus pairs.
+
+## MR1o as built (12-01)
+
+**Row.** `cube-turned-a-hair` far refused `LooseSpan`; the row proposed moving the contact stage into the pair's local frame, as MR1f did for SSI (74 §85.6).
+
+**What the pin does.** The pin translates both operands by minus the centre of their joint box for the whole Boolean when that centre is more than 1000 from the origin (`merge/p1.rs` `temporary_brep_transform`). For near-coincident straight edges it relates them only under a certified Hausdorff bound (`merge/coincident_edges.rs` `certified_line_gap`).
+
+**Measured first: the local frame is not the cause.** The contact stage's edge-face pair was moved into the local frame (MR1f's origin rule, exact by Sterbenz, for `intersect_curve` and `curve_on_surface`). `Local` was taken for every pair of the case, and the far Union still refused the same way: `LooseSpan` on edge 6 of `a`. Diagnostics showed the following.
+- Edge `a`6 (a top edge of `a`) lies on `b`'s top face over `t ∈ [8.7e-6, 0.5000043]`. The upper end is where the face's uv window cut the line.
+- The same line crosses `b`'s side face 4, and the merge holds that crossing as a point, at `t = 0.5000056`. That is `1.3e-5` further along, beyond the `1e-5` reach.
+- Both numbers were computed in the local frame. The disagreement is in the input data. The far map rounded `b`'s top-face frame (which carries the window) and its side plane independently at `ulp(1e6)`. Where `a`6 crosses `b`'s top edge at θ = 0.001°, that `~1e-10` disagreement becomes `~1e-5` along the line.
+- No frame change removes rounding that is already in the operands. The same holds for the pin's whole-operation shift, since a shift by a 4s multiple is exact and keeps the rounding.
+- So the local-frame change was reverted (no added work, no effect). 74 §85.6's diagnosis is corrected here: the 1/θ amplification is real, but its source is the input's rounding, not the stage's arithmetic.
+
+**Built: a certified bridge for an open end** (`faceface.rs` `bridged`, called from `lying` only where it would otherwise refuse `LooseSpan`). A piece of a straight edge with one end open (cut by the window) is carried to the nearest merged point on the edge beyond that end when:
+- the open end and that point are both `Place::Boundary` of the face, within coincidence of one common straight boundary edge and inside it.
+
+Why this is certified: a segment's distance to a line is convex along the segment, and its foot runs between the ends' feet. So the whole gap lies within coincidence of the boundary edge, on the face's closure. This is the same convexity argument as the pin's `certified_line_gap`. Any other curve, a curved boundary edge, or no such point still refuses `LooseSpan` by name. There is no Unknown tier.
+- Decision (proposed ruling): bridge rather than widen the reach. For: it is exact about where it applies (line on straight edge), and it is certified by convexity. Against: it does not cover curved edges at a hair's angle. Adversarial check: a gap that leaves the boundary between its ends is impossible for a segment and a line (convexity), and a point beyond a corner fails "inside it" at one end.
+- `lying`'s cut gathering became a closure (`on_edge`) so the error path can re-read the edge's points. Same work on every other path.
+
+**Work counts** (main box, side-channel file counter, uncommitted). `bridged` runs only where `lying` used to return `LooseSpan`, so every case that built before does no more work. Across the full scx-boolean, scx-make and scx-offset suites (1120 tests) it ran 14 times:
+- 3 times in the far cube test, each bridged;
+- 11 times in five existing tests whose callers take a `LooseSpan` on the way, where it found no bridge (`None`), so the refusal and the result are unchanged. The cost there is at most two `place` calls before the same refusal: `a_boss_a_hair_past_a_cylinders_rim_joins` ×4, `a_boss_overhanging_a_frustums_rim_by_exactly_the_tolerance_joins`, `a_cut_whose_bottom_is_a_hair_above_a_stadium_holes_flat_side_removes_the_rest`, `a_pocket_tangent_to_a_bore_just_past_its_axis_cuts`, and `arcs_tangent_to_bowing_past_or_grazing_a_coplanar_box_face_join`.
+
+**Truth.** `crates/scx-boolean/tests/turned_cubes.rs` checks Union, Intersect and Subtract against the closed forms in place, turned and a million out. The overlap of the two squares is an octagon of area `8a²/(1+sin t+cos t)`. Each result is contract-checked under `Contacts::Refused`, and its volume is checked at relative `1e-10` plus a rounding slack for the far coordinates. Before: in place and turned held, and far refused `LooseSpan`. After: all three hold.
+
+**Tests.** Added `turned_cubes.rs`: `the_pair_holds_its_closed_forms_in_place`, `the_pair_holds_its_closed_forms_turned` and `the_pair_holds_its_closed_forms_a_million_out`. None changed. None removed.
+
+**Checks.** fmt clean; `clippy -p scx-boolean --all-targets -D warnings` clean; xtask lint clean. Full nextest of scx-boolean, scx-make and scx-offset: 1120 passed, 23 skipped. Full scx-difftest: 567 passed, 1 skipped. `booleans_count.txt` unchanged, so no re-bless.
+
+**Open.** A curve other than a line, or a curved boundary edge, crossing at a hair's angle still refuses `LooseSpan`. That needs a certified curve-to-edge gap bound (as BL52b's certificates do). The mirrored variant was not added.
