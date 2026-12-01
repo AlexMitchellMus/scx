@@ -128,6 +128,19 @@ pub enum TraceError {
         /// The spine parameter of the first station found past the fold.
         t: f64,
     },
+    /// A chamfer of held setbacks ([`Size::Setbacks`](scx_surface::blend::Size::Setbacks))
+    /// cannot be proved to stay in the wedge over the span `t` (research 80 row BL54): the
+    /// sign of `(n_1 x n_2) . T` (the supports' normals at the feet, the spine's tangent),
+    /// which orients the section's wedge, is not certified constant over the span. Where it
+    /// turns, the supports' tangent lines in the section meet on the far side of the chord
+    /// and the feet have left the wedge; the setbacks are then measured from a point that
+    /// is not the corner, and the chord can cut the faces.
+    LeavesWedge {
+        /// The edge.
+        edge: EdgeId,
+        /// The span's spine parameters, start and end.
+        t: [f64; 2],
+    },
     /// A face's region is not proved, so a rail cannot be told against it.
     RegionUnproved {
         /// The face.
@@ -232,6 +245,7 @@ impl TraceError {
             | Self::Stalled { .. }
             | Self::TangentEnd { .. }
             | Self::Folds { .. }
+            | Self::LeavesWedge { .. }
             | Self::Undecided { .. } => ErrorKind::Unsupported,
             Self::Exhausted(_) => ErrorKind::Exhausted,
             Self::Stopped => ErrorKind::Cancelled,
@@ -258,6 +272,7 @@ impl TraceError {
             Self::Stalled { .. } => "trace_stalled",
             Self::TangentEnd { .. } => "trace_tangent_end",
             Self::Folds { .. } => "trace_folds",
+            Self::LeavesWedge { .. } => "trace_leaves_wedge",
             Self::RegionUnproved { .. } => "trace_region_unproved",
             Self::Station { .. } => "trace_station",
             Self::Rail { .. } => "trace_rail",
@@ -326,6 +341,12 @@ impl fmt::Display for TraceError {
                 f,
                 "along edge {edge:?} the stations' planes fold at t = {t}: the ball's centre \
                  runs back along its path"
+            ),
+            Self::LeavesWedge { edge, t } => write!(
+                f,
+                "along edge {edge:?} the held setbacks cannot be proved to stay in the wedge \
+                 over t = {}..{}",
+                t[0], t[1]
             ),
             Self::RegionUnproved { face } => write!(f, "face {face:?}'s region is not proved"),
             Self::Station { edge, cause } => write!(f, "along edge {edge:?}: {cause}"),
