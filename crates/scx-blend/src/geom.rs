@@ -406,6 +406,16 @@ pub enum GeomError {
         /// The rail's face.
         face: FaceId,
     },
+    /// A closed edge's rail on `face` stops where its foot reaches the face's boundary with
+    /// no edge across it to leave onto (the face's own seam): a rail that runs on across a
+    /// seam of a NURBS support (its `uv` shifted by the closed direction's span) is not
+    /// built (research 80, `BL45c`).
+    AtSeam {
+        /// The traced edge.
+        edge: EdgeId,
+        /// The rail's face.
+        face: FaceId,
+    },
     /// A rail that runs out at an end face (row `BL35`) does not cross its support's edge on
     /// `face`, or crosses it beyond the edge's end ([`crate::runout`]).
     RunOut {
@@ -509,6 +519,7 @@ impl GeomError {
             | Self::RibTrace { .. }
             | Self::Crossing { .. }
             | Self::CapShort { .. }
+            | Self::AtSeam { .. }
             | Self::RunOut { .. }
             | Self::PoleEnd { .. }
             | Self::HandOff { .. }
@@ -535,6 +546,7 @@ impl GeomError {
             Self::RibTrace { .. } => "geom_rib_trace",
             Self::Crossing { .. } => "geom_crossing",
             Self::CapShort { .. } => "geom_cap_short",
+            Self::AtSeam { .. } => "geom_rail_at_seam",
             Self::RunOut { .. } => "geom_run_out",
             Self::PoleEnd { .. } => "geom_pole_end",
             Self::HandOff { .. } => "geom_hand_off",
@@ -580,6 +592,11 @@ impl fmt::Display for GeomError {
                 f,
                 "the rail along edge {edge:?} leaves face {face:?} before the cap at the \
                  smooth vertex: row BL16's overflow"
+            ),
+            Self::AtSeam { edge, face } => write!(
+                f,
+                "the rail along closed edge {edge:?} stops at face {face:?}'s seam instead of \
+                 running on across it"
             ),
             Self::RunOut { edge, face } => write!(
                 f,
@@ -728,6 +745,17 @@ fn face(
     // each rail's run: from where it leaves (the certified window's middle), else the middle
     // of the trace's bracket where it met its face's boundary, else the traced end
     let mut runs = run.rails();
+    // a closed edge's rail that met its face's boundary with no leave across it met the
+    // face's own seam
+    if verts.0 == verts.1 {
+        for (j, (traced, face)) in run.ends().iter().zip(run.faces()).enumerate() {
+            for (end, at) in traced.iter().enumerate() {
+                if matches!(at, TraceEnd::Boundary { .. }) && leave(j, end).is_none() {
+                    return Err(GeomError::AtSeam { edge: e, face });
+                }
+            }
+        }
+    }
     for ((j, r), traced) in runs.iter_mut().enumerate().zip(run.ends()) {
         for ((end, t), at) in r.iter_mut().enumerate().zip(traced) {
             if let Some(l) = leave(j, end) {
@@ -1768,9 +1796,14 @@ impl Ctx<'_> {
             }
         });
         let open = open.ok_or(NetError::Refused)?;
-        let net = self
-            .blend
-            .to_nurbs(open, self.tol, self.fit, budget, stop)?;
+        let net = self.blend.to_nurbs_across(
+            open,
+            self.run.joints(),
+            self.tol,
+            self.fit,
+            budget,
+            stop,
+        )?;
         if closes.is_empty() {
             Ok(net)
         } else {
