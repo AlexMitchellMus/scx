@@ -29,6 +29,22 @@
 //! and its seam edge are consumed and the far rim is replaced by the crossing. Every other
 //! edge of the body must stay clear of the `(rho, z)` box the roll changes.
 //!
+//! **Tangent roll-over (row `BL25`).** Where the strip's far edge `E2` runs on smoothly into
+//! a cylinder parallel to `E` (a rounded rim, a boss), the ball rolls over onto it, as the
+//! pin's whole-length tangent roll-over does (`fillet_tangent_rollover`: the support beyond
+//! the strip replaces the strip before the trace, the strip is consumed, and a convex ball
+//! larger than the round beyond is refused because its offset folds). Here the round is
+//! drawn directly in the same topology: its supports become the kept plane and that
+//! cylinder, its centre slides along the kept plane's offset until it lies at the
+//! cylinder's offset by the ball (`r1 ± r`, a quadratic; of the roots whose contact lies on
+//! the cylinder's face, the nearer one, the ball rolling on from where it stood), and its
+//! far rail is the contact line on the cylinder. The end faces' changed region is bounded
+//! by the hull of the corner, the feet, the contact and the meeting of the cylinder's
+//! tangents at the edge and the contact (the region is not convex when concave); the
+//! cylinder's face must be a strip of four edges with the contact on its end arcs. The
+//! round stays an exact cylinder ([`MadeFace::blend`](crate::MadeFace::blend)). A ball
+//! larger than the cylinder it would roll inside is refused as [`RollWhy::Folds`].
+//!
 //! **Checks.** Every refusal is decided before the draft is written, by name
 //! ([`RollWhy`]): each region the roll changes (on the kept face, the face across and each
 //! end face) is a convex quad, and no other edge of that face may cross it; each new end
@@ -153,6 +169,22 @@ pub enum RollWhy {
         /// The smooth edge.
         edge: EdgeId,
     },
+    /// The ball rolling over onto the cylinder `face` beyond a smooth edge is larger than the
+    /// cylinder it would roll inside: the cylinder's offset by the ball folds, so no ball
+    /// touches it there (row `BL25`). A refusal of the asked size, not a step to come.
+    Folds {
+        /// The cylinder beyond.
+        face: FaceId,
+    },
+}
+
+impl RollWhy {
+    /// Whether the overflow is refused as asked (no round of that size exists there), not
+    /// left to a later step.
+    #[must_use]
+    pub const fn refuses(self) -> bool {
+        matches!(self, Self::Folds { .. })
+    }
 }
 
 impl fmt::Display for RollWhy {
@@ -195,6 +227,12 @@ impl fmt::Display for RollWhy {
                 write!(
                     f,
                     "the face the round is off runs on smoothly across edge {edge:?}"
+                )
+            }
+            Self::Folds { face } => {
+                write!(
+                    f,
+                    "the ball is larger than the cylinder {face:?} it rolls over onto"
                 )
             }
         }
@@ -721,38 +759,43 @@ impl At<'_> {
         let dir = l.direction();
         let du = dir / dir.length();
         let (lift_on, lift_off) = if kon == 0 { (f0, f1) } else { (f1, f0) };
+        // a face across that is a cylinder tangent to the strip along its far edge: the ball
+        // rolls over onto it (row `BL25`), and the round is the one between the kept face and
+        // that cylinder
+        let beyond = match body.face(onto).map(scx_brep::Face::surface) {
+            Some(Surface::Cylinder(cy)) => {
+                let side_off = sides
+                    .get(1 - kon)
+                    .copied()
+                    .unwrap_or(scx_surface::blend::Side::Front);
+                let n_on = reading.n.get(kon).copied().unwrap_or(n0);
+                let n_off = reading.n.get(1 - kon).copied().unwrap_or(n1);
+                let feet = Feet {
+                    pm,
+                    centre: axis,
+                    du,
+                    n_on,
+                    n_off,
+                    side_off,
+                    r: rr,
+                };
+                Some(why!(self.rolled_over(cy, onto, far, u, &feet)))
+            }
+            _ => None,
+        };
+        let (axis, lift_on) = match &beyond {
+            Some(b) => (b.centre, b.foot - pm),
+            None => (axis, lift_on),
+        };
         let rail_on = why!(Line::new(l.origin() + lift_on, dir).map_err(|_| RollWhy::NotExact));
         let rail_off = why!(Line::new(l.origin() + lift_off, dir).map_err(|_| RollWhy::NotExact));
-        // the crossing with the plane across: `B ± w sqrt(r² - h²)` on the arc between feet
-        let p3 = why!(self.plane(onto));
-        let n3: Vec3 = p3.frame().z().into();
-        let q3 = p3.frame().origin();
-        if !(n3.dot(du).abs() <= 1e-9) {
-            return Ok(Err(RollWhy::NotStrip { face: off }));
-        }
-        let h = (axis - q3).dot(n3);
-        let s2 = rr * rr - h * h;
-        if !(s2 > tol * rr) {
-            return Ok(Err(RollWhy::NoCrossing));
-        }
-        let base = axis - n3 * h;
-        let w = du.cross(n3);
-        let (a_on, a_off) = (lift_on - lift, lift_off - lift);
-        let on_arc = |x: Point3| {
-            let v = x - axis;
-            let (aa, ab, bb) = (a_on.dot(a_on), a_on.dot(a_off), a_off.dot(a_off));
-            let (va, vb) = (v.dot(a_on), v.dot(a_off));
-            let d = aa * bb - ab * ab;
-            let c1 = (va * bb - vb * ab) / d;
-            let c2 = (vb * aa - va * ab) / d;
-            c1 >= -1e-9 && c2 >= -1e-9
+        let (cross, n3) = if let Some(b) = &beyond {
+            let cross =
+                why!(Line::new(l.origin() + (b.contact - pm), dir).map_err(|_| RollWhy::NotExact));
+            (cross, du)
+        } else {
+            why!(self.plane_crossing(onto, off, axis, du, pm, lift, [lift_on, lift_off], &l))
         };
-        let roots = [base + w * s2.sqrt(), base - w * s2.sqrt()];
-        let hits: Vec<Point3> = roots.into_iter().filter(|x| on_arc(*x)).collect();
-        let [x] = hits.as_slice() else {
-            return Ok(Err(RollWhy::NoCrossing));
-        };
-        let cross = why!(Line::new(l.origin() + (*x - pm), dir).map_err(|_| RollWhy::NotExact));
         // the new ends, where each rail meets the end planes
         let [g0, g1] = g;
         let gp = [why!(self.plane(g0)), why!(self.plane(g1))];
@@ -790,32 +833,50 @@ impl At<'_> {
         // the regions the roll changes, clear of every other edge of their faces
         let n_on: Vec3 = why!(self.plane(on)).frame().z().into();
         why!(self.clear_of(on, n_on, [p0, p1, r1, r0], &[e, t0, t1]));
-        why!(self.clear_of(onto, n3, [q0, q1, c1, c0], &[far, u0, u1]));
+        // on a cylinder beyond, the strip check of [`At::rolled_over`] stands for the quad's
+        if beyond.is_none() {
+            why!(self.clear_of(onto, n3, [q0, q1, c1, c0], &[far, u0, u1]));
+        }
         let corners = [
             (g0, ga, [r0, p0, q0, c0], [s0, t0, u0], [v0, w0]),
             (g1, gb, [r1, p1, q1, c1], [s1, t1, u1], [v1, w1]),
         ];
         for (gk, pk, quad, [sk, tk, uk], [vk, wk]) in corners {
             let n: Vec3 = pk.frame().z().into();
-            why!(self.clear_of(gk, n, quad, &[sk, tk, uk]));
-            // each new end on the edge it trims: t from v, u from w (run on past w allowed)
-            let [rk, _, _, ck] = quad;
-            why!(self.lies_on(tk, vk, rk, false, on));
-            why!(self.lies_on(uk, wk, ck, true, onto));
+            let [rk, _, qk, ck] = quad;
+            if let Some(b) = &beyond {
+                // the region is bounded by the cylinder's arc from the far vertex to the
+                // contact, which lies in the triangle of its tangents there
+                let x = why!(b.tangents_meet(qk, ck));
+                why!(self.clear_of_hull(gk, n, &[rk, quad[1], qk, x, ck], &[sk, tk, uk]));
+                why!(self.lies_on(tk, vk, rk, false, on));
+                why!(self.on_arc(uk, ck, onto));
+            } else {
+                why!(self.clear_of(gk, n, quad, &[sk, tk, uk]));
+                // each new end on the edge it trims: t from v, u from w (run on past w allowed)
+                why!(self.lies_on(tk, vk, rk, false, on));
+                why!(self.lies_on(uk, wk, ck, true, onto));
+            }
         }
         // the definition, continued: supports in the order kept, rolled off
         let s_on = why!(self.surface(on));
-        let s_off = why!(self.surface(off));
+        let s_off = match &beyond {
+            Some(b) => Surface::Cylinder(b.cylinder),
+            None => why!(self.surface(off)),
+        };
         let side_on = sides
             .get(kon)
             .copied()
             .unwrap_or(scx_surface::blend::Side::Front);
-        let side_off = sides
-            .get(1 - kon)
-            .copied()
-            .unwrap_or(scx_surface::blend::Side::Front);
+        let side_off = match &beyond {
+            Some(b) => b.side,
+            None => sides
+                .get(1 - kon)
+                .copied()
+                .unwrap_or(scx_surface::blend::Side::Front),
+        };
         let c_on = Curve::Line(rail_on);
-        let c_off = Curve::Line(rail_off);
+        let c_off = Curve::Line(if beyond.is_some() { cross } else { rail_off });
         let c_x = Curve::Line(cross);
         let all = Extent1d::new(span.min().min(o_on.min()), span.max().max(o_on.max()))
             .ok_or_else(|| self.geom(GeomError::Empty { edge: e }))?;
@@ -845,7 +906,10 @@ impl At<'_> {
             return Ok(Err(RollWhy::NotExact));
         }
         let surface = round.surface();
-        let s_onto = why!(self.surface(onto));
+        let s_onto = match &beyond {
+            Some(b) => Surface::Cylinder(b.cylinder),
+            None => why!(self.surface(onto)),
+        };
         let rails = [
             FaceRail {
                 face: on,
@@ -1392,6 +1456,350 @@ impl At<'_> {
         }
         Err(general)
     }
+}
+
+/// The old round's ball at the middle of the rounded edge, read for [`At::rolled_over`].
+struct Feet {
+    /// The edge's point the section is taken at.
+    pm: Point3,
+    /// The ball's centre on the strip, in that section.
+    centre: Point3,
+    /// The edge's unit direction.
+    du: Vec3,
+    /// The kept face's and the strip's unit natural normals.
+    n_on: Vec3,
+    n_off: Vec3,
+    /// The side of the strip's surface the ball is on.
+    side_off: scx_surface::blend::Side,
+    /// The ball's radius.
+    r: f64,
+}
+
+/// The ball rolled over onto the cylinder beyond the strip (row `BL25`), in the section at
+/// the edge's middle.
+struct Beyond {
+    cylinder: scx_surface::Cylinder,
+    /// The ball's centre, its foot on the kept plane and its contact with the cylinder.
+    centre: Point3,
+    foot: Point3,
+    contact: Point3,
+    /// The side of the cylinder's surface the ball is on.
+    side: scx_surface::blend::Side,
+}
+
+impl Beyond {
+    /// Where the cylinder's tangents at `q` and `c` (two points of one of its sections) meet:
+    /// the cylinder's arc between them lies in the triangle `q c x`. Refused where the arc
+    /// turns too far for the triangle to be a bound.
+    fn tangents_meet(&self, q: Point3, c: Point3) -> Result<Point3, RollWhy> {
+        let fr = self.cylinder.frame();
+        let a: Vec3 = fr.z().into();
+        let o = fr.origin() + a * (q - fr.origin()).dot(a);
+        let (uq, uc) = ((q - o).normalized(), (c - o).normalized());
+        let (Some(uq), Some(uc)) = (uq, uc) else {
+            return Err(RollWhy::NoCrossing);
+        };
+        let (uq, uc) = (*uq, *uc);
+        let cos = uq.dot(uc);
+        // up to a little over 140 degrees of arc
+        if !(cos > -0.75) {
+            return Err(RollWhy::NoCrossing);
+        }
+        Ok(o + (uq + uc) * (self.cylinder.radius().mm() / (1.0 + cos)))
+    }
+}
+
+impl At<'_> {
+    /// The ball rolled over the strip's far edge `far` onto the cylinder `cy` of face
+    /// `onto` (row `BL25`, the pin's whole-length tangent roll-over): the cylinder must be
+    /// parallel to the edge, tangent to the strip along `far`, and a strip itself (`far`,
+    /// the two end arcs `u` and one more edge). The ball keeps its offset from the kept
+    /// plane and moves along it until it touches the cylinder, `|c - o|` equal to the
+    /// cylinder's offset by the ball, the one root whose contact lies on the end arcs.
+    fn rolled_over(
+        &self,
+        cy: &scx_surface::Cylinder,
+        onto: FaceId,
+        far: EdgeId,
+        u: [EdgeId; 2],
+        at: &Feet,
+    ) -> Result<Beyond, RollWhy> {
+        let not_plane = RollWhy::NotPlane { face: onto };
+        let du = at.du;
+        let fr = cy.frame();
+        let a: Vec3 = fr.z().into();
+        if !(a.cross(du).length() <= 1e-9) {
+            return Err(not_plane);
+        }
+        let edges = self.face_edges(onto);
+        let one_loop = self.body.face(onto).is_some_and(|f| f.loops().len() == 1);
+        if !(one_loop
+            && edges.len() == 4
+            && edges.contains(&far)
+            && u.iter().all(|x| edges.contains(x)))
+        {
+            return Err(RollWhy::NotStrip { face: onto });
+        }
+        let perp = |v: Vec3| v - du * v.dot(du);
+        let r1 = cy.radius().mm();
+        // the section's axis point, and the far edge's point in it
+        let o = fr.origin() + du * (at.pm - fr.origin()).dot(du);
+        let (fl, _) = self.line(far)?;
+        let fd = fl.direction() / fl.direction().length();
+        let q = fl.origin() + fd * (at.pm - fl.origin()).dot(fd);
+        let (dq, radial) = match perp(q - o).length_and_unit() {
+            Some((d, u)) => (d, *u),
+            None => return Err(RollWhy::NotStrip { face: onto }),
+        };
+        if !((dq - r1).abs() <= 4.0 * self.tol) {
+            return Err(RollWhy::NotStrip { face: onto });
+        }
+        // the natural normal points away from the axis for a forward cylinder
+        let away = match cy.sense() {
+            scx_num::frame::Sense::Forward => 1.0,
+            scx_num::frame::Sense::Reversed => -1.0,
+        };
+        let n_q = radial * away;
+        let tangency = at.n_off.dot(n_q);
+        if !(tangency.abs() >= 1.0 - 1e-9) {
+            return Err(not_plane);
+        }
+        let side = at.side_off.sign() * tangency.signum();
+        let rho = r1 + side * away * at.r;
+        if !(rho > self.tol) {
+            return Err(RollWhy::Folds { face: onto });
+        }
+        // the centre slides along the kept plane's offset: |c(lambda) - o| = rho
+        let Some(w) = du.cross(at.n_on).normalized().map(|w| *w) else {
+            return Err(RollWhy::NotExact);
+        };
+        let d0 = perp(at.centre - o);
+        let b = d0.dot(w);
+        let disc = b * b - (d0.dot(d0) - rho * rho);
+        if !(disc >= 0.0) {
+            return Err(RollWhy::NoCrossing);
+        }
+        let (arc0, iv0) = self.circle(u[0])?;
+        let mut hits = Vec::with_capacity(2);
+        for lambda in [-b + disc.sqrt(), -b - disc.sqrt()] {
+            let c = at.centre + w * lambda;
+            let Some(uc) = perp(c - o).normalized() else {
+                continue;
+            };
+            let candidates = [o + *uc * r1, o - *uc * r1];
+            let Some(t) = candidates
+                .into_iter()
+                .find(|t| ((*t - c).length() - at.r).abs() <= 4.0 * self.tol)
+            else {
+                continue;
+            };
+            // the contact on the cylinder's face: on its end arc, moved to the arc's plane
+            let ac: Vec3 = arc0.frame().z().into();
+            let tq = t + du * (arc0.frame().origin() - t).dot(ac) / du.dot(ac);
+            if inside_arc(&arc0, iv0, tq, 4.0 * self.tol) {
+                hits.push((lambda.abs(), c, t));
+            }
+        }
+        // the ball rolls on from where it stood: of contacts on the face (a half round
+        // has one each side of its axis), the nearer one; the farther would pass through it
+        hits.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let Some((_, centre, contact)) = hits.first() else {
+            return Err(RollWhy::NoCrossing);
+        };
+        // the kept face is a plane through the edge
+        let foot = *centre - at.n_on * at.n_on.dot(*centre - at.pm);
+        Ok(Beyond {
+            cylinder: *cy,
+            centre: *centre,
+            foot,
+            contact: *contact,
+            side: if side > 0.0 {
+                scx_surface::blend::Side::Front
+            } else {
+                scx_surface::blend::Side::Back
+            },
+        })
+    }
+
+    /// Where the round of the strip crosses the plane across it (the plane case of
+    /// [`At::roll`]): `B ± w sqrt(r² - h²)`, the root on the ball's arc between its feet,
+    /// and the plane's normal.
+    #[allow(clippy::too_many_arguments)]
+    fn plane_crossing(
+        &self,
+        onto: FaceId,
+        off: FaceId,
+        axis: Point3,
+        du: Vec3,
+        pm: Point3,
+        lift: Vec3,
+        [lift_on, lift_off]: [Vec3; 2],
+        l: &Line,
+    ) -> Result<(Line, Vec3), RollWhy> {
+        let rr = (lift_on - lift).length();
+        let tol = self.tol;
+        let p3 = self.plane(onto)?;
+        let n3: Vec3 = p3.frame().z().into();
+        let q3 = p3.frame().origin();
+        if !(n3.dot(du).abs() <= 1e-9) {
+            return Err(RollWhy::NotStrip { face: off });
+        }
+        let h = (axis - q3).dot(n3);
+        let s2 = rr * rr - h * h;
+        if !(s2 > tol * rr) {
+            return Err(RollWhy::NoCrossing);
+        }
+        let base = axis - n3 * h;
+        let w = du.cross(n3);
+        let (a_on, a_off) = (lift_on - lift, lift_off - lift);
+        let on_arc = |x: Point3| {
+            let v = x - axis;
+            let (aa, ab, bb) = (a_on.dot(a_on), a_on.dot(a_off), a_off.dot(a_off));
+            let (va, vb) = (v.dot(a_on), v.dot(a_off));
+            let d = aa * bb - ab * ab;
+            let c1 = (va * bb - vb * ab) / d;
+            let c2 = (vb * aa - va * ab) / d;
+            c1 >= -1e-9 && c2 >= -1e-9
+        };
+        let roots = [base + w * s2.sqrt(), base - w * s2.sqrt()];
+        let hits: Vec<Point3> = roots.into_iter().filter(|x| on_arc(*x)).collect();
+        let [x] = hits.as_slice() else {
+            return Err(RollWhy::NoCrossing);
+        };
+        let cross =
+            Line::new(l.origin() + (*x - pm), l.direction()).map_err(|_| RollWhy::NotExact)?;
+        Ok((cross, n3))
+    }
+
+    /// Refused unless `p` lies on the circular edge `x` strictly between its ends.
+    fn on_arc(&self, x: EdgeId, p: Point3, f: FaceId) -> Result<(), RollWhy> {
+        let (c, iv) = self.circle(x)?;
+        if inside_arc(&c, iv, p, 4.0 * self.tol) {
+            Ok(())
+        } else {
+            Err(RollWhy::Blocked { face: f })
+        }
+    }
+
+    /// Refused unless the convex hull of `pts` on face `f` (normal `n`) is crossed by no
+    /// edge of `f` but `skip`, which must all be lines.
+    fn clear_of_hull(
+        &self,
+        f: FaceId,
+        n: Vec3,
+        pts: &[Point3],
+        skip: &[EdgeId],
+    ) -> Result<(), RollWhy> {
+        let blocked = RollWhy::Blocked { face: f };
+        let hull = hull_in(pts, n).ok_or(blocked)?;
+        for x in self.face_edges(f) {
+            if skip.contains(&x) {
+                continue;
+            }
+            let [a, b] = self.segment(x)?;
+            if crosses_hull(&hull, a, b, self.tol) {
+                return Err(blocked);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Whether `p` lies within `reach` of circle `c` at a parameter strictly inside `iv` (a
+/// whole turn either way).
+fn inside_arc(c: &scx_curve::Circle, iv: Extent1d, p: Point3, reach: f64) -> bool {
+    let Ok(inv) = Curve::Circle(*c).invert(p, None) else {
+        return false;
+    };
+    let foot = inv.foot();
+    if !(foot.distance <= reach) {
+        return false;
+    }
+    let eps = reach / c.radius().mm();
+    let tau = core::f64::consts::TAU;
+    [foot.at - tau, foot.at, foot.at + tau]
+        .iter()
+        .any(|t| *t > iv.min() + eps && *t < iv.max() - eps)
+}
+
+/// The convex hull of `pts` in their plane of normal `n`, counter-clockwise about `n`, with
+/// each side's inward normal; `None` where it has no area.
+fn hull_in(pts: &[Point3], n: Vec3) -> Option<Vec<(Point3, Vec3)>> {
+    let x = n.cross(if n.x.abs() < 0.9 {
+        Vec3::new(1.0, 0.0, 0.0)
+    } else {
+        Vec3::new(0.0, 1.0, 0.0)
+    });
+    let x = *x.normalized()?;
+    let y = n.cross(x);
+    let first = *pts.first()?;
+    let mut ps: Vec<(f64, f64, Point3)> = pts
+        .iter()
+        .map(|p| ((*p - first).dot(x), (*p - first).dot(y), *p))
+        .collect();
+    ps.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    let cross = |o: &(f64, f64, Point3), a: &(f64, f64, Point3), b: &(f64, f64, Point3)| {
+        (a.0 - o.0) * (b.1 - o.1) - (a.1 - o.1) * (b.0 - o.0)
+    };
+    let mut h: Vec<(f64, f64, Point3)> = Vec::with_capacity(2 * ps.len());
+    for pass in 0..2 {
+        let start = h.len();
+        let it: Vec<_> = if pass == 0 {
+            ps.clone()
+        } else {
+            ps.iter().rev().copied().collect()
+        };
+        for p in it {
+            while h.len() >= start + 2 {
+                let (Some(o), Some(a)) = (h.get(h.len() - 2), h.last()) else {
+                    break;
+                };
+                if cross(o, a, &p) > 0.0 {
+                    break;
+                }
+                h.pop();
+            }
+            h.push(p);
+        }
+        h.pop();
+    }
+    if h.len() < 3 {
+        return None;
+    }
+    Some(
+        h.iter()
+            .zip(h.iter().cycle().skip(1))
+            .map(|(a, b)| (a.2, n.cross(b.2 - a.2)))
+            .collect(),
+    )
+}
+
+/// Whether segment `a b` runs into the open convex hull `h` (points and inward normals)
+/// deeper than `tol` (Cyrus-Beck clipping).
+fn crosses_hull(h: &[(Point3, Vec3)], a: Point3, b: Point3, tol: f64) -> bool {
+    let (mut lo, mut hi) = (0.0_f64, 1.0_f64);
+    let d = b - a;
+    for (qk, mk) in h {
+        let margin = tol * mk.length();
+        let num = mk.dot(a - *qk) - margin;
+        let den = mk.dot(d);
+        if den == 0.0 {
+            if num <= 0.0 {
+                return false;
+            }
+            continue;
+        }
+        let at = -num / den;
+        if den > 0.0 {
+            lo = lo.max(at);
+        } else {
+            hi = hi.min(at);
+        }
+        if lo >= hi {
+            return false;
+        }
+    }
+    lo < hi
 }
 
 /// Each side's inward normal of the convex quad `q` in the plane of normal `n`, or `None`

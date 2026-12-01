@@ -1,0 +1,234 @@
+// Written for solidcorex. Apache-2.0.
+//! The whole-length tangent roll-over (row `BL25`'s truth): a round whose ball is wider than
+//! the strip beside it, where the strip's far edge runs on smoothly into a rounded rim, rolls
+//! over onto the rim's cylinder. The round is then the one between the kept face and that
+//! cylinder; the strip is consumed. Each case is a prism along `z`, `L` long, so the volume
+//! is `L` times the section's area, and the section's change is the region between the old
+//! corner, the strip, the rim's arc to the contact and the ball's arc, by Green's theorem
+//! on its boundary (lines and circular arcs, all in closed form). Each result passes the
+//! check as a solid and its contract. A convex round larger than the rim it would roll
+//! inside is refused by name.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
+
+use core::f64::consts::PI;
+
+use scx_blend::{BlendAsk, Blended, InsertError, RollWhy, Size, blend};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_check::{Class, Contacts, Scope};
+use scx_mass::{RelAccuracy, volume};
+use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
+use scx_num::fmath;
+use scx_num::frame::Frame;
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::Point3;
+use scx_surface::blend::Section;
+use scx_testkit::bodies::made::{self, Region, Segment, Span};
+
+const L: f64 = 10.0;
+
+fn mm(x: f64) -> Length {
+    Length::from_mm(x)
+}
+
+fn prism(profile: &[[f64; 2]]) -> Brep {
+    let doc = Document::default();
+    let n = profile.len();
+    let segs = (0..n)
+        .map(|i| {
+            let (a, b) = (profile[i], profile[(i + 1) % n]);
+            Segment::line(Point2::new(a[0], a[1]), Point2::new(b[0], b[1]))
+        })
+        .collect();
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    made::extrude(&region, &Frame::WORLD, Span::new(mm(0.0), mm(L)), &doc)
+        .unwrap()
+        .body
+}
+
+/// The edge whose curve passes nearest `(x, y, L/2)` at its middle.
+fn edge_at(body: &Brep, x: f64, y: f64) -> EdgeId {
+    let q = Point3::new(x, y, L / 2.0);
+    let mut best = (f64::INFINITY, None);
+    for e in body.edges() {
+        if let EdgeShape::Curve { curve, interval } = e.shape() {
+            let d = (curve.point(interval.mid()) - q).length();
+            if d < best.0 {
+                best = (d, Some(e.id()));
+            }
+        }
+    }
+    assert!(best.0 < 1e-6, "no edge at {q:?}");
+    best.1.unwrap()
+}
+
+fn run(body: &Brep, e: EdgeId, r: f64) -> Result<Blended, InsertError> {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let asks = [BlendAsk {
+        edges: vec![e],
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    }];
+    blend(body, &asks, &mut cx)
+}
+
+fn vol(b: &Brep) -> f64 {
+    let (mut s, mut budget) = (Scratch::new(), Budget::unlimited());
+    volume(
+        b,
+        RelAccuracy::new(1e-12).unwrap(),
+        &mut s,
+        &mut budget,
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+/// The body passes the check as a solid, and its contract.
+fn sound(b: &Brep) {
+    let d = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    let report = scx_check::check(b, &mut cx, Scope::Import).unwrap();
+    assert_eq!(report.class, Class::Solid, "{report:?}");
+    scx_check::contract(b, &mut cx, Contacts::Refused).unwrap();
+}
+
+/// `½∮(x dy - y dx)` along the segment `a b`.
+fn line(a: (f64, f64), b: (f64, f64)) -> f64 {
+    0.5 * (a.0 * b.1 - b.0 * a.1)
+}
+
+/// `½∮(x dy - y dx)` along the arc of the circle about `c` of radius `r` from angle `t0`
+/// to `t1` (either way).
+fn arc(c: (f64, f64), r: f64, t0: f64, t1: f64) -> f64 {
+    0.5 * (r * r * (t1 - t0) + c.0 * r * (fmath::sin(t1) - fmath::sin(t0))
+        - c.1 * r * (fmath::cos(t1) - fmath::cos(t0)))
+}
+
+/// The section a round `r` of the corner at the origin changes, after the rim round `r1`
+/// of the strip `0 <= x <= a + r1` along `y = 0`: the corner `P`, the strip to `Q = (a,0)`,
+/// the rim's arc about `(a, -r1)` to the contact `T`, the ball's arc to its foot `W` on
+/// `x = 0`, and back. `outside`: the ball outside the rim (a concave round, the wall
+/// `x = 0` above the strip); else inside it (a convex round, the side `x = 0` below).
+fn changed(a: f64, r1: f64, r: f64, outside: bool) -> f64 {
+    let rim = (a, -r1);
+    // the ball's centre is `r` from x = 0 and `r1 ± r` from the rim's axis
+    let reach: f64 = if outside { r1 + r } else { r1 - r };
+    let cy = rim.1 + (reach * reach - (r - a) * (r - a)).sqrt();
+    let ball = (r, cy);
+    let tt = fmath::atan2(cy - rim.1, r - a);
+    // the ball's arc from T: outside, T is opposite the rim's direction from the ball
+    let from = if outside { tt - PI } else { tt };
+    let w = (0.0, cy);
+    let total = line((0.0, 0.0), (a, 0.0))
+        + arc(rim, r1, PI / 2.0, tt)
+        + arc(ball, r, from, if outside { -PI } else { PI })
+        + line(w, (0.0, 0.0));
+    total.abs()
+}
+
+/// The L step `w` wide below a wall at `x = 0`, its rim at `(w, 0)` rounded `r1`, then the
+/// wall's foot rounded `r`.
+fn step(w: f64, r1: f64, r: f64) -> (Result<Blended, InsertError>, Brep, f64) {
+    let body = prism(&[
+        [-10.0, -5.0],
+        [w, -5.0],
+        [w, 0.0],
+        [0.0, 0.0],
+        [0.0, 10.0],
+        [-10.0, 10.0],
+    ]);
+    let base = L * ((10.0 + w) * 5.0 + 100.0);
+    let rim = run(&body, edge_at(&body, w, 0.0), r1).unwrap().done.body;
+    let after_rim = base - L * r1 * r1 * (1.0 - PI / 4.0);
+    close(vol(&rim), after_rim);
+    let got = run(&rim, edge_at(&rim, 0.0, 0.0), r);
+    (got, rim, after_rim)
+}
+
+/// The block `w` wide and 10 deep below `y = 0`, its rim at `(w, 0)` rounded `r1`, then the
+/// edge at the origin rounded `r`.
+fn block(w: f64, r1: f64, r: f64) -> (Result<Blended, InsertError>, Brep, f64) {
+    let body = prism(&[[0.0, -10.0], [w, -10.0], [w, 0.0], [0.0, 0.0]]);
+    let rim = run(&body, edge_at(&body, w, 0.0), r1).unwrap().done.body;
+    let after_rim = L * (10.0 * w - r1 * r1 * (1.0 - PI / 4.0));
+    close(vol(&rim), after_rim);
+    let got = run(&rim, edge_at(&rim, 0.0, 0.0), r);
+    (got, rim, after_rim)
+}
+
+fn close(a: f64, b: f64) {
+    assert!((a - b).abs() <= 1e-9 * b.abs().max(1.0), "{a} != {b}");
+}
+
+#[test]
+fn a_concave_round_past_a_rounded_rim_rolls_onto_the_rim() {
+    for (w, r1, r) in [
+        (3.0, 2.0, 1.1),
+        (3.0, 2.0, 1.5),
+        (3.0, 2.0, 3.0),
+        (2.0, 1.0, 2.0),
+    ] {
+        let (got, rim, before) = step(w, r1, r);
+        let got = got.unwrap_or_else(|e| panic!("{w} {r1} {r}: {e:?}"));
+        sound(&got.done.body);
+        close(
+            vol(&got.done.body),
+            before + L * changed(w - r1, r1, r, true),
+        );
+        // the strip is consumed: one face fewer, the round in its place
+        assert_eq!(got.done.body.faces().count(), rim.faces().count());
+    }
+}
+
+#[test]
+fn a_convex_round_past_a_rounded_rim_rolls_inside_the_rim() {
+    for (w, r1, r) in [(3.0, 2.0, 1.1), (3.0, 2.0, 1.4), (4.0, 3.0, 1.8)] {
+        let (got, rim, before) = block(w, r1, r);
+        let got = got.unwrap_or_else(|e| panic!("{w} {r1} {r}: {e:?}"));
+        sound(&got.done.body);
+        close(
+            vol(&got.done.body),
+            before - L * changed(w - r1, r1, r, false),
+        );
+        assert_eq!(got.done.body.faces().count(), rim.faces().count());
+    }
+}
+
+#[test]
+fn a_round_within_its_strip_is_not_rolled_over() {
+    // the control: the strip is wider than the ball reaches, so it stays a plain round
+    let (got, _, before) = block(3.0, 2.0, 0.8);
+    let got = got.unwrap();
+    sound(&got.done.body);
+    close(
+        vol(&got.done.body),
+        before - L * 0.8 * 0.8 * (1.0 - PI / 4.0),
+    );
+}
+
+#[test]
+fn a_convex_round_larger_than_the_rim_beyond_is_refused_by_name() {
+    for (w, r1, r) in [(3.0, 1.0, 2.5), (3.0, 2.0, 2.4)] {
+        let (got, _, _) = block(w, r1, r);
+        let err = got.unwrap_err();
+        let InsertError::Unrolled { why, .. } = &err else {
+            panic!("{err:?}");
+        };
+        assert!(matches!(why, RollWhy::Folds { .. }), "{why:?}");
+        assert_eq!(err.kind(), ErrorKind::Refused);
+        assert_eq!(err.row(), Some("BL16"));
+    }
+}
