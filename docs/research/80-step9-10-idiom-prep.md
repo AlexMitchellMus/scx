@@ -14101,3 +14101,81 @@ whole of t_fillets was not run for counts (only the gate's one full run).
 **Sources.** The pin's `blend/fillet_overflow.rs` (its module docs: the sheet on the faces
 continued) and `trim_at_creases`'s order of work; the case's method (the expected volume's text);
 "80 BL16q, BL16n, BL36c, BL47b as built".
+
+## BL16s as built (12-01)
+
+**Outcome: spike only, handed back early; no code changed, no row moved.** The 16
+`blend_unrolled NotLine` rows of `fillets_count.txt` (the 11 pin-built 18823 rows, the 4
+`bands-overlap-refused` rows the case expects refused, and the r0.9 groove row) stay as on main.
+Nothing was re-blessed. Two pieces are missing, and the second is a whole method in scx-make, so
+the brief's early hand-back applies.
+
+**Probe: can `scx_boolean` take a procedural face?** Yes, as an operand face. A blend's made face
+is `Surface::Procedural` (`Definition::Blend`), and `faceface::traced_as` reads any procedural
+face through its net (`read_as`, BO32), the side's accuracy widened by the net's bound. It
+refuses only where the net does not cover the face's uv box (`BooleanUnsupported::Nurbs`). So
+step 3 of 80 BL16q (the subtract) is not the blocker.
+
+**Blocker A (scx-make, not this row's crate): no solid bounded by a traced sheet.** BL36c's `W`
+comes from `extrude`, `revolve` and `polyhedron` of an exact section. A varying section needs a
+solid whose faces are the run's blend sheet (procedural, one face per piece below), the wall
+strip (a plane) and the other support's strips (plane, cylinder, cylinder), with the rails as
+edges, closed by the end planes. No constructor makes one:
+- `scx_make::face` refuses a procedural surface (`Shape::of`);
+- `fillet_sheets` makes only a procedural sheet, and `revolve` and `screw` only their own
+  generators' procedural walls;
+- the fitted `section_blend` and `loft` are B-spline skins, not the run's surface, so they
+  would be a second, uncertified definition of the round.
+
+**Blocker B (scx-blend, sized here): the foot crosses seams more than once per link.** The case's
+own method puts the chamfer's non-wall foot on:
+- the slope (face 9) for y in -10..-9.5246;
+- the r1 round (face 8) from -9.5246, so already on edge 29;
+- the r3 groove (face 7) along edge 25 and all of edge 35.
+
+So link 29 needs a piece on (16, 9) and a piece on (16, 8), and maybe a third on (16, 7) before its
+join. Link 25 has no station on its own face 8 at its first station (80 BL16r: residual 0.064),
+and link 35 is on (16, 7) with the wall continued past (`trace_past`).
+- `roll_on::piece` (BL47b) makes one piece only: from a crossing to the join, on the next link's
+  supports.
+- The start this needs is a run whose first station is solved on a G1 neighbour of the edge's
+  face that the link does not touch, and which can switch supports at several crossings in both
+  directions within one link.
+- Insert consumes no such run. With the region route it would not have to, since only `W`
+  needs the pieces.
+
+Building B alone moves no row, so it was not started (the brief's "don't build infrastructure
+nothing calls").
+
+**Decision proposed (coordinator): which route for the cut.**
+1. *A: an scx-make constructor*, `bounded_by_sheet(pieces, strips, caps)`. It sews procedural
+   faces given their rails, with edges as the rails' certified curves.
+   - For: it keeps BL36c's one implementation, the subtract.
+   - Against: it is a new constructor plus a boolean pass with strips coincident with the body's
+     cylinders. BL16q flagged that as a shared-code risk.
+2. *Extend, blend, restore.*
+   - Cut the slot on past its back wall (`B* = B \ S`, with `S` the slot's prism continued past
+     y = -7.2811), so the wall rail stays on the wall.
+   - Blend `B*` with the ordinary insert (it still needs B).
+   - Return `(C* ∩ {y < -7.2811}) ∪ (B ∩ {y ≥ -7.2811})`. Every boolean here is exact planes and
+     cylinders except the made sheet, which is read through its net against one plane.
+   - For: it needs no new constructor and keeps the made face's definition.
+   - Against: it reads a pocket's structure (which face to remove, which half-space to restore),
+     which is less general than a region. It still needs B, and insert has to consume B's pieces.
+   - Adversarial check: when the restore plane cuts the extended chamfer at a place the case's
+     back wall does not, the result is wrong. The rail test of BL36c's `Cap` (each rail on the
+     plane on one of the face's own edges) would have to gate it.
+3. *Port the pin's `trim_at_creases` over `fillet_overflow.rs`* (about 5,200 lines) as Sampled.
+   This is a second crease implementation beside BL36c, which 04 forbids without a ruling.
+
+Recommendation: A, after B, as two rows for the coordinator to number. One is B in scx-blend: a
+multi-crossing seam start, tested on a slope, round and groove block. The other is A in scx-make.
+2 is the fallback if A's coincident-strip boolean fails its probe.
+
+**Work counts.** None: nothing changed.
+
+**Checks.** None run: no code changed (docs only).
+
+**Sources.** scx-boolean `faceface.rs` (`traced_as`, `read_as`, BO32); scx-make `face.rs`,
+`sheet_blend/fillet.rs`, `revolve.rs`, `screw.rs`; scx-blend `trace.rs`, `trace/roll_on.rs`,
+`crease.rs`; the case's expected-volume method (18823); "80 BL16q, BL16r, BL36c as built".
