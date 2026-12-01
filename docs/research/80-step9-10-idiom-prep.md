@@ -8255,3 +8255,97 @@ A fourth (2903-original-rim-chamfer, +52) was removed by checking for a NURBS fa
 **Open.**
 - A rail tangent to a face across (the two worse calls above) is refused by `crossings`; a certified one-sided touch would let them close and remove the added units.
 - Chords about line spines, and rounds of other classes (torus, NURBS), still march.
+
+## OF13 as built (12-01)
+
+Branch `of13`. Two changes in `scx-offset`: a corner of four planes parts into an edge in the
+plane offset (`planar.rs`), and one width certificate for thin features replaces the cylinder
+pin (OF8) and convex boss (OF9) tests (`thin.rs`).
+
+**The 13 `TopologyChanges` calls in `t_offset_replay`, by cause.**
+
+| Calls | Truth | Cause | Here |
+|---|---|---|---|
+| `wr657-two-chamfers-shell-{-1-open-x30, -1-open-y0, 1-open-y0, 1-open-chamfer0, 1-open-chamfer9, 1-open-x30}` | vol | A corner of four planes (two chamfers meeting at a box corner) whose moved planes no longer meet in one point; the raw plane offset leaves a gap and is not closed | Fixed: all six land truth |
+| `frustum-on-ledge-shell-in-{0.5,1,2}-open-end-and-lid` | vol | Planes tangent to a cone and a cylinder (04, OF15 ruling: stays refused) | Still refused, OF15's |
+| `cut-ball-cap-moves-out-25-past-the-sphere`, `countersink-cone-moves-out-3.5-past-the-wells-foot`, `ringed-countersink-cone-moves-{-2,2}-closes-a-face` | refuse | The true answer is a refusal | Still refused by name |
+
+None of the 13 is a thin-feature call: OF13's thin bosses, tilted and open-base pins and the
+rounded disc are not in the replay (80 OF8 as built said so for the disc). The wr657 corner is
+not in OF13's row text; it is taken here because it is the shell cause the replay names and the
+fix is small and local. Flagged as a deviation.
+
+**Corner split (`planar::split`).** The pin's lesson (`wr_657_offset_splits_corner_vertices`,
+"the corner becomes the edge the offset needs", default since solidcore#2981): at a vertex of
+four plane faces, no two parallel, whose moved planes miss one point, two opposite faces become
+neighbours along a new edge. Which two is decided in closed form: near a convex corner the body
+is the intersection of the four half-spaces, so `b` and `d` join when the meet of `a`, `b`, `d`
+lies inside `c`'s moved half-space, else `a` and `c`; a concave corner (union) turns the test
+round. Each joined face gets two corners (through the other's moved plane), as the existing
+parallel-neighbour pair does. Kept as before: three-face corners, parallel planes, corners
+neither convex nor concave, and moved planes that still meet within tolerance.
+
+- For: exact (plane meets only), local to the raw soup, no new surface kinds; the pin's rule.
+- Against: corners of five or more planes, and mixed (saddle) four-plane corners, still leave a
+  gap and stay `TopologyChanges`.
+- Adversarial: a closed shell of a symmetric chamfer meets in a point: kept by the tolerance
+  test, so no zero-length edge is made. The decision is a sign of one plane test; where it is
+  within tolerance the corner is kept (the old behaviour).
+
+**Width certificate (`thin::feature`).** The pin (`thin_features.rs`) floods features across
+convex edges (at most half the faces), takes each off with a planar cap and keeps it if its
+room test finds no witness, which shows a cavity but never proves there is none; all features
+come off together before one offset (solidcore#3353, kept). Here a feature is every face reached
+from a loop of a plane, non-open base face without crossing it, touching the base only round
+that loop, no face open, every edge on the base's outer side. Its faces must be planes,
+cylinders or cones (ruled: a linear function's extremes are on the face's edges) and its edges
+lines, circles, ellipses or a collapsed apex (a circle's or ellipse's full-curve extent, never
+less than the arc's). It is thin when along some direction `u` in the base plane its width is at
+most twice the wall: a line along `u` through any feature point stays parallel to the base and
+leaves through the feature's own faces at both ends, at most that width apart, so the point is
+within the wall of the boundary and no cavity is lost. Directions read: the base frame's axes,
+each feature plane's normal projected into the base plane, and across each cylinder's or cone's
+axis (and square to that). This is Certified (a closed-form bound); anything else is not a
+feature and keeps the refusal. One implementation: `pin()` and `boss()` are removed.
+
+- For: one test covers OF8 pins (width 2r), OF9 convex bosses, and now non-convex prism bosses,
+  frustums and tilted pins; it is a proof where the pin's is a search for a witness.
+- Against: conservative (an L is judged by its overall width, not its arms'); faces of other
+  kinds (a dome, a torus) are not certified.
+- Adversarial: the whole body flooded from a face's outer loop lies on the base's inner side, so
+  the outer-side test refuses it; a pocket (feature below the base) likewise. Caps and the base
+  are plane, so `delete_faces` fills the footprint on the base's plane, as the mitred offset
+  runs the base on across it (OF8's reading).
+
+**Still refused (Open).**
+- Cone to its apex: certified thin, but `scx_local::delete_faces` refuses taking off a face
+  bounded by a collapsed apex edge (`NonManifold`); the wall's refusal stands. Test
+  `a_cone_to_its_apex_keeps_the_walls_refusal` holds that and names the truth for when it is
+  built.
+- Pins on curved bases (the ray along `u` may leave through the base's footprint) and on open
+  faces (the pin would be left standing on nothing): refused, `WallTooThin` by name.
+- Rounded disc at wall 1 and 1.2 in configurations (-5, -5) and (0, 0): `TopologyChanges`
+  (probed; the moved torus no longer reaches the unmoved open plane, so a step surface is
+  needed, no truth yet). (-5, 0) builds; 1.5 builds in all three.
+- Five-or-more-plane and saddle corners in the plane offset.
+
+**Work counts** (throwaway prints, not committed; full offset replay, 567 cases' one test):
+the corner test ran at 114 vertices (each once per raw soup, cached by vertex), joining 6 (one per
+wr657 two-chamfer call); before, 0 (those calls refused). The feature test ran on 50 footprint
+loops, 38 floods over 255 faces in all, only on shells already refused (the `shell_without_pins`
+route); before, the same calls ran `pin()` and `boss()` on every face. No change on the
+direct shell path.
+
+**Replay** (`offset_replay_count.txt` re-blessed): 6 calls from `unsupported` to truth, none
+worse; the other 7 `TopologyChanges` unchanged.
+
+**Tests.** `offset_split_corner.rs` (new): the chamfered block shelled in 1 open at x = 30 and
+out 1 open at y = 0, each against its half-space volume (box less two triangle prisms plus their
+overlap), `Solid`, equal record bytes. `offset_thin.rs`: a frustum, an L-shaped boss and a pin
+tilted 30 degrees on a block, each closed form (frustum volume; prism area times height; a
+slanted cut of a cylinder holds `pi r^2` times the axis length), all three refused before this
+change; a pin on an open face and a cone to its apex keep `WallTooThin`. No test removed or
+weakened; OF8's and OF9's tests pass unchanged.
+
+**Sources.** The pin (`thin_features.rs`, the wr_657 test). The certificate is our own design;
+no outside source was read for this row.
