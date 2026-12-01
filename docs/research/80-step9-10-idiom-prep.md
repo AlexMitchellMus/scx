@@ -10741,8 +10741,15 @@ before the old plane code, which moved unchanged into `At::plane_crossing`. The 
 quadratic, two arc inversions per end and a five-point hull per end face. t_fillets is unchanged in
 outcomes (307 calls; scx built truth 160, refused truth 3, unsupported 102, both sides).
 Wall time on the shared main box (load 30-90): base 128 s and 102 s warm, bl25 160 s and 126 s warm. The
-same bl25 build ran 158-201 s earlier, so the gap is not yet separated from this host's spread. Open: a
-quiet-host or counted comparison (the new code adds one surface lookup per Off roll). None of its calls reach the tangent roll.
+same bl25 build ran 158-201 s earlier, so the gap is not yet separated from this host's spread. Counted (uncommitted stderr counters, main 498d556e versus bl25 688a1858):
+- t_fillets: identical on both, with 0 `rolled_over` calls (254 `plan_overflow`, 39 `At::roll`, 45 `rolls`, 41 crease trims, 580 traces).
+- t_blend_replay: traces 603 = 603 and `plan_overflow` 325 = 325. Crease trims fall 33 → 16.
+- `rolled_over` runs 17 times, all on the 17 target rows (15 succeed). Those rows lose their 17 crease
+  attempts.
+- Cases whose outcome did not change do no added solve or trace. Their only extra work is one
+  surface-kind lookup per `At::roll`.
+- Coordinator ruling 12-01: SE1c is retired for these rows, and r38/r40 stay Unsupported (Blocked: the
+  ball runs off both faces). None of its calls reach the tangent roll.
 
 **Tests.**
 - Added in `tangent_rollover.rs`:
