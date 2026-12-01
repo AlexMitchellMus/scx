@@ -1,0 +1,1017 @@
+// Written for solidcorex. Apache-2.0.
+//! A ring torus and a cylinder on parallel axes, off the torus's axis (research 80 `BL15s`):
+//! the curves in closed form, split at their tangent nodes.
+//!
+//! # The closed form
+//!
+//! In the torus's own axes (centre at the origin, `Z` its axis times its sense) the
+//! cylinder's points at its angle `t` stand over the circle `q(t) = c + r_k e(t)`, at the
+//! distance `rho(t) = |q(t)|` from the torus's axis, with `rho^2 = A + B cos(t - beta)`
+//! (`A = d^2 + r_k^2`, `B = 2 d r_k`, `d = |c|`). A point of the circle at height `w` is on
+//! the torus where `(rho - R)^2 + w^2 = r^2`, so the curves are
+//!
+//! `w = +- sqrt(Q(t))`, `Q = r^2 - (rho - R)^2 = (r - rho + R)(r + rho - R)`,
+//!
+//! over the angles where `R - r <= rho <= R + r`. `rho` falls from `d + r_k` at `t = beta` to
+//! `|d - r_k|` at `t = beta + pi`, symmetric about `beta`, so each level `rho = R +- r` is
+//! crossed at `t = beta +- delta` (`cos delta = ((R +- r)^2 - A) / B`) or touched at an
+//! extreme. Where the circle crosses a level the two signs of `w` join smoothly (the curve
+//! turns along the axis); where it touches one (its extreme within the tolerance of it), the
+//! surfaces are tangent there and the curve crosses itself: a node, on the torus's inner
+//! (or outer) equator at the cylinder's ruling of tangency. The signed root `w` is smooth
+//! through a node, so each branch passes it with a tangent of its own.
+//!
+//! Off the axis the surfaces are tangent nowhere else: the torus's normal is square to the
+//! axis only on its equators, and the cylinder's circle meets an equator at isolated points.
+//! (Coaxial, the tangency along a circle is the closed forms' coaxial section.)
+//!
+//! # The branches
+//!
+//! Each branch is a polyline through points of the closed form, with pcurves through their
+//! uv on both surfaces, on one chord-length parameter. Its certificate is proved span by
+//! span: each pcurve's chord on its surface leaves the 3D chord by at most an eighth of the
+//! surface's second-partial bound along the uv step, plus the vertices' own residuals (the
+//! exact distances to each surface, from the closed forms); the distance to the
+//! intersection is that over the sine of the normals' angle, bounded below over the span by
+//! the surfaces' curvatures, or, beside a node, the span's reach from the node (an exact
+//! point of the intersection), the looser bound the traced path keeps beside a node too.
+//! A span is halved until both meet the bar; the vertices are spaced by the geometry, not
+//! by the parameter, so the turning points (where `w`'s root is a square root of the
+//! angle) need no other chart.
+
+use std::sync::Arc;
+
+use scx_curve::Curve2;
+use scx_num::extent2d::Extent2d;
+use scx_num::fmath;
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::{Approach, KnotVector, NurbsCurve};
+use scx_surface::{Cylinder, Surface, Torus};
+
+use super::Traced;
+use super::net::up;
+use super::traced::{Branch, Certificate, End, Ends, Node, NodeKind, OnSurface, Rim, Touch};
+use super::zeros::derivative_bounds;
+use crate::analytic::Contact;
+
+use core::f64::consts::{PI, TAU};
+
+/// A span is halved at most this often below its first try before the pair is left to the
+/// general method.
+const MAX_HALVINGS: u32 = 60;
+
+/// Bisection steps for a crossing of an extent's side or seam.
+const CUT_STEPS: u32 = 60;
+
+/// The pair, in the torus's axes.
+struct Pair<'s> {
+    torus: &'s Torus,
+    cyl: &'s Cylinder,
+    /// Which operand is the torus.
+    ti: usize,
+    // the torus's axes
+    ot: Point3,
+    xt: Vec3,
+    yt: Vec3,
+    zt: Vec3,
+    big: f64,
+    small: f64,
+    // the cylinder's, in 3D
+    ok: Point3,
+    xk: Vec3,
+    yk: Vec3,
+    zk: Vec3,
+    rk: f64,
+    /// The cylinder's axis in the torus's plane: `c`, its length `d`, and its angle `beta`
+    /// in the cylinder's own angle.
+    beta: f64,
+    a2: f64,
+    b2: f64,
+    /// The cylinder's height of the torus's centre plane, and `Z_k . Z_t` (+-1).
+    h0: f64,
+    s: f64,
+    /// The cylinder's direction `e(t)` in the torus's plane: `ex`, `ey`.
+    ex: [f64; 2],
+    ey: [f64; 2],
+    c: [f64; 2],
+    /// The torus's curvature bound and the cylinder's (normals turn no faster).
+    kappa: f64,
+}
+
+/// A point of the closed form: its angle on the cylinder, its height off the torus's plane,
+/// the 3D point, and its STEP angles on both (unwrapped later).
+#[derive(Clone, Copy, Debug)]
+struct Pt {
+    t: f64,
+    w: f64,
+    p: Point3,
+    /// The torus's STEP `(u, v)` and the cylinder's STEP `(angle, height)`.
+    st: [f64; 2],
+    sk: [f64; 2],
+    /// The point's exact distances to the torus and to the cylinder (rounding included).
+    res: f64,
+    /// `rho - R`, and a bound on how far the point stands from the closed form's exact point
+    /// at its `t` (the rounding of `rho`, `Q` and the root; module docs).
+    off: f64,
+    fe: f64,
+}
+
+impl<'s> Pair<'s> {
+    fn of(a: &'s Surface, b: &'s Surface) -> Option<Self> {
+        let (torus, cyl, ti) = match (a, b) {
+            (Surface::Torus(t), Surface::Cylinder(k)) => (t, k, 0),
+            (Surface::Cylinder(k), Surface::Torus(t)) => (t, k, 1),
+            _ => return None,
+        };
+        let (big, small) = (torus.major().mm(), torus.minor().mm());
+        if small >= big || small.is_nan() || big.is_nan() {
+            return None;
+        }
+        let ft = torus.frame();
+        let fk = cyl.frame();
+        let (xt, yt) = (*ft.x(), *ft.y());
+        let zt = *ft.z() * torus.sense().sign();
+        let (xk, yk) = (*fk.x(), *fk.y());
+        let zk = *fk.z() * cyl.sense().sign();
+        // Parallel to rounding: a tilt would move the curve off the closed form.
+        if zt.cross(zk).length() > 8.0 * f64::EPSILON {
+            return None;
+        }
+        let (ot, ok) = (ft.origin(), fk.origin());
+        let o = ok - ot;
+        let c = [o.dot(xt), o.dot(yt)];
+        let d = fmath::hypot(c[0], c[1]);
+        let rk = cyl.radius().mm();
+        let ex = [xk.dot(xt), xk.dot(yt)];
+        let ey = [yk.dot(xt), yk.dot(yt)];
+        let beta = fmath::atan2(c[0] * ey[0] + c[1] * ey[1], c[0] * ex[0] + c[1] * ex[1]);
+        let kappa = (1.0 / small).max(1.0 / (big - small)) + 1.0 / rk;
+        Some(Self {
+            torus,
+            cyl,
+            ti,
+            ot,
+            xt,
+            yt,
+            zt,
+            big,
+            small,
+            ok,
+            xk,
+            yk,
+            zk,
+            rk,
+            beta,
+            a2: d * d + rk * rk,
+            b2: 2.0 * d * rk,
+            h0: -o.dot(zt),
+            s: zk.dot(zt).signum(),
+            ex,
+            ey,
+            c,
+            kappa,
+        })
+    }
+
+    fn d(&self) -> f64 {
+        fmath::hypot(self.c[0], self.c[1])
+    }
+
+    /// The closed form at the cylinder's angle `t`, on the side `sigma` of the torus's plane.
+    fn at(&self, t: f64, sigma: f64) -> Pt {
+        let (st, ct) = fmath::sin_cos(t);
+        let q = [
+            self.c[0] + self.rk * (ct * self.ex[0] + st * self.ey[0]),
+            self.c[1] + self.rk * (ct * self.ex[1] + st * self.ey[1]),
+        ];
+        let rho = fmath::hypot(q[0], q[1]);
+        let (big, small) = (self.big, self.small);
+        let qq = (small - rho + big) * (small + rho - big);
+        let w = sigma * qq.max(0.0).sqrt();
+        // the cylinder's height of the torus's height `w`
+        let v = (w + self.h0) * self.s;
+        let p = self.ok + (self.xk * ct + self.yk * st) * self.rk + self.zk * v;
+        // its exact distances, from where it was placed
+        let l = p - self.ot;
+        let (x, y, h) = (l.dot(self.xt), l.dot(self.yt), l.dot(self.zt));
+        let rp = fmath::hypot(x, y);
+        let dt = (fmath::hypot(rp - big, h) - small).abs();
+        let m = p - self.ok;
+        let radial = m - self.zk * m.dot(self.zk);
+        let dk = (radial.length() - self.rk).abs();
+        let reach = [p.x, p.y, p.z, big + small, self.rk]
+            .iter()
+            .fold(1.0_f64, |m, x| m.max(x.abs()));
+        let res = up(dt.max(dk) + 64.0 * f64::EPSILON * reach);
+        // The forward error of `w`: `rho` to a few units in its terms, each factor of `Q` to
+        // that and its own sums, `Q` to their cross terms, and the root to `dq / |w|` or, at
+        // a root near zero, `sqrt(dq)`; the placement adds its own rounding.
+        let eps = f64::EPSILON;
+        let e_rho = 4.0 * eps * (self.d() + 3.0 * self.rk) + 2.0 * eps * rho;
+        let e_f = e_rho + 2.0 * eps * (small + rho + big);
+        let (f1, f2) = (small - rho + big, small + rho - big);
+        let dq = up(f1.abs() * e_f + f2.abs() * e_f + e_f * e_f + 2.0 * eps * qq.abs());
+        let root = if w == 0.0 {
+            dq.sqrt()
+        } else {
+            dq.sqrt().min(dq / w.abs())
+        };
+        let fe = up(root * (1.0 + 4.0 * eps) + 8.0 * eps * (w.abs() + self.h0.abs() + reach));
+        Pt {
+            t,
+            w,
+            p,
+            st: [fmath::atan2(y, x), fmath::atan2(h, rp - big)],
+            sk: [t, v],
+            res,
+            off: rho - big,
+            fe,
+        }
+    }
+
+    /// The unit normals' sine at `p` (sign free).
+    fn sine(&self, p: &Pt) -> f64 {
+        let l = p.p - self.ot;
+        let (x, y, h) = (l.dot(self.xt), l.dot(self.yt), l.dot(self.zt));
+        let rp = fmath::hypot(x, y);
+        if rp == 0.0 {
+            return 0.0;
+        }
+        let radial = (self.xt * x + self.yt * y) / rp;
+        let nt = radial * (rp - self.big) + self.zt * h;
+        let m = p.p - self.ok;
+        let nk = m - self.zk * m.dot(self.zk);
+        let (lt, lk) = (nt.length(), nk.length());
+        if lt == 0.0 || lk == 0.0 {
+            return 0.0;
+        }
+        (nt.cross(nk).length() / (lt * lk)).min(1.0)
+    }
+}
+
+/// One stretch of a walk: the cylinder's angle `beta + side delta` with `delta` from `d0` to
+/// `d1`, on the side `sigma` of the torus's plane.
+#[derive(Clone, Copy, Debug)]
+struct Seg {
+    side: f64,
+    sigma: f64,
+    d0: f64,
+    d1: f64,
+}
+
+/// A level against an extreme of `rho`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Level {
+    /// The extreme passes it: crossed at an angle.
+    Over,
+    /// Within the tolerance: touched, a node.
+    Touch,
+    /// It does not reach it.
+    Under,
+}
+
+/// The walks' loops, their nodes' `delta`s and the touches' (each with its extreme's gap to
+/// its level).
+type Walks = (Vec<Vec<Seg>>, Vec<(f64, f64)>, Vec<(f64, f64)>);
+
+/// The walks of the closed form (module docs): each a closed loop of stretches, with the
+/// `delta`s of the nodes on it.
+fn walks(p: &Pair<'_>, tol: f64) -> Result<Walks, ()> {
+    let d = p.d();
+    let (hi, lo) = (d + p.rk, (d - p.rk).abs());
+    let (inner, outer) = (p.big - p.small, p.big + p.small);
+    // Wholly in the hole or wholly outside: empty, or a touch at the extreme.
+    if hi < inner - tol || lo > outer + tol {
+        return Ok((Vec::new(), Vec::new(), Vec::new()));
+    }
+    if hi <= inner + tol {
+        return Ok((Vec::new(), Vec::new(), vec![(0.0, (hi - inner).abs())]));
+    }
+    if lo >= outer - tol {
+        return Ok((Vec::new(), Vec::new(), vec![(PI, (lo - outer).abs())]));
+    }
+    let level = |ext: f64, l: f64, over: bool| {
+        if (ext - l).abs() <= tol {
+            Level::Touch
+        } else if (ext > l) == over {
+            Level::Over
+        } else {
+            Level::Under
+        }
+    };
+    let top = level(hi, outer, true);
+    let bottom = level(lo, inner, false);
+    let cross = |l: f64| {
+        let k = (l * l - p.a2) / p.b2;
+        if k.abs() > 1.0 {
+            Err(())
+        } else {
+            Ok(fmath::acos(k))
+        }
+    };
+    let dp = if top == Level::Over {
+        cross(outer)?
+    } else {
+        0.0
+    };
+    let dm = if bottom == Level::Over {
+        cross(inner)?
+    } else {
+        PI
+    };
+    let seg = |side: f64, sigma: f64, d0: f64, d1: f64| Seg {
+        side,
+        sigma,
+        d0,
+        d1,
+    };
+    let loops = match (top == Level::Over, bottom == Level::Over) {
+        (false, false) => [1.0, -1.0]
+            .iter()
+            .map(|&s| vec![seg(-1.0, s, PI, 0.0), seg(1.0, s, 0.0, PI)])
+            .collect(),
+        (true, true) => [1.0, -1.0]
+            .iter()
+            .map(|&side| vec![seg(side, 1.0, dp, dm), seg(side, -1.0, dm, dp)])
+            .collect(),
+        (true, false) => vec![vec![
+            seg(1.0, 1.0, dp, PI),
+            seg(-1.0, 1.0, PI, dp),
+            seg(-1.0, -1.0, dp, PI),
+            seg(1.0, -1.0, PI, dp),
+        ]],
+        (false, true) => vec![vec![
+            seg(1.0, 1.0, 0.0, dm),
+            seg(1.0, -1.0, dm, 0.0),
+            seg(-1.0, -1.0, 0.0, dm),
+            seg(-1.0, 1.0, dm, 0.0),
+        ]],
+    };
+    let mut nodes = Vec::new();
+    if top == Level::Touch {
+        nodes.push((0.0, (hi - outer).abs()));
+    }
+    if bottom == Level::Touch {
+        nodes.push((PI, (lo - inner).abs()));
+    }
+    Ok((loops, nodes, Vec::new()))
+}
+
+/// A walk's piece: its vertices, and whether it is a closed loop (else node to node).
+struct Piece {
+    verts: Vec<Pt>,
+    closed: bool,
+    /// The node index at each end, for an open piece.
+    nodes: [Option<usize>; 2],
+}
+
+/// Cuts each loop at its nodes: the stretch boundaries where `delta` is a node's.
+fn pieces(loops: &[Vec<Seg>], nodes: &[f64]) -> Vec<(Vec<Seg>, Option<[usize; 2]>)> {
+    let at_node = |x: f64| nodes.iter().position(|n| *n == x);
+    let mut out = Vec::new();
+    for lp in loops {
+        let n = lp.len();
+        let cuts: Vec<usize> = (0..n)
+            .filter(|&i| lp.get(i).is_some_and(|s| at_node(s.d0).is_some()))
+            .collect();
+        let Some(&first) = cuts.first() else {
+            out.push((lp.clone(), None));
+            continue;
+        };
+        let mut cur: Vec<Seg> = Vec::new();
+        let mut start = 0;
+        for k in 0..n {
+            let i = (first + k) % n;
+            let Some(s) = lp.get(i) else { continue };
+            if k > 0 && cuts.contains(&i) {
+                let end = at_node(s.d0).unwrap_or(0);
+                out.push((core::mem::take(&mut cur), Some([start, end])));
+            }
+            if cur.is_empty() {
+                start = at_node(s.d0).unwrap_or(0);
+            }
+            cur.push(*s);
+        }
+        let end = lp.get(first).and_then(|s| at_node(s.d0)).unwrap_or(start);
+        out.push((cur, Some([start, end])));
+    }
+    out
+}
+
+/// Bounds of one span: the pcurves' distances from the chord on each surface and the
+/// chord's distance to the intersection.
+struct Bounds {
+    on: [f64; 2],
+    to: f64,
+}
+
+struct Ctx<'a> {
+    p: &'a Pair<'a>,
+    /// Second-partial bounds of the torus's and the cylinder's uv over their extents.
+    d2: [f64; 2],
+    bar: f64,
+    /// The nodes' points.
+    nodes: Vec<Pt>,
+}
+
+impl Ctx<'_> {
+    fn uvs(&self, a: &Pt) -> [Point2; 2] {
+        [
+            self.p.torus.from_step(Point2::new(a.st[0], a.st[1])),
+            self.p.cyl.from_step(Point2::new(a.sk[0], a.sk[1])),
+        ]
+    }
+
+    /// The periods of the torus's uv and the cylinder's.
+    fn periods(&self) -> [[f64; 2]; 2] {
+        [[1.0, 1.0], [TAU * self.p.rk, f64::INFINITY]]
+    }
+
+    /// `v`'s uv on each surface moved into its extent, or `None` outside it.
+    fn ins(&self, v: &Pt, ext: [&Extent2d; 2]) -> [Option<Point2>; 2] {
+        zip3(self.uvs(v), ext, self.periods(), |uv, e, [pu, pv]| {
+            inside(uv, e, pu, pv)
+        })
+    }
+
+    fn span(&self, a: &Pt, b: &Pt) -> Bounds {
+        let (ua, ub) = (self.uvs(a), self.uvs(b));
+        let on = zip3(
+            ua,
+            ub,
+            zip2(self.periods(), self.d2, |q, d| (q, d)),
+            |x, y, (q, d2)| {
+                let step = wrap(y.x - x.x, q[0]).abs() + wrap(y.y - x.y, q[1]).abs();
+                up(0.125 * d2 * step * step + a.res.max(b.res))
+            },
+        );
+        let eps = up(on[0] + on[1]);
+        let len = (b.p - a.p).length();
+        let s0 = self.p.sine(a).min(self.p.sine(b));
+        let mut to = f64::INFINITY;
+        if s0 > 0.0 {
+            let reach = 2.0 * eps / s0;
+            let m = s0 - self.p.kappa * (len + reach);
+            if m >= 0.5 * s0 {
+                to = up(on[1] + eps / m);
+            }
+        }
+        for n in &self.nodes {
+            let r = (a.p - n.p).length().max((b.p - n.p).length());
+            to = to.min(up(2.0 * on[1] + r + n.fe));
+        }
+        // On one stretch `rho` is monotone, so where it stays on one side of `R` the height
+        // is monotone too: the curve over the span lies between the ends' heights on the
+        // cylinder, within their spread of the chord's helix (module docs).
+        if a.off * b.off > 0.0 && a.w * b.w >= 0.0 {
+            to = to.min(up(on[1] + (b.w - a.w).abs() + a.fe + b.fe));
+        }
+        Bounds { on, to }
+    }
+
+    fn ok(&self, b: &Bounds) -> bool {
+        b.on[0] <= self.bar && b.on[1] <= self.bar && b.to <= self.bar
+    }
+
+    /// The vertices of a stretch from its start (excluded) to its end, each span meeting
+    /// the bar; `None` where halving does not reach it.
+    fn stretch(&self, s: &Seg, from: &Pt, out: &mut Vec<Pt>) -> Option<()> {
+        let total = s.d1 - s.d0;
+        let mut step = total / 8.0;
+        let min = total.abs() * fmath::exp2(-f64::from(MAX_HALVINGS)) + f64::EPSILON;
+        let mut x = s.d0;
+        let mut last = *from;
+        while (s.d1 - x) * total.signum() > 0.0 {
+            let mut nx = x + step;
+            if (s.d1 - nx) * total.signum() <= 0.0 {
+                nx = s.d1;
+            }
+            let q = self.p.at(self.p.beta + s.side * nx, s.sigma);
+            let b = self.span(&last, &q);
+            if self.ok(&b) {
+                out.push(q);
+                last = q;
+                x = nx;
+                step *= 1.5;
+            } else {
+                step *= 0.5;
+                if step.abs() < min {
+                    return None;
+                }
+            }
+        }
+        Some(())
+    }
+}
+
+/// `x` moved by whole periods into `(-period / 2, period / 2]`.
+fn wrap(x: f64, period: f64) -> f64 {
+    if period.is_finite() {
+        x - (x / period).round() * period
+    } else {
+        x
+    }
+}
+
+/// Where a ring torus and a cylinder on parallel axes meet within the extents (module
+/// docs); `None` for any other pair, or where the closed form cannot meet `bar` (the
+/// general method answers then).
+pub(super) fn parallel(
+    a: &Surface,
+    ae: &Extent2d,
+    b: &Surface,
+    be: &Extent2d,
+    tol: f64,
+    bar: f64,
+) -> Option<Traced> {
+    let p = Pair::of(a, b)?;
+    if p.d() <= tol {
+        return None;
+    }
+    let ext = if p.ti == 0 { [ae, be] } else { [be, ae] };
+    // A touch within this gap of its level puts the curve within a quarter of the bar of the
+    // node (`sqrt((2 r + gap) gap)`); a wider one is two curves the steps resolve.
+    let gap = tol.min(bar * bar / (32.0 * p.small));
+    let (loops, node_gaps, touch_gaps) = walks(&p, gap).ok()?;
+    let node_ds: Vec<f64> = node_gaps.iter().map(|n| n.0).collect();
+    let d2 = [
+        derivative_bounds(a, ext[0])?.1,
+        derivative_bounds(b, ext[1])?.1,
+    ];
+    let d2 = if p.ti == 0 { d2 } else { [d2[1], d2[0]] };
+    // the nodes: the extreme's angle, on the torus's plane
+    let node_pts: Vec<Pt> = node_gaps
+        .iter()
+        .map(|&(dl, g)| {
+            let mut q = p.at(p.beta + dl, 0.0);
+            q.fe = up(q.fe + ((2.0 * p.small + g) * g).sqrt() * (1.0 + 4.0 * f64::EPSILON));
+            q
+        })
+        .collect();
+    let cx = Ctx {
+        p: &p,
+        d2,
+        bar,
+        nodes: node_pts.clone(),
+    };
+    let mut out = Traced::default();
+    let mut walk_pieces = Vec::new();
+    for (segs, ends) in pieces(&loops, &node_ds) {
+        let first = segs.first()?;
+        let mut verts = vec![p.at(p.beta + first.side * first.d0, first.sigma)];
+        for s in &segs {
+            let from = *verts.last()?;
+            cx.stretch(s, &from, &mut verts)?;
+        }
+        if let Some(e) = ends {
+            // the ends are the nodes, exactly
+            if let (Some(v), Some(n)) = (verts.first_mut(), node_pts.get(e[0])) {
+                *v = *n;
+            }
+            if let (Some(v), Some(n)) = (verts.last_mut(), node_pts.get(e[1])) {
+                *v = *n;
+            }
+        } else {
+            // a loop's last vertex is its first
+            verts.pop();
+        }
+        walk_pieces.push(Piece {
+            verts,
+            closed: ends.is_none(),
+            nodes: ends.map_or([None, None], |e| e.map(Some)),
+        });
+    }
+    let swap = p.ti == 1;
+    let order = |[t, k]: [Point2; 2]| if swap { [k, t] } else { [t, k] };
+    // nodes inside both extents
+    let mut node_ix: Vec<Option<usize>> = Vec::new();
+    for n in &node_pts {
+        match cx.ins(n, ext) {
+            [Some(t), Some(k)] => {
+                node_ix.push(Some(out.nodes.len()));
+                out.nodes.push(Node {
+                    point: n.p,
+                    uv: order([t, k]),
+                    kind: NodeKind::Crossing,
+                });
+            }
+            _ => node_ix.push(None),
+        }
+    }
+    for &(dl, _) in &touch_gaps {
+        let q = p.at(p.beta + dl, 0.0);
+        if let [Some(t), Some(k)] = cx.ins(&q, ext) {
+            out.touches.push(Touch {
+                point: q.p,
+                uv: order([t, k]),
+            });
+        }
+    }
+    for piece in walk_pieces {
+        let runs = clip(&cx, &piece, ext, &node_ix, &mut out.nodes)?;
+        for (vs, ends) in runs {
+            if let Some(br) = branch(&cx, vs, ends, [a, b], swap).ok()? {
+                out.branches.push(br);
+            }
+        }
+    }
+    Some(out)
+}
+
+/// `uv` moved by whole periods into the extent, within a small slack; `None` outside.
+fn inside(uv: Point2, e: &Extent2d, pu: f64, pv: f64) -> Option<Point2> {
+    let slack = |lo: f64, hi: f64| 64.0 * f64::EPSILON * lo.abs().max(hi.abs()).max(1.0);
+    let fit = |x: f64, lo: f64, hi: f64, per: f64| {
+        let sl = slack(lo, hi);
+        let x = if per.is_finite() {
+            x - ((x - lo) / per).floor() * per
+        } else {
+            x
+        };
+        if x >= lo - sl && x <= hi + sl {
+            Some(x.clamp(lo, hi))
+        } else if per.is_finite() && x - per >= lo - sl && x - per <= hi + sl {
+            Some((x - per).clamp(lo, hi))
+        } else {
+            None
+        }
+    };
+    Some(Point2::new(
+        fit(uv.x, e.x_min(), e.x_max(), pu)?,
+        fit(uv.y, e.y_min(), e.y_max(), pv)?,
+    ))
+}
+
+/// A run's vertex: the point and its uv on the torus and on the cylinder, continuous along
+/// the run.
+#[derive(Clone, Copy, Debug)]
+struct RunPt {
+    pt: Pt,
+    uv: [Point2; 2],
+}
+
+type Run = (Vec<RunPt>, [End; 2]);
+
+/// The runs of `piece` inside both extents, cut where it leaves either (an end on that
+/// rim) and where it crosses a periodic seam of an extent one period wide (a seam node).
+fn clip(
+    cx: &Ctx<'_>,
+    piece: &Piece,
+    ext: [&Extent2d; 2],
+    node_ix: &[Option<usize>],
+    nodes: &mut Vec<Node>,
+) -> Option<Vec<Run>> {
+    let periods = cx.periods();
+    let vs = &piece.verts;
+    let n = vs.len();
+    if n < 2 {
+        return Some(Vec::new());
+    }
+    let ins = |v: &Pt| cx.ins(v, ext);
+    let both = |v: &Pt| matches!(ins(v), [Some(_), Some(_)]);
+    // a closed loop starts at a vertex outside, where there is one
+    let start = if piece.closed {
+        (0..n)
+            .find(|&i| vs.get(i).is_some_and(|v| !both(v)))
+            .unwrap_or(0)
+    } else {
+        0
+    };
+    let count = if piece.closed { n + 1 } else { n };
+    let seq: Vec<Pt> = (0..count)
+        .filter_map(|k| vs.get((start + k) % n).copied())
+        .collect();
+    let whole = piece.closed && seq.iter().all(both);
+    let mut runs: Vec<Run> = Vec::new();
+    let mut cur: Vec<RunPt> = Vec::new();
+    let mut cur_start = End::Rim(Rim::Both);
+    let to_rp = |v: &Pt| -> Option<RunPt> {
+        let [Some(t), Some(k)] = ins(v) else {
+            return None;
+        };
+        Some(RunPt { pt: *v, uv: [t, k] })
+    };
+    let end_node = |end: Option<usize>| -> Option<End> {
+        end.and_then(|k| node_ix.get(k).copied().flatten())
+            .map(End::Node)
+    };
+    for (i, v) in seq.iter().enumerate() {
+        let here = to_rp(v);
+        match (cur.is_empty(), here) {
+            (true, Some(rp)) => {
+                if i == 0 {
+                    cur_start = if piece.closed {
+                        End::Rim(Rim::Both)
+                    } else {
+                        end_node(piece.nodes[0]).unwrap_or(End::Rim(Rim::Both))
+                    };
+                    cur.push(rp);
+                } else {
+                    // entering: cut at the side crossed
+                    let prev = seq.get(i - 1)?;
+                    let (q, rim) = cut(cx, prev, v, &ins);
+                    cur_start = End::Rim(rim);
+                    cur.push(to_rp_force(cx, &q, ext, periods));
+                    cur.push(rp);
+                }
+            }
+            (false, Some(rp)) => {
+                // a seam jump within the run: split there
+                let last = *cur.last()?;
+                let jump = zip3(rp.uv, last.uv, periods, |x, y, [pu, pv]| {
+                    (x.x - y.x).abs() > 0.5 * pu || (x.y - y.y).abs() > 0.5 * pv
+                })
+                .contains(&true);
+                if jump {
+                    let node = nodes.len();
+                    let q = seam_cut(cx, &last, &rp, ext, periods);
+                    nodes.push(Node {
+                        point: q.pt.p,
+                        uv: if cx.p.ti == 0 {
+                            q.uv
+                        } else {
+                            [q.uv[1], q.uv[0]]
+                        },
+                        kind: NodeKind::Seam,
+                    });
+                    let mut endq = q;
+                    endq.uv = align(q.uv, last.uv, periods);
+                    cur.push(endq);
+                    runs.push((core::mem::take(&mut cur), [cur_start, End::Node(node)]));
+                    cur_start = End::Node(node);
+                    let mut startq = q;
+                    startq.uv = align(q.uv, rp.uv, periods);
+                    cur.push(startq);
+                }
+                cur.push(rp);
+            }
+            (false, None) => {
+                let prev = seq.get(i - 1)?;
+                let (q, rim) = cut(cx, prev, v, &ins);
+                let mut rq = to_rp_force(cx, &q, ext, periods);
+                if let Some(l) = cur.last() {
+                    rq.uv = align(rq.uv, l.uv, periods);
+                }
+                cur.push(rq);
+                runs.push((core::mem::take(&mut cur), [cur_start, End::Rim(rim)]));
+            }
+            (true, None) => {}
+        }
+    }
+    if !cur.is_empty() {
+        let end = if piece.closed {
+            End::Rim(Rim::Both)
+        } else {
+            end_node(piece.nodes[1]).unwrap_or(End::Rim(Rim::Both))
+        };
+        runs.push((cur, [cur_start, end]));
+    }
+    if whole {
+        // one loop inside: closed unless a seam split it
+        if let [(vs, [End::Rim(_), End::Rim(_)])] = runs.as_slice() {
+            let vs = vs.clone();
+            return Some(vec![(vs, [CLOSED; 2])]);
+        }
+        // the seam pieces: the first and last runs join across the loop's start
+        if runs.len() >= 2 {
+            let first = runs.remove(0);
+            if let Some(last) = runs.last_mut() {
+                let mut tail = first.0;
+                if let (Some(l), Some(f)) = (last.0.last(), tail.first())
+                    && (l.pt.p - f.pt.p).length() == 0.0
+                {
+                    tail.remove(0);
+                }
+                last.0.extend(tail);
+                last.1[1] = first.1[1];
+            }
+        }
+    }
+    Some(runs)
+}
+
+/// The ends of a run that is a whole loop.
+const CLOSED: End = End::Node(usize::MAX);
+
+/// `f` over the pairs of two arrays of two.
+fn zip2<A: Copy, B: Copy, C>(a: [A; 2], b: [B; 2], f: impl Fn(A, B) -> C) -> [C; 2] {
+    let ([a0, a1], [b0, b1]) = (a, b);
+    [f(a0, b0), f(a1, b1)]
+}
+
+/// `f` over the triples of three arrays of two.
+fn zip3<A: Copy, B: Copy, C: Copy, D>(
+    a: [A; 2],
+    b: [B; 2],
+    c: [C; 2],
+    f: impl Fn(A, B, C) -> D,
+) -> [D; 2] {
+    let ([a0, a1], [b0, b1], [c0, c1]) = (a, b, c);
+    [f(a0, b0, c0), f(a1, b1, c1)]
+}
+
+/// `uv` clamped into the extents.
+fn clamp(uv: [Point2; 2], ext: [&Extent2d; 2]) -> [Point2; 2] {
+    zip2(uv, ext, |x, e| {
+        Point2::new(
+            x.x.clamp(e.x_min(), e.x_max()),
+            x.y.clamp(e.y_min(), e.y_max()),
+        )
+    })
+}
+
+/// `uv` moved by whole periods next to `near`.
+fn align(uv: [Point2; 2], near: [Point2; 2], periods: [[f64; 2]; 2]) -> [Point2; 2] {
+    zip3(uv, near, periods, |x, n, [pu, pv]| {
+        Point2::new(n.x + wrap(x.x - n.x, pu), n.y + wrap(x.y - n.y, pv))
+    })
+}
+
+fn to_rp_force(cx: &Ctx<'_>, q: &Pt, ext: [&Extent2d; 2], periods: [[f64; 2]; 2]) -> RunPt {
+    let mids = zip2(ext, ext, |e, _| e.mid());
+    RunPt {
+        pt: *q,
+        uv: clamp(align(cx.uvs(q), mids, periods), ext),
+    }
+}
+
+/// The closed-form point between `a` (inside both extents) and `b` (outside one) where the
+/// curve crosses the side, by bisection on the cylinder's angle, and the rim crossed.
+fn cut(cx: &Ctx<'_>, a: &Pt, b: &Pt, ins: &dyn Fn(&Pt) -> [Option<Point2>; 2]) -> (Pt, Rim) {
+    let (a_in, b_in) = (ins(a), ins(b));
+    let (inside_pt, outside_pt) = if a_in.iter().all(Option::is_some) {
+        (*a, *b)
+    } else {
+        (*b, *a)
+    };
+    let out_flags = ins(&outside_pt);
+    let _ = b_in;
+    let sigma = if inside_pt.w + outside_pt.w >= 0.0 {
+        1.0
+    } else {
+        -1.0
+    };
+    let (mut lo, mut hi) = (inside_pt.t, outside_pt.t);
+    // stay on the stretch: the angles are within one step, never across a turn
+    hi = lo + wrap(hi - lo, TAU);
+    let mut best = inside_pt;
+    for _ in 0..CUT_STEPS {
+        let mid = 0.5 * (lo + hi);
+        let mut q = cx.p.at(mid, sigma);
+        if (q.w == 0.0) && inside_pt.w != 0.0 {
+            q.w = 0.0;
+        }
+        if ins(&q).iter().all(Option::is_some) {
+            lo = mid;
+            best = q;
+        } else {
+            hi = mid;
+        }
+    }
+    let rim = match (out_flags[0].is_none(), out_flags[1].is_none()) {
+        (true, true) => Rim::Both,
+        (true, false) => {
+            if cx.p.ti == 0 {
+                Rim::A
+            } else {
+                Rim::B
+            }
+        }
+        _ => {
+            if cx.p.ti == 0 {
+                Rim::B
+            } else {
+                Rim::A
+            }
+        }
+    };
+    (best, rim)
+}
+
+/// The point between run vertices `a` and `b` where the run crosses a seam of an extent
+/// one period wide: bisected on the closed form while its uv, continued from `a`, stays in
+/// the extents, then put on the seam (its uv the extents' clamp, the seam's own value).
+fn seam_cut(
+    cx: &Ctx<'_>,
+    a: &RunPt,
+    b: &RunPt,
+    ext: [&Extent2d; 2],
+    periods: [[f64; 2]; 2],
+) -> RunPt {
+    let sigma = if a.pt.w + b.pt.w >= 0.0 { 1.0 } else { -1.0 };
+    let held = |q: &Pt| {
+        let uv = align(cx.uvs(q), a.uv, periods);
+        clamp(uv, ext) == uv
+    };
+    let (mut lo, mut hi) = (a.pt.t, a.pt.t + wrap(b.pt.t - a.pt.t, TAU));
+    for _ in 0..CUT_STEPS {
+        let mid = 0.5 * (lo + hi);
+        if held(&cx.p.at(mid, sigma)) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let q = cx.p.at(hi, sigma);
+    let uv = align(cx.uvs(&q), a.uv, periods);
+    RunPt {
+        pt: q,
+        uv: clamp(uv, ext),
+    }
+}
+
+/// A closed form the steps could not certify within the bar: the pair goes to the general
+/// method.
+#[derive(Debug)]
+struct Unmet;
+
+/// The branch of a run: oriented along `n_a x n_b`, on a chord-length parameter, with its
+/// certificate (module docs).
+fn branch(
+    cx: &Ctx<'_>,
+    mut vs: Vec<RunPt>,
+    mut ends: [End; 2],
+    surfaces: [&Surface; 2],
+    swap: bool,
+) -> Result<Option<Branch>, Unmet> {
+    vs.dedup_by(|b, a| (b.pt.p - a.pt.p).length() == 0.0);
+    let closed = ends[0] == CLOSED;
+    if let (true, Some(f)) = (closed, vs.first().copied()) {
+        vs.push(f);
+    }
+    if vs.len() < 2 {
+        return Ok(None);
+    }
+    // orientation at the middle chord
+    let m = (vs.len() - 1) / 2;
+    let (va, vb) = (vs.get(m).ok_or(Unmet)?, vs.get(m + 1).ok_or(Unmet)?);
+    let uv_of = |v: &RunPt| if swap { [v.uv[1], v.uv[0]] } else { v.uv };
+    let [ua, ub] = uv_of(va);
+    let na = surfaces[0]
+        .normal(ua, [Approach::Above; 2])
+        .ok_or(Unmet)?
+        .as_vec();
+    let nb = surfaces[1]
+        .normal(ub, [Approach::Above; 2])
+        .ok_or(Unmet)?
+        .as_vec();
+    if (vb.pt.p - va.pt.p).dot(na.cross(nb)) < 0.0 {
+        vs.reverse();
+        ends.reverse();
+    }
+    let mut on = [0.0_f64; 2];
+    let mut to = 0.0_f64;
+    for w in vs.windows(2) {
+        let [a, b] = w else { continue };
+        let bd = cx.span(&a.pt, &b.pt);
+        on = [on[0].max(bd.on[0]), on[1].max(bd.on[1])];
+        to = to.max(bd.to);
+    }
+    let mut knots = vec![0.0, 0.0];
+    let mut t = 0.0;
+    for w in vs.windows(2) {
+        let [a, b] = w else { continue };
+        let l = (b.pt.p - a.pt.p).length();
+        if t + l <= t || l.is_nan() {
+            return Ok(None);
+        }
+        t += l;
+        knots.push(t);
+    }
+    knots.push(t);
+    let kv = KnotVector::new(1, knots).map_err(|_| Unmet)?;
+    let p3: Vec<[f64; 3]> = vs.iter().map(|v| v.pt.p.to_array()).collect();
+    let pt: Vec<[f64; 2]> = vs.iter().map(|v| v.uv[0].to_array()).collect();
+    let pk: Vec<[f64; 2]> = vs.iter().map(|v| v.uv[1].to_array()).collect();
+    let curve = NurbsCurve::new(kv.clone(), p3, None).map_err(|_| Unmet)?;
+    let ct = NurbsCurve::new(kv.clone(), pt, None).map_err(|_| Unmet)?;
+    let ck = NurbsCurve::new(kv, pk, None).map_err(|_| Unmet)?;
+    let (pa, pb, oa, ob) = if swap {
+        (ck, ct, on[1], on[0])
+    } else {
+        (ct, ck, on[0], on[1])
+    };
+    let ends = if closed {
+        Ends::Closed
+    } else {
+        Ends::Open {
+            start: ends[0],
+            end: ends[1],
+        }
+    };
+    Ok(Some(Branch {
+        curve: Arc::new(curve),
+        pcurves: [Curve2::Nurbs(Arc::new(pa)), Curve2::Nurbs(Arc::new(pb))],
+        contact: Contact::Transversal,
+        ends,
+        certificate: Certificate {
+            to_intersection: Length::from_mm(to),
+            on_surface: [
+                OnSurface::Within(Length::from_mm(oa)),
+                OnSurface::Within(Length::from_mm(ob)),
+            ],
+        },
+    }))
+}
