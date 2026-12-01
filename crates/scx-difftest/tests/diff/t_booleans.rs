@@ -67,7 +67,12 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 
+#[cfg(scx_pin_recorder)]
 use solidcore_ops as ops;
+
+#[cfg(scx_pin_recorder)]
+use crate::pin_cache::Enc;
+use crate::pin_cache::{self, Dec, Pins};
 
 const BLESS: &str = "SCX_BLESS_BOOLEANS";
 const COUNT: &str = include_str!("booleans_count.txt");
@@ -752,8 +757,13 @@ fn scx_run(c: &Call) -> Land {
 }
 
 // ---------------------------------------------------------------------------------------
-// The pin
+// The pin (87 QK5, 80 QK10): the pin's landings are recorded in `booleans_pin.txt` by the
+// recorder package (`scx-pin-record`), which builds this file with `cfg(scx_pin_recorder)`;
+// the test reads them back and never calls the pin.
 
+// pin driver: begin
+
+#[cfg(scx_pin_recorder)]
 fn pin_run(c: &Call) -> Land {
     let recs = match &c.operands {
         Ok(r) => r,
@@ -814,6 +824,127 @@ fn pin_run(c: &Call) -> Land {
     }
 }
 
+/// The record of the pin's landings, and the sources of its driver.
+const PIN_RECORD: &str = "booleans_pin.txt";
+const PIN_DRIVERS: [&str; 1] = ["t_booleans.rs"];
+
+/// What the pin is given for a call: its op, kind and operands (records and trust, in full).
+fn pin_inputs(c: &Call) -> u64 {
+    fn src(s: &Src, out: &mut String) {
+        match s {
+            Src::Rec(j, t) => {
+                let _ = write!(out, "rec {t} {j};");
+            }
+            Src::Extrude(j) => {
+                let _ = write!(out, "extrude {j};");
+            }
+            Src::Sweep(j) => {
+                let _ = write!(out, "sweep {j};");
+            }
+            Src::Op(k, op, kind, v) => {
+                let _ = write!(out, "op {k} {op} {kind:?} [");
+                for x in v {
+                    src(x, out);
+                }
+                out.push_str("];");
+            }
+        }
+    }
+    let mut out = format!("{} {} {:?} ", c.key, c.op, c.kind);
+    match &c.operands {
+        Ok(v) => v.iter().for_each(|x| src(x, &mut out)),
+        Err(w) => out.push_str(w),
+    }
+    pin_cache::hash(&out)
+}
+
+#[cfg(scx_pin_recorder)]
+fn enc_res(e: &mut Enc, r: &Result<f64, String>) {
+    match r {
+        Ok(v) => {
+            e.w("ok");
+            e.f(*v);
+        }
+        Err(w) => {
+            e.w("err");
+            e.s(w);
+        }
+    }
+}
+
+fn dec_res(d: &mut Dec<'_>) -> Result<Result<f64, String>, String> {
+    Ok(match d.w()?.as_str() {
+        "ok" => Ok(d.f()?),
+        "err" => Err(d.s()?),
+        w => return Err(format!("`{w}` is not a result")),
+    })
+}
+
+#[cfg(scx_pin_recorder)]
+/// The pin's landing as tokens (its work is always 0 and it owes nothing).
+fn enc_land(l: &Land) -> String {
+    let mut e = Enc::default();
+    match l {
+        Land::Built(s) => {
+            e.w("built");
+            e.u(u64::from(s.empty));
+            enc_res(&mut e, &s.volume);
+            enc_res(&mut e, &s.area);
+        }
+        Land::Unsupported(w) => {
+            e.w("unsupported");
+            e.s(w);
+        }
+        Land::Refused(w) => {
+            e.w("refused");
+            e.s(w);
+        }
+        Land::Failed(w) => {
+            e.w("failed");
+            e.s(w);
+        }
+        Land::Input(w) => {
+            e.w("input");
+            e.s(w);
+        }
+    }
+    e.0
+}
+
+fn dec_land(d: &mut Dec<'_>) -> Result<Land, String> {
+    Ok(match d.w()?.as_str() {
+        "built" => Land::Built(Shape {
+            empty: d.u()? != 0,
+            volume: dec_res(d)?,
+            area: dec_res(d)?,
+            work: 0,
+            owed: None,
+        }),
+        "unsupported" => Land::Unsupported(d.s()?),
+        "refused" => Land::Refused(d.s()?),
+        "failed" => Land::Failed(d.s()?),
+        "input" => Land::Input(d.s()?),
+        w => return Err(format!("`{w}` is not a landing")),
+    })
+}
+
+/// Records the pin's landing on every call (the recorder's `booleans`).
+#[cfg(scx_pin_recorder)]
+pub fn record() {
+    let cs = calls();
+    let pins = Pins::open("booleans", PIN_RECORD, &PIN_DRIVERS);
+    pin_cache::par(
+        &cs,
+        || {
+            ops::session::set_thread_fixes(solidcore::kernel::UpstreamFixes::NAMES.iter().copied())
+                .unwrap();
+        },
+        |c| pins.record(&c.key, pin_inputs(c), || guarded(|| pin_run(c)), enc_land),
+    );
+    pins.finish();
+}
+// pin driver: end
+
 // ---------------------------------------------------------------------------------------
 // The run
 
@@ -840,6 +971,7 @@ fn guarded(f: impl FnOnce() -> Land) -> Land {
 }
 
 fn run_all(cs: &[Call]) -> Vec<Row> {
+    let pins = Pins::open("booleans", PIN_RECORD, &PIN_DRIVERS);
     let next = AtomicUsize::new(0);
     let rows: Mutex<Vec<Option<Row>>> = Mutex::new((0..cs.len()).map(|_| None).collect());
     let workers = std::thread::available_parallelism().map_or(4, |n| n.get());
@@ -848,10 +980,6 @@ fn run_all(cs: &[Call]) -> Vec<Row> {
             std::thread::Builder::new()
                 .stack_size(256 << 20)
                 .spawn_scoped(s, || {
-                    ops::session::set_thread_fixes(
-                        solidcore::kernel::UpstreamFixes::NAMES.iter().copied(),
-                    )
-                    .unwrap();
                     loop {
                         let i = next.fetch_add(1, Ordering::Relaxed);
                         let Some(c) = cs.get(i) else { break };
@@ -859,7 +987,7 @@ fn run_all(cs: &[Call]) -> Vec<Row> {
                             Some((_, why)) => Land::Failed((*why).to_owned()),
                             None => guarded(|| scx_run(c)),
                         };
-                        let pin = guarded(|| pin_run(c));
+                        let pin = pins.answer(&c.key, pin_inputs(c), dec_land);
                         let line = line(c, &scx, &pin);
                         let pin_truth = match (&c.truth, &pin) {
                             (Some((want, tol)), Land::Built(Shape { volume: Ok(v), .. })) => {

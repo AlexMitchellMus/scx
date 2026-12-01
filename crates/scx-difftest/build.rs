@@ -201,7 +201,10 @@ fn pin_spatial() -> Result<(), String> {
     std::fs::write(dir.join("pin_spatial.rs"), out).map_err(|e| e.to_string())
 }
 
-fn main() -> std::process::ExitCode {
+/// Checks the pin's commit and writes the generated tables (also run by `scx-pin-record`).
+pub fn main() -> std::process::ExitCode {
+    // The recorder package (`scx-pin-record`) builds these sources with this cfg.
+    println!("cargo:rustc-check-cfg=cfg(scx_pin_recorder)");
     // The pin commit, for the record of the pin's answers (`tests/diff/pin_cache.rs`).
     println!("cargo:rustc-env=SCX_PIN_COMMIT={PIN}");
     match check()

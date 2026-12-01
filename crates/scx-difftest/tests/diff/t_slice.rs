@@ -40,21 +40,23 @@
 //! **Counts printed, never compared.** The pin's face, edge and vertex counts record SMLib's
 //! seam and merge choices (72 §8.1), so they are printed beside truth's patch counts.
 //!
-//! **The pin's answers are recorded** (87 QK5): its two runs on each recipe are read from
-//! `slice_pin.txt`, made against the pin commit in its first line (`pin_cache`). A moved pin,
-//! a missing recipe or one whose inputs changed fails and says to re-record with
-//! `SCX_RECORD_PIN=1`, which runs the pin live and rewrites the file. The recorded runs are
-//! judged and compared as live ones were.
+//! **The pin's answers are recorded** (87 QK5, 80 QK10): its two runs on each recipe are read
+//! from `slice_pin.txt`, keyed by the pin commit, the recipe's inputs and the driver source
+//! (`pin_cache`). The test never calls the pin: the recorder package `scx-pin-record` builds
+//! this file with `cfg(scx_pin_recorder)` (the pin's side) and writes the record. A moved pin,
+//! a changed driver, or a missing or changed recipe fails and names the command that
+//! regenerates it. The recorded runs are judged and compared as live ones were.
 //!
 //! The test prints `difftest t_slice: <n> inputs ...` like the other difftests, then one
 //! line per side.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use crate::pin_cache::{self, Dec, Enc, Pins};
-use scx_num::fmath::{atan2, hypot};
+#[cfg(scx_pin_recorder)]
+use crate::pin_cache::Enc;
+use crate::pin_cache::{self, Dec, Pins};
+use scx_num::fmath::hypot;
 use scx_num::hash::mix;
 use scx_testkit::analytic::Frame as TFrame;
 use scx_testkit::csg::{Csg, ProbeSpec, Side, box_points};
@@ -64,23 +66,7 @@ use scx_testkit::recipe::{
     Unsupported as RecipeUnsupported,
 };
 
-use solidcore::boolean::api_brep::{boolean_difference, boolean_intersection, boolean_union};
-use solidcore::curve::curve::Curve;
-use solidcore::error::ErrorKind;
-use solidcore::geom::attribute::{Attribute, Behavior};
-use solidcore::geom::axis2_placement::Axis2Placement;
-use solidcore::mass::integrator::properties::{brep_area, brep_volume_default, face_area};
-use solidcore::math::{Point3, Vec3};
-use solidcore::primitive::api_curves::{create_arc, create_line_segment};
-use solidcore::primitive::api_primitives as ap;
-use solidcore::query::brep::BrepClassifier;
-use solidcore::sweep::api_brep::create_linear_sweep;
-use solidcore::topology::Brep as PinBrep;
-use solidcore::topology::brep::p2::is_manifold_solid;
-use solidcore::topology::brep::p5::transform;
-use solidcore::topology::integrity;
-use solidcore::{EntityRef, Kernel, Point2};
-
+#[cfg(not(scx_pin_recorder))]
 use crate::pin_defects;
 
 /// The document's resolution `c` in millimetres: scx's `Resolution::DEFAULT` and the pin's
@@ -97,8 +83,10 @@ const SEED: u64 = 0x5_11CE;
 const POINTS: usize = 1_000;
 /// The most boundary probes per case (a seeded subset when a recipe has more).
 const PROBES: usize = 1_000;
+#[cfg(scx_pin_recorder)]
 /// How far a pin face's samples may lie from an operand's surface and still be on it.
 const SHEET_TOL: f64 = 1e-6;
+#[cfg(scx_pin_recorder)]
 /// The first attribute id the lineage tags use (the pin's `issue_1462` tests' base).
 const TAG_BASE: u64 = 10_007;
 
@@ -228,6 +216,8 @@ fn points(csg: &Csg, seed: u64) -> Points {
 // The operands' surfaces: sheets, for patches and lineage on the pin's body
 
 /// A part's boundary surface, in the part's own frame.
+// the geometry is read by the pin's side only (`Sheet::distance`)
+#[cfg_attr(not(scx_pin_recorder), allow(dead_code))]
 #[derive(Clone, Copy, Debug)]
 enum SheetGeom {
     /// `n . l = d`, `n` unit.
@@ -242,6 +232,8 @@ enum SheetGeom {
     Torus { major: f64, minor: f64 },
 }
 
+// the kind and role are read by the pin's side only
+#[cfg_attr(not(scx_pin_recorder), allow(dead_code))]
 #[derive(Clone, Copy, Debug)]
 struct Sheet {
     frame: TFrame,
@@ -253,12 +245,14 @@ struct Sheet {
     role: Option<BoxFace>,
 }
 
+#[cfg(scx_pin_recorder)]
 fn local(f: &TFrame, p: [f64; 3]) -> [f64; 3] {
     let q = [p[0] - f.origin[0], p[1] - f.origin[1], p[2] - f.origin[2]];
     let dot = |a: [f64; 3]| a[0] * q[0] + a[1] * q[1] + a[2] * q[2];
     [dot(f.x), dot(f.y), dot(f.z)]
 }
 
+#[cfg(scx_pin_recorder)]
 impl Sheet {
     fn distance(&self, p: [f64; 3]) -> f64 {
         let l = local(&self.frame, p);
@@ -403,6 +397,7 @@ fn sheets(r: &Recipe) -> Vec<Sheet> {
     v
 }
 
+#[cfg(scx_pin_recorder)]
 /// The first sheet every sample lies on. Two operands' coincident surfaces always resolve
 /// to the first of them, so faces on one surface share an index.
 fn sheet_of(sheets: &[Sheet], samples: &[[f64; 3]]) -> Option<usize> {
@@ -415,84 +410,7 @@ fn sheet_of(sheets: &[Sheet], samples: &[[f64; 3]]) -> Option<usize> {
 }
 
 // ---------------------------------------------------------------------------------------
-// The pin's side
-
-fn p3(a: [f64; 3]) -> Point3 {
-    Point3::new(a[0], a[1], a[2])
-}
-
-fn is_world(f: &TFrame) -> bool {
-    f.x == [1.0, 0.0, 0.0] && f.y == [0.0, 1.0, 0.0] && f.z == [0.0, 0.0, 1.0]
-}
-
-/// The pin's extrusion: the profile's curves at `z = o.z`, swept along `z`. A clockwise arc
-/// is the same arc written counter-clockwise from its end.
-fn pin_extrusion(
-    k: &mut Kernel,
-    o: [f64; 3],
-    loops: &[&Vec<Seg>],
-    height: f64,
-) -> solidcore::Result<PinBrep> {
-    let at = |q: [f64; 2]| Point3::new(o[0] + q[0], o[1] + q[1], o[2]);
-    let mut curves = Vec::new();
-    for s in loops.iter().copied().flatten() {
-        curves.push(match *s {
-            Seg::Line { start, end } => Curve::from(create_line_segment(at(start), at(end))?),
-            Seg::Arc {
-                centre,
-                start,
-                end,
-                ccw,
-            } => {
-                let deg = |q: [f64; 2]| atan2(q[1] - centre[1], q[0] - centre[0]).to_degrees();
-                let r = hypot(start[0] - centre[0], start[1] - centre[1]);
-                let (a, mut b) = if ccw {
-                    (deg(start), deg(end))
-                } else {
-                    (deg(end), deg(start))
-                };
-                if b <= a {
-                    b += 360.0;
-                }
-                Curve::from(create_arc(at(centre), r, a, b)?)
-            }
-        });
-    }
-    let refs: Vec<Option<&Curve>> = curves.iter().map(Some).collect();
-    create_linear_sweep(k, &refs, Vec3::new(0.0, 0.0, 1.0), height, true)
-}
-
-/// A part in the pin: built at its origin when its frame has the world's axes (as the pin's
-/// own tests build), else at the world's origin and placed by `transform`.
-fn pin_part(k: &mut Kernel, part: &Part) -> solidcore::Result<PinBrep> {
-    let world = is_world(&part.frame);
-    let o = if world {
-        part.frame.origin
-    } else {
-        [0.0, 0.0, 0.0]
-    };
-    let mut b = match &part.shape {
-        Shape::Block { size } => ap::create_box(k, p3(o), size[0], size[1], size[2]),
-        Shape::Cylinder { radius, height } => ap::create_cylinder(k, p3(o), *radius, *height),
-        Shape::Cone { radii, height } => ap::create_cone(k, p3(o), radii[0], radii[1], *height),
-        Shape::Sphere { radius } => ap::create_sphere(k, p3(o), *radius),
-        Shape::Torus { major, minor } => ap::create_torus(k, p3(o), *major, *minor),
-        Shape::Extrusion {
-            outer,
-            holes,
-            height,
-        } => {
-            let loops: Vec<&Vec<Seg>> = core::iter::once(outer).chain(holes).collect();
-            pin_extrusion(k, o, &loops, *height)
-        }
-    }?;
-    if !world {
-        let f = &part.frame;
-        let place = Axis2Placement::new(p3(f.origin), p3(f.x), p3(f.y));
-        transform(k, &mut b, &place, None, false)?;
-    }
-    Ok(b)
-}
+// What the pin answered
 
 /// How the pin answered.
 #[derive(Clone, Debug, PartialEq)]
@@ -524,15 +442,6 @@ pub struct PinKind {
     pub name: String,
 }
 
-impl PinKind {
-    fn of(k: ErrorKind) -> Self {
-        Self {
-            code: k.code(),
-            name: format!("{k:?}"),
-        }
-    }
-}
-
 impl core::fmt::Debug for PinKind {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str(&self.name)
@@ -540,9 +449,9 @@ impl core::fmt::Debug for PinKind {
 }
 
 impl PinOutcome {
-    /// Whether the pin answered with an error of `kind`.
-    pub fn is_error(&self, kind: ErrorKind) -> bool {
-        matches!(self, PinOutcome::Error { kind: k, .. } if k.code == kind.code())
+    /// Whether the pin answered with an error whose kind `Debug`-prints as `name`.
+    pub fn is_error(&self, name: &str) -> bool {
+        matches!(self, PinOutcome::Error { kind: k, .. } if k.name == name)
     }
 }
 
@@ -611,33 +520,6 @@ pub struct PinRun {
     pub facts: Option<PinFacts>,
 }
 
-fn text(e: &solidcore::SolidError) -> String {
-    let s = e.to_string();
-    s.chars().take(160).collect()
-}
-
-/// Tags each face of a block operand with its [`BoxFace`], found from the part's sheets.
-fn tag_box(b: &mut PinBrep, k: &Kernel, operand: u8, all: &[Sheet]) -> Result<(), String> {
-    let mine: Vec<Sheet> = all
-        .iter()
-        .filter(|s| s.part == usize::from(operand))
-        .copied()
-        .collect();
-    for f in b.face_list().to_vec() {
-        let samples = face_samples(k, b, f);
-        let role = sheet_of(&mine, &samples)
-            .and_then(|i| mine[i].role)
-            .ok_or_else(|| format!("operand {operand}: a face on no block plane"))?;
-        let id = TAG_BASE + u64::from(operand) * 10 + role as u64;
-        b.add_attribute(
-            EntityRef::Face(f),
-            Attribute::long(id, id as i64, Behavior::Copy),
-        )
-        .map_err(|e| text(&e))?;
-    }
-    Ok(())
-}
-
 const ROLES: [BoxFace; 6] = [
     BoxFace::Bottom,
     BoxFace::Top,
@@ -646,40 +528,6 @@ const ROLES: [BoxFace; 6] = [
     BoxFace::Back,
     BoxFace::Left,
 ];
-
-fn face_origins(b: &PinBrep, f: solidcore::topology::FaceId) -> Vec<(u8, BoxFace)> {
-    b.entity_attributes(EntityRef::Face(f))
-        .into_iter()
-        .filter(|(_, a)| a.attribute_id() >= TAG_BASE && a.attribute_id() < TAG_BASE + 20)
-        .map(|(_, a)| {
-            let raw = a.attribute_id() - TAG_BASE;
-            ((raw / 10) as u8, ROLES[(raw % 10) as usize])
-        })
-        .collect()
-}
-
-/// Nine points of the face's surface over its uv box (a sample the surface cannot evaluate
-/// is skipped).
-fn face_samples(k: &Kernel, b: &PinBrep, f: solidcore::topology::FaceId) -> Vec<[f64; 3]> {
-    let Ok(face) = b.face(f) else {
-        return Vec::new();
-    };
-    let Some(s) = face.surface.as_ref() else {
-        return Vec::new();
-    };
-    let (u, v) = (face.uv_domain.u_interval(), face.uv_domain.v_interval());
-    let mut out = Vec::new();
-    for i in 0..3 {
-        for j in 0..3 {
-            let t = [0.1, 0.5, 0.9];
-            let uv = Point2::new(u.min() + t[i] * u.length(), v.min() + t[j] * v.length());
-            if let Ok(p) = s.evaluate_point(k, uv) {
-                out.push([p.x, p.y, p.z]);
-            }
-        }
-    }
-    out
-}
 
 struct Uf(Vec<usize>);
 
@@ -702,284 +550,469 @@ impl Uf {
     }
 }
 
-/// The pin body's faces, each with its sheet, its loops and the edges its loops use; and
-/// for each edge, the faces that use it (once per use).
-struct PinCells {
-    faces: Vec<solidcore::topology::FaceId>,
-    sheet: Vec<Option<usize>>,
-    loops: Vec<usize>,
-    edges: Vec<Vec<solidcore::topology::EdgeId>>,
-    /// The vertices of each face's vertex loops (a touch inside the face).
-    lone: Vec<Vec<solidcore::topology::VertexId>>,
-    users: BTreeMap<solidcore::topology::EdgeId, Vec<usize>>,
-}
+// ---------------------------------------------------------------------------------------
+// The pin's side: built by the recorder only (`cfg(scx_pin_recorder)`, 80 QK10)
 
-fn pin_cells(k: &Kernel, b: &PinBrep, all: &[Sheet]) -> solidcore::Result<PinCells> {
-    let faces: Vec<_> = b.faces().ids().collect();
-    let mut cells = PinCells {
-        sheet: Vec::new(),
-        loops: Vec::new(),
-        edges: Vec::new(),
-        lone: Vec::new(),
-        users: BTreeMap::new(),
-        faces: faces.clone(),
-    };
-    for (i, &f) in faces.iter().enumerate() {
-        let face = b.face(f)?;
-        cells.sheet.push(sheet_of(all, &face_samples(k, b, f)));
-        cells.loops.push(face.loops.len());
-        let mut es = Vec::new();
-        let mut lone = Vec::new();
-        for &l in &face.loops {
-            let lp = b.loop_(l)?;
-            for le in &lp.edges {
-                es.push(le.edge);
-                cells.users.entry(le.edge).or_default().push(i);
+// pin driver: begin
+#[cfg(scx_pin_recorder)]
+mod pin_side {
+    use super::*;
+
+    use scx_num::fmath::atan2;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    use solidcore::boolean::api_brep::{boolean_difference, boolean_intersection, boolean_union};
+    use solidcore::curve::curve::Curve;
+    use solidcore::error::ErrorKind;
+    use solidcore::geom::attribute::{Attribute, Behavior};
+    use solidcore::geom::axis2_placement::Axis2Placement;
+    use solidcore::mass::integrator::properties::{brep_area, brep_volume_default, face_area};
+    use solidcore::math::{Point3, Vec3};
+    use solidcore::primitive::api_curves::{create_arc, create_line_segment};
+    use solidcore::primitive::api_primitives as ap;
+    use solidcore::query::brep::BrepClassifier;
+    use solidcore::sweep::api_brep::create_linear_sweep;
+    use solidcore::topology::Brep as PinBrep;
+    use solidcore::topology::brep::p2::is_manifold_solid;
+    use solidcore::topology::brep::p5::transform;
+    use solidcore::topology::integrity;
+    use solidcore::{EntityRef, Kernel, Point2};
+
+    fn p3(a: [f64; 3]) -> Point3 {
+        Point3::new(a[0], a[1], a[2])
+    }
+
+    fn is_world(f: &TFrame) -> bool {
+        f.x == [1.0, 0.0, 0.0] && f.y == [0.0, 1.0, 0.0] && f.z == [0.0, 0.0, 1.0]
+    }
+
+    /// The pin's extrusion: the profile's curves at `z = o.z`, swept along `z`. A clockwise arc
+    /// is the same arc written counter-clockwise from its end.
+    fn pin_extrusion(
+        k: &mut Kernel,
+        o: [f64; 3],
+        loops: &[&Vec<Seg>],
+        height: f64,
+    ) -> solidcore::Result<PinBrep> {
+        let at = |q: [f64; 2]| Point3::new(o[0] + q[0], o[1] + q[1], o[2]);
+        let mut curves = Vec::new();
+        for s in loops.iter().copied().flatten() {
+            curves.push(match *s {
+                Seg::Line { start, end } => Curve::from(create_line_segment(at(start), at(end))?),
+                Seg::Arc {
+                    centre,
+                    start,
+                    end,
+                    ccw,
+                } => {
+                    let deg = |q: [f64; 2]| atan2(q[1] - centre[1], q[0] - centre[0]).to_degrees();
+                    let r = hypot(start[0] - centre[0], start[1] - centre[1]);
+                    let (a, mut b) = if ccw {
+                        (deg(start), deg(end))
+                    } else {
+                        (deg(end), deg(start))
+                    };
+                    if b <= a {
+                        b += 360.0;
+                    }
+                    Curve::from(create_arc(at(centre), r, a, b)?)
+                }
+            });
+        }
+        let refs: Vec<Option<&Curve>> = curves.iter().map(Some).collect();
+        create_linear_sweep(k, &refs, Vec3::new(0.0, 0.0, 1.0), height, true)
+    }
+
+    /// A part in the pin: built at its origin when its frame has the world's axes (as the pin's
+    /// own tests build), else at the world's origin and placed by `transform`.
+    fn pin_part(k: &mut Kernel, part: &Part) -> solidcore::Result<PinBrep> {
+        let world = is_world(&part.frame);
+        let o = if world {
+            part.frame.origin
+        } else {
+            [0.0, 0.0, 0.0]
+        };
+        let mut b = match &part.shape {
+            Shape::Block { size } => ap::create_box(k, p3(o), size[0], size[1], size[2]),
+            Shape::Cylinder { radius, height } => ap::create_cylinder(k, p3(o), *radius, *height),
+            Shape::Cone { radii, height } => ap::create_cone(k, p3(o), radii[0], radii[1], *height),
+            Shape::Sphere { radius } => ap::create_sphere(k, p3(o), *radius),
+            Shape::Torus { major, minor } => ap::create_torus(k, p3(o), *major, *minor),
+            Shape::Extrusion {
+                outer,
+                holes,
+                height,
+            } => {
+                let loops: Vec<&Vec<Seg>> = core::iter::once(outer).chain(holes).collect();
+                pin_extrusion(k, o, &loops, *height)
             }
-            if lp.edges.is_empty()
-                && let Some(lu) = lp.loopuse
-                && let solidcore::topology::LoopuseStart::Vertexuse(Some(vu)) = b.loopuse(lu)?.start
-                && let Some(v) = b.vertexuse(vu)?.vertex
-            {
-                lone.push(v);
+        }?;
+        if !world {
+            let f = &part.frame;
+            let place = Axis2Placement::new(p3(f.origin), p3(f.x), p3(f.y));
+            transform(k, &mut b, &place, None, false)?;
+        }
+        Ok(b)
+    }
+
+    impl PinKind {
+        fn of(k: ErrorKind) -> Self {
+            Self {
+                code: k.code(),
+                name: format!("{k:?}"),
             }
         }
-        cells.edges.push(es);
-        cells.lone.push(lone);
     }
-    Ok(cells)
-}
 
-fn pin_topology(b: &PinBrep, cells: &PinCells, all: &[Sheet]) -> solidcore::Result<PinTopo> {
-    let infinite = b.infinite_region();
-    let solid_regions = b
-        .regions()
-        .iter()
-        .filter(|(id, r)| r.in_brep && Some(*id) != infinite && r.is_void == 0)
-        .count() as u32;
-    let n = cells.faces.len();
-    // components across two-fin edges, and patches across two-fin edges on one sheet
-    let mut comp = Uf::new(n);
-    let mut patch = Uf::new(n);
-    for users in cells.users.values() {
-        if let [a, c] = users.as_slice() {
-            comp.join(*a, *c);
-            if cells.sheet[*a].is_some() && cells.sheet[*a] == cells.sheet[*c] {
+    fn text(e: &solidcore::SolidError) -> String {
+        let s = e.to_string();
+        s.chars().take(160).collect()
+    }
+
+    /// Tags each face of a block operand with its [`BoxFace`], found from the part's sheets.
+    fn tag_box(b: &mut PinBrep, k: &Kernel, operand: u8, all: &[Sheet]) -> Result<(), String> {
+        let mine: Vec<Sheet> = all
+            .iter()
+            .filter(|s| s.part == usize::from(operand))
+            .copied()
+            .collect();
+        for f in b.face_list().to_vec() {
+            let samples = face_samples(k, b, f);
+            let role = sheet_of(&mine, &samples)
+                .and_then(|i| mine[i].role)
+                .ok_or_else(|| format!("operand {operand}: a face on no block plane"))?;
+            let id = TAG_BASE + u64::from(operand) * 10 + role as u64;
+            b.add_attribute(
+                EntityRef::Face(f),
+                Attribute::long(id, id as i64, Behavior::Copy),
+            )
+            .map_err(|e| text(&e))?;
+        }
+        Ok(())
+    }
+
+    fn face_origins(b: &PinBrep, f: solidcore::topology::FaceId) -> Vec<(u8, BoxFace)> {
+        b.entity_attributes(EntityRef::Face(f))
+            .into_iter()
+            .filter(|(_, a)| a.attribute_id() >= TAG_BASE && a.attribute_id() < TAG_BASE + 20)
+            .map(|(_, a)| {
+                let raw = a.attribute_id() - TAG_BASE;
+                ((raw / 10) as u8, ROLES[(raw % 10) as usize])
+            })
+            .collect()
+    }
+
+    /// Nine points of the face's surface over its uv box (a sample the surface cannot evaluate
+    /// is skipped).
+    fn face_samples(k: &Kernel, b: &PinBrep, f: solidcore::topology::FaceId) -> Vec<[f64; 3]> {
+        let Ok(face) = b.face(f) else {
+            return Vec::new();
+        };
+        let Some(s) = face.surface.as_ref() else {
+            return Vec::new();
+        };
+        let (u, v) = (face.uv_domain.u_interval(), face.uv_domain.v_interval());
+        let mut out = Vec::new();
+        for i in 0..3 {
+            for j in 0..3 {
+                let t = [0.1, 0.5, 0.9];
+                let uv = Point2::new(u.min() + t[i] * u.length(), v.min() + t[j] * v.length());
+                if let Ok(p) = s.evaluate_point(k, uv) {
+                    out.push([p.x, p.y, p.z]);
+                }
+            }
+        }
+        out
+    }
+
+    /// The pin body's faces, each with its sheet, its loops and the edges its loops use; and
+    /// for each edge, the faces that use it (once per use).
+    struct PinCells {
+        faces: Vec<solidcore::topology::FaceId>,
+        sheet: Vec<Option<usize>>,
+        loops: Vec<usize>,
+        edges: Vec<Vec<solidcore::topology::EdgeId>>,
+        /// The vertices of each face's vertex loops (a touch inside the face).
+        lone: Vec<Vec<solidcore::topology::VertexId>>,
+        users: BTreeMap<solidcore::topology::EdgeId, Vec<usize>>,
+    }
+
+    fn pin_cells(k: &Kernel, b: &PinBrep, all: &[Sheet]) -> solidcore::Result<PinCells> {
+        let faces: Vec<_> = b.faces().ids().collect();
+        let mut cells = PinCells {
+            sheet: Vec::new(),
+            loops: Vec::new(),
+            edges: Vec::new(),
+            lone: Vec::new(),
+            users: BTreeMap::new(),
+            faces: faces.clone(),
+        };
+        for (i, &f) in faces.iter().enumerate() {
+            let face = b.face(f)?;
+            cells.sheet.push(sheet_of(all, &face_samples(k, b, f)));
+            cells.loops.push(face.loops.len());
+            let mut es = Vec::new();
+            let mut lone = Vec::new();
+            for &l in &face.loops {
+                let lp = b.loop_(l)?;
+                for le in &lp.edges {
+                    es.push(le.edge);
+                    cells.users.entry(le.edge).or_default().push(i);
+                }
+                if lp.edges.is_empty()
+                    && let Some(lu) = lp.loopuse
+                    && let solidcore::topology::LoopuseStart::Vertexuse(Some(vu)) =
+                        b.loopuse(lu)?.start
+                    && let Some(v) = b.vertexuse(vu)?.vertex
+                {
+                    lone.push(v);
+                }
+            }
+            cells.edges.push(es);
+            cells.lone.push(lone);
+        }
+        Ok(cells)
+    }
+
+    fn pin_topology(b: &PinBrep, cells: &PinCells, all: &[Sheet]) -> solidcore::Result<PinTopo> {
+        let infinite = b.infinite_region();
+        let solid_regions = b
+            .regions()
+            .iter()
+            .filter(|(id, r)| r.in_brep && Some(*id) != infinite && r.is_void == 0)
+            .count() as u32;
+        let n = cells.faces.len();
+        // components across two-fin edges, and patches across two-fin edges on one sheet
+        let mut comp = Uf::new(n);
+        let mut patch = Uf::new(n);
+        for users in cells.users.values() {
+            if let [a, c] = users.as_slice() {
+                comp.join(*a, *c);
+                if cells.sheet[*a].is_some() && cells.sheet[*a] == cells.sheet[*c] {
+                    patch.join(*a, *c);
+                }
+            }
+        }
+        let mut chi: BTreeMap<usize, (BTreeSet<_>, BTreeSet<_>, i64)> = BTreeMap::new();
+        for i in 0..n {
+            let root = comp.find(i);
+            let e = chi.entry(root).or_default();
+            let torus = cells.sheet[i].is_some_and(|s| all[s].kind == Kind::Torus);
+            let g = i64::from(cells.loops[i] == 0 && torus);
+            e.2 += 2 - 2 * g - cells.loops[i] as i64;
+            for &edge in &cells.edges[i] {
+                e.1.insert(edge);
+                for v in b.edge(edge)?.vertices {
+                    e.0.insert(v);
+                }
+            }
+            e.0.extend(cells.lone[i].iter().copied());
+        }
+        let mut genus = Ok(0u32);
+        for (vs, es, f) in chi.values() {
+            let x = vs.len() as i64 - es.len() as i64 + f;
+            genus = genus.and_then(|g| {
+                if x % 2 != 0 || x > 2 {
+                    Err(format!("a component's Euler characteristic is {x}"))
+                } else {
+                    Ok(g + ((2 - x) / 2) as u32)
+                }
+            });
+        }
+        let mut patches = BTreeMap::new();
+        let mut off_sheet = 0;
+        let mut seen = BTreeSet::new();
+        for i in 0..n {
+            match cells.sheet[i] {
+                Some(s) => {
+                    if seen.insert(patch.find(i)) {
+                        *patches.entry(all[s].kind).or_insert(0) += 1;
+                    }
+                }
+                None => off_sheet += 1,
+            }
+        }
+        Ok(PinTopo {
+            solid_regions,
+            shells: chi.len() as u32,
+            genus,
+            fev: [n, b.edges().len(), b.vertices().len()],
+            patches,
+            off_sheet,
+        })
+    }
+
+    fn pin_lineage(
+        k: &Kernel,
+        b: &mut PinBrep,
+        cells: &PinCells,
+    ) -> solidcore::Result<Vec<PinFace>> {
+        let n = cells.faces.len();
+        let mut patch = Uf::new(n);
+        for users in cells.users.values() {
+            if let [a, c] = users.as_slice()
+                && cells.sheet[*a].is_some()
+                && cells.sheet[*a] == cells.sheet[*c]
+            {
                 patch.join(*a, *c);
             }
         }
-    }
-    let mut chi: BTreeMap<usize, (BTreeSet<_>, BTreeSet<_>, i64)> = BTreeMap::new();
-    for i in 0..n {
-        let root = comp.find(i);
-        let e = chi.entry(root).or_default();
-        let torus = cells.sheet[i].is_some_and(|s| all[s].kind == Kind::Torus);
-        let g = i64::from(cells.loops[i] == 0 && torus);
-        e.2 += 2 - 2 * g - cells.loops[i] as i64;
-        for &edge in &cells.edges[i] {
-            e.1.insert(edge);
-            for v in b.edge(edge)?.vertices {
-                e.0.insert(v);
-            }
+        let mut by: BTreeMap<usize, (f64, BTreeSet<(u8, BoxFace)>)> = BTreeMap::new();
+        for i in 0..n {
+            let f = cells.faces[i];
+            let area = face_area(k, b, f, 1e-7)?;
+            let e = by.entry(patch.find(i)).or_default();
+            e.0 += area;
+            e.1.extend(face_origins(b, f));
         }
-        e.0.extend(cells.lone[i].iter().copied());
+        Ok(by
+            .into_values()
+            .map(|(a, o)| (a, o.into_iter().collect()))
+            .collect())
     }
-    let mut genus = Ok(0u32);
-    for (vs, es, f) in chi.values() {
-        let x = vs.len() as i64 - es.len() as i64 + f;
-        genus = genus.and_then(|g| {
-            if x % 2 != 0 || x > 2 {
-                Err(format!("a component's Euler characteristic is {x}"))
-            } else {
-                Ok(g + ((2 - x) / 2) as u32)
-            }
-        });
-    }
-    let mut patches = BTreeMap::new();
-    let mut off_sheet = 0;
-    let mut seen = BTreeSet::new();
-    for i in 0..n {
-        match cells.sheet[i] {
-            Some(s) => {
-                if seen.insert(patch.find(i)) {
-                    *patches.entry(all[s].kind).or_insert(0) += 1;
-                }
-            }
-            None => off_sheet += 1,
-        }
-    }
-    Ok(PinTopo {
-        solid_regions,
-        shells: chi.len() as u32,
-        genus,
-        fev: [n, b.edges().len(), b.vertices().len()],
-        patches,
-        off_sheet,
-    })
-}
 
-fn pin_lineage(k: &Kernel, b: &mut PinBrep, cells: &PinCells) -> solidcore::Result<Vec<PinFace>> {
-    let n = cells.faces.len();
-    let mut patch = Uf::new(n);
-    for users in cells.users.values() {
-        if let [a, c] = users.as_slice()
-            && cells.sheet[*a].is_some()
-            && cells.sheet[*a] == cells.sheet[*c]
-        {
-            patch.join(*a, *c);
-        }
-    }
-    let mut by: BTreeMap<usize, (f64, BTreeSet<(u8, BoxFace)>)> = BTreeMap::new();
-    for i in 0..n {
-        let f = cells.faces[i];
-        let area = face_area(k, b, f, 1e-7)?;
-        let e = by.entry(patch.find(i)).or_default();
-        e.0 += area;
-        e.1.extend(face_origins(b, f));
-    }
-    Ok(by
-        .into_values()
-        .map(|(a, o)| (a, o.into_iter().collect()))
-        .collect())
-}
-
-fn pin_side(k: &Kernel, b: &PinBrep, c: &mut BrepClassifier<'_, '_>, p: [f64; 3]) -> PinSide {
-    match c.point_3d_classify(k, p3(p), RES, false) {
-        Ok(pc) => match pc.object() {
-            Some(EntityRef::Region(r)) => match b.region(r) {
-                Ok(reg) if reg.is_void() == 0 => PinSide::In,
-                Ok(_) => PinSide::Out,
-                Err(_) => PinSide::Failed,
+    fn pin_side(k: &Kernel, b: &PinBrep, c: &mut BrepClassifier<'_, '_>, p: [f64; 3]) -> PinSide {
+        match c.point_3d_classify(k, p3(p), RES, false) {
+            Ok(pc) => match pc.object() {
+                Some(EntityRef::Region(r)) => match b.region(r) {
+                    Ok(reg) if reg.is_void() == 0 => PinSide::In,
+                    Ok(_) => PinSide::Out,
+                    Err(_) => PinSide::Failed,
+                },
+                Some(EntityRef::Face(_) | EntityRef::Edge(_) | EntityRef::Vertex(_)) => PinSide::On,
+                _ => PinSide::Failed,
             },
-            Some(EntityRef::Face(_) | EntityRef::Edge(_) | EntityRef::Vertex(_)) => PinSide::On,
-            _ => PinSide::Failed,
-        },
-        Err(_) => PinSide::Failed,
+            Err(_) => PinSide::Failed,
+        }
     }
-}
 
-fn pin_facts(k: &Kernel, mut b: PinBrep, r: &Recipe, pts: &Points) -> PinFacts {
-    let all = sheets(r);
-    let volume = brep_volume_default(k, &mut b, PIN_ACCURACY).map_err(|e| text(&e));
-    let area = brep_area(k, &mut b, PIN_ACCURACY).map_err(|e| text(&e));
-    let cells = pin_cells(k, &b, &all);
-    let topo = cells
-        .as_ref()
-        .map_err(text)
-        .and_then(|c| pin_topology(&b, c, &all).map_err(|e| text(&e)));
-    let lineage = r.lineage.as_ref().map(|_| {
-        cells
+    fn pin_facts(k: &Kernel, mut b: PinBrep, r: &Recipe, pts: &Points) -> PinFacts {
+        let all = sheets(r);
+        let volume = brep_volume_default(k, &mut b, PIN_ACCURACY).map_err(|e| text(&e));
+        let area = brep_area(k, &mut b, PIN_ACCURACY).map_err(|e| text(&e));
+        let cells = pin_cells(k, &b, &all);
+        let topo = cells
             .as_ref()
             .map_err(text)
-            .and_then(|c| pin_lineage(k, &mut b, c).map_err(|e| text(&e)))
-    });
-    let manifold = is_manifold_solid(&b).map_err(|e| text(&e));
-    let integrity = integrity::check(&b).map_err(|e| text(&e));
-    let dangling = b
-        .edges()
-        .iter()
-        .filter(|(_, e)| e.vertices.iter().any(|&v| b.vertex(v).is_err()))
-        .count();
-    let mut classifier = BrepClassifier::of_brep(&b);
-    let sides = pts
-        .at
-        .iter()
-        .map(|&p| pin_side(k, &b, &mut classifier, p))
-        .collect();
-    let vertices = b
-        .vertex_list()
-        .iter()
-        .filter_map(|&v| b.vertex(v).ok())
-        .map(|v| {
-            [
-                v.point.x.to_bits(),
-                v.point.y.to_bits(),
-                v.point.z.to_bits(),
-            ]
-        })
-        .collect();
-    PinFacts {
-        volume,
-        area,
-        topo,
-        manifold,
-        integrity,
-        dangling,
-        sides,
-        lineage,
-        vertices,
+            .and_then(|c| pin_topology(&b, c, &all).map_err(|e| text(&e)));
+        let lineage = r.lineage.as_ref().map(|_| {
+            cells
+                .as_ref()
+                .map_err(text)
+                .and_then(|c| pin_lineage(k, &mut b, c).map_err(|e| text(&e)))
+        });
+        let manifold = is_manifold_solid(&b).map_err(|e| text(&e));
+        let integrity = integrity::check(&b).map_err(|e| text(&e));
+        let dangling = b
+            .edges()
+            .iter()
+            .filter(|(_, e)| e.vertices.iter().any(|&v| b.vertex(v).is_err()))
+            .count();
+        let mut classifier = BrepClassifier::of_brep(&b);
+        let sides = pts
+            .at
+            .iter()
+            .map(|&p| pin_side(k, &b, &mut classifier, p))
+            .collect();
+        let vertices = b
+            .vertex_list()
+            .iter()
+            .filter_map(|&v| b.vertex(v).ok())
+            .map(|v| {
+                [
+                    v.point.x.to_bits(),
+                    v.point.y.to_bits(),
+                    v.point.z.to_bits(),
+                ]
+            })
+            .collect();
+        PinFacts {
+            volume,
+            area,
+            topo,
+            manifold,
+            integrity,
+            dangling,
+            sides,
+            lineage,
+            vertices,
+        }
     }
-}
 
-/// The recipe on a fresh kernel: the parts, then each Boolean step on the running result.
-pub fn pin_run(r: &Recipe, pts: &Points) -> PinRun {
-    let mut k = Kernel::default();
-    let all = sheets(r);
-    let built = catch_unwind(AssertUnwindSafe(|| -> Result<PinBrep, PinOutcome> {
-        let fail = |stage: String| {
-            move |e: solidcore::SolidError| PinOutcome::Error {
-                stage,
-                kind: PinKind::of(e.kind()),
-                text: text(&e),
-            }
-        };
-        let mut acc = pin_part(&mut k, &r.base).map_err(fail("make 0".into()))?;
-        for (i, s) in r.steps.iter().enumerate() {
-            let mut tool = pin_part(&mut k, &s.tool).map_err(fail(format!("make {}", i + 1)))?;
-            if i == 0 && r.lineage.is_some() {
-                let tag = |b: &mut PinBrep, k: &Kernel, o| {
-                    tag_box(b, k, o, &all).map_err(|text| PinOutcome::Error {
-                        stage: "tag".into(),
-                        kind: PinKind::of(ErrorKind::Failed),
-                        text,
-                    })
-                };
-                tag(&mut acc, &k, 0)?;
-                tag(&mut tool, &k, 1)?;
-            }
-            let step = match s.op {
-                Op::Union => boolean_union(&mut k, acc, tool),
-                Op::Intersection => boolean_intersection(&mut k, acc, tool),
-                Op::Difference => boolean_difference(&mut k, acc, tool),
+    /// The recipe on a fresh kernel: the parts, then each Boolean step on the running result.
+    pub(super) fn pin_run(r: &Recipe, pts: &Points) -> PinRun {
+        let mut k = Kernel::default();
+        let all = sheets(r);
+        let built = catch_unwind(AssertUnwindSafe(|| -> Result<PinBrep, PinOutcome> {
+            let fail = |stage: String| {
+                move |e: solidcore::SolidError| PinOutcome::Error {
+                    stage,
+                    kind: PinKind::of(e.kind()),
+                    text: text(&e),
+                }
             };
-            acc = step.map_err(fail(format!("step {}", i + 1)))?;
-        }
-        Ok(acc)
-    }));
-    match built {
-        Ok(Ok(b)) => {
-            let facts = catch_unwind(AssertUnwindSafe(|| pin_facts(&k, b, r, pts)));
-            match facts {
-                Ok(f) => PinRun {
-                    outcome: PinOutcome::Body,
-                    facts: Some(f),
-                },
-                Err(_) => PinRun {
-                    outcome: PinOutcome::Panic {
-                        stage: "facts".into(),
-                    },
-                    facts: None,
-                },
+            let mut acc = pin_part(&mut k, &r.base).map_err(fail("make 0".into()))?;
+            for (i, s) in r.steps.iter().enumerate() {
+                let mut tool =
+                    pin_part(&mut k, &s.tool).map_err(fail(format!("make {}", i + 1)))?;
+                if i == 0 && r.lineage.is_some() {
+                    let tag = |b: &mut PinBrep, k: &Kernel, o| {
+                        tag_box(b, k, o, &all).map_err(|text| PinOutcome::Error {
+                            stage: "tag".into(),
+                            kind: PinKind::of(ErrorKind::Failed),
+                            text,
+                        })
+                    };
+                    tag(&mut acc, &k, 0)?;
+                    tag(&mut tool, &k, 1)?;
+                }
+                let step = match s.op {
+                    Op::Union => boolean_union(&mut k, acc, tool),
+                    Op::Intersection => boolean_intersection(&mut k, acc, tool),
+                    Op::Difference => boolean_difference(&mut k, acc, tool),
+                };
+                acc = step.map_err(fail(format!("step {}", i + 1)))?;
             }
-        }
-        Ok(Err(o)) => PinRun {
-            outcome: o,
-            facts: None,
-        },
-        Err(_) => PinRun {
-            outcome: PinOutcome::Panic {
-                stage: "build".into(),
+            Ok(acc)
+        }));
+        match built {
+            Ok(Ok(b)) => {
+                let facts = catch_unwind(AssertUnwindSafe(|| pin_facts(&k, b, r, pts)));
+                match facts {
+                    Ok(f) => PinRun {
+                        outcome: PinOutcome::Body,
+                        facts: Some(f),
+                    },
+                    Err(_) => PinRun {
+                        outcome: PinOutcome::Panic {
+                            stage: "facts".into(),
+                        },
+                        facts: None,
+                    },
+                }
+            }
+            Ok(Err(o)) => PinRun {
+                outcome: o,
+                facts: None,
             },
-            facts: None,
-        },
+            Err(_) => PinRun {
+                outcome: PinOutcome::Panic {
+                    stage: "build".into(),
+                },
+                facts: None,
+            },
+        }
     }
 }
+// pin driver: end
 
 // ---------------------------------------------------------------------------------------
 // The record of the pin's answers (`pin_cache`, 87 QK5)
 
-/// The record file, beside the count files.
-const PIN_RECORD_FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/diff/slice_pin.txt");
+// pin driver: begin
+/// The record file, beside the count files, and the sources of its driver.
+const PIN_RECORD: &str = "slice_pin.txt";
+const PIN_DRIVERS: [&str; 1] = ["t_slice.rs"];
 
 const KINDS: [Kind; 5] = [
     Kind::Plane,
@@ -995,6 +1028,7 @@ const SIDES: [(PinSide, &str); 4] = [
     (PinSide::Failed, "F"),
 ];
 
+#[cfg(scx_pin_recorder)]
 fn enc_res<T>(e: &mut Enc, r: &Result<T, String>, f: impl FnOnce(&mut Enc, &T)) {
     match r {
         Ok(v) => {
@@ -1019,6 +1053,7 @@ fn dec_res<T>(
     }
 }
 
+#[cfg(scx_pin_recorder)]
 fn enc_run(e: &mut Enc, r: &PinRun) {
     match &r.outcome {
         PinOutcome::Body => e.w("body"),
@@ -1185,6 +1220,7 @@ fn dec_run(d: &mut Dec<'_>) -> Result<PinRun, String> {
     Ok(PinRun { outcome, facts })
 }
 
+#[cfg(scx_pin_recorder)]
 /// A case's two pin runs, as the record keeps them: the second is `=` when it equals the first.
 fn enc_runs(e: &mut Enc, runs: &[PinRun; 2]) {
     enc_run(e, &runs[0]);
@@ -1209,12 +1245,11 @@ fn dec_runs(d: &mut Dec<'_>) -> Result<[PinRun; 2], String> {
 /// The record, opened once per process.
 fn pins() -> &'static Pins {
     static PINS: std::sync::OnceLock<Pins> = std::sync::OnceLock::new();
-    PINS.get_or_init(|| Pins::open("t_slice", PIN_RECORD_FILE, false))
+    PINS.get_or_init(|| Pins::open("slice", PIN_RECORD, &PIN_DRIVERS))
 }
 
-/// The pin's two runs on a recipe: its recorded answers, or live ones when recording. Keyed
-/// by the recipe's name and a hash of what the pin is given.
-fn pin_runs(r: &Recipe, pts: &Points) -> [PinRun; 2] {
+/// What the pin is given on a recipe: the recipe and the points it classifies.
+fn pin_inputs(r: &Recipe, pts: &Points) -> u64 {
     let mut inputs = format!("{:?} {:?} {:?}", r.base, r.steps, r.lineage);
     for p in &pts.at {
         let _ = write!(
@@ -1225,17 +1260,39 @@ fn pin_runs(r: &Recipe, pts: &Points) -> [PinRun; 2] {
             p[2].to_bits()
         );
     }
-    pins().answer(
-        r.name,
-        pin_cache::hash(&inputs),
-        || [pin_run(r, pts), pin_run(r, pts)],
-        |t| {
-            let mut e = Enc::default();
-            enc_runs(&mut e, t);
-            e.0
+    pin_cache::hash(&inputs)
+}
+
+/// Records the pin's two runs on every recipe (the recorder's `slice`).
+#[cfg(scx_pin_recorder)]
+pub fn record() {
+    let recipes = recipe::all(RES);
+    let pins = Pins::open("slice", PIN_RECORD, &PIN_DRIVERS);
+    pin_cache::par(
+        &recipes,
+        || {},
+        |r| {
+            let pts = case_points(r);
+            pins.record(
+                r.name,
+                pin_inputs(r, &pts),
+                || [pin_side::pin_run(r, &pts), pin_side::pin_run(r, &pts)],
+                |t| {
+                    let mut e = Enc::default();
+                    enc_runs(&mut e, t);
+                    e.0
+                },
+            );
         },
-        dec_runs,
-    )
+    );
+    pins.finish();
+}
+// pin driver: end
+
+/// The pin's two recorded runs on a recipe, keyed by the recipe's name and a hash of what the
+/// pin is given.
+fn pin_runs(r: &Recipe, pts: &Points) -> [PinRun; 2] {
+    pins().answer(r.name, pin_inputs(r, pts), dec_runs)
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1469,7 +1526,7 @@ pub fn judge_pin(r: &Recipe, pts: &Points, runs: &[PinRun; 2]) -> Vec<Finding> {
         });
     }
     match (&r.outcome, &run.outcome) {
-        (Outcome::Refused(_), o) if o.is_error(ErrorKind::InvalidInput) => {}
+        (Outcome::Refused(_), o) if o.is_error("InvalidInput") => {}
         (Outcome::Refused(why), o) => out.push(Finding {
             check: Check::Outcome,
             what: format!("truth refuses ({why:?}); pin {}", describe(o)),
@@ -2390,8 +2447,9 @@ struct Case {
     scx_built: bool,
 }
 
-fn case(r: &Recipe) -> Case {
-    let points = match r.csg() {
+/// The points a recipe's checks classify: truth's, from its CSG.
+fn case_points(r: &Recipe) -> Points {
+    match r.csg() {
         Ok(c) => points(&c, case_seed(r)),
         Err(_) => Points {
             at: Vec::new(),
@@ -2399,7 +2457,11 @@ fn case(r: &Recipe) -> Case {
             boxed: 0,
             csg: None,
         },
-    };
+    }
+}
+
+fn case(r: &Recipe) -> Case {
+    let points = case_points(r);
     let boxed = &points.side[..points.boxed];
     let band = if boxed.is_empty() {
         1.0
@@ -2624,7 +2686,6 @@ fn t_slice() {
         let handles: Vec<_> = recipes.iter().map(|r| s.spawn(|| case(r))).collect();
         handles.into_iter().map(|h| h.join().unwrap()).collect()
     });
-    pins().finish();
     if std::env::var_os("SCX_BLESS_WORK").is_some() {
         let mut text = String::from(
             "# Report::work of scx's Boolean on each built Boolean recipe (steps summed), 72 section 14.38.\n# A rise of more than 10% fails t_slice. SCX_BLESS_WORK=1 rewrites this file.\n",

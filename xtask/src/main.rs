@@ -989,13 +989,16 @@ fn lint(root: &Path) -> Result<String, String> {
     }
     cargo(root, &fmt.iter().map(String::as_str).collect::<Vec<_>>())?;
     cargo(root, &["clippy", "--all-targets", "--", "-D", "warnings"])?;
-    // The difftest crate is not a default member (it links solidcore): lint it by name.
+    // The difftest crate and its recorder are not default members (they link solidcore):
+    // lint them by name.
     cargo(
         root,
         &[
             "clippy",
             "-p",
             "scx-difftest",
+            "-p",
+            "scx-pin-record",
             "--all-targets",
             "--",
             "-D",
