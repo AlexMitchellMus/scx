@@ -8283,3 +8283,53 @@ Step 1 of row BL56b: the variable-radius round is named on the request. The enve
 - scx-record round-trips a rolling-ball law through `ball_law`.
 
 **Next (BL56b step 2).** `ExactRound::Cone` for a plane-plane linear law, then the characteristic circle in the net (see "BL56 as built", Open).
+
+## BL35s as built (12-01)
+
+**Task.** Row BL35s: BL35's case B, the spoke end. A run-out rail crosses its support edge `e_k`'s line only past `e_k`'s far end, so the end face must grow. BL35 left these refused as `geom_run_out`.
+
+**What the 7 `geom_run_out` t_fillets calls are.** The row named 6; the baseline on main has 7. A side-channel probe (throwaway `eprintln`, reverted) showed that none of them is a spoke:
+
+- 3 × 1080 sloped basin (chamfer ×2, fillet r0.5; pin truth): the crossing lies on `e_k`'s line *before* `v`, not past its far end. `e_k` is a degree-1, two-point NURBS, and inversion does not extend it. A trial that read such a curve as its line found the crossing. But the next step then refused all three as `BL7n` rib-needs-general, so the trial was dropped (see Decision).
+- 16654 drum rim, cov oblique bar arc, cov boss tilt 20: no sign change of the side function (curved `e_k` or curved rail). The pin refuses boss tilt 20 as too large.
+- peg front chamfer d1: the crossing is 4.27 off a curved edge (the corner behind `BL35j`).
+
+The spoke shape is the pin's own test, `round_end_past_side_edge` in blend_replay: a stepped block, with a round on the riser's lower edge whose radius exceeds the step.
+
+**Built (case B, a spoke).** Take the riser `F`, the side edge `E = e_k` from `v` to its far end `W`, and `N`, `W`'s edge between `F` and the step face `X`. Rail `k` crosses `E`'s line past `W` at `R`.
+
+- `runout::spoke` certifies the shape from topology and margins only:
+  - `F`, `X` and `S_k` are planes; `E` and `N` are lines; `W` has exactly 3 edges.
+  - The rail's direction, `E`'s direction and `X`'s outward direction clear each other by `CLEAR = 1e-2`.
+- `geom::round_spoke` takes the round's full cut by `F` and intersects it with `N`'s line. It keeps the hit `Q` only if it is the unique hit strictly inside both `N` and the cut. It splits the cut at `Q` into a lower piece and an upper piece.
+- `runout::clear` is the room check: no other face may come within reach of the box around `W`, `R`, `Q` and 16 `enclose_over` sub-boxes of the lower piece.
+- The end is `FaceEnd::Cuts` with `spoke: Some(Spoke)`. Insert (new functions only: `spoke_fits`, `spoke_piece`, `add_spoke`):
+  - removes `E` and `v`;
+  - re-ends `e_j` and `N` (at `Q`);
+  - puts the upper piece into `F`'s gap;
+  - closes `X` with a new line `W–Q` and `S_k` with a new spoke line `R–W`;
+  - adds the new face `D` on `F`'s plane (sides swapped), looping lower piece, spoke and `N`-piece, counter-clockwise by signed area.
+- Any check that fails leaves the call `GeomError::RunOut` (`geom_run_out`) by name.
+
+The topology is the pin's degenerate corner (`fillet_corner`), rewritten as one certified constructor. It has no repair pass.
+
+**Decision: build only the certified planar spoke; keep the 1080 calls on `geom_run_out`.**
+
+- For:
+  - Every built spoke is exact: the result is planar and line-bounded except for the round, and its volume is checked to 1e-9 against the closed form.
+  - The 1080 trial only renamed a refusal. Keeping it would also have let a re-end parameter past a NURBS edge's knots reach Insert. A rename that brings a new hazard is not worth carrying.
+- Against: none of the 7 t_fillets calls moves.
+- Open: the 1080 crossing before `v` is real and pin-truth. It needs the straight-NURBS crossing and the rib-needs-general step, together.
+
+**Results.**
+
+- blend_replay (re-blessed): 5 `round_end_past_side_edge` rows (r2.5, r3, r4, r6, oblique r3) go from `unsupported geom_run_out` to `built truth`.
+  - ladder_012 reads `BL7n: plan_trace_trace_blend` (it was `BL7n` with another cause). Unchanged main gives the same, so the count on main was stale. It is the same rank.
+- t_fillets: unchanged (no outcome differs from the baseline).
+
+**Work.** In t_fillets no call that built before changes, and the sum of `w` is identical. The new code runs only when a run-out crossing is past `E`'s far end, which was refused before. Its cost there is a few topology checks, one curve-curve intersection and one room box query.
+
+**Tests.**
+
+- Removed on purpose: `tests/run_out.rs::a_run_out_rail_crossing_its_side_edge_s_line_past_its_end_is_refused`. It proved that r > 2 on the step was refused as `geom_run_out`. That shape now builds.
+- Added in its place: `a_run_out_rail_crossing_its_side_edge_s_line_past_its_end_grows_the_end_face`. It covers the step and a sheared step, r ∈ {1.5, 2.5, 3, 4, 6}. It checks that the removed volume is 20·r²(1 − π/4) to 1e-9·before, that the result checks as a valid solid, and that two runs encode identically.
