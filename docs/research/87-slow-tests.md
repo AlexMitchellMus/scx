@@ -360,6 +360,11 @@ the volume quadrature, the enclosure set-up), which QK3 addresses at the source.
 every box holds its curve's samples; a clone shares the tree and equality ignores it; the
 existing inversion tests (certified gaps, budgets, domains, rational curves) pass unchanged.
 
+**Corpus (one pinned run each, instructions:u).** `t_booleans` 11 707 433 617 336 on main,
+11 707 379 022 980 on the branch (-0.0005 %); `t_fillets` 6 349 807 483 191 on main,
+6 329 717 709 669 on the branch (-0.32 %). Both pass and neither gets dearer. Walls were 1060 s
+to 1322 s and 755 s to 555 s, but the host was loaded, so the counts are the measure.
+
 ## QK3 as found (12-01): where the 10^5-span trims come from (§6 Q1)
 
 **Answer (MEASURED).** Not the march. The trims in cone are made by the **field path**
