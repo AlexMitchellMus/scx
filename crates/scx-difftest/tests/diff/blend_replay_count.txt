@@ -7,6 +7,18 @@ blend.rs::a_chamfer_angle_past_the_other_face_is_refused_naming_its_bound#cylind
 blend.rs::a_chamfer_angle_past_the_other_face_is_refused_naming_its_bound#frustum_base refused plan_trace_trace_size
 blend.rs::a_chamfer_too_large_is_refused_with_the_distance_that_builds#asked refused blend_too_large
 blend.rs::a_chamfer_too_large_is_refused_with_the_distance_that_builds#fit built truth -
+blend.rs::a_full_round_whose_rails_meet_along_part_of_one_of_them#p1_rev0_r0.25 built truth -
+blend.rs::a_full_round_whose_rails_meet_along_part_of_one_of_them#p1_rev0_r0.4999 built truth -
+blend.rs::a_full_round_whose_rails_meet_along_part_of_one_of_them#p1_rev0_r0.5 built truth -
+blend.rs::a_full_round_whose_rails_meet_along_part_of_one_of_them#p1_rev1_r0.25 built truth -
+blend.rs::a_full_round_whose_rails_meet_along_part_of_one_of_them#p1_rev1_r0.4999 built truth -
+blend.rs::a_full_round_whose_rails_meet_along_part_of_one_of_them#p1_rev1_r0.5 built truth -
+blend.rs::a_full_round_whose_rails_meet_along_part_of_one_of_them#p2_rev0_r0.25 built truth -
+blend.rs::a_full_round_whose_rails_meet_along_part_of_one_of_them#p2_rev0_r0.4999 built truth -
+blend.rs::a_full_round_whose_rails_meet_along_part_of_one_of_them#p2_rev0_r0.5 built truth -
+blend.rs::a_full_round_whose_rails_meet_along_part_of_one_of_them#p2_rev1_r0.25 built truth -
+blend.rs::a_full_round_whose_rails_meet_along_part_of_one_of_them#p2_rev1_r0.4999 built truth -
+blend.rs::a_full_round_whose_rails_meet_along_part_of_one_of_them#p2_rev1_r0.5 built truth -
 blend.rs::a_rim_round_runs_through_a_near_tangent_corner#r1.5 built truth -
 blend.rs::a_rim_round_runs_through_a_near_tangent_corner#r3 built truth -
 blend.rs::a_round_larger_than_its_faces_is_refused_with_the_size_that_fits refused blend_too_large
