@@ -24,6 +24,7 @@
 //! the pin's are wrong (`pin_defects` in `scx-difftest`).
 
 use core::fmt;
+use std::sync::{Arc, OnceLock};
 
 use scx_num::consts::ELEVATION_ERROR;
 use scx_num::extent1d::Extent1d;
@@ -31,6 +32,7 @@ use scx_num::extent1d::Extent1d;
 use crate::basis::{FULL, SMALL, check_order, derivs_into, values_into};
 use crate::bezier::{elevate_into, elevation_matrix};
 use crate::point::{Control, Weighted};
+use crate::span_tree::SpanTree;
 use crate::{Approach, KnotVector, MAX_DEGREE, NurbsError, Result};
 
 /// A control point, knot or scratch index the built curve's invariants rule out: a bug.
@@ -46,12 +48,37 @@ pub(crate) const MISSING_POINT: NurbsError = NurbsError::Defect {
 /// [`KnotVector::check_continuous`]), the counts, that every coordinate is finite and that
 /// every weight is positive and finite.
 /// Outside the domain the curve continues each end piece.
-#[derive(Debug, Clone, PartialEq)]
+///
+/// Equality and `Debug` read the curve's data only, never its [`SpanTree`] cache.
+#[derive(Clone)]
 pub struct NurbsCurve<const D: usize> {
     knots: KnotVector,
     /// The control points `P[i]`.
     points: Vec<[f64; D]>,
     rational: Option<Rational<D>>,
+    /// The span tree, built on first use ([`NurbsCurve::span_tree`]); a clone shares it.
+    span_tree: OnceLock<Arc<SpanTree<D>>>,
+}
+
+impl<const D: usize> PartialEq for NurbsCurve<D> {
+    fn eq(&self, other: &Self) -> bool {
+        self.knots == other.knots && self.points == other.points && self.rational == other.rational
+    }
+}
+
+// The span tree is a cache: the curve prints as it did before it had one.
+#[expect(
+    clippy::missing_fields_in_debug,
+    reason = "the span tree is a cache, not the curve"
+)]
+impl<const D: usize> fmt::Debug for NurbsCurve<D> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NurbsCurve")
+            .field("knots", &self.knots)
+            .field("points", &self.points)
+            .field("rational", &self.rational)
+            .finish()
+    }
 }
 
 /// The weights of a rational curve, and its homogeneous points `w P`.
@@ -87,6 +114,7 @@ impl<const D: usize> NurbsCurve<D> {
             knots,
             points,
             rational,
+            span_tree: OnceLock::new(),
         })
     }
 
@@ -110,6 +138,7 @@ impl<const D: usize> NurbsCurve<D> {
             knots,
             points,
             rational: Some(Rational { weights, weighted }),
+            span_tree: OnceLock::new(),
         })
     }
 
@@ -125,7 +154,13 @@ impl<const D: usize> NurbsCurve<D> {
             knots,
             points,
             rational,
+            span_tree: OnceLock::new(),
         }
+    }
+
+    /// The cell of the curve's span tree ([`NurbsCurve::span_tree`]).
+    pub(crate) const fn span_tree_cell(&self) -> &OnceLock<Arc<SpanTree<D>>> {
+        &self.span_tree
     }
 
     /// The knot vector.
