@@ -1153,7 +1153,7 @@ gap heal.
 | BL56 | blend | Wrong bodies first: `cov-fillet-variable-box-edge-1-to-5-on-its-cone#3` (law round on a cone, rel 4.8e-5) and `cov-fillet-section-curvature-pipe-on-plate-r2#3` (G2 EqualArea beside a curved support, rel 1.3e-4) build wrong volumes. Refuse both by name at once, then build the law section as the characteristic circle of the ball family and the G2 section's second-order jets, starting from the pin's algorithm (80 "FG1 as built") | FG1 | — | Opus |
 | BL56b | blend | Variable-radius law kind named in the API (cross-section or rolling ball); rolling ball refused by name until the envelope exists, then built: ExactRound::Cone for a plane–plane linear law, then the characteristic circle in the net (80 "BL56 as built") | BL56 | — | Opus |
 | SE1 | brep | From research by @N3MI (near-seam fixes in the pin). Seams clear of the operation, as one shared step before per-symptom seam fixes are ported. On each closed analytic face an operation reaches, turn the seam into the widest free gap of the region it touches (exact: a frame rotation about the axis, with a certified angular hull of the loops). The region is the other operand's footprint for a boolean, the band for a blend, and the moved loops for local and offset operations. Turn the seam back on faces whose input seam is still free afterwards, keeping face ids. Step 1: survey the corpus rows with near-seam refusals or defects (booleans 6, step replay 15, defeature 3, fillets 3, cadir 1), with the pin's per-symptom fix for each, and decide the step's API and where it hooks in. Step 2: build it. Then fold the scattered seam predicates and period helpers into one each. Out of scope: closed B-spline faces, a sphere's seam reaching a pole inside the band, and footprints covering the whole turn | — | — | Opus |
-| TG1 | surface | From research by @N3MI (the pin's trim-gap bounds). Measure, don't build yet: a closed-form first try in `pcurve_edge_gap` and `curve_surface_gap` before bisection. Cut the curve, the trim and the net into Bézier pieces at common breakpoints (blossoming in outward-rounded intervals), then bound the gap by the largest numerator coefficient over the smallest denominator coefficient of the composed difference in Bernstein form. Count, over t_booleans and the blend suites, the evaluations it would save and where its bound is looser, plus extraction cost on long trims; adopt only if it is faster and no looser | — | — | Opus |
+| TG1 | surface | From research by @N3MI (the pin's trim-gap bounds). Measure, don't build yet: a closed-form first try in `pcurve_edge_gap` and `curve_surface_gap` before bisection. Cut the curve, the trim and the net into Bézier pieces at common breakpoints (blossoming in outward-rounded intervals), then bound the gap by the largest numerator coefficient over the smallest denominator coefficient of the composed difference in Bernstein form. Count, over t_booleans and the blend suites, the evaluations it would save and where its bound is looser, plus extraction cost on long trims; adopt only if it is faster and no looser **12-01 measured, not built (coordinator, for review):** the closed form decides every call it reaches, but it reaches 709 of 2,659 blend-net/circle calls and none of the bbench sphere calls; net saving about 0.1 s of t_booleans wall time and none on bbench (80 "TG1 measured"). Two narrow follow-ups are deferred as low gain: the blend-net/circle case (why calls fall out, enclosed Bézier extraction, a Taylor arm) and a sharper piece bound for the sphere field. | — | — | Opus |
 | EC1 | correctness | Wrong-body probe from the pin's later fixes: 51 of the fixes the pin made after its pin date (11-26) mended a wrong or invalid body (booleans 8, shell/offset 11, fillet/chamfer 5, sweep/coil/revolve 10, import 7, queries 3, other 7). For each one in an operation scx has, rebuild the shape from its description as our own difftest case and run it in scx. A wrong body goes to the front of the queue; a named refusal or truth is recorded. From research by @N3MI (a survey of 1,607 edge-case fixes in the pin's history, 12-01). The list is in the coordinator's private notes, not in this repo | — | — | Sonnet probe, Opus fixes |
 | EC2 | correctness | Sampled decisions: list every place scx decides a side, a crossing, a coincidence or a classification from sample points (e.g. `scx-bodyq` side.rs's 7 fractions, `scx-boolean` faceface.rs and imprint.rs's 16, `scx-brep` check/radial.rs's 3, `scx-offset` revolved.rs's 9, `scx-check` cross.rs's 9). For each, say whether the samples only find a candidate that is then proved, or are the decision itself. Make the second kind certified, or refused when unproved, per the 12-01 rule. Also check, in the same pass, every tolerance compared with a quantity of other units (a speed or a squared distance read as a length, the pin's WR-51 and curve-check family). Estimates (mass quadrature, tessellation) are out of scope. From research by @N3MI (a survey of 1,607 edge-case fixes in the pin's history, 12-01). | — | — | Opus |
 | EC2b | correctness | EC2 inventory families 4–12 (sampled decisions still deciding a side, a sign or a nesting), each moved to a certified test or refused by name, plus the units mismatch in scx-num `extent3d.rs` (L² compared with L). Work counts before/after per family. From research by @N3MI. | EC2 | — | Opus |
@@ -10535,3 +10535,123 @@ probe.
 
 **Sources.** @N3MI's EC2b families. The pin: `blend/fillet_geom` p1.rs and p2.rs (`surface_drop_curve`). scx's own
 `pcurve_of_projection` and `pcurve_edge_gap`.
+
+
+## TG1 measured (12-01)
+
+From research by @N3MI (the pin's trim-gap bounds). Measured, not built. The prototype and its
+probe are on branch `tg1` (measurement only, not for merge): `scx-surface` `gap/tg1.rs` plus
+hooks in `gap.rs`, which log one line per call when `TG1_LOG` is set.
+
+**What the pin does.** `query::curve_surface_gap` bounds `g = C - S(W)` piece by piece with the
+chord bound (`max(|g(a)|, |g(b)|) + h²/8 sup|g''|`), bisecting up to depth 30. It uses
+control-point bounds only in narrow cases (`bezier_chain`: a curve that is a row of the net, and
+the plane face). scx ports that search (`gap.rs` `search`) and has two closed-form first passes
+already: `nurbs::row_gap` (the rail is a row of a blend's net) and `chart::self_gap` (an `OnChart`
+pcurve on its own plane or cylinder, 74 §109). TG1 generalises them.
+
+**Prototype.**
+- Cut the curve, the pcurve and the surface's knot cell into Bézier pieces at common breakpoints,
+  blossoming in outward-rounded intervals.
+- Compose `S(p(t)) - C(t)` as a ratio of Bernstein polynomials:
+  - a plane is affine;
+  - a NURBS surface or a blend's exact net is composed exactly, `X^i (W - X)^(p-i)` products;
+  - for `curve_surface_gap`, `|z|` on a plane, and `|rho - r|` through `rho²` on a cylinder or sphere.
+- Bound the ratio two ways:
+  - TG1's own bound: the largest numerator coefficient over the smallest denominator coefficient;
+  - "ratio": the largest `|n_i| / d_i`. This is also a valid bound, since the value is a convex
+    combination of those ratios.
+- A piece whose bound misses the target is halved up to 3 times.
+- Circles and ellipses are trigonometric in their parameter, so TG1 as written does not cover
+  them. The prototype adds a degree-8 Taylor polynomial of `cos`/`sin` per piece (eighth-turn
+  pieces at most), with its Lagrange remainder added to the bound.
+- Limitations of the prototype:
+  - A NURBS cell's Bézier form comes from `bernstein_over` in `f64`, padded by a relative 1e-13, not
+    enclosed. Good enough to count decisions, not to certify.
+  - Pcurves that are lines or NURBS are covered. Angle lines, waves and `OnChart` pcurves are not.
+
+**How decisions were counted.**
+- "Decides" means `Aim::met` holds on `[lower, closed form]`.
+- V1: the closed form runs first, with lower bound 0.
+- V2: the closed form runs after the search's first cuts, using their lower bound, and only on
+  calls that went on to bisect.
+- Soundness check: the closed form never came out below the search's certified lower bound
+  (0 violations in 1,569 calls where it applied).
+
+**Counts.** The suites ran in a dev build with the probe on. Times are thread time summed over
+calls, under the suites' own parallelism.
+
+| suite | probed calls | bisected | midpoints | time in calls | in bisection | closed form applies | decides (V2), of bisected |
+|---|---|---|---|---|---|---|---|
+| t_booleans (144 s wall) | 2,581 | 1,620 | 87,793 | 12.9 s | 11.9 s | 1,364 (508 bisected) | 508 of 1,620 |
+| t_fillets (109 s wall) | 1,198 | 1,162 | 47,371 | 3.6 s | 3.3 s | 201 (201 bisected) | 201 of 1,162 |
+| bbench (596 cases, single thread) | 952 | 948 | 477,453 | 13.7 s | 13.6 s | 4 (0 bisected) | 0 of 948 |
+
+Where the time goes:
+- **t_booleans and t_fillets.** 90% of the bisection time is one shape: `pcurve_edge_gap` on a
+  rational NURBS surface (blend nets) against a circle edge, with a NURBS pcurve. That is 1,531
+  and 1,128 calls, 10.9 s and 3.3 s, about 50 midpoints each, `Aim::Decide` at 5e-6 or 4.5e-5.
+  The rest of the bisection time:
+  - the cylinder with a circle edge and NURBS pcurve: 70 calls, 0.8 s, no closed form, since the
+    cylinder is trigonometric in `u`;
+  - non-rational nets with circle edges: 0.2 s.
+
+  The `curve_surface_gap` calls (plane with a NURBS curve, 852) never bisect.
+- **bbench.** All the time is `pcurve_edge_gap` on a sphere with a rational NURBS edge: 948 calls,
+  about 508 midpoints each (14 ms per call). The gaps are 1e-6 to 4.4e-6 against a 5e-6
+  allowance, so the search has to narrow a bracket near the allowance. The sphere is
+  trigonometric in `(u, v)`, so TG1 does not apply.
+
+**Where it applies, it decides.**
+- Every bisected call it applied to was decided without bisecting: 709 of 709.
+- TG1's coarser bound decided 707 of them.
+- Its bound is tighter than the search's final upper bound: the ratio of the two is 0.15 at p10,
+  0.40 at p50 and 0.83 at p90. The search stops once the bracket decides; the closed form lands
+  well inside.
+- Cost: 0.41 ms per call where tried, against about 7 ms of bisection saved per decided call.
+
+It did not apply on 1,950 of the 2,659 blend-net/circle calls. The reason was not instrumented in
+the time box. The likely cause is a pcurve piece whose uv hull still straddles a net knot line
+after 3 halvings; that is to be confirmed.
+
+**Estimated saving.**
+- t_booleans: 3.6 s of thread time saved, at 0.56 s of cost, for a net 3.1 s. That is about 24% of
+  the gap time and about 0.1 s of wall time on this suite's parallel run.
+- t_fillets: 0.43 s saved, at 0.11 s of cost.
+- bbench: none.
+- If every blend-net/circle call were decided, the saving would be at most that shape's whole
+  bisection time: 10.9 s of thread time in t_booleans and 3.3 s in t_fillets. Spread over the
+  suites' threads, that is still well under 1% of either suite's wall time.
+
+**For.**
+- One-shot and deterministic.
+- Never looser on the cases measured: tighter than the bracket the search stops at.
+- No point evaluations.
+- About 17 times cheaper per decided call on the blend-rim shape.
+- Generalises two first passes scx already has (`row_gap`, `self_gap`) into one mechanism.
+
+**Against.**
+- The saving is small in these suites: about 3.5 s of thread time, about 0.1 s of wall time.
+- TG1 as written misses the shapes that cost:
+  - the circle edges, which need a Taylor-model arm, beyond "the bound";
+  - every analytic surface in angle parameters: the bbench sphere (the largest single cost, 13.6 s,
+    0 covered) and the cylinder.
+- The NURBS arm needs an enclosed Bézier extraction to be certified. `bernstein_over` is `f64`.
+- Composition degree is `(p_u + p_v) k + m`: 21 for a bicubic net, a cubic pcurve and a cubic
+  curve. Long trims would cost more pieces, though bbench and the suites showed none slow.
+- Adversarial check: a tighter bracket from the closed form changes no decision the search would
+  not also reach. The risk is only added cost where it is tried and fails: 0.56 s in t_booleans
+  for 856 tries that did not decide.
+
+**Recommendation: do not build TG1 as written.**
+- The measured gain is too small, and the big costs are outside its reach.
+- If gap time matters later, two narrower rows are worth more:
+  - (a) Confirm why two thirds of the blend-net/circle calls fall outside the prototype. If it is
+    knot straddling, cut the pieces at the pcurve's knot-line crossings and build only that
+    shape: `PcurveOnNurbs` with a line, circle or NURBS edge, an enclosed Bézier extraction and a
+    Taylor arm for the circle. The ceiling is about 11 s of thread time in t_booleans.
+  - (b) Look at the bbench sphere calls first. About 500 midpoints per call for a gap within a
+    factor of 5 of the allowance suggests the sphere field's piece bound (`direct` and `box_over`
+    over the trig chart) is loose. A sharper piece bound there, such as the chord bound with the
+    sphere's closed-form distance `| |S(p) - c| - r |`, or a Taylor-model piece bound, would help
+    more than a first try.
