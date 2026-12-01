@@ -59,7 +59,7 @@
 16654-fillet-drum-rim-beside-a-boss-flush-with-its-top-r0-5#12 unsupported -
 16654-fillet-drum-rim-under-a-box-standing-across-it-r4#12 unsupported -
 16654-fillet-drum-rim-under-a-tube-standing-across-it-r4#12 unsupported -
-16654-fillet-equal-tube-tee-pinched-at-the-sides-r2#12 unsupported -
+16654-fillet-equal-tube-tee-pinched-at-the-sides-r2#12 built -
 16654-fillet-tube-joint-across-a-chamfer-crease-r1#4 built -
 16654-fillet-tube-joint-across-a-chamfer-crease-r1#16 unsupported -
 16654-fillet-tube-joint-through-its-cylinders-own-splits-r4#20 unsupported -
