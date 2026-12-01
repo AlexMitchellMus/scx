@@ -15435,3 +15435,48 @@ thin-lens `thinner_than_resolution`).
   `loop_sense`, and at 5e-6 `no_exact_pcurve`. Turning `UndecidedSpan` into a thin-wall cause
   everywhere was judged too broad (it would hide spans undecided for other reasons; CO9's
   at-resolution rounding). None builds a wrong body.
+
+## CO32b as built (12-01)
+
+A loft can now end at a point. The apex is taken as one more section collapsed onto it, for the default loft and for the hull. Code: `crates/scx-make/src/loft` (`build.rs`, `section.rs`, `nurbs.rs`, `hull.rs`, `error.rs`); tests: `crates/scx-make/tests/loft_to_point.rs`.
+
+**What the pin does.** The pin has two calls (`solidcore-ops/src/sweep.rs`):
+- `loft_to_point(section, apex)`: the base face on the section's curves, a planar triangle per line, and on each arc or spline a ruled surface from it to a degree 1 curve with both control points on the apex; then stitched and oriented. A circle alone is a cone.
+- `loft_to_point_through(sections, apex, params)`: the apex row is each base curve with every control point moved onto the apex, its knots and weights kept, and each wall is skinned through its column at the caller's parameters; stitched and oriented.
+
+Both keep the apex as a collapsed curve, and both build a body only when the kernel's stitch and solid check pass afterwards. I kept the pin's collapsed row (the last curve with its points on the apex, weights kept). I left its shape: scx writes the body with its topology known (walls, columns, one collapsed edge per wall at the apex), so there is no stitch and no after-the-fact solid check, and the call parameters are the loft's own (heights on parallel planes, chord length otherwise), not the caller's.
+
+**Built.**
+- `scx_make::loft::loft_to_point(sections: &[Section], apex: Point3, start: LoftEnd, doc, budget, stop) -> Result<Made<LoftFaces>, MakeError>`. The plan runs as `loft` with the apex as the last row (`nurbs::curves`): `matched` turns the first normal toward the apex when there is one section only; `heights` gives the apex its height on parallel planes. The skin is CN4's; each wall closes at the apex on its own collapsed edge; `LoftFaces::end` is `None`. The apex end has no choice of end condition, so the signature takes only `start` (no `Loft` whose second end would be ignored or refused).
+- `scx_make::loft::loft_hull_to_point(section: &Section, apex: Point3, doc) -> Result<Made<ApexFaces>, MakeError>`. The apex is a collapsed second section in the hull's support walk: one corner holding every normal (`Support::apex`). Each side gives a flat triangle (`Surface::Plane`) and each arc an exact oblique cone (rational quadratic × linear, the apex row repeated, closed by a collapsed edge). `ApexFaces { base, walls }` is its own type, so `HullFaces::end` stays a `FaceId`.
+- New refusal `LoftRefusal::ApexNotAhead` (`loft_apex_not_ahead`): with sections before it, the apex is within the resolution of the last section's plane, or behind it along the loft.
+- New refusal `LoftRefusal::ApexUndecided` (`loft_apex_undecided`): walls that `faces_cross` cannot yet decide where they meet at the apex. In `loft_to_point`, any section of more than one piece (a square to a point: every pair of NURBS walls comes back `SsiRefused`/`Unresolved` within 1e-3 of the apex, and with a square start the check ran 95 s). In `loft_hull_to_point`, a ruled wall beside any other (a half disk: the triangle's plane holds the cone's apex, so the pair is left undecided). Built and certified today: the default loft of one closed curve (a circle) through any sections to a point, the hull of an all-line convex section (flat triangles, plane-plane pairs decided) and of a circle. Refused, not built unchecked (coordinator's rule 12-01).
+- Other refusals are the existing ones, counting the apex as a section: `StepInPlane` (an apex in the only section's plane), `NotFinite { section: sections.len() }` (or `1` for the hull), `TooFewSections`, `NotConvex` (hull).
+
+**Certified or refused.** Each built body passes validity and `faces_cross` with nothing found and nothing undecided; the rest is refused as `ApexUndecided`. The construction argument behind it: one section and an apex: the skin is of degree 1 across, so each wall is the ruled surface `(1 - v) C(u) + v A` with `C` the section's exact curve. The map `(p, v) -> (1 - v) p + v A` is one to one for `v < 1` when `A` is off the plane, so the walls meet only along their shared rulings and at the apex: a cone or pyramid on any closed section is a valid solid, its volume `A h / 3`. The argument covers the refused cases too, but a proof outside the checker is not the certificate here, so they wait for the checker (Open).
+
+**Decision (proposed ruling).** Two named functions, the apex a `Point3` argument, collapsed inside.
+- For: the signatures say what is built. `Section` keeps its public fields (used by p21, weld, bench and tests); a point section as an empty loop would be a sentinel, and an enum section would ripple through every caller. It is the pin's split into `loft_to_point` and its through form, folded into one function since a section list of one is the plain case.
+- Against: two more public functions; a loft from a point to sections is the caller reversing the list; a point between sections (a pinch) is not offered.
+- Adversarial check: could the apex be a `LoftEnd` variant? `LoftEnd` says how the skin leaves a section; an apex is a row of the skin, and a square end at an apex has no plane to be square to. Could the hull take `Section` or point through one enum? Its two-section case would then need an `Option` end cap, weakening `HullFaces` for every existing caller.
+
+**Tests** (`crates/scx-make/tests/loft_to_point.rs`, 8, all new; none changed or removed):
+- `a_disk_to_a_point_is_the_cone`: V `1000π`, A `100π + 10π√1000`;
+- `an_apex_off_the_axis_keeps_the_volume`: two oblique apexes, one below the plane, V `100π · 12 / 3`;
+- `circles_on_the_way_to_the_apex_keep_the_cone`: circles r 10 and 5 at heights 0 and 10 to an apex at 20, V `100π · 20 / 3`, A `100π + 10π√500`;
+- `the_hull_and_the_default_agree_on_a_cone`: the two definitions give the same V and A on an oblique cone;
+- `a_loft_to_a_point_is_refused_by_name`: `StepInPlane`, `ApexNotAhead` (in and behind the last plane), `ApexUndecided` (a square), `NotFinite { section: 1 }`, `TooFewSections { count: 0 }`;
+- `the_hull_of_a_square_and_a_point_is_four_flat_triangles`: four `Plane` walls, V `4000`, A `400 + 4·10·√1000`;
+- `the_hull_of_a_disk_and_a_point_is_the_oblique_cone`: V above an off-axis apex, V and A below;
+- `a_hull_to_a_point_is_refused_by_name`: an L (`NotConvex { section: 0 }`), an apex in the plane (`StepInPlane`), a half disk (`ApexUndecided`), `NotFinite { section: 1 }`.
+All tolerances are 1e-9 relative, judged against closed forms; every built body passes validity and `faces_cross` (nothing found, nothing undecided).
+
+**Sources.** The pin's `loft_to_point` and `loft_to_point_through` (the collapsed row, weights kept); The NURBS Book §7.5 (the rational arc, as in `loft/nurbs.rs`) and the ruled surface between a curve and a degenerate curve (Piegl–Tiller ch. 10); Cavalieri's principle for the volume. No other kernel's code was read.
+
+**Counts** (perf stat `instructions:u`, release, back to back on one host, an uncommitted test running `loft` on square→octagon, square→disk and square→disk→square and `loft_hull` on the first two, 200 times each): base 2,692,177,165 / 2,692,177,632, after 2,692,717,508 / 2,692,716,855: +0.020%, about 540 instructions per existing call (the plan's apex option, one more capacity and match per row). Under the noise of any timing; no work added to a loft that already builds beyond that.
+
+**Open.**
+- `ApexUndecided` cases: the default loft of a section of more than one piece and the hull's mixed walls. Two ways in: decide the pairs exactly in `scx_check` (two ruled walls on a shared ruling through a common apex, or a plane through a cone's apex, meet in rulings in closed form), or write a degree 1 skin's flat walls as `Surface::Plane` as the hull does. Either lifts the refusal with no change to the API.
+- `loft/square-spire-on-four-guides` stays `Lacks:LoftToPoint` in the bench: its four ridges meet at the apex, and `loft_rails` refuses rails that meet (`RailsMeet`) and stations that shrink (`Shrinks`). A rail loft to a point needs the warp to accept stations collapsing at the last wire. Its truth is exact as a ruled wall between two ridges (degree 1 × 3).
+- A loft from an apex (reverse the sections), and a pinch between sections, are not offered.
+- A hull of more than one section and a point is not defined.
