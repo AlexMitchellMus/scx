@@ -495,8 +495,9 @@ fn a_closed_rim_round_meets_the_wall_seam_wherever_it_lies() {
 
 #[test]
 fn a_held_setback_chamfer_on_a_closed_rim_is_the_same_wherever_the_seam_lies() {
-    // The wedge runs from 70° to 110° round the rim, so the chamfer holds its setbacks
-    // (row BL17c) and is inserted on its net; turning the seam moves only the vertex.
+    // The wedge runs from 70° to 110° round the rim. The unequal chamfer takes fixed offsets
+    // read at the rim's widest wedge, which does not depend on the seam (row BL54b), and is
+    // inserted on its net; turning the seam moves only the vertex.
     let mut seen: Vec<((f64, f64, f64), f64)> = Vec::new();
     for seam in [0.0, 37.0, 90.0] {
         let (body, rim, top) = tilted_bar(seam);

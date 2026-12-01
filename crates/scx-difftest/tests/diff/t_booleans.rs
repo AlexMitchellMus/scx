@@ -26,6 +26,10 @@
 //!   (`refused truth <name>` where the case expects a refusal);
 //! - `input <why>`: the record does not open, or the step does not map.
 //!
+//! Every count line ends with `pin=<category>`: what the pin landed (`built`, `refused`,
+//! `unsupported`, `failed` or `input`), so a call scx does not build reads as a gap (the pin
+//! builds it) or parity (it also fails).
+//!
 //! The truth is `expected.volume_mm3` of a case whose one result body is the call's output
 //! (the rig's rule; a case with several results or none gets none). Where the pin disagrees
 //! with a met truth the line says `built truth` alone and the write-up (81 §59) lists it.
@@ -889,7 +893,7 @@ fn booleans_corpus_progress() {
             r.pin.why(),
             r.pin_truth
         );
-        let _ = writeln!(count, "{} {}", r.key, r.line.text);
+        let _ = writeln!(count, "{} {} pin={}", r.key, r.line.text, r.pin.category());
         *by.entry(outcome(&r.line.text)).or_default() += 1;
         let known = KNOWN.iter().any(|(k, _)| *k == r.key);
         if r.line.missed && !known {

@@ -564,6 +564,8 @@ Not changed: no test's cases, verdicts or expectations.
 |---|---|---|---|---|
 | XT9 | mass, ssi | Rigid-motion torus/box algebra cases went 0.03 → ~200 s CPU at mr1f (20fb0cac) and still end `skip:ssi_pair`; the cause is its Local frame move, and ~70% of the time is scx-mass `enclose` on the torus (`Torus::eval` over tseries, `cos_sin_at`). The same enclosure dominates de_morgan part_2 (sphere/torus, 657 CPU s). Make the torus enclosure fast and exact (closed-form bounds), or refuse earlier where the later step refuses anyway; no answer may change for the worse | XT8 | Opus |
 | XT10 | blend | t_fillets wall time is one case, 14283-chamfer-tangent-bore-edges#3: 75 s to answer unsupported, in the trace march (plan → trace::run → march → knot_at; blend/net.rs system_series, rail.rs rail_span). Refuse it early by a named cause or bound the march | XT8 | Opus |
+| XT11 | difftest | Per-cause scoreboard: one script over every corpus `*_count.txt` that groups non-built outcomes (unsupported and named refusals) by cause, and for each cause says how many calls the pin builds (a gap) versus also fails (parity). Output a sorted table so the largest pin gaps lead the queue. Read-only over blessed files, no kernel change. | — | Sonnet |
+| XT11b | difftest | t_booleans and t_fillets print the pin's category after scx's outcome, and fillets prints the cause (`Land::why()`) instead of `-`, in each count line; re-bless both; XT11's scoreboard then splits their 242 not-built calls into gaps and parity. No kernel change. | XT11 | Sonnet |
 
 ## 12. XT10 as built (11-30)
 
@@ -808,3 +810,11 @@ Main failed three tests whose expectations were stale improvements. No library c
 - `scx-boolean` `ops_cases`: `a_ball_with_its_poles_on_a_cylinders_seam_is_cut` loses two expected refusals ("turned 0 Subtract: ssi_pair", "turned 1.5707963267948966 Subtract: ssi_pair"); the cases are proved by the test's own checks.
 
 **Added work:** none (tests only).
+
+## XT11 as built (11-30)
+
+`python3 xtask/xt11_scoreboard.py [--top N]` reads every blessed `crates/scx-difftest/tests/diff/*_count.txt` (and cross-checks the row count of `sketch_replay_unsupported.txt`) and prints one row per corpus and cause for the calls scx does not build (unsupported, refused where the truth is a build, failed, input, differs, setback, and in the replays the not-replayed classes), split into pin-builds (a gap), pin-fails (parity) and pin-unknown, largest gap first, then a totals line per corpus (calls, built, not-built, the split, and calls with no cause recorded). It is read-only, runs in well under a second, never runs the pin and changes no kernel. Where the pin's outcome lives: `offset_replay_count.txt` records it per call (`pin=`); since XT11b the `booleans` and `fillets` count lines end with (booleans) or carry (fillets) `pin=<category>`, the pin's own landing, and `fillets` carries scx's cause in place of `-`; the five replays (`blend`, `defeature`, `sketch`, `step`, `cadir`) do not run the pin, so only their `refused` and `refused-by-name` rows count as pin-fails (the pin's own test expects the refusal) and every other not-built row reads pin unknown, never a guess. A pin `built` is a gap, `input` is unknown, anything else is parity (a pin `built` that misses a closed form is still counted as a build here). The five replays would need the same field to be resolved. No corpus has a call without a cause now.
+
+## XT11b as built (11-30)
+
+`t_booleans` ends each count line with `pin=<category>` and `t_fillets` writes `key outcome verdict pin=<category> <cause>` (the cause is scx's name for a call it does not build, `-` for a build); both count files are re-blessed and `xtask/xt11_scoreboard.py` reads the new fields. The gate reads only the first words of a line as before, so nothing is looser. No kernel change. Re-blessing on main picked up two booleans calls that had improved since the last bless (`crashes/2357-join-ring-of-90-cylinder-segments#270` failed build to built truth+pin, `ladder/06-threads/023-external-1-2-npt#6` failed classify_point to unsupported ssi_pair).

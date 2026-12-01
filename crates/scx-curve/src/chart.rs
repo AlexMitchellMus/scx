@@ -827,7 +827,14 @@ fn angle<T: Trig>(
         }
         let mut here = [T::lift(0.0); TERMS];
         let here = head_mut(&mut here, n);
-        on_arc(arcs, q, ac, bc, None, here);
+        self::on_arc(arcs, q, ac, bc, None, here);
+        // Every direction in arc `q` has its value in the arc's span: the quotient's
+        // enclosure over a box that reaches near the axis is many spans wide (its terms
+        // are taken apart), which no lift can place.
+        let (lo, hi) = (q as f64 * span, (q + 1) as f64 * span);
+        if let Some(o) = here.first_mut() {
+            *o = lift(o.clip(lo.next_down(), hi.next_up()));
+        }
         if met {
             for (o, w) in out.iter_mut().zip(here.iter()) {
                 *o = o.join(*w);

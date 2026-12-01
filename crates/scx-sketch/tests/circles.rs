@@ -407,3 +407,79 @@ fn bad_radii_and_unknown_radius_vars_are_refused() {
         Err(SystemError::UnknownVar { .. })
     ));
 }
+
+/// A circle tangent to a line through its own fixed centre: the only solution has a radius
+/// of 0, a point, not a circle. The solve refuses it by name rather than return it (the pin
+/// fails such a tangent too, research 79 `SK10b`).
+#[test]
+fn a_tangent_circle_centred_on_its_line_collapses() {
+    let mut s = System::new();
+    let [a, b] = [s.fixed_point(), s.fixed_point()];
+    let c = CircleVar {
+        centre: s.fixed_point(),
+        radius: s.var(),
+    };
+    s.add(Constraint::TangentLine {
+        circle: c,
+        a,
+        b,
+        side: Side::Left,
+    })
+    .unwrap();
+    let mut x = start(s.len_vars(), &[]);
+    put(&mut x, b, (10.0, 0.0));
+    put(&mut x, c.centre, (5.0, 0.0));
+    x[c.radius.index()] = 2.0;
+    match run(&s, &x) {
+        Err(SolveError::Collapsed {
+            radius,
+            value,
+            constraints,
+            ..
+        }) => {
+            assert_eq!(radius, c.radius);
+            assert!(value.abs() <= Resolution::DEFAULT.zone().mm());
+            assert_eq!(constraints.len(), 1);
+            assert_eq!(constraints[0].index(), 0);
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// An arc whose centre the elimination moves by `(3, 4)` keeps its ends' places on it: they
+/// are carried by the centre's move, so with the radius held they are already a solution
+/// and the arc translates rather than turning (the pin's carry of seeded centres).
+#[test]
+fn an_arc_is_carried_with_its_moved_centre() {
+    let mut s = System::new();
+    let o = s.fixed_point();
+    let c = s.circle();
+    let e = [s.point(), s.point()];
+    s.add(Constraint::HorizontalDistance {
+        a: o,
+        b: c.centre,
+        distance: 3.0,
+    })
+    .unwrap();
+    s.add(Constraint::VerticalDistance {
+        a: o,
+        b: c.centre,
+        distance: 4.0,
+    })
+    .unwrap();
+    s.add(Constraint::Radius {
+        circle: c,
+        radius: 6.0,
+    })
+    .unwrap();
+    for p in e {
+        s.add(Constraint::OnCircle { p, circle: c }).unwrap();
+    }
+    let mut x = start(s.len_vars(), &[]);
+    x[c.radius.index()] = 6.0;
+    put(&mut x, e[0], (0.0, 6.0));
+    put(&mut x, e[1], (0.0, -6.0));
+    let out = run(&s, &x).unwrap();
+    near(at(&out.values, e[0]), (3.0, 10.0), 1e-12);
+    near(at(&out.values, e[1]), (3.0, -2.0), 1e-12);
+}

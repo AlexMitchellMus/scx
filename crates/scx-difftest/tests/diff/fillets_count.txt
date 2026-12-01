@@ -1,307 +1,307 @@
-1008-fillet-tray-floor-and-three-of-four-corners#3 built truth
-1080-chamfer-beside-openings-fits#3 built truth
-1080-chamfer-equal-slope-basin-1-mm-rim-loop-0-5#3 unsupported -
-1080-chamfer-equal-slope-basin-1-mm-rim-loop-2#3 unsupported -
-1080-chamfer-runs-into-openings-cut-by-them#3 built truth
-1080-chamfer-sloped-basin-1-mm-rim-2-past-the-rim#3 unsupported -
-1080-chamfer-sloped-basin-1-mm-rim-as-wide-as-the-rim#3 unsupported -
-1080-chamfer-sloped-basin-1-mm-rim-half-its-width#3 unsupported -
-1080-fillet-equal-slope-basin-1-mm-rim-loop-0-5#3 setback -
-1080-fillet-equal-slope-basin-1-mm-rim-loop-4#3 setback -
-1080-fillet-notched-block-top-outline-r7#3 built truth
-1080-fillet-notched-block-top-outline-r8#3 built truth
-1080-fillet-sloped-basin-1-mm-rim-r0-5-4-edges#3 setback -
-1080-fillet-sloped-basin-1-mm-rim-r0-5#3 unsupported -
-1080-fillet-sloped-basin-1-mm-rim-r4-2-edges#3 setback -
-1080-fillet-sloped-basin-1-mm-rim-r4-4-edges#3 setback -
-1080-fillet-sloped-basin-1-mm-rim-r4#3 unsupported -
-10876-fillet-ledge-convex-and-concave-edges-at-bore-r0-5#3 unsupported -
-1113-chamfer-arc-top-edge-full-wall-height#3 built truth
-1191-fillet-both-rims-of-a-tube-top#3 built truth
-11991-chamfer-cylinder-edge-ending-on-a-round-tangent-line#0 built truth
-11991-round-cylinder-edge-ending-on-a-round-tangent-line#0 built truth
-12034-round-loft-square-to-circle-circular-rim#0 unsupported -
-12060-chamfer-circular-shoulder-between-tangent-walls#0 unsupported -
-12060-chamfer-closed-shoulder-at-tangent-seam#0 unsupported -
-12060-round-circular-shoulder-between-tangent-walls#0 unsupported -
-12060-round-closed-shoulder-at-tangent-seam#0 unsupported -
-1207-fillet-bar-top-edge-after-boss-arc-round-partial-chain#3 unsupported -
-1207-fillet-bar-top-edge-after-boss-arc-round-r0-5#3 unsupported -
-1207-fillet-bar-top-edge-after-boss-arc-round#3 unsupported -
-1207-fillet-bar-top-edge-and-boss-arc-together#3 unsupported -
-1207-fillet-box-end-edge-into-unblended-round-partial-chain#3 built truth
-1207-fillet-box-end-edge-into-unblended-round#3 built truth
-1207-fillet-concave-arc-at-boss#3 unsupported -
-1207-fillet-straight-edge-ending-on-boss#3 unsupported -
-1213-round-end-circle-of-bent-tube#3 unsupported -
-12342-round-wall-and-ledge-edges-r2-5#0 built truth
-12342-round-wall-and-ledge-edges-r5-refused#0 unsupported -
-12342-round-wall-edge-r5-past-the-wall-refused#0 built truth
-1262-fillet-boss-bottom-arc#3 built truth
-1390-chamfer-hole-rim-touching-bottom#3 unsupported -
-14283-chamfer-tangent-bore-edges#3 unsupported -
-14755-round-between-cone-and-plane-chamfers#0 setback -
-1488-fillet-slab-end-after-nudged-loft-join#3 built -
-15437-fillet-round-ends-at-crease-beside-drafted-side#13 unsupported -
-15505-chamfer-end-cap-between-two-faces-of-one-cylinder#3 setback -
-15505-chamfer-end-cap-on-one-cylinder-face#3 setback -
-1557-fillet-vertical-corners-after-bottom-rounds#3 built truth
-15768-fillet-ledge-concave-edge-beside-bore-mirror-r0-5#3 built truth
-15768-fillet-ledge-concave-edge-beside-bore-r0-5#3 built truth
-15858-chamfer-spline-loft-larger-end-rim#4 unsupported -
-15858-round-circle-loft-larger-end-rim#4 unsupported -
-15858-round-loft-circle-to-ellipse-rim-normal-jump-7e-11#4 unsupported -
-15858-round-loft-circle-to-ellipse-rim-normal-jump-7e-9#4 unsupported -
-15858-round-spline-loft-equal-sections-rim#4 unsupported -
-15858-round-spline-loft-larger-end-rim#4 unsupported -
-16019-chamfer-1-on-the-top-rim-of-a-cylinder-r125#3 built truth
-16019-fillet-1-on-the-top-rim-of-a-cylinder-r50#3 built truth
-16654-fillet-drum-rim-beside-a-boss-flush-with-its-top-r0-5#12 unsupported -
-16654-fillet-drum-rim-under-a-box-standing-across-it-r4#12 unsupported -
-16654-fillet-drum-rim-under-a-tube-standing-across-it-r4#12 unsupported -
-16654-fillet-equal-tube-tee-pinched-at-the-sides-r2#12 unsupported -
-16654-fillet-tube-joint-across-a-chamfer-crease-r1#4 built -
-16654-fillet-tube-joint-across-a-chamfer-crease-r1#16 unsupported -
-16654-fillet-tube-joint-through-its-cylinders-own-splits-r4#20 unsupported -
-1667-fillet-rim-line-beside-quarter-turns#3 built truth
-1668-fillet-both-sides-of-thin-wall-r7#3 built truth
-1668-fillet-both-sides-of-thin-wall#3 built truth
-18823-chain-and-wall-window-s1p65-top5p1-d0p4-bands-apart#3 unsupported -
-18823-chain-and-wall-window-s1p65-top5p15-d0p4-bands-apart#3 unsupported -
-18823-chain-and-wall-window-s1p65-top5p2-d0p3881-bands-apart#3 unsupported -
-18823-chain-and-wall-window-s1p75-top5p05-d0p4-bands-apart#3 unsupported -
-18823-chain-and-wall-window-s1p75-top5p1-d0p4-bands-overlap-refused#3 unsupported -
-18823-chain-and-wall-window-s1p75-top5p15-d0p376-bands-apart#3 unsupported -
-18823-chain-and-wall-window-s1p75-top5p2-d0p3557-bands-apart#3 unsupported -
-18823-chain-and-wall-window-s1p8-top5-d0p4-bands-apart#3 unsupported -
-18823-chain-and-wall-window-s1p8-top5p05-d0p4-bands-overlap-refused#3 unsupported -
-18823-chain-and-wall-window-s1p85-top4p95-d0p4-bands-apart#3 unsupported -
-18823-chain-and-wall-window-s1p85-top5p1-d0p3616-bands-apart#3 unsupported -
-18823-chain-and-wall-window-s1p9-top4p95-d0p4-bands-apart#3 unsupported -
-18823-chain-and-wall-window-s1p9-top4p98-d0p4-bands-overlap-refused#3 unsupported -
-18823-chain-and-wall-window-s1p95-top4p95-d0p4-bands-overlap-refused#3 unsupported -
-18823-chamfer-slot-wall-edge-running-on-into-a-round#3 unsupported -
-190-fillet-disc-rim-past-its-2mm-wall#3 built truth
-190-fillet-rim-as-tall-as-wall#3 built truth
-193-paste-copies-the-fillets#3 built -
-193-paste-copies-the-fillets#7 built -
-1986-chamfer-arc-edge-of-joined-sectors#3 built truth
-199-fillet-uses-up-end-face#3 built truth
-20421-round-ending-on-a-side-a-hair-inside-its-cylinders-tangent-plane#12 unsupported -
-20450-two-chamfers-that-exactly-use-up-the-face-between-them#36 built truth
-219-pattern-of-filleted-pockets#3 built truth
-22186-free-caps-on-a-through-opening#0 built truth
-22186-inside-edge-at-rounded-pocket-opening#0 built truth
-22186-inside-round-in-a-hexagonal-socket#0 built truth
-22186-seven-inside-edges-at-a-pocket-opening#0 built truth
-2341-pattern-of-chamfered-bosses#3 built truth
-237-fillet-concave-edge-between-two-cylinders#3 built truth
-2498-fillet-tiny-end-edges-rounded-rectangle#3 built truth
-2672-chamfer-one-pick-large-plate#3 built truth
-2708-fillet-curvature-continuous-angled-ends#3 unsupported -
-2719-chamfer-as-wide-as-corner-round#3 built truth
-2752-fillet-rim-of-flat-cut-on-sphere#3 built truth
-2797-chamfer-two-distances-circular-rim#3 built truth
-2811-fillet-rib-roots#3 built truth
-2852-fillet-outer-round-concentric-with-inner#3 built truth
-2893-chamfer-distance-and-angle-past-the-wall-refused#3 refused truth
-2893-chamfer-two-distances-across-the-whole-top-is-a-cone#3 built truth
-2893-chamfer-two-distances-elliptical-rim#3 built -
-2893-chamfer-two-distances-past-the-bottom#3 built truth
-2893-chamfer-two-distances-past-the-top-refused#3 refused truth
-2903-edited-rim-chamfer#0 built truth
-2903-edited-rim-round#0 built truth
-2903-original-rim-chamfer#0 built truth
-2903-original-rim-round#0 built truth
-2907-chamfer-two-end-outlines-rounded-top#3 built truth
-318-fillet-plate-top-outline-as-tall-as-wall#3 built truth
-324-fillet-over-hole-cut-by-overlong-cylinder#3 built truth
-324-fillet-over-hole-overlap#3 built truth
-3276-chamfer-edge-of-1mm-protrusion-on-joined-l#3 built truth
-334-fillet-top-outline-after-concave-rounds#3 built truth
-3369-fillet-edge-ends-on-tangent-seam#3 setback -
-3655-chamfer-edge-order-box#3 built truth
-3753-circular-pattern-of-hole-and-its-rim-chamfer#3 built truth
-3779-chamfer-all-spline-spans#3 built -
-3779-fillet-all-spline-spans#3 setback -
-3868-chamfer-concave-edge-adds-material#3 built truth
-4055-chamfer-bar-edge-over-joined-pin#3 built truth
-4101-chamfer-tapered-plug-corners#3 unsupported -
-4141-fillet-corner-after-wedge-cut-beside-bspline#3 built -
-4143-fillet-notch-rim-on-bspline-ramp#3 unsupported -
-4174-fillet-cylinder-base-arc-ending-at-block-edge#3 unsupported -
-4265-chamfers-meeting-on-a-face-as-tall-as-both#3 built truth
-4332-two-distance-chamfer-of-spline-rim#3 built -
-4365-fillet-top-outline-chain-ending-at-boss#3 setback -
-4369-fillet-boss-base-arc-running-out-at-outer-wall#3 setback -
-4702-chamfer-slot-wall-edge-on-outer-cylinder#3 built truth
-477-fillet-cube-corner-rounds-as-wide-as-faces-reduce-fit#3 built truth
-4782-fillet-bar-edge-wider-than-both-faces#3 unsupported -
-4782-fillet-end-top-edge-half-the-wall#3 built truth
-4782-fillet-full-round-two-end-verticals#3 built truth
-4782-fillet-two-end-verticals-past-a-full-round-reduce-fit#3 built truth
-4782-fillet-two-end-verticals-past-a-full-round#3 refused truth
-485-fillet-d-prism-top-outline-arc-and-flat#3 setback -
-4859-chamfer-inside-corner-of-thin-wall-ring#3 built truth
-4989-chamfer-top-edge-of-drafted-face#3 built truth
-5129-fillet-concave-edge-where-cylinder-meets-block#3 built truth
-5157-chamfer-bottom-loop-of-box-with-rounded-corners#3 built truth
-5158-fillet-adjacent-plate-edges-as-thick-as-plate#3 built truth
-5158-fillet-round-just-past-a-10mm-face#3 unsupported -
-5181-two-distance-chamfer-runs-past-tapered-sides#3 built truth
-5236-fillet-cylinder-end-with-its-own-radius#3 built truth
-5300-fillet-tube-rim-as-wide-as-its-wall#3 built truth
-556-fillet-edge-ending-on-curved-boss#3 built truth
-5835-chamfer-sloped-basin-1-mm-rim-0-5-4-edges#3 unsupported -
-5835-chamfer-sloped-basin-1-mm-rim-2-two-edges#3 unsupported -
-5835-chamfer-sloped-basin-4-mm-rim-2-2-edges#3 unsupported -
-814-chamfer-hex-hole-corners#3 built truth
-851-chamfer-arc-and-top-front-2#3 unsupported -
-851-chamfer-arc-top-edge-9-5#3 built truth
-851-chamfer-knife-edge-tip-2-box-less-cylinder#3 built truth
-851-chamfer-knife-edge-tip-2-sketched#3 built truth
-851-chamfer-knife-edge-tip-5#3 built truth
-851-fillet-arc-and-upright#3 setback -
-851-fillet-arc-then-top-front#3 input -
-851-fillet-arc-top-edge-9-5#3 unsupported -
-851-fillet-arc-top-edge-full-wall-height#3 unsupported -
-851-fillet-knife-edge-tip-r2#3 built truth
-851-fillet-three-edges-at-knife-edge-arc-corner#3 setback -
-851-fillet-top-front-and-arc#3 setback -
-851-fillet-top-front-and-front-left-upright#3 built -
-851-fillet-top-front-and-upright#3 setback -
-851-fillet-top-front-then-front-left-upright#3 built truth
-851-fillet-top-front-then-upright#3 unsupported -
-854-fillet-revolved-disc-both-rims-full-round#3 built truth
-862-fillet-curvature-continuous-box-edge#3 built truth
-926-chamfer-top-edge-ending-on-boss-wall-above-it#3 built truth
-926-fillet-top-edge-ending-on-boss-wall-above-it#3 built truth
-chamfer-slot-back-wall-across-a-rounded-groove-0-2-fits#13 built -
-chamfer-slot-back-wall-across-a-rounded-groove-0-2-fits#25 unsupported -
-chamfer-slot-back-wall-across-a-rounded-groove-0-4#13 built -
-chamfer-slot-back-wall-across-a-rounded-groove-0-4#25 unsupported -
-cov-chamfer-concave-edge-through-up-down-joined-squares#3 unsupported -
-cov-chamfer-outer-corner-edge-of-a-shelled-box-with-a-lip#3 built truth
-cov-fillet-arc-edge-on-an-oblique-cut-of-a-bar#3 unsupported -
-cov-fillet-exact-coaxial-cones-r2#3 built truth
-cov-fillet-exact-cone-cylinder-sharing-a-ball-r1#3 built truth
-cov-fillet-exact-cylinders-touching-at-a-point-r1#3 unsupported -
-cov-fillet-exact-oblique-plane-cone-rim-r1-5#3 built truth
-cov-fillet-exact-oblique-plane-cylinder-rim-r2#3 built truth
-cov-fillet-exact-sphere-coaxial-cone-r3#3 built truth
-cov-fillet-exact-sphere-plane-rim-r2#3 built truth
-cov-fillet-g2-corner-beside-a-cylinder#3 setback -
-cov-fillet-g2-mixed-corner#0 unsupported -
-cov-fillet-g2-oblique-three-edge-corner#3 setback -
-cov-fillet-pocket-floor-round-corners-r3-chain-r1#3 built truth
-cov-fillet-section-chamfer-box-edge-3#3 built truth
-cov-fillet-section-chamfer-pipe-on-plate-2#3 built truth
-cov-fillet-section-curvature-boss-root-r2#3 built truth
-cov-fillet-section-curvature-box-edge-r3#3 built truth
-cov-fillet-section-curvature-pipe-on-plate-r2#3 built truth
-cov-fillet-section-round-box-edge-r3#3 built truth
-cov-fillet-section-round-pipe-on-plate-r2#3 built truth
-cov-fillet-tee-pipe-r8-into-pipe-r20-r3#3 built truth
-cov-fillet-turn-mitre-boss-base-r1#12 built truth
-cov-fillet-turn-mitre-pocket-floor-corners-r1#12 built truth
-cov-fillet-turn-swept-boss-base-r1#12 unsupported -
-cov-fillet-turn-swept-pocket-sharp-corner-refused-r1#12 unsupported -
-cov-fillet-variable-box-edge-1-to-5-on-its-cone#3 built truth
-cov-junction-boss-tilt-00-root-round#3 built -
-cov-junction-boss-tilt-20-root-round#3 unsupported -
-cov-junction-boss-tilt-40-root-round#3 unsupported -
-cov-junction-tee-equal-round#3 built -
-cov-junction-tee-oblique-round#3 built -
-cov-junction-tee-oblique-unequal-round#3 built -
-cov-junction-tee-offset-round#3 built -
-cov-junction-tee-unequal-round#3 built -
-cov-junction-wedge-030-chamfer#3 built truth
-cov-junction-wedge-030-round#3 built truth
-cov-junction-wedge-045-chamfer#3 built truth
-cov-junction-wedge-045-round#3 built truth
-cov-junction-wedge-060-chamfer#3 built truth
-cov-junction-wedge-060-round#3 built truth
-cov-junction-wedge-075-chamfer#3 built truth
-cov-junction-wedge-075-round#3 built truth
-cov-junction-wedge-090-chamfer#3 built truth
-cov-junction-wedge-090-round#3 built truth
-cov-junction-wedge-105-chamfer#3 built truth
-cov-junction-wedge-105-round#3 built truth
-cov-junction-wedge-120-chamfer#3 built truth
-cov-junction-wedge-120-round#3 built truth
-cov-junction-wedge-135-chamfer#3 built truth
-cov-junction-wedge-135-round#3 built truth
-cov-junction-wedge-150-chamfer#3 built truth
-cov-junction-wedge-150-round#3 built truth
-cov-junction-y-junction-120-round#3 setback -
-every-block-cylinder-crease-block-top-edge-r2-curvature#3 unsupported -
-every-block-cylinder-crease-block-top-edge-r2-no-tangent-chain#3 unsupported -
-every-block-cylinder-crease-concave-arc-r2#3 unsupported -
-every-block-cylinder-crease-cylinder-top-rim-r2#3 built truth
-every-block-cylinder-crease-top-edge-after-arc-round-r1#3 unsupported -
-every-block-cylinder-tangent-block-top-edge-r2-no-tangent-chain#3 unsupported -
-every-block-cylinder-tangent-concave-arc-r2-no-tangent-chain#3 unsupported -
-every-block-cylinder-tangent-concave-arc-r2-partial-chain#3 unsupported -
-every-boss-root-round-r10-as-tall-as-boss#3 built truth
-every-boss-root-round-r2#3 built truth
-every-boss-top-rim-r2#3 built truth
-every-box-all-twelve-edges-r2#3 built truth
-every-box-corner-three-edges-chamfer-2#3 built truth
-every-box-corner-three-edges-r3-tangent#3 built truth
-every-chamfer-box-edge-2#3 built truth
-every-chamfer-box-edge-two-distances-3-1-flipped#3 built truth
-every-chamfer-box-edge-two-distances-3-1#3 built truth
-every-chamfer-pocket-rim-4-9-fits#3 built truth
-every-chamfer-pocket-rim-5-5-past-the-floor#3 built truth
-every-chamfer-pocket-rim-5-full-depth#3 built truth
-every-chamfer-pocket-rim-two-distances-2-1#3 built truth
-every-fillet-after-fillet-curvature-front-then-side-r3-partial-chain#3 unsupported -
-every-fillet-after-fillet-curvature-front-then-side-r3#3 unsupported -
-every-fillet-after-fillet-front-r3-then-vertical-r2#3 built truth
-every-fillet-after-fillet-front-then-vertical-r2#3 built truth
-every-fillet-after-fillet-vertical-then-front-r2#3 built truth
-every-hole-both-rims-chamfer-1#3 built truth
-every-hole-both-rims-r1#3 built truth
-every-hole-top-rim-chamfer-10-full-depth#3 built truth
-every-hole-top-rim-chamfer-9-9-fits#3 built truth
-every-hole-top-rim-r1-curvature#3 built truth
-every-hole-top-rim-r1#3 built truth
-every-hole-top-rim-r10-as-deep-as-plate#3 built truth
-every-hole-top-rim-r12-past-plate-bottom#3 built truth
-every-l-bracket-both-bends-r3-r8-concentric#3 built truth
-every-l-bracket-front-inner-outline-after-bend-round-r1#3 built truth
-every-l-bracket-inside-bend-r3-curvature#3 built truth
-every-l-bracket-inside-bend-r3#3 built truth
-every-l-bracket-inside-bend-r35-uses-both-faces#3 built truth
-every-l-bracket-outside-bend-r5#3 built truth
-every-pocket-floor-and-rim-edges-r2#3 built truth
-every-pocket-floor-edges-r2#3 built truth
-every-pocket-rim-edges-r2#3 built truth
-every-pocket-rim-edges-r5-as-deep-as-pocket#3 built truth
-report-drafted-peg-front-and-concave-rounds-together-r2#3 setback -
-report-drafted-peg-front-round-r2#3 setback -
-report-fillet-bar-top-edge-running-tangent-into-cylinder#3 unsupported -
-report-fillet-concave-arc-and-front-top-edge-together-r5-solver-residues#3 unsupported -
-report-fillet-concave-arc-and-front-top-edge-together-r7-solver-residues#3 unsupported -
-report-fillet-concave-arc-and-front-top-edge-together-solver-residues#3 unsupported -
-report-fillet-concave-arc-bar-top-into-cylinder-solver-residues#3 unsupported -
-report-fillet-concave-arc-bar-top-into-cylinder#3 unsupported -
-report-fillet-corner-after-round-running-into-cylinder-solver-residues#3 built truth
-report-fillet-corner-after-round-running-into-cylinder#3 built truth
-report-fillet-edge-tangent-at-one-end-into-cylinder#3 unsupported -
-report-peg-concave-chamfer-d2#3 built truth
-report-peg-concave-round-r3-then-front-round-r1-5#3 unsupported -
-report-peg-concave-round-then-front-round-r2#3 unsupported -
-report-peg-front-and-concave-chamfers-together-d2#3 unsupported -
-report-peg-front-and-concave-rounds-together-r2#3 unsupported -
-report-peg-front-and-concave-rounds-together-r5#3 unsupported -
-report-peg-front-chamfer-d1-then-concave-chamfer-d2#3 unsupported -
-report-peg-front-chamfer-d2#3 built truth
-report-peg-front-curvature-round-r2#3 unsupported -
-report-peg-front-round-r1-5-then-concave-round-r3#3 unsupported -
-report-peg-front-round-then-concave-round-r2#3 unsupported -
-report-peg-step-front-and-concave-rounds-together-r2#3 unsupported -
-report-peg-step-front-round-r2#3 unsupported -
-report-round-branch-tube-under-flange-ledge#20 unsupported -
-round-slot-back-wall-across-a-rounded-groove-r0-9#13 built -
-round-slot-back-wall-across-a-rounded-groove-r0-9#25 unsupported -
+1008-fillet-tray-floor-and-three-of-four-corners#3 built truth pin=built -
+1080-chamfer-beside-openings-fits#3 built truth pin=built -
+1080-chamfer-equal-slope-basin-1-mm-rim-loop-0-5#3 unsupported - pin=built BL16: blend_unrolled NotLine
+1080-chamfer-equal-slope-basin-1-mm-rim-loop-2#3 unsupported - pin=built BL9: blend_corner Turn
+1080-chamfer-runs-into-openings-cut-by-them#3 built truth pin=built -
+1080-chamfer-sloped-basin-1-mm-rim-2-past-the-rim#3 unsupported - pin=built BL16: blend_unrolled NotLine
+1080-chamfer-sloped-basin-1-mm-rim-as-wide-as-the-rim#3 unsupported - pin=built geom_run_out
+1080-chamfer-sloped-basin-1-mm-rim-half-its-width#3 unsupported - pin=built geom_run_out
+1080-fillet-equal-slope-basin-1-mm-rim-loop-0-5#3 setback - pin=built NotPlanar
+1080-fillet-equal-slope-basin-1-mm-rim-loop-4#3 setback - pin=built NotPlanar
+1080-fillet-notched-block-top-outline-r7#3 built truth pin=built -
+1080-fillet-notched-block-top-outline-r8#3 built truth pin=built -
+1080-fillet-sloped-basin-1-mm-rim-r0-5-4-edges#3 setback - pin=built NotPlanar
+1080-fillet-sloped-basin-1-mm-rim-r0-5#3 unsupported - pin=built geom_run_out
+1080-fillet-sloped-basin-1-mm-rim-r4-2-edges#3 setback - pin=built NotPlanar
+1080-fillet-sloped-basin-1-mm-rim-r4-4-edges#3 setback - pin=built NotPlanar
+1080-fillet-sloped-basin-1-mm-rim-r4#3 unsupported - pin=built BL16: blend_unrolled NotLine
+10876-fillet-ledge-convex-and-concave-edges-at-bore-r0-5#3 unsupported - pin=built BL10: blend_corner End(AtSmooth { edge: EdgeId(72) })
+1113-chamfer-arc-top-edge-full-wall-height#3 built truth pin=built -
+1191-fillet-both-rims-of-a-tube-top#3 built truth pin=built -
+11991-chamfer-cylinder-edge-ending-on-a-round-tangent-line#0 built truth pin=built -
+11991-round-cylinder-edge-ending-on-a-round-tangent-line#0 built truth pin=built -
+12034-round-loft-square-to-circle-circular-rim#0 unsupported - pin=built BL12: blend_corner Join(Cliff)
+12060-chamfer-circular-shoulder-between-tangent-walls#0 unsupported - pin=built BL12: blend_corner Join(Cliff)
+12060-chamfer-closed-shoulder-at-tangent-seam#0 unsupported - pin=built BL12: blend_corner Join(Cliff)
+12060-round-circular-shoulder-between-tangent-walls#0 unsupported - pin=built BL12: blend_corner Join(Cliff)
+12060-round-closed-shoulder-at-tangent-seam#0 unsupported - pin=built BL12: blend_corner Join(Cliff)
+1207-fillet-bar-top-edge-after-boss-arc-round-partial-chain#3 unsupported - pin=refused plan_trace trace_roll_on (the rail along edge EdgeId(7) crosses smooth seam EdgeId(11) and rolls on onto face FaceId(2): the roll-on is not built)
+1207-fillet-bar-top-edge-after-boss-arc-round-r0-5#3 unsupported - pin=built plan_trace trace_roll_on (the rail along edge EdgeId(7) crosses smooth seam EdgeId(11) and rolls on onto face FaceId(2): the roll-on is not built)
+1207-fillet-bar-top-edge-after-boss-arc-round#3 unsupported - pin=built plan_trace trace_roll_on (the rail along edge EdgeId(7) crosses smooth seam EdgeId(11) and rolls on onto face FaceId(2): the roll-on is not built)
+1207-fillet-bar-top-edge-and-boss-arc-together#3 unsupported - pin=built BL7n: geom_rib_needs_general
+1207-fillet-box-end-edge-into-unblended-round-partial-chain#3 built truth pin=built -
+1207-fillet-box-end-edge-into-unblended-round#3 built truth pin=built -
+1207-fillet-concave-arc-at-boss#3 unsupported - pin=built BL7n: geom_rib_needs_general
+1207-fillet-straight-edge-ending-on-boss#3 unsupported - pin=built BL7n: geom_rib_trace
+1213-round-end-circle-of-bent-tube#3 unsupported - pin=built plan_trace trace_rail (along edge EdgeId(2): the rails over t in [0.49951171875, 0.50048828125]: a NURBS support's knot line is crossed)
+12342-round-wall-and-ledge-edges-r2-5#0 built truth pin=built -
+12342-round-wall-and-ledge-edges-r5-refused#0 unsupported - pin=refused BL16: blend_unrolled Interacts
+12342-round-wall-edge-r5-past-the-wall-refused#0 built truth pin=built -
+1262-fillet-boss-bottom-arc#3 built truth pin=built -
+1390-chamfer-hole-rim-touching-bottom#3 unsupported - pin=refused BL9: blend_corner Meet { bend: Some(Convex) }
+14283-chamfer-tangent-bore-edges#3 unsupported - pin=built plan_trace trace_stalled (along edge EdgeId(17) the march stalls at t = 82.84070430325525: its step has shrunk to 0.00006177789833310589 and the leg takes too many spans)
+14755-round-between-cone-and-plane-chamfers#0 setback - pin=built Crowded
+1488-fillet-slab-end-after-nudged-loft-join#3 built - pin=built -
+15437-fillet-round-ends-at-crease-beside-drafted-side#13 unsupported - pin=built BL16: blend_unrolled Cap
+15505-chamfer-end-cap-between-two-faces-of-one-cylinder#3 setback - pin=built Crowded
+15505-chamfer-end-cap-on-one-cylinder-face#3 setback - pin=built Crowded
+1557-fillet-vertical-corners-after-bottom-rounds#3 built truth pin=built -
+15768-fillet-ledge-concave-edge-beside-bore-mirror-r0-5#3 built truth pin=built -
+15768-fillet-ledge-concave-edge-beside-bore-r0-5#3 built truth pin=built -
+15858-chamfer-spline-loft-larger-end-rim#4 unsupported - pin=built plan_trace trace_rail (along edge EdgeId(1): the rails over t in [5.99951171875, 6.00048828125]: a NURBS support's knot line is crossed)
+15858-round-circle-loft-larger-end-rim#4 unsupported - pin=built plan_trace trace_rail (along edge EdgeId(1): the rails over t in [0.5, 0.5]: a NURBS support's knot line is crossed)
+15858-round-loft-circle-to-ellipse-rim-normal-jump-7e-11#4 unsupported - pin=built plan_trace trace_rail (along edge EdgeId(1): the rails over t in [5.99951171875, 6.00048828125]: a NURBS support's knot line is crossed)
+15858-round-loft-circle-to-ellipse-rim-normal-jump-7e-9#4 unsupported - pin=built plan_trace trace_rail (along edge EdgeId(0): the rails over t in [5.99951171875, 6.00048828125]: a NURBS support's knot line is crossed)
+15858-round-spline-loft-equal-sections-rim#4 unsupported - pin=built plan_trace trace_rail (along edge EdgeId(1): the rails over t in [6, 6]: a NURBS support's knot line is crossed)
+15858-round-spline-loft-larger-end-rim#4 unsupported - pin=built plan_trace trace_rail (along edge EdgeId(1): the rails over t in [5.99951171875, 6.00048828125]: a NURBS support's knot line is crossed)
+16019-chamfer-1-on-the-top-rim-of-a-cylinder-r125#3 built truth pin=built -
+16019-fillet-1-on-the-top-rim-of-a-cylinder-r50#3 built truth pin=built -
+16654-fillet-drum-rim-beside-a-boss-flush-with-its-top-r0-5#12 unsupported - pin=built geom_run_out
+16654-fillet-drum-rim-under-a-box-standing-across-it-r4#12 unsupported - pin=built BL7n: geom_rib_trace
+16654-fillet-drum-rim-under-a-tube-standing-across-it-r4#12 unsupported - pin=built BL7n: geom_rib_trace
+16654-fillet-equal-tube-tee-pinched-at-the-sides-r2#12 built - pin=built -
+16654-fillet-tube-joint-across-a-chamfer-crease-r1#4 built - pin=built -
+16654-fillet-tube-joint-across-a-chamfer-crease-r1#16 unsupported - pin=built BL7n: geom_rib_trace
+16654-fillet-tube-joint-through-its-cylinders-own-splits-r4#20 unsupported - pin=built BL10: blend_corner End(AtSmooth { edge: EdgeId(13) })
+1667-fillet-rim-line-beside-quarter-turns#3 built truth pin=built -
+1668-fillet-both-sides-of-thin-wall-r7#3 built truth pin=built -
+1668-fillet-both-sides-of-thin-wall#3 built truth pin=built -
+18823-chain-and-wall-window-s1p65-top5p1-d0p4-bands-apart#3 unsupported - pin=built BL16: blend_unrolled NotLine
+18823-chain-and-wall-window-s1p65-top5p15-d0p4-bands-apart#3 unsupported - pin=built BL16: blend_unrolled NotLine
+18823-chain-and-wall-window-s1p65-top5p2-d0p3881-bands-apart#3 unsupported - pin=built BL16: blend_unrolled NotLine
+18823-chain-and-wall-window-s1p75-top5p05-d0p4-bands-apart#3 unsupported - pin=built BL16: blend_unrolled NotLine
+18823-chain-and-wall-window-s1p75-top5p1-d0p4-bands-overlap-refused#3 unsupported - pin=refused BL16: blend_unrolled NotLine
+18823-chain-and-wall-window-s1p75-top5p15-d0p376-bands-apart#3 unsupported - pin=built BL16: blend_unrolled NotLine
+18823-chain-and-wall-window-s1p75-top5p2-d0p3557-bands-apart#3 unsupported - pin=built BL16: blend_unrolled NotLine
+18823-chain-and-wall-window-s1p8-top5-d0p4-bands-apart#3 unsupported - pin=built BL16: blend_unrolled NotLine
+18823-chain-and-wall-window-s1p8-top5p05-d0p4-bands-overlap-refused#3 unsupported - pin=refused BL16: blend_unrolled NotLine
+18823-chain-and-wall-window-s1p85-top4p95-d0p4-bands-apart#3 unsupported - pin=built BL16: blend_unrolled NotLine
+18823-chain-and-wall-window-s1p85-top5p1-d0p3616-bands-apart#3 unsupported - pin=built BL16: blend_unrolled NotLine
+18823-chain-and-wall-window-s1p9-top4p95-d0p4-bands-apart#3 unsupported - pin=built BL16: blend_unrolled NotLine
+18823-chain-and-wall-window-s1p9-top4p98-d0p4-bands-overlap-refused#3 unsupported - pin=refused BL16: blend_unrolled NotLine
+18823-chain-and-wall-window-s1p95-top4p95-d0p4-bands-overlap-refused#3 unsupported - pin=refused BL16: blend_unrolled NotLine
+18823-chamfer-slot-wall-edge-running-on-into-a-round#3 unsupported - pin=built BL16: blend_unrolled NotLine
+190-fillet-disc-rim-past-its-2mm-wall#3 built truth pin=built -
+190-fillet-rim-as-tall-as-wall#3 built truth pin=built -
+193-paste-copies-the-fillets#3 built - pin=built -
+193-paste-copies-the-fillets#7 built - pin=built -
+1986-chamfer-arc-edge-of-joined-sectors#3 built truth pin=built -
+199-fillet-uses-up-end-face#3 built truth pin=built -
+20421-round-ending-on-a-side-a-hair-inside-its-cylinders-tangent-plane#12 unsupported - pin=built BL16: blend_unrolled Concave
+20450-two-chamfers-that-exactly-use-up-the-face-between-them#36 built truth pin=built -
+219-pattern-of-filleted-pockets#3 built truth pin=built -
+22186-free-caps-on-a-through-opening#0 built truth pin=built -
+22186-inside-edge-at-rounded-pocket-opening#0 built truth pin=built -
+22186-inside-round-in-a-hexagonal-socket#0 built truth pin=built -
+22186-seven-inside-edges-at-a-pocket-opening#0 built truth pin=built -
+2341-pattern-of-chamfered-bosses#3 built truth pin=built -
+237-fillet-concave-edge-between-two-cylinders#3 built truth pin=built -
+2498-fillet-tiny-end-edges-rounded-rectangle#3 built truth pin=built -
+2672-chamfer-one-pick-large-plate#3 built truth pin=built -
+2708-fillet-curvature-continuous-angled-ends#3 unsupported - pin=built BL7n: geom_rib_trace
+2719-chamfer-as-wide-as-corner-round#3 built truth pin=built -
+2752-fillet-rim-of-flat-cut-on-sphere#3 built truth pin=built -
+2797-chamfer-two-distances-circular-rim#3 built truth pin=built -
+2811-fillet-rib-roots#3 built truth pin=built -
+2852-fillet-outer-round-concentric-with-inner#3 built truth pin=built -
+2893-chamfer-distance-and-angle-past-the-wall-refused#3 refused truth pin=refused plan_trace trace_size (at edge EdgeId(2): the chamfer's angle 1.580797063408824 at edge EdgeId(2) is not below 1.5707963267948963, pi less the wedge)
+2893-chamfer-two-distances-across-the-whole-top-is-a-cone#3 built truth pin=built -
+2893-chamfer-two-distances-elliptical-rim#3 built - pin=built -
+2893-chamfer-two-distances-past-the-bottom#3 built truth pin=built -
+2893-chamfer-two-distances-past-the-top-refused#3 refused truth pin=refused plan_trace trace_too_tight (face FaceId(0) curves tighter than the offset 12 off it at edge EdgeId(2): an offset below 9.999999999999998 fits)
+2903-edited-rim-chamfer#0 built truth pin=built -
+2903-edited-rim-round#0 built truth pin=built -
+2903-original-rim-chamfer#0 built truth pin=built -
+2903-original-rim-round#0 built truth pin=built -
+2907-chamfer-two-end-outlines-rounded-top#3 built truth pin=built -
+318-fillet-plate-top-outline-as-tall-as-wall#3 built truth pin=built -
+324-fillet-over-hole-cut-by-overlong-cylinder#3 built truth pin=built -
+324-fillet-over-hole-overlap#3 built truth pin=built -
+3276-chamfer-edge-of-1mm-protrusion-on-joined-l#3 built truth pin=built -
+334-fillet-top-outline-after-concave-rounds#3 built truth pin=built -
+3369-fillet-edge-ends-on-tangent-seam#3 setback - pin=built Crowded
+3655-chamfer-edge-order-box#3 built truth pin=built -
+3753-circular-pattern-of-hole-and-its-rim-chamfer#3 built truth pin=built -
+3779-chamfer-all-spline-spans#3 built - pin=built -
+3779-fillet-all-spline-spans#3 setback - pin=built NotPlanar
+3868-chamfer-concave-edge-adds-material#3 built truth pin=built -
+4055-chamfer-bar-edge-over-joined-pin#3 built truth pin=built -
+4101-chamfer-tapered-plug-corners#3 unsupported - pin=built BL9: blend_corner Turn
+4141-fillet-corner-after-wedge-cut-beside-bspline#3 built - pin=built -
+4143-fillet-notch-rim-on-bspline-ramp#3 unsupported - pin=built BL7n: geom_rib_trace
+4174-fillet-cylinder-base-arc-ending-at-block-edge#3 unsupported - pin=built BL10: blend_corner End(RunsOut)
+4265-chamfers-meeting-on-a-face-as-tall-as-both#3 built truth pin=built -
+4332-two-distance-chamfer-of-spline-rim#3 built - pin=built -
+4365-fillet-top-outline-chain-ending-at-boss#3 setback - pin=built Crowded
+4369-fillet-boss-base-arc-running-out-at-outer-wall#3 setback - pin=built Crowded
+4702-chamfer-slot-wall-edge-on-outer-cylinder#3 built truth pin=built -
+477-fillet-cube-corner-rounds-as-wide-as-faces-reduce-fit#3 built truth pin=built -
+4782-fillet-bar-edge-wider-than-both-faces#3 unsupported - pin=built BL16: blend_unrolled Blocked
+4782-fillet-end-top-edge-half-the-wall#3 built truth pin=built -
+4782-fillet-full-round-two-end-verticals#3 built truth pin=built -
+4782-fillet-two-end-verticals-past-a-full-round-reduce-fit#3 built truth pin=built -
+4782-fillet-two-end-verticals-past-a-full-round#3 refused truth pin=refused blend_too_large
+485-fillet-d-prism-top-outline-arc-and-flat#3 setback - pin=built NotPlanar
+4859-chamfer-inside-corner-of-thin-wall-ring#3 built truth pin=built -
+4989-chamfer-top-edge-of-drafted-face#3 built truth pin=built -
+5129-fillet-concave-edge-where-cylinder-meets-block#3 built truth pin=built -
+5157-chamfer-bottom-loop-of-box-with-rounded-corners#3 built truth pin=built -
+5158-fillet-adjacent-plate-edges-as-thick-as-plate#3 built truth pin=built -
+5158-fillet-round-just-past-a-10mm-face#3 unsupported - pin=built BL16: blend_unrolled Blocked
+5181-two-distance-chamfer-runs-past-tapered-sides#3 built truth pin=built -
+5236-fillet-cylinder-end-with-its-own-radius#3 built truth pin=built -
+5300-fillet-tube-rim-as-wide-as-its-wall#3 built truth pin=built -
+556-fillet-edge-ending-on-curved-boss#3 built truth pin=built -
+5835-chamfer-sloped-basin-1-mm-rim-0-5-4-edges#3 unsupported - pin=built BL9: blend_corner Turn
+5835-chamfer-sloped-basin-1-mm-rim-2-two-edges#3 unsupported - pin=built BL9: blend_corner Turn
+5835-chamfer-sloped-basin-4-mm-rim-2-2-edges#3 unsupported - pin=built BL9: blend_corner Turn
+814-chamfer-hex-hole-corners#3 built truth pin=built -
+851-chamfer-arc-and-top-front-2#3 unsupported - pin=built BL9: blend_corner Turn
+851-chamfer-arc-top-edge-9-5#3 built truth pin=built -
+851-chamfer-knife-edge-tip-2-box-less-cylinder#3 built truth pin=built -
+851-chamfer-knife-edge-tip-2-sketched#3 built truth pin=built -
+851-chamfer-knife-edge-tip-5#3 built truth pin=built -
+851-fillet-arc-and-upright#3 setback - pin=built NotPlanar
+851-fillet-arc-then-top-front#3 input - pin=built finish: Unfinished { draft: Draft { t: Tables { regions: [Some(RegionRecord { solid: false }), Some(RegionRecord { solid: true })], shells: [Some(ShellRecord { region: RegionId(1), wires: [], lone_vertices: [] }), Some(ShellRecord { region: RegionId(0), wires: [], lone_vertices: [] })], faces: [Some(FaceRecord { surface: Plane(Plane { frame: Frame { origin: Point3 { x: 0.0, y: 0.0, z: 0.0 }, x: UnitVec3(Vec3 { x: 0.0, y: -1.0, z: 0.0 }), z: UnitVec3(Vec3 { x: -1.0, y: 0.0, z: 0.0 }) } }), sides: [ShellId(1), ShellId(0)], loops: [LoopRecord { uses: [EdgeUse { edge: EdgeId(0), sense: Reversed, geom: Pcurve { curve: Line(Line2 { origin: Point2 { x: 0.0, y: 0.0 }, direction: Vec2 { x: 0.0, y: 10.0 } }), interval: Extent1d { min: 0.0, max: 1.0 } }, bound: None }, EdgeUse { edge: EdgeId(1), sense: Forward, geom: Pcurve { curve: Line(Line2 { origin: Point2 { x: 0.0, y: 0.0 }, direction: Vec2 { x: 21.0, y: 0.0 } }), interval: Extent1d { min: 0.0, max: 1.0 } }, bound: None }, EdgeUse { edge: EdgeId(2), sense: Forward, geom: Pcurve { curve: Line(Line2 { origin: Point2 { x: 21.0, y: 0.0 }, direction: Vec2 { x: 0.0, y: 10.0 } }), interval: Extent1d { min: 0.0, max: 1.0 } }, bound: None }, EdgeUse { edge: EdgeId(3), sense: Reversed, geom: Pcurve { curve: Line(Line2 { origin: Point2 { x: 0.0, y: 10.0 }, direction: Vec2 { x: 21.0, y: 0.0 } }), interval: Extent1d { min: 0.0, max: 1.0 } }, bound: None }] }], cells: FaceCells { boundary: OnceLock(<uninit>), surface_box: OnceLock(<uninit>), uv_extent: OnceLock(<uninit>), content: OnceLock(<uninit>), seed: None } }), Some(FaceRecord { surface: Plane(Plane { frame: Frame { origin: Point3 { x: 68.00083331207591, y: -26.834166645409248, z: 0.0 }, x: UnitVec3(Vec3 { x: -1.0, y: 0.0, z: 0.0 }), z: UnitVec3(Vec3 { x: 0.0, y: 0.0, z: -1.0 }) } }), sides: [ShellId(1), ShellId(0)], loops: [LoopRecord { uses: [EdgeUse { edge: EdgeId(4), sense: Forward, geom: Pcurve { curve: Circle(Circle2 { frame: Frame2 { origin: Point2 { x: 5.834166645409269, y: 5.834166645409269 }, x: UnitVec2(Vec2 { x: -0.8178681931579781, y: 0.5754056122601727 }) }, radius: Length(20.999999999999996), sense: Reversed }), interval: Extent1d { min: 0.9576963267948965, max: 2.5284926535897956 } }, bound: None }, EdgeUse { edge: EdgeId(5), sense: Reversed, geom: Pcurve { curve: Line(Line2 { origin: Point2 { x: 68.00083331207591, y: 5.834166645409248 }, direction: Vec2 { x: -41.166666666666664, y: 0.0 } }), interval: Extent1d { min: 0.0, max: 1.0 } }, bound: None }, EdgeUse { edge: EdgeId(1), sense: Reversed, geom: Pcurve { curve: Line(Line2 { origin: Point2 { x: 68.00083331207591, y: 26.834166645409248 }, direction: Vec2 { x: 0.0, y: -21.0 } }), interval: Extent1d { min: 0.0, max: 1.0 } }, bound: None }, EdgeUse { edge: EdgeId(6), sense: Reversed, geom: Pcurve { curve: Line(Line2 { origin: Point2 { x: 26.834166645409248, y: 26.834166645409248 }, direction: Vec2 { x: 41.166666666666664, y: 0.0 } }), interval: Extent1d { min: -0.5101214574898786, max: 1.0 } }, bound: None }] }], cells: FaceCells { boundary: OnceLock(<uninit>), surface_box: OnceLock(<uninit>), uv_extent: OnceLock(<uninit>), content: OnceLock(<uninit>), seed: None } }), Some(FaceRecord { surface: Plane(Plane { frame: Frame { origin: Point3 { x: 46.00079916776389, y: -35.91746583443056, z: 10.0 }, x: UnitVec3(Vec3 { x: 0.0, y: 1.0, z: 0.0 }), z: UnitVec3(Vec3 { x: 0.0, y: -0.0, z: 1.0 }) } }), sides: [ShellId(1), ShellId(0)], loops: [LoopRecord { uses: [EdgeUse { edge: EdgeId(7), sense: Reversed, geom: Pcurve { curve: Circle(Circle2 { frame: Frame2 { origin: Point2 { x: 14.91746583443058, y: -16.165867498902756 }, x: UnitVec2(Vec2 { x: 0.3826834323650897, y: -0.9238795325112868 }) }, radius: Length(22.99999999999999), sense: Forward }), interval: Extent1d { min: 1.5982087232386493, max: 2.7488935718910703 } }, bound: None }, EdgeUse { edge: EdgeId(8), sense: Forward, geom: Pcurve { curve: Line(Line2 { origin: Point2 { x: 35.91746583443056, y: 4.834132501097223 }, direction: Vec2 { x: 0.0, y: 41.166666666666664 } }), interval: Extent1d { min: -0.2822470076199133, max: 1.0 } }, bound: None }, EdgeUse { edge: EdgeId(3), sense: Forward, geom: Pcurve { curve: Line(Line2 { origin: Point2 { x: 35.91746583443056, y: 46.00079916776389 }, direction: Vec2 { x: -21.0, y: 0.0 } }), interval: Extent1d { min: 0.0, max: 1.0 } }, bound: None }, EdgeUse { edge: EdgeId(9), sense: Forward, geom: Pcurve { curve: Line(Line2 { origin: Point2 { x: 14.917465834430558, y: 46.00079916776389 }, direction: Vec2 { x: 0.0, y: -41.166666666666664 } }), interval: Extent1d { min: 0.0, max: 0.9514170040485829 } }, bound: None }] }], cells: FaceCells { boundary: OnceLock(<uninit>), surface_box: OnceLock(<uninit>), uv_extent: OnceLock(<uninit>), content: OnceLock(<uninit>), seed: None } }), Some(FaceRecord { surface: Cylinder(Cylinder { frame: Frame { origin: Point3 { x: 62.16666666666664, y: -20.99999999999998, z: 0.0 }, x: UnitVec3(Vec3 { x: 0.8178681931579781, y: 0.5754056122601727, z: 8.458842092382145e-17 }), z: UnitVec3(Vec3 { x: 6.918217898305235e-17, y: 4.8672652131792684e-17, z: -1.0 }) }, radius: 20.999999999999996, sense: Reversed }), sides: [ShellId(1), ShellId(0)], loops: [LoopRecord { uses: [EdgeUse { edge: EdgeId(10), sense: Forward, geom: Pcurve { curve: AngleLine(AngleLine2 { arcs: Arcs { span: 32.98672286269282, sweep: Turn }, axis: U, start: 6.503586225480861, sense: Reversed, other: 7.999999999999998, rate: 0.0 }), interval: Extent1d { min: 1.178097245096172, max: 2.7488935718910708 } }, bound: None }, EdgeUse { edge: EdgeId(11), sense: Reversed, geom: Pcurve { curve: Line(Line2 { origin: Point2 { x: 79.02796870420613, y: 1.452825758644099e-15 }, direction: Vec2 { x: 0.0, y: 10.0 } }), interval: Extent1d { min: 0.0, max: 0.7999999999999996 } }, bound: None }, EdgeUse { edge: EdgeId(4), sense: Reversed, geom: Pcurve { curve: AngleLine(AngleLine2 { arcs: Arcs { span: 32.98672286269282, sweep: Turn }, axis: U, start: 6.283185307179586, sense: Reversed, other: 0.0, rate: 0.0 }), interval: Extent1d { min: 0.9576963267948965, max: 2.5284926535897956 } }, bound: None }, EdgeUse { edge: EdgeId(12), sense: Forward, geom: Pcurve { curve: Line(Line2 { origin: Point2 { x: 112.014691566899, y: -1.0221256947676466e-15 }, direction: Vec2 { x: 0.0, y: 10.0 } }), interval: Extent1d { min: 0.0, max: 0.7999999999999999 } }, bound: None }] }], cells: FaceCells { boundary: OnceLock(<uninit>), surface_box: OnceLock(<uninit>), uv_extent: OnceLock(<uninit>), content: OnceLock(<uninit>), seed: None } }), Some(FaceRecord { surface: Plane(Plane { frame: Frame { origin: Point3 { x: 41.166666666666664, y: 0.0, z: 0.0 }, x: UnitVec3(Vec3 { x: -1.0, y: 0.0, z: 0.0 }), z: UnitVec3(Vec3 { x: 0.0, y: 1.0, z: -0.0 }) } }), sides: [ShellId(1), ShellId(0)], loops: [LoopRecord { uses: [EdgeUse { edge: EdgeId(13), sense: Reversed, geom: Pcurve { curve: Nurbs(NurbsCurve { knots: KnotVector { degree: 3, knots: [0.0, 0.0, 0.0, 0.0, 1.74748786484473, 1.74748786484473, 1.74748786484473, 2.525084515919108, 2.525084515919108, 2.525084515919108, 2.8708966421284074, 2.8708966421284074, 2.8708966421284074, 3.2174628871921986, 3.2174628871921986, 3.2174628871921986, 4.985709509813013, 4.985709509813013, 4.985709509813013, 6.16038083820958, 6.16038083820958, 6.16038083820958, 7.33453009764095, 7.33453009764095, 7.33453009764095, 8.115545343004495, 8.115545343004495, 8.115545343004495, 8.896198866364788, 8.896198866364788, 8.896198866364788, 9.626110307612567, 9.626110307612567, 9.626110307612567, 9.626110307612567], domain: Extent1d { min: 0.0, max: 9.626110307612567 } }, points: [[-20.999999999999993, 7.999999999999999], [-20.443405837558643, 8.171768669632376], [-19.886803909002424, 8.343551629369488], [-19.32889842218924, 8.511012088328648], [-19.080641797986303, 8.585528595535175], [-18.83212450780389, 8.659187862734683], [-18.583241726410563, 8.731585531432101], [-18.472558785979174, 8.763782161536229], [-18.361802857430042, 8.795729250520992], [-18.2509653636354, 8.827389734754846], [-18.139886164482498, 8.859119261588114], [-18.02872429075869, 8.890561157541743], [-17.91747161362209, 8.921676960399019], [-17.349839383402717, 9.080435679969023], [-16.779692648901445, 9.230830836592116], [-16.20624672282154, 9.367104273789833], [-15.825298455122606, 9.457632652269611], [-15.442779872637871, 9.541941361792144], [-15.058666881541335, 9.617929387453227], [-14.674724604981655, 9.693883641122975], [-14.288993256168403, 9.761576221938931], [-13.90175231095953, 9.81836680860695], [-13.6441691464617, 9.856142511844494], [-13.38581432331548, 9.88910087832697], [-13.126896780657667, 9.916263287863842], [-12.86809915393333, 9.94341311731185], [-12.608602573306591, 9.96479130162933], [-12.348783010505961, 9.979182952795707], [-12.1058515871879, 9.992639153953386], [-11.86247229410241, 10.0], [-11.619168480353153, 10.0]], rational: None }), interval: Extent1d { min: 0.0, max: 9.626110307612567 } }, bound: None }, EdgeUse { edge: EdgeId(12), sense: Reversed, geom: Pcurve { curve: Line(Line2 { origin: Point2 { x: -21.0, y: 0.0 }, direction: Vec2 { x: 0.0, y: 10.0 } }), interval: Extent1d { min: 0.0, max: 0.7999999999999999 } }, bound: None }, EdgeUse { edge: EdgeId(6), sense: Forward, geom: Pcurve { curve: Line(Line2 { origin: Point2 { x: 0.0, y: 0.0 }, direction: Vec2 { x: 41.166666666666664, y: 0.0 } }), interval: Extent1d { min: -0.5101214574898786, max: 1.0 } }, bound: None }, EdgeUse { edge: EdgeId(0), sense: Forward, geom: Pcurve { curve: Line(Line2 { origin: Point2 { x: 41.166666666666664, y: 0.0 }, direction: Vec2 { x: 0.0, y: 10.0 } }), interval: Extent1d { min: 0.0, max: 1.0 } }, bound: None }, EdgeUse { edge: EdgeId(8), sense: Reversed, geom: Pcurve { curve: Line(Line2 { origin: Point2 { x: 0.0, y: 10.0 }, direction: Vec2 { x: 41.166666666666664, y: 0.0 } }), interval: Extent1d { min: -0.2822470076199133, max: 1.0 } }, bound: None }] }], cells: FaceCells { boundary: OnceLock(<uninit>), surface_box: OnceLock(<uninit>), uv_extent: OnceLock(<uninit>), content: OnceLock(<uninit>), seed: None } }), Some(FaceRecord { surface: Plane(Plane { frame: Frame { origin: Point3 { x: 0.0, y: -21.0, z: 0.0 }, x: UnitVec3(Vec3 { x: 1.0, y: 0.0, z: 0.0 }), z: UnitVec3(Vec3 { x: 0.0, y: -1.0, z: 0.0 }) } }), sides: [ShellId(1), ShellId(0)], loops: [LoopRecord { uses: [EdgeUse { edge: EdgeId(14), sense: Reversed, geom: Pcurve { curve: Nurbs(NurbsCurve { knots: KnotVector { degree: 2, knots: [0.0, 0.0, 0.0, 1.0, 1.0, 1.0], domain: Extent1d { min: 0.0, max: 1.0 } }, points: [[39.16666666666666, 9.999999999999996], [41.16666666666666, 9.999999999999996], [41.16666666666666, 7.9999999999999964]], rational: Some(Rational { weights: [1.0, 0.7071067811865476, 1.0], weighted: [[39.16666666666666, 9.999999999999996], [29.1092291588462, 7.071067811865473], [41.16666666666666, 7.9999999999999964]] }) }), interval: Extent1d { min: 0.0, max: 1.0 } }, bound: None }, EdgeUse { edge: EdgeId(9), sense: Reversed, geom: Pcurve { curve: Line(Line2 { origin: Point2 { x: 0.0, y: 10.0 }, direction: Vec2 { x: 41.166666666666664, y: 0.0 } }), interval: Extent1d { min: 0.0, max: 0.9514170040485829 } }, bound: None }, EdgeUse { edge: EdgeId(2), sense: Reversed, geom: Pcurve { curve: Line(Line2 { origin: Point2 { x: 0.0, y: 0.0 }, direction: Vec2 { x: 0.0, y: 10.0 } }), interval: Extent1d { min: 0.0, max: 1.0 } }, bound: None }, EdgeUse { edge: EdgeId(5), sense: Forward, geom: Pcurve { curve: Line(Line2 { origin: Point2 { x: 0.0, y: 0.0 }, direction: Vec2 { x: 41.166666666666664, y: 0.0 } }), interval: Extent1d { min: 0.0, max: 1.0 } }, bound: None }, EdgeUse { edge: EdgeId(11), sense: Forward, geom: Pcurve { curve: Line(Line2 { origin: Point2 { x: 41.166666666666664, y: 0.0 }, direction: Vec2 { x: 0.0, y: 10.0 } }), interval: Extent1d { min: 0.0, max: 0.7999999999999996 } }, bound: None }] }], cells: FaceCells { boundary: OnceLock(<uninit>), surface_box: OnceLock(<uninit>), uv_extent: OnceLock(<uninit>), content: OnceLock(<uninit>), seed: None } }), Some(FaceRecord { surface: Nurbs(NurbsSurface { u: KnotVector { degree: 2, knots: [0.29822547782447417, 0.29822547782447417, 0.29822547782447417, 0.7017745221755258, 0.7017745221755258, 0.7017745221755258], domain: Extent1d { min: 0.29822547782447417, max: 0.7017745221755258 } }, v: KnotVector { degree: 2, knots: [0.0, 0.0, 0.0, 1.0, 1.0, 1.0], domain: Extent1d { min: 0.0, max: 1.0 } }, points: Net { rows: 3, cols: 3, points: [[62.16666666666667, 2.000000000000014, 10.0], [62.16666666666667, 2.842170943040401e-14, 10.0], [62.166666666666664, 2.842170943040401e-14, 7.999999999999999], [39.166666666666615, 2.0000000000000426, 9.999999999999998], [41.1666666666666, 4.9737991503207045e-14, 9.999999999999998], [41.1666666666666, 4.9737991503207045e-14, 7.999999999999997], [39.16666666666665, -21.000000000000014, 9.999999999999996], [41.166666666666636, -21.000000000000018, 9.999999999999996], [41.166666666666636, -21.000000000000018, 7.9999999999999964]] }, rational: Some(Rational { weights: Net { rows: 3, cols: 3, points: [1.0, 0.7071067811865476, 1.0, 0.7071067811865466, 0.4999999999999994, 0.7071067811865466, 1.0, 0.7071067811865476, 1.0] }, weighted: Net { rows: 3, cols: 3, points: [[62.16666666666667, 2.000000000000014, 10.0], [43.95847156376371, 2.0097183471152322e-14, 7.0710678118654755], [62.166666666666664, 2.842170943040401e-14, 7.999999999999999], [27.695015596473038, 1.4142135623731233, 7.071067811865465], [20.583333333333275, 2.486899575160349e-14, 4.999999999999993], [29.10922915884612, 3.5170071074516536e-14, 5.656854249492371], [39.16666666666665, -21.000000000000014, 9.999999999999996], [29.109229158846187, -14.849242404917511, 7.071067811865473], [41.166666666666636, -21.000000000000018, 7.9999999999999964]] } }) }), sides: [ShellId(1), ShellId(0)], loops: [LoopRecord { uses: [EdgeUse { edge: EdgeId(7), sense: Forward, geom: Pcurve { curve: Nurbs(NurbsCurve { knots: KnotVector { degree: 3, knots: [1.5982087232386493, 1.5982087232386493, 1.5982087232386493, 1.5982087232386493, 1.7420443293202017, 1.8858799354017544, 2.1735511475648597, 2.3173867536464123, 2.461222359727965, 2.6050579658095177, 2.7488935718910703, 2.7488935718910703, 2.7488935718910703, 2.7488935718910703], domain: Extent1d { min: 1.5982087232386493, max: 2.7488935718910703 } }, points: [[0.4100268439143402, 0.0], [0.4221029699086184, 1.7396129355857682e-16], [0.44593494626630875, 5.13963714188307e-17], [0.49284723920251167, -1.295385388726692e-16], [0.5393656246511919, 4.157278691284741e-16], [0.5869513491584829, -2.162594317902071e-16], [0.623568247908412, 1.0015107883873475e-15], [0.6615424495586936, 2.602825729364711e-16], [0.6880937109322127, 1.2975144161327639e-15], [0.7017745221755257, 0.0]], rational: None }), interval: Extent1d { min: 1.5982087232386493, max: 2.7488935718910703 } }, bound: Some(Recorded { acc: Accuracy(Length(4.428293804588909e-5)), basis: Certified(Cert { claim: PcurveOnSurface, bound: Length(4.428293804588909e-5), method: Interval, reads: Reads { keys: [0, 0, 0, 0], len: 0 } }) }) }, EdgeUse { edge: EdgeId(14), sense: Forward, geom: Pcurve { curve: Nurbs(NurbsCurve { knots: KnotVector { degree: 1, knots: [0.0, 0.0, 1.0, 1.0], domain: Extent1d { min: 0.0, max: 1.0 } }, points: [[0.7017745221755258, 0.0], [0.7017745221755258, 1.0]], rational: None }), interval: Extent1d { min: 0.0, max: 1.0 } }, bound: None }, EdgeUse { edge: EdgeId(10), sense: Reversed, geom: Pcurve { curve: Nurbs(NurbsCurve { knots: KnotVector { degree: 3, knots: [1.178097245096172, 1.178097245096172, 1.178097245096172, 1.178097245096172, 1.3744467859455343, 1.5707963267948966, 1.7671458676442588, 1.9634954084936214, 2.159844949342984, 2.356194490192346, 2.5525440310417085, 2.7488935718910708, 2.7488935718910708, 2.7488935718910708, 2.7488935718910708], domain: Extent1d { min: 1.178097245096172, max: 2.7488935718910708 } }, points: [[0.29822547782447434, 1.0], [0.3169003204564206, 0.9999999999999992], [0.35274632401614603, 0.9999999999999996], [0.4034255509900885, 1.0000000000000004], [0.4521767840923262, 0.9999999999999996], [0.5000000000000003, 1.000000000000001], [0.5478232159076735, 0.999999999999999], [0.5965744490099116, 1.0000000000000004], [0.6472536759838539, 0.9999999999999997], [0.6830996795435799, 1.0], [0.7017745221755257, 1.0]], rational: None }), interval: Extent1d { min: 1.178097245096172, max: 2.7488935718910708 } }, bound: Some(Recorded { acc: Accuracy(Length(6.288318025285937e-5)), basis: Certified(Cert { claim: PcurveOnSurface, bound: Length(6.288318025285937e-5), method: Interval, reads: Reads { keys: [0, 0, 0, 0], len: 0 } }) }) }, EdgeUse { edge: EdgeId(13), sense: Forward, geom: Pcurve { curve: Nurbs(NurbsCurve { knots: KnotVector { degree: 3, knots: [0.0, 0.0, 0.0, 0.0, 1.74748786484473, 1.74748786484473, 1.74748786484473, 2.525084515919108, 2.525084515919108, 2.525084515919108, 2.8708966421284074, 2.8708966421284074, 2.8708966421284074, 3.2174628871921986, 3.2174628871921986, 3.2174628871921986, 4.985709509813013, 4.985709509813013, 4.985709509813013, 6.16038083820958, 6.16038083820958, 6.16038083820958, 7.33453009764095, 7.33453009764095, 7.33453009764095, 8.115545343004495, 8.115545343004495, 8.115545343004495, 8.896198866364788, 8.896198866364788, 8.896198866364788, 9.626110307612567, 9.626110307612567, 9.626110307612567, 9.626110307612567], domain: Extent1d { min: 0.0, max: 9.626110307612567 } }, points: [[0.29822547782447417, 1.0], [0.3057885923666072, 0.9392706044537777], [0.3132270883540993, 0.8817372202760695], [0.3205298968993402, 0.8256620316583753], [0.32377949856036303, 0.8007097102404767], [0.3270022940973927, 0.7760523131922106], [0.3301973304944515, 0.7515579929005124], [0.3316182243836631, 0.7406648994587898], [0.33303363853035506, 0.7298040720284106], [0.3344434872261236, 0.7189642108780583], [0.335856410404835, 0.7081007110434205], [0.3372637533871111, 0.6972582035471666], [0.3386654277411114, 0.6864253417726314], [0.3458170357750069, 0.6311540292343483], [0.3528226471297266, 0.5761433978820366], [0.35966883458957605, 0.5197862235578306], [0.3642168540881196, 0.4823473527684315], [0.3686959335022539, 0.4443024879250811], [0.3731007300196434, 0.40505266882619845], [0.37750356887661835, 0.3658202938514259], [0.38183438930187336, 0.32537570982247127], [0.3860856095694878, 0.2828860862501161], [0.3889134168637779, 0.2546230323724184], [0.39170716677852235, 0.22543951041247673], [0.394463665914718, 0.19498370281369226], [0.39721888839671843, 0.16454200061912455], [0.3999383323485151, 0.13281869136613816], [0.40261752404518414, 0.09931329501869952], [0.40512256964374505, 0.06798573239877151], [0.40759411745414736, 0.03508467218560595], [0.41002684391434024, 6.587338477507717e-15]], rational: None }), interval: Extent1d { min: 0.0, max: 9.626110307612567 } }, bound: None }] }], cells: FaceCells { boundary: OnceLock(<uninit>), surface_box: OnceLock(<uninit>), uv_extent: OnceLock(<uninit>), content: OnceLock(<uninit>), seed: None } })], edges: [Some(EdgeGeom { shape: Curve { curve: Line(Line { origin: Point3 { x: 0.0, y: 0.0, z: 0.0 }, direction: Vec3 { x: 0.0, y: 0.0, z: 10.0 } }), interval: Extent1d { min: 0.0, max: 1.0 } }, ends: [VertexId(0), VertexId(1)], accuracy: None, cells: EdgeCells { curve_box: OnceLock(<uninit>), content: OnceLock(<uninit>) } }), Some(EdgeGeom { shape: Curve { curve: Line(Line { origin: Point3 { x: 0.0, y: 0.0, z: 0.0 }, direction: Vec3 { x: 0.0, y: -21.0, z: 0.0 } }), interval: Extent1d { min: 0.0, max: 1.0 } }, ends: [VertexId(0), VertexId(2)], accuracy: None, cells: EdgeCells { curve_box: OnceLock(<uninit>), content: OnceLock(<uninit>) } }), Some(EdgeGeom { shape: Curve { curve: Line(Line { origin: Point3 { x: 0.0, y: -21.0, z: 0.0 }, direction: Vec3 { x: 0.0, y: 0.0, z: 10.0 } }), interval: Extent1d { min: 0.0, max: 1.0 } }, ends: [VertexId(2), VertexId(3)], accuracy: None, cells: EdgeCells { curve_box: OnceLock(<uninit>), content: OnceLock(<uninit>) } }), Some(EdgeGeom { shape: Curve { curve: Line(Line { origin: Point3 { x: 0.0, y: 0.0, z: 10.0 }, direction: Vec3 { x: 0.0, y: -21.0, z: 0.0 } }), interval: Extent1d { min: 0.0, max: 1.0 } }, ends: [VertexId(1), VertexId(3)], accuracy: None, cells: EdgeCells { curve_box: OnceLock(<uninit>), content: OnceLock(<uninit>) } }), Some(EdgeGeom { shape: Curve { curve: Circle(Circle { frame: Frame { origin: Point3 { x: 62.16666666666664, y: -20.99999999999998, z: 0.0 }, x: UnitVec3(Vec3 { x: 0.8178681931579781, y: 0.5754056122601727, z: 8.458842092382145e-17 }), z: UnitVec3(Vec3 { x: -6.918217898305235e-17, y: -4.8672652131792684e-17, z: 1.0 }) }, radius: Length(20.999999999999996), sense: Forward }), interval: Extent1d { min: 0.9576963267948965, max: 2.5284926535897956 } }, ends: [VertexId(4), VertexId(5)], accuracy: None, cells: EdgeCells { curve_box: OnceLock(<uninit>), content: OnceLock(<uninit>) } }), Some(EdgeGeom { shape: Curve { curve: Line(Line { origin: Point3 { x: 0.0, y: -21.0, z: 0.0 }, direction: Vec3 { x: 41.166666666666664, y: 0.0, z: 0.0 } }), interval: Extent1d { min: 0.0, max: 1.0 } }, ends: [VertexId(2), VertexId(5)], accuracy: None, cells: EdgeCells { curve_box: OnceLock(<uninit>), content: OnceLock(<uninit>) } }), Some(EdgeGeom { shape: Curve { curve: Line(Line { origin: Point3 { x: 41.166666666666664, y: 0.0, z: 0.0 }, direction: Vec3 { x: -41.166666666666664, y: 0.0, z: 0.0 } }), interval: Extent1d { min: -0.5101214574898786, max: 1.0 } }, ends: [VertexId(4), VertexId(0)], accuracy: None, cells: EdgeCells { curve_box: OnceLock(<uninit>), content: OnceLock(<uninit>) } }), Some(EdgeGeom { shape: Curve { curve: Circle(Circle { frame: Frame { origin: Point3 { x: 62.16666666666664, y: -20.99999999999998, z: 9.999999999999998 }, x: UnitVec3(Vec3 { x: 0.9238795325112868, y: 0.3826834323650897, z: 8.2542216757081e-17 }), z: UnitVec3(Vec3 { x: -6.918217898305235e-17, y: -4.867265213179269e-17, z: 1.0000000000000002 }) }, radius: Length(22.99999999999999), sense: Forward }), interval: Extent1d { min: 1.5982087232386493, max: 2.7488935718910703 } }, ends: [VertexId(6), VertexId(7)], accuracy: Some(Recorded { acc: Accuracy(Length(4e-5)), basis: Stated }), cells: EdgeCells { curve_box: OnceLock(<uninit>), content: OnceLock(<uninit>) } }), Some(EdgeGeom { shape: Curve { curve: Line(Line { origin: Point3 { x: 41.166666666666664, y: 0.0, z: 10.0 }, direction: Vec3 { x: -41.166666666666664, y: 0.0, z: 0.0 } }), interval: Extent1d { min: -0.2822470076199133, max: 1.0 } }, ends: [VertexId(6), VertexId(1)], accuracy: None, cells: EdgeCells { curve_box: OnceLock(<uninit>), content: OnceLock(<uninit>) } }), Some(EdgeGeom { shape: Curve { curve: Line(Line { origin: Point3 { x: 0.0, y: -21.0, z: 10.0 }, direction: Vec3 { x: 41.166666666666664, y: 0.0, z: 0.0 } }), interval: Extent1d { min: 0.0, max: 0.9514170040485829 } }, ends: [VertexId(3), VertexId(7)], accuracy: None, cells: EdgeCells { curve_box: OnceLock(<uninit>), content: OnceLock(<uninit>) } }), Some(EdgeGeom { shape: Curve { curve: Circle(Circle { frame: Frame { origin: Point3 { x: 62.16666666666664, y: -20.99999999999998, z: 7.999999999999998 }, x: UnitVec3(Vec3 { x: 0.9238795325112868, y: 0.3826834323650897, z: 8.2542216757081e-17 }), z: UnitVec3(Vec3 { x: -6.918217898305235e-17, y: -4.867265213179269e-17, z: 1.0000000000000002 }) }, radius: Length(20.99999999999999), sense: Forward }), interval: Extent1d { min: 1.178097245096172, max: 2.7488935718910708 } }, ends: [VertexId(8), VertexId(9)], accuracy: Some(Recorded { acc: Accuracy(Length(5.9333349355152286e-5)), basis: Stated }), cells: EdgeCells { curve_box: OnceLock(<uninit>), content: OnceLock(<uninit>) } }), Some(EdgeGeom { shape: Curve { curve: Line(Line { origin: Point3 { x: 41.166666666666664, y: -21.0, z: 0.0 }, direction: Vec3 { x: 0.0, y: 0.0, z: 10.0 } }), interval: Extent1d { min: 0.0, max: 0.7999999999999996 } }, ends: [VertexId(5), VertexId(9)], accuracy: None, cells: EdgeCells { curve_box: OnceLock(<uninit>), content: OnceLock(<uninit>) } }), Some(EdgeGeom { shape: Curve { curve: Line(Line { origin: Point3 { x: 62.166666666666664, y: 0.0, z: 0.0 }, direction: Vec3 { x: 0.0, y: 0.0, z: 10.0 } }), interval: Extent1d { min: 0.0, max: 0.7999999999999999 } }, ends: [VertexId(4), VertexId(8)], accuracy: None, cells: EdgeCells { curve_box: OnceLock(<uninit>), content: OnceLock(<uninit>) } }), Some(EdgeGeom { shape: Curve { curve: Nurbs(NurbsCurve { knots: KnotVector { degree: 3, knots: [0.0, 0.0, 0.0, 0.0, 1.74748786484473, 1.74748786484473, 1.74748786484473, 2.525084515919108, 2.525084515919108, 2.525084515919108, 2.8708966421284074, 2.8708966421284074, 2.8708966421284074, 3.2174628871921986, 3.2174628871921986, 3.2174628871921986, 4.985709509813013, 4.985709509813013, 4.985709509813013, 6.16038083820958, 6.16038083820958, 6.16038083820958, 7.33453009764095, 7.33453009764095, 7.33453009764095, 8.115545343004495, 8.115545343004495, 8.115545343004495, 8.896198866364788, 8.896198866364788, 8.896198866364788, 9.626110307612567, 9.626110307612567, 9.626110307612567, 9.626110307612567], domain: Extent1d { min: 0.0, max: 9.626110307612567 } }, points: [[62.16666666666666, 4.232725281383409e-15, 7.999999999999999], [61.61007250422531, 4.564877234375117e-15, 8.171768669632376], [61.05347057566909, 1.1331213745080504e-14, 8.343551629369488], [60.495565088855905, 1.1331213745080504e-14, 8.511012088328648], [60.24730846465297, 1.1331213745080504e-14, 8.585528595535175], [59.998791174470554, -5.551115123125783e-17, 8.659187862734683], [59.74990839307723, -5.551115123125783e-17, 8.731585531432101], [59.63922545264584, -5.551115123125783e-17, 8.763782161536229], [59.52846952409671, 4.510281037539698e-16, 8.795729250520992], [59.417632030302066, 4.510281037539698e-16, 8.827389734754846], [59.30655283114916, 4.510281037539698e-16, 8.859119261588114], [59.19539095742535, 8.023096076392733e-17, 8.890561157541743], [59.084138280288755, 8.023096076392733e-17, 8.921676960399019], [58.51650605006938, 8.023096076392733e-17, 9.080435679969023], [57.94635931556811, -1.1639994523804376e-14, 9.230830836592116], [57.372913389488204, -1.1639994523804376e-14, 9.367104273789833], [56.99196512178927, -1.1639994523804376e-14, 9.457632652269611], [56.609446539304535, 2.914335439641036e-16, 9.541941361792144], [56.225333548208, 2.914335439641036e-16, 9.617929387453227], [55.84139127164832, 2.914335439641036e-16, 9.693883641122975], [55.45565992283507, -2.0469737016526324e-16, 9.761576221938931], [55.068418977626195, -2.0469737016526324e-16, 9.81836680860695], [54.810835813128364, -2.0469737016526324e-16, 9.856142511844494], [54.55248098998214, 3.365363543395006e-16, 9.88910087832697], [54.29356344732433, 3.365363543395006e-16, 9.916263287863842], [54.03476582059999, 3.365363543395006e-16, 9.94341311731185], [53.775269239973255, -1.97758476261356e-16, 9.96479130162933], [53.515449677172626, -1.97758476261356e-16, 9.979182952795707], [53.272518253854564, -1.97758476261356e-16, 9.992639153953386], [53.029138960769075, 1.0436096431476471e-14, 10.0], [52.78583514701982, 1.0436096431476471e-14, 10.0]], rational: None }), interval: Extent1d { min: 0.0, max: 9.626110307612567 } }, ends: [VertexId(8), VertexId(6)], accuracy: Some(Recorded { acc: Accuracy(Length(6.735818420871179e-5)), basis: Stated }), cells: EdgeCells { curve_box: OnceLock(<uninit>), content: OnceLock(<uninit>) } }), Some(EdgeGeom { shape: Curve { curve: Nurbs(NurbsCurve { knots: KnotVector { degree: 2, knots: [0.0, 0.0, 0.0, 1.0, 1.0, 1.0], domain: Extent1d { min: 0.0, max: 1.0 } }, points: [[39.16666666666666, -20.99999999999998, 9.999999999999996], [41.16666666666666, -20.99999999999998, 9.999999999999996], [41.16666666666666, -20.99999999999998, 7.9999999999999964]], rational: Some(Rational { weights: [1.0, 0.7071067811865476, 1.0], weighted: [[39.16666666666666, -20.99999999999998, 9.999999999999996], [29.1092291588462, -14.849242404917485, 7.071067811865473], [41.16666666666666, -20.99999999999998, 7.9999999999999964]] }) }), interval: Extent1d { min: 0.0, max: 1.0 } }, ends: [VertexId(7), VertexId(9)], accuracy: Some(Recorded { acc: Accuracy(Length(4e-5)), basis: Stated }), cells: EdgeCells { curve_box: OnceLock(<uninit>), content: OnceLock(<uninit>) } })], adjacency: [Some(EdgeAdj { fins: [Fin { face: FaceId(0), sense: Reversed }, Fin { face: FaceId(4), sense: Forward }] }), Some(EdgeAdj { fins: [Fin { face: FaceId(0), sense: Forward }, Fin { face: FaceId(1), sense: Reversed }] }), Some(EdgeAdj { fins: [Fin { face: FaceId(0), sense: Forward }, Fin { face: FaceId(5), sense: Reversed }] }), Some(EdgeAdj { fins: [Fin { face: FaceId(0), sense: Reversed }, Fin { face: FaceId(2), sense: Forward }] }), Some(EdgeAdj { fins: [Fin { face: FaceId(1), sense: Forward }, Fin { face: FaceId(3), sense: Reversed }] }), Some(EdgeAdj { fins: [Fin { face: FaceId(1), sense: Reversed }, Fin { face: FaceId(5), sense: Forward }] }), Some(EdgeAdj { fins: [Fin { face: FaceId(1), sense: Reversed }, Fin { face: FaceId(4), sense: Forward }] }), Some(EdgeAdj { fins: [Fin { face: FaceId(2), sense: Reversed }, Fin { face: FaceId(6), sense: Forward }] }), Some(EdgeAdj { fins: [Fin { face: FaceId(2), sense: Forward }, Fin { face: FaceId(4), sense: Reversed }] }), Some(EdgeAdj { fins: [Fin { face: FaceId(2), sense: Forward }, Fin { face: FaceId(5), sense: Reversed }] }), Some(EdgeAdj { fins: [Fin { face: FaceId(3), sense: Forward }, Fin { face: FaceId(6), sense: Reversed }] }), Some(EdgeAdj { fins: [Fin { face: FaceId(3), sense: Reversed }, Fin { face: FaceId(5), sense: Forward }] }), Some(EdgeAdj { fins: [Fin { face: FaceId(3), sense: Forward }, Fin { face: FaceId(4), sense: Reversed }] }), Some(EdgeAdj { fins: [Fin { face: FaceId(4), sense: Reversed }, Fin { face: FaceId(6), sense: Forward }] }), Some(EdgeAdj { fins: [Fin { face: FaceId(5), sense: Reversed }, Fin { face: FaceId(6), sense: Forward }] })], vertices: [Some(VertexRecord { point: Point3 { x: 0.0, y: 0.0, z: 0.0 }, accuracy: None }), Some(VertexRecord { point: Point3 { x: 0.0, y: 0.0, z: 10.0 }, accuracy: None }), Some(VertexRecord { point: Point3 { x: 0.0, y: -21.0, z: 0.0 }, accuracy: None }), Some(VertexRecord { point: Point3 { x: 0.0, y: -21.0, z: 10.0 }, accuracy: None }), Some(VertexRecord { point: Point3 { x: 62.166666666666664, y: 0.0, z: 0.0 }, accuracy: None }), Some(VertexRecord { point: Point3 { x: 41.166666666666664, y: -21.0, z: 0.0 }, accuracy: None }), Some(VertexRecord { point: Point3 { x: 52.78583514701981, y: 2.131207025999797e-14, z: 9.999999999999998 }, accuracy: Some(Recorded { acc: Accuracy(Length(6.735818420871179e-5)), basis: Stated }) }), Some(VertexRecord { point: Point3 { x: 39.16666666666665, y: -21.000000000000004, z: 9.999999999999995 }, accuracy: Some(Recorded { acc: Accuracy(Length(4e-5)), basis: Stated }) }), Some(VertexRecord { point: Point3 { x: 62.16666666666666, y: 8.520965176128773e-15, z: 7.999999999999998 }, accuracy: Some(Recorded { acc: Accuracy(Length(6.735818420871179e-5)), basis: Stated }) }), Some(VertexRecord { point: Point3 { x: 41.16666666666666, y: -20.99999999999998, z: 7.9999999999999964 }, accuracy: Some(Recorded { acc: Accuracy(Length(5.9333349355152286e-5)), basis: Stated }) })] }, pending: {}, log: Log { start: Start { faces: 0, edges: 0, vertices: 0 }, faces: Snaps { seen: [], list: [] }, edges: Snaps { seen: [], list: [] }, vertices: Snaps { seen: [], list: [] }, removed: [], origins: {}, heirs: {}, held: {}, coincident: [] }, touched: Touched(None) }, cause: Geometry(PcurveOffEdge { face: FaceId(6), edge: EdgeId(13), sense: Forward, at: 1.203263788451571, gap: Length(1.3707490783453732e-5), allowed: Length(1e-5) }) }
+851-fillet-arc-top-edge-9-5#3 unsupported - pin=built blend_crease
+851-fillet-arc-top-edge-full-wall-height#3 unsupported - pin=built blend_crease
+851-fillet-knife-edge-tip-r2#3 built truth pin=built -
+851-fillet-three-edges-at-knife-edge-arc-corner#3 setback - pin=built NotPlanar
+851-fillet-top-front-and-arc#3 setback - pin=built NotPlanar
+851-fillet-top-front-and-front-left-upright#3 built - pin=built -
+851-fillet-top-front-and-upright#3 setback - pin=built NotPlanar
+851-fillet-top-front-then-front-left-upright#3 built truth pin=built -
+851-fillet-top-front-then-upright#3 unsupported - pin=built plan_trace trace_station (along edge EdgeId(10): the station at t = 1.5702286371663545 is not proved (no Newton root))
+854-fillet-revolved-disc-both-rims-full-round#3 built truth pin=built -
+862-fillet-curvature-continuous-box-edge#3 built truth pin=built -
+926-chamfer-top-edge-ending-on-boss-wall-above-it#3 built truth pin=built -
+926-fillet-top-edge-ending-on-boss-wall-above-it#3 built truth pin=built -
+chamfer-slot-back-wall-across-a-rounded-groove-0-2-fits#13 built - pin=built -
+chamfer-slot-back-wall-across-a-rounded-groove-0-2-fits#25 unsupported - pin=built BL7n: geom_rib_needs_general
+chamfer-slot-back-wall-across-a-rounded-groove-0-4#13 built - pin=built -
+chamfer-slot-back-wall-across-a-rounded-groove-0-4#25 unsupported - pin=built plan_trace trace_station (along edge EdgeId(23): the station at t = -0.25268025514208003 is not proved (residual 0.06944981616452363))
+cov-chamfer-concave-edge-through-up-down-joined-squares#3 unsupported - pin=built BL12: blend_corner Join(Cliff)
+cov-chamfer-outer-corner-edge-of-a-shelled-box-with-a-lip#3 built truth pin=built -
+cov-fillet-arc-edge-on-an-oblique-cut-of-a-bar#3 unsupported - pin=built geom_run_out
+cov-fillet-exact-coaxial-cones-r2#3 built truth pin=built -
+cov-fillet-exact-cone-cylinder-sharing-a-ball-r1#3 built truth pin=built -
+cov-fillet-exact-cylinders-touching-at-a-point-r1#3 unsupported - pin=built BL16: blend_unrolled Concave
+cov-fillet-exact-oblique-plane-cone-rim-r1-5#3 built truth pin=built -
+cov-fillet-exact-oblique-plane-cylinder-rim-r2#3 built truth pin=built -
+cov-fillet-exact-sphere-coaxial-cone-r3#3 built truth pin=built -
+cov-fillet-exact-sphere-plane-rim-r2#3 built truth pin=built -
+cov-fillet-g2-corner-beside-a-cylinder#3 setback - pin=unsupported Section
+cov-fillet-g2-mixed-corner#0 unsupported - pin=built plan_trace trace_procedural (face FaceId(8) or its boundary is procedural: no enclosure certifies a crossing with it)
+cov-fillet-g2-oblique-three-edge-corner#3 setback - pin=built Section
+cov-fillet-pocket-floor-round-corners-r3-chain-r1#3 built truth pin=built -
+cov-fillet-section-chamfer-box-edge-3#3 built truth pin=built -
+cov-fillet-section-chamfer-pipe-on-plate-2#3 built truth pin=built -
+cov-fillet-section-curvature-boss-root-r2#3 built truth pin=built -
+cov-fillet-section-curvature-box-edge-r3#3 built truth pin=built -
+cov-fillet-section-curvature-pipe-on-plate-r2#3 built truth pin=built -
+cov-fillet-section-round-box-edge-r3#3 built truth pin=built -
+cov-fillet-section-round-pipe-on-plate-r2#3 built truth pin=built -
+cov-fillet-tee-pipe-r8-into-pipe-r20-r3#3 built truth pin=built -
+cov-fillet-turn-mitre-boss-base-r1#12 built truth pin=built -
+cov-fillet-turn-mitre-pocket-floor-corners-r1#12 built truth pin=built -
+cov-fillet-turn-swept-boss-base-r1#12 unsupported - pin=built BL15: turn swept
+cov-fillet-turn-swept-pocket-sharp-corner-refused-r1#12 unsupported - pin=refused BL15: turn swept
+cov-fillet-variable-box-edge-1-to-5-on-its-cone#3 built truth pin=built -
+cov-junction-boss-tilt-00-root-round#3 built - pin=built -
+cov-junction-boss-tilt-20-root-round#3 unsupported - pin=refused geom_run_out
+cov-junction-boss-tilt-40-root-round#3 unsupported - pin=built BL7n: geom_rib_needs_general
+cov-junction-tee-equal-round#3 built - pin=built -
+cov-junction-tee-oblique-round#3 built - pin=built -
+cov-junction-tee-oblique-unequal-round#3 built - pin=built -
+cov-junction-tee-offset-round#3 built - pin=built -
+cov-junction-tee-unequal-round#3 built - pin=built -
+cov-junction-wedge-030-chamfer#3 built truth pin=built -
+cov-junction-wedge-030-round#3 built truth pin=built -
+cov-junction-wedge-045-chamfer#3 built truth pin=built -
+cov-junction-wedge-045-round#3 built truth pin=built -
+cov-junction-wedge-060-chamfer#3 built truth pin=built -
+cov-junction-wedge-060-round#3 built truth pin=built -
+cov-junction-wedge-075-chamfer#3 built truth pin=built -
+cov-junction-wedge-075-round#3 built truth pin=built -
+cov-junction-wedge-090-chamfer#3 built truth pin=built -
+cov-junction-wedge-090-round#3 built truth pin=built -
+cov-junction-wedge-105-chamfer#3 built truth pin=built -
+cov-junction-wedge-105-round#3 built truth pin=built -
+cov-junction-wedge-120-chamfer#3 built truth pin=built -
+cov-junction-wedge-120-round#3 built truth pin=built -
+cov-junction-wedge-135-chamfer#3 built truth pin=built -
+cov-junction-wedge-135-round#3 built truth pin=built -
+cov-junction-wedge-150-chamfer#3 built truth pin=built -
+cov-junction-wedge-150-round#3 built truth pin=built -
+cov-junction-y-junction-120-round#3 setback - pin=refused NotPlanar
+every-block-cylinder-crease-block-top-edge-r2-curvature#3 unsupported - pin=built BL7n: geom_rib_trace
+every-block-cylinder-crease-block-top-edge-r2-no-tangent-chain#3 unsupported - pin=built BL7n: geom_rib_trace
+every-block-cylinder-crease-concave-arc-r2#3 unsupported - pin=built BL7n: geom_rib_needs_general
+every-block-cylinder-crease-cylinder-top-rim-r2#3 built truth pin=built -
+every-block-cylinder-crease-top-edge-after-arc-round-r1#3 unsupported - pin=built plan_trace trace_roll_on (the rail along edge EdgeId(14) crosses smooth seam EdgeId(7) and rolls on onto face FaceId(1): the roll-on is not built)
+every-block-cylinder-tangent-block-top-edge-r2-no-tangent-chain#3 unsupported - pin=built BL7n: geom_rib_trace
+every-block-cylinder-tangent-concave-arc-r2-no-tangent-chain#3 unsupported - pin=built BL16: blend_unrolled Concave
+every-block-cylinder-tangent-concave-arc-r2-partial-chain#3 unsupported - pin=built BL10: blend_corner End(AtSmooth { edge: EdgeId(11) })
+every-boss-root-round-r10-as-tall-as-boss#3 built truth pin=built -
+every-boss-root-round-r2#3 built truth pin=built -
+every-boss-top-rim-r2#3 built truth pin=built -
+every-box-all-twelve-edges-r2#3 built truth pin=built -
+every-box-corner-three-edges-chamfer-2#3 built truth pin=built -
+every-box-corner-three-edges-r3-tangent#3 built truth pin=built -
+every-chamfer-box-edge-2#3 built truth pin=built -
+every-chamfer-box-edge-two-distances-3-1-flipped#3 built truth pin=built -
+every-chamfer-box-edge-two-distances-3-1#3 built truth pin=built -
+every-chamfer-pocket-rim-4-9-fits#3 built truth pin=built -
+every-chamfer-pocket-rim-5-5-past-the-floor#3 built truth pin=built -
+every-chamfer-pocket-rim-5-full-depth#3 built truth pin=built -
+every-chamfer-pocket-rim-two-distances-2-1#3 built truth pin=built -
+every-fillet-after-fillet-curvature-front-then-side-r3-partial-chain#3 unsupported - pin=refused plan_trace trace_undecided (the rail along edge EdgeId(1) crosses the NURBS face across boundary edge EdgeId(0), but the crossing is not certified)
+every-fillet-after-fillet-curvature-front-then-side-r3#3 unsupported - pin=refused plan_trace trace_rail (along edge EdgeId(14): the rails over t in [2.3585165140430844, 2.3606655845079674]: the station's series is not enclosed)
+every-fillet-after-fillet-front-r3-then-vertical-r2#3 built truth pin=built -
+every-fillet-after-fillet-front-then-vertical-r2#3 built truth pin=built -
+every-fillet-after-fillet-vertical-then-front-r2#3 built truth pin=built -
+every-hole-both-rims-chamfer-1#3 built truth pin=built -
+every-hole-both-rims-r1#3 built truth pin=built -
+every-hole-top-rim-chamfer-10-full-depth#3 built truth pin=built -
+every-hole-top-rim-chamfer-9-9-fits#3 built truth pin=built -
+every-hole-top-rim-r1-curvature#3 built truth pin=built -
+every-hole-top-rim-r1#3 built truth pin=built -
+every-hole-top-rim-r10-as-deep-as-plate#3 built truth pin=built -
+every-hole-top-rim-r12-past-plate-bottom#3 built truth pin=built -
+every-l-bracket-both-bends-r3-r8-concentric#3 built truth pin=built -
+every-l-bracket-front-inner-outline-after-bend-round-r1#3 built truth pin=built -
+every-l-bracket-inside-bend-r3-curvature#3 built truth pin=built -
+every-l-bracket-inside-bend-r3#3 built truth pin=built -
+every-l-bracket-inside-bend-r35-uses-both-faces#3 built truth pin=built -
+every-l-bracket-outside-bend-r5#3 built truth pin=built -
+every-pocket-floor-and-rim-edges-r2#3 built truth pin=built -
+every-pocket-floor-edges-r2#3 built truth pin=built -
+every-pocket-rim-edges-r2#3 built truth pin=built -
+every-pocket-rim-edges-r5-as-deep-as-pocket#3 built truth pin=built -
+report-drafted-peg-front-and-concave-rounds-together-r2#3 setback - pin=built Crowded
+report-drafted-peg-front-round-r2#3 setback - pin=built Crowded
+report-fillet-bar-top-edge-running-tangent-into-cylinder#3 unsupported - pin=built BL7n: geom_rib_trace
+report-fillet-concave-arc-and-front-top-edge-together-r5-solver-residues#3 unsupported - pin=built BL9: blend_corner Mixed
+report-fillet-concave-arc-and-front-top-edge-together-r7-solver-residues#3 unsupported - pin=built BL9: blend_corner Mixed
+report-fillet-concave-arc-and-front-top-edge-together-solver-residues#3 unsupported - pin=built BL9: blend_corner Mixed
+report-fillet-concave-arc-bar-top-into-cylinder-solver-residues#3 unsupported - pin=built BL7n: geom_rib_needs_general
+report-fillet-concave-arc-bar-top-into-cylinder#3 unsupported - pin=built BL7n: geom_rib_needs_general
+report-fillet-corner-after-round-running-into-cylinder-solver-residues#3 built truth pin=built -
+report-fillet-corner-after-round-running-into-cylinder#3 built truth pin=built -
+report-fillet-edge-tangent-at-one-end-into-cylinder#3 unsupported - pin=built BL10: blend_corner End(RunsOut)
+report-peg-concave-chamfer-d2#3 built truth pin=built -
+report-peg-concave-round-r3-then-front-round-r1-5#3 unsupported - pin=built plan_trace trace_roll_on (the rail along edge EdgeId(9) crosses smooth seam EdgeId(0) and rolls on onto face FaceId(0): the roll-on is not built)
+report-peg-concave-round-then-front-round-r2#3 unsupported - pin=built plan_trace trace_roll_on (the rail along edge EdgeId(9) crosses smooth seam EdgeId(0) and rolls on onto face FaceId(0): the roll-on is not built)
+report-peg-front-and-concave-chamfers-together-d2#3 unsupported - pin=built BL9: blend_corner Mixed
+report-peg-front-and-concave-rounds-together-r2#3 unsupported - pin=built BL9: blend_corner Mixed
+report-peg-front-and-concave-rounds-together-r5#3 unsupported - pin=built BL9: blend_corner Mixed
+report-peg-front-chamfer-d1-then-concave-chamfer-d2#3 unsupported - pin=built geom_run_out
+report-peg-front-chamfer-d2#3 built truth pin=built -
+report-peg-front-curvature-round-r2#3 unsupported - pin=built BL7n: geom_rib_trace
+report-peg-front-round-r1-5-then-concave-round-r3#3 unsupported - pin=built BL10: blend_corner End(RunsOut)
+report-peg-front-round-then-concave-round-r2#3 unsupported - pin=built BL10: blend_corner End(RunsOut)
+report-peg-step-front-and-concave-rounds-together-r2#3 unsupported - pin=built BL9: blend_corner Mixed
+report-peg-step-front-round-r2#3 unsupported - pin=built BL7n: geom_rib_trace
+report-round-branch-tube-under-flange-ledge#20 built truth pin=built -
+round-slot-back-wall-across-a-rounded-groove-r0-9#13 built - pin=built -
+round-slot-back-wall-across-a-rounded-groove-r0-9#25 unsupported - pin=built BL16: blend_unrolled NotLine
