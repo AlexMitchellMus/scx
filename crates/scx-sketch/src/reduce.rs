@@ -140,6 +140,18 @@ pub(crate) struct Reduction {
     pub(crate) placed: u32,
     /// Constraints satisfied by elimination (classes and bindings).
     pub(crate) eliminated: u32,
+    /// Whether an angle was met by turning a line held level or plumb, its sense taken from
+    /// the start: a solve that leaves a constraint unmet then retries with [`Turns::Free`],
+    /// since the sense the start gave may not be the one a solution has.
+    pub(crate) turned: bool,
+}
+
+/// Whether reduction meets an angle by turning a held line's direction ([`Turns::Held`]), or
+/// leaves every angle to the iteration ([`Turns::Free`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Turns {
+    Held,
+    Free,
 }
 
 /// Per variable, whether a selected constraint reads it.
@@ -188,6 +200,7 @@ pub(crate) fn as_given(system: &System, start: &[f64], sel: &[bool]) -> Reductio
         active,
         placed: 0,
         eliminated: 0,
+        turned: false,
     }
 }
 
@@ -843,6 +856,7 @@ pub(crate) fn reduce(
     reference: &[f64],
     zone: f64,
     sel: &[bool],
+    turns: Turns,
 ) -> Reduction {
     let n = system.len_vars();
     let cons = system.constraints();
@@ -1065,8 +1079,11 @@ pub(crate) fn reduce(
 
     // 3. Affine elimination, in constraint order.
     let mut referenced = vec![false; n];
-    let mut slide = vec![false; n];
-    let mut slide_start: Vec<(usize, f64)> = Vec::new();
+    let mut turned = false;
+    let mut slides = Slides {
+        on: vec![false; n],
+        start: Vec::new(),
+    };
     for (ci, c) in cons.iter().enumerate() {
         if work.eliminated.get(ci).copied().unwrap_or(true) {
             continue;
@@ -1083,39 +1100,14 @@ pub(crate) fn reduce(
                             (Some(o1), Some(o2), Some((rx, ry))) => {
                                 let a0 = work.at(*o1);
                                 match unit(sub(work.at(*o2), a0)) {
-                                    Some(u) => {
-                                        let s = work.at(*t);
-                                        let foot = add(a0, scale(u, dot(sub(s, a0), u)));
-                                        // One unknown (key `rx`): the distance along the line
-                                        // from the start's foot.
-                                        let mk = |c: f64, w: f64| {
-                                            let mut m = Affine::constant(c);
-                                            if w != 0.0 {
-                                                m = Affine {
-                                                    c,
-                                                    ..Affine::column(rx, 0.0)
-                                                };
-                                                m.terms[0].1 = w;
-                                            }
-                                            m
-                                        };
-                                        let (mx, my) = (mk(foot.0, u.0), mk(foot.1, u.1));
-                                        // `rx` is unreferenced and about to name the slide.
-                                        if let Some(e) = work.roots.get_mut(rx) {
-                                            *e = RootMap::Own;
-                                        }
-                                        let bound = work.bind_slide(*t, (rx, ry), mx, my);
-                                        if bound {
-                                            if let Some(e) = referenced.get_mut(rx) {
-                                                *e = true;
-                                            }
-                                            if let Some(e) = slide.get_mut(rx) {
-                                                *e = true;
-                                            }
-                                            slide_start.push((rx, 0.0));
-                                        }
-                                        bound
-                                    }
+                                    Some(u) => work.slide_on(
+                                        *t,
+                                        (rx, ry),
+                                        a0,
+                                        u,
+                                        &mut referenced,
+                                        &mut slides,
+                                    ),
                                     None => false,
                                 }
                             }
@@ -1124,6 +1116,47 @@ pub(crate) fn reduce(
                     }
                     _ => false,
                 }
+            }
+            // An angle from a line whose direction the reduction holds turns that direction
+            // into the other line's: that line's unknown end slides on the ray from its known
+            // end (the pin's direction propagation, #11001). The row is then met by
+            // construction, so a tiny held line is never turned to meet it.
+            Constraint::Angle {
+                a0,
+                b0,
+                a1,
+                b1,
+                angle,
+            } if turns == Turns::Held => {
+                let (st, ct) = fmath::sin_cos(angle);
+                let turn = |u: P, s: f64| (u.0 * ct - u.1 * s, u.0 * s + u.1 * ct);
+                let mut done = false;
+                for ((f0, f1), (t0, t1), s) in [((a0, b0), (a1, b1), st), ((a1, b1), (a0, b0), -st)]
+                {
+                    let Some(u) = work.held_direction(f0, f1, ci) else {
+                        continue;
+                    };
+                    let w = turn(u, s);
+                    // The free end, the known one and the ray's unit from the known end.
+                    let (free, anchor, along) = match (work.known(t0), work.known(t1)) {
+                        (true, false) => (t1, t0, w),
+                        (false, true) => (t0, t1, scale(w, -1.0)),
+                        _ => continue,
+                    };
+                    let a = work.at(anchor);
+                    // The start's foot must lie ahead on the ray: behind it the line points
+                    // the opposite way, the row's pole.
+                    if dot(sub(work.at(free), a), along) <= 0.0 {
+                        continue;
+                    }
+                    let Some(roots) = work.target(free, &referenced) else {
+                        continue;
+                    };
+                    done = work.slide_on(free, roots, a, along, &mut referenced, &mut slides);
+                    turned |= done && !(work.known(f0) && work.known(f1));
+                    break;
+                }
+                done
             }
             Constraint::Midpoint { m, a, b } => {
                 if m == a || m == b || a == b {
@@ -1209,13 +1242,13 @@ pub(crate) fn reduce(
         let own = work.root_of(k) == k
             && touched.get(k).copied().unwrap_or(false)
             && matches!(work.roots.get(k), Some(RootMap::Own));
-        let is_slide = slide.get(k).copied().unwrap_or(false);
+        let is_slide = slides.on.get(k).copied().unwrap_or(false);
         if own || is_slide {
             if let Some(e) = col_of.get_mut(k) {
                 *e = Some(z.len());
             }
             z.push(if is_slide {
-                slide_start.iter().find(|s| s.0 == k).map_or(0.0, |s| s.1)
+                slides.start.iter().find(|s| s.0 == k).map_or(0.0, |s| s.1)
             } else {
                 // The root's start (its own value, as carried with a circle's centre).
                 work.x.get(k).copied().unwrap_or(f64::NAN)
@@ -1275,10 +1308,109 @@ pub(crate) fn reduce(
         active,
         placed,
         eliminated: u32::try_from(eliminated_count).unwrap_or(u32::MAX),
+        turned,
     }
 }
 
+/// The slides affine elimination made: `on[k]` when key `k` names one, and each slide's start.
+struct Slides {
+    on: Vec<bool>,
+    start: Vec<(usize, f64)>,
+}
+
 impl Work<'_> {
+    /// Binds `t` (roots `rx`, `ry`, free and unreferenced) to slide on the line through `a0`
+    /// along the unit `u`: one unknown, keyed `rx`, the distance along the line from the foot
+    /// of `t`'s start.
+    fn slide_on(
+        &mut self,
+        t: PointVar,
+        (rx, ry): (usize, usize),
+        a0: P,
+        u: P,
+        referenced: &mut [bool],
+        slides: &mut Slides,
+    ) -> bool {
+        let s = self.at(t);
+        let foot = add(a0, scale(u, dot(sub(s, a0), u)));
+        let mk = |c: f64, w: f64| {
+            let mut m = Affine::constant(c);
+            if w != 0.0 {
+                m = Affine {
+                    c,
+                    ..Affine::column(rx, 0.0)
+                };
+                m.terms[0].1 = w;
+            }
+            m
+        };
+        let (mx, my) = (mk(foot.0, u.0), mk(foot.1, u.1));
+        // `rx` is unreferenced and about to name the slide.
+        if let Some(e) = self.roots.get_mut(rx) {
+            *e = RootMap::Own;
+        }
+        let bound = self.bind_slide(t, (rx, ry), mx, my);
+        if bound {
+            if let Some(e) = referenced.get_mut(rx) {
+                *e = true;
+            }
+            if let Some(e) = slides.on.get_mut(rx) {
+                *e = true;
+            }
+            slides.start.push((rx, 0.0));
+        }
+        bound
+    }
+
+    /// The unit direction of the line `a -> b` that the reduction holds, for constraint `ci`:
+    /// both ends known, or the ends held level (one `y` class, equal offsets) or plumb, with
+    /// the free coordinates along the line read by no other remaining constraint, so the
+    /// line's sense (the start's) cannot turn over while `ci` is out of the solve. `None`
+    /// otherwise, or when the ends coincide.
+    fn held_direction(&self, a: PointVar, b: PointVar, ci: usize) -> Option<P> {
+        let d = sub(self.at(b), self.at(a));
+        if self.known(a) && self.known(b) {
+            return unit(d);
+        }
+        for (level, (va, vb), (wa, wb)) in [
+            (true, (a.y, b.y), (a.x, b.x)),
+            (false, (a.x, b.x), (a.y, b.y)),
+        ] {
+            let (va, vb) = (va.index(), vb.index());
+            if self.root_of(va) != self.root_of(vb) || self.off_of(va) != self.off_of(vb) {
+                continue;
+            }
+            let along = if level { d.0 } else { d.1 };
+            if along == 0.0 || !along.is_finite() {
+                return None;
+            }
+            for w in [wa.index(), wb.index()] {
+                if !self.known_var(w) && self.read_elsewhere(self.root_of(w), ci) {
+                    return None;
+                }
+            }
+            let sense = along.signum();
+            return Some(if level { (sense, 0.0) } else { (0.0, sense) });
+        }
+        None
+    }
+
+    /// Whether a remaining constraint other than `ci` reads root `r` (directly or through a
+    /// binding).
+    fn read_elsewhere(&self, r: usize, ci: usize) -> bool {
+        self.system
+            .constraints()
+            .iter()
+            .enumerate()
+            .filter(|(cj, _)| *cj != ci && !self.eliminated.get(*cj).copied().unwrap_or(true))
+            .any(|(_, c)| {
+                let (vars, k) = c.vars();
+                vars.iter()
+                    .take(k)
+                    .any(|v| self.root_of(v.index()) == r || self.map_of(v.index()).mentions(r))
+            })
+    }
+
     /// Binds a sliding point: its roots' maps name the slide's own key (`rx`), which `bind`
     /// would refuse as self-reference.
     fn bind_slide(

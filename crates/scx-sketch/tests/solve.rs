@@ -526,11 +526,13 @@ fn the_rigid_lattice_is_constructed_point_by_point() {
     assert!(out.bound.is_some());
 }
 
-/// An angle turned from a reference line shorter than the zone (replay's `#length=6.36e-8`
-/// rows): the line has no resolved direction, so the unmet turn is refused by that name, not
-/// reported as a conflict. The same scene with a 1 mm reference meets the angle exactly.
+/// An angle turned from a level reference line shorter than the zone (replay's `#length=6.36e-8`
+/// rows, the pin's #11001): the reference's direction is held by its level, not by its length, so
+/// the turned line's free end slides on the ray the turn gives and the angle is met by
+/// construction. A tiny move of the reference's end never spins it, and its sense is kept, also
+/// when it points the other way along the level.
 #[test]
-fn an_angle_from_a_line_shorter_than_the_zone_is_refused_not_a_conflict() {
+fn an_angle_from_a_short_level_reference_turns_from_its_held_direction() {
     let scene = |len: f64| {
         let mut s = System::new();
         let o = s.fixed_point();
@@ -538,33 +540,85 @@ fn an_angle_from_a_line_shorter_than_the_zone_is_refused_not_a_conflict() {
         let f = s.point();
         s.add(Constraint::Horizontal { a: o, b: e }).unwrap();
         let angle = 30f64.to_radians();
-        let ang = s
-            .add(Constraint::Angle {
-                a0: o,
-                b0: e,
-                a1: o,
-                b1: f,
-                angle,
-            })
-            .unwrap();
+        s.add(Constraint::Angle {
+            a0: o,
+            b0: e,
+            a1: o,
+            b1: f,
+            angle,
+        })
+        .unwrap();
         let mut x = vec![0.0; 6];
         x[e.x.index()] = len;
+        // The arm on the references side, as the pins test turns it with the reference.
+        x[f.x.index()] = 12.0 * len.signum();
+        x[f.y.index()] = 10.0 * len.signum();
+        (s, x, e, f, angle)
+    };
+    for len in [6.36e-8, 1e-7, 1.0, -6.36e-8] {
+        let (s, x, e, f, angle) = scene(len);
+        let v = run(&s, &x).unwrap().values;
+        let ex = v[e.x.index()];
+        assert!(ex * len > 0.0, "{len}: the reference turned round to {ex}");
+        let turn = fmath::atan2(v[f.y.index()], v[f.x.index()]) - fmath::atan2(v[e.y.index()], ex);
+        let off = (turn - angle).rem_euclid(std::f64::consts::TAU);
+        assert!(off.min(std::f64::consts::TAU - off) < 1e-9, "{len}: {turn}");
+    }
+    // The arm starting behind the turned ray (the reference pointing the other way): the
+    // reduction leaves the turn to the iteration, which cannot turn the tiny reference round
+    // to meet it, so it is refused by name, never reported as a conflict.
+    let (s, mut x, _, f, _) = scene(-6.36e-8);
+    x[f.x.index()] = 12.0;
+    x[f.y.index()] = 10.0;
+    let err = run(&s, &x).unwrap_err();
+    let SolveError::Degenerate { constraint, cause } = err else {
+        panic!("{err}");
+    };
+    assert_eq!(constraint.index(), 1);
+    assert_eq!(cause, ResidualError::Degenerate(Degenerate::ShortLine));
+}
+
+/// An angle from a level line whose solution needs the line's other sense: the turned arm's
+/// end is held 1 mm from a point on the ray turned from the level's opposite direction. The
+/// reduction's turn kept the start's sense and cannot reach it, so the solve retries with the
+/// angle left to the iteration, which turns the level round: a solution, never a conflict.
+#[test]
+fn an_angle_from_a_level_line_finds_the_sense_the_start_did_not_have() {
+    let (sin, cos) = fmath::sin_cos(30f64.to_radians());
+    for (ex, far) in [(1.0, 20.0), (1.0, 2.0), (6.36e-8, 20.0)] {
+        let mut s = System::new();
+        let o = s.fixed_point();
+        let e = s.point();
+        let f = s.point();
+        let q = s.fixed_point();
+        s.add(Constraint::Horizontal { a: o, b: e }).unwrap();
+        s.add(Constraint::Angle {
+            a0: o,
+            b0: e,
+            a1: o,
+            b1: f,
+            angle: 30f64.to_radians(),
+        })
+        .unwrap();
+        s.add(Constraint::Distance {
+            a: f,
+            b: q,
+            distance: 1.0,
+        })
+        .unwrap();
+        let mut x = vec![0.0; 8];
+        x[e.x.index()] = ex;
         x[f.x.index()] = 12.0;
         x[f.y.index()] = 10.0;
-        (s, x, ang, e, f, angle)
-    };
-    for len in [6.36e-8, 1e-7] {
-        let (s, x, ang, ..) = scene(len);
-        let err = run(&s, &x).unwrap_err();
-        let SolveError::Degenerate { constraint, cause } = err else {
-            panic!("{err}");
-        };
-        assert_eq!(constraint, ang);
-        assert_eq!(cause, ResidualError::Degenerate(Degenerate::ShortLine));
+        x[q.x.index()] = -cos * far;
+        x[q.y.index()] = -sin * far;
+        let v = run(&s, &x).unwrap().values;
+        assert!(v[e.x.index()] < 0.0, "{ex} {far}: {v:?}");
+        assert!((dist(&v, f, q) - 1.0).abs() < 1e-9, "{ex} {far}: {v:?}");
+        let (fx, fy) = at(&v, f);
+        assert!(
+            (fx * sin - fy * cos).abs() < 1e-9 && fx < 0.0,
+            "{ex} {far}: {v:?}"
+        );
     }
-    let (s, x, _, e, f, angle) = scene(1.0);
-    let v = run(&s, &x).unwrap().values;
-    let turn =
-        fmath::atan2(v[f.y.index()], v[f.x.index()]) - fmath::atan2(v[e.y.index()], v[e.x.index()]);
-    assert!((turn - angle).abs() < 1e-9, "{turn}");
 }

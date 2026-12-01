@@ -39,7 +39,6 @@ construct_tests.rs::solved_fillet_stays_put_and_stays_in_its_corner_while_dragge
 construct_tests.rs::solved_floating_parts_are_not_floated|skipped-D|pin internals (propagation) or seed statistics
 construct_tests.rs::the_decomposition_graph_is_reused_across_rounds|skipped-D|pin internals (crate::) or seed statistics
 construct_tests.rs::triangle_edits_keep_the_apex_side_far_from_the_origin|unsupported|feature missing: offset curves
-continuation_tests.rs::a_large_edit_moves_hexagons_on_a_lines_ends_instead_of_squeezing_their_sides|unsupported|constraint kind missing: Equal, Radius ; curve kind: Circle
 continuation_tests.rs::a_small_edit_on_a_large_sketch_still_solves|skipped-D|pin internals (switch::) or seed statistics
 continuation_tests.rs::a_value_edit_on_a_large_sketch_spends_a_bounded_amount_of_solver_work|skipped-D|pin internals (switch::) or seed statistics
 continuation_tests.rs::an_edit_continuation_cannot_reach_is_solved_in_steps|skipped-D|pin internals (switch::) or seed statistics
@@ -175,7 +174,6 @@ tests.rs::enclosed_gaps_are_regions_crossing_closed_loops_shut_off|unsupported|f
 tests.rs::exact_profiles_for_high_degree_and_cut_free_form_curves|unsupported|curve kind missing: Spline
 tests.rs::fit_splines_keep_their_spans_in_compact_control_form|skipped-D|pin internals (crate::) or seed statistics
 tests.rs::hostile_values_rejected|unsupported|constraint kind missing: Radius ; curve kind: Circle
-tests.rs::line_tangent_to_circle_and_angles|unsupported|constraint kind missing: Parallel, Perpendicular, Tangent, Radius, Angle ; curve kind: Circle
 tests.rs::links_update_in_place_rebuild_and_break|skipped-D|pin internals (crate::) or seed statistics
 tests.rs::merging_adjacent_regions|unsupported|feature missing: merge_regions and enclosed_gaps (sketch semantics over Profile, not ported, 79 SK3d as built 40.2 item 5)
 tests.rs::near_overlaps_that_are_not_one_path_keep_their_regions|unsupported|curve kind missing: Spline (Arc and Circle exist since SK10; a profile or corner query, not a solve)

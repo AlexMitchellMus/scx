@@ -314,6 +314,18 @@ enum Place {
     Near,
 }
 
+/// Which boundary edges a sample's place has to report.
+#[derive(Clone, Copy)]
+enum Want<'a> {
+    /// The first within coincidence: only whether the sample is on the boundary is read.
+    First,
+    /// Every one within coincidence: the first boundary sample of a piece.
+    All,
+    /// Which of these are within coincidence (each edge a piece's earlier samples were all
+    /// within it of); the others are tested, up to the first hit, only when none of these is.
+    Among(&'a [(EdgeId, f64)]),
+}
+
 /// A face of one side, with what the tests read of it.
 #[derive(Clone, Copy)]
 struct Of<'a> {
@@ -328,6 +340,7 @@ fn place(
     of: Of<'_>,
     p: Point3,
     acc: Option<Accuracy>,
+    want: Want<'_>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Place, BooleanError> {
@@ -337,15 +350,30 @@ fn place(
     let k = usize::from(of.side == Side::B);
     if let Some(rim) = ix.rims.get(k).and_then(|m| m.get(&id)) {
         let body = ops.of(of.side);
+        let held = |e: EdgeId| match want {
+            Want::Among(h) => h.iter().any(|&(f, _)| f == e),
+            Want::First | Want::All => false,
+        };
+        let near = rim.near(ops, p, acc);
+        // The held edges first; then the rest, all of them or up to the first hit.
+        let (first, rest): (Vec<_>, Vec<_>) = near.into_iter().partition(|&(e, _)| held(e));
         let mut on = Vec::new();
-        for (e, reach) in rim.near(ops, p, acc) {
-            let Some(ed) = body.edge(e) else {
-                continue;
-            };
-            if let Some((_, _, d)) = edge_foot(ed, of.side, p, reach, budget)?
-                && d <= reach
-            {
-                on.push((e, d));
+        for (pass, edges) in [first, rest].into_iter().enumerate() {
+            if pass == 1 && !on.is_empty() {
+                break;
+            }
+            for (e, reach) in edges {
+                let Some(ed) = body.edge(e) else {
+                    continue;
+                };
+                if let Some((_, _, d)) = edge_foot(ed, of.side, p, reach, budget)?
+                    && d <= reach
+                {
+                    on.push((e, d));
+                    if pass == 1 && !matches!(want, Want::All) {
+                        break;
+                    }
+                }
             }
         }
         if !on.is_empty() {
@@ -405,7 +433,15 @@ fn judge(
         let mut verdict = Some(Verdict::Keep);
         let mut sample_along = None;
         for of in faces {
-            match place(ops, ix, *of, p, acc, budget, stop)? {
+            // Only the first boundary face of a sample gives edges, and only those of the
+            // side held: all of them at the piece's first boundary sample, after it only
+            // which of the held ones the sample is within coincidence of.
+            let want = match (&sample_along, &along) {
+                (None, None) => Want::All,
+                (None, Some((side, held, _))) if *side == of.side => Want::Among(held),
+                _ => Want::First,
+            };
+            match place(ops, ix, *of, p, acc, want, budget, stop)? {
                 Place::Inside => {}
                 Place::Outside => return Ok(Verdict::Drop),
                 Place::Boundary(edges) => {
@@ -1632,7 +1668,7 @@ fn pairs(
             // their edges meet, a stage-3 point already.
             let (mut outside, mut boundary) = (false, 0);
             for o in &of {
-                match place(ops, &ix, *o, p, worst, budget, stop)? {
+                match place(ops, &ix, *o, p, worst, Want::First, budget, stop)? {
                     Place::Outside => outside = true,
                     Place::Boundary(_) => boundary += 1,
                     Place::Inside | Place::Near => {}
@@ -1943,7 +1979,7 @@ fn along_ends(
 ) -> Result<bool, BooleanError> {
     for at in [t.min(), t.max()] {
         if !matches!(
-            place(ops, ix, of, curve.point(at), acc, budget, stop)?,
+            place(ops, ix, of, curve.point(at), acc, Want::First, budget, stop)?,
             Place::Boundary(_)
         ) {
             return Ok(false);

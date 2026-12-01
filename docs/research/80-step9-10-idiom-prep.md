@@ -10340,3 +10340,198 @@ differs on the difftest groups below.
 **Tests.**
 - Added: `cone_axis_of_a_small_offset`, and the `e3_pair` difftest's `better` check.
 - None removed or weakened.
+## BL45e as built (12-01)
+
+BL45e finishes BL45c step 2 (Decision 3 of "80 BL45c as built") from the wip and adds a pre-march seam
+refusal, so the 7 `rail_knot_line` calls cost about what they did before.
+
+**BL45c step 2 as built.**
+- `RailJoint` (scx-surface `blend/rail.rs`): a rail crossing a `KnotLine` as two blends joined at one
+  station. The near blend's crossed support is the piece the march comes from, the far blend's the piece
+  it goes on to, each continued past the line as its own polynomial. Both pieces' rails are proved to cross
+  inside BL45c's box `P`, and the crossed unknown's rate keeps one strict sign over each span.
+- `JointEnd` and `Blend::rail_span_at`: a span with an end at a joint adds the joint's debt per unknown
+  (`σ` and the joint gap, Decision 3) to its deviation. A span with no joint adds nothing (below).
+- The trace (`trace.rs`): `Tracer::cross`, `joint` and `cross_or_shorten`. A step refused at a knot line
+  looks for the one line the feet cross (`crossed_line`), proves the joint, pushes the near span and
+  goes on with the tracer on the far piece. Otherwise it halves the step at most `JOINT_HALVINGS` times,
+  then the refusal stands. The tracer keeps the crossed joints (`joints()`).
+- The net (`blend/net.rs`): `NetJoint` and `Blend::to_nurbs_across` build the face net across the joints
+  with the same box, so BL45d's face side is carried by the same proof.
+- Backstops: `geom_rail_at_seam` and `blend_rail_at_seam` (`GeomError::AtSeam`, `InsertError::AtSeam`)
+  name a rail that stops at a closed NURBS face's own seam. They stay as backstops; no corpus call reaches
+  them now (below).
+
+**BL45e: the seam refusal before the march.** With step 2 the 7 calls crossed their knot lines and then
+stopped at the NURBS face's own seam, at about 16x the old refusal's time on 1213. `trace::run` now asks
+`seam_crossed` first, right after the closed-chain dispatch and before any march, and refuses
+`TraceError::AtSeam { edge, face }` (`trace_at_seam`, Unsupported).
+
+- **The certificate (topological, no numbers).** The edge `e` is closed (its start and end are one
+  vertex). One of its two faces is NURBS with no period on either axis, and the loop holding `e` also
+  holds another edge twice (a seam). That seam edge cuts the face, so in `uv` `e` runs from one side of
+  the cut to the other. Each rail beside `e` lies on a strip to `e` inside the face, so it too runs from
+  one side to the other. Yet it closes on itself in space, so it must meet the cut, and a rail on a NURBS
+  support does not run across its seam (BL45f).
+- **Cost.** One pass over the face's loop uses per closed edge, which is nothing next to one station
+  solve.
+- **Truth.** The 7 calls stay Unsupported, now named before the march. No other outcome moves.
+
+**The 2907/5157 work drop.** On main `b24c6e67` the t_fillets work of
+`2907-chamfer-two-end-outlines-rounded-top#3` (874) and `5157-chamfer-bottom-loop-of-box-with-rounded-corners#3`
+(532) is unchanged by this branch, with truth unchanged. The only work change the wip made on those
+tables came from `rail_span`'s deviation: it added `Ivl::from(by)` with `by = 0` on every span, and
+`Ivl` always rounds outward, so adding a zero still raised the bound by one ulp. That moved the march's
+step sizes by a hair (3779 chamfer 7720 to 7752 under the wip). The brief's figures (2907 2770 to 2756,
+5157 1750 to 1735) are not in the t_fillets or bbench tables on this main, so they are read as the same
+one-ulp drift on another count. The debt is now added only where a joint is owed, and the tables match
+main exactly.
+
+### Decisions (proposed rulings)
+1. **Refuse before the march, on topology alone.**
+   - For: it is sound by the strip argument above and costs a loop walk. It returns the refusal cost to
+     the base without touching the march, and it names the cause (`trace_at_seam`) where the old text
+     named a symptom (`rail_knot_line`).
+   - Against: it refuses before knowing whether the rail would cross a knot line at all, so a call that
+     would have stopped somewhere else gets the seam's name.
+   - Adversarial check: can it refuse a rail that would build? Only if a rail beside a closed edge on a
+     non-periodic face holding a seam closed without meeting the seam. That needs the strip from the rail
+     to the edge to leave the face, which a blend's support strip does not. A periodic NURBS face (one
+     whose domain says so) is not refused, nor is any analytic face, whose rails cross seams today.
+2. **Keep the geom and insert `AtSeam` refusals as backstops.**
+   - For: a seam met by another route (an open chain, a face with an inner seam the certificate does not
+     see) is still named, never a defect.
+   - Against: two code paths the corpus no longer reaches.
+   - Adversarial check: both are refusals, so they cannot make a wrong body.
+3. **Add a joint's debt only where a joint is owed.**
+   - For: a span with no joint has the same bound, bit for bit, as before step 2, so no work moves.
+   - Against: none found.
+
+**What the pin does.** It builds all 7 calls (1213 truth V=131367.94): its rail runs on across the face's
+seam. That is BL45f, kept as the shape to port.
+
+### Sources
+- "80 BL45b as built" and "80 BL45c as built" (the crossing proof and Decision 3).
+- Neumaier, *Interval Methods for Systems of Equations* §1: outward rounding of interval sums.
+- Piegl and Tiller, *The NURBS Book* §5.3: splitting at a full-multiplicity knot.
+
+### Work counts
+- Every edge: one `seam_crossed` check (closed-edge test; for closed edges, one walk of each face's
+  loops). No stations.
+- Spans with no joint: unchanged, bit for bit (Decision 3).
+- t_fillets (307 calls): the outcome table equals main's apart from the 7 calls' text
+  (`plan_trace trace_rail (... knot line is crossed)` to `plan_trace trace_at_seam`). No work unit moves.
+
+### Timings
+The host was shared (load average about 73), so these are coarse.
+- The 1213 call (`SCX_FILLETS_ONLY=1213`, t_fillets): 9.05 s on main, 5.53 s here. The wip took about 16x
+  the old refusal's time on it; the refusal is now before any march.
+- `15858-round-spline-loft-equal`: 1.69 s on main, 3.48 s here, in separate runs under the load above;
+  the 7 calls now do less work than on main (no march at all), so this is load.
+- bbench `--no-pin fillet chamfer`, same cache: 190.3 s on main, 288.6 s here. Every row is the same
+  except `fillet/elliptic-hole-rim`, which hit bbench's per-case timeout. Run alone, alternately, it builds
+  on both in about the same time (main 46.5 s and 47.9 s, here 48.5 s): load, not the change.
+
+### Checks
+- `cargo fmt --all --check` clean; `cargo clippy -p scx-surface -p scx-blend --all-targets -- -D warnings`
+  clean; xtask lint passed.
+- Full unfiltered nextest of scx-surface, scx-blend and scx-boolean: 1329 tests. One failure,
+  `scx-boolean::api_cases a_box_face_beside_a_spheres_poles_cuts_its_cap`, which fails the same way at main
+  `b24c6e67`. The new test failed on its first run (the face's box passed the period by a rounding, so
+  `to_nurbs` refused it); it now builds the image over one exact turn and passes.
+- Difftest `t_fillets`: passes; the outcome table is main's apart from the 7 renamed refusals.
+- Difftest `t_blend_replay`: passes.
+
+### Open
+- BL45f: the rail on across its NURBS support's own seam (1213 truth V=131367.94, 6 of 15858), with SE1's
+  seam step or a period-aware rail. It drops `seam_crossed` for the case it builds.
+
+## EC2c as built (12-01)
+
+Row EC2c: EC2b's family 5, the rail pcurve on its support where `pcurve_of` has no closed form. From research by
+@N3MI (EC2b's families).
+
+**What was wrong.** `Ctx::on_support` gave every rail without a closed-form pcurve on its support the traced rail as
+its pcurve, and recorded a bound that is not a same-parameter one: `run.bound()` on an exact round (`on_round`,
+`on_pole`), and the net's bound plus `run.bound()` on a net. Both bound how far the rail stands from the support. The
+insert records any bound past the tolerance as a certified `PcurveOnSurface` claim, which is `|S(p(t)) - C(t)|` at
+one parameter. The traced rail and the rail are parametrised apart between the trace's nodes, so the two claims
+differ.
+
+**Wrong bodies today.** The question is whether any built body carries a recorded bound that is wrong. Every fallback
+in t_fillets (307 calls), t_blend_replay (239 cases) and bbench fillet and chamfer (87 cases) was probed with a
+certified `pcurve_edge_gap` (same parameter, `Aim::Width(1e-7)`) and a certified `curve_surface_gap` (geometric).
+- The exact-round fallback (`on_round`, `on_pole`) is never reached. On fillets `report-peg-concave-chamfer-d2#3`,
+  both rails are coaxial circles and `pcurve_of` gives them in closed form (bound 0). The 0.0116 is EC2b's
+  same-parameter gap between the analytic and the traced rail inside `analytic_rail`, not a recorded bound. The body
+  is built truth.
+- The net fallback is reached 19 times in t_fillets and replay, and 17 times in bbench. Geometrically every rail lies
+  on its support within 1e-7. At the same parameter:
+  - t_fillets and replay: all 19 lie within the recorded bound.
+  - bbench `fillet/elliptic-hole-rim` and `chamfer/elliptic-hole-rim` (net supports): four rails record a bound of
+    1.7e-7 to 2.6e-7, against a certified gap of at least 8.6e-7. Each bound is under the tolerance (5e-6), so the
+    insert records none of them and the claim stands at the tolerance. Nothing wrong is recorded. (Both cases timed out
+    under the costly probe and build in the after run.)
+  - bbench `fillet/tee-of-two-cylinders` (built, volume within truth): one cylinder rail records `Certified
+    PcurveOnSurface` at 1.14e-5, against a certified gap of at least 1.21e-5. **That recorded claim is wrong**, by
+    about 7 %. The geometry is right: the rail is within 1e-7 of the cylinder. The other rail of that edge is within
+    its bound (gap at most 1.3e-6).
+- Volume and forward checks: unchanged, because the geometry was never off. The fault is only in the recorded claim,
+  which `scx_check` trusts under `Scope::Import`.
+
+**The pin.** solidcore drops the 3-D rail onto the support face (`surface_drop_curve`, `SmSurface::DropCurve`, in
+`blend/fillet_geom` p1 and p2). It takes the edge tolerance from the drop's largest sampled distance. Its pcurve is
+the rail's projection, not the traced rail, and its bound is sampled.
+
+**Decisions.**
+1. Exact round (`on_round`, `on_pole`, new `Ctx::on_support_exact`): the closed form, else the rail's projection
+   (`pcurve_of_projection`, the pin's drop), with its same-parameter gap certified by `pcurve_edge_gap`. The gap is
+   first asked against the tolerance, then against the reach (`run.bound()` plus the tolerance). It records the
+   tolerance or the certified upper end. Otherwise it is refused by name: `GeomError::RailOff { edge, face, reach,
+   at_least }` (`geom_rail_off`, Unsupported).
+   - For: a proved same-parameter claim; the pin's pcurve choice with the pin's sampling replaced by a certificate.
+   - Against: a projection pcurve is another curve to carry. Never reached today, so it costs nothing in the corpora.
+2. Net (`Ctx::on_support`): the traced rail is kept. Its gap to the row is certified against the recorded bound (or
+   the tolerance, if larger) and recorded as that where it holds. Otherwise it is certified against the bound plus
+   the tolerance and recorded as its certified upper end. Otherwise it falls to the projection, then to `RailOff`.
+   An uncertified net still records no bound (`Unbounded` at the insert, as before).
+   - For: records unchanged where they were true (all 19 in t_fillets and replay, and the elliptic rims). The one
+     wrong claim becomes the certified upper end, 1.643e-5. The search stops once it proves the gap within the
+     reach (1.643e-5 against a reach of 1.643e-5 and a true gap near 1.22e-5), so the bound is loose but proved.
+   - Against: the certificate costs work on every net fallback (below).
+   - Adversarial check: is a tighter certified upper end always better? It would change every recorded tolerance
+     and the count files for no correctness gain. The allowance holds and is proved, so it is what we record.
+3. Not a geometric claim. The task framed the truth as geometric. The recorded `PcurveOnSurface` claim is
+   same-parameter, though, and is what checks and the insert read. A geometric distance alone would leave it
+   unproved, so the geometric fact is used only to choose the pcurve: the projection makes the same-parameter gap
+   the geometric one.
+
+**Work** (budget units, side-channel probe, reverted). Before, the fallback cost 1 unit and proved nothing.
+
+| Group | Fallbacks | After: added units | Branch |
+|---|---|---|---|
+| t_fillets + t_blend_replay | 19 net | 872,712 (max 313,654 per call) | all 19 proved within the first allowance; records unchanged |
+| bbench fillet + chamfer | 18 net | 1,890,483 (max 315,652 per call) | 17 in the first allowance (unchanged); the tee's wrong one in the second |
+
+The exact-round path adds nothing in any corpus, and no rail reaches the projection or `RailOff`. The per-call cost
+is far below EC2b's 1.3e8. Outcomes are unchanged: t_fillets built truth 160, built - 19, refused truth 3; replay
+built 172, refused 17; bbench after: chamfer 27 built, 0 refused, 0 wrong, and fillet 32 built, 6 refused, 0 wrong.
+The before run had chamfer 26/1/0 and fillet 31/7/0, the difference being the elliptic-hole-rim timeouts under the
+probe.
+
+**Tests.**
+- Added `geom::tests::a_rail_off_its_cylinder_within_the_reach_records_its_certified_gap` and
+  `geom::tests::a_rail_past_its_reach_is_refused`: a circle 3e-5 or 1e-6 off a cylinder of radius 5 is recorded within
+  its reach; one 1e-3 off, or moved 2e-4 off the axis, is refused.
+- None changed or removed. Count files unchanged.
+
+**Open.**
+- Family 10 (parametric gap through feet correspondence) and family 4 (procedural offset gap field): not done, time
+  box.
+- The second allowance's bound is loose (the tee's 1.643e-5 against a true gap near 1.22e-5). A `Width` aim would
+  tighten it at more cost; it is not needed for correctness.
+- The same fault could exist wherever another crate records a traced pcurve's distance bound as `PcurveOnSurface`.
+  Not surveyed.
+
+**Sources.** @N3MI's EC2b families. The pin: `blend/fillet_geom` p1.rs and p2.rs (`surface_drop_curve`). scx's own
+`pcurve_of_projection` and `pcurve_edge_gap`.

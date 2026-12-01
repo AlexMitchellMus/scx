@@ -8960,3 +8960,74 @@ alternating rounds each on the main box's lane (load 27-37): main 111 s and 122 
 **Open.** The refusals above: the skewed bore at 5e-6 and the cylinders at 1e-5 need certified
 fitted pcurves within the edges' reach; the skewed bore from 1e-5 to 2e-5 needs the general path
 to resolve near-meeting axes. Each is a named refusal today.
+
+## PR1k as built (11-30)
+
+**Scope.** The 7 t_booleans calls landing `failed` while the pin builds them. Built: the two 3012
+calls (truth and pin). Refused by name: 20421#8 (`unsupported non_manifold`, was a `Seeds`
+defect). Still failed: 20390#11 (`classify_seeds`), pocket-grazing-a-slanted-face#9
+(`imprint_trace`), 4829#6 and 4305#6 (`exhausted`).
+
+**Where two stages disagreed (3012).** Two filleted boxes 1e-4 apart, one cut from the other. Stage 4
+cuts each fillet's run-out where it crosses the other box's flat side, so a strip of the fillet
+(x 38 to 38.00005, within 6.25e-10 of the plane y = 0) and a strip of the plane (x 2 to 2.0001,
+within 2.5e-9 of the other's fillet) are each their own piece, bounded by no section. Stage 4 saw
+two places; the point test of stage 6 found the piece's inside point *on* the other's face, one
+place, and had no class for it (`Classify` defect). The pin absorbs the strips into its edge
+tolerances and builds 8 faces, volume 0.03 (= 30 x 1e-4 x 10, the closed form).
+
+**What landed** (`scx-boolean` classify, one rule for both sides):
+- `lies_on`: a lone piece whose inside point is `On` a face `g` of the other operand is
+  `Class::On` when the certified box of its surface over its uv box lies within coincidence of
+  `g`'s surface (`far_from`, closed forms for plane, cylinder and sphere; other kinds `None`, so the
+  old refusal stands). Same or opposite material as for a coincident piece, by the normals at the
+  inside point and its foot on `g`. This is EC1b's max rule applied in stage 6: one place.
+- An edge between a piece on the other operand and one not on it counts as a place where the
+  operands meet (it lies on the other operand too), so the two are not joined into one component
+  even where stage 4 left no cut there (as for PR1i's lying curve dropped as a touch).
+
+**Decision: a whole-piece bound, not a point test.** For: the inside point alone could sit on `g`
+while the rest of the piece leaves it; the certified box bounds every point, and nothing new is
+taken on trust. Against: the box of a curved piece over its uv box is loose, so a long piece
+grazing at its middle may be left unclassified (the old defect, not a wrong body). Adversarial:
+could a piece within reach of `g`'s *surface* leave `g`'s *region*? Only by crossing the other
+operand's boundary, which stage 4 would have cut; the inside point is on `g` itself. Tried and
+dropped: the same test on every piece along a section (20390's arc walls) found none within reach
+(their boxes are 2 to 10 mm off), so it was taken out rather than kept as work for nothing.
+
+**20421#8.** The second rule moves it from a `Seeds` defect to `unsupported non_manifold`: the
+pieces now classify, both faces along the tangent section are kept, and stage 7 cannot slit the
+face the section dangles in (BO22/BO31b's `lost`), so it refuses by name; the pin builds it. This call is the union step of the case (cylinder
+joined to a box one side 1e-7 inside its tangent plane), whose own truth applies after the round,
+so the refusal is named but not proved right; flagged for review.
+
+**Results.** t_booleans: 363 calls, built pin 41, truth 3, truth+pin 188, unchecked 18; failed
+classify_seeds 1, exhausted 2, imprint_trace 1; unsupported non_manifold 2, nurbs 99, operand 1,
+ssi_pair 7. Rows changed: the two 3012 calls failed to built truth+pin, 20421#8 failed to
+unsupported non_manifold; no other row. t_fillets unchanged (307 calls). bbench boolean 20/0/0,
+row for row as before.
+
+**Work counts** (throwaway counters, t_booleans; bbench boolean in brackets): `lies_on` 16 [0] calls,
+each on a piece that before raised the `Classify` defect (no other piece reaches it); edges newly
+counted as met 1 [0]. Before: none (both are new). t_booleans 56.8 s on the main box's light lane
+(EC1b's run 105 to 126 s on a loaded lane).
+
+**Tests.** Added `classify::tests` (3): `far_from` against closed forms for a plane (3012's strip at
+2e-9 among them), a cylinder (outside, across and round its axis) and a sphere; the bound must
+hold and stay within 1e-12 of the truth. None changed or removed. The 3012 pair is the end-to-end
+case through the difftest.
+
+**Checks.** fmt clean; clippy -p scx-boolean --all-targets -D warnings clean after merging main
+be135cdd; xtask lint passed. Full unfiltered nextest of scx-boolean, scx-make and scx-blend: 1139
+tests, 1 failed, `scx-boolean::api_cases a_box_face_beside_a_spheres_poles_cuts_its_cap`, which
+fails the same way on main (EC1b's checks). t_booleans after the merge: the rows above, no other
+change; t_fillets unchanged.
+
+**Open.**
+- 20390#11: B's arc wall pieces along the section at x = -110 seed opposite classes on one
+  component (`Seeds`); the wall meets the plate's side 1.6e-10 inside, but the pieces themselves
+  are not within reach, so the two places are decided earlier (stage 4's cut of the tangent run).
+- pocket-grazing-a-slanted-face#9: `Trace` defect in the imprint; not looked at.
+- 4829#6 and 4305#6: `exhausted` at 5M units, the 1.8M-unit stretches of PR1b's notes (a curve
+  lying along a surface); needs overlap detection, beyond this row.
+- 20421#8: whether the refusal hides a misclassification (see above).

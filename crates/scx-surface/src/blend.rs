@@ -59,7 +59,8 @@ pub use law::{LAW_VALUES, Law, LawError, LawRound, Measure};
 pub use net::{BlendNet, NetError, NetFit, SpanBound, SpanProof, Undecided};
 pub use offset::{NoIdentityCause, OffsetBlendError};
 pub use rail::{
-    KnotCrossing, KnotLine, RailError, RailKnot, RailSpan, RailSweep, rail_curve, rail_curve_closed,
+    JointEnd, KnotCrossing, KnotLine, NetJoint, RailError, RailJoint, RailKnot, RailSpan,
+    RailSweep, rail_curve, rail_curve_closed,
 };
 
 mod close;
