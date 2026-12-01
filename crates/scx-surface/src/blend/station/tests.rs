@@ -1,0 +1,160 @@
+// Written for solidcorex. Apache-2.0.
+//! Truths for the rails' crossing of a knot line (row `BL45c`): a round between a plate
+//! creased along `x = 1/2` and the plane `y = 0`, its spine the line `(t, r, r)`. Where
+//! the plate is flat the crossing is `t = 1/2` exactly; across a crease by `δ` the ball
+//! rests on the crease while its centre turns about it, for `t` from `1/2` to
+//! `1/2 + r sin δ` (convex) or from `1/2 - r sin δ` to `1/2` (concave), and the proved box
+//! must hold that whole run.
+
+#![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
+
+use std::sync::Arc;
+
+use scx_curve::{Curve, Curve2, Line, Line2};
+use scx_num::fmath::{sin, tan};
+use scx_num::frame::Frame;
+use scx_num::interval::Ivl;
+use scx_num::units::Length;
+use scx_num::vector2d::{Point2, Vec2};
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::{Approach, KnotVector};
+use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
+
+use super::super::{Blend, KnotLine, Section, Side, Size, Support};
+use crate::patch::Patch;
+use crate::{Plane, Surface};
+
+const R: f64 = 0.1;
+
+/// The plate `y` in `[-1, 2]`, flat for `x < 1/2` and turning by `bend` (radians, toward
+/// `-z` where positive) beyond: degree one in both directions, `u = x` and
+/// `v = (y + 1) / 3`, its normal `+z` on the flat piece.
+fn plate(bend: f64) -> Surface {
+    let z = -0.5 * tan(bend);
+    let mut pts = Vec::new();
+    for (x, zz) in [(0.0, 0.0), (0.5, 0.0), (1.0, z)] {
+        for y in [-1.0, 2.0] {
+            pts.push([x, y, zz]);
+        }
+    }
+    let u = KnotVector::new(1, vec![0.0, 0.0, 0.5, 1.0, 1.0]).unwrap();
+    let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let n = NurbsSurface::new(u, v, Net::new(3, 2, pts).unwrap(), None).unwrap();
+    Surface::Nurbs(Arc::new(n))
+}
+
+fn wall() -> Surface {
+    let f = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    Surface::Plane(Plane::new(f))
+}
+
+fn rail() -> Curve2 {
+    Curve2::Line(Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap())
+}
+
+fn blend(bend: f64) -> Blend {
+    let spine = Curve::Line(Line::new(Point3::new(0.0, R, R), Vec3::new(1.0, 0.0, 0.0)).unwrap());
+    Blend::new(
+        [
+            Support::new(Arc::new(plate(bend)), Side::Front, rail()),
+            Support::new(Arc::new(wall()), Side::Front, rail()),
+        ],
+        spine,
+        Size::Constant(Length::from_mm(R)),
+        Section::Circle,
+    )
+    .unwrap()
+}
+
+const LINE: KnotLine = KnotLine {
+    support: 0,
+    axis: ParamAxis::U,
+    knot: 0.5,
+};
+
+/// The crossing proved from the station at `t`.
+fn crossing(b: &Blend, t: f64) -> Result<super::KnotCrossing, super::super::RailError> {
+    let seed = [Point2::new(t, (R + 1.0) / 3.0), Point2::new(t, -R)];
+    let s = b.station_from(t, seed).unwrap();
+    b.knot_crossing(LINE, &s)
+}
+
+fn holds(i: Ivl, lo: f64, hi: f64) -> bool {
+    i.lo <= lo && hi <= i.hi
+}
+
+#[test]
+fn a_smooth_knot_line_is_crossed_where_the_foot_meets_it() {
+    let b = blend(0.0);
+    for t in [0.49, 0.5, 0.51] {
+        let c = crossing(&b, t).unwrap();
+        assert!(holds(c.t, 0.5, 0.5), "{t}: {:?}", c.t);
+        assert!(c.t.hi - c.t.lo < 1e-9, "{t}: {:?}", c.t);
+        assert_eq!(c.x[0], Ivl::from(0.5));
+        let v = (R + 1.0) / 3.0;
+        assert!(holds(c.x[1], v, v), "{:?}", c.x[1]);
+    }
+}
+
+#[test]
+fn a_crease_is_crossed_over_the_whole_run_on_it() {
+    for bend in [1e-9, 1e-6, 1e-3, -1e-6, -1e-3] {
+        let b = blend(bend);
+        let run = R * sin(bend.abs());
+        let (lo, hi) = if bend > 0.0 {
+            (0.5, 0.5 + run)
+        } else {
+            (0.5 - run, 0.5)
+        };
+        for t in [lo - 1e-3, 0.5, hi + 1e-3] {
+            let c = crossing(&b, t).unwrap_or_else(|e| panic!("{bend} {t}: {e}"));
+            assert!(holds(c.t, lo, hi), "{bend} {t}: {:?} vs [{lo}, {hi}]", c.t);
+            let w = c.t.hi - c.t.lo;
+            assert!(w < 2.0 * run + 1e-9, "{bend} {t}: width {w} vs run {run}");
+        }
+    }
+}
+
+#[test]
+fn a_crossing_is_proved_or_refused_by_name() {
+    // a sharp crease: the run on it may be too long for one box, never a wrong one
+    let b = blend(0.5);
+    let run = R * sin(0.5);
+    match crossing(&b, 0.5) {
+        Ok(c) => assert!(holds(c.t, 0.5, 0.5 + run), "{:?}", c.t),
+        Err(e) => assert_eq!(e.name(), "rail_no_box", "{e}"),
+    }
+    let s = b
+        .station_from(0.4, [Point2::new(0.4, 0.3), Point2::new(0.4, -R)])
+        .unwrap();
+    let off = KnotLine { support: 2, ..LINE };
+    assert_eq!(b.knot_crossing(off, &s).unwrap_err().name(), "rail_no_box");
+}
+
+#[test]
+fn the_pieces_either_side_of_a_line_are_both_reached() {
+    let bend = 0.25_f64;
+    let s = plate(bend);
+    let m = Point2::new(0.5, 0.5);
+    let below = Patch::at_from(&s, m, [Approach::Below, Approach::Above]).unwrap();
+    let above = Patch::at_from(&s, m, [Approach::Above, Approach::Above]).unwrap();
+    let (u, v) = (Ivl::from(0.5), Ivl::from(0.5));
+    let (jl, jh) = (below.jet(u, v).unwrap(), above.jet(u, v).unwrap());
+    // the slopes along x of the flat and the turned piece
+    assert!(holds(jl.su.z, 0.0, 0.0), "{:?}", jl.su.z);
+    let dz = -tan(bend);
+    assert!(holds(jh.su.z, dz, dz), "{:?}", jh.su.z);
+    // the hull holds both, and the point the pieces share
+    let h = jl.hull(&jh);
+    assert!(holds(h.su.z, dz, 0.0), "{:?}", h.su.z);
+    assert!(
+        holds(h.p.x, 0.5, 0.5) && holds(h.p.z, 0.0, 0.0),
+        "{:?}",
+        h.p
+    );
+}

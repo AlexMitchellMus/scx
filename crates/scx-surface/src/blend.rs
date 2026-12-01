@@ -57,7 +57,7 @@ pub use exact::ExactRound;
 pub use law::{LAW_VALUES, Law, LawError, Measure};
 pub use net::{BlendNet, NetError, NetFit, SpanBound, SpanProof, Undecided};
 pub use offset::{NoIdentityCause, OffsetBlendError};
-pub use rail::{RailError, RailKnot, RailSpan, RailSweep, rail_curve};
+pub use rail::{KnotCrossing, KnotLine, RailError, RailKnot, RailSpan, RailSweep, rail_curve};
 
 mod exact;
 mod law;
