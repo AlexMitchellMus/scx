@@ -28,6 +28,7 @@ use std::sync::Arc;
 
 use scx_brep::{Document, EdgeId, EdgeUse, FaceId, LoopRecord, UseGeom, VertexId};
 use scx_curve::{Curve, Curve2, Line, Line2};
+use scx_num::certified::{Bounded, Verdict, gamma};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::{Point2, Vec2};
@@ -43,7 +44,7 @@ use crate::error::{Defect, MakeError, Refusal, Unsupported};
 use crate::extrude::{given, loops_of};
 use crate::frames::{G1_TANGENTS, Path, Piece, Stop, frames};
 use crate::screw::{arc_nurbs, circle_nurbs};
-use crate::sweep::walls::{SweepFaces, farthest};
+use crate::sweep::walls::{Run, SweepFaces, farthest, rail_length};
 
 /// One wall: its generator (running against the loop), the generator's range, and the
 /// generator placed at the path's end over the same range.
@@ -88,10 +89,11 @@ pub(super) fn build(
     plane: &Frame,
     path: &Path,
     shape: &Shape,
-    end: &Placement,
+    (at, placed): (&[f64], &[Placement]),
     doc: Document,
 ) -> Result<Made<SweepFaces>, MakeError> {
     let res = doc.resolution();
+    let end = placed.last().ok_or(MakeError::Defect(Defect::Interval))?;
     let zone = res.zone().mm();
     for (i, (piece, ..)) in path.joints().enumerate() {
         if matches!(piece, Piece::Helix { .. }) {
@@ -115,6 +117,48 @@ pub(super) fn build(
 
     // The profile at its largest stays off every arc's axis: a twist turns it, so its
     // farthest point is the reach in every direction.
+    // Every piece moves each profile vertex provably farther than the resolution, the plain
+    // route's rule (SW1): the chords between the stations inside the piece (its ends among
+    // them) bound the vertex's path from below, each certified by `rail_length`. A shorter
+    // piece is refused by name, never built a resolution long.
+    let joints: Vec<f64> = path.joints().map(|(_, f, _)| f).chain([1.0]).collect();
+    // The path's own point with the vertices: the plain route's edges along a line piece
+    // are exactly the piece long, whatever the twist does to a vertex.
+    let vertices: Vec<Point3> = core::iter::once(profile.outer())
+        .chain(profile.holes())
+        .flat_map(|l| l.segments().iter().map(|s| lift(s.start())))
+        .chain([plane.origin()])
+        .collect();
+    for (p, ends) in joints.windows(2).enumerate() {
+        let [f0, f1] = *ends else { continue };
+        let inside: Vec<&Placement> = at
+            .iter()
+            .zip(placed)
+            .filter(|&(&f, _)| f >= f0 && f <= f1)
+            .map(|(_, pl)| pl)
+            .collect();
+        for &q in &vertices {
+            let mut length = Bounded {
+                value: 0.0,
+                bound: 0.0,
+            };
+            for w in inside.windows(2) {
+                let [a, b] = *w else { continue };
+                let l = rail_length(Run::Line, a.place(q), b.place(q));
+                length.value += l.value;
+                length.bound += l.bound;
+            }
+            // the sum's own roundings, one a term
+            length.bound += gamma(inside.len()) * length.value;
+            if length.above(zone) != Verdict::Yes {
+                return Err(MakeError::Refused(Refusal::ShortPiece {
+                    piece: p,
+                    length: length.value,
+                }));
+            }
+        }
+    }
+
     let outer = profile.outer().segments();
     let largest = farthest(outer) * shape.end_scale.max(1.0);
     for (i, (piece, ..)) in path.joints().enumerate() {

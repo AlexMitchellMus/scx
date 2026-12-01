@@ -1824,6 +1824,10 @@ pub(super) fn root(parent: &mut [usize], mut x: usize) -> usize {
     x
 }
 
+/// How many ulps (of the extent's side, at least 1) a port may lie from the extent's rim
+/// and still be on it ([`link`]).
+const RIM_ULPS: f64 = 64.0;
+
 /// Links the arcs of every piece into chains through their ports: exactly within a piece,
 /// by place (within both ports' slack, uniquely) across pieces.
 /// A refusal of `link` is [`StallWhy::Unresolved`] at a port (in uv) with a size.
@@ -1849,8 +1853,12 @@ pub(super) fn link(
         }
     }
     let info = |i: usize| keys.get(i).and_then(|k| ports.get(k).map(|v| (*k, *v)));
+    // On the rim, or within its rounding: an extent a few ulps past a net knot leaves a
+    // sliver piece beyond the knot, and a port on the knot is then where the curve leaves
+    // the extent (BO32b); the sliver's own arc is of no length.
+    let at = |x: f64, b: f64| (x - b).abs() <= RIM_ULPS * f64::EPSILON * b.abs().max(1.0);
     let on_rim = |uv: Point2| {
-        uv.x == ne.x_min() || uv.x == ne.x_max() || uv.y == ne.y_min() || uv.y == ne.y_max()
+        at(uv.x, ne.x_min()) || at(uv.x, ne.x_max()) || at(uv.y, ne.y_min()) || at(uv.y, ne.y_max())
     };
     let outer = |k: &PortKey| k.line == 0 || k.line == 1_u64 << MAX_LEVEL;
     let is_node = |i: usize| keys.get(i).is_some_and(|k| k.line == NODE_LINE);

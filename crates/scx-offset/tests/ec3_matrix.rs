@@ -1382,12 +1382,17 @@ fn sweep_round_a_path_with_a_short_piece_is_truth_or_named_across_the_band() {
     }
 }
 
-// SW1b (80 "SW1b as built"): the shaped and railed sweeps (a twist, an end scale, the
-// parallel and direction orientations, one line rail) over the same short-piece band as
-// SW1, the floats round the resolution and tiny arc pieces, are never a defect: each is
-// refused or unsupported by name (a procedural sweep is not built yet) or truth.
+// SW1b (80 "SW1b as built", changed by CO31b): the shaped and railed sweeps (a twist, an
+// end scale, the parallel and direction orientations, one line rail) over the same
+// short-piece band as SW1, the floats round the resolution and tiny arc pieces, are never a
+// defect. A path whose shortest piece is at most the zone is refused by name. Above the zone
+// a sweep may be refused by name or build, and a body it builds is correct: the contract and
+// one solid, no faces crossing (a pair with a procedural face is undecided by that name: the
+// intersector has none yet), and the volume of its closed form to 1e-7
+// relative plus the walls' net's certified bound (below). The procedural path sweep builds
+// a twist and an end scale since CO31; this test asked for a refusal across the whole band.
 #[test]
-fn shaped_and_railed_sweeps_with_a_short_piece_are_named_across_the_band() {
+fn shaped_and_railed_sweeps_with_a_short_piece_are_named_or_true_across_the_band() {
     use scx_make::{Orientation, Rail, RailFit, Rails};
     let zone = tol();
     let rect = rect_region(0.3, 0.8, -0.5, 0.5);
@@ -1466,19 +1471,109 @@ fn shaped_and_railed_sweeps_with_a_short_piece_are_named_across_the_band() {
             },
         ]);
     }
+    // A piece's length, and the closed form of a built body: the profile's area times
+    // `int k(a)^2 da` with `k(a) = 1 + (end_scale - 1) a / L` (`L (1 + k + k^2 / 3)`), less
+    // Pappus's term on an arc. Only the paths above build (a line along x, then an arc about
+    // z curving to +y): the profile's centroid starts 0.55 off the path along +y, the arc's
+    // inside, and on the arc is `k(a)` times that turned by `twist a / L`.
+    let length = |p: &Piece| match *p {
+        Piece::Line { from, to } => from.distance(to),
+        Piece::Arc {
+            centre,
+            start,
+            angle,
+            ..
+        } => start.distance(centre) * angle.abs(),
+        ref other @ Piece::Helix { .. } => panic!("{other:?}"),
+    };
+    let area = 0.5;
+    let closed_form = |pieces: &[Piece], twist: f64, end_scale: f64| {
+        let l: f64 = pieces.iter().map(length).sum();
+        let k = end_scale - 1.0;
+        let v = area * l * (1.0 + k + k * k / 3.0);
+        let (mut a0, mut pappus) = (0.0, 0.0);
+        for p in pieces {
+            let len = length(p);
+            if let Piece::Arc {
+                centre,
+                start,
+                axis,
+                ..
+            } = *p
+            {
+                assert!(axis.as_vec().z == 1.0 && start.y < centre.y, "{p:?}");
+                let curvature = 1.0 / start.distance(centre);
+                let g = |a: f64| {
+                    let s = 1.0 + k * a / l;
+                    s * s * s * (twist * a / l).cos()
+                };
+                let simpson = len / 6.0 * (g(a0) + 4.0 * g(a0 + len / 2.0) + g(a0 + len));
+                pappus += area * curvature * 0.55 * simpson;
+            }
+            a0 += len;
+        }
+        v - pappus
+    };
+    let mut built = 0;
     for pieces in &paths {
         let Ok(path) = Path::new(pieces, doc().resolution()) else {
             continue;
         };
+        let shortest = pieces.iter().map(length).fold(f64::INFINITY, f64::min);
         for frame in &frames {
             let r = sweep(&rect, &start_plane([0.0; 3]), &path, frame, &doc())
                 .map(|m| m.body)
                 .map_err(|e| format!("{e:?}"));
             let got = cls(&r, f64::NAN, 1e-9);
             assert!(
-                r.is_err() && !got.starts_with("DEFECT"),
+                !got.starts_with("DEFECT"),
                 "{frame:?} on {pieces:?}: {got} {r:?}"
             );
+            let Ok(b) = &r else { continue };
+            assert!(
+                shortest > zone,
+                "{frame:?} on {pieces:?}: built with a piece {shortest:e} long"
+            );
+            let PathFrame::Shaped(Shape {
+                orientation: Orientation::Perpendicular,
+                twist,
+                end_scale,
+            }) = *frame
+            else {
+                panic!("{frame:?} on {pieces:?}: built")
+            };
+            assert!(valid(b), "{frame:?} on {pieces:?}: {}", verdict(b));
+            let crossed = with_cx(|cx| scx_check::faces_cross(b, cx).unwrap());
+            // No crossing found. The intersector refuses every pair with a procedural face by
+            // that name (it has no procedural surface-surface intersection yet), so those
+            // pairs, and only those, may stay undecided; the volume below is the check.
+            assert!(
+                crossed.list.is_empty(),
+                "{frame:?} on {pieces:?}: {crossed:?}"
+            );
+            for u in &crossed.undecided {
+                let scx_check::Undecided::SsiRefused { cause, .. } = u else {
+                    panic!("{frame:?} on {pieces:?}: {u:?}")
+                };
+                assert!(
+                    format!("{cause:?}").starts_with("Procedural"),
+                    "{frame:?} on {pieces:?}: {u:?}"
+                );
+            }
+            // The one truth, to the body's own stated bound: the walls are the procedural
+            // net, certified within the resolution's approximation tolerance of the law, so
+            // the volume is within that times the walls' area (at most the profile's
+            // perimeter, 3, scaled by the larger end, along the path), plus 1e-7 relative.
+            let want = closed_form(pieces, twist, end_scale);
+            let walls = 3.0 * end_scale.max(1.0) * pieces.iter().map(length).sum::<f64>();
+            let bound = 1e-7 * want + doc().resolution().approx().mm() * walls;
+            let v = vol(b);
+            assert!(
+                (v - want).abs() <= bound,
+                "{frame:?} on {pieces:?}: vol {v:.12} want {want:.12}"
+            );
+            built += 1;
         }
     }
+    eprintln!("built and true: {built}");
 }

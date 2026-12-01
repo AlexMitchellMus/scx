@@ -115,21 +115,6 @@ impl Log {
         }
     }
 
-    /// Every case in `count` was refused as `name`, and no other was refused.
-    fn expect_all(self, name: &str, count: usize) {
-        assert!(
-            !self.0.iter().any(|r| r.contains(": DEFECT")),
-            "{:?}",
-            self.0
-        );
-        assert_eq!(self.0.len(), count, "{:?}", self.0);
-        assert!(
-            self.0.iter().all(|r| r.ends_with(&format!(": {name}"))),
-            "{:?}",
-            self.0.iter().find(|r| !r.ends_with(&format!(": {name}")))
-        );
-    }
-
     /// The refusals seen are exactly `want`, and the defects exactly `known`: each a case's
     /// label and the defect's name, the work each still waits on named where the test lists
     /// it. A defect cleared fails the list as surely as a new one, so the list only shrinks.
@@ -801,13 +786,8 @@ fn a_ball_with_its_poles_on_a_cylinders_seam_is_cut() {
         ));
     }
     assert!(failed.is_empty(), "{failed:#?}");
-    log.expect(
-        &[
-            "roll's end edge, turned 0 Subtract: ssi_pair",
-            "roll's end edge, turned 1.5707963267948966 Subtract: ssi_pair",
-        ],
-        true,
-    );
+    // Before BO32b the roll's end edge cases stopped at `ssi_pair`.
+    log.expect(&[], true);
 }
 
 /// The half roll r 48..50 about the z axis, z 0..40, on the y > 0 side: a ring of two
@@ -835,29 +815,83 @@ fn half_roll(frame_no: u32) -> Brep {
 }
 
 /// The half roll less the r 6 ball about (0, 50 + delta, 20): its poles `delta` off the roll's
-/// outside, from 1e-6 to 1e-4 either side and on it: each frame is one valid solid of V = 3920
-/// pi less the ball between radii 48 and 50.
-#[test]
-fn a_ball_with_its_poles_on_or_near_a_rolls_face_is_cut() {
+/// outside, from 1e-6 to 1e-4 either side and on it, in four frames and six turns of the
+/// ball. Each case either is one valid solid of V = 3920 pi less the ball between radii 48 and
+/// 50 (contract, closed-form volume), or refuses by name as `roll_refusal` says.
+fn roll_cases(cases: &[(f64, u32, f64)]) {
     let mut log = Log::default();
     let mut failed = Vec::new();
-    for delta in [0.0, -1e-6, 1e-6, -1e-4, 1e-4] {
+    let mut want = Vec::new();
+    for &(delta, frame_no, turn) in cases {
         let d = 50.0 + delta;
-        let want = 3920.0 * PI - (ball_inside(|_| 50.0, d) - ball_inside(|_| 48.0, d));
-        for frame_no in 0..4 {
-            for turn in [0.0, 1e-8, 1e-3, 0.01, 0.03, 0.1] {
-                failed.extend(cut_is_valid_solid(
-                    &mut log,
-                    &half_roll(frame_no),
-                    &ball([0.0, d, 20.0], 6.0, turn),
-                    want,
-                    &format!("delta {delta:e}, frame {frame_no}, turn {turn}"),
-                ));
-            }
+        let volume = 3920.0 * PI - (ball_inside(|_| 50.0, d) - ball_inside(|_| 48.0, d));
+        let name = format!("delta {delta:e}, frame {frame_no}, turn {turn}");
+        failed.extend(cut_is_valid_solid(
+            &mut log,
+            &half_roll(frame_no),
+            &ball([0.0, d, 20.0], 6.0, turn),
+            volume,
+            &name,
+        ));
+        if let Some(refusal) = roll_refusal(delta, turn) {
+            want.push(format!("{name} Subtract: {refusal}"));
         }
     }
     assert!(failed.is_empty(), "{failed:#?}");
-    log.expect_all("ssi_pair", 120);
+    let want: Vec<&str> = want.iter().map(String::as_str).collect();
+    log.expect(&want, true);
+}
+
+/// The named refusal a roll case gives, or `None` where it builds. Before the re-bound all 120
+/// stopped at `ssi_pair`. The poles on the face, 1e-6 outside it and 1e-6 inside at turns 0
+/// and 0.1 now build; 1e-4 either side still stops at `ssi_pair`. 1e-6 inside at the small
+/// turns, the ball's seam runs from the pole (within coincidence of the roll) along the
+/// roll's face to a crossing beyond the pole zone: refused by name where the imprint
+/// left the pole's loops open or its seeds in disagreement.
+fn roll_refusal(delta: f64, turn: f64) -> Option<&'static str> {
+    if delta.abs() == 1e-4 {
+        Some("ssi_pair")
+    } else if delta == -1e-6 && [1e-8, 1e-3, 0.01, 0.03].contains(&turn) {
+        Some("pole_edge_along")
+    } else {
+        None
+    }
+}
+
+/// A sample of the roll sweep below, cheap enough for every run: each refusal kind in two
+/// frames, and builds across every delta, frame and turn that builds.
+#[test]
+fn a_ball_with_its_poles_on_or_near_a_rolls_face_is_cut() {
+    roll_cases(&[
+        (1e-4, 0, 0.0),
+        (-1e-4, 2, 0.03),
+        (-1e-6, 0, 1e-8),
+        (-1e-6, 3, 0.01),
+        (0.0, 0, 0.0),
+        (0.0, 1, 1e-3),
+        (0.0, 2, 0.03),
+        (1e-6, 0, 1e-8),
+        (1e-6, 1, 0.01),
+        (1e-6, 3, 0.1),
+        (-1e-6, 2, 0.0),
+        (-1e-6, 1, 0.1),
+    ]);
+}
+
+/// The whole sweep, 120 cases (minutes). Run it with `cargo nextest run -p scx-boolean --test
+/// ops_cases --run-ignored only every_case_of_a_ball_with_its_poles_near_a_rolls_face`.
+#[test]
+#[ignore = "the full 120-case sweep takes minutes; the gate runs the sample above"]
+fn every_case_of_a_ball_with_its_poles_near_a_rolls_face_is_cut() {
+    let mut cases = Vec::new();
+    for delta in [0.0, -1e-6, 1e-6, -1e-4, 1e-4] {
+        for frame_no in 0..4 {
+            for turn in [0.0, 1e-8, 1e-3, 0.01, 0.03, 0.1] {
+                cases.push((delta, frame_no, turn));
+            }
+        }
+    }
+    roll_cases(&cases);
 }
 
 #[test]

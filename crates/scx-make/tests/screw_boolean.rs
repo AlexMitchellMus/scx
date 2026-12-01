@@ -120,30 +120,35 @@ fn assert_cut(what: &str, got: &Brep, want: f64) {
     assert!((v - want).abs() <= 1e-6 * want, "{what}: {v} vs {want}");
 }
 
-/// A rod about the axis, radius `5.5`, cuts the walls along helices, and each helix leaves
-/// its face (at the wall's end, a piece's break, or the rod's seam) where the general
-/// intersector cannot yet close the last span's certificate: refused by name for every
-/// wall cut and turn tried, never a wrong body (truth: `turns pi (36 - 30.25)` outside).
+/// A rod about the axis, radius `5.5`, cuts the walls along helices, which leave their faces
+/// at the wall's end, at a piece's break and at the rod's seam (`BO32b`). Under a turn both
+/// wall cuts build, certified, with the closed form's volume (`turns pi (36 - 30.25)`
+/// outside the rod). At a whole turn the helices are found as well, and the rod's parts are
+/// then placed by a body query whose ray meets a screw wall: refused by name, naming the
+/// wall, never a wrong body.
 #[test]
-fn a_helix_leaving_a_wall_is_refused_by_name() {
+fn a_rod_about_the_axis_cuts_the_walls_along_helices() {
     for walls in [Walls::Pieces, Walls::Joined] {
-        for turns in [0.75, 1.0] {
-            let t = thread(walls, turns);
-            let mut scratch = Scratch::new();
-            let stop = Stop::new();
-            let settings = Settings::new();
-            let doc = Document::default();
-            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-            let e = boolean(&t, &rod(5.5), BooleanOp::Subtract, &mut cx).unwrap_err();
-            let named = format!("{e:?}");
-            assert!(
-                matches!(
-                    e,
-                    BooleanError::Unsupported(BooleanUnsupported::SsiPair { .. })
-                ) && (named.contains("Uncertified") || named.contains("Unresolved")),
-                "{walls:?} {turns}: {named}"
-            );
-        }
+        let t = thread(walls, 0.75);
+        assert_cut(
+            &format!("{walls:?} 0.75"),
+            &run(&t, &rod(5.5), BooleanOp::Subtract),
+            0.75 * PI * (36.0 - 30.25),
+        );
+        let t = thread(walls, 1.0);
+        let mut scratch = Scratch::new();
+        let stop = Stop::new();
+        let settings = Settings::new();
+        let doc = Document::default();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let e = boolean(&t, &rod(5.5), BooleanOp::Subtract, &mut cx).unwrap_err();
+        assert!(
+            matches!(
+                e,
+                BooleanError::Unsupported(BooleanUnsupported::Nurbs { .. })
+            ),
+            "{walls:?} 1: {e:?}"
+        );
     }
 }
 
