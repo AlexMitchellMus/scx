@@ -38,12 +38,17 @@
 //! kind's own bound sets.
 //!
 //! **The walls.** [`sweep`] builds the plain sweep ([`Shape::PLAIN`]) along lines and arcs
-//! by kind, mitred at corners ([`walls`]). Any other frame it checks and places at every
-//! station the skin would use, then answers [`Unsupported::NeedsKind`] with
-//! [`Needed::ProceduralSweep`]: those walls are faces on step 5's procedural sweep surface,
-//! which `Surface` does not have yet. That kind plugs in at the end of [`sweep`], taking the
-//! profile's segments and the [`Placement`]s.
+//! by kind, mitred at corners ([`walls`]). A perpendicular profile with a twist or an end
+//! scale along a smooth open path of lines and arcs has its walls on the procedural path
+//! sweep (`along`): one face per profile segment over the whole path, its net within the
+//! resolution's tolerance of the law, two planar caps. Any other frame (another
+//! orientation, rails, a corner, a closed path) it checks and places at every station the
+//! skin would use, then answers [`Unsupported::NeedsKind`] with
+//! [`Needed::ProceduralSweep`]: those walls need the procedural kind mitred at corners and
+//! carried by rails, not made yet. A helix piece is refused by name in either route
+//! ([`Unsupported::HelixPiece`]).
 
+mod along;
 pub(crate) mod rail;
 mod walls;
 
@@ -593,8 +598,12 @@ pub fn fractions(path: &Path, frame: &PathFrame, doc: &Document) -> Result<Vec<f
 ///   [`Unsupported::SpindleTorus`] for a profile arc whose circle crosses an arc piece's
 ///   axis outside it; a [`Defect`](crate::Defect) when the body does not finish, or
 ///   [`MakeError::Full`].
-/// - Any other frame's: those of [`placements`] at every station of [`fractions`], then
-///   [`Unsupported::NeedsKind`] with [`Needed::ProceduralSweep`].
+/// - Any other frame's: those of [`placements`] at every station of [`fractions`]. Then,
+///   for a perpendicular frame along a smooth open path, [`Unsupported::HelixPiece`],
+///   [`Refusal::Placement`], [`Refusal::TightArc`] when the profile at its largest reaches
+///   an arc piece's axis, [`Refusal::ArcTurn`], [`Unsupported::Segment`], or a
+///   [`Defect`](crate::Defect) when a wall's surface or the body does not finish; for any
+///   other, [`Unsupported::NeedsKind`] with [`Needed::ProceduralSweep`].
 pub fn sweep(
     profile: &Region,
     plane: &Frame,
@@ -615,12 +624,20 @@ pub fn sweep(
         .into_iter()
         .map(Stop::At)
         .collect();
-    let _placed = placements(path, plane.z(), frame, &stops, doc)?;
-    // Step 5 plugs in here: one wall per profile segment on the procedural sweep surface of
-    // that segment carried by `_placed` (its own bound, not `fractions`, setting the
-    // stations), joined along the profile's vertices' curves, and the two planar caps (the
-    // end cap the profile placed by the last placement), into `SweepFaces` as the plain
-    // sweep's walls fill it (`[piece][loop][segment]`).
+    let placed = placements(path, plane.z(), frame, &stops, doc)?;
+    // A perpendicular profile along a smooth open path: its walls on the procedural path
+    // sweep, which carries the twist and the end scale exactly (module `along`).
+    if let PathFrame::Shaped(shape) = frame
+        && shape.orientation == Orientation::Perpendicular
+        && path.corners().next().is_none()
+        && !path.is_closed(doc.resolution())
+        && let Some(end) = placed.last()
+    {
+        return along::build(profile, plane, path, shape, end, *doc);
+    }
+    // Any other frame (another orientation, rails, a corner, a closed path): one wall per
+    // profile segment on the procedural sweep surface of that segment carried by `placed`,
+    // joined along the profile's vertices' curves, mitred at corners.
     Err(MakeError::Unsupported(Unsupported::NeedsKind {
         kind: Needed::ProceduralSweep,
     }))
