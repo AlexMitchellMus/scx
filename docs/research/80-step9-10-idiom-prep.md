@@ -10340,3 +10340,78 @@ differs on the difftest groups below.
 **Tests.**
 - Added: `cone_axis_of_a_small_offset`, and the `e3_pair` difftest's `better` check.
 - None removed or weakened.
+
+## BL7q as built (12-01)
+
+**Outcome: diagnosis landed, no code.** Two of the row's three parts were already done on main:
+
+- **The vertex 9 corner on flange-ledge#20 is fixed.** BL33b and BL9o put the Join rail end on the boss's seam edge 13, as the pin's `calc_rail_int_edgeuse` does. `report-round-branch-tube-under-flange-ledge#20` builds `[truth]` with relative error 8e-10, and its contract passes. Vertex 8's edge-11 end is fixed the same way. No corner change was needed.
+- **BL7p's net-round rib cut (a4220226) is already on main**, re-landed with its checks through c4b86e71. There was nothing left to cherry-pick.
+
+The rest of the row was to build the 19 t_fillets rib refusals certified. This build measured why each one stops. It tried one fix and held it, because two calls land worse. No path on main changes, so there are no work counts and t_fillets is unchanged (main box: 307 calls, 160 built `[truth]`, 19 built `[-]`).
+
+### What the pin does
+
+`calc_fillet_int_side_face` cuts a round by an end face with `srf_srf_intersection_with_context`. It tries, in order:
+1. the plane cases;
+2. `surface_plane_curve`;
+3. `two_pnts_intersection`;
+4. the general SSI.
+
+It keeps the curve through both rail ends. At a tangent end it uses `sm_TangentEndRib` (pin `tangent_end_rib.rs`): the rib is solved section by section from the tangent end outward, with a Krawczyk certificate on each graded piece. The piece next to the tangent end, `[0, t*]`, stays unbounded (`Bound::Open`) when the ring sign-change check does not clear it. scx already has steps 1 and 4 (`cut_pieces`), and step 3 is the uncertified shortcut 80 "BL7p as built" left out. What remains to port is the tangent-end rib with a bound on `[0, t*]`, and only the true tangent ends below need it.
+
+### What stops each call
+
+This was measured by instrumenting `cut_between`, uncommitted. At each rail end it printed `|n_round × n_face|`, the sine of the angle between the round and the end face, and the general trace's answer. The diagnosis in 80 "BL7p as built" was that about 12 of the refusals are tangent end faces. **That is wrong for most of them.** Only 4 ends are tangent.
+
+| class | calls | sine at the rail ends | what stops |
+|---|---|---|---|
+| true tangent end | every-block-tangent-top-edge-no-tangent-chain, report-bar-top-running-tangent, report-peg-step-front, report-peg-front-curvature | 5e-8 to 1e-7 at one end, 1 at the other | `Unresolved` of size 7e-6 within 1.3e-5 of the tangent end (peg-front-curvature: size 1.31, 0.65 from it) |
+| transversal, refused at the rail end itself | 2708-angled-ends, 16654-tube-joint-across-chamfer-crease, every-block-crease-top-edge-curvature | 0.71 to 1 at both ends | `Unresolved` of size 0 exactly at a rail end (distance 0 to 4e-16). A crossing on the rim of the face's box is left undecided. This belongs to scx-ssi (boundary seeds at the rim), not to the rib |
+| transversal, refused away from the ends | 1207-straight-edge-ending-on-boss, 16654-drum-under-a-box, every-block-crease-no-tangent-chain | 0.66 to 1 | `Unresolved` of size 0 at 0.78 to 1.5 from the nearest end. Not diagnosed |
+| whole pair undecided | 16654-drum-under-a-tube (size 60), 4143-notch-rim (3.93), (peg-front-curvature, 1.31) | 0.16 to 1 | the survey leaves a large pair `Unresolved` |
+| concave arcs (`RibNeedsGeneral`) | 1207-concave-arc-at-boss, every-block-concave-arc-r2, report-concave-arc ×2, 1207-bar-top-and-boss-arc | 0.66 to 1 | **the rib lies outside the end face's uv box** (next section) |
+| no piece through both ends | chamfer-slot-back-wall#25, cov-junction-boss-tilt-40 | 0.71 to 0.98 | as in 80 "BL7p as built" |
+
+### The concave arcs, and the held retry
+
+80 "BL7p as built" left the concave arcs open (its Open 3) and suspected end classification. **The cause is the box the cut is traced over.** A concave round adds material, so its end face grows by the round's section. The rib therefore lies on the face's surface but outside the face's current uv box, by up to the radius: control points 2.0 outside on 1207-concave-arc and on every-block-concave-arc. `cut_pieces` traces the general cut over the face's raw box, so the trace finds no branch, or none through both ends.
+
+A retry was built and measured, then held. When no piece runs through both ends, the retry traces again over the face's box padded along its open (non-periodic) axes. It keeps an arc only where its pcurve's control points over the arc lie in the box, using the hull property of `NurbsCurve::trimmed`; a test covered that check. Over t_fillets:
+
+- **Better:** 1207-concave-arc-at-boss and every-block-concave-arc-r2 build `[truth]`, but only when the box check is dropped. With the box check on, both stay refused, because their ribs lie 2.0 outside the box.
+- **Worse, with no box check:**
+  - chamfer-slot#25 (a rib 0.25 outside) becomes `failed blend_rib`;
+  - cov-junction-boss-tilt-40 (0.70 outside) becomes `refused blend_too_large`;
+  - report-concave-arc moves from `geom_rib_needs_general` to `geom_rib_trace`, and its padded trace takes over 3 minutes.
+- **Padding every general cut**, not only as a retry: built `[truth]` goes from 160 to 161, and four calls land worse. Among them 556-edge-ending-on-curved-boss loses its `[truth]` build to `geom_rib_trace`, and 4141-corner-after-wedge-cut falls to setback `Crowded`.
+
+No box tells the concave round's real end face, the face grown by the section, apart from a wrong piece. A box with the radius added would let the 0.25 and 0.70 pieces through. The retry is held, and the patch is kept off the branch.
+
+### For BL47b
+
+On branch `bl47b` the held far-end cut is `RibTrace Unresolved`:
+
+- **1207:** edge 8 on face 0, size 1e-5 then 0.034, at z = 11.99999, just under the top plane;
+- **every-block:** size 1e-5 at z = 16.9997.
+
+Both are points of near-contact with the top plane, the true-tangent-end class. **BL7q does not decide them.** A cheap way out would be to refuse the end before the net is built: test the support's normal against the end face's normal at the rail end, which needs no net. That would remove the 6 to 239 s, but it is BL47b's to place.
+
+The cost of the net on every-block with BL47b, on a loaded build host:
+- 212 s for the every-block filter, against 16.9 s for 1207;
+- 80 "BL47b" row: 239 s against 6.7 s on main.
+
+### Decisions (for review)
+
+- **Decision 1: do not land the padded retry.** It gains two `[truth]` builds and makes two calls worse. For: no call lands worse, and the measured cause (a rib outside a box that a concave round grows) is recorded. Against: two calls the pin builds stay refused. Adversarial check: a box check tight enough to keep the two wrong pieces out (0.25 and 0.70 outside) also refuses the two right ones (2.0 outside). So no box rule separates them, and the retry has to know the face's grown boundary, which is the end-classification work.
+- **Decision 2: do not port the tangent-end rib in this sitting.** Only 4 calls need it, not about 12, and the near-end piece needs a bound the pin does not have. For: the row's time box, and the certificate is the hard part. Against: the 4 calls (peg ×2 among them) stay refused.
+
+### Open
+
+1. **Tangent-end rib (4 calls), from the pin's `sm_TangentEndRib`.**
+   - The graded pieces get Krawczyk certificates.
+   - Proposed bound for `[0, t*]`: BL52c's backward bound, as in `tangent_close`. The piece runs from the last certified station P to the tangent end T, straight in both surfaces' uv. Its gap is bounded by `Surface::box_over` over cells of the chord, and the result is Certified within tolerance or Unproven with the cell bound.
+2. **The rim crossing at a rail end (3 calls).** An scx-ssi row: boundary seeds at the rim of the extent.
+3. **Concave arcs (5 calls).** Trace the cut over the end face's grown boundary: the face's loop plus the round's section. The held retry and its measurements are above.
+4. **The size-0 refusals away from the ends (3 calls), and the large undecided pairs (3 calls).**
+5. **BL47b:** refuse a tangent far end before building the net (above).
