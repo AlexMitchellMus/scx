@@ -13034,3 +13034,115 @@ built" and @N3MI's survey. No outside source was needed: no design is chosen her
 **Open.**
 - The corner Roll-over's second pass and its seam turn (#19505), with the fin-on-tube fixtures.
 - BL25's Open: multi-face chains, cones and tori beyond, and the both-faces roll for r38/r40.
+
+## BL45l as built (12-01)
+
+Task: bring the two costly calls left by BL45k (80 BL45k as built) near main's cost, with no
+outcome changed and no tolerance raised. 443#6 must stay built truth+pin, and 2891#6 refused
+`ssi_pair`.
+
+**What the pin does.** The pin builds both calls. Its pcurves are fitted to a sampled
+tolerance, with no interval certificate. Its tangent branch has no certified bar either. Both
+of our certificates are kept, because there is no uncertified tier: only their cost is
+changed.
+
+**443#6: cut.** The cost was the pcurve fitter's final certificate (`EdgeGap::certify`, then
+`pcurve_edge_gap`) over the loft's NURBS face. The face is rational, degree 1 by 2, a cone
+frustum between two circles. Its two edges are SSI cubics with 78,502 and 59,478 knots. The
+search cut every edge at every knot, about 920 knot pieces per fit span, each split into
+`FIRST` = 4 parts. Each part then cost a point and an interval NURBS partials evaluation. Two
+`spline_pcurve` calls took 2.42 s and 1.85 s, about 75 % of the call, nearly all of it in the
+final certify of 85 spans.
+
+The change (`gap.rs`, `gap/nurbs.rs`). On a NURBS surface, a polynomial edge of degree 2 or
+more is now cut only at its knots where it is not C1 (multiplicity at least the degree), which
+is `nurbs::breaks_c1`. A piece that crosses the other knots bounds `C''` by the hull of the
+second hodograph's control points over the spans it meets, which is `nurbs::second_over_run`:
+
+    Q1_i = p (P_(i+1) - P_i) / (U_(i+p+1) - U_(i+1))
+    Q2_i = (p - 1) (Q1_(i+1) - Q1_i) / (U_(i+p+1) - U_(i+2))
+
+Span `k`'s `C''` lies in `Q2_(k-p) ..= Q2_(k-2)` (Piegl and Tiller, *The NURBS Book*, §3.3,
+with the convex hull property). The hull is computed in interval arithmetic. The point and
+`C'` come from `jet_over::<Ivl, 1>`, whose run hull is already the first hodograph's.
+
+Why the bound holds. The chord bound `max(|D(a)|, |D(b)|) + h^2/8 sup |D''|` (and the one on
+`|D|^2`) needs `D'` absolutely continuous and `D''` bounded, not `D''` continuous. Across a knot
+where the edge is C1, `C''` may jump, but it stays within the hull on both sides. A knot where
+`C'` breaks makes a step of no length, which returns `None`: that knot is cut, as before. The
+surface side is unchanged, including the C0 lines (`c1` false: the Lipschitz bound). Every other
+curve is cut at every knot, as before: rational, degree 1, or not NURBS. So is every pcurve.
+
+Work, per call (`perf stat -e instructions:u`, filtered `t_booleans`, bd67a1bb then this
+branch back to back, `taskset -c 5`):
+
+| Call | bd67a1bb | BL45l | Change | Outcome (both) |
+|---|---|---|---|---|
+| 443#6 | 85.19e9 | 32.34e9 | -52.8e9 (-62 %) | built truth+pin |
+| 2891#6 | 98.07e9 | 98.07e9 | 0 | unsupported ssi_pair |
+
+The whole `t_booleans` corpus (363 calls, run side by side on two pinned cores) went from
+6182.4e9 to 6129.4e9 (-53.0e9), with the same outcome counts on both: 197 built truth+pin,
+8 `ssi_pair`, 90 `nurbs`, and the rest unchanged. So no other call gained work.
+
+The two certify calls fell from 1.77 s and 2.33 s to 0.78 s and 0.71 s (side-channel timers,
+not committed). Main's 3.53e9 was a refusal, so the build costs about 9x main, down from 24x.
+The rest is the fit's rounds and the face's other work.
+
+**2891#6: no correct shortcut found.** This was measured with side-channel prints, now
+reverted. The loose branch's vertices come from valley floors (`valley::piece`, which places
+each floor vertex at `err = tol`). Here `tol` is 1e-5, the coincidence, against a bar of 5e-6,
+so every one of the branch's 749 vertices carries 1e-5. The clip adds the chain's sag
+(2.46e-6), which gives 1.246e-5 and then `to_intersection` 1.49e-5. No rim span appears: no
+square classed `Rim` in the whole trace. Of about 350,000 squares classified, the `Loop` squares
+double at each level down to 2^-16, and graph and drop squares do the same at 2^-17. That
+descent is the cost. The first floor is found early, at about 45,000 budget units of about
+442,000. A refusal there would save most of the pair's work, but it is not sound as it stands,
+for three reasons:
+- a floor can still leave no output branch: it can be clipped outside the field side's
+  extent, read as a touch (a closed loop no deeper than the coincidence, SS4), or taken into a
+  lens;
+- the bar is the Boolean's, not the SSI's;
+- other callers of `general::intersect` accept a loose branch.
+
+A sound early exit needs the SSI to know that the caller's bar is hard, and a proof that the
+floor reaches a branch. Both are Open. No change was made on this path.
+
+**Decision (proposed ruling): the hodograph hull across C1 knots, in the gap search only.**
+- For: it cuts 443#6 by 62 % with the same certificate, and it touches only pieces that cross
+  knots on polynomial edges.
+- Against: the recorded bound of an edge's pcurve can differ in its last digits on any
+  polynomial many-knot edge on a NURBS face. A wide hull is also looser than the old
+  per-piece centred form on a piece of one or two spans. Those pieces are rare, because the
+  search now starts at C1 breaks, and the full difftest shows no outcome change.
+- Rejected:
+  - Extending `run_hull` in scx-nurbs to `K = 2`. That would change every caller of
+    `jet_over::<_, 2>` over runs, and its wasm and outcome surface is larger.
+  - Reusing the SSI's traced pcurve of the closed edge. That would change the keep rule for
+    closed curves on other calls, and the pcurve carries 78k knots downstream.
+- Adversarial check: is a knot of multiplicity `p - 1` (C1, `C''` jumping) bounded? Yes. The
+  hodograph's denominators there are still positive, and the hull covers both sides. The test
+  samples both sides of every knot. A C0 knot is in `breaks_c1`, and the test with a kink
+  checks that.
+
+**Tests** (scx-surface `gap::tests`, 2 added, none changed or removed):
+- `a_many_knot_cubics_second_hodograph_holds_its_second_derivative`: the hull over 20 knots
+  of a 300-span cubic holds `C''` sampled on both sides of every knot and at 201 points. It is
+  more than 10x narrower than the basis form over the same range. With no knot inside, or on a
+  rational curve, there is no hull. `breaks_c1` gives only the ends, plus the middle on a
+  kinked curve.
+- `a_many_knot_edge_off_a_nurbs_plane_is_its_height`: a 300-span cubic edge at height `h` off
+  a NURBS plane patch, with the same spline's `(x, y)` as its pcurve, so the truth is exactly
+  `h` by affine invariance. The gap holds `h` for `h` of 0 and 1e-6, with and without a C0
+  kink, at width 1e-9.
+
+**Sources.** Piegl and Tiller, *The NURBS Book*, §3.3 (derivatives of a B-spline as one of
+lower degree) and §2.2 (the convex hull property). The chord bound's weak form is the standard
+linear interpolation error for `W^{2,inf}` functions. The pin's fitter was not ported: it
+certifies nothing.
+
+**Open.**
+- 2891#6: an early refusal at a valley floor whose `tol` exceeds a hard bar, which needs the
+  bar passed into the SSI and a proof that the floor reaches a branch. Or a sharper tangent
+  foot (80 BO23f measured).
+- 443#6's remaining 32e9: the fit's rounds, and a pcurve that still cuts at every knot.
