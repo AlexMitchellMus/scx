@@ -35,6 +35,7 @@ mod loops;
 mod motion;
 mod remove;
 mod replace;
+mod seams;
 mod untrim;
 
 pub use delete::{DeleteRefusal, DeleteUnsupported, Deleted, NoClosure, delete_faces};

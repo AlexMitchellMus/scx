@@ -711,6 +711,7 @@ and a NURBS part later (coordinator ruling I).
 | SK9 | sketch | A distance near zero treated as coincidence, through solve and the rank analysis (3 rows), and the rank drop at tangency (touching loci count dof 1 where the pin counts 0; 2 rows) | PR4 | — | Opus |
 | SK10 | sketch | Missing constraint and curve kinds: circle and arc with radius, Tangent, Radius, Equal first (about 90 pin tests), then Parallel, Perpendicular, Angle, Concentric, the distances, ellipse, conic, spline (247 unsupported replay rows) | PR4 | — | Opus |
 | SK10b | sketch | First the 5 sketch_replay `differs` (scx gives other points, dof or a conflict where the pin solves): each a wrong answer to fix, or a different valid root the replay must accept by its own rule. Then SK10 slice 2: Tangent (line-arc), the point/line/circle distances, Diameter, Radius, Angle, Parallel, Perpendicular, Equal, Pierce, PatternRadius; and translate the replay scenes still marked Arc/Circle missing now that SK10 slice 1 has them (about 100 rows). | SK10 | — | Opus |
+| SK10c | sketch | The rest of SK10b: translate the 23 replay scenes still marked Arc/Circle missing, then SK10 slice 2: Tangent (line-arc), the point/line/circle distances, Diameter, Radius, Angle, Parallel, Perpendicular, Equal, Pierce, PatternRadius. Pin first: each kind's residual and seeding as solidcore writes them, each one equation with exact derivatives. Before/after scoreboard; no row costlier. | SK10b | — | Opus |
 | SK11 | sketch | Wire SK3d `scx_planar::find_profiles` into the sketch replay: the 51 rows marked profile detection compare regions found from the solved curves with the pin's. Replay-side only unless a real gap shows. | SK3d, SK10 | — | Sonnet |
 | TE0 | num (docs + tests) | Settle the soundness basis of `Trig` over `Ivl`. Either show it uses research 70's proved `fmath` rounding (and correct `trig.rs`'s "measured, not proved"), or record it as measured. If it is measured, `bound.rs`'s proved series is ported as the enclosure source for TE1/TE2 | — | — | Opus |
 | TE1 | teeth | Create the crate (layers.txt after `scx-planar`). `Flank`, `Fillet` and `HubFlank` as exact `CurveFn<2>` over `T: Trig` (`fmath`). f64 `inv` keeps `fmath` `tan a - a`. The generic evaluator uses, near the base circle, the `inv` series with a written tail bound and the alternating `u - atan u` series, branch chosen from `ends()` over `Ivl`: tighter enclosures, no `better` label. Radii and thickness closed forms. `TeethRefusal` with a `Quantity` enum, geometric causes only; `MAX_*` counts on the Budget (R8). The pressure-angle domain argued as geometric or widened | — (FT3 built); TE0 before `bound.rs` is dropped | teeth → num, nurbs, planar | Opus |
@@ -3114,6 +3115,67 @@ tangency. All of it is in `scx-sketch`.
    - the pin's `construct.rs` `seed` with its reference pose, and its `TOL` coincidence. These
      are reference and lessons only; no code was copied.
 
+## SK10b as built (11-30)
+
+First sub-step of SK10b: the sketch replay's `differs` rows (six rows from five pin tests).
+Five are resolved, one stays Open. The Arc/Circle scene translations and SK10 slice 2's kinds
+are not started (Open below).
+
+### What each differs row was and how it was resolved
+
+| Row | What scx did | Pin's rule | Resolution |
+|---|---|---|---|
+| `a_tangent_to_a_collapsed_round_curve_fails` | LM reached radius 0; rank analysis then refused a residual on the circle's axis (an unnamed degeneracy) | the solve fails a tangent whose round curve collapsed and names it | scx was wrong to return it: new `SolveError::Collapsed { best, radius, value, constraints }` when a free radius of the selected constraints ends at or below the zone; names every constraint reading that radius. Now refused-by-name. |
+| `an_arc_follows_its_constructed_centre` | ends rotated about the moved centre (LM's nearest fix) | `carry_with_seeded`: a point held on a circle whose centre the seed moved starts carried by the centre's move | the test demands positions, so the pin's rule is matched: in `reduce`, after construction, the class of each unknown coordinate of a point `OnCircle` a moved, known centre is shifted by the centre's displacement (once per class, first circle in constraint order); unknowns now start from that carried value. Now match-pin. |
+| `an_aligned_point_distance_edited_through_zero_keeps_its_side` (x2) | the point sat on the fixed one after the edit to 0; `Distance` 5 from coincident points has no direction, LM stalled and reported a conflict | `keep_sides_at_zero`: a distance between points held level/plumb is an axis distance whose side survives zero | adapter: a replay `Dist` whose points are held level or plumb (HPts/VPts or Hor/Ver of their line) becomes a signed `HorizontalDistance`/`VerticalDistance` when the start has them together, the side the last start had apart (SK10 decision 2: sides are the caller's). The solver is unchanged. Now match-pin. |
+| `the_far_corner_stays_when_the_side_a_point_is_held_on_turns` | true Euclidean least motion: the far corner rose 0.2 per step (to y 31.93) | damping weights: a coordinate of a point held on a curve weighs `SLIDE_WEIGHT = 0.01`, so it slides | the test refuses other solutions, so the pin's metric is adopted: `Objective::LeastMotion` minimises `½Σ wᵢ(xᵢ - x0ᵢ)²` with `w = 0.01` for points held by `PointOnLine`, `PointOnCircle`, `OnCircle` and `Midpoint`'s midpoint, run in scaled coordinates `y = W^½ x` (Euclidean there; the Gram, steps and line search unchanged). `Refinement::moved` stays the unweighted distance. Now match-pin. |
+| `touching_cluster_merges_are_left_to_lm#dx=32` | dof 1 where the pin wants 0 | rigid | Open (SK9 Open 2): the second-order term lies in the Jacobian's range, so the rank test needs a third-order or exact certificate. |
+
+### Decisions (proposed rulings)
+
+1. **Collapsed is a refusal, not a solution.** For: a circle of radius ≤ zone is a point, every
+   tangent/on-circle row reading it is meaningless, and the pin fails it by name; the caller gets
+   the radius variable and the constraints. Against: a caller who wants a degenerate circle loses
+   it. Adversarial: a radius legitimately set to a tiny value by `Radius` is a fixed-by-elimination
+   variable and would also trip; the check skips fixed radius variables, and `Radius` with value
+   ≤ 0 is already `BadRadius`. Only free radii are judged.
+2. **Carry before LM** (pin's rule). For: an arc translated by its centre keeps its shape and
+   needs no LM; Against: changes LM's start for such systems (measured: no replay solve needed more
+   work). Adversarial: two circles moving one point: the first in constraint
+   order wins, the class moves once, deterministic.
+3. **Aligned distance as a signed axis distance in the adapter**, not the solver. For: scx's
+   rule is that sides are the caller's (SK10 decision 2), and the replay plays the caller.
+   Against: a sketch app must make the same translation itself. Open: offer it as a helper.
+4. **Weighted least motion** (pin's metric). For: points placed relative to a curve follow it,
+   which is what a drag expects, and the pin's test rejects the Euclidean answer. Against: the
+   objective is no longer the plain nearest point; SK3c's midpoint closed form changes
+   (`a_midpoint_moves_all_three_points` now checks the weighted closed form
+   `W⁻¹Jᵀ(JW⁻¹Jᵀ)⁻¹r`, A, B += r/201, M -= 200r/201). Adversarial: a lone point on a fixed line
+   is unchanged (one scale), checked by `a_point_moves_to_the_foot_on_a_new_line`.
+
+### Work counts (side-channel, uncommitted)
+
+Over the replay's solves (318 before, 319 after): LM trials 558 to 544, least-motion trials 98
+to 87. The far-corner row's motion drops 8 to 7 trials per step; the carried arc and the aligned
+distance need no LM; no other row changes. The added code is two linear passes over the
+selected constraints per solve (carry, collapsed) and one scale per Jacobian entry in motion.
+
+### Tests
+
+New: `circles.rs::a_tangent_circle_centred_on_its_line_collapses` (typed refusal naming the
+tangent), `circles.rs::an_arc_is_carried_with_its_moved_centre` (closed-form translation).
+Changed: `motion.rs::a_midpoint_moves_all_three_points` (weighted closed form; the unweighted
+one no longer holds by design). None removed. Replay: differs 6 to 1, match-pin 18 to 22,
+refused-by-name 6 to 7, no other row changed.
+
+### Open
+
+- `touching_cluster_merges_are_left_to_lm#dx=32` (third-order rank certificate).
+- The 23 replay scenes marked `curve kind missing: Arc/Circle`.
+- SK10 slice 2 kinds: Tangent forms 10, PointCircleDistance 7, LineCircleDistance 6,
+  PointLineDistance 5, Pierce 4, Angle/Diameter/Parallel 3, CircleCircleDistance/Radius 2,
+  Equal/PatternRadius/Perpendicular 1.
+- Mirror-axis heavy weight (`MIRROR_AXIS_WEIGHT`) is not adopted; no replay row needs it yet.
 ## SK11 as built (11-30)
 
 Replay-side only: `crates/scx-difftest/tests/diff/t_sketch_replay.rs` gains `profile_cases`, `run_profile_case` and `profile_rows` (one call added to `rows()`), at the end of the file. Nothing in `scx-sketch` or `scx-planar` changed.

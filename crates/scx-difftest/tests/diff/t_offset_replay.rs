@@ -1285,11 +1285,18 @@ fn cases_countersink(v: &mut Vec<Case>) {
             Truth::Vol(volume_of(4.0) + 12.0 * PI * d * r2),
         ));
     }
+    // Past the well's foot (d > 4.5 / sqrt 2) the moved cone meets the block's floor before
+    // the well's wall, which closes (OF10's ruling, 80 "OF16 as built"): the block less the
+    // hole and the frustum under it, radius 8.5 - d sqrt 2 on the floor to 2, height
+    // 6.5 - d sqrt 2.
+    let (h, base) = (6.5 - 3.5 * r2, 8.5 - 3.5 * r2);
     v.push(case(
         "countersink-cone-moves-out-3.5-past-the-wells-foot",
         sunk(4.0),
         mv(3.5),
-        Truth::Refuse,
+        Truth::Vol(
+            19200.0 - 64.0 * PI - (PI * h / 3.0 * (base * base + 2.0 * base + 4.0) - 4.0 * PI * h),
+        ),
     ));
     for d in [-2.0, 2.0, 4.0] {
         v.push(case(

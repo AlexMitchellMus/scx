@@ -77,6 +77,7 @@ use scx_num::domain::ParamDomain;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::{Accuracy, Length, Resolution};
@@ -259,6 +260,12 @@ impl Rib {
     }
 }
 
+/// A spoke end's shape (row `BL35s`, [`FaceEnd::Cuts`]): the run-out rail, its support's
+/// edge on the end face (which goes), that edge's far vertex, the end face's and the
+/// support's next edges there and the face beyond them, and the rail's end.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Spoke(pub(crate) crate::runout::SpokeAt);
+
 /// How a blend face ends at one end of its run.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
@@ -296,6 +303,11 @@ pub enum FaceEnd {
         /// The cuts in order from rail 0's end, each with its face (boxed: the ribs make
         /// the end larger than the others).
         cuts: Box<[(FaceId, Rib)]>,
+        /// A spoke end (row `BL35s`): one end face `F` (both `faces`), a rail run out past
+        /// its support's edge's far end, and `edge` that face's next edge there; the cut
+        /// beyond `edge` (the run-out rail's piece) is a new face on `F`'s surface facing
+        /// the round. `None` for two end faces.
+        spoke: Option<Spoke>,
     },
     /// The corner step's (row `BL9`) or the overflow's (`BL16`): no rib here.
     Corner {
@@ -649,6 +661,8 @@ enum EndAt {
     Cut(VertexId, FaceId),
     /// Two end faces meeting along an edge: rail 0's face, rail 1's, and the edge.
     Cuts(VertexId, [FaceId; 2], EdgeId),
+    /// A spoke end on one face (row `BL35s`).
+    Spoke(VertexId, FaceId, crate::runout::SpokeAt),
     Corner(VertexId),
     Capped(VertexId, f64),
 }
@@ -733,6 +747,7 @@ fn face(
     // a rail that runs out at an end face (row BL35) ends where it crosses its support's
     // edge on that face; the end is then the face's cut
     let mut run_out = [None; 2];
+    let mut spokes = [None; 2];
     for (end, (v, kind)) in [verts.0, verts.1].into_iter().zip(kinds).enumerate() {
         if kind != Some(CornerKind::End(EndKind::RunsOut)) {
             continue;
@@ -747,7 +762,7 @@ fn face(
             else {
                 continue;
             };
-            let t = crate::runout::crossing(
+            let crossed = crate::runout::crossing(
                 body,
                 run,
                 k,
@@ -757,12 +772,16 @@ fn face(
                 reach,
                 budget,
                 stop,
-            )
-            .map_err(|m| match m {
-                crate::runout::Missed::NoCrossing => GeomError::RunOut { edge: e, face: f },
-                crate::runout::Missed::Exhausted(x) => GeomError::Exhausted(x),
-                crate::runout::Missed::Stopped => GeomError::Stopped,
-            })?;
+            );
+            let t = spoke_or(body, run, (k, f, v), reach, crossed, spokes.get_mut(end)).map_err(
+                |m| match m {
+                    crate::runout::Missed::NoCrossing | crate::runout::Missed::PastFar(_) => {
+                        GeomError::RunOut { edge: e, face: f }
+                    }
+                    crate::runout::Missed::Exhausted(x) => GeomError::Exhausted(x),
+                    crate::runout::Missed::Stopped => GeomError::Stopped,
+                },
+            )?;
             if let Some(slot) = r.get_mut(end) {
                 *slot = t;
             }
@@ -795,7 +814,10 @@ fn face(
             return EndAt::Capped(v, if end == 0 { ta.min(tb) } else { ta.max(tb) });
         }
         if let Some(Some(f)) = run_out.get(end) {
-            return EndAt::Cut(v, *f);
+            return match spokes.get(end).copied().flatten() {
+                Some(at) => EndAt::Spoke(v, *f, at),
+                None => EndAt::Cut(v, *f),
+            };
         }
         // a round that vanishes at the vertex (research 80 `BL52d`): no rib, both rails end
         // at the vertex (insert reads the plan's kind)
@@ -1013,7 +1035,11 @@ impl Ctx<'_> {
                             budget,
                         )?
                         .into_boxed_slice(),
+                    spoke: None,
                 },
+                EndAt::Spoke(vertex, f, at) => {
+                    self.round_spoke(&surface, &rails, end, vertex, f, at, budget)?
+                }
                 EndAt::Corner(vertex) => FaceEnd::Corner { vertex },
                 EndAt::Capped(vertex, t) => FaceEnd::Capped {
                     vertex,
@@ -1117,7 +1143,10 @@ impl Ctx<'_> {
                     rib: section(t)?,
                 },
                 EndAt::Corner(vertex) => FaceEnd::Corner { vertex },
-                EndAt::Cut(vertex, _) | EndAt::Cuts(vertex, ..) | EndAt::Capped(vertex, _) => {
+                EndAt::Cut(vertex, _)
+                | EndAt::Cuts(vertex, ..)
+                | EndAt::Capped(vertex, _)
+                | EndAt::Spoke(vertex, ..) => {
                     return Err(GeomError::PoleEnd { edge: e, vertex });
                 }
             });
@@ -1209,6 +1238,126 @@ impl Ctx<'_> {
             [rail_end(r0, end), rail_end(r1, end)],
             budget,
         )
+    }
+
+    /// A spoke end (row `BL35s`): the round cut by end face `f` from rail end to rail end
+    /// ([`Ctx::round_cut`]), split at `Q`, where `f`'s next edge `N` at the far vertex
+    /// crosses the round. `N`'s line, as far again each way as the cut and `N` are long, must
+    /// cross the round once, inside `N` and the cut, so the piece from `Q` to the run-out
+    /// rail's end is the one beyond `N`'s face `X` (on `X`'s inner side); that piece, with
+    /// the spoke and `N` from the far vertex to `Q`, bounds the new face, and the body must
+    /// leave it room ([`crate::runout::clear`]). Refused as [`GeomError::RunOut`] otherwise.
+    #[allow(clippy::too_many_arguments)]
+    fn round_spoke(
+        &self,
+        surface: &Surface,
+        rails: &[FaceRail; 2],
+        end: usize,
+        vertex: VertexId,
+        f: FaceId,
+        at: crate::runout::SpokeAt,
+        budget: &mut Budget,
+    ) -> Result<FaceEnd, GeomError> {
+        budget.charge(1)?;
+        let e = self.edge();
+        let refused = GeomError::RunOut { edge: e, face: f };
+        let reach = 4.0 * self.tol + self.run.bound();
+        let full = self.round_cut(surface, round_box(rails).as_ref(), rails, end, f, budget)?;
+        let re = round_box(rails).ok_or(refused)?;
+        let n = self.body.edge(at.across).ok_or(refused)?;
+        let scx_brep::EdgeShape::Curve { curve, interval } = n.shape() else {
+            return Err(refused);
+        };
+        let [r0, r1] = rails;
+        let q = [rail_end(r0, end), rail_end(r1, end)];
+        let span = (q[0] - q[1]).length() + interval.length();
+        let wide = Extent1d::new(interval.min() - span, interval.max() + span).ok_or(refused)?;
+        let hits =
+            scx_surface::intersect_curve(curve, &wide, surface, &re, self.res, budget, self.stop)
+                .map_err(|cause| match cause {
+                SurfaceError::Exhausted(x) => GeomError::Exhausted(x),
+                SurfaceError::Stopped => GeomError::Stopped,
+                _ => refused,
+            })?;
+        let [scx_surface::CurveSurfaceHit::Point { point: p, .. }] = hits[..] else {
+            return Err(refused);
+        };
+        // inside N, clear of its ends, and on the cut, clear of its ends
+        let ends_n = [interval.min(), interval.max()].map(|t| curve.point(t));
+        let on_n = match curve.invert_within(p, Some(interval), budget, self.stop) {
+            Ok(scx_curve::Inversion::Inside(x)) => x.distance,
+            Err(CurveError::Exhausted(x)) => return Err(GeomError::Exhausted(x)),
+            Err(CurveError::Stopped) => return Err(GeomError::Stopped),
+            _ => return Err(refused),
+        };
+        let o = full.over();
+        let tq = match full.curve().invert_within(p, Some(&o), budget, self.stop) {
+            Ok(scx_curve::Inversion::Inside(x)) if x.distance <= reach => x.at,
+            Err(CurveError::Exhausted(x)) => return Err(GeomError::Exhausted(x)),
+            Err(CurveError::Stopped) => return Err(GeomError::Stopped),
+            _ => return Err(refused),
+        };
+        let away = |a: Point3| (a - p).length() > reach;
+        let cut_ends = [o.min(), o.max()].map(|t| full.curve().point(t));
+        if !(on_n <= reach && ends_n.into_iter().chain(cut_ends).all(away)) {
+            return Err(refused);
+        }
+        let fs = self.body.face(f).ok_or(refused)?.surface();
+        let piece = |lo: f64, hi: f64| -> Result<Rib, GeomError> {
+            let over = Extent1d::new(lo, hi)
+                .filter(|x| x.length() > 0.0)
+                .ok_or(refused)?;
+            Ok(Rib {
+                curve: full.curve().clone(),
+                over,
+                on_blend: self.pcurve(full.curve(), surface, over)?,
+                on_face: Some(self.pcurve(full.curve(), fs, over)?),
+            })
+        };
+        let (lo, hi) = (piece(o.min(), tq)?, piece(tq, o.max())?);
+        // which piece ends at the run-out rail's end, and which at rail 0's
+        let r = at.end;
+        let near = |a: Point3, b: Point3| (a - b).length() <= reach;
+        let [c_lo, c_hi] = cut_ends;
+        let beyond = match (near(c_lo, r), near(c_hi, r)) {
+            (true, false) => 0,
+            (false, true) => 1,
+            _ => return Err(refused),
+        };
+        let mut region = Extent3d::hull([p, r]).ok_or(refused)?;
+        if let Some(w) = self.body.vertex(at.far) {
+            region = region.union(Extent3d::from_point(w.point()).ok_or(refused)?);
+        }
+        let low = if beyond == 0 { &lo } else { &hi };
+        let lo_over = low.over();
+        for i in 0..SPOKE_BOXES {
+            let a = lo_over.min() + lo_over.length() * (i as f64 / SPOKE_BOXES as f64);
+            let b = lo_over.min() + lo_over.length() * ((i + 1) as f64 / SPOKE_BOXES as f64);
+            let x = low.curve().enclose_over(a, b);
+            let bx = Extent3d::from_corners(
+                Point3::new(x.x.lo, x.y.lo, x.z.lo),
+                Point3::new(x.x.hi, x.y.hi, x.z.hi),
+            )
+            .ok_or(refused)?;
+            region = region.union(bx);
+        }
+        let sk = *self.run.faces().get(at.rail).ok_or(refused)?;
+        if !crate::runout::clear(self.body, &at, [sk, f], region, reach) {
+            return Err(refused);
+        }
+        let first_at_rail0 = near(c_lo, q[0]);
+        let cuts = if first_at_rail0 {
+            vec![(f, lo), (f, hi)]
+        } else {
+            vec![(f, hi), (f, lo)]
+        };
+        Ok(FaceEnd::Cuts {
+            vertex,
+            edge: at.across,
+            faces: [f, f],
+            cuts: cuts.into_boxed_slice(),
+            spoke: Some(Spoke(at)),
+        })
     }
 
     /// The round cut by two end faces that meet along `x` (row `BL14h`): `P`, where `x`
@@ -1646,6 +1795,10 @@ impl Ctx<'_> {
                         rib,
                     }
                 }
+                // a spoke end on a net is no exact section by two faces
+                EndAt::Spoke(_, f, _) => {
+                    return Err(GeomError::RibNeedsGeneral { edge: e, face: f });
+                }
                 EndAt::Cuts(vertex, faces, edge) => {
                     let general = GeomError::RibNeedsGeneral {
                         edge: e,
@@ -1659,6 +1812,7 @@ impl Ctx<'_> {
                         cuts: self
                             .round_cuts(&net, Some(&re), &rails, end, faces, edge, budget)?
                             .into_boxed_slice(),
+                        spoke: None,
                     }
                 }
                 EndAt::Corner(vertex) => FaceEnd::Corner { vertex },
@@ -1715,6 +1869,32 @@ fn analytic_rail(run: &Run, s: &Support, over: Extent1d, tol: f64) -> Option<Cur
 fn law_varies(blend: &Blend) -> bool {
     matches!(blend.size(), scx_surface::blend::Size::Law(law)
         if law.round() == scx_surface::blend::LawRound::RollingBall && law.varies())
+}
+
+/// Sub-boxes of a spoke end's lower piece in its room check (row `BL35s`).
+const SPOKE_BOXES: usize = 16;
+
+/// Rail `k`'s end at run-out vertex `v` on end face `f` from its crossing: a crossing past
+/// its support edge's far end is a spoke end (row `BL35s`, recorded in `slot`) where
+/// [`crate::runout::spoke`] holds and no other rail of the end is one, else refused.
+fn spoke_or(
+    body: &Brep,
+    run: &Run,
+    (k, f, v): (usize, FaceId, VertexId),
+    reach: f64,
+    crossed: Result<f64, crate::runout::Missed>,
+    slot: Option<&mut Option<crate::runout::SpokeAt>>,
+) -> Result<f64, crate::runout::Missed> {
+    let Err(crate::runout::Missed::PastFar(t)) = crossed else {
+        return crossed;
+    };
+    let Some(slot) = slot.filter(|s| s.is_none()) else {
+        return Err(crate::runout::Missed::NoCrossing);
+    };
+    let at = crate::runout::spoke(body, run, k, f, v, t, reach)
+        .ok_or(crate::runout::Missed::PastFar(t))?;
+    *slot = Some(at);
+    Ok(t)
 }
 
 /// The end face at an [`EndKind::OnEndFace`] vertex `v`: the one face every edge of the
