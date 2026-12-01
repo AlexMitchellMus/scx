@@ -56,6 +56,7 @@ use scx_nurbs::Approach;
 use scx_surface::Surface;
 
 use crate::chain::{curve_of, read, runs_on};
+use crate::trace::{Crossing, roll_on_next};
 use crate::{Chain, Leave, Size, Trace, TraceEnd, TraceError, leaves, sides, trace};
 
 use crate::error::PlanError;
@@ -214,6 +215,22 @@ pub struct Planned {
     bend: Bend,
     trace: Option<Trace>,
     leaves: Vec<Vec<Leave>>,
+    seams: Vec<Seam>,
+}
+
+/// Where a run rolls on across a smooth seam (row `BL47b`): run `run` ends at the crossing
+/// `at`, and the piece (face `piece`, after the chain's runs) goes on from there to the join
+/// on run `next`'s supports. The two share the section at the crossing. The piece is traced
+/// with the chain's faces ([`crate::faces`]), after the runs', so a chain refused at one of
+/// its own faces never traces it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Seam {
+    pub(crate) run: usize,
+    pub(crate) next: usize,
+    pub(crate) piece: usize,
+    pub(crate) at: Crossing,
+    pub(crate) boundary: EdgeId,
+    pub(crate) scale: f64,
 }
 
 impl Planned {
@@ -246,6 +263,69 @@ impl Planned {
     pub fn leaves(&self) -> &[Vec<Leave>] {
         &self.leaves
     }
+
+    /// Each end of run `i` that is a roll-on's section at a smooth seam (row `BL47b`): the
+    /// join vertex it is made at and the crossing's spine parameter.
+    pub(crate) fn seam_ends(&self, i: usize) -> [Option<(VertexId, f64)>; 2] {
+        let mut out = [None; 2];
+        for s in &self.seams {
+            let end = match i {
+                _ if i == s.run => s.at.end,
+                _ if i == s.piece => 1 - s.at.end,
+                _ => continue,
+            };
+            if let Some(slot) = out.get_mut(end) {
+                *slot = Some((s.at.vertex, s.at.t));
+            }
+        }
+        out
+    }
+
+    /// The chain's roll-ons past smooth seams (row `BL47b`).
+    pub(crate) fn seams(&self) -> &[Seam] {
+        &self.seams
+    }
+}
+
+/// The roll-on past the smooth leave `l` of run `k` of `t` (row `BL47b`): its seam, its
+/// piece to be face `piece`, else [`TraceError::RollOn`] by name where no link of the chain
+/// runs on from the join on the face across the seam.
+fn roll_on(
+    body: &Brep,
+    t: &Trace,
+    k: usize,
+    l: &Leave,
+    piece: usize,
+    scale: f64,
+) -> Result<Seam, TraceError> {
+    let refused = |edge| TraceError::RollOn {
+        edge,
+        boundary: l.edge(),
+        face: l.onto(),
+    };
+    let edge = t
+        .runs()
+        .get(k)
+        .map(crate::Run::edge)
+        .ok_or(TraceError::EmptyChain)?;
+    let ends = body.edge(edge).ok_or(TraceError::NoEdge { edge })?.ends();
+    let vertex = *ends.get(l.end()).ok_or_else(|| refused(edge))?;
+    let [a, b] = l.t();
+    let at = Crossing {
+        t: 0.5 * (a + b),
+        end: l.end(),
+        vertex,
+        onto: l.onto(),
+    };
+    let next = roll_on_next(body, t.runs(), k, at).ok_or_else(|| refused(edge))?;
+    Ok(Seam {
+        run: k,
+        next,
+        piece,
+        at,
+        boundary: l.edge(),
+        scale,
+    })
 }
 
 /// The plan of a blend (the module docs).
@@ -468,9 +548,11 @@ fn plan_ends(
         let Some(a) = asks.get(ask) else {
             return Err(PlanError::NoEdges { ask });
         };
+        let mut seams = Vec::new();
         let (traced, left) = match trace(body, &chain, a.size, a.section, tolerance, budget, stop) {
             Ok(mut t) => {
                 let mut left = Vec::with_capacity(t.runs().len());
+                let mut rolls = Vec::new();
                 let mut ran_out = Vec::new();
                 for (k, run) in t.runs().iter().enumerate() {
                     let mut ls = match leaves(body, run, budget, stop) {
@@ -512,14 +594,7 @@ fn plan_ends(
                     });
                     for l in ls.iter().filter(|l| l.smooth()) {
                         if !cut_at_seam(body, &ls, l, tolerance, budget, stop)? {
-                            return Err(PlanError::trace(
-                                ask,
-                                TraceError::RollOn {
-                                    edge: run.edge(),
-                                    boundary: l.edge(),
-                                    face: l.onto(),
-                                },
-                            ));
+                            rolls.push((k, *l));
                         }
                     }
                     for l in &ls {
@@ -536,6 +611,14 @@ fn plan_ends(
                 }
                 for (k, rail, end, inside) in ran_out {
                     t.run_out(k, rail, end, inside);
+                }
+                let scale = a.size.scale().mm();
+                for (k, l) in rolls {
+                    let piece = t.runs().len() + seams.len();
+                    seams.push(
+                        roll_on(body, &t, k, &l, piece, scale)
+                            .map_err(|cause| PlanError::trace(ask, cause))?,
+                    );
                 }
                 (Some(t), left)
             }
@@ -555,6 +638,7 @@ fn plan_ends(
             bend,
             trace: traced,
             leaves: left,
+            seams,
         });
     }
 
