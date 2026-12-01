@@ -9750,3 +9750,41 @@ the Boolean does (BO31).
 unsupported `input_boolean_Unsupported` to unsupported `read_pending_NonManifold`. The
 Boolean now builds the blind hole tangent to a side (four fins along the contact line), the
 writer writes it, and the reader names the edge of four uses it cannot yet build.
+
+## BO33b as built (12-01)
+
+**Cause.** The body's check holds an edge whose use passes within the pole zone of its face's
+surface (the use's reach plus the edge's, 2e-5 at default accuracies) to end at the pole
+(`PoleNotVertex`), and an edge ending there to leave it along one meridian (`DogLeg`). With
+the box face `y = -delta` at delta in (1e-5, 2e-5] the pole is no merged point (the
+coincidence is 1e-5), so the section circle ran past both poles inside the zone with no
+vertex: `draft.finish` refused all 3 ops at turn 0. At turn -pi/2 the seam crosses the face
+beside the pole, so the section was cut there; for Intersect `join_edges` then joined the two
+arcs across that two-fin vertex and the joined edge passed the pole again.
+
+**Pin.** solidcore makes a proto vertex where the trace reaches the pole and moves the end's 3D
+and UV control points onto the pole within that vertex's tolerance (`move_end_to_pole`,
+#16637). That absorbs up to delta into a tolerance: a snap, departure D under BO24 (the
+Boolean raises no tolerance), not ported. What is kept: the pole splits the section.
+
+**Built.** Stage 4 `pole_points` (faceface.rs): for each curve of a pair and each pole of
+either face's surface (a sphere's two, a cone's apex, a closed torus's) within the zone of the
+curve and at no merged point, the curve's nearest point to the pole (closed-form inversion,
+`cut_at`) becomes a new merged point on both faces when inside both, as `branches` adds
+branch points. The sections cut there; the vertex lies beside the pole, delta from it, exact
+on both surfaces, no tolerance raised, as the seam crossing at turn -pi/2 already did and the
+check certifies. `join_plan` (build.rs) leaves a vertex within the zone of a pole of a face
+the two edges bound. Backstop: a kept piece that still passes a pole within the zone with
+neither end near it is refused `BooleanUnsupported::SectionBesidePole { faces }`
+(`section_beside_pole`) instead of the draft's Defect.
+
+**Tests.** `a_box_face_beside_a_spheres_poles_cuts_its_cap_whole` un-ignored: all 42 cases
+build, the 12 former defects within 6.2e-10 of the cap's closed-form volume (Union, Subtract
+within 5e-13). The non-strict twin is unchanged. Its 96-350 s is the test's validation near the
+poles (each Boolean takes 1-9 ms here), XT12's.
+
+**Counts.** t_booleans outcomes unchanged (363 rows identical); work +128 (+0.008%) before the conics' closed-form nearest point went unpriced (as `branches`' distances are; only a B-spline's foot search is charged): with that, t_slice7's 3-sphere unions keep their 66. The scx-boolean ignored known-failure lists (algebra `known_*`) are unchanged.
+
+**Open.** A section reaching the zone on a face's boundary (point not inside both faces) is
+refused by name, not built. The pole points are found per pole by inversion of the whole curve,
+so a curve passing a pole's zone twice gets one cut there.
