@@ -15,7 +15,7 @@
 1080-fillet-sloped-basin-1-mm-rim-r4-2-edges#3 setback -
 1080-fillet-sloped-basin-1-mm-rim-r4-4-edges#3 setback -
 1080-fillet-sloped-basin-1-mm-rim-r4#3 unsupported -
-10876-fillet-ledge-convex-and-concave-edges-at-bore-r0-5#3 setback -
+10876-fillet-ledge-convex-and-concave-edges-at-bore-r0-5#3 unsupported -
 1113-chamfer-arc-top-edge-full-wall-height#3 unsupported -
 1191-fillet-both-rims-of-a-tube-top#3 built truth
 11991-chamfer-cylinder-edge-ending-on-a-round-tangent-line#0 unsupported -
@@ -46,8 +46,8 @@
 15505-chamfer-end-cap-between-two-faces-of-one-cylinder#3 setback -
 15505-chamfer-end-cap-on-one-cylinder-face#3 setback -
 1557-fillet-vertical-corners-after-bottom-rounds#3 built truth
-15768-fillet-ledge-concave-edge-beside-bore-mirror-r0-5#3 setback -
-15768-fillet-ledge-concave-edge-beside-bore-r0-5#3 setback -
+15768-fillet-ledge-concave-edge-beside-bore-mirror-r0-5#3 built truth
+15768-fillet-ledge-concave-edge-beside-bore-r0-5#3 built truth
 15858-chamfer-spline-loft-larger-end-rim#4 unsupported -
 15858-round-circle-loft-larger-end-rim#4 unsupported -
 15858-round-loft-circle-to-ellipse-rim-normal-jump-7e-11#4 unsupported -
@@ -106,7 +106,7 @@
 2852-fillet-outer-round-concentric-with-inner#3 built truth
 2893-chamfer-distance-and-angle-past-the-wall-refused#3 refused truth
 2893-chamfer-two-distances-across-the-whole-top-is-a-cone#3 built truth
-2893-chamfer-two-distances-elliptical-rim#3 failed -
+2893-chamfer-two-distances-elliptical-rim#3 built -
 2893-chamfer-two-distances-past-the-bottom#3 unsupported -
 2893-chamfer-two-distances-past-the-top-refused#3 refused truth
 2903-edited-rim-chamfer#0 built truth
@@ -184,10 +184,10 @@ cov-chamfer-concave-edge-through-up-down-joined-squares#3 unsupported -
 cov-chamfer-outer-corner-edge-of-a-shelled-box-with-a-lip#3 built truth
 cov-fillet-arc-edge-on-an-oblique-cut-of-a-bar#3 unsupported -
 cov-fillet-exact-coaxial-cones-r2#3 built truth
-cov-fillet-exact-cone-cylinder-sharing-a-ball-r1#3 failed -
+cov-fillet-exact-cone-cylinder-sharing-a-ball-r1#3 built truth
 cov-fillet-exact-cylinders-touching-at-a-point-r1#3 unsupported -
 cov-fillet-exact-oblique-plane-cone-rim-r1-5#3 built truth
-cov-fillet-exact-oblique-plane-cylinder-rim-r2#3 failed -
+cov-fillet-exact-oblique-plane-cylinder-rim-r2#3 built truth
 cov-fillet-exact-sphere-coaxial-cone-r3#3 built truth
 cov-fillet-exact-sphere-plane-rim-r2#3 built truth
 cov-fillet-g2-corner-beside-a-cylinder#3 setback -
@@ -213,7 +213,7 @@ cov-junction-boss-tilt-40-root-round#3 unsupported -
 cov-junction-tee-equal-round#3 unsupported -
 cov-junction-tee-oblique-round#3 built -
 cov-junction-tee-oblique-unequal-round#3 built -
-cov-junction-tee-offset-round#3 failed -
+cov-junction-tee-offset-round#3 built -
 cov-junction-tee-unequal-round#3 built -
 cov-junction-wedge-030-chamfer#3 built truth
 cov-junction-wedge-030-round#3 built truth
@@ -257,7 +257,7 @@ every-chamfer-pocket-rim-5-full-depth#3 built truth
 every-chamfer-pocket-rim-two-distances-2-1#3 built truth
 every-fillet-after-fillet-curvature-front-then-side-r3-partial-chain#3 unsupported -
 every-fillet-after-fillet-curvature-front-then-side-r3#3 unsupported -
-every-fillet-after-fillet-front-r3-then-vertical-r2#3 refused -
+every-fillet-after-fillet-front-r3-then-vertical-r2#3 built truth
 every-fillet-after-fillet-front-then-vertical-r2#3 built truth
 every-fillet-after-fillet-vertical-then-front-r2#3 built truth
 every-hole-both-rims-chamfer-1#3 built truth

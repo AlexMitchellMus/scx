@@ -8,7 +8,10 @@
 //!
 //! 1. **Class.** The seed blend's [`Blend::exact`] is a cylinder along a line spine, or a
 //!    torus coaxial with a circle spine, of the asked constant radius; the section is a
-//!    circle. Anything else is the general trace's ([`crate::trace`]).
+//!    circle. A chord about a circle spine (row `BL53`) is closed form too where its round is
+//!    a coaxial cone or cylinder, or a plane square to the axis: its feet and centre are one
+//!    certified station's at the edge's middle, and every rail is a coaxial circle. Anything
+//!    else is the general trace's ([`crate::trace`]).
 //! 2. **Feet.** At the edge's middle the centre is inverted on each support (a closed form
 //!    on every analytic surface); the foot must be the radius off the centre and inside its
 //!    face.
@@ -62,7 +65,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
-use scx_surface::blend::{Blend, ExactRound, Section, Size as DefSize, Support};
+use scx_surface::blend::{Blend, ExactRound, Section, Size as DefSize, StationCache, Support};
 use scx_surface::{
     Contact, CurveSurfaceHit, Sphere, Surface, SurfaceError, intersect_curve, pcurve_of,
 };
@@ -187,7 +190,10 @@ pub(crate) fn run(
     };
     let supports = blend.supports();
     let shape = match blend.section() {
-        Section::Chord => apex(ask, &side, budget, stop)?,
+        Section::Chord => match apex(ask, &side, budget, stop)? {
+            Some(shape) => Some(shape),
+            None => chord(ask, &side, budget, stop)?,
+        },
         _ => ball(ask, &side, budget, stop)?,
     };
     let Some(Shape {
@@ -610,6 +616,125 @@ fn apex(
             point: tip.1,
             uv: tip.0,
         }),
+    }))
+}
+
+/// A chamfer about a circle's axis with no pole (row `BL53`): a chord section of the circle
+/// class (both supports of revolution about the spine's axis) is the [`Cone`], [`Cylinder`]
+/// or [`Plane`] the chord between the feet sweeps ([`Blend::exact`]), and the point the feet
+/// are its offsets from (the ball's centre for a constant size) sweeps a circle coaxial with
+/// the spine. One certified station at the middle gives that point, its offsets and the
+/// feet (the same station a march would start from, so the rails keep the march's records
+/// to rounding); each foot must be its offset from the point and inside its face, and its
+/// rail is the spine's rigid copy through it. The bound is the station's, and how far each
+/// rail is off its support, off the swept point's inversion there, and off the round, and
+/// how far that inversion is off the offset, at the reach's ends and middle.
+///
+/// [`Cone`]: scx_surface::Cone
+/// [`Cylinder`]: scx_surface::Cylinder
+/// [`Plane`]: scx_surface::Plane
+fn chord(
+    ask: &Ask<'_>,
+    side: &impl Fn(usize, Point2) -> Result<UvSide, TraceError>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Shape>, TraceError> {
+    let blend = ask.blend;
+    let Curve::Circle(spine_circle) = blend.spine() else {
+        return Ok(None);
+    };
+    let spine = blend.spine();
+    let f = spine_circle.frame();
+    let (o, z) = (f.origin(), f.z().as_vec());
+    let reach = 1.0 + spine_circle.radius().mm();
+    // the round is about the spine's axis (a plane square to it): the class's axis is the
+    // spine's, so the swept point's circle and the rigid rails are coaxial with the round
+    let about = |g: &Frame| {
+        let w = g.origin() - o;
+        z.cross(g.z().as_vec()).length() <= ON_RADIUS
+            && (w - z * w.dot(z)).length() <= ON_RADIUS * reach
+    };
+    let round = match blend.exact() {
+        Some(ExactRound::Cone(k)) if about(k.frame()) => Surface::Cone(k),
+        Some(ExactRound::Cylinder(k)) if about(k.frame()) => Surface::Cylinder(k),
+        Some(ExactRound::Plane(k)) if z.cross(k.frame().z().as_vec()).length() <= ON_RADIUS => {
+            Surface::Plane(k)
+        }
+        _ => return Ok(None),
+    };
+    // a NURBS face across a support turns the run back to the general trace (below), so
+    // that is known before any work is spent on the shape
+    let nurbs = |face: FaceId| {
+        candidates(ask.body, ask.edge, face)
+            .is_ok_and(|cs| cs.iter().any(|c| matches!(c.across, Across::Nurbs(_))))
+    };
+    if ask.faces.iter().any(|&face| nurbs(face)) {
+        return Ok(None);
+    }
+    // the swept point at the middle, certified, with its offsets off each support
+    budget.charge(1)?;
+    let Ok(station) = blend.station_in(ask.tm, &mut StationCache::new()) else {
+        return Ok(None);
+    };
+    let c0 = station.centre();
+    let h = (c0 - o).dot(z);
+    let w = c0 - o - z * h;
+    let centre = Centre::Ring {
+        o: o + z * h,
+        z,
+        major: w.length(),
+    };
+    let offsets = station.offsets();
+    let [lo, hi] = ask.lims;
+    let mut rails3 = Vec::with_capacity(2);
+    // the station's feet and centre are certified to its bound of the exact ones
+    let mut bound = station.bound();
+    let mut scale = offsets[0].max(offsets[1]).max(c0.to_vec().length());
+    for (j, s) in blend.supports().iter().enumerate() {
+        let Some(&r) = offsets.get(j) else {
+            return Ok(None);
+        };
+        let Some(c) = centre.at(spine.point(ask.tm)) else {
+            return Ok(None);
+        };
+        let (Some(&uv), Some(&p)) = (station.uv().get(j), station.feet().get(j)) else {
+            return Ok(None);
+        };
+        let foot = (uv, p);
+        if !(((foot.1 - c).length() - r).abs() <= ON_RADIUS * (1.0 + r)) {
+            return Ok(None);
+        }
+        if side(j, foot.0)? != UvSide::Inside {
+            return Ok(None);
+        }
+        let Some(rail) = rigid(spine, foot.1, ask.tm) else {
+            return Ok(None);
+        };
+        for t in [lo, ask.tm, hi] {
+            let p = rail.point(t);
+            let Some(c) = centre.at(spine.point(t)) else {
+                return Ok(None);
+            };
+            let Some(g) = foot_on(s.surface(), c, None, budget, stop)? else {
+                return Ok(None);
+            };
+            let Some(k) = foot_on(&round, p, None, budget, stop)? else {
+                return Ok(None);
+            };
+            let off = ((g.1 - c).length() - r).abs();
+            bound = bound
+                .max((p - g.1).length())
+                .max((p - k.1).length())
+                .max(off);
+            scale = scale.max(p.to_vec().length());
+        }
+        rails3.push(Rail3::Curve(rail));
+    }
+    Ok(Some(Shape {
+        rails: rails3,
+        bound: up(2.0 * bound + ROUNDING * (1.0 + scale)),
+        round: None,
+        pole: None,
     }))
 }
 

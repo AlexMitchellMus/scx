@@ -1089,7 +1089,7 @@ gap heal.
 | BL14g | blend | Corner step 6g: what BL14f left refused by name (`SharpEdge` beyond a turn's one edge, `Seam` at a ratio of 3 or more, `NotLine`, `NotCircle`, setbacks with no closed form, ends, `Crowded`), listed in 80 "BL14f as built" | BL14f; BL8n for B-spline faces | — | Opus |
 | BL14h | blend | Setback corners BL14g left refused, by fillets-corpus count: Crowded ends (12), NotPlanar springs (9), G2 rail trim on procedural rails (2); then chords at turns and joins, law and conic sections, seam ratio 3 or more, NotLine (80 "BL14g as built") | BL14g | — | Opus |
 | BL14i | blend | Setback pin parity, by count in 80 "FG1 as built": `Setback Crowded` (15 t_fillets, 4 replay), then `NotPlanar` springs (11), then the `Ball Section` pair (2). Start from the pin's `blend_setback` for each, certified per 04 §1 (12-01) | BL14h | — | Opus |
-| BL14j | blend | The rest of BL14i: the other 11 Crowded calls (BL14h ends that fail inside the build), the 11 NotPlanar springs, and the Ball Section pair; the pin's solutions, certified (80 "BL14i as built") | BL14i | — | Opus |
+| BL14j | blend | The rest of BL14i: the other 11 Crowded calls (BL14h ends that fail inside the build), the 11 NotPlanar springs, and the Ball Section pair; the pin's solutions, certified (80 "BL14i as built") **12-01 parked:** group 2 (11 NotPlanar) cannot take the rounds' traced intersection as its mitre. Both rounds are tangent to the shared support, so they touch there and the rib's end is a tangential point that the tracer cannot certify. The proposed route (trace one round against the rounds' bisector, a parabolic cylinder for a line and a circle) reaches only 485 and 851-top-front-and-arc, with truth on one; it waits on BO23s (certified NURBS SSI). The attempt's patch is kept off-repo. Group 3 (G2 ball corner, 1 pin-built call) is parked as heavy for one call. | BL14i | — | Opus |
 | BL15 | blend | Corner step 7: Chamfer corners (Mitre, Facet) where the closed form holds, Swept turn, the corner roll-over (classified from the plan and `Leave` records, no second pass), End Open | BL9, BL16 | — | Opus |
 | BL16 | blend | Overflow: `plan_overflow` from the trace's `Leave` records, with ordered builds. No copy, no `overflow_first`, no `OVERFLOW_GOES_FIRST`. Where a rail leaves its face, the overflow is built, never refused. Analytic now; NURBS cases follow BL7n | BL7a, BL8c | — | Opus |
 | BL17 | blend | Sizes and sections: `Section::Chord` and chamfers (`Distances`, `DistanceAngle`), `ChordWidth`, `Size::Law` (traced as in `fillet_custom_solver`; the law is checked against the room by a certified bound, not 32 stations), and Smooth and Conic sections from BL2 on straight runs. Conic corner cells are `Unsupported` (04, 11-27) | BL8c, BL2 | — | Opus |
@@ -1149,6 +1149,10 @@ gap heal.
 | BL56b | blend | Variable-radius law kind named in the API (cross-section or rolling ball); rolling ball refused by name until the envelope exists, then built: ExactRound::Cone for a plane–plane linear law, then the characteristic circle in the net (80 "BL56 as built") | BL56 | — | Opus |
 | SE1 | brep | From research by @N3MI (near-seam fixes in the pin). Seams clear of the operation, as one shared step before per-symptom seam fixes are ported. On each closed analytic face an operation reaches, turn the seam into the widest free gap of the region it touches (exact: a frame rotation about the axis, with a certified angular hull of the loops). The region is the other operand's footprint for a boolean, the band for a blend, and the moved loops for local and offset operations. Turn the seam back on faces whose input seam is still free afterwards, keeping face ids. Step 1: survey the corpus rows with near-seam refusals or defects (booleans 6, step replay 15, defeature 3, fillets 3, cadir 1), with the pin's per-symptom fix for each, and decide the step's API and where it hooks in. Step 2: build it. Then fold the scattered seam predicates and period helpers into one each. Out of scope: closed B-spline faces, a sphere's seam reaching a pole inside the band, and footprints covering the whole turn | — | — | Opus |
 | TG1 | surface | From research by @N3MI (the pin's trim-gap bounds). Measure, don't build yet: a closed-form first try in `pcurve_edge_gap` and `curve_surface_gap` before bisection. Cut the curve, the trim and the net into Bézier pieces at common breakpoints (blossoming in outward-rounded intervals), then bound the gap by the largest numerator coefficient over the smallest denominator coefficient of the composed difference in Bernstein form. Count, over t_booleans and the blend suites, the evaluations it would save and where its bound is looser, plus extraction cost on long trims; adopt only if it is faster and no looser | — | — | Opus |
+| EC1 | correctness | Wrong-body probe from the pin's later fixes: 51 of the fixes the pin made after its pin date (11-26) mended a wrong or invalid body (booleans 8, shell/offset 11, fillet/chamfer 5, sweep/coil/revolve 10, import 7, queries 3, other 7). For each one in an operation scx has, rebuild the shape from its description as our own difftest case and run it in scx. A wrong body goes to the front of the queue; a named refusal or truth is recorded. From research by @N3MI (a survey of 1,607 edge-case fixes in the pin's history, 12-01). The list is in the coordinator's private notes, not in this repo | — | — | Sonnet probe, Opus fixes |
+| EC2 | correctness | Sampled decisions: list every place scx decides a side, a crossing, a coincidence or a classification from sample points (e.g. `scx-bodyq` side.rs's 7 fractions, `scx-boolean` faceface.rs and imprint.rs's 16, `scx-brep` check/radial.rs's 3, `scx-offset` revolved.rs's 9, `scx-check` cross.rs's 9). For each, say whether the samples only find a candidate that is then proved, or are the decision itself. Make the second kind certified, or refused when unproved, per the 12-01 rule. Also check, in the same pass, every tolerance compared with a quantity of other units (a speed or a squared distance read as a length, the pin's WR-51 and curve-check family). Estimates (mass quadrature, tessellation) are out of scope. From research by @N3MI (a survey of 1,607 edge-case fixes in the pin's history, 12-01). | — | — | Opus |
+| EC3 | tests | Trigger matrix: the recurring edge cases (a notch or hole within 1e-5 of a seam, a pole or apex on a rim, a body far from the origin, faces flush or overlapping by the tolerance, a tangent contact at one point, a feature past an edge's end) as small shapes run through every scx operation, not only the one that reported them, so one operation's fix is guarded in all. Pairs with SE1, whose seam step covers the first case. From research by @N3MI (a survey of 1,607 edge-case fixes in the pin's history, 12-01). | EC1 | — | Sonnet |
+| BO23s | boolean | Survey before building: the 99 t_booleans calls refused as `BooleanUnsupported::Nurbs` (the largest gap outside blends). For each, say where it is refused (SSI on a NURBS pair, a NURBS edge in `given`, imprint, pcurve fit, classify), what it waits on (SM9's general intersector, the fitter, the NURBS ray), and how the pin builds it. Propose build rows ordered by calls each unlocks, with BO23's own steps as the frame; the blend NURBS rows (BL7n) are counted too | BO23 | — | Opus |
 | BL57 | blend | `5300-fillet-tube-rim-as-wide-as-its-wall#3` fails the contract (`Undecided`, a zero-width rim face): drop the zero-width face; write the loop sense right where a rail is a whole circle (80 BL18 note 1's 5 bodies); never return a body that fails the contract (80 "FG1 as built") | FG1 | — | Opus |
 | BL55 | blend | `TooLarge` refused where the pin builds to truth (`every-fillet-after-fillet-front-r3-then-vertical-r2#3`: asks 2, room check says 1.49998): decide by closed form which side is right, then fix the room check after an earlier fillet (80 "FG1 as built") | FG1 | — | Opus |
 | BL58 | blend | Replay `ladder_021_round_runs_on_into_the_earlier_round`: "no edge at [60.0, 39.79, 16.0]", the pick no longer resolves after the earlier round; a test-input fix, plus replay `#fit` (2.6e-7 against a 1e-9 truth) checked by closed form (80 "FG1 as built") | FG1 | — | Sonnet |
@@ -7638,6 +7642,7 @@ scx-blend `test(free_cap) | test(cap) | test(end) | test(corner)`: 59 passed; di
 - `NotPlanar` springs (11) and the `Ball Section` pair (2): not started.
 - A free cap whose spokes lean away (new lines on the supports) instead of running along existing
   lines is not taken (BL10's held cap).
+
 ## BL56 as built (11-30)
 
 Row BL56: two wrong bodies, refused first, then built where the section could be made right.
@@ -7896,6 +7901,474 @@ The vertex geometry of the two is the same shape, so no local rule builds both. 
   - `NotStrip`/`Blocked`: the roll-over strip of BL16 (`fillet_cliff_overflow.rs`).
 - Plans mixing a setback corner with a `Leaves`.
 - Concave `Leaves`: the region would be added, not subtracted.
+## BL14j as built (12-01)
+
+**Landed (group 1 of 3: the Crowded calls, partial).** A BL14h two-end-face end whose shared
+edge `x` crosses the round exactly at one rail's end (a concave end: the crossing is on `x`'s
+extension past the corner) is now one cut on the other end face, from rail end to rail end; the
+rail's own face is left whole. This is the pin's choice for these ends: cap on the face whose
+plane holds both side edges. `geom::round_cuts` searches `x` over its interval widened by its own
+length each way (within half the rest of a period on a closed curve and within a bounded curve's
+domain), then compares the crossing `P` with the rail ends at `4 tol + run bound`: one rail's end
+gives one cut, both gives the old `Crossing` refusal, neither gives BL14h's two cuts unchanged.
+`FaceEnd::Cuts` now carries `faces: [FaceId; 2]` and a slice of one or two cuts. In insert.rs the
+ends loop reads `faces` from the end, and `cut_rib` tags a found end vertex with both end faces
+(the shared edge ends there). insert.rs `consume` and overflow.rs are untouched.
+
+**Outcomes.** t_fillets, diffed against the base run:
+- the two 15768 calls (`ledge-concave-edge-beside-bore`, `-mirror`) go from `setback Crowded` to
+  `built truth` (V = 43914.279834, the pin's);
+- 10876 goes from `setback Crowded` to `unsupported BL10: blend_corner End(AtSmooth)`. Its end now
+  builds, and the next corner (a smooth one, which the pin reaches by `roll_over_seam_end`) is
+  refused by name. Both outcomes are refusals; the rank goes from 4 to 3;
+- no other outcome changed.
+
+`fillets_count.txt` is re-blessed for those three rows. `blend_replay_count.txt` is unchanged.
+
+**Proof.** The one cut is the same exact cut by the plane face as BL14h's (`cut_between`), so it is
+Certified as before. The only new decision is `|P - q| <= 4 tol + run bound`, which uses the
+recorded bound of the round.
+
+**Not fixed, refused by name (same outcome as before).**
+- **Net crossings.** In 14755, 15505 x2 and the drafted peg x2, the round is a procedural net
+  whose crossing lies beyond the spine's bounded domain: 14755's spine is [0, 10.75] against an
+  `along` from -1.72, and the peg's spine ends at 40. In 15505, the single cut leaves face 12's
+  uv box. A trial that traced the net cut on the fitted grid and ran the net past its ends turned
+  six other refusals from `rib_needs_general` into `rib_trace`, and one unsupported call into a
+  failed `blend_trim`. It was withdrawn. These ends need the spine extended past its domain first, and meet BL7p's held net-round cut
+  (80 BL7p as built); they wait on its ruling.
+- **Overflow.** 3369, 4365 and 4369 fail as `Unrolled` in overflow.rs, which is BL36c's.
+
+**Work counts** (the budget's work per call, t_fillets release, base run against this one):
+- 4141: 2857 to 2886 (+29, the wider `x` search);
+- the two 15768 calls: 62 each (they now build);
+- every other call: unchanged.
+
+**Tests.** The corpus rows above are the body-level checks: the two 15768 calls meet their truth
+volume, and the count file asserts it. The BL14h two-cut tests (`two_end_faces`) are unchanged
+and pass.
+
+**Checks.**
+- fmt clean.
+- `cargo clippy -p scx-blend --all-targets -- -D warnings` clean.
+- nextest scx-blend: all passed.
+- difftest t_fillets (release): passed after re-bless.
+- t_blend_replay and xtask lint: see the hand-back.
+
+**Open.** The net-crossing ends (above); 10876's smooth corner (roll-over at a seam end); group 2
+(11 NotPlanar springs); group 3 (the Ball Section pair).
+
+**Sources.** The pin (`blend_corner/nx1_end.rs` multi-neighbour end, the cap on the face holding
+both side edges; `roll_over_seam_end` for 10876); BL14h as built (80).
+
+## SE1 design (12-01)
+
+From research by @N3MI: their survey of the pin's near-seam fixes (which per-symptom fix went where, and where the
+widest-gap placement, the seam turn and the turn back are each written more than once) is the basis of this design.
+This is step 1 of SE1 (survey and design, docs only). No code was written and no probe was run: the corpus survey and
+scx's own near-seam tests gave the answer a probe would have (see Survey).
+
+### Survey: corpus rows near a seam, by cause
+
+Read from the count files in `crates/scx-difftest/tests/diff/` and the kernel_cases texts (every case mentioning a seam
+or a period), each placed by cause. "Turn removes it" asks whether moving the seam of the reached face into the widest
+gap would take the case away.
+
+| Count file | Row(s) | Operation, face kind | Tool to seam | scx today | Turn removes it | Pin fix |
+|---|---|---|---|---|---|---|
+| booleans (6) | 17167 cylinder touching a sphere's seam; 17167 cylinder touching a torus seam (r10, r2-5) | boolean, sphere / torus | touching (0) | built, truth+pin | yes (the free gap is most of the turn) | #17167 vertex kept where two edges touch a seam |
+| | ladder 013 cut across a cylinder seam | boolean, cylinder | across | built | yes | none needed |
+| | sweeps 3528 revolved dome cut by a ball on its seam | boolean, revolved | across (ball at 15 degrees) | built | yes | none needed |
+| | tessellation 819 cup pocket splits wall seam | boolean, cylinder | not reached | built | not reached | none |
+| step_replay (15) | seam-only sphere and torus, cylinder seam, a periodic spline seam, `a_seam_is_moved_into_the_widest_gap_round_the_face` and others | STEP import | n/a | match-truth, or not replayed for a missing entry point (assembly records, spline input, partial torus) | not an operation; the widest-gap test is an import consumer of the same placement | `step_seam::seam_into_widest_gap` |
+| defeature_replay (3) | revolved rows with the note `revolved_no_seam_split` | defeature, revolved | n/a | match-truth | n/a (a note, not a defect) | none |
+| fillets (3) | 12060 chamfer and round of a closed shoulder at a tangent seam | blend, closed circle on a cylinder boss | at the seam, band covers the whole turn | unsupported, Corner Join(Cliff), owner BL12 | no: whole turn, out of scope | (SE1g below would place by a seam point) |
+| | 3369 fillet edge ends on a tangent seam | blend | "seam" is a tangent edge, not periodic | setback | n/a | n/a |
+| cadir_replay (1) | periodic spline's seam | import, closed B-spline | n/a | not replayed | no: B-spline, out of scope | none |
+
+Found by cause outside the seam-named rows:
+
+| Rows | Cause | Relation to the step |
+|---|---|---|
+| blend_replay: 17 tangent_rollover rows | unsupported BL16 NotPlane, owner BL25 (the Roll-over) | prerequisite only: the pin's Roll-over second pass turns the chain's cylinders' seams off it in a copy and turns them back (#19505); porting BL25 needs the step, the step alone removes none |
+| offset_replay: cone side broken by a hole, shell 2, open bottom | `Local.Unsupported.Replace.Section` (general SSI) | unconfirmed: the hole is at 85 degrees from the seam, so the seam is not the obvious cause; SE1b's first test decides it |
+| fillets: cov oblique-plane cylinder rim r2, cov cone-cylinder ball r1 (BL33 `blend_trim`), cov junction boss tilt 40 | closed rounds | whole turn: out of scope |
+| 3011, 4542, 18 external threads | closed B-spline | out of scope |
+| 1207 boss arc split at the cylinder seam, 15505 two faces of one cylinder at a ruling | tangent chain / a face boundary | not a periodic-seam cause |
+
+Totals by cause, over the 28 seam-named count-file rows: 6 boolean guards that build truth; 15 import rows (no
+operation); 3 defeature notes (match-truth); 2 whole-turn blend rows (out of scope); 1 tangent-edge "seam" (not
+periodic); 1 closed B-spline (out of scope). None is a refusal or defect that turning the seam would remove. Rows the
+step removes directly: 0. Rows it unblocks through a port: the 17 tangent_rollover rows (with BL25), and possibly the
+cone-side shell row.
+
+Why the count is 0: scx's Boolean was built after the pin's per-symptom seam fixes and does not share their cause.
+Its cellular merge works on periodic parameter boxes (`one_period`, `seams` in faceface.rs) and CO6's `seam_cut`
+splits SSI branches at seam jumps. `scx-boolean/tests/ops_cases.rs` already holds the pin's near-seam boolean cases
+as truth tests that build: a block edge grazing a tiny sphere across its seam (4.2e-6), a ball with its poles on a
+cylinder's seam, a notch passing 5e-6 to 2e-5 outside a ball's seam corner, the #18546 analogue (a round notch 9.2e-5
+rad past a cone's seam, "refused at `ssi_pair` until CO6's `seam_cut`; it now builds"), a drill grazing the seam
+vertex of a cut ball's rim, and the clipped-sphere bore with the seam turned 45 degrees. The pin's #17167, #18274,
+#18804, #18546, #22813 and #22814 fixes are therefore not owed by scx's Boolean. #23648 (a cone rim notched 1e-4 from
+its seam at r 0.1) is the one boolean case not yet in ops_cases; SE1e adds it as a guard.
+
+### scx's seam handling today, and what folds in
+
+| Where | What | Folds into the step? |
+|---|---|---|
+| `scx-num` extent1d (`periodic_wrap`, `intersect_periodic`, `contains_periodic_value`, ...), `PeriodicExtent1d`, `ParamDomain::Periodic` | interval arithmetic on a period | no: these are the step's tools (the hull is a `PeriodicExtent1d`; the gap is its `complement`) |
+| `scx-curve` chart `periods`, invert `turn_wrap` / `place_periodic` | naming a parameter in a period | no; SE1f's one period-naming helper is built on them |
+| `scx-brep` pcurve `moved_by_periods`, `seam_pair`; check/geometry `wraps`; cells `spans_a_period`; draft/heal `period`, merge of twins a period apart; finish `PeriodJump` | topology over periods | `moved_by_periods` and the heal's twin merge are reused by the turn; `wraps`/`spans_a_period` become the step's "face has a seam in u/v" test |
+| `scx-boolean` faceface `one_period`, `seams`; build `period` | cellular merge on periodic boxes | no: stays; it is why the Boolean has no near-seam defect. `seams` and `period` go to SE1f's single helpers |
+| `scx-ssi` march `seam`, field `seam_jumps` / `seam_cut` (CO6) | SSI branches across a seam | no: intersection-level, stays |
+| `scx-surface` fit_pcurve `seam_nearest`, intersect `wrap`, enclose `wrap`; `scx-bodyq` flush; `scx-mass` `face_periods`; `scx-make` sheet_blend `seam_gap` | local period wraps | SE1f: the local wraps become calls to one helper |
+| `scx-local` replace `seam` (new iso line at the period start), `ReplaceRefusal::SeamOpens`, `ReplaceUnsupported::Seam`; extend `Wraps` | local op refuses or remakes a seam | SE1d: the refusals stay as refusals for whole-turn cases; where a gap exists the step clears the seam first |
+| `scx-offset` shell direct rims (one loop, no seam or pole) | shell picks the direct route only for seam-free faces | SE1b: the step widens the direct route to faces whose seam it turned clear |
+| `scx-step` assemble/seam (adds missing seams on import) | adds a seam where import has none | no widest-gap placement; may later call the placement (not in scope) |
+| `scx-blend` closed `seam_at_end` (BL14e), trace `on_seam_at_join` (BL31) | "seam" = a smooth edge between faces | no: not periodic |
+
+No widest-gap placement or seam turn exists in scx today; the step adds one of each (one implementation, against the
+pin's three placements and two turn-backs).
+
+### The design
+
+**Home.** `scx-brep`, new module `seam.rs` (a `Draft` edit, so beside `draft/`). It needs only surfaces, curves and
+the body: no classification, no SSI, matching scx-brep's layer (01 architecture). The callers are scx-boolean,
+scx-blend, scx-offset and scx-local, all above it.
+
+**Signatures** (honest: reads take `&Brep`, the write takes `&mut Draft`):
+
+```rust
+/// Where a closed face's seam can go: the widest free gap of `region` on it (both directions of a torus).
+pub fn seam_room(body: &Brep, face: FaceId, region: &Region) -> Result<SeamRoom, SeamError>;
+/// Turn `face`'s seam(s) to `room`'s placement; face id, attributes and fates are kept.
+pub fn turn_seam(draft: &mut Draft<'_>, face: FaceId, room: &SeamRoom) -> Result<Turned, SeamError>;
+/// After the operation: turn back each turned face whose input seam position is still free on it.
+pub fn turn_back(draft: &mut Draft<'_>, turned: &[Turned]) -> Result<Vec<FaceId>, SeamError>;
+```
+
+`SeamRoom` is `Clear` (already within the gap's middle third: no turn), `Turn { u: Angle, v: Option<Angle>, gap }`,
+or a refusal reason, never a default. `Region` is `Loops` (the face's own loops: the pin's STEP use), `Footprint(Box/
+hull of another body's points)`, or `Band(the angular extent of named edges plus a margin)`. `SeamError` names the
+cases left out (below) with their cause; the caller decides whether that is a refusal of the operation or "run without
+the step" (the latter only where the operation was built and tested without it, i.e. never a fallback path to a second
+implementation: the operation simply proceeds on the input parameterisation, as it does today).
+
+**The rotation, exactly.** Every kind is turned by a rotation of its `Frame` about its axis, so the surface's point
+set is unchanged and its pcurves move by a shift (`UvMap` u' = u - a, or v' = v - b), never a refit:
+- cylinder, cone: new x = cos a x + sin a y, new y = axis x new x; u shifts by a (the cone's apex and half-angle,
+  the cylinder's radius are unchanged);
+- sphere: the same about its pole axis, u (longitude) only; v (latitude) has no seam;
+- torus: u about the axis as above; v (round the tube) by turning the tube's start: the torus's own frame has no tube
+  start of its own, so v's seam is the parameter origin b, kept as the surface's v base (the pin returns an angle and
+  keeps v within [b - 2 pi, b]); in scx this is `ParamDomain::Periodic { base: b }`, so the turn is a change of base,
+  exact by construction;
+- surface of revolution: rotate the frame about the revolution axis (the profile is carried rigidly), u shifts by a;
+  the profile parameter (v) has no seam unless the profile is closed, which is out of scope (B-spline-closed in v).
+- exactness: sin/cos of a are reduced to the nearest quarter line first (the pin's `sin_cos_deg`), so a seam put on a
+  quarter line gets exact axes, and the gap's middle is rounded to the nearest of 2^-k of a turn that stays inside
+  the gap's middle third. Points on an axis then get exact multiples of a quarter. The frame stays orthonormal to the
+  last bit because it is built from (cos, sin) of one angle, not a product of rotations.
+
+**The certified angular hull.** The angles a loop covers come from each edge's curve (its 3D form, read through the
+surface's polar angle about the axis): an exact line or circle gives its exact angular interval; a rational B-spline
+with positive weights is inside the angular hull of its control points if those points lie in an open half-plane
+through the axis (a convex combination of points in a half-plane stays in it and covers no more angles than its
+extremes: the pin's #3353 argument, Piegl-Tiller's convex-hull property). An edge whose control points do not fit a
+half-plane is split at its knots (subdivision, as the pin's `query/seam_bound.rs` does: "surfaces turning together are
+proved in long pieces") to a budget; past the budget the hull is the whole turn, which is the conservative bound
+(no gap: `SeamRoom::NoGap`), never an unproved narrower one. The loops' hull is the union (`PeriodicExtent1d::
+add_interval`), widened by the tolerance's angle at the smallest radius the edges reach (on a cone near its apex
+that widening grows; an apex inside the region is `NoGap`). The gap is the complement's widest interval. This is
+Certified by construction: every step is an exact interval or a convex-hull enclosure.
+
+**The region each operation clears.**
+- boolean: on each closed face of each operand, the other operand's footprint: the angular hull of its bounding
+  box's corners about this face's axis, cut to the face's v range (cheap, conservative); if that covers the whole
+  turn, the face is not turned (the cellular merge already handles it). The proto-vertex region (the pin's open
+  question) is narrower but known only mid-operation; the footprint is chosen because the step must run before the
+  merge, and the merge does not need it (SE1e is a guard row).
+- blend: the band, the angular hull of the asked edges' feet plus the radius at the face (the rail can lie a radius
+  away from the edge), on each closed face beside an asked edge;
+- offset and shell: the moved loops (each face's loops, which the offset moves along the normal: the angle about the
+  axis does not change for a cylinder, and for a cone it changes only through the apex, so the face's own loop hull
+  is the region);
+- local (replace, extend, offset face): the loops of the faces that move, plus each moved face's new loop if known
+  in advance.
+
+**Turn-back rule.** After the operation, for each turned face that survives under its id (fate `Same` or `Modified`),
+turn it back to its input seam angle if that angle is still free of its new loops (the hull test again, on the new
+loops). If not, the seam stays where it is and the face's new seam edges carry fresh ids with fate `Made`. The face
+id and attributes are kept either way. A face that the operation split keeps the turned seam on every piece (each
+piece's own seam test decides it); there is no rule that moves a seam back onto an edge.
+
+**Fates and names.** `turn_seam` records in `Changes`: the face `Modified` (same id, surface replaced by its turned
+form); the old seam edge `Deleted`; the new seam edge `Made` from the face; each crossed edge `Split` into two with the
+original id kept on the first piece (scx's split rule); the old seam-end vertices `Merged` into the joined edges. The
+turn back records the inverse, so a turn followed by its turn back on an untouched face is the identity in names (the
+pin's #19505 test: "face and edge names unchanged"), which is SE1a's round-trip test.
+
+**Hook points.** boolean: in `boolean()` before the merge, on the operands' copies; blend: in `blend_with` after the
+asks are read and before plan/trace; offset: `shell` and `offset_sheet` before the direct rims are chosen; local:
+`replace_faces`/`replace_open` and extend before the moved loops are built. Each hook turns back at its end.
+
+**What stays out**, named by `SeamError`:
+- `ClosedBSpline`: a closed B-spline face (#19684, #23056): no rotation is the identity on its point set;
+- `PoleInBand`: a sphere whose seam runs to a pole inside the region (#21940): a turn about the axis keeps the poles,
+  so no turn clears it;
+- `NoGap`: the region covers the whole turn (or the hull is the conservative whole turn): the operation's own crossing
+  code applies (today's path, which builds the boolean cases above);
+- `ApexInRegion`: a cone's apex inside the region (the angle is undefined there).
+
+### Work it adds, and how to count it
+
+Per closed face reached: one hull pass over its loop edges (each exact curve O(1); each B-spline edge O(control
+points), O(knots) more when split), plus the region's hull (8 box corners, or the asked edges' feet). When the face
+is `Clear` that is all. When turned: one surface replaced (O(1)), one shift of every pcurve on the face (O(edges)),
+splits of the edges the new seam crosses (usually 1 or 2), one heal join at each old seam end, and the same again
+for the turn back. On the guard rows this is a few hundred operations against an operation of 10^5-10^7. Count it per
+operation with a side-channel tally (uncommitted, as 04's measurement rule asks): faces visited, faces turned, edges
+split, pcurves shifted; and wall time of the step against the whole call over the booleans and blend_replay groups.
+The booleans group should show faces turned = 0 on nearly every row (footprints are usually away from seams), which is
+the check that the boolean hook costs only the hull pass.
+
+### For, against, adversarial check
+
+For: one placement, one turn and one turn-back, where the pin has three placements and two turn-backs (per @N3MI's
+survey); it is the prerequisite of BL25's Roll-over port (the pin's second pass turns seams, #19505) and of the
+#3353-like shell; it is exact (a frame rotation and pcurve shifts), so it cannot change a body's geometry, only its
+parameterisation; it removes a family of fuzz-reachable configurations rather than one case at a time.
+
+Against: the corpus has no row the step removes today (0 direct), because scx's Boolean already builds the pin's
+near-seam cases; a turn creates and deletes edges, so name-sensitive callers must check fates; the boolean hook adds a
+hull pass per closed face on every call for no current gain.
+
+Adversarial check. (1) "The turn changes results": the point set is unchanged, the pcurves shift exactly, and the
+turn back restores the input parameterisation where free, so the only observable change is a seam edge's position
+on faces the operation reshaped; a round-trip test (turn, turn back, compare body and names) proves it per kind.
+(2) "The hull is wrong near an apex or a pole": both are refused by name (`ApexInRegion`, `PoleInBand`), not bounded
+loosely. (3) "The boolean hook is waste": agreed for today's corpus, so SE1e builds the boolean hook last and only as
+a guard; if its counts show 0 turned faces with a measurable cost, it is dropped, and the boolean keeps its own
+periodic boxes (recorded as Open). (4) "Rounding the angle to a dyadic fraction of a turn moves the seam off the gap's
+middle": it stays inside the middle third, which keeps a third of the gap on each side; a gap narrower than three
+tolerance angles is `NoGap`.
+
+Sources: the pin (`surface/step_seam.rs`, `topology/brep/seam_turn.rs`, `offset/shell_seams.rs` (#3353),
+`blend/blend_corner/rollover.rs` (#19505), `topology/brep/local_operation.rs` `seam_gap`/`cone_seam_gap`,
+`query/seam_bound.rs`); @N3MI's survey of the pin's per-symptom fixes; Piegl and Tiller, The NURBS Book, the
+convex-hull and strong convex-hull properties of rational B-splines with positive weights. Not read in this step
+(Open, for SE1a): the permissive kernels of research 60/66 and the public Parasolid/OCCT docs on reparameterising a
+closed face's seam; SE1a reads at least one before building.
+
+### Proposed step 2 rows
+
+| Row | Scope | Target rows |
+|---|---|---|
+| SE1a | `scx-brep::seam`: `seam_room` (certified hull, gap, exact rotation per kind), `turn_seam`, `turn_back`, with fates. Truth tests: per kind, turn then turn back is the identity in body and names; a turned body passes `check` and has the same volume and area to rounding; hull tests on line, circle, rational B-spline edges, apex and pole refusals | none in the corpus (new truth tests); the pin's `step_seam` 7 and `seam_turn` tests as difftest entries where comparable |
+| SE1b | Shell and offset hook in scx-offset: seams turned clear of the moved loops before the direct rims are chosen, turned back after | the Ø100 drum with a Ø6 hole 1.7 degrees short of its seam, shelled 2 (#3353, new truth test); offset_replay cone side broken by a hole, shell 2, open bottom (first decide whether the seam is its cause) |
+| SE1c | Roll-over hook in scx-blend, as BL25's second pass needs it (the chain's cylinders' seams turned off it in the copy and back after) | the 17 tangent_rollover blend_replay rows, jointly with BL25 |
+| SE1d | Local-op hook in scx-local: replace/extend/offset face turn the moved faces' seams clear first; `SeamOpens`/`Seam` stay only for `NoGap` | a torus whose tube seam a moved loop meets (#22804, new truth test); local rows refused `Seam` today |
+| SE1e | Boolean hook in scx-boolean behind the footprint test, measured; kept only if it costs within noise on the booleans group | guards: the 6 seam rows in booleans_count, ops_cases' near-seam tests; new: a cone rim notched 1e-4 from its seam at r 0.1 (#23648) |
+| SE1f | Fold: one "face has a seam" test (from `wraps`/`spans_a_period`) and one period-naming helper; the local wraps in scx-surface, scx-bodyq, scx-mass, scx-make and scx-boolean call them | none (refactor; work counts before/after) |
+| SE1g | Whole-turn case: place the seam by a given point away from the event (the pin's `seam_point`) when the band covers the turn | fillets 12060 chamfer and round of a closed shoulder at a tangent seam (with BL12) |
+
+Open: whether the boolean hook earns its cost (SE1e decides by measurement); whether the offset cone-side row is a
+seam case at all; the v seam of a closed-profile surface of revolution (left out with closed B-splines).
+
+## BL33b as built (12-01)
+
+**Scope.** The BL33 row as written (4 bbench fillet and 1 chamfer `blend_trim` refusals) was built and accepted on 11-30. This follow-up takes the four t_fillets `Trim` calls that FG1 assigned to "BL33 (BL39)". In each, a seam or side edge of a support crosses a rail inside the rail's run, rather than at a corner, and `reend` found no vertex there. All four calls now build. The change is confined to `crates/scx-blend/src/insert.rs`.
+
+**What the pin does.** `session/original_trim.rs` splits each rail at every point where an edge of its support meets it, then trims the support edges at those points. `trim_at_creases.rs` does the same for crease edges. We keep that idea, rewritten as three steps of `Insert`:
+1. *Rail cuts at crossings.* `crossings` now covers a closed rail (one ring corner) as well as an open rail whose corner is a smooth join (`CornerKind::Join(JoinKind::Plain)`). A closed rail cuts at every edge of the corner's star that crosses inside its run. An open rail cuts only where an edge crosses strictly inside the run, not at either end. Knots go through `vertex_at`, so a crossing that lands on an existing vertex reuses it.
+2. *Chain connect.* An open rail split at a crossing leaves several pieces on the same support face. The pieces are gathered per face (`chained`) and handed to `connect` once both rails are in. `connect` now orders any number of seam blocks: from each block's end it walks the rail pieces until the next block starts, and returns `Loop` on any inconsistency. With a single block it gives the same result as before.
+3. *Own-rib section on a procedural round.* `against_rib` returned `Side` when `pcurve_of` had no closed form (a NURBS rib on the procedural round between two quadrics). When the join's section is the face's own rib run back (the same span, with both ends within the resolution of the edge's ends), the rib's own pcurve is used, reversed over the edge's interval.
+
+**Certification.**
+- A crossing comes from a 32-cell grid plus bisection of the signed offset, and is accepted only if its foot on the edge lies within the reach. That a-posteriori check is the bound. A root the grid misses leaves the old `Trim { edge, vertex }` refusal, by name. It never builds a body.
+- The own-rib pcurve applies only on an exact span match with the ends within the resolution. Every other `NoClosedForm` still refuses `Side`.
+- `connect` builds nothing it cannot close: any block that does not chain returns `Loop`.
+- Each of the four bodies passes the contract and is a sound solid.
+
+**Outcomes** (t_fillets, 307 calls; the pin is unchanged):
+
+| call | before | after | truth |
+|---|---|---|---|
+| cov-fillet-exact-oblique-plane-cylinder-rim-r2#3 | failed blend_trim | built truth, 6214.410264 | manifest (analytic) |
+| cov-fillet-exact-cone-cylinder-sharing-a-ball-r1#3 | failed blend_trim | built truth, 21765.707385 | manifest (analytic) |
+| cov-junction-tee-offset-round#3 | failed blend_trim | built, 13459.438339 (equals the pin's) | none |
+| 2893-chamfer-two-distances-elliptical-rim#3 | failed blend_trim | built, 1727.533256 (pin 1725.224872) | none |
+
+- Totals: built truth 131 → 133, built (no truth) 14 → 16, failed 4 → 0. Nothing else moved.
+- The elliptical chamfer builds under today's held-setback definition. BL54a (the pin's fixed offsets, measured once) is the row that would move it towards the pin's 1725.22; its difference here is the definition, not the trim.
+- blend_replay: unchanged (87 cases, same rows). bbench: unchanged (chamfer 27/0/0, fillet 32/6/0).
+
+**Work counts** (the t_fillets `w=` side-channel): every previously built call keeps the same count except `4332-two-distance-chamfer-of-spline-rim#3`, 9333 → 9347 (+14, 0.15%: one extra foot per open smooth-join rail end). The four new builds cost 7062, 69410, 5016 and 7672.
+
+**Tests.** I drafted a unit test, a cylinder cut by the plane z = 20 + x/2 with its rim rounded, across 12 seam angles. scx's boolean always gives a single closed rim, and it built to truth (within 3e-9) both before and after the change. So it did not reach the split case, and it was dropped. The t_fillets truth rows (oblique and cone) are the regression cover.
+
+**Open.**
+- The tee and the elliptical chamfer have no truth.
+- An open rail whose corner is not a smooth join still refuses `Trim` by name.
+
+**Sources.** The pin: `fillet_executive/session/original_trim.rs` and `trim_at_creases.rs`, read for the method only. The case JSONs' analytic truths. This doc: "FG1 as built" (the triage row), "BL33 as built", "BL54 as built".
+## BL53 as built (11-30)
+
+**Cause.** A chamfer about a circle spine whose round is a coaxial cone (the README pulley's 4 web edges, the enclosure's 4 boss feet) had no closed form in `scx-blend/src/closed.rs`: only the apex shape (a chord meeting the axis) was tried, so every such run went to the general march, whose spans are certified with Taylor interval nets (`scx_surface::blend::net`). That was ~500 ms for four circles (perf: the nets and their station solves were nearly all of it).
+
+**Built.** `closed::chord`: a chord about a circle spine whose round (`Blend::exact()`) is a cone or cylinder coaxial with the spine, or a plane square to its axis, is closed form. Its feet and centre are one Krawczyk-certified `station_in` at the edge's middle; each rail is the rigid coaxial circle through its foot; the bound is the station's bound plus the residuals (foot-to-support, foot-to-round, offset error) at the run's two ends and middle, doubled and rounded up. The rest of `closed::run` (pole check, share of tolerance, crossings, pcurves) is unchanged and decides as before; any refusal there still falls back to the march. A NURBS face across either support (which `run` always turns back) is checked before any work is charged.
+
+**Decisions.**
+1. Closed form by revolution, not a faster march. For: the section of a chamfer about a circle spine with a coaxial cone round is the same at every angle, so the rails are exact circles and one certified station proves them all; the answer is exact (volume error 0 against Pappus in the tests) and ~600x faster. Against: a new shape path in `closed.rs` is more code to keep sound; the march's certificate is more general. Adversarial check: could the rigid rail drift off its support away from the station? No for the admitted classes: support and round are both surfaces of revolution about the spine's axis (the round's axis is tested to `ON_RADIUS`; the supports must hold the foot at the residual checks), and the residuals at both ends and the middle are folded into the bound, so a non-coaxial support shows as a residual above tolerance and the run is refused by `run`'s share check, not built wrong.
+2. Circle spines only. Line-spine chords (prism edges) are already fast and keep the march; a chord whose round class is not cone/cylinder/plane keeps the march. Open below.
+3. Pin first. The pin traces a chamfer around a circle by default (746 ms on a drum rim r10 h6 chamfer 1, release, median of 5) and revolves it into a cone only under the opt-in `fillet_chamfer_cone_on_arc` (WR-421, default off; 27.5 ms; with `fillet_exact_round_classes`, WR-669, 26.5 ms; volume error 1.2e-16). Its fast path is the same algorithm class (revolve the section about the axis). scx keeps it on by default, with the station certified and the residual bound, because the certificate makes it a proof rather than a guess. scx on the same rim: 0.24 ms, volume error 0. On a hub foot (disc r10 h2 with hub r4 h6, foot chamfer 1) the pin's `fillet_edges` refused in all three modes; scx builds it in 0.27 ms.
+
+**Times** (render_svg, release, main box, 3 runs; scene, then the blend op):
+
+| scene | before | after |
+|---|---|---|
+| pulley (op 2, 4 cone chamfers) | 583.98 / 537.00 / 763.00 ms (blend 581.57 / 534.69 / 760.22) | 3.51 / 3.12 / 3.12 ms (blend 1.01 / 0.90 / 0.90) |
+| enclosure (op 14, 4 boss-foot chamfers) | 515.11 / 541.44 / 541.75 ms (blend 510.91 / 536.95 / 537.22) | 5.98 / 5.31 / 5.30 ms (slowest op now shell, 1.33-1.50 ms) |
+
+The six SVGs regenerated into `docs/assets` are byte-identical (git status clean). Pulley volume vs closed form 4.9e-16, enclosure 7.4e-16, contract ok.
+
+**Work counts** (trace budget units):
+- bbench `--no-pin fillet chamfer` (brep-bench fd392175): chamfer 24/3/0 to 27/0/0 (ball-on-plate-rim-distance-2-angle-40, -45 and capped-frustum-rim-distance-2-angle-45 no longer time out); fillet 32/6/0 unchanged. 252 runs: 1,061,386 to 57,555 units; 232 runs bit-equal, 20 runs from 1,004,308 units to 477 (closed form).
+- t_blend_replay: all 601 runs bit-equal units (51,481); tally unchanged (239 cases: built 160, differs 1, refused 17, unsupported 61).
+- t_fillets: outcomes identical on all 291 calls with a count. 277 same, 11 better (sum 27,915 to 3,259; e.g. 16019 2,345 to 35, 2797 2,857 to 35, every-hole-top-rim-chamfer-9-9-fits 4,625 to 55), 3 worse on refused closed attempts:
+
+| call | before | after | why |
+|---|---|---|---|
+| `3753-circular-pattern-of-hole-and-its-rim-chamfer#3` | 1758 | 1759 | the middle station fails (1 unit charged), march as before |
+| `every-hole-top-rim-chamfer-10-full-depth#3` | 30079 | 30117 | the rail circle touches a face across tangentially (`Contact::Tangent`), `crossings` refuses, march as before |
+| `report-peg-concave-chamfer-d2#3` | 1025 | 1072 | same: the r8 rail grazes the wall plane y=16 at t=pi/2 |
+
+A fourth (2903-original-rim-chamfer, +52) was removed by checking for a NURBS face across before the station. The `fillets_count.txt` diff (4 `22186-*#0` rows input to setback) is the same before and after this change: pre-existing drift, not re-blessed here.
+
+**Tests.** New `scx-blend/tests/cone_chamfer.rs` (bodies revolved about z, volumes against Pappus to 1e-9 relative, each run asserted closed form with no spans, bound <= 1e-9, round `ExactRound::Cone`, solid check and contract): `an_equal_chamfer_on_a_drum_rim_is_a_closed_form_cone`, `unequal_setbacks_on_a_drum_rim_hold_both_offsets`, `a_chamfer_at_a_hub_foot_fills_the_pappus_volume`, `a_chamfer_between_a_disc_and_a_cone_is_closed_form`. Changed: `tests/trace.rs` test renamed `a_ball_along_a_line_and_a_ball_or_a_chord_about_an_axis_are_closed_form`; its cone run is now asserted closed form (it was asserted marched). None removed.
+
+**Bugs.** `identify` tests `the_four_top_rounds_of_a_block_are_one_closed_chain_of_turns` and `a_tangent_line_and_arc_round_is_one_chain_of_two` fail on the base (606407be) too, with HEAD's `closed.rs` (identify.rs:167, `not_yet` expects Unsupported, remove returns Ok); not this change.
+
+**Overlap.** Only `closed.rs` (a new `chord` function and one match arm) and scx-blend tests; no overlap with BL45b or BL52a code.
+
+**Checks.** See the hand-back tail below.
+
+**Sources.** The pin's fillet solver (`p2.rs` chamfer-around-arc branch, `fillet_exact.rs`) and its fixes notes for WR-421 / WR-669, as reference; Pappus's centroid theorem (test volumes); Krawczyk's operator as already used by `station_in`; Patrikalakis and Maekawa ch. 10 (surfaces of revolution as exact blends).
+
+**Open.**
+- A rail tangent to a face across (the two worse calls above) is refused by `crossings`; a certified one-sided touch would let them close and remove the added units.
+- Chords about line spines, and rounds of other classes (torus, NURBS), still march.
+
+## BL56b as built (12-01)
+
+Step 1 of row BL56b: the variable-radius round is named on the request. The envelope is not built.
+
+**API.**
+- `scx_surface::blend::LawRound { CrossSection, RollingBall }` is a field of `Law`: `Law::new(measure, round, values, origin, scale)`, with `Law::round()` and `Law::varies()`.
+- `scx_blend::EdgeLaw::new(measure, round, values, from)` carries it into the law, and `EdgeLaw::round()` reads it back.
+- `Blend::new` refuses a law that varies and asks for `RollingBall` with `BlendError::RollingBallLaw` (name `blend_rolling_ball_law`, kind Unsupported). A constant law is the same body under either round and builds.
+- `BlendError::kind()` is now a match. `TraceError::Blend` takes its cause's kind, so this refusal lands as Unsupported rather than Refused.
+- Record: the new size tag `BallLaw = 5` (`ball_law`) holds a rolling-ball law. `Law = 3` records still read as cross-section, so FORMAT_VERSION is unchanged.
+
+**Callers.**
+- The brep-bench cases (`blend_cases.rs`) and the scx-blend tests ask for `CrossSection`.
+- `t_fillets` `fillet_variable` and `t_blend_replay` `law` ask for `RollingBall`, which is what the pin's corpus defines. BL56's refusal in the `t_fillets` recipe is removed, so the kernel now refuses by name.
+
+**Counts.** Unchanged.
+- The `t_fillets` cone row `cov-fillet-variable-box-edge-1-to-5-on-its-cone#3` stays unsupported. Its cause is now `trace_blend` (the rolling-ball round), not the recipe.
+- The `t_fillets` and `t_blend_replay` count files are not re-blessed.
+- bbench: fillet 32/6/0 and chamfer 27/0/0, the same as before. All 4 variable-radius cases that built still build.
+
+**Work.** `Blend::new` gains one enum compare, plus a scan of at most 4 values when the size is a law. Nothing else changes.
+
+**Tests.**
+- New in scx-blend `tests/law.rs`: a varying rolling-ball law (linear both ways, and cubic) is refused as `RollingBallLaw`; a constant one builds the closed-form cylinder.
+- scx-record round-trips a rolling-ball law through `ball_law`.
+
+**Next (BL56b step 2).** `ExactRound::Cone` for a plane-plane linear law, then the characteristic circle in the net (see "BL56 as built", Open).
+
+## BL54a as built (12-01)
+
+Row BL54a: chamfers on curved supports take the pin's fixed offsets.
+
+### What the pin does
+
+- Each chamfered edge is measured at its middle. An edge between two planes keeps its own wedge.
+- Any other edge takes the wedge of its chain's edges between planes (the planar anchor), counting only edges of the same chain and size.
+  - If those planar wedges differ by more than the rounding of a measured angle (64 eps / sin w), the edge keeps its own wedge and is marked conflicting.
+  - With no planar edge, it takes the narrowest wedge of the chain.
+- The sizes are turned into offsets once, at that wedge, and the chamfer is traced as an offset round.
+- Held (stationwise) setbacks are used only where the planar wedges conflict and the sizes are uniform equal distances.
+
+### What landed
+
+- `chain::measure_chain` reads each link at its middle once and gives its reading, its chain wedge and whether it conflicts. It is the pin's rule rewritten over scx's chain, with no extra budget beyond the reading `run` already made.
+- `trace::run` uses that reading, turns the sizes into offsets at the chain wedge, and keeps held setbacks only when the link conflicts or the setbacks are unequal. The BL54 check (`trace_leaves_wedge`) still guards every held run.
+- One implementation per case:
+  - equal setbacks without a conflict: fixed offsets;
+  - unequal setbacks: held until BL54b (fixed offsets fold there, see below);
+  - conflicting planar wedges: held, the pin's stationwise case.
+
+### Decision: unequal sizes stay held until BL54b
+
+- For: the tilted bar (wedge 70 to 110 degrees, sizes 1.0 and 0.6, measured at 70) folds under fixed offsets; its second setback is about -0.014 at 110. The pin avoids that with `unfolded_wedge`, which is BL54b. Without it, fixed offsets would build a folded chamfer there.
+- Against: unequal chamfers on curved supports still differ from the pin until BL54b.
+- Adversarial check: "the middle measure depends on the seam of a closed single-edge rim, so the chamfer changes with where the seam lies." True for the pin as well: it measures at the parameter middle. Matching the pin keeps the same bodies as the reference; no corpus count changed with it. A seam-free measure (the narrowest wedge over the whole edge) would differ from the pin and needs a truth case to justify it. Recorded as Open.
+
+### Deliberate test change
+
+- BL17c's tilted-bar test for equal sizes now expects fixed offsets: `an_equal_chamfer_keeps_its_offsets_where_the_wedge_varies` (tests/size.rs) checks a constant offset section whose setbacks drift with the wedge (most minus least above 1e-2). It replaces the held-setback expectation for equal sizes on purpose.
+- `a_chamfer_holds_its_setbacks_where_the_wedge_varies` (unequal sizes) is unchanged and now says why: until BL54b.
+
+### Outcome changes
+
+- t_fillets counts, t_blend_replay counts: unchanged.
+- One refusal changes its cause: `chamfer-slot-back-wall-across-a-rounded-groove-0-4#25` was unsupported at `BL16: blend_unrolled Chain`, now unsupported at `plan_trace trace_station` (edge 23, plane against the groove cylinder: the station at t = -0.253 is not proved, residual 0.069). The same failure appears with the edge's own wedge (offset 0.932) instead of the anchor (0.966), so it is the station proof of an offset round at this size, not the wedge choice. The round of r 0.9 on the same edge traces. It stays unsupported, as before; the pin builds it.
+- 14283 (equal, truth V 740832.7227): now traced with fixed offsets; still unsupported at `trace_tangent_end` (edge 17's faces meet tangentially at its end). It needs BL52b's tangent-end endgame.
+- 2893-elliptical (unequal 2-distance): stays held (BL54b) and still fails at `blend_trim`.
+- bbench chamfer: 27 built and 1 scx, row for row as before.
+
+### Work counts
+
+- `measure_chain` replaces the per-run middle reading (same count) and adds one `decide_sides` per link (no budget, no iteration). No added work on held runs.
+
+### Checks
+
+- fmt, `cargo clippy -p scx-blend --all-targets -- -D warnings`: clean.
+- Full unfiltered nextest of scx-blend: 234 of 234 pass (1 skipped).
+
+### Open
+
+- BL54b: `unfolded_wedge` for unequal sizes, then 2893-elliptical's blend_trim.
+- The station proof on the rounded-groove chamfer (above).
+- Seam dependence of the middle measure on closed single-edge rims (pin convention).
+## BL55 as built (11-30)
+
+**Which side is right: the pin.** `every-fillet-after-fillet-front-r3-then-vertical-r2#3` rounds a 40 x 30 x 20 block's top front edge 3, then the chain at x = 40 (the vertical edge, the r3 arc, the top edge along y) 2. Across the arc the ball rolls between the plane x = 40 and the r3 cylinder, its centre `3 - r` from the axis: the round is a torus of major `3 - r`, minor `r`, a spindle for `r > 1.5`. The part the face keeps is the quarter of each section toward the corner, `(3 - r) + r cos` of its angle from the axis, at least `3 - r`, so the spindle's self-crossing on the axis is never reached and the round fits up to 3; past 3 the centre's offset folds on the cylinder (`TooTight`, fits 3). Removed volume in closed form: `A(r) = (1 - pi/4) r^2` along the straight lengths 17 and 27, and over the quarter turn by Pappus `(pi/2)(3 A(r) - M(r))`, `M(r) = r^3 (5/6 - pi/4)` the corner's first moment about its side on the cylinder. At r = 2 the body is 23881.5306, which the pin's 23881.53 meets. scx's fit 1.49998 is the horn torus `r = R/2`: a limit of our surface kinds, not of the room.
+
+**How each measures the room.** The pin's room checks (`blend/round_room.rs`, `blend/band_room.rs`) run on the built faces after the build; nothing in them caps this call, and its torus (`surface/torus.rs`) takes a spindle (minor above major), so `blend/fillet_exact.rs` (`fillet_exact/rational.rs`, the torus class in `fillet_solver/p4.rs`) makes the arc's round an exact torus. scx refused through no room check: our `circle_round` (scx-surface `blend/exact.rs`) has no spindle kind (`Torus::new` refuses `minor >= major`), so the arc's round is a net (`on_net`, a `Procedural` blend). Its join rib is shared with the exact vertical round, which made the edge first as a circle; the net's end runs against that edge, so `against_rib` asked `pcurve_of(circle, procedural)`, got `NoClosedForm`, and the face was refused (`Rib`). BL42's `refit` then bisected the scale down to the last size whose arc round is exact and named it `TooLarge { fits: 1.49998 }`.
+
+**The fix (insert.rs only).** `against_rib`, on `NoClosedForm` for a `Procedural` face whose points are exactly its net (`Procedural::exact_net`, the blend kind), fits the edge's pcurve on that net (`spline_pcurve`, within the blend's tolerance, certified span by span) and records the certified bound with the use (`use_bound`, as rails do). `add_face` takes the tolerance and the budget for it; a spent budget or a stop in the end ribs now passes through instead of being renamed `Rib`. Every other refusal is unchanged.
+
+- For: the smallest change that builds the truth; the fit is certified against the face's own points; it reuses the scx-surface fitter and the rails' bound recording; no shared geometry changes.
+- Against: the pin's route, an exact spindle torus (scx-surface `Torus` and `circle_round`, with closed-form pcurves), is the better end state (smaller faces, closed forms throughout) but touches shared geometry (scx-surface, and every reader of `Torus`) and the difftested torus code; left Open below. A net face where an exact one is possible costs more downstream (booleans, mass) than a torus.
+- Adversarial: could the fit hide a wrong body? The fit refuses past the tolerance (the net's iso row and the circle must agree there) and its bound is certified, so a mismatch stays a refusal; volumes at 1.6, 2, 2.5, 2.9 and 3 meet the closed form to 4e-11 (below).
+- Sources: the pin (above); Hoschek-Lasser and Varady et al. on rolling-ball blends (the ball-centre offset and the spindle/horn torus classes); Piegl-Tiller for pcurve fitting. No other kernel source read: the question was which body is right, decided by closed form.
+
+**Built volumes** (scratch run, 1e-10 relative mass accuracy; closed form minus built): 1.4 0, 1.5 0, 1.6 3.6e-11, 2 4.4e-11, 2.5 2.5e-11, 2.9 3.6e-12, 3 0; 3.5 refused `TooTight` fits 3. Before: 1.6 and up refused `TooLarge` fits 1.49998.
+
+**Tests.** New `crates/scx-blend/tests/spindle_round.rs`: `rounds_past_half_the_earlier_radius` (1.5, 2, 2.9, 3 build the closed-form volume to 1e-9 relative; the spindles' face is the net) and `past_the_earlier_radius_is_refused` (3.5 refused naming fit 3). No test removed.
+
+**Changed rows.** `t_fillets` (re-blessed after merging main): `every-fillet-after-fillet-front-r3-then-vertical-r2#3` refused to built truth, the only row changed. `4782-fillet-two-end-verticals-past-a-full-round#3` stays refused truth. None worse. `t_blend_replay`: no row changed.
+
+**Work counts.** The new branch runs only where `pcurve_of` answered `NoClosedForm` on a `Procedural` face, which before refused the face: no call that built before reaches it, so they do no new work. bbench `--no-pin chamfer fillet` before and after: identical (59 built, every row the same). The new work is one certified pcurve fit per such join on calls that were refused before.
+
+**Checks.** `cargo fmt --all --check` clean; `cargo clippy -p scx-blend -p scx-difftest --all-targets -- -D warnings` clean; `xtask lint`: "lint: passed"; `cargo nextest run -p scx-blend` (unfiltered, after merging main): "243 tests run: 243 passed (10 slow), 1 skipped"; `t_fillets` and `t_blend_replay`: "test result: ok".
+
+### Open
+
+- An exact spindle torus (the pin's route): scx-surface `Torus` with `minor > major`, `circle_round`'s spindle class, and closed-form pcurves on it; then this face is exact and the fit above is not reached for it.
+- A net face's join whose shared edge runs *with* its rib takes the rib's own pcurve over the edge's interval; where the edge was made by an exact neighbour (a circle in angle, not the net's `v`) the parameters differ. Not reached by any case here; worth a check when nets meet exact rounds more often.
 
 ## BL36d as built (12-01)
 

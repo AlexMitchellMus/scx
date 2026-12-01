@@ -18,14 +18,17 @@
 //! a break. A law of several pieces (a B-spline with interior knots) needs the march to
 //! stop at each break and is not built (the 80 `BL17b` write-up, Open).
 //!
-//! What a [`super::Section::Circle`] of a law is (research 80 "BL56 as built"): at each
-//! station, the ball's great circle through its two feet, centred on the ball's centre, of
-//! the law's radius. It meets each support square to that support's normal at the foot, so
-//! the round is tangent along both rails. Between two planes its sections square to the
-//! edge are circles of radius `r`: the cross-section round. It is not the envelope of the
-//! balls (a rolling-ball round), which touches each ball on its characteristic circle,
-//! centred at `c - (r r' / |c'|^2) c'` and off the feet's plane where `r' != 0`. That round
-//! is another body and is not built.
+//! A law names which round it asks for ([`LawRound`], research 80 "BL56 as built" and row
+//! `BL56b`). Where the law's value varies they are different bodies with the same rails:
+//! - [`LawRound::CrossSection`]: at each station the section lies in the plane of the
+//!   ball's centre and its two feet, so a [`super::Section::Circle`] is the ball's great
+//!   circle through the feet, of the law's radius. Between two planes its sections square
+//!   to the edge are circles of radius `r`. Built.
+//! - [`LawRound::RollingBall`]: the envelope of the balls, which touches each ball on its
+//!   characteristic circle, centred at `c - (r r' / |c'|^2) c'` and off the feet's plane
+//!   where `r' != 0`. Not built: [`super::Blend::new`] refuses a varying law of this round
+//!   ([`super::BlendError::RollingBallLaw`]). A law whose values are all equal is the same
+//!   body either way and is built.
 
 use core::fmt;
 
@@ -46,10 +49,22 @@ pub enum Measure {
     ChordWidth,
 }
 
+/// Which round a varying [`Law`] asks for (module docs).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LawRound {
+    /// Each station's section in the plane of the ball's centre and its feet: the round
+    /// whose sections square to a straight edge between planes are circles of the law's
+    /// radius.
+    CrossSection,
+    /// The envelope of the balls (not built where the law varies).
+    RollingBall,
+}
+
 /// A radius or chord width varying along the spine (module docs).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Law {
     measure: Measure,
+    round: LawRound,
     values: [f64; LAW_VALUES],
     count: usize,
     origin: f64,
@@ -61,8 +76,8 @@ pub struct Law {
 const RANGE_PIECES: usize = 32;
 
 impl Law {
-    /// The law of `measure` with Bernstein values `values` (two to four, millimetres) over
-    /// `s = (t - origin) scale` (module docs).
+    /// The law of `measure` asking for `round`, with Bernstein values `values` (two to
+    /// four, millimetres) over `s = (t - origin) scale` (module docs).
     ///
     /// # Errors
     ///
@@ -71,6 +86,7 @@ impl Law {
     /// [`LawError::Map`] for an `origin` not finite or a `scale` not finite and nonzero.
     pub fn new(
         measure: Measure,
+        round: LawRound,
         values: &[f64],
         origin: f64,
         scale: f64,
@@ -91,6 +107,7 @@ impl Law {
         }
         Ok(Self {
             measure,
+            round,
             values: v,
             count,
             origin,
@@ -104,10 +121,24 @@ impl Law {
         self.measure
     }
 
+    /// Which round it asks for.
+    #[must_use]
+    pub const fn round(&self) -> LawRound {
+        self.round
+    }
+
     /// The Bernstein values, millimetres.
     #[must_use]
     pub fn values(&self) -> &[f64] {
         self.values.get(..self.count).unwrap_or(&[])
+    }
+
+    /// Whether its values differ, so the law's value varies along the spine.
+    #[must_use]
+    pub fn varies(&self) -> bool {
+        self.values()
+            .iter()
+            .any(|v| self.values().first() != Some(v))
     }
 
     /// The spine parameter where `s = 0`.
@@ -275,7 +306,14 @@ mod tests {
 
     #[test]
     fn a_linear_law_runs_between_its_values() {
-        let l = Law::new(Measure::Radius, &[1.0, 3.0], 2.0, 0.5).unwrap();
+        let l = Law::new(
+            Measure::Radius,
+            LawRound::CrossSection,
+            &[1.0, 3.0],
+            2.0,
+            0.5,
+        )
+        .unwrap();
         assert!((l.at(2.0) - 1.0).abs() < 1e-15);
         assert!((l.at(4.0) - 3.0).abs() < 1e-15);
         assert!((l.at(3.0) - 2.0).abs() < 1e-15);
@@ -284,7 +322,14 @@ mod tests {
 
     #[test]
     fn the_range_holds_every_sampled_value_and_is_tight() {
-        let l = Law::new(Measure::Radius, &[2.0, 0.5, 4.0, 1.0], 0.0, 1.0).unwrap();
+        let l = Law::new(
+            Measure::Radius,
+            LawRound::CrossSection,
+            &[2.0, 0.5, 4.0, 1.0],
+            0.0,
+            1.0,
+        )
+        .unwrap();
         let r = l.range(-0.25, 1.25).unwrap();
         let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
         for k in 0..=1000 {
@@ -300,15 +345,33 @@ mod tests {
     fn bad_laws_are_refused_by_name() {
         let name = |r: Result<Law, LawError>| r.unwrap_err().name();
         assert_eq!(
-            name(Law::new(Measure::Radius, &[1.0], 0.0, 1.0)),
+            name(Law::new(
+                Measure::Radius,
+                LawRound::CrossSection,
+                &[1.0],
+                0.0,
+                1.0
+            )),
             "law_count"
         );
         assert_eq!(
-            name(Law::new(Measure::Radius, &[1.0, 0.0], 0.0, 1.0)),
+            name(Law::new(
+                Measure::Radius,
+                LawRound::CrossSection,
+                &[1.0, 0.0],
+                0.0,
+                1.0
+            )),
             "law_not_positive"
         );
         assert_eq!(
-            name(Law::new(Measure::Radius, &[1.0, 2.0], 0.0, 0.0)),
+            name(Law::new(
+                Measure::Radius,
+                LawRound::CrossSection,
+                &[1.0, 2.0],
+                0.0,
+                0.0
+            )),
             "law_map"
         );
     }

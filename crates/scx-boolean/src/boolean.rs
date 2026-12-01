@@ -2,14 +2,14 @@
 //! [`boolean`]: the operation's signature, and the stages built so far.
 
 use scx_brep::op::{Cx, Done, Report};
-use scx_brep::{Brep, Document, Edge, Face, FaceId, Operand, Region, Shell, Vertex};
+use scx_brep::{Brep, Document, Edge, Entity, Face, FaceId, Operand, Region, Shell, Vertex};
 use scx_num::budget::{Budget, Stop};
 
 use crate::build::build;
 use crate::cells::{Labels, Rule};
 use crate::classify::{Classes, classify};
 use crate::contact::{Span, Touched, interferences};
-use crate::error::{BooleanDefect, BooleanError, BooleanRefusal};
+use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported};
 use crate::faceface::{FaceFace, face_face};
 use crate::geom::{Operands, Side};
 use crate::given::{Given, Incidences};
@@ -72,6 +72,23 @@ pub fn boolean(
         return same_body(a, op, cx);
     }
     combine(a, b, &Rule::of(op), cx)
+}
+
+/// `body` as a manifold result, for a caller that cannot take an edge contact (`BO31c`): an
+/// edge of more than two fins, which [`boolean`] builds where the operands touch along a
+/// line (D5, BO31), is refused by name as [`BooleanUnsupported::NonManifold`] at the first
+/// such edge. One pass over the edges.
+///
+/// # Errors
+///
+/// [`BooleanUnsupported::NonManifold`] at an edge of more than two fins.
+pub fn manifold(body: &Brep) -> Result<(), BooleanError> {
+    match body.edges().find(|e| e.fins().len() > 2) {
+        Some(e) => Err(BooleanError::Unsupported(BooleanUnsupported::NonManifold {
+            at: Entity::Edge(e.id()),
+        })),
+        None => Ok(()),
+    }
 }
 
 /// `a` combined with itself: the closed form, with no stage run (75 §7, BO20). A union or an
