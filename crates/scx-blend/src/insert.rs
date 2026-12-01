@@ -235,6 +235,16 @@ pub enum InsertError {
         /// What the plan named it.
         kind: CornerKind,
     },
+    /// Two blends of opposite convexity leave `vertex` along one tangent, their common face
+    /// closing to a cusp, so their rails cross before the corner
+    /// ([`CornerRoute::RailsCross`], research 80 "`BL35j` as built"): their corner is not
+    /// built with a certificate yet.
+    RailsCross {
+        /// The vertex.
+        vertex: VertexId,
+        /// The two blended edges.
+        edges: [EdgeId; 2],
+    },
     /// The chain ends on a face at a vertex of more than three edges: row `BL14g`.
     Crowded {
         /// The vertex.
@@ -415,6 +425,7 @@ impl InsertError {
             | Self::Unrolled { .. }
             | Self::LoopSense { .. }
             | Self::Corner { .. }
+            | Self::RailsCross { .. }
             | Self::Crowded { .. }
             | Self::ViaSetback { .. }
             | Self::Consumed { .. }
@@ -450,6 +461,7 @@ impl InsertError {
             Self::Unrolled { .. } => "blend_unrolled",
             Self::Crease { .. } => "blend_crease",
             Self::Corner { .. } => "blend_corner",
+            Self::RailsCross { .. } => "blend_rails_cross",
             Self::Crowded { .. } => "blend_crowded",
             Self::ViaSetback { .. } => "blend_via_setback",
             Self::Fill { .. } => "blend_setback_fill",
@@ -523,6 +535,15 @@ impl fmt::Display for InsertError {
                 f,
                 "the corner at {vertex:?} is {kind:?} (row {})",
                 self.row().unwrap_or("BL9")
+            ),
+            Self::RailsCross {
+                vertex,
+                edges: [a, b],
+            } => write!(
+                f,
+                "the blends of {a:?} and {b:?} leave {vertex:?} along one tangent, one convex \
+                 and one concave: their rails cross before the corner, which is not built \
+                 (research 80, BL35j)"
             ),
             Self::Crowded { vertex } => write!(
                 f,
@@ -1341,6 +1362,12 @@ fn refuse_corners(
                     vertex: *vertex,
                     event: *event,
                     why: *why,
+                });
+            }
+            CornerRoute::RailsCross { edges } => {
+                return Err(InsertError::RailsCross {
+                    vertex: *vertex,
+                    edges: *edges,
                 });
             }
             CornerRoute::Unsupported { event, .. } => {
