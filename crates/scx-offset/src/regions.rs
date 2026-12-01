@@ -50,7 +50,7 @@
 //! Inward only. A body the route cannot prove gives `None`, and the caller keeps the
 //! offset's own refusal.
 
-use scx_boolean::{BooleanOp, boolean, section};
+use scx_boolean::{BooleanOp, section};
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{
     Brep, Changes, EdgeId, Entity, Face, FaceId, FaceSide, Origin, RegionId, ShellId, ShellRecord,
@@ -68,7 +68,7 @@ use scx_surface::{Plane, Surface};
 
 use crate::error::OffsetError;
 use crate::join::{Join, Offset, plane_loops};
-use crate::shell::Shelled;
+use crate::shell::{Shelled, solid_boolean as boolean};
 
 /// How close two directions are to parallel (the sine of their angle).
 const PARALLEL: f64 = 1.0e-9;

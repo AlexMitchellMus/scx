@@ -8755,6 +8755,70 @@ Maekawa ch. 7 on trimmed-surface inclusion against the exact trimming curves.
 - tp_kernel_d's `None` branch can assert `Ok` (no error seen).
 - -5e-6 stays PR1i's (LooseSpan; the 12-01 ruling's no-annulus truth).
 
+## PR1i build as built (12-01)
+
+**Ruling.** 04 row 12-01 took the rule proposed above: a lying curve within the coincidence reach of a
+boundary edge along its whole length is a touch on that edge, decided against the real edge, not against
+`Path::clip`'s uv box. Nothing at or above the reach may change.
+
+**Change.** In `lying` (`crates/scx-boolean/src/faceface.rs`) a piece with an open end used to be
+`Defect(LooseSpan)` unless the closed end was a tangent point. Now a piece that runs along a boundary
+edge (the existing `judge` verdict: every sample within coincidence of that edge) and whose two ends are
+each `Place::Boundary` (new `along_ends`) is dropped as a touch: the boundary edge stands for it. The open
+end is only where the uv-box window cut the curve. The new check runs only on the path that returned
+`LooseSpan` before, so no call that built before does any new work.
+
+**Changed expectations, on purpose.**
+- `a_bore_starting_at_a_clipped_spheres_rim_opens_the_bottom` (`ops_cases.rs`): for offsets inside the
+  rim by less than the reach (here -5e-6), the expectation is now "no face at the bore's base, one flat
+  face at z=0, volume within REACH × area of the closed form", not the 1e-7 closed form with the annulus.
+  Offsets at or above the reach keep the 1e-7 check. `log.expect(&[], false)` is unchanged (PR1j).
+- New test `a_disc_a_hair_wider_than_a_coplanar_disc_joins_it_without_an_annulus`: cylinder r 10+d on
+  r 10 flush at z=0, d = 1e-9, 1e-8, 7.5e-8, 1e-7, 1e-6, both operand orders: one solid, no flat face at
+  z=0, volume within the band. Before: `Defect(LooseSpan)` on every d.
+
+**Outcomes** (release, same probe as above):
+
+| case | before (1a9bbd8f) | after |
+|---|---|---|
+| bore -5e-6, -2e-6, -1e-6, -1e-7, -1e-8 | `LooseSpan` | 4 faces, no annulus; volume rel -7.7e-7 … -1.5e-9 of the closed form, inside the band |
+| bore -1e-5, -9e-6 | builds, rel 0 | same, rel 0 |
+| bore -1.5e-5 and every larger offset | as listed in the strict run | same defects |
+| flush d = 1e-9 … 1e-7 | `LooseSpan` | 3 faces (walls merged, as the pin) |
+| flush d = 1e-6 | `LooseSpan` | builds, no annulus |
+
+The strict bore run (`expect(&[], true)`, not committed) lists 11 defects, down from 12: only the -5e-6
+`LooseSpan` cleared. The other 11 are unchanged and stay with PR1j: `Trace` at -1e-4, -2e-5, -1.5e-5,
++1.01e-5, +1.1e-5, +1.25e-5, +1.5e-5, +2e-5 and seam-turned -2e-5; `NearWithoutBoundary` at -1.25e-5;
+`Classify` at z -8, +1.25e-5.
+
+**Difftest.** `t_booleans`: one row changed, `booleans/3011-revolved-dome-1e-8-off-joined-flush-to-a-cylinder#8`
+`failed loose_span` → `built truth+pin`; none worse. `t_fillets`: no row changed by this branch (the four
+`22186-*#0` rows read `setback` instead of `input` on main too; that drift is not this change and the file
+is left as on main). `fillets/20421#8` stays `failed classify_seeds`: it fails in classification, before
+any loose span, so the rule does not reach it.
+
+**Grazing union not cleared.** `arcs_tangent_to_bowing_past_or_grazing_a_coplanar_box_face_join_whole`
+stays ignored with `Defect(LooseSpan)`. The arc's open piece is not along the edge: it starts at the
+uv-box cut where the arc re-enters the box's z face (`Place::Boundary`) and runs into the face interior
+(`Inside`), so it is a kept piece with no point at its start. Carrying that end back along the bow to the
+merged point at the bow's apex was tried: the span then closes, but the cylinder grazing the plane x=10
+gives a tangent line that splits the box's x=10 face, the edge fold keeps the arc over the box's line, and
+the coplanar splice is refused `NeedsFit` (`no_exact_pcurve`), which also breaks the non-strict test. So the
+grazing case needs a matching rule for a sub-reach cylinder–plane graze and a new merged point at the
+re-entry on the boundary edge; that is beyond this row's rule and was not kept.
+
+**Work counts** (side-channel `eprintln` at the new check, not committed): `t_booleans` + `t_fillets` 4
+calls in all, each on a case that returned `LooseSpan` before; bbench boolean 0 calls, results identical
+(scx 20/0/0, pin 20/0/0 of 37). No other path does new work.
+
+**After PR1j.** Merging main with PR1j (the bore test strict, `Log::expect_known`) keeps PR1j's strict
+form with the sub-reach branch above: the -5e-6 `LooseSpan` leaves the known list, which is now 4 defects
+(`NearWithoutBoundary` at -1.25e-5, `Trace` at +1.01e-5 and +1.1e-5, `Classify` at z -8, +1.25e-5).
+
+**Checks.** fmt, clippy `-p scx-boolean --all-targets -D warnings`, `xtask lint`, full nextest of
+scx-surface, scx-boolean, scx-make and scx-blend (counts in the hand-back), `t_booleans`, `t_fillets`.
+
 ## PR1j-e as built (12-01)
 
 **Task.** PR1j-e above: `build::one_loop` moved the holes of a face's loop split off at a vertex

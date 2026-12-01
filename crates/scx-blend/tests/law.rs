@@ -50,7 +50,7 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
-use scx_surface::blend::{Fullness, Measure, Rho, Section, SmoothOrder};
+use scx_surface::blend::{Fullness, LawRound, Measure, Rho, Section, SmoothOrder};
 use scx_surface::{NetProof, Surface};
 use scx_testkit::bodies::made;
 
@@ -269,7 +269,7 @@ const CIRCLE: f64 = 1.0 - FRAC_PI_4;
 
 fn law(measure: Measure, values: &[f64], from: VertexId) -> Size {
     let v: Vec<Length> = values.iter().map(|&x| mm(x)).collect();
-    Size::Law(EdgeLaw::new(measure, &v, from).unwrap())
+    Size::Law(EdgeLaw::new(measure, LawRound::CrossSection, &v, from).unwrap())
 }
 
 fn ask(size: Size, section: Section) -> BlendAsk {
@@ -354,6 +354,24 @@ fn a_law_that_falls_to_zero_past_the_edge_is_marched_only_where_it_holds() {
         |x| CIRCLE * r(x) * r(x),
         CIRCLE * 10.0 * (r0 * r0 + r0 * r1 + r1 * r1) / 3.0,
     );
+}
+
+#[test]
+fn a_varying_rolling_ball_law_is_refused_by_name_and_a_constant_one_builds() {
+    // the envelope of the balls is not built where the radius varies (row BL56b); with
+    // equal values it is the same body as the cross-section round
+    let v0 = top_front(&block()).1;
+    let ball = |values: &[f64]| {
+        let v: Vec<Length> = values.iter().map(|&x| mm(x)).collect();
+        Size::Law(EdgeLaw::new(Measure::Radius, LawRound::RollingBall, &v, v0).unwrap())
+    };
+    for values in [&[1.0, 2.0][..], &[2.0, 1.0], &[1.0, 3.0, 2.0]] {
+        let err = run(&block(), &[ask(ball(values), Section::Circle)]).unwrap_err();
+        assert!(format!("{err:?}").contains("RollingBallLaw"), "{err:?}");
+    }
+    let r = 1.5;
+    let m = made_face(ask(ball(&[r, r]), Section::Circle));
+    m.holds(|_| CIRCLE * r * r, CIRCLE * 10.0 * r * r);
 }
 
 #[test]
