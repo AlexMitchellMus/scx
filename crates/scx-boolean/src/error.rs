@@ -239,6 +239,16 @@ pub enum BooleanUnsupported {
         /// The faces.
         faces: [FaceId; 2],
     },
+    /// A section that passes a pole of one of its faces' surfaces (a sphere's, a cone's
+    /// apex, a closed torus's) within the pole zone, the use's reach plus the edge's, but
+    /// not through the pole's vertex: the body's check reads every point of a pcurve that
+    /// near the pole as at the pole, so the section must end at a pole vertex there, and
+    /// its pcurve could then leave its edge by up to the pass distance, more than its use's
+    /// reach, which the Boolean does not raise (BO24). `a`'s face, then `b`'s.
+    SectionBesidePole {
+        /// The faces.
+        faces: [FaceId; 2],
+    },
     /// A mass query the build needs of the result that scx-mass does not answer yet: a
     /// shell's volume sign, which places it among the regions, beside a traced edge say
     /// (73 §27). The cause is scx-mass's own; its ids are the unfinished result's.
@@ -471,6 +481,9 @@ impl BooleanError {
             Self::Unsupported(BooleanUnsupported::NonManifold { .. }) => "non_manifold",
             Self::Unsupported(BooleanUnsupported::Nesting) => "nesting",
             Self::Unsupported(BooleanUnsupported::TouchSpread { .. }) => "touch_spread",
+            Self::Unsupported(BooleanUnsupported::SectionBesidePole { .. }) => {
+                "section_beside_pole"
+            }
             Self::Unsupported(BooleanUnsupported::Mass(_)) => "mass_unsupported",
             Self::Unsupported(BooleanUnsupported::Pcurve { .. }) => "no_exact_pcurve",
             Self::Unsupported(BooleanUnsupported::HornPole { .. }) => "horn_pole",
@@ -759,6 +772,10 @@ impl fmt::Display for BooleanError {
             Self::Unsupported(BooleanUnsupported::TouchSpread { faces: [a, b] }) => write!(
                 f,
                 "operand 0 {a} and operand 1 {b}: a touch spread over more than the coincidence is not built yet"
+            ),
+            Self::Unsupported(BooleanUnsupported::SectionBesidePole { faces: [a, b] }) => write!(
+                f,
+                "operand 0 {a} and operand 1 {b}: a section passing a pole within the pole zone, not through it, is not built yet"
             ),
             Self::Unsupported(BooleanUnsupported::Mass(cause)) => write!(
                 f,

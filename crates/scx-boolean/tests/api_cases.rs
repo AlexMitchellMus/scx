@@ -373,7 +373,8 @@ fn a_box_edge_cutting_a_small_spheres_shallow_cap_or_crossing_it_twice_whole() {
 /// beside the poles (`delta` from 0.5 to 3 times twice the resolution): the common part is the
 /// cap of height `1 - delta`, and the two placements of the seam give it alike. At or inside
 /// the resolution the face may be read as passing through the poles; the answer may then miss
-/// by the slab between, at most `2 delta` times the section's area, `pi`.
+/// by the slab between, at most `2 delta` times the section's area, `pi`. Beyond it, within
+/// the pole zone (to `2e-5`), the section is cut at a vertex beside each pole (`BO33b`).
 fn poles_cases(strict: bool) {
     let res = 1e-5;
     let vs = 4.0 / 3.0 * PI;
@@ -408,7 +409,6 @@ fn a_box_face_beside_a_spheres_poles_cuts_its_cap() {
 }
 
 #[test]
-#[ignore = "BO-defect: with the face within 2e-5 of the poles (delta 1e-5 to 1.98e-5) 12 of 42 cases end in Defect(Build): the draft refuses PoleNotVertex, a section pcurve reaching the pole latitude at no vertex"]
 fn a_box_face_beside_a_spheres_poles_cuts_its_cap_whole() {
     poles_cases(true);
 }

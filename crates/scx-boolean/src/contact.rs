@@ -30,7 +30,7 @@ use scx_surface::{
 };
 
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported};
-use crate::geom::{Operands, Side, edge_foot, face_foot, recorded};
+use crate::geom::{Operands, Side, edge_foot, face_foot, read_as, recorded};
 use crate::given::{Given, Lies, false_fact, of_edge_face};
 
 /// Where on its operand a member of a contact lies.
@@ -528,13 +528,15 @@ fn ef(
             operand,
             face: f,
         }))?;
-    let res = Resolution::new(Length::from_mm(reach)).unwrap_or_else(|| ops.a.resolution());
+    // A procedural face is read through its net, the reach widened by its bound (BO32).
+    let (surface, gap) = read_as(fc.surface(), &uv_box, ops.a.resolution().zone().mm());
+    let res = Resolution::new(Length::from_mm(reach + gap)).unwrap_or_else(|| ops.a.resolution());
     let on_surface = |x| of_edge_face(x, side, e, curve, f);
     let hits = match given.edge(side, e, f) {
-        None => intersect_curve(curve, interval, fc.surface(), &uv_box, res, budget, stop)
+        None => intersect_curve(curve, interval, &surface, &uv_box, res, budget, stop)
             .map_err(on_surface)?,
         Some(lies) => {
-            match curve_on_surface(curve, interval, fc.surface(), &uv_box, res, budget, stop)
+            match curve_on_surface(curve, interval, &surface, &uv_box, res, budget, stop)
                 .map_err(on_surface)?
             {
                 OnSurface::Proved(t) | OnSurface::Isolated(t) => t

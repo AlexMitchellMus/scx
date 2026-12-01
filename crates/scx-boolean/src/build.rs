@@ -44,12 +44,12 @@ use scx_num::units::Accuracy;
 use scx_num::vector2d::Point2;
 use scx_nurbs::Approach;
 use scx_ssi::analytic::{self, Intersection};
-use scx_surface::Closed;
+use scx_surface::{Closed, Surface};
 
 use crate::cells::{self, Labels, Membership, Rule, pick};
 use crate::classify::{Classes, Joins, material_back};
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported};
-use crate::faceface::FaceFace;
+use crate::faceface::{FaceFace, poles};
 use crate::geom::{Operands, Side, recorded};
 use crate::imprint::{Imprint, loops_error, on_loop, pole_use};
 use crate::pinch;
@@ -502,7 +502,10 @@ fn merge(
         }
         if s0 == s1 {
             // One surface, so one natural normal: turned faces have material either side.
-            if turned {
+            // Faces of two operand faces on one procedural surface (a screw wall's pieces)
+            // stay as the operand had them: their joined loops would need pcurves no
+            // closed form writes and the fitter has no chart for (BO32).
+            if turned || matches!(s0, Surface::Procedural(_)) {
                 continue;
             }
         } else {
@@ -1203,6 +1206,19 @@ fn join_plan(ops: Operands<'_>, m: &Imprint, v: VertexId, e0: EdgeId, e1: EdgeId
     fa.sort();
     fb.sort();
     if fa != fb || fa.is_empty() {
+        return None;
+    }
+    // A vertex in a pole zone of a face the edges bound stays (BO33b): it is the end a use
+    // passing that near the pole needs, the joined edge would pass the pole without one.
+    let at = m.draft.vertex(v)?.point();
+    let zone = ops.a.resolution().zone().mm()
+        + ops.coincidence(recorded(first.accuracy()), recorded(second.accuracy()));
+    let beside = fa.iter().any(|&(f, _)| {
+        m.draft
+            .face(f)
+            .is_some_and(|g| poles(g.surface()).iter().any(|p| p.distance(at) <= zone))
+    });
+    if beside {
         return None;
     }
     let (
