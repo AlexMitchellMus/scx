@@ -210,6 +210,18 @@ pub enum TraceError {
         /// The boundary edge.
         boundary: EdgeId,
     },
+    /// A rail crosses a smooth (G1) seam onto face `face` (certified across the edge's
+    /// fence, row `BL47`) where the blend does not end at the crossing: the ball rolls on
+    /// onto that face, and the run past the crossing would need it as its support. Returned
+    /// by [`crate::plan`]; the roll-on itself is not built.
+    RollOn {
+        /// The traced edge.
+        edge: EdgeId,
+        /// The seam.
+        boundary: EdgeId,
+        /// The face the ball rolls on onto.
+        face: FaceId,
+    },
     /// The budget ran out.
     Exhausted(Exhausted),
     /// The caller stopped the trace.
@@ -246,7 +258,8 @@ impl TraceError {
             | Self::TangentEnd { .. }
             | Self::Folds { .. }
             | Self::LeavesWedge { .. }
-            | Self::Undecided { .. } => ErrorKind::Unsupported,
+            | Self::Undecided { .. }
+            | Self::RollOn { .. } => ErrorKind::Unsupported,
             Self::Exhausted(_) => ErrorKind::Exhausted,
             Self::Stopped => ErrorKind::Cancelled,
         }
@@ -282,6 +295,7 @@ impl TraceError {
             Self::NoCrossing { .. } => "trace_no_crossing",
             Self::Grazing { .. } => "trace_grazing",
             Self::Undecided { .. } => "trace_undecided",
+            Self::RollOn { .. } => "trace_roll_on",
             Self::Exhausted(_) => "trace_exhausted",
             Self::Stopped => "trace_stopped",
         }
@@ -371,6 +385,15 @@ impl fmt::Display for TraceError {
                 f,
                 "the rail along edge {edge:?} crosses the NURBS face across boundary edge \
                  {boundary:?}, but the crossing is not certified"
+            ),
+            Self::RollOn {
+                edge,
+                boundary,
+                face,
+            } => write!(
+                f,
+                "the rail along edge {edge:?} crosses smooth seam {boundary:?} and rolls on onto \
+                 face {face:?}: the roll-on is not built"
             ),
             Self::Exhausted(e) => write!(f, "{e}"),
             Self::Stopped => write!(f, "the trace was stopped"),

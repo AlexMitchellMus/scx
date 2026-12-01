@@ -9327,3 +9327,56 @@ the second-order form: by estimate, the mean value form is still about ±0.4 wid
   23,148 are second-order.
 - The group's run is 51-52 s, with `booleans_corpus_progress` at its record.
 - Targeted tests: 2,032 loops, 305,248 samples before, against 4,892 parts after.
+## BL47 as built (12-01)
+
+**Cause.** All 7 calls (and `1207-fillet-bar-top-edge-after-boss-arc-round-partial-chain`) failed at the proof step of `leave::patch` (`trace_undecided`). A rail on a plane reaches a G1 seam onto an earlier round given as NURBS (our importer gives 11991's R5 round as NURBS). There the round's tangent plane along the seam is the support's own plane. The rail's tangent lies in it, the columns of the Krawczyk system are coplanar at the root (a double root), and the test can never pass.
+
+**The fix: a fence (`leave/fence.rs`).** The seam is still a curve on the support. Crossing it means crossing any surface that meets the support exactly in that curve. For a line or circle edge in a plane support there is one analytic transversal:
+- a line edge gives the plane through the line that holds the support normal;
+- a circle edge gives the cylinder through the circle, about the support normal.
+
+`Leaver::leave` reads the fence by sign, exactly as it reads an analytic face across (the sign-window and root block is now `Leaver::by_forms`). The existing on-span step then proves the root lies on the edge's span. The fence is tried only where the NURBS system answered `Undecided`, and only where `sides` calls the edge smooth. A leave found this way is `Leave::smooth()`.
+- For: it is sound for any seam, because nothing about the face across is assumed. It is closed form. It costs nothing on any call that was certified before.
+- Against: it covers plane supports with line or circle seams only. A curved support or a NURBS seam stays undecided. That is every case in the corpus, and a general fence (the ruled surface of the support normal along the edge) can follow when a case needs it.
+
+**Roll-on guard (`plan.rs`, `TraceError::RollOn`, name `trace_roll_on`).** A certified smooth crossing can be an end or a roll-on.
+- **End.** In 11991 the other rail leaves at the same end onto the end face, and that face passes through the seam point. The end face cuts the round at the crossing, as before.
+- **Roll-on.** Otherwise the ball rolls on across the seam onto the round, past the crossing: 1207 ×3, every-block, and peg ×2. Here the round between the seam and the chain's join has supports (front plane, earlier round), the same as the next link's run.
+- **Why a guard.** Without it, the fence alone sent 1207 ×2 and every-block to `geom_rib_needs_general`. The plan would have cut those rounds by the round as an end face, which is the wrong body. An adversarial variant of 11991 shows the same risk: a cylinder that ends at x = 4, so the seam crossing is not at the end face.
+- **The test.** `cut_at_seam` keeps an end only where an end-face leave of the other rail passes through the seam point, within its bound plus the tolerance. Everything else is refused by name.
+
+**Why not BL36c's rim work.** BL36c's crease/boolean rim work handles planes and lines only. It subtracts an extruded region bounded by the crease. Past the seam the support is the concave NURBS round, so the extruded region is not the round's region, and the result would be wrong. The pin rolls on by retracing (`blend/tangent_rollover.rs`, `blend/fillet_tangent_rollover.rs`, `ProcessRollOver` in `blend/recovery.rs`). It detects the seam crossing, swaps the support for the face across, and retraces from the crossing. That is the design for BL47b (below).
+
+**Sources.**
+- The pin: the files above, and `blend/leave` for the crossing proof.
+- Varady et al. and Hoschek-Lasser on rolling-ball blends: a ball rolling on across a G1 seam keeps contact with the tangent continuation. This is why the piece past the seam has the next run's supports.
+- Neumaier's *Interval Methods* on Krawczyk: it cannot verify a double root, so a transversal reformulation is the standard remedy.
+- No other kernel's source was read. The fence is a closed-form construction.
+
+**Results.**
+| call | before | after |
+|---|---|---|
+| `11991-chamfer-cylinder-edge-ending-on-a-round-tangent-line#0` | `trace_undecided` | built truth, V 11930.921286 |
+| `11991-round-cylinder-edge-ending-on-a-round-tangent-line#0` | `trace_undecided` | built truth, V 11930.629054 |
+| `1207-fillet-bar-top-edge-after-boss-arc-round*` ×3 (incl. `-partial-chain`, which the pin refuses) | `trace_undecided` | `trace_roll_on` |
+| `every-block-cylinder-crease-top-edge-after-arc-round-r1` | `trace_undecided` | `trace_roll_on` |
+| `report-peg-concave-round*-then-front-round*` ×2 | `trace_undecided` | `trace_roll_on` |
+
+`t_fillets` (re-blessed after merging main): 156 built truth, 109 unsupported (2 moved from unsupported to built truth); only the two 11991 rows changed in the count file, none worse. The one `trace_undecided` left (`every-fillet-after-fillet-curvature-front-then-side-r3-partial-chain`) has no fence (its support is curved). `t_blend_replay` (re-blessed after merging main): no row changed by this branch. `ladder_012` is re-blessed `geom_rib_needs_general` over main's `trace_blend`. Main's own leave and plan code gives the same on this tree, and the new code is never entered in replay (count below), so main's line was stale.
+
+**Work counts** (throwaway prints at the fence's entry and at `cut_at_seam`, removed). On main both are 0 everywhere, because the fence is reached only where `patch::root` returned `Undecided`, which used to fail the call. After the change:
+- `t_fillets`: 9 fence entries and 8 seam tests, all on the 8 rows above.
+- `t_blend_replay`: 0 and 0.
+- bbench `--no-pin chamfer fillet`: 0 and 0, so its outcomes (59 built) cannot change.
+
+Calls that were certified before do no new work. The `by_forms` refactor moves the analytic sign-window code without changing it.
+
+**Tests.**
+- New `crates/scx-blend/tests/leave.rs` `a_smooth_seam_onto_a_nurbs_round_is_left_across_its_fence`: a wall runs tangent into a quarter cylinder of radius 5, given as NURBS. Rail at z = 3. The crossing is certified at (10, 0, 3) and the leave is smooth.
+- New `crates/scx-blend/tests/plan.rs` `a_line_asked_alone_rolls_on_across_the_smooth_seam_onto_a_nurbs_round`: the same body with the line asked alone is refused `RollOn` onto the NURBS face.
+- No test removed or changed.
+
+### Open
+
+- **BL47b, build the roll-on.** Make a second piece from the crossing t* to the chain's join. Its supports are the front plane and the earlier round, the same as the next link's run: trace it as that run, started at the crossing station. The 6 `trace_roll_on` calls go through it. Peg ×2 then also need BL52c's fade-out (`trace_tangent_end` on edge 1).
+- **A general fence** for curved supports or NURBS seams: the ruled surface of the support normal along the edge, read by the NURBS system, which is transversal there.
