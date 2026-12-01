@@ -13673,3 +13673,73 @@ No other row moved. No tolerance was raised. The 11 algebra torus cases and the 
 - Reading points within reach of a NURBS edge (the full lift's +28 calls).
 - The cost of the new thread and coil builds (4505#6 alone is 2.4e12 instructions).
 - 4683#6's Cylinder/Nurbs pair.
+
+
+## BL16q as built (12-01)
+
+**Outcome: spike only, no code merged.** The 12 `unsupported pin=built BL16: blend_unrolled
+NotLine` rows of `fillets_count.txt` stay as they are on main. No row moved, no test added,
+changed or removed. What stops each group, measured with local-only probes (reverted):
+
+- **The 11 18823 rows** (ten `chain-and-wall-window` and `chamfer-slot-wall-edge-running-on-into-a-round`).
+  The chain is edges 29 (slope), 25 (the r1 round) and 35 (the r3 groove), all against face 16,
+  the slot's inner wall (a plane). The `Off` is edge 35 on face 16: the chamfer's foot on the
+  wall lies past the slot's back wall (the plane y = -7.2811) at the edge's middle. A trial
+  that started the march at the quarters and eighths of the edge instead found the foot off the
+  wall at every one of them. So the whole last link's section lies past the back wall on the wall
+  side, and the wall rail leaves onto the back wall already on edge 25. The body truth keeps
+  only the chamfer in front of the back wall. That piece is the traced (varying, not exact)
+  sheet sectioned by the back wall's plane. The trial was dropped: it moved no row, and two
+  rows and the r0.9 row changed their refusal from `NotLine` to an unproved station at the new
+  start. Those names are less exact.
+- **`round-slot-back-wall-across-a-rounded-groove-r0-9#25`.** The `Off` is edge 23 on face 7,
+  the groove's r1 round (a cylinder). The 0.9 ball's foot is off that narrow round at the
+  edge's middle. It touches the slope and the groove, which run on tangentially from the round.
+  Truth (the case's own method) rolls the ball over the smooth top. That is the pin's tangent
+  rollover (`fillet_solver/p5`), not its crease trim. scx's crease path refuses this shape as
+  `Rollover` (80 BL36d decision 2). It reports `NotLine` here only because `section` runs first.
+
+**Does the BL36c route extend?** Not as it stands. BL36c, BL36d and BL36e take each round's
+region `W` as one section extruded or revolved. Here the section changes along the chain
+(chamfer offsets held across slope, round and groove), so no exact `W` exists (80 BL16n). The
+route would extend only with a `W` bounded by the traced sheet. That needs three pieces, none
+of which exists today:
+1. a trace on the supports continued past their faces for an `Off` link (scx-blend `trace`:
+   today the first station is refused `StartsOutside`, and the march stops when both rails have
+   exited);
+2. a solid built from the traced sheet, the two support strips between the edge and each rail
+   (here a plane, a plane, a cylinder and a cylinder) and the two end cuts (no scx-make
+   constructor takes a procedural face);
+3. `scx_boolean` subtracting it. The sheet is procedural (`traced_as` refuses a net that cannot
+   stand for it), its rails lie on the body's own faces, and its strips are coincident with the
+   body's faces. Not tried, and a shared-code risk.
+
+The pin's own method is a different one, the session's `trim_at_creases` (3787 lines) over
+`fillet_overflow.rs` (1468 lines). It sections the sheet by the faces past the cliffs, splits it
+in both faces, extends a support and sews. Porting it means a second implementation beside the
+Boolean crease trim, which 04 forbids. Neither fits in one sitting.
+
+**Not a Sampled candidate.** The 12-01 rule covers a ported method whose proof is missing.
+Here the method is missing, as BL16n found. Marking anything Sampled would need one of the
+three pieces above built first.
+
+**Proposed rows (coordinator):**
+- `BL16r`: a continued-support trace for an `Off` link (piece 1, scx-blend). It gives the sheet
+  the other two pieces need. Certified as today's march: the same spans, with no face exit.
+- `BL16s`: a sheet-bounded region `W` and the Boolean subtract (pieces 2 and 3), gated on a
+  probe of `scx_boolean` with one procedural face against planes and cylinders, coincident
+  strips included. This keeps BL36c's one implementation. If the probe fails, the alternative
+  is the pin's sheet sectioning, which needs a ruling on replacing the region route.
+- The r0.9 row belongs with the tangent rollover rows (`Rollover`, 80 BL36d), not with crease
+  trims. A small separate change would give it its exact name: check `Rollover` before
+  `section` in `crease`. Measure it over the whole of t_fillets first, since it can rename other
+  rows.
+
+**Work counts.** None: nothing changed on any path.
+
+**Checks.** Filtered t_fillets (`SCX_FILLETS_ONLY=18823`, `round-slot-back`) on main and with
+the trial. The trial and both probes are reverted. No other check was run, since no code changed.
+
+**Sources.** The pin's `blend/fillet_executive/session/trim_at_creases.rs` and
+`blend/fillet_overflow.rs` (read for the order of work and its size). The case files' own
+methods (the truth's definition of each body). "80 BL36c, BL36d, BL36e, BL16n as built".
