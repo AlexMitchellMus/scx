@@ -7447,7 +7447,7 @@ Open:
 
 - fmt: clean.
 - `cargo clippy -p scx-blend --all-targets -- -D warnings`: clean.
-- Full unfiltered nextest of scx-blend: 227 of 229 pass. The two failures, `identify::the_four_top_rounds_of_a_block_are_one_closed_chain_of_turns` and `identify::a_tangent_line_and_arc_round_is_one_chain_of_two`, also fail on the base (0c80c4ba) and are not caused by this change.
+- Full unfiltered nextest of scx-blend: 227 of 229 pass. The two failures, `identify::the_four_top_rounds_of_a_block_are_one_closed_chain_of_turns` and `identify::a_tangent_line_and_arc_round_is_one_chain_of_two`, also fail on the base (0c80c4ba) and are not caused by this change. After merging main, `identify`, `hole_rim`, `rim_full_width`, `insert` and the wedge unit test pass (37 of 37), with fmt and clippy clean.
 - t_fillets and t_blend_replay counts: unchanged.
 - bbench chamfer: 27 built and 1 scx, row for row as base.
 - `cargo doc` of scx-blend with `-D warnings` already fails on main for links in corner.rs, geom.rs, insert.rs and lib.rs; nothing new from this change.
