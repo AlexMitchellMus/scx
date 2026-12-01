@@ -15115,7 +15115,12 @@ Sampled result and no new Owed kind.
 purpose: it is the 1207 shape, a line asked alone running on into an unasked arc. None
 removed.
 
-**Perf.** See the counts below.
+**Work counts** (instructions:u, filtered `SCX_FILLETS_ONLY`, one pinned core, twice each, main
+89ee31a3 against the branch after merging it). 1207-…-partial-chain: 793,287,112 / 793,286,793
+against 793,139,769 / 793,139,827, 0.02 % less. The new code runs only where `roll_on` refuses:
+3 fillets rows reach it. The whole `t_fillets`, run once each on a shared host (load about 130
+on 24 cores), took 51.4 s on main and 62.4 s on the branch; at that load the wall time is noise,
+and the per-row counts are the measure.
 
 **Sources.** scx-blend `plan.rs` (`roll_on`, `unasked_run_on`), `error.rs`; spike only:
 `trace/roll_on.rs`, `insert.rs`, `scx_local::replace_faces`. The pin's 1207 refusal wording was
