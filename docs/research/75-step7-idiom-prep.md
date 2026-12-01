@@ -10071,3 +10071,82 @@ release. The full sweep stays as `every_case_of_a_ball_with_its_poles_near_a_rol
   the same on main e8c2b23a. The full run was not repeated after the narrowing.
 - The bounded `faces_cross` sample test (above).
 - Build the lying piece through the pole's star, and lift the refusal.
+
+## BO32e as built (12-01)
+
+**Question.** BO32d (with BO32b's `bend_over`) raised `diff t_booleans` from 6.057e12 to
+6.216e12 instructions (+2.6%), not split by call. Which calls pay it, and is any of it work
+added to calls whose outcome is unchanged?
+
+**Method.** A local, uncommitted counter in `t_booleans`' worker loop: a per-thread
+`instructions:u` hardware counter (perf_event_open, user space only, inherited by child
+threads) read around each call's scx side (`scx_run`: the Boolean plus the volume and area of
+what it built) and, separately, around the pin's side. Both trees (before: 475323fc, the
+merge's first parent; after: 77f1ca6e) built in debug as for BO32d, run on the same host at
+the same time, each pinned (`taskset`) to its own set of 8 cores. A per-thread counter is
+not disturbed by the other threads, so pinning to one core was not needed for the per-call
+counts. Whole-test `perf stat -e instructions:u` of the same runs: 6.031e12 before, 6.190e12
+after (+1.584e11), which is BO32d's +1.59e11 again. The outcome table each run writes
+(`booleans_outcomes.txt`) was compared line by line.
+
+**Split.** 363 calls.
+
+| Part | Calls | Change (instructions) |
+|---|---|---|
+| (a) new outcome | 2 | +1.5880e11 |
+| (b) outcome unchanged | 361 | -1.5e7 (179 up, 183 down, 1 equal; largest +1.4e6 and -7.6e6) |
+| pin side (code unchanged) | 363 | -3.6e8 |
+
+The 361 unchanged outcomes are byte-identical in the two tables (the scx line, volume and area
+printed to 9 decimals, and the pin line). (b) sums to a small decrease, spread both ways with
+no call above 1.4e6 up, which is below the run-to-run spread the pin's own side shows with
+identical code (-3.6e8 in all, up to 1e7 on one call). `bend_over` and `pole_edge_along` add
+no measurable work to any call whose outcome stayed the same.
+
+**Top 10 calls by change** (scx side, instructions):
+
+| Call | Before | After | Change |
+|---|---|---|---|
+| `ladder/06-threads/021-internal-rp-1-2#6` | 1.945e9 | 1.604e11 | +1.58e11 (new: `ssi_pair` refusal to built truth+pin) |
+| `ladder/06-threads/023-external-1-2-npt#6` | 1.561e9 | 1.868e9 | +3.07e8 (new: `ssi_pair` to `nurbs`, a later stage) |
+| `threads/4726-fine-pitch-m48x0.75-thread-25-mm#6` | 1.092e10 | 1.091e10 | -7.61e6 |
+| `sweeps/2005-closed-sweep-twisted-cut-inside-a-torus#6` | 9.926e9 | 9.923e9 | -2.89e6 |
+| `fillets/report-fillet-g2-corner-of-bar-running-into-cylinder-outside-setback#6` | 3.202e10 | 3.202e10 | -2.48e6 |
+| `threads/4191-box-joined-over-modelled-thread#6` | 4.608e9 | 4.610e9 | +1.41e6 |
+| `ladder/05-holes-and-taps/012-crossing-tapped-holes-offset#6` | 8.334e10 | 8.334e10 | -1.36e6 |
+| `booleans/5126-join-menger-sponge-level-3#60` | 1.818e10 | 1.818e10 | -1.34e6 |
+| `booleans/3455-join-of-64-separate-pegs#192` | 3.924e9 | 3.922e9 | -1.24e6 |
+| `threads/5146-join-m23x1-threaded-shaft-onto-wider-base#6` | 2.148e9 | 2.149e9 | +9.75e5 |
+
+**(a), the price of new builds.** All of the +2.6% is two calls whose outcome changed; 99.8%
+of it is one new build, the internal Rp 1/2 pipe thread (021), which now builds and matches
+both truth and the pin. Its 1.6e11 is 82 times its old refusal's cost. A perf record of that
+call alone (DWARF call graphs, debug) puts the scx side's samples at: the test's own volume
+of the built body 46%, its area 29%, the Boolean 25% (`meet` 14%, `interfere_pairs` 7%);
+`bend_over` is 0.02% of the samples and `pole_edge_along` does not appear. So three quarters
+of the new build's cost is the difftest measuring the threaded body's mass properties over
+its NURBS and procedural faces, not the Boolean; about 4e10 is the Boolean itself (the pin
+takes 2.4e10 for the same call). 023 now gets past `ssi_pair` and stops at `nurbs`, costing
+3.1e8 more.
+
+**(b), the cost on unchanged outcomes.** None measurable, so nothing to cut. `bend_over` runs
+only where a branch's all-chords bound is over the bar (BO32b counted 28 halvings over
+t_booleans and t_slice together), and `pole_edge_along` costs one filter per pair per pole
+and a foot only for a candidate edge point; neither shows in any unchanged call.
+
+**Decision: no code change.** For: a gate on the cheap preconditions (skip `bend_over`
+when `on_n` alone is over the bar, or when `need <= 0`; skip `pole_edge_along` when neither
+face has a pole) would cut work that the counts show is not there, and the first two would
+change the `on_surface` value handed on with a branch over the bar, which the caller judges,
+so the outcome tables would have to be proved again for no gain. Against: a branch over the
+bar with `need <= 0` still pays the full 2^11 boxes; the corpus has no such call today.
+Adversarial check: could the counter miss work (threads it does not see)? It inherits into
+child threads, and the whole-test totals agree with the per-call sums (scx 1.008e12 to
+1.167e12, +1.588e11; whole test +1.584e11).
+
+**Checks.** Docs only; no code changed, so no fmt, clippy, nextest or difftest run was due
+beyond the two measurement runs above (each `booleans_corpus_progress` passed:
+`test result: ok. 1 passed`).
+
+**Open.** If the corpus ever holds many threaded builds, the difftest's own volume and area
+of procedural and NURBS bodies is where the time goes (scx-mass), not the Boolean.
