@@ -194,7 +194,7 @@ fn chord_on_the_rim_is_an_exact_cone() {
 }
 
 #[test]
-fn a_ball_along_a_line_or_about_an_axis_is_closed_form_and_a_chord_is_marched() {
+fn a_ball_along_a_line_and_a_ball_or_a_chord_about_an_axis_are_closed_form() {
     // research 80 OF4f: the rails are the spine's rigid copies through the feet, nothing is
     // marched, and the bound is at rounding (`check_rails` holds the rails to it)
     let body = block();
@@ -205,9 +205,9 @@ fn a_ball_along_a_line_or_about_an_axis_is_closed_form_and_a_chord_is_marched() 
     assert!(run.bound() <= 1e-9, "bound {}", run.bound());
     let torus = rim(5.0, 4.0, 1.0, Section::Circle);
     assert!(torus.closed_form() && torus.bound() <= 1e-9);
-    // a chord's cone is not this class: the general trace takes it
+    // a chord about the axis is a coaxial cone (row BL53): closed form too
     let cone = rim(5.0, 4.0, 1.0, Section::Chord);
-    assert!(!cone.closed_form() && !cone.spans().is_empty());
+    assert!(cone.closed_form() && cone.spans().is_empty() && cone.bound() <= 1e-9);
 }
 
 /// The top edge along `y = 0` of a prism of height `h` whose end walls lean: the cap's foot
