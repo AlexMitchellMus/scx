@@ -5,7 +5,8 @@
 Read-only. For every corpus it groups the calls scx does not build by cause and says, where the
 corpus records it, whether the pin builds the call (a gap) or also fails (parity). A corpus that
 does not record the pin's outcome for a call gives "pin unknown": nothing is guessed and the pin
-is never run. Usage: python3 xtask/xt11_scoreboard.py [--top N] [--dir DIR]
+is never run. The booleans and fillets count lines end with / carry `pin=<category>` (research 82 XT11b);
+fillets also carries its cause. Usage: python3 xtask/xt11_scoreboard.py [--top N] [--dir DIR]
 """
 import argparse
 import re
@@ -18,7 +19,7 @@ NO_CAUSE = "(no cause recorded)"
 BUILDS, FAILS, UNKNOWN = "builds", "fails", "unknown"
 
 
-def norm(s):
+def norm(s):  # drop per-call numbers so one cause is one row
     return re.sub(r"EdgeId\(\d+\)", "EdgeId(N)", s)
 
 
@@ -36,26 +37,43 @@ def split3(ln):
 # Each reader yields (built, cause, pin, has_cause) for every call. `built` is true when scx
 # gives the right answer (a build that met its truth, or a refusal the truth asks for).
 
+def pin_field(det):
+    """Split a trailing `pin=<category>` token off a detail: (detail, pin)."""
+    m = re.search(r"(?:^| )pin=(\w+)(?: (.*))?$", det)
+    if not m:
+        return det, UNKNOWN
+    pin = BUILDS if m.group(1) == "built" else UNKNOWN if m.group(1) == "input" else FAILS
+    return (det[: m.start()] + " " + (m.group(2) or "")).strip() or "-", pin
+
+
 def booleans(d):
-    # `built ...`: built; `refused truth <name>`: a refusal the case expects. The count line
-    # records no pin outcome for a call scx does not build.
+    # `key outcome detail pin=<category>`: `built ...` is built, `refused truth <name>` is a
+    # refusal the case expects. For anything else the pin category says gap or parity.
     for ln in lines(d / "booleans_count.txt"):
         _, o, det = split3(ln)
+        det, pin = pin_field(det)
         if o == "built" or (o == "refused" and det.startswith("truth")):
             yield True, None, None, True
         else:
-            yield False, f"{o} {det}", UNKNOWN, det != "-"
+            yield False, f"{o} {det}", pin, det != "-"
 
 
 def fillets(d):
-    # Same shape as booleans, but the detail is `-` for every unsupported/setback/input call:
-    # the harness knows the cause (its table) and does not write it to the count file.
+    # `key outcome verdict pin=<category> <cause>`; the cause is `-` only for a build.
     for ln in lines(d / "fillets_count.txt"):
-        _, o, det = split3(ln)
-        if o == "built" or (o == "refused" and det.startswith("truth")):
+        k, o, rest = split3(ln)
+        verdict, _, rest = rest.partition(" ")
+        pin = UNKNOWN
+        if rest.startswith("pin="):
+            pc, _, cause = rest[4:].partition(" ")
+            cause = norm(re.sub(r" \(.*$", "", cause)) or "-"
+            pin = BUILDS if pc == "built" else UNKNOWN if pc == "input" else FAILS
+        else:
+            cause = "-"
+        if o == "built" or (o == "refused" and verdict == "truth"):
             yield True, None, None, True
         else:
-            yield False, f"{o} {det if det != '-' else NO_CAUSE}", UNKNOWN, det != "-"
+            yield False, f"{o} {cause}" if cause != "-" else f"{o} {NO_CAUSE}", pin, cause != "-"
 
 
 def replay(name, refuse_fails_pin):
