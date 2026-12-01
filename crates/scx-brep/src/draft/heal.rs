@@ -48,6 +48,7 @@ use scx_num::cert::{Basis, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
 use scx_num::vector2d::{Point2, Vec2};
+use scx_surface::Surface;
 
 use super::Draft;
 use crate::document::Document;
@@ -329,32 +330,24 @@ fn use_mid(g: &UseGeom) -> Point2 {
     }
 }
 
-/// Twice the signed area of the loop's uv polygon, by samples along each use in the loop's
-/// direction: the sign says outer or inner.
-fn area2(uses: &[EdgeUse]) -> f64 {
-    const SAMPLES: usize = 8;
-    let mut ring: Vec<Point2> = Vec::with_capacity(uses.len() * SAMPLES);
-    for u in uses {
-        match &u.geom {
-            UseGeom::Pcurve { curve, interval } => {
-                let (lo, hi) = (interval.min(), interval.max());
-                for k in 0..SAMPLES {
-                    let s = k as f64 / SAMPLES as f64;
-                    let t = match u.sense {
-                        Sense::Forward => lo + (hi - lo) * s,
-                        Sense::Reversed => hi - (hi - lo) * s,
-                    };
-                    ring.push(curve.point(t));
-                }
-            }
-            UseGeom::Point(p) => ring.push(*p),
-        }
+/// `loops` with the outer loop first, the others in their order: each loop's turn in uv
+/// proved by its certified signed area ([`LoopRecord::is_outer`]), not a sampled polygon's
+/// (research 80, EC2). `None`, the faces left as they are, where a turn does not show or
+/// more than one loop runs counter-clockwise.
+fn outer_first<T>(
+    surface: &Surface,
+    loops: Vec<T>,
+    record: impl Fn(&T) -> &LoopRecord,
+) -> Option<Vec<T>> {
+    let mut keyed = Vec::with_capacity(loops.len());
+    for l in loops {
+        keyed.push((record(&l).is_outer(surface)?, l));
     }
-    let n = ring.len();
-    (0..n)
-        .filter_map(|i| Some((ring.get(i)?, ring.get((i + 1) % n)?)))
-        .map(|(a, b)| a.x * b.y - b.x * a.y)
-        .sum()
+    if keyed.iter().filter(|(outer, _)| *outer).count() > 1 {
+        return None;
+    }
+    keyed.sort_by_key(|(outer, _)| !outer);
+    Some(keyed.into_iter().map(|(_, l)| l).collect())
 }
 
 /// A closed curve's period.
@@ -682,15 +675,13 @@ impl Draft {
         if cycles.is_empty() {
             return Err(Skip::Left(Why::Loops));
         }
-        let mut loops: Vec<LoopRecord> = cycles
+        let loops: Vec<LoopRecord> = cycles
             .iter()
             .map(|c| LoopRecord::new(c.iter().filter_map(|&x| use_at(x)).cloned().collect()))
             .collect();
-        loops.sort_by(|p, q| area2(&q.uses).total_cmp(&area2(&p.uses)));
-        if loops.iter().filter(|l| area2(&l.uses) > 0.0).count() > 1 {
-            return Err(Skip::Left(Why::Loops));
-        }
         let survivor = *faces.first().ok_or(Skip::Silent)?;
+        let surface = &recs.get(&survivor).ok_or(Skip::Silent)?.surface;
+        let loops = outer_first(surface, loops, |l| l).ok_or(Skip::Left(Why::Loops))?;
         let absorbed: Vec<FaceId> = faces.iter().copied().skip(1).collect();
         let mut fixes: Vec<(EdgeId, Vec<Fin>)> = Vec::new();
         let mut done: BTreeSet<EdgeId> = BTreeSet::new();
@@ -1072,25 +1063,15 @@ impl Draft {
                     .map_err(|e| Skip::Left(Why::Pcurves(e)))?;
                 written.push(one);
             }
-            written.sort_by(|p, q| area2(&q.record().uses).total_cmp(&area2(&p.record().uses)));
-            let outer = written
-                .iter()
-                .filter(|w| area2(&w.record().uses) > 0.0)
-                .count();
-            if outer > 1 {
-                return Err(Skip::Left(Why::Loops));
-            }
+            let written = outer_first(&fa.surface, written, ExactLoop::record)
+                .ok_or(Skip::Left(Why::Loops))?;
             placed(&fa.surface, written).map_err(|e| Skip::Left(Why::Pcurves(e)))?
         } else {
-            let mut loops: Vec<LoopRecord> = cycles
+            let loops: Vec<LoopRecord> = cycles
                 .iter()
                 .map(|c| LoopRecord::new(c.iter().filter_map(|&x| use_at(x)).cloned().collect()))
                 .collect();
-            loops.sort_by(|p, q| area2(&q.uses).total_cmp(&area2(&p.uses)));
-            if loops.iter().filter(|l| area2(&l.uses) > 0.0).count() > 1 {
-                return Err(Skip::Left(Why::Loops));
-            }
-            loops
+            outer_first(&fa.surface, loops, |l| l).ok_or(Skip::Left(Why::Loops))?
         };
         // The fins the absorbed face leaves on its edges, with the survivor in its place.
         let gone: BTreeSet<EdgeId> = removed.iter().copied().collect();

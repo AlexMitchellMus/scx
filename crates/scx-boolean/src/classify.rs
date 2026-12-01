@@ -36,7 +36,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::{Along, BodyqError, BodyqUnsupported, PointClass, classify_point, sides_along};
 use scx_brep::{
-    Brep, Drafting, EdgeId, EdgeShape, Entity, Face, FaceId, FaceSide, RegionId, UvSide,
+    Brep, Drafting, EdgeId, EdgeShape, Entity, Face, FaceId, FaceRecord, FaceSide, RegionId, UvSide,
 };
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Sense;
@@ -519,17 +519,17 @@ const DENSITIES: [usize; 3] = [SAMPLES, 16 * SAMPLES, 256 * SAMPLES];
 /// its loops' samples that the face's own test proves inside, at the first of
 /// [`DENSITIES`] that finds one.
 pub(crate) fn inner_uv(face: Face<'_, Drafting<'_>>) -> Option<Point2> {
+    inner_uv_of(face.record())
+}
+
+/// [`inner_uv`] of a face's record, built or drafting.
+pub(crate) fn inner_uv_of(face: &FaceRecord) -> Option<Point2> {
     DENSITIES.into_iter().find_map(|n| scan_uv(face, n))
 }
 
 /// [`inner_uv`] with the loops sampled `samples` times per use.
-fn scan_uv(face: Face<'_, Drafting<'_>>, samples: usize) -> Option<Point2> {
-    let rings: Vec<Vec<Point2>> = face
-        .record()
-        .loops
-        .iter()
-        .map(|lp| ring_of(lp, samples))
-        .collect();
+fn scan_uv(face: &FaceRecord, samples: usize) -> Option<Point2> {
+    let rings: Vec<Vec<Point2>> = face.loops.iter().map(|lp| ring_of(lp, samples)).collect();
     let mut lo = Point2::new(f64::INFINITY, f64::INFINITY);
     let mut hi = Point2::new(f64::NEG_INFINITY, f64::NEG_INFINITY);
     for p in rings.iter().flatten() {

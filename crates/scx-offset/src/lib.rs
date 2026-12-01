@@ -28,6 +28,7 @@ mod reach;
 mod regions;
 mod revolved;
 mod round;
+mod seams;
 mod sheets;
 mod shell;
 mod surface;

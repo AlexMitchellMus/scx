@@ -70,6 +70,7 @@ mod t_pcurve_write;
 mod t_pset;
 mod t_rest;
 mod t_rng;
+mod t_seam;
 mod t_sheet;
 mod t_sketch_replay;
 mod t_slice;

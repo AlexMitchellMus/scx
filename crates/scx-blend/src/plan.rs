@@ -447,6 +447,18 @@ pub fn plan(
                         }
                         Err(cause) => return Err(PlanError::trace(ask, cause)),
                     };
+                    for l in ls.iter().filter(|l| l.smooth()) {
+                        if !cut_at_seam(body, &ls, l, tolerance, budget, stop)? {
+                            return Err(PlanError::trace(
+                                ask,
+                                TraceError::RollOn {
+                                    edge: run.edge(),
+                                    boundary: l.edge(),
+                                    face: l.onto(),
+                                },
+                            ));
+                        }
+                    }
                     let ev = ends(body, run.edge())?;
                     for l in &ls {
                         let v = ev.get(l.end()).copied();
@@ -842,6 +854,44 @@ fn depth_under(first: f64, second: f64, span: f64) -> f64 {
     } else {
         -first * span
     }
+}
+
+/// Whether the blend ends at `seam`, a rail's crossing of a smooth seam (row `BL47`): the
+/// other rail leaves at the same end of the run onto an end face (across a transversal
+/// edge) whose surface passes through the crossing, within its bound and `tolerance`. The
+/// end face then cuts the blend at the seam and the ball does not roll on past it (the
+/// half cylinder ending square on a round's tangent line, `11991-*`); anywhere else the
+/// ball rolls on onto the face across the seam ([`TraceError::RollOn`]). One inversion per
+/// leave tested.
+fn cut_at_seam(
+    body: &Brep,
+    leaves: &[Leave],
+    seam: &Leave,
+    tolerance: Length,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, PlanError> {
+    let reach = seam.bound() + tolerance.mm();
+    for m in leaves
+        .iter()
+        .filter(|m| m.end() == seam.end() && m.rail() != seam.rail() && !m.smooth())
+    {
+        let Some(face) = body.face(m.onto()) else {
+            continue;
+        };
+        budget.charge(1)?;
+        match face
+            .surface()
+            .invert(seam.point(), None, None, budget, stop)
+        {
+            Ok(inv) if inv.foot().distance <= reach => return Ok(true),
+            Err(scx_surface::SurfaceError::Exhausted(x)) => return Err(PlanError::Exhausted(x)),
+            Err(scx_surface::SurfaceError::Stopped) => return Err(PlanError::Stopped),
+            // too far, or no foot: not shown to pass through the crossing
+            Ok(_) | Err(_) => {}
+        }
+    }
+    Ok(false)
 }
 
 /// Whether a loop of `face` passes through `v`.
