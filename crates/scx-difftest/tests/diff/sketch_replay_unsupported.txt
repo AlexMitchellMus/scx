@@ -195,7 +195,6 @@ tests.rs::reversing_a_spline_preserves_a_narrow_end_knot|unsupported|curve kind 
 tests.rs::reversing_a_spline_with_large_finite_knots_keeps_valid_geometry|unsupported|feature missing: spline curves
 tests.rs::rounded_rectangles_sharing_their_sides_leave_every_profile_closed|unsupported|curve kind missing: Spline (Arc and Circle exist since SK10; a profile or corner query, not a solve)
 tests.rs::scaling_a_spline_with_handles_scales_its_curve|skipped-D|pin internals (crate::) or seed statistics
-tests.rs::solver_tangencies_split_profiles|unsupported|constraint kind missing: Tangent, Radius ; curve kind: Circle
 tests.rs::spline_handle_preview_matches_the_stored_handles|unsupported|curve kind missing: Spline
 tests.rs::spline_link_refresh_keeps_small_control_and_knot_edits_at_large_coordinates|unsupported|curve kind missing: Spline
 tests.rs::spline_link_refresh_updates_degree_together_with_knots|unsupported|curve kind missing: Spline

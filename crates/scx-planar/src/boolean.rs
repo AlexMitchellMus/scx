@@ -31,7 +31,7 @@ use scx_num::frame::Sense;
 use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 
-use crate::{CrossError, Curve2 as Conic, Place, Region, Segment, Which, crossings};
+use crate::{CrossError, Curve2 as Conic, Place, PlanarError, Region, Segment, Which, crossings};
 
 /// Both operands, in order.
 const BOTH: [Which; 2] = [Which::A, Which::B];
@@ -63,6 +63,14 @@ pub enum RegionBooleanError {
     Defect,
     /// An operand has an ellipse arc or a cubic, which the arrangement does not take.
     GeneralCurve,
+    /// Two curves, a line and a circle or two circles, come as close as the resolution to
+    /// within rounding: whether they touch (the gap is within the resolution) is not
+    /// certified.
+    TouchAtResolution,
+    /// A traced loop touches itself, or a hole its outer loop, at a point (a disc tangent
+    /// inside a square's side leaves the square less the disc pinched at the touch): the
+    /// outline is decided, but a region holds no such loop.
+    Pinched,
 }
 
 impl core::fmt::Display for RegionBooleanError {
@@ -73,6 +81,10 @@ impl core::fmt::Display for RegionBooleanError {
             Self::Stopped => f.write_str("stopped"),
             Self::Defect => f.write_str("the kept pieces do not close into loops"),
             Self::GeneralCurve => f.write_str("an operand has an ellipse arc or a cubic"),
+            Self::TouchAtResolution => {
+                f.write_str("two curves are the resolution apart: whether they touch is undecided")
+            }
+            Self::Pinched => f.write_str("a loop touches itself at a point, which no region holds"),
         }
     }
 }
@@ -125,18 +137,30 @@ pub fn boolean(
         b: b.to_vec(),
     };
     let atoms = atoms(&sides);
-    let cuts = cut(&atoms, res, budget, stop)?;
+    let cuts = cut(&atoms, res, Touches::Crossings, budget, stop)?;
     let arrangement = arrange(&atoms, &cuts, &sides, res)?;
     let kept = select(&arrangement, op);
-    let loops = trace(&kept)?;
+    let loops = trace(&kept, Touches::Crossings)?;
     Ok(
-        regions(&loops, &single_exits(&kept), Unplaced::Refuse, res)?
-            .into_iter()
-            .map(|b| RegionPiece {
-                region: b.region,
-                left: [b.faces.a, b.faces.b],
-            })
-            .collect(),
+        // A pinch here is a meet within the resolution the crossings found: undecided, as
+        // before profiles learnt touches.
+        regions(
+            &loops,
+            &single_exits(&kept),
+            Unplaced::Refuse,
+            Touches::Crossings,
+            res,
+        )
+        .map_err(|e| match e {
+            RegionBooleanError::Pinched => RegionBooleanError::Undecided,
+            other => other,
+        })?
+        .into_iter()
+        .map(|b| RegionPiece {
+            region: b.region,
+            left: [b.faces.a, b.faces.b],
+        })
+        .collect(),
     )
 }
 
@@ -565,9 +589,102 @@ fn line_circle(l: &Atom, c: Point2, r: f64) -> Vec<Point2> {
     ]
 }
 
+/// How [`cut`] meets two curves tangent within the resolution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Touches {
+    /// As the certified crossings give them: a touch whose two roots the arithmetic cannot
+    /// separate is undecided, and one a rounding outside is no meet.
+    Crossings,
+    /// As one point of both curves where the gap between them is certified within the
+    /// resolution ([`touch`]).
+    Decided,
+}
+
+/// Whether two atoms, a line and an arc or two arcs, touch within `zone`: the sliver
+/// between their carriers (a line and a circle, two circles) is certified no thicker than
+/// `zone`, so their crossings, if any, are closer to that one point than the curves are
+/// apart anywhere else nearby. Decided in closed form with outward-rounded intervals: the
+/// distance from the circle's centre to the line less the radius, or the centres' distance
+/// less the radii's sum or difference. `Ok(None)` where they do not touch (certified apart
+/// by more than `zone`, a pair of lines, or circles about centres within `2 zone`, which the
+/// crossings take as an overlap); `Ok(Some(point))` the touch, on the line (its foot from
+/// the centre) or on the line of centres (between the two circles), so that the curves'
+/// tangents there agree to rounding.
+///
+/// # Errors
+///
+/// [`RegionBooleanError::TouchAtResolution`] where the gap is `zone` to within rounding.
+fn touch(p: &Atom, q: &Atom, zone: f64) -> Result<Option<Point2>, RegionBooleanError> {
+    use scx_num::interval::Ivl;
+    let iv = Ivl::from;
+    let abs = |x: Ivl| Ivl::new(x.mig(), x.mag());
+    // Some(true) within the zone, Some(false) beyond it, None not certified.
+    let within = |g: Ivl| {
+        let g = abs(g);
+        if g.hi <= zone {
+            Some(true)
+        } else if g.lo > zone {
+            Some(false)
+        } else {
+            None
+        }
+    };
+    match (p.geo, q.geo) {
+        (Geo::Line, Geo::Arc { c, r, .. }) | (Geo::Arc { c, r, .. }, Geo::Line) => {
+            let l = if matches!(p.geo, Geo::Line) { p } else { q };
+            let (dx, dy) = (iv(l.b.x) - iv(l.a.x), iv(l.b.y) - iv(l.a.y));
+            let (wx, wy) = (iv(c.x) - iv(l.a.x), iv(c.y) - iv(l.a.y));
+            let len = (dx * dx + dy * dy).sqrt();
+            let off = abs(dx * wy - dy * wx) / len;
+            match within(off - iv(r)) {
+                None => Err(RegionBooleanError::TouchAtResolution),
+                Some(false) => Ok(None),
+                Some(true) => {
+                    let t = param(l, c);
+                    Ok(Some(Point2::new(
+                        l.a.x + t * (l.b.x - l.a.x),
+                        l.a.y + t * (l.b.y - l.a.y),
+                    )))
+                }
+            }
+        }
+        (Geo::Arc { c: c1, r: r1, .. }, Geo::Arc { c: c2, r: r2, .. }) => {
+            let (ex, ey) = (iv(c2.x) - iv(c1.x), iv(c2.y) - iv(c1.y));
+            let d = (ex * ex + ey * ey).sqrt();
+            if d.lo <= 2.0 * zone {
+                return Ok(None);
+            }
+            let outside = within(d - (iv(r1) + iv(r2)));
+            let inside = within(d - abs(iv(r1) - iv(r2)));
+            let along = match (outside, inside) {
+                (None, _) | (_, None) => return Err(RegionBooleanError::TouchAtResolution),
+                (Some(false), Some(false)) => return Ok(None),
+                // The far side of the small circle from the large one's centre.
+                (_, Some(true)) => {
+                    if r1 >= r2 {
+                        (r1, r2)
+                    } else {
+                        (-r1, -r2)
+                    }
+                }
+                (Some(true), Some(false)) => (r1, -r2),
+            };
+            let n = dist(c1, c2);
+            let (ux, uy) = ((c2.x - c1.x) / n, (c2.y - c1.y) / n);
+            let (a, b) = (
+                Point2::new(c1.x + along.0 * ux, c1.y + along.0 * uy),
+                Point2::new(c2.x + along.1 * ux, c2.y + along.1 * uy),
+            );
+            Ok(Some(Point2::new(0.5 * (a.x + b.x), 0.5 * (a.y + b.y))))
+        }
+        (Geo::Line, Geo::Line) => Ok(None),
+    }
+}
+
 pub(crate) fn cut(
     atoms: &[Atom],
     res: Resolution,
+    touches: Touches,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Cuts, RegionBooleanError> {
@@ -576,6 +693,24 @@ pub(crate) fn cut(
     for (i, p) in atoms.iter().enumerate() {
         for (j, q) in atoms.iter().enumerate().skip(i + 1) {
             if p.bbox.apart(&q.bbox, pad) {
+                continue;
+            }
+            let ends_on = |at: &mut BTreeMap<usize, Vec<Point2>>| {
+                for (on, atom, end) in [(j, q, p.a), (j, q, p.b), (i, p, q.a), (i, p, q.b)] {
+                    if lies_on(atom, end, pad) {
+                        at.entry(on).or_default().push(end);
+                    }
+                }
+            };
+            if touches == Touches::Decided
+                && let Some(pt) = touch(p, q, pad)?
+            {
+                // The crossings, if any, are within the sliver: the touch stands for them.
+                if lies_on(p, pt, pad) && lies_on(q, pt, pad) {
+                    at.entry(i).or_default().push(pt);
+                    at.entry(j).or_default().push(pt);
+                }
+                ends_on(&mut at);
                 continue;
             }
             let found = crossings(&p.conic, &q.conic, res, budget, stop).map_err(|e| match e {
@@ -595,11 +730,7 @@ pub(crate) fn cut(
                 at.entry(i).or_default().push(pt);
                 at.entry(j).or_default().push(pt);
             }
-            for (on, atom, end) in [(j, q, p.a), (j, q, p.b), (i, p, q.a), (i, p, q.b)] {
-                if lies_on(atom, end, pad) {
-                    at.entry(on).or_default().push(end);
-                }
-            }
+            ends_on(&mut at);
         }
     }
     Ok(Cuts { at })
@@ -896,7 +1027,10 @@ fn heading(k: &Kept, at_end: bool) -> (f64, f64) {
 }
 
 /// The traced loops: each a list of kept pieces, in order.
-pub(crate) fn trace(kept: &[Kept]) -> Result<Vec<Vec<&Kept>>, RegionBooleanError> {
+pub(crate) fn trace(
+    kept: &[Kept],
+    touches: Touches,
+) -> Result<Vec<Vec<&Kept>>, RegionBooleanError> {
     let defect = || RegionBooleanError::Defect;
     let mut out_of: BTreeMap<usize, Vec<(usize, &Kept)>> = BTreeMap::new();
     for (i, k) in kept.iter().enumerate() {
@@ -912,8 +1046,10 @@ pub(crate) fn trace(kept: &[Kept]) -> Result<Vec<Vec<&Kept>>, RegionBooleanError
         used.insert(start);
         let mut last = first;
         loop {
-            let (tangent, _) = heading(last, true);
+            let (tangent, bend) = heading(last, true);
             let back = tangent + PI;
+            // The way back's own curvature: the incoming piece reversed.
+            let bend_back = -bend;
             let cands = out_of.get(&last.to.id).ok_or_else(defect)?;
             let mut best: Option<(usize, &Kept, f64, f64)> = None;
             for &(c, k) in cands {
@@ -923,7 +1059,16 @@ pub(crate) fn trace(kept: &[Kept]) -> Result<Vec<Vec<&Kept>>, RegionBooleanError
                 let (theta, kappa) = heading(k, false);
                 let mut cw = (back - theta).rem_euclid(TAU);
                 if !(1e-9..=TAU - 1e-9).contains(&cw) {
-                    cw = TAU;
+                    // Leaving along the way back: a piece bending right of the way back's
+                    // own bend (a circle the incoming line touches, met from inside the
+                    // turn) is the first met turning clockwise; one bending left, or the way
+                    // back itself, the last.
+                    let slack = 1e-12 * (1.0 + bend_back.abs());
+                    cw = if touches == Touches::Decided && kappa < bend_back - slack {
+                        0.0
+                    } else {
+                        TAU
+                    };
                 }
                 let better = match best {
                     None => true,
@@ -1062,6 +1207,7 @@ pub(crate) struct Ring {
 pub(crate) fn ring(
     lp: &[&Kept],
     through: &BTreeSet<usize>,
+    touches: Touches,
     zone: f64,
 ) -> Result<Ring, RegionBooleanError> {
     let defect = || RegionBooleanError::Defect;
@@ -1085,8 +1231,14 @@ pub(crate) fn ring(
     for k in lp {
         merge_faces(&mut faces, &k.faces);
     }
-    let Some(first) = joined.iter().position(|j| !j) else {
-        // One curve all the way round: a whole circle.
+    // One curve all the way round: a whole circle. With decided touches (profiles), also one
+    // broken only where it meets another curve at one point; the region boolean keeps such a
+    // loop as before (a degenerate arc, so undecided).
+    let Some(first) = joined
+        .iter()
+        .position(|j| !j)
+        .filter(|_| touches == Touches::Crossings || joined.iter().filter(|j| !**j).count() > 1)
+    else {
         let Some(Geo::Arc { c, r, ccw }) = lp.first().map(|k| k.geo) else {
             return Err(defect());
         };
@@ -1107,7 +1259,15 @@ pub(crate) fn ring(
         let (Some(head), Some(tail)) = (run.first(), run.last()) else {
             return Err(defect());
         };
-        segs.push(segment_of(head.geo, head.from.at, tail.to.at));
+        if touches == Touches::Decided && head.from.id == tail.to.id && run.len() > 1 {
+            // A whole circle passed through once at a touch (a pinched loop): two arcs, so
+            // that no segment closes on itself.
+            let mid = run.get(run.len() / 2).ok_or_else(defect)?;
+            segs.push(segment_of(head.geo, head.from.at, mid.from.at));
+            segs.push(segment_of(head.geo, mid.from.at, tail.to.at));
+        } else {
+            segs.push(segment_of(head.geo, head.from.at, tail.to.at));
+        }
     }
     let area = loop_area(&segs);
     Ok(Ring { segs, faces, area })
@@ -1143,17 +1303,26 @@ pub(crate) fn single_exits(kept: &[Kept]) -> BTreeSet<usize> {
         .collect()
 }
 
+/// A region refused for touching itself is a pinch; any other refusal, undecided.
+fn pinched_or_undecided(e: PlanarError) -> RegionBooleanError {
+    match e {
+        PlanarError::Touching { .. } => RegionBooleanError::Pinched,
+        _ => RegionBooleanError::Undecided,
+    }
+}
+
 pub(crate) fn regions(
     loops: &[Vec<&Kept>],
     through: &BTreeSet<usize>,
     unplaced: Unplaced,
+    touches: Touches,
     res: Resolution,
 ) -> Result<Vec<Built>, RegionBooleanError> {
     let undecided = || RegionBooleanError::Undecided;
     let zone = res.zone().mm();
     let rings = loops
         .iter()
-        .map(|lp| ring(lp, through, zone))
+        .map(|lp| ring(lp, through, touches, zone))
         .collect::<Result<Vec<_>, _>>()?;
     let (outers, holes): (Vec<&Ring>, Vec<&Ring>) = rings.iter().partition(|r| r.area > 0.0);
     // Each outer loop alone, to place the holes in.
@@ -1166,7 +1335,7 @@ pub(crate) fn regions(
                     alone,
                     holes: Vec::new(),
                 })
-                .map_err(|_| undecided())
+                .map_err(pinched_or_undecided)
         })
         .collect::<Result<Vec<_>, _>>()?;
     for h in holes {
@@ -1197,7 +1366,7 @@ pub(crate) fn regions(
             pl.holes.iter().map(|h| h.segs.clone()).collect(),
             res,
         )
-        .map_err(|_| undecided())?;
+        .map_err(pinched_or_undecided)?;
         out.push(Built {
             region,
             faces,

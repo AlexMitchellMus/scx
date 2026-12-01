@@ -3360,6 +3360,8 @@ enum Piece {
     Line(usize),
     /// Counter-clockwise from the first point to the second, on the circle of that index.
     Arc(usize, usize, usize),
+    /// The whole circle of that index, counter-clockwise.
+    Circle(usize),
 }
 
 /// What a profile test asserts of the regions found.
@@ -3393,6 +3395,11 @@ fn profile_segments(c: &ProfileCase, v: &[f64]) -> Vec<Segment> {
             Piece::Arc(k, a, b) => {
                 Segment::arc(pt(c.scene.circles[k].0), pt(a), pt(b), Sense::Forward)
             }
+            Piece::Circle(k) => Segment::circle(
+                pt(c.scene.circles[k].0),
+                v[2 * c.scene.pts.len() + k],
+                Sense::Forward,
+            ),
         })
         .collect()
 }
@@ -3587,6 +3594,7 @@ fn end_plate_area() -> f64 {
 }
 
 fn profile_cases() -> Vec<ProfileCase> {
+    use std::f64::consts::PI;
     let mut out = Vec::new();
 
     // A square standing on a longer line, a line hanging across it 2e-5 from the corner.
@@ -3768,6 +3776,95 @@ fn profile_cases() -> Vec<ProfileCase> {
                 areas: vec![(area, 1e-6)],
                 outer_pieces: Some(n),
                 holes: Some(0),
+            },
+        });
+    }
+
+    // Solver tangencies (SK10d): two fixed circles and two free lines, longer than the band,
+    // made tangent to both; the band is the hull less the two discs.
+    for (suffix, r1, r2, d) in [
+        ("", 15.0, 8.0, 40.0),
+        ("#r_20_10", 20.0, 10.0, 50.0),
+        ("#r_7.3_7.3", 7.3, 7.3, 21.1),
+    ] {
+        let mut s = Scene::new();
+        let (o1, o2) = (s.pt(0.0, 0.0), s.pt(d, 0.0));
+        let (c1, c2) = (s.circle(o1, r1), s.circle(o2, r2));
+        let (a1, b1) = (s.pt(-r1, r1 + 2.0), s.pt(d + r2 + 5.0, r2 - 1.0));
+        let (a2, b2) = (s.pt(-r1, -r1 - 2.0), s.pt(d + r2 + 5.0, 1.0 - r2));
+        let (l1, l2) = (s.line(a1, b1), s.line(a2, b2));
+        s.add(C::Fix(o1));
+        s.add(C::Fix(o2));
+        s.add(C::Rad(c1, r1));
+        s.add(C::Rad(c2, r2));
+        for (l, k) in [(l1, c1), (l1, c2), (l2, c1), (l2, c2)] {
+            s.add(C::TanLineCirc(l, k));
+        }
+        let alpha = ((r1 - r2) / d).asin();
+        let tangent_len = (d * d - (r1 - r2) * (r1 - r2)).sqrt();
+        let hull =
+            r1 * r1 * (PI / 2.0 + alpha) + r2 * r2 * (PI / 2.0 - alpha) + (r1 + r2) * tangent_len;
+        let (d1, d2) = (PI * r1 * r1, PI * r2 * r2);
+        let mut areas = vec![(d1, 1e-6), (d2, 1e-6), (hull - d1 - d2, 1e-6 * hull)];
+        areas.sort_by(|a, b| a.0.total_cmp(&b.0));
+        out.push(ProfileCase {
+            key: leak(format!(
+                "tests.rs::solver_tangencies_split_profiles{suffix}"
+            )),
+            scene: s,
+            pieces: vec![
+                Piece::Circle(c1),
+                Piece::Circle(c2),
+                Piece::Line(l1),
+                Piece::Line(l2),
+            ],
+            resolution: 1e-4,
+            want: ProfileWant {
+                areas,
+                outer_pieces: None,
+                holes: None,
+            },
+        });
+    }
+
+    // The same test's square, a fixed side tangent to a circle the solver places inside it
+    // and outside it.
+    // The pin's fourth scene, the disc tangent inside the square's top side, leaves the square
+    // less the disc pinched at the touch: `find_profiles` refuses it by name
+    // (`RegionBooleanError::Pinched`, research 79 `SK12` Open), so it is not replayed here.
+    for (suffix, inside, centre) in [("#square_outside", false, (5.0, 16.7))] {
+        let mut s = Scene::new();
+        let corners = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)].map(|(x, y)| s.pt(x, y));
+        let sides: Vec<usize> = (0..4)
+            .map(|k| s.line(corners[k], corners[(k + 1) % 4]))
+            .collect();
+        for &p in &corners {
+            s.add(C::Fix(p));
+        }
+        let o = s.pt(centre.0, centre.1);
+        let k = s.circle(o, 3.7);
+        s.add(C::Rad(k, 3.7));
+        s.add(C::TanLineCirc(sides[2], k));
+        let disc = PI * 3.7 * 3.7;
+        let mut areas = if inside {
+            vec![(disc, 1e-6), (100.0 - disc, 1e-6)]
+        } else {
+            vec![(disc, 1e-6), (100.0, 1e-6)]
+        };
+        areas.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut pieces: Vec<Piece> = sides.iter().map(|&l| Piece::Line(l)).collect();
+        pieces.push(Piece::Circle(k));
+        out.push(ProfileCase {
+            key: leak(format!(
+                "tests.rs::solver_tangencies_split_profiles{suffix}"
+            )),
+            scene: s,
+            pieces,
+            resolution: 1e-4,
+            want: ProfileWant {
+                areas,
+                outer_pieces: None,
+                holes: None,
             },
         });
     }
