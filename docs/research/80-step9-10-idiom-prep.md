@@ -13476,3 +13476,70 @@ about 218.6M of fixed corpus load.
 - The `RibTrace` proof.
 - Releasing nets once BL7q's downstream refusals are fixed.
 - The tangent-end cases (BL52b).
+## XT12h as built (12-01)
+
+**Task.** XT12g's Open item: make the contract's certified Taylor-model cell cheaper on the torus bodies
+(`t_booleans`, the algebra judge) with no outcome, certificate or tolerance change.
+
+**Pin.** The pin has no Taylor-model volume certificate (its contract stops at the sign, 80 XT12g as
+built), so there is no pin algorithm to start from; the starting point is scx-mass's own `enclose.rs`
+cell as XT12g left it. Research 66 has nothing on Taylor models. Sources: Makino-Berz on Taylor models
+(sparse monomial storage is the standard COSY representation), and the series code itself.
+
+**Measured first.** `perf record` of the turned∩torus contract (body A): Ivl mul ~15% self (+~6% copies),
+`Ser<55>::product` 13%, `Ser<55>::quotient`/`recip` 9%, `plus` 7%, `Ser<21>::product` 4%. The torus
+patch's series are sparse: a trim's u(t) has no ds term, a lifted constant has one term, and the
+quarter-arc `cos_sin` divides two numerators by one `d`. Ivl mul already has sign-split fast paths.
+
+**Built** (all bit for bit: each coefficient sums the same products in the same order):
+- `Ser::product` lists `b`'s nonzero terms once and walks that list (stops at the degree bound).
+- `Ser::recip` lists `self`'s nonzero terms once, in the sum's own (gi, gj) order.
+- `Ring::div_pair(self, other, d)` (scx-num; default `(self / d, other / d)`); `Ser` overrides it to build
+  `d`'s reciprocal once. `arcs::cos_sin_at` uses it, so an arc's cos and sin share one reciprocal.
+  `Ser`'s `/` was already `product(recip)`, so the override is the same arithmetic.
+- `Ser::product_top`: only the degree-n coefficients of a product. The remainder series over the box
+  reads only its degree-n coefficients, so `integrand(.., top = true)` uses it for the last product;
+  the mid series and the patch range keep the full product.
+
+**Choices** (proposed rulings).
+- Bit-for-bit only. For: no outcome or certificate can move, so no re-bless and no truth argument is
+  needed. Against: a tighter remainder (e.g. a sharper bound on the top coefficients, or adaptive
+  degree) could cut cells, a bigger win. Adversarial: a tighter bound changes which cells split and
+  could flip a refusal near the cell cap; that needs its own truth study and is left Open.
+- `div_pair` on `Ring` rather than a Ser-only helper. For: `cos_sin_at` is generic over `Ring`, so the
+  sharing must be expressible there; the default keeps every other ring unchanged. Against: one more
+  trait method. Adversarial: for `f64`/`Ivl` the default is the old two divisions exactly.
+
+**Work counts** (instructions:u, `taskset`, one core, main 09cf8c6f vs branch, back to back):
+
+| Run | main | xt12h | change |
+|---|---|---|---|
+| contract, turned∩torus + turned∪torus (bodies A+B, throwaway probe) | 824.94e9 | 656.75e9 | -20.4% |
+| contract, body A alone, sparse `product`/`recip` only | 555.34e9 | 489.59e9 | -11.8% |
+| algebra `commutativity_of_union::part_3` (`SCX_ALGEBRA_SAMPLE=1`) | 827.24e9 | 716.97e9 | -13.3% |
+| algebra `rigid_motion::part_0` (`SCX_ALGEBRA_SAMPLE=1`) | 111.62e9 | 96.81e9 | -13.3% |
+| difftest `t_booleans` | 6182.78e9 | 6183.32e9 | +0.01% (noise) |
+
+`t_booleans` does not run the volume contract's Taylor-model cell on its torus cases, so its count is
+unchanged; the brief's hope of a win there does not hold, and no cost moved either way. Its wall time
+on the same core fell 962 s to 814 s, but the instruction count is the measure.
+
+Enclosures identical to the last bit (A [3.20352398976862958e1, 4.00434363363523005e1],
+B [4.70186540083731472e2, 5.87645032908823168e2]). No work is added on any path: `div_pair`'s default
+is the old code, and the Ser forms skip only exact-zero products.
+
+**Tests.** Changed: scx-mass `tseries::tests::the_capacity_forms_are_the_old_ones_bit_for_bit` now also
+draws sparse pairs (t-only, s-only, 3/4 zero) and checks `div_pair` and `product_top` against the old
+forms bit for bit. None added or removed.
+
+**Checks.**
+- fmt clean; clippy `-p scx-num -p scx-curve -p scx-mass -p scx-boolean -p scx-check --all-targets -D warnings`
+  clean after merging main; `xtask lint` rc 0.
+- nextest scx-num, scx-curve, scx-mass, scx-check, scx-boolean (`SCX_ALGEBRA_SAMPLE=1`), scx-offset:
+  1475 run, 1475 passed, 23 skipped. scx-make, scx-blend, scx-surface after the merge: 1347 run, 1347 passed.
+- scx-difftest full: 567 run, 567 passed, 1 skipped (no count file changed).
+- wasm32-wasip1 scx-num, scx-algo, scx-nurbs: rc 0 (162, 245, 93 passed).
+
+**Open.**
+- A tighter certified remainder or fewer cells (changes values; needs a truth study against the cell cap).
+- `Ivl` mul copies (~6%) and `plus` (7%) remain; both are already branch-light.
