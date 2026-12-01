@@ -202,6 +202,8 @@ fn pin_spatial() -> Result<(), String> {
 }
 
 fn main() -> std::process::ExitCode {
+    // The pin commit, for the record of the pin's answers (`tests/diff/pin_cache.rs`).
+    println!("cargo:rustc-env=SCX_PIN_COMMIT={PIN}");
     match check()
         .and_then(|()| pin_krawczyk())
         .and_then(|()| pin_integrator())
