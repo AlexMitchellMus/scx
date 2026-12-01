@@ -177,65 +177,65 @@ line_circle_tests.rs::the_dimension_needs_a_line_and_a_circle_or_arc unsupported
 line_circle_tests.rs::the_dimension_survives_a_round_trip_and_a_renumbering unsupported feature missing: no constraint solve in the test (helper, id, saved form or geometry query)
 line_circle_tests.rs::the_seed_places_the_centre_by_construction#inside=false match-pin dof 0
 line_circle_tests.rs::the_seed_places_the_centre_by_construction#inside=true match-pin dof 0
-periodic.rs::closed_control_spline_is_c2_across_its_closing_point unsupported feature missing: profile detection (SK3d)
+periodic.rs::closed_control_spline_is_c2_across_its_closing_point unsupported curve kind missing: Spline or cubic (find_profiles refuses general curves by name, 79 SK3d as built 40.5 item 2)
 periodic.rs::closed_control_spline_needs_degree_plus_one_points unsupported curve kind missing: Spline
 periodic.rs::closed_control_spline_traces_the_closed_cubic_b_spline_of_its_control_points skipped-D pin internals (crate::) or seed statistics
 periodic.rs::periodic_c2_unequal_chords_and_legacy_natural_are_distinct skipped-D pin internals (crate::) or seed statistics
 periodic.rs::periodic_link_projection_keeps_mode_and_break_geometry unsupported curve kind missing: Spline
 periodic.rs::periodic_rejects_two_samples_and_hostile_geometry unsupported feature missing: spline curves
 periodic.rs::periodic_solver_closes_shared_roles_and_refuses_immutable_or_collapsed_nodes unsupported curve kind missing: Spline
-profiles.rs::a_line_crossing_a_spline_at_a_shallow_angle_keeps_the_exact_curve unsupported profile detection (SK3d, not built in scx-sketch)
-profiles.rs::a_lobe_of_no_area_is_left_out_and_a_loop_with_no_revisited_node_keeps_all unsupported profile detection (SK3d, not built in scx-sketch)
-profiles.rs::a_loop_between_crossings_in_a_splines_end_pieces_takes_only_the_part_between_them unsupported profile detection (SK3d, not built in scx-sketch)
-profiles.rs::a_loops_weight_counts_the_alternates_of_its_pieces unsupported profile detection (SK3d, not built in scx-sketch)
-profiles.rs::a_region_ending_on_two_near_copies_of_a_spline_is_a_closed_loop unsupported profile detection (SK3d, not built in scx-sketch)
-profiles.rs::a_spline_crossing_a_circle_keeps_its_exact_curve_to_the_crossings unsupported profile detection (SK3d, not built in scx-sketch)
-profiles.rs::a_spline_ending_on_a_spline_between_its_samples_closes_a_region unsupported profile detection (SK3d, not built in scx-sketch)
-profiles.rs::an_ellipse_hugged_by_its_top_curvature_circle_keeps_its_exact_curve unsupported profile detection (SK3d, not built in scx-sketch)
-profiles.rs::an_imported_outline_of_short_segments_is_one_profile unsupported profile detection (SK3d, not built in scx-sketch)
-profiles.rs::cubic_boundaries_with_the_same_ends_keep_their_distinct_regions unsupported profile detection (SK3d, not built in scx-sketch)
-profiles.rs::duplicate_cubic_outlines_keep_the_profile_and_source_curves unsupported profile detection (SK3d, not built in scx-sketch)
-profiles.rs::exact_between_ends_a_conic_part_at_its_given_point unsupported profile detection (SK3d, not built in scx-sketch)
-profiles.rs::grid_cells_refuse_infinite_and_huge_boxes unsupported profile detection (SK3d, not built in scx-sketch)
-profiles.rs::moving_a_duplicate_cubic_outline_updates_cached_profiles unsupported profile detection (SK3d, not built in scx-sketch)
-profiles.rs::outline_and_hull_box_answer_as_the_polylines unsupported profile detection (SK3d, not built in scx-sketch)
-profiles.rs::profile_at_point_from_the_sampled_loops_matches_the_regions unsupported profile detection (SK3d, not built in scx-sketch)
-profiles.rs::profile_limit_holds_per_island_and_says_when_it_cuts_the_search_short unsupported profile detection (SK3d, not built in scx-sketch)
-profiles.rs::profiles_found_island_by_island_match_one_whole_search unsupported profile detection (SK3d, not built in scx-sketch)
-profiles.rs::profiles_from_the_island_cache_follow_a_moved_point unsupported profile detection (SK3d, not built in scx-sketch)
-profiles.rs::tangent_touches_of_a_chorded_curve_leave_no_slivers unsupported profile detection (SK3d, not built in scx-sketch)
-profiles.rs::whole_boundary_coverage_requires_every_piece_once_in_one_direction unsupported profile detection (SK3d, not built in scx-sketch)
-profiles.rs::whole_boundary_records_holes_but_refuses_intersection_fragments unsupported profile detection (SK3d, not built in scx-sketch)
-profiles.rs::whole_boundary_refuses_globally_truncated_graph_context unsupported profile detection (SK3d, not built in scx-sketch)
-profiles3d_tests.rs::a_bent_leg_breaks_the_two_sides_that_use_it unsupported profile detection (SK3d, not built in scx-sketch)
-profiles3d_tests.rs::a_closed_wire_whose_quarter_points_line_up_is_a_profile unsupported profile detection (SK3d, not built in scx-sketch)
-profiles3d_tests.rs::a_half_disc_closed_by_a_drawn_arc_is_a_profile unsupported profile detection (SK3d, not built in scx-sketch)
-profiles3d_tests.rs::a_loop_after_a_long_open_wire_still_spans_its_plane unsupported profile detection (SK3d, not built in scx-sketch)
-profiles3d_tests.rs::a_loop_closed_by_a_drawn_spline_is_a_profile unsupported profile detection (SK3d, not built in scx-sketch)
-profiles3d_tests.rs::a_skew_quadrilateral_is_not_a_profile_but_a_planar_one_is unsupported profile detection (SK3d, not built in scx-sketch)
-profiles3d_tests.rs::a_tilted_loop_with_a_hole_nests unsupported profile detection (SK3d, not built in scx-sketch)
-profiles3d_tests.rs::closed_triangle_survives_many_short_wires_elsewhere unsupported profile detection (SK3d, not built in scx-sketch)
-profiles3d_tests.rs::closed_triangle_survives_many_wires_joined_to_it unsupported profile detection (SK3d, not built in scx-sketch)
-profiles3d_tests.rs::every_tooth_of_a_zigzag_wire_is_a_profile unsupported profile detection (SK3d, not built in scx-sketch)
-profiles3d_tests.rs::flat_wire_loops_on_the_sketch_plane_are_listed_once unsupported profile detection (SK3d, not built in scx-sketch)
-profiles3d_tests.rs::many_curves_in_a_planar_3d_loop_finds_profile unsupported profile detection (SK3d, not built in scx-sketch)
-profiles3d_tests.rs::nothing_without_3d_wires unsupported profile detection (SK3d, not built in scx-sketch)
-profiles3d_tests.rs::planar_loop_of_over_two_thousand_segments_is_a_profile unsupported profile detection (SK3d, not built in scx-sketch)
-profiles3d_tests.rs::pyramid_sides_are_four_planar_profiles_in_their_own_planes unsupported profile detection (SK3d, not built in scx-sketch)
-profiles3d_tests.rs::the_issue_repro_lists_the_triangle unsupported profile detection (SK3d, not built in scx-sketch)
-profiles3d_tests.rs::tilted_non_circular_loop_with_many_curves_is_a_profile unsupported profile detection (SK3d, not built in scx-sketch)
+profiles.rs::a_line_crossing_a_spline_at_a_shallow_angle_keeps_the_exact_curve unsupported curve kind missing: Spline or cubic (find_profiles refuses general curves by name, 79 SK3d as built 40.5 item 2)
+profiles.rs::a_lobe_of_no_area_is_left_out_and_a_loop_with_no_revisited_node_keeps_all skipped-D pin internals (profile island cache, edge limit, lobes, whole-curve certificate; not ported, 79 SK3d as built 40.2 item 5)
+profiles.rs::a_loop_between_crossings_in_a_splines_end_pieces_takes_only_the_part_between_them unsupported curve kind missing: Spline or cubic (find_profiles refuses general curves by name, 79 SK3d as built 40.5 item 2)
+profiles.rs::a_loops_weight_counts_the_alternates_of_its_pieces skipped-D pin internals (profile island cache, edge limit, lobes, whole-curve certificate; not ported, 79 SK3d as built 40.2 item 5)
+profiles.rs::a_region_ending_on_two_near_copies_of_a_spline_is_a_closed_loop unsupported curve kind missing: Spline or cubic (find_profiles refuses general curves by name, 79 SK3d as built 40.5 item 2)
+profiles.rs::a_spline_crossing_a_circle_keeps_its_exact_curve_to_the_crossings unsupported curve kind missing: Spline or cubic (find_profiles refuses general curves by name, 79 SK3d as built 40.5 item 2)
+profiles.rs::a_spline_ending_on_a_spline_between_its_samples_closes_a_region unsupported curve kind missing: Spline or cubic (find_profiles refuses general curves by name, 79 SK3d as built 40.5 item 2)
+profiles.rs::an_ellipse_hugged_by_its_top_curvature_circle_keeps_its_exact_curve unsupported curve kind missing: Ellipse (find_profiles refuses ellipse arcs by name, 79 SK3d as built 40.5 item 2)
+profiles.rs::an_imported_outline_of_short_segments_is_one_profile match-truth 1 profiles, areas [31415.903568]
+profiles.rs::cubic_boundaries_with_the_same_ends_keep_their_distinct_regions unsupported curve kind missing: Spline or cubic (find_profiles refuses general curves by name, 79 SK3d as built 40.5 item 2)
+profiles.rs::duplicate_cubic_outlines_keep_the_profile_and_source_curves unsupported curve kind missing: Spline or cubic (find_profiles refuses general curves by name, 79 SK3d as built 40.5 item 2)
+profiles.rs::exact_between_ends_a_conic_part_at_its_given_point unsupported curve kind missing: Spline or cubic (find_profiles refuses general curves by name, 79 SK3d as built 40.5 item 2)
+profiles.rs::grid_cells_refuse_infinite_and_huge_boxes skipped-D pin internals (profile island cache, edge limit, lobes, whole-curve certificate; not ported, 79 SK3d as built 40.2 item 5)
+profiles.rs::moving_a_duplicate_cubic_outline_updates_cached_profiles unsupported curve kind missing: Spline or cubic (find_profiles refuses general curves by name, 79 SK3d as built 40.5 item 2)
+profiles.rs::outline_and_hull_box_answer_as_the_polylines skipped-D pin internals (profile island cache, edge limit, lobes, whole-curve certificate; not ported, 79 SK3d as built 40.2 item 5)
+profiles.rs::profile_at_point_from_the_sampled_loops_matches_the_regions unsupported feature missing: text outlines (scx-sketch has no text curves)
+profiles.rs::profile_limit_holds_per_island_and_says_when_it_cuts_the_search_short skipped-D pin internals (profile island cache, edge limit, lobes, whole-curve certificate; not ported, 79 SK3d as built 40.2 item 5)
+profiles.rs::profiles_found_island_by_island_match_one_whole_search unsupported feature missing: text outlines (scx-sketch has no text curves)
+profiles.rs::profiles_from_the_island_cache_follow_a_moved_point skipped-D pin internals (profile island cache, edge limit, lobes, whole-curve certificate; not ported, 79 SK3d as built 40.2 item 5)
+profiles.rs::tangent_touches_of_a_chorded_curve_leave_no_slivers unsupported curve kind missing: Ellipse (find_profiles refuses ellipse arcs by name, 79 SK3d as built 40.5 item 2)
+profiles.rs::whole_boundary_coverage_requires_every_piece_once_in_one_direction skipped-D pin internals (profile island cache, edge limit, lobes, whole-curve certificate; not ported, 79 SK3d as built 40.2 item 5)
+profiles.rs::whole_boundary_records_holes_but_refuses_intersection_fragments skipped-D pin internals (profile island cache, edge limit, lobes, whole-curve certificate; not ported, 79 SK3d as built 40.2 item 5)
+profiles.rs::whole_boundary_refuses_globally_truncated_graph_context skipped-D pin internals (profile island cache, edge limit, lobes, whole-curve certificate; not ported, 79 SK3d as built 40.2 item 5)
+profiles3d_tests.rs::a_bent_leg_breaks_the_two_sides_that_use_it unsupported 3-D wire sketch (scx-sketch is 2-D)
+profiles3d_tests.rs::a_closed_wire_whose_quarter_points_line_up_is_a_profile unsupported 3-D wire sketch (scx-sketch is 2-D)
+profiles3d_tests.rs::a_half_disc_closed_by_a_drawn_arc_is_a_profile unsupported 3-D wire sketch (scx-sketch is 2-D)
+profiles3d_tests.rs::a_loop_after_a_long_open_wire_still_spans_its_plane unsupported 3-D wire sketch (scx-sketch is 2-D)
+profiles3d_tests.rs::a_loop_closed_by_a_drawn_spline_is_a_profile unsupported 3-D wire sketch (scx-sketch is 2-D)
+profiles3d_tests.rs::a_skew_quadrilateral_is_not_a_profile_but_a_planar_one_is unsupported 3-D wire sketch (scx-sketch is 2-D)
+profiles3d_tests.rs::a_tilted_loop_with_a_hole_nests unsupported 3-D wire sketch (scx-sketch is 2-D)
+profiles3d_tests.rs::closed_triangle_survives_many_short_wires_elsewhere unsupported 3-D wire sketch (scx-sketch is 2-D)
+profiles3d_tests.rs::closed_triangle_survives_many_wires_joined_to_it unsupported 3-D wire sketch (scx-sketch is 2-D)
+profiles3d_tests.rs::every_tooth_of_a_zigzag_wire_is_a_profile unsupported 3-D wire sketch (scx-sketch is 2-D)
+profiles3d_tests.rs::flat_wire_loops_on_the_sketch_plane_are_listed_once unsupported 3-D wire sketch (scx-sketch is 2-D)
+profiles3d_tests.rs::many_curves_in_a_planar_3d_loop_finds_profile unsupported 3-D wire sketch (scx-sketch is 2-D)
+profiles3d_tests.rs::nothing_without_3d_wires unsupported 3-D wire sketch (scx-sketch is 2-D)
+profiles3d_tests.rs::planar_loop_of_over_two_thousand_segments_is_a_profile unsupported 3-D wire sketch (scx-sketch is 2-D)
+profiles3d_tests.rs::pyramid_sides_are_four_planar_profiles_in_their_own_planes unsupported 3-D wire sketch (scx-sketch is 2-D)
+profiles3d_tests.rs::the_issue_repro_lists_the_triangle unsupported 3-D wire sketch (scx-sketch is 2-D)
+profiles3d_tests.rs::tilted_non_circular_loop_with_many_curves_is_a_profile unsupported 3-D wire sketch (scx-sketch is 2-D)
 redundancy_tests.rs::exact_zero_projection_preserves_every_nonzero_result_bit unsupported feature missing: links to outside geometry
 redundancy_tests.rs::ordered_ids_and_explanations_match_dense_mgs_at_the_threshold unsupported feature missing: no constraint solve in the test (helper, id, saved form or geometry query)
 redundancy_tests.rs::real_sketch_jacobians_keep_redundant_blocks_and_support skipped-D pin internals (crate::) or seed statistics
 redundancy_tests.rs::sparse_and_dense_rows_match_over_seeded_mixed_rank_matrices unsupported feature missing: no constraint solve in the test (helper, id, saved form or geometry query)
 tests.rs::a_batch_adds_points_and_curves_without_searching_for_ids unsupported feature missing: no constraint solve in the test (helper, id, saved form or geometry query)
 tests.rs::a_boundary_segment_becomes_the_same_link_curve unsupported feature missing: links to outside geometry
-tests.rs::a_cap_whose_arcs_leave_a_ring_along_its_sides_closes_a_profile unsupported profile detection (SK3d, not built in scx-sketch)
-tests.rs::a_circle_drawn_twice_is_one_hole unsupported profile detection (SK3d, not built in scx-sketch)
+tests.rs::a_cap_whose_arcs_leave_a_ring_along_its_sides_closes_a_profile unsupported profile detection: not yet replayed through find_profiles (SK11)
+tests.rs::a_circle_drawn_twice_is_one_hole unsupported profile detection: not yet replayed through find_profiles (SK11)
 tests.rs::a_clamped_spline_with_non_uniform_knots_evaluates_as_the_cox_de_boor_sum unsupported curve kind missing: Spline
 tests.rs::a_closed_contour_drops_its_closing_repeat_and_fits skipped-D pin internals (crate::) or seed statistics
 tests.rs::a_closed_contour_repeating_an_end_position_far_in_still_fits skipped-D pin internals (crate::) or seed statistics
-tests.rs::a_curve_meeting_a_side_on_a_projected_line_meets_both_at_once unsupported profile detection (SK3d, not built in scx-sketch)
+tests.rs::a_curve_meeting_a_side_on_a_projected_line_meets_both_at_once unsupported profile detection: not yet replayed through find_profiles (SK11)
 tests.rs::a_degree_nine_control_spline_stays_exact_and_closes_a_profile_exactly unsupported curve kind missing: Spline
 tests.rs::a_distance_at_its_longest_leaves_what_hangs_off_it_free#level match-pin dof 4
 tests.rs::a_distance_at_its_longest_leaves_what_hangs_off_it_free#slanted match-pin dof 4
@@ -245,7 +245,7 @@ tests.rs::a_fillet_the_solve_leaves_in_place_keeps_its_short_arc_against_a_mirro
 tests.rs::a_fit_point_inserted_into_a_closed_spline_keeps_it_closed unsupported curve kind missing: Spline
 tests.rs::a_fit_point_inserted_into_a_spline_keeps_the_curve_through_its_points unsupported curve kind missing: Spline
 tests.rs::a_held_solve_that_cannot_succeed_stops_once_it_stalls refused-by-name named [4]
-tests.rs::a_letter_merged_with_its_counter_is_the_filled_letter unsupported feature missing: profile detection (SK3d)
+tests.rs::a_letter_merged_with_its_counter_is_the_filled_letter unsupported feature missing: text outlines (scx-sketch has no text curves)
 tests.rs::a_loose_spline_tangent_to_an_arc_at_a_corner_leaves_the_loop_whole unsupported curve kind missing: Spline (Arc and Circle exist since SK10; a profile or corner query, not a solve)
 tests.rs::a_midpoint_on_a_fillet_stays_satisfied_when_the_corner_mirrors unsupported feature missing: sketch fillets and patterns (curves rebuilt from their corners)
 tests.rs::a_midpoint_on_a_fillet_stays_satisfied_when_the_solve_swaps_its_ends unsupported constraint kind missing: Tangent, Radius ; curve kind: Arc
@@ -272,9 +272,9 @@ tests.rs::bezier_distance_measures_the_curve_not_the_chord skipped-D pin interna
 tests.rs::bounds_reach_the_extremes_of_circles_and_arcs unsupported feature missing: no constraint solve in the test (helper, id, saved form or geometry query)
 tests.rs::cancel_stops_a_solve_part_way skipped-D pin internals (seeded() or seed statistics
 tests.rs::cancelled_solve_stops_and_restores match-pin dof 2
-tests.rs::circle_crossing_hexagon_sides_near_the_corners_finds_every_region unsupported profile detection (SK3d, not built in scx-sketch)
-tests.rs::circle_just_inside_hexagon_corners_keeps_the_regions unsupported profile detection (SK3d, not built in scx-sketch)
-tests.rs::circle_touching_two_caps_corner_closes_the_regions_there unsupported profile detection (SK3d, not built in scx-sketch)
+tests.rs::circle_crossing_hexagon_sides_near_the_corners_finds_every_region unsupported profile detection: not yet replayed through find_profiles (SK11)
+tests.rs::circle_just_inside_hexagon_corners_keeps_the_regions unsupported profile detection: not yet replayed through find_profiles (SK11)
+tests.rs::circle_touching_two_caps_corner_closes_the_regions_there unsupported profile detection: not yet replayed through find_profiles (SK11)
 tests.rs::circles_tangent_equal_concentric match-truth dof 2
 tests.rs::closed_control_polygon_shares_points_including_the_closing_side unsupported curve kind missing: Spline
 tests.rs::collinear_nurbs_ranges_ignore_uniform_weight_scale unsupported feature missing: spline curves
@@ -282,11 +282,11 @@ tests.rs::component_distance_edited_from_zero_opens_again#vertical=false match-t
 tests.rs::component_distance_edited_from_zero_opens_again#vertical=true match-truth dof 0
 tests.rs::conflicting_constraints_fail_and_restore refused-by-name named [2]
 tests.rs::control_polygon_ownership_round_trips_from_the_original_field unsupported curve kind missing: Spline
-tests.rs::curves_lying_on_one_another_do_not_chain_past_the_tolerance unsupported profile detection (SK3d, not built in scx-sketch)
-tests.rs::curves_solved_onto_each_other_keep_the_regions_on_both_sides unsupported profile detection (SK3d, not built in scx-sketch)
+tests.rs::curves_lying_on_one_another_do_not_chain_past_the_tolerance unsupported profile detection: not yet replayed through find_profiles (SK11)
+tests.rs::curves_solved_onto_each_other_keep_the_regions_on_both_sides unsupported profile detection: not yet replayed through find_profiles (SK11)
 tests.rs::curves_stop_at_the_cap_and_circle_radii_are_checked unsupported feature missing: no constraint solve in the test (helper, id, saved form or geometry query)
 tests.rs::deleting_a_fit_point_takes_the_splines_tangent_lines unsupported curve kind missing: Spline
-tests.rs::enclosed_gaps_are_regions_crossing_closed_loops_shut_off unsupported feature missing: profile detection (SK3d)
+tests.rs::enclosed_gaps_are_regions_crossing_closed_loops_shut_off unsupported feature missing: merge_regions and enclosed_gaps (sketch semantics over Profile, not ported, 79 SK3d as built 40.2 item 5)
 tests.rs::exact_profiles_for_high_degree_and_cut_free_form_curves unsupported curve kind missing: Spline
 tests.rs::fit_splines_keep_their_spans_in_compact_control_form skipped-D pin internals (crate::) or seed statistics
 tests.rs::fully_constrained_rectangle match-truth dof 0
@@ -295,27 +295,30 @@ tests.rs::large_sketch_solves_fast match-truth dof 300
 tests.rs::line_tangent_to_circle_and_angles unsupported constraint kind missing: Parallel, Perpendicular, Tangent, Radius, Angle ; curve kind: Circle
 tests.rs::links_update_in_place_rebuild_and_break skipped-D pin internals (crate::) or seed statistics
 tests.rs::long_connected_chain_solves match-truth dof 0
-tests.rs::merging_adjacent_regions unsupported feature missing: profile detection (SK3d)
+tests.rs::merging_adjacent_regions unsupported feature missing: merge_regions and enclosed_gaps (sketch semantics over Profile, not ported, 79 SK3d as built 40.2 item 5)
 tests.rs::midpoint_symmetry_point_on_curve_arc match-truth dof 14
 tests.rs::mirror_axis_does_not_drift_when_dimensioning_mirrored_geometry match-pin dof 5
 tests.rs::near_overlaps_that_are_not_one_path_keep_their_regions unsupported curve kind missing: Spline (Arc and Circle exist since SK10; a profile or corner query, not a solve)
 tests.rs::pattern_checks_do_not_search_ids_per_reference unsupported constraint kind missing: PatternRadius ; curve kind: Circle
 tests.rs::pattern_upkeep_does_not_search_ids_per_copy skipped-D pin internals (ID_SEARCHES counter) or seed statistics
-tests.rs::profile_with_arcs_and_construction_ignored unsupported profile detection (SK3d, not built in scx-sketch)
-tests.rs::profiles_crossing_next_to_a_corner_keeps_the_corner unsupported feature missing: profile detection (SK3d)
-tests.rs::profiles_crossing_next_to_a_stray_end_still_splits unsupported feature missing: profile detection (SK3d)
-tests.rs::profiles_crossing_next_to_an_overshooting_end_keeps_the_corner_beside_it unsupported feature missing: profile detection (SK3d)
-tests.rs::profiles_ignore_near_zero_arcs_left_by_a_split_at_a_touching_line unsupported profile detection (SK3d, not built in scx-sketch)
-tests.rs::profiles_join_line_and_arc_ends_that_lie_on_each_other_at_a_tangent_joint unsupported feature missing: profile detection (SK3d)
-tests.rs::profiles_join_unconstrained_nearby_line_arc_endpoints unsupported profile detection (SK3d, not built in scx-sketch)
-tests.rs::profiles_keep_a_lone_short_piece_open unsupported feature missing: profile detection (SK3d)
-tests.rs::profiles_line_passing_next_to_a_junction_splits_the_loop unsupported profile detection (SK3d, not built in scx-sketch)
-tests.rs::profiles_rectangle_with_hole_and_split unsupported profile detection (SK3d, not built in scx-sketch)
+tests.rs::profile_with_arcs_and_construction_ignored unsupported profile detection: not yet replayed through find_profiles (SK11)
+tests.rs::profiles_crossing_next_to_a_corner_keeps_the_corner match-truth 1 profiles, areas [1.000000]
+tests.rs::profiles_crossing_next_to_a_stray_end_still_splits match-truth 2 profiles, areas [0.999995, 1.000000]
+tests.rs::profiles_crossing_next_to_an_overshooting_end_keeps_the_corner_beside_it match-truth 1 profiles, areas [1.998990]
+tests.rs::profiles_ignore_near_zero_arcs_left_by_a_split_at_a_touching_line unsupported profile detection: not yet replayed through find_profiles (SK11)
+tests.rs::profiles_join_line_and_arc_ends_that_lie_on_each_other_at_a_tangent_joint match-truth 1 profiles, areas [4124.628262]
+tests.rs::profiles_join_line_and_arc_ends_that_lie_on_each_other_at_a_tangent_joint#lifted_1e-5_stays_open match-truth 0 profiles, areas []
+tests.rs::profiles_join_line_and_arc_ends_that_lie_on_each_other_at_a_tangent_joint#pin_solver_ends_at_3e-4 match-truth 1 profiles, areas [4124.628262]
+tests.rs::profiles_join_unconstrained_nearby_line_arc_endpoints unsupported profile detection: not yet replayed through find_profiles (SK11)
+tests.rs::profiles_keep_a_lone_short_piece_open match-truth 0 profiles, areas []
+tests.rs::profiles_keep_a_lone_short_piece_open#closes_at_1e-4 match-truth 1 profiles, areas [100.000100]
+tests.rs::profiles_line_passing_next_to_a_junction_splits_the_loop unsupported profile detection: not yet replayed through find_profiles (SK11)
+tests.rs::profiles_rectangle_with_hole_and_split unsupported profile detection: not yet replayed through find_profiles (SK11)
 tests.rs::profiles_split_at_crossings_and_touch_points unsupported constraint kind missing: Tangent, Radius ; curve kind: Circle
 tests.rs::projected_boundary_keeps_its_pieces_when_only_stations_go skipped-D pin internals (crate::) or seed statistics
 tests.rs::pruning_drops_exactly_the_patterns_that_lost_a_curve unsupported feature missing: sketch fillets and patterns (curves rebuilt from their corners)
 tests.rs::rebuilt_projection_keeps_the_lines_drawn_on_it skipped-D pin internals (crate::) or seed statistics
-tests.rs::regions_sharing_an_arc_whose_tangent_end_is_split_merge_without_a_slit unsupported feature missing: profile detection (SK3d)
+tests.rs::regions_sharing_an_arc_whose_tangent_end_is_split_merge_without_a_slit unsupported feature missing: merge_regions and enclosed_gaps (sketch semantics over Profile, not ported, 79 SK3d as built 40.2 item 5)
 tests.rs::removal_and_references unsupported feature missing: curve removal, named references and the saved form
 tests.rs::removing_a_point_from_a_spline_with_its_own_knots_is_refused unsupported curve kind missing: Spline
 tests.rs::reversing_a_spline_preserves_a_narrow_end_knot unsupported curve kind missing: Spline
@@ -326,11 +329,11 @@ tests.rs::solver_tangencies_split_profiles unsupported constraint kind missing: 
 tests.rs::spline_handle_preview_matches_the_stored_handles unsupported curve kind missing: Spline
 tests.rs::spline_link_refresh_keeps_small_control_and_knot_edits_at_large_coordinates unsupported curve kind missing: Spline
 tests.rs::spline_link_refresh_updates_degree_together_with_knots unsupported curve kind missing: Spline
-tests.rs::tangent_corner_arcs_keep_their_shared_corner unsupported profile detection (SK3d, not built in scx-sketch)
+tests.rs::tangent_corner_arcs_keep_their_shared_corner unsupported profile detection: not yet replayed through find_profiles (SK11)
 tests.rs::text_beside_other_curves_is_drawn_geometry unsupported feature missing: text
-tests.rs::text_counters_are_holes_of_their_letters_not_profiles_of_their_own unsupported feature missing: profile detection (SK3d)
+tests.rs::text_counters_are_holes_of_their_letters_not_profiles_of_their_own unsupported feature missing: text outlines (scx-sketch has no text curves)
 tests.rs::the_duplicate_fold_is_reserved_in_the_tolerance_budget skipped-D pin internals (crate::) or seed statistics
-tests.rs::two_caps_leaving_one_line_along_its_direction_each_close_a_profile unsupported profile detection (SK3d, not built in scx-sketch)
+tests.rs::two_caps_leaving_one_line_along_its_direction_each_close_a_profile unsupported profile detection: not yet replayed through find_profiles (SK11)
 tests.rs::under_constrained_reports_dof#feasible match-pin dof 3
 tests.rs::under_constrained_reports_dof#least-motion match-pin dof 3
 tests.rs::zero_component_dimensions_keep_independent_rank#vertical=false,value=0 match-truth dof 0
@@ -410,4 +413,4 @@ wire_solve_tests.rs::perpendicular_turns_lines_a_hair_off_parallel_beside_a_leng
 wire_solve_tests.rs::perpendicular_turns_lines_that_start_parallel unsupported 3-D wire sketch (scx-sketch is 2-D)
 wire_solve_tests.rs::plane_relations_and_dimensions_use_the_origin_planes unsupported 3-D wire sketch (scx-sketch is 2-D)
 wire_solve_tests.rs::references_name_ends_through_points_and_fit_indices unsupported 3-D wire sketch (scx-sketch is 2-D)
-# totals 412, differs 7, match-pin 58, match-truth 68, refused-by-name 11, skipped-D 58, unsupported 210
+# totals 415, differs 7, match-pin 58, match-truth 77, refused-by-name 11, skipped-D 67, unsupported 195

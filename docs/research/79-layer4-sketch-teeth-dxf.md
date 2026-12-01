@@ -3352,6 +3352,9 @@ skipped-D 58, unsupported 210. After: differs 7, match-pin 58, otherwise unchang
 short-reference rows changed text from conflict to the typed refusal. No other row changed. The
 adapter's refusal text changed from "degenerate at the start" to "degenerate", because the cause
 can now come where the solve stopped.
+After merging SK11 (main's profile replay): 415 rows, differs 7, match-pin 58, match-truth 77,
+refused-by-name 11, skipped-D 67, unsupported 195. Profile rows that SK10c had re-classed and
+SK11 left unreplayed now say "not yet replayed through find_profiles (SK11)".
 
 **Work counts** (side-channel prints, uncommitted, against the pushed SK10c tip):
 - all 143 cases: 2964 LM trials, 369 least-motion trials, 1314 solves, unchanged by the
@@ -3374,3 +3377,48 @@ can now come where the solve stopped.
 - Equal and PatternRadius adapter mappings (2 rows).
 - `LineAngle` and `SlotOverallLength` in `hostile_lines_and_rounds`.
 - `touching_cluster_merges_are_left_to_lm#dx=32` (from SK10b).
+
+## SK11 as built (11-30)
+
+Replay-side only: `crates/scx-difftest/tests/diff/t_sketch_replay.rs` gains `profile_cases`, `run_profile_case` and `profile_rows` (one call added to `rows()`), at the end of the file. Nothing in `scx-sketch` or `scx-planar` changed.
+
+### What the replay does
+
+A profile case is a `Scene` (points, lines, circles, constraints), the list of drawn pieces (`Line`, or `Arc` counter-clockwise on a scene circle) and the resolution `find_profiles` runs at. The adapter solves the scene with `scx-sketch` (`build` and `scx_solve` as the other cases), checks every constraint met to `MET`, converts the solved pieces to `Segment`s, calls `scx_planar::find_profiles`, and compares what the pin's test asserts: the number of profiles, each area (closed forms, or the test's own tolerance), the pieces on the outline and the holes. A case the pin's test builds from points with no constraints still goes through the solver (points fixed or left free).
+
+### Count deltas (sketch_replay, 381 rows to 384)
+
+| | before | after |
+|---|---|---|
+| match-truth | 62 | 71 |
+| differs | 6 | 6 |
+| unsupported | 234 | 219 |
+| skipped-D | 55 | 64 |
+| total | 381 | 384 |
+
+The 51 profile-detection rows: 6 now replayed (plus 3 variants of two of them, so 9 new match-truth rows and 3 more total) and 45 re-classed with their true cause. Re-classing is not a worse outcome: 17 `profiles3d_tests.rs` rows say "3-D wire sketch" (the pin builds them from 3-D wires); 10 spline, cubic and conic rows say "Spline or cubic" and 2 "Ellipse" (`find_profiles` refuses general curves by name, SK3d 40.5 item 2); 4 text rows; 3 `merge_regions` / `enclosed_gaps` rows (sketch semantics over `Profile`, SK3d 40.2 item 5); 9 became `skipped-D` because they test the pin's island cache, edge limit, lobe removal, grid cells, sampled-outline box tests or whole-curve certificate, which `find_profiles` has no counterpart for. No `differs`, `match-*` or `refused-by-name` row got worse; no row was removed.
+
+### Replayed rows
+
+- `profiles_crossing_next_to_a_corner_keeps_the_corner`: one profile, area 1 (resolution 1e-4).
+- `profiles_crossing_next_to_a_stray_end_still_splits`: two profiles of area 1 within 1e-5 (see gap 1).
+- `profiles_crossing_next_to_an_overshooting_end_keeps_the_corner_beside_it`: one profile of area 2 - x.
+- `profiles_keep_a_lone_short_piece_open`: open (no profile) at resolution 2e-5, below the 3e-5 to 5e-5 gaps; variant `#closes_at_1e-4`: at 1e-4 every gap is within the resolution and the square (area 100) is a profile, which is the truth for that resolution.
+- `profiles_join_line_and_arc_ends_that_lie_on_each_other_at_a_tangent_joint`: the 10-piece end plate, arc ends placed by the `scx-sketch` solver (`OnLine` and `OnCirc` rows on each tangent joint): one profile, 10 outline pieces, no hole, area equal to the closed form (polygon plus the 50 mm arc's segment less the 25 mm arc's, `r^2 (t - sin t) / 2`) within 1e-6. Variants: raised 1e-5 with the ends left where they were stays open; the pin solver's ends (2.25e-4 along the tangent) close at 3e-4.
+- `an_imported_outline_of_short_segments_is_one_profile`: 3,000 solved lines, one profile naming all 3,000 pieces, area equal to the regular polygon's `n R^2 sin(2 pi / n) / 2`.
+
+### Gaps found in find_profiles (not fixed)
+
+1. **No tangent-joint rule.** The pin joins two ends up to 2.5e-4 apart when each lies on the other's curve (`TANGENT_JOIN_TOL`), beyond its 1e-4 corner join, because a solver holds a point on a line and on a tangent arc only to about `sqrt(2 r residual)` along the tangent (#14256). `find_profiles` joins within its one resolution. With the `scx-sketch` solver the ends come out within 1e-4 here (the replay row matches at 1e-4), and the pin's own ends (2.25e-4) close at a resolution of 3e-4, but a resolution of 3e-4 would also close the real 1e-5 gap of the lifted variant's neighbours at that scale. Not small: a join rule that tests the ends against the other curve belongs in DX9's `join`, with its own certificate. Refused by name: "tangent-joint join (ends on each other's curve beyond the resolution)". Proposed owner: a DX9 follow-up row.
+2. **A cut near a stray end is placed at the end.** A stray end within the resolution of a crossing line makes the arrangement's cluster vertex sit at the end, not on the line (9.9e-6 off in the stray-end row), so the two halves differ from 1 by 5e-6 where the pin's exact crossings give 1e-9. It is inside the resolution (the area moves by half the offset times the width); choosing the vertex position (the crossing, not the cluster's first member) is an arrangement change in `boolean.rs`, not a small one. The row is compared at 1e-5.
+3. **A resolution is not the pin's caller policy.** `profiles_keep_a_lone_short_piece_open` is open only at a resolution below its gaps; the pin keeps it open at 1e-4 (a short lone piece is "a gap, not a point", and its unique-nearest-end rule). Both results are recorded.
+
+Gaps already named in SK3d 40.5: splines, ellipses and cubics, text, the quadratic cut stage.
+
+### Open
+
+- The 10 rows blocked on splines, cubics and conics, the 2 on ellipses: the arrangement taking `Segment::Cubic` and `Ellipse`.
+- The 17 3-D wire rows: planar wires in 3-D are a 3-D-sketch feature, not `scx-sketch`.
+- Circle, arc and tangent rows of the profile tests (`profiles_rectangle_with_hole_and_split`, `profiles_split_at_crossings_and_touch_points` and the arc ones) belong to SK10b's scenes; once those exist they call `run_profile_case` with the same adapter.
+
+Sources: the pin's `AS/profiles.rs` and `tests.rs` (the test bodies and its tolerance constants), 79 SK3d as built, research 66 not needed (no new algorithm).
