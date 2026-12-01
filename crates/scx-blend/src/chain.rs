@@ -5,6 +5,7 @@
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
+use scx_num::certified::gamma;
 use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::vector2d::Point2;
@@ -143,8 +144,25 @@ pub(crate) fn curve_of(body: &Brep, e: EdgeId) -> Result<(&Curve, [f64; 2]), Tra
     }
 }
 
+/// A tangent read along the chain: its unit direction and how far that direction may
+/// stand from the one its exact data gives, by the rounding of the curve's stored
+/// coordinates ([`direction_rounding`]).
+#[derive(Debug, Clone, Copy)]
+struct Tangent {
+    unit: Vec3,
+    rounding: f64,
+}
+
+impl Tangent {
+    /// Whether `self` and `other` are parallel (either sense) to rounding: the sine of the
+    /// angle between them within [`ROUNDING`] and both directions' own rounding.
+    fn parallel(self, other: Self) -> bool {
+        self.unit.cross(other.unit).length() <= ROUNDING + self.rounding + other.rounding
+    }
+}
+
 /// The unit tangent of `link`'s edge at its end at the join, along the chain.
-fn chain_tangent(body: &Brep, link: Link, at_exit: bool) -> Result<Vec3, TraceError> {
+fn chain_tangent(body: &Brep, link: Link, at_exit: bool) -> Result<Tangent, TraceError> {
     let (curve, [a, b]) = curve_of(body, link.edge)?;
     // the end the join is at: the exit of a link runs at its far end along the chain
     let at_end = at_exit == link.forward;
@@ -153,16 +171,80 @@ fn chain_tangent(body: &Brep, link: Link, at_exit: bool) -> Result<Vec3, TraceEr
     } else {
         (a, Approach::Above)
     };
+    Ok(tangent_at(curve, t, side, link.forward))
+}
+
+/// The unit tangent of `curve` at `t` from `side`, reversed unless `forward`.
+fn tangent_at(curve: &Curve, t: f64, side: Approach, forward: bool) -> Tangent {
     let d = curve.jet::<1>(t, side).d[0];
-    let d = if link.forward { d } else { -d };
-    Ok(d / d.length())
+    let speed = d.length();
+    let d = if forward { d } else { -d };
+    Tangent {
+        unit: d / speed,
+        rounding: direction_rounding(curve, t, side, speed),
+    }
+}
+
+/// How far the direction of `curve`'s derivative at `t` (of length `speed`), as a sine,
+/// may stand from the direction its exact data gives, by the rounding of the stored
+/// coordinates the derivative is read from (row MR1s; 74 MR1s as built).
+///
+/// An analytic curve's derivative is a combination of its frame's unit axes, wherever
+/// the frame is, so it adds nothing past [`ROUNDING`]. A NURBS curve's is a combination
+/// of its control points whose coefficients sum to zero, `sum N'_i P_i` (with the
+/// weights' terms for a rational one), so a rounding of `delta` in each point moves it by
+/// up to `delta` times the sum `S` of the coefficients' sizes, and its direction by
+/// `delta S / speed`. A moved copy's points are rounded to their size (a point 1e6 out
+/// to about 1e-10), so the closing tangents of a traced loop that meet to 1e-13 in place
+/// differ by 7e-9 a million out, past [`ROUNDING`], though the loop is the same. `delta`
+/// is `gamma_32` of the largest point read, as [`scx_num::tol::within_contact_tol`] takes
+/// a length read off two copies of the same geometry; in place it adds about 1e-12.
+/// Infinite (nothing is parallel by it) where the basis cannot be read.
+fn direction_rounding(curve: &Curve, t: f64, side: Approach, speed: f64) -> f64 {
+    let Curve::Nurbs(n) = curve else {
+        return 0.0;
+    };
+    let Ok(jet) = n.knot_vector().basis_jet::<1>(t, side) else {
+        return f64::INFINITY;
+    };
+    let (Some(values), Some(slopes)) = (jet.row(0), jet.row(1)) else {
+        return f64::INFINITY;
+    };
+    let first = jet.first();
+    let Some(points) = n.points().get(first..first + values.len()) else {
+        return f64::INFINITY;
+    };
+    let size = points
+        .iter()
+        .map(|p| Vec3::new(p[0], p[1], p[2]).length())
+        .fold(0.0, f64::max);
+    let sensitivity: f64 = match n.weights() {
+        None => slopes.iter().map(|x| x.abs()).sum(),
+        Some(w) => {
+            let Some(w) = w.get(first..first + values.len()) else {
+                return f64::INFINITY;
+            };
+            // C' = (sum N'_i w_i P_i - W' C) / W, C = sum N_i w_i P_i / W: a move of P_i
+            // moves C' by up to (|N'_i| + N_i |W'| / W) w_i / W.
+            let big_w: f64 = values.iter().zip(w).map(|(v, w)| v * w).sum();
+            let big_w1: f64 = slopes.iter().zip(w).map(|(v, w)| v * w).sum();
+            values
+                .iter()
+                .zip(slopes)
+                .zip(w)
+                .map(|((v, s), w)| (s.abs() + v * big_w1.abs() / big_w) * w / big_w)
+                .sum()
+        }
+    };
+    let r = gamma(32) * size * sensitivity / speed;
+    if r.is_nan() { f64::INFINITY } else { r }
 }
 
 /// Whether `next` runs on from `prev` at their joint without turning, to rounding.
 fn continues(body: &Brep, prev: Link, next: Link) -> Result<bool, TraceError> {
     let a = chain_tangent(body, prev, true)?;
     let b = chain_tangent(body, next, false)?;
-    Ok(a.cross(b).length() <= ROUNDING && a.dot(b) > 0.0)
+    Ok(a.parallel(b) && a.unit.dot(b.unit) > 0.0)
 }
 
 fn smooth_join(body: &Brep, prev: Link, next: Link, vertex: VertexId) -> Result<(), TraceError> {
@@ -211,7 +293,7 @@ pub(crate) fn touch(body: &Brep, a: EdgeId, b: EdgeId, v: VertexId) -> Result<bo
         },
         false,
     )?;
-    Ok(ta.cross(tb).length() <= ROUNDING)
+    Ok(ta.parallel(tb))
 }
 
 /// The edge read at one of its points: the faces in fin order, each one's foot of the
@@ -477,4 +559,82 @@ pub(crate) fn measure_chain(
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use scx_nurbs::{KnotVector, NurbsCurve};
+
+    use super::*;
+
+    /// A closed cubic loop whose closing legs are `leg` and 1.37 `leg` long, the last
+    /// turned off the first's line by `kink` (radians, about), turned by a fixed rotation
+    /// and moved by `shift`.
+    fn closed_loop(leg: f64, kink: f64, shift: f64) -> Curve {
+        let raw = [
+            [0.0, 0.0, 0.0],
+            [leg, 0.0, 0.0],
+            [2.0, 2.0, 0.3],
+            [0.0, 3.0, 0.7],
+            [-2.0, 2.0, 0.2],
+            [-1.37 * leg, -1.37 * leg * kink, 0.0],
+            [0.0, 0.0, 0.0],
+        ];
+        // a rotation by 0.7 about (1, 2, 3) / |(1, 2, 3)|, then the shift: the rounding a
+        // moved copy's points carry
+        let k = Vec3::new(1.0, 2.0, 3.0);
+        let k = k / k.length();
+        let (s, c) = fmath::sin_cos(0.7);
+        let turn = |p: [f64; 3]| {
+            let v = Vec3::new(p[0], p[1], p[2]);
+            let r = v * c + k.cross(v) * s + k * (k.dot(v) * (1.0 - c));
+            [r.x + shift, r.y - shift, r.z + shift]
+        };
+        let points: Vec<[f64; 3]> = raw.iter().map(|&p| turn(p)).collect();
+        let knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0, 4.0, 4.0];
+        let knots = KnotVector::new(3, knots).unwrap();
+        Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()))
+    }
+
+    /// The loop's closing tangents: the end's and the start's, along the loop.
+    fn closing(curve: &Curve) -> (Tangent, Tangent) {
+        (
+            tangent_at(curve, 4.0, Approach::Below, true),
+            tangent_at(curve, 0.0, Approach::Above, true),
+        )
+    }
+
+    #[test]
+    fn a_smooth_loop_closes_smoothly_in_place_and_a_million_out() {
+        for shift in [0.0, 1.0e6] {
+            let (a, b) = closing(&closed_loop(1.0e-4, 0.0, shift));
+            assert!(a.parallel(b) && a.unit.dot(b.unit) > 0.0, "shift {shift}");
+        }
+        // far out the stored points' rounding alone turns the tangents past ROUNDING:
+        // what a test on the bare sine refused
+        let (a, b) = closing(&closed_loop(1.0e-4, 0.0, 1.0e6));
+        assert!(a.unit.cross(b.unit).length() > ROUNDING);
+        // in place, even on legs this short, the rounding stays below ROUNDING
+        let (a, b) = closing(&closed_loop(1.0e-4, 0.0, 0.0));
+        assert!(a.rounding + b.rounding < ROUNDING);
+    }
+
+    #[test]
+    fn a_kinked_loop_turns_in_place_and_a_million_out() {
+        for shift in [0.0, 1.0e6] {
+            let (a, b) = closing(&closed_loop(1.0e-4, 1.0e-2, shift));
+            assert!(!a.parallel(b), "shift {shift}");
+        }
+    }
+
+    #[test]
+    fn an_analytic_curves_direction_carries_no_rounding_of_its_place() {
+        let c = Curve::Line(
+            scx_curve::Line::new(Point3::new(1.0e6, -1.0e6, 1.0e6), Vec3::new(1.0, 2.0, 3.0))
+                .unwrap(),
+        );
+        assert_eq!(tangent_at(&c, 0.0, Approach::Above, true).rounding, 0.0);
+    }
 }
