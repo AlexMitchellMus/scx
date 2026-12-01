@@ -1523,7 +1523,7 @@ const fn joins(kind: NodeKind) -> bool {
 /// A bounded direction is cut back to the domain the same way: a NURBS surface has no
 /// points past its knots and a sphere none past its poles, and the few ulps a rounded box
 /// pokes past them left the patch enclosure and the NURBS image nothing to read (BO23).
-fn one_period(s: &Surface, uv: Extent2d) -> Extent2d {
+pub(crate) fn one_period(s: &Surface, uv: Extent2d) -> Extent2d {
     let d = s.domain();
     let axis = |dom: ParamDomain, e: Extent1d| match dom {
         ParamDomain::Periodic { period, base, .. } if e.length() >= period => {

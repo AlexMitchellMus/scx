@@ -17,6 +17,7 @@ use scx_nurbs::NurbsCurve;
 use scx_surface::Surface;
 
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported};
+use crate::faceface::one_period;
 
 /// Which operand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -213,14 +214,17 @@ fn hull_beyond(n: &NurbsCurve<3>, interval: Extent1d, p: Point3, reach: f64) -> 
 /// 04 §1 12-01), and the read is taken only when it lies within `zone`, so the face's
 /// points stay one with the net's; the caller widens its reach by it. Any other surface,
 /// or a net past `zone` or short of `uv`, is read as itself with no gap (a procedural one
-/// is then refused by the intersector's own name).
+/// is then refused by the intersector's own name). The net is asked of `uv` as the
+/// intersector reads it, each periodic direction it spans whole cut to one period
+/// ([`one_period`]): a face that closes around a screw wall's profile has a box a few ulps
+/// past the net's knots, and the net covers the period whole (CO33).
 pub(crate) fn read_as<'s>(
     surface: &'s Surface,
     uv: &Extent2d,
     zone: f64,
 ) -> (Cow<'s, Surface>, f64) {
     if let Surface::Procedural(p) = surface
-        && let Some((net, bound)) = p.net_over(uv)
+        && let Some((net, bound)) = p.net_over(&one_period(surface, *uv))
         && bound <= zone
     {
         return (Cow::Owned(Surface::Nurbs(Arc::new(net.clone()))), bound);
