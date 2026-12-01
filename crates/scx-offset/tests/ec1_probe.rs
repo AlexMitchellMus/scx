@@ -789,8 +789,17 @@ fn screw_of_a_profile_beside_and_across_the_axis() {
 }
 
 /// A round wire coiled six turns (pitch 1.5, radius 3, wire radius 0.5) ending tangent to a
-/// shaft's end face, or centred on it, then cut from the shaft: the wire builds (Pappus) and the
-/// cut is refused by name.
+/// shaft's end face, or centred on it, then cut from the shaft: the wire builds (Pappus). The
+/// tangent wire touches both end faces at a point, a contact whose vertex imprint does not make,
+/// so that cut is refused by name. The centred one cuts through the top face. What is left of
+/// the shaft is then the shaft less the wire less the wire's part above the face: at turn angle
+/// `a` before the end, the wire's section stands `c = 1.5 a / 2pi` below the face, and the part
+/// of it above has centroid radius 3, so by Pappus that part is
+/// `3 (2pi / 1.5) int_0^0.5 A(c) dc = 4pi (2/3) 0.5^3 = pi/3`, with `A(c)` the circle's segment
+/// beyond `c`. The body is the shaft's three faces with the wire's three (its tube, the start cap,
+/// what is left of the end cap). Its edges are the shaft's three, the wire's rail and start cap
+/// circle, and three where the end meets the face: the end cap's lower half circle, the cap's
+/// trace on the face (a radial segment), and the tube's trace on it.
 #[test]
 fn coiled_wire_cut_from_a_shaft_end() {
     let shaft = cyl([0.0, 0.0, -10.0], 4.0, 10.0);
@@ -811,7 +820,14 @@ fn coiled_wire_cut_from_a_shaft_end() {
         };
         let tube = scx_make::screw(&reg, &f, &motion, &doc()).unwrap().body;
         truth(&Ok(tube.clone()), want, 1e-9);
-        refused(&run(&shaft, &tube, BooleanOp::Subtract), "Nurbs");
+        let cut = run(&shaft, &tube, BooleanOp::Subtract);
+        if yc0 == -9.5 {
+            refused(&cut, "Nurbs");
+        } else {
+            truth(&cut, 160.0 * PI - want + PI / 3.0, 1e-9);
+            let b = cut.as_ref().unwrap_or_else(|e| panic!("refused: {e}"));
+            assert_eq!((b.faces().count(), b.edges().count()), (6, 8));
+        }
     }
 }
 
