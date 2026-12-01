@@ -164,6 +164,7 @@ tags! {
         SetbackNotPlanar = 2, "setback_not_planar";
         TraceAtSeam = 3, "trace_at_seam";
         RailsCross = 4, "rails_cross";
+        FarNetSpan = 5, "far_net_span";
     }
 }
 
@@ -326,6 +327,7 @@ fn put_recorded<S: Sink>(w: &mut S, rec: Option<&Recorded>) -> Result<(), WriteE
                 Owed::SetbackNotPlanar => OwedKind::SetbackNotPlanar,
                 Owed::TraceAtSeam => OwedKind::TraceAtSeam,
                 Owed::RailsCross => OwedKind::RailsCross,
+                Owed::FarNetSpan => OwedKind::FarNetSpan,
             });
         }
     }
@@ -545,6 +547,7 @@ fn take_recorded<R: Source>(r: &mut R) -> Result<Option<Arc<Recorded>>, ReadErro
                 OwedKind::SetbackNotPlanar => Owed::SetbackNotPlanar,
                 OwedKind::TraceAtSeam => Owed::TraceAtSeam,
                 OwedKind::RailsCross => Owed::RailsCross,
+                OwedKind::FarNetSpan => Owed::FarNetSpan,
             },
         },
     };

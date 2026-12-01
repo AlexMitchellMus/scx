@@ -126,6 +126,8 @@ pub struct BlendFace {
     pub(crate) surface: Surface,
     pub(crate) exact: Option<ExactRound>,
     pub(crate) proof: Option<NetProof>,
+    /// The rails' bounds are sampled, not certified (row `MR1z`, [`BlendFace::far_sampled`]).
+    pub(crate) far_sampled: bool,
     pub(crate) rails: [FaceRail; 2],
     pub(crate) ends: [FaceEnd; 2],
 }
@@ -153,6 +155,14 @@ impl BlendFace {
     #[must_use]
     pub const fn proof(&self) -> Option<NetProof> {
         self.proof
+    }
+
+    /// Whether the rails' bounds are sampled rather than certified: a net far out whose
+    /// certificate stopped at the bisection floor (row `MR1z`), recorded as owing
+    /// `Owed::FarNetSpan`.
+    #[must_use]
+    pub const fn far_sampled(&self) -> bool {
+        self.far_sampled
     }
 
     /// The rails, rail `j` on support `j` (the run's face `j`).
@@ -1503,6 +1513,7 @@ impl Ctx<'_> {
             surface,
             exact: Some(round),
             proof: None,
+            far_sampled: false,
             rails,
             ends,
         })
@@ -1609,6 +1620,7 @@ impl Ctx<'_> {
             surface,
             exact: Some(round),
             proof: None,
+            far_sampled: false,
             rails,
             ends,
         })
@@ -2227,6 +2239,12 @@ impl Ctx<'_> {
         let net_bound = net
             .bound()
             .or_else(|| net.backward().and_then(|_| net.bound_open()));
+        // far out a net whose certificate stops at the bisection floor is kept with its
+        // sampled distance, the rails' bounds then sampled (row `MR1z`, `Owed::FarNetSpan`)
+        let (net_bound, far_sampled) = match net_bound {
+            Some(b) => (Some(b), false),
+            None => net.far_sampled().map_or((None, false), |s| (Some(s), true)),
+        };
         let procedural = |s: BlendSurface| {
             Procedural::new(Definition::Blend(s))
                 .map_err(|cause| GeomError::Surface { edge: e, cause })
@@ -2384,6 +2402,7 @@ impl Ctx<'_> {
             surface,
             exact: None,
             proof: Some(proof),
+            far_sampled,
             rails,
             ends,
         })

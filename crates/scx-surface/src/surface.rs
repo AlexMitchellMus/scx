@@ -37,7 +37,7 @@ use scx_num::jet::SurfaceJet;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
-use scx_nurbs_surface::NurbsSurface;
+use scx_nurbs_surface::{Jets, NurbsSurface};
 
 use crate::common::check_lengths;
 use crate::error::SurfaceError;
@@ -127,6 +127,32 @@ fn nurbs_jet<const D: usize>(
     }
 }
 
+/// [`Surface::jet`] at many parameters: a NURBS surface computes each direction's basis
+/// once per parameter ([`Jets`]), every other kind evaluates as [`Surface::jet`] does.
+/// [`SurfaceJets::jet`] is `surface.jet(uv, side)` bit for bit. Built by [`Surface::jets`].
+#[derive(Debug, Clone)]
+pub struct SurfaceJets<'a, const D: usize>(JetsOf<'a, D>);
+
+#[derive(Debug, Clone)]
+enum JetsOf<'a, const D: usize> {
+    Nurbs(Box<Jets<'a, 3, D>>),
+    Other(&'a Surface),
+}
+
+impl<const D: usize> SurfaceJets<'_, D> {
+    /// `S(u, v)` and its partials to total order `D`: [`Surface::jet`]`::<D>(uv, side)` bit
+    /// for bit, NaN where it errs.
+    pub fn jet(&mut self, uv: Point2, side: [Approach; 2]) -> SurfaceJet<Vec3, D> {
+        match &mut self.0 {
+            JetsOf::Nurbs(j) => match j.jet(uv.to_array(), side) {
+                Ok(j) => j.map(vec3),
+                Err(_) => SurfaceJet::from_fn(|_, _| Vec3::splat(f64::NAN)),
+            },
+            JetsOf::Other(s) => s.jet(uv, side),
+        }
+    }
+}
+
 /// A NURBS surface's unit `S_u x S_v` on the pieces `side` picks; `None` where it errs or
 /// the cross product is too short to point (a collapsed edge, a cusp).
 #[inline(never)]
@@ -207,6 +233,16 @@ impl Surface {
     #[must_use]
     pub fn jet<const D: usize>(&self, uv: Point2, side: [Approach; 2]) -> SurfaceJet<Vec3, D> {
         dispatch!(self, k => k.jet(uv, side), n => nurbs_jet(n, uv, side), p => procedural_jet(p, uv, side))
+    }
+
+    /// The jets of this surface to total order `D` at many parameters ([`SurfaceJets`]): for
+    /// a quadrature or a walk that reads parameters again.
+    #[must_use]
+    pub fn jets<const D: usize>(&self) -> SurfaceJets<'_, D> {
+        SurfaceJets(match self {
+            Self::Nurbs(n) => JetsOf::Nurbs(Box::new(n.jets::<D>())),
+            _ => JetsOf::Other(self),
+        })
     }
 
     /// The unit normal along `S_u x S_v`, from the pieces `side` picks (a NURBS surface's

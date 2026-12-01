@@ -33,7 +33,7 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
-use scx_surface::{Definition, Surface};
+use scx_surface::{Definition, Surface, SurfaceJets};
 use std::sync::Arc;
 
 use crate::breaks::{Dir, crossings, curve_breaks, surface_breaks};
@@ -493,8 +493,7 @@ pub(crate) fn fail(at: Entity, f: Fail) -> MassError {
 }
 
 /// What the inner integral reads.
-struct Inner<'a> {
-    surface: &'a Surface,
+struct Inner {
     set: Set,
     reference: Vec3,
     /// What its points and derivatives are summed from.
@@ -509,6 +508,10 @@ struct Inner<'a> {
     /// axes themselves as derivatives, the arithmetic of `Plane::point` and `Plane::jet`
     /// without recomputing `Y = Z x X` at each sample.
     plane: Option<PlaneAxes>,
+    /// Whether the samples' reported rounding bounds their noise ([`Terms::with_polygon`]):
+    /// then a piece whose rules differ by no more than it passes, the rounding added to
+    /// its error, as the outer rule does for a pcurve's polygon (74 `MR2a` as built).
+    counted: bool,
 }
 
 /// A plane's origin and its `x` and `y` axes.
@@ -634,6 +637,71 @@ fn derivative_rounding(curve: &NurbsCurve<2>, a: f64, b: f64) -> f64 {
     gamma(rounds) * most
 }
 
+/// A bound of the rounding of a net's first derivative along `axis`, on every axis, over
+/// the spans `[lo, hi]` meets (74 `MR2a` as built): [`derivative_rounding`]'s for a surface.
+///
+/// The derivative is `Σ N'_i(u) N_j(v) P_ij` (over `w` and less `w_u S` for a rational
+/// net). The `v` basis sums to one, so along `u` the terms are of the polygon's size times
+/// `Σ |N'_i| <= 2 p / g`, `g` the least gap `U[i + p] - U[i]` of the degree `p - 1`
+/// functions on those spans. A net traced in many short spans (a blend's net far out,
+/// stations a floor apart) has derivatives far below those terms, so the sum rounds at the
+/// terms' size, which the plain model (`gamma` of the derivative's own size) misses. Each
+/// term carries both directions' basis recurrences and the sums, `4 (p + q) + 8`
+/// roundings; a rational net's quotient adds the point's rounding times the weight's
+/// derivative, each over the least weight. The polygon's largest point and weight stand
+/// for every span's (a bound, not the least one).
+fn polygon_rounding(net: &NurbsSurface<3>, axis: ParamAxis, (lo, hi): (f64, f64)) -> f64 {
+    let p = net.degree(axis);
+    let knots = net.knots(axis);
+    let Ok(rounds) = u32::try_from(4 * (net.degree(ParamAxis::U) + net.degree(ParamAxis::V)) + 8)
+    else {
+        return f64::INFINITY;
+    };
+    if p == 0 {
+        return 0.0;
+    }
+    let first = p.max(knots.partition_point(|&k| k <= lo).saturating_sub(1));
+    let mut gap = f64::INFINITY;
+    for s in first..knots.len().saturating_sub(p + 1) {
+        let (Some(&a), Some(&b)) = (knots.get(s), knots.get(s + 1)) else {
+            break;
+        };
+        if a.partial_cmp(&hi) != Some(core::cmp::Ordering::Less) {
+            break;
+        }
+        if !(a < b && b > lo) {
+            continue;
+        }
+        gap = (s + 1 - p..=s)
+            .filter_map(|j| Some(knots.get(j + p)? - knots.get(j)?))
+            .fold(gap, f64::min);
+    }
+    if gap == f64::INFINITY {
+        return 0.0;
+    }
+    let reach = 2.0 * p as f64 / gap;
+    let size = net
+        .points()
+        .points()
+        .iter()
+        .fold(0.0_f64, |m, q| q.iter().fold(m, |m, x| m.max(x.abs())));
+    let bound = match (net.weights(), net.weighted_points()) {
+        (Some(w), Some(wp)) => {
+            let (least, largest) = w
+                .points()
+                .iter()
+                .fold((f64::INFINITY, 0.0_f64), |(l, h), &x| (l.min(x), h.max(x)));
+            let weighted = wp
+                .points()
+                .iter()
+                .fold(0.0_f64, |m, q| q.iter().fold(m, |m, x| m.max(x.abs())));
+            reach * (weighted + size * largest) * (1.0 + largest / least) / least
+        }
+        _ => reach * size,
+    };
+    gamma(rounds) * bound
+}
+
 fn max_abs(v: Vec3) -> f64 {
     v.x.abs().max(v.y.abs()).max(v.z.abs())
 }
@@ -661,8 +729,15 @@ enum Terms {
         at: Vec3,
     },
     /// A NURBS surface: a convex combination of its control points, per axis the largest
-    /// control point's size, and the roundings of its de Boor steps and division.
-    Hull { size: Vec3, rounds: u32 },
+    /// control point's size, and the roundings of its de Boor steps and division; and,
+    /// where [`Terms::with_polygon`] set them, the rounding of its first derivatives from
+    /// its control polygon over the knot gaps (`0` otherwise).
+    Hull {
+        size: Vec3,
+        rounds: u32,
+        du: f64,
+        dv: f64,
+    },
     /// A kind this crate does not know: the point's largest axis, on every axis.
     Unknown,
 }
@@ -688,7 +763,12 @@ impl Terms {
                 let degrees = n.degree(ParamAxis::U) + n.degree(ParamAxis::V);
                 // Each de Boor step is two products and a sum; a rational one divides.
                 let rounds = u32::try_from(3 * degrees + 4).unwrap_or(u32::MAX);
-                return Self::Hull { size, rounds };
+                return Self::Hull {
+                    size,
+                    rounds,
+                    du: 0.0,
+                    dv: 0.0,
+                };
             }
             _ => return Self::Unknown,
         };
@@ -702,6 +782,20 @@ impl Terms {
             radial: abs3(x) + abs3(y),
             along: abs3(z),
             at: abs3(origin),
+        }
+    }
+
+    /// A net's terms with its first derivatives' rounding bounded from its control polygon
+    /// over `[u_lo, u_hi] x [v_lo, v_hi]` ([`polygon_rounding`]); other terms as they are.
+    fn with_polygon(self, net: &Surface, u: (f64, f64), v: (f64, f64)) -> Self {
+        match (self, net) {
+            (Self::Hull { size, rounds, .. }, Surface::Nurbs(n)) => Self::Hull {
+                size,
+                rounds,
+                du: polygon_rounding(n, ParamAxis::U, u),
+                dv: polygon_rounding(n, ParamAxis::V, v),
+            },
+            (terms, _) => terms,
         }
     }
 
@@ -729,11 +823,16 @@ impl Terms {
                     (derivative != 0.0).then(|| (terms(su) * derivative, terms(sv) * derivative));
                 (at, derivatives)
             }
-            Self::Hull { size, rounds } => {
+            Self::Hull {
+                size,
+                rounds,
+                du,
+                dv,
+            } => {
                 let g = gamma(rounds);
                 let s = abs3(s);
                 let point = Vec3::new(size.x.max(s.x), size.y.max(s.y), size.z.max(s.z)) * g;
-                let (a, b) = (max_abs(su) * g, max_abs(sv) * g);
+                let (a, b) = ((max_abs(su) * g).max(du), (max_abs(sv) * g).max(dv));
                 (point, Some((Vec3::new(a, a, a), Vec3::new(b, b, b))))
             }
             Self::Unknown => {
@@ -748,7 +847,7 @@ impl Terms {
     }
 }
 
-impl Inner<'_> {
+impl Inner {
     /// The rounding of the components at the surface point `s` (`p` about the reference)
     /// with normal `n = su x sv`, into `error`, and their change per unit `u` through the
     /// point, into `along`: the point's rounding and the reference's subtraction, the
@@ -794,6 +893,7 @@ impl Inner<'_> {
         &self,
         u: f64,
         v: f64,
+        jets: &mut SurfaceJets<'_, 1>,
         g: &mut [f64],
         ge: &mut [f64],
         peak: &mut Peaks,
@@ -822,7 +922,7 @@ impl Inner<'_> {
             let tol = Tol {
                 accuracy: self.accuracy,
                 floor: floor.get(..n).unwrap_or_default(),
-                within_rounding: false,
+                within_rounding: self.counted,
             };
             kronrod::integrate(
                 &K15,
@@ -835,9 +935,7 @@ impl Inner<'_> {
                     let (point, su, sv) = if let Some(a) = &self.plane {
                         ((a.origin + a.x * u + a.y * s).to_vec(), a.x, a.y)
                     } else {
-                        let j = self
-                            .surface
-                            .jet::<1>(Point2::new(u, s), [Approach::Above; 2]);
+                        let j = jets.jet(Point2::new(u, s), [Approach::Above; 2]);
                         let (Some(su), Some(sv)) = (j.get(1, 0), j.get(0, 1)) else {
                             return Err(Fail::NotFinite);
                         };
@@ -1000,17 +1098,26 @@ fn attempt(
         Some(l) => (&l.net, Point3::new(0.0, 0.0, 0.0) + l.c),
         None => (surface, Point3::new(0.0, 0.0, 0.0)),
     };
+    // A moved net's derivatives are bounded from its polygon, and its inner rule reads that
+    // bound (74 `MR2a` as built); every face in place integrates as before, to the bit.
+    let terms = match local {
+        Some(_) => Terms::of(evaluated).with_polygon(evaluated, (u_lo, u_hi), (v_lo, v_hi)),
+        None => Terms::of(evaluated),
+    };
     let inner = Inner {
-        surface: evaluated,
         set,
         reference: reference - origin,
-        terms: Terms::of(evaluated),
+        terms,
+        counted: local.is_some(),
         plane: PlaneAxes::of(evaluated),
         base,
         accuracy: held,
         density,
         v_breaks: surface_breaks(surface, Dir::V, v_lo, v_hi),
     };
+    // The inner integrals hold `u` and share their nodes in `v` between the surface's
+    // breaks: a NURBS surface's bases are computed once per parameter.
+    let mut jets = evaluated.jets::<1>();
     let u_lines = surface_breaks(surface, Dir::U, u_lo, u_hi);
     let n = set.len();
     let total = if total > 0.0 { total } else { 1.0 };
@@ -1059,7 +1166,7 @@ fn attempt(
                     let mut g = [0.0; MAX_COMPONENTS];
                     let mut ge = [0.0; MAX_COMPONENTS];
                     let mut peak = Peaks::ZERO;
-                    inner.at(q.x, q.y, &mut g, &mut ge, &mut peak, meter)?;
+                    inner.at(q.x, q.y, &mut jets, &mut g, &mut ge, &mut peak, meter)?;
                     // The pcurve's rounding (72 §14.31): a point off by `dq` in `v` moves
                     // `G` by the integrand there times `dq`, and in `u` by `G`'s change
                     // along `u`, at most the integrand's over the span from the base; the
@@ -1082,6 +1189,14 @@ fn attempt(
                     // may be far above its own size: a rounding, as the step control reads it.
                     for (r, gv) in out.rounding.iter_mut().zip(&g) {
                         *r = gv.abs() * noise;
+                    }
+                    // Where the inner rule passes on its samples' rounding (a moved net),
+                    // `G` is off by up to its stated error however the outer rule cuts:
+                    // that too is a rounding, as the step control reads it (74 `MR2a`).
+                    if inner.counted {
+                        for (r, gerr) in out.rounding.iter_mut().zip(&ge) {
+                            *r += gerr * dx;
+                        }
                     }
                     Ok(())
                 },
@@ -1193,6 +1308,7 @@ fn attempt(
 mod tests {
     use super::*;
     use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::Net;
 
     /// A cubic Bezier pcurve `A + D t` far from the origin and short: its derivative is the
     /// difference of points of the polygon's size, and its rounding is that size's, far above
@@ -1222,6 +1338,47 @@ mod tests {
         assert!(worst <= bound + placed, "{worst} against {bound}");
         assert!(worst > gamma(PCURVE_ROUNDINGS) * d[0], "{worst}");
         assert!(bound > 1000.0 * gamma(PCURVE_ROUNDINGS) * d[0], "{bound}");
+    }
+
+    /// A net of short spans far out (a blend's net traced at the floor): its `u` derivative
+    /// is far below its control points over the knot gap, so the evaluation rounds at the
+    /// terms' size, many times the plain model's (74 `MR2a` as built). The polygon bound
+    /// covers what the evaluation misses by, and is the larger by the terms' ratio.
+    #[test]
+    fn a_net_of_short_spans_has_its_polygons_rounding() {
+        let (a, d) = ([5.0, 7.071_067_811_865_476, 3.3], 1e-4);
+        let mut points = Vec::new();
+        for i in 0..4 {
+            for j in 0..2 {
+                let s = f64::from(i) / 3.0;
+                points.push([a[0] + d * s, a[1] + f64::from(j), a[2]]);
+            }
+        }
+        let ku = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+        let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let net = Net::new(4, 2, points).unwrap();
+        let surface = NurbsSurface::new(ku, kv, net, None).unwrap();
+        let bound = polygon_rounding(&surface, ParamAxis::U, (0.0, 1.0));
+        let placed = 6.0 * f64::EPSILON * 8.0;
+        let mut worst = 0.0_f64;
+        for i in 1..200 {
+            for k in 0..5 {
+                let uv = [f64::from(i) / 200.0, f64::from(k) / 4.0];
+                let jet = surface.jet::<1>(uv, [Approach::Above; 2]).unwrap();
+                let su = jet.get(1, 0).unwrap();
+                worst = worst
+                    .max((su[0] - d).abs())
+                    .max(su[1].abs())
+                    .max(su[2].abs());
+            }
+        }
+        let rounds = 3 * (3 + 1) + 4;
+        assert!(worst <= bound + placed, "{worst} against {bound}");
+        assert!(worst > gamma(rounds) * d, "{worst}");
+        assert!(bound > 1000.0 * gamma(rounds) * d, "{bound}");
+        // The `v` derivative's terms are of its own size: no gap shrinks it.
+        let v = polygon_rounding(&surface, ParamAxis::V, (0.0, 1.0));
+        assert!(v < 100.0 * gamma(32) * 8.0, "{v}");
     }
 
     /// A rational curve's bound is at least its polynomial one, and a window past its domain
