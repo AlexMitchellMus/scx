@@ -73,7 +73,7 @@ use scx_ssi::general::{self, OnSurface};
 use scx_surface::{Closed, CurveSurfaceHit, Surface, SurfaceError, extend, intersect_curve};
 
 use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
-use crate::loops::{loops_apart, plane_loops, uv_loops};
+use crate::loops::{BoxVerdict, loops_apart, plane_loops, uv_boxes_apart, uv_loops};
 
 /// Nothing is skipped by a replacement: the type of the cause of its skipped items.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -124,6 +124,15 @@ pub enum ReplaceRefusal {
     /// The body would need cutting in two, which a replacement does not do. Refused where
     /// [`LoopsCross`](Self::LoopsCross) is.
     LoopCrossesItself {
+        /// The face.
+        face: FaceId,
+    },
+    /// A curved face's loops could not be told apart in its uv within the check's budget:
+    /// the enclosures of its pcurves still meet after
+    /// it has cut them into as many pieces as it holds, while no two pieces are yet as
+    /// small as the zone (task `CO29d`). Refused where
+    /// [`LoopsCross`](Self::LoopsCross) is, since an unchecked face may hide a crossing.
+    LoopsUnchecked {
         /// The face.
         face: FaceId,
     },
@@ -427,10 +436,14 @@ const LOOP_BOX_PAD: f64 = 8.0;
 /// Each face among `faces` still bounds a region in `made`: no segment of its loops crosses
 /// or touches another, in its own loop or another, and on a plane face no hole lies outside
 /// the outer loop or inside another hole. A plane face is read in its plane's coordinates
-/// ([`plane_loops`]), a curved one in its uv ([`uv_loops`], tasks `CO29b`): a face with an
-/// edge either reader does not take, a curved face whose loops cross a seam, or one whose
-/// region the planar check leaves undecided, is not checked here. Faces whose loops' boxes
-/// and joints stand apart ([`loops_apart`]) are cleared without the exact check.
+/// ([`plane_loops`]), a curved one in its uv ([`uv_loops`], tasks `CO29b`). A curved face
+/// [`uv_loops`] does not read (an exact pcurve through a chart, a dense traced one) has its
+/// loops told apart by enclosures of their pcurves instead ([`uv_boxes_apart`], task
+/// `CO29d`): loops within the zone are refused as crossing, and loops it cannot tell apart
+/// within its budget are refused by name. A plane face with an edge its reader does not
+/// take, a curved face whose loops cross a seam, or one whose region the planar check leaves
+/// undecided, is not checked here. Faces whose loops' boxes and joints stand apart
+/// ([`loops_apart`]) are cleared without the exact check.
 pub(crate) fn loops_hold(made: &Brep, faces: &BTreeSet<FaceId>) -> Result<(), LocalError> {
     let zone = made.resolution().zone().mm();
     for &f in faces {
@@ -444,6 +457,17 @@ pub(crate) fn loops_hold(made: &Brep, faces: &BTreeSet<FaceId>) -> Result<(), Lo
             uv_loops(face, zone)
         };
         let Some(mut loops) = read else {
+            if !plane {
+                match uv_boxes_apart(face, zone) {
+                    BoxVerdict::Apart => {}
+                    BoxVerdict::Near => {
+                        return Err(ReplaceRefusal::LoopsCross { face: f }.into());
+                    }
+                    BoxVerdict::Unchecked => {
+                        return Err(ReplaceRefusal::LoopsUnchecked { face: f }.into());
+                    }
+                }
+            }
             continue;
         };
         if loops.is_empty() || loops_apart(&loops, LOOP_BOX_PAD * zone) {

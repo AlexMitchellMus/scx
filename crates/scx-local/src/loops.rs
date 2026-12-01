@@ -439,3 +439,138 @@ pub(crate) fn loops_apart(loops: &[Vec<Segment>], pad: f64) -> bool {
     }
     true
 }
+
+/// What [`uv_boxes_apart`] finds of a face's loops.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BoxVerdict {
+    /// Every two loops' enclosures stand more than the zone apart.
+    Apart,
+    /// Two loops come within the zone of each other: enclosures of both no wider than the
+    /// zone still overlap.
+    Near,
+    /// Neither within the piece budget, or a use has no pcurve to enclose.
+    Unchecked,
+}
+
+/// A piece's box in uv: `x0..x1` by `y0..y1`.
+#[derive(Clone, Copy, Debug)]
+struct Bx {
+    x0: f64,
+    x1: f64,
+    y0: f64,
+    y1: f64,
+}
+
+/// Pieces [`uv_boxes_apart`] may hold before it gives up.
+const MAX_BOX_PIECES: usize = 1 << 15;
+
+/// Whether face `face`'s loops stand apart in its uv, read through enclosures of their own
+/// pcurves rather than segments ([`Curve2::enclose_over`]), for a face [`uv_loops`] does not
+/// read (task `CO29d`): a pcurve read exactly through a chart, or a dense traced curve. Each
+/// use's interval is cut in pieces whose boxes, grown by half the zone `zone`, are kept while
+/// they meet no box of another loop; pieces that do are halved. `Apart` once no two meet,
+/// `Near` once two that meet are both no wider than the zone (the loops come within about
+/// two zones: a touch at the resolution), `Unchecked` past [`MAX_BOX_PIECES`]. A loop is not
+/// checked against itself.
+pub(crate) fn uv_boxes_apart(face: Face<'_>, zone: f64) -> BoxVerdict {
+    struct Piece<'c> {
+        lp: usize,
+        curve: &'c Curve2,
+        a: f64,
+        b: f64,
+        bx: Bx,
+    }
+    let pad = 0.5 * zone;
+    let boxed = |lp: usize, curve, a: f64, b: f64| {
+        let p = Curve2::enclose_over(curve, a, b);
+        Piece {
+            lp,
+            curve,
+            a,
+            b,
+            bx: Bx {
+                x0: p.x.lo - pad,
+                x1: p.x.hi + pad,
+                y0: p.y.lo - pad,
+                y1: p.y.hi + pad,
+            },
+        }
+    };
+    let mut pieces: Vec<Piece> = Vec::new();
+    for (lp, l) in face.loops().enumerate() {
+        for u in l.uses() {
+            match u.geom() {
+                UseGeom::Pcurve { curve, interval } => {
+                    let (a, b) = (interval.min(), interval.max());
+                    let n = 8;
+                    for i in 0..n {
+                        let s = a + (b - a) * f64::from(i) / f64::from(n);
+                        let e = if i + 1 == n {
+                            b
+                        } else {
+                            a + (b - a) * f64::from(i + 1) / f64::from(n)
+                        };
+                        pieces.push(boxed(lp, curve, s, e));
+                    }
+                }
+                UseGeom::Point(_) => {}
+            }
+        }
+    }
+    if pieces.iter().all(|p| p.lp == 0) {
+        return BoxVerdict::Apart;
+    }
+    loop {
+        if pieces.len() > MAX_BOX_PIECES
+            || pieces.iter().any(|p| {
+                ![p.bx.x0, p.bx.x1, p.bx.y0, p.bx.y1]
+                    .iter()
+                    .all(|v| v.is_finite())
+            })
+        {
+            return BoxVerdict::Unchecked;
+        }
+        // Pieces whose boxes meet a box of another loop: a sweep over x.
+        let mut order: Vec<(usize, &Piece<'_>)> = pieces.iter().enumerate().collect();
+        order.sort_by(|a, b| a.1.bx.x0.total_cmp(&b.1.bx.x0));
+        let mut suspect = vec![false; pieces.len()];
+        let mut near = false;
+        let small =
+            |r: &Piece<'_>| r.bx.x1 - r.bx.x0 <= 2.0 * zone && r.bx.y1 - r.bx.y0 <= 2.0 * zone;
+        for (k, &(i, p)) in order.iter().enumerate() {
+            for &(j, q) in order.iter().skip(k + 1) {
+                if q.bx.x0 > p.bx.x1 {
+                    break;
+                }
+                if p.lp != q.lp && q.bx.y0 <= p.bx.y1 && p.bx.y0 <= q.bx.y1 {
+                    for m in [i, j] {
+                        if let Some(sm) = suspect.get_mut(m) {
+                            *sm = true;
+                        }
+                    }
+                    near |= small(p) && small(q);
+                }
+            }
+        }
+        if near {
+            return BoxVerdict::Near;
+        }
+        if !suspect.iter().any(|&s| s) {
+            return BoxVerdict::Apart;
+        }
+        let mut next = Vec::with_capacity(pieces.len() + 64);
+        for (p, s) in pieces.into_iter().zip(suspect) {
+            if !s {
+                next.push(p);
+                continue;
+            }
+            let m = 0.5 * (p.a + p.b);
+            if !(p.a < m && m < p.b) {
+                return BoxVerdict::Unchecked;
+            }
+            next.push(boxed(p.lp, p.curve, p.a, m));
+            next.push(boxed(p.lp, p.curve, m, p.b));
+        }
+        pieces = next;
+    }
+}
