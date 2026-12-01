@@ -2480,7 +2480,7 @@ fn cliff_face(body: &Brep, plan: &Plan, v: VertexId, supports: [FaceId; 2]) -> O
             (false, true) => f0,
             _ => continue,
         };
-        if found.is_some() {
+        if found.is_some_and(|f| f != cliff) {
             return None;
         }
         found = Some(cliff);
