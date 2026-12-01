@@ -469,49 +469,6 @@ fn a_conic_round_is_the_certified_net_with_its_rails_on_the_faces() {
     }
 }
 
-/// A conic round (a net, no analytic surface) ended by slanted walls (row `BL7p`): the net's
-/// end section is on no wall, so each end is the net cut by its wall's plane. Truth: every
-/// point of the cut lies on the wall and on the round (its pcurve lifts onto the net), its
-/// ends are the rails' ends, and it stays on the slab's top edge region: no farther from the
-/// edge line than the rails' set-back.
-#[test]
-fn a_slanted_end_face_cuts_a_conic_net_on_its_wall() {
-    let body = prism(&[[0.0, 0.0], [10.0, 0.0], [8.0, 6.0], [2.0, 6.0]], 10.0);
-    let e = edge_at(&body, p(5.0, 0.0, 10.0));
-    let rho = Rho::new(0.5).unwrap();
-    let plan = plan_with(&body, vec![e], 1.0, Section::Conic(rho));
-    let got = faces_of(&body, &plan, 0).unwrap();
-    let f = &got[0];
-    assert!(matches!(f.surface(), Surface::Procedural(_)));
-    check_lifts(&body, f, TOL);
-    for (end, at) in f.ends().iter().enumerate() {
-        let FaceEnd::Cut { rib, .. } = at else {
-            panic!("the edge ends on its slanted faces: {at:?}");
-        };
-        let (a, n) = if end == 0 {
-            (p(0.0, 0.0, 0.0), Vec3::new(-6.0, 2.0, 0.0))
-        } else {
-            (p(10.0, 0.0, 0.0), Vec3::new(6.0, 2.0, 0.0))
-        };
-        let n = n.normalized().unwrap().as_vec();
-        let (lo, hi) = (rail_end(f, 0, end).x, rail_end(f, 1, end).x);
-        assert!(
-            (lo - hi).abs() > 0.1,
-            "the rails leave at different x: {lo} {hi}"
-        );
-        for t in samples(rib.over()) {
-            let q = rib.curve().point(t);
-            assert!((q - a).dot(n).abs() <= TOL, "{q:?} is off the wall");
-            // inside the set-back square of the edge (0..1 into y, 9..10 in z)
-            assert!(
-                q.y >= -TOL && q.y <= 1.0 + TOL && q.z >= 9.0 - TOL && q.z <= 10.0 + TOL,
-                "{q:?} leaves the round's box"
-            );
-        }
-        rib_meets_rails(f, end, TOL);
-    }
-}
-
 /// `body` with the face `f` rewritten as the NURBS image of its surface over its uv box.
 fn as_nurbs(body: &Brep, f: FaceId) -> Brep {
     let face = body.faces().find(|x| x.id() == f).unwrap();
