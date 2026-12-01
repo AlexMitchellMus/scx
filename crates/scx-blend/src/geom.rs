@@ -2294,7 +2294,7 @@ impl Ctx<'_> {
 /// at the run's middle (a line along a line, a coaxial circle along a circle), where it
 /// stands within the traced rail's bound plus `tol` of the traced rail at [`CHECKS`]
 /// stations.
-fn analytic_rail(run: &Run, s: &Support, over: Extent1d, tol: f64) -> Option<Curve> {
+pub(crate) fn analytic_rail(run: &Run, s: &Support, over: Extent1d, tol: f64) -> Option<Curve> {
     let at = |t: f64| s.surface().point(s.rail().point(t));
     let t0 = over.mid();
     let foot = at(t0);
@@ -2480,7 +2480,7 @@ fn cliff_face(body: &Brep, plan: &Plan, v: VertexId, supports: [FaceId; 2]) -> O
             (false, true) => f0,
             _ => continue,
         };
-        if found.is_some() {
+        if found.is_some_and(|f| f != cliff) {
             return None;
         }
         found = Some(cliff);

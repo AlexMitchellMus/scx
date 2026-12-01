@@ -1091,7 +1091,10 @@ fn split_by_bend(plan: &Plan, asks: &[BlendAsk]) -> (Vec<BlendAsk>, Vec<BlendAsk
 /// cannot finish (an [`ErrorKind::Unsupported`] answer), the pass answers the refusal
 /// such a corner had before, [`InsertError::ViaSetback`] for want of room
 /// ([`SetbackWhy::Crowded`]), so that a corner the cuts cannot prove is refused by the
-/// same name as before. A defect, a spent budget or a stop is answered as it is.
+/// same name as before. A turn of a cylinder and a torus on one plane support (row
+/// `BL54d`) is tried the same way: past it, an unfinished pass answers its refusal before
+/// the row ([`SetbackWhy::NotPlanar`]). A defect, a spent budget or a stop is answered as
+/// it is.
 fn once(
     body: &Brep,
     plan: &Plan,
@@ -1126,14 +1129,32 @@ fn once(
         }
         rolled = rolls;
     }
+    // a turn of a cylinder and a torus on one plane support (row BL54d): a pass that cannot
+    // finish elsewhere answers the refusal the corner had before the row
+    let plane = plan.corners().iter().zip(routes).find_map(|(c, (v, r))| {
+        (*r == CornerRoute::Built(CornerEvent::Turn(TurnKind::Mitre))
+            && crate::turn::plane_turn(body, plan, c))
+        .then_some(*v)
+    });
     let made =
-        once_routed(body, plan, asks, routes, rolled, opts, budget, cx).map_err(|e| match two {
-            Some(vertex) if e.kind() == ErrorKind::Unsupported => InsertError::ViaSetback {
-                vertex,
-                event: CornerEvent::End(EndKind::OnEndFace),
-                why: SetbackWhy::Crowded,
-            },
-            _ => e,
+        once_routed(body, plan, asks, routes, rolled, opts, budget, cx).map_err(|e| {
+            match (two, plane) {
+                (Some(vertex), _) if e.kind() == ErrorKind::Unsupported => {
+                    InsertError::ViaSetback {
+                        vertex,
+                        event: CornerEvent::End(EndKind::OnEndFace),
+                        why: SetbackWhy::Crowded,
+                    }
+                }
+                (None, Some(vertex)) if e.kind() == ErrorKind::Unsupported => {
+                    InsertError::ViaSetback {
+                        vertex,
+                        event: CornerEvent::Turn(TurnKind::Mitre),
+                        why: SetbackWhy::NotPlanar,
+                    }
+                }
+                _ => e,
+            }
         })?;
     crate::room::room(&made.0, &made.2, &made.3, budget, cx.stop)?;
     Ok(made)
@@ -1775,8 +1796,22 @@ impl Insert<'_> {
             self.connect(face, &pieces)?;
         }
         // each end face takes its rib in the gap its trimmed edges leave
+        // two cuts of one closed round by one cliff (row SE1g) meet at the running rail's
+        // vertex and fill one gap together
+        let mut paired: Vec<(FaceId, Vec<OnFace>)> = Vec::new();
         for (face, id, on_face, over) in cuts {
-            self.close_gap(face, id, on_face, over)?;
+            if let Err(e) = self.close_gap(face, id, on_face.clone(), over) {
+                if !matches!(e, InsertError::Loop { .. }) {
+                    return Err(e);
+                }
+                match paired.iter_mut().find(|(f, _)| *f == face) {
+                    Some((_, p)) => p.push((id, on_face, over)),
+                    None => paired.push((face, vec![(id, on_face, over)])),
+                }
+            }
+        }
+        for (face, pieces) in paired {
+            self.close_gap_with(face, &pieces)?;
         }
         // each cap on its rib and spokes, the spokes put in their faces' gaps
         let mut cap_edges = Vec::new();
@@ -2193,6 +2228,8 @@ impl Insert<'_> {
         if !closed && corner.kind() != CornerKind::Join(JoinKind::Plain) {
             return Ok(Vec::new());
         }
+        // a closed rail at a cliff (row SE1g) leaves the cliff at both its ends
+        let both = !closed || corner.kind() == CornerKind::Join(JoinKind::Cliff);
         let others = corner.others().to_vec();
         let mut cuts = Vec::new();
         for x in others {
@@ -2208,7 +2245,7 @@ impl Insert<'_> {
             let over = r.over();
             let off = |t: f64| foot_on(&curve, &interval, r.curve().point(t));
             let meets = |t: f64| off(t).is_some_and(|d| d <= self.reach);
-            if meets(over.min()) || (!closed && meets(over.max())) {
+            if meets(over.min()) || (both && meets(over.max())) {
                 continue;
             }
             let support = self
@@ -2994,7 +3031,10 @@ impl Insert<'_> {
             [_, b] if b == v => 1,
             _ => return Err(trim),
         };
-        let mut best: Option<(f64, f64, VertexId)> = None;
+        // of the new vertices within the reach of the edge's curve, one whose foot lies on
+        // the edge (a trim back) before one past it (a run on): two collinear rims of one
+        // cliff each take their own rail's end (row SE1g), not the nearer of the two
+        let mut best: Option<(bool, f64, f64, VertexId)> = None;
         for n in self.verts.iter().filter(|n| n.at == key) {
             if !n.faces.iter().any(|f| on.contains(f)) {
                 continue;
@@ -3008,11 +3048,12 @@ impl Insert<'_> {
                 Err(_) => continue,
             };
             let foot = inv.foot();
-            if best.is_none_or(|b| foot.distance < b.0) {
-                best = Some((foot.distance, foot.at, n.id));
+            let past = !(foot.distance <= self.reach && interval.contains_value(foot.at, 0.0));
+            if best.is_none_or(|b| (past, foot.distance) < (b.0, b.1)) {
+                best = Some((past, foot.distance, foot.at, n.id));
             }
         }
-        let Some((d, mut s, id)) = best else {
+        let Some((_, d, mut s, id)) = best else {
             return Err(trim);
         };
         if !(d <= self.reach) {

@@ -63,6 +63,7 @@ fn neg(x: Ivl) -> Ivl {
 }
 
 /// `a + b`, exact when either is exactly zero.
+#[inline]
 fn plus(a: Ivl, b: Ivl) -> Ivl {
     if is_zero(a) {
         b
@@ -80,6 +81,22 @@ fn times(a: Ivl, b: Ivl) -> Ivl {
     } else {
         a * b
     }
+}
+
+/// The indices of the nonzero coefficients among the first `upto` of `c`, in index order,
+/// and how many there are (a capacity's indices fit a byte: [`LEN`] is 55).
+fn nonzero<const L: usize>(c: &[Ivl; L], upto: usize) -> ([u8; L], usize) {
+    let mut live = [0_u8; L];
+    let mut count = 0;
+    for (k, &x) in c.iter().enumerate().take(upto) {
+        if !is_zero(x)
+            && let Some(slot) = live.get_mut(count)
+        {
+            *slot = k as u8;
+            count += 1;
+        }
+    }
+    (live, count)
 }
 
 /// A truncated series in `(dt, ds)` over [`Ivl`], holding up to `L` coefficients (module
@@ -268,17 +285,31 @@ impl<const L: usize> Ser<L> {
     /// `self b` at the lower degree. Each coefficient sums its products in the order of
     /// `self`'s terms, then `b`'s (index order both), skipping zero terms; the loops walk
     /// the arrays by index.
+    ///
+    /// `b`'s nonzero terms are listed once, in index order, and each of `self`'s nonzero
+    /// terms walks that list: the products and their order into each coefficient
+    /// are those of the walk over every term, which skipped the same zeros one by one, so
+    /// every bit is the same. A patch's series are sparse (a trim's `u(t)` has no `ds`
+    /// term, a lifted constant one term), so the walk over every term was mostly zero tests.
     fn product(&self, b: &Self) -> Self {
         let n = self.n.min(b.n);
         let mut out = Self::constant(ZERO, n);
+        let (live, count) = nonzero::<L>(&b.c, len(n));
+        let live = live.get(..count).unwrap_or(&[]);
         for (&x, &(da, aj)) in self.c.iter().zip(&Self::TERMS).take(len(n)) {
             if is_zero(x) {
                 continue;
             }
-            for (&y, &(db, bj)) in b.c.iter().zip(&Self::TERMS).take(len(n - da)) {
-                if is_zero(y) {
-                    continue;
+            // `b`'s terms of degree at most `n - da`: a prefix of the index order
+            let reach = len(n - da);
+            for &kb in live {
+                let kb = usize::from(kb);
+                if kb >= reach {
+                    break;
                 }
+                let (Some(&y), Some(&(db, bj))) = (b.c.get(kb), Self::TERMS.get(kb)) else {
+                    continue;
+                };
                 let d = da + db;
                 if let Some(o) = out.c.get_mut(d * (d + 1) / 2 + aj + bj) {
                     *o = plus(*o, x * y);
@@ -288,30 +319,84 @@ impl<const L: usize> Ser<L> {
         out
     }
 
+    /// The coefficients of `self b` at its degree alone (the lower ones zero): each is the
+    /// one [`Self::product`] gives, bit for bit, since it sums the same products in the same
+    /// order. A cell's remainder reads only those.
+    pub(crate) fn product_top(&self, b: &Self) -> Self {
+        let n = self.n.min(b.n);
+        let mut out = Self::constant(ZERO, n);
+        let (live, count) = nonzero::<L>(&b.c, len(n));
+        let live = live.get(..count).unwrap_or(&[]);
+        for (&x, &(da, aj)) in self.c.iter().zip(&Self::TERMS).take(len(n)) {
+            if is_zero(x) {
+                continue;
+            }
+            // `b`'s terms of degree `n - da` exactly: indices from `len(n - da - 1)`
+            let (from, reach) = (if da < n { len(n - da - 1) } else { 0 }, len(n - da));
+            for &kb in live {
+                let kb = usize::from(kb);
+                if kb >= reach {
+                    break;
+                }
+                if kb < from {
+                    continue;
+                }
+                let (Some(&y), Some(&(_, bj))) = (b.c.get(kb), Self::TERMS.get(kb)) else {
+                    continue;
+                };
+                if let Some(o) = out.c.get_mut(n * (n + 1) / 2 + aj + bj) {
+                    *o = plus(*o, x * y);
+                }
+            }
+        }
+        out
+    }
+
     /// `1 / self`: `r0 = 1 / b0`, `r_a = -r0 Σ_{0 < g <= a} b_g r_{a - g}`.
+    ///
+    /// `self`'s nonzero terms past the constant are listed once in the sum's order (`gi`,
+    /// then `gj`), and each coefficient walks that list; a zero term of `self` or
+    /// of `r` adds nothing, so skipping one keeps every bit.
     fn recip(&self) -> Self {
         let n = self.n;
         let b0 = self.c.first().copied().unwrap_or(ZERO);
         let mut r = Self::constant(Ivl::from(1.0) / b0, n);
         let r0 = r.c.first().copied().unwrap_or(ZERO);
-        // the sum runs over (gi, gj) in the same order as ever (gi, then gj), each term
-        // read at its index: a zero term adds nothing, so skipping one keeps every bit
+        // (gi, gj) of every nonzero term, gi then gj ascending: the sum's own order
+        let mut terms = [(0_u8, 0_u8); L];
+        let mut count = 0;
+        for gi in 0..=n {
+            for gj in 0..=n - gi {
+                if gi + gj == 0 {
+                    continue;
+                }
+                if self.c.get(index(gi, gj)).is_some_and(|&x| !is_zero(x))
+                    && let Some(t) = terms.get_mut(count)
+                {
+                    *t = (gi as u8, gj as u8);
+                    count += 1;
+                }
+            }
+        }
+        let terms = terms.get(..count).unwrap_or(&[]);
         for (k, &(d, j)) in Self::TERMS.iter().enumerate().take(len(n)).skip(1) {
             let i = d - j;
             let mut sum = ZERO;
-            for gi in 0..=i {
-                for gj in 0..=j {
-                    if gi + gj == 0 {
-                        continue;
-                    }
-                    let (Some(&x), Some(&y)) =
-                        (self.c.get(index(gi, gj)), r.c.get(index(i - gi, j - gj)))
-                    else {
-                        continue;
-                    };
-                    if !is_zero(x) && !is_zero(y) {
-                        sum = plus(sum, x * y);
-                    }
+            for &(gi, gj) in terms {
+                let (gi, gj) = (usize::from(gi), usize::from(gj));
+                if gi > i {
+                    break;
+                }
+                if gj > j {
+                    continue;
+                }
+                let (Some(&x), Some(&y)) =
+                    (self.c.get(index(gi, gj)), r.c.get(index(i - gi, j - gj)))
+                else {
+                    continue;
+                };
+                if !is_zero(y) {
+                    sum = plus(sum, x * y);
                 }
             }
             if let Some(c) = r.c.get_mut(k) {
@@ -362,6 +447,13 @@ impl<const L: usize> Div for Ser<L> {
 impl<const L: usize> Ring for Ser<L> {
     fn lift(d: f64) -> Self {
         Self::constant(Ivl::from(d), Self::TOP)
+    }
+
+    /// Both quotients by one reciprocal: each is `quotient`'s product by
+    /// `d.recip()`, which is the same series both times.
+    fn div_pair(self, other: Self, d: Self) -> (Self, Self) {
+        let r = d.recip();
+        (self.product(&r), other.product(&r))
     }
 }
 
@@ -608,6 +700,35 @@ mod tests {
             o.c[k] = x;
             s.c[k] = x;
         }
+        // sparse patterns as a patch makes them: a series in `dt` alone or `ds`
+        // alone, or most terms zero
+        match rng.next() % 4 {
+            0 => {
+                for (k, &(d, j)) in Ser::<L>::TERMS.iter().enumerate().take(len(n)) {
+                    if j != 0 && d > 0 {
+                        o.c[k] = ZERO;
+                        s.c[k] = ZERO;
+                    }
+                }
+            }
+            1 => {
+                for (k, &(d, j)) in Ser::<L>::TERMS.iter().enumerate().take(len(n)) {
+                    if j != d {
+                        o.c[k] = ZERO;
+                        s.c[k] = ZERO;
+                    }
+                }
+            }
+            2 => {
+                for k in 0..len(n) {
+                    if !rng.next().is_multiple_of(4) {
+                        o.c[k] = ZERO;
+                        s.c[k] = ZERO;
+                    }
+                }
+            }
+            _ => {}
+        }
         // a constant term clear of zero makes a finite reciprocal; keep some that are not
         if !rng.next().is_multiple_of(4) {
             let x = Ivl::new(0.5 + rng.unit(), 2.0 + rng.unit());
@@ -635,6 +756,27 @@ mod tests {
         }
     }
 
+    /// The coefficients at the degree bit for bit, and the lower ones zero.
+    fn same_top<const L: usize>(o: &old::Ser, s: &Ser<L>) {
+        let served = if L == LEN { MAX } else { SMALL_TOP };
+        let n = s.degree();
+        assert_eq!(n.min(served), o.n.min(served), "product_top: degree");
+        for d in 0..=n.min(served) {
+            for j in 0..=d {
+                let (a, b) = (o.at(d - j, j), s.at(d - j, j));
+                if d == n {
+                    assert!(
+                        a.lo.to_bits() == b.lo.to_bits() && a.hi.to_bits() == b.hi.to_bits(),
+                        "product_top at ({}, {j}): {a:?} against {b:?}",
+                        d - j
+                    );
+                } else {
+                    assert_eq!(b, ZERO, "product_top below the degree");
+                }
+            }
+        }
+    }
+
     fn against_old<const L: usize>(seed: u64, pairs: usize) {
         let mut rng = Rng(seed);
         for _ in 0..pairs {
@@ -645,6 +787,10 @@ mod tests {
             same(&oa.sub(ob), &(a - b), "sub");
             same(&oa.mul(ob), &(a * b), "mul");
             same(&oa.div(ob), &(a / b), "div");
+            let (qa, qb) = a.div_pair(a + b, b);
+            same(&oa.div(ob), &qa, "div_pair first");
+            same(&oa.add(ob).div(ob), &qb, "div_pair second");
+            same_top(&oa.mul(ob), &a.product_top(&b));
             same(&oa.deriv_t(), &a.deriv_t(), "deriv_t");
             same(&oa.deriv_s(), &a.deriv_s(), "deriv_s");
             same(&oa.scale(x), &a.scale(x), "scale");
@@ -656,7 +802,9 @@ mod tests {
 
     /// The capacity forms and the reference operations give the old forms' coefficients,
     /// bit for bit, at full capacity and at the small one, over random series pairs with
-    /// exact zeros, points, narrow, wide and tiny coefficients, and lifted constants.
+    /// exact zeros, points, narrow, wide and tiny coefficients, lifted constants and sparse
+    /// patterns (`dt` alone, `ds` alone, mostly zero); the sparse walks, the shared
+    /// reciprocal and the top-degree product among them.
     #[test]
     fn the_capacity_forms_are_the_old_ones_bit_for_bit() {
         against_old::<LEN>(0x9e37_79b9_7f4a_7c15, 20_000);

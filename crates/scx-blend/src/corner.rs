@@ -287,6 +287,13 @@ pub fn classify(
             Err(SetbackWhy::UnequalSizes)
         }
     };
+    // plane rounds; at a turn, also a cylinder and a torus on one plane support (row `BL54d`)
+    let planar = |event: CornerEvent, sharp: usize| {
+        blended.iter().all(|&e| plane_round(body, e))
+            || (matches!(event, CornerEvent::Turn(_))
+                && sharp == 1
+                && crate::turn::plane_turn(body, plan, corner))
+    };
     // the closed forms' conditions, in the order they are refused
     let closed = |event: CornerEvent, sharp: usize| {
         let ask = |e: EdgeId| ask_of(plan, asks, e);
@@ -311,7 +318,7 @@ pub fn classify(
             via(event, SetbackWhy::AskedSetback)
         } else if let Err(why) = sizes(event) {
             via(event, why)
-        } else if !blended.iter().all(|&e| plane_round(body, e)) {
+        } else if !planar(event, sharp) {
             via(event, SetbackWhy::NotPlanar)
         } else if corner.others().len() != sharp {
             via(event, SetbackWhy::Crowded)
@@ -385,7 +392,9 @@ pub fn classify(
             let rounds = blended
                 .iter()
                 .all(|&e| ball_round(plan, asks, e) && plane_round(body, e));
-            if rounds && equal_sizes(plan, asks, blended) && plane_cliff(body, plan, corner) {
+            if (rounds && equal_sizes(plan, asks, blended) && plane_cliff(body, plan, corner))
+                || closed_cliff(body, plan, corner)
+            {
                 CornerRoute::Built(event)
             } else {
                 CornerRoute::Unsupported { event, row: "BL12" }
@@ -1491,6 +1500,90 @@ fn plane_cliff(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
         .is_some_and(|d| Vec3::from(d).dot(n).abs() <= APEX)
 }
 
+/// Whether a cliff join is the closed shoulder this row builds (row `SE1g`): one concave
+/// closed edge between a plane `S` and a wall `L`, its vertex where the edge touches one
+/// plane cliff face `W` tangentially (the edge's direction there lies in `W`), the corner's
+/// other edges two lines between `S` and `W` and `L`'s seam. The blend runs once about the
+/// edge and is cut by `W` at both ends; the two cuts meet on `L`'s rail, at the touching
+/// point, and fill the one gap the trimmed lines leave in `W`.
+fn closed_cliff(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
+    let ([e], others @ [_, _, _]) = (corner.blended(), corner.others()) else {
+        return false;
+    };
+    if bend_of(plan, *e) != Some(Bend::Concave) {
+        return false;
+    }
+    let Some(edge) = body.edge(*e) else {
+        return false;
+    };
+    let ([a, b], EdgeShape::Curve { curve, interval }) = (edge.ends(), edge.shape()) else {
+        return false;
+    };
+    if a != b {
+        return false;
+    }
+    let Some(sides) = faces_on(body, *e) else {
+        return false;
+    };
+    let plane = |f: FaceId| {
+        body.face(f).and_then(|x| match x.surface() {
+            Surface::Plane(p) => Some(Vec3::from(
+                p.normal(scx_num::vector2d::Point2::new(0.0, 0.0)),
+            )),
+            _ => None,
+        })
+    };
+    // the two lines on S, each between S and the one cliff W; the third edge L's seam
+    let mut cliff = None;
+    let mut lines = 0;
+    let mut seam = 0;
+    for &o in others {
+        let Some(f) = faces_on(body, o) else {
+            return false;
+        };
+        let line = matches!(
+            body.edge(o).map(scx_brep::Edge::shape),
+            Some(EdgeShape::Curve {
+                curve: Curve::Line(_),
+                ..
+            })
+        );
+        match f[..] {
+            [only] if sides.contains(&only) => seam += 1,
+            [f0, f1] if line && (sides.contains(&f0) != sides.contains(&f1)) => {
+                let (s, w) = if sides.contains(&f0) {
+                    (f0, f1)
+                } else {
+                    (f1, f0)
+                };
+                if plane(s).is_none() || cliff.is_some_and(|c| c != w) {
+                    return false;
+                }
+                cliff = Some(w);
+                lines += 1;
+            }
+            _ => return false,
+        }
+    }
+    let (Some(w), 2, 1) = (cliff, lines, seam) else {
+        return false;
+    };
+    let Some(n) = plane(w) else {
+        return false;
+    };
+    // tangent to W at the vertex, from both sides of the closed edge
+    [
+        (interval.min(), Approach::Above),
+        (interval.max(), Approach::Below),
+    ]
+    .iter()
+    .all(|&(t, side)| {
+        curve
+            .tangent_dir(t, side)
+            .is_some_and(|d| Vec3::from(d).dot(n).abs() <= APEX)
+    })
+}
+
 /// At an end vertex whose other edges are `others`, for the round on `supports`: the two
 /// end faces the rails leave onto, where the corner is a path of three edges (support 0 to
 /// its end face `F`, `F` to `G`, `G` to support 1), with the edge `F` and `G` share (row
@@ -1995,6 +2088,13 @@ pub enum CornerError {
     /// The general intersector refuses the two nets, or no branch joins the mitre's ends
     /// certified to the resolution's approximation tolerance (row `BL9n`).
     Trace(SsiError),
+    /// The mitre of a cylinder and a torus round on one plane support (row `BL54d`) is not
+    /// fitted within half the resolutions approximation tolerance: the fits certified
+    /// bound, in mm (infinite where the fit refused).
+    Fit {
+        /// The bound, in mm.
+        bound: f64,
+    },
     /// The budget ran out.
     Exhausted(Exhausted),
     /// The stop was set.
@@ -2019,6 +2119,10 @@ impl fmt::Display for CornerError {
             Self::Pcurve(c) => write!(f, "a rib has no closed-form pcurve: {c:?}"),
             Self::NotNet { edge } => write!(f, "the face of edge {edge:?} is not a net"),
             Self::Trace(c) => write!(f, "the mitre of two nets is not traced: {c}"),
+            Self::Fit { bound } => write!(
+                f,
+                "the mitre of two rounds is fitted only within {bound:e} mm"
+            ),
             Self::Exhausted(e) => write!(f, "{e}"),
             Self::Stopped => write!(f, "stopped"),
         }
@@ -2230,7 +2334,7 @@ fn trim_rail(
 }
 
 /// The rib of `curve` over `over` on blend face `f`.
-fn rib_on(
+pub(crate) fn rib_on(
     f: &BlendFace,
     curve: &Curve,
     over: Extent1d,
@@ -2279,6 +2383,14 @@ pub(crate) fn mitre(
     // two nets (chamfers or chords on curved supports, row `BL9n`)
     if face_at(all, a)?.exact.is_none() && face_at(all, b)?.exact.is_none() {
         return crate::turn::net_mitre(body, all, v, [a, b], reach, res, budget, stop);
+    }
+    // a cylinder and a torus on one plane support (row `BL54d`)
+    if matches!(
+        (face_at(all, a)?.exact, face_at(all, b)?.exact),
+        (Some(ExactRound::Cylinder(_)), Some(ExactRound::Torus(_)))
+            | (Some(ExactRound::Torus(_)), Some(ExactRound::Cylinder(_)))
+    ) {
+        return crate::turn::plane_mitre(body, all, v, [a, b], reach, res, budget, stop);
     }
     let (ca, ua) = axis(face_at(all, a)?, a.2)?;
     let (cb, ub) = axis(face_at(all, b)?, b.2)?;

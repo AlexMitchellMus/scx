@@ -1130,7 +1130,7 @@ gap heal.
 | BL36b | blend | Chamfer rim past its wall (t_fillets 2893): the chamfer's cone band onto a plane square to the axis, as BL36 rolls a round rim; refused as Section until then | BL36 | — | Sonnet |
 | BL36c | blend | Roll-over pin parity, the groups the pin builds to truth: `Partway` (7 t_fillets + 13 replay, rails leaving partway, `Overflow::Leaves`) and `NotStrip`/`NotLine`/`Blocked` (9 + 3), starting from the pin's `fillet_overflow.rs` and `fillet_cliff_overflow.rs` (80 "FG1 as built", "BL36 as built") | BL36 | — | Opus |
 | BL36d | blend | The other unrolled-strip refusals the pin builds: `blend_unrolled` Section (7 t_fillets calls), Chain (7), NotStrip (4) and NotLine (3), plus the matching blend_replay rows (NotStrip 3, NotPlane 17 where the pin builds). Start from the pin's handling of each (fillet_overflow.rs and its callers), rewritten onto BL36c's crease path (one region per round, certified boolean) where it fits. Certified only; anything not yet certifiable stays refused by name | BL36c | — | Opus |
-| UK1 | record | Withdrawn 12-01 (04 §1: ports are certified before merge). Was: `Basis::Unknown` for results of ported, uncertified methods (04 §1, 12-01): the variant and its wire tag in `scx-record`, a result warning naming the method, and propagation (an op reading an Unknown entity yields Unknown, never a bound; caches replay it; `Unproven` and `Measured` unchanged). Design first with an adversarial pass, then build; a blocker for any builder merging a ported uncertified method | — | — | Opus |
+| UK1 | record | Revived 12-01 (04 §1, Sampled tier). `Basis::Sampled { owed: Owed }` in scx-num cert.rs and its wire tag in scx-record; `Owed` a closed enum of named missing proofs; a result warning naming the method and reason; propagation (an op reading a Sampled entity yields Sampled, never a bound; caches replay it; `Unproven` and `Measured` unchanged). Count-file outcome `built sampled owed=<Reason>` with the difftest still checking truth or pin mass. `xtask sampled-ledger` lists every site producing Sampled, with its reason and cases, written into 05 and checked to match the code. Blocker for every sampled port | — | — | Opus |
 | BL45 | blend | Rails across NURBS knot lines (7 t_fillets calls): a zero-length rail step (an infinite RailKnot rate where the probe meets a knot line) is refused as `rail_order`, 5 calls misnamed; name it, then trace across the knot | BL37 | — | Opus |
 | BL45b | blend | Rails across NURBS knot lines, sub-step 2: trace across the knot (80 "BL45 as built" Decision 2) — a one-sided rate probe, a station pinned on the knot line, one-sided pieces either side, a certified bound for the few-ulp sliver, and C0 joints accepted in rail_curve and the faces' consumers; the 7 t_fillets calls (1213 bent tube, 15858 lofts) build to truth or keep a named refusal | BL45 | — | Opus |
 | BL45c | blend | Knot-line crossing, rail: first refuse by name any rail crossing a C0 knot line uncertified (sound), then build the hulled-jet pinned Krawczyk box P (componentwise hull of the two pieces' jets, t unknown) and the margin σ added to both spans (80 "BL45b as built"); prove P contracts on the 7 `rail_knot_line` calls | BL45b | — | Opus |
@@ -12888,6 +12888,85 @@ not plane-round). A Short spoke on a turn that is not plane-line still refuses a
 Sources: the pin's `blend_corner/separate_ends` (`has_room`, `Limited`) and its post_foot tests,
 read for reference; 80 BL14i, BL38a and BL38b as built. No outside source was read.
 
+## XT12g as built (12-01)
+
+Branch `xt12g` from main 826190eb. Row XT12g (80 XT12a/d as built: `contract` takes an asked volume
+accuracy, or returns the volume enclosure it reached with its width, so a test judges one certified
+volume; build the refinement only if it costs less than the estimate it removes, measured on the slow
+torus body first).
+
+**How the pin does it.** The pin's contract (`validation/soundness`) asks only `volume_sign`, which stops
+as soon as the enclosure excludes zero, or early when the settled cells already hold zero. Its
+`enclose_volume(width)` refines to an asked width, with a `floor`/`least` stop, and is a separate call;
+the pin's tests that measure a volume use the estimate. So the pin does not judge by the certified
+volume either. scx's contract refines past the sign to four widths from zero (`net_volume_certified`,
+for `contract_since`'s chains) and keeps that enclosure per shell.
+
+**Measured first** (throwaway probe in `algebra.rs`, not committed; main box, one thread each, the algebra
+pool's turned box and torus: A their intersection, B their union; seconds of wall, the host shared):
+
+| Body | Contract | Estimate at 1e-9 (its error) | Enclosure to 1e-2 | 1e-4 | 1e-6 | 1e-8 |
+|---|---|---|---|---|---|---|
+| A, turned ∩ torus (36.03) | 20.4 s | 3.0 s (5.2e-9) | 25.8 s, 25k cells | 68.3 s, 44k | 138 s, cell cap (width 1.1e-4) | 177 s, cell cap (same) |
+| B, turned ∪ torus (529.04) | 15.7 s | 4.9 s (2.0e-8) | 24.7 s, 30k | 55.3 s, 42k | 116.8 s, 108k | 187.8 s, cell cap (width 2.2e-4) |
+
+The certified enclosure to 1e-4 costs 11-23 times the estimate at 1e-9, and it reaches the cell cap
+(`CELL_BUDGET`, 131072 cells) before 1e-6 on body A, so the tests' 1e-9 is out of reach at any cost the
+cap allows. Both estimates lie inside every enclosure (they agree, and the estimate's error is honest
+here). Most of the contract's own cost is the sign itself: on body B one shell's bare sign
+(`net_volume_signed`) took 15.8 s and the firm enclosure 21.3 s. A flat profile of the sign is the
+Taylor-model arithmetic (`Ivl` multiply 15%, `Ser<55>` product 11% and quotient 6%, `Ser<21>`
+product 6%, NURBS jets over boxes), with no single hot spot to remove. **So the refinement is not
+built**: by the row's own condition it adds work rather than removing it, and it cannot replace the
+estimate.
+
+**What is built instead: the enclosure the contract reached, for free.**
+- `scx_check::Proved::volume() -> Ivl`: the solid regions' volume, the sum (rounded outward) of the
+  certified volumes of every solid region's shells as test 5 signed them (outer shells positive, a
+  cavity's lining negative; procedural faces read as their nets). `Proved` keeps it beside the body
+  (`Proved { body, volume }`); `contract` and `contract_since` compute it from the shells they signed.
+  No refinement is added: it is the enclosure already in hand, with whatever width the sign took.
+- The algebra judge (`crates/scx-boolean/tests/algebra.rs`, `judge`) now fails a body whose volume
+  estimate at 1e-9, taken within its error, misses the certified enclosure: the true volume is in both,
+  so a miss is a defect in one of them. The check runs after the old verdicts (contract, volume, area),
+  so every earlier verdict is read as before; it only adds a way to fail. No tolerance is changed.
+
+**Decisions.**
+- *Return the reached enclosure rather than refine (proposed ruling).* For: free, certified, and it turns
+  the estimate the tests rely on into one checked against a proof on every judged body. Against: it
+  does not lower the cost floor, which was the row's aim; the floor is the certified sign on the torus
+  bodies (15-20 s here, 80-120 CPU s on the slow sampled cases), and lowering it needs a cheaper cell
+  (fewer setup cells along long traced trims, or a cheaper Taylor model on torus faces), not a change
+  of what the contract is asked. Adversarial check: is a 20%-wide enclosure a useful check of a
+  1e-9 estimate? It catches only gross errors (a face counted with the wrong sign, a dropped face or
+  strip, a wrong `shift`), but those are exactly the estimate's failure modes the 1e-9 agreement
+  between two sides of a law cannot see when both sides share them.
+- *A field on `Proved`, not a second contract signature.* For: one signature per operation; the value is
+  a by-product of the proof, so it belongs to what the proof returns. Against: `Proved` grows by an
+  `Ivl`. A contract taking an accuracy would add a parameter every caller passes and nearly all ignore.
+- *Not added to `api_cases`' `holds` or `drum`.* They compare against closed forms or a quadrature
+  already; the same cross-check could be added there later at no cost.
+
+**Work.** None added on any path but one interval sum per contract over the solid regions' shells
+(a few additions). Instructions:u, `t_booleans` (scx-difftest), main box, each run pinned to its own core:
+main 6.18272e12, branch 6.18253e12 (-0.003%, run-to-run noise; no change).
+
+**Tests.** Added: `scx-check` `contract::the_proved_volume_holds_the_true_volume` (the block, cylinder,
+frustum, sphere and torus closed forms at the origin, tilted and far lie in `Proved::volume`; on three
+generated cavities the estimate meets it and lies below the outer shell's volume alone, so the lining is
+counted). Changed: the algebra `judge` gains the cross-check above (an added way to fail; nothing
+relaxed). None removed.
+
+**Checks.**
+`cargo fmt --check` clean; `cargo clippy -p scx-check -p scx-boolean --all-targets -- -D warnings` clean;
+`xtask lint` passed; nextest `scx-check` 97 passed, 1 skipped; full `scx-boolean` (`SCX_ALGEBRA_SAMPLE=1`,
+as the gate runs it) 495 passed, 12 skipped, so no judged body's estimate misses its certified
+enclosure; full `scx-difftest` 567 passed, 1 skipped, nothing re-blessed. scx-num, scx-algo and
+scx-nurbs are not touched, so wasm was not run.
+
+Open: lowering the contract's floor on torus bodies (a cheaper certified cell or fewer setup cells),
+which XT12g does not do; the same free cross-check in `api_cases` and `drum`.
+
 ## SE1c as built (12-01)
 
 Row SE1c, from @N3MI's seam proposal (see "SE1 design (12-01)"), checked against BL25 as it stands on main.
@@ -12955,3 +13034,479 @@ built" and @N3MI's survey. No outside source was needed: no design is chosen her
 **Open.**
 - The corner Roll-over's second pass and its seam turn (#19505), with the fin-on-tube fixtures.
 - BL25's Open: multi-face chains, cones and tori beyond, and the both-faces roll for r38/r40.
+
+## BL45l as built (12-01)
+
+Task: bring the two costly calls left by BL45k (80 BL45k as built) near main's cost, with no
+outcome changed and no tolerance raised. 443#6 must stay built truth+pin, and 2891#6 refused
+`ssi_pair`.
+
+**What the pin does.** The pin builds both calls. Its pcurves are fitted to a sampled
+tolerance, with no interval certificate. Its tangent branch has no certified bar either. Both
+of our certificates are kept, because there is no uncertified tier: only their cost is
+changed.
+
+**443#6: cut.** The cost was the pcurve fitter's final certificate (`EdgeGap::certify`, then
+`pcurve_edge_gap`) over the loft's NURBS face. The face is rational, degree 1 by 2, a cone
+frustum between two circles. Its two edges are SSI cubics with 78,502 and 59,478 knots. The
+search cut every edge at every knot, about 920 knot pieces per fit span, each split into
+`FIRST` = 4 parts. Each part then cost a point and an interval NURBS partials evaluation. Two
+`spline_pcurve` calls took 2.42 s and 1.85 s, about 75 % of the call, nearly all of it in the
+final certify of 85 spans.
+
+The change (`gap.rs`, `gap/nurbs.rs`). On a NURBS surface, a polynomial edge of degree 2 or
+more is now cut only at its knots where it is not C1 (multiplicity at least the degree), which
+is `nurbs::breaks_c1`. A piece that crosses the other knots bounds `C''` by the hull of the
+second hodograph's control points over the spans it meets, which is `nurbs::second_over_run`:
+
+    Q1_i = p (P_(i+1) - P_i) / (U_(i+p+1) - U_(i+1))
+    Q2_i = (p - 1) (Q1_(i+1) - Q1_i) / (U_(i+p+1) - U_(i+2))
+
+Span `k`'s `C''` lies in `Q2_(k-p) ..= Q2_(k-2)` (Piegl and Tiller, *The NURBS Book*, §3.3,
+with the convex hull property). The hull is computed in interval arithmetic. The point and
+`C'` come from `jet_over::<Ivl, 1>`, whose run hull is already the first hodograph's.
+
+Why the bound holds. The chord bound `max(|D(a)|, |D(b)|) + h^2/8 sup |D''|` (and the one on
+`|D|^2`) needs `D'` absolutely continuous and `D''` bounded, not `D''` continuous. Across a knot
+where the edge is C1, `C''` may jump, but it stays within the hull on both sides. A knot where
+`C'` breaks makes a step of no length, which returns `None`: that knot is cut, as before. The
+surface side is unchanged, including the C0 lines (`c1` false: the Lipschitz bound). Every other
+curve is cut at every knot, as before: rational, degree 1, or not NURBS. So is every pcurve.
+
+Work, per call (`perf stat -e instructions:u`, filtered `t_booleans`, bd67a1bb then this
+branch back to back, `taskset -c 5`):
+
+| Call | bd67a1bb | BL45l | Change | Outcome (both) |
+|---|---|---|---|---|
+| 443#6 | 85.19e9 | 32.34e9 | -52.8e9 (-62 %) | built truth+pin |
+| 2891#6 | 98.07e9 | 98.07e9 | 0 | unsupported ssi_pair |
+
+The whole `t_booleans` corpus (363 calls, run side by side on two pinned cores) went from
+6182.4e9 to 6129.4e9 (-53.0e9), with the same outcome counts on both: 197 built truth+pin,
+8 `ssi_pair`, 90 `nurbs`, and the rest unchanged. So no other call gained work.
+
+The two certify calls fell from 1.77 s and 2.33 s to 0.78 s and 0.71 s (side-channel timers,
+not committed). Main's 3.53e9 was a refusal, so the build costs about 9x main, down from 24x.
+The rest is the fit's rounds and the face's other work.
+
+**2891#6: no correct shortcut found.** This was measured with side-channel prints, now
+reverted. The loose branch's vertices come from valley floors (`valley::piece`, which places
+each floor vertex at `err = tol`). Here `tol` is 1e-5, the coincidence, against a bar of 5e-6,
+so every one of the branch's 749 vertices carries 1e-5. The clip adds the chain's sag
+(2.46e-6), which gives 1.246e-5 and then `to_intersection` 1.49e-5. No rim span appears: no
+square classed `Rim` in the whole trace. Of about 350,000 squares classified, the `Loop` squares
+double at each level down to 2^-16, and graph and drop squares do the same at 2^-17. That
+descent is the cost. The first floor is found early, at about 45,000 budget units of about
+442,000. A refusal there would save most of the pair's work, but it is not sound as it stands,
+for three reasons:
+- a floor can still leave no output branch: it can be clipped outside the field side's
+  extent, read as a touch (a closed loop no deeper than the coincidence, SS4), or taken into a
+  lens;
+- the bar is the Boolean's, not the SSI's;
+- other callers of `general::intersect` accept a loose branch.
+
+A sound early exit needs the SSI to know that the caller's bar is hard, and a proof that the
+floor reaches a branch. Both are Open. No change was made on this path.
+
+**Decision (proposed ruling): the hodograph hull across C1 knots, in the gap search only.**
+- For: it cuts 443#6 by 62 % with the same certificate, and it touches only pieces that cross
+  knots on polynomial edges.
+- Against: the recorded bound of an edge's pcurve can differ in its last digits on any
+  polynomial many-knot edge on a NURBS face. A wide hull is also looser than the old
+  per-piece centred form on a piece of one or two spans. Those pieces are rare, because the
+  search now starts at C1 breaks, and the full difftest shows no outcome change.
+- Rejected:
+  - Extending `run_hull` in scx-nurbs to `K = 2`. That would change every caller of
+    `jet_over::<_, 2>` over runs, and its wasm and outcome surface is larger.
+  - Reusing the SSI's traced pcurve of the closed edge. That would change the keep rule for
+    closed curves on other calls, and the pcurve carries 78k knots downstream.
+- Adversarial check: is a knot of multiplicity `p - 1` (C1, `C''` jumping) bounded? Yes. The
+  hodograph's denominators there are still positive, and the hull covers both sides. The test
+  samples both sides of every knot. A C0 knot is in `breaks_c1`, and the test with a kink
+  checks that.
+
+**Tests** (scx-surface `gap::tests`, 2 added, none changed or removed):
+- `a_many_knot_cubics_second_hodograph_holds_its_second_derivative`: the hull over 20 knots
+  of a 300-span cubic holds `C''` sampled on both sides of every knot and at 201 points. It is
+  more than 10x narrower than the basis form over the same range. With no knot inside, or on a
+  rational curve, there is no hull. `breaks_c1` gives only the ends, plus the middle on a
+  kinked curve.
+- `a_many_knot_edge_off_a_nurbs_plane_is_its_height`: a 300-span cubic edge at height `h` off
+  a NURBS plane patch, with the same spline's `(x, y)` as its pcurve, so the truth is exactly
+  `h` by affine invariance. The gap holds `h` for `h` of 0 and 1e-6, with and without a C0
+  kink, at width 1e-9.
+
+**Sources.** Piegl and Tiller, *The NURBS Book*, §3.3 (derivatives of a B-spline as one of
+lower degree) and §2.2 (the convex hull property). The chord bound's weak form is the standard
+linear interpolation error for `W^{2,inf}` functions. The pin's fitter was not ported: it
+certifies nothing.
+
+**Open.**
+- 2891#6: an early refusal at a valley floor whose `tol` exceeds a hard bar, which needs the
+  bar passed into the SSI and a proof that the floor reaches a branch. Or a sharper tangent
+  foot (80 BO23f measured).
+- 443#6's remaining 32e9: the fit's rounds, and a pcurve that still cuts at every knot.
+
+## SE1g as built (12-01)
+
+**Built (a sub-step).** The chamfer of a closed shoulder at a tangent seam (fillets 12060
+`chamfer-closed-shoulder-at-tangent-seam`) is built and matches truth: `unsupported BL12` on main,
+`built truth` now. The round of the same shoulder stays refused by name (`BL7n: geom_rib_trace`, the
+same tier as main's `BL12` refusal). The seam placement through a point, the row's own mechanism, is
+not built: on this body the chamfer needs no seam move, and the round fails before any seam matters
+(below). It stays Open.
+
+**What the pin does.** `surface/step_seam.rs` `seam_into_widest_gap` takes `seam_point`: where the
+face covers the whole turn, the new x axis is the exact radial direction of that point. For 12060 the
+pin does not move a seam, though. It builds the closed shoulder in `fillet_corner/topology/join.rs`
+(`tangent_cliff_join`): the closed spine's surface seam sits at the contact, and an Nx1 End across the
+cliff's tangent seam keeps the fillet vertex S where the rib crosses the seam's line, with its cap split
+there (`fillet_corner/p3.rs` `SeamCap`, `nx1_end.rs`). In other words the pin cuts the closed blend at
+both ends by the one cliff, and the cuts share the vertex on the wall's rail. scx does the same.
+
+**What changed (scx-blend).**
+- `corner.rs` `closed_cliff`: a `Join(Cliff)` corner is built where one concave closed edge between a
+  plane `S` and a wall `L` touches one plane cliff `W` at its vertex (its direction there, from both
+  sides, lies in `W` to 1e-9). The corner's other edges must be two lines between `S` and `W`, plus
+  `L`'s seam. Every other cliff still names `BL12`.
+- `geom.rs` `cliff_face`: two of the vertex's edges that give the same cliff no longer count as two
+  cliffs. Before, the plate's two lines on `W` made the cliff ambiguous.
+- `insert.rs` `crossings`: at a `Join(Cliff)` corner, a closed rail that already meets an edge at
+  either end of its overlap is not cut there again. Before, only the start was checked. A closed
+  rail that leaves the cliff, as both of a closed chamfer's rails do, has two distinct ends there.
+  - The rule is limited to cliffs. Other closed rails keep main's start-only check, so no other
+    corner kind's path changes.
+  - Found on the way: main's blessed text for `851-fillet-arc-then-top-front#3` is stale. Main
+    itself at 82a75b77 now writes one pcurve bound of 4.50e-5 there, where 4.43e-5 is recorded.
+    The status (`input`) is the same and the gate compares statuses only. Not re-blessed here, as
+    it is unrelated.
+- `insert.rs` `reend`: of the new vertices within reach, one whose foot lies on the edge, a trim back,
+  is taken before one past it, a run on. Before, the nearest was taken. The plate's two collinear lines
+  on `W` each took the same rail end. Now each takes its own.
+- `insert.rs` cut ribs: a cut rib is put in its face's gap one at a time, as before. Where that fails
+  with `Loop`, the cuts of one face are put in together (`close_gap_with`). The two cuts of a closed
+  blend by one cliff chain through the vertex on the wall's rail and fill the one gap the trimmed
+  lines leave.
+
+**Decisions (proposed coordinator rulings).**
+1. *Pair cuts only after a single fill fails* (chosen), or group a face's cuts up front.
+   - For: no path that builds today changes, and it costs nothing where a single fill succeeds.
+   - Against: an error is used for control flow. Grouping up front would also be wrong for a face
+     whose two cuts fill two different gaps (the BL12 notch's walls are different faces, but a
+     future case may not be).
+   - Adversarial check: a face whose single fill fails for another reason still fails. The paired
+     fill returns the same `Loop` refusal, so no refusal turns into a wrong body.
+2. *Trim back before run on in `reend`* (chosen), or keep the nearest.
+   - For: the nearest-only rule is ambiguous where two collinear rims end at points on each other's
+     run-on.
+   - Against: it is a tie-break rule in a shared path.
+   - Adversarial check: the full fillets corpus with every single-edge cliff admitted changed only
+     this one row. Every other row ends where it ends on main (`unsupported`/`setback` statuses
+     unchanged).
+3. *Round refused, not built*.
+   - The torus `R 5, r 2` is tangent to `x = 3` at `(3, 0, 2)` on the boss rail, so the section
+     has a node there. Each cut piece runs from `(3, +-4, 0)` to the node with no conic closed form.
+   - The general tracer cannot certify a region of size 0 at the plate end `(3, -4, 0)`. A certified
+     cut through a node is new work: a rational spiric branch, with the node as a given end.
+   - The round names `BL7n` (the NURBS-later cut), the same tier as main.
+
+**Tests (scx-blend `tests/closed_cliff.rs`, new, 4 tests, about 0.02 s in total).**
+- `the_closed_shoulder_is_a_cliff_join_this_row_builds`.
+- `a_closed_chamfer_is_cut_twice_by_its_tangent_cliff`: `d` = 0.5, 0.75 and 1. Each is a solid that
+  passes the contract, with volume to 1e-9 relative. The closed form is in the file header: the
+  cone's ring outside the boss, less its cap past `x = R`, the mean of the whole ring and the ring
+  clipped on both sides. Vertex degrees are checked at the cut meeting and at both plate ends.
+- `a_closed_chamfer_is_the_same_bytes_twice`.
+- `a_closed_round_at_a_tangent_cliff_stays_refused_by_name` (`BL7n`).
+
+None were changed or removed. Difftest: `fillets_count.txt` is re-blessed for two rows:
+- `12060-chamfer-closed-shoulder-at-tangent-seam#0`: `unsupported BL12` to `built truth`;
+- `12060-round-closed-shoulder-at-tangent-seam#0`: still `unsupported`, but the name moves from
+  `BL12: blend_corner Join(Cliff)` to `BL7n: geom_rib_trace`.
+
+**Work counts.** `t_fillets` `fillets_corpus_progress`, `instructions:u` (the whole corpus binary), main 82a75b77 and the
+branch, back to back, each pinned to one core:
+- main: 6 492 148 921 984;
+- branch: 6 492 279 023 538.
+
+That is +130.1 M, or +0.002 %. It is about what one newly built chamfer costs, the
+`12060-chamfer-closed-shoulder-at-tangent-seam` row, which was refused in classify on main.
+
+The changed paths add no work where they do not apply:
+- `closed_cliff` runs only at a `Join(Cliff)` corner that `plane_cliff` turned down, and reads
+  three edges and two tangents.
+- `reend` adds one interval test per candidate vertex, with no new inversion.
+- `crossings` adds at most one `meets` test per closed rail at a cliff.
+- The paired gap fill runs only where a single fill has already failed.
+
+**Checks.** - fmt, and `clippy -p scx-blend -p scx-difftest --all-targets -D warnings`: clean.
+- `cargo run -p xtask -- lint`: passed.
+- scx-blend nextest, full and unfiltered: 301 run, 301 passed, 1 skipped.
+- scx-difftest nextest, full and unfiltered: 567 run, exit 0.
+
+**Sources.** The pin: `surface/step_seam.rs` (`seam_into_widest_gap`, `seam_point`),
+`blend/fillet_corner/topology/join.rs` (`tangent_cliff_join`), `fillet_corner/p3.rs` (`SeamCap`) and
+`topology/nx1_end.rs`. Case 12060's `expected.method` gives the chamfer's closed form. "80 BL12 as
+built" and "80 SE1a as built".
+
+**Open.**
+- The round of 12060's closed shoulder: a certified cut through the node where the cliff touches the
+  torus (a rational spiric branch, or the tracer started from the node), together with BL7n.
+- The seam placement through a point (`scx_brep::seam`, a whole-turn region placed at a given angle).
+  No case in the corpus yet needs it: 12060's chamfer is cut at its seam, and the round fails before
+  its seam matters. Build it with the first case that needs it.
+- 12060's circular-shoulder pair (two tangent walls) and 12034 still name `BL12`.
+
+## BL35m as built (12-01)
+
+**Task.** Row BL35m (proposed in 80 BL35j as built): port the pin's `blend_corner::mixed` in scx idiom, with a three-part certificate (each patch's Bézier hull inside the walls' half-spaces and the box, a bound on the G1 defect across its seams, room for the trimmed blends), so the 7 t_fillets calls refused as `blend_rails_cross` build. **This is a first sub-step, handed back at the time box:** the corner's six vertices and the room part of the certificate. Nothing calls it yet, so every call keeps main's outcome.
+
+**What the pin does.** `calc_mixed_vert_geom` (pin `blend/blend_corner/mixed.rs`) places the corner's vertices after both blends are traced: `X` and `V` from the trace; `A` and `B` each as a global curve-surface intersection of one blend's wall rail with the other's rail on `T` swept along `T`'s normal (`rail_wall`, a ruled B-spline reaching `4 (|V X| + 1)`), seeded at `X`; `P` and `Q` as global curve-curve intersections of each wall rail with a segment of the seam's line, keeping the one nearest `V` on the seam's side for `P` and past `V` for `Q`. Which blend is `B1` comes from the ring (`classify_mixed`): the convex one.
+
+**What scx does (`scx_blend::mixed_vertices`).** The same points by the same definitions, in closed form:
+
+- The ring is read from the plan's corner at `V`: two blended edges and one other edge (the seam), `T` their common plane support, each blend's other support its wall. The seam must be a line through `V` along `T`'s normal. A drafted peg's fourth edge beyond the seam is not taken (the plan routes it elsewhere).
+- The rails are the blend faces' own for an analytic round (`geom::analytic_rail`, now `pub(crate)`: the spine's rigid copy through the traced feet, checked against the traced rail within its bound), over each rail's traced run. One implementation of the rail serves both.
+- Every curve the corner reads is then a line, or a circle whose plane is parallel to `T`. Seen along `T`'s normal each is a line or a circle in `T`'s frame, and the pin's swept-rail intersection is exactly a plane crossing of two such views: line-line, line-circle (the stable quadratic) or circle-circle. The crossing is lifted back onto the curve it belongs to, which keeps its height. `P` and `Q` are where each wall rail's view passes through `V`'s view (the seam's line seen end on).
+- Which crossing: `X` must lie inside both rails' runs on `T`; `A` and `B` inside their wall rail's run and ahead of `V` towards `X`; exactly one must remain, else `MixedError::Crossing { point, found }`. `B1` is the blend whose wall rail meets the seam edge (`P` along the seam from `V`), `B2` the one whose rail meets its line past `V`; anything else is `SeamSides`. On the peg `B1` is the convex front blend, as in the pin, for either order of the asked edges.
+- Room (certificate part 3): `X ≠ V`, `X ≠ A`, `A ≠ P`, `X ≠ B`, `B ≠ Q`, each by more than the plan's tolerance, else `NoRoom { point }`.
+
+**Decision (proposed coordinator ruling): closed-form crossings, not the pin's global intersections.**
+
+- For: on every curve kind the corner takes, the swept-rail surface is a plane or a cylinder along `T`'s normal, so the pin's surface intersection reduces to a 2-D crossing with at most two roots, exact up to rounding and with no seed or search. The global intersector's result was still filtered by a nearest-to-`X` choice; here the choice is a stated rule (inside the runs, ahead of `V`), which refuses rather than guesses when two remain.
+- Against: a rail of another kind (a law round's tilted rail, a NURBS round's rail, a circle not parallel to `T`) is refused (`RailNotFlat`, `NotClosedForm`) where the pin would intersect it.
+- Adversarial check: is "ahead of `V` towards `X`" ever wrong? `A` and `B` bound the corner on the walls between the trims and the seam, and both blends leave `V` along the common tangent that points to `X`; a crossing behind `V` lies on the run-out rail's continuation past the vertex (the concave arc's rail runs on past `V` on the cylinder, crossing `y = d` again at `x = 40 + √(16d − d²)`), which is no corner point. Without the rule `B` was not unique on the peg (two inside the run), so the rule is needed, and it was checked against the closed forms below.
+
+**Not built (Open, the rest of BL35m).**
+
+1. The trims: `B1` cut by `B2`'s prism from `X` to `A`, `B2` by `B1`'s from `X` to `B` (for the chamfer an ellipse arc and a hyperbola arc, exact; for rounds a curve of two quadrics, to be fitted with a bound).
+2. The split curve `X–V` in `T` and the faces `L (X, A, P, V)` and `U (X, V, Q, B)`: scx-make's `coons` gives the chamfer's G0 patches with certified side bounds; for rounds, `n_sided_tangent`'s neighbour tangency certificate (`OuterJoin`) is the G1 bound across the seams (certificate part 2).
+3. Certificate part 1: each patch's Bézier hull inside the walls' half-spaces and the unblended box.
+4. Insert: one constructor for the six-vertex corner (seven edges, the seam split at `P`, a new edge `V–Q` on `F2`, `T` trimmed at `X`), then route `CornerRoute::RailsCross` to it.
+5. The rounds' far end: on the peg `faces` refuses the concave round's other end (vertex `(40, 16, 10)`, `RibNeedsGeneral`, row BL7n) for r2, so the rounds' calls need that end too before they can build.
+
+**Tests.** Added `crates/scx-blend/tests/mixed_vertices.rs`:
+
+- `the_peg_s_mixed_corner_has_its_six_vertices_in_closed_form`: on the tangent peg, chamfer d2 and rounds r2, r5, r7, with the edges asked in either order, `B1` is the front edge and the six vertices are their closed forms (`X = V + (−√(32d), d, 0)`, `A = V + (−√(d² + 16d), 0, −d)`, `B = V + (−√(16d − d²), d, d)`, `P, Q = V ∓ (0, 0, d)`) to 1e-9.
+- `a_corner_that_is_not_mixed_is_refused_by_name`: a single blended edge's corner is `mixed_not_mixed`, `Unsupported`.
+
+No test was changed or removed.
+
+**Work.** No existing path calls the new code, so no work is added to any call. t_fillets by instructions:u, one pinned core, back to back: main 6.4341e12, branch 6.4365e12 and 6.4324e12 (±0.03%, noise). `mixed_vertices` costs two analytic rails per blend (each checked at the geom's `CHECKS` stations), four plane crossings (at most one square root each) and up to six curve inversions in closed form.
+
+### BL35m step 2: the chamfered corner's edges and faces (12-01)
+
+**Task.** The coordinator's next sub-step: wire `mixed_vertices` into Insert so the 7 `blend_rails_cross` calls build, taking the smallest certified subset that moves a row; then (rule change of 12-01) port the pin's construction for the trims, the conic and the patches wherever a certificate is the blocker, ready to mark `Sampled`.
+
+**What landed.** `scx_blend::mixed_edges` builds the pin's `calc_mixed_edge_geom` for a chamfered corner, on the corner from `mixed_vertices`:
+
+- The trims (Open 1 above, for chamfers): each blend's analytic surface cut by the other blend's rail on `T` swept along `T`'s normal (a line's prism is a plane, a circle's a cylinder), in closed form by `scx_ssi::analytic::intersect` over the boxes of the trim's ends' feet. The one piece through both ends is kept, else `MixedError::Trim`. On the peg `X–A` is the front chamfer's plane cut by the cylinder `R = 8 + d` (an ellipse) and `X–B` the arc's cone cut by the plane `y = d` (a hyperbola). The pin fits these as surface-surface intersections; here they are exact.
+- The walls' rail pieces `A–P` and `B–Q` (the rails over the vertices' feet), and the seam's lines `P–V` and `V–Q`.
+- The inflection `X–V` in `T`, the pin's chamfer rule: the rational quadratic `[X, S, V]` leaving `X` along the bisector of the trimlines' directions seen in `T`, arriving along the convex edge's direction seen in `T` (the pin's `chain`, read from the plan's `Bend`), `S` where those tangents meet (else `InflectionTangentsMiss`, the pin's name), middle weight `cos` of half the turn.
+- `MixedEdges::lower` and `upper` give `L (X, A, P, V)` and `U (X, V, Q, B)` as four sides round each loop, which scx-make's `coons` takes. A round is refused as `mixed_not_chamfer`: its conic leaves `X` along the corner's asymptotic direction, which needs the trimlines' curvature and is not built.
+
+**scx-make: a hyperbola's exact form.** `coons` refused the hyperbola side (`patch_curve_form`). `nurbs_form::exact_form` now takes a hyperbola as rational quadratic arcs: the branch is the affine image of `(cosh t, sinh t)`, whose arc over `[−h, h]` has middle point `(1 / cosh h, 0)` and middle weight `cosh h`, so each arc's middle point is `c + (H(m) − c) / w` at the middle parameter, as the ellipse's is with `cos`. Arcs are at most 2 of the parameter (weights at most `cosh 1`). The circle and ellipse arcs share the one helper and are unchanged. `ruled` and the patches take a hyperbola side now where they refused it.
+
+**Decision (proposed coordinator ruling): the pin's chamfer patches as scx-make's bilinear Coons, not `coons_chamfer`.**
+
+- For: the chamfer's continuity is G0, and `coons` certifies each side's distance from the patch (the `SpanBound`s, inside the zone on the peg). One constructor serves every four-sided fill.
+- Against: the pin's `coons_chamfer` blends the two trims' chords by the height of `d0` above `c1`'s plane, so the interior differs from the bilinear patch, and the mass differs by the volume between the two. On the peg at d2 that volume is a small part of a corner a few mm across, against a 1e-3 relative mass tolerance on a body of about 9400 mm³; it is unmeasured until the corner builds.
+- Adversarial: if the difference shows past the tolerance once the corner builds, `coons_chamfer` is a blend of two ruled surfaces and the tensor-linear of the cross sides, all exact NURBS operations, so it can be added as a second constructor on the same sides.
+
+**Not built (Open, updated).**
+
+1. Insert (Open 4 above) is the blocker, not a certificate: the blend faces must end at the trims (a new end kind beside the planar sections `corner::setback` cuts), `T` must lose the corner between the rails and `X–V`, `F1` must end at `A–P`, the seam must split at `P` with `P–V` bounding `L`, and `F2` must take the new edge `V–Q`. None of the 7 rows moves until that lands.
+2. Certificate part 1 (each patch's hull inside the walls' half-spaces and the box) is not built; with the rule change it is the step owed when the corner is marked `Sampled`, on the same path (`mixed_edges` then `coons`).
+3. Rounds: the asymptotic direction at `X` for the conic, the trims as fitted quadric intersections, and the far vertex (BL7n), so the six round rows stay `blend_rails_cross`.
+4. No case of the 7 has a mass in its truth (`expected.volume_mm3`); `built truth` is out of reach for all of them, and the best outcome is `built -` with the contract and the bounding box holding.
+
+**Tests.** Added to `crates/scx-blend/tests/mixed_vertices.rs`:
+
+- `the_peg_s_chamfered_mixed_corner_has_its_seven_edges_on_their_surfaces`: chamfer d2; each edge joins its two vertices; at 33 stations `X–A` is on the front chamfer's plane and on the cylinder `R = 8 + d`, `X–B` on the arc's cone and on `y = d`, `A–P` on `F1`'s rail, `B–Q` on `F2`'s, `X–V` in `T`; `X–V` leaves `X` along the trimlines' bisector and reaches `V` along `+x`.
+- `the_chamfered_corner_s_faces_are_coons_patches_on_their_sides`: `coons` builds `L` and `U` and every side's proved bound is inside the zone.
+- `a_rounded_mixed_corner_s_edges_are_refused_by_name`: r2 is `mixed_not_chamfer`.
+
+Added to `crates/scx-make/src/nurbs_form.rs`: `a_hyperbola_s_form_lies_on_its_branch` (a tilted hyperbola over a short and a long span: the form's ends are the branch's, and 65 stations are on the branch and in its plane to 1e-12). No test was changed or removed.
+
+**Work.** No blend path calls `mixed_edges`; the hyperbola form adds work only where a hyperbola side was refused before. The touched case (`report-peg-front-and-concave-chamfers-together-d2`) by instructions:u (core), one pinned core, filtered run, main and branch back to back twice: main 4.6922e9 and 4.6897e9, branch 4.6890e9 and 4.6882e9 (noise). Full scx-difftest: 567 passed, 1 skipped, no count changed.
+
+## XT12h as built (12-01)
+
+**Task.** XT12g's Open item: make the contract's certified Taylor-model cell cheaper on the torus bodies
+(`t_booleans`, the algebra judge) with no outcome, certificate or tolerance change.
+
+**Pin.** The pin has no Taylor-model volume certificate (its contract stops at the sign, 80 XT12g as
+built), so there is no pin algorithm to start from; the starting point is scx-mass's own `enclose.rs`
+cell as XT12g left it. Research 66 has nothing on Taylor models. Sources: Makino-Berz on Taylor models
+(sparse monomial storage is the standard COSY representation), and the series code itself.
+
+**Measured first.** `perf record` of the turned∩torus contract (body A): Ivl mul ~15% self (+~6% copies),
+`Ser<55>::product` 13%, `Ser<55>::quotient`/`recip` 9%, `plus` 7%, `Ser<21>::product` 4%. The torus
+patch's series are sparse: a trim's u(t) has no ds term, a lifted constant has one term, and the
+quarter-arc `cos_sin` divides two numerators by one `d`. Ivl mul already has sign-split fast paths.
+
+**Built** (all bit for bit: each coefficient sums the same products in the same order):
+- `Ser::product` lists `b`'s nonzero terms once and walks that list (stops at the degree bound).
+- `Ser::recip` lists `self`'s nonzero terms once, in the sum's own (gi, gj) order.
+- `Ring::div_pair(self, other, d)` (scx-num; default `(self / d, other / d)`); `Ser` overrides it to build
+  `d`'s reciprocal once. `arcs::cos_sin_at` uses it, so an arc's cos and sin share one reciprocal.
+  `Ser`'s `/` was already `product(recip)`, so the override is the same arithmetic.
+- `Ser::product_top`: only the degree-n coefficients of a product. The remainder series over the box
+  reads only its degree-n coefficients, so `integrand(.., top = true)` uses it for the last product;
+  the mid series and the patch range keep the full product.
+
+**Choices** (proposed rulings).
+- Bit-for-bit only. For: no outcome or certificate can move, so no re-bless and no truth argument is
+  needed. Against: a tighter remainder (e.g. a sharper bound on the top coefficients, or adaptive
+  degree) could cut cells, a bigger win. Adversarial: a tighter bound changes which cells split and
+  could flip a refusal near the cell cap; that needs its own truth study and is left Open.
+- `div_pair` on `Ring` rather than a Ser-only helper. For: `cos_sin_at` is generic over `Ring`, so the
+  sharing must be expressible there; the default keeps every other ring unchanged. Against: one more
+  trait method. Adversarial: for `f64`/`Ivl` the default is the old two divisions exactly.
+
+**Work counts** (instructions:u, `taskset`, one core, main 09cf8c6f vs branch, back to back):
+
+| Run | main | xt12h | change |
+|---|---|---|---|
+| contract, turned∩torus + turned∪torus (bodies A+B, throwaway probe) | 824.94e9 | 656.75e9 | -20.4% |
+| contract, body A alone, sparse `product`/`recip` only | 555.34e9 | 489.59e9 | -11.8% |
+| algebra `commutativity_of_union::part_3` (`SCX_ALGEBRA_SAMPLE=1`) | 827.24e9 | 716.97e9 | -13.3% |
+| algebra `rigid_motion::part_0` (`SCX_ALGEBRA_SAMPLE=1`) | 111.62e9 | 96.81e9 | -13.3% |
+| difftest `t_booleans` | 6182.78e9 | 6183.32e9 | +0.01% (noise) |
+
+`t_booleans` does not run the volume contract's Taylor-model cell on its torus cases, so its count is
+unchanged; the brief's hope of a win there does not hold, and no cost moved either way. Its wall time
+on the same core fell 962 s to 814 s, but the instruction count is the measure.
+
+Enclosures identical to the last bit (A [3.20352398976862958e1, 4.00434363363523005e1],
+B [4.70186540083731472e2, 5.87645032908823168e2]). No work is added on any path: `div_pair`'s default
+is the old code, and the Ser forms skip only exact-zero products.
+
+**Tests.** Changed: scx-mass `tseries::tests::the_capacity_forms_are_the_old_ones_bit_for_bit` now also
+draws sparse pairs (t-only, s-only, 3/4 zero) and checks `div_pair` and `product_top` against the old
+forms bit for bit. None added or removed.
+
+**Checks.**
+- fmt clean; clippy `-p scx-num -p scx-curve -p scx-mass -p scx-boolean -p scx-check --all-targets -D warnings`
+  clean after merging main; `xtask lint` rc 0.
+- nextest scx-num, scx-curve, scx-mass, scx-check, scx-boolean (`SCX_ALGEBRA_SAMPLE=1`), scx-offset:
+  1475 run, 1475 passed, 23 skipped. scx-make, scx-blend, scx-surface after the merge: 1347 run, 1347 passed.
+- scx-difftest full: 567 run, 567 passed, 1 skipped (no count file changed).
+- wasm32-wasip1 scx-num, scx-algo, scx-nurbs: rc 0 (162, 245, 93 passed).
+
+**Open.**
+- A tighter certified remainder or fewer cells (changes values; needs a truth study against the cell cap).
+- `Ivl` mul copies (~6%) and `plus` (7%) remain; both are already branch-light.
+
+## BL54d as built (12-01)
+
+**Built (a sub-step).** A turn of a cylinder round and a torus round of one radius, whose spines lie
+in one plane off a shared plane support, now mitres on the exact curve the two rounds meet in. Before,
+it went to the setback as `NotPlanar`. One fillets row moves:
+- `485-fillet-d-prism-top-outline-arc-and-flat#3`: `setback NotPlanar` to `built truth`.
+
+The other ten `pin=built NotPlanar` rows stay `setback NotPlanar`. Each is blocked somewhere other
+than the corner's geometry:
+
+| rows | face kinds at the corner | where it stops past the corner (measured with the NotPlanar refusal skipped, uncommitted) |
+|---|---|---|
+| 1080 basin ×5 | rounds on sloped and NURBS walls | the edge trace, `BL16: blend_unrolled NotLine` and run-out (BL16n's ground) |
+| 851 `top-front-and-arc` | cylinder and torus on the top plane (this row's shape) | the torus run's far end at the knife edge, `BL7n: geom_rib_trace` |
+| 851 `arc-and-upright` | a torus and a cylinder sharing the cylinder wall, not a plane | the same `BL7n` end |
+| 851 `top-front-and-upright` | two cylinders whose side rails reach the circular sharp edge 0.174 mm apart | the pin's `FilletXSideFace` shape (row `BL22b`'s) |
+| 851 `three-edges-at-knife-edge-arc-corner` | three rounds, a ball corner | not a turn |
+| 3779 `all-spline-spans` | rounds on NURBS supports, two nets | the general intersector, `Unresolved` at the rounds' tangential node on the shared support |
+
+**What the pin does.** A turn mitre is the intersection of the two rounds
+(`fillet_geom/p4.rs` `calc_nx2_vert_fillet_x_fillet`, a march of the two surfaces). Only two equal
+cylinders with meeting axes get a closed form (`blend_corner.rs` `exact_mitre_curve`, the ellipse
+scx already builds). A cylinder against a torus is marched.
+
+**Why not the general intersector.** Two rounds that share a support are tangent to each other
+where their rails cross on it, so the mitre starts at a tangential node. Measured with the `NotPlanar`
+refusal skipped and the exact faces handed to `scx_ssi::general::intersect` (uncommitted), 485 ends
+`Unresolved` there: order-2 contact, which the tracer refuses by design. The march works for the pin
+because it does not certify.
+
+**The closed form.** On a plane support both spines lie in the plane `Π` at the radius `r` off it,
+and each round's profile planes hold the support's normal. A point at `δ` in `Π` from a spine and `h`
+off `Π` is `√(δ² + h²)` from it, so the points `r` from both spines are those whose foot in `Π` is the
+same `δ` from both spines, lifted `h = √(r² − δ²)` toward the support. With the ball's angle `t` about
+its spine, `δ = r sin t` and `h = r cos t`. The foot is where the cylinder's offset line at `δ` meets
+the torus's offset circle at `R ± δ`: one square root. In `Π` that is a parabola, the bisector of a
+line and a circle. `t` runs from 0, the spines' crossing on the support, to the side point where both
+side rails leave across the sharp edge. Every point is exactly on both rounds, but the curve is not
+rational.
+
+**What changed (scx-blend).**
+- `turn.rs`:
+  - `Spines`: the plane, the frame and the torus's spine circle, read from the rounds' exact forms.
+    It refuses unless the radii agree, the cylinder's axis is parallel to the support, the torus's
+    axis is normal to it, and both spines are `r` off it on one side (to the resolution's
+    approximation tolerance).
+  - `Lift`: the closed form above as a `CurveFn`, so interval and jet arithmetic evaluate it.
+  - `plane_turn`: the route check. Both runs are this pair, the shared support is a plane, and the
+    two side rails leave at one point within four tolerances and the runs' bound, a point on both
+    rounds.
+  - `plane_mitre`: the solve. The rib is `fit_within` of `Lift`, a cubic, certified within half the
+    resolution's approximation tolerance at every parameter. The four rails are trimmed at its
+    ends. A circle's foot is folded into its run's period, because `invert_within` may answer `2π`
+    for `0`. Both faces end `Rounded` on the rib, with `pcurve_of` pcurves.
+- `corner.rs`: `classify` lets a turn past `NotPlanar` where `plane_turn` holds. `mitre` sends a
+  cylinder and torus pair to `plane_mitre`. New `CornerError::Fit { bound }`. `rib_on` is
+  `pub(crate)`.
+- `insert.rs` `once`: a pass with such a turn that cannot finish elsewhere (an `Unsupported` answer)
+  answers the corner's refusal before the row, `ViaSetback NotPlanar`. This is `BL14h`'s rule, with
+  the same reason. 851 `top-front-and-arc` passes the route, but its torus run's other end is `BL7n`,
+  which ranks below the setback. Defects, a spent budget and a stop are answered as they are.
+
+**Decisions (proposed coordinator rulings).**
+1. *Closed form and a certified fit* (chosen), or a Sampled port of the pin's march.
+   - For: the curve's points are exact, and `fit_within`'s bound counts every rounding, so the rib is
+     Certified. No proof is owed and no tolerance is raised. One cubic of a few spans replaces a
+     march.
+   - Against: it covers only a cylinder and a torus on a plane. Two tori (a circle-circle bisector,
+     a conic) and a curved shared support stay refused.
+   - Adversarial check: the fit is bounded against `Lift`, not against the rounds. `Lift` lies on
+     both rounds in exact arithmetic, so the gap is the fit's bound plus `Lift`'s rounding (a few
+     ulps of the part size, far under the aim's other half). The unit test checks the fit against
+     both spines at 257 points.
+2. *An unfinished pass answers `NotPlanar`* (chosen), or refuse at the route any pair whose runs end
+   badly elsewhere.
+   - For: the corner is not the cause, and the route cannot know a far end's fate. It is the
+     precedent `BL14h` already set.
+   - Against: it uses an error for control flow, and a row that will one day build is hidden behind
+     the setback name.
+   - Adversarial check: only `ErrorKind::Unsupported` answers are mapped. A defect in the new solve
+     (`blend_corner_solve`) still shows, so a wrong mitre cannot hide behind the setback.
+
+**Tests.**
+- `turn.rs` unit, 2 new, about 0.01 s:
+  - `the_mitre_is_at_the_radius_from_both_spines_and_its_fit_is_certified`. On a D-shaped top, it
+    checks `Lift` against both spines to 1e-12 at 65 points, its ends at the spines' crossing (on
+    `√14`, closed form) and at the side point, and the fit as `Within`. The fit's points are checked
+    within the aim of both spines at 257 points.
+  - `spines_off_one_plane_are_not_the_rows`.
+- Difftest: `fillets_count.txt` is re-blessed for one row, `485-fillet-d-prism-top-outline-arc-and-flat#3`,
+  which is now built and meets truth (V = 2353.478912).
+
+No tests were changed or removed.
+
+**Work counts.** `instructions:u` of `t_fillets` `fillets_corpus_progress`, filtered runs only (the whole
+corpus was not run), main d4c7390c and the branch, twice each, back to back on one pinned core:
+- `485-fillet-d-prism-top-outline-arc-and-flat`: main 2 767 594 257 and 2 767 594 688, branch
+  2 935 384 262 and 2 935 122 632. That is +167.7 M (+6.1 %), the cost of building the row, which main
+  refused at classify.
+- `851-fillet` (17 rows): main 29 930 770 489 and 29 930 684 019, branch 29 954 652 823 and
+  29 956 273 011. That is +24.7 M (+0.08 %): the route check at every turn, and `top-front-and-arc`'s
+  built mitre before its pass falls back to `NotPlanar`.
+
+**Checks.** fmt, clippy `-D warnings` (scx-blend, all targets), `xtask lint`, and the full nextest of
+scx-blend (306 tests) and scx-difftest (567 tests) pass.
+
+**Open.**
+- Two tori on a plane: the circle-circle bisector.
+- A torus against the cylinder wall it shares (851 `arc-and-upright`): the shared support is not a
+  plane.
+- The 1080 basin rows wait on BL16n. The 851 torus rows wait on a certified `BL7n` cut at the knife
+  edge. 3779 needs a certified start at the tangential node of two nets.
