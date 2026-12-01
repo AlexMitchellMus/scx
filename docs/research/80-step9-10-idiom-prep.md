@@ -14179,3 +14179,27 @@ multi-crossing seam start, tested on a slope, round and groove block. The other 
 **Sources.** scx-boolean `faceface.rs` (`traced_as`, `read_as`, BO32); scx-make `face.rs`,
 `sheet_blend/fillet.rs`, `revolve.rs`, `screw.rs`; scx-blend `trace.rs`, `trace/roll_on.rs`,
 `crease.rs`; the case's expected-volume method (18823); "80 BL16q, BL16r, BL36c as built".
+
+## BL15s-perf as built (12-01)
+
+A follow-up to BL15s. The gate timed `scx-local::seam_step::a_drill_moved_across_a_torus_s_tube_seam` at 113 s before BL15s and 186 s after. That test drills a cylinder parallel to a 40/10 torus's axis through the tube. The pair is transversal (a circle inside the annulus, so two loops and no tangency), but BL15s's `general::tube` now answered it. An uncommitted log showed 13 calls, each with 2 branches and 417k to 454k vertices: the polylines are certified at the boolean's fine resolution with linear spans. The tube call itself took about 8 s; the boolean paid the rest downstream on the dense curves.
+
+**Changed.** `general::intersect_here` now asks `tube::tangent` first, which runs only the closed form's walk (no points).
+- If the curves meet a tangency (a node, or a touch), the closed form answers, as in BL15s; the general method runs only if it misses the bar.
+- If the pair is transversal, the general method answers first, as it did before BL15s. The closed form answers only if the general method refuses (any error but `Stopped`).
+- Any other pair: the general method, unchanged.
+
+The rest of the old path moved unchanged into `traced_here`.
+
+**Decision (proposed ruling): general first for transversal pairs, the closed form as fallback.**
+- For: the general method's curves are higher-order and sparse, so the boolean gets the pre-BL15s cost back on every transversal pair. No answer is worse than before BL15s (the same path), and none is worse than BL15s (its answer is still the fallback). Both answers are certified within the bar.
+- Against: the transversal closed form now runs only when the general method refuses, so its branches are exercised directly only through the node test (`stretch`, `clip` and `branch` are shared with it). Two orders of work, chosen by a cheap test.
+- Adversarial check: could `tangent` call a pair transversal that has a node? It uses the same walk, with the same gap as `parallel`, so the two always agree. A touch further from its level than that gap is two transversal curves, which the general method traces.
+- The alternative, coarser closed-form polylines, would need higher-order spans with their own proof (a cubic through the closed form, with its residual bounded by the fourth derivative of `sqrt(Q)`), which is a larger change. It is left Open.
+
+**Tests.** `crates/scx-ssi/tests/tube.rs`: the two transversal tests now check the general method's answer against the closed form. Every vertex must lie within the branch's claim of both surfaces (before: within 1e-9, which only the closed form's vertices meet), and every closed-form sample within a claim. Curves are counted by joining coincident ends, so the general method's rim ends on a periodic seam count as joins. Nothing else changed. No test was removed.
+
+**Work counts** (instructions:u, debug, one pinned core, twice each): 03388467 (before BL15s) 1,455,500,200,907 and 1,455,500,143,861; db2a0194 (after) 2,349,042,823,576 and 2,349,042,935,196 (+61%); branch 1,455,506,143,800 and 1,455,507,629,626 (+0.0004% over before: the walk in `tangent`). Only this test was counted; other pairs pay the kind check in `Pair::of` as before.
+
+Open: higher-order closed-form spans, so that the node case's branches are sparse too.
+
