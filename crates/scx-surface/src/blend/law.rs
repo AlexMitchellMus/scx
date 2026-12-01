@@ -26,7 +26,9 @@
 //!   to the edge are circles of radius `r`. Built.
 //! - [`LawRound::RollingBall`]: the envelope of the balls, which touches each ball on its
 //!   characteristic circle, centred at `c - (r r' / |c'|^2) c'` and off the feet's plane
-//!   where `r' != 0`. Not built: [`super::Blend::new`] refuses a varying law of this round
+//!   where `r' != 0`. Built where it is an analytic surface: a linear radius law between two
+//!   planes along their line is a cone (row `BL56c`, [`super::Blend::exact`]). Elsewhere
+//!   [`super::Blend::new`] refuses a varying law of this round
 //!   ([`super::BlendError::RollingBallLaw`]). A law whose values are all equal is the same
 //!   body either way and is built.
 
@@ -56,7 +58,8 @@ pub enum LawRound {
     /// whose sections square to a straight edge between planes are circles of the law's
     /// radius.
     CrossSection,
-    /// The envelope of the balls (not built where the law varies).
+    /// The envelope of the balls (built where the law varies only as the cone of a linear
+    /// radius law between two planes).
     RollingBall,
 }
 

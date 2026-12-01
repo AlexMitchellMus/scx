@@ -945,9 +945,9 @@ fn one_loop(m: &mut Imprint, kept: &mut BTreeMap<FaceId, Kept>) -> Result<(), Bo
                     let left = |g: f64, n: f64, p: Option<f64>| (g - n * p.unwrap_or(0.0)).abs();
                     let [mu, mv] = m;
                     if left(gap.x, mu, pu) > SAME_UV || left(gap.y, mv, pv) > SAME_UV {
-                        // The holes inside the loop go with it: a loop turned the other way
-                        // (proved), holding a point on its own exact curve inside the
-                        // loop's exact pcurves (EC2: not a sampled polygon and point).
+                        // The loop alone bounds its inside (a counter-clockwise loop) or
+                        // all but it (a clockwise one), its turn proved by the certified
+                        // area (EC2: a sampled polygon's area turns on a thin loop).
                         let refuse = || {
                             operand.map_or_else(defect, |operand| {
                                 BooleanError::Unsupported(BooleanUnsupported::LoopSense {
@@ -956,12 +956,19 @@ fn one_loop(m: &mut Imprint, kept: &mut BTreeMap<FaceId, Kept>) -> Result<(), Bo
                                 })
                             })
                         };
-                        let sides = [ShellId::from_raw(0); 2]; // unread by the uv test
-                        let alone = FaceRecord::new(surface.clone(), sides, vec![other.clone()]);
+                        let alone = FaceRecord::new(surface.clone(), r.sides, vec![other]);
                         let Some(turn) = alone.is_bounded_region() else {
                             return Some(Err(refuse()));
                         };
-                        let mut moved = vec![other];
+                        let within = if turn {
+                            UvSide::Inside
+                        } else {
+                            UvSide::Outside
+                        };
+                        // The holes inside the loop go with it: a hole, turned the other
+                        // way, is placed by points on its own exact pcurves, tested exactly
+                        // against the loop.
+                        let mut held = Vec::new();
                         let mut kk = 0;
                         while let Some(h) = r.loops.get(kk) {
                             let Some(h_turn) = h.is_outer(&surface) else {
@@ -978,14 +985,16 @@ fn one_loop(m: &mut Imprint, kept: &mut BTreeMap<FaceId, Kept>) -> Result<(), Bo
                                 let Some(side) = side else {
                                     return Some(Err(refuse()));
                                 };
-                                inside = side == UvSide::Inside;
+                                inside = side == within;
                             }
                             if inside {
-                                moved.push(r.loops.remove(kk));
+                                held.push(r.loops.remove(kk));
                             } else {
                                 kk += 1;
                             }
                         }
+                        let mut moved = alone.loops;
+                        moved.extend(held);
                         return Some(Ok(Some((r.sides, moved))));
                     }
                     if m != [0.0, 0.0] {

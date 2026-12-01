@@ -1,0 +1,1534 @@
+// Written for solidcorex. Apache-2.0.
+//! A closed face's seam, placed in the widest free gap of a region and turned there, and
+//! turned back after (research 80 SE1, SE1a): [`seam_room`], [`turn_seam`], [`turn_back`].
+//!
+//! **Angles.** Every angle here is in turns about the face's axis, measured from where the
+//! face's seam is now (its frame's x axis, [`seam_frame`]) toward the frame's y axis, the
+//! way the kind's `u` runs. A turn is a dyadic fraction `m / 2^k` of a turn, so its sine and
+//! cosine come from [`fmath::sincosd`] of an exact number of degrees: exact on the quarter
+//! lines, correctly rounded elsewhere, and the turned frame is built from that one pair.
+//!
+//! **The certified angular hull ([`Hull`]).** The angles a set of curves covers about the
+//! axis, as arcs. Each curve is cut into pieces whose control polygon encloses it: a line's
+//! ends; a conic's arc of at most a quarter of its parameter (a circle's or an ellipse's) or
+//! any arc whose tangent turns by less than a half turn, enclosed by its ends and the
+//! meeting point of its end tangents (a convex arc lies in that triangle); a NURBS curve
+//! with positive weights by its control points (Piegl and Tiller, the strong convex hull
+//! property). Where a piece's points stand in an open half-plane through the axis, the
+//! angles of the piece lie between its points' extreme angles; that wedge is widened by the
+//! angle the reach (the zone, the edge's accuracy and a rounding term) spans at the
+//! smallest radius the wedge's points reach along its bisector. A piece whose points do not
+//! fit a half-plane is halved, to a depth of [`SPLIT_DEPTH`]; past it the hull is the whole
+//! turn (the conservative bound, never a narrower unproved one). A control point within the
+//! reach of the axis is the face's pole or apex: it takes no angle (every angle meets the
+//! axis there, at that vertex), and the hull records that it touched the axis.
+//!
+//! **The turn.** Each kind is turned by turning its frame about its own axis: the point
+//! set is the same, the parameterisation moves. In scx a turn of a cylinder's, cone's,
+//! sphere's or torus's `u` is not a shift of `u` (the angle runs on quarter-arc rational
+//! parameters), so every pcurve of the face is written again by the exact writer
+//! ([`Draft::write_pcurves`]), never fitted. A face with no seam edge in `u` (it does not
+//! wrap about the axis) changes only its surface and pcurves: ids and topology stay. A face
+//! that wraps has its seam edges turned rigidly about the axis with their off-axis end
+//! vertices, and each closed circle about the axis that those vertices sit on (a rim, or a
+//! torus's tube-start circle) starts again at the turned vertex: the same ids, so the turn
+//! records `Modified` geometry and no new names. The general case, a wrapping face whose
+//! new seam must split a rim made of several edges, is refused ([`SeamError::SeamShape`]).
+
+// `!(x > bound)` is the test that refutes a NaN too.
+#![allow(clippy::neg_cmp_op_on_partial_ord)]
+
+use core::fmt;
+
+use scx_curve::{Curve, CurveError};
+use scx_num::error::ErrorKind;
+use scx_num::extent1d::Extent1d;
+use scx_num::fmath;
+use scx_num::frame::Frame;
+use scx_num::math::Affine;
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
+use scx_surface::{Cone, Cylinder, Definition, Sphere, Surface, SurfaceError, Torus};
+
+use crate::brep::Brep;
+use crate::document::Document;
+use crate::draft::Draft;
+use crate::id::{EdgeId, FaceId, VertexId};
+use crate::pcurve::PcurveWriteError;
+use crate::record::{EdgeShape, FaceRecord};
+
+/// How many times a piece of a curve is halved before its hull is taken as the whole turn.
+pub const SPLIT_DEPTH: u32 = 12;
+
+/// The rounding term of the reach, relative to the coordinates' size: a projection, a
+/// tangent meeting point and an angle each round a few times.
+const ROUNDING: f64 = 64.0 * f64::EPSILON;
+
+/// What the seam must clear on a face.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Region {
+    /// The face's own loops (the STEP placement's region). The face's seam edges, and the
+    /// closed circles about the axis that its seam ends on, are not in it: a seam crosses
+    /// those at its vertex wherever it is put.
+    Loops,
+    /// The convex hull of these points (another body's box corners, say).
+    Footprint(Vec<Point3>),
+    /// The curves of these edges, each widened by `margin`.
+    Band {
+        /// The edges.
+        edges: Vec<EdgeId>,
+        /// The distance from them the seam keeps.
+        margin: Length,
+    },
+}
+
+/// An arc of angles, in turns from the face's seam: from `start`, `width` long.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Gap {
+    start: f64,
+    width: f64,
+}
+
+impl Gap {
+    /// The whole turn.
+    pub const WHOLE: Self = Self {
+        start: 0.0,
+        width: 1.0,
+    };
+
+    /// Where it starts, in `[0, 1)` turns.
+    #[must_use]
+    pub const fn start(&self) -> f64 {
+        self.start
+    }
+
+    /// How wide it is, in turns.
+    #[must_use]
+    pub const fn width(&self) -> f64 {
+        self.width
+    }
+
+    /// Whether the angle `t` (turns, any period) lies within the gap's middle third.
+    #[must_use]
+    pub fn middle_third_holds(&self, t: f64) -> bool {
+        let off = (t - self.start).rem_euclid(1.0);
+        off >= self.width / 3.0 && off <= 2.0 * self.width / 3.0
+    }
+}
+
+/// Where a closed face's seam can go.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SeamRoom {
+    /// The seam is already in the middle third of the widest gap: no turn.
+    Clear {
+        /// The widest gap.
+        gap: Gap,
+    },
+    /// Turn the seam by `by` turns, a dyadic fraction inside the gap's middle third.
+    Turn {
+        /// The turn, in turns, in `(0, 1)`.
+        by: f64,
+        /// The widest gap.
+        gap: Gap,
+    },
+}
+
+/// Why a seam was not placed or turned. The draft is unchanged.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum SeamError {
+    /// The body holds no such face or edge.
+    Absent {
+        /// The entity asked for.
+        entity: crate::Entity,
+    },
+    /// An edge whose curve is still pending.
+    Pending {
+        /// The edge.
+        edge: EdgeId,
+    },
+    /// A face whose surface has no period: it has no seam.
+    NotClosed {
+        /// The face.
+        face: FaceId,
+    },
+    /// A closed NURBS face: no rotation is the identity on its point set.
+    ClosedBSpline {
+        /// The face.
+        face: FaceId,
+    },
+    /// A closed procedural face other than a revolution: it has no axis to turn about.
+    NoAxis {
+        /// The face.
+        face: FaceId,
+    },
+    /// The region covers the whole turn, or its hull is the conservative whole turn, or
+    /// its widest gap is narrower than three tolerance angles.
+    NoGap {
+        /// The face.
+        face: FaceId,
+    },
+    /// The region reaches a pole of the face's surface: a turn about the axis keeps it.
+    PoleInBand {
+        /// The face.
+        face: FaceId,
+    },
+    /// The region reaches a cone's apex, where the angle is undefined.
+    ApexInRegion {
+        /// The face.
+        face: FaceId,
+    },
+    /// A wrapping face whose turned seam would cross one of its own edges.
+    Crossing {
+        /// The face.
+        face: FaceId,
+        /// The edge.
+        edge: EdgeId,
+    },
+    /// A wrapping face whose seam ends on something other than a closed circle about the
+    /// axis or a pole, or whose seam edge is used by another face: the turn would have to
+    /// split or join edges (Open, research 80 `SE1a` as built).
+    SeamShape {
+        /// The face.
+        face: FaceId,
+        /// The edge.
+        edge: EdgeId,
+    },
+    /// The turned surface could not be made.
+    Surface {
+        /// The face.
+        face: FaceId,
+        /// The constructor's cause.
+        cause: SurfaceError,
+    },
+    /// A seam edge's curve could not be turned.
+    Curve {
+        /// The edge.
+        edge: EdgeId,
+        /// The edit's cause.
+        cause: CurveError,
+    },
+    /// The exact writer refused a pcurve on a turned face.
+    Pcurves {
+        /// The face.
+        face: FaceId,
+        /// The writer's cause.
+        cause: PcurveWriteError,
+    },
+}
+
+impl SeamError {
+    /// The class: `Unsupported` for the cases left out by name, `Refused` for an absent
+    /// entity or a face with no seam, the cause's own class otherwise.
+    #[must_use]
+    pub fn kind(&self) -> ErrorKind {
+        match self {
+            Self::Absent { .. } | Self::Pending { .. } | Self::NotClosed { .. } => {
+                ErrorKind::Refused
+            }
+            Self::ClosedBSpline { .. }
+            | Self::NoAxis { .. }
+            | Self::NoGap { .. }
+            | Self::PoleInBand { .. }
+            | Self::ApexInRegion { .. }
+            | Self::Crossing { .. }
+            | Self::SeamShape { .. } => ErrorKind::Unsupported,
+            Self::Surface { cause, .. } => cause.kind(),
+            Self::Curve { cause, .. } => cause.kind(),
+            Self::Pcurves { cause, .. } => cause.kind(),
+        }
+    }
+}
+
+impl fmt::Display for SeamError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Absent { entity } => write!(f, "seam: no {entity:?}"),
+            Self::Pending { edge } => write!(f, "seam: {edge:?} has no curve yet"),
+            Self::NotClosed { face } => write!(f, "seam: {face:?} is not closed"),
+            Self::ClosedBSpline { face } => write!(f, "seam: {face:?} is a closed B-spline"),
+            Self::NoAxis { face } => write!(f, "seam: {face:?} has no axis"),
+            Self::NoGap { face } => write!(f, "seam: no gap on {face:?}"),
+            Self::PoleInBand { face } => write!(f, "seam: the region reaches a pole of {face:?}"),
+            Self::ApexInRegion { face } => {
+                write!(f, "seam: the region reaches the apex of {face:?}")
+            }
+            Self::Crossing { face, edge } => {
+                write!(f, "seam: the turned seam of {face:?} crosses {edge:?}")
+            }
+            Self::SeamShape { face, edge } => {
+                write!(
+                    f,
+                    "seam: {face:?}'s seam meets {edge:?}, which a turn cannot carry"
+                )
+            }
+            Self::Surface { face, cause } => write!(f, "seam: {face:?}: {cause}"),
+            Self::Curve { edge, cause } => write!(f, "seam: {edge:?}: {cause}"),
+            Self::Pcurves { face, cause } => write!(f, "seam: {face:?}: {cause}"),
+        }
+    }
+}
+
+impl core::error::Error for SeamError {}
+
+/// The frame of a closed face's surface: the origin on its axis, `z` along the axis, `x`
+/// toward the seam (where `u = 0`), `y = z x x` the way `u` runs.
+///
+/// # Errors
+///
+/// [`SeamError::NotClosed`] for a surface with no period; [`SeamError::ClosedBSpline`]
+/// for a closed NURBS surface, [`SeamError::NoAxis`] for a closed procedural surface other
+/// than a revolution (or a revolution whose `u = 0` meridian lies on its axis).
+pub fn seam_frame(surface: &Surface, face: FaceId) -> Result<Frame, SeamError> {
+    match surface {
+        Surface::Cylinder(c) => Ok(*c.frame()),
+        Surface::Cone(c) => Ok(*c.frame()),
+        Surface::Sphere(s) => Ok(*s.frame()),
+        Surface::Torus(t) => Ok(*t.frame()),
+        Surface::Plane(_) => Err(SeamError::NotClosed { face }),
+        Surface::Nurbs(_) => Err(if surface.domain().u.period().is_some() {
+            SeamError::ClosedBSpline { face }
+        } else {
+            SeamError::NotClosed { face }
+        }),
+        Surface::Procedural(p) => {
+            if surface.domain().u.period().is_none() {
+                return Err(SeamError::NotClosed { face });
+            }
+            let Definition::Revolution(r) = p.definition() else {
+                return Err(SeamError::NoAxis { face });
+            };
+            // The `u = 0` meridian's direction: the radial part of its farthest sample.
+            let (o, z) = (r.origin(), r.axis().as_vec());
+            let range = r.range();
+            let mut best = Vec3::ZERO;
+            for k in 0..=4_u8 {
+                let v = range.min() + range.length() * f64::from(k) / 4.0;
+                let w = surface.point(Point2::new(0.0, v)) - o;
+                let radial = w - z * w.dot(z);
+                if radial.length_squared() > best.length_squared() {
+                    best = radial;
+                }
+            }
+            Frame::new(o, z, best).ok_or(SeamError::NoAxis { face })
+        }
+        _ => Err(if surface.domain().u.period().is_some() {
+            SeamError::NoAxis { face }
+        } else {
+            SeamError::NotClosed { face }
+        }),
+    }
+}
+
+/// The sine and cosine of `t` turns, `t` a dyadic fraction: from an exact number of
+/// degrees, exact on the quarter lines.
+fn sin_cos_turns(t: f64) -> (f64, f64) {
+    fmath::sincosd(t * 360.0)
+}
+
+/// The turn by `by` turns about `frame`'s axis.
+#[derive(Debug, Clone, Copy)]
+struct Rotation {
+    frame: Frame,
+    c: f64,
+    s: f64,
+}
+
+impl Rotation {
+    fn new(frame: Frame, by: f64) -> Self {
+        let (s, c) = sin_cos_turns(by);
+        Self { frame, c, s }
+    }
+
+    /// The frame's x axis turned: where the new seam is.
+    fn x(&self) -> Vec3 {
+        self.frame.x().as_vec() * self.c + self.frame.y().as_vec() * self.s
+    }
+
+    /// The turned point, through the frame's coordinates.
+    fn point(&self, p: Point3) -> Point3 {
+        let (x, y, z) = (
+            self.frame.x().as_vec(),
+            self.frame.y().as_vec(),
+            self.frame.z().as_vec(),
+        );
+        let w = p - self.frame.origin();
+        let (a, b, h) = (w.dot(x), w.dot(y), w.dot(z));
+        self.frame.origin() + x * (self.c * a - self.s * b) + y * (self.s * a + self.c * b) + z * h
+    }
+
+    /// The turn as a map, for a curve's edit.
+    fn affine(&self) -> Affine {
+        let o = self.frame.origin();
+        let lin = |e: Vec3| self.point(o + e) - o;
+        let (cx, cy, cz) = (
+            lin(Vec3::new(1.0, 0.0, 0.0)),
+            lin(Vec3::new(0.0, 1.0, 0.0)),
+            lin(Vec3::new(0.0, 0.0, 1.0)),
+        );
+        let ov = o.to_vec();
+        let t = ov - (cx * ov.x + cy * ov.y + cz * ov.z);
+        Affine::from_axes(cx, cy, cz, t.to_point())
+    }
+}
+
+/// `surface` with its seam turned by `by` turns about its axis: the same point set.
+fn turned_surface(
+    surface: &Surface,
+    frame: &Frame,
+    by: f64,
+    face: FaceId,
+) -> Result<Surface, SeamError> {
+    let rot = Rotation::new(*frame, by);
+    let err = |cause| SeamError::Surface { face, cause };
+    let new_frame = || {
+        Frame::from_axes(frame.origin(), rot.x(), frame.z().as_vec())
+            .map_err(|_| SeamError::NoAxis { face })
+    };
+    Ok(match surface {
+        Surface::Cylinder(c) => {
+            Surface::Cylinder(Cylinder::new(new_frame()?, c.radius(), c.sense()).map_err(err)?)
+        }
+        Surface::Cone(c) => Surface::Cone(
+            Cone::new(new_frame()?, c.radius(), c.half_angle(), c.sense()).map_err(err)?,
+        ),
+        Surface::Sphere(s) => {
+            Surface::Sphere(Sphere::new(new_frame()?, s.radius(), s.sense()).map_err(err)?)
+        }
+        Surface::Torus(t) => Surface::Torus(if t.pole().is_some() {
+            Torus::horn(new_frame()?, t.minor(), t.sense()).map_err(err)?
+        } else {
+            Torus::new(new_frame()?, t.major(), t.minor(), t.sense()).map_err(err)?
+        }),
+        Surface::Procedural(_) => surface.transformed(&rot.affine()).map_err(err)?.0,
+        _ => return Err(SeamError::NotClosed { face }),
+    })
+}
+
+/// A piece's wedge of angles.
+enum Wedge {
+    /// From `start`, `width` long (turns), already widened; `widen` the widening.
+    Arc { start: f64, width: f64, widen: f64 },
+    /// Every point within the reach of the axis.
+    Axis,
+    /// The points do not fit an open half-plane through the axis, or stand too near it to
+    /// bound the widening: halve the piece.
+    Wide,
+}
+
+/// The wedge of `points` about `frame`'s axis, widened by `reach` plus rounding; whether a
+/// point stood within the reach of the axis.
+fn wedge(frame: &Frame, points: &[Point3], reach: f64) -> (Wedge, bool) {
+    let (o, x, y) = (frame.origin(), frame.x().as_vec(), frame.y().as_vec());
+    let scale = points
+        .iter()
+        .map(|&p| (p - o).length() + o.to_vec().length())
+        .fold(0.0, f64::max);
+    let reach = reach + ROUNDING * scale;
+    let mut on_axis = false;
+    let mut at: Vec<(f64, f64)> = Vec::with_capacity(points.len());
+    for &p in points {
+        let w = p - o;
+        let (a, b) = (w.dot(x), w.dot(y));
+        let r = fmath::hypot(a, b);
+        if !r.is_finite() {
+            return (Wedge::Wide, on_axis);
+        }
+        if r <= reach {
+            on_axis = true;
+            continue;
+        }
+        let t = (fmath::atan2(b, a) / core::f64::consts::TAU).rem_euclid(1.0);
+        at.push((t, r));
+    }
+    if at.is_empty() {
+        return (Wedge::Axis, on_axis);
+    }
+    at.sort_by(|p, q| p.0.total_cmp(&q.0));
+    // The widest gap between neighbouring angles, the last to the first through a turn.
+    let n = at.len();
+    let (mut gap, mut after) = (0.0_f64, 0_usize);
+    for (i, (&(a, _), &(b, _))) in at.iter().zip(at.iter().cycle().skip(1)).enumerate() {
+        let g = if i + 1 == n { b + 1.0 - a } else { b - a };
+        if g > gap {
+            gap = g;
+            after = (i + 1) % n;
+        }
+    }
+    let span = 1.0 - gap;
+    if n == 1 {
+        // One direction: the span is nought.
+        gap = 1.0;
+    }
+    let span = if n == 1 { 0.0 } else { span };
+    if span >= 0.5 - 1e-9 || gap <= 0.5 {
+        return (Wedge::Wide, on_axis);
+    }
+    let Some(&(start, _)) = at.get(after) else {
+        return (Wedge::Wide, on_axis);
+    };
+    let mid = start + span / 2.0;
+    let rho = at
+        .iter()
+        .map(|&(t, r)| r * fmath::cos(core::f64::consts::TAU * (t - mid)))
+        .fold(f64::INFINITY, f64::min);
+    if !(rho > 2.0 * reach) {
+        return (Wedge::Wide, on_axis);
+    }
+    // The angle the reach spans at the smallest radius, and the atan2's own rounding.
+    let widen = fmath::asin(reach / rho) / core::f64::consts::TAU + 8.0 * f64::EPSILON;
+    (
+        Wedge::Arc {
+            start: (start - widen).rem_euclid(1.0),
+            width: span + 2.0 * widen,
+            widen,
+        },
+        on_axis,
+    )
+}
+
+/// The certified angular hull of curves and points about an axis: the arcs of angles they
+/// may cover, in turns from the seam (module docs).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Hull {
+    arcs: Vec<(f64, f64)>,
+    whole: bool,
+    on_axis: bool,
+    widen: f64,
+}
+
+impl Hull {
+    /// The empty hull.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Whether the hull is the whole turn (also the conservative bound past the budget).
+    #[must_use]
+    pub const fn is_whole(&self) -> bool {
+        self.whole
+    }
+
+    /// Whether a point stood within the reach of the axis (a pole or an apex).
+    #[must_use]
+    pub const fn touches_axis(&self) -> bool {
+        self.on_axis
+    }
+
+    /// The largest widening any piece took, in turns: the tolerance angle.
+    #[must_use]
+    pub const fn tolerance_angle(&self) -> f64 {
+        self.widen
+    }
+
+    /// The arcs, `(start, width)` in turns, as added.
+    #[must_use]
+    pub fn arcs(&self) -> &[(f64, f64)] {
+        &self.arcs
+    }
+
+    fn push(&mut self, (w, axis): (Wedge, bool)) -> bool {
+        self.on_axis |= axis;
+        match w {
+            Wedge::Arc {
+                start,
+                width,
+                widen,
+            } => {
+                self.widen = self.widen.max(widen);
+                if width >= 1.0 {
+                    self.whole = true;
+                } else {
+                    self.arcs.push((start, width));
+                }
+                true
+            }
+            Wedge::Axis => true,
+            Wedge::Wide => false,
+        }
+    }
+
+    /// Adds the convex hull of `points`, widened by `reach` (mm).
+    pub fn add_points(&mut self, frame: &Frame, points: &[Point3], reach: f64) {
+        if !self.push(wedge(frame, points, reach)) {
+            self.whole = true;
+        }
+    }
+
+    /// Adds `curve` over `interval`, widened by `reach` (mm): its pieces' wedges, each
+    /// halved to [`SPLIT_DEPTH`] where it does not fit a half-plane; past that the whole
+    /// turn.
+    pub fn add_curve(&mut self, frame: &Frame, curve: &Curve, interval: Extent1d, reach: f64) {
+        let (lo, hi) = (interval.min(), interval.max());
+        match curve {
+            Curve::Line(_) => self.line(frame, curve, lo, hi, reach, 0),
+            Curve::Circle(_) | Curve::Ellipse(_) => {
+                // Pieces of at most a quarter of the parameter: their tangents meet.
+                let quarter = core::f64::consts::FRAC_PI_2;
+                let n = ((hi - lo) / quarter).ceil().max(1.0);
+                // A finite interval of a closed conic is a few turns at most.
+                let n = if n.is_finite() && n <= 64.0 {
+                    n as u32
+                } else {
+                    64
+                };
+                for i in 0..n {
+                    let a = lo + (hi - lo) * f64::from(i) / f64::from(n);
+                    let b = if i + 1 == n {
+                        hi
+                    } else {
+                        lo + (hi - lo) * f64::from(i + 1) / f64::from(n)
+                    };
+                    self.conic(frame, curve, a, b, reach, 0);
+                }
+            }
+            Curve::Parabola(_) | Curve::Hyperbola(_) => {
+                self.conic(frame, curve, lo, hi, reach, 0);
+            }
+            Curve::Nurbs(n) => self.nurbs(frame, n, lo, hi, reach),
+            // A kind this hull has no enclosure for: the conservative whole turn.
+            _ => self.whole = true,
+        }
+    }
+
+    fn line(&mut self, frame: &Frame, curve: &Curve, a: f64, b: f64, reach: f64, depth: u32) {
+        let pts = [curve.point(a), curve.point(b)];
+        if !self.push(wedge(frame, &pts, reach)) {
+            self.halve(frame, curve, a, b, reach, depth, Self::line);
+        }
+    }
+
+    fn conic(&mut self, frame: &Frame, curve: &Curve, a: f64, b: f64, reach: f64, depth: u32) {
+        let fits = triangle(curve, a, b).is_some_and(|t| self.push(wedge(frame, &t, reach)));
+        if !fits {
+            self.halve(frame, curve, a, b, reach, depth, Self::conic);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn halve(
+        &mut self,
+        frame: &Frame,
+        curve: &Curve,
+        a: f64,
+        b: f64,
+        reach: f64,
+        depth: u32,
+        piece: fn(&mut Self, &Frame, &Curve, f64, f64, f64, u32),
+    ) {
+        let m = 0.5 * (a + b);
+        if depth >= SPLIT_DEPTH || !(a < m && m < b) {
+            self.whole = true;
+            return;
+        }
+        piece(self, frame, curve, a, m, reach, depth + 1);
+        piece(self, frame, curve, m, b, reach, depth + 1);
+    }
+
+    fn nurbs(&mut self, frame: &Frame, n: &scx_nurbs::NurbsCurve<3>, lo: f64, hi: f64, reach: f64) {
+        if n.weights().is_some_and(|w| w.iter().any(|&w| !(w > 0.0))) {
+            // A weight not positive: no convex hull property.
+            self.whole = true;
+            return;
+        }
+        let dom = n.domain();
+        let mut piece = n.clone();
+        if lo > dom.min() {
+            let Ok((_, right)) = piece.split(lo) else {
+                self.whole = true;
+                return;
+            };
+            piece = right;
+        }
+        if hi < dom.max() {
+            let Ok((left, _)) = piece.split(hi) else {
+                self.whole = true;
+                return;
+            };
+            piece = left;
+        }
+        self.nurbs_piece(frame, &piece, reach, 0);
+    }
+
+    fn nurbs_piece(&mut self, frame: &Frame, n: &scx_nurbs::NurbsCurve<3>, reach: f64, depth: u32) {
+        let pts: Vec<Point3> = n
+            .points()
+            .iter()
+            .map(|&[x, y, z]| Point3::new(x, y, z))
+            .collect();
+        if self.push(wedge(frame, &pts, reach)) {
+            return;
+        }
+        let dom = n.domain();
+        let m = 0.5 * (dom.min() + dom.max());
+        if depth >= SPLIT_DEPTH || !(dom.min() < m && m < dom.max()) {
+            self.whole = true;
+            return;
+        }
+        match n.split(m) {
+            Ok((l, r)) => {
+                self.nurbs_piece(frame, &l, reach, depth + 1);
+                self.nurbs_piece(frame, &r, reach, depth + 1);
+            }
+            Err(_) => self.whole = true,
+        }
+    }
+
+    /// Whether the angle `t` (turns) lies in the hull.
+    #[must_use]
+    pub fn holds(&self, t: f64) -> bool {
+        self.whole || self.arcs.iter().any(|&(s, w)| (t - s).rem_euclid(1.0) <= w)
+    }
+
+    /// The widest arc of angles the hull leaves free: the whole turn for an empty hull,
+    /// `None` for a whole one.
+    #[must_use]
+    pub fn widest_gap(&self) -> Option<Gap> {
+        if self.whole {
+            return None;
+        }
+        if self.arcs.is_empty() {
+            return Some(Gap::WHOLE);
+        }
+        let mut arcs = self.arcs.clone();
+        arcs.sort_by(|p, q| p.0.total_cmp(&q.0));
+        // Sweep once round, from the first arc's start, keeping the covered end.
+        let &(first, w0) = arcs.first()?;
+        let mut end = first + w0;
+        let mut best: Option<Gap> = None;
+        for &(s, w) in arcs.iter().skip(1) {
+            if s > end {
+                let g = Gap {
+                    start: end.rem_euclid(1.0),
+                    width: s - end,
+                };
+                if best.is_none_or(|b| g.width > b.width) {
+                    best = Some(g);
+                }
+            }
+            end = end.max(s + w);
+        }
+        let last = first + 1.0 - end;
+        if last > 0.0 && best.is_none_or(|b| last > b.width) {
+            best = Some(Gap {
+                start: end.rem_euclid(1.0),
+                width: last,
+            });
+        }
+        best
+    }
+}
+
+/// The triangle that encloses a convex arc of `curve` over `[a, b]`: its ends and the
+/// meeting point of its end tangents. `None` where the tangents do not meet ahead of the
+/// first end and behind the second (the arc turns by a half turn or more, or is straight).
+fn triangle(curve: &Curve, a: f64, b: f64) -> Option<[Point3; 3]> {
+    let j0 = curve.jet::<1>(a, Approach::Above);
+    let j1 = curve.jet::<1>(b, Approach::Below);
+    let (p0, d0, p2, d2) = (j0.point, j0.d[0], j1.point, j1.d[0]);
+    let n = d0.cross(d2);
+    let nn = n.length_squared();
+    if !(nn > 1e-24 * d0.length_squared() * d2.length_squared()) {
+        return None;
+    }
+    let chord = p2 - p0;
+    let lam = chord.cross(d2).dot(n) / nn;
+    // p0 + d0 lam = p2 - d2 mu: crossing d0 lam + d2 mu = chord with d2, then with d0.
+    let mu = d0.cross(chord).dot(n) / nn;
+    if !(lam > 0.0 && mu > 0.0) {
+        return None;
+    }
+    Some([p0, p0 + d0 * lam, p2])
+}
+
+/// The place for a seam in `hull`'s widest gap: [`SeamRoom::Clear`] for an empty hull
+/// (every angle is free, the seam stays) or a seam already in the gap's middle third, else
+/// the coarsest dyadic turn inside the middle third, nearest its middle.
+///
+/// # Errors
+///
+/// [`SeamError::NoGap`] (naming `face`) for a whole hull or a widest gap no wider than
+/// three of its tolerance angles.
+pub fn place(hull: &Hull, face: FaceId) -> Result<SeamRoom, SeamError> {
+    let gap = hull.widest_gap().ok_or(SeamError::NoGap { face })?;
+    if gap.width >= 1.0 {
+        return Ok(SeamRoom::Clear { gap });
+    }
+    if gap.width <= 3.0 * hull.tolerance_angle() {
+        return Err(SeamError::NoGap { face });
+    }
+    // The coarsest dyadic fraction of a turn inside the middle third, nearest the middle;
+    // a whole turn (k = 0) is the seam where it is.
+    let mid = gap.start + gap.width / 2.0;
+    // d = 2^-k, k = 0..=52, halved exactly.
+    let mut d = 1.0_f64;
+    for _ in 0..=52 {
+        let t = (mid / d).round() * d;
+        if gap.middle_third_holds(t) {
+            let by = t.rem_euclid(1.0);
+            return Ok(if by == 0.0 {
+                SeamRoom::Clear { gap }
+            } else {
+                SeamRoom::Turn { by, gap }
+            });
+        }
+        d *= 0.5;
+    }
+    Err(SeamError::NoGap { face })
+}
+
+/// One edge of a face, as read for the hull and the turn.
+#[derive(Debug, Clone)]
+struct FaceEdge {
+    id: EdgeId,
+    shape: EdgeShape,
+    ends: [VertexId; 2],
+    reach: f64,
+    uses: usize,
+}
+
+/// A face read from a body or a draft: its surface and its edges, once each.
+struct FaceRead {
+    surface: Surface,
+    edges: Vec<FaceEdge>,
+}
+
+fn read_record(
+    rec: &FaceRecord,
+    zone: f64,
+    mut edge: impl FnMut(EdgeId) -> Result<(EdgeShape, [VertexId; 2], f64), SeamError>,
+) -> Result<FaceRead, SeamError> {
+    let mut edges: Vec<FaceEdge> = Vec::new();
+    for u in rec.loops.iter().flat_map(|l| l.uses.iter()) {
+        if let Some(e) = edges.iter_mut().find(|e| e.id == u.edge) {
+            e.uses += 1;
+            continue;
+        }
+        let (shape, ends, acc) = edge(u.edge)?;
+        edges.push(FaceEdge {
+            id: u.edge,
+            shape,
+            ends,
+            reach: zone.max(acc),
+            uses: 1,
+        });
+    }
+    Ok(FaceRead {
+        surface: rec.surface.clone(),
+        edges,
+    })
+}
+
+fn read_body(body: &Brep, face: FaceId) -> Result<FaceRead, SeamError> {
+    let f = body.face(face).ok_or_else(|| SeamError::Absent {
+        entity: face.into(),
+    })?;
+    read_record(f.record(), body.resolution().zone().mm(), |id| {
+        let e = body
+            .edge(id)
+            .ok_or_else(|| SeamError::Absent { entity: id.into() })?;
+        Ok((
+            e.shape().clone(),
+            e.ends(),
+            e.accuracy().map_or(0.0, |a| a.acc.length().mm()),
+        ))
+    })
+}
+
+fn read_draft(draft: &Draft, face: FaceId, zone: f64) -> Result<FaceRead, SeamError> {
+    let f = draft.face(face).ok_or_else(|| SeamError::Absent {
+        entity: face.into(),
+    })?;
+    read_record(f.record(), zone, |id| {
+        let e = draft
+            .edge(id)
+            .ok_or_else(|| SeamError::Absent { entity: id.into() })?;
+        let shape = e.shape().ok_or(SeamError::Pending { edge: id })?;
+        Ok((
+            shape.clone(),
+            e.ends(),
+            e.accuracy().map_or(0.0, |a| a.acc.length().mm()),
+        ))
+    })
+}
+
+/// Whether `curve` is a circle about `frame`'s axis: its centre on it, its plane square
+/// to it, within `reach`.
+fn about_axis(curve: &Curve, frame: &Frame, reach: f64) -> bool {
+    let Curve::Circle(c) = curve else {
+        return false;
+    };
+    let z = frame.z().as_vec();
+    let w = c.frame().origin() - frame.origin();
+    let off = (w - z * w.dot(z)).length();
+    let tilt = c.frame().z().as_vec().cross(z).length() * c.radius().mm();
+    off <= reach && tilt <= reach
+}
+
+/// A face's edges sorted for the turn: its seam edges in `u`, the closed circles about the
+/// axis its seam ends on (rims, and a torus's tube-start circle), and the rest.
+struct Layout {
+    seams: Vec<usize>,
+    rims: Vec<usize>,
+    rest: Vec<usize>,
+    moved: Vec<VertexId>,
+}
+
+fn layout(read: &FaceRead, frame: &Frame) -> Layout {
+    let edge_curve = |e: &FaceEdge| match &e.shape {
+        EdgeShape::Curve { curve, .. } => Some(curve.clone()),
+        EdgeShape::Collapsed => None,
+    };
+    let mut seams = Vec::new();
+    for (i, e) in read.edges.iter().enumerate() {
+        if e.uses >= 2
+            && let Some(c) = edge_curve(e)
+            && !about_axis(&c, frame, e.reach)
+        {
+            seams.push(i);
+        }
+    }
+    let mut moved: Vec<VertexId> = Vec::new();
+    for e in seams.iter().filter_map(|&i| read.edges.get(i)) {
+        if let EdgeShape::Curve { curve, interval } = &e.shape {
+            for (k, v) in e.ends.into_iter().enumerate() {
+                let t = if k == 0 {
+                    interval.min()
+                } else {
+                    interval.max()
+                };
+                let w = curve.point(t) - frame.origin();
+                let z = frame.z().as_vec();
+                if (w - z * w.dot(z)).length() > e.reach && !moved.contains(&v) {
+                    moved.push(v);
+                }
+            }
+        }
+    }
+    let (mut rims, mut rest) = (Vec::new(), Vec::new());
+    for (i, e) in read.edges.iter().enumerate() {
+        if seams.contains(&i) {
+            continue;
+        }
+        if e.ends.iter().any(|v| moved.contains(v)) {
+            rims.push(i);
+        } else {
+            rest.push(i);
+        }
+    }
+    Layout {
+        seams,
+        rims,
+        rest,
+        moved,
+    }
+}
+
+/// The hull of `edges` about `frame`'s axis.
+fn hull_of(read: &FaceRead, frame: &Frame, edges: &[usize], margin: f64) -> Hull {
+    let mut hull = Hull::new();
+    for e in edges.iter().filter_map(|&i| read.edges.get(i)) {
+        if let EdgeShape::Curve { curve, interval } = &e.shape {
+            hull.add_curve(frame, curve, *interval, e.reach + margin);
+        }
+    }
+    hull
+}
+
+/// Names the refusal of a region that reaches the axis, by the surface's kind.
+fn axis_refusal(surface: &Surface, face: FaceId) -> SeamError {
+    match surface {
+        Surface::Sphere(_) | Surface::Procedural(_) => SeamError::PoleInBand { face },
+        Surface::Torus(t) if t.pole().is_some() => SeamError::PoleInBand { face },
+        Surface::Cone(_) => SeamError::ApexInRegion { face },
+        _ => SeamError::NoGap { face },
+    }
+}
+
+/// Where `face`'s seam can go so that it clears `region`: [`SeamRoom::Clear`] where it
+/// already sits in the middle third of the widest gap, else the dyadic turn into it.
+///
+/// # Errors
+///
+/// [`SeamError`]: an absent face or edge; a face with no seam or none a rotation can turn
+/// (`NotClosed`, `ClosedBSpline`, `NoAxis`); a region whose hull is the whole turn, or whose
+/// widest gap is under three tolerance angles (`NoGap`); a footprint or band that reaches
+/// a pole (`PoleInBand`) or a cone's apex (`ApexInRegion`).
+pub fn seam_room(body: &Brep, face: FaceId, region: &Region) -> Result<SeamRoom, SeamError> {
+    let read = read_body(body, face)?;
+    let frame = seam_frame(&read.surface, face)?;
+    let zone = body.resolution().zone().mm();
+    let hull = match region {
+        Region::Loops => {
+            let lay = layout(&read, &frame);
+            hull_of(&read, &frame, &lay.rest, 0.0)
+        }
+        Region::Footprint(points) => {
+            let mut hull = Hull::new();
+            hull.add_points(&frame, points, zone);
+            if hull.touches_axis() || hull.is_whole() {
+                return Err(footprint_refusal(&read.surface, &frame, points, zone, face));
+            }
+            hull
+        }
+        Region::Band { edges, margin } => {
+            let mut hull = Hull::new();
+            for &id in edges {
+                let e = body
+                    .edge(id)
+                    .ok_or_else(|| SeamError::Absent { entity: id.into() })?;
+                if let EdgeShape::Curve { curve, interval } = e.shape() {
+                    let acc = e.accuracy().map_or(0.0, |a| a.acc.length().mm());
+                    hull.add_curve(&frame, curve, *interval, zone.max(acc) + margin.mm());
+                }
+            }
+            if hull.touches_axis() {
+                return Err(axis_refusal(&read.surface, face));
+            }
+            hull
+        }
+    };
+    place(&hull, face)
+}
+
+/// A footprint whose hull meets the axis: a pole or apex refusal where the footprint's
+/// height along the axis reaches one, `NoGap` otherwise.
+fn footprint_refusal(
+    surface: &Surface,
+    frame: &Frame,
+    points: &[Point3],
+    zone: f64,
+    face: FaceId,
+) -> SeamError {
+    let z = frame.z().as_vec();
+    let h = |p: Point3| (p - frame.origin()).dot(z);
+    let (lo, hi) = points
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &p| {
+            (a.min(h(p)), b.max(h(p)))
+        });
+    let poles: Vec<Point3> = match surface {
+        Surface::Sphere(s) => s.poles().iter().map(|p| p.point).collect(),
+        Surface::Cone(c) => vec![c.pole().point],
+        Surface::Torus(t) => t.pole().map(|p| p.point).into_iter().collect(),
+        _ => Vec::new(),
+    };
+    if poles
+        .iter()
+        .any(|&p| h(p) >= lo - zone && h(p) <= hi + zone)
+    {
+        axis_refusal(surface, face)
+    } else {
+        SeamError::NoGap { face }
+    }
+}
+
+/// A face turned by [`turn_seam`]: what [`turn_back`] needs to undo it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Turned {
+    face: FaceId,
+    by: f64,
+    was: Surface,
+    now: Surface,
+    edges: Vec<(EdgeId, EdgeShape, EdgeShape)>,
+    vertices: Vec<(VertexId, Point3, Point3)>,
+    neighbours: Vec<FaceId>,
+}
+
+impl Turned {
+    /// The face.
+    #[must_use]
+    pub const fn face(&self) -> FaceId {
+        self.face
+    }
+
+    /// The turn, in turns; `0` for a face left where it was ([`SeamRoom::Clear`]).
+    #[must_use]
+    pub const fn by(&self) -> f64 {
+        self.by
+    }
+
+    /// The face's surface before the turn.
+    #[must_use]
+    pub const fn was(&self) -> &Surface {
+        &self.was
+    }
+
+    /// The edges the turn moved (a wrapping face's seam edges and the circles its seam
+    /// ends on), each with its shape before and after.
+    #[must_use]
+    pub fn edges(&self) -> &[(EdgeId, EdgeShape, EdgeShape)] {
+        &self.edges
+    }
+
+    /// The other faces whose pcurves the turn wrote again (those using a moved edge).
+    #[must_use]
+    pub fn neighbours(&self) -> &[FaceId] {
+        &self.neighbours
+    }
+}
+
+/// What a write changed, to restore on a later refusal: the records as they were.
+struct Saved {
+    faces: Vec<(FaceId, FaceRecord)>,
+    edges: Vec<(EdgeId, EdgeShape)>,
+    vertices: Vec<(VertexId, Point3)>,
+}
+
+impl Saved {
+    fn restore(self, draft: &mut Draft) {
+        for (id, rec) in self.faces {
+            draft.edit_face(id, |r| *r = rec);
+        }
+        for (id, shape) in self.edges {
+            if let Some(g) = draft.edge_mut(id) {
+                g.shape = shape;
+            }
+        }
+        for (id, p) in self.vertices {
+            if let Some(v) = draft.vertex_mut(id) {
+                v.point = p;
+            }
+        }
+    }
+}
+
+/// Writes `faces`' surfaces and pcurves, `edges`' shapes and `vertices`' points, all or
+/// nothing: on a writer's refusal everything is put back.
+fn write_all(
+    draft: &mut Draft,
+    doc: Document,
+    surface: (FaceId, Surface),
+    neighbours: &[FaceId],
+    edges: &[(EdgeId, EdgeShape)],
+    vertices: &[(VertexId, Point3)],
+) -> Result<(), SeamError> {
+    let mut saved = Saved {
+        faces: Vec::new(),
+        edges: Vec::new(),
+        vertices: Vec::new(),
+    };
+    for &f in core::iter::once(&surface.0).chain(neighbours) {
+        if let Some(v) = draft.face(f) {
+            saved.faces.push((f, v.record().clone()));
+        }
+    }
+    for (id, shape) in edges {
+        if let Some(g) = draft.edge_mut(*id) {
+            saved
+                .edges
+                .push((*id, core::mem::replace(&mut g.shape, shape.clone())));
+        }
+    }
+    for &(id, p) in vertices {
+        if let Some(v) = draft.vertex_mut(id) {
+            saved
+                .vertices
+                .push((id, core::mem::replace(&mut v.point, p)));
+        }
+    }
+    let (face, s) = surface;
+    draft.edit_face(face, |r| r.surface = s);
+    for &f in core::iter::once(&face).chain(neighbours) {
+        if let Err(cause) = draft.write_pcurves(f, &doc) {
+            saved.restore(draft);
+            return Err(SeamError::Pcurves { face: f, cause });
+        }
+    }
+    Ok(())
+}
+
+/// Turns `face`'s seam as `room` places it: the surface's frame turned about its axis and
+/// every pcurve of the face written again exactly; for a face that wraps about the axis,
+/// its seam edges turned with their off-axis vertices and the closed circles about the axis
+/// they end on started again there, with the pcurves of every face using those written
+/// again. The face's id and every other id are kept: [`Draft::finish`] reports the face (and
+/// a wrapping face's moved edges, vertices and neighbours) as modified. A
+/// [`SeamRoom::Clear`] writes nothing.
+///
+/// # Errors
+///
+/// [`SeamError`], the draft unchanged: an absent face or pending edge; a face no rotation
+/// turns; a wrapping face whose turned seam would cross one of its edges (`Crossing`) or
+/// whose seam meets an edge the turn cannot carry (`SeamShape`); the exact writer's refusal
+/// (`Pcurves`).
+pub fn turn_seam(
+    draft: &mut Draft,
+    face: FaceId,
+    room: &SeamRoom,
+    doc: &Document,
+) -> Result<Turned, SeamError> {
+    let zone = doc.resolution().zone().mm();
+    let read = read_draft(draft, face, zone)?;
+    let frame = seam_frame(&read.surface, face)?;
+    let SeamRoom::Turn { by, .. } = *room else {
+        return Ok(Turned {
+            face,
+            by: 0.0,
+            was: read.surface.clone(),
+            now: read.surface,
+            edges: Vec::new(),
+            vertices: Vec::new(),
+            neighbours: Vec::new(),
+        });
+    };
+    let now = turned_surface(&read.surface, &frame, by, face)?;
+    let lay = layout(&read, &frame);
+    let rot = Rotation::new(frame, by);
+    let (edges, vertices, neighbours) = if lay.seams.is_empty() {
+        (Vec::new(), Vec::new(), Vec::new())
+    } else {
+        wrapping_moves(draft, &read, &frame, &lay, &rot, by, face)?
+    };
+    write_all(
+        draft,
+        *doc,
+        (face, now.clone()),
+        &neighbours,
+        &edges
+            .iter()
+            .map(|(id, _, after)| (*id, after.clone()))
+            .collect::<Vec<_>>(),
+        &vertices
+            .iter()
+            .map(|&(id, _, after)| (id, after))
+            .collect::<Vec<_>>(),
+    )?;
+    Ok(Turned {
+        face,
+        by,
+        was: read.surface,
+        now,
+        edges,
+        vertices,
+        neighbours,
+    })
+}
+
+type Moves = (
+    Vec<(EdgeId, EdgeShape, EdgeShape)>,
+    Vec<(VertexId, Point3, Point3)>,
+    Vec<FaceId>,
+);
+
+/// The records a wrapping face's turn moves, checked: the seam edges turned, the rims
+/// started at the turned vertices, the vertices turned, and the faces using a rim.
+fn wrapping_moves(
+    draft: &Draft,
+    read: &FaceRead,
+    frame: &Frame,
+    lay: &Layout,
+    rot: &Rotation,
+    by: f64,
+    face: FaceId,
+) -> Result<Moves, SeamError> {
+    // The new seam must cross none of the face's other edges.
+    for &i in &lay.rest {
+        if let Some(e) = read.edges.get(i)
+            && hull_of(read, frame, &[i], 0.0).holds(by)
+        {
+            return Err(SeamError::Crossing { face, edge: e.id });
+        }
+    }
+    let shape_err = |edge| SeamError::SeamShape { face, edge };
+    // Only the seam edges and the rims may meet a moved vertex, in the whole body.
+    let carried: Vec<EdgeId> = lay
+        .seams
+        .iter()
+        .chain(&lay.rims)
+        .filter_map(|&i| read.edges.get(i).map(|e| e.id))
+        .collect();
+    for e in draft.edges() {
+        if e.ends().iter().any(|v| lay.moved.contains(v)) && !carried.contains(&e.id()) {
+            return Err(shape_err(e.id()));
+        }
+    }
+    let affine = rot.affine();
+    let mut edges = Vec::new();
+    for e in lay.seams.iter().filter_map(|&i| read.edges.get(i)) {
+        if draft
+            .edge(e.id)
+            .is_some_and(|v| v.fins().any(|f| f.face != face))
+        {
+            return Err(shape_err(e.id));
+        }
+        let EdgeShape::Curve { curve, interval } = &e.shape else {
+            return Err(shape_err(e.id));
+        };
+        let (c, shift) = curve
+            .transformed(&affine)
+            .map_err(|cause| SeamError::Curve { edge: e.id, cause })?;
+        let iv = shift.extent(*interval).ok_or_else(|| shape_err(e.id))?;
+        edges.push((
+            e.id,
+            e.shape.clone(),
+            EdgeShape::Curve {
+                curve: c,
+                interval: iv,
+            },
+        ));
+    }
+    let mut vertices = Vec::new();
+    for &v in &lay.moved {
+        let p = draft
+            .vertex(v)
+            .ok_or_else(|| SeamError::Absent { entity: v.into() })?
+            .record()
+            .point;
+        vertices.push((v, p, rot.point(p)));
+    }
+    let mut neighbours: Vec<FaceId> = Vec::new();
+    for e in lay.rims.iter().filter_map(|&i| read.edges.get(i)) {
+        let EdgeShape::Curve { curve, interval } = &e.shape else {
+            return Err(shape_err(e.id));
+        };
+        // A closed circle about the axis, started at a moved vertex.
+        if e.ends[0] != e.ends[1] || !about_axis(curve, frame, e.reach) {
+            return Err(shape_err(e.id));
+        }
+        let Some(&(_, _, to)) = vertices.iter().find(|(v, _, _)| *v == e.ends[0]) else {
+            return Err(shape_err(e.id));
+        };
+        // The circle runs with or against the axis: try both shifts, keep the one that
+        // lands on the turned vertex.
+        let step = core::f64::consts::TAU * by;
+        let lands = |d: f64| (curve.point(interval.min() + d) - to).length();
+        let d = if lands(step) <= lands(-step) {
+            step
+        } else {
+            -step
+        };
+        if lands(d) > e.reach {
+            return Err(shape_err(e.id));
+        }
+        let iv =
+            Extent1d::new(interval.min() + d, interval.max() + d).ok_or_else(|| shape_err(e.id))?;
+        edges.push((
+            e.id,
+            e.shape.clone(),
+            EdgeShape::Curve {
+                curve: curve.clone(),
+                interval: iv,
+            },
+        ));
+        if let Some(v) = draft.edge(e.id) {
+            for f in v.fins() {
+                if f.face != face && !neighbours.contains(&f.face) {
+                    neighbours.push(f.face);
+                }
+            }
+        }
+    }
+    Ok((edges, vertices, neighbours))
+}
+
+/// Turns each face of `turned` back to its input seam, where it can be: the face still
+/// holds the surface the turn gave it, and, for a face that wrapped, its moved edges and
+/// vertices are as the turn left them and its input seam crosses none of its other edges
+/// now. A face that does not wrap has no seam edge in scx, so nothing blocks its turn back.
+/// Returns the faces turned back, in `turned`'s order; the others keep the turned seam.
+/// On an untouched face the turn back restores every record bit for bit (the exact writer
+/// writes the same pcurves again), so a turn and its turn back leave no change.
+///
+/// # Errors
+///
+/// [`SeamError::Pcurves`] where the exact writer refuses the face again (the operation gave
+/// it an edge with no exact pcurve on the input surface); faces turned back before it stay
+/// turned back, the refused one is unchanged.
+pub fn turn_back(
+    draft: &mut Draft,
+    turned: &[Turned],
+    doc: &Document,
+) -> Result<Vec<FaceId>, SeamError> {
+    let zone = doc.resolution().zone().mm();
+    let mut back = Vec::new();
+    for t in turned {
+        if t.by == 0.0 {
+            continue;
+        }
+        let Some(f) = draft.face(t.face) else {
+            continue;
+        };
+        if *f.surface() != t.now {
+            continue;
+        }
+        let untouched = t.edges.iter().all(|(id, _, after)| {
+            draft.edge(*id).and_then(super::view::Edge::shape) == Some(after)
+        }) && t
+            .vertices
+            .iter()
+            .all(|&(id, _, after)| draft.vertex(id).is_some_and(|v| v.record().point == after));
+        if !untouched {
+            continue;
+        }
+        let read = read_draft(draft, t.face, zone)?;
+        let frame = seam_frame(&read.surface, t.face)?;
+        let lay = layout(&read, &frame);
+        if t.edges.is_empty() {
+            // A face that did not wrap: one that wraps now keeps the turned seam.
+            if !lay.seams.is_empty() {
+                continue;
+            }
+        } else {
+            let input = (-t.by).rem_euclid(1.0);
+            if lay
+                .rest
+                .iter()
+                .any(|&i| hull_of(&read, &frame, &[i], 0.0).holds(input))
+            {
+                continue;
+            }
+        }
+        write_all(
+            draft,
+            *doc,
+            (t.face, t.was.clone()),
+            &t.neighbours,
+            &t.edges
+                .iter()
+                .map(|(id, before, _)| (*id, before.clone()))
+                .collect::<Vec<_>>(),
+            &t.vertices
+                .iter()
+                .map(|&(id, before, _)| (id, before))
+                .collect::<Vec<_>>(),
+        )?;
+        back.push(t.face);
+    }
+    Ok(back)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scx_curve::{Circle, Line};
+    use scx_num::frame::Sense;
+
+    fn frame() -> Frame {
+        Frame::WORLD
+    }
+
+    fn circle(r: f64, z: f64) -> Curve {
+        let f = Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+        Circle::new(f, Length::from_mm(r), Sense::Forward)
+            .unwrap()
+            .into()
+    }
+
+    fn arc(h: &mut Hull, r: f64, from: f64, to: f64) {
+        h.add_curve(
+            &frame(),
+            &circle(r, 0.0),
+            Extent1d::new(from.to_radians(), to.to_radians()).unwrap(),
+            1e-6,
+        );
+    }
+
+    /// A circle about the axis covers its own angles, widened by the reach's angle.
+    #[test]
+    fn circle_about_the_axis_covers_its_arc() {
+        let mut h = Hull::new();
+        arc(&mut h, 2.0, 30.0, 120.0);
+        let g = h.widest_gap().unwrap();
+        let w = h.tolerance_angle();
+        assert!(w > 0.0 && w < 1e-6);
+        assert!((g.start() - 120.0 / 360.0).abs() <= 2.0 * w);
+        assert!((g.width() - 270.0 / 360.0).abs() <= 3.0 * w);
+        assert!(h.holds(75.0 / 360.0) && !h.holds(200.0 / 360.0));
+    }
+
+    /// A line beside the axis covers the angles between its ends; a ruling one angle.
+    #[test]
+    fn lines_cover_the_angles_between_their_ends() {
+        let mut h = Hull::new();
+        let l: Curve = Line::new(Point3::new(1.0, 0.0, 0.0), Vec3::new(-1.0, 1.0, 0.0))
+            .unwrap()
+            .into();
+        h.add_curve(&frame(), &l, Extent1d::new(0.0, 1.0).unwrap(), 1e-6);
+        assert!(h.holds(0.125) && h.holds(0.0) && h.holds(0.25) && !h.holds(0.5));
+        let mut r = Hull::new();
+        let ruling: Curve = Line::new(Point3::new(0.0, 1.0, 0.0), Vec3::new(0.0, 0.0, 1.0))
+            .unwrap()
+            .into();
+        r.add_curve(&frame(), &ruling, Extent1d::new(0.0, 3.0).unwrap(), 1e-6);
+        let g = r.widest_gap().unwrap();
+        assert!(g.width() > 1.0 - 1e-6 && r.holds(0.25) && !r.holds(0.26));
+    }
+
+    /// A rational quarter circle as NURBS (weights 1, 1/sqrt 2, 1) covers its quarter.
+    #[test]
+    fn rational_bspline_quarter_covers_its_quarter() {
+        let s = core::f64::consts::FRAC_1_SQRT_2;
+        let knots = scx_nurbs::KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let n = scx_nurbs::NurbsCurve::new(
+            knots,
+            vec![[3.0, 0.0, 1.0], [3.0, 3.0, 1.0], [0.0, 3.0, 1.0]],
+            Some(vec![1.0, s, 1.0]),
+        )
+        .unwrap();
+        let mut h = Hull::new();
+        h.add_curve(
+            &frame(),
+            &Curve::Nurbs(std::sync::Arc::new(n)),
+            Extent1d::new(0.0, 1.0).unwrap(),
+            1e-6,
+        );
+        let g = h.widest_gap().unwrap();
+        assert!((g.start() - 0.25).abs() < 1e-6 && (g.width() - 0.75).abs() < 1e-6);
+    }
+
+    /// A whole circle about the axis covers the turn; a line through the axis its two sides.
+    #[test]
+    fn a_whole_circle_is_the_whole_turn() {
+        let mut h = Hull::new();
+        arc(&mut h, 1.0, 0.0, 360.0);
+        assert!(h.widest_gap().is_none() || h.widest_gap().unwrap().width() < 1e-6);
+        let mut n = Hull::new();
+        // A NURBS line through the axis covers the two angles of its ends' sides only, and
+        // touches the axis (where every angle meets it).
+        let knots = scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let c = scx_nurbs::NurbsCurve::new(knots, vec![[-1.0, 0.0, 0.0], [1.0, 0.0, 0.0]], None)
+            .unwrap();
+        n.add_curve(
+            &frame(),
+            &Curve::Nurbs(std::sync::Arc::new(c)),
+            Extent1d::new(0.0, 1.0).unwrap(),
+            1e-6,
+        );
+        assert!(!n.is_whole() && n.touches_axis());
+        assert!(n.holds(0.0) && n.holds(0.5) && !n.holds(0.25) && !n.holds(0.75));
+    }
+
+    /// The placement: the coarsest dyadic turn in the middle third, exact sines on the
+    /// quarter lines.
+    #[test]
+    fn placement_is_dyadic_in_the_middle_third() {
+        let mut h = Hull::new();
+        arc(&mut h, 1.0, 90.0, 180.0);
+        // Gap 180..450: middle 315 degrees, 7/8 of a turn.
+        match place(&h, FaceId::from_raw(0)).unwrap() {
+            SeamRoom::Turn { by, gap } => {
+                assert_eq!(by, 0.875);
+                assert!(gap.middle_third_holds(by));
+            }
+            r @ SeamRoom::Clear { .. } => panic!("{r:?}"),
+        }
+        let mut c = Hull::new();
+        arc(&mut c, 1.0, 100.0, 200.0);
+        assert!(matches!(
+            place(&c, FaceId::from_raw(0)).unwrap(),
+            SeamRoom::Clear { .. }
+        ));
+        assert_eq!(sin_cos_turns(0.25), (1.0, 0.0));
+        assert_eq!(sin_cos_turns(0.5), (0.0, -1.0));
+        let mut full = Hull::new();
+        arc(&mut full, 1.0, 0.0, 359.9999);
+        assert!(matches!(
+            place(&full, FaceId::from_raw(0)),
+            Err(SeamError::NoGap { .. })
+        ));
+    }
+}
