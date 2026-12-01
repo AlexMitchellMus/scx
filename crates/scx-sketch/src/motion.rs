@@ -13,7 +13,8 @@
 //! ```
 //!
 //! in the metric `|e|²_W = Σ wᵢ eᵢ²`, where a coordinate of a point held on a curve (a point
-//! on a line or circle, a midpoint) weighs [`SLIDE_WEIGHT`] and every other weighs 1: such a
+//! on a line or circle, a midpoint) weighs [`SLIDE_WEIGHT`], an end of a mirror axis
+//! [`MIRROR_AXIS_WEIGHT`], and every other weighs 1: such a
 //! point is placed relative to its curve, so it slides along the curve rather than the
 //! curve's other points moving (the pin's damping weights, research 79 `SK10b`). The
 //! iteration runs in the scaled coordinates `y = W^½ x`, where the metric is Euclidean; the
@@ -58,6 +59,12 @@ const HALVINGS: u32 = 30;
 /// The weight of a coordinate of a point held on a curve in the distance minimised: moving
 /// it costs a hundredth of moving any other (its scale `√w` is a tenth).
 pub(crate) const SLIDE_WEIGHT: f64 = 0.01;
+/// The weight of a coordinate of a mirror axis's end (an end of a [`Symmetric`]'s axis):
+/// moving it costs 1e8 times moving any other point (the pin's `MIRROR_AXIS_WEIGHT`), so
+/// the axis stays put when the geometry it mirrors is edited.
+///
+/// [`Symmetric`]: crate::system::Constraint::Symmetric
+pub(crate) const MIRROR_AXIS_WEIGHT: f64 = 1e8;
 
 /// Each part variable's scale `√wᵢ` in the metric (see the module doc).
 fn scales(system: &System, cons: &[usize], vars: &[Var]) -> Vec<f64> {
@@ -76,6 +83,20 @@ fn scales(system: &System, cons: &[usize], vars: &[Var]) -> Vec<f64> {
                 && let Some(e) = out.get_mut(k)
             {
                 *e = SLIDE_WEIGHT.sqrt();
+            }
+        }
+    }
+    // A mirror axis's ends weigh `MIRROR_AXIS_WEIGHT` (after the slides: an axis end held on
+    // a curve still stays): the axis stays put while what it mirrors is edited.
+    for c in cons.iter().filter_map(|&ci| system.constraints().get(ci)) {
+        let Constraint::Symmetric { a, b, .. } = *c else {
+            continue;
+        };
+        for v in [a.x, a.y, b.x, b.y] {
+            if let Ok(k) = vars.binary_search_by_key(&v.index(), |u| u.index())
+                && let Some(e) = out.get_mut(k)
+            {
+                *e = MIRROR_AXIS_WEIGHT.sqrt();
             }
         }
     }

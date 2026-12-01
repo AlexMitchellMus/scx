@@ -54,7 +54,7 @@ use scx_num::interval::Ivl;
 use scx_num::units::{Length, Resolution};
 
 use crate::chol::{Dense, Pattern};
-use crate::error::ResidualError;
+use crate::error::{Degenerate, ResidualError};
 use crate::motion::{self, Refinement};
 use crate::reduce::{self, Reduction, VarMap};
 use crate::system::{Constraint, ConstraintId, MAX_LOCAL, Part, System, Var};
@@ -227,7 +227,9 @@ pub enum SolveError {
     Start(StartError),
     /// The reference pose ([`solve_from`]) is not usable.
     Reference(StartError),
-    /// A constraint's residual has no value at the start (SK1's typed cause).
+    /// A constraint's residual has no value at the start (SK1's typed cause), or a line whose
+    /// direction an unmet constraint sets is shorter than the zone where the solve stopped
+    /// ([`Degenerate::ShortLine`]).
     Degenerate {
         /// The constraint.
         constraint: ConstraintId,
@@ -1287,6 +1289,19 @@ fn solve_selected(
                 residual: w,
             });
         }
+    }
+    // A line shorter than the zone has no resolved direction: an unmet turn of one is a
+    // degenerate operand, not a conflict, and is refused by that name.
+    if let Some(u) = unmet.iter().find(|u| {
+        system
+            .constraints()
+            .get(u.constraint.index())
+            .is_some_and(|c| c.short_line(local(c, &x), zone))
+    }) {
+        return Err(SolveError::Degenerate {
+            constraint: u.constraint,
+            cause: Degenerate::ShortLine.into(),
+        });
     }
     if !unmet.is_empty() {
         let stationarity =

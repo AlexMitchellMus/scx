@@ -281,6 +281,109 @@ pub enum Constraint {
         /// The touch point.
         p: PointVar,
     },
+    /// `p` lies `distance` from the line through `a` and `b`, on `side` of it: one row, its
+    /// signed distance on that side less `distance` (SK1's [`point_on_line`]). At 0 it is
+    /// [`Constraint::PointOnLine`]'s row up to sign.
+    PointLineDistance {
+        /// The point held.
+        p: PointVar,
+        /// A point of the line.
+        a: PointVar,
+        /// Another point of the line.
+        b: PointVar,
+        /// The side of `a -> b` the point keeps.
+        side: Side,
+        /// The distance, finite and not negative (mm).
+        distance: f64,
+    },
+    /// `p` lies `gap` outside the edge of `circle` along its radius (a negative `gap` is
+    /// within the edge): one row, `|p - centre| - radius - gap`. A gap of 0 is
+    /// [`Constraint::OnCircle`]'s row; a point at the centre is
+    /// [`Degenerate::PointOnCircleAxis`].
+    PointCircleDistance {
+        /// The point held.
+        p: PointVar,
+        /// The circle (an arc's whole circle).
+        circle: CircleVar,
+        /// The signed gap from the edge, outward positive, finite (mm).
+        gap: f64,
+    },
+    /// The edge of `circle`, whose centre keeps `side` of the line through `a` and `b`, lies
+    /// `gap` from the line (a negative `gap` is how far the edge reaches past it): one row,
+    /// the centre's distance on that side less the radius less `gap`. A gap of 0 is
+    /// [`Constraint::TangentLine`]'s row.
+    LineCircleDistance {
+        /// The circle (an arc's whole circle).
+        circle: CircleVar,
+        /// A point of the line.
+        a: PointVar,
+        /// Another point of the line.
+        b: PointVar,
+        /// The side of `a -> b` the centre keeps.
+        side: Side,
+        /// The signed gap, positive while the line misses the circle, finite (mm).
+        gap: f64,
+    },
+    /// The edges of the circles `a` and `b`, lying as `contact` says, are `gap` apart along
+    /// the line through their centres: one row, the centres' distance less what `contact`
+    /// and `gap` make it (`r_a + r_b + gap` outside, a negative gap being an overlap;
+    /// `r_a - r_b - gap` with `b` inside `a`; `r_b - r_a - gap` with `a` inside `b`). A gap
+    /// of 0 is [`Constraint::TangentCircles`]'s row. Concentric centres are
+    /// [`Degenerate::ZeroVector`].
+    CircleCircleDistance {
+        /// The first circle.
+        a: CircleVar,
+        /// The second circle.
+        b: CircleVar,
+        /// How they lie.
+        contact: Contact,
+        /// The signed gap between the edges, finite (mm).
+        gap: f64,
+    },
+    /// The lines `a0 b0` and `a1 b1` are parallel: one row, the sine of the angle between
+    /// them times their mean length, `cross(d0, d1) (|d0| + |d1|) / (2 |d0| |d1|)`, a length
+    /// that shrinking one line cannot meet. Either direction holds it. A line of no length
+    /// is [`Degenerate::CoincidentLinePoints`].
+    Parallel {
+        /// The first line's start.
+        a0: PointVar,
+        /// The first line's end.
+        b0: PointVar,
+        /// The second line's start.
+        a1: PointVar,
+        /// The second line's end.
+        b1: PointVar,
+    },
+    /// The lines `a0 b0` and `a1 b1` are perpendicular: one row, the cosine of the angle
+    /// between them times their mean length (as [`Constraint::Parallel`] with the dot
+    /// product).
+    Perpendicular {
+        /// The first line's start.
+        a0: PointVar,
+        /// The first line's end.
+        b0: PointVar,
+        /// The second line's start.
+        a1: PointVar,
+        /// The second line's end.
+        b1: PointVar,
+    },
+    /// The direction `a1 -> b1` is turned `angle` (radians, counter-clockwise) from
+    /// `a0 -> b0`: one row, `(|d0| + |d1|) tan((theta - angle) / 2)`, which is
+    /// `(|d0| + |d1|) / 2 (theta - angle)` to first order and has the one root `theta =
+    /// angle` (the opposite direction is a pole, [`Degenerate::OppositeAngle`]). A line of no
+    /// length is [`Degenerate::CoincidentLinePoints`].
+    Angle {
+        /// The first line's start.
+        a0: PointVar,
+        /// The first line's end.
+        b0: PointVar,
+        /// The second line's start.
+        a1: PointVar,
+        /// The second line's end.
+        b1: PointVar,
+        /// The turn from the first line to the second, finite (radians).
+        angle: f64,
+    },
 }
 
 /// The most variables one constraint reads (four points: [`Constraint::PointOnCircle`],
@@ -319,9 +422,9 @@ impl Constraint {
             | Self::Vertical { a, b }
             | Self::HorizontalDistance { a, b, .. }
             | Self::VerticalDistance { a, b, .. } => ([a.x, a.y, b.x, b.y, z, z, z, z], 4),
-            Self::PointOnLine { p, a, b } | Self::Midpoint { m: p, a, b } => {
-                ([p.x, p.y, a.x, a.y, b.x, b.y, z, z], 6)
-            }
+            Self::PointOnLine { p, a, b }
+            | Self::Midpoint { m: p, a, b }
+            | Self::PointLineDistance { p, a, b, .. } => ([p.x, p.y, a.x, a.y, b.x, b.y, z, z], 6),
             Self::PointOnCircle { p, a, b, c }
             | Self::Symmetric {
                 p,
@@ -335,23 +438,43 @@ impl Constraint {
                 a1: b,
                 b1: c,
             }
+            | Self::Parallel {
+                a0: p,
+                b0: a,
+                a1: b,
+                b1: c,
+            }
+            | Self::Perpendicular {
+                a0: p,
+                b0: a,
+                a1: b,
+                b1: c,
+            }
+            | Self::Angle {
+                a0: p,
+                b0: a,
+                a1: b,
+                b1: c,
+                ..
+            }
             | Self::TangentLineAt {
                 circle: CircleVar { centre: p, .. },
                 a,
                 b,
                 p: c,
             } => ([p.x, p.y, a.x, a.y, b.x, b.y, c.x, c.y], 8),
-            Self::OnCircle { p, circle } => {
+            Self::OnCircle { p, circle } | Self::PointCircleDistance { p, circle, .. } => {
                 let c = circle.centre;
                 ([p.x, p.y, c.x, c.y, circle.radius, z, z, z], 5)
             }
             Self::Radius { circle, .. } => ([circle.radius, z, z, z, z, z, z, z], 1),
             Self::EqualRadius { a, b } => ([a.radius, b.radius, z, z, z, z, z, z], 2),
-            Self::TangentLine { circle, a, b, .. } => {
+            Self::TangentLine { circle, a, b, .. }
+            | Self::LineCircleDistance { circle, a, b, .. } => {
                 let c = circle.centre;
                 ([c.x, c.y, a.x, a.y, b.x, b.y, circle.radius, z], 7)
             }
-            Self::TangentCircles { a, b, .. } => {
+            Self::TangentCircles { a, b, .. } | Self::CircleCircleDistance { a, b, .. } => {
                 let (c, d) = (a.centre, b.centre);
                 ([c.x, c.y, d.x, d.y, a.radius, b.radius, z, z], 6)
             }
@@ -383,7 +506,14 @@ impl Constraint {
             | Self::TangentLine { .. }
             | Self::TangentLineAt { .. }
             | Self::TangentCircles { .. }
-            | Self::TangentCirclesAt { .. } => 1,
+            | Self::TangentCirclesAt { .. }
+            | Self::PointLineDistance { .. }
+            | Self::PointCircleDistance { .. }
+            | Self::LineCircleDistance { .. }
+            | Self::CircleCircleDistance { .. }
+            | Self::Parallel { .. }
+            | Self::Perpendicular { .. }
+            | Self::Angle { .. } => 1,
         }
     }
 
@@ -391,12 +521,15 @@ impl Constraint {
     pub(crate) fn target(&self) -> f64 {
         match *self {
             Self::Distance { distance, .. }
+            | Self::PointLineDistance { distance, .. }
             | Self::Radius {
                 radius: distance, ..
             } => distance,
-            Self::HorizontalDistance { distance, .. } | Self::VerticalDistance { distance, .. } => {
-                distance.abs()
-            }
+            Self::HorizontalDistance { distance, .. }
+            | Self::VerticalDistance { distance, .. }
+            | Self::PointCircleDistance { gap: distance, .. }
+            | Self::LineCircleDistance { gap: distance, .. }
+            | Self::CircleCircleDistance { gap: distance, .. } => distance.abs(),
             _ => 0.0,
         }
     }
@@ -456,12 +589,17 @@ impl Constraint {
                 }
             }
             // [p, centre, r]
-            Self::OnCircle { .. } => {
+            Self::OnCircle { .. } | Self::PointCircleDistance { .. } => {
                 let (dx, dy) = (x0 - x1, y0 - y1);
                 if T::DERIVATIVES && is_zero(dx) && is_zero(dy) {
                     return Err(Degenerate::PointOnCircleAxis.into());
                 }
-                one(T::hypot3(dx, dy, zero) - x2)
+                one(T::hypot3(dx, dy, zero) - x2 - T::lift(self.gap()))
+            }
+            // [p, a, b]
+            Self::PointLineDistance { side, distance, .. } => {
+                let [_, _, z] = point_on_line(p3(x0, y0), p3(x1, y1), p3(x2, y2))?;
+                one(on_side(z, side) - T::lift(distance))
             }
             // [r]
             Self::Radius { radius, .. } => one(x0 - T::lift(radius)),
@@ -480,13 +618,9 @@ impl Constraint {
                 one(seg(x2, y2, x3, y3)? - seg(x0, y0, x1, y1)?)
             }
             // [centre, a, b, r]; `point_on_line`'s height is negative on the left.
-            Self::TangentLine { side, .. } => {
+            Self::TangentLine { side, .. } | Self::LineCircleDistance { side, .. } => {
                 let [_, _, z] = point_on_line(p3(x0, y0), p3(x1, y1), p3(x2, y2))?;
-                let d = match side {
-                    Side::Left => -z,
-                    Side::Right => z,
-                };
-                one(d - x3)
+                one(on_side(z, side) - x3 - T::lift(self.gap()))
             }
             // [centre, a, b, p]
             Self::TangentLineAt { .. } => {
@@ -494,17 +628,52 @@ impl Constraint {
                 one((x3 - x0) * u.x + (y3 - y0) * u.y)
             }
             // [c_a, c_b, r_a, r_b]
-            Self::TangentCircles { contact, .. } => {
+            Self::TangentCircles { a, b, contact }
+            | Self::CircleCircleDistance { a, b, contact, .. } => {
+                let g = T::lift(self.gap());
+                let apart = match contact {
+                    Contact::Outside => x2 + y2 + g,
+                    Contact::BInsideA => x2 - y2 - g,
+                    Contact::AInsideB => y2 - x2 - g,
+                };
+                // Circles about one centre point: the centres' distance is 0 by construction,
+                // not by value, so the row is the radii's alone (a tube's wall).
+                if a.centre == b.centre {
+                    return Ok(one(zero - apart));
+                }
                 let (dx, dy) = (x1 - x0, y1 - y0);
                 if is_zero(dx) && is_zero(dy) {
                     return Err(Degenerate::ZeroVector.into());
                 }
-                let gap = match contact {
-                    Contact::Outside => x2 + y2,
-                    Contact::BInsideA => x2 - y2,
-                    Contact::AInsideB => y2 - x2,
-                };
-                one(T::hypot3(dx, dy, zero) - gap)
+                one(T::hypot3(dx, dy, zero) - apart)
+            }
+            // [a0, b0, a1, b1]
+            Self::Parallel { .. } | Self::Perpendicular { .. } | Self::Angle { .. } => {
+                let (ux, uy, vx, vy) = (x1 - x0, y1 - y0, x3 - x2, y3 - y2);
+                if (is_zero(ux) && is_zero(uy)) || (is_zero(vx) && is_zero(vy)) {
+                    return Err(Degenerate::CoincidentLinePoints.into());
+                }
+                let (lu, lv) = (T::hypot3(ux, uy, zero), T::hypot3(vx, vy, zero));
+                let (cross, dot) = (ux * vy - uy * vx, ux * vx + uy * vy);
+                let mean = (lu + lv) * T::lift(0.5);
+                let norm = lu * lv;
+                match *self {
+                    Self::Parallel { .. } => one(cross * mean / norm),
+                    Self::Perpendicular { .. } => one(dot * mean / norm),
+                    _ => {
+                        // sin and cos of (theta - angle), over |d0| |d1|.
+                        let (st, ct) = scx_num::fmath::sin_cos(self.target_turn());
+                        let (st, ct) = (T::lift(st), T::lift(ct));
+                        let sin = cross * ct - dot * st;
+                        let cos = dot * ct + cross * st;
+                        // tan(x / 2) = sin x / (1 + cos x); 1 + cos x is 0 only opposite.
+                        let den = norm + cos;
+                        if den.bounds().1 <= 0.0 {
+                            return Err(Degenerate::OppositeAngle.into());
+                        }
+                        one((lu + lv) * sin / den)
+                    }
+                }
             }
             // [p, c_a, c_b]
             Self::TangentCirclesAt { .. } => {
@@ -520,6 +689,38 @@ impl Constraint {
             Ok(rows)
         } else {
             Err(ResidualError::Unrepresentable)
+        }
+    }
+
+    /// The constant gap of the edge distances (0 for the kinds they extend).
+    pub(crate) fn gap(&self) -> f64 {
+        match *self {
+            Self::PointCircleDistance { gap, .. }
+            | Self::LineCircleDistance { gap, .. }
+            | Self::CircleCircleDistance { gap, .. } => gap,
+            _ => 0.0,
+        }
+    }
+
+    /// Whether a line of a [`Constraint::Parallel`], [`Constraint::Perpendicular`] or
+    /// [`Constraint::Angle`] is shorter than `zone` at the local values `l`: its direction
+    /// is not resolved there, so a row that turns it cannot be met by moving its ends.
+    pub(crate) fn short_line(&self, l: [f64; MAX_LOCAL], zone: f64) -> bool {
+        match self {
+            Self::Parallel { .. } | Self::Perpendicular { .. } | Self::Angle { .. } => {
+                let [x0, y0, x1, y1, x2, y2, x3, y3] = l;
+                let hypot = scx_num::fmath::hypot;
+                hypot(x1 - x0, y1 - y0) < zone || hypot(x3 - x2, y3 - y2) < zone
+            }
+            _ => false,
+        }
+    }
+
+    /// The turn an [`Constraint::Angle`] asks for (0 for the others).
+    fn target_turn(&self) -> f64 {
+        match *self {
+            Self::Angle { angle, .. } => angle,
+            _ => 0.0,
         }
     }
 
@@ -583,9 +784,12 @@ impl Constraint {
             Self::OnCircle { circle, .. }
             | Self::Radius { circle, .. }
             | Self::TangentLine { circle, .. }
-            | Self::TangentLineAt { circle, .. } => [Some(circle.radius), None],
+            | Self::TangentLineAt { circle, .. }
+            | Self::PointCircleDistance { circle, .. }
+            | Self::LineCircleDistance { circle, .. } => [Some(circle.radius), None],
             Self::EqualRadius { a, b }
             | Self::TangentCircles { a, b, .. }
+            | Self::CircleCircleDistance { a, b, .. }
             | Self::TangentCirclesAt { a, b, .. } => [Some(a.radius), Some(b.radius)],
             _ => [None, None],
         }
@@ -605,12 +809,22 @@ impl Constraint {
             | Self::OnCircle {
                 p: a,
                 circle: CircleVar { centre: b, .. },
-            } => [Some(a), Some(b), n, n],
-            Self::TangentCircles { a, b, .. } => [Some(a.centre), Some(b.centre), n, n],
-            Self::PointOnLine { p, a, b } | Self::Midpoint { m: p, a, b } => {
-                [Some(p), Some(a), Some(b), n]
             }
-            Self::TangentLine { circle, a, b, .. } => [Some(circle.centre), Some(a), Some(b), n],
+            | Self::PointCircleDistance {
+                p: a,
+                circle: CircleVar { centre: b, .. },
+                ..
+            } => [Some(a), Some(b), n, n],
+            Self::TangentCircles { a, b, .. } | Self::CircleCircleDistance { a, b, .. } => {
+                [Some(a.centre), Some(b.centre), n, n]
+            }
+            Self::PointOnLine { p, a, b }
+            | Self::Midpoint { m: p, a, b }
+            | Self::PointLineDistance { p, a, b, .. } => [Some(p), Some(a), Some(b), n],
+            Self::TangentLine { circle, a, b, .. }
+            | Self::LineCircleDistance { circle, a, b, .. } => {
+                [Some(circle.centre), Some(a), Some(b), n]
+            }
             Self::TangentCirclesAt { a, b, p } => [Some(p), Some(a.centre), Some(b.centre), n],
             Self::PointOnCircle { p, a, b, c }
             | Self::Symmetric {
@@ -624,6 +838,25 @@ impl Constraint {
                 b0: a,
                 a1: b,
                 b1: c,
+            }
+            | Self::Parallel {
+                a0: p,
+                b0: a,
+                a1: b,
+                b1: c,
+            }
+            | Self::Perpendicular {
+                a0: p,
+                b0: a,
+                a1: b,
+                b1: c,
+            }
+            | Self::Angle {
+                a0: p,
+                b0: a,
+                a1: b,
+                b1: c,
+                ..
             } => [Some(p), Some(a), Some(b), Some(c)],
             Self::TangentLineAt { circle, a, b, p } => {
                 [Some(circle.centre), Some(a), Some(b), Some(p)]
@@ -632,6 +865,15 @@ impl Constraint {
         };
         let k = out.iter().take_while(|p| p.is_some()).count();
         (out, k)
+    }
+}
+
+/// A signed distance from SK1's [`point_on_line`] height (negative on the left), positive on
+/// `side`.
+fn on_side<T: Scalar>(z: T, side: Side) -> T {
+    match side {
+        Side::Left => -z,
+        Side::Right => z,
     }
 }
 
@@ -658,6 +900,11 @@ pub enum SystemError {
         /// The radius given.
         radius: f64,
     },
+    /// An angle that is not finite.
+    BadAngle {
+        /// The angle given (radians).
+        angle: f64,
+    },
 }
 
 impl fmt::Display for SystemError {
@@ -670,6 +917,7 @@ impl fmt::Display for SystemError {
             Self::BadRadius { radius } => {
                 write!(f, "the radius {radius} is not positive or not finite")
             }
+            Self::BadAngle { angle } => write!(f, "the angle {angle} is not finite"),
         }
     }
 }
@@ -748,17 +996,26 @@ impl System {
             }
         }
         match c {
-            Constraint::Distance { distance, .. } if !(distance.is_finite() && distance >= 0.0) => {
+            Constraint::Distance { distance, .. }
+            | Constraint::PointLineDistance { distance, .. }
+                if !(distance.is_finite() && distance >= 0.0) =>
+            {
                 return Err(SystemError::BadDistance { distance });
             }
             Constraint::HorizontalDistance { distance, .. }
             | Constraint::VerticalDistance { distance, .. }
+            | Constraint::PointCircleDistance { gap: distance, .. }
+            | Constraint::LineCircleDistance { gap: distance, .. }
+            | Constraint::CircleCircleDistance { gap: distance, .. }
                 if !distance.is_finite() =>
             {
                 return Err(SystemError::BadDistance { distance });
             }
             Constraint::Radius { radius, .. } if !(radius.is_finite() && radius > 0.0) => {
                 return Err(SystemError::BadRadius { radius });
+            }
+            Constraint::Angle { angle, .. } if !angle.is_finite() => {
+                return Err(SystemError::BadAngle { angle });
             }
             _ => {}
         }
@@ -971,6 +1228,51 @@ mod tests {
                 b: c[1],
                 p: p[3],
             },
+            // 11: the slice 2 kinds.
+            Constraint::PointLineDistance {
+                p: p[0],
+                a: p[1],
+                b: p[2],
+                side: Side::Right,
+                distance: 1.5,
+            },
+            Constraint::PointCircleDistance {
+                p: p[0],
+                circle: c[0],
+                gap: -0.5,
+            },
+            Constraint::LineCircleDistance {
+                circle: c[0],
+                a: p[1],
+                b: p[2],
+                side: Side::Left,
+                gap: 2.0,
+            },
+            Constraint::CircleCircleDistance {
+                a: c[0],
+                b: c[1],
+                contact: Contact::BInsideA,
+                gap: 1.0,
+            },
+            Constraint::Parallel {
+                a0: p[0],
+                b0: p[1],
+                a1: p[2],
+                b1: p[3],
+            },
+            Constraint::Perpendicular {
+                a0: p[0],
+                b0: p[1],
+                a1: p[2],
+                b1: p[3],
+            },
+            Constraint::Angle {
+                a0: p[0],
+                b0: p[1],
+                a1: p[2],
+                b1: p[3],
+                angle: 0.7,
+            },
         ]
     }
 
@@ -1027,5 +1329,101 @@ mod tests {
         assert_eq!(cause(&ks[6]), deg(Degenerate::ZeroVector));
         assert_eq!(cause(&ks[7]), deg(Degenerate::ZeroVector));
         assert_eq!(cause(&ks[10]), deg(Degenerate::ZeroVector));
+        assert_eq!(cause(&ks[11]), deg(Degenerate::CoincidentLinePoints));
+        assert_eq!(cause(&ks[12]), deg(Degenerate::PointOnCircleAxis));
+        assert_eq!(cause(&ks[13]), deg(Degenerate::CoincidentLinePoints));
+        assert_eq!(cause(&ks[14]), deg(Degenerate::ZeroVector));
+        for k in &ks[15..18] {
+            assert_eq!(cause(k), deg(Degenerate::CoincidentLinePoints));
+        }
+        // The angle's one pole: the second line opposite the turn asked (0.7 + pi).
+        let (s, c) = scx_num::fmath::sin_cos(0.7 + core::f64::consts::PI);
+        let x = [0.0, 0.0, 1.0, 0.0, 0.0, 0.0, c, s];
+        assert_eq!(cause_at(&ks[17], x), deg(Degenerate::OppositeAngle));
+    }
+
+    fn cause_at(c: &Constraint, x: [f64; MAX_LOCAL]) -> Option<ResidualError> {
+        c.value(x).err()
+    }
+
+    /// The direction rows against closed forms: parallel either way, perpendicular, and the
+    /// angle zero at its turn, `(|d0| + |d1|) tan(e / 2)` off it.
+    #[test]
+    fn direction_rows_meet_their_closed_forms() {
+        let ks = kinds();
+        let row = |c: &Constraint, x: [f64; MAX_LOCAL]| c.value(x).unwrap().r[0];
+        let at = |l0: f64, t: f64, l1: f64| {
+            let (s, c) = scx_num::fmath::sin_cos(t);
+            [
+                1.0,
+                2.0,
+                1.0 + l0,
+                2.0,
+                -3.0,
+                4.0,
+                -3.0 + l1 * c,
+                4.0 + l1 * s,
+            ]
+        };
+        let (par, perp, ang) = (&ks[15], &ks[16], &ks[17]);
+        for t in [0.0, core::f64::consts::PI] {
+            assert!(row(par, at(2.0, t, 5.0)).abs() < 1e-15);
+        }
+        assert!(row(perp, at(2.0, core::f64::consts::FRAC_PI_2, 5.0)).abs() < 1e-15);
+        // Parallel off by e: sin e times the mean length.
+        assert!((row(par, at(2.0, 0.1, 5.0)) - scx_num::fmath::sin(0.1) * 3.5).abs() < 1e-14);
+        assert!(row(ang, at(2.0, 0.7, 5.0)).abs() < 1e-14);
+        let e = -0.3_f64;
+        assert!(
+            (row(ang, at(2.0, 0.7 + e, 5.0)) - 7.0 * scx_num::fmath::tan(e / 2.0)).abs() < 1e-14
+        );
+    }
+
+    /// Circles about one centre point measure their wall from the radii alone, with exact
+    /// derivatives there (the centres' distance is 0 by construction).
+    #[test]
+    fn circles_about_one_centre_point_measure_the_radii() {
+        let mut s = System::new();
+        let o = s.point();
+        let (a, b) = (
+            CircleVar {
+                centre: o,
+                radius: s.var(),
+            },
+            CircleVar {
+                centre: o,
+                radius: s.var(),
+            },
+        );
+        let wall = Constraint::CircleCircleDistance {
+            a,
+            b,
+            contact: Contact::BInsideA,
+            gap: 10.0,
+        };
+        // Radii 20 and 7 about the one centre: the wall is 13, 3 more than asked.
+        let x = [0.0, 0.0, 0.0, 0.0, 20.0, 7.0, 0.0, 0.0];
+        let lin = wall.linearize(x).unwrap();
+        assert!((lin.r[0] + 3.0).abs() < 1e-15);
+        assert_eq!(&lin.d[0][..6], &[0.0, 0.0, 0.0, 0.0, -1.0, 1.0]);
+    }
+
+    /// The edge distances against closed forms, and as their zero-gap kinds at a gap of 0.
+    #[test]
+    fn edge_distances_meet_their_closed_forms() {
+        let ks = kinds();
+        let row = |c: &Constraint, x: [f64; MAX_LOCAL]| c.value(x).unwrap().r[0];
+        // A point 4 from a centre of radius 5: 1 within the edge, so a gap of -0.5 is 0.5 off.
+        let x = [4.0, 0.0, 0.0, 0.0, 5.0, 0.0, 0.0, 0.0];
+        assert!((row(&ks[12], x) + 0.5).abs() < 1e-15);
+        // A centre 9 left of the line y = 0 run along +x, radius 3: the edge 6 from it.
+        let x = [0.0, 9.0, -1.0, 0.0, 1.0, 0.0, 3.0, 0.0];
+        assert!((row(&ks[13], x) - 4.0).abs() < 1e-15);
+        // The point 1.5 right of that line.
+        let x = [7.0, -1.5, -1.0, 0.0, 1.0, 0.0, 0.0, 0.0];
+        assert!(row(&ks[11], x).abs() < 1e-15);
+        // A radius 2 circle 3 off a radius 6 one's centre: the wall's narrowest is 1.
+        let x = [0.0, 0.0, 3.0, 0.0, 6.0, 2.0, 0.0, 0.0];
+        assert!(row(&ks[14], x).abs() < 1e-15);
     }
 }
