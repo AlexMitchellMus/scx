@@ -224,7 +224,8 @@ pub fn trace(
     let links = chain.links();
     let n = links.len();
     let mut runs = Vec::with_capacity(n);
-    for (k, link) in links.iter().enumerate() {
+    let measured = crate::chain::measure_chain(body, chain, size.scale().mm(), budget, stop);
+    for ((k, link), m) in links.iter().enumerate().zip(measured) {
         let has_prev = k > 0 || chain.is_closed();
         let has_next = k + 1 < n || chain.is_closed();
         let (start_join, end_join) = if link.is_forward() {
@@ -255,6 +256,7 @@ pub fn trace(
         runs.push(run(
             body,
             link.edge(),
+            m,
             joins,
             beside,
             size,
@@ -375,6 +377,7 @@ struct Tracer<'a> {
 fn run(
     body: &Brep,
     e: EdgeId,
+    m: crate::chain::Measured,
     joins: [Option<VertexId>; 2],
     beside: [Option<EdgeId>; 2],
     asked: Size,
@@ -385,7 +388,7 @@ fn run(
 ) -> Result<Run, TraceError> {
     let (curve, [ta, tb]) = curve_of(body, e)?;
     let tm = 0.5 * (ta + tb);
-    let reading = read(body, e, tm, budget, stop)?;
+    let reading = m.reading?;
     let (sides, cusp) = decide_sides(body, e, &reading, asked.scale().mm())?;
     // at a cusp the ball sits back from the edge where the faces part by its diameter
     let cusp = match cusp {
@@ -424,8 +427,9 @@ fn run(
         (Some(at), _, _) => at,
         (None, Some(l), _) => crate::size::law_at_wedge(l, e, tm, theta).map_err(size_err)?,
         (None, None, Some(t)) => t.at,
+        // a chamfer's sizes are turned into offsets once, at its chain's wedge (row BL54a)
         (None, None, None) => asked
-            .at_wedge(e, reading.faces, theta, section)
+            .at_wedge(e, reading.faces, m.wedge.unwrap_or(theta), section)
             .map_err(size_err)?,
     };
     let [mut r_hi, mut d_hi] = [at.offsets, at.setbacks].map(|x| x[0].max(x[1]));
@@ -482,12 +486,14 @@ fn run(
     if true_feet.is_some() && seed_blend.exact().is_none() {
         return Err(size_err(SizeError::AngleNotHeld { edge: e }));
     }
-    // a chamfer's setbacks are held at every station where no analytic class keeps the
-    // wedge fixed (research 80 BL17c); where one does, the middle's offsets are the same
-    // chamfer and keep the round's closed form
+    // a chamfer keeps its chain wedge's offsets (80 "BL54 as built"). Its setbacks are
+    // held at every station only where no analytic class keeps the wedge fixed and either
+    // the chain's planar wedges conflict at equal setbacks (the pin's stationwise case) or
+    // the setbacks are unequal, which fixed offsets can fold until row BL54b moves the wedge
     if cusp.is_none()
         && let Some(held) = asked.held(e, reading.faces).map_err(size_err)?
         && seed_blend.exact().is_none()
+        && (m.conflicting || held[0] != held[1])
     {
         size = DefSize::Setbacks(held);
         seed_blend = Blend::new([s0.clone(), s1.clone()], curve.clone(), size, section)
