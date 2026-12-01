@@ -52,6 +52,7 @@ mod sheet;
 mod sheet_blend;
 mod sphere;
 mod sweep;
+mod sweep_screw;
 mod sweep_solid;
 mod sweep_turn;
 mod torus;

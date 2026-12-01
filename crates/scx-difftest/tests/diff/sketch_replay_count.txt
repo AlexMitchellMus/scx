@@ -107,7 +107,7 @@ construct_tests.rs::touching_cluster_merges_are_left_to_lm#dx=32 differs step 0:
 construct_tests.rs::touching_loci_are_left_to_lm match-truth dof 0
 construct_tests.rs::triangle_edits_keep_the_apex_side_far_from_the_origin unsupported feature missing: offset curves
 construct_tests.rs::triconnected_linkage_still_solves_exactly match-truth dof 0
-continuation_tests.rs::a_large_edit_moves_hexagons_on_a_lines_ends_instead_of_squeezing_their_sides unsupported constraint kind missing: Equal, Radius ; curve kind: Circle
+continuation_tests.rs::a_large_edit_moves_hexagons_on_a_lines_ends_instead_of_squeezing_their_sides match-truth dof 0
 continuation_tests.rs::a_small_edit_on_a_large_sketch_still_solves skipped-D pin internals (switch::) or seed statistics
 continuation_tests.rs::a_value_edit_on_a_large_sketch_spends_a_bounded_amount_of_solver_work skipped-D pin internals (switch::) or seed statistics
 continuation_tests.rs::an_aligned_point_distance_edited_through_zero_keeps_its_side#vertical=false match-pin dof 0
@@ -150,17 +150,17 @@ decompose_tests.rs::triangle_turn_comes_from_the_constrained_point match-pin dof
 decompose_tests.rs::triconnected_linkage_is_left_to_the_solver skipped-D pin internals (decompose_from) or seed statistics
 decompose_tests.rs::work_is_bounded_on_a_star_of_oriented_pairs match-truth dof 0
 decompose_tests.rs::zero_distance_joins_points match-truth dof 0
-degenerate_line_tests.rs::an_angle_keeps_a_short_infinite_reference_horizontal_or_vertical#vertical=false,sign=-1,origin=(0,0),length=0.0000000636 differs step 0: scx refused: degenerate: constraint 1 (degenerate operands: a line is shorter than the zone, so its direction is not resolved)
+degenerate_line_tests.rs::an_angle_keeps_a_short_infinite_reference_horizontal_or_vertical#vertical=false,sign=-1,origin=(0,0),length=0.0000000636 match-pin dof 3
 degenerate_line_tests.rs::an_angle_keeps_a_short_infinite_reference_horizontal_or_vertical#vertical=false,sign=-1,origin=(0,0),length=1 match-pin dof 2
-degenerate_line_tests.rs::an_angle_keeps_a_short_infinite_reference_horizontal_or_vertical#vertical=false,sign=1,origin=(0,0),length=0.0000000636 differs step 0: scx refused: degenerate: constraint 1 (degenerate operands: a line is shorter than the zone, so its direction is not resolved)
+degenerate_line_tests.rs::an_angle_keeps_a_short_infinite_reference_horizontal_or_vertical#vertical=false,sign=1,origin=(0,0),length=0.0000000636 match-pin dof 3
 degenerate_line_tests.rs::an_angle_keeps_a_short_infinite_reference_horizontal_or_vertical#vertical=false,sign=1,origin=(0,0),length=1 match-pin dof 2
-degenerate_line_tests.rs::an_angle_keeps_a_short_infinite_reference_horizontal_or_vertical#vertical=false,sign=1,origin=(25,-17),length=0.0000000636 differs step 0: scx refused: degenerate: constraint 1 (degenerate operands: a line is shorter than the zone, so its direction is not resolved)
+degenerate_line_tests.rs::an_angle_keeps_a_short_infinite_reference_horizontal_or_vertical#vertical=false,sign=1,origin=(25,-17),length=0.0000000636 match-pin dof 3
 degenerate_line_tests.rs::an_angle_keeps_a_short_infinite_reference_horizontal_or_vertical#vertical=false,sign=1,origin=(25,-17),length=1 match-pin dof 2
-degenerate_line_tests.rs::an_angle_keeps_a_short_infinite_reference_horizontal_or_vertical#vertical=true,sign=-1,origin=(0,0),length=0.0000000636 differs step 0: scx refused: degenerate: constraint 1 (degenerate operands: a line is shorter than the zone, so its direction is not resolved)
+degenerate_line_tests.rs::an_angle_keeps_a_short_infinite_reference_horizontal_or_vertical#vertical=true,sign=-1,origin=(0,0),length=0.0000000636 match-pin dof 3
 degenerate_line_tests.rs::an_angle_keeps_a_short_infinite_reference_horizontal_or_vertical#vertical=true,sign=-1,origin=(0,0),length=1 match-pin dof 2
-degenerate_line_tests.rs::an_angle_keeps_a_short_infinite_reference_horizontal_or_vertical#vertical=true,sign=1,origin=(0,0),length=0.0000000636 differs step 0: scx refused: degenerate: constraint 1 (degenerate operands: a line is shorter than the zone, so its direction is not resolved)
+degenerate_line_tests.rs::an_angle_keeps_a_short_infinite_reference_horizontal_or_vertical#vertical=true,sign=1,origin=(0,0),length=0.0000000636 match-pin dof 3
 degenerate_line_tests.rs::an_angle_keeps_a_short_infinite_reference_horizontal_or_vertical#vertical=true,sign=1,origin=(0,0),length=1 match-pin dof 2
-degenerate_line_tests.rs::an_angle_keeps_a_short_infinite_reference_horizontal_or_vertical#vertical=true,sign=1,origin=(25,-17),length=0.0000000636 differs step 0: scx refused: degenerate: constraint 1 (degenerate operands: a line is shorter than the zone, so its direction is not resolved)
+degenerate_line_tests.rs::an_angle_keeps_a_short_infinite_reference_horizontal_or_vertical#vertical=true,sign=1,origin=(25,-17),length=0.0000000636 match-pin dof 3
 degenerate_line_tests.rs::an_angle_keeps_a_short_infinite_reference_horizontal_or_vertical#vertical=true,sign=1,origin=(25,-17),length=1 match-pin dof 2
 degenerate_line_tests.rs::dragging_the_midpoint_line_end_keeps_the_sketch_solved unsupported feature missing: no constraint solve in the test (helper, id, saved form or geometry query)
 degenerate_line_tests.rs::the_saved_pose_solves unsupported feature missing: saved form, hostile input and ids
@@ -292,7 +292,7 @@ tests.rs::fit_splines_keep_their_spans_in_compact_control_form skipped-D pin int
 tests.rs::fully_constrained_rectangle match-truth dof 0
 tests.rs::hostile_values_rejected unsupported constraint kind missing: Radius ; curve kind: Circle
 tests.rs::large_sketch_solves_fast match-truth dof 300
-tests.rs::line_tangent_to_circle_and_angles unsupported constraint kind missing: Parallel, Perpendicular, Tangent, Radius, Angle ; curve kind: Circle
+tests.rs::line_tangent_to_circle_and_angles match-truth dof 5
 tests.rs::links_update_in_place_rebuild_and_break skipped-D pin internals (crate::) or seed statistics
 tests.rs::long_connected_chain_solves match-truth dof 0
 tests.rs::merging_adjacent_regions unsupported feature missing: merge_regions and enclosed_gaps (sketch semantics over Profile, not ported, 79 SK3d as built 40.2 item 5)
@@ -413,4 +413,4 @@ wire_solve_tests.rs::perpendicular_turns_lines_a_hair_off_parallel_beside_a_leng
 wire_solve_tests.rs::perpendicular_turns_lines_that_start_parallel unsupported 3-D wire sketch (scx-sketch is 2-D)
 wire_solve_tests.rs::plane_relations_and_dimensions_use_the_origin_planes unsupported 3-D wire sketch (scx-sketch is 2-D)
 wire_solve_tests.rs::references_name_ends_through_points_and_fit_indices unsupported 3-D wire sketch (scx-sketch is 2-D)
-# totals 415, differs 7, match-pin 58, match-truth 77, refused-by-name 11, skipped-D 67, unsupported 195
+# totals 415, differs 1, match-pin 64, match-truth 79, refused-by-name 11, skipped-D 67, unsupported 193

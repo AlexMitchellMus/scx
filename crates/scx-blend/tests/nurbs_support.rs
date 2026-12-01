@@ -5,8 +5,8 @@
 //! vertical edge where a quarter cylinder of radius `R` meets the plane tangent to its end
 //! loses the plan corner between the line, the arc and the round, over the height. Each
 //! result passes the check and its contract. An interior knot line along the rail is never
-//! crossed and changes nothing; a rail crossing one stays a named refusal
-//! (`rail_knot_line`).
+//! crossed and changes nothing; a rail crossing one joins one-sided spans at the certified
+//! crossing and removes the same.
 
 #![allow(
     clippy::unwrap_used,
@@ -24,6 +24,7 @@ use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::{Class, Contacts, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -258,38 +259,71 @@ fn a_knot_line_along_the_rail_is_not_crossed() {
 }
 
 /// A knot line just off the first station, inside its rate probe's span but not its proved
-/// box: the march has no step there, and the refusal names the knot line, not the empty
-/// span it would otherwise ask for (`rail_order`, research 80 `BL45`).
+/// box: the march starts with a joint on the line (research 80, `BL45c` step 2) and the
+/// round removes what the analytic round removes.
 #[test]
-fn a_knot_line_in_the_first_knots_probe_is_named() {
+fn a_knot_line_in_the_first_knots_probe_is_crossed_at_the_start() {
     for share in [0.5 - 3e-5, 0.5 + 3e-5] {
         let body = top_with_knot(ParamAxis::U, share);
         let e = edge_at(&body, p(5.0, 0.0, 10.0));
-        let err = run(&body, e, 1.0).unwrap_err();
-        let InsertError::Plan(PlanError::Trace {
-            cause: TraceError::Rail { cause, .. },
-            ..
-        }) = err
-        else {
-            panic!("{err}");
-        };
-        assert_eq!(cause.name(), "rail_knot_line", "{share}: {cause}");
+        let got = run(&body, e, 1.0).unwrap();
+        sound(&got.done.body);
+        close(vol(&got.done.body), 1000.0 - (1.0 - FRAC_PI_4) * 10.0, 1e-9);
     }
 }
 
+/// A rail crossing a knot line of its support joins one-sided spans at the certified
+/// crossing (research 80, `BL45c` step 2): the round removes `(1 - π/4) r²` over the edge's
+/// length wherever the line sits.
 #[test]
-fn a_rail_crossing_a_knot_line_is_refused_by_name() {
+fn a_rail_crossing_a_knot_line_takes_the_corner_section() {
     for share in [0.3, 0.5, 0.95] {
         let body = top_with_knot(ParamAxis::U, share);
         let e = edge_at(&body, p(5.0, 0.0, 10.0));
-        let err = run(&body, e, 1.0).unwrap_err();
-        let InsertError::Plan(PlanError::Trace {
-            cause: TraceError::Rail { cause, .. },
-            ..
-        }) = err
-        else {
-            panic!("{err}");
-        };
-        assert_eq!(cause.name(), "rail_knot_line", "{cause}");
+        let got = run(&body, e, 1.0).unwrap();
+        sound(&got.done.body);
+        close(vol(&got.done.body), 1000.0 - (1.0 - FRAC_PI_4) * 10.0, 1e-9);
     }
+}
+
+/// A round on the rim of a cylinder whose side is a NURBS image (no period to wrap across):
+/// the rim is a closed edge whose rail must cross the side's own seam, refused by name before
+/// the march (research 80, `BL45e`; running on across the seam is row `BL45f`).
+#[test]
+fn a_rim_round_on_a_closed_nurbs_side_is_refused_at_its_seam() {
+    let h = 4.0;
+    let body = made::cylinder(&Frame::WORLD, mm(5.0), mm(h), &Document::default())
+        .unwrap()
+        .body;
+    let side = face_where(&body, |s| matches!(s, Surface::Cylinder(_)));
+    // the image over one whole turn: the face's box may pass the period by a rounding
+    let face = body.face(side).unwrap();
+    let turn = face.surface().domain().u.period().unwrap();
+    let over = Extent2d::from_bounds(0.0, 0.0, turn, h).unwrap();
+    let image = face.surface().to_nurbs(&over).unwrap();
+    let mut draft = body.clone().into_draft();
+    draft.face_mut(side).unwrap().surface = Surface::Nurbs(Arc::new(image));
+    let body = draft
+        .finish(&Document::default())
+        .map_err(|u| u.cause)
+        .unwrap()
+        .0;
+    let rim = body
+        .edges()
+        .find(|e| {
+            e.start().id() == e.end().id()
+                && matches!(e.shape(), EdgeShape::Curve { curve, interval }
+                    if (curve.point(interval.mid()).z - h).abs() < 1e-9)
+        })
+        .unwrap()
+        .id();
+    let err = run(&body, rim, 1.0).unwrap_err();
+    let InsertError::Plan(PlanError::Trace {
+        cause: TraceError::AtSeam { edge, face },
+        ..
+    }) = err
+    else {
+        panic!("{err}");
+    };
+    assert_eq!((edge, face), (rim, side));
 }

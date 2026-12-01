@@ -43,11 +43,16 @@ use scx_num::frame::Sense;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
+use scx_nurbs::Approach;
+use scx_surface::Surface;
 
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported};
 use crate::faceface::FaceFace;
 use crate::geom::{Operands, Side, face_foot};
 use crate::imprint::{Imprint, SAMPLES, ring_of};
+
+#[cfg(test)]
+mod tests;
 
 /// Where a piece of one operand lies against the other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,42 +96,6 @@ pub(crate) fn classify(
     }
     let side_of = |f: FaceId| owner.get(&f).map(|o| o.0);
     let cuts: BTreeSet<EdgeId> = m.cuts.iter().copied().collect();
-    // Where the operands meet: an edge with fins of both, or a cut.
-    let mut met = BTreeSet::new();
-    let mut set = Joins::new(owner.keys().copied());
-    for e in m.draft.edges() {
-        // A collapsed edge (a pole) is one point: faces using it meet there and nowhere
-        // else along it, so it joins nothing. A section ending at the pole (a plane through
-        // a sphere's axis, a box's edge through its pole) leaves a piece on each side using
-        // the pole's edge, and joining them there would make one component of both.
-        if matches!(e.shape(), Some(EdgeShape::Collapsed)) {
-            continue;
-        }
-        let mut sides = e.fins().map(|f| side_of(f.face));
-        let first = sides.next().flatten();
-        let mixed = cuts.contains(&e.id()) || sides.any(|s| s != first);
-        if mixed {
-            met.insert(e.id());
-            continue;
-        }
-        // A collapsed edge (a sphere's pole) is a point: the pieces round it meet there
-        // alone, and a cut through the pole leaves pieces of either class round it.
-        if matches!(e.shape(), Some(EdgeShape::Collapsed)) {
-            continue;
-        }
-        let mut fins = e.fins();
-        if let Some(f0) = fins.next() {
-            for f in fins {
-                set.join(f0.face, f.face);
-            }
-        }
-    }
-    // Each component's faces, by its root, ascending.
-    let mut comps: BTreeMap<FaceId, Vec<FaceId>> = BTreeMap::new();
-    for &f in owner.keys() {
-        comps.entry(set.root(f)).or_default().push(f);
-    }
-    let mut answer: BTreeMap<FaceId, Class> = BTreeMap::new();
     // Coincident pieces.
     let mut coincident: BTreeSet<(FaceId, FaceId)> = BTreeSet::new();
     for c in &ff.coincident {
@@ -184,6 +153,47 @@ pub(crate) fn classify(
             }
         }
     }
+    // Where the operands meet: an edge with fins of both, a cut, or an edge
+    // of a piece on the other operand (it lies on the other operand too: the max rule's one
+    // place, even where stage 4 left it no cut, as for a lying curve dropped as a touch).
+    let mut met = BTreeSet::new();
+    let mut set = Joins::new(owner.keys().copied());
+    for e in m.draft.edges() {
+        // A collapsed edge (a pole) is one point: faces using it meet there and nowhere
+        // else along it, so it joins nothing. A section ending at the pole (a plane through
+        // a sphere's axis, a box's edge through its pole) leaves a piece on each side using
+        // the pole's edge, and joining them there would make one component of both.
+        if matches!(e.shape(), Some(EdgeShape::Collapsed)) {
+            continue;
+        }
+        let mut sides = e.fins().map(|f| side_of(f.face));
+        let first = sides.next().flatten();
+        let mut ons = e.fins().map(|f| on.contains_key(&f.face));
+        let on_first = ons.next();
+        let mixed =
+            cuts.contains(&e.id()) || sides.any(|s| s != first) || ons.any(|o| Some(o) != on_first);
+        if mixed {
+            met.insert(e.id());
+            continue;
+        }
+        // A collapsed edge (a sphere's pole) is a point: the pieces round it meet there
+        // alone, and a cut through the pole leaves pieces of either class round it.
+        if matches!(e.shape(), Some(EdgeShape::Collapsed)) {
+            continue;
+        }
+        let mut fins = e.fins();
+        if let Some(f0) = fins.next() {
+            for f in fins {
+                set.join(f0.face, f.face);
+            }
+        }
+    }
+    // Each component's faces, by its root, ascending.
+    let mut comps: BTreeMap<FaceId, Vec<FaceId>> = BTreeMap::new();
+    for &f in owner.keys() {
+        comps.entry(set.root(f)).or_default().push(f);
+    }
+    let mut answer: BTreeMap<FaceId, Class> = BTreeMap::new();
     for (&p, &c) in &on {
         put(&mut answer, &owner, &mut set, p, c)?;
     }
@@ -368,10 +378,83 @@ fn point_class(
         .ok_or(BooleanError::Defect(BooleanDefect::Draft))?;
     let other = ops.of(side.other());
     let q = inside(ops, m, side, first)?;
-    match classify_point(other, q, budget, stop).map_err(|x| bodyq(x, side, first))? {
+    let pc = classify_point(other, q, budget, stop).map_err(|x| bodyq(x, side, first))?;
+    match pc {
         PointClass::In(r) => Ok(Some(class_of(other, r))),
+        // A lone piece no section bounds, found on a face of the other: on it when the
+        // whole piece is (the max rule's one place).
+        PointClass::On(Entity::Face(g)) if faces.len() == 1 => {
+            let Some(&(_, mine)) = m
+                .pieces
+                .iter()
+                .find_map(|(k, ps)| ps.contains(&first).then_some(k))
+            else {
+                return Ok(None);
+            };
+            lies_on(ops, m, side, mine, first, g, budget, stop)
+        }
         _ => Ok(None),
     }
+}
+
+/// [`Class::On`] for the draft face `f`, a piece of `side`'s face `mine`, when the whole
+/// piece is one place with the other side's face `g`: the certified box of `f`'s surface
+/// over its uv box lies within coincidence of `g`'s surface ([`far_from`]); its materials
+/// on one side or not as for a coincident piece, by the normals at `f`'s inside point and
+/// its foot on `g`. `None` otherwise (and for a kind [`far_from`] does not bound).
+///
+/// Such a piece is one no section bounds: a surface grazing `g` within coincidence along
+/// it (a fillet's run-out a hair off the other's flat side, 3012), which stage 4 cut as two
+/// places and the point test finds one. The max rule (`EC1b`) decides: one place. The piece's
+/// inside point lies on `g`, and a piece within coincidence of `g`'s surface that left
+/// `g`'s region would cross the other operand's boundary, which would have cut it.
+#[expect(clippy::too_many_arguments, reason = "the piece's read-only context")]
+fn lies_on(
+    ops: Operands<'_>,
+    m: &Imprint,
+    side: Side,
+    mine: FaceId,
+    f: FaceId,
+    g: FaceId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Class>, BooleanError> {
+    let (Some(view), Some(fa), Some(gb)) = (
+        m.draft.face(f),
+        ops.of(side).face(mine),
+        ops.of(side.other()).face(g),
+    ) else {
+        return Ok(None);
+    };
+    let reach = ops.coincidence(fa.accuracy(), gb.accuracy());
+    let Some(corners) = view
+        .uv_box()
+        .and_then(|uv| view.surface().box_over(uv))
+        .map(|b| b.corners())
+    else {
+        return Ok(None);
+    };
+    if !far_from(gb.surface(), &corners).is_some_and(|d| d <= reach) {
+        return Ok(None);
+    }
+    let Some(uv) = inner_uv(view) else {
+        return Ok(None);
+    };
+    let Some(nf) = view.surface().normal(uv, [Approach::Above; 2]) else {
+        return Ok(None);
+    };
+    let foot = face_foot(gb, side.other(), view.surface().point(uv), budget, stop)?;
+    let Some(ng) = gb.surface().normal(foot.uv, [Approach::Above; 2]) else {
+        return Ok(None);
+    };
+    let normals = nf.dot(ng.as_vec()) > 0.0;
+    let backs = [
+        material_back(ops.of(side), mine)?,
+        material_back(ops.of(side.other()), g)?,
+    ];
+    Ok(Some(Class::On {
+        same: normals == (backs[0] == backs[1]),
+    }))
 }
 
 /// The class of a component of `side` with `faces` at the middle of one of its first
@@ -417,6 +500,50 @@ fn by_middles(
         }
     }
     Ok(None)
+}
+
+/// The farthest any point of the box with `corners` can lie from `s`, certified: the box
+/// is bounded in `s`'s own frame, where a plane's distance is the height and a cylinder's
+/// or sphere's the radial distance's range less the radius, with the rounding of the
+/// change of frame added. `None` for the other kinds.
+fn far_from(s: &Surface, corners: &[Point3; 8]) -> Option<f64> {
+    let (frame, radius, dims) = match s {
+        Surface::Plane(p) => (p.frame(), None, 0),
+        Surface::Cylinder(c) => (c.frame(), Some(c.radius().mm()), 2),
+        Surface::Sphere(k) => (k.frame(), Some(k.radius().mm()), 3),
+        _ => return None,
+    };
+    let o = frame.origin();
+    let axes = [*frame.x(), *frame.y(), *frame.z()];
+    let mut ranges = [(f64::INFINITY, f64::NEG_INFINITY); 3];
+    let mut scale: f64 = 0.0;
+    for &c in corners {
+        let d = c - o;
+        scale = scale.max(d.length());
+        for (range, a) in ranges.iter_mut().zip(axes) {
+            let t = d.dot(a);
+            *range = (range.0.min(t), range.1.max(t));
+        }
+    }
+    let slack = 16.0 * f64::EPSILON * scale;
+    let Some(r) = radius else {
+        let (lo, hi) = ranges[2];
+        return Some(lo.abs().max(hi.abs()) + slack);
+    };
+    // The radial distance's range over the box in the first `dims` axes.
+    let (mut near, mut far) = (0.0_f64, 0.0_f64);
+    for &(lo, hi) in ranges.iter().take(dims) {
+        let n = if lo <= 0.0 && 0.0 <= hi {
+            0.0
+        } else {
+            lo.abs().min(hi.abs())
+        };
+        let f = lo.abs().max(hi.abs());
+        near += n * n;
+        far += f * f;
+    }
+    let (near, far) = (near.sqrt(), far.sqrt());
+    Some((far - r).max(r - near) + slack)
 }
 
 /// In or out, by the other operand's region `r`.
