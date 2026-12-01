@@ -2201,6 +2201,7 @@ fn cases() -> Vec<Case> {
     round_cases(&mut out);
     edge_cases(&mut out);
     angle_cases(&mut out);
+    tangent_cases(&mut out);
     out
 }
 
@@ -3780,4 +3781,115 @@ fn profile_rows() -> Vec<Row> {
 /// A key built at run time, kept for the process (a handful of short strings).
 fn leak(s: String) -> &'static str {
     Box::leak(s.into_boxed_str())
+}
+
+/// The pin's tests of tangents among other constraints (SK10d): every curve and point of the
+/// test is in the scene from the start, the pin's later constraints added by step.
+fn tangent_cases(out: &mut Vec<Case>) {
+    use Basis::Truth;
+    use std::f64::consts::PI;
+    {
+        // A circle of radius 10 about the origin with a horizontal tangent line; then a line
+        // from the origin turned 30 degrees from it, 8 long; then a third line perpendicular
+        // to that one (and parallel to itself, which holds).
+        let mut s = Scene::new();
+        let k = s.circle(0, 10.0);
+        s.add(C::Rad(k, 10.0));
+        let (la, lb) = (s.pt(-20.0, 12.0), s.pt(20.0, 11.0));
+        let l = s.line(la, lb);
+        s.add(C::TanLineCirc(l, k));
+        s.add(C::Hor(l));
+        let q = s.pt(10.0, 3.0);
+        let m = s.line(0, q);
+        let (n0, n1) = (s.pt(1.0, 1.0), s.pt(2.0, 5.0));
+        let n2 = s.line(n0, n1);
+        let (sin, cos) = (PI / 6.0).sin_cos();
+        out.push(case(
+            "tests.rs::line_tangent_to_circle_and_angles",
+            Truth,
+            s,
+            vec![
+                // The line, the free end of the second and the third line: 2 + 2 + 4.
+                step(Want {
+                    dof: Some(8),
+                    dir: vec![(la, lb, 1.0, 0.0)],
+                    ..Want::default()
+                }),
+                Step {
+                    add: vec![C::Ang(l, m, PI / 6.0, false), C::Len(m, 8.0)],
+                    want: Want {
+                        dof: Some(6),
+                        dir: vec![(0, q, cos, sin)],
+                        at: vec![at(q, 8.0 * cos, 8.0 * sin)],
+                        ..Want::default()
+                    },
+                    ..Step::default()
+                },
+                Step {
+                    add: vec![C::Perp(m, n2), C::Par(n2, n2)],
+                    want: Want::default(),
+                    ..Step::default()
+                },
+            ],
+        ));
+    }
+    {
+        // continuation_tests.rs: two hexagons on circles of radius 8 centred on the ends of a
+        // horizontal line 100 long whose midpoint is the origin; the line made 400 long in one
+        // edit carries each hexagon out with its end, every side still 8.
+        let mut s = Scene::new();
+        let (start, end) = (s.pt(50.0, 0.0), s.pt(-50.0, 0.0));
+        let axis = s.line(start, end);
+        s.add(C::Mid(0, axis));
+        let length = s.add(C::Len(axis, 100.0));
+        s.add(C::Hor(axis));
+        let mut corners = Vec::new();
+        for (x, on) in [(-50.0, end), (50.0, start)] {
+            let c = s.pt(x, 0.0);
+            let k = s.circle(c, 8.0);
+            s.add(C::Coin(on, c));
+            s.add(C::Rad(k, 8.0));
+            let ps: Vec<usize> = (0..6)
+                .map(|i| {
+                    let a = PI / 3.0 * f64::from(i + 4);
+                    s.pt(x + 8.0 * a.cos(), 8.0 * a.sin())
+                })
+                .collect();
+            let lines: Vec<usize> = (0..6).map(|i| s.line(ps[i], ps[(i + 1) % 6])).collect();
+            for i in 0..5 {
+                s.add(C::EqLen(lines[i], lines[i + 1]));
+            }
+            for &p in &ps {
+                s.add(C::OnCirc(p, k));
+            }
+            s.add(C::Hor(lines[3]));
+            corners.push((x.signum(), ps));
+        }
+        let want = |scale: f64| Want {
+            dof: Some(0),
+            at: corners
+                .iter()
+                .flat_map(|(side, ps)| {
+                    ps.iter().zip(0u32..).map(move |(&p, i)| {
+                        let a = PI / 3.0 * f64::from(i + 4);
+                        at_tol(p, side * scale + 8.0 * a.cos(), 8.0 * a.sin(), 1e-6)
+                    })
+                })
+                .collect(),
+            ..Want::default()
+        };
+        out.push(case(
+            "continuation_tests.rs::a_large_edit_moves_hexagons_on_a_lines_ends_instead_of_squeezing_their_sides",
+            Truth,
+            s,
+            vec![
+                step(want(50.0)),
+                Step {
+                    edit: vec![(length, 400.0)],
+                    want: want(200.0),
+                    ..Step::default()
+                },
+            ],
+        ));
+    }
 }
