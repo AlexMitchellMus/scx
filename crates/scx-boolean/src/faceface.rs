@@ -1523,7 +1523,7 @@ const fn joins(kind: NodeKind) -> bool {
 /// A bounded direction is cut back to the domain the same way: a NURBS surface has no
 /// points past its knots and a sphere none past its poles, and the few ulps a rounded box
 /// pokes past them left the patch enclosure and the NURBS image nothing to read (BO23).
-fn one_period(s: &Surface, uv: Extent2d) -> Extent2d {
+pub(crate) fn one_period(s: &Surface, uv: Extent2d) -> Extent2d {
     let d = s.domain();
     let axis = |dom: ParamDomain, e: Extent1d| match dom {
         ParamDomain::Periodic { period, base, .. } if e.length() >= period => {
@@ -1763,6 +1763,15 @@ fn pairs(
             budget,
             stop,
         )?;
+        pole_edge_along(
+            ops,
+            &of,
+            (res.zone().mm() + reach, reach),
+            [found.points.as_slice(), added.as_slice()],
+            &near,
+            budget,
+            stop,
+        )?;
         for ((c, closed), given) in found_here.curves.iter().zip(&found_here.given) {
             sections(
                 ops,
@@ -1894,6 +1903,88 @@ fn pole_points(
                 on,
                 tangent: false,
             });
+        }
+    }
+    Ok(())
+}
+
+/// Refuses a pair where an edge of one face runs from a pole vertex along the other face
+/// (`BO32d`): the vertex is a merged point at the pole (within `zone` of it, the vertex within
+/// coincidence of the other face), the same edge meets the other face again at a merged
+/// point beyond the zone, and the edge's point halfway between the two, by parameter, lies
+/// inside the other face within `reach`. The stages read such a contact as two points and a
+/// section crossing between them, where the edge lies along the face; the imprint then
+/// leaves the pole's loops open or the seeds in disagreement. Refused by name
+/// ([`BooleanUnsupported::PoleEdgeAlong`]) until the lying piece is read through the pole's
+/// star. One foot per such edge point; a pair with no merged vertex at a pole does no work.
+fn pole_edge_along(
+    ops: Operands<'_>,
+    of: &[Of<'_>; 2],
+    (zone, reach): (f64, f64),
+    points: [&[Point]; 2],
+    near: &[usize],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), BooleanError> {
+    for (k, (o, other)) in of.iter().zip(of.iter().rev()).enumerate() {
+        let body = ops.of(o.side);
+        for pole in poles(o.face.surface()) {
+            let at_pole = |q: &Point| q.at.distance(pole) <= zone + q.gap;
+            let vertices: Vec<VertexId> = near
+                .iter()
+                .filter_map(|&i| merged(points, i))
+                .filter(|q| at_pole(q))
+                .flat_map(|q| q.on.get(k).into_iter().flatten())
+                .filter_map(|on| match on {
+                    On::Vertex(v) => Some(*v),
+                    _ => None,
+                })
+                .collect();
+            if vertices.is_empty() {
+                continue;
+            }
+            for q in near.iter().filter_map(|&i| merged(points, i)) {
+                if at_pole(q) {
+                    continue;
+                }
+                // Only a crossing inside the other face: where the far point is on one of its
+                // edges or vertices, the lying stretch ends at that boundary, which the stages
+                // build.
+                if q.on
+                    .get(1 - k)
+                    .into_iter()
+                    .flatten()
+                    .any(|on| !matches!(on, On::Face { .. }))
+                {
+                    continue;
+                }
+                for on in q.on.get(k).into_iter().flatten() {
+                    let On::Edge { edge, t } = *on else {
+                        continue;
+                    };
+                    let Some(ed) = body.edge(edge) else {
+                        continue;
+                    };
+                    let EdgeShape::Curve { curve, interval } = ed.shape() else {
+                        continue;
+                    };
+                    for (v, tv) in ed.ends().into_iter().zip([interval.min(), interval.max()]) {
+                        if !vertices.contains(&v) {
+                            continue;
+                        }
+                        let mid = curve.point(0.5 * (t + tv));
+                        let foot = face_foot(other.face, other.side, mid, budget, stop)?;
+                        if foot.side == Some(UvSide::Inside) && foot.distance <= reach {
+                            return Err(BooleanError::Unsupported(
+                                BooleanUnsupported::PoleEdgeAlong {
+                                    operand: o.side.operand(),
+                                    edge,
+                                },
+                            ));
+                        }
+                    }
+                }
+            }
         }
     }
     Ok(())

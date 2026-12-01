@@ -6,12 +6,14 @@
 
 mod build;
 mod error;
+mod flat;
 mod guide;
 mod hull;
 mod nurbs;
 mod pair;
 mod rails;
 mod section;
+mod spiral;
 mod two_rails;
 mod warp;
 
@@ -25,4 +27,5 @@ pub use pair::{
 };
 pub use rails::{MAX_RAILS, loft_rails};
 pub use section::Section;
+pub use spiral::{Spiral, loft_spirals};
 pub use two_rails::{RailSheet, sweep_two_rails};

@@ -970,6 +970,9 @@ names each new Cargo dependency; each must be legal under layers.txt after LY2.
 | BO31 | boolean | A through hole whose flat end touches the bore along a line (its start on the bore's tangent plane) is subtracted into a body that breaks the contract (`NonManifoldEdge`, 4 fins) instead of a `NonManifold` refusal (found in BO30, 11-30) | BO30 | — | Opus |
 | BO31b | boolean | Seam-independent line touch: a flat end touching a curved face along a line off the face's seam is refused NonManifold today, but on the seam builds as a four-fin edge (75 "BO31 as built"); slit the face along the touching line so the off-seam touch also builds as a four-fin edge proved by `Contacts::Radial`, and a rotated input gives the same outcome; check 3665#6 and the drum siblings | BO31 | — | Opus |
 | BO32 | boolean | Procedural faces in the Boolean: a screw sweep's helicoid walls (and other procedural faces) are refused `Unsupported:Nurbs` today, which blocks 18 of CO24's 21 screw cases (all cuts). Intersect and classify them certified per 04 §1 (12-01), or convert exactly to NURBS where the pin does; pin first (74 "CO24 as built") | CO24 | — | Opus |
+| BO32b | ssi | Helix cuts of a procedural face: a rod about a screw's axis cuts its walls along helices, refused `SsiPair` `Uncertified`/`Unresolved` where a helix leaves its face (BO32 as built, Open). Find and fix the cause in scx-ssi, certified, with closed-form volumes; refuse what is left by a sharper name; pin first | BO32 | — | Opus |
+| BO32c | bodyq | Classify against a procedural face: a body query's ray that meets a screw wall refuses `Unsupported:Nurbs` (scx-bodyq `pick`), so a rod about a screw's axis cutting a whole turn of thread is refused after its helices are certified (BO32b as built, Result). Cast the ray against the wall's certified net within its bound; certified or refused by name; closed-form volume `turns pi (36 - 30.25)` | BO32b | — | Opus |
+| BO32d | boolean | The half roll less a ball whose pole is 1e-6 inside the roll's outside: since BO32b the curves certify, and at turns 1e-8 and 1e-3 the Boolean stops at `classify_seeds`, at 0.01 and 0.03 at `imprint_loops` (16 cases of `a_ball_with_its_poles_on_or_near_a_rolls_face_is_cut`, listed there as known). Find the cause (a missed small loop about the pole is the first suspect); build at the closed form or refuse by name | BO32b | — | Opus |
 | BR11 | brep | Draft methods merging faces on one surface across an edge and edges on one curve at a free vertex, with a protected-edge set; called by the Boolean's build stage | — | — | Sonnet |
 | SF1 | surface | Curves projected along a direction and dropped along the normal onto a surface (`project_curves`, `drop_curves`): closed forms now (a line or circle onto a plane, a line onto a cylinder or cone along its axis), the fitter for the rest. Home: `scx-surface`, because the map is curve against surface with no view and no topology; the restriction to a face's trim is `scx-bodyq`'s existing curve-onto-body projection (01 row for bodyq). Not `scx-hlr`, whose projections are view-dependent visibility | general curves wait on the fitter | — | Opus |
 | DT4 | difftest | The step-7 outcome difftest: t_slice widened to every step-7 entry and constructor, each side judged against truth, pin defects in `pin_defects.rs`, work rows in `slice_work.txt` | BO11, MK4 (first rows); grows with each task | — | Sonnet |
@@ -9870,3 +9873,201 @@ Before and after:
 - `xtask lint`: passed.
 - Full nextest of scx-boolean, scx-make and scx-offset: 1097 passed, 24 skipped.
 - Full nextest of scx-difftest (t_booleans blessed): 567 passed, 1 skipped.
+
+## BO32b as built (12-01)
+
+**Cause (measured).** The brief put the cause in the march certifier (`march/certify.rs`).
+The pair is a screw wall's net against the rod's cylinder, and the cylinder has an implicit
+form, so the field path (`general/field.rs`) traces it; the march never runs. Probing the
+four cases (`Walls::Pieces`/`Joined` × 3/4 and 1 turn) found two causes, neither at the end
+point itself:
+- **Uncertified (`Joined`).** Every helix was found and every end was exact; the branch's
+  distance from the cylinder (`on_surface`) came out at 1.06e-5 against a bar of 5e-6. The
+  residual was 4e-15 and the cubic's deviation was dropped (all chords). The whole bound was
+  the chords' bend: `1/8 h^2 |S''|`, with `|S''|` bounded once over the box of the whole
+  branch. The helix runs most of a turn, so that box spans most of the cylinder's period,
+  and the interval bound of the rational form's second partials there is 0.85 where the
+  true `|S_uu|` is `1/r` = 0.18 (and `|S_uv|` 0.23 where it is 0).
+- **Unresolved (`Pieces`).** A `Pieces` face's uv box ends 2 to 4 ulps past the net's knot
+  at the half turn (`pi` against `pi + 2 ulp`). The survey then makes a sliver piece of
+  that width beyond the knot. The helix crosses it, so the port on the knot found two
+  partners within its slack (the sliver's two ports) and `link` refused it as ambiguous.
+
+**Pin.** The pin's tracer (`intersect/surface_tracer.rs`) clips each step to the uv domain
+(`domain.clip_line`, `clamp_point`) and ends the trace on the boundary iso, and its step
+control reads the curvature where the step is. It certifies nothing, so there is no
+certificate to port; the lesson taken is its locality: a step is judged by the surface
+where it is, not over the whole curve.
+
+**Built (scx idiom).**
+- `field::bend_over`: when a branch's all-chords certificate passes the bar, the bend is
+  bounded again over halves of the run, each half over the box of its own vertices (a
+  chord lies in the box of its ends), down to 10 halvings. Each half's bound holds over its
+  spans, so the larger of the two bounds the run, and the smaller of that and the run's
+  own bound is kept. Nothing is loosened: every term is still a proved bound, and the bar
+  and the Boolean's tolerance are unchanged. The 3/4-turn helix's `on_surface` goes from
+  1.06e-5 to 4.8e-6 (bar 5e-6).
+- `zeros::link`: a port within 64 ulps (of the extent's side, at least 1) of the extent's
+  rim is on the rim (`RIM_ULPS`). The curve leaves the extent there; the sliver piece's own
+  arc is of no length, and `branch` already drops a run of sliver chords.
+
+**For.**
+- The bend bound is exact in kind (a box bound of the same partials), only tighter, and
+  only computed where the branch would otherwise be refused. Branches that already met the
+  bar are built as before, bit for bit.
+- A port within rounding of the rim is the rim: the extent and the knot are one line, set
+  apart by the face's uv box being computed from its edges.
+
+**Against.**
+- `bend_over` halves by vertex count, not where the bound is loose; a branch that needs a
+  fine box only in one place pays for halving everywhere (at most 2^11 box bounds).
+- The rim test now has a width. A genuine port 64 ulps inside the rim would be read as a
+  rim end; at that distance the curve's end moves by rounding only.
+
+**Adversarial check.**
+- *Could a wrong body pass?* The certificate is still a sum of proved bounds, each over a
+  box holding the spans it covers; `jet_bounds` refuses (`None`) where the weights are not
+  proved positive, and then the run keeps its own looser bound. The volumes match the
+  closed form `turns pi (36 - 30.25)` to 1.5e-15 relative (`Pieces`) and 2.5e-14 (`Joined`),
+  and the testkit check passes at the zone.
+- *Could the rim width merge two real ends?* Only ports of degree one on a piece's outer
+  line are bridged; the change skips bridging for a port already within rounding of the
+  extent's rim, where no piece lies beyond except a sliver of that width.
+- *Tolerance raised?* No: the bar, `res.approx()`, the floor and the zone are unchanged.
+
+**Result.** Subtract(thread, rod r 5.5):
+- 3/4 turn, both `Walls`: built, certified, volume `0.75 pi 5.75` to 1e-13 relative.
+- 1 turn, both `Walls`: the helices are now found and certified (all four branches within
+  the bar), and the Boolean goes on to place the rod's parts. A body query's ray then meets
+  a screw wall and refuses by name: `Unsupported:Nurbs` at that wall (scx-bodyq `pick`).
+  Open: classification against a procedural face (a ray against its net within the bound),
+  row BO32c.
+
+**Work counts** (local probes, not committed; t_booleans and t_slice):
+- `bend_over` halvings: 28 over t_booleans and t_slice together (runs of 2119 to 3213 vertices,
+  each halving two `jet_bounds` boxes and one pass over its vertices). It runs only on a
+  branch whose all-chords certificate is over the bar; every other branch adds no work.
+- Rim ports read on the rim by the new width (not exactly on it): 0 in both groups. The test
+  adds four compares per port.
+- t_booleans: 252/4/107 before, 253/4/106 after (built/failed/unsupported; `ssi_pair`
+  refusals 7 to 6). t_slice: 530 pass, 0 fail, unchanged.
+
+**Tests.**
+- Changed in `scx-make/tests/screw_boolean.rs`: `a_helix_leaving_a_wall_is_refused_by_name`
+  is replaced by `a_rod_about_the_axis_cuts_the_walls_along_helices`. The old test proved
+  the helix cuts were refused by name (`SsiPair`) and never built wrong. The new one proves
+  the 3/4-turn cuts build with the closed-form volume, procedural walls kept and the testkit
+  check at the zone, and that the 1-turn cuts refuse by name (`Unsupported:Nurbs`). The
+  removal of the old assertion is on purpose: those refusals are what this row fixes.
+- Changed in `scx-boolean/tests/ops_cases.rs` (the builds below are checked against the
+  closed-form volume to 1e-8, the contract and one solid; `cut_is_valid_solid` is as on
+  main: an unbounded `faces_cross` in it did not finish in 45 min, see BO32d below):
+  - `a_ball_with_its_poles_on_a_cylinders_seam_is_cut`: the two "roll's end edge" cases,
+    refused `ssi_pair` before, now build; the expected refusals are now none.
+  - `a_ball_with_its_poles_on_or_near_a_rolls_face_is_cut`: of 120 cases all refused
+    `ssi_pair` before, 56 now build (delta 0 and 1e-6 in all frames and turns, -1e-6 at turns 0
+    and 0.1); 48 (delta +-1e-4) still refuse `ssi_pair`; 16 (delta -1e-6 at turns 1e-8 and
+    1e-3, 0.01 and 0.03) now refuse by name, `pole_edge_along` (BO32d below). The test's
+    `expect_known` (16 known defects) becomes `expect` of the 64 named refusals, strict (no
+    defect allowed).
+- Changed in `scx-boolean/tests/nurbs.rs`: `nurbs_faces_reach_their_stage`, case "sphere
+  cap, nurbs block" stopped at `ssi_pair` and now builds at the cap's closed form (0.6544979448
+  against 0.6544984695, 8e-7 relative, within the test's 1e-6 for NURBS bodies); its `now`
+  is `None`.
+- Added or removed otherwise: none.
+
+**Proposed 04 row** (revised by BO32d). `| 12-01 | Ruled 12-01 (coordinator), for review | BO32b/BO32d: helix cuts of a procedural face build certified. The field path bounds the chord bend again over halves of the run (each over its own box) only where the branch passes the bar; a port within 64 ulps of an extent rim is on it. No tolerance raised. An edge running from a pole vertex along the other face within coincidence to a crossing beyond the pole zone is refused by name (Unsupported PoleEdgeAlong, pole_edge_along) instead of reaching the imprint's defects. Tests changed: screw_boolean a_helix_leaving_a_wall_is_refused_by_name becomes a_rod_about_the_axis_cuts_the_walls_along_helices (3/4 turn built at the closed form; 1 turn refuses Unsupported:Nurbs, row BO32c); ops_cases a_ball_with_its_poles_on_a_cylinders_seam_is_cut (2 refusals now build) and a_ball_with_its_poles_on_or_near_a_rolls_face_is_cut (56 of 120 now build, 48 refuse ssi_pair, 16 refuse pole_edge_along, checked strictly; the gate runs a 12-case sample, the full sweep is every_case_of_a_ball_with_its_poles_near_a_rolls_face_is_cut, ignored); nurbs nurbs_faces_reach_their_stage (sphere cap, nurbs block now builds). None added. t_booleans 252/4/107 to 253/4/106 | 75 BO32b as built, 75 BO32d as built |`
+
+## BO32d as built (12-01, wip)
+
+**Cause (measured).** The 16 defects are not in the curves `bend_over` certifies. In every
+roll case `bend_over` fires on one branch only: the ball against the roll's inner cylinder
+(r 48, a closed loop about z 15 to 25), far from the poles. Its on-surface bound goes from
+1.86e-5 to 2.96e-6 (bar 5e-6), at every delta. With it off that branch refused `ssi_pair`
+first, which hid the next stage. The ball cut from the plain r 50 cylinder (no inner face,
+`bend_over` never runs) gives the same 16 outcomes: `classify_seeds` at turns 1e-8 and 1e-3,
+`imprint_loops` (`LoopOpen` gap 4.7e-6, `PoleNeedsEdge`) at 0.01 and 0.03, and builds at turns
+0 and 0.1. So the defect is older than BO32b, on main's code, and was never reached.
+
+At delta -1e-6 the pole (0, 50 - 1e-6, 26) is 1e-6 inside the roll, within coincidence, so
+the pole vertex is a merged point. Near the pole the roll cuts the ball's cap in a curve
+`y' = 1e-6 - x^2/100` (pole-local), which passes over the pole and back across the seam
+meridian (at turn `a`, the ray `y' = x tan a`). The seam edge from the pole to that crossing
+lies within 1e-6 of the roll's face all the way, but the stages read it as two points, the
+pole vertex and a crossing on the seam edge at `t` from the pole: 1e-2 (turn 1e-8), 9.9e-4
+(1e-3), about 1e-4 (0.01) and 3.3e-5 (0.03), all past the pole zone (2e-5). Between them a
+section crosses where the edge lies along the face, and the imprint can't close the pole's
+loops. At turn 0.1 the crossing is within the zone and merges with the pole; at turn 0 none
+is found. With delta +1e-6 the curve never crosses the seam.
+
+**Built.** `faceface::pole_edge_along`, after `pole_points` for each face pair: for a pole
+of either face's surface with a merged point at a vertex there, any other merged point of
+the pair on an edge from that vertex, beyond the zone and inside the other face (on none of
+its edges or vertices), whose point halfway between them (by the edge's parameter) lies
+inside the other face within the coincidence, is refused by name: `BooleanUnsupported::PoleEdgeAlong { operand, edge }`, `pole_edge_along`. This is a
+named refusal, not a raised tolerance or a defect hidden in a test.
+
+**For.** It refuses exactly the 16 cases and keeps the 56 builds (measured: the four failing
+turns refuse at frame 0; turns 0 and 0.1 at -1e-6, +1e-6 and 0 build). It is a stated
+geometric fact (an edge lying along a face from a pole), not a list of cases. A refusal is
+an answer; the defects were the method failing.
+
+**Against.** It doesn't build the case. The true fix is to read the edge piece from the pole
+to the crossing as lying (a `Span`) through the pole's star, which is longer than this
+sitting allows. The halfway test is one sample: an edge that leaves the face and comes back
+between the two points could still be refused (a refusal, never a wrong body), and an edge
+lying along only near its ends would pass on to the imprint as before.
+
+**Adversarial check.** *Could a body built before now be refused?* Yes, and it was: without
+the "inside the other face" condition, five pairs main builds were refused (corner_ball
+`a_ball_on_an_edge_s_middle` and `_past_the_half_width`, a seam lying in a box face up to
+its edge; tp_kernel_contact `a_lens_cut_from_a_dome_leaves_the_integrated_volume`;
+tp_kernel_lump `a_sphere_cut_far_from_a_sealed_void_keeps_the_void`). There the lying
+stretch ends on the other face's boundary, which the stages build. With the condition all
+four pass and the roll test still refuses exactly its 16. *Wrong body?* No: it
+only refuses.
+
+**Work.** One `face_foot` per edge point that meets the test; nothing for a pair with no
+merged vertex at a pole (a filter over that pair's merged points per pole).
+
+**Instructions** (`perf stat -e instructions:u`, one core under `taskset`, back to back on
+the same host, debug test binaries of main e8c2b23a and of this branch before the "inside"
+narrowing, which only removes work):
+
+| Test | Before | After | Change |
+|---|---|---|---|
+| `diff t_booleans` | 6.057e12 | 6.216e12 | +2.6% |
+| ops_cases `a_ball_with_its_poles_on_or_near_a_rolls_face_is_cut` | 1.95e10 | 4.01e12 | x206 |
+
+The roll test's cost is the 56 new builds plus the 16 refusals reaching `face_face`: on main
+all 120 stop at `ssi_pair`. t_booleans' +2.6% is BO32b's `bend_over` and the one new build
+there; not split further.
+
+**`faces_cross` on a sample** (local probe, not committed; debug build): 10 of the new builds
+(delta 0 at frames 0-3, +1e-6 at frames 0-3, -1e-6 at turns 0 and 0.1) with a budget of 2e7
+units. None has a pair of faces crossing. Each has 1 or 2 undecided pairs, and five of the
+ten spend the whole budget (106 to 133 s each in debug); the others spend 3.3e6 to 8.6e6 and
+still leave the undecided pairs. Those pairs are most likely the ball's face against the
+roll's face at the pole contact (a touch within coincidence), which the cross check can't
+decide. A test asking for "none undecided" would fail every case, so none was committed.
+Open: name the undecided pairs, and decide whether a pole touch should be undecided at all.
+
+**Tests.** `a_ball_with_its_poles_on_or_near_a_rolls_face_is_cut`: the 16 known defects
+(`expect_known`) become 16 expected `pole_edge_along` refusals, checked strictly with
+`expect`. With 56 builds the 120-case sweep costs 4.01e12 instructions (236 s under nextest,
+dev profile) against main's 1.95e10 (2 s), so the gate test is now a sample of 12 cases:
+each refusal kind in two frames (`ssi_pair` at +-1e-4, `pole_edge_along`) and 8 builds across
+every delta, frame and turn that builds, each judged on the contract and the closed-form
+volume. 5.90e11 instructions, 31 s on one core (dev), 48 s under a loaded nextest, 22 s in
+release. The full sweep stays as `every_case_of_a_ball_with_its_poles_near_a_rolls_face_is_cut`,
+`#[ignore]`, run with `--run-ignored only`; it passes. No test removed.
+
+**Open (wip at the time box).**
+- Checks: fmt, clippy -D warnings, xtask lint pass. Nextest of scx-ssi, scx-boolean,
+  scx-make, scx-offset and scx-difftest: 1851 run; the four regressions above were fixed by
+  the narrowing and rerun (pass); after merging main 440827ff the full scx-boolean nextest
+  passes (493) and so does the ignored sweep; `ec3_matrix
+  shaped_and_railed_sweeps_with_a_short_piece_are_named_across_the_band` fails, and fails
+  the same on main e8c2b23a. The full run was not repeated after the narrowing.
+- The bounded `faces_cross` sample test (above).
+- Build the lying piece through the pole's star, and lift the refusal.

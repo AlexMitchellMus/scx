@@ -20,7 +20,7 @@ use scx_brep::{Brep, Document};
 use scx_make::{Screw, Walls, block, cylinder, screw};
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
-use scx_num::frame::Frame;
+use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -120,30 +120,35 @@ fn assert_cut(what: &str, got: &Brep, want: f64) {
     assert!((v - want).abs() <= 1e-6 * want, "{what}: {v} vs {want}");
 }
 
-/// A rod about the axis, radius `5.5`, cuts the walls along helices, and each helix leaves
-/// its face (at the wall's end, a piece's break, or the rod's seam) where the general
-/// intersector cannot yet close the last span's certificate: refused by name for every
-/// wall cut and turn tried, never a wrong body (truth: `turns pi (36 - 30.25)` outside).
+/// A rod about the axis, radius `5.5`, cuts the walls along helices, which leave their faces
+/// at the wall's end, at a piece's break and at the rod's seam (`BO32b`). Under a turn both
+/// wall cuts build, certified, with the closed form's volume (`turns pi (36 - 30.25)`
+/// outside the rod). At a whole turn the helices are found as well, and the rod's parts are
+/// then placed by a body query whose ray meets a screw wall: refused by name, naming the
+/// wall, never a wrong body.
 #[test]
-fn a_helix_leaving_a_wall_is_refused_by_name() {
+fn a_rod_about_the_axis_cuts_the_walls_along_helices() {
     for walls in [Walls::Pieces, Walls::Joined] {
-        for turns in [0.75, 1.0] {
-            let t = thread(walls, turns);
-            let mut scratch = Scratch::new();
-            let stop = Stop::new();
-            let settings = Settings::new();
-            let doc = Document::default();
-            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-            let e = boolean(&t, &rod(5.5), BooleanOp::Subtract, &mut cx).unwrap_err();
-            let named = format!("{e:?}");
-            assert!(
-                matches!(
-                    e,
-                    BooleanError::Unsupported(BooleanUnsupported::SsiPair { .. })
-                ) && (named.contains("Uncertified") || named.contains("Unresolved")),
-                "{walls:?} {turns}: {named}"
-            );
-        }
+        let t = thread(walls, 0.75);
+        assert_cut(
+            &format!("{walls:?} 0.75"),
+            &run(&t, &rod(5.5), BooleanOp::Subtract),
+            0.75 * PI * (36.0 - 30.25),
+        );
+        let t = thread(walls, 1.0);
+        let mut scratch = Scratch::new();
+        let stop = Stop::new();
+        let settings = Settings::new();
+        let doc = Document::default();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let e = boolean(&t, &rod(5.5), BooleanOp::Subtract, &mut cx).unwrap_err();
+        assert!(
+            matches!(
+                e,
+                BooleanError::Unsupported(BooleanUnsupported::Nurbs { .. })
+            ),
+            "{walls:?} 1: {e:?}"
+        );
     }
 }
 
@@ -163,4 +168,88 @@ fn a_plane_square_to_the_axis_cuts_the_thread_along_rulings() {
             5.5 * PI,
         );
     }
+}
+
+/// The bbench `coil` (CO33): a disk of radius 0.5 at (7, 0.75), screwed two turns at pitch
+/// 2.5 about the y axis, joined into one tube, and a rod of radius 2 and length 15 leaning
+/// through it. The tube's walls close round the profile, so each face's box spans the period
+/// of the profile's direction and a few ulps more; the net is read over that period.
+fn coil_and_rod() -> (Brep, Brep) {
+    let doc = Document::default();
+    let disk = Segment::circle(Point2::new(7.0, 0.75), 0.5, Sense::Forward);
+    let region = Region::new(vec![disk], vec![], doc.resolution()).unwrap();
+    let motion = Screw {
+        pitch: 2.5,
+        turns: 2.0,
+        law: vec![],
+        walls: Walls::Joined,
+    };
+    let down = frame([0.0; 3], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+    let coil = screw(&region, &down, &motion, &doc).unwrap().body;
+    let unit = |v: [f64; 3]| {
+        let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+        [v[0] / l, v[1] / l, v[2] / l]
+    };
+    let d = unit([-1.0, 2.5, 1.0]);
+    let x = unit([1.0 - d[0] * d[0], -d[0] * d[1], -d[0] * d[2]]);
+    let rod = cylinder(
+        &frame([2.5, -6.5, 0.5], d, x),
+        Length::from_mm(2.0),
+        Length::from_mm(15.0),
+        &doc,
+    )
+    .unwrap()
+    .body;
+    (coil, rod)
+}
+
+/// The coil unites with the rod into a valid body that keeps its screw walls. The common part
+/// is not built yet: a cut wall's trimming curve has no certified pcurve, refused as `Pcurve`
+/// by name. The volumes are checked by the ignored test below (their integrals are slow).
+#[test]
+fn the_coil_unites_with_a_leaning_rod() {
+    let (coil, rod) = coil_and_rod();
+    let united = run(&coil, &rod, BooleanOp::Union);
+    let bad = violations(
+        &united.edit(),
+        Tolerance {
+            space: 1e-5,
+            uv: 1e-9,
+        },
+    );
+    assert!(bad.is_empty(), "{bad:?}");
+    assert!(procedural(&united) > 0, "no procedural wall kept");
+    let doc = Document::default();
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    let settings = Settings::new();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let common = boolean(&coil, &rod, BooleanOp::Intersect, &mut cx);
+    assert!(
+        matches!(
+            common,
+            Err(BooleanError::Unsupported(BooleanUnsupported::Pcurve { .. }))
+        ),
+        "{common:?}"
+    );
+}
+
+/// The coil's union against truth: the tube is `7 pi^2` (Pappus: the disk's area times its
+/// centre's path round the axis, two turns) and the rod `60 pi`, so the union lies between
+/// the rod and their sum, and within the walls' read bound times their area (1e-5 x 480) of
+/// the brep-bench oracle's volume, 255.25976710721136 (`corpus/brep-bench.tsv`). Ignored for
+/// time: the volume integrals over the screw walls take about 15 s at `1e-9` (CO33 Open).
+/// Run it with
+/// `cargo nextest run -p scx-make --test screw_boolean --run-ignored only -E 'test(the_coil_union_has)'`.
+#[test]
+#[ignore = "slow (about 15 s of volume integrals over screw walls); run with --run-ignored only (CO33)"]
+fn the_coil_union_has_its_truth_volume() {
+    let (coil, rod) = coil_and_rod();
+    let tube = 7.0 * PI * PI;
+    let bar = 60.0 * PI;
+    let (zone, area) = (1e-5, 480.0);
+    assert!((volume(&coil) - tube).abs() <= zone * area, "tube");
+    let u = volume(&run(&coil, &rod, BooleanOp::Union));
+    assert!(u > bar && u < tube + bar, "the rod meets the tube: {u}");
+    assert!((u - 255.259_767_107_211_36).abs() <= zone * area, "{u}");
 }

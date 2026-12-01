@@ -23,7 +23,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use scx_brep::{Entity, EntityKind, FaceId};
 use scx_local::{Motion, delete_faces, draft_faces, move_faces};
-use scx_make::loft::{Loft, Section, loft, loft_hull, loft_rails};
+use scx_make::loft::{Loft, Section, Spiral, loft, loft_hull, loft_rails, loft_spirals};
 use scx_make::{Path, PathFrame, Piece, RailFit, Screw, Walls, screw, sweep};
 use scx_num::frame::{Frame as NFrame, Sense};
 use scx_num::units::{Accuracy, Length};
@@ -1514,6 +1514,56 @@ fn pinched_slab(doc: Document) -> Result<Brep, String> {
     .map_err(|e| deep_name(&e))
 }
 
+/// A loft through two sections held to spirals about the z axis (`CO32c`): one spiral per
+/// corner of `base`, from its corner turning `turn` and sized by `scale` by the height `h`.
+/// The top section is the base turned and sized, listed from the same corner, so each rail
+/// runs from a corner to its own corner.
+fn spiral_loft(base: &[Pt2], h: f64, turn: f64, scale: f64, doc: Document) -> Result<Brep, String> {
+    let (c, s) = (turn.cos() * scale, turn.sin() * scale);
+    let top: Vec<Pt2> = base
+        .iter()
+        .map(|p| [c * p[0] - s * p[1], s * p[0] + c * p[1]])
+        .collect();
+    let axis = level_z(0.0)?;
+    let spirals: Vec<Spiral> = base
+        .iter()
+        .map(|p| {
+            let (r, a) = (p[0].hypot(p[1]), p[1].atan2(p[0]));
+            Spiral {
+                axis,
+                radius: [r, r * scale],
+                angle: [a, a + turn],
+                height: [0.0, h],
+            }
+        })
+        .collect();
+    let tol = Accuracy::new(Length::from_mm(2e-5)).ok_or_else(|| "base:tol".to_string())?;
+    loft_spirals(
+        &[
+            Section::new(level_z(0.0)?, segs(base)),
+            Section::new(level_z(h)?, segs(&top)),
+        ],
+        &Loft::new(),
+        &spirals,
+        RailFit::Scale,
+        tol,
+        &doc,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .map(|m| m.body)
+    .map_err(|e| deep_name(&e))
+}
+
+fn twisted_tapering_square(doc: Document) -> Result<Brep, String> {
+    spiral_loft(&square_at(15.0), 40.0, PI, 1.0 / 3.0, doc)
+}
+
+fn twisted_thin_blade(doc: Document) -> Result<Brep, String> {
+    let rect = [[-20.0, -0.2], [20.0, -0.2], [20.0, 0.2], [-20.0, 0.2]];
+    spiral_loft(&rect, 60.0, TAU, 1.0, doc)
+}
+
 fn sweep_lookup(id: &str) -> Lookup {
     match id {
         "circle-along-arc" => make(|d| circle_arc(90.0, d)),
@@ -1545,7 +1595,8 @@ fn loft_lookup(id: &str) -> Lookup {
         "square-to-round-three-times-larger" => make(square_to_round_big),
         "slab-pinched-on-four-guides" => make(pinched_slab),
         "square-spire-on-four-guides" => lacks("Lacks:LoftToPoint"),
-        "twisted-tapering-square" | "twisted-thin-blade" => lacks("Lacks:SpiralGuides"),
+        "twisted-tapering-square" => make(twisted_tapering_square),
+        "twisted-thin-blade" => make(twisted_thin_blade),
         _ => Lookup::No("no recipe"),
     }
 }
