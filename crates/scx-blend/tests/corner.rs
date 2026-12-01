@@ -49,7 +49,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
-use scx_surface::blend::{Measure, Rho, Section};
+use scx_surface::blend::{LawRound, Measure, Rho, Section};
 use scx_testkit::bodies::made::{self, Region, Segment, Span};
 
 fn mm(x: f64) -> Length {
@@ -600,7 +600,15 @@ fn three(plan: &scx_blend::Plan) -> &scx_blend::Corner {
 fn linear(e: EdgeId, from: scx_brep::VertexId, a: f64, b: f64) -> BlendAsk {
     BlendAsk {
         edges: vec![e],
-        size: Size::Law(EdgeLaw::new(Measure::Radius, &[mm(a), mm(b)], from).unwrap()),
+        size: Size::Law(
+            EdgeLaw::new(
+                Measure::Radius,
+                LawRound::CrossSection,
+                &[mm(a), mm(b)],
+                from,
+            )
+            .unwrap(),
+        ),
         section: Section::Circle,
     }
 }
@@ -704,7 +712,13 @@ fn a_linear_law_s_setbacks_are_where_its_straight_rails_meet() {
         BlendAsk {
             edges: vec![x],
             size: Size::Law(
-                EdgeLaw::new(Measure::Radius, &[mm(1.0), mm(3.0), mm(2.0)], v).unwrap(),
+                EdgeLaw::new(
+                    Measure::Radius,
+                    LawRound::CrossSection,
+                    &[mm(1.0), mm(3.0), mm(2.0)],
+                    v,
+                )
+                .unwrap(),
             ),
             section: Section::Circle,
         },
@@ -718,7 +732,13 @@ fn a_linear_law_s_setbacks_are_where_its_straight_rails_meet() {
         BlendAsk {
             edges: vec![x],
             size: Size::Law(
-                EdgeLaw::new(Measure::Radius, &[mm(1.0), mm(3.5), mm(6.0)], v).unwrap(),
+                EdgeLaw::new(
+                    Measure::Radius,
+                    LawRound::CrossSection,
+                    &[mm(1.0), mm(3.5), mm(6.0)],
+                    v,
+                )
+                .unwrap(),
             ),
             section: Section::Circle,
         },

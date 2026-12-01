@@ -27,7 +27,8 @@ use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_record::{ReadCause, ReadError, Reader, Record, Source, TextReader, TextWriter, Writer};
 use scx_surface::blend::{
-    Blend, Fullness, Law, Measure, Rho, Section, Side, Size, SmoothOrder, StationCache, Support,
+    Blend, Fullness, Law, LawRound, Measure, Rho, Section, Side, Size, SmoothOrder, StationCache,
+    Support,
 };
 use scx_surface::{Cone, Cylinder, Plane, Sphere, Surface, Torus};
 
@@ -220,8 +221,22 @@ fn laws() -> Vec<Size> {
             7.0,
         ),
     ] {
-        out.push(Size::Law(Law::new(measure, values, origin, scale).unwrap()));
+        out.push(Size::Law(
+            Law::new(measure, LawRound::CrossSection, values, origin, scale).unwrap(),
+        ));
     }
+    // a rolling-ball law builds only while its value holds (row BL56b); its own size tag
+    // reads back as that round
+    out.push(Size::Law(
+        Law::new(
+            Measure::Radius,
+            LawRound::RollingBall,
+            &[0.7, 0.7, 0.7],
+            2.0,
+            0.5,
+        )
+        .unwrap(),
+    ));
     out
 }
 
@@ -513,7 +528,16 @@ fn a_blend_face_round_trips_as_its_definition() {
     let law = Blend::new(
         rim.supports().clone(),
         rim.spine().clone(),
-        Size::Law(Law::new(Measure::Radius, &[0.3, 0.3], 0.0, 1.0).unwrap()),
+        Size::Law(
+            Law::new(
+                Measure::Radius,
+                LawRound::CrossSection,
+                &[0.3, 0.3],
+                0.0,
+                1.0,
+            )
+            .unwrap(),
+        ),
         Section::Circle,
     )
     .unwrap();

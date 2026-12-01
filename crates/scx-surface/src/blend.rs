@@ -55,7 +55,7 @@ use crate::Surface;
 
 pub use close::TangentClose;
 pub use exact::ExactRound;
-pub use law::{LAW_VALUES, Law, LawError, Measure};
+pub use law::{LAW_VALUES, Law, LawError, LawRound, Measure};
 pub use net::{BlendNet, NetError, NetFit, SpanBound, SpanProof, Undecided};
 pub use offset::{NoIdentityCause, OffsetBlendError};
 pub use rail::{KnotCrossing, KnotLine, RailError, RailKnot, RailSpan, RailSweep, rail_curve};
@@ -295,6 +295,12 @@ impl Blend {
         if matches!(size, Size::Offsets(_) | Size::Setbacks(_)) && section != Section::Chord {
             return Err(BlendError::OffsetsNeedChord { section });
         }
+        if let Size::Law(law) = size
+            && law.round() == LawRound::RollingBall
+            && law.varies()
+        {
+            return Err(BlendError::RollingBallLaw);
+        }
         Ok(Self {
             supports,
             spine,
@@ -480,13 +486,19 @@ pub enum BlendError {
         /// The section asked.
         section: Section,
     },
+    /// A [`Size::Law`] that varies and asks for [`LawRound::RollingBall`]: the envelope of
+    /// the balls is not built (research 80 row `BL56b`; [`law`] module docs).
+    RollingBallLaw,
 }
 
 impl BlendError {
     /// The cause's kind (research 62 §10).
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
-        ErrorKind::Refused
+        match self {
+            Self::SizeNotPositive { .. } | Self::OffsetsNeedChord { .. } => ErrorKind::Refused,
+            Self::RollingBallLaw => ErrorKind::Unsupported,
+        }
     }
 
     /// A stable name.
@@ -495,6 +507,7 @@ impl BlendError {
         match self {
             Self::SizeNotPositive { .. } => "blend_size_not_positive",
             Self::OffsetsNeedChord { .. } => "blend_offsets_need_chord",
+            Self::RollingBallLaw => "blend_rolling_ball_law",
         }
     }
 }
@@ -512,6 +525,10 @@ impl fmt::Display for BlendError {
             Self::OffsetsNeedChord { section } => {
                 write!(f, "a blend of two offsets takes a chord, not {section:?}")
             }
+            Self::RollingBallLaw => write!(
+                f,
+                "a varying law's rolling-ball round (the envelope of the balls) is not built"
+            ),
         }
     }
 }

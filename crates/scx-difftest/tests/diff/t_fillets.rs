@@ -48,7 +48,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::blend::{Fullness, Measure, Section, SmoothOrder};
+use scx_surface::blend::{Fullness, LawRound, Measure, Section, SmoothOrder};
 use scx_testkit::relations;
 
 use solidcore_ops as ops;
@@ -520,15 +520,10 @@ fn asks(c: &Call, o: &Opened) -> Result<(Vec<BlendAsk>, BlendOptions), Land> {
             } else {
                 ends[1]
             };
-            // The pin's variable round is the balls' envelope (the case's method names the
-            // characteristic circle); scx's law circle is the great circle through the
-            // feet, another body (`scx_surface::blend::law` docs, research 80 "BL56 as
-            // built"). The envelope is not built.
-            if radii.iter().any(|r| radii.first() != Some(r)) {
-                return Err(Land::Unsupported("a ball-envelope radius law".into()));
-            }
+            // The pin's variable round is the envelope of the balls: the case's method names
+            // the characteristic circle (research 80 "BL56 as built").
             let values: Vec<Length> = radii.iter().map(|&r| mm(r)).collect();
-            let law = EdgeLaw::new(Measure::Radius, &values, from)
+            let law = EdgeLaw::new(Measure::Radius, LawRound::RollingBall, &values, from)
                 .map_err(|w| Land::Refused(format!("law: {w}")))?;
             Ok((
                 vec![BlendAsk {

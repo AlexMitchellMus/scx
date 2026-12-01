@@ -37,7 +37,9 @@
 //! **Open.** [`Overflow::Leaves`] (a rail leaving partway) is built by the crease trim
 //! (`crease.rs`, row `BL36c`) when every overflow of the plan is a convex straight-edge
 //! leave between planes; here it is still refused as [`RollWhy::Partway`] for the plans
-//! that trim does not take. Strips of curved edges and curved supports go to the NURBS rows.
+//! that trim does not take. An [`Overflow::Off`] this roll refuses (other than
+//! [`RollWhy::Blocked`]) goes to the same trim (row `BL36d`). Strips of curved edges and
+//! curved supports go to the NURBS rows.
 
 // `!(x <= bound)` is the test that refutes a NaN too.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
@@ -76,6 +78,9 @@ pub enum RollWhy {
     Partway,
     /// The chain is more than one edge.
     Chain,
+    /// The chain is concave: the crease trim takes a convex round's region away from the
+    /// body, and a concave one's would be added (row `BL36d`, Open).
+    Concave,
     /// A face the roll changes is not a plane.
     NotPlane {
         /// The face.
@@ -141,6 +146,13 @@ pub enum RollWhy {
         /// The edge.
         edge: EdgeId,
     },
+    /// The face a round is off runs on smoothly across `edge` into the next face: the ball
+    /// rolls over onto it there (the pin's tangent rollover, a different definition from the
+    /// crease trim's cliff), row `BL36d`.
+    Rollover {
+        /// The smooth edge.
+        edge: EdgeId,
+    },
 }
 
 impl fmt::Display for RollWhy {
@@ -148,6 +160,7 @@ impl fmt::Display for RollWhy {
         match self {
             Self::Partway => write!(f, "a rail leaves its face partway along the edge"),
             Self::Chain => write!(f, "the chain is more than one edge"),
+            Self::Concave => write!(f, "the chain is concave"),
             Self::NotPlane { face } => write!(f, "face {face:?} is not a plane"),
             Self::NotLine { edge } => write!(f, "edge {edge:?} is not a line"),
             Self::NotStrip { face } => write!(f, "face {face:?} is not a strip along the edge"),
@@ -178,6 +191,12 @@ impl fmt::Display for RollWhy {
                 )
             }
             Self::Short { edge } => write!(f, "edge {edge:?} is too short for its end planes"),
+            Self::Rollover { edge } => {
+                write!(
+                    f,
+                    "the face the round is off runs on smoothly across edge {edge:?}"
+                )
+            }
         }
     }
 }
