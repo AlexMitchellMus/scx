@@ -35,6 +35,7 @@
 //! place the boundary crosses the other face is a stage-2 contact.
 
 use core::f64::consts::TAU;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -60,7 +61,7 @@ use scx_surface::{Closed, Surface, SurfaceKind};
 use crate::boolean::Interference;
 use crate::contact::{On, Span, Touched};
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported};
-use crate::geom::{Operands, Side, edge_foot, face_foot, recorded};
+use crate::geom::{Operands, Side, edge_foot, face_foot, read_as, recorded};
 use crate::points::Point;
 
 /// The most halvings a sub-span's sample is refined by: `2^REFINE - 1` samples at most.
@@ -1489,7 +1490,8 @@ fn seams(face: Face<'_>, uv: Extent2d) -> [Option<f64>; 2] {
 ///
 /// [`BooleanUnsupported::SsiPair`] for a pair of analytic faces whose intersection has no
 /// closed form here (72 §5.2); [`BooleanUnsupported::Nurbs`] for a procedural face in a
-/// pair (a NURBS one goes to the general intersector, BO23);
+/// pair whose net cannot stand for it (`traced_as`; a NURBS face and a procedural face's
+/// net go to the general intersector, BO23, BO32);
 /// [`BooleanDefect::UndecidedSpan`], [`BooleanDefect::LooseSection`] and
 /// [`BooleanDefect::LooseSpan`] for the method's own failures; [`BooleanError::Exhausted`]
 /// and [`BooleanError::Cancelled`].
@@ -1503,6 +1505,41 @@ pub(crate) fn face_face(
     let out = pairs(ops, found, &mut added, budget, stop)?;
     found.points.extend(added);
     Ok(out)
+}
+
+/// What the general intersector reads for `o` over its uv box `uv`, and the gap that adds
+/// ([`read_as`]; the pair's accuracy then holds it).
+///
+/// # Errors
+///
+/// [`BooleanUnsupported::Nurbs`] for a procedural face whose net cannot stand for it (its
+/// knots' box short of `uv`, or its bound past the zone).
+fn traced_as<'s>(
+    o: &Of<'s>,
+    uv: &Extent2d,
+    res: Resolution,
+) -> Result<(Cow<'s, Surface>, f64), BooleanError> {
+    let read = read_as(o.face.surface(), uv, res.zone().mm());
+    if matches!(*read.0, Surface::Procedural(_)) {
+        return Err(BooleanError::Unsupported(BooleanUnsupported::Nurbs {
+            operand: o.side.operand(),
+            at: scx_brep::Entity::Face(o.face.id()),
+        }));
+    }
+    Ok(read)
+}
+
+/// `acc` widened by `bound` (a bound of 0 leaves it as it is).
+fn widened(acc: Option<Accuracy>, bound: f64) -> Option<Accuracy> {
+    if bound <= 0.0 {
+        return acc;
+    }
+    let extra = Accuracy::new(Length::from_mm(bound));
+    match (acc, extra) {
+        (Some(a), Some(e)) => Accuracy::new(a.sum(e)),
+        (None, e) => e,
+        (a, None) => a,
+    }
 }
 
 /// [`face_face`], the branch points made merged points into `added` (numbered after
@@ -1539,15 +1576,6 @@ fn pairs(
                 face: face_b,
             },
         ];
-        for o in &of {
-            // Procedural faces have no patch enclosure for the general intersector yet.
-            if matches!(o.face.surface(), Surface::Procedural(_)) {
-                return Err(BooleanError::Unsupported(BooleanUnsupported::Nurbs {
-                    operand: o.side.operand(),
-                    at: scx_brep::Entity::Face(o.face.id()),
-                }));
-            }
-        }
         let uv = |o: &Of<'_>| {
             o.face.uv_box().ok_or_else(|| {
                 BooleanError::Defect(BooleanDefect::NoUvBox {
@@ -1559,12 +1587,17 @@ fn pairs(
         let [oa, ob] = of;
         let (ua, ub) = (uv(&oa)?, uv(&ob)?);
         let (sa, sb) = (face_a.surface(), face_b.surface());
+        let (ta, tb) = (traced_as(&oa, &ua, res)?, traced_as(&ob, &ub, res)?);
         budget.charge(1)?;
+        // A procedural face is worked through its net: the intersectors read the net as
+        // the exact surface it is, and the side's accuracy then holds the net's bound too,
+        // so the curves found and their reach keep it (BO32).
         let acc = [
             pa.accuracy.unwrap_or(Accuracy::ZERO),
             pb.accuracy.unwrap_or(Accuracy::ZERO),
         ];
-        let reach = ops.coincidence(pa.accuracy, pb.accuracy);
+        let (acc_a, acc_b) = (widened(pa.accuracy, ta.1), widened(pb.accuracy, tb.1));
+        let reach = ops.coincidence(acc_a, acc_b);
         let kinds = [SurfaceKind::of(sa), SurfaceKind::of(sb)];
         // No closed form here: the pair is dropped when its faces provably cannot touch
         // (`apart`, a few hundred box tests), else the general intersector (73 row SM9)
@@ -1612,15 +1645,12 @@ fn pairs(
             let (wa, wb) = (one_period(sa, ua), one_period(sb, ub));
             let seams = [seams(face_a, wa), seams(face_b, wb)];
             let within = res.approx();
-            let traced = general::intersect(sa, &wa, sb, &wb, acc, res, within, budget, stop)
+            let (na, nb) = (&*ta.0, &*tb.0);
+            let traced = general::intersect(na, &wa, nb, &wb, acc, res, within, budget, stop)
                 .map_err(|e| BooleanError::of_ssi(e, fa, fb, kinds))?;
             Found::traced(traced, res, seams).map_err(|e| BooleanError::of_ssi(e, fa, fb, kinds))?
         };
-        let worst = if pa.accuracy >= pb.accuracy {
-            pa.accuracy
-        } else {
-            pb.accuracy
-        };
+        let worst = if acc_a >= acc_b { acc_a } else { acc_b };
         let overlaps: Vec<Overlap> = found_here
             .coincident
             .into_iter()
