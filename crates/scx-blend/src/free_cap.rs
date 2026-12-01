@@ -36,7 +36,7 @@
 //! **Cost.** Only an end that was refused before reaches it: the vertex's edge count first,
 //! then row `BL14h`'s test, the cap, one box query and one closed-form test per face found.
 
-use scx_brep::{Brep, EdgeId, VertexId};
+use scx_brep::{Brep, EdgeId, FaceId, VertexId};
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::vector2d::Point2;
@@ -60,6 +60,19 @@ pub(crate) fn free_cap(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId) -> Opti
     let [b] = c.blended() else { return None };
     if *b != e || !corner::plane_round(body, e) {
         return None;
+    }
+    // two plane end faces are row BL14h's cut; the free cap takes a two-end-face end only
+    // where an end face is curved (row BL38a)
+    let faces: Vec<FaceId> = body.edge(e)?.fins().map(|f| f.face).collect();
+    let supports: [FaceId; 2] = faces.try_into().ok()?;
+    if let Some((_, ends)) = corner::two_end_faces(body, c.others(), supports) {
+        let planar = |f: FaceId| {
+            body.face(f)
+                .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
+        };
+        if ends.iter().all(|&f| planar(f)) {
+            return None;
+        }
     }
     let cap = corner::cap(body, plan, v, e)?;
     let tol = body.resolution().approx().mm();

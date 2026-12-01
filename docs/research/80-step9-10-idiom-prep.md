@@ -11804,8 +11804,11 @@ free cap: the round's section square to the edge, a new plane face, with the fla
 rest. scx now builds the same cap, and it meets the truth (V = 9763.665663, w = 63). There are
 three changes in `free_cap.rs` and one in `overflow.rs`:
 
-- `free_cap` no longer refuses an end because it has two end faces. A two-end-face end is no
-  longer kept off the free cap: the clearance proof alone now decides it.
+- `free_cap` takes a two-end-face end where one of the two end faces is curved (3369's wall
+  and half cylinder). Two plane end faces stay with BL14h's cut, so each case keeps one
+  implementation. The full difftest caught this rule being too wide: with no exclusion at
+  all, `defeature_replay`'s `delete_a_round_ending_on_a_ridge` input round (a plane-plane
+  BL14h end) switched to a capped round with 2 faces.
 - A spoke that is not split is no longer refused outright. It is accepted when no other edge of
   its support face (other than the round's own edge and the spoke's next edge) has a box that
   meets the spoke segment's box. The Triangle's tolerance is now the body's resolution.
