@@ -7,14 +7,15 @@
 //! the same integral over the part kept:
 //!
 //! - the rod about the axis, radius `5.5`, cuts the walls along helices: outside it
-//!   `turns pi (36 - 30.25)`; not built yet (a named refusal, see its test);
+//!   `turns pi (36 - 30.25)`;
 //! - the plane `y = 1.5` cuts them along rulings: below it `5.5 int clamp(1.5 - theta / pi,
 //!   0, 1) d theta` over the turn, `5.5 pi`, and the same above.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use core::f64::consts::PI;
 
-use scx_boolean::{BooleanError, BooleanOp, BooleanUnsupported, boolean};
+use scx_bodyq::{PointClass, classify_point};
+use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_make::{Screw, Walls, block, cylinder, screw};
@@ -123,9 +124,8 @@ fn assert_cut(what: &str, got: &Brep, want: f64) {
 /// A rod about the axis, radius `5.5`, cuts the walls along helices, which leave their faces
 /// at the wall's end, at a piece's break and at the rod's seam (`BO32b`). Under a turn both
 /// wall cuts build, certified, with the closed form's volume (`turns pi (36 - 30.25)`
-/// outside the rod). At a whole turn the helices are found as well, and the rod's parts are
-/// then placed by a body query whose ray meets a screw wall: refused by name, naming the
-/// wall, never a wrong body.
+/// outside the rod). At a whole turn the rod's parts are placed by a body query whose ray
+/// meets a screw wall's certified net within its bound (`BO32c`), and the cut builds too.
 #[test]
 fn a_rod_about_the_axis_cuts_the_walls_along_helices() {
     for walls in [Walls::Pieces, Walls::Joined] {
@@ -136,19 +136,48 @@ fn a_rod_about_the_axis_cuts_the_walls_along_helices() {
             0.75 * PI * (36.0 - 30.25),
         );
         let t = thread(walls, 1.0);
-        let mut scratch = Scratch::new();
-        let stop = Stop::new();
-        let settings = Settings::new();
-        let doc = Document::default();
-        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-        let e = boolean(&t, &rod(5.5), BooleanOp::Subtract, &mut cx).unwrap_err();
-        assert!(
-            matches!(
-                e,
-                BooleanError::Unsupported(BooleanUnsupported::Nurbs { .. })
-            ),
-            "{walls:?} 1: {e:?}"
+        assert_cut(
+            &format!("{walls:?} 1"),
+            &run(&t, &rod(5.5), BooleanOp::Subtract),
+            PI * (36.0 - 30.25),
         );
+    }
+}
+
+/// Points classify against the thread by the walls' certified nets (`BO32c`): a body query's
+/// ray meets a screw wall's net within its bound, so each point's answer is the closed
+/// form's. At the half turn (`x < 0` on `z = 0`) the thread fills `1 <= y <= 2` for `5 <= r
+/// <= 6`; a quarter turn either way of it (`x = 0`, `z = +-5.5`) it fills `0.5 <= y <= 1.5`
+/// on one side and `1.5 <= y <= 2.5` on the other, so of `y = 1.2` exactly one is inside.
+#[test]
+fn points_classify_against_the_walls_nets() {
+    for walls in [Walls::Pieces, Walls::Joined] {
+        let t = thread(walls, 1.0);
+        let inside = |p: [f64; 3]| {
+            let class = classify_point(
+                &t,
+                Point3::new(p[0], p[1], p[2]),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap_or_else(|e| panic!("{walls:?} {p:?}: {e:?}"));
+            match class {
+                PointClass::In(r) => r != t.outside().id(),
+                PointClass::On(e) => panic!("{walls:?} {p:?}: on {e:?}"),
+                _ => panic!("{walls:?} {p:?}: {class:?}"),
+            }
+        };
+        assert!(inside([-5.5, 1.5, 0.0]), "{walls:?}: in the half turn");
+        for p in [
+            [-5.5, 0.5, 0.0],
+            [-5.5, 2.5, 0.0],
+            [-4.5, 1.5, 0.0],
+            [-6.5, 1.5, 0.0],
+        ] {
+            assert!(!inside(p), "{walls:?} {p:?}: outside the half turn");
+        }
+        let (a, b) = (inside([0.0, 1.2, 5.5]), inside([0.0, 1.2, -5.5]));
+        assert!(a != b, "{walls:?}: a quarter turn either way ({a}, {b})");
     }
 }
 

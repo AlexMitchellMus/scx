@@ -1,18 +1,23 @@
 // Written for solidcorex. Apache-2.0.
 //! The small closed forms the three steps share: coincidence, a face's foot, an edge's
-//! foot, the ray against a box.
+//! foot, the ray against a box, the surface a ray is cast against.
+
+use std::borrow::Cow;
+use std::sync::Arc;
 
 use scx_brep::{Brep, Edge, EdgeShape, Entity, Face, UvSide};
 use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Recorded;
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::interval::{round_down, round_up};
 use scx_num::units::{Accuracy, coincident};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
+use scx_surface::Surface;
 
 use crate::error::{BodyqDefect, BodyqError, BodyqUnsupported};
 
@@ -27,6 +32,30 @@ pub(crate) fn coincidence(body: &Brep, acc: Option<Accuracy>) -> f64 {
         Accuracy::ZERO,
     )
     .mm()
+}
+
+/// The surface a ray is cast against for a face on `surface` over its uv box `uv`, and the
+/// gap that adds (`BO32c`). A procedural face is read through its net, as the Boolean's
+/// face-face stage reads it (BO32) and as the pin reads its screw walls (they are their
+/// nets there, for every caller whose tolerance is at or above the bound): the net and the
+/// definition share their `uv`, and the net's bound holds where its knots' box covers `uv`.
+/// The read is taken only when the bound is within `zone`, so wherever the ray comes within
+/// the face's own coincidence of the definition it comes within `zone` of the net, which
+/// the net's search reports (a crossing, or a touch the ray reads as unclean). Any other
+/// surface, or a net past `zone` or short of `uv`, is read as itself with no gap (a
+/// procedural one is then refused by the intersector's own name).
+pub(crate) fn cast_as<'s>(
+    surface: &'s Surface,
+    uv: &Extent2d,
+    zone: f64,
+) -> (Cow<'s, Surface>, f64) {
+    if let Surface::Procedural(p) = surface
+        && let Some((net, bound)) = p.net_over(uv)
+        && bound <= zone
+    {
+        return (Cow::Owned(Surface::Nurbs(Arc::new(net.clone()))), bound);
+    }
+    (Cow::Borrowed(surface), 0.0)
 }
 
 /// The accuracy of a recorded bound.
