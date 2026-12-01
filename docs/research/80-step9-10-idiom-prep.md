@@ -12948,8 +12948,8 @@ estimate.
   already; the same cross-check could be added there later at no cost.
 
 **Work.** None added on any path but one interval sum per contract over the solid regions' shells
-(a few additions). Instructions, `t_booleans` (scx-difftest), main box, one pinned core, back to back:
-XT12G_PERF
+(a few additions). Instructions:u, `t_booleans` (scx-difftest), main box, each run pinned to its own core:
+main 6.18272e12, branch 6.18253e12 (-0.003%, run-to-run noise; no change).
 
 **Tests.** Added: `scx-check` `contract::the_proved_volume_holds_the_true_volume` (the block, cylinder,
 frustum, sphere and torus closed forms at the origin, tilted and far lie in `Proved::volume`; on three
