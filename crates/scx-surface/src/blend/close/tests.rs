@@ -7,6 +7,7 @@
 use std::sync::Arc;
 
 use scx_curve::{Curve, Curve2, Ellipse, Line, Line2};
+use scx_num::fmath::{cos, sin};
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
@@ -73,12 +74,11 @@ impl Tee {
         let (big, out) = (self.big, self.big + self.r);
         let mut psi = t;
         for _ in 0..60 {
-            let f =
-                out * (2.0 * psi.sin() * t.cos() - psi.cos() * t.sin()) - big * t.sin() * t.cos();
-            let df = out * (2.0 * psi.cos() * t.cos() + psi.sin() * t.sin());
+            let f = out * (2.0 * sin(psi) * cos(t) - cos(psi) * sin(t)) - big * sin(t) * cos(t);
+            let df = out * (2.0 * cos(psi) * cos(t) + sin(psi) * sin(t));
             psi -= f / df;
         }
-        Point3::new(out * psi.sin(), out * psi.sin(), out * psi.cos())
+        Point3::new(out * sin(psi), out * sin(psi), out * cos(psi))
     }
 
     /// The feet of a ball centred at `c`, on each cylinder: `c` pulled in to radius `R`.
