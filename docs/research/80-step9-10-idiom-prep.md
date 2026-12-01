@@ -7089,3 +7089,92 @@ Test-input fix and a closed-form check; no library change. Only `crates/scx-diff
 
 - Blessed file: one line changes (ladder_021: "no edge at ..." to "plan_trace_trace_tangent_end"). The run reports 239 rows as before: built 160, unsupported 61, refused 17, differs 1.
 - No library code changed, so no work counts apply.
+
+## BL59 as built (11-30)
+
+**Built.** A remainder face narrower than the reach now drops onto the ridge of the two planes beside it, symmetrically. Before, one of its two edges was kept, so the other plane's face ended a sliver's width off its own plane. The change is `Insert::ridge` in `crates/scx-blend/src/insert.rs`, called from `consume` (row BL33) before `merge_edge`. It applies when `consume` removes a two-edge face and the faces beside the pair are two planes that meet. It then:
+- puts each end vertex where the planes' common line meets a third plane at that vertex, or else at the line's foot;
+- re-ends every other edge at those vertices;
+- replaces the kept edge with the line between the two new points, with its pcurves on both planes.
+
+It changes nothing (and returns `false`) when any of these holds: a face beside the pair is not a plane, the planes are parallel, an end would move further than the reach, or an edge at an end does not pass within the resolution of its new place. The only typed errors it raises are a spent budget or a stop. New truth tests are in `crates/scx-blend/tests/sub_reach.rs`.
+
+**What the pin does.** Probe: `blend` on a 30 x 2 x 10 block, both top edges, at 1 - d = g. The pin finishes through stitching with `remove_laminar_slivers` and tolerant edges (`fillet_executive/session/finish.rs`).
+- Chamfer:
+  - g ≤ 1e-5: one top vertex per end, on the top plane (y = 1 - g, z = 10), 7 faces. The volume printed is the true one.
+  - g = 3e-5: builds a body that its own check marks **invalid**.
+  - g = 1e-4 and 1e-3: 8 faces, exact.
+- Round: 7 faces up to 3e-5, then 8 faces, all valid.
+
+So the pin merges by tolerance, keeping one vertex, and fails at the edge of its band. We keep its idea (merge a sliver narrower than the tolerance) but not its asymmetric vertex or tolerant edge. The reason: scx records exact geometry, so a kept edge left off a face's plane is a real gap. That gap made the volume depend on the origin, and at g = 1e-5 it made the pcurve fail.
+
+**Was today's body within PR1i's rule?** At g = 1e-6 the merged vertex lies 2e-6 from one true top vertex and 0 from the other, inside the reach (2e-5). The volume was 1.5e-4 low. The band (reach x area of the faces whose boundary moved, about 2e-5 x 42 mm² = 8.5e-4) holds it. So it passed, but only because of how wide the band is. Its error is about 150 g and depends on where the body sits, because the gap strip is open. With the ridge the error is 30 g², the ridge's own prism (3e-11 at 1e-6), and it is symmetric.
+
+**Why g = 1e-5 built no body.** At that size the kept rail lies about 1.4e-5 off the other chamfer's plane, more than the 1e-5 resolution `pcurve_of` allows. So `merge_edge` failed with `blend_loop` ("a loop of face 7 does not close"), which `blend_with` does not pass on to `refit`, and no cause was named. The ridge puts the kept edge on both planes before the merge, so the case now builds: 7 faces, volume truth + 30 g² (3.0e-9).
+
+**Sweep** (g is the remainder's width short of the fit; "before" is today's main; each "after" build is a sound solid with the contract passing and bit-equal on a repeat):
+
+| case | g | before | after |
+|---|---|---|---|
+| wall, two equal chamfers (`#fit`) | 1e-6 | 7 faces, -1.5e-4 | 7 faces, +3.0e-11 (30 g²) |
+| | 1e-5 | blend_loop, no cause | 7 faces, +3.0e-9 |
+| | ≥ 1.5e-5 | 8 faces, exact | same |
+| wall, two equal rounds | ≤ 3e-6 | 7 faces, exact (tangent to the top, mismatch ~g²/2r) | same (not planes: no ridge) |
+| | 1e-5 | TooLarge, fits 0.99996 | same |
+| | ≥ 1.5e-5 | 8 faces, exact | same |
+| unequal chamfers 0.6 + (1.4 - g) | 1e-6 | -7.5e-5 | +7.2e-12 (7.5 g²) |
+| | 1e-5 to 2e-5 | blend_loop | 7 faces, +7.5 g² |
+| chamfer 0.6 + round (1.4 - g) | ≤ 1.5e-5 | exact | same |
+| | 2e-5 | TooLarge, fits 1.39995 | same |
+| one chamfer across the top (d = 2 - g) | 1e-6 | -7.5e-5 | +1.5e-11 (15 g²) |
+| | 1e-5 to 2e-5 | blend_loop | 6 faces, +15 g² |
+| one round across the top | ≤ 1.5e-5 | exact | same |
+| | 2e-5 | TooLarge | same |
+| one chamfer down a 1 mm plate's side (d = 1 - g) | 1e-6 | -1.5e-5 | +1.5e-11 |
+| | 1e-5 to 2e-5 | blend_loop | 6 faces, +15 g² |
+| one round down the plate's side | ≤ 1.5e-5 | +15 g² | same |
+| | 2e-5 | TooLarge | same |
+| every case | 2.5e-5, 1e-4 | 7-8 faces, exact | same |
+
+Ten cases that built no body without a cause now build. Four that were off by up to 1.5e-4 are now within 30 g². Rounds at the edge of the reach still refuse `TooLarge` by name, with a fit that builds. The tests check that this is what happens.
+
+**Decisions** (proposed rulings):
+1. *Drop to the ridge rather than keep one edge, build both vertices, or refuse.*
+   - For: each face stays on its own plane. The error is the ridge's prism (≤ 30 g², 1.2e-8 at the reach), not about 150 g, and it does not depend on the origin. Every vertex is within 1.5 g of its true place. It also fixes the g = 1e-5 failure for free.
+   - Against: the ridge sits g above the top plane, outside the input body, by at most the reach. Building both vertices keeps a face narrower than the resolution, which PR1i says cannot be held. Refusing loses a body that is correct within tolerance.
+   - Adversarial check: could the ridge lie far away when the planes are nearly parallel? Each end is limited to the reach, and the change is all-or-nothing (all checks pass before any write), so near-parallel planes fall back to today's behaviour.
+2. *Planes only.*
+   - For: a closed form (`intersect_two_planes` and `intersect_three_planes`). Rounds and planes meeting tangentially already agree to about g²/2r.
+   - Against: a chamfer meeting a cylinder or cone at a sliver keeps today's single-edge merge. Listed as Open.
+3. *The replay truth check is unchanged.* `#fit` now builds to its closed form (600 - 30 d², 1e-9) without any looser band, so PR1i's allowance is not needed there.
+
+**Sources.**
+- The pin: probe above; `finish.rs` stitch settings and `remove_laminar_slivers`.
+- The tolerant-modelling ideas in the public Parasolid and ACIS documentation (tolerant edges and vertices that absorb sub-tolerance gaps), from general knowledge, not re-read for this row. The ridge is the exact-geometry counterpart: it moves the vertex rather than widening a tolerance.
+- No permissive Rust kernel handles sub-reach blend remainders (truck and Fornjot have no chamfer merge), so none was read.
+
+**Work counts.** Taken with uncommitted side-channel counters (a file append inside `ridge`, removed before the commit).
+- Over the full scx-blend suite (234 tests), `ridge` ran 75 times: built 39, declined 36. It runs only after `consume` removes a face, so it adds no work on any other path.
+- Each call does closed-form plane intersections, one curve inversion per edge at its two vertices (lines and circles are closed form, so no budget), and two `pcurve_of` onto planes.
+- bbench (`--no-pin fillet chamfer`, release), with the ridge off and on: identical row for row (chamfer 27/0/0, fillet 32/6/0).
+
+**Tests.** `sub_reach.rs` (4 tests):
+- equal chamfers at g = 1e-6 and 1e-5: ridge vertices at (x, 1, 10 + g) to 1e-9, volume truth + 30 g²;
+- unequal chamfers: truth + 7.5 g²;
+- a chamfer across the top and down a plate: truth + 15 g²;
+- rounds at the reach: TooLarge, and the fit builds to 600 - 60 f² (1 - π/4).
+
+All check a sound solid, the contract, and a bit-equal repeat.
+
+**Bugs found.** g = 1e-5 (and the sweep's sliver chamfers up to 2e-5) failed with `blend_loop` and no named cause; this is fixed. The pin builds an invalid body for the wall chamfer at g = 3e-5 (pin side only; scx builds it exactly).
+
+**Changed rows.**
+- t_blend_replay: one row, `a_chamfer_too_large_is_refused_with_the_distance_that_builds#fit` from "differs volume 2.6e-7" to "built truth"; re-blessed.
+- t_fillets: no row changed by BL59. A bless on today's main moves four `22186-*#0` rows from `input` to `setback` whether or not the ridge is on, so main's file was already behind. It is left as on main (not re-blessed here).
+
+**Check tails.** `cargo fmt --all --check` clean; `cargo clippy -p scx-blend -p scx-difftest --all-targets -- -D warnings` finished clean; `cargo nextest run -p scx-blend` (full, unfiltered): "232 tests run: 232 passed (11 slow), 1 skipped"; t_blend_replay: "test result: ok. 1 passed"; t_fillets: "test result: ok. 1 passed; 0 failed; 1 ignored"; `xtask lint`: "lint: passed"; bbench as above.
+
+**Open.**
+- A sliver between a plane and a curved face (a chamfer meeting a cylinder at its fit) keeps the single-edge merge.
+- `blend_loop` from `merge_edge` is still not passed to `refit`, so a curved-face sliver past the resolution could still fail without a size named. A narrow route (Loop raised from `consume` mapped to Trim) would close that.
+- PR1i's "tolerance band" has no number; this write-up used reach x moved area. A ruling should fix one.
