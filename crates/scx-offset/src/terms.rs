@@ -31,7 +31,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::{BodyqError, ConvexAlong, convex_along};
-use scx_boolean::{BooleanOp, boolean};
+use scx_boolean::BooleanOp;
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, Face, FaceId};
 use scx_make::{block, cone, cylinder};
@@ -44,7 +44,7 @@ use scx_surface::Surface;
 use crate::error::OffsetError;
 use crate::regions::outward;
 use crate::round::fins;
-use crate::shell::Shelled;
+use crate::shell::{Shelled, solid_boolean as boolean};
 
 /// The angle below which two faces are tangent (no convexity).
 const SMOOTH: f64 = 1e-4;

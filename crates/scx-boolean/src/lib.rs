@@ -71,7 +71,7 @@ mod split_faces;
 mod trim;
 mod trim_dropped;
 
-pub use boolean::{BooleanOp, NoItems, boolean, combine};
+pub use boolean::{BooleanOp, NoItems, boolean, combine, manifold};
 pub use cells::{Faces, Membership, Rule};
 pub use error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported};
 pub use given::{Fact, Incidences, boolean_given};
