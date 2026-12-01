@@ -640,7 +640,7 @@ fn section(
 /// a plane square to the axis, or a cylinder or cone about it (each a line in every plane
 /// through the axis).
 /// Whether a vertex of `face` lies farther than `tol` from where it was in `before`.
-fn moved(before: &Brep, after: &Brep, face: FaceId, tol: f64) -> bool {
+pub(crate) fn moved(before: &Brep, after: &Brep, face: FaceId, tol: f64) -> bool {
     let Some(f) = before.face(face) else {
         return true;
     };

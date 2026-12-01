@@ -225,6 +225,15 @@ pub enum InsertError {
         /// Why.
         cause: CreaseError,
     },
+    /// The NURBS faces at a corner proved planes along NURBS lines (row `BL60`) were refused
+    /// their planes (a replacement the local operation does not support answers the corner's
+    /// [`InsertError::ViaSetback`] instead).
+    Flatten {
+        /// The corner's vertex (the first such corner, in plan order).
+        vertex: VertexId,
+        /// Why.
+        cause: scx_local::LocalError,
+    },
     /// A corner no builder here takes: a join onto a cliff other than a plane cliff
     /// (`BL12`), an end that runs out or
     /// a smooth end with no plane cap (`BL10`), or an end the geometry left to the corner step at a
@@ -447,6 +456,7 @@ impl InsertError {
             Self::Geom { cause, .. } => cause.kind(),
             Self::Mitre { cause, .. } => cause.kind(),
             Self::Crease { cause, .. } => cause.kind(),
+            Self::Flatten { cause, .. } => cause.kind(),
             Self::Trim { .. }
             | Self::CornerSolve { .. }
             | Self::Rib { .. }
@@ -469,6 +479,7 @@ impl InsertError {
             Self::Overflow(_) => "blend_overflow",
             Self::Unrolled { .. } => "blend_unrolled",
             Self::Crease { .. } => "blend_crease",
+            Self::Flatten { .. } => "blend_flatten",
             Self::Corner { .. } => "blend_corner",
             Self::RailsCross { .. } => "blend_rails_cross",
             Self::Crowded { .. } => "blend_crowded",
@@ -584,6 +595,10 @@ impl fmt::Display for InsertError {
             Self::Crease { chain, cause } => {
                 write!(f, "chain {chain}'s crease trim: {cause} (row BL36c)")
             }
+            Self::Flatten { vertex, cause } => write!(
+                f,
+                "the NURBS planes at the corner at {vertex:?} are not put on their planes: {cause} (row BL60)"
+            ),
             Self::Unbounded { edge, face } => write!(
                 f,
                 "the rail of edge {edge:?} on face {face:?} has no certified bound"
@@ -707,7 +722,9 @@ pub fn blend(body: &Brep, asks: &[BlendAsk], cx: &mut Cx<'_>) -> Result<Blended,
 ///   [`InsertError::Crowded`], and a [`InsertError::Geom`] of [`GeomError::NeedsFitter`],
 ///   [`GeomError::RibNeedsGeneral`] or [`GeomError::RibTrace`]. A pass with a round ending
 ///   on two end faces (row `BL14h`) that cannot finish answers that corner's
-///   [`InsertError::ViaSetback`] ([`SetbackWhy::Crowded`]), as before the row.
+///   [`InsertError::ViaSetback`] ([`SetbackWhy::Crowded`]), as before the row. A corner
+///   on NURBS planes put on their planes (row `BL60`) whose flat pass is refused, or whose
+///   flat corner does not close, answers its [`SetbackWhy::NotPlanar`], as before the row.
 /// - [`InsertError::Plan`] and [`InsertError::Geom`] for the plan's and the faces' causes;
 ///   [`InsertError::Fill`] for a setback corner's hole or fill refused other than by name;
 ///   [`InsertError::Unbounded`] for a rail with no certified bound.
@@ -900,6 +917,49 @@ fn blend_once(
     let mut budget = cx.budget();
     let plan = plan(body, asks, tolerance, &mut budget, cx.stop).map_err(InsertError::Plan)?;
     let routes = route(body, &plan, asks, opts);
+    // row BL60: corners refused NotPlanar only because their supports are NURBS planes along
+    // NURBS lines are blended on the body with those faces put on their planes; the faces
+    // stay NURBS planes no more, so the second call finds none
+    let with = crate::flat::corner_flats(body, &plan, &routes, &mut budget, cx)?;
+    let first_flat = plan.corners().iter().zip(&routes).find_map(|(c, (_, r))| {
+        matches!(
+            r,
+            CornerRoute::ViaSetback {
+                why: SetbackWhy::NotPlanar,
+                ..
+            }
+        )
+        .then(|| c.vertex())
+    });
+    // a flattened pass that cannot finish (a refusal, or a corner of the flat body that
+    // does not close) leaves the corners to the path before the row: they answer the
+    // NotPlanar refusal they had; a spent budget or a stop is answered as it is
+    if let Some(vertex) = first_flat
+        && !with.is_empty()
+    {
+        let flat = match crate::flat::flatten(body, &with, tolerance.mm(), cx) {
+            Ok(flat) => flat,
+            Err(cause) if cause.kind() == ErrorKind::Unsupported => None,
+            Err(cause) => return Err(InsertError::Flatten { vertex, cause }),
+        };
+        if let Some((flat, first)) = flat {
+            match blend_once(&flat, asks, opts, cx) {
+                Ok(Blended { done, made, fills }) => {
+                    let changes = first.then(done.changes, &done.body, |o| o);
+                    let report = reported(&done.body, budget.used() + done.report.work);
+                    return Ok(Blended {
+                        done: Done::new(done.body, changes, report),
+                        made,
+                        fills,
+                    });
+                }
+                Err(e)
+                    if e.kind() == ErrorKind::Unsupported
+                        || matches!(e, InsertError::CornerSolve { .. }) => {}
+                Err(e) => return Err(e),
+            }
+        }
+    }
     if !routes
         .iter()
         .any(|(_, r)| *r == CornerRoute::Built(CornerEvent::Mixed))
