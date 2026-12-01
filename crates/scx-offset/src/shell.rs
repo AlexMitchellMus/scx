@@ -58,7 +58,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_boolean::{BooleanOp, Fact, Incidences, boolean_given};
+use scx_boolean::{
+    BooleanError, BooleanOp, Fact, Incidences, NoItems, boolean, boolean_given, manifold,
+};
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{
     Brep, Changes, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceRecord, Fin,
@@ -580,11 +582,25 @@ pub(crate) fn by_boolean(
     };
     let done =
         boolean_given(a, b, BooleanOp::Subtract, &facts, cx).map_err(OffsetError::Boolean)?;
+    manifold(&done.body).map_err(OffsetError::Boolean)?;
     Ok(Done::new(
         done.body,
         done.changes,
         Report::empty(work.saturating_add(done.report.work)),
     ))
+}
+
+/// The Boolean `a op b` for an offset or a shell, which is a manifold solid: a result with
+/// an edge contact (an edge of more than two fins, D5) is refused by name (`BO31c`).
+pub(crate) fn solid_boolean(
+    a: &Brep,
+    b: &Brep,
+    op: BooleanOp,
+    cx: &mut Cx<'_>,
+) -> Result<Done<NoItems>, BooleanError> {
+    let done = boolean(a, b, op, cx)?;
+    manifold(&done.body)?;
+    Ok(done)
 }
 
 /// Whether the offset's refusal is a change of topology the plane reading may settle.
