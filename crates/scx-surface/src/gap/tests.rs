@@ -1330,3 +1330,78 @@ fn a_many_knot_edge_off_a_nurbs_plane_is_its_height() {
         }
     }
 }
+
+/// A pcurve along the kink of a degree-one surface (`BL16p`, the lofted walls of the 1080
+/// basins): `S` bilinear on two spans in `u`, `o + (u, v, u v)` left of `u = 1` and
+/// `o + (u, v, v (2 - u) + (u - 1)(1 - v))` right of it, only C0 across the line. The
+/// pcurve runs along `u = 1` within a few ulps either side, as a fitted one does, so every
+/// piece's box holds the line. The edge is the line's image, `o + (1, t, t)`, written as a
+/// cubic on 128 spans (its control points at the Greville abscissae): the gap is zero up to
+/// the rounding. On the Lipschitz bound alone, `|D'|` enclosed in the curve's basis form
+/// (wide with the control points' size over the span's length) shrank each piece's bound
+/// only as fast as its length squared times that width: tens of thousands of points.
+/// Piece by piece, each side's polynomial continued over the box, the chord bound takes the
+/// curve's second hodograph instead, and the allowance is proved at once.
+#[test]
+fn a_pcurve_along_a_degree_one_kink_is_bounded_piece_by_piece() {
+    use scx_curve::Curve2;
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    let o = [50.0, -30.0, 40.0];
+    let at = |p: [f64; 3]| [o[0] + p[0], o[1] + p[1], o[2] + p[2]];
+    let u = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 2.0]).unwrap();
+    let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let pts = [
+        [0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [1.0, 1.0, 1.0],
+        [2.0, 0.0, 1.0],
+        [2.0, 1.0, 0.0],
+    ]
+    .map(at)
+    .to_vec();
+    let s = Surface::Nurbs(Arc::new(
+        NurbsSurface::new(u, v, Net::new(3, 2, pts).unwrap(), None).unwrap(),
+    ));
+    let e = 4.0 * f64::EPSILON;
+    let p = Curve2::Nurbs(Arc::new(
+        NurbsCurve::new(
+            KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap(),
+            vec![
+                [1.0, 0.0],
+                [1.0 + e, 1.0 / 3.0],
+                [1.0 - e, 2.0 / 3.0],
+                [1.0, 1.0],
+            ],
+            None,
+        )
+        .unwrap(),
+    ));
+    let n: u32 = 128;
+    let mut knots = vec![0.0; 4];
+    knots.extend((1..n).map(|i| f64::from(i) / f64::from(n)));
+    knots.extend([1.0; 4]);
+    let greville: Vec<[f64; 3]> = (0..knots.len() - 4)
+        .map(|i| {
+            let x = (knots[i + 1] + knots[i + 2] + knots[i + 3]) / 3.0;
+            at([1.0, x, x])
+        })
+        .collect();
+    let c = Curve::Nurbs(Arc::new(
+        NurbsCurve::new(KnotVector::new(3, knots).unwrap(), greville, None).unwrap(),
+    ));
+    let allowance = 5e-6;
+    let mut budget = Budget::new(10_000_000);
+    let b = pcurve_edge_gap(
+        &s,
+        &p,
+        &c,
+        &over(0.0, 1.0),
+        Aim::Against(allowance),
+        &mut budget,
+        &Stop::new(),
+    );
+    assert_eq!(b.map(|b| b.exceeds(allowance)), Ok(Some(false)));
+    assert!(budget.used() < 5_000, "{} points", budget.used());
+}
