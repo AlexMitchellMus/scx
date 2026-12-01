@@ -14912,20 +14912,19 @@ built" and "87 QK3 as found". In short:
 
 Parity first: the 14 fillets rows the pin builds where scx refused with `Crowded` (setback) or `blend_rails_cross`.
 
-**Built.** A two-end-face end (rows `BL14h`, `BL14j`) needs `P`, the point where the end faces' shared edge `x` meets the round. On some bodies the curve-surface intersection finds no single crossing there: `x` touches the round at a rail's end (a drafted peg's cone circle), or the crossing lies past `x`'s bounded domain. `Ctx::round_cuts` now falls back to the rail ends. The rail end that lies on the other end face's surface (within the end reach) is `P`, so the end is the one cut on the other face, rail end to rail end, as in `BL14j`. That one cut is marched where the certified cut gives none (row `BL7r`'s two-point march, Sampled, `Owed::RibTrace`; nets march since `BL7s`). This matches the pin's Nx1 end (`fillet_corner/topology/nx1_end.rs`), which caps on the face holding both side edges.
+**Built.** At a two-end-face end (rows `BL14h`, `BL14j`), the end faces' shared edge `x` can cross the round at a rail end. The end is then one cut on the other face, from rail end to rail end. On a net round that cut is marched (row `BL7r`'s two-point march, Sampled, `Owed::RibTrace`). Row `BL7s` keeps a net's marched rib inside the end face's uv box. The one cut is the exception: `OnFace::Extended` lets it run on the face's surface past the face. This is the pin's Nx1 end (`fillet_corner/topology/nx1_end.rs`), which extends the end face to cover the round. Every other end rib stays `OnFace::Within`.
 
-- For: no new Owed kind, because the march is the existing ported method. The fallback runs only where the intersection already refused, so rows that built before take the same path.
-- Against: the rail-end test is a point-on-surface check, not a crossing proof. Exactly one rail end must lie on the other surface; both or neither still refuse as `Crossing`. A body where a rail end lies on the other face's surface by chance, away from `x`, would take one cut where two were right. The mass check is the guard, and no corpus row shows this.
+- For: there is no new Owed kind, because the march is the existing ported method. The exception covers only the one-cut path, where both ends of the rib are fixed rail ends on the face's surface.
+- Against: nothing bounds how far past the face the rib may run. The pin bounds its extension by 7.5 x radius (`find_surface_extension_dist_at_corner`). Here the march between two fixed ends is the bound, and the mass check is the guard. No corpus row runs far.
+- I also tried a fallback for an `x` that gives no single crossing: `P` taken at the rail end that lies on both end faces. It moved no row. On `report-drafted-peg-front-and-concave-rounds-together-r2` it turned the refusal into a `blend_trim` failure, because `P` lies past `x`'s bounded edge and `x` cannot be trimmed to it. On `report-drafted-peg-front-round-r2` both rail ends lie on both faces. So the fallback was dropped.
 
-**Rows moved** (now `built sampled owed=RibTrace`; no truth, so judged against the pin's mass, which they match to the printed digits): `15505-chamfer-end-cap-between-two-faces-of-one-cylinder#3` (V 4819.076629), `15505-chamfer-end-cap-on-one-cylinder-face#3` (V 4820.062314).
+**Rows moved** (now `built sampled owed=RibTrace`; there is no truth, so they are judged against the pin's mass, which they match to the printed digits): `15505-chamfer-end-cap-between-two-faces-of-one-cylinder#3` (V 4819.076629) and `15505-chamfer-end-cap-on-one-cylinder-face#3` (V 4820.062314).
 
 **Still refused (Open).**
-- `14755-round-between-cone-and-plane-chamfers#0`: the one cut builds, but the round's far end (face 0) needs the net march, which declines there.
-- `report-drafted-peg-front-round-r2#3`: neither rail end tests on the other cone within reach (tangent contact); this needs the pin's extended end-face surface (7.5 x radius).
-- `report-drafted-peg-front-and-concave-rounds-together-r2#3`: `P` is found, but the analytic march declines.
-- `4365`, `4369`: overflow of a multi-edge chain (row `BL16`).
-- The 7 `blend_rails_cross` rows: the Mixed corner's Insert topology (pin `blend_corner/mixed.rs`, `fillet_corner/topology/mixed.rs`) is not ported. Its size is well past this task.
+- `14755-round-between-cone-and-plane-chamfers#0` and both drafted-peg rows: `x` gives no single crossing. The pin's extended end-face surface with its own crossing is the port still owed.
+- `4365` and `4369`: the overflow of a multi-edge chain (row `BL16`).
+- The 7 `blend_rails_cross` rows: the Mixed corner's Insert topology (pin `blend_corner/mixed.rs`, `fillet_corner/topology/mixed.rs`, `mixed_3x2.rs`, about 2,800 lines) is not ported.
 
-**Work counts** (instructions:u, filtered `SCX_FILLETS_ONLY`, one pinned core, twice each, main 95bfb69b vs branch). Between-two-faces: 5,596,931,195 and 5,596,931,323 vs 6,181,911,113 and 6,181,910,180. On-one-face: 4,937,597,978 and 4,937,597,212 vs 5,544,919,839 and 5,544,917,971. The added roughly 0.6e9 is the body now built and checked where main refused; no other row's path changes.
+**Work counts** (instructions:u, filtered `SCX_FILLETS_ONLY`, one pinned core, twice each, main vs branch; first version, before the merge with `BL7s`). Between-two-faces: 5,596,931,195 and 5,596,931,323 vs 6,181,911,113 and 6,181,910,180. On-one-face: 4,937,597,978 and 4,937,597,212 vs 5,544,919,839 and 5,544,917,971. The extra 0.6e9 or so is the body that is now built and checked where main refused. No other row's path changes.
 
-**Tests.** No new truth test: the moved rows have no truth, and a closed-form body that reaches the fallback was not found in the time box. The two re-blessed fillets rows are the guard. No test was removed.
+**Tests.** There is no new truth test, because the moved rows have no truth. The two re-blessed fillets rows are the guard. No test was removed.
