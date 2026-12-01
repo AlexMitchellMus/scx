@@ -8795,3 +8795,137 @@ EC3 trigger matrix (research by @N3MI). `crates/scx-offset/tests/ec3_matrix.rs` 
 **EC1 Open shapes.** Run as cells: thicken of a seamed cylinder sheet T (the closed turned sheet R `Sheet`); stitch of a closed turned sheet into a solid T; a drafted block T (frustum closed form); a dome on a chamfered block, and its closed shell, T (core by exact integration of the chamfer planes plus the spherical cap); the neck on a cylinder R `Nurbs`; a ball cut by a plane with a hole 1e-4 from the rim builds and its shell is R `TopologyChanges`; the area of arc segments from 0.1 to 2 pi - 1e-3 radians equals its closed form to 1e-12. The thicken of a split closed loft has no scx operation to split a sheet, so it is the seamed cylinder sheet instead.
 
 **Work counts.** No existing code path changed: none added.
+
+## OF16 as built (12-01)
+
+Branch `of16`. One change in `scx-local` (`replace.rs`): a cone's pole that the new surfaces
+leave off the body is dropped, not refused. One truth label fixed in the offset replay. The
+ringed countersink at ±2 stays refused, now with the reason recorded.
+
+**The four cases, each with its closed-form truth.**
+
+| Case | Truth | Before | Here |
+|---|---|---|---|
+| Half cone (radius 3, height 5, apex on the cut y = 0) shelled 0.3 | `7.5 pi - B(3 - 0.3 sqrt 1.36, 0.3, 0.3)` | `Replace(Collapsed)` | built, Certified |
+| Same, cut moved in 0.3 | `B(3, 0, 0.3)` | `Replace(Collapsed)` | built, Certified |
+| Countersink cone moved out 3.5 (past the well's foot) | `19200 - 64 pi - (pi h / 3 (R^2 + 2R + 4) - 4 pi h)`, with `R = 8.5 - 3.5 sqrt 2` and `h = 6.5 - 3.5 sqrt 2` | `TopologyChanges` (the well), truth label `refuse` | still `TopologyChanges` naming the well; label now `vol` |
+| Ringed countersink (cone from radius 3.99) moved ±2 | two different bodies, so no single truth | `TopologyChanges` (ring at -2, cone at +2) | refused, label stays `refuse` |
+
+`B(r0, z0, a)` is the volume of the cone of radius `r0 - 0.6 z` beyond the plane y = `a`, from
+z = `z0` up: `(F(r0 - 0.6 z0) - F(a)) / 0.6`, where
+`F(r) = r^3/3 acos(a/r) - (2a/3) r sqrt(r^2 - a^2) + (a^3/3) ln(r + sqrt(r^2 - a^2))`. That is
+the integral of the cap area `r^2 acos(a/r) - a sqrt(r^2 - a^2)`. EC3's Simpson value agrees to
+1e-14.
+
+**Half cone: the pole leaves the body (`Work::pole_leaves`, `Placing::Leaves`).** Whether the
+cut moves in or the shell moves every face in, the new cone's apex (0, 0, 5 - 0.3·k) lies on the
+air side of the new cut plane y = 0.3. So the apex is no point of the body. The cone face ends
+on the cut along one hyperbola, and the old apex vertex becomes an ordinary point on it.
+
+Before, `Work::plan` refused any collapsed edge whose vertex had to be placed by a hit. Now that
+vertex is accepted in one shape only, all checked exactly on the new surfaces:
+- the collapsed edge's fins are on one face whose old and new surfaces are both cones;
+- the vertex's two other edges are both non-collapsed, and both run between that cone and one
+  face whose new surface is a plane;
+- the new apex (`lone_point`) lies on the plane's air side by more than the intersection
+  tolerance. The air side is the outward normal, read from which side of the face is solid.
+
+The vertex then goes to the foot of the new apex on the section curve of its edges. The two
+edges keep their own pieces of the section. The collapsed edge is removed with its loop uses.
+Anything else keeps `Collapsed`. That includes an apex on the plane, which is the lone pole's
+case, and an apex on the material side, which would make the pole a point inside the plane
+face and so change the topology.
+
+The pin does not build this case (EC3 found it). This is our own placement, rewritten from
+`Placing::Lone`'s use of the new cone's pole.
+
+- For: exact tests on the new surfaces only (a pole point, a plane side). The change touches
+  only the former error path. One placement covers both the shell and the cut moved in.
+- Against: only a cone pole between two edges on one plane. A pole between two different faces,
+  or on a curved face, stays refused.
+- Adversarial: the apex within tolerance of the plane is refused (a degenerate join, not a
+  leave). Moving the cut out (apex on the material side) stays refused (test). A pole on
+  a sphere or torus never reaches the check, because the old and new surfaces must both be
+  cones. The two edges' curves meet at the foot because they are pieces of one section and
+  the foot is on that section, so no gap is left.
+
+**Countersink at 3.5: truth label fixed, still unsupported.** Past d = 4.5/sqrt 2 the moved cone
+meets the block's floor before the well's wall, so the well face closes. Two readings agree on
+the body:
+- the winding of the moved faces;
+- deleting the well face and then moving the cone.
+
+That body is the block less the hole and the frustum under the moved cone, radius `R` on the
+floor to 2, height `h`. So OF10's ruling holds: one offset exists, and the row's label moves
+from `refuse` to that volume.
+
+It is not built here. Building it needs the well face to vanish inside the join (a
+topology-change event), and the delete route stops at `delete_faces` (`GapDoesNotClose`,
+`NoMeet` in `ring()`). So the row stays `unsupported:TopologyChanges`, naming the well. The pin
+refuses it as `FaceCloses` naming the same face.
+
+**Ringed countersink at ±2: refused on purpose.** Here the ring (the plane annulus from 3.99 to
+4 at z = 1.5) or the cone closes, and the two readings give different bodies:
+- Deleting the closing face and then moving the cone gives (i): the ring vanishes and the cone
+  meets the well wall. Probed (throwaway): -2 gives 18689.0948, and +2 gives 18902.8897.
+  - These equal `V(3.99) ∓ 2 pi (6 s_v ∓ J)` to 1e-15, with `s_v = 2 side / 1.99`,
+    `side = sqrt(1.99^2 + 4)` and `J = ((4^3 - 3.99^3)/3 - 3.99 (16 - 3.99^2)/2) / 0.995`.
+- Extending every face (`Join::Extend`) and resolving by winding gives a different body:
+  - at -2, the ring runs on outward and turns inside out;
+  - at +2, the cone vanishes and the ring spans radius 2 to 4.
+
+Which is meant is a choice the request does not make.
+
+- For keeping `refuse`: two valid bodies, and choosing one is a change of topology the caller
+  did not ask for. The pin refuses both as `FaceCloses` ("keeping the ring would turn it inside
+  out"), naming the ring at -2 and the cone at +2. scx's gate already names the same faces.
+- Against: (i) is the body a designer most likely means, and it is cheap to reach by delete
+  then move. A face-vanishing option could build it on request.
+- Adversarial: at -2 the vanishing face is the ring, but at +2 it is the cone itself (which (ii)
+  removes). A rule "drop the closing face" would pick (i) at -2 and (ii) at +2. Those are
+  different bodies from one rule, so no single rule is sound without the caller's word.
+
+**Work counts** (throwaway prints, not committed).
+- `pole_leaves` runs only where `Work::plan` used to return `Collapsed`, so cases that built
+  before do no added work.
+- Full offset replay: 0 calls before and after.
+- `scx-offset`, `scx-local` and `scx-blend` tests (630): 7 calls, 6 of them leaving. All are in
+  the half-cone tests (EC3's cells and the new file); the 7th is the cut moved out, refused.
+  Before, the same 7 replacements returned `Collapsed`.
+- Dropping the edge costs one pass over the loops of the cone face and the plane face.
+
+**Replay** (`offset_replay_count.txt` re-blessed). One row moves:
+`countersink-cone-moves-out-3.5-past-the-wells-foot` goes from `truth=refuse` to `truth=vol`.
+scx still lands `unsupported:TopologyChanges` and the pin lands `refused`. The pin tally moves one
+row from refused-as-truth (17) to refused (6). No scx row changes, and none is worse. The half
+cone is not in the replay; EC3 and `offset_half_cone.rs` hold it.
+
+**Tests.**
+- `offset_half_cone.rs` (new):
+  - the half cone shelled 0.3, and its cut moved in 0.3: each closed-form volume to 1e-9
+    relative, the checker's `Solid`, and equal record bytes on a second run;
+  - the cut moved out 0.3 stays refused.
+- Changed on purpose: `ec3_matrix` EXPECT "apex shell" and "apex offset", from `REFUSED Replace`
+  to `TRUTH` (the cells' truths are unchanged).
+- `t_offset_replay`: the 3.5 row's truth, from `Refuse` to `Vol`.
+- No test removed or weakened. OF10's
+  `a_countersinks_cone_moved_past_the_wells_foot_is_refused` still holds, because the row is
+  still not built.
+
+**Checks.**
+- fmt clean.
+- `clippy -p scx-local -p scx-offset -p scx-difftest --all-targets -D warnings` clean.
+- nextest `-p scx-offset -p scx-local -p scx-blend`: 630 passed.
+- `t_offset_replay`: passed, re-blessed.
+- `xtask lint`: passed.
+
+**Sources.**
+- The pin's countersink tests (`FaceCloses`) and its replace.
+- Rossignac and Requicha, "Offsetting operations in solid modelling" (CAGD 1986), offsets as
+  regularized erosions, for the readings of the ±2 case.
+
+**Open.**
+- The 3.5 row: a vanishing-face event in the join, or a `delete_faces` ring that closes
+  against the floor.
+- The ±2 rows, if a face-vanishing option is ever asked for.
+- Cone poles between two different faces.

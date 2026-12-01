@@ -221,8 +221,8 @@ fn cls(r: &Result<Brep, String>, want: f64, rel: f64) -> String {
 const EXPECT: &[(&str, &str)] = &[
     ("thicken seamed cylinder sheet", "TRUTH"),
     ("apex half cone", "TRUTH"),
-    ("apex shell", "REFUSED Replace"),
-    ("apex offset", "REFUSED Replace"),
+    ("apex shell", "TRUTH"),
+    ("apex offset", "TRUTH"),
     ("gap 1x sweep", "TRUTH"),
     ("gap 2x sweep", "TRUTH"),
     ("draft four box sides", "TRUTH"),
