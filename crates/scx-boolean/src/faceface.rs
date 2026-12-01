@@ -1892,6 +1892,30 @@ fn touch_end(points: &[Point], ends: [Option<usize>; 2]) -> bool {
     }
 }
 
+/// Whether both ends of the piece of `curve` over `t` are within coincidence of a boundary
+/// edge of `of` (each [`Place::Boundary`]).
+#[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
+fn along_ends(
+    ops: Operands<'_>,
+    ix: &Index,
+    of: Of<'_>,
+    curve: &Curve,
+    t: Extent1d,
+    acc: Option<Accuracy>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    for at in [t.min(), t.max()] {
+        if !matches!(
+            place(ops, ix, of, curve.point(at), acc, budget, stop)?,
+            Place::Boundary(_)
+        ) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// The kept pieces of one stage-2 span, into `out`.
 fn lying(
     ops: Operands<'_>,
@@ -1995,6 +2019,13 @@ fn lying(
         };
         let [Some(i), Some(j)] = ends else {
             if along.is_some() && touch_end(points, ends) {
+                continue;
+            }
+            // An open end is where the uv-box window cut the curve, not a point of the
+            // boundary. A piece within coincidence of a boundary edge over its whole length,
+            // its ends included, is a touch on that boundary (the pin's rule for a curve on a
+            // coplanar face; 04 SS4's depth rule): the boundary edge stands for it.
+            if along.is_some() && along_ends(ops, ix, of[0], curve, t, worst, budget, stop)? {
                 continue;
             }
             return Err(BooleanError::Defect(BooleanDefect::LooseSpan {

@@ -326,7 +326,13 @@ pub(super) fn controls(
             _ => Vec3::new(Ser::lift(0.0), Ser::lift(0.0), Ser::lift(0.0)),
         })
     };
-    let (c1, c2) = (jet(&p1), jet(&p2));
+    let (mut c1, mut c2) = (jet(&p1), jet(&p2));
+    // the top jet along the normal only (`section::onto_normal`, row BL56)
+    let [m1, m2] = sol.feet.m;
+    for (c, m) in [(&mut c1, m1), (&mut c2, m2)] {
+        let top = c.get_mut(n).ok_or(Fail::Over)?;
+        *top = m * m.dot(*top);
+    }
     if !c1
         .iter()
         .chain(&c2)
@@ -336,7 +342,6 @@ pub(super) fn controls(
     }
 
     // the weight's series along the spine parameter, from the cosine between the radii (the normals' dot product, free of the feet's travel)
-    let [m1, m2] = sol.feet.m;
     let cos = m1.dot(m2);
     let ws = memo.weight_series(n, cos.c).ok_or(Fail::Over)?;
     let form = form_in(n, Ser::of(ws));

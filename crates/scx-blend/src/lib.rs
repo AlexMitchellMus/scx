@@ -75,8 +75,10 @@ mod angle;
 mod chain;
 mod closed;
 mod corner;
+mod crease;
 mod error;
 mod fill;
+mod free_cap;
 mod geom;
 mod insert;
 mod leave;
@@ -94,6 +96,7 @@ pub use corner::{
     BlendOptions, ChamferCorner, ContinuityDemand, CornerError, CornerEvent, CornerRoute,
     EdgeSetback, Fallback, SetBack, SetbackError, SetbackWhy, TurnKind, classify, setbacks,
 };
+pub use crease::CreaseError;
 pub use error::{PlanError, TraceError};
 pub use fill::{
     FillContinuity, FillError, SetbackFill, SmoothFill, g1_scale, setback_fill, setback_fill_g2,
