@@ -194,21 +194,51 @@ impl Ser {
         let n = self.n;
         let mut r = Self::constant(Ivl::from(1.0) / self.c[0], n);
         let r0 = r.c[0];
-        for (i, j) in powers(n).skip(1) {
+        // the sum runs over (gi, gj) in the same order as ever (gi, then gj), each term
+        // read at its index: a zero term adds nothing, so skipping one keeps every bit
+        for (k, (i, j)) in powers(n).enumerate().skip(1) {
             let mut sum = ZERO;
             for gi in 0..=i {
                 for gj in 0..=j {
                     if gi + gj == 0 {
                         continue;
                     }
-                    sum = plus(sum, times(self.at(gi, gj), r.at(i - gi, j - gj)));
+                    let (Some(&x), Some(&y)) =
+                        (self.c.get(index(gi, gj)), r.c.get(index(i - gi, j - gj)))
+                    else {
+                        continue;
+                    };
+                    if !is_zero(x) && !is_zero(y) {
+                        sum = plus(sum, x * y);
+                    }
                 }
             }
-            r.set(i, j, neg(times(r0, sum)));
+            if let Some(c) = r.c.get_mut(k) {
+                *c = neg(times(r0, sum));
+            }
         }
         r
     }
 }
+
+/// The degree and the `ds` power of each index's term, in index order (`powers(MAX)`).
+#[allow(
+    clippy::indexing_slicing,
+    reason = "a const block cannot call get_mut; index(i, j) < LEN for i + j <= MAX, and a miss fails the build"
+)]
+const TERMS: [(usize, usize); LEN] = {
+    let mut t = [(0, 0); LEN];
+    let mut d = 0;
+    while d <= MAX {
+        let mut j = 0;
+        while j <= d {
+            t[index(d - j, j)] = (d, j);
+            j += 1;
+        }
+        d += 1;
+    }
+    t
+};
 
 impl Add for Ser {
     type Output = Self;
@@ -242,21 +272,21 @@ impl Sub for Ser {
 
 impl Mul for Ser {
     type Output = Self;
+    /// Each coefficient sums its products in the order of `self`'s terms, then `b`'s (index
+    /// order both), skipping zero terms; the loops walk the arrays by index.
     fn mul(self, b: Self) -> Self {
         let n = self.n.min(b.n);
         let mut out = Self::constant(ZERO, n);
-        for (ai, aj) in powers(n) {
-            let x = self.at(ai, aj);
+        for (&x, &(da, aj)) in self.c.iter().zip(&TERMS).take(len(n)) {
             if is_zero(x) {
                 continue;
             }
-            for (bi, bj) in powers(n - ai - aj) {
-                let y = b.at(bi, bj);
+            for (&y, &(db, bj)) in b.c.iter().zip(&TERMS).take(len(n - da)) {
                 if is_zero(y) {
                     continue;
                 }
-                let k = index(ai + bi, aj + bj);
-                if let Some(o) = out.c.get_mut(k) {
+                let d = da + db;
+                if let Some(o) = out.c.get_mut(d * (d + 1) / 2 + aj + bj) {
                     *o = plus(*o, x * y);
                 }
             }
