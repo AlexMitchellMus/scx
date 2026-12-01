@@ -1036,10 +1036,11 @@ fn nurbs_budget_and_stop_are_typed() {
     )
     .unwrap();
     assert!(hits.is_empty(), "{hits:?}");
-    // A NURBS curve is named, never an empty answer.
+    // A NURBS curve is searched too (BO23g): the segment along x crosses at (+-1, 0, 0),
+    // the seam and the meridian across from it, each once.
     let k = scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
     let n = scx_nurbs::NurbsCurve::new(k, vec![[-2.0, 0.0, 0.0], [2.0, 0.0, 0.0]], None).unwrap();
-    let e = intersect_curve(
+    let hits = intersect_curve(
         &Curve::Nurbs(std::sync::Arc::new(n)),
         &Extent1d::new(0.0, 1.0).unwrap(),
         &nurbs,
@@ -1048,9 +1049,18 @@ fn nurbs_budget_and_stop_are_typed() {
         &mut Budget::unlimited(),
         &Stop::new(),
     )
-    .unwrap_err();
-    assert_eq!(e, SurfaceError::NurbsIntersection);
-    assert_eq!(e.name(), "nurbs_intersection_unbuilt");
+    .unwrap();
+    let xs: Vec<f64> = hits
+        .iter()
+        .map(|h| match h {
+            CurveSurfaceHit::Point { point, .. } => point.x,
+            CurveSurfaceHit::Overlap { .. } => f64::NAN,
+        })
+        .collect();
+    assert!(
+        xs.len() == 2 && (xs[0] + 1.0).abs() <= 4e-6 && (xs[1] - 1.0).abs() <= 4e-6,
+        "{hits:?}"
+    );
     let mut budget = Budget::new(1);
     let e = intersect_curve(
         &p.c,

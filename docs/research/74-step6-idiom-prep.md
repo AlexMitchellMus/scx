@@ -14672,3 +14672,163 @@ AC11 (field-path vertex density to match the curve's real bend, `zeros.rs` `arc`
 **Pin.** The pin places field-path vertices by sampling: midpoint bisection with chord at most 0.02 of the size and measured sag within 0.06/8 of the step, depth 4 to 16, then Hermite inserts. That is not a proof, and its tolerance is looser than ours. Our certificate must bound the sag, so its rule is not taken as is; the a-posteriori idea goes to AC11b.
 
 **Sources.** Farin and Piegl–Tiller (Bézier subdivision, Hermite spans); Patrikalakis–Maekawa (interval Taylor bounds); the BO29 per-partial weighting; the pin's field-path sampling.
+
+## CO27 as built (11-30)
+
+The three recipe gaps of 74 CO10e as built are closed in `benches/common/swept_cases.rs`. Recipes only: no library source changed.
+
+- `ellipsoid-pushed-aslant-through-plate`: `Tool::Ellipsoid`, the unit NURBS ball with each coordinate scaled (`nurbs_ellipsoid_scx` in `shell_cases.rs`, the ball's own constructor with three radii; scaling a rational surface's control points is exact), moved to its centre.
+- `rounded-block-slid-aslant`: `Tool::Rounded`, the box blended on all twelve edges at r 1 (`scx_blend`, as `fillet/box-all-edges`); the corners come out as balls.
+- `creased-bar-turned-through-ring-sector`: the bar as a `polyhedron` of 12 corners (sections at h = -4, 0, 4) and 10 faces (two caps, eight trapezoids folding at the crease).
+
+Truth tests (`cargo nextest run -p scx-bench`, 40 passed): the ellipsoid volume is `4/3 pi abc`; the rounded block is Steiner's `abc + S r + pi(a+b+c) r^2 + 4/3 pi r^3` and area `S + 2 pi (a+b+c) r + 4 pi r^2` on the inner 8 x 4 x 2 box; the drafted bar is two prismatoids, `V = 2 (4/6)(A0 + 4 Am + A1)`, and its area is two caps plus the trapezoids, all at 1e-6.
+
+Counts (release, `bbench swept --no-pin`): 13 built / 63 refused / 0 wrong before and after. The three cases moved from recipe-gap names to the library's own: `Unsupported/TriaxialEllipsoid` to `Unsupported/Lean`, `Unsupported/RoundedBlockTool` to `Unsupported/Quadrics`, `Unsupported/DraftedBarTool` to `Unsupported/Turned`. Cost: none on library paths.
+
+## CO24 as built (12-01)
+
+CO24 asked for a screw motion in `sweep_solid`. This sitting lands its first step: the screw is checked, normalized and classified face by face; a screw with no advance is built as the turn; everything else is refused by a finer name than before. No screwed body is built yet. Two prerequisites are missing, and both are named below.
+
+**Built.**
+- `crates/scx-make/src/sweep_screw.rs` (new). `Motion::Screw` now dispatches here instead of refusing outright.
+  - Input check. A screw whose origin, axis, angle or pitch is not finite, whose axis is zero, or whose angle is zero is refused as `SweepSolidRefusal::Screw` (`sweep_solid_screw_motion`).
+  - Normalization. A negative angle becomes the positive angle about the reversed axis, with the same pitch, because both the turn and the advance change sense with the axis.
+  - Reduction to a turn. A screw whose whole advance `|pitch| · angle / 2π` is within the resolution is built by `sweep_turn`. Each of its positions is the turned position moved along the axis by at most that advance, so the result is within the resolution of the true screw sweep.
+  - Face check. Each face must be a plane bounded by one loop of straight edges, else `SweepSolidUnsupported::ScrewFace` (`sweep_solid_screw_face`).
+  - Lean. Each face's lean is the sign of `t · n` at its corners, where `t(p) = a × (p − o) + (pitch/2π) a` is the screw's velocity per radian. The face is Leading, Trailing, or Along (every corner within the zone of zero). A face that leads on part of it and trails on the rest is refused as `SweepSolidUnsupported::ScrewSplit` (`sweep_solid_screw_split`).
+  - Last refusal. A body that passes every check is refused as `SweepSolidUnsupported::Screw` (`sweep_solid_screw`, the old name). The variant now means one thing: the helicoidal walls are procedural faces, and the Boolean does not take those yet.
+
+**Design (for the next step).**
+- **Covering.** The covering argument is the slide's, with the helix of the motion in place of the line. The last place a helix of the motion leaves the moving body lies on a leading face. So the swept solid is `B ∪ screw prisms of B's leading faces`.
+- **Lean decided exactly.** On a plane, `t · n` is affine in `p`. Its sign over a polygon face is therefore the sign at the face's corners, decided exactly with no sampling. The line where it is zero splits a mixed face, just as the translation contour does.
+- **Flux closed form.** Suppose each helix meets B in one interval and the coils stay apart. Then `V(S) = V(B) + angle · Σ_{leading f} A_f · t(c_f) · n_f`, where `c_f` is the face's centroid. This is exact because `t · n` is affine.
+  - It reproduces the bbench `tetrahedron-screwed` truth, 153.4631140397, to about 7e-12 relative.
+  - That truth is the mean of three kernels, which agree to 2e-10.
+  - A unit test now checks this against the library's own lean classification.
+- **What a build needs (two routes).**
+  - **Route (a), direct assembly with no Boolean.** For a polygon body whose faces each lead or trail as a whole and whose silhouette (the edges between a leading and a trailing face) is one cycle, assemble:
+    - the trailing faces in place;
+    - the leading faces moved to the screw's end;
+    - one `scx_surface::Sweep` wall per silhouette edge, made of the edge's line driven by `scx_surface::Screw` over the angle;
+    - vertex helices from `Screw::path`, as `screw::Build::wall_faces` builds MK6's walls.
+  
+    Its certificate is that the silhouette's image in the helical shadow plane `(ρ, z − cφ)` is a simple closed curve. Then each helix meets B in one interval. A shadow `ζ` extent below the pitch keeps the coils apart. That certificate is designed but not built, so this route waits on it.
+  - **Route (b), united screw prisms.** This route needs the Boolean to take procedural (helicoid) faces. Today `crates/scx-boolean/src/faceface.rs` refuses them as `Unsupported:Nurbs`, which is the same refusal acid-3's thread cut already hits. 18 of the 21 cases are cuts from a rod or a ring sector. The other three are `tetrahedron-screwed` and the two `ball-screwed-round-a-tight-helix` cases. Those cuts need this Boolean, whichever way the screw solid is built. Proposed new row: **BO-procedural**, procedural `Sweep` faces in the face-face stage of scx-boolean (for example by the certified NURBS approximation `Screw` already carries), as the prerequisite for CO24's cut cases.
+
+**Decisions.**
+
+1. **Ship the checks and the named refusals now; do not build route (a) uncertified.**
+   - For: 18 of the 21 cases are cuts, and the Boolean blocks them whatever we build. Route (a) without the simplicity certificate would be an Unknown tier, which 04 §1 (12-01) forbids. The finer names tell the next sitting exactly which input each case is missing.
+   - Against: no case moves from refused to built.
+   - Adversarial check: could route (a) be certified cheaply for `tetrahedron-screwed` alone, through a convex body whose shadow is convex?
+     - A screw does not keep convexity. The image in `(ρ, ζ)` of a straight edge is a curve (`ζ` has an `acos` term in `ρ`). So the convex case still needs the simplicity check on curved images.
+     - Building it now would also mean building and checking procedural wall pcurves against `finish`, in under an hour. It stays the next step.
+2. **Reduce a screw to a turn only within the resolution.**
+   - For: the reduction is exact within the resolution (the Hausdorff argument above) and reuses `sweep_turn`'s certified route.
+   - Against: a pitch just above the zone is refused, not built.
+   - Adversarial check: is the reduction one-sided? No. Every point of either solid lies within the advance of the other solid, so the bound is two-sided.
+3. **Keep `Screw` as a unit variant and its name `sweep_solid_screw`.**
+   - For: bbench's `SCREW` constant, `Unsupported/Screw`, stays the library's own name for what reaches the walls, so its 22 rows keep their name.
+   - Against: the variant's meaning narrows from "no screw at all" to "the walls".
+   - The narrower meaning is the honest one now.
+
+**Pin.** The pin has no whole-body sweep. Its screw is MK6 (`scx_make::screw`), a planar region screwed into procedural helicoid walls. Our screw starts from MK6: the `Screw` driver with its stations and certified net gap, and `Sweep` walls with exact `[t] × [0, 1]` pcurves. Route (a) above is MK6's construction applied to a body's silhouette instead of a region's boundary.
+
+**Sources.**
+- Standard swept-volume results, recalled rather than re-read this sitting:
+  - Weld and Leu (1990), and the Abdel-Malek et al. survey: a sweep's boundary lies on the envelope where `t · n = 0`. That is the covering and silhouette argument.
+  - Pottmann and Wallner, *Computational Line Geometry*: helical motions, their velocity field `a × p + c a`, and the helical shadow `(ρ, z − cφ)`.
+- The pin's MK6.
+- The bbench case descriptions.
+- Nothing from a non-permissive source.
+
+**Work counts.**
+- Translate and turn paths: unchanged. The match adds one arm.
+- Screw path: one pass over the faces, with one affine evaluation per loop use. On `tetrahedron-screwed` that is 12 dot products, against the zero work of the old refusal.
+- Pitch-0 screw: exactly the turn's work.
+- No Boolean, mass or prism call is added anywhere.
+
+**Counts (21 bbench screw cases with truth; `drum-screwed-across-ring-sector` has none).** Before: 0 built, 21 refused `Unsupported/Screw`. After: 0 built, 21 refused `Unsupported/Screw`.
+- The bench rows still refuse statically (`Mot::Needs(SCREW)`), because the 21 tool recipes are not written yet.
+- By the library, judged from each tool's shape:
+  - `tetrahedron-screwed`: `Screw` (the walls).
+  - The flat bars and boxes (square bar, short bar, partway bar, boxes inside rods, drafted slot, fine thread): `ScrewSplit`. Their tip faces face the axis. For example, `square-bar-screwed-through-rod`'s tip has `t · n = y` across −8..8, and a test asserts this.
+  - Balls, tori, drums, cones, wheels, frustums, end mill and spline bar: `ScrewFace`.
+
+**Tests.**
+- Added in `crates/scx-make/tests/sweep_screw.rs`:
+  - `a_screw_with_no_advance_is_the_turn`: pitch 0 and ±1e-9 match the turn's route and volume.
+  - `a_screw_that_is_not_finite_or_has_no_axis_or_angle_is_refused`.
+  - `a_face_the_screw_leads_on_part_of_is_refused_by_name`: the bbench square bar.
+  - `a_curved_face_under_a_screw_is_refused_by_name`.
+  - `a_negative_screw_is_checked_as_the_positive_one_about_the_reversed_axis`.
+- Added unit tests in `sweep_screw.rs`:
+  - `the_tetrahedron_screwed_has_the_bbench_volume_by_its_leading_faces`: the flux closed form against the truth, to 1e-9.
+  - `a_negative_angle_is_the_positive_one_about_the_reversed_axis`.
+- Changed: `sweep_turn.rs` `what_is_not_swept_yet_is_refused` keeps its assertion. Its box now reaches the refusal through the face checks, and a comment says so.
+- Removed: none.
+
+**Open.**
+- BO-procedural, the Boolean on procedural faces. It is the prerequisite for every cut case.
+- The silhouette-simplicity certificate in the helical shadow, for route (a), then the route (a) build for `tetrahedron-screwed`.
+- Splitting `ScrewSplit` faces along their zero line. It is one line, so this is exact.
+- Curved faces under a screw (`ScrewFace`).
+- Tool recipes for the 21 bench rows, so the bench reaches the library's refusals instead of a static name.
+
+## CO28 as built (12-01)
+
+CO28 closes `delete_faces` gaps whose two neighbours are one surface (grooves, notches, slots, flats) and the torus rim rounds, in `crates/scx-local/src/delete.rs`. Every case below is Certified (exact tests or exact-sign proofs) or refused by name; there is no third outcome.
+
+**Pin.** solidcore has no delete-with-heal: `topology/brep/p3.rs::delete_face` leaves a sheet. The nearest machinery is the offset executive's gap closing (`offset/offset_executive/step_gaps.rs`: `close_loop_gaps`, `trim_other_to_gap_end`, `squeeze_closed_edge`, from the SMLib `CloseLoopGaps`), which trims the face on one side of a gap to the other side's end and fuses edges on one carrier. CO28 keeps that idea (fuse along the shared carrier, trim spokes to the junction) but on scx's existing `ring_fuse` / `fuse_pair` paths, with certificates in place of the pin's sampled checks.
+
+**Decisions.**
+- *Cones as one surface by proof (LO12 Open item).* For: two cone records of one frustum differ only by rounding of apex and slope; an exact Expansion-sign proof that the radial gap stays within tol at both ends of the faces' axial span certifies sameness without a stored-form change. Against: storing cones by apex and slope would make the test exact equality; that is a record change outside CO28's scope (left open).
+- *Arc spokes (`onward`).* For: two flats on a shaft leave circular spokes; following the spoke circle onward from its end to the junction is exact on the circle's parameter. Against: none found; a closed spoke (both ends one vertex) is refused.
+- *Torus admitted in `ring`.* For: the ring path needs only an analytic surface and an exact `Coincident` curve; the half-torus rim rounds close exactly. Against: none found.
+- *`beyond` certificate (LO12 Open item: the bore's box test).* For: a face exactly coaxial with a neighbour cylinder and of larger radius than the hull's farthest corner cannot meet the patch, so the conservative box test no longer refuses the bore groove. Against: only coaxial cylinders are certified; others still fall to the box test.
+- *Per-rail sense.* For: each rail's sense is now judged against the new curve's tangent at that rail's own foot, not at one point. Against: none.
+- *Front-shell check on the new edge's uses.* For: a countersink's top plane and its bore face opposite shells, so the two uses of the new edge are alike, not opposite; the old `s0 != s1` rule refused that body. The rule now reads both faces' shell sides and refuses anything that is neither the same nor swapped. Against: none.
+- *Wrap collapse (LO12 Open item: circular spokes in a collapse).* For: a single flat on a shaft gives four runs where runs t and t+2 are the same face; allowing that one repeat with three distinct faces routes it to `fuse_pair`. Against: the hub keyway, of the same shape, still refuses as `Pinched` (the boolean leaves its gap uses pinched at a vertex); kept as a named refusal.
+
+**Work counts (added work on paths that built before).** Counted by reading each changed path against the cases that built on main 8ce7c91a (no repo counter added):
+- `ring` closure: +2 `invert` and +1 `jet` per ring (one foot per rail, replacing the one tangent at `p`), +2 face-record reads for the shell sides. Rings run once per closed gap; no loop grows.
+- `plan`: `beyond` runs only over faces that `patch_meets` reports, which is empty for every case that built before (they would have refused), so 0 added there.
+- `fuse_pair` / `one_surface`: planes and cylinders take the same exact test as before (0 added); the cone proof runs only for cone pairs, which refused before.
+- `collapse`: one O(k) scan (k ≤ 4) for the wrap shape; `straight` on a line spoke is unchanged.
+
+**brep-bench `edit` group (no pin), before main 8ce7c91a → after co28.** scx built/refused/wrong 31/19/0 → 41/9/0, every built body held to the manifest truth.
+- `GapDoesNotClose` 6 → 1 (box-every-round-deleted is left). Built now: countersink-deleted, frustum-ring-groove-deleted, hole-rim-round-deleted, hole-both-rim-rounds-deleted, shaft-two-flats-deleted.
+- Other CO28 cases built now: tube-bore-ring-groove-deleted (was MeetsOtherFaces), half-torus-outer-rim-round-deleted and half-torus-both-rims-rounds-deleted (was Surface), shaft-flat-deleted and hub-keyway-deleted (was RepeatedNeighbour).
+- Still refused by name: ball-flat-deleted, cube-corner-rounds-deleted, frustum-flat-deleted and shaft-open-keyway-deleted (NeighbourCount), and box-every-round-deleted (GapDoesNotClose).
+
+**Tests.** Added `crates/scx-local/tests/delete_gaps.rs`. Each test is held to the closed-form volume of the solid without the feature, to the check, and to a second run's bytes:
+- a_shaft_ring_groove_deleted_gives_the_shaft, a_shaft_v_groove_deleted_gives_the_shaft and a_shaft_round_groove_deleted_gives_the_shaft (500π)
+- a_bore_ring_groove_deleted_gives_the_tube (π·84·20)
+- a_frustum_ring_groove_deleted_gives_the_frustum (π·20/3·63)
+- a_countersink_deleted_gives_the_plain_hole (2000 − 40π)
+- a_side_notch_deleted_gives_the_block and an_open_slot_deleted_gives_the_block (2000)
+- two_flats_deleted_give_the_shaft and a_shaft_flat_deleted_gives_the_shaft (500π)
+- a_half_rings_outer_rim_round_deleted_gives_the_half_ring and a_half_rings_rim_rounds_deleted_give_the_half_ring (24π²)
+- a_hub_keyway_deleted_is_refused_by_name: this construction pins the gap's uses at a vertex and gives `Pinched`, while the bench's keyway builds.
+
+No test was changed or removed.
+
+The defeature replay ledger (`scx-difftest/tests/diff/defeature_replay_count.txt`) moves two rows from refused to match-truth. They are `issue_3218_defeature_limits.rs::both_circles_bound_one_wall_on_a_shaft_frustum_or_bore#bore` (was MeetsOtherFaces) and `#tapered` (was GapDoesNotClose NoMeet).
+
+**Checks.**
+- fmt; clippy `-p scx-local --all-targets -D warnings` clean.
+- Full nextest of scx-local: 182 passed.
+- Before merging main: scx-offset and scx-difftest ran 780, 775 passed. Four Boolean cases that never reach `delete_faces` failed (ec1_probe, ec3_matrix, t_slice `corner-contact-union`), and the fifth was the defeature ledger, updated above.
+- After merging main 138d023b: fmt and clippy were clean, nextest of scx-local, scx-offset and scx-difftest ran 962 with 962 passed and 6 skipped, and xtask lint passed.
+
+**Open.**
+- box-every-round-deleted (GapDoesNotClose): the corner where three rounds meet a ball patch.
+- ball-flat-deleted, frustum-flat-deleted, cube-corner-rounds-deleted and shaft-open-keyway-deleted (NeighbourCount): gaps with more than four runs or one neighbour.
+- The keyway construction in `delete_gaps.rs` pinches at a vertex (Pinched).
+- Cones stored by apex and slope would make the cone test exact equality.
+- `beyond` covers coaxial cylinders only.
+
+**Sources.**
+- The pin: `offset/offset_executive/step_gaps.rs` (`close_loop_gaps`, `trim_other_to_gap_end`, `squeeze_closed_edge`, after SMLib `CloseLoopGaps`) and `topology/brep/p3.rs::delete_face`.
+- Shewchuk, "Adaptive Precision Floating-Point Arithmetic and Fast Robust Geometric Predicates" (exact expansion signs, via `scx_num::expansion`), for the cone proof.
+- 74 LO6, LO12 and LO14 for the ring, one-surface and band paths.

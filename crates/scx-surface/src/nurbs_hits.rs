@@ -1,13 +1,18 @@
 // Written for solidcorex. Apache-2.0.
-//! Where a line, circle, ellipse, parabola or hyperbola meets a NURBS surface (research 77
-//! §6.3, row RY2): certified boxes in `(u, v, t)` over the surface's Bézier patches, through
+//! Where a curve meets a NURBS surface: a line, circle, ellipse, parabola or hyperbola
+//! (research 77 §6.3, row RY2) or a NURBS curve (research 80 `BO23g`, lifting 77 Q5).
+//! Certified boxes in `(u, v, t)` over the surface's Bézier patches, through
 //! [`scx_algo::global_solve`] as [`crate::nurbs_invert`] is. Nothing samples a grid.
 //!
 //! - **Cull.** Each patch's certified hull ([`Surface::hulls`]) grown by `tol` is a box; the
 //!   patches form a balanced tree of them, and a node the curve's slab (a line's `t` range
-//!   through the box, a conic's interval box over its range) misses is dropped with its
-//!   patches. A line's range on a surviving patch is its slab through the patch's box and
-//!   through the slab of the hull along the patch's normal axis.
+//!   through the box, a conic's interval box over its range, a NURBS curve's Bézier pieces'
+//!   control-hull boxes) misses is dropped with its patches. A line's range on a surviving
+//!   patch is its slab through the patch's box and through the slab of the hull along the
+//!   patch's normal axis; a NURBS curve's ranges are its pieces whose boxes meet the patch's,
+//!   each searched apart (the pin's curve-span against Bézier-patch leaf pairs,
+//!   `CsiGlobalSolver`), so no box in `t` holds a knot of the curve inside it, and the curve
+//!   over a box is enclosed with its control hull there ([`Curve::enclose_derivs_over`]).
 //! - **Boxes.** A box `X = U x V x T` is enclosed by the patch's polynomial
 //!   ([`NurbsSurface::partials_over_piece`], about the curve's point at the middle of `T`) and
 //!   the curve's interval jet. It is dropped when a component of `F = S(u, v) - C(t)` is
@@ -325,6 +330,10 @@ fn range(c: &Curve, ce: &Extent1d, bbox: &Extent3d) -> Option<(Ivl, bool)> {
             let s = fmath::ln(2.0 * (d / a).max(1.0)) * (1.0 + 1e-12) + 1e-12;
             out(-s, s).map(|r| (r, false))
         }
+        Curve::Nurbs(n) => {
+            let d = n.domain();
+            out(d.min(), d.max()).map(|r| (r, false))
+        }
         _ => None,
     }
 }
@@ -361,6 +370,33 @@ fn clip_slab(t: &mut [f64; 2], o: f64, d: f64, lo: f64, hi: f64) -> Option<()> {
     *t0 = t0.max(a - pad);
     *t1 = t1.min(b + pad);
     (*t0 <= *t1).then_some(())
+}
+
+/// A NURBS curve's Bézier pieces met with `range`, each with its control hull's box
+/// ([`Curve::enclose_over`]); empty for the other kinds.
+fn nurbs_pieces(c: &Curve, range: Ivl) -> Vec<(Ivl, Option<Extent3d>)> {
+    let Curve::Nurbs(n) = c else {
+        return Vec::new();
+    };
+    let breaks: Vec<f64> = n.knot_vector().breakpoints().map(|(k, _)| k).collect();
+    let mut out = Vec::with_capacity(breaks.len());
+    for w in breaks.windows(2) {
+        let &[a, b] = w else { continue };
+        let (lo, hi) = (a.max(range.lo), b.min(range.hi));
+        if lo >= hi {
+            continue;
+        }
+        let p = c.enclose_over(lo, hi);
+        let bx = Extent3d::from_bounds(p.x.lo, p.y.lo, p.z.lo, p.x.hi, p.y.hi, p.z.hi);
+        out.push((Ivl::new(lo, hi), bx));
+    }
+    if out.is_empty() && range.lo <= range.hi {
+        // A range of one point: the piece it lies in.
+        let p = c.point_over(range);
+        let bx = Extent3d::from_bounds(p.x.lo, p.y.lo, p.z.lo, p.x.hi, p.y.hi, p.z.hi);
+        out.push((range, bx));
+    }
+    out
 }
 
 // ---------------------------------------------------------------- the search
@@ -456,8 +492,13 @@ struct Search<'a> {
     closed: bool,
     jobs: Vec<Job>,
     tree: SplitTree<Item>,
-    /// A conic's interval box over the range (a line's slab is exact).
+    /// A conic's interval box over the range, a NURBS curve's union of its pieces' (a
+    /// line's slab is exact).
     curve_box: Option<Extent3d>,
+    /// A NURBS curve's Bézier pieces in the range: each one's `t` and its control hull's
+    /// box (`None` where the hull is not finite: it may meet anything). Empty for the
+    /// other kinds.
+    pieces: Vec<(Ivl, Option<Extent3d>)>,
     roots: Vec<Root>,
     stretches: Vec<Stretch>,
     pending: Vec<Pending>,
@@ -506,11 +547,20 @@ impl<'a> Search<'a> {
         }
         let all = boxes.iter().copied().reduce(Extent3d::union)?;
         let (range, closed) = range(c, ce, &all)?;
-        let curve_box = if let Curve::Line(_) = c {
-            None
-        } else {
-            let p = c.point_over(range);
-            Extent3d::from_bounds(p.x.lo, p.y.lo, p.z.lo, p.x.hi, p.y.hi, p.z.hi)
+        let pieces = nurbs_pieces(c, range);
+        let curve_box = match c {
+            Curve::Line(_) => None,
+            Curve::Nurbs(_) => pieces
+                .iter()
+                .map(|(_, b)| *b)
+                .try_fold(None, |acc: Option<Extent3d>, b| {
+                    b.map(|b| Some(acc.map_or(b, |a| a.union(b))))
+                })
+                .flatten(),
+            _ => {
+                let p = c.point_over(range);
+                Extent3d::from_bounds(p.x.lo, p.y.lo, p.z.lo, p.x.hi, p.y.hi, p.z.hi)
+            }
         };
         let tree = tree(&boxes)?;
         Some(Self {
@@ -530,6 +580,7 @@ impl<'a> Search<'a> {
             jobs,
             tree,
             curve_box,
+            pieces,
             roots: Vec::new(),
             stretches: Vec::new(),
             pending: Vec::new(),
@@ -605,13 +656,42 @@ impl<'a> Search<'a> {
             (Curve::Line(l), _) => slab(b, l.origin(), l.direction())
                 .and_then(|[a, z]| meet_opt(self.range, Ivl::new(a, z)))
                 .is_some(),
+            (Curve::Nurbs(_), cb) => {
+                cb.is_none_or(|cb| cb.intersect(*b).is_some())
+                    && self
+                        .pieces
+                        .iter()
+                        .any(|(_, pb)| pb.is_none_or(|pb| pb.intersect(*b).is_some()))
+            }
             (_, Some(cb)) => cb.intersect(*b).is_some(),
             _ => true,
         }
     }
 
-    /// The `t` range to search on a patch: a line's slab through the patch's box and its
-    /// hull's slab along its axis, a conic's whole range.
+    /// The `t` ranges to search on a patch: a line's slab through the patch's box and its
+    /// hull's slab along its axis, a conic's whole range, a NURBS curve's pieces whose
+    /// boxes meet the patch's (each piece apart, so no box in `t` holds a knot inside it).
+    fn job_ranges(&self, job: &Job) -> Vec<Ivl> {
+        if let Curve::Nurbs(_) = self.c {
+            let Some(b) = self
+                .hulls
+                .get(job.hull)
+                .and_then(super::hull::Hull::bbox)
+                .and_then(|b| b.expanded(self.tol))
+            else {
+                return Vec::new();
+            };
+            return self
+                .pieces
+                .iter()
+                .filter(|(_, pb)| pb.is_none_or(|pb| pb.intersect(b).is_some()))
+                .map(|(t, _)| *t)
+                .collect();
+        }
+        self.job_range(job).into_iter().collect()
+    }
+
+    /// [`Search::job_ranges`] for a line or a conic: at most one range.
     fn job_range(&self, job: &Job) -> Option<Ivl> {
         let hull = self.hulls.get(job.hull)?;
         let Curve::Line(l) = self.c else {
@@ -651,9 +731,10 @@ impl<'a> Search<'a> {
             .ok()
     }
 
-    /// `C - o` and `C'` over `t`.
+    /// `C - o` and `C'` over `t` (a NURBS curve's met with its control hulls over `t`,
+    /// [`Curve::enclose_derivs_over`]; the other kinds' as [`Curve::jet_over`] gives them).
     fn curve(&self, t: Ivl, o: [f64; 3]) -> (V3, V3) {
-        let j = self.c.jet_over::<Ivl, 1>(t, Approach::Above);
+        let j = self.c.enclose_derivs_over::<1>(t);
         let [o0, o1, o2] = o;
         let p = j.point;
         let c = [
@@ -865,9 +946,14 @@ impl<'a> Search<'a> {
     // ------------------------------------------------------------ one patch
 
     fn search(&mut self, job: &Job, budget: &mut Budget) -> Result<(), Halt> {
-        let Some(t0) = self.job_range(job) else {
-            return Ok(());
-        };
+        for t0 in self.job_ranges(job) {
+            self.search_range(job, t0, budget)?;
+        }
+        Ok(())
+    }
+
+    /// The box search of a patch over one range `t0` of the curve.
+    fn search_range(&mut self, job: &Job, t0: Ivl, budget: &mut Budget) -> Result<(), Halt> {
         let [cu, cv] = job.clip;
         let start = [cu, cv, t0];
         let floor = FLOOR_TOLS * self.tol;

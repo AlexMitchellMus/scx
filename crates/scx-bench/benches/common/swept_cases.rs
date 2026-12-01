@@ -22,8 +22,10 @@ use scx_brep::Brep;
 use scx_make::{Motion, sweep_solid};
 use scx_num::math::Affine;
 
-use super::blend_cases::{Pc, Solid, arc, ball, blk, cyl, ln, poly};
-use super::shell_cases::{Base, deep_name, rev, scx_base, solid};
+use super::blend_cases::{
+    Ask, Meas, Pc, Pick, Plan, Solid, St, arc, ball, blk, cyl, ln, poly, scx_run as blend_run,
+};
+use super::shell_cases::{Base, deep_name, nurbs_ellipsoid_scx, rev, scx_base, solid};
 use super::{
     Cx, Document, NoTrace, Op, Part, Scratch, Settings, Shape, Stop, XP3, XV3, placed, relations,
     scx_op,
@@ -50,6 +52,19 @@ pub enum Mot {
 /// A tool as drawn, or moved to its place.
 pub enum Tool {
     Base(Base),
+    /// The triaxial ellipsoid of these semi-axes (along x, y, z) about `center`: the NURBS ball
+    /// with each coordinate scaled.
+    Ellipsoid {
+        semi: Pt,
+        center: Pt,
+    },
+    /// The block at `at` of `size` with every edge rounded to `r` and every corner to a ball: the
+    /// box blended on all its edges.
+    Rounded {
+        at: Pt,
+        size: Pt,
+        r: f64,
+    },
     /// The base moved: its own z axis along `z`, its x axis along `x`, its origin at `o`.
     At {
         base: Base,
@@ -169,6 +184,45 @@ fn ring_sector(zh: f64, d: f64) -> Base {
     }
 }
 
+/// The bar of `creased-bar-turned-through-ring-sector` as a polyhedron. It is drawn in the plane
+/// through the origin spanned by u = (1, 0, 0) and v = (0, cos 20, -sin 20), with normal n = u x v:
+/// every point a u + b v + h n with |h| <= 4, 10 + |h| t <= a <= 13 - |h| t and |b| <= 2 - |h| t,
+/// t = tan 2 degrees. Its sections at h = -4, 0 and 4 are rectangles (12 corners, rings of 4),
+/// and each side folds at h = 0 in a convex crease, so it has two caps and eight trapezoids.
+fn drafted_bar() -> Base {
+    let t = deg(2.0).tan();
+    let (sn, cs) = (deg(20.0).sin(), deg(20.0).cos());
+    let u = [1.0, 0.0, 0.0];
+    let v = [0.0, cs, -sn];
+    let n = [0.0, sn, cs];
+    let mut corners = Vec::new();
+    for h in [-4.0_f64, 0.0, 4.0] {
+        let d = h.abs() * t;
+        let (a0, a1, b) = (10.0 + d, 13.0 - d, 2.0 - d);
+        for (a, bb) in [(a0, -b), (a1, -b), (a1, b), (a0, b)] {
+            corners.push([
+                a * u[0] + bb * v[0] + h * n[0],
+                a * u[1] + bb * v[1] + h * n[1],
+                a * u[2] + bb * v[2] + h * n[2],
+            ]);
+        }
+    }
+    // counter-clockwise seen from outside: the top as drawn, the bottom reversed
+    let mut rings = vec![vec![8, 9, 10, 11], vec![0, 3, 2, 1]];
+    for k in 0..2 {
+        for j in 0..4 {
+            let j1 = (j + 1) % 4;
+            rings.push(vec![
+                4 * k + j,
+                4 * k + j1,
+                4 * (k + 1) + j1,
+                4 * (k + 1) + j,
+            ]);
+        }
+    }
+    Base::Poly { corners, rings }
+}
+
 fn plate(o: Pt, size: Pt) -> Base {
     solid(blk(o, size))
 }
@@ -216,9 +270,6 @@ pub const SCREW: &str = "Unsupported/Screw";
 const PATH: &str = "Unsupported/Path";
 const ENVELOPE: &str = "Unsupported/Envelope";
 const TUMBLE: &str = "Unsupported/Tumble";
-const ELLIPSOID: &str = "Unsupported/TriaxialEllipsoid";
-const ROUNDED: &str = "Unsupported/RoundedBlockTool";
-const DRAFTED: &str = "Unsupported/DraftedBarTool";
 
 pub fn lookup(id: &str) -> Option<Lookup> {
     let (group, name) = id.split_once('/')?;
@@ -317,7 +368,14 @@ fn swept_lookup(id: &str) -> Lookup {
             plain(solid(cylz([6.0, 0.0, -5.0], ex, 2.0, 8.0))),
             [0.0, 0.0, 16.0],
         ),
-        "ellipsoid-pushed-aslant-through-plate" => needs(ELLIPSOID),
+        "ellipsoid-pushed-aslant-through-plate" => slide(
+            Some(plate([-15.0, -15.0, 0.0], [30.0, 30.0, 4.0])),
+            Tool::Ellipsoid {
+                semi: [3.0, 2.0, 1.5],
+                center: [-2.0, -1.5, -4.0],
+            },
+            [4.0, 3.0, 12.0],
+        ),
         "end-mill-slid-across-block" => slide(
             Some(plate([0.0, -5.0, 0.0], [20.0, 10.0, 10.0])),
             plain(solid(cyl([-5.0, 0.0, 7.0], 2.0, 8.0))),
@@ -350,7 +408,15 @@ fn swept_lookup(id: &str) -> Lookup {
             plain(solid(torus_on([0.0; 3], up, 6.0, 2.0))),
             [6.0, 0.0, 0.0],
         ),
-        "rounded-block-slid-aslant" => needs(ROUNDED),
+        "rounded-block-slid-aslant" => slide(
+            None,
+            Tool::Rounded {
+                at: [0.0; 3],
+                size: [10.0, 6.0, 4.0],
+                r: 1.0,
+            },
+            [8.0, 5.0, 3.0],
+        ),
         "tilted-box-pushed-aslant-through-plate" => {
             let e1 = [2.0 / 3.0, 1.0 / 3.0, 2.0 / 3.0];
             let e2 = [-2.0 / 3.0, 2.0 / 3.0, 1.0 / 3.0];
@@ -487,7 +553,7 @@ fn swept_lookup(id: &str) -> Lookup {
             });
             turn(None, plain(solid(cone)), 0.0, 150.0)
         }
-        "creased-bar-turned-through-ring-sector" => needs(DRAFTED),
+        "creased-bar-turned-through-ring-sector" => across(plain(drafted_bar())),
         "cube-spun-on-its-diagonal-inside-a-block" => Lookup::Case(Swept {
             target: Some(plate([-3.0; 3], [6.0; 3])),
             tool: plain(solid(blk([-1.0; 3], [2.0; 3]))),
@@ -657,6 +723,37 @@ fn swept_lookup(id: &str) -> Lookup {
 fn scx_tool(t: &Tool, doc: Document) -> Result<Brep, String> {
     match t {
         Tool::Base(b) => scx_base(b, doc),
+        Tool::Ellipsoid { semi, center } => {
+            let surface = nurbs_ellipsoid_scx(*semi)?;
+            let body = scx_make::nurbs_solid(surface, &doc)
+                .map(|m| m.body)
+                .map_err(|e| format!("base:{}", e.name()))?;
+            let (x, y, z) = (
+                XV3::new(1.0, 0.0, 0.0),
+                XV3::new(0.0, 1.0, 0.0),
+                XV3::new(0.0, 0.0, 1.0),
+            );
+            let affine = Affine::from_axes(x, y, z, XP3::new(center[0], center[1], center[2]));
+            let map = relations::Map {
+                name: "place",
+                affine,
+                scale: 1.0,
+            };
+            relations::moved(&body, &map).map_err(|e| format!("base:{e}"))
+        }
+        Tool::Rounded { at, size, r } => {
+            let plan = Plan {
+                base: blk(*at, *size),
+                steps: vec![St::Blend {
+                    asks: vec![Ask {
+                        pick: Pick::All,
+                        meas: Meas::Round(*r),
+                    }],
+                    facet: false,
+                }],
+            };
+            blend_run(&plan).map_err(|e| format!("base:{e}"))
+        }
         Tool::At { base, o, z, x } => {
             let body = scx_base(base, doc)?;
             let (z, x) = (nrm(*z), nrm(*x));
@@ -744,6 +841,103 @@ mod tests {
             n += 1;
         }
         assert_eq!(n, 96);
+    }
+
+    fn measure(b: &Brep) -> (f64, f64) {
+        let acc = scx_mass::RelAccuracy::new(1e-9).unwrap();
+        let mut scratch = Scratch::new();
+        let stop = Stop::new();
+        let v = scx_mass::volume(
+            b,
+            acc,
+            &mut scratch,
+            &mut scx_num::budget::Budget::unlimited(),
+            &stop,
+        )
+        .unwrap();
+        let a = scx_mass::area(
+            b,
+            acc,
+            &mut scratch,
+            &mut scx_num::budget::Budget::unlimited(),
+            &stop,
+        )
+        .unwrap();
+        (v.value, a.value)
+    }
+
+    fn close(got: f64, want: f64, what: &str) {
+        assert!(
+            (got - want).abs() <= 1e-6 * want.abs(),
+            "{what}: {got} vs {want}"
+        );
+    }
+
+    /// The triaxial ellipsoid (3, 2, 1.5): V = 4/3 pi a b c.
+    #[test]
+    fn the_ellipsoid_tool_has_its_closed_form_volume() {
+        let tool = Tool::Ellipsoid {
+            semi: [3.0, 2.0, 1.5],
+            center: [-2.0, -1.5, -4.0],
+        };
+        let body = scx_tool(&tool, Document::default()).unwrap();
+        close(
+            measure(&body).0,
+            4.0 / 3.0 * core::f64::consts::PI * 3.0 * 2.0 * 1.5,
+            "ellipsoid volume",
+        );
+    }
+
+    /// The block 10 x 6 x 4 rounded to r 1 is the inner box 8 x 4 x 2 grown by 1 (Steiner):
+    /// V = abc + S r + (pi/4) L r^2 + 4/3 pi r^3 with S = 2(ab + bc + ca), L = 4(a + b + c),
+    /// and area S + 2 pi (a + b + c) r + 4 pi r^2.
+    #[test]
+    fn the_rounded_block_tool_has_its_closed_form_volume_and_area() {
+        let tool = Tool::Rounded {
+            at: [0.0; 3],
+            size: [10.0, 6.0, 4.0],
+            r: 1.0,
+        };
+        let body = scx_tool(&tool, Document::default()).unwrap();
+        let pi = core::f64::consts::PI;
+        let (a, b, c) = (8.0, 4.0, 2.0);
+        let surf = 2.0 * (a * b + b * c + c * a);
+        let (v, ar) = measure(&body);
+        close(
+            v,
+            a * b * c + surf + pi * (a + b + c) + 4.0 / 3.0 * pi,
+            "rounded block volume",
+        );
+        close(
+            ar,
+            surf + 2.0 * pi * (a + b + c) + 4.0 * pi,
+            "rounded block area",
+        );
+    }
+
+    /// The drafted bar is two prismatoids of height 4 on the 3 x 4 crease section, each ending in
+    /// the (3 - 8t) x (4 - 8t) rectangle: V = 2 (4/6)(A0 + 4 Am + A1) with Am the mid section
+    /// (3 - 4t)(4 - 4t); its area is the two caps and eight planar trapezoids.
+    #[test]
+    fn the_drafted_bar_has_its_closed_form_volume_and_area() {
+        let Lookup::Case(c) = lookup("swept/creased-bar-turned-through-ring-sector").unwrap();
+        let body = scx_tool(&c.tool, Document::default()).unwrap();
+        let t = deg(2.0).tan();
+        let a0 = 12.0;
+        let am = (3.0 - 4.0 * t) * (4.0 - 4.0 * t);
+        let a1 = (3.0 - 8.0 * t) * (4.0 - 8.0 * t);
+        let (v, ar) = measure(&body);
+        close(
+            v,
+            2.0 * 4.0 / 6.0 * (a0 + 4.0 * am + a1),
+            "drafted bar volume",
+        );
+        let slant = (1.0 + t * t).sqrt();
+        close(
+            ar,
+            2.0 * a1 + (112.0 - 128.0 * t) * slant,
+            "drafted bar area",
+        );
     }
 
     #[test]

@@ -1136,7 +1136,8 @@ gap heal.
 | BL45c | blend | Knot-line crossing, rail: first refuse by name any rail crossing a C0 knot line uncertified (sound), then build the hulled-jet pinned Krawczyk box P (componentwise hull of the two pieces' jets, t unknown) and the margin σ added to both spans (80 "BL45b as built"); prove P contracts on the 7 `rail_knot_line` calls | BL45b | — | Opus |
 | BL45d | blend | Knot-line crossing, face net: carry BL45c's hulled box and margin σ into the face net's spans so the 7 `rail_knot_line` calls build with certified faces across C0 knots | BL45c | — | Opus |
 | BL45e | blend | Finish BL45c step 2 from wip `bl45c-wip`: rails cross C0 knot lines certified (side blends from split, σ and joint gap both spans) and the net builds across joints; the 7 `rail_knot_line` calls now stop at the NURBS face's own seam. Before merge, restore refusal cost (16x on 1213): refuse a closed edge on a closed NURBS face before tracing, or cheaper piece spans; bbench before/after; explain the 2907/5157 work drop. | BL45c | — | Opus |
-| BL45f | blend | Rail on a NURBS support running on across that support's own seam (1213 truth V=131367.94; 4 of 15858 `geom_rail_at_seam`, 2 `blend_rail_at_seam`); with SE1's seam step or a period-aware rail. | BL45e, SE1 | — | Opus |
+| BL45f | blend | Rail on a NURBS support running on across that support's own seam (1213 truth V=131367.94; 4 of 15858 `geom_rail_at_seam`, 2 `blend_rail_at_seam`); with SE1's seam step or a period-aware rail. **12-01 held (coordinator, for review):** wip branch `bl45f` ee654a29 unrolls a closed NURBS support 3x so the seam is an inner knot line; the drum builds to truth, but 7 corpus calls still refuse and now take about 100x longer (1213#3 2.9 s → 685 s; 15858#4 1.5 s → 129–345 s), in the net's span certificate where run ends sit on the seam lines with no joint. Not merged; continued as BL45g (end joints at the seam lines). | BL45e, SE1 | — | Opus |
+| BL45g | blend | Continue BL45f's unroll (`bl45f` ee654a29): put rail joints at the run ends on the seam lines so the end spans stop subdividing; bring the 7 corpus refusals back to main's time (or build them); fold the rounded-inner-knot reparametrization error into the pcurve bound; name the seam (not the blended edge) in `InsertError::AtSeam`; check 15858's seam-edge `foot_on` Outside | BL45f | — | Opus |
 | BL46 | blend | Tangent fade-out ends (6 t_fillets calls): a round whose edge fades to tangent at an end, refused today | BL37 | — | Opus |
 | BL47 | blend | Roll-on across a G1 seam onto a round (7 t_fillets calls), with BL36's rim work | BL37, BL36 | — | Opus |
 | BL47b | blend | Roll-on build: past a smooth seam onto a NURBS round, a second piece from the crossing to the chain's join with the next link's supports (front plane plus the round), retraced from the crossing as the pin's `ProcessRollOver` does; the 6 `trace_roll_on` calls (1207 ×3, every-block, peg ×2; peg also needs BL52c's fade-out). **12-01 held (coordinator, for review):** built on branch `bl47b` (04a21688) but not merged. No call gains a build, and t_fillets takes 154–178 s against main's 88–92 s, because 1207 ×2 and every-block now build the next run's net face (6.3 s on 1207; 239 s against 6.7 s on every-block) before failing at its far-end cut (`geom_rib_trace`). That stop can't be decided without the net it cuts. Merge when BL7q/BL7p decide that cut or a cheaper net certificate exists; until then the plan keeps refusing `trace_roll_on`. For: no slow-down on main for zero gain. Against: the piece code waits on a branch and may need a re-merge. Also queued: name the start-side leave (UseEndOffVertex in a mirror window) as its own row. | BL47, BL52d | — | Opus |
@@ -1153,7 +1154,7 @@ gap heal.
 | BL56 | blend | Wrong bodies first: `cov-fillet-variable-box-edge-1-to-5-on-its-cone#3` (law round on a cone, rel 4.8e-5) and `cov-fillet-section-curvature-pipe-on-plate-r2#3` (G2 EqualArea beside a curved support, rel 1.3e-4) build wrong volumes. Refuse both by name at once, then build the law section as the characteristic circle of the ball family and the G2 section's second-order jets, starting from the pin's algorithm (80 "FG1 as built") | FG1 | — | Opus |
 | BL56b | blend | Variable-radius law kind named in the API (cross-section or rolling ball); rolling ball refused by name until the envelope exists, then built: ExactRound::Cone for a plane–plane linear law, then the characteristic circle in the net (80 "BL56 as built") | BL56 | — | Opus |
 | SE1 | brep | From research by @N3MI (near-seam fixes in the pin). Seams clear of the operation, as one shared step before per-symptom seam fixes are ported. On each closed analytic face an operation reaches, turn the seam into the widest free gap of the region it touches (exact: a frame rotation about the axis, with a certified angular hull of the loops). The region is the other operand's footprint for a boolean, the band for a blend, and the moved loops for local and offset operations. Turn the seam back on faces whose input seam is still free afterwards, keeping face ids. Step 1: survey the corpus rows with near-seam refusals or defects (booleans 6, step replay 15, defeature 3, fillets 3, cadir 1), with the pin's per-symptom fix for each, and decide the step's API and where it hooks in. Step 2: build it. Then fold the scattered seam predicates and period helpers into one each. Out of scope: closed B-spline faces, a sphere's seam reaching a pole inside the band, and footprints covering the whole turn | — | — | Opus |
-| TG1 | surface | From research by @N3MI (the pin's trim-gap bounds). Measure, don't build yet: a closed-form first try in `pcurve_edge_gap` and `curve_surface_gap` before bisection. Cut the curve, the trim and the net into Bézier pieces at common breakpoints (blossoming in outward-rounded intervals), then bound the gap by the largest numerator coefficient over the smallest denominator coefficient of the composed difference in Bernstein form. Count, over t_booleans and the blend suites, the evaluations it would save and where its bound is looser, plus extraction cost on long trims; adopt only if it is faster and no looser | — | — | Opus |
+| TG1 | surface | From research by @N3MI (the pin's trim-gap bounds). Measure, don't build yet: a closed-form first try in `pcurve_edge_gap` and `curve_surface_gap` before bisection. Cut the curve, the trim and the net into Bézier pieces at common breakpoints (blossoming in outward-rounded intervals), then bound the gap by the largest numerator coefficient over the smallest denominator coefficient of the composed difference in Bernstein form. Count, over t_booleans and the blend suites, the evaluations it would save and where its bound is looser, plus extraction cost on long trims; adopt only if it is faster and no looser **12-01 measured, not built (coordinator, for review):** the closed form decides every call it reaches, but it reaches 709 of 2,659 blend-net/circle calls and none of the bbench sphere calls; net saving about 0.1 s of t_booleans wall time and none on bbench (80 "TG1 measured"). Two narrow follow-ups are deferred as low gain: the blend-net/circle case (why calls fall out, enclosed Bézier extraction, a Taylor arm) and a sharper piece bound for the sphere field. | — | — | Opus |
 | EC1 | correctness | Wrong-body probe from the pin's later fixes: 51 of the fixes the pin made after its pin date (11-26) mended a wrong or invalid body (booleans 8, shell/offset 11, fillet/chamfer 5, sweep/coil/revolve 10, import 7, queries 3, other 7). For each one in an operation scx has, rebuild the shape from its description as our own difftest case and run it in scx. A wrong body goes to the front of the queue; a named refusal or truth is recorded. From research by @N3MI (a survey of 1,607 edge-case fixes in the pin's history, 12-01). The list is in the coordinator's private notes, not in this repo | — | — | Sonnet probe, Opus fixes |
 | EC2 | correctness | Sampled decisions: list every place scx decides a side, a crossing, a coincidence or a classification from sample points (e.g. `scx-bodyq` side.rs's 7 fractions, `scx-boolean` faceface.rs and imprint.rs's 16, `scx-brep` check/radial.rs's 3, `scx-offset` revolved.rs's 9, `scx-check` cross.rs's 9). For each, say whether the samples only find a candidate that is then proved, or are the decision itself. Make the second kind certified, or refused when unproved, per the 12-01 rule. Also check, in the same pass, every tolerance compared with a quantity of other units (a speed or a squared distance read as a length, the pin's WR-51 and curve-check family). Estimates (mass quadrature, tessellation) are out of scope. From research by @N3MI (a survey of 1,607 edge-case fixes in the pin's history, 12-01). | — | — | Opus |
 | EC2b | correctness | EC2 inventory families 4–12 (sampled decisions still deciding a side, a sign or a nesting), each moved to a certified test or refused by name, plus the units mismatch in scx-num `extent3d.rs` (L² compared with L). Work counts before/after per family. From research by @N3MI. | EC2 | — | Opus |
@@ -10536,6 +10537,418 @@ probe.
 **Sources.** @N3MI's EC2b families. The pin: `blend/fillet_geom` p1.rs and p2.rs (`surface_drop_curve`). scx's own
 `pcurve_of_projection` and `pcurve_edge_gap`.
 
+
+## TG1 measured (12-01)
+
+From research by @N3MI (the pin's trim-gap bounds). Measured, not built. The prototype and its
+probe are on branch `tg1` (measurement only, not for merge): `scx-surface` `gap/tg1.rs` plus
+hooks in `gap.rs`, which log one line per call when `TG1_LOG` is set.
+
+**What the pin does.** `query::curve_surface_gap` bounds `g = C - S(W)` piece by piece with the
+chord bound (`max(|g(a)|, |g(b)|) + h²/8 sup|g''|`), bisecting up to depth 30. It uses
+control-point bounds only in narrow cases (`bezier_chain`: a curve that is a row of the net, and
+the plane face). scx ports that search (`gap.rs` `search`) and has two closed-form first passes
+already: `nurbs::row_gap` (the rail is a row of a blend's net) and `chart::self_gap` (an `OnChart`
+pcurve on its own plane or cylinder, 74 §109). TG1 generalises them.
+
+**Prototype.**
+- Cut the curve, the pcurve and the surface's knot cell into Bézier pieces at common breakpoints,
+  blossoming in outward-rounded intervals.
+- Compose `S(p(t)) - C(t)` as a ratio of Bernstein polynomials:
+  - a plane is affine;
+  - a NURBS surface or a blend's exact net is composed exactly, `X^i (W - X)^(p-i)` products;
+  - for `curve_surface_gap`, `|z|` on a plane, and `|rho - r|` through `rho²` on a cylinder or sphere.
+- Bound the ratio two ways:
+  - TG1's own bound: the largest numerator coefficient over the smallest denominator coefficient;
+  - "ratio": the largest `|n_i| / d_i`. This is also a valid bound, since the value is a convex
+    combination of those ratios.
+- A piece whose bound misses the target is halved up to 3 times.
+- Circles and ellipses are trigonometric in their parameter, so TG1 as written does not cover
+  them. The prototype adds a degree-8 Taylor polynomial of `cos`/`sin` per piece (eighth-turn
+  pieces at most), with its Lagrange remainder added to the bound.
+- Limitations of the prototype:
+  - A NURBS cell's Bézier form comes from `bernstein_over` in `f64`, padded by a relative 1e-13, not
+    enclosed. Good enough to count decisions, not to certify.
+  - Pcurves that are lines or NURBS are covered. Angle lines, waves and `OnChart` pcurves are not.
+
+**How decisions were counted.**
+- "Decides" means `Aim::met` holds on `[lower, closed form]`.
+- V1: the closed form runs first, with lower bound 0.
+- V2: the closed form runs after the search's first cuts, using their lower bound, and only on
+  calls that went on to bisect.
+- Soundness check: the closed form never came out below the search's certified lower bound
+  (0 violations in 1,569 calls where it applied).
+
+**Counts.** The suites ran in a dev build with the probe on. Times are thread time summed over
+calls, under the suites' own parallelism.
+
+| suite | probed calls | bisected | midpoints | time in calls | in bisection | closed form applies | decides (V2), of bisected |
+|---|---|---|---|---|---|---|---|
+| t_booleans (144 s wall) | 2,581 | 1,620 | 87,793 | 12.9 s | 11.9 s | 1,364 (508 bisected) | 508 of 1,620 |
+| t_fillets (109 s wall) | 1,198 | 1,162 | 47,371 | 3.6 s | 3.3 s | 201 (201 bisected) | 201 of 1,162 |
+| bbench (596 cases, single thread) | 952 | 948 | 477,453 | 13.7 s | 13.6 s | 4 (0 bisected) | 0 of 948 |
+
+Where the time goes:
+- **t_booleans and t_fillets.** 90% of the bisection time is one shape: `pcurve_edge_gap` on a
+  rational NURBS surface (blend nets) against a circle edge, with a NURBS pcurve. That is 1,531
+  and 1,128 calls, 10.9 s and 3.3 s, about 50 midpoints each, `Aim::Decide` at 5e-6 or 4.5e-5.
+  The rest of the bisection time:
+  - the cylinder with a circle edge and NURBS pcurve: 70 calls, 0.8 s, no closed form, since the
+    cylinder is trigonometric in `u`;
+  - non-rational nets with circle edges: 0.2 s.
+
+  The `curve_surface_gap` calls (plane with a NURBS curve, 852) never bisect.
+- **bbench.** All the time is `pcurve_edge_gap` on a sphere with a rational NURBS edge: 948 calls,
+  about 508 midpoints each (14 ms per call). The gaps are 1e-6 to 4.4e-6 against a 5e-6
+  allowance, so the search has to narrow a bracket near the allowance. The sphere is
+  trigonometric in `(u, v)`, so TG1 does not apply.
+
+**Where it applies, it decides.**
+- Every bisected call it applied to was decided without bisecting: 709 of 709.
+- TG1's coarser bound decided 707 of them.
+- Its bound is tighter than the search's final upper bound: the ratio of the two is 0.15 at p10,
+  0.40 at p50 and 0.83 at p90. The search stops once the bracket decides; the closed form lands
+  well inside.
+- Cost: 0.41 ms per call where tried, against about 7 ms of bisection saved per decided call.
+
+It did not apply on 1,950 of the 2,659 blend-net/circle calls. The reason was not instrumented in
+the time box. The likely cause is a pcurve piece whose uv hull still straddles a net knot line
+after 3 halvings; that is to be confirmed.
+
+**Estimated saving.**
+- t_booleans: 3.6 s of thread time saved, at 0.56 s of cost, for a net 3.1 s. That is about 24% of
+  the gap time and about 0.1 s of wall time on this suite's parallel run.
+- t_fillets: 0.43 s saved, at 0.11 s of cost.
+- bbench: none.
+- If every blend-net/circle call were decided, the saving would be at most that shape's whole
+  bisection time: 10.9 s of thread time in t_booleans and 3.3 s in t_fillets. Spread over the
+  suites' threads, that is still well under 1% of either suite's wall time.
+
+**For.**
+- One-shot and deterministic.
+- Never looser on the cases measured: tighter than the bracket the search stops at.
+- No point evaluations.
+- About 17 times cheaper per decided call on the blend-rim shape.
+- Generalises two first passes scx already has (`row_gap`, `self_gap`) into one mechanism.
+
+**Against.**
+- The saving is small in these suites: about 3.5 s of thread time, about 0.1 s of wall time.
+- TG1 as written misses the shapes that cost:
+  - the circle edges, which need a Taylor-model arm, beyond "the bound";
+  - every analytic surface in angle parameters: the bbench sphere (the largest single cost, 13.6 s,
+    0 covered) and the cylinder.
+- The NURBS arm needs an enclosed Bézier extraction to be certified. `bernstein_over` is `f64`.
+- Composition degree is `(p_u + p_v) k + m`: 21 for a bicubic net, a cubic pcurve and a cubic
+  curve. Long trims would cost more pieces, though bbench and the suites showed none slow.
+- Adversarial check: a tighter bracket from the closed form changes no decision the search would
+  not also reach. The risk is only added cost where it is tried and fails: 0.56 s in t_booleans
+  for 856 tries that did not decide.
+
+**Recommendation: do not build TG1 as written.**
+- The measured gain is too small, and the big costs are outside its reach.
+- If gap time matters later, two narrower rows are worth more:
+  - (a) Confirm why two thirds of the blend-net/circle calls fall outside the prototype. If it is
+    knot straddling, cut the pieces at the pcurve's knot-line crossings and build only that
+    shape: `PcurveOnNurbs` with a line, circle or NURBS edge, an enclosed Bézier extraction and a
+    Taylor arm for the circle. The ceiling is about 11 s of thread time in t_booleans.
+  - (b) Look at the bbench sphere calls first. About 500 midpoints per call for a gap within a
+    factor of 5 of the allowance suggests the sphere field's piece bound (`direct` and `box_over`
+    over the trig chart) is loose. A sharper piece bound there, such as the chord bound with the
+    sphere's closed-form distance `| |S(p) - c| - r |`, or a Taylor-model piece bound, would help
+    more than a first try.
+
+
+## BL25 as built (12-01)
+
+Rows BL25 and SE1c, built together: the whole-length tangent roll-over in `scx-blend`
+(`overflow.rs`, inside BL16's analytic roll), truth in `crates/scx-blend/tests/tangent_rollover.rs`.
+
+**What the pin does.** `fillet_tangent_rollover.rs` with `session/tangent_rollover.rs`. Before the
+trace, it swaps the round's support on the rolled side for the face beyond the strip, flipping the
+offset where the normals oppose. The closed-form decision (`tangent_rollover_supports`, `offset_meet`,
+`offset_folds`) covers planes and cylinders parallel to a straight edge. The strip face is consumed. A
+convex ball larger than the round beyond is refused because its offset folds. The pin's second pass then
+traces the new pair and trims it with a Boolean, and that is where it needs the cylinders' seams turned
+off the chain (the SE1c step, #19505).
+
+**What scx does.** It keeps the pin's decision and its supports: the kept plane and the cylinder beyond,
+with the side flipped where the strip's normal opposes the cylinder's. It does not use the pin's
+trace-and-Boolean. The new round is drawn directly in BL16's Off-strip topology: the strip and its far
+edge are consumed, the cylinder's end arcs are re-ended at the contact, and the end faces are cut.
+
+- The ball's centre slides along the kept plane's offset until it lies at the cylinder's offset by the
+  ball, `r1 ± r`. That is one quadratic.
+- Of the roots whose contact lies on the cylinder face's end arc, it takes the nearer one: the ball rolls
+  on from where it stood. A half-round boss has a root on each side of its axis, and the farther one
+  would pass through the boss.
+- The far rail is the contact line on the cylinder.
+- The round is the exact cylinder that `line_class` already gives for a plane and a parallel cylinder.
+
+**Checks (all before the draft, by name).**
+- The cylinder must be parallel to the edge and tangent to the strip along the far edge (else
+  `NotPlane`). Its face must be one loop of four edges holding the far edge and both end arcs (else
+  `NotStrip`).
+- The contact must lie strictly inside the end arc (else `NoCrossing`).
+- On each end face, the changed region is bounded by the convex hull of the corner, both feet, the
+  contact, and the meeting of the cylinder's tangents at the far edge and the contact. That region is not
+  convex in the concave case, which is why the hull is used. The tangent meeting is refused past about
+  140 degrees of arc.
+- No other edge of the end face may cross that hull (Cyrus–Beck, else `Blocked`), and each new end must lie
+  on the edge it trims.
+- New refusal: `RollWhy::Folds { face }`, when `r1 - r <= tol` for a ball inside the cylinder. It is
+  `ErrorKind::Refused`, a real refusal of the asked size, so `rolls()` does not hand it to the crease trim.
+  `RollWhy::refuses()` names it.
+
+**Certification (04 §1, 12-01).** Certified. Every decision is closed-form: the quadratic, the
+interval tests, and a convex hull clip on exact lines. The round is an exact cylinder, and the
+end-face cuts are exact. There is no sampled step, so there is no Unproven tier here.
+
+**SE1c (the seam hook): not needed by this construction; proposed retired for these rows.**
+- For: the direct draft never traces or Booleans across the cylinder. It re-ends the cylinder's end arcs
+  at a contact that is checked to lie strictly inside the arc's own interval, taken a whole turn either
+  way, so a seam inside the face does not matter. A closed cylinder (no four-edge strip) is refused as
+  `NotStrip` before any seam could arise.
+- Against: a chain whose cylinder face is a strip with its seam between the far edge and the contact is
+  covered by the interval test, not by a turned seam. That differs from the pin, which turns the seam.
+- Adversarial check: all 15 built rows pass `check` as solids and their volumes match closed form. None
+  needed a turn.
+- Open: SE1a's `seam_room` and turn stay available if a multi-face chain (below) needs the Boolean
+  path.
+
+**Rows (blend_replay, the 17 `tangent_rollover` targets; base be135cdd versus bl25, main box).**
+
+| Rows | Before | After |
+|---|---|---|
+| full_length_rollover_builds (concave) ×5 | unsupported Concave (roll NotPlane, crease fallback) | built truth |
+| full_length_convex_rollover_builds ×5 | unsupported Rollover (same) | built truth |
+| boss r26, r28, r30 | unsupported Concave | built truth |
+| not_rolled_over 3_1_2.5, 3_2_2.4 (want refusal) | unsupported Rollover | refused Folds (truth) |
+| boss r38_refused, r40_refused (want refusal) | unsupported Concave | unsupported Blocked |
+
+That is 15 of 17 at target. Whole replay: 239 cases, built 185, refused 19, unsupported 35, and no row
+fell. Two unrelated ladder rows whose reason text was stale in the count file are kept as main has them.
+
+- On r38 and r40, the rolled ball's foot on the kept face lands past that face's end (x ≈ +0.47 for r38).
+  The ball would have to roll off both faces. That is the `Blocked` of BL16's "too wide for both faces"
+  test, which stays `Unsupported`: a second roll there is a step to come, not proof that no round
+  exists.
+- Proposed ruling: keep them Unsupported rather than call them Refused.
+  - For: honest. BL16 treats the same case the same way.
+  - Against: the pin refuses them, and the row says Refusal.
+  - Open: a both-faces roll would decide them.
+
+**Work.** No added work on existing paths except one surface lookup per Off roll (the cylinder test)
+before the old plane code, which moved unchanged into `At::plane_crossing`. The new path's cost is one
+quadratic, two arc inversions per end and a five-point hull per end face. t_fillets is unchanged in
+outcomes (307 calls; scx built truth 160, refused truth 3, unsupported 102, both sides).
+Wall time on the shared main box (load 30-90): base 128 s and 102 s warm, bl25 160 s and 126 s warm. The
+same bl25 build ran 158-201 s earlier, so the gap is not yet separated from this host's spread. Counted (uncommitted stderr counters, main 498d556e versus bl25 688a1858):
+- t_fillets: identical on both, with 0 `rolled_over` calls (254 `plan_overflow`, 39 `At::roll`, 45 `rolls`, 41 crease trims, 580 traces).
+- t_blend_replay: traces 603 = 603 and `plan_overflow` 325 = 325. Crease trims fall 33 → 16.
+- `rolled_over` runs 17 times, all on the 17 target rows (15 succeed). Those rows lose their 17 crease
+  attempts.
+- Cases whose outcome did not change do no added solve or trace. Their only extra work is one
+  surface-kind lookup per `At::roll`.
+- Coordinator ruling 12-01: SE1c is retired for these rows, and r38/r40 stay Unsupported (Blocked: the
+  ball runs off both faces). None of its calls reach the tangent roll.
+
+**Tests.**
+- Added in `tangent_rollover.rs`:
+  - `a_concave_round_past_a_rounded_rim_rolls_onto_the_rim`: four steps, volume by Green's theorem on
+    the section's lines and arcs, `check` solid, face count.
+  - `a_convex_round_past_a_rounded_rim_rolls_inside_the_rim`: three blocks.
+  - `a_round_within_its_strip_is_not_rolled_over`: the control.
+  - `a_convex_round_larger_than_the_rim_beyond_is_refused_by_name`: `Folds`, Refused.
+- blend_replay_count.txt re-blessed: 15 rows up, none down.
+- None removed or weakened.
+
+**Sources.** The pin, as above. The blending survey (Vida, Martin and Várady) and Hoschek–Lasser's
+blending chapter: the rolling-ball blend between a plane and a cylinder is the offset-intersection
+cylinder used here. Parasolid's public blend documentation separates "cliff-edge" from "rolling over a
+smooth edge" overflow, matching BL16 versus BL25.
+
+**Open.**
+- Chains of several tangent faces beyond the strip (only one cylinder is rolled onto here).
+- Cones and tori beyond.
+- The both-faces roll for r38 and r40.
+## BL7q as built (12-01)
+
+**Outcome: diagnosis landed, no code.** Two of the row's three parts were already done on main:
+
+- **The vertex 9 corner on flange-ledge#20 is fixed.** BL33b and BL9o put the Join rail end on the boss's seam edge 13, as the pin's `calc_rail_int_edgeuse` does. `report-round-branch-tube-under-flange-ledge#20` builds `[truth]` with relative error 8e-10, and its contract passes. Vertex 8's edge-11 end is fixed the same way. No corner change was needed.
+- **BL7p's net-round rib cut (a4220226) is already on main**, re-landed with its checks through c4b86e71. There was nothing left to cherry-pick.
+
+The rest of the row was to build the 19 t_fillets rib refusals certified. This build measured why each one stops. It tried one fix and held it, because two calls land worse. No path on main changes, so there are no work counts and t_fillets is unchanged (main box: 307 calls, 160 built `[truth]`, 19 built `[-]`).
+
+### What the pin does
+
+`calc_fillet_int_side_face` cuts a round by an end face with `srf_srf_intersection_with_context`. It tries, in order:
+1. the plane cases;
+2. `surface_plane_curve`;
+3. `two_pnts_intersection`;
+4. the general SSI.
+
+It keeps the curve through both rail ends. At a tangent end it uses `sm_TangentEndRib` (pin `tangent_end_rib.rs`): the rib is solved section by section from the tangent end outward, with a Krawczyk certificate on each graded piece. The piece next to the tangent end, `[0, t*]`, stays unbounded (`Bound::Open`) when the ring sign-change check does not clear it. scx already has steps 1 and 4 (`cut_pieces`), and step 3 is the uncertified shortcut 80 "BL7p as built" left out. What remains to port is the tangent-end rib with a bound on `[0, t*]`, and only the true tangent ends below need it.
+
+### What stops each call
+
+This was measured by instrumenting `cut_between`, uncommitted. At each rail end it printed `|n_round × n_face|`, the sine of the angle between the round and the end face, and the general trace's answer. The diagnosis in 80 "BL7p as built" was that about 12 of the refusals are tangent end faces. **That is wrong for most of them.** Only 4 ends are tangent.
+
+| class | calls | sine at the rail ends | what stops |
+|---|---|---|---|
+| true tangent end | every-block-tangent-top-edge-no-tangent-chain, report-bar-top-running-tangent, report-peg-step-front, report-peg-front-curvature | 5e-8 to 1e-7 at one end, 1 at the other | `Unresolved` of size 7e-6 within 1.3e-5 of the tangent end (peg-front-curvature: size 1.31, 0.65 from it) |
+| transversal, refused at the rail end itself | 2708-angled-ends, 16654-tube-joint-across-chamfer-crease, every-block-crease-top-edge-curvature | 0.71 to 1 at both ends | `Unresolved` of size 0 exactly at a rail end (distance 0 to 4e-16). A crossing on the rim of the face's box is left undecided. This belongs to scx-ssi (boundary seeds at the rim), not to the rib |
+| transversal, refused away from the ends | 1207-straight-edge-ending-on-boss, 16654-drum-under-a-box, every-block-crease-no-tangent-chain | 0.66 to 1 | `Unresolved` of size 0 at 0.78 to 1.5 from the nearest end. Not diagnosed |
+| whole pair undecided | 16654-drum-under-a-tube (size 60), 4143-notch-rim (3.93), (peg-front-curvature, 1.31) | 0.16 to 1 | the survey leaves a large pair `Unresolved` |
+| concave arcs (`RibNeedsGeneral`) | 1207-concave-arc-at-boss, every-block-concave-arc-r2, report-concave-arc ×2, 1207-bar-top-and-boss-arc | 0.66 to 1 | **the rib lies outside the end face's uv box** (next section) |
+| no piece through both ends | chamfer-slot-back-wall#25, cov-junction-boss-tilt-40 | 0.71 to 0.98 | as in 80 "BL7p as built" |
+
+### The concave arcs, and the held retry
+
+80 "BL7p as built" left the concave arcs open (its Open 3) and suspected end classification. **The cause is the box the cut is traced over.** A concave round adds material, so its end face grows by the round's section. The rib therefore lies on the face's surface but outside the face's current uv box, by up to the radius: control points 2.0 outside on 1207-concave-arc and on every-block-concave-arc. `cut_pieces` traces the general cut over the face's raw box, so the trace finds no branch, or none through both ends.
+
+A retry was built and measured, then held. When no piece runs through both ends, the retry traces again over the face's box padded along its open (non-periodic) axes. It keeps an arc only where its pcurve's control points over the arc lie in the box, using the hull property of `NurbsCurve::trimmed`; a test covered that check. Over t_fillets:
+
+- **Better:** 1207-concave-arc-at-boss and every-block-concave-arc-r2 build `[truth]`, but only when the box check is dropped. With the box check on, both stay refused, because their ribs lie 2.0 outside the box.
+- **Worse, with no box check:**
+  - chamfer-slot#25 (a rib 0.25 outside) becomes `failed blend_rib`;
+  - cov-junction-boss-tilt-40 (0.70 outside) becomes `refused blend_too_large`;
+  - report-concave-arc moves from `geom_rib_needs_general` to `geom_rib_trace`, and its padded trace takes over 3 minutes.
+- **Padding every general cut**, not only as a retry: built `[truth]` goes from 160 to 161, and four calls land worse. Among them 556-edge-ending-on-curved-boss loses its `[truth]` build to `geom_rib_trace`, and 4141-corner-after-wedge-cut falls to setback `Crowded`.
+
+No box tells the concave round's real end face, the face grown by the section, apart from a wrong piece. A box with the radius added would let the 0.25 and 0.70 pieces through. The retry is held, and the patch is kept off the branch.
+
+### For BL47b
+
+On branch `bl47b` the held far-end cut is `RibTrace Unresolved`:
+
+- **1207:** edge 8 on face 0, size 1e-5 then 0.034, at z = 11.99999, just under the top plane;
+- **every-block:** size 1e-5 at z = 16.9997.
+
+Both are points of near-contact with the top plane, the true-tangent-end class. **BL7q does not decide them.** A cheap way out would be to refuse the end before the net is built: test the support's normal against the end face's normal at the rail end, which needs no net. That would remove the 6 to 239 s, but it is BL47b's to place.
+
+The cost of the net on every-block with BL47b, on a loaded build host:
+- 212 s for the every-block filter, against 16.9 s for 1207;
+- 80 "BL47b" row: 239 s against 6.7 s on main.
+
+### Decisions (for review)
+
+- **Decision 1: do not land the padded retry.** It gains two `[truth]` builds and makes two calls worse. For: no call lands worse, and the measured cause (a rib outside a box that a concave round grows) is recorded. Against: two calls the pin builds stay refused. Adversarial check: a box check tight enough to keep the two wrong pieces out (0.25 and 0.70 outside) also refuses the two right ones (2.0 outside). So no box rule separates them, and the retry has to know the face's grown boundary, which is the end-classification work.
+- **Decision 2: do not port the tangent-end rib in this sitting.** Only 4 calls need it, not about 12, and the near-end piece needs a bound the pin does not have. For: the row's time box, and the certificate is the hard part. Against: the 4 calls (peg ×2 among them) stay refused.
+
+### Open
+
+1. **Tangent-end rib (4 calls), from the pin's `sm_TangentEndRib`.**
+   - The graded pieces get Krawczyk certificates.
+   - Proposed bound for `[0, t*]`: BL52c's backward bound, as in `tangent_close`. The piece runs from the last certified station P to the tangent end T, straight in both surfaces' uv. Its gap is bounded by `Surface::box_over` over cells of the chord, and the result is Certified within tolerance or Unproven with the cell bound.
+2. **The rim crossing at a rail end (3 calls).** An scx-ssi row: boundary seeds at the rim of the extent.
+3. **Concave arcs (5 calls).** Trace the cut over the end face's grown boundary: the face's loop plus the round's section. The held retry and its measurements are above.
+4. **The size-0 refusals away from the ends (3 calls), and the large undecided pairs (3 calls).**
+5. **BL47b:** refuse a tangent far end before building the net (above).
+
+## BO23g as built (12-01)
+
+`intersect_curve` (and `curve_on_surface`) now searches a NURBS curve against a NURBS surface
+instead of refusing it as `NurbsIntersection`; that error is left for a procedural surface. It
+lifts 77 Q5.
+
+**The pin's method.** `Surface::global_curve_intersect` (solidcore `surface/surface/p8.rs`) runs, in
+order:
+- a degenerate-curve case and a line case;
+- a quick coincidence check (`curve_coincidence_found`, `spans_in_plane`) that gives range
+  solutions;
+- `CsiGlobalSolver`: the curve's cache tree of spans against the surface's tree of Bézier patches,
+  with pseudo-box culling and a Newton local solve per leaf pair (`local_solve_branch`, p9.rs). Its
+  roots carry no certificate.
+
+**What was built.** The pin's order of work is kept: curve spans against Bézier patches, with
+boxes culled first. Each leaf solve, though, is the one certified search RY2 already runs for
+analytic curves (`nurbs_hits`), not a Newton step. In `nurbs_hits`:
+- the curve's range is its domain clipped to `ce`;
+- the curve is cut at its knots into Bézier pieces, each with the box of its control hull
+  (`Curve::enclose_over`);
+- a patch-tree node is culled when the union of the piece boxes, or every piece box, misses it;
+- on a surviving patch, each piece whose box meets the patch's grown hull box is searched
+  separately in `(u, v, t)` by `scx_algo::global_solve`. The search uses Krawczyk on `S - C`,
+  foot proofs for grazes, and reads stretches into overlaps, all as for a conic;
+- the curve over a `t` box is enclosed by `Curve::enclose_derivs_over::<1>`. For a non-NURBS curve
+  this is bit-identical to the `jet_over(t, Above)` it replaces.
+
+Every hit is Certified as RY2's are. A search that cannot decide returns `Undecided { t }`, and the
+Boolean's `given::of_edge_face` names that as `Unsupported(Nurbs { at: Edge })`. So there is no
+Unknown tier, and one implementation serves every curve kind.
+
+**Decisions** (proposed coordinator rulings):
+- *Per-piece search, not one search over the whole curve.*
+  - For: no `t` box holds a knot, so the enclosures stay polynomial and tight and Krawczyk stays
+    sound across C1 or C0 joins. Culling is per piece, as the pin culls per span.
+  - Against: on a patch, the number of jobs grows with the pieces that meet it, and a long helix
+    of thousands of spans scans its pieces linearly at every tree node.
+  - Adversarial check: the 5 target calls and the corpus showed no slow-down outside the built
+    case. A two-level piece grouping is left Open for BO23f's long helices.
+- *No port of the pin's coincidence pre-pass.*
+  - For: the certified search already reads coincident stretches into `Overlap`, which the saddle
+    ruling test proves.
+  - Against: the pin's pre-pass is cheaper on wholly coincident spans.
+  - Adversarial check: an uncertified pre-pass would be a second implementation beside the
+    certified one, which 04 §1 12-01 forbids.
+
+**Counts** (t_booleans, the 5 target calls):
+
+| Call | before | after |
+|---|---|---|
+| sweeps/1856#108 | unsupported nurbs | built truth+pin (V, A to truth) |
+| tessellation/1615#6 | unsupported nurbs | unsupported ssi_pair (the next wall) |
+| sweeps/968 60deg #6, 90deg #6 | unsupported nurbs | unsupported nurbs, now at BO23e's wall |
+| threads/4149#6 | unsupported nurbs | unsupported nurbs, now at BO23e's wall |
+
+The 968 and 4149 calls no longer stop at `given`. A throwaway probe in `given::of_edge_face`,
+never committed, saw no NURBS error there. They now stop at the edge foot (BO23e), so they
+join the 8 that wait on BO23e.
+
+Across all 363 calls:
+- `unsupported nurbs` went from 99 to 97, `built truth+pin` from 186 to 187, and
+  `unsupported ssi_pair` from 7 to 8;
+- no other row of the outcomes table changed, work included, so no work was added on
+  existing paths;
+- the newly built call's own work is w=118394.
+
+Times on one build host, as the test reports them:
+- the whole t_booleans run took 70 s before and 63 s after (one run measured 181 s while the
+  host was loaded);
+- per call after: sweeps/1856#108 6.2 s, tessellation/1615 0.25 s, 968 60deg and 90deg 0.2 s
+  each.
+
+**Tests.**
+- Added `tests/nurbs_curve_hits.rs`:
+  - one-span and multi-span NURBS lines against the rational sphere, checked against the
+    quadratic's roots and against the analytic line, with budget determinism, exhaustion and stop;
+  - a NURBS circle crossing the sphere at its closed-form points;
+  - NURBS lines tangent to the rational cylinder (at the seam, across a knot line, skew), giving
+    one Tangent each;
+  - a ruling of a bilinear patch, giving an Overlap clipped by the patch;
+  - a cubic spline across a biquadratic plane, crossing at every sign change of its height.
+- Changed, because a refusal became an answer:
+  - `nurbs_hits.rs` `a_nurbs_curve_is_named_and_the_budget_and_stop_end_the_search` is renamed
+    `the_budget_and_stop_end_the_search`. Its NURBS-curve refusal moved to the new file as truth
+    tests.
+  - `intersect.rs` `nurbs_budget_and_stop_are_typed` now asserts the crossings at (±1, 0, 0).
+  - `intersect_nurbs.rs` `nurbs_budget_stop_and_surface_are_typed` now asserts the closed-form
+    crossings at (1/2, ±√15/2, 0).
+  - scx-local `draft.rs` `a_nurbs_section_across_a_traced_nurbs_edge_is_refused_typed` is now
+    `a_draft_through_a_nurbs_hole_under_a_nurbs_top_is_refused_naming_both`. The `EdgeCut`
+    refusal became the true answer: its body has the same geometry as
+    `a_draft_through_a_nurbs_walled_hole_is_refused_naming_both`, so the test asserts that
+    test's `BreaksThrough` with the same closed-form bound, and that a 5 degree draft keeps
+    clear at V = 32000 - 80 - 8000 tan 5.
+  - scx-offset `offset_nurbs.rs` `a_vertex_of_three_nurbs_faces_is_undecided_by_name` is now
+    `an_all_nurbs_block_offset_by_d_is_the_block_grown_by_2d`. The `Undecided` refusal became
+    the 12 mm cube (V 1728, A 864) and is checked to be deterministic.
+- None removed or weakened.
+
+**Open.**
+- The grouping of pieces for long helices (with BO23f).
+- The 8 calls behind BO23e's wall.
 ## XT12 measured (12-01)
 
 Branch `xt12`. The gate's test times (gate 100, main 55c9f46e: 6080 tests, 3739 s summed, the top 40
