@@ -16295,11 +16295,11 @@ asserts:
 
 No test removed.
 
-**Cost.** PERFDOC
+**Cost.** A face in place adds no work: its path is unchanged. A moved NURBS net adds one pass over its control points per attempt. `perf stat -e instructions:u` on one pinned core, wide sweep filtered to the r8 tee (five copies, debug build): branch 1,540,177,441,804 and 1,540,177,449,956; main 03388467 6,764,657,436,304 (its first run passed the 900 s cap and was stopped). The far copy now measures where main spends its budget before refusing.
 
 **Checks.** fmt is clean. clippy `-D warnings` is clean on scx-mass, scx-blend, scx-surface,
 scx-num, scx-record, scx-difftest and xtask. `xtask lint` passed. nextest of scx-surface, scx-blend,
-scx-mass, scx-make and scx-offset: 1688 passed. `sampled-ledger`: 2 sites, 6 cases. DIFFDOC
+scx-mass, scx-make and scx-offset: 1688 passed. `sampled-ledger`: 2 sites, 6 cases. Full scx-difftest nextest: 568 passed, 1 skipped. After the last merge of main, fmt, clippy and the five-crate nextest were rerun: 1693 passed.
 
 **Open.**
 1. The equal-round `OnChart` cylinder (the MR1t class): the outer rule's pieces run out near `u = pi`
